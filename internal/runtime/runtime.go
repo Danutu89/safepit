@@ -1,0 +1,152 @@
+// Package runtime abstracts how a node runs sandboxes. Three
+// implementations share one interface:
+//
+//   - firecracker: NIC-less microVMs over virtio-vsock (production, needs /dev/kvm)
+//   - gvisor:      runsc containers (VPS without KVM)
+//   - local:       a guest-agent per sandbox on a Unix socket, no isolation
+//     (dev and tests on macOS/Linux)
+//
+// The node never talks to a sandbox except through Dial(port): port 10000
+// is the guest-agent control API, 10002 is preview. Egress (10001) goes the
+// other way: the runtime wires the guest's proxy settings to Spec.EgressAddr.
+package runtime
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"time"
+
+	"github.com/Danutu89/safepit/internal/snapshot"
+)
+
+// ErrNotFound is returned for an unknown sandbox id.
+var ErrNotFound = errors.New("runtime: sandbox not found")
+
+// ErrPaused is returned by Dial on a paused sandbox; the node resumes first.
+var ErrPaused = errors.New("runtime: sandbox is paused")
+
+// ErrNotImplemented marks runtime stubs in this skeleton.
+var ErrNotImplemented = errors.New("runtime: not implemented yet")
+
+// DefaultBootTimeout is how long a guest may take to answer. One boots in about
+// a second, but many that start together on a small or busy machine share its
+// CPUs, and a VMM that dies ends the wait at once anyway.
+const DefaultBootTimeout = time.Minute
+
+// NoTemplateError is a template the gateway knows and this node has no files of.
+type NoTemplateError struct{ Name string }
+
+func (e *NoTemplateError) Error() string {
+	return fmt.Sprintf("template %q is not installed on the node", e.Name)
+}
+
+// StartTimeoutError is a sandbox that was still starting at the limit.
+type StartTimeoutError struct{ Limit time.Duration }
+
+func (e *StartTimeoutError) Error() string {
+	return fmt.Sprintf("the sandbox did not start within %s", e.Limit)
+}
+
+func (e *StartTimeoutError) Unwrap() error { return context.DeadlineExceeded }
+
+// Spec describes a sandbox to boot.
+type Spec struct {
+	ID        string
+	Template  string
+	Env       map[string]string
+	VCPUs     int // proto.DefaultVCPUs when 0
+	MemoryMiB int // proto.DefaultMemoryMiB when 0
+	// DiskMiB is the per-sandbox rootfs quota (default 4096 when 0).
+	DiskMiB int
+	// EgressAddr is the host-side egress proxy for this sandbox, as
+	// "tcp:127.0.0.1:port" (local) or a vsock uds path (firecracker).
+	EgressAddr string
+	// CACert is the egress proxy's CA (PEM), when it intercepts TLS.
+	CACert []byte
+	// AgentAuth: the guest gets agent sessions, which it keeps in memory. It
+	// can't change after Create.
+	AgentAuth bool `json:",omitempty"`
+}
+
+// Instance is a running (or paused) sandbox on this node.
+type Instance struct {
+	ID        string
+	Runtime   string
+	StartedAt time.Time
+	// GuestTold: Create already gave the guest its environment (with
+	// SAFEPIT_SANDBOX_ID), CA and clock.
+	GuestTold bool
+}
+
+// Runtime runs sandboxes on one node.
+type Runtime interface {
+	// Name is "firecracker", "gvisor" or "local".
+	Name() string
+	// Create starts a sandbox. When it or Restore fails, it cleans up; when
+	// that fails too, something may still run and Destroy has to try again.
+	Create(ctx context.Context, spec Spec) (*Instance, error)
+	// Dial opens a stream to a guest port (proto.VsockControlPort, proto.VsockPreviewPort).
+	Dial(ctx context.Context, id string, port uint32) (net.Conn, error)
+	Pause(ctx context.Context, id string) error
+	Resume(ctx context.Context, id string) error
+	// Snapshot writes the sandbox's state under prefix in store and returns
+	// its manifest. Firecracker pauses the VM for the duration.
+	Snapshot(ctx context.Context, id string, store snapshot.SnapshotStore, prefix string) (*snapshot.Manifest, error)
+	// Restore boots a new sandbox (spec.ID) from a snapshot. Fork = Snapshot
+	// of the source + Restore under a new id.
+	Restore(ctx context.Context, spec Spec, store snapshot.SnapshotStore, m *snapshot.Manifest) (*Instance, error)
+	Destroy(ctx context.Context, id string) error
+	// Close destroys every sandbox (node shutdown).
+	Close() error
+}
+
+// Forker is implemented by runtimes that copy a sandbox on the same node faster
+// than with a Snapshot and a Restore.
+type Forker interface {
+	// Fork boots a copy of the sandbox id as spec.ID, which gets its
+	// environment and CA from the node, as after Restore. It calls done once
+	// it needs the source no more, which is before the copy answers, and in
+	// any case before it returns.
+	Fork(ctx context.Context, id string, spec Spec, done func()) (*Instance, error)
+}
+
+// Resource limit helpers shared by the Firecracker jailer cgroups and the
+// gVisor OCI linux.resources: cpu.max is one full period per vCPU, and memory
+// includes 64 MiB of VMM/monitoring overhead above the guest's RAM.
+func effectiveCPUQuota(spec Spec) int64 {
+	return int64(effectiveVCPUs(spec) * fcCgroupCPUPerV)
+}
+
+func effectiveMemoryLimitBytes(spec Spec) int64 {
+	return int64(effectiveMemoryMiB(spec)+fcCgroupMemExtra) << 20
+}
+
+// EgressBinder is implemented by runtimes whose guest reaches the egress
+// proxy through a host-side socket the runtime owns (Firecracker: <uds_path>_10001).
+type EgressBinder interface {
+	EgressListen(id string) (net.Listener, error)
+}
+
+// cleanupTimeout bounds the cleanup of a sandbox.
+const cleanupTimeout = 30 * time.Second
+
+// cleanupContext keeps ctx's values but not its cancellation: what a request
+// started must also be stopped when its caller hangs up.
+func cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+}
+
+// checkID accepts what is safe as a directory name, as an argument of the
+// jailer and of runsc and on a kernel command line.
+func checkID(id string) error {
+	ok := id != "" && len(id) <= 64 && id[0] != '-'
+	for _, c := range []byte(id) {
+		ok = ok && (c == '-' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z')
+	}
+	if !ok {
+		return fmt.Errorf("bad sandbox id %q", id)
+	}
+	return nil
+}

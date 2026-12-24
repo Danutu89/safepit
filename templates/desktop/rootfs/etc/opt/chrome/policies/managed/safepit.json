@@ -1,0 +1,15 @@
+{
+  "ProxySettings": {
+    "ProxyMode": "fixed_servers",
+    "ProxyServer": "127.0.0.1:3128",
+    "ProxyBypassList": "localhost;127.0.0.1"
+  },
+  "DnsOverHttpsMode": "off",
+  "QuicAllowed": false,
+  "HardwareAccelerationModeEnabled": false,
+  "BackgroundModeEnabled": false,
+  "DefaultBrowserSettingEnabled": false,
+  "MetricsReportingEnabled": false,
+  "PrivacySandboxPromptEnabled": false,
+  "PromotionsEnabled": false
+}

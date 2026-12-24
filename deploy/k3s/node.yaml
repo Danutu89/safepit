@@ -1,0 +1,85 @@
+# Data plane: the same Safepit binary with --role=node on every node that has
+# /dev/kvm. Label and taint those nodes so nothing else lands there:
+#   kubectl label node <n> safepit=true
+#   kubectl taint node <n> safepit=true:NoSchedule
+# Direct mode: the gateway dials the pod IP (inside the cluster no tunnel is
+# needed). The node still registers itself with the join token.
+#
+# Status: checked offline. Firecracker and its jailer have not run in a pod
+# yet: the jailer makes a cgroup for each VM, so the container needs root and a
+# writable cgroup v2 at /sys/fs/cgroup. The image needs Safepit, firecracker and
+# jailer in PATH and CA certificates. The published image has no Firecracker and
+# is not root, so build one from it, with the two binaries of a Firecracker
+# release (docs/INSTALL.md), and push it to a registry of yours. Not tried yet:
+#   FROM ghcr.io/danutu89/safepit:0.1.0
+#   COPY firecracker jailer /usr/local/bin/
+#   USER 0:0
+# Each host needs the guest kernel and
+# templates in /var/lib/safepit beforehand:
+#   /var/lib/safepit/vmlinux
+#   /var/lib/safepit/templates/base/rootfs.ext4
+# (scripts/build-rootfs.sh, docs/INSTALL.md). The secret is in gateway.yaml.
+#
+# Replacing a node pod ends the sandboxes that run on it.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: safepit-node
+  namespace: safepit
+spec:
+  selector:
+    matchLabels: { app: safepit-node }
+  template:
+    metadata:
+      labels: { app: safepit-node }
+    spec:
+      nodeSelector: { safepit: "true" }
+      tolerations:
+        - { key: safepit, operator: Equal, value: "true", effect: NoSchedule }
+      hostNetwork: false
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 45
+      containers:
+        - name: node
+          image: registry.example.com/safepit-node:0.1.0
+          args:
+            - server
+            - --role=node
+            - --runtime=firecracker
+            - --listen=:7070
+            - --data-dir=/var/lib/safepit
+            # The host's name, not the pod's: snapshots and the node token in
+            # /var/lib/safepit belong to this id and must outlive the pod.
+            - --id=$(NODE_NAME)
+            - --snapshots=s3://safepit-snapshots/prod?endpoint=https://s3.example.com&region=us-east-1
+          env:
+            - name: SAFEPIT_GATEWAY_URL
+              value: http://safepit-gateway.safepit.svc
+            - name: SAFEPIT_JOIN_TOKEN
+              valueFrom: { secretKeyRef: { name: safepit, key: join-token } }
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom: { secretKeyRef: { name: safepit, key: s3-access-key-id } }
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom: { secretKeyRef: { name: safepit, key: s3-secret-access-key } }
+            - name: NODE_NAME
+              valueFrom: { fieldRef: { fieldPath: spec.nodeName } }
+            - name: POD_IP
+              valueFrom: { fieldRef: { fieldPath: status.podIP } }
+            - name: SAFEPIT_ADVERTISE_URL
+              value: http://$(POD_IP):7070
+          securityContext:
+            # Opening /dev/kvm needs its device cgroup rule, which a hostPath
+            # does not give; without a KVM device plugin that means privileged.
+            privileged: true
+          readinessProbe:
+            tcpSocket: { port: 7070 }
+          volumeMounts:
+            - { name: kvm, mountPath: /dev/kvm }
+            - { name: data, mountPath: /var/lib/safepit }
+          resources:
+            requests: { cpu: 500m, memory: 512Mi }
+      volumes:
+        - name: kvm
+          hostPath: { path: /dev/kvm, type: CharDevice }
+        - name: data
+          hostPath: { path: /var/lib/safepit, type: DirectoryOrCreate }

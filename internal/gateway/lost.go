@@ -1,0 +1,205 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/Danutu89/safepit/internal/proto"
+	"github.com/Danutu89/safepit/internal/store"
+)
+
+// lostRetention is how long the record of a lost sandbox stays readable before
+// the reaper removes it, unless the sandbox expires earlier.
+const lostRetention = 24 * time.Hour
+
+// heldCheckTimeout bounds one checkHeld, the wait for the node's first tunnel
+// after a register included.
+const heldCheckTimeout = 30 * time.Second
+
+// lostError answers any use of a lost sandbox other than reading its record
+// and deleting it.
+func lostError(sb store.Sandbox) error {
+	reason := sb.StateReason
+	if reason == "" {
+		reason = "its node restarted without it"
+	}
+	return &apiError{code: http.StatusGone, msg: "sandbox " + sb.ID + " was lost: " + reason}
+}
+
+// maxReason is how much of a node's reason is kept, in characters.
+const maxReason = 200
+
+// cleanReason is a node's reason as it may be stored and shown: one short
+// printable line.
+func cleanReason(reason string) string {
+	r := []rune(strings.Map(func(c rune) rune {
+		if !unicode.IsPrint(c) || c == unicode.ReplacementChar {
+			return -1
+		}
+		return c
+	}, reason))
+	return strings.TrimSpace(string(r[:min(len(r), maxReason)]))
+}
+
+func lostTooLong(sb store.Sandbox, now time.Time) bool {
+	return sb.State == proto.StateLost && now.Sub(sb.UpdatedAt) > lostRetention
+}
+
+// canBeLost reports whether sb is in a state its node must know about. A
+// create or fork still in progress may not have reached the node yet.
+func canBeLost(sb store.Sandbox) bool {
+	switch sb.State {
+	case proto.StateRunning, proto.StatePaused, proto.StateHibernated:
+		return true
+	}
+	return false
+}
+
+// nodeReported compares, in the background, the sandboxes a node says it holds
+// with the records. reported is nil when the node is too old to say, which
+// says nothing about its sandboxes. One check runs per node; a report that
+// comes meanwhile is dropped, the next heartbeat brings another.
+func (s *Server) nodeReported(nodeID string, reported *[]string) {
+	if reported == nil {
+		return
+	}
+	s.heldMu.Lock()
+	defer s.heldMu.Unlock()
+	if s.heldChecks[nodeID] {
+		return
+	}
+	s.heldChecks[nodeID] = true
+	go func() {
+		defer func() {
+			s.heldMu.Lock()
+			defer s.heldMu.Unlock()
+			delete(s.heldChecks, nodeID)
+		}()
+		ctx, cancel := context.WithTimeout(s.baseCtx, heldCheckTimeout)
+		defer cancel()
+		if err := s.checkHeld(ctx, nodeID, *reported); err != nil && s.baseCtx.Err() == nil {
+			s.log.Warn("could not check which sandboxes the node still holds, will retry", "node", nodeID, "err", err)
+		}
+	}()
+}
+
+// checkHeld marks as lost the sandboxes recorded on nodeID that the node does
+// not hold. The report only says whether there is something to check: it may be
+// older than a create, a fork or a restore that has finished since, on any
+// replica. So the records are read first and the node is asked again after: a
+// record leaves "creating" only once the node has the sandbox, so one that was
+// live and is missing from the later answer is really gone, unless a destroy
+// is under way (see destroyMark). If the node cannot answer, nothing changes.
+func (s *Server) checkHeld(ctx context.Context, nodeID string, reported []string) error {
+	list, err := s.cfg.Store.ListSandboxes(ctx, "")
+	if err != nil {
+		return err
+	}
+	inReport := idSet(reported)
+	known := map[string]bool{}
+	var missing []store.Sandbox
+	for _, sb := range list {
+		if sb.NodeID != nodeID {
+			continue
+		}
+		known[sb.ID] = true
+		if canBeLost(sb) && !inReport[sb.ID] {
+			missing = append(missing, sb)
+		}
+	}
+	var unknown []string
+	for _, id := range reported {
+		if !known[id] {
+			unknown = append(unknown, id)
+		}
+	}
+	if len(missing) == 0 && len(unknown) == 0 {
+		s.logUnknown(nodeID, nil)
+		return nil
+	}
+
+	nc, err := s.resolveNode(ctx, nodeID)
+	if err != nil {
+		return err
+	}
+	var answer proto.HeldSandboxes
+	if err := nc.do(ctx, http.MethodGet, "/internal/v1/held", nil, &answer); err != nil {
+		return err
+	}
+	if answer.SandboxIDs == nil {
+		return errors.New("the node's answer has no sandbox list")
+	}
+	held := idSet(*answer.SandboxIDs)
+
+	// A record is written before its sandbox starts and removed after it is
+	// gone, so an id held before and after that has none is nobody's.
+	var orphans []string
+	for _, id := range unknown {
+		if held[id] {
+			orphans = append(orphans, id)
+		}
+	}
+	s.logUnknown(nodeID, orphans)
+
+	for _, sb := range missing {
+		if held[sb.ID] {
+			continue
+		}
+		reason := cleanReason(answer.Ended[sb.ID])
+		marked, err := s.markLost(ctx, sb, reason)
+		if err != nil {
+			return err
+		}
+		if marked {
+			s.log.Warn("sandbox lost: its node no longer has it", "sandbox", sb.ID, "node", nodeID, "state", sb.State, "reason", reason)
+		}
+	}
+	return nil
+}
+
+// markLost marks sb as lost, unless some replica is destroying it.
+func (s *Server) markLost(ctx context.Context, sb store.Sandbox, reason string) (bool, error) {
+	if leases, ok := s.cfg.Store.(store.LeaseStore); ok {
+		mark := destroyMark(sb.ID)
+		free, err := leases.AcquireLease(ctx, mark, markLost, heldCheckTimeout, time.Now())
+		if err != nil || !free {
+			return false, err
+		}
+		defer leases.ReleaseLease(context.WithoutCancel(ctx), mark, markLost)
+	}
+	marked, err := s.cfg.Store.MarkSandboxLost(ctx, sb.ID, reason)
+	if marked {
+		s.usage(ctx, sb, "lost")
+	}
+	return marked, err
+}
+
+// logUnknown logs, once each, the sandboxes a node holds without a record.
+// They are left alone: the operator decides.
+func (s *Server) logUnknown(nodeID string, ids []string) {
+	s.heldMu.Lock()
+	defer s.heldMu.Unlock()
+	before := s.heldUnknown[nodeID]
+	if len(ids) == 0 {
+		delete(s.heldUnknown, nodeID)
+		return
+	}
+	for _, id := range ids {
+		if !before[id] {
+			s.log.Warn("the node holds a sandbox the gateway has no record of", "node", nodeID, "sandbox", id)
+		}
+	}
+	s.heldUnknown[nodeID] = idSet(ids)
+}
+
+func idSet(ids []string) map[string]bool {
+	m := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		m[id] = true
+	}
+	return m
+}

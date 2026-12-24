@@ -1,0 +1,105 @@
+# Safepit
+
+> Single static Go binary (`sp`) for self-hosted, NIC-less Firecracker and gVisor sandboxes for AI agents. Open-source (Apache 2.0): free for personal, commercial, and production use on your own servers.
+
+## Architecture Summary
+
+- **Binary:** `sp` bundles gateway (`--role=gateway`), node daemon (`--role=node`), combined server (`--role=all`, default), worker join (`sp join`), one-shot runner (`sp run`), and remote CLI. Each sandbox runs a static `/sbin/guest-agent`.
+- **Runtimes (`--runtime=auto|firecracker|gvisor|local`):** Firecracker v1.16+ with `jailer` (chroot, dedicated uid/gid, cgroup v2 `cpu.max`/`memory.max`, NIC-less over `virtio-vsock`), gVisor `runsc` (`--network=none`, bind-mounted Unix sockets), `local` (dev only, no isolation; `--runtime=auto` on Linux refuses to fall back to `local`).
+- **State & Snapshots:** SQLite (`sqlite:<data-dir>/safepit.db`) and local disk snapshots by default; optional Postgres (`postgres://...`) and S3 (`s3://bucket/prefix?endpoint=...`). Same-VPS gateway HA via `--role=gateway --ha --reuse-port` on shared SQLite.
+- **Multi-node:** Worker hosts run `SAFEPIT_JOIN_TOKEN=<tok> sp join <gateway-url>` over an outbound parked HTTP/1.1 tunnel (no open inbound ports required on workers).
+
+## CLI (`sp`)
+
+Remote CLI reads `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPIT_API_KEY` (or saved config from `sp login`).
+
+### Server, Cluster & Host Checks
+- `sp doctor [--json] [--data-dir D] [--runtime auto|firecracker|gvisor|local] [--no-jailer]` — read-only host check (`/dev/kvm`, `firecracker`, `jailer`, `/dev/vhost-vsock`, `runsc`, cgroups v2, `data-dir` >=5 GiB free, `reflink`, `vmlinux`, template rootfs; no `/dev/net/tun` required).
+- `sp server [--role all|gateway|node] [--listen :8080] [--data-dir D] [--public-url URL] [--domain D] [--store DSN] [--snapshots SPEC] [--tls auto|acme|files|off] [--ha] [--reuse-port]`
+- `SAFEPIT_JOIN_TOKEN=<tok> sp join <gateway-url> [--data-dir D] [--runtime auto|firecracker|gvisor]`
+- `sp key create [--owner O] [--name N] [--allow HOSTS] [--preset NAME] [--secret NAMES] [--max-concurrent N] [--idle-pause D] [--idle-delete D] [--max-ttl D]`
+- `sp key ls | set <id> [limits|--no-policy] | revoke <id>`
+- `sp secret set <name> --provider NAME | --bind HOST=HEADER[:FORMAT] [--env NAMES] [--placeholder TEXT]` (value read from stdin, encrypted at rest)
+- `sp secret ls | rm <name> [--force]`
+- `sp token create [--ttl 24h] [--max-uses N] | ls | revoke <id>`
+- `sp node ls | rotate <id> | revoke <id>`
+
+### Client Commands
+- `sp login [--url URL]` — save and verify API key (`0600` config).
+- `sp create [--template NAME] [--timeout D] [-e K=V]... [--env-file PATH]... [--secret NAMES]... [--agent-auth NAMES]... [--allow HOSTS] [--preset NAME] [--vcpus N] [--memory SIZE] [--disk SIZE] [--metadata K=V]... [--json]`
+- `sp ls [--json | -q]`
+- `sp exec [-it] [-i] [--user U] [--cwd DIR] [-e K=V]... [--timeout D] <id> -- <cmd...>` (or `--shell 'cmd' <id>`)
+- `sp shell [--user U] [--cwd DIR] [-e K=V]... <id>` — interactive PTY.
+- `sp desktop [--stop] <id>` — starts/stops XFCE + noVNC on `desktop` template (port 6080, user `dev`) and prints token-gated preview URL.
+- `sp tunnel [--ssh] [--identity KEY] [--listen ADDR] <id>[.safepit] <port>` — authenticated TCP tunnel to `127.0.0.1:<port>` in the sandbox, over the gateway's WebSocket (no published port, no NIC), on stdin/stdout (OpenSSH `ProxyCommand`) or on a loopback address (`--listen 127.0.0.1:8022`; others are refused). Wakes a paused sandbox and keeps it awake while open; closes within 30 s of the key's revocation. `--ssh` runs `dev-ssh start` first (`coding-agent` and `desktop` only).
+- `sp ssh-config [--print | --install [--config FILE]]` — `Host *.safepit` block (`--print` is the default; `--install` writes it to `~/.ssh/config` between `# safepit start` / `# safepit end`, idempotent): `ProxyCommand <abs sp> tunnel --ssh %h 22`, `User dev`, key `~/.ssh/safepit_ed25519` (made once), known hosts `~/.ssh/safepit_known_hosts`. Then `ssh <id>.safepit`. Meant for VS Code Remote-SSH, Cursor, Zed and T3 Code too, none of them tried yet; they need `sp login`, as they don't see the shell's variables.
+- `sp cp [-r] <src> <dst>` — copy files to/from `<id>:/path`.
+- `sp firewall get <id> | set [--allow HOSTS|--preset NAME|--add HOSTS|--remove HOSTS] <id>` — inspect or live-update egress allowlist without restart.
+- `sp agent login <claude|codex|opencode|agy> [--setup-token|--port-forward] | ls | logout <agent> [--force]`
+- `sp rm <id>...` — destroy sandboxes.
+- `sp run [flags] -- <cmd...>` — one-shot local sandbox without a running server.
+- `sp upgrade [--check] [version]` (alias `sp update`) — replace this `sp` with the latest or a given release on GitHub (checksum, atomic; refuses the binary of a systemd server).
+
+## MCP Endpoints
+
+Stateless Streamable HTTP (protocol `2026-07-28`, backward-compatible with `2025-11-25`..`2024-11-05`; `POST` JSON-RPC 2.0, no session state, HA-safe). Auth: `Authorization: Bearer <token>`.
+
+- **`POST /mcp`** — 9 tools bounded by API key policy: `create_sandbox`, `list_sandboxes`, `fork_sandbox`, `stop_sandbox`, `exec`, `read_file`, `write_file`, `list_files`, `get_preview_url`.
+- **`POST /mcp/{id}`** — 5 tools scoped to one sandbox: `exec`, `read_file`, `write_file`, `list_files`, `get_preview_url`.
+- **Single-sandbox MCP token:** `POST /v1/sandboxes/{id}/mcp-token` returns a token that can only call `/mcp/{id}` (cannot access REST API or other sandboxes).
+- **Security invariant:** No MCP tool can read or widen egress policies, secrets, or API key limits.
+
+## REST API (`/v1/...`)
+
+All routes require `Authorization: Bearer <api-key>` (except `GET /healthz`):
+
+- Sandboxes: `POST/GET /v1/sandboxes`, `GET/DELETE /v1/sandboxes/{id}`, `POST /v1/sandboxes/{id}/{pause|resume|fork}`, `GET/PUT/PATCH /v1/sandboxes/{id}/egress`, `GET /v1/sandboxes/{id}/preview/{port}`, `POST /v1/sandboxes/{id}/mcp-token`
+- Execution & terminal: `POST /v1/sandboxes/{id}/exec` (JSON or `Accept: text/event-stream` SSE), `GET /v1/sandboxes/{id}/pty` (WebSocket), `GET /v1/sandboxes/{id}/tunnel/{port}` (WebSocket TCP tunnel, half-close per direction), `GET /v1/sandboxes/{id}/status`, `GET /v1/sandboxes/{id}/procs`, `POST /v1/sandboxes/{id}/procs/{pid}/kill`
+- Files: `GET/PUT/DELETE /v1/sandboxes/{id}/files`, `GET /v1/sandboxes/{id}/files/list`
+- Metadata: `GET /v1/secrets` (names/bindings only, never values), `GET /v1/auth-profiles`, `PUT/DELETE /v1/auth-profiles/{agent}`, `POST /v1/auth-profiles/{agent}/{login-sandbox|commit}`
+- Previews: `<port>-<id>.safepit.<domain>` (HTTP + WebSocket; `preview_auth: "token"` gates access with HMAC `?safepit_token=`)
+
+## Templates
+
+Gateway seeds `base`, `coding-agent`, `docker`, and `desktop` at startup. Build images with `make rootfs ARCH=amd64|arm64 TEMPLATE=<name> [FORMAT=tar]` (`ext4` for Firecracker, `tar` for gVisor).
+
+- `base` (1 vCPU, 512 MiB) — minimal Debian slim + `/sbin/guest-agent` + Firecracker `kernel.config`.
+- `coding-agent` (2 vCPUs, 2 GiB) — `claude`, `codex`, `gemini`, `opencode`, `agy` + Node 24, Python 3.13, Go 1.27, Postgres 17, Redis (`dev-services start`), SSH (`<id>.safepit`, user `dev`).
+- `desktop` (4 vCPUs, 8 GiB, 20 GiB disk) — Ubuntu 24.04 + XFCE + noVNC (`sp desktop <id>`), Chrome, VS Code, Docker (Firecracker only), Postgres 16, Redis, all coding agents, SSH (`<id>.safepit`); non-root `dev` user (`--user dev`).
+- `docker` (2 vCPUs, 4 GiB, 20 GiB disk; **Firecracker only**) — Docker Engine 29.10, Buildx, Compose (`dev-docker start`). `docker compose` wrapper automatically appends service names, container names, and network aliases to `NO_PROXY` so Compose apps run unmodified behind the egress proxy. Containers hitting credential-injected hosts must trust `/etc/safepit/ca.pem`.
+- `playwright` (⬜ starter spec) — headless Chromium + Playwright.
+- `android-apksim` (⬜ starter spec) — `aglose/apksim` + `adb` + `apksim serve` (headless APKs without emulator/GPU, no Google Play Services).
+
+## Secrets, Auth Profiles & Egress
+
+- **Default egress:** deny-all + private/loopback/link-local/metadata IP blocking with DNS pinning.
+- **Presets (`--preset`):** `coding` (`registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `github.com`, `api.github.com`, `codeload.github.com`), `anthropic`, `openai`, `gemini`, `openrouter`, `claude-sub`, `codex-sub`, `copilot-sub`, `agy-sub`.
+- **Secret providers (`sp secret set <name> --provider <p>`):** `anthropic`, `openai`, `gemini`, `openrouter`, `github` (binds API Bearer + git HTTPS Basic). Proxy injects real secrets over HTTPS only; VM receives placeholder env var (`sp-proxy-managed`) and masks secret values in responses.
+- **Subscription auth (`sp agent login` / `--agent-auth`):** runs vendor's unmodified CLI login (`claude`, `codex`, `opencode`, `agy`); encrypted on gateway, mounted in-memory (`/run/safepit-auth`, excluded from snapshots). Runs as `root` only; code inside the sandbox can read the session; sandboxes with `--agent-auth` cannot be forked (`409`). Use `sp secret` for untrusted code.
+
+## Status (v0.1, pre-production)
+
+- Tested on macOS (`local`) and Linux arm64 (`runsc`, nested-KVM Firecracker 1.19, emulated arm64 Firecracker).
+- Not yet booted on bare-metal KVM or `linux/amd64`; S3 tested against fake only; ACME not tested against live CA; k3s manifests not applied to a cluster; no public binaries, container image (`ghcr.io/danutu89/safepit`) or SDK packages yet (`make release`, `make image`, `scripts/pack-sdks.sh`).
+
+## Docs
+
+- [README.md](./README.md): overview, comparison, quickstart, license
+- [docs/README.md](./docs/README.md): documentation index
+- [docs/API.md](./docs/API.md): REST API, MCP protocol, internal contracts
+- [docs/CLI.md](./docs/CLI.md): all `sp` commands, key limits, secrets, `sp agent`
+- [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md): NIC-less vsock model, runtimes, egress proxy, multi-VPS tunnel, k3s
+- [docs/INSTALL.md](./docs/INSTALL.md): `make release`, installer, systemd units, `sp doctor`, the CLI on macOS/Linux with `scripts/install-cli.sh`, personal server with `scripts/selfhost.sh` (SSH tunnel or Tailscale)
+- [docs/CONFIGURATION.md](./docs/CONFIGURATION.md): `sp server` flags, same-VPS HA on shared SQLite
+- [docs/SDK.md](./docs/SDK.md): TypeScript (`sdk/typescript`, npm `@safepit/sdk`) and Python (`sdk/python`, PyPI `safepit-sdk`) SDKs, published with the first release on GitHub, not yet
+- [docs/TLS.md](./docs/TLS.md): `--tls=auto|acme|files|off`, preview certificates
+- [docs/TOKENS.md](./docs/TOKENS.md): API keys, join tokens, node token rotation
+- [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md): layout, build targets, dependencies
+- [docs/TESTING.md](./docs/TESTING.md): test suite, fuzzing, sequence tests
+- [docs/PERFORMANCE.md](./docs/PERFORMANCE.md): measurements and optimizations
+- [docs/COMPARISON.md](./docs/COMPARISON.md): benchmarks vs E2B Embed, microsandbox, OpenSandbox
+- [docs/ROADMAP.md](./docs/ROADMAP.md): component verification status and known limits
+- [templates/README.md](./templates/README.md): template specs and `make rootfs`
+- [examples/README.md](./examples/README.md): MCP configs, egress profiles, multi-VPS walkthrough
+- [SECURITY.md](./SECURITY.md): threat model and vulnerability disclosure
+- [LICENSE](./LICENSE): Apache License 2.0

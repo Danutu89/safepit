@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-label="A terminal that creates a sandbox with Safepit, runs a command in it, lists it and removes it">
+  <style>
+    text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace; font-size: 21px; fill: #c9d1d9; white-space: pre; }
+    .t { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; font-weight: 700; font-size: 46px; fill: #f0f6fc; }
+    .p { fill: #f2a93b; } .o { fill: #8b949e; } .b { fill: #f0f6fc; }
+  </style>
+  <rect width="1280" height="640" rx="16" fill="#0d1117"/>
+  <text class="t" x="640" y="92" text-anchor="middle">Disposable, isolated computers for AI agents.</text>
+  <rect x="110" y="140" width="1060" height="440" rx="12" fill="#161b22" stroke="#30363d"/>
+  <circle cx="138" cy="166" r="6" fill="#30363d"/><circle cx="160" cy="166" r="6" fill="#30363d"/><circle cx="182" cy="166" r="6" fill="#30363d"/>
+  <line x1="110" y1="192" x2="1170" y2="192" stroke="#30363d"/>
+  <g transform="translate(142 0)">
+    <text y="234"><tspan class="p">$</tspan><tspan class="b"> ID=$(sp create --template base --timeout 30m)</tspan></text>
+    <text y="276"><tspan class="p">$</tspan><tspan class="b"> sp exec $ID -- echo "hello world"</tspan></text>
+    <text y="306" class="o">hello world</text>
+    <text y="348"><tspan class="p">$</tspan><tspan class="b"> sp cp up.txt $ID:/work/up.txt</tspan></text>
+    <text y="390"><tspan class="p">$</tspan><tspan class="b"> sp ls</tspan></text>
+    <text y="420" class="o" xml:space="preserve">ID                  STATE    TEMPLATE  NODE       AGE  EXPIRES</text>
+    <text y="450" class="o" xml:space="preserve">sbogxun5daad4rcird  running  base      my-laptop  0s   in 30m</text>
+    <text y="492"><tspan class="p">$</tspan><tspan class="b"> sp rm $ID</tspan></text>
+    <text y="534"><tspan class="p">$</tspan></text>
+    <rect x="22" y="517" width="12" height="22" fill="#f2a93b"/>
+  </g>
+</svg>

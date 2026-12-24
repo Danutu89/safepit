@@ -1,0 +1,1280 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	goruntime "runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/Danutu89/safepit/internal/proto"
+	"github.com/Danutu89/safepit/internal/snapshot"
+	"github.com/Danutu89/safepit/internal/transport"
+)
+
+const (
+	fcGuestCID    = 3
+	fcDefaultDisk = 4096 // MiB
+
+	fcAPITimeout     = 10 * time.Second
+	fcPollInterval   = 2 * time.Millisecond
+	fcDefaultChroot  = "/srv/jailer"
+	fcCgroupCPUPerV  = 100000
+	fcCgroupPeriod   = 100000
+	fcCgroupMemExtra = 64 // MiB of VMM overhead above guest memory
+
+	// First user and group of the jailed VMMs: above what distributions,
+	// useradd and systemd (containers, dynamic users) give out.
+	fcJailerFirstID = 0x70000000
+)
+
+// Process is a running VMM. The default starts firecracker or jailer via
+// os/exec; tests inject StartVMM and return a fake Process.
+type Process interface {
+	Kill() error
+	Wait() error
+}
+
+// Firecracker runs every sandbox as a NIC-less microVM (Firecracker v1.16+):
+//
+//   - one VM per sandbox, no network-interfaces at all;
+//   - one vsock device {guest_cid: 3, uds_path: <dir>/v.sock}: the host dials
+//     guest ports through it (CONNECT <port>, transport.DialFirecrackerVsock)
+//     and listens on <uds_path>_10001 for the guest's egress connections;
+//   - per-sandbox rootfs copied from <TemplatesDir>/<template>/rootfs.ext4
+//     (template "" = "base") and extended to Spec.DiskMiB;
+//   - snapshots: PATCH /vm Paused, PUT /snapshot/create {Full}, upload
+//     mem/vmstate/rootfs, then resume; restore: PUT /snapshot/load with
+//     vsock_override to the new sandbox's uds_path. The node fills the guest
+//     memory itself (see fcmem_linux.go); where it can't, Firecracker maps
+//     the file (mmap MAP_PRIVATE);
+//   - cpu_template follows the node's CPU (see hostCPUTemplate) and snapshots
+//     only restore on a host with the same template or, without one, the same
+//     CPU model (Restore refuses a differing manifest);
+//   - restores are serialized per node (restoreMu) because parallel snapshot
+//     loads on Proxmox nested KVM stall the L1 hypervisor.
+//
+// With Jailer set, each sandbox's chroot layout follows the jailer docs:
+// <JailerChrootBase>/<exec_file_name>/<id>/root is the host directory that
+// the jailed Firecracker sees as "/". Kernel, rootfs, snapshots, the API
+// socket and the vsock socket all live there; paths sent to the Firecracker
+// API are rooted at "/" and the host reaches the same files under the
+// chroot directory.
+type Firecracker struct {
+	Binary             string
+	Jailer             string
+	JailerUID          int    // first of a range: every sandbox gets a user of its own
+	JailerGID          int    // same, for the group
+	JailerChrootBase   string // default /srv/jailer
+	CgroupRoot         string // cgroup v2 mount the jailer puts VMMs under; default /sys/fs/cgroup
+	KernelPath         string
+	TemplatesDir       string
+	DataDir            string
+	CPUTemplate        string        // sent to Firecracker; empty where it has none for this CPU
+	HostCPU            string        // names the CPU snapshots are bound to when there is no template
+	FirecrackerVersion string        // set by NewFirecracker when `--version` works
+	BootTimeout        time.Duration // for a guest to answer once its VMM is configured; 0 is DefaultBootTimeout
+	TemplateSnapshots  bool          // Create restores the template's snapshot when there is one (see warm.go)
+
+	// StartVMM launches the VMM for a sandbox. apiSock is the host-side path
+	// of Firecracker's API socket, dir is the VMM's working directory (the
+	// sandbox dir without the jailer; empty when the jailer chroots the VMM)
+	// and args are the arguments for binary (or for Jailer when Jailer is
+	// set). nil uses the real firecracker/jailer.
+	StartVMM func(ctx context.Context, apiSock, dir string, args []string) (Process, error)
+
+	warm      fcWarm
+	restoreMu sync.Mutex
+	mu        sync.Mutex
+	insts     map[string]*fcInst
+	// slots holds every id in use, from before its VMM starts until nothing
+	// of it is left, with a small number no other id has meanwhile.
+	slots map[string]int
+	lock  *os.File
+}
+
+type fcInst struct {
+	id      string
+	spec    Spec
+	layout  fcLayout
+	proc    Process
+	started time.Time
+	paused  bool // guarded by Firecracker.mu
+
+	// ownMemory says that all of the guest's memory is the VMM's own: a page
+	// that it does not have is zero, not still in a file.
+	ownMemory bool
+
+	roomMu   sync.Mutex
+	memFiles int // memory files that its limit has room for
+}
+
+// fcLayout maps a sandbox's files between host paths and the paths the VMM
+// uses inside its (optional) chroot.
+type fcLayout struct {
+	sandboxDir string // host dir removed on Destroy
+	dir        string // host dir the VMM sees as "/" (== sandboxDir without jailer)
+	apiSock    string // host path of the API socket
+	apiArg     string // --api-sock argument
+	vsockArg   string // uds_path value for the vsock device
+	jailed     bool
+}
+
+// vmmPath is the path as the VMM sees it in API requests. With the jailer
+// every path is absolute inside the per-sandbox chroot. Without it, files
+// inside the sandbox dir use a relative path: Firecracker resolves them
+// against its working directory (the sandbox dir set by startVMM), and the
+// rootfs drive path is stored in snapshot vmstate and reopened on restore,
+// so relative "rootfs.ext4" lets every restore reopen its own copied rootfs
+// instead of the absolute path of the source sandbox.
+func (l fcLayout) vmmPath(name string) string {
+	if l.jailed {
+		return "/" + name
+	}
+	return name
+}
+
+func (l fcLayout) hostPath(name string) string { return filepath.Join(l.dir, name) }
+
+// NewFirecracker returns the runtime if this host can run it.
+func NewFirecracker(dataDir string) (*Firecracker, error) {
+	if err := KVMAvailable(); err != nil {
+		return nil, err
+	}
+	bin, err := exec.LookPath("firecracker")
+	if err != nil {
+		return nil, fmt.Errorf("runtime/firecracker: binary not in PATH: %w", err)
+	}
+	// The jailer names the chroot directory after the file behind a symlink.
+	if bin, err = filepath.EvalSymlinks(bin); err != nil {
+		return nil, fmt.Errorf("runtime/firecracker: %w", err)
+	}
+	f := &Firecracker{Binary: bin, DataDir: dataDir}
+	f.CPUTemplate, f.HostCPU = hostCPUTemplate()
+	if out, err := exec.Command(bin, "--version").Output(); err == nil {
+		if line := strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0]); line != "" {
+			f.FirecrackerVersion = line
+		}
+	}
+	return f, nil
+}
+
+// useJailer runs the VMMs under the jailer. A node that can't is refused: a
+// guest that breaks out of an unjailed VMM is the user of the node, which is
+// root on most servers.
+func (f *Firecracker) useJailer(euid int, mounts string) error {
+	refuse := func(why string) error {
+		return fmt.Errorf("runtime/firecracker: %s. The jailer keeps every VM in its own chroot, user and cgroup; "+
+			"--no-jailer (SAFEPIT_NO_JAILER=1) runs Firecracker without it, or choose another runtime with --runtime", why)
+	}
+	jailer, err := exec.LookPath("jailer")
+	if err != nil {
+		return refuse("jailer is not in PATH (it comes in the same release archive as firecracker)")
+	}
+	if euid != 0 {
+		return refuse("the jailer needs the node to run as root")
+	}
+	if f.CgroupRoot = writableCgroup2(mounts); f.CgroupRoot == "" {
+		return refuse("the jailer needs cgroup v2, which is not mounted writable on this machine")
+	}
+	// On a host that mixes v1 and v2 the controllers may belong to v1.
+	controllers, _ := os.ReadFile(filepath.Join(f.CgroupRoot, "cgroup.controllers"))
+	for _, c := range []string{"cpu", "memory"} {
+		if !slices.Contains(strings.Fields(string(controllers)), c) {
+			return refuse("the jailer needs the " + c + " controller of cgroup v2, which " + f.CgroupRoot + " does not have")
+		}
+	}
+	f.Jailer = jailer
+	f.JailerUID, f.JailerGID = fcJailerFirstID, fcJailerFirstID
+	f.JailerChrootBase = f.DataDir
+	return nil
+}
+
+// mountEscape is how the kernel writes a space, a tab, a newline or a backslash.
+var mountEscape = regexp.MustCompile(`\\[0-3][0-7][0-7]`)
+
+// writableCgroup2 finds where /proc/mounts has a cgroup v2 that isn't read-only.
+func writableCgroup2(mounts string) string {
+	for line := range strings.Lines(mounts) {
+		if m := strings.Split(line, " "); len(m) > 3 && m[2] == "cgroup2" && !slices.Contains(strings.Split(m[3], ","), "ro") {
+			return mountEscape.ReplaceAllStringFunc(m[1], func(e string) string {
+				c, _ := strconv.ParseUint(e[1:], 8, 8)
+				return string([]byte{byte(c)})
+			})
+		}
+	}
+	return ""
+}
+
+// jailIDs are the user and group of a jailed sandbox.
+func (f *Firecracker) jailIDs(id string) (uid, gid int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.JailerUID + f.slots[id], f.JailerGID + f.slots[id]
+}
+
+// giveToVMM lets the jailed VMM of a sandbox use a file in its jail.
+func (f *Firecracker) giveToVMM(l fcLayout, id, name string) error {
+	if !l.jailed {
+		return nil
+	}
+	uid, gid := f.jailIDs(id)
+	return os.Lchown(l.hostPath(name), uid, gid)
+}
+
+// cgroup is where the jailer puts the VMM of a sandbox.
+func (f *Firecracker) cgroup(id string) string {
+	return filepath.Join(f.cgroupRoot(), filepath.Base(f.Binary), id)
+}
+
+func (f *Firecracker) cgroupRoot() string {
+	if f.CgroupRoot != "" {
+		return f.CgroupRoot
+	}
+	return "/sys/fs/cgroup"
+}
+
+// KVMAvailable reports whether /dev/kvm can be opened read-write.
+func KVMAvailable() error {
+	f, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0)
+	if err != nil {
+		return fmt.Errorf("runtime: /dev/kvm unavailable: %w", err)
+	}
+	return f.Close()
+}
+
+func (f *Firecracker) Name() string { return "firecracker" }
+
+// CPUTemplateName reports the CPU template snapshots are bound to, or the host
+// CPU model without one (nodes report it so the gateway can schedule
+// cross-node restores/fork).
+func (f *Firecracker) CPUTemplateName() string {
+	if f.CPUTemplate != "" {
+		return f.CPUTemplate
+	}
+	return f.HostCPU
+}
+
+func (f *Firecracker) chrootBase() string {
+	if f.JailerChrootBase != "" {
+		return f.JailerChrootBase
+	}
+	return fcDefaultChroot
+}
+
+func (f *Firecracker) layout(id string) fcLayout {
+	if f.Jailer != "" {
+		sandboxDir := filepath.Join(f.chrootBase(), filepath.Base(f.Binary), id)
+		root := filepath.Join(sandboxDir, "root")
+		return fcLayout{
+			sandboxDir: sandboxDir,
+			dir:        root,
+			apiSock:    filepath.Join(root, "api.sock"),
+			apiArg:     "/api.sock",
+			vsockArg:   "/v.sock",
+			jailed:     true,
+		}
+	}
+	dir := filepath.Join(f.DataDir, id)
+	v := filepath.Join(dir, "v.sock")
+	return fcLayout{
+		sandboxDir: dir,
+		dir:        dir,
+		apiSock:    filepath.Join(dir, "api.sock"),
+		apiArg:     filepath.Join(dir, "api.sock"),
+		vsockArg:   v,
+	}
+}
+
+func (f *Firecracker) vsockPath(id string) string {
+	return f.layout(id).hostPath("v.sock")
+}
+
+// EgressListen implements EgressBinder: the guest's vsock connections to
+// port 10001 arrive on the host socket <uds_path>_10001.
+func (f *Firecracker) EgressListen(id string) (net.Listener, error) {
+	if err := checkID(id); err != nil {
+		return nil, fmt.Errorf("runtime/firecracker: %w", err)
+	}
+	l := f.layout(id)
+	if err := os.MkdirAll(l.dir, 0o700); err != nil {
+		return nil, fmt.Errorf("runtime/firecracker: egress dir: %w", err)
+	}
+	f.mu.Lock()
+	_, reserved := f.slots[id]
+	f.mu.Unlock()
+	path := l.hostPath("v.sock") + "_10001"
+	_ = os.Remove(path)
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		if !reserved {
+			_ = os.RemoveAll(l.sandboxDir)
+		}
+		return nil, fmt.Errorf("runtime/firecracker: egress listen: %w", err)
+	}
+	// Before Create the user is not known yet; launch does it then.
+	if reserved {
+		if err := f.giveToVMM(l, id, "v.sock_10001"); err != nil {
+			ln.Close()
+			return nil, fmt.Errorf("runtime/firecracker: egress listen: %w", err)
+		}
+	}
+	return ln, nil
+}
+
+func effectiveVCPUs(spec Spec) int {
+	if spec.VCPUs > 0 {
+		return spec.VCPUs
+	}
+	return proto.DefaultVCPUs
+}
+
+func effectiveMemoryMiB(spec Spec) int {
+	if spec.MemoryMiB > 0 {
+		return spec.MemoryMiB
+	}
+	return proto.DefaultMemoryMiB
+}
+
+func effectiveDiskMiB(spec Spec) int {
+	if spec.DiskMiB > 0 {
+		return spec.DiskMiB
+	}
+	return fcDefaultDisk
+}
+
+func templateName(spec Spec) string {
+	if spec.Template != "" {
+		return spec.Template
+	}
+	return "base"
+}
+
+// bootArgs is the kernel command line. A template's VM has no name of its own:
+// all the sandboxes made from it can read what it says.
+func (f *Firecracker) bootArgs(id string, template bool) string {
+	if template {
+		id = "template"
+	}
+	// Every character on the serial port is an exit of the VM, so the guest
+	// kernel writes only its errors there (quiet), and a panic.
+	args := "console=ttyS0 quiet reboot=k panic=1 init=/sbin/guest-agent safepit.hostname=" + id + " safepit.resize=1"
+	if template {
+		args += " safepit.template=1"
+	}
+	if goruntime.GOARCH == "amd64" {
+		args += " pci=off"
+	}
+	return args
+}
+
+// jailerCgroupLimits are the cgroup v2 values passed to the jailer: one full
+// CPU period per vCPU and guest memory plus VMM overhead.
+func jailerCgroupLimits(spec Spec) [][2]string {
+	return [][2]string{
+		{"cpu.max", fmt.Sprintf("%d %d", effectiveCPUQuota(spec), fcCgroupPeriod)},
+		{"memory.max", strconv.FormatInt(effectiveMemoryLimitBytes(spec), 10)},
+	}
+}
+
+// vmmCommand returns the binary, working directory and arguments that launch
+// a sandbox's VMM. Without the jailer the VMM runs with its working
+// directory set to the sandbox directory, so API file paths stay relative to
+// the sandbox (notably the rootfs drive path stored in a snapshot). With the
+// jailer the process enters its own chroot instead and the directory is "".
+func (f *Firecracker) vmmCommand(l fcLayout, spec Spec) (string, string, []string) {
+	dir := l.dir
+	if l.jailed {
+		dir = ""
+	}
+	if f.Jailer == "" {
+		return f.Binary, dir, []string{"--api-sock", l.apiArg}
+	}
+	uid, gid := f.jailIDs(spec.ID)
+	args := []string{
+		"--id", spec.ID,
+		"--exec-file", f.Binary,
+		"--uid", strconv.Itoa(uid),
+		"--gid", strconv.Itoa(gid),
+		"--chroot-base-dir", f.chrootBase(),
+		"--cgroup-version", "2",
+	}
+	for _, c := range jailerCgroupLimits(spec) {
+		args = append(args, "--cgroup", c[0]+"="+c[1])
+	}
+	// Extra arguments after "--" are forwarded to Firecracker. The jailer
+	// passes --id itself.
+	args = append(args, "--", "--api-sock", l.apiArg)
+	return f.Jailer, dir, args
+}
+
+func (f *Firecracker) startVMM(ctx context.Context, apiSock, dir, bin string, args []string) (Process, error) {
+	if f.StartVMM != nil {
+		return f.StartVMM(ctx, apiSock, dir, args)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// The VMM outlives the Create call, so it is deliberately not tied to ctx.
+	cmd := exec.Command(bin, args...)
+	cmd.Dir = dir
+	cmd.Env = []string{} // the node's may hold secrets
+	p := &execProcess{cmd: cmd, done: make(chan struct{})}
+	// The guest's serial console comes out here.
+	cmd.Stdout = &p.console
+	cmd.Stderr = &p.console
+	cmd.WaitDelay = time.Second
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("runtime/firecracker: start %s: %w", bin, err)
+	}
+	go func() {
+		p.err = cmd.Wait()
+		close(p.done)
+	}()
+	return p, nil
+}
+
+type fcMachineConfig struct {
+	VCPUCount   int    `json:"vcpu_count"`
+	MemSizeMiB  int    `json:"mem_size_mib"`
+	CPUTemplate string `json:"cpu_template,omitempty"`
+	HugePages   string `json:"huge_pages,omitempty"`
+}
+
+type fcBootSource struct {
+	KernelImagePath string `json:"kernel_image_path"`
+	BootArgs        string `json:"boot_args"`
+}
+
+type fcDrive struct {
+	DriveID      string `json:"drive_id"`
+	PathOnHost   string `json:"path_on_host"`
+	IsRootDevice bool   `json:"is_root_device"`
+	IsReadOnly   bool   `json:"is_read_only"`
+}
+
+type fcVsock struct {
+	GuestCID uint32 `json:"guest_cid"`
+	UDSPath  string `json:"uds_path"`
+}
+
+type fcAction struct {
+	ActionType string `json:"action_type"`
+}
+
+type fcVMState struct {
+	State string `json:"state"`
+}
+
+type fcSnapshotCreate struct {
+	SnapshotType string `json:"snapshot_type"`
+	SnapshotPath string `json:"snapshot_path"`
+	MemFilePath  string `json:"mem_file_path"`
+	Sync         *bool  `json:"sync_snapshot_files,omitempty"`
+}
+
+type fcMemBackend struct {
+	BackendType string `json:"backend_type"`
+	BackendPath string `json:"backend_path"`
+}
+
+type fcSnapshotLoad struct {
+	SnapshotPath  string       `json:"snapshot_path"`
+	MemBackend    fcMemBackend `json:"mem_backend"`
+	ResumeVM      bool         `json:"resume_vm"`
+	HugePages     string       `json:"huge_pages,omitempty"`
+	VsockOverride *fcVsock     `json:"vsock_override,omitempty"`
+}
+
+// reserve claims an id, with the lowest free slot.
+func (f *Firecracker) reserve(id string) error {
+	if err := checkID(id); err != nil {
+		return fmt.Errorf("runtime/firecracker: %w", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.slots[id]; ok {
+		return fmt.Errorf("runtime/firecracker: sandbox %s already exists", id)
+	}
+	used := make(map[int]bool, len(f.slots))
+	for _, n := range f.slots {
+		used[n] = true
+	}
+	n := 0
+	for used[n] {
+		n++
+	}
+	if f.slots == nil {
+		f.slots = map[string]int{}
+	}
+	f.slots[id] = n
+	return nil
+}
+
+// remove stops a sandbox's VMM and deletes what it had on the host. The id
+// stays reserved when that fails: something may still be running or using the
+// files.
+func (f *Firecracker) remove(l fcLayout, id string, proc Process) error {
+	if proc != nil {
+		_ = proc.Kill()
+		_ = proc.Wait()
+	}
+	if l.jailed {
+		// The jailer never removes the cgroup it makes.
+		if err := removeCgroup(f.cgroup(id)); err != nil {
+			return fmt.Errorf("runtime/firecracker: %w", err)
+		}
+	}
+	if err := os.RemoveAll(l.sandboxDir); err != nil {
+		return fmt.Errorf("runtime/firecracker: remove sandbox %s: %w", id, err)
+	}
+	f.mu.Lock()
+	delete(f.insts, id)
+	delete(f.slots, id)
+	f.mu.Unlock()
+	return nil
+}
+
+// launch starts a VMM for a new sandbox: prepare puts its files in place,
+// configure drives the API until the guest runs, answer waits until it is ready
+// for the node. When any step fails nothing
+// is left behind, including what EgressListen made for the id. When that can't
+// be done either, the sandbox stays known, for Destroy and Close.
+func (f *Firecracker) launch(ctx context.Context, spec Spec, prepare func(fcLayout) error, configure func(context.Context, *fcInst, *fcClient) error, answer func(context.Context) error) (*Instance, error) {
+	if err := f.reserve(spec.ID); err != nil {
+		return nil, err
+	}
+	l := f.layout(spec.ID)
+	var proc Process
+	inst := &fcInst{id: spec.ID, spec: spec, layout: l}
+	register := func() *fcInst {
+		inst.proc, inst.started = proc, time.Now()
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.insts == nil {
+			f.insts = map[string]*fcInst{}
+		}
+		f.insts[spec.ID] = inst
+		return inst
+	}
+	fail := func(err error) (*Instance, error) {
+		rmErr := f.remove(l, spec.ID, proc)
+		if rmErr != nil {
+			register()
+		}
+		return nil, errors.Join(err, rmErr)
+	}
+	if err := os.MkdirAll(l.dir, 0o700); err != nil {
+		return fail(err)
+	}
+	if err := prepare(l); err != nil {
+		return fail(err)
+	}
+	if err := f.giveToVMM(l, spec.ID, "v.sock_10001"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fail(fmt.Errorf("runtime/firecracker: egress socket: %w", err))
+	}
+	bin, dir, args := f.vmmCommand(l, spec)
+	var err error
+	if proc, err = f.startVMM(ctx, l.apiSock, dir, bin, args); err != nil {
+		proc = nil
+		return fail(err)
+	}
+	// A VMM that exits, because of its configuration or of a guest that cannot
+	// boot, ends every wait below.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if ep, ok := proc.(*execProcess); ok {
+		boot := fail
+		fail = func(err error) (*Instance, error) {
+			select {
+			case <-ep.done:
+				err = fmt.Errorf("runtime/firecracker: the VMM of %s exited: %v", spec.ID, ep.err)
+			default:
+			}
+			_, err = boot(err)
+			if out := ep.console.String(); out != "" {
+				err = fmt.Errorf("%w; the VM said: %s", err, out)
+			}
+			return nil, err
+		}
+		go func() {
+			select {
+			case <-ep.done:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+	}
+	if err := waitAPIReady(ctx, l.apiSock, fcAPITimeout); err != nil {
+		return fail(err)
+	}
+	api := newFCClient(l.apiSock)
+	inst.proc = proc
+	err = configure(ctx, inst, api)
+	api.close()
+	if err != nil {
+		return fail(err)
+	}
+	if err := answer(ctx); err != nil {
+		return fail(err)
+	}
+	return &Instance{ID: spec.ID, Runtime: f.Name(), StartedAt: register().started}, nil
+}
+
+// Create makes a sandbox from its template's snapshot, or boots it.
+func (f *Firecracker) Create(ctx context.Context, spec Spec) (*Instance, error) {
+	if dir, release := f.useWarm(spec); release != nil {
+		return f.createFromTemplate(ctx, spec, dir, release)
+	}
+	return f.boot(ctx, spec, false)
+}
+
+// boot starts a sandbox, or the VM of a template snapshot: copy the template
+// rootfs, start the VMM, configure it over the API (no network interface),
+// start the instance and wait until the guest-agent answers /healthz.
+func (f *Firecracker) boot(ctx context.Context, spec Spec, template bool) (*Instance, error) {
+	prepare := func(l fcLayout) error {
+		if f.KernelPath == "" {
+			return errors.New("runtime/firecracker: KernelPath is not configured")
+		}
+		if f.TemplatesDir == "" {
+			return errors.New("runtime/firecracker: TemplatesDir is not configured")
+		}
+		rootfs, rootfsDst := filepath.Join(f.TemplatesDir, templateName(spec), "rootfs.ext4"), l.hostPath("rootfs.ext4")
+		if _, err := os.Stat(rootfs); errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("runtime/firecracker: %w: %w", &NoTemplateError{templateName(spec)}, err)
+		}
+		if err := cloneOrCopy(rootfs, rootfsDst); err != nil {
+			return fmt.Errorf("runtime/firecracker: rootfs copy: %w", err)
+		}
+		// Never cut the image: that would destroy its filesystem.
+		st, err := os.Stat(rootfsDst)
+		if err != nil {
+			return fmt.Errorf("runtime/firecracker: rootfs: %w", err)
+		}
+		if size := int64(effectiveDiskMiB(spec)) << 20; size > st.Size() {
+			if err := os.Truncate(rootfsDst, size); err != nil {
+				return fmt.Errorf("runtime/firecracker: rootfs quota: %w", err)
+			}
+		}
+		if err := os.Chmod(rootfsDst, 0o600); err != nil {
+			return fmt.Errorf("runtime/firecracker: chmod rootfs: %w", err)
+		}
+		if l.jailed {
+			if err := f.stageKernel(l, spec.ID); err != nil {
+				return err
+			}
+		}
+		if err := f.giveToVMM(l, spec.ID, "rootfs.ext4"); err != nil {
+			return fmt.Errorf("runtime/firecracker: chown rootfs: %w", err)
+		}
+		return nil
+	}
+	configure := func(ctx context.Context, in *fcInst, api *fcClient) error {
+		l := in.layout
+		in.ownMemory = true
+		for _, c := range []struct {
+			path string
+			body any
+		}{
+			{"/machine-config", fcMachineConfig{
+				VCPUCount:   effectiveVCPUs(spec),
+				MemSizeMiB:  effectiveMemoryMiB(spec),
+				CPUTemplate: f.CPUTemplate,
+				HugePages:   f.hugePages(effectiveMemoryMiB(spec)),
+			}},
+			{"/boot-source", fcBootSource{KernelImagePath: f.kernelImagePath(l), BootArgs: f.bootArgs(spec.ID, template)}},
+			{"/drives/rootfs", fcDrive{DriveID: "rootfs", PathOnHost: l.vmmPath("rootfs.ext4"), IsRootDevice: true}},
+			{"/vsock", fcVsock{GuestCID: fcGuestCID, UDSPath: l.vsockArg}},
+			{"/actions", fcAction{ActionType: "InstanceStart"}},
+		} {
+			if err := api.put(ctx, c.path, c.body); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return f.launch(ctx, spec, prepare, configure, func(ctx context.Context) error { return f.waitGuest(ctx, spec.ID) })
+}
+
+// kernelImagePath is the kernel path passed to /boot-source: absolute inside
+// a jailer chroot (staged there), or the host KernelPath when not jailed.
+func (f *Firecracker) kernelImagePath(l fcLayout) string {
+	if l.jailed {
+		return l.vmmPath("kernel")
+	}
+	return f.KernelPath
+}
+
+// stageKernel puts a copy (or hard link) of the kernel into the jail root so
+// the jailed Firecracker can read it.
+func (f *Firecracker) stageKernel(l fcLayout, id string) error {
+	src := f.KernelPath
+	dst := l.hostPath("kernel")
+	if err := cloneOrCopy(src, dst); err != nil {
+		return fmt.Errorf("runtime/firecracker: stage kernel: %w", err)
+	}
+	if err := os.Chmod(dst, 0o600); err != nil {
+		return err
+	}
+	if err := f.giveToVMM(l, id, "kernel"); err != nil {
+		return fmt.Errorf("runtime/firecracker: chown kernel: %w", err)
+	}
+	return nil
+}
+
+func (f *Firecracker) waitGuest(ctx context.Context, id string) error {
+	err := waitStarted(ctx, f.BootTimeout, fcPollInterval, func(ctx context.Context) (net.Conn, error) {
+		return f.Dial(ctx, id, proto.VsockControlPort)
+	})
+	if err != nil {
+		return fmt.Errorf("runtime/firecracker: guest %s did not answer /healthz: %w", id, err)
+	}
+	return nil
+}
+
+// hugePages asks the host kernel for 2 MiB pages under the guest's memory. The
+// first touch of a page leaves the VM, which costs microseconds on bare metal
+// and over 100 µs where the host is a VM itself: 512 times fewer of them is
+// most of a boot. Transparent needs no pool and falls back to small pages.
+func (f *Firecracker) hugePages(memMiB int) string {
+	if memMiB%2 == 0 && f.versionAtLeast(1, 17) {
+		return "Transparent"
+	}
+	return ""
+}
+
+// versionAtLeast is false for a version that is not known.
+func (f *Firecracker) versionAtLeast(major, minor int) bool {
+	_, v, _ := strings.Cut(f.FirecrackerVersion, " v")
+	var ma, mi int
+	if n, _ := fmt.Sscanf(v, "%d.%d", &ma, &mi); n != 2 {
+		return false
+	}
+	return ma > major || ma == major && mi >= minor
+}
+
+func (f *Firecracker) get(id string) (*fcInst, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	in, ok := f.insts[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return in, nil
+}
+
+// Dial is real: it is just Firecracker's vsock handshake on a Unix socket.
+func (f *Firecracker) Dial(ctx context.Context, id string, port uint32) (net.Conn, error) {
+	c, err := dialGuestSocket(ctx, f.vsockPath(id))
+	if err != nil {
+		return nil, err
+	}
+	return transport.FirecrackerHandshake(ctx, c, port)
+}
+
+func (f *Firecracker) apiFor(id string) (*fcInst, *fcClient, error) {
+	in, err := f.get(id)
+	if err != nil {
+		return nil, nil, err
+	}
+	return in, newFCClient(in.layout.apiSock), nil
+}
+
+func (f *Firecracker) setVMState(ctx context.Context, api *fcClient, state string) error {
+	return api.patch(ctx, "/vm", fcVMState{State: state})
+}
+
+func (f *Firecracker) Pause(ctx context.Context, id string) error {
+	return f.setPaused(ctx, id, true)
+}
+
+func (f *Firecracker) Resume(ctx context.Context, id string) error {
+	return f.setPaused(ctx, id, false)
+}
+
+func (f *Firecracker) setPaused(ctx context.Context, id string, paused bool) error {
+	in, api, err := f.apiFor(id)
+	if err != nil {
+		return err
+	}
+	defer api.close()
+	state := "Resumed"
+	if paused {
+		state = "Paused"
+	}
+	if err := f.setVMState(ctx, api, state); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	in.paused = paused
+	f.mu.Unlock()
+	return nil
+}
+
+// roomForMemoryFile lets the VMM of a paused VM write its memory file. The page
+// cache of that file counts for its cgroup next to the guest's memory, and on a
+// disk that is slow to take it the kernel would kill the VMM. Call the result
+// once the file is gone.
+func (f *Firecracker) roomForMemoryFile(in *fcInst) (restore func()) {
+	if !in.layout.jailed {
+		return func() {}
+	}
+	// A fork reads its file while the source runs, and may be forked, again.
+	add := func(n int) error {
+		in.roomMu.Lock()
+		defer in.roomMu.Unlock()
+		in.memFiles += n
+		fh, err := os.OpenFile(filepath.Join(f.cgroup(in.id), "memory.max"), os.O_WRONLY, 0) // not one of our making
+		if err != nil {
+			return err
+		}
+		limit := effectiveMemoryLimitBytes(in.spec) + int64(in.memFiles*effectiveMemoryMiB(in.spec))<<20
+		_, err = fh.WriteString(strconv.FormatInt(limit, 10))
+		return errors.Join(err, fh.Close())
+	}
+	_ = add(1) // without it the snapshot may still succeed
+	return sync.OnceFunc(func() {
+		if err := add(-1); err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENODEV) {
+			slog.Error("the memory limit of a sandbox is still raised", "sandbox", in.id, "err", err)
+		}
+	})
+}
+
+// freeze pauses a VM and has its VMM write snap.state and snap.mem in its
+// directory. thaw lets the VM run again, unless it was paused before; it is to
+// be called even after an error.
+func (f *Firecracker) freeze(ctx context.Context, in *fcInst, api *fcClient) (thaw func() error, err error) {
+	thaw = func() error { return nil }
+	f.mu.Lock()
+	paused := in.paused
+	f.mu.Unlock()
+	if !paused {
+		thaw = func() error {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fcAPITimeout)
+			defer cancel()
+			return f.setVMState(ctx, api, "Resumed")
+		}
+		if err := f.setVMState(ctx, api, "Paused"); err != nil {
+			return thaw, err
+		}
+	}
+	// Restore left its own here; the VMM may still have them mapped, which the
+	// removal does not disturb.
+	removeSnapshot(in.layout)
+	return thaw, f.writeSnapshot(ctx, in, api)
+}
+
+// writeSnapshot has the VMM of a paused VM write snap.state and snap.mem in its
+// directory. The files are only passed on: whoever keeps one syncs its own copy.
+//
+// A Diff snapshot of a VM that tracks no dirty pages has the pages that its VMM
+// has in memory, and holes for the others. When those are all zero this is the
+// whole memory, without writing out what the guest never touched: a few times
+// less for a small guest. A page in swap is left out too. It stays there while
+// the VM is paused, so it is enough to look afterwards and take a Full one then.
+func (f *Firecracker) writeSnapshot(ctx context.Context, in *fcInst, api *fcClient) error {
+	req := fcSnapshotCreate{
+		SnapshotType: "Full",
+		SnapshotPath: in.layout.vmmPath("snap.state"),
+		MemFilePath:  in.layout.vmmPath("snap.mem"),
+	}
+	if f.versionAtLeast(1, 17) {
+		req.Sync = new(bool)
+	}
+	if vmm, ok := in.proc.(interface{ swapped() bool }); ok && in.ownMemory && f.versionAtLeast(1, 16) {
+		diff := req
+		diff.SnapshotType = "Diff"
+		if err := api.put(ctx, "/snapshot/create", diff); err != nil || !vmm.swapped() {
+			return err
+		}
+	}
+	return api.put(ctx, "/snapshot/create", req)
+}
+
+// swapped reports whether a part of the process is in swap, or may be. The
+// counters in /proc/PID/status are not exact; this walks the page tables.
+func (p *execProcess) swapped() bool {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/smaps_rollup", p.cmd.Process.Pid))
+	return err != nil || swapInSmaps(string(b)) != 0
+}
+
+// swapInSmaps is the KiB in swap that smaps_rollup lists, or -1.
+func swapInSmaps(s string) int {
+	_, rest, _ := strings.Cut(s, "\nSwap:")
+	var kib int
+	if n, _ := fmt.Sscanf(rest, "%d kB", &kib); n != 1 {
+		return -1
+	}
+	return kib
+}
+
+func removeSnapshot(l fcLayout) {
+	_ = os.Remove(l.hostPath("snap.state"))
+	_ = os.Remove(l.hostPath("snap.mem"))
+}
+
+func (f *Firecracker) Snapshot(ctx context.Context, id string, store snapshot.SnapshotStore, prefix string) (_ *snapshot.Manifest, err error) {
+	in, api, err := f.apiFor(id)
+	if err != nil {
+		return nil, err
+	}
+	defer api.close()
+	l := in.layout
+	defer f.roomForMemoryFile(in)()
+	defer removeSnapshot(l)
+	thaw, err := f.freeze(ctx, in, api)
+	defer func() { err = errors.Join(err, thaw()) }()
+	if err != nil {
+		return nil, err
+	}
+
+	parts := map[string]string{
+		"mem":     prefix + "mem",
+		"vmstate": prefix + "vmstate",
+		"rootfs":  prefix + "rootfs",
+	}
+	uploads := []struct {
+		part string
+		path string
+	}{
+		{"mem", l.hostPath("snap.mem")},
+		{"vmstate", l.hostPath("snap.state")},
+		{"rootfs", l.hostPath("rootfs.ext4")},
+	}
+	for _, u := range uploads {
+		if err := uploadFile(ctx, store, parts[u.part], u.path); err != nil {
+			return nil, fmt.Errorf("runtime/firecracker: upload %s: %w", u.part, err)
+		}
+	}
+	m := &snapshot.Manifest{
+		SandboxID:          id,
+		Runtime:            f.Name(),
+		Template:           templateName(in.spec),
+		CreatedAt:          time.Now().UTC(),
+		Parts:              parts,
+		CPUTemplate:        f.CPUTemplateName(),
+		FirecrackerVersion: f.FirecrackerVersion,
+		VCPUs:              in.spec.VCPUs,
+		MemoryMiB:          in.spec.MemoryMiB,
+	}
+	if err := snapshot.PutManifest(ctx, store, prefix, m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// uploadFile stores a file from a sandbox's directory.
+func uploadFile(ctx context.Context, store snapshot.SnapshotStore, key, path string) error {
+	fh, err := openRegular(path)
+	if err != nil {
+		return err
+	}
+	defer fh.Close()
+	_, err = store.Put(ctx, key, fh)
+	return err
+}
+
+// openRegular opens a file from a sandbox's directory. A VMM that was broken
+// into can put anything at that name in its jail, so only a regular file is
+// read, never what a symlink points to.
+func openRegular(path string) (*os.File, error) {
+	fh, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	st, err := fh.Stat()
+	if err == nil && !st.Mode().IsRegular() {
+		err = fmt.Errorf("%s is not a regular file", path)
+	}
+	if err != nil {
+		fh.Close()
+		return nil, err
+	}
+	return fh, nil
+}
+
+func (f *Firecracker) Restore(ctx context.Context, spec Spec, store snapshot.SnapshotStore, m *snapshot.Manifest) (*Instance, error) {
+	prepare := func(l fcLayout) (err error) {
+		if m == nil {
+			return errors.New("runtime/firecracker: nil manifest")
+		}
+		if m.Runtime != f.Name() {
+			return fmt.Errorf("runtime/firecracker: cannot restore a %q snapshot", m.Runtime)
+		}
+		if m.CPUTemplate != f.CPUTemplateName() {
+			return fmt.Errorf("runtime/firecracker: snapshot cpu_template %q differs from node %q", m.CPUTemplate, f.CPUTemplateName())
+		}
+		memKey, stateKey, rootKey := m.Parts["mem"], m.Parts["vmstate"], m.Parts["rootfs"]
+		if memKey == "" || stateKey == "" || rootKey == "" {
+			return errors.New("runtime/firecracker: manifest is missing mem, vmstate or rootfs")
+		}
+		// Memory and vmstate go in the sandbox dir: hard links to the blobs
+		// when the store keeps them on disk (LocalPather), copies when it is
+		// on another filesystem or remote. The jailed VMM sees nothing else,
+		// and no VMM can lose a file that the store evicts or deletes before
+		// it is opened.
+		lp, hasLocal := store.(snapshot.LocalPather)
+		localPath := func(key string) (string, bool) {
+			if !hasLocal {
+				return "", false
+			}
+			p, err := lp.LocalPath(key)
+			if err != nil || p == "" {
+				return "", false
+			}
+			if _, err := os.Stat(p); err != nil {
+				return "", false
+			}
+			return p, true
+		}
+		place := func(key, name string) error {
+			if p, ok := localPath(key); ok {
+				return f.stageBlob(p, l, spec.ID, name)
+			}
+			return f.fetchFile(ctx, store, key, l, spec.ID, name)
+		}
+		if err = place(memKey, "snap.mem"); err != nil {
+			return fmt.Errorf("runtime/firecracker: fetch mem: %w", err)
+		}
+		if err = place(stateKey, "snap.state"); err != nil {
+			return fmt.Errorf("runtime/firecracker: fetch vmstate: %w", err)
+		}
+		// The rootfs is always the sandbox's own copy.
+		if p, ok := localPath(rootKey); ok {
+			if err = cloneOrCopy(p, l.hostPath("rootfs.ext4")); err == nil {
+				// The blob may be read-only.
+				err = os.Chmod(l.hostPath("rootfs.ext4"), 0o600)
+			}
+			if err == nil {
+				err = f.giveToVMM(l, spec.ID, "rootfs.ext4")
+			}
+		} else {
+			err = f.fetchFile(ctx, store, rootKey, l, spec.ID, "rootfs.ext4")
+		}
+		if err != nil {
+			return fmt.Errorf("runtime/firecracker: restore rootfs: %w", err)
+		}
+		return nil
+	}
+	configure, loaded := f.restoring(nil, func() error { return nil })
+	defer loaded()
+	return f.launch(ctx, spec, prepare, configure, func(ctx context.Context) error { return f.waitGuest(ctx, spec.ID) })
+}
+
+// restoring is the configure step of a sandbox that has snap.state and snap.mem
+// in its directory. mem, unless it is nil or returns nil, is the memory file
+// instead: the node fills the memory from it and the VMM never sees it. disk
+// returns once the root disk is complete. Nested KVM: one snapshot load at a
+// time per node, until its guest answers; the caller says when with done, more
+// than once if it likes.
+func (f *Firecracker) restoring(mem func() *os.File, disk func() error) (configure func(context.Context, *fcInst, *fcClient) error, done func()) {
+	loading := false
+	configure = func(ctx context.Context, in *fcInst, api *fcClient) error {
+		f.restoreMu.Lock()
+		loading = true
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var file *os.File
+		if mem != nil {
+			file = mem()
+		}
+		return f.loadSnapshot(ctx, in, api, file, disk)
+	}
+	done = func() {
+		if loading {
+			loading = false
+			f.restoreMu.Unlock()
+		}
+	}
+	return configure, done
+}
+
+// loadSnapshot restores a VM and lets it run once its disk is complete.
+func (f *Firecracker) loadSnapshot(ctx context.Context, in *fcInst, api *fcClient, file *os.File, disk func() error) error {
+	l := in.layout
+	load := fcSnapshotLoad{
+		SnapshotPath:  l.vmmPath("snap.state"),
+		MemBackend:    fcMemBackend{BackendType: "File", BackendPath: l.vmmPath("snap.mem")},
+		ResumeVM:      true,
+		VsockOverride: &fcVsock{UDSPath: l.vsockArg},
+	}
+	byVMM := func() error {
+		if err := disk(); err != nil {
+			return err
+		}
+		return api.put(ctx, "/snapshot/load", load)
+	}
+	vmm, ok := in.proc.(*execProcess)
+	if !ok && file == nil {
+		return byVMM()
+	}
+	given := file != nil
+	if !given {
+		var err error
+		if file, err = openRegular(l.hostPath("snap.mem")); err != nil {
+			return fmt.Errorf("runtime/firecracker: guest memory: %w", err)
+		}
+		defer file.Close()
+	}
+	huge := f.fillsMemory(file)
+	switch {
+	case huge == "" && given || !ok:
+		return errors.New("runtime/firecracker: guest memory: the node cannot fill it")
+	case huge == "":
+		return byVMM()
+	}
+
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: l.hostPath("mem.sock"), Net: "unix"})
+	if err != nil {
+		return fmt.Errorf("runtime/firecracker: guest memory: %w", err)
+	}
+	defer ln.Close()
+	if err := f.giveToVMM(l, in.id, "mem.sock"); err != nil {
+		return fmt.Errorf("runtime/firecracker: guest memory: %w", err)
+	}
+	load.MemBackend = fcMemBackend{BackendType: "Uffd", BackendPath: l.vmmPath("mem.sock")}
+	load.HugePages = huge
+	// Not before all of its memory is there.
+	load.ResumeVM = false
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	loaded := make(chan error, 1)
+	go func() {
+		err := api.put(ctx, "/snapshot/load", load)
+		if err != nil {
+			cancel()
+		}
+		loaded <- err
+	}()
+	memErr := loadMemory(ctx, ln, file, vmm.cmd.Process.Pid)
+	if memErr != nil {
+		memErr = fmt.Errorf("runtime/firecracker: guest memory: %w", memErr)
+		cancel()
+	}
+	if err := errors.Join(<-loaded, memErr); err != nil {
+		return err
+	}
+	in.ownMemory = true
+	// Nobody reads it again, and it may be the last name of a large file.
+	_ = os.Remove(l.hostPath("snap.mem"))
+	if err := disk(); err != nil {
+		return err
+	}
+	return f.setVMState(ctx, api, "Resumed")
+}
+
+// fillsMemory says with which pages the node fills the memory of a VM from this
+// file, before the VM runs; none when the VMM maps the file itself.
+func (f *Firecracker) fillsMemory(mem *os.File) (pages string) {
+	st, err := mem.Stat()
+	if err != nil || !canLoadMemory() || !eagerMemory(mem) {
+		return ""
+	}
+	return f.hugePages(int(st.Size() >> 20))
+}
+
+// fetchFile streams a blob from the store into a file of the sandbox and
+// prepares it for the jailed VMM when needed.
+func (f *Firecracker) fetchFile(ctx context.Context, store snapshot.SnapshotStore, key string, l fcLayout, id, name string) error {
+	rc, err := store.Get(ctx, key)
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+	out, err := os.OpenFile(l.hostPath(name), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, rc); err != nil {
+		out.Close()
+		return err
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	return f.giveToVMM(l, id, name)
+}
+
+// stageBlob puts a snapshot blob in the sandbox dir. The VMM only reads it, so
+// it is the same file, which stays the node's: a jailed VMM can neither write
+// it nor change its mode. The store's own directory keeps other users away from it.
+func (f *Firecracker) stageBlob(blob string, l fcLayout, id, name string) error {
+	dst := l.hostPath(name)
+	if os.Link(blob, dst) == nil {
+		return os.Chmod(dst, 0o444)
+	}
+	if err := cloneOrCopy(blob, dst); err != nil {
+		return err
+	}
+	return f.giveToVMM(l, id, name)
+}
+
+// Destroy forgets the sandbox only once it is really gone, so that a failed
+// Destroy can be called again.
+func (f *Firecracker) Destroy(_ context.Context, id string) error {
+	in, err := f.get(id)
+	if err != nil {
+		return err
+	}
+	return f.remove(in.layout, id, in.proc)
+}
+
+func (f *Firecracker) Close() error {
+	f.closeWarm()
+	f.mu.Lock()
+	ids := make([]string, 0, len(f.insts))
+	for id := range f.insts {
+		ids = append(ids, id)
+	}
+	f.mu.Unlock()
+	var firstErr error
+	for _, id := range ids {
+		if err := f.Destroy(context.Background(), id); err != nil && !errors.Is(err, ErrNotFound) && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if f.lock != nil {
+		f.lock.Close()
+	}
+	return firstErr
+}
+
+// execProcess is a VMM started by os/exec. It is reaped as soon as it exits.
+type execProcess struct {
+	cmd     *exec.Cmd
+	console console
+	done    chan struct{}
+	err     error // valid once done is closed
+}
+
+func (p *execProcess) Kill() error {
+	err := p.cmd.Process.Kill()
+	if errors.Is(err, os.ErrProcessDone) {
+		return nil
+	}
+	return err
+}
+
+func (p *execProcess) Wait() error {
+	<-p.done
+	return p.err
+}
+
+var _ Runtime = (*Firecracker)(nil)
+var _ EgressBinder = (*Firecracker)(nil)

@@ -1,0 +1,53 @@
+package main
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+)
+
+// `sp server` and `sp join` end with an error that names the flag when a
+// number or a duration is negative.
+func TestNegativeFlagsAreRefused(t *testing.T) {
+	server := []string{"server", "--role=gateway", "--listen=127.0.0.1:0", "--store=memory"}
+	join := []string{"join", "http://127.0.0.1:1", "--runtime=local"}
+	for _, tc := range []struct {
+		cmd  []string
+		flag string
+	}{
+		{server, "--join-token-ttl=-1h"},
+		{server, "--max-sandboxes-per-owner=-1"},
+		{server, "--reaper-interval=-1s"},
+		{server, "--node-token-ttl=-1h"},
+		{server, "--capacity=-1"},
+		{server, "--idle-timeout=-1s"},
+		{server, "--hibernate-after=-1s"},
+		{server, "--shutdown-timeout=-1s"},
+		{server, "--boot-timeout=-1s"},
+		{join, "--capacity=-1"},
+		{join, "--idle-timeout=-1s"},
+		{join, "--hibernate-after=-1s"},
+		{join, "--boot-timeout=-1s"},
+	} {
+		t.Run(tc.cmd[0]+" "+tc.flag, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			dir := t.TempDir()
+			c := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSafepitHelper$")
+			args := append(append([]string{}, tc.cmd...), "--data-dir="+dir, tc.flag)
+			c.Env = append(os.Environ(), "HOME="+dir, "TMPDIR="+dir, "SAFEPIT_JOIN_TOKEN=jt", "SAFEPIT_TEST_ARGS="+strings.Join(args, "\n"))
+			out, err := c.CombinedOutput()
+			if ctx.Err() != nil {
+				t.Fatal("it started")
+			}
+			name, _, _ := strings.Cut(tc.flag, "=")
+			if c.ProcessState.ExitCode() != 1 || !strings.Contains(string(out), "sp: "+name+" -") {
+				t.Errorf("%v, want exit status 1 and an error about %s; output:\n%s", err, name, out)
+			}
+		})
+	}
+}

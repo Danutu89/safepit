@@ -1,0 +1,1296 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	_ "github.com/jackc/pgx/v5/stdlib"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
+)
+
+// Open opens a store from a DSN:
+//
+//	memory                        in-memory, not persisted
+//	file:<path>                   JSON-persisted memory store (state.json)
+//	sqlite:<path>                 SQLite (WAL, embedded migrations)
+//	postgres://… / postgresql://… Postgres
+func Open(dsn string) (Store, error) {
+	switch {
+	case dsn == "memory":
+		return NewMemory(), nil
+	case strings.HasPrefix(dsn, "file:"):
+		return OpenFile(strings.TrimPrefix(dsn, "file:"))
+	case strings.HasPrefix(dsn, "sqlite:"):
+		return OpenSQLite(strings.TrimPrefix(dsn, "sqlite:"))
+	case strings.HasPrefix(dsn, "postgres://"), strings.HasPrefix(dsn, "postgresql://"):
+		return OpenPostgres(dsn)
+	default:
+		return nil, fmt.Errorf("store: unknown dsn %q (want memory, file:, sqlite: or postgres://)", DSNKind(dsn))
+	}
+}
+
+// NewSQLiteDSN returns the DSN for a SQLite file with WAL, busy_timeout and
+// foreign keys enabled (for callers that need to inspect the file first).
+func NewSQLiteDSN(path string) string {
+	if path == ":memory:" {
+		return path
+	}
+	// _txlock=immediate makes every BeginTx start with BEGIN IMMEDIATE: a write
+	// transaction takes the write lock up front instead of failing later with
+	// SQLITE_BUSY when upgrading a read lock (multiple processes, one file).
+	return "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_txlock=immediate"
+}
+
+// SQL is a Store over database/sql (SQLite or Postgres). One dialect layer
+// keeps the queries shared: placeholders are written with "?", converted to
+// $n on Postgres, and metadata is bound as JSON text / JSONB respectively.
+type SQL struct {
+	db *sql.DB
+	pg bool
+}
+
+type dialect struct {
+	pg bool
+}
+
+// rebind converts "?" placeholders to $1, $2, … on Postgres.
+func (s *SQL) rebind(q string) string {
+	if !s.pg {
+		return q
+	}
+	var b strings.Builder
+	n := 0
+	for _, r := range q {
+		if r == '?' {
+			n++
+			fmt.Fprintf(&b, "$%d", n)
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func (s *SQL) metaExpr() string {
+	if s.pg {
+		return "CAST(? AS jsonb)"
+	}
+	return "?"
+}
+
+func (s *SQL) exec(ctx context.Context, q string, args ...any) (sql.Result, error) {
+	var (
+		res sql.Result
+		err error
+	)
+	for attempt := 0; ; attempt++ {
+		res, err = s.db.ExecContext(ctx, s.rebind(q), args...)
+		if s.pg || !isBusyErr(err) || attempt >= maxBusyRetries {
+			return res, err
+		}
+		if werr := busyBackoff(ctx, attempt); werr != nil {
+			return nil, werr
+		}
+	}
+}
+
+// maxBusyRetries bounds how many times a SQLite write is retried when another
+// process holds the write lock (busy_timeout usually absorbs it first).
+const maxBusyRetries = 6
+
+func isBusyErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "sqlite_busy") ||
+		strings.Contains(msg, "sqlite_locked") ||
+		strings.Contains(msg, "database is locked") ||
+		strings.Contains(msg, "database table is locked")
+}
+
+// busyBackoff sleeps a small, growing delay between retries of a busy SQLite
+// write. It returns ctx.Err() if the context is cancelled first.
+func busyBackoff(ctx context.Context, attempt int) error {
+	d := time.Duration(10<<attempt) * time.Millisecond
+	if d > 200*time.Millisecond {
+		d = 200 * time.Millisecond
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// withTx runs fn in a write transaction; on SQLite the transaction starts
+// with BEGIN IMMEDIATE (see NewSQLiteDSN). On SQLITE_BUSY/LOCKED the whole
+// transaction is retried a bounded number of times with a small backoff.
+func (s *SQL) withTx(ctx context.Context, fn func(*sql.Tx) error) error {
+	var err error
+	for attempt := 0; ; attempt++ {
+		var tx *sql.Tx
+		tx, err = s.db.BeginTx(ctx, nil)
+		if err != nil {
+			if !s.pg && isBusyErr(err) && attempt < maxBusyRetries {
+				if werr := busyBackoff(ctx, attempt); werr != nil {
+					return werr
+				}
+				continue
+			}
+			return err
+		}
+		err = fn(tx)
+		if err != nil {
+			tx.Rollback()
+			if !s.pg && isBusyErr(err) && attempt < maxBusyRetries {
+				if werr := busyBackoff(ctx, attempt); werr != nil {
+					return werr
+				}
+				continue
+			}
+			return err
+		}
+		err = tx.Commit()
+		if err == nil {
+			return nil
+		}
+		if !s.pg && isBusyErr(err) && attempt < maxBusyRetries {
+			if werr := busyBackoff(ctx, attempt); werr != nil {
+				return werr
+			}
+			continue
+		}
+		return err
+	}
+}
+
+func (s *SQL) queryRow(ctx context.Context, q string, args ...any) *sql.Row {
+	return s.db.QueryRowContext(ctx, s.rebind(q), args...)
+}
+
+func (s *SQL) query(ctx context.Context, q string, args ...any) (*sql.Rows, error) {
+	return s.db.QueryContext(ctx, s.rebind(q), args...)
+}
+
+// timeArg converts a time to the column representation of the dialect:
+// unix nanoseconds (INTEGER) on SQLite, TIMESTAMPTZ on Postgres.
+func (s *SQL) timeArg(t time.Time) any {
+	if s.pg {
+		return t.UTC()
+	}
+	return t.UTC().UnixNano()
+}
+
+func (s *SQL) timePtr(t *time.Time) any {
+	if t == nil {
+		return nil
+	}
+	return s.timeArg(*t)
+}
+
+// timeArgOrNil converts a time to a nullable column argument (zero = NULL).
+func (s *SQL) timeArgOrNil(t time.Time) any {
+	if t.IsZero() {
+		return nil
+	}
+	return s.timeArg(t)
+}
+
+// boolArg converts a bool for the dialect (INTEGER 0/1 on SQLite).
+func (s *SQL) boolArg(b bool) any {
+	if s.pg {
+		return b
+	}
+	if b {
+		return int64(1)
+	}
+	return int64(0)
+}
+
+// scanTime accepts the driver representations from both dialects.
+func scanTime(v any) time.Time {
+	switch t := v.(type) {
+	case time.Time:
+		return t.UTC()
+	case int64:
+		return time.Unix(0, t).UTC()
+	case []byte:
+		if t == nil {
+			return time.Time{}
+		}
+		var out time.Time
+		if err := out.UnmarshalText(t); err == nil {
+			return out.UTC()
+		}
+	case string:
+		var out time.Time
+		if err := out.UnmarshalText([]byte(t)); err == nil {
+			return out.UTC()
+		}
+	case nil:
+		return time.Time{}
+	}
+	return time.Time{}
+}
+
+func scanTimePtr(v any) *time.Time {
+	if v == nil {
+		return nil
+	}
+	t := scanTime(v)
+	return &t
+}
+
+func scanBool(v any) bool {
+	switch b := v.(type) {
+	case bool:
+		return b
+	case int64:
+		return b != 0
+	case []byte:
+		return len(b) > 0 && (b[0] == '1' || b[0] == 't')
+	case string:
+		return b == "1" || b == "t" || b == "true"
+	}
+	return false
+}
+
+func decodeMeta(v any) (map[string]string, error) {
+	var raw []byte
+	switch m := v.(type) {
+	case nil:
+		return nil, nil
+	case []byte:
+		raw = m
+	case string:
+		raw = []byte(m)
+	default:
+		return nil, fmt.Errorf("store: unexpected metadata type %T", v)
+	}
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var out map[string]string
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func encodeMeta(m map[string]string) (string, error) {
+	if m == nil {
+		return "null", nil
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+// isUniqueErr reports whether err is a write refused because the row already
+// exists. The other constraints (foreign key, check, not null, trigger) are
+// not duplicates.
+func isUniqueErr(err error) bool {
+	var lite *sqlite.Error
+	if errors.As(err, &lite) {
+		return lite.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE || lite.Code() == sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY
+	}
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && pg.Code == "23505" // unique_violation
+}
+
+// OpenSQLite opens (creating if needed) a SQLite-backed store. WAL,
+// busy_timeout and foreign keys are enabled; a single connection avoids
+// SQLITE_BUSY between writers.
+func OpenSQLite(path string) (*SQL, error) {
+	if path == "" {
+		return nil, errors.New("store: sqlite path is required")
+	}
+	if err := os.MkdirAll(dirOf(path), 0o755); err != nil {
+		return nil, err
+	}
+	if err := makeSQLitePrivate(path); err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", NewSQLiteDSN(path))
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	s := &SQL{db: db}
+	if err := s.init(context.Background()); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// makeSQLitePrivate leaves the database readable by its owner only: it creates
+// a missing file with mode 0600 (SQLite gives -wal and -shm the mode of the
+// database) and tightens the files an older version left open to others. An
+// existing file is never opened here: closing it would drop the POSIX locks
+// another connection of this process holds on it.
+func makeSQLitePrivate(path string) error {
+	if path == ":memory:" {
+		return nil
+	}
+	if _, err := os.Stat(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	// SQLite follows a symlink, even to a file that doesn't exist yet, and
+	// names -wal and -shm after the target.
+	if target, err := os.Readlink(path); err == nil {
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(path), target)
+		}
+		return makeSQLitePrivate(target)
+	}
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err == nil {
+		return f.Close()
+	}
+	if !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		fi, err := os.Stat(p)
+		if err == nil && fi.Mode().Perm()&0o077 != 0 {
+			err = os.Chmod(p, 0o600)
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("store: make the database private: %w", err)
+		}
+	}
+	return nil
+}
+
+func dirOf(path string) string {
+	i := strings.LastIndex(path, "/")
+	if i <= 0 {
+		return "."
+	}
+	return path[:i]
+}
+
+// pgMaxConns bounds the connections of one gateway. Postgres accepts 100 by
+// default, for all replicas together: past that it refuses connections, while
+// a query waiting for a free one only takes longer.
+const pgMaxConns = 20
+
+// OpenPostgres opens a Postgres-backed store.
+func OpenPostgres(dsn string) (*SQL, error) {
+	// The driver's own parse errors quote the DSN and may show its password.
+	if _, err := pgx.ParseConfig(dsn); err != nil {
+		if _, err := url.Parse(dsn); err != nil {
+			return nil, errors.New("store: the postgres DSN is not a valid URL (percent-encode special characters in the user and the password)")
+		}
+		return nil, errors.New("store: the postgres DSN has a wrong port, sslmode or other option")
+	}
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(pgMaxConns)
+	db.SetMaxIdleConns(pgMaxConns)
+	db.SetConnMaxIdleTime(5 * time.Minute)
+	s := &SQL{db: db, pg: true}
+	if err := s.init(context.Background()); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *SQL) init(ctx context.Context) error {
+	// The first ping opens the connection, which runs the DSN's pragmas.
+	err := s.db.PingContext(ctx)
+	for attempt := 0; !s.pg && isBusyErr(err) && attempt < maxBusyRetries; attempt++ {
+		if werr := busyBackoff(ctx, attempt); werr != nil {
+			return werr
+		}
+		err = s.db.PingContext(ctx)
+	}
+	if err != nil {
+		return err
+	}
+	if !s.pg {
+		// Opening the same file from several processes at once can hit a
+		// transient busy on journal_mode; the DSN already sets the pragmas per
+		// connection, so retry briefly before giving up.
+		for _, p := range []string{"PRAGMA busy_timeout=5000", "PRAGMA journal_mode=WAL", "PRAGMA foreign_keys=ON"} {
+			var err error
+			for attempt := 0; attempt <= maxBusyRetries; attempt++ {
+				_, err = s.db.ExecContext(ctx, p)
+				if !isBusyErr(err) {
+					break
+				}
+				if werr := busyBackoff(ctx, attempt); werr != nil {
+					return werr
+				}
+			}
+			if err != nil {
+				return fmt.Errorf("store: sqlite pragma %s: %w", p, err)
+			}
+		}
+	}
+	return s.migrate(ctx)
+}
+
+type migration struct {
+	version int
+	sql     string
+}
+
+// sqliteSchema is migration 1 for SQLite: the equivalent of schema.sql with
+// SQLite types (timestamps as unix nanoseconds, JSON metadata as TEXT).
+const sqliteSchema = `
+CREATE TABLE IF NOT EXISTS api_keys (
+    id          TEXT PRIMARY KEY,
+    owner_id    TEXT NOT NULL,
+    name        TEXT NOT NULL DEFAULT '',
+    hash        TEXT NOT NULL UNIQUE,
+    prefix      TEXT NOT NULL,
+    created_at  INTEGER NOT NULL,
+    revoked_at  INTEGER
+);
+CREATE INDEX IF NOT EXISTS api_keys_owner ON api_keys (owner_id);
+
+CREATE TABLE IF NOT EXISTS nodes (
+    id              TEXT PRIMARY KEY,
+    url             TEXT NOT NULL DEFAULT '',
+    runtime         TEXT NOT NULL,
+    capacity        INTEGER NOT NULL DEFAULT 0,
+    token_hash      TEXT NOT NULL,
+    state           TEXT NOT NULL DEFAULT 'ready',
+    sandboxes       INTEGER NOT NULL DEFAULT 0,
+    version         TEXT NOT NULL DEFAULT '',
+    cpu_template    TEXT NOT NULL DEFAULT '',
+    last_heartbeat  INTEGER NOT NULL,
+    created_at      INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS templates (
+    id            TEXT PRIMARY KEY,
+    name          TEXT NOT NULL UNIQUE,
+    rootfs_key    TEXT NOT NULL,
+    kernel_key    TEXT NOT NULL,
+    snapshot_key  TEXT,
+    vcpus         INTEGER NOT NULL DEFAULT 1,
+    memory_mib    INTEGER NOT NULL DEFAULT 512,
+    created_at    INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sandboxes (
+    id            TEXT PRIMARY KEY,
+    owner_id      TEXT NOT NULL,
+    template_id   TEXT NOT NULL,
+    node_id       TEXT,
+    runtime       TEXT NOT NULL,
+    state         TEXT NOT NULL,
+    snapshot_key  TEXT,
+    parent_id     TEXT,
+    metadata      TEXT NOT NULL DEFAULT '{}',
+    created_at    INTEGER NOT NULL,
+    updated_at    INTEGER NOT NULL,
+    deleted_at    INTEGER
+);
+CREATE INDEX IF NOT EXISTS sandboxes_owner ON sandboxes (owner_id) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS sandboxes_node  ON sandboxes (node_id)  WHERE deleted_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS usage_events (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    sandbox_id  TEXT NOT NULL,
+    owner_id    TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    quantity    INTEGER NOT NULL DEFAULT 1,
+    at          INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS usage_events_owner_at ON usage_events (owner_id, at);
+CREATE INDEX IF NOT EXISTS usage_events_sandbox ON usage_events (sandbox_id);
+`
+
+// sqliteCoordinationSchema is migration 4 for SQLite: gateway replicas,
+// leases and the shared rate-limit windows (HA).
+const sqliteCoordinationSchema = `
+CREATE TABLE IF NOT EXISTS replicas (
+    id             TEXT PRIMARY KEY,
+    internal_addr  TEXT NOT NULL DEFAULT '',
+    started_at     INTEGER NOT NULL,
+    heartbeat_at   INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS leases (
+    name       TEXT PRIMARY KEY,
+    holder     TEXT NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rate_windows (
+    key        TEXT NOT NULL,
+    window_sec INTEGER NOT NULL,
+    count      INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (key, window_sec)
+);
+CREATE TABLE IF NOT EXISTS node_routes (
+    node_id    TEXT NOT NULL,
+    replica_id TEXT NOT NULL,
+    conns      INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (node_id, replica_id)
+);
+`
+
+// pgCoordinationSchema is migration 4 for Postgres.
+const pgCoordinationSchema = `
+CREATE TABLE IF NOT EXISTS replicas (
+    id             TEXT PRIMARY KEY,
+    internal_addr  TEXT NOT NULL DEFAULT '',
+    started_at     TIMESTAMPTZ NOT NULL,
+    heartbeat_at   TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS leases (
+    name       TEXT PRIMARY KEY,
+    holder     TEXT NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rate_windows (
+    key        TEXT NOT NULL,
+    window_sec BIGINT NOT NULL,
+    count      INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (key, window_sec)
+);
+CREATE TABLE IF NOT EXISTS node_routes (
+    node_id    TEXT NOT NULL,
+    replica_id TEXT NOT NULL,
+    conns      INTEGER NOT NULL DEFAULT 0,
+    updated_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (node_id, replica_id)
+);
+`
+
+// sqliteJoinTokensSchema is migration 6 for SQLite: expiring join tokens.
+const sqliteJoinTokensSchema = `
+CREATE TABLE IF NOT EXISTS join_tokens (
+    id          TEXT PRIMARY KEY,
+    token_hash  TEXT NOT NULL UNIQUE,
+    created_at  INTEGER NOT NULL,
+    expires_at  INTEGER,
+    max_uses    INTEGER NOT NULL DEFAULT 0,
+    uses        INTEGER NOT NULL DEFAULT 0,
+    revoked_at  INTEGER
+);
+`
+
+// pgJoinTokensSchema is migration 6 for Postgres.
+const pgJoinTokensSchema = `
+CREATE TABLE IF NOT EXISTS join_tokens (
+    id          TEXT PRIMARY KEY,
+    token_hash  TEXT NOT NULL UNIQUE,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at  TIMESTAMPTZ,
+    max_uses    INTEGER NOT NULL DEFAULT 0,
+    uses        INTEGER NOT NULL DEFAULT 0,
+    revoked_at  TIMESTAMPTZ
+);
+`
+
+// sqliteNodeTokenSchema is migration 7 for SQLite: node token rotation and
+// revocation columns.
+const sqliteNodeTokenSchema = `
+ALTER TABLE nodes ADD COLUMN pending_token_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE nodes ADD COLUMN pending_token_enc TEXT;
+ALTER TABLE nodes ADD COLUMN pending_token_issued_at INTEGER;
+ALTER TABLE nodes ADD COLUMN token_issued_at INTEGER;
+ALTER TABLE nodes ADD COLUMN token_rotate INTEGER NOT NULL DEFAULT 0;
+`
+
+// pgNodeTokenSchema is migration 7 for Postgres.
+const pgNodeTokenSchema = `
+ALTER TABLE nodes ADD COLUMN IF NOT EXISTS pending_token_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE nodes ADD COLUMN IF NOT EXISTS pending_token_enc TEXT;
+ALTER TABLE nodes ADD COLUMN IF NOT EXISTS pending_token_issued_at TIMESTAMPTZ;
+ALTER TABLE nodes ADD COLUMN IF NOT EXISTS token_issued_at TIMESTAMPTZ;
+ALTER TABLE nodes ADD COLUMN IF NOT EXISTS token_rotate BOOLEAN NOT NULL DEFAULT false;
+`
+
+// alignTemplateSQL is migration 8: the built-in template row said 2 vCPU and
+// 1024 MiB, while its sandboxes got 1 and 512. A row somebody changed stays;
+// alignBuiltInTemplate is the same for state files.
+const alignTemplateSQL = `UPDATE templates SET vcpus = 1, memory_mib = 512
+	WHERE id = 'base' AND name = 'base' AND vcpus = 2 AND memory_mib = 1024
+	AND rootfs_key = '' AND kernel_key = '' AND snapshot_key IS NULL`
+
+// pgTemplateDefaults is the rest of migration 8 on Postgres. SQLite cannot
+// change a column default, and every insert names both columns.
+const pgTemplateDefaults = "ALTER TABLE templates ALTER COLUMN vcpus SET DEFAULT 1; ALTER TABLE templates ALTER COLUMN memory_mib SET DEFAULT 512; "
+
+// Migration 9: limits per API key, and what each sandbox runs under. The
+// policies are JSON text the store does not look into.
+const (
+	sqlitePolicySchema = `
+ALTER TABLE api_keys ADD COLUMN policy TEXT NOT NULL DEFAULT '';
+ALTER TABLE api_keys ADD COLUMN sandbox_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE sandboxes ADD COLUMN api_key_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE sandboxes ADD COLUMN egress_policy TEXT NOT NULL DEFAULT '';
+ALTER TABLE sandboxes ADD COLUMN idle_pause_sec INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sandboxes ADD COLUMN idle_delete_sec INTEGER NOT NULL DEFAULT 0;
+` + policyIndex
+	pgPolicySchema = `
+ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS policy TEXT NOT NULL DEFAULT '';
+ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS sandbox_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS api_key_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS egress_policy TEXT NOT NULL DEFAULT '';
+ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS idle_pause_sec INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS idle_delete_sec INTEGER NOT NULL DEFAULT 0;
+` + policyIndex
+	policyIndex = "CREATE INDEX IF NOT EXISTS sandboxes_api_key ON sandboxes (api_key_id) WHERE deleted_at IS NULL"
+)
+
+// Migration 10: keys bound to one sandbox, made with another key.
+const boundKeyIndex = "CREATE INDEX IF NOT EXISTS api_keys_sandbox ON api_keys (sandbox_id) WHERE sandbox_id <> ''"
+
+func migrationsFor(pg bool) []migration {
+	if pg {
+		return []migration{
+			{version: 1, sql: PostgresSchema},
+			{version: 2, sql: "ALTER TABLE nodes ADD COLUMN IF NOT EXISTS snapshots_shared BOOLEAN NOT NULL DEFAULT false"},
+			{version: 3, sql: "ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ; ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS preview_auth TEXT NOT NULL DEFAULT 'public'"},
+			{version: 4, sql: pgCoordinationSchema},
+			{version: 5, sql: "ALTER TABLE nodes ADD COLUMN IF NOT EXISTS token_enc TEXT; CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)"},
+			{version: 6, sql: pgJoinTokensSchema},
+			{version: 7, sql: pgNodeTokenSchema},
+			{version: 8, sql: pgTemplateDefaults + alignTemplateSQL},
+			{version: 9, sql: pgPolicySchema},
+			{version: 10, sql: "ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS parent_id TEXT NOT NULL DEFAULT ''; " + boundKeyIndex},
+			{version: 11, sql: secretsSchema(pg)},
+			{version: 12, sql: "ALTER TABLE secrets ADD COLUMN IF NOT EXISTS config TEXT NOT NULL DEFAULT ''"},
+			{version: 13, sql: "ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS state_reason TEXT NOT NULL DEFAULT ''"},
+			{version: 14, sql: "ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS agent_auth TEXT NOT NULL DEFAULT ''; " + authProfilesSchema(pg)},
+		}
+	}
+	return []migration{
+		{version: 1, sql: sqliteSchema},
+		{version: 2, sql: "ALTER TABLE nodes ADD COLUMN snapshots_shared INTEGER NOT NULL DEFAULT 0"},
+		{version: 3, sql: "ALTER TABLE sandboxes ADD COLUMN expires_at INTEGER; ALTER TABLE sandboxes ADD COLUMN preview_auth TEXT NOT NULL DEFAULT 'public'"},
+		{version: 4, sql: sqliteCoordinationSchema},
+		{version: 5, sql: "ALTER TABLE nodes ADD COLUMN token_enc TEXT; CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)"},
+		{version: 6, sql: sqliteJoinTokensSchema},
+		{version: 7, sql: sqliteNodeTokenSchema},
+		{version: 8, sql: alignTemplateSQL},
+		{version: 9, sql: sqlitePolicySchema},
+		{version: 10, sql: "ALTER TABLE api_keys ADD COLUMN parent_id TEXT NOT NULL DEFAULT ''; " + boundKeyIndex},
+		{version: 11, sql: secretsSchema(pg)},
+		{version: 12, sql: "ALTER TABLE secrets ADD COLUMN config TEXT NOT NULL DEFAULT ''"},
+		{version: 13, sql: "ALTER TABLE sandboxes ADD COLUMN state_reason TEXT NOT NULL DEFAULT ''"},
+		{version: 14, sql: "ALTER TABLE sandboxes ADD COLUMN agent_auth TEXT NOT NULL DEFAULT ''; " + authProfilesSchema(pg)},
+	}
+}
+
+// txLock serializes the transactions that lock the same name, until each one
+// ends. SQLite write transactions already run one at a time; on Postgres (READ
+// COMMITTED) a check followed by a write needs it. The schema is part of the
+// key: stores in different schemas of one database are independent.
+func (s *SQL) txLock(ctx context.Context, tx *sql.Tx, name string) error {
+	if !s.pg {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('safepit/' || current_schema() || '/' || $1::text, 0))", name)
+	return err
+}
+
+func (s *SQL) migrate(ctx context.Context) error {
+	return s.withTx(ctx, func(tx *sql.Tx) error { return s.migrateTx(ctx, tx) })
+}
+
+func (s *SQL) migrateTx(ctx context.Context, tx *sql.Tx) error {
+	// Replicas starting together take turns: CREATE TABLE IF NOT EXISTS is not
+	// safe against a concurrent one on Postgres.
+	if err := s.txLock(ctx, tx, "migrate"); err != nil {
+		return fmt.Errorf("store: migration lock: %w", err)
+	}
+	var appliedCol string
+	if s.pg {
+		appliedCol = "TIMESTAMPTZ NOT NULL"
+	} else {
+		appliedCol = "INTEGER NOT NULL"
+	}
+	if _, err := tx.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at "+appliedCol+")"); err != nil {
+		return fmt.Errorf("store: schema_migrations: %w", err)
+	}
+	var current int
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations").Scan(&current); err != nil {
+		return err
+	}
+	for _, m := range migrationsFor(s.pg) {
+		if m.version <= current {
+			continue
+		}
+		for _, stmt := range splitStatements(m.sql) {
+			if _, err := tx.ExecContext(ctx, s.rebind(stmt)); err != nil {
+				return fmt.Errorf("store: migration %d: %w", m.version, err)
+			}
+		}
+		args := []any{m.version, s.timeArg(time.Now().UTC())}
+		q := "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)"
+		if _, err := tx.ExecContext(ctx, s.rebind(q), args...); err != nil {
+			return err
+		}
+		current = m.version
+	}
+	return nil
+}
+
+// splitStatements splits a SQL file into statements, ignoring ';' inside
+// string literals and -- line comments.
+func splitStatements(src string) []string {
+	var out []string
+	var b strings.Builder
+	inSingle, inDouble, inComment := false, false, false
+	for i := 0; i < len(src); i++ {
+		c := src[i]
+		if inComment {
+			if c == '\n' {
+				inComment = false
+				b.WriteByte(c)
+			}
+			continue
+		}
+		if !inSingle && !inDouble && c == '-' && i+1 < len(src) && src[i+1] == '-' {
+			inComment = true
+			i++
+			continue
+		}
+		switch c {
+		case '\'':
+			if !inDouble {
+				inSingle = !inSingle
+			}
+		case '"':
+			if !inSingle {
+				inDouble = !inDouble
+			}
+		case ';':
+			if !inSingle && !inDouble {
+				if stmt := strings.TrimSpace(b.String()); stmt != "" {
+					out = append(out, stmt)
+				}
+				b.Reset()
+				continue
+			}
+		}
+		b.WriteByte(c)
+	}
+	if stmt := strings.TrimSpace(b.String()); stmt != "" {
+		out = append(out, stmt)
+	}
+	return out
+}
+
+func (s *SQL) Close() error { return s.db.Close() }
+
+// ---- API keys ----
+
+func (s *SQL) CreateAPIKey(ctx context.Context, k APIKey) error {
+	var one int
+	err := s.queryRow(ctx, "SELECT 1 FROM api_keys WHERE id = ? OR hash = ? LIMIT 1", k.ID, k.Hash).Scan(&one)
+	if err == nil {
+		return ErrConflict
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if k.CreatedAt.IsZero() {
+		k.CreatedAt = time.Now().UTC()
+	}
+	_, err = s.exec(ctx,
+		"INSERT INTO api_keys (id, owner_id, name, hash, prefix, created_at, revoked_at, policy, sandbox_id, parent_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		k.ID, k.OwnerID, k.Name, k.Hash, k.Prefix, s.timeArg(k.CreatedAt), s.timePtr(k.RevokedAt), k.Policy, k.SandboxID, k.ParentID)
+	if isUniqueErr(err) {
+		return ErrConflict
+	}
+	return err
+}
+
+const selectAPIKeyCols = "id, owner_id, name, hash, prefix, created_at, revoked_at, policy, sandbox_id, parent_id"
+
+func scanAPIKey(sc interface{ Scan(...any) error }) (APIKey, error) {
+	var k APIKey
+	var created, revoked any
+	err := sc.Scan(&k.ID, &k.OwnerID, &k.Name, &k.Hash, &k.Prefix, &created, &revoked, &k.Policy, &k.SandboxID, &k.ParentID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return APIKey{}, ErrNotFound
+	}
+	if err != nil {
+		return APIKey{}, err
+	}
+	k.CreatedAt = scanTime(created)
+	k.RevokedAt = scanTimePtr(revoked)
+	return k, nil
+}
+
+func (s *SQL) LookupAPIKey(ctx context.Context, hash string) (APIKey, error) {
+	return scanAPIKey(s.queryRow(ctx, "SELECT "+selectAPIKeyCols+" FROM api_keys WHERE hash = ? AND revoked_at IS NULL", hash))
+}
+
+func (s *SQL) GetAPIKey(ctx context.Context, id string) (APIKey, error) {
+	return scanAPIKey(s.queryRow(ctx, "SELECT "+selectAPIKeyCols+" FROM api_keys WHERE id = ?", id))
+}
+
+func (s *SQL) ListAPIKeys(ctx context.Context) ([]APIKey, error) {
+	rows, err := s.query(ctx, "SELECT "+selectAPIKeyCols+" FROM api_keys ORDER BY created_at, id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []APIKey{}
+	for rows.Next() {
+		k, err := scanAPIKey(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQL) RevokeAPIKey(ctx context.Context, id string, at time.Time) error {
+	return affected(s.exec(ctx, "UPDATE api_keys SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?", s.timeArg(at), id))
+}
+
+func (s *SQL) SetAPIKeyPolicy(ctx context.Context, id, policy string) error {
+	return affected(s.exec(ctx, "UPDATE api_keys SET policy = ? WHERE id = ?", policy, id))
+}
+
+// affected turns an update of no row into ErrNotFound.
+func affected(res sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ---- nodes ----
+
+func (s *SQL) UpsertNode(ctx context.Context, n Node) error {
+	_, err := s.upsertNode(ctx, n, nil)
+	return err
+}
+
+// upsertNode writes n; with read, only over a row that is not revoked and has
+// the token hashes of read.
+func (s *SQL) upsertNode(ctx context.Context, n Node, read *Node) (bool, error) {
+	if n.CreatedAt.IsZero() {
+		var existing any
+		err := s.queryRow(ctx, "SELECT created_at FROM nodes WHERE id = ?", n.ID).Scan(&existing)
+		switch {
+		case err == nil:
+			n.CreatedAt = scanTime(existing)
+		case errors.Is(err, sql.ErrNoRows):
+			n.CreatedAt = time.Now().UTC()
+		default:
+			return false, err
+		}
+	}
+	q := `INSERT INTO nodes
+		(id, url, runtime, capacity, token_hash, token_enc, state, sandboxes, version, cpu_template, snapshots_shared, last_heartbeat, created_at,
+		 pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET
+			url = excluded.url, runtime = excluded.runtime, capacity = excluded.capacity,
+			token_hash = excluded.token_hash, token_enc = excluded.token_enc,
+			state = excluded.state, sandboxes = excluded.sandboxes,
+			version = excluded.version, cpu_template = excluded.cpu_template,
+			snapshots_shared = excluded.snapshots_shared,
+			last_heartbeat = excluded.last_heartbeat, created_at = excluded.created_at,
+			pending_token_hash = excluded.pending_token_hash, pending_token_enc = excluded.pending_token_enc,
+			pending_token_issued_at = excluded.pending_token_issued_at,
+			token_issued_at = excluded.token_issued_at,
+			token_rotate = nodes.token_rotate OR excluded.token_rotate`
+	if read != nil {
+		// A concurrent `sp node revoke`, registration or rotation wins: never
+		// bring back a token it replaced.
+		q += " WHERE nodes.state <> 'revoked' AND nodes.token_hash = ? AND nodes.pending_token_hash = ?"
+	} else {
+		q = strings.Replace(q, "token_rotate = nodes.token_rotate OR excluded.token_rotate", "token_rotate = excluded.token_rotate", 1)
+	}
+	args := []any{
+		n.ID, n.URL, n.Runtime, n.Capacity, n.TokenHash, nullStr(n.TokenEnc), n.State, n.Sandboxes, n.Version,
+		n.CPUTemplate, s.boolArg(n.SnapshotsShared), s.timeArg(n.LastHeartbeat), s.timeArg(n.CreatedAt),
+		n.PendingTokenHash, nullStr(n.PendingTokenEnc), s.timeArgOrNil(n.PendingTokenIssuedAt),
+		s.timeArgOrNil(n.TokenIssuedAt), s.boolArg(n.TokenRotate),
+	}
+	if read != nil {
+		args = append(args, read.TokenHash, read.PendingTokenHash)
+	}
+	res, err := s.exec(ctx, q, args...)
+	if err != nil {
+		return false, err
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return rows > 0, nil
+}
+
+func selectNodeCols() string {
+	return "id, url, runtime, capacity, token_hash, token_enc, state, sandboxes, version, cpu_template, snapshots_shared, last_heartbeat, created_at, pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate"
+}
+
+func scanNode(sc interface{ Scan(...any) error }) (Node, error) {
+	var n Node
+	var shared, hb, created any
+	var tokenEnc, pendingHash, pendingEnc sql.NullString
+	var pendingIssued, tokenIssued, rotate any
+	err := sc.Scan(&n.ID, &n.URL, &n.Runtime, &n.Capacity, &n.TokenHash, &tokenEnc, &n.State, &n.Sandboxes,
+		&n.Version, &n.CPUTemplate, &shared, &hb, &created,
+		&pendingHash, &pendingEnc, &pendingIssued, &tokenIssued, &rotate)
+	if err != nil {
+		return Node{}, err
+	}
+	n.TokenEnc = tokenEnc.String
+	n.PendingTokenHash = pendingHash.String
+	n.PendingTokenEnc = pendingEnc.String
+	if t := scanTimePtr(pendingIssued); t != nil {
+		n.PendingTokenIssuedAt = *t
+	}
+	if t := scanTimePtr(tokenIssued); t != nil {
+		n.TokenIssuedAt = *t
+	}
+	n.TokenRotate = scanBool(rotate)
+	n.SnapshotsShared = scanBool(shared)
+	n.LastHeartbeat = scanTime(hb)
+	n.CreatedAt = scanTime(created)
+	return n, nil
+}
+
+func (s *SQL) GetNode(ctx context.Context, id string) (Node, error) {
+	n, err := scanNode(s.queryRow(ctx, "SELECT "+selectNodeCols()+" FROM nodes WHERE id = ?", id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Node{}, ErrNotFound
+	}
+	return n, err
+}
+
+func (s *SQL) ListNodes(ctx context.Context) ([]Node, error) {
+	rows, err := s.query(ctx, "SELECT "+selectNodeCols()+" FROM nodes ORDER BY id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Node{}
+	for rows.Next() {
+		n, err := scanNode(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// ---- templates ----
+
+func (s *SQL) UpsertTemplate(ctx context.Context, t Template) error {
+	if t.CreatedAt.IsZero() {
+		t.CreatedAt = time.Now().UTC()
+	}
+	_, err := s.exec(ctx, `INSERT INTO templates
+		(id, name, rootfs_key, kernel_key, snapshot_key, vcpus, memory_mib, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET
+			name = excluded.name, rootfs_key = excluded.rootfs_key, kernel_key = excluded.kernel_key,
+			snapshot_key = excluded.snapshot_key, vcpus = excluded.vcpus, memory_mib = excluded.memory_mib,
+			created_at = excluded.created_at`,
+		t.ID, t.Name, t.RootfsKey, t.KernelKey, nullStr(t.SnapshotKey), t.VCPUs, t.MemoryMiB, s.timeArg(t.CreatedAt))
+	if isUniqueErr(err) {
+		return ErrConflict
+	}
+	return err
+}
+
+func nullStr(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+func scanTemplate(sc interface{ Scan(...any) error }) (Template, error) {
+	var t Template
+	var snap sql.NullString
+	var created any
+	err := sc.Scan(&t.ID, &t.Name, &t.RootfsKey, &t.KernelKey, &snap, &t.VCPUs, &t.MemoryMiB, &created)
+	if err != nil {
+		return Template{}, err
+	}
+	t.SnapshotKey = snap.String
+	t.CreatedAt = scanTime(created)
+	return t, nil
+}
+
+// CreateTemplateIfAbsent inserts t unless a template with the same id or
+// name exists (ON CONFLICT DO NOTHING); existing rows are never overwritten.
+func (s *SQL) CreateTemplateIfAbsent(ctx context.Context, t Template) error {
+	if t.CreatedAt.IsZero() {
+		t.CreatedAt = time.Now().UTC()
+	}
+	_, err := s.exec(ctx, `INSERT INTO templates
+		(id, name, rootfs_key, kernel_key, snapshot_key, vcpus, memory_mib, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT DO NOTHING`,
+		t.ID, t.Name, t.RootfsKey, t.KernelKey, nullStr(t.SnapshotKey), t.VCPUs, t.MemoryMiB, s.timeArg(t.CreatedAt))
+	return err
+}
+
+func (s *SQL) GetTemplate(ctx context.Context, id string) (Template, error) {
+	t, err := scanTemplate(s.queryRow(ctx,
+		"SELECT id, name, rootfs_key, kernel_key, snapshot_key, vcpus, memory_mib, created_at FROM templates WHERE id = ?", id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Template{}, ErrNotFound
+	}
+	return t, err
+}
+
+func (s *SQL) ListTemplates(ctx context.Context) ([]Template, error) {
+	rows, err := s.query(ctx, "SELECT id, name, rootfs_key, kernel_key, snapshot_key, vcpus, memory_mib, created_at FROM templates ORDER BY id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Template{}
+	for rows.Next() {
+		t, err := scanTemplate(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// ---- sandboxes ----
+
+func (s *SQL) CreateSandbox(ctx context.Context, sb Sandbox) error {
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		var one int
+		err := tx.QueryRowContext(ctx, s.rebind("SELECT 1 FROM sandboxes WHERE id = ? LIMIT 1"), sb.ID).Scan(&one)
+		if err == nil {
+			return ErrConflict
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		return s.insertSandboxRow(ctx, tx, sb)
+	})
+}
+
+// insertSandboxRow inserts sb inside an open write transaction.
+func (s *SQL) insertSandboxRow(ctx context.Context, tx *sql.Tx, sb Sandbox) error {
+	now := time.Now().UTC()
+	if sb.CreatedAt.IsZero() {
+		sb.CreatedAt = now
+	}
+	meta, err := encodeMeta(sb.Metadata)
+	if err != nil {
+		return err
+	}
+	q := `INSERT INTO sandboxes
+		(id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at,
+		 api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ` + s.metaExpr() + `, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	_, err = tx.ExecContext(ctx, s.rebind(q),
+		sb.ID, sb.OwnerID, sb.TemplateID, nullStr(sb.NodeID), sb.Runtime, sb.State,
+		nullStr(sb.SnapshotKey), nullStr(sb.ParentID), meta, s.timePtr(sb.ExpiresAt), sb.PreviewAuth,
+		s.timeArg(sb.CreatedAt), s.timeArg(now), s.timePtr(sb.DeletedAt),
+		sb.APIKeyID, sb.EgressPolicy, sb.IdlePauseSec, sb.IdleDeleteSec, sb.StateReason, sb.AgentAuth)
+	if isUniqueErr(err) {
+		return ErrConflict
+	}
+	return err
+}
+
+const selectSandboxCols = "id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at, api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth"
+
+func scanSandbox(sc interface{ Scan(...any) error }) (Sandbox, error) {
+	var sb Sandbox
+	var nodeID, snapKey, parentID, previewAuth sql.NullString
+	var metaRaw, expires, created, updated, deleted any
+	err := sc.Scan(&sb.ID, &sb.OwnerID, &sb.TemplateID, &nodeID, &sb.Runtime, &sb.State,
+		&snapKey, &parentID, &metaRaw, &expires, &previewAuth, &created, &updated, &deleted,
+		&sb.APIKeyID, &sb.EgressPolicy, &sb.IdlePauseSec, &sb.IdleDeleteSec, &sb.StateReason, &sb.AgentAuth)
+	if err != nil {
+		return Sandbox{}, err
+	}
+	sb.NodeID = nodeID.String
+	sb.SnapshotKey = snapKey.String
+	sb.ParentID = parentID.String
+	sb.PreviewAuth = previewAuth.String
+	sb.ExpiresAt = scanTimePtr(expires)
+	sb.Metadata, err = decodeMeta(metaRaw)
+	if err != nil {
+		return Sandbox{}, err
+	}
+	sb.CreatedAt = scanTime(created)
+	sb.UpdatedAt = scanTime(updated)
+	sb.DeletedAt = scanTimePtr(deleted)
+	return sb, nil
+}
+
+func (s *SQL) GetSandbox(ctx context.Context, id string) (Sandbox, error) {
+	sb, err := scanSandbox(s.queryRow(ctx, "SELECT "+selectSandboxCols+" FROM sandboxes WHERE id = ? AND deleted_at IS NULL", id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Sandbox{}, ErrNotFound
+	}
+	return sb, err
+}
+
+func (s *SQL) UpdateSandbox(ctx context.Context, sb Sandbox) error {
+	now := time.Now().UTC()
+	meta, err := encodeMeta(sb.Metadata)
+	if err != nil {
+		return err
+	}
+	q := `UPDATE sandboxes SET
+		owner_id = ?, template_id = ?, node_id = ?, runtime = ?, state = ?, snapshot_key = ?,
+		parent_id = ?, metadata = ` + s.metaExpr() + `, expires_at = ?, preview_auth = ?, updated_at = ?, deleted_at = ?
+		WHERE id = ? AND deleted_at IS NULL`
+	res, err := s.exec(ctx, q,
+		sb.OwnerID, sb.TemplateID, nullStr(sb.NodeID), sb.Runtime, sb.State, nullStr(sb.SnapshotKey),
+		nullStr(sb.ParentID), meta, s.timePtr(sb.ExpiresAt), sb.PreviewAuth, s.timeArg(now), s.timePtr(sb.DeletedAt), sb.ID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQL) SetSandboxEgress(ctx context.Context, id, policy string) error {
+	return affected(s.exec(ctx, "UPDATE sandboxes SET egress_policy = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL",
+		policy, s.timeArg(time.Now().UTC()), id))
+}
+
+func (s *SQL) ListSandboxes(ctx context.Context, ownerID string) ([]Sandbox, error) {
+	q := "SELECT " + selectSandboxCols + " FROM sandboxes WHERE deleted_at IS NULL"
+	var args []any
+	if ownerID != "" {
+		q += " AND owner_id = ?"
+		args = append(args, ownerID)
+	}
+	q += " ORDER BY created_at, id"
+	rows, err := s.query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Sandbox{}
+	for rows.Next() {
+		sb, err := scanSandbox(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sb)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQL) DeleteSandbox(ctx context.Context, id string) error {
+	now := time.Now().UTC()
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		if err := affected(tx.ExecContext(ctx, s.rebind(
+			"UPDATE sandboxes SET deleted_at = ?, state = 'destroyed', updated_at = ? WHERE id = ? AND deleted_at IS NULL"),
+			s.timeArg(now), s.timeArg(now), id)); err != nil {
+			return err
+		}
+		// The second condition lets the partial index serve the first.
+		_, err := tx.ExecContext(ctx, s.rebind("DELETE FROM api_keys WHERE sandbox_id = ? AND sandbox_id <> ''"), id)
+		return err
+	})
+}
+
+func (s *SQL) MarkSandboxLost(ctx context.Context, id, reason string) (bool, error) {
+	res, err := s.exec(ctx,
+		"UPDATE sandboxes SET state = 'lost', state_reason = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL AND state IN ('running', 'paused', 'hibernated')",
+		reason, s.timeArg(time.Now().UTC()), id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// ---- usage ----
+
+func (s *SQL) AppendUsage(ctx context.Context, e UsageEvent) error {
+	if e.At.IsZero() {
+		e.At = time.Now().UTC()
+	}
+	if e.Quantity == 0 {
+		e.Quantity = 1
+	}
+	return s.queryRow(ctx,
+		"INSERT INTO usage_events (sandbox_id, owner_id, kind, quantity, at) VALUES (?, ?, ?, ?, ?) RETURNING id",
+		e.SandboxID, e.OwnerID, e.Kind, e.Quantity, s.timeArg(e.At)).Scan(&e.ID)
+}
+
+func (s *SQL) ListUsage(ctx context.Context, sandboxID string) ([]UsageEvent, error) {
+	q := "SELECT id, sandbox_id, owner_id, kind, quantity, at FROM usage_events"
+	var args []any
+	if sandboxID != "" {
+		q += " WHERE sandbox_id = ?"
+		args = append(args, sandboxID)
+	}
+	q += " ORDER BY id"
+	rows, err := s.query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []UsageEvent{}
+	for rows.Next() {
+		var e UsageEvent
+		var at any
+		if err := rows.Scan(&e.ID, &e.SandboxID, &e.OwnerID, &e.Kind, &e.Quantity, &at); err != nil {
+			return nil, err
+		}
+		e.At = scanTime(at)
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// Shared marks the SQL store as shareable between processes (HA).
+func (s *SQL) Shared() bool { return true }
+
+var (
+	_ Store       = (*SQL)(nil)
+	_ SharedStore = (*SQL)(nil)
+)

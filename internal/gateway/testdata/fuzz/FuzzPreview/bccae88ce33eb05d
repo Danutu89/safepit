@@ -1,0 +1,5 @@
+go test fuzz v1
+string("8080-sbt")
+string("//w")
+string("Upgrade: \x85ebsket\nConnection: Upgrade\nSec-WebSocket-Key: x")
+byte('\x02')

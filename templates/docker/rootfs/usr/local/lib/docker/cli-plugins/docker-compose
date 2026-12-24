@@ -1,0 +1,56 @@
+#!/bin/bash
+# `docker compose`, which finds this before the plugin of the package. Docker
+# gives every container the egress proxy, and the proxy doesn't know the other
+# services of a project. So a command that makes containers runs with a copy of
+# Docker's settings that has the names of the services in noProxy. A copy for
+# each set of names: projects started at once don't get each other's.
+set -u
+real=/usr/libexec/docker/cli-plugins/docker-compose
+config="${DOCKER_CONFIG:-$HOME/.docker}"
+
+before=() command='' compose='' value='' stdin=''
+for a in "$@"; do
+  if [ -n "$value" ]; then
+    [ "$value $a" != "file -" ] || stdin=1
+    value=''
+  elif [ -z "$compose" ]; then
+    [ "$a" != compose ] || compose=1
+  else
+    case "$a" in
+      -f | --file) value='file' ;;
+      -f- | --file=-) stdin=1 ;;
+      -p | --project-name | --profile | --env-file | --project-directory | --ansi | --progress | --parallel) value=other ;;
+      -*) ;;
+      *) command="$a"; break ;;
+    esac
+  fi
+  before+=("$a")
+done
+
+case "$command" in
+  up | run | create | scale | watch) ;;
+  *) exec "$real" "$@" ;;
+esac
+if [ -n "$stdin" ]; then project="$(cat)"; else project=''; fi
+
+# Names with a dot are left out: one may be that of a host outside. When the
+# project can't be read, Compose itself says why.
+names="$("$real" "${before[@]}" --profile '*' config --format json 2>/dev/null <<<"$project" | jq -r '
+  [.services | to_entries[] | .key, .value.container_name, .value.networks[]?.aliases[]?,
+    (.value.links[]? | split(":") | last)]
+  | map(strings | select(test("^[A-Za-z0-9_-]+$"))) | unique | join(",")' 2>/dev/null)"
+
+if [ -n "$names" ] && jq -e .proxies.default "$config/config.json" >/dev/null 2>&1; then
+  umask 077
+  own="$config/compose/$(cksum <<<"$names" | cut -d ' ' -f 1)"
+  if mkdir -p "$own" "$config/buildx" && jq --arg names "$names" \
+    '.proxies.default.noProxy |= ([. // empty, $names] | join(","))' "$config/config.json" >"$own/config.json.$$" &&
+    mv "$own/config.json.$$" "$own/config.json"; then
+    for f in "$config"/*; do
+      case "${f##*/}" in config.json | compose) ;; *) ln -sfn "$(realpath "$f")" "$own/${f##*/}" ;; esac
+    done
+    export DOCKER_CONFIG="$own"
+  fi
+fi
+if [ -n "$stdin" ]; then exec "$real" "$@" <<<"$project"; fi
+exec "$real" "$@"

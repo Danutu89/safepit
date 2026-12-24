@@ -1,0 +1,129 @@
+# Control plane: the same Safepit binary with --role=gateway --ha.
+# Postgres is external (managed or in-cluster); Traefik terminates TLS for
+# api.safepit.<domain> and the wildcard *.safepit.<domain> (previews).
+#
+# Status: checked offline and run as plain containers; never applied to a
+# k3s cluster. The image comes with a release on GitHub (docs/INSTALL.md); set
+# its version below. There is no release yet: until then, and for your own
+# build, `make image` and push it to a registry of yours. While the image is
+# private, the pods also need an imagePullSecrets for ghcr.io.
+#
+# Before applying, create the namespace and the secret both manifests read.
+# Keep the values out of the shell history, e.g. one file per key:
+#   kubectl -n sp create secret generic sp --from-file=./secrets/
+#     database-url          postgres://user:password@host:5432/safepit?sslmode=require
+#     join-token            random; nodes register with it
+#     cluster-secret        random; encrypts the tokens the replicas share
+#     preview-secret        random; signs preview tokens on every replica
+#     s3-access-key-id      node.yaml, snapshot bucket
+#     s3-secret-access-key  node.yaml, snapshot bucket
+# (no newline at the end of the files: `printf %s`, not `echo`)
+#
+# The first replica to start on an empty database prints an API key once, in
+# its log: kubectl -n safepit logs -l app=safepit-gateway --tail=-1
+# More keys: kubectl -n sp exec deploy/safepit-gateway -- sp key create --store=postgres
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: safepit
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: safepit-gateway
+  namespace: safepit
+spec:
+  # Replicas share Postgres and the secrets below and dial the nodes of
+  # node.yaml directly. The relay between replicas is a Unix socket, so it
+  # does not cross pods: with nodes that joined from outside the cluster
+  # (`sp join`, outbound tunnel) use replicas: 1.
+  replicas: 2
+  selector:
+    matchLabels: { app: safepit-gateway }
+  template:
+    metadata:
+      labels: { app: safepit-gateway }
+    spec:
+      automountServiceAccountToken: false
+      # Longer than --shutdown-timeout (30s), so requests drain.
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: gateway
+          image: ghcr.io/danutu89/safepit:0.1.0
+          args:
+            - server
+            - --role=gateway
+            - --ha
+            - --listen=:8080
+            - --data-dir=/var/lib/safepit
+            - --store=postgres # DSN from SAFEPIT_DATABASE_URL
+            - --public-url=https://api.safepit.example.com
+            - --domain=example.com
+          env:
+            - name: SAFEPIT_DATABASE_URL
+              valueFrom: { secretKeyRef: { name: safepit, key: database-url } }
+            - name: SAFEPIT_JOIN_TOKEN
+              valueFrom: { secretKeyRef: { name: safepit, key: join-token } }
+            - name: SAFEPIT_CLUSTER_SECRET
+              valueFrom: { secretKeyRef: { name: safepit, key: cluster-secret } }
+            - name: SAFEPIT_PREVIEW_SECRET
+              valueFrom: { secretKeyRef: { name: safepit, key: preview-secret } }
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+          livenessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+            periodSeconds: 20
+            failureThreshold: 6
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/safepit }
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { memory: 512Mi }
+      volumes:
+        # Only the relay socket; all state is in Postgres.
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: safepit-gateway
+  namespace: safepit
+spec:
+  selector: { app: safepit-gateway }
+  ports:
+    - port: 80
+      targetPort: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: safepit-gateway
+  namespace: safepit
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+spec:
+  tls:
+    - hosts: [api.safepit.example.com, "*.safepit.example.com"]
+      secretName: safepit-wildcard-tls
+  rules:
+    - host: api.safepit.example.com
+      http:
+        paths:
+          - { path: /, pathType: Prefix, backend: { service: { name: safepit-gateway, port: { number: 80 } } } }
+    - host: "*.safepit.example.com"
+      http:
+        paths:
+          - { path: /, pathType: Prefix, backend: { service: { name: safepit-gateway, port: { number: 80 } } } }

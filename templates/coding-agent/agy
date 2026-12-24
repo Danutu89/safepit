@@ -1,0 +1,4 @@
+#!/bin/sh
+# agy with its background updates off: the template pins the version.
+export AGY_CLI_DISABLE_AUTO_UPDATE=1
+exec /usr/local/lib/agy/agy "$@"

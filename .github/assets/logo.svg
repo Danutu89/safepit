@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96" role="img" aria-label="Safepit logo">
+  <rect width="96" height="96" rx="22" fill="#0d1117"/>
+  <g transform="translate(48 48) scale(.82) translate(-48 -48)">
+    <path d="M9 25H22a5 5 0 0 1 5 5V64a6 6 0 0 0 6 6H63a6 6 0 0 0 6-6V30a5 5 0 0 1 5-5H87" fill="none" stroke="#f0f6fc" stroke-width="10" stroke-linecap="round"/>
+    <rect x="39" y="40" width="18" height="18" rx="3.5" fill="#f2a93b"/>
+  </g>
+</svg>

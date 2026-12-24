@@ -1,0 +1,467 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/Danutu89/safepit/internal/proto"
+	"github.com/Danutu89/safepit/internal/store"
+)
+
+// The life of a sandbox, apart from HTTP: REST and MCP call the same code, so
+// a check made here holds on both.
+
+// caller is who a request acts for.
+type caller struct {
+	owner     string
+	keyID     string
+	policy    *proto.KeyPolicy // nil = everything its owner may do
+	sandboxID string           // the only sandbox, for a token bound to one
+	tokenID   string           // what the request came with: keyID, or a token made with that key
+}
+
+// newCaller is who k acts for: itself, or the key it was made with (parent),
+// in one sandbox.
+func newCaller(k, parent store.APIKey) (caller, error) {
+	p, err := ParseKeyPolicy(parent.Policy)
+	return caller{owner: parent.OwnerID, keyID: parent.ID, policy: p, sandboxID: k.SandboxID, tokenID: k.ID}, err
+}
+
+func callerOf(r *http.Request) caller { c, _ := r.Context().Value(callerKey).(caller); return c }
+
+// mayUse reports whether sb is one of the caller's: any of its owner's, or for
+// a key with a policy only those it made. A bound token has only its own.
+func (c caller) mayUse(sb store.Sandbox) bool {
+	return sb.OwnerID == c.owner && (c.policy == nil || sb.APIKeyID == c.keyID) &&
+		(c.sandboxID == "" || sb.ID == c.sandboxID)
+}
+
+// ownSandbox fetches the record of a sandbox c may use.
+func (s *Server) ownSandbox(ctx context.Context, c caller, id string) (store.Sandbox, error) {
+	if !storableText(id) { // Postgres would call it an error
+		return store.Sandbox{}, &apiError{code: http.StatusNotFound, msg: "sandbox not found"}
+	}
+	sb, err := s.cfg.Store.GetSandbox(ctx, id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return store.Sandbox{}, s.storeErr(err)
+	}
+	if err != nil || !c.mayUse(sb) {
+		return store.Sandbox{}, &apiError{code: http.StatusNotFound, msg: "sandbox not found"}
+	}
+	return sb, nil
+}
+
+// findSandbox is ownSandbox with the connection to its node. The record comes
+// with the error when only the node is missing or the sandbox was lost.
+func (s *Server) findSandbox(ctx context.Context, c caller, id string) (store.Sandbox, *nodeConn, error) {
+	sb, err := s.ownSandbox(ctx, c, id)
+	if err != nil {
+		return store.Sandbox{}, nil, err
+	}
+	if sb.State == proto.StateLost {
+		return sb, nil, lostError(sb)
+	}
+	nc, err := s.resolveNode(ctx, sb.NodeID)
+	if err != nil {
+		return sb, nil, err
+	}
+	return sb, nc, nil
+}
+
+// listSandboxes returns the sandboxes c may use.
+func (s *Server) listSandboxes(ctx context.Context, c caller) ([]store.Sandbox, error) {
+	list, err := s.cfg.Store.ListSandboxes(ctx, c.owner)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(list, func(sb store.Sandbox) bool { return !c.mayUse(sb) }), nil
+}
+
+// The disk a create may ask for. Nothing is reserved on the node for it.
+const (
+	minDiskMiB = 128
+	maxDiskMiB = 1 << 20
+)
+
+// create starts a sandbox for c. The caller bounds ctx with createTimeout.
+func (s *Server) create(ctx context.Context, c caller, req proto.CreateSandboxRequest) (store.Sandbox, error) {
+	auths, err := s.authFor(ctx, c, req.AgentAuth)
+	if err != nil {
+		return store.Sandbox{}, err
+	}
+	return s.createWith(ctx, c, req, auths)
+}
+
+// createWith is create with the agents of the sandbox given.
+func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandboxRequest, auths []sandboxAuth) (store.Sandbox, error) {
+	if req.Template == "" {
+		req.Template = s.cfg.DefaultTemplate
+	}
+	egress, err := s.egressFor(ctx, c, req.Egress)
+	if err != nil {
+		return store.Sandbox{}, err
+	}
+	if egress, err = authEgress(egress, auths); err != nil {
+		return store.Sandbox{}, err
+	}
+	if err := checkEnv(req.Env, egress); err != nil {
+		return store.Sandbox{}, err
+	}
+	sealed, err := s.sealPolicy(egress)
+	if err != nil {
+		return store.Sandbox{}, err
+	}
+	desktop := req.Template == desktopTemplate.ID
+	if desktop && req.PreviewAuth == "public" {
+		return store.Sandbox{}, &apiError{code: http.StatusBadRequest, msg: "the preview of a desktop can't be public: whoever opens it controls the sandbox"}
+	}
+	if req.PreviewAuth == "" {
+		req.PreviewAuth = "public"
+		if desktop {
+			req.PreviewAuth = "token"
+		}
+	}
+	if req.PreviewAuth != "public" && req.PreviewAuth != "token" {
+		return store.Sandbox{}, &apiError{code: http.StatusBadRequest, msg: "preview_auth must be \"public\" or \"token\""}
+	}
+	if req.DiskMiB != 0 && (req.DiskMiB < minDiskMiB || req.DiskMiB > maxDiskMiB) {
+		return store.Sandbox{}, &apiError{code: http.StatusBadRequest, msg: fmt.Sprintf("disk_mib must be from %d to %d", minDiskMiB, maxDiskMiB)}
+	}
+	if req.TimeoutSec < 0 {
+		return store.Sandbox{}, &apiError{code: http.StatusBadRequest, msg: "timeout_sec must be >= 0"}
+	}
+	if req.TimeoutSec > maxTimeoutSec {
+		return store.Sandbox{}, &apiError{code: http.StatusBadRequest, msg: fmt.Sprintf("timeout_sec must be at most %d (10 years); omit it for no expiry", maxTimeoutSec)}
+	}
+	expires, err := c.expiry(req.TimeoutSec, time.Now())
+	if err != nil {
+		return store.Sandbox{}, err
+	}
+	if err := checkMetadata(req.Metadata); err != nil {
+		return store.Sandbox{}, err
+	}
+	if !storableText(req.Template) {
+		return store.Sandbox{}, &apiError{code: http.StatusBadRequest, msg: fmt.Sprintf("unknown template %q", req.Template)}
+	}
+	tmpl, err := s.cfg.Store.GetTemplate(ctx, req.Template)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			err = &apiError{code: http.StatusBadRequest, msg: fmt.Sprintf("unknown template %q", req.Template)}
+		}
+		return store.Sandbox{}, err
+	}
+	if req.VCPUs == 0 {
+		req.VCPUs = tmpl.VCPUs
+	}
+	if req.MemoryMiB == 0 {
+		req.MemoryMiB = tmpl.MemoryMiB
+	}
+	if req.DiskMiB == 0 {
+		req.DiskMiB = templateDiskMiB[req.Template]
+	}
+	nodes, err := s.cfg.Store.ListNodes(ctx)
+	if err != nil {
+		return store.Sandbox{}, err
+	}
+	n, err := Pick(nodes, s.activeByNode(ctx), func(id string) bool { return s.nodeConnected(ctx, id) }, "", time.Now())
+	if err != nil {
+		return store.Sandbox{}, err
+	}
+	nc, err := s.resolveNode(ctx, n.ID)
+	if err != nil {
+		return store.Sandbox{}, err
+	}
+	idle := c.idle()
+	sb := store.Sandbox{
+		ID:          newID("sb"),
+		OwnerID:     c.owner,
+		TemplateID:  req.Template,
+		NodeID:      n.ID,
+		Runtime:     n.Runtime,
+		State:       proto.StateCreating,
+		Metadata:    req.Metadata,
+		ExpiresAt:   expires,
+		PreviewAuth: req.PreviewAuth,
+
+		APIKeyID:      c.keyID,
+		EgressPolicy:  sealed,
+		IdlePauseSec:  idle.IdlePauseSec,
+		IdleDeleteSec: idle.IdleDeleteSec,
+		AgentAuth:     encodeAuths(auths),
+	}
+	if err := s.createSandbox(ctx, c, sb); err != nil {
+		return store.Sandbox{}, err
+	}
+	sessions, err := s.lendAuth(ctx, sb)
+	if err != nil {
+		s.dropCreate(ctx, sb)
+		return store.Sandbox{}, err
+	}
+	var ns proto.NodeSandbox
+	err = nc.do(ctx, http.MethodPost, "/internal/v1/sandboxes", proto.NodeCreateRequest{
+		ID: sb.ID, Template: req.Template, Env: req.Env, VCPUs: req.VCPUs, MemoryMiB: req.MemoryMiB, DiskMiB: req.DiskMiB, Egress: egress,
+		Auth: sessions, IdleLimits: idle,
+	}, &ns)
+	if err != nil {
+		s.discardSandbox(sb, err)
+		return store.Sandbox{}, err
+	}
+	if err := checkTookAuth(sb, ns); err != nil {
+		s.discardSandbox(sb, errNotRecorded)
+		return store.Sandbox{}, err
+	}
+	sb.State, sb.Runtime = ns.State, ns.Runtime
+	return s.recordCreated(ctx, sb, sb, "create")
+}
+
+// remove destroys a sandbox of c for good. It finishes even if the client
+// leaves.
+func (s *Server) remove(ctx context.Context, c caller, id string) error {
+	sb, _, err := s.findSandbox(ctx, c, id)
+	if err != nil && sb.State != proto.StateLost {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deleteTimeout)
+	defer cancel()
+	return s.destroySandbox(ctx, sb)
+}
+
+// fork starts a copy of sb, which findSandbox returned with its node nc. The
+// caller bounds ctx with createTimeout.
+//
+// The copy gets the policy read here, not whatever the node has by the time it
+// gets there: what was checked is what runs.
+func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeConn, req proto.ForkRequest) (store.Sandbox, error) {
+	if err := checkMetadata(req.Metadata); err != nil {
+		return store.Sandbox{}, err
+	}
+	if sb.AgentAuth != "" {
+		return store.Sandbox{}, &apiError{code: http.StatusConflict, msg: "a sandbox with agent_auth can't be forked: two copies would share one session"}
+	}
+	egress, err := s.forkEgress(ctx, c, sb)
+	if err != nil {
+		return store.Sandbox{}, err
+	}
+	idle := idleLimits(sb)
+	if c.policy != nil {
+		idle = c.idle()
+	}
+	child := store.Sandbox{
+		ID:          newID("sb"),
+		OwnerID:     sb.OwnerID,
+		TemplateID:  sb.TemplateID,
+		NodeID:      sb.NodeID,
+		Runtime:     sb.Runtime,
+		State:       proto.StateCreating,
+		ParentID:    sb.ID,
+		Metadata:    req.Metadata,
+		ExpiresAt:   c.forkExpiry(sb, time.Now()), // the same moment, not a new period
+		PreviewAuth: sb.PreviewAuth,
+
+		APIKeyID:      c.keyID,
+		IdlePauseSec:  idle.IdlePauseSec,
+		IdleDeleteSec: idle.IdleDeleteSec,
+	}
+	if egress != nil {
+		if child.EgressPolicy, err = s.sealPolicy(egress); err != nil {
+			return store.Sandbox{}, err
+		}
+	}
+	if child.Metadata == nil {
+		child.Metadata = sb.Metadata
+	}
+
+	// Same-node fork when the source node has capacity, or when we cannot
+	// route cross-node (source node record missing): the node snapshots
+	// locally and restores on the same node.
+	srcNode, nodeErr := s.cfg.Store.GetNode(ctx, sb.NodeID)
+	active := s.activeByNode(ctx)
+	sameNode := nodeErr != nil || srcNode.Capacity == 0 || active[sb.NodeID] < srcNode.Capacity
+	if sameNode {
+		if err := s.createSandbox(ctx, c, child); err != nil {
+			return store.Sandbox{}, err
+		}
+		var ns proto.NodeSandbox
+		if err := nc.do(ctx, http.MethodPost, "/internal/v1/sandboxes/"+sb.ID+"/fork", proto.NodeForkRequest{NewID: child.ID, Egress: egress, IdleLimits: idle}, &ns); err != nil {
+			s.discardSandbox(child, err)
+			return store.Sandbox{}, err
+		}
+		child.State = ns.State
+		return s.recordCreated(ctx, child, sb, "fork")
+	}
+
+	// Cross-node fork: both nodes must share a snapshot store and the
+	// destination must have the same runtime and cpu_template.
+	if !srcNode.SnapshotsShared {
+		return store.Sandbox{}, &apiError{code: http.StatusConflict, msg: "cross-node fork requires a shared snapshot store on both nodes; source node " + srcNode.ID + " uses a node-local store"}
+	}
+	nodes, err := s.cfg.Store.ListNodes(ctx)
+	if err != nil {
+		return store.Sandbox{}, err
+	}
+	dest, err := PickFork(nodes, active, func(id string) bool { return s.nodeConnected(ctx, id) }, sb.Runtime, srcNode.CPUTemplate, sb.NodeID, time.Now())
+	if err != nil {
+		if errors.Is(err, ErrNoCapacity) {
+			return store.Sandbox{}, &apiError{code: http.StatusConflict, msg: "no other node with runtime " + sb.Runtime + " and cpu_template " + strconv.Quote(srcNode.CPUTemplate) + " has free capacity for a cross-node fork"}
+		}
+		return store.Sandbox{}, err
+	}
+	if !dest.SnapshotsShared {
+		return store.Sandbox{}, &apiError{code: http.StatusConflict, msg: "cross-node fork requires a shared snapshot store on both nodes; destination node " + dest.ID + " uses a node-local store"}
+	}
+	destNC, err := s.resolveNode(ctx, dest.ID)
+	if err != nil {
+		return store.Sandbox{}, err
+	}
+	child.NodeID = dest.ID
+	child.Runtime = dest.Runtime
+	if err := s.createSandbox(ctx, c, child); err != nil {
+		return store.Sandbox{}, err
+	}
+	var snap proto.NodeSnapshotResponse
+	if err := nc.do(ctx, http.MethodPost, "/internal/v1/sandboxes/"+sb.ID+"/snapshot", proto.NodeSnapshotRequest{NewID: child.ID}, &snap); err != nil {
+		// Only the source node was asked for anything: nothing runs yet.
+		s.cfg.Store.DeleteSandbox(context.WithoutCancel(ctx), child.ID)
+		s.cleanupForkSnapshots(nc, "sandboxes/"+child.ID+"/fork/")
+		return store.Sandbox{}, err
+	}
+	if egress == nil {
+		egress = snap.Egress // the record doesn't know it, the node does
+	}
+	var ns proto.NodeSandbox
+	err = destNC.do(ctx, http.MethodPost, "/internal/v1/sandboxes/restore", proto.NodeRestoreRequest{
+		ID:             child.ID,
+		Template:       child.TemplateID,
+		Env:            snap.Env,
+		VCPUs:          snap.VCPUs,
+		MemoryMiB:      snap.MemoryMiB,
+		DiskMiB:        snap.DiskMiB,
+		Egress:         egress,
+		ManifestPrefix: snap.ManifestPrefix,
+		IdleLimits:     idle,
+	}, &ns)
+	if err != nil {
+		s.discardSandbox(child, err)
+		prefix := snap.ManifestPrefix
+		if prefix == "" {
+			prefix = "sandboxes/" + child.ID + "/fork/"
+		}
+		// The destination node cleans the prefix itself when its restore
+		// fails; asking the source node covers an unreachable destination
+		// (and is idempotent when the destination already cleaned up).
+		s.cleanupForkSnapshots(nc, prefix)
+		return store.Sandbox{}, err
+	}
+	child.State = ns.State
+	return s.recordCreated(ctx, child, sb, "fork")
+}
+
+// recordRetries are the pauses between the attempts to store what a node has
+// already done: one database hiccup should not cost a sandbox.
+var recordRetries = []time.Duration{50 * time.Millisecond, 250 * time.Millisecond}
+
+// recordState stores the state the node reported for sb and a usage event of
+// the given kind on billed, and returns the stored record. The node has
+// already acted, so a client that disconnects must not stop the bookkeeping.
+// On an error the record still has its old state and nothing is billed.
+func (s *Server) recordState(ctx context.Context, sb, billed store.Sandbox, kind string) (store.Sandbox, error) {
+	ctx = context.WithoutCancel(ctx)
+	err := s.cfg.Store.UpdateSandbox(ctx, sb)
+	for _, pause := range recordRetries {
+		if err == nil || errors.Is(err, store.ErrNotFound) {
+			break
+		}
+		time.Sleep(pause)
+		err = s.cfg.Store.UpdateSandbox(ctx, sb)
+	}
+	if err != nil {
+		s.log.Error("store sandbox state", "sandbox", sb.ID, "state", sb.State, "err", err)
+		return sb, err
+	}
+	s.usage(ctx, billed, kind)
+	if cur, err := s.cfg.Store.GetSandbox(ctx, sb.ID); err == nil {
+		return cur, nil
+	}
+	return sb, nil
+}
+
+// recordCreated records a sandbox its node has just started and returns it.
+// Without a record that says so it is not a sandbox: one left "creating" would
+// be destroyed by the reaper, one deleted meanwhile would run for ever. So it
+// is taken down and the client told.
+func (s *Server) recordCreated(ctx context.Context, sb, billed store.Sandbox, kind string) (store.Sandbox, error) {
+	cur, err := s.recordState(ctx, sb, billed, kind)
+	if err != nil {
+		s.discardSandbox(sb, errNotRecorded)
+		if errors.Is(err, store.ErrNotFound) {
+			err = &apiError{code: http.StatusConflict, msg: "sandbox " + sb.ID + " was deleted while it was starting"}
+		}
+		return store.Sandbox{}, err
+	}
+	return cur, nil
+}
+
+// dropCreate removes the record of a sandbox no node was asked for yet.
+func (s *Server) dropCreate(ctx context.Context, sb store.Sandbox) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discardTimeout)
+	defer cancel()
+	if err := s.cfg.Store.DeleteSandbox(ctx, sb.ID); err != nil {
+		s.log.Error("delete failed sandbox", "sandbox", sb.ID, "err", err)
+	}
+}
+
+// errNotRecorded is the cause given to discardSandbox for a sandbox that runs
+// on its node. The store's own error may be a failed dial, which there would
+// mean that the node was never reached.
+var errNotRecorded = errors.New("sandbox state not stored")
+
+// discardTimeout bounds the cleanup of a failed create or fork; the reaper
+// takes over what does not fit in it.
+const discardTimeout = 5 * time.Second
+
+// usageTimeout bounds the write of one usage event.
+const usageTimeout = 5 * time.Second
+
+// discardSandbox drops the record of a sandbox its node failed to start with
+// cause. When the node refused, or was never reached, the record is all there
+// is. Otherwise (the client gave up, the connection broke) the node may be
+// running it: the record is expired first, so that the reaper keeps retrying,
+// and only goes away once the node has confirmed the removal.
+func (s *Server) discardSandbox(sb store.Sandbox, cause error) {
+	ctx, cancel := context.WithTimeout(context.Background(), discardTimeout)
+	defer cancel()
+	if nodeDidNothing(cause) {
+		if err := s.cfg.Store.DeleteSandbox(ctx, sb.ID); err != nil {
+			s.log.Error("delete failed sandbox", "sandbox", sb.ID, "err", err)
+		}
+		return
+	}
+	now := time.Now().UTC()
+	sb.State, sb.ExpiresAt = proto.StateError, &now
+	if err := s.cfg.Store.UpdateSandbox(ctx, sb); err != nil {
+		s.log.Error("expire failed sandbox", "sandbox", sb.ID, "err", err)
+	}
+	if err := s.destroySandbox(ctx, sb); err != nil {
+		s.log.Warn("failed sandbox left to the reaper", "sandbox", sb.ID, "node", sb.NodeID, "err", err)
+	}
+}
+
+// cleanupForkSnapshots asks a node (normally the source node whose store
+// holds the blobs) to delete everything under a failed fork's prefix. Best
+// effort: a failure is logged and never changes the API error.
+func (s *Server) cleanupForkSnapshots(nc *nodeConn, prefix string) {
+	if nc == nil || prefix == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := nc.do(ctx, http.MethodDelete, "/internal/v1/snapshots?prefix="+url.QueryEscape(prefix), nil, nil); err != nil {
+		s.log.Warn("cross-node fork: snapshot prefix cleanup failed", "prefix", prefix, "err", err)
+	}
+}

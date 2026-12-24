@@ -1,0 +1,523 @@
+package gateway
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/Danutu89/safepit/internal/cluster"
+	"github.com/Danutu89/safepit/internal/proto"
+	"github.com/Danutu89/safepit/internal/store"
+	"github.com/Danutu89/safepit/internal/transport"
+)
+
+// Cluster (gateway HA) constants. Replicas heartbeat every 2 s and are
+// considered live for 10 s; node routes are fresh for 10 s; the reaper lease
+// lives 15 s and is renewed every 5 s.
+const (
+	replicaHeartbeatInterval = 2 * time.Second
+	replicaTTL               = 10 * time.Second
+	routeTTL                 = 10 * time.Second
+	reaperLeaseName          = "reaper"
+	reaperLeaseTTL           = 15 * time.Second
+	reaperLeaseRenew         = 5 * time.Second
+	leaseTickInterval        = 500 * time.Millisecond
+)
+
+// headerClusterSecret authenticates replica-to-replica relay calls.
+const headerClusterSecret = "X-Safepit-Cluster-Secret"
+
+// ReplicaID returns this process's replica id (empty when not HA).
+func (s *Server) ReplicaID() string { return s.replicaID }
+
+// IsLeader reports whether this replica currently holds the reaper lease.
+func (s *Server) IsLeader() bool { return s.leader.Load() }
+
+// newReplicaID returns a short random id (safe in a Unix socket path).
+func newReplicaID() string {
+	b := make([]byte, 6)
+	rand.Read(b)
+	return "r" + hex.EncodeToString(b)
+}
+
+// ---- replica lifecycle ----
+
+// startCluster starts the HA background loops and the relay listener. Called
+// from New when cfg.HA is set.
+func (s *Server) startCluster() {
+	now := time.Now().UTC()
+	s.startedAt = now
+	if s.cfg.ReplicaID == "" {
+		s.replicaID = newReplicaID()
+	} else {
+		s.replicaID = s.cfg.ReplicaID
+	}
+	if s.cfg.ClusterSecret == "" {
+		s.clusterSecret = randomToken("")
+	} else {
+		s.clusterSecret = s.cfg.ClusterSecret
+	}
+	if s.cfg.RelayListener != nil {
+		s.relayAddr = s.cfg.RelaySocket
+		s.relaySrv = &http.Server{Handler: s.relayHandler(), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 2 * time.Minute}
+		ln := s.cfg.RelayListener
+		go s.relaySrv.Serve(ln)
+	}
+	s.wg.Add(3)
+	go func() { defer s.wg.Done(); s.replicaKeeper() }()
+	go func() { defer s.wg.Done(); s.leaseKeeper() }()
+	go func() { defer s.wg.Done(); s.reaperLoopHA() }()
+}
+
+// stopCluster stops the HA loops, releases the lease, removes the replica
+// row, closes the relay listener/socket and cached relay connections.
+func (s *Server) stopCluster() {
+	// Wait for the loops to notice cancellation (a reaper tick in flight is
+	// cancelled through the server context).
+	done := make(chan struct{})
+	go func() { s.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	s.leader.Store(false)
+	if s.leaseStore != nil {
+		if err := s.leaseStore.ReleaseLease(ctx, reaperLeaseName, s.replicaID); err != nil {
+			s.log.Warn("ha: release lease failed", "err", err)
+		}
+	}
+	if s.replicaStore != nil {
+		if err := s.replicaStore.DeleteReplica(ctx, s.replicaID); err != nil {
+			s.log.Warn("ha: delete replica row failed", "err", err)
+		}
+	} else if s.routeStore != nil {
+		s.routeStore.DeleteNodeRoutes(ctx, s.replicaID)
+	}
+	if s.relaySrv != nil {
+		s.relaySrv.Close()
+	}
+	if s.cfg.RelaySocket != "" {
+		os.Remove(s.cfg.RelaySocket)
+	}
+	s.relayMu.Lock()
+	for k, nc := range s.relayConns {
+		nc.close()
+		delete(s.relayConns, k)
+	}
+	s.relayMu.Unlock()
+}
+
+func (s *Server) replicaKeeper() {
+	ctx, cancel := context.WithTimeout(s.baseCtx, 5*time.Second)
+	s.registerReplica(ctx)
+	cancel()
+	t := time.NewTicker(replicaHeartbeatInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-s.baseCtx.Done():
+			return
+		case <-t.C:
+			ctx, cancel := context.WithTimeout(s.baseCtx, 5*time.Second)
+			now := time.Now().UTC()
+			if err := s.replicaStore.HeartbeatReplica(ctx, s.replicaID, now); err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					s.registerReplica(ctx)
+				} else if s.baseCtx.Err() == nil {
+					s.log.Warn("ha: replica heartbeat failed", "err", err)
+				}
+			}
+			s.syncRoutes(ctx, now)
+			cancel()
+		}
+	}
+}
+
+func (s *Server) registerReplica(ctx context.Context) {
+	now := time.Now().UTC()
+	err := s.replicaStore.RegisterReplica(ctx, store.Replica{
+		ID:           s.replicaID,
+		InternalAddr: s.relayAddr,
+		StartedAt:    s.startedAt,
+		HeartbeatAt:  now,
+	}, now.Add(-replicaTTL))
+	if err != nil {
+		if s.baseCtx.Err() == nil {
+			s.log.Warn("ha: register replica failed", "err", err)
+		}
+		return
+	}
+	// The routes went with the old row (if any): write them again.
+	s.routesSyncMu.Lock()
+	s.lastRoutesAt = time.Time{}
+	s.routesSyncMu.Unlock()
+	s.syncRoutes(ctx, now)
+}
+
+func (s *Server) leaseKeeper() {
+	t := time.NewTicker(leaseTickInterval)
+	defer t.Stop()
+	var lastRenew time.Time
+	for {
+		select {
+		case <-s.baseCtx.Done():
+			return
+		case now := <-t.C:
+			ctx, cancel := context.WithTimeout(s.baseCtx, 3*time.Second)
+			if s.leader.Load() {
+				if now.Sub(lastRenew) > reaperLeaseTTL {
+					// We could not renew for a full TTL: stop acting as leader.
+					s.leader.Store(false)
+					s.log.Warn("ha: reaper lease expired locally, stopped leading")
+				} else if now.Sub(lastRenew) >= reaperLeaseRenew {
+					ok, err := s.leaseStore.RenewLease(ctx, reaperLeaseName, s.replicaID, reaperLeaseTTL, now)
+					if err != nil {
+						if s.baseCtx.Err() == nil {
+							s.log.Warn("ha: renew reaper lease failed", "err", err)
+						}
+					} else if !ok {
+						s.leader.Store(false)
+						s.log.Warn("ha: reaper lease lost")
+					} else {
+						lastRenew = now
+					}
+				}
+			} else {
+				ok, err := s.leaseStore.AcquireLease(ctx, reaperLeaseName, s.replicaID, reaperLeaseTTL, now)
+				if err != nil {
+					if s.baseCtx.Err() == nil {
+						s.log.Warn("ha: acquire reaper lease failed", "err", err)
+					}
+				} else if ok {
+					s.leader.Store(true)
+					lastRenew = now
+					s.log.Info("ha: acquired reaper lease", "replica", s.replicaID)
+				}
+			}
+			cancel()
+		}
+	}
+}
+
+// reaperLoopHA runs the timeout reaper only while this replica holds the
+// leader lease.
+func (s *Server) reaperLoopHA() {
+	interval := s.cfg.ReaperInterval
+	if interval <= 0 {
+		<-s.baseCtx.Done()
+		return
+	}
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-s.baseCtx.Done():
+			return
+		case now := <-t.C:
+			if s.leader.Load() {
+				s.reapExpired(now)
+			}
+		}
+	}
+}
+
+// ---- node routes ----
+
+// localRoutes snapshots the tunnel-mode nodes this replica has parked
+// connections for (node id -> parked connection count).
+func (s *Server) localRoutes() map[string]int {
+	s.nodes.mu.Lock()
+	defer s.nodes.mu.Unlock()
+	out := map[string]int{}
+	for id, nc := range s.nodes.nodes {
+		if nc.pool == nil {
+			continue // direct mode: reachable from every replica
+		}
+		if n := len(nc.pool); n > 0 {
+			out[id] = n
+		}
+	}
+	return out
+}
+
+// noteTunnel records a route row as soon as this replica parks the first
+// tunnel connection for a node, so other replicas can relay to it without
+// waiting for the periodic route sync.
+func (s *Server) noteTunnel(nodeID string) {
+	s.routesMu.Lock()
+	known := s.routesKnown[nodeID]
+	s.routesMu.Unlock()
+	if known {
+		return
+	}
+	if _, ok := s.localRoutes()[nodeID]; !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	s.syncRoutesNow(ctx)
+}
+
+// syncRoutes writes this replica's route map when it changed since last time,
+// and often enough that unchanged rows never look older than routeTTL to the
+// other replicas.
+func (s *Server) syncRoutes(ctx context.Context, now time.Time) {
+	s.routesSyncMu.Lock()
+	defer s.routesSyncMu.Unlock()
+	routes := s.localRoutes()
+	if routesEqual(routes, s.lastRoutes) && (len(routes) == 0 || now.Sub(s.lastRoutesAt) < routeTTL/3) {
+		return
+	}
+	if err := s.routeStore.ReplaceNodeRoutes(ctx, s.replicaID, routes, now); err != nil {
+		if s.baseCtx.Err() == nil {
+			s.log.Warn("ha: sync node routes failed", "err", err)
+		}
+		return
+	}
+	s.lastRoutes, s.lastRoutesAt = routes, now
+	s.routesMu.Lock()
+	s.routesKnown = map[string]bool{}
+	for id := range routes {
+		s.routesKnown[id] = true
+	}
+	s.routesMu.Unlock()
+}
+
+// syncRoutesNow is the periodic sync with the current time.
+func (s *Server) syncRoutesNow(ctx context.Context) {
+	s.syncRoutes(ctx, time.Now().UTC())
+}
+
+func routesEqual(a, b map[string]int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+// ---- node resolution and relay ----
+
+// resolveNode returns how this replica can reach nodeID: a local direct or
+// tunnel connection with parked capacity, a relay connection to a live
+// replica that holds its tunnels, or (HA, direct mode) a connection built
+// from the stored node row.
+func (s *Server) resolveNode(ctx context.Context, nodeID string) (*nodeConn, error) {
+	local, hasLocal := s.nodes.get(nodeID)
+	if hasLocal && (local.pool == nil || len(local.pool) > 0) {
+		return local, nil
+	}
+	if s.ha {
+		if nc := s.relayConnFor(ctx, nodeID); nc != nil {
+			return nc, nil
+		}
+		if n, err := s.cfg.Store.GetNode(ctx, nodeID); err == nil && n.URL != "" {
+			nc, derr := s.directConnFor(n)
+			if derr == nil {
+				return nc, nil
+			}
+			s.log.Warn("ha: direct node token unavailable", "node", n.ID, "err", derr)
+		}
+		if hasLocal {
+			return local, nil // tunnel pool temporarily empty: wait for a replacement
+		}
+		return nil, &apiError{code: http.StatusServiceUnavailable, msg: "node " + nodeID + " is not connected"}
+	}
+	if hasLocal {
+		return local, nil
+	}
+	return nil, &apiError{code: http.StatusServiceUnavailable, msg: "node " + nodeID + " is not connected"}
+}
+
+// nodeConnected reports whether a replica can reach nodeID (scheduler check).
+func (s *Server) nodeConnected(ctx context.Context, nodeID string) bool {
+	if _, ok := s.nodes.get(nodeID); ok {
+		return true
+	}
+	if !s.ha {
+		return false
+	}
+	if s.relayConnFor(ctx, nodeID) != nil {
+		return true
+	}
+	if n, err := s.cfg.Store.GetNode(ctx, nodeID); err == nil && n.URL != "" {
+		_, derr := s.nodeTokenFor(n)
+		return derr == nil
+	}
+	return false
+}
+
+// relayConnFor picks a live replica holding tunnel connections for nodeID
+// and returns a cached relay nodeConn to it.
+func (s *Server) relayConnFor(ctx context.Context, nodeID string) *nodeConn {
+	if s.routeStore == nil {
+		return nil
+	}
+	now := time.Now().UTC()
+	routes, err := s.routeStore.ListNodeRoutes(ctx, nodeID, s.replicaID, now.Add(-replicaTTL), now.Add(-routeTTL))
+	if err != nil {
+		if s.baseCtx.Err() == nil {
+			s.log.Warn("ha: list node routes failed", "node", nodeID, "err", err)
+		}
+		return nil
+	}
+	for _, rt := range routes {
+		if rt.InternalAddr == "" || !unixDialable(rt.InternalAddr) {
+			continue
+		}
+		return s.cachedRelayConn(nodeID, rt)
+	}
+	return nil
+}
+
+func unixDialable(path string) bool {
+	c, err := net.DialTimeout("unix", path, 500*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
+}
+
+func (s *Server) cachedRelayConn(nodeID string, rt store.Replica) *nodeConn {
+	key := "relay|" + rt.ID + "|" + nodeID + "|" + rt.InternalAddr
+	s.relayMu.Lock()
+	defer s.relayMu.Unlock()
+	if nc := s.relayConns[key]; nc != nil {
+		return nc
+	}
+	nc := newRelayNodeConn(nodeID, rt.InternalAddr, s.clusterSecret)
+	nc.log = s.log
+	s.relayConns[key] = nc
+	return nc
+}
+
+// nodeTokenFor decrypts the node token stored for a node (HA). The plaintext
+// and the ciphertext are never logged.
+func (s *Server) nodeTokenFor(n store.Node) (string, error) {
+	if n.TokenEnc == "" {
+		return "", errors.New("no encrypted node token stored")
+	}
+	return cluster.Decrypt(s.clusterSecret, n.TokenEnc)
+}
+
+// directConnFor builds (and caches) a direct-mode node connection in HA using
+// the encrypted token stored with the node row, so any replica can call it.
+func (s *Server) directConnFor(n store.Node) (*nodeConn, error) {
+	tok, err := s.nodeTokenFor(n)
+	if err != nil {
+		return nil, err
+	}
+	key := "direct|" + n.ID + "|" + n.URL
+	s.relayMu.Lock()
+	defer s.relayMu.Unlock()
+	if nc := s.relayConns[key]; nc != nil && nc.getToken() == tok {
+		return nc, nil
+	}
+	if old := s.relayConns[key]; old != nil {
+		old.close()
+	}
+	nc := s.newNodeConn(n.ID, tok, n.URL)
+	s.relayConns[key] = nc
+	return nc, nil
+}
+
+// relayNodeConn is a nodeConn whose HTTP transport dials another replica's
+// relay Unix socket and prefixes every request path with /relay/<node-id>.
+func newRelayNodeConn(nodeID, sockPath, secret string) *nodeConn {
+	base := &http.Transport{
+		Proxy: nil,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", sockPath)
+		},
+		MaxIdleConnsPerHost: 32,
+		IdleConnTimeout:     60 * time.Second,
+	}
+	nc := &nodeConn{id: nodeID, base: "http://relay"}
+	nc.client = &http.Client{CheckRedirect: noRedirect, Transport: &relayTransport{nodeID: nodeID, secret: secret, base: base}}
+	return nc
+}
+
+type relayTransport struct {
+	nodeID string
+	secret string
+	base   *http.Transport
+}
+
+func (t *relayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	out := req.Clone(req.Context())
+	out.URL.Path = "/relay/" + t.nodeID + req.URL.Path
+	out.URL.RawPath = ""
+	out.Header.Set(headerClusterSecret, t.secret)
+	return t.base.RoundTrip(out)
+}
+
+func (t *relayTransport) CloseIdleConnections() { t.base.CloseIdleConnections() }
+
+// relayHandler serves the internal relay endpoint on this replica's Unix
+// socket: /relay/{node-id}{internal-node-path}. It verifies the cluster
+// secret, then forwards the request to the local node connection through the
+// node's tunnel (normal requests, SSE streams and Upgrade/WebSocket).
+func (s *Server) relayHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got := r.Header.Get(headerClusterSecret)
+		if subtle.ConstantTimeCompare([]byte(got), []byte(s.clusterSecret)) != 1 {
+			s.writeErr(w, r, &apiError{code: http.StatusUnauthorized, msg: "bad cluster secret"})
+			return
+		}
+		rest, ok := strings.CutPrefix(r.URL.Path, "/relay/")
+		if !ok {
+			s.writeErr(w, r, &apiError{code: http.StatusNotFound, msg: "not found"})
+			return
+		}
+		i := strings.IndexByte(rest, '/')
+		if i <= 0 {
+			s.writeErr(w, r, &apiError{code: http.StatusNotFound, msg: "not found"})
+			return
+		}
+		nodeID, internalPath := rest[:i], rest[i:]
+		nc, ok := s.nodes.get(nodeID)
+		if !ok {
+			s.writeErr(w, r, &apiError{code: http.StatusServiceUnavailable, msg: "node " + nodeID + " is not connected"})
+			return
+		}
+		target, err := url.Parse(nc.base)
+		if err != nil {
+			s.writeErr(w, r, nc.unreachable(err))
+			return
+		}
+		rp := &httputil.ReverseProxy{
+			Rewrite: func(pr *httputil.ProxyRequest) {
+				pr.Out.URL = &url.URL{Scheme: target.Scheme, Host: target.Host, Path: internalPath, RawQuery: pr.In.URL.RawQuery}
+				pr.Out.Header.Del("Authorization")
+				pr.Out.Header.Del("X-API-Key")
+				pr.Out.Header.Del(headerClusterSecret)
+				pr.Out.Header.Set(proto.HeaderNodeToken, nc.getToken())
+				pr.SetXForwarded()
+			},
+			Transport:     nc.client.Transport,
+			FlushInterval: -1,
+			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+				s.writeErr(w, r, nc.unreachable(err))
+			},
+		}
+		transport.FullDuplex(w)
+		rp.ServeHTTP(w, r)
+	})
+}

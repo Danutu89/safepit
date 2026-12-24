@@ -1,0 +1,4 @@
+go test fuzz v1
+string("/\v")
+string("\x80\x00")
+string("tmp\xb8fs / tmpfXXXXXs rw 0\xd0\xd0\xd0 0\n")

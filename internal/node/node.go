@@ -1,0 +1,1702 @@
+// Package node is safepitd: the per-host daemon that owns a Runtime, runs one
+// egress proxy per sandbox, auto-pauses idle sandboxes and serves the
+// internal API the gateway calls (directly, or through the outbound tunnel
+// opened by `sp join`).
+package node
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"maps"
+	"net"
+	"net/http"
+	"net/http/httptrace"
+	"net/http/httputil"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/Danutu89/safepit/internal/egress"
+	"github.com/Danutu89/safepit/internal/guest"
+	"github.com/Danutu89/safepit/internal/proto"
+	"github.com/Danutu89/safepit/internal/runtime"
+	"github.com/Danutu89/safepit/internal/snapshot"
+	"github.com/Danutu89/safepit/internal/transport"
+	"github.com/Danutu89/safepit/internal/version"
+)
+
+// caCertPath is where the node writes the egress proxy's CA inside sandboxes
+// whose policy has credentials or asks for it (see docs/API.md).
+const caCertPath = "/etc/safepit/ca.pem"
+
+func interceptEnabled(p *proto.EgressPolicy) bool { return p != nil && p.Intercepts() }
+
+// withPolicyEnv adds to env, which may be nil, what a sandbox with policy p
+// needs in it: its proxy's CA, and a placeholder for each secret.
+func withPolicyEnv(env map[string]string, p *proto.EgressPolicy) map[string]string {
+	if !interceptEnabled(p) {
+		return env
+	}
+	if env == nil {
+		env = map[string]string{}
+	}
+	for _, c := range p.Credentials {
+		maps.Copy(env, c.Env)
+	}
+	env["NODE_EXTRA_CA_CERTS"] = caCertPath
+	env["SAFEPIT_CA_CERT"] = caCertPath
+	return env
+}
+
+// Config configures a node.
+type Config struct {
+	ID        string
+	Runtime   runtime.Runtime
+	Snapshots snapshot.SnapshotStore
+	Capacity  int
+	// IdleTimeout pauses a sandbox with nothing in flight and no background
+	// process after this long without activity. 0 disables auto-pause.
+	IdleTimeout time.Duration
+	// HibernateAfter snapshots a paused sandbox to the SnapshotStore and frees
+	// its runtime resources. 0 disables hibernation.
+	HibernateAfter time.Duration
+	// TickInterval is how often the reaper runs (default 1s).
+	TickInterval time.Duration
+	// SnapshotsShared overrides the shared-store detection (default: the
+	// SnapshotStore implements snapshot.SharedReporter and reports true,
+	// e.g. S3). Tests sharing a Disk directory set it explicitly.
+	SnapshotsShared bool
+	// StateDir is where the node keeps what it needs to resume hibernated
+	// sandboxes after a restart (see hibernate_store.go). Empty: they end with
+	// the node, like the others.
+	StateDir string
+	// SnapshotsPrivate says that nothing but this node's StateDir knows about
+	// the sandboxes in Snapshots: at start, the snapshots of those without a
+	// record are deleted.
+	SnapshotsPrivate bool
+	// TokenPath is where the node persists its node token (0600, atomic,
+	// bound to gateway URL + node id); empty disables persistence.
+	TokenPath string
+	// TokenGrace is how long the previous node token stays accepted for
+	// gateway->node calls after a rotation (default 30s).
+	TokenGrace time.Duration
+	// EgressHostAccess lets sandboxes reach the node itself (loopback), its
+	// link and the cloud's metadata service through the egress proxy, when
+	// their policy allows it. Always on with the local runtime, whose
+	// processes share the node's network anyway.
+	EgressHostAccess bool
+	// EgressAllowPrivate opens private addresses, but not the node's own, to
+	// the sandboxes whose policy leaves block_private out.
+	EgressAllowPrivate bool
+	Logger             *slog.Logger
+}
+
+// maxEgressConns bounds the open connections of one sandbox to its proxy.
+const maxEgressConns = 1024
+
+// Node is a running safepitd.
+type Node struct {
+	cfg        Config
+	log        *slog.Logger
+	token      atomic.Value // string; current token, used on outgoing calls; empty = no auth (dev only)
+	prevToken  atomic.Value // string; previous token kept for heartbeat fallback
+	tokenGrace time.Duration
+	authMu     sync.RWMutex
+	authTokens map[string]time.Time // accepted gateway->node tokens -> expiry (zero = current, never expires)
+
+	records *hibernateStore // nil without a StateDir
+
+	// retellAfter is the pause between two tries to tell a running guest what
+	// it missed: each may take seconds, and requests wait for it.
+	retellAfter time.Duration
+	openGrace   time.Duration // the constant, but in tests
+
+	mu      sync.Mutex
+	sbx     map[string]*entry
+	closing bool // no new sandboxes, and none is resumed
+	ended   map[string]endedSandbox
+
+	endedNow chan struct{} // wakes the heartbeat
+}
+
+type entry struct {
+	op sync.Mutex // serializes lifecycle operations on this sandbox
+
+	id         string
+	spec       runtime.Spec
+	policy     *proto.EgressPolicy
+	idle       proto.IdleLimits
+	state      stateVar
+	lastActive atomic.Int64
+	busyAt     atomic.Int64 // when the reaper last saw it work without a call
+	open       atomic.Int64 // proxied requests not over yet; raised with op held
+	pausedAt   time.Time
+
+	// manifest is the snapshot of a hibernated sandbox, or of a paused one
+	// whose hibernation only has the runtime's Destroy left to do.
+	manifest *snapshot.Manifest
+	// leftover says that the runtime may still have something of a hibernated
+	// sandbox, from a resume that failed.
+	leftover bool
+
+	// recorded: the hibernation record on disk says all of the above, and
+	// another process can resume the sandbox.
+	recorded bool
+
+	// Egress bytes counted by the processes before this one.
+	egressIn, egressOut int64
+
+	// guestStale: the guest could not be told its environment, its proxy's CA
+	// or the time (see tellGuest). toldAt is when that was last tried.
+	guestStale bool
+	toldAt     time.Time
+
+	// auth is the session of each agent in agent_auth, as last read. authOut:
+	// the guest doesn't have them, or not all (see auth.go).
+	auth    map[string]proto.AuthBundle
+	authOut bool
+
+	// Set once in newEntry, usable without the lock.
+	proxy    *egress.Proxy
+	guestRT  *http.Transport
+	guestCli *guest.Client
+
+	proxySrv *http.Server
+	proxyLn  net.Listener
+
+	// egressAddr is how Spec.EgressAddr tells the runtime where the proxy
+	// listens: "tcp:127.0.0.1:port" (local, gVisor) or
+	// "unix:<uds_path>_10001" (a runtime implementing EgressBinder).
+	egressAddr string
+}
+
+// stateVar is a sandbox's state: written with entry.op held, read by anyone,
+// so that asking for the state never waits for a long hibernation or restore.
+type stateVar struct{ v atomic.Value }
+
+func (s *stateVar) set(state string) { s.v.Store(state) }
+
+func (s *stateVar) get() string {
+	state, _ := s.v.Load().(string)
+	return state
+}
+
+// New creates a node.
+func New(cfg Config) *Node {
+	if cfg.TickInterval == 0 {
+		cfg.TickInterval = time.Second
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+	n := &Node{
+		cfg: cfg, log: cfg.Logger, sbx: map[string]*entry{}, ended: map[string]endedSandbox{},
+		tokenGrace: cfg.TokenGrace, authTokens: map[string]time.Time{},
+		retellAfter: time.Second, openGrace: openGrace, endedNow: make(chan struct{}, 1),
+	}
+	if n.tokenGrace <= 0 {
+		n.tokenGrace = 30 * time.Second
+	}
+	n.token.Store("")
+	n.prevToken.Store("")
+	if cfg.StateDir != "" {
+		n.records = newHibernateStore(cfg.StateDir)
+		n.loadHibernated()
+	}
+	return n
+}
+
+// ID returns the node id.
+func (n *Node) ID() string { return n.cfg.ID }
+
+// cpuTemplate is the runtime's CPU template (Firecracker), empty otherwise.
+func (n *Node) cpuTemplate() string {
+	if r, ok := n.cfg.Runtime.(interface{ CPUTemplateName() string }); ok {
+		return r.CPUTemplateName()
+	}
+	return ""
+}
+
+// snapshotsShared reports whether the node's snapshot store is shared
+// between nodes.
+func (n *Node) snapshotsShared() bool {
+	if n.cfg.SnapshotsShared {
+		return true
+	}
+	if r, ok := n.cfg.Snapshots.(snapshot.SharedReporter); ok {
+		return r.Shared()
+	}
+	return false
+}
+
+// SetToken sets the token the gateway must present (X-Safepit-Node-Token) and
+// resets the accepted-token set to just this token.
+func (n *Node) SetToken(tok string) {
+	n.token.Store(tok)
+	n.prevToken.Store("")
+	n.authMu.Lock()
+	n.authTokens = map[string]time.Time{}
+	if tok != "" {
+		n.authTokens[tok] = time.Time{}
+	}
+	n.authMu.Unlock()
+}
+
+func (n *Node) currentToken() string {
+	s, _ := n.token.Load().(string)
+	return s
+}
+
+func (n *Node) previousToken() string {
+	s, _ := n.prevToken.Load().(string)
+	return s
+}
+
+// installTokens sets the current outgoing token and accepts it plus an
+// optional previous token for gateway->node calls during a transition.
+func (n *Node) installTokens(current, previous string) {
+	n.token.Store(current)
+	n.prevToken.Store(previous)
+	n.authMu.Lock()
+	n.authTokens = map[string]time.Time{}
+	if current != "" {
+		n.authTokens[current] = time.Time{}
+	}
+	if previous != "" && previous != current {
+		n.authTokens[previous] = time.Now().Add(n.tokenGrace)
+	}
+	n.authMu.Unlock()
+}
+
+// rotateToken switches outgoing calls to newTok after it was persisted; the
+// old token stays accepted for gateway->node calls until tokenGrace passes.
+func (n *Node) rotateToken(newTok string) {
+	old := n.currentToken()
+	n.token.Store(newTok)
+	if old != "" && old != newTok {
+		n.prevToken.Store(old)
+	} else {
+		n.prevToken.Store("")
+	}
+	now := time.Now()
+	n.authMu.Lock()
+	for t, exp := range n.authTokens {
+		if !exp.IsZero() && !now.Before(exp) {
+			delete(n.authTokens, t)
+		}
+	}
+	if newTok != "" {
+		n.authTokens[newTok] = time.Time{}
+	}
+	if old != "" && old != newTok {
+		n.authTokens[old] = now.Add(n.tokenGrace)
+	}
+	n.authMu.Unlock()
+}
+
+// revertToPrevious falls back to prev when the gateway no longer accepts the
+// current token (e.g. pending was lost on a gateway restart).
+func (n *Node) revertToPrevious(prev string) {
+	n.token.Store(prev)
+	n.prevToken.Store("")
+	n.authMu.Lock()
+	n.authTokens = map[string]time.Time{}
+	if prev != "" {
+		n.authTokens[prev] = time.Time{}
+	}
+	n.authMu.Unlock()
+}
+
+// acceptNodeToken reports whether tok is accepted on gateway->node calls
+// (current token, or the previous one within tokenGrace). With no token
+// configured (dev/tests) all calls are accepted.
+func (n *Node) acceptNodeToken(tok string) bool {
+	n.authMu.RLock()
+	defer n.authMu.RUnlock()
+	if len(n.authTokens) == 0 {
+		return n.currentToken() == ""
+	}
+	now := time.Now()
+	for accepted, exp := range n.authTokens {
+		if subtle.ConstantTimeCompare([]byte(accepted), []byte(tok)) == 1 {
+			if exp.IsZero() || now.Before(exp) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Count returns the number of sandboxes on this node.
+func (n *Node) Count() int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return len(n.sbx)
+}
+
+func (e *entry) touch() { e.lastActive.Store(time.Now().UnixNano()) }
+
+// idleSince is when e was last called or, if later, seen at work: the result of
+// a job that ran for hours must not be deleted as soon as it is there.
+func (e *entry) idleSince() time.Time {
+	return time.Unix(0, max(e.lastActive.Load(), e.busyAt.Load()))
+}
+
+func (n *Node) get(id string) (*entry, bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	e, ok := n.sbx[id]
+	return e, ok && e.state.get() != proto.StateDestroyed
+}
+
+func (n *Node) isClosing() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.closing
+}
+
+// lock finds a sandbox and locks it for one lifecycle operation; the caller
+// unlocks e.op. One that ended by itself is a goneError.
+func (n *Node) lock(id string) (*entry, error) {
+	if err := n.gone(id); err != nil {
+		return nil, err
+	}
+	e, err := n.lockAny(id)
+	if err != nil {
+		return nil, err
+	}
+	if err := n.checkEnded(e); err != nil {
+		e.op.Unlock()
+		return nil, err
+	}
+	return e, nil
+}
+
+// lockAny is lock that also finds what is left of a sandbox that ended by
+// itself. A sandbox that went away while waiting is not found.
+func (n *Node) lockAny(id string) (*entry, error) {
+	e, ok := n.get(id)
+	if !ok {
+		return nil, n.notHere()
+	}
+	e.op.Lock()
+	if e.state.get() == proto.StateDestroyed {
+		e.op.Unlock()
+		return nil, runtime.ErrNotFound
+	}
+	if n.isClosing() {
+		e.op.Unlock()
+		return nil, errClosing
+	}
+	return e, nil
+}
+
+// reserve takes a place on the node for a new sandbox. Its entry comes
+// locked: the caller unlocks e.op once the sandbox runs or ended, and then
+// frees it, after it cleaned up.
+func (n *Node) reserve(id string, policy *proto.EgressPolicy) (*entry, error) {
+	e := n.newEntry(id, policy)
+	e.state.set(proto.StateCreating)
+	e.op.Lock()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.closing {
+		return nil, errClosing
+	}
+	if _, ok := n.sbx[id]; ok {
+		return nil, publicError("sandbox already exists")
+	}
+	if n.cfg.Capacity > 0 && len(n.sbx) >= n.cfg.Capacity {
+		return nil, publicError("node is full")
+	}
+	n.sbx[id] = e
+	delete(n.ended, id)
+	return e, nil
+}
+
+const errClosing = publicError("node is shutting down")
+
+func (n *Node) newEntry(id string, policy *proto.EgressPolicy) *entry {
+	e := &entry{id: id, policy: policy, proxy: egress.New(id, policy)}
+	e.proxy.Logger = n.log
+	e.proxy.RefuseHost = !n.cfg.EgressHostAccess && n.cfg.Runtime.Name() != "local"
+	e.proxy.AllowPrivate = n.cfg.EgressAllowPrivate
+	e.guestRT = transport.RoundTripper(func(ctx context.Context) (net.Conn, error) {
+		return n.cfg.Runtime.Dial(ctx, id, proto.VsockControlPort)
+	})
+	e.guestCli = &guest.Client{Base: "http://guest", HTTP: &http.Client{Transport: e.guestRT}, MaxResponse: 1 << 20}
+	return e
+}
+
+// opTimeout bounds an operation that goes on after its caller went away:
+// stopping half-way would leave the node and the runtime disagreeing about
+// the sandbox, or something running that nobody will ever delete.
+const opTimeout = time.Minute
+
+func detach(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), opTimeout)
+}
+
+// started ends Create, Fork and RestoreSnapshot. If the caller is gone, the
+// sandbox goes too: whoever asked for it counts it as failed. Caller holds
+// e.op.
+func (n *Node) started(ctx context.Context, e *entry) (*proto.NodeSandbox, error) {
+	if err := ctx.Err(); err != nil {
+		n.abandon(ctx, e)
+		return nil, err
+	}
+	e.state.set(proto.StateRunning)
+	e.touch()
+	return n.view(e), nil
+}
+
+// abandon removes a sandbox that failed to start, or that the runtime started
+// but the node can't use. Caller holds e.op.
+func (n *Node) abandon(ctx context.Context, e *entry) {
+	dctx, cancel := detach(ctx)
+	defer cancel()
+	if err := n.cfg.Runtime.Destroy(dctx, e.id); err != nil && !errors.Is(err, runtime.ErrNotFound) {
+		n.log.Error("sandbox that failed to start is still in the runtime", "sandbox", e.id, "err", err)
+		n.stuck(e)
+		return
+	}
+	n.end(e)
+}
+
+// Create boots a sandbox with its own egress proxy.
+func (n *Node) Create(ctx context.Context, req proto.NodeCreateRequest) (*proto.NodeSandbox, error) {
+	if req.ID == "" {
+		return nil, publicError("id is required")
+	}
+	e, err := n.reserve(req.ID, req.Egress)
+	if err != nil {
+		return nil, err
+	}
+	e.idle = req.IdleLimits
+	defer e.op.Unlock()
+	defer n.free(e)
+	if err := e.takeAuth(req.Auth); err != nil {
+		n.end(e)
+		return nil, err
+	}
+	if err := n.startProxy(e); err != nil {
+		n.end(e)
+		return nil, err
+	}
+	env := withPolicyEnv(maps.Clone(req.Env), e.policy)
+	e.spec = runtime.Spec{
+		ID:         req.ID,
+		Template:   req.Template,
+		Env:        env,
+		VCPUs:      req.VCPUs,
+		MemoryMiB:  req.MemoryMiB,
+		DiskMiB:    req.DiskMiB,
+		EgressAddr: e.egressAddr,
+		AgentAuth:  len(e.auth) > 0,
+	}
+	spec := e.spec
+	if interceptEnabled(e.policy) {
+		spec.CACert = e.proxy.CACertPEM()
+	}
+	inst, err := n.cfg.Runtime.Create(ctx, spec)
+	if err != nil {
+		n.abandon(ctx, e)
+		return nil, err
+	}
+	if inst != nil && inst.GuestTold {
+		n.guestTold(e, nil)
+	} else {
+		if err := n.pushGuestEnv(ctx, e, firstCallTimeout); err != nil {
+			n.abandon(ctx, e)
+			return nil, fmt.Errorf("node: guest env: %w", err)
+		}
+		n.guestTold(e, n.writeCACert(ctx, e))
+	}
+	actx, cancel := context.WithTimeout(ctx, firstCallTimeout)
+	defer cancel()
+	if err := n.pushAuth(actx, e); err != nil {
+		n.abandon(ctx, e)
+		return nil, fmt.Errorf("node: %w", err)
+	}
+	ns, err := n.started(ctx, e)
+	if err == nil {
+		ns.AgentAuth = e.agents()
+	}
+	return ns, err
+}
+
+// startProxy opens the per-sandbox egress listener. Local runtime: loopback
+// TCP. Runtimes implementing EgressBinder (Firecracker) provide the host
+// socket themselves: <uds_path>_10001, which the guest reaches over vsock.
+func (n *Node) startProxy(e *entry) error {
+	var (
+		ln   net.Listener
+		err  error
+		addr string
+	)
+	if b, ok := n.cfg.Runtime.(runtime.EgressBinder); ok {
+		ln, err = b.EgressListen(e.id)
+		if err != nil {
+			return err
+		}
+		addr = "unix:" + ln.Addr().String()
+	} else {
+		ln, err = net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return err
+		}
+		addr = "tcp:" + ln.Addr().String()
+	}
+	e.proxyLn = ln
+	e.egressAddr = addr
+	ln = egress.LimitListener(ln, maxEgressConns)
+	e.proxySrv = &http.Server{Handler: e.proxy, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	go e.proxySrv.Serve(ln)
+	return nil
+}
+
+// stopProxy stops serving the sandbox's proxy and closes idle upstream
+// connections. The Proxy object (and its counters and CA) is kept so a
+// hibernate/restore cycle can reopen the listener with the same identity.
+func (n *Node) stopProxy(e *entry) {
+	if e.proxySrv != nil {
+		e.proxySrv.Close()
+		e.proxySrv = nil
+	}
+	if e.proxyLn != nil {
+		e.proxyLn.Close()
+		e.proxyLn = nil
+	}
+	e.proxy.Close()
+}
+
+// writeCACert installs the egress proxy's CA certificate in a running guest
+// (caCertPath and the system trust store) when TLS interception is enabled.
+func (n *Node) writeCACert(ctx context.Context, e *entry) error {
+	if !interceptEnabled(e.policy) {
+		return nil
+	}
+	pemBytes := e.proxy.CACertPEM()
+	if len(pemBytes) == 0 {
+		return nil
+	}
+	wctx, cancel := context.WithTimeout(ctx, guestCallTimeout)
+	defer cancel()
+	if err := e.guestCli.SetCA(wctx, pemBytes); err != nil {
+		return fmt.Errorf("egress CA: %w", err)
+	}
+	return nil
+}
+
+// guestEnvFor returns the environment pushed to the guest: the spec's env
+// plus the sandbox id. The node owns the id, so a fork gets its own.
+func guestEnvFor(e *entry) map[string]string {
+	env := maps.Clone(e.spec.Env)
+	if env == nil {
+		env = map[string]string{}
+	}
+	env["SAFEPIT_SANDBOX_ID"] = e.id
+	return withPolicyEnv(env, e.policy)
+}
+
+// guestCallTimeout bounds a call that a later request makes again when it
+// fails; firstCallTimeout one that fails the create, for a guest that shares a
+// busy machine with others that start.
+const (
+	guestCallTimeout = 2 * time.Second
+	firstCallTimeout = 30 * time.Second
+)
+
+// pushGuestEnv pushes the sandbox env into the guest agent (PUT /v1/env).
+func (n *Node) pushGuestEnv(ctx context.Context, e *entry, limit time.Duration) error {
+	wctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	return e.guestCli.SetEnv(wctx, guestEnvFor(e))
+}
+
+// tellGuest gives a running guest all that is its own: environment, clock,
+// random state, proxy CA and agent sessions. After a restore or a fork it has those of the
+// sandbox in the snapshot. A failure doesn't fail the lifecycle operation; the
+// next request tries again. Caller holds e.op.
+func (n *Node) tellGuest(ctx context.Context, e *entry) {
+	err := errors.Join(n.pushGuestEnv(ctx, e, guestCallTimeout), n.syncGuest(ctx, e), n.writeCACert(ctx, e))
+	actx, cancel := context.WithTimeout(ctx, guestCallTimeout)
+	defer cancel()
+	n.guestTold(e, errors.Join(err, n.pushAuth(actx, e)))
+}
+
+func (n *Node) guestTold(e *entry, err error) {
+	e.guestStale, e.toldAt = err != nil, time.Now()
+	if err != nil {
+		n.log.Warn("the guest could not be told its settings", "sandbox", e.id, "err", err)
+	}
+}
+
+// syncGuest pushes the current clock and fresh entropy to a guest after a
+// resume, restore or fork (forks share RNG state).
+func (n *Node) syncGuest(ctx context.Context, e *entry) error {
+	entropy := make([]byte, 32)
+	if _, err := rand.Read(entropy); err != nil {
+		return fmt.Errorf("entropy: %w", err)
+	}
+	sctx, cancel := context.WithTimeout(ctx, guestCallTimeout)
+	defer cancel()
+	res, err := e.guestCli.Sync(sctx, proto.SyncRequest{UnixNano: time.Now().UnixNano(), Entropy: entropy})
+	if err != nil {
+		return fmt.Errorf("clock and entropy: %w", err)
+	}
+	n.log.Debug("guest synced", "sandbox", e.id, "clock_set", res.ClockSet, "reseeded", res.Reseeded)
+	return nil
+}
+
+// stuck keeps the place of a sandbox that has to go and that the runtime could
+// not destroy, or not quite. Nobody can use it any more, and the reaper tries
+// again until it is gone. Caller holds e.op.
+func (n *Node) stuck(e *entry) {
+	n.stopProxy(e)
+	e.guestRT.CloseIdleConnections()
+	e.state.set(proto.StateError)
+}
+
+// end makes a sandbox not found, while its id and its place stay taken until
+// free. Whatever deletes its files comes in between: afterwards they could be
+// those of another sandbox with the same id. Caller holds e.op.
+func (n *Node) end(e *entry) {
+	n.stopProxy(e)
+	e.guestRT.CloseIdleConnections()
+	e.state.set(proto.StateDestroyed)
+}
+
+// free gives away the id and the place of a sandbox, if it ended.
+func (n *Node) free(e *entry) {
+	if e.state.get() != proto.StateDestroyed {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	delete(n.sbx, e.id)
+}
+
+func (n *Node) view(e *entry) *proto.NodeSandbox {
+	in, out := e.proxy.Bytes()
+	return &proto.NodeSandbox{
+		ID:             e.id,
+		State:          e.state.get(),
+		Runtime:        n.cfg.Runtime.Name(),
+		LastActive:     e.idleSince(),
+		EgressBytesIn:  e.egressIn + in,
+		EgressBytesOut: e.egressOut + out,
+	}
+}
+
+// Get returns a sandbox's state.
+func (n *Node) Get(id string) (*proto.NodeSandbox, error) {
+	if err := n.gone(id); err != nil {
+		return nil, err
+	}
+	e, ok := n.get(id)
+	if !ok {
+		return nil, n.notHere()
+	}
+	return n.view(e), nil
+}
+
+// List returns every sandbox on the node.
+func (n *Node) List() []proto.NodeSandbox {
+	n.mu.Lock()
+	es := make([]*entry, 0, len(n.sbx))
+	for id, e := range n.sbx {
+		if _, ended := n.ended[id]; !ended {
+			es = append(es, e)
+		}
+	}
+	n.mu.Unlock()
+	out := make([]proto.NodeSandbox, 0, len(es))
+	for _, e := range es {
+		if v := n.view(e); v.State != proto.StateDestroyed {
+			out = append(out, *v)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// ensureRunning resumes a paused sandbox or restores a hibernated one.
+// Caller holds e.op.
+func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
+	switch e.state.get() {
+	case proto.StateRunning:
+		if e.guestStale && time.Since(e.toldAt) >= n.retellAfter {
+			// Without the caller: one that never waits long enough would keep a
+			// fork with the random state of its source.
+			n.tellGuest(context.WithoutCancel(ctx), e)
+		}
+		return nil
+	case proto.StatePaused:
+		ctx, cancel := detach(ctx)
+		defer cancel()
+		didNotRun, err := n.aboutToRun(e)
+		if err != nil {
+			return err
+		}
+		if err := n.cfg.Runtime.Resume(ctx, e.id); err != nil {
+			didNotRun()
+			if e.manifest == nil {
+				return err
+			}
+			// Hibernation got as far as the runtime's Destroy, which failed and
+			// may have left half a VM. The snapshot has everything.
+			if derr := n.cfg.Runtime.Destroy(ctx, e.id); derr != nil && !errors.Is(derr, runtime.ErrNotFound) {
+				return fmt.Errorf("node: resume: %v; destroy: %w", err, derr)
+			}
+			e.state.set(proto.StateHibernated)
+			return n.ensureRunning(ctx, e)
+		}
+		e.manifest = nil // out of date from here on
+		if e.guestStale || e.authOut {
+			n.tellGuest(ctx, e)
+		} else {
+			n.guestTold(e, n.syncGuest(ctx, e))
+		}
+	case proto.StateHibernated:
+		if err := n.canRestore(e.manifest); err != nil {
+			return err
+		}
+		if err := n.clearLeftover(ctx, e); err != nil {
+			return fmt.Errorf("node: after a failed resume: %w", err)
+		}
+		didNotRun, err := n.aboutToRun(e)
+		if err != nil {
+			return err
+		}
+		// A runtime implementing EgressBinder freed the sandbox's socket
+		// directory on destroy: reopen the proxy listener under the same id
+		// before restoring (the Proxy object, counters and CA are reused).
+		// A sandbox hibernated by the process before this one has none yet.
+		// Nothing may fail in between: only Restore removes that directory
+		// again when the sandbox doesn't start.
+		if _, ok := n.cfg.Runtime.(runtime.EgressBinder); ok || e.proxyLn == nil {
+			n.stopProxy(e)
+			if err := n.startProxy(e); err != nil {
+				didNotRun()
+				return err
+			}
+		}
+		e.spec.EgressAddr = e.egressAddr
+		if _, err := n.cfg.Runtime.Restore(ctx, e.spec, n.cfg.Snapshots, e.manifest); err != nil {
+			didNotRun()
+			e.leftover = true
+			if cerr := n.clearLeftover(ctx, e); cerr != nil {
+				n.log.Error("sandbox that failed to resume is still in the runtime", "sandbox", e.id, "err", cerr)
+			}
+			return err
+		}
+		e.manifest = nil
+		e.guestRT.CloseIdleConnections() // they led to the VM before
+		// It runs now: a caller that went away must not leave it with the
+		// clock and the random state of the snapshot.
+		ctx, cancel := detach(ctx)
+		defer cancel()
+		n.tellGuest(ctx, e)
+	default:
+		return publicError("sandbox is " + e.state.get())
+	}
+	e.state.set(proto.StateRunning)
+	e.touch()
+	return nil
+}
+
+// clearLeftover destroys what a failed resume left in the runtime: a hibernated
+// sandbox has nothing there. Caller holds e.op.
+func (n *Node) clearLeftover(ctx context.Context, e *entry) error {
+	if !e.leftover {
+		return nil
+	}
+	ctx, cancel := detach(ctx)
+	defer cancel()
+	if err := n.cfg.Runtime.Destroy(ctx, e.id); err != nil && !errors.Is(err, runtime.ErrNotFound) {
+		return err
+	}
+	e.leftover = false
+	return nil
+}
+
+// Pause pauses a running sandbox.
+func (n *Node) Pause(ctx context.Context, id string) (*proto.NodeSandbox, error) {
+	e, err := n.lock(id)
+	if err != nil {
+		return nil, err
+	}
+	defer e.op.Unlock()
+	if err := n.pauseLocked(ctx, e); err != nil {
+		return nil, err
+	}
+	return n.view(e), nil
+}
+
+func (n *Node) pauseLocked(ctx context.Context, e *entry) error {
+	if e.state.get() != proto.StateRunning {
+		return nil
+	}
+	ctx, cancel := detach(ctx)
+	defer cancel()
+	if err := n.pullAuth(ctx, e, n.hibernates()); err != nil {
+		if n.hibernates() {
+			n.putBack(ctx, e)
+			return fmt.Errorf("node: not paused, its snapshot could have an agent session: %w", err)
+		}
+		n.log.Warn("agent session not read before a pause", "sandbox", e.id, "err", err)
+	}
+	if err := n.cfg.Runtime.Pause(ctx, e.id); err != nil {
+		n.putBack(ctx, e)
+		return err
+	}
+	e.state.set(proto.StatePaused)
+	e.pausedAt = time.Now()
+	return nil
+}
+
+// Resume makes a sandbox running again.
+func (n *Node) Resume(ctx context.Context, id string) (*proto.NodeSandbox, error) {
+	e, err := n.lock(id)
+	if err != nil {
+		return nil, err
+	}
+	defer e.op.Unlock()
+	if err := n.ensureRunning(ctx, e); err != nil {
+		return nil, err
+	}
+	return n.view(e), nil
+}
+
+// snapshotFor writes src's memory and disk to the store for a fork. The
+// caller deletes prefix when the fork no longer needs it; on failure nothing
+// is left there. Caller holds src.op.
+func (n *Node) snapshotFor(ctx context.Context, src *entry, prefix string) (*snapshot.Manifest, error) {
+	m, err := n.cfg.Runtime.Snapshot(ctx, src.id, n.cfg.Snapshots, prefix)
+	// Firecracker resets the guest's vsock connections when it takes a
+	// snapshot: the next request needs a new one.
+	src.guestRT.CloseIdleConnections()
+	if err != nil {
+		n.cleanupSnapshotPrefix(prefix)
+		return nil, err
+	}
+	return m, nil
+}
+
+// Fork snapshots a sandbox and boots a copy under newID, with the same egress
+// policy.
+func (n *Node) Fork(ctx context.Context, id, newID string) (*proto.NodeSandbox, error) {
+	return n.ForkAs(ctx, id, proto.NodeForkRequest{NewID: newID})
+}
+
+// ForkAs is Fork for a copy that may differ from its source.
+func (n *Node) ForkAs(ctx context.Context, id string, req proto.NodeForkRequest) (*proto.NodeSandbox, error) {
+	newID := req.NewID
+	src, err := n.lock(id)
+	if err != nil {
+		return nil, err
+	}
+	release := sync.OnceFunc(src.op.Unlock)
+	defer release()
+	if st := src.state.get(); st == proto.StateError {
+		return nil, publicError("sandbox is " + st) // it is being deleted
+	}
+	if len(src.auth) > 0 {
+		return nil, errForkWithAuth
+	}
+	// The place first: there is no point in copying gigabytes for a fork that
+	// can't start here.
+	policy := req.Egress
+	if policy == nil {
+		policy = clonePolicy(src.policy)
+	}
+	e, err := n.reserve(newID, policy)
+	if err != nil {
+		return nil, err
+	}
+	e.idle = req.IdleLimits
+	defer e.op.Unlock()
+	defer n.free(e)
+	spec := src.spec
+	m := src.manifest
+	forker, direct := n.cfg.Runtime.(runtime.Forker)
+	direct = direct && m == nil
+	if m == nil && !direct {
+		prefix := "sandboxes/" + newID + "/fork/"
+		if m, err = n.snapshotFor(ctx, src, prefix); err != nil {
+			n.end(e)
+			return nil, err
+		}
+		defer n.cleanupSnapshotPrefix(prefix)
+		release()
+	}
+	// Otherwise the source is hibernated and stays locked: its own snapshot
+	// must not be deleted or replaced while the fork reads it.
+
+	if err := n.startProxy(e); err != nil {
+		n.end(e)
+		return nil, err
+	}
+	spec.ID = newID
+	spec.Env = withPolicyEnv(maps.Clone(spec.Env), e.policy)
+	spec.EgressAddr = e.egressAddr
+	e.spec = spec
+	if direct {
+		_, err = forker.Fork(ctx, src.id, spec, func() {
+			src.guestRT.CloseIdleConnections() // as in snapshotFor
+			release()
+		})
+	} else {
+		_, err = n.cfg.Runtime.Restore(ctx, spec, n.cfg.Snapshots, m)
+	}
+	if err != nil {
+		n.abandon(ctx, e)
+		return nil, err
+	}
+	n.tellGuest(ctx, e)
+	return n.started(ctx, e)
+}
+
+// SnapshotForFork snapshots the source sandbox into the shared snapshot
+// store under sandboxes/<newID>/fork/ so another node can restore the fork.
+func (n *Node) SnapshotForFork(ctx context.Context, id, newID string) (*proto.NodeSnapshotResponse, error) {
+	if newID == "" {
+		return nil, publicError("new_id is required")
+	}
+	if n.cfg.Snapshots == nil {
+		return nil, publicError("node has no snapshot store")
+	}
+	e, err := n.lock(id)
+	if err != nil {
+		return nil, err
+	}
+	defer e.op.Unlock()
+	if len(e.auth) > 0 {
+		return nil, errForkWithAuth
+	}
+	if err := n.ensureRunning(ctx, e); err != nil {
+		return nil, err
+	}
+	e.touch()
+	prefix := "sandboxes/" + newID + "/fork/"
+	if _, err := n.snapshotFor(ctx, e, prefix); err != nil {
+		return nil, err
+	}
+	return &proto.NodeSnapshotResponse{
+		ManifestPrefix: prefix,
+		Env:            maps.Clone(e.spec.Env),
+		VCPUs:          e.spec.VCPUs,
+		MemoryMiB:      e.spec.MemoryMiB,
+		DiskMiB:        e.spec.DiskMiB,
+		Egress:         clonePolicy(e.policy),
+	}, nil
+}
+
+func clonePolicy(p *proto.EgressPolicy) *proto.EgressPolicy {
+	if p == nil {
+		return nil
+	}
+	c := *p
+	if p.BlockPrivate != nil {
+		v := *p.BlockPrivate
+		c.BlockPrivate = &v
+	}
+	c.AllowDomains = append([]string(nil), p.AllowDomains...)
+	c.UpgradeHTTPS = append([]string(nil), p.UpgradeHTTPS...)
+	c.Credentials = append([]proto.Credential(nil), p.Credentials...)
+	return &c
+}
+
+// DeleteSnapshotPrefix removes every snapshot blob and manifest under prefix
+// from the node's SnapshotStore. Errors on individual deletes are logged and
+// the first one is returned.
+func (n *Node) DeleteSnapshotPrefix(ctx context.Context, prefix string) error {
+	if n.cfg.Snapshots == nil {
+		return publicError("node has no snapshot store")
+	}
+	if prefix == "" {
+		return publicError("prefix is required")
+	}
+	infos, err := n.cfg.Snapshots.List(ctx, prefix)
+	if err != nil {
+		return err
+	}
+	var firstErr error
+	for _, in := range infos {
+		if err := n.cfg.Snapshots.Delete(ctx, in.Key); err != nil {
+			n.log.Warn("snapshot cleanup: delete failed", "key", in.Key, "err", err)
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return firstErr
+}
+
+// cleanupSnapshotPrefix is the best-effort cleanup used on failed restores.
+func (n *Node) cleanupSnapshotPrefix(prefix string) {
+	if n.cfg.Snapshots == nil || prefix == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := n.DeleteSnapshotPrefix(ctx, prefix); err != nil {
+		n.log.Warn("snapshot cleanup failed", "prefix", prefix, "err", err)
+	}
+}
+
+// RestoreSnapshot boots a new sandbox on this node from a manifest written
+// by another node into the shared snapshot store (cross-node fork). If the
+// restore fails, the blobs under manifest_prefix are deleted (best effort)
+// so a failed fork does not leak objects in the shared store.
+func (n *Node) RestoreSnapshot(ctx context.Context, req proto.NodeRestoreRequest) (*proto.NodeSandbox, error) {
+	if req.ID == "" || req.ManifestPrefix == "" {
+		return nil, publicError("id and manifest_prefix are required")
+	}
+	if n.cfg.Snapshots == nil {
+		return nil, publicError("node has no snapshot store")
+	}
+	fail := func(err error) (*proto.NodeSandbox, error) {
+		n.cleanupSnapshotPrefix(req.ManifestPrefix)
+		return nil, err
+	}
+	m, err := snapshot.GetManifest(ctx, n.cfg.Snapshots, req.ManifestPrefix)
+	if err != nil {
+		return fail(err)
+	}
+	e, err := n.reserve(req.ID, req.Egress)
+	if err != nil {
+		return fail(err)
+	}
+	e.idle = req.IdleLimits
+	defer e.op.Unlock()
+	defer n.free(e)
+	if err := n.startProxy(e); err != nil {
+		n.end(e)
+		return fail(err)
+	}
+	env := withPolicyEnv(maps.Clone(req.Env), e.policy)
+	spec := runtime.Spec{
+		ID:         req.ID,
+		Template:   req.Template,
+		Env:        env,
+		VCPUs:      req.VCPUs,
+		MemoryMiB:  req.MemoryMiB,
+		DiskMiB:    req.DiskMiB,
+		EgressAddr: e.egressAddr,
+	}
+	e.spec = spec
+	if _, err := n.cfg.Runtime.Restore(ctx, spec, n.cfg.Snapshots, m); err != nil {
+		n.abandon(ctx, e)
+		return fail(err)
+	}
+	n.tellGuest(ctx, e)
+	ns, err := n.started(ctx, e)
+	if err != nil {
+		return fail(err)
+	}
+	return ns, nil
+}
+
+// SetEgress replaces a sandbox's egress policy live. For a hibernated one the
+// change is on disk when it returns.
+func (n *Node) SetEgress(id string, p proto.EgressPolicy) error {
+	e, err := n.lock(id)
+	if err != nil {
+		return err
+	}
+	defer e.op.Unlock()
+	if st := e.state.get(); st == proto.StateError { // see stuck
+		return publicError("sandbox is " + st)
+	}
+	spec := e.spec
+	spec.Env = withPolicyEnv(maps.Clone(spec.Env), &p)
+	if e.recorded {
+		if err := n.record(e, &p, spec); err != nil {
+			return fmt.Errorf("node: hibernation record: %w", err)
+		}
+	}
+	e.policy, e.spec = &p, spec
+	e.proxy.SetPolicy(p)
+	if p.Intercepts() {
+		if e.state.get() == proto.StateRunning {
+			n.tellGuest(context.Background(), e)
+		} else {
+			e.guestStale = true // told when it runs again
+		}
+	}
+	return nil
+}
+
+// Destroy removes a sandbox and its snapshots.
+func (n *Node) Destroy(ctx context.Context, id string) error {
+	e, err := n.lockAny(id)
+	if errors.Is(err, runtime.ErrNotFound) && n.gone(id) != nil {
+		return nil // the reaper was first
+	}
+	if err != nil {
+		return err
+	}
+	defer e.op.Unlock()
+	return n.destroyLocked(ctx, e)
+}
+
+// errNotIdle refuses ExpireIdle.
+var errNotIdle = errors.New("sandbox is not idle")
+
+// ExpireIdle destroys a sandbox that is paused or hibernated and has been idle
+// for that long, see idleSince. The time is this node's, and a call that comes in between wins.
+func (n *Node) ExpireIdle(ctx context.Context, id string, idle time.Duration) error {
+	e, ok := n.get(id)
+	if !ok {
+		return n.notHere()
+	}
+	if !e.op.TryLock() {
+		return errNotIdle // a lifecycle operation is running
+	}
+	defer e.op.Unlock()
+	if n.isClosing() {
+		return errClosing
+	}
+	switch e.state.get() {
+	case proto.StateDestroyed:
+		return runtime.ErrNotFound
+	case proto.StatePaused, proto.StateHibernated:
+	default:
+		return errNotIdle
+	}
+	if idle <= 0 || time.Since(e.idleSince()) < idle {
+		return errNotIdle
+	}
+	if err := n.destroyLocked(ctx, e); err != nil {
+		return err
+	}
+	n.log.Info("deleted for being idle", "sandbox", id)
+	return nil
+}
+
+func (n *Node) destroyLocked(ctx context.Context, e *entry) error {
+	ctx, cancel := detach(ctx)
+	defer cancel()
+	// First, or the next start would bring the sandbox back.
+	if _, err := n.aboutToRun(e); err != nil {
+		return err
+	}
+	if e.state.get() != proto.StateHibernated || e.leftover {
+		if err := n.cfg.Runtime.Destroy(ctx, e.id); err != nil && !errors.Is(err, runtime.ErrNotFound) {
+			n.stuck(e)
+			return err
+		}
+	}
+	n.end(e)
+	defer n.free(e)
+	if n.cfg.Snapshots != nil {
+		if err := n.DeleteSnapshotPrefix(ctx, "sandboxes/"+e.id+"/"); err != nil {
+			n.log.Error("snapshots of a destroyed sandbox are still in the store", "sandbox", e.id, "err", err)
+			return nil
+		}
+	}
+	if n.records != nil {
+		if err := n.records.forget(e.id); err != nil {
+			n.log.Warn("the mark of a destroyed sandbox is still there", "sandbox", e.id, "err", err)
+		}
+	}
+	return nil
+}
+
+// Close destroys every sandbox, except those that the next process can resume
+// (see Config.StateDir).
+func (n *Node) Close() error {
+	n.mu.Lock()
+	n.closing = true
+	es := make([]*entry, 0, len(n.sbx))
+	for _, e := range n.sbx {
+		es = append(es, e)
+	}
+	n.mu.Unlock()
+	var errs []error
+	for _, e := range es {
+		if err := n.closeOne(e); err != nil {
+			errs = append(errs, fmt.Errorf("destroy %s: %w", e.id, err))
+		}
+	}
+	errs = append(errs, n.cfg.Runtime.Close())
+	if n.records != nil {
+		n.records.close()
+	}
+	return errors.Join(errs...)
+}
+
+func (n *Node) closeOne(e *entry) error {
+	e.op.Lock()
+	defer e.op.Unlock()
+	if e.state.get() == proto.StateDestroyed {
+		return nil
+	}
+	if left, err := n.leave(context.Background(), e); left {
+		return err
+	}
+	return n.destroyLocked(context.Background(), e)
+}
+
+// Run drives auto-pause and hibernation, and destroys what is stuck (see
+// stuck), until ctx is done.
+func (n *Node) Run(ctx context.Context) {
+	t := time.NewTicker(n.cfg.TickInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			n.reap(ctx)
+		}
+	}
+}
+
+func (n *Node) reap(ctx context.Context) {
+	n.mu.Lock()
+	es := make([]*entry, 0, len(n.sbx))
+	for _, e := range n.sbx {
+		es = append(es, e)
+	}
+	n.mu.Unlock()
+	for _, e := range es {
+		if !e.op.TryLock() {
+			continue // a lifecycle operation is running: not idle
+		}
+		n.reapOne(ctx, e)
+		e.op.Unlock()
+	}
+}
+
+// pauseAfter is how long e may be idle before it is paused; 0 = for ever. One
+// to be deleted for being idle has to be paused first, so its node's default
+// doesn't get to delay that.
+func (n *Node) pauseAfter(e *entry) time.Duration {
+	if e.idle.IdlePauseSec > 0 {
+		return time.Duration(e.idle.IdlePauseSec) * time.Second
+	}
+	d := max(n.cfg.IdleTimeout, 0)
+	if del := time.Duration(e.idle.IdleDeleteSec) * time.Second; del > 0 && (d == 0 || del < d) {
+		return del
+	}
+	return d
+}
+
+func (n *Node) reapOne(ctx context.Context, e *entry) {
+	if err := n.checkEnded(e); err != nil {
+		if err := n.destroyLocked(ctx, e); err != nil {
+			n.log.Warn("sandbox that ended is still in the runtime", "sandbox", e.id, "err", err)
+		}
+		return
+	}
+	now := time.Now()
+	switch e.state.get() {
+	case proto.StateRunning:
+		if d := n.pauseAfter(e); d == 0 || now.Sub(time.Unix(0, e.lastActive.Load())) < d {
+			return
+		}
+		// The guest doesn't count a request that is still on its way there.
+		if e.open.Load() > 0 {
+			e.busyAt.Store(now.UnixNano())
+			return
+		}
+		sctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		st, err := e.guestCli.Status(sctx)
+		cancel()
+		if err != nil {
+			n.log.Warn("auto-pause: status failed", "sandbox", e.id, "err", err)
+			return
+		}
+		// in_flight counts streaming execs and file transfers; background
+		// counts detached processes (dev servers, watchers).
+		if st.InFlight > 0 || st.Background > 0 {
+			e.busyAt.Store(now.UnixNano())
+			return
+		}
+		if err := n.pauseLocked(ctx, e); err != nil {
+			n.log.Warn("auto-pause failed", "sandbox", e.id, "err", err)
+			return
+		}
+		n.log.Info("auto-paused", "sandbox", e.id)
+	case proto.StatePaused:
+		if !n.hibernates() || now.Sub(e.pausedAt) < n.cfg.HibernateAfter {
+			return
+		}
+		// Destroy breaks the connections of open requests, while a resume lets
+		// them finish. Not for ever: a forgotten one would keep the memory.
+		if e.open.Load() > 0 && now.Sub(e.pausedAt) < n.openGrace {
+			return
+		}
+		if n.records != nil && n.records.err != nil {
+			return // logged by New: nobody could resume it after a restart
+		}
+		if e.manifest == nil {
+			if err := n.beginHibernation(e); err != nil {
+				n.log.Warn("hibernate: state directory", "sandbox", e.id, "err", err)
+				return
+			}
+			m, err := n.cfg.Runtime.Snapshot(ctx, e.id, n.cfg.Snapshots, hibernatePrefix(e.id))
+			if err != nil {
+				n.log.Warn("hibernate: snapshot failed", "sandbox", e.id, "err", err)
+				return
+			}
+			e.manifest = m
+		}
+		if err := n.recordHibernation(ctx, e); err != nil {
+			n.log.Warn("hibernate: the sandbox stays paused, its record can't be saved", "sandbox", e.id, "err", err)
+			return
+		}
+		// The snapshot stays good while the sandbox is paused: when only this
+		// step fails, the next tick tries just this step again.
+		if err := n.cfg.Runtime.Destroy(ctx, e.id); err != nil && !errors.Is(err, runtime.ErrNotFound) {
+			n.log.Warn("hibernate: destroy failed", "sandbox", e.id, "err", err)
+			return
+		}
+		e.state.set(proto.StateHibernated)
+		n.log.Info("hibernated", "sandbox", e.id)
+	case proto.StateHibernated:
+		if err := n.clearLeftover(ctx, e); err != nil {
+			n.log.Warn("sandbox that failed to resume is still in the runtime", "sandbox", e.id, "err", err)
+		}
+		// Only after a failed resume whose record could not be put back.
+		if err := n.recordHibernation(ctx, e); err != nil {
+			n.log.Warn("a hibernated sandbox has no record", "sandbox", e.id, "err", err)
+		}
+	case proto.StateError: // see stuck
+		if err := n.destroyLocked(ctx, e); err != nil {
+			n.log.Warn("sandbox still in the runtime", "sandbox", e.id, "err", err)
+		}
+	}
+}
+
+// ---- HTTP API ----
+
+// Handler serves the internal API.
+func (n *Node) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /internal/v1/info", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"id": n.cfg.ID, "runtime": n.cfg.Runtime.Name(), "capacity": n.cfg.Capacity,
+			"sandboxes": n.Count(), "version": version.Version,
+		})
+	})
+	mux.HandleFunc("GET /internal/v1/held", n.handleHeld)
+	mux.HandleFunc("GET /internal/v1/sandboxes", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, n.List())
+	})
+	mux.HandleFunc("POST /internal/v1/sandboxes", func(w http.ResponseWriter, r *http.Request) {
+		var req proto.NodeCreateRequest
+		// Twice what a client may send the gateway: the sessions come on top.
+		if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		s, err := n.Create(r.Context(), req)
+		n.reply(w, r, s, err)
+	})
+	mux.HandleFunc("GET /internal/v1/sandboxes/{id}", func(w http.ResponseWriter, r *http.Request) {
+		s, err := n.Get(r.PathValue("id"))
+		n.reply(w, r, s, err)
+	})
+	mux.HandleFunc("DELETE /internal/v1/sandboxes/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if err := n.Destroy(r.Context(), r.PathValue("id")); err != nil {
+			n.reply(w, r, nil, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /internal/v1/sandboxes/{id}/expire-idle", func(w http.ResponseWriter, r *http.Request) {
+		var req proto.NodeExpireIdleRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		switch err := n.ExpireIdle(r.Context(), r.PathValue("id"), time.Duration(req.IdleSec)*time.Second); {
+		case errors.Is(err, errNotIdle):
+			writeErr(w, http.StatusConflict, err)
+		case err != nil:
+			n.reply(w, r, nil, err)
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+	mux.HandleFunc("POST /internal/v1/sandboxes/{id}/pause", func(w http.ResponseWriter, r *http.Request) {
+		s, err := n.Pause(r.Context(), r.PathValue("id"))
+		n.reply(w, r, s, err)
+	})
+	mux.HandleFunc("POST /internal/v1/sandboxes/{id}/resume", func(w http.ResponseWriter, r *http.Request) {
+		s, err := n.Resume(r.Context(), r.PathValue("id"))
+		n.reply(w, r, s, err)
+	})
+	mux.HandleFunc("POST /internal/v1/sandboxes/restore", func(w http.ResponseWriter, r *http.Request) {
+		var req proto.NodeRestoreRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		s, err := n.RestoreSnapshot(r.Context(), req)
+		n.reply(w, r, s, err)
+	})
+	mux.HandleFunc("DELETE /internal/v1/snapshots", func(w http.ResponseWriter, r *http.Request) {
+		prefix := r.URL.Query().Get("prefix")
+		if prefix == "" {
+			writeErr(w, http.StatusBadRequest, errors.New("prefix is required"))
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		if err := n.DeleteSnapshotPrefix(ctx, prefix); err != nil {
+			n.reply(w, r, nil, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /internal/v1/sandboxes/{id}/snapshot", func(w http.ResponseWriter, r *http.Request) {
+		var req proto.NodeSnapshotRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil || req.NewID == "" {
+			writeErr(w, http.StatusBadRequest, errors.New("new_id is required"))
+			return
+		}
+		res, err := n.SnapshotForFork(r.Context(), r.PathValue("id"), req.NewID)
+		n.reply(w, r, res, err)
+	})
+	mux.HandleFunc("POST /internal/v1/sandboxes/{id}/fork", func(w http.ResponseWriter, r *http.Request) {
+		var req proto.NodeForkRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil || req.NewID == "" {
+			writeErr(w, http.StatusBadRequest, errors.New("new_id is required"))
+			return
+		}
+		s, err := n.ForkAs(r.Context(), r.PathValue("id"), req)
+		n.reply(w, r, s, err)
+	})
+	mux.HandleFunc("PUT /internal/v1/sandboxes/{id}/egress", func(w http.ResponseWriter, r *http.Request) {
+		var p proto.EgressPolicy
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&p); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := n.SetEgress(r.PathValue("id"), p); err != nil {
+			n.reply(w, r, nil, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /internal/v1/sandboxes/{id}/auth/{agent}", func(w http.ResponseWriter, r *http.Request) {
+		b, err := n.Auth(r.Context(), r.PathValue("id"), r.PathValue("agent"))
+		n.replyAuth(w, r, b, err)
+	})
+	mux.HandleFunc("DELETE /internal/v1/sandboxes/{id}/auth/{agent}", func(w http.ResponseWriter, r *http.Request) {
+		n.replyAuth(w, r, nil, n.WipeAuth(r.Context(), r.PathValue("id"), r.PathValue("agent")))
+	})
+	mux.HandleFunc("/internal/v1/sandboxes/{id}/guest/{path...}", n.serveGuest)
+	mux.HandleFunc("/internal/v1/sandboxes/{id}/preview/{port}/{path...}", n.servePreview)
+	return n.auth(mux)
+}
+
+func (n *Node) auth(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !n.acceptNodeToken(r.Header.Get(proto.HeaderNodeToken)) {
+			writeErr(w, http.StatusUnauthorized, errors.New("bad node token"))
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+// acquire makes sure the sandbox is running (auto-resume) and marks activity.
+func (n *Node) acquire(ctx context.Context, id string) (*entry, error) {
+	e, err := n.acquireLocked(ctx, id)
+	if err == nil {
+		e.op.Unlock()
+	}
+	return e, err
+}
+
+// acquireLocked is acquire that returns with e.op held.
+func (n *Node) acquireLocked(ctx context.Context, id string) (*entry, error) {
+	e, err := n.lock(id)
+	if err != nil {
+		return nil, err
+	}
+	if err := n.ensureRunning(ctx, e); err != nil {
+		e.op.Unlock()
+		return nil, err
+	}
+	e.touch()
+	return e, nil
+}
+
+// maxHandover is how long a request may keep its sandbox locked while it
+// connects to the guest: one that doesn't answer must not hold up a delete.
+const maxHandover = 2 * time.Second
+
+// openGrace is how long a sandbox stays paused at least, before it hibernates,
+// while requests from before the pause are open.
+const openGrace = 10 * time.Minute
+
+// acquireFor is acquire for a request to be proxied to the guest: the sandbox
+// stays locked until the returned request has its connection there, as a pause
+// in between would make it fail. The caller calls done when it is over; until
+// then the sandbox is not paused for being idle, nor hibernated within openGrace.
+func (n *Node) acquireFor(r *http.Request) (e *entry, req *http.Request, done func(), err error) {
+	e, err = n.acquireLocked(r.Context(), r.PathValue("id"))
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	e.open.Add(1)
+	closed := sync.OnceFunc(func() { e.open.Add(-1) })
+	unlock := sync.OnceFunc(e.op.Unlock)
+	t := time.AfterFunc(maxHandover, unlock)
+	trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { unlock() }}
+	return e, r.WithContext(httptrace.WithClientTrace(r.Context(), trace)), func() {
+		t.Stop()
+		e.touch()
+		closed()
+		unlock()
+	}, nil
+}
+
+func (n *Node) serveGuest(w http.ResponseWriter, r *http.Request) {
+	e, req, done, err := n.acquireFor(r)
+	if err != nil {
+		n.reply(w, r, nil, err)
+		return
+	}
+	defer done()
+	path := "/" + r.PathValue("path")
+	rp := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.Out.URL.Scheme = "http"
+			pr.Out.URL.Host = "guest"
+			pr.Out.URL.Path = path
+			pr.Out.URL.RawPath = ""
+			pr.Out.Host = "guest"
+			pr.Out.Header.Del(proto.HeaderNodeToken)
+		},
+		Transport:      e.guestRT,
+		FlushInterval:  -1,
+		ModifyResponse: transport.CheckStatus,
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+			n.unreachable(w, r, e.id, done, err)
+		},
+	}
+	transport.FullDuplex(w)
+	defer n.noticeEnd(r, e.id, done)
+	rp.ServeHTTP(w, req)
+}
+
+func (n *Node) servePreview(w http.ResponseWriter, r *http.Request) {
+	port, err := strconv.Atoi(r.PathValue("port"))
+	if err != nil || port <= 0 || port > 65535 {
+		writeErr(w, http.StatusBadRequest, errors.New("bad port"))
+		return
+	}
+	e, req, done, err := n.acquireFor(r)
+	if err != nil {
+		n.reply(w, r, nil, err)
+		return
+	}
+	defer done()
+	id := e.id
+	rt := transport.RoundTripper(func(ctx context.Context) (net.Conn, error) {
+		return n.cfg.Runtime.Dial(ctx, id, proto.VsockPreviewPort)
+	})
+	defer rt.CloseIdleConnections()
+	path, rawPath := "/"+r.PathValue("path"), ""
+	if h := r.Header.Get(proto.HeaderPreviewPath); strings.HasPrefix(h, "/") {
+		if p, err := url.PathUnescape(h); err == nil {
+			path, rawPath = p, h
+		}
+	}
+	rp := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.Out.URL = &url.URL{Scheme: "http", Host: "preview", Path: path, RawPath: rawPath, RawQuery: pr.In.URL.RawQuery}
+			pr.Out.Host = pr.In.Host
+			pr.Out.Header.Del(proto.HeaderPreviewPath)
+			pr.Out.Header.Del(proto.HeaderNodeToken)
+			pr.Out.Header.Set(proto.HeaderPreviewPort, strconv.Itoa(port))
+		},
+		Transport:      rt,
+		FlushInterval:  -1,
+		ModifyResponse: transport.CheckStatus,
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+			n.unreachable(w, r, e.id, done, err)
+		},
+	}
+	transport.FullDuplex(w)
+	defer n.noticeEnd(r, e.id, done)
+	rp.ServeHTTP(w, req)
+}
+
+// publicError is a failure whose text the client may see: it says what to do
+// and nothing about the host.
+type publicError string
+
+func (e publicError) Error() string { return string(e) }
+
+func (n *Node) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
+	var pub publicError
+	var slow *runtime.StartTimeoutError
+	var noTemplate *runtime.NoTemplateError
+	var gone *goneError
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, v)
+	case errors.As(err, &gone):
+		writeErr(w, http.StatusGone, gone)
+	case errors.Is(err, runtime.ErrNotFound):
+		writeErr(w, http.StatusNotFound, err)
+	case errors.Is(err, runtime.ErrNotImplemented):
+		writeErr(w, http.StatusNotImplemented, err)
+	case errors.Is(err, snapshot.ErrNotFound):
+		writeErr(w, http.StatusNotFound, err)
+	case errors.As(err, &pub):
+		writeErr(w, http.StatusInternalServerError, pub)
+	case errors.As(err, &noTemplate):
+		writeErr(w, http.StatusInternalServerError, n.internalError(r, noTemplate.Error(), err))
+	case errors.As(err, &slow):
+		// Nothing about the host, and the log has the rest under the same ref.
+		writeErr(w, http.StatusGatewayTimeout, n.internalError(r, slow.Error()+
+			": the machine may be busy, try again (its operator can raise --boot-timeout)", err))
+	default:
+		writeErr(w, http.StatusInternalServerError, n.internalError(r, "internal error", err))
+	}
+}
+
+// internalError logs err and returns what goes out instead: msg and the
+// reference to find it by. The gateway passes the node's answers on to the
+// client, so host paths and addresses stay here.
+func (n *Node) internalError(r *http.Request, msg string, err error) error {
+	if errors.Is(err, context.Canceled) { // the client left
+		return errors.New(msg)
+	}
+	b := make([]byte, 6)
+	rand.Read(b)
+	ref := hex.EncodeToString(b)
+	n.log.Error("request failed", "ref", ref, "method", r.Method, "path", r.URL.Path, "err", err)
+	return fmt.Errorf("%s (ref %s)", msg, ref)
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, code int, err error) {
+	writeJSON(w, code, proto.Error{Error: err.Error()})
+}

@@ -1,0 +1,138 @@
+package store
+
+import (
+	"cmp"
+	"context"
+	"slices"
+	"time"
+)
+
+// Secret is a value an owner keeps under a name, for the egress proxy to send
+// where it says. API keys with a policy are given it by its name.
+type Secret struct {
+	OwnerID string `json:"owner_id"`
+	Name    string `json:"name"`
+	// Domain and Header are where one without a Config goes, from before
+	// migration 12. With a Config they only repeat its first destination.
+	Domain string `json:"domain"`
+	Header string `json:"header"`
+	// Config is JSON that who calls the store writes and checks.
+	Config string `json:"config,omitempty"`
+	// Value is encrypted by who calls the store, which never sees it in clear.
+	Value     string    `json:"value"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+func (m *Memory) PutSecret(ctx context.Context, sec Secret) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if sec.UpdatedAt.IsZero() {
+		sec.UpdatedAt = time.Now().UTC()
+	}
+	sec.CreatedAt = sec.UpdatedAt
+	i := slices.IndexFunc(m.data.Secrets, func(o Secret) bool { return o.OwnerID == sec.OwnerID && o.Name == sec.Name })
+	if i < 0 {
+		m.data.Secrets = append(m.data.Secrets, sec)
+	} else {
+		sec.CreatedAt = m.data.Secrets[i].CreatedAt
+		m.data.Secrets[i] = sec
+	}
+	return m.persist()
+}
+
+func (m *Memory) ListSecrets(ctx context.Context, ownerID string) ([]Secret, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := []Secret{}
+	for _, sec := range m.data.Secrets {
+		if ownerID == "" || sec.OwnerID == ownerID {
+			out = append(out, sec)
+		}
+	}
+	sortSecrets(out)
+	return out, nil
+}
+
+func (m *Memory) DeleteSecret(ctx context.Context, ownerID, name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := len(m.data.Secrets)
+	m.data.Secrets = slices.DeleteFunc(m.data.Secrets, func(o Secret) bool { return o.OwnerID == ownerID && o.Name == name })
+	if len(m.data.Secrets) == n {
+		return ErrNotFound
+	}
+	return m.persist()
+}
+
+// sortSecrets orders them the same on every store: what a database makes of
+// upper and lower case depends on its collation.
+func sortSecrets(l []Secret) {
+	slices.SortFunc(l, func(a, b Secret) int {
+		return cmp.Or(cmp.Compare(a.OwnerID, b.OwnerID), cmp.Compare(a.Name, b.Name))
+	})
+}
+
+// secretsSchema is migration 11.
+func secretsSchema(pg bool) string {
+	at := "INTEGER"
+	if pg {
+		at = "TIMESTAMPTZ"
+	}
+	return `
+CREATE TABLE IF NOT EXISTS secrets (
+    owner_id    TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    domain      TEXT NOT NULL,
+    header      TEXT NOT NULL,
+    value       TEXT NOT NULL,
+    created_at  ` + at + ` NOT NULL,
+    updated_at  ` + at + ` NOT NULL,
+    PRIMARY KEY (owner_id, name)
+);
+`
+}
+
+func (s *SQL) PutSecret(ctx context.Context, sec Secret) error {
+	if sec.UpdatedAt.IsZero() {
+		sec.UpdatedAt = time.Now().UTC()
+	}
+	sec.CreatedAt = sec.UpdatedAt
+	_, err := s.exec(ctx, insertSecret+` ON CONFLICT (owner_id, name) DO UPDATE SET
+		domain = excluded.domain, header = excluded.header, config = excluded.config, value = excluded.value, updated_at = excluded.updated_at`, s.secretArgs(sec)...)
+	return err
+}
+
+const insertSecret = "INSERT INTO secrets (owner_id, name, domain, header, config, value, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+
+func (s *SQL) secretArgs(sec Secret) []any {
+	return []any{sec.OwnerID, sec.Name, sec.Domain, sec.Header, sec.Config, sec.Value, s.timeArg(sec.CreatedAt), s.timeArg(sec.UpdatedAt)}
+}
+
+func (s *SQL) ListSecrets(ctx context.Context, ownerID string) ([]Secret, error) {
+	q, args := "SELECT owner_id, name, domain, header, config, value, created_at, updated_at FROM secrets", []any(nil)
+	if ownerID != "" {
+		q, args = q+" WHERE owner_id = ?", []any{ownerID}
+	}
+	rows, err := s.query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Secret{}
+	for rows.Next() {
+		var sec Secret
+		var created, updated any
+		if err := rows.Scan(&sec.OwnerID, &sec.Name, &sec.Domain, &sec.Header, &sec.Config, &sec.Value, &created, &updated); err != nil {
+			return nil, err
+		}
+		sec.CreatedAt, sec.UpdatedAt = scanTime(created), scanTime(updated)
+		out = append(out, sec)
+	}
+	sortSecrets(out)
+	return out, rows.Err()
+}
+
+func (s *SQL) DeleteSecret(ctx context.Context, ownerID, name string) error {
+	return affected(s.exec(ctx, "DELETE FROM secrets WHERE owner_id = ? AND name = ?", ownerID, name))
+}

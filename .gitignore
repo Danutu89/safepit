@@ -1,0 +1,22 @@
+/bin/
+/.safepit-dev/
+*.test
+*.out
+coverage.*
+.DS_Store
+.env
+.env.*
+/dist/
+
+# SDKs
+/sdk/typescript/node_modules/
+/sdk/typescript/dist/
+/sdk/python/.venv/
+/sdk/python/dist/
+/sdk/python/.pytest_cache/
+/sdk/python/.mypy_cache/
+/sdk/python/.ruff_cache/
+/sdk/python/**/__pycache__/
+/sdk/**/*.pyc
+/sdk/**/*.egg-info/
+/sdk/python/.hypothesis/

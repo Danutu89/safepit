@@ -1,0 +1,351 @@
+from __future__ import annotations
+
+import asyncio
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from typing import Iterator, List, Set, Tuple
+
+import httpx
+import pytest
+
+from safepit import (
+    AsyncClient,
+    AuthError,
+    Client,
+    ConflictError,
+    CredentialInfo,
+    EgressPolicy,
+    ExecError,
+    ExecEvent,
+    ExitEvent,
+    NotFoundError,
+    SecretCredential,
+    StdoutEvent,
+)
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+@pytest.fixture(scope="module")
+def real_server() -> Iterator[Tuple[str, str, Path]]:
+    if shutil.which("go") is None:
+        pytest.skip("skipping Python integration tests: Go toolchain not found in PATH")
+    tmp = Path(tempfile.mkdtemp(prefix="safepit-sdk-py-"))
+    binary = tmp / "sp"
+    build = subprocess.run(
+        ["go", "build", "-o", str(binary), "./cmd/sp"],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if build.returncode != 0:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise RuntimeError(f"go build failed: {build.stderr}")
+    port = free_port()
+    base_url = f"http://127.0.0.1:{port}"
+    log_path = tmp / "server.log"
+    log_file = open(log_path, "w", encoding="utf-8")
+    proc = subprocess.Popen(
+        [
+            str(binary),
+            "server",
+            "--runtime=local",
+            f"--listen=127.0.0.1:{port}",
+            f"--data-dir={tmp / 'data'}",
+            "--egress-allow=*",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=log_file,
+        text=True,
+    )
+    try:
+        key = ""
+        deadline = time.monotonic() + 30.0
+        while time.monotonic() < deadline:
+            log_text = log_path.read_text(encoding="utf-8")
+            for line in log_text.splitlines():
+                if "API key:" in line:
+                    key = line.split("API key:", 1)[1].strip()
+                    break
+            if key:
+                break
+            if proc.poll() is not None:
+                raise RuntimeError(f"sp server exited early: {log_text}")
+            time.sleep(0.05)
+        if not key:
+            raise RuntimeError(f"no API key in server output: {log_path.read_text(encoding='utf-8')}")
+        health = httpx.Client(trust_env=False, timeout=2.0)
+        try:
+            health_deadline = time.monotonic() + 10.0
+            while time.monotonic() < health_deadline:
+                try:
+                    response = health.get(base_url + "/healthz")
+                    if response.status_code == 200:
+                        break
+                except httpx.HTTPError:
+                    pass
+                time.sleep(0.05)
+        finally:
+            health.close()
+        yield base_url, key, tmp
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+        log_file.close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_real_server_scenario(real_server: Tuple[str, str, Path]) -> None:
+    base_url, key, _ = real_server
+    client = Client(url=base_url, api_key=key)
+    created: Set[str] = set()
+    try:
+        sandbox = client.create(
+            metadata={"task": "sdk-it"},
+            env={"GREETING": "salut"},
+            timeout_sec=3600,
+        )
+        created.add(sandbox.id)
+        assert sandbox.id.startswith("sb") and len(sandbox.id) == 18
+        assert sandbox.state == "running"
+        assert sandbox.metadata == {"task": "sdk-it"}
+        assert sandbox.preview_auth == "public"
+        assert sandbox.expires_at is not None
+
+        # exec: shell, argv, exit code 7 is a normal result, check opts in.
+        result = sandbox.exec("echo $GREETING; echo oops >&2; exit 7")
+        assert result.exit_code == 7
+        assert result.stdout == "salut\n"
+        assert result.stderr == "oops\n"
+        assert result.timed_out is False
+        with pytest.raises(ExecError) as excinfo:
+            sandbox.exec("exit 7", check=True)
+        assert excinfo.value.exit_code == 7
+        argv = sandbox.exec(["printf", "%s", "hello"])
+        assert argv.exit_code == 0
+        assert argv.stdout == "hello"
+
+        # streaming order.
+        events: List[ExecEvent] = []
+        for event in sandbox.exec_stream("printf '1\\n'; printf '2\\n'; printf 'err\\n' >&2"):
+            events.append(event)
+        stdout = "".join(event.data for event in events if isinstance(event, StdoutEvent))
+        # stderr is the non-stdout, non-exit data event
+        stderr = "".join(
+            event.data
+            for event in events
+            if event.type == "stderr"
+        )
+        assert stdout == "1\n2\n"
+        assert stderr == "err\n"
+        assert events[-1] == ExitEvent(exit_code=0)
+
+        # binary file round trip, list, delete.
+        binary = bytes([0, 1, 2, 0x7F, 0x80, 0xFE, 0xFF, 10, 13, 0])
+        sandbox.files.write("/data/test.bin", binary, mode=0o600)
+        assert sandbox.files.read("/data/test.bin") == binary
+        sandbox.files.write("/data/hello.txt", "hello\n")
+        assert sandbox.files.read_text("/data/hello.txt") == "hello\n"
+        entries = sandbox.files.list("/data")
+        assert sorted(entry.name for entry in entries) == ["hello.txt", "test.bin"]
+        sandbox.files.delete("/data/hello.txt")
+        with pytest.raises(NotFoundError):
+            sandbox.files.read("/data/hello.txt")
+
+        # pause/resume, egress policy, status.
+        sandbox.pause()
+        assert sandbox.state == "paused"
+        sandbox.resume()
+        assert sandbox.state == "running"
+        sandbox.set_egress(EgressPolicy(allow_domains=["example.com"], block_private=True))
+        status = sandbox.status()
+        assert status.version != ""
+
+        # background process list and kill.
+        bg = sandbox.exec("sleep 60", background=True)
+        assert bg.pid is not None
+        pid = bg.pid
+        procs = sandbox.list_processes()
+        assert any(proc.pid == pid and proc.running for proc in procs)
+        sandbox.kill_process(pid)
+        kill_deadline = time.monotonic() + 3.0
+        still_running = True
+        while time.monotonic() < kill_deadline and still_running:
+            still_running = any(proc.pid == pid and proc.running for proc in sandbox.list_processes())
+            if still_running:
+                time.sleep(0.05)
+        assert not still_running
+
+        # fork sees the parent's files and is isolated.
+        child = sandbox.fork(metadata={"forked": "yes"})
+        created.add(child.id)
+        assert child.id != sandbox.id
+        assert child.metadata == {"forked": "yes"}
+        assert child.files.read("/data/test.bin") == binary
+        child.files.write("/data/test.bin", bytes([9, 9]))
+        assert sandbox.files.read("/data/test.bin") == binary
+
+        # preview URL.
+        preview = sandbox.preview_url(3000)
+        assert f"3000-{sandbox.id}.safepit.localhost" in preview
+        assert preview.startswith("http://")
+        assert preview.endswith("/")
+
+        # list, 404, 401.
+        listed = client.list()
+        assert any(item.id == sandbox.id for item in listed)
+        with pytest.raises(NotFoundError):
+            client.get("sbdoesnotexist00000")
+        bad = Client(url=base_url, api_key="sp_wrong_key_12345")
+        with pytest.raises(AuthError):
+            bad.list()
+        bad.close()
+
+        # delete the child and verify it is gone.
+        child.kill()
+        created.discard(child.id)
+        with pytest.raises(NotFoundError):
+            client.get(child.id)
+
+        # automatic cleanup through the context manager.
+        with client.create(metadata={"temp": "1"}) as temp:
+            temp_id = temp.id
+            created.add(temp_id)
+        with pytest.raises(NotFoundError):
+            client.get(temp_id)
+        created.discard(temp_id)
+
+        # cleanup the parent and verify the list.
+        sandbox.kill()
+        created.discard(sandbox.id)
+        after = client.list()
+        assert all(item.id not in {sandbox.id, temp_id} for item in after)
+    finally:
+        for sandbox_id in created:
+            try:
+                client.get(sandbox_id).kill()
+            except Exception:
+                pass
+        client.close()
+
+
+def test_real_server_async_smoke(real_server: Tuple[str, str, Path]) -> None:
+    base_url, key, _ = real_server
+
+    async def run() -> None:
+        created: Set[str] = set()
+        async with AsyncClient(url=base_url, api_key=key) as client:
+            try:
+                sandbox = await client.create(metadata={"task": "async-it"}, env={"GREETING": "salut"})
+                created.add(sandbox.id)
+                result = await sandbox.exec("echo $GREETING; exit 3")
+                assert result.exit_code == 3
+                assert result.stdout == "salut\n"
+                events: List[ExecEvent] = []
+                async for event in sandbox.exec_stream(
+                    "printf 'a\\n'; printf 'b\\n'; exit 2"
+                ):
+                    events.append(event)
+                stdout = "".join(event.data for event in events if isinstance(event, StdoutEvent))
+                assert stdout == "a\nb\n"
+                assert isinstance(events[-1], ExitEvent)
+                assert events[-1].exit_code == 2
+
+                binary = bytes([0, 255, 1, 2, 10])
+                await sandbox.files.write("/bin.dat", binary)
+                assert await sandbox.files.read("/bin.dat") == binary
+                await sandbox.files.write("/hello.txt", "salut\n")
+                assert await sandbox.files.read_text("/hello.txt") == "salut\n"
+
+                child = await sandbox.fork(metadata={"forked": "async"})
+                created.add(child.id)
+                assert await child.files.read("/bin.dat") == binary
+                await child.kill()
+                created.discard(child.id)
+
+                async with await client.create(metadata={"temp": "async"}) as temp:
+                    temp_id = temp.id
+                    created.add(temp_id)
+                with pytest.raises(NotFoundError):
+                    await client.get(temp_id)
+                created.discard(temp_id)
+
+                await sandbox.kill()
+                created.discard(sandbox.id)
+            finally:
+                for sandbox_id in created:
+                    try:
+                        expired = await client.get(sandbox_id)
+                        await expired.kill()
+                    except Exception:
+                        pass
+
+    asyncio.run(run())
+
+
+def mcp_tools(url: str, token: str) -> httpx.Response:
+    version = "2026-07-28"
+    meta = {
+        "io.modelcontextprotocol/protocolVersion": version,
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }
+    return httpx.post(
+        url,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": version,
+            "Mcp-Method": "tools/list",
+        },
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": meta}},
+        trust_env=False,
+    )
+
+
+def test_real_server_mcp_token_and_named_secret(real_server: Tuple[str, str, Path]) -> None:
+    base_url, key, tmp = real_server
+    stored = subprocess.run(
+        [str(tmp / "sp"), "secret", "set", "py-api", "--domain", "api.example.com"]
+        + ["--header", "Authorization", "--data-dir", str(tmp / "data")],
+        input="Bearer example",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert stored.returncode == 0, stored.stderr
+    with Client(url=base_url, api_key=key) as client:
+        policy = EgressPolicy(["api.example.com"], [SecretCredential("py-api")], intercept_tls=True)
+        with client.create(egress=policy) as sandbox, client.create() as other:
+            named = [CredentialInfo("api.example.com", "Authorization")]
+            assert sandbox.get_egress().credentials == named
+            assert [(secret.name, secret.bindings) for secret in client.list_secrets()] == [("py-api", named)]
+            assert other.patch_egress(credentials=[SecretCredential("py-api")]).credentials == named
+            with pytest.raises(ConflictError, match="missing-one"):
+                other.patch_egress(credentials=[SecretCredential("missing-one")])
+
+            token = sandbox.create_mcp_token()
+            assert token.sandbox_id == sandbox.id
+            answer = mcp_tools(f"{base_url}/mcp/{sandbox.id}", token.token)
+            assert answer.status_code == 200, answer.text
+            tools = {tool["name"] for tool in answer.json()["result"]["tools"]}
+            assert tools == {"exec", "read_file", "write_file", "list_files", "get_preview_url"}
+            assert mcp_tools(f"{base_url}/mcp/{other.id}", token.token).status_code == 404
+            assert mcp_tools(f"{base_url}/mcp", token.token).status_code == 403
+            with Client(url=base_url, api_key=token.token) as bound, pytest.raises(AuthError):
+                bound.list()
+        assert mcp_tools(f"{base_url}/mcp/{token.sandbox_id}", token.token).status_code == 401

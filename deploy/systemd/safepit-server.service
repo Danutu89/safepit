@@ -1,0 +1,43 @@
+# Safepit gateway + node on a single VPS (role all).
+# Configuration (0600, may contain secrets): /etc/safepit/server.env
+#
+# Secrets never appear on the command line: Safepit reads SAFEPIT_JOIN_TOKEN,
+# SAFEPIT_PREVIEW_SECRET, SAFEPIT_DATABASE_URL and SAFEPIT_CLUSTER_SECRET from the
+# environment file.
+[Unit]
+Description=Safepit gateway + node (single VPS)
+Documentation=https://github.com/Danutu89/safepit
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Default for env files without it; the env file overrides it.
+Environment=SAFEPIT_EXTRA_ARGS=
+EnvironmentFile=/etc/safepit/server.env
+ExecStart=/usr/local/bin/sp server --data-dir=${SAFEPIT_DATA_DIR} --listen=${SAFEPIT_LISTEN} --public-url=${SAFEPIT_PUBLIC_URL} --domain=${SAFEPIT_DOMAIN} --runtime=${SAFEPIT_RUNTIME} --store=${SAFEPIT_STORE} --snapshots=${SAFEPIT_SNAPSHOTS} --egress-allow=${SAFEPIT_EGRESS_ALLOW} --shutdown-timeout=30s $SAFEPIT_EXTRA_ARGS
+# --shutdown-timeout=30s drains in-flight requests; leave headroom before SIGKILL.
+TimeoutStopSec=45s
+Restart=on-failure
+RestartSec=2s
+# Each sandbox holds disks, sockets and pipes; one node runs many sandboxes.
+LimitNOFILE=1048576
+TasksMax=infinity
+# SIGTERM goes to Safepit only; remaining VMM/runsc children are killed after the timeout.
+KillMode=mixed
+
+# Hardening left out because the runtimes need it:
+# - NoNewPrivileges: runsc sets up user namespaces and mappings.
+# - PrivateDevices/DevicePolicy: Firecracker needs /dev/kvm.
+# - ProtectSystem/ProtectHome/ReadOnlyPaths: rootfs copies and snapshots live
+#   in SAFEPIT_DATA_DIR, which may be anywhere; runsc writes under /run.
+# - ProtectControlGroups/ProtectKernelTunables: runsc and Firecracker's jailer
+#   create cgroups, runsc touches /proc/sys.
+# - SystemCallFilter/RestrictNamespaces/RestrictAddressFamilies: VMMs and the
+#   gVisor Sentry use namespaces, ioctls and io_uring.
+# - User=: the jailer needs root to give each VMM its own chroot, user and
+#   cgroup (outside this unit's cgroup), and gVisor needs a tmpfs mount per
+#   sandbox.
+
+[Install]
+WantedBy=multi-user.target

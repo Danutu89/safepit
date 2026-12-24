@@ -1,0 +1,151 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"text/tabwriter"
+	"time"
+
+	"github.com/Danutu89/safepit/internal/store"
+)
+
+func cmdNode(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: sp node ls | rotate <id> | revoke <id> [--data-dir …] [--store …]")
+	}
+	switch args[0] {
+	case "ls":
+		return cmdNodeList(args[1:])
+	case "rotate":
+		return cmdNodeRotate(args[1:])
+	case "revoke":
+		return cmdNodeRevoke(args[1:])
+	default:
+		return fmt.Errorf("unknown node command %q (want ls, rotate or revoke)", args[0])
+	}
+}
+
+func cmdNodeList(args []string) error {
+	fs := flag.NewFlagSet("node ls", flag.ExitOnError)
+	dataDir := fs.String("data-dir", defaultDataDir(), "state directory")
+	dsn := fs.String("store", "", "store DSN (default sqlite:<data-dir>/safepit.db)")
+	fs.Parse(args)
+	if err := noMoreArgs(fs, fs.Args()); err != nil {
+		return err
+	}
+	st, err := openCLIStore(*dataDir, *dsn)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	nodes, err := st.ListNodes(context.Background())
+	if err != nil {
+		return err
+	}
+	tw := tabwriter.NewWriter(cliOut, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tSTATE\tRUNTIME\tMODE\tURL\tLAST HEARTBEAT\tTOKEN AGE\tPENDING\tROTATE")
+	now := time.Now().UTC()
+	for _, n := range nodes {
+		mode := "tunnel"
+		url := "-"
+		if n.URL != "" {
+			mode, url = "direct", n.URL
+		}
+		age := "-"
+		if !n.TokenIssuedAt.IsZero() {
+			age = now.Sub(n.TokenIssuedAt).Round(time.Second).String()
+		}
+		pending := "no"
+		if n.PendingTokenHash != "" {
+			pending = "yes"
+		}
+		rotate := "no"
+		if n.TokenRotate {
+			rotate = "yes"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			sanitizeCell(n.ID), sanitizeCell(n.State), sanitizeCell(n.Runtime), mode, sanitizeCell(url), n.LastHeartbeat.UTC().Format(time.RFC3339), age, pending, rotate)
+	}
+	return tw.Flush()
+}
+
+func parseNodeIDFlags(name string, args []string) (id, dataDir, dsn string, err error) {
+	fs := flag.NewFlagSet("node "+name, flag.ExitOnError)
+	dd := fs.String("data-dir", defaultDataDir(), "state directory")
+	s := fs.String("store", "", "store DSN (default sqlite:<data-dir>/safepit.db)")
+	if id, err = parseOneArg(fs, args); err != nil {
+		return "", "", "", err
+	}
+	if id == "" {
+		return "", "", "", fmt.Errorf("usage: sp node %s <id> [--data-dir …] [--store …]", name)
+	}
+	return id, *dd, *s, nil
+}
+
+func cmdNodeRotate(args []string) error {
+	id, dataDir, dsn, err := parseNodeIDFlags("rotate", args)
+	if err != nil {
+		return err
+	}
+	st, err := openCLIStore(dataDir, dsn)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	ctx := context.Background()
+	if ns, ok := st.(store.NodeTokenStore); ok {
+		if err := ns.RequestNodeTokenRotation(ctx, id); err != nil {
+			return err
+		}
+	} else {
+		n, err := st.GetNode(ctx, id)
+		if err != nil {
+			return err
+		}
+		n.TokenRotate = true
+		if err := st.UpsertNode(ctx, n); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintf(cliOut, "rotation requested for node %s (at its next heartbeat)\n", id)
+	return nil
+}
+
+func cmdNodeRevoke(args []string) error {
+	id, dataDir, dsn, err := parseNodeIDFlags("revoke", args)
+	if err != nil {
+		return err
+	}
+	st, err := openCLIStore(dataDir, dsn)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	if ns, ok := st.(store.NodeTokenStore); ok {
+		if err := ns.RevokeNodeToken(ctx, id, now); err != nil {
+			return err
+		}
+	} else {
+		n, err := st.GetNode(ctx, id)
+		if err != nil {
+			return err
+		}
+		n.TokenHash = ""
+		n.TokenEnc = ""
+		n.PendingTokenHash = ""
+		n.PendingTokenEnc = ""
+		n.PendingTokenIssuedAt = time.Time{}
+		n.TokenRotate = false
+		n.State = "revoked"
+		n.LastHeartbeat = time.Unix(1, 0).UTC()
+		if err := st.UpsertNode(ctx, n); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintf(cliOut, "revoked node token for %s\n", id)
+	return nil
+}

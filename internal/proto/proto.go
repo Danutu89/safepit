@@ -1,0 +1,491 @@
+// Package proto holds the JSON types and constants shared by the gateway,
+// the node daemon (safepitd) and the guest-agent. It is the wire contract: every
+// field here is part of the public or internal API documented in docs/API.md.
+package proto
+
+import "time"
+
+// vsock ports used inside a NIC-less microVM. The guest has no network
+// interface; everything goes through virtio-vsock.
+const (
+	// VsockControlPort is where the guest-agent serves its HTTP/JSON control API.
+	VsockControlPort uint32 = 10000
+	// VsockEgressPort is the host-side egress proxy the guest reaches out to.
+	VsockEgressPort uint32 = 10001
+	// VsockPreviewPort is where the guest-agent serves preview traffic,
+	// forwarded to a TCP port on the guest's loopback.
+	VsockPreviewPort uint32 = 10002
+)
+
+// HeaderPreviewPort tells the guest preview listener which loopback port to
+// forward a request to.
+const HeaderPreviewPort = "X-Safepit-Port"
+
+// HeaderPreviewPath carries a preview request's path, escaped exactly as the
+// browser sent it. The node's router would clean or decode the one in the URL
+// ("//", "..", %2F).
+const HeaderPreviewPath = "X-Safepit-Preview-Path"
+
+// HeaderNodeToken authenticates gateway -> node calls.
+const HeaderNodeToken = "X-Safepit-Node-Token"
+
+// Size of a sandbox whose create request names none.
+const (
+	DefaultVCPUs     = 1
+	DefaultMemoryMiB = 512
+)
+
+// Sandbox states.
+const (
+	StateCreating   = "creating"
+	StateRunning    = "running"
+	StatePaused     = "paused"
+	StateHibernated = "hibernated"
+	StateDestroyed  = "destroyed"
+	StateError      = "error"
+	// StateLost: the node restarted without the sandbox. There is nothing left
+	// to resume; only the record remains, for a while.
+	StateLost = "lost"
+)
+
+// ---- Public API ----
+
+// CreateSandboxRequest is the body of POST /v1/sandboxes.
+type CreateSandboxRequest struct {
+	Template   string            `json:"template,omitempty"`
+	Env        map[string]string `json:"env,omitempty"`
+	TimeoutSec int               `json:"timeout_sec,omitempty"`
+	VCPUs      int               `json:"vcpus,omitempty"`
+	MemoryMiB  int               `json:"memory_mib,omitempty"`
+	DiskMiB    int               `json:"disk_mib,omitempty"`
+	Egress     *EgressPolicy     `json:"egress,omitempty"`
+	Metadata   map[string]string `json:"metadata,omitempty"`
+	// PreviewAuth selects preview access: "public" (default, URL-only) or
+	// "token" (signed ?safepit_token= on first visit, then a host cookie).
+	PreviewAuth string `json:"preview_auth,omitempty"`
+	// AgentAuth names the coding agents (claude, codex, opencode, agy) that
+	// start logged in, with the session kept by `sp agent login`.
+	AgentAuth []string `json:"agent_auth,omitempty"`
+}
+
+// Sandbox is what the public API returns for a sandbox.
+type Sandbox struct {
+	ID          string            `json:"id"`
+	Template    string            `json:"template"`
+	NodeID      string            `json:"node_id"`
+	Runtime     string            `json:"runtime"`
+	State       string            `json:"state"`
+	StateReason string            `json:"state_reason,omitempty"` // why it is lost, when its node knows
+	CreatedAt   time.Time         `json:"created_at"`
+	UpdatedAt   time.Time         `json:"updated_at"`
+	ExpiresAt   *time.Time        `json:"expires_at,omitempty"`
+	PreviewAuth string            `json:"preview_auth,omitempty"`
+	Metadata    map[string]string `json:"metadata,omitempty"`
+	AgentAuth   []string          `json:"agent_auth,omitempty"`
+	IdleLimits
+}
+
+// IdleLimits are a sandbox's own limits on being idle: the time since the last
+// call to it.
+type IdleLimits struct {
+	// IdlePauseSec: paused after this long, unless something still runs in it.
+	// 0 = as its node does.
+	IdlePauseSec int `json:"idle_pause_sec,omitempty"`
+	// IdleDeleteSec: deleted after this long, once it is paused. 0 = never.
+	IdleDeleteSec int `json:"idle_delete_sec,omitempty"`
+}
+
+// ForkRequest is the body of POST /v1/sandboxes/{id}/fork.
+type ForkRequest struct {
+	Metadata map[string]string `json:"metadata,omitempty"`
+}
+
+// EgressPolicy decides what a sandbox may reach and which credentials the
+// proxy adds on its behalf. Credentials never enter the VM.
+type EgressPolicy struct {
+	// AllowDomains: exact hosts ("api.github.com"), suffix wildcards
+	// ("*.githubusercontent.com") or "*" for everything. Empty = deny all.
+	AllowDomains []string `json:"allow_domains"`
+	// Credentials are headers injected by the proxy for matching hosts.
+	Credentials []Credential `json:"credentials,omitempty"`
+	// BlockPrivate refuses destinations that resolve to loopback, private or
+	// link-local addresses. Without a value it is on, unless who runs the
+	// node chose otherwise (sp server|join --egress-allow-private).
+	BlockPrivate *bool `json:"block_private,omitempty"`
+	// UpgradeHTTPS lists hosts (same patterns as AllowDomains) whose plain
+	// http:// requests through the proxy are sent upstream as https://, so
+	// SDKs configured with an http base URL get credentials injected without
+	// TLS interception.
+	UpgradeHTTPS []string `json:"upgrade_https,omitempty"`
+	// InterceptTLS makes the sandbox trust its proxy's CA from the start.
+	// Credentials do that by themselves, and false doesn't turn it off: the
+	// proxy always terminates the TLS of hosts with credentials, to add them,
+	// and never that of the others.
+	InterceptTLS bool `json:"intercept_tls,omitempty"`
+}
+
+// PrivateBlocked reports whether the policy refuses private addresses: it does
+// unless it says block_private: false.
+func (p *EgressPolicy) PrivateBlocked() bool { return p.BlockPrivate == nil || *p.BlockPrivate }
+
+// Intercepts reports whether the sandbox has to trust its proxy's CA.
+func (p *EgressPolicy) Intercepts() bool { return p.InterceptTLS || len(p.Credentials) > 0 }
+
+// Credential is one header the egress proxy sets for a domain.
+type Credential struct {
+	Domain string `json:"domain"`
+	Header string `json:"header"`
+	Value  string `json:"value"`
+	// AllowHTTP lets the header travel in clear text. Without it a plain
+	// http:// request to the domain is refused.
+	AllowHTTP bool `json:"allow_http,omitempty"`
+	// Secret, only in a request, names a secret of the server to take the
+	// domain, the header and the value from, which stay empty here.
+	Secret string `json:"secret,omitempty"`
+	// Env, never in a request, is what the sandbox gets instead of the value: a
+	// placeholder in each variable of the secret.
+	Env map[string]string `json:"env,omitempty"`
+}
+
+// EgressInfo is a sandbox's egress policy as the API shows it: a credential is
+// named, its value is never given back.
+type EgressInfo struct {
+	AllowDomains []string         `json:"allow_domains"`
+	Credentials  []CredentialInfo `json:"credentials"`
+	BlockPrivate *bool            `json:"block_private,omitempty"`
+	UpgradeHTTPS []string         `json:"upgrade_https,omitempty"`
+	InterceptTLS bool             `json:"intercept_tls,omitempty"`
+}
+
+// CredentialInfo is a Credential without its value.
+type CredentialInfo struct {
+	Domain    string `json:"domain"`
+	Header    string `json:"header"`
+	AllowHTTP bool   `json:"allow_http,omitempty"`
+}
+
+// SecretInfo is a secret of the server without its value: where the value may
+// go, and the variables that hold a placeholder in the sandboxes that use it.
+type SecretInfo struct {
+	Name     string           `json:"name"`
+	Bindings []CredentialInfo `json:"bindings"`
+	Env      []string         `json:"env"`
+}
+
+// EgressPatch is the body of PATCH /v1/sandboxes/{id}/egress. A field that is
+// there replaces that part of the policy, the others stay as they are.
+type EgressPatch struct {
+	AllowDomains *[]string     `json:"allow_domains,omitempty"`
+	Credentials  *[]Credential `json:"credentials,omitempty"`
+	BlockPrivate *bool         `json:"block_private,omitempty"`
+	UpgradeHTTPS *[]string     `json:"upgrade_https,omitempty"`
+	InterceptTLS *bool         `json:"intercept_tls,omitempty"`
+}
+
+// MCPToken opens the MCP endpoint of one sandbox and nothing else. The token is
+// shown only once.
+type MCPToken struct {
+	ID        string `json:"id"`
+	Token     string `json:"token"`
+	SandboxID string `json:"sandbox_id"`
+}
+
+// KeyPolicy is what the operator lets an API key do. A key that has one sees
+// only the sandboxes it made, and no request can go past these limits.
+type KeyPolicy struct {
+	// Egress is what a sandbox of the key gets when the request has no egress
+	// policy, and the most one can ask for. nil = the server's default. It
+	// can't hold credentials.
+	Egress *EgressPolicy `json:"egress,omitempty"`
+	// Secrets names the secrets of the key's owner that its sandboxes may use.
+	// One made without an egress policy uses them all.
+	Secrets []string `json:"secrets,omitempty"`
+	// MaxConcurrent caps the live sandboxes of the key, paused and hibernated
+	// ones included (0 = no limit).
+	MaxConcurrent int `json:"max_concurrent,omitempty"`
+	// IdlePauseSec pauses a sandbox after that long without activity (0 = as
+	// its node does by default).
+	IdlePauseSec int `json:"idle_pause_sec,omitempty"`
+	// IdleDeleteSec deletes a sandbox after that long without activity (0 =
+	// never).
+	IdleDeleteSec int `json:"idle_delete_sec,omitempty"`
+	// MaxTTLSec is the longest timeout_sec, and the one of a request without
+	// it (0 = no limit).
+	MaxTTLSec int `json:"max_ttl_sec,omitempty"`
+}
+
+// ---- Guest-agent API (also proxied 1:1 by the public API) ----
+
+// ExecRequest runs a command inside the sandbox.
+type ExecRequest struct {
+	// Cmd is argv. Either Cmd or Shell must be set.
+	Cmd []string `json:"cmd,omitempty"`
+	// Shell is run with /bin/sh -c.
+	Shell string `json:"shell,omitempty"`
+	Cwd   string `json:"cwd,omitempty"`
+	// User is the name of the user to run as (default: root), whose home is
+	// then also the default Cwd.
+	User       string            `json:"user,omitempty"`
+	Env        map[string]string `json:"env,omitempty"`
+	Stdin      string            `json:"stdin,omitempty"`
+	Background bool              `json:"background,omitempty"`
+	TimeoutMs  int               `json:"timeout_ms,omitempty"`
+}
+
+// PTYStartRequest starts a command in a terminal of its own. It is the first
+// message of GET /v1/sandboxes/{id}/pty.
+type PTYStartRequest struct {
+	// Cmd is argv. Without Cmd and Shell it is an interactive login shell.
+	Cmd []string `json:"cmd,omitempty"`
+	// Shell is run with /bin/sh -c.
+	Shell string            `json:"shell,omitempty"`
+	Cwd   string            `json:"cwd,omitempty"`
+	Env   map[string]string `json:"env,omitempty"`
+	User  string            `json:"user,omitempty"` // as in ExecRequest
+	Rows  uint16            `json:"rows,omitempty"` // default 24
+	Cols  uint16            `json:"cols,omitempty"` // default 80
+	Term  string            `json:"term,omitempty"` // default xterm-256color
+}
+
+// ExecResult is the answer of a foreground (non-streaming) exec, or the PID
+// of a background one.
+type ExecResult struct {
+	ExitCode   int    `json:"exit_code"`
+	Stdout     string `json:"stdout"`
+	Stderr     string `json:"stderr"`
+	PID        int    `json:"pid,omitempty"`
+	DurationMs int64  `json:"duration_ms"`
+	TimedOut   bool   `json:"timed_out,omitempty"`
+	// Truncated: stdout or stderr went over the limit and the rest was dropped.
+	Truncated bool   `json:"truncated,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
+// ExecEvent is one Server-Sent Event of a streaming exec
+// (Accept: text/event-stream). Type is the SSE event name.
+type ExecEvent struct {
+	Type     string `json:"type"` // stdout | stderr | exit | error
+	Data     string `json:"data,omitempty"`
+	ExitCode int    `json:"exit_code,omitempty"`
+}
+
+// FileEntry is one item of a directory listing.
+type FileEntry struct {
+	Name    string    `json:"name"`
+	Path    string    `json:"path"`
+	Size    int64     `json:"size"`
+	Mode    string    `json:"mode"`
+	IsDir   bool      `json:"is_dir"`
+	ModTime time.Time `json:"mod_time"`
+}
+
+// Process is a background process tracked by the guest-agent.
+type Process struct {
+	PID       int       `json:"pid"`
+	Cmd       []string  `json:"cmd"`
+	StartedAt time.Time `json:"started_at"`
+	Running   bool      `json:"running"`
+	ExitCode  int       `json:"exit_code"`
+}
+
+// GuestStatus drives auto-pause: a sandbox is idle only when nothing is in
+// flight and no background process runs.
+type GuestStatus struct {
+	InFlight     int       `json:"in_flight"`
+	Background   int       `json:"background"`
+	UptimeMs     int64     `json:"uptime_ms"`
+	LastActivity time.Time `json:"last_activity"`
+	Version      string    `json:"version"`
+}
+
+// SyncRequest is the body of POST /v1/system/sync: the current wall clock
+// and fresh entropy the host pushes to a guest after restore or fork.
+// Entropy is base64 in JSON ([]byte).
+type SyncRequest struct {
+	UnixNano int64  `json:"unix_nano"`
+	Entropy  []byte `json:"entropy,omitempty"`
+}
+
+// SyncResponse reports what POST /v1/system/sync changed in the guest.
+type SyncResponse struct {
+	ClockSet bool `json:"clock_set"`
+	Reseeded bool `json:"reseeded"`
+}
+
+// IdentityRequest is the body of POST /v1/identity: everything that makes a VM
+// restored from a template snapshot unlike the others restored from it.
+type IdentityRequest struct {
+	Hostname string            `json:"hostname"`
+	UnixNano int64             `json:"unix_nano"`
+	Entropy  []byte            `json:"entropy"` // at least 32 bytes
+	Env      map[string]string `json:"env,omitempty"`
+	CA       []byte            `json:"ca,omitempty"` // egress CA, PEM
+}
+
+// ---- Internal API: gateway <-> node ----
+
+// NodeCreateRequest is POST /internal/v1/sandboxes on a node.
+type NodeCreateRequest struct {
+	ID        string            `json:"id"`
+	Template  string            `json:"template"`
+	Env       map[string]string `json:"env,omitempty"`
+	VCPUs     int               `json:"vcpus,omitempty"`
+	MemoryMiB int               `json:"memory_mib,omitempty"`
+	DiskMiB   int               `json:"disk_mib,omitempty"`
+	Egress    *EgressPolicy     `json:"egress,omitempty"`
+	Auth      []AuthBundle      `json:"auth,omitempty"`
+	IdleLimits
+}
+
+// AuthBundle is the session of one coding agent, as its own files. Without
+// files it only prepares the place where a login will write them.
+type AuthBundle struct {
+	Agent string              `json:"agent"`
+	Files map[string]AuthFile `json:"files,omitempty"`
+}
+
+// AuthFile is one file of an AuthBundle.
+type AuthFile struct {
+	Data    []byte    `json:"data"`
+	ModTime time.Time `json:"mod_time"`
+}
+
+// AuthProfile is one login in the answer of GET /v1/auth-profiles. The session
+// itself is never in an answer.
+type AuthProfile struct {
+	Agent string `json:"agent"`
+	// Exclusive: only one sandbox at a time can have it.
+	Exclusive bool `json:"exclusive"`
+	// Sandboxes were started with a login for this agent.
+	Sandboxes []string  `json:"sandboxes"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// AuthCommitRequest is POST /v1/auth-profiles/{agent}/commit: keep the session
+// made in this login sandbox.
+type AuthCommitRequest struct {
+	SandboxID string `json:"sandbox_id"`
+}
+
+// AuthTokenRequest is PUT /v1/auth-profiles/claude.
+type AuthTokenRequest struct {
+	SetupToken string `json:"setup_token"`
+}
+
+// AuthLogout answers DELETE /v1/auth-profiles/{agent}: the sandboxes that had
+// the login, by whether it was removed from them.
+type AuthLogout struct {
+	Wiped  []string `json:"wiped"`
+	Failed []string `json:"failed"`
+}
+
+// NodeForkRequest is POST /internal/v1/sandboxes/{id}/fork on a node.
+type NodeForkRequest struct {
+	NewID string `json:"new_id"`
+	// Egress is the policy of the copy. nil = the one the source has now.
+	Egress *EgressPolicy `json:"egress,omitempty"`
+	IdleLimits
+}
+
+// NodeExpireIdleRequest is POST /internal/v1/sandboxes/{id}/expire-idle on a
+// node: destroy the sandbox if it is paused or hibernated and nobody called it
+// for this long. The answer is 204 only when it is gone; 409 when it isn't idle.
+type NodeExpireIdleRequest struct {
+	IdleSec int `json:"idle_sec"`
+}
+
+// NodeSnapshotRequest is POST /internal/v1/sandboxes/{id}/snapshot on a
+// node: snapshot the sandbox to the shared store under
+// sandboxes/<new_id>/fork/ for a cross-node fork.
+type NodeSnapshotRequest struct {
+	NewID string `json:"new_id"`
+}
+
+// NodeSnapshotResponse is the result of the node snapshot endpoint. The spec
+// fields let the destination node restore the child with the same
+// environment and egress policy as the source.
+type NodeSnapshotResponse struct {
+	ManifestPrefix string            `json:"manifest_prefix"`
+	Env            map[string]string `json:"env,omitempty"`
+	VCPUs          int               `json:"vcpus,omitempty"`
+	MemoryMiB      int               `json:"memory_mib,omitempty"`
+	DiskMiB        int               `json:"disk_mib,omitempty"`
+	Egress         *EgressPolicy     `json:"egress,omitempty"`
+}
+
+// NodeRestoreRequest is POST /internal/v1/sandboxes/restore on a node:
+// restore a new sandbox from a manifest in the shared snapshot store.
+type NodeRestoreRequest struct {
+	ID             string            `json:"id"`
+	Template       string            `json:"template"`
+	Env            map[string]string `json:"env,omitempty"`
+	VCPUs          int               `json:"vcpus,omitempty"`
+	MemoryMiB      int               `json:"memory_mib,omitempty"`
+	DiskMiB        int               `json:"disk_mib,omitempty"`
+	Egress         *EgressPolicy     `json:"egress,omitempty"`
+	ManifestPrefix string            `json:"manifest_prefix"`
+	IdleLimits
+}
+
+// NodeSandbox is a node's view of one sandbox.
+type NodeSandbox struct {
+	ID             string    `json:"id"`
+	State          string    `json:"state"`
+	Runtime        string    `json:"runtime"`
+	LastActive     time.Time `json:"last_active"`
+	EgressBytesIn  int64     `json:"egress_bytes_in,omitempty"`  // upstream -> guest
+	EgressBytesOut int64     `json:"egress_bytes_out,omitempty"` // guest -> upstream
+	// AgentAuth are the agents of NodeCreateRequest.Auth. A node that is too
+	// old to know them says nothing.
+	AgentAuth []string `json:"agent_auth,omitempty"`
+}
+
+// RegisterNodeRequest is sent by `sp join` (outbound) to the gateway.
+type RegisterNodeRequest struct {
+	ID              string `json:"id"`
+	URL             string `json:"url"`
+	Runtime         string `json:"runtime"`
+	Capacity        int    `json:"capacity"`
+	Version         string `json:"version"`
+	CPUTemplate     string `json:"cpu_template,omitempty"`
+	SnapshotsShared bool   `json:"snapshots_shared,omitempty"`
+	// SandboxIDs lists every sandbox the node holds, in any state. An empty
+	// list means none; nil means the node is too old to say.
+	SandboxIDs *[]string `json:"sandbox_ids,omitempty"`
+}
+
+// RegisterNodeResponse carries the token the gateway will present to the node.
+type RegisterNodeResponse struct {
+	NodeToken           string `json:"node_token"`
+	HeartbeatIntervalS  int    `json:"heartbeat_interval_s"`
+	HeartbeatIntervalMs int    `json:"heartbeat_interval_ms,omitempty"`
+}
+
+// HeartbeatRequest is POST /internal/v1/nodes/{id}/heartbeat.
+type HeartbeatRequest struct {
+	Sandboxes       int    `json:"sandboxes"`
+	CPUTemplate     string `json:"cpu_template,omitempty"`
+	SnapshotsShared bool   `json:"snapshots_shared,omitempty"`
+	// SandboxIDs is the same list as in RegisterNodeRequest.
+	SandboxIDs *[]string `json:"sandbox_ids,omitempty"`
+}
+
+// HeldSandboxes is the node's answer to GET /internal/v1/held.
+type HeldSandboxes struct {
+	SandboxIDs *[]string `json:"sandbox_ids"`
+	// Ended are sandboxes the node no longer holds because they ended by
+	// themselves, with the reason. An older node leaves it out.
+	Ended map[string]string `json:"ended,omitempty"`
+}
+
+// HeartbeatResponse is returned (200) when the heartbeat carries a new node
+// token during rotation; a plain heartbeat answers 204 with no body.
+type HeartbeatResponse struct {
+	NodeToken string `json:"node_token,omitempty"`
+}
+
+// Error is the JSON error body of every API.
+type Error struct {
+	Error string `json:"error"`
+}

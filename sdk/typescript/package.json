@@ -1,0 +1,51 @@
+{
+  "name": "@safepit/sdk",
+  "version": "0.0.0",
+  "description": "TypeScript SDK for Safepit, sandboxes for AI agents",
+  "keywords": [
+    "safepit",
+    "sandbox",
+    "ai-agents",
+    "firecracker",
+    "gvisor",
+    "code-execution",
+    "mcp"
+  ],
+  "homepage": "https://github.com/Danutu89/safepit/blob/main/docs/SDK.md",
+  "bugs": "https://github.com/Danutu89/safepit/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Danutu89/safepit.git",
+    "directory": "sdk/typescript"
+  },
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "prepublishOnly": "echo 'publish the tarball that scripts/pack-sdks.sh makes, not this directory' >&2; exit 1"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.3.0",
+    "typescript": "^5.9.3"
+  }
+}

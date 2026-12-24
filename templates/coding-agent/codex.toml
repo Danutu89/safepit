@@ -1,0 +1,7 @@
+# /etc/codex/config.toml; ~/.codex/config.toml overrides it.
+#
+# Codex would copy its whole package (over 300 MB) into ~/.codex to keep a server
+# running in the background, and update that copy by itself. In a sandbox with
+# `--agent-auth codex` that directory is in memory, 256 MB, where nothing can run.
+[features]
+daemon_auto_start = false

@@ -1,0 +1,174 @@
+package snapshot
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+// LocalPath implements LocalPather: it downloads key into CacheDir
+// atomically (temp file + rename), deduplicates concurrent downloads of the
+// same key, re-downloads when the object is no longer the one cached (its
+// ETag changed), and evicts least-recently-used files above CacheMaxBytes
+// (never the file returned).
+func (s *S3) LocalPath(key string) (string, error) {
+	if s.Config.CacheDir == "" {
+		return "", errors.New("snapshot/s3: CacheDir is not configured")
+	}
+	clean, err := cleanObjectKey(key)
+	if err != nil {
+		return "", err
+	}
+	path := s.cachePath(clean)
+
+	ctx := context.Background()
+	for {
+		info, version, err := s.stat(ctx, key)
+		if err != nil {
+			return "", err
+		}
+		// Single-flight: one download per key at a time.
+		s.cacheMu.Lock()
+		if call := s.downloads[clean]; call != nil {
+			s.cacheMu.Unlock()
+			<-call.done
+			if call.err != nil {
+				return "", call.err
+			}
+			// It may have started before the object was replaced.
+			continue
+		}
+		if version != "" && s.cacheVer[clean] == version {
+			if fi, err := os.Stat(path); err == nil && fi.Mode().IsRegular() && fi.Size() == info.Size {
+				s.cacheUse[clean] = time.Now().UnixNano()
+				s.cacheMu.Unlock()
+				s.evict(clean, path)
+				return path, nil
+			}
+		}
+		call := &downloadCall{done: make(chan struct{})}
+		s.downloads[clean] = call
+		s.cacheMu.Unlock()
+
+		got, err := s.download(ctx, key, path)
+		s.cacheMu.Lock()
+		if err == nil {
+			s.cacheVer[clean] = got
+			s.cacheUse[clean] = time.Now().UnixNano()
+		}
+		call.err = err
+		delete(s.downloads, clean)
+		close(call.done)
+		s.cacheMu.Unlock()
+		if err != nil {
+			return "", err
+		}
+		s.evict(clean, path)
+		return path, nil
+	}
+}
+
+func (s *S3) cachePath(clean string) string {
+	return filepath.Join(s.Config.CacheDir, filepath.FromSlash(clean))
+}
+
+// dropCached removes the local copy of an object that was replaced or
+// deleted.
+func (s *S3) dropCached(key string) {
+	clean, err := cleanObjectKey(key)
+	if err != nil || s.Config.CacheDir == "" {
+		return
+	}
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	delete(s.cacheVer, clean)
+	delete(s.cacheUse, clean)
+	if os.Remove(s.cachePath(clean)) == nil {
+		pruneEmptyDirs(filepath.Dir(s.cachePath(clean)), s.Config.CacheDir)
+	}
+}
+
+// download returns the ETag of what it wrote to dst.
+func (s *S3) download(ctx context.Context, key, dst string) (string, error) {
+	rc, version, err := s.get(ctx, key)
+	if err != nil {
+		return "", err
+	}
+	defer rc.Close()
+	if _, err := writeAtomic(dst, ".dl-*", rc); err != nil {
+		return "", fmt.Errorf("snapshot/s3: cache download %s: %w", key, err)
+	}
+	return version, nil
+}
+
+// evict removes least-recently-used cached files until the cache fits in
+// CacheMaxBytes, never removing current (the file just returned) or keys
+// currently being downloaded.
+func (s *S3) evict(currentKey, currentPath string) {
+	if s.Config.CacheMaxBytes <= 0 {
+		return
+	}
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	type entry struct {
+		key  string
+		path string
+		size int64
+		used int64
+	}
+	var entries []entry
+	var total int64
+	filepath.WalkDir(s.Config.CacheDir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if strings.HasPrefix(d.Name(), ".dl-") {
+			return nil
+		}
+		rel, err := filepath.Rel(s.Config.CacheDir, p)
+		if err != nil {
+			return nil
+		}
+		k := filepath.ToSlash(rel)
+		if _, busy := s.downloads[k]; busy && k != currentKey {
+			return nil
+		}
+		fi, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		used := s.cacheUse[k]
+		if used == 0 {
+			used = fi.ModTime().UnixNano()
+		}
+		entries = append(entries, entry{key: k, path: p, size: fi.Size(), used: used})
+		total += fi.Size()
+		return nil
+	})
+	if total <= s.Config.CacheMaxBytes {
+		return
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].used < entries[j].used })
+	for _, e := range entries {
+		if total <= s.Config.CacheMaxBytes {
+			break
+		}
+		if e.key == currentKey || filepath.Clean(e.path) == filepath.Clean(currentPath) {
+			continue
+		}
+		if _, busy := s.downloads[e.key]; busy {
+			continue
+		}
+		if err := os.Remove(e.path); err == nil {
+			total -= e.size
+			delete(s.cacheUse, e.key)
+			delete(s.cacheVer, e.key)
+		}
+	}
+}

@@ -1,0 +1,4 @@
+go test fuzz v1
+int(500)
+[]byte("sp_test_sesp_test_secret_key_123")
+uint32(0)

@@ -1,0 +1,74 @@
+#!/bin/sh
+# Starts, stops or shows the desktop of this sandbox: an X server with XFCE and
+# the web page that shows it, on 127.0.0.1:6080. It doesn't start by itself, so
+# a sandbox that nobody looks at doesn't pay for it. Run it as dev.
+set -eu
+if [ "$(id -u)" = 0 ]; then
+  echo "desktop: run it as dev, not as root: sp exec --user dev <id> -- desktop ${1:-start}" >&2
+  exit 1
+fi
+cd "$HOME"
+port=6080
+run="/tmp/desktop-$(id -u)"
+export DISPLAY=:1
+
+page_up() { curl -fs --noproxy '*' -o /dev/null --max-time 2 "http://127.0.0.1:$port/"; }
+x_up() { xprintidle >/dev/null 2>&1; }
+session_up() { pgrep -u "$(id -u)" -x xfce4-session >/dev/null; }
+
+# bg NAME CMD...: in a session of its own, so nothing waits for it.
+bg() {
+  name="$1"
+  shift
+  setsid -f "$@" </dev/null >"$run/$name.log" 2>&1
+}
+
+wait_for() {
+  for _ in $(seq 150); do
+    if "$1"; then return 0; fi
+    sleep 0.1
+  done
+  echo "desktop: $1: not ready after 15 s; see $run/*.log" >&2
+  exit 1
+}
+
+case "${1:-}" in
+  start)
+    mkdir -p -m 0700 "$run"
+    # Not a directory another user made first.
+    if [ ! -O "$run" ] || [ -L "$run" ]; then
+      echo "desktop: $run isn't ours" >&2
+      exit 1
+    fi
+    export XDG_RUNTIME_DIR="$run" PATH="$HOME/.local/bin:$PATH" NO_AT_BRIDGE=1
+    if ! x_up; then
+      rm -f "$run/vnc.sock" /tmp/.X1-lock /tmp/.X11-unix/X1
+      # No TCP and no password: the socket is only for this user, and the page
+      # is behind the preview token.
+      bg xvnc Xvnc "$DISPLAY" -rfbunixpath "$run/vnc.sock" -rfbport -1 -SecurityTypes None \
+        -nolisten tcp -geometry 1440x900 -depth 24 -desktop Safepit
+      wait_for x_up
+    fi
+    if ! session_up; then
+      bg session dbus-run-session -- xfce4-session
+      wait_for session_up
+    fi
+    if ! page_up; then
+      bg web /usr/local/lib/desktop/web.py "$port" "$run/vnc.sock"
+      wait_for page_up
+    fi
+    ;;
+  stop)
+    pkill -u "$(id -u)" -f '^/usr/bin/python3 /usr/local/lib/desktop/web.py' || true
+    pkill -u "$(id -u)" -x xfce4-session || true
+    # The programs of the desktop end with their X server.
+    pkill -u "$(id -u)" -x Xvnc || true
+    ;;
+  status)
+    if x_up && page_up; then echo "desktop up"; else echo "desktop down"; exit 1; fi
+    ;;
+  *)
+    echo "usage: desktop start|stop|status" >&2
+    exit 2
+    ;;
+esac

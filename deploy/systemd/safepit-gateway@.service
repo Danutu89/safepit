@@ -1,0 +1,31 @@
+# Safepit HA gateway replica (%i is the replica number, e.g. safepit-gateway@1,
+# safepit-gateway@2). Replicas on the same host share --data-dir (SQLite +
+# cluster-secret) and bind the same --listen port with SO_REUSEPORT.
+# Rolling restart: start the new instance, wait for GET /healthz, stop the old.
+# Configuration (0600, may contain secrets): /etc/safepit/gateway.env
+[Unit]
+Description=Safepit gateway HA replica %i
+Documentation=https://github.com/Danutu89/safepit
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Default for env files without it; the env file overrides it.
+Environment=SAFEPIT_EXTRA_ARGS=
+EnvironmentFile=/etc/safepit/gateway.env
+ExecStart=/usr/local/bin/sp server --role=gateway --ha --reuse-port --data-dir=${SAFEPIT_DATA_DIR} --listen=${SAFEPIT_LISTEN} --public-url=${SAFEPIT_PUBLIC_URL} --domain=${SAFEPIT_DOMAIN} --store=${SAFEPIT_STORE} --snapshots=${SAFEPIT_SNAPSHOTS} --egress-allow=${SAFEPIT_EGRESS_ALLOW} --shutdown-timeout=30s $SAFEPIT_EXTRA_ARGS
+# Longer than --shutdown-timeout=30s so in-flight requests drain first.
+TimeoutStopSec=45s
+Restart=on-failure
+RestartSec=2s
+LimitNOFILE=1048576
+TasksMax=infinity
+KillMode=mixed
+
+# A gateway starts no sandboxes, so it needs none of the privileges a node
+# does. It runs as root and unconfined only because no tighter setup has been
+# tested; SAFEPIT_DATA_DIR must stay writable and shared between the replicas.
+
+[Install]
+WantedBy=multi-user.target

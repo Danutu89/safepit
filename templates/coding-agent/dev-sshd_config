@@ -1,0 +1,26 @@
+# sshd of the sandbox, started as dev by dev-ssh: only dev, only with a key,
+# only on loopback, where `sp tunnel` ends. Root's own login stays `sp shell`.
+Port 22
+ListenAddress 127.0.0.1
+HostKey /etc/ssh/dev-ssh/ssh_host_ed25519_key
+PidFile /run/dev-ssh/sshd.pid
+
+AllowUsers dev
+PermitRootLogin no
+PubkeyAuthentication yes
+AuthorizedKeysFile .ssh/authorized_keys
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no
+# Without root sshd can't use PAM; the account must then not be locked.
+UsePAM no
+
+# ~/.ssh/environment, written by dev-ssh: what `sp exec` has (the proxy, the
+# secrets' placeholders), which a session doesn't inherit.
+PermitUserEnvironment yes
+
+# Editors forward ports and copy their servers over sftp.
+AllowTcpForwarding yes
+Subsystem sftp internal-sftp
+X11Forwarding no
+PrintMotd no

@@ -1,0 +1,65 @@
+#!/bin/sh
+# Starts, stops or shows the Docker of this sandbox. It doesn't start by itself,
+# so a sandbox that doesn't use it doesn't pay for it. Only on Firecracker: it
+# needs a kernel of its own.
+set -eu
+bridge=172.17.0.1 # "bip" in /etc/docker/daemon.json
+log=/var/log/dockerd.log
+
+docker_up() { docker version >/dev/null 2>&1; }
+proxy_pids() { pgrep -f "^socat TCP-LISTEN:3128,bind=$bridge" || true; }
+
+action="${1:-}"
+if [ "$action" = start ] && { ! [ -f /sys/fs/cgroup/cgroup.controllers ] || ! grep -qw overlay /proc/filesystems; }; then
+  echo "dev-docker: Docker needs a Firecracker sandbox whose kernel has cgroup v2 and overlayfs" >&2
+  exit 1
+fi
+case "$action" in
+  start | stop)
+    if [ "$(id -u)" != 0 ]; then exec sudo -n "$0" "$action"; fi
+    ;;
+esac
+
+case "$action" in
+  start)
+    if ! docker_up; then
+      # These rules keep a local network off the containers' ports. A sandbox has
+      # no network, and Firecracker's kernels don't have the table they go in.
+      export DOCKER_INSECURE_NO_IPTABLES_RAW=1
+      setsid -f dockerd </dev/null >>"$log" 2>&1
+      for _ in $(seq 600); do
+        if docker_up; then break; fi
+        sleep 0.1
+      done
+      if ! docker_up; then
+        echo "dev-docker: not ready after 60 s; the end of $log:" >&2
+        tail -n 20 "$log" >&2
+        exit 1
+      fi
+    fi
+    # The egress proxy listens on the sandbox's loopback, which isn't the one of
+    # a container.
+    if [ -z "$(proxy_pids)" ]; then
+      setsid -f socat "TCP-LISTEN:3128,bind=$bridge,fork,reuseaddr" TCP:127.0.0.1:3128 </dev/null >>"$log" 2>&1
+    fi
+    ;;
+  stop)
+    pids="$(proxy_pids)"
+    # shellcheck disable=SC2086 # one argument for each
+    if [ -n "$pids" ]; then kill $pids; fi
+    if ! pkill -x dockerd; then exit 0; fi
+    for _ in $(seq 300); do
+      if ! pgrep -x dockerd >/dev/null; then exit 0; fi
+      sleep 0.1
+    done
+    echo "dev-docker: dockerd still runs after 30 s; see $log" >&2
+    exit 1
+    ;;
+  status)
+    if docker_up; then echo "docker up"; else echo "docker down"; exit 1; fi
+    ;;
+  *)
+    echo "usage: dev-docker start|stop|status" >&2
+    exit 2
+    ;;
+esac

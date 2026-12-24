@@ -1,0 +1,47 @@
+#!/bin/sh
+# Starts, stops or shows the Postgres and the Redis of this sandbox. They don't
+# start by themselves, so a sandbox that doesn't use them doesn't pay for them.
+#   postgres://root@127.0.0.1:5432/app   redis://127.0.0.1:6379
+set -eu
+cd /
+cluster="$(pg_lsclusters -h | awk 'NR == 1 { print $1, $2 }')"
+
+pg_up() { pg_isready -q -h 127.0.0.1; }
+redis_owner="$(stat -c %U /var/lib/redis)"
+as_redis() {
+  if [ "$(id -u)" = 0 ]; then
+    setpriv --reuid "$redis_owner" --regid "$redis_owner" --init-groups "$@"
+  else
+    "$@"
+  fi
+}
+redis_up() { [ "$(redis-cli -h 127.0.0.1 ping 2>/dev/null)" = PONG ]; }
+
+case "${1:-}" in
+  start)
+    # shellcheck disable=SC2086 # version and name are two arguments
+    pg_up || pg_ctlcluster $cluster start
+    redis_up || as_redis redis-server /etc/redis/redis.conf --daemonize yes >/dev/null
+    for _ in $(seq 100); do
+      if pg_up && redis_up; then exit 0; fi
+      sleep 0.1
+    done
+    echo "dev-services: not ready after 10 s; see /var/log/postgresql and /var/log/redis" >&2
+    exit 1
+    ;;
+  stop)
+    # shellcheck disable=SC2086
+    if pg_up; then pg_ctlcluster $cluster stop -m fast; fi
+    if redis_up; then redis-cli -h 127.0.0.1 shutdown; fi
+    ;;
+  status)
+    code=0
+    if pg_up; then echo "postgres up   postgres://root@127.0.0.1:5432/app"; else echo "postgres down"; code=1; fi
+    if redis_up; then echo "redis    up   redis://127.0.0.1:6379"; else echo "redis    down"; code=1; fi
+    exit $code
+    ;;
+  *)
+    echo "usage: dev-services start|stop|status" >&2
+    exit 2
+    ;;
+esac

@@ -1,0 +1,219 @@
+// Package store is the gateway's control-plane state: API keys, nodes,
+// templates, sandboxes and usage events. Production uses Postgres with the
+// schema in schema.sql; dev and single-VPS installs use the in-memory store
+// (optionally persisted to a JSON file).
+package store
+
+import (
+	"context"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/hex"
+	"errors"
+	"time"
+)
+
+// ErrNotFound is returned when a row does not exist.
+var ErrNotFound = errors.New("store: not found")
+
+// ErrConflict is returned when a row already exists.
+var ErrConflict = errors.New("store: already exists")
+
+// PostgresSchema is the reference schema for the 5 control-plane tables.
+//
+//go:embed schema.sql
+var PostgresSchema string
+
+// APIKey authenticates public API calls. Only the SHA-256 of the key is kept.
+type APIKey struct {
+	ID        string     `json:"id"`
+	OwnerID   string     `json:"owner_id"`
+	Name      string     `json:"name"`
+	Hash      string     `json:"hash"`
+	Prefix    string     `json:"prefix"` // first chars, for display
+	CreatedAt time.Time  `json:"created_at"`
+	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+	// Policy is the JSON of the limits the key works under (proto.KeyPolicy);
+	// empty for a key without any.
+	Policy string `json:"policy,omitempty"`
+	// SandboxID binds the key to the MCP endpoint of one sandbox; empty for an
+	// ordinary key.
+	SandboxID string `json:"sandbox_id,omitempty"`
+	// ParentID is the key a bound key was made with and acts for; it opens
+	// nothing once that one is revoked.
+	ParentID string `json:"parent_id,omitempty"`
+}
+
+// Node is a worker (safepitd) known to the gateway.
+type Node struct {
+	ID        string `json:"id"`
+	URL       string `json:"url"`
+	Runtime   string `json:"runtime"`
+	Capacity  int    `json:"capacity"`
+	TokenHash string `json:"token_hash"`
+	Token     string `json:"-"` // kept in memory only, presented to the node
+	// TokenEnc is the node token encrypted at rest (AES-256-GCM under a key
+	// derived from the cluster secret), set in HA so other replicas can call
+	// the node. Empty without HA.
+	TokenEnc string `json:"-"`
+	// TokenIssuedAt is when the current token was issued; older than
+	// --node-token-ttl the next heartbeat carries a new token.
+	TokenIssuedAt time.Time `json:"token_issued_at,omitempty"`
+	// PendingTokenHash/PendingTokenEnc hold the new token during rotation
+	// until the gateway first sees it used; the current token stays valid
+	// meanwhile.
+	PendingTokenHash     string    `json:"pending_token_hash,omitempty"`
+	PendingTokenEnc      string    `json:"-"`
+	PendingTokenIssuedAt time.Time `json:"pending_token_issued_at,omitempty"`
+	// TokenRotate forces a rotation at the node's next heartbeat (`sp node rotate`).
+	TokenRotate bool   `json:"token_rotate,omitempty"`
+	State       string `json:"state"` // ready | draining | offline | revoked
+	Sandboxes   int    `json:"sandboxes"`
+	Version     string `json:"version"`
+	CPUTemplate string `json:"cpu_template,omitempty"` // snapshots restore only on equal templates
+	// SnapshotsShared reports a shared SnapshotStore (S3): cross-node
+	// forks/restores can read snapshots on any node using it.
+	SnapshotsShared bool      `json:"snapshots_shared,omitempty"`
+	LastHeartbeat   time.Time `json:"last_heartbeat"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
+// Template is a base image a sandbox boots from (rootfs + kernel + optional
+// pre-warmed snapshot).
+type Template struct {
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	RootfsKey   string    `json:"rootfs_key"`
+	KernelKey   string    `json:"kernel_key"`
+	SnapshotKey string    `json:"snapshot_key,omitempty"`
+	VCPUs       int       `json:"vcpus"`
+	MemoryMiB   int       `json:"memory_mib"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+// Sandbox is the control-plane record of a sandbox.
+type Sandbox struct {
+	ID          string `json:"id"`
+	OwnerID     string `json:"owner_id"`
+	TemplateID  string `json:"template_id"`
+	NodeID      string `json:"node_id"`
+	Runtime     string `json:"runtime"`
+	State       string `json:"state"`
+	StateReason string `json:"state_reason,omitempty"` // set by MarkSandboxLost only; "" = unknown
+	// AgentAuth names the auth profiles whose sessions it was given, separated
+	// by commas. Set once, when it is made.
+	AgentAuth   string            `json:"agent_auth,omitempty"`
+	SnapshotKey string            `json:"snapshot_key,omitempty"`
+	ParentID    string            `json:"parent_id,omitempty"`
+	Metadata    map[string]string `json:"metadata,omitempty"`
+	// ExpiresAt is set when the create request had timeout_sec; the gateway
+	// reaper destroys the sandbox after it.
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	// PreviewAuth is "public" (default) or "token": token previews require
+	// ?safepit_token=<HMAC> on first visit, then set a host cookie.
+	PreviewAuth string `json:"preview_auth,omitempty"`
+	// APIKeyID is the key that created the sandbox. Like the three fields
+	// below it is set at creation, and UpdateSandbox leaves it alone.
+	APIKeyID string `json:"api_key_id,omitempty"`
+	// EgressPolicy is the JSON of the policy in force, with the credential
+	// values sealed; only SetSandboxEgress changes it. Empty when unknown: the
+	// sandbox is from before policies were stored.
+	EgressPolicy string `json:"egress_policy,omitempty"`
+	// IdlePauseSec and IdleDeleteSec are how long the sandbox may stay idle
+	// before it is paused, and then destroyed; 0 leaves it to the node, and to
+	// nobody.
+	IdlePauseSec  int        `json:"idle_pause_sec,omitempty"`
+	IdleDeleteSec int        `json:"idle_delete_sec,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+	DeletedAt     *time.Time `json:"deleted_at,omitempty"`
+}
+
+// UsageEvent is one billable/auditable event.
+type UsageEvent struct {
+	ID        int64     `json:"id"`
+	SandboxID string    `json:"sandbox_id"`
+	OwnerID   string    `json:"owner_id"`
+	Kind      string    `json:"kind"` // create, exec, pause, resume, fork, destroy, cpu_ms, egress_bytes
+	Quantity  int64     `json:"quantity"`
+	At        time.Time `json:"at"`
+}
+
+// Store is the control-plane persistence interface.
+type Store interface {
+	CreateAPIKey(ctx context.Context, k APIKey) error
+	// LookupAPIKey finds a key that is not revoked by its hash.
+	LookupAPIKey(ctx context.Context, hash string) (APIKey, error)
+	// GetAPIKey and ListAPIKeys return revoked keys too.
+	GetAPIKey(ctx context.Context, id string) (APIKey, error)
+	ListAPIKeys(ctx context.Context) ([]APIKey, error)
+	// RevokeAPIKey marks id revoked at the given time (the first one stays);
+	// ErrNotFound if the id does not exist.
+	RevokeAPIKey(ctx context.Context, id string, at time.Time) error
+	// SetAPIKeyPolicy replaces the policy of a key; ErrNotFound if the id does
+	// not exist.
+	SetAPIKeyPolicy(ctx context.Context, id, policy string) error
+
+	// PutSecret adds a secret, or replaces the one with the same owner and
+	// name. It is dated UpdatedAt (zero = now); a replaced one keeps the
+	// CreatedAt it had.
+	PutSecret(ctx context.Context, sec Secret) error
+	// ListSecrets returns the secrets of an owner ("" = of all), by owner and
+	// name.
+	ListSecrets(ctx context.Context, ownerID string) ([]Secret, error)
+	// DeleteSecret returns ErrNotFound if the owner has none of that name.
+	DeleteSecret(ctx context.Context, ownerID, name string) error
+
+	// PutAuthProfile makes or replaces the owner's profile for p.Agent. What
+	// had it leased loses the lease: the new session is not the one it holds.
+	PutAuthProfile(ctx context.Context, p AuthProfile) error
+	GetAuthProfile(ctx context.Context, ownerID, agent string) (AuthProfile, error)
+	// ListAuthProfiles returns the owner's, without their Blob.
+	ListAuthProfiles(ctx context.Context, ownerID string) ([]AuthProfile, error)
+	// DeleteAuthProfile returns ErrConflict while a live sandbox leases it,
+	// unless force is set.
+	DeleteAuthProfile(ctx context.Context, ownerID, agent string, force bool) error
+	// AcquireAuthLease gives the profile to one sandbox, whose row must exist
+	// by then. ErrConflict means that another live sandbox has it; a lease of
+	// one that is deleted or lost counts for nothing.
+	AcquireAuthLease(ctx context.Context, ownerID, agent, sandboxID string) error
+	// ReplaceAuthBlob changes the Blob from old to blob, as of at.
+	// ErrConflict: it is not old any more. The lease stays: it ends with its
+	// sandbox.
+	ReplaceAuthBlob(ctx context.Context, ownerID, agent, old, blob string, at time.Time) error
+
+	UpsertNode(ctx context.Context, n Node) error
+	GetNode(ctx context.Context, id string) (Node, error)
+	ListNodes(ctx context.Context) ([]Node, error)
+
+	UpsertTemplate(ctx context.Context, t Template) error
+	GetTemplate(ctx context.Context, id string) (Template, error)
+	ListTemplates(ctx context.Context) ([]Template, error)
+
+	CreateSandbox(ctx context.Context, s Sandbox) error
+	GetSandbox(ctx context.Context, id string) (Sandbox, error)
+	// UpdateSandbox writes s, except for APIKeyID, EgressPolicy, AgentAuth, IdlePauseSec
+	// and IdleDeleteSec: callers write back a record they read earlier, which
+	// must not undo a policy set meanwhile.
+	UpdateSandbox(ctx context.Context, s Sandbox) error
+	// SetSandboxEgress replaces the stored egress policy of a live sandbox.
+	SetSandboxEgress(ctx context.Context, id, policy string) error
+	ListSandboxes(ctx context.Context, ownerID string) ([]Sandbox, error)
+	// DeleteSandbox marks a sandbox as gone, and drops the keys bound to it.
+	DeleteSandbox(ctx context.Context, id string) error
+	// MarkSandboxLost moves a running, paused or hibernated sandbox to the
+	// state "lost" and reports whether it did. Any other sandbox, a missing
+	// one included, stays as it is. reason is why, "" when nobody knows.
+	MarkSandboxLost(ctx context.Context, id, reason string) (bool, error)
+
+	AppendUsage(ctx context.Context, e UsageEvent) error
+	ListUsage(ctx context.Context, sandboxID string) ([]UsageEvent, error)
+
+	Close() error
+}
+
+// HashKey returns the stored form of an API key or node token.
+func HashKey(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:])
+}

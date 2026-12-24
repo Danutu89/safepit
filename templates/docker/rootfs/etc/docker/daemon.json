@@ -1,0 +1,9 @@
+{
+  "bip": "172.17.0.1/16",
+  "proxies": {
+    "http-proxy": "http://127.0.0.1:3128",
+    "https-proxy": "http://127.0.0.1:3128",
+    "no-proxy": "localhost,127.0.0.0/8"
+  },
+  "log-driver": "local"
+}

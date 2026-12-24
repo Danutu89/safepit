@@ -1,0 +1,319 @@
+# A release from a tag: binaries, the container image, both SDKs. How to make
+# one, and what has to be set up once: docs/DEVELOPMENT.md, "Release on GitHub".
+#
+# Order: test and build everything, then the image, a draft release, npm and
+# PyPI, and only at the end `latest` and the public release. A run that failed can
+# be started again: what is already published is compared, never replaced.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/danutu89/safepit
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  version:
+    name: Version
+    # Not in forks: nothing below runs without this job.
+    if: github.repository == 'Danutu89/safepit'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+      latest: ${{ steps.tag.outputs.latest }}
+      image_tags: ${{ steps.tag.outputs.image_tags }}
+      npm_tag: ${{ steps.tag.outputs.npm_tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the other tags decide what is the latest
+      - id: tag
+        run: python3 scripts/release.py tag "$GITHUB_REF_NAME" | tee -a "$GITHUB_OUTPUT"
+        shell: bash # with pipefail
+      - run: python3 scripts/release.py unreleased "$GITHUB_REF_NAME"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  check:
+    name: Checks
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: Binaries
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # As in app-config.json: base is built in a chroot, arm64 through QEMU.
+    container: golang:1.27-trixie
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The checkout belongs to the user of the runner, not to root here.
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: apt-get update && apt-get install -y --no-install-recommends qemu-user
+      - run: make release VERSION="$VERSION"
+      - run: sh scripts/check-release.sh dist "$VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+
+  sdks:
+    name: SDK packages
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false # nothing that is published comes from a cache
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+          no-cache: true
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.14.0
+          enable-cache: false
+      - run: sh scripts/pack-sdks.sh "$VERSION" packages
+      - run: sh scripts/test-packages.sh packages
+      - name: npm and PyPI can take this version
+        run: |
+          python3 scripts/release.py npm packages "$VERSION"
+          python3 scripts/release.py pypi packages "$VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
+          path: packages/
+          if-no-files-found: error
+
+  image:
+    name: Container image
+    needs: [version, check, build, sdks]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      id-token: write # attestations
+      attestations: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    outputs:
+      digest: ${{ steps.digest.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: The image works
+        run: |
+          docker buildx build --load -f deploy/docker/Dockerfile --build-arg VERSION="$VERSION" -t safepit:test dist
+          sh scripts/test-image.sh safepit:test "$VERSION"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: state
+        run: |
+          state=$(python3 scripts/release.py image "$IMAGE:$VERSION" "$VERSION" "$GITHUB_SHA")
+          echo "$IMAGE:$VERSION: $state"
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+      # Only the exact version; the job "publish" moves the other tags.
+      - if: steps.state.outputs.state == 'new'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: dist
+          file: deploy/docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ env.IMAGE }}:${{ env.VERSION }}
+          build-args: |
+            VERSION=${{ env.VERSION }}
+            REVISION=${{ github.sha }}
+          annotations: |
+            index:org.opencontainers.image.source=https://github.com/Danutu89/safepit
+            index:org.opencontainers.image.description=Sandboxes for AI agents: the Safepit server and CLI
+            index:org.opencontainers.image.licenses=Apache-2.0
+          provenance: mode=max
+          sbom: true
+      - id: digest
+        run: |
+          digest=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)
+          case "$digest" in sha256:*) ;; *) echo "no digest: $digest"; exit 1 ;; esac
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "- Image: \`$IMAGE:$VERSION@$digest\` ($STATE)" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          STATE: ${{ steps.state.outputs.state }}
+      # GitHub has attestations for private repositories only on Enterprise.
+      - if: ${{ !github.event.repository.private }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.digest.outputs.digest }}
+          push-to-registry: true
+      - if: ${{ !github.event.repository.private }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+      - if: github.event.repository.private
+        run: |
+          echo "- Skipped because the repository is private: attestations of the binaries, the image and the packages" >> "$GITHUB_STEP_SUMMARY"
+
+  draft:
+    name: Draft release
+    needs: [version, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - run: python3 scripts/release.py draft dist "$GITHUB_REF_NAME"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  npm:
+    name: npm
+    needs: [version, draft]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write # trusted publishing: npm has no token of ours
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      NPM_TAG: ${{ needs.version.outputs.npm_tag }}
+      # Provenance names the repository in a public log, and npm refuses it for
+      # a private one.
+      PROVENANCE: ${{ !github.event.repository.private }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm install --global --ignore-scripts npm@11.21.3
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: packages
+      - run: |
+          state=$(python3 scripts/release.py npm packages "$VERSION")
+          if [ "$state" = new ]; then
+            npm publish "./packages/safepit-sdk-$VERSION.tgz" --ignore-scripts --access public --tag "$NPM_TAG" --provenance="$PROVENANCE"
+            echo "- npm: published @safepit/sdk@$VERSION as \`$NPM_TAG\`" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- npm: skipped, @safepit/sdk@$VERSION is there already with the same content" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  pypi:
+    name: PyPI
+    needs: [version, draft]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write # trusted publishing: PyPI has no token of ours
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: packages
+      - id: state
+        run: |
+          state=$(python3 scripts/release.py pypi packages "$VERSION")
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+          mkdir python
+          mv packages/safepit_sdk-* python/
+          if [ "$state" = new ]; then
+            echo "- PyPI: publishing safepit-sdk $VERSION" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- PyPI: skipped, safepit-sdk $VERSION is there already with the same content" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - if: steps.state.outputs.state == 'new'
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: python/
+          skip-existing: true # half of an earlier upload; release.py compared it
+          attestations: ${{ !github.event.repository.private }}
+
+  publish:
+    name: Publish the release
+    needs: [version, image, npm, pypi]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Other tags of the image
+        run: |
+          for tag in $IMAGE_TAGS; do
+            docker buildx imagetools create --tag "$IMAGE:$tag" "$IMAGE@$DIGEST"
+            echo "- Image: \`$IMAGE:$tag\` is this release" >> "$GITHUB_STEP_SUMMARY"
+          done
+        env:
+          IMAGE_TAGS: ${{ needs.version.outputs.image_tags }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+      - run: |
+          python3 scripts/release.py publish "$GITHUB_REF_NAME" "$LATEST"
+          echo "- GitHub: published $GITHUB_REF_NAME, latest: $LATEST" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LATEST: ${{ needs.version.outputs.latest }}

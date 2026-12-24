@@ -1,0 +1,156 @@
+-- Control-plane schema (Postgres 15+). The gateway is the only writer.
+-- SQLite-compatible except for the JSONB/TIMESTAMPTZ types and BIGSERIAL.
+
+CREATE TABLE IF NOT EXISTS api_keys (
+    id          TEXT PRIMARY KEY,
+    owner_id    TEXT        NOT NULL,
+    name        TEXT        NOT NULL DEFAULT '',
+    hash        TEXT        NOT NULL UNIQUE,      -- sha256(key), hex
+    prefix      TEXT        NOT NULL,             -- "sp_live_ab12" for display
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    revoked_at  TIMESTAMPTZ,
+    policy      TEXT        NOT NULL DEFAULT '',  -- JSON limits (egress, quota, idle, TTL); '' = none
+    sandbox_id  TEXT        NOT NULL DEFAULT '',  -- set: the key only opens /mcp/{sandbox_id}
+    parent_id   TEXT        NOT NULL DEFAULT ''   -- the key a bound key acts for
+);
+CREATE INDEX IF NOT EXISTS api_keys_owner ON api_keys (owner_id);
+
+CREATE TABLE IF NOT EXISTS nodes (
+    id              TEXT PRIMARY KEY,
+    url             TEXT        NOT NULL,          -- how the gateway reaches safepitd (or tunnel id)
+    runtime         TEXT        NOT NULL,          -- firecracker | gvisor | local
+    capacity        INTEGER     NOT NULL DEFAULT 0,
+    token_hash      TEXT        NOT NULL,          -- sha256 of the gateway->node token
+    token_enc       TEXT,                          -- HA: node token encrypted at rest (AES-256-GCM)
+    pending_token_hash TEXT     NOT NULL DEFAULT '', -- rotation: new token hash until first used
+    pending_token_enc  TEXT,                       -- HA: pending token encrypted at rest
+    pending_token_issued_at TIMESTAMPTZ,
+    token_issued_at TIMESTAMPTZ,                   -- when the current token was issued
+    token_rotate    BOOLEAN     NOT NULL DEFAULT false, -- rotate at next heartbeat
+    state           TEXT        NOT NULL DEFAULT 'ready', -- ready | draining | offline | revoked
+    sandboxes       INTEGER     NOT NULL DEFAULT 0,
+    version         TEXT        NOT NULL DEFAULT '',
+    cpu_template    TEXT        NOT NULL DEFAULT '', -- snapshots restore only on equal templates
+    snapshots_shared BOOLEAN    NOT NULL DEFAULT false, -- shared SnapshotStore (S3): cross-node fork
+    last_heartbeat  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS templates (
+    id            TEXT PRIMARY KEY,
+    name          TEXT        NOT NULL UNIQUE,
+    rootfs_key    TEXT        NOT NULL,            -- S3 key of the ext4 rootfs
+    kernel_key    TEXT        NOT NULL,
+    snapshot_key  TEXT,                            -- pre-warmed snapshot prefix
+    vcpus         INTEGER     NOT NULL DEFAULT 1,
+    memory_mib    INTEGER     NOT NULL DEFAULT 512,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS sandboxes (
+    id            TEXT PRIMARY KEY,
+    owner_id      TEXT        NOT NULL,
+    template_id   TEXT        NOT NULL REFERENCES templates (id),
+    node_id       TEXT        REFERENCES nodes (id),
+    runtime       TEXT        NOT NULL,
+    state         TEXT        NOT NULL,            -- creating | running | paused | hibernated | destroyed | error | lost
+    snapshot_key  TEXT,                            -- last snapshot (hibernate / fork source)
+    parent_id     TEXT        REFERENCES sandboxes (id),
+    metadata      JSONB       NOT NULL DEFAULT '{}',
+    expires_at    TIMESTAMPTZ,                     -- timeout_sec reaper
+    preview_auth  TEXT        NOT NULL DEFAULT 'public', -- public | token
+    api_key_id    TEXT        NOT NULL DEFAULT '', -- key that created it
+    egress_policy TEXT        NOT NULL DEFAULT '', -- JSON policy in force, credential values sealed; '' = unknown
+    idle_pause_sec  INTEGER   NOT NULL DEFAULT 0,  -- 0 = the node's own threshold
+    idle_delete_sec INTEGER   NOT NULL DEFAULT 0,  -- 0 = never
+    state_reason  TEXT        NOT NULL DEFAULT '', -- why it is lost; '' = unknown
+    agent_auth    TEXT        NOT NULL DEFAULT '', -- auth profiles it was given, comma separated
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    deleted_at    TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS sandboxes_owner ON sandboxes (owner_id) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS sandboxes_node  ON sandboxes (node_id)  WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS sandboxes_api_key ON sandboxes (api_key_id) WHERE deleted_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS usage_events (
+    id          BIGSERIAL PRIMARY KEY,
+    sandbox_id  TEXT        NOT NULL,
+    owner_id    TEXT        NOT NULL,
+    kind        TEXT        NOT NULL,              -- create | exec | pause | resume | fork | destroy | cpu_ms | egress_bytes
+    quantity    BIGINT      NOT NULL DEFAULT 1,
+    at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS usage_events_owner_at ON usage_events (owner_id, at);
+CREATE INDEX IF NOT EXISTS usage_events_sandbox ON usage_events (sandbox_id);
+
+-- Gateway HA: replicas sharing this database, leader leases and the shared
+-- rate-limit windows (see docs/ARCHITECTURE.md).
+CREATE TABLE IF NOT EXISTS replicas (
+    id             TEXT PRIMARY KEY,
+    internal_addr  TEXT NOT NULL DEFAULT '',      -- relay Unix socket path
+    started_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    heartbeat_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS leases (
+    name       TEXT PRIMARY KEY,
+    holder     TEXT NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rate_windows (
+    key        TEXT NOT NULL,
+    window_sec BIGINT NOT NULL,
+    count      INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (key, window_sec)
+);
+-- Which gateway replica currently holds tunnel connections for a node.
+CREATE TABLE IF NOT EXISTS node_routes (
+    node_id    TEXT NOT NULL,
+    replica_id TEXT NOT NULL,
+    conns      INTEGER NOT NULL DEFAULT 0,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (node_id, replica_id)
+);
+
+-- Shared settings (HA): e.g. join_token_enc, the join token encrypted at rest.
+CREATE TABLE IF NOT EXISTS settings (
+    key    TEXT PRIMARY KEY,
+    value  TEXT NOT NULL
+);
+
+-- Header values the egress proxy may inject, by name (sp secret). The value is
+-- encrypted by the server.
+CREATE TABLE IF NOT EXISTS secrets (
+    owner_id    TEXT        NOT NULL,
+    name        TEXT        NOT NULL,
+    domain      TEXT        NOT NULL,
+    header      TEXT        NOT NULL,
+    value       TEXT        NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL,
+    updated_at  TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (owner_id, name)
+);
+
+-- Expiring join tokens; only the SHA-256 hash is stored.
+CREATE TABLE IF NOT EXISTS join_tokens (
+    id          TEXT PRIMARY KEY,
+    token_hash  TEXT        NOT NULL UNIQUE,     -- sha256(token), hex
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at  TIMESTAMPTZ,                     -- NULL = never expires
+    max_uses    INTEGER     NOT NULL DEFAULT 0,  -- 0 = unlimited
+    uses        INTEGER     NOT NULL DEFAULT 0,
+    revoked_at  TIMESTAMPTZ
+);
+
+-- Sessions of coding agents their owner logged in to (sp agent login), as an
+-- archive the server encrypts. lease_sandbox_id is the one sandbox using a
+-- session that only works in one place at a time.
+CREATE TABLE IF NOT EXISTS auth_profiles (
+    owner_id          TEXT        NOT NULL,
+    agent             TEXT        NOT NULL,
+    blob_enc          TEXT        NOT NULL,
+    lease_sandbox_id  TEXT        NOT NULL DEFAULT '',
+    created_at        TIMESTAMPTZ NOT NULL,
+    updated_at        TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (owner_id, agent)
+);

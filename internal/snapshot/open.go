@@ -1,0 +1,93 @@
+package snapshot
+
+import (
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+// Open builds the SnapshotStore from a flag/DSN-like spec:
+//
+//	""                                      disk:<dataDir>/snapshots (default)
+//	disk:<dir>                              local disk store
+//	s3://bucket/prefix?endpoint=https://…&region=us-east-1&path_style=true
+//
+// S3 credentials come from AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY (never
+// from the spec or logs). Optional query parameters: path_style (default
+// true), cache_max_bytes, part_size.
+//
+// It also removes what a crashed process left on the local disk, so a node
+// calls it once, when it already has dataDir for itself.
+func Open(spec, dataDir string) (SnapshotStore, error) {
+	if spec == "" {
+		if dataDir == "" {
+			return nil, fmt.Errorf("snapshot: disk store needs a data dir")
+		}
+		spec = "disk:" + filepath.Join(dataDir, "snapshots")
+	}
+	if dir, ok := strings.CutPrefix(spec, "disk:"); ok {
+		if dir == "" {
+			return nil, fmt.Errorf("snapshot: disk: needs a directory")
+		}
+		d, err := NewDisk(dir)
+		if err != nil {
+			return nil, err
+		}
+		d.removeStale()
+		return d, nil
+	}
+	if strings.HasPrefix(spec, "s3://") {
+		u, err := url.Parse(spec)
+		if err != nil {
+			return nil, fmt.Errorf("snapshot: bad s3 URL: %w", err)
+		}
+		if u.Host == "" {
+			return nil, fmt.Errorf("snapshot: s3 URL needs a bucket")
+		}
+		q := u.Query()
+		cfg := S3Config{
+			Bucket:    u.Host,
+			Prefix:    strings.Trim(u.Path, "/"),
+			Region:    q.Get("region"),
+			Endpoint:  q.Get("endpoint"),
+			AccessKey: os.Getenv("AWS_ACCESS_KEY_ID"),
+			SecretKey: os.Getenv("AWS_SECRET_ACCESS_KEY"),
+			PathStyle: true,
+		}
+		if ps := q.Get("path_style"); ps != "" {
+			v, err := strconv.ParseBool(ps)
+			if err != nil {
+				return nil, fmt.Errorf("snapshot: bad path_style %q", ps)
+			}
+			cfg.PathStyle = v
+			cfg.VirtualHost = !v
+		}
+		if dataDir != "" {
+			cfg.CacheDir = filepath.Join(dataDir, "snapshot-cache")
+			// Nothing in it can be trusted to be current, and it holds
+			// the memory of sandboxes.
+			if err := emptyDir(cfg.CacheDir); err != nil {
+				return nil, fmt.Errorf("snapshot: empty the cache: %w", err)
+			}
+		}
+		if v := q.Get("cache_max_bytes"); v != "" {
+			n, err := strconv.ParseInt(v, 10, 64)
+			if err != nil || n < 0 {
+				return nil, fmt.Errorf("snapshot: bad cache_max_bytes %q", v)
+			}
+			cfg.CacheMaxBytes = n
+		}
+		if v := q.Get("part_size"); v != "" {
+			n, err := strconv.ParseInt(v, 10, 64)
+			if err != nil || n <= 0 {
+				return nil, fmt.Errorf("snapshot: bad part_size %q", v)
+			}
+			cfg.PartSize = n
+		}
+		return NewS3(cfg), nil
+	}
+	return nil, fmt.Errorf("snapshot: unknown store %q (want disk:<dir> or s3://bucket/prefix)", spec)
+}

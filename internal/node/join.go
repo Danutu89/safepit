@@ -1,0 +1,511 @@
+package node
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/Danutu89/safepit/internal/proto"
+	"github.com/Danutu89/safepit/internal/version"
+)
+
+// TunnelUpgrade is the Upgrade token of the outbound tunnel.
+const TunnelUpgrade = "safepit-tunnel"
+
+// JoinConfig configures `sp join`.
+type JoinConfig struct {
+	GatewayURL string // https://safepit.example.com
+	JoinToken  string
+	// AdvertiseURL, when set, registers the node in direct mode (the
+	// gateway dials it, e.g. a k3s DaemonSet pod). Empty = tunnel mode: the
+	// node opens outbound connections and the gateway sends requests over
+	// them, so the worker needs no open port.
+	AdvertiseURL string
+	// IdleTunnels is how many parked connections the node keeps (default 4).
+	IdleTunnels int
+	HTTPClient  *http.Client
+	TLSConfig   *tls.Config
+	// Dial, when set, opens every connection to the gateway instead of
+	// dialing GatewayURL, which must then be http (the in-process node of
+	// role all).
+	Dial func(ctx context.Context) (net.Conn, error)
+
+	handshake time.Duration // for the gateway to answer a tunnel (0 = tunnelHandshake)
+}
+
+// tunnelHandshake is how long the gateway has to answer an opened tunnel.
+const tunnelHandshake = 15 * time.Second
+
+// Register registers the node once and installs the node token.
+func (n *Node) Register(ctx context.Context, jc JoinConfig) (proto.RegisterNodeResponse, error) {
+	req := proto.RegisterNodeRequest{
+		ID:              n.cfg.ID,
+		URL:             jc.AdvertiseURL,
+		Runtime:         n.cfg.Runtime.Name(),
+		Capacity:        n.cfg.Capacity,
+		Version:         version.Version,
+		CPUTemplate:     n.cpuTemplate(),
+		SnapshotsShared: n.snapshotsShared(),
+		SandboxIDs:      n.held(),
+	}
+	var resp proto.RegisterNodeResponse
+	// Send the current node token when there is one (re-registration sends
+	// it as X-Safepit-Node-Token so an online node cannot be hijacked with just
+	// the join token; first registration sends no header).
+	current, _ := n.token.Load().(string)
+	if err := postJSONHeader(ctx, jc.client(), jc.GatewayURL+"/internal/v1/nodes/register", jc.JoinToken, current, req, &resp); err != nil {
+		return resp, fmt.Errorf("register: %w", err)
+	}
+	if resp.NodeToken == "" {
+		return resp, errors.New("register: gateway returned an empty node token")
+	}
+	previous := ""
+	if cur := n.currentToken(); cur != "" && cur != resp.NodeToken {
+		previous = cur
+	}
+	if n.cfg.TokenPath != "" {
+		if err := saveNodeTokens(n.cfg.TokenPath, jc.GatewayURL, n.cfg.ID, resp.NodeToken, previous); err != nil {
+			return resp, fmt.Errorf("register: persist node token: %w", err)
+		}
+	}
+	n.installTokens(resp.NodeToken, previous)
+	return resp, nil
+}
+
+// isLoopbackHost reports whether host is a loopback name or address.
+func isLoopbackHost(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
+}
+
+// warnInsecureJoin logs one warning when a node joins a non-loopback gateway
+// over plain http: both the join token and the node token travel in clear.
+func warnInsecureJoin(log *slog.Logger, gatewayURL string) {
+	u, err := url.Parse(gatewayURL)
+	if err != nil || !strings.EqualFold(u.Scheme, "http") {
+		return
+	}
+	if isLoopbackHost(u.Hostname()) {
+		return
+	}
+	if log == nil {
+		log = slog.Default()
+	}
+	log.Warn("joining a non-loopback gateway over plain http: join and node tokens travel in clear; use https", "gateway", gatewayURL)
+}
+
+func (jc JoinConfig) client() *http.Client {
+	if jc.HTTPClient != nil {
+		return jc.HTTPClient
+	}
+	if jc.Dial != nil {
+		return &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{
+			DisableKeepAlives: true, // the client lives for one request
+			DialContext:       func(ctx context.Context, _, _ string) (net.Conn, error) { return jc.Dial(ctx) },
+		}}
+	}
+	return &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{
+		DisableKeepAlives: true, // as above; and the next request may reach another replica
+		TLSClientConfig:   jc.TLSConfig,
+	}}
+}
+
+// Join registers the node, then keeps heartbeats and (in tunnel mode) the
+// tunnel pool alive until ctx is done. It returns after the first
+// successful registration has been done and tunnels are being opened;
+// errors after that are retried in the background.
+func (n *Node) Join(ctx context.Context, jc JoinConfig) error {
+	if jc.Dial == nil {
+		warnInsecureJoin(n.log, jc.GatewayURL)
+	}
+	if n.cfg.TokenPath != "" && n.currentToken() == "" {
+		removeTokenLeftovers(n.cfg.TokenPath)
+		f, err := loadNodeTokenFile(n.cfg.TokenPath, jc.GatewayURL, n.cfg.ID)
+		if err != nil {
+			n.log.Warn("node token file ignored", "err", err)
+		} else if f.Token != "" {
+			n.installTokens(f.Token, f.Previous)
+		}
+	}
+	resp, err := n.Register(ctx, jc)
+	if err != nil {
+		return err
+	}
+	interval := time.Duration(resp.HeartbeatIntervalS) * time.Second
+	if resp.HeartbeatIntervalMs > 0 {
+		interval = time.Duration(resp.HeartbeatIntervalMs) * time.Millisecond
+	}
+	if interval <= 0 {
+		interval = 10 * time.Second
+	}
+	go n.heartbeatLoop(ctx, jc, interval)
+	if jc.AdvertiseURL == "" {
+		idle := jc.IdleTunnels
+		if idle <= 0 {
+			idle = 4
+		}
+		go n.tunnelPool(ctx, jc, idle)
+	}
+	return nil
+}
+
+// Reconnect backoff: start fast (≤500 ms), double up to a bound.
+const (
+	reconnectBackoffInitial = 150 * time.Millisecond
+	reconnectBackoffMax     = 2 * time.Second
+)
+
+func nextBackoff(d, max time.Duration) time.Duration {
+	d *= 2
+	if d > max {
+		return max
+	}
+	return d
+}
+
+func backoffFor(failures int32) time.Duration {
+	d := reconnectBackoffInitial
+	for i := int32(1); i < failures && d < reconnectBackoffMax; i++ {
+		d *= 2
+	}
+	if d > reconnectBackoffMax {
+		d = reconnectBackoffMax
+	}
+	return d
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// heartbeatLoop sends heartbeats every `every`; after a failure (or a
+// re-register) it retries with a bounded backoff starting at 150 ms so a
+// node finds the remaining gateway replica quickly.
+// heartbeatOnce sends one heartbeat with the current token; if the gateway
+// rejects it (401/404) and a previous token is known, it retries with the
+// previous one and reverts outgoing calls to it when accepted. A new token in
+// the response is persisted before it is used; a persist failure keeps the
+// old token (the gateway resends the pending token on the next heartbeat).
+func (n *Node) heartbeatOnce(ctx context.Context, jc JoinConfig) (proto.HeartbeatResponse, error) {
+	cur := n.currentToken()
+	resp, err := n.heartbeatWithToken(ctx, jc, cur)
+	if err != nil {
+		if isAuthStatus(err) {
+			if prev := n.previousToken(); prev != "" && prev != cur {
+				if resp2, err2 := n.heartbeatWithToken(ctx, jc, prev); err2 == nil {
+					n.revertToPrevious(prev)
+					if n.cfg.TokenPath != "" {
+						if perr := saveNodeTokens(n.cfg.TokenPath, jc.GatewayURL, n.cfg.ID, prev, ""); perr != nil {
+							n.log.Warn("persist node token after fallback failed", "err", perr)
+						}
+					}
+					resp, err = resp2, nil
+					cur = prev
+				}
+			}
+		}
+	}
+	if err != nil {
+		return proto.HeartbeatResponse{}, err
+	}
+	if resp.NodeToken != "" && resp.NodeToken != cur {
+		if old := cur; old != "" {
+			if n.cfg.TokenPath != "" {
+				if perr := saveNodeTokens(n.cfg.TokenPath, jc.GatewayURL, n.cfg.ID, resp.NodeToken, old); perr != nil {
+					return proto.HeartbeatResponse{}, fmt.Errorf("persist rotated node token: %w", perr)
+				}
+			}
+			n.rotateToken(resp.NodeToken)
+		} else {
+			if n.cfg.TokenPath != "" {
+				if perr := saveNodeTokens(n.cfg.TokenPath, jc.GatewayURL, n.cfg.ID, resp.NodeToken, ""); perr != nil {
+					return proto.HeartbeatResponse{}, fmt.Errorf("persist rotated node token: %w", perr)
+				}
+			}
+			n.rotateToken(resp.NodeToken)
+		}
+		n.log.Info("node token rotated")
+	}
+	return resp, nil
+}
+
+func (n *Node) heartbeatWithToken(ctx context.Context, jc JoinConfig, tok string) (proto.HeartbeatResponse, error) {
+	var resp proto.HeartbeatResponse
+	err := postJSON(ctx, jc.client(), jc.GatewayURL+"/internal/v1/nodes/"+n.cfg.ID+"/heartbeat", tok, proto.HeartbeatRequest{
+		Sandboxes:       n.Count(),
+		CPUTemplate:     n.cpuTemplate(),
+		SnapshotsShared: n.snapshotsShared(),
+		SandboxIDs:      n.held(),
+	}, &resp)
+	return resp, err
+}
+
+func isAuthStatus(err error) bool {
+	var se *statusErr
+	return errors.As(err, &se) && (se.code == http.StatusNotFound || se.code == http.StatusUnauthorized)
+}
+
+func (n *Node) heartbeatLoop(ctx context.Context, jc JoinConfig, every time.Duration) {
+	backoff := reconnectBackoffInitial
+	t := time.NewTimer(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		case <-n.endedNow: // the gateway still shows it as running
+		}
+		_, err := n.heartbeatOnce(ctx, jc)
+		if isAuthStatus(err) {
+			// The gateway restarted and forgot us (or the token was revoked):
+			// register again.
+			if _, rerr := n.Register(ctx, jc); rerr != nil {
+				n.log.Warn("re-register failed", "err", rerr)
+				err = rerr
+			} else {
+				err = nil
+			}
+		} else if err != nil && ctx.Err() == nil {
+			n.log.Warn("heartbeat failed", "err", err)
+		}
+		wait := every
+		if err != nil && ctx.Err() == nil {
+			wait = backoff
+			backoff = nextBackoff(backoff, reconnectBackoffMax)
+		} else {
+			backoff = reconnectBackoffInitial
+		}
+		t.Reset(wait)
+	}
+}
+
+// tunnelPool keeps `idle` parked outbound connections to the gateway. When
+// the gateway takes one (it writes one byte), the node starts a
+// replacement and serves HTTP on the taken connection. Failed dials and
+// parked connections dropped right away retry with a bounded backoff.
+func (n *Node) tunnelPool(ctx context.Context, jc JoinConfig, idle int) {
+	slots := make(chan struct{}, idle)
+	handler := n.Handler()
+	var failures atomic.Int32
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case slots <- struct{}{}:
+		}
+		go func() {
+			released := false
+			release := func() {
+				if !released {
+					released = true
+					<-slots
+				}
+			}
+			defer release()
+			dialAt := time.Now()
+			conn, err := n.dialTunnel(ctx, jc)
+			if err != nil {
+				if ctx.Err() == nil {
+					n.log.Debug("tunnel dial failed", "err", err)
+					sleepCtx(ctx, backoffFor(failures.Add(1)))
+				}
+				return
+			}
+			failures.Store(0)
+			stop := context.AfterFunc(ctx, func() { conn.Close() })
+			defer stop()
+			var b [1]byte
+			if _, err := io.ReadFull(conn, b[:]); err != nil {
+				conn.Close()
+				if ctx.Err() == nil && time.Since(dialAt) < time.Second {
+					sleepCtx(ctx, backoffFor(failures.Add(1)))
+				}
+				return
+			}
+			release() // taken: let the pool open a replacement
+			serveConn(conn, handler)
+		}()
+	}
+}
+
+func (n *Node) dialTunnel(ctx context.Context, jc JoinConfig) (net.Conn, error) {
+	u, err := url.Parse(jc.GatewayURL)
+	if err != nil {
+		return nil, err
+	}
+	host := u.Host
+	if u.Port() == "" {
+		if u.Scheme == "https" {
+			host += ":443"
+		} else {
+			host += ":80"
+		}
+	}
+	d := net.Dialer{Timeout: 10 * time.Second, KeepAlive: 20 * time.Second}
+	var conn net.Conn
+	if jc.Dial != nil {
+		conn, err = jc.Dial(ctx)
+	} else if u.Scheme == "https" {
+		cfg := jc.TLSConfig.Clone()
+		if cfg == nil {
+			cfg = &tls.Config{}
+		}
+		if cfg.ServerName == "" {
+			cfg.ServerName = u.Hostname()
+		}
+		td := tls.Dialer{NetDialer: &d, Config: cfg}
+		conn, err = td.DialContext(ctx, "tcp", host)
+	} else {
+		conn, err = d.DialContext(ctx, "tcp", host)
+	}
+	if err != nil {
+		return nil, err
+	}
+	// A gateway that takes the connection and stays silent must not hold it.
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	wait := jc.handshake
+	if wait == 0 {
+		wait = tunnelHandshake
+	}
+	if err := conn.SetDeadline(time.Now().Add(wait)); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	fmt.Fprintf(conn, "GET %s/internal/v1/nodes/%s/tunnel HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nConnection: Upgrade\r\nUpgrade: %s\r\n\r\n",
+		u.EscapedPath(), n.cfg.ID, u.Host, n.token.Load().(string), TunnelUpgrade)
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		conn.Close()
+		return nil, fmt.Errorf("tunnel: gateway answered %s", resp.Status)
+	}
+	if err := conn.SetDeadline(time.Time{}); err != nil { // it may stay parked for long
+		conn.Close()
+		return nil, err
+	}
+	return &readConn{Conn: conn, r: br}, nil
+}
+
+// serveConn serves HTTP/1.1 (keep-alive) on one connection until it closes.
+func serveConn(c net.Conn, h http.Handler) {
+	ln := &oneConnListener{conn: c, done: make(chan struct{})}
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 30 * time.Second}
+	srv.Serve(ln)
+}
+
+type oneConnListener struct {
+	conn   net.Conn
+	once   sync.Once
+	served bool
+	done   chan struct{}
+}
+
+func (l *oneConnListener) Accept() (net.Conn, error) {
+	if !l.served {
+		l.served = true
+		return &notifyConn{Conn: l.conn, l: l}, nil
+	}
+	<-l.done
+	return nil, net.ErrClosed
+}
+func (l *oneConnListener) Close() error   { l.once.Do(func() { close(l.done) }); return nil }
+func (l *oneConnListener) Addr() net.Addr { return l.conn.LocalAddr() }
+
+type notifyConn struct {
+	net.Conn
+	l *oneConnListener
+}
+
+func (c *notifyConn) Close() error {
+	err := c.Conn.Close()
+	c.l.Close()
+	return err
+}
+
+type readConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (c *readConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+type statusErr struct {
+	code int
+	msg  string
+}
+
+func (e *statusErr) Error() string { return fmt.Sprintf("http %d: %s", e.code, e.msg) }
+
+func postJSON(ctx context.Context, hc *http.Client, u, bearer string, in, out any) error {
+	return postJSONHeader(ctx, hc, u, bearer, "", in, out)
+}
+
+func postJSONHeader(ctx context.Context, hc *http.Client, u, bearer, nodeToken string, in, out any) error {
+	b, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	if nodeToken != "" {
+		req.Header.Set(proto.HeaderNodeToken, nodeToken)
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return &statusErr{code: resp.StatusCode, msg: string(bytes.TrimSpace(msg))}
+	}
+	if out != nil {
+		b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if err != nil {
+			return err
+		}
+		if len(bytes.TrimSpace(b)) == 0 {
+			return nil
+		}
+		return json.Unmarshal(b, out)
+	}
+	return nil
+}

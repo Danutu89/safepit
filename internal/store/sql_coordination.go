@@ -1,0 +1,185 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+)
+
+// ---- replicas ----
+
+func (s *SQL) RegisterReplica(ctx context.Context, r Replica, staleBefore time.Time) error {
+	if r.StartedAt.IsZero() {
+		r.StartedAt = time.Now().UTC()
+	}
+	if r.HeartbeatAt.IsZero() {
+		r.HeartbeatAt = r.StartedAt
+	}
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, s.rebind("DELETE FROM replicas WHERE heartbeat_at < ?"), s.timeArg(staleBefore)); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, s.rebind("DELETE FROM node_routes WHERE replica_id NOT IN (SELECT id FROM replicas)")); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO replicas (id, internal_addr, started_at, heartbeat_at)
+			VALUES (?, ?, ?, ?)
+			ON CONFLICT (id) DO UPDATE SET
+				internal_addr = excluded.internal_addr, started_at = excluded.started_at,
+				heartbeat_at = excluded.heartbeat_at`),
+			r.ID, r.InternalAddr, s.timeArg(r.StartedAt), s.timeArg(r.HeartbeatAt))
+		return err
+	})
+}
+
+func (s *SQL) HeartbeatReplica(ctx context.Context, id string, at time.Time) error {
+	res, err := s.exec(ctx, "UPDATE replicas SET heartbeat_at = ? WHERE id = ?", s.timeArg(at), id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQL) DeleteReplica(ctx context.Context, id string) error {
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, s.rebind("DELETE FROM node_routes WHERE replica_id = ?"), id); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, s.rebind("DELETE FROM replicas WHERE id = ?"), id)
+		return err
+	})
+}
+
+func (s *SQL) ListReplicas(ctx context.Context, liveAfter time.Time) ([]Replica, error) {
+	rows, err := s.query(ctx,
+		"SELECT id, internal_addr, started_at, heartbeat_at FROM replicas WHERE heartbeat_at >= ? ORDER BY id",
+		s.timeArg(liveAfter))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Replica{}
+	for rows.Next() {
+		var r Replica
+		var started, hb any
+		if err := rows.Scan(&r.ID, &r.InternalAddr, &started, &hb); err != nil {
+			return nil, err
+		}
+		r.StartedAt = scanTime(started)
+		r.HeartbeatAt = scanTime(hb)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ---- leases ----
+
+func (s *SQL) AcquireLease(ctx context.Context, name, holder string, ttl time.Duration, now time.Time) (bool, error) {
+	now = now.UTC()
+	expires := now.Add(ttl)
+	res, err := s.exec(ctx, `INSERT INTO leases (name, holder, expires_at) VALUES (?, ?, ?)
+		ON CONFLICT (name) DO UPDATE SET holder = excluded.holder, expires_at = excluded.expires_at
+		WHERE leases.expires_at <= ? OR leases.holder = ?`,
+		name, holder, s.timeArg(expires), s.timeArg(now), holder)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+func (s *SQL) RenewLease(ctx context.Context, name, holder string, ttl time.Duration, now time.Time) (bool, error) {
+	now = now.UTC()
+	res, err := s.exec(ctx,
+		"UPDATE leases SET expires_at = ? WHERE name = ? AND holder = ? AND expires_at > ?",
+		s.timeArg(now.Add(ttl)), name, holder, s.timeArg(now))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+func (s *SQL) ReleaseLease(ctx context.Context, name, holder string) error {
+	_, err := s.exec(ctx, "DELETE FROM leases WHERE name = ? AND holder = ?", name, holder)
+	return err
+}
+
+// ---- quota ----
+
+// CreateSandboxWithQuota counts the owner's live sandboxes and inserts sb in
+// one write transaction that holds the owner's lock, so concurrent creates on
+// several gateway replicas cannot exceed q. A key has one owner, so the same
+// lock serves its own limit.
+func (s *SQL) CreateSandboxWithQuota(ctx context.Context, sb Sandbox, q Quota) error {
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		if q.Owner > 0 || q.Key > 0 {
+			if err := s.txLock(ctx, tx, "quota/"+sb.OwnerID); err != nil {
+				return err
+			}
+			var owned, keyed int
+			if err := tx.QueryRowContext(ctx, s.rebind(
+				"SELECT COUNT(*), COALESCE(SUM(CASE WHEN api_key_id = ? THEN 1 ELSE 0 END), 0) FROM sandboxes WHERE owner_id = ? AND deleted_at IS NULL AND state <> 'lost'"),
+				sb.APIKeyID, sb.OwnerID).Scan(&owned, &keyed); err != nil {
+				return err
+			}
+			if err := q.Check(owned, keyed); err != nil {
+				return err
+			}
+		}
+		var one int
+		err := tx.QueryRowContext(ctx, s.rebind("SELECT 1 FROM sandboxes WHERE id = ? LIMIT 1"), sb.ID).Scan(&one)
+		if err == nil {
+			return ErrConflict
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		return s.insertSandboxRow(ctx, tx, sb)
+	})
+}
+
+// ---- rate limit ----
+
+func (s *SQL) AllowRate(ctx context.Context, key string, now time.Time, windowSec int64, limit int) (bool, int, error) {
+	window := now.Unix() - now.Unix()%windowSec
+	var (
+		allowed bool
+		retry   int
+	)
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		// Only the current window matters; keep a minute of older ones. The
+		// key's own current window can start earlier than that.
+		if _, err := tx.ExecContext(ctx, s.rebind("DELETE FROM rate_windows WHERE window_sec < ?"), now.Unix()-max(60, windowSec)); err != nil {
+			return err
+		}
+		var count int
+		err := tx.QueryRowContext(ctx, s.rebind(`INSERT INTO rate_windows (key, window_sec, count) VALUES (?, ?, 1)
+			ON CONFLICT (key, window_sec) DO UPDATE SET count = rate_windows.count + 1
+			RETURNING count`), key, window).Scan(&count)
+		if err != nil {
+			return err
+		}
+		if count <= limit {
+			allowed, retry = true, 0
+		} else {
+			allowed, retry = false, int(window+windowSec-now.Unix())
+		}
+		return nil
+	})
+	return allowed, retry, err
+}

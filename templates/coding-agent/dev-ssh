@@ -1,0 +1,185 @@
+#!/bin/bash
+# The SSH server of this sandbox, for editors that connect over `sp tunnel`
+# (see `sp ssh-config`). It runs as dev, on 127.0.0.1:22 only, and lets in
+# only keys; the sandbox has no network card, so the tunnel is the only way in.
+#
+#   dev-ssh start < key.pub   let the key in for dev, start sshd if it isn't up
+#   dev-ssh stop | status
+#   dev-ssh environment       print what start writes to ~dev/.ssh/environment
+#
+# `sp tunnel --ssh` runs `dev-ssh start` as root before each connection, so it
+# must be quick and idempotent: editors open several connections at once.
+#
+# What is under dev's home, /etc/ssh/dev-ssh and /run/dev-ssh is dev's to
+# change, symlinks included, so root never reads, writes or signals by it: it
+# makes the two directories, whose parents are root's, and the rest runs as dev.
+set -euo pipefail
+
+user=dev
+port=22
+config=/etc/ssh/dev-sshd_config
+keydir=/etc/ssh/dev-ssh
+hostkey=$keydir/ssh_host_ed25519_key
+rundir=/run/dev-ssh
+pidfile=$rundir/sshd.pid
+log=$rundir/sshd.log
+
+die() { echo "dev-ssh: $*" >&2; exit 1; }
+
+# listening: does anything listen on $port, on an address that 127.0.0.1
+# reaches? The kernel's table says so, never a connection: since OpenSSH 9.8
+# sshd holds one that ends without authentication against its address
+# (PerSourcePenalties), and after some 20 of them refuses the address, which
+# here is every client's. In the table the addresses are in hexadecimal, each
+# 4 bytes in the order of the machine (little endian), and 0A is LISTEN.
+listening() {
+  local table
+  table="$(cat /proc/net/tcp)" || die "/proc/net/tcp can't be read"
+  table+=$'\n'"$(cat /proc/net/tcp6 2>/dev/null || true)" # none without IPv6
+  # awk reads to the end: with pipefail a printf it left would be a failure.
+  printf '%s\n' "$table" | awk -v port="$(printf '%04X' "$port")" '
+    $4 == "0A" && split($2, a, ":") == 2 && (a[2] "") == (port "") && # as text: 00E1 is a number
+      (a[1] == "0100007F" || a[1] == "00000000" ||
+       a[1] == "0000000000000000FFFF00000100007F" || a[1] == "00000000000000000000000000000000") { found = 1 }
+    END { exit !found }'
+}
+
+pid() {
+  local p
+  [ -s "$pidfile" ] || return 1
+  p="$(cat "$pidfile" 2>/dev/null)" || return 1
+  [[ "$p" =~ ^[1-9][0-9]*$ ]] && echo "$p"
+}
+
+running() {
+  local p
+  p="$(pid)" && kill -0 "$p" 2>/dev/null && listening
+}
+
+# as_user runs this script's command $1 as dev, with the same environment: the
+# values that go to ~/.ssh/environment are never arguments.
+as_user() {
+  id "$user" >/dev/null 2>&1 || die "no user $user in this sandbox"
+  setpriv --reuid "$user" --regid "$user" --init-groups "$BASH" "$0" "$1"
+}
+
+# environment prints the variables of this command that an SSH session should
+# have too, as NAME=value lines: the proxy, the secrets' placeholders,
+# SAFEPIT_SANDBOX_ID. sshd starts sessions without the guest-agent's
+# environment. Left out: what a session sets for itself, values sshd can't
+# read (newlines), and CLAUDE_CODE_OAUTH_TOKEN, a real token that must not be
+# on disk, where snapshots would take it.
+environment() {
+  local name value
+  for name in $(compgen -e); do
+    case "$name" in
+      CLAUDE_CODE_OAUTH_TOKEN) continue ;;
+      HOME | USER | LOGNAME | SHELL | PATH | PWD | OLDPWD | SHLVL | TERM | MAIL | HOSTNAME | _ | \
+        TMPDIR | LD_PRELOAD | LD_LIBRARY_PATH | SSH_* | XDG_RUNTIME_DIR | XDG_SESSION_* | BASH_*) continue ;;
+    esac
+    value="${!name}"
+    [[ "$value" == *$'\n'* || "$value" == *$'\r'* ]] && continue
+    printf '%s=%s\n' "$name" "$value"
+  done
+}
+
+# authorize adds the public key on stdin to dev's authorized_keys, once.
+authorize() {
+  local line type blob rest tmp
+  IFS= read -r line || [ -n "$line" ] || die "start: no public key on stdin"
+  read -r type blob rest <<< "$line"
+  case "$type" in
+    ssh-ed25519 | ssh-rsa | ecdsa-sha2-nistp256 | ecdsa-sha2-nistp384 | ecdsa-sha2-nistp521 | \
+      sk-ssh-ed25519@openssh.com | sk-ecdsa-sha2-nistp256@openssh.com) ;;
+    *) die "start: stdin is not an SSH public key" ;;
+  esac
+  [[ "$blob" =~ ^[A-Za-z0-9+/]+=*$ ]] || die "start: stdin is not an SSH public key"
+  tmp="$(mktemp)"
+  printf '%s %s\n' "$type" "$blob" > "$tmp"
+  if ! ssh-keygen -l -f "$tmp" >/dev/null 2>&1; then
+    rm -f "$tmp"
+    die "start: stdin is not an SSH public key"
+  fi
+  rm -f "$tmp"
+  local keys="$home/.ssh/authorized_keys"
+  if ! mkdir -p "$home/.ssh" || ! chmod 0700 "$home/.ssh"; then
+    die "start: $home/.ssh has to be a directory of $user's"
+  fi
+  if ! touch "$keys" || ! chmod 0600 "$keys"; then
+    die "start: $keys has to be a file of $user's"
+  fi
+  if ! awk -v t="$type" -v b="$blob" '$1 == t && $2 == b { found = 1 } END { exit !found }' "$keys"; then
+    printf '%s %s safepit\n' "$type" "$blob" >> "$keys"
+  fi
+}
+
+write_environment() {
+  local tmp
+  tmp="$(mktemp "$home/.ssh/environment.XXXXXX")" # 0600
+  environment > "$tmp"
+  # -T: over a symlink, not into the directory it may point to.
+  mv -fT "$tmp" "$home/.ssh/environment"
+}
+
+start_sshd() {
+  if [ ! -s "$hostkey" ]; then
+    rm -f "$hostkey" "$hostkey.pub"
+    ssh-keygen -q -t ed25519 -N '' -C '' -f "$hostkey"
+  fi
+  rm -f "$pidfile"
+  if listening; then die "start: something else listens on 127.0.0.1:$port"; fi
+  /usr/sbin/sshd -f "$config" -E "$log" < /dev/null > /dev/null 2>&1 ||
+    die "start: sshd didn't start: $(tail -n 3 "$log" 2>/dev/null)"
+  # Until its pid file is there too, written just after it listens: the next
+  # start would take a port without one for something else's.
+  for _ in $(seq 100); do
+    running && return 0
+    sleep 0.1
+  done
+  die "start: sshd doesn't listen on 127.0.0.1:$port after 10 s; see $log"
+}
+
+case "${1:-}" in
+  start)
+    [ "$(id -u)" = 0 ] || die "start: run it as root (sp exec does)"
+    unset CLAUDE_CODE_OAUTH_TOKEN # nothing below needs it, sshd least of all
+    exec 9> /run/dev-ssh.lock
+    flock -w 30 9 || die "start: another dev-ssh start holds the lock"
+    # Firecracker's kernel keeps the ports under 1024 for root; gVisor has no
+    # such setting and lets dev bind 22.
+    f=/proc/sys/net/ipv4/ip_unprivileged_port_start
+    if [ -w "$f" ] && [ "$(cat "$f")" -gt "$port" ]; then
+      echo "$port" > "$f" || true
+    fi
+    install -d -m 0700 -o "$user" -g "$user" "$keydir" "$rundir"
+    as_user start-as-dev
+    ;;
+  start-as-dev) # the rest of start
+    [ "$(id -un)" = "$user" ] || die "start-as-dev: only for $user"
+    home="$(getent passwd "$user" | cut -d: -f6)"
+    [ -n "$home" ] || die "user $user has no home"
+    authorize
+    write_environment
+    running || start_sshd
+    ;;
+  stop | status)
+    if [ "$(id -u)" = 0 ]; then
+      as_user "$1"
+    elif [ "$1" = stop ]; then
+      if p="$(pid)"; then kill "$p" 2>/dev/null || true; fi
+      rm -f "$pidfile"
+    elif running; then
+      echo "sshd up   $user@127.0.0.1:$port"
+    else
+      echo "sshd down"
+      exit 1
+    fi
+    ;;
+  environment)
+    environment
+    ;;
+  *)
+    echo "usage: dev-ssh start|stop|status|environment" >&2
+    exit 2
+    ;;
+esac

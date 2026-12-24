@@ -1,0 +1,300 @@
+import { expect, test } from "bun:test";
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { AuthError, Client, ConflictError, ExecError, NotFoundError } from "../src/index.js";
+import type { ExecEvent } from "../src/index.js";
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      if (address === null || typeof address === "string") {
+        server.close();
+        reject(new Error("could not allocate a free port"));
+        return;
+      }
+      const port = address.port;
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+function mcpTools(url: string, token: string): Promise<Response> {
+  const version = "2026-07-28";
+  return fetch(url, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      "mcp-protocol-version": version,
+      "mcp-method": "tools/list",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/list",
+      params: {
+        _meta: {
+          "io.modelcontextprotocol/protocolVersion": version,
+          "io.modelcontextprotocol/clientCapabilities": {},
+        },
+      },
+    }),
+  });
+}
+
+const goBin = Bun.which("go");
+const integrationTest = goBin === null ? test.skip : test;
+if (goBin === null) {
+  console.log("skipping TypeScript integration tests: Go toolchain not found in PATH");
+}
+
+integrationTest(
+  "real sp server scenario",
+  async () => {
+    const root = path.resolve(import.meta.dir, "../../..");
+    const tmp = mkdtempSync(path.join(tmpdir(), "safepit-sdk-ts-"));
+    const bin = path.join(tmp, "sp");
+    const dataDir = path.join(tmp, "data");
+    const logPath = path.join(tmp, "server.log");
+    const build = Bun.spawnSync(["go", "build", "-o", bin, "./cmd/sp"], {
+      cwd: root,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (build.exitCode !== 0) {
+      rmSync(tmp, { recursive: true, force: true });
+      throw new Error(`go build failed: ${build.stderr.toString()}`);
+    }
+    const port = await freePort();
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const logFd = openSync(logPath, "w");
+    const proc = Bun.spawn(
+      [
+        bin,
+        "server",
+        "--runtime=local",
+        `--listen=127.0.0.1:${port}`,
+        `--data-dir=${dataDir}`,
+        "--egress-allow=*",
+      ],
+      { stdout: "ignore", stderr: logFd },
+    );
+    closeSync(logFd);
+    const created = new Set<string>();
+    try {
+      let key = "";
+      const deadline = Date.now() + 30_000;
+      while (Date.now() < deadline) {
+        const log = readFileSync(logPath, "utf8");
+        const match = /API key:\s+(sp_[A-Za-z0-9]+)/.exec(log);
+        if (match?.[1] !== undefined) {
+          key = match[1];
+          break;
+        }
+        if (proc.exitCode !== null) {
+          throw new Error(`sp server exited early: ${log}`);
+        }
+        await Bun.sleep(50);
+      }
+      if (key === "") {
+        throw new Error(`no API key in server output: ${readFileSync(logPath, "utf8")}`);
+      }
+      const client = new Client({ url: baseUrl, apiKey: key });
+      try {
+        const sandbox = await client.create({ metadata: { task: "sdk-it" }, env: { GREETING: "salut" } });
+        created.add(sandbox.id);
+        expect(sandbox.id).toMatch(/^sb[a-z2-7]{16}$/);
+        expect(sandbox.state).toBe("running");
+        expect(sandbox.metadata).toEqual({ task: "sdk-it" });
+        expect(sandbox.previewAuth).toBe("public");
+        expect(sandbox.createdAt).toBeInstanceOf(Date);
+
+        // exec: shell, argv, exit code 7 is a normal result, check opts in.
+        const res = await sandbox.exec("echo $GREETING; echo oops >&2; exit 7");
+        expect(res.exitCode).toBe(7);
+        expect(res.stdout).toBe("salut\n");
+        expect(res.stderr).toBe("oops\n");
+        expect(res.timedOut).toBe(false);
+        await expect(sandbox.exec("exit 7", { check: true })).rejects.toBeInstanceOf(ExecError);
+        const argv = await sandbox.exec(["printf", "%s", "hello"]);
+        expect(argv.exitCode).toBe(0);
+        expect(argv.stdout).toBe("hello");
+
+        // streaming order.
+        const events: ExecEvent[] = [];
+        for await (const event of sandbox.execStream(
+          "printf '1\\n'; printf '2\\n'; printf 'err\\n' >&2",
+        )) {
+          events.push(event);
+        }
+        const stdout = events
+          .filter((event): event is Extract<ExecEvent, { type: "stdout" }> => event.type === "stdout")
+          .map((event) => event.data)
+          .join("");
+        const stderr = events
+          .filter((event): event is Extract<ExecEvent, { type: "stderr" }> => event.type === "stderr")
+          .map((event) => event.data)
+          .join("");
+        expect(stdout).toBe("1\n2\n");
+        expect(stderr).toBe("err\n");
+        expect(events.at(-1)).toEqual({ type: "exit", exitCode: 0 });
+
+        // binary file round trip, list, delete.
+        const binary = new Uint8Array([0, 1, 2, 0x7f, 0x80, 0xfe, 0xff, 10, 13, 0]);
+        await sandbox.files.write("/data/test.bin", binary, { mode: 0o600 });
+        expect(await sandbox.files.read("/data/test.bin")).toEqual(binary);
+        await sandbox.files.write("/data/hello.txt", "hello\n");
+        expect(await sandbox.files.readText("/data/hello.txt")).toBe("hello\n");
+        const entries = await sandbox.files.list("/data");
+        expect(entries.map((entry) => entry.name).sort()).toEqual(["hello.txt", "test.bin"]);
+        await sandbox.files.delete("/data/hello.txt");
+        await expect(sandbox.files.read("/data/hello.txt")).rejects.toBeInstanceOf(NotFoundError);
+
+        // pause/resume, egress policy, status.
+        await sandbox.pause();
+        expect(sandbox.state).toBe("paused");
+        await sandbox.resume();
+        expect(sandbox.state).toBe("running");
+        await sandbox.setEgress({ allowDomains: ["example.com"], blockPrivate: true });
+        const status = await sandbox.status();
+        expect(status.version.length).toBeGreaterThan(0);
+
+        // background process list and kill.
+        const bg = await sandbox.exec("sleep 60", { background: true });
+        expect(bg.pid).not.toBeNull();
+        const pid = bg.pid ?? 0;
+        const procs = await sandbox.listProcesses();
+        expect(procs.some((proc) => proc.pid === pid && proc.running)).toBe(true);
+        await sandbox.killProcess(pid);
+        const killDeadline = Date.now() + 3000;
+        let stillRunning = true;
+        while (Date.now() < killDeadline && stillRunning) {
+          const current = await sandbox.listProcesses();
+          stillRunning = current.some((proc) => proc.pid === pid && proc.running);
+          if (stillRunning) await Bun.sleep(50);
+        }
+        expect(stillRunning).toBe(false);
+
+        // fork sees the parent's files and is isolated.
+        const child = await sandbox.fork({ metadata: { forked: "yes" } });
+        created.add(child.id);
+        expect(child.id).not.toBe(sandbox.id);
+        expect(child.metadata).toEqual({ forked: "yes" });
+        expect(await child.files.read("/data/test.bin")).toEqual(binary);
+        await child.files.write("/data/test.bin", new Uint8Array([9, 9]));
+        expect(await sandbox.files.read("/data/test.bin")).toEqual(binary);
+
+        // preview URL.
+        const preview = await sandbox.previewUrl(3000);
+        expect(preview).toContain(`3000-${sandbox.id}.safepit.localhost`);
+        expect(preview.startsWith("http://")).toBe(true);
+        expect(preview.endsWith("/")).toBe(true);
+
+        // list, 404, 401.
+        const listed = await client.list();
+        expect(listed.some((item) => item.id === sandbox.id)).toBe(true);
+        await expect(client.get("sbdoesnotexist00000")).rejects.toBeInstanceOf(NotFoundError);
+        const bad = new Client({ url: baseUrl, apiKey: "sp_wrong_key_12345" });
+        await expect(bad.list()).rejects.toBeInstanceOf(AuthError);
+
+        // delete the child and verify it is gone.
+        await child.kill();
+        created.delete(child.id);
+        await expect(client.get(child.id)).rejects.toBeInstanceOf(NotFoundError);
+
+        // automatic cleanup through await using.
+        let tempId = "";
+        async function createTemp(): Promise<void> {
+          await using temp = await client.create({ metadata: { temp: "1" } });
+          tempId = temp.id;
+          created.add(tempId);
+        }
+        await createTemp();
+        await expect(client.get(tempId)).rejects.toBeInstanceOf(NotFoundError);
+        created.delete(tempId);
+
+        // a secret the server keeps, by name.
+        const stored = Bun.spawnSync(
+          [bin, "secret", "set", "ts-api", "--domain", "api.example.com"].concat([
+            "--header",
+            "Authorization",
+            `--data-dir=${dataDir}`,
+          ]),
+          { stdin: Buffer.from("Bearer example"), stdout: "pipe", stderr: "pipe" },
+        );
+        expect(stored.stderr.toString()).toBe("");
+        expect(stored.exitCode).toBe(0);
+        const named = [{ domain: "api.example.com", header: "Authorization", allowHttp: false }];
+        const patched = await sandbox.patchEgress({ credentials: [{ secret: "ts-api" }] });
+        expect(patched.credentials).toEqual(named);
+        await expect(
+          sandbox.patchEgress({ credentials: [{ secret: "missing-one" }] }),
+        ).rejects.toBeInstanceOf(ConflictError);
+        const other = await client.create({
+          egress: {
+            allowDomains: ["api.example.com"],
+            credentials: [{ secret: "ts-api" }],
+            interceptTls: true,
+          },
+        });
+        created.add(other.id);
+        expect((await other.getEgress()).credentials).toEqual(named);
+
+        // a token for this sandbox only.
+        const token = await sandbox.createMcpToken();
+        expect(token.sandboxId).toBe(sandbox.id);
+        const answer = await mcpTools(`${baseUrl}/mcp/${sandbox.id}`, token.token);
+        expect(answer.status).toBe(200);
+        const { result } = (await answer.json()) as { result: { tools: { name: string }[] } };
+        expect(result.tools.map((tool) => tool.name).sort()).toEqual([
+          "exec",
+          "get_preview_url",
+          "list_files",
+          "read_file",
+          "write_file",
+        ]);
+        expect((await mcpTools(`${baseUrl}/mcp/${other.id}`, token.token)).status).toBe(404);
+        expect((await mcpTools(`${baseUrl}/mcp`, token.token)).status).toBe(403);
+        const bound = new Client({ url: baseUrl, apiKey: token.token });
+        await expect(bound.list()).rejects.toBeInstanceOf(AuthError);
+        await other.kill();
+        created.delete(other.id);
+
+        // cleanup the parent and verify the list.
+        await sandbox.kill();
+        created.delete(sandbox.id);
+        expect((await mcpTools(`${baseUrl}/mcp/${sandbox.id}`, token.token)).status).toBe(401);
+        const after = await client.list();
+        expect(after.some((item) => item.id === sandbox.id)).toBe(false);
+        expect(after.some((item) => item.id === tempId)).toBe(false);
+      } finally {
+        for (const id of created) {
+          try {
+            const sandbox = await client.get(id);
+            await sandbox.kill();
+          } catch {
+            // best effort cleanup
+          }
+        }
+      }
+    } finally {
+      proc.kill("SIGTERM");
+      const stopped = await Promise.race([
+        proc.exited.then(() => true),
+        Bun.sleep(5000).then(() => false),
+      ]);
+      if (!stopped) {
+        proc.kill("SIGKILL");
+        await proc.exited;
+      }
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  },
+  180_000,
+);

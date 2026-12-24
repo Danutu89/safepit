@@ -1,0 +1,1657 @@
+"""Synchronous and asyncio clients for the Safepit public REST API."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import socket
+import threading
+import time
+from datetime import datetime
+from enum import Enum
+from types import TracebackType
+from typing import (
+    AsyncGenerator,
+    Callable,
+    Generator,
+    List,
+    Literal,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+    Type,
+    Union,
+    cast,
+)
+from urllib.parse import quote, urlencode, urljoin, urlsplit
+
+import httpx
+
+from .errors import (
+    ApiError,
+    ConnectionError,
+    ExecError,
+    NotFoundError,
+    SafepitError,
+    StreamError,
+    TimeoutError,
+    api_error_from_status,
+    parse_retry_after,
+)
+from .models import (
+    CredentialInput,
+    EgressInfo,
+    EgressPolicyInput,
+    ExecEvent,
+    ExecResult,
+    ExitEvent,
+    FileEntry,
+    GuestStatus,
+    MCPToken,
+    ProcessInfo,
+    SandboxInfo,
+    SecretInfo,
+    WriteResult,
+    decode_exec_event,
+    egress_patch_to_wire,
+    egress_to_wire,
+    no_constant,
+    whole_text,
+)
+from .sse import SSEParser
+
+DEFAULT_URL = "http://localhost:8080"
+DEFAULT_TIMEOUT = 60.0
+DEFAULT_MAX_RETRIES = 2
+DEFAULT_MAX_RETRY_DELAY = 30.0
+MAX_REDIRECTS = 5
+# The server ends a command after 10 minutes when the request names no timeout.
+SERVER_EXEC_TIMEOUT = 600.0
+EXEC_TIMEOUT_MARGIN = 30.0
+# What is kept in memory of an answer, the same as in the Go client.
+MAX_ERROR_BODY = 64 << 10
+MAX_JSON_BODY = 128 << 20
+_UNSET: object = object()
+
+
+class _Default(Enum):
+    """Tells a timeout nobody chose from one that equals the default."""
+
+    TIMEOUT = "default"
+
+
+def _exec_timeout(
+    client_timeout: Union[float, None, _Default], timeout_ms: Optional[int], background: bool
+) -> Optional[float]:
+    """HTTP timeout of a buffered exec; None means the client's own.
+
+    It is for the whole answer, not for each read. By default it is the time the
+    command itself has plus a margin, so the server ends the command first.
+    """
+    if background or not isinstance(client_timeout, _Default):
+        return None
+    command = timeout_ms / 1000 if timeout_ms is not None and timeout_ms > 0 else SERVER_EXEC_TIMEOUT
+    return command + EXEC_TIMEOUT_MARGIN
+
+
+def _backoff(attempt: int) -> float:
+    return float(min(0.1 * (2**attempt), 2.0))
+
+
+def _utf8(text: str) -> bytes:
+    """Bytes of text; half of a surrogate pair is refused, not changed on the way."""
+    try:
+        return text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise SafepitError("the request holds text that is not valid Unicode") from None
+
+
+def _build_url(base: str, path: str, params: Optional[Mapping[str, str]] = None) -> str:
+    url = f"{base}{path}"
+    if params:
+        query = urlencode([(key, _utf8(value)) for key, value in params.items() if value is not None])
+        if query:
+            url = f"{url}?{query}"
+    return url
+
+
+def _origin(url: httpx.URL) -> Tuple[str, bytes, int]:
+    return (url.scheme, url.raw_host.lower(), url.port or (443 if url.scheme == "https" else 80))
+
+
+def _cut_error_body(content: bytes, api_key: str) -> bytes:
+    """The first MAX_ERROR_BODY bytes, longer when the key would be cut in two and not be recognised."""
+    key = api_key.encode("ascii")
+    at = content.rfind(key, 0, MAX_ERROR_BODY + len(key) - 1)
+    return content[: max(MAX_ERROR_BODY, at + len(key))]
+
+
+def _error_message(content: bytes, status: int) -> str:
+    text = content.decode("utf-8", errors="replace").strip()
+    if text == "":
+        return f"HTTP {status}"
+    try:
+        parsed: object = json.loads(text)
+    except (ValueError, RecursionError):
+        return text
+    if isinstance(parsed, Mapping):
+        message = cast(Mapping[str, object], parsed).get("error")
+        if isinstance(message, str) and message != "":
+            return whole_text(message)
+    return text
+
+
+def _api_error_from_answer(answer: _Answer, redact: Callable[[str], str]) -> ApiError:
+    return api_error_from_status(
+        answer.status,
+        redact(_error_message(answer.content, answer.status)),
+        parse_retry_after(answer.headers.get("retry-after")),
+    )
+
+
+def _decode_json_content(content: bytes) -> object:
+    # The parser's own error keeps the whole document, which may hold the key.
+    try:
+        parsed: object = json.loads(content.decode("utf-8"), parse_constant=no_constant)
+    except (ValueError, RecursionError):
+        raise SafepitError("invalid JSON response") from None
+    return parsed
+
+
+def _body_bytes(json_body: object, raw_body: Optional[Union[bytes, bytearray, str]]) -> Optional[bytes]:
+    if json_body is not _UNSET:
+        return _utf8(json.dumps(json_body, separators=(",", ":"), ensure_ascii=False))
+    if raw_body is not None:
+        if isinstance(raw_body, str):
+            return _utf8(raw_body)
+        return bytes(raw_body)
+    return None
+
+
+def _headers_for(
+    api_key: str,
+    *,
+    json_body: object = _UNSET,
+    raw_body: Optional[Union[bytes, bytearray, str]] = None,
+    extra: Optional[Mapping[str, str]] = None,
+) -> dict[str, str]:
+    headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
+    if json_body is not _UNSET:
+        headers["Content-Type"] = "application/json"
+    elif raw_body is not None:
+        headers["Content-Type"] = "application/octet-stream"
+    if extra is not None:
+        headers.update(extra)
+    return headers
+
+
+class _Answer(NamedTuple):
+    """An answer that was read, or for a stream that started, one still to be read from response."""
+
+    status: int
+    headers: httpx.Headers
+    content: bytes
+    response: httpx.Response
+
+
+def _next_url(response: httpx.Response, method: str, redact: Callable[[str], str]) -> Optional[httpx.URL]:
+    """Where a redirect leads; None when the answer is not one."""
+    status = response.status_code
+    location = response.headers.get("location")
+    if status not in (301, 302, 303, 307, 308) or not location:
+        return None
+    current = response.request.url
+    try:
+        # The key goes only where httpx itself says the address leads.
+        target = httpx.URL(urljoin(str(current), location))
+        same_origin = _origin(target) == _origin(current)
+    except (httpx.InvalidURL, ValueError):
+        raise ConnectionError("refused to follow a redirect to an invalid address") from None
+    shown = redact(f"{target.scheme}://{target.host}" + (f":{target.port}" if target.port else ""))
+    if not same_origin:
+        raise ConnectionError(f"refused to follow redirect to another origin: {shown}")
+    # Only 307 and 308 keep the method. Turning a DELETE or a PUT into a GET
+    # would report a success for a request the gateway never saw.
+    if status not in (307, 308) and method != "GET":
+        raise ConnectionError(f"refused to follow a {status} redirect of {method} to {shown}: it would become a GET")
+    return target
+
+
+def _started_stream(response: httpx.Response) -> _Answer:
+    # A command may stay quiet between output chunks, so the read timeout ends
+    # with the headers. httpcore looks it up again when it starts the body.
+    response.request.extensions["timeout"]["read"] = None
+    return _Answer(response.status_code, response.headers, b"", response)
+
+
+class _Deadline:
+    """The time a buffered exec has for its whole answer, counted from when its request was sent.
+
+    While the command runs the gateway sends blank lines, and httpx's own read
+    timeout starts again with each of them.
+    """
+
+    def __init__(self, timeout: float) -> None:
+        self._timeout = timeout
+        self._at = time.monotonic() + timeout
+        self._lock = threading.Lock()
+        self._timer: Optional[threading.Timer] = None
+        self._over = False
+        self.passed = False
+
+    def trace(self, event: str, info: Mapping[str, object]) -> None:
+        """What httpcore calls at each step of the request."""
+        if event.endswith("send_request_body.complete"):
+            self._at = time.monotonic() + self._timeout
+        elif event.endswith("response_closed.started"):
+            self.stop()  # before another request can have the connection
+
+    async def atrace(self, event: str, info: Mapping[str, object]) -> None:
+        self.trace(event, info)
+
+    def left(self) -> float:
+        return max(0.0, self._at - time.monotonic())
+
+    def watch(self, response: httpx.Response) -> None:
+        """Ends a read that is still waiting when the time is up."""
+        stream = response.extensions.get("network_stream")
+        connection = None if stream is None else stream.get_extra_info("socket")
+        # Other requests share an HTTP/2 connection, which only a custom transport has.
+        if isinstance(connection, socket.socket) and response.http_version != "HTTP/2":
+            self._timer = threading.Timer(self.left(), self._cut, (connection,))
+            self._timer.daemon = True
+            self._timer.start()
+
+    def _cut(self, connection: socket.socket) -> None:
+        with self._lock:
+            if self._over:
+                return
+            self.passed = True
+            try:
+                # Not SSLSocket's own, which takes the TLS state from under the read.
+                socket.socket.shutdown(connection, socket.SHUT_RDWR)
+            except OSError:
+                pass  # closed already
+
+    def stop(self) -> None:
+        with self._lock:
+            self._over = True
+        if self._timer is not None:
+            self._timer.cancel()
+
+
+def _build_request(
+    client: Union[httpx.Client, httpx.AsyncClient],
+    method: str,
+    url: Union[str, httpx.URL],
+    headers: Mapping[str, str],
+    content: Optional[bytes],
+    timeout: Optional[float],
+    trace: Optional[Callable[[str, Mapping[str, object]], object]] = None,
+) -> httpx.Request:
+    extensions = None if trace is None else {"trace": trace}
+    try:
+        return client.build_request(
+            method, url, headers=headers, content=content, timeout=httpx.Timeout(timeout), extensions=extensions
+        )
+    except (httpx.InvalidURL, ValueError):
+        raise SafepitError("the request does not fit in a URL") from None
+
+
+def _too_large(limit: int) -> SafepitError:
+    return SafepitError(f"the gateway's answer is too large: over {limit >> 20} MiB")
+
+
+def _create_body(
+    *,
+    template: Optional[str],
+    env: Optional[Mapping[str, str]],
+    timeout_sec: Optional[int],
+    vcpus: Optional[int],
+    memory_mib: Optional[int],
+    disk_mib: Optional[int],
+    metadata: Optional[Mapping[str, str]],
+    preview_auth: Optional[Literal["public", "token"]],
+    agent_auth: Optional[Sequence[str]],
+    egress: Optional[EgressPolicyInput],
+) -> dict[str, object]:
+    body: dict[str, object] = {}
+    if template is not None:
+        body["template"] = template
+    if env is not None:
+        body["env"] = dict(env)
+    if timeout_sec is not None:
+        body["timeout_sec"] = timeout_sec
+    if vcpus is not None:
+        body["vcpus"] = vcpus
+    if memory_mib is not None:
+        body["memory_mib"] = memory_mib
+    if disk_mib is not None:
+        body["disk_mib"] = disk_mib
+    if metadata is not None:
+        body["metadata"] = dict(metadata)
+    if preview_auth is not None:
+        body["preview_auth"] = preview_auth
+    if agent_auth is not None:
+        body["agent_auth"] = list(agent_auth)
+    if egress is not None:
+        body["egress"] = egress_to_wire(egress)
+    return body
+
+
+def _exec_body(
+    cmd: Union[str, Sequence[str]],
+    *,
+    cwd: Optional[str],
+    user: Optional[str],
+    env: Optional[Mapping[str, str]],
+    stdin: Optional[str],
+    timeout_ms: Optional[int],
+    background: Optional[bool] = None,
+) -> dict[str, object]:
+    body: dict[str, object] = {}
+    if isinstance(cmd, str):
+        body["shell"] = cmd
+    else:
+        body["cmd"] = list(cmd)
+    if cwd is not None:
+        body["cwd"] = cwd
+    if user is not None:
+        body["user"] = user
+    if env is not None:
+        body["env"] = dict(env)
+    if stdin is not None:
+        body["stdin"] = stdin
+    if timeout_ms is not None:
+        body["timeout_ms"] = timeout_ms
+    if background is not None:
+        body["background"] = background
+    return body
+
+
+def _clean_url(value: str) -> str:
+    """Drops surrounding whitespace and ending slashes; nothing means the default.
+
+    The address is shown by repr() and in errors, so one with credentials in it
+    is refused, without printing it.
+    """
+    text = value.strip()
+    if text == "":
+        return DEFAULT_URL
+    try:
+        parsed = httpx.URL(text)
+        valid = parsed.scheme in ("http", "https") and parsed.host != "" and "@" not in urlsplit(text).netloc
+    except (httpx.InvalidURL, ValueError):
+        valid = False
+    if not valid or any(char in "?#" or char.isspace() for char in text):
+        raise SafepitError("the url must be http://host or https://host, without credentials, query or fragment")
+    return text.rstrip("/")
+
+
+def _clean_api_key(value: str) -> str:
+    """Drops surrounding whitespace (a key read from a file ends in a newline).
+
+    What a header cannot carry is refused here, without printing the key: the
+    error httpx raises for it would.
+    """
+    key = value.strip()
+    if any(not "!" <= char <= "~" for char in key):
+        raise SafepitError("the api key contains whitespace or characters an HTTP header cannot carry")
+    return key
+
+
+def _sandbox_path(sandbox_id: str, suffix: str = "") -> str:
+    # These would name another path of the API, not a sandbox.
+    if sandbox_id in ("", ".", "..") or any("\ud800" <= char <= "\udfff" for char in sandbox_id):
+        raise SafepitError(f"invalid sandbox id {sandbox_id!r}")
+    return f"/v1/sandboxes/{quote(sandbox_id, safe='')}{suffix}"
+
+
+def _secrets(payload: object) -> List[SecretInfo]:
+    if not isinstance(payload, list):
+        raise SafepitError("unexpected secret list response")
+    return [SecretInfo.from_json(item) for item in cast(List[object], payload)]
+
+
+class Client:
+    """Synchronous client. Reads SAFEPIT_URL and SAFEPIT_API_KEY by default."""
+
+    def __init__(
+        self,
+        url: Optional[str] = None,
+        api_key: Optional[str] = None,
+        *,
+        timeout: Union[float, None, _Default] = _Default.TIMEOUT,
+        max_retries: int = DEFAULT_MAX_RETRIES,
+        max_retry_delay: float = DEFAULT_MAX_RETRY_DELAY,
+        transport: Optional[httpx.BaseTransport] = None,
+    ) -> None:
+        resolved_url = _clean_url(url if url is not None else os.environ.get("SAFEPIT_URL", ""))
+        resolved_key = api_key if api_key is not None else os.environ.get("SAFEPIT_API_KEY", "")
+        resolved_key = _clean_api_key(resolved_key)
+        if not resolved_key:
+            raise SafepitError("api_key is required: pass api_key or set SAFEPIT_API_KEY")
+        self._url = resolved_url
+
+        def build_headers(
+            *,
+            json_body: object = _UNSET,
+            raw_body: Optional[Union[bytes, bytearray, str]] = None,
+            extra: Optional[Mapping[str, str]] = None,
+        ) -> dict[str, str]:
+            return _headers_for(resolved_key, json_body=json_body, raw_body=raw_body, extra=extra)
+
+        # The key lives only in this closure, so repr/inspect/vars never show it.
+        self._headers_builder: Callable[..., dict[str, str]] = build_headers
+        self._redact: Callable[[str], str] = lambda text: text.replace(resolved_key, "[redacted]")
+        self._cut_error: Callable[[bytes], bytes] = lambda content: _cut_error_body(content, resolved_key)
+        self._error_limit = MAX_ERROR_BODY + len(resolved_key)
+        self._timeout_option = timeout
+        self._timeout = DEFAULT_TIMEOUT if isinstance(timeout, _Default) else timeout
+        self._max_retries = max(0, max_retries)
+        self._max_retry_delay = max_retry_delay
+        self._http = httpx.Client(follow_redirects=False, trust_env=False, transport=transport)
+
+    def __repr__(self) -> str:
+        return f"Client(url={self._url!r}, api_key='***')"
+
+    def __str__(self) -> str:
+        return repr(self)
+
+    def close(self) -> None:
+        self._http.close()
+
+    def __enter__(self) -> "Client":
+        return self
+
+    def __exit__(
+        self,
+        exc_type: Optional[Type[BaseException]],
+        exc: Optional[BaseException],
+        tb: Optional[TracebackType],
+    ) -> None:
+        self.close()
+
+    def _send_sync(
+        self,
+        method: str,
+        url: str,
+        headers: Mapping[str, str],
+        content: Optional[bytes],
+        timeout: Optional[float],
+        *,
+        stream: bool = False,
+        limit: Optional[int] = None,
+        whole: bool = False,
+    ) -> _Answer:
+        """One request with its redirects. The answer is read whole, unless it is a stream that started.
+
+        timeout is for each read, or with whole for the whole answer.
+        """
+        target: Union[str, httpx.URL] = url
+        deadline: Optional[_Deadline] = None
+        try:
+            for _ in range(MAX_REDIRECTS + 1):
+                deadline = _Deadline(timeout) if whole and timeout is not None else None
+                trace = None if deadline is None else deadline.trace
+                request = _build_request(self._http, method, target, headers, content, timeout, trace)
+                response = self._http.send(request, stream=True, follow_redirects=False)
+                started = False
+                try:
+                    next_url = _next_url(response, method, self._redact)
+                    if next_url is not None:
+                        target = next_url
+                        continue
+                    if stream and response.is_success:
+                        started = True
+                        return _started_stream(response)
+                    if deadline is not None:
+                        deadline.watch(response)
+                    body = bytearray()
+                    for chunk in response.iter_bytes():
+                        body += chunk
+                        if deadline is not None and deadline.left() == 0:
+                            raise TimeoutError("request timed out")
+                        if not response.is_success and len(body) >= self._error_limit:
+                            break
+                        if response.is_success and limit is not None and len(body) > limit:
+                            raise _too_large(limit)
+                    if deadline is not None and deadline.passed:
+                        raise TimeoutError("request timed out")
+                    kept = bytes(body) if response.is_success else self._cut_error(bytes(body))
+                    return _Answer(response.status_code, response.headers, kept, response)
+                finally:
+                    if deadline is not None:
+                        deadline.stop()
+                    if not started:
+                        response.close()
+        except httpx.TimeoutException:
+            raise TimeoutError("request timed out") from None
+        except httpx.InvalidURL:
+            # httpx reads the Location by itself, even when it is not to follow it.
+            raise ConnectionError("refused to follow a redirect to an invalid address") from None
+        except httpx.HTTPError as exc:
+            if deadline is not None and deadline.passed:
+                raise TimeoutError("request timed out") from None
+            raise ConnectionError(self._redact(f"request failed: {exc}")) from None
+        raise ConnectionError("too many redirects")
+
+    def _retry_429_sync(self, answer: _Answer, attempt: int) -> None:
+        """Waits as long as a 429 asks for, or raises it when it is not to be retried."""
+        error = _api_error_from_answer(answer, self._redact)
+        wait = parse_retry_after(answer.headers.get("retry-after"))
+        if wait is None or attempt >= self._max_retries or wait > self._max_retry_delay:
+            raise error
+        time.sleep(wait)
+
+    def _request_sync(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: object = _UNSET,
+        raw_body: Optional[Union[bytes, bytearray, str]] = None,
+        params: Optional[Mapping[str, str]] = None,
+        headers: Optional[Mapping[str, str]] = None,
+        accept: str = "application/json",
+        timeout: Optional[float] = None,
+        limit: Optional[int] = None,
+        whole: bool = False,
+    ) -> bytes:
+        url = _build_url(self._url, path, params)
+        content = _body_bytes(json_body, raw_body)
+        req_headers = self._headers_builder(
+            json_body=json_body, raw_body=raw_body, extra=headers
+        )
+        req_headers["Accept"] = accept
+        effective_timeout = self._timeout if timeout is None else timeout
+        idempotent = method == "GET"
+        for attempt in range(self._max_retries + 1):
+            try:
+                answer = self._send_sync(
+                    method, url, req_headers, content, effective_timeout, limit=limit, whole=whole
+                )
+            except ConnectionError:
+                if idempotent and attempt < self._max_retries:
+                    time.sleep(_backoff(attempt))
+                    continue
+                raise
+            if answer.status == 429:
+                self._retry_429_sync(answer, attempt)
+                continue
+            if not answer.response.is_success:
+                raise _api_error_from_answer(answer, self._redact)
+            return answer.content
+        raise ConnectionError("request failed")
+
+    def _request_json_sync(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: object = _UNSET,
+        raw_body: Optional[Union[bytes, bytearray, str]] = None,
+        params: Optional[Mapping[str, str]] = None,
+        headers: Optional[Mapping[str, str]] = None,
+        accept: str = "application/json",
+        timeout: Optional[float] = None,
+        whole: bool = False,
+    ) -> object:
+        content = self._request_sync(
+            method,
+            path,
+            json_body=json_body,
+            raw_body=raw_body,
+            params=params,
+            headers=headers,
+            accept=accept,
+            timeout=timeout,
+            limit=MAX_JSON_BODY,
+            whole=whole,
+        )
+        return _decode_json_content(content)
+
+    def _request_bytes_sync(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Optional[Mapping[str, str]] = None,
+        timeout: Optional[float] = None,
+    ) -> bytes:
+        return self._request_sync(
+            method, path, params=params, accept="application/octet-stream", timeout=timeout
+        )
+
+    def _request_void_sync(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: object = _UNSET,
+        params: Optional[Mapping[str, str]] = None,
+        timeout: Optional[float] = None,
+    ) -> None:
+        self._request_sync(method, path, json_body=json_body, params=params, timeout=timeout)
+
+    def _open_stream_sync(
+        self,
+        path: str,
+        *,
+        json_body: object,
+        headers: Optional[Mapping[str, str]] = None,
+        timeout: Optional[float] = None,
+    ) -> httpx.Response:
+        url = _build_url(self._url, path)
+        content = _body_bytes(json_body, None)
+        req_headers = self._headers_builder(json_body=json_body, extra=headers)
+        req_headers["Accept"] = "text/event-stream"
+        effective_timeout = self._timeout if timeout is None else timeout
+        for attempt in range(self._max_retries + 1):
+            answer = self._send_sync(
+                "POST", url, req_headers, content, effective_timeout, stream=True
+            )
+            if answer.status == 429:
+                self._retry_429_sync(answer, attempt)
+                continue
+            if not answer.response.is_success:
+                raise _api_error_from_answer(answer, self._redact)
+            return answer.response
+        raise ConnectionError("request failed")
+
+    def create(
+        self,
+        *,
+        template: Optional[str] = None,
+        env: Optional[Mapping[str, str]] = None,
+        timeout_sec: Optional[int] = None,
+        vcpus: Optional[int] = None,
+        memory_mib: Optional[int] = None,
+        disk_mib: Optional[int] = None,
+        metadata: Optional[Mapping[str, str]] = None,
+        preview_auth: Optional[Literal["public", "token"]] = None,
+        agent_auth: Optional[Sequence[str]] = None,
+        egress: Optional[EgressPolicyInput] = None,
+        timeout: Optional[float] = None,
+    ) -> Sandbox:
+        body = _create_body(
+            template=template,
+            env=env,
+            timeout_sec=timeout_sec,
+            vcpus=vcpus,
+            memory_mib=memory_mib,
+            disk_mib=disk_mib,
+            metadata=metadata,
+            preview_auth=preview_auth,
+            agent_auth=agent_auth,
+            egress=egress,
+        )
+        payload = self._request_json_sync("POST", "/v1/sandboxes", json_body=body, timeout=timeout)
+        return Sandbox(self, SandboxInfo.from_json(payload))
+
+    def get(self, sandbox_id: str, *, timeout: Optional[float] = None) -> Sandbox:
+        payload = self._request_json_sync("GET", _sandbox_path(sandbox_id), timeout=timeout)
+        return Sandbox(self, SandboxInfo.from_json(payload))
+
+    def list(self, *, timeout: Optional[float] = None) -> List[Sandbox]:
+        payload = self._request_json_sync("GET", "/v1/sandboxes", timeout=timeout)
+        if not isinstance(payload, list):
+            raise SafepitError("unexpected sandbox list response")
+        return [Sandbox(self, SandboxInfo.from_json(item)) for item in cast(List[object], payload)]
+
+    def list_secrets(self, *, timeout: Optional[float] = None) -> List[SecretInfo]:
+        """The secrets a policy of this API key can name, without their values."""
+        return _secrets(self._request_json_sync("GET", "/v1/secrets", timeout=timeout))
+
+
+class AsyncClient:
+    """Asyncio client. Reads SAFEPIT_URL and SAFEPIT_API_KEY by default."""
+
+    def __init__(
+        self,
+        url: Optional[str] = None,
+        api_key: Optional[str] = None,
+        *,
+        timeout: Union[float, None, _Default] = _Default.TIMEOUT,
+        max_retries: int = DEFAULT_MAX_RETRIES,
+        max_retry_delay: float = DEFAULT_MAX_RETRY_DELAY,
+        transport: Optional[httpx.AsyncBaseTransport] = None,
+    ) -> None:
+        resolved_url = _clean_url(url if url is not None else os.environ.get("SAFEPIT_URL", ""))
+        resolved_key = api_key if api_key is not None else os.environ.get("SAFEPIT_API_KEY", "")
+        resolved_key = _clean_api_key(resolved_key)
+        if not resolved_key:
+            raise SafepitError("api_key is required: pass api_key or set SAFEPIT_API_KEY")
+        self._url = resolved_url
+
+        def build_headers(
+            *,
+            json_body: object = _UNSET,
+            raw_body: Optional[Union[bytes, bytearray, str]] = None,
+            extra: Optional[Mapping[str, str]] = None,
+        ) -> dict[str, str]:
+            return _headers_for(resolved_key, json_body=json_body, raw_body=raw_body, extra=extra)
+
+        self._headers_builder: Callable[..., dict[str, str]] = build_headers
+        self._redact: Callable[[str], str] = lambda text: text.replace(resolved_key, "[redacted]")
+        self._cut_error: Callable[[bytes], bytes] = lambda content: _cut_error_body(content, resolved_key)
+        self._error_limit = MAX_ERROR_BODY + len(resolved_key)
+        self._timeout_option = timeout
+        self._timeout = DEFAULT_TIMEOUT if isinstance(timeout, _Default) else timeout
+        self._max_retries = max(0, max_retries)
+        self._max_retry_delay = max_retry_delay
+        self._http = httpx.AsyncClient(follow_redirects=False, trust_env=False, transport=transport)
+
+    def __repr__(self) -> str:
+        return f"AsyncClient(url={self._url!r}, api_key='***')"
+
+    def __str__(self) -> str:
+        return repr(self)
+
+    async def close(self) -> None:
+        await self._http.aclose()
+
+    async def __aenter__(self) -> "AsyncClient":
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: Optional[Type[BaseException]],
+        exc: Optional[BaseException],
+        tb: Optional[TracebackType],
+    ) -> None:
+        await self.close()
+
+    async def _read_async(self, response: httpx.Response, limit: Optional[int]) -> bytearray:
+        body = bytearray()
+        async for chunk in response.aiter_bytes():
+            body += chunk
+            if not response.is_success and len(body) >= self._error_limit:
+                break
+            if response.is_success and limit is not None and len(body) > limit:
+                raise _too_large(limit)
+        return body
+
+    async def _send_async(
+        self,
+        method: str,
+        url: str,
+        headers: Mapping[str, str],
+        content: Optional[bytes],
+        timeout: Optional[float],
+        *,
+        stream: bool = False,
+        limit: Optional[int] = None,
+        whole: bool = False,
+    ) -> _Answer:
+        """One request with its redirects. The answer is read whole, unless it is a stream that started.
+
+        timeout is for each read, or with whole for the whole answer.
+        """
+        target: Union[str, httpx.URL] = url
+        try:
+            for _ in range(MAX_REDIRECTS + 1):
+                deadline = _Deadline(timeout) if whole and timeout is not None else None
+                trace = None if deadline is None else deadline.atrace
+                request = _build_request(self._http, method, target, headers, content, timeout, trace)
+                response = await self._http.send(request, stream=True, follow_redirects=False)
+                started = False
+                try:
+                    next_url = _next_url(response, method, self._redact)
+                    if next_url is not None:
+                        target = next_url
+                        continue
+                    if stream and response.is_success:
+                        started = True
+                        return _started_stream(response)
+                    reading = self._read_async(response, limit)
+                    body = await asyncio.wait_for(reading, None if deadline is None else deadline.left())
+                    kept = bytes(body) if response.is_success else self._cut_error(bytes(body))
+                    return _Answer(response.status_code, response.headers, kept, response)
+                finally:
+                    if not started:
+                        await response.aclose()
+        except (httpx.TimeoutException, asyncio.TimeoutError):
+            raise TimeoutError("request timed out") from None
+        except httpx.InvalidURL:
+            # httpx reads the Location by itself, even when it is not to follow it.
+            raise ConnectionError("refused to follow a redirect to an invalid address") from None
+        except httpx.HTTPError as exc:
+            raise ConnectionError(self._redact(f"request failed: {exc}")) from None
+        raise ConnectionError("too many redirects")
+
+    async def _retry_429_async(self, answer: _Answer, attempt: int) -> None:
+        """Waits as long as a 429 asks for, or raises it when it is not to be retried."""
+        error = _api_error_from_answer(answer, self._redact)
+        wait = parse_retry_after(answer.headers.get("retry-after"))
+        if wait is None or attempt >= self._max_retries or wait > self._max_retry_delay:
+            raise error
+        await asyncio.sleep(wait)
+
+    async def _request_async(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: object = _UNSET,
+        raw_body: Optional[Union[bytes, bytearray, str]] = None,
+        params: Optional[Mapping[str, str]] = None,
+        headers: Optional[Mapping[str, str]] = None,
+        accept: str = "application/json",
+        timeout: Optional[float] = None,
+        limit: Optional[int] = None,
+        whole: bool = False,
+    ) -> bytes:
+        url = _build_url(self._url, path, params)
+        content = _body_bytes(json_body, raw_body)
+        req_headers = self._headers_builder(
+            json_body=json_body, raw_body=raw_body, extra=headers
+        )
+        req_headers["Accept"] = accept
+        effective_timeout = self._timeout if timeout is None else timeout
+        idempotent = method == "GET"
+        for attempt in range(self._max_retries + 1):
+            try:
+                answer = await self._send_async(
+                    method, url, req_headers, content, effective_timeout, limit=limit, whole=whole
+                )
+            except ConnectionError:
+                if idempotent and attempt < self._max_retries:
+                    await asyncio.sleep(_backoff(attempt))
+                    continue
+                raise
+            if answer.status == 429:
+                await self._retry_429_async(answer, attempt)
+                continue
+            if not answer.response.is_success:
+                raise _api_error_from_answer(answer, self._redact)
+            return answer.content
+        raise ConnectionError("request failed")
+
+    async def _request_json_async(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: object = _UNSET,
+        raw_body: Optional[Union[bytes, bytearray, str]] = None,
+        params: Optional[Mapping[str, str]] = None,
+        headers: Optional[Mapping[str, str]] = None,
+        accept: str = "application/json",
+        timeout: Optional[float] = None,
+        whole: bool = False,
+    ) -> object:
+        content = await self._request_async(
+            method,
+            path,
+            json_body=json_body,
+            raw_body=raw_body,
+            params=params,
+            headers=headers,
+            accept=accept,
+            timeout=timeout,
+            limit=MAX_JSON_BODY,
+            whole=whole,
+        )
+        return _decode_json_content(content)
+
+    async def _request_bytes_async(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Optional[Mapping[str, str]] = None,
+        timeout: Optional[float] = None,
+    ) -> bytes:
+        return await self._request_async(
+            method, path, params=params, accept="application/octet-stream", timeout=timeout
+        )
+
+    async def _request_void_async(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: object = _UNSET,
+        params: Optional[Mapping[str, str]] = None,
+        timeout: Optional[float] = None,
+    ) -> None:
+        await self._request_async(method, path, json_body=json_body, params=params, timeout=timeout)
+
+    async def _open_stream_async(
+        self,
+        path: str,
+        *,
+        json_body: object,
+        headers: Optional[Mapping[str, str]] = None,
+        timeout: Optional[float] = None,
+    ) -> httpx.Response:
+        url = _build_url(self._url, path)
+        content = _body_bytes(json_body, None)
+        req_headers = self._headers_builder(json_body=json_body, extra=headers)
+        req_headers["Accept"] = "text/event-stream"
+        effective_timeout = self._timeout if timeout is None else timeout
+        for attempt in range(self._max_retries + 1):
+            answer = await self._send_async(
+                "POST", url, req_headers, content, effective_timeout, stream=True
+            )
+            if answer.status == 429:
+                await self._retry_429_async(answer, attempt)
+                continue
+            if not answer.response.is_success:
+                raise _api_error_from_answer(answer, self._redact)
+            return answer.response
+        raise ConnectionError("request failed")
+
+    async def create(
+        self,
+        *,
+        template: Optional[str] = None,
+        env: Optional[Mapping[str, str]] = None,
+        timeout_sec: Optional[int] = None,
+        vcpus: Optional[int] = None,
+        memory_mib: Optional[int] = None,
+        disk_mib: Optional[int] = None,
+        metadata: Optional[Mapping[str, str]] = None,
+        preview_auth: Optional[Literal["public", "token"]] = None,
+        agent_auth: Optional[Sequence[str]] = None,
+        egress: Optional[EgressPolicyInput] = None,
+        timeout: Optional[float] = None,
+    ) -> AsyncSandbox:
+        body = _create_body(
+            template=template,
+            env=env,
+            timeout_sec=timeout_sec,
+            vcpus=vcpus,
+            memory_mib=memory_mib,
+            disk_mib=disk_mib,
+            metadata=metadata,
+            preview_auth=preview_auth,
+            agent_auth=agent_auth,
+            egress=egress,
+        )
+        payload = await self._request_json_async(
+            "POST", "/v1/sandboxes", json_body=body, timeout=timeout
+        )
+        return AsyncSandbox(self, SandboxInfo.from_json(payload))
+
+    async def get(self, sandbox_id: str, *, timeout: Optional[float] = None) -> AsyncSandbox:
+        payload = await self._request_json_async(
+            "GET", _sandbox_path(sandbox_id), timeout=timeout
+        )
+        return AsyncSandbox(self, SandboxInfo.from_json(payload))
+
+    async def list(self, *, timeout: Optional[float] = None) -> List[AsyncSandbox]:
+        payload = await self._request_json_async("GET", "/v1/sandboxes", timeout=timeout)
+        if not isinstance(payload, list):
+            raise SafepitError("unexpected sandbox list response")
+        return [
+            AsyncSandbox(self, SandboxInfo.from_json(item)) for item in cast(List[object], payload)
+        ]
+
+    async def list_secrets(self, *, timeout: Optional[float] = None) -> List[SecretInfo]:
+        """The secrets a policy of this API key can name, without their values."""
+        return _secrets(await self._request_json_async("GET", "/v1/secrets", timeout=timeout))
+
+
+class Files:
+    """File operations of a synchronous Sandbox."""
+
+    def __init__(self, sandbox: "Sandbox") -> None:
+        self._sandbox = sandbox
+
+    def _base(self) -> str:
+        return _sandbox_path(self._sandbox.id, "/files")
+
+    def read(self, path: str, *, timeout: Optional[float] = None) -> bytes:
+        return self._sandbox._client._request_bytes_sync(
+            "GET", self._base(), params={"path": path}, timeout=timeout
+        )
+
+    def read_text(
+        self, path: str, *, encoding: str = "utf-8", timeout: Optional[float] = None
+    ) -> str:
+        return self.read(path, timeout=timeout).decode(encoding)
+
+    def write(
+        self,
+        path: str,
+        data: Union[bytes, bytearray, memoryview, str],
+        *,
+        mode: Optional[Union[str, int]] = None,
+        timeout: Optional[float] = None,
+    ) -> WriteResult:
+        raw: Union[bytes, bytearray, str]
+        if isinstance(data, str):
+            raw = _utf8(data)
+        else:
+            raw = bytes(data)
+        params = {"path": path}
+        if mode is not None:
+            params["mode"] = format(mode, "o") if isinstance(mode, int) else mode
+        payload = self._sandbox._client._request_json_sync(
+            "PUT", self._base(), raw_body=raw, params=params, timeout=timeout
+        )
+        return WriteResult.from_json(payload)
+
+    def list(self, path: str = ".", *, timeout: Optional[float] = None) -> List[FileEntry]:
+        payload = self._sandbox._client._request_json_sync(
+            "GET", self._base() + "/list", params={"path": path}, timeout=timeout
+        )
+        if not isinstance(payload, list):
+            raise SafepitError("unexpected file list response")
+        return [FileEntry.from_json(item) for item in cast(List[object], payload)]
+
+    def delete(self, path: str, *, timeout: Optional[float] = None) -> None:
+        self._sandbox._client._request_void_sync(
+            "DELETE", self._base(), params={"path": path}, timeout=timeout
+        )
+
+
+class AsyncFiles:
+    """File operations of an AsyncSandbox."""
+
+    def __init__(self, sandbox: "AsyncSandbox") -> None:
+        self._sandbox = sandbox
+
+    def _base(self) -> str:
+        return _sandbox_path(self._sandbox.id, "/files")
+
+    async def read(self, path: str, *, timeout: Optional[float] = None) -> bytes:
+        return await self._sandbox._client._request_bytes_async(
+            "GET", self._base(), params={"path": path}, timeout=timeout
+        )
+
+    async def read_text(
+        self, path: str, *, encoding: str = "utf-8", timeout: Optional[float] = None
+    ) -> str:
+        return (await self.read(path, timeout=timeout)).decode(encoding)
+
+    async def write(
+        self,
+        path: str,
+        data: Union[bytes, bytearray, memoryview, str],
+        *,
+        mode: Optional[Union[str, int]] = None,
+        timeout: Optional[float] = None,
+    ) -> WriteResult:
+        raw: Union[bytes, bytearray, str]
+        if isinstance(data, str):
+            raw = _utf8(data)
+        else:
+            raw = bytes(data)
+        params = {"path": path}
+        if mode is not None:
+            params["mode"] = format(mode, "o") if isinstance(mode, int) else mode
+        payload = await self._sandbox._client._request_json_async(
+            "PUT", self._base(), raw_body=raw, params=params, timeout=timeout
+        )
+        return WriteResult.from_json(payload)
+
+    async def list(self, path: str = ".", *, timeout: Optional[float] = None) -> List[FileEntry]:
+        payload = await self._sandbox._client._request_json_async(
+            "GET", self._base() + "/list", params={"path": path}, timeout=timeout
+        )
+        if not isinstance(payload, list):
+            raise SafepitError("unexpected file list response")
+        return [FileEntry.from_json(item) for item in cast(List[object], payload)]
+
+    async def delete(self, path: str, *, timeout: Optional[float] = None) -> None:
+        await self._sandbox._client._request_void_async(
+            "DELETE", self._base(), params={"path": path}, timeout=timeout
+        )
+
+
+class Sandbox:
+    """A sandbox handle; use it as a context manager to kill it on exit."""
+
+    def __init__(self, client: Client, info: SandboxInfo) -> None:
+        self._client = client
+        self._info = info
+        self._files = Files(self)
+
+    def __repr__(self) -> str:
+        return f"Sandbox(id={self._info.id!r}, state={self._info.state!r})"
+
+    @property
+    def info(self) -> SandboxInfo:
+        return self._info
+
+    @property
+    def id(self) -> str:
+        return self._info.id
+
+    @property
+    def template(self) -> str:
+        return self._info.template
+
+    @property
+    def node_id(self) -> str:
+        return self._info.node_id
+
+    @property
+    def runtime(self) -> str:
+        return self._info.runtime
+
+    @property
+    def state(self) -> str:
+        return self._info.state
+
+    @property
+    def created_at(self) -> datetime:
+        return self._info.created_at
+
+    @property
+    def updated_at(self) -> datetime:
+        return self._info.updated_at
+
+    @property
+    def expires_at(self) -> Optional[datetime]:
+        return self._info.expires_at
+
+    @property
+    def idle_pause_sec(self) -> int:
+        return self._info.idle_pause_sec
+
+    @property
+    def idle_delete_sec(self) -> int:
+        return self._info.idle_delete_sec
+
+    @property
+    def preview_auth(self) -> str:
+        return self._info.preview_auth
+
+    @property
+    def agent_auth(self) -> List[str]:
+        """The coding agents it was started signed in to."""
+        return self._info.agent_auth
+
+    @property
+    def metadata(self) -> dict[str, str]:
+        return self._info.metadata
+
+    @property
+    def files(self) -> Files:
+        return self._files
+
+    def _replace(self, payload: object) -> None:
+        self._info = SandboxInfo.from_json(payload)
+
+    def exec(
+        self,
+        cmd: Union[str, Sequence[str]],
+        *,
+        cwd: Optional[str] = None,
+        user: Optional[str] = None,
+        env: Optional[Mapping[str, str]] = None,
+        stdin: Optional[str] = None,
+        timeout_ms: Optional[int] = None,
+        background: bool = False,
+        check: bool = False,
+        timeout: Optional[float] = None,
+    ) -> ExecResult:
+        body = _exec_body(
+            cmd,
+            cwd=cwd,
+            user=user,
+            env=env,
+            stdin=stdin,
+            timeout_ms=timeout_ms,
+            background=True if background else None,
+        )
+        if timeout is None:
+            timeout = _exec_timeout(self._client._timeout_option, timeout_ms, background)
+        payload = self._client._request_json_sync(
+            "POST", _sandbox_path(self.id, "/exec"), json_body=body, timeout=timeout, whole=True
+        )
+        result = ExecResult.from_json(payload)
+        if check and not background and result.exit_code != 0:
+            raise ExecError(result.exit_code, result=result)
+        return result
+
+    def exec_stream(
+        self,
+        cmd: Union[str, Sequence[str]],
+        *,
+        cwd: Optional[str] = None,
+        user: Optional[str] = None,
+        env: Optional[Mapping[str, str]] = None,
+        stdin: Optional[str] = None,
+        timeout_ms: Optional[int] = None,
+        check: bool = False,
+        timeout: Optional[float] = None,
+    ) -> Generator[ExecEvent, None, None]:
+        body = _exec_body(cmd, cwd=cwd, user=user, env=env, stdin=stdin, timeout_ms=timeout_ms)
+        response = self._client._open_stream_sync(
+            _sandbox_path(self.id, "/exec"), json_body=body, timeout=timeout
+        )
+        parser = SSEParser()
+        try:
+            try:
+                for chunk in response.iter_bytes():
+                    for sse_event in parser.read(chunk):
+                        event = decode_exec_event(sse_event.event, sse_event.data)
+                        yield event
+                        if isinstance(event, ExitEvent):
+                            if check and event.exit_code != 0:
+                                raise ExecError(event.exit_code)
+                            return
+                for sse_event in parser.finish():
+                    event = decode_exec_event(sse_event.event, sse_event.data)
+                    yield event
+                    if isinstance(event, ExitEvent):
+                        if check and event.exit_code != 0:
+                            raise ExecError(event.exit_code)
+                        return
+            except httpx.TimeoutException:
+                raise TimeoutError("request timed out") from None
+            except httpx.HTTPError as exc:
+                raise ConnectionError(self._client._redact(f"request failed: {exc}")) from None
+            raise StreamError("exec stream ended without an exit event")
+        finally:
+            response.close()
+
+    def list_processes(self, *, timeout: Optional[float] = None) -> List[ProcessInfo]:
+        payload = self._client._request_json_sync(
+            "GET", _sandbox_path(self.id, "/procs"), timeout=timeout
+        )
+        if not isinstance(payload, list):
+            raise SafepitError("unexpected process list response")
+        return [ProcessInfo.from_json(item) for item in cast(List[object], payload)]
+
+    def kill_process(self, pid: int, *, timeout: Optional[float] = None) -> ProcessInfo:
+        payload = self._client._request_json_sync(
+            "POST",
+            _sandbox_path(self.id, f"/procs/{quote(str(pid), safe='')}/kill"),
+            timeout=timeout,
+        )
+        return ProcessInfo.from_json(payload)
+
+    def status(self, *, timeout: Optional[float] = None) -> GuestStatus:
+        payload = self._client._request_json_sync(
+            "GET", _sandbox_path(self.id, "/status"), timeout=timeout
+        )
+        return GuestStatus.from_json(payload)
+
+    def pause(self, *, timeout: Optional[float] = None) -> "Sandbox":
+        payload = self._client._request_json_sync(
+            "POST", _sandbox_path(self.id, "/pause"), timeout=timeout
+        )
+        self._replace(payload)
+        return self
+
+    def resume(self, *, timeout: Optional[float] = None) -> "Sandbox":
+        payload = self._client._request_json_sync(
+            "POST", _sandbox_path(self.id, "/resume"), timeout=timeout
+        )
+        self._replace(payload)
+        return self
+
+    def fork(
+        self,
+        metadata: Optional[Mapping[str, str]] = None,
+        *,
+        timeout: Optional[float] = None,
+    ) -> "Sandbox":
+        body: dict[str, object] = {}
+        if metadata is not None:
+            body["metadata"] = dict(metadata)
+        payload = self._client._request_json_sync(
+            "POST", _sandbox_path(self.id, "/fork"), json_body=body, timeout=timeout
+        )
+        return Sandbox(self._client, SandboxInfo.from_json(payload))
+
+    def set_egress(
+        self, policy: EgressPolicyInput, *, timeout: Optional[float] = None
+    ) -> None:
+        self._client._request_void_sync(
+            "PUT",
+            _sandbox_path(self.id, "/egress"),
+            json_body=egress_to_wire(policy),
+            timeout=timeout,
+        )
+
+    def get_egress(self, *, timeout: Optional[float] = None) -> EgressInfo:
+        payload = self._client._request_json_sync("GET", _sandbox_path(self.id, "/egress"), timeout=timeout)
+        return EgressInfo.from_json(payload)
+
+    def patch_egress(
+        self,
+        *,
+        allow_domains: Optional[Sequence[str]] = None,
+        credentials: Optional[Sequence[CredentialInput]] = None,
+        block_private: Optional[bool] = None,
+        upgrade_https: Optional[Sequence[str]] = None,
+        intercept_tls: Optional[bool] = None,
+        timeout: Optional[float] = None,
+    ) -> EgressInfo:
+        """Change only what is given; a list replaces the one the sandbox has.
+
+        Returns the policy after the change.
+        """
+        body = egress_patch_to_wire(allow_domains, credentials, block_private, upgrade_https, intercept_tls)
+        payload = self._client._request_json_sync(
+            "PATCH", _sandbox_path(self.id, "/egress"), json_body=body, timeout=timeout
+        )
+        return EgressInfo.from_json(payload)
+
+    def create_mcp_token(self, *, timeout: Optional[float] = None) -> MCPToken:
+        """Make a token that opens the MCP endpoint of this sandbox only.
+
+        Every call makes another one. It works until the sandbox is deleted,
+        the API key of this client is revoked, or it is revoked itself.
+        """
+        payload = self._client._request_json_sync(
+            "POST", _sandbox_path(self.id, "/mcp-token"), timeout=timeout
+        )
+        return MCPToken.from_json(payload)
+
+    def preview_url(self, port: int, *, timeout: Optional[float] = None) -> str:
+        payload = self._client._request_json_sync(
+            "GET",
+            _sandbox_path(self.id, f"/preview/{quote(str(port), safe='')}"),
+            timeout=timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise SafepitError("unexpected preview URL response")
+        url = cast(Mapping[str, object], payload).get("url")
+        if not isinstance(url, str) or url == "":
+            raise SafepitError("unexpected preview URL response")
+        return url
+
+    def kill(self, *, timeout: Optional[float] = None) -> None:
+        self._client._request_void_sync("DELETE", _sandbox_path(self.id), timeout=timeout)
+
+    def __enter__(self) -> "Sandbox":
+        return self
+
+    def __exit__(
+        self,
+        exc_type: Optional[Type[BaseException]],
+        exc: Optional[BaseException],
+        tb: Optional[TracebackType],
+    ) -> None:
+        try:
+            self.kill()
+        except NotFoundError:
+            pass
+
+
+class AsyncSandbox:
+    """An asyncio sandbox handle; use it as a context manager to kill it on exit."""
+
+    def __init__(self, client: AsyncClient, info: SandboxInfo) -> None:
+        self._client = client
+        self._info = info
+        self._files = AsyncFiles(self)
+
+    def __repr__(self) -> str:
+        return f"AsyncSandbox(id={self._info.id!r}, state={self._info.state!r})"
+
+    @property
+    def info(self) -> SandboxInfo:
+        return self._info
+
+    @property
+    def id(self) -> str:
+        return self._info.id
+
+    @property
+    def template(self) -> str:
+        return self._info.template
+
+    @property
+    def node_id(self) -> str:
+        return self._info.node_id
+
+    @property
+    def runtime(self) -> str:
+        return self._info.runtime
+
+    @property
+    def state(self) -> str:
+        return self._info.state
+
+    @property
+    def created_at(self) -> datetime:
+        return self._info.created_at
+
+    @property
+    def updated_at(self) -> datetime:
+        return self._info.updated_at
+
+    @property
+    def expires_at(self) -> Optional[datetime]:
+        return self._info.expires_at
+
+    @property
+    def idle_pause_sec(self) -> int:
+        return self._info.idle_pause_sec
+
+    @property
+    def idle_delete_sec(self) -> int:
+        return self._info.idle_delete_sec
+
+    @property
+    def preview_auth(self) -> str:
+        return self._info.preview_auth
+
+    @property
+    def agent_auth(self) -> List[str]:
+        """The coding agents it was started signed in to."""
+        return self._info.agent_auth
+
+    @property
+    def metadata(self) -> dict[str, str]:
+        return self._info.metadata
+
+    @property
+    def files(self) -> AsyncFiles:
+        return self._files
+
+    def _replace(self, payload: object) -> None:
+        self._info = SandboxInfo.from_json(payload)
+
+    async def exec(
+        self,
+        cmd: Union[str, Sequence[str]],
+        *,
+        cwd: Optional[str] = None,
+        user: Optional[str] = None,
+        env: Optional[Mapping[str, str]] = None,
+        stdin: Optional[str] = None,
+        timeout_ms: Optional[int] = None,
+        background: bool = False,
+        check: bool = False,
+        timeout: Optional[float] = None,
+    ) -> ExecResult:
+        body = _exec_body(
+            cmd,
+            cwd=cwd,
+            user=user,
+            env=env,
+            stdin=stdin,
+            timeout_ms=timeout_ms,
+            background=True if background else None,
+        )
+        if timeout is None:
+            timeout = _exec_timeout(self._client._timeout_option, timeout_ms, background)
+        payload = await self._client._request_json_async(
+            "POST", _sandbox_path(self.id, "/exec"), json_body=body, timeout=timeout, whole=True
+        )
+        result = ExecResult.from_json(payload)
+        if check and not background and result.exit_code != 0:
+            raise ExecError(result.exit_code, result=result)
+        return result
+
+    async def exec_stream(
+        self,
+        cmd: Union[str, Sequence[str]],
+        *,
+        cwd: Optional[str] = None,
+        user: Optional[str] = None,
+        env: Optional[Mapping[str, str]] = None,
+        stdin: Optional[str] = None,
+        timeout_ms: Optional[int] = None,
+        check: bool = False,
+        timeout: Optional[float] = None,
+    ) -> AsyncGenerator[ExecEvent, None]:
+        body = _exec_body(cmd, cwd=cwd, user=user, env=env, stdin=stdin, timeout_ms=timeout_ms)
+        response = await self._client._open_stream_async(
+            _sandbox_path(self.id, "/exec"), json_body=body, timeout=timeout
+        )
+        parser = SSEParser()
+        try:
+            try:
+                async for chunk in response.aiter_bytes():
+                    for sse_event in parser.read(chunk):
+                        event = decode_exec_event(sse_event.event, sse_event.data)
+                        yield event
+                        if isinstance(event, ExitEvent):
+                            if check and event.exit_code != 0:
+                                raise ExecError(event.exit_code)
+                            return
+                for sse_event in parser.finish():
+                    event = decode_exec_event(sse_event.event, sse_event.data)
+                    yield event
+                    if isinstance(event, ExitEvent):
+                        if check and event.exit_code != 0:
+                            raise ExecError(event.exit_code)
+                        return
+            except httpx.TimeoutException:
+                raise TimeoutError("request timed out") from None
+            except httpx.HTTPError as exc:
+                raise ConnectionError(self._client._redact(f"request failed: {exc}")) from None
+            raise StreamError("exec stream ended without an exit event")
+        finally:
+            await response.aclose()
+
+    async def list_processes(self, *, timeout: Optional[float] = None) -> List[ProcessInfo]:
+        payload = await self._client._request_json_async(
+            "GET", _sandbox_path(self.id, "/procs"), timeout=timeout
+        )
+        if not isinstance(payload, list):
+            raise SafepitError("unexpected process list response")
+        return [ProcessInfo.from_json(item) for item in cast(List[object], payload)]
+
+    async def kill_process(self, pid: int, *, timeout: Optional[float] = None) -> ProcessInfo:
+        payload = await self._client._request_json_async(
+            "POST",
+            _sandbox_path(self.id, f"/procs/{quote(str(pid), safe='')}/kill"),
+            timeout=timeout,
+        )
+        return ProcessInfo.from_json(payload)
+
+    async def status(self, *, timeout: Optional[float] = None) -> GuestStatus:
+        payload = await self._client._request_json_async(
+            "GET", _sandbox_path(self.id, "/status"), timeout=timeout
+        )
+        return GuestStatus.from_json(payload)
+
+    async def pause(self, *, timeout: Optional[float] = None) -> "AsyncSandbox":
+        payload = await self._client._request_json_async(
+            "POST", _sandbox_path(self.id, "/pause"), timeout=timeout
+        )
+        self._replace(payload)
+        return self
+
+    async def resume(self, *, timeout: Optional[float] = None) -> "AsyncSandbox":
+        payload = await self._client._request_json_async(
+            "POST", _sandbox_path(self.id, "/resume"), timeout=timeout
+        )
+        self._replace(payload)
+        return self
+
+    async def fork(
+        self,
+        metadata: Optional[Mapping[str, str]] = None,
+        *,
+        timeout: Optional[float] = None,
+    ) -> "AsyncSandbox":
+        body: dict[str, object] = {}
+        if metadata is not None:
+            body["metadata"] = dict(metadata)
+        payload = await self._client._request_json_async(
+            "POST", _sandbox_path(self.id, "/fork"), json_body=body, timeout=timeout
+        )
+        return AsyncSandbox(self._client, SandboxInfo.from_json(payload))
+
+    async def set_egress(
+        self, policy: EgressPolicyInput, *, timeout: Optional[float] = None
+    ) -> None:
+        await self._client._request_void_async(
+            "PUT",
+            _sandbox_path(self.id, "/egress"),
+            json_body=egress_to_wire(policy),
+            timeout=timeout,
+        )
+
+    async def get_egress(self, *, timeout: Optional[float] = None) -> EgressInfo:
+        payload = await self._client._request_json_async("GET", _sandbox_path(self.id, "/egress"), timeout=timeout)
+        return EgressInfo.from_json(payload)
+
+    async def patch_egress(
+        self,
+        *,
+        allow_domains: Optional[Sequence[str]] = None,
+        credentials: Optional[Sequence[CredentialInput]] = None,
+        block_private: Optional[bool] = None,
+        upgrade_https: Optional[Sequence[str]] = None,
+        intercept_tls: Optional[bool] = None,
+        timeout: Optional[float] = None,
+    ) -> EgressInfo:
+        """Change only what is given; a list replaces the one the sandbox has.
+
+        Returns the policy after the change.
+        """
+        body = egress_patch_to_wire(allow_domains, credentials, block_private, upgrade_https, intercept_tls)
+        payload = await self._client._request_json_async(
+            "PATCH", _sandbox_path(self.id, "/egress"), json_body=body, timeout=timeout
+        )
+        return EgressInfo.from_json(payload)
+
+    async def create_mcp_token(self, *, timeout: Optional[float] = None) -> MCPToken:
+        """Make a token that opens the MCP endpoint of this sandbox only.
+
+        Every call makes another one. It works until the sandbox is deleted,
+        the API key of this client is revoked, or it is revoked itself.
+        """
+        payload = await self._client._request_json_async(
+            "POST", _sandbox_path(self.id, "/mcp-token"), timeout=timeout
+        )
+        return MCPToken.from_json(payload)
+
+    async def preview_url(self, port: int, *, timeout: Optional[float] = None) -> str:
+        payload = await self._client._request_json_async(
+            "GET",
+            _sandbox_path(self.id, f"/preview/{quote(str(port), safe='')}"),
+            timeout=timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise SafepitError("unexpected preview URL response")
+        url = cast(Mapping[str, object], payload).get("url")
+        if not isinstance(url, str) or url == "":
+            raise SafepitError("unexpected preview URL response")
+        return url
+
+    async def kill(self, *, timeout: Optional[float] = None) -> None:
+        await self._client._request_void_async(
+            "DELETE", _sandbox_path(self.id), timeout=timeout
+        )
+
+    async def __aenter__(self) -> "AsyncSandbox":
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: Optional[Type[BaseException]],
+        exc: Optional[BaseException],
+        tb: Optional[TracebackType],
+    ) -> None:
+        try:
+            await self.kill()
+        except NotFoundError:
+            pass

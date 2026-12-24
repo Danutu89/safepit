@@ -1,0 +1,496 @@
+"""Public models and option helpers of the Safepit Python SDK."""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import List, Literal, Mapping, Optional, Sequence, Union, cast
+
+from .errors import SafepitError, StreamError
+
+
+def _object(value: object, what: str) -> Mapping[str, object]:
+    if not isinstance(value, Mapping):
+        raise SafepitError(f"unexpected {what} response")
+    return cast(Mapping[str, object], value)
+
+
+def _str(obj: Mapping[str, object], key: str, default: str = "") -> str:
+    value = obj.get(key)
+    return value if isinstance(value, str) else default
+
+
+def _int(obj: Mapping[str, object], key: str, default: int = 0) -> int:
+    value = obj.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) else default
+
+
+def _bool(obj: Mapping[str, object], key: str, default: bool = False) -> bool:
+    value = obj.get(key)
+    return value if isinstance(value, bool) else default
+
+
+def _opt_str(obj: Mapping[str, object], key: str) -> Optional[str]:
+    value = obj.get(key)
+    return value if isinstance(value, str) else None
+
+
+def _opt_int(obj: Mapping[str, object], key: str) -> Optional[int]:
+    value = obj.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _str_map(value: object) -> dict[str, str]:
+    out: dict[str, str] = {}
+    if not isinstance(value, Mapping):
+        return out
+    for key, item in cast(Mapping[object, object], value).items():
+        if isinstance(key, str) and isinstance(item, str):
+            out[key] = item
+    return out
+
+
+def _str_list(value: object) -> List[str]:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
+        return []
+    return [item for item in cast(Sequence[object], value) if isinstance(item, str)]
+
+
+_FRACTION_RE = re.compile(r"\.(\d+)([+-]\d\d:\d\d)$")
+
+
+def _parse_datetime(value: object, what: str) -> datetime:
+    if not isinstance(value, str):
+        raise SafepitError(f"unexpected {what} timestamp")
+    text = value
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    match = _FRACTION_RE.search(text)
+    if match is not None:
+        # Python 3.9's fromisoformat only accepts 3 or 6 fractional digits.
+        fraction = match.group(1)[:6].ljust(6, "0")
+        text = text[: match.start()] + "." + fraction + match.group(2)
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        raise SafepitError(f"invalid {what} timestamp") from None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _parse_opt_datetime(value: object, what: str) -> Optional[datetime]:
+    if value is None or value == "":
+        return None
+    return _parse_datetime(value, what)
+
+
+@dataclass(frozen=True)
+class Credential:
+    domain: str
+    header: str
+    value: str = field(repr=False)
+    # Plain http:// requests to the domain are refused unless this is True.
+    allow_http: bool = False
+
+    def to_wire(self) -> dict[str, object]:
+        out: dict[str, object] = {"domain": self.domain, "header": self.header, "value": self.value}
+        if self.allow_http:
+            out["allow_http"] = True
+        return out
+
+
+@dataclass(frozen=True)
+class SecretCredential:
+    """A credential the server keeps under a name (``sp secret set``).
+
+    Its domains, headers and value are on the server. It doesn't allow its
+    domains.
+    """
+
+    secret: str
+    # As in Credential; the server refuses it from an API key with a policy.
+    allow_http: bool = False
+
+    def to_wire(self) -> dict[str, object]:
+        out: dict[str, object] = {"secret": self.secret}
+        if self.allow_http:
+            out["allow_http"] = True
+        return out
+
+
+CredentialInput = Union[Credential, SecretCredential]
+
+
+@dataclass
+class EgressPolicy:
+    allow_domains: List[str] = field(default_factory=list)
+    credentials: Optional[Sequence[CredentialInput]] = None
+    # Private addresses are refused unless this is False; None leaves the default.
+    block_private: Optional[bool] = None
+    upgrade_https: Optional[List[str]] = None
+    intercept_tls: bool = False
+
+    def to_wire(self) -> dict[str, object]:
+        out: dict[str, object] = {"allow_domains": list(self.allow_domains)}
+        if self.credentials is not None:
+            out["credentials"] = [credential.to_wire() for credential in self.credentials]
+        if self.block_private is not None:
+            out["block_private"] = self.block_private
+        if self.upgrade_https is not None:
+            out["upgrade_https"] = list(self.upgrade_https)
+        if self.intercept_tls:
+            out["intercept_tls"] = True
+        return out
+
+
+EgressPolicyInput = Union[EgressPolicy, Mapping[str, object]]
+
+
+def egress_to_wire(policy: EgressPolicyInput) -> dict[str, object]:
+    if isinstance(policy, EgressPolicy):
+        return policy.to_wire()
+    out: dict[str, object] = {}
+    for key, value in policy.items():
+        if not isinstance(key, str):
+            continue
+        if key == "credentials" and isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+            creds: List[dict[str, object]] = []
+            for item in cast(Sequence[object], value):
+                if isinstance(item, (Credential, SecretCredential)):
+                    creds.append(item.to_wire())
+                elif isinstance(item, Mapping):
+                    entry: dict[str, object] = {}
+                    for ck, cv in cast(Mapping[object, object], item).items():
+                        if isinstance(ck, str):
+                            entry[ck] = cv
+                    creds.append(entry)
+            out["credentials"] = creds
+        elif key in ("allow_domains", "upgrade_https"):
+            out[key] = _str_list(value)
+        else:
+            out[key] = value
+    return out
+
+
+@dataclass(frozen=True)
+class CredentialInfo:
+    """A credential of a sandbox's policy. The server never gives its value back."""
+
+    domain: str
+    header: str
+    allow_http: bool = False
+
+
+def _credential_infos(value: object, what: str) -> List[CredentialInfo]:
+    items = (_object(raw, what) for raw in (value if isinstance(value, list) else []))
+    return [CredentialInfo(_str(item, "domain"), _str(item, "header"), _bool(item, "allow_http")) for item in items]
+
+
+@dataclass(frozen=True)
+class SecretInfo:
+    """A secret the server keeps, without its value: ``SecretCredential(name)`` uses it."""
+
+    name: str
+    #: Where its value goes.
+    bindings: List[CredentialInfo]
+    #: The variables that hold a placeholder in a sandbox that has it.
+    env: List[str]
+
+    @classmethod
+    def from_json(cls, data: object) -> "SecretInfo":
+        obj = _object(data, "secret")
+        return cls(_str(obj, "name"), _credential_infos(obj.get("bindings"), "secret"), _str_list(obj.get("env")))
+
+
+@dataclass(frozen=True)
+class EgressInfo:
+    """The egress policy a sandbox has."""
+
+    allow_domains: List[str]
+    credentials: List[CredentialInfo]
+    #: None: as the node does by default.
+    block_private: Optional[bool]
+    upgrade_https: List[str]
+    intercept_tls: bool
+
+    @classmethod
+    def from_json(cls, data: object) -> "EgressInfo":
+        obj = _object(data, "egress")
+        # A missing list must not read as "nothing is allowed".
+        if not isinstance(obj.get("allow_domains"), list):
+            raise SafepitError("unexpected egress response: missing allow_domains")
+        block_private = obj.get("block_private")
+        return cls(
+            allow_domains=_str_list(obj.get("allow_domains")),
+            credentials=_credential_infos(obj.get("credentials"), "egress"),
+            block_private=block_private if isinstance(block_private, bool) else None,
+            upgrade_https=_str_list(obj.get("upgrade_https")),
+            intercept_tls=_bool(obj, "intercept_tls"),
+        )
+
+
+def egress_patch_to_wire(
+    allow_domains: Optional[Sequence[str]],
+    credentials: Optional[Sequence[CredentialInput]],
+    block_private: Optional[bool],
+    upgrade_https: Optional[Sequence[str]],
+    intercept_tls: Optional[bool],
+) -> dict[str, object]:
+    """Holds only what was given: a missing field stays as it is."""
+    out: dict[str, object] = {}
+    for key, names in (("allow_domains", allow_domains), ("upgrade_https", upgrade_https)):
+        if isinstance(names, str):
+            raise TypeError(f"{key} must be a list of domains, not a string")
+        if names is not None:
+            out[key] = list(names)
+    if credentials is not None:
+        out["credentials"] = [credential.to_wire() for credential in credentials]
+    if block_private is not None:
+        out["block_private"] = block_private
+    if intercept_tls is not None:
+        out["intercept_tls"] = intercept_tls
+    return out
+
+
+@dataclass(frozen=True)
+class MCPToken:
+    """A token that opens ``/mcp/{sandbox_id}`` and nothing else."""
+
+    #: What ``sp key revoke`` takes.
+    id: str
+    #: The server keeps only its hash: it can't be read again.
+    token: str = field(repr=False)
+    sandbox_id: str
+
+    @classmethod
+    def from_json(cls, data: object) -> "MCPToken":
+        obj = _object(data, "MCP token")
+        out = cls(id=_str(obj, "id"), token=_str(obj, "token"), sandbox_id=_str(obj, "sandbox_id"))
+        for key in ("id", "token", "sandbox_id"):
+            if getattr(out, key) == "":
+                raise SafepitError(f"unexpected MCP token response: missing {key}")
+        return out
+
+
+@dataclass(frozen=True)
+class SandboxInfo:
+    id: str
+    template: str
+    node_id: str
+    runtime: str
+    #: ``creating``, ``running``, ``paused``, ``hibernated``, ``lost`` (its node
+    #: restarted without it, or it ended by itself; every use answers 410),
+    #: ``error`` or ``destroyed``. A newer server may send others.
+    state: str
+    created_at: datetime
+    updated_at: datetime
+    expires_at: Optional[datetime]
+    preview_auth: str
+    metadata: dict[str, str]
+    #: Paused after this many seconds without a call; 0 = as its node does.
+    idle_pause_sec: int = 0
+    #: Deleted for good after this many seconds without a call; 0 = never.
+    idle_delete_sec: int = 0
+    #: Why it is ``lost``; empty when the server doesn't know.
+    state_reason: str = ""
+    #: The coding agents it was started signed in to.
+    agent_auth: List[str] = field(default_factory=list)
+
+    @classmethod
+    def from_json(cls, data: object) -> "SandboxInfo":
+        obj = _object(data, "sandbox")
+        sandbox_id = _str(obj, "id")
+        if sandbox_id == "":
+            raise SafepitError("unexpected sandbox response: missing id")
+        return cls(
+            id=sandbox_id,
+            template=_str(obj, "template"),
+            node_id=_str(obj, "node_id"),
+            runtime=_str(obj, "runtime"),
+            state=_str(obj, "state"),
+            created_at=_parse_datetime(obj.get("created_at"), "sandbox created_at"),
+            updated_at=_parse_datetime(obj.get("updated_at"), "sandbox updated_at"),
+            expires_at=_parse_opt_datetime(obj.get("expires_at"), "sandbox expires_at"),
+            preview_auth=_str(obj, "preview_auth", "public"),
+            metadata=_str_map(obj.get("metadata")),
+            idle_pause_sec=_int(obj, "idle_pause_sec"),
+            idle_delete_sec=_int(obj, "idle_delete_sec"),
+            state_reason=_str(obj, "state_reason"),
+            agent_auth=_str_list(obj.get("agent_auth")),
+        )
+
+
+@dataclass(frozen=True)
+class ExecResult:
+    exit_code: int
+    stdout: str
+    stderr: str
+    duration_ms: int
+    timed_out: bool = False
+    pid: Optional[int] = None
+    error: Optional[str] = None
+    truncated: bool = False
+    """The output went over the server's limit (8 MiB per stream) and was cut."""
+
+    @classmethod
+    def from_json(cls, data: object) -> "ExecResult":
+        obj = _object(data, "exec")
+        exit_code = obj.get("exit_code")
+        # A missing code must not read as 0, which is a success.
+        if not isinstance(exit_code, int) or isinstance(exit_code, bool):
+            raise SafepitError("unexpected exec response: missing exit_code")
+        return cls(
+            exit_code=exit_code,
+            stdout=_str(obj, "stdout"),
+            stderr=_str(obj, "stderr"),
+            duration_ms=_int(obj, "duration_ms"),
+            timed_out=_bool(obj, "timed_out"),
+            pid=_opt_int(obj, "pid"),
+            error=_opt_str(obj, "error"),
+            truncated=_bool(obj, "truncated"),
+        )
+
+
+@dataclass(frozen=True)
+class WriteResult:
+    path: str
+    size: int
+
+    @classmethod
+    def from_json(cls, data: object) -> "WriteResult":
+        obj = _object(data, "file write")
+        return cls(path=_str(obj, "path"), size=_int(obj, "size"))
+
+
+@dataclass(frozen=True)
+class FileEntry:
+    name: str
+    path: str
+    size: int
+    mode: str
+    is_dir: bool
+    mod_time: datetime
+
+    @classmethod
+    def from_json(cls, data: object) -> "FileEntry":
+        obj = _object(data, "file entry")
+        return cls(
+            name=_str(obj, "name"),
+            path=_str(obj, "path"),
+            size=_int(obj, "size"),
+            mode=_str(obj, "mode"),
+            is_dir=_bool(obj, "is_dir"),
+            mod_time=_parse_datetime(obj.get("mod_time"), "file mod_time"),
+        )
+
+
+@dataclass(frozen=True)
+class ProcessInfo:
+    pid: int
+    cmd: List[str]
+    started_at: datetime
+    running: bool
+    exit_code: int
+
+    @classmethod
+    def from_json(cls, data: object) -> "ProcessInfo":
+        obj = _object(data, "process")
+        return cls(
+            pid=_int(obj, "pid"),
+            cmd=_str_list(obj.get("cmd")),
+            started_at=_parse_datetime(obj.get("started_at"), "process started_at"),
+            running=_bool(obj, "running"),
+            exit_code=_int(obj, "exit_code"),
+        )
+
+
+@dataclass(frozen=True)
+class GuestStatus:
+    in_flight: int
+    background: int
+    uptime_ms: int
+    last_activity: datetime
+    version: str
+
+    @classmethod
+    def from_json(cls, data: object) -> "GuestStatus":
+        obj = _object(data, "status")
+        return cls(
+            in_flight=_int(obj, "in_flight"),
+            background=_int(obj, "background"),
+            uptime_ms=_int(obj, "uptime_ms"),
+            last_activity=_parse_datetime(obj.get("last_activity"), "status last_activity"),
+            version=_str(obj, "version"),
+        )
+
+
+@dataclass(frozen=True)
+class StdoutEvent:
+    data: str
+    type: Literal["stdout"] = field(default="stdout", init=False)
+
+
+@dataclass(frozen=True)
+class StderrEvent:
+    data: str
+    type: Literal["stderr"] = field(default="stderr", init=False)
+
+
+@dataclass(frozen=True)
+class ErrorEvent:
+    data: str
+    type: Literal["error"] = field(default="error", init=False)
+
+
+@dataclass(frozen=True)
+class ExitEvent:
+    exit_code: int = 0
+    type: Literal["exit"] = field(default="exit", init=False)
+
+
+ExecEvent = Union[StdoutEvent, StderrEvent, ErrorEvent, ExitEvent]
+
+
+def no_constant(name: str) -> object:
+    raise ValueError(f"{name} is not JSON")
+
+
+def whole_text(text: str) -> str:
+    """JSON can spell half of a character, which is not text and cannot be printed."""
+    return re.sub("[\ud800-\udfff]", "\ufffd", text)
+
+
+def decode_exec_event(event_name: Optional[str], data: str) -> ExecEvent:
+    """Read one event's data, a JSON object; the type falls back to the event name.
+
+    The errors never quote the data: it may hold the API key.
+    """
+    try:
+        parsed: object = json.loads(data, parse_constant=no_constant)
+    except (ValueError, RecursionError):
+        raise StreamError("invalid exec event: not JSON") from None
+    if not isinstance(parsed, dict):
+        raise StreamError("invalid exec event: not an object")
+    fields = cast(Mapping[str, object], parsed)
+    kind, output, code = fields.get("type"), fields.get("data"), fields.get("exit_code")
+    if (
+        not isinstance(kind, (str, type(None)))
+        or not isinstance(output, (str, type(None)))
+        or not isinstance(code, (int, type(None)))
+        or isinstance(code, bool)
+    ):
+        raise StreamError("invalid exec event: a field has the wrong type")
+    name = kind or event_name
+    text = whole_text(output or "")
+    if name == "stdout":
+        return StdoutEvent(text)
+    if name == "stderr":
+        return StderrEvent(text)
+    if name == "error":
+        return ErrorEvent(text)
+    if name == "exit":
+        return ExitEvent(code or 0)
+    raise StreamError("unknown exec event type")

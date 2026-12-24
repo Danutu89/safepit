@@ -1,0 +1,40 @@
+# sp node: joins the gateway over an outbound tunnel (no inbound port).
+# Configuration (0600, contains the join token): /etc/safepit/node.env
+#
+# SAFEPIT_GATEWAY_URL and SAFEPIT_JOIN_TOKEN come from the environment file; the
+# join token is never passed on the command line.
+[Unit]
+Description=sp node (sp join)
+Documentation=https://github.com/Danutu89/safepit
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Default for env files without it; the env file overrides it.
+Environment=SAFEPIT_EXTRA_ARGS=
+EnvironmentFile=/etc/safepit/node.env
+ExecStart=/usr/local/bin/sp join --data-dir=${SAFEPIT_DATA_DIR} --runtime=${SAFEPIT_RUNTIME} --id=${SAFEPIT_NODE_ID} --snapshots=${SAFEPIT_SNAPSHOTS} $SAFEPIT_EXTRA_ARGS
+# Graceful shutdown lets Safepit stop its sandboxes and close node tunnels.
+TimeoutStopSec=45s
+Restart=on-failure
+RestartSec=2s
+LimitNOFILE=1048576
+TasksMax=infinity
+KillMode=mixed
+
+# Hardening left out because the runtimes need it:
+# - NoNewPrivileges: runsc sets up user namespaces and mappings.
+# - PrivateDevices/DevicePolicy: Firecracker needs /dev/kvm.
+# - ProtectSystem/ProtectHome/ReadOnlyPaths: rootfs copies and snapshots live
+#   in SAFEPIT_DATA_DIR, which may be anywhere; runsc writes under /run.
+# - ProtectControlGroups/ProtectKernelTunables: runsc and Firecracker's jailer
+#   create cgroups, runsc touches /proc/sys.
+# - SystemCallFilter/RestrictNamespaces/RestrictAddressFamilies: VMMs and the
+#   gVisor Sentry use namespaces, ioctls and io_uring.
+# - User=: the jailer needs root to give each VMM its own chroot, user and
+#   cgroup (outside this unit's cgroup), and gVisor needs a tmpfs mount per
+#   sandbox.
+
+[Install]
+WantedBy=multi-user.target

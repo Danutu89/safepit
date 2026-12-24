@@ -1,0 +1,490 @@
+// Command Safepit is the single binary of the platform:
+//
+//	sp server                 gateway + node on this machine (single VPS, dev)
+//	sp server --role=gateway  control plane only (k3s Deployment)
+//	sp server --role=node     node only (k3s DaemonSet, direct mode)
+//	sp join <url>             add this machine as a node (outbound tunnel, no open port)
+//	sp run -- <cmd...>        one-shot: start everything locally, run cmd in a fresh sandbox
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/Danutu89/safepit/internal/app"
+	"github.com/Danutu89/safepit/internal/client"
+	"github.com/Danutu89/safepit/internal/proto"
+	"github.com/Danutu89/safepit/internal/runtime"
+	buildversion "github.com/Danutu89/safepit/internal/version"
+)
+
+// A var of its own, so that tests can be another version.
+var version = buildversion.Version
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+		os.Exit(2)
+	}
+	var err error
+	switch os.Args[1] {
+	case "server":
+		err = cmdServer(os.Args[2:])
+	case "join":
+		err = cmdJoin(os.Args[2:])
+	case "token":
+		err = cmdToken(os.Args[2:])
+	case "key":
+		err = cmdKey(os.Args[2:])
+	case "secret":
+		err = cmdSecret(os.Args[2:])
+	case "node":
+		err = cmdNode(os.Args[2:])
+	case "doctor":
+		err = cmdDoctor(os.Args[2:])
+	case "login":
+		err = cmdLogin(os.Args[2:])
+	case "agent":
+		err = cmdAgent(os.Args[2:])
+	case "create":
+		err = cmdCreate(os.Args[2:])
+	case "ls":
+		err = cmdLs(os.Args[2:])
+	case "exec":
+		var code int
+		code, err = cmdExec(os.Args[2:])
+		if err == nil && code != 0 {
+			os.Exit(code)
+		}
+	case "shell":
+		var code int
+		code, err = cmdShell(os.Args[2:])
+		if err == nil && code != 0 {
+			os.Exit(code)
+		}
+	case "desktop":
+		err = cmdDesktop(os.Args[2:])
+	case "tunnel":
+		err = cmdTunnel(os.Args[2:])
+	case "ssh-config":
+		err = cmdSSHConfig(os.Args[2:])
+	case "cp":
+		err = cmdCp(os.Args[2:])
+	case "firewall":
+		err = cmdFirewall(os.Args[2:])
+	case "rm":
+		err = cmdRm(os.Args[2:])
+	case "run":
+		var code int
+		code, err = cmdRun(os.Args[2:])
+		if err == nil {
+			os.Exit(code)
+		}
+	case "upgrade", "update":
+		err = cmdUpgrade(os.Args[2:])
+	case "version", "--version", "-v":
+		fmt.Println("safepit", version)
+	case "help", "-h", "--help":
+		usage()
+	default:
+		fmt.Fprintf(os.Stderr, "sp: unknown command %q\n\n", os.Args[1])
+		usage()
+		os.Exit(2)
+	}
+	if err != nil {
+		printError(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+// printError escapes what a server or a node put in the error. Joined errors
+// stay one per line.
+func printError(w io.Writer, err error) {
+	lines := strings.Split(err.Error(), "\n")
+	for i, l := range lines {
+		lines[i] = sanitizeCell(l)
+	}
+	fmt.Fprintln(w, "sp:", strings.Join(lines, "\n"))
+}
+
+func usage() {
+	fmt.Fprint(os.Stderr, `Safepit - sandboxes for AI agents
+
+Usage:
+  sp server [flags]              run gateway + node (or one role with --role)
+  sp join <gateway-url>          add this machine as a node (join token in SAFEPIT_JOIN_TOKEN)
+  sp key create|ls|set|revoke    manage API keys and their limits in the local store
+  sp secret set|ls|rm            manage the secrets that sandboxes use without seeing them
+  sp token create|ls|revoke      manage join tokens in the local store
+  sp node ls|rotate|revoke       manage node tokens in the local store
+  sp doctor [flags]              check this host for a production runtime
+  sp login [--url URL]           save and check an API key
+  sp agent login|ls|logout       log in to coding agents with a subscription
+  sp create [flags]              create a sandbox (prints its id)
+  sp ls [--json | -q]            list your sandboxes
+  sp exec [flags] <id> -- <cmd>  run a command in a sandbox (-it: in a terminal)
+  sp shell [flags] <id>          open a shell in a sandbox
+  sp desktop [flags] <id>        start the desktop of a sandbox and print its link
+  sp tunnel [flags] <id> <port>  connect stdin/stdout to a port of a sandbox (an ssh ProxyCommand)
+  sp ssh-config [--install]      make <id>.safepit an SSH host (ssh, VS Code, Cursor, Zed)
+  sp cp [-r] <src> <dst>         copy files to/from a sandbox (<id>:/path)
+  sp firewall get|set <id>       show or change what a sandbox may reach
+  sp rm <id>...                  destroy sandboxes
+  sp run [flags] -- <cmd...>     run a command in a throwaway local sandbox
+  sp upgrade [--check] [version] replace this sp with the latest release or the given one
+  sp version
+
+Run "sp <command> -h" for flags.
+`)
+}
+
+func defaultDataDir() string {
+	if d := os.Getenv("SAFEPIT_DATA_DIR"); d != "" {
+		return d
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ".safepit"
+	}
+	return filepath.Join(home, ".safepit")
+}
+
+type commonFlags struct {
+	runtime     *string
+	noJailer    *bool
+	noSnapshots *bool
+	bootTimeout *time.Duration
+	dataDir     *string
+	idle        *time.Duration
+	hibernate   *time.Duration
+	verbose     *bool
+	egressAllow *string
+	egressPriv  *bool
+	capacity    *int
+	nodeID      *string
+	joinToken   *string
+	advertise   *string
+	listen      *string
+	publicURL   *string
+	domain      *string
+	storeKind   *string
+	role        *string
+	gatewayURL  *string
+	snapshots   *string
+}
+
+func addNodeFlags(fs *flag.FlagSet, c *commonFlags) {
+	c.runtime = fs.String("runtime", "auto", "auto | firecracker | gvisor | local")
+	noJailer, _ := strconv.ParseBool(os.Getenv("SAFEPIT_NO_JAILER"))
+	c.noJailer = fs.Bool("no-jailer", noJailer, "run Firecracker without its jailer: no chroot, no user per VM, no cgroup limits (default: refuse to start when the jailer can't be used)")
+	hideEnv(fs, "no-jailer", "SAFEPIT_NO_JAILER")
+	c.noSnapshots = fs.Bool("no-template-snapshots", false, "boot every microVM instead of restoring a snapshot of its template (Firecracker)")
+	c.bootTimeout = fs.Duration("boot-timeout", runtime.DefaultBootTimeout, "how long a starting microVM may take to answer; raise it on a machine that starts many at once")
+	c.egressPriv = fs.Bool("egress-allow-private", false, "let the sandboxes on this machine reach private addresses (10.0.0.0/8, 192.168.0.0/16...) when their egress policy doesn't say block_private")
+	c.dataDir = fs.String("data-dir", defaultDataDir(), "state, snapshots and sandboxes")
+	c.idle = fs.Duration("idle-timeout", 5*time.Minute, "auto-pause after this long idle (0 = never)")
+	c.hibernate = fs.Duration("hibernate-after", 30*time.Minute, "snapshot paused sandboxes to disk after (0 = never)")
+	c.capacity = fs.Int("capacity", 0, "max sandboxes on this node (0 = unlimited)")
+	c.nodeID = fs.String("id", "", "node id (default: hostname)")
+	c.snapshots = fs.String("snapshots", "", "snapshot store: disk:<dir> (default <data-dir>/snapshots) or s3://bucket/prefix?endpoint=…&region=…")
+	c.verbose = fs.Bool("v", false, "debug logs")
+}
+
+// hideEnv is for a flag whose default comes from the environment variable env:
+// the help names the variable instead of printing its value, which may be a
+// secret. The value itself stays the flag's default.
+func hideEnv(fs *flag.FlagSet, name, env string) {
+	f := fs.Lookup(name)
+	f.DefValue = ""
+	f.Usage += " (env $" + env + ")"
+}
+
+func logger(verbose bool) *slog.Logger {
+	lvl := slog.LevelInfo
+	if verbose {
+		lvl = slog.LevelDebug
+	}
+	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl}))
+}
+
+func egressPolicy(allow string, allowPrivate bool) *proto.EgressPolicy {
+	if allow == "" {
+		return nil
+	}
+	var domains []string
+	for _, d := range strings.Split(allow, ",") {
+		if d = strings.TrimSpace(d); d != "" {
+			domains = append(domains, d)
+		}
+	}
+	p := &proto.EgressPolicy{AllowDomains: domains}
+	if allowPrivate {
+		p.BlockPrivate = new(bool) // false
+	}
+	return p
+}
+
+func cmdServer(args []string) error {
+	fs := flag.NewFlagSet("server", flag.ExitOnError)
+	var c commonFlags
+	addNodeFlags(fs, &c)
+	c.role = fs.String("role", "all", "all | gateway | node")
+	c.listen = fs.String("listen", ":8080", "listen address (gateway; node in direct mode)")
+	c.publicURL = fs.String("public-url", "", "public URL of the gateway (default http://localhost:<port>, or the --listen address if localhost does not reach it)")
+	c.domain = fs.String("domain", "localhost", "preview domain: <port>-<id>.safepit.<domain>")
+	previewDNS := fs.String("preview-dns", "", "private IP:port on which to answer DNS queries for the preview hosts with that IP, for split DNS in a VPN (UDP; needs --domain; default off)")
+	c.joinToken = fs.String("join-token", os.Getenv("SAFEPIT_JOIN_TOKEN"), "token nodes join with (default: random)")
+	hideEnv(fs, "join-token", "SAFEPIT_JOIN_TOKEN")
+	c.storeKind = fs.String("store", "", "store DSN: sqlite:<path> (default <data-dir>/safepit.db) | file | memory | postgres://…")
+	previewSecret := fs.String("preview-secret", os.Getenv("SAFEPIT_PREVIEW_SECRET"), "HMAC secret for preview tokens (default: generated and persisted in <data-dir>/preview-secret)")
+	hideEnv(fs, "preview-secret", "SAFEPIT_PREVIEW_SECRET")
+	reaperInterval := fs.Duration("reaper-interval", 30*time.Second, "how often the timeout_sec reaper destroys expired sandboxes (0 = the default)")
+	rateLimit := fs.Float64("rate-limit", 0, "per-API-key request rate limit in req/s, from 0.001 to 1000000 (0 = off)")
+	rateBurst := fs.Int("rate-burst", 0, "per-API-key token bucket burst, up to 1000000 and to a day of --rate-limit, which it needs (0 = ceil(rate-limit), at least 1)")
+	maxPerOwner := fs.Int("max-sandboxes-per-owner", 0, "max live sandboxes per owner (0 = unlimited, 429 above it)")
+	ha := fs.Bool("ha", false, "run as an HA gateway replica on a shared SQL store (gateway/all roles; shared leases, quota, rate limit and node relay)")
+	reusePort := fs.Bool("reuse-port", false, "SO_REUSEPORT on the gateway listener: several gateway processes bind the same --listen port (linux/darwin)")
+	shutdownTimeout := fs.Duration("shutdown-timeout", 30*time.Second, "graceful shutdown: how long to drain in-flight requests (0 = don't wait)")
+	tlsMode := fs.String("tls", "auto", "TLS mode: auto | acme | files | off (auto: files if --tls-cert/--tls-key; acme if a real --domain without explicit --listen/--public-url; else off)")
+	tlsCert := fs.String("tls-cert", "", "files mode: certificate PEM (hot-reloaded)")
+	tlsKey := fs.String("tls-key", "", "files mode: private key PEM (hot-reloaded)")
+	tlsPreviewCert := fs.String("tls-preview-cert", "", "wildcard preview certificate PEM for <port>-<id>.safepit.<domain> (hot-reloaded)")
+	tlsPreviewKey := fs.String("tls-preview-key", "", "wildcard preview private key PEM")
+	tlsPreviewACME := fs.Bool("tls-preview-acme", false, "acme: issue per-host preview certificates (only live sandboxes with preview_auth=token; CT logs expose the id)")
+	joinTokenTTL := fs.Duration("join-token-ttl", 24*time.Hour, "expiry of the auto-generated join token (0 = no expiry)")
+	nodeTokenTTL := fs.Duration("node-token-ttl", 168*time.Hour, "rotate node tokens older than this (0 = off)")
+	acmeEmail := fs.String("acme-email", "", "acme: account email")
+	acmeDirectory := fs.String("acme-directory", "", "acme: directory URL (e.g. Let's Encrypt staging)")
+	c.egressAllow = fs.String("egress-allow", "", "default egress allowlist, comma-separated (\"*\" = everything; empty = deny)")
+	c.gatewayURL = fs.String("gateway-url", os.Getenv("SAFEPIT_GATEWAY_URL"), "role=node: gateway URL")
+	hideEnv(fs, "gateway-url", "SAFEPIT_GATEWAY_URL")
+	c.advertise = fs.String("advertise-url", os.Getenv("SAFEPIT_ADVERTISE_URL"), "role=node: URL the gateway dials (direct mode)")
+	hideEnv(fs, "advertise-url", "SAFEPIT_ADVERTISE_URL")
+	fs.Parse(args)
+	if err := noMoreArgs(fs, fs.Args()); err != nil {
+		return err
+	}
+	if *shutdownTimeout < 0 {
+		return fmt.Errorf("--shutdown-timeout %v: must not be negative (0 = don't wait)", *shutdownTimeout)
+	}
+	if *c.storeKind == "" {
+		*c.storeKind = "sqlite:" + filepath.Join(*c.dataDir, "safepit.db")
+	}
+	listenSet, publicURLSet := false, false
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "listen":
+			listenSet = true
+		case "public-url":
+			publicURLSet = true
+		}
+	})
+	resolvedTLS, err := app.ResolveTLSMode(*tlsMode, *tlsCert, *tlsKey, *c.domain, listenSet, publicURLSet)
+	if err != nil {
+		return err
+	}
+	if *c.role == "node" && *c.gatewayURL != "" {
+		if err := checkGatewayURL(*c.gatewayURL); err != nil {
+			return err
+		}
+	}
+	public := *c.publicURL
+	if public == "" && *c.role != "node" && resolvedTLS != app.TLSModeACME {
+		scheme := "http"
+		if resolvedTLS == app.TLSModeFiles {
+			scheme = "https"
+		}
+		if localhostReaches(*c.listen, net.DefaultResolver.LookupHost) {
+			public = defaultPublicURL(scheme, *c.listen)
+		}
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	a, err := app.Start(ctx, app.Config{
+		Role:                 *c.role,
+		Listen:               *c.listen,
+		PublicURL:            public,
+		DataDir:              *c.dataDir,
+		Store:                *c.storeKind,
+		Domain:               *c.domain,
+		PreviewDNS:           *previewDNS,
+		Runtime:              *c.runtime,
+		NoJailer:             *c.noJailer,
+		NoTemplateSnapshots:  *c.noSnapshots,
+		BootTimeout:          *c.bootTimeout,
+		JoinToken:            *c.joinToken,
+		JoinTokenTTL:         *joinTokenTTL,
+		NodeTokenTTL:         *nodeTokenTTL,
+		GatewayURL:           *c.gatewayURL,
+		AdvertiseURL:         *c.advertise,
+		NodeID:               *c.nodeID,
+		Capacity:             *c.capacity,
+		IdleTimeout:          *c.idle,
+		HibernateAfter:       *c.hibernate,
+		Snapshots:            *c.snapshots,
+		PreviewSecret:        *previewSecret,
+		ReaperInterval:       *reaperInterval,
+		RateLimit:            *rateLimit,
+		RateBurst:            *rateBurst,
+		MaxSandboxesPerOwner: *maxPerOwner,
+		DefaultEgress:        egressPolicy(*c.egressAllow, false),
+		EgressAllowPrivate:   *c.egressPriv,
+		HA:                   *ha,
+		ReusePort:            *reusePort,
+		TLS:                  resolvedTLS,
+		TLSCert:              *tlsCert,
+		TLSKey:               *tlsKey,
+		TLSPreviewCert:       *tlsPreviewCert,
+		TLSPreviewKey:        *tlsPreviewKey,
+		TLSPreviewACME:       *tlsPreviewACME,
+		ACMEEmail:            *acmeEmail,
+		ACMEDirectory:        *acmeDirectory,
+		ListenExplicit:       listenSet,
+		PublicURLExplicit:    publicURLSet,
+		Logger:               logger(*c.verbose),
+	})
+	if err != nil {
+		return err
+	}
+	defer a.Close()
+	printServerInfo(os.Stderr, a, keyCreateCommand(*c.dataDir, *c.storeKind))
+	<-ctx.Done()
+	fmt.Fprintln(os.Stderr, "sp: shutting down")
+	sctx, cancel := context.WithTimeout(context.Background(), *shutdownTimeout)
+	defer cancel()
+	if err := a.Shutdown(sctx); err != nil {
+		return fmt.Errorf("shutdown: %w", err)
+	}
+	return nil
+}
+
+// defaultPublicURL is http://localhost:<port> for a gateway that localhost
+// reaches. For any other --listen it is "": app uses the address it bound.
+func defaultPublicURL(scheme, listen string) string {
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return ""
+	}
+	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+		return ""
+	}
+	if ip := net.ParseIP(host); host != "" && host != "localhost" && host != "127.0.0.1" && host != "::1" && (ip == nil || !ip.IsUnspecified()) {
+		return ""
+	}
+	return scheme + "://localhost:" + port
+}
+
+// localhostReaches reports whether the name localhost leads to listen. It is
+// asked only about ::1: many Linux machines give localhost just 127.0.0.1,
+// where a gateway on ::1 doesn't answer.
+func localhostReaches(listen string, lookup func(context.Context, string) ([]string, error)) bool {
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil {
+		return true
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || ip.To4() != nil || !ip.IsLoopback() {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	addrs, err := lookup(ctx, "localhost")
+	return err == nil && slices.ContainsFunc(addrs, func(a string) bool { return ip.Equal(net.ParseIP(a)) })
+}
+
+// printServerInfo tells the operator what started and how to use it. The join
+// token goes in the environment of the printed command: every process of the
+// machine can read arguments. keyCreate is the command that makes an API key.
+func printServerInfo(w io.Writer, a *app.App, keyCreate string) {
+	if a.URL != "" {
+		fmt.Fprintf(w, "Safepit %s: gateway on %s\n", version, a.URL)
+	}
+	if a.Node != nil {
+		fmt.Fprintf(w, "  node:      %s\n", a.Node.ID())
+	}
+	if a.APIKey != "" {
+		fmt.Fprintf(w, "  API key:   %s\n", a.APIKey)
+		fmt.Fprintf(w, "  try:      curl -s -H 'Authorization: Bearer %s' -X POST %s/v1/sandboxes\n", a.APIKey, a.URL)
+	} else if a.APIKeysRevoked {
+		fmt.Fprintf(w, "  API key:   none active, all were revoked; make one: %s\n", keyCreate)
+	} else if a.ExistingAPIKey {
+		fmt.Fprintf(w, "  API key:   already in the store (shown once, when it was made); make another: %s\n", keyCreate)
+	}
+	if a.JoinToken != "" {
+		fmt.Fprintf(w, "  add a VPS: SAFEPIT_JOIN_TOKEN=%s sp join %s\n", a.JoinToken, a.URL)
+	}
+}
+
+// checkGatewayURL refuses a URL that a node can't join, before it is printed
+// or logged. A password in it is not used: the join token takes its place.
+func checkGatewayURL(url string) error {
+	if _, err := client.NormalizeURL(url); err != nil {
+		return fmt.Errorf("gateway URL: %w", err)
+	}
+	return nil
+}
+
+func cmdJoin(args []string) error {
+	fs := flag.NewFlagSet("join", flag.ExitOnError)
+	var c commonFlags
+	addNodeFlags(fs, &c)
+	c.joinToken = fs.String("token", os.Getenv("SAFEPIT_JOIN_TOKEN"), "join token printed by `sp server`")
+	hideEnv(fs, "token", "SAFEPIT_JOIN_TOKEN")
+	c.advertise = fs.String("advertise-url", "", "direct mode: URL the gateway dials (default: outbound tunnel)")
+	c.listen = fs.String("listen", ":7070", "direct mode listen address")
+	url, err := parseOneArg(fs, args)
+	if err != nil {
+		// Not repeated: it may be the join token.
+		return errors.New("join: unexpected argument: give only the gateway URL and, before or after it, all the flags; the join token goes in SAFEPIT_JOIN_TOKEN")
+	}
+	if url == "" {
+		url = os.Getenv("SAFEPIT_GATEWAY_URL")
+	}
+	if url == "" || *c.joinToken == "" {
+		return errors.New("usage: SAFEPIT_JOIN_TOKEN=<token> sp join <gateway-url> (the URL may also come from SAFEPIT_GATEWAY_URL)")
+	}
+	if err := checkGatewayURL(url); err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	a, err := app.Start(ctx, app.Config{
+		Role:                "node",
+		DataDir:             *c.dataDir,
+		Runtime:             *c.runtime,
+		NoJailer:            *c.noJailer,
+		NoTemplateSnapshots: *c.noSnapshots,
+		BootTimeout:         *c.bootTimeout,
+		EgressAllowPrivate:  *c.egressPriv,
+		GatewayURL:          url,
+		JoinToken:           *c.joinToken,
+		AdvertiseURL:        *c.advertise,
+		Listen:              *c.listen,
+		NodeID:              *c.nodeID,
+		Capacity:            *c.capacity,
+		IdleTimeout:         *c.idle,
+		HibernateAfter:      *c.hibernate,
+		Snapshots:           *c.snapshots,
+		Logger:              logger(*c.verbose),
+	})
+	if err != nil {
+		return err
+	}
+	defer a.Close()
+	fmt.Fprintf(os.Stderr, "sp: node %s joined %s\n", a.Node.ID(), url)
+	<-ctx.Done()
+	return nil
+}

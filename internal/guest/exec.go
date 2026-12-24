@@ -1,0 +1,501 @@
+package guest
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+	"unicode/utf8"
+
+	"github.com/Danutu89/safepit/internal/proto"
+)
+
+const (
+	// maxOutput bounds captured stdout/stderr of a non-streaming exec.
+	maxOutput = 8 << 20
+	// waitDelay is how long what a command left behind may keep its output open
+	// after it exits (or was killed): a grandchild cannot hang an exec forever.
+	// It doesn't limit how long the output takes to reach the client.
+	waitDelay = 2 * time.Second
+	// defaultTimeout applies to foreground commands without timeout_ms.
+	defaultTimeout = 10 * time.Minute
+)
+
+type bgProc struct {
+	cmdGroup
+	cmd       []string
+	startedAt time.Time
+	exitCode  int
+	c         *exec.Cmd
+}
+
+func (p *bgProc) snapshot() proto.Process {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return proto.Process{PID: p.pid, Cmd: p.cmd, StartedAt: p.startedAt, Running: p.running, ExitCode: p.exitCode}
+}
+
+func (s *Server) runningBackground() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, p := range s.procs {
+		p.mu.Lock()
+		if p.running {
+			n++
+		}
+		p.mu.Unlock()
+	}
+	return n
+}
+
+func (s *Server) buildCmd(ctx context.Context, req proto.ExecRequest) (*exec.Cmd, []string, error) {
+	argv := req.Cmd
+	if req.Shell != "" {
+		argv = []string{"/bin/sh", "-c", req.Shell}
+	}
+	if len(argv) == 0 {
+		return nil, nil, errors.New("cmd or shell is required")
+	}
+	var c *exec.Cmd
+	if ctx != nil {
+		c = exec.CommandContext(ctx, argv[0], argv[1:]...)
+	} else {
+		c = exec.Command(argv[0], argv[1:]...)
+	}
+	cwd := s.cfg.Workdir
+	var as *user.User
+	if req.User != "" {
+		var err error
+		if as, err = s.lookupUser(req.User); err != nil {
+			return nil, nil, err
+		}
+		if st, err := os.Stat(as.HomeDir); err == nil && st.IsDir() {
+			cwd = as.HomeDir
+		}
+	}
+	if req.Cwd != "" {
+		p, err := s.resolve(req.Cwd)
+		if err != nil {
+			return nil, nil, err
+		}
+		cwd = p
+	}
+	c.Dir = cwd
+	env := slices.Clone(s.cfg.BaseEnv)
+	if s.cfg.BaseEnv == nil {
+		env = os.Environ()
+	}
+	for _, kv := range sortedEnv(s.snapshotEnv()) {
+		env = append(env, kv)
+	}
+	if as != nil {
+		env = append(env, "HOME="+as.HomeDir, "USER="+as.Username, "LOGNAME="+as.Username)
+	}
+	env = append(env, s.authEnv()...)
+	for _, kv := range sortedEnv(req.Env) {
+		env = append(env, kv)
+	}
+	c.Env = env
+	lookPath(c, argv[0])
+	// Otherwise the start fails naming the command, not the directory.
+	if st, err := os.Stat(cwd); err != nil {
+		c.Err = &os.PathError{Op: "chdir", Path: s.apiPath(cwd), Err: errors.Unwrap(err)}
+	} else if !st.IsDir() {
+		c.Err = &os.PathError{Op: "chdir", Path: s.apiPath(cwd), Err: syscall.ENOTDIR}
+	}
+	if req.Stdin != "" {
+		c.Stdin = strings.NewReader(req.Stdin)
+	}
+	configureProc(c, ctx != nil)
+	if as != nil {
+		if err := runAs(c, as); err != nil {
+			return nil, nil, fmt.Errorf("user %q: %w", req.User, err)
+		}
+	}
+	c.WaitDelay = waitDelay
+	return c, argv, nil
+}
+
+// lookupUser finds a user of the sandbox by name.
+func (s *Server) lookupUser(name string) (*user.User, error) {
+	if !s.cfg.SwitchUser {
+		return nil, errors.New("user is not supported here: without isolation, everything runs as the user of the server")
+	}
+	u, err := user.Lookup(name)
+	if err != nil {
+		var unknown user.UnknownUserError
+		if errors.As(err, &unknown) {
+			return nil, fmt.Errorf("there is no user %q in the sandbox", name)
+		}
+		return nil, fmt.Errorf("user %q: %w", name, err)
+	}
+	return u, nil
+}
+
+// lookPath finds a command given without a path in the PATH of the command's
+// own environment, where the user may have put a virtualenv first. exec.Command
+// has already looked in the agent's PATH, which is the wrong one then.
+func lookPath(c *exec.Cmd, name string) {
+	if strings.ContainsRune(name, '/') {
+		return
+	}
+	path, set := "", false
+	for _, kv := range c.Env {
+		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
+			path, set = v, true // the last one wins, as in exec.Cmd
+		}
+	}
+	if !set || path == os.Getenv("PATH") {
+		return
+	}
+	for _, dir := range filepath.SplitList(path) {
+		if !filepath.IsAbs(dir) {
+			continue // as exec.Command: never relative to the working directory
+		}
+		p := filepath.Join(dir, name)
+		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 {
+			c.Path, c.Err = p, nil
+			return
+		}
+	}
+	c.Err = &exec.Error{Name: name, Err: exec.ErrNotFound}
+}
+
+func sortedEnv(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for k, v := range m {
+		out = append(out, k+"="+v)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
+	var req proto.ExecRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Background {
+		s.execBackground(w, req)
+		return
+	}
+	timeout := defaultTimeout
+	if req.TimeoutMs > 0 {
+		// A larger number would overflow into a deadline in the past.
+		ms := min(int64(req.TimeoutMs), math.MaxInt64/int64(time.Millisecond))
+		timeout = time.Duration(ms) * time.Millisecond
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+	if strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+		s.execStream(ctx, w, req)
+		return
+	}
+	c, _, err := s.buildCmd(ctx, req)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var stdout, stderr limitedBuffer
+	stdout.max, stderr.max = maxOutput, maxOutput
+	c.Stdout, c.Stderr = &stdout, &stderr
+	start := time.Now()
+	wait := &jsonWait{w: w}
+	// net/http cancels ctx, which ends the command, when a write fails.
+	stop := s.keepPinging(wait.ping)
+	runErr := s.run(ctx, c)
+	res := proto.ExecResult{
+		Stdout:     stdout.buf.String(),
+		Stderr:     stderr.buf.String(),
+		Truncated:  stdout.truncated || stderr.truncated,
+		DurationMs: time.Since(start).Milliseconds(),
+	}
+	res.ExitCode, res.TimedOut, res.Error = exitInfo(runErr)
+	stop() // after the result: a slow client can hold up the last ping, not the command
+	wait.finish(res)
+}
+
+// jsonWait writes the answer of an exec that isn't streamed. A command that
+// takes long starts it early, with blank lines, which JSON allows before a
+// value: the status is 200 whatever the command does.
+type jsonWait struct {
+	w       http.ResponseWriter
+	started bool
+}
+
+func (j *jsonWait) ping() error {
+	if !j.started {
+		j.started = true
+		j.w.Header().Set("Content-Type", "application/json")
+		j.w.WriteHeader(http.StatusOK)
+	}
+	if _, err := io.WriteString(j.w, "\n"); err != nil {
+		return err
+	}
+	return http.NewResponseController(j.w).Flush()
+}
+
+// finish comes after the last ping.
+func (j *jsonWait) finish(res proto.ExecResult) {
+	if j.started {
+		json.NewEncoder(j.w).Encode(res)
+		return
+	}
+	writeJSON(j.w, http.StatusOK, res)
+}
+
+func exitInfo(err error) (code int, timedOut bool, msg string) {
+	if err == nil {
+		return 0, false, ""
+	}
+	if errors.Is(err, errTimedOut) {
+		return -1, true, errTimedOut.Error()
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		if lost := (*lostOutputError)(nil); errors.As(err, &lost) {
+			return ee.ExitCode(), false, lost.Error()
+		}
+		if ee.ExitCode() >= 0 {
+			return ee.ExitCode(), false, ""
+		}
+		return -1, false, ee.String()
+	}
+	return -1, false, err.Error()
+}
+
+func (s *Server) execStream(ctx context.Context, w http.ResponseWriter, req proto.ExecRequest) {
+	c, _, err := s.buildCmd(ctx, req)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	fl, _ := w.(http.Flusher)
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	if fl != nil {
+		fl.Flush()
+	}
+	sse := &sseWriter{w: w, fl: fl}
+	stdout, stderr := sse.stream("stdout"), sse.stream("stderr")
+	c.Stdout, c.Stderr = stdout, stderr
+	// net/http cancels ctx, which ends the command, when a write fails.
+	stop := s.keepPinging(sse.ping)
+	runErr := s.run(ctx, c)
+	// Before anything that waits for the client: the time that takes isn't the command's.
+	code, _, msg := exitInfo(runErr)
+	stop()
+	stdout.flush()
+	stderr.flush()
+	if msg != "" {
+		sse.send(proto.ExecEvent{Type: "error", Data: msg})
+	}
+	sse.send(proto.ExecEvent{Type: "exit", ExitCode: code})
+}
+
+func (s *Server) execBackground(w http.ResponseWriter, req proto.ExecRequest) {
+	c, argv, err := s.buildCmd(nil, req)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	logf, err := os.CreateTemp(s.cfg.StateDir, "proc-*.log")
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	// Appending, or a script that opens /dev/stdout itself would write over the
+	// output before it.
+	appendf, err := os.OpenFile(logf.Name(), os.O_WRONLY|os.O_APPEND, 0)
+	logf.Close()
+	if err != nil {
+		os.Remove(logf.Name())
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	logf = appendf
+	if err := ownLog(c, logf); err != nil {
+		logf.Close()
+		os.Remove(logf.Name())
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	c.Stdout, c.Stderr = logf, logf
+	p := &bgProc{cmd: argv, startedAt: time.Now(), c: c}
+	if err := s.start(c, &p.cmdGroup); err != nil {
+		logf.Close()
+		os.Remove(logf.Name())
+		writeJSON(w, http.StatusOK, proto.ExecResult{ExitCode: -1, Error: err.Error()})
+		return
+	}
+	final := filepath.Join(s.cfg.StateDir, fmt.Sprintf("proc-%d.log", p.pid))
+	os.Rename(logf.Name(), final)
+	s.mu.Lock()
+	s.procs[p.pid] = p
+	s.mu.Unlock()
+	go func() {
+		err := c.Wait()
+		logf.Close()
+		code := 0
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			code = ee.ExitCode()
+		} else if err != nil {
+			code = -1
+		}
+		p.mu.Lock()
+		p.running = false
+		p.exitCode = code
+		p.groupGone()
+		p.mu.Unlock()
+		s.leaderExited()
+		s.touch()
+	}()
+	writeJSON(w, http.StatusOK, proto.ExecResult{PID: p.pid})
+}
+
+func (s *Server) handleListProcs(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	out := make([]proto.Process, 0, len(s.procs))
+	for _, p := range s.procs {
+		out = append(out, p.snapshot())
+	}
+	s.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].PID < out[j].PID })
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleKillProc(w http.ResponseWriter, r *http.Request) {
+	pid, err := strconv.Atoi(r.PathValue("pid"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "bad pid")
+		return
+	}
+	s.mu.Lock()
+	p := s.procs[pid]
+	s.mu.Unlock()
+	if p == nil {
+		writeErr(w, http.StatusNotFound, "no such background process")
+		return
+	}
+	p.kill()
+	writeJSON(w, http.StatusOK, p.snapshot())
+}
+
+// sseWriter serializes events from stdout and stderr onto one response.
+type sseWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+	fl http.Flusher
+}
+
+func (s *sseWriter) send(ev proto.ExecEvent) {
+	b, _ := json.Marshal(ev)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fmt.Fprintf(s.w, "event: %s\ndata: %s\n\n", ev.Type, b)
+	if s.fl != nil {
+		s.fl.Flush()
+	}
+}
+
+// ping sends a comment, which readers of SSE skip.
+func (s *sseWriter) ping() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := io.WriteString(s.w, ": ping\n\n")
+	if s.fl != nil {
+		s.fl.Flush()
+	}
+	return err
+}
+
+func (s *sseWriter) stream(kind string) *sseStream {
+	return &sseStream{sse: s, kind: kind}
+}
+
+// sseStream turns one output stream into events. Events carry JSON strings,
+// so a character split between two reads is held back until it is complete:
+// encoded in halves, both would turn into U+FFFD.
+type sseStream struct {
+	sse  *sseWriter
+	kind string
+
+	mu   sync.Mutex
+	held []byte // incomplete UTF-8 sequence, at most utf8.UTFMax-1 bytes
+}
+
+func (s *sseStream) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data := append(s.held, p...)
+	cut := len(data) - incompleteTail(data)
+	s.held = append([]byte(nil), data[cut:]...)
+	if cut > 0 {
+		s.sse.send(proto.ExecEvent{Type: s.kind, Data: string(data[:cut])})
+	}
+	return len(p), nil
+}
+
+// flush sends what was held back; the stream ended inside a character.
+func (s *sseStream) flush() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.held) > 0 {
+		s.sse.send(proto.ExecEvent{Type: s.kind, Data: string(s.held)})
+		s.held = nil
+	}
+}
+
+// incompleteTail returns how many bytes at the end of b start a UTF-8
+// sequence that more input could still complete.
+func incompleteTail(b []byte) int {
+	for i := 1; i < utf8.UTFMax && i <= len(b); i++ {
+		if c := b[len(b)-i]; utf8.RuneStart(c) {
+			if !utf8.FullRune(b[len(b)-i:]) {
+				return i
+			}
+			return 0
+		}
+	}
+	return 0
+}
+
+// limitedBuffer keeps the first max bytes. The buffer isn't embedded: io.Copy
+// would use its ReadFrom, which knows no limit.
+type limitedBuffer struct {
+	buf       bytes.Buffer
+	max       int
+	truncated bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	room := b.max - b.buf.Len()
+	if room <= 0 {
+		b.truncated = true
+		return len(p), nil
+	}
+	if len(p) > room {
+		b.buf.Write(p[:room])
+		b.truncated = true
+		return len(p), nil
+	}
+	return b.buf.Write(p)
+}

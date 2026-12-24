@@ -1,0 +1,137 @@
+{
+  "version": 2,
+  "appName": "safepit",
+  "ci": {
+    "defaults": {
+      "timeout": "15m",
+      "on": ["push", "merge-request"]
+    },
+    "jobs": [
+      {
+        "name": "go",
+        "image": "golang:1.27-trixie",
+        "paths": ["cmd/**", "internal/**", "go.mod", "go.sum", "scripts/**", "sdk/testdata/**", "THIRD_PARTY_NOTICES", "Makefile"],
+        "branches": ["main"],
+        "timeout": "30m",
+        "cache": {
+          "key": ["go.mod", "go.sum"],
+          "prepare": ["go mod download"]
+        },
+        "steps": [
+          { "name": "fmt", "run": "files=$(gofmt -l .); test -z \"$files\" || { echo \"run make fmt on:\"; echo \"$files\"; exit 1; }" },
+          { "name": "vet", "run": "make vet" },
+          { "name": "test-race", "run": "make test-race" }
+        ]
+      },
+      {
+        "name": "binaries",
+        "image": "golang:1.27-trixie",
+        "paths": ["cmd/**", "internal/**", "go.mod", "go.sum", "scripts/**", "deploy/systemd/**", "templates/base/**", "LICENSE", "THIRD_PARTY_NOTICES", "Makefile"],
+        "branches": ["main"],
+        "timeout": "15m",
+        "cache": {
+          "key": ["go.mod", "go.sum"],
+          "prepare": ["go mod download"]
+        },
+        "steps": [
+          { "name": "tools", "run": "apt-get update && apt-get install -y --no-install-recommends qemu-user" },
+          { "name": "release", "run": "make release" },
+          { "name": "verify", "run": "sh scripts/check-release.sh dist" },
+          { "name": "guest-agent", "run": "make build-guest ARCH=amd64 && make build-guest ARCH=arm64" }
+        ]
+      },
+      {
+        "name": "postgres",
+        "image": "golang:1.27-trixie",
+        "paths": ["cmd/**", "internal/**", "go.mod", "go.sum", "scripts/test-postgres.sh"],
+        "branches": ["main"],
+        "cache": {
+          "key": ["go.mod", "go.sum"],
+          "prepare": [
+            "ls /usr/lib/postgresql/*/bin/initdb >/dev/null 2>&1 || (apt-get update && apt-get install -y --no-install-recommends postgresql)",
+            "go mod download"
+          ]
+        },
+        "steps": [
+          { "name": "tools", "run": "ls /usr/lib/postgresql/*/bin/initdb >/dev/null 2>&1 || (apt-get update && apt-get install -y --no-install-recommends postgresql)" },
+          { "name": "store", "run": "sh scripts/test-postgres.sh" }
+        ]
+      },
+      {
+        "name": "installer",
+        "image": "python:3.13-trixie",
+        "paths": ["scripts/**", "deploy/systemd/**"],
+        "branches": ["main"],
+        "steps": [
+          { "name": "root", "run": "sh scripts/test-install.sh && sh scripts/test-install-cli.sh && sh scripts/test-selfhost.sh && python3 scripts/test_release.py" },
+          { "name": "user", "run": "useradd -m tester && su tester -c 'sh scripts/test-install.sh && sh scripts/test-install-cli.sh && sh scripts/test-selfhost.sh'" }
+        ]
+      },
+      {
+        "name": "sdk-typescript",
+        "image": "oven/bun:1.4.2-debian",
+        "workdir": "sdk/typescript",
+        "paths": ["sdk/typescript/**", "sdk/testdata/**", "cmd/**", "internal/**", "go.mod", "go.sum"],
+        "branches": ["main"],
+        "cache": {
+          "key": ["go.mod", "go.sum", "sdk/typescript/package.json", "sdk/typescript/bun.lock"],
+          "prepare": [
+            "command -v go >/dev/null || (apt-get update && apt-get install -y --no-install-recommends golang-go ca-certificates)",
+            "cd ../.. && go mod download",
+            "bun install --frozen-lockfile"
+          ]
+        },
+        "steps": [
+          { "name": "tools", "run": "command -v go >/dev/null || (apt-get update && apt-get install -y --no-install-recommends golang-go ca-certificates)" },
+          { "name": "install", "run": "bun install --frozen-lockfile" },
+          { "name": "typecheck", "run": "bun run typecheck" },
+          { "name": "test", "run": "bun test" }
+        ]
+      },
+      {
+        "name": "sdk-python",
+        "image": "python:3.13-trixie",
+        "workdir": "sdk/python",
+        "paths": ["sdk/python/**", "sdk/testdata/**", "cmd/**", "internal/**", "go.mod", "go.sum"],
+        "branches": ["main"],
+        "cache": {
+          "key": ["go.mod", "go.sum", "sdk/python/pyproject.toml", "sdk/python/uv.lock"],
+          "prepare": [
+            "command -v go >/dev/null || (apt-get update && apt-get install -y --no-install-recommends golang-go ca-certificates)",
+            "command -v uv >/dev/null || pip install --no-cache-dir uv==0.14.0",
+            "cd ../.. && go mod download",
+            "uv sync --frozen --no-install-project"
+          ]
+        },
+        "steps": [
+          { "name": "tools", "run": "command -v go >/dev/null || (apt-get update && apt-get install -y --no-install-recommends golang-go ca-certificates)" },
+          { "name": "uv", "run": "command -v uv >/dev/null || pip install --no-cache-dir uv==0.14.0" },
+          { "name": "install", "run": "uv sync --frozen" },
+          { "name": "mypy", "run": "uv run --frozen mypy" },
+          { "name": "ruff", "run": "uv run --frozen ruff check ." },
+          { "name": "test", "run": "uv run --frozen pytest" }
+        ]
+      }
+    ],
+    "releases": [
+      {
+        "name": "safepit",
+        "tags": ["v*"],
+        "image": "golang:1.27-trixie",
+        "timeout": "30m",
+        "steps": [
+          { "name": "tag", "run": "printf '%s\\n' \"$CI_TAG\" | grep -Eq '^v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$' || { echo \"$CI_TAG is not a version like v1.2.3 or v1.2.3-rc1\"; exit 1; }" },
+          { "name": "test", "run": "make test" },
+          { "name": "tools", "run": "apt-get update && apt-get install -y --no-install-recommends qemu-user" },
+          { "name": "build", "run": "make release VERSION=\"${CI_TAG#v}\"" },
+          { "name": "verify", "run": "sh scripts/check-release.sh dist \"${CI_TAG#v}\"" }
+        ],
+        "assets": ["dist/*"],
+        "title": "Safepit {version}",
+        "notes": "generate",
+        "draft": false,
+        "prerelease": "auto"
+      }
+    ]
+  }
+}
