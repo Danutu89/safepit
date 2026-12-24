@@ -161,10 +161,16 @@ ROOT_DIR="$TMP/root"
 ROOTFS_TAR="$TMP/rootfs.tar"
 
 build_with_docker() {
+  local args=(--build-arg "GUEST_ARCH=${ARCH}")
+  # VENDOR_AGENTS=0: the coding-agent image of a release, without the agents
+  # that only their makers may distribute.
+  if [[ "$TEMPLATE" == coding-agent && -n "${VENDOR_AGENTS:-}" ]]; then
+    args+=(--build-arg "VENDOR_AGENTS=${VENDOR_AGENTS}")
+  fi
   echo "==> docker build ${IMAGE} (linux/${ARCH})"
   docker build \
     --platform "linux/${ARCH}" \
-    --build-arg "GUEST_ARCH=${ARCH}" \
+    "${args[@]}" \
     -f "$DOCKERFILE" \
     -t "$IMAGE" \
     "$ROOT"

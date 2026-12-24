@@ -95,6 +95,7 @@ nothing asks again.
 | Step | What it does |
 | ---- | ------------ |
 | check | all of `ci.yml` |
+| template | `coding-agent` for amd64 and arm64, each on a machine of its architecture |
 | build | `make release` and `scripts/check-release.sh`; both SDK packages, installed and used; npm and PyPI can take the version |
 | image | `ghcr.io/danutu89/safepit:X.Y.Z` for amd64 and arm64, with the binaries of the release, an SBOM and provenance |
 | draft | a draft release with the files of `dist/`, compared with what was uploaded |
@@ -165,9 +166,12 @@ gh attestation verify oci://ghcr.io/danutu89/safepit:0.2.0 --repo Danutu89/safep
 
 - Templates as container images: a node reads its templates from its data directory and
   pulls nothing. `base` is in every release as a file.
-- `coding-agent` and `desktop` in any form: they contain programs whose terms give no right
-  to pass them on (Claude Code, Antigravity CLI, Chrome, VS Code). `make rootfs` builds
-  them on your own machine.
+- Claude Code and Antigravity CLI: their terms give no right to pass them on. The
+  `coding-agent` image of a release is built with `VENDOR_AGENTS=0`: it has the script
+  `templates/coding-agent/vendor-agents` instead, which `selfhost.sh` runs in the image on
+  the server. `scripts/check-release.sh` stops a release that has the programs.
+- `desktop`, for the same reason: it also has Chrome and VS Code. `make rootfs` builds it
+  on your own machine.
 
 `THIRD_PARTY_NOTICES` has the licence texts of the Go modules linked into `sp` and
 `guest-agent` on the platforms of a release, and of Go itself. It is in `dist/` and in the

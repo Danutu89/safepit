@@ -92,6 +92,14 @@ while [ "$#" -gt 1 ]; do
 done
 (cd "$dir" && find . -type f -exec cat {} +) > "$1"
 EOF
+# unshare -m sh -c <script> sh <root> <program>: the mounts and the chroot can't be
+# done here. The program of the fixture gets the root as its argument.
+cat > "$FAKEBIN/unshare" <<'EOF'
+#!/bin/sh
+printf 'unshare %s\n' "$1 $6 $7" >> "$FAKE_LOG"
+[ -z "${FAKE_VENDOR_RC:-}" ] || { echo "npm error fake" >&2; exit "$FAKE_VENDOR_RC"; }
+exec sh "$6$7" "$6"
+EOF
 # The .zstd made here is really gzip.
 cat > "$FAKEBIN/zstd" <<'EOF'
 #!/bin/sh
@@ -308,6 +316,12 @@ EOF
       rm -rf "$WORK/fix/root"
       mkdir -p "$WORK/fix/root/sbin"
       echo "$t agent $v" > "$WORK/fix/root/sbin/guest-agent"
+      if [ -n "${WITHOUT_VENDOR:-}" ] && [ "$t" = coding-agent ]; then
+        mkdir -p "$WORK/fix/root/usr/local/lib/safepit"
+        # shellcheck disable=SC2016 # it runs later
+        echo 'mkdir -p "$1/usr/local/lib/agy" && echo "from the vendor" > "$1/usr/local/lib/agy/agy"' \
+          > "$WORK/fix/root/usr/local/lib/safepit/vendor-agents"
+      fi
       (cd "$WORK/fix/root" && tar -czf "$b/$t-rootfs-$a.tar.gz" .)
     done
   done
@@ -320,6 +334,8 @@ reseal() {
 }
 make_bundle "$WORK/v1" 1.0 base
 make_bundle "$WORK/v2" 2.0 base coding-agent
+# As in a release: coding-agent has the script that gets two of the agents.
+WITHOUT_VENDOR=1 make_bundle "$WORK/v3" 3.0 base coding-agent
 cd "$WORK"
 
 N=0
@@ -544,7 +560,7 @@ has_not "$FAKE_LOG" "curl https"
 run_bad "$WORK/alone" --release v9.9.9
 has "$RUN_OUT" "GitHub has no release v9.9.9"
 run_bad "$WORK/alone" --coding-agent
-has "$RUN_OUT" "not in a release"
+has "$RUN_OUT" "release v1.0.0-rc1 has no coding-agent-rootfs-amd64.tar.gz"
 run_bad "$WORK/alone" --build
 has "$RUN_OUT" "only for the scripts/selfhost.sh of a checkout"
 untouched
@@ -583,6 +599,20 @@ has_not "$FAKE_LOG" "api.github.com"
 has "$RUN_OUT" "installed safepit 1.0"
 run_ok "$WORK/stamped" --restart --release latest
 has "$RUN_OUT" "installed safepit 2.0"
+# coding-agent from a release; two agents come from their makers.
+publish v3.0.0 "$WORK/v3"
+with FAKE_VENDOR_RC=1 run_bad "$WORK/alone" --restart --release v3.0.0 --coding-agent
+has "$RUN_OUT" "npm error fake"
+has "$RUN_OUT" "could not install Claude Code"
+is_gone "$DATA/templates/coding-agent"
+is_file "$ACTIVE"
+run_ok "$WORK/alone" --restart --release v3.0.0 --coding-agent
+has "$RUN_OUT" "downloading Claude Code from Anthropic"
+eq "$(cat "$DATA/templates/coding-agent/rootfs/usr/local/lib/agy/agy")" "from the vendor" "agent from its maker"
+: > "$FAKE_LOG"
+run_ok "$WORK/alone" --release v3.0.0
+has "$RUN_OUT" "up to date"
+has_not "$FAKE_LOG" "unshare"
 run "$WORK/alone" --uninstall
 eq "$RC" 0 "uninstall by a script that is alone"
 is_gone "$P/usr/local/bin/sp"
@@ -596,7 +626,7 @@ RC=0
 eq "$RC" 0 "exit code when piped"
 has "$RUN_OUT" "installed safepit 2.0"
 has "$RUN_OUT" "Safepit is ready"
-ok "a release from GitHub: first install, upgrade, a chosen one, uninstall, piped"
+ok "a release from GitHub: first install, upgrade, a chosen one, coding-agent, uninstall, piped"
 
 # The checkout builds for its own architecture, as the user, before sudo.
 new_server

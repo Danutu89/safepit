@@ -170,3 +170,24 @@ jobs:
       - run: python3 scripts/test_release.py
       - run: sh scripts/pack-sdks.sh 0.0.1-rc1 "$RUNNER_TEMP/packages"
       - run: sh scripts/test-packages.sh "$RUNNER_TEMP/packages"
+
+  # As a user does it: selfhost.sh on a machine with systemd and KVM, with the
+  # coding-agent template of a release, then SSH as an editor opens it.
+  server:
+    name: A server with coding-agent
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make selfhost ARCH=amd64 TEMPLATES='base coding-agent'
+        env:
+          VENDOR_AGENTS: 0
+      - run: sudo sh bin/safepit-selfhost-amd64/selfhost.sh --coding-agent
+      - run: sh scripts/test-server-ssh.sh
+      - if: failure()
+        run: sudo journalctl -u safepit-server -n 100 --no-pager

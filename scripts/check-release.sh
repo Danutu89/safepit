@@ -21,6 +21,12 @@ fail() {
 cd "$DIST"
 
 expected="LICENSE SHA256SUMS THIRD_PARTY_NOTICES base-rootfs-amd64.tar.gz base-rootfs-arm64.tar.gz install-cli.sh install.sh safepit-darwin-amd64 safepit-darwin-arm64 safepit-gateway@.service safepit-linux-amd64 safepit-linux-arm64 safepit-node.service safepit-server.service selfhost.sh"
+count=14
+# In a release on GitHub (make release AGENT_TEMPLATES=...).
+if [ -e coding-agent-rootfs-amd64.tar.gz ] || [ -e coding-agent-rootfs-arm64.tar.gz ]; then
+  expected=$(printf '%s' "$expected" | sed 's/ install-cli.sh/ coding-agent-rootfs-amd64.tar.gz coding-agent-rootfs-arm64.tar.gz&/')
+  count=16
+fi
 # shellcheck disable=SC2012 # the names are ours
 found=$(LC_ALL=C ls | tr '\n' ' ' | sed 's/ $//')
 [ "$found" = "$expected" ] || fail "expected: $expected
@@ -32,7 +38,7 @@ else
   shasum -a 256 -c SHA256SUMS
 fi
 # Every file but the list itself.
-[ "$(wc -l < SHA256SUMS)" -eq 14 ] || fail "SHA256SUMS does not list every file"
+[ "$(wc -l < SHA256SUMS)" -eq "$count" ] || fail "SHA256SUMS does not list every file"
 
 # e_machine of the ELF header: 62 is x86-64, 183 is AArch64.
 machine() {
@@ -57,46 +63,65 @@ target=$(mktemp -d)
 trap 'rm -rf "$target"' EXIT
 trap 'exit 130' HUP INT TERM
 
-# check_agent <arch>: the agent in a template is of the same release as sp. One
+# check_agent <template> <arch>: the agent in a template is of the same release as sp. One
 # for another architecture does not run here: its bytes must have the version.
 check_agent() {
   [ -n "$VERSION" ] || return 0
   LC_ALL=C grep -aqF -- "$VERSION" "$target/program" ||
-    fail "the guest agent in base-rootfs-$1.tar.gz is not $VERSION"
-  case "$(uname -s) $(uname -m) $1" in
+    fail "the guest agent in $1-rootfs-$2.tar.gz is not $VERSION"
+  case "$(uname -s) $(uname -m) $2" in
     "Linux x86_64 amd64" | "Linux aarch64 arm64")
       chmod 0755 "$target/program"
       got=$("$target/program" -version)
-      [ "$got" = "guest-agent $VERSION" ] || fail "the guest agent in base-rootfs-$1.tar.gz says: $got"
+      [ "$got" = "guest-agent $VERSION" ] || fail "the guest agent in $1-rootfs-$2.tar.gz says: $got"
       ;;
   esac
 }
 
-# check_rootfs <arch> <e_machine>
+# check_rootfs <template> <arch> <e_machine>
 check_rootfs() {
-  tar -tzf "base-rootfs-$1.tar.gz" > "$target/files"
+  tar -tzf "$1-rootfs-$2.tar.gz" > "$target/files"
   for name in guest-agent ip; do
     path=$(grep -E "^(usr/)?s?bin/$name\$" "$target/files" | head -n 1)
-    [ -n "$path" ] || fail "base-rootfs-$1.tar.gz has no $name"
-    tar -xzOf "base-rootfs-$1.tar.gz" "$path" > "$target/program"
-    [ "$(machine "$target/program")" = "$2" ] || fail "$path in base-rootfs-$1.tar.gz is for another architecture"
-    [ "$name" != guest-agent ] || check_agent "$1"
+    [ -n "$path" ] || fail "$1-rootfs-$2.tar.gz has no $name"
+    tar -xzOf "$1-rootfs-$2.tar.gz" "$path" > "$target/program"
+    [ "$(machine "$target/program")" = "$3" ] || fail "$path in $1-rootfs-$2.tar.gz is for another architecture"
+    [ "$name" != guest-agent ] || check_agent "$1" "$2"
   done
   if grep -q zz-safepit-build "$target/files"; then
-    fail "base-rootfs-$1.tar.gz still has the apt settings of its build"
+    fail "$1-rootfs-$2.tar.gz still has the apt settings of its build"
   fi
-  tar -xzOf "base-rootfs-$1.tar.gz" var/lib/dpkg/status > "$target/program"
+  tar -xzOf "$1-rootfs-$2.tar.gz" var/lib/dpkg/status > "$target/program"
   if ! grep -q '^Status: ' "$target/program" ||
     grep '^Status: ' "$target/program" | grep -qv ' ok installed$'; then
-    fail "base-rootfs-$1.tar.gz has packages that are not configured"
+    fail "$1-rootfs-$2.tar.gz has packages that are not configured"
   fi
-  tar -xzOf "base-rootfs-$1.tar.gz" etc/ssl/certs/ca-certificates.crt > "$target/program"
-  grep -q 'BEGIN CERTIFICATE' "$target/program" || fail "base-rootfs-$1.tar.gz has no CA certificates"
+  tar -xzOf "$1-rootfs-$2.tar.gz" etc/ssl/certs/ca-certificates.crt > "$target/program"
+  grep -q 'BEGIN CERTIFICATE' "$target/program" || fail "$1-rootfs-$2.tar.gz has no CA certificates"
   rm -f "$target/files" "$target/program"
-  echo "base-rootfs-$1.tar.gz: OK"
+  echo "$1-rootfs-$2.tar.gz: OK"
 }
-check_rootfs amd64 62
-check_rootfs arm64 183
+check_rootfs base amd64 62
+check_rootfs base arm64 183
+
+# check_free_agents <arch>: Claude Code and Antigravity CLI are only their makers'
+# to distribute. The image has the script that gets them, and not the programs.
+check_free_agents() {
+  tar -tzf "coding-agent-rootfs-$1.tar.gz" > "$target/files"
+  for path in usr/local/lib/safepit/vendor-agents usr/local/bin/codex usr/local/bin/opencode usr/sbin/sshd; do
+    grep -qx "$path" "$target/files" || fail "coding-agent-rootfs-$1.tar.gz has no $path"
+  done
+  if grep -E '(^|/)(@anthropic-ai|antigravity|claude)(/|$)|^usr/local/lib/agy/.' "$target/files" >&2; then
+    fail "coding-agent-rootfs-$1.tar.gz has a program that a release may not have (above)"
+  fi
+  # GitHub takes no file of 2 GiB or more.
+  [ "$(wc -c < "coding-agent-rootfs-$1.tar.gz")" -lt 2147483648 ] || fail "coding-agent-rootfs-$1.tar.gz is too large for a release"
+}
+if [ "$count" -eq 16 ]; then
+  for a in amd64 arm64; do check_free_agents "$a"; done
+  check_rootfs coding-agent amd64 62
+  check_rootfs coding-agent arm64 183
+fi
 
 # check_version <binary>
 check_version() {

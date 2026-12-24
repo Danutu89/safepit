@@ -43,7 +43,7 @@ curl -fsSL https://github.com/Danutu89/safepit/releases/latest/download/install-
 > prereleases so far, and one is installed by its version:
 >
 > ```bash
-> curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc3/install-cli.sh | sh -s -- v0.1.0-rc3
+> curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc4/install-cli.sh | sh -s -- v0.1.0-rc4
 > ```
 >
 > Without GitHub, host a [release directory](#release-directory) and use the script from
@@ -261,7 +261,7 @@ that it works.
 
 ```bash
 # On the server
-curl -fsSLO https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc3/selfhost.sh
+curl -fsSLO https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc4/selfhost.sh
 sudo sh selfhost.sh
 ```
 
@@ -274,8 +274,19 @@ checks each against the `SHA256SUMS` of that release before it changes anything.
   one. `--release v0.2.0` takes another. The `selfhost.sh` attached to a release installs
   that release; `--release latest` overrides it.
 
-**Your own build**, for a change that isn't released or for the `coding-agent` template,
-which is too large for a release:
+**Coding agents and editors.** `--coding-agent` also installs the
+[`coding-agent`](../templates/coding-agent/README.md) template (about 3 GB), which
+editors reach [over SSH](../examples/README.md#editors-over-ssh):
+
+```bash
+sudo sh selfhost.sh --coding-agent      # with --restart if Safepit runs already
+```
+
+A release has it without Claude Code and Antigravity CLI, which only their makers may
+distribute: the script downloads those two from Anthropic and Google into the template,
+in pinned versions, and their terms apply. Later runs upgrade the template with the rest.
+
+**Your own build**, for a change that isn't released:
 
 ```bash
 # In a checkout, on a machine with Go and Docker. ARCH is that of the server.

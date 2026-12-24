@@ -1,0 +1,35 @@
+#!/bin/sh
+# Installs the agents whose terms don't let others pass them on: Claude Code
+# (Anthropic) and Antigravity CLI (Google), each from its maker. It runs as root
+# inside the image: in the Dockerfile, or, for the image of a release, which comes
+# without them, on the server that installs it (scripts/selfhost.sh).
+#
+# Pinned: a new version of an agent may use another host, header or variable.
+# scripts/agent-probe checks these against the credential proxy.
+set -eu
+umask 022
+
+CLAUDE_VERSION=2.1.357
+# agy is not on npm. URLs and hashes are those of its installer.
+AGY_URL=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.3-6436761342181376
+case "$(uname -m)" in
+  x86_64) path=linux-x64/cli_linux_x64.tar.gz; sum=1896de6a1430d1d3d2441dacba76750fa1c525186acb7bdba4fd1a17d727417d ;;
+  aarch64) path=linux-arm/cli_linux_arm64.tar.gz; sum=5706f8bdf8214035790e93fd4c334a330c139fe1b1812ec56eb41c0d322e6fac ;;
+  *) echo "vendor-agents: no agy for $(uname -m)" >&2; exit 1 ;;
+esac
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o "$tmp/agy.tar.gz" "$AGY_URL/$path"
+echo "$sum  $tmp/agy.tar.gz" | sha256sum -c - >/dev/null
+mkdir -p /usr/local/lib/agy
+tar --no-same-owner -xzf "$tmp/agy.tar.gz" -C /usr/local/lib/agy antigravity
+mv -f /usr/local/lib/agy/antigravity /usr/local/lib/agy/agy
+
+npm install -g --no-fund --no-audit --cache "$tmp/npm" "@anthropic-ai/claude-code@$CLAUDE_VERSION"
+
+for a in claude agy; do
+  setpriv --reuid dev --regid dev --init-groups env -i HOME=/home/dev USER=dev LOGNAME=dev \
+    sh -lc "command -v $a" >/dev/null || { echo "vendor-agents: $a is not on dev's PATH" >&2; exit 1; }
+done

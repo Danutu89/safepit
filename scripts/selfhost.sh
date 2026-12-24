@@ -137,8 +137,10 @@ Options:
                           in such a directory
   --build                 build the artifacts in this checkout (Go, Docker)
   --runtime NAME          auto (default), firecracker or gvisor
-  --coding-agent          also install the coding-agent template (about 3 GB; not
-                          in a release: with --build or --from)
+  --coding-agent          also install the coding-agent template (about 3 GB).
+                          Claude Code and Antigravity CLI are not in a release:
+                          they are downloaded from Anthropic and Google, and
+                          their terms apply
   --egress WHAT           hosts a sandbox reaches when its create names none:
                             none    nothing (default)
                             coding  npm, PyPI and GitHub
@@ -417,6 +419,7 @@ EOF
     need_tool gzip gzip
     need_tool awk mawk
     command -v shasum >/dev/null 2>&1 || need_tool sha512sum coreutils
+    [ "$AGENT" -eq 0 ] || need_tool unshare util-linux
     if [ "$1" = firecracker ]; then
       need_tool mkfs.ext4 e2fsprogs
       need_tool truncate coreutils
@@ -505,10 +508,7 @@ EOF
       FROM=$HERE
     fi
     case "$FROM" in
-      "")
-        [ "$AGENT" -eq 0 ] ||
-          die "the coding-agent template is not in a release (about 3 GB). Build it with --build in a checkout, or with: make selfhost ARCH=$ARCH TEMPLATES='base coding-agent'"
-        ;;
+      "") ;;
       https://?*)
         case "$FROM" in
           *[?#@]*) die "--from takes the plain URL of a directory, without a user name, password, query or fragment" ;;
@@ -959,6 +959,27 @@ or run this script again with --install-tailscale, which does the same"
     chmod 0644 "$STAGE/vmlinux"
   }
 
+  # add_vendor_agents <root>: Claude Code and Antigravity CLI, which only their
+  # makers may distribute, so a release has the script that gets them and not the
+  # programs. It runs inside the image, with this server's network. The mounts
+  # are in a namespace of their own and end with it.
+  add_vendor_agents() {
+    vendor=/usr/local/lib/safepit/vendor-agents
+    [ -f "$1$vendor" ] && [ ! -e "$1/usr/local/lib/agy/agy" ] || return 0
+    log "downloading Claude Code from Anthropic and Antigravity CLI from Google; their terms apply"
+    # shellcheck disable=SC2016 # expanded by the inner shell
+    unshare -m sh -c '
+      set -e
+      mount -t proc proc "$1/proc"
+      mount --bind /dev "$1/dev"
+      mount --bind /etc/resolv.conf "$1/etc/resolv.conf"
+      exec env -i HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin chroot "$1" "$2"
+    ' sh "$1" "$vendor" > "$STATE/vendor-agents.log" 2>&1 || {
+      tail -n 20 "$STATE/vendor-agents.log" >&2
+      die "could not install Claude Code and Antigravity CLI in the template (above); nothing that runs here was changed. Run the script again to retry"
+    }
+  }
+
   prepare_templates() {
     for t in $NEW_TEMPLATES; do
       take_file "$t-rootfs-$ARCH.tar.gz"
@@ -969,6 +990,7 @@ or run this script again with --install-tailscale, which does the same"
         rm -f "${BUNDLE:?}/${t:?}-rootfs-${ARCH:?}.tar.gz"
       fi
       [ -e "$STAGE/$t/rootfs/sbin/guest-agent" ] || die "template $t has no /sbin/guest-agent; build the artifacts again"
+      add_vendor_agents "$STAGE/$t/rootfs"
       if [ "$RUNTIME" = firecracker ]; then
         # As in build-rootfs.sh: sparse, and the label has room for 16 characters.
         size=2G
@@ -1203,7 +1225,7 @@ EOF
     log "          the default is SAFEPIT_EGRESS_ALLOW in $ENVFILE"
     log "API key   $KEYFILE (root only; it is not printed here or in the journal)"
     log ""
-    log "On your laptop, with the sp command (make build in the repository; bin/sp):"
+    log "On your laptop, with the sp command (docs/INSTALL.md, \"The CLI on your computer\"):"
     if [ "$tunnel" -eq 1 ]; then
       log "  ssh -N -L $PORT:127.0.0.1:$PORT $ssh_host     # keep it open"
     fi

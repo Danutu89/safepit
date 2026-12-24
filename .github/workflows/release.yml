@@ -50,9 +50,41 @@ jobs:
     needs: version
     uses: ./.github/workflows/ci.yml
 
+  # On a machine of each architecture: under QEMU this takes far longer.
+  template:
+    name: Template coding-agent (${{ matrix.arch }})
+    needs: version
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      VENDOR_AGENTS: 0 # Claude Code and Antigravity CLI are not ours to distribute
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: scripts/build-rootfs.sh --template coding-agent --format tar --arch "$ARCH"
+      - run: gzip -nc "bin/coding-agent-rootfs-$ARCH.tar" > "coding-agent-rootfs-$ARCH.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: template-${{ matrix.arch }}
+          path: coding-agent-rootfs-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+
   build:
     name: Binaries
-    needs: version
+    needs: [version, template]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # As in app-config.json: base is built in a chroot, arm64 through QEMU.
@@ -66,7 +98,12 @@ jobs:
       # The checkout belongs to the user of the runner, not to root here.
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - run: apt-get update && apt-get install -y --no-install-recommends qemu-user
-      - run: make release VERSION="$VERSION"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: template-*
+          path: agent-templates
+          merge-multiple: true
+      - run: make release VERSION="$VERSION" AGENT_TEMPLATES=agent-templates
       - run: sh scripts/check-release.sh dist "$VERSION"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

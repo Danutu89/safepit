@@ -267,11 +267,11 @@ Exit: a short report with the numbers and the chosen VM shape.
   in a container with the real binaries; the "ready" verdict was seen with both
   runtimes in emulated VMs, not yet on a real KVM host.
 - 🟡 Releases on GitHub from a tag (`.github/workflows/release.yml`): binaries for Linux
-  and macOS and the `base` template with checksums, a container image for amd64 and
+  and macOS and the templates `base` and `coding-agent` with checksums, a container image for amd64 and
   arm64 with SBOM and provenance, `@safepit/sdk` on npm, `safepit-sdk` on PyPI,
   attestations. The first one is the prerelease `v0.1.0-rc3`; no final release yet.
-- ⬜ Templates other than `base` for a server without Docker: `docker` as a file of a
-  release, or an `sp template pull`.
+- ⬜ Templates other than `base` and `coding-agent` for a server without Docker: `docker` as a file of a
+  release, or an `sp template pull`. `coding-agent` is in the releases since rc4.
 - ✅ Terminals (`sp exec -it`, `sp shell`, `GET /v1/sandboxes/{id}/pty`): tested
   through a tunnel, a direct node, TLS and a second replica on the local runtime,
   and on gVisor; 🟡 not yet run on Firecracker.

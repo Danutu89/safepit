@@ -171,7 +171,7 @@ One-shot without a server: `go run ./cmd/sp run -- 'echo hi from $SAFEPIT_SANDBO
 For one person on one Linux server, reached through SSH or Tailscale, with nothing public:
 
 ```bash
-ssh -t root@SERVER 'curl -fsSLO https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc3/selfhost.sh && sh selfhost.sh'
+ssh -t root@SERVER 'curl -fsSLO https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc4/selfhost.sh && sh selfhost.sh'
 ```
 
 The script downloads the binary, the units and the `base` template of its [release on GitHub](https://github.com/Danutu89/safepit/releases), checks them against its `SHA256SUMS`, installs Firecracker or gVisor and the service, then proves it with a real sandbox: [docs/INSTALL.md](./docs/INSTALL.md#a-server-for-yourself). Add `--tailscale --install-tailscale` to reach the server and its previews by name from your own devices: [how to log in](./docs/INSTALL.md#with-tailscale). 🟡 Run so far only in emulated VMs, from locally built files; the download from GitHub only against a fake server.
@@ -179,7 +179,7 @@ The script downloads the binary, the units and the `base` template of its [relea
 ### The CLI on your computer
 
 ```bash
-curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc3/install-cli.sh | sh -s -- v0.1.0-rc3
+curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc4/install-cli.sh | sh -s -- v0.1.0-rc4
 ```
 
 For macOS and Linux: it installs `sp` to `~/.safepit/bin` without root, and `sp upgrade` updates it later ([docs/INSTALL.md](./docs/INSTALL.md#the-cli-on-your-computer)). 🟡 There are only prereleases so far, so the line names one. From the first final release on, `https://github.com/Danutu89/safepit/releases/latest/download/install-cli.sh` works without a version.

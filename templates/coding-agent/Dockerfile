@@ -11,6 +11,8 @@ FROM golang:1.27-trixie AS go
 FROM node:24-trixie-slim
 
 ARG GUEST_ARCH=amd64
+# 0: without the agents that only their makers may distribute (vendor-agents).
+ARG VENDOR_AGENTS=1
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
@@ -42,26 +44,11 @@ RUN ln -s /usr/local/go/bin/go /usr/local/go/bin/gofmt /usr/local/bin/
 # Pinned: a new version of an agent may use another host, header or variable.
 # scripts/agent-probe checks these against the credential proxy.
 RUN npm install -g --no-fund --no-audit \
-      @anthropic-ai/claude-code@2.1.357 \
       @openai/codex@0.180.0 \
       @google/gemini-cli@0.74.1 \
       opencode-ai@1.19.6 \
  && npm cache clean --force
 
-# agy (Antigravity CLI) is not on npm. URLs and hashes are those of its installer.
-RUN set -eu; \
-    base=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.3-6436761342181376; \
-    case "$GUEST_ARCH" in \
-      amd64) path=linux-x64/cli_linux_x64.tar.gz; sum=1896de6a1430d1d3d2441dacba76750fa1c525186acb7bdba4fd1a17d727417d ;; \
-      arm64) path=linux-arm/cli_linux_arm64.tar.gz; sum=5706f8bdf8214035790e93fd4c334a330c139fe1b1812ec56eb41c0d322e6fac ;; \
-      *) echo "agy: no build for $GUEST_ARCH" >&2; exit 1 ;; \
-    esac; \
-    curl -fsSL -o /tmp/agy.tar.gz "$base/$path"; \
-    echo "$sum  /tmp/agy.tar.gz" | sha256sum -c -; \
-    mkdir -p /usr/local/lib/agy; \
-    tar -xzf /tmp/agy.tar.gz -C /usr/local/lib/agy antigravity; \
-    mv /usr/local/lib/agy/antigravity /usr/local/lib/agy/agy; \
-    rm /tmp/agy.tar.gz
 COPY templates/coding-agent/agy /usr/local/bin/agy
 
 # dev, the user of SSH sessions, in place of the image's node (the same uid).
@@ -107,10 +94,14 @@ RUN mkdir -p /workspace \
  && chown -R dev:dev /home/dev /workspace \
  && git config --system --add safe.directory /workspace
 
+COPY templates/coding-agent/vendor-agents /usr/local/lib/safepit/vendor-agents
+RUN chmod 0755 /usr/local/lib/safepit/vendor-agents \
+ && if [ "$VENDOR_AGENTS" != 0 ]; then /usr/local/lib/safepit/vendor-agents; fi
+
 # Every agent, for dev in a login shell with nothing else set, as an editor's
-# terminal or T3 Code starts them. And no host key of the build: dev-ssh makes
-# one per sandbox at its first start.
-RUN for a in claude codex gemini opencode agy; do \
+# terminal or T3 Code starts them (vendor-agents checks its own). And no host key
+# of the build: dev-ssh makes one per sandbox at its first start.
+RUN for a in codex gemini opencode; do \
       setpriv --reuid dev --regid dev --init-groups env -i HOME=/home/dev USER=dev LOGNAME=dev \
         sh -lc "command -v $a" >/dev/null || { echo "$a is not on dev's PATH (sh -lc)" >&2; exit 1; }; \
     done \

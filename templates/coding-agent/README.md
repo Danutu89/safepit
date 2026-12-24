@@ -11,7 +11,9 @@ A sandbox to run a coding agent in, with what it needs to build and test an app.
 | Databases | Postgres 17, Redis |
 | Size | 2 vCPUs and 2 GiB of memory, unless `--vcpus` and `--memory` say otherwise |
 
-[Build it and put it on the nodes](../README.md#building-a-rootfs) with
+On a [server of your own](../../docs/INSTALL.md#a-server-for-yourself),
+`selfhost.sh --coding-agent` installs it. Or
+[build it and put it on the nodes](../README.md#building-a-rootfs) with
 `TEMPLATE=coding-agent`. The image holds about 2.8 GB.
 
 ## Run an agent
