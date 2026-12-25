@@ -29,8 +29,8 @@ func codeReady(ctx context.Context, base string, c *client.Client, sb proto.Sand
 	fmt.Fprintf(cliErr, `Terminal   ssh %s
            then claude or codex; each asks you to log in the first time
            (codex: codex login --device-auth)
-T3 Code    Settings > Environments > Add environment > SSH, host %s
-Editors    Remote-SSH in VS Code or Cursor, host %s
+T3 Code    Settings > Environments > Add environment > SSH, host %s, user dev
+Editors    Remote-SSH in VS Code or Cursor, host %s, user dev
 Your code goes in /workspace. Delete the sandbox with: sp rm %s
 `, host, host, host, id)
 	return nil

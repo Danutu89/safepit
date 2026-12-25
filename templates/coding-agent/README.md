@@ -13,7 +13,7 @@ sp code
 
 `sp code` creates a `coding-agent` sandbox and starts its SSH server. It allows the hosts that packages, GitHub, Claude Code, Codex and T3 Code need.
 
-It then prints the host `<id>.safepit`. Open that with `ssh`, VS Code, Cursor, Zed or T3 Code ([examples/README.md](../../examples/README.md#editors-over-ssh)).
+It then prints the host `<id>.safepit`. The SSH user is `dev`, with no password. Open it with `ssh`, VS Code, Cursor, Zed or T3 Code ([examples/README.md](../../examples/README.md#editors-over-ssh)).
 
 ## What is in it
 

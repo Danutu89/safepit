@@ -53,7 +53,7 @@ sp code
 `sp code` prints the id of the new sandbox and how to open it:
 
 - in a terminal: `ssh <id>.safepit`
-- in T3 Code, VS Code, Cursor or Zed: add `<id>.safepit` as an SSH host
+- in T3 Code, VS Code, Cursor or Zed: add `<id>.safepit` as an SSH host, with user `dev` and no password
   ([steps for each editor](./examples/README.md#editors-over-ssh))
 
 Claude Code and Codex are already installed. Log in to them the first time you use them in a

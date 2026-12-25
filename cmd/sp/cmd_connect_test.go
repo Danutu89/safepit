@@ -290,7 +290,7 @@ func TestCode(t *testing.T) {
 	if out != id+"\n" || !strings.HasPrefix(id, "sb") {
 		t.Fatalf("stdout has more than the id: %q", out)
 	}
-	for _, want := range []string{"ssh " + id + ".safepit", "T3 Code", "sp rm " + id, "sp ssh-config --install"} {
+	for _, want := range []string{"ssh " + id + ".safepit", "T3 Code", id + ".safepit, user dev", "sp rm " + id, "sp ssh-config --install"} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("stderr has no %q:\n%s", want, stderr)
 		}

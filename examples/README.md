@@ -17,8 +17,8 @@ sp code
 Terminal   ssh <id>.safepit
            then claude or codex; each asks you to log in the first time
            (codex: codex login --device-auth)
-T3 Code    Settings > Environments > Add environment > SSH, host <id>.safepit
-Editors    Remote-SSH in VS Code or Cursor, host <id>.safepit
+T3 Code    Settings > Environments > Add environment > SSH, host <id>.safepit, user dev
+Editors    Remote-SSH in VS Code or Cursor, host <id>.safepit, user dev
 Your code goes in /workspace. Delete the sandbox with: sp rm <id>
 ```
 
@@ -29,6 +29,15 @@ Every `coding-agent` and `desktop` sandbox is an SSH host at `<id>.safepit` over
 1. Run `sp connect you@your-server` once on your computer. It copies the API key, saves the server URL, and adds `Host *.safepit` to `~/.ssh/config`. (If `selfhost.sh` did not install the server, run `sp login` and `sp ssh-config --install` instead.)
 2. Start a sandbox with `sp code` and connect with `ssh <id>.safepit` or an editor below. You land as `dev` in `/home/dev`; put project files in `/workspace`.
 
+If the app asks for the connection details:
+
+| Field | Value |
+| --- | --- |
+| Host | `<id>.safepit` |
+| User | `dev` (`root` is refused) |
+| Port | `22`, or leave it empty |
+| Password | none; the SSH key made by `sp` signs you in |
+
 Each editor installs its own remote server inside the sandbox. `sp code` allows T3 Code's release hosts (`github.com/pingdotgg/t3code/releases/download/…` and `release-assets.githubusercontent.com`); other editors can upload their server from your machine:
 
 | Editor | How to connect | Remote server |
@@ -36,7 +45,7 @@ Each editor installs its own remote server inside the sandbox. `sp code` allows 
 | VS Code (Remote-SSH) | Run **Remote-SSH: Connect to Host…**, pick `<id>.safepit`, platform Linux | Set `"remote.SSH.localServerDownload": "always"` to upload from your machine |
 | Cursor | Same steps in Cursor's Remote-SSH extension | Cursor's forum gives the same setting; not tested here |
 | Zed | Run `zed ssh://<id>.safepit/workspace` or **Open Remote Project** | Set `"upload_binary_over_ssh": true` in its `ssh_connections` entry |
-| T3 Code | **Settings → Environments**, add an SSH environment with host `<id>.safepit` | Downloaded inside the sandbox from GitHub releases (allowed by `sp code`) |
+| T3 Code | **Settings → Environments**, add an SSH environment with host `<id>.safepit` and user `dev` | Downloaded inside the sandbox from GitHub releases (allowed by `sp code`) |
 
 Limits to know:
 

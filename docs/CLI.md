@@ -91,8 +91,8 @@ sbogxun5daad4rcird
 Terminal   ssh sbogxun5daad4rcird.safepit
            then claude or codex; each asks you to log in the first time
            (codex: codex login --device-auth)
-T3 Code    Settings > Environments > Add environment > SSH, host sbogxun5daad4rcird.safepit
-Editors    Remote-SSH in VS Code or Cursor, host sbogxun5daad4rcird.safepit
+T3 Code    Settings > Environments > Add environment > SSH, host sbogxun5daad4rcird.safepit, user dev
+Editors    Remote-SSH in VS Code or Cursor, host sbogxun5daad4rcird.safepit, user dev
 Your code goes in /workspace. Delete the sandbox with: sp rm sbogxun5daad4rcird
 ```
 
@@ -100,6 +100,7 @@ Your code goes in /workspace. Delete the sandbox with: sp rm sbogxun5daad4rcird
 
 Good to know:
 
+- If an app asks, the SSH user is `dev`, the port is `22`, and there is no password: your key from `sp ssh-config` signs you in. `root` is refused.
 - Only the sandbox id goes to stdout, so `id=$(sp code)` works in scripts. Instructions go to stderr.
 - Default allowed hosts are the `coding`, `claude-sub`, and `codex-sub` presets plus `release-assets.githubusercontent.com` (for T3 Code's server). Add `--preset agy-sub` for Antigravity.
 - Interactive logins inside SSH stay on that sandbox's disk, snapshots, and forks. To keep an API key outside the sandbox, run `sp code --secret anthropic` ([Secrets](#secrets)).
