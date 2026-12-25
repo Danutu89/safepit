@@ -60,30 +60,47 @@ func cmdSSHConfig(args []string) error {
 	if err := noMoreArgs(fs, fs.Args()); err != nil {
 		return err
 	}
-	home, err := os.UserHomeDir()
+	block, err := makeSSHBlock()
 	if err != nil {
 		return err
 	}
-	dir := filepath.Join(home, ".ssh")
-	if err := ensureSSHDir(dir); err != nil {
-		return err
-	}
-	if err := ensureSSHKey(filepath.Join(dir, sshKeyName)); err != nil {
-		return err
-	}
-	self, err := sshSelfPath()
-	if err != nil {
-		return fmt.Errorf("ssh-config: the path of sp: %w", err)
-	}
-	block := sshConfigBlock(self)
 	warnEnvOnly()
 	if !*install {
 		_, err := fmt.Fprint(cliOut, block)
 		return err
 	}
-	path := *file
+	return installSSHConfig(*file, block)
+}
+
+// makeSSHBlock returns the configuration, and makes the key it names if there
+// is none.
+func makeSSHBlock() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(home, ".ssh")
+	if err := ensureSSHDir(dir); err != nil {
+		return "", err
+	}
+	if err := ensureSSHKey(filepath.Join(dir, sshKeyName)); err != nil {
+		return "", err
+	}
+	self, err := sshSelfPath()
+	if err != nil {
+		return "", fmt.Errorf("ssh-config: the path of sp: %w", err)
+	}
+	return sshConfigBlock(self), nil
+}
+
+// installSSHConfig writes block to path, by default ~/.ssh/config.
+func installSSHConfig(path, block string) error {
 	if path == "" {
-		path = filepath.Join(dir, "config")
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return err
+		}
+		path = filepath.Join(home, ".ssh", "config")
 	}
 	changed, err := installSSHBlock(path, block)
 	if err != nil {
@@ -95,6 +112,20 @@ func cmdSSHConfig(args []string) error {
 		fmt.Fprintf(cliErr, "sp: %s: already up to date\n", path)
 	}
 	return nil
+}
+
+// sshConfigured reports whether `sp ssh-config --install` was run here.
+func sshConfigured() bool {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	b, err := os.ReadFile(filepath.Join(home, ".ssh", "config"))
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(filepath.Join(home, ".ssh", sshKeyName))
+	return err == nil && strings.Contains(string(b), sshBlockStart+"\n")
 }
 
 // sshConfigBlock is what goes between the markers. It ends with `Host *`, so

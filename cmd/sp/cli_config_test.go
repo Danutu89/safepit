@@ -48,7 +48,7 @@ func TestConfigFileModeAndContent(t *testing.T) {
 	if !strings.HasPrefix(path, home) {
 		t.Fatalf("config path %s not under temp home %s", path, home)
 	}
-	saved, err := cliSaveConfig("http://example.com:8080", "sp_first")
+	saved, err := cliSaveConfig(cliConfig{URL: "http://example.com:8080", APIKey: "sp_first"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestConfigFileModeAndContent(t *testing.T) {
 	if err := os.Chmod(path, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cliSaveConfig("http://other.example", "sp_second"); err != nil {
+	if _, err := cliSaveConfig(cliConfig{URL: "http://other.example", APIKey: "sp_second"}); err != nil {
 		t.Fatal(err)
 	}
 	st, err = os.Stat(path)
@@ -100,7 +100,7 @@ func TestResolvePrecedenceAndKeyScope(t *testing.T) {
 	}
 
 	// Saved config.
-	if _, err := cliSaveConfig("http://file.example:8080", "sp_file_key"); err != nil {
+	if _, err := cliSaveConfig(cliConfig{URL: "http://file.example:8080", APIKey: "sp_file_key"}); err != nil {
 		t.Fatal(err)
 	}
 	base, key, err := cliResolveConn("")
@@ -150,7 +150,7 @@ func TestResolvePrecedenceAndKeyScope(t *testing.T) {
 	}
 
 	// Config with key but no URL is rejected.
-	if _, err := cliSaveConfig("", "sp_orphan"); err != nil {
+	if _, err := cliSaveConfig(cliConfig{URL: "", APIKey: "sp_orphan"}); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("SAFEPIT_API_KEY", "")

@@ -79,11 +79,7 @@ func cmdCp(args []string) error {
 	if src.remote == dst.remote {
 		return errors.New("sp cp needs exactly one side of the form <id>:/path")
 	}
-	base, key, err := cliResolveConn(*urlFlag)
-	if err != nil {
-		return err
-	}
-	c, err := cliNewClient(base, key)
+	base, c, err := cliConnect(*urlFlag)
 	if err != nil {
 		return err
 	}

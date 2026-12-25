@@ -37,6 +37,17 @@ var presets = map[string][]string{
 	},
 }
 
+// "coding-agent" is what `sp code` gives a sandbox: Claude Code and Codex logged
+// in with a subscription, the hosts of "coding", and where GitHub keeps the files
+// of releases, from which T3 Code takes the server it runs in the sandbox.
+func init() {
+	var all []string
+	for _, name := range []string{"coding", "claude-sub", "codex-sub"} {
+		all = append(all, presets[name]...)
+	}
+	presets["coding-agent"] = append(all, "release-assets.githubusercontent.com")
+}
+
 // Preset returns the domains of a named allowlist.
 func Preset(name string) ([]string, bool) {
 	d, ok := presets[name]

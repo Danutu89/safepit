@@ -46,11 +46,7 @@ func execTerminal(urlFlag, id string, req proto.PTYStartRequest) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	base, key, err := cliResolveConn(urlFlag)
-	if err != nil {
-		return 1, err
-	}
-	c, err := cliNewClient(base, key)
+	base, c, err := cliConnect(urlFlag)
 	if err != nil {
 		return 1, err
 	}

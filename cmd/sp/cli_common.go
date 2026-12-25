@@ -30,6 +30,9 @@ var (
 type cliConfig struct {
 	URL    string `json:"url"`
 	APIKey string `json:"api_key"`
+	// SSH is set by `sp connect` for a server that this computer reaches only
+	// through SSH: the destination on whose loopback URL is.
+	SSH string `json:"ssh,omitempty"`
 }
 
 func cliConfigPath() (string, error) {
@@ -76,7 +79,7 @@ func cliLoadConfig() (cliConfig, string, error) {
 }
 
 // cliSaveConfig writes the config atomically with mode 0600.
-func cliSaveConfig(rawURL, key string) (string, error) {
+func cliSaveConfig(cfg cliConfig) (string, error) {
 	path, err := cliConfigPath()
 	if err != nil {
 		return "", err
@@ -85,7 +88,7 @@ func cliSaveConfig(rawURL, key string) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("create config dir: %w", err)
 	}
-	b, err := json.MarshalIndent(cliConfig{URL: rawURL, APIKey: key}, "", "  ")
+	b, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return "", err
 	}
@@ -179,6 +182,38 @@ func cliNewClient(base, key string) (*client.Client, error) {
 	return client.New(client.Config{BaseURL: base, APIKey: key})
 }
 
+// cliConnect returns the gateway's URL and a client for it.
+func cliConnect(flagURL string) (string, *client.Client, error) {
+	base, key, err := cliResolveConn(flagURL)
+	if err != nil {
+		return "", nil, err
+	}
+	dest, err := cliResolveSSH(flagURL)
+	if err != nil {
+		return "", nil, err
+	}
+	c, err := cliNewSSHClient(base, key, dest)
+	return base, c, err
+}
+
+// cliResolveSSH is the SSH destination that goes with what cliResolveConn
+// returns, or "". The saved one belongs to the saved server: a URL and a key
+// that both come from elsewhere are another one's, though the URL may be the
+// same http://localhost:8080.
+func cliResolveSSH(flagURL string) (string, error) {
+	if (flagURL != "" || os.Getenv("SAFEPIT_URL") != "") && os.Getenv("SAFEPIT_API_KEY") != "" {
+		return "", nil
+	}
+	cfg, path, err := cliLoadConfig()
+	if err != nil || cfg.SSH == "" {
+		return "", err
+	}
+	if err := checkSSHDest(cfg.SSH); err != nil {
+		return "", fmt.Errorf("config %s: %w", path, err)
+	}
+	return cfg.SSH, nil
+}
+
 // cliError turns client and transport errors into short, actionable
 // messages. It never includes an API key, and what the server or the sandbox
 // wrote is escaped for the terminal.
@@ -232,6 +267,10 @@ func describeError(base string, err error) error {
 			}
 			return fmt.Errorf("server error (HTTP %d)", ae.StatusCode)
 		}
+	}
+	var se *sshError
+	if errors.As(err, &se) {
+		return se
 	}
 	var ue *url.Error
 	if errors.As(err, &ue) {

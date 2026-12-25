@@ -57,6 +57,10 @@ func main() {
 		err = cmdDoctor(os.Args[2:])
 	case "login":
 		err = cmdLogin(os.Args[2:])
+	case "connect":
+		err = cmdConnect(os.Args[2:])
+	case "code":
+		err = cmdCode(os.Args[2:])
 	case "agent":
 		err = cmdAgent(os.Args[2:])
 	case "create":
@@ -131,6 +135,8 @@ Usage:
   sp token create|ls|revoke      manage join tokens in the local store
   sp node ls|rotate|revoke       manage node tokens in the local store
   sp doctor [flags]              check this host for a production runtime
+  sp connect <user@server>       link this computer to your server: key and SSH, once
+  sp code [flags]                create a sandbox for Claude Code, Codex and editors over SSH
   sp login [--url URL]           save and check an API key
   sp agent login|ls|logout       log in to coding agents with a subscription
   sp create [flags]              create a sandbox (prints its id)

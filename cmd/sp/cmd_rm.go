@@ -28,11 +28,7 @@ func cmdRm(args []string) error {
 			return fmt.Errorf("flags go before the ids: sp rm %s ... <id>", sanitizeCell(id))
 		}
 	}
-	base, key, err := cliResolveConn(*urlFlag)
-	if err != nil {
-		return err
-	}
-	c, err := cliNewClient(base, key)
+	base, c, err := cliConnect(*urlFlag)
 	if err != nil {
 		return err
 	}

@@ -27,11 +27,7 @@ func cmdLs(args []string) error {
 	if *jsonOut && *quiet {
 		return errors.New("choose one of --json and -q")
 	}
-	base, key, err := cliResolveConn(*urlFlag)
-	if err != nil {
-		return err
-	}
-	c, err := cliNewClient(base, key)
+	base, c, err := cliConnect(*urlFlag)
 	if err != nil {
 		return err
 	}

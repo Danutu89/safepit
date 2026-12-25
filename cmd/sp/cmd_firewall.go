@@ -9,7 +9,6 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"github.com/Danutu89/safepit/internal/client"
 	"github.com/Danutu89/safepit/internal/proto"
 )
 
@@ -145,16 +144,6 @@ func editHosts(cur, added, removed []string) ([]string, error) {
 		}
 	}
 	return addHosts(out, added), nil
-}
-
-// cliConnect returns the gateway's URL and a client for it.
-func cliConnect(urlFlag string) (string, *client.Client, error) {
-	base, key, err := cliResolveConn(urlFlag)
-	if err != nil {
-		return "", nil, err
-	}
-	c, err := cliNewClient(base, key)
-	return base, c, err
 }
 
 func printEgress(info proto.EgressInfo, jsonOut bool) error {

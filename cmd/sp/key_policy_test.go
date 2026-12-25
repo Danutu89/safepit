@@ -31,7 +31,7 @@ func TestAllowFlags(t *testing.T) {
 		{args: []string{"--preset=anthropic", "--preset=openai", "--preset=gemini"}, want: []string{"api.anthropic.com", "api.openai.com", "generativelanguage.googleapis.com"}},
 		{args: []string{"--allow=https://a.test"}, wantErr: "is not a host"},
 		{args: []string{"--allow=a.test:443"}, wantErr: "is not a host"},
-		{args: []string{"--preset=games"}, wantErr: `no preset "games" (want agy-sub, anthropic, claude-sub, codex-sub, coding, copilot-sub, gemini, openai, openrouter)`},
+		{args: []string{"--preset=games"}, wantErr: `no preset "games" (want agy-sub, anthropic, claude-sub, codex-sub, coding, coding-agent, copilot-sub, gemini, openai, openrouter)`},
 		{args: []string{"--preset="}, wantErr: "no preset"},
 	} {
 		fs := flag.NewFlagSet("test", flag.ContinueOnError)

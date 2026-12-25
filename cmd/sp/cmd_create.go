@@ -16,23 +16,45 @@ const agentTemplate = "coding-agent"
 
 const createUsage = "usage: sp create [--template NAME] [--timeout D] [-e K=V]... [--env-file PATH]... [--secret NAMES]... [--agent-auth NAMES]... [--metadata K=V]... [--allow HOSTS] [--preset NAME] [--vcpus N] [--memory SIZE] [--disk SIZE] [--json] [--url URL]"
 
-func cmdCreate(args []string) error {
-	fs := cliFlagSet("create")
+const codeUsage = "usage: sp code [--timeout D] [--allow HOSTS] [flags of sp create]"
+
+// codePreset has the hosts of an `sp code` sandbox.
+const codePreset = "coding-agent"
+
+func cmdCreate(args []string) error { return createCommand("create", args) }
+
+// cmdCode is `sp code`: sp create with the template and the hosts that coding
+// agents and editors over SSH need, which then says how to get in.
+func cmdCode(args []string) error { return createCommand("code", args) }
+
+func createCommand(name string, args []string) error {
+	code := name == "code"
+	fs := cliFlagSet(name)
 	urlFlag := fs.String("url", "", "gateway URL (default: $SAFEPIT_URL, saved URL, or http://localhost:8080)")
-	template := fs.String("template", "base", "template name (default with --agent-auth: "+agentTemplate+")")
+	defTemplate, about := "base", "template name (default with --agent-auth: "+agentTemplate+")"
+	allowAbout := "hosts the sandbox may reach (default: what the API key or the server says)"
+	usage := createUsage
+	if code {
+		defTemplate, about, usage = agentTemplate, "template name", codeUsage
+		allowAbout = "more hosts the sandbox may reach, on top of --preset " + codePreset
+	}
+	template := fs.String("template", defTemplate, about)
 	timeout := fs.Duration("timeout", 0, "sandbox lifetime, e.g. 30m or 2h (0 = no expiry)")
 	var envFlags, metaFlags cliKVFlag
 	fs.Var(&envFlags, "e", "environment variable KEY=VALUE (repeatable)")
 	fs.Var(&metaFlags, "metadata", "metadata KEY=VALUE (repeatable)")
 	var allow allowFlags
-	allow.register(fs, "hosts the sandbox may reach (default: what the API key or the server says)")
+	allow.register(fs, allowAbout)
 	var more sandboxFlags
 	more.register(fs)
 	var agentAuth cliKVFlag
 	fs.Var(&agentAuth, "agent-auth", "coding agents to start logged in, after sp agent login ("+agentNames()+"), comma-separated, repeatable")
 	jsonOut := fs.Bool("json", false, "print the full sandbox as JSON")
 	fs.Usage = func() {
-		fmt.Fprintln(cliErr, createUsage)
+		fmt.Fprintln(cliErr, usage)
+		if code {
+			fmt.Fprintln(cliErr, "Creates a sandbox with Claude Code, Codex and SSH, and says how to open it.")
+		}
 		fmt.Fprintln(cliErr, "Prints only the sandbox id unless --json is set.")
 		cliPrintDefaults(fs)
 	}
@@ -40,7 +62,10 @@ func cmdCreate(args []string) error {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return errors.New(createUsage)
+		return errors.New(usage)
+	}
+	if code {
+		allow.preset = append(allow.preset, codePreset)
 	}
 	if *timeout < 0 {
 		return errors.New("--timeout must not be negative")
@@ -119,11 +144,18 @@ func cmdCreate(args []string) error {
 	}
 	sb, err := c.CreateSandbox(ctx, req)
 	if err != nil {
+		if code {
+			err = codeError(err)
+		}
 		return cliError(base, err)
 	}
 	if *jsonOut {
-		return writeJSON(cliOut, sb)
+		err = writeJSON(cliOut, sb)
+	} else {
+		_, err = fmt.Fprintln(cliOut, sanitizeCell(sb.ID))
 	}
-	_, err = fmt.Fprintln(cliOut, sanitizeCell(sb.ID))
-	return err
+	if err != nil || !code {
+		return err
+	}
+	return codeReady(ctx, base, c, sb)
 }

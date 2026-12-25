@@ -36,7 +36,14 @@ func cmdLogin(args []string) error {
 	if key == "" {
 		return errors.New("no API key given")
 	}
-	c, err := cliNewClient(base, key)
+	// A new key for the server that is saved is checked the way it is reached.
+	dest := ""
+	if *urlFlag == "" && os.Getenv("SAFEPIT_URL") == "" {
+		if dest, err = cliResolveSSH(""); err != nil {
+			return err
+		}
+	}
+	c, err := cliNewSSHClient(base, key, dest)
 	if err != nil {
 		return err
 	}
@@ -45,7 +52,7 @@ func cmdLogin(args []string) error {
 	if _, err := c.ListSandboxes(ctx); err != nil {
 		return cliError(base, err)
 	}
-	path, err := cliSaveConfig(base, key)
+	path, err := cliSaveConfig(cliConfig{URL: base, APIKey: key, SSH: dest})
 	if err != nil {
 		return err
 	}

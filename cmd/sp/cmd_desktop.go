@@ -36,11 +36,7 @@ func cmdDesktop(args []string) error {
 		return errors.New("usage: sp desktop [flags] <id>")
 	}
 	id := fs.Arg(0)
-	base, key, err := cliResolveConn(*urlFlag)
-	if err != nil {
-		return err
-	}
-	c, err := cliNewClient(base, key)
+	base, c, err := cliConnect(*urlFlag)
 	if err != nil {
 		return err
 	}
