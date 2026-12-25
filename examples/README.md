@@ -72,6 +72,7 @@ Built-in `--preset` names in `sp`:
 - `coding` — `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `github.com`, `api.github.com`, `codeload.github.com`
 - API hosts — `anthropic`, `openai`, `gemini`, `openrouter`
 - Subscription login hosts — `claude-sub`, `codex-sub`, `copilot-sub`, `agy-sub`
+- `coding-agent` — what `sp code` gives: `coding`, `claude-sub`, `codex-sub` and `release-assets.githubusercontent.com`
 
 ### 1. Coding (packages + GitHub + LLM API via host proxy)
 
@@ -201,34 +202,33 @@ sp desktop --stop "$id"
 ### Editors over SSH
 
 Every sandbox of `coding-agent` or `desktop` is an SSH host, `<id>.safepit`,
-through `sp tunnel`: no published port, no network card. Once per machine:
+through `sp tunnel`: no published port, no network card.
 
 ```bash
-sp login                 # editors started from the Dock don't see SAFEPIT_API_KEY
-sp ssh-config --install  # Host *.safepit in ~/.ssh/config, key ~/.ssh/safepit_ed25519
-id=$(sp create --template coding-agent --secret anthropic --preset coding --timeout 8h)
-ssh "$id.safepit"        # dev, in /home/dev; the code goes in /workspace
+sp connect you@your-server   # once per computer: key, address, Host *.safepit in ~/.ssh/config
+sp code                      # prints the id and how to open it
+ssh <id>.safepit             # dev, in /home/dev; the code goes in /workspace
 ```
 
-The editors install a server of their own in the sandbox. Its egress is closed
-by default, so either let them copy it from your machine, or allow their
-download hosts with `--allow`:
+For a server that `selfhost.sh` didn't install, `sp login` and `sp ssh-config --install`
+do what `sp connect` does. The editors install a server of their own in the sandbox.
+`sp code` allows the hosts of T3 Code's; the others can copy theirs from your machine:
 
 | Editor | Connect | Its server |
 | --- | --- | --- |
 | VS Code (Remote-SSH) | "Remote-SSH: Connect to Host…", `<id>.safepit`, platform Linux | `"remote.SSH.localServerDownload": "always"` copies it from your machine |
 | Cursor | the same, in its own Remote-SSH | Cursor's forum gives the same setting; not tried here |
 | Zed | `zed ssh://<id>.safepit/workspace`, or "Open Remote Project" | `"upload_binary_over_ssh": true` in its `ssh_connections` entry uploads it from your machine |
-| T3 Code | Settings → Environments → add an SSH environment, host `<id>.safepit` | downloaded in the sandbox from GitHub's release assets: `--allow github.com,release-assets.githubusercontent.com` |
+| T3 Code | Settings → Environments → add an SSH environment, host `<id>.safepit` | downloaded in the sandbox from its releases on GitHub, which `sp code` allows |
 
 - T3 Code starts the agents with `sh -lc`; the templates check at build time
-  that all five are on `dev`'s `PATH` there. Its hosts come from its install
-  script (`github.com/pingdotgg/t3code/releases/download/…`, which redirects
-  to `release-assets.githubusercontent.com`); read and checked with `curl`,
-  not run with T3 Code.
+  that all five are on `dev`'s `PATH` there. Its hosts come from its source
+  (`github.com/pingdotgg/t3code/releases/download/…`, which redirects
+  to `release-assets.githubusercontent.com`). CI downloads that server in a
+  sandbox of `sp code` and starts it; the T3 Code app itself was not run.
 - An open editor keeps the sandbox running: only `--timeout` still applies.
 - A login of `--agent-auth` is root's: an agent in an SSH session doesn't have
-  it. Use `--secret`, as above.
+  it. Log in there, or use `--secret`.
 - `sp cp` writes as root: `sp exec "$id" -- chown -R dev:dev /workspace`.
 - On gVisor, a fork closes the open SSH connections of its source; the editor
   connects again.

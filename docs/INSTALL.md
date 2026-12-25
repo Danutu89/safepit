@@ -1,5 +1,22 @@
 # Installing Safepit
 
+**The short way**, for your own Linux server and your own computer:
+
+```bash
+# On the server
+curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc5/selfhost.sh | sudo sh
+
+# On your computer (macOS or Linux); the first command prints this line with your server in it
+curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc5/install-cli.sh | sh -s -- --server you@your-server
+
+# A sandbox with Claude Code, Codex and SSH for your editor
+sp code
+```
+
+What each does: [A server for yourself](#a-server-for-yourself),
+[The CLI on your computer](#the-cli-on-your-computer), [`sp code`](CLI.md#sp-code). The
+rest of this page is for other setups.
+
 `sp` is a single static binary: the CLI on your computer and the server on a Linux
 machine. For the CLI on macOS or Linux see
 [The CLI on your computer](#the-cli-on-your-computer); the rest of this page is about
@@ -26,8 +43,9 @@ stays up.
 > has run on a real runsc on arm64, and Firecracker only on arm64 with nested
 > KVM. Under these units both runtimes ran only in emulated Debian 13 virtual
 > machines, through [`selfhost.sh`](#a-server-for-yourself): gVisor on arm64 and
-> amd64, Firecracker with the jailer on arm64. **Not verified yet:** a real VPS or
-> a bare-metal host, and Firecracker on `linux/amd64`.
+> amd64, Firecracker with the jailer on arm64; and Firecracker on `linux/amd64` on the
+> virtual machines of GitHub Actions, at every change. **Not verified yet:** a
+> bare-metal host.
 
 ## The CLI on your computer
 
@@ -36,15 +54,16 @@ For macOS and Linux, on `amd64` and `arm64`. No root, no service: one file in
 `PATH`.
 
 ```bash
-curl -fsSL https://github.com/Danutu89/safepit/releases/latest/download/install-cli.sh | sh
+curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc5/install-cli.sh | sh -s -- --server you@your-server
 ```
 
-> **Status:** 🟡 this line answers 404 until the first final release. There are only
-> prereleases so far, and one is installed by its version:
->
-> ```bash
-> curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc4/install-cli.sh | sh -s -- v0.1.0-rc4
-> ```
+`--server` then links `sp` to a server made by [`selfhost.sh`](#a-server-for-yourself), with
+the `ssh` you use for it: see [`sp connect`](CLI.md#sp-connect). Leave it out to only
+install `sp`.
+
+> **Status:** 🟡 there are only prereleases so far, so the line names one. From the first
+> final release on, `https://github.com/Danutu89/safepit/releases/latest/download/install-cli.sh`
+> is the latest.
 >
 > Without GitHub, host a [release directory](#release-directory) and use the script from
 > there:
@@ -55,15 +74,10 @@ curl -fsSL https://github.com/Danutu89/safepit/releases/latest/download/install-
 > ```
 >
 > Both ways installed and upgraded real binaries on macOS `arm64`; GitHub was a local
-> server that answers like it. **Not verified yet:** a real release on GitHub, and a
-> Linux machine (the Linux cases ran on macOS, with a fake `uname`).
+> server that answers like it. On Linux it runs in CI, with `--server`.
 
-The script takes the latest final release. A version at the end takes another, also a
-prerelease:
-
-```bash
-curl -fsSL https://github.com/Danutu89/safepit/releases/latest/download/install-cli.sh | sh -s -- v0.2.0-rc1
-```
+The script of a release installs that release. A version at the end takes another, also a
+prerelease, and `latest` the latest final one: `… | sh -s -- v0.2.0-rc1`.
 
 It checks the binary against the `SHA256SUMS` of the release, runs its `version`, and
 only then renames it over the old one: after any failure, or Ctrl-C, the `sp` you had is
@@ -74,6 +88,7 @@ from a compromised download server.
 | --- | --- |
 | `SAFEPIT_DOWNLOAD_URL` | a release directory instead of GitHub: `https://`, or `file:///absolute/path` |
 | `SAFEPIT_INSTALL` | install to `$SAFEPIT_INSTALL/bin` instead of `~/.safepit/bin` |
+| `--server USER@HOST` | then run `sp connect USER@HOST` |
 | `--no-modify-path` | print the `PATH` line instead of writing it |
 | `--uninstall` | remove `sp` and the lines from the startup files, nothing else (with the `SAFEPIT_INSTALL` of the install) |
 
@@ -260,31 +275,41 @@ runtime, the `base` template and the service, then starts a sandbox to prove
 that it works.
 
 ```bash
-# On the server
-curl -fsSLO https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc4/selfhost.sh
-sudo sh selfhost.sh
+curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc5/selfhost.sh | sudo sh
 ```
 
-The one file is enough. It downloads the binary, the units, `install.sh` and the `base`
-template from the [releases on GitHub](https://github.com/Danutu89/safepit/releases) and
-checks each against the `SHA256SUMS` of that release before it changes anything.
-`sh selfhost.sh --help` lists the options.
+From your computer, in one go: `ssh -t you@your-server '<that line>'`. The `-t` gives it a
+terminal for its questions.
 
-- **Which release.** The latest one, or the newest prerelease while there is no final
-  one. `--release v0.2.0` takes another. The `selfhost.sh` attached to a release installs
-  that release; `--release latest` overrides it.
+It downloads the binary, the units, `install.sh` and the templates from the
+[releases on GitHub](https://github.com/Danutu89/safepit/releases) and checks each against
+the `SHA256SUMS` of that release before it changes anything. What it finds out by itself:
+the runtime, the architecture, the tools that are missing (installed with `apt-get`; elsewhere
+it names them), the release. What it asks, with Enter for the suggested answer:
 
-**Coding agents and editors.** `--coding-agent` also installs the
-[`coding-agent`](../templates/coding-agent/README.md) template (about 3 GB), which
-editors reach [over SSH](../examples/README.md#editors-over-ssh):
+| Question | When | Suggested | Without asking |
+| --- | --- | --- | --- |
+| Install the coding agents? | the release has them and there are 12 GiB free | yes | `--coding-agent` |
+| Let your Tailscale devices reach Safepit? | the server is in a tailnet | yes | `--tailscale` |
+| Restart now? | an upgrade has to end sandboxes that run | no | `--restart` |
 
-```bash
-sudo sh selfhost.sh --coding-agent      # with --restart if Safepit runs already
-```
+A no to the first two is remembered; the option still works. `--yes` takes the suggested
+answers. Without a terminal and without `--yes` nothing is asked and nothing of it is done.
 
-A release has it without Claude Code and Antigravity CLI, which only their makers may
-distribute: the script downloads those two from Anthropic and Google into the template,
-in pinned versions, and their terms apply. Later runs upgrade the template with the rest.
+It ends with the line for your computer. To pass options to a piped script:
+`curl … | sudo sh -s -- --tailscale`. Downloaded, it is `sudo sh selfhost.sh --tailscale`, as in
+the rest of this section; `--help` lists the options.
+
+- **Which release.** The `selfhost.sh` attached to a release installs that release.
+  `--release v0.2.0` takes another, and `--release latest` the latest one, or the newest
+  prerelease while there is no final one.
+
+**Coding agents and editors.** The [`coding-agent`](../templates/coding-agent/README.md)
+template (about 3 GB) is what [`sp code`](CLI.md#sp-code) starts and editors reach
+[over SSH](../examples/README.md#editors-over-ssh). A release has it without Claude Code and
+Antigravity CLI, which only their makers may distribute: the script downloads those two from
+Anthropic and Google into the template, in pinned versions, and their terms apply. Later runs
+upgrade the template with the rest.
 
 **Your own build**, for a change that isn't released:
 
@@ -304,9 +329,10 @@ itself (with Go and Docker), `sudo sh scripts/selfhost.sh --build` builds them f
 - **Runtime.** Firecracker with its jailer when `/dev/kvm` works, otherwise gVisor;
   `--runtime` forces one. Versions are pinned and every archive is checked against
   a checksum in the script. There is no fallback to a weaker runtime.
-- **Access.** The server listens on `127.0.0.1:8080` only. By default you reach it
-  through an SSH tunnel, and the summary prints the commands. Previews work through the
-  tunnel too, on `*.safepit.localhost`.
+- **Access.** The server listens on `127.0.0.1:8080` only. After
+  [`sp connect`](CLI.md#sp-connect), `sp` and `ssh <id>.safepit` reach it through SSH by
+  themselves. Previews, on `*.safepit.localhost`, need a tunnel that you keep open while you
+  look at them; the summary prints its command.
 - **Internet of the sandboxes.** None, unless a sandbox asks for hosts
   (`sp create --preset coding`, `--allow`). `--egress coding`, `--egress a.com,*.b.com`
   or `--egress '*'` changes the default for all of them. Private addresses and those of
@@ -332,12 +358,8 @@ never uses Funnel and stops if Funnel is on for that port.
 3. If your tailnet approves new devices by hand, approve the server on the
    [Machines page](https://login.tailscale.com/admin/machines).
 4. On your laptop, install Tailscale and log in to the same tailnet. Then give `sp` the API
-   key of Safepit, which is separate from the Tailscale login. The summary prints this
-   command with your names in it:
-
-   ```bash
-   ssh root@SERVER cat /etc/safepit/api-key | sp login --url http://<machine>.<tailnet>.ts.net:8080
-   ```
+   key of Safepit, which is separate from the Tailscale login, with the line of the summary
+   or, if you have `sp`, with `sp connect you@<machine>.<tailnet>.ts.net`.
 
 Without a browser, make an auth key on the
 [Keys page](https://login.tailscale.com/admin/settings/keys), put it in a file that only
@@ -375,11 +397,14 @@ of the machine and not the names under it.
 
 - **Upgrade:** run the script again with `--release latest` (or build again and run the
   new directory's script). It keeps `/etc/safepit/*.env`, the key
-  and the data. A restart of the service ends the sandboxes that run, so when one is
-  needed the script changes nothing and says so; run it with `--restart` to allow it.
+  and the data. A restart of the service ends the sandboxes that run. If there are any, the
+  script asks first; without a terminal it changes nothing and says so, unless you gave it
+  `--restart`. If none runs, or all are hibernated, it goes on by itself. When there are API
+  keys of more than one owner, it can't tell and asks.
   A template that was built again always counts as changed.
 - **Options on a second run** don't change the configuration that exists. The script prints
-  the lines to set in `/etc/safepit/server.env`.
+  the lines to set in `/etc/safepit/server.env`. One exception: `--tailscale` on a server
+  installed without it, where the script replaces the `localhost` addresses that it wrote.
 - **Back up** `/var/lib/safepit` and `/etc/safepit`, and keep the copy as a secret.
 - **Remove:** `sudo sh selfhost.sh --uninstall`. The data, the configuration and the runtime
   stay; it prints how to remove the runtime.
@@ -391,8 +416,10 @@ of the machine and not the names under it.
 > private domain opened by name from a second machine, also after a reboot. Previews under
 > the machine's own name opened only on the server: Headscale doesn't pass that
 > capability on to other devices, so from a laptop they are untested. The Funnel
-> refusal, `--from https://…`, the download from the releases on GitHub and the build on
-> the server ran only with fakes.
+> refusal, `--from https://…` and the build on the server ran only with fakes. CI installs a
+> server with the coding agents on Ubuntu 24.04 (amd64, Firecracker) at every change, piped
+> into `sudo sh` with an answer on the terminal, and goes on to `sp code` through SSH. The
+> questions about Tailscale and the restart ran only with fakes.
 >
 > gVisor on an arm64 CPU with 52-bit addresses (LPA2): Go programs, the guest agent among
 > them, crashed at start with `taggedPointerPack` on an emulated CPU. Without

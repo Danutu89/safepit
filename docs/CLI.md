@@ -1,8 +1,17 @@
 # `sp` CLI (remote gateway)
 
-`sp` talks to a remote gateway for the day-to-day sandbox commands:
+Two commands are enough for most days:
+
+```sh
+sp connect you@your-server   # once per computer
+sp code                      # a sandbox with Claude Code, Codex and SSH; it says how to open it
+```
+
+All those that talk to a remote gateway:
 
 ```
+sp connect <user@server>
+sp code [--timeout D] [--allow HOSTS] [flags of sp create]
 sp login [--url URL]
 sp create [--template NAME] [--timeout D] [-e K=V]... [--env-file PATH]... [--secret NAMES]... [--agent-auth AGENTS]... [--metadata K=V]... [--allow HOSTS] [--preset NAME] [--vcpus N] [--memory SIZE] [--disk SIZE] [--json]
 sp ls [--json | -q]
@@ -37,7 +46,8 @@ Shared with the SDKs:
 - `SAFEPIT_API_KEY`: API key.
 - Config file written by `sp login`:
   `<os.UserConfigDir>/safepit/config.json`, mode `0600`, JSON
-  `{"url": "...", "api_key": "..."}`.
+  `{"url": "...", "api_key": "..."}`. `sp connect` adds `"ssh": "user@server"` for a
+  gateway that is reached through SSH; the SDKs don't read the file.
   On macOS that is `~/Library/Application Support/safepit/config.json`; on
   Linux it is `~/.config/safepit/config.json` (or `$XDG_CONFIG_HOME/safepit/config.json`).
 
@@ -58,6 +68,67 @@ Precedence:
   and uploads follow it only when it keeps the method (307, 308) and stays on
   the same host; otherwise the command fails and nothing is changed. Set the
   address the server redirects to as the gateway URL.
+
+## `sp connect`
+
+Links this computer to a server that [`selfhost.sh`](INSTALL.md#a-server-for-yourself)
+installed. The argument is what you give `ssh` to log in there: `user@server`, a name from
+your `~/.ssh/config`, or `ssh://user@server:2222`.
+
+```sh
+$ sp connect ana@203.0.113.4
+connected to ana@203.0.113.4, through SSH (saved to /home/ana/.config/safepit/config.json)
+sp: /home/ana/.ssh/config: written; connect with `ssh <id>.safepit`
+Next, a sandbox for Claude Code, Codex and your editor:  sp code
+```
+
+1. It reads the API key and the address of the server over SSH, as root: with `sudo` if you
+   log in as another user. If `sudo` wants a password, `sp` asks for it here without showing
+   it, sends it on `sudo`'s stdin and doesn't keep it.
+2. It chooses the way: the server's own address if that is `https://` or in a tailnet and
+   answers from here, otherwise the server's loopback through SSH. It checks the key and
+   saves all that, as `sp login` does.
+3. It does what [`sp ssh-config --install`](#sp-ssh-config) does.
+
+Through SSH, each `sp` command starts `ssh -W` by itself: no port is opened on either side
+and there is no tunnel to keep open. Your `~/.ssh/config`, keys and agent count. An editor
+can't answer a password prompt, so the server should have your public key (`ssh-copy-id`);
+`sp connect` says so if it doesn't. Links to previews still need the tunnel that the summary of
+`selfhost.sh` prints.
+
+A `--url` or `SAFEPIT_URL` together with `SAFEPIT_API_KEY` is another server and is reached
+directly. The key is in no argument and is not printed.
+
+## `sp code`
+
+A sandbox for coding agents and editors, without choosing a template or hosts:
+
+```sh
+$ sp code
+sbogxun5daad4rcird
+
+Terminal   ssh sbogxun5daad4rcird.safepit
+           then claude or codex; each asks you to log in the first time
+           (codex: codex login --device-auth)
+T3 Code    Settings > Environments > Add environment > SSH, host sbogxun5daad4rcird.safepit
+Editors    Remote-SSH in VS Code or Cursor, host sbogxun5daad4rcird.safepit
+Your code goes in /workspace. Delete the sandbox with: sp rm sbogxun5daad4rcird
+```
+
+It is `sp create --template coding-agent --preset coding-agent`, and then starts the SSH
+server of the sandbox, so that the first connection is quick. All the flags of
+[`sp create`](#sp-create) work; `--allow` and `--preset` add to the hosts. Only the id goes to
+stdout, so `id=$(sp code)` works too.
+
+- **Hosts:** those of the presets `coding`, `claude-sub` and `codex-sub`, and
+  `release-assets.githubusercontent.com`, where GitHub keeps the files of releases (T3 Code
+  downloads its server from there). For Antigravity add `--preset agy-sub`.
+- **Login.** What you log in to in an SSH session stays on the disk of that sandbox, its
+  snapshots and forks. With a key instead: `sp code --secret anthropic`, which keeps it
+  [out of the sandbox](#secrets).
+- It has no expiry unless you give `--timeout`. Unused, it pauses and then hibernates; the
+  next connection wakes it.
+- The server needs the `coding-agent` template: `selfhost.sh --coding-agent`.
 
 ## `sp login`
 
@@ -112,7 +183,8 @@ Flags:
   (`api.anthropic.com`), `openai` (`api.openai.com`), `gemini`
   (`generativelanguage.googleapis.com`) or `openrouter` (`openrouter.ai`).
   `claude-sub`, `codex-sub`, `copilot-sub` and `agy-sub` are the hosts of the
-  subscription logins, which `--agent-auth` adds by itself
+  subscription logins, which `--agent-auth` adds by itself. `coding-agent` is
+  what [`sp code`](#sp-code) gives. Repeat the flag for more than one
 - `--vcpus N`, `--memory SIZE` (MiB, or like `512M` or `2G`; at least 128 MiB)
   instead of the template's size. Firecracker and gVisor hold the sandbox to them;
   the `local` runtime ignores them. See [below](#size-of-a-sandbox)

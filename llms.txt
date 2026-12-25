@@ -25,6 +25,8 @@ Remote CLI reads `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPIT_AP
 - `sp node ls | rotate <id> | revoke <id>`
 
 ### Client Commands
+- `sp connect <user@server>` — once per computer, for a server made by `selfhost.sh`: reads its address and API key over the user's `ssh` (root or `sudo`), saves them (`0600`), runs `sp ssh-config --install`. Without a tailnet or `https://` address that answers, every later command goes through `ssh -W`; no tunnel to keep open.
+- `sp code [flags of sp create]` — `sp create --template coding-agent --preset coding-agent`, starts its SSH server, id on stdout, how to open it on stderr. `--allow`/`--preset` add hosts.
 - `sp login [--url URL]` — save and verify API key (`0600` config).
 - `sp create [--template NAME] [--timeout D] [-e K=V]... [--env-file PATH]... [--secret NAMES]... [--agent-auth NAMES]... [--allow HOSTS] [--preset NAME] [--vcpus N] [--memory SIZE] [--disk SIZE] [--metadata K=V]... [--json]`
 - `sp ls [--json | -q]`
@@ -73,14 +75,14 @@ Gateway seeds `base`, `coding-agent`, `docker`, and `desktop` at startup. Build 
 ## Secrets, Auth Profiles & Egress
 
 - **Default egress:** deny-all + private/loopback/link-local/metadata IP blocking with DNS pinning.
-- **Presets (`--preset`):** `coding` (`registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `github.com`, `api.github.com`, `codeload.github.com`), `anthropic`, `openai`, `gemini`, `openrouter`, `claude-sub`, `codex-sub`, `copilot-sub`, `agy-sub`.
+- **Presets (`--preset`):** `coding` (`registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `github.com`, `api.github.com`, `codeload.github.com`), `anthropic`, `openai`, `gemini`, `openrouter`, `claude-sub`, `codex-sub`, `copilot-sub`, `agy-sub`, `coding-agent` (`coding` + `claude-sub` + `codex-sub` + `release-assets.githubusercontent.com`; what `sp code` uses).
 - **Secret providers (`sp secret set <name> --provider <p>`):** `anthropic`, `openai`, `gemini`, `openrouter`, `github` (binds API Bearer + git HTTPS Basic). Proxy injects real secrets over HTTPS only; VM receives placeholder env var (`sp-proxy-managed`) and masks secret values in responses.
 - **Subscription auth (`sp agent login` / `--agent-auth`):** runs vendor's unmodified CLI login (`claude`, `codex`, `opencode`, `agy`); encrypted on gateway, mounted in-memory (`/run/safepit-auth`, excluded from snapshots). Runs as `root` only; code inside the sandbox can read the session; sandboxes with `--agent-auth` cannot be forked (`409`). Use `sp secret` for untrusted code.
 
 ## Status (v0.1, pre-production)
 
 - Tested on macOS (`local`) and Linux arm64 (`runsc`, nested-KVM Firecracker 1.19, emulated arm64 Firecracker).
-- Not yet booted on bare-metal KVM or `linux/amd64`; S3 tested against fake only; ACME not tested against live CA; k3s manifests not applied to a cluster; no public binaries, container image (`ghcr.io/danutu89/safepit`) or SDK packages yet (`make release`, `make image`, `scripts/pack-sdks.sh`).
+- `linux/amd64` with Firecracker runs in CI only; not yet booted on bare-metal KVM; S3 tested against fake only; ACME not tested against live CA; k3s manifests not applied to a cluster; no public binaries, container image (`ghcr.io/danutu89/safepit`) or SDK packages yet (`make release`, `make image`, `scripts/pack-sdks.sh`).
 
 ## Docs
 

@@ -254,8 +254,10 @@ Exit: a short report with the numbers and the chosen VM shape.
   arm64 with gVisor and Firecracker, amd64 with gVisor; Tailscale against a
   Headscale control server, with previews on a private domain
   (`--preview-dns`). Previews under the machine's `ts.net` name are untested
-  from a second device. It downloads a release from GitHub by itself, so far
-  only against a fake one. Not yet run on a real VPS or on bare metal.
+  from a second device. It asks instead of needing options, and CI goes from there
+  through `sp connect` (over SSH) and `sp code` to an SSH session, on Ubuntu 24.04 amd64
+  with Firecracker. Not yet run on bare metal; `sp connect` over a real tailnet, the T3
+  Code app and a login with a real account are untested.
 - 🟡 The CLI on a computer (`scripts/install-cli.sh`, `sp upgrade`): macOS and Linux,
   no root, from the latest release on GitHub. Install and upgrade ran with real
   binaries on macOS arm64, from a release directory and from a local server that

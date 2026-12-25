@@ -1,6 +1,8 @@
 # `coding-agent` template
 
 A sandbox to run a coding agent in, with what it needs to build and test an app.
+[`sp code`](../../docs/CLI.md#sp-code) makes one that your editor reaches over SSH, with the
+hosts it needs.
 
 | | |
 | --- | --- |
@@ -12,7 +14,7 @@ A sandbox to run a coding agent in, with what it needs to build and test an app.
 | Size | 2 vCPUs and 2 GiB of memory, unless `--vcpus` and `--memory` say otherwise |
 
 On a [server of your own](../../docs/INSTALL.md#a-server-for-yourself),
-`selfhost.sh --coding-agent` installs it. Or
+`selfhost.sh` offers it, and `--coding-agent` installs it without asking. Or
 [build it and put it on the nodes](../README.md#building-a-rootfs) with
 `TEMPLATE=coding-agent`. The image holds about 2.8 GB.
 
@@ -139,7 +141,9 @@ in the sandbox can read them, and a snapshot or a fork holds them too.
   ([scripts/docker-probe](../../scripts/docker-probe), `CASES=ssh`): `ssh` as
   `dev` and a terminal, with port 22 opened to `dev` by `dev-ssh`. The editors
   themselves were not run.
-- ⬜ x86_64: not built yet. The `agy` archive was downloaded and its hash checked.
+- 🟡 x86_64 on Firecracker, in CI: built, installed by `selfhost.sh`, and with `sp code`
+  an SSH login as `dev`, the versions of the five agents, a download and start of T3
+  Code's server, and a host that is not allowed.
 
 The versions of the agents are pinned: a new one may use another host, header or
 variable. After a change in the `Dockerfile`, run the probe again.

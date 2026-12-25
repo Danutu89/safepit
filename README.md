@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="#quickstart"><strong>Quickstart</strong></a> ·
+  <a href="#get-started"><strong>Get started</strong></a> ·
   <a href="#mcp">MCP</a> ·
   <a href="#templates">Templates</a> ·
   <a href="./examples/README.md">Examples</a> ·
@@ -26,6 +26,32 @@
 One static Go binary (`sp`) is the gateway, node daemon, and CLI. Run `sp server` on a Linux host with `/dev/kvm` and join additional servers with `sp join` to form a Firecracker microVM pool — SQLite and local disk by default, with no Nomad, Consul, ClickHouse, Redis, or Kubernetes required. On Linux hosts without KVM, Safepit falls back to gVisor (`runsc`).
 
 **License:** Open-source under [Apache 2.0](./LICENSE) — free for personal, commercial, and production use on your own servers.
+
+## Get started
+
+Claude Code, Codex and your editor in a sandbox on your own Linux server.
+
+**1. On the server**, once. It asks what it can't find out by itself:
+
+```bash
+curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc5/selfhost.sh | sudo sh
+```
+
+**2. On your computer** (macOS or Linux), once. The first command ends with this line, with your server in it:
+
+```bash
+curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc5/install-cli.sh | sh -s -- --server you@your-server
+```
+
+**3. A sandbox**, whenever you need one:
+
+```bash
+sp code
+```
+
+It prints the sandbox's id and how to open it: `ssh <id>.safepit` in a terminal, or `<id>.safepit` as the SSH host in T3 Code, VS Code, Cursor or Zed. Log in to `claude` or `codex` there the first time. The sandbox reaches the hosts of those agents, npm, PyPI and GitHub, and nothing else; `sp code --allow example.com` adds one.
+
+Nothing is public: the server listens on its loopback, and your computer reaches it through SSH or Tailscale. More in [docs/INSTALL.md](./docs/INSTALL.md#a-server-for-yourself) and [docs/CLI.md](./docs/CLI.md#sp-code). 🟡 The three steps run in CI on a real server (amd64, Firecracker, through SSH). Not tried yet: the T3 Code app itself, and an agent logged in with a real account.
 
 ## How it compares
 
@@ -63,7 +89,7 @@ sp key create --name coding-agent \
   --max-ttl 24h
 ```
 
-Built-in presets: `coding` (`registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `github.com`, `api.github.com`, `codeload.github.com`), `anthropic`, `openai`, `gemini`, `openrouter`, plus subscription host presets (`claude-sub`, `codex-sub`, `copilot-sub`, `agy-sub`). Secret providers: `anthropic`, `openai`, `gemini`, `openrouter`, `github`, or custom `--bind HOST=HEADER[:FORMAT]`.
+Built-in presets: `coding` (`registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `github.com`, `api.github.com`, `codeload.github.com`), `anthropic`, `openai`, `gemini`, `openrouter`, plus subscription host presets (`claude-sub`, `codex-sub`, `copilot-sub`, `agy-sub`) and `coding-agent`, what `sp code` uses: `coding`, `claude-sub`, `codex-sub` and `release-assets.githubusercontent.com`. Secret providers: `anthropic`, `openai`, `gemini`, `openrouter`, `github`, or custom `--bind HOST=HEADER[:FORMAT]`.
 
 ## Templates
 
@@ -87,16 +113,15 @@ Safepit supports interactive terminals (`sp shell`, `sp exec -it`), non-root exe
 
 ### Native editors over SSH (T3 Code, VS Code Remote-SSH, Cursor)
 
-Every sandbox of `coding-agent` or `desktop` (from an image built with SSH support) is reachable as `<id>.safepit` over an authenticated `sp tunnel` (WebSocket through the gateway to `127.0.0.1:22` inside the sandbox — no published port and no NIC). 🟡 Tested with OpenSSH (`ssh`, `scp`, `sftp`, `-L`); the editors themselves have not been tried yet. Once per machine:
+Every sandbox of `coding-agent` or `desktop` (from an image built with SSH support) is reachable as `<id>.safepit` over an authenticated `sp tunnel` (WebSocket through the gateway to `127.0.0.1:22` inside the sandbox — no published port and no NIC). 🟡 Tested with OpenSSH (`ssh`, `scp`, `sftp`, `-L`), and the server that T3 Code downloads starts in the sandbox; the editors themselves have not been tried yet.
 
 ```bash
-sp login                  # saves credentials for GUI editors started outside your shell
-sp ssh-config --install   # adds Host *.safepit to ~/.ssh/config and creates ~/.ssh/safepit_ed25519
-id=$(sp create --template coding-agent --secret anthropic --preset coding --timeout 8h)
-ssh "$id.safepit"         # user dev, in /home/dev; the code goes in /workspace
+sp connect you@your-server   # once per computer; `sp login` and `sp ssh-config --install` for a server not made by selfhost.sh
+sp code                      # with an API key kept on the server: sp code --secret anthropic
+ssh <id>.safepit             # user dev, in /home/dev; the code goes in /workspace
 ```
 
-**T3 Code**, **VS Code Remote-SSH**, **Cursor**, and **Zed** take `<id>.safepit` as an SSH host ([setup for each](./examples/README.md#editors-over-ssh)). Because egress is deny-all by default, either upload the editor server from your machine (VS Code `remote.SSH.localServerDownload: "always"`, Zed `upload_binary_over_ssh: true`) or allow its download hosts (for T3 Code: `--allow github.com,release-assets.githubusercontent.com`). Any open SSH or editor tunnel keeps the sandbox awake until `--timeout`.
+**T3 Code**, **VS Code Remote-SSH**, **Cursor**, and **Zed** take `<id>.safepit` as an SSH host ([setup for each](./examples/README.md#editors-over-ssh)). `sp code` allows what T3 Code downloads; VS Code and Zed can upload their server from your machine instead (`remote.SSH.localServerDownload: "always"`, `upload_binary_over_ssh: true`). Any open SSH or editor tunnel keeps the sandbox awake until `--timeout`.
 
 ### Browser desktop and Docker-in-microVM
 
@@ -168,21 +193,7 @@ One-shot without a server: `go run ./cmd/sp run -- 'echo hi from $SAFEPIT_SANDBO
 
 ### Your own server
 
-For one person on one Linux server, reached through SSH or Tailscale, with nothing public:
-
-```bash
-ssh -t root@SERVER 'curl -fsSLO https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc4/selfhost.sh && sh selfhost.sh'
-```
-
-The script downloads the binary, the units and the `base` template of its [release on GitHub](https://github.com/Danutu89/safepit/releases), checks them against its `SHA256SUMS`, installs Firecracker or gVisor and the service, then proves it with a real sandbox: [docs/INSTALL.md](./docs/INSTALL.md#a-server-for-yourself). Add `--tailscale --install-tailscale` to reach the server and its previews by name from your own devices: [how to log in](./docs/INSTALL.md#with-tailscale). 🟡 Run so far only in emulated VMs, from locally built files; the download from GitHub only against a fake server.
-
-### The CLI on your computer
-
-```bash
-curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc4/install-cli.sh | sh -s -- v0.1.0-rc4
-```
-
-For macOS and Linux: it installs `sp` to `~/.safepit/bin` without root, and `sp upgrade` updates it later ([docs/INSTALL.md](./docs/INSTALL.md#the-cli-on-your-computer)). 🟡 There are only prereleases so far, so the line names one. From the first final release on, `https://github.com/Danutu89/safepit/releases/latest/download/install-cli.sh` works without a version.
+The three commands of [Get started](#get-started). The first installs Firecracker or gVisor, the service and the templates of its [release](https://github.com/Danutu89/safepit/releases), all checked against checksums, then proves it with a real sandbox. The second needs no root, and `sp upgrade` updates `sp` later. Options, Tailscale, upgrades and your own build: [docs/INSTALL.md](./docs/INSTALL.md#a-server-for-yourself). There are only prereleases so far, so the lines name one.
 
 ### Linux VPS cluster (`sp doctor`, `sp server`, `sp join`)
 
