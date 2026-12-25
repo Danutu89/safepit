@@ -55,7 +55,6 @@ make rootfs ARCH=amd64 TEMPLATE=docker
 
 Use Firecracker's 6.1 guest kernel or a kernel built from [`../base/kernel.config`](../base/kernel.config).
 
-## Verification status
+## Status
 
-- 🟡 **Emulated arm64 Firecracker 1.19 with jailer** ([scripts/docker-probe](../../scripts/docker-probe)): Docker Hub image pulls, image builds installing packages, Compose, published port with preview URL, memory limit, egress allowlist, host credential injection, and fork with a running container, tested on both Firecracker's 6.1 kernel and a kernel built from `kernel.config`.
-- ⬜ **KVM hardware and x86_64:** not run yet. On x86_64, only the kernel options were checked with Docker's `check-config.sh`.
+🟡 Tested on emulated arm64 Firecracker 1.19 with jailer ([scripts/docker-probe](../../scripts/docker-probe): Docker Hub pulls, package builds, Compose, preview URL, memory limit, egress policy, credential injection, and fork with a running container, on both Firecracker's 6.1 kernel and `kernel.config`). ⬜ KVM hardware and x86_64 have not run yet (x86_64 kernel options were checked with Docker's `check-config.sh`).

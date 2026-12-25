@@ -268,8 +268,6 @@ Good to know:
 
 ### Timeouts and Ctrl-C
 
-Good to know:
-
 - When `--timeout` expires, the server kills the command and its children, prints `timed out` to stderr, and `sp` exits `1`.
 - Pressing Ctrl-C cancels the request, kills the command's process group and child sessions (such as `su user -c …`) with `SIGKILL`, and exits `130`.
 - If `sp` cannot write output locally (for example, disk full), it cancels the remote command and exits `1`. If the command fails to start, `sp` prints the error and exits `1`.
@@ -489,7 +487,7 @@ Good to know:
 Runs one command in a throwaway local sandbox without starting a server.
 
 ```sh
-sp run -- echo "hi from $SAFEPIT_SANDBOX_ID"
+sp run -- 'echo hi from $SAFEPIT_SANDBOX_ID'
 ```
 
 | Flag | Default | Meaning |

@@ -56,12 +56,13 @@ Chrome, VS Code, and VS Code extensions use the sandbox egress proxy, so they re
 
 ## Databases and Docker
 
-- **Postgres and Redis:** run `dev-services start` (also `stop` and `status`) as `dev`, then connect to `postgres://dev@127.0.0.1:5432/app` and `redis://127.0.0.1:6379` with no password ([`coding-agent`](../coding-agent/README.md#postgres-and-redis)).
-- **Docker (Firecracker only):** run `dev-docker start` (also `stop` and `status`) as `dev`, then use `docker` and `docker compose`. Allow container registries in the egress policy first ([`docker`](../docker/README.md#network-and-keys)).
+Run `dev-services start` (also `stop` and `status`) as `dev` to start Postgres and Redis. Connect at `postgres://dev@127.0.0.1:5432/app` and `redis://127.0.0.1:6379` with no password ([`coding-agent`](../coding-agent/README.md#postgres-and-redis)).
+
+On Firecracker only, run `dev-docker start` (also `stop` and `status`) as `dev` to use `docker` and `docker compose`. Allow container registries in the egress policy first ([`docker`](../docker/README.md#network-and-keys)).
 
 ## Limits
 
-- On gVisor, `sudo` does not work (use `sp exec` for root commands). As `dev`, install global npm packages with `npm install -g --prefix ~/.local`.
+- On gVisor, `sudo` does not work; use `sp exec` for root commands. As `dev`, install global npm packages with `npm install -g --prefix ~/.local`.
 - Docker works on Firecracker only, not gVisor.
 - No `systemd` inside the sandbox.
 - Hibernating a default-size desktop can use up to 28 GiB in the snapshot store (20 GiB disk + 8 GiB RAM).
@@ -76,10 +77,6 @@ make rootfs ARCH=amd64 TEMPLATE=desktop              # ext4, for Firecracker
 make rootfs ARCH=amd64 TEMPLATE=desktop FORMAT=tar   # tar, for gVisor
 ```
 
-## Verification status
+## Status
 
-- 🟡 **gVisor on arm64** ([scripts/desktop-probe](../../scripts/desktop-probe)): token-gated access, Chrome (with its sandbox enabled) and VS Code behind the proxy, Claude Code and databases as `dev`, fork, and idle pause, with a placeholder key and fake API on 4 vCPUs and 4 GiB RAM.
-- 🟡 **Emulated arm64 Firecracker** ([scripts/docker-probe](../../scripts/docker-probe)): desktop rendering and preview link, `dev` with `sudo`, Docker, and databases. Chrome, VS Code, and agents were not run there.
-- 🟡 **SSH** ([scripts/ssh-probe](../../scripts/ssh-probe)): same checks as `coding-agent` on real arm64 gVisor. Not run on Firecracker or with editor GUIs.
-- ⬜ **KVM hardware:** not run yet.
-- ⬜ **x86_64:** not built yet.
+🟡 Tested on arm64 `runsc` ([scripts/desktop-probe](../../scripts/desktop-probe) and [scripts/ssh-probe](../../scripts/ssh-probe), with a placeholder key and fake API on 4 vCPUs and 4 GiB RAM) and on emulated arm64 Firecracker ([scripts/docker-probe](../../scripts/docker-probe): desktop, preview link, `sudo`, Docker, and databases). Chrome, VS Code, agents, and SSH were not run on Firecracker; ⬜ KVM hardware and x86_64 have not been tried yet.

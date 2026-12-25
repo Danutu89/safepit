@@ -1,23 +1,23 @@
 # SDKs
 
-Official TypeScript and Python clients for the Safepit public REST API ([docs/API.md](API.md)).
+Official TypeScript and Python clients for the Safepit REST API ([docs/API.md](API.md)).
 
-- **TypeScript (`sdk/typescript`):** `@safepit/sdk` — zero runtime dependencies, global `fetch`, ESM with type declarations. Works on Node 18+ and Bun.
-- **Python (`sdk/python`):** `safepit-sdk` (import name `safepit`) — sync `Client` and asyncio `AsyncClient`, fully typed (`py.typed`), `httpx` as its only runtime dependency. Requires Python 3.9+.
+- TypeScript (`sdk/typescript`): `@safepit/sdk`, zero runtime dependencies, global `fetch`, ESM with type declarations. Works on Node 18+ and Bun.
+- Python (`sdk/python`): `safepit-sdk` (import `safepit`), sync `Client` and asyncio `AsyncClient`, fully typed (`py.typed`), `httpx` as its only runtime dependency. Requires Python 3.9+.
 
 ## Install
 
-Current releases (such as `v0.1.0-rc5`) are public prereleases on npm (dist-tag `next`) and PyPI. Package versions match the server release they ship with.
+Current releases (such as `v0.1.0-rc5`) are public prereleases on npm and PyPI. Package versions match the server release they ship with.
 
 ```sh
-# TypeScript (npm dist-tag "next" for prereleases; drop @next for stable releases)
+# TypeScript (npm dist-tag "next" for prereleases; omit @next for stable releases)
 npm install @safepit/sdk@next    # import { Client } from "@safepit/sdk"
 
-# Python (--pre for prereleases; drop --pre for stable releases)
+# Python (--pre for prereleases; omit --pre for stable releases)
 pip install --pre safepit-sdk    # from safepit import Client
 ```
 
-To build packages from a local checkout instead (requires `bun`, `npm`, `uv`, and Python; source manifests carry version `0.0.0` until `scripts/pack-sdks.sh` stamps a version):
+To build packages from a local checkout instead (needs `bun`, `npm`, `uv`, and Python):
 
 ```sh
 sh scripts/pack-sdks.sh 0.1.0 /tmp/safepit-packages
@@ -25,7 +25,7 @@ npm install /tmp/safepit-packages/safepit-sdk-0.1.0.tgz
 pip install /tmp/safepit-packages/safepit_sdk-0.1.0-py3-none-any.whl
 ```
 
-See [DEVELOPMENT.md](DEVELOPMENT.md#release-on-github) for how releases are published.
+Source manifests keep version `0.0.0` until `scripts/pack-sdks.sh` stamps a version. See [DEVELOPMENT.md](DEVELOPMENT.md#release-on-github) for release steps.
 
 ## First program
 
@@ -104,13 +104,25 @@ Constructor arguments override `SAFEPIT_URL` and `SAFEPIT_API_KEY`:
 | Per-call cancellation / timeout | `signal: AbortSignal` | per-call `timeout=` | — |
 | Async API | All methods return promises | `AsyncClient` | — |
 
-Request behavior and validation:
+### Timeouts and output caps
 
-- **Timeouts:** a buffered `exec` waits by default for the command's `timeoutMs` / `timeout_ms` (or the server's 10-minute default) plus 30 seconds. An explicit client timeout or Python per-call `timeout=` applies to `exec` too and stops a still-running command when it expires. For buffered `exec`, the timeout covers the entire response (including keepalive blank lines) from when the request is sent; for other Python calls, `timeout` limits each read. Streaming calls time out only while waiting for the response headers.
-- **Output cap:** buffered `exec` keeps at most 8 MiB each of `stdout` and `stderr` and sets `truncated` when output was dropped. Use `execStream` / `exec_stream` or write to a file for larger output.
-- **Input checks:** the gateway URL must be `http://` or `https://` with a host and no embedded credentials, query, or fragment. Surrounding whitespace is stripped from the API key, and keys with characters invalid in HTTP headers are rejected in the constructor. Unpaired UTF-16 surrogates and invalid sandbox IDs (`""`, `.`, `..`) are rejected before sending a request.
-- **Exit codes:** a non-zero exit code returns a normal `ExecResult`. Pass `check: true` (TypeScript) or `check=True` (Python) to raise `ExecError` instead.
-- **Retries and redirects:** the SDK retries up to `maxRetries` / `max_retries` only on HTTP `429` responses carrying a valid `Retry-After` header (whole seconds or HTTP date within `maxRetryDelayMs` / `max_retry_delay`) and on connection errors for idempotent `GET` calls. Mutating calls (`create`, `exec`, `fork`, etc.) are never retried after a connection error. Redirects are followed only on the same origin so the API key is never sent to another host. Writes refuse `301`, `302`, and `303` (which would turn them into `GET`) and follow only `307` and `308`. In browsers, opaque redirects always fail — set `url` to the final address.
+By default, a buffered `exec` waits for the command's `timeoutMs` / `timeout_ms` (or the server's 10-minute default) plus 30 seconds. An explicit client timeout or Python per-call `timeout=` overrides this and stops a still-running command when it expires.
+
+For buffered `exec`, the timeout covers the entire response, including keepalive blank lines, from when the request is sent. For other Python calls, `timeout` limits each read. Streaming calls time out only while waiting for the response headers.
+
+Buffered `exec` keeps at most 8 MiB each of `stdout` and `stderr` and sets `truncated` when output was dropped. Use streaming exec or write to a file for larger output.
+
+### Input validation and exit codes
+
+The gateway URL must be `http://` or `https://` with a host and no credentials, query, or fragment. Whitespace around the API key is stripped, and characters invalid in HTTP headers are rejected in the constructor. Unpaired UTF-16 surrogates and invalid sandbox IDs (`""`, `.`, `..`) are rejected before sending a request.
+
+A non-zero exit code returns a normal `ExecResult`. Pass `check: true` (TypeScript) or `check=True` (Python) to raise `ExecError` instead.
+
+### Retries and redirects
+
+The SDK retries up to `maxRetries` / `max_retries` on only two failures: HTTP `429` with a valid `Retry-After` header (whole seconds or an HTTP date within `maxRetryDelayMs` / `max_retry_delay`), and connection errors on `GET` requests. Mutating calls (`create`, `exec`, `fork`, etc.) are never retried after a connection error.
+
+Redirects are followed only on the same origin so the API key is never sent elsewhere. Writes refuse `301`, `302`, and `303` (which turn them into `GET`) and follow only `307` and `308`. In browsers, opaque redirects always fail; set `url` to the final address.
 
 ## Reference
 
@@ -177,7 +189,7 @@ To cancel a streaming command early, `break` out of the loop in TypeScript or cl
 
 Start background processes with `exec(..., { background: true })` / `exec(..., background=True)` and manage them with `listProcesses()` / `list_processes()` and `killProcess(pid)` / `kill_process(pid)`. Lifecycle helpers are `status()`, `pause()`, `resume()`, `fork({ metadata })` / `fork(metadata=...)`, and `previewUrl(port)` / `preview_url(port)`.
 
-`setEgress` / `set_egress` replaces the entire egress policy. `patchEgress` / `patch_egress` updates only the fields you pass and returns the resulting policy (passing a list replaces the existing list, so an empty list clears it). `getEgress` / `get_egress` returns credential domains and headers without their values.
+`setEgress(...)` / `set_egress(...)` replaces the whole egress policy. `patchEgress(...)` / `patch_egress(...)` updates only the fields you pass and returns the resulting policy. Passing a list replaces the existing list, so an empty list clears it. `getEgress()` / `get_egress()` returns credential domains and headers without their values.
 
 ```ts
 await sandbox.patchEgress({ allowDomains: ["api.github.com"] }); // credentials stay
@@ -284,16 +296,18 @@ Every SDK error extends `SafepitError`. The API key is never included in error m
 
 | Error | When it is raised |
 | --- | --- |
-| `AuthError` | `401` or `403` (missing, invalid, or revoked API key, or blocked by key policy) |
+| `AuthError` | `401` or `403` (bad or revoked API key, or blocked by key policy) |
 | `NotFoundError` | `404` (sandbox, file, or process not found) |
 | `ConflictError` | `409` (state conflict, such as an unroutable fork or missing secret) |
-| `RateLimitError` | `429` (rate limit or quota reached; `retryAfter` / `retry_after` holds `Retry-After` seconds when present) |
-| `ApiError` | Any other non-2xx response (`status` and server message). `410` means the sandbox is `lost` — read `sandbox.stateReason` (TypeScript) or `sandbox.info.state_reason` (Python) for why, then create a new sandbox |
+| `RateLimitError` | `429` (`retryAfter` / `retry_after` holds `Retry-After` seconds when present) |
+| `ApiError` | Any other non-2xx response (`status` and server message) |
 | `TimeoutError` | HTTP timeout expired |
 | `AbortError` (TypeScript) | Caller's `AbortSignal` aborted the request |
 | `ConnectionError` | Network, TLS, or disallowed redirect error before a complete response |
 | `StreamError` | Malformed SSE event, event over 32 MiB, or stream ending without `exit` |
-| `ExecError` | Non-zero exit code when `check` is enabled (`exitCode` / `exit_code`; Python also sets `result` to the `ExecResult`) |
+| `ExecError` | Non-zero exit code with `check` enabled (`exitCode` / `exit_code`; Python also sets `result`) |
+
+An `ApiError` with status `410` means the sandbox is `lost` and cannot come back. Read `sandbox.stateReason` (TypeScript) or `sandbox.info.state_reason` (Python) for why, then create a new sandbox.
 
 TypeScript:
 

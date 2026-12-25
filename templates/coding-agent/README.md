@@ -116,10 +116,6 @@ make rootfs ARCH=amd64 TEMPLATE=coding-agent FORMAT=tar   # tar, for gVisor
 
 Release tarballs are built with `VENDOR_AGENTS=0` (omitting Claude Code and `agy`, which `selfhost.sh` installs on the server from their makers).
 
-## Verification status
+## Status
 
-- 🟡 **gVisor on arm64** ([scripts/agent-probe](../../scripts/agent-probe)): toolchains, both databases, CPU and memory limits, and responses from Claude Code, Codex, Gemini CLI, and OpenCode (including OpenRouter) using placeholder keys and a fake API. Not run against real providers.
-- 🟡 **`agy`:** starts with auto-update disabled. Not run signed in.
-- 🟡 **Subscription logins (`--agent-auth`):** on arm64 gVisor, clients find synthetic sessions placed by `--agent-auth`. Not run with real accounts.
-- 🟡 **SSH** ([scripts/ssh-probe](../../scripts/ssh-probe)): on real arm64 gVisor, verified `ssh` as `dev`, terminal, `scp`, `sftp`, `-L`, 8 concurrent connections, all five agents in `sh -lc`, proxy and secret placeholders (with host key injection), no OAuth token in the session or on disk, fork, and idle pause. On emulated arm64 Firecracker ([scripts/docker-probe](../../scripts/docker-probe), `CASES=ssh`), verified `ssh` as `dev` and a terminal with port 22 opened by `dev-ssh`. Editor GUI apps themselves were not run.
-- 🟡 **x86_64 Firecracker in CI** (`.github/workflows/ci.yml`, `scripts/test-server-ssh.sh`): ext4 image built and checked (`e2fsck`), installed by `selfhost.sh`, and exercised with `sp code`, SSH login as `dev`, all five agent versions, downloading and starting T3 Code's server, and blocking a disallowed host. Bare-metal KVM has not been tried.
+🟡 Tested on arm64 `runsc` ([scripts/agent-probe](../../scripts/agent-probe), [scripts/ssh-probe](../../scripts/ssh-probe)), on emulated arm64 Firecracker ([scripts/docker-probe](../../scripts/docker-probe), `CASES=ssh`), and on `linux/amd64` Firecracker in CI (`.github/workflows/ci.yml`, `scripts/test-server-ssh.sh`: `e2fsck`, `selfhost.sh`, `sp code`, SSH as `dev`, all five agents, T3 Code server download and start, blocked host check). Not run with real provider accounts, `agy` signed in, editor GUI apps, or bare-metal KVM.

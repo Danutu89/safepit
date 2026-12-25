@@ -330,15 +330,13 @@ sp rm "$id"
 
 When you need more scale, add same-VPS gateway HA (`--role=gateway --ha --reuse-port` on shared SQLite; [docs/CONFIGURATION.md](../docs/CONFIGURATION.md#gateway-ha-on-one-vps-shared-sqlite)) or shared S3 snapshots (`--snapshots=s3://...`) for cross-node forks.
 
-## Verification status
+## Status
 
-| Example | Status | Notes |
-| --- | --- | --- |
-| Stateless `/mcp`, `/mcp/{id}`, single-sandbox MCP tokens | ✅ / 🟡 | Verified in Go e2e tests (including across two HA gateway replicas) and with official TypeScript MCP clients (`v2.6.0`, `v1.32.3`) on `local`. Not tested with Claude Code, Cursor, or Codex against a bare-metal KVM host. |
-| API key policies, named secrets (`sp secret`), `sp firewall` | 🟡 | Tested end to end on `local` (SQLite and Postgres 17); not tested end to end on Firecracker or gVisor. |
-| `coding-agent` (`--secret` and `--agent-auth`) | 🟡 | Tested on real `runsc` (arm64) with placeholder keys, a fake API, and synthetic sessions. On `linux/amd64` Firecracker in CI (`.github/workflows/ci.yml`, `scripts/test-server-ssh.sh`), `selfhost.sh` and `sp code` boot the template and run all five agent binaries over SSH; not tested with real accounts or on bare-metal KVM. |
-| `desktop` (`sp desktop`) | 🟡 | Tested on real `runsc` (arm64) and emulated arm64 Firecracker; not tested on KVM hardware or x86_64. |
-| Editors over SSH (`sp tunnel`, `sp ssh-config`, `sp code`) | 🟡 | Tested on real `runsc` (arm64) with both templates ([scripts/ssh-probe](../scripts/ssh-probe): `ssh`, `scp`, `sftp`, `-L`, terminal, 8 concurrent sessions, agents in `sh -lc`, fork, idle pause), on emulated arm64 Firecracker, and on `linux/amd64` Firecracker in CI (including downloading and starting T3 Code's server). VS Code, Cursor, Zed, and T3 Code GUI apps themselves were not run; bare-metal KVM was not tried. |
-| `docker` (`dev-docker`, `docker compose` `NO_PROXY`) | 🟡 | Tested on emulated arm64 Firecracker; not tested on KVM hardware or x86_64. |
-| Multi-VPS `sp server` + `sp join` tunnel | 🟡 | Tested across processes on one host and under systemd in a Debian arm64 container (`local` runtime); not tested across separate VPS hosts or `linux/amd64`. |
-| `playwright` and `android-apksim` | ⬜ | Starter specs only; not built or verified. |
+🟡 Most examples above ran in CI, on arm64 `runsc`, or on emulated arm64 Firecracker, not yet on bare-metal KVM.
+
+- MCP (`/mcp`, `/mcp/{id}`, single-sandbox tokens) passed Go end-to-end tests across HA replicas and manual runs with official TypeScript MCP clients (`v2.6.0`, `v1.32.3`) on `local`. Claude Code, Cursor, and Codex have not been tested against a bare-metal KVM host.
+- API key policies, named secrets (`sp secret`), and `sp firewall` ran end to end on `local` with SQLite and Postgres 17, not yet on Firecracker or gVisor.
+- `sp code`, `coding-agent`, and SSH (`sp tunnel`, `sp ssh-config`) ran on `linux/amd64` Firecracker in CI (`.github/workflows/ci.yml`, `scripts/test-server-ssh.sh`, including all five agent binaries and T3 Code's server) and on arm64 `runsc` ([scripts/ssh-probe](../scripts/ssh-probe)). Real provider accounts, editor GUI apps, and bare-metal KVM were not tried.
+- `desktop` (`sp desktop`) and `docker` (`dev-docker`, `docker compose`) ran on arm64 `runsc` and emulated arm64 Firecracker, not yet on KVM hardware or x86_64.
+- Multi-VPS `sp server` + `sp join` ran across processes on one host and under systemd in a Debian arm64 container (`local`), not yet across separate VPS hosts or `linux/amd64`.
+- ⬜ `playwright` and `android-apksim` are starter specs and have not been built or verified.
