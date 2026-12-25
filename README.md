@@ -5,8 +5,8 @@
 <h1 align="center">Safepit</h1>
 
 <p align="center">
-  NIC-less Firecracker and gVisor sandboxes for AI agents. Single Go binary, self-hosted.<br />
-  <strong>Open-source (Apache 2.0)</strong> — free for personal, commercial, and production use on your own servers.
+  Sandboxes for AI agents, on your own server.<br />
+  Open source, Apache 2.0.
 </p>
 
 <p align="center">
@@ -23,70 +23,106 @@
   <img src="./.github/assets/hero.svg" width="100%" alt="Safepit CLI creating a sandbox, running a command, copying a file, listing and removing it" />
 </p>
 
-Safepit runs isolated Linux sandboxes for AI agents on your own servers. One static Go binary (`sp`) is the gateway, node daemon, and CLI: it runs NIC-less Firecracker microVMs on Linux hosts with `/dev/kvm`, falls back to gVisor (`runsc`) without KVM, stores state in SQLite and local disk by default, and joins extra worker hosts with `sp join`.
+Safepit gives AI agents a Linux machine of their own to work in. Each sandbox is separate from
+your server and can reach only the websites you allow. You run it on your own server, and it is
+one program: `sp`.
 
 ## Get started
 
-Run Claude Code, Codex, and your editor inside a sandbox on your own Linux server.
+You need a Linux server that you can log in to with SSH.
 
-1. On your Linux server (once). The script detects the runtime and asks what it cannot infer:
+**1. On the server, once.** The script asks when it needs a decision from you:
 
 ```bash
 curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc5/selfhost.sh | sudo sh
 ```
 
-2. On your computer (macOS or Linux, once). Step 1 prints this line with your server filled in:
+**2. On your computer, once** (macOS or Linux). Step 1 ends by printing this line with your server
+in it:
 
 ```bash
 curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc5/install-cli.sh | sh -s -- --server you@your-server
 ```
 
-3. Start a sandbox whenever you need one:
+**3. Each time you want a sandbox:**
 
 ```bash
 sp code
 ```
 
-`sp code` prints the sandbox id and how to connect: `ssh <id>.safepit` in a terminal, or `<id>.safepit` as an SSH host in T3 Code, VS Code, Cursor, or Zed ([editor setup](./examples/README.md#editors-over-ssh)). Log in to `claude` or `codex` on first use. The sandbox can reach those agents' hosts, npm, PyPI, and GitHub, and nothing else; pass `sp code --allow example.com` to add hosts.
+`sp code` prints the id of the new sandbox and how to open it:
 
-The server listens on loopback only, so nothing is exposed to the internet; your computer reaches it over SSH or Tailscale. See [docs/INSTALL.md](./docs/INSTALL.md#a-server-for-yourself) and [docs/CLI.md](./docs/CLI.md#sp-code). 🟡 These three steps run in CI on a real `linux/amd64` server with Firecracker over SSH; T3 Code itself and real logged-in agent accounts have not been tried yet.
+- in a terminal: `ssh <id>.safepit`
+- in T3 Code, VS Code, Cursor or Zed: add `<id>.safepit` as an SSH host
+  ([steps for each editor](./examples/README.md#editors-over-ssh))
 
-## What you get
+Claude Code and Codex are already installed. Log in to them the first time you use them in a
+sandbox. When you are done, delete the sandbox with `sp rm <id>`.
 
-- **Single server or multi-VPS pool:** Start with `sp server` (SQLite and local disk), check host readiness with `sp doctor`, and add worker nodes over outbound HTTP/1.1 tunnels with `sp join` — no open inbound worker ports and no Nomad, Consul, Redis, ClickHouse, or Kubernetes required. Switch to Postgres, S3 snapshots, or same-VPS gateway HA (`--ha --reuse-port`) when needed ([docs/CONFIGURATION.md](./docs/CONFIGURATION.md)).
-- **Interactive terminals, SSH, browser desktop, and Docker:** Use `sp exec -it`, `sp shell`, `ssh <id>.safepit` (over `sp tunnel`), browser XFCE via `sp desktop`, or Docker Engine inside a Firecracker microVM (`docker` template, `dev-docker start`).
-- **SDKs and local dev:** TypeScript (`@safepit/sdk` on npm, `next` tag) and Python (`safepit-sdk` on PyPI) clients live in `sdk/` ([docs/SDK.md](./docs/SDK.md)). For local development on macOS or Linux (Go 1.24+), run `make test`, `make dev` (`--runtime=local`, no isolation; create extra keys with `go run ./cmd/sp key create --data-dir=.safepit-dev`), or one-shot `go run ./cmd/sp run -- 'echo hi from $SAFEPIT_SANDBOX_ID'`.
-- **Comparisons and benchmarks:** See [docs/COMPARISON.md](./docs/COMPARISON.md) and [docs/PERFORMANCE.md](./docs/PERFORMANCE.md).
+The sandbox can reach Claude, Codex, npm, PyPI and GitHub, and nothing else. To allow another
+site, use `sp code --allow example.com`.
 
-## Isolation and secrets
+Nothing is open to the internet. The server listens only on its own loopback address, and your
+computer reaches it through SSH or Tailscale. The [install guide](./docs/INSTALL.md) has the
+options, upgrades and removal.
 
-Sandboxes have no network interface: Firecracker microVMs run inside `jailer` (chroot, dedicated uid/gid, cgroup v2 `cpu.max`/`memory.max`) over `virtio-vsock`, and gVisor runs with `--network=none` over Unix sockets. On Linux, `--runtime=auto` refuses to fall back to `local`.
+## What you can do with it
 
-Outbound HTTP and HTTPS go through a host-side egress proxy that denies everything by default, blocks private/loopback/link-local/metadata IPs with DNS pinning, and updates live via `sp firewall set`.
+| You want to | Use |
+| --- | --- |
+| Run a command in a sandbox | `sp exec <id> -- npm test` |
+| Open a terminal | `sp shell <id>` or `ssh <id>.safepit` |
+| Copy files | `sp cp ./app.py <id>:/workspace/app.py` |
+| See your sandboxes | `sp ls` |
+| Change which sites a running sandbox can reach | `sp firewall set <id> --add example.com` |
+| Use a Linux desktop in your browser | the [`desktop`](./templates/desktop/README.md) template |
+| Run Docker inside a sandbox | the [`docker`](./templates/docker/README.md) template |
+| Create sandboxes from your own code | the [TypeScript and Python SDKs](./docs/SDK.md) or the [REST API](./docs/API.md) |
+| Let an agent create sandboxes itself | [MCP](#mcp) |
+| Use more than one server | [`sp join`](./docs/INSTALL.md#add-a-worker-node-with---join) |
 
-For untrusted code, store API keys on the gateway with `sp secret set` ([docs/CLI.md](./docs/CLI.md#secrets)): the proxy injects real keys over HTTPS only on bound domains, while the sandbox sees a placeholder (`sp-proxy-managed`). Restrict agent keys with `sp key create` ([docs/CLI.md](./docs/CLI.md#limits-of-an-api-key)) to cap allowed hosts, named secrets, concurrency, idle timers, and max TTL. For personal coding subscriptions (`claude`, `codex`, `opencode`, `agy`), `sp agent login` mounts the vendor CLI session in memory (`/run/safepit-auth`, excluded from snapshots); code in that sandbox can read the session ([docs/CLI.md](./docs/CLI.md#sp-agent)).
+Every command is in the [CLI guide](./docs/CLI.md).
+
+## How it keeps agents contained
+
+**Each sandbox is isolated.** On a server with KVM it is a small virtual machine, made with
+Firecracker. On a server without KVM, Safepit uses gVisor. If neither works, the server refuses to
+start.
+
+**There is no network card in the sandbox.** Web traffic goes through a proxy on the server. The
+proxy lets through only the sites on the sandbox's list, and the list is empty unless you or a
+command such as `sp code` fill it. Private addresses are blocked too.
+
+**API keys can stay outside.** Store a key with [`sp secret set`](./docs/CLI.md#secrets) and the
+proxy adds it to requests on their way out. The sandbox only sees a placeholder.
+
+**A login inside a sandbox is different.** If you log in to an agent there, or use
+[`sp agent login`](./docs/CLI.md#sp-agent), code in that sandbox can read the session. For code
+you don't trust, use an API key kept on the server.
+
+[SECURITY.md](./SECURITY.md) says what Safepit protects against and what it doesn't.
 
 ## Templates
 
-Templates are ext4 images (Firecracker) or rootfs directories (gVisor) with static `/sbin/guest-agent` baked in. Firecracker restores new sandboxes from a template memory snapshot after the first boot. Build custom images with `make rootfs` ([templates/README.md](./templates/README.md)).
+A template is what a sandbox starts from. `sp code` uses `coding-agent`; for the others, use
+`sp create --template NAME`.
 
-| Template | Default size | Stack | Runtime | Status |
-| --- | --- | --- | --- | --- |
-| [`base`](./templates/base/README.md) | 1 vCPU, 512 MiB | Debian slim, `/sbin/guest-agent`, `kernel.config` | Firecracker, gVisor | 🟡 Tested on arm64 nested KVM, `runsc`, and `linux/amd64` Firecracker in CI; not on bare metal |
-| [`coding-agent`](./templates/coding-agent/README.md) | 2 vCPUs, 2 GiB | `claude`, `codex`, `gemini`, `opencode`, `agy`, Node 24, Python 3.13, Go 1.27, Postgres 17, Redis, SSH | Firecracker, gVisor | 🟡 Tested on arm64 `runsc`, emulated arm64 Firecracker, and `linux/amd64` Firecracker in CI (no real vendor logins yet) |
-| [`desktop`](./templates/desktop/README.md) | 4 vCPUs, 8 GiB, 20 GiB disk | Ubuntu 24.04, XFCE + noVNC, Chrome, VS Code, Docker (Firecracker only), coding agents, SSH, user `dev` | Firecracker, gVisor | 🟡 Tested on arm64 `runsc` and emulated Firecracker; not on KVM hardware or x86_64 |
-| [`docker`](./templates/docker/README.md) | 2 vCPUs, 4 GiB, 20 GiB disk | Docker Engine, Buildx, Compose (auto `NO_PROXY` for Compose services) | Firecracker only | 🟡 Tested on emulated arm64 Firecracker; not on KVM hardware or x86_64 |
-| [`playwright`](./templates/playwright/README.md) | Custom | Headless Chromium + Playwright | Firecracker, gVisor | ⬜ Starter spec; not built or verified |
-| [`android-apksim`](./templates/android-apksim/README.md) | Custom | Headless APKs via `aglose/apksim`, `adb`, `apksim serve` (no Play Services) | Firecracker, gVisor | ⬜ Starter spec; not built or verified |
+| Template | What is in it | Default size | Status |
+| --- | --- | --- | --- |
+| [`base`](./templates/base/README.md) | A minimal Debian | 1 vCPU, 512 MiB | 🟡 |
+| [`coding-agent`](./templates/coding-agent/README.md) | Claude Code, Codex, Gemini CLI, OpenCode, Antigravity, Node, Python, Go, Postgres, Redis, SSH | 2 vCPUs, 2 GiB | 🟡 |
+| [`desktop`](./templates/desktop/README.md) | Ubuntu with a desktop in the browser, Chrome, VS Code, the same agents | 4 vCPUs, 8 GiB | 🟡 |
+| [`docker`](./templates/docker/README.md) | Docker Engine and Compose; needs Firecracker | 2 vCPUs, 4 GiB | 🟡 |
+| [`playwright`](./templates/playwright/README.md) | Headless Chromium and Playwright | — | ⬜ |
+| [`android-apksim`](./templates/android-apksim/README.md) | Runs Android apps without an emulator | — | ⬜ |
+
+🟡 works, but not tried on every kind of server; the template's page says where it ran.
+⬜ a first draft that nobody has built yet.
 
 ## MCP
 
-The gateway serves stateless Streamable HTTP MCP (protocol `2026-07-28`, backward-compatible with older clients, safe across HA replicas):
-
-- **`/mcp`** exposes 9 tools (`create_sandbox`, `list_sandboxes`, `fork_sandbox`, `stop_sandbox`, `exec`, `read_file`, `write_file`, `list_files`, `get_preview_url`), bounded by the API key's policy.
-- **`/mcp/{id}`** exposes 5 tools scoped to one sandbox (`exec`, `read_file`, `write_file`, `list_files`, `get_preview_url`). Mint a single-sandbox token via `POST /v1/sandboxes/{id}/mcp-token`. No MCP tool can read or widen egress rules or secrets.
-
-Example MCP client config (Cursor, Claude Desktop, etc.):
+Agents that speak MCP can create and use sandboxes themselves. Add the server to the agent's MCP
+settings, for example in Cursor or Claude Desktop:
 
 ```json
 {
@@ -101,28 +137,41 @@ Example MCP client config (Cursor, Claude Desktop, etc.):
 }
 ```
 
-See [examples/README.md](./examples/README.md#connect-mcp-from-an-agent) for Claude Code, Codex, and scoped tokens, and [docs/API.md](./docs/API.md#mcp-mcp-and-mcpid) for protocol details.
+`url` is the address of your server. `localhost` works on the server itself, or on your computer
+while an SSH tunnel is open.
 
-## Status
+Use an [API key with limits](./docs/CLI.md#limits-of-an-api-key), so that the agent can't go past
+what you allow. You can also give it a token for one sandbox only. The examples show
+[both, and the setup for Claude Code and Codex](./examples/README.md#connect-mcp-from-an-agent).
 
-Safepit is **v0.1 and not ready for production**. Public prereleases (`v0.1.0-rc5`) are available on [GitHub Releases](https://github.com/Danutu89/safepit/releases), `ghcr.io/danutu89/safepit`, npm (`@safepit/sdk` on dist-tag `next`), and PyPI (`safepit-sdk`).
+## Is it ready?
 
-What is not proven yet (full breakdown in [docs/ROADMAP.md](./docs/ROADMAP.md)):
+Not for production. This is v0.1, and there are only prereleases so far.
 
-- **Bare-metal KVM:** Firecracker has run on `linux/amd64` GitHub Actions runners (CI), arm64 nested KVM, and arm64 QEMU emulation — not on bare-metal hardware. gVisor (`runsc`) has run on arm64 and emulated `linux/amd64`.
-- **External backends:** S3 snapshots are tested only against an in-process fake; ACME has not run against a real CA; k3s manifests have not been applied to a cluster; multi-host gateway HA with tunneled nodes is not implemented (replica relay uses a local Unix socket).
-- **Templates and snapshots:** `docker` requires Firecracker; `playwright` and `android-apksim` are unbuilt starter specs; local disk snapshots store the full rootfs size (4 GiB default for `base`, 20 GiB for `docker`/`desktop`).
+- The three steps above run in CI on a real x86-64 server with Firecracker. They have not been
+  tried on a physical machine.
+- The T3 Code app, and agents logged in with real accounts, have not been tried yet.
+- S3 storage, Let's Encrypt certificates and the Kubernetes files have been tested only against
+  stand-ins, not against the real services.
 
-## Documentation
+The [roadmap](./docs/ROADMAP.md) has the status of every part.
 
-Full index in [docs/README.md](./docs/README.md) and LLM reference in [llms.txt](./llms.txt).
+## Read more
 
-- [Install](./docs/INSTALL.md) · [Configuration](./docs/CONFIGURATION.md) · [TLS](./docs/TLS.md) · [Tokens](./docs/TOKENS.md)
-- [CLI](./docs/CLI.md) · [API & MCP](./docs/API.md) · [SDKs](./docs/SDK.md)
-- [Templates](./templates/README.md) · [Examples](./examples/README.md)
-- [Architecture](./docs/ARCHITECTURE.md) · [Development](./docs/DEVELOPMENT.md) · [Testing](./docs/TESTING.md)
-- [Performance](./docs/PERFORMANCE.md) · [Comparison](./docs/COMPARISON.md) · [Roadmap](./docs/ROADMAP.md)
+- **Use it:** [install](./docs/INSTALL.md), [CLI](./docs/CLI.md), [examples](./examples/README.md),
+  [SDKs](./docs/SDK.md), [API](./docs/API.md)
+- **Run it:** [server settings](./docs/CONFIGURATION.md), [HTTPS](./docs/TLS.md),
+  [keys and tokens](./docs/TOKENS.md)
+- **Understand it:** [architecture](./docs/ARCHITECTURE.md), [performance](./docs/PERFORMANCE.md),
+  [comparison with E2B, microsandbox and OpenSandbox](./docs/COMPARISON.md)
+- **Work on it:** [development](./docs/DEVELOPMENT.md), [tests](./docs/TESTING.md),
+  [contributing](./CONTRIBUTING.md)
 
-## License & Contributing
+For language models there is [llms.txt](./llms.txt). Report security problems privately, as
+[SECURITY.md](./SECURITY.md) says.
 
-Open-source under [Apache License 2.0](./LICENSE) — free for personal, commercial, and production use. Third-party notices are in [THIRD_PARTY_NOTICES](./THIRD_PARTY_NOTICES); see [TRADEMARK.md](./TRADEMARK.md) for forks and redistributed builds. Contributions and hardware reports are welcome via [CONTRIBUTING.md](./CONTRIBUTING.md); report security issues privately through [SECURITY.md](./SECURITY.md).
+## License
+
+[Apache 2.0](./LICENSE): free for personal and commercial use. If you publish a fork or your own
+build, give it another name ([TRADEMARK.md](./TRADEMARK.md)). The licenses of the libraries inside
+are in [THIRD_PARTY_NOTICES](./THIRD_PARTY_NOTICES).
