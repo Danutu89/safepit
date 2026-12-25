@@ -129,8 +129,8 @@ main() {
 Safepit on your own Linux server, for personal use.
 
 Usage:
-  curl -fsSL https://github.com/Danutu89/safepit/releases/latest/download/selfhost.sh | sudo sh
   sh selfhost.sh [options]     install, or upgrade what is installed
+  curl … | sudo sh -s -- [options]     the same, without keeping the file
   sh selfhost.sh --uninstall   remove the service and the binary; data stays
 
 Downloads a release of Safepit from GitHub and checks it against its checksums.

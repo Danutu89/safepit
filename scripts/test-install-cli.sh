@@ -274,6 +274,7 @@ env -i PATH="$TEST_PATH" HOME="$H" SHELL=/bin/bash TMPDIR="$H.tmp" FAKE_LOG="$FA
   "$TEST_SH" -c 'curl -fsSL "$SAFEPIT_DOWNLOAD_URL/install-cli.sh" | "$RUN_SH" -s -- --server me@vps' > "$RUN_OUT" 2>&1 || RC=$?
 eq "$RC" 0 "exit code of curl | sh -s -- --server"
 has "$FAKE_LOG" "connect me@vps"
+eq "$(tail -n 2 "$RUN_OUT" | head -n 1 | cut -c 1-39)" "Before you use sp, open a new terminal," "the end of the output"
 has_not "$RUN_OUT" "sp login"
 has "$RUN_OUT" "sp upgrade"
 run_bad FAKE_CONNECT_RC=1 -- --server me@vps

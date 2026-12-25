@@ -253,9 +253,7 @@ EOF
       fi
       log "added $BINDIR to PATH in $RC"
     fi
-    log ""
-    log "Open a new terminal, or run this in the current one:"
-    log "  $PATH_LINE"
+    NEW_TERMINAL=1
   }
 
   # The binary that a systemd unit of install.sh runs is not this script's: a
@@ -523,6 +521,7 @@ EOF
     fi
   fi
 
+  NEW_TERMINAL=0
   setup_path
   found=$(command -v sp 2>/dev/null || true)
   if [ -n "$found" ] && [ "$found" != "$BIN" ]; then
@@ -544,6 +543,12 @@ EOF
   fi
   log "Later, to update it:"
   log "  sp upgrade"
+  # Last, where it is seen: without it the commands above are not found.
+  if [ "$NEW_TERMINAL" -eq 1 ]; then
+    log ""
+    log "Before you use sp, open a new terminal, or run this in the current one:"
+    log "  $PATH_LINE"
+  fi
 }
 
 if true; then main "$@"; fi
