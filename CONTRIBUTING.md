@@ -4,10 +4,13 @@ Review capacity is Safepit's main bottleneck, especially for changes touching is
 
 ## Where help matters most
 
-- **Real-hardware reports**: bare-metal KVM hosts (both `linux/amd64` and `linux/arm64`), gVisor with real cgroups, real S3 or MinIO, real ACME servers, k3s clusters, and multi-host setups are the main unverified gaps in [docs/ROADMAP.md](./docs/ROADMAP.md). Running `sp doctor` or the integration tests on real hardware and filing what fails helps right away.
-- **Reproducible bug reports**: search open issues and pull requests first. If an issue already exists, test it against `main` and comment with what you observed.
-- **Focused bug fixes**: small pull requests that fix one real bug and include a test that fails before the fix.
-- **Security audits**: never open a public issue or pull request for a boundary crossing; report it privately per [SECURITY.md](./SECURITY.md).
+**Real-hardware reports.** Bare-metal KVM hosts (`linux/amd64` and `linux/arm64`), gVisor with real cgroups, real S3 or MinIO, real ACME servers, k3s clusters, and multi-host setups are our main unverified gaps (see [docs/ROADMAP.md](./docs/ROADMAP.md)). Running `sp doctor` or the integration tests on real hardware and filing what fails helps right away.
+
+**Reproducible bug reports.** Search open issues and pull requests first. If an issue already exists, test it on `main` and comment with what you observed.
+
+**Focused bug fixes.** Open small pull requests that fix one real bug and add a test that fails before the fix.
+
+**Security audits.** Never open a public issue or pull request for a boundary crossing. Report it privately per [SECURITY.md](./SECURITY.md).
 
 Open a thread in [Ideas discussions](https://github.com/Danutu89/safepit/discussions/categories/ideas) before writing code for a new feature or design change.
 

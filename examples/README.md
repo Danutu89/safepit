@@ -11,7 +11,7 @@ sp connect you@your-server
 sp code
 ```
 
-`sp code` creates a `coding-agent` sandbox with egress allowed for packages, GitHub, Claude Code, Codex, and T3 Code releases, starts its SSH server, prints the sandbox ID on stdout, and prints how to connect on stderr:
+`sp code` creates a `coding-agent` sandbox and starts its SSH server. The sandbox can reach package registries, GitHub, Claude Code, Codex and the T3 Code releases. The command prints the sandbox id, then how to connect:
 
 ```text
 Terminal   ssh <id>.safepit
@@ -21,8 +21,6 @@ T3 Code    Settings > Environments > Add environment > SSH, host <id>.safepit
 Editors    Remote-SSH in VS Code or Cursor, host <id>.safepit
 Your code goes in /workspace. Delete the sandbox with: sp rm <id>
 ```
-
-Delete the sandbox when you finish with `sp rm <id>`.
 
 ## Editors over SSH
 

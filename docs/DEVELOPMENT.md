@@ -148,15 +148,20 @@ SQLite (`v1.46.1`) and pgx (`v5.8.0`) are pinned to the latest versions that kee
 
 `.github/workflows/ci.yml` runs on pull requests and pushes to `main`. `scripts/ci-changes.sh` inspects changed paths and enables only the affected jobs (documentation-only changes run no jobs). Changes to CI scripts/workflows, release runs (`workflow_call`), and manual runs (`workflow_dispatch` / "Run workflow") run every job.
 
-CI jobs:
+CI runs these jobs when their paths change:
 
-- **Vet and build**: checks `gofmt`, runs `make vet`, cross-vets for `darwin/arm64`, and builds Linux `arm64` server and guest binaries.
-- **Go tests (`cli`, `guest`, `runtime`)**: runs `scripts/ci-test.sh` with `-race` across three parallel shards. Unchanged packages reuse the cache from `main`; releases run uncached with `-count=1`.
-- **Store tests on Postgres**: runs `internal/store` tests against a Postgres 17 service container.
-- **Installer**: runs `test-install.sh`, `test-install-cli.sh`, and `test-selfhost.sh`.
-- **TypeScript SDK / Python SDK / SDK packages**: runs typecheck, lint, unit/e2e tests, `test_release.py`, `pack-sdks.sh`, and `test-packages.sh`.
-- **Container image**: builds and tests `amd64` and `arm64` images (using QEMU for `arm64`).
-- **A server with coding-agent**: builds `base` and `coding-agent` (cached on branches, rebuilt on tags), installs a live `linux/amd64` Firecracker server with `selfhost.sh` on Ubuntu 24.04 with KVM, and runs `scripts/test-server-ssh.sh` (`install-cli.sh --server`, `sp code`, SSH as `dev`, coding agents, T3 Code server, and egress allowlist checks).
+| Job | What it checks |
+| --- | --- |
+| Vet and build | `gofmt`, `make vet`, `darwin/arm64` cross-vet, and Linux `arm64` server + guest builds |
+| Go tests (`cli`, `guest`, `runtime`) | `scripts/ci-test.sh` with `-race` across three shards (cached on `main`, `-count=1` on tags) |
+| Store tests on Postgres | `internal/store` conformance suite against a Postgres 17 service container |
+| Installer | `test-install.sh`, `test-install-cli.sh`, and `test-selfhost.sh` |
+| TypeScript / Python SDK | Typecheck, lint, and unit/e2e tests (`bun` and `uv`) |
+| SDK packages | `test_release.py`, `pack-sdks.sh`, and `test-packages.sh` |
+| Container image | Builds and tests `amd64` and `arm64` images (QEMU for `arm64`) |
+| A server with coding-agent | Installs a live Ubuntu 24.04 `amd64` Firecracker server via `selfhost.sh` and runs `scripts/test-server-ssh.sh` |
+
+The live server job caches `base` and `coding-agent` rootfs images on branches and rebuilds them on release tags. `scripts/test-server-ssh.sh` verifies `install-cli.sh --server`, `sp code`, SSH as `dev`, coding agents, the T3 Code server, and egress allowlist checks.
 
 GitHub macOS runners can wait 15 minutes or more to start, so neither pull requests nor releases wait for one. `ci.yml` vets for macOS, and `.github/workflows/macos.yml` runs `make test-race` on `macos-15` after merges to `main`. Check its last run before cutting a release, or trigger it on a branch for macOS-specific changes:
 
@@ -224,6 +229,8 @@ gh attestation verify oci://ghcr.io/danutu89/safepit:0.2.0 --repo Danutu89/safep
 
 #### Not published
 
-- **Template container images**: nodes read templates from their local data directory and never pull template images from a registry. Releases include `base` and `coding-agent` tarballs as files.
-- **Claude Code and Antigravity CLI**: their terms do not allow redistribution. Release `coding-agent` images are built with `VENDOR_AGENTS=0` and include `templates/coding-agent/vendor-agents` instead, which `selfhost.sh` runs on the server. `scripts/check-release.sh` fails if those binaries appear in a release.
-- **`desktop` template**: omitted for the same licensing reason (includes Chrome and VS Code). Build it locally with `make rootfs`.
+**Template container images.** Nodes read templates from their local data directory and never pull them from a registry. Releases ship `base` and `coding-agent` tarballs as files.
+
+**Claude Code and Antigravity CLI.** Their terms do not allow redistribution. Release `coding-agent` images are built with `VENDOR_AGENTS=0` and include `templates/coding-agent/vendor-agents`, which `selfhost.sh` runs on the server. `scripts/check-release.sh` rejects any release containing those binaries.
+
+**`desktop` template.** Omitted for the same licensing reason because it includes Chrome and VS Code. Build it locally with `make rootfs`.

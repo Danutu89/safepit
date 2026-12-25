@@ -8,10 +8,10 @@ Running a command takes 3.1 ms locally and 6.3 ms in gVisor. Creating a gVisor s
 
 Treat the baseline numbers with care:
 
-- **The baseline is provisional.** It was collected while other jobs kept the machine busy, so it shows where time goes rather than a clean before/after benchmark. Re-measure on a quiet host before claiming a gain.
-- **Baseline Firecracker runs used emulation.** Those runs used QEMU without KVM, where a plain `fork+exec` is about 100x slower. Read only their byte counts and ratios, never the wall times.
-- **Firecracker changed after the baseline.** Later work ran on arm64 nested KVM and completed steps 1, 2, 3, and 10 of the plan (see [Done since the baseline](#done-since-the-baseline)). [COMPARISON.md](COMPARISON.md) compares other products against an older commit before those changes, plus interim numbers after them.
-- **Nothing here ran on x86_64.**
+- The baseline is provisional because other jobs kept the host busy. Re-measure on a quiet machine before claiming a speedup.
+- Baseline Firecracker runs used QEMU emulation without KVM, where `fork+exec` is about 100x slower. Read only their byte counts and ratios, never the wall times.
+- Firecracker improved after the baseline on arm64 nested KVM, completing plan steps 1, 2, 3, and 10 (see [Done since the baseline](#done-since-the-baseline)). [COMPARISON.md](COMPARISON.md) compares other products against an older commit before those changes, plus interim numbers after them.
+- Nothing here ran on x86_64.
 
 ## Done since the baseline
 
@@ -240,12 +240,15 @@ Conclusion: steps 1–3, half of 7, and `quiet` from 10 are complete; the bigges
 
 ### What does not reach 10x
 
-- **Commands in a running sandbox**: 4 of 6 ms in gVisor (and 2.3 of 3.1 ms on macOS) are the guest program's `fork+exec`. Zeroing all Safepit overhead would yield only 1.3–1.5x.
-- **gVisor pause and resume**: each runs one `runsc` invocation taking 5–8 ms. Avoiding it would mean driving gVisor's internal control socket directly.
-- **User-written data**: durable hibernation must write user data at least once. Safepit writes 2–4x today, so only that factor (or reflinks) can be saved.
-- **Large transfers**: 64 MiB moves at 0.1–1 GB/s, bounded by kernel/gVisor copies, TLS, and network. Intercepted HTTPS pays two TLS handshakes on a new connection; kept connections are already ~10x faster.
-- **First cold boot**: the first create of a template on a node still boots a kernel.
-- **Small API lookups**: 0.2 ms is largely HTTP framing.
+**Commands in a running sandbox.** Four of 6 ms in gVisor (and 2.3 of 3.1 ms on macOS) are the guest program's `fork+exec`. Even zero Safepit overhead would give only 1.3–1.5x.
+
+**gVisor pause and resume.** Each calls `runsc` once, taking 5–8 ms. Avoiding it would mean driving gVisor's internal control socket directly.
+
+**User-written data.** Durable hibernation must write user data at least once. Safepit writes 2–4x today, so only that factor (or reflinks) can be saved.
+
+**Large transfers.** Moving 64 MiB runs at 0.1–1 GB/s, bounded by kernel copies, gVisor, TLS, and the network. New intercepted HTTPS connections pay two TLS handshakes; kept connections are already about 10x faster.
+
+**First cold boot and small API lookups.** The first create of a template on a node still boots a kernel, and a 0.2 ms API lookup is mostly HTTP overhead.
 
 ## How to measure
 

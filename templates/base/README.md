@@ -43,4 +43,6 @@ Install the output on each node as shown in [templates/README.md](../README.md#b
 
 ## Status
 
-🟡 Tested on arm64 nested KVM (Firecracker 1.19) and real arm64 `runsc`, built for `amd64` in CI, and kernel options checked on x86_64; not booted on x86_64 or bare-metal KVM yet. ⬜ Full Node, Python, and Go toolchain variant is not baked into `templates/base/Dockerfile`.
+🟡 Runs with Firecracker on arm64 (nested KVM) and on `linux/amd64` in CI, where every install starts a `base` sandbox as a check. It also runs with gVisor on arm64. It has not been tried on a physical machine.
+
+⬜ A variant with Node, Python and Go does not exist yet.

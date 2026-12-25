@@ -4,17 +4,20 @@ This page compares Safepit against other self-hosted sandbox projects on the sam
 
 ## Summary and how far to trust these numbers
 
-At commit `1cb5a73`, there was no single winner across all workloads:
+At commit `1cb5a73`, no single product won every test.
 
-- **Fastest without KVM (gVisor):** Safepit with gVisor had the shortest create-to-first-command time (48 ms vs. 116 ms for E2B, 1.4 s for microsandbox, and 1.2 s for OpenSandbox). It also led ten-at-once creates (0.25 s), forks (41 ms), and idle memory (6.7 MiB).
-- **Behind on real VMs (Firecracker):** E2B started Firecracker VMs in 116 ms by restoring a template snapshot, while Safepit booted a kernel in 3.5 s and failed ten-at-once creates due to a fixed 15 s boot timeout (only 6 of 120 ran).
-- **Fastest commands inside a running sandbox:** Safepit took 2.4–2.9 ms per command on both runtimes, ahead of microsandbox (4.7 ms) and E2B (7.7 ms).
-- **Default isolation:** Safepit was the only tested product that denied outbound internet traffic by default.
+**Safepit with gVisor led without KVM.** It had the shortest create-to-first-command time (48 ms vs. 116 ms for E2B, 1.4 s for microsandbox, and 1.2 s for OpenSandbox). It also led ten-at-once creates (0.25 s), forks (41 ms), and idle memory (6.7 MiB).
 
-Keep two limits in mind before quoting any number here:
+**E2B led on real VMs.** E2B started Firecracker VMs in 116 ms from a template memory snapshot. Safepit cold-booted a kernel in 3.5 s and failed ten-at-once creates due to a fixed 15 s boot timeout (only 6 of 120 ran).
 
-- **Safepit changed after `1cb5a73` and the full comparison was not re-run.** Everything except [Interim numbers of later commits](#interim-numbers-of-later-commits) reflects `1cb5a73` only. See [Since then](#since-then) for what changed in Safepit afterward.
-- **These are not production numbers.** Everything ran inside a Lima VM on an Apple M4 Pro laptop, so Firecracker and libkrun ran under nested virtualization. Nested KVM makes VM exits much costlier than on bare metal, penalizing VM products more than gVisor or containers. Ratios are informative; absolute times are not. Nothing ran on bare metal or x86-64.
+**Safepit ran the fastest commands.** A command inside a running sandbox took 2.4–2.9 ms on both Safepit runtimes, ahead of microsandbox (4.7 ms) and E2B (7.7 ms).
+
+**Default isolation.** Safepit was the only tested product that denied outbound internet access by default.
+
+Keep two limits in mind before quoting any number on this page:
+
+- Safepit changed after `1cb5a73` and the full comparison was not repeated. Everything except [Interim numbers of later commits](#interim-numbers-of-later-commits) reflects `1cb5a73` only (see [Since then](#since-then) for what changed).
+- These are not production numbers. Everything ran in a Lima VM on an Apple M4 Pro laptop, so Firecracker and libkrun ran under nested virtualization, which penalizes VM products more than gVisor or containers. Ratios are useful; absolute times are not. Nothing ran on bare metal or x86-64.
 
 ## Results
 
@@ -241,12 +244,17 @@ Conclusion: Safepit is the smallest self-hosted deployment (one binary) and the 
 
 ## Method
 
-- **Machine:** Lima VM with 6 CPUs and 10 GiB RAM on an Apple M4 Pro with nested KVM (Ubuntu 24.04 arm64, kernel `7.0.0-56`). The client ran inside the VM.
-- **Versions:** Firecracker `1.19.0`, `runsc 20261221`, Docker `29.10.2`, microsandbox `0.8.6`, OpenSandbox server `1.3.0` (SDK `1.3.1`), E2B runtime `v0.32.0` at `304090c` (SDK `2.46.0`).
-- **Sandboxes:** identical image contents, 1 vCPU and 512 MiB RAM, using each product's documented defaults (except the XFS row). Containers saw all 6 CPUs under a cgroup limit, and gVisor exposed 2 CPUs.
-- **Rounds:** three rounds, one product running at a time in shuffled order, warm-ups dropped. Totals per variant: 36 creates, 150 commands, 36 reads and writes of 1 MiB, 12 of 64 MiB, 15 batches of ten concurrent commands, 36 pauses, 12 forks, 12 snapshots, and 6 batches of ten concurrent sandboxes.
-- **Measurements:** commands ran `true` through each SDK. "Ten at once" finished when all ten ran a command and counted only if all ten succeeded. Idle memory was measured as the VM's used-memory delta from 1 to 10 idle sandboxes divided by 9 (counting helper processes; for E2B's 5.5 GiB reserved huge-page pool, only pages in use counted).
-- **Host noise:** other laptop apps used 1.2–2 cores during measurement. Four runs during heavy builds (`noisy*-`) and three with a full disk (`diskfull-`) were set aside and repeated; their raw files remain in `results/`. No run was discarded for its score.
+**Machine.** A Lima VM with 6 CPUs and 10 GiB RAM on an Apple M4 Pro with nested KVM (Ubuntu 24.04 arm64, kernel `7.0.0-56`). The benchmark client ran inside the VM.
+
+**Versions.** Firecracker `1.19.0`, `runsc 20261221`, Docker `29.10.2`, microsandbox `0.8.6`, OpenSandbox server `1.3.0` (SDK `1.3.1`), and E2B runtime `v0.32.0` at `304090c` (SDK `2.46.0`).
+
+**Sandboxes.** All products ran identical image contents with 1 vCPU and 512 MiB RAM under documented defaults (except the XFS row). Containers saw all 6 CPUs under a cgroup limit, and gVisor exposed 2 CPUs.
+
+**Rounds.** Three rounds ran one product at a time in shuffled order, dropping warm-ups. Totals per variant: 36 creates, 150 commands, 36 reads and writes of 1 MiB, 12 of 64 MiB, 15 batches of ten concurrent commands, 36 pauses, 12 forks, 12 snapshots, and 6 batches of ten concurrent sandboxes.
+
+**Measurements.** Commands ran `true` through each SDK. "Ten at once" finished when all ten ran a command and counted only when all ten succeeded. Idle memory was the VM's used-memory delta from 1 to 10 idle sandboxes divided by 9 (including helpers; for E2B's 5.5 GiB huge-page pool, only pages in use counted).
+
+**Host noise.** Other laptop programs used 1.2–2 cores during the runs. Four runs during heavy builds (`noisy*-`) and three with a full disk (`diskfull-`) were set aside and repeated, with their raw files kept in `results/`. No run was discarded for its result.
 
 ## Limits
 

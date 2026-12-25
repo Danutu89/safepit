@@ -11,7 +11,9 @@ sp connect you@your-server
 sp code
 ```
 
-`sp code` creates a `coding-agent` sandbox with the hosts needed for packages, GitHub, Claude Code, Codex, and T3 Code, starts its SSH server, and prints the `<id>.safepit` host to open in `ssh`, VS Code, Cursor, Zed, or T3 Code ([examples/README.md](../../examples/README.md#editors-over-ssh)).
+`sp code` creates a `coding-agent` sandbox and starts its SSH server. It allows the hosts that packages, GitHub, Claude Code, Codex and T3 Code need.
+
+It then prints the host `<id>.safepit`. Open that with `ssh`, VS Code, Cursor, Zed or T3 Code ([examples/README.md](../../examples/README.md#editors-over-ssh)).
 
 ## What is in it
 
