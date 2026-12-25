@@ -132,6 +132,10 @@ make_release() {
 # $p
 [ "\${FAKE_SP_RC:-0}" = 0 ] || exit "\$FAKE_SP_RC"
 if [ -n "\${FAKE_SIGNAL:-}" ]; then kill -"\$FAKE_SIGNAL" "\$PPID"; exit 0; fi
+if [ "\${1:-}" = connect ]; then
+  printf 'connect %s\n' "\$2" >> "\$FAKE_LOG"
+  exit "\${FAKE_CONNECT_RC:-0}"
+fi
 echo "\${FAKE_SP_SAYS:-safepit $2}"
 EOF
   done
@@ -260,6 +264,28 @@ run_bad "SAFEPIT_INSTALL=$H/a\$b"
 run_bad "SAFEPIT_INSTALL=$H/a:b"
 eq "$(ls -A "$H")" "" "HOME after bad arguments"
 ok "help and bad arguments"
+
+# As the summary of selfhost.sh has it: piped, and what comes after sp connect
+# still runs, so that one does not read the script.
+new_home
+RC=0
+env -i PATH="$TEST_PATH" HOME="$H" SHELL=/bin/bash TMPDIR="$H.tmp" FAKE_LOG="$FAKE_LOG" REAL_CURL="$REAL_CURL" \
+  SAFEPIT_DOWNLOAD_URL="$URL/a" RUN_SH="$TEST_SH" \
+  "$TEST_SH" -c 'curl -fsSL "$SAFEPIT_DOWNLOAD_URL/install-cli.sh" | "$RUN_SH" -s -- --server me@vps' > "$RUN_OUT" 2>&1 || RC=$?
+eq "$RC" 0 "exit code of curl | sh -s -- --server"
+has "$FAKE_LOG" "connect me@vps"
+has_not "$RUN_OUT" "sp login"
+has "$RUN_OUT" "sp upgrade"
+run_bad FAKE_CONNECT_RC=1 -- --server me@vps
+has "$RUN_OUT" "sp is installed, but not linked"
+installed 0.1.0
+run_bad -- --server
+run_bad -- --server ""
+run_bad -- --server -oProxyCommand=x
+run_bad -- --server "me@vps x"
+run_bad -- --uninstall --server me@vps
+has "$SP" "safepit 0.1.0" # still there
+ok "--server links sp to a server"
 
 # --- platforms ----------------------------------------------------------
 
@@ -535,6 +561,26 @@ eq "$(ls -A "$H")" "" "HOME after failures"
 run_ok -- v0.3.0-rc1
 installed 0.3.0-rc1
 ok "GitHub: no repository, no final release, a prerelease by its version"
+
+# The script of a release installs that one, unless told otherwise.
+new_home
+FROM=""
+latest v0.2.0
+sed 's/^  RELEASE=""$/  RELEASE="v0.3.0-rc1"/' "$INSTALL" > "$WORK/stamped.sh"
+UNSTAMPED=$INSTALL
+INSTALL="$WORK/stamped.sh"
+run_ok
+installed 0.3.0-rc1
+eq "$(asked "$LATEST")" 0 "requests for the latest release"
+run_ok -- latest
+installed 0.2.0
+run_ok -- v0.1.0
+installed 0.1.0
+FROM="$URL/b"
+run_ok
+installed 0.2.0
+INSTALL=$UNSTAMPED
+ok "GitHub: the script of a release installs that release"
 
 new_home
 FROM=""

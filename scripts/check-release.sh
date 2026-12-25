@@ -57,7 +57,9 @@ for name in 'The Go standard library and runtime' modernc.org/sqlite; do
   grep -q "^$name" THIRD_PARTY_NOTICES || fail "THIRD_PARTY_NOTICES does not have $name"
 done
 
-grep -qx "  RELEASE=\"${VERSION:+v$VERSION}\"" selfhost.sh || fail "selfhost.sh does not install this release"
+for name in selfhost.sh install-cli.sh; do
+  grep -qx "  RELEASE=\"${VERSION:+v$VERSION}\"" "$name" || fail "$name does not install this release"
+done
 
 target=$(mktemp -d)
 trap 'rm -rf "$target"' EXIT

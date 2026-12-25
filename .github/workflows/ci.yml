@@ -171,8 +171,8 @@ jobs:
       - run: sh scripts/pack-sdks.sh 0.0.1-rc1 "$RUNNER_TEMP/packages"
       - run: sh scripts/test-packages.sh "$RUNNER_TEMP/packages"
 
-  # As a user does it: selfhost.sh on a machine with systemd and KVM, with the
-  # coding-agent template of a release, then SSH as an editor opens it.
+  # As a user does it: selfhost.sh piped into a shell on a machine with systemd and
+  # KVM, Enter at its question, then the user's side over SSH.
   server:
     name: A server with coding-agent
     runs-on: ubuntu-24.04
@@ -187,7 +187,12 @@ jobs:
       - run: make selfhost ARCH=amd64 TEMPLATES='base coding-agent'
         env:
           VENDOR_AGENTS: 0
-      - run: sudo sh bin/safepit-selfhost-amd64/selfhost.sh --coding-agent
-      - run: sh scripts/test-server-ssh.sh
+      # script gives it a terminal. The shell of sudo reads the script on stdin.
+      - run: |
+          printf '\n' | script -qec "cat bin/safepit-selfhost-amd64/selfhost.sh | sudo sh -s -- --from $PWD/bin/safepit-selfhost-amd64" /dev/null
+      - run: sh scripts/test-server-ssh.sh bin/safepit-selfhost-amd64
+      - name: Run it again
+        shell: bash # with pipefail
+        run: sudo sh bin/safepit-selfhost-amd64/selfhost.sh | grep "everything is up to date"
       - if: failure()
         run: sudo journalctl -u safepit-server -n 100 --no-pager

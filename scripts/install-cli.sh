@@ -3,7 +3,8 @@
 #
 #   curl -fsSL https://github.com/Danutu89/safepit/releases/latest/download/install-cli.sh | sh
 #
-# or, for a given release, with "sh -s -- v0.2.0" at the end.
+# or, for a given release, with "sh -s -- v0.2.0" at the end. With "sh -s --
+# --server user@server" it also links sp to a server made by selfhost.sh.
 #
 # No root and no service: a server is installed by install.sh or selfhost.sh.
 # See usage below and "The CLI on your computer" in docs/INSTALL.md.
@@ -20,11 +21,16 @@ main() {
 
   REPO=https://github.com/Danutu89/safepit
 
+  # "make release" writes its tag here: the script of a release installs that
+  # release. Empty: the latest one.
+  RELEASE=""
+
   # The lines around what this script writes to a shell's startup file.
   MARK_START='# safepit start'
   MARK_END='# safepit end'
 
   WANT=""
+  SERVER=""
   EDIT_PATH=1
   UNINSTALL=0
   TMP=""
@@ -60,10 +66,12 @@ Usage:
   curl -fsSL "$URL" | sh -s -- [options] [version]
 
 Arguments:
-  version             a release, like v0.2.0 or v0.2.0-rc1. Default: the latest
-                      final one
+  version             a release, like v0.2.0 or v0.2.0-rc1, or "latest". Default:
+                      the release this script came with, else the latest final one
 
 Options:
+  --server USER@HOST  then link sp to the server that selfhost.sh installed there
+                      ("sp connect"): key and SSH, with the ssh you use for it
   --no-modify-path    leave the startup file of your shell alone
   --uninstall         remove sp and the lines added to startup files, nothing else
   -h, --help          this help
@@ -79,6 +87,14 @@ EOF
 
   while [ "$#" -gt 0 ]; do
     case "$1" in
+      --server)
+        [ "$#" -ge 2 ] || die "--server needs user@server, as for ssh"
+        case "$2" in
+          ""|-*|*[[:space:]]*) die "--server needs user@server, as for ssh" ;;
+        esac
+        SERVER=$2
+        shift
+        ;;
       --no-modify-path) EDIT_PATH=0 ;;
       --uninstall) UNINSTALL=1 ;;
       -h|--help) usage; exit 0 ;;
@@ -100,6 +116,10 @@ EOF
     esac
     shift
   done
+  [ "$UNINSTALL" -eq 0 ] || [ -z "$SERVER" ] || die "--uninstall takes no --server"
+  if [ -z "$WANT" ] && [ -z "${SAFEPIT_DOWNLOAD_URL:-}" ] && [ "$UNINSTALL" -eq 0 ]; then
+    WANT=$RELEASE
+  fi
   [ "$WANT" != latest ] || WANT=""
 
   HOME="${HOME:-}"
@@ -510,8 +530,18 @@ EOF
     log "note: there is another sp, at $found; until PATH is changed, that one runs"
   fi
   log ""
-  log "Next, connect it to your Safepit server:"
-  log "  sp login --url https://safepit.example.com"
+  if [ -n "$SERVER" ]; then
+    # This script may be on stdin, and sp asks on it for a password of sudo.
+    answers=/dev/null
+    # shellcheck disable=SC2188 # only whether it opens
+    if ( < /dev/tty ) 2>/dev/null; then answers=/dev/tty; fi
+    "$BIN" connect "$SERVER" < "$answers" ||
+      die "sp is installed, but not linked to the server (above). To try again: $BIN connect $SERVER"
+  else
+    log "Next, link it to your Safepit server:"
+    log "  sp connect user@server       # one installed by selfhost.sh, over SSH"
+    log "  sp login --url https://safepit.example.com       # any other, with an API key"
+  fi
   log "Later, to update it:"
   log "  sp upgrade"
 }

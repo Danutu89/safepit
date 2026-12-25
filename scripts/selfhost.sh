@@ -82,10 +82,18 @@ main() {
   EGRESS_SET=0
   PORT_WANT=""
   RESTART=0
+  YES=0
   UNINSTALL=0
+
+  TAG=""
+  TTY=0
+
+  # The free space that the coding-agent template needs to be installed.
+  AGENT_GIB=12
 
   STAGE=""
   STOPPED=0
+  IDLE=0
   PROOF_ID=""
 
   log() { printf '%s\n' "$*"; }
@@ -121,15 +129,22 @@ main() {
 Safepit on your own Linux server, for personal use.
 
 Usage:
+  curl -fsSL https://github.com/Danutu89/safepit/releases/latest/download/selfhost.sh | sudo sh
   sh selfhost.sh [options]     install, or upgrade what is installed
   sh selfhost.sh --uninstall   remove the service and the binary; data stays
 
 Downloads a release of Safepit from GitHub and checks it against its checksums.
 Installs Firecracker (with /dev/kvm) or gVisor (without), the base template and
 the Safepit service, then starts a sandbox to prove that it works. The server
-listens on 127.0.0.1 only: you reach it through an SSH tunnel or Tailscale.
+listens on 127.0.0.1 only: you reach it through SSH or Tailscale.
+
+No option is needed. On a terminal it asks about the coding agents, about Tailscale
+if this server is in a tailnet, and before a restart that would end sandboxes.
+Without a terminal it does only what the options say.
 
 Options:
+  -y, --yes               take the suggested answer to each question: the coding
+                          agents and Tailscale yes, ending sandboxes no
   --release TAG           install this release, like v1.2.3, or "latest". Default:
                           the release this script came with, else the latest
   --from DIR|URL          artifacts made by "make selfhost" instead of a release: a
@@ -148,8 +163,8 @@ Options:
                             '*'     the whole internet
                           Private and tailnet addresses stay refused in each case
   --port N                port on 127.0.0.1 (default 8080)
-  --restart               allow the restart that an upgrade needs; it ends the
-                          sandboxes that run
+  --restart               allow the restart that an upgrade needs, though it ends
+                          the sandboxes that run. Without any, it is not needed
 
 Tailscale:
   --tailscale             reach the server from your tailnet (tailscale serve,
@@ -205,6 +220,7 @@ EOF
         --tailscale) TAILSCALE=1 ;;
         --install-tailscale) TS_INSTALL=1 ;;
         --restart) RESTART=1 ;;
+        -y|--yes) YES=1 ;;
         --uninstall) UNINSTALL=1 ;;
         -h|--help) usage; exit 0 ;;
         # Not the value: it may be a key given the wrong way.
@@ -257,6 +273,42 @@ EOF
       [ "$TS_INSTALL" -eq 0 ] || die "--install-tailscale needs --tailscale"
       [ -z "$TS_KEYFILE" ] || die "--tailscale-auth-key-file needs --tailscale"
     fi
+  }
+
+  # --- questions -------------------------------------------------------
+
+  # The script itself may be on stdin, so the answers come from the terminal.
+  # Without one that also shows the questions, nothing is asked.
+  open_terminal() {
+    [ -n "$ROOT" ] || [ -t 1 ] || return 0
+    # A redirection that fails ends a shell: try it in another one first.
+    if (exec 8< "$ROOT/dev/tty") 2>/dev/null; then
+      exec 8< "$ROOT/dev/tty"
+      TTY=1
+    fi
+  }
+
+  # can_ask: whether ask has an answer other than no.
+  can_ask() { [ "$TTY" -eq 1 ] || [ "$YES" -eq 1 ]; }
+
+  # ask <y|n> <question>: whether the answer is yes. Enter, or --yes, takes the
+  # one suggested; the end of the input is a no.
+  ask() {
+    if [ "$YES" -eq 1 ]; then
+      [ "$1" = y ]
+      return
+    fi
+    [ "$TTY" -eq 1 ] || return 1
+    hint='[y/N]'
+    [ "$1" = n ] || hint='[Y/n]'
+    while :; do
+      printf '\n%s %s ' "$2" "$hint"
+      IFS= read -r answer <&8 || { log ""; return 1; }
+      case "${answer:-$1}" in
+        [yY]|[yY][eE][sS]) return 0 ;;
+        [nN]|[nN][oO]) return 1 ;;
+      esac
+    done
   }
 
   # --- helpers ---------------------------------------------------------
@@ -410,8 +462,28 @@ EOF
     esac
   }
 
-  # check_tools <runtime>: everything missing in one message.
+  # check_tools <runtime>: what is missing is installed on Debian and Ubuntu, and
+  # named in one message elsewhere.
   check_tools() {
+    find_missing "$1"
+    [ -n "$MISSING" ] || return 0
+    if command -v apt-get >/dev/null 2>&1; then
+      # Not yet as root: that comes after sudo.
+      [ "$(id -u)" -eq 0 ] || return 0
+      log "installing with apt-get:$PACKAGES"
+      # stdin may be this script.
+      # shellcheck disable=SC2086 # one package per word
+      { DEBIAN_FRONTEND=noninteractive apt-get update -qq &&
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $PACKAGES; } < /dev/null >&2 ||
+        die "apt-get could not install:$PACKAGES (see above)"
+      hash -r
+      find_missing "$1"
+    fi
+    [ -z "$MISSING" ] ||
+      die "missing on this machine:$MISSING. On Debian or Ubuntu: apt-get update && apt-get install -y$PACKAGES"
+  }
+
+  find_missing() {
     MISSING=""
     PACKAGES=""
     need_tool curl curl
@@ -426,8 +498,6 @@ EOF
     elif ! find_bin runsc >/dev/null; then
       command -v bzip2 >/dev/null 2>&1 || need_tool zstd zstd
     fi
-    [ -z "$MISSING" ] ||
-      die "missing on this machine:$MISSING. On Debian or Ubuntu: apt-get update && apt-get install -y$PACKAGES"
   }
 
   check_platform() {
@@ -676,6 +746,101 @@ or run this script again with --install-tailscale, which does the same"
 
   # --- what is installed, what changes ---------------------------------
 
+  # offer_agent: the coding-agent template, unless it was chosen or refused.
+  offer_agent() {
+    [ "$AGENT" -eq 0 ] && can_ask || return 0
+    [ -z "$(stamp "template-coding-agent-$RUNTIME")$(stamp no-coding-agent)" ] || return 0
+    [ ! -e "$(template_path coding-agent)" ] || return 0
+    [ -n "$(sum_of "coding-agent-rootfs-$ARCH.tar.gz")" ] || return 0
+    free=$(free_gib)
+    case "$free" in
+      ""|*[!0-9]*) ;;
+      *)
+        if [ "$free" -lt "$AGENT_GIB" ]; then
+          warn "$free GiB free on the disk: the coding agents need $AGENT_GIB, so they are left out. Run again with --coding-agent once there is room"
+          return 0
+        fi
+        ;;
+    esac
+    if ask y "Install the coding agents (Claude Code, Codex, Gemini CLI, OpenCode, Antigravity) and SSH for sandboxes?
+It takes about 3 GB. Claude Code and Antigravity are downloaded from Anthropic and Google; their terms apply."; then
+      AGENT=1
+      check_tools "$RUNTIME"
+    else
+      set_stamp no-coding-agent 1
+    fi
+  }
+
+  # offer_tailscale: on a server that is in a tailnet already.
+  offer_tailscale() {
+    [ "$TAILSCALE" -eq 0 ] && can_ask || return 0
+    [ -z "$(stamp no-tailscale)" ] || return 0
+    command -v tailscale >/dev/null 2>&1 || return 0
+    if [ "$KEEP_ENV" -eq 1 ]; then
+      env_is_local || return 0
+    fi
+    TS_STATUS=$(tailscale status --json --peers=false 2>/dev/null) || return 0
+    [ "$(ts_field BackendState)" = Running ] || return 0
+    # A port that is taken, or Funnel, ends the subshell or is not free.
+    case "$(ts_serve_state 2>/dev/null; printf %s "$TS_SERVE")" in
+      ours|free) ;;
+      *) return 0 ;;
+    esac
+    if ask y "This server is in your tailnet. Let your other Tailscale devices reach Safepit directly?
+Nothing becomes public, and they still need the API key."; then
+      TAILSCALE=1
+      TS_ON=1
+    else
+      set_stamp no-tailscale 1
+    fi
+  }
+
+  # Whether server.env still has the addresses of an install without Tailscale, as
+  # this script wrote them: those it may change.
+  env_is_local() {
+    [ "$LISTEN" = "127.0.0.1:$PORT" ] && [ "$PUBLIC_URL" = "http://localhost:$PORT" ] &&
+      [ "$DOMAIN" = localhost ] && [ -z "$EXTRA" ] && grep -q '^SAFEPIT_EXTRA_ARGS=' "$ENVFILE"
+  }
+
+  # count_running sets RUNNING to how many sandboxes a restart would end, or to
+  # nothing when that cannot be told: a key sees only the sandboxes of its owner.
+  count_running() {
+    RUNNING=""
+    [ -s "$KEYFILE" ] && [ -x "$BINDIR/sp" ] || return 0
+    list=$("$BINDIR/sp" key ls --data-dir="$DATADIR" 2>/dev/null) || return 0
+    printf '%s\n' "$list" | awk -F '  +' 'NR == 1 { if ($2 != "OWNER") exit 1; next } $2 != "dev" { exit 1 }' || return 0
+    list=$(sp_cli ls 2>/dev/null) || return 0
+    RUNNING=$(printf '%s\n' "$list" | awk -F '  +' '
+      NR == 1 { if ($2 != "STATE") bad = 1; next }
+      $2 != "hibernated" && $2 != "lost" { n++ }
+      END { if (bad || NR == 0) exit 1; print n + 0 }') || RUNNING=""
+  }
+
+  # allow_restart: a server that runs is stopped only with --restart, with a yes,
+  # or when that ends nothing.
+  allow_restart() {
+    { [ -n "$CHANGES" ] || [ "$NEW_ENV" -eq 1 ]; } && is_active && [ "$RESTART" -eq 0 ] || return 0
+    count_running
+    if [ "$RUNNING" = 0 ]; then
+      IDLE=1
+      log "$UNIT has to restart; no sandbox runs, so that ends nothing"
+      return 0
+    fi
+    what="the sandboxes that run"
+    [ -z "$RUNNING" ] || what="$what ($RUNNING)"
+    [ -z "$CHANGES" ] || log "this run would change:$CHANGES"
+    if ask n "That needs a restart of $UNIT, which ends $what. Hibernated ones stay. Restart now?"; then
+      RESTART=1
+      return 0
+    fi
+    # The new addresses alone can wait: report_kept says how to set them.
+    if [ -z "$CHANGES" ]; then
+      NEW_ENV=0
+      return 0
+    fi
+    die "that needs a restart of $UNIT, which ends $what (hibernated ones stay). Nothing was changed; run again with --restart when it suits you"
+  }
+
   # The configuration that exists decides; without one, the options do.
   read_config() {
     DATADIR="$ROOT/var/lib/safepit"
@@ -848,6 +1013,12 @@ or run this script again with --install-tailscale, which does the same"
     done
   }
 
+  plan_env() {
+    NEW_ENV=0
+    [ "$TAILSCALE" -eq 1 ] && [ "$KEEP_ENV" -eq 1 ] && env_is_local || return 0
+    NEW_ENV=1
+  }
+
   plan_service() {
     if ! [ -x "$BINDIR/sp" ] || [ "$(digest 256 "$BINDIR/sp")" != "$(sum_of "safepit-linux-$ARCH")" ]; then
       add_change "Safepit binary"
@@ -888,17 +1059,21 @@ or run this script again with --install-tailscale, which does the same"
     check_digest 256 "$1" "$BUNDLE/$1" "$(sum_of "$1")"
   }
 
+  free_gib() {
+    d=$DATADIR
+    while [ ! -e "$d" ]; do d=$(dirname "$d"); done
+    df -Pk "$d" 2>/dev/null | awk 'NR == 2 {print int($4 / 1048576)}'
+  }
+
   check_disk() {
     want=5
     case "$NEW_TEMPLATES" in
-      *coding-agent*) want=12 ;;
+      *coding-agent*) want=$AGENT_GIB ;;
     esac
-    d=$DATADIR
-    while [ ! -e "$d" ]; do d=$(dirname "$d"); done
-    free=$(df -Pk "$d" 2>/dev/null | awk 'NR == 2 {print int($4 / 1048576)}') || free=""
+    free=$(free_gib) || free=""
     case "$free" in
-      ""|*[!0-9]*) warn "cannot read the free disk space at $d" ;;
-      *) [ "$free" -ge "$want" ] || die "$free GiB free on the disk of $d; this needs $want GiB" ;;
+      ""|*[!0-9]*) warn "cannot read the free disk space at $DATADIR" ;;
+      *) [ "$free" -ge "$want" ] || die "$free GiB free on the disk of $DATADIR; this needs $want GiB" ;;
     esac
   }
 
@@ -1069,6 +1244,25 @@ EOF
     log "wrote $ENVFILE (0600)"
   }
 
+  # The three addresses of a server that joins the tailnet; the rest of the file
+  # stays as it is.
+  update_env() {
+    [ "$NEW_ENV" -eq 1 ] || return 0
+    (
+      umask 077
+      awk -v url="$WANT_URL" -v domain="$WANT_DOMAIN" -v extra="$WANT_DNS" '
+        /^SAFEPIT_PUBLIC_URL=/ { print "SAFEPIT_PUBLIC_URL=" url; next }
+        /^SAFEPIT_DOMAIN=/ { print "SAFEPIT_DOMAIN=" domain; next }
+        /^SAFEPIT_EXTRA_ARGS=/ { print "SAFEPIT_EXTRA_ARGS=" extra; next }
+        { print }' "$ENVFILE" > "$ENVFILE.tmp"
+    ) || die "cannot write $ENVFILE.tmp"
+    mv -f "$ENVFILE.tmp" "$ENVFILE"
+    PUBLIC_URL=$WANT_URL
+    DOMAIN=$WANT_DOMAIN
+    EXTRA=$WANT_DNS
+    log "set the tailnet addresses in $ENVFILE"
+  }
+
   # Made before the first start: a server that finds no key makes one and
   # prints it to the journal.
   ensure_key() {
@@ -1198,22 +1392,74 @@ EOF
     log "  This server answers for them, and only inside your tailnet"
   }
 
+  # ssh_address: the address of this server that the SSH session of the user came
+  # to, or nothing. sudo drops the variable, so the processes above have it.
+  ssh_address() {
+    conn=${SSH_CONNECTION:-}
+    pid=$$
+    n=0
+    while [ -z "$conn" ] && [ "$pid" -gt 1 ] && [ "$n" -lt 15 ]; do
+      conn=$(tr '\0' '\n' 2>/dev/null < "$ROOT/proc/$pid/environ" | sed -n 's/^SSH_CONNECTION=//p' | head -n 1) || conn=""
+      pid=$(awk '/^PPid:/ {print $2}' "$ROOT/proc/$pid/status" 2>/dev/null) || pid=1
+      pid=${pid:-1}
+      n=$((n + 1))
+    done
+    conn=${conn#* }
+    conn=${conn#* }
+    conn=${conn%% *}
+    case "$conn" in
+      *[!0-9a-fA-F.:]*) ;;
+      *) printf '%s' "$conn" ;;
+    esac
+  }
+
   summary() {
-    host=$(uname -n)
     url="http://localhost:$PORT"
-    ssh_host="root@$host"
+    host=""
     if [ "$TAILSCALE" -eq 1 ]; then
       url="http://$TS_NAME:$PORT"
-      ssh_host="root@$TS_NAME"
+      host=$TS_NAME
     elif [ "$KEEP_ENV" -eq 1 ]; then
       # Set up for a tailnet by an earlier run.
       url=$PUBLIC_URL
+      case "$url" in
+        http://*.ts.net:*|http://100.*)
+          host=${url#http://}
+          host=${host%%[:/]*}
+          ;;
+      esac
     fi
-    tunnel=0
-    case "$url" in
-      http://localhost:*) tunnel=1 ;;
-    esac
+    [ -n "$host" ] || host=$(ssh_address)
+    [ -n "$host" ] || host=$(uname -n)
+    user=${SUDO_USER:-root}
+    ssh_host="$user@$host"
+    sudo=""
+    [ "$user" = root ] || sudo="sudo "
     step "Safepit is ready"
+    log ""
+    log "1. On your computer (macOS or Linux), once:"
+    log ""
+    if [ -n "$TAG" ]; then
+      log "   curl -fsSL $REPO/releases/download/$TAG/install-cli.sh | sh -s -- --server $ssh_host"
+    else
+      log "   sp connect $ssh_host     # with the sp of this build"
+    fi
+    log ""
+    log "   $ssh_host is how you log in here with ssh; if you use another name, put that"
+    log ""
+    if [ -e "$(template_path coding-agent)" ]; then
+      log "2. A sandbox with Claude Code, Codex and SSH for your editor:"
+      log ""
+      log "   sp code"
+    else
+      log "2. A sandbox:"
+      log ""
+      log "   id=\$(sp create) && sp exec \"\$id\" -- uname -a; sp rm \"\$id\""
+      log ""
+      log "   For coding agents and editors, run this script again with --coding-agent"
+    fi
+    log ""
+    log "Details"
     log "URL       $url"
     log "MCP       $url/mcp"
     log "runtime   $RUNTIME"
@@ -1224,26 +1470,17 @@ EOF
     esac
     log "          the default is SAFEPIT_EGRESS_ALLOW in $ENVFILE"
     log "API key   $KEYFILE (root only; it is not printed here or in the journal)"
-    log ""
-    log "On your laptop, with the sp command (docs/INSTALL.md, \"The CLI on your computer\"):"
-    if [ "$tunnel" -eq 1 ]; then
-      log "  ssh -N -L $PORT:127.0.0.1:$PORT $ssh_host     # keep it open"
-    fi
-    log "  ssh $ssh_host cat $KEYFILE | sp login --url $url"
-    log "  id=\$(sp create) && sp exec \"\$id\" -- uname -a; sp rm \"\$id\""
-    log "(replace $ssh_host with how you reach this server; without root over SSH, use sudo cat)"
-    log ""
+    log "          without sp connect: ssh $ssh_host ${sudo}cat $KEYFILE | sp login --url $url"
     case "$DOMAIN" in
       localhost)
-        log "Previews  http://<port>-<id>.safepit.localhost:$PORT on your laptop, through the tunnel"
-        [ "$tunnel" -eq 1 ] || log "  ssh -N -L $PORT:127.0.0.1:$PORT $ssh_host"
+        log "Previews  http://<port>-<id>.safepit.localhost:$PORT on your computer, while this runs there:"
+        log "          ssh -N -L $PORT:127.0.0.1:$PORT $ssh_host"
         ;;
       *)
         log "Previews  http://<port>-<id>.safepit.$DOMAIN:$PORT"
         [ "$TAILSCALE" -eq 0 ] || preview_step
         ;;
     esac
-    log ""
     log "Back up   $DATADIR and $ETCDIR, as secrets: they hold the keys and the data"
     log "          of your sandboxes. The templates, vmlinux and selfhost directories can be left out"
     log "Remove    selfhost.sh --uninstall (data stays)"
@@ -1274,7 +1511,7 @@ EOF
   [ "$UNINSTALL" -eq 1 ] || find_source
 
   if [ "$(id -u)" -ne 0 ]; then
-    [ -n "$SELF" ] || die "run it as root: piped into a shell, the script cannot start itself again with sudo"
+    [ -n "$SELF" ] || die "this needs root: end the line with '| sudo sh' instead of '| sh'"
     command -v sudo >/dev/null 2>&1 || die "this needs root, and sudo is not installed; run it as root"
     log "continuing as root with sudo"
     # No secret is in the arguments. The last --from counts.
@@ -1292,6 +1529,8 @@ EOF
   if [ -n "$TS_KEYFILE" ]; then
     [ -s "$TS_KEYFILE" ] || die "--tailscale-auth-key-file: the file is missing or empty"
   fi
+
+  open_terminal
 
   step "Checking this server"
   TS_ON=""
@@ -1316,19 +1555,18 @@ EOF
   mkdir -m 0700 "$STAGE"
 
   stage_bundle
+  offer_agent
+  offer_tailscale
   CHANGES=""
   plan_runtime
   want_runtime=$want
   plan_kernel
   plan_templates
   plan_service
+  plan_env
   [ -z "$CHANGES" ] || check_disk
   check_port
-
-  if [ -n "$CHANGES" ] && is_active && [ "$RESTART" -eq 0 ]; then
-    err "this run would change:$CHANGES"
-    die "that needs a restart of $UNIT, which ends the sandboxes that run (hibernated ones stay). Nothing was changed; run again with --restart when it suits you"
-  fi
+  allow_restart
 
   if [ "$TAILSCALE" -eq 1 ]; then
     ts_login
@@ -1348,7 +1586,7 @@ EOF
     EXTRA=$WANT_DNS
   fi
 
-  if [ -n "$CHANGES" ] || ! is_active; then
+  if [ -n "$CHANGES" ] || [ "$NEW_ENV" -eq 1 ] || ! is_active; then
     step "Preparing"
     for f in "safepit-linux-$ARCH" install.sh "$UNIT" 'safepit-gateway@.service'; do
       take_file "$f"
@@ -1359,13 +1597,22 @@ EOF
 
     step "Installing"
     if is_active; then
-      log "stopping $UNIT; the sandboxes that run end here"
+      if [ "$IDLE" -eq 1 ]; then
+        # The downloads took a while.
+        count_running
+        [ "$RUNNING" = 0 ] ||
+          die "a sandbox was started in the meantime, and a restart of $UNIT would end it. Nothing was changed; run again with --restart when it suits you"
+        log "stopping $UNIT"
+      else
+        log "stopping $UNIT; the sandboxes that run end here"
+      fi
       STOPPED=1
       systemctl stop "$UNIT"
     fi
     apply_runtime
     apply_assets
     write_env
+    update_env
     # The binary first, for the key; then the service.
     run_installer
     ensure_key

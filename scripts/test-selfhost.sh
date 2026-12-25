@@ -242,6 +242,7 @@ hash -r
 BASE_PATH="$FAKEBIN:$PATH"
 TS_PATH="$TSBIN:$BASE_PATH"
 export PATH="$BASE_PATH"
+unset SSH_CONNECTION SUDO_USER
 
 # --- fixtures -----------------------------------------------------------
 
@@ -301,6 +302,21 @@ make_bundle() {
 printf 'sp %s\n' "\$*" >> "\$FAKE_LOG"
 [ "\$1" != "\${FAKE_SP_FAIL:-}" ] || { echo "fake failure of \$1" >&2; exit 1; }
 if [ "\$1" = "\${FAKE_KILL_AT_SP:-}" ]; then kill -TERM "\$(cat "\$RUN_PID")"; fi
+case "\$1 \${2:-}" in
+  "key ls")
+    echo "ID     OWNER  NAME      KEY   CREATED               REVOKED  SANDBOX  POLICY"
+    echo "key_1  \${FAKE_OWNER:-dev}    selfhost  sp_…  2026-12-24T00:00:00Z  -        -        -"
+    exit 0
+    ;;
+  "ls ")
+    [ -n "\${FAKE_LS:-}" ] || { echo "sp: no answer" >&2; exit 1; }
+    echo "ID     STATE       TEMPLATE  NODE  AGE  EXPIRES"
+    for state in \$FAKE_LS; do
+      [ "\$state" = none ] || printf 'sb1    %-10s  base      box   2m   -\n' "\$state"
+    done
+    exit 0
+    ;;
+esac
 case "\$1" in
   version) echo "safepit $v" ;;
   key) printf 'key: sp_test_secret_%s\nid: key_1\nowner: dev\nname: selfhost\n' "$v" ;;
@@ -1029,7 +1045,173 @@ run_bad "$WORK/v1" --tailscale
 has "$RUN_OUT" "SAFEPIT_LISTEN=127.0.0.1:8080"
 ok "other uses of tailscale serve, and Funnel, are refused"
 
-# --- 10. uninstall ------------------------------------------------------
+# --- 10. questions ------------------------------------------------------
+
+# answers <line...>: what is typed on the terminal of the server.
+answers() { printf '%s\n' "$@" > "$P/dev/tty"; }
+
+new_server
+answers "" # Enter
+run_ok "$WORK/v2"
+has "$RUN_OUT" "Install the coding agents"
+is_file "$DATA/templates/coding-agent/rootfs/sbin/guest-agent"
+has "$RUN_OUT" "sp code"
+has "$RUN_OUT" "sp connect root@testhost"
+has_not "$RUN_OUT" "tailnet"
+run_ok "$WORK/v2" # nothing is left to ask
+has_not "$RUN_OUT" "[Y/n]"
+new_server
+answers what no
+run_ok "$WORK/v2"
+eq "$(grep -c 'Install the coding agents' "$RUN_OUT")" 2 "questions after an answer that is none"
+is_gone "$DATA/templates/coding-agent"
+has "$RUN_OUT" "again with --coding-agent"
+answers y
+run_ok "$WORK/v2" # a no is remembered
+has_not "$RUN_OUT" "[Y/n]"
+run_ok "$WORK/v2" --coding-agent --restart
+is_file "$DATA/templates/coding-agent/rootfs/sbin/guest-agent"
+new_server
+: > "$P/dev/tty" # it ends without an answer
+run_ok "$WORK/v2"
+is_gone "$DATA/templates/coding-agent"
+# Nothing to offer: no such template, or no room for it.
+new_server
+answers y
+run_ok "$WORK/v1"
+has_not "$RUN_OUT" "[Y/n]"
+new_server
+answers y
+with FAKE_FREE_KB=8000000 run_ok "$WORK/v2"
+has "$RUN_OUT" "the coding agents need 12"
+is_gone "$DATA/templates/coding-agent"
+# --yes needs no terminal; without either, it is as if nobody answered.
+new_server
+run_ok "$WORK/v2" --yes
+is_file "$DATA/templates/coding-agent/rootfs/sbin/guest-agent"
+new_server
+run_ok "$WORK/v2"
+is_gone "$DATA/templates/coding-agent"
+has_not "$RUN_OUT" "[Y/n]"
+ok "the coding agents are offered"
+
+new_server
+export PATH="$TS_PATH"
+echo Running > "$FAKE_TS/state"
+answers y
+run_ok "$WORK/v1"
+has "$RUN_OUT" "This server is in your tailnet"
+has "$ENVF" "SAFEPIT_PUBLIC_URL=http://box.tail1234.ts.net:8080"
+has "$FAKE_LOG" "tailscale serve --bg --tcp=8080"
+has "$RUN_OUT" "sp connect root@box.tail1234.ts.net"
+new_server
+export PATH="$TS_PATH"
+echo Running > "$FAKE_TS/state"
+answers n
+run_ok "$WORK/v1"
+has "$ENVF" "SAFEPIT_PUBLIC_URL=http://localhost:8080"
+has_not "$FAKE_LOG" "tailscale serve --bg"
+run_ok "$WORK/v1"
+has_not "$RUN_OUT" "[Y/n]"
+for state in "" NeedsLogin; do # not offered
+  new_server
+  export PATH="$TS_PATH"
+  [ -z "$state" ] || echo "$state" > "$FAKE_TS/state"
+  run_ok "$WORK/v1" --yes
+  has_not "$FAKE_LOG" "tailscale serve --bg"
+  has_not "$FAKE_LOG" "tailscale up"
+done
+new_server
+export PATH="$TS_PATH"
+echo Running > "$FAKE_TS/state"
+echo '{"TCP":{"8080":{"TCPForward":"127.0.0.1:8080"}},"AllowFunnel":{"box:8080":true}}' > "$FAKE_TS/serve.json"
+run_ok "$WORK/v1" --yes
+has "$ENVF" "SAFEPIT_PUBLIC_URL=http://localhost:8080"
+ok "Tailscale is offered on a server that is in a tailnet"
+
+# The addresses of an install without Tailscale are changed, and nothing else.
+new_server
+run_ok "$WORK/v1" --egress coding
+echo "# my note" >> "$ENVF"
+export PATH="$TS_PATH"
+echo Running > "$FAKE_TS/state"
+with FAKE_LS=none run_ok "$WORK/v1" --tailscale
+has "$ENVF" "SAFEPIT_PUBLIC_URL=http://box.tail1234.ts.net:8080"
+has "$ENVF" "SAFEPIT_DOMAIN=box.internal"
+has "$ENVF" "SAFEPIT_EXTRA_ARGS=--preview-dns=100.64.0.7:53"
+has "$ENVF" "SAFEPIT_EGRESS_ALLOW=registry.npmjs.org"
+has "$ENVF" "# my note"
+eq "$(mode_of "$ENVF")" 600 "mode of server.env"
+has "$FAKE_LOG" "systemctl stop"
+has_not "$RUN_OUT" "not applied"
+new_server
+run_ok "$WORK/v1"
+cp "$ENVF" "$WORK/env.before"
+export PATH="$TS_PATH"
+echo Running > "$FAKE_TS/state"
+with FAKE_LS=running run_ok "$WORK/v1" --tailscale
+cmp "$ENVF" "$WORK/env.before" || fail "server.env was changed while a sandbox runs"
+has_not "$FAKE_LOG" "systemctl stop"
+has "$RUN_OUT" "SAFEPIT_PUBLIC_URL=http://box.tail1234.ts.net:8080"
+ok "Tailscale added later"
+
+new_server
+run_ok "$WORK/v1"
+with FAKE_LS="none hibernated lost" run_ok "$WORK/v2"
+has "$RUN_OUT" "no sandbox runs"
+has "$RUN_OUT" "installed safepit 2.0"
+for ls in running paused creating "hibernated error" ""; do
+  with FAKE_LS="$ls" run_bad "$WORK/v1"
+  has "$RUN_OUT" "run again with --restart"
+  has_not "$FAKE_LOG" "systemctl stop"
+done
+# Sandboxes of another owner are not in the list.
+with FAKE_LS=none FAKE_OWNER=ana run_bad "$WORK/v1"
+has "$RUN_OUT" "run again with --restart"
+with FAKE_LS="running paused" run_bad "$WORK/v1" --yes
+answers ""
+with FAKE_LS="running paused" run_bad "$WORK/v1"
+has "$RUN_OUT" "ends the sandboxes that run (2)"
+has_not "$FAKE_LOG" "systemctl stop"
+answers yes
+with FAKE_LS="running paused" run_ok "$WORK/v1"
+has "$RUN_OUT" "installed safepit 1.0"
+ok "a restart that ends nothing needs no --restart, and another one is asked for"
+
+# apt-get installs what is missing, as root and once.
+new_server
+cp -R "$WORK/minimal" "$WORK/debian"
+rm "$WORK/debian/bzip2"
+cat > "$WORK/debian/apt-get" <<EOF
+#!/bin/sh
+printf 'apt-get %s root=%s\n' "\$*" "\${FAKE_AS_ROOT:-no}" >> "\$FAKE_LOG"
+[ -z "\${FAKE_APT_RC:-}" ] || exit "\$FAKE_APT_RC"
+[ "\$1" != install ] || ln -sf "$FAKEBIN/zstd" "$WORK/debian/zstd"
+EOF
+chmod +x "$WORK/debian/apt-get"
+with PATH="$WORK/debian" FAKE_APT_RC=100 run_bad "$WORK/v1"
+has "$RUN_OUT" "apt-get could not install: zstd"
+untouched
+with PATH="$WORK/debian" run_ok "$WORK/v1"
+has "$FAKE_LOG" "apt-get install -y -qq zstd root=1"
+eq "$(grep -c 'apt-get install' "$FAKE_LOG")" 1 "installs with apt-get"
+ok "missing tools are installed on Debian"
+
+# What the summary calls this server: the address that the user came to.
+new_server
+run_ok "$WORK/v1"
+has "$RUN_OUT" "sp connect root@testhost"
+export SSH_CONNECTION="198.51.100.9 50000 203.0.113.4 22" SUDO_USER=ana
+run_ok "$WORK/v1"
+unset SSH_CONNECTION SUDO_USER
+has "$RUN_OUT" "sp connect ana@203.0.113.4"
+has "$RUN_OUT" "ssh ana@203.0.113.4 sudo cat"
+new_server
+run_ok "$WORK/alone" --release v3.0.0 --yes
+has "$RUN_OUT" "curl -fsSL $REPO/releases/download/v3.0.0/install-cli.sh | sh -s -- --server root@testhost"
+ok "the summary has the command for the user's computer"
+
+# --- 11. uninstall ------------------------------------------------------
 
 new_server
 run_ok "$WORK/v1"

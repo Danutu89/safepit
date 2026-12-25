@@ -92,9 +92,10 @@ release:
 	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o dist/safepit-darwin-arm64 ./cmd/sp
 	cp LICENSE THIRD_PARTY_NOTICES dist/
 	cp scripts/install.sh dist/install.sh
-	cp scripts/install-cli.sh dist/install-cli.sh
-	# The installer of a release installs that release.
-	sed 's/^  RELEASE=""$$/  RELEASE="$(if $(VERSION),v$(VERSION))"/' scripts/selfhost.sh > dist/selfhost.sh
+	# The installers of a release install that release.
+	for f in selfhost.sh install-cli.sh; do \
+		sed 's/^  RELEASE=""$$/  RELEASE="$(if $(VERSION),v$(VERSION))"/' "scripts/$$f" > "dist/$$f" || exit 1; \
+	done
 	chmod 0755 dist/install.sh dist/install-cli.sh dist/selfhost.sh
 	set -e; for a in amd64 arm64; do \
 		scripts/build-rootfs.sh --template base --format tar --arch $$a; \

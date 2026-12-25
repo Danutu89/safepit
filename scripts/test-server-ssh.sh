@@ -1,25 +1,44 @@
 #!/bin/sh
-# Checks a server that selfhost.sh --coding-agent installed on this machine: a
-# coding-agent sandbox as an SSH host, the agents that editors start in it, and
-# the download that T3 Code does there. It writes to ~/.ssh and to the
-# configuration of sp, so it is for a machine made for the test (CI).
+# The short way of the README, on a machine that is both the server, installed by
+# selfhost.sh with the coding agents, and the user's computer: install-cli.sh
+# links it over SSH, `sp code` makes a sandbox, and SSH opens it as an editor does,
+# with the agents and the server that T3 Code downloads there. It writes to ~/.ssh
+# and to the configuration of sp, so it is for a machine made for the test (CI).
 #
-# Usage: sh scripts/test-server-ssh.sh
+# Usage: sh scripts/test-server-ssh.sh <the directory made by "make selfhost">
 
 set -eu
 
 [ -n "${CI:-}" ] || { echo "it changes ~/.ssh of this machine: set CI=1 if that is fine" >&2; exit 2; }
+DIR=$(cd "$1" && pwd)
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-sudo cat /etc/safepit/api-key | sp login --url http://localhost:8080
-sp ssh-config --install
-id=$(sp create --template coding-agent --preset coding \
-  --allow github.com,release-assets.githubusercontent.com --timeout 20m)
-trap 'sp rm "$id" >/dev/null 2>&1 || true' EXIT
-echo "sandbox $id"
+# The user reaches the server with ssh already.
+sudo systemctl start ssh
+mkdir -p -m 0700 ~/.ssh
+[ -f ~/.ssh/id_ed25519 ] || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519
+cat ~/.ssh/id_ed25519.pub >> ~/.ssh/authorized_keys
+chmod 0600 ~/.ssh/authorized_keys
+ssh-keyscan -t ed25519 localhost >> ~/.ssh/known_hosts 2>/dev/null
+me="$(id -un)@localhost"
+ssh -o BatchMode=yes "$me" true || fail "ssh $me does not work on this machine"
 
-on() { ssh -o BatchMode=yes -o ConnectTimeout=60 "$id.safepit" "$@"; }
+SAFEPIT_DOWNLOAD_URL="file://$DIR" sh -s -- --server "$me" < scripts/install-cli.sh > /tmp/connect.log 2>&1 ||
+  { cat /tmp/connect.log; fail "install-cli.sh --server"; }
+cat /tmp/connect.log
+key=$(sudo cat /etc/safepit/api-key)
+! grep -qF "$key" /tmp/connect.log || fail "the API key was printed"
+unset key
+sp() { "$HOME/.safepit/bin/sp" "$@"; }
+
+started=$(date +%s)
+id=$(sp code --timeout 20m)
+trap 'sp rm "$id" >/dev/null 2>&1 || true' EXIT
+echo "sandbox $id, after $(($(date +%s) - started)) s"
+
+# As T3 Code connects.
+on() { ssh -o BatchMode=yes -o ConnectTimeout=10 "$id.safepit" "$@"; }
 
 [ "$(on id -un)" = dev ] || fail "the SSH session is not dev's"
 [ "$(on uname -m)" = "$(uname -m)" ] || fail "another architecture"
@@ -29,11 +48,26 @@ for a in claude codex gemini opencode agy; do
 done
 on 'echo ok > /workspace/f && cat /workspace/f' | grep -qx ok || fail "/workspace is not dev's"
 
-# T3 Code unpacks its runtime from a file of its releases.
-size=$(on "curl -fsSL -o /tmp/t3 https://github.com/pingdotgg/t3code/releases/latest/download/latest-linux.yml && wc -c < /tmp/t3") ||
-  fail "a file of a GitHub release can't be downloaded in the sandbox"
-[ "$size" -gt 0 ] || fail "an empty download"
+# T3 Code runs its server in the sandbox, from an archive of its releases.
+t3='set -e
+cd /workspace
+repo=https://github.com/pingdotgg/t3code/releases
+tag=$(curl -fsSL -o /dev/null -w "%{url_effective}" "$repo/latest")
+tag=${tag##*/}
+case "$(uname -m)" in x86_64) arch=x64 ;; *) arch=arm64 ;; esac
+file="t3-${tag#v}-linux-$arch.tar.gz"
+curl -fsSL -O "$repo/download/$tag/$file" -O "$repo/download/$tag/SHA256SUMS"
+grep " \*\{0,1\}$file\$" SHA256SUMS | sha256sum -c - >&2
+mkdir t3 && tar -xzf "$file" -C t3 --strip-components=1
+t3/t3 --version'
+got=$(on "$t3") || fail "the server of T3 Code does not run in the sandbox"
+echo "T3 Code: $got"
+
+# The hosts where the agents log in answer, with whatever status.
+for h in claude.ai platform.claude.com api.anthropic.com auth.openai.com chatgpt.com; do
+  on "curl -sS -m 20 -o /dev/null https://$h/" || fail "the sandbox does not reach $h"
+done
 if on 'curl -fsS -m 10 https://example.com' >/dev/null 2>&1; then
   fail "the sandbox reaches a host that is not on its list"
 fi
-echo "coding-agent over SSH: OK"
+echo "the short way: OK"
