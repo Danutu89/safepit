@@ -1,100 +1,171 @@
 # Server configuration
 
-Every `sp server` flag, and how to run several gateways on one machine. To
-install a server see [INSTALL.md](INSTALL.md).
+Use this page to configure `sp server` and `sp join` flags, understand startup validation rules, and run multiple gateway replicas on one server. For installation and systemd units, see [INSTALL.md](INSTALL.md).
+
+A typical single-server command looks like this:
+
+```bash
+sudo sp server \
+  --listen :8080 \
+  --data-dir /var/lib/safepit \
+  --public-url https://safepit.example.com \
+  --domain example.com
+```
+
+Run `sp server -h` or `sp join -h` to print the current flags for your binary.
 
 ## Server flags
 
-`sp server` (and `sp join` for node flags); `sp server -h` lists them all.
-A negative number or duration stops the start, see
-[CLI.md](CLI.md#negative-values).
+### Core, storage, and networking
 
 | Flag | Default | Meaning |
-| ---- | ------- | ------- |
-| `--public-url` | `http://localhost:<port>` | How clients reach the gateway: printed at start and used for the scheme and port of preview URLs. When localhost does not reach `--listen` (another address, port `0`), the default is the address it listens on. |
-| `--preview-dns` | off | A private `IP:port` on which the gateway answers DNS queries (UDP) for `<port>-<id>.safepit.<domain>` with that IP; other names are refused. For split DNS in a VPN, see [INSTALL.md](INSTALL.md#with-tailscale). If the address doesn't exist yet, it waits for it. |
-| `--store` | `sqlite:<data-dir>/safepit.db` | `sqlite:<path>`, `file` (`state.json`), `memory`, or `postgres://…` (or `postgres` + `SAFEPIT_DATABASE_URL`). A new SQLite DB imports an existing `<data-dir>/state.json` once and renames it to `state.json.imported`. SQLite runs WAL + busy_timeout + foreign keys with a single writer connection. |
-| `--snapshots` | disk at `<data-dir>/snapshots` | `disk:<dir>` or `s3://bucket/prefix?endpoint=https://…&region=us-east-1&path_style=true`. S3 credentials come from `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`; path-style is the default (MinIO). S3 objects above `PartSize` (64 MiB) upload multipart; restore pulls blobs into `<data-dir>/snapshot-cache` with an LRU cache (`cache_max_bytes`). |
-| `--reaper-interval` | `30s` | How often the `timeout_sec` reaper destroys expired sandboxes (normal delete path, usage events included). `0` = the default. |
-| `--rate-limit`, `--rate-burst` | `0`, ceil(rate) | Per-API-key token bucket (req/s), in memory (with `--ha`, a window in the store); over the limit returns `429` + `Retry-After`. `0` = no limit; values that would not limit anything stop the start, see [CLI.md](CLI.md#rate-limit-of-safepit-server). |
-| `--max-sandboxes-per-owner` | `0` (unlimited) | Live sandbox quota per owner; create/fork return `429` above it. |
-| `--preview-secret` | `$SAFEPIT_PREVIEW_SECRET` | HMAC secret for `preview_auth: "token"` preview URLs; generated once into `<data-dir>/preview-secret` (0600) if absent, never logged. |
-| `--ha` | off | Run the gateway as an HA replica on a shared SQL store (same-VPS replicas on SQLite; see above). |
-| `--reuse-port` | off | `SO_REUSEPORT` on the gateway listener (linux/darwin) so several replicas bind the same `--listen` port. |
-| `--shutdown-timeout` | `30s` | Graceful shutdown: how long to drain in-flight requests before closing (`0` = don't wait). |
-| `--tls` | `auto` | `auto`, `acme`, `files` or `off`. `auto` uses the certificate files if given, ACME for a real `--domain` without explicit `--listen`/`--public-url`, else plain HTTP. See [TLS.md](TLS.md). |
-| `--tls-cert`, `--tls-key` | empty | Certificate and key PEM files, hot-reloaded. |
-| `--tls-preview-cert`, `--tls-preview-key` | empty | Wildcard certificate for the preview hosts, hot-reloaded. |
-| `--tls-preview-acme` | off | One ACME certificate per preview host, only for live sandboxes with `preview_auth: "token"`; publishes sandbox ids in Certificate Transparency logs. |
-| `--acme-email`, `--acme-directory` | empty (Let's Encrypt production) | ACME account email and directory URL. |
-| `--join-token-ttl` | `24h` | Expiry of the join token the server generates (`0` = never). |
-| `--node-token-ttl` | `168h` | Node tokens older than this are rotated (`0` = off). See [TOKENS.md](TOKENS.md). |
-| `--boot-timeout` | `60s` | Firecracker, also on `sp join`: how long a starting microVM may take to answer before the create fails with `504`. Raise it on a machine that starts many at once on few CPUs. |
-| `--no-template-snapshots` | off | Firecracker, also on `sp join`: boot every microVM instead of restoring a snapshot of its template. See [ARCHITECTURE.md](ARCHITECTURE.md#template-snapshots). |
+| --- | --- | --- |
+| `--role` | `all` | Process role: `all` (gateway and node), `gateway`, or `node` |
+| `--listen` | `:8080` (`:7070` on `sp join`) | Address to listen on for the gateway, or for a direct-mode node |
+| `--public-url` | `http://localhost:<port>` | Public URL of the gateway, used for startup messages and preview links |
+| `--domain` | `localhost` | Base domain for preview links (`<port>-<id>.safepit.<domain>`) |
+| `--preview-dns` | off | Private `IP:port` (UDP) answering DNS queries for preview hosts |
+| `--data-dir` | `$SAFEPIT_DATA_DIR` or `~/.safepit` | Folder for state, database, snapshots, kernel, templates, and secrets |
+| `--store` | `sqlite:<data-dir>/safepit.db` | Metadata database: `sqlite:<path>`, `file`, `memory`, or Postgres |
+| `--snapshots` | `disk:<data-dir>/snapshots` | Snapshot store (also `sp join`): `disk:<dir>` or `s3://…` |
+| `-v` | off | Enable debug logs (also `sp join`) |
 
-Cross-node forks need a shared snapshot store (S3) on both nodes and matching
-`runtime` + `cpu_template`; nodes report both at registration and heartbeat.
+**`--public-url`:** When `localhost` cannot reach `--listen` (for example, a specific bind IP or port `0`), the default becomes the bound `--listen` address.
+
+**`--preview-dns`:** Answers UDP DNS queries for `<port>-<id>.safepit.<domain>` with the bound IP and refuses all other names. Requires `--domain`. Used for VPN split DNS ([INSTALL.md](INSTALL.md#with-tailscale)). If the IP is not assigned to the host yet, the server waits for it.
+
+**`--store`:** Accepts `sqlite:<path>`, `file` (`state.json`), `memory`, or `--store=postgres://...`. For Postgres, prefer `--store=postgres` with `SAFEPIT_DATABASE_URL` so the password stays out of `ps`. A new SQLite database imports an existing `<data-dir>/state.json` once and renames it to `state.json.imported`. SQLite runs with WAL, `busy_timeout`, foreign keys, and one writer connection.
+
+**`--snapshots`:** Accepts `disk:<dir>` or `s3://bucket/prefix?endpoint=https://…&region=us-east-1&path_style=true`. S3 reads `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and defaults to path-style URLs for MinIO. Objects larger than `PartSize` (64 MiB) use multipart upload. Restores keep an LRU cache in `<data-dir>/snapshot-cache` (`cache_max_bytes`).
+
+### Node, runtime, and egress
+
+These flags apply to `sp server` (`--role=all` or `node`) and `sp join`:
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--runtime` | `auto` | `auto`, `firecracker`, `gvisor`, or `local` |
+| `--no-jailer` | off (`$SAFEPIT_NO_JAILER`) | Run Firecracker without its `jailer` (not for untrusted code) |
+| `--no-template-snapshots` | off | Firecracker: boot every VM fresh instead of restoring a template snapshot |
+| `--boot-timeout` | `60s` (`1m`) | How long a starting sandbox has to answer before create fails with `504` |
+| `--egress-allow` | empty (deny all) | `sp server`: default comma-separated allowlist (`*` = all) |
+| `--egress-allow-private` | off | Allow sandboxes without `block_private` set to reach private IPs |
+| `--idle-timeout` | `5m` | Auto-pause idle sandboxes after this duration (`0` = never) |
+| `--hibernate-after` | `30m` | Snapshot paused sandboxes to disk after this duration (`0` = never) |
+| `--capacity` | `0` (unlimited) | Maximum sandboxes allowed on this node |
+| `--id` | hostname | Node identifier |
+| `--gateway-url` | `$SAFEPIT_GATEWAY_URL` | `--role=node`: gateway URL to register with |
+| `--advertise-url` | `$SAFEPIT_ADVERTISE_URL` | Direct-mode node URL dialed by the gateway |
+
+Good to know:
+
+- On Linux, `--runtime=auto` refuses to fall back to `local`.
+- `--no-jailer` removes Firecracker's chroot, per-VM user, and cgroup limits; a VM breakout would run as root on the host.
+- `--boot-timeout` applies to both Firecracker and gVisor. Raise it on busy hosts with few CPUs.
+- `--no-template-snapshots` disables template snapshot restores and ext4 disk caches ([ARCHITECTURE.md](ARCHITECTURE.md#template-snapshots)).
+- `--egress-allow-private` applies only when a sandbox's egress policy leaves `block_private` unset. Explicit `block_private: true`, host loopback, link-local, and cloud metadata stay blocked.
+- `--idle-timeout 0` does not override an API key's own `--idle-pause` limit.
+- Omit `--advertise-url` to use the default outbound tunnel mode. On `sp join`, the gateway URL is a positional argument or `SAFEPIT_GATEWAY_URL`.
+- Cross-node forks need a shared S3 snapshot store on both nodes and matching `runtime` and `cpu_template` (reported at registration and heartbeat).
+
+### Security, limits, HA, and TLS
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--join-token` | `$SAFEPIT_JOIN_TOKEN` (else random) | Static join token (`--token` on `sp join`); prefer the env var |
+| `--join-token-ttl` | `24h` | Lifetime of the auto-generated join token (`0` = never expires) |
+| `--node-token-ttl` | `168h` | Rotate node tokens older than this (`0` = off; see [TOKENS.md](TOKENS.md)) |
+| `--preview-secret` | `$SAFEPIT_PREVIEW_SECRET` | HMAC secret for token-gated preview links (`preview_auth: "token"`) |
+| `--reaper-interval` | `30s` | How often expired sandboxes (`timeout_sec`) are deleted (`0` = default) |
+| `--rate-limit` | `0` (off) | Per-API-key request limit in requests per second |
+| `--rate-burst` | `ceil(rate)` | Per-API-key burst size (`429` + `Retry-After` above limit) |
+| `--max-sandboxes-per-owner` | `0` (unlimited) | Maximum live sandboxes per owner (`429` on create or fork above limit) |
+| `--ha` | off | Run as an HA gateway replica on a shared SQL store |
+| `--reuse-port` | off | Allow multiple gateway processes to share `--listen` (`SO_REUSEPORT`) |
+| `--shutdown-timeout` | `30s` | How long to drain in-flight requests on shutdown (`0` = do not wait) |
+| `--tls` | `auto` | `auto`, `acme`, `files`, or `off` ([TLS.md](TLS.md)) |
+| `--tls-cert`, `--tls-key` | empty | Hot-reloaded API certificate and key PEM files |
+| `--tls-preview-cert`, `--tls-preview-key` | empty | Hot-reloaded wildcard certificate and key for preview hosts |
+| `--tls-preview-acme` | off | Issue per-host ACME certificates for token-gated previews |
+| `--acme-email`, `--acme-directory` | empty (Let's Encrypt prod) | ACME account email and directory URL |
+
+If `--preview-secret` is unset, the gateway generates one once in `<data-dir>/preview-secret` (`0600`) and never logs it.
+
+Without `--ha`, rate limiting runs in memory. With `--ha`, replicas share a rate-limit window in the SQL store.
+
+`--tls-preview-acme` issues certificates only for live `preview_auth: "token"` sandboxes and publishes sandbox ids in public Certificate Transparency logs.
+
+## Flag validation
+
+`sp server` and `sp join` refuse invalid rate limits and negative values at startup (exit `1`), so a typo cannot silently turn off a limit.
+
+### Rate limits
+
+```
+$ sp server --rate-limit NaN
+sp: --rate-limit NaN: must be 0 (no limit) or from 0.001 to 1000000 requests per second
+```
+
+| Flag | Accepted | Refused |
+| --- | --- | --- |
+| `--rate-limit` | `0` (off), or `0.001` to `1000000` req/s (fractions allowed, such as `0.5`) | `NaN`, `Inf`, negative, below `0.001`, above `1000000` |
+| `--rate-burst` | `0` (`ceil(rate-limit)`, min 1), or `1` to `1000000` | negative, above `1000000`, set without `--rate-limit`, or larger than 24 h of refill |
+
+### Negative values
+
+Use `0` explicitly to disable a timer or limit. Any negative value exits `1` (for example, `sp: --join-token-ttl -1h0m0s: must not be negative (0 = no expiry)`):
+
+| Flag | `0` means |
+| --- | --- |
+| `--join-token-ttl` | Auto-generated join token never expires |
+| `--node-token-ttl` | Node tokens are not rotated |
+| `--max-sandboxes-per-owner` | Unlimited |
+| `--reaper-interval` | Default (`30s`); the reaper cannot be turned off |
+| `--shutdown-timeout` | Do not wait for in-flight requests |
+| `--capacity` (also `sp join`) | Unlimited on this node |
+| `--idle-timeout` (also `sp join`) | Never auto-pause idle sandboxes (except keys with `--idle-pause`) |
+| `--hibernate-after` (also `sp join`) | Never hibernate paused sandboxes to disk |
+| `--boot-timeout` (also `sp join`) | Default (`1m0s`) |
 
 ## Gateway HA on one VPS (shared SQLite)
 
-Two or more gateway processes on the same host can share one SQLite database
-and one data directory, so a gateway crash or a restart does not drop
-incoming requests:
+Run two or more gateway processes on the same server sharing one SQLite database and data directory so a crash or restart does not drop traffic:
 
 ```bash
-# replica 1 (prints an API key once, if the store never had one)
+# Replica 1 (prints an API key once if the store has none)
 sp server --role=gateway --ha --reuse-port --listen=:8080 --data-dir=/var/lib/safepit \
   --public-url https://safepit.example.com --domain example.com
-# replica 2 on the same port, same data dir and database
+
+# Replica 2 on the same port and data directory
 sp server --role=gateway --ha --reuse-port --listen=:8080 --data-dir=/var/lib/safepit \
   --public-url https://safepit.example.com --domain example.com
-# nodes are separate processes (--role=node / sp join), not --role=all: the
-# bundled node's id is the hostname, so two replicas on one host would collide
-# (join token in SAFEPIT_JOIN_TOKEN)
+
+# Worker node as a separate process (not --role=all, which would collide on hostname)
 sp join http://127.0.0.1:8080 --data-dir=/var/lib/safepit-node
 ```
 
-- `--ha` requires an SQL store (`sqlite:<path>` or Postgres). It enables the
-  shared reaper lease, shared per-owner quota and rate-limit windows, replica
-  heartbeats and node relay. Without `--ha` behaviour is unchanged (in-memory
-  rate limiter, single reaper).
-- `--reuse-port` sets `SO_REUSEPORT` so several gateway processes bind the
-  same `--listen` port (linux and darwin; error elsewhere).
-- All replicas share `--data-dir` (or point to the same SQLite file and set
-  `SAFEPIT_CLUSTER_SECRET`): the cluster secret is generated once in
-  `<data-dir>/cluster-secret` (0600), never logged, authenticates the
-  internal relay sockets (`<data-dir>/replicas/<replica-id>.sock`, 0600; a
-  socket path has at most 107 bytes on Linux and 103 on macOS, so with `--ha`
-  `--data-dir` can have at most 79, respectively 75) and
-  derives the encryption key for tokens stored at rest. The join token is
-  random, created once by the first replica and shared through the store
-  encrypted (`settings.join_token_enc`, AES-256-GCM); node tokens are random
-  and stored encrypted too (`nodes.token_enc`) so another replica can call a
-  direct-mode node. An explicit `--join-token`/`SAFEPIT_JOIN_TOKEN` wins. Print
-  the join command from any replica; it is the same token on all of them.
-  The same secret encrypts the egress credentials and the named secrets in the
-  store, so a gateway without `--ha` has the file too. Back it up with the store:
-  with another secret they can't be read.
-- Re-registering a node ID that is already online (fresh heartbeat) needs
-  that node's current token (`X-Safepit-Node-Token`, sent automatically by the
-  node's join loop); with only the join token it gets `409`. A stale/offline
-  node ID may re-register with the join token and receives a new random token.
-- The replicas share the API keys: the first start on a new store prints one,
-  later replicas and restarts keep it. `sp key create` makes more, and
-  `sp key revoke` counts at once on every replica.
-- **Rolling restart:** start the new replica on the same `--listen` and
-  `--data-dir`, wait for `GET /healthz`, then send SIGTERM/SIGINT to the old
-  one. It stops accepting, drains in-flight requests for up to
-  `--shutdown-timeout` (default 30 s), releases the `reaper` lease, removes its
-  replica row and relay socket and closes node tunnels; the node reconnects
-  to a remaining replica within a bounded backoff (150 ms start, 2 s max) and
-  the lease moves to another live replica.
-- Nodes in tunnel mode are reached from any replica: the replica that holds a
-  node's parked tunnel connections relays requests for it over its relay
-  socket (JSON, SSE, WebSocket preview). Direct-mode nodes are reachable from
-  every replica. This mode targets same-VPS replicas: the relay between
-  replicas is a Unix socket, so with replicas on several hosts only
-  direct-mode nodes work from all of them. Two replicas on one Postgres with a
-  direct-mode node were tried in containers on one machine, not on several
-  hosts.
+### Rolling restart
 
+1. Start a new gateway replica on the same `--listen` and `--data-dir`.
+2. Wait until `GET /healthz` succeeds on the new replica.
+3. Send `SIGTERM` or `SIGINT` to the old replica.
+
+The old replica stops accepting new connections, drains active requests for up to `--shutdown-timeout` (30 s), releases the reaper lease, and closes its node tunnels. Nodes reconnect to a remaining replica within 150 ms to 2 s, and another replica takes over the reaper lease.
+
+### Good to know
+
+- `--ha` requires SQLite or Postgres. It turns on shared reaper leases, shared owner quotas, shared rate limits, replica heartbeats, and node request relaying.
+- `--reuse-port` works on Linux and macOS and returns an error on other operating systems.
+- All replicas share API keys (`sp key create` and `sp key revoke` apply everywhere right away). They also share one auto-generated join token, unless overridden by `--join-token` or `SAFEPIT_JOIN_TOKEN`.
+- Back up `<data-dir>/cluster-secret` alongside your database. It encrypts stored secrets, egress credentials, and tokens; without it they cannot be read (this also applies without `--ha`).
+- Re-registering a node ID that is already online requires its current node token (`sp join` sends it automatically); using only the join token returns `409`. An offline node ID can re-register with a valid join token and gets a fresh node token.
+- Any replica on the same host can reach tunneled nodes by relaying requests to the replica holding the tunnel. Across multiple hosts, only direct-mode nodes are reachable from every replica.
+
+🟡 Two replicas sharing Postgres with a direct-mode node were tested in containers on one machine, not across separate hosts.
+
+### Details
+
+- `<data-dir>/cluster-secret` (`0600`, never logged) authenticates internal relay sockets at `<data-dir>/replicas/<replica-id>.sock` (`0600`). It also derives the AES-256-GCM key for `settings.join_token_enc`, `nodes.token_enc`, named secrets, and egress credentials. Replicas that share a database without sharing `--data-dir` must share `SAFEPIT_CLUSTER_SECRET`.
+- Unix socket paths are limited to 107 bytes on Linux and 103 bytes on macOS. Under `--ha`, `--data-dir` can therefore be at most 79 bytes on Linux or 75 bytes on macOS.
+- Nodes prove their identity on re-registration with the `X-Safepit-Node-Token` header.
+- Relay sockets carry JSON, SSE, and WebSocket preview traffic between replicas on the same host.

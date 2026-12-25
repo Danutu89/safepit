@@ -1,23 +1,6 @@
 # `desktop` template
 
-A whole computer for an agent, with a desktop you open in your browser: watch it
-work, click through the app it builds, or debug in VS Code beside it.
-
-| | |
-| --- | --- |
-| Desktop | Ubuntu 24.04, XFCE, seen through noVNC; drawn on the CPU, no GPU needed |
-| Apps | Google Chrome (the stable version of the day it is built), VS Code 1.151 |
-| Agents | Claude Code 2.1.357, Codex 0.180.0, Gemini CLI 0.74.1, OpenCode 1.19.6, Antigravity CLI 1.6.3 |
-| Languages | Node 24, Python 3.12 (`pip`, `venv`), Go 1.27, gcc and make |
-| Tools | git, tmux, ripgrep, jq, curl, ssh client, xdotool |
-| SSH | an SSH server for editors, as `dev`, as in [`coding-agent`](../coding-agent/README.md#ssh) |
-| Databases | Postgres 16, Redis |
-| Containers | Docker Engine 29.10, Buildx, Compose; on Firecracker only |
-| Size | 4 vCPUs, 8 GiB of memory and a 20 GiB disk; at least `--vcpus 2 --memory 4G` |
-
-[Build it and put it on the nodes](../README.md#building-a-rootfs) with
-`TEMPLATE=desktop`. The image holds about 4.9 GB. Build it yourself: Chrome and
-VS Code have licenses of their own, so there is no image to download.
+An Ubuntu 24.04 sandbox with a browser-accessible XFCE desktop, Google Chrome, VS Code, all five coding agents, Postgres, Redis, and Docker (Firecracker only).
 
 ## Open the desktop
 
@@ -26,90 +9,74 @@ VS Code have licenses of their own, so there is no image to download.
 printf %s "$ANTHROPIC_API_KEY" | sp secret set anthropic --provider anthropic
 
 id=$(sp create --template desktop --secret anthropic --preset coding --timeout 8h)
-sp desktop "$id"    # prints the link
+sp desktop "$id"    # prints the token-gated browser URL
 ```
 
-- **Whoever has the link controls the desktop.** It works until your API key is
-  revoked or the sandbox is gone. A port of this template is never public.
-- The desktop doesn't start by itself, and it is closed with
-  `sp desktop --stop "$id"`.
-- An open page keeps the sandbox awake. After 30 minutes without a key or a mouse
-  move the page is disconnected, so that the sandbox can pause; opening the link
-  again wakes it, with the programs as they were.
+- **Anyone with the link controls the sandbox.** A `desktop` preview is never public; the link stays valid until your API key is revoked or the sandbox is deleted.
+- The desktop stays stopped until you run `sp desktop "$id"`. Stop it with `sp desktop --stop "$id"`.
+- An open browser tab keeps the sandbox awake. After 30 minutes without keyboard or mouse input, the page disconnects so the sandbox can pause; opening the link again wakes it with your windows intact.
+
+## What is in it
+
+| Component | Details |
+| --- | --- |
+| Desktop | Ubuntu 24.04, XFCE over noVNC (CPU-rendered, no GPU needed) |
+| Apps | Google Chrome (latest stable at build time), VS Code 1.151 |
+| Agents | Claude Code 2.1.357, Codex 0.180.0, Gemini CLI 0.74.1, OpenCode 1.19.6, Antigravity CLI 1.6.3 |
+| Languages | Node 24, Python 3.12 (`pip`, `venv`), Go 1.27, gcc, make |
+| Tools | git, tmux, ripgrep, jq, curl, ssh client, xdotool |
+| SSH | `sshd` for editors as `dev` ([`coding-agent`](../coding-agent/README.md#ssh)) |
+| Databases | Postgres 16, Redis |
+| Containers | Docker Engine 29.10, Buildx, Compose (Firecracker only) |
+| Default size | 4 vCPUs, 8 GiB RAM, 20 GiB disk (minimum `--vcpus 2 --memory 4G`); ~4.9 GB image (12G sparse ext4) |
 
 ## Run an agent
 
-Commands run as root unless you say `--user dev`, the user of the desktop. As
-`dev` an agent may skip its permission prompts:
+`sp exec` runs as `root` unless you pass `--user dev` (the desktop user). As `dev`, agents can skip permission prompts:
 
 ```bash
 sp cp -r ./my-app "$id:/workspace/my-app"
+sp exec "$id" -- chown -R dev:dev /workspace
 sp exec --user dev --cwd /workspace/my-app --timeout 30m \
   --shell 'claude --dangerously-skip-permissions -p "make the tests pass"' "$id"
 ```
 
-`sp cp` writes as root: `sp exec "$id" -- chown -R dev:dev /workspace` gives the
-files to `dev`. The other agents and their secrets are those of
-[`coding-agent`](../coding-agent/README.md#run-an-agent). They also run in a
-terminal on the desktop.
-
-A login of [`sp agent`](../../docs/CLI.md#sp-agent), given with `--agent-auth`, is
-for root only: agents that run as `dev`, on the desktop too, don't have it. You can
-log in to them in the sandbox itself; that session is then on its disk, and in its
-snapshots and forks.
-
-An agent can use the desktop too: with `DISPLAY=:1`, `google-chrome <url>` opens a
-page and `xdotool` clicks and types.
+- `sp cp` writes files as `root`, so run `chown -R dev:dev /workspace` afterward.
+- Other agents and their secrets match [`coding-agent`](../coding-agent/README.md#run-an-agent); they also run in a terminal on the desktop.
+- Logins from [`sp agent`](../../docs/CLI.md#sp-agent) (`--agent-auth`) belong to `root` and are not visible to `dev` on the desktop. You can log in inside the sandbox instead; that session stays on disk, snapshots, and forks.
+- Agents can drive the desktop with `DISPLAY=:1`, `google-chrome <url>`, and `xdotool`.
 
 ## Network and keys
 
-Chrome, VS Code and its extensions go through the same proxy as everything else in
-the sandbox: only to the hosts of its egress policy, and with the key put on by the
-host. What you type in Chrome yourself, such as a password, does stay in the
-sandbox, in its snapshots and in its forks.
+Chrome, VS Code, and VS Code extensions use the sandbox egress proxy, so they reach only allowlisted hosts and receive host-injected keys. Passwords or tokens you type into Chrome stay on the sandbox disk, snapshots, and forks.
 
-- To install extensions, allow `marketplace.visualstudio.com`,
-  `*.gallery.vsassets.io` and `*.gallerycdn.vsassets.io`.
-- `*` in the policy lets the web work as usual, and lets whatever runs in the
-  sandbox send your code anywhere.
-- A fork gets a certificate authority of its own. Chrome accepts it in about 5
-  seconds; restart VS Code in the fork, or its windows can't reach the hosts that
-  get a key.
+- To install VS Code extensions, allow `marketplace.visualstudio.com`, `*.gallery.vsassets.io`, and `*.gallerycdn.vsassets.io`.
+- Allowing `*` lets general web browsing work, but also lets anything in the sandbox send your code anywhere.
+- Forking creates a new proxy CA. Chrome picks it up within about 5 seconds; restart VS Code in the fork so its windows trust intercepted hosts.
 
-## Postgres and Redis
+## Databases and Docker
 
-As `dev`: `dev-services start` (also `stop` and `status`), then
-`postgres://dev@127.0.0.1:5432/app` and `redis://127.0.0.1:6379`, with no password.
-See [`coding-agent`](../coding-agent/README.md#postgres-and-redis).
+Run `dev-services start` (also `stop` and `status`) as `dev` to start Postgres and Redis. Connect at `postgres://dev@127.0.0.1:5432/app` and `redis://127.0.0.1:6379` with no password ([`coding-agent`](../coding-agent/README.md#postgres-and-redis)).
 
-## Docker
-
-As `dev`: `dev-docker start` (also `stop` and `status`), then `docker` and `docker
-compose`. Only on Firecracker. Containers reach the outside through the same proxy;
-allow the registries first. See
-[`docker`](../docker/README.md#network-and-keys).
+On Firecracker only, run `dev-docker start` (also `stop` and `status`) as `dev` to use `docker` and `docker compose`. Allow container registries in the egress policy first ([`docker`](../docker/README.md#network-and-keys)).
 
 ## Limits
 
-- On gVisor `sudo` doesn't work: use `sp exec`, which runs as root. As `dev`,
-  install npm packages with `npm install -g --prefix ~/.local`.
-- No `systemd` inside yet.
-- Hibernating a sandbox may take as much space in the snapshot store as its disk
-  and memory: up to 28 GiB at the default size.
+- On gVisor, `sudo` does not work; use `sp exec` for root commands. As `dev`, install global npm packages with `npm install -g --prefix ~/.local`.
+- Docker works on Firecracker only, not gVisor.
+- No `systemd` inside the sandbox.
+- Hibernating a default-size desktop can use up to 28 GiB in the snapshot store (20 GiB disk + 8 GiB RAM).
+- No prebuilt image is distributed because Google Chrome and VS Code have their own licenses.
 
-## Verification status
+## Build it
 
-- 🟡 Real gVisor on arm64, with
-  [scripts/desktop-probe](../../scripts/desktop-probe): who may open the page,
-  Chrome (with its own sandbox on) and VS Code behind the proxy, Claude Code and
-  the databases as `dev`, a fork, and pausing. With a placeholder key and a fake
-  API, on 4 vCPUs and 4 GiB of memory.
-- 🟡 Firecracker on arm64, in an emulated machine
-  ([scripts/docker-probe](../../scripts/docker-probe)): the desktop is drawn and its
-  link opens, `dev` with `sudo`, Docker, and the databases. Chrome, VS Code and the
-  agents weren't tried there.
-- 🟡 SSH: the same checks as `coding-agent`, on real gVisor on arm64
-  ([scripts/ssh-probe](../../scripts/ssh-probe)). Not run on Firecracker, nor
-  with the editors themselves.
-- ⬜ Hardware with KVM: not run yet.
-- ⬜ x86_64: not built yet.
+Build the image yourself and install it on your nodes ([templates/README.md](../README.md#building-a-rootfs)):
+
+```bash
+make rootfs ARCH=amd64 TEMPLATE=desktop              # ext4, for Firecracker
+make rootfs ARCH=amd64 TEMPLATE=desktop FORMAT=tar   # tar, for gVisor
+```
+
+## Status
+
+🟡 Tested on arm64 `runsc` ([scripts/desktop-probe](../../scripts/desktop-probe) and [scripts/ssh-probe](../../scripts/ssh-probe), with a placeholder key and fake API on 4 vCPUs and 4 GiB RAM) and on emulated arm64 Firecracker ([scripts/docker-probe](../../scripts/docker-probe): desktop, preview link, `sudo`, Docker, and databases). Chrome, VS Code, agents, and SSH were not run on Firecracker; ⬜ KVM hardware and x86_64 have not been tried yet.

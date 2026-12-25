@@ -1,36 +1,48 @@
 # `base` template
 
-Default general-purpose Linux sandbox template for coding agents.
+Minimal Debian 12 (`debian:bookworm-slim`) sandbox template for general commands or as a starting point for custom images.
 
-## What exists in the repository today
+## Use it
 
-- [`Dockerfile`](./Dockerfile) — minimal `debian:bookworm-slim` image with `ca-certificates`, `bash`, `coreutils`, `curl`, `git`, `procps`, `iproute2`, and the static `/sbin/guest-agent`.
-- [`kernel.config`](./kernel.config) — Linux kernel config fragment for NIC-less Firecracker microVMs (`virtio-blk`, `virtio-vsock`, `virtio-pmem` + DAX, `ext4`, cgroup v2, serial console, `CONFIG_VIRTIO_NET` disabled). Its last section is what [Docker inside a sandbox](../docker/README.md) needs.
+`base` is the default template for `sp create`:
 
-Build it, then put it [on the nodes](../README.md#building-a-rootfs):
+```bash
+id=$(sp create --template base --preset coding --timeout 1h)
+sp exec "$id" -- uname -a
+sp rm "$id"
+```
+
+Pair it with `--preset coding` (`registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `github.com`, `api.github.com`, `codeload.github.com`) and optional named secrets ([examples/README.md](../../examples/README.md#coding)).
+
+## What is in it
+
+| Component | Details |
+| --- | --- |
+| Base image | `debian:bookworm-slim` ([`Dockerfile`](./Dockerfile)) |
+| Packages | `ca-certificates`, `bash`, `coreutils`, `curl`, `git`, `procps`, `iproute2` |
+| Guest agent | Static `/sbin/guest-agent` |
+| Kernel fragment | [`kernel.config`](./kernel.config) for NIC-less Firecracker microVMs |
+| Default size | 1 vCPU, 512 MiB RAM, 4 GiB disk quota (2G ext4 build image) |
+
+`kernel.config` enables `virtio-blk`, `virtio-vsock`, `virtio-pmem` with DAX, `ext4`, cgroup v2, and serial console, disables `CONFIG_VIRTIO_NET`, and includes the kernel options needed by [Docker inside a sandbox](../docker/README.md).
+
+## What is not in it
+
+`base` has no Node.js, Python, Go, compilers, databases, or SSH server. Use [`coding-agent`](../coding-agent/README.md) if you want those preinstalled.
+
+To build a smaller custom image with toolchains, extend `templates/base/Dockerfile` with Node.js (LTS + `npm`), Python 3 (`python3`, `pip`, `venv`), Go, `build-essential`, `jq`, `ripgrep`, and `ca-certificates`. Keep `/sbin/guest-agent` intact and `/etc/resolv.conf` empty (`scripts/build-rootfs.sh` writes `/etc/resolv.conf` for you). Give toolchain builds `512`–`2048` MiB RAM and a `4G`+ rootfs image.
+
+## Build it
 
 ```bash
 make rootfs ARCH=amd64              # ext4, for Firecracker
-make rootfs ARCH=amd64 FORMAT=tar   # for gVisor
+make rootfs ARCH=amd64 FORMAT=tar   # tar, for gVisor
 ```
 
-## Launch `base` toolchain profile (Node, Python, Go, Git)
+Install the output on each node as shown in [templates/README.md](../README.md#building-a-rootfs).
 
-The [`coding-agent`](../coding-agent/README.md) template has these toolchains, the agents and two databases. For a smaller image of your own, extend `templates/base/Dockerfile` (or layer on top of it) with the four baseline toolchains:
+## Status
 
-- **Node.js** (LTS + `npm`)
-- **Python 3** (`python3`, `pip`, `venv`)
-- **Go** (current stable toolchain)
-- **Git** (plus `build-essential`, `jq`, `ripgrep`, and `ca-certificates`)
+🟡 Runs with Firecracker on arm64 (nested KVM) and on `linux/amd64` in CI, where every install starts a `base` sandbox as a check. It also runs with gVisor on arm64. It has not been tried on a physical machine.
 
-Keep `/sbin/guest-agent` intact and leave `/etc/resolv.conf` empty when exporting the rootfs (handled automatically by `scripts/build-rootfs.sh`).
-
-### Recommended resource and egress settings
-
-- **Memory / disk:** `512`–`2048` MiB RAM depending on language builds; rootfs image `4G`+ when installing Node/Python/Go toolchains.
-- **Egress:** pair with `--preset coding` (`registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `github.com`, `api.github.com`, `codeload.github.com`) and optional named secrets (see [examples/README.md](../../examples/README.md#1-coding)).
-
-## Verification status
-
-- 🟡 **Minimal `templates/base/Dockerfile` + `kernel.config`:** built and tested on Linux arm64 with Firecracker 1.19 (nested KVM on Apple M4) and real `runsc` (arm64). On x86_64, only the merged kernel config options were checked; no bare-metal KVM or x86_64 boot has run yet.
-- ⬜ **Full Node + Python + Go toolchain image:** not yet baked into `templates/base/Dockerfile` or verified on KVM.
+⬜ A variant with Node, Python and Go does not exist yet.

@@ -1,141 +1,93 @@
 # TLS
 
-The gateway serves HTTPS itself by default when it can, and stays on plain
-HTTP behind a TLS-terminating proxy or in `make dev`.
+Use this page to turn on HTTPS in `sp server` with certificate files or Let's Encrypt. It also covers preview certificates and running plain HTTP behind a reverse proxy.
 
-## Modes: `--tls=auto|acme|files|off`
-
-`--tls` defaults to `auto`:
-
-| Condition | Mode |
-| --------- | ---- |
-| `--tls-cert` and/or `--tls-key` is set | `files` (both are then required) |
-| `--domain` is a real DNS domain and neither `--listen` nor `--public-url` was given explicitly | `acme` |
-| otherwise (dev, `localhost`, explicit `--listen`/`--public-url`, k3s behind Traefik) | `off` |
-
-The decision is a pure function (`app.ResolveTLSMode`) with a table test.
-Existing installs that pass `--listen`/`--public-url` (README production
-example, k3s manifests) and `make dev` keep working on plain HTTP exactly as
-before.
-
-`--domain` is read without spaces around it, without a final dot and in lower
-case. It counts as a real DNS domain when it is not an IP address, `localhost`
-or a name under `.localhost`, `.local` or `.internal`, and has at least two
-labels of letters, digits and hyphens.
-
-Flags (all on `sp server`):
-
-| Flag | Default | Meaning |
-| ---- | ------- | ------- |
-| `--tls` | `auto` | `auto`, `acme`, `files` or `off` |
-| `--tls-cert`, `--tls-key` | empty | `files`: certificate and private key PEM, hot-reloaded |
-| `--tls-preview-cert`, `--tls-preview-key` | empty | wildcard certificate for `<port>-<id>.safepit.<domain>` previews, hot-reloaded |
-| `--tls-preview-acme` | off | `acme`: issue per-host preview certificates (opt-in, see below) |
-| `--acme-email` | empty | ACME account email |
-| `--acme-directory` | empty (Let's Encrypt production) | e.g. the Let's Encrypt staging directory URL |
-
-TLS 1.2 is the minimum. The server negotiates **HTTP/1.1 only** (plus
-`acme-tls/1` for TLS-ALPN-01 challenges in `acme` mode): the node tunnel and
-WebSocket previews use HTTP/1.1 `Upgrade`, which an HTTP/2 connection does not
-carry. SSE, REST and MCP work unchanged over HTTP/1.1. `--reuse-port` applies
-to the TLS listener as before; graceful shutdown drains both the HTTPS server
-and the ACME HTTP listener.
-
-Role `all`: the node in the same process reaches its gateway over a private
-in-process connection, not over the listener. It needs no certificate, so any
-certificate works, `acme` mode works before the first one is issued, and a
-reload does not disturb the node.
-
-## Files mode
+**Use your own certificate files:**
 
 ```bash
 sp server --tls=files --tls-cert /etc/safepit/api.crt --tls-key /etc/safepit/api.key \
   --listen :8443 --public-url https://safepit.example.com --domain example.com
 ```
 
-The certificate pair is loaded at startup and reloaded when either file's
-mtime/size changes. If the new pair is invalid, the last valid certificate
-stays in service and a warning is logged; the reload is retried on the next
-handshake.
-
-`--tls-preview-cert`/`--tls-preview-key` (a wildcard for
-`*.safepit.<domain>`) select the preview certificate by SNI for
-`<port>-<id>.safepit.<domain>` hosts; every other host uses the API certificate.
-With no preview certificate the API certificate is used for preview hosts too
-(for example one wildcard certificate covering both).
-
-## ACME mode
+**Use Let's Encrypt (ACME):**
 
 ```bash
 sp server --tls=acme --domain example.com --acme-email ops@example.com
 ```
 
-- The gateway listens on `:443` and on `:80`. Port 80 answers HTTP-01
-  challenges and redirects every other request to `https://<host><path>`
-  (301).
-- The API host is the host of `--public-url` when set, otherwise
-  `safepit.<domain>`; the public URL becomes `https://<that host>`. The module
-  `golang.org/x/crypto/acme/autocert` obtains and renews the API certificate.
-- Certificates are cached in `<data-dir>/acme` (mode `0700`). HA replicas
-  sharing `--data-dir` share the cache, so a certificate issued by one replica
-  is used by the others (Let's Encrypt rate limits count issuance, not cache
-  reads).
-- `--acme-directory` points the client at staging (useful for trying the
-  setup without hitting production limits); `--acme-email` is passed to the
-  ACME account registration.
+## Modes and flags
 
-### Preview hosts and certificates
+By default, `--tls` is `auto`. The server picks the mode using this table:
 
-Preview hosts are `<port>-<id>.safepit.<domain>`. A wildcard `*.safepit.<domain>`
-cannot be issued with HTTP-01 (or TLS-ALPN-01), so there are two options:
+| Condition | Mode chosen |
+| --- | --- |
+| `--tls-cert` or `--tls-key` is set | `files` (both flags are required) |
+| `--domain` is a public domain and you did not set `--listen` or `--public-url` | `acme` |
+| Everything else (`make dev`, `localhost`, systemd units, behind a reverse proxy) | `off` (plain HTTP) |
 
-1. **Wildcard file** (recommended): mount a wildcard certificate (from your
-   DNS provider or `certbot --dns-…`) and pass
-   `--tls-preview-cert`/`--tls-preview-key`. It is hot-reloaded like the API
-   certificate and served for preview hosts next to the ACME API certificate.
-2. **Per-host ACME certificates** (`--tls-preview-acme`, default **off**):
-   autocert issues one certificate per preview host. This publishes the
-   sandbox id in public Certificate Transparency logs, and for `public`
-   previews that id is the only secret in the URL. Therefore it is opt-in,
-   and the ACME host policy allows a preview host only when the sandbox
-   exists, is live (`creating`, `running`, `paused` or `hibernated`) and has
-   `preview_auth: "token"`. Public previews and unknown/deleted sandboxes are
-   refused at handshake time.
+A `--domain` counts as a public domain when it has at least two labels of letters, digits, and hyphens. It cannot be an IP address, `localhost`, or a name under `.localhost`, `.local`, or `.internal`. Spaces around it and a trailing dot are ignored.
 
-Without a preview certificate configured, `acme` mode logs one clear warning
-at startup (previews will not get a certificate). With `--tls-preview-acme`
-it logs a warning that sandbox ids are published in CT logs instead.
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--tls` | `auto` | `auto`, `acme`, `files`, or `off` |
+| `--tls-cert`, `--tls-key` | empty | API certificate and private key PEM files (`files` mode) |
+| `--tls-preview-cert`, `--tls-preview-key` | empty | Wildcard certificate and key PEM for `<port>-<id>.safepit.<domain>` previews |
+| `--tls-preview-acme` | off | Issue one ACME certificate per preview host (`acme` mode; opt-in) |
+| `--acme-email` | empty | Email address for ACME account registration |
+| `--acme-directory` | empty (Let's Encrypt prod) | Custom ACME directory URL, such as Let's Encrypt staging |
+
+Good to know:
+
+- The server requires TLS 1.2 or newer and speaks HTTP/1.1 only. HTTP/2 is off because worker tunnels and WebSocket previews use HTTP/1.1 `Upgrade`.
+- `--reuse-port` works with TLS, and graceful shutdown drains both the HTTPS listener and the ACME port 80 listener.
+- In combined mode (`--role=all`), the local node talks to the gateway in process, so certificate reloads do not interrupt it.
+
+## Certificate files (`--tls=files`)
+
+`sp server` loads `--tls-cert` and `--tls-key` at startup and reloads them automatically when either file changes. If a replacement file is invalid, the server logs a warning, keeps using the last valid certificate, and tries again on the next connection.
+
+If you also pass `--tls-preview-cert` and `--tls-preview-key` (a wildcard for `*.safepit.<domain>`), the server serves that pair for `<port>-<id>.safepit.<domain>` preview hosts and the API pair for everything else. Without a preview pair, the API certificate is used for previews too.
+
+## Let's Encrypt (`--tls=acme`)
+
+In ACME mode, the gateway listens on `:443` and `:80`. Port `80` answers Let's Encrypt HTTP-01 challenges and redirects all other requests to `https://<host><path>` (`301`).
+
+The API hostname comes from `--public-url` if set, or defaults to `safepit.<domain>` (with public URL `https://safepit.<domain>`). Certificates are cached in `<data-dir>/acme` (`0700`). HA replicas sharing `--data-dir` share that cache without requesting duplicate certificates.
+
+### Preview certificates
+
+Standard ACME HTTP-01 challenges cannot issue a wildcard certificate for `*.safepit.<domain>`. You have two options:
+
+1. **Wildcard certificate file (recommended):** Get a wildcard certificate from your DNS provider or with `certbot --dns-…`, and pass `--tls-preview-cert` and `--tls-preview-key`. It hot-reloads alongside the ACME API certificate.
+2. **One ACME certificate per preview (`--tls-preview-acme`):** Off by default. Issuing a certificate per preview publishes the sandbox id in public Certificate Transparency logs. For `public` previews, that id is the only secret in the URL. Because of that, the server allows per-host ACME certificates only for live sandboxes (`creating`, `running`, `paused`, or `hibernated`) with `preview_auth: "token"`. Public previews and unknown or deleted sandboxes fail the TLS handshake.
+
+If you run `acme` mode without a preview certificate, the server logs a startup warning that previews will not get HTTPS certificates. With `--tls-preview-acme`, it logs a warning that sandbox ids appear in public Certificate Transparency logs.
 
 ### Let's Encrypt rate limits
 
-Check the current limits at <https://letsencrypt.org/docs/rate-limits/>;
-the ones that matter here are (at the time of writing):
+Check current limits at <https://letsencrypt.org/docs/rate-limits/>. The main limits to keep in mind are:
 
-- 50 new certificates per registered domain per 7 days (preview per-host
-  certificates count against this and can hit it quickly if many token
-  previews are created); the 5 duplicate certificates per week limit;
-  300 new orders per 3 hours per account; 5 failed validations per account
-  per hostname per hour.
+- 50 new certificates per registered domain per 7 days (per-host `--tls-preview-acme` certificates count toward this limit)
+- 5 duplicate certificates per week
+- 300 new orders per 3 hours per account
+- 5 failed validations per account per hostname per hour
 
-Use the Let's Encrypt staging directory via `--acme-directory` when testing,
-and prefer the wildcard preview certificate in production so preview
-sandboxes do not consume ACME issuance quota.
+Use `--acme-directory` with Let's Encrypt staging while testing. Use a wildcard preview certificate in production so previews do not burn through your ACME quota.
 
-## Node join over plain HTTP
+## Worker nodes over plain HTTP
 
-`sp join` (and the node role) logs a warning when the gateway URL is
-`http://` and the host is not loopback (`localhost`, `*.localhost`, loopback
-IPs): the join token and node token travel in clear. Use `https://` for every
-non-local gateway. `sp join` verifies the gateway certificate with the host's
-trust store, so a private CA can be supplied with `SSL_CERT_FILE` /
-`SSL_CERT_DIR`.
+`sp join` (and `--role=node`) logs a warning if the gateway URL uses `http://` on a non-loopback host (`localhost`, `*.localhost`, or loopback IPs). Over plain HTTP, join and node tokens travel in clear text, so always use `https://` for remote gateways.
 
-## What is not done
+`sp join` uses your host's system certificate store. To trust a private CA, set `SSL_CERT_FILE` or `SSL_CERT_DIR`.
 
-- No automatic DNS-01 issuance for the wildcard preview certificate (use a
-  file certificate).
-- HTTP/2 is intentionally not offered on the gateway listener because of
-  the Upgrade-based tunnel/WebSocket previews.
-- ACME issuance has not been exercised against a real ACME server in the
-  test suite; tests cover the mode decision, host policy, redirect handler,
-  file reload, cache permissions and TLS with a self-signed CA.
+## Limitations
+
+- Automatic DNS-01 issuance for wildcard preview certificates is not built in. Use a certificate file with `--tls-preview-cert` and `--tls-preview-key`.
+- HTTP/2 is intentionally disabled on the gateway listener so HTTP/1.1 `Upgrade` works for node tunnels and WebSocket previews.
+- 🟡 ACME has not been tested against a live ACME server. Automated tests cover mode selection, host policy, port 80 redirects, file reloads, cache permissions, and TLS with a self-signed CA.
+
+## Details
+
+- Mode selection is implemented in `app.ResolveTLSMode`.
+- ACME certificates are managed with `golang.org/x/crypto/acme/autocert`, advertising `http/1.1` and `acme-tls/1` (for TLS-ALPN-01).
+- File reloads check file modification time and size before reading the PEM files again.

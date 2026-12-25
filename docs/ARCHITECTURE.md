@@ -1,18 +1,19 @@
 # Architecture
 
-One binary, three roles. The **gateway** is the control plane, every
-**node** (safepitd) runs sandboxes, and the **guest-agent** runs inside each
-sandbox. In dev all three live in one process; in production they are
-spread over a k3s cluster or a fleet of VPS.
+Safepit is one Go binary (`sp`) with three roles. The **gateway** is the control plane. Each **node** (`safepitd`) runs sandboxes on a host. The **guest-agent** runs inside every sandbox.
+
+On a single server or in development, the gateway and node run in one process. Across several servers or in k3s, they run as separate processes.
+
+## The parts
 
 ```text
-                    clients: SDKs, curl, agents over MCP
+                    clients: SDKs, CLI, curl, agents over MCP
                                    │ HTTPS
                                    ▼
  ┌────────────────────────── gateway (sp --role=gateway) ──────────────────────────┐
  │  /v1/sandboxes · /mcp[/id] · *.safepit.<domain> preview · API keys · scheduler  │
- │  Store: file (legacy/1 VPS) | SQLite (default dev) | Postgres (cloud)       │
- │  SnapshotStore index: S3 keys · preview tokens · rate limits · quotas      │
+ │  Store: file (legacy/1 VPS) | SQLite (default dev) | Postgres (cloud)           │
+ │  SnapshotStore index: S3 keys · preview tokens · rate limits · quotas           │
  └───────────────┬───────────────────────────────────────────┬─────────────────────┘
                  │ direct HTTP (k3s pod IP)                   │ outbound tunnel
                  │                                            │ (sp join: node dials
@@ -31,249 +32,370 @@ spread over a k3s cluster or a fleet of VPS.
  └──────────────────────────────────────────────┘
 ```
 
-## Components
+| Part | Package | What it does |
+| --- | --- | --- |
+| gateway | `internal/gateway` | Public API, MCP, preview routing, API keys, scheduling, usage events |
+| node (`safepitd`) | `internal/node` | Runtime lifecycle, per-sandbox egress proxy, auto-pause, tunnels |
+| guest-agent | `internal/guest`, `cmd/guest-agent` | Exec, files, processes, preview forwarding, egress forwarder, VM init |
+| egress proxy | `internal/egress` | Domain allowlist, private-IP blocking, credential injection |
+| transport | `internal/transport` | `unix:`, `tcp:`, and `vsock:` listeners; Firecracker vsock dialer |
+| app | `internal/app` | Wires the `all`, `gateway`, and `node` roles together |
 
-| Component    | Package                     | Role |
-| ------------ | --------------------------- | ---- |
-| gateway      | `internal/gateway`          | Public API, MCP, preview routing, API-key auth, scheduling, node registry, usage events |
-| node (safepitd)  | `internal/node`             | Owns a `Runtime`; one egress proxy per sandbox; auto-pause/hibernate; internal API; `join` + tunnel |
-| guest-agent  | `internal/guest`, `cmd/guest-agent` | Exec (foreground, SSE, background), files, processes, preview forwarding, egress forwarder, PID 1 init companion, clock/entropy sync, activity counters |
-| egress proxy | `internal/egress`           | Forward proxy with allowlist, private-IP blocking, credential injection |
-| transport    | `internal/transport`        | `unix:` / `tcp:` / `vsock:` listeners; Firecracker vsock `CONNECT` dialer |
-| app          | `internal/app`              | Wires roles `all`, `gateway`, `node` |
+## Path of a request
 
-## NIC-less model
+### Creating a sandbox
 
-A sandbox VM has **no network interface**. That removes a whole class of
-problems (TAP devices, bridges, iptables, IP allocation, ARP/DHCP, MAC
-conflicts on restore) and makes snapshots portable: there is no network
-state to fix after a restore or a fork.
+```text
+client ─► gateway (auth, policy, quota, pick node)
+             ─► node (start egress proxy, restore snapshot or boot VM)
+                   ─► guest-agent (set identity, env, CA, clock, entropy)
+```
 
-Everything goes through `virtio-vsock` with fixed ports
-(`internal/proto`):
+1. A client sends `POST /v1/sandboxes` to the gateway.
+2. The gateway checks the API key, resolves its policy ceiling and named secrets, and enforces the owner's quota.
+3. The scheduler picks a ready node with free capacity (`gateway.Pick`), writes a `creating` record, and forwards the request.
+4. Before starting the sandbox, the node starts a dedicated egress proxy for it.
+5. The runtime creates the sandbox. On Firecracker this usually restores a clean template snapshot; on gVisor it starts an OCI container.
+6. The node sends the sandbox its hostname, environment (including `SAFEPIT_SANDBOX_ID`), CA certificate if needed, clock, and fresh entropy.
+7. Once the guest-agent answers `GET /healthz`, the record leaves `creating` and the client gets the sandbox ID.
 
-| Port    | Direction      | Purpose |
-| ------- | -------------- | ------- |
-| `10000` | host → guest   | guest-agent control API (HTTP/JSON): exec, files, procs, status |
-| `10001` | guest → host   | egress proxy. Inside the VM the agent's TCP forwarder listens on `127.0.0.1:3128` and `HTTP_PROXY`/`HTTPS_PROXY` point to it; it relays every connection to vsock 10001 on host CID 2 (the local runtime points `HTTP_PROXY` straight at the proxy) |
-| `10002` | host → guest   | preview: HTTP forwarded by the agent to `127.0.0.1:<X-Safepit-Port>` inside the VM |
+### Running a command (`exec`)
 
-With Firecracker, the vsock device has a host-side Unix socket
-(`uds_path`). The host opens a guest port by connecting to it and sending
-`CONNECT <port>\n` (answer `OK <n>\n`): `transport.DialFirecrackerVsock`.
-The agent's listeners take 1 MiB before the host has to wait, instead of the
-kernel's 256 KiB: a 64 MiB file is written in about a third less time.
-Guest-initiated connections to port P arrive on `<uds_path>_P`, which is
-where the node listens for egress (10001): a runtime implementing
-`runtime.EgressBinder` returns that listener from `EgressListen(id)`, and the
-node serves the sandbox's proxy on it before booting the VM. For gVisor the
-same contract is a Unix socket bind-mounted into the container as
-`/run/safepit/egress.sock` (`<DataDir>/<id>/sock/egress.sock` on the host).
+```text
+client ─► gateway (auth, owner check, usage row)
+             ─► node (wake if paused or hibernated, dial port 10000)
+                   ─► guest-agent (run command, return JSON or SSE)
+```
+
+1. A client calls exec through REST, the CLI, an SDK, or MCP.
+2. The gateway checks that the key owns the sandbox, writes a usage row, and routes the request to the sandbox's node. In HA mode, another replica relays the request over its Unix socket if needed.
+3. If the sandbox is paused or hibernated, the node resumes or restores it first. Any concurrent pause, hibernate, or destroy waits up to 2 seconds while the node connects to the guest.
+4. The node dials guest port `10000` (`Runtime.Dial`) and forwards the request.
+5. The guest-agent runs the command and returns the exit code and output as JSON, an SSE stream, or a detached background process.
+
+## Isolation
+
+### The NIC-less model
+
+A sandbox has no virtual network interface. Skipping NICs avoids TAP devices, bridges, iptables rules, IP allocation, ARP, DHCP, and MAC conflicts. It also keeps snapshots portable because there is no network state to repair after a restore or fork.
+
+All traffic between host and sandbox crosses `virtio-vsock` on three fixed ports defined in `internal/proto`:
+
+| Port | Direction | Purpose |
+| --- | --- | --- |
+| `10000` | host → guest | Control API over HTTP/JSON: exec, files, procs, and status |
+| `10001` | guest → host | Outbound traffic to the host egress proxy |
+| `10002` | host → guest | Preview HTTP and WebSockets forwarded to `127.0.0.1:<X-Safepit-Port>` |
+
+Inside a VM, the guest-agent listens on `127.0.0.1:3128` and sets `HTTP_PROXY` and `HTTPS_PROXY` to that address. It relays every outbound connection to host CID 2 on vsock port `10001`. On the `local` runtime, `HTTP_PROXY` points straight to the host proxy instead.
+
+On Firecracker, the vsock device is a host Unix socket (`uds_path`). To reach a guest port, the host dials that socket and sends `CONNECT <port>\n`, expecting `OK <n>\n` (`transport.DialFirecrackerVsock`). The guest-agent configures 1 MiB socket buffers instead of the kernel's 256 KiB default, cutting 64 MiB file write times by about a third.
+
+Guest connections to port `P` arrive on `<uds_path>_P`. Runtimes implementing `runtime.EgressBinder` return that listener from `EgressListen(id)`, and the node serves the proxy there before starting the VM. On gVisor, the same contract uses a Unix socket bind-mounted at `/run/safepit/egress.sock` (`<DataDir>/<id>/sock/egress.sock` on the host).
 
 ### Firecracker runtime
 
-One Firecracker process per sandbox (no `network-interfaces` at all). The
-driver speaks Firecracker's HTTP API over `<dir>/api.sock` with a small
-stdlib client:
+Each Firecracker sandbox is its own VMM process with no `network-interfaces`. A small standard-library client talks to Firecracker's HTTP API over `<dir>/api.sock`.
 
-1. `PUT /machine-config` (`vcpu_count`, `mem_size_mib`, `cpu_template`, and
-   `huge_pages: Transparent` from Firecracker 1.17 on: a guest then takes one
-   fault per 2 MiB instead of one per 4 KiB),
-   `PUT /boot-source` (kernel + `console=ttyS0 quiet reboot=k panic=1
-   init=/sbin/guest-agent safepit.hostname=<id> safepit.resize=1`, plus `pci=off` on
-   amd64), `PUT /drives/rootfs` (per-sandbox copy of
-   `<TemplatesDir>/<template>/rootfs.ext4`, truncated to `DiskMiB`, default
-   4096), `PUT /vsock` (`guest_cid: 3`, `uds_path`), `PUT /actions`
-   (`InstanceStart`); `Create` then waits until `GET /healthz` answers over
-   vsock port 10000. That is a boot. Most creates restore a template snapshot
-   instead, see below.
-2. Pause/resume: `PATCH /vm` with `Paused`/`Resumed`.
-3. Snapshot: pause, `PUT /snapshot/create` (`Full`), upload `mem`, `vmstate`,
-   `rootfs` to the SnapshotStore under the prefix, write the manifest
-   (`Runtime`, `CPUTemplate`, `FirecrackerVersion`, `VCPUs`, `MemoryMiB`),
-   resume the source. `Restore` refuses a manifest whose `CPUTemplate`
-   differs, copies the rootfs into the new sandbox dir, hard-links memory and
-   vmstate there from the local store files when the store implements
-   `LocalPather` (else, or on another filesystem, copies them), starts a new
-   VMM and `PUT /snapshot/load` with `vsock_override.uds_path` for the new id.
-   The files are prepared in parallel; the loads are serialized per node
-   (`restoreMu`) because parallel ones on nested KVM stall the L1 hypervisor.
-4. Destroy kills the VMM and removes the sandbox directory (and the cgroup the
-   jailer made). The node forgets the sandbox only once all of it is gone, so a
-   Destroy that failed can be called again.
+A cold boot configures five endpoints in order:
 
-The node starts every VMM through Firecracker's jailer, with a user and group
-of its own per VM. A node that has KVM and `firecracker` but can't use the
-jailer (not in `PATH`, not root, no writable cgroup v2 with the `cpu` and
-`memory` controllers) refuses to start, with `--runtime=auto` too: it doesn't
-move to gVisor by itself. `--no-jailer` (or `SAFEPIT_NO_JAILER=1`) on `sp server`
-and `sp join` accepts running without it and logs a warning at start.
+1. `PUT /machine-config` sets `vcpu_count`, `mem_size_mib`, `cpu_template`, and `huge_pages: Transparent` on Firecracker 1.17+. Huge pages reduce guest page faults from 4 KiB to 2 MiB.
+2. `PUT /boot-source` configures the kernel and command line: `console=ttyS0 quiet reboot=k panic=1 init=/sbin/guest-agent safepit.hostname=<id> safepit.resize=1`, plus `pci=off` on amd64.
+3. `PUT /drives/rootfs` attaches a per-sandbox copy of `<TemplatesDir>/<template>/rootfs.ext4`, truncated to `DiskMiB` (default 4096).
+4. `PUT /vsock` sets `guest_cid: 3` and `uds_path`.
+5. `PUT /actions` (`InstanceStart`) boots the VM, and `Create` waits for `GET /healthz` on port `10000`.
 
-The jailer is started with (`--id`,
-`--exec-file`, `--uid`, `--gid`, `--chroot-base-dir`, `--cgroup-version 2`,
-`--cgroup cpu.max=<vcpus*100000> 100000`, `--cgroup
-memory.max=<MemoryMiB+64>MiB`), so the host directory is
-`<data-dir>/vms/firecracker/<id>/root`: kernel, rootfs, snapshot
-files, API socket and vsock socket live there, paths passed to the API are
-rooted at `/`, and the host reaches the same files under the chroot dir. While
-a paused VM writes its memory to a file, `memory.max` is higher by the size of
-that memory: the page cache of the file counts for the cgroup too.
+Most creates do not cold-boot; they restore a template snapshot instead.
 
-The page cache of the disk counts as well. A sandbox that writes a few hundred
-MiB faster than the host's disk takes them is held back by the host, once, for
-one or two seconds, instead of filling the memory of the others. That is the
-price of the limit, and it stays.
+Pause and resume send `PATCH /vm` with `Paused` or `Resumed`. Snapshot pauses the VM, calls `PUT /snapshot/create`, uploads `mem`, `vmstate`, and `rootfs` to the `SnapshotStore`, writes the manifest (`Runtime`, `CPUTemplate`, `FirecrackerVersion`, `VCPUs`, `MemoryMiB`), and resumes the source.
+
+Restore rejects any manifest whose `CPUTemplate` does not match the host. It copies the rootfs, hard-links `mem` and `vmstate` when the store implements `LocalPather` (or copies them otherwise), starts a VMM, and calls `PUT /snapshot/load` with `vsock_override.uds_path`. File prep runs in parallel, while snapshot loads are serialized per node (`restoreMu`) because parallel loads stall L1 hypervisors on nested KVM.
+
+Destroy kills the VMM, deletes the sandbox directory, and removes the jailer cgroup. The node forgets the sandbox only after cleanup succeeds, so a failed destroy can be retried.
+
+#### Jailer and resource limits
+
+Every Firecracker VMM runs inside Firecracker's `jailer` with its own UID, GID, chroot, and cgroup v2 limits. If a Linux node has KVM and `firecracker` but cannot run the jailer (missing binary in `PATH`, not root, or no writable `cpu` and `memory` controllers), it refuses to start. Even `--runtime=auto` refuses to start rather than silently falling back to gVisor. Pass `--no-jailer` or `SAFEPIT_NO_JAILER=1` on `sp server` or `sp join` to opt out (logged as a startup warning).
+
+The jailer receives `--id`, `--exec-file`, `--uid`, `--gid`, `--chroot-base-dir`, `--cgroup-version 2`, `--cgroup cpu.max=<vcpus*100000> 100000`, and `--cgroup memory.max=<MemoryMiB+64>MiB`. VM files live under `<data-dir>/vms/firecracker/<id>/root`, and API paths are rooted at `/`. While a paused VM writes its memory snapshot, `memory.max` is temporarily increased by the VM memory size because file page cache counts toward the cgroup.
+
+Disk page cache counts toward `memory.max` too. A sandbox writing hundreds of MiB faster than the host disk can drain them is throttled for a second or two instead of starving other sandboxes. That trade-off is intentional.
 
 #### Template snapshots
 
-A boot takes about 270 ms, a restore about 40. So the node boots one VM per
-template and size, snapshots it, and restores that for every sandbox
-(`internal/runtime/warm.go`).
+A Firecracker cold boot takes about 270 ms, while restoring a snapshot takes about 40 ms. To skip repeated boots, the node boots one clean VM per template and size, snapshots it, and restores from that cache on every create (`internal/runtime/warm.go`). Pass `--no-template-snapshots` on `sp server` or `sp join` to boot every VM instead.
 
-- **The VM in the snapshot belongs to no one.** The node starts it for this
-  alone, from the same kernel and rootfs, in the same jail. It is told no
-  environment, token, CA or sandbox id. Its agent starts locked
-  (`safepit.template=1` on the kernel command line): it answers `/healthz`,
-  `POST /v1/template/prepare` and `POST /v1/identity`, and nothing else.
-- **A restored VM is nobody until it has an identity.** `POST /v1/identity`
-  gives it, once, its hostname, environment (with `SAFEPIT_SANDBOX_ID`), egress CA,
-  the time and 64 bytes of fresh entropy, after which the kernel's generator is
-  reseeded. Only then does the agent accept commands, files and previews, and
-  only then does `Create` return. If any part fails the agent stays locked and
-  the create fails over to a boot.
-- **What two sandboxes of one snapshot still share** is what the kernel and PID 1
-  chose at boot: the kernel's address layout (KASLR), the address layout of
-  the agent process, and names the agent gave its own files. Programs started
-  in the sandbox get their own. None of it guards a boundary: the guest's root
-  can read it all in its own sandbox, and the boundary is the VM.
-- **It is a cache**, in `<data-dir>/vms/.templates`. The kernel, rootfs, Firecracker
-  version, CPU template, host CPU and kernel, vCPUs, memory and disk size are
-  all part of its name, so when one changes a new snapshot is made. The one for
-  the default size is made when the node starts; for another size at its second
-  create. The node keeps up to 8, up to 4 GiB of memory each. Without a
-  snapshot, and when a restore fails, a create boots.
-- **A power cut leaves none that is damaged.** Every file, and then the
-  directory, is synced before the snapshot gets its name. When a node starts it
-  compares the files with the sizes recorded last (`sizes.json`) and makes a
-  snapshot that is not whole again.
-- `--no-template-snapshots` on `sp server` and `sp join` boots every microVM.
+The cached VM belongs to no tenant. The node starts it inside a jail with no environment, token, CA, or sandbox ID. Its kernel command line sets `safepit.template=1`, locking the guest-agent to `/healthz`, `POST /v1/template/prepare`, and `POST /v1/identity`.
 
-Every sandbox also needs its own copy of the template's disk. With reflinks
-(XFS, btrfs) it is a clone. Without them (ext4) it is a real copy, about 230 MiB for
-the base template, and ten at once are over 2 GB that the disk must take
-before the next database commit is durable. There the node keeps up to 8 copies
-ready (`internal/runtime/disks.go`), at most a tenth of the free space, for the
-template used last. A create takes one for good; a disk that a sandbox had never
-comes back. New ones are written slowly, and only while no sandbox starts. A
-node that starts keeps those of the one before it only if they are whole and the
-machine did not restart in between: after a power cut the rename that gave a
-disk to a sandbox may be undone. A fork takes a ready disk too, when there is
-one: it compares its source's disk with the template's and writes only the
-blocks that differ.
+A restored VM cannot run anything until it gets an identity. The node calls `POST /v1/identity` once with the hostname, environment (`SAFEPIT_SANDBOX_ID`), egress CA, wall clock, and 64 bytes of fresh entropy to reseed the kernel CRNG. Only then does the agent accept commands, files, or previews. If any step fails, the agent stays locked and `Create` falls back to a cold boot.
+
+Two sandboxes from the same template snapshot share only what the kernel and PID 1 chose at boot: kernel KASLR, the guest-agent's address layout, and internal agent filenames. Processes started in the sandbox get fresh layouts. None of this weakens isolation because guest root can already inspect its own VM, and the VM is the boundary.
+
+Snapshots are cached in `<data-dir>/vms/.templates`. The cache key includes template, kernel, rootfs, Firecracker version, CPU template, host CPU and kernel, vCPUs, memory, and disk size, so changing any input builds a new snapshot. The default size warms at startup, and other sizes warm on their second create. The node keeps up to 8 snapshots of at most 4 GiB each.
+
+For power-loss safety, the node syncs every file and its directory before renaming a snapshot into place. On startup it checks sizes against `sizes.json` and rebuilds any incomplete cache entry.
+
+#### Ready disk copies
+
+Every Firecracker sandbox needs its own writable rootfs file. On XFS or btrfs this is an instant reflink clone. On ext4 it is a real copy (about 230 MiB for `base`), so ten simultaneous creates push over 2 GB to disk.
+
+On filesystems without reflinks, the node pre-copies up to 8 disks for the most recently used template (`internal/runtime/disks.go`), using at most one tenth of free disk space. Copies run slowly only while no sandbox is starting. A create claims one permanently and never returns it. After a restart, ready disks survive only if intact and the host did not reboot in between (a power cut can undo a rename). Same-node forks also use a ready disk when available, writing only blocks that differ from the template.
+
+#### Firecracker snapshot internals (v1.16+)
+
+When guest memory is owned by the VMM (after a boot or `Uffd` load), Safepit uses `snapshot_type: "Diff"` without dirty-page tracking. Firecracker writes only allocated pages and leaves holes for untouched zero pages. Because swapped pages would also be omitted, the node checks `/proc/<pid>/smaps_rollup` while paused and falls back to `Full` if swap is present or memory is file-backed. Firecracker still labels `Diff` snapshots a developer preview.
+
+On Firecracker 1.17+, Safepit sets `sync_snapshot_files: false` for temporary VMM snapshot files. The node syncs the snapshot itself once it writes it to the store or template cache.
+
+When active memory is at most 2 GiB, `/dev/userfaultfd` exists, and Firecracker is 1.17+, restores use `mem_backend: {backend_type: "Uffd"}`. The node loads guest memory over userfaultfd before the guest runs, collapses it into huge pages (`MADV_COLLAPSE`), and detaches so the guest never stalls on the node. Everywhere else, restores use `mem_backend: {backend_type: "File"}` (`mmap` with `MAP_PRIVATE`), faulting in 4 KiB pages lazily and sharing unmodified pages across forks.
+
+`vsock_override` on `/snapshot/load` assigns a new `uds_path` so forks never collide on sockets. `virtio-pmem` with DAX is reserved for shared read-only toolchains mapped once in the host page cache.
 
 ### gVisor runtime
 
-Each sandbox is an OCI bundle under `<DataDir>/<id>/bundle` with host sockets
-in `<DataDir>/<id>/sock`:
+Each gVisor sandbox is an OCI bundle in `<DataDir>/<id>/bundle` with host sockets in `<DataDir>/<id>/sock`.
 
-- root: `<TemplatesDir>/<template>/rootfs`, shared and never written to: the
-  writable layer is runsc's root overlay in the sandbox's own directory,
-  limited to its disk quota (`--overlay2=root:dir=<DataDir>/<id>/overlay,size=<DiskMiB>m`);
-- process: `/sbin/guest-agent --control unix:/run/safepit/agent.sock --preview
-  unix:/run/safepit/preview.sock --egress-listen tcp:127.0.0.1:3128
-  --egress-upstream unix:/run/safepit/egress.sock` with the spec env; as PID 1
-  of the container, with `/proc` mounted, it is not in init mode: it runs the
-  agent as a child (`--container-child`), forwards signals and reaps orphans;
-- capabilities: root in the sandbox has `CHOWN`, `DAC_OVERRIDE`, `FOWNER`,
-  `FSETID`, `KILL`, `SETGID` and `SETUID`, what `apt`/`dpkg`, `su`, `useradd`
-  and ending another user's processes need, and nothing else (no `NET_ADMIN`,
-  `NET_RAW`, `SYS_ADMIN`, `SYS_PTRACE`, `MKNOD`, …). The sentry enforces them
-  on the sandbox's own files, users and processes; the files it keeps on the
-  host belong to the runtime's user whatever owner they have inside, and a
-  signal can't leave the sandbox, which has no number for any other process.
-  runsc ignores the setuid bit (`--allow-suid` is off), so `sudo` and `su`
-  work from root only;
-- mounts: `/proc` and a rw bind of the host sock dir at `/run/safepit`; Linux
-  namespaces include a private network namespace (no host network sharing),
-  and `runsc` runs with `--network=none --host-uds=all` (the agent must
-  create/connect the bind-mounted Unix sockets) plus the `--overlay2` above.
-  The sock dir is a small tmpfs (64 KiB), so the guest cannot fill the host's
-  disk through it; mounting it takes `CAP_SYS_ADMIN` on the node;
-- `linux.resources`: CPU quota `vcpus*100000` / period `100000`, memory limit
-  `(MemoryMiB+64) MiB`;
-- lifecycle: `runsc create --bundle <bundle> <id>` + `start`, `pause`/`resume`,
-  Snapshot = `checkpoint --leave-running --image-path <dir>` then tar the
-  image dir to the store as `checkpoint.tar` + manifest, Restore = untar and
-  `restore --detach --image-path <dir> --bundle <bundle> <id>`, Destroy =
-  `kill --all <id> SIGKILL`, `delete --force <id>`, remove the sandbox dir.
-  `Dial` maps 10000/10002 to `agent.sock`/`preview.sock`; `EgressListen`
-  listens on `egress.sock`.
+The template rootfs at `<TemplatesDir>/<template>/rootfs` is shared read-only. Writes go to a per-sandbox root overlay capped at `DiskMiB` via `--overlay2=root:dir=<DataDir>/<id>/overlay,size=<DiskMiB>m`.
 
-A data directory belongs to one node process: opening it takes a lock (a second
-node on the same `--data-dir` is refused) and removes the VMs and containers
-that a killed node left behind.
+The container runs `/sbin/guest-agent --control unix:/run/safepit/agent.sock --preview unix:/run/safepit/preview.sock --egress-listen tcp:127.0.0.1:3128 --egress-upstream unix:/run/safepit/egress.sock`. Because `/proc` is already mounted, it does not enter VM init mode; it spawns the HTTP server as a child (`--container-child`), forwards signals, and reaps orphans.
 
-The guest-agent is protocol-identical on a Unix socket, so the local
-runtime runs the exact same server code with `unix:` listeners: everything
-above `Runtime.Dial` is exercised by the tests on macOS.
+Root inside the container gets only `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID`, `KILL`, `SETGID`, and `SETUID` (enough for `apt`, `dpkg`, `su`, and `useradd`). Privileged capabilities such as `NET_ADMIN`, `NET_RAW`, `SYS_ADMIN`, `SYS_PTRACE`, and `MKNOD` are absent. The sentry enforces them strictly inside the container; host files stay owned by the runtime user, and signals cannot leave the container PID namespace. Setuid binaries are disabled (`--allow-suid` is off), so `su` and `sudo` work only from root.
 
-### Init mode and post-restore sync
+Each container gets a private network namespace and runs with `--network=none --host-uds=all`. Only `/proc` and `/run/safepit` are mounted. The host socket directory is a 64 KiB tmpfs (requiring `CAP_SYS_ADMIN` on the node) so the guest cannot fill host disk through it.
 
-Inside a VM the guest-agent is the init process (`init=/sbin/guest-agent`,
-or `--init`; auto-enabled only on a bare kernel boot: pid is 1 and `/proc`
-is not mounted yet, so a container entrypoint in gVisor or Docker stays a
-normal agent). PID 1 does not serve HTTP itself:
-it mounts `/proc`, `/sys`, `/dev`, `/dev/pts`, `/tmp`, `/run` (EBUSY is
-ignored) and, where the kernel has it, cgroup v2 on `/sys/fs/cgroup`, which
-Docker needs; sets the hostname from kernel cmdline `safepit.hostname=` (or
-`--hostname`, default `sandbox`), brings up `lo`, then re-execs the same
-binary with `--init-child` and the same args minus `--init`. It forwards
-SIGTERM/SIGINT to the agent child, reaps every child with `wait4(-1, …)`
-(orphans re-parent to PID 1) and, when the agent exits, syncs and powers
-off (`LINUX_REBOOT_CMD_POWER_OFF`; Firecracker treats that as VM exit).
+OCI `linux.resources` sets CPU quota `vcpus*100000` per `100000` period and memory limit `(MemoryMiB+64) MiB`. Lifecycle operations map to `runsc create --bundle <bundle> <id>` plus `start`, `pause`/`resume`, `checkpoint --leave-running --image-path <dir>` (tarred as `checkpoint.tar` plus manifest), `restore --detach --image-path <dir> --bundle <bundle> <id>`, and `kill --all <id> SIGKILL` followed by `delete --force <id>`. `Dial` maps ports `10000` and `10002` to `agent.sock` and `preview.sock`; `EgressListen` listens on `egress.sock`.
 
-In init mode the egress forwarder is on by default (`tcp:127.0.0.1:3128` →
-`vsock:2:10001`) and exec env gets `HTTP(S)_PROXY` (+ lowercase) and
-`NO_PROXY=localhost,127.0.0.1` unless already set; control/preview stay on
-vsock 10000/10002. After every successful resume, restore or fork the node
-calls `POST /v1/system/sync` (best effort: `time.Now().UnixNano()` + 32
-bytes from `crypto/rand`) so the guest fixes its wall clock and reseeds its
-CRNG — forks share RNG state, so this matters for every restore. Only in
-init mode does the agent apply it (`settimeofday`, `RNDADDENTROPY` +
-`RNDRESEEDCRNG`); the local runtime's agent returns `false/false` and never
-touches the developer's clock.
+### Local runtime and node lock
 
-Firecracker snapshot specifics we rely on (v1.16+):
+The `local` runtime runs the same guest-agent binary on Unix sockets with no isolation. This lets macOS and Linux tests exercise the entire stack above `Runtime.Dial`.
 
-- `snapshot_type: "Diff"` without dirty page tracking writes the pages that the
-  VMM has in memory and leaves holes for the others. When the memory is the
-  VMM's own (a VM that booted, or that the node filled over userfaultfd), the
-  others are zero and the file is the whole memory, without writing out what the
-  guest never used. A page in swap would be left out too, so the node looks for
-  one afterwards (`/proc/<pid>/smaps_rollup`, the VM is still paused) and takes
-  a `Full` snapshot instead. So does a VM whose memory is mapped from a file.
-  Firecracker calls `Diff` snapshots a developer preview;
-- `sync_snapshot_files: false` (1.17+): Firecracker need not sync the two files,
-  which are only passed on. A snapshot that is kept is synced by the node, in
-  the store or in the template cache, before it counts as made;
-- `mem_backend: {backend_type: "Uffd"}`: Firecracker offers the guest's
-  memory to the node over userfaultfd. The node copies into it what the
-  snapshot has, before the guest runs, and has the kernel put it in huge pages
-  (`MADV_COLLAPSE`). It then lets go: no guest ever waits for the node. This is
-  used up to 2 GiB of memory in use, where the host has `/dev/userfaultfd` and
-  Firecracker is 1.17 or newer;
-- `mem_backend: {backend_type: "File"}`: everywhere else. Memory is `mmap`ed
-  from the snapshot file with `MAP_PRIVATE`: pages load lazily, one 4 KiB fault
-  at a time, and what no fork writes to is shared between them;
-- `vsock_override` on `/snapshot/load` gives a restored VM a new `uds_path`,
-  so a fork does not collide with its parent's socket;
-- `virtio-pmem` with DAX for read-only, shared data (toolchains, model
-  weights) mapped once in the host page cache for all sandboxes.
+One `--data-dir` belongs to one node process. Starting a node locks that directory (rejecting a second node on the same path) and cleans up VMs or containers left behind by a crashed node.
 
-## The three interfaces
+### Guest init mode and post-restore sync
 
-Everything host-specific sits behind three interfaces, each with a working
-dev implementation:
+In a Firecracker VM, the kernel boots straight into `init=/sbin/guest-agent` (or `--init`). Init mode activates automatically only on a bare kernel boot where PID is 1 and `/proc` is not mounted, so gVisor and Docker containers stay out of init mode.
+
+As PID 1, the binary mounts `/proc`, `/sys`, `/dev`, `/dev/pts`, `/tmp`, `/run` (ignoring `EBUSY`), and cgroup v2 on `/sys/fs/cgroup` where available (for Docker-in-sandbox). It sets the hostname from kernel arg `safepit.hostname=` (or `--hostname`, default `sandbox`), brings up `lo`, and re-execs itself with `--init-child` minus `--init`. PID 1 forwards `SIGTERM` and `SIGINT`, reaps orphans via `wait4(-1, …)`, and powers off (`LINUX_REBOOT_CMD_POWER_OFF`) when the child exits.
+
+In init mode, the egress forwarder starts automatically (`tcp:127.0.0.1:3128` → `vsock:2:10001`). Exec processes receive `HTTP(S)_PROXY` (upper and lower case) and `NO_PROXY=localhost,127.0.0.1` unless already set. Control and preview stay on vsock `10000` and `10002`.
+
+After every resume, restore, or fork, the node calls `POST /v1/system/sync` (best effort) with `time.Now().UnixNano()` and 32 bytes from `crypto/rand`. Forks start from identical RNG state, so reseeding matters on every restore. Only init mode applies the sync (`settimeofday`, `RNDADDENTROPY`, `RNDRESEEDCRNG`); the local runtime returns `false/false` and never changes the host clock.
+
+## Egress proxy and credentials
+
+Each sandbox gets its own proxy instance on the node. Because the proxy is per-sandbox, it knows which sandbox sent a request without trusting anything from the guest.
+
+Policy lives in `proto.EgressPolicy`:
+
+- `allow_domains` takes exact hosts, `*.suffix` wildcards, or `*`. An empty list denies all outbound traffic unless the operator sets `--egress-allow`.
+- `credentials` holds `{domain, header, value}` entries on the node only. The proxy sets the header on matching HTTPS hosts and overwrites anything the sandbox sent.
+- `block_private` blocks loopback, RFC 1918, CGNAT, ULA, link-local, and multicast destinations. It defaults to on unless the policy explicitly sets `false`.
+- `upgrade_https` upgrades matching plain `http://` requests to upstream HTTPS so SDKs with `http://` base URLs receive injected credentials without trusting the sandbox CA.
+- `intercept_tls` installs the sandbox CA even when no credentials are configured yet. Hosts without credentials still use plain end-to-end tunnels.
+
+Host matching checks the exact dialed form. Literal IPs match only themselves or `*`, never wildcards, and international names must use punycode (`xn--`). Ambiguous names such as IPv6 zones (`[2606:4700::1111%.example.com]`) are rejected even by `*`.
+
+Credentials are injected over HTTPS only. Plain HTTP requests to a credentialed host return `403` unless that credential sets `allow_http: true`.
+
+Because `block_private` is a pointer in `proto`, omitted fields stay protected across forks, hibernation, and updates (an update replaces the whole policy). Operators can flip the default for unspecified policies on a node with `--egress-allow-private`. The proxy dials the verified IP directly to defeat DNS rebinding. On every runtime except `local`, loopback, link-local (`169.254.169.254`), major cloud metadata IPs (IPv4 and IPv6), and the node's own interface addresses stay blocked regardless of policy. A public IP mapped by external cloud NAT does not appear on local interfaces and must be blocked in the cloud firewall.
+
+Plain HTTP is forwarded unless the host has credentials. HTTPS uses `CONNECT` tunnels that stay end-to-end for non-credentialed hosts. The proxy never follows redirects, so an HTTPS-to-HTTP redirect returns to the guest and is checked again as plain HTTP.
+
+### Hosts with credentials
+
+Any `CONNECT` to a credentialed host is terminated by the proxy with a cached ECDSA P-256 leaf certificate signed by an in-memory per-sandbox CA. If termination fails, the proxy replies `403` and never falls back to a raw tunnel. Adding a credential to a host closes any existing open tunnel to it.
+
+Requests inside the terminated tunnel go over TLS to the `CONNECT` target regardless of the inner `Host` header, with allowlist and IP checks re-applied. Only HTTPS works to credentialed hosts (no SSH or WebSockets).
+
+For each request to a credentialed host, the proxy:
+
+1. removes what the sandbox sent to authenticate itself: the usual headers
+   (`Authorization`, `X-Api-Key`, `X-Goog-Api-Key`, `Private-Token`, …, also
+   written with `_`), the credential's own header, URL userinfo, trailers, and query parameters (`api_key`, `apikey`, `api-key`, `access_token`, plus `key` and `oauth_token` for Google). This stops a sandbox from using someone else's key to exfiltrate data through an allowed host. Cookies and request bodies are left alone.
+2. injects the credential and asks for a full, uncompressed response (strips `Range`, sets `Accept-Encoding: identity`).
+3. logs `egress credential injected` with the sandbox ID, host, port, method, and header names, never values or request paths.
+4. replaces any occurrence of the secret with `*` in response headers, bodies, and errors. It checks raw, URL, JSON, HTML, and base64 forms. Streams pass through without waiting except for trailing bytes that could start the secret. Gzip bodies are decoded; other encodings return `502`. Values under 8 characters are skipped, and servers that encode the value differently get past masking. The real protection is injecting credentials only on their own hosts.
+
+The node writes the CA PEM to `/etc/safepit/ca.pem` and sets `NODE_EXTRA_CA_CERTS=/etc/safepit/ca.pem` and `SAFEPIT_CA_CERT=/etc/safepit/ca.pem`. The guest-agent also adds it to the system trust store on Debian, Ubuntu, Alpine, Fedora, RHEL, and openSUSE images. Images without a trust bundle are left alone.
+
+The proxy counts bytes upstream-to-guest (`in`) and guest-to-upstream (`out`) across plain HTTP, intercepted HTTPS, and `CONNECT` tunnels (`Proxy.Bytes()`). The node exposes `egress_bytes_in` and `egress_bytes_out`, and the gateway writes an `egress_bytes` usage event on destroy. A failed usage write is logged and never fails the destroy.
+
+Live policy updates (`PUT` or `PATCH /v1/sandboxes/{id}/egress`) close any active tunnel or in-flight response that the new policy disallows.
+
+### Who decides the policy
+
+The proxy enforces; the gateway decides. An API key's policy (`api_keys.policy`) sets the ceiling for every sandbox made with that key. Each sandbox's effective policy lives in `sandboxes.egress_policy`. `egress.Covers(ceiling, asked)` compares host patterns structurally and refuses anything it cannot prove is covered. It runs on create, fork, and live update for both REST and MCP.
+
+MCP has no tool to change egress policy. `/mcp` calls the same `create`, `fork`, and `remove` code as REST under the same key. It keeps no per-connection state, so any HA replica can answer.
+
+A per-sandbox MCP token is an `api_keys` row with `sandbox_id` and `parent_id`. Every request looks up the parent key and runs with its permissions limited to that sandbox. Only `/mcp/{id}` accepts sandbox-bound tokens; every other route rejects them by default. Deleting a sandbox deletes its tokens in the same transaction.
+
+Live policy updates take a per-sandbox lease so two HA replicas do not race. The gateway updates the store first, then calls the node. If the node refuses, the gateway rolls the store back. If the connection breaks in doubt, it also resends the previous policy. The node keeps its own copy (including in hibernation records) and never asks the gateway about individual connections.
+
+Stored credentials are encrypted with AES-256-GCM under a key derived from the cluster secret (`<data-dir>/cluster-secret` or `SAFEPIT_CLUSTER_SECRET`). Gateways keep a cluster secret even without `--ha`. If it is lost, running sandboxes keep their node copy, but the gateway cannot view, patch, or copy policies for restricted keys until replaced with `PUT`.
+
+Named secrets live in the `secrets` table, sealed under a second key derived from the cluster secret. The ciphertext authenticates owner, name, and `config` (hosts, headers, formats, env variables, and placeholder). This prevents someone with database access from pointing a secret at their own host. Older rows without `config` authenticate their single domain and header the same way.
+
+Presets from `sp secret set --provider` are resolved only when set, so future preset changes never move stored secrets. A multi-host secret expands into one credential per host. Key policies store secret names only; the gateway expands them when computing the ceiling so the node receives plain credentials plus placeholder variables. The gateway refuses requests that try to set those variables themselves. Older nodes ignore the placeholder field while still injecting credentials.
+
+### Subscription logins of coding agents
+
+Subscription logins (`sp agent login`, `agent_auth`) have no static API key for the proxy to inject. The vendor CLI logs in and renews its own session, so the session enters the sandbox.
+
+```text
+login sandbox          gateway                     sandbox with agent_auth
+  vendor's client  →   auth_profiles, sealed   →   /run/safepit-auth (tmpfs)
+  makes a session      with AES-256-GCM        ←   vendor's client renews it
+```
+
+Provider hosts for `agent_auth` stay plain `CONNECT` tunnels. The gateway refuses credentials that would turn on TLS interception for those hosts.
+
+One profile per owner and agent is sealed in `auth_profiles` under a distinct key derived from the cluster secret, authenticating owner and agent. Each login increments `gen` so an older sandbox cannot overwrite a newer login. The reaper pulls updated sessions back roughly once a minute, and destroy syncs before deleting; the newer file wins.
+
+Codex rotates its refresh token on every renewal, so two sandboxes sharing one copy would log each other out. Its profile holds a single-sandbox lease until deletion, and sandboxes with `agent_auth` cannot be forked.
+
+Inside the guest, session files sit in a tmpfs at `/run/safepit-auth`, linked from the paths each CLI expects. Non-secret workspace data (Claude projects, Codex history) stays on disk. Before any pause that could lead to hibernation, the node removes sessions from the guest and stores them in memory and the encrypted hibernation record. If removal fails, the pause is aborted. The guest-agent clears its own buffers, and resume writes the sessions back. Residual memory limits are documented in [SECURITY.md](../SECURITY.md#intended-not-vulnerabilities).
+
+## Snapshots, hibernation, and fork
+
+### Auto-pause and hibernate
+
+Idle sandboxes tie up host RAM. The node reaper (`node.Run`) moves them through two stages:
+
+1. **Pause** after `--idle-timeout` (default 5 min) of inactivity, only when the guest reports `in_flight == 0` and `background == 0`. `in_flight` counts active requests such as an exec or file upload; `background` counts detached processes started with `background: true` (such as `npm run dev`). Every proxied call updates `last_active` on the node. On gVisor, forks sever open source connections without notifying the guest-agent, so the agent sends empty pings every 20 s to active terminals and foreground execs to detect dead clients. Those pings do not count as activity.
+2. **Hibernate** after `--hibernate-after` (default 30 min) paused. The node snapshots the sandbox to `SnapshotStore`, writes a local hibernation record, frees the VM or container, and marks the sandbox `hibernated`. An open command or terminal pauses with the VM and holds off hibernation for at least 10 minutes regardless of `--hibernate-after`, then fails with `502`. Disconnected callers do not hold it open.
+
+Sandboxes created with a [restricted key](API.md#policies-of-api-keys) can carry per-sandbox limits that persist across hibernation and restarts. `idle_pause_sec` overrides `--idle-timeout` even when idle pausing is off on the node. `idle_delete_sec` deletes a sandbox that stays paused or hibernated that long.
+
+For `idle_delete_sec`, the gateway reaper asks nodes which sandboxes qualify and sends deletes. Each node rechecks under the sandbox lock so a concurrent request wins. Nothing is deleted while a node is unreachable, time with background processes is not idle, and an `idle_delete_sec` shorter than `--idle-timeout` pulls pausing forward too.
+
+Any call to a paused or hibernated sandbox (exec, files, preview, MCP) resumes or restores it transparently. Measured wake times are in [PERFORMANCE.md](PERFORMANCE.md). The gateway keeps no timers for live state; `GET /v1/sandboxes/{id}` reads live state from the node.
+
+### Node restarts
+
+A node restart (clean or `kill -9`) ends running and paused sandboxes, which the gateway marks `lost`. Hibernated sandboxes survive and wake on the next call when the node restarts with the same `--data-dir` (default `~/.safepit`).
+
+State not held in the VM snapshot (env, limits, egress policy, credentials) lives in `<data-dir>/hibernated/<id>.rec`, encrypted with AES-256-GCM authenticating the format version and sandbox ID. The key is `<data-dir>/hibernate-key`, separate from the rotating node token. Records are always local even when snapshots live in S3, so an empty data directory cannot recover hibernated sandboxes.
+
+Each lifecycle transition writes state in crash-safe order:
+
+- **Hibernate:** mark any prior snapshot stale (`<id>.stale`), write and sync the snapshot, write and fsync the record (temp file, fsync, rename, fsync directory), then destroy the VM. A crash before the record loses the sandbox; after it, the sandbox is hibernated. If VM cleanup fails, the next request or reaper pass finishes it first.
+- **Resume:** mark the record stale before the guest runs so a crash cannot roll back to an older state. If restore fails before the guest runs, the record is restored. A crash mid-resume loses the sandbox.
+- **Destroy:** invalidate the record first, then delete the snapshot. Half-failed destroys, creates, forks, or restores enter state `error` (unusable, ID reserved, capacity held) and are retried by the reaper. Updating egress while hibernated rewrites the record.
+- **Startup:** read hibernation records before registering or listening, delete stale snapshots, and remove orphan snapshots from the private default store (`<data-dir>/snapshots`). Shared `--snapshots` stores remove only marked stale blobs. Runtime crash sweeps touch `vms/` and `containers/`, never snapshots or records.
+
+A single corrupt record or mismatched key costs only that sandbox (logged and left on disk). A missing or corrupt key file disables hibernation until fixed, and a corrupt key is never overwritten. If the hibernation directory itself cannot be read, the node tells the gateway it cannot list sandboxes so nothing is marked `lost`.
+
+If a node restarts with a different runtime, `cpu_template`, or incompatible Firecracker version, hibernated sandboxes remain hibernated and return the mismatch reason until the old configuration returns.
+
+### Cross-node fork
+
+Nodes report `cpu_template` (Firecracker template or exact CPU model; empty for other runtimes) and `snapshots_shared` (`true` for S3) on register and every heartbeat (`store.Node`).
+
+`POST /v1/sandboxes/{id}/fork` stays on the source node while it has capacity (`capacity == 0` or active < capacity). On Firecracker, a same-node fork skips the snapshot store. The source pauses while its VMM writes memory and the node copies changed disk blocks, while the child VMM starts and loads memory in parallel. Other runtimes and hibernated sources use a snapshot.
+
+When the source node is full, the gateway picks another ready, connected node with free capacity and the same runtime and `cpu_template` (`PickFork`). Both nodes must report shared snapshot storage, or the gateway returns `409`.
+
+1. The gateway calls `POST /internal/v1/sandboxes/{id}/snapshot` on the source node with `{"new_id"}`. The node uploads to `sandboxes/<new_id>/fork/` and returns `manifest_prefix` plus the source spec (`env`, `vcpus`, `memory_mib`, `disk_mib`, `egress`).
+2. The gateway calls `POST /internal/v1/sandboxes/restore` on the destination node with `{id, template, env, vcpus, memory_mib, disk_mib, egress, manifest_prefix}`. The node restores the child, sets `SAFEPIT_SANDBOX_ID`, and syncs clock and entropy.
+3. The gateway moves the child's record to the destination node and records a `fork` usage event.
+
+### S3 snapshots and node disk cache
+
+`internal/snapshot/s3.go` implements `SnapshotStore` with a standard-library AWS SigV4 signer (`crypto/hmac`, `sha256`, `UNSIGNED-PAYLOAD` for streaming bodies). Bodies up to `PartSize` (default 64 MiB) use a single PUT. Larger bodies use multipart upload (`CreateMultipartUpload`, `UploadPart`, `CompleteMultipartUpload`, and `Abort` on failure). `Get`, `Stat` (HEAD), `Delete`, and `List` (ListObjectsV2 with continuation tokens) map 404 and `NoSuchKey` to `snapshot.ErrNotFound`.
+
+Unexpected responses always return errors rather than empty or partial data. Redirects are never followed because requests carry sandbox memory. Truncated downloads, bad XML, and listings outside the prefix all fail. `PathStyle` defaults to `true` for MinIO compatibility. Configure with `--snapshots=disk:<dir>` (default) or `--snapshots=s3://bucket/prefix?endpoint=https://…&region=…&path_style=true`. Credentials come only from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`.
+
+S3 implements `snapshot.LocalPather`. `LocalPath(key)` downloads atomically into `CacheDir`, deduplicates concurrent fetches, re-downloads when ETag or size changes, and evicts least-recently-used files above `CacheMaxBytes` without evicting the file being returned. Runtimes hard-link restored files into sandbox directories, so eviction never affects running VMs.
+
+On startup, the node clears `<data-dir>/snapshot-cache` because a new process cannot verify cached versions. It also sweeps abandoned disk-store blobs older than a day (immediately in the private default store). Because a crash mid-upload leaves multipart parts in S3 that no node can safely distinguish from another node's upload, add an S3 lifecycle rule with `AbortIncompleteMultipartUpload` after 1 day.
+
+## Several servers
+
+### Multi-VPS with `sp join`
+
+```text
+VPS-2 (worker, no inbound port)                 VPS-1 (gateway)
+  SAFEPIT_JOIN_TOKEN=spj_… sp join https://gw
+    1. POST /internal/v1/nodes/register  ────►  checks join token, returns node token
+    2. GET  /internal/v1/nodes/{id}/tunnel ───►  101 Switching Protocols (safepit-tunnel)
+       (×4 parked connections)                   conn parked in the node's pool
+    3.                                     ◄───  gateway needs the node: takes a conn,
+                                                 writes 1 byte
+    4. node opens a replacement, serves HTTP/1.1 on the taken conn
+    5. POST /internal/v1/nodes/{id}/heartbeat every 10 s
+```
+
+Worker nodes make only outbound connections, so they run behind NAT and firewalls with no open inbound ports. The tunnel pool is elastic: each claimed connection opens a replacement right away and serves keep-alive HTTP/1.1 requests until dropped. `sp server` (`--role=all`) uses the same tunnel path for its in-process node, so every end-to-end test exercises it. In-cluster nodes can use direct mode (`--advertise-url`) instead so the gateway dials pod IPs directly.
+
+If the gateway restarts and heartbeats return `404`, the node re-registers automatically. Join tokens live hash-only in `join_tokens` with expiry, `max_uses`, and revocation (auto-generated tokens use `--join-token-ttl`; explicit `--join-token` never expires). Each node stores its random token atomically in `<data-dir>/node-token` (mode `0600`, bound to gateway URL and node ID) and sends `X-Safepit-Node-Token` to re-register even if the join token expired. An online node ID (heartbeat within 30 s) cannot be hijacked with a join token alone (`409`). Node tokens rotate through a pending token returned in heartbeats and can be revoked with `sp node revoke` (see [TOKENS.md](TOKENS.md)).
+
+#### Tracking lost sandboxes and scheduling
+
+Registration and heartbeats list the sandboxes the node holds, including hibernated ones from the first register. A sandbox recorded on that node but missing from its list and from a follow-up check after reading the store becomes `lost`. Records stay in `creating` until the node owns the sandbox, and destroys acquire the store lease `sandbox/<id>` before calling the node, so in-flight operations are never marked lost. Offline nodes, unreadable hibernation directories, or older nodes that omit the list lose nothing.
+
+A sandbox can also exit on a healthy node, such as an OOM kill on gVisor or a guest shutdown. The node checks every second and around calls, reads the reason from cgroup `memory.events`, stops listing the sandbox, sends an immediate heartbeat, and cleans up. It keeps the last 1000 exit reasons for 24 hours so calls get `410` even before the gateway marks the sandbox `lost`.
+
+`gateway.Pick` schedules new sandboxes onto ready, connected nodes with a heartbeat younger than 30 s and free capacity. It picks the node with the fewest active sandboxes, breaking ties by node ID.
+
+### Gateway HA (same-VPS replicas)
+
+Gateway HA runs two or more `--role=gateway --ha --reuse-port` processes on one VPS sharing one SQLite database (`WAL`, `BEGIN IMMEDIATE`, busy retry) and one `--data-dir`. This survives a gateway crash and supports rolling restarts on that host. Surviving a full host outage requires Postgres across hosts.
+
+```text
+            client / LB (or SO_REUSEPORT on the same --listen port)
+                     │            │
+             ┌───────▼────┐  ┌────▼───────┐
+             │ gateway A  │  │ gateway B  │   --role=gateway --ha --reuse-port
+             │ + relay    │◄─┤ + relay    │   <data-dir>/replicas/<id>.sock (0600)
+             └───────┬────┘  └────┬───────┘
+                     └──── shared ─┴──── <data-dir>/safepit.db (SQLite) + cluster-secret
+                           ▲
+                           │ outbound tunnel (node may land on A or B)
+                    node (--role=node / sp join)
+```
+
+Migration 4 adds four shared coordination tables:
+
+| Table | Purpose |
+| --- | --- |
+| `replicas` | Tracks `(id, internal_addr, started_at, heartbeat_at)` with 2 s heartbeats and 10 s liveness |
+| `leases` | Holds the `reaper` lease (15 s TTL, renewed every 5 s) so one replica runs the `timeout_sec` reaper |
+| `rate_windows` | Shared fixed-window per-key rate limits (`rate_windows(key, window_sec, count)`) |
+| `node_routes` | Parked tunnel counts per replica (`node_routes(node_id, replica_id, conns, updated_at)`) |
+
+Per-owner quotas run in one write transaction (`CreateSandboxWithQuota`, returning `*store.QuotaError` / `429`), replacing the in-process mutex used by simpler stores. Without `--ha`, rate limiting uses an in-memory token bucket. With `--ha`, the shared window returns `Allow` and `Retry-After` over `ceil(burst / rate)` seconds (1 s by default). `gateway.CheckRateLimit` validates windows between 1 s and 24 h; `app.Start` and `gateway.New` reject invalid values.
+
+#### Node routing, encrypted tokens, and relay
+
+With `SO_REUSEPORT`, a node's register, heartbeat, and tunnel connections can land on any replica. Any replica validates the node token hash and builds a `nodeConn` from the store when needed.
+
+When another replica needs a plaintext token (calling a direct-mode node, printing the join command, or rotating pending tokens), HA encrypts it with AES-256-GCM under a key derived from the cluster secret (`sp token encryption v1`). Encrypted values live in `nodes.token_enc`, `nodes.pending_token_enc`, and `settings` row `join_token_enc`. Non-HA stores no encrypted copy. A sync loop on every replica promotes rotated tokens and closes tunnels of revoked or removed nodes.
+
+To reach node X, a replica tries four options in order: a local connection with capacity, a relay to a live replica holding X's tunnels, a direct-mode connection built from the node row, or `503`. The relay listens on `<data-dir>/replicas/<replica-id>.sock` (mode `0600`), checks `X-Safepit-Cluster-Secret`, and forwards `/<node-id>/internal/v1/...` (rewritten as `/relay/<node-id>/internal/v1/...`) for JSON, SSE, and WebSocket traffic. The cluster secret lives in `<data-dir>/cluster-secret` (`0600`) or `SAFEPIT_CLUSTER_SECRET` and is never logged.
+
+On `SIGTERM` or `SIGINT`, a replica stops accepting connections, drains in-flight requests (`--shutdown-timeout`, default 30 s), stops background loops, releases its lease, deletes its replica and route rows, removes its relay socket, and closes tunnels so nodes reconnect elsewhere. Nodes retry heartbeats and tunnels with backoff from 150 ms to 2 s; a tunnel unanswered for 15 s fails.
+
+Run workers as separate `--role=node` or `sp join` processes in HA, because `--role=all` defaults the node ID to the hostname and two replicas would collide. Two replicas sharing Postgres 17 with a direct-mode node have been run in containers on one host, not yet across hosts.
+
+### k3s
+
+`deploy/k3s/gateway.yaml` defines a gateway Deployment (`--role=gateway`) backed by Postgres from a Secret, with Traefik Ingress for `api.<domain>` and `*.safepit.<domain>`. Passing `--listen` and `--public-url` leaves `--tls=auto` off behind Traefik. The first start on an empty database prints an API key once in pod logs; create more with `kubectl exec … -- sp key create --store=postgres`.
+
+`deploy/k3s/node.yaml` defines a node DaemonSet (`--role=node --runtime=firecracker`) placed on nodes labeled `safepit=true` and tainted `safepit=true:NoSchedule`. It mounts `/dev/kvm` and `/var/lib/safepit`. Only nodes talk to S3 (`--snapshots=s3://…`); gateways never access S3.
+
+### Proxmox and nested KVM
+
+Safepit's initial cluster target is k3s inside Proxmox VMs, running Firecracker nested (L2 inside L1). Two constraints shape the design:
+
+- **Fixed `cpu_template`.** Snapshots restore only on matching CPUs. Nodes pick `T2` (Intel Skylake, Cascade Lake, Ice Lake), `T2A` (AMD Milan), or no template (exact CPU model). Set Proxmox VMs to a fixed CPU model instead of `host` so nodes match for cross-node forks.
+- **Serialized snapshot loads.** Parallel restores stall L1 hypervisors due to nested EPT faults, so Firecracker guards `/snapshot/load` with `restoreMu`. Resumes of loaded VMs are not serialized.
+
+Enable nested virtualization on the Proxmox host (`kvm_intel nested=1` or `kvm_amd nested=1`) and expose `vmx` or `svm` to the k3s VMs.
+
+## Storage and interfaces
+
+Host-specific code sits behind three interfaces, each with a local development implementation:
 
 ```go
 // internal/runtime
@@ -307,628 +429,32 @@ type SnapshotStore interface {
 }
 ```
 
-| Interface       | Dev / single VPS                    | Cloud                          | v0.1 |
-| --------------- | ----------------------------------- | ------------------------------ | ---- |
-| `Runtime`       | `local` (Unix sockets, no isolation) | `firecracker`, `gvisor`       | local works; gvisor has run on real runsc (arm64), firecracker on arm64 with nested KVM, not yet on bare metal or x86_64 (see [ROADMAP.md](ROADMAP.md)) |
-| `Store`         | memory / file (`state.json`), SQLite (default) | Postgres (`internal/store/schema.sql`) | SQLite tested always; Postgres compiled and its conformance suite runs only with `SAFEPIT_TEST_POSTGRES_DSN`; legacy `state.json` is imported once into a new SQLite DB |
-| `SnapshotStore` | local disk (`Disk`, atomic writes)  | S3 + node disk cache (`LocalPather`) | disk works; S3 implemented and tested against an in-process fake S3, not yet against AWS/MinIO |
+| Interface | Dev / single VPS | Cloud | v0.1 status |
+| --- | --- | --- | --- |
+| `Runtime` | `local` (Unix sockets, no isolation) | `firecracker`, `gvisor` | `local` works; `gvisor` on arm64 `runsc`; `firecracker` on arm64 and CI amd64 nested KVM, not bare metal ([ROADMAP.md](ROADMAP.md)) |
+| `Store` | memory / file (`state.json`), SQLite (default) | Postgres (`internal/store/schema.sql`) | SQLite tested always; Postgres runs in CI and with `SAFEPIT_TEST_POSTGRES_DSN`; `state.json` auto-imports once |
+| `SnapshotStore` | local disk (`Disk`, atomic writes) | S3 + node disk cache (`LocalPather`) | Disk works; S3 tested against an in-process fake, not yet real AWS or MinIO |
 
 ### SQL store (SQLite and Postgres)
 
-`internal/store/sql.go` is one `database/sql` implementation over a small
-dialect layer (placeholders, JSON metadata, timestamp representation) with
-two drivers: `modernc.org/sqlite` (pure Go, so `CGO_ENABLED=0` builds keep
-working) and `github.com/jackc/pgx/v5/stdlib`. Migrations are embedded and
-versioned in a `schema_migrations` table, applied on open inside a
-transaction:
+`internal/store/sql.go` shares one `database/sql` layer across two drivers: `modernc.org/sqlite` (pure Go, keeps `CGO_ENABLED=0`) and `github.com/jackc/pgx/v5/stdlib`. Fourteen embedded migrations tracked in `schema_migrations` run in a transaction on open. They start from `store.PostgresSchema` (`schema.sql`) and add `nodes.snapshots_shared`, `sandboxes.expires_at`, `sandboxes.preview_auth`, HA coordination, tokens, policies, secrets, `state_reason`, and `agent_auth`.
 
-1. SQLite: the equivalent of `schema.sql`; Postgres: `schema.sql` itself
-   (`store.PostgresSchema`, kept in sync).
-2. `nodes.snapshots_shared` for cross-node forks.
-3. `sandboxes.expires_at` (`timeout_sec` reaper) and `sandboxes.preview_auth`.
+SQLite runs with WAL, `busy_timeout`, foreign keys on, and a single writer connection (`SetMaxOpenConns(1)`). Startup tightens permissions on the database and its `-wal`/`-shm` files to mode `0600`.
 
-SQLite runs with WAL, `busy_timeout`, foreign keys on and a single writer
-connection (`SetMaxOpenConns(1)`). The database and its `-wal`/`-shm` are
-mode `0600`; files left more open by an older version are tightened at the
-start. `store.Open(dsn)` accepts `memory`,
-`file:<path>`, `sqlite:<path>` and `postgres://…` / `postgresql://…`.
-`sp server --store` defaults to `sqlite:<data-dir>/safepit.db`; when the SQLite
-database holds no data yet and `<data-dir>/state.json` exists, the JSON state
-(keys, nodes, templates, sandboxes, usage, join tokens) is imported in one
-transaction and the file renamed to `state.json.imported`; a failed import
-stops the start and is retried at the next one. The memory/file store stays for tests and `sp run`.
+`store.Open(dsn)` accepts `memory`, `file:<path>`, `sqlite:<path>`, and `postgres://…` or `postgresql://…`. `sp server --store` defaults to `sqlite:<data-dir>/safepit.db`. If that database is empty and `<data-dir>/state.json` exists, Safepit imports the legacy JSON state in one transaction and renames it to `state.json.imported`. A failed import aborts startup so the next start retries cleanly. Memory and file stores remain for tests and `sp run`.
 
-### Gateway HA (same-VPS replicas on shared SQLite)
+## Security notes
 
-HA is **2+ gateway processes on the same VPS sharing one SQLite database**
-(WAL, `BEGIN IMMEDIATE` write transactions, busy retry) and one `--data-dir`.
-The goal is surviving a gateway crash and zero-downtime deploys/restarts on
-that host; losing the host is out of scope (a later Postgres/multi-host step;
-the SQL stays dialect-neutral and the same migrations run on Postgres).
+Full guarantees and boundaries live in [SECURITY.md](../SECURITY.md). Key invariants enforced in this architecture:
 
-```text
-            client / LB (or SO_REUSEPORT on the same --listen port)
-                     │            │
-             ┌───────▼────┐  ┌────▼───────┐
-             │ gateway A  │  │ gateway B  │   --role=gateway --ha --reuse-port
-             │ + relay    │◄─┤ + relay    │   <data-dir>/replicas/<id>.sock (0600)
-             └───────┬────┘  └────┬───────┘
-                     └──── shared ─┴──── <data-dir>/safepit.db (SQLite) + cluster-secret
-                           ▲
-                           │ outbound tunnel (node may land on A or B)
-                    node (--role=node / sp join)
-```
+**No silent fallback to `local`.** On Linux, `--runtime=auto` refuses to start without KVM or `runsc`. On `local`, commands run as host processes. Destroy kills their process group, but detached sessions or processes left after a server `SIGKILL` can survive.
 
-Shared in the store (migration 4: `replicas`, `leases`, `rate_windows`,
-`node_routes`):
+**Preview authentication.** Previews are public by default using the 80-bit random sandbox ID. `preview_auth: "token"` requires an HMAC token on first visit, then an `HttpOnly`, `SameSite=Lax` host cookie (`Secure` on HTTPS). Both require an active API key and a matching sandbox `Origin`. `desktop` sandboxes always require a token. The secret comes from `--preview-secret`, `SAFEPIT_PREVIEW_SECRET`, or `<data-dir>/preview-secret` (`0600`).
 
-- **Replicas**: each process registers `(id, internal_addr, started_at,
-  heartbeat_at)`, heartbeats every 2 s and is live for 10 s; stale rows and
-  their routes are pruned.
-- **Leases**: `reaper` is acquired/renewed atomically (TTL 15 s, renewed every
-  5 s). Only the holder runs the `timeout_sec` reaper (the only gateway-wide
-  periodic job); losing the lease stops it. Graceful shutdown releases it so
-  another replica takes over on its next tick.
-- **Quota**: `CreateSandboxWithQuota` counts the owner's live sandboxes and
-  inserts in one write transaction (`*store.QuotaError` / `429`). The
-  in-process per-owner mutex remains only for stores without that method.
-- **Rate limit**: with `--ha` the per-API-key limit is a fixed window
-  (`rate_windows(key, window_sec, count)`, UPSERT + prune) shared by all
-  replicas, returning `Allow` + `Retry-After`. The window is as long as a full
-  burst takes to refill (`ceil(burst / rate)` seconds, 1 s with the default
-  burst and a rate of at least 1), so the sustained rate stays `--rate-limit`;
-  without `--ha` the in-memory token bucket stays the default. Both start only
-  with values `gateway.CheckRateLimit` accepts, so a window is 1 s to 24 h;
-  `app.Start` and `gateway.New` return its error.
-- **Node routes**: `node_routes(node_id, replica_id, conns, updated_at)`
-  records how many parked tunnel connections a replica currently holds for a
-  node (written as soon as the first connection parks, then synced every 2 s;
-  fresh for 10 s).
+**TLS.** `--tls=auto` picks `files` (hot-reloaded cert/key plus optional wildcard preview cert) or `acme` (autocert on `:443`, HTTP-01 + redirect on `:80`, shared `<data-dir>/acme` cache). It stays `off` when `--listen` or `--public-url` is explicit or the domain is `localhost`. Minimum TLS is 1.2, HTTP/1.1 only for Upgrade tunnels and WebSockets. Per-host ACME preview certs (`--tls-preview-acme`) are opt-in and limited to live `preview_auth: "token"` sandboxes because CT logs publish hostnames (see [TLS.md](TLS.md)).
 
-Per-process: the in-memory node registry and tunnel pools, the relay socket
-listener, and the preview/cluster secrets read from the shared data dir.
+**Tokens and secrets at rest.** API keys and node tokens are stored as SHA-256 hashes. Auto-generated join tokens expire after `--join-token-ttl` (default `24h`, `0` = never) and rotate via compare-and-swap in HA. Node tokens rotate after `--node-token-ttl` (default `168h`, `0` = off). `sp node rotate` and `revoke` act on the local store, and replicas drop revoked tunnels during sync (see [TOKENS.md](TOKENS.md)). Plaintext tokens are never logged or placed in URLs.
 
-**Node routing and relay.** A node's register, heartbeat and tunnel
-connections can land on any replica (with SO_REUSEPORT the kernel spreads TCP
-connections). A heartbeat/tunnel is accepted on any replica once the node
-token matches the stored hash; a tunnel arriving on a replica without an
-in-memory `nodeConn` builds one from the stored node row. Node tokens and the
-join token are random (the join token is created once by the first replica;
-an explicit `--join-token`/`SAFEPIT_JOIN_TOKEN` wins). Where another replica
-needs the plaintext (calling a direct-mode node, printing the join command on
-a second replica, resending or promoting a pending node token) the store
-keeps it encrypted at rest with AES-256-GCM
-under an HMAC-SHA256 key derived from the cluster secret with a distinct
-label (`sp token encryption v1`, fresh nonce per value): `nodes.token_enc`,
-`nodes.pending_token_enc` for node tokens and the `settings` row
-`join_token_enc` for the join token.
-Non-HA stores no encrypted copy. A bounded sync loop on every replica
-reconciles in-memory node connections with the store (promoted tokens) and
-closes tunnels/cached connections of revoked or missing nodes. Registering an
-ID that already exists with a
-fresh heartbeat (within the 30 s heartbeat TTL) requires the node's current
-token in `X-Safepit-Node-Token` (hash compared, constant time), otherwise `409`:
-the join token alone cannot hijack an online node's identity. A
-stale/offline/revoked ID may re-register with just the join token and gets a
-new random token; the node's join loop sends its current token when
-re-registering (and the node token alone works when the join token expired).
-A request for node X uses, in order: a local connection with capacity (direct
-mode is always usable; tunnel mode needs a parked connection), a relay
-connection to a live replica that holds X's tunnels, a direct-mode connection
-built from the node row, else `503`. The relay is an internal HTTP server on
-`<data-dir>/replicas/<replica-id>.sock` (mode 0600), authenticated with the
-`X-Safepit-Cluster-Secret` header; `/<node-id>/internal/v1/...` requests
-(rewritten as `/relay/<node-id>/internal/v1/...`) are forwarded over the
-holder's tunnel with normal HTTP/JSON, SSE streaming and Upgrade/WebSocket
-previews. The cluster secret lives in `<data-dir>/cluster-secret` (0600) or
-`SAFEPIT_CLUSTER_SECRET`, is generated once, and is never logged.
+**Snapshots vs. hibernation records.** Hibernation records are encrypted (`AES-256-GCM`), but their key lives in the same `0600` data directory. VM and container snapshots are **not encrypted** and hold guest memory and disk (never proxy-injected credentials). Protect `--data-dir` (`0700`/`0600`), backups, and S3 buckets as secrets.
 
-**Graceful shutdown** (SIGTERM/SIGINT): stop accepting, drain in-flight
-requests (`--shutdown-timeout`, default 30 s), stop the loops, release the
-lease, delete the replica row (and its routes), remove the relay socket, close
-node tunnels so nodes reconnect to a remaining replica. Nodes retry heartbeats
-and tunnel dials with a bounded backoff starting at 150 ms (max 2 s). A tunnel
-that the gateway does not answer within 15 s counts as a failed dial.
-
-Nodes should be separate `--role=node` / `sp join` processes in HA: `--role=all`
-bundles a node whose default id is the hostname, so two replicas on one host
-would collide. SQLite is one file on one host; multi-host replicas need
-Postgres. Two replicas on one Postgres (17) with a direct-mode node were tried
-in containers on one machine, not on several hosts. See README for the commands
-and rolling restart.
-
-### S3 snapshots and node disk cache
-
-`internal/snapshot/s3.go` implements `SnapshotStore` with AWS Signature V4
-signed using only the standard library (`crypto/hmac`, `sha256`)
-`UNSIGNED-PAYLOAD` for streaming bodies). Bodies up to `PartSize` (default
-64 MiB) use a single PUT; larger bodies use multipart upload
-(`CreateMultipartUpload`, `UploadPart`, `CompleteMultipartUpload`, `Abort`
-on any error). `Get`, `Stat` (HEAD), `Delete` and `List`
-(ListObjectsV2 with continuation tokens) complete the interface; 404 /
-NoSuchKey map to `snapshot.ErrNotFound`. Any other answer than the expected
-one is an error, not a short or empty result: a redirect (it is never followed:
-the request carries sandbox memory), a download that is cut, partial or has no
-length, a listing with keys outside the prefix, a body that is not the XML
-asked for. `PathStyle` defaults to true
-(MinIO-compatible); `--snapshots` accepts `disk:<dir>` (default) or
-`s3://bucket/prefix?endpoint=https://…&region=…&path_style=true`.
-Credentials come from `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` and
-never appear in flags or logs.
-
-S3 implements `snapshot.LocalPather`: `LocalPath(key)` downloads into
-`CacheDir` atomically (temp file + rename), deduplicates concurrent
-downloads of the same key, re-downloads when the object's ETag or size is no
-longer the cached one, and evicts least-recently-used files above
-`CacheMaxBytes` (never the file being returned). The runtime hard-links what it
-restores from into the sandbox's directory, so an eviction takes nothing from a
-VM.
-
-What a crash leaves half done is removed at the next start: the whole cache
-(`<data-dir>/snapshot-cache`: a new process does not know which version its
-files are), and, in a disk store, blobs that nobody has written to for a day
-(at once under the default store, which is private to the node). A crash
-during a multipart upload leaves its parts in the bucket, where a node cannot
-tell them from the upload of another node: give the bucket a lifecycle rule
-with `AbortIncompleteMultipartUpload` (one day is enough).
-
-### Cross-node fork
-
-Nodes report `cpu_template` (the Firecracker template chosen for the host's
-CPU, or the exact CPU model when there is none; empty for other runtimes) and `snapshots_shared` (`true` when the node's
-`SnapshotStore` is shared, i.e. S3) at registration and on every heartbeat;
-they are stored on `store.Node`.
-
-`POST /v1/sandboxes/{id}/fork` stays on the source node while that has
-capacity (`capacity == 0` or active < capacity). There a Firecracker sandbox is
-copied without the snapshot store: the source stands still while its VMM writes
-its memory and the node copies its disk, and the new VMM starts and loads the
-memory in the meantime. The copy runs only once both are complete. Other
-runtimes, and a hibernated source, go through a snapshot. When the
-source node is full, the gateway picks another ready, connected node with
-free capacity and the **same runtime and `cpu_template`** (`PickFork`).
-Cross-node fork requires both nodes to report a shared snapshot store; if
-either uses a node-local store the gateway answers `409` with a clear
-message (as it does when no same-template node has capacity). The flow is:
-
-1. `POST /internal/v1/sandboxes/{id}/snapshot` on the source node:
-   `{"new_id"}` → snapshot to the shared store under
-   `sandboxes/<new_id>/fork/`; response returns `manifest_prefix` plus the
-   source spec fields (`env`, `vcpus`, `memory_mib`, `disk_mib`, `egress`).
-2. `POST /internal/v1/sandboxes/restore` on the destination node with
-   `{id, template, env, vcpus, memory_mib, disk_mib, egress, manifest_prefix}`; the
-   node reads the manifest from the shared store and restores the child,
-   pushing its own `SAFEPIT_SANDBOX_ID` and syncing clock/entropy.
-3. The child's store record moves to the destination node; a `fork` usage
-   event is recorded.
-
-### Auto-pause and hibernate
-
-Idle sandboxes cost memory. The node's reaper (`node.Run`) applies two
-thresholds:
-
-1. **Pause** after `--idle-timeout` (default 5 min) without activity,
-   *only if* the guest reports `in_flight == 0` and `background == 0`.
-   - `in_flight` (guest-agent) counts requests being served: a long
-     `exec`, a large file upload.
-   - `background` counts live detached processes started with
-     `background: true` (dev servers, watchers). A sandbox running
-     `npm run dev` never pauses under its user.
-   - Activity is also tracked on the node side: every proxied call
-     touches `last_active`, and one that isn't over yet keeps the sandbox
-     awake.
-   - A fork on gVisor cuts the connections its source has open, and the
-     guest-agent isn't told: only a write fails. So it writes to every
-     terminal and foreground `exec` each 20 s, also with nothing to say, and
-     ends the command of one that is gone. This isn't activity.
-2. **Hibernate** after `--hibernate-after` (default 30 min) paused: the
-   node snapshots the sandbox to the `SnapshotStore`, records on disk what
-   resuming it needs, and frees the runtime (VM memory). The state is
-   `hibernated`. A call that was open when the sandbox was paused, for example a
-   command or a terminal, stands still with it and goes on after a resume. It
-   can't outlive the VM, so while there is one the sandbox stays paused for at
-   least 10 minutes, however short `--hibernate-after` is; after that the call
-   fails with `502`. A caller that disconnects no longer counts.
-
-A sandbox made with a [restricted key](API.md#policies-of-api-keys) may carry its
-own limits, which are kept through hibernation and restarts:
-
-- `idle_pause_sec` replaces `--idle-timeout` for it, also on a node where that
-  is off.
-- `idle_delete_sec` deletes it for good. The gateway's reaper asks the nodes what
-  is paused or hibernated for that long, and tells the node to delete it; the node
-  checks again under the sandbox's lock, so a call that came in meanwhile wins.
-  Without the node nothing is deleted. The time that background processes were
-  seen running doesn't count as idle. If this limit is sooner than
-  `--idle-timeout`, the pause comes sooner too.
-
-Any call to a paused or hibernated sandbox (exec, files, preview, MCP)
-**resumes it transparently**: the node resumes or restores before
-forwarding, and a pause, hibernate or delete that comes in between waits
-until the call has its connection to the guest (2 s at most).
-How long that takes is in [PERFORMANCE.md](PERFORMANCE.md).
-
-#### Restarts of the node
-
-A restart of the node process, clean or by `kill -9`, ends its running and
-paused sandboxes; the gateway then marks them `lost` (see "Multi-VPS" below and
-[API.md](API.md)). The hibernated ones stay, and the next call resumes them. It
-takes the same data directory (`--data-dir`, by default `~/.safepit`); a temporary
-one, as embedders and tests may use, keeps nothing.
-
-What the snapshot lacks (env, limits, egress policy with its credentials) is in
-`<data-dir>/hibernated/<id>.rec`, AES-256-GCM with the format version and the
-sandbox id authenticated. The key is `<data-dir>/hibernate-key`, random and
-separate from the node token, which rotates. The records are always local, also
-with snapshots in S3: a node that comes back with an empty data directory has
-lost its sandboxes.
-
-- **Hibernate:** mark the snapshot as unusable (`<id>.stale`), write it, sync
-  it, write the record (temporary file, fsync, rename, fsync of the directory),
-  and only then destroy the VM. A crash before the record loses the sandbox like
-  any running one; after it, the sandbox is hibernated. If the VM can't be destroyed
-  the sandbox is hibernated all the same: the next request, or the next pass of
-  the reaper, finishes that first.
-- **Resume:** the record becomes a mark before the guest can run, so that no
-  later crash brings an old state back. If the restore fails before that point
-  or the guest did not start, the record is put back. A crash of the node in the
-  middle of a resume loses the sandbox.
-- **Destroy** invalidates the record first, then deletes the snapshot. One
-  that fails halfway leaves the sandbox in state `error`: it can't be used,
-  changed or forked, its id stays taken, and the reaper tries again. So does a
-  create, fork or restore that fails and can't be cleaned up: whatever still
-  runs keeps its place in the capacity. What a failed resume leaves is
-  destroyed before the next one, or by the reaper. A change
-  of the egress policy while hibernated rewrites the record. A sandbox that
-  expired while its node was down is removed by the gateway's reaper as usual.
-- **Start:** the records are read before the node registers or listens. Marked
-  snapshots are deleted, and so are the ones without a record in the node's own
-  store (`<data-dir>/snapshots`); in a store given with `--snapshots`, which
-  others may use, only the marked ones. The runtimes' own sweep after a crash
-  covers `vms/` and `containers/`, never the snapshots or the records.
-- **What can't be read:** a damaged record, or one of another key, costs only
-  its own sandbox; it stays on disk with its snapshot, and the log names both.
-  A missing or damaged key costs all the recorded ones; a damaged key file is
-  never replaced, and the node hibernates nothing until it is fixed or removed.
-  If the directory as a whole can't be read, or another node uses it, the node
-  tells the gateway "can't say" instead of an empty list, so nothing is marked
-  `lost`, and it hibernates nothing until it is fixed and restarted.
-- **Another runtime or `cpu_template`** after the restart: the sandbox stays
-  hibernated, its calls fail with the reason, and it resumes once the old
-  setting is back. Whether another Firecracker version can load the snapshot is
-  up to Firecracker; if it can't, the sandbox stays hibernated too.
-
-The gateway does not run timers; it reads the live state from the node on
-`GET /v1/sandboxes/{id}`.
-
-## Egress proxy
-
-Each sandbox gets its own proxy instance, so identity is implicit (no
-per-request auth inside the VM). Policy (`proto.EgressPolicy`):
-
-- `allow_domains`: exact hosts, `*.suffix` wildcards, or `*`. **Empty =
-  deny all** (the default unless the operator sets `--egress-allow`). Hosts are
-  compared in the form they are dialed in: an address (matched only by itself or
-  `*`, never by a wildcard) or an ASCII name. Anything else is refused, even by
-  `*`: an IPv6 zone (`[2606:4700::1111%.example.com]`) or a character that maps
-  to another one would make the compared name and the dialed one differ.
-  International names go in their `xn--` form, as HTTP clients send them.
-- `credentials`: `{domain, header, value}`. For matching hosts the proxy
-  sets the header, **overwriting** anything the sandbox sent. The value is
-  held by the node, never by the VM: an agent tricked into dumping its
-  environment has nothing to leak. **It is sent only over https**: anyone
-  between the node and the host could read it from a plain request, so the
-  proxy refuses such a request (`403`, with the reason) instead of sending it
-  without the header. `allow_http: true` on a credential lifts this for that
-  credential.
-- `block_private`: refuse destinations resolving to loopback, private
-  (RFC 1918, CGNAT, ULA), link-local or multicast addresses. **On unless the
-  policy says `false`**: `proto` keeps "not said" apart from `false` (a
-  pointer) on the whole way from the client to the node, through forks and
-  hibernation, so older policies without the field are protected too. An update
-  replaces the policy, so one without the field goes back to the default. Who
-  runs a node may turn that default off for it with `--egress-allow-private`:
-  it decides only for policies that don't say, and is not written in them.
-  The proxy dials the vetted IP, so DNS rebinding between check and connect
-  does not work. Whatever the policy says, loopback, link-local (cloud
-  metadata `169.254.169.254`), the other metadata addresses of the big clouds
-  (IPv6 included) and the addresses on the node's own interfaces,
-  public or private, stay refused on every runtime but `local`: they are the
-  node's, not the sandbox owner's, to open. The interfaces are read at every
-  connection. A sandbox therefore can't reach a gateway that runs on its own
-  node, not even by its public name. A public address that the cloud maps to
-  the node by NAT is on no interface, so the node can't recognise it as its
-  own: close it in the cloud's firewall if it matters.
-
-Plain HTTP is forwarded, except to a host with credentials (above). HTTPS uses
-`CONNECT`: the allowlist applies and the tunnel is end to end, except to a host
-with credentials. The proxy does not follow redirects: one from https to http
-comes back from the sandbox as a new plain request, refused like any other.
-
-**Hosts with credentials.** A `CONNECT` to one is always terminated by the
-proxy, with a leaf certificate (ECDSA P-256, cached per host with expiry) signed
-by a per-sandbox CA that it generates in memory. If it can't be, the answer is
-`403`; there is never a tunnel that the credential would be missing from, and
-one that was open when the host got its first credential is closed. The requests
-inside go to the host of the `CONNECT`, whatever their `Host` says, over TLS and
-with the same allowlist and private-IP blocking. So only HTTPS gets through to
-such a host, on any port: no ssh, no WebSocket. For each request the proxy:
-
-1. removes what the sandbox sent to authenticate itself: the usual headers
-   (`Authorization`, `X-Api-Key`, `X-Goog-Api-Key`, `Private-Token`, …, also
-   written with `_`), the header of the credential, a user in the URL, trailers
-   and query parameters (`api_key`, `apikey`, `api-key`, `access_token`; at
-   Google also `key` and `oauth_token`). A key of somebody else would make an
-   allowed host a way out for data. Cookies and bodies are left alone;
-2. sets the credential, and asks for a whole, uncompressed answer (no `Range`,
-   `Accept-Encoding: identity`);
-3. logs `egress credential injected` with the sandbox, host, port, method and
-   the names of the headers, never a value or the path;
-4. replaces the value with as many `*` wherever the answer repeats it, in
-   headers, body and errors: as it is, and URL, JSON, HTML or base64 encoded. A
-   stream is not held back, except for bytes that could be the beginning of the
-   value. gzip is decoded for this; an answer in another encoding is a `502`.
-   Values shorter than 8 characters are not looked for, and a server that
-   changes the value in some other way gets past it: what protects the
-   credential is step 2 happening only for its own hosts.
-
-The guest receives the CA PEM through the files API at `/etc/safepit/ca.pem`, and
-the sandbox env gets `NODE_EXTRA_CA_CERTS=/etc/safepit/ca.pem` and
-`SAFEPIT_CA_CERT=/etc/safepit/ca.pem`. The guest-agent also adds the CA to the
-system trust store (the bundle files of Debian, Ubuntu, Alpine, Fedora, RHEL and
-openSUSE); an image without one is left alone.
-
-Two more fields of `proto.EgressPolicy`:
-
-- `upgrade_https`: hosts matching these patterns (same syntax as
-  `allow_domains`) whose plain `http://host/...` request comes through the
-  proxy are sent upstream as HTTPS, so credentials are injected. SDKs configured
-  with an `http://` base URL therefore get credentials without trusting the CA.
-- `intercept_tls`: gives the sandbox the CA even while it has no credentials.
-  Hosts without credentials stay plain tunnels all the same.
-
-The proxy counts bytes upstream→guest (`in`) and guest→upstream (`out`) with
-atomic counters for plain/intercepted HTTP bodies and `CONNECT` tunnels
-(`Proxy.Bytes()`); the node exposes them as `egress_bytes_in`/`egress_bytes_out`
-and the gateway appends an `egress_bytes` usage event on destroy. A usage event that
-cannot be written does not fail the request, which has already had its effect;
-it goes to the log with the sandbox, the owner, the kind and the quantity.
-
-Policies can be changed live: `PUT` or `PATCH /v1/sandboxes/{id}/egress`.
-Whatever the new one doesn't allow is cut at once: tunnels, and requests in the
-middle of their answer.
-
-### Who decides the policy
-
-The proxy enforces; the gateway decides what it is told. The policy of an API key
-(`api_keys.policy`) is the ceiling for every sandbox made with that key, and the
-effective policy of each sandbox is kept in `sandboxes.egress_policy`. The check
-`egress.Covers(ceiling, asked)` compares host patterns, not the hosts they match
-today, and refuses whatever it can't show to be covered. It runs on every path
-that sets a policy: create, fork and live update, REST and MCP alike.
-
-MCP has no tool for any of it. `/mcp` calls the same `create`, `fork` and
-`remove` as REST, with the same caller, so there is one place where a key's
-policy is applied. Nor does it keep anything between requests: the sandbox is an
-argument, the caller is the key, and any replica can answer.
-
-A token for one sandbox is a row of `api_keys` with `sandbox_id` and `parent_id`.
-Each request with it looks up the parent key too and runs as that key, limited to
-the one sandbox. Only the route of `/mcp/{id}` accepts such a row; every other
-route refuses it by default, a new one included. Deleting the sandbox deletes
-its tokens in the same transaction.
-
-A live update holds a lease on the sandbox, so two replicas take turns: record
-first, then node. If the node refuses, the record goes back. If it isn't known
-whether the node took it (the connection broke), the old policy is sent again as
-well. The node keeps its own copy, in its hibernation record too, and never asks
-the gateway about a connection.
-
-The values of credentials are sealed in the store with AES-256-GCM, under a key
-derived from the cluster secret (`<data-dir>/cluster-secret`, or
-`SAFEPIT_CLUSTER_SECRET`), which a gateway therefore has without `--ha` too. With
-that secret lost, a sandbox keeps running with the policy its node has, but the
-gateway can't show, patch or copy it for a restricted key until it is `PUT` again.
-
-Named secrets are rows of `secrets`, sealed the same way under a second key
-derived from the cluster secret. What is sealed is the value together with its
-owner, name and `config` (the hosts with their headers and formats, the variables
-and the placeholder), and the gateway refuses a row that says something else: who
-can write in the database but doesn't have the cluster secret can't point a
-secret at a host of theirs. Rows from before `config` have one domain and header,
-sealed the same way. The presets of `sp secret set --provider` are only read by
-that command: a later version that changes them doesn't move a stored secret. A
-secret with several hosts becomes a credential for each. A key's policy holds only names. The gateway
-turns them into credentials when it computes the ceiling, so what follows
-(`Covers`, the record of the sandbox, the node) handles them like any other
-credential, and the node never hears of names. Each of them also carries the
-variables of the secret with their placeholder. The node sets these in the sandbox
-when it creates, restores or forks it, and for new processes after a live change.
-A request that sets one of them itself is refused by the gateway. A node from
-before this ignores the field: the injection works, the variables are missing.
-
-### Subscription logins of coding agents
-
-A subscription has no key to inject: the vendor's client logs in, keeps a session
-and renews it. So here the session does enter the sandbox, and Safepit only carries
-it (`sp agent login`, `agent_auth`).
-
-```text
-login sandbox          gateway                     sandbox with agent_auth
-  vendor's client  →   auth_profiles, sealed   →   /run/safepit-auth (tmpfs)
-  makes a session      with AES-256-GCM        ←   vendor's client renews it
-```
-
-- **Traffic.** The hosts of the agent are plain tunnels in the egress proxy. A
-  credential that would turn interception on for one of them is refused.
-- **Gateway.** A profile is one session per owner and agent, sealed under a key of its
-  own derived from the cluster secret, together with its owner and agent. Each login
-  has an id (`gen`), so that a sandbox started with an earlier login can't overwrite a
-  later one. The reaper reads the sessions of live sandboxes back about once a
-  minute, and a delete does it first; the newer file wins.
-- **One at a time.** Codex replaces its refresh token at each renewal, so two copies
-  would log each other out. Its profile has a lease, held by one sandbox until that
-  one is deleted. For the same reason a sandbox with a login can't be forked.
-- **Guest.** The files are in a tmpfs, and the paths the client uses are links to it.
-  What is worth keeping and isn't secret (Claude's projects, Codex's sessions) stays
-  on the disk.
-- **Snapshots.** Before a pause that may become a hibernation, the node takes the
-  sessions out of the guest and keeps them, in memory and in the encrypted
-  hibernation record. If it can't, the sandbox isn't paused. On resume it puts them
-  back, and if that fails the next request tries again. The guest-agent clears its own
-  buffers, because a snapshot has its memory too. What this doesn't cover is in
-  [SECURITY.md](../SECURITY.md#intended-not-vulnerabilities).
-
-## Multi-VPS: `sp join`
-
-```text
-VPS-2 (worker, no inbound port)                 VPS-1 (gateway)
-  SAFEPIT_JOIN_TOKEN=spj_… sp join https://gw
-    1. POST /internal/v1/nodes/register  ────►  checks join token, returns node token
-    2. GET  /internal/v1/nodes/{id}/tunnel ───►  101 Switching Protocols (safepit-tunnel)
-       (×4 parked connections)                   conn parked in the node's pool
-    3.                                     ◄───  gateway needs the node: takes a conn,
-                                                 writes 1 byte
-    4. node opens a replacement, serves HTTP/1.1 on the taken conn
-    5. POST /internal/v1/nodes/{id}/heartbeat every 10 s
-```
-
-- The worker only makes **outbound** connections (HTTPS in production,
-  `--tls=auto` picks `acme` for a real domain when no explicit
-  `--listen`/`--public-url` is set), so it works behind NAT and firewalls,
-  with no port to open.
-- The pool is elastic: each taken connection is replaced immediately, and
-  a connection serves keep-alive requests until the gateway drops it.
-- If the gateway restarts, heartbeats get `404`, and the node registers
-  again on its own. Join tokens live hash-only in `join_tokens` (expiry,
-  `max_uses`, revocation; auto-generated ones honour `--join-token-ttl`,
-  explicit `--join-token` has no expiry). The node persists its node token in
-  `<data-dir>/node-token` (0600, atomic, bound to gateway URL + node id) and
-  presents `X-Safepit-Node-Token` alone to re-register after a restart or when the
-  join token expired; an online node still cannot be hijacked with just a
-  join token (`409`). Node tokens rotate via a pending token in the heartbeat
-  response (old valid until the new one is first used, see
-  [TOKENS.md](TOKENS.md)) and can be revoked with `sp node revoke`.
-- Register and every heartbeat list the sandboxes the node holds. A sandbox
-  recorded on the node but missing from the list, and from a second answer
-  that the gateway asks for after reading its records, becomes `lost`. The
-  order makes it safe against creates, forks and restores in progress, on any
-  replica: a record leaves `creating` only once the node has the sandbox. A
-  destroy takes the lease `sandbox/<id>` in the shared store before it asks the
-  node, and the check needs that lease to mark a loss, so a sandbox that is
-  gone from its node but not yet from the records is not taken for a lost one. A
-  restarted node lists its hibernated sandboxes from the first register on. A
-  node that is offline, can't read its records, or is too old to send the list
-  loses nothing.
-- A sandbox can also end under a node that keeps running: gVisor kills the whole
-  sandbox when it goes over its memory limit, and a guest can shut itself down.
-  The node looks for that every second, before each call and when a call loses
-  its guest. It then stops listing the sandbox, sends a heartbeat at once and
-  destroys what is left. The reason comes from the `memory.events` of the
-  sandbox's cgroup. The node keeps it for 24 hours (the last 1000), so that calls get
-  a `410` also before the gateway has marked the sandbox `lost`. A hibernated sandbox has
-  nothing to lose: it comes back from its snapshot.
-- `sp server` (role `all`) uses the same path for its in-process node, so
-  the tunnel is exercised by every end-to-end test.
-- In-cluster nodes can use **direct mode** (`--advertise-url`): the
-  gateway dials the pod IP.
-
-Scheduling (`gateway.Pick`): ready nodes, heartbeat younger than 30 s,
-connected, below capacity, fewest active sandboxes, ties broken by id.
-
-## k3s
-
-- `deploy/k3s/gateway.yaml`: Deployment with `--role=gateway`, Postgres
-  via a secret, Traefik Ingress for `api.<domain>` and the wildcard
-  `*.safepit.<domain>` (one wildcard certificate). It passes `--listen` and
-  `--public-url`, so `--tls=auto` stays `off` behind Traefik. The first start
-  on an empty database prints the API key once, in the pod's log; later starts
-  keep it, and `kubectl exec … -- sp key create --store=postgres` makes more.
-- `deploy/k3s/node.yaml`: DaemonSet with `--role=node --runtime=firecracker`
-  on nodes labelled `safepit=true` and tainted `safepit=true:NoSchedule`, so only
-  safepitd lands there; `/dev/kvm` and `/var/lib/safepit` are host-mounted. The node
-  is the one that talks to S3 (`--snapshots=s3://…`, credentials from a
-  secret); the gateway never does.
-
-## Proxmox and nested KVM
-
-Our first fleet is Proxmox VMs running k3s, so Firecracker runs **nested**
-(L2 inside an L1 VM). Two constraints shape the design:
-
-- **`cpu_template` for cross-node snapshots.** A snapshot restores only on
-  a host whose CPU exposes the same features. Each node chooses the
-  Firecracker template for its CPU: `T2` on Intel Skylake, Cascade Lake and
-  Ice Lake, `T2A` on AMD Milan; on any other CPU there is none and its
-  snapshots are tied to the exact CPU model. Set the Proxmox VM CPU type to a
-  fixed model (not `host`) so every L1 looks the same. The manifest records
-  `cpu_template` and the Firecracker version; `Restore` refuses a different
-  `cpu_template`, and the gateway forks across nodes only between matching
-  ones.
-- **Serialize restores on nested KVM.** Parallel snapshot loads on nested
-  virtualization stall the L1 hypervisor (EPT faults are expensive two
-  levels down). The Firecracker runtime takes a node-wide lock (`restoreMu`)
-  around `/snapshot/load`: one restore at a time, others queue. Resumes of
-  already-loaded VMs are not serialized.
-- Enable nested virtualization on the Proxmox host (`kvm_intel nested=1`
-  or `kvm_amd nested=1`) and expose `vmx`/`svm` to the k3s VMs.
-
-## Security notes (v0.1)
-
-- The **local runtime has no isolation**: dev and CI only. On Linux
-  `--runtime=auto` never chooses it: without KVM or runsc the node refuses to
-  start.
-  Its commands are ordinary processes of the machine: destroying the sandbox
-  or stopping the server ends them by process group, but not one that left for
-  a session or group of its own (always so on macOS, a daemon without living
-  parents on Linux), and nothing ends them if the server itself is killed with
-  SIGKILL or crashes.
-- Previews are public by URL by default (the sandbox id is 80 random bits).
-  `preview_auth: "token"` requires an HMAC token on first visit and then an
-  `HttpOnly`, `SameSite=Lax` host cookie (`Secure` on https). Token and cookie
-  work only while the API key that asked for the URL is active, and only for
-  pages of the same sandbox (`Origin`; previews of other sandboxes are the same
-  site to a browser). `desktop` sandboxes always need a token. The HMAC
-  secret lives in `--preview-secret`/`SAFEPIT_PREVIEW_SECRET` or
-  `<data-dir>/preview-secret` (0600) and is never logged.
-- **TLS:** `--tls=auto` serves HTTPS from the gateway with `files` (hot
-  reloaded certificate/key, optional wildcard preview certificate) or `acme`
-  (autocert on :443, HTTP-01 + redirect on :80, shared `<data-dir>/acme`
-  cache). `auto` stays `off` when `--listen`/`--public-url` are explicit (the
-  README proxy install and k3s behind Traefik are unchanged) or the domain is
-  `localhost`. TLS 1.2 minimum, HTTP/1.1 only for the Upgrade-based tunnel
-  and WebSocket previews. Per-host ACME preview certificates are opt-in
-  (`--tls-preview-acme`) and only for live `preview_auth: "token"` sandboxes,
-  because CT logs expose the sandbox id; see [TLS.md](TLS.md).
-- **Join and node tokens:** join tokens are stored hash-only in `join_tokens`
-  (expiry, max uses, revocation); consuming a use is one atomic transaction
-  or conditional update even across processes. Auto-generated join tokens use
-  `--join-token-ttl` (default 24h, 0 = no expiry); in HA they are shared
-  through `settings.join_token_enc` (AES-256-GCM under the cluster secret)
-  and replaced with compare-and-swap when expired. Node tokens are rotated
-  after `--node-token-ttl` (default 168h, 0 = off) through a pending token
-  stored encrypted in HA (`nodes.pending_token_enc`), valid until first use;
-  nodes persist new tokens atomically before using them and accept both old
-  and new during the transition. `sp node rotate`/`revoke` operate on the
-  local store; revocation clears the token hashes and every replica drops its
-  tunnels within a bounded heartbeat sync. Details in [TOKENS.md](TOKENS.md).
-- API keys and node tokens are stored as SHA-256 hashes; S3 credentials come
-  from `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` and are never put in
-  flags, config files or logs. The per-API-key rate limiter is in memory per
-  gateway process without `--ha`; with `--ha` it is the shared
-  `rate_windows` table. The HA cluster secret is in
-  `<data-dir>/cluster-secret` (0600) or `SAFEPIT_CLUSTER_SECRET` and protects the
-  relay Unix socket; in HA it also derives (HMAC, distinct label) the
-  AES-256-GCM key that encrypts node tokens (`nodes.token_enc`,
-  `nodes.pending_token_enc`) and the join token
-  (`settings.join_token_enc`) at rest in the shared store. Plaintext
-  tokens are never stored in clear, logged or put in URLs.
-- **Hibernated sandboxes on disk:** the node's records are encrypted
-  (AES-256-GCM), but their key is in the same data directory (0600): this
-  protects a copy of the records alone, not of the whole directory. The
-  snapshots are **not encrypted**: a memory dump holds the env and whatever the
-  processes had in memory (injected credentials are not in it, the guest never
-  sees them). On disk the files are 0600 and the directories 0700; in S3 the
-  bucket's access rules and encryption are what protects them. Treat the data
-  directory, its backups and the bucket as secrets.
-- The guest file API resolves every path inside the sandbox root; `..`
-  cannot escape.
+**Guest file confinement.** The guest file API resolves every path inside the sandbox root so `..` cannot escape.

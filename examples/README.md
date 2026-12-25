@@ -1,21 +1,65 @@
-# Safepit Examples
+# Examples
 
-Copy-paste configs and commands aligned with `main`: MCP clients, egress and secret profiles, coding agents, browser desktop, Docker-in-Firecracker, and multi-VPS clusters without Kubernetes.
+Copyable commands and configs for common Safepit tasks. Replace `https://safepit.example.com` with `http://localhost:8080` if you run a local server with `make dev`.
 
----
+## Start a coding sandbox
+
+The shortest path to a coding sandbox is `sp connect` once per computer, then `sp code` whenever you want a fresh machine:
+
+```bash
+sp connect you@your-server
+sp code
+```
+
+`sp code` creates a `coding-agent` sandbox and starts its SSH server. The sandbox can reach package registries, GitHub, Claude Code, Codex and the T3 Code releases. The command prints the sandbox id, then how to connect:
+
+```text
+Terminal   ssh <id>.safepit
+           then claude or codex; each asks you to log in the first time
+           (codex: codex login --device-auth)
+T3 Code    Settings > Environments > Add environment > SSH, host <id>.safepit
+Editors    Remote-SSH in VS Code or Cursor, host <id>.safepit
+Your code goes in /workspace. Delete the sandbox with: sp rm <id>
+```
+
+## Editors over SSH
+
+Every `coding-agent` and `desktop` sandbox is an SSH host at `<id>.safepit` over `sp tunnel`. The sandbox still has no network interface and exposes no public port.
+
+1. Run `sp connect you@your-server` once on your computer. It copies the API key, saves the server URL, and adds `Host *.safepit` to `~/.ssh/config`. (If `selfhost.sh` did not install the server, run `sp login` and `sp ssh-config --install` instead.)
+2. Start a sandbox with `sp code` and connect with `ssh <id>.safepit` or an editor below. You land as `dev` in `/home/dev`; put project files in `/workspace`.
+
+Each editor installs its own remote server inside the sandbox. `sp code` allows T3 Code's release hosts (`github.com/pingdotgg/t3code/releases/download/…` and `release-assets.githubusercontent.com`); other editors can upload their server from your machine:
+
+| Editor | How to connect | Remote server |
+| --- | --- | --- |
+| VS Code (Remote-SSH) | Run **Remote-SSH: Connect to Host…**, pick `<id>.safepit`, platform Linux | Set `"remote.SSH.localServerDownload": "always"` to upload from your machine |
+| Cursor | Same steps in Cursor's Remote-SSH extension | Cursor's forum gives the same setting; not tested here |
+| Zed | Run `zed ssh://<id>.safepit/workspace` or **Open Remote Project** | Set `"upload_binary_over_ssh": true` in its `ssh_connections` entry |
+| T3 Code | **Settings → Environments**, add an SSH environment with host `<id>.safepit` | Downloaded inside the sandbox from GitHub releases (allowed by `sp code`) |
+
+Limits to know:
+
+- T3 Code starts agents with `sh -lc`; template builds verify all five agents are on `dev`'s `PATH` there.
+- An open editor keeps the sandbox awake until `--timeout` expires.
+- `--agent-auth` logins belong to `root`, not `dev`. Inside SSH, log in interactively or pass `--secret` instead.
+- `sp cp` writes files as `root`. Run `sp exec "$id" -- chown -R dev:dev /workspace` so `dev` can edit them.
+- On gVisor, forking a sandbox closes open SSH connections on the source; your editor reconnects on its own.
 
 ## Connect MCP from an agent
 
-Safepit serves stateless Streamable HTTP MCP (protocol `2026-07-28`, backward-compatible with older MCP clients) on two endpoints:
+Safepit serves stateless Streamable HTTP MCP (protocol `2026-07-28`, backward-compatible with older clients) on two URLs:
 
-- **`/mcp`** — 9 tools (`create_sandbox`, `list_sandboxes`, `fork_sandbox`, `stop_sandbox`, `exec`, `read_file`, `write_file`, `list_files`, `get_preview_url`), constrained by the API key's policy.
-- **`/mcp/{id}`** — 5 tools scoped to one existing sandbox (`exec`, `read_file`, `write_file`, `list_files`, `get_preview_url`).
+| Endpoint | Scope | Tools |
+| --- | --- | --- |
+| `/mcp` | Sandboxes the API key may use | `create_sandbox`, `list_sandboxes`, `fork_sandbox`, `stop_sandbox`, `exec`, `read_file`, `write_file`, `list_files`, `get_preview_url` |
+| `/mcp/{id}` | One existing sandbox | `exec`, `read_file`, `write_file`, `list_files`, `get_preview_url` |
 
-Replace `https://safepit.example.com` with `http://localhost:8080` when testing locally with `make dev`.
+No MCP tool can read or change egress policies, secrets, or limits. Give agents a restricted API key or a single-sandbox token.
 
 ### Claude Code
 
-Global endpoint (`/mcp`):
+Connect to `/mcp`:
 
 ```bash
 export SAFEPIT_API_KEY="sp_..."
@@ -51,9 +95,11 @@ claude mcp add --transport http "safepit-${SANDBOX_ID}" \
 }
 ```
 
-For one sandbox, point `url` at `https://safepit.example.com/mcp/<sandbox-id>` and use a `SAFEPIT_SANDBOX_MCP_TOKEN` minted from `POST /v1/sandboxes/<sandbox-id>/mcp-token`.
+For a single sandbox, point `url` to `https://safepit.example.com/mcp/<sandbox-id>` and replace `SAFEPIT_API_KEY` with a `SAFEPIT_SANDBOX_MCP_TOKEN` from `POST /v1/sandboxes/<sandbox-id>/mcp-token`.
 
-### Codex (`~/.codex/config.toml` or `.codex/config.toml`)
+### Codex
+
+Add this to `~/.codex/config.toml` or `.codex/config.toml`:
 
 ```toml
 [mcp_servers.safepit]
@@ -61,25 +107,27 @@ url = "https://safepit.example.com/mcp"
 bearer_token_env_var = "SAFEPIT_API_KEY"
 ```
 
----
-
 ## Egress policy profiles
 
-Sandboxes deny all outbound traffic by default and block loopback, link-local, cloud-metadata, and private IPs. A policy attached to an API key (`sp key create` / `sp key set`) is a ceiling: sandboxes created with that key cannot widen it (`403`), and no MCP tool can read or change egress rules or secrets.
+Sandboxes deny all outbound traffic by default and block private, loopback, link-local, and cloud metadata IPs. A policy on an API key (`sp key create` or `sp key set`) sets a ceiling: sandboxes created with that key cannot widen it (`403`).
 
-Built-in `--preset` names in `sp`:
+Built-in `--preset` allowlists in `sp`:
 
-- `coding` — `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `github.com`, `api.github.com`, `codeload.github.com`
-- API hosts — `anthropic`, `openai`, `gemini`, `openrouter`
-- Subscription login hosts — `claude-sub`, `codex-sub`, `copilot-sub`, `agy-sub`
-- `coding-agent` — what `sp code` gives: `coding`, `claude-sub`, `codex-sub` and `release-assets.githubusercontent.com`
+| Preset | Domains |
+| --- | --- |
+| `coding` | `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `github.com`, `api.github.com`, `codeload.github.com` |
+| `anthropic`, `openai`, `gemini`, `openrouter` | That provider's API host |
+| `claude-sub`, `codex-sub`, `copilot-sub`, `agy-sub` | Subscription login and API hosts for that agent |
+| `coding-agent` | `coding`, `claude-sub`, `codex-sub`, and `release-assets.githubusercontent.com` (default for `sp code`) |
 
-### 1. Coding (packages + GitHub + LLM API via host proxy)
+### Coding
+
+Allow package registries, GitHub, and an LLM API while keeping keys on the host proxy.
 
 On the gateway host:
 
 ```bash
-# Store secrets encrypted on the server (read from stdin, never argv)
+# Store secrets encrypted on the server (stdin only, never argv)
 printf %s "$ANTHROPIC_API_KEY" | sp secret set anthropic --provider anthropic --data-dir /var/lib/safepit
 printf %s "$GITHUB_TOKEN" | sp secret set github --provider github --data-dir /var/lib/safepit
 
@@ -121,9 +169,9 @@ Equivalent per-sandbox REST request (`POST /v1/sandboxes`):
 }
 ```
 
-### 2. Strict offline
+### Strict offline
 
-Zero outbound access (`allow_domains: []`), private IPs blocked. Useful for untrusted code copied in via `sp cp`.
+Block all outbound traffic (`allow_domains: []`) and private IPs. Use `sp cp` to copy untrusted code in and inspect results out.
 
 ```bash
 # On the gateway host
@@ -140,9 +188,9 @@ sp key create \
 sp create --template base --allow "" --timeout 30m
 ```
 
-### 3. Playwright (QA against staging only)
+### Playwright against staging
 
-Allows only the staging app and its CDN — no general internet or registries during test runs.
+Allow only the staging site and its CDN, blocking registries and the rest of the internet during QA runs.
 
 ```bash
 sp key create \
@@ -155,21 +203,19 @@ sp key create \
   --max-ttl 4h
 ```
 
-Live allowlist changes on a running sandbox (no restart; restricted keys can only narrow):
+Change a running sandbox's allowlist live without restarting it (restricted keys can only narrow it):
 
 ```bash
 sp firewall get <sandbox-id>
 sp firewall set <sandbox-id> --remove cdn.example.com
-sp firewall set <sandbox-id> --allow ""    # cut all egress immediately
+sp firewall set <sandbox-id> --allow ""    # block all egress immediately
 ```
-
----
 
 ## Coding agents, desktop, and Docker
 
-### Coding agent with API key (`sp secret`)
+### Headless coding agent with an API key
 
-The API key never enters the sandbox; the proxy injects it on `api.anthropic.com`:
+The API key stays on the host proxy and is injected only on requests to `api.anthropic.com`:
 
 ```bash
 id=$(sp create --template coding-agent --secret anthropic --preset coding --timeout 2h)
@@ -178,9 +224,9 @@ sp exec --cwd /workspace/my-app --timeout 30m \
   --shell 'claude --dangerously-skip-permissions -p "make the tests pass"' "$id"
 ```
 
-### Coding agent with subscription (`sp agent login`)
+### Coding agent with a subscription
 
-Logs in once through the vendor's unmodified CLI on your own account. The session is stored encrypted on the gateway and mounted in memory only (`/run/safepit-auth`, excluded from snapshots); code inside the sandbox can read it.
+Log in once through the vendor's CLI on your own account. The gateway stores the session encrypted and mounts it in memory only (`/run/safepit-auth`, excluded from snapshots). Code running in the sandbox can read the session.
 
 ```bash
 sp agent login claude                  # also: codex, opencode, agy
@@ -188,9 +234,9 @@ id=$(sp create --agent-auth claude --preset coding)
 sp exec -it "$id" -- claude
 ```
 
-### Browser desktop (`sp desktop`)
+### Browser desktop
 
-Starts Ubuntu 24.04 + XFCE + Chrome + VS Code + coding agents as non-root user `dev` and prints a token-gated preview URL:
+Starts Ubuntu 24.04 with XFCE, Chrome, VS Code, and the coding agents as `dev`, and prints a token-gated preview URL:
 
 ```bash
 id=$(sp create --template desktop --secret anthropic --preset coding --timeout 8h)
@@ -199,43 +245,9 @@ sp exec --user dev --cwd /workspace "$id" -- claude --version
 sp desktop --stop "$id"
 ```
 
-### Editors over SSH
+### Docker inside Firecracker
 
-Every sandbox of `coding-agent` or `desktop` is an SSH host, `<id>.safepit`,
-through `sp tunnel`: no published port, no network card.
-
-```bash
-sp connect you@your-server   # once per computer: key, address, Host *.safepit in ~/.ssh/config
-sp code                      # prints the id and how to open it
-ssh <id>.safepit             # dev, in /home/dev; the code goes in /workspace
-```
-
-For a server that `selfhost.sh` didn't install, `sp login` and `sp ssh-config --install`
-do what `sp connect` does. The editors install a server of their own in the sandbox.
-`sp code` allows the hosts of T3 Code's; the others can copy theirs from your machine:
-
-| Editor | Connect | Its server |
-| --- | --- | --- |
-| VS Code (Remote-SSH) | "Remote-SSH: Connect to Host…", `<id>.safepit`, platform Linux | `"remote.SSH.localServerDownload": "always"` copies it from your machine |
-| Cursor | the same, in its own Remote-SSH | Cursor's forum gives the same setting; not tried here |
-| Zed | `zed ssh://<id>.safepit/workspace`, or "Open Remote Project" | `"upload_binary_over_ssh": true` in its `ssh_connections` entry uploads it from your machine |
-| T3 Code | Settings → Environments → add an SSH environment, host `<id>.safepit` | downloaded in the sandbox from its releases on GitHub, which `sp code` allows |
-
-- T3 Code starts the agents with `sh -lc`; the templates check at build time
-  that all five are on `dev`'s `PATH` there. Its hosts come from its source
-  (`github.com/pingdotgg/t3code/releases/download/…`, which redirects
-  to `release-assets.githubusercontent.com`). CI downloads that server in a
-  sandbox of `sp code` and starts it; the T3 Code app itself was not run.
-- An open editor keeps the sandbox running: only `--timeout` still applies.
-- A login of `--agent-auth` is root's: an agent in an SSH session doesn't have
-  it. Log in there, or use `--secret`.
-- `sp cp` writes as root: `sp exec "$id" -- chown -R dev:dev /workspace`.
-- On gVisor, a fork closes the open SSH connections of its source; the editor
-  connects again.
-
-### Docker inside a Firecracker microVM
-
-Runs Docker Engine, Buildx, and Compose inside the microVM without mounting the host Docker socket. `docker compose` automatically adds Compose service names and aliases to `NO_PROXY`.
+Runs Docker Engine, Buildx, and Compose inside the microVM without mounting the host Docker socket. `docker compose` adds Compose service names and aliases to `NO_PROXY` automatically.
 
 ```bash
 id=$(sp create --template docker \
@@ -244,26 +256,24 @@ sp exec "$id" -- dev-docker start
 sp exec "$id" -- docker run --rm alpine echo hello
 ```
 
----
-
 ## Multi-VPS pool without Kubernetes
 
-Link Linux VPS hosts with a single binary (`sp`). Worker nodes connect outbound over a parked HTTP/1.1 tunnel, so workers need **no open inbound ports** and work behind NAT.
+Connect multiple Linux hosts with the single `sp` binary. Worker nodes open an outbound HTTP/1.1 tunnel to the gateway, so they need no open inbound ports and work behind NAT.
 
-### Prerequisites on every VPS
+### Prerequisites on every host
 
-1. Build static Linux binaries and systemd units with `make release` (`dist/`), install `sp` to `/usr/local/bin/sp` (or host `dist/` over HTTPS and use `scripts/install.sh` with `SAFEPIT_DOWNLOAD_URL`; see [docs/INSTALL.md](../docs/INSTALL.md)).
-2. Install Firecracker v1.16+ with its `jailer` (requires `/dev/kvm`, root, cgroup v2) or gVisor (`runsc`).
+1. Install the `sp` binary at `/usr/local/bin/sp` from a [GitHub release](https://github.com/Danutu89/safepit/releases), by building `dist/` with `make release`, or with `scripts/install.sh` and `SAFEPIT_DOWNLOAD_URL` ([docs/INSTALL.md](../docs/INSTALL.md)).
+2. Install Firecracker v1.16+ with its `jailer` (needs `/dev/kvm`, root, and cgroup v2) or gVisor (`runsc`).
 3. Place `<data-dir>/vmlinux` and `<data-dir>/templates/<name>/rootfs.ext4` (Firecracker) or `<data-dir>/templates/<name>/rootfs/` (gVisor) on each node.
-4. Check readiness on each host:
+4. Check each host:
 
 ```bash
 sudo sp doctor --data-dir /var/lib/safepit
 ```
 
-### Step 1: Start gateway (+ first node) on VPS 1
+### 1. Start the gateway on VPS 1
 
-Use HTTPS (`--tls=files`, `--tls=acme`, or a TLS reverse proxy) so API keys, join tokens, and node tokens never travel in clear text ([docs/TLS.md](../docs/TLS.md)).
+Enable HTTPS (`--tls=files`, `--tls=acme`, or a TLS reverse proxy) so API keys, join tokens, and node tokens never travel in clear text ([docs/TLS.md](../docs/TLS.md)).
 
 ```bash
 sudo sp server \
@@ -276,17 +286,17 @@ sudo sp server \
   --tls-key /etc/safepit/api.pem
 ```
 
-First start prints an initial API key once (stored hashed in `/var/lib/safepit/safepit.db`). Defaults to SQLite and local disk snapshots.
+The first start prints an API key once and stores its hash in `/var/lib/safepit/safepit.db`. By default, the gateway uses SQLite and local disk snapshots.
 
-### Step 2: Mint a single-use join token on VPS 1
+### 2. Create a single-use join token on VPS 1
 
 ```bash
 sudo sp token create --data-dir /var/lib/safepit --max-uses 1 --ttl 1h
 ```
 
-### Step 3: Join worker nodes on VPS 2..N
+### 3. Join worker nodes on VPS 2..N
 
-Pass the join token via `SAFEPIT_JOIN_TOKEN` (or `--join-token-file` with `install.sh --join`), never as a positional argument.
+Pass the join token through `SAFEPIT_JOIN_TOKEN` (or `--join-token-file` with `install.sh --join`), never as a CLI argument.
 
 ```bash
 # Direct run
@@ -300,9 +310,9 @@ curl -fsSL "$SAFEPIT_DOWNLOAD_URL/install.sh" | sh -s -- \
   --join-token-file /root/safepit-join-token
 ```
 
-The worker exchanges the join token for a per-node token persisted at `/var/lib/safepit-node/node-token` (`0600`) and rotates it automatically (`--node-token-ttl`, default `168h`).
+The worker exchanges the join token for a per-node token saved at `/var/lib/safepit-node/node-token` (`0600`) and rotates it automatically (`--node-token-ttl`, default `168h`).
 
-### Step 4: Verify the pool
+### 4. Verify the pool
 
 ```bash
 # On VPS 1
@@ -316,19 +326,15 @@ sp exec "$id" -- uname -a
 sp rm "$id"
 ```
 
-Optional scaling when needed: same-VPS gateway HA (`--role=gateway --ha --reuse-port` on shared SQLite, [docs/CONFIGURATION.md](../docs/CONFIGURATION.md#gateway-ha-on-one-vps-shared-sqlite)) and S3 snapshots (`--snapshots=s3://...`) for cross-node forks.
+When you need more scale, add same-VPS gateway HA (`--role=gateway --ha --reuse-port` on shared SQLite; [docs/CONFIGURATION.md](../docs/CONFIGURATION.md#gateway-ha-on-one-vps-shared-sqlite)) or shared S3 snapshots (`--snapshots=s3://...`) for cross-node forks.
 
----
+## Status
 
-## Verification status
+🟡 Most examples above ran in CI, on arm64 `runsc`, or on emulated arm64 Firecracker, not yet on bare-metal KVM.
 
-| Example | Status | Notes |
-| --- | --- | --- |
-| Stateless `/mcp`, `/mcp/{id}`, single-sandbox MCP tokens | ✅ / 🟡 | Tested in Go e2e tests (including across two HA gateway replicas) and manually with official TypeScript MCP clients (`v2.6.0`, `v1.32.3`) on `local` runtime. Not yet tested with Claude Code/Cursor/Codex against a bare-metal KVM VPS. |
-| API key policies, named secrets (`sp secret`), `sp firewall` | 🟡 | Tested end to end on `local` runtime (SQLite and Postgres 17); not yet end to end on Firecracker or gVisor. |
-| `coding-agent` (`--secret` and `--agent-auth`) | 🟡 | Tested on real `runsc` (arm64) with placeholder keys + fake API and synthetic sessions; not yet with real accounts, on Firecracker (only SSH, below), or on x86_64. |
-| `desktop` (`sp desktop`) | 🟡 | Tested on real `runsc` (arm64) and emulated arm64 Firecracker; not yet on KVM hardware or x86_64. |
-| Editors over SSH (`sp tunnel`, `sp ssh-config`) | 🟡 | `ssh`, `scp`, `sftp`, `-L`, a terminal, 8 connections at once, the agents in `sh -lc`, a fork and pausing: on real `runsc` (arm64) with both templates ([scripts/ssh-probe](../scripts/ssh-probe)), a connection and a terminal on emulated arm64 Firecracker. VS Code, Cursor, Zed and T3 Code themselves were not run. |
-| `docker` (`dev-docker`, `docker compose` `NO_PROXY`) | 🟡 | Tested on emulated arm64 Firecracker; not yet on KVM hardware or x86_64. |
-| Multi-VPS `sp server` + `sp join` tunnel | 🟡 | Tested across processes on one host and under systemd in a Debian arm64 container (`local` runtime); not yet across separate VPS hosts or `linux/amd64`. |
-| `playwright` and `android-apksim` | ⬜ | Starter specs only; not yet built or verified. |
+- MCP (`/mcp`, `/mcp/{id}`, single-sandbox tokens) passed Go end-to-end tests across HA replicas and manual runs with official TypeScript MCP clients (`v2.6.0`, `v1.32.3`) on `local`. Claude Code, Cursor, and Codex have not been tested against a bare-metal KVM host.
+- API key policies, named secrets (`sp secret`), and `sp firewall` ran end to end on `local` with SQLite and Postgres 17, not yet on Firecracker or gVisor.
+- `sp code`, `coding-agent`, and SSH (`sp tunnel`, `sp ssh-config`) ran on `linux/amd64` Firecracker in CI (`.github/workflows/ci.yml`, `scripts/test-server-ssh.sh`, including all five agent binaries and T3 Code's server) and on arm64 `runsc` ([scripts/ssh-probe](../scripts/ssh-probe)). Real provider accounts, editor GUI apps, and bare-metal KVM were not tried.
+- `desktop` (`sp desktop`) and `docker` (`dev-docker`, `docker compose`) ran on arm64 `runsc` and emulated arm64 Firecracker, not yet on KVM hardware or x86_64.
+- Multi-VPS `sp server` + `sp join` ran across processes on one host and under systemd in a Debian arm64 container (`local`), not yet across separate VPS hosts or `linux/amd64`.
+- ⬜ `playwright` and `android-apksim` are starter specs and have not been built or verified.

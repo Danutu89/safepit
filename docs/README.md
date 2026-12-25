@@ -1,20 +1,42 @@
 # Safepit documentation
 
-## Using Safepit
+New here? Start with [Get started](../README.md#get-started). It takes three commands.
 
-- [Install](INSTALL.md): the installer, systemd units, host preparation, `sp doctor`, a personal server with Tailscale.
-- [Server configuration](CONFIGURATION.md): every `sp server` flag, several gateways on one VPS.
-- [TLS](TLS.md): certificate files, Let's Encrypt, preview certificates.
-- [Tokens](TOKENS.md): join and node tokens, expiry, rotation, revocation.
-- [CLI](CLI.md): `sp login`, `create`, `ls`, `exec`, `cp`, `rm`.
-- [SDKs](SDK.md): TypeScript and Python.
-- [API](API.md): the REST API, MCP and the internal contracts.
+## Use sandboxes
 
-## Working on Safepit
+| Page | What you find there |
+| --- | --- |
+| [CLI](CLI.md) | Every `sp` command, with an example and its options |
+| [Examples](../examples/README.md) | Editors over SSH, agents over MCP, and other setups to copy |
+| [Templates](../templates/README.md) | What a sandbox can start from, and how to build your own |
+| [SDKs](SDK.md) | Create and use sandboxes from TypeScript or Python |
+| [API](API.md) | The REST API and MCP, request by request |
 
-- [Architecture](ARCHITECTURE.md): components, the NIC-less vsock model, runtimes, egress, multi-VPS, k3s.
-- [Development](DEVELOPMENT.md): project layout, build and check commands, dependencies.
-- [Tests](TESTING.md): the test suite, fuzzing, random sequences.
-- [Performance](PERFORMANCE.md): how to measure, a baseline, where the time goes.
-- [Comparison](COMPARISON.md): an older commit measured next to E2B, microsandbox and OpenSandbox.
-- [Roadmap](ROADMAP.md): what works, what has run only against fakes or nested KVM, what is missing.
+## Run a server
+
+| Page | What you find there |
+| --- | --- |
+| [Install](INSTALL.md) | Your own server, the CLI on your computer, Tailscale, upgrades, more servers |
+| [Server configuration](CONFIGURATION.md) | Every `sp server` and `sp join` flag, and several gateways on one server |
+| [TLS](TLS.md) | HTTPS with your own certificate or Let's Encrypt |
+| [Tokens](TOKENS.md) | API keys, join tokens and node tokens: how to make, limit and revoke them |
+
+## Know what you run
+
+| Page | What you find there |
+| --- | --- |
+| [Security](../SECURITY.md) | What Safepit protects against, what it doesn't, and how to report a problem |
+| [Roadmap](ROADMAP.md) | What works, what was only partly tried, and what is missing |
+| [Architecture](ARCHITECTURE.md) | The parts of Safepit and how a request goes through them |
+| [Performance](PERFORMANCE.md) | How fast it is, and how that was measured |
+| [Comparison](COMPARISON.md) | An older version measured next to E2B, microsandbox and OpenSandbox |
+
+## Work on Safepit
+
+| Page | What you find there |
+| --- | --- |
+| [Contributing](../CONTRIBUTING.md) | How to send a change |
+| [Development](DEVELOPMENT.md) | Build and run it from source, project layout, releases |
+| [Tests](TESTING.md) | How to run the tests and the fuzzing |
+
+For language models, [llms.txt](../llms.txt) has the whole reference in one file.

@@ -1,105 +1,64 @@
 # Performance
 
-Where the time of an operation goes, how to measure it, and what to change
-first. The goal is ten times better wherever that is possible, without
-weakening isolation or durability; the last section says where it is not.
+This page shows where Safepit spends time, what already got faster, what is planned next, and how to measure changes. The target is a 10x speedup wherever possible without weakening isolation or durability.
 
-> **The baseline below is provisional.** It was taken while other jobs kept the
-> machine busy. It is good for the shape (what is slow, and why), not for a
-> before/after claim. Take it again on a quiet machine first.
->
-> Firecracker ran only under **emulation** (nested in QEMU without KVM). Its
-> times are not speeds and must not be quoted as such; the counts (bytes, API
-> calls) are exact, and ratios between two emulated runs are hints. Nothing
-> here was measured on x86_64.
->
-> **The Firecracker part of the baseline and of the plan is history.** Since
-> then it ran on nested KVM (arm64) and steps 1, 2, 3 and 10 of the plan were
-> made for it: see [what was done](#done-since-the-baseline).
-> [COMPARISON.md](COMPARISON.md) has a full comparison with other products from
-> **before** those steps, and a few interim numbers from after them.
+## Summary and how far to trust these numbers
 
-## How to measure
+Running a command takes 3.1 ms locally and 6.3 ms in gVisor. Creating a gVisor sandbox takes 64 ms on a quiet machine. On Firecracker, starting from a template snapshot replaced the slow cold boot, and forks now skip the snapshot store.
 
-`cmd/safepit-bench` starts a real `sp` server and drives it over HTTP, as a client
-would. Releases do not contain it.
+Treat the baseline numbers with care:
 
-```sh
-make bench                                         # local runtime, about 3 minutes
-make bench BENCH_OUT=old.json                      # before a change
-make bench BENCH_OUT=new.json BENCH_OLD=old.json   # after it, and compared
-make bench BENCH_FLAGS='-only exec/ -rounds 3'     # a part of it
-bin/safepit-bench run -runtime gvisor -assets DIR -o gv.json   # Linux, root
-bin/safepit-bench run -runtime local -profile DIR              # with pprof profiles
-```
+- The baseline is provisional because other jobs kept the host busy. Re-measure on a quiet machine before claiming a speedup.
+- Baseline Firecracker runs used QEMU emulation without KVM, where `fork+exec` is about 100x slower. Read only their byte counts and ratios, never the wall times.
+- Firecracker improved after the baseline on arm64 nested KVM, completing plan steps 1, 2, 3, and 10 (see [Done since the baseline](#done-since-the-baseline)). [COMPARISON.md](COMPARISON.md) compares other products against an older commit before those changes, plus interim numbers after them.
+- Nothing here ran on x86_64.
 
-With `SAFEPIT_BENCH_POSTGRES` set to a `postgres://` URL, the server uses Postgres
-instead of SQLite. The user in it must be allowed to create databases: every
-round makes one of its own and drops it.
+## Done since the baseline
 
-| group | what it does | local | gVisor | Firecracker | with Postgres |
-|---|---|---|---|---|---|
-| `life` | create, first command, pause, resume, destroy, memory of an idle sandbox | ✔ | ✔ | ✔ | ✔ |
-| `exec` | `true` at 1/10/100 callers, first byte of a stream, 8 MiB of output | ✔ | ✔ | ✔ | ✔ |
-| `files` | write and read 1 KiB, 1 MiB, 64 MiB | ✔ | ✔ | ✔ | |
-| `hibernate` | pause+hibernate and wake, empty and with 100 MB of data | ✔ | ✔ | ✔ | |
-| `fork` | one fork and several at once, empty and with data | ✔ | ✔ | ✔ | |
-| `preview` | a small page through the preview proxy | ✔ | ✔ | ✔ | |
-| `egress` | direct, tunnelled and intercepted HTTPS, new and kept connections | ✔ | ✔ | ✔ | |
-| `control` | get, list and create with 10 to 10,000 sandboxes in the database | ✔ | by name | by name | ✔ |
-| `tunnel`, `direct` | gateway and node as two processes, `sp join` or `--advertise-url` | ✔ | by name | by name | |
+These changes were measured on Firecracker running on arm64 nested KVM on an Apple M4 Pro. See [ARCHITECTURE.md](ARCHITECTURE.md#template-snapshots) for how template snapshots work.
 
-✔ marks the groups that run by default; "by name" ones need `-groups`.
+| what was slow | cause | now |
+|---|---|---|
+| create, 3.5 s | a kernel boot: the log on an emulated serial port, one memory fault per 4 KiB, growing the disk | `quiet`, 2 MiB pages, and no boot at all: a restore of a template snapshot, which belongs to no sandbox |
+| first use of restored memory | each page read from the file at its first use, 4 KiB at a time | the node fills the memory over userfaultfd before the guest runs |
+| ten at once failed | a fixed limit of 15 s for the boot and of 2 s for the environment | `--boot-timeout`, 60 s by default, 30 s for the first call to the agent, and a 504 with the reason |
+| fork, 8 to 13 s | memory and the whole disk, holes included, written into the store and copied out again | no store between them; only the memory pages in use are written, and only the disk blocks that differ from the template's |
+| a real copy of the disk per create on ext4 | no reflinks | up to 8 copies made ahead of time |
+| 64 MiB into a sandbox, 1.9 s | the same page faults, then small vsock buffers and 32 KiB copies in the agent | 2 MiB pages, 1 MiB buffers, 256 KiB copies |
+| small files, 0.5 s | the page faults, not the disk: journal and checksums of the guest's ext4 are still on | 2 MiB pages |
 
-- Every round runs on a server process of its own, in a new data directory. A
-  report keeps every round, the load average, and the machine's own speed
-  (`machine/*`: SHA-256, fork+exec, fsync).
-- `compare` calls a difference only when a Mann-Whitney test over the rounds
-  says so. `gain` compares the medians; `sure` compares the best old round with
-  the worst new one. **A 10x claim needs `sure` ≥ 10.** At least 4 rounds a side
-  are needed; the default is 5.
-- Two comparable reports come from the same machine, one after the other, with
-  the same flags. Look at `machine/*` first: if it moved, the rest did too.
-- `cpu_us_op` is CPU of the `sp` process, `group_cpu_us_op` with its children
-  (`runsc`, the sandbox). `disk_kb_op` is what was written to files,
-  `device_kb_op` what reached the device during the operation. What a stopped
-  gVisor sandbox wrote is read from init's counters, which needs root on the
-  host: in a user namespace it is missing.
+### Small files in gVisor
 
-Micro-benchmarks of the hot paths:
+Workloads that touch many small files take about five times longer in gVisor than in a Firecracker VM. Two measured causes explain it.
 
-```sh
-go test -run '^$' -bench . ./internal/{store,snapshot,runtime,guest,egress}
-```
+First, gVisor's `systrap` platform spins two threads on two cores (the sentry and the guest process) while handing off system calls. A 1-vCPU sandbox gets a quota of one core, so the host throttles it about half the time: 2.3 s of throttling during a 2.4 s run across threads. Giving it a 2-core quota drops the job from 0.66–0.84 s to 0.31–0.44 s.
 
-### Regression guard
+Second, the file work itself is expensive in user space. One third of CPU time goes to process-to-gVisor switches, one third to file operations inside gVisor, and the rest to gVisor's Go runtime. Deleting one file on the overlay costs 38 µs, compared to 6 µs on `tmpfs`.
 
-Wall time on a shared machine is noise, so `go test` checks what does not
-depend on it. The budgets are ceilings: lower them with the change that makes
-something cheaper; raise one only with the reason in the commit.
+The table below shows six-run ranges (in ms) for every gVisor option tested on a busy machine.
 
-| where | what it counts |
+| variant | small files |
 |---|---|
-| `internal/store/budget_test.go` | SQL statements, rows read and writes of each API call, and rows per *other* sandbox |
-| `internal/runtime/budget_test.go` | `runsc` commands, Firecracker API calls, blobs and bytes stored per operation |
-| `internal/node/budget_test.go` | blobs, bytes per byte of data, store listings, connections to the guest |
-| `internal/e2e/budget_test.go` | allocations per request, client to guest and back (not under `-race`) |
+| as it is | 661–839 |
+| `--platform=kvm` | 4608–5217, and a command takes 101 ms |
+| `--systrap-disable-fast-path` | 3366–3569 |
+| `--dcache=20000` | 639–866 |
+| the rootfs as EROFS under a writable overlay | 649–1253, against 674–1406 beside it |
+| a quota of 2 cores for 1 vCPU | 313–437 |
+
+No safe gVisor setting fixes this. Giving a 1-vCPU sandbox two cores would break its CPU limit. If a workload needs faster small-file I/O on gVisor, create the sandbox with 2 vCPUs.
 
 ## Baseline
 
-Product code at `0640a7c`, 2026-12-22, Apple M4 Pro, arm64. Median of 5 rounds,
-± half of the range between them. *Calm* is one earlier round under a lower
-load: closer to the truth, but without a spread. The breakdown in the next
-section uses the calm numbers.
+Taken on 2026-12-22 at commit `0640a7c` on an Apple M4 Pro (arm64). Each main column is the median of 5 rounds, plus or minus half the range across rounds. The *calm* columns come from one earlier run under lower load and are closer to quiet-machine speed, without a spread. A spread above 30% reflects machine load rather than instability in `sp`.
 
-- **macOS**: local runtime, load 16–19 on 14 CPUs (calm: 6–8). `fsync` costs
-  0.04 ms because on macOS it does not wait for the disk.
-- **Linux**: local runtime in an unprivileged container with 2 CPUs. `fsync`
-  1.3 ms.
-- **gVisor**: real `runsc` in a user namespace of an unprivileged container
-  with 3 CPUs, load 6–9 (calm: about 1).
+Environment of each column:
 
-A spread above 30 % says that the machine was busy, not that `sp` is unstable.
+- **macOS**: `local` runtime, load 16–19 on 14 CPUs (calm: 6–8). `fsync` takes 0.04 ms because macOS `fsync` does not flush to disk.
+- **Linux**: `local` runtime in an unprivileged 2-CPU container. `fsync` takes 1.3 ms.
+- **gVisor**: real `runsc` in a user namespace inside an unprivileged 3-CPU container, load 6–9 (calm: about 1).
+
+The table below shows median operation latency (`p50`, in ms) across macOS, Linux, and gVisor.
 
 | p50, ms | macOS | calm | Linux | gVisor | calm |
 |---|---|---|---|---|---|
@@ -128,7 +87,7 @@ A spread above 30 % says that the machine was busy, not that `sp` is unstable.
 | HTTPS, new connection: tunnelled / intercepted | 2.19 / 3.53 | 1.64 / 2.48 | | 11.5 / 9.79 | 5.45 / 9.39 |
 | HTTPS, kept connection: tunnelled / intercepted | 0.21 / 0.25 | 0.17 / 0.21 | | 1.59 / 2.03 | 0.62 / 0.99 |
 
-What does not depend on the load, and so is the best base for a comparison:
+The next table shows bytes written and idle memory per operation. These counts do not depend on CPU load, which makes them the cleanest baseline for comparisons.
 
 | per operation | macOS | Linux | gVisor |
 |---|---|---|---|
@@ -140,11 +99,11 @@ What does not depend on the load, and so is the best base for a comparison:
 | written by 8 (gVisor: 4) forks at once, 100 MB | 1678 MB | 1679 MB | 1713 MB |
 | memory of an idle sandbox | 0.08 MB | | 31 MB |
 
-(a) From the counters of init, read apart: in a user namespace `safepit-bench` may
-not read them, and its own `disk_kb_op` then misses what a sandbox wrote before
-it stopped. As root on a host it counts them.
+(a) Read separately from init's counters. Inside a user namespace, `safepit-bench` cannot read them, so `disk_kb_op` misses what a stopped sandbox wrote. As root on a host, it counts them directly.
 
-**The store**, on the same Linux container, SQLite and Postgres 17:
+gVisor writes about 2x the data size on hibernate and 4x on fork because checkpoints are copied into and out of tar archives.
+
+The next table compares SQLite and Postgres 17 in the same Linux container as database size and concurrency grow.
 
 | | SQLite | Postgres |
 |---|---|---|
@@ -153,108 +112,66 @@ it stopped. As root on a host it counts them.
 | create with 10 / 1000 / 10,000 in the database | 9.6 / 20.9 / 89.6 ms | 10.6 / 22.8 / 87.0 ms |
 | `true`, 1 / 10 / 100 callers | 179 / 215 / 259 per s | 126 / 341 / 739 per s |
 
-**Firecracker, emulated.** On this machine a plain fork+exec is about 100 times
-slower than on its host, so read the bytes and the ratios only. Emulation needs
-more than the 15 s the product gives a VM to start; the runs used a build where
-that limit is 120 s, and a disk of 512 MiB. Nothing else was changed.
+Looking up one sandbox barely slows down at 10,000 rows, but creates and lists slow down linearly. Under 100 concurrent callers with real `fsync`, Postgres reaches nearly 3x SQLite's throughput because it groups commits.
 
-- A create took 20.9 s and wrote 556 MB: the whole 512 MiB disk.
-- With `quiet loglevel=1` on the kernel command line, 10.98 s.
-- Pause 36 ms, resume 65 ms, first command 205 ms.
-- An idle sandbox held 54 MB.
-- A fork of a sandbox with 256 MiB of memory wrote 1.6 GB, and two at once
-  3.2 GB, the same with no data in it as with 50 MB: per fork, the memory
-  written by the VMM and copied into the store, and the disk copied into the
-  store and out of it again.
-- The bytes of a hibernation were not kept from these runs; they are counted
-  against a fake VMM by `internal/runtime/budget_test.go`.
+### Emulated Firecracker baseline
+
+In the emulated QEMU VM, `fork+exec` is about 100x slower than on the host, so only byte counts and ratios are meaningful. Those runs used a 120 s boot limit (instead of the product's old 15 s) and a 512 MiB disk.
+
+- A cold create took 20.9 s and wrote 556 MB (the entire 512 MiB disk). Adding `quiet loglevel=1` cut it to 10.98 s.
+- Pause took 36 ms, resume 65 ms, and first command 205 ms. An idle VM held 54 MB of RAM.
+- Forking a 256 MiB VM wrote 1.6 GB (3.2 GB for two at once), whether empty or holding 50 MB, because memory and the full disk were copied into and out of the store.
+- Hibernation byte counts were not saved from these runs; `internal/runtime/budget_test.go` checks them against a fake VMM.
 
 ## Where the time goes
 
+The breakdown below uses the *calm* baseline numbers.
+
 ### Create
 
-**Firecracker.** Two costs that a user feels:
+On baseline Firecracker, two costs dominated create: booting the kernel (logging to an emulated serial port without `quiet`) and copying the entire `rootfs.ext4` on filesystems without reflinks (XFS or btrfs clone it; ext4 copied 556 MB for a 512 MiB template). Template snapshots and pre-copied disks addressed both.
 
-1. *Kernel boot and the start of the agent*: nearly all of the time under
-   emulation. The boot log goes to an emulated serial port (`console=ttyS0`, no
-   `quiet`); with `quiet loglevel=1` the same create took 10.98 s instead of
-   20.9 s (one emulated run each). How much of that remains on real hardware
-   must be measured there.
-2. *The disk*: the template's `rootfs.ext4` is cloned if the filesystem has
-   reflinks (XFS, btrfs), else copied whole, holes included. Create wrote 556 MB
-   for a 512 MiB template. On ext4, the usual VPS filesystem, that is every
-   create.
+On gVisor, a calm create takes 64 ms. Measured separately under higher load, `runsc create` takes 9–15 ms and `runsc start` takes 17–37 ms. Roughly half the total is the guest-agent starting inside gVisor plus up to 10 ms of polling delay. `sp` itself uses only a few milliseconds.
 
-**gVisor**, 64 ms on a calm machine. Per command, measured apart and under more
-load: `runsc create` 9–15 ms, `runsc start` 17–37 ms (fastest and median). The
-rest, about half, is the guest agent starting inside gVisor, plus up to 10 ms
-lost to the polling interval. `sp` itself uses a few ms: there is little to
-gain in our own code, only by not doing this work while the user waits.
+On `local`, create takes 1.3 ms on macOS (about 30% in SQLite commit) and 9.5 ms on Linux where each `fsync` takes 1.3 ms.
 
-**Local**, 1.3 ms on macOS, about 30 % of it the commit of SQLite. On Linux,
-where one `fsync` takes 1.3 ms, the same create takes 9.5 ms.
-
-**With many sandboxes**, create and fork read *every* sandbox of every tenant to
-count those per node (`activeByNode`): 1.3 ms with an empty database, 30.8 ms
-and 441,000 allocations with 10,000. The heartbeat of each node does the same
-read every 10 s.
+When a database holds many sandboxes, create and fork read every sandbox across all tenants to count active sandboxes per node (`activeByNode`). That grows from 1.3 ms on an empty database to 30.8 ms and 441,000 allocations at 10,000 rows. Every node heartbeat runs the same scan every 10 s.
 
 ### Command
 
-`true` takes 3.1 ms on the local runtime and 6.3 ms in gVisor.
+The table below splits a single `true` command between the user's program and Safepit's overhead.
 
 | part | local (macOS) | gVisor |
 |---|---|---|
 | fork+exec of the command itself | ≈ 2.3 ms | ≈ 4.1 ms (0.5 ms on its host) |
 | everything of ours: gateway, node, guest, usage row | ≈ 0.8 ms | ≈ 2 ms |
 
-Ours is, in order: the agent looking for the program in `PATH` (17 % of CPU),
-the usage `INSERT` before each command (8–13 %), the API key lookup (9 %), and
-the hops. JSON and the hops are cheap in time but not in memory: 200 KB are
-allocated per command, 57 % of it copy buffers, because no `ReverseProxy` has a
-`BufferPool`. Output is copied several times in `sseStream.Write`: 27–40 MB
-allocated for 8 MiB of output.
+`fork+exec` of the guest program dominates single-command latency on both runtimes.
 
-With many callers the limit depends on the disk. On macOS, where a commit is
-almost free, commands wait for the fork lock of the Go process. On Linux they
-also wait for the usage row, committed before each command: at 100 callers
-SQLite, one commit at a time, reached 259 ± 41 % commands per second, and
-Postgres, which groups commits, 739 ± 10 % in the same container.
+Within Safepit's share, CPU time goes to `PATH` lookup in the guest-agent (17%), the usage `INSERT` before each command (8–13%), API key lookup (9%), and HTTP hops. The hops allocate 200 KB per command (57% copy buffers because `ReverseProxy` has no `BufferPool`), and `sseStream.Write` allocates 27–40 MB to stream 8 MiB of output.
 
-### Snapshot, hibernation, wake, fork
+At high concurrency, disk commits become the bottleneck. On macOS, callers serialize on Go's fork lock. On Linux with real `fsync`, callers wait on the usage-row commit: at 100 callers, SQLite reached 259 ± 41% commands/s while Postgres reached 739 ± 10%.
 
-Bytes, not CPU:
+### Snapshot, hibernation, wake, and fork
 
-- **Firecracker** stored the memory and the whole disk: 4096 MiB by default
-  even when the guest wrote nothing, plus all of its memory. The VM stayed
-  paused until the last byte was stored. Now it stores what is in use, and a
-  fork does not pass through the store.
-- **gVisor** writes a checkpoint, then writes it again as a tar in the store; a
-  restore unpacks it into a third copy. A fork of 100 MB of data writes 430 MB,
-  and 65 % of the server's CPU is copying.
-- **local** writes the data twice per fork.
-- Every fork makes a snapshot of its own. Four at once of 100 MB in gVisor
-  write 1.7 GB.
-- Finding a sandbox's blobs walks the *whole* store: 0.7 ms with 10 snapshots,
-  74 ms with 1000. Each destroy and each fork pays it.
-- Loads of a snapshot on Firecracker run one at a time per node (`restoreMu`).
-  That is there for nested KVM, but a real host waits too. The files are
-  prepared in parallel.
-- With S3, parts of 64 MiB are read into memory, hashed for the signature and
-  sent one by one. Read in the code, not measured.
+Data volume, not CPU, drives snapshot and fork latency:
+
+- **Firecracker** originally wrote all guest memory and the entire 4096 MiB disk while keeping the VM paused. It now writes only pages in use, and same-node forks bypass the snapshot store.
+- **gVisor** writes a checkpoint, copies it into a tar archive in the store, and unpacks it into a third copy on restore. Forking 100 MB writes 430 MB and spends 65% of server CPU copying bytes. Four simultaneous 100 MB forks write 1.7 GB.
+- **Local** writes sandbox data twice per fork.
+- **Store scans**: finding a sandbox's blobs scans the entire store, growing from 0.7 ms at 10 snapshots to 74 ms at 1000 on every destroy and fork.
+- **Serialized loads**: Firecracker serializes snapshot loads per node (`restoreMu`) for nested KVM even on bare metal, though file preparation runs in parallel.
+- **S3 parts**: the S3 backend reads 64 MiB parts into memory, hashes them, and uploads them sequentially (observed in code, not measured).
 
 ### Requests that do not touch the sandbox
 
-`GET /v1/sandboxes/{id}` is 0.2 ms, half of it two SQL statements that are
-compiled at each call. Listing is linear and has no pages: 52 ms and 460,000
-allocations for 10,000 sandboxes. The tunnel of `sp join` costs nothing
-measurable compared to `--advertise-url`.
+`GET /v1/sandboxes/{id}` takes 0.2 ms, half spent preparing two SQL statements per call. Listing has no pagination and scans linearly (52 ms and 460,000 allocations for 10,000 sandboxes). The `sp join` tunnel adds no measurable latency over `--advertise-url`.
 
-A preview request makes a new connection to the sandbox each time: 12 % of the
-CPU locally. In gVisor a preview takes 1.8 ms and a small file read, which uses
-a kept connection, 0.6 ms.
+Preview requests open a new connection to the sandbox every time (12% of local CPU). In gVisor, a preview takes 1.8 ms while a small file read over a kept connection takes 0.6 ms.
 
 ### Suspects
+
+What the baseline confirmed or refuted:
 
 | suspect | verdict |
 |---|---|
@@ -268,53 +185,9 @@ a kept connection, 0.6 ms.
 | JSON and proxy hops | small in time, most of the allocations |
 | restores serialized per node | confirmed, Firecracker only |
 
-## Done since the baseline
-
-All on Firecracker, on nested KVM on an Apple M4 Pro. How each part works is in
-[ARCHITECTURE.md](ARCHITECTURE.md#template-snapshots).
-
-| what was slow | cause | now |
-|---|---|---|
-| create, 3.5 s | a kernel boot: the log on an emulated serial port, one memory fault per 4 KiB, growing the disk | `quiet`, 2 MiB pages, and no boot at all: a restore of a template snapshot, which belongs to no sandbox |
-| first use of restored memory | each page read from the file at its first use, 4 KiB at a time | the node fills the memory over userfaultfd before the guest runs |
-| ten at once failed | a fixed limit of 15 s for the boot and of 2 s for the environment | `--boot-timeout`, 60 s by default, 30 s for the first call to the agent, and a 504 with the reason |
-| fork, 8 to 13 s | memory and the whole disk, holes included, written into the store and copied out again | no store between them; only the memory pages in use are written, and only the disk blocks that differ from the template's |
-| a real copy of the disk per create on ext4 | no reflinks | up to 8 copies made ahead of time |
-| 64 MiB into a sandbox, 1.9 s | the same page faults, then small vsock buffers and 32 KiB copies in the agent | 2 MiB pages, 1 MiB buffers, 256 KiB copies |
-| small files, 0.5 s | the page faults, not the disk: journal and checksums of the guest's ext4 are still on | 2 MiB pages |
-
-### Small files in gVisor
-
-A job of many small files takes about five times as long in gVisor as in a
-Firecracker VM. Two causes, both measured:
-
-- **The CPU limit.** gVisor's `systrap` keeps two threads spinning on two
-  cores, its kernel and the process it serves, while they hand each other system
-  calls. A sandbox with 1 vCPU has a quota of one core, so the host stops it
-  about half of the time: 2.3 s in a run of 2.4 s, summed over its threads. With
-  a quota of 2 cores the job takes 0.31–0.44 s instead of 0.66–0.84.
-- **The work itself.** A third of the CPU goes to switching between process and
-  gVisor, a third to files inside gVisor, the rest to its Go runtime. Deleting
-  a file on the overlay costs 38 µs, and 6 on a `tmpfs`.
-
-What was tried, in ms, six runs each on a busy machine:
-
-| variant | small files |
-|---|---|
-| as it is | 661–839 |
-| `--platform=kvm` | 4608–5217, and a command takes 101 ms |
-| `--systrap-disable-fast-path` | 3366–3569 |
-| `--dcache=20000` | 639–866 |
-| the rootfs as EROFS under a writable overlay | 649–1253, against 674–1406 beside it |
-| a quota of 2 cores for 1 vCPU | 313–437 |
-
-Only the last one helps, and it is not a fix: a sandbox that was given one core
-could use two. Whoever wants it can create the sandbox with 2 vCPUs.
-
 ## Plan
 
-Ordered by what a user gains for the risk taken. "Expected" is an estimate from
-the numbers above, not a promise; each step is accepted on its measured `sure`.
+Ordered by user impact relative to risk. "Expected" is an estimate from the baseline, not a promise; each change is accepted only on its measured `sure` ratio.
 
 | # | change | expected | confidence |
 |---|---|---|---|
@@ -329,105 +202,96 @@ the numbers above, not a promise; each step is accepted on its measured `sure`.
 | 9 | Usage rows in group commits | nothing for one caller; up to 2–3x more commands per second at 100 on SQLite with a real `fsync`, as Postgres shows | medium |
 | 10 | **`quiet` done.** `quiet` kernel, readiness by event | cold boot up to 2x (emulated), gVisor create −5 ms on average | medium |
 
-**1. Template snapshot.** The first create of a template on a node boots a
-clean VM, waits for the agent, snapshots it and keeps the result; later creates
-are restores of it. Keyed by template, kernel, Firecracker version, CPU
-template, vCPUs, memory and disk size. Touches `runtime/firecracker.go`, the
-node's create and the guest agent.
-*Isolation*: the VM that is snapshotted never belongs to a tenant and holds no
-environment, token, certificate authority or files. After the restore and
-before the first command it gets its own hostname (today from the kernel
-command line), environment and CA, the clock, and new entropy, as forks do now
-with `/v1/system/sync`; the agent must refuse commands until then. Anything
-random made before the snapshot (seeds, `machine-id`, boot id) would be shared
-by all sandboxes, so there must be none.
-*Durability*: not involved, the snapshot is a cache.
-*Risk*: medium. Needs real KVM to accept. Memory pages are read on first use,
-so the first command is measured together with the create; `userfaultfd` is only
-worth it if those reads show up there.
+Still open, with the most to gain: gVisor checkpoint copies (4), the linear store and SQL scans (5), and holes on S3 (2).
 
-**2. Holes.** `cloneOrCopy` falls back to `io.Copy`. Use
-`SEEK_DATA`/`SEEK_HOLE` there and in the disk store, where a sparse file is
-enough; for S3, store the data extents with their offsets.
-*Isolation*: the same bytes, a hole reads as zeros. *Durability*: S3 needs a
-format version in the manifest, and old snapshots must still restore. *Risk*:
-low for the disk, medium for the S3 format.
+### Step details
 
-**3. Reflinks.** Let the disk store take a file instead of a stream, and clone
-it. For a fork, clone the disk while the VM is paused, resume it, then store
-from the clone.
-*Isolation*: each sandbox still has its own copy-on-write file. *Durability*:
-hibernation must still sync the blobs (`snapshot.Syncer`) before its record is
-written. *Risk*: low. It needs a filesystem with reflinks, so `sp doctor`
-should report it; elsewhere step 2 is what helps.
-
-**4. Fewer copies and snapshots.** Checkpoint into the store's directory and
-restore from it; S3 still streams. Forks that wait for the same source may
-share the next snapshot, since it is taken after all of them were asked for.
-*Isolation*: each fork still gets its own writable copy, clock, entropy and CA;
-a snapshot is shared only by forks of one source and deleted after the last.
-*Durability*: blobs must still appear whole or not at all (rename). *Risk*:
-medium, for the lifetime of the shared snapshot.
-
-**5. Linear work.** `COUNT(*) … GROUP BY` the node with an index, a walk that
-starts at the prefix's directory, and a cursor on `GET /v1/sandboxes`.
-*Isolation, durability*: unchanged. *Risk*: low. Pages must be opt-in, or
-clients that expect the whole list lose sandboxes.
-
-**6. Pool.** Some started sandboxes per template and size wait without an
-owner; create takes one and gives it its identity.
-*Isolation*: used once, never returned to the pool, and the rules of step 1
-apply. Limits, the egress proxy and its policy must be in place before the
-first command. *Durability*: not involved. *Risk*: medium. gVisor fixes the
-hostname, mounts and limits at creation, so what can change afterwards decides
-which creates can use the pool. It costs about 31 MB per waiting gVisor
-sandbox; whether to spend it, and on how many, is the operator's choice, off by
-default. After step 1 Firecracker may not need one (54 MB each).
-
-**7. Memory.** A full snapshot writes all guest memory, mostly zeros in an idle
-VM. Skipping zero pages needs no change in Firecracker. A differential snapshot
-stores only the pages changed since the restore, on top of a base that has to
-be kept.
-*Isolation*: unchanged. *Durability*: with a chain, losing the base loses the
-sandbox, so the base must be counted, synced and never evicted. *Risk*: low for
-zeros, high for chains; chains only if the numbers after 1–3 still ask for it.
-
-**8. Hot path.** Local edits in `gateway`, `node` and `guest`.
-*Isolation*: a pooled buffer must never show one tenant's bytes to another
-(write out only what was read); kept preview connections belong to one sandbox
-and close when it pauses, hibernates or dies. A revoked API key must stop
-working at once, so no cache that only expires with time. *Durability*:
-unchanged. *Risk*: low.
-
-**9. Usage rows.** The row is written before the command runs, so that a crash
-cannot hide usage.
-*Durability*: writing it later would weaken that. Group commit keeps it:
-commands that arrive together share one transaction, and each still waits for
-it. *Risk*: medium. Starting the command while its row is being committed, and
-answering after both, would also save about one `fsync` for a single caller,
-but a crash in between could leave a command that ran and was not recorded.
-That is a choice for the owner of the product, not part of this step.
-
-**10. Boot.** *Risk*: low, but `quiet` hides kernel messages from the log we
-read when a boot fails, so errors have to stay. *Isolation, durability*:
-unchanged. Less useful after step 1, which leaves cold boots only for the first
-create.
+1. **Template snapshot (done).** Boot one clean VM per template and size, snapshot it, and restore it for later creates. The key is the template, kernel, Firecracker version, CPU template, vCPUs, memory, and disk size. The code is in `runtime/firecracker.go`, the node's create, and the guest agent.
+   *Isolation*: the snapshot VM belongs to no tenant and holds no env, token, CA, files, or pre-generated seeds/`machine-id`/boot ID. Before the first command, the restored VM receives its hostname, env, CA, clock, and fresh entropy (as forks do via `/v1/system/sync`), and the agent refuses commands until then.
+   *Durability*: cache only. *Risk*: medium.
+2. **Hole-aware copies (done on disk, pending for S3).** Replace `io.Copy` fallback in `cloneOrCopy` and the disk store with `SEEK_DATA`/`SEEK_HOLE`; store data extents with offsets on S3.
+   *Isolation*: identical bytes (holes read as zeros). *Durability*: S3 needs a manifest format version and backward compatibility with older snapshots. *Risk*: low on disk, medium for S3.
+3. **Reflinks (done for Firecracker forks).** Let the disk store accept files directly for cloning. On fork, clone the disk while paused, resume the source, then upload from the clone.
+   *Isolation*: each sandbox keeps its own copy-on-write file. *Durability*: hibernation must still sync blobs (`snapshot.Syncer`) before writing its record. *Risk*: low; requires a reflink filesystem (which `sp doctor` should report), while step 2 covers ext4.
+4. **Fewer gVisor copies and shared fork snapshots.** Checkpoint directly into and restore from the store directory (S3 still streams). Concurrent forks waiting on the same source share one snapshot taken after all arrived.
+   *Isolation*: each fork gets its own writable copy, clock, entropy, and CA; the shared snapshot is deleted once the last fork completes. *Durability*: blobs must still appear atomically via rename. *Risk*: medium (snapshot lifetime).
+5. **Remove linear work.** Use indexed `COUNT(*) … GROUP BY` in SQL, start blob walks at the prefix directory, and add opt-in cursor pagination to `GET /v1/sandboxes` so existing clients do not silently miss rows.
+   *Isolation and durability*: unchanged. *Risk*: low.
+6. **Warm gVisor pool (not built).** Keep pre-started unowned gVisor sandboxes per template/size and assign identity at create (about 31 MB RAM each, operator opt-in, off by default; Firecracker at 54 MB each may not need one after step 1).
+   *Isolation*: single-use, never returned to the pool; same rules as step 1 plus limits and egress proxy active before first command. *Durability*: not involved. *Risk*: medium because gVisor fixes hostname, mounts, and limits at creation.
+7. **Memory snapshots (zero pages done; chains pending).** Skipping zero pages requires no Firecracker changes. Differential snapshot chains store only changed pages on top of a base snapshot.
+   *Isolation*: unchanged. *Durability*: losing a base breaks every dependent snapshot, so bases must be ref-counted, synced, and pinned. *Risk*: low for zero pages, high for chains (build only if needed after steps 1–3).
+8. **Hot-path allocations and connections.** Local edits in `gateway`, `node`, and `guest`.
+   *Isolation*: pooled buffers must never leak prior tenant bytes (write only bytes read); kept preview connections belong to one sandbox and close on pause, hibernate, or exit; revoked API keys must stop working immediately (no TTL-only cache). *Durability*: unchanged. *Risk*: low.
+9. **Group-committed usage rows.** Usage rows are written before commands run so crashes cannot hide usage. Group commit batches concurrent callers into one transaction while each still waits for commit (starting the command concurrently with the commit would save one `fsync` for a single caller but risks an unrecorded command on crash, which is a product decision outside this step).
+   *Durability*: preserved by group commit. *Risk*: medium.
+10. **Boot (`quiet` done; event readiness pending).** Keep kernel errors visible when boot fails. Less impactful after step 1 since only the first create cold-boots.
+    *Isolation and durability*: unchanged. *Risk*: low.
 
 ### What does not reach 10x
 
-- **A command in a running sandbox.** 4 of the 6 ms in gVisor, and 2.3 of the
-  3.1 ms locally on macOS, are the fork+exec of the user's program. With all of ours at
-  zero it would be 1.3–1.5x faster.
-- **Pause and resume in gVisor.** One `runsc` command of 5–8 ms each. Less
-  only by driving gVisor's control socket ourselves, which ties us to its
-  internals.
-- **Data the user really wrote.** It has to be written once to survive a
-  hibernation. We write it 2–4 times: that factor is all there is to win,
-  except where a reflink shares the blocks.
-- **Transfers.** 64 MiB through files or egress move at 0.1–1 GB/s; the limits
-  are copies in the kernel and in gVisor, TLS and the network. A first HTTPS
-  connection with interception has two handshakes; a kept one is already about
-  ten times faster.
-- **A cold boot.** The first create of a template on a node still boots a
-  kernel.
-- **Small API requests.** 0.2 ms, a good part of it HTTP itself.
+**Commands in a running sandbox.** Four of 6 ms in gVisor (and 2.3 of 3.1 ms on macOS) are the guest program's `fork+exec`. Even zero Safepit overhead would give only 1.3–1.5x.
+
+**gVisor pause and resume.** Each calls `runsc` once, taking 5–8 ms. Avoiding it would mean driving gVisor's internal control socket directly.
+
+**User-written data.** Durable hibernation must write user data at least once. Safepit writes 2–4x today, so only that factor (or reflinks) can be saved.
+
+**Large transfers.** Moving 64 MiB runs at 0.1–1 GB/s, bounded by kernel copies, gVisor, TLS, and the network. New intercepted HTTPS connections pay two TLS handshakes; kept connections are already about 10x faster.
+
+**First cold boot and small API lookups.** The first create of a template on a node still boots a kernel, and a 0.2 ms API lookup is mostly HTTP overhead.
+
+## How to measure
+
+`cmd/safepit-bench` starts a real `sp` server and drives it over HTTP like a real client. Releases do not include it.
+
+Run the benchmark locally or compare before and after a change:
+
+```sh
+make bench                                         # local runtime, about 3 minutes
+make bench BENCH_OUT=old.json                      # before a change
+make bench BENCH_OUT=new.json BENCH_OLD=old.json   # after it, and compared
+make bench BENCH_FLAGS='-only exec/ -rounds 3'     # a subset of scenarios
+bin/safepit-bench run -runtime gvisor -assets DIR -o gv.json   # Linux, root
+bin/safepit-bench run -runtime local -profile DIR              # save pprof profiles
+```
+
+Set `SAFEPIT_BENCH_POSTGRES` to a `postgres://` URL to benchmark Postgres instead of SQLite. That user must be allowed to create databases because every round creates and drops a fresh one.
+
+The table below lists every benchmark group. `✔` marks the groups that run by default; "by name" groups require `-groups`.
+
+| group | what it does | local | gVisor | Firecracker | with Postgres |
+|---|---|---|---|---|---|
+| `life` | create, first command, pause, resume, destroy, memory of an idle sandbox | ✔ | ✔ | ✔ | ✔ |
+| `exec` | `true` at 1/10/100 callers, first byte of a stream, 8 MiB of output | ✔ | ✔ | ✔ | ✔ |
+| `files` | write and read 1 KiB, 1 MiB, 64 MiB | ✔ | ✔ | ✔ | |
+| `hibernate` | pause+hibernate and wake, empty and with 100 MB of data | ✔ | ✔ | ✔ | |
+| `fork` | one fork and several at once, empty and with data | ✔ | ✔ | ✔ | |
+| `preview` | a small page through the preview proxy | ✔ | ✔ | ✔ | |
+| `egress` | direct, tunnelled and intercepted HTTPS, new and kept connections | ✔ | ✔ | ✔ | |
+| `control` | get, list and create with 10 to 10,000 sandboxes in the database | ✔ | by name | by name | ✔ |
+| `tunnel`, `direct` | gateway and node as two processes, `sp join` or `--advertise-url` | ✔ | by name | by name | |
+
+How reports and comparisons work:
+
+- Each round starts a fresh server in a new data directory and records per-round metrics, load average, and host reference operations (`machine/*`: SHA-256, fork+exec, fsync).
+- `compare` reports a difference only when a Mann-Whitney test across rounds passes (at least 4 rounds per side; default 5). `gain` compares medians; `sure` compares the best old round against the worst new round. A 10x claim requires `sure` ≥ 10.
+- Compare only back-to-back reports from the same machine with the same flags. Check `machine/*` first: if the host speed shifted, everything else did too.
+- `cpu_us_op` measures the `sp` process CPU; `group_cpu_us_op` includes child processes (`runsc` and sandboxes). `disk_kb_op` counts file writes, and `device_kb_op` counts writes reaching the block device. Reading stopped-sandbox counters on gVisor requires host root and is omitted in user namespaces.
+
+Run hot-path micro-benchmarks directly with `go test`:
+
+```sh
+go test -run '^$' -bench . ./internal/{store,snapshot,runtime,guest,egress}
+```
+
+### Regression guard
+
+Because wall-clock time is noisy on shared machines, `go test ./...` enforces deterministic resource budgets. Lower a budget when you optimize an operation; raise one only with an explanation in the commit.
+
+| where | what it counts |
+|---|---|
+| `internal/store/budget_test.go` | SQL statements, rows read and writes of each API call, and rows per *other* sandbox |
+| `internal/runtime/budget_test.go` | `runsc` commands, Firecracker API calls, blobs and bytes stored per operation |
+| `internal/node/budget_test.go` | blobs, bytes per byte of data, store listings, connections to the guest |
+| `internal/e2e/budget_test.go` | allocations per request, client to guest and back (not under `-race`) |
+

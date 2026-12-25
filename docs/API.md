@@ -1,61 +1,115 @@
 # API
 
-Three surfaces:
+This page documents Safepit's HTTP and WebSocket endpoints. It covers the public REST API (`/v1/...`), the remote MCP servers (`/mcp` and `/mcp/{id}`), and the internal contracts between gateway, node, and guest-agent at the end.
 
-1. **Public REST API** (`/v1/...`): what SDKs and users call.
-2. **MCP** (`/mcp`, `/mcp/{id}`): what agents call.
-3. **Internal contracts**: gateway ↔ node ↔ guest-agent.
-
-All bodies are JSON unless noted. Errors are `{"error": "message"}` with a
-meaningful HTTP status. Types live in `internal/proto`. A failure inside the
-gateway or the node answers `internal error (ref 1f2e…)`: the cause is in that
-process's log, on the line with the same `ref`.
+All request and response bodies are JSON unless noted. Go wire types live in `internal/proto`. `GET /healthz` is the only unauthenticated route and returns `{"status":"ok","version":"…"}`.
 
 ## Authentication
+
+Send your API key in a header on every request:
 
 ```
 Authorization: Bearer sp_…        (or X-API-Key: sp_…)
 ```
 
-The first start on a new store prints an API key; `sp key create` on the
-gateway host makes more. A key acts as its owner: keys of one owner see the
-same sandboxes and share the quota. A missing, unknown or revoked key answers
-`401`. Revoking (`sp key revoke`) counts from the next request on, on every
-replica, for REST, MCP and token previews; a response, exec or WebSocket that
-is already open goes on until it ends. See [TOKENS.md](TOKENS.md#api-keys).
+The gateway prints an initial API key on its first start with a new store. Run `sp key create` on the gateway host to make more. Keys that belong to the same owner see the same sandboxes and share one quota.
 
-A key can also make a token for [one sandbox](#a-token-for-one-sandbox). That
-one opens the sandbox's MCP endpoint and nothing else: `403` everywhere else.
+A missing, unknown, or revoked key returns `401`. Revoking a key with `sp key revoke` takes effect on the next request across all replicas for REST, MCP, and token previews. Open responses, exec calls, and WebSockets continue until they finish.
 
-TLS, join tokens and node token rotation/revocation are described in
-[TLS.md](TLS.md) and [TOKENS.md](TOKENS.md).
+A key can also mint a [token for one sandbox](#a-token-for-one-sandbox). That token opens only that sandbox's `/mcp/{id}` endpoint and returns `403` everywhere else.
+
+For HTTPS, join tokens, and node token rotation, see [TLS.md](TLS.md) and [TOKENS.md](TOKENS.md#api-keys).
+
+## Errors and limits
+
+Errors return a JSON object with a message:
+
+```json
+{"error": "message"}
+```
+
+When something fails inside the gateway or node, the message is `internal error (ref 1f2e…)`. Find the cause in that process's log by searching for the same `ref`.
+
+| Status | Meaning |
+| --- | --- |
+| `400` | Invalid JSON, field value, path, port, or header |
+| `401` | Missing, invalid, or revoked API key or preview token |
+| `403` | Blocked by API key policy, wrong token scope, or cross-site `Origin` |
+| `404` | Sandbox, file, process, or login profile not found |
+| `409` | State conflict, such as an unroutable fork or missing secret |
+| `410` | Sandbox is `lost` and cannot come back; create a new one |
+| `413` | Request body or file exceeds the size limit |
+| `429` | Rate limit or sandbox quota reached; check `Retry-After` |
+| `500` | Server or node error, such as missing template files on the node |
+| `502` | Node unreachable, token refused by node, or nothing listens on the port |
+| `503` | Node disconnected or database unavailable; safe to retry |
+
+Request body limits are 1 MiB for REST JSON, 8 MiB for MCP, and 64 MiB for files.
+
+Rate limits (`--rate-limit` and `--rate-burst`) apply per API key and return `429` with `Retry-After`. With `--ha`, replicas share a fixed window of `ceil(burst / rate)` seconds (at most one day).
+
+Live sandbox quotas (`--max-sandboxes-per-owner`) apply per owner and exclude `lost` sandboxes. Reaching the quota returns `429` with `Retry-After: 60` on create and fork. With `--ha`, the check runs in one database transaction.
+
+If no tunnel to a node is free, a request waits up to 10 seconds before returning `503`. Revoking the node ends that wait right away. A `502` returns `node unreachable`; check the gateway log for the node address and cause.
+
+## First request
+
+Set `SAFEPIT_API_KEY`, then create a sandbox, run a command, and delete it:
+
+```bash
+# 1. Create a sandbox
+curl -fsS -X POST http://localhost:8080/v1/sandboxes \
+  -H "Content-Type: application/json" \
+  -d '{"template": "base", "timeout_sec": 3600}' \
+  --header "Authorization: Bearer $SAFEPIT_API_KEY"
+```
+
+Copy `id` from the JSON response, then run a command and delete the sandbox:
+
+```bash
+# 2. Run a command (replace <id> with the sandbox id)
+curl -fsS -X POST http://localhost:8080/v1/sandboxes/<id>/exec \
+  -H "Content-Type: application/json" \
+  -d '{"shell": "echo hello from safepit"}' \
+  --header "Authorization: Bearer $SAFEPIT_API_KEY"
+
+# 3. Delete the sandbox
+curl -fsS -X DELETE http://localhost:8080/v1/sandboxes/<id> \
+  --header "Authorization: Bearer $SAFEPIT_API_KEY"
+```
+
+Step 2 returns JSON with the exit code and output:
+
+```json
+{"exit_code": 0, "stdout": "hello from safepit\n", "stderr": "", "duration_ms": 12}
+```
 
 ## Public REST API
 
 ### Sandboxes
 
-| Method | Path | Description |
-| ------ | ---- | ----------- |
-| `POST` | `/v1/sandboxes` | Create. `201` with the sandbox |
-| `GET` | `/v1/sandboxes` | List yours |
-| `GET` | `/v1/sandboxes/{id}` | Get (live state from the node) |
-| `DELETE` | `/v1/sandboxes/{id}` | Destroy. `204` |
-| `POST` | `/v1/sandboxes/{id}/pause` | Pause |
-| `POST` | `/v1/sandboxes/{id}/resume` | Resume (also implicit on any call) |
-| `POST` | `/v1/sandboxes/{id}/fork` | Fork: a new sandbox with a copy of this one's state. `201` |
-| `GET` | `/v1/sandboxes/{id}/egress` | The egress policy in effect, without the values of its credentials |
-| `PUT` | `/v1/sandboxes/{id}/egress` | Replace the egress policy, live. `204` |
-| `PATCH` | `/v1/sandboxes/{id}/egress` | Change only the fields given, live. `200` with the policy, as `GET` |
-| `POST` | `/v1/sandboxes/{id}/mcp-token` | [A token](#a-token-for-one-sandbox) for `/mcp/{id}` of this sandbox only. `201` |
-| `GET` | `/v1/sandboxes/{id}/preview/{port}` | `{"url": "https://3000-<id>.safepit.<domain>/"}` (with `?safepit_token=…` when `preview_auth` is `token`) |
-| `GET` | `/v1/secrets` | The [named secrets](#named-secrets) the key can use, without their values |
-| `GET` | `/v1/auth-profiles` | Your [agent logins](#agent-logins), without the sessions |
-| `POST` | `/v1/auth-profiles/{agent}/login-sandbox` | A sandbox to log in to the agent in. `201` with the sandbox |
-| `POST` | `/v1/auth-profiles/{agent}/commit` | Keep the login made in that sandbox. `204` |
-| `PUT` | `/v1/auth-profiles/{agent}` | Keep a token of `claude setup-token`. `204` |
-| `DELETE` | `/v1/auth-profiles/{agent}` | Delete the login, also from its sandboxes |
+| Method | Path | What it does |
+| --- | --- | --- |
+| `POST` | `/v1/sandboxes` | Create a sandbox (`201`) |
+| `GET` | `/v1/sandboxes` | List sandboxes visible to this key |
+| `GET` | `/v1/sandboxes/{id}` | Get one sandbox (refreshes state from the node; returns stored state if node is offline or sandbox is `lost`) |
+| `DELETE` | `/v1/sandboxes/{id}` | Destroy a sandbox (`204`) |
+| `POST` | `/v1/sandboxes/{id}/pause` | Pause a running sandbox |
+| `POST` | `/v1/sandboxes/{id}/resume` | Resume a paused or hibernated sandbox (any call also resumes it) |
+| `POST` | `/v1/sandboxes/{id}/fork` | Copy a sandbox's state into a new sandbox (`201`) |
+| `GET` | `/v1/sandboxes/{id}/egress` | Read the egress policy (without credential values) |
+| `PUT` | `/v1/sandboxes/{id}/egress` | Replace the egress policy live (`204`) |
+| `PATCH` | `/v1/sandboxes/{id}/egress` | Update given egress fields live (`200`) |
+| `POST` | `/v1/sandboxes/{id}/mcp-token` | Mint a [token for one sandbox](#a-token-for-one-sandbox) (`201`) |
+| `GET` | `/v1/sandboxes/{id}/preview/{port}` | Get `{"url": "https://3000-<id>.safepit.<domain>/"}` (with `?safepit_token=…` when `preview_auth` is `token`) |
+| `GET` | `/v1/secrets` | List [named secrets](#named-secrets) usable by this key |
+| `GET` | `/v1/auth-profiles` | List saved [agent logins](#agent-logins) |
+| `POST` | `/v1/auth-profiles/{agent}/login-sandbox` | Start a temporary sandbox to sign in to an agent (`201`) |
+| `POST` | `/v1/auth-profiles/{agent}/commit` | Save the session from that login sandbox (`204`) |
+| `PUT` | `/v1/auth-profiles/{agent}` | Save a `claude setup-token` value (`204`) |
+| `DELETE` | `/v1/auth-profiles/{agent}` | Delete a login and wipe it from sandboxes (`200`) |
 
-Create request (`proto.CreateSandboxRequest`), every field optional:
+Create request body (`proto.CreateSandboxRequest`). Every field is optional:
 
 ```json
 {
@@ -76,245 +130,29 @@ Create request (`proto.CreateSandboxRequest`), every field optional:
 }
 ```
 
-Without `vcpus` or `memory_mib`, a sandbox gets the size of its template: 1 vCPU
-and 512 MiB for `base`, 2 vCPUs and 2048 MiB for `coding-agent`, 2 vCPUs and
-4096 MiB for `docker`, 4 vCPUs and 8192 MiB for `desktop`, the four the gateway
-knows from the start. A template
-whose files are missing on the chosen node answers `500` with `template "…" is
-not installed on the node`. Without `disk_mib` (128 to 1048576) the disk is 4096
-MiB (20480 for `desktop` and `docker`), and never smaller than the image of the template on
-Firecracker. It is a limit, not a reservation: a node can promise more than it
-has. A node from before this field ignores it. Without `egress`, the policy of
-the API key applies ([below](#policies-of-api-keys)), else the server default
-(`--egress-allow`); with no default, **all outbound traffic is denied**. `timeout_sec` (integer seconds,
-at most 315360000 = 10 years) sets `expires_at` on the sandbox; `0` or no
-field means no expiry, a negative or larger value is `400`. A fork inherits
-its parent's `expires_at`: the same moment, not a new period, and none if the
-parent has none. The gateway reaper
-(`--reaper-interval`, default 30 s) destroys expired sandboxes through the
-normal delete path, recording `destroy` and `egress_bytes` usage events. A
-create or a fork is given up after 30 minutes; a record still `creating` 5
-minutes later was left by a gateway that died, and the reaper removes it the
-same way, together with its VM. A `lost` sandbox is removed 24 hours after it
-was found lost, or when it expires if that comes first.
-`preview_auth` is `"public"` (default) or `"token"`; any other value is
-`400`. The template `desktop` takes only `"token"`, also its default: whoever opens
-that preview controls the sandbox. Also
-`400` is a `metadata` key or value with a NUL character.
-`agent_auth`, for example `["codex"]`, names the coding agents that start logged in
-([below](#agent-logins)).
+| Field | Default and rules |
+| --- | --- |
+| `template` | `"base"`. Seeded templates are `base`, `coding-agent`, `docker`, and `desktop`. Missing template files on the chosen node return `500` with `template "…" is not installed on the node`. |
+| `vcpus`, `memory_mib` | From the template: `base` gets 1 vCPU / 512 MiB, `coding-agent` gets 2 / 2048 MiB, `docker` gets 2 / 4096 MiB, `desktop` gets 4 / 8192 MiB. |
+| `disk_mib` | 4096 MiB (20480 MiB for `desktop` and `docker`). Range: 128 to 1048576. On Firecracker, never smaller than the template image. |
+| `timeout_sec` | `0` or omitted means no expiry. Max `315360000` (10 years). Negative or larger values return `400`. |
+| `env` | Extra environment variables merged into commands. |
+| `metadata` | String key-value labels. A NUL byte in any key or value returns `400`. |
+| `preview_auth` | `"public"` (default) or `"token"`; other values return `400`. `desktop` defaults to `"token"` and rejects `"public"`. |
+| `egress` | Defaults to the API key's policy, then the server default (`--egress-allow`). With no default, **all outbound traffic is denied**. |
+| `agent_auth` | Coding agents that start signed in, such as `["codex"]` ([below](#agent-logins)). |
 
-Setup limits and errors: per-API-key rate limiting (`--rate-limit`,
-`--rate-burst`) answers `429` with a `Retry-After` header; the per-owner
-live sandbox quota (`--max-sandboxes-per-owner`) answers `429` on create
-and fork when reached, with `Retry-After: 60`; `lost` sandboxes do not count. With `--ha` both are enforced in the shared store
-across gateway replicas (quota in one transaction; rate limit as a shared
-fixed window of `ceil(burst / rate)` seconds, at most a day). Cross-node fork with non-shared snapshot stores (or
-no same-`cpu_template` node with capacity) answers `409`; so does a create or
-fork whose sandbox was deleted before it finished starting. Invalid or
-missing credentials answer `401`; a missing/invalid preview token or cookie
-answers `401` on the preview host. A JSON body over 1 MiB (8 MiB for MCP)
-answers `413`. A node that is registered but cannot be reached, or does not
-accept the gateway's token (for the moments until it registers again), answers `502`
-with `node unreachable` (its address and the cause are only in the gateway's
-log); a node that is not connected, or a database that does not answer, `503`:
-retry those. A request that finds no free tunnel to its node waits up to 10 s
-for one, and gets the `503` at once if the node is revoked meanwhile. Using a
-`lost` sandbox answers `410`; do not retry, make a new one.
+Disk quota notes: `disk_mib` is a limit (`Spec.DiskMiB`), not a reservation, so a node can overcommit disk. At Firecracker boot, the guest grows its root filesystem to match (`safepit.resize=1` on the kernel cmdline). On gVisor, the same quota limits writes. A node older than this field ignores it.
 
-`EgressPolicy` fields, all optional. `PUT /v1/sandboxes/{id}/egress` replaces
-the whole policy: a field left out takes its default, not the value it had, so
-an update without `block_private` goes back to what the node does by default.
-`PATCH` keeps what the request leaves out, so the allowlist can be changed
-without sending the credentials again; a list it does give replaces the old one:
+Expiry, forks, and cleanup:
 
-| Field | Meaning |
-| ----- | ------- |
-| `allow_domains` | Exact hosts or addresses, `*.suffix` wildcards or `*`. Empty = deny all. International names are written, here and in requests, in their ASCII form (`xn--...`); an address with an IPv6 zone is always refused |
-| `credentials` | `{domain, header, value}` headers injected for matching hosts (the host value overwrites anything the sandbox sent; it never enters the VM). HTTPS to these hosts goes through the proxy's own certificate, see [below](#hosts-with-credentials). Sent only over https: a plain `http://` request to such a host answers `403`, unless `upgrade_https` lists the host or the credential itself has `"allow_http": true`. `{"secret": "name"}` instead takes domain, header and value from a [named secret](#named-secrets) |
-| `block_private` | Refuse destinations resolving to private, loopback, link-local or multicast addresses (DNS is pinned to the vetted IP). **On unless the policy says `false`**; missing or `null` means on, except on a node started with `--egress-allow-private`, where it means off (`true` is on there too). `false` opens private addresses only: loopback, link-local, cloud metadata and the node's own addresses (public ones too, so also a gateway on the same machine) stay refused, except on the `local` runtime |
-| `upgrade_https` | Host patterns (same syntax as `allow_domains`): a plain `http://host/...` request through the proxy is sent upstream as `https://`, with credentials injected. Lets SDKs use an `http://` base URL without trusting the proxy's certificate |
-| `intercept_tls` | Gives the sandbox the proxy's CA even while it has no credentials. Not needed with them: they do that themselves, `false` doesn't turn it off, and `GET` then says `true`. Hosts without credentials are never intercepted |
+- A fork inherits its parent's exact `expires_at` timestamp (not a fresh duration) and `preview_auth` setting.
+- A cross-node fork returns `409` if nodes do not share a snapshot store or if no node with the same `cpu_template` has free capacity. A create or fork deleted before it finishes starting also returns `409`.
+- The gateway reaper (`--reaper-interval`, default 30 s) deletes expired sandboxes and records `destroy` and `egress_bytes` usage events.
+- Create and fork time out after 30 minutes. A record still `creating` 5 minutes later (left by a crashed gateway) is cleaned up by the reaper along with its VM.
+- A `lost` sandbox record is removed 24 hours after it was detected, or earlier if it expires first.
 
-A refused request gets `403` with the reason in the body and in
-`X-Safepit-Egress-Reason` (the only part a client sees of a refused `CONNECT`),
-next to `X-Safepit-Egress: denied`. For a private address the reason says that the
-owner of the sandbox can allow it with `"block_private": false`.
-
-`GET` and `PATCH` answer with these fields, except that a credential has only
-its `domain`, `header` and `allow_http`: a value can be set, never read back.
-Changes to one sandbox take turns, across replicas too. If the node doesn't take
-the new policy the request fails and the old one stays. `GET` works while the
-node is offline; it and `PATCH` answer `409` when the policy isn't on record (the
-sandbox was made before the gateway kept policies, or its credentials were
-encrypted with another cluster secret): `PUT` a whole policy to set it.
-
-#### Hosts with credentials
-
-A credential turns the interception of its hosts on by itself: a `CONNECT` to one
-is answered with a certificate signed by a CA of that sandbox only, and the
-request inside gets the header and goes on over TLS. Hosts without credentials
-stay tunnels that nobody reads. At a host with credentials:
-
-- only HTTPS works: no ssh and no WebSocket (`Upgrade` is dropped);
-- the keys the sandbox itself sends are removed: the usual authentication
-  headers, and `api_key`, `apikey`, `api-key` and `access_token` in the query (at
-  Google also `key` and `oauth_token`). Cookies and the body are not touched;
-- the value is replaced with `*` where the answer repeats it. An answer
-  compressed with anything but gzip is a `502`; the proxy asks for none.
-  [SECURITY.md](../SECURITY.md#intended-not-vulnerabilities) says what this
-  doesn't catch.
-
-The node writes the CA certificate to
-`/etc/safepit/ca.pem` through the guest files API after the guest is up (and
-rewrites it on restore/fork/live policy update) and adds
-`NODE_EXTRA_CA_CERTS=/etc/safepit/ca.pem` and `SAFEPIT_CA_CERT=/etc/safepit/ca.pem` to
-the sandbox env. The guest also adds the CA to the system trust store, so tools
-that read only that one accept the intercepted hosts too; an image without a
-trust store is left alone. Python's `requests` and `httpx` read neither: set
-`REQUESTS_CA_BUNDLE` and `SSL_CERT_FILE` to the system's bundle for them.
-
-### Policies of API keys
-
-A key without a policy may do anything with its owner's sandboxes. A key **with**
-one is restricted, for example because an agent holds it. The operator sets it with
-[`sp key create` or `sp key set`](CLI.md#limits-of-an-api-key), on the server; no
-request can change it:
-
-| Field | Meaning |
-| ----- | ------- |
-| `egress` | The most its sandboxes may reach, and what they get when the create request has no `egress`. Missing = the server default (`--egress-allow`) |
-| `secrets` | Names of the [secrets](#named-secrets) its sandboxes may use. They get all of them when the create request has no `egress` |
-| `max_concurrent` | How many live sandboxes made with the key there may be, paused and hibernated ones included, `lost` ones not. `0` = no limit of its own. The quota of the owner applies too |
-| `idle_pause_sec` | Pause its sandboxes after that long without a call, instead of the node's `--idle-timeout`. `0` = the node's |
-| `idle_delete_sec` | Delete them for good after that long without a call. `0` = never. At least `idle_pause_sec` |
-| `max_ttl_sec` | The longest `timeout_sec`, and the one a create request without it gets. `0` = no limit |
-
-- It sees only the sandboxes it created itself, forks included. The others,
-  even of the same owner, answer `404` and are not in the list. The owner's keys
-  without a policy see them all.
-- A create request may ask for less than the key allows. Asking for more is `403`
-  and nothing is started. *More* is any host pattern that the key's patterns don't
-  cover (`*.example.com` covers `example.com`, `a.example.com` and `*.b.example.com`;
-  `example.com` covers only itself), `"block_private": false` when the key doesn't
-  say `false`, a secret the key wasn't given, or a credential sent by value: such a
-  key can only name secrets.
-- `PUT` and `PATCH` on `/egress` may only narrow what the sandbox has **now**. What
-  such a key gave up it can't take back; a key without a policy can.
-- A fork is `403` if the source has more than the key allows, which happens after
-  someone else widened it.
-- A `timeout_sec` over `max_ttl_sec` is `403`. A fork expires with its source, or
-  `max_ttl_sec` from now if that is sooner.
-- *Idle* counts from the end of the last call. Running background processes also
-  count as activity, so a sandbox with a forgotten dev server is never idle:
-  `max_ttl_sec` is what ends that one. Only a paused or hibernated sandbox is
-  deleted for being idle, also one that was paused by request.
-- Forks made with the key get the key's own idle limits; forks made with a key
-  without a policy keep those of the source.
-- A changed `max_concurrent` applies at once, the rest to sandboxes made afterwards.
-- Over `max_concurrent`, create and fork answer `429` with `Retry-After: 60`.
-- If the stored policy can't be read, for example because a newer version wrote a
-  field this one doesn't know, the key answers `403` to everything.
-
-### Named secrets
-
-A named secret is a value the operator keeps on the server for the hosts it is
-for, so that who creates sandboxes, person or agent, uses it without having it. It
-belongs to an owner and has a name, a value and one or more destinations: a domain
-(`api.example.com` or `*.example.com`, never `*`), a header, and how the value is
-written there (as it is, `Bearer`, `Basic`). The value is stored encrypted, bound
-to all of these: a destination can't be changed without giving the value again.
-**No endpoint and no MCP tool creates, changes or shows the value of a secret**;
-that is done on the server, with [`sp secret`](CLI.md#secrets).
-
-`GET /v1/secrets` lists the ones the key can use: a key with a policy sees only its
-own `secrets`. One that can't be read (the cluster secret was changed) is left out,
-and the gateway logs it:
-
-```json
-[
-  {
-    "name": "github",
-    "bindings": [{"domain": "api.github.com", "header": "Authorization"}],
-    "env": ["GH_TOKEN"]
-  }
-]
-```
-
-- A sandbox made without `egress` by a key with `secrets` has all of them, also
-  through `/mcp`. A secret doesn't open its domains: they must be in
-  `allow_domains`.
-- A request with an `egress` of its own names the ones it wants, as
-  `"credentials": [{"secret": "github"}]`, on create, `PUT` and `PATCH`, and gets
-  it for all its destinations. `domain`, `header` and `value` next to `secret`
-  are a `400`. `allow_http` is only for keys without a policy.
-- A key with a policy can name only its own `secrets`, others are `403` whether
-  they exist or not. A key without a policy can name any secret of its owner.
-- The variables in `env` hold a placeholder (`sp-proxy-managed`, unless the secret
-  has its own) in every sandbox that has the secret, forks and restored ones
-  included, so that programs that want a key start. The proxy puts the value in the
-  header. Named with `PUT` or `PATCH` on a live sandbox, the secret sets them for
-  the processes started afterwards; taken away, it leaves the placeholder behind,
-  which opens nothing. A node older than this feature doesn't set them.
-- A create request whose `env` has a variable of one of its secrets is a `400`: it
-  likely holds the real value, and everything in `env` gets into the sandbox and
-  its snapshots.
-- Two secrets that set the same header for the same host, or different placeholders
-  in one variable, can't be together: `400`. A key whose own `secrets` clash like
-  this must name the one it wants on every create.
-- If a secret doesn't exist or can't be read (the cluster secret was changed), the
-  request answers `409` with its name and nothing is started.
-- A changed value is used by sandboxes made afterwards, forks made with a key with
-  a policy included. A live sandbox keeps the old one until a key without a policy
-  names the secret again with `PATCH`. In the same way, deleting a secret takes
-  nothing from the sandboxes that have it.
-
-### Agent logins
-
-The session of a coding agent (`claude`, `codex`, `opencode`, `agy`) that its owner
-logged in to with a subscription, for the sandboxes that name it in `agent_auth`.
-[`sp agent`](CLI.md#sp-agent) uses these routes. They need a key without a policy;
-other keys and tokens for one sandbox get `403`. No route and no MCP tool gives a
-session back.
-
-`GET /v1/auth-profiles`:
-
-```json
-[
-  {
-    "agent": "codex",
-    "exclusive": true,
-    "sandboxes": ["sbt3jxrsdak64o2nvl"],
-    "created_at": "2026-12-21T19:03:19Z",
-    "updated_at": "2026-12-21T21:40:02Z"
-  }
-]
-```
-
-- To log in: `login-sandbox` makes a `coding-agent` sandbox that expires in 10
-  minutes and reaches only the hosts of the agent. Run the login of the agent there
-  in a [terminal](#terminal), then `commit` with `{"sandbox_id": "…"}`, and delete
-  the sandbox. `commit` is a `409` while the agent isn't logged in there.
-- `PUT` takes `{"setup_token": "…"}`, only for `claude`; an API key is a `400`.
-- `DELETE` answers `{"wiped": [...], "failed": [...]}`: the sandboxes that were
-  logged out, and those that may still have the session. It is a `404` without a
-  login, and a `409` while a sandbox has an `exclusive` one, unless `?force=true`.
-- An `exclusive` login works in one sandbox at a time: another create with it is a
-  `409` until that sandbox is deleted. A create is a `404` without a login, and a
-  `409` if the gateway can't read it (the cluster secret was changed) or if the node
-  is too old for `agent_auth`.
-- The hosts of the agent are added to `allow_domains`. Its traffic is never
-  intercepted, so a credential for one of these hosts is a `400`, on create and on a
-  live change.
-- A sandbox with `agent_auth` can't be forked: `409`.
-
-Every sandbox's Firecracker rootfs is copied from its template and truncated
-to a per-sandbox disk quota (`Spec.DiskMiB`, default 4096 MiB); there is no
-create-request field for it yet, so the default always applies. At boot the
-guest grows its root filesystem to that size (`safepit.resize=1` on the kernel
-cmdline). On gVisor the same quota limits what the sandbox writes.
-
-Sandbox (`proto.Sandbox`):
+Sandbox response (`proto.Sandbox`):
 
 ```json
 {
@@ -331,41 +169,151 @@ Sandbox (`proto.Sandbox`):
 }
 ```
 
-`state_reason` is there only when the state is `lost` and the node said why.
-`expires_at` is omitted when the sandbox never expires. `idle_pause_sec` and
-`idle_delete_sec` are there when the key that made it [has them](#policies-of-api-keys). `preview_auth` is
-`public` or `token` (forks inherit the parent's setting). `agent_auth` lists the
-agents it was given a [login](#agent-logins) for, if any.
+Optional fields on `proto.Sandbox`:
 
-States: `creating`, `running`, `paused`, `hibernated`, `lost`, `error`,
-`destroyed`. New ones may be added: clients should accept a state they do not
-know. Ids are `sb` + 16 characters of `[a-z2-7]` (DNS-safe, no `-`).
+- `state_reason`: present only when `state` is `lost` and the node reported why.
+- `expires_at`: omitted when the sandbox never expires.
+- `idle_pause_sec` and `idle_delete_sec`: present when set by the API key's policy.
+- `agent_auth`: lists the agents attached at create time, if any.
 
-`hibernated` survives a restart of the node, if it has a persistent data
-directory; the next call resumes the sandbox, as always.
+Sandbox IDs are `sb` followed by 16 characters from `[a-z2-7]` (DNS-safe, no hyphens).
 
-`lost` means that the sandbox is no longer on its node: its processes and
-files are gone, and it does not come back. That happens
+States are `creating`, `running`, `paused`, `hibernated`, `lost`, `error`, and `destroyed`. Clients should accept unknown state strings so new states do not break them.
 
-- when the node restarts, to sandboxes that were running or paused, and to a
-  hibernated one whose record or snapshot the node no longer has or can't read;
-- when the sandbox ends by itself. `state_reason` then says why: `it ran out of
-  memory (<size> MiB)`, `its node ran out of memory` or `it stopped by itself`
-  (it was shut down from the inside, or its runtime crashed).
+A `hibernated` sandbox survives a node restart when the node has a persistent data directory, and resumes on the next call.
 
-A lost sandbox can still be read, listed and deleted; exec, files, pause, resume, fork,
-egress, previews and MCP tools answer `410` with
-`sandbox <id> was lost: <state_reason>`, or `its node restarted without it` when
-there is no reason. A `lost` usage event
-says when it was found; the `destroy` event follows when the record is
-removed. A node that is only offline loses nothing: its sandboxes keep their
-state and answer `503` until it is back. The gateway learns of the loss from
-the node's register or next heartbeat; in the seconds until then a call can
-still get the node's own `404`.
+A `lost` sandbox is gone from its node and cannot come back. This happens when a node restarts (for running or paused sandboxes, or hibernated ones whose snapshot or record is missing) or when a sandbox exits on its own. In the second case, `state_reason` is `it ran out of memory (<size> MiB)`, `its node ran out of memory`, or `it stopped by itself`.
+
+You can still get, list, and delete a `lost` sandbox. Every other operation returns `410` with `sandbox <id> was lost: <state_reason>` (or `its node restarted without it` when no reason is known). A `lost` usage event is recorded when the loss is discovered, followed by `destroy` when the record is deleted. An offline node loses nothing: its sandboxes keep their state and return `503` until it reconnects. The gateway discovers losses on the node's next register or heartbeat; during the seconds before that, calls may return the node's `404`.
+
+### Egress policy
+
+`PUT /v1/sandboxes/{id}/egress` replaces the whole policy (`204`). Any omitted field resets to its default, so omitting `block_private` restores the node default.
+
+`PATCH /v1/sandboxes/{id}/egress` changes only the fields you send and returns the updated policy (`200`). Sending an empty object `{}` returns `400`. Passing a list replaces the old list.
+
+`GET /v1/sandboxes/{id}/egress` returns the current policy (`allow_domains`, `block_private`, `upgrade_https`, `intercept_tls`, and each credential's `domain`, `header`, and `allow_http`). Credential values are never returned.
+
+| Field | What it does |
+| --- | --- |
+| `allow_domains` | Allowed exact hosts, IPs, `*.suffix` wildcards, or `*`. Empty denies all outbound traffic. |
+| `credentials` | Headers injected by the host proxy (`{domain, header, value}` or `{"secret": "name"}`). |
+| `block_private` | Blocks private, loopback, link-local, and multicast IPs. On by default. |
+| `upgrade_https` | Host patterns whose plain `http://host/...` proxy requests go upstream as `https://` with credentials injected. |
+| `intercept_tls` | Installs the proxy CA even without credentials. Hosts without credentials are never intercepted. |
+
+Details on these fields:
+
+- Write international domains in ASCII (`xn--...`). IPv6 zone addresses are always refused.
+- Inline credentials overwrite anything the sandbox sent and never enter the VM. Named secrets (`{"secret": "name"}`) pull domain, header, and value from the server ([below](#named-secrets)).
+- Credentials go out over HTTPS only. A plain `http://` request to a credentialed host returns `403` unless `upgrade_https` matches or `"allow_http": true` is set. `upgrade_https` lets SDKs use an `http://` base URL without trusting the proxy CA.
+- DNS is pinned to the vetted IP. Omitting `block_private` (or setting `null`) keeps it on, unless the node runs with `--egress-allow-private`. Setting `false` opens private IPs only; loopback, link-local, cloud metadata, and the node's own addresses stay blocked except on `local`.
+- Credentials turn on CA installation by themselves (`"intercept_tls": false` does not turn it off, and `GET` returns `true`).
+
+A blocked request receives `403` with the reason in the body and in the `X-Safepit-Egress-Reason` header (alongside `X-Safepit-Egress: denied`). For private IPs, the reason notes that the owner can set `"block_private": false`.
+
+Policy updates on one sandbox are serialized across gateway replicas. If the node rejects an update, the request fails and the previous policy stays active. `GET` works even while the node is offline. Both `GET` and `PATCH` return `409` if no policy is on record (for example, an older sandbox or a changed cluster secret); send a full `PUT` to reset it.
+
+#### Hosts with credentials
+
+Adding a credential turns on TLS interception for its matching hosts. On `CONNECT`, the proxy signs a leaf certificate with a per-sandbox CA, injects the header, and forwards upstream over TLS. Hosts without credentials remain untouched TCP tunnels.
+
+On intercepted hosts:
+
+- Only HTTPS works. SSH and WebSockets (`Upgrade` headers) are blocked.
+- Auth headers sent by the sandbox are stripped, along with `api_key`, `apikey`, `api-key`, and `access_token` query parameters (plus `key` and `oauth_token` on Google hosts). Cookies and request bodies are not touched.
+- If a response echoes the credential value, the proxy replaces it with `*`. The proxy requests uncompressed responses; anything compressed with a codec other than gzip returns `502`. See [SECURITY.md](../SECURITY.md#intended-not-vulnerabilities) for what redaction does not cover.
+
+After boot (and after restore, fork, or live policy update), the node writes the CA certificate to `/etc/safepit/ca.pem`, installs it in the system trust store if one exists, and sets `NODE_EXTRA_CA_CERTS=/etc/safepit/ca.pem` and `SAFEPIT_CA_CERT=/etc/safepit/ca.pem`. Python's `requests` and `httpx` ignore both; point `REQUESTS_CA_BUNDLE` and `SSL_CERT_FILE` at the system bundle for them.
+
+### Policies of API keys
+
+An API key without a policy has full control over its owner's sandboxes. A key with a policy is restricted, which makes it safe to hand to an agent. Operators set policies on the server with [`sp key create` or `sp key set`](CLI.md#limits-of-an-api-key); no API call can change them.
+
+| Field | What it limits |
+| --- | --- |
+| `egress` | Maximum allowed egress and default egress when a create request omits `egress` (falls back to `--egress-allow`). |
+| `secrets` | [Named secrets](#named-secrets) the key may use. All of them attach when a create request omits `egress`. |
+| `max_concurrent` | Max live sandboxes created by this key (including paused and hibernated, excluding `lost`). `0` = no per-key cap. Owner quota still applies. |
+| `idle_pause_sec` | Pause idle sandboxes after this many seconds instead of the node's `--idle-timeout`. `0` = node default. |
+| `idle_delete_sec` | Permanently delete paused or hibernated sandboxes after this many seconds idle. `0` = never. Must be at least `idle_pause_sec`. |
+| `max_ttl_sec` | Longest allowed `timeout_sec` and default when omitted. `0` = no limit. |
+
+Rules for restricted keys:
+
+- A restricted key sees only sandboxes it created (including its forks). Other sandboxes of the same owner return `404` and do not appear in lists. Unrestricted keys of the owner see everything.
+- A create request may ask for less than the key allows; asking for more returns `403` and creates nothing. *More* means any host pattern not covered by the key (`*.example.com` covers `example.com`, `a.example.com`, and `*.b.example.com`; `example.com` covers only itself), `"block_private": false` when the key blocks private IPs, a secret not granted to the key, or any inline credential value.
+- `PUT` and `PATCH` on `/egress` can only narrow the sandbox's current policy. Once narrowed, a restricted key cannot widen it back (an unrestricted key can).
+- Forking returns `403` if the source has wider egress than the key allows.
+- `timeout_sec` above `max_ttl_sec` returns `403`. A fork expires with its source or `max_ttl_sec` from now, whichever comes first.
+- Idle time counts from the end of the last call. Running background processes count as activity, so `max_ttl_sec` is what bounds a sandbox running a server. Idle deletion removes only paused or hibernated sandboxes (including manually paused ones).
+- Forks made with a restricted key inherit that key's idle limits; forks made with an unrestricted key keep the source's limits.
+- Updating `max_concurrent` applies right away (`429` with `Retry-After: 60` when exceeded). Other policy changes apply to new sandboxes.
+- If a stored policy cannot be parsed (for example, written by a newer server version), the key returns `403` to every request.
+
+### Named secrets
+
+A named secret stores a credential value encrypted on the server and binds it to specific destinations: one or more domains (`api.example.com` or `*.example.com`, never `*`), a header name, and a format (`raw`, `Bearer`, `Basic`). Destinations are encrypted together with the value so they cannot be redirected without re-entering the value.
+
+**No REST endpoint or MCP tool creates, updates, or reveals secret values.** Manage them on the server with [`sp secret`](CLI.md#secrets).
+
+`GET /v1/secrets` returns the secrets your key can use (restricted keys see only their granted `secrets`; secrets that cannot be decrypted after a cluster secret change are omitted and logged):
+
+```json
+[
+  {
+    "name": "github",
+    "bindings": [{"domain": "api.github.com", "header": "Authorization"}],
+    "env": ["GH_TOKEN"]
+  }
+]
+```
+
+How named secrets work in sandboxes:
+
+- Creating a sandbox without `egress` using a key with `secrets` attaches all of them (including through `/mcp`). A secret does not allow its domains by itself; list them in `allow_domains`.
+- To select specific secrets in a custom `egress` block (on create, `PUT`, or `PATCH`), pass `"credentials": [{"secret": "github"}]`. Sending `domain`, `header`, or `value` alongside `secret` returns `400`. `allow_http` is allowed only for unrestricted keys.
+- Restricted keys can reference only their granted `secrets` (others return `403`). Unrestricted keys can reference any secret of their owner.
+- Each variable in `env` gets a placeholder (`sp-proxy-managed` by default) in the sandbox, including forks and restores, while the proxy injects the real value. Adding a secret live via `PUT` or `PATCH` sets placeholders for later processes; removing it leaves the placeholder behind. Older nodes do not set placeholders.
+- Passing a secret's `env` variable in create's `env` returns `400` to stop real keys from entering the sandbox or its snapshots.
+- Two secrets setting the same header on the same host, or different placeholders for the same variable, clash (`400`). A key with clashing `secrets` must pick one explicitly on create.
+- A missing or unreadable secret returns `409` with its name and creates nothing.
+- Updating a secret applies to new sandboxes and forks made by restricted keys. Running sandboxes keep the old value until an unrestricted key re-applies the secret with `PATCH`. Deleting a secret does not affect running sandboxes.
+
+### Agent logins
+
+Agent logins store a subscription session for a coding agent (`claude`, `codex`, `opencode`, `agy`) so sandboxes naming it in `agent_auth` start signed in. [`sp agent`](CLI.md#sp-agent) wraps these routes. They require an unrestricted API key (restricted keys and single-sandbox tokens get `403`). No route or MCP tool returns the raw session.
+
+`GET /v1/auth-profiles` lists saved profiles:
+
+```json
+[
+  {
+    "agent": "codex",
+    "exclusive": true,
+    "sandboxes": ["sbt3jxrsdak64o2nvl"],
+    "created_at": "2026-12-21T19:03:19Z",
+    "updated_at": "2026-12-21T21:40:02Z"
+  }
+]
+```
+
+Login flow and limits:
+
+1. Call `POST /v1/auth-profiles/{agent}/login-sandbox` to create a `coding-agent` sandbox (10-minute lifetime, egress restricted to that agent's hosts).
+2. Run the agent's interactive login in a [terminal](#terminal), then call `POST /v1/auth-profiles/{agent}/commit` with `{"sandbox_id": "…"}` (`409` if the agent is not logged in yet) and delete the sandbox.
+3. For `claude` without a browser, you can call `PUT /v1/auth-profiles/claude` with `{"setup_token": "…"}` from `claude setup-token` (an API key returns `400`).
+
+Additional rules:
+
+- `DELETE /v1/auth-profiles/{agent}` returns `200` with `{"wiped": [...], "failed": [...]}`. It returns `404` if no login exists, and `409` while a sandbox holds an `exclusive` login unless `?force=true` is passed.
+- An `exclusive` login can be used by only one sandbox at a time (a second create returns `409`). Create also returns `404` without a saved login, and `409` if the profile cannot be decrypted or the chosen node is too old for `agent_auth`.
+- The agent's domains are added to `allow_domains` automatically. Its traffic is never intercepted, so adding a credential for one of those hosts returns `400` on create and live updates.
+- Sandboxes with `agent_auth` cannot be forked (`409`).
 
 ### Exec
 
-`POST /v1/sandboxes/{id}/exec` (`proto.ExecRequest`):
+Run a command inside a sandbox with `POST /v1/sandboxes/{id}/exec` (`proto.ExecRequest`):
 
 ```json
 {
@@ -380,41 +328,26 @@ still get the node's own `404`.
 }
 ```
 
-**JSON** (default): waits and answers `proto.ExecResult`:
+The whole request body, including UTF-8 `stdin`, is capped at 1 MiB (`413` above that). For larger or binary input, upload a file first and redirect it (`cmd < file`).
+
+With `user`, the command inherits that user's groups, `HOME`, `USER`, and `LOGNAME` (`env` still overrides them) and defaults `cwd` to their home directory. An unknown user returns `400`, and `user` returns `400` on the `local` runtime (which runs as the server user). Older guest-agents ignore `user` and run as `root`; rebuild the image to use it.
+
+#### Buffered JSON response (default)
+
+Waits for the command to finish and returns `proto.ExecResult`:
 
 ```json
 {"exit_code": 0, "stdout": "…", "stderr": "", "duration_ms": 812, "timed_out": false}
 ```
 
-With `user`, the command has that user's groups, `HOME`, `USER` and `LOGNAME`
-(`env` still wins), and without `cwd` it starts in their home, or in the
-sandbox workdir if they have none. A name the sandbox doesn't have answers
-`400`, and so does `user` on the local runtime, where everything runs as the
-user of the server. A sandbox with a guest-agent from before this field
-ignores it and runs the command as root: rebuild the image first.
+- Output is capped at 8 MiB per stream. Excess output is dropped and `truncated: true` is set.
+- A timed-out command returns `timed_out: true` and `exit_code: -1`. A command that failed to start returns `exit_code: -1` with the reason in `error`. Those three fields are omitted otherwise.
+- Commands running longer than 20 seconds start the `200` response early and emit a blank line every 20 seconds to detect disconnected clients, followed by the final JSON object. Standard JSON parsers skip leading whitespace. Under 20 seconds, the response has `Content-Length` and no blank lines, and a lost connection returns `502`.
+- HTTP `200` does not mean the command succeeded; check `exit_code`. **A response body that ends without a complete JSON object is a failure**, even with status `200`: the connection to the sandbox dropped (for example, it was deleted or forked on gVisor) and the command may have partially or fully run.
 
-Output is capped at 8 MiB per stream: over it, the rest is dropped and the
-answer has `truncated: true` (the SSE stream has no such limit). A command that
-times out has `timed_out: true`, `exit_code: -1`; one that could not start has
-`exit_code: -1` and the reason in `error`. The three fields are omitted
-otherwise.
+#### Streaming response (SSE)
 
-A command that runs for more than 20 s gets its answer started before it ends:
-the `200` and the headers after 20 s, with a blank line then and every 20 s, and
-the object last. JSON allows blank lines before a value, so a parser that is
-given the whole body skips them. They find out that the client is gone. The
-status says nothing about the command, only `exit_code` in the body does. **A
-body that ends without the whole object is a failure**, also with a `200`: the
-connection to the sandbox was lost, for example because it was deleted, or
-forked on gVisor, and the command may have run, in part or in full. In the first
-20 s that is a `502`, and an answer has a `Content-Length` and no blank lines.
-
-The whole request body is at most 1 MiB, `stdin` included, and `stdin` is
-UTF-8 text (it is a JSON string). A larger body answers `413`. For more, or
-for binary input, upload a file and redirect it (`cmd < file`).
-
-**SSE** (`Accept: text/event-stream`): streams `proto.ExecEvent`s as they
-happen:
+Send `Accept: text/event-stream` to stream `proto.ExecEvent` messages with no 8 MiB output cap:
 
 ```
 event: stdout
@@ -427,288 +360,192 @@ event: exit
 data: {"type":"exit","exit_code":1}
 ```
 
-A timeout, a client that goes away and `kill` end the process group and, in a
-sandbox, everything its processes started, also in sessions of their own
-(`su user -c …`, `setsid -w …`). A daemon whose parents have all exited isn't
-theirs anymore and goes on until the sandbox stops.
+Event types are `stdout`, `stderr`, `error` (failed to start or timed out), and `exit` (last; `exit_code` is omitted when `0`). Every 20 seconds the server sends an SSE comment (`: ping`) to detect dead clients.
 
-What a command leaves behind when it ends by itself (`server &`) goes on for as
-long as the sandbox exists. Destroying the sandbox ends it: a VM or a container
-takes everything along, and the local runtime, whose processes run directly on
-the machine, kills the process group of every command, `background` or not,
-also when the sandbox is paused. On the local runtime this misses a process
-that moved to another session or group: on macOS every one (`setsid`, a shell
-with `set -m`, a detached spawn), on Linux only a daemon whose parents have all
-exited. Stop such a process yourself.
+#### Background processes and cleanup
 
-Event types: `stdout`, `stderr`, `error` (could not start, timeout),
-`exit` (last). `exit_code` is omitted when it is `0`. Every 20 s there is also
-a comment, `: ping`, which SSE readers skip: it finds out that the client is
-gone while the command is quiet.
+Set `"background": true` to launch a detached process group and return immediately with its PID: `{"exit_code": 0, "stdout": "", "stderr": "", "pid": 4242, "duration_ms": 0}` (`exit_code` is not final yet; check `procs`). If it fails to start, `pid` is omitted, `exit_code` is `-1`, and `error` explains why. Output logs go to the guest-agent state directory. Running background processes prevent auto-pause.
+
+| Method | Path | What it returns |
+| --- | --- | --- |
+| `GET` | `/v1/sandboxes/{id}/procs` | `[{"pid", "cmd", "started_at", "running", "exit_code"}]` |
+| `POST` | `/v1/sandboxes/{id}/procs/{pid}/kill` | Sends `SIGKILL` to the process group and descendant sessions (`su user -c …`, `server &`). Returns `200` with the process (`running` may briefly still be `true`), `404` if not tracked, or `400` if `{pid}` is not decimal |
+| `GET` | `/v1/sandboxes/{id}/status` | `{"in_flight", "background", "uptime_ms", "last_activity", "version"}` |
+
+Timeout, client disconnect, and `kill` terminate the process group and any child sessions it spawned inside a sandbox (`su user -c …`, `setsid -w …`). A daemon whose parents all exited lives until the sandbox stops.
+
+Processes left behind by a command that exited normally (`server &`) keep running until the sandbox is destroyed. Destroying a VM or container stops everything. On the `local` runtime, stopping or pausing kills each command's process group, but misses processes that moved to another session or group (on macOS: `setsid`, `set -m`, detached spawns; on Linux: daemons whose parents exited) — stop those yourself.
 
 ### Terminal
 
-`GET /v1/sandboxes/{id}/pty` is a WebSocket to a command in a real terminal.
-Authentication is the same header as everywhere; the token of one sandbox's MCP
-endpoint is refused. Without the WebSocket headers it answers `426`, and `501`
-when the sandbox's template has a guest-agent from before terminals.
+`GET /v1/sandboxes/{id}/pty` opens a WebSocket connected to an interactive PTY. Authentication uses the normal API key header (single-sandbox MCP tokens are refused). Missing WebSocket headers return `426`, and an older guest-agent returns `501`.
 
-The first message is text, `proto.PTYStartRequest`:
+The first message from the client is JSON text (`proto.PTYStartRequest`):
 
 ```json
 {"cmd": ["claude"], "shell": "", "cwd": "", "env": {"K": "V"}, "user": "", "rows": 40, "cols": 120, "term": "xterm-256color"}
 ```
 
-`cmd` or `shell`, or neither for the login shell; `user` as in exec. Every
-later message, in both directions, is binary and holds one frame: a type byte,
-the length of the payload as 4 bytes (big-endian) and the payload.
+Pass `cmd`, `shell`, or neither (for a login shell). `user` works like in exec. Every subsequent message in either direction is a binary frame: 1 type byte, 4-byte big-endian payload length, and payload.
 
-| Type | From | Payload |
-| ---- | ---- | ------- |
-| `0x01` input | client | at most 64 KiB |
-| `0x02` output | server | at most 64 KiB; stdout and stderr together. An empty one every 20 s finds out that the client is gone |
-| `0x03` resize | client | rows and columns, 2 bytes each, big-endian |
-| `0x04` exit | server | the exit code, 4 bytes, big-endian; 128 + the signal when one ended it. Last |
-| `0x05` error | server | UTF-8 text: it could not start, or some of its output was lost. Last |
+| Type | Direction | Payload |
+| --- | --- | --- |
+| `0x01` input | client → server | Up to 64 KiB |
+| `0x02` output | server → client | Up to 64 KiB (stdout and stderr combined); empty frame every 20 s checks liveness |
+| `0x03` resize | client → server | Rows and columns, 2 bytes each (big-endian) |
+| `0x04` exit | server → client | 4-byte big-endian exit code (`128 + signal` if signaled); last frame |
+| `0x05` error | server → client | UTF-8 error text (failed to start or dropped output); last frame |
 
-When the connection ends the command gets a `SIGHUP`, then is killed, with what
-it started. The sandbox doesn't pause while a terminal is open.
+Closing the WebSocket sends `SIGHUP` and then kills the command and its children. An open terminal keeps the sandbox from auto-pausing.
 
 ### TCP tunnel
 
-`GET /v1/sandboxes/{id}/tunnel/{port}` is a WebSocket to `127.0.0.1:{port}`
-inside the sandbox (what `sp tunnel` and SSH use). Authentication and refusals
-are those of the terminal; a port that isn't 1 to 65535 in digits is `400`, a
-port nobody listens on `502` (the guest connects before the `101`), and a
-guest-agent from before tunnels `501`. A paused or hibernated sandbox resumes,
-and doesn't pause while the tunnel is open. The API key is checked again every
-30 s: once revoked, the tunnel closes (code `1008`, reason "the API key was
-revoked").
+`GET /v1/sandboxes/{id}/tunnel/{port}` opens a WebSocket bridged to `127.0.0.1:{port}` inside the sandbox (used by `sp tunnel` and SSH). Auth and WebSocket errors match `/pty`: invalid ports (not decimal 1–65535) return `400`, closed ports return `502` before the `101` upgrade, and older guest-agents return `501`.
 
-Every message, both ways, is binary and holds one frame as above:
+Opening a tunnel resumes a paused or hibernated sandbox and keeps it awake while connected. The gateway re-checks the API key every 30 seconds and closes the tunnel if revoked (close code `1008`, reason `"the API key was revoked"`).
 
-| Type | From | Payload |
-| ---- | ---- | ------- |
-| `0x10` data | both | at most 64 KiB |
-| `0x11` end | both | empty: this side sends nothing more (a half-close, as TCP's FIN) |
-| `0x12` error | server | UTF-8 text: the connection to the port failed. Last |
+Messages are binary frames in the same 5-byte header format as `/pty`:
 
-The tunnel is over once both sides sent their end; the server then closes the
-WebSocket normally. A client that closes it before ends the connection to the
-port.
+| Type | Direction | Payload |
+| --- | --- | --- |
+| `0x10` data | both | Up to 64 KiB |
+| `0x11` end | both | Empty half-close (like TCP `FIN`) |
+| `0x12` error | server → client | UTF-8 error text; last frame |
 
-Between the guest-agent and the gateway (`POST /v1/tcp/{port}` below) there are
-two more, which a client never sees: every 20 s the guest sends `0x13` ping
-(empty) and the gateway answers `0x14` pong (empty). After 60 s without a pong
-the guest closes the tunnel: a connection that died without a word, as a fork
-on gVisor does to the open ones of its source, would otherwise keep the sandbox
-from pausing for ever.
+The WebSocket closes normally after both sides send `0x11`. Closing it earlier drops the TCP connection.
 
-**Background** (`"background": true`): starts the process in its own
-process group, detached from the request, and answers an `ExecResult` with
-its pid immediately:
-`{"exit_code": 0, "stdout": "", "stderr": "", "pid": 4242, "duration_ms": 0}`
-(`exit_code` says nothing yet; follow it in `procs`). If it could not start
-there is no `pid`, `exit_code` is `-1` and `error` has the reason. Its output goes to a log in the agent's state dir. Background
-processes keep the sandbox from auto-pausing.
-
-| Method | Path | Description |
-| ------ | ---- | ----------- |
-| `GET` | `/v1/sandboxes/{id}/procs` | `[{"pid", "cmd", "started_at", "running", "exit_code"}]` |
-| `POST` | `/v1/sandboxes/{id}/procs/{pid}/kill` | SIGKILL to the process group and to what it started in other sessions (`su user -c …`), also when the process itself has exited and left others behind (`server &`). `200` with the process as in `procs` (`running` may still be `true`: it is reaped right after); `404` if it is not a background process; `400` if `{pid}` is not a decimal number |
-| `GET` | `/v1/sandboxes/{id}/status` | `{"in_flight", "background", "uptime_ms", "last_activity", "version"}` |
+Between guest-agent and gateway (`POST /v1/tcp/{port}`), the guest sends `0x13` ping every 20 seconds and the gateway answers `0x14` pong (clients never see these). After 60 seconds without a pong, the guest closes the tunnel so dead connections (such as after a gVisor fork) do not keep the sandbox awake forever.
 
 ### Files
 
-| Method | Path | Body / answer |
-| ------ | ---- | ------------- |
-| `GET` | `/v1/sandboxes/{id}/files?path=/a/b.txt` | raw bytes (`application/octet-stream`). The file mode is not returned: use `files/list` |
-| `PUT` | `/v1/sandboxes/{id}/files?path=/a/b.txt[&mode=0755]` | raw bytes in; `{"path", "size"}` out. Parents are created; the write is atomic. `mode` is octal, at most `0777` (no setuid or setgid: use `chmod` through exec). A path that can't be used (a file as a parent, a name too long) is a `400` |
-| `DELETE` | `/v1/sandboxes/{id}/files?path=/a` | removes a file or a tree. `204` |
+| Method | Path | Request / response |
+| --- | --- | --- |
+| `GET` | `/v1/sandboxes/{id}/files?path=/a/b.txt` | Raw bytes (`application/octet-stream`); use `files/list` to read the mode |
+| `PUT` | `/v1/sandboxes/{id}/files?path=/a/b.txt[&mode=0755]` | Raw bytes in; `{"path", "size"}` out. Atomic write; creates parent dirs. `mode` is octal up to `0777` (no setuid/setgid; use `chmod` via exec). Invalid paths return `400` |
+| `DELETE` | `/v1/sandboxes/{id}/files?path=/a` | Deletes a file or directory tree (`204`) |
 | `GET` | `/v1/sandboxes/{id}/files/list?path=/a` | `[{"name", "path", "size", "mode", "is_dir", "mod_time"}]` |
 
-Relative paths are relative to the sandbox workdir. Paths cannot escape
-the sandbox root. Max file size through the API: 64 MiB, `413` above it.
-Only regular files are read and written: a directory, pipe, socket or device
-answers `400`.
+Relative paths resolve from the sandbox workdir and cannot escape the sandbox root. Files are capped at 64 MiB (`413` above that). Only regular files can be read or written; directories, pipes, sockets, and devices return `400`.
 
 ### Preview: `*.safepit.<domain>`
 
-A server listening on port `P` inside sandbox `ID` is reachable at:
+An HTTP server listening on port `P` inside sandbox `ID` is reachable at:
 
 ```
 https://P-ID.safepit.<domain>/any/path?query
 ```
 
-The gateway recognizes the host, forwards to the sandbox's node, which
-forwards over vsock 10002 to the guest-agent, which proxies to
-`127.0.0.1:P` inside the sandbox. Streaming responses (SSE, chunked) and
-WebSocket upgrades are flushed through end to end (direct mode and the
-outbound tunnel). The path and query reach the server exactly as sent
-(`//`, `..` and `%2F` included). The `Host` header is preserved, so dev servers that check
-it (Vite `allowedHosts`) need the preview domain allowed.
+The gateway routes the host to the sandbox's node, over vsock port 10002 to the guest-agent, and to `127.0.0.1:P` inside the sandbox. Streaming responses (SSE, chunked) and WebSockets pass through in both direct and tunnel modes. Raw paths (`//`, `..`, `%2F`) and the `Host` header are preserved; dev servers that check `Host` (such as Vite `allowedHosts`) must allow the preview domain.
 
-Previews are public by URL when `preview_auth` is `"public"` (the default;
-the sandbox id is unguessable). With `preview_auth: "token"`,
-`GET /v1/sandboxes/{id}/preview/{port}` returns
-`{"url": "https://…/?safepit_token=…"}` where the token is
-`<key id>.<signature>`: the id of the API key that made the request and the
-base64url of `HMAC-SHA256(gateway secret, id + ":" + port + ":" + key id)`.
-The URL works until that API key is revoked; one made with a
-[token for one sandbox](#a-token-for-one-sandbox), until that token ends. Visiting the preview host
-with a valid `safepit_token` sets an `HttpOnly`, `SameSite=Lax` cookie scoped
-to that preview host (`Secure` on https), then redirects to the URL
-without the token. Subsequent requests (and WebSocket upgrades) need that
-cookie; a missing or invalid token/cookie, or one made with a key that was
-revoked since, answers `401`. With the cookie, only pages of the same sandbox (any
-of its ports) may send requests: to a browser all previews are one site, so the
-page of another sandbox could otherwise use it, and a WebSocket has no CORS. An
-`Origin` from elsewhere answers `403`. The app inside the
-sandbox never receives that cookie or token; its own cookies and query pass
-unchanged. The gateway secret comes from `--preview-secret` / `SAFEPIT_PREVIEW_SECRET`, or is generated once
-into `<data-dir>/preview-secret` (mode 0600) and never logged. The MCP
-`get_preview_url` tool returns the same token URL.
+Access control:
 
-Port 22 has no preview. Its host answers `400`, the same for every sandbox and
-token, also for one that doesn't exist; `GET /v1/sandboxes/{id}/preview/22`
-answers `400` and `get_preview_url` fails. sshd would take the requests for
-failed logins and refuse everybody for a while. SSH goes through the
-[TCP tunnel](#tcp-tunnel).
+- With `preview_auth: "public"` (the default), anyone with the unguessable URL can open it.
+- With `preview_auth: "token"`, `GET /v1/sandboxes/{id}/preview/{port}` and the MCP `get_preview_url` tool return `{"url": "https://…/?safepit_token=…"}`. The token is `<key id>.<signature>`, where `<signature>` is base64url `HMAC-SHA256(gateway secret, id + ":" + port + ":" + key id)`.
+- Visiting the URL sets an `HttpOnly`, `SameSite=Lax` cookie scoped to that preview host (`Secure` on HTTPS) and redirects to strip the query parameter. Later requests and WebSockets require that cookie (`401` if missing, invalid, or minted by a revoked key or expired single-sandbox token).
+- With the cookie, requests carrying an `Origin` from another sandbox or site return `403` (browsers treat all previews as one site, and WebSockets have no CORS). The sandbox app never sees the cookie or `safepit_token`.
+- The gateway signing secret comes from `--preview-secret` / `SAFEPIT_PREVIEW_SECRET`, or is generated once in `<data-dir>/preview-secret` (`0600`) and never logged.
 
-A port nobody listens on answers `502` with `preview: nothing listening on
-port P`; a sandbox that can't be reached, `502` with `sandbox unreachable` and
-a reference to find the cause by in the node's log.
+Port 22 has no preview (`400` on the preview host, on `GET /v1/sandboxes/{id}/preview/22`, and on `get_preview_url`, regardless of whether the sandbox exists). Use the [TCP tunnel](#tcp-tunnel) for SSH instead.
 
-DNS: one wildcard record `*.safepit.<domain>` → gateway, one wildcard
-certificate. Locally, `*.safepit.localhost` resolves to 127.0.0.1 in most
-browsers: `http://3000-<id>.safepit.localhost:8080/`.
+If nothing listens on port `P`, preview returns `502` with `preview: nothing listening on port P`. If the sandbox is unreachable, it returns `502` with `sandbox unreachable` and a log reference.
+
+DNS needs one wildcard record `*.safepit.<domain>` pointing at the gateway and one wildcard certificate. Locally, `*.safepit.localhost` resolves to `127.0.0.1` in most browsers (`http://3000-<id>.safepit.localhost:8080/`).
 
 ## MCP: `/mcp` and `/mcp/{id}`
 
-Two remote MCP servers (Streamable HTTP transport, protocol `2026-07-28`):
+Safepit serves two stateless Streamable HTTP MCP endpoints (protocol `2026-07-28`):
 
-| URL | For | Tools |
-| --- | --- | ----- |
-| `/mcp` | an agent that manages its own sandboxes; configured once | `create_sandbox`, `list_sandboxes`, `fork_sandbox`, `stop_sandbox`, and the five below with a `sandbox_id` |
-| `/mcp/{id}` | an agent that is given one sandbox made by somebody else | `exec`, `read_file`, `write_file`, `list_files`, `get_preview_url` |
+| URL | Use case | Tools |
+| --- | --- | --- |
+| `/mcp` | An agent that creates and manages its own sandboxes | `create_sandbox`, `list_sandboxes`, `fork_sandbox`, `stop_sandbox`, plus the five below with a `sandbox_id` argument |
+| `/mcp/{id}` | An agent scoped to one existing sandbox | `exec`, `read_file`, `write_file`, `list_files`, `get_preview_url` |
 
-Every `POST` carries one JSON-RPC 2.0 message and gets one JSON answer;
-notifications get `202`. Auth is the same API key; `/mcp/{id}` also takes a
-[token for that sandbox](#a-token-for-one-sandbox).
+Each `POST` carries one JSON-RPC 2.0 message and gets one JSON response (`202` for notifications). Both endpoints accept an API key; `/mcp/{id}` also accepts a [token for one sandbox](#a-token-for-one-sandbox).
 
 ```bash
 claude mcp add --transport http safepit https://api.safepit.example.com/mcp \
   --header "Authorization: Bearer sp_…"
 ```
 
-Give an agent a key [with a policy](#policies-of-api-keys). A key without one
-lets it use, copy and delete every sandbox of the key's owner, with any network
-access the REST API accepts.
+Give agents an API key [with a policy](#policies-of-api-keys). An unrestricted key lets an agent use, fork, and delete every sandbox of that owner with any egress policy.
 
-**No tool reads or changes the egress policy, credentials or limits, on either
-URL.** An agent can be talked into anything by a page it reads, so those are set
-from outside: on the key, in `POST /v1/sandboxes`, or live with
-`PUT /v1/sandboxes/{id}/egress`. A sandbox made through `/mcp` gets the policy
-and limits of the key, and a fork never has more than the key allows.
+**No MCP tool reads or changes egress policies, credentials, or limits.** Sandboxes created through `/mcp` inherit the API key's policy and limits, and forks can never exceed them. Set or update policies outside MCP (on the key, in `POST /v1/sandboxes`, or with `PUT /v1/sandboxes/{id}/egress`).
 
 ### A token for one sandbox
 
-An API key opens `/mcp/{id}`, but also everything else the key may do. To give an
-agent one sandbox and nothing more, make it a token:
+Mint a token that opens `/mcp/{id}` for one sandbox and nothing else:
 
 ```text
 POST /v1/sandboxes/{id}/mcp-token
 ← 201 {"id": "key_…", "token": "sp_…", "sandbox_id": "…"}
 ```
 
-The token goes in the same header as an API key. It is shown once; the gateway
-keeps only its hash.
+Pass the token in the same auth header as an API key. It is shown once; only its hash is stored.
 
-- It opens `/mcp/{id}` of that sandbox. Another sandbox answers `404`; `/mcp` and
-  the REST API answer `403`, so it can't make another token either.
-- It ends when the sandbox is deleted, when the key it was made with is revoked,
-  or when it is revoked itself: `sp key revoke <id>`, with the `id` above. From
-  then on it answers `401`. It has no expiry of its own; the sandbox's
-  `timeout_sec` is one.
-- It acts as the key it was made with: same owner, same rate limit, and a policy
-  put on the key later applies to it too.
-- A key with a policy can make one only for the sandboxes it created. A `lost`
-  sandbox answers `410`.
-- A fork needs its own token.
+- It works only on `/mcp/{id}` for that sandbox. Other sandboxes return `404`; `/mcp` and all REST routes return `403`.
+- It stops working when the sandbox is deleted, when the parent API key is revoked, or when you run `sp key revoke <id>` (returns `401`). It has no separate expiry beyond the sandbox's `timeout_sec`.
+- It inherits the parent key's owner, rate limit, and any policy added to that key later.
+- Restricted keys can mint tokens only for sandboxes they created. A `lost` sandbox returns `410`. Forks need their own tokens.
+- No MCP tool can mint a token.
 
-No MCP tool makes one: an agent doesn't get to hand out access.
+### Stateless protocol
 
-### Stateless
+There is no session state and no required handshake, so any gateway replica can handle any request. `Mcp-Session-Id` is ignored and never sent. `GET` and `DELETE` return `405`.
 
-There is no handshake and no session. Every request says which protocol it
-speaks and is answered on its own, so any gateway replica can take any request
-and nothing is lost when one restarts. An `Mcp-Session-Id` header is ignored
-and never sent. `GET` and `DELETE` answer `405`: there is no stream to open and
-no session to end.
+Supported methods are `server/discover`, `tools/list`, and `tools/call`. Each `2026-07-28` request puts its protocol version and client capabilities in `params._meta` and mirrors routing fields in headers:
 
-Methods: `server/discover`, `tools/list`, `tools/call`. A request carries, in
-`params._meta`, the protocol version and the client's capabilities, and repeats
-in its headers what a proxy may want to route by:
-
-| Header | Must equal |
-| ------ | ---------- |
+| Header | Must match |
+| --- | --- |
 | `MCP-Protocol-Version` | `params._meta["io.modelcontextprotocol/protocolVersion"]` |
 | `Mcp-Method` | `method` |
-| `Mcp-Name` (`tools/call` only) | `params.name`, as it is or as `=?base64?…?=` |
+| `Mcp-Name` (`tools/call` only) | `params.name` (plain or `=?base64?…?=`) |
 
-| Refused | HTTP | JSON-RPC code |
-| ------- | ---- | ------------- |
-| a header missing, repeated or different from the body | 400 | `-32020` |
-| another protocol version; `data.supported` lists the ones to use | 400 | `-32022` |
-| no version or capabilities in `params._meta` | 400 | `-32602` |
-| an `id` that is not a string or an integer | 400 | `-32600` |
-| unknown method | 404 | `-32601` |
-| unknown tool | 200 | `-32602` |
-| wrong arguments, or a tool that failed | 200 | none: a result with `isError: true` and the reason as text |
+| Error case | HTTP | JSON-RPC code |
+| --- | --- | --- |
+| Missing, repeated, or mismatched routing header | `400` | `-32020` |
+| Unsupported protocol version (`data.supported` lists valid ones) | `400` | `-32022` |
+| Missing version or capabilities in `params._meta` | `400` | `-32602` |
+| `id` is not a string or integer | `400` | `-32600` |
+| Unknown method | `404` | `-32601` |
+| Unknown tool | `200` | `-32602` |
+| Bad arguments or tool failure | `200` | none (`isError: true` with text reason) |
 
-A request with an `Origin` header of another host gets `403`, before the key is
-looked at. Authentication errors (`401`) are the ones of the REST API, and on
-`/mcp/{id}` so are those of the sandbox (`404`, `503`).
+Requests with a cross-host `Origin` header return `403` before auth runs. Auth (`401`) and sandbox (`404`, `503`) errors match the REST API.
 
-**Older clients** (`2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`) use
-the same URL: a request without a version in `params._meta` is served the old
-way, with `initialize` and `ping` too. `initialize` is answered but not
-required, and opens no session. Asked for a version not in this list, it
-answers `2025-11-25`. JSON-RPC errors then come with HTTP `200`.
+Older clients (`2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`) use the same URLs without a version in `params._meta`. `initialize` and `ping` are supported (no session is created; unknown requested versions negotiate `2025-11-25`), and JSON-RPC errors return HTTP `200`.
 
 ### Tools of `/mcp`
 
-| Tool | Arguments | Result text |
-| ---- | --------- | ----------- |
-| `create_sandbox` | `template`, `timeout_sec`, `metadata`, all optional as in `POST /v1/sandboxes` | the sandbox, as JSON |
-| `list_sandboxes` | – | `{"sandboxes": [...]}`: those the key may use |
-| `fork_sandbox` | `sandbox_id` (required), `metadata` | the copy, as JSON |
-| `stop_sandbox` | `sandbox_id` (required) | `sandbox … deleted`. For good, files included |
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `create_sandbox` | Optional `template`, `timeout_sec`, `metadata` | Sandbox JSON |
+| `list_sandboxes` | None | `{"sandboxes": [...]}` visible to the key |
+| `fork_sandbox` | `sandbox_id` (required), optional `metadata` | Copied sandbox JSON |
+| `stop_sandbox` | `sandbox_id` (required) | `sandbox … deleted` (permanent) |
 
-A sandbox is `{"sandbox_id", "state", "template", "parent_id", "created_at",
-"expires_at", "metadata", "idle_pause_sec", "idle_delete_sec"}`, without the
-fields that are empty.
+Each sandbox object contains `{"sandbox_id", "state", "template", "parent_id", "created_at", "expires_at", "metadata", "idle_pause_sec", "idle_delete_sec"}` with empty fields omitted.
 
-These four refuse an argument they don't know, `egress` and `env` for example,
-and then do nothing. The tools of the next section take a required `sandbox_id`
-too. A sandbox the key can't use and one that doesn't exist get the same answer,
-`sandbox not found`. Errors of the sandbox (`404`, `409`, `410`, `429`, `503` in
-the REST API) come as a result with `isError: true` and the same words.
+These four tools reject unknown arguments (such as `egress` or `env`) and do nothing. All tools in the next table also take a required `sandbox_id` on `/mcp`. Inaccessible and nonexistent sandboxes both return `sandbox not found`. REST errors (`404`, `409`, `410`, `429`, `503`) surface as `isError: true` with the same message.
 
-Nothing is kept between calls: an agent that lost its `sandbox_id` finds it with
-`list_sandboxes`. `idle_delete_sec` on the key deletes what it forgets to stop.
+An agent that forgets its `sandbox_id` can recover it with `list_sandboxes`. Set `idle_delete_sec` on its API key to clean up sandboxes it forgets to stop.
 
 ### Tools of one sandbox
 
-| Tool | Arguments | Result text |
-| ---- | --------- | ----------- |
-| `exec` | `command` (required), `cwd`, `user`, `timeout_ms`, `background` | `exit_code: N` + `--- stdout ---` / `--- stderr ---` sections, with `output truncated` before them when it went over 8 MiB; `isError` when exit ≠ 0. Background: `started in background, pid N`. A command that could not start answers the reason, with `isError`. So does one whose connection to the sandbox was lost after 20 s: `lost the connection to the sandbox before the whole answer arrived; the command may have run, in part or in full` |
-| `read_file` | `path` | file content |
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `exec` | `command` (required), `cwd`, `user`, `timeout_ms`, `background` | `exit_code: N` with `--- stdout ---` and `--- stderr ---` sections; background returns `started in background, pid N` |
+| `read_file` | `path` | File contents |
 | `write_file` | `path`, `content` | `wrote N bytes to path` |
-| `list_files` | `path` (default workdir) | one line per entry: `f|d size path` |
-| `get_preview_url` | `port` | the public preview URL |
+| `list_files` | `path` (default workdir) | One line per entry (`f` or `d`, size, path) |
+| `get_preview_url` | `port` | Preview URL (includes token when `preview_auth` is `token`) |
 
-Example:
+Notes on tool output:
+
+- `list_files` formats each line as `f|d size path`.
+- `exec` prepends `output truncated` when output exceeds 8 MiB, and sets `isError: true` when exit code is non-zero or the command fails to start.
+- If the sandbox connection drops after 20 seconds, `exec` returns `isError: true` with `lost the connection to the sandbox before the whole answer arrived; the command may have run, in part or in full`.
+
+Example call:
 
 ```text
 → MCP-Protocol-Version: 2026-07-28
@@ -720,136 +557,110 @@ Example:
 
 ## Internal contracts
 
+Everything below is internal to Safepit's own components and is not a stable public API.
+
 ### Gateway ↔ node
 
 Base path `/internal/v1`, header `X-Safepit-Node-Token: <node token>` on every
-call to a node. Transport: direct HTTP, or HTTP/1.1 over the node's
-outbound tunnel (same requests).
+call to a node. Requests travel over direct HTTP or over the node's outbound HTTP/1.1 tunnel.
 
-**Node → gateway** (outbound from the node):
+#### Node → gateway (outbound from node)
 
-| Method | Path | Auth | Body → answer |
-| ------ | ---- | ---- | ------------- |
-| `POST` | `/internal/v1/nodes/register` | `Bearer <join token>` (explicit `--join-token`/`SAFEPIT_JOIN_TOKEN` or a valid `join_tokens` row; one use consumed); or no join token when `X-Safepit-Node-Token` matches the node's own current/pending token for that same id | `{"id", "url", "runtime", "capacity", "version", "cpu_template?", "snapshots_shared?", "sandbox_ids?"}` → `{"node_token", "heartbeat_interval_s", "heartbeat_interval_ms?"}`. `url` empty = tunnel mode. `id` is at most 253 bytes of UTF-8 text without control characters or `/ ? # % \|`, and not `.` or `..`; another one gets `400`, and so do a text field with a NUL and a number over 32 bits, before the join token is looked at. If the node ID already exists and is online (fresh heartbeat within the heartbeat TTL, 30 s, and not revoked), the request must also carry its current node token (compared by hash, constant time) or it gets `409`; a stale/offline/revoked node ID may re-register with just the join token and receives a new random token (the old one stops working). A registered node can re-register with its own node token alone even if the join token expired |
-| `POST` | `/internal/v1/nodes/{id}/heartbeat` | `Bearer <node token>` (current or pending rotation token; in HA any replica validates the stored hashes) | `{"sandboxes": N, "cpu_template?", "snapshots_shared?", "sandbox_ids?"}` → `204`; `200 {"node_token": "…"}` when a new token is issued for rotation (`--node-token-ttl` elapsed or `sp node rotate`); `404` = register again. The first request using a pending token promotes it to current; the old token stays valid until then |
-| `GET` | `/internal/v1/nodes/{id}/tunnel` | `Bearer <node token>` (current or pending), `Connection: Upgrade`, `Upgrade: safepit-tunnel` | `101`; then the connection is parked. When the gateway uses it, it writes one byte `0x01`; after that the node serves HTTP/1.1 on it. Using the pending token here also promotes it |
+| Method | Path | Auth | Request → response |
+| --- | --- | --- | --- |
+| `POST` | `/internal/v1/nodes/register` | `Bearer <join token>` (explicit `--join-token` / `SAFEPIT_JOIN_TOKEN` or a `join_tokens` row), or `X-Safepit-Node-Token` matching the node's current/pending token | `{"id", "url", "runtime", "capacity", "version", "cpu_template?", "snapshots_shared?", "sandbox_ids?"}` → `{"node_token", "heartbeat_interval_s", "heartbeat_interval_ms?"}` |
+| `POST` | `/internal/v1/nodes/{id}/heartbeat` | `Bearer <node token>` (current or pending; validated by hash on any HA replica) | `{"sandboxes": N, "cpu_template?", "snapshots_shared?", "sandbox_ids?"}` → `204`, or `200 {"node_token": "…"}` on rotation (`--node-token-ttl` or `sp node rotate`); `404` means re-register |
+| `GET` | `/internal/v1/nodes/{id}/tunnel` | `Bearer <node token>` (current or pending), `Connection: Upgrade`, `Upgrade: safepit-tunnel` | `101` parked tunnel. Gateway writes `0x01` when claiming a tunnel, then speaks HTTP/1.1 over it |
 
-`sandbox_ids` lists every sandbox the node holds, in any state. `[]` means
-none; an older node, or one that can't read its hibernated sandboxes, leaves the
-field out, which says nothing. When a live
-sandbox recorded on the node is missing from the list, the gateway asks the
-node again (`GET /internal/v1/held`) and marks it `lost` only if it is missing
-there too, so a list older than a create, a fork or a restore does no harm. A
-sandbox that ended by itself is not in the list either; the second answer has its
-reason, in `ended` (`{"sandbox_ids": […], "ended": {"<id>": "<reason>"}}`). A
-sandbox that is being deleted, on any replica, is not marked; if the delete
-fails, a loss is seen only 3 minutes later. A
-sandbox the gateway has no record of is only logged.
+Registration and heartbeat rules:
 
-**Gateway → node**:
+- Empty `url` selects tunnel mode. `id` must be at most 253 bytes of UTF-8 without control characters or `/ ? # % \|`, and not `.` or `..` (invalid IDs, NUL bytes, or numbers over 32 bits return `400` before checking the join token).
+- Re-registering an online node (fresh heartbeat within the 30 s TTL, not revoked) also requires its current node token in `X-Safepit-Node-Token` (`409` otherwise). An offline or revoked node ID can re-register with just a join token and gets a fresh random token. A registered node can re-register with its own node token alone even after the join token expired.
+- Using a pending rotation token on heartbeat or tunnel promotes it to current. The old token stays valid until promotion.
+- `sandbox_ids` lists all sandboxes the node holds (`[]` means none; omitted by older nodes or when hibernated records cannot be read). If a live sandbox is missing from the list, the gateway double-checks `GET /internal/v1/held` (which also returns `ended`: `{"sandbox_ids": […], "ended": {"<id>": "<reason>"}}`) before marking it `lost`. Sandboxes being deleted are skipped (a failed delete is re-checked after 3 minutes). Unknown sandboxes are only logged.
 
-| Method | Path | Body → answer |
-| ------ | ---- | ------------- |
+#### Gateway → node
+
+| Method | Path | Request → response |
+| --- | --- | --- |
 | `GET` | `/internal/v1/info` | `{"id", "runtime", "capacity", "sandboxes", "version"}` |
-| `POST` | `/internal/v1/sandboxes` | `proto.NodeCreateRequest {id, template, env, vcpus, memory_mib, disk_mib, egress, auth?, idle_pause_sec?, idle_delete_sec?}` → `proto.NodeSandbox {id, state, runtime, last_active, agent_auth?}`. `auth` holds the sessions of the agents; `agent_auth` says which ones the node took |
+| `GET` | `/internal/v1/held` | `{"sandbox_ids": [...], "ended?": {"<id>": "<reason>"}}` |
 | `GET` | `/internal/v1/sandboxes` | `[NodeSandbox]` |
-| `GET` | `/internal/v1/held` | `{"sandbox_ids": [...], "ended?": {"<id>": "<reason>"}}`: every sandbox the node holds, in any state, and why others ended by themselves |
-| `GET` | `/internal/v1/sandboxes/{id}` | `NodeSandbox`: `{id, state, runtime, last_active, egress_bytes_in?, egress_bytes_out?}` (byte counters are omitted when zero; `in` = upstream→guest, `out` = guest→upstream) |
-| `DELETE` | `/internal/v1/sandboxes/{id}` | `204` (also deletes its snapshots). The gateway reads the node view first; on destroy with nonzero egress bytes it appends a `usage_events` row `kind: "egress_bytes"`, `quantity: in+out` |
-| `POST` | `/internal/v1/sandboxes/{id}/expire-idle` | `{"idle_sec"}` → `204`: deletes it like `DELETE`, if it is paused or hibernated and was idle for that long by the node's own clock; `409` if not |
+| `POST` | `/internal/v1/sandboxes` | `proto.NodeCreateRequest {id, template, env, vcpus, memory_mib, disk_mib, egress, auth?, idle_pause_sec?, idle_delete_sec?}` → `proto.NodeSandbox {id, state, runtime, last_active, agent_auth?}` |
+| `GET` | `/internal/v1/sandboxes/{id}` | `NodeSandbox` including `egress_bytes_in?` (upstream→guest) and `egress_bytes_out?` (guest→upstream) when non-zero |
+| `DELETE` | `/internal/v1/sandboxes/{id}` | `204` (deletes snapshots too; gateway records `usage_events` row `kind: "egress_bytes"`, `quantity: in+out` when non-zero) |
+| `POST` | `/internal/v1/sandboxes/{id}/expire-idle` | `{"idle_sec"}` → `204` if paused/hibernated and idle that long by node clock; `409` otherwise |
 | `POST` | `/internal/v1/sandboxes/{id}/pause` · `/resume` | `NodeSandbox` |
-| `POST` | `/internal/v1/sandboxes/{id}/fork` | `{"new_id", egress?, idle_pause_sec?, idle_delete_sec?}` → `NodeSandbox` of the child, with the source's policy if `egress` is missing |
-| `POST` | `/internal/v1/sandboxes/{id}/snapshot` | `{"new_id"}` → `NodeSnapshotResponse {manifest_prefix, env?, vcpus?, memory_mib?, disk_mib?, egress?}`; snapshots into the shared store under `sandboxes/<new_id>/fork/` for a cross-node fork |
-| `POST` | `/internal/v1/sandboxes/restore` | `NodeRestoreRequest {id, template, env?, vcpus?, memory_mib?, disk_mib?, egress?, manifest_prefix, idle_pause_sec?, idle_delete_sec?}` → `NodeSandbox`; restores a child from the shared snapshot store |
+| `POST` | `/internal/v1/sandboxes/{id}/fork` | `{"new_id", egress?, idle_pause_sec?, idle_delete_sec?}` → child `NodeSandbox` |
+| `POST` | `/internal/v1/sandboxes/{id}/snapshot` | `{"new_id"}` → `NodeSnapshotResponse {manifest_prefix, env?, vcpus?, memory_mib?, disk_mib?, egress?}` under `sandboxes/<new_id>/fork/` |
+| `POST` | `/internal/v1/sandboxes/restore` | `NodeRestoreRequest {id, template, env?, vcpus?, memory_mib?, disk_mib?, egress?, manifest_prefix, idle_pause_sec?, idle_delete_sec?}` → `NodeSandbox` |
+| `DELETE` | `/internal/v1/snapshots?prefix=…` | `204` (cleans up snapshot blobs after a failed cross-node fork) |
 | `PUT` | `/internal/v1/sandboxes/{id}/egress` | `EgressPolicy` → `204` |
-| `GET` · `DELETE` | `/internal/v1/sandboxes/{id}/auth/{agent}` | the session of an agent as it is now (`proto.AuthBundle`), or remove it (`204`). Reading neither wakes the sandbox nor counts as activity |
-| any | `/internal/v1/sandboxes/{id}/guest/{path…}` | passthrough to the guest-agent control API (`/v1/exec`, `/v1/files`, …); auto-resumes |
-| any | `/internal/v1/sandboxes/{id}/preview/{port}/{path…}` | passthrough to guest preview with `X-Safepit-Port: port`; auto-resumes. `X-Safepit-Preview-Path` carries the path escaped exactly as the browser sent it and wins over `{path…}`, which is only a cleaned copy |
+| `GET` · `DELETE` | `/internal/v1/sandboxes/{id}/auth/{agent}` | Read current agent session (`proto.AuthBundle`, does not wake or count as activity) or wipe it (`204`) |
+| any | `/internal/v1/sandboxes/{id}/guest/{path…}` | Passthrough to guest-agent control API (`/v1/exec`, `/v1/files`, …); auto-resumes |
+| any | `/internal/v1/sandboxes/{id}/preview/{port}/{path…}` | Passthrough to guest preview with `X-Safepit-Port: port` and `X-Safepit-Preview-Path` (raw escaped path); auto-resumes |
 
-The gateway owns ids: it generates the sandbox id and passes it to the
-node, so a retry after a timeout is detectable (`sandbox already exists`).
+The gateway generates sandbox IDs and passes them to nodes, so retries after a timeout are detected (`sandbox already exists`).
 
 ### Replica relay (HA, internal)
 
-With `--ha` every gateway replica serves an internal relay on
-`<data-dir>/replicas/<replica-id>.sock` (Unix socket, mode 0600) and sends
-there requests for nodes whose tunnel connections live on another replica:
+With `--ha`, each gateway replica serves a Unix socket relay at `<data-dir>/replicas/<replica-id>.sock` (`0600`) to reach nodes connected to another replica:
 
 | Method | Path | Auth | Purpose |
 | ------ | ---- | ---- | ------- |
 | any | `/relay/{node-id}/internal/v1/{path…}` | `X-Safepit-Cluster-Secret: <cluster secret>` | Forwarded to the local node connection over its tunnel (normal requests, SSE, WebSocket Upgrade); `401` with a bad/absent secret, `503` if this replica does not hold the node |
 
-Node heartbeats and tunnel upgrades are accepted on any replica whose stored
-node token hash (current or pending) matches. Re-registering an online node
-(fresh heartbeat, not revoked) also requires its current node token in
-`X-Safepit-Node-Token`, so the join token alone cannot take over an existing
-node's identity; a node token alone is enough when the join token expired.
-Node tokens and join tokens are random/hash-stored; join tokens with expiry,
-`max_uses` and revocation live in `join_tokens` (auto-generated ones honour
-`--join-token-ttl`, explicit `--join-token` has no expiry). In HA the
-plaintexts needed by another replica (direct-mode node calls, the join
-command, and a pending rotation token) are stored only encrypted with
-AES-256-GCM under a key derived from `<data-dir>/cluster-secret` (0600)
-(`nodes.token_enc`, `nodes.pending_token_enc`, `settings.join_token_enc`);
-an explicit `--join-token` still wins. The relay header carries the raw
-cluster secret. No node or cluster secret appears in logs, errors or relay
-URLs.
+Node tokens and join tokens are random and stored hashed. Join tokens with expiry, `max_uses`, and revocation live in `join_tokens` (auto-generated ones use `--join-token-ttl`; explicit `--join-token` never expires). In HA mode, plaintexts needed by peer replicas (`nodes.token_enc`, `nodes.pending_token_enc`, `settings.join_token_enc`) are encrypted with AES-256-GCM using a key derived from `<data-dir>/cluster-secret` (`0600`). No node or cluster secret is ever logged or placed in errors or relay URLs.
 
 ### Local admin CLI (no remote admin API)
 
-These commands work directly on the local store (`--data-dir`, default
-`$SAFEPIT_DATA_DIR` or `~/.safepit`; `--store`, default `sqlite:<data-dir>/safepit.db`):
+Admin commands operate directly on the local store (`--data-dir`, default `$SAFEPIT_DATA_DIR` or `~/.safepit`; `--store`, default `sqlite:<data-dir>/safepit.db`):
 
 | Command | Description |
-| ------- | ----------- |
-| `sp key create [--owner O] [--name N] [limits]` | Create an API key (owner `dev` by default), with [limits](CLI.md#limits-of-an-api-key) if any are given; prints the plaintext once |
-| `sp key ls` | List API keys (id, owner, name, first characters, created, revoked, sandbox, policy) |
-| `sp key set <id> [limits]` | Change the limits of an API key; `--no-policy` removes them all |
-| `sp key revoke <id>` | Revoke an API key immediately; warns when it was the last active one |
-| `sp secret set <name> --provider P \| --bind HOST=HEADER[:FORMAT]... [--env NAME] [--placeholder V] [--owner O]` | Store a [named secret](#named-secrets), its value read from stdin; for one that exists, only the value is needed |
-| `sp secret ls [--owner O]` | List named secrets (name, owner, domain, header, format, env, created, updated), a line for each destination, without values |
-| `sp secret rm <name> [--owner O] [--force]` | Remove a named secret; refused while an active API key names it, unless `--force` |
-| `sp token create [--ttl 24h] [--max-uses N]` | Create a join token; prints the plaintext once |
+| --- | --- |
+| `sp key create [--owner O] [--name N] [limits]` | Create an API key (default owner `dev`) with optional [limits](CLI.md#limits-of-an-api-key); prints plaintext once |
+| `sp key ls` | List API keys (id, owner, name, prefix, created, revoked, sandbox, policy) |
+| `sp key set <id> [limits]` | Update an API key's limits; `--no-policy` removes them |
+| `sp key revoke <id>` | Revoke an API key immediately; warns if it was the last active one |
+| `sp secret set <name> --provider P \| --bind HOST=HEADER[:FORMAT]... [--env NAME] [--placeholder V] [--owner O]` | Store a [named secret](#named-secrets) from stdin; updating an existing one needs only the value |
+| `sp secret ls [--owner O]` | List named secrets without values, one line per destination |
+| `sp secret rm <name> [--owner O] [--force]` | Remove a named secret (refused while an active key uses it unless `--force`) |
+| `sp token create [--ttl 24h] [--max-uses N]` | Create a join token; prints plaintext once |
 | `sp token ls` | List join tokens (id, created, expires, uses, max, revoked) |
 | `sp token revoke <id>` | Revoke a join token immediately |
 | `sp node ls` | List nodes (state, runtime, mode/url, last heartbeat, token age, pending, rotate) |
-| `sp node rotate <id>` | Force a node token rotation at the node's next heartbeat |
-| `sp node revoke <id>` | Invalidate the node's tokens, drop its tunnels on every replica within a heartbeat; it can return only with a valid join token |
+| `sp node rotate <id>` | Trigger node token rotation on the next heartbeat |
+| `sp node revoke <id>` | Invalidate the node's tokens and drop its tunnels across replicas within one heartbeat |
 
 ### Node ↔ guest-agent
 
-HTTP/1.1 over vsock (production) or a Unix socket (dev), no auth (the
-channel is private to the host). Control listener (port 10000):
+HTTP/1.1 over vsock (production) or a Unix socket (dev), with no auth because the channel is private to the host. Control listens on vsock port 10000 and preview listens on port 10002 (`X-Safepit-Port: <port>` required, forwarded to `127.0.0.1:<port>`).
 
-| Method | Path | |
-| ------ | ---- | - |
+| Method | Path | Purpose |
+| --- | --- | --- |
 | `GET` | `/healthz` | `{"status":"ok","version"}` |
-| `GET` | `/v1/status` | `proto.GuestStatus`, does **not** count as activity |
-| `POST` | `/v1/exec` | as the public exec (JSON, SSE, background) |
-| `POST` | `/v1/pty` | `Upgrade: safepit-pty`: after the `101` the frames of the public terminal go over the connection as they are, the first one of type `0x00` with the `proto.PTYStartRequest` |
-| `POST` | `/v1/tcp/{port}` | `Upgrade: safepit-tcp`: connects to `PreviewHost:{port}` first (`502` when nothing listens, `400` for a bad port), then the frames of the public TCP tunnel go over the connection as they are, with the guest's pings answered by the gateway |
-| `GET` · `PUT` · `DELETE` | `/v1/files?path=` | as the public files API |
-| `GET` | `/v1/files/list?path=` | |
-| `GET` | `/v1/procs` | |
-| `POST` | `/v1/procs/{pid}/kill` | |
-| `PUT` | `/v1/env` | `{"env": {"K": "V"}}` merges variables into the agent's environment for every later exec (only the agent's children; works in all modes). Keys are validated (non-empty, no `=` or NUL; `400` otherwise or on bad JSON), answers `204`. The node pushes `Spec.Env` plus the sandbox's own `SAFEPIT_SANDBOX_ID` right after Create (failure fails Create) and best-effort after restore/fork, so a fork gets its own id |
-| `PUT` · `GET` · `DELETE` | `/v1/auth-bundle` (`?agent=` for the last two) | the session of an agent, kept in `/run/safepit-auth`. The body is a line of JSON, `{"agent","files":[{"name","size","mod_time"}]}`, then the bytes of the files in that order (`internal/authbundle`), so that the guest can clear every buffer they were in. `PUT` and `GET` close the connection |
-| `POST` | `/v1/system/sync` | clock + entropy push after resume/restore/fork: `proto.SyncRequest {unix_nano, entropy}` (entropy base64, at most 512 bytes) → `proto.SyncResponse {clock_set, reseeded}`. Only in init mode (`Config.System`) does it call `settimeofday` and reseed the CRNG (`RNDADDENTROPY` with `len*8` credit bits + `RNDRESEEDCRNG`); otherwise it answers `200` with both fields `false` and changes nothing. `400` if `unix_nano <= 0`, entropy > 512 bytes, or bad JSON |
+| `GET` | `/v1/status` | `proto.GuestStatus`; does **not** count as activity |
+| `POST` | `/v1/exec` | Same as public exec (JSON, SSE, background) |
+| `POST` | `/v1/pty` | `Upgrade: safepit-pty`; carries `/pty` frames starting with type `0x00` (`proto.PTYStartRequest`) |
+| `POST` | `/v1/tcp/{port}` | `Upgrade: safepit-tcp`; dials `PreviewHost:{port}` before `101` (`502` closed, `400` bad port), then carries `/tunnel` frames plus `0x13`/`0x14` pings |
+| `GET` · `PUT` · `DELETE` | `/v1/files?path=` | Same as public files API |
+| `GET` | `/v1/files/list?path=` | Directory listing |
+| `GET` | `/v1/procs` | List background processes |
+| `POST` | `/v1/procs/{pid}/kill` | Kill a background process |
+| `PUT` | `/v1/env` | `{"env": {"K": "V"}}` merges vars into later child commands (`204`; `400` on invalid keys/NUL). Pushed after create (with `SAFEPIT_SANDBOX_ID`) and best-effort after restore/fork |
+| `PUT` | `/v1/ca` | Installs the egress proxy CA PEM at `/etc/safepit/ca.pem` and into the system trust store |
+| `PUT` · `GET` · `DELETE` | `/v1/auth-bundle` (`?agent=`) | Agent session files in `/run/safepit-auth` (JSON header line `{"agent","files":[{"name","size","mod_time"}]}` followed by raw file bytes, `internal/authbundle`) |
+| `POST` | `/v1/system/sync` | Syncs guest wall clock and entropy after resume, restore, or fork (`proto.SyncRequest {unix_nano, entropy}` → `proto.SyncResponse {clock_set, reseeded}`) |
+| `POST` | `/v1/template/prepare` · `/v1/identity` | Template snapshot preparation and per-sandbox identity injection (`proto.IdentityRequest`) |
 
-Preview listener (port 10002): any request, `X-Safepit-Port: <port>` required,
-forwarded to `127.0.0.1:<port>` inside the sandbox.
+Notes on guest-agent routes:
 
-`guest-agent` flags: `--control vsock:10000 --preview vsock:10002 --root /
---workdir /workspace --state-dir /run/safepit` (`unix:PATH` and `tcp:HOST:PORT`
-work too), `--egress-listen tcp:127.0.0.1:3128 --egress-upstream
-vsock:2:10001` (egress forwarder; on by default in init mode, adds
-`HTTP_PROXY`/`HTTPS_PROXY` and lowercase variants + `NO_PROXY` to exec env
-unless already set; under gVisor the upstream is
-`--egress-upstream unix:/run/safepit/egress.sock`), `--init` / `--init-child`
-(PID 1 companion, auto on a bare kernel boot: pid is 1 and `/proc` is not
-mounted yet), `--shared-host` (the agent runs directly on a machine that
-outlives the sandbox, as with the local runtime: when it stops it also ends
-what finished commands left running) and `--hostname` (default `sandbox`, overridden by
-`safepit.hostname=` on the kernel cmdline). The Firecracker runtime also passes
-`safepit.resize=1` on the kernel cmdline for disk quotas: the init companion grows
-the root filesystem to the size of the disk.
+- `PUT /v1/env` validates keys (non-empty, no `=` or NUL; `400` on invalid input or bad JSON) and returns `204`. The node pushes `Spec.Env` plus `SAFEPIT_SANDBOX_ID` right after create (failure fails create) and best-effort after restore or fork.
+- `/v1/auth-bundle` carries a JSON header line (`{"agent","files":[{"name","size","mod_time"}]}`) followed by raw file bytes (`internal/authbundle`) so the guest can wipe buffers. `PUT` and `GET` close the connection.
+- `POST /v1/system/sync` accepts base64 entropy up to 512 bytes and returns `400` if `unix_nano <= 0`, entropy exceeds 512 bytes, or JSON is invalid. Only in init mode (`Config.System`) does it call `settimeofday` and reseed the CRNG (`RNDADDENTROPY` with `len*8` credit bits plus `RNDRESEEDCRNG`); otherwise both response fields are `false`.
+
+`guest-agent` flags:
+
+- Listeners and paths: `--control vsock:10000`, `--preview vsock:10002`, `--root /`, `--workdir /workspace` (binary default: root), `--state-dir /run/safepit` (binary default: temp dir). `unix:PATH` and `tcp:HOST:PORT` also work.
+- Egress forwarder: `--egress-listen tcp:127.0.0.1:3128` (on by default in init mode; sets `HTTP_PROXY`, `HTTPS_PROXY`, lowercase variants, and `NO_PROXY` unless already set) and `--egress-upstream vsock:2:10001` (under gVisor: `--egress-upstream unix:/run/safepit/egress.sock`).
+- Modes: `--init` / `--init-child` (PID 1 companion, auto-enabled on bare kernel boot when PID 1 has no `/proc`), `--container-child` (container PID 1 child), `--shared-host` (local runtime: also kills leftover processes on stop), `--hostname` (default `sandbox`, overridden by `safepit.hostname=`), and `--version`. Firecracker passes `safepit.resize=1` on the kernel cmdline so the init companion grows the root filesystem to `Spec.DiskMiB`.

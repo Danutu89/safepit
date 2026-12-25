@@ -1,69 +1,77 @@
-# Tests
+# Testing
 
-`go test ./...` runs everything that needs no root, no KVM and no network:
-unit tests, the end-to-end tests over the local runtime, the seeds of every
-fuzz test and a few short random sequences. `make test-race` does the same with
-the race detector.
+This page explains how to run Safepit's test suites, fuzz targets, and randomized sequence tests. Most tests run on macOS and Linux with no root, KVM, or network access.
 
-The store tests also run on Postgres when they are given one; the user needs
-the right to create schemas, one per test:
+## Running tests
 
-```sh
-SAFEPIT_TEST_POSTGRES_DSN='postgres://postgres:test@127.0.0.1:5432/safepit?sslmode=disable' \
-  go test ./internal/store
-```
+| Suite | Command | Requirements |
+| --- | --- | --- |
+| Default (unit, local e2e, fuzz seeds, short sequences) | `go test ./...` | Go 1.24+ |
+| Race detector | `make test-race` | Go 1.24+ |
+| Store conformance on Postgres | `SAFEPIT_TEST_POSTGRES_DSN='postgres://postgres:test@127.0.0.1:5432/safepit?sslmode=disable' go test ./internal/store` | Postgres user allowed to create schemas (one per test) |
+| Store conformance on temporary Postgres | `sh scripts/test-postgres.sh` | Local Postgres server binaries (`initdb`, `postgres`) |
+| Real gVisor runtime and node tests | `SAFEPIT_TEST_GVISOR_TEMPLATES=/path/to/templates go test ./internal/runtime ./internal/node` | Linux with `runsc` and unpacked templates |
+| Real Firecracker runtime and node tests | `SAFEPIT_TEST_FIRECRACKER_DATA=/path/to/data go test ./internal/runtime ./internal/node` | Linux with KVM, Firecracker, kernel, and ext4 template |
 
-With the Postgres server programs installed, `sh scripts/test-postgres.sh`
-starts one for the tests and removes it at the end; CI runs that.
+Plain `go test ./...` skips the Postgres, real gVisor, and real Firecracker tests when their environment variables are unset. In GitHub Actions, the Postgres job runs `internal/store` against a `postgres:17-alpine` service container; `scripts/test-postgres.sh` starts and cleans up a local Postgres instance for local runs and secondary CI.
+
+For installer, container image, SDK, and real-runtime probe scripts, see [DEVELOPMENT.md](DEVELOPMENT.md#script-and-sdk-checks).
 
 ## Fuzz tests
 
+Run all `Fuzz*` targets or a filtered subset:
+
 ```sh
-make fuzz                                   # every Fuzz* test, 30 s each
+make fuzz                                   # every Fuzz* test, 30 s each by default
 make fuzz FUZZTIME=10m FUZZ='FuzzREST|FuzzMCP'
-FUZZPARALLEL=2 make fuzz                    # workers per target, 4 by default
+FUZZPARALLEL=2 make fuzz                    # workers per target (default 4)
 ```
 
-`make fuzz` finds the targets by itself (`go test -list`), runs them one after
-another, goes on after a failure and lists the failed ones at the end. Go
-writes a failing input to `testdata/fuzz/<Target>/` in the package; commit it
-together with the fix, and from then on `go test` runs it as a seed. What the
-fuzzer learned stays in `$(go env GOCACHE)/fuzz`, which can grow; `go clean
--fuzzcache` empties it for every project on the machine.
+`make fuzz` discovers targets with `go test -list`, runs them one after another, keeps going after a failure, and prints all failing targets at the end.
 
-## Random sequences
+When a fuzzer finds a failing input, Go writes it to `testdata/fuzz/<Target>/` in that package. Commit the failing input alongside the fix so `go test ./...` replays it as a permanent seed.
 
-These tests run random operations and check the outcome after each of them:
+Learned corpus entries live under `$(go env GOCACHE)/fuzz` and grow over time. Run `go clean -fuzzcache` to clear them (note that this clears the fuzz cache for every Go project on the machine).
 
-| Test | What runs | Compared with |
-|---|---|---|
-| `TestGatewayModel` (`internal/gateway`) | real gateways over HTTP, one or two replicas, with fake nodes that crash, lie and answer late, a store that fails, clients that leave | a model of who owns what |
-| `TestStoresAgreeUnderConcurrency` (`internal/store`) | the same operations at the same time on memory, SQLite (two processes on one file) and Postgres | each other, and an order of the operations that explains the answers |
-| `TestRandomSandboxes` (`internal/e2e`) | gateway, node, guest agent and local runtime | the files each sandbox must hold |
-| `TestSequences`, `TestConcurrentSequences` (`internal/node`) | a node over a fake runtime and store that fail on command | a model of the sandboxes, their places and their files |
-| `TestRealGVisorSequences` (`internal/node`) | a node on real gVisor, closed or killed at any moment; only with `SAFEPIT_TEST_GVISOR_TEMPLATES` | the journal the node's previous life left |
-| `TestSequence` (`cmd/sp`) | a real `sp server`, through the CLI and both SDKs (an SDK whose tools are not installed is left out) | each other, and a model |
+Keep the computer awake during long runs (for example, `caffeinate -i make fuzz` on macOS): machine sleep makes node heartbeats appear expired and causes the gateway model tests to fail.
 
-By default each runs a few short sequences with fixed seeds. For more:
+## Random sequence tests
+
+These tests execute randomized sequences of API, store, node, or CLI operations and check invariants after every step:
+
+| Test | Package | What runs | Checked against |
+| --- | --- | --- | --- |
+| `TestGatewayModel` | `internal/gateway` | Real gateways over HTTP (1 or 2 replicas), fake nodes that crash, lie, or reply late, a fault-injecting store, disconnecting clients | Ownership and state model |
+| `TestStoresAgreeUnderConcurrency` | `internal/store` | Identical concurrent operations on memory, SQLite (two processes on one file), and Postgres | Each other, plus a valid linearization explaining all replies |
+| `TestRandomSandboxes` | `internal/e2e` | Full gateway, node, guest agent, and local runtime | Expected files in every sandbox |
+| `TestSequences`, `TestConcurrentSequences` | `internal/node` | Node over a fault-injecting fake runtime and store | Model of sandboxes, states, and files |
+| `TestRealGVisorSequences` | `internal/node` | Node on real gVisor, closed or killed at arbitrary points (requires `SAFEPIT_TEST_GVISOR_TEMPLATES`) | Journal from the node's previous run |
+| `TestSequence` | `cmd/sp` | Live `sp server` driven through the CLI and both SDKs (omitting any SDK whose toolchain is absent) | Each other and a state model |
+
+By default, `go test ./...` runs a few short fixed-seed sequences. To run longer randomized sessions or reproduce a failure:
 
 ```sh
-# new seeds for 20 minutes
+# Run new random seeds for 20 minutes
 SAFEPIT_FUZZ_SEQ_TIME=20m go test -timeout 30m -run TestGatewayModel -v ./internal/gateway
-# one sequence again
+
+# Replay one specific seed
 SAFEPIT_FUZZ_SEQ_SEED=1797922732425 go test -run TestGatewayModel -v ./internal/gateway
 ```
 
-The first three tests read these variables. The ones in `internal/node` take
-flags, `-seq.time 10m` and `-seq.seed 123` (after the package:
-`go test -run TestSequences ./internal/node -seq.time 10m`), and the one in
-`cmd/sp` reads `SAFEPIT_SEQ_MINUTES=10` and `SAFEPIT_SEQ_SEED=123`.
+Control options by package:
 
-A failure prints the seed; the gateway model also prints the shortest sequence
-that still fails. A seed fixes the operations, not how goroutines interleave,
-so a failure that depends on timing may need a few runs to come back.
+| Tests | Duration option | Seed option |
+| --- | --- | --- |
+| `TestGatewayModel`, `TestStoresAgreeUnderConcurrency`, `TestRandomSandboxes` | `SAFEPIT_FUZZ_SEQ_TIME` (e.g. `20m`) | `SAFEPIT_FUZZ_SEQ_SEED` |
+| `TestSequences`, `TestConcurrentSequences`, `TestRealGVisorSequences` (`internal/node`) | `-seq.time 10m` (after the package path) | `-seq.seed 123` (after the package path) |
+| `TestSequence` (`cmd/sp`) | `SAFEPIT_SEQ_MINUTES=10` | `SAFEPIT_SEQ_SEED=123` |
 
-Keep the computer awake during long runs (`caffeinate -i make fuzz` on macOS):
-after a sleep every node's last heartbeat looks old and the gateway model fails.
+Example for `internal/node`:
 
-`FuzzGatewaySequences`, `FuzzStoresAgree` and `FuzzSequence` run the same kind of sequences from
-the fuzzer's bytes.
+```sh
+go test -run TestSequences ./internal/node -seq.time 10m
+```
+
+Every failure prints its seed, and `TestGatewayModel` shrinks the sequence to the shortest failing case. Because a seed fixes the chosen operations but not goroutine scheduling, a timing-dependent failure may take several replays to reproduce.
+
+Three fuzz targets drive the same sequence generators from fuzzer bytes: `FuzzGatewaySequences`, `FuzzStoresAgree`, and `FuzzSequence`.

@@ -1,126 +1,233 @@
 # Installing Safepit
 
-**The short way**, for your own Linux server and your own computer:
+Use this guide to set up Safepit on your own Linux server, install the `sp` CLI on your computer, or run a multi-server cluster with systemd.
+
+`sp` is one static binary. It runs as the CLI on macOS and Linux (`amd64` and `arm64`), and as the server or worker node on Linux.
+
+## A server for yourself
+
+This setup is for one Linux server and one user. Nothing is open to the internet.
+
+**1. On your Linux server, once:**
 
 ```bash
-# On the server
 curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc5/selfhost.sh | sudo sh
+```
 
-# On your computer (macOS or Linux); the first command prints this line with your server in it
+You can also run it from your computer in one command. Pass `-t` so SSH gives the script a terminal for its prompts:
+
+```bash
+ssh -t you@your-server 'curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc5/selfhost.sh | sudo sh'
+```
+
+**2. On your computer, once** (macOS or Linux). Step 1 prints this line with your server filled in:
+
+```bash
 curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc5/install-cli.sh | sh -s -- --server you@your-server
+```
 
-# A sandbox with Claude Code, Codex and SSH for your editor
+**3. Each time you want a sandbox:**
+
+```bash
 sp code
 ```
 
-What each does: [A server for yourself](#a-server-for-yourself),
-[The CLI on your computer](#the-cli-on-your-computer), [`sp code`](CLI.md#sp-code). The
-rest of this page is for other setups.
+### What `selfhost.sh` does
 
-`sp` is a single static binary: the CLI on your computer and the server on a Linux
-machine. For the CLI on macOS or Linux see
-[The CLI on your computer](#the-cli-on-your-computer); the rest of this page is about
-servers, which run Linux (`amd64` or `arm64`). Their installer, `install.sh`,
-downloads the binary, verifies its SHA-256 checksum, checks that it runs
-(`sp version`), replaces `/usr/local/bin/sp` atomically and prints the
-`sp doctor` result. Service modes also install systemd units configured
-from `/etc/safepit/*.env` (mode `0600`), start the service and check that it
-stays up.
+1. Detects your CPU architecture (`amd64` or `arm64`) and checks whether `/dev/kvm` works.
+2. Installs missing system tools with `apt-get`, or prints which tools to install on other distributions.
+3. Downloads `sp`, systemd units, `install.sh`, and templates from [GitHub Releases](https://github.com/Danutu89/safepit/releases).
+4. Checks every downloaded file against `SHA256SUMS` before changing anything on your server.
+5. Installs a pinned version of Firecracker with its `jailer` if `/dev/kvm` works, or gVisor (`runsc`) if it does not. Every archive is checked against a checksum in the script, and it never falls back to an unisolated runtime.
+6. Configures `safepit-server.service` to listen only on `127.0.0.1:8080` and starts it.
+7. Creates and runs a real sandbox to prove the server works.
 
-> **Status:** for `install.sh`
-> you must set `SAFEPIT_DOWNLOAD_URL` to the base URL of a release directory (the
-> contents of `dist/` produced by `make release`, or the files of a tagged
-> release). There is no default domain. [`selfhost.sh`](#a-server-for-yourself) and
-> [the CLI](#the-cli-on-your-computer) download from the releases on GitHub by
-> themselves.
->
-> Verified so far: the installer scenarios pass on macOS under `sh` and
-> `dash`, and inside Debian, Ubuntu and Alpine containers, as root and as an
-> ordinary user (with a fake `systemctl` and `sudo`); the systemd units pass
-> `systemd-analyze verify`. By hand, on arm64, install, join, two gateway
-> replicas, upgrade and uninstall also ran under a real systemd as PID 1 in an
-> unprivileged Debian container, with `SAFEPIT_RUNTIME=local`. The gVisor runtime
-> has run on a real runsc on arm64, and Firecracker only on arm64 with nested
-> KVM. Under these units both runtimes ran only in emulated Debian 13 virtual
-> machines, through [`selfhost.sh`](#a-server-for-yourself): gVisor on arm64 and
-> amd64, Firecracker with the jailer on arm64; and Firecracker on `linux/amd64` on the
-> virtual machines of GitHub Actions, at every change. **Not verified yet:** a
-> bare-metal host.
+After [`sp connect`](CLI.md#sp-connect), `sp` and `ssh <id>.safepit` reach the server over SSH automatically. Previews on `*.safepit.localhost` need the SSH port-forward command printed at the end of the install.
+
+The API key is saved in `/etc/safepit/api-key`, readable only by root, and is never printed. Each server start still writes a join token to the systemd journal, which matters only if you add worker nodes.
+
+### Prompts and options
+
+When run in a terminal, `selfhost.sh` asks only what it cannot figure out itself. Press Enter to accept the suggested answer.
+
+| Question | When asked | Suggested | Flag |
+| --- | --- | --- | --- |
+| Install the coding agents? | Release includes them and ≥12 GiB free | Yes | `--coding-agent` |
+| Let your Tailscale devices reach Safepit? | Server is in a tailnet | Yes | `--tailscale` |
+| Restart now? | An upgrade would stop running sandboxes | No | `--restart` |
+
+If you answer no to the first two questions, the script remembers that on later runs. Passing the flag still turns them on. Without a terminal and without `--yes`, the script skips all questions and does only what the flags say.
+
+To pass options to a piped script, add `-s --` after `sh`:
+
+```bash
+curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc5/selfhost.sh | sudo sh -s -- --tailscale
+```
+
+You can also download the script and run it as `sudo sh selfhost.sh --tailscale`. `--help` prints all options:
+
+| Option | Meaning |
+| --- | --- |
+| `-y`, `--yes` | Accept the suggested answers (coding agents and Tailscale yes; restarting running sandboxes no) |
+| `--release TAG` | Install a specific tag (such as `--release v0.2.0`) or `latest` |
+| `--from DIR\|URL` | Install from a local directory or `https://` URL built by `make selfhost` |
+| `--build` | Build artifacts in a git checkout on the server (needs Go and Docker) |
+| `--runtime NAME` | Force `auto` (default), `firecracker`, or `gvisor` |
+| `--coding-agent` | Also install the `coding-agent` template (about 3 GB) |
+| `--egress WHAT` | Default internet access for sandboxes created without `--allow` or `--preset` |
+| `--port N` | Loopback port on `127.0.0.1` (default `8080`) |
+| `--restart` | Restart the service during an upgrade even if sandboxes are running |
+| `--tailscale` | Let your Tailscale devices reach Safepit (uses `tailscale serve`, never Funnel) |
+| `--install-tailscale` | Install Tailscale with its official script if missing |
+| `--tailscale-auth-key-file FILE` | Log in to Tailscale using a root-only key file instead of a browser |
+| `--preview-domain DOMAIN` | Serve previews on `*.safepit.DOMAIN` pointing to the server's Tailscale IP |
+| `--uninstall` | Remove the service and binary while keeping data, config, and the runtime |
+
+`--release` defaults to the release the script came with. `--release latest` picks the latest final release, or the newest prerelease until a final release exists.
+
+`--egress` accepts `none` (default), `--egress coding`, `--egress a.com,*.b.com`, or `--egress '*'`. Private addresses and your tailnet stay blocked with every choice. Individual sandboxes can still ask for hosts with `sp create --preset coding` or `--allow`.
+
+### Coding agents template
+
+The [`coding-agent`](../templates/coding-agent/README.md) template (about 3 GB) is what [`sp code`](CLI.md#sp-code) starts and editors reach [over SSH](../examples/README.md#editors-over-ssh).
+
+Releases ship this template without Claude Code and Antigravity CLI, because only their vendors may distribute them. `selfhost.sh` downloads pinned versions directly from Anthropic and Google into the template, and their terms apply. Later upgrades update the template along with the server.
+
+### Installing your own build
+
+To install an unreleased commit from a checkout with Go and Docker:
+
+```bash
+# On your build machine (ARCH matches the server: amd64 or arm64)
+make selfhost ARCH=amd64        # add TEMPLATES='base coding-agent' for both templates
+scp -r bin/safepit-selfhost-amd64 root@SERVER:
+
+# On the server
+cd safepit-selfhost-amd64 && sudo sh selfhost.sh
+```
+
+When `selfhost.sh` sits inside a `make selfhost` directory, it installs the files next to it automatically. To build on the server itself inside a checkout, run `sudo sh scripts/selfhost.sh --build`.
+
+### With Tailscale
+
+Tailscale lets your devices reach Safepit directly, with no SSH tunnel to keep open.
+
+```bash
+curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc5/selfhost.sh | sudo sh -s -- --tailscale --install-tailscale
+```
+
+`selfhost.sh` sets up `tailscale serve` over plain TCP to loopback. Tailscale encrypts the connection, so the URL starts with `http://`. The script never turns on Funnel and stops with an error if Funnel is active on that port.
+
+1. Run the command above on the server. Leave out `--install-tailscale` if Tailscale is already installed. A server already in a tailnet skips login.
+2. Open the printed `login.tailscale.com` link in a browser and sign in. The script waits 10 minutes before moving on; run it again if you miss the window.
+3. If your tailnet requires manual approval, approve the server on the [Machines page](https://login.tailscale.com/admin/machines).
+4. Install Tailscale on your laptop and sign in to the same tailnet. Then connect `sp` with the line from the summary, or run `sp connect you@<machine>.<tailnet>.ts.net`. Safepit's API key is separate from your Tailscale login.
+
+For headless setup without a browser, create an auth key on the [Keys page](https://login.tailscale.com/admin/settings/keys). Save it in a file readable only by root and pass `--tailscale-auth-key-file FILE`. You can delete the file once the server connects.
+
+Tailscale device logins [expire](https://tailscale.com/kb/1028/key-expiry) after 180 days by default. To keep the server online, open the server's menu on the *Machines* page and choose *Disable key expiry*.
+
+#### Preview URLs in Tailscale
+
+Preview URLs inside a tailnet use `http://` because Tailscale certificates cover only the machine name, not subdomains under it. `selfhost.sh` picks the first option that works:
+
+1. **Machine subdomain:** `<port>-<id>.safepit.<machine>.<tailnet>.ts.net:8080`, with no extra setup. This needs `dns-subdomain-resolve` enabled on your tailnet and Tailscale 1.96+ on your devices.
+2. **Private split DNS:** `<port>-<id>.safepit.<machine>.internal:8080`. The gateway answers DNS queries on its tailnet IP, UDP port 53. On the [DNS page](https://login.tailscale.com/admin/dns), choose *Add nameserver*, then *Custom*, enter the server's Tailscale IP, and restrict it to `safepit.<machine>.internal` (allow `53/UDP` in your ACLs).
+3. **SSH tunnel:** Used if another program on the server already uses port 53.
+
+You can also use your own domain with `--preview-domain example.com` and a DNS record `*.safepit.example.com A <Tailscale IP>`. Note that public DNS exposes that tailnet IP and some routers drop private DNS answers. If your tailnet gains `dns-subdomain-resolve` later, re-running `selfhost.sh` prints the setting to update.
+
+### Upgrade, backup, and removal
+
+**Upgrade:**
+
+```bash
+curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc5/selfhost.sh | sudo sh -s -- --release latest
+```
+
+This installs the newest release, whichever release the script itself came from.
+
+If you installed your own build, copy the new `make selfhost` directory and run its `selfhost.sh`. A rebuilt template always counts as changed.
+
+Upgrades keep `/etc/safepit/*.env`, `/etc/safepit/api-key`, and `/var/lib/safepit`.
+
+Restarting the service stops running sandboxes. If any sandboxes are running, the script asks before restarting. Without a terminal, it makes no changes unless you pass `--restart`. If no sandboxes are running, or all are hibernated, it restarts on its own. If API keys belong to more than one owner, it cannot check them all and asks first.
+
+Re-running with different flags does not overwrite existing config; the script prints the lines to edit in `/etc/safepit/server.env`. The one exception is adding `--tailscale` to a server installed without it, which updates the `localhost` addresses that `selfhost.sh` wrote.
+
+**Backup:**
+
+Back up `/var/lib/safepit` and `/etc/safepit`. Treat the backup as a secret, because it holds your API keys, encrypted credentials, and `<data-dir>/hibernate-key` (which encrypts `<data-dir>/hibernated/`).
+
+**Remove:**
+
+```bash
+curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc5/selfhost.sh | sudo sh -s -- --uninstall
+```
+
+This removes the service and `/usr/local/bin/sp`. Your data, configuration, and runtime stay on disk, and the script prints how to remove the runtime.
+
+🟡 `selfhost.sh` runs in CI on Ubuntu 24.04 (`amd64`, Firecracker), but has not been tried on physical bare-metal hardware yet. See [What has been tested](#what-has-been-tested).
 
 ## The CLI on your computer
 
-For macOS and Linux, on `amd64` and `arm64`. No root, no service: one file in
-`~/.safepit/bin`, and three lines in the startup file of your shell that put it in
-`PATH`.
+Install `sp` on macOS or Linux (`amd64` and `arm64`) with no root access and no background service. It puts `sp` in `~/.safepit/bin` and adds three lines to your shell startup file.
 
 ```bash
 curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc5/install-cli.sh | sh -s -- --server you@your-server
 ```
 
-`--server` then links `sp` to a server made by [`selfhost.sh`](#a-server-for-yourself), with
-the `ssh` you use for it: see [`sp connect`](CLI.md#sp-connect). Leave it out to only
-install `sp`.
+`--server` runs [`sp connect`](CLI.md#sp-connect) to link `sp` to a `selfhost.sh` server. Leave it out to install only the `sp` binary.
 
-> **Status:** 🟡 there are only prereleases so far, so the line names one. From the first
-> final release on, `https://github.com/Danutu89/safepit/releases/latest/download/install-cli.sh`
-> is the latest.
->
-> Without GitHub, host a [release directory](#release-directory) and use the script from
-> there:
->
-> ```bash
-> export SAFEPIT_DOWNLOAD_URL=https://downloads.example.com/safepit
-> curl -fsSL "$SAFEPIT_DOWNLOAD_URL/install-cli.sh" | sh
-> ```
->
-> Both ways installed and upgraded real binaries on macOS `arm64`; GitHub was a local
-> server that answers like it. On Linux it runs in CI, with `--server`.
+Because only prereleases exist so far, the command names `v0.1.0-rc5`. After the first final release, `https://github.com/Danutu89/safepit/releases/latest/download/install-cli.sh` will install the latest release.
 
-The script of a release installs that release. A version at the end takes another, also a
-prerelease, and `latest` the latest final one: `… | sh -s -- v0.2.0-rc1`.
+To install a specific version or prerelease, pass it at the end:
 
-It checks the binary against the `SHA256SUMS` of the release, runs its `version`, and
-only then renames it over the old one: after any failure, or Ctrl-C, the `sp` you had is
-still there. [As on a server](#install-the-binary-only), the checksum does not protect
-from a compromised download server.
+```bash
+curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc5/install-cli.sh | sh -s -- v0.2.0-rc1
+```
+
+To install from your own [release directory](#release-directory) instead of GitHub:
+
+```bash
+export SAFEPIT_DOWNLOAD_URL=https://downloads.example.com/safepit
+curl -fsSL "$SAFEPIT_DOWNLOAD_URL/install-cli.sh" | sh
+```
+
+The installer checks `SHA256SUMS`, verifies `sp version`, and replaces the binary in one atomic step. Any failure or Ctrl-C leaves your previous `sp` untouched. As on a server, checksums catch damaged downloads, not a compromised download host.
 
 | Option or variable | Meaning |
 | --- | --- |
-| `SAFEPIT_DOWNLOAD_URL` | a release directory instead of GitHub: `https://`, or `file:///absolute/path` |
-| `SAFEPIT_INSTALL` | install to `$SAFEPIT_INSTALL/bin` instead of `~/.safepit/bin` |
-| `--server USER@HOST` | then run `sp connect USER@HOST` |
-| `--no-modify-path` | print the `PATH` line instead of writing it |
-| `--uninstall` | remove `sp` and the lines from the startup files, nothing else (with the `SAFEPIT_INSTALL` of the install) |
+| `SAFEPIT_DOWNLOAD_URL` | Release directory (`https://` or `file:///absolute/path`) instead of GitHub |
+| `SAFEPIT_INSTALL` | Install to `$SAFEPIT_INSTALL/bin` instead of `~/.safepit/bin` |
+| `--server USER@HOST` | Run `sp connect USER@HOST` after installing |
+| `--no-modify-path` | Print the `PATH` line instead of editing shell startup files |
+| `--uninstall` | Remove `sp` and the added shell lines (pass `SAFEPIT_INSTALL` if you used it) |
 
-- **Startup file.** `.zshrc` for zsh, `config.fish` for fish, `.bashrc` for bash (on
-  macOS the login file: `.bash_profile`, `.bash_login` or `.profile`). The lines are
-  between `# safepit start` and `# safepit end` and are written once. For any other
-  shell the script prints the line to add.
-- **Upgrade.** [`sp upgrade`](CLI.md#sp-upgrade), or the same `curl` line again. `sp`
-  never looks for updates by itself.
-- **Data.** `~/.safepit` is also the default data directory of an `sp server` you run
-  on this computer; the two do not get in each other's way. Delete the whole directory
-  only if you want that data gone too.
-- **Windows.** There is no native build: use WSL.
+### Shell setup, upgrades, and Windows
 
-## Container image
+- **Shell startup file:** Added once between `# safepit start` and `# safepit end`. Uses `.zshrc` for zsh, `config.fish` for fish, and `.bashrc` for bash on Linux (on macOS, `.bash_profile`, `.bash_login`, or `.profile`). Other shells get the line printed.
+- **Upgrades:** Run [`sp upgrade`](CLI.md#sp-upgrade) or re-run the install command. `sp` never checks for updates in the background.
+- **Local server data:** `~/.safepit` is also the default data directory if you run `sp server` on your computer. Delete the whole directory only if you want that data gone too.
+- **Windows:** There is no native Windows build. Use WSL.
 
-`ghcr.io/danutu89/safepit` is the server and the CLI for amd64 and arm64: `sp` and CA
-certificates on distroless Debian, as user 65532. `X.Y.Z` is one release, `X.Y` its latest
-fix, `latest` the latest final release; pin `X.Y.Z` on a server.
+## Manual and multi-server setup (`install.sh`)
 
-> 🟡 It comes with the first [release on GitHub](DEVELOPMENT.md#release-on-github) and is
-> not published yet. `make image ARCH=amd64` builds it from a checkout, as `safepit:dev`.
+Use `install.sh` on Linux (`amd64` or `arm64`) when you manage the runtime and templates yourself, or when adding worker nodes to a cluster.
 
-It is for the gateway. The control plane on k3s is
-[`deploy/k3s/gateway.yaml`](../deploy/k3s/gateway.yaml), with the image and its version in
-it. A node needs `/dev/kvm`, root, Firecracker and its jailer, which are not in the image:
-[`deploy/k3s/node.yaml`](../deploy/k3s/node.yaml) says how to add them. The manifests have
-not been applied to a cluster. On a plain server use the [installer](#install-a-single-vps-server) instead.
+Unlike `selfhost.sh`, `install.sh` has no default download URL. You must set `SAFEPIT_DOWNLOAD_URL` to a [release directory](#release-directory).
 
-## Release directory
+### Requirements
 
-`make release` writes `dist/` (ignored by git):
+- **Linux (`amd64` or `arm64`):** `install.sh` refuses macOS and other systems.
+- **`curl` or GNU `wget`:** Downloads stay on HTTPS (`curl` follows redirects only to `https://`; GNU `wget` follows no redirects). BusyBox `wget` is refused; on Alpine run `apk add curl`.
+- **Checksum tool:** `sha256sum`, `shasum`, or `openssl`.
+- **For `--server` and `--join`:** systemd (`/run/systemd/system` and `systemctl`) and root or `sudo`. Without systemd (such as Alpine), the binary still installs and the service step exits with an error.
+- **Production runtime:** Install Firecracker with its `jailer` (needs `/dev/kvm`) or gVisor (`runsc`) before starting a service. See [Host preparation and `sp doctor`](#host-preparation-and-sp-doctor). On Linux, `SAFEPIT_RUNTIME=auto` refuses to start without one. `SAFEPIT_RUNTIME=local` runs sandboxes as plain host processes with no isolation and is for development only.
+
+### Release directory
+
+Build a release directory into `dist/` (ignored by git) with `make release`:
 
 ```text
 dist/
@@ -141,294 +248,81 @@ dist/
   safepit-gateway@.service
 ```
 
-`SHA256SUMS` covers every other file in the listing. `base-rootfs-*.tar.gz` is the
-`base` template, `THIRD_PARTY_NOTICES` has the licences of what is linked into the
-binaries, `safepit-darwin-*` is the CLI for macOS, and `selfhost.sh` there installs exactly that release. Host that directory at an
-HTTPS URL and use it as `SAFEPIT_DOWNLOAD_URL`. Plain `http://` is refused
-except for loopback addresses (`127.0.0.1`, `localhost`, `[::1]`), which are
-accepted for tests only. `http://localhost:x@other.example` is another host
-behind a user name, and is refused. If the release directory needs a
-password (`https://user:password@host/…`), the installer
-does not print it.
+`SHA256SUMS` covers every other file in `dist/`. `base-rootfs-*.tar.gz` is the `base` template, `safepit-darwin-*` is the macOS CLI, and `safepit-linux-<arch>` is the Linux binary.
 
-A release directory already on the server needs no web server:
-`SAFEPIT_DOWNLOAD_URL=file:///srv/safepit-release` (an absolute path) copies the
-files from there, with the same checksum check.
+Host `dist/` over HTTPS and point `SAFEPIT_DOWNLOAD_URL` to it. Plain `http://` is refused except for loopback addresses (`127.0.0.1`, `localhost`, `[::1]`) used in tests, and `http://localhost:x@other.example` is rejected. Passwords in `https://user:password@host/…` are never printed.
 
-A [tagged release](DEVELOPMENT.md#ci-and-releases) carries the same files. Its
-page is not a directory `SAFEPIT_DOWNLOAD_URL` can point to: download all of
-them into one directory, then use that directory's `file://` path or host it.
-`selfhost.sh` and `install-cli.sh` need none of that: they read a release on GitHub
-by themselves.
+If `dist/` is already on the server, point directly to it with `SAFEPIT_DOWNLOAD_URL=file:///srv/safepit-release` (absolute path required). A [GitHub release](DEVELOPMENT.md#ci-and-releases) page is not a directory `install.sh` can browse. Download all its files into one folder first, or use `selfhost.sh` and `install-cli.sh`, which read GitHub Releases directly.
 
-## Requirements
-
-- Linux (`amd64` or `arm64`). macOS runs only the dev/local runtime;
-  `install.sh` refuses non-Linux hosts.
-- `curl` or GNU `wget`. Downloads never leave
-  HTTPS: `curl` follows redirects only to `https://`, GNU `wget` follows none
-  (so the URL must serve the files directly), and BusyBox `wget` is refused
-  because it cannot do either; on Alpine run `apk add curl`.
-- One of `sha256sum`, `shasum` or `openssl` to verify the checksum.
-- For `--server` / `--join`: systemd (`/run/systemd/system` and
-  `systemctl`) and root (or `sudo`; the installer says when it uses sudo and
-  for what). Without systemd, for example on Alpine, the binary still
-  installs and the service step exits with a clear error.
-- A production runtime, before `--server` or `--join`: Firecracker with its
-  jailer (needs `/dev/kvm`) or gVisor (`runsc`), see
-  [Host preparation and `sp doctor`](#host-preparation-and-sp-doctor).
-  Without one, `SAFEPIT_RUNTIME=auto` refuses to start on Linux and the installer
-  ends with an error. `SAFEPIT_RUNTIME=local` runs sandboxes as plain host
-  processes with **no isolation**: development machines only.
-
-## Install the binary only
+### Install the binary only
 
 ```bash
 export SAFEPIT_DOWNLOAD_URL=https://downloads.example.com/safepit
 curl -fsSL "$SAFEPIT_DOWNLOAD_URL/install.sh" | sh
 ```
 
-The script downloads `safepit-linux-<arch>` and `SHA256SUMS` into a temporary
-directory, verifies the checksum, copies the binary next to its final place,
-validates it there with `version`, renames it to `/usr/local/bin/sp`
-atomically (a failed check leaves the old binary in place), runs
-`sp version` and shows `sp doctor`.
+The script downloads `safepit-linux-<arch>` and `SHA256SUMS`, checks the hash, runs `sp version`, renames it over `/usr/local/bin/sp` atomically, and runs `sp doctor`. Releases are not signed; `SHA256SUMS` catches damaged downloads, not a compromised server.
 
-The checksum file comes from the same place as the binary: it catches a
-damaged or partial download, not a compromised download server. Releases are
-not signed.
-
-## Install a single-VPS server
+### Install a single-VPS server
 
 ```bash
 export SAFEPIT_DOWNLOAD_URL=https://downloads.example.com/safepit
 curl -fsSL "$SAFEPIT_DOWNLOAD_URL/install.sh" | sh -s -- --server
 ```
 
-This installs the binary, `/etc/safepit/server.env` and `/etc/safepit/gateway.env`
-(0600, only if missing), creates `/var/lib/safepit` (0700), installs
-`safepit-server.service` and `safepit-gateway@.service`, shows `sp doctor` for the
-configured data directory and runtime, then runs
-`systemctl enable --now safepit-server.service`. If the service does not stay up,
-the installer says which log to read and exits 1.
+1. Installs `/usr/local/bin/sp`.
+2. Creates `/etc/safepit/server.env` and `/etc/safepit/gateway.env` (`0600`) if missing, and `/var/lib/safepit` (`0700`).
+3. Installs `safepit-server.service` and `safepit-gateway@.service` and prints `sp doctor`.
+4. Runs `systemctl enable --now safepit-server.service` and exits `1` with the journal command if it fails to stay up.
 
-The first start prints an API key, and every start prints the join command
-(which contains the join token), so they are in the journal:
-`journalctl -u safepit-server`. Who can read the journal can read them.
+The first start logs one API key, and every start logs the join command with its join token in `journalctl -u safepit-server`. Anyone who can read the journal can read both.
 
-The key is shown only that once and stays valid across restarts. If it is
-lost, or to give somebody else their own, make another on this machine:
-`sudo sp key create --data-dir=/var/lib/safepit` (add `--store` if
-`/etc/safepit/server.env` sets one). `sp key ls` and `sp key revoke <id>` take
-the same flags: [TOKENS.md](TOKENS.md#api-keys).
+The API key is printed once and stays valid across restarts. To create or manage keys on the server, run `sudo sp key create --data-dir=/var/lib/safepit` (add `--store` if set in `server.env`), `sp key ls`, or `sp key revoke <id>`. See [TOKENS.md](TOKENS.md#api-keys).
 
-Edit `/etc/safepit/server.env` (public URL, domain, runtime, store, snapshots,
-egress allowlist) and restart:
+Edit `/etc/safepit/server.env` and apply changes with:
 
 ```bash
 systemctl restart safepit-server
 ```
 
-Configuration is read from the env file, never from command-line secrets.
-Keep the variables in the file present: the unit expands them into flags
-(only `SAFEPIT_EXTRA_ARGS` and `SAFEPIT_NO_JAILER` may be missing).
+Keep all non-secret variables in `server.env` present, because the systemd unit expands them into flags. Only `SAFEPIT_EXTRA_ARGS` and `SAFEPIT_NO_JAILER` may be left out.
 
 | Variable | Default in `server.env` | Meaning |
 | --- | --- | --- |
-| `SAFEPIT_DATA_DIR` | `/var/lib/safepit` | state, SQLite DB, snapshots, kernel/templates |
-| `SAFEPIT_LISTEN` | `:8080` | gateway listen address |
-| `SAFEPIT_PUBLIC_URL` | `http://localhost:8080` | public gateway URL |
-| `SAFEPIT_DOMAIN` | `localhost` | preview domain `<port>-<id>.safepit.<domain>` |
-| `SAFEPIT_RUNTIME` | `auto` | `auto`, `firecracker`, `gvisor` or `local` |
-| `SAFEPIT_EGRESS_ALLOW` | empty (deny all) | comma-separated egress allowlist for sandboxes created without a policy (`*` = all). Private addresses stay refused, see `--egress-allow-private` below |
-| `SAFEPIT_STORE` | empty (SQLite in data dir) | `sqlite:<path>`, or `postgres` with the DSN in `SAFEPIT_DATABASE_URL` |
+| `SAFEPIT_DATA_DIR` | `/var/lib/safepit` | State, SQLite DB, snapshots, kernel, templates |
+| `SAFEPIT_LISTEN` | `:8080` | Gateway listen address |
+| `SAFEPIT_PUBLIC_URL` | `http://localhost:8080` | Public gateway URL |
+| `SAFEPIT_DOMAIN` | `localhost` | Preview base domain (`<port>-<id>.safepit.<domain>`) |
+| `SAFEPIT_RUNTIME` | `auto` | `auto`, `firecracker`, `gvisor`, or `local` |
+| `SAFEPIT_EGRESS_ALLOW` | empty (deny all) | Comma-separated default allowlist (`*` = all) |
+| `SAFEPIT_STORE` | empty (SQLite in data dir) | `sqlite:<path>`, or `postgres` with DSN in `SAFEPIT_DATABASE_URL` |
 | `SAFEPIT_SNAPSHOTS` | empty (disk in data dir) | `disk:<dir>` or `s3://…` |
-| `SAFEPIT_NO_JAILER` | not set (commented) | `1` runs Firecracker without its jailer: a guest that breaks out of its VM is root on the host. Not for untrusted code |
-| `SAFEPIT_EXTRA_ARGS` | empty | more `sp server` flags, split on spaces |
+| `SAFEPIT_NO_JAILER` | unset (commented) | Set `1` to run Firecracker without `jailer` (not for untrusted code) |
+| `SAFEPIT_EXTRA_ARGS` | empty | Extra `sp server` flags, split on spaces |
 
-Secrets belong in the same 0600 file as commented optional entries:
-`SAFEPIT_JOIN_TOKEN`, `SAFEPIT_PREVIEW_SECRET`, `SAFEPIT_DATABASE_URL`,
-`SAFEPIT_CLUSTER_SECRET`; for S3 snapshots add `AWS_ACCESS_KEY_ID` and
-`AWS_SECRET_ACCESS_KEY`. Do not put a `postgres://` DSN with a password in
-`SAFEPIT_STORE`: the unit passes that value as a flag, which every user of the
-host can see in `ps`.
+#### Secrets, private addresses, and TLS in `server.env`
 
-The server speaks plain HTTP unless TLS is configured: the unit always passes
-`--listen` and `--public-url`, so `--tls=auto` never turns ACME on by itself.
-Put it behind a TLS proxy, or use `SAFEPIT_EXTRA_ARGS` in `server.env` (or
-`gateway.env`):
+Put secrets in `/etc/safepit/server.env` as environment variables, never in `SAFEPIT_EXTRA_ARGS` or `SAFEPIT_STORE` (those appear in `ps`): `SAFEPIT_JOIN_TOKEN`, `SAFEPIT_PREVIEW_SECRET`, `SAFEPIT_DATABASE_URL`, `SAFEPIT_CLUSTER_SECRET`, and for S3 `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`.
+
+Private addresses are blocked by default even when `SAFEPIT_EGRESS_ALLOW` is `*`. To let sandboxes reach private IPs, either set `"block_private": false` in the sandbox's egress policy or add `--egress-allow-private` to `SAFEPIT_EXTRA_ARGS`. The node itself, link-local addresses, and cloud metadata stay blocked in all cases.
+
+If you start many sandboxes at once on few CPUs and hit the 60-second start timeout (`504`), raise it with `--boot-timeout` in `SAFEPIT_EXTRA_ARGS`.
+
+Because the unit passes `--listen` and `--public-url`, `--tls=auto` stays on plain HTTP. Terminate TLS at a reverse proxy, or enable TLS in `SAFEPIT_EXTRA_ARGS` ([TLS.md](TLS.md)):
 
 ```sh
-# certificate files
+# Certificate files
 SAFEPIT_EXTRA_ARGS=--tls=files --tls-cert=/etc/safepit/api.crt --tls-key=/etc/safepit/api.pem
-# or Let's Encrypt: listens on :443 and :80, needs SAFEPIT_DOMAIN and
-# SAFEPIT_PUBLIC_URL empty or https://<api host>
+
+# Let's Encrypt (listens on :443 and :80; set SAFEPIT_DOMAIN and leave SAFEPIT_PUBLIC_URL empty or https://<api host>)
 SAFEPIT_EXTRA_ARGS=--tls=acme --acme-email=ops@example.com
 ```
 
-See [TLS.md](TLS.md) for the modes and the preview certificates.
+### Add a worker node with `--join`
 
-## A server for yourself
+Copy the join token from the gateway's startup log. Auto-generated join tokens expire after 24 hours (`--join-token-ttl`); mint another on the gateway with `sp token create` ([TOKENS.md](TOKENS.md)).
 
-One Linux server, one user, nothing public: `scripts/selfhost.sh` installs the
-runtime, the `base` template and the service, then starts a sandbox to prove
-that it works.
-
-```bash
-curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc5/selfhost.sh | sudo sh
-```
-
-From your computer, in one go: `ssh -t you@your-server '<that line>'`. The `-t` gives it a
-terminal for its questions.
-
-It downloads the binary, the units, `install.sh` and the templates from the
-[releases on GitHub](https://github.com/Danutu89/safepit/releases) and checks each against
-the `SHA256SUMS` of that release before it changes anything. What it finds out by itself:
-the runtime, the architecture, the tools that are missing (installed with `apt-get`; elsewhere
-it names them), the release. What it asks, with Enter for the suggested answer:
-
-| Question | When | Suggested | Without asking |
-| --- | --- | --- | --- |
-| Install the coding agents? | the release has them and there are 12 GiB free | yes | `--coding-agent` |
-| Let your Tailscale devices reach Safepit? | the server is in a tailnet | yes | `--tailscale` |
-| Restart now? | an upgrade has to end sandboxes that run | no | `--restart` |
-
-A no to the first two is remembered; the option still works. `--yes` takes the suggested
-answers. Without a terminal and without `--yes` nothing is asked and nothing of it is done.
-
-It ends with the line for your computer. To pass options to a piped script:
-`curl … | sudo sh -s -- --tailscale`. Downloaded, it is `sudo sh selfhost.sh --tailscale`, as in
-the rest of this section; `--help` lists the options.
-
-- **Which release.** The `selfhost.sh` attached to a release installs that release.
-  `--release v0.2.0` takes another, and `--release latest` the latest one, or the newest
-  prerelease while there is no final one.
-
-**Coding agents and editors.** The [`coding-agent`](../templates/coding-agent/README.md)
-template (about 3 GB) is what [`sp code`](CLI.md#sp-code) starts and editors reach
-[over SSH](../examples/README.md#editors-over-ssh). A release has it without Claude Code and
-Antigravity CLI, which only their makers may distribute: the script downloads those two from
-Anthropic and Google into the template, in pinned versions, and their terms apply. Later runs
-upgrade the template with the rest.
-
-**Your own build**, for a change that isn't released:
-
-```bash
-# In a checkout, on a machine with Go and Docker. ARCH is that of the server.
-make selfhost ARCH=amd64        # or arm64; TEMPLATES='base coding-agent' for both
-scp -r bin/safepit-selfhost-amd64 root@SERVER:
-
-# On the server
-cd safepit-selfhost-amd64 && sudo sh selfhost.sh
-```
-
-The script installs the files next to it when they are there. In a checkout on the server
-itself (with Go and Docker), `sudo sh scripts/selfhost.sh --build` builds them first.
-`--from` takes another directory or an `https://` URL that has them.
-
-- **Runtime.** Firecracker with its jailer when `/dev/kvm` works, otherwise gVisor;
-  `--runtime` forces one. Versions are pinned and every archive is checked against
-  a checksum in the script. There is no fallback to a weaker runtime.
-- **Access.** The server listens on `127.0.0.1:8080` only. After
-  [`sp connect`](CLI.md#sp-connect), `sp` and `ssh <id>.safepit` reach it through SSH by
-  themselves. Previews, on `*.safepit.localhost`, need a tunnel that you keep open while you
-  look at them; the summary prints its command.
-- **Internet of the sandboxes.** None, unless a sandbox asks for hosts
-  (`sp create --preset coding`, `--allow`). `--egress coding`, `--egress a.com,*.b.com`
-  or `--egress '*'` changes the default for all of them. Private addresses and those of
-  your tailnet stay refused with each choice.
-- **API key.** In `/etc/safepit/api-key`, readable by root, never printed. The journal does
-  get a join token at each start; it only matters if you add nodes.
-
-### With Tailscale
-
-`sudo sh selfhost.sh --tailscale` also makes the server reachable from the devices of
-your tailnet, without a tunnel to keep open. The script uses `tailscale serve` with
-plain TCP to loopback. Traffic is encrypted by the tailnet, so the URL is `http://`. It
-never uses Funnel and stops if Funnel is on for that port.
-
-**Log in**
-
-1. On the server: `sudo sh selfhost.sh --tailscale --install-tailscale`. The second
-   option installs Tailscale if the server doesn't have it. A server that is already
-   connected to a tailnet skips the login.
-2. The terminal shows a link to `login.tailscale.com`. Open it in a browser on any device
-   and log in with the account of your other devices. The script waits 10 minutes, then
-   goes on by itself; if that was too short, run it again.
-3. If your tailnet approves new devices by hand, approve the server on the
-   [Machines page](https://login.tailscale.com/admin/machines).
-4. On your laptop, install Tailscale and log in to the same tailnet. Then give `sp` the API
-   key of Safepit, which is separate from the Tailscale login, with the line of the summary
-   or, if you have `sp`, with `sp connect you@<machine>.<tailnet>.ts.net`.
-
-Without a browser, make an auth key on the
-[Keys page](https://login.tailscale.com/admin/settings/keys), put it in a file that only
-root can read and add `--tailscale-auth-key-file FILE`. The key itself never goes on the
-command line. The file can be deleted once the server is connected.
-
-The login of a device [expires](https://tailscale.com/kb/1028/key-expiry), by default after
-180 days, and the server then drops out of the tailnet until you log in again. For a
-server you can turn that off: *Machines*, the menu of the server, *Disable key expiry*.
-
-**Previews** have names inside the tailnet too, with nothing in public DNS. The script
-takes the first that works:
-
-1. **The machine's own name**, `<port>-<id>.safepit.<machine>.<tailnet>.ts.net:8080`, with
-   nothing to set up. This needs a tailnet in which every name under a machine's name
-   leads to it (the capability `dns-subdomain-resolve`, which Tailscale turns on, not
-   you), and Tailscale 1.96 or newer on your devices.
-2. **A private domain**, `<port>-<id>.safepit.<machine>.internal:8080`. The server answers for
-   these names on its tailnet address, port 53 (UDP). The tailnet has to be told once, for
-   all your devices: in the [DNS page](https://login.tailscale.com/admin/dns) choose
-   *Add nameserver*, *Custom*, give the server's Tailscale IP and restrict it to
-   `safepit.<machine>.internal`. The script prints both values. If your access rules limit
-   ports, allow 53/UDP as well.
-3. **The SSH tunnel**, if another program on the server has port 53.
-
-Or use your own domain: `--preview-domain example.com` and the DNS record
-`*.safepit.example.com  A  <Tailscale IP>`. The record shows a tailnet IP to anyone who asks;
-it is not reachable from outside. Some routers drop such answers.
-
-When the tailnet gets the first kind of names later, a new run of the script prints the
-line to change. Previews are `http://`: the certificates of `tailscale serve` cover the name
-of the machine and not the names under it.
-
-### Upgrade, backup, removal
-
-- **Upgrade:** run the script again with `--release latest` (or build again and run the
-  new directory's script). It keeps `/etc/safepit/*.env`, the key
-  and the data. A restart of the service ends the sandboxes that run. If there are any, the
-  script asks first; without a terminal it changes nothing and says so, unless you gave it
-  `--restart`. If none runs, or all are hibernated, it goes on by itself. When there are API
-  keys of more than one owner, it can't tell and asks.
-  A template that was built again always counts as changed.
-- **Options on a second run** don't change the configuration that exists. The script prints
-  the lines to set in `/etc/safepit/server.env`. One exception: `--tailscale` on a server
-  installed without it, where the script replaces the `localhost` addresses that it wrote.
-- **Back up** `/var/lib/safepit` and `/etc/safepit`, and keep the copy as a secret.
-- **Remove:** `sudo sh selfhost.sh --uninstall`. The data, the configuration and the runtime
-  stay; it prints how to remove the runtime.
-
-> **Status:** 🟡 run end to end only in emulated Debian 13 virtual machines, under a real
-> systemd: arm64 with gVisor and with Firecracker, amd64 with gVisor. That covers
-> reboot, upgrade, a run killed midway and uninstall. Tailscale ran with the
-> real client, against a Headscale control server and not Tailscale's own. Previews on the
-> private domain opened by name from a second machine, also after a reboot. Previews under
-> the machine's own name opened only on the server: Headscale doesn't pass that
-> capability on to other devices, so from a laptop they are untested. The Funnel
-> refusal, `--from https://…` and the build on the server ran only with fakes. CI installs a
-> server with the coding agents on Ubuntu 24.04 (amd64, Firecracker) at every change, piped
-> into `sudo sh` with an answer on the terminal, and goes on to `sp code` through SSH. The
-> questions about Tailscale and the restart ran only with fakes.
->
-> gVisor on an arm64 CPU with 52-bit addresses (LPA2): Go programs, the guest agent among
-> them, crashed at start with `taggedPointerPack` on an emulated CPU. Without
-> LPA2 they run.
-
-## Add a worker node with `--join`
-
-On the gateway, the printed join command contains the join token. On the
-worker:
+On the worker machine:
 
 ```bash
 export SAFEPIT_DOWNLOAD_URL=https://downloads.example.com/safepit
@@ -436,32 +330,20 @@ export SAFEPIT_JOIN_TOKEN=spj_…
 curl -fsSL "$SAFEPIT_DOWNLOAD_URL/install.sh" | sh -s -- --join https://safepit.example.com
 ```
 
-or read the token from a file instead of the environment:
+Or pass the token from a file:
 
 ```bash
 curl -fsSL "$SAFEPIT_DOWNLOAD_URL/install.sh" | sh -s -- \
   --join https://safepit.example.com --join-token-file /root/safepit-join-token
 ```
 
-The token is read from `SAFEPIT_JOIN_TOKEN`, `SAFEPIT_JOIN_TOKEN_FILE` or
-`--join-token-file PATH`; it is never accepted as a command-line argument
-and never printed. The script writes `/etc/safepit/node.env` (0600, only if
-missing), creates `/var/lib/safepit-node` (0700), installs `safepit-node.service`,
-shows `sp doctor`, runs `systemctl enable --now safepit-node.service` and exits 1
-if the service does not stay up. The node connects outbound, so the worker
-needs no open port. Use an `https://` gateway URL: over plain HTTP the tokens
-travel in clear.
+The installer reads the token only from `SAFEPIT_JOIN_TOKEN`, `SAFEPIT_JOIN_TOKEN_FILE`, or `--join-token-file PATH`. It never accepts the token as a command-line argument and never prints it.
 
-The join token a server generates by itself expires after 24 h
-(`--join-token-ttl`); `sp token create` on the gateway host makes another
-one. See [TOKENS.md](TOKENS.md).
+It writes `/etc/safepit/node.env` (`0600`) if missing, creates `/var/lib/safepit-node` (`0700`), installs `safepit-node.service`, prints `sp doctor`, and starts the service. The worker dials outbound to the gateway, so you need no open inbound ports on workers. Always use an `https://` gateway URL so tokens do not travel in clear text.
 
-`sp join` reads the gateway URL from `SAFEPIT_GATEWAY_URL` when no URL argument
-is given, and the token from `SAFEPIT_JOIN_TOKEN`; `safepit-node.service` passes
-neither on the command line. A URL with `user:password@`, a query or a
-fragment is refused, by the installer too, before anything is installed:
-nothing would use them and they would end up in logs.
-`/etc/safepit/node.env` defaults:
+`sp join` reads `SAFEPIT_GATEWAY_URL` when no URL argument is given, and `SAFEPIT_JOIN_TOKEN` for the token. URLs with `user:password@`, a query string, or a fragment are rejected before installation.
+
+Default `/etc/safepit/node.env` (edit and run `systemctl restart safepit-node`):
 
 ```sh
 SAFEPIT_GATEWAY_URL=https://safepit.example.com
@@ -474,293 +356,160 @@ SAFEPIT_SNAPSHOTS=
 SAFEPIT_EXTRA_ARGS=
 ```
 
-Edit and `systemctl restart safepit-node` after changes.
+### Upgrading
 
-## Upgrading
+Re-run the same `install.sh` command. It verifies `SHA256SUMS` before replacing `/usr/local/bin/sp` and keeps existing `/etc/safepit/*.env` files untouched (`keeping existing configuration …`).
 
-Re-run the same install command. The new binary is downloaded and verified
-before the atomic rename; existing `/etc/safepit/*.env` files are kept
-untouched (the installer prints `keeping existing configuration …`). A
-corrupted download or checksum mismatch stops before anything is replaced.
-For `--join`, a re-run keeps the existing `node.env`, so the join token is
-not needed again (a URL or token given on a re-run is not written; edit the
-file to join another gateway).
+For `--join`, re-running keeps `node.env`, so you do not need a join token again. Edit `node.env` directly to switch gateways.
 
-The installer does **not** restart services that are already running: a
-restart of `safepit-server` or `safepit-node` ends the running and paused sandboxes on
-that host, and they show as `lost` in `sp ls` for up to 24 hours. Hibernated
-ones stay and resume at the next call; the first upgrade is an exception, see
-below. The installer lists the services that still run the previous version and
-prints the `systemctl restart` command to use when it suits you.
+`install.sh` never restarts running services on its own. Restarting `safepit-server` or `safepit-node` stops running and paused sandboxes on that host, and they show as `lost` in `sp ls` for up to 24 hours. Hibernated sandboxes survive restarts and resume on next use. After upgrading, the script prints the `systemctl restart` command to run when ready.
 
-### Changes when upgrading
-
-Check these before you restart a service that ran an older build:
-
-- **This restart still loses the hibernated sandboxes.** The older build deletes
-  them as it stops; from the next restart on they stay. That needs the same data
-  directory, with its `hibernate-key` and `hibernated/`: they hold the env and
-  egress credentials of those sandboxes, encrypted, and the key to them, so
-  treat a backup of the directory as a secret.
-- **`SAFEPIT_RUNTIME=auto` no longer runs without isolation.** On Linux the
-  service refuses to start when neither Firecracker nor gVisor works. Run
-  `sp doctor` first.
-- **Firecracker needs its `jailer`.** Without a usable one (in `PATH`, root,
-  cgroup v2) the node refuses to start. `--no-jailer` or `SAFEPIT_NO_JAILER=1`
-  gives that protection up.
-- **A sandbox has a minute to start.** Past that its create or restore fails
-  with status 504 and says so. On a machine that starts many at once on few
-  CPUs, raise it with `--boot-timeout` (`sp server` or `sp join`).
-- **Firecracker sandboxes start from a snapshot of their template.** The node
-  makes it at start, in a few seconds, and keeps it in
-  `<data-dir>/vms/.templates`; until then creates boot as before. On a disk without
-  reflinks (ext4) it also keeps up to 8 copies of the template's disk there,
-  at most a tenth of the free space. `--no-template-snapshots` turns both off.
-  See [ARCHITECTURE.md](ARCHITECTURE.md#template-snapshots).
-- **Private addresses are refused by default.** A sandbox that must reach one
-  needs an explicit `"block_private": false` in its egress policy, or a machine
-  started with `--egress-allow-private` (`sp server` or `sp join`, also in
-  `SAFEPIT_EXTRA_ARGS`; off by default). That flag counts for the sandboxes on that
-  machine whose policy leaves `block_private` out; `true` is always kept. A
-  fork or restore on another machine follows that machine's flag. The node
-  itself, link-local addresses and cloud metadata are refused in any case.
-- **Credentials are injected only over HTTPS.** A plain `http://` request that
-  needs one is refused, unless the host is in `upgrade_https` or that
-  credential has `"allow_http": true`.
-- **One API key, printed only at the first start.** Older builds made a new
-  one at every start and those stay active: look at them with `sp key ls`
-  and remove the ones you don't use with `sp key revoke <id>`.
-- **Preview links with a token have to be made again.** Tokens issued by
-  older builds are no longer accepted.
-- **Update the nodes before the gateway if you give keys idle limits.** An older
-  node ignores `idle_pause_sec` and doesn't know how to delete an idle sandbox:
-  the sandbox stays, and the gateway logs `delete idle sandbox failed`.
-- **Root in a gVisor sandbox can install packages.** It gets the few
-  capabilities `apt` and `dpkg` need; nothing to do.
-
-## Uninstalling
+### Uninstalling
 
 ```bash
 sh install.sh --uninstall
-# or from a URL without downloading anything else:
+```
+
+Or run it directly from your release URL (no `SAFEPIT_DOWNLOAD_URL` is needed if you already have `install.sh`):
+
+```bash
 curl -fsSL "$SAFEPIT_DOWNLOAD_URL/install.sh" | sh -s -- --uninstall
 ```
 
-This stops and disables the services, including every running
-`safepit-gateway@N` replica, removes `safepit-server.service`, `safepit-node.service`
-and `safepit-gateway@.service` from `/etc/systemd/system` and removes
-`/usr/local/bin/sp`. It keeps `/etc/safepit` (configuration and any secrets)
-and the data directories (`/var/lib/safepit`, `/var/lib/safepit-node`) and prints
-where they are. `SAFEPIT_DOWNLOAD_URL` is not needed for uninstall.
+This stops and disables all Safepit services, including every `safepit-gateway@N` replica. It removes `safepit-server.service`, `safepit-node.service`, and `safepit-gateway@.service` from `/etc/systemd/system`, and deletes `/usr/local/bin/sp`. It keeps `/etc/safepit`, `/var/lib/safepit`, and `/var/lib/safepit-node` and prints their paths.
 
 ## systemd units
 
-All units live in `deploy/systemd/` and are installed to
-`/etc/systemd/system/`.
+Unit files live in `deploy/systemd/` and install to `/etc/systemd/system/`:
 
 | Unit | Role | Env file |
 | --- | --- | --- |
-| `safepit-server.service` | single VPS: gateway + node (`sp server`) | `/etc/safepit/server.env` |
-| `safepit-node.service` | worker: `sp join`, outbound tunnel | `/etc/safepit/node.env` |
+| `safepit-server.service` | Single VPS: gateway + node (`sp server`) | `/etc/safepit/server.env` |
+| `safepit-node.service` | Worker node (`sp join`, outbound tunnel) | `/etc/safepit/node.env` |
 | `safepit-gateway@.service` | HA gateway replica (`sp server --role=gateway --ha --reuse-port`) | `/etc/safepit/gateway.env` |
-
-- `Restart=on-failure`, `RestartSec=2s`, `LimitNOFILE=1048576`,
-  `TasksMax=infinity`, `KillMode=mixed`.
-- `TimeoutStopSec=45s` is longer than `--shutdown-timeout=30s`, so in-flight
-  requests drain before SIGKILL.
-- Secrets stay in the 0600 env files; no token or password is on an
-  `ExecStart` line.
-- `SAFEPIT_EXTRA_ARGS` adds flags to `ExecStart` in all three units. It is
-  visible in `ps`, so never put a secret in it.
-- The units run as root without systemd hardening. For the server and node
-  units the reasons are in comments in each file: `NoNewPrivileges` (runsc
-  user namespaces), `PrivateDevices`/`DevicePolicy` (`/dev/kvm`),
-  `ProtectSystem`/`ProtectHome` (rootfs copies and snapshots in the data
-  dir), `ProtectControlGroups`/`ProtectKernelTunables` (the jailer and runsc
-  make cgroups),
-  `SystemCallFilter`/`RestrictNamespaces`/`RestrictAddressFamilies` (VMM and
-  Sentry namespaces and ioctls). The gateway unit starts no sandboxes and
-  could be confined; that has not been done or tested yet.
-- The server and node units run as root because the runtimes need it: the
-  Firecracker jailer to give each VM its own chroot, user and cgroup, gVisor to
-  mount a small tmpfs for each sandbox. Do not add `User=`.
 
 ### HA gateway replicas
 
-`safepit-gateway@.service` is a template unit. Two or more replicas on the same
-host share `--data-dir` (SQLite + `cluster-secret`) and bind the same
-`--listen` port with `SO_REUSEPORT`:
+To run multiple gateway replicas on one host sharing `--data-dir` (SQLite + `cluster-secret`) and `--listen` via `SO_REUSEPORT`:
 
 ```bash
-# edit /etc/safepit/gateway.env first
+# Edit /etc/safepit/gateway.env first, then disable the single-process server:
+systemctl disable --now safepit-server
 systemctl enable --now safepit-gateway@1 safepit-gateway@2
 ```
 
-Rolling restart: start a new instance on the same port and data dir, wait
-for `GET /healthz` on the listen address, then stop the old instance (it
-drains for up to 30 s). Nodes in tunnel mode reconnect to a remaining
-replica. Use `sp join` (a separate `safepit-node.service`) for nodes; do not
-run `safepit-server.service` and gateway replicas on the same data dir/port at
-once. `--server` enables `safepit-server.service`, so switch it off first:
-`systemctl disable --now safepit-server`.
+Run worker nodes separately with `safepit-node.service` (`sp join`). Never run `safepit-server.service` and `safepit-gateway@*` on the same data directory or port. For a rolling restart, start a new replica, wait for `GET /healthz`, then stop the old one. It drains active requests for up to 30 seconds, and tunneled nodes reconnect automatically. See [CONFIGURATION.md](CONFIGURATION.md#gateway-ha-on-one-vps-shared-sqlite).
+
+### Details
+
+- Process limits and shutdown: `Restart=on-failure`, `RestartSec=2s`, `LimitNOFILE=1048576`, `TasksMax=infinity`, `KillMode=mixed`, and `TimeoutStopSec=45s` (longer than `--shutdown-timeout=30s`).
+- Secrets stay in the `0600` env files and never appear in `ExecStart`. `SAFEPIT_EXTRA_ARGS` is visible in `ps`.
+- Server and node units must run as root (do not add `User=`). `jailer` needs root for per-VM chroots, users, and cgroups, and `runsc` mounts a tmpfs per sandbox. Comments in each unit explain why `NoNewPrivileges`, `PrivateDevices`/`DevicePolicy`, `ProtectSystem`/`ProtectHome`, `ProtectControlGroups`/`ProtectKernelTunables`, and `SystemCallFilter`/`RestrictNamespaces`/`RestrictAddressFamilies` are left off. `safepit-gateway@.service` starts no sandboxes and could be confined, but that has not been tested yet.
 
 ## Host preparation and `sp doctor`
 
+Check whether a Linux host is ready before starting a server or worker node:
+
 ```bash
-sp doctor [--json] [--data-dir D] [--runtime auto|firecracker|gvisor|local] [--no-jailer]
+sudo sp doctor --data-dir /var/lib/safepit
 ```
 
-Run it as the user the node runs as (root for the systemd units): some checks
-are about that user's rights. `sp doctor` is read-only and checks:
+Flags: `--json` (machine-readable output), `--data-dir D`, `--runtime auto|firecracker|gvisor|local`, and `--no-jailer`.
 
-- OS/arch/kernel version (on macOS it says plainly that only the local
-  runtime works);
-- `/dev/kvm` present and openable read-write, with distinct messages for
-  missing `/dev/kvm` and permission denied;
-- `firecracker` binary and version (needs v1.16+);
-- `jailer`: in `PATH`, and run as root. The node refuses to run Firecracker
-  without it, so the check fails; with `--no-jailer` (or `SAFEPIT_NO_JAILER=1`) it
-  is a warning;
-- `/dev/vhost-vsock` (only ever a warning: Firecracker's vsock device is
-  backed by a Unix socket on the host and does not open it);
-- `runsc` binary and version (gVisor), and the right to mount filesystems
-  (`CAP_SYS_ADMIN`);
-- cgroup v2 (`/sys/fs/cgroup/cgroup.controllers`), writable, with the `cpu`
-  and `memory` controllers used by `cpu.max` and `memory.max`: the jailer makes
-  a cgroup for each VM;
-- the data directory writable and with enough free space (at least 5 GiB;
-  a default sandbox rootfs is 4 GiB);
-- reflink support, only when it can be told without guessing: APFS, btrfs
-  and bcachefs are reported as supported, ext4/tmpfs/vfat as unsupported
-  (warning only: copies fall back to a full copy), XFS/overlay/other
-  filesystems as unknown;
-- the Firecracker kernel and the rootfs template at the paths the runtime
-  uses:
-  - kernel: `<data-dir>/vmlinux`
-  - Firecracker template: `<data-dir>/templates/<template>/rootfs.ext4`
-  - gVisor template: `<data-dir>/templates/<template>/rootfs/` (directory)
-- which runtime `auto` picks: Firecracker when `/dev/kvm` and `firecracker`
-  are there, else gVisor when `runsc` is. Firecracker without a usable jailer
-  is an error, not a reason to move to gVisor: choose `--runtime=gvisor`
-  yourself. With neither, on Linux the check fails because the server refuses
-  to start; on macOS `auto` is `local` (no isolation), with a warning.
+Run `sp doctor` as the user the node runs as (root for systemd units). It is read-only and prints `ok`, `warn`, or `fail` with a fix for each issue. Exit codes are `0` when a production runtime is usable, `1` when not, and `2` on usage errors.
 
-Every check has `ok`, `warn` or `fail`, a reason and a fix when something
-is wrong. Exit codes: `0` when a production runtime (Firecracker or gVisor)
-is usable, `1` otherwise, `2` on usage errors. `--json` prints the same
-report as JSON.
+What `sp doctor` checks:
+
+- **System:** OS, architecture, and kernel version. On macOS it notes that only `local` works.
+- **KVM and Firecracker:** `/dev/kvm` read-write access (distinct messages for missing vs. permission denied) and `firecracker` v1.16+.
+- **Jailer and vsock:** `jailer` in `PATH` as root (fails without it, or warns with `--no-jailer` / `SAFEPIT_NO_JAILER=1`), plus `/dev/vhost-vsock` (warning only, since Firecracker uses a host Unix socket).
+- **gVisor:** `runsc` binary, version, and `CAP_SYS_ADMIN` mount permission.
+- **cgroups v2:** Writable `/sys/fs/cgroup/cgroup.controllers` with the `cpu` and `memory` controllers (`cpu.max`, `memory.max`).
+- **Disk and reflinks:** Writable data directory with at least 5 GiB free (a `base` rootfs is 4 GiB). Reports reflinks as supported on APFS, btrfs, and bcachefs; unsupported (warning) on ext4, tmpfs, and vfat; unknown on XFS and overlay.
+- **Runtime files:** `<data-dir>/vmlinux`, Firecracker `<data-dir>/templates/<template>/rootfs.ext4`, and gVisor `<data-dir>/templates/<template>/rootfs/`.
+- **Runtime choice for `auto`:** Picks Firecracker if `/dev/kvm` and `firecracker` exist (a missing `jailer` fails rather than falling back to gVisor; pick `--runtime=gvisor` yourself). Otherwise picks gVisor if `runsc` exists. Fails on Linux if neither works; picks `local` with a warning on macOS.
+
+`sp doctor` checks host readiness, not that a sandbox boots.
 
 ### Firecracker prerequisites
 
-1. Linux with `/dev/kvm` (on a Proxmox guest enable nested virtualization
-   and expose `vmx`/`svm`).
-2. Firecracker v1.16+ and the `jailer` of the same release in `PATH`; both are
-   in the release archive:
+1. Linux with `/dev/kvm`. On a Proxmox guest, turn on nested virtualization and expose `vmx` or `svm`.
+2. Firecracker v1.16+ and its matching `jailer` in `PATH`:
 
-   ```bash
-   V=v1.19.0 ARCH=$(uname -m)
-   URL=https://github.com/firecracker-microvm/firecracker/releases/download/$V
-   curl -fsSLO "$URL/firecracker-$V-$ARCH.tgz"
-   curl -fsSLO "$URL/firecracker-$V-$ARCH.tgz.sha256.txt"
-   sha256sum -c "firecracker-$V-$ARCH.tgz.sha256.txt" &&
-     tar -xzf "firecracker-$V-$ARCH.tgz" &&
-     sudo install -m 0755 "release-$V-$ARCH/firecracker-$V-$ARCH" /usr/local/bin/firecracker &&
-     sudo install -m 0755 "release-$V-$ARCH/jailer-$V-$ARCH" /usr/local/bin/jailer
-   ```
+```bash
+V=v1.19.0 ARCH=$(uname -m)
+URL=https://github.com/firecracker-microvm/firecracker/releases/download/$V
+curl -fsSLO "$URL/firecracker-$V-$ARCH.tgz"
+curl -fsSLO "$URL/firecracker-$V-$ARCH.tgz.sha256.txt"
+sha256sum -c "firecracker-$V-$ARCH.tgz.sha256.txt" &&
+  tar -xzf "firecracker-$V-$ARCH.tgz" &&
+  sudo install -m 0755 "release-$V-$ARCH/firecracker-$V-$ARCH" /usr/local/bin/firecracker &&
+  sudo install -m 0755 "release-$V-$ARCH/jailer-$V-$ARCH" /usr/local/bin/jailer
+```
 
-   The node must run as root. It refuses to start without a usable jailer,
-   unless `SAFEPIT_NO_JAILER=1` (or `--no-jailer`) gives that protection up.
-3. cgroup v2 mounted read-write at `/sys/fs/cgroup` with `cpu` and `memory`.
-4. Firecracker kernel at `<data-dir>/vmlinux` (the config fragment in
-   `templates/base/kernel.config` documents what the guest kernel needs).
-   The 6.1 kernels of Firecracker's own CI work too, also for
-   [Docker inside a sandbox](../templates/docker/README.md).
-5. Base rootfs image: `make rootfs ARCH=amd64` (or `arm64`) builds
-   `bin/base-rootfs-<arch>.ext4`; copy it to
-   `<data-dir>/templates/base/rootfs.ext4`. The same for the optional
-   [`coding-agent`](../templates/coding-agent/README.md),
-   [`desktop`](../templates/desktop/README.md) and
-   [`docker`](../templates/docker/README.md) templates, with
-   `TEMPLATE=coding-agent`, `desktop` or `docker`.
+   The node must run as root unless you opt out of jailer protection with `--no-jailer` or `SAFEPIT_NO_JAILER=1`.
+3. Writable cgroup v2 at `/sys/fs/cgroup` with `cpu` and `memory`.
+4. Guest kernel at `<data-dir>/vmlinux`. See `templates/base/kernel.config` for required options; Firecracker CI's 6.1 kernels also work, including for [`docker`](../templates/docker/README.md).
+5. Base rootfs image: run `make rootfs ARCH=amd64` (or `arm64`) to build `bin/base-rootfs-<arch>.ext4` and copy it to `<data-dir>/templates/base/rootfs.ext4`. Use `TEMPLATE=coding-agent`, `desktop`, or `docker` for optional templates.
+
+On startup, a Firecracker node creates a memory snapshot of each template in `<data-dir>/vms/.templates` so later sandboxes start faster. On filesystems without reflinks (such as ext4), it also keeps up to 8 disk copies there, capped at 10% of free space. Pass `--no-template-snapshots` to disable both ([ARCHITECTURE.md](ARCHITECTURE.md#template-snapshots)).
 
 ### gVisor prerequisites
 
-1. Linux 5.9 or newer (no KVM needed), and a node that runs as root: it mounts
-   a small tmpfs for each sandbox, which takes `CAP_SYS_ADMIN`.
-2. `runsc` in `PATH`. gVisor ships as an archive (unpacking it needs `zstd`);
-   keep its `gvisor-bin/` directory beside `runsc`:
+1. Linux 5.9 or newer (no KVM needed) running the node as root for per-sandbox tmpfs mounts (`CAP_SYS_ADMIN`).
+2. `runsc` in `PATH`, keeping its `gvisor-bin/` directory beside it (requires `zstd` to unpack, or install via gVisor's `apt` repo at <https://gvisor.dev/docs/user_guide/install/>):
 
-   ```bash
-   URL=https://storage.googleapis.com/gvisor/releases/release/latest/$(uname -m)
-   curl -fsSLO "$URL/gvisor.tar.zstd"
-   curl -fsSLO "$URL/gvisor.tar.zstd.sha512"
-   sha512sum -c gvisor.tar.zstd.sha512 &&
-     sudo tar --zstd -xf gvisor.tar.zstd -C /usr/local/bin
-   ```
+```bash
+URL=https://storage.googleapis.com/gvisor/releases/release/latest/$(uname -m)
+curl -fsSLO "$URL/gvisor.tar.zstd"
+curl -fsSLO "$URL/gvisor.tar.zstd.sha512"
+sha512sum -c gvisor.tar.zstd.sha512 &&
+  sudo tar --zstd -xf gvisor.tar.zstd -C /usr/local/bin
+```
 
-   gVisor also has an `apt` repository with a `runsc` package:
-   <https://gvisor.dev/docs/user_guide/install/>.
-3. A base template rootfs directory at `<data-dir>/templates/base/rootfs/`.
-   `make rootfs ARCH=amd64 FORMAT=tar` (or `arm64`) builds
-   `bin/base-rootfs-<arch>.tar`; unpack it there as root with
-   `tar --numeric-owner -xpf`. The same for the optional
-   [`coding-agent`](../templates/coding-agent/README.md) and
-   [`desktop`](../templates/desktop/README.md) templates, with
-   `TEMPLATE=coding-agent` or `TEMPLATE=desktop`.
-4. cgroup v2 with the `cpu` and `memory` controllers.
+3. Base rootfs directory at `<data-dir>/templates/base/rootfs/`: build `bin/base-rootfs-<arch>.tar` with `make rootfs ARCH=amd64 FORMAT=tar` (or `arm64`) and unpack as root with `tar --numeric-owner -xpf`. Use `TEMPLATE=coding-agent` or `TEMPLATE=desktop` for optional templates.
+4. cgroup v2 with `cpu` and `memory` controllers.
 
-The service data directories are created by the installer:
-`/var/lib/safepit` for the server/gateway (`SAFEPIT_DATA_DIR`) and
-`/var/lib/safepit-node` for a joined node. Place the kernel and templates under
-the data directory of the service that runs the runtime.
+Place kernel and template files under the data directory of the service running the runtime: `/var/lib/safepit` for `safepit-server`, or `/var/lib/safepit-node` for `safepit-node`.
 
-> gVisor has run on a real runsc on arm64. Firecracker has run only on arm64
-> with nested KVM, **not** on bare metal or x86_64 yet
-> ([ROADMAP.md](ROADMAP.md) has the details). `sp doctor` checks host
-> readiness, not that a sandbox boots.
+## Container image
+
+`ghcr.io/danutu89/safepit` packages `sp` and CA certificates on distroless Debian for `linux/amd64` and `linux/arm64`. Prereleases (such as `0.1.0-rc5`) are published via [GitHub Releases](DEVELOPMENT.md#release-on-github). Final releases publish `X.Y.Z`, `X.Y`, and `latest`; pin `X.Y.Z` on a server.
+
+To build the image locally from a checkout as `safepit:dev`:
+
+```bash
+make image ARCH=amd64
+```
+
+This image is for the gateway control plane in [`deploy/k3s/gateway.yaml`](../deploy/k3s/gateway.yaml). Worker nodes need `/dev/kvm`, root, Firecracker, and `jailer`, which are not in the image ([`deploy/k3s/node.yaml`](../deploy/k3s/node.yaml)). 🟡 The k3s manifests have not been applied to a cluster yet. On plain Linux servers, use [`selfhost.sh`](#a-server-for-yourself) or [`install.sh`](#install-a-single-vps-server).
 
 ## Testing the installer
 
-On the development machine (no system changes, all prefixes are temporary):
+Run the shell test suites locally without touching system files (run as an ordinary user so `sudo` tests are not skipped):
 
 ```bash
 sh scripts/test-install.sh
 SAFEPIT_TEST_SH=/bin/dash /bin/dash scripts/test-install.sh
+sh scripts/test-install-cli.sh
 sh scripts/test-selfhost.sh
 ```
 
-`scripts/test-install.sh` starts loopback HTTP servers and uses fake
-`uname`/`systemctl`/`sudo`/`sp` through `PATH` to cover both architectures,
-success, re-run/upgrade keeping `/etc/safepit/*.env`, checksum failure keeping
-the old binary, truncated scripts, missing URL, plain-http refusal,
-`--server`, `--join` with token from env and from a file (asserting the
-token never appears in argv or output), redirects to plain http, file modes,
-signals, a service that does not stay up, no systemd, and uninstall keeping
-data. It also checks that the k3s manifests use only flags and environment
-variables the code reads. Run it as an ordinary user: the sudo scenarios are
-skipped as root. `SAFEPIT_INSTALL_ROOT` is the test-only prefix variable (default
-`/`).
+These scripts use temporary `SAFEPIT_INSTALL_ROOT` prefixes, loopback HTTP servers, and fake system tools (`uname`, `systemctl`, `sudo`, `sp`, `tailscale`). They check both architectures, checksum failures, truncated scripts, plain-HTTP refusal, `--server`, `--join` (verifying tokens never appear in argv or output), upgrades keeping `/etc/safepit/*.env`, uninstall, and k3s manifest flags.
 
-`scripts/test-selfhost.sh` does the same for `selfhost.sh`, with fake runtimes, downloads
-and `tailscale`: with and without KVM, wrong checksums, repeated runs, Tailscale missing,
-logged out and connected, Funnel, a run stopped midway, and uninstall.
-
-With a running Docker engine (Docker Desktop, OrbStack, Linux Docker):
+With Docker running (Docker Desktop, OrbStack, or Linux Docker), run the full containerized matrix:
 
 ```bash
 scripts/test-install-docker.sh
 ```
 
-It rebuilds `dist/` with `make release`, then in parallel runs both
-scripts in `debian:bookworm-slim`, `ubuntu:24.04` and `alpine:3.20`
-(as root and as an ordinary user), `systemd-analyze verify` on every unit,
-`go test -count=1 -race ./...` in a Go container, and the store suite with
-`SAFEPIT_TEST_POSTGRES_DSN` against a throwaway Postgres container on a private
-Docker network. The containers use up to 14 CPUs in total. Only containers
-and networks named
-`sp-f4d-*` are created and they are removed on exit; containers are not
-`--privileged`, the Docker socket is never mounted, and no port is
-published. If no Docker engine is running it exits with a clear `SKIP`
-message. Override images with `SAFEPIT_TEST_GO_IMAGE`,
-`SAFEPIT_TEST_POSTGRES_IMAGE`, `SAFEPIT_TEST_UBUNTU_IMAGE`,
-`SAFEPIT_TEST_ALPINE_IMAGE`.
+This rebuilds `dist/` with `make release` and runs the installer tests in `debian:bookworm-slim`, `ubuntu:24.04`, and `alpine:3.20` (root and non-root). It also runs `systemd-analyze verify`, `go test -count=1 -race ./...`, and Postgres store tests (`SAFEPIT_TEST_POSTGRES_DSN`). Containers use up to 14 CPUs, are named `sp-f4d-*`, are removed on exit, never run `--privileged`, never mount the Docker socket, and publish no ports. If no Docker engine is running, it exits with `SKIP`. Override images with `SAFEPIT_TEST_GO_IMAGE`, `SAFEPIT_TEST_POSTGRES_IMAGE`, `SAFEPIT_TEST_UBUNTU_IMAGE`, and `SAFEPIT_TEST_ALPINE_IMAGE`.
+
+## What has been tested
+
+- **Personal server (`selfhost.sh`):** 🟡 Tested end to end in emulated Debian 13 VMs under real systemd (arm64 with gVisor and Firecracker; amd64 with gVisor), including reboot, upgrade, interrupted runs, and uninstall. CI also runs `selfhost.sh` with `coding-agent` on Ubuntu 24.04 (`linux/amd64`, Firecracker) and connects with `sp code` over SSH.
+- **Tailscale:** 🟡 Tested with the real Tailscale client against Headscale, not Tailscale's own control server. Private-domain previews worked from a second machine across reboot. `ts.net` subdomain previews were only verified on the server itself. Funnel refusal, `--from https://…`, `--build` on the server, and Tailscale/restart prompts were tested with fakes.
+- **CLI installer (`install-cli.sh`):** 🟡 Verified with real binaries on macOS `arm64` (against a local GitHub-like server and release directories) and in Linux CI with `--server`.
+- **Server installer (`install.sh`) and systemd:** 🟡 Passed on macOS (`sh` and `dash`) and in Debian, Ubuntu, and Alpine containers with fake `systemctl`/`sudo`, plus `systemd-analyze verify`. Also ran under real systemd PID 1 in an unprivileged arm64 Debian container with `SAFEPIT_RUNTIME=local` (install, join, two gateway replicas, upgrade, uninstall).
+- **Not verified yet:** Physical bare-metal Linux servers, applying the k3s manifests to a cluster, and Tailscale's own control server.
+- **Known arm64 gVisor issue:** On emulated arm64 CPUs with 52-bit addresses (LPA2), Go programs including `guest-agent` crashed at startup with `taggedPointerPack`. Without LPA2 they run normally.
