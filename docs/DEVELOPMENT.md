@@ -75,7 +75,17 @@ and [uv](https://docs.astral.sh/uv/)):
 
 ## CI and releases
 
-`.github/workflows/ci.yml` checks every pull request and every push to `main`.
+`.github/workflows/ci.yml` checks every pull request and every push to `main`, and runs
+only the jobs whose files changed: `scripts/ci-changes.sh` has the list, and a change
+only to documentation runs none. A change to the CI itself, a release and "Run workflow"
+run all of them. Go packages that did not change since the last run on `main`, and the
+images of the templates, come from its cache; a release tests and builds everything again.
+
+A Mac of GitHub can take 15 minutes to be free, so nothing waits for one: `ci.yml`
+only vets the code for macOS, and `macos.yml` runs the tests there after a merge.
+Before a release, look at its last run. For a change to what is special on macOS,
+start it on the branch: `gh workflow run macos.yml --ref <branch>`.
+
 `app-config.json` has the same checks for a second host, whose jobs start only when their
 files changed. Only GitHub runs the tests on macOS, builds the container image and packs
 the SDKs.
@@ -94,7 +104,7 @@ nothing asks again.
 
 | Step | What it does |
 | ---- | ------------ |
-| check | all of `ci.yml` |
+| check | all of `ci.yml`, without the tests on macOS |
 | template | `coding-agent` for amd64 and arm64, each on a machine of its architecture |
 | build | `make release` and `scripts/check-release.sh`; both SDK packages, installed and used; npm and PyPI can take the version |
 | image | `ghcr.io/danutu89/safepit:X.Y.Z` for amd64 and arm64, with the binaries of the release, an SBOM and provenance |

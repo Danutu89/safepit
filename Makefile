@@ -110,6 +110,9 @@ release:
 
 # As in rootfs, a list: TEMPLATES='base coding-agent'.
 TEMPLATES ?= base
+COMPRESS ?= gzip -nc
+# For CI: a directory of images made before, which are taken as they are.
+ROOTFS_CACHE ?=
 SELFHOST = $(BIN)/safepit-selfhost-$(ARCH)
 
 ## selfhost: all that scripts/selfhost.sh installs on one server, in one directory (needs Docker)
@@ -120,9 +123,12 @@ selfhost:
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(SELFHOST)/safepit-linux-$(ARCH) ./cmd/sp
 	cp LICENSE scripts/install.sh scripts/selfhost.sh deploy/systemd/safepit-server.service deploy/systemd/safepit-gateway@.service $(SELFHOST)/
 	set -e; for t in $(TEMPLATES); do \
+		f="$$t-rootfs-$(ARCH).tar"; \
+		if [ -n "$(ROOTFS_CACHE)" ] && [ -f "$(ROOTFS_CACHE)/$$f.gz" ]; then cp "$(ROOTFS_CACHE)/$$f.gz" $(SELFHOST)/; continue; fi; \
 		scripts/build-rootfs.sh --template "$$t" --format tar --arch $(ARCH); \
-		gzip -nc "$(BIN)/$$t-rootfs-$(ARCH).tar" > "$(SELFHOST)/$$t-rootfs-$(ARCH).tar.gz"; \
-		rm -f "$(BIN)/$$t-rootfs-$(ARCH).tar"; \
+		$(COMPRESS) "$(BIN)/$$f" > "$(SELFHOST)/$$f.gz"; \
+		rm -f "$(BIN)/$$f"; \
+		if [ -n "$(ROOTFS_CACHE)" ]; then mkdir -p "$(ROOTFS_CACHE)"; cp "$(SELFHOST)/$$f.gz" "$(ROOTFS_CACHE)/"; fi; \
 	done
 	cd $(SELFHOST) && if command -v sha256sum >/dev/null 2>&1; then sha256sum -- * > ../SHA256SUMS.tmp; else shasum -a 256 -- * > ../SHA256SUMS.tmp; fi && mv ../SHA256SUMS.tmp SHA256SUMS
 	@echo "$(SELFHOST) is ready; on the server: sudo sh selfhost.sh"

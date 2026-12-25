@@ -1,0 +1,30 @@
+# The Go tests on a Mac, once a change is on main. A Mac of GitHub can take 15 minutes
+# to be free, so neither a pull request nor a release waits for it: there, ci.yml
+# only vets the code for macOS. "Run workflow" starts it for any branch.
+name: macOS
+
+on:
+  push:
+    branches: [main]
+    paths: ["cmd/**", "internal/**", "scripts/**", "templates/coding-agent/**", "sdk/testdata/**", "go.mod", "go.sum", ".github/workflows/macos.yml", ".github/actions/**", "!**/*.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    name: Go (macos-15)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/go
+        with: { name: macos }
+      - run: make test-race

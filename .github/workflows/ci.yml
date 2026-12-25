@@ -1,59 +1,94 @@
+# Fast on purpose: a job runs only if what it checks has changed (see "changes"),
+# with the caches of main (.github/actions/go), and nothing waits for a Mac:
+# macos.yml runs there after a merge. A release runs every job here, uncached.
 name: CI
 
 on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch: # all of it
   workflow_call: # a release runs all of it first
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # On main each push is checked for what it changed, so none may take another's place.
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  go:
-    name: Go (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15]
+  changes:
+    name: What changed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      go: ${{ steps.areas.outputs.go }}
+      store: ${{ steps.areas.outputs.store }}
+      installer: ${{ steps.areas.outputs.installer }}
+      typescript: ${{ steps.areas.outputs.typescript }}
+      python: ${{ steps.areas.outputs.python }}
+      packages: ${{ steps.areas.outputs.packages }}
+      image: ${{ steps.areas.outputs.image }}
+      server: ${{ steps.areas.outputs.server }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - id: areas
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Neither for a tag or a run by hand: then everything is checked.
+          BASE: ${{ github.ref_type == 'branch' && (github.event.pull_request.base.sha || github.event.before) || '' }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: sh scripts/ci-changes.sh "$BASE" "$HEAD" | tee -a "$GITHUB_OUTPUT"
+        shell: bash # with pipefail
+
+  vet:
+    name: Vet and build
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version-file: go.mod
+          persist-credentials: false
+      - uses: ./.github/actions/go
+        with: { name: vet }
       - name: Formatting
         run: |
           files=$(gofmt -l .)
           test -z "$files" || { echo "run make fmt on:"; echo "$files"; exit 1; }
       - run: make vet
-      - run: make test-race
+      - name: Vet for macOS, tests too
+        run: GOOS=darwin GOARCH=arm64 make vet
+      # amd64 is what the job "A server with coding-agent" installs.
+      - run: make build-linux build-guest ARCH=arm64
 
-  build:
-    name: Linux binaries (${{ matrix.arch }})
+  go:
+    name: Go tests (${{ matrix.part }})
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
+      fail-fast: false
       matrix:
-        arch: [amd64, arm64]
+        part: [cli, guest, runtime]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-      - run: make build-linux build-guest ARCH=${{ matrix.arch }}
+      - uses: ./.github/actions/go
+        with: { name: "test-${{ matrix.part }}" }
+      - run: sh scripts/ci-test.sh ${{ matrix.part }}
 
   postgres:
     name: Store tests on Postgres
+    needs: changes
+    if: needs.changes.outputs.store == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     services:
@@ -70,15 +105,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-      - run: go test ./internal/store
+      - uses: ./.github/actions/go
+        with: { name: store }
+      - run: go test -count=1 ./internal/store
         env:
           SAFEPIT_TEST_POSTGRES_DSN: postgres://postgres@127.0.0.1:5432/safepit?sslmode=disable
 
   installer:
     name: Installer
+    needs: changes
+    if: needs.changes.outputs.installer == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -91,6 +127,8 @@ jobs:
 
   sdk-typescript:
     name: TypeScript SDK
+    needs: changes
+    if: needs.changes.outputs.typescript == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
@@ -100,9 +138,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
+      - uses: ./.github/actions/go
+        with: { name: server }
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
@@ -110,6 +147,8 @@ jobs:
 
   sdk-python:
     name: Python SDK
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
@@ -119,9 +158,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
+      - uses: ./.github/actions/go
+        with: { name: server }
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv sync --frozen
       - run: uv run --frozen mypy
@@ -130,15 +168,16 @@ jobs:
 
   image:
     name: Container image
+    needs: changes
+    if: needs.changes.outputs.image == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
+      - uses: ./.github/actions/go
+        with: { name: image }
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: arm64
@@ -148,15 +187,16 @@ jobs:
 
   packages:
     name: SDK packages
+    needs: changes
+    if: needs.changes.outputs.packages == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
+      - uses: ./.github/actions/go
+        with: { name: server }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
@@ -175,18 +215,29 @@ jobs:
   # KVM, Enter at its question, then the user's side over SSH.
   server:
     name: A server with coding-agent
+    needs: changes
+    if: needs.changes.outputs.server == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      VENDOR_AGENTS: 0
+      # Without the commit in it, a guest agent that did not change is the same file.
+      GOFLAGS: -buildvcs=false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: ./.github/actions/go
+        with: { name: selfhost }
+      # The images take minutes to build and rarely change: they are kept under what
+      # goes into them. A release builds its own.
+      - run: make build-guest ARCH=amd64
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref_type != 'tag'
         with:
-          go-version-file: go.mod
-      - run: make selfhost ARCH=amd64 TEMPLATES='base coding-agent'
-        env:
-          VENDOR_AGENTS: 0
+          path: rootfs-cache
+          key: rootfs-amd64-${{ hashFiles('bin/guest-agent-linux-amd64', 'scripts/build-rootfs.sh', 'templates/base/**', 'templates/coding-agent/**', '!templates/**/*.md', '!templates/**/*_test.go') }}
+      - run: make selfhost ARCH=amd64 TEMPLATES='base coding-agent' ROOTFS_CACHE=rootfs-cache COMPRESS='pigz -1nc'
       # script gives it a terminal. The shell of sudo reads the script on stdin.
       - run: |
           printf '\n' | script -qec "cat bin/safepit-selfhost-amd64/selfhost.sh | sudo sh -s -- --from $PWD/bin/safepit-selfhost-amd64" /dev/null
