@@ -17,8 +17,6 @@ Treat the baseline numbers with care:
 
 These changes were measured on Firecracker running on arm64 nested KVM on an Apple M4 Pro. See [ARCHITECTURE.md](ARCHITECTURE.md#template-snapshots) for how template snapshots work.
 
-The table below lists each Firecracker bottleneck from the baseline, its cause, and what replaced it.
-
 | what was slow | cause | now |
 |---|---|---|
 | create, 3.5 s | a kernel boot: the log on an emulated serial port, one memory fault per 4 KiB, growing the disk | `quiet`, 2 MiB pages, and no boot at all: a restore of a template snapshot, which belongs to no sandbox |
@@ -28,8 +26,6 @@ The table below lists each Firecracker bottleneck from the baseline, its cause, 
 | a real copy of the disk per create on ext4 | no reflinks | up to 8 copies made ahead of time |
 | 64 MiB into a sandbox, 1.9 s | the same page faults, then small vsock buffers and 32 KiB copies in the agent | 2 MiB pages, 1 MiB buffers, 256 KiB copies |
 | small files, 0.5 s | the page faults, not the disk: journal and checksums of the guest's ext4 are still on | 2 MiB pages |
-
-Conclusion: Firecracker creates, forks, and large file writes no longer pay for cold boots, full-disk copies, or 4 KiB page-fault storms.
 
 ### Small files in gVisor
 
@@ -50,7 +46,7 @@ The table below shows six-run ranges (in ms) for every gVisor option tested on a
 | the rootfs as EROFS under a writable overlay | 649–1253, against 674–1406 beside it |
 | a quota of 2 cores for 1 vCPU | 313–437 |
 
-Conclusion: no safe gVisor setting fixes small-file speed. Giving a 1-vCPU sandbox two cores would break its CPU limit. If a workload needs faster small-file I/O on gVisor, create the sandbox with 2 vCPUs.
+No safe gVisor setting fixes this. Giving a 1-vCPU sandbox two cores would break its CPU limit. If a workload needs faster small-file I/O on gVisor, create the sandbox with 2 vCPUs.
 
 ## Baseline
 
@@ -91,8 +87,6 @@ The table below shows median operation latency (`p50`, in ms) across macOS, Linu
 | HTTPS, new connection: tunnelled / intercepted | 2.19 / 3.53 | 1.64 / 2.48 | | 11.5 / 9.79 | 5.45 / 9.39 |
 | HTTPS, kept connection: tunnelled / intercepted | 0.21 / 0.25 | 0.17 / 0.21 | | 1.59 / 2.03 | 0.62 / 0.99 |
 
-Conclusion: single commands and small reads are fast across runtimes. The big costs are creating sandboxes, copying 100 MB datasets during hibernate or fork, and handling 100 concurrent callers.
-
 The next table shows bytes written and idle memory per operation. These counts do not depend on CPU load, which makes them the cleanest baseline for comparisons.
 
 | per operation | macOS | Linux | gVisor |
@@ -107,7 +101,7 @@ The next table shows bytes written and idle memory per operation. These counts d
 
 (a) Read separately from init's counters. Inside a user namespace, `safepit-bench` cannot read them, so `disk_kb_op` misses what a stopped sandbox wrote. As root on a host, it counts them directly.
 
-Conclusion: gVisor writes roughly 2x the data size on hibernate and 4x on fork because checkpoints are copied into and out of tar archives.
+gVisor writes about 2x the data size on hibernate and 4x on fork because checkpoints are copied into and out of tar archives.
 
 The next table compares SQLite and Postgres 17 in the same Linux container as database size and concurrency grow.
 
@@ -118,7 +112,7 @@ The next table compares SQLite and Postgres 17 in the same Linux container as da
 | create with 10 / 1000 / 10,000 in the database | 9.6 / 20.9 / 89.6 ms | 10.6 / 22.8 / 87.0 ms |
 | `true`, 1 / 10 / 100 callers | 179 / 215 / 259 per s | 126 / 341 / 739 per s |
 
-Conclusion: single-sandbox lookups stay constant at 10,000 rows, while creates and lists slow down linearly. Under 100 concurrent callers with real `fsync`, Postgres reaches nearly 3x SQLite's throughput because it groups commits.
+Looking up one sandbox barely slows down at 10,000 rows, but creates and lists slow down linearly. Under 100 concurrent callers with real `fsync`, Postgres reaches nearly 3x SQLite's throughput because it groups commits.
 
 ### Emulated Firecracker baseline
 
@@ -152,7 +146,7 @@ The table below splits a single `true` command between the user's program and Sa
 | fork+exec of the command itself | ≈ 2.3 ms | ≈ 4.1 ms (0.5 ms on its host) |
 | everything of ours: gateway, node, guest, usage row | ≈ 0.8 ms | ≈ 2 ms |
 
-Conclusion: `fork+exec` of the guest program dominates single-command latency on both runtimes.
+`fork+exec` of the guest program dominates single-command latency on both runtimes.
 
 Within Safepit's share, CPU time goes to `PATH` lookup in the guest-agent (17%), the usage `INSERT` before each command (8–13%), API key lookup (9%), and HTTP hops. The hops allocate 200 KB per command (57% copy buffers because `ReverseProxy` has no `BufferPool`), and `sseStream.Write` allocates 27–40 MB to stream 8 MiB of output.
 
@@ -177,7 +171,7 @@ Preview requests open a new connection to the sandbox every time (12% of local C
 
 ### Suspects
 
-The table below summarizes which hypothesized bottlenecks were confirmed or refuted by the baseline measurements.
+What the baseline confirmed or refuted:
 
 | suspect | verdict |
 |---|---|
@@ -191,13 +185,9 @@ The table below summarizes which hypothesized bottlenecks were confirmed or refu
 | JSON and proxy hops | small in time, most of the allocations |
 | restores serialized per node | confirmed, Firecracker only |
 
-Conclusion: eliminating full-disk/memory copies and linear SQL/store scans yields far larger gains than micro-optimizing JSON or HTTP hops.
-
 ## Plan
 
 Ordered by user impact relative to risk. "Expected" is an estimate from the baseline, not a promise; each change is accepted only on its measured `sure` ratio.
-
-The table below tracks all ten planned optimizations and their current status.
 
 | # | change | expected | confidence |
 |---|---|---|---|
@@ -212,13 +202,13 @@ The table below tracks all ten planned optimizations and their current status.
 | 9 | Usage rows in group commits | nothing for one caller; up to 2–3x more commands per second at 100 on SQLite with a real `fsync`, as Postgres shows | medium |
 | 10 | **`quiet` done.** `quiet` kernel, readiness by event | cold boot up to 2x (emulated), gVisor create −5 ms on average | medium |
 
-Conclusion: steps 1–3, half of 7, and `quiet` from 10 are complete; the biggest remaining wins are gVisor checkpoint copies (4), removing linear store/SQL scans (5), and S3 hole-aware storage (2).
+Still open, with the most to gain: gVisor checkpoint copies (4), the linear store and SQL scans (5), and holes on S3 (2).
 
 ### Step details
 
-1. **Template snapshot (done).** Boot one clean VM per template and size, snapshot it, and restore on subsequent creates (keyed by template, kernel, Firecracker version, CPU template, vCPUs, memory, and disk size in `runtime/firecracker.go`, node create, and guest agent).
+1. **Template snapshot (done).** Boot one clean VM per template and size, snapshot it, and restore it for later creates. The key is the template, kernel, Firecracker version, CPU template, vCPUs, memory, and disk size. The code is in `runtime/firecracker.go`, the node's create, and the guest agent.
    *Isolation*: the snapshot VM belongs to no tenant and holds no env, token, CA, files, or pre-generated seeds/`machine-id`/boot ID. Before the first command, the restored VM receives its hostname, env, CA, clock, and fresh entropy (as forks do via `/v1/system/sync`), and the agent refuses commands until then.
-   *Durability*: cache only. *Risk*: medium; requires real KVM to validate whether `userfaultfd` beats lazy page faults on first command.
+   *Durability*: cache only. *Risk*: medium.
 2. **Hole-aware copies (done on disk, pending for S3).** Replace `io.Copy` fallback in `cloneOrCopy` and the disk store with `SEEK_DATA`/`SEEK_HOLE`; store data extents with offsets on S3.
    *Isolation*: identical bytes (holes read as zeros). *Durability*: S3 needs a manifest format version and backward compatibility with older snapshots. *Risk*: low on disk, medium for S3.
 3. **Reflinks (done for Firecracker forks).** Let the disk store accept files directly for cloning. On fork, clone the disk while paused, resume the source, then upload from the clone.
@@ -281,8 +271,6 @@ The table below lists every benchmark group. `✔` marks the groups that run by 
 | `control` | get, list and create with 10 to 10,000 sandboxes in the database | ✔ | by name | by name | ✔ |
 | `tunnel`, `direct` | gateway and node as two processes, `sp join` or `--advertise-url` | ✔ | by name | by name | |
 
-Conclusion: default runs cover lifecycle, exec, files, hibernation, fork, preview, and egress; add `-groups` to measure large-database control-plane scaling or split gateway/node processes.
-
 How reports and comparisons work:
 
 - Each round starts a fresh server in a new data directory and records per-round metrics, load average, and host reference operations (`machine/*`: SHA-256, fork+exec, fsync).
@@ -300,8 +288,6 @@ go test -run '^$' -bench . ./internal/{store,snapshot,runtime,guest,egress}
 
 Because wall-clock time is noisy on shared machines, `go test ./...` enforces deterministic resource budgets. Lower a budget when you optimize an operation; raise one only with an explanation in the commit.
 
-The table below lists each budget test file and what it guards.
-
 | where | what it counts |
 |---|---|
 | `internal/store/budget_test.go` | SQL statements, rows read and writes of each API call, and rows per *other* sandbox |
@@ -309,4 +295,3 @@ The table below lists each budget test file and what it guards.
 | `internal/node/budget_test.go` | blobs, bytes per byte of data, store listings, connections to the guest |
 | `internal/e2e/budget_test.go` | allocations per request, client to guest and back (not under `-race`) |
 
-Conclusion: regressions in query count, snapshot I/O, guest connections, or per-request allocations fail `go test` immediately on any host.

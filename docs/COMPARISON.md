@@ -25,8 +25,6 @@ All times are in milliseconds (lower is better). Each cell shows the median acro
 
 ### Main table
 
-This table compares isolation model, end-to-end startup, command latency, concurrent startup, fork latency, and idle memory across every tested product and two raw Docker baselines.
-
 | | isolation | create to first command | command, p50 | ten at once, all ran one | fork | idle memory, MiB |
 |---|---|---|---|---|---|---|
 | **Safepit, gVisor** | user-space kernel | **48.1** [47.5–49.1] | 2.92 [2.61–3.17] | **252** [250–253] | **41.0** [38.1–43.4] | 6.7 [4.4–6.8] |
@@ -47,8 +45,6 @@ Notes on the main table:
 2. ² OpenSandbox's server holds the stream open for about one second after emitting its "execution complete" event, and its SDK waits for stream close. Measuring up to that event gives create-to-first-command of 184 ms (Docker), 733 ms (gVisor), and 8.5 ms (warm pool), and command latency of 9.6 ms and 26.9 ms.
 3. ³ OpenSandbox's warm pool is a client-side pool of pre-created sandboxes. No other variant used a warm pool; Safepit has none.
 
-Conclusion: at `1cb5a73`, Safepit on gVisor led create, concurrent startup, fork, and idle memory, while E2B led VM startup by a wide margin over cold-booting Firecracker.
-
 ### Create and destroy
 
 This table splits startup into create alone, first command after create, cold first create after starting the server (with the image already present, one sample per round), and destroy.
@@ -66,11 +62,7 @@ This table splits startup into create alone, first command after create, cold fi
 | *Docker, runc* | 75.7 [74.5–77.4] | 16.6 [15.8–17.7] | 117 [111–119] | 71.9 [69.0–72.7] |
 | *Docker, runsc* | 85.0 [81.7–89.5] | 13.0 [12.2–13.3] | 120 [114–202] | 75.5 [73.8–78.5] |
 
-Conclusion: Safepit gVisor and E2B both destroy in under 10 ms; XFS cuts Safepit Firecracker destroy from 63 ms to 11.5 ms by avoiding unlinking a large non-reflinked file copy.
-
 ### Commands and files
-
-This table compares tail command latency (`p95`), ten concurrent commands, and 1 MiB / 64 MiB file transfers.
 
 | | command, p95 | ten commands at once | write 1 MiB | read 1 MiB | write 64 MiB | read 64 MiB |
 |---|---|---|---|---|---|---|
@@ -84,11 +76,9 @@ This table compares tail command latency (`p95`), ten concurrent commands, and 1
 | *Docker, runc* | 18.2 [17.5–18.4] | 103 [100–105] | 2.18 [2.06–2.31] | 4.01 [3.88–4.29] | 55.9 [55.6–57.6] | 159 [155–167] |
 | *Docker, runsc* | 12.6 [11.9–13.2] | 44.6 [42.7–47.8] | 2.25 [2.05–2.81] | 4.21 [3.81–4.82] | 55.5 [54.8–58.5] | 161 [155–166] |
 
-Conclusion: Safepit led command latency on both runtimes and 1–64 MiB transfers on gVisor, but writing 64 MiB into Firecracker (1.9 s) was nearly 10x slower than E2B (0.19 s).
+Writing 64 MiB into Safepit on Firecracker took 1.9 s, against 0.19 s for E2B. [Item 5](#5-writing-64-mib-into-firecracker-took-19-s) says more.
 
 ### Pause, snapshot, fork
-
-This table compares pause, resume, explicit snapshot/restore APIs, and fork-to-first-command.
 
 | | pause | resume to first command | snapshot | restore to first command | fork to first command |
 |---|---|---|---|---|---|
@@ -107,11 +97,7 @@ These names do not mean identical work across products:
 - **Pause:** Safepit, OpenSandbox, and Docker freeze processes or the VM while keeping memory in RAM. E2B writes state to disk and releases memory, which is slower and frees more RAM (comparable to Safepit's hibernation, which was not measured here).
 - **Snapshot:** OpenSandbox on Docker saves disk only (`docker commit`), while E2B and microsandbox save memory too. Safepit uses snapshots internally for fork and hibernation but has no public snapshot API.
 
-Conclusion: Safepit pause and resume take single-digit milliseconds because memory stays in RAM, while Firecracker fork at `1cb5a73` took nearly 10 seconds because it copied the whole 4 GiB disk through the store.
-
 ### Inside a sandbox
-
-This table measures in-sandbox CPU work, a small-files workload, and starting `python3`.
 
 | | fixed CPU job | small files job | start `python3` |
 |---|---|---|---|
@@ -125,11 +111,11 @@ This table measures in-sandbox CPU work, a small-files workload, and starting `p
 | *Docker, runc* | 303 [283–309] | 129 [123–136] | 4.32 [4.01–4.89] |
 | *Docker, runsc* | 312 [304–322] | 408 [401–440] | 7.43 [7.38–7.59] |
 
-Conclusion: plain CPU work runs at nearly the same speed everywhere, while small-file workloads showed a 5–6x gap between E2B (75.7 ms) and Safepit (427–529 ms) at `1cb5a73`.
+Plain CPU work costs about the same everywhere. Small files do not.
 
 ## Where Safepit lost, and why
 
-This section was written at `1cb5a73` and is kept verbatim in its findings and line references to document every loss honestly.
+Everything here describes commit `1cb5a73`. The numbers and code lines were not updated since.
 
 ### 1. Firecracker create (3.5 s vs. 116 ms E2B, 1.4 s microsandbox)
 
@@ -149,7 +135,7 @@ A fixed 15 s constant (`fcBootTimeout` in `internal/runtime/firecracker.go:31`) 
 | ran | 1 | 2 | 4 | 6 | **0** | 10 |
 | until the last ran | 3.1 s | 4.5 s | 9.5 s | 14.8 s | cut off at 15.1 s | 47.0 s |
 
-Conclusion: the VMs were slow under nested KVM, not deadlocked. With `quiet` and a longer boot timeout, 8 of 10 ran in 36.5 s while the other 2 hit a second fixed 2 s limit for sending env vars (`internal/node/node.go:550`), returning only `node: internal error`.
+The VMs were slow, not stuck. With `quiet` and the longer limit, 8 of 10 ran in 36.5 s. The other 2 hit a second fixed limit, 2 s for sending the environment to the guest (`internal/node/node.go:550`), and the client only saw `node: internal error`. Much of the slowdown is probably nested virtualization: microsandbox also went from 1.4 s to 29 s, but it finished.
 
 ### 3. Firecracker fork took 8–13 s
 
@@ -161,7 +147,7 @@ The template held 225 MB of data, but without reflinks the copy filled its spars
 
 ### 5. Writing 64 MiB into Firecracker took 1.9 s
 
-E2B took 0.19 s. Small vsock buffers and copy chunks were suspected (and later confirmed).
+E2B took 0.19 s. Many small vsock transfers were suspected but not confirmed at that commit. [PERFORMANCE.md](PERFORMANCE.md#done-since-the-baseline) has the causes found later.
 
 ### 6. Small files were slow on both runtimes
 
@@ -185,8 +171,6 @@ This table maps each of the seven losses above to what changed in Safepit after 
 | 6, small files | Firecracker: 2 MiB memory pages. gVisor: the cause is known, [no safe setting helps](PERFORMANCE.md#small-files-in-gvisor) |
 | 7 | nothing: both are still missing |
 
-Conclusion: items 1 through 5 and Firecracker small files were addressed; gVisor small files, public snapshot APIs, and warm pools remain unchanged.
-
 ## Interim numbers of later commits
 
 **Do not place these tables side by side with the full comparison above.** They were quick engineering checks on the same VM on 22 December 2026:
@@ -207,8 +191,6 @@ This table shows median (min–max) times in milliseconds at commit `757a441`.
 | write 64 MiB | 4 | 329 (281–1806) | 302 (176–2282) | 129 (112–141) |
 | read 64 MiB | 4 | 403 (397–424) | 357 (334–402) | 131 (74–217) |
 
-Conclusion: Firecracker create dropped from ~3.5 s to ~64–81 ms, ten-at-once completed in ~0.4–1.0 s, small files fell from ~500 ms to ~100 ms, and 64 MiB writes fell from ~1.9 s to ~300–330 ms.
-
 The next table compares Firecracker fork latency in alternating runs (two servers per build) before and after commit `228a47c`.
 
 | fork alone, Firecracker | samples | ext4 | XFS |
@@ -218,7 +200,7 @@ The next table compares Firecracker fork latency in alternating runs (two server
 
 After each server start, the first fork on ext4 was the slowest (160 and 174 ms).
 
-Conclusion: bypassing the snapshot store and copying only changed blocks cut Firecracker fork to ~71–75 ms. A valid cross-product comparison still requires re-running the full three-round harness plugged in.
+A new comparison needs the whole harness again: three rounds, every product, laptop plugged in.
 
 ## Features and isolation
 
@@ -239,8 +221,6 @@ Rows marked "(seen)" were verified inside a default sandbox with `bench/compare/
 | more than one machine | yes, `sp join` | no; other E2B offers | no; managed cloud | yes, on Kubernetes | – |
 | what runs | one binary | 9 services, about 7 GiB of RAM | nothing, a library | one server, Docker, a helper in each sandbox | 14 services |
 | licence | Apache-2.0 | Apache-2.0 | Apache-2.0 | Apache-2.0 | AGPL-3.0, repository archived |
-
-Conclusion: Safepit is the smallest self-hosted deployment (one binary) and the only tested product that ships NIC-less VMs with default-deny egress.
 
 ## Method
 
