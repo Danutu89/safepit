@@ -1,28 +1,32 @@
 # `coding-agent` template
 
-A sandbox to run a coding agent in, with what it needs to build and test an app.
-[`sp code`](../../docs/CLI.md#sp-code) makes one that your editor reaches over SSH, with the
-hosts it needs.
+A Linux sandbox with five coding agents, Node, Python, Go, Postgres, Redis, and SSH access for editors.
 
-| | |
+## Start a sandbox
+
+Connect your computer once, then start a sandbox with [`sp code`](../../docs/CLI.md#sp-code):
+
+```bash
+sp connect you@your-server
+sp code
+```
+
+`sp code` creates a `coding-agent` sandbox with the hosts needed for packages, GitHub, Claude Code, Codex, and T3 Code, starts its SSH server, and prints the `<id>.safepit` host to open in `ssh`, VS Code, Cursor, Zed, or T3 Code ([examples/README.md](../../examples/README.md#editors-over-ssh)).
+
+## What is in it
+
+| Component | Details |
 | --- | --- |
 | Agents | Claude Code 2.1.357, Codex 0.180.0, Gemini CLI 0.74.1, OpenCode 1.19.6, Antigravity CLI (`agy`) 1.6.3 |
-| Languages | Node 24, Python 3.13 (`pip`, `venv`), Go 1.27, gcc and make |
+| Languages | Node 24, Python 3.13 (`pip`, `venv`), Go 1.27, gcc, make |
 | Tools | git, ripgrep, jq, curl, ssh client |
-| SSH | an SSH server for editors, as the user `dev` ([below](#ssh)) |
+| SSH | `sshd` on `127.0.0.1:22` for editors, as `dev` ([below](#ssh)) |
 | Databases | Postgres 17, Redis |
-| Size | 2 vCPUs and 2 GiB of memory, unless `--vcpus` and `--memory` say otherwise |
-
-On a [server of your own](../../docs/INSTALL.md#a-server-for-yourself),
-`selfhost.sh` offers it, and `--coding-agent` installs it without asking. Or
-[build it and put it on the nodes](../README.md#building-a-rootfs) with
-`TEMPLATE=coding-agent`. The image holds about 2.8 GB.
+| Default size | 2 vCPUs, 2 GiB RAM, 4 GiB disk quota (override with `--vcpus`, `--memory`, `--disk`); ~2.8 GB image (8G sparse ext4) |
 
 ## Run an agent
 
-The agent never has the API key: the sandbox gets a placeholder, and the proxy on
-the host puts the key on requests to that provider only
-([secrets](../../docs/CLI.md#secrets)).
+For headless runs with an API key, store the key on the gateway so it never enters the sandbox. The sandbox gets a placeholder variable, and the host egress proxy injects the real key on requests to that provider only ([secrets](../../docs/CLI.md#secrets)):
 
 ```bash
 # once, on the gateway host
@@ -39,23 +43,19 @@ sp exec --cwd /workspace/my-app --timeout 30m \
 | Claude Code | `anthropic` | `claude -p "…"` |
 | Codex | `openai` | `codex exec --skip-git-repo-check "…"` |
 | Gemini CLI | `gemini` | `gemini --skip-trust --yolo -p "…"` |
-| OpenCode | `anthropic`, `openai` or `openrouter` | `opencode run -m anthropic/<model> "…"` |
-| Antigravity CLI | none: [log in](#with-a-subscription) with a Google account | `agy -p "…"` |
+| OpenCode | `anthropic`, `openai`, or `openrouter` | `opencode run -m anthropic/<model> "…"` |
+| Antigravity CLI | none ([log in](#with-a-subscription) with a Google account) | `agy -p "…"` |
 
-- Claude Code refuses `--dangerously-skip-permissions` to root, the user of a
-  sandbox, unless `IS_SANDBOX=1` is set. The template sets it in
-  `~/.claude/settings.json`.
-- With OpenRouter, the model has two parts:
-  `opencode run -m openrouter/anthropic/<model> "…"`.
-- Codex reads its key from `CODEX_API_KEY`; the `openai` secret sets it together
-  with `OPENAI_API_KEY`.
-- For an interactive session, open a terminal with `sp shell "$id"` and start the
-  agent there.
+Agent notes:
+
+- Claude Code refuses `--dangerously-skip-permissions` as `root` unless `IS_SANDBOX=1` is set; the template sets it in `~/.claude/settings.json`.
+- With OpenRouter, include the upstream provider in the model name: `opencode run -m openrouter/anthropic/<model> "…"`.
+- Codex reads `CODEX_API_KEY`; the `openai` secret sets it alongside `OPENAI_API_KEY`.
+- For an interactive terminal, run `sp shell "$id"` and launch the agent there.
 
 ### With a subscription
 
-Claude Code, Codex, `agy`, and OpenCode with GitHub Copilot can use your own
-account instead of a key. Log in once, with the agent's own login:
+Claude Code, Codex, `agy`, and OpenCode (with GitHub Copilot) can use your subscription instead of an API key. Log in once, then attach the saved login at create time:
 
 ```bash
 sp agent login codex
@@ -63,87 +63,63 @@ id=$(sp create --agent-auth codex --preset coding)
 sp exec -it "$id" -- codex
 ```
 
-Unlike a key, the session is in the sandbox, and what runs there can read it:
-[`sp agent`](../../docs/CLI.md#sp-agent) says what that means.
+Unlike a named secret, the subscription session lives inside the sandbox in memory, so code running in the sandbox can read it. See [`sp agent`](../../docs/CLI.md#sp-agent).
 
 ## First start
 
-- Claude Code skips its theme and welcome screens (`~/.claude.json`). In a
-  terminal it still asks once whether you trust the folder.
-- OpenCode opens at its prompt.
-- Codex and `agy` ask you to sign in when they have no credentials. What you log in
-  to there stays in that sandbox only, on its disk: use `sp agent login` instead.
-- Codex runs without its background server (`daemon_auto_start = false` in
-  `/etc/codex/config.toml`): it would copy over 300 MB into `~/.codex`, which is in
-  memory and smaller than that in a sandbox with `--agent-auth codex`. In a sandbox
-  made from an older image, start it with `codex --no-daemon`.
-- `agy` updates itself in the background by default. Here `/usr/local/bin/agy` is a
-  small wrapper that sets `AGY_CLI_DISABLE_AUTO_UPDATE=1`, so the version stays the
-  pinned one.
+- Claude Code skips theme and welcome prompts (`~/.claude.json`), though an interactive terminal still asks once whether you trust the working directory.
+- OpenCode opens straight at its prompt.
+- Codex and `agy` ask you to sign in when no credentials are present. Interactive logins stay on that sandbox's disk only; use `sp agent login` to reuse a session across sandboxes.
+- Codex disables its background server (`daemon_auto_start = false` in `/etc/codex/config.toml`) so it does not copy over 300 MB into `~/.codex` in memory when using `--agent-auth codex`. On an older image, pass `codex --no-daemon`.
+- `/usr/local/bin/agy` wraps `agy` with `AGY_CLI_DISABLE_AUTO_UPDATE=1` so the pinned version stays fixed.
 
 ## SSH
 
-Editors (VS Code, Cursor, Zed, T3 Code) connect to the sandbox as to any SSH
-host, through `sp tunnel`: see [`sp ssh-config`](../../docs/CLI.md#sp-ssh-config).
-No port is published, and the sandbox still has no network card.
+Editors (VS Code, Cursor, Zed, T3 Code) connect over SSH through `sp tunnel` ([`sp ssh-config`](../../docs/CLI.md#sp-ssh-config)). No port is published and the sandbox has no network interface.
 
-- The sessions are those of `dev` (uid 1000), who owns `/workspace`. `sp exec`
-  and `sp shell` stay root. Root's git takes a repository right in `/workspace`
-  (`safe.directory`, for that one directory only); one that `dev` made below it,
-  such as `/workspace/app`, it refuses as another user's: run git there as
-  `dev` (`sp exec --user dev`), or `chown` it first.
-- `sp tunnel --ssh` runs `dev-ssh start` as root before each connection: it lets
-  your public key in for `dev` (once), makes the sandbox's host key at its first
-  start, writes `~dev/.ssh/environment` and starts `sshd` as `dev` on
-  `127.0.0.1:22` if it isn't running.
-- `sshd` takes keys only, for `dev` only; no password, no root login.
-- A session doesn't inherit what `sp exec` gets from the sandbox: the proxy, the
-  secrets' placeholders, `SAFEPIT_SANDBOX_ID`. `dev-ssh` writes them to
-  `~dev/.ssh/environment` (0600) at each connection. Never
-  `CLAUDE_CODE_OAUTH_TOKEN`: on disk it would be in every snapshot.
-- A login given with `--agent-auth` is root's: agents in an SSH session don't
-  have it. Use a secret (a key), or log in in the session; that login then stays
-  on the sandbox's disk, its snapshots and forks.
-- `sp cp` writes as root: `sp exec "$id" -- chown -R dev:dev /workspace` gives the
-  files to `dev`.
+- SSH sessions run as `dev` (uid 1000), who owns `/workspace`. `sp exec` and `sp shell` still run as `root`. Root's git config marks `/workspace` itself as `safe.directory`, not subdirectories such as `/workspace/app`; run git in subdirectories as `dev` (`sp exec --user dev`) or `chown` them first.
+- `sp tunnel --ssh` runs `dev-ssh start` as root before connecting. It installs your public key for `dev` once, generates a per-sandbox host key on first start, writes `~dev/.ssh/environment` (`0600`), and starts `sshd` as `dev` on `127.0.0.1:22` if it is not running.
+- `sshd` accepts public keys only, for `dev` only (no passwords, no root login).
+- SSH sessions do not inherit the `sp exec` environment automatically. `dev-ssh` copies the proxy variables, secret placeholders, and `SAFEPIT_SANDBOX_ID` into `~dev/.ssh/environment` on each connection. It never writes `CLAUDE_CODE_OAUTH_TOKEN` there, because disk files end up in snapshots.
+- `--agent-auth` sessions belong to `root`, so SSH sessions as `dev` do not see them. Use `--secret`, or sign in inside the SSH session (that login stays on disk, snapshots, and forks).
+- `sp cp` writes files as `root`. Run `sp exec "$id" -- chown -R dev:dev /workspace` to give ownership to `dev`.
 
 ## Postgres and Redis
 
-They don't start by themselves, as root or as `dev`:
+Databases stay stopped until you start them (as `root` or `dev`):
 
 ```bash
 dev-services start    # also stop and status
 ```
 
-- `postgres://root@127.0.0.1:5432/app` as root, `postgres://dev@…` as `dev`: an
-  empty database, with no password. The cluster is `dev`'s.
-- `redis://127.0.0.1:6379`
+- Postgres: `postgres://root@127.0.0.1:5432/app` as `root` or `postgres://dev@…` as `dev` (empty database, no password, cluster owned by `dev`).
+- Redis: `redis://127.0.0.1:6379`.
 
-Both listen only inside the sandbox. They are for development data: whatever runs
-in the sandbox can read them, and a snapshot or a fork holds them too.
+Both listen on loopback only and are meant for development data: anything inside the sandbox can read them, and snapshots and forks include their data.
+
+## Limits
+
+- No GUI desktop and no Docker Engine inside the sandbox (use [`desktop`](../desktop/README.md) or [`docker`](../docker/README.md) for those).
+- Sandboxes created with `--agent-auth` cannot be forked.
+- Agent versions are pinned because newer releases may change hosts, headers, or environment variables. Re-run `scripts/agent-probe` after updating `Dockerfile`.
+
+## Build and install
+
+On a [server of your own](../../docs/INSTALL.md#a-server-for-yourself), `selfhost.sh` offers to install `coding-agent`, and `--coding-agent` installs it without prompting.
+
+To build the image yourself and copy it to your nodes ([templates/README.md](../README.md#building-a-rootfs)):
+
+```bash
+make rootfs ARCH=amd64 TEMPLATE=coding-agent              # ext4, for Firecracker
+make rootfs ARCH=amd64 TEMPLATE=coding-agent FORMAT=tar   # tar, for gVisor
+```
+
+Release tarballs are built with `VENDOR_AGENTS=0` (omitting Claude Code and `agy`, which `selfhost.sh` installs on the server from their makers).
 
 ## Verification status
 
-- 🟡 Real gVisor on arm64, with [scripts/agent-probe](../../scripts/agent-probe):
-  the toolchains, both databases, the CPU and memory limits, and an answer from
-  Claude Code, Codex, Gemini CLI and OpenCode (also through OpenRouter), with
-  placeholder keys and a fake API. Not run with a real provider.
-- 🟡 `agy`: starts, with its updates off. Not run signed in.
-- 🟡 Subscription logins: on the same gVisor, the clients find a made-up session where
-  `--agent-auth` puts it. Not run with a real account.
-- 🟡 The ext4 image for Firecracker is built and passes `e2fsck`; on Firecracker only
-  the SSH login below was run.
-- 🟡 SSH, on real gVisor on arm64 with [scripts/ssh-probe](../../scripts/ssh-probe):
-  `ssh` as `dev`, a terminal, `scp`, `sftp`, `-L`, 8 connections at once, the
-  five agents in `sh -lc`, the session's proxy and placeholders (and the key
-  put on by the host), no OAuth token in the session or on the disk, a fork,
-  and pausing once nobody is connected. On emulated arm64 Firecracker
-  ([scripts/docker-probe](../../scripts/docker-probe), `CASES=ssh`): `ssh` as
-  `dev` and a terminal, with port 22 opened to `dev` by `dev-ssh`. The editors
-  themselves were not run.
-- 🟡 x86_64 on Firecracker, in CI: built, installed by `selfhost.sh`, and with `sp code`
-  an SSH login as `dev`, the versions of the five agents, a download and start of T3
-  Code's server, and a host that is not allowed.
-
-The versions of the agents are pinned: a new one may use another host, header or
-variable. After a change in the `Dockerfile`, run the probe again.
+- 🟡 **gVisor on arm64** ([scripts/agent-probe](../../scripts/agent-probe)): toolchains, both databases, CPU and memory limits, and responses from Claude Code, Codex, Gemini CLI, and OpenCode (including OpenRouter) using placeholder keys and a fake API. Not run against real providers.
+- 🟡 **`agy`:** starts with auto-update disabled. Not run signed in.
+- 🟡 **Subscription logins (`--agent-auth`):** on arm64 gVisor, clients find synthetic sessions placed by `--agent-auth`. Not run with real accounts.
+- 🟡 **SSH** ([scripts/ssh-probe](../../scripts/ssh-probe)): on real arm64 gVisor, verified `ssh` as `dev`, terminal, `scp`, `sftp`, `-L`, 8 concurrent connections, all five agents in `sh -lc`, proxy and secret placeholders (with host key injection), no OAuth token in the session or on disk, fork, and idle pause. On emulated arm64 Firecracker ([scripts/docker-probe](../../scripts/docker-probe), `CASES=ssh`), verified `ssh` as `dev` and a terminal with port 22 opened by `dev-ssh`. Editor GUI apps themselves were not run.
+- 🟡 **x86_64 Firecracker in CI** (`.github/workflows/ci.yml`, `scripts/test-server-ssh.sh`): ext4 image built and checked (`e2fsck`), installed by `selfhost.sh`, and exercised with `sp code`, SSH login as `dev`, all five agent versions, downloading and starting T3 Code's server, and blocking a disallowed host. Bare-metal KVM has not been tried.

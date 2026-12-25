@@ -1,20 +1,6 @@
 # `docker` template
 
-Docker Engine, Buildx and Compose inside a sandbox: an agent builds images and
-starts throwaway services in a microVM with its own kernel, without the Docker
-socket of the host and without a privileged container on it.
-
-| | |
-| --- | --- |
-| System | Debian 12, Docker Engine 29.10, Buildx 0.39, Compose 5.8, git, curl |
-| Runtime | Firecracker only: gVisor has no kernel for it to use |
-| Size | 2 vCPUs, 4 GiB of memory and a 20 GiB disk; at least `--memory 2G` |
-
-The [`desktop`](../desktop/README.md) template has the same Docker.
-
-[Build it and put it on the nodes](../README.md#building-a-rootfs) with
-`TEMPLATE=docker`. The guest kernel can be one of Firecracker's own 6.1 kernels, or
-one built from [`../base/kernel.config`](../base/kernel.config).
+Docker Engine, Buildx, and Compose inside a Firecracker microVM. Agents can build images and run containers with a dedicated guest kernel, without mounting the host Docker socket or running privileged containers on the host.
 
 ## Use it
 
@@ -25,51 +11,51 @@ sp exec "$id" -- dev-docker start      # also stop and status
 sp exec "$id" -- docker run --rm alpine echo hello
 ```
 
-Docker doesn't start by itself. Once started it stays, also in a fork, with the
-containers running. A port published with `-p` has a
-[preview URL](../../docs/API.md) like any other port of the sandbox.
+Docker stays stopped until you run `dev-docker start`. Once started, it stays up across forks with its containers running. Any port published with `-p` gets a [preview URL](../../docs/API.md) like any other sandbox port.
+
+## What is in it
+
+| Component | Details |
+| --- | --- |
+| Base image | Debian 12 (`debian:bookworm-slim`) |
+| Docker | Docker Engine 29.10, Buildx 0.39, Compose 5.8 |
+| Tools | git, curl, jq, iproute2, iptables, procps, socat |
+| Runtime | Firecracker only (gVisor has no kernel for Docker) |
+| Default size | 2 vCPUs, 4 GiB RAM, 20 GiB disk (minimum `--memory 2G`); 4G sparse ext4 image |
+
+The [`desktop`](../desktop/README.md) template includes the same Docker setup.
 
 ## Network and keys
 
-The sandbox still has no network card. Containers talk to each other over Docker's
-bridges, and to the outside only through the egress proxy of the sandbox, with its
-policy: allow the registries and the package hosts that a build needs. For the
-GitHub registry: `ghcr.io,pkg-containers.githubusercontent.com`.
+The sandbox has no network interface. Containers communicate over Docker bridges and reach external hosts only through the sandbox egress proxy, governed by its allowlist. Allow the container registries and package hosts your builds need (for GitHub Container Registry, allow `ghcr.io,pkg-containers.githubusercontent.com`).
 
-Docker gives the proxy to containers and builds as `HTTP_PROXY` and `HTTPS_PROXY`
-(`~/.docker/config.json`). So:
+Docker passes `HTTP_PROXY` and `HTTPS_PROXY` to containers and builds via `~/.docker/config.json`:
 
-- A program that ignores these variables has no way out. Names of the outside are
-  resolved only by the proxy.
-- The proxy doesn't know the names of containers. In a Compose project that needs
-  nothing: `docker compose` puts the services, with their container names and
-  aliases, in `NO_PROXY`. Three cases are left to you, with a line such as
-  `environment: { NO_PROXY: "localhost,127.0.0.1,web", no_proxy: "localhost,127.0.0.1,web" }`,
-  which replaces the whole list: an alias with a dot in it, a service that sets
-  `NO_PROXY` itself, and containers started with `docker run` on a network of yours.
-- Most programs take a name in `NO_PROXY` for a domain too: beside a service called
-  `app` or `dev`, containers of that project don't reach `https://something.app` or
-  `.dev`. Give the service another name if they have to.
-- Programs that start containers through Docker's API and not its command line, such
-  as Testcontainers, have to pass the variables themselves.
-- For a host that gets a key from the proxy, a container has to trust the authority
-  of the sandbox: mount `/etc/safepit/ca.pem` and point the program to it, for
-  example `-v /etc/safepit/ca.pem:/ca.pem:ro -e NODE_EXTRA_CA_CERTS=/ca.pem`.
-- On a network with `internal: true` a container has no way out.
+- Programs that ignore proxy variables cannot reach outside hosts; external DNS resolves only on the host proxy.
+- `docker compose` automatically adds service names, container names, and aliases to `NO_PROXY`. Set `NO_PROXY` yourself (for example `environment: { NO_PROXY: "localhost,127.0.0.1,web", no_proxy: "localhost,127.0.0.1,web" }`, which replaces the list) in three cases: an alias containing a dot, a service that defines `NO_PROXY` itself, or containers started with `docker run` on a custom network.
+- Most HTTP clients treat `NO_PROXY` entries as domain suffixes, so a service named `app` or `dev` prevents containers in that project from reaching `https://something.app` or `.dev`. Rename the service if needed.
+- Tools that call the Docker API directly instead of the CLI (such as Testcontainers) must pass the proxy variables themselves.
+- For hosts where the proxy injects credentials, mount `/etc/safepit/ca.pem` into the container and configure trust (for example `-v /etc/safepit/ca.pem:/ca.pem:ro -e NODE_EXTRA_CA_CERTS=/ca.pem`).
+- Containers on a Docker network with `internal: true` have no outbound access.
 
 ## Limits
 
-- No Swarm.
-- Whoever may use Docker is root in the sandbox.
-- Images and containers are on the disk of the sandbox, and in its snapshots and
-  forks.
+- Firecracker only; does not work on gVisor.
+- No Docker Swarm.
+- Anyone who can run Docker commands is effectively `root` inside the sandbox.
+- Images and containers are stored on the sandbox disk and included in snapshots and forks.
+
+## Build it
+
+Build the ext4 image and install it on your Firecracker nodes ([templates/README.md](../README.md#building-a-rootfs)):
+
+```bash
+make rootfs ARCH=amd64 TEMPLATE=docker
+```
+
+Use Firecracker's 6.1 guest kernel or a kernel built from [`../base/kernel.config`](../base/kernel.config).
 
 ## Verification status
 
-- 🟡 Firecracker 1.19 with its jailer on arm64, in an emulated machine
-  ([scripts/docker-probe](../../scripts/docker-probe)): images pulled from Docker Hub,
-  a build that installs packages, Compose, a published port and its preview URL, a
-  memory limit, the egress policy, a key put on by the host, and a fork with a
-  running container. On Firecracker's 6.1 kernel and on one built from our fragment.
-- ⬜ Hardware with KVM, so its real speed, and x86_64: not run yet. For x86_64 the
-  kernel options were checked with Docker's `check-config.sh`.
+- 🟡 **Emulated arm64 Firecracker 1.19 with jailer** ([scripts/docker-probe](../../scripts/docker-probe)): Docker Hub image pulls, image builds installing packages, Compose, published port with preview URL, memory limit, egress allowlist, host credential injection, and fork with a running container, tested on both Firecracker's 6.1 kernel and a kernel built from `kernel.config`.
+- ⬜ **KVM hardware and x86_64:** not run yet. On x86_64, only the kernel options were checked with Docker's `check-config.sh`.

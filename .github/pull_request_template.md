@@ -1,20 +1,19 @@
 <!--
-Read CONTRIBUTING.md first. One problem per pull request.
+Read CONTRIBUTING.md first. Keep each pull request to one problem.
 -->
 
 ## Problem
 
-<!-- What is wrong or missing, in a sentence or two. Link the issue if there is one. -->
+<!-- What is broken or missing? Link the issue or discussion if there is one. -->
 
 ## Change
 
-<!-- How this fixes it. -->
+<!-- What you changed and why. If behavior, flags, or security boundaries changed, confirm you updated docs/ and SECURITY.md in this PR. -->
 
 ## Scope
 
-<!-- What you left out on purpose, and what else this could affect (runtimes, gateway HA, SDKs, installer). -->
+<!-- What you intentionally left out, and which areas this could affect (runtimes, gateway HA, SDKs, installers). -->
 
 ## Verification
 
-<!-- The commands you ran and what they showed. Say which runtime and architecture you ran on,
-and what you could not run. Fakes and emulation count, as long as you call them that. -->
+<!-- List the exact commands you ran, the OS, architecture, and runtime you ran on, what you observed, and what you could not run. Call out fakes or emulation explicitly. -->

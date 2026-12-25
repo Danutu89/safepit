@@ -1,143 +1,202 @@
 # Developing Safepit
 
-How to contribute is in [CONTRIBUTING.md](../CONTRIBUTING.md); the tests, the
-fuzzers and their options are in [TESTING.md](TESTING.md).
+This page covers going from a fresh checkout to a running dev server and passing tests, then walks through the repository layout, build targets, dependencies, CI, and releases. For contribution rules see [CONTRIBUTING.md](../CONTRIBUTING.md); for test suites, fuzzing, and random-sequence tests see [TESTING.md](TESTING.md).
+
+## Quick start
+
+You need Go 1.24 or newer on macOS or Linux. Docker is only needed for building template rootfs images and container images; [bun](https://bun.sh) and [uv](https://docs.astral.sh/uv/) are only needed for the TypeScript and Python SDKs.
+
+1. Clone the repository and start a local dev server (no KVM or root required):
+
+   ```bash
+   git clone https://github.com/Danutu89/safepit.git
+   cd safepit
+   make dev
+   ```
+
+   `make dev` runs `sp server` with `--runtime=local`, listening on `:8080`, storing state in `.safepit-dev`, allowing all egress (`--egress-allow='*'`), and setting `--idle-timeout=10m`.
+
+2. Run the unit and end-to-end test suite:
+
+   ```bash
+   make test
+   make test-race
+   ```
+
+3. Build local binaries (`bin/sp` and `bin/guest-agent`):
+
+   ```bash
+   make build
+   ```
 
 ## Project layout
 
 ```text
 cmd/
-  safepit/             the single binary: server, join, run, doctor, token, node,
-                   login, create, ls, exec, cp, rm
-  guest-agent/     static binary inside every sandbox (CGO_ENABLED=0)
+  sp/                Single binary: server, join, token, key, secret, node, doctor,
+                     login, connect, code, agent, create, ls, exec, shell, desktop,
+                     tunnel, ssh-config, cp, firewall, rm, run, upgrade, version
+  guest-agent/       Static Linux binary inside every sandbox (CGO_ENABLED=0)
+  safepit-bench/     HTTP benchmark runner (not shipped in releases)
 internal/
-  proto/           JSON types and constants (the wire contract)
-  transport/       Unix socket / TCP / vsock listeners, Firecracker vsock dialer
-  guest/           guest-agent server (exec, files, procs, preview) + client
-  runtime/         Runtime interface: local, firecracker (run on nested KVM only), gvisor
-  node/            safepitd: sandboxes, egress per sandbox, auto-pause, join/tunnel
-  egress/          HTTP/HTTPS forward proxy: allowlist + credential injection
-  gateway/         public API, MCP, preview routing, auth, scheduler, node registry
-  store/           Store interface, memory/file, SQLite + Postgres (embedded migrations, state.json import)
-  snapshot/        SnapshotStore interface, local disk, S3 (stdlib SigV4, multipart, LRU local cache)
-  cluster/         gateway HA: cluster secret, encryption of the tokens replicas share
-  client/          HTTP client behind the remote commands (ls, exec, cp, …)
-  doctor/          host checks behind sp doctor
-  app/             wires roles: all | gateway | node; TLS
-  e2e/             end-to-end test of the whole stack
-templates/base/    base template Dockerfile + Firecracker kernel config fragment
-templates/coding-agent/  template with the coding agents, toolchains, Postgres and Redis
-templates/desktop/ the same with a desktop in the browser: XFCE, Chrome, VS Code
-scripts/           install.sh, install-cli.sh, selfhost.sh and their tests; build-rootfs.sh: template rootfs (Dockerfile -> ext4 or tar);
-                   agent-probe/: the coding-agent template on real gVisor, with fake providers
-deploy/systemd/    units the installer sets up: server, node, gateway replicas
-deploy/k3s/        gateway Deployment + node DaemonSet (not applied to a cluster yet)
-sdk/               TypeScript and Python SDKs
-docs/              user and contributor documentation, index in docs/README.md
+  app/               Wires roles (all, gateway, node), TLS, and preview DNS
+  authbundle/        Agent subscription session bundle format
+  client/            HTTP client used by remote CLI commands
+  cluster/           Gateway HA cluster secret and token encryption
+  doctor/            Host readiness checks for sp doctor
+  e2e/               End-to-end tests across the full stack
+  egress/            HTTP/HTTPS forward proxy: allowlist, credential injection, masking
+  gateway/           Public REST API, MCP, preview routing, auth, scheduler, node registry
+  guest/             Guest-agent server (exec, files, procs, preview) and client
+  node/              Node daemon (safepitd): lifecycle, egress, auto-pause, join/tunnel
+  proto/             JSON wire types and protocol constants
+  ptywire/           PTY stream framing
+  runtime/           Runtime interface: local, firecracker, gvisor
+  snapshot/          SnapshotStore interface: local disk and S3 (SigV4, multipart, LRU cache)
+  store/             Store interface: memory/file, SQLite, Postgres (migrations, state.json import)
+  transport/         Unix, TCP, and vsock listeners; Firecracker vsock dialer
+  version/           Build version string
+  ws/                Minimal WebSocket helpers
+templates/
+  base/              Base Dockerfile and Firecracker kernel config fragment
+  coding-agent/      Coding agents, toolchains, Postgres, and Redis
+  desktop/           Browser desktop: XFCE, Chrome, VS Code, and databases
+  docker/            Docker-in-sandbox template (Firecracker)
+  android-apksim/    Starter Android simulator template
+  playwright/        Starter Playwright browser template
+scripts/             Installers (install.sh, install-cli.sh, selfhost.sh), rootfs builder
+                     (build-rootfs.sh), CI/release helpers, and real-runtime probes
+deploy/
+  docker/            Server container Dockerfile
+  systemd/           Units installed by install.sh (server, node, gateway replicas)
+  k3s/               Gateway Deployment and node DaemonSet manifests
+sdk/                 TypeScript and Python SDKs
+docs/                Documentation (index in docs/README.md)
 ```
 
-## Commands
+## Build targets and checks
 
-```bash
-make test        # go test ./...
-make test-race   # with the race detector
-make vet         # go vet ./...
-make build       # bin/sp, bin/guest-agent for this machine
-make build-guest # static linux guest-agent (ARCH=amd64|arm64)
-make rootfs      # template image (needs Docker; ARCH=amd64|arm64, TEMPLATE=base|coding-agent|desktop|docker, FORMAT=ext4|tar)
-make notices     # THIRD_PARTY_NOTICES, after a change of Go dependencies
-make image       # the server's container image (needs Docker; ARCH=amd64|arm64)
-make release     # dist/: static Linux binaries, the CLI for macOS, installers, units, base template, SHA256SUMS
-                 # (needs Docker, or root on Linux)
+### Make targets
 
-sh scripts/test-install.sh       # installer, no root and no system changes
-sh scripts/test-install-cli.sh   # CLI installer, in a temporary HOME
-sh scripts/test-selfhost.sh      # personal server script, the same way
-sh scripts/check-release.sh      # dist/: files, checksums, architectures, an install from it (Linux)
-sh scripts/test-image.sh safepit:dev dev   # the container image: version, health, as in k3s (needs Docker)
-sh scripts/pack-sdks.sh 0.2.0-rc1 /tmp/packages   # the npm and PyPI packages (needs bun, npm, uv)
-sh scripts/test-packages.sh /tmp/packages  # installs them and uses them against a local server
-python3 scripts/test_release.py  # the rules of a release (scripts/release.py)
-sh scripts/test-postgres.sh      # store tests on a throwaway Postgres (needs its server programs)
-scripts/test-install-docker.sh   # all three, Go tests and Postgres on Linux (needs Docker)
-scripts/agent-probe/probe.sh     # coding-agent on real gVisor: tools, limits, agents (needs Docker 28)
-scripts/desktop-probe/probe.sh   # desktop on real gVisor: its page, Chrome, VS Code, databases
-scripts/fork-probe/probe.sh      # terminals and streaming execs across a fork on real gVisor
-```
+| Command | What it does |
+| --- | --- |
+| `make dev` | Start gateway + node with `--runtime=local` on `:8080` |
+| `make test` | Run `go test ./...` (no root, KVM, or network) |
+| `make test-race` | Run `go test -race ./...` |
+| `make vet` | Run `go vet ./...` |
+| `make fmt` | Format Go files with `gofmt -w .` |
+| `make build` | Build `bin/sp` and `bin/guest-agent` for the host OS |
+| `make build-linux` | Build static Linux `bin/safepit-linux-$(ARCH)` (`ARCH=amd64\|arm64`) |
+| `make build-guest` | Build static Linux `bin/guest-agent-linux-$(ARCH)` (`ARCH=amd64\|arm64`) |
+| `make rootfs` | Build template rootfs (`TEMPLATE=base\|coding-agent\|desktop\|docker`, `FORMAT=ext4\|tar`, `ARCH=amd64\|arm64`) |
+| `make image` | Build server container image (`ARCH=amd64\|arm64`, needs Docker) |
+| `make selfhost` | Bundle everything `scripts/selfhost.sh` installs for one server (needs Docker) |
+| `make release` | Build `dist/`: Linux/macOS binaries, installers, systemd units, `base` template, `SHA256SUMS` (needs Docker or root on Linux) |
+| `make notices` | Regenerate `THIRD_PARTY_NOTICES` after changing Go dependencies |
+| `make bench` | Run `cmd/safepit-bench` against a local server (~3 min; see [PERFORMANCE.md](PERFORMANCE.md)) |
+| `make fuzz` | Run all `Fuzz*` targets for `FUZZTIME` each (see [TESTING.md](TESTING.md)) |
+| `make clean` | Remove `bin/`, `dist/`, and `.safepit-dev` |
 
-The SDKs check their sources and their tests (they need [bun](https://bun.sh)
-and [uv](https://docs.astral.sh/uv/)):
+### Script and SDK checks
+
+| Command | What it checks |
+| --- | --- |
+| `sh scripts/test-install.sh` | Server installer without root or system changes |
+| `sh scripts/test-install-cli.sh` | CLI installer in a temporary `HOME` |
+| `sh scripts/test-selfhost.sh` | Personal server script in a temporary environment |
+| `sh scripts/check-release.sh` | `dist/` files, checksums, architectures, and a Linux install test |
+| `sh scripts/test-image.sh safepit:dev dev` | Container image version, health, and k3s-like startup (needs Docker) |
+| `sh scripts/pack-sdks.sh 0.2.0-rc1 /tmp/packages` | Pack npm and PyPI artifacts (needs `bun`, `npm`, `uv`) |
+| `sh scripts/test-packages.sh /tmp/packages` | Install packed SDKs and test them against a local server |
+| `python3 scripts/test_release.py` | Release version and tagging logic in `scripts/release.py` |
+| `sh scripts/test-postgres.sh` | Store suite on a temporary Postgres instance (needs Postgres server binaries) |
+| `scripts/test-install-docker.sh` | Installers, Go tests, and Postgres inside Linux containers (needs Docker) |
+| `scripts/agent-probe/probe.sh` | `coding-agent` template on real gVisor with fake API providers (needs Docker 28) |
+| `scripts/desktop-probe/probe.sh` | `desktop` template on real gVisor: browser UI, Chrome, VS Code, databases |
+| `scripts/fork-probe/probe.sh` | Terminals and streaming execs across a fork on real gVisor |
+
+Check the SDKs directly:
 
 ```bash
 (cd sdk/typescript && bun install --frozen-lockfile && bun run typecheck && bun test)
 (cd sdk/python && uv run mypy && uv run ruff check . && uv run pytest)
 ```
 
+### Rootfs builds without Docker
+
+`scripts/build-rootfs.sh` can build the `base` template in a chroot on Linux as root (`BUILDER=chroot`): it exports the base image with `crane` and runs the Dockerfile steps directly, using QEMU for a non-host architecture. It supports only the instructions used in `templates/base/Dockerfile` and stops on anything else. Larger templates (`coding-agent`, `desktop`, `docker`) require Docker.
+
+The `base` rootfs boots in Firecracker with kernel arguments `console=ttyS0 reboot=k panic=1 init=/sbin/guest-agent` (plus optional `safepit.hostname=<name>`).
+
+## Dependencies
+
+External direct Go dependencies in `go.mod` are kept small and `CGO_ENABLED=0`-compatible:
+
+| Module | Purpose |
+| --- | --- |
+| `golang.org/x/sys` | `AF_VSOCK`, mounts, and ioctls in the guest agent |
+| `golang.org/x/crypto` | ACME certificate issuance |
+| `golang.org/x/net` | DNS message parsing for `--preview-dns` (`dnsmessage`) |
+| `modernc.org/sqlite` | Pure-Go SQLite driver (no CGO required) |
+| `github.com/jackc/pgx/v5/stdlib` | Postgres `database/sql` driver |
+
+SQLite (`v1.46.1`) and pgx (`v5.8.0`) are pinned to the latest versions that keep the `go 1.24` directive.
+
+`THIRD_PARTY_NOTICES` collects the license texts of Go and every Go module linked into `sp` and `guest-agent` on release platforms, and ships inside `dist/` and the container image. Whenever Go dependencies change, run `make notices` and review the diff; `go test ./scripts` fails if `THIRD_PARTY_NOTICES` does not match what is linked.
+
 ## CI and releases
 
-`.github/workflows/ci.yml` checks every pull request and every push to `main`, and runs
-only the jobs whose files changed: `scripts/ci-changes.sh` has the list, and a change
-only to documentation runs none. A change to the CI itself, a release and "Run workflow"
-run all of them. Go packages that did not change since the last run on `main`, and the
-images of the templates, come from its cache; a release tests and builds everything again.
+`.github/workflows/ci.yml` runs on pull requests and pushes to `main`. `scripts/ci-changes.sh` inspects changed paths and enables only the affected jobs (documentation-only changes run no jobs). Changes to CI scripts/workflows, release runs (`workflow_call`), and manual runs (`workflow_dispatch` / "Run workflow") run every job.
 
-A Mac of GitHub can take 15 minutes to be free, so nothing waits for one: `ci.yml`
-only vets the code for macOS, and `macos.yml` runs the tests there after a merge.
-Before a release, look at its last run. For a change to what is special on macOS,
-start it on the branch: `gh workflow run macos.yml --ref <branch>`.
+CI jobs:
 
-`app-config.json` has the same checks for a second host, whose jobs start only when their
-files changed. Only GitHub runs the tests on macOS, builds the container image and packs
-the SDKs.
+- **Vet and build**: checks `gofmt`, runs `make vet`, cross-vets for `darwin/arm64`, and builds Linux `arm64` server and guest binaries.
+- **Go tests (`cli`, `guest`, `runtime`)**: runs `scripts/ci-test.sh` with `-race` across three parallel shards. Unchanged packages reuse the cache from `main`; releases run uncached with `-count=1`.
+- **Store tests on Postgres**: runs `internal/store` tests against a Postgres 17 service container.
+- **Installer**: runs `test-install.sh`, `test-install-cli.sh`, and `test-selfhost.sh`.
+- **TypeScript SDK / Python SDK / SDK packages**: runs typecheck, lint, unit/e2e tests, `test_release.py`, `pack-sdks.sh`, and `test-packages.sh`.
+- **Container image**: builds and tests `amd64` and `arm64` images (using QEMU for `arm64`).
+- **A server with coding-agent**: builds `base` and `coding-agent` (cached on branches, rebuilt on tags), installs a live `linux/amd64` Firecracker server with `selfhost.sh` on Ubuntu 24.04 with KVM, and runs `scripts/test-server-ssh.sh` (`install-cli.sh --server`, `sp code`, SSH as `dev`, coding agents, T3 Code server, and egress allowlist checks).
 
-`scripts/build-rootfs.sh` can build the `base` template without Docker, in a chroot
-(`BUILDER=chroot`): it exports the base image with `crane`, then runs the steps
-of the Dockerfile, through QEMU for the other architecture. It knows only the
-instructions `templates/base/Dockerfile` uses and stops at any other. The larger
-templates still need Docker, and no CI builds them.
+GitHub macOS runners can wait 15 minutes or more to start, so neither pull requests nor releases wait for one. `ci.yml` vets for macOS, and `.github/workflows/macos.yml` runs `make test-race` on `macos-15` after merges to `main`. Check its last run before cutting a release, or trigger it on a branch for macOS-specific changes:
+
+```bash
+gh workflow run macos.yml --ref <branch>
+```
+
+`app-config.json` defines the same path-filtered checks for a secondary CI host. Only GitHub runs macOS tests, builds container images, packs SDKs, and runs the live Firecracker server test.
 
 ### Release on GitHub
 
-A tag `vX.Y.Z` or `vX.Y.Z-rcN`, pushed to GitHub, starts
-`.github/workflows/release.yml`. Pushing the tag is the decision to publish:
-nothing asks again.
+Pushing a tag `vX.Y.Z` or `vX.Y.Z-rcN` to GitHub triggers `.github/workflows/release.yml`. Pushing the tag is the decision to publish; nothing prompts for confirmation. Never run `git push --tags`, which would trigger a release for every tag.
 
 | Step | What it does |
-| ---- | ------------ |
-| check | all of `ci.yml`, without the tests on macOS |
-| template | `coding-agent` for amd64 and arm64, each on a machine of its architecture |
-| build | `make release` and `scripts/check-release.sh`; both SDK packages, installed and used; npm and PyPI can take the version |
-| image | `ghcr.io/danutu89/safepit:X.Y.Z` for amd64 and arm64, with the binaries of the release, an SBOM and provenance |
-| draft | a draft release with the files of `dist/`, compared with what was uploaded |
-| npm, PyPI | `@safepit/sdk` and `safepit-sdk`, by trusted publishing: there is no token to keep |
-| publish | the image tags `X.Y` and `latest`, then the release becomes public |
+| --- | --- |
+| `version` | Computes version, image tags, and npm tag from the git tag; verifies it is not already released |
+| `check` | Runs all of `ci.yml` uncached (without macOS tests) |
+| `template` | Builds `coding-agent` tarballs for `amd64` and `arm64` on native runners (`VENDOR_AGENTS=0`) |
+| `build` | Runs `make release` and `scripts/check-release.sh` |
+| `sdks` | Packs both SDKs, tests installing them against a local server, and checks npm and PyPI |
+| `image` | Builds and tests `ghcr.io/danutu89/safepit:X.Y.Z` (`amd64` and `arm64`) with SBOM, provenance, and attestations (when the repo is public) |
+| `draft` | Creates a draft GitHub release with `dist/` and verifies uploaded files |
+| `npm`, `pypi` | Publishes `@safepit/sdk` and `safepit-sdk` using trusted publishing (no long-lived token) |
+| `publish` | Adds moving image tags (`X.Y`, `latest`) and publishes the GitHub release |
 
-| | `v0.2.0` | `v0.2.0-rc1` | `v0.1.5`, after `v0.2.0` |
+Tag behavior:
+
+| Target | `v0.2.0` | `v0.2.0-rc1` | `v0.1.5` (after `v0.2.0`) |
 | --- | --- | --- | --- |
 | Release on GitHub | latest | prerelease | not latest |
 | Image tags | `0.2.0`, `0.2`, `latest` | `0.2.0-rc1` | `0.1.5`, `0.1` |
 | npm | `0.2.0`, tag `latest` | `0.2.0-rc1`, tag `next` | `0.1.5`, tag `release-0.1` |
 | PyPI | `0.2.0` | `0.2.0rc1` | `0.1.5` |
 
-The version comes only from the tag; no commit changes it. When a job fails, fix the
-cause and choose "Re-run failed jobs". What is already published is compared and
-skipped when it has the same content; with other content the run stops, because a
-published version cannot be replaced. If the fix needs a commit, release the next
-version. A draft left behind is made again, so edit its notes only after the release.
-
-A push of all tags (`--tags`) would start a release for each: don't.
+The version comes strictly from the git tag; no commit embeds it. If a job fails, fix the cause and select "Re-run failed jobs". Artifacts that are already published are compared by content and skipped if identical; if content differs, the run stops because published versions are never overwritten. When a fix requires a new commit, cut the next version instead. Re-running recreates any leftover draft release, so edit release notes only after publishing.
 
 #### Set up once
 
-1. **PyPI**: on [pypi.org](https://pypi.org/manage/account/publishing/), under
-   Publishing, add a pending publisher for GitHub: project `safepit-sdk`, owner
-   `Danutu89`, repository `safepit`, workflow `release.yml`, environment `pypi`. The
-   first release creates the project. A pending publisher does not reserve the name.
-2. **npm**, the first version by hand. A trusted publisher can only be set for a
-   package that [exists already](https://docs.npmjs.com/cli/commands/npm-trust), with
-   `npm trust` as on the site. The organization `safepit` is there. From a clean
-   checkout of the commit that gets the tag, before the tag: the job "SDK packages" stops
-   while the package is not on npm. The first version is `v0.1.0-rc3`:
+1. **PyPI**: on [pypi.org](https://pypi.org/manage/account/publishing/) under Publishing, add a pending publisher for GitHub: project `safepit-sdk`, owner `Danutu89`, repository `safepit`, workflow `release.yml`, environment `pypi`. The first release creates the project (a pending publisher does not reserve the name).
+2. **npm (initial publish)**: [npm trusted publishers](https://docs.npmjs.com/cli/commands/npm-trust) require the package to exist first. For the initial prerelease (`v0.1.0-rc3`), publish once by hand from a clean checkout of the tagged commit before pushing the tag (the `sdks` job stops if the package does not exist on npm yet):
 
    ```bash
    sh scripts/pack-sdks.sh 0.1.0-rc3 /tmp/safepit-packages
@@ -145,25 +204,16 @@ A push of all tags (`--tags`) would start a release for each: don't.
    npm publish /tmp/safepit-packages/safepit-sdk-0.1.0-rc3.tgz --access public --tag next
    ```
 
-   Then push the tag: the run finds the same package on npm and skips it, and does all the
-   rest. npm gives the first version of a package the tag `latest` too; the first final
-   release takes it over.
-3. **npm trusted publisher**, right before the next tag and not earlier: it
-   [expires](https://docs.npmjs.com/trusted-publishers) unless a release publishes with
-   it within 2 days, and the run that skipped npm does not count. It needs 2FA on the
-   account:
+   Pushing the tag then finds the identical package on npm, skips re-publishing it, and completes the rest of the workflow. npm assigns `latest` to the first published version; the first final release takes it over.
+3. **npm trusted publisher**: configure it right before the next tag, because an unused trusted publisher [expires after 2 days](https://docs.npmjs.com/trusted-publishers) (a run that skipped npm does not count). Requires 2FA on the npm account:
 
    ```bash
    npx npm@11.21.3 trust github @safepit/sdk --repo Danutu89/safepit --file release.yml --env npm --allow-publish
    ```
 
-   Then push `v0.1.0`. An expired one is removed with `npm trust revoke` and made again.
-4. **The image** is private after the first release, whatever the repository is. To
-   publish it: the package `safepit` on GitHub, Package settings, Change visibility. A
-   public package cannot be made private again.
-5. **Environments** `npm` and `pypi` (repository Settings, Environments): GitHub makes
-   them at the first run. Allow only tags `v*` there and, if you want a last
-   confirmation, a required reviewer.
+   Then push `v0.1.0`. Revoke an expired publisher with `npm trust revoke` and recreate it.
+4. **Container image visibility**: GitHub Container Registry creates the `safepit` package as private on the first release. Change visibility under Package settings on GitHub (public packages cannot be made private again).
+5. **Environments**: GitHub creates the `npm` and `pypi` environments on the first run (Settings → Environments). Restrict deployment branches to `v*` tags, and add a required reviewer if you want manual approval before publishing.
 
 #### Verify a release
 
@@ -174,25 +224,6 @@ gh attestation verify oci://ghcr.io/danutu89/safepit:0.2.0 --repo Danutu89/safep
 
 #### Not published
 
-- Templates as container images: a node reads its templates from its data directory and
-  pulls nothing. `base` is in every release as a file.
-- Claude Code and Antigravity CLI: their terms give no right to pass them on. The
-  `coding-agent` image of a release is built with `VENDOR_AGENTS=0`: it has the script
-  `templates/coding-agent/vendor-agents` instead, which `selfhost.sh` runs in the image on
-  the server. `scripts/check-release.sh` stops a release that has the programs.
-- `desktop`, for the same reason: it also has Chrome and VS Code. `make rootfs` builds it
-  on your own machine.
-
-`THIRD_PARTY_NOTICES` has the licence texts of the Go modules linked into `sp` and
-`guest-agent` on the platforms of a release, and of Go itself. It is in `dist/` and in the
-container image. After a change of dependencies run `make notices` and read the
-difference: `go test ./scripts` fails while the file is not what is linked.
-
-External Go dependencies: `golang.org/x/sys` (AF_VSOCK, mount and ioctl in
-the guest), `golang.org/x/crypto` (ACME certificates), `modernc.org/sqlite`
-(pure-Go SQLite, keeps `CGO_ENABLED=0` builds working) and
-`github.com/jackc/pgx/v5/stdlib` (Postgres). Versions
-were picked to keep the `go 1.24` directive (SQLite v1.46.1 and pgx v5.8.0,
-the newest releases requiring only Go 1.24). The `base` rootfs boots with kernel args
-`console=ttyS0 reboot=k panic=1 init=/sbin/guest-agent` (optional
-`safepit.hostname=<name>`).
+- **Template container images**: nodes read templates from their local data directory and never pull template images from a registry. Releases include `base` and `coding-agent` tarballs as files.
+- **Claude Code and Antigravity CLI**: their terms do not allow redistribution. Release `coding-agent` images are built with `VENDOR_AGENTS=0` and include `templates/coding-agent/vendor-agents` instead, which `selfhost.sh` runs on the server. `scripts/check-release.sh` fails if those binaries appear in a release.
+- **`desktop` template**: omitted for the same licensing reason (includes Chrome and VS Code). Build it locally with `make rootfs`.

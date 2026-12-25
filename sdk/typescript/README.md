@@ -1,12 +1,18 @@
 # @safepit/sdk
 
-TypeScript SDK for [Safepit](https://github.com/Danutu89/safepit): isolated Linux
-sandboxes for AI agents, on your own server. No runtime dependencies, ESM, typed.
-Node 18+ and Bun.
+TypeScript SDK for [Safepit](https://github.com/Danutu89/safepit), a self-hosted sandbox server for AI agents. Zero runtime dependencies, ESM, full TypeScript types; works on Node 18+ and Bun.
+
+## Install
+
+Current builds are prereleases published under the `next` dist-tag:
 
 ```sh
-npm install @safepit/sdk
+npm install @safepit/sdk@next
 ```
+
+## Quickstart
+
+Set `SAFEPIT_URL` and `SAFEPIT_API_KEY` pointing at a running Safepit server, then run:
 
 ```ts
 import { Client } from "@safepit/sdk";
@@ -21,7 +27,6 @@ try {
 }
 ```
 
-It needs a running Safepit server. Files, streaming, previews, snapshots and
-errors: [docs/SDK.md](https://github.com/Danutu89/safepit/blob/main/docs/SDK.md).
+Streaming exec, files, egress policies, named secrets, MCP tokens, forks, and error types: [docs/SDK.md](https://github.com/Danutu89/safepit/blob/main/docs/SDK.md).
 
 Apache-2.0

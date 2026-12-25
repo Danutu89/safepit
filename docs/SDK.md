@@ -1,55 +1,37 @@
-# SDKs (TypeScript and Python)
+# SDKs
 
-Two SDKs wrap the public REST API (`docs/API.md`):
+Official TypeScript and Python clients for the Safepit public REST API ([docs/API.md](API.md)).
 
-- **TypeScript** (`sdk/typescript`): zero runtime dependencies, global `fetch`, ESM with type declarations. Works on Node 18+ and Bun.
-- **Python** (`sdk/python`): Python 3.9+, `httpx` as the only runtime dependency, sync `Client` and asyncio `AsyncClient`, fully typed (`py.typed`).
+- **TypeScript (`sdk/typescript`):** `@safepit/sdk` — zero runtime dependencies, global `fetch`, ESM with type declarations. Works on Node 18+ and Bun.
+- **Python (`sdk/python`):** `safepit-sdk` (import name `safepit`) — sync `Client` and asyncio `AsyncClient`, fully typed (`py.typed`), `httpx` as its only runtime dependency. Requires Python 3.9+.
+
+## Install
+
+Current releases (such as `v0.1.0-rc5`) are public prereleases on npm (dist-tag `next`) and PyPI. Package versions match the server release they ship with.
 
 ```sh
-npm install @safepit/sdk    # import { Client } from "@safepit/sdk"
-pip install safepit-sdk     # from safepit import Client
+# TypeScript (npm dist-tag "next" for prereleases; drop @next for stable releases)
+npm install @safepit/sdk@next    # import { Client } from "@safepit/sdk"
+
+# Python (--pre for prereleases; drop --pre for stable releases)
+pip install --pre safepit-sdk    # from safepit import Client
 ```
 
-A prerelease is `npm install @safepit/sdk@next` and `pip install --pre safepit-sdk`. The packages have the version of the server they were released with.
+To build packages from a local checkout instead (requires `bun`, `npm`, `uv`, and Python; source manifests carry version `0.0.0` until `scripts/pack-sdks.sh` stamps a version):
 
-> 🟡 Not on npm or PyPI yet: they are published with the first [release on GitHub](DEVELOPMENT.md#release-on-github). The packages are built and installed in clean environments by the CI. Until then, build them from a checkout (needs bun, npm, uv and Python) and install the files:
->
-> ```sh
-> sh scripts/pack-sdks.sh 0.1.0 /tmp/safepit-packages
-> npm install /tmp/safepit-packages/safepit-sdk-0.1.0.tgz
-> pip install /tmp/safepit-packages/safepit_sdk-0.1.0-py3-none-any.whl
-> ```
->
-> A checkout has the version `0.0.0`: only `scripts/pack-sdks.sh` sets a real one.
+```sh
+sh scripts/pack-sdks.sh 0.1.0 /tmp/safepit-packages
+npm install /tmp/safepit-packages/safepit-sdk-0.1.0.tgz
+pip install /tmp/safepit-packages/safepit_sdk-0.1.0-py3-none-any.whl
+```
 
-## Configuration
+See [DEVELOPMENT.md](DEVELOPMENT.md#release-on-github) for how releases are published.
 
-Both SDKs read `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPIT_API_KEY` from the environment. Constructor options override them.
+## First program
 
-| | TypeScript | Python |
-| --- | --- | --- |
-| URL | `new Client({ url })` | `Client(url=...)` |
-| API key | `new Client({ apiKey })` | `Client(api_key=...)` |
-| HTTP timeout | `timeoutMs` (default 60000; 0 disables) | `timeout` seconds (default 60; `None` disables) |
-| Retries | `maxRetries` (default 2), `maxRetryDelayMs` | `max_retries`, `max_retry_delay` |
-| Cancellation | `signal: AbortSignal` on calls | per-call `timeout=` |
-| Async | built in (all methods return promises) | `AsyncClient` |
+Both SDKs read `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPIT_API_KEY` from the environment.
 
-The HTTP timeout has one exception: a buffered `exec` waits, by default, as long as the command may run (its `timeoutMs` / `timeout_ms`, or the server's 10 minutes) plus 30 seconds. A client timeout you set yourself, or a per-call `timeout=` in Python, applies to `exec` too, and a command still running when it expires is stopped. For a buffered `exec` it is a limit on the whole answer, blank lines included, counted from when the request was sent; for the other calls Python's `timeout` limits each read. A stream is limited only until the response starts.
-
-A buffered `exec` keeps the first 8 MiB of `stdout` and of `stderr`; when there was more, the result has `truncated` set. Use the streaming form below, or a file, for longer output.
-
-The URL must be `http://` or `https://` with a host, without credentials, query or fragment: it is shown in errors, so anything else is refused by the constructor.
-
-Whitespace around the API key is dropped, so a key read from a file works. A key that an HTTP header cannot carry is refused by the constructor.
-
-Text that is not valid Unicode (half of a surrogate pair) is refused before anything is sent, and so are the empty sandbox id, `.` and `..`, which would change the address of the request.
-
-A non-zero exit code is a normal `ExecResult`, not an exception. Pass `check: true` (TS) / `check=True` (Python) to raise `ExecError` instead.
-
-Only two kinds of failures are retried, up to `maxRetries`: HTTP `429` responses that carry a `Retry-After` header with whole seconds or an HTTP date (if the delay is within `maxRetryDelayMs`), and connection errors on idempotent `GET` requests. `create`, `exec`, `fork` and other mutating calls are never retried after a connection error. A redirect is followed only on the same origin; a redirect to another host is refused, so the API key is never sent elsewhere. A write is also refused on `301`, `302` and `303`, which would turn it into a `GET`; `307` and `308` keep the method and are followed. Browsers hide where a redirect leads, so there every redirect is an error: set the URL to its final address.
-
-## Quickstart: TypeScript
+### TypeScript
 
 ```ts
 import { Client } from "@safepit/sdk";
@@ -71,9 +53,9 @@ try {
 }
 ```
 
-`Sandbox` also implements `Symbol.asyncDispose`, so with explicit resource management support you can write `await using sandbox = await client.create();`.
+`Sandbox` implements `Symbol.asyncDispose`, so runtimes with explicit resource management support `await using sandbox = await client.create();`.
 
-## Quickstart: Python
+### Python
 
 ```python
 from safepit import Client
@@ -92,7 +74,7 @@ with Client() as client:  # reads SAFEPIT_URL and SAFEPIT_API_KEY
         print(sandbox.files.read_text("notes.txt"))
 ```
 
-The asyncio API is the same with `AsyncClient` and `await`:
+For asyncio, use `AsyncClient` with `async with` and `await`:
 
 ```python
 import asyncio
@@ -109,9 +91,51 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-## Streaming exec
+## Configuration
 
-`execStream` / `exec_stream` sends `Accept: text/event-stream` and yields typed events in arrival order: `stdout`, `stderr`, `error`, and a final `exit`. A stream that ends without an `exit` event raises `StreamError` instead of succeeding silently, and so does an event that is malformed, of an unknown type or larger than 32 MiB. `check: true` / `check=True` raises `ExecError` if the exit code is non-zero.
+Constructor arguments override `SAFEPIT_URL` and `SAFEPIT_API_KEY`:
+
+| Option | TypeScript | Python | Default |
+| --- | --- | --- | --- |
+| Gateway URL | `new Client({ url })` | `Client(url=...)` | `SAFEPIT_URL` or `http://localhost:8080` |
+| API key | `new Client({ apiKey })` | `Client(api_key=...)` | `SAFEPIT_API_KEY` |
+| HTTP timeout | `timeoutMs` (`0` disables) | `timeout` seconds (`None` disables) | 60 s (`60000` ms / `60`) |
+| Retries | `maxRetries`, `maxRetryDelayMs` | `max_retries`, `max_retry_delay` | 2 retries, 30 s max delay |
+| Per-call cancellation / timeout | `signal: AbortSignal` | per-call `timeout=` | — |
+| Async API | All methods return promises | `AsyncClient` | — |
+
+Request behavior and validation:
+
+- **Timeouts:** a buffered `exec` waits by default for the command's `timeoutMs` / `timeout_ms` (or the server's 10-minute default) plus 30 seconds. An explicit client timeout or Python per-call `timeout=` applies to `exec` too and stops a still-running command when it expires. For buffered `exec`, the timeout covers the entire response (including keepalive blank lines) from when the request is sent; for other Python calls, `timeout` limits each read. Streaming calls time out only while waiting for the response headers.
+- **Output cap:** buffered `exec` keeps at most 8 MiB each of `stdout` and `stderr` and sets `truncated` when output was dropped. Use `execStream` / `exec_stream` or write to a file for larger output.
+- **Input checks:** the gateway URL must be `http://` or `https://` with a host and no embedded credentials, query, or fragment. Surrounding whitespace is stripped from the API key, and keys with characters invalid in HTTP headers are rejected in the constructor. Unpaired UTF-16 surrogates and invalid sandbox IDs (`""`, `.`, `..`) are rejected before sending a request.
+- **Exit codes:** a non-zero exit code returns a normal `ExecResult`. Pass `check: true` (TypeScript) or `check=True` (Python) to raise `ExecError` instead.
+- **Retries and redirects:** the SDK retries up to `maxRetries` / `max_retries` only on HTTP `429` responses carrying a valid `Retry-After` header (whole seconds or HTTP date within `maxRetryDelayMs` / `max_retry_delay`) and on connection errors for idempotent `GET` calls. Mutating calls (`create`, `exec`, `fork`, etc.) are never retried after a connection error. Redirects are followed only on the same origin so the API key is never sent to another host. Writes refuse `301`, `302`, and `303` (which would turn them into `GET`) and follow only `307` and `308`. In browsers, opaque redirects always fail — set `url` to the final address.
+
+## Reference
+
+### Client and sandbox methods
+
+| Task | TypeScript | Python (`Client` / `AsyncClient`) |
+| --- | --- | --- |
+| Create a sandbox | `client.create(options)` | `client.create(...)` |
+| Get / list sandboxes | `client.get(id)`, `client.list()` | `client.get(sandbox_id)`, `client.list()` |
+| List usable secrets | `client.listSecrets()` | `client.list_secrets()` |
+| Run a command | `sandbox.exec(cmd, options)` | `sandbox.exec(cmd, ...)` |
+| Stream a command | `sandbox.execStream(cmd, options)` | `sandbox.exec_stream(cmd, ...)` |
+| Background processes | `sandbox.listProcesses()`, `sandbox.killProcess(pid)` | `sandbox.list_processes()`, `sandbox.kill_process(pid)` |
+| Status / pause / resume / fork | `sandbox.status()`, `sandbox.pause()`, `sandbox.resume()`, `sandbox.fork(options)` | `sandbox.status()`, `sandbox.pause()`, `sandbox.resume()`, `sandbox.fork(metadata=...)` |
+| Egress policy | `sandbox.getEgress()`, `sandbox.setEgress(policy)`, `sandbox.patchEgress(patch)` | `sandbox.get_egress()`, `sandbox.set_egress(policy)`, `sandbox.patch_egress(...)` |
+| Single-sandbox MCP token | `sandbox.createMcpToken()` | `sandbox.create_mcp_token()` |
+| Preview URL | `sandbox.previewUrl(port)` | `sandbox.preview_url(port)` |
+| Delete a sandbox | `sandbox.kill()` | `sandbox.kill()` |
+| Files | `sandbox.files.read`, `readText`, `write`, `list`, `delete` | `sandbox.files.read`, `read_text`, `write`, `list`, `delete` |
+
+`create` accepts `template`, `env`, `timeoutSec` / `timeout_sec`, `vcpus`, `memoryMiB` / `memory_mib`, `diskMiB` / `disk_mib`, `metadata`, `previewAuth` / `preview_auth` (`"public"` or `"token"`), `agentAuth` / `agent_auth`, and `egress`.
+
+### Streaming exec
+
+`execStream` / `exec_stream` sends `Accept: text/event-stream` and yields typed events in order: `stdout`, `stderr`, `error`, and a final `exit`. A stream that ends without `exit`, contains malformed or unknown events, or exceeds 32 MiB per event raises `StreamError`. Pass `check: true` / `check=True` to raise `ExecError` on a non-zero exit code.
 
 TypeScript:
 
@@ -131,7 +155,7 @@ try {
 }
 ```
 
-Python (sync; `AsyncSandbox.exec_stream` is an async iterator with the same events):
+Python (sync; `AsyncSandbox.exec_stream` is an async iterator yielding the same event classes):
 
 ```python
 from safepit import Client, ExitEvent, StderrEvent, StdoutEvent
@@ -147,11 +171,13 @@ with Client() as client:
                 print("exit code:", event.exit_code)
 ```
 
-To stop a command early, leave the loop in TypeScript (`break`) or close the iterator in Python: `events = sandbox.exec_stream(...)`, then `events.close()` (`await events.aclose()` with `AsyncSandbox`).
+To cancel a streaming command early, `break` out of the loop in TypeScript or close the iterator in Python (`events = sandbox.exec_stream(...)`, then `events.close()` or `await events.aclose()` on `AsyncSandbox`).
 
-Background processes use `exec(..., background: true)` / `exec(..., background=True)`, `listProcesses()` / `list_processes()` and `killProcess(pid)` / `kill_process(pid)`. The sandbox also exposes `status()` / `status()`, `pause()`, `resume()`, `fork({ metadata })`, `setEgress(...)` / `set_egress(...)`, `getEgress()` / `get_egress()`, `patchEgress(...)` / `patch_egress(...)`, `createMcpToken()` / `create_mcp_token()`, and `previewUrl(port)` / `preview_url(port)`.
+### Background processes, egress, secrets, and agent logins
 
-`setEgress` replaces the whole policy; `patchEgress` changes only the fields you give and returns the policy after the change. A list you give replaces the one the sandbox has, so an empty list clears it. Credential values are never returned: `getEgress` gives only their domain and header.
+Start background processes with `exec(..., { background: true })` / `exec(..., background=True)` and manage them with `listProcesses()` / `list_processes()` and `killProcess(pid)` / `kill_process(pid)`. Lifecycle helpers are `status()`, `pause()`, `resume()`, `fork({ metadata })` / `fork(metadata=...)`, and `previewUrl(port)` / `preview_url(port)`.
+
+`setEgress` / `set_egress` replaces the entire egress policy. `patchEgress` / `patch_egress` updates only the fields you pass and returns the resulting policy (passing a list replaces the existing list, so an empty list clears it). `getEgress` / `get_egress` returns credential domains and headers without their values.
 
 ```ts
 await sandbox.patchEgress({ allowDomains: ["api.github.com"] }); // credentials stay
@@ -161,7 +187,7 @@ await sandbox.patchEgress({ allowDomains: ["api.github.com"] }); // credentials 
 sandbox.patch_egress(allow_domains=["api.github.com"])  # credentials stay
 ```
 
-A credential can also be a [secret the server keeps](API.md#named-secrets), given by its name. Whoever runs the server stores it with [`sp secret set`](CLI.md#secrets); the SDKs can't create one or read its value. `listSecrets()` / `list_secrets()` gives the ones the API key can use, with the hosts each goes to and its variables, which hold a placeholder in the sandbox. Giving the real value in `env` instead puts it in the sandbox and its snapshots, so a request with one of those variables is refused. Its domains must be allowed too:
+To inject a [named secret](API.md#named-secrets) stored on the server with [`sp secret set`](CLI.md#secrets), reference it by name. Call `listSecrets()` / `list_secrets()` to see which secrets your API key can use, along with their target hosts and placeholder env vars. Do not pass the real key in `env` (the server rejects env vars that collide with a secret's placeholders), and remember to allow the secret's domains in `allowDomains` / `allow_domains`:
 
 ```ts
 const sandbox = await client.create({
@@ -183,9 +209,9 @@ sandbox = client.create(
 )
 ```
 
-A secret that doesn't exist is a `ConflictError`, one that the API key may not use an `AuthError`.
+A missing secret raises `ConflictError`; a secret your API key is not allowed to use raises `AuthError`.
 
-A coding agent you logged in to with [`sp agent login`](CLI.md#sp-agent) starts logged in with `agentAuth` / `agent_auth`. Its hosts are allowed by themselves; the template has to have the agent:
+To start a coding agent signed in with a subscription saved via [`sp agent login`](CLI.md#sp-agent), pass `agentAuth` / `agent_auth` on a template that includes that agent. The agent's domains are added to `allow_domains` automatically:
 
 ```ts
 const sandbox = await client.create({ template: "coding-agent", agentAuth: ["claude"] });
@@ -195,9 +221,9 @@ const sandbox = await client.create({ template: "coding-agent", agentAuth: ["cla
 sandbox = client.create(template="coding-agent", agent_auth=["claude"])
 ```
 
-## MCP access to one sandbox
+### MCP access to one sandbox
 
-`createMcpToken()` / `create_mcp_token()` makes a token for an agent that should use this sandbox and nothing else. It opens `/mcp/{id}`, not the REST API and not another sandbox:
+`createMcpToken()` / `create_mcp_token()` mints a token scoped to `/mcp/{id}` for one sandbox only (no REST API access, no other sandboxes):
 
 ```ts
 const { id, token } = await sandbox.createMcpToken();
@@ -209,11 +235,11 @@ access = sandbox.create_mcp_token()
 # the agent's MCP server: <gateway URL>/mcp/<sandbox.id>, header Authorization: Bearer <access.token>
 ```
 
-The token is shown only this once, and every call makes another one. It stops working when the sandbox is deleted, when the API key of the client is revoked, or with `sp key revoke <id>`. A fork needs its own. Details in [API.md](API.md#a-token-for-one-sandbox).
+The token is returned once, and each call creates a new token. It becomes invalid when the sandbox is deleted, when the client's API key is revoked, or when you run `sp key revoke <id>`. A fork needs its own token. See [API.md](API.md#a-token-for-one-sandbox).
 
-## Files
+### Files
 
-`files.read` returns bytes (`Uint8Array` / `bytes`), `files.readText` / `files.read_text` returns text, `files.write` accepts bytes or a string (plus an optional octal `mode`), `files.list` returns entries, and `files.delete` removes a file or tree.
+`files.read` returns bytes (`Uint8Array` / `bytes`), `files.readText` / `files.read_text` returns UTF-8 text, `files.write` accepts bytes or a string (with an optional octal `mode`), `files.list` returns directory entries, and `files.delete` removes a file or directory tree.
 
 TypeScript:
 
@@ -252,24 +278,22 @@ with Client() as client:
         sandbox.files.delete("/project/hello.txt")
 ```
 
-## Errors
+### Errors
 
-All SDK errors extend `SafepitError`:
+Every SDK error extends `SafepitError`. The API key is never included in error messages or object representations (`repr`, `inspect`, `JSON.stringify`).
 
-| Error | When |
+| Error | When it is raised |
 | --- | --- |
-| `AuthError` | `401` / `403` (invalid or missing API key or preview token) |
-| `NotFoundError` | `404` (sandbox, file or process) |
-| `ConflictError` | `409` (for example a fork that cannot be routed) |
-| `RateLimitError` | `429`; `retryAfter` / `retry_after` holds the `Retry-After` seconds when present |
-| `ApiError` | any other non-2xx response; `status` and the server message. `410` means the sandbox was lost (state `lost`): its node restarted without it, or it ended by itself, for example out of memory (`stateReason` / `state_reason` tells why). Create a new one |
-| `TimeoutError` | the HTTP timeout expired |
-| `AbortError` (TypeScript) | the `AbortSignal` passed to a call was aborted |
-| `ConnectionError` | connection or transport failure before a complete response |
-| `StreamError` | malformed SSE or a stream without an `exit` event |
-| `ExecError` | non-zero exit with `check` enabled; `exitCode` / `exit_code` (Python also carries the `ExecResult` as `result`) |
-
-The API key is never included in error messages or object representations (`repr`, `inspect`, `JSON.stringify`).
+| `AuthError` | `401` or `403` (missing, invalid, or revoked API key, or blocked by key policy) |
+| `NotFoundError` | `404` (sandbox, file, or process not found) |
+| `ConflictError` | `409` (state conflict, such as an unroutable fork or missing secret) |
+| `RateLimitError` | `429` (rate limit or quota reached; `retryAfter` / `retry_after` holds `Retry-After` seconds when present) |
+| `ApiError` | Any other non-2xx response (`status` and server message). `410` means the sandbox is `lost` — read `sandbox.stateReason` (TypeScript) or `sandbox.info.state_reason` (Python) for why, then create a new sandbox |
+| `TimeoutError` | HTTP timeout expired |
+| `AbortError` (TypeScript) | Caller's `AbortSignal` aborted the request |
+| `ConnectionError` | Network, TLS, or disallowed redirect error before a complete response |
+| `StreamError` | Malformed SSE event, event over 32 MiB, or stream ending without `exit` |
+| `ExecError` | Non-zero exit code when `check` is enabled (`exitCode` / `exit_code`; Python also sets `result` to the `ExecResult`) |
 
 TypeScript:
 
@@ -314,9 +338,9 @@ with Client() as client:
             print(err.status)
 ```
 
-## Agent example
+### End-to-end agent example
 
-A small agent task: write an input file into the sandbox, run a streaming transform command with `check`, read the result, fork the sandbox to try a branch, and clean everything up.
+Write an input file, run a streaming command with `check`, read the output, fork the sandbox to test an alternative branch, and clean up:
 
 TypeScript:
 
