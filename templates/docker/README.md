@@ -31,10 +31,10 @@ The sandbox has no network interface. Containers communicate over Docker bridges
 
 Docker passes `HTTP_PROXY` and `HTTPS_PROXY` to containers and builds via `~/.docker/config.json`:
 
-- Programs that ignore proxy variables cannot reach outside hosts; external DNS resolves only on the host proxy.
+- On Firecracker, programs that ignore the proxy variables reach allowed hosts over TCP too ([how](../../docs/ARCHITECTURE.md#the-nic-less-model)). UDP other than DNS and `ping` have no way out.
 - `docker compose` automatically adds service names, container names, and aliases to `NO_PROXY`. Set `NO_PROXY` yourself (for example `environment: { NO_PROXY: "localhost,127.0.0.1,web", no_proxy: "localhost,127.0.0.1,web" }`, which replaces the list) in three cases: an alias containing a dot, a service that defines `NO_PROXY` itself, or containers started with `docker run` on a custom network.
 - Most HTTP clients treat `NO_PROXY` entries as domain suffixes, so a service named `app` or `dev` prevents containers in that project from reaching `https://something.app` or `.dev`. Rename the service if needed.
-- Tools that call the Docker API directly instead of the CLI (such as Testcontainers) must pass the proxy variables themselves.
+- Tools that call the Docker API directly instead of the CLI (such as Testcontainers) do not get the proxy variables; their containers use the same direct way out.
 - For hosts where the proxy injects credentials, mount `/etc/safepit/ca.pem` into the container and configure trust (for example `-v /etc/safepit/ca.pem:/ca.pem:ro -e NODE_EXTRA_CA_CERTS=/ca.pem`).
 - Containers on a Docker network with `internal: true` have no outbound access.
 

@@ -304,7 +304,8 @@ esac
 # docker export leaves /etc/hosts and /etc/resolv.conf empty (Docker
 # bind-mounts them at runtime). A sandbox has no NIC: localhost and loopback
 # names must come from /etc/hosts, and DNS names are resolved by the host
-# egress proxy (CONNECT by hostname), so resolv.conf has no nameservers.
+# egress proxy (CONNECT by hostname), so resolv.conf has no nameservers. In a VM
+# the guest agent adds its own at boot (internal/guest/transparent.go).
 mkdir -p "$TMP/files/etc"
 cat > "$TMP/files/etc/hosts" <<'EOF'
 127.0.0.1 localhost
@@ -312,8 +313,8 @@ cat > "$TMP/files/etc/hosts" <<'EOF'
 EOF
 printf 'sandbox\n' > "$TMP/files/etc/hostname"
 cat > "$TMP/files/etc/resolv.conf" <<'EOF'
-# Intentionally empty: the sandbox has no NIC and no local resolver; the host
-# egress proxy resolves names (CONNECT by hostname).
+# No nameserver: the sandbox has no NIC, and the host egress proxy resolves names
+# (CONNECT by hostname). In a VM the guest agent writes its own here.
 EOF
 chmod 0644 "$TMP"/files/etc/*
 # Appended: the last copy of a file in a tar is the one that stays.

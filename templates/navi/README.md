@@ -57,7 +57,7 @@ dev-navi start
 
 ## Network and keys
 
-The sandbox has no network interface. Commands receive `HTTP_PROXY` and `HTTPS_PROXY` pointing at the local egress forwarder, governed by the sandbox allowlist. `--allow '*'` allows general web access, including Chrome and Navi; restrict it to the hosts you need when possible. The per-sandbox egress CA is written to `/etc/safepit/ca.pem` and the system trust store; Chrome gets it through `/etc/opt/chrome/policies/managed/safepit-egress.json`.
+The sandbox has no network interface. Commands receive `HTTP_PROXY` and `HTTPS_PROXY` pointing at the local egress forwarder, governed by the sandbox allowlist. On Firecracker, programs started without them (logins from Navi, `sudo`, `git` over SSH) reach the same hosts over TCP ([how](../../docs/ARCHITECTURE.md#the-nic-less-model)). `--allow '*'` allows general web access, including Chrome and Navi; restrict it to the hosts you need when possible. The per-sandbox egress CA is written to `/etc/safepit/ca.pem` and the system trust store; Chrome gets it through `/etc/opt/chrome/policies/managed/safepit-egress.json`.
 
 Docker uses the same proxy configuration as [`docker`](../docker/README.md#network-and-keys); `docker compose` adds project service names to `NO_PROXY`.
 

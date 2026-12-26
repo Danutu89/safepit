@@ -89,6 +89,14 @@ All traffic between host and sandbox crosses `virtio-vsock` on three fixed ports
 
 Inside a VM, the guest-agent listens on `127.0.0.1:3128` and sets `HTTP_PROXY` and `HTTPS_PROXY` to that address. It relays every outbound connection to host CID 2 on vsock port `10001`. On the `local` runtime, `HTTP_PROXY` points straight to the host proxy instead.
 
+On Firecracker, programs that ignore those variables, or lost them (`sudo`, `su -`, Node's `fetch`, `git` over SSH), take the same way out (`internal/guest/transparent.go`):
+
+1. `/etc/resolv.conf` names `198.18.0.1`, a DNS server inside the guest-agent. It looks nothing up: each name gets an address of its own from `198.18.0.0/16`.
+2. Routing rules, consulted after all the others, deliver TCP and DNS packets for outside addresses locally. An `sk_lookup` BPF program hands them to the guest-agent, whatever the port. This needs no NIC and no iptables, and works for containers too.
+3. The guest-agent turns the address back into the name and asks the host proxy for `CONNECT name:port`.
+
+The host proxy still makes every decision, so the allowlist, private address rules, and credentials apply unchanged. Because the sandbox cannot tell which names exist or are allowed, a refused destination shows up as a connection reset, not as a DNS error. ICMP (`ping`) and UDP other than DNS have no way out. Private IP addresses are left to the sandbox's own networks: reach an allowed one by name or through `HTTP_PROXY`. DNS answers only `A` queries. A host with credentials must be reached over HTTPS this way; plain HTTP to it needs `HTTP_PROXY`. If the guest kernel lacks a needed feature, the guest-agent logs a warning and only the proxy variables work. gVisor sandboxes have only the proxy variables.
+
 On Firecracker, the vsock device is a host Unix socket (`uds_path`). To reach a guest port, the host dials that socket and sends `CONNECT <port>\n`, expecting `OK <n>\n` (`transport.DialFirecrackerVsock`). The guest-agent configures 1 MiB socket buffers instead of the kernel's 256 KiB default, cutting 64 MiB file write times by about a third.
 
 Guest connections to port `P` arrive on `<uds_path>_P`. Runtimes implementing `runtime.EgressBinder` return that listener from `EgressListen(id)`, and the node serves the proxy there before starting the VM. On gVisor, the same contract uses a Unix socket bind-mounted at `/run/safepit/egress.sock` (`<DataDir>/<id>/sock/egress.sock` on the host).
