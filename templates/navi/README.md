@@ -23,7 +23,7 @@ id=$(sp create --template navi --allow '*' -e NAVI_PAIR_CODE=<CODE>)
 
 | Component | Details |
 | --- | --- |
-| Navi | `navi-runner` in `/usr/local/bin/navi-runner`, started as `dev` by `dev-navi` |
+| Navi | `navi-runner` in `/home/dev/.local/bin` (linked from `/usr/local/bin`), started as `dev` by `dev-navi`; updates itself from Navi |
 | Agents | Claude Code 2.1.357, Codex 0.180.0, Gemini CLI 0.74.1, OpenCode 1.19.6, Antigravity CLI (`agy`) 1.6.3 |
 | Languages | Node 24, Python 3.13 (`pip`, `venv`), Go 1.27, Bun 1.4.3, gcc, make |
 | Browser | Google Chrome stable (`/usr/bin/google-chrome-stable`, also `google-chrome`) |
@@ -37,8 +37,9 @@ id=$(sp create --template navi --allow '*' -e NAVI_PAIR_CODE=<CODE>)
 
 1. After the sandbox gets its merged guest environment (proxy variables, `SAFEPIT_SANDBOX_ID`, and the `-e` variables), the guest agent runs the executable hooks in `/etc/safepit/start.d` once, in lexicographic order, in the background. A template snapshot stays locked and runs no hooks; a sandbox made from it runs them once it gets its identity.
 2. `/etc/safepit/start.d/10-navi` runs `dev-navi start` as `dev`.
-3. If `/home/dev/.navi` is not paired yet, `dev-navi` runs `NAVI_NO_HINTS=1 navi-runner pair "${NAVI_RELAY:-https://navi.navitech.cloud}" "$NAVI_PAIR_CODE"`, records the sandbox ID in `/home/dev/.navi/.safepit-sandbox-id`, and starts the runner in a small supervised background loop. Logs go to `/home/dev/.navi/runner.log`, the supervisor PID to `/home/dev/.navi/runner.pid`. `NAVI_PAIR_CODE` is removed from the runner's environment before it is started.
-4. Without `NAVI_PAIR_CODE` (and not paired), `dev-navi start` prints a hint and exits cleanly, so the sandbox still boots for manual SSH use.
+3. If `/home/dev/.navi` is not paired yet, `dev-navi` runs `NAVI_NO_HINTS=1 navi-runner pair "${NAVI_RELAY:-https://navi.navitech.cloud}" "$NAVI_PAIR_CODE"`, records the sandbox ID in `/home/dev/.navi/.safepit-sandbox-id`, and starts the runner in a small supervised background loop. Logs go to `/home/dev/.navi/runner.log`, the supervisor PID to `/home/dev/.navi/supervisor.pid`. `NAVI_PAIR_CODE` is removed from the runner's environment before it is started.
+4. An update asked for in Navi replaces the runner's file; the supervisor then has the runner restart once no turn runs.
+5. Without `NAVI_PAIR_CODE` (and not paired), `dev-navi start` prints a hint and exits cleanly, so the sandbox still boots for manual SSH use.
 
 ### Always online
 
