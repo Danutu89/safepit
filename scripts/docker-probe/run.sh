@@ -55,7 +55,7 @@ for c in ${CASES:-disk direct start run build net compose port limit key fork st
     ok "without the proxy variables an allowed host answers" '^200$' 'env -i curl -s -o /dev/null -w "%{http_code}\n" https://cdn.alpinelinux.org/alpine/'
     ok "and no other" '^000 (35|56)$' 'env -i curl -s -o /dev/null -w "%{http_code} " https://example.com/; echo "$?"'
     ok "nor an address" '^000 (52|56)$' 'env -i curl -s -m 20 -o /dev/null -w "%{http_code} " http://1.1.1.1/; echo "$?"'
-    ok "UDP and private addresses fail at once" '^7 1$' 'env -i curl -s -m 5 http://10.9.9.9/; a=$?; (exec 3<>/dev/udp/1.1.1.1/443) 2>/dev/null; echo "$a $?"' ;;
+    ok "UDP and private addresses fail at once" '^7 .*Network is unreachable' 'env -i curl -s -m 5 http://10.9.9.9/; echo "$? $(bash -c "exec 3<>/dev/udp/1.1.1.1/443" 2>&1 | tr "\n" " ")"' ;;
   start)
     ok "nothing runs before it is asked" 'docker down' 'dev-docker status'
     ok "Docker starts" 'docker up' 'dev-docker start && dev-docker status'
