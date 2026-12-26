@@ -46,6 +46,7 @@ RUN apt-get update \
       python3-venv \
       redis-server \
       ripgrep \
+      socat \
       sudo \
       unzip \
       xdg-utils \
@@ -98,7 +99,10 @@ RUN npm install -g --no-fund --no-audit \
       @google/gemini-cli@0.74.1 \
       opencode-ai@1.19.6 \
  && npm cache clean --force
-COPY templates/coding-agent/agy /usr/local/bin/agy
+
+# --chmod, here and below: COPY keeps the modes of the checkout, and with those of
+# umask 077 dev could read neither these files nor / itself.
+COPY --chmod=u=rwX,go=rX templates/coding-agent/agy /usr/local/bin/agy
 
 # Bun, pinned with the checksum of its release archive.
 RUN set -eu; \
@@ -154,30 +158,30 @@ RUN set -eu; \
 # Claude Code starts without its first-run screens, and takes
 # --dangerously-skip-permissions from root, the user of `sp exec`. The settings
 # are for root only.
-COPY templates/coding-agent/claude.json /root/.claude.json
-COPY templates/coding-agent/claude.json /home/dev/.claude.json
-COPY templates/coding-agent/claude-settings.json /root/.claude/settings.json
+COPY --chmod=u=rwX,go=rX templates/coding-agent/claude.json /root/.claude.json
+COPY --chmod=u=rwX,go=rX templates/coding-agent/claude.json /home/dev/.claude.json
+COPY --chmod=u=rwX,go=rX templates/coding-agent/claude-settings.json /root/.claude/settings.json
 
 # Codex without its background server. The check: an unknown name is ignored.
-COPY templates/coding-agent/codex.toml /etc/codex/config.toml
+COPY --chmod=u=rwX,go=rX templates/coding-agent/codex.toml /etc/codex/config.toml
 RUN home="$(mktemp -d)" \
  && CODEX_HOME="$home" codex features list | grep -Eq '^daemon_auto_start .* false$' \
  && rm -rf "$home"
 
-COPY templates/coding-agent/dev-services /usr/local/bin/dev-services
-COPY templates/coding-agent/dev-ssh /usr/local/bin/dev-ssh
-COPY templates/coding-agent/dev-sshd_config /etc/ssh/dev-sshd_config
-COPY templates/navi/dev-navi /usr/local/bin/dev-navi
-COPY templates/navi/10-navi /etc/safepit/start.d/10-navi
+COPY --chmod=u=rwX,go=rX templates/coding-agent/dev-services /usr/local/bin/dev-services
+COPY --chmod=u=rwX,go=rX templates/coding-agent/dev-ssh /usr/local/bin/dev-ssh
+COPY --chmod=u=rwX,go=rX templates/coding-agent/dev-sshd_config /etc/ssh/dev-sshd_config
+COPY --chmod=u=rwX,go=rX templates/navi/dev-navi /usr/local/bin/dev-navi
+COPY --chmod=u=rwX,go=rX templates/navi/10-navi /etc/safepit/start.d/10-navi
 # While the runner is up the sandbox is never idle: paused, it is offline in Navi.
-COPY templates/navi/keep-awake /etc/safepit/keep-awake.d/navi
+COPY --chmod=u=rwX,go=rX templates/navi/keep-awake /etc/safepit/keep-awake.d/navi
 
 # Docker, Compose's NO_PROXY wrapper, and the proxy config for root and dev.
-COPY templates/docker/rootfs/ /
-COPY templates/docker/config.json /root/.docker/config.json
-COPY templates/docker/config.json /home/dev/.docker/config.json
-COPY templates/desktop/rootfs/etc/sudoers.d/dev /etc/sudoers.d/dev
-COPY templates/desktop/rootfs/etc/opt/chrome/policies/managed/safepit.json /etc/opt/chrome/policies/managed/safepit.json
+COPY --chmod=u=rwX,go=rX templates/docker/rootfs/ /
+COPY --chmod=u=rwX,go=rX templates/docker/config.json /root/.docker/config.json
+COPY --chmod=u=rwX,go=rX templates/docker/config.json /home/dev/.docker/config.json
+COPY --chmod=u=rwX,go=rX templates/desktop/rootfs/etc/sudoers.d/dev /etc/sudoers.d/dev
+COPY --chmod=u=rwX,go=rX templates/desktop/rootfs/etc/opt/chrome/policies/managed/safepit.json /etc/opt/chrome/policies/managed/safepit.json
 
 # Development databases, reachable only from inside the sandbox: no password on
 # loopback, the superusers dev and root and an empty database app. They are
@@ -201,7 +205,7 @@ RUN mkdir -p /workspace /home/dev/.local/bin /home/dev/.config/google-chrome \
  && chown -R dev:dev /home/dev /workspace \
  && git config --system --add safe.directory /workspace
 
-COPY templates/coding-agent/vendor-agents /usr/local/lib/safepit/vendor-agents
+COPY --chmod=u=rwX,go=rX templates/coding-agent/vendor-agents /usr/local/lib/safepit/vendor-agents
 RUN chmod 0755 /usr/local/lib/safepit/vendor-agents \
  && if [ "$VENDOR_AGENTS" != 0 ]; then /usr/local/lib/safepit/vendor-agents; fi
 
