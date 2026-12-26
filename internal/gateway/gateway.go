@@ -466,8 +466,17 @@ var desktopTemplate = store.Template{ID: "desktop", Name: "desktop", VCPUs: 4, M
 // dockerTemplate is templates/docker: images and builds need room.
 var dockerTemplate = store.Template{ID: "docker", Name: "docker", VCPUs: 2, MemoryMiB: 4096}
 
+// naviTemplate is templates/navi: a Navi runner with coding agents, Docker,
+// Chrome and the toolchains beside it. It is not the coding-agent template's
+// size either.
+var naviTemplate = store.Template{ID: "navi", Name: "navi", VCPUs: 4, MemoryMiB: 8192}
+
 // templateDiskMiB is the disk of the templates that need more than the default.
-var templateDiskMiB = map[string]int{desktopTemplate.ID: 20480, dockerTemplate.ID: 20480}
+var templateDiskMiB = map[string]int{
+	desktopTemplate.ID: 20480,
+	dockerTemplate.ID:  20480,
+	naviTemplate.ID:    40960,
+}
 
 // seedTemplates inserts the default template (base) and those named above at
 // gateway start where they don't exist, never overwriting an operator's row. The gateway
@@ -476,7 +485,7 @@ func (s *Server) seedTemplates() {
 	if s.cfg.Store == nil {
 		return
 	}
-	named := []store.Template{codingAgentTemplate, desktopTemplate, dockerTemplate}
+	named := []store.Template{codingAgentTemplate, desktopTemplate, dockerTemplate, naviTemplate}
 	id := s.cfg.DefaultTemplate
 	if !slices.ContainsFunc(named, func(t store.Template) bool { return t.ID == id }) {
 		s.seedTemplate(store.Template{ID: id, Name: id, VCPUs: proto.DefaultVCPUs, MemoryMiB: proto.DefaultMemoryMiB})

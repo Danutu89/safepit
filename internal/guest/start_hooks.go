@@ -1,0 +1,120 @@
+package guest
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+)
+
+// Start hooks are executable files in Config.StartHooksDir that run once, in
+// lexicographic order, after the sandbox has an environment and an identity.
+// They run in the background so a slow hook never delays create, and they
+// receive the merged command environment, never anything from the agent's own
+// environment that isn't in BaseEnv or Env.
+
+// startHooks triggers the hooks for a snapshot of the merged guest environment.
+// A VM booted for a template snapshot stays locked and never gets here; a
+// sandbox made from it gets its identity once (or a cold-booted guest its first
+// SetEnv). Further SetEnv calls with the same sandbox ID don't run them again.
+// A restored or forked VM whose sandbox ID changed runs them again with the new
+// environment; the hooks themselves decide what to do with old credentials.
+func (s *Server) startHooks(env map[string]string) {
+	// The lockable middleware already refuses requests while locked; this keeps
+	// a direct call from a template VM from starting hooks before identity.
+	if s.locked.Load() {
+		return
+	}
+	id := env["SAFEPIT_SANDBOX_ID"]
+	if id == "" {
+		id = env["SBX_SANDBOX_ID"]
+	}
+	s.hooksMu.Lock()
+	if s.hooksRan {
+		if id == "" || s.hooksID == "" || id == s.hooksID {
+			s.hooksMu.Unlock()
+			return
+		}
+	}
+	s.hooksRan, s.hooksID = true, id
+	s.hooksMu.Unlock()
+	go s.runStartHooks(snapshotMap(env))
+}
+
+func snapshotMap(m map[string]string) map[string]string {
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+// hookEnvironment is the environment a hook receives: the agent's base
+// environment plus the merged command environment, sorted so hooks see a
+// stable order.
+func (s *Server) hookEnvironment(env map[string]string) []string {
+	out := make([]string, 0, len(s.cfg.BaseEnv)+len(env))
+	out = append(out, s.cfg.BaseEnv...)
+	if s.cfg.BaseEnv == nil {
+		out = append(out, os.Environ()...)
+	}
+	out = append(out, sortedEnv(env)...)
+	return out
+}
+
+func (s *Server) runStartHooks(env map[string]string) {
+	dir := s.cfg.StartHooksDir
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		s.log.Warn("start hooks: read directory", "dir", dir, "err", err)
+		return
+	}
+	var names []string
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil {
+			s.log.Warn("start hooks: stat", "hook", e.Name(), "err", err)
+			continue
+		}
+		// Only regular executable files: no directories, no symlinks, and not
+		// files that are merely readable.
+		if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+			continue
+		}
+		names = append(names, e.Name())
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		s.runStartHook(filepath.Join(dir, name), name, env)
+	}
+}
+
+func (s *Server) runStartHook(path, name string, env map[string]string) {
+	c := exec.Command(path)
+	c.Dir = s.cfg.Root
+	c.Env = s.hookEnvironment(env)
+	// Hook output is not echoed into the agent's log: a hook may print whatever
+	// it handles, and the log must never carry environment values.
+	c.Stdout, c.Stderr = nil, nil
+	g := &cmdGroup{}
+	if err := s.start(c, g); err != nil {
+		s.log.Error("start hook failed to start", "hook", name, "err", err)
+		return
+	}
+	s.log.Info("start hook", "hook", name)
+	err := c.Wait()
+	g.mu.Lock()
+	g.running = false
+	g.mu.Unlock()
+	if s.cfg.SharedHost {
+		s.leaderExited()
+	}
+	if err != nil {
+		s.log.Error("start hook failed", "hook", name, "err", err)
+	}
+}

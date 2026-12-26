@@ -33,7 +33,7 @@ Remote commands read `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPI
 - `sp exec [-it] [-i] [--user U] [--cwd DIR] [-e K=V]... [--timeout D] <id> -- <cmd...>` (or `--shell 'cmd' <id>`)
 - `sp shell [--user U] [--cwd DIR] [-e K=V]... <id>` — interactive PTY.
 - `sp desktop [--stop] <id>` — start or stop XFCE + noVNC on `desktop` template (port 6080, user `dev`) and print the token-gated preview URL.
-- `sp tunnel [--ssh] [--identity KEY] [--listen ADDR] <id>[.safepit] <port>` — authenticated TCP tunnel to `127.0.0.1:<port>` inside the sandbox over gateway WebSocket, on stdin/stdout (`ProxyCommand`) or loopback `--listen` (`--listen 127.0.0.1:8022`). Wakes paused/hibernated sandboxes and keeps them awake; closes within 30 s if the key is revoked. `--ssh` runs `dev-ssh start` first (`coding-agent` and `desktop` only).
+- `sp tunnel [--ssh] [--identity KEY] [--listen ADDR] <id>[.safepit] <port>` — authenticated TCP tunnel to `127.0.0.1:<port>` inside the sandbox over gateway WebSocket, on stdin/stdout (`ProxyCommand`) or loopback `--listen` (`--listen 127.0.0.1:8022`). Wakes paused/hibernated sandboxes and keeps them awake; closes within 30 s if the key is revoked. `--ssh` runs `dev-ssh start` first (`coding-agent`, `desktop` and `navi`).
 - `sp ssh-config [--print | --install [--config FILE]]` — generates `Host *.safepit` block (`ProxyCommand <abs sp> tunnel --ssh %h 22`, `User dev`, `~/.ssh/safepit_ed25519`, `~/.ssh/safepit_known_hosts`). `--install` writes it between `# safepit start` and `# safepit end` in `~/.ssh/config`.
 - `sp cp [-r] <src> <dst>` — copy files to or from `<id>:/path` (64 MiB per-file limit).
 - `sp firewall get <id> | set [--allow HOSTS|--preset NAME|--add HOSTS|--remove HOSTS] <id>` — inspect or update egress allowlist live without restart.
@@ -63,12 +63,13 @@ All routes require `Authorization: Bearer <api-key>` (except `GET /healthz`):
 
 ## Templates
 
-Gateway seeds `base`, `coding-agent`, `docker`, and `desktop` at startup. Build images with `make rootfs ARCH=amd64|arm64 TEMPLATE=<name> [FORMAT=tar]` (`ext4` for Firecracker, `tar` for gVisor).
+Gateway seeds `base`, `coding-agent`, `docker`, `desktop`, and `navi` at startup. Build images with `make rootfs ARCH=amd64|arm64 TEMPLATE=<name> [FORMAT=tar]` (`ext4` for Firecracker, `tar` for gVisor).
 
 - `base` (1 vCPU, 512 MiB) — Debian slim + `/sbin/guest-agent` + Firecracker `kernel.config`.
 - `coding-agent` (2 vCPUs, 2 GiB) — `claude`, `codex`, `gemini`, `opencode`, `agy`, Node 24, Python 3.13, Go 1.27, Postgres 17, Redis (`dev-services start`), SSH (`<id>.safepit`, user `dev`).
 - `desktop` (4 vCPUs, 8 GiB, 20 GiB disk) — Ubuntu 24.04, XFCE + noVNC (`sp desktop <id>`), Chrome, VS Code, Docker (Firecracker only), Postgres 16, Redis, all coding agents, SSH (`<id>.safepit`), user `dev` (`--user dev`).
 - `docker` (2 vCPUs, 4 GiB, 20 GiB disk; Firecracker only) — Docker Engine 29.10, Buildx, Compose (`dev-docker start`). `docker compose` wrapper adds service names, container names, and network aliases to `NO_PROXY`; containers hitting credential-injected hosts must trust `/etc/safepit/ca.pem`.
+- `navi` (4 vCPUs, 8 GiB, 40 GiB disk, ⬜ not built yet) — Navi runner (`navi-runner` + `dev-navi`, `/etc/safepit/start.d/10-navi`), all coding agents, Node 24, Python 3.13, Go 1.27, Postgres 17, Redis, Docker (Firecracker only), Google Chrome, Bun, GitHub CLI, SSH (`<id>.safepit`, user `dev`). Start with `sp create --template navi --allow '*' -e NAVI_PAIR_CODE=<CODE>`; optional `NAVI_RUNNER_NAME`, `NAVI_RELAY`.
 - `playwright` (⬜ starter spec) — headless Chromium + Playwright.
 - `android-apksim` (⬜ starter spec) — `aglose/apksim`, `adb`, `apksim serve` (headless APKs, no Google Play Services).
 

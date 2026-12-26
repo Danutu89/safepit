@@ -30,7 +30,7 @@
 #   scripts/build-rootfs.sh [--template base] [--format ext4|tar]
 #                           [--arch amd64|arm64] [--size 2G]
 # Environment: TEMPLATE, FORMAT, ARCH (default amd64), SIZE (of the ext4; default
-# 2G, coding-agent 8G, desktop 12G, docker 4G), IMAGE, KEEP_TMP=1, BUILDER
+# 2G, coding-agent 8G, navi 16G, desktop 12G, docker 4G), IMAGE, KEEP_TMP=1, BUILDER
 # (docker or chroot; default docker, or chroot for root on a Linux without docker)
 set -euo pipefail
 
@@ -114,6 +114,7 @@ fi
 if [[ -z "$SIZE" ]]; then
   case "$TEMPLATE" in
     coding-agent) SIZE=8G ;;
+    navi) SIZE=16G ;;
     desktop) SIZE=12G ;;
     docker) SIZE=4G ;;
     *) SIZE=2G ;;
@@ -162,10 +163,13 @@ ROOTFS_TAR="$TMP/rootfs.tar"
 
 build_with_docker() {
   local args=(--build-arg "GUEST_ARCH=${ARCH}")
-  # VENDOR_AGENTS=0: the coding-agent image of a release, without the agents
-  # that only their makers may distribute.
-  if [[ "$TEMPLATE" == coding-agent && -n "${VENDOR_AGENTS:-}" ]]; then
+  # VENDOR_AGENTS=0: the coding-agent and navi images of a release, without
+  # the agents that only their makers may distribute.
+  if [[ ( "$TEMPLATE" == coding-agent || "$TEMPLATE" == navi ) && -n "${VENDOR_AGENTS:-}" ]]; then
     args+=(--build-arg "VENDOR_AGENTS=${VENDOR_AGENTS}")
+  fi
+  if [[ "$TEMPLATE" == navi && -n "${NAVI_RUNNER_BASE:-}" ]]; then
+    args+=(--build-arg "NAVI_RUNNER_BASE=${NAVI_RUNNER_BASE}")
   fi
   echo "==> docker build ${IMAGE} (linux/${ARCH})"
   docker build \

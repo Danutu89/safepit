@@ -182,6 +182,7 @@ Default template sizes:
 | [`coding-agent`](../templates/coding-agent/README.md) | 2 | 2 GiB | 4 GiB |
 | [`docker`](../templates/docker/README.md) | 2 | 4 GiB | 20 GiB |
 | [`desktop`](../templates/desktop/README.md) | 4 | 8 GiB | 20 GiB |
+| [`navi`](../templates/navi/README.md) | 4 | 8 GiB | 40 GiB |
 
 Good to know:
 
@@ -326,7 +327,7 @@ ssh -o ProxyCommand='sp tunnel --ssh %h 22' dev@sbogxun5daad4rcird.safepit
 Good to know:
 
 - `<id>` may end with `.safepit`. Only tunneled bytes go to stdout; messages go to stderr.
-- `--ssh` works only on templates that include `dev-ssh` (`coding-agent` and `desktop`).
+- `--ssh` works only on templates that include `dev-ssh` (`coding-agent`, `desktop`, and `navi`).
 - `--listen` opens one tunnel per incoming connection until Ctrl-C. Non-loopback addresses are refused.
 - Needs an API key allowed to use the sandbox; single-sandbox MCP tokens are refused.
 - Wakes paused or hibernated sandboxes and keeps them awake while open (sandbox `--timeout` still applies). Revoking your API key closes open tunnels within 30 seconds.
@@ -334,7 +335,7 @@ Good to know:
 
 ## `sp ssh-config`
 
-Adds a `Host *.safepit` block to your SSH config so you can open any `coding-agent` or `desktop` sandbox as `<id>.safepit`. Works with `ssh`, `scp`, `sftp`, VS Code Remote-SSH, Cursor, Zed, and T3 Code ([editor setup](../examples/README.md#editors-over-ssh)).
+Adds a `Host *.safepit` block to your SSH config so you can open any `coding-agent`, `desktop`, or `navi` sandbox as `<id>.safepit`. Works with `ssh`, `scp`, `sftp`, VS Code Remote-SSH, Cursor, Zed, and T3 Code ([editor setup](../examples/README.md#editors-over-ssh)).
 
 ```sh
 sp login                 # editors do not see shell env vars

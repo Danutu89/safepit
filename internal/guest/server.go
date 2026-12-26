@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httputil"
@@ -75,12 +76,25 @@ type Config struct {
 	// Locked is for a VM that becomes a template snapshot: the agent does
 	// nothing for anyone until POST /v1/identity.
 	Locked bool
+	// StartHooksDir holds executable start hooks run once after the first
+	// environment/identity of a sandbox, in lexicographic order. Empty means
+	// <Root>/etc/safepit/start.d (so /etc/safepit/start.d in a VM). A missing
+	// directory is a no-op.
+	StartHooksDir string
+	// Logger receives agent messages such as start hook results. Defaults to
+	// slog.Default().
+	Logger *slog.Logger
 }
 
 // Server implements the guest-agent API.
 type Server struct {
 	cfg     Config
+	log     *slog.Logger
 	started atomic.Value // time.Time
+
+	hooksMu  sync.Mutex
+	hooksRan bool
+	hooksID  string // sandbox ID the hooks last ran for
 
 	locked     atomic.Bool
 	identityMu sync.Mutex
@@ -134,7 +148,15 @@ func New(cfg Config) (*Server, error) {
 	if cfg.PreviewHost == "" {
 		cfg.PreviewHost = "127.0.0.1"
 	}
-	s := &Server{cfg: cfg, env: maps.Clone(cfg.Env), procs: map[int]*bgProc{},
+	if cfg.StartHooksDir == "" {
+		cfg.StartHooksDir = filepath.Join(cfg.Root, "etc", "safepit", "start.d")
+	} else if !filepath.IsAbs(cfg.StartHooksDir) {
+		cfg.StartHooksDir = filepath.Join(cfg.Root, cfg.StartHooksDir)
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+	s := &Server{cfg: cfg, log: cfg.Logger, env: maps.Clone(cfg.Env), procs: map[int]*bgProc{},
 		groups: map[*cmdGroup]struct{}{}, ptys: map[*cmdGroup]struct{}{}}
 	if s.env == nil {
 		s.env = map[string]string{}
@@ -255,6 +277,7 @@ func (s *Server) handleSetEnv(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mergeEnv(req.Env)
+	s.startHooks(s.snapshotEnv())
 	w.WriteHeader(http.StatusNoContent)
 }
 

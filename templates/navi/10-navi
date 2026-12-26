@@ -1,0 +1,9 @@
+#!/bin/sh
+# Start hook of the navi template: runs once after the guest gets its merged
+# environment (proxy variables, SAFEPIT_SANDBOX_ID, NAVI_PAIR_CODE, ...).
+#
+# dev-navi runs as dev and decides inside dev's home whether this sandbox is
+# unpaired, paired for this sandbox, or a fork refusing its source's pairing.
+# Root does not read dev's files here.
+set -eu
+exec dev-navi start

@@ -285,7 +285,7 @@ func TestCLITunnelSSHErrors(t *testing.T) {
 	}
 	// The local runtime's sandbox has no dev-ssh.
 	_, _, err = runCLI(t, "", func() error { return cmdTunnel([]string{"--ssh", "--identity", keyPath, id, "22"}) })
-	if err == nil || !strings.Contains(err.Error(), "has no SSH server") || !strings.Contains(err.Error(), "coding-agent or desktop") {
+	if err == nil || !strings.Contains(err.Error(), "has no SSH server") || !strings.Contains(err.Error(), "coding-agent, desktop or navi") {
 		t.Errorf("a template without SSH: %v", err)
 	}
 }
