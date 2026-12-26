@@ -38,9 +38,9 @@ func TestImagesWithDevDockerHaveSocat(t *testing.T) {
 
 // COPY keeps the modes of the checkout. From one made with umask 077, a
 // directory copied to / closes /usr and /etc to everyone but root.
-func TestImagesWithDevDockerSetModes(t *testing.T) {
+func TestImagesSetModes(t *testing.T) {
 	copies := regexp.MustCompile(`(?m)^COPY (.*)templates/.*$`)
-	for _, name := range []string{"docker", "desktop", "navi"} {
+	for _, name := range []string{"coding-agent", "docker", "desktop", "navi"} {
 		b, err := os.ReadFile("../" + name + "/Dockerfile")
 		if err != nil {
 			t.Fatal(err)
