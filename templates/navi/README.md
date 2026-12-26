@@ -40,6 +40,10 @@ id=$(sp create --template navi --allow '*' -e NAVI_PAIR_CODE=<CODE>)
 3. If `/home/dev/.navi` is not paired yet, `dev-navi` runs `NAVI_NO_HINTS=1 navi-runner pair "${NAVI_RELAY:-https://navi.navitech.cloud}" "$NAVI_PAIR_CODE"`, records the sandbox ID in `/home/dev/.navi/.safepit-sandbox-id`, and starts the runner in a small supervised background loop. Logs go to `/home/dev/.navi/runner.log`, the supervisor PID to `/home/dev/.navi/runner.pid`. `NAVI_PAIR_CODE` is removed from the runner's environment before it is started.
 4. Without `NAVI_PAIR_CODE` (and not paired), `dev-navi start` prints a hint and exits cleanly, so the sandbox still boots for manual SSH use.
 
+### Always online
+
+While the runner is up, the sandbox counts as busy, so idle limits (`--idle-timeout`, `--idle-pause`, `--idle-delete`) never pause or delete it. After `dev-navi stop` they apply again. A lifetime (`--timeout`, or `--max-ttl` of the key) still ends it, and so does a restart of the Safepit server or its machine.
+
 ### Fork safety
 
 A fork starts as a copy of its source, including `/home/dev/.navi`. If the recorded sandbox ID differs from the fork's `SAFEPIT_SANDBOX_ID`, `dev-navi` stops the copied runner, wipes the old pairing state, and refuses to start with the old credentials. Pass a fresh `NAVI_PAIR_CODE` to the fork to pair it cleanly. The runner itself is never given `NAVI_PAIR_CODE` in its environment.

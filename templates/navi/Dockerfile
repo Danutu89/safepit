@@ -166,6 +166,8 @@ COPY templates/coding-agent/dev-ssh /usr/local/bin/dev-ssh
 COPY templates/coding-agent/dev-sshd_config /etc/ssh/dev-sshd_config
 COPY templates/navi/dev-navi /usr/local/bin/dev-navi
 COPY templates/navi/10-navi /etc/safepit/start.d/10-navi
+# While the runner is up the sandbox is never idle: paused, it is offline in Navi.
+COPY templates/navi/keep-awake /etc/safepit/keep-awake.d/navi
 
 # Docker, Compose's NO_PROXY wrapper, and the proxy config for root and dev.
 COPY templates/docker/rootfs/ /

@@ -92,6 +92,8 @@ type Server struct {
 	log     *slog.Logger
 	started atomic.Value // time.Time
 
+	keepAwake []string // pid files of the template's services, see keep_awake.go
+
 	hooksMu  sync.Mutex
 	hooksRan bool
 	hooksID  string // sandbox ID the hooks last ran for
@@ -157,7 +159,7 @@ func New(cfg Config) (*Server, error) {
 		cfg.Logger = slog.Default()
 	}
 	s := &Server{cfg: cfg, log: cfg.Logger, env: maps.Clone(cfg.Env), procs: map[int]*bgProc{},
-		groups: map[*cmdGroup]struct{}{}, ptys: map[*cmdGroup]struct{}{}}
+		groups: map[*cmdGroup]struct{}{}, ptys: map[*cmdGroup]struct{}{}, keepAwake: keepAwakeFiles(cfg.Root)}
 	if s.env == nil {
 		s.env = map[string]string{}
 	}
@@ -229,7 +231,7 @@ func (s *Server) PreviewHandler() http.Handler {
 func (s *Server) Status() proto.GuestStatus {
 	return proto.GuestStatus{
 		InFlight:     int(s.inFlight.Load()),
-		Background:   s.runningBackground(),
+		Background:   s.runningBackground() + s.keptAwake(),
 		UptimeMs:     time.Since(s.started.Load().(time.Time)).Milliseconds(),
 		LastActivity: time.Unix(0, s.lastActivity.Load()),
 		Version:      version.Version,
