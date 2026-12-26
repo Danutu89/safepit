@@ -70,4 +70,12 @@ done
 if on 'curl -fsS -m 10 https://example.com' >/dev/null 2>&1; then
   fail "the sandbox reaches a host that is not on its list"
 fi
+
+# Programs that don't use the proxy variables, or were started without them.
+bare='env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/dev'
+on "$bare curl -sS -m 20 -o /dev/null https://claude.ai/" || fail "no way out without the proxy variables"
+on "$bare node -e 'fetch(\"https://claude.ai/\").then(r => r.body.cancel())'" || fail "Node's fetch has no way out"
+if on "$bare curl -fsS -m 10 https://example.com" >/dev/null 2>&1; then
+  fail "without the proxy variables the sandbox reaches a host that is not on its list"
+fi
 echo "the short way: OK"

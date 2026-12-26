@@ -50,7 +50,12 @@ done
 [ -n "$id" ] || [ "$CASES" = go ] || { grep ^time= /tmp/server.log | tail -30; exit 1; }
 echo "sandbox after ${SECONDS} s"
 
-for c in ${CASES:-disk start run build net compose port limit key fork stop}; do case $c in
+for c in ${CASES:-disk direct start run build net compose port limit key fork stop}; do case $c in
+  direct) # programs that don't know the proxy: no variables at all
+    ok "without the proxy variables an allowed host answers" '^200$' 'env -i curl -s -o /dev/null -w "%{http_code}\n" https://cdn.alpinelinux.org/alpine/'
+    ok "and no other" '^000 (35|56)$' 'env -i curl -s -o /dev/null -w "%{http_code} " https://example.com/; echo "$?"'
+    ok "nor an address" '^000 (52|56)$' 'env -i curl -s -m 20 -o /dev/null -w "%{http_code} " http://1.1.1.1/; echo "$?"'
+    ok "UDP and private addresses fail at once" '^7 .*Network is unreachable' 'env -i curl -s -m 5 http://10.9.9.9/; echo "$? $(bash -c "exec 3<>/dev/udp/1.1.1.1/443" 2>&1 | tr "\n" " ")"' ;;
   start)
     ok "nothing runs before it is asked" 'docker down' 'dev-docker status'
     ok "Docker starts" 'docker up' 'dev-docker start && dev-docker status'
@@ -62,7 +67,8 @@ for c in ${CASES:-disk start run build net compose port limit key fork stop}; do
   net) # the image of build: Alpine's own wget can't do HTTPS through a proxy
     ok "a container reaches an allowed host" '^200$' 'docker run --rm mine curl -s -o /dev/null -w "%{http_code}\n" https://cdn.alpinelinux.org/alpine/'
     ok "and no other" '^403 000$' 'docker run --rm mine curl -s -o /dev/null -w "%{http_connect} %{http_code}\n" https://example.com/'
-    ok "nor without the proxy" 'exit=(7|28)' 'docker run --rm mine curl -s --noproxy "*" -m 5 http://1.1.1.1/; echo "exit=$?"' ;;
+    ok "nor without the proxy" 'exit=(52|56)' 'docker run --rm mine curl -s --noproxy "*" -m 20 http://1.1.1.1/; echo "exit=$?"'
+    ok "a container without the proxy reaches an allowed host" '^200$' 'docker run --rm mine curl -s --noproxy "*" -m 60 -o /dev/null -w "%{http_code}\n" https://cdn.alpinelinux.org/alpine/' ;;
   compose) ok "Compose: services find each other by name" 'from web' 'mkdir -p /tmp/c && cd /tmp/c && cat > compose.yaml <<EOF
 services:
   web:
@@ -77,6 +83,7 @@ EOF
     ok "and still reach an allowed host" 'outside 200' 'cd /tmp/c && docker compose -f - run --rm client < compose.yaml; docker compose down' ;;
   port)
     ok "a published port answers in the sandbox" 'served' 'docker run -d --name srv -p 8000:80 mine sh -c "echo served > /tmp/index.html; httpd -f -h /tmp" && sleep 3 && curl -s http://127.0.0.1:8000/'
+    ok "and not at an address outside" '^(52|56)$' 'env -i curl -s -m 20 http://1.1.1.1:8000/; echo "$?"'
     url="$(api "/$id/preview/8000" | jq -r .url)"
     got="$(curl -s -H "Host: $(cut -d/ -f3 <<< "$url")" http://127.0.0.1:8080/)"
     if [ "$got" = served ]; then echo "ok    and on its preview URL"; else echo "FAIL  preview: $got"; failed=1; fi ;;

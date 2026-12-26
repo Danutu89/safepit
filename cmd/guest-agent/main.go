@@ -6,7 +6,8 @@
 // PID 1 mounts /proc, /sys, /dev, /dev/pts, /tmp and /run, sets the hostname,
 // brings up loopback, then re-execs the agent itself with --init-child, which
 // listens on vsock (control 10000, preview 10002) and runs the egress
-// forwarder on 127.0.0.1:3128 -> vsock 2:10001. In dev it listens on Unix
+// forwarder on 127.0.0.1:3128 -> vsock 2:10001, which connections made without
+// the proxy variables go through too. In dev it listens on Unix
 // sockets. The HTTP/JSON protocol is the same.
 package main
 
@@ -77,7 +78,6 @@ func main() {
 		// Like a VM, a container has the whole filesystem to itself.
 		SystemTrust: *root == "/" && (inVM || *containerChild),
 		SwitchUser:  *root == "/" && (inVM || *containerChild)}
-	var fwd *guest.EgressForwarder
 	if *egressListen != "" {
 		if !strings.HasPrefix(*egressListen, "tcp:") {
 			log.Error("egress-listen: want tcp:HOST:PORT", "addr", *egressListen)
@@ -89,12 +89,23 @@ func main() {
 			os.Exit(1)
 		}
 		upstream := *egressUpstream
-		fwd = guest.NewEgressForwarder(ln, func(ctx context.Context) (net.Conn, error) {
-			return transport.Dial(ctx, upstream)
-		})
+		dial := func(ctx context.Context) (net.Conn, error) { return transport.Dial(ctx, upstream) }
+		fwd := guest.NewEgressForwarder(ln, dial)
 		defer fwd.Close()
 		cfg.Env = guest.EgressEnv("http://"+ln.Addr().String(), os.LookupEnv)
 		log.Info("egress forwarder listening", "addr", ln.Addr().String(), "upstream", upstream)
+		if inVM {
+			// Programs that ignore the variables, or lost them (sudo, su -).
+			t, err := guest.StartTransparentEgress(dial)
+			if err != nil {
+				log.Warn("transparent egress is off: programs reach the outside only through HTTP_PROXY", "err", err)
+			} else {
+				defer t.Close()
+				if err := guest.UseTransparentDNS("/etc/resolv.conf"); err != nil {
+					log.Warn("transparent egress: programs without HTTP_PROXY can't look names up", "err", err)
+				}
+			}
+		}
 	}
 
 	srv, err := guest.New(cfg)

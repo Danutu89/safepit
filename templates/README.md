@@ -55,7 +55,7 @@ Each node reads template files from `--data-dir`:
 Every template must satisfy three rules:
 
 1. Include a static `/sbin/guest-agent` built with `make build-guest ARCH=amd64|arm64`. Firecracker boots `init=/sbin/guest-agent`, and gVisor runs it as its entrypoint.
-2. Keep loopback entries in `/etc/hosts` and leave `/etc/resolv.conf` empty. Sandboxes have no network interface, so external hostnames resolve on the host egress proxy (`CONNECT` by hostname) through `127.0.0.1:3128` → `vsock:10001` or `egress.sock`.
+2. Keep loopback entries in `/etc/hosts` and leave `/etc/resolv.conf` without a `nameserver`. Sandboxes have no network interface, so external hostnames resolve on the host egress proxy (`CONNECT` by hostname) through `127.0.0.1:3128` → `vsock:10001` or `egress.sock`. On Firecracker the guest-agent adds its own `nameserver` at boot.
 3. Register the template in the gateway `templates` table. At startup, the gateway seeds `base`, `coding-agent`, `docker`, `desktop`, and `navi` and rejects unknown names. For custom templates (`playwright`, `android-apksim`, or your own), insert a row in `templates` and copy the rootfs to every node.
 
 If a registered template's files are missing on the chosen node, create fails with `template "<name>" is not installed on the node`.

@@ -13,7 +13,7 @@ import (
 // dials the host egress proxy over vsock (vsock:2:10001).
 type EgressForwarder struct {
 	ln   net.Listener
-	dial func(context.Context) (net.Conn, error)
+	dial func(ctx context.Context, in net.Conn) (net.Conn, error)
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -28,6 +28,12 @@ type EgressForwarder struct {
 // NewEgressForwarder starts forwarding every connection accepted on ln
 // through dial. Close stops the listener and every active connection.
 func NewEgressForwarder(ln net.Listener, dial func(context.Context) (net.Conn, error)) *EgressForwarder {
+	return newForwarder(ln, func(ctx context.Context, _ net.Conn) (net.Conn, error) { return dial(ctx) })
+}
+
+// newForwarder is NewEgressForwarder with a dial that may look at the accepted
+// connection.
+func newForwarder(ln net.Listener, dial func(context.Context, net.Conn) (net.Conn, error)) *EgressForwarder {
 	ctx, cancel := context.WithCancel(context.Background())
 	f := &EgressForwarder{
 		ln:     ln,
@@ -69,8 +75,13 @@ func (f *EgressForwarder) handle(in net.Conn) {
 	defer in.Close()
 	defer f.untrack(in)
 
-	out, err := f.dial(f.ctx)
+	out, err := f.dial(f.ctx, in)
 	if err != nil {
+		// Closed with a reset: the program sees a failed connection, not an
+		// empty answer.
+		if tc, ok := in.(*net.TCPConn); ok {
+			_ = tc.SetLinger(0)
+		}
 		return
 	}
 	if !f.track(out) {
