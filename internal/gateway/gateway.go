@@ -471,11 +471,16 @@ var dockerTemplate = store.Template{ID: "docker", Name: "docker", VCPUs: 2, Memo
 // size either.
 var naviTemplate = store.Template{ID: "navi", Name: "navi", VCPUs: 4, MemoryMiB: 8192}
 
+// t3osTemplate is templates/t3os: the tools of t3os with a screen that agents
+// drive. As with desktop, whoever opens its preview controls it.
+var t3osTemplate = store.Template{ID: "t3os", Name: "t3os", VCPUs: 4, MemoryMiB: 8192}
+
 // templateDiskMiB is the disk of the templates that need more than the default.
 var templateDiskMiB = map[string]int{
 	desktopTemplate.ID: 20480,
 	dockerTemplate.ID:  20480,
 	naviTemplate.ID:    40960,
+	t3osTemplate.ID:    20480,
 }
 
 // seedTemplates inserts the default template (base) and those named above at
@@ -485,7 +490,7 @@ func (s *Server) seedTemplates() {
 	if s.cfg.Store == nil {
 		return
 	}
-	named := []store.Template{codingAgentTemplate, desktopTemplate, dockerTemplate, naviTemplate}
+	named := []store.Template{codingAgentTemplate, desktopTemplate, dockerTemplate, naviTemplate, t3osTemplate}
 	id := s.cfg.DefaultTemplate
 	if !slices.ContainsFunc(named, func(t store.Template) bool { return t.ID == id }) {
 		s.seedTemplate(store.Template{ID: id, Name: id, VCPUs: proto.DefaultVCPUs, MemoryMiB: proto.DefaultMemoryMiB})

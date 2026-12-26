@@ -1,0 +1,3 @@
+#!/bin/sh
+# Start hook of the t3os template, as root. gVisor has none of these settings.
+if [ -w /proc/sys/fs/inotify/max_user_watches ]; then exec sysctl -q -p /etc/sysctl.d/90-t3os.conf; fi

@@ -6,7 +6,7 @@
 # once nobody is connected. A fake provider on a Docker network with no way
 # out, no real key.
 #
-#   scripts/ssh-probe/probe.sh                       # both templates, every case
+#   scripts/ssh-probe/probe.sh                       # coding-agent and desktop, every case
 #   TEMPLATES=coding-agent CASES="config connect" scripts/ssh-probe/probe.sh
 #
 # Needs Docker 28 or newer and Go; SKIP_BUILD=1 uses the images already built.

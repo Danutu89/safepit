@@ -117,7 +117,7 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	if err != nil {
 		return store.Sandbox{}, err
 	}
-	desktop := req.Template == desktopTemplate.ID
+	desktop := req.Template == desktopTemplate.ID || req.Template == t3osTemplate.ID
 	if desktop && req.PreviewAuth == "public" {
 		return store.Sandbox{}, &apiError{code: http.StatusBadRequest, msg: "the preview of a desktop can't be public: whoever opens it controls the sandbox"}
 	}

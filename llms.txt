@@ -63,13 +63,14 @@ All routes require `Authorization: Bearer <api-key>` (except `GET /healthz`):
 
 ## Templates
 
-Gateway seeds `base`, `coding-agent`, `docker`, `desktop`, and `navi` at startup. Build images with `make rootfs ARCH=amd64|arm64 TEMPLATE=<name> [FORMAT=tar]` (`ext4` for Firecracker, `tar` for gVisor).
+Gateway seeds `base`, `coding-agent`, `docker`, `desktop`, `navi`, and `t3os` at startup. Build images with `make rootfs ARCH=amd64|arm64 TEMPLATE=<name> [FORMAT=tar]` (`ext4` for Firecracker, `tar` for gVisor).
 
 - `base` (1 vCPU, 512 MiB) — Debian slim + `/sbin/guest-agent` + Firecracker `kernel.config`.
 - `coding-agent` (2 vCPUs, 2 GiB) — `claude`, `codex`, `gemini`, `opencode`, `agy`, Node 24, Python 3.13, Go 1.27, Postgres 17, Redis (`dev-services start`), SSH (`<id>.safepit`, user `dev`).
 - `desktop` (4 vCPUs, 8 GiB, 20 GiB disk) — Ubuntu 24.04, XFCE + noVNC (`sp desktop <id>`), Chrome, VS Code, Docker (Firecracker only), Postgres 16, Redis, all coding agents, SSH (`<id>.safepit`), user `dev` (`--user dev`).
 - `docker` (2 vCPUs, 4 GiB, 20 GiB disk; Firecracker only) — Docker Engine 29.10, Buildx, Compose (`dev-docker start`). `docker compose` wrapper adds service names, container names, and network aliases to `NO_PROXY`; containers hitting credential-injected hosts must trust `/etc/safepit/ca.pem`.
 - `navi` (4 vCPUs, 8 GiB, 40 GiB disk, ⬜ not built yet) — Navi runner (`navi-runner` + `dev-navi`, `/etc/safepit/start.d/10-navi`), all coding agents, Node 24, Python 3.13, Go 1.27, Postgres 17, Redis, Docker (Firecracker only), Google Chrome, Bun, GitHub CLI, SSH (`<id>.safepit`, user `dev`). Start with `sp create --template navi --allow '*' -e NAVI_PAIR_CODE=<CODE>`; optional `NAVI_RUNNER_NAME`, `NAVI_RELAY`.
+- `t3os` (4 vCPUs, 8 GiB, 20 GiB disk) — after pingdotgg/t3os (MIT, unofficial): Ubuntu 26.04, `claude`, `codex`, `opencode`, T3 Code server, `desktop` MCP server on one shared screen (`DISPLAY=:1`, `sp desktop <id>`), Chrome, `gh`, Node 24, pnpm, Bun, Python 3.14, uv, Go 1.27, Rust, passwordless `sudo` (Firecracker), SSH (`<id>.safepit`, user `dev`). Start with `sp code --template t3os`.
 - `playwright` (⬜ starter spec) — headless Chromium + Playwright.
 - `android-apksim` (⬜ starter spec) — `aglose/apksim`, `adb`, `apksim serve` (headless APKs, no Google Play Services).
 

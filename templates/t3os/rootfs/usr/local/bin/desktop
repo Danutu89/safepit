@@ -1,0 +1,84 @@
+#!/bin/sh
+# Starts, stops or shows the screen of this sandbox: an X server with openbox and
+# a bar, and the web page that shows it, on 127.0.0.1:6080. The same command, port
+# and user as in templates/desktop, so `sp desktop` opens it too. It doesn't start
+# by itself: the desktop MCP server starts it at its first call. Run it as dev.
+set -eu
+if [ "$(id -u)" = 0 ]; then
+  echo "desktop: run it as dev, not as root: sp exec --user dev <id> -- desktop ${1:-start}" >&2
+  exit 1
+fi
+cd "$HOME"
+port=6080
+run="/tmp/desktop-$(id -u)"
+export DISPLAY=:1
+
+page_up() { curl -fs --noproxy '*' -o /dev/null --max-time 2 "http://127.0.0.1:$port/"; }
+x_up() { xprintidle >/dev/null 2>&1; }
+wm_up() { xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id'; }
+bar_up() { pgrep -u "$(id -u)" -x tint2 >/dev/null; }
+
+# bg NAME CMD...: in a session of its own, so nothing waits for it.
+bg() {
+  name="$1"
+  shift
+  setsid -f "$@" </dev/null >"$run/$name.log" 2>&1 9>&-
+}
+
+wait_for() {
+  for _ in $(seq 150); do
+    if "$1"; then return 0; fi
+    sleep 0.1
+  done
+  echo "desktop: $1: not ready after 15 s; see $run/*.log" >&2
+  exit 1
+}
+
+case "${1:-}" in
+  start)
+    mkdir -p -m 0700 "$run"
+    # Not a directory another user made first.
+    if [ ! -O "$run" ] || [ -L "$run" ]; then
+      echo "desktop: $run isn't ours" >&2
+      exit 1
+    fi
+    # Several agents may ask for the screen at once.
+    exec 9>"$run/lock"
+    flock -w 45 9 || { echo "desktop: another start holds $run/lock" >&2; exit 1; }
+    export XDG_RUNTIME_DIR="$run" PATH="$HOME/.local/bin:$PATH" NO_AT_BRIDGE=1
+    if ! x_up; then
+      rm -f "$run/vnc.sock" /tmp/.X1-lock /tmp/.X11-unix/X1
+      # No TCP and no password: the socket is only for this user, and the page is
+      # behind the preview token. The size stays: agents click by coordinates.
+      bg xvnc Xvnc "$DISPLAY" -rfbunixpath "$run/vnc.sock" -rfbport -1 -SecurityTypes None \
+        -nolisten tcp -geometry 1440x900 -depth 24 -AlwaysShared -AcceptSetDesktopSize=0 -desktop t3os
+      wait_for x_up
+      xrdb -nocpp -merge /etc/xdg/t3os/Xresources
+      xsetroot -solid '#26242b'
+    fi
+    if ! wm_up; then
+      bg openbox openbox --config-file /etc/xdg/t3os/openbox-rc.xml
+      wait_for wm_up
+    fi
+    if ! bar_up; then
+      bg tint2 tint2 -c /etc/xdg/t3os/tint2rc
+      wait_for bar_up
+    fi
+    if ! page_up; then
+      bg web /usr/local/lib/desktop/web.py "$port" "$run/vnc.sock"
+      wait_for page_up
+    fi
+    ;;
+  stop)
+    pkill -u "$(id -u)" -f '^/usr/bin/python3 /usr/local/lib/desktop/web.py' || true
+    # The programs on the screen end with their X server.
+    pkill -u "$(id -u)" -x Xvnc || true
+    ;;
+  status)
+    if x_up && page_up; then echo "desktop up"; else echo "desktop down"; exit 1; fi
+    ;;
+  *)
+    echo "usage: desktop start|stop|status" >&2
+    exit 2
+    ;;
+esac

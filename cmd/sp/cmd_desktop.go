@@ -25,7 +25,7 @@ func cmdDesktop(args []string) error {
 	stop := fs.Bool("stop", false, "stop the desktop and the programs open on it")
 	fs.Usage = func() {
 		fmt.Fprintln(cliErr, "usage: sp desktop [flags] <id>")
-		fmt.Fprintln(cliErr, "Starts the desktop of a sandbox made from the desktop template and prints the")
+		fmt.Fprintln(cliErr, "Starts the desktop of a sandbox made from the desktop or t3os template and prints the")
 		fmt.Fprintln(cliErr, "link that opens it in a browser. Whoever has the link controls the desktop.")
 		cliPrintDefaults(fs)
 	}
