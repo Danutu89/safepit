@@ -76,7 +76,7 @@ Goal: measure real nested-KVM behavior on Proxmox before optimizing further.
 | 🟡 | Agent subscription logins ([`sp agent`](CLI.md#sp-agent), `sp create --agent-auth`) | `local` and real arm64 gVisor with synthetic sessions; no real account, Firecracker, or x86_64 |
 | 🟡 | [`coding-agent`](../templates/coding-agent/README.md) template (agents, Node, Python, Go, Postgres, Redis) | Real arm64 gVisor and CI amd64 nested-KVM Firecracker (`scripts/test-server-ssh.sh`) |
 | 🟡 | [`desktop`](../templates/desktop/README.md) template and `sp desktop` (XFCE, Chrome, VS Code) | Real arm64 gVisor (`scripts/desktop-probe`) and emulated arm64 Firecracker; no KVM or x86_64 |
-| 🟡 | [`t3os`](../templates/t3os/README.md) template (after pingdotgg/t3os: a screen for agents, Chrome, T3 Code server) | Real amd64 gVisor (`scripts/ssh-probe`); not yet on Firecracker (`scripts/test-server-t3os.sh` is for that) or arm64 |
+| 🟡 | [`t3os`](../templates/t3os/README.md) template (after pingdotgg/t3os: a screen for agents, Chrome, T3 Code server) | Real amd64 gVisor (`scripts/ssh-probe`) and CI amd64 nested-KVM Firecracker (`scripts/test-server-t3os.sh`); no arm64 |
 | 🟡 | [`docker`](../templates/docker/README.md) template and Docker in `desktop` on Firecracker | Emulated arm64 Firecracker (`scripts/docker-probe`); no KVM or x86_64 |
 | 🟡 | Secret attachment isolation (`sp create --secret`, `sp run --secret`, `egress.credentials`, `GET /v1/secrets`) | Leak suite on `local` and gVisor (`scripts/agent-probe`); not yet on Firecracker |
 | ✅ | `Store` interface, file store, Postgres schema (initial 5 tables + migrations) | Unit and conformance tests |

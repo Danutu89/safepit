@@ -57,6 +57,8 @@ To let agents install Ubuntu packages, allow the package hosts:
 sp code --template t3os --allow archive.ubuntu.com --allow security.ubuntu.com   # arm64: ports.ubuntu.com
 ```
 
+`apt-get update` then warns that it can't reach `cli.github.com` and `dl.google.com`. Those are only for newer versions of `gh` and Chrome; allow them too if you want these.
+
 ## What differs from t3os
 
 | t3os | Here |
@@ -99,4 +101,4 @@ The package list and the openbox settings in the `Dockerfile` also follow t3os. 
 
 ## Status
 
-🟡 Tested on amd64 `runsc` ([scripts/ssh-probe](../../scripts/ssh-probe), `TEMPLATES=t3os`: SSH, the T3 Code server, the desktop MCP server with Chrome, forks, and pausing). The launch script of T3 Code, taken from its source, ran over `sp tunnel`; its app did not. `sudo` was tried in Docker only. ⬜ Firecracker (`scripts/test-server-t3os.sh` checks it on a server), arm64, and real provider accounts have not been tried.
+🟡 Tested on amd64 `runsc` ([scripts/ssh-probe](../../scripts/ssh-probe), `TEMPLATES=t3os`: SSH, the T3 Code server, the desktop MCP server with Chrome, forks, and pausing) and on `linux/amd64` Firecracker in CI (`scripts/test-server-t3os.sh`: `sp code`, `sudo`, `apt-get`, the T3 Code server, Chrome through the MCP server). The launch script of T3 Code, taken from its source, ran over `sp tunnel`; its app did not. ⬜ arm64, real provider accounts, and bare-metal KVM have not been tried.
