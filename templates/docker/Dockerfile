@@ -36,8 +36,10 @@ RUN curl -fsSL -o /etc/apt/keyrings/docker.asc https://download.docker.com/linux
  && update-alternatives --set iptables /usr/sbin/iptables-legacy \
  && update-alternatives --set ip6tables /usr/sbin/ip6tables-legacy
 
-COPY templates/docker/rootfs/ /
-COPY templates/docker/config.json /root/.docker/config.json
+# --chmod, here and below: COPY keeps the modes of the checkout, also for /usr and
+# /etc. With those of umask 077 only root could run a program.
+COPY --chmod=u=rwX,go=rX templates/docker/rootfs/ /
+COPY --chmod=u=rwX,go=rX templates/docker/config.json /root/.docker/config.json
 
 COPY bin/guest-agent-linux-${GUEST_ARCH} /sbin/guest-agent
 RUN chmod 0755 /sbin/guest-agent

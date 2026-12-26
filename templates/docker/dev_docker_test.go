@@ -36,6 +36,27 @@ func TestImagesWithDevDockerHaveSocat(t *testing.T) {
 	}
 }
 
+// COPY keeps the modes of the checkout. From one made with umask 077, a
+// directory copied to / closes /usr and /etc to everyone but root.
+func TestImagesWithDevDockerSetModes(t *testing.T) {
+	copies := regexp.MustCompile(`(?m)^COPY (.*)templates/.*$`)
+	for _, name := range []string{"docker", "desktop", "navi"} {
+		b, err := os.ReadFile("../" + name + "/Dockerfile")
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := copies.FindAllStringSubmatch(string(b), -1)
+		if len(lines) == 0 {
+			t.Errorf("%s: no COPY of templates found", name)
+		}
+		for _, l := range lines {
+			if !strings.Contains(l[1], "--chmod=") {
+				t.Errorf("%s: no --chmod: %s", name, l[0])
+			}
+		}
+	}
+}
+
 // Without socat, start says so before it starts anything.
 func TestStartNeedsSocat(t *testing.T) {
 	bin := t.TempDir()

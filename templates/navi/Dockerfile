@@ -100,8 +100,8 @@ RUN npm install -g --no-fund --no-audit \
       opencode-ai@1.19.6 \
  && npm cache clean --force
 
-# --chmod, here and below: COPY keeps the modes of the checkout, and with those of
-# umask 077 dev could read neither these files nor / itself.
+# --chmod, here and below: COPY keeps the modes of the checkout, also for /usr and
+# /etc. With those of umask 077 dev could not run a single program.
 COPY --chmod=u=rwX,go=rX templates/coding-agent/agy /usr/local/bin/agy
 
 # Bun, pinned with the checksum of its release archive.
