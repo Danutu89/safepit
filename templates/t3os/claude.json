@@ -1,0 +1,6 @@
+{
+  "hasCompletedOnboarding": true,
+  "mcpServers": {
+    "desktop": { "type": "stdio", "command": "/usr/local/bin/t3os-desktop-mcp", "args": [] }
+  }
+}

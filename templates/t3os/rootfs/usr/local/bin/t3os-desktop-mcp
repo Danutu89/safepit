@@ -1,0 +1,10 @@
+#!/bin/sh
+# The desktop MCP server of t3os on the one screen of this sandbox, which it
+# starts at its first tool call. The screen and Chrome are dev's, so for root,
+# the user of `sp exec`, it runs as dev too.
+export T3OS_DISPLAY=:1
+if [ "$(id -u)" = 0 ]; then
+  export HOME=/home/dev USER=dev LOGNAME=dev
+  exec setpriv --reuid dev --regid dev --init-groups /usr/bin/python3 /usr/local/lib/t3os/desktop_mcp.py
+fi
+exec /usr/bin/python3 /usr/local/lib/t3os/desktop_mcp.py

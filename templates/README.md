@@ -11,6 +11,7 @@ Templates define the Linux root filesystem that a sandbox boots from. Pass `--te
 | [`desktop`](./desktop/README.md) | 4 vCPUs, 8 GiB RAM, 20 GiB disk | Ubuntu 24.04, XFCE in browser (`sp desktop <id>`, noVNC, CPU-rendered), Chrome, VS Code, Docker, Postgres 16, Redis, all coding agents, SSH as `dev` | Firecracker, gVisor | 🟡 |
 | [`docker`](./docker/README.md) | 2 vCPUs, 4 GiB RAM, 20 GiB disk | Docker Engine 29.10, Buildx, Compose with `NO_PROXY` wrapper | Firecracker only | 🟡 |
 | [`navi`](./navi/README.md) | 4 vCPUs, 8 GiB RAM, 40 GiB disk | Navi runner, coding agents, Node 24, Python 3.13, Go 1.27, Postgres 17, Redis, Docker, Chrome, Bun, GitHub CLI, SSH as `dev` | Firecracker | ⬜ |
+| [`t3os`](./t3os/README.md) | 4 vCPUs, 8 GiB RAM, 20 GiB disk | After [t3os](https://github.com/pingdotgg/t3os): Ubuntu 26.04, a screen that agents drive (`sp desktop <id>`), Chrome, `claude`, `codex`, `opencode`, T3 Code server, Node 24, Python 3.14, Go 1.27, Rust, SSH as `dev` | Firecracker, gVisor | 🟡 |
 | [`playwright`](./playwright/README.md) | Custom | Headless Chromium and Playwright for QA and screenshots | Firecracker, gVisor | ⬜ |
 | [`android-apksim`](./android-apksim/README.md) | Custom | Headless Android APKs via [`aglose/apksim`](https://github.com/aglose/apksim) (Apache 2.0), `adb`, and `apksim serve` (~130–250 MB RAM, no emulator or GPU) | Firecracker, gVisor | ⬜ |
 
@@ -18,7 +19,7 @@ Templates define the Linux root filesystem that a sandbox boots from. Pass `--te
 
 ## Building a rootfs
 
-`base`, `coding-agent`, `desktop`, `docker`, and `navi` have a `Dockerfile`. You need Go and Docker, plus `e2fsprogs` and `fakeroot` for ext4 images when not running as root.
+`base`, `coding-agent`, `desktop`, `docker`, `navi`, and `t3os` have a `Dockerfile`. You need Go and Docker, plus `e2fsprogs` and `fakeroot` for ext4 images when not running as root.
 
 ```bash
 make rootfs ARCH=amd64                                    # bin/base-rootfs-amd64.ext4 (Firecracker, 2G)
@@ -26,6 +27,7 @@ make rootfs ARCH=amd64 FORMAT=tar                         # bin/base-rootfs-amd6
 make rootfs ARCH=amd64 TEMPLATE=coding-agent              # 8G sparse (override with ROOTFS_SIZE)
 make rootfs ARCH=amd64 TEMPLATE=coding-agent FORMAT=tar
 make rootfs ARCH=amd64 TEMPLATE=desktop                   # 12G sparse
+make rootfs ARCH=amd64 TEMPLATE=t3os                      # 12G sparse
 make rootfs ARCH=amd64 TEMPLATE=docker                    # 4G sparse; Firecracker only
 make rootfs ARCH=amd64 TEMPLATE=navi                      # 16G sparse (override with ROOTFS_SIZE)
 ```
@@ -56,6 +58,6 @@ Every template must satisfy three rules:
 
 1. Include a static `/sbin/guest-agent` built with `make build-guest ARCH=amd64|arm64`. Firecracker boots `init=/sbin/guest-agent`, and gVisor runs it as its entrypoint.
 2. Keep loopback entries in `/etc/hosts` and leave `/etc/resolv.conf` without a `nameserver`. Sandboxes have no network interface, so external hostnames resolve on the host egress proxy (`CONNECT` by hostname) through `127.0.0.1:3128` → `vsock:10001` or `egress.sock`. On Firecracker the guest-agent adds its own `nameserver` at boot.
-3. Register the template in the gateway `templates` table. At startup, the gateway seeds `base`, `coding-agent`, `docker`, `desktop`, and `navi` and rejects unknown names. For custom templates (`playwright`, `android-apksim`, or your own), insert a row in `templates` and copy the rootfs to every node.
+3. Register the template in the gateway `templates` table. At startup, the gateway seeds `base`, `coding-agent`, `docker`, `desktop`, `navi`, and `t3os` and rejects unknown names. For custom templates (`playwright`, `android-apksim`, or your own), insert a row in `templates` and copy the rootfs to every node.
 
 If a registered template's files are missing on the chosen node, create fails with `template "<name>" is not installed on the node`.

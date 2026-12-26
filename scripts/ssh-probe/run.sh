@@ -35,7 +35,7 @@ export SAFEPIT_API_KEY="$key" SAFEPIT_URL=http://127.0.0.1:8080
 printf 'REAL-anthropic' | sp secret set anthropic --provider anthropic --data-dir=/var/lib/safepit
 
 size=()
-[ "$TEMPLATE" = desktop ] && size=(--vcpus 2 --memory 4G --disk 20G)
+[ "$TEMPLATE" = desktop ] || [ "$TEMPLATE" = t3os ] && size=(--vcpus 2 --memory 4G --disk 20G)
 id="$(sp create --template "$TEMPLATE" "${size[@]}" --timeout 1h --secret anthropic)" || { tail -20 /tmp/server.log; exit 1; }
 api() { curl -sS -X "$1" -H "Authorization: Bearer $key" "$SAFEPIT_URL/v1/sandboxes/$2"; }
 state() { api GET "$1" | jq -r .state; }
@@ -140,8 +140,10 @@ burst() {
 }
 
 agents() {
-  is "every agent starts in sh -lc" "claude codex gemini opencode agy" \
-    "$(sshx "$id.safepit" 'sh -lc "for a in claude codex gemini opencode agy; do \$a --version >/dev/null 2>&1 && echo \$a; done"' | xargs)"
+  local all="claude codex gemini opencode agy"
+  [ "$TEMPLATE" = t3os ] && all="claude codex opencode t3"
+  is "every agent starts in sh -lc" "$all" \
+    "$(sshx "$id.safepit" 'sh -lc "for a in '"$all"'; do \$a --version >/dev/null 2>&1 && echo \$a; done"' | xargs)"
 }
 
 env_() {
@@ -264,7 +266,37 @@ idle() {
   is "ssh wakes it" "dev" "$(sshx "$id.safepit" 'id -un')"
 }
 
-cases="${CASES:-config connect terminal copy forward many burst agents env_ oauth planted fork idle forkopen forkbusy}"
+# The server that T3 Code runs in the sandbox, from the image: nothing here
+# reaches the releases of T3 Code. It needs a login shell for its PATH, as T3 Code
+# gives it, and T3 Code reaches it with -L.
+t3code() {
+  sshx "$id.safepit" 'exec bash -l -c "setsid -f t3 serve --host 127.0.0.1 --port 3773 --base-dir ~/.t3 > /tmp/t3.log 2>&1 < /dev/null"'
+  env -u SAFEPIT_API_KEY -u SAFEPIT_URL ssh -o BatchMode=yes -N -o ExitOnForwardFailure=yes -L 127.0.0.1:13773:127.0.0.1:3773 "$id.safepit" &
+  local fwd=$! code
+  for _ in $(seq 100); do
+    code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:13773/)"
+    [ "$code" = 200 ] && break
+    sleep 0.3
+  done
+  is "the server of T3 Code answers through -L" 200 "$code"
+  kill "$fwd" 2>/dev/null
+  wait "$fwd" 2>/dev/null
+  as_root 'pkill -u dev -f "[t]3 serve"'
+}
+
+# The screen of t3os: through its MCP server, and the page that `sp desktop` opens.
+screen() {
+  sp cp /probe/mcp.py "$id:/tmp/mcp.py"
+  is "an agent starts the screen, opens Chrome and sees it" "True True image" "$(as_root 'python3 /tmp/mcp.py https://api.anthropic.com/screen' | xargs)"
+  reached "Chrome trusts the CA, the host adds the key" /screen
+  local link
+  link="$(sp desktop "$id")"
+  is "sp desktop prints the link of the same screen" "http 1" "${link%%:*} $(as_root 'pgrep -c -x Xvnc')"
+  as_root 'setpriv --reuid dev --regid dev --init-groups env HOME=/home/dev desktop stop'
+}
+
+[ "$TEMPLATE" = t3os ] && more="t3code screen"
+cases="${CASES:-config connect terminal copy forward many burst agents env_ ${more:-} oauth planted fork idle forkopen forkbusy}"
 for c in $cases; do s=$(date +%s); echo "=== $c"; "$c"; echo "      $(($(date +%s) - s)) s"; done
 if [ "$fails" != 0 ]; then
   echo "--- sshd log"; as_root 'tail -n 20 /run/dev-ssh/sshd.log' 2>&1

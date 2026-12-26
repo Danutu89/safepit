@@ -184,6 +184,30 @@ func TestDesktopTemplate(t *testing.T) {
 	}
 }
 
+// The screen of t3os is a desktop too: whoever opens its preview controls it.
+func TestT3OSTemplate(t *testing.T) {
+	st := store.NewMemory()
+	s, n := policyServer(t, st, nil)
+	seeded, err := st.GetTemplate(t.Context(), "t3os")
+	if err != nil || seeded.ID != "t3os" || seeded.Name != "t3os" || seeded.VCPUs != 4 || seeded.MemoryMiB != 8192 {
+		t.Fatalf("seeded t3os template: %+v %v", seeded, err)
+	}
+	var sb proto.Sandbox
+	if err := json.Unmarshal([]byte(s.want(http.StatusCreated, "a", http.MethodPost, "/v1/sandboxes", `{"template":"t3os"}`)), &sb); err != nil {
+		t.Fatal(err)
+	}
+	if sb.PreviewAuth != "token" {
+		t.Errorf("preview_auth %q, want token", sb.PreviewAuth)
+	}
+	n.mu.Lock()
+	got := n.last
+	n.mu.Unlock()
+	if got.VCPUs != 4 || got.MemoryMiB != 8192 || got.DiskMiB != 20480 {
+		t.Errorf("node got %d vCPU, %d MiB, disk %d", got.VCPUs, got.MemoryMiB, got.DiskMiB)
+	}
+	s.want(http.StatusBadRequest, "a", http.MethodPost, "/v1/sandboxes", `{"template":"t3os","preview_auth":"public"}`)
+}
+
 func TestNaviTemplate(t *testing.T) {
 	st := store.NewMemory()
 	s, n := policyServer(t, st, nil)

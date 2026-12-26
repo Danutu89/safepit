@@ -20,7 +20,7 @@ Every remote command also accepts `--url URL` to target a different gateway for 
 | `sp ls [--json \| -q]` | List your sandboxes |
 | `sp exec [flags] <id> -- <cmd...>` | Run a command in a sandbox |
 | `sp shell [flags] <id>` | Open an interactive shell in a sandbox |
-| `sp desktop [--stop] <id>` | Start or stop the browser desktop (`desktop` template) |
+| `sp desktop [--stop] <id>` | Start or stop the browser desktop (`desktop` and `t3os` templates) |
 | `sp tunnel [flags] <id> <port>` | Tunnel TCP traffic to a port inside a sandbox |
 | `sp ssh-config [--print \| --install]` | Set up `ssh <id>.safepit` in `~/.ssh/config` |
 | `sp agent login \| ls \| logout` | Manage coding agent subscription logins |
@@ -183,6 +183,7 @@ Default template sizes:
 | [`docker`](../templates/docker/README.md) | 2 | 4 GiB | 20 GiB |
 | [`desktop`](../templates/desktop/README.md) | 4 | 8 GiB | 20 GiB |
 | [`navi`](../templates/navi/README.md) | 4 | 8 GiB | 40 GiB |
+| [`t3os`](../templates/t3os/README.md) | 4 | 8 GiB | 20 GiB |
 
 Good to know:
 
@@ -292,7 +293,7 @@ Good to know:
 
 ## `sp desktop`
 
-Starts or stops the browser desktop (XFCE and noVNC on port `6080` as user `dev`) on a [`desktop`](../templates/desktop/README.md) sandbox.
+Starts or stops the browser desktop (XFCE and noVNC on port `6080` as user `dev`) on a [`desktop`](../templates/desktop/README.md) sandbox, or the screen of the agents on a [`t3os`](../templates/t3os/README.md) sandbox (openbox, the same port and user).
 
 ```sh
 id=$(sp create --template desktop --secret anthropic --preset coding)
@@ -327,7 +328,7 @@ ssh -o ProxyCommand='sp tunnel --ssh %h 22' dev@sbogxun5daad4rcird.safepit
 Good to know:
 
 - `<id>` may end with `.safepit`. Only tunneled bytes go to stdout; messages go to stderr.
-- `--ssh` works only on templates that include `dev-ssh` (`coding-agent`, `desktop`, and `navi`).
+- `--ssh` works only on templates that include `dev-ssh` (`coding-agent`, `desktop`, `navi`, and `t3os`).
 - `--listen` opens one tunnel per incoming connection until Ctrl-C. Non-loopback addresses are refused.
 - Needs an API key allowed to use the sandbox; single-sandbox MCP tokens are refused.
 - Wakes paused or hibernated sandboxes and keeps them awake while open (sandbox `--timeout` still applies). Revoking your API key closes open tunnels within 30 seconds.
@@ -335,7 +336,7 @@ Good to know:
 
 ## `sp ssh-config`
 
-Adds a `Host *.safepit` block to your SSH config so you can open any `coding-agent`, `desktop`, or `navi` sandbox as `<id>.safepit`. Works with `ssh`, `scp`, `sftp`, VS Code Remote-SSH, Cursor, Zed, and T3 Code ([editor setup](../examples/README.md#editors-over-ssh)).
+Adds a `Host *.safepit` block to your SSH config so you can open any `coding-agent`, `desktop`, `navi`, or `t3os` sandbox as `<id>.safepit`. Works with `ssh`, `scp`, `sftp`, VS Code Remote-SSH, Cursor, Zed, and T3 Code ([editor setup](../examples/README.md#editors-over-ssh)).
 
 ```sh
 sp login                 # editors do not see shell env vars

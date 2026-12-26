@@ -1,0 +1,6 @@
+
+# The screen of the sandbox (/etc/t3os/AGENTS.md). Approved: `codex exec` can't
+# answer a question, and the sandbox is the limit of what the tools reach.
+[mcp_servers.desktop]
+command = "/usr/local/bin/t3os-desktop-mcp"
+default_tools_approval_mode = "approve"

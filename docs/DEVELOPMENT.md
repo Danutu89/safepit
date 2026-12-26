@@ -62,6 +62,7 @@ templates/
   coding-agent/      Coding agents, toolchains, Postgres, and Redis
   desktop/           Browser desktop: XFCE, Chrome, VS Code, and databases
   docker/            Docker-in-sandbox template (Firecracker)
+  t3os/              Tools of pingdotgg/t3os, a screen for agents, and T3 Code
   android-apksim/    Starter Android simulator template
   playwright/        Starter Playwright browser template
 scripts/             Installers (install.sh, install-cli.sh, selfhost.sh), rootfs builder
@@ -88,7 +89,7 @@ docs/                Documentation (index in docs/README.md)
 | `make build` | Build `bin/sp` and `bin/guest-agent` for the host OS |
 | `make build-linux` | Build static Linux `bin/safepit-linux-$(ARCH)` (`ARCH=amd64\|arm64`) |
 | `make build-guest` | Build static Linux `bin/guest-agent-linux-$(ARCH)` (`ARCH=amd64\|arm64`) |
-| `make rootfs` | Build template rootfs (`TEMPLATE=base\|coding-agent\|desktop\|docker`, `FORMAT=ext4\|tar`, `ARCH=amd64\|arm64`) |
+| `make rootfs` | Build template rootfs (`TEMPLATE=base\|coding-agent\|desktop\|docker\|navi\|t3os`, `FORMAT=ext4\|tar`, `ARCH=amd64\|arm64`) |
 | `make image` | Build server container image (`ARCH=amd64\|arm64`, needs Docker) |
 | `make selfhost` | Bundle everything `scripts/selfhost.sh` installs for one server (needs Docker) |
 | `make release` | Build `dist/`: Linux/macOS binaries, installers, systemd units, `base` template, `SHA256SUMS` (needs Docker or root on Linux) |
@@ -233,4 +234,4 @@ gh attestation verify oci://ghcr.io/danutu89/safepit:0.2.0 --repo Danutu89/safep
 
 **Claude Code and Antigravity CLI.** Their terms do not allow redistribution. Release `coding-agent` images are built with `VENDOR_AGENTS=0` and include `templates/coding-agent/vendor-agents`, which `selfhost.sh` runs on the server. `scripts/check-release.sh` rejects any release containing those binaries.
 
-**`desktop` template.** Omitted for the same licensing reason because it includes Chrome and VS Code. Build it locally with `make rootfs`.
+**`desktop` template.** Omitted for the same licensing reason because it includes Chrome and VS Code. Build it locally with `make rootfs`. The same goes for `t3os`, which includes Chrome and Claude Code.

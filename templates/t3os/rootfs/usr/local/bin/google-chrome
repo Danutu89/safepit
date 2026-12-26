@@ -1,0 +1,8 @@
+#!/bin/sh
+# Chrome fills the screen, unless the caller gives it a size. From t3os, without
+# its profile per screen: a sandbox has one screen.
+case " $*" in
+  *" --headless"* | *" --window-"* | *" --start-"* | *" --kiosk"*) ;;
+  *) [ -z "${DISPLAY:-}" ] || set -- --start-maximized "$@" ;;
+esac
+exec /usr/bin/google-chrome-stable "$@"
