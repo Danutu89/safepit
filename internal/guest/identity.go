@@ -102,6 +102,7 @@ func (s *Server) handleIdentity(w http.ResponseWriter, r *http.Request) {
 	s.started.Store(time.Now())
 	s.touch()
 	s.locked.Store(false)
+	s.startHooks(s.snapshotEnv())
 	w.WriteHeader(http.StatusNoContent)
 }
 

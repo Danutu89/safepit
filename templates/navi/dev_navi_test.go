@@ -1,0 +1,288 @@
+//go:build linux || darwin
+
+// Package navi holds the tests of the template's scripts; the image itself is
+// checked by scripts/navi-probe when one exists. The runner is replaced by a
+// stub in a temporary directory: no Navi account or network is needed.
+package navi
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+type naviFixture struct {
+	dir, bin, home, state string
+	bash                  string
+}
+
+func newNaviFixture(t *testing.T) *naviFixture {
+	t.Helper()
+	if os.Getuid() == 0 {
+		t.Skip("dev-navi switches to dev when run as root; run this test unprivileged")
+	}
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("no bash")
+	}
+	f := &naviFixture{dir: t.TempDir(), bash: bash}
+	f.bin = filepath.Join(f.dir, "bin")
+	f.home = filepath.Join(f.dir, "home")
+	f.state = filepath.Join(f.dir, "state")
+	for _, d := range []string{f.bin, f.home, f.state} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stub := `#!/bin/sh
+state="$FAKE_STATE"
+case "${1:-}" in
+  pair)
+    printf '%s\n' "${2:-}" > "$state/pair.relay"
+    printf '%s\n' "${3:-}" > "$state/pair.code"
+    printf '%s\n' pair >> "$state/calls"
+    if [ "${FAKE_PAIR_FAIL:-0}" = 1 ]; then
+      printf 'cannot pair with %s\n' "${3:-}" >&2
+      exit 1
+    fi
+    ;;
+  *)
+    printf '%s\n' runner >> "$state/calls"
+    printf '%s\n' "${NAVI_RUNNER_NAME:-}" > "$state/runner.name"
+    printf '%s\n' "${NAVI_HOME:-}" > "$state/runner.navi-home"
+    if [ -n "${NAVI_PAIR_CODE:-}" ]; then echo leaked > "$state/leaked-pair-code"; fi
+    trap 'exit 0' TERM INT
+    while true; do sleep 0.1; done
+    ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(f.bin, "navi-runner"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = f.run(t, nil, "stop")
+	})
+	return f
+}
+
+func (f *naviFixture) run(t *testing.T, extra map[string]string, args ...string) (string, error) {
+	t.Helper()
+	cmd := exec.Command(f.bash, append([]string{"dev-navi"}, args...)...)
+	env := []string{
+		"PATH=" + f.bin + ":/usr/bin:/bin:/usr/local/bin",
+		"HOME=" + f.home,
+		"FAKE_STATE=" + f.state,
+	}
+	for k, v := range extra {
+		env = append(env, k+"="+v)
+	}
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func (f *naviFixture) read(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func (f *naviFixture) waitRead(t *testing.T, path, want string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		b, err := os.ReadFile(path)
+		if err == nil && string(b) == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: got %q (%v), want %q", filepath.Base(path), b, err, want)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestDevNaviPairsStartsAndStops(t *testing.T) {
+	f := newNaviFixture(t)
+	const code = "SECRET-PAIR-CODE-xyz"
+	env := map[string]string{"SAFEPIT_SANDBOX_ID": "sb-one", "NAVI_PAIR_CODE": code}
+	out, err := f.run(t, env, "start")
+	if err != nil {
+		t.Fatalf("start: %v: %s", err, out)
+	}
+	if strings.Contains(out, code) {
+		t.Fatalf("start printed the pair code: %s", out)
+	}
+	if got := f.read(t, filepath.Join(f.state, "pair.code")); got != code+"\n" {
+		t.Fatalf("pair code argument: %q", got)
+	}
+	if got := f.read(t, filepath.Join(f.state, "pair.relay")); got != "https://navi.navitech.cloud\n" {
+		t.Fatalf("pair relay argument: %q", got)
+	}
+	naviHome := filepath.Join(f.home, ".navi")
+	if got := f.read(t, filepath.Join(naviHome, ".safepit-sandbox-id")); got != "sb-one\n" {
+		t.Fatalf("recorded sandbox id: %q", got)
+	}
+	f.waitRead(t, filepath.Join(f.state, "runner.name"), "safepit-sb-one\n")
+	if got := f.read(t, filepath.Join(f.state, "runner.navi-home")); got != naviHome+"\n" {
+		t.Fatalf("runner NAVI_HOME: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(f.state, "leaked-pair-code")); err == nil {
+		t.Fatal("navi-runner received NAVI_PAIR_CODE in its environment")
+	}
+	logPath := filepath.Join(naviHome, "runner.log")
+	if b, err := os.ReadFile(logPath); err == nil && strings.Contains(string(b), code) {
+		t.Fatalf("runner log contains the pair code: %s", b)
+	}
+
+	// A second start while the runner is up is idempotent and does not pair
+	// again, even when the pair code is still in the environment.
+	env["NAVI_PAIR_CODE"] = "SECOND-CODE-SHOULD-NOT-PAIR"
+	out, err = f.run(t, env, "start")
+	if err != nil || !strings.Contains(out, "already running") {
+		t.Fatalf("second start: %v: %s", err, out)
+	}
+	if got := f.read(t, filepath.Join(f.state, "pair.code")); got != code+"\n" {
+		t.Fatalf("second start paired again: %q", got)
+	}
+	if out, err := f.run(t, nil, "status"); err != nil || !strings.Contains(out, "navi up") {
+		t.Fatalf("status: %v: %s", err, out)
+	}
+	if out, err := f.run(t, nil, "logs", "20"); err != nil || strings.Contains(out, code) {
+		t.Fatalf("logs: %v: %s", err, out)
+	}
+	if out, err := f.run(t, nil, "stop"); err != nil {
+		t.Fatalf("stop: %v: %s", err, out)
+	}
+	if out, err := f.run(t, nil, "status"); err == nil || !strings.Contains(out, "navi down") {
+		t.Fatalf("status after stop: %v: %s", err, out)
+	}
+}
+
+func TestDevNaviKeepsCustomRunnerName(t *testing.T) {
+	f := newNaviFixture(t)
+	env := map[string]string{
+		"SAFEPIT_SANDBOX_ID": "sb-two",
+		"NAVI_PAIR_CODE":     "CODE-CUSTOM-NAME",
+		"NAVI_RUNNER_NAME":   "my-runner",
+		"NAVI_RELAY":         "https://relay.example.test",
+	}
+	if out, err := f.run(t, env, "start"); err != nil {
+		t.Fatalf("start: %v: %s", err, out)
+	}
+	f.waitRead(t, filepath.Join(f.state, "runner.name"), "my-runner\n")
+	if got := f.read(t, filepath.Join(f.state, "pair.relay")); got != "https://relay.example.test\n" {
+		t.Fatalf("custom relay: %q", got)
+	}
+}
+
+func TestDevNaviPairFailureDoesNotPrintTheCode(t *testing.T) {
+	f := newNaviFixture(t)
+	const code = "FAIL-SECRET-CODE-999"
+	env := map[string]string{
+		"SAFEPIT_SANDBOX_ID": "sb-fail",
+		"NAVI_PAIR_CODE":     code,
+		"FAKE_PAIR_FAIL":     "1",
+	}
+	out, err := f.run(t, env, "start")
+	if err == nil {
+		t.Fatalf("start succeeded although pairing failed: %s", out)
+	}
+	if strings.Contains(out, code) {
+		t.Fatalf("pair failure printed the code: %s", out)
+	}
+	if !strings.Contains(out, "[redacted]") {
+		t.Fatalf("pair failure was not shown: %s", out)
+	}
+	if _, err := os.Stat(filepath.Join(f.home, ".navi", ".safepit-sandbox-id")); err == nil {
+		t.Fatal("marker written after a failed pairing")
+	}
+}
+
+func TestDevNaviNotPairedIsCleanNoOp(t *testing.T) {
+	f := newNaviFixture(t)
+	out, err := f.run(t, map[string]string{"SAFEPIT_SANDBOX_ID": "sb-none"}, "start")
+	if err != nil {
+		t.Fatalf("start without pairing: %v: %s", err, out)
+	}
+	if !strings.Contains(out, "not paired") || !strings.Contains(out, "NAVI_PAIR_CODE") {
+		t.Fatalf("no helpful message: %s", out)
+	}
+	for _, name := range []string{"pair.code", "runner.name", "calls"} {
+		if _, err := os.Stat(filepath.Join(f.state, name)); err == nil {
+			t.Errorf("runner was invoked (%s)", name)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(f.home, ".navi", ".safepit-sandbox-id")); err == nil {
+		t.Error("marker written without pairing")
+	}
+}
+
+func TestDevNaviForkRefusesOldPairingAndRepairsWithFreshCode(t *testing.T) {
+	f := newNaviFixture(t)
+	const oldCode = "OLD-PAIR-CODE-111"
+	env := map[string]string{"SAFEPIT_SANDBOX_ID": "sb-old", "NAVI_PAIR_CODE": oldCode}
+	if out, err := f.run(t, env, "start"); err != nil {
+		t.Fatalf("old start: %v: %s", err, out)
+	}
+	f.waitRead(t, filepath.Join(f.state, "runner.name"), "safepit-sb-old\n")
+	naviHome := filepath.Join(f.home, ".navi")
+	if err := os.WriteFile(filepath.Join(naviHome, "config.json"), []byte(`{"old":"pairing"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A fork: another sandbox ID, no fresh pair code. The old runner stops,
+	// the old pairing files are wiped, and no runner starts with old creds.
+	forkEnv := map[string]string{"SAFEPIT_SANDBOX_ID": "sb-fork"}
+	out, err := f.run(t, forkEnv, "start")
+	if err != nil {
+		t.Fatalf("fork start without code: %v: %s", err, out)
+	}
+	if !strings.Contains(out, "refusing") || !strings.Contains(out, "sb-old") || !strings.Contains(out, "sb-fork") {
+		t.Fatalf("fork refusal message: %s", out)
+	}
+	if out, err := f.run(t, nil, "status"); err == nil || !strings.Contains(out, "navi down") {
+		t.Fatalf("old runner still up after fork refusal: %v: %s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(naviHome, "config.json")); err == nil {
+		t.Error("old pairing config survived the fork refusal")
+	}
+	if _, err := os.Stat(filepath.Join(f.state, "pair.code")); err != nil || f.read(t, filepath.Join(f.state, "pair.code")) != oldCode+"\n" {
+		t.Error("fork refusal paired without a code")
+	}
+	// Still the old runner name recorded, not a new runner.
+	if got := f.read(t, filepath.Join(f.state, "runner.name")); got != "safepit-sb-old\n" {
+		t.Errorf("runner name changed by refused start: %q", got)
+	}
+
+	// With a fresh pair code the fork pairs cleanly and starts with its own name.
+	const newCode = "NEW-PAIR-CODE-222"
+	forkEnv["NAVI_PAIR_CODE"] = newCode
+	out, err = f.run(t, forkEnv, "start")
+	if err != nil {
+		t.Fatalf("fork start with code: %v: %s", err, out)
+	}
+	if strings.Contains(out, newCode) || strings.Contains(out, oldCode) {
+		t.Fatalf("fork start printed a pair code: %s", out)
+	}
+	if got := f.read(t, filepath.Join(f.state, "pair.code")); got != newCode+"\n" {
+		t.Fatalf("new pair code: %q", got)
+	}
+	if got := f.read(t, filepath.Join(naviHome, ".safepit-sandbox-id")); got != "sb-fork\n" {
+		t.Fatalf("recorded fork id: %q", got)
+	}
+	f.waitRead(t, filepath.Join(f.state, "runner.name"), "safepit-sb-fork\n")
+	if _, err := os.Stat(filepath.Join(f.state, "leaked-pair-code")); err == nil {
+		t.Fatal("navi-runner received NAVI_PAIR_CODE in its environment")
+	}
+	if b, err := os.ReadFile(filepath.Join(naviHome, "runner.log")); err == nil {
+		if strings.Contains(string(b), oldCode) || strings.Contains(string(b), newCode) {
+			t.Fatalf("runner log contains a pair code: %s", b)
+		}
+	}
+}

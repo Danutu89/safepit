@@ -267,14 +267,14 @@ func startDevSSH(ctx context.Context, c *client.Client, id, identity string) err
 		return nil
 	case res.ExitCode == 127:
 		sb, gerr := c.GetSandbox(ctx, id)
-		if gerr == nil && (sb.Template == "coding-agent" || sb.Template == "desktop") {
+		if gerr == nil && (sb.Template == "coding-agent" || sb.Template == "desktop" || sb.Template == "navi") {
 			return fmt.Errorf("sandbox %s has no SSH server: the image of its template %s was built before SSH support; rebuild it (scripts/build-rootfs.sh) and create a new sandbox", id, sb.Template)
 		}
 		name := "its template"
 		if gerr == nil {
 			name = "its template " + sb.Template
 		}
-		return fmt.Errorf("sandbox %s has no SSH server: %s has no dev-ssh; use the coding-agent or desktop template", id, name)
+		return fmt.Errorf("sandbox %s has no SSH server: %s has no dev-ssh; use the coding-agent, desktop or navi template", id, name)
 	case res.TimedOut:
 		return fmt.Errorf("the SSH server of %s didn't start within %s", id, devSSHWait)
 	}

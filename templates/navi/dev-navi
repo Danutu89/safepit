@@ -1,0 +1,269 @@
+#!/bin/bash
+# Runs, pairs, starts and stops the Navi runner of this sandbox.
+#
+#   dev-navi start     pair with NAVI_PAIR_CODE if needed, then start the runner
+#   dev-navi stop      stop the supervisor and the runner
+#   dev-navi status    say whether the supervisor is running
+#   dev-navi logs [N]  print the last N lines of the runner log (default 100)
+#
+# Everything under the sandbox's Navi home runs as dev. When invoked as root,
+# as the guest start hook is, this script changes to dev before touching it;
+# root never reads, writes or signals through dev's paths.
+#
+# Pairing:
+#   NAVI_PAIR_CODE  one-time code from Navi; never logged or echoed
+#   NAVI_RELAY      Navi relay URL (default https://navi.navitech.cloud)
+#   NAVI_RUNNER_NAME  runner name (default safepit-<sandbox id>)
+#
+# Fork safety: the sandbox ID that was paired is kept in
+# ~/.navi/.safepit-sandbox-id. A sandbox with another ID (a fork) refuses to
+# reuse the old pairing; a fresh NAVI_PAIR_CODE clears the old state and pairs
+# this sandbox. Without a code the sandbox boots normally for manual use.
+set -euo pipefail
+umask 077
+
+self="$0"
+case "$self" in
+  /*) ;;
+  *) self="$(pwd)/$self" ;;
+esac
+bash_bin="${BASH:-/bin/bash}"
+user=dev
+
+if [ "$(id -u)" = 0 ]; then
+  id "$user" >/dev/null 2>&1 || { echo "dev-navi: no user $user in this sandbox" >&2; exit 1; }
+  exec setpriv --reuid "$user" --regid "$user" --init-groups \
+    env HOME=/home/dev USER=dev LOGNAME=dev NAVI_HOME=/home/dev/.navi \
+    "$bash_bin" "$self" "$@"
+fi
+
+export HOME="${HOME:-/home/dev}"
+export NAVI_HOME="${NAVI_HOME:-$HOME/.navi}"
+case ":$PATH:" in
+  *:/usr/local/bin:*) ;;
+  *) export PATH="$PATH:/usr/local/bin" ;;
+esac
+
+navi_dir="$NAVI_HOME"
+marker="$navi_dir/.safepit-sandbox-id"
+pidfile="$navi_dir/runner.pid"
+logfile="$navi_dir/runner.log"
+lockdir="$navi_dir/.start.lock"
+
+die() { echo "dev-navi: $*" >&2; exit 1; }
+
+ensure_home() {
+  mkdir -p -m 700 "$navi_dir"
+  chmod 700 "$navi_dir"
+}
+
+read_marker() {
+  [ -f "$marker" ] || return 0
+  head -n 1 "$marker" 2>/dev/null || true
+}
+
+read_pid() {
+  local p
+  [ -s "$pidfile" ] || return 1
+  p="$(cat "$pidfile" 2>/dev/null)" || return 1
+  [[ "$p" =~ ^[1-9][0-9]*$ ]] || return 1
+  printf '%s\n' "$p"
+}
+
+pid_alive() {
+  local p
+  p="$(read_pid 2>/dev/null || true)"
+  [ -n "$p" ] && kill -0 "$p" 2>/dev/null
+}
+
+stop_runner() {
+  local p i
+  p="$(read_pid 2>/dev/null || true)"
+  if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+    kill -TERM "$p" 2>/dev/null || true
+    i=0
+    while kill -0 "$p" 2>/dev/null && [ "$i" -lt 50 ]; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+    if kill -0 "$p" 2>/dev/null; then
+      kill -KILL "$p" 2>/dev/null || true
+    fi
+  fi
+  rm -f "$pidfile"
+}
+
+# wipe_state removes the old pairing config and marker; the log and the lock
+# stay where they are.
+wipe_state() {
+  local p
+  shopt -s dotglob nullglob
+  for p in "$navi_dir"/*; do
+    case "${p##*/}" in
+      runner.log | .start.lock) ;;
+      *) rm -rf -- "$p" ;;
+    esac
+  done
+  shopt -u dotglob nullglob
+}
+
+lock_acquire() {
+  ensure_home
+  local i p
+  i=0
+  while [ "$i" -lt 100 ]; do
+    if mkdir "$lockdir" 2>/dev/null; then
+      printf '%s\n' "$$" > "$lockdir/pid"
+      trap 'rm -rf "$lockdir"' EXIT
+      return 0
+    fi
+    p="$(cat "$lockdir/pid" 2>/dev/null || true)"
+    if [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null; then
+      rm -rf "$lockdir"
+      continue
+    fi
+    sleep 0.05
+    i=$((i + 1))
+  done
+  die "another dev-navi is starting or stopping"
+}
+
+pair() {
+  local relay tmp out
+  relay="${NAVI_RELAY:-https://navi.navitech.cloud}"
+  tmp="$navi_dir/.pair.$$"
+  : > "$tmp"
+  if ! NAVI_NO_HINTS=1 navi-runner pair "$relay" "$NAVI_PAIR_CODE" >"$tmp" 2>&1; then
+    out="$(cat "$tmp" 2>/dev/null || true)"
+    rm -f "$tmp"
+    if [ -n "${NAVI_PAIR_CODE:-}" ]; then
+      out="${out//"$NAVI_PAIR_CODE"/[redacted]}"
+    fi
+    if [ -n "$out" ]; then printf '%s\n' "$out" >&2; fi
+    die "pairing failed"
+  fi
+  rm -f "$tmp"
+  printf '%s\n' "$sandbox_id" > "$marker.tmp.$$"
+  chmod 600 "$marker.tmp.$$"
+  mv -f "$marker.tmp.$$" "$marker"
+}
+
+start_supervisor() {
+  : >> "$logfile"
+  rm -f "$pidfile"
+  if command -v setsid >/dev/null 2>&1; then
+    env -u NAVI_PAIR_CODE setsid -f "$bash_bin" "$self" supervise >>"$logfile" 2>&1 </dev/null ||
+      die "could not start the Navi runner"
+  else
+    env -u NAVI_PAIR_CODE nohup "$bash_bin" "$self" supervise >>"$logfile" 2>&1 </dev/null &
+  fi
+  local i
+  i=0
+  while [ "$i" -lt 100 ]; do
+    if pid_alive; then return 0; fi
+    sleep 0.05
+    i=$((i + 1))
+  done
+  die "the Navi runner did not start; see $logfile"
+}
+
+case "${1:-}" in
+  supervise)
+    ensure_home
+    printf '%s\n' "$$" > "$pidfile"
+    child=""
+    on_term() {
+      trap - TERM INT
+      if [ -n "$child" ]; then
+        kill -TERM "$child" 2>/dev/null || true
+        wait "$child" 2>/dev/null || true
+      fi
+      rm -f "$pidfile"
+      exit 0
+    }
+    trap on_term TERM INT
+    while true; do
+      env -u NAVI_PAIR_CODE navi-runner >>"$logfile" 2>&1 &
+      child=$!
+      status=0
+      wait "$child" || status=$?
+      child=""
+      printf '%s navi-runner exited with status %s; restarting\n' \
+        "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$status" >>"$logfile"
+      sleep 1 &
+      child=$!
+      wait "$child" 2>/dev/null || true
+      child=""
+    done
+    ;;
+  start)
+    lock_acquire
+    ensure_home
+    sandbox_id="${SBX_SANDBOX_ID:-${SAFEPIT_SANDBOX_ID:-}}"
+    marker_id="$(read_marker)"
+    if [ -z "$sandbox_id" ]; then
+      sandbox_id="$marker_id"
+    fi
+
+    if [ -z "$marker_id" ]; then
+      stop_runner
+      if [ -z "${NAVI_PAIR_CODE:-}" ]; then
+        wipe_state
+        ensure_home
+        echo "dev-navi: not paired: create the sandbox with NAVI_PAIR_CODE set (sp create --template navi -e NAVI_PAIR_CODE=...)" >&2
+        exit 0
+      fi
+      if [ -z "$sandbox_id" ]; then
+        die "NAVI_PAIR_CODE is set but there is no sandbox ID in the environment"
+      fi
+      wipe_state
+      ensure_home
+      pair
+      marker_id="$sandbox_id"
+    elif [ -n "$sandbox_id" ] && [ "$marker_id" != "$sandbox_id" ]; then
+      old="$marker_id"
+      stop_runner
+      if [ -z "${NAVI_PAIR_CODE:-}" ]; then
+        wipe_state
+        ensure_home
+        echo "dev-navi: refusing to start with the pairing of sandbox $old from another sandbox (this is $sandbox_id): pass a fresh NAVI_PAIR_CODE to pair this sandbox" >&2
+        exit 0
+      fi
+      wipe_state
+      ensure_home
+      pair
+      marker_id="$sandbox_id"
+    elif pid_alive; then
+      echo "navi already running (pid $(read_pid))"
+      exit 0
+    fi
+
+    if [ -z "${NAVI_RUNNER_NAME:-}" ] && [ -n "$sandbox_id" ]; then
+      export NAVI_RUNNER_NAME="safepit-$sandbox_id"
+    fi
+    start_supervisor
+    ;;
+  stop)
+    stop_runner
+    ;;
+  status)
+    if pid_alive; then
+      echo "navi up   pid $(read_pid)"
+    else
+      echo "navi down"
+      exit 1
+    fi
+    ;;
+  logs)
+    [ -f "$logfile" ] || { echo "dev-navi: no log yet at $logfile" >&2; exit 1; }
+    lines="${2:-100}"
+    case "$lines" in
+      '' | *[!0-9]*) die "logs: want a line count" ;;
+    esac
+    tail -n "$lines" "$logfile"
+    ;;
+  *)
+    echo "usage: dev-navi start|stop|status|logs [N]" >&2
+    exit 2
+    ;;
+esac

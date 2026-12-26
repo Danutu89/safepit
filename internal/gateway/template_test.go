@@ -183,3 +183,27 @@ func TestDesktopTemplate(t *testing.T) {
 		t.Errorf("the refusal doesn't say why: %s", body)
 	}
 }
+
+func TestNaviTemplate(t *testing.T) {
+	st := store.NewMemory()
+	s, n := policyServer(t, st, nil)
+	seeded, err := st.GetTemplate(t.Context(), "navi")
+	if err != nil || seeded.ID != "navi" || seeded.Name != "navi" || seeded.VCPUs != 4 || seeded.MemoryMiB != 8192 {
+		t.Fatalf("seeded navi template: %+v %v", seeded, err)
+	}
+	for _, c := range []struct {
+		body             string
+		vcpus, mem, disk int
+	}{
+		{`{"template":"navi"}`, 4, 8192, 40960},
+		{`{"template":"navi","vcpus":6,"memory_mib":12288,"disk_mib":65536}`, 6, 12288, 65536},
+	} {
+		s.want(http.StatusCreated, "a", http.MethodPost, "/v1/sandboxes", c.body)
+		n.mu.Lock()
+		got := n.last
+		n.mu.Unlock()
+		if got.VCPUs != c.vcpus || got.MemoryMiB != c.mem || got.DiskMiB != c.disk {
+			t.Errorf("%s: node got %d vCPU, %d MiB, disk %d", c.body, got.VCPUs, got.MemoryMiB, got.DiskMiB)
+		}
+	}
+}

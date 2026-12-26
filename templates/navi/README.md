@@ -1,0 +1,82 @@
+# `navi` template
+
+A Linux sandbox with the Navi runner (`navi-runner`), the five coding agents, Node, Python, Go, Postgres, Redis, Docker (Firecracker only), Google Chrome, Bun, GitHub CLI, and SSH as `dev`.
+
+## Start a sandbox
+
+```bash
+sp connect you@your-server
+id=$(sp create --template navi --allow '*' -e NAVI_PAIR_CODE=<CODE>)
+```
+
+`NAVI_PAIR_CODE` is the one-time pairing code from Navi. Optional `-e` values:
+
+| Variable | Meaning |
+| --- | --- |
+| `NAVI_PAIR_CODE` | Pairs the runner with Navi (never logged or echoed by the template) |
+| `NAVI_RUNNER_NAME` | Runner name; default `safepit-<SAFEPIT_SANDBOX_ID>` |
+| `NAVI_RELAY` | Navi relay URL; default `https://navi.navitech.cloud` |
+
+`sp create` also accepts `--agent-auth`, `--vcpus`, `--memory`, and `--disk`.
+
+## What is in it
+
+| Component | Details |
+| --- | --- |
+| Navi | `navi-runner` in `/usr/local/bin/navi-runner`, started as `dev` by `dev-navi` |
+| Agents | Claude Code 2.1.357, Codex 0.180.0, Gemini CLI 0.74.1, OpenCode 1.19.6, Antigravity CLI (`agy`) 1.6.3 |
+| Languages | Node 24, Python 3.13 (`pip`, `venv`), Go 1.27, Bun 1.4.3, gcc, make |
+| Browser | Google Chrome stable (`/usr/bin/google-chrome-stable`, also `google-chrome`) |
+| Tools | GitHub CLI (`gh`), git, ripgrep, jq, curl, ssh client |
+| SSH | `sshd` on `127.0.0.1:22` for editors as `dev` ([`coding-agent`](../coding-agent/README.md#ssh)) |
+| Databases | Postgres 17, Redis (`dev-services start`) |
+| Containers | Docker Engine 29.10, Buildx 0.39, Compose 5.8 (`dev-docker start`; Firecracker only) |
+| Default size | 4 vCPUs, 8 GiB RAM, 40 GiB disk (override with `--vcpus`, `--memory`, `--disk`); 16G sparse ext4 image |
+
+## How Navi starts
+
+1. After the sandbox gets its merged guest environment (proxy variables, `SAFEPIT_SANDBOX_ID`, and the `-e` variables), the guest agent runs the executable hooks in `/etc/safepit/start.d` once, in lexicographic order, in the background. A template snapshot stays locked and runs no hooks; a sandbox made from it runs them once it gets its identity.
+2. `/etc/safepit/start.d/10-navi` runs `dev-navi start` as `dev`.
+3. If `/home/dev/.navi` is not paired yet, `dev-navi` runs `NAVI_NO_HINTS=1 navi-runner pair "${NAVI_RELAY:-https://navi.navitech.cloud}" "$NAVI_PAIR_CODE"`, records the sandbox ID in `/home/dev/.navi/.safepit-sandbox-id`, and starts the runner in a small supervised background loop. Logs go to `/home/dev/.navi/runner.log`, the supervisor PID to `/home/dev/.navi/runner.pid`. `NAVI_PAIR_CODE` is removed from the runner's environment before it is started.
+4. Without `NAVI_PAIR_CODE` (and not paired), `dev-navi start` prints a hint and exits cleanly, so the sandbox still boots for manual SSH use.
+
+### Fork safety
+
+A fork starts as a copy of its source, including `/home/dev/.navi`. If the recorded sandbox ID differs from the fork's `SAFEPIT_SANDBOX_ID`, `dev-navi` stops the copied runner, wipes the old pairing state, and refuses to start with the old credentials. Pass a fresh `NAVI_PAIR_CODE` to the fork to pair it cleanly. The runner itself is never given `NAVI_PAIR_CODE` in its environment.
+
+## Manage the runner
+
+Run as `dev` (or `sp exec` as root, which switches to `dev`):
+
+```bash
+dev-navi status
+dev-navi logs 100
+dev-navi stop
+dev-navi start
+```
+
+## Network and keys
+
+The sandbox has no network interface. Commands receive `HTTP_PROXY` and `HTTPS_PROXY` pointing at the local egress forwarder, governed by the sandbox allowlist. `--allow '*'` allows general web access, including Chrome and Navi; restrict it to the hosts you need when possible. The per-sandbox egress CA is written to `/etc/safepit/ca.pem` and the system trust store; Chrome gets it through `/etc/opt/chrome/policies/managed/safepit-egress.json`.
+
+Docker uses the same proxy configuration as [`docker`](../docker/README.md#network-and-keys); `docker compose` adds project service names to `NO_PROXY`.
+
+## Limits
+
+- Built for Firecracker: Docker works only on Firecracker, and the template has not been booted on gVisor.
+- No prebuilt image is distributed: Chrome, Claude Code, and Antigravity CLI have their own redistribution terms. Build it locally with `VENDOR_AGENTS=1` (default) or `VENDOR_AGENTS=0` for a release image whose server installs the vendor agents.
+- Navi credentials live on the sandbox disk, which is included in snapshots and forks; fork detection above prevents a fork from reusing its source's pairing without a fresh code.
+- Run `scripts/agent-probe` after updating agent versions, as for [`coding-agent`](../coding-agent/README.md).
+
+## Build it
+
+```bash
+make rootfs ARCH=amd64 TEMPLATE=navi              # ext4, for Firecracker (16G sparse)
+make rootfs ARCH=amd64 TEMPLATE=navi FORMAT=tar   # tar, for gVisor (untested)
+```
+
+Install it on each node as in [templates/README.md](../README.md#building-a-rootfs). `scripts/build-rootfs.sh` passes `VENDOR_AGENTS` to the image, accepts `NAVI_RUNNER_BASE` as a Docker build arg, and verifies the runner download against its `.sha256`.
+
+## Status
+
+⬜ Not built or booted yet in this change. The Go unit tests cover the generic start-hook runner (`internal/guest`), the `dev-navi` script with a stub `navi-runner` (`templates/navi/dev_navi_test.go`), the gateway's `navi` defaults and overrides, and `sp tunnel --ssh` accepting the template. The Docker image build, a real `navi-runner` pairing, Chrome, Docker, gVisor, and bare-metal KVM Firecracker have not been run yet.

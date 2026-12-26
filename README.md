@@ -113,6 +113,7 @@ A template is what a sandbox starts from. `sp code` uses `coding-agent`; for the
 | [`coding-agent`](./templates/coding-agent/README.md) | Claude Code, Codex, Gemini CLI, OpenCode, Antigravity, Node, Python, Go, Postgres, Redis, SSH | 2 vCPUs, 2 GiB | 🟡 |
 | [`desktop`](./templates/desktop/README.md) | Ubuntu with a desktop in the browser, Chrome, VS Code, the same agents | 4 vCPUs, 8 GiB | 🟡 |
 | [`docker`](./templates/docker/README.md) | Docker Engine and Compose; needs Firecracker | 2 vCPUs, 4 GiB | 🟡 |
+| [`navi`](./templates/navi/README.md) | Navi runner, coding agents, Chrome, Docker, Bun, GitHub CLI, SSH | 4 vCPUs, 8 GiB | ⬜ |
 | [`playwright`](./templates/playwright/README.md) | Headless Chromium and Playwright | — | ⬜ |
 | [`android-apksim`](./templates/android-apksim/README.md) | Runs Android apps without an emulator | — | ⬜ |
 
