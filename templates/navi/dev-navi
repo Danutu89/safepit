@@ -46,8 +46,10 @@ esac
 
 navi_dir="$NAVI_HOME"
 marker="$navi_dir/.safepit-sandbox-id"
-pidfile="$navi_dir/runner.pid"
+# Not runner.pid: that one is the runner's own, with its own PID.
+pidfile="$navi_dir/supervisor.pid"
 logfile="$navi_dir/runner.log"
+startfile="$navi_dir/.runner-started"
 lockdir="$navi_dir/.start.lock"
 
 die() { echo "dev-navi: $*" >&2; exit 1; }
@@ -172,8 +174,10 @@ case "${1:-}" in
     ensure_home
     printf '%s\n' "$$" > "$pidfile"
     child=""
+    watcher=""
     on_term() {
       trap - TERM INT
+      if [ -n "$watcher" ]; then kill "$watcher" 2>/dev/null || true; fi
       if [ -n "$child" ]; then
         kill -TERM "$child" 2>/dev/null || true
         wait "$child" 2>/dev/null || true
@@ -183,10 +187,25 @@ case "${1:-}" in
     }
     trap on_term TERM INT
     while true; do
-      env -u NAVI_PAIR_CODE navi-runner >>"$logfile" 2>&1 &
+      : > "$startfile"
+      env -u NAVI_PAIR_CODE navi-runner serve >>"$logfile" 2>&1 &
       child=$!
+      # An update replaces the runner's file and leaves the restart to a service
+      # manager. SIGUSR2 is the runner's "restart once no turn runs".
+      (
+        bin="$(command -v navi-runner)"
+        while sleep 2; do
+          if [ "$bin" -nt "$startfile" ]; then
+            kill -USR2 "$child" 2>/dev/null || true
+            exit 0
+          fi
+        done
+      ) &
+      watcher=$!
       status=0
       wait "$child" || status=$?
+      kill "$watcher" 2>/dev/null || true
+      watcher=""
       child=""
       printf '%s navi-runner exited with status %s; restarting\n' \
         "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$status" >>"$logfile"

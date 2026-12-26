@@ -115,24 +115,6 @@ RUN set -eu; \
     rm -rf /tmp/bun.zip /tmp/bun; \
     /usr/local/bin/bun --version
 
-# navi-runner, pinned by the sha256 published beside it.
-RUN set -eu; \
-    case "$GUEST_ARCH" in \
-      amd64) arch=x64 ;; \
-      arm64) arch=arm64 ;; \
-      *) echo "navi-runner: no build for $GUEST_ARCH" >&2; exit 1 ;; \
-    esac; \
-    base="${NAVI_RUNNER_BASE%/}"; \
-    url="$base/navi-runner-linux-$arch"; \
-    curl -fsSL --retry 3 -o /tmp/navi-runner "$url"; \
-    curl -fsSL --retry 3 -o /tmp/navi-runner.sha256 "$url.sha256"; \
-    sum="$(awk 'NR == 1 { print $1 }' /tmp/navi-runner.sha256)"; \
-    case "$sum" in *[!0-9a-f]*) echo "navi-runner: bad sha256 file" >&2; exit 1 ;; esac; \
-    [ "${#sum}" -eq 64 ] || { echo "navi-runner: bad sha256 file" >&2; exit 1; }; \
-    echo "$sum  /tmp/navi-runner" | sha256sum -c -; \
-    install -m 0755 /tmp/navi-runner /usr/local/bin/navi-runner; \
-    rm -f /tmp/navi-runner /tmp/navi-runner.sha256
-
 # NSS, which Chrome and other apps use, has its own list of authorities built
 # in. This one reads the system trust store, where the guest agent puts the
 # sandbox's CA.
@@ -147,6 +129,27 @@ RUN lib="/usr/lib/$(uname -m)-linux-gnu" \
 RUN userdel -r node 2>/dev/null || true; \
     useradd --create-home --uid 1000 --shell /bin/bash --groups docker,tty dev \
  && usermod -p '*' dev
+
+# navi-runner, pinned by the sha256 published beside it. In dev's home: it runs as
+# dev and replaces its own file when Navi asks it to update.
+RUN set -eu; \
+    case "$GUEST_ARCH" in \
+      amd64) arch=x64 ;; \
+      arm64) arch=arm64 ;; \
+      *) echo "navi-runner: no build for $GUEST_ARCH" >&2; exit 1 ;; \
+    esac; \
+    base="${NAVI_RUNNER_BASE%/}"; \
+    url="$base/navi-runner-linux-$arch"; \
+    curl -fsSL --retry 3 -o /tmp/navi-runner "$url"; \
+    curl -fsSL --retry 3 -o /tmp/navi-runner.sha256 "$url.sha256"; \
+    sum="$(awk 'NR == 1 { print $1 }' /tmp/navi-runner.sha256)"; \
+    case "$sum" in *[!0-9a-f]*) echo "navi-runner: bad sha256 file" >&2; exit 1 ;; esac; \
+    [ "${#sum}" -eq 64 ] || { echo "navi-runner: bad sha256 file" >&2; exit 1; }; \
+    echo "$sum  /tmp/navi-runner" | sha256sum -c -; \
+    install -d -o dev -g dev /home/dev/.local /home/dev/.local/bin; \
+    install -m 0755 -o dev -g dev /tmp/navi-runner /home/dev/.local/bin/navi-runner; \
+    ln -s /home/dev/.local/bin/navi-runner /usr/local/bin/navi-runner; \
+    rm -f /tmp/navi-runner /tmp/navi-runner.sha256
 
 # Claude Code starts without its first-run screens, and takes
 # --dangerously-skip-permissions from root, the user of `sp exec`. The settings

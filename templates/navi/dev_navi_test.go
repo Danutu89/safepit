@@ -51,10 +51,12 @@ case "${1:-}" in
     ;;
   *)
     printf '%s\n' runner >> "$state/calls"
+    echo "$$" > "$NAVI_HOME/runner.pid" # as the real one does
     printf '%s\n' "${NAVI_RUNNER_NAME:-}" > "$state/runner.name"
     printf '%s\n' "${NAVI_HOME:-}" > "$state/runner.navi-home"
     if [ -n "${NAVI_PAIR_CODE:-}" ]; then echo leaked > "$state/leaked-pair-code"; fi
     trap 'exit 0' TERM INT
+    trap 'echo usr2 >> "$state/calls"; exit 0' USR2
     while true; do sleep 0.1; done
     ;;
 esac
@@ -159,6 +161,11 @@ func TestDevNaviPairsStartsAndStops(t *testing.T) {
 	}
 	if out, err := f.run(t, nil, "stop"); err != nil {
 		t.Fatalf("stop: %v: %s", err, out)
+	}
+	calls := f.read(t, filepath.Join(f.state, "calls"))
+	time.Sleep(1500 * time.Millisecond) // a supervisor left behind restarts it after 1 s
+	if got := f.read(t, filepath.Join(f.state, "calls")); got != calls {
+		t.Fatalf("the runner came back after stop: %q", got)
 	}
 	if out, err := f.run(t, nil, "status"); err == nil || !strings.Contains(out, "navi down") {
 		t.Fatalf("status after stop: %v: %s", err, out)
@@ -284,5 +291,30 @@ func TestDevNaviForkRefusesOldPairingAndRepairsWithFreshCode(t *testing.T) {
 		if strings.Contains(string(b), oldCode) || strings.Contains(string(b), newCode) {
 			t.Fatalf("runner log contains a pair code: %s", b)
 		}
+	}
+}
+
+func TestDevNaviRestartsAnUpdatedRunner(t *testing.T) {
+	f := newNaviFixture(t)
+	if out, err := f.run(t, map[string]string{"SAFEPIT_SANDBOX_ID": "sb-up", "NAVI_PAIR_CODE": "CODE"}, "start"); err != nil {
+		t.Fatalf("start: %v: %s", err, out)
+	}
+	calls := filepath.Join(f.state, "calls")
+	f.waitRead(t, calls, "pair\nrunner\n")
+	// As the runner's update does: a new file moved over the old one.
+	bin := filepath.Join(f.bin, "navi-runner")
+	if err := os.WriteFile(bin+".new", []byte(f.read(t, bin)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	later := time.Now().Add(time.Second)
+	if err := os.Chtimes(bin+".new", later, later); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(bin+".new", bin); err != nil {
+		t.Fatal(err)
+	}
+	f.waitRead(t, calls, "pair\nrunner\nusr2\nrunner\n")
+	if out, err := f.run(t, nil, "status"); err != nil {
+		t.Fatalf("status: %v: %s", err, out)
 	}
 }
