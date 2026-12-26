@@ -168,6 +168,9 @@ build_with_docker() {
   if [[ ( "$TEMPLATE" == coding-agent || "$TEMPLATE" == navi ) && -n "${VENDOR_AGENTS:-}" ]]; then
     args+=(--build-arg "VENDOR_AGENTS=${VENDOR_AGENTS}")
   fi
+  if [[ "$TEMPLATE" == navi && -n "${NAVI_RUNNER_BASE:-}" ]]; then
+    args+=(--build-arg "NAVI_RUNNER_BASE=${NAVI_RUNNER_BASE}")
+  fi
   echo "==> docker build ${IMAGE} (linux/${ARCH})"
   docker build \
     --platform "linux/${ARCH}" \
