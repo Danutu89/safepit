@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/runtime"
@@ -142,7 +143,9 @@ func TestRealFirecrackerRunningSurvivesItsNode(t *testing.T) {
 					t.Fatal(err)
 				}
 				vmms = append(vmms, r.VM.PID)
-				hibernate(t, n, id)
+			}
+			for _, id := range []string{"kept", "paused"} {
+				hibernateReal(t, n, id)
 			}
 			if left, err := n.records.listRunning(); err != nil || len(left) > 0 {
 				t.Errorf("running records of hibernated sandboxes: %v %v", left, err)
@@ -164,5 +167,24 @@ func TestRealFirecrackerRunningSurvivesItsNode(t *testing.T) {
 			}
 			guestSays(t, p, "echo awake", "awake\n")
 		})
+	}
+}
+
+// hibernateReal pauses id and runs the reaper until it hibernated: a tick may
+// come before the node's HibernateAfter, or while a request is still open.
+func hibernateReal(t *testing.T, n *Node, id string) {
+	t.Helper()
+	if _, err := n.Pause(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		n.reap(t.Context())
+		if s, err := n.Get(id); err == nil && s.State == proto.StateHibernated {
+			return
+		}
+		if time.Now().After(deadline) {
+			s, err := n.Get(id)
+			t.Fatalf("%s was not hibernated: %+v %v", id, s, err)
+		}
 	}
 }
