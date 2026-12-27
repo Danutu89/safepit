@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -165,6 +166,26 @@ func TestALogThatJustEndedStays(t *testing.T) {
 		if !x.exists(pid) {
 			t.Errorf("the log of %d is gone right after its end", pid)
 		}
+	}
+}
+
+// The tests look at the logs next to the agent's own loop.
+func TestTwoLooksAtTheLogs(t *testing.T) {
+	x := newLogFixture(t, logLimits{size: 1 << 20, keep: 1 << 19, finished: 1, grace: time.Hour})
+	pid := x.start("sleep 60")
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 50 {
+				x.s.checkLogs()
+			}
+		}()
+	}
+	wg.Wait()
+	if !x.exists(pid) {
+		t.Error("the log of a running process is gone")
 	}
 }
 

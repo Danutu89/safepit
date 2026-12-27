@@ -123,6 +123,7 @@ type Server struct {
 
 	logLimits    logLimits     // set before the first background process
 	watchingLogs bool          // under mu
+	checkingLogs sync.Mutex    // held by checkLogs, before mu
 	logStarted   chan struct{} // there is another log to watch
 	stopLogs     chan struct{} // closed by Close
 	closeOnce    sync.Once
