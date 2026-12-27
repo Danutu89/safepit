@@ -62,8 +62,7 @@ A create, a fork and every heartbeat of a node used to read the sandboxes of all
 | create, 1000 | 12.6 | 4.34 |
 | create, 10,000 | 93.0 | 5.11 |
 | finding a sandbox's blobs among 1000 snapshots | 13.7 | 0.016 |
-
-| a list of one's own 10,000 | 145 | 145 (unchanged: everything, as before) |
+| a list of one's own 10,000, everything at once | 145 | 151 (same query as before) |
 | a page of 100 of them | none | 1.7 |
 
 The row about blobs is `go test -bench Disk/List ./internal/snapshot`. A destroy, and a fork through the snapshot store, look for a sandbox's blobs. The disk store went through all of its files for that, and now starts at the directory of the sandbox.
