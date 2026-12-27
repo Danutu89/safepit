@@ -31,6 +31,7 @@ func onPostgres(o *options) bool { return o.postgres != "" }
 func allGroups() []group {
 	return []group{
 		{name: "life", run: lifecycle},
+		{name: "warm", run: warmCreates, optional: onPostgres},
 		{name: "exec", run: execs},
 		{name: "files", run: files, optional: onPostgres},
 		{name: "hibernate", run: hibernation, optional: onPostgres, setup: func(_ *bench, c *serveConfig) error {
@@ -173,6 +174,107 @@ func lifecycle(ctx context.Context, b *bench) error {
 		return b.execTrue(ctx, ids[i])
 	})
 	return parallel(n, func(i int) error { return b.c.DeleteSandbox(ctx, ids[i]) })
+}
+
+// warmBurst is how many sandboxes are asked for at once in warm/create-c10,
+// on every machine: the number is in the name.
+const warmBurst = 10
+
+// warmCreates: creates on a server that has run for a while. A group starts on
+// an empty data directory, so on Firecracker the creates of "life" boot, or
+// share the machine with the build of the template's snapshot. Here they start
+// once the snapshot is there, and one that booted anyway is an error.
+func warmCreates(ctx context.Context, b *bench) error {
+	if err := b.awaitTemplate(ctx); err != nil {
+		return err
+	}
+	burst := func(name string, times, callers int) error {
+		t := b.tally(name)
+		defer t.done()
+		for range times {
+			ids := make([]string, warmBurst)
+			t.around(func() (samples []time.Duration, failed int, first error) {
+				took := make([]time.Duration, warmBurst)
+				errs := make([]error, warmBurst)
+				create := func(i int) {
+					start := time.Now()
+					ids[i], errs[i] = b.create(ctx, nil)
+					took[i] = time.Since(start)
+				}
+				if callers == 1 {
+					for i := range warmBurst {
+						create(i)
+					}
+				} else {
+					_ = parallel(warmBurst, func(i int) error { create(i); return nil })
+				}
+				for i, err := range errs {
+					if err == nil {
+						samples = append(samples, took[i])
+					} else if failed++; first == nil {
+						first = err
+					}
+				}
+				return samples, failed, first
+			})
+			for _, id := range ids {
+				if id == "" {
+					continue
+				}
+				restored, err := b.restored(ctx, id)
+				if err == nil && !restored {
+					err = errors.New("a sandbox booted instead of using the template's snapshot")
+				}
+				if err != nil {
+					t.failed++
+					if t.first == nil {
+						t.first = err
+					}
+				}
+				if err := b.c.DeleteSandbox(ctx, id); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	if err := burst("create", 1, 1); err != nil {
+		return err
+	}
+	return burst(fmt.Sprintf("create-c%d", warmBurst), 2, warmBurst)
+}
+
+// awaitTemplate creates sandboxes until one comes from a template snapshot: the
+// first of a size has the node make it, in the background.
+func (b *bench) awaitTemplate(ctx context.Context) error {
+	for limit := time.Now().Add(3 * time.Minute); ; {
+		id, err := b.create(ctx, nil)
+		if err != nil {
+			return err
+		}
+		restored, err := b.restored(ctx, id)
+		if err := errors.Join(err, b.c.DeleteSandbox(ctx, id)); err != nil || restored {
+			return err
+		}
+		if time.Now().After(limit) {
+			return errors.New("no template snapshot after 3 minutes")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// restored reports whether a sandbox started without a boot. Only Firecracker
+// boots: elsewhere it is always true.
+func (b *bench) restored(ctx context.Context, id string) (bool, error) {
+	if b.opts.runtime != "firecracker" {
+		return true, nil
+	}
+	res, err := b.exec(ctx, id, proto.ExecRequest{Cmd: []string{"cat", "/proc/cmdline"}})
+	return strings.Contains(res.Stdout, "safepit.template=1"), err
 }
 
 // execs: commands in a sandbox that runs.

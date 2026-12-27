@@ -333,6 +333,7 @@ The table below lists every benchmark group. `✔` marks the groups that run by 
 | group | what it does | local | gVisor | Firecracker | with Postgres |
 |---|---|---|---|---|---|
 | `life` | create, first command, pause, resume, destroy, memory of an idle sandbox | ✔ | ✔ | ✔ | ✔ |
+| `warm` | 10 creates one after another, then 10 at once, on a server that already has the snapshot of the template; a sandbox that booted counts as an error | ✔ | ✔ | ✔ | |
 | `exec` | `true` at 1/10/100 callers, first byte of a stream, 8 MiB of output | ✔ | ✔ | ✔ | ✔ |
 | `files` | write and read 1 KiB, 1 MiB, 64 MiB | ✔ | ✔ | ✔ | |
 | `hibernate` | pause+hibernate and wake, empty and with 100 MB of data | ✔ | ✔ | ✔ | |
@@ -341,6 +342,8 @@ The table below lists every benchmark group. `✔` marks the groups that run by 
 | `egress` | direct, tunnelled and intercepted HTTPS, new and kept connections | ✔ | ✔ | ✔ | |
 | `control` | get, list and create with 10 to 10,000 sandboxes in the database | ✔ | by name | by name | ✔ |
 | `tunnel`, `direct` | gateway and node as two processes, `sp join` or `--advertise-url` | ✔ | by name | by name | |
+
+A group starts its server on an empty data directory. On Firecracker, the creates of `life` therefore boot, or share the machine with the build of the template's snapshot. `warm` waits for that snapshot first, so its numbers are those of a server that has run for a while.
 
 How reports and comparisons work:
 
