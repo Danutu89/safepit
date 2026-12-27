@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -160,6 +161,22 @@ func (f *fakeS3) before(hook func(method, key string)) {
 	f.hook = hook
 }
 
+// atStep runs do before request number step reaches the bucket, once, and says
+// whether it came to that. Requests come in parallel.
+func (f *fakeS3) atStep(step int, do func()) (ran *atomic.Bool) {
+	var n atomic.Int64
+	ran = new(atomic.Bool)
+	f.before(func(string, string) {
+		if n.Add(1)-1 != int64(step) {
+			return
+		}
+		ran.Store(true)
+		f.before(nil)
+		do()
+	})
+	return ran
+}
+
 // A node starts to use the image at every point of a prune: whoever comes
 // second gives way, and the node's snapshot restores.
 func TestPruneBasesAgainstANodeAtEveryStep(t *testing.T) {
@@ -169,20 +186,12 @@ func TestPruneBasesAgainstANodeAtEveryStep(t *testing.T) {
 		x.f.age("", 7*24*time.Hour)
 		ageMarks(x.s, 7*24*time.Hour)
 
-		n, ran := 0, false
-		x.f.before(func(method, key string) {
-			if n++; n-1 != step || ran {
-				return
-			}
-			ran = true
-			x.f.before(nil)
-			x.snapshot(t, x.s, "late")
-		})
+		ran := x.f.atStep(step, func() { x.snapshot(t, x.s, "late") })
 		if _, err := newBlockS3(t, x.f).PruneBases(context.Background(), PruneOptions{OlderThan: 48 * time.Hour, Delete: true}); err != nil {
 			t.Fatalf("step %d: %v", step, err)
 		}
 		x.f.before(nil)
-		if !ran {
+		if !ran.Load() {
 			if step < 8 {
 				t.Fatalf("a prune took only %d requests", step)
 			}
@@ -207,20 +216,14 @@ func TestANodeAgainstAPruneAtEveryStep(t *testing.T) {
 		ageMarks(x.s, 7*24*time.Hour)
 		x.s.Config.Parallel = 1
 
-		n, ran := 0, false
-		x.f.before(func(method, key string) {
-			if n++; n-1 != step || ran {
-				return
-			}
-			ran = true
-			x.f.before(nil)
+		ran := x.f.atStep(step, func() {
 			if _, err := newBlockS3(t, x.f).PruneBases(context.Background(), PruneOptions{OlderThan: 48 * time.Hour, Delete: true}); err != nil {
 				t.Errorf("step %d: %v", step, err)
 			}
 		})
 		x.snapshot(t, x.s, "late")
 		x.f.before(nil)
-		if !ran {
+		if !ran.Load() {
 			if step < 5 {
 				t.Fatalf("a snapshot took only %d requests", step)
 			}
@@ -233,12 +236,11 @@ func TestANodeAgainstAPruneAtEveryStep(t *testing.T) {
 // An image that went while the blocks of a snapshot were on their way.
 func TestSnapshotOutlivesItsImage(t *testing.T) {
 	x := newImageFixture(t)
-	gone := false
+	var gone atomic.Bool
 	x.f.before(func(method, key string) {
-		if gone || method != "PUT" || !strings.HasPrefix(key, "snap/sandboxes/b/blocks/") {
+		if method != "PUT" || !strings.HasPrefix(key, "snap/sandboxes/b/blocks/") || !gone.CompareAndSwap(false, true) {
 			return
 		}
-		gone = true
 		x.f.mu.Lock()
 		for k := range x.f.objects {
 			if strings.HasPrefix(k, "snap/bases/") {
@@ -251,8 +253,8 @@ func TestSnapshotOutlivesItsImage(t *testing.T) {
 	})
 	st := x.snapshot(t, x.s, "b")
 	x.f.before(nil)
-	if !gone || st.BaseBlocks != 0 {
-		t.Fatalf("gone=%v, stats %+v", gone, st)
+	if !gone.Load() || st.BaseBlocks != 0 {
+		t.Fatalf("gone=%v, stats %+v", gone.Load(), st)
 	}
 	x.restores(t, "b")
 }
