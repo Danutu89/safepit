@@ -491,7 +491,7 @@ sha256sum -c "firecracker-$V-$ARCH.tgz.sha256.txt" &&
 4. Guest kernel at `<data-dir>/vmlinux`. See `templates/base/kernel.config` for required options; Firecracker CI's 6.1 kernels also work, including for [`docker`](../templates/docker/README.md).
 5. Base rootfs image: run `make rootfs ARCH=amd64` (or `arm64`) to build `bin/base-rootfs-<arch>.ext4` and copy it to `<data-dir>/templates/base/rootfs.ext4`. Use `TEMPLATE=coding-agent`, `desktop`, or `docker` for optional templates.
 
-On startup, a Firecracker node creates a memory snapshot of each template in `<data-dir>/vms/.templates` so later sandboxes start faster. On filesystems without reflinks (such as ext4), it also keeps up to 8 disk copies there, capped at 10% of free space. Pass `--no-template-snapshots` to disable both ([ARCHITECTURE.md](ARCHITECTURE.md#template-snapshots)).
+On startup, a Firecracker node creates a memory snapshot of each template in `<data-dir>/vms/.templates` so later sandboxes start faster. On filesystems without reflinks (such as ext4), it also keeps up to 8 disk copies there, capped at 10% of free space. Pass `--no-template-snapshots` to disable both ([ARCHITECTURE.md](ARCHITECTURE.md#template-snapshots)). For faster creates at the cost of memory, `--ready-vms=N` also keeps N VMs restored ahead of time ([CONFIGURATION.md](CONFIGURATION.md#node-runtime-and-egress)).
 
 ### gVisor prerequisites
 

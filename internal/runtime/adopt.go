@@ -42,6 +42,9 @@ type Kept struct {
 	ExecName           string `json:"exec_name"`
 	FirecrackerVersion string `json:"firecracker_version,omitempty"`
 	OwnMemory          bool   `json:"own_memory,omitempty"`
+	// VM names its jail and its cgroup when the sandbox was made from a ready
+	// VM; empty when that is the sandbox's own id.
+	VM string `json:"vm,omitempty"`
 }
 
 // Keeper is implemented by runtimes whose sandboxes can outlive the node.
@@ -135,14 +138,18 @@ func (f *Firecracker) Keep(id string) (*Kept, error) {
 		Console: in.console, Slot: slot, ExecName: filepath.Base(f.Binary),
 		FirecrackerVersion: in.version(f), OwnMemory: in.ownMemory,
 	}
-	if err := f.isVMM(id, k, info); err != nil {
+	name := f.vmName(id)
+	if name != id {
+		k.VM = name
+	}
+	if err := f.isVMM(name, k, info); err != nil {
 		return nil, fmt.Errorf("runtime/firecracker: %w", err)
 	}
 	return k, nil
 }
 
-// isVMM checks that info is the process that k says, as the VMM of id.
-func (f *Firecracker) isVMM(id string, k *Kept, info procInfo) error {
+// isVMM checks that info is the process that k says, as the VMM with this name.
+func (f *Firecracker) isVMM(name string, k *Kept, info procInfo) error {
 	switch {
 	case info.StartTime != k.StartTime:
 		return errors.New("its process ended, and another one has its PID")
@@ -150,7 +157,7 @@ func (f *Firecracker) isVMM(id string, k *Kept, info procInfo) error {
 		return errors.New("its process runs another program")
 	case info.UID != f.JailerUID+k.Slot:
 		return fmt.Errorf("its process runs as user %d, not %d", info.UID, f.JailerUID+k.Slot)
-	case info.Cgroup != "/"+k.ExecName+"/"+id:
+	case info.Cgroup != "/"+k.ExecName+"/"+name:
 		return fmt.Errorf("its process is in the cgroup %q", info.Cgroup)
 	case info.Console == 0 || info.Console != k.Console:
 		return errors.New("its console is not the pipe the node gave it")
@@ -168,7 +175,8 @@ func (f *Firecracker) Adopt(ctx context.Context, spec Spec, k *Kept) (paused boo
 	case k.ExecName != filepath.Base(f.Binary):
 		return false, fmt.Errorf("runtime/firecracker: its VMM is %q, and this node runs %q", k.ExecName, filepath.Base(f.Binary))
 	}
-	if err := checkID(spec.ID); err != nil {
+	name := cmp.Or(k.VM, spec.ID)
+	if err := cmp.Or(checkID(spec.ID), checkID(name)); err != nil {
 		return false, fmt.Errorf("runtime/firecracker: %w", err)
 	}
 	ps := f.procSrc()
@@ -180,8 +188,11 @@ func (f *Firecracker) Adopt(ctx context.Context, spec Spec, k *Kept) (paused boo
 		return false, errors.New("runtime/firecracker: the machine restarted since: its VM is gone")
 	}
 	f.mu.Lock()
-	left, ok := f.leftovers[spec.ID]
-	if ok && f.slots[spec.ID] != k.Slot {
+	left, ok := f.leftovers[name]
+	if ok && f.slots[name] != k.Slot {
+		ok = false
+	}
+	if _, taken := f.slots[spec.ID]; taken && name != spec.ID {
 		ok = false
 	}
 	f.mu.Unlock()
@@ -206,10 +217,10 @@ func (f *Firecracker) Adopt(ctx context.Context, spec Spec, k *Kept) (paused boo
 	if err != nil {
 		return fail(err)
 	}
-	if err := f.isVMM(spec.ID, k, info); err != nil {
+	if err := f.isVMM(name, k, info); err != nil {
 		return fail(err)
 	}
-	l := f.layout(spec.ID)
+	l := f.layoutOf(name)
 	for _, sock := range []string{l.apiSock, l.hostPath("v.sock")} {
 		pid, err := ps.peer(sock)
 		if err != nil {
@@ -260,7 +271,12 @@ func (f *Firecracker) Adopt(ctx context.Context, spec Spec, k *Kept) (paused boo
 		return fail(fmt.Errorf("memory limit: %w", err))
 	}
 	f.mu.Lock()
-	delete(f.leftovers, spec.ID)
+	delete(f.leftovers, name)
+	if name != spec.ID {
+		f.slots[spec.ID] = f.slots[name]
+		delete(f.slots, name)
+		f.names.Store(spec.ID, name)
+	}
 	if f.insts == nil {
 		f.insts = map[string]*fcInst{}
 	}
@@ -285,6 +301,7 @@ func (f *Firecracker) Release(id string) {
 	defer f.mu.Unlock()
 	delete(f.insts, id)
 	delete(f.slots, id)
+	f.names.Delete(id)
 }
 
 // holdLeftovers is sweep for a node that may adopt what the one before left:

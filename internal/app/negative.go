@@ -24,6 +24,8 @@ func checkNotNegative(cfg *Config) error {
 		{"hibernate-after", cfg.HibernateAfter, cfg.HibernateAfter < 0, "never"},
 		{"boot-timeout", cfg.BootTimeout, cfg.BootTimeout < 0, "the default, " + runtime.DefaultBootTimeout.String()},
 		{"restore-concurrency", cfg.RestoreConcurrency, cfg.RestoreConcurrency < 0, "what is safe on this machine"},
+		{"ready-vms", cfg.ReadyVMs, cfg.ReadyVMs < 0, "none"},
+		{"ready-vms-memory", cfg.ReadyVMsMemory, cfg.ReadyVMsMemory < 0, fmt.Sprintf("the default, %d", runtime.DefaultReadyMemoryMiB)},
 	} {
 		if v.negative {
 			return fmt.Errorf("--%s %v: must not be negative (0 = %s)", v.flag, v.value, v.zero)

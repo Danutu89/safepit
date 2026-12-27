@@ -167,6 +167,9 @@ func (v *fakeVMM) handleAPI(w http.ResponseWriter, r *http.Request) {
 		v.mu.Unlock()
 		if ov, ok := body["vsock_override"].(map[string]any); ok {
 			if uds, ok := ov["uds_path"].(string); ok {
+				v.mu.Lock()
+				v.vsockPath = uds
+				v.mu.Unlock()
 				v.startMuxer(uds)
 			}
 		}

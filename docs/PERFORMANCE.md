@@ -362,6 +362,7 @@ The table below lists every benchmark group. `✔` marks the groups that run by 
 |---|---|---|---|---|---|
 | `life` | create, first command, pause, resume, destroy, memory of an idle sandbox | ✔ | ✔ | ✔ | ✔ |
 | `warm` | 10 creates one after another, then 10 at once, on a server that already has the snapshot of the template; a sandbox that booted counts as an error | ✔ | ✔ | ✔ | |
+| `ready`, `ready-off` | the same creates with `--ready-vms=20` and without: 10 one after another, 10 at once, 20 at once (more than the 10 VMs ready for that size), at 512 MiB and 8 GiB; and the memory of the ready VMs | by name | by name | by name | by name |
 | `exec` | `true` at 1/10/100 callers, first byte of a stream, 8 MiB of output | ✔ | ✔ | ✔ | ✔ |
 | `files` | write and read 1 KiB, 1 MiB, 64 MiB | ✔ | ✔ | ✔ | |
 | `hibernate` | pause+hibernate and wake, empty and with 100 MB of data | ✔ | ✔ | ✔ | |
