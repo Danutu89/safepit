@@ -81,6 +81,7 @@ Goal: measure real nested-KVM behavior on Proxmox before optimizing further.
 | 🟡 | Secret attachment isolation (`sp create --secret`, `sp run --secret`, `egress.credentials`, `GET /v1/secrets`) | Leak suite on `local` and gVisor (`scripts/agent-probe`); not yet on Firecracker |
 | ✅ | `Store` interface, file store, Postgres schema (initial 5 tables + migrations) | Unit and conformance tests |
 | 🟡 | S3 `SnapshotStore` (SigV4, multipart, ListObjectsV2, LRU `LocalPather`, `--snapshots=s3://bucket/prefix?endpoint=…&region=…`) | In-process fake S3 + AWS SigV4 vector; not real AWS S3 or MinIO |
+| 🟡 | S3 block lists: holes and zeros skipped, blocks deduplicated per sandbox and against the template's image, deflate, parallel transfers, manifest format 2 | In-process fake S3 (unit tests and `TestMeasureBlocks`); not MinIO, real S3, or a Firecracker hibernation on S3 |
 | 🟡 | SQL `Store` (SQLite WAL + `state.json` import; Postgres 17 conformance via `scripts/test-install-docker.sh`) | SQLite always; Postgres 17 in CI and containers (`SAFEPIT_TEST_POSTGRES_DSN`); no managed Postgres or load test |
 | 🟡 | Cross-node fork/restore (`cpu_template`, `snapshots_shared`, `409` without shared store) | Two `local` nodes sharing a snapshot dir; not Firecracker + S3 |
 | ✅ | `timeout_sec` reaper, `preview_auth: "token"` (`?safepit_token=`, cookie, `401`), WebSocket previews, rate limits (`429` + `Retry-After`), quotas | Full e2e suite (tunnel and direct) |
@@ -118,6 +119,7 @@ MCP tools on `/mcp/{id}` are `exec`, `read_file`, `write_file`, `list_files`, an
 - On gVisor, forking a sandbox closes open TCP tunnels (including SSH) on the source. The guest detects dead connections via periodic pings within a minute.
 - WebSockets from inside a sandbox work only through plain `CONNECT` tunnels. The proxy drops `Upgrade` on plain `http://` requests and on intercepted credentialed hosts.
 - S3 snapshot uploads use `UNSIGNED-PAYLOAD`, which does not sign payload bytes. Always use an `https://` S3 endpoint.
-- S3 snapshots upload the full rootfs (`DiskMiB`, 4 GiB by default, empty blocks included) plus memory. The local disk snapshot store preserves holes (or clones via reflink on XFS/btrfs).
+- S3 snapshots send blocks of 1 MiB: one changed 4 KiB page costs a whole block. Template images under `bases/` are never deleted automatically. There is one per image version, and an operator removes those that no list names. The first snapshot of a sandbox forked to another node does not reuse its source's blocks.
+- Nodes from before block lists refuse snapshots written by newer nodes (`format: 2`). Upgrade every node that shares an S3 store before any of them writes one.
 - Published artifacts (`v0.1.0-rc8` on GitHub, `ghcr.io/danutu89/safepit`, `@safepit/sdk`, `safepit-sdk`) are prereleases with no final `v0.1.0` release yet. Unversioned `curl … | sh` installers need a final release; until then pass a tag or build with `make release`.
 - On k3s, run one gateway replica when external workers connect via outbound tunnels. The inter-replica relay is a local Unix socket and does not cross pods.

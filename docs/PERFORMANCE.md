@@ -27,6 +27,19 @@ These changes were measured on Firecracker running on arm64 nested KVM on an App
 | 64 MiB into a sandbox, 1.9 s | the same page faults, then small vsock buffers and 32 KiB copies in the agent | 2 MiB pages, 1 MiB buffers, 256 KiB copies |
 | small files, 0.5 s | the page faults, not the disk: journal and checksums of the guest's ext4 are still on | 2 MiB pages |
 
+### S3 snapshots as block lists
+
+`TestMeasureBlocks` (`SBX_MEASURE_S3=1 go test -run TestMeasureBlocks -v ./internal/snapshot/`) compares one Firecracker-like snapshot sent as whole blobs (the earlier format) and as block lists. The numbers below are from the in-process fake S3 on an Apple M1 (macOS). The disk is a 4096 MiB sparse file holding 259 MiB of Go installation files as the template's image, a sandbox's 64 MiB of new files, and 200 changed pages. The memory is 1024 MiB with one 4 KiB page in four holding random bytes, the worst case for compression. It is synthetic: bytes depend on how much is data and how it changes. Times are local CPU and loopback, not a network.
+
+| step | whole blobs | block lists |
+|---|---|---|
+| first snapshot, empty bucket | 5120 MiB | 438 MiB (of which the image, once: 71 MiB) |
+| first snapshot, image already stored | 5120 MiB | 367 MiB (memory 263, disk 104) |
+| second snapshot after 1 MiB and 20 pages changed, 5% of memory pages rewritten | 5120 MiB | 307 MiB (memory 300, disk 7) |
+| restore on a node without the image (received) | 5120 MiB | 438 MiB |
+
+Deflate (level 1) brought the non-zero blocks here to 32% at about 250 MiB/s per core, so blocks are deflated when that saves an eighth. With 256 KiB blocks, the second snapshot sent 294 MiB instead of 307, at four times the requests, so 1 MiB stays the default. Real guest memory compresses better than random pages, and Firecracker already leaves pages not in use as holes.
+
 ### Small files in gVisor
 
 Workloads that touch many small files take about five times longer in gVisor than in a Firecracker VM. Two measured causes explain it.
@@ -161,7 +174,7 @@ Data volume, not CPU, drives snapshot and fork latency:
 - **Local** writes sandbox data twice per fork.
 - **Store scans**: finding a sandbox's blobs scans the entire store, growing from 0.7 ms at 10 snapshots to 74 ms at 1000 on every destroy and fork.
 - **Serialized loads**: Firecracker serializes snapshot loads per node (`restoreMu`) for nested KVM even on bare metal, though file preparation runs in parallel.
-- **S3 parts**: the S3 backend reads 64 MiB parts into memory, hashes them, and uploads them sequentially (observed in code, not measured).
+- **S3 parts**: the S3 backend read 64 MiB parts into memory, hashed them, and uploaded them sequentially, the whole disk with its holes each time. Firecracker snapshots on S3 now go as block lists (see [ARCHITECTURE.md](ARCHITECTURE.md#block-lists)); whole blobs (gVisor, local) still use the sequential multipart upload.
 
 ### Requests that do not touch the sandbox
 
@@ -192,17 +205,17 @@ Ordered by user impact relative to risk. "Expected" is an estimate from the base
 | # | change | expected | confidence |
 |---|---|---|---|
 | 1 | **Done.** Firecracker: start from a template snapshot | create ≥ 10x (no kernel boot) | high for the direction; size unknown without KVM |
-| 2 | **Done on disk**, not for S3. Hole-aware copies, and store only the blocks that hold data | several times fewer bytes per create, fork and hibernation on ext4; depends on how full the disk is | high |
+| 2 | **Done** on disk and, for Firecracker, on S3. Hole-aware copies, and store only the blocks that hold data | several times fewer bytes per create, fork and hibernation on ext4; depends on how full the disk is | high |
 | 3 | **Done for a Firecracker fork**, without the store. Reflinks between the store and the sandboxes; resume the source before storing | disk part of a fork ≥ 100x, pause of the source ≥ 10x, on XFS or btrfs | high |
 | 4 | gVisor: one copy of a checkpoint; one snapshot for forks that wait together | a fork 430 → ~110 MB, four 1.7 → ~0.5 GB; time 2–4x | high for bytes, medium for time |
 | 5 | Remove the linear work: count in SQL, find blobs by directory, pages in lists | create with 10,000 ~20x, finding blobs among 1000 ≥ 100x, a list ≥ 10x per page | high |
 | 6 | Not made: a create is about 50 ms without it. Pool of ready gVisor sandboxes | create 64 ms → 3–6 ms, ≥ 10x | medium; costs memory |
-| 7 | **First half done**, by leaving out the pages not in use. Memory: skip zero pages, then differential snapshots | several times fewer memory bytes for an idle Firecracker sandbox | medium |
+| 7 | **First half done**, by leaving out the pages not in use; on S3, memory blocks that did not change are not sent again. Memory: skip zero pages, then differential snapshots | several times fewer memory bytes for an idle Firecracker sandbox | medium |
 | 8 | Hot path: buffer pool, stream copies, `PATH` cache, prepared statements, kept preview connections | commands 1.1–1.3x, previews in gVisor 2–3x, ~2x fewer bytes allocated per command | high, but far from 10x |
 | 9 | Usage rows in group commits | nothing for one caller; up to 2–3x more commands per second at 100 on SQLite with a real `fsync`, as Postgres shows | medium |
 | 10 | **`quiet` done.** `quiet` kernel, readiness by event | cold boot up to 2x (emulated), gVisor create −5 ms on average | medium |
 
-Still open, with the most to gain: gVisor checkpoint copies (4), the linear store and SQL scans (5), and holes on S3 (2).
+Still open, with the most to gain: gVisor checkpoint copies (4) and the linear store and SQL scans (5).
 
 ### Step details
 

@@ -943,30 +943,30 @@ func (f *Firecracker) Snapshot(ctx context.Context, id string, store snapshot.Sn
 		return nil, err
 	}
 
-	parts := map[string]string{
-		"mem":     prefix + "mem",
-		"vmstate": prefix + "vmstate",
-		"rootfs":  prefix + "rootfs",
-	}
+	m := &snapshot.Manifest{Parts: map[string]string{}}
 	uploads := []struct {
 		part string
 		path string
+		opt  snapshot.BlockOptions
 	}{
-		{"mem", l.hostPath("snap.mem")},
-		{"vmstate", l.hostPath("snap.state")},
-		{"rootfs", l.hostPath("rootfs.ext4")},
+		{"mem", l.hostPath("snap.mem"), snapshot.BlockOptions{}},
+		{"vmstate", l.hostPath("snap.state"), snapshot.BlockOptions{}},
+		// A store with blocks does not send what the template's image has.
+		{"rootfs", l.hostPath("rootfs.ext4"), snapshot.BlockOptions{Base: f.templateRootfs(in.spec)}},
 	}
 	for _, u := range uploads {
-		if err := uploadFile(ctx, store, parts[u.part], u.path); err != nil {
+		if err := uploadFile(ctx, store, m, prefix, u.part, u.path, u.opt); err != nil {
 			return nil, fmt.Errorf("runtime/firecracker: upload %s: %w", u.part, err)
 		}
 	}
-	m := &snapshot.Manifest{
+	*m = snapshot.Manifest{
 		SandboxID:          id,
 		Runtime:            f.Name(),
 		Template:           templateName(in.spec),
 		CreatedAt:          time.Now().UTC(),
-		Parts:              parts,
+		Format:             m.Format,
+		Parts:              m.Parts,
+		Blocks:             m.Blocks,
 		CPUTemplate:        f.CPUTemplateName(),
 		FirecrackerVersion: f.FirecrackerVersion,
 		VCPUs:              in.spec.VCPUs,
@@ -978,15 +978,23 @@ func (f *Firecracker) Snapshot(ctx context.Context, id string, store snapshot.Sn
 	return m, nil
 }
 
-// uploadFile stores a file from a sandbox's directory.
-func uploadFile(ctx context.Context, store snapshot.SnapshotStore, key, path string) error {
+// uploadFile stores a file from a sandbox's directory as a part of m.
+func uploadFile(ctx context.Context, store snapshot.SnapshotStore, m *snapshot.Manifest, prefix, part, path string, opt snapshot.BlockOptions) error {
 	fh, err := openRegular(path)
 	if err != nil {
 		return err
 	}
 	defer fh.Close()
-	_, err = store.Put(ctx, key, fh)
+	_, err = snapshot.PutFile(ctx, store, m, prefix, part, fh, opt)
 	return err
+}
+
+// templateRootfs is the root disk image of a sandbox's template.
+func (f *Firecracker) templateRootfs(spec Spec) string {
+	if f.TemplatesDir == "" {
+		return ""
+	}
+	return filepath.Join(f.TemplatesDir, templateName(spec), "rootfs.ext4")
 }
 
 // openRegular opens a file from a sandbox's directory. A VMM that was broken
@@ -1019,10 +1027,12 @@ func (f *Firecracker) Restore(ctx context.Context, spec Spec, store snapshot.Sna
 		if m.CPUTemplate != f.CPUTemplateName() {
 			return fmt.Errorf("runtime/firecracker: snapshot cpu_template %q differs from node %q", m.CPUTemplate, f.CPUTemplateName())
 		}
-		memKey, stateKey, rootKey := m.Parts["mem"], m.Parts["vmstate"], m.Parts["rootfs"]
+		memKey, stateKey, rootKey := m.Part("mem"), m.Part("vmstate"), m.Part("rootfs")
 		if memKey == "" || stateKey == "" || rootKey == "" {
 			return errors.New("runtime/firecracker: manifest is missing mem, vmstate or rootfs")
 		}
+		// Blocks of the template's image are read here when it has them.
+		snapshot.HintBase(store, f.templateRootfs(spec))
 		// Memory and vmstate go in the sandbox dir: hard links to the blobs
 		// when the store keeps them on disk (LocalPather), copies when it is
 		// on another filesystem or remote. The jailed VMM sees nothing else,

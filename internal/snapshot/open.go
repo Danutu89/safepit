@@ -17,7 +17,7 @@ import (
 //
 // S3 credentials come from AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY (never
 // from the spec or logs). Optional query parameters: path_style (default
-// true), cache_max_bytes, part_size.
+// true), cache_max_bytes, part_size, block_size, parallel.
 //
 // It also removes what a crashed process left on the local disk, so a node
 // calls it once, when it already has dataDir for itself.
@@ -86,6 +86,20 @@ func Open(spec, dataDir string) (SnapshotStore, error) {
 				return nil, fmt.Errorf("snapshot: bad part_size %q", v)
 			}
 			cfg.PartSize = n
+		}
+		if v := q.Get("block_size"); v != "" {
+			n, err := strconv.ParseInt(v, 10, 64)
+			if err != nil || n < minBlockSize || n > maxBlockSize || n%minBlockSize != 0 {
+				return nil, fmt.Errorf("snapshot: bad block_size %q (a multiple of 4096 up to 64 MiB)", v)
+			}
+			cfg.BlockSize = n
+		}
+		if v := q.Get("parallel"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 || n > 64 {
+				return nil, fmt.Errorf("snapshot: bad parallel %q (1 to 64)", v)
+			}
+			cfg.Parallel = n
 		}
 		return NewS3(cfg), nil
 	}

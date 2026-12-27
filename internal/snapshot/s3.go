@@ -40,6 +40,12 @@ type S3Config struct {
 	// VirtualHost forces virtual-hosted-style (bucket.host) URLs, used for
 	// the DSN option path_style=false.
 	VirtualHost bool
+	// BlockSize is the block of files stored with PutBlocks (default
+	// DefaultBlockSize, 1 MiB; a multiple of 4 KiB up to 64 MiB).
+	BlockSize int64
+	// Parallel is how many blocks go up or down at once (default
+	// DefaultParallel).
+	Parallel int
 }
 
 // S3 stores snapshots in an S3-compatible bucket using AWS Signature V4
@@ -62,6 +68,15 @@ type S3 struct {
 	// have none and are downloaded again.
 	cacheVer  map[string]string
 	downloads map[string]*downloadCall
+	// cacheSize is the size of each cached file of a block list.
+	cacheSize map[string]int64
+
+	spaceMu sync.Mutex
+	spaces  map[string]*spaceLock
+
+	baseMu     sync.Mutex
+	baseImages map[string]*baseImage
+	baseHints  []string
 }
 
 type downloadCall struct {
@@ -106,6 +121,10 @@ func NewS3(cfg S3Config) *S3 {
 		cacheUse:  map[string]int64{},
 		cacheVer:  map[string]string{},
 		downloads: map[string]*downloadCall{},
+
+		cacheSize:  map[string]int64{},
+		spaces:     map[string]*spaceLock{},
+		baseImages: map[string]*baseImage{},
 	}
 }
 
@@ -463,7 +482,11 @@ func xmlEscape(s string) string {
 	return b.String()
 }
 
+// Get returns the object under key; for a block list, the file it describes.
 func (s *S3) Get(ctx context.Context, key string) (io.ReadCloser, error) {
+	if isBlocksKey(key) {
+		return s.getBlocks(ctx, key)
+	}
 	rc, _, err := s.get(ctx, key)
 	return rc, err
 }

@@ -1053,6 +1053,12 @@ func (n *Node) DeleteSnapshotPrefix(ctx context.Context, prefix string) error {
 			}
 		}
 	}
+	// Blocks that only the deleted lists named: the next sweep retries.
+	if sw, ok := n.cfg.Snapshots.(snapshot.Sweeper); ok && firstErr == nil {
+		if err := sw.Sweep(ctx, prefix); err != nil {
+			n.log.Warn("snapshot cleanup: sweep failed", "prefix", prefix, "err", err)
+		}
+	}
 	return firstErr
 }
 

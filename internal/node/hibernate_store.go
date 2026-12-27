@@ -460,10 +460,7 @@ func (n *Node) snapshotExists(ctx context.Context, id string, m *snapshot.Manife
 }
 
 func snapshotKeys(id string, m *snapshot.Manifest) []string {
-	keys := []string{hibernatePrefix(id) + "manifest.json"}
-	for _, key := range m.Parts {
-		keys = append(keys, key)
-	}
+	keys := append([]string{hibernatePrefix(id) + "manifest.json"}, m.Keys()...)
 	sort.Strings(keys)
 	return keys
 }

@@ -3,8 +3,10 @@ package snapshot
 import (
 	"bytes"
 	"context"
+	"crypto/md5"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -95,6 +97,15 @@ type fakeS3 struct {
 	busy int
 	// completeAnswer replaces the body of the 200 answer to a complete.
 	completeAnswer string
+	// putBytes and puts count the bodies of single PUTs; inflight and
+	// maxInflight how many were sent at once.
+	putBytes    int64
+	puts        map[string]int
+	inflight    int
+	maxInflight int
+	putDelay    time.Duration
+	// discard keeps no bytes: objects are empty (for measuring uploads).
+	discard bool
 }
 
 func fakeETag(data []byte) string { return fmt.Sprintf(`"%x"`, sha256.Sum256(data)) }
@@ -103,7 +114,7 @@ func newFakeS3(t *testing.T) *fakeS3 {
 	f := &fakeS3{
 		t: t, access: "TESTACCESSKEY", secret: "test-secret-key-do-not-leak", region: "us-east-1", bucket: "bucket",
 		objects: map[string]fakeObject{}, uploads: map[string]*fakeUpload{},
-		partCount: map[string]int{}, gets: map[string]int{},
+		partCount: map[string]int{}, gets: map[string]int{}, puts: map[string]int{},
 	}
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
@@ -194,9 +205,33 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodPut:
-		b, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
+		f.inflight++
+		f.maxInflight = max(f.maxInflight, f.inflight)
+		delay := f.putDelay
+		f.mu.Unlock()
+		b, _ := io.ReadAll(r.Body)
+		if delay > 0 {
+			time.Sleep(delay)
+		}
+		if sum := r.Header.Get("Content-Md5"); sum != "" {
+			if got := md5.Sum(b); base64.StdEncoding.EncodeToString(got[:]) != sum {
+				f.mu.Lock()
+				f.inflight--
+				f.mu.Unlock()
+				w.WriteHeader(http.StatusBadRequest)
+				io.WriteString(w, `<Error><Code>BadDigest</Code><Message>md5</Message></Error>`)
+				return
+			}
+		}
+		f.mu.Lock()
+		f.inflight--
+		f.putBytes += int64(len(b))
+		if f.discard {
+			b = nil
+		}
 		f.objects[key] = fakeObject{data: b, mod: time.Now().UTC()}
+		f.puts[key]++
 		f.mu.Unlock()
 		w.Header().Set("ETag", fakeETag(b))
 		w.WriteHeader(http.StatusOK)
@@ -252,6 +287,9 @@ func (f *fakeS3) uploadPart(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	b, _ := io.ReadAll(r.Body)
 	f.mu.Lock()
+	if f.discard {
+		b = nil
+	}
 	up := f.uploads[id]
 	if up != nil {
 		up.parts[part] = b

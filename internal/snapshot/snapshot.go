@@ -55,8 +55,15 @@ type Manifest struct {
 	Runtime   string    `json:"runtime"`
 	Template  string    `json:"template"`
 	CreatedAt time.Time `json:"created_at"`
+	// Format is 0 for manifests with whole blobs only, FormatBlocks when
+	// Blocks may name parts. A node refuses a format above its own.
+	Format int `json:"format,omitempty"`
 	// Parts maps a part name (mem, vmstate, rootfs, workdir.tar) to its key.
 	Parts map[string]string `json:"parts"`
+	// Blocks maps the parts kept as block lists to the key of the list. They
+	// are not in Parts, so a node of the earlier format finds no part to
+	// restore instead of a list it would take for the file.
+	Blocks map[string]string `json:"blocks,omitempty"`
 	// Firecracker-only: a snapshot only restores on hosts with the same
 	// cpu_template (e.g. T2/T2S on Intel) and a compatible VMM version.
 	CPUTemplate        string `json:"cpu_template,omitempty"`
@@ -65,14 +72,21 @@ type Manifest struct {
 	VCPUs              int    `json:"vcpus,omitempty"`
 }
 
-// PutManifest writes m under prefix + "manifest.json".
+// PutManifest writes m under prefix + "manifest.json". With block lists,
+// the blocks that the lists it replaced named and no list names now are
+// then deleted; a failure there leaves them for the next sweep.
 func PutManifest(ctx context.Context, s SnapshotStore, prefix string, m *Manifest) error {
 	b, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return err
 	}
-	_, err = s.Put(ctx, prefix+"manifest.json", bytesReader(b))
-	return err
+	if _, err = s.Put(ctx, prefix+"manifest.json", bytesReader(b)); err != nil {
+		return err
+	}
+	if sw, ok := s.(Sweeper); ok && len(m.Blocks) > 0 {
+		_ = sw.Sweep(ctx, prefix)
+	}
+	return nil
 }
 
 // maxManifest bounds what GetManifest reads into memory: a manifest is a few
@@ -99,8 +113,11 @@ func GetManifest(ctx context.Context, s SnapshotStore, prefix string) (*Manifest
 	if err := json.Unmarshal(b, &m); err != nil {
 		return nil, fmt.Errorf("snapshot: %smanifest.json: %w", prefix, err)
 	}
-	if m.Runtime == "" || len(m.Parts) == 0 {
+	if m.Runtime == "" || len(m.Parts)+len(m.Blocks) == 0 {
 		return nil, fmt.Errorf("snapshot: %smanifest.json is not a manifest", prefix)
+	}
+	if err := m.checkFormat(prefix); err != nil {
+		return nil, err
 	}
 	for name, key := range m.Parts {
 		if clean, err := cleanObjectKey(key); err != nil || clean != key || !strings.HasPrefix(key, prefix) {
