@@ -88,6 +88,14 @@ func TestRealFirecrackerTrimGivesTheDiskBack(t *testing.T) {
 			shell(src, "rm /root/large; sync")
 			deleted := onHostMiB(t, disk)
 			want := shell(src, everything)
+			// To compare with the fork after the trim: the same memory, more disk.
+			untrimmed := Spec{ID: id + "full", MemoryMiB: spec.MemoryMiB, DiskMiB: spec.DiskMiB}
+			step(t, "fork before the trim", func() error { _, err := f.Fork(t.Context(), id, untrimmed, func() {}); return err })
+			t.Logf("that fork has %d MiB on the host", onHostMiB(t, f.layout(untrimmed.ID).hostPath("rootfs.ext4")))
+			if err := f.Destroy(t.Context(), untrimmed.ID); err != nil {
+				t.Fatal(err)
+			}
+			src = realFCGuest(t, f, id) // a snapshot ends the connections
 			res := realTrim(t, "trim after 400 MiB were deleted", src)
 			trimmed := onHostMiB(t, disk)
 			t.Logf("on the host: new %d MiB, written %d MiB, deleted %d MiB, trimmed %d MiB", fresh, written, deleted, trimmed)
@@ -106,13 +114,13 @@ func TestRealFirecrackerTrimGivesTheDiskBack(t *testing.T) {
 
 			// The copy of the disk leaves the holes out.
 			fork := Spec{ID: id + "fork", MemoryMiB: spec.MemoryMiB, DiskMiB: spec.DiskMiB}
-			step(t, "fork", func() error { _, err := f.Fork(t.Context(), id, fork, func() {}); return err })
+			step(t, "fork after the trim", func() error { _, err := f.Fork(t.Context(), id, fork, func() {}); return err })
 			defer f.Destroy(context.Background(), fork.ID)
 			forked := realFCGuest(t, f, fork.ID)
 			if got := shell(forked, everything); got != want {
 				t.Error("files are different in the fork")
 			}
-			t.Logf("the fork has %d MiB on the host", onHostMiB(t, f.layout(fork.ID).hostPath("rootfs.ext4")))
+			t.Logf("that fork has %d MiB on the host", onHostMiB(t, f.layout(fork.ID).hostPath("rootfs.ext4")))
 			realTrim(t, "trim of the fork", forked)
 
 			store, err := snapshot.NewDisk(f.DataDir + "/store-" + id)
@@ -132,6 +140,9 @@ func TestRealFirecrackerTrimGivesTheDiskBack(t *testing.T) {
 			}
 			if n := onHostMiB(t, blob); n > trimmed+20 {
 				t.Errorf("the hibernated disk has %d MiB, it had %d after the trim", n, trimmed)
+			}
+			if mem, err := store.LocalPath(m.Part("mem")); err == nil {
+				t.Logf("the hibernated memory has %d MiB", onHostMiB(t, mem))
 			}
 			step(t, "wake", func() error { _, err := f.Wake(t.Context(), spec, store, m); return err })
 			destroyed = false

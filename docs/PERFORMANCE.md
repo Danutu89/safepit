@@ -11,7 +11,7 @@ Treat the baseline numbers with care:
 - The baseline is provisional because other jobs kept the host busy. Re-measure on a quiet machine before claiming a speedup.
 - Baseline Firecracker runs used QEMU emulation without KVM, where `fork+exec` is about 100x slower. Read only their byte counts and ratios, never the wall times.
 - Firecracker improved after the baseline on arm64 nested KVM, completing plan steps 1, 2, 3, and 10 (see [Done since the baseline](#done-since-the-baseline)). [COMPARISON.md](COMPARISON.md) compares other products against an older commit before those changes, plus interim numbers after them.
-- Only [Large VMs and the x86 boot](#large-vms-and-the-x86-boot) and the [data volume](#data-volume-on-ext4) ran on x86_64: GitHub-hosted runners with 4 CPUs, 16 GiB and ext4, which are VMs themselves, so Firecracker runs on nested KVM there. Before and after come from runs on different runners of that kind, not from one machine.
+- Only [Large VMs and the x86 boot](#large-vms-and-the-x86-boot), the [data volume](#data-volume-on-ext4), and [deleted files](#deleted-files-and-the-disk-on-the-host) ran on x86_64: GitHub-hosted runners with 4 CPUs, 16 GiB and ext4, which are VMs themselves, so Firecracker runs on nested KVM there. Before and after come from runs on different runners of that kind, not from one machine.
 
 ## Done since the baseline
 
@@ -64,6 +64,24 @@ On a first install with Firecracker, `selfhost.sh` now puts the data directory o
 | `sp code`, a coding-agent sandbox, end to end | 5, 8 and 5 s in the last three runs on `main` | 2 s |
 
 These are single runs on shared CI machines, timed in whole seconds for `sp code`. Treat them as a direction, not a benchmark.
+
+### Deleted files and the disk on the host
+
+A Firecracker sandbox's disk is a sparse file that only grew: what the guest deleted stayed in it. A real `navi` sandbox after 22 h held 26 GB on the host, 10.45 GB of it Docker build cache. After a prune the guest used 16 GB, and the host had got nothing back. The node now asks the guest for a trim every hour and before a pause ([how](ARCHITECTURE.md#giving-disk-space-back)), and the Docker templates limit the build cache to 5 GB.
+
+`TestRealFirecrackerTrimGivesTheDiskBack` writes 400 MiB of random data, deletes it together with some files of the template, and trims. One run in the server job of CI (x86_64, nested KVM, ext4), the disk file on the host:
+
+| | booted, 40 GiB disk | restored from the template's snapshot, 4 GiB disk |
+|---|---|---|
+| new | 200 MiB | 194 MiB |
+| 400 MiB written | 622 MiB | 614 MiB |
+| deleted: before, all that the host ever got | 623 MiB | 614 MiB |
+| after a trim | 222 MiB | 213 MiB |
+| time of that trim | 51.8 ms | 48.2 ms |
+| time of the first trim, of the whole free space | 22.7 ms | 2.9 ms |
+| time of a trim with nothing new | 0.5 ms | 1.8 ms |
+
+The other scenarios of `safepit-bench` (`life`, `fork`, `hibernate`) stayed the same or within the noise against `main`. A trim of tens of GB that a sandbox deleted over a day has not been timed; it is limited to 30 seconds, and the next one goes on from there.
 
 ### S3 snapshots as block lists
 
