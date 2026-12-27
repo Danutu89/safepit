@@ -148,6 +148,7 @@ type entry struct {
 	pausedAt   time.Time
 	dozing     bool  // paused by the reaper, not by a client
 	aheadAt    int64 // when WakeAhead woke it, 0 once it was called; under op
+	silence    silence
 
 	// manifest is the snapshot of a hibernated sandbox, or of a paused one
 	// whose hibernation only has the runtime's Destroy left to do.
@@ -1415,6 +1416,27 @@ func (n *Node) pauseAfter(e *entry) time.Duration {
 	return d
 }
 
+// silence is how long a guest has not told the reaper its status. Each question
+// holds the sandbox's lock and one of the reapParallel places until it times
+// out, so they get rarer, up to maxSilencePause apart. Guarded by entry.op.
+type silence struct {
+	since, next time.Time
+	pause       time.Duration
+}
+
+const maxSilencePause = time.Minute
+
+// grow notes that a question asked at the time asked had no answer by now, and
+// reports whether it was the first one.
+func (s *silence) grow(asked, now time.Time) (first bool) {
+	if first = s.since.IsZero(); first {
+		s.since = asked
+	}
+	s.pause = min(max(2*s.pause, 2*time.Second), maxSilencePause)
+	s.next = now.Add(s.pause)
+	return first
+}
+
 func (n *Node) reapOne(ctx context.Context, e *entry) {
 	if err := n.checkEnded(e); err != nil {
 		if err := n.destroyLocked(ctx, e); err != nil {
@@ -1434,12 +1456,24 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 			e.busyAt.Store(now.UnixNano())
 			return
 		}
+		if now.Before(e.silence.next) {
+			return
+		}
 		sctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		st, err := e.guestCli.Status(sctx)
 		cancel()
-		if err != nil {
-			n.log.Warn("auto-pause: status failed", "sandbox", e.id, "err", err)
+		if ctx.Err() != nil {
 			return
+		}
+		if err != nil {
+			if e.silence.grow(now, time.Now()) {
+				n.log.Warn("auto-pause: the guest does not answer, so it stays running; is it out of memory?", "sandbox", e.id, "err", err)
+			}
+			return
+		}
+		if !e.silence.since.IsZero() {
+			n.log.Info("auto-pause: the guest answers again", "sandbox", e.id, "after", now.Sub(e.silence.since).Round(time.Second))
+			e.silence = silence{}
 		}
 		// in_flight counts streaming execs and file transfers; background
 		// counts detached processes (dev servers, watchers).
