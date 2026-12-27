@@ -298,8 +298,9 @@ func TestRebuiltSandboxHibernates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := Config{Snapshots: snaps, StateDir: disk.state, HibernateAfter: time.Nanosecond}
-	n, rt := newRebuildNode(t, cfg)
+	rt := &hookRuntime{bindRuntime: newBindRuntime(t), live: map[string]bool{}}
+	cfg := Config{Runtime: rt, Snapshots: snaps, StateDir: disk.state, HibernateAfter: time.Nanosecond}
+	n, _ := newRebuildNode(t, cfg)
 	if _, err := n.Create(t.Context(), proto.NodeCreateRequest{ID: "sb1"}); err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +315,6 @@ func TestRebuiltSandboxHibernates(t *testing.T) {
 		t.Fatalf("hibernated, but the runtime has %v", got)
 	}
 	n.Close()
-	cfg.Runtime = rt
 	n2 := New(cfg)
 	defer n2.Close()
 	if _, err := n2.Resume(t.Context(), "sb1"); err != nil {

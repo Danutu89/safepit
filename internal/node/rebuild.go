@@ -361,7 +361,9 @@ func (n *Node) discard(x *entry) {
 
 // stopScript ends every program of a sandbox but its agent: files are copied
 // while nobody writes them. The first line keeps it from ever doing that to a
-// machine that isn't a sandbox.
+// machine that isn't a sandbox. The agent is the parent of what it runs; its name
+// says nothing, and without it the VM powers off, which ends the sandbox. Only
+// threads of the kernel are in group 0.
 const stopScript = `[ "$(cat /proc/1/comm)" = guest-agent ] || { echo "process 1 is not the agent of a sandbox" >&2; exit 1; }
 stat() { # sets name, state, ppid and pgrp of process $1
 	{ read -r line < "/proc/$1/stat"; } 2>/dev/null || return 1
@@ -370,13 +372,15 @@ stat() { # sets name, state, ppid and pgrp of process $1
 	state=$1 ppid=$2 pgrp=$3
 }
 stat $$ || exit 1
-own=$pgrp
+own=$pgrp agent=$ppid
+stat "$agent" || exit 1
+[ "$agent" -eq 1 ] || [ "$ppid" -eq 1 ] || { echo "process $agent is not the agent of a sandbox" >&2; exit 1; }
 all() { # sends $1 to all of them; fails when there was none
 	some=1
 	for d in /proc/[0-9]*; do
 		p=${d#/proc/}
 		stat "$p" || continue
-		[ "$p" -gt 2 ] && [ "$ppid" -ne 2 ] && [ "$state" != Z ] && [ "$pgrp" -ne "$own" ] && [ "$name" != guest-agent ] || continue
+		[ "$p" -ne 1 ] && [ "$p" -ne "$agent" ] && [ "$pgrp" -ne 0 ] && [ "$pgrp" -ne "$own" ] && [ "$state" != Z ] || continue
 		some=0
 		last="$p ($name)"
 		kill "-$1" "$p" 2>/dev/null
