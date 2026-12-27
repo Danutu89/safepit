@@ -6,6 +6,12 @@ set -eu
 bridge=172.17.0.1 # "bip" in /etc/docker/daemon.json
 log=/var/log/dockerd.log
 
+# Nothing rotates the log. What is open to append goes on in the same file.
+cut_log() {
+  if [ "$(stat -c %s "$log" 2>/dev/null || echo 0)" -le 10485760 ]; then return; fi
+  tail -c 1048576 "$log" >"$log.end" && cat "$log.end" >"$log"
+  rm -f "$log.end"
+}
 docker_up() { docker version >/dev/null 2>&1; }
 proxy_pids() { pgrep -f "^socat TCP-LISTEN:3128,bind=$bridge" || true; }
 
@@ -27,6 +33,7 @@ esac
 
 case "$action" in
   start)
+    cut_log
     if ! docker_up; then
       # These rules keep a local network off the containers' ports. A sandbox has
       # no network, and Firecracker's kernels don't have the table they go in.
