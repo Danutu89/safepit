@@ -78,4 +78,19 @@ on "$bare node -e 'fetch(\"https://claude.ai/\").then(r => r.body.cancel())'" ||
 if on "$bare curl -fsS -m 10 https://example.com" >/dev/null 2>&1; then
   fail "without the proxy variables the sandbox reaches a host that is not on its list"
 fi
+
+# A rebuild keeps the id, the files with their owner, and SSH; it drops the rest.
+on 'mkdir -p ~/kept && echo mine > ~/kept/f && chmod 0600 ~/kept/f && ln -s f ~/kept/link
+  nohup sleep 1000 < /dev/null > /dev/null 2>&1 &'
+sp exec "$id" -- sh -c 'echo x > /usr/local/bin/dropped; mkdir -p /opt/also && echo x > /opt/also/f; echo root > /root/f'
+sp rebuild -y --keep /opt/also "$id" || fail "sp rebuild"
+[ "$(on 'cat ~/kept/link; stat -c "%U %a" ~/kept/f; cat /workspace/f /opt/also/f' | tr '\n' ' ')" = "mine dev 600 ok x " ] ||
+  fail "a rebuild did not keep the files"
+[ "$(sp exec "$id" -- cat /root/f)" = root ] || fail "a rebuild did not keep /root"
+if on 'test -e /usr/local/bin/dropped || pgrep -x sleep'; then fail "a rebuild kept the old system"; fi
+[ "$(on hostname)" = "$id" ] || fail "a rebuild changed the name of the sandbox"
+on "curl -sS -m 20 -o /dev/null https://claude.ai/" || fail "no way out after a rebuild"
+sp rebuild -y "$id" || fail "a second sp rebuild"
+on 'cat ~/kept/f' | grep -qx mine || fail "a second rebuild did not keep the files"
+[ "$(sp ls -q | grep -cx "$id")" = 1 ] || fail "the sandbox is not listed once"
 echo "the short way: OK"

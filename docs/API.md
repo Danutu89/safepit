@@ -97,6 +97,7 @@ Step 2 returns JSON with the exit code and output:
 | `POST` | `/v1/sandboxes/{id}/pause` | Pause a running sandbox |
 | `POST` | `/v1/sandboxes/{id}/resume` | Resume a paused or hibernated sandbox (any call also resumes it) |
 | `POST` | `/v1/sandboxes/{id}/fork` | Copy a sandbox's state into a new sandbox (`201`) |
+| `POST` | `/v1/sandboxes/{id}/rebuild` | [Give a sandbox the current image](#rebuild) of its template (`202`) |
 | `GET` | `/v1/sandboxes/{id}/egress` | Read the egress policy (without credential values) |
 | `PUT` | `/v1/sandboxes/{id}/egress` | Replace the egress policy live (`204`) |
 | `PATCH` | `/v1/sandboxes/{id}/egress` | Update given egress fields live (`200`) |
@@ -143,6 +144,13 @@ Create request body (`proto.CreateSandboxRequest`). Every field is optional:
 | `agent_auth` | Coding agents that start signed in, such as `["codex"]` ([below](#agent-logins)). |
 
 Disk quota notes: `disk_mib` is a limit (`Spec.DiskMiB`), not a reservation, so a node can overcommit disk. At Firecracker boot, the guest grows its root filesystem to match (`safepit.resize=1` on the kernel cmdline). On gVisor, the same quota limits writes. A node older than this field ignores it.
+
+<a id="rebuild"></a>Rebuild:
+
+- `POST /v1/sandboxes/{id}/rebuild` takes `{"keep": ["/var/lib/postgresql"]}` or no body. `/home`, `/root`, `/workspace` and `/etc/ssh/dev-ssh` are always kept; the rest of the disk comes from the image that the template has now.
+- It answers at once. `GET /v1/sandboxes/{id}` then has `rebuild`: `{state, step?, copied_bytes?, error?, started_at, ended_at?}`, with `state` `running`, `done` or `failed`. The node forgets it when it restarts.
+- Until it ends, other calls to the sandbox return `409`; a `DELETE` stops it. After `failed` the sandbox has its old system and files, with its programs stopped.
+- `400` is a path that can't be kept. `409` also means the `local` runtime or a node too old to rebuild.
 
 Expiry, forks, and cleanup:
 
@@ -592,6 +600,7 @@ Registration and heartbeat rules:
 | `POST` | `/internal/v1/sandboxes/{id}/expire-idle` | `{"idle_sec"}` → `204` if paused/hibernated and idle that long by node clock; `409` otherwise |
 | `POST` | `/internal/v1/sandboxes/{id}/pause` · `/resume` | `NodeSandbox` |
 | `POST` | `/internal/v1/sandboxes/{id}/fork` | `{"new_id", egress?, idle_pause_sec?, idle_delete_sec?}` → child `NodeSandbox` |
+| `POST` | `/internal/v1/sandboxes/{id}/rebuild` | `proto.RebuildRequest {keep?}` → `NodeSandbox` with `rebuild`; goes on after the answer |
 | `POST` | `/internal/v1/sandboxes/{id}/snapshot` | `{"new_id"}` → `NodeSnapshotResponse {manifest_prefix, env?, vcpus?, memory_mib?, disk_mib?, egress?}` under `sandboxes/<new_id>/fork/` |
 | `POST` | `/internal/v1/sandboxes/restore` | `NodeRestoreRequest {id, template, env?, vcpus?, memory_mib?, disk_mib?, egress?, manifest_prefix, idle_pause_sec?, idle_delete_sec?}` → `NodeSandbox` |
 | `DELETE` | `/internal/v1/snapshots?prefix=…` | `204` (cleans up snapshot blobs after a failed cross-node fork) |
@@ -647,6 +656,7 @@ HTTP/1.1 over vsock (production) or a Unix socket (dev), with no auth because th
 | `GET` | `/v1/files/list?path=` | Directory listing |
 | `GET` | `/v1/procs` | List background processes |
 | `POST` | `/v1/procs/{pid}/kill` | Kill a background process |
+| `POST` | `/v1/import` | Unpacks the tar in the body over the sandbox's files, with owners and attributes (`204`; `422` with what `tar` said). For rebuilds |
 | `PUT` | `/v1/env` | `{"env": {"K": "V"}}` merges vars into later child commands (`204`; `400` on invalid keys/NUL). Pushed after create (with `SAFEPIT_SANDBOX_ID`) and best-effort after restore/fork |
 | `PUT` | `/v1/ca` | Installs the egress proxy CA PEM at `/etc/safepit/ca.pem` and into the system trust store |
 | `PUT` · `GET` · `DELETE` | `/v1/auth-bundle` (`?agent=`) | Agent session files in `/run/safepit-auth` (JSON header line `{"agent","files":[{"name","size","mod_time"}]}` followed by raw file bytes, `internal/authbundle`) |

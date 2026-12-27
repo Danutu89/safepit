@@ -470,6 +470,33 @@ Good to know:
 - Restricted API keys can only narrow a sandbox's allowlist (`403` to widen). `409` means the sandbox has no recorded policy; set a full policy via `PUT /v1/sandboxes/{id}/egress`.
 - Agents cannot view or change firewall rules over MCP.
 
+## `sp rebuild`
+
+Gives a sandbox the system that its template has now, and keeps its files.
+
+```sh
+$ sp rebuild sbogxun5daad4rcird
+Rebuild sbogxun5daad4rcird from the template navi?
+Its programs stop. Only these files stay: /home, /root, /workspace, /etc/ssh/dev-ssh
+Go on? [y/N] y
+```
+
+| Flag | What it does |
+| --- | --- |
+| `--keep PATH` | Keep the files of this absolute path too, such as `/var/lib/postgresql` (repeatable) |
+| `-y` | Do not ask first |
+| `--no-wait` | Return once it has started |
+
+Good to know:
+
+- Install the new image of the template on the server first ([templates](../templates/README.md)).
+- The id, the settings, secrets, egress policy and agent logins stay. Packages, Docker images and containers, and anything else outside the kept paths are lost.
+- Programs stop before the files are copied, so save your work first. The template's services start again after; other programs do not.
+- The old system stays until the new one has the files. If the rebuild fails, the sandbox goes on with its old system, and only its programs have to be started again.
+- For a while the server has both systems. It refuses a rebuild without free memory for a second sandbox of this size, or without disk space for a second copy of the files and 4 GiB to spare.
+- Ctrl-C stops the waiting, not the rebuild. Meanwhile other calls to the sandbox get `409`; `sp rm` works and ends it.
+- It needs Firecracker or gVisor, and an image whose guest agent is as new as this command.
+
 ## `sp rm`
 
 Deletes one or more sandboxes.

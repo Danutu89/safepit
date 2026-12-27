@@ -122,6 +122,8 @@ type Node struct {
 	retellAfter time.Duration
 	openGrace   time.Duration // the constant, but in tests
 
+	stopScript, packPrefix string // see rebuild.go; other ones in tests
+
 	mu      sync.Mutex
 	sbx     map[string]*entry
 	closing bool // no new sandboxes, and none is resumed
@@ -134,6 +136,7 @@ type entry struct {
 	op sync.Mutex // serializes lifecycle operations on this sandbox
 
 	id         string
+	vmID       atomic.Value // string; see vm
 	spec       runtime.Spec
 	policy     *proto.EgressPolicy
 	idle       proto.IdleLimits
@@ -161,6 +164,8 @@ type entry struct {
 	// or the time (see tellGuest). toldAt is when that was last tried.
 	guestStale bool
 	toldAt     time.Time
+
+	rebuilds atomic.Pointer[rebuild] // the last one, see rebuild.go
 
 	// auth is the session of each agent in agent_auth, as last read. authOut:
 	// the guest doesn't have them, or not all (see auth.go).
@@ -204,6 +209,7 @@ func New(cfg Config) *Node {
 		cfg: cfg, log: cfg.Logger, sbx: map[string]*entry{}, ended: map[string]endedSandbox{},
 		tokenGrace: cfg.TokenGrace, authTokens: map[string]time.Time{},
 		retellAfter: time.Second, openGrace: openGrace, endedNow: make(chan struct{}, 1),
+		stopScript: stopScript,
 	}
 	if n.tokenGrace <= 0 {
 		n.tokenGrace = 30 * time.Second
@@ -390,6 +396,9 @@ func (n *Node) lockAny(id string) (*entry, error) {
 	if !ok {
 		return nil, n.notHere()
 	}
+	if e.rebuilding() != nil {
+		return nil, errRebuilding // it takes minutes
+	}
 	e.op.Lock()
 	if e.state.get() == proto.StateDestroyed {
 		e.op.Unlock()
@@ -429,11 +438,12 @@ const errClosing = publicError("node is shutting down")
 
 func (n *Node) newEntry(id string, policy *proto.EgressPolicy) *entry {
 	e := &entry{id: id, policy: policy, proxy: egress.New(id, policy)}
+	e.vmID.Store(id)
 	e.proxy.Logger = n.log
 	e.proxy.RefuseHost = !n.cfg.EgressHostAccess && n.cfg.Runtime.Name() != "local"
 	e.proxy.AllowPrivate = n.cfg.EgressAllowPrivate
 	e.guestRT = transport.RoundTripper(func(ctx context.Context) (net.Conn, error) {
-		return n.cfg.Runtime.Dial(ctx, id, proto.VsockControlPort)
+		return n.cfg.Runtime.Dial(ctx, e.vm(), proto.VsockControlPort)
 	})
 	e.guestCli = &guest.Client{Base: "http://guest", HTTP: &http.Client{Transport: e.guestRT}, MaxResponse: 1 << 20}
 	return e
@@ -466,7 +476,7 @@ func (n *Node) started(ctx context.Context, e *entry) (*proto.NodeSandbox, error
 func (n *Node) abandon(ctx context.Context, e *entry) {
 	dctx, cancel := detach(ctx)
 	defer cancel()
-	if err := n.cfg.Runtime.Destroy(dctx, e.id); err != nil && !errors.Is(err, runtime.ErrNotFound) {
+	if err := n.cfg.Runtime.Destroy(dctx, e.vm()); err != nil && !errors.Is(err, runtime.ErrNotFound) {
 		n.log.Error("sandbox that failed to start is still in the runtime", "sandbox", e.id, "err", err)
 		n.stuck(e)
 		return
@@ -546,7 +556,7 @@ func (n *Node) startProxy(e *entry) error {
 		addr string
 	)
 	if b, ok := n.cfg.Runtime.(runtime.EgressBinder); ok {
-		ln, err = b.EgressListen(e.id)
+		ln, err = b.EgressListen(e.vm())
 		if err != nil {
 			return err
 		}
@@ -697,6 +707,7 @@ func (n *Node) view(e *entry) *proto.NodeSandbox {
 		LastActive:     e.idleSince(),
 		EgressBytesIn:  e.egressIn + in,
 		EgressBytesOut: e.egressOut + out,
+		Rebuild:        e.rebuilds.Load().view(),
 	}
 }
 
@@ -750,14 +761,14 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 		if err != nil {
 			return err
 		}
-		if err := n.cfg.Runtime.Resume(ctx, e.id); err != nil {
+		if err := n.cfg.Runtime.Resume(ctx, e.vm()); err != nil {
 			didNotRun()
 			if e.manifest == nil {
 				return err
 			}
 			// Hibernation got as far as the runtime's Destroy, which failed and
 			// may have left half a VM. The snapshot has everything.
-			if derr := n.cfg.Runtime.Destroy(ctx, e.id); derr != nil && !errors.Is(derr, runtime.ErrNotFound) {
+			if derr := n.cfg.Runtime.Destroy(ctx, e.vm()); derr != nil && !errors.Is(derr, runtime.ErrNotFound) {
 				return fmt.Errorf("node: resume: %v; destroy: %w", err, derr)
 			}
 			e.state.set(proto.StateHibernated)
@@ -825,7 +836,7 @@ func (n *Node) clearLeftover(ctx context.Context, e *entry) error {
 	}
 	ctx, cancel := detach(ctx)
 	defer cancel()
-	if err := n.cfg.Runtime.Destroy(ctx, e.id); err != nil && !errors.Is(err, runtime.ErrNotFound) {
+	if err := n.cfg.Runtime.Destroy(ctx, e.vm()); err != nil && !errors.Is(err, runtime.ErrNotFound) {
 		return err
 	}
 	e.leftover = false
@@ -858,7 +869,7 @@ func (n *Node) pauseLocked(ctx context.Context, e *entry) error {
 		}
 		n.log.Warn("agent session not read before a pause", "sandbox", e.id, "err", err)
 	}
-	if err := n.cfg.Runtime.Pause(ctx, e.id); err != nil {
+	if err := n.cfg.Runtime.Pause(ctx, e.vm()); err != nil {
 		n.putBack(ctx, e)
 		return err
 	}
@@ -884,7 +895,7 @@ func (n *Node) Resume(ctx context.Context, id string) (*proto.NodeSandbox, error
 // caller deletes prefix when the fork no longer needs it; on failure nothing
 // is left there. Caller holds src.op.
 func (n *Node) snapshotFor(ctx context.Context, src *entry, prefix string) (*snapshot.Manifest, error) {
-	m, err := n.cfg.Runtime.Snapshot(ctx, src.id, n.cfg.Snapshots, prefix)
+	m, err := n.cfg.Runtime.Snapshot(ctx, src.vm(), n.cfg.Snapshots, prefix)
 	// Firecracker resets the guest's vsock connections when it takes a
 	// snapshot: the next request needs a new one.
 	src.guestRT.CloseIdleConnections()
@@ -949,12 +960,12 @@ func (n *Node) ForkAs(ctx context.Context, id string, req proto.NodeForkRequest)
 		n.end(e)
 		return nil, err
 	}
-	spec.ID = newID
+	spec.ID, spec.Name = newID, ""
 	spec.Env = withPolicyEnv(maps.Clone(spec.Env), e.policy)
 	spec.EgressAddr = e.egressAddr
 	e.spec = spec
 	if direct {
-		_, err = forker.Fork(ctx, src.id, spec, func() {
+		_, err = forker.Fork(ctx, src.vm(), spec, func() {
 			src.guestRT.CloseIdleConnections() // as in snapshotFor
 			release()
 		})
@@ -1142,6 +1153,11 @@ func (n *Node) SetEgress(id string, p proto.EgressPolicy) error {
 
 // Destroy removes a sandbox and its snapshots.
 func (n *Node) Destroy(ctx context.Context, id string) error {
+	if e, ok := n.get(id); ok {
+		if err := e.stopRebuild(ctx); err != nil {
+			return err
+		}
+	}
 	e, err := n.lockAny(id)
 	if errors.Is(err, runtime.ErrNotFound) && n.gone(id) != nil {
 		return nil // the reaper was first
@@ -1195,7 +1211,7 @@ func (n *Node) destroyLocked(ctx context.Context, e *entry) error {
 		return err
 	}
 	if e.state.get() != proto.StateHibernated || e.leftover {
-		if err := n.cfg.Runtime.Destroy(ctx, e.id); err != nil && !errors.Is(err, runtime.ErrNotFound) {
+		if err := n.cfg.Runtime.Destroy(ctx, e.vm()); err != nil && !errors.Is(err, runtime.ErrNotFound) {
 			n.stuck(e)
 			return err
 		}
@@ -1240,6 +1256,7 @@ func (n *Node) Close() error {
 }
 
 func (n *Node) closeOne(e *entry) error {
+	_ = e.stopRebuild(context.Background())
 	e.op.Lock()
 	defer e.op.Unlock()
 	if e.state.get() == proto.StateDestroyed {
@@ -1349,7 +1366,7 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 				n.log.Warn("hibernate: state directory", "sandbox", e.id, "err", err)
 				return
 			}
-			m, err := n.cfg.Runtime.Snapshot(ctx, e.id, n.cfg.Snapshots, hibernatePrefix(e.id))
+			m, err := n.cfg.Runtime.Snapshot(ctx, e.vm(), n.cfg.Snapshots, hibernatePrefix(e.id))
 			if err != nil {
 				n.log.Warn("hibernate: snapshot failed", "sandbox", e.id, "err", err)
 				return
@@ -1362,7 +1379,7 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 		}
 		// The snapshot stays good while the sandbox is paused: when only this
 		// step fails, the next tick tries just this step again.
-		if err := n.cfg.Runtime.Destroy(ctx, e.id); err != nil && !errors.Is(err, runtime.ErrNotFound) {
+		if err := n.cfg.Runtime.Destroy(ctx, e.vm()); err != nil && !errors.Is(err, runtime.ErrNotFound) {
 			n.log.Warn("hibernate: destroy failed", "sandbox", e.id, "err", err)
 			return
 		}
@@ -1440,6 +1457,15 @@ func (n *Node) Handler() http.Handler {
 	})
 	mux.HandleFunc("POST /internal/v1/sandboxes/{id}/resume", func(w http.ResponseWriter, r *http.Request) {
 		s, err := n.Resume(r.Context(), r.PathValue("id"))
+		n.reply(w, r, s, err)
+	})
+	mux.HandleFunc("POST /internal/v1/sandboxes/{id}/rebuild", func(w http.ResponseWriter, r *http.Request) {
+		var req proto.RebuildRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		s, err := n.Rebuild(r.PathValue("id"), req)
 		n.reply(w, r, s, err)
 	})
 	mux.HandleFunc("POST /internal/v1/sandboxes/restore", func(w http.ResponseWriter, r *http.Request) {
@@ -1611,7 +1637,7 @@ func (n *Node) servePreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer done()
-	id := e.id
+	id := e.vm()
 	rt := transport.RoundTripper(func(ctx context.Context) (net.Conn, error) {
 		return n.cfg.Runtime.Dial(ctx, id, proto.VsockPreviewPort)
 	})
@@ -1653,6 +1679,7 @@ func (n *Node) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
 	var slow *runtime.StartTimeoutError
 	var noTemplate *runtime.NoTemplateError
 	var gone *goneError
+	var badKeep *keepError
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, v)
@@ -1660,6 +1687,10 @@ func (n *Node) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
 		writeErr(w, http.StatusGone, gone)
 	case errors.Is(err, runtime.ErrNotFound):
 		writeErr(w, http.StatusNotFound, err)
+	case errors.Is(err, errRebuilding), errors.Is(err, errNoRebuild):
+		writeErr(w, http.StatusConflict, err)
+	case errors.As(err, &badKeep):
+		writeErr(w, http.StatusBadRequest, badKeep)
 	case errors.Is(err, runtime.ErrNotImplemented):
 		writeErr(w, http.StatusNotImplemented, err)
 	case errors.Is(err, snapshot.ErrNotFound):

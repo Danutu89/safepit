@@ -234,7 +234,7 @@ func (s *hibernateStore) read(key []byte, id string) (*hibernateRecord, error) {
 		return nil, err
 	}
 	var r hibernateRecord
-	if json.Unmarshal(plain, &r) != nil || r.Manifest == nil || r.Spec.ID != id {
+	if json.Unmarshal(plain, &r) != nil || r.Manifest == nil || r.Spec.ID != id && r.Spec.ID != otherVM(id, id) {
 		return nil, errors.New("the record makes no sense")
 	}
 	return &r, nil
@@ -432,6 +432,7 @@ func (n *Node) adopt(id string, r *hibernateRecord) {
 	}
 	e := n.newEntry(id, r.Egress)
 	e.spec = r.Spec
+	e.vmID.Store(r.Spec.ID)
 	e.manifest = r.Manifest
 	e.recorded = true
 	e.lastActive.Store(r.LastActive.UnixNano())
@@ -612,7 +613,7 @@ func (n *Node) leave(ctx context.Context, e *entry) (bool, error) {
 	var err error
 	if e.state.get() == proto.StatePaused {
 		// Hibernated but for this step.
-		if err = n.cfg.Runtime.Destroy(ctx, e.id); errors.Is(err, runtime.ErrNotFound) {
+		if err = n.cfg.Runtime.Destroy(ctx, e.vm()); errors.Is(err, runtime.ErrNotFound) {
 			err = nil
 		}
 		e.state.set(proto.StateHibernated)

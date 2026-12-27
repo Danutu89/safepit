@@ -53,7 +53,13 @@ To log in to a site, use the login card in Navi. It opens Chrome on a separate p
 
 ### Fork safety
 
-A fork starts as a copy of its source, including `/home/dev/.navi`. If the recorded sandbox ID differs from the fork's `SAFEPIT_SANDBOX_ID`, `dev-navi` stops the copied runner, wipes the old pairing state, and refuses to start with the old credentials. Pass a fresh `NAVI_PAIR_CODE` to the fork to pair it cleanly. The runner itself is never given `NAVI_PAIR_CODE` in its environment.
+A fork starts as a copy of its source, including `/home/dev/.navi`. If the recorded sandbox ID differs from the fork's `SAFEPIT_SANDBOX_ID`, `dev-navi` stops the copied runner, moves what is in `/home/dev/.navi` to `/home/dev/.navi.old-<time>`, and refuses to start with the old credentials. It deletes nothing, since the runner keeps the repositories and worktrees of its conversations there too: delete the old directory, which also has the old credentials, once you need nothing from it. Pass a fresh `NAVI_PAIR_CODE` to the fork to pair it cleanly. The runner itself is never given `NAVI_PAIR_CODE` in its environment.
+
+A runner paired by hand (`navi-runner pair`) has no recorded sandbox ID. `dev-navi start` then changes nothing and says how to record it.
+
+### A newer image
+
+After you [build and install](#build-it) a newer image, `sp rebuild <id>` gives it to an existing sandbox. The runner's pairing, repositories and worktrees and the logins of the agents are in `/home/dev`, so they stay; turns that run then are cut off. Docker images and databases do not stay: add `--keep /var/lib/postgresql` for Postgres, stopped cleanly first (`dev-services stop`).
 
 ## Manage the runner
 

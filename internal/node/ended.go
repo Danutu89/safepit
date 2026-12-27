@@ -57,7 +57,7 @@ func (n *Node) checkEnded(e *entry) error {
 	if err := n.gone(e.id); err != nil {
 		return err
 	}
-	reason, ended := n.exited(e.id)
+	reason, ended := n.exited(e.vm())
 	if !ended {
 		return nil
 	}
@@ -72,9 +72,9 @@ func (n *Node) checkEnded(e *entry) error {
 	return &goneError{e.id, reason}
 }
 
-func (n *Node) exited(id string) (string, bool) {
+func (n *Node) exited(vm string) (string, bool) {
 	if c, ok := n.cfg.Runtime.(runtime.ExitChecker); ok {
-		return c.Exited(id)
+		return c.Exited(vm)
 	}
 	return "", false
 }
@@ -125,8 +125,10 @@ func (n *Node) awaitEnd(r *http.Request, id string) error {
 		if err := n.gone(id); err != nil {
 			return err
 		}
-		if _, ended := n.exited(id); ended {
-			break
+		if e, ok := n.get(id); ok {
+			if _, ended := n.exited(e.vm()); ended {
+				break
+			}
 		}
 		if time.Now().After(deadline) {
 			return nil

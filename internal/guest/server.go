@@ -194,6 +194,7 @@ func (s *Server) ControlHandler() http.Handler {
 	mux.Handle("GET /v1/files", s.active(http.HandlerFunc(s.handleReadFile)))
 	mux.Handle("PUT /v1/files", s.active(http.HandlerFunc(s.handleWriteFile)))
 	mux.Handle("DELETE /v1/files", s.active(http.HandlerFunc(s.handleDeleteFile)))
+	mux.Handle("POST /v1/import", s.active(http.HandlerFunc(s.handleImport)))
 	mux.Handle("GET /v1/files/list", s.active(http.HandlerFunc(s.handleListFiles)))
 	mux.Handle("GET /v1/procs", s.active(http.HandlerFunc(s.handleListProcs)))
 	mux.Handle("POST /v1/procs/{pid}/kill", s.active(http.HandlerFunc(s.handleKillProc)))
@@ -229,12 +230,19 @@ func (s *Server) PreviewHandler() http.Handler {
 
 // Status reports activity counters.
 func (s *Server) Status() proto.GuestStatus {
+	hooks := proto.StartHooksPending
+	s.hooksMu.Lock()
+	if s.hooksRan {
+		hooks = proto.StartHooksRan
+	}
+	s.hooksMu.Unlock()
 	return proto.GuestStatus{
 		InFlight:     int(s.inFlight.Load()),
 		Background:   s.runningBackground() + s.keptAwake(),
 		UptimeMs:     time.Since(s.started.Load().(time.Time)).Milliseconds(),
 		LastActivity: time.Unix(0, s.lastActivity.Load()),
 		Version:      version.Version,
+		StartHooks:   hooks,
 	}
 }
 

@@ -296,6 +296,18 @@ A single corrupt record or mismatched key costs only that sandbox (logged and le
 
 If a node restarts with a different runtime, `cpu_template`, or incompatible Firecracker version, hibernated sandboxes remain hibernated and return the mismatch reason until the old configuration returns.
 
+### Rebuild
+
+`POST /v1/sandboxes/{id}/rebuild` replaces a sandbox's system by its template's current image (`internal/node/rebuild.go`):
+
+1. Wake the sandbox, measure the kept files, and refuse when the machine lacks the disk or memory for two of them.
+2. Start a second sandbox from the image under the other of two runtime IDs, `<id>` and `<id>-b`. It gets no environment yet, so its services wait.
+3. Stop every program of the old one, and stream the kept paths as a tar from its guest agent to the new one's.
+4. Give the new one the CA, agent sessions and environment, which starts its services. It has the public ID as hostname and `SAFEPIT_SANDBOX_ID`.
+5. Point the node's entry at the new one and destroy the old.
+
+A failure in any step before the last destroys the new one and starts the template's services in the old one again. The disk is checked again while files are copied. The gateway's record does not change, and hibernation records hold the runtime ID. A node restart ends a rebuild together with the running sandbox.
+
 ### Cross-node fork
 
 Nodes report `cpu_template` (Firecracker template or exact CPU model; empty for other runtimes) and `snapshots_shared` (`true` for S3) on register and every heartbeat (`store.Node`).

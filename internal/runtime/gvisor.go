@@ -270,7 +270,7 @@ func gvEnv(spec Spec) []string {
 		env["PATH"] = gvDefaultPATH
 	}
 	if _, ok := env["SAFEPIT_SANDBOX_ID"]; !ok {
-		env["SAFEPIT_SANDBOX_ID"] = spec.ID
+		env["SAFEPIT_SANDBOX_ID"] = spec.guestName()
 	}
 	keys := make([]string, 0, len(env))
 	for k := range env {
