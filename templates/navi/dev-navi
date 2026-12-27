@@ -17,8 +17,9 @@
 #
 # Fork safety: the sandbox ID that was paired is kept in
 # ~/.navi/.safepit-sandbox-id. A sandbox with another ID (a fork) refuses to
-# reuse the old pairing; a fresh NAVI_PAIR_CODE clears the old state and pairs
-# this sandbox. Without a code the sandbox boots normally for manual use.
+# reuse the old pairing; a fresh NAVI_PAIR_CODE pairs this sandbox. What was in
+# ~/.navi goes to ~/.navi.old-<time>, never away. Without a code the sandbox
+# boots normally for manual use.
 #
 # Screen: Navi's browser is a Chrome with a window, and the runner starts it only
 # where it finds a DISPLAY. A virtual one runs beside the runner, for as long as
@@ -107,18 +108,33 @@ stop_runner() {
   rm -f "$pidfile"
 }
 
-# wipe_state removes the old pairing config and marker; the log and the lock
-# stay where they are.
-wipe_state() {
+# has_state says whether the Navi home has more than the log and the lock.
+has_state() {
   local p
-  shopt -s dotglob nullglob
-  for p in "$navi_dir"/*; do
+  for p in "$navi_dir"/* "$navi_dir"/.[!.]*; do
     case "${p##*/}" in
       runner.log | .start.lock) ;;
-      *) rm -rf -- "$p" ;;
+      *) if [ -e "$p" ] || [ -L "$p" ]; then return 0; fi ;;
     esac
   done
-  shopt -u dotglob nullglob
+  return 1
+}
+
+# set_aside empties the Navi home for another pairing. It deletes nothing: the
+# home also has the repositories and worktrees of the runner's conversations,
+# with work that may be nowhere else. The log and the lock stay.
+set_aside() {
+  local p old
+  has_state || return 0
+  old="$navi_dir.old-$(date -u '+%Y%m%dT%H%M%SZ')-$$"
+  mkdir -m 700 "$old"
+  for p in "$navi_dir"/* "$navi_dir"/.[!.]*; do
+    case "${p##*/}" in
+      runner.log | .start.lock) ;;
+      *) if [ -e "$p" ] || [ -L "$p" ]; then mv -- "$p" "$old/"; fi ;;
+    esac
+  done
+  echo "dev-navi: moved what was in $navi_dir to $old: delete it once you need nothing from it" >&2
 }
 
 lock_acquire() {
@@ -265,17 +281,19 @@ case "${1:-}" in
     fi
 
     if [ -z "$marker_id" ]; then
-      stop_runner
       if [ -z "${NAVI_PAIR_CODE:-}" ]; then
-        wipe_state
-        ensure_home
+        # Paired by hand, or a copy of such a sandbox: only its user knows.
+        if has_state; then
+          die "$navi_dir has files, but no record of the sandbox they belong to. Nothing was changed. If this sandbox was paired by hand, record it and start again: printf '%s\\n' '${sandbox_id:-<sandbox id>}' > $marker. To pair it anew, pass a fresh NAVI_PAIR_CODE"
+        fi
         echo "dev-navi: not paired: create the sandbox with NAVI_PAIR_CODE set (sp create --template navi -e NAVI_PAIR_CODE=...)" >&2
         exit 0
       fi
       if [ -z "$sandbox_id" ]; then
         die "NAVI_PAIR_CODE is set but there is no sandbox ID in the environment"
       fi
-      wipe_state
+      stop_runner
+      set_aside
       ensure_home
       pair
       marker_id="$sandbox_id"
@@ -283,12 +301,12 @@ case "${1:-}" in
       old="$marker_id"
       stop_runner
       if [ -z "${NAVI_PAIR_CODE:-}" ]; then
-        wipe_state
+        set_aside
         ensure_home
         echo "dev-navi: refusing to start with the pairing of sandbox $old from another sandbox (this is $sandbox_id): pass a fresh NAVI_PAIR_CODE to pair this sandbox" >&2
         exit 0
       fi
-      wipe_state
+      set_aside
       ensure_home
       pair
       marker_id="$sandbox_id"

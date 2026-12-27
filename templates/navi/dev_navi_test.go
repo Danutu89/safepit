@@ -295,6 +295,77 @@ func TestDevNaviForkRefusesOldPairingAndRepairsWithFreshCode(t *testing.T) {
 	}
 }
 
+// putWork puts in the Navi home what a runner has there besides its pairing: the
+// work of its conversations.
+func putWork(t *testing.T, naviHome string) {
+	t.Helper()
+	for name, text := range map[string]string{"config.json": "pairing", "worktrees/a/main.go": "not pushed"} {
+		p := filepath.Join(naviHome, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A runner that was paired by hand has no record of its sandbox. A start without
+// a code can't tell whose it is, and leaves everything as it was.
+func TestDevNaviLeavesAnUnrecordedPairingAlone(t *testing.T) {
+	f := newNaviFixture(t)
+	naviHome := filepath.Join(f.home, ".navi")
+	putWork(t, naviHome)
+	out, err := f.run(t, map[string]string{"SAFEPIT_SANDBOX_ID": "sb-hand"}, "start")
+	if err == nil || !strings.Contains(out, ".safepit-sandbox-id") || !strings.Contains(out, "Nothing was changed") {
+		t.Fatalf("start: %v: %s", err, out)
+	}
+	if got := f.read(t, filepath.Join(naviHome, "config.json")); got != "pairing" {
+		t.Errorf("pairing: %q", got)
+	}
+	if got := f.read(t, filepath.Join(naviHome, "worktrees/a/main.go")); got != "not pushed" {
+		t.Errorf("work: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(f.state, "calls")); err == nil {
+		t.Error("the runner was invoked")
+	}
+}
+
+// A new pairing starts from an empty Navi home, but deletes nothing.
+func TestDevNaviSetsTheOldHomeAside(t *testing.T) {
+	for name, marker := range map[string]string{"another sandbox": "sb-old\n", "unrecorded": ""} {
+		t.Run(name, func(t *testing.T) {
+			f := newNaviFixture(t)
+			naviHome := filepath.Join(f.home, ".navi")
+			putWork(t, naviHome)
+			if marker != "" {
+				if err := os.WriteFile(filepath.Join(naviHome, ".safepit-sandbox-id"), []byte(marker), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out, err := f.run(t, map[string]string{"SAFEPIT_SANDBOX_ID": "sb-new", "NAVI_PAIR_CODE": "CODE"}, "start")
+			if err != nil {
+				t.Fatalf("start: %v: %s", err, out)
+			}
+			for _, gone := range []string{"config.json", "worktrees"} {
+				if _, err := os.Stat(filepath.Join(naviHome, gone)); err == nil {
+					t.Errorf("%s is still in the Navi home", gone)
+				}
+			}
+			old, _ := filepath.Glob(naviHome + ".old-*")
+			if len(old) != 1 || !strings.Contains(out, old[0]) {
+				t.Fatalf("set aside: %v; said: %s", old, out)
+			}
+			if st, err := os.Stat(old[0]); err != nil || st.Mode().Perm() != 0o700 {
+				t.Errorf("%v, %v; want mode 0700", st, err)
+			}
+			if got := f.read(t, filepath.Join(old[0], "worktrees/a/main.go")); got != "not pushed" {
+				t.Errorf("work: %q", got)
+			}
+		})
+	}
+}
+
 func TestDevNaviRestartsAnUpdatedRunner(t *testing.T) {
 	f := newNaviFixture(t)
 	if out, err := f.run(t, map[string]string{"SAFEPIT_SANDBOX_ID": "sb-up", "NAVI_PAIR_CODE": "CODE"}, "start"); err != nil {
