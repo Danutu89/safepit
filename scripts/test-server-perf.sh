@@ -20,7 +20,7 @@ set -eu
 DATA=/var/lib/safepit
 ROUNDS=${PERF_ROUNDS:-4}
 GROUPS_=${PERF_GROUPS:-life,warm,fork,hibernate}
-BASE=${PERF_BASE-${GITHUB_BASE_REF:-}}
+BASE=8b82cff3d1b86bd2327c118458d84f2b04ea214c # WIP: the commit with only the scenario
 OUT=$(mktemp -d)
 sp() { "$HOME/.safepit/bin/sp" "$@"; }
 
