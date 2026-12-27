@@ -663,6 +663,18 @@ func control(ctx context.Context, b *bench) error {
 			}
 			return err
 		})
+		// A page of 100 from the middle.
+		_, cursor, err := owner.ListSandboxPage(ctx, min(n/2, 1000), "")
+		if err != nil {
+			return err
+		}
+		b.phase(ctx, fmt.Sprintf("list-page-n%d-c1", n), load{}, func(ctx context.Context, _ int) error {
+			got, _, err := owner.ListSandboxPage(ctx, 100, cursor)
+			if err == nil && len(got) != min(n-n/2, 100) {
+				err = fmt.Errorf("%d sandboxes in a page of %d", len(got), n)
+			}
+			return err
+		})
 		create := b.tally(fmt.Sprintf("create-n%d", n))
 		err = b.times(ctx, func() error {
 			var child string

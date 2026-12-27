@@ -63,7 +63,10 @@ A create, a fork and every heartbeat of a node used to read the sandboxes of all
 | create, 10,000 | 93.0 | 5.11 |
 | finding a sandbox's blobs among 1000 snapshots | 13.7 | 0.016 |
 
-The last row is `go test -bench Disk/List ./internal/snapshot`. A destroy, and a fork through the snapshot store, look for a sandbox's blobs. The disk store went through all of its files for that, and now starts at the directory of the sandbox.
+| a list of one's own 10,000 | 145 | 145 (unchanged: everything, as before) |
+| a page of 100 of them | none | 1.7 |
+
+The row about blobs is `go test -bench Disk/List ./internal/snapshot`. A destroy, and a fork through the snapshot store, look for a sandbox's blobs. The disk store went through all of its files for that, and now starts at the directory of the sandbox.
 
 ### Data volume on ext4
 
@@ -249,7 +252,7 @@ With a wake ahead, both come down to the floor: the wake had ended before the co
 
 ### Requests that do not touch the sandbox
 
-`GET /v1/sandboxes/{id}` takes 0.2 ms, half spent preparing two SQL statements per call. Listing has no pagination and scans linearly (52 ms and 460,000 allocations for 10,000 sandboxes). The `sp join` tunnel adds no measurable latency over `--advertise-url`.
+`GET /v1/sandboxes/{id}` takes 0.2 ms, half spent preparing two SQL statements per call. Listing everything is linear (52 ms and 460,000 allocations for 10,000 sandboxes); a client can ask for [pages](API.md#pages). The `sp join` tunnel adds no measurable latency over `--advertise-url`.
 
 Preview requests open a new connection to the sandbox every time (12% of local CPU). In gVisor, a preview takes 1.8 ms while a small file read over a kept connection takes 0.6 ms.
 
@@ -279,14 +282,14 @@ Ordered by user impact relative to risk. "Expected" is an estimate from the base
 | 2 | **Done** on disk and, for Firecracker, on S3. Hole-aware copies, and store only the blocks that hold data | several times fewer bytes per create, fork and hibernation on ext4; depends on how full the disk is | high |
 | 3 | **Done for a Firecracker fork**, without the store. Reflinks between the store and the sandboxes; resume the source before storing | disk part of a fork ≥ 100x, pause of the source ≥ 10x, on XFS or btrfs | high |
 | 4 | gVisor: one copy of a checkpoint; one snapshot for forks that wait together | a fork 430 → ~110 MB, four 1.7 → ~0.5 GB; time 2–4x | high for bytes, medium for time |
-| 5 | Remove the linear work: count in SQL, find blobs by directory, pages in lists | create with 10,000 ~20x, finding blobs among 1000 ≥ 100x, a list ≥ 10x per page | high |
+| 5 | **Done.** Remove the linear work: count in SQL, find blobs by directory, pages in lists | measured [above](#many-sandboxes-in-one-database): create with 10,000 18x, finding blobs among 1000 850x, a page of 100 85x faster than the list of 10,000 | high |
 | 6 | Not made: a create is about 50 ms without it. Pool of ready gVisor sandboxes | create 64 ms → 3–6 ms, ≥ 10x | medium; costs memory |
 | 7 | **First half done**, by leaving out the pages not in use; on S3, memory blocks that did not change are not sent again. Memory: skip zero pages, then differential snapshots | several times fewer memory bytes for an idle Firecracker sandbox | medium |
 | 8 | Hot path: buffer pool, stream copies, `PATH` cache, prepared statements, kept preview connections | commands 1.1–1.3x, previews in gVisor 2–3x, ~2x fewer bytes allocated per command | high, but far from 10x |
 | 9 | Usage rows in group commits | nothing for one caller; up to 2–3x more commands per second at 100 on SQLite with a real `fsync`, as Postgres shows | medium |
 | 10 | **`quiet` done.** `quiet` kernel, readiness by event | cold boot up to 2x (emulated), gVisor create −5 ms on average | medium |
 
-Still open, with the most to gain: gVisor checkpoint copies (4) and the linear store and SQL scans (5).
+Still open, with the most to gain: gVisor checkpoint copies (4).
 
 ### Step details
 
@@ -299,7 +302,7 @@ Still open, with the most to gain: gVisor checkpoint copies (4) and the linear s
    *Isolation*: each sandbox keeps its own copy-on-write file. *Durability*: hibernation must still sync blobs (`snapshot.Syncer`) before writing its record. *Risk*: low; requires a reflink filesystem (which `sp doctor` should report), while step 2 covers ext4.
 4. **Fewer gVisor copies and shared fork snapshots.** Checkpoint directly into and restore from the store directory (S3 still streams). Concurrent forks waiting on the same source share one snapshot taken after all arrived.
    *Isolation*: each fork gets its own writable copy, clock, entropy, and CA; the shared snapshot is deleted once the last fork completes. *Durability*: blobs must still appear atomically via rename. *Risk*: medium (snapshot lifetime).
-5. **Remove linear work.** Use indexed `COUNT(*) … GROUP BY` in SQL, start blob walks at the prefix directory, and add opt-in cursor pagination to `GET /v1/sandboxes` so existing clients do not silently miss rows.
+5. **Remove linear work (done).** Use indexed `COUNT(*) … GROUP BY` in SQL, start blob walks at the prefix directory, and add opt-in cursor pagination to `GET /v1/sandboxes` so existing clients do not silently miss rows.
    *Isolation and durability*: unchanged. *Risk*: low.
 6. **Warm gVisor pool (not built).** Keep pre-started unowned gVisor sandboxes per template/size and assign identity at create (about 31 MB RAM each, operator opt-in, off by default; Firecracker at 54 MB each may not need one after step 1).
    *Isolation*: single-use, never returned to the pool; same rules as step 1 plus limits and egress proxy active before first command. *Durability*: not involved. *Risk*: medium because gVisor fixes hostname, mounts, and limits at creation.

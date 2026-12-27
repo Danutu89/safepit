@@ -134,7 +134,7 @@ func TestRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"life/create", "life/create-exec-c2", "warm/create", "warm/create-c10", "exec/stream-8MiB", "hibernate/pause-hibernate-data",
-		"fork/fork-data-x2", "control/list-own-n10-c1", "tunnel/true-c2", "direct/true-c2"} {
+		"fork/fork-data-x2", "control/list-own-n10-c1", "control/list-page-n10-c1", "tunnel/true-c2", "direct/true-c2"} {
 		i := slices.IndexFunc(rep.Results, func(r *result) bool { return r.Name == name })
 		if i < 0 {
 			t.Errorf("%s is missing", name)
