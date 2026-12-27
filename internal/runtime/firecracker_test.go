@@ -448,7 +448,7 @@ func TestFirecrackerLifecycle(t *testing.T) {
 	if inst.ID != "sb1" || inst.Runtime != "firecracker" {
 		t.Fatalf("instance %+v", inst)
 	}
-	wantBoot := "console=ttyS0 quiet reboot=k panic=1 psi=1 init=/sbin/guest-agent safepit.hostname=sb1 safepit.resize=1"
+	wantBoot := "console=ttyS0 quiet reboot=k panic=1 init=/sbin/guest-agent safepit.hostname=sb1 safepit.resize=1"
 	if goruntime.GOARCH == "amd64" {
 		wantBoot += " pci=off i8042.noaux i8042.nomux i8042.dumbkbd swiotlb=noforce"
 	}
