@@ -53,7 +53,12 @@ func TestRealFirecrackerTemplateIsolation(t *testing.T) {
 	if ready != 1 {
 		t.Fatalf("%d template snapshots are ready, want 1", ready)
 	}
+	testRealIsolation(t, f)
+}
 
+// testRealIsolation compares eight sandboxes made from one template snapshot.
+func testRealIsolation(t *testing.T, f *Firecracker) {
+	t.Helper()
 	var mu sync.Mutex
 	seen := map[string]string{} // random value -> where it was
 	one := func(id string) {

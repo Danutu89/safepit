@@ -11,7 +11,7 @@ Treat the baseline numbers with care:
 - The baseline is provisional because other jobs kept the host busy. Re-measure on a quiet machine before claiming a speedup.
 - Baseline Firecracker runs used QEMU emulation without KVM, where `fork+exec` is about 100x slower. Read only their byte counts and ratios, never the wall times.
 - Firecracker improved after the baseline on arm64 nested KVM, completing plan steps 1, 2, 3, and 10 (see [Done since the baseline](#done-since-the-baseline)). [COMPARISON.md](COMPARISON.md) compares other products against an older commit before those changes, plus interim numbers after them.
-- Only [Large VMs and the x86 boot](#large-vms-and-the-x86-boot), the [data volume](#data-volume-on-ext4), [deleted files](#deleted-files-and-the-disk-on-the-host), and [freed memory](#freed-memory-and-the-host) ran on x86_64: GitHub-hosted runners with 4 CPUs, 16 GiB and ext4, which are VMs themselves, so Firecracker runs on nested KVM there. Before and after come from runs on different runners of that kind, not from one machine.
+- [Large VMs and the x86 boot](#large-vms-and-the-x86-boot), the [data volume](#data-volume-on-ext4), [deleted files](#deleted-files-and-the-disk-on-the-host), and [freed memory](#freed-memory-and-the-host) ran on x86_64: GitHub-hosted runners with 4 CPUs, 16 GiB and ext4, which are VMs themselves, so Firecracker runs on nested KVM there. Before and after come from runs on different runners of that kind, not from one machine. [Creates at the same time](#creates-at-the-same-time) and [ready VMs](#ready-vms) ran there too, on XFS, with before and after on the same machine.
 
 ## Done since the baseline
 
@@ -85,6 +85,26 @@ A restore used to keep its turn from the load of the snapshot until the guest an
 | two forks at once (`fork/fork-x2`), p99 | 134 ms | 108 ms |
 
 A create by itself (`warm/create`) did not change beyond the noise: 53 ms in one run, 65 ms in another. A create takes about 75 ms of server CPU, so ten need about 190 ms on 4 CPUs however they queue. 🟡 Several loads at once, as on bare metal, are tested only with a fake VMM: no bare metal machine was at hand to time them.
+
+### Ready VMs
+
+With `--ready-vms=N` a create takes a VM that is already restored ([ARCHITECTURE.md](ARCHITECTURE.md#ready-vms)). It is off by default. Measured through the API with the groups `ready-off` and `ready` of `safepit-bench` in the server job of CI: nested KVM, 4 CPUs (AMD EPYC 9V74), 16 GiB, data on XFS. The two took turns on one machine, 4 rounds each, with 20 ready VMs, 10 per size, and `--ready-vms-memory=8192`:
+
+| creates | off, p50 / p99 | on, p50 / p99 | from a ready VM |
+|---|---|---|---|
+| 512 MiB, one after another | 63.6 / 168 ms | 5.7 / 7.4 ms | 100% |
+| 512 MiB, 10 at once | 187 / 303 ms | 29 / 44 ms | 100% |
+| 512 MiB, 20 at once | 365 / 558 ms | 88 / 340 ms | 50% |
+| 8 GiB, one after another | 101 / 175 ms | 7.3 / 17.5 ms | 100% |
+| 8 GiB, 10 at once | 506 / 892 ms | 27 / 39 ms | 100% |
+| 8 GiB, 20 at once | 765 / 1438 ms | 96 / 862 ms | 50% |
+
+- **When they run out.** With 20 creates at once and 10 VMs ready, half get one and the others restore the snapshot as without the flag. No create failed. The p50 there falls between the two halves and moves a lot between rounds; the p99 is that of a restore.
+- **Memory.** A ready VM held 65 MiB at 512 MiB and 206 MiB at 8 GiB; the 20 together held 2.6 GiB. The default limit of 2048 MiB is room for about 30 of the small ones or 9 of the large ones.
+- **CPU.** A 512 MiB create from a ready VM took 6 ms of server CPU instead of 72. The restore is not saved, only done earlier, when no sandbox is starting.
+- **Without the flag** nothing changed beyond the noise against `main` in the same run (groups `life`, `warm`, `fork`, `hibernate`).
+
+These are from one run. 🟡 Not measured: bare metal, Proxmox, arm64, and data on ext4, where ready VMs come back more slowly because each needs a copy of the disk. How long it takes to make a new ready VM was not timed either.
 
 ### Data volume on ext4
 
@@ -432,6 +452,7 @@ The table below lists every benchmark group. `✔` marks the groups that run by 
 |---|---|---|---|---|---|
 | `life` | create, first command, pause, resume, destroy, memory of an idle sandbox | ✔ | ✔ | ✔ | ✔ |
 | `warm` | 10 creates one after another, then 10 at once, on a server that already has the snapshot of the template; a sandbox that booted counts as an error | ✔ | ✔ | ✔ | |
+| `ready`, `ready-off` | the same creates with `--ready-vms=20` and without: 10 one after another, 10 at once, 20 at once (more than the 10 VMs ready for that size), at 512 MiB and 8 GiB; and the memory of the ready VMs | by name | by name | by name | by name |
 | `exec` | `true` at 1/10/100 callers, first byte of a stream, 8 MiB of output | ✔ | ✔ | ✔ | ✔ |
 | `files` | write and read 1 KiB, 1 MiB, 64 MiB | ✔ | ✔ | ✔ | |
 | `hibernate` | pause+hibernate and wake, empty and with 100 MB of data | ✔ | ✔ | ✔ | |

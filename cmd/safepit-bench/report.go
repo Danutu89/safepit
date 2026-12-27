@@ -77,6 +77,7 @@ var metrics = []struct {
 	{name: "device_kb_op", unit: "KiB", exact: true},
 	{name: "rss_kb", unit: "KiB", exact: true},
 	{name: "mem_kb", unit: "KiB", exact: true},
+	{name: "ready_pct", unit: "%", higher: true, exact: true},
 }
 
 func loadReport(path string) (*report, error) {

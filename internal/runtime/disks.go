@@ -184,6 +184,14 @@ func (f *Firecracker) addDisk(ctx context.Context) bool {
 		w.mu.Unlock()
 		return false
 	}
+	w.mu.Unlock()
+	return f.addDiskOf(ctx, key, t, total)
+}
+
+// addDiskOf makes one disk for a template, next to the held ones of all.
+func (f *Firecracker) addDiskOf(ctx context.Context, key string, t *fcTemplate, held int) bool {
+	w := &f.warm
+	w.mu.Lock()
 	w.disks++
 	dir := filepath.Join(f.warmDir(), key)
 	dst := filepath.Join(dir, fmt.Sprintf("%s%s-%d-%d", readyDiskPrefix, w.boot, w.opened.UnixNano(), w.disks))
@@ -201,7 +209,7 @@ func (f *Firecracker) addDisk(ctx context.Context) bool {
 			}
 		}
 	}
-	ok, err := makeDisk(ctx, filepath.Join(dir, "rootfs.ext4"), dst, total, quiet)
+	ok, err := makeDisk(ctx, filepath.Join(dir, "rootfs.ext4"), dst, held, quiet)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if !t.ready { // removed meanwhile, with its directory

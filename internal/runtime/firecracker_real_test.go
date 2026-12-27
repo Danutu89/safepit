@@ -109,6 +109,17 @@ func TestRealFirecrackerLifecycle(t *testing.T) {
 	t.Run("plain", func(t *testing.T) {
 		testRealFirecracker(t, realFirecracker(t, Options{NoJailer: true}))
 	})
+	// The same for a sandbox made from a ready VM.
+	for name, opts := range map[string]Options{"jailer, ready VM": {ReadyVMs: 2}, "plain, ready VM": {ReadyVMs: 2, NoJailer: true}} {
+		t.Run(name, func(t *testing.T) {
+			f := realFirecracker(t, opts)
+			realReady(t, f, Spec{MemoryMiB: 128, DiskMiB: 100}, 1)
+			testRealFirecracker(t, f)
+			if st, _ := f.ReadyVMs(); st.Served == 0 {
+				t.Errorf("no sandbox was made from a ready VM: %+v", st)
+			}
+		})
+	}
 }
 
 func testRealFirecracker(t *testing.T, f *Firecracker) {
@@ -172,8 +183,8 @@ func testRealFirecracker(t *testing.T, f *Firecracker) {
 	}
 	var cgroups []string
 	if f.Jailer != "" {
-		srcUID, srcCgroup := vmmProcess(t, "fcsrc")
-		dstUID, dstCgroup := vmmProcess(t, "fcdst")
+		srcUID, srcCgroup := vmmProcess(t, f.vmName("fcsrc"))
+		dstUID, dstCgroup := vmmProcess(t, f.vmName("fcdst"))
 		if srcUID == "0" || dstUID == "0" || srcUID == dstUID {
 			t.Fatalf("VMM uids %s and %s, want two different unprivileged users", srcUID, dstUID)
 		}
@@ -217,7 +228,7 @@ func testRealFirecracker(t *testing.T, f *Firecracker) {
 		testNothingLeftOut(t, f, id)
 	}
 	if f.Jailer != "" {
-		_, cg := vmmProcess(t, "fcsrc")
+		_, cg := vmmProcess(t, f.vmName("fcsrc"))
 		if b, err := os.ReadFile(filepath.Join("/sys/fs/cgroup", cg, "memory.max")); err != nil || strings.TrimSpace(string(b)) != "201326592" {
 			t.Errorf("memory.max of the source after its forks: %q %v", b, err)
 		}

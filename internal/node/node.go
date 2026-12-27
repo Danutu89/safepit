@@ -1521,16 +1521,31 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 	}
 }
 
+// ReadyVMs reports on the VMs that wait for the next creates; false when this
+// node keeps none. They are no sandboxes: nothing else counts or lists them.
+func (n *Node) ReadyVMs() (runtime.ReadyStats, bool) {
+	if rt, ok := n.cfg.Runtime.(interface {
+		ReadyVMs() (runtime.ReadyStats, bool)
+	}); ok {
+		return rt.ReadyVMs()
+	}
+	return runtime.ReadyStats{}, false
+}
+
 // ---- HTTP API ----
 
 // Handler serves the internal API.
 func (n *Node) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /internal/v1/info", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{
+		info := map[string]any{
 			"id": n.cfg.ID, "runtime": n.cfg.Runtime.Name(), "capacity": n.cfg.Capacity,
 			"sandboxes": n.Count(), "version": version.Version,
-		})
+		}
+		if ready, ok := n.ReadyVMs(); ok {
+			info["ready_vms"] = ready
+		}
+		writeJSON(w, http.StatusOK, info)
 	})
 	mux.HandleFunc("GET /internal/v1/held", n.handleHeld)
 	mux.HandleFunc("GET /internal/v1/sandboxes", func(w http.ResponseWriter, r *http.Request) {

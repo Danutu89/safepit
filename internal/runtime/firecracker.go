@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -104,6 +105,11 @@ type Firecracker struct {
 
 	warm     fcWarm
 	restores restoreGate
+	ready    fcReady
+	// names has the VM of each sandbox that was made from a ready one (vmName).
+	names sync.Map
+	// launching counts the VMs that are starting.
+	launching atomic.Int32
 	// fillMemory is loadMemory, except in tests.
 	fillMemory func(ctx context.Context, ln *net.UnixListener, mem *os.File, pid int) error
 
@@ -274,7 +280,7 @@ func (f *Firecracker) giveToVMM(l fcLayout, id, name string) error {
 
 // cgroup is where the jailer puts the VMM of a sandbox.
 func (f *Firecracker) cgroup(id string) string {
-	return filepath.Join(f.cgroupRoot(), filepath.Base(f.Binary), id)
+	return filepath.Join(f.cgroupRoot(), filepath.Base(f.Binary), f.vmName(id))
 }
 
 func (f *Firecracker) cgroupRoot() string {
@@ -312,9 +318,13 @@ func (f *Firecracker) chrootBase() string {
 	return fcDefaultChroot
 }
 
-func (f *Firecracker) layout(id string) fcLayout {
+// layout is where the files of a sandbox are.
+func (f *Firecracker) layout(id string) fcLayout { return f.layoutOf(f.vmName(id)) }
+
+// layoutOf is where the files of the VM with this name are.
+func (f *Firecracker) layoutOf(name string) fcLayout {
 	if f.Jailer != "" {
-		sandboxDir := filepath.Join(f.chrootBase(), filepath.Base(f.Binary), id)
+		sandboxDir := filepath.Join(f.chrootBase(), filepath.Base(f.Binary), name)
 		root := filepath.Join(sandboxDir, "root")
 		return fcLayout{
 			sandboxDir: sandboxDir,
@@ -325,7 +335,7 @@ func (f *Firecracker) layout(id string) fcLayout {
 			jailed:     true,
 		}
 	}
-	dir := filepath.Join(f.DataDir, id)
+	dir := filepath.Join(f.DataDir, name)
 	v := filepath.Join(dir, "v.sock")
 	return fcLayout{
 		sandboxDir: dir,
@@ -605,6 +615,7 @@ func (f *Firecracker) remove(l fcLayout, id string, proc Process) error {
 	delete(f.insts, id)
 	delete(f.slots, id)
 	f.mu.Unlock()
+	f.names.Delete(id)
 	return nil
 }
 
@@ -614,6 +625,8 @@ func (f *Firecracker) remove(l fcLayout, id string, proc Process) error {
 // is left behind, including what EgressListen made for the id. When that can't
 // be done either, the sandbox stays known, for Destroy and Close.
 func (f *Firecracker) launch(ctx context.Context, spec Spec, prepare func(fcLayout) error, configure func(context.Context, *fcInst, *fcClient) error, answer func(context.Context) error) (*Instance, error) {
+	f.launching.Add(1)
+	defer f.launching.Add(-1)
 	if err := f.reserve(spec.ID); err != nil {
 		return nil, err
 	}
@@ -702,9 +715,13 @@ func (f *Firecracker) launch(ctx context.Context, spec Spec, prepare func(fcLayo
 	return &Instance{ID: spec.ID, Runtime: f.Name(), StartedAt: register().started}, nil
 }
 
-// Create makes a sandbox from its template's snapshot, or boots it.
+// Create makes a sandbox from a ready VM or its template's snapshot, or boots it.
 func (f *Firecracker) Create(ctx context.Context, spec Spec) (*Instance, error) {
 	if dir, release := f.useWarm(spec); release != nil {
+		if inst := f.createReady(ctx, spec, filepath.Base(dir)); inst != nil {
+			release(false)
+			return inst, nil
+		}
 		return f.createFromTemplate(ctx, spec, dir, release)
 	}
 	inst, err := f.boot(ctx, spec, false)
@@ -1552,6 +1569,7 @@ func (f *Firecracker) Destroy(_ context.Context, id string) error {
 }
 
 func (f *Firecracker) Close() error {
+	f.closeReady()
 	f.closeWarm()
 	f.mu.Lock()
 	ids := make([]string, 0, len(f.insts))

@@ -42,25 +42,36 @@ func realTrim(t *testing.T, name string, c *guest.Client) proto.TrimResponse {
 }
 
 // What a guest deletes goes back to the host once it is trimmed, in a sandbox
-// that booted and in one from the template's snapshot, and nothing else does:
-// all files are the same after it, and after a hibernation, a wake and a fork.
+// that booted, in one from the template's snapshot and in one from a ready VM,
+// and nothing else does: all files are the same after it, and after a hibernation, a wake and a fork.
 func TestRealFirecrackerTrimGivesTheDiskBack(t *testing.T) {
 	f := realFirecracker(t, Options{})
 	waitWarm(t, f)
 	for name, c := range map[string]struct {
 		spec     Spec
 		restored bool
+		ready    bool
 	}{
-		"booted":   {Spec{ID: "trimboot", MemoryMiB: 768, DiskMiB: 40960}, false},
-		"restored": {Spec{ID: "trimwarm"}, true},
+		"booted":   {Spec{ID: "trimboot", MemoryMiB: 768, DiskMiB: 40960}, false, false},
+		"restored": {Spec{ID: "trimwarm"}, true, false},
+		"ready":    {Spec{ID: "trimready"}, true, true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			spec := c.spec
-			id, disk := spec.ID, f.layout(spec.ID).hostPath("rootfs.ext4")
+			f, spec := f, c.spec
+			if c.ready {
+				f = realFirecracker(t, Options{ReadyVMs: 1})
+				realReady(t, f, spec, 1)
+				stopFilling(f)
+			}
+			id := spec.ID
 			inst, err := f.Create(t.Context(), spec)
 			if err != nil {
 				t.Fatal(err)
 			}
+			if vm := f.vmName(id); strings.HasPrefix(vm, readyPrefix) != c.ready {
+				t.Fatalf("the sandbox is the VM %s", vm)
+			}
+			disk := f.layout(id).hostPath("rootfs.ext4")
 			destroyed := false
 			defer func() {
 				if !destroyed {
@@ -157,6 +168,7 @@ func TestRealFirecrackerTrimGivesTheDiskBack(t *testing.T) {
 			}
 			step(t, "wake", func() error { _, err := f.Wake(t.Context(), spec, store, m); return err })
 			destroyed = false
+			disk = f.layout(id).hostPath("rootfs.ext4") // no longer that of the ready VM
 			src = realFCGuest(t, f, id)
 			if got := shell(src, everything); got != want {
 				t.Error("files are different after the wake")

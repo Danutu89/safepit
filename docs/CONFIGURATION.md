@@ -67,6 +67,8 @@ These flags apply to `sp server` (`--role=all` or `node`) and `sp join`:
 | `--no-free-page-reporting` | off | Firecracker: keep the memory that a sandbox frees with its VM instead of giving it back to the host |
 | `--boot-timeout` | `60s` (`1m`) | How long a starting sandbox has to answer before create fails with `504` |
 | `--restore-concurrency` | `0` (automatic) | Firecracker: how many snapshots the node loads at once |
+| `--ready-vms` | `0` (none) | Firecracker: how many VMs the node keeps restored ahead of time for the next creates |
+| `--ready-vms-memory` | `0` (`2048`) | MiB of host memory all the VMs of `--ready-vms` may take together |
 | `--egress-allow` | empty (deny all) | `sp server`: default comma-separated allowlist (`*` = all) |
 | `--egress-allow-private` | off | Allow sandboxes without `block_private` set to reach private IPs |
 | `--idle-timeout` | `5m` | Auto-pause idle sandboxes after this duration (`0` = never) |
@@ -82,6 +84,7 @@ Good to know:
 - `--no-jailer` removes Firecracker's chroot, per-VM user, and cgroup limits; a VM breakout would run as root on the host.
 - `--boot-timeout` applies to both Firecracker and gVisor. Raise it on busy hosts with few CPUs.
 - `--restore-concurrency` limits how many snapshots load at the same time, for creates, wakes and forks. With `0`, the node loads one at a time where the machine is a VM or may be one, because parallel loads have stalled the hypervisor under it, and 4 at once on an x86 server that is not a VM. It needs both the CPU flags and the firmware to say so; arm64 always counts as unknown. The node logs what it chose as `snapshot loads at once`. Set a number to decide yourself: `1` if starting many sandboxes freezes the machine, more if the node did not recognize bare metal.
+- `--ready-vms` trades memory for faster creates: a create takes a VM that is already restored instead of waiting for a restore ([ARCHITECTURE.md](ARCHITECTURE.md#ready-vms)). Each one holds what a sandbox uses right after it starts, not its configured size; `GET /internal/v1/info` on the node shows how many there are, what they hold, and how many creates got one (`ready_vms`). The templates and sizes of the last 10 minutes share them. The node keeps fewer when `--ready-vms-memory` is reached, makes none unless 2 GiB of the machine's memory stay available, and drops them when less than 1 GiB is. `--ready-vms-memory` without `--ready-vms`, and `--ready-vms` with `--no-template-snapshots`, stop the start with an error. On gVisor and `local` the node warns and has none.
 - `--no-template-snapshots` disables template snapshot restores and ext4 disk caches ([ARCHITECTURE.md](ARCHITECTURE.md#template-snapshots)).
 - `--no-free-page-reporting` applies to VMs made after the node starts with it. Existing sandboxes keep what they were made with ([ARCHITECTURE.md](ARCHITECTURE.md#giving-memory-back)).
 - `--egress-allow-private` applies only when a sandbox's egress policy leaves `block_private` unset. Explicit `block_private: true`, host loopback, link-local, and cloud metadata stay blocked.
@@ -156,6 +159,8 @@ Use `0` explicitly to disable a timer or limit. Any negative value exits `1` (fo
 | `--hibernate-after` (also `sp join`) | Never hibernate paused sandboxes to disk |
 | `--boot-timeout` (also `sp join`) | Default (`1m0s`) |
 | `--restore-concurrency` (also `sp join`) | What is safe on this machine |
+| `--ready-vms` (also `sp join`) | No ready VMs |
+| `--ready-vms-memory` (also `sp join`) | Default (`2048`) |
 
 ## Gateway HA on one VPS (shared SQLite)
 

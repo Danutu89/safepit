@@ -108,6 +108,10 @@ type Config struct {
 	// NoFreePageReporting keeps the memory that a guest frees with its microVM
 	// instead of giving it back to the machine.
 	NoFreePageReporting bool
+	// ReadyVMs is how many microVMs a node keeps restored ahead of time, for the
+	// next creates (Firecracker; 0 is none), and ReadyVMsMemory how many MiB
+	// they may hold together (0 is runtime.DefaultReadyMemoryMiB).
+	ReadyVMs, ReadyVMsMemory int
 	// EgressAllowPrivate opens private addresses to the sandboxes of this
 	// process's node whose policy leaves block_private out.
 	EgressAllowPrivate bool
@@ -179,6 +183,9 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 		return nil, err
 	}
 	if err := checkNotNegative(&cfg); err != nil {
+		return nil, err
+	}
+	if err := checkReadyVMs(&cfg); err != nil {
 		return nil, err
 	}
 	a := &App{}
@@ -631,9 +638,13 @@ func (a *App) startNode(ctx context.Context, cfg *Config) error {
 	// unless the data directory goes with this process (see node.Config).
 	rt, err := runtime.Open(cfg.Runtime, cfg.DataDir, runtime.Options{NoJailer: cfg.NoJailer, BootTimeout: cfg.BootTimeout,
 		NoTemplateSnapshots: cfg.NoTemplateSnapshots, NoFreePageReporting: cfg.NoFreePageReporting,
-		Restores: cfg.RestoreConcurrency, KeepRunning: a.tmp == ""})
+		Restores: cfg.RestoreConcurrency, KeepRunning: a.tmp == "",
+		ReadyVMs: cfg.ReadyVMs, ReadyMemoryMiB: cfg.ReadyVMsMemory})
 	if err != nil {
 		return err
+	}
+	if cfg.ReadyVMs > 0 && rt.Name() != "firecracker" {
+		cfg.Logger.Warn("--ready-vms does nothing here: only Firecracker has ready VMs", "runtime", rt.Name())
 	}
 	if fc, ok := rt.(*runtime.Firecracker); ok && fc.Jailer == "" {
 		cfg.Logger.Warn("Firecracker runs WITHOUT its jailer (--no-jailer): a guest that breaks out of its VM " +
