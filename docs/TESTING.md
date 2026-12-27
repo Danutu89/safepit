@@ -13,7 +13,7 @@ This page explains how to run Safepit's test suites, fuzz targets, and randomize
 | Real gVisor runtime and node tests | `SAFEPIT_TEST_GVISOR_TEMPLATES=/path/to/templates go test ./internal/runtime ./internal/node` | Linux with `runsc` and unpacked templates |
 | Real Firecracker runtime and node tests | `SAFEPIT_TEST_FIRECRACKER_DATA=/path/to/data go test ./internal/runtime ./internal/node` | Linux with KVM, Firecracker, kernel, and ext4 template |
 
-Plain `go test ./...` skips the Postgres, real gVisor, and real Firecracker tests when their environment variables are unset. In GitHub Actions, the Postgres job runs `internal/store` against a `postgres:17-alpine` service container; `scripts/test-postgres.sh` starts and cleans up a local Postgres instance for local runs and secondary CI.
+Plain `go test ./...` skips the Postgres, real gVisor, and real Firecracker tests when their environment variables are unset. The CI job "A server with coding-agent" runs the Firecracker ones on `linux/amd64` with KVM (`scripts/test-server-perf.sh`). In GitHub Actions, the Postgres job runs `internal/store` against a `postgres:17-alpine` service container; `scripts/test-postgres.sh` starts and cleans up a local Postgres instance for local runs and secondary CI.
 
 For installer, container image, SDK, and real-runtime probe scripts, see [DEVELOPMENT.md](DEVELOPMENT.md#script-and-sdk-checks).
 

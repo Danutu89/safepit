@@ -105,7 +105,7 @@ func (f *fakeS3) keys(prefix string) []string {
 	return out
 }
 
-func sameFile(t *testing.T, got, want string) {
+func sameBytes(t *testing.T, got, want string) {
 	t.Helper()
 	a, err := os.ReadFile(got)
 	if err != nil {
@@ -159,7 +159,7 @@ func TestBlocksSkipHolesAndZeros(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sameFile(t, p, disk)
+	sameBytes(t, p, disk)
 	if alloc := allocated(t, p); alloc > 4*testBlock {
 		t.Fatalf("restored file has %d bytes allocated, want holes", alloc)
 	}
@@ -210,7 +210,7 @@ func TestBlocksSecondSnapshotSendsOnlyTheChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sameFile(t, p, disk)
+	sameBytes(t, p, disk)
 }
 
 // TestBlocksBase: blocks equal to the template's image are not sent with
@@ -262,7 +262,7 @@ func TestBlocksBase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sameFile(t, p, disk)
+	sameBytes(t, p, disk)
 
 	// A node whose image of that name differs: each block is checked.
 	changed := filepath.Join(t.TempDir(), "template.ext4")
@@ -274,7 +274,7 @@ func TestBlocksBase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sameFile(t, p, disk)
+	sameBytes(t, p, disk)
 
 	// A node with the image reads it locally.
 	fourth := newBlockS3(t, f)
@@ -288,7 +288,7 @@ func TestBlocksBase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sameFile(t, p, disk2)
+	sameBytes(t, p, disk2)
 	f.mu.Lock()
 	for k, n := range f.gets {
 		if strings.HasPrefix(k, "snap/bases/") && n > 0 {
@@ -575,7 +575,7 @@ func TestPutFileOnDisk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sameFile(t, p, disk)
+	sameBytes(t, p, disk)
 }
 
 func deletePrefix(t *testing.T, s SnapshotStore, prefix string) {
@@ -690,7 +690,7 @@ func TestBlocksDeflated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sameFile(t, p, disk)
+	sameBytes(t, p, disk)
 
 	blocks := f.keys("sandboxes/b/blocks/")
 	f.mu.Lock()

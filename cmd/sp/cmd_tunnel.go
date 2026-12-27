@@ -218,6 +218,9 @@ func closeStdout() {
 
 // serveTunnels opens a tunnel for each connection to ln until ctx ends.
 func serveTunnels(ctx context.Context, c *client.Client, ln net.Listener, id string, port int) error {
+	// Whoever starts it opens the program that connects next: the sandbox may
+	// wake meanwhile.
+	wakeAhead(c, id)
 	go func() {
 		<-ctx.Done()
 		ln.Close()

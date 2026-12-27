@@ -329,7 +329,7 @@ Good to know:
 
 - `<id>` may end with `.safepit`. Only tunneled bytes go to stdout; messages go to stderr.
 - `--ssh` works only on templates that include `dev-ssh` (`coding-agent`, `desktop`, `navi`, and `t3os`).
-- `--listen` opens one tunnel per incoming connection until Ctrl-C. Non-loopback addresses are refused.
+- `--listen` opens one tunnel per incoming connection until Ctrl-C. Non-loopback addresses are refused. It asks for the sandbox to [wake](API.md#wake) as soon as it starts, while you open the program that connects.
 - Needs an API key allowed to use the sandbox; single-sandbox MCP tokens are refused.
 - Wakes paused or hibernated sandboxes and keeps them awake while open (sandbox `--timeout` still applies). Revoking your API key closes open tunnels within 30 seconds.
 - If nothing listens on the target port inside the sandbox, `sp` fails with HTTP `502` before forwarding bytes. Both directions can close independently, and errors after one side closes are still reported immediately.
@@ -431,6 +431,7 @@ Good to know:
 
 - **64 MiB (`67108864` bytes) per-file limit:** Checked locally before upload (`file is too large: N bytes; the server's per-file limit is 64 MiB (67108864 bytes)`). The server also rejects larger files with `413`.
 - Exactly one side must be `<id>:/path`. Put flags first; for paths starting with `-`, write `./-name` or put `--` before the paths.
+- An upload asks for the sandbox to [wake](API.md#wake) before it reads the local side, so a paused sandbox wakes while stdin or the files are read.
 - Copying a directory without `-r` fails. A trailing `/` on the destination requires an existing directory. If the server cannot confirm whether a remote target is a directory (`429`, `5xx`, or network error), nothing is uploaded.
 - Downloading onto an existing pipe or device (`/dev/stdout`, `/dev/null`) writes into it rather than replacing it.
 - Empty directories, symlinks, and non-regular files are skipped on upload (`PUT /files` creates parent folders only for files). Symlinks in downloads are skipped.
@@ -569,6 +570,7 @@ Extra or misplaced positional arguments fail without changing anything (the same
 | `sp secret set <name> \| ls \| rm <name>` | Manage host-side [secrets](#secrets) | [API.md](API.md#named-secrets) |
 | `sp token create \| ls \| revoke <id>` | Manage worker join tokens | [TOKENS.md](TOKENS.md) |
 | `sp node ls \| rotate <id> \| revoke <id>` | View, rotate, or revoke worker node tokens | [TOKENS.md](TOKENS.md) |
+| `sp node stop-sandboxes [--data-dir …]` | Stop the Firecracker VMs a stopped node left running for its next start | [ARCHITECTURE.md](ARCHITECTURE.md#running-firecracker-vms) |
 | `sp doctor [--json] [--runtime NAME]` | Read-only host check (`0` usable, `1` not usable, `2` usage) | [INSTALL.md](INSTALL.md#host-preparation-and-sp-doctor) |
 
 ### Limits of an API key

@@ -108,7 +108,7 @@ Each Firecracker sandbox is its own VMM process with no `network-interfaces`. A 
 A cold boot configures five endpoints in order:
 
 1. `PUT /machine-config` sets `vcpu_count`, `mem_size_mib`, `cpu_template`, and `huge_pages: Transparent` on Firecracker 1.17+. Huge pages reduce guest page faults from 4 KiB to 2 MiB.
-2. `PUT /boot-source` configures the kernel and command line: `console=ttyS0 quiet reboot=k panic=1 init=/sbin/guest-agent safepit.hostname=<id> safepit.resize=1`, plus `pci=off` on amd64.
+2. `PUT /boot-source` configures the kernel and command line: `console=ttyS0 quiet reboot=k panic=1 init=/sbin/guest-agent safepit.hostname=<id> safepit.resize=1`, plus `pci=off i8042.noaux i8042.nomux i8042.dumbkbd swiotlb=noforce` on amd64. These replace Firecracker's default command line, so the node takes back what it needs from it: without the `i8042` flags an x86 guest waits half a second for a keyboard that never answers, and without `swiotlb=noforce` a VM over 4 GiB reserves 64 MiB of bounce buffers that its virtio devices never use. Firecracker's `8250.nr_uarts=0` stays out, because the serial port carries kernel errors.
 3. `PUT /drives/rootfs` attaches a per-sandbox copy of `<TemplatesDir>/<template>/rootfs.ext4`, truncated to `DiskMiB` (default 4096).
 4. `PUT /vsock` sets `guest_cid: 3` and `uds_path`.
 5. `PUT /actions` (`InstanceStart`) boots the VM, and `Create` waits for `GET /healthz` on port `10000`.
@@ -118,6 +118,12 @@ Most creates do not cold-boot; they restore a template snapshot instead.
 Pause and resume send `PATCH /vm` with `Paused` or `Resumed`. Snapshot pauses the VM, calls `PUT /snapshot/create`, uploads `mem`, `vmstate`, and `rootfs` to the `SnapshotStore`, writes the manifest (`Runtime`, `CPUTemplate`, `FirecrackerVersion`, `VCPUs`, `MemoryMiB`), and resumes the source.
 
 Restore rejects any manifest whose `CPUTemplate` does not match the host. It copies the rootfs, hard-links `mem` and `vmstate` when the store implements `LocalPather` (or copies them otherwise), starts a VMM, and calls `PUT /snapshot/load` with `vsock_override.uds_path`. File prep runs in parallel, while snapshot loads are serialized per node (`restoreMu`) because parallel loads stall L1 hypervisors on nested KVM.
+
+Hibernation and wake skip the copies when the store is the disk store on the same file system as the VMs (`runtime.Hibernator`, `snapshot.Linker`):
+
+- **Hibernate** hard-links `snap.mem`, `snap.state`, and `rootfs.ext4` into the store, so the VMM writes memory once and the disk is not rewritten. It opens each file without following links and checks that the store's name is that same regular file. It writes the manifest, kills the VMM, and only then makes the blobs the node's (owner and `0600`), because a VMM that was broken into could still write through files it holds open. If a step before the kill fails, the links are removed and the VM stays paused.
+- **Wake** hard-links the `rootfs` blob back as the sandbox's disk and gives it to the jailed VMM. It loads the snapshot with `resume_vm: false` and resumes the VM only after the load succeeds, so a failed load leaves the disk unchanged and the node's again. A wake that fails after the guest may have run returns `ErrSnapshotUsed`.
+- **Fork, S3, and other file systems** copy as before. A fork from a hibernated sandbox always restores onto a copy, so its source stays unchanged.
 
 Destroy kills the VMM, deletes the sandbox directory, and removes the jailer cgroup. The node forgets the sandbox only after cleanup succeeds, so a failed destroy can be retried.
 
@@ -139,7 +145,9 @@ A restored VM cannot run anything until it gets an identity. The node calls `POS
 
 Two sandboxes from the same template snapshot share only what the kernel and PID 1 chose at boot: kernel KASLR, the guest-agent's address layout, and internal agent filenames. Processes started in the sandbox get fresh layouts. None of this weakens isolation because guest root can already inspect its own VM, and the VM is the boundary.
 
-Snapshots are cached in `<data-dir>/vms/.templates`. The cache key includes template, kernel, rootfs, Firecracker version, CPU template, host CPU and kernel, vCPUs, memory, and disk size, so changing any input builds a new snapshot. The default size warms at startup, and other sizes warm on their second create. The node keeps up to 8 snapshots of at most 4 GiB each.
+Snapshots are cached in `<data-dir>/vms/.templates`. The cache key includes template, kernel, rootfs, Firecracker version, CPU template, host CPU and kernel, vCPUs, memory, and disk size, so changing any input builds a new snapshot. The default size warms at startup. Another size warms after its first sandbox has booted, so the snapshot VM never competes with the boot someone is waiting for. The node builds one snapshot at a time and keeps up to 8; once all 8 are in use, a size needs a second create to replace the least recently used one, so a size requested once cannot push out a snapshot that others use.
+
+What limits a snapshot is what it costs, not the memory a VM is configured with. The memory file holds only the pages in use after boot (about 200 MiB for an 8 GiB VM), and every restore waits until all of it is loaded. A snapshot holding more than 1 GiB is discarded and that size boots instead; on an x86_64 CI runner a 32 GiB VM kept a snapshot of 593 MiB, while a 48 GiB VM, with about 1 GiB in use after boot (the kernel keeps 64 bytes for every 4 KiB page), booted. The snapshot VM runs on top of what the node counts, so the node first checks that the machine has twice the expected memory free, and twice the expected files plus 4 GiB free on disk. If not, it skips the snapshot without counting a failure and tries again on a later create.
 
 For power-loss safety, the node syncs every file and its directory before renaming a snapshot into place. On startup it checks sizes against `sizes.json` and rebuilds any incomplete cache entry.
 
@@ -211,7 +219,7 @@ Plain HTTP is forwarded unless the host has credentials. HTTPS uses `CONNECT` tu
 
 ### Hosts with credentials
 
-Any `CONNECT` to a credentialed host is terminated by the proxy with a cached ECDSA P-256 leaf certificate signed by an in-memory per-sandbox CA. If termination fails, the proxy replies `403` and never falls back to a raw tunnel. Adding a credential to a host closes any existing open tunnel to it.
+Any `CONNECT` to a credentialed host is terminated by the proxy with a cached ECDSA P-256 leaf certificate signed by a per-sandbox CA held in the proxy's memory (and, encrypted, in the running record of a Firecracker sandbox, see [Running Firecracker VMs](#running-firecracker-vms)). If termination fails, the proxy replies `403` and never falls back to a raw tunnel. Adding a credential to a host closes any existing open tunnel to it.
 
 Requests inside the terminated tunnel go over TLS to the `CONNECT` target regardless of the inner `Host` header, with allowlist and IP checks re-applied. Only HTTPS works to credentialed hosts (no SSH or WebSockets).
 
@@ -273,28 +281,53 @@ Idle sandboxes tie up host RAM. The node reaper (`node.Run`) moves them through 
 1. **Pause** after `--idle-timeout` (default 5 min) of inactivity, only when the guest reports `in_flight == 0` and `background == 0`. `in_flight` counts active requests such as an exec or file upload; `background` counts detached processes started with `background: true` (such as `npm run dev`) and services a template keeps awake: each file in `/etc/safepit/keep-awake.d`, read once at boot, names a pid file whose process counts while it lives (the `navi` runner). Every proxied call updates `last_active` on the node. On gVisor, forks sever open source connections without notifying the guest-agent, so the agent sends empty pings every 20 s to active terminals and foreground execs to detect dead clients. Those pings do not count as activity.
 2. **Hibernate** after `--hibernate-after` (default 30 min) paused. The node snapshots the sandbox to `SnapshotStore`, writes a local hibernation record, frees the VM or container, and marks the sandbox `hibernated`. An open command or terminal pauses with the VM and holds off hibernation for at least 10 minutes regardless of `--hibernate-after`, then fails with `502`. Disconnected callers do not hold it open.
 
+The reaper works on up to 4 sandboxes at once. A sandbox that takes long to hibernate holds up neither the others nor the next tick, which skips sandboxes still being worked on. A request for a sandbox that is being hibernated waits for the hibernation to finish.
+
 Sandboxes created with a [restricted key](API.md#policies-of-api-keys) can carry per-sandbox limits that persist across hibernation and restarts. `idle_pause_sec` overrides `--idle-timeout` even when idle pausing is off on the node. `idle_delete_sec` deletes a sandbox that stays paused or hibernated that long.
 
 For `idle_delete_sec`, the gateway reaper asks nodes which sandboxes qualify and sends deletes. Each node rechecks under the sandbox lock so a concurrent request wins. Nothing is deleted while a node is unreachable, time with background processes is not idle, and an `idle_delete_sec` shorter than `--idle-timeout` pulls pausing forward too.
 
-Any call to a paused or hibernated sandbox (exec, files, preview, MCP) resumes or restores it transparently. Measured wake times are in [PERFORMANCE.md](PERFORMANCE.md). The gateway keeps no timers for live state; `GET /v1/sandboxes/{id}` reads live state from the node.
+Any call to a paused or hibernated sandbox (exec, files, preview, MCP) resumes or restores it transparently. A client that knows a call is coming can start the wake earlier with `POST /v1/sandboxes/{id}/wake`, and `initialize` or `server/discover` on `/mcp/{id}` do it for a sandbox the node paused by itself ([API.md](API.md#wake)). The node runs such a wake under the sandbox lock like a resume, but leaves `last_active` alone: the reaper pauses the sandbox again an idle timeout after the wake, and the sandbox is not woken that way again until a call. Measured wake times are in [PERFORMANCE.md](PERFORMANCE.md). The gateway keeps no timers for live state; `GET /v1/sandboxes/{id}` reads live state from the node.
 
 ### Node restarts
 
-A node restart (clean or `kill -9`) ends running and paused sandboxes, which the gateway marks `lost`. Hibernated sandboxes survive and wake on the next call when the node restarts with the same `--data-dir` (default `~/.safepit`).
+A node restart (clean stop, upgrade, crash, or `kill -9`) keeps hibernated sandboxes on every runtime: they wake on the next call when the node restarts with the same `--data-dir` (default `~/.safepit`). On Firecracker with its jailer, running and paused sandboxes survive too: their VMs keep running while no node does, and the next node takes them back (see [Running Firecracker VMs](#running-firecracker-vms)). On gVisor, the local runtime, and Firecracker with `--no-jailer`, a restart ends running and paused sandboxes, which the gateway marks `lost`. A reboot of the machine ends them on every runtime.
 
 State not held in the VM snapshot (env, limits, egress policy, credentials) lives in `<data-dir>/hibernated/<id>.rec`, encrypted with AES-256-GCM authenticating the format version and sandbox ID. The key is `<data-dir>/hibernate-key`, separate from the rotating node token. Records are always local even when snapshots live in S3, so an empty data directory cannot recover hibernated sandboxes.
 
 Each lifecycle transition writes state in crash-safe order:
 
-- **Hibernate:** mark any prior snapshot stale (`<id>.stale`), write and sync the snapshot, write and fsync the record (temp file, fsync, rename, fsync directory), then destroy the VM. A crash before the record loses the sandbox; after it, the sandbox is hibernated. If VM cleanup fails, the next request or reaper pass finishes it first.
-- **Resume:** mark the record stale before the guest runs so a crash cannot roll back to an older state. If restore fails before the guest runs, the record is restored. A crash mid-resume loses the sandbox.
+- **Hibernate:** mark any prior snapshot stale (`<id>.stale`), write and sync the snapshot, write and fsync the record (temp file, fsync, rename, fsync directory), then destroy the VM. A crash before the record loses the sandbox; after it, the sandbox is hibernated. If VM cleanup fails, the next request or reaper pass finishes it first. When Firecracker hands its files to the store, the VMM is already gone before the record is written. A request that arrives before the destroy then wakes the sandbox from its snapshot instead of resuming the VM.
+- **Resume:** mark the record stale before the guest runs so a crash cannot roll back to an older state. If restore fails before the guest runs, the record is restored. A crash mid-resume loses the sandbox. After a wake, the store's `rootfs` is the running sandbox's disk, which only the stale mark covers until the next hibernation replaces it. A wake that fails after the guest may have run on that disk (`ErrSnapshotUsed`) does not restore the record, because the old memory with a newer disk would corrupt the guest. The sandbox goes to state `error` and is deleted.
 - **Destroy:** invalidate the record first, then delete the snapshot. Half-failed destroys, creates, forks, or restores enter state `error` (unusable, ID reserved, capacity held) and are retried by the reaper. Updating egress while hibernated rewrites the record.
 - **Startup:** read hibernation records before registering or listening, delete stale snapshots, and remove orphan snapshots from the private default store (`<data-dir>/snapshots`). Shared `--snapshots` stores remove only marked stale blobs. Runtime crash sweeps touch `vms/` and `containers/`, never snapshots or records.
 
 A single corrupt record or mismatched key costs only that sandbox (logged and left on disk). A missing or corrupt key file disables hibernation until fixed, and a corrupt key is never overwritten. If the hibernation directory itself cannot be read, the node tells the gateway it cannot list sandboxes so nothing is marked `lost`.
 
 If a node restarts with a different runtime, `cpu_template`, or incompatible Firecracker version, hibernated sandboxes remain hibernated and return the mismatch reason until the old configuration returns.
+
+#### Running Firecracker VMs
+
+A jailed VMM runs in a cgroup of its own (`/sys/fs/cgroup/firecracker/<id>`), outside the node's systemd unit, so `KillMode=mixed` does not kill it when the service stops or its main process dies. Its stdout and stderr (the serial console and Firecracker's log) are a pipe that the node reads, keeping the last 4 KiB in memory. While no node reads it, the VMM's writes fail with `EPIPE`, which Firecracker logs and ignores, and nothing reaches the disk (`internal/runtime/adopt.go`).
+
+While a sandbox runs or is paused, the node keeps `<data-dir>/running/<id>.rec` (`internal/node/running_store.go`): spec, environment, egress policy, limits, agent sessions, byte counters, the egress proxy's CA with its private key, and which process the VMM is. It is encrypted with `hibernate-key` like hibernation records, under its own authenticated header, and written the same crash-safe way. The node writes it once the sandbox runs (create, fork, restore, wake, rebuild), rewrites it before a new egress policy applies, and rewrites it with current counters on a clean stop. It removes it before the VM is destroyed or replaced. A hibernation removes it last, once the hibernation record is written; until then a restart adopts the paused VM, and the unfinished snapshot is discarded. Firecracker's hibernation ends the VMM once the snapshot's files are in the store, a moment before the hibernation record: a node killed in that moment loses the sandbox (its VMM is gone, so the running record is refused, and the snapshot without a record is removed), as it would without adoption. An adopted VM hibernates and wakes like any other. If a rewrite fails, the record is removed: that sandbox would be lost on the next restart, never adopted with an older policy. Egress bytes counted after the last write are lost on `kill -9`.
+
+The VMM is identified by PID, start time (`/proc/<pid>/stat`), boot ID, executable (device and inode), user (jailer UID plus slot), cgroup, and the inode of its console pipe. A VMM that was broken into owns its jail, so nothing in the jail counts. On start, the node opens a pidfd for the PID first, then checks all of the above, checks with `SO_PEERCRED` that `api.sock` and `v.sock` belong to that process, reads the VM's state (`GET /`: running or paused), resets `memory.max` (a node killed during a snapshot leaves it raised), and removes leftover snapshot files. A process that does not match is never signalled. The adopted VMM is not the node's child: the node watches it, detects its exit, and kills it through the pidfd, and reopens its console pipe through `/proc/<pid>/fd/1`.
+
+The egress proxy reopens on the same `v.sock_10001` with the record's policy and CA before it accepts a connection, so the policy is never wider than the last one applied and the guest keeps trusting the CA it read at start. Connections that were open through the old proxy break; new ones work.
+
+Startup order:
+
+1. The runtime opens and holds the jails of the current Firecracker binary, with their slots reserved. Everything else in `vms/` is removed as before.
+2. Hibernation records load. A hibernation record wins over a running record for the same sandbox: its VM had only its destroy left.
+3. Running records are adopted.
+4. Everything not adopted is removed (`SweepLeftovers`): template-snapshot VMs, VMs of a create, fork, or rebuild that a crash cut short, and VMs whose records are missing, unreadable, or do not match.
+
+Each refused record costs only its sandbox and is logged with its reason (`sandbox lost: …`). The node refuses records written by a newer Safepit with fields it does not know (one could narrow the policy), records of a VM of another Firecracker binary name, and any record when it runs without the jailer or with another runtime. An adopted VMM keeps running its own Firecracker version, and snapshots it takes carry that version. The guest-agent inside stays the one it started with, as for a hibernated sandbox woken after an upgrade.
+
+The gateway needs no change: adopted sandboxes are in the node's first register, so none is marked `lost`. While the node is away, calls to it fail with `503` and change nothing. In CI (`scripts/test-server-restart.sh`), a sandbox answers again within a few seconds of `systemctl restart` or `kill -9`, with its processes, files, egress, and policy.
+
+`sp node stop-sandboxes --data-dir <dir>` stops the VMs a stopped node left running and removes their records; their gateway then marks them `lost`. `install.sh --uninstall` (and `selfhost.sh --uninstall`) runs it.
 
 ### Rebuild
 

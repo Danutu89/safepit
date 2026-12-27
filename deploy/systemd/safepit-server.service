@@ -23,7 +23,9 @@ RestartSec=2s
 # Each sandbox holds disks, sockets and pipes; one node runs many sandboxes.
 LimitNOFILE=1048576
 TasksMax=infinity
-# SIGTERM goes to Safepit only; remaining VMM/runsc children are killed after the timeout.
+# SIGTERM goes to Safepit only; what is left in this unit's cgroup (runsc, VMMs
+# without the jailer) is killed when it exits. Jailed Firecracker VMMs are in
+# cgroups of their own and keep running for the next start.
 KillMode=mixed
 
 # Hardening left out because the runtimes need it:

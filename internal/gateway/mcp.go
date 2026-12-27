@@ -84,6 +84,9 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		call: func(r *http.Request, name string, args json.RawMessage) (string, bool) {
 			return s.sandboxTool(r, sb, nc, name, args)
 		},
+		// Only a sandbox the node paused by itself: a client that lists its
+		// tools when it starts must not bring one back from disk.
+		opened: func() { s.wakeAhead(sb, nc, false) },
 	})
 }
 

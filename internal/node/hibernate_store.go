@@ -164,7 +164,8 @@ func (s *hibernateStore) key(create bool) ([]byte, error) {
 		if _, err := rand.Read(k); err != nil {
 			return nil, err
 		}
-		if err := writeDurable(s.keyPath, []byte(hex.EncodeToString(k)+"\n"), os.Link); err != nil {
+		// Another record being saved may have made one meanwhile: that one.
+		if err := writeDurable(s.keyPath, []byte(hex.EncodeToString(k)+"\n"), os.Link); err != nil && !errors.Is(err, fs.ErrExist) {
 			return nil, err
 		}
 		b, err = os.ReadFile(s.keyPath)
@@ -192,6 +193,11 @@ func recordCipher(key []byte) (cipher.AEAD, error) {
 // seal is header || nonce || ciphertext || tag; the header and the id are
 // authenticated, so a record can't pass for another sandbox's.
 func seal(key []byte, id string, plain []byte) ([]byte, error) {
+	return sealWith(key, recordHeader, id, plain)
+}
+
+// sealWith is seal for records of another kind, which header names.
+func sealWith(key []byte, recordHeader, id string, plain []byte) ([]byte, error) {
 	gcm, err := recordCipher(key)
 	if err != nil {
 		return nil, err
@@ -206,6 +212,10 @@ func seal(key []byte, id string, plain []byte) ([]byte, error) {
 
 // unseal's errors never hold the content or the key.
 func unseal(key []byte, id string, b []byte) ([]byte, error) {
+	return unsealWith(key, recordHeader, id, b)
+}
+
+func unsealWith(key []byte, recordHeader, id string, b []byte) ([]byte, error) {
 	gcm, err := recordCipher(key)
 	if err != nil {
 		return nil, err
@@ -614,6 +624,7 @@ func (n *Node) leave(ctx context.Context, e *entry) (bool, error) {
 			err = nil
 		}
 		e.state.set(proto.StateHibernated)
+		err = errors.Join(err, n.unkeep(e))
 	}
 	err = errors.Join(err, n.clearLeftover(ctx, e))
 	n.stopProxy(e)

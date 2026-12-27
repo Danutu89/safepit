@@ -568,6 +568,17 @@ EOF
       privileged systemctl stop 'safepit-gateway@*.service' >/dev/null 2>&1 || true
       privileged systemctl disable 'safepit-gateway@.service' >/dev/null 2>&1 || true
     fi
+    # A stopped node leaves its Firecracker VMs running for its next start;
+    # without one, nothing would ever stop them.
+    if [ -x "$BINDIR/sp" ]; then
+      for spec in "server.env:$DATADIR" "node.env:$NODEDATADIR"; do
+        ddir=$(env_value "$ETCDIR/${spec%%:*}" SAFEPIT_DATA_DIR)
+        if [ -n "$ddir" ]; then ddir="$ROOT$ddir"; else ddir=${spec#*:}; fi
+        [ -d "$ddir" ] || continue
+        privileged "$BINDIR/sp" node stop-sandboxes --data-dir "$ddir" ||
+          err "could not stop the sandboxes left running in $ddir: stop the service, then run sp node stop-sandboxes --data-dir $ddir"
+      done
+    fi
     removed=0
     for unit in safepit-server.service safepit-node.service safepit-gateway@.service; do
       if [ -e "$UNITDIR/$unit" ]; then

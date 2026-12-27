@@ -99,7 +99,7 @@ func TestEndpointOldFormat(t *testing.T) {
 		if err != nil {
 			t.Fatalf("LocalPath %s: %v", name, err)
 		}
-		sameFile(t, p, want)
+		sameBytes(t, p, want)
 		b, err := readAllGet(t, r, m.Part(name))
 		if err != nil {
 			t.Fatal(err)
@@ -178,7 +178,7 @@ func TestEndpointBlocks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		sameFile(t, p, want)
+		sameBytes(t, p, want)
 	}
 
 	// A cut block, then a missing one.

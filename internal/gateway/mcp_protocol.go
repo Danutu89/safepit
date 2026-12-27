@@ -75,6 +75,9 @@ type mcpEndpoint struct {
 	tools        []mcpTool
 	// call runs one of tools and returns its text and whether it failed.
 	call func(r *http.Request, name string, args json.RawMessage) (text string, failed bool)
+	// opened, if set, is told that a client starts a session: calls are
+	// likely to follow.
+	opened func()
 }
 
 func (e mcpEndpoint) has(tool string) bool {
@@ -151,6 +154,9 @@ func (s *Server) serveMCP(w http.ResponseWriter, r *http.Request, ep mcpEndpoint
 		return
 	}
 
+	if ep.opened != nil && (req.Method == "initialize" && !modern || req.Method == "server/discover") {
+		ep.opened()
+	}
 	switch {
 	case req.Method == "initialize" && !modern:
 		var p struct {

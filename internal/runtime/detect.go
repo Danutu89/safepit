@@ -32,6 +32,10 @@ type Options struct {
 	// NoTemplateSnapshots boots every microVM instead of restoring a snapshot
 	// of its template.
 	NoTemplateSnapshots bool
+	// KeepRunning leaves the jailed VMs of a previous process running, for
+	// the node to adopt (Keeper) and then sweep what is left. Without it,
+	// Open removes them all.
+	KeepRunning bool
 }
 
 // Open returns the runtime named by pref: "firecracker", "gvisor", "local"
@@ -71,7 +75,11 @@ func open(pref, dataDir string, opts Options, m machine) (Runtime, error) {
 		if rt.lock, err = lockDir(rt.DataDir); err != nil {
 			return nil, err
 		}
-		if err := rt.sweep("/proc"); err != nil {
+		sweep := rt.sweep
+		if opts.KeepRunning && rt.Jailer != "" {
+			sweep = rt.holdLeftovers
+		}
+		if err := sweep("/proc"); err != nil {
 			rt.lock.Close()
 			return nil, err
 		}

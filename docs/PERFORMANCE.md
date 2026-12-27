@@ -11,7 +11,7 @@ Treat the baseline numbers with care:
 - The baseline is provisional because other jobs kept the host busy. Re-measure on a quiet machine before claiming a speedup.
 - Baseline Firecracker runs used QEMU emulation without KVM, where `fork+exec` is about 100x slower. Read only their byte counts and ratios, never the wall times.
 - Firecracker improved after the baseline on arm64 nested KVM, completing plan steps 1, 2, 3, and 10 (see [Done since the baseline](#done-since-the-baseline)). [COMPARISON.md](COMPARISON.md) compares other products against an older commit before those changes, plus interim numbers after them.
-- Nothing here ran on x86_64.
+- Only [Large VMs and the x86 boot](#large-vms-and-the-x86-boot) and the [data volume](#data-volume-on-ext4) ran on x86_64: GitHub-hosted runners with 4 CPUs, 16 GiB and ext4, which are VMs themselves, so Firecracker runs on nested KVM there. Before and after come from runs on different runners of that kind, not from one machine.
 
 ## Done since the baseline
 
@@ -23,9 +23,47 @@ These changes were measured on Firecracker running on arm64 nested KVM on an App
 | first use of restored memory | each page read from the file at its first use, 4 KiB at a time | the node fills the memory over userfaultfd before the guest runs |
 | ten at once failed | a fixed limit of 15 s for the boot and of 2 s for the environment | `--boot-timeout`, 60 s by default, 30 s for the first call to the agent, and a 504 with the reason |
 | fork, 8 to 13 s | memory and the whole disk, holes included, written into the store and copied out again | no store between them; only the memory pages in use are written, and only the disk blocks that differ from the template's |
-| a real copy of the disk per create on ext4 | no reflinks | up to 8 copies made ahead of time |
+| a real copy of the disk per create on ext4 | no reflinks | up to 8 copies made ahead of time, and `selfhost.sh` puts the data on an [XFS volume](#data-volume-on-ext4) where the copy is a clone |
 | 64 MiB into a sandbox, 1.9 s | the same page faults, then small vsock buffers and 32 KiB copies in the agent | 2 MiB pages, 1 MiB buffers, 256 KiB copies |
 | small files, 0.5 s | the page faults, not the disk: journal and checksums of the guest's ext4 are still on | 2 MiB pages |
+
+### Large VMs and the x86 boot
+
+Measured in the server job of CI (`scripts/test-server-perf.sh` and the `RealFirecracker` tests), on x86_64. The node used to skip template snapshots for VMs configured with more than 4 GiB, so those booted on every create; and its kernel command line, which replaces Firecracker's default one, had left out the flags that stop an x86 guest from waiting for a keyboard. The limit is now on what a snapshot costs, as described in [ARCHITECTURE.md](ARCHITECTURE.md#template-snapshots).
+
+| x86_64 | before (`main`, 0ef759f) | after, two runs |
+|---|---|---|
+| kernel start to init, 512 MiB | 0.557 s | 0.035 s, 0.020 s |
+| kernel start to init, 6 GiB | 0.589 s | 0.076 s, 0.039 s |
+| a cold boot (`TestRealFirecrackerLifecycle`, jailer and plain) | 721, 703 ms | 223, 200 ms; 147, 126 ms |
+| `sp create --memory 6144`, four in a row | 3236, 1113, 1395, 1032 ms, all booted | 739, 552 ms booted, then 828, 377 ms restored; 774, 389 ms booted, then 556, 297 ms restored |
+
+The half second is the kernel waiting 500 ms for an answer to a keyboard ID command, which Firecracker's keyboard controller doesn't give. With `i8042.noaux i8042.nomux i8042.dumbkbd`, `input: AT Raw Set 2 keyboard` comes at 0.044 s in the guest's `dmesg`.
+
+Creates of one size in one run, before `swiotlb=noforce`, through the runtime (no gateway); the first one of each size boots:
+
+| memory | boot | restore, four times | memory file of the snapshot |
+|---|---|---|---|
+| 2 GiB | 282 ms | 86–98 ms | 88 MiB |
+| 8 GiB | 314 ms | 126–171 ms | 199 MiB |
+| 16 GiB | 342 ms | 176–211 ms | 331 MiB |
+| 32 GiB | 374 ms | 287–313 ms | 593 MiB |
+| 48 GiB | 395–402 ms, five times | none: about 1 GiB in use after boot, over the limit | discarded |
+
+Building a snapshot took 5 to 8 s in the background. `swiotlb=noforce` took an 8 GiB VM from 281 to 217 MiB of resident memory (its 64 MiB of bounce buffers) and its kernel start to init from about 0.09 to 0.08 s. `8250.nr_uarts=1` made no measurable difference, so the serial port stays as it was.
+
+### Data volume on ext4
+
+Each Firecracker sandbox gets its own copy of its template's disk. On ext4, the Ubuntu default, that copy moves every byte. Copying an image with 4.2 GB of data took 9.4–10.4 s on ext4. On XFS with `reflink=1`, loop-mounted with direct I/O from a file on the same ext4, the clone took 20–28 ms. Both were measured with `snapshot.CopyFile`. The template copies made ahead of time hide part of that cost, but only while the pool lasts.
+
+On a first install with Firecracker, `selfhost.sh` now puts the data directory on such a volume when the disk cannot clone files ([INSTALL.md](INSTALL.md#data-volume)). The job "A server with coding-agent" checks the volume on every server change. On its Ubuntu 24.04 runner (x86_64, ext4), the first run with the volume measured:
+
+| | ext4 | XFS volume |
+|---|---|---|
+| copy of the coding-agent template, 3.0 GB of data | 4650 ms (`cp --reflink=never` on the runner's disk) | 8 ms (`cp --reflink=always` on the volume) |
+| `sp code`, a coding-agent sandbox, end to end | 5, 8 and 5 s in the last three runs on `main` | 2 s |
+
+These are single runs on shared CI machines, timed in whole seconds for `sp code`. Treat them as a direction, not a benchmark.
 
 ### S3 snapshots as block lists
 
@@ -170,11 +208,31 @@ At high concurrency, disk commits become the bottleneck. On macOS, callers seria
 Data volume, not CPU, drives snapshot and fork latency:
 
 - **Firecracker** originally wrote all guest memory and the entire 4096 MiB disk while keeping the VM paused. It now writes only pages in use, and same-node forks bypass the snapshot store.
+- **Firecracker hibernation and wake** used to copy the disk into the store and back out, and write the memory twice (once by the VMM, once into the store). On ext4, which has no reflinks, copying 4.2 GB took 9.4–10.4 s each way and needed twice the disk space, while a hard link plus a directory fsync took 0.6 ms. When the store is the disk store on the VMs' file system, the store now takes the VM's files by hard link and the wake takes the disk back the same way. The memory is written once and the disk is synced in place. With a fake VMM and 2 GiB of random data on macOS APFS, hibernation dropped from 0.51–0.61 s and 2 GiB written to 19–23 ms with nothing written (three runs). The wake was already a clone there (`clonefile`); on ext4 it was a full copy. S3, other file systems, and forks still copy.
 - **gVisor** writes a checkpoint, copies it into a tar archive in the store, and unpacks it into a third copy on restore. Forking 100 MB writes 430 MB and spends 65% of server CPU copying bytes. Four simultaneous 100 MB forks write 1.7 GB.
 - **Local** writes sandbox data twice per fork.
+- **Reaper**: the reaper hibernated sandboxes one at a time, so one large hibernation held up the others. It now works on up to 4 at once.
 - **Store scans**: finding a sandbox's blobs scans the entire store, growing from 0.7 ms at 10 snapshots to 74 ms at 1000 on every destroy and fork.
 - **Serialized loads**: Firecracker serializes snapshot loads per node (`restoreMu`) for nested KVM even on bare metal, though file preparation runs in parallel.
 - **S3 parts**: the S3 backend read 64 MiB parts into memory, hashed them, and uploaded them sequentially, the whole disk with its holes each time. Firecracker snapshots on S3 now go as block lists (see [ARCHITECTURE.md](ARCHITECTURE.md#block-lists)); whole blobs (gVisor, local) still use the sequential multipart upload.
+
+A [wake ahead](API.md#wake) takes the wake out of the first call when the client knows a call is coming. `TestFirstCommandAfterAWakeAhead` (`internal/e2e`) measures it on the local runtime with a resume and a restore slowed to 300 ms, the order of a VM's, and 500 ms between the wake and the call for the model. Medians of 3 rounds, two runs on an Apple M1 Pro:
+
+| first call, ms | without | with a wake ahead |
+|---|---|---|
+| exec, paused for being idle, after `POST /wake` | 336–337 | 29–35 |
+| MCP `tools/call`, paused for being idle, after `initialize` | 334–337 | 15–25 |
+| exec, hibernated, after `POST /wake` | 344–346 | 10–35 |
+
+On real Firecracker, `scripts/test-server-perf.sh` measures `sp exec <id> -- true` on the server that `selfhost.sh` installed, with `POST /wake` sent 500 ms before. CI ran it on an x86_64 runner with 4 CPUs, 16 GB, and kernel 7.0.0-1020-azure. Medians of 3:
+
+| `sp exec true`, ms | without | with a wake ahead |
+|---|---|---|
+| running (the floor: mostly the SSH connection of `sp`) | 274 | |
+| paused for being idle | 296 | 276 |
+| hibernated | 394 | 276 |
+
+With a wake ahead, both come down to the floor: the wake had ended before the command arrived. The call keeps only what is left of the wake when it arrives, so a model slower than the wake hides it entirely. gVisor was not measured with it (🟡).
 
 ### Requests that do not touch the sandbox
 
@@ -238,7 +296,7 @@ Still open, with the most to gain: gVisor checkpoint copies (4) and the linear s
    *Isolation*: pooled buffers must never leak prior tenant bytes (write only bytes read); kept preview connections belong to one sandbox and close on pause, hibernate, or exit; revoked API keys must stop working immediately (no TTL-only cache). *Durability*: unchanged. *Risk*: low.
 9. **Group-committed usage rows.** Usage rows are written before commands run so crashes cannot hide usage. Group commit batches concurrent callers into one transaction while each still waits for commit (starting the command concurrently with the commit would save one `fsync` for a single caller but risks an unrecorded command on crash, which is a product decision outside this step).
    *Durability*: preserved by group commit. *Risk*: medium.
-10. **Boot (`quiet` done; event readiness pending).** Keep kernel errors visible when boot fails. Less impactful after step 1 since only the first create cold-boots.
+10. **Boot (`quiet` and the x86 keyboard wait done; event readiness pending).** Keep kernel errors visible when boot fails. Less impactful after step 1 since only the first create cold-boots.
     *Isolation and durability*: unchanged. *Risk*: low.
 
 ### What does not reach 10x
@@ -247,7 +305,7 @@ Still open, with the most to gain: gVisor checkpoint copies (4) and the linear s
 
 **gVisor pause and resume.** Each calls `runsc` once, taking 5–8 ms. Avoiding it would mean driving gVisor's internal control socket directly.
 
-**User-written data.** Durable hibernation must write user data at least once. Safepit writes 2–4x today, so only that factor (or reflinks) can be saved.
+**User-written data.** Durable hibernation must write user data at least once. Firecracker on a disk store beside its VMs now writes it once: the VMM writes the memory file and the disk is synced in place. gVisor, `local`, and S3 still write it 2–4x, so only that factor (or reflinks) can be saved.
 
 **Large transfers.** Moving 64 MiB runs at 0.1–1 GB/s, bounded by kernel copies, gVisor, TLS, and the network. New intercepted HTTPS connections pay two TLS handshakes; kept connections are already about 10x faster.
 

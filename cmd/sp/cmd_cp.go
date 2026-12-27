@@ -559,6 +559,7 @@ func (w writtenFiles) find(root *os.Root, rel string) (string, bool) {
 
 func cpToSandbox(ctx context.Context, base string, c *client.Client, src, dst cpSide, recursive bool) error {
 	id, rpath := dst.id, dst.remotePath
+	wakeAhead(c, id) // while what it copies is read
 	if src.local == "-" {
 		data, err := io.ReadAll(io.LimitReader(cliIn, client.MaxFileSize+1))
 		if err != nil {

@@ -1290,6 +1290,17 @@ class Sandbox:
         self._replace(payload)
         return self
 
+    def wake(self, *, timeout: Optional[float] = None) -> None:
+        """Ask a paused or hibernated sandbox to start waking, without waiting.
+
+        Call it when a command for it is likely to come, for example as the
+        model starts writing a tool call: the wake then overlaps the model. It
+        is not activity: without a call after it, the sandbox pauses again
+        after its usual idle time, and it is not woken this way again until a
+        call comes.
+        """
+        self._client._request_void_sync("POST", _sandbox_path(self.id, "/wake"), timeout=timeout)
+
     def fork(
         self,
         metadata: Optional[Mapping[str, str]] = None,
@@ -1564,6 +1575,19 @@ class AsyncSandbox:
         )
         self._replace(payload)
         return self
+
+    async def wake(self, *, timeout: Optional[float] = None) -> None:
+        """Ask a paused or hibernated sandbox to start waking, without waiting.
+
+        Call it when a command for it is likely to come, for example as the
+        model starts writing a tool call: the wake then overlaps the model. It
+        is not activity: without a call after it, the sandbox pauses again
+        after its usual idle time, and it is not woken this way again until a
+        call comes.
+        """
+        await self._client._request_void_async(
+            "POST", _sandbox_path(self.id, "/wake"), timeout=timeout
+        )
 
     async def fork(
         self,

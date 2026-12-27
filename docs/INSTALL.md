@@ -39,8 +39,9 @@ sp code
 3. Downloads `sp`, systemd units, `install.sh`, and templates from [GitHub Releases](https://github.com/Danutu89/safepit/releases).
 4. Checks every downloaded file against `SHA256SUMS` before changing anything on your server.
 5. Installs a pinned version of Firecracker with its `jailer` if `/dev/kvm` works, or gVisor (`runsc`) if it does not. Every archive is checked against a checksum in the script, and it never falls back to an unisolated runtime.
-6. Configures `safepit-server.service` to listen only on `127.0.0.1:8080` and starts it.
-7. Creates and runs a real sandbox to prove the server works.
+6. On a first install with Firecracker, if the disk under `/var/lib` cannot clone files (ext4, the Ubuntu default), puts `/var/lib/safepit` on an XFS [data volume](#data-volume) with reflink.
+7. Configures `safepit-server.service` to listen only on `127.0.0.1:8080` and starts it.
+8. Creates and runs a real sandbox to prove the server works.
 
 After [`sp connect`](CLI.md#sp-connect), `sp` and `ssh <id>.safepit` reach the server over SSH automatically. Previews on `*.safepit.localhost` need the SSH port-forward command printed at the end of the install.
 
@@ -137,6 +138,44 @@ Preview URLs inside a tailnet use `http://` because Tailscale certificates cover
 
 You can also use your own domain with `--preview-domain example.com` and a DNS record `*.safepit.example.com A <Tailscale IP>`. Note that public DNS exposes that tailnet IP and some routers drop private DNS answers. If your tailnet gains `dns-subdomain-resolve` later, re-running `selfhost.sh` prints the setting to update.
 
+### Data volume
+
+Every Firecracker sandbox starts from its own copy of its template's disk. On XFS with reflink, btrfs, or bcachefs the copy is a clone that takes milliseconds and no space. On ext4 every byte is copied: about 10 seconds for a template with 4 GB of data, and the same again on disk for each sandbox.
+
+On a first install with Firecracker, `selfhost.sh` checks whether the disk under `/var/lib` can clone a file. If it cannot, it makes an XFS image with reflink at `/var/lib/safepit.xfs` and mounts it on `/var/lib/safepit` with a systemd unit, `var-lib-safepit.mount`. The whole data directory goes on the volume, because sandbox disks, snapshots, and templates must share one filesystem to be cloned and hard-linked. The database, keys, and hibernation records stay in the same place as before, on the volume.
+
+- **Size:** what is free on the disk, minus a quarter of it (at least 5 GiB) that stays free for the system. The image is reserved with `fallocate`, never sparse, so a full disk cannot make XFS lose writes. With less than 10 GiB left for the volume, the script installs without one and says why.
+- **Start and stop:** a drop-in, `safepit-server.service.d/data-volume.conf`, has `RequiresMountsFor=/var/lib/safepit`. The server starts only after the volume is mounted, never on the empty directory under it, and stops before the volume is unmounted. A volume that does not mount keeps the server down; `journalctl -u var-lib-safepit.mount` says why.
+- **Power loss:** XFS replays its journal at the next mount. The drop-in turns on direct I/O for the loop device, so data is cached once and writes reach the image directly.
+- **No volume:** with gVisor, on a disk that already clones files, in a container, without loop devices or XFS in the kernel, with SELinux enforcing, or without `mkfs.xfs` (installed with `apt-get` where possible), the data stays on the disk as before and the script prints a warning explaining why.
+- **Later runs** mount the volume they find and change nothing else on it.
+
+Check the volume with `findmnt /var/lib/safepit` (type `xfs`) and `sudo xfs_info /var/lib/safepit` (`reflink=1`). `sp doctor` reports reflink on XFS as unknown, because it does not try a clone. The free space that Safepit and `df /var/lib/safepit` report is the volume's.
+
+**Grow the volume** while the server runs. XFS cannot shrink.
+
+```bash
+sudo fallocate -l 120G /var/lib/safepit.xfs      # the new total size
+sudo losetup -c "$(findmnt -n -o SOURCE --mountpoint /var/lib/safepit)"
+sudo xfs_growfs /var/lib/safepit
+```
+
+**Existing installs** are never moved. To move one onto a volume, stop the server (this ends running sandboxes; hibernated ones stay) and keep the old directory until the new one works. The copy needs as much free space as the data takes.
+
+```bash
+sudo systemctl stop safepit-server
+sudo mv /var/lib/safepit /var/lib/safepit.old
+sudo fallocate -l 60G /var/lib/safepit.xfs        # leave room for the system
+sudo mkfs.xfs -q -L safepit-data -m reflink=1 /var/lib/safepit.xfs
+sudo mkdir -m 0700 /var/lib/safepit
+sudo mount -o loop /var/lib/safepit.xfs /var/lib/safepit
+sudo cp -a /var/lib/safepit.old/. /var/lib/safepit/
+sudo umount /var/lib/safepit
+sudo sh selfhost.sh                                # writes the units, mounts the volume, starts the server
+```
+
+`selfhost.sh` finds the image next to the empty directory and mounts it as its own. Sandboxes created afterwards clone their disks. Disks copied from the old directory keep their own blocks. To go back, run `sudo systemctl stop safepit-server`, then `sudo systemctl disable --now var-lib-safepit.mount` and delete that unit and the drop-in from `/etc/systemd/system`. Next, `sudo rmdir /var/lib/safepit && sudo mv /var/lib/safepit.old /var/lib/safepit`, then `sudo systemctl daemon-reload` and start the server again.
+
 ### Upgrade, backup, and removal
 
 **Upgrade:**
@@ -151,13 +190,13 @@ If you installed your own build, copy the new `make selfhost` directory and run 
 
 Upgrades keep `/etc/safepit/*.env`, `/etc/safepit/api-key`, and `/var/lib/safepit`.
 
-Restarting the service stops running sandboxes. If any sandboxes are running, the script asks before restarting. Without a terminal, it makes no changes unless you pass `--restart`. If no sandboxes are running, or all are hibernated, it restarts on its own. If API keys belong to more than one owner, it cannot check them all and asks first.
+On Firecracker with its jailer, restarting the service keeps running and paused sandboxes: the next start takes them back, with their processes and files ([details](ARCHITECTURE.md#running-firecracker-vms)). On gVisor, a restart stops them. The script does not tell the two apart yet: if any sandboxes are running, it asks before restarting. Without a terminal, it makes no changes unless you pass `--restart`. If no sandboxes are running, or all are hibernated, it restarts on its own. If API keys belong to more than one owner, it cannot check them all and asks first.
 
 Re-running with different flags does not overwrite existing config; the script prints the lines to edit in `/etc/safepit/server.env`. The one exception is adding `--tailscale` to a server installed without it, which updates the `localhost` addresses that `selfhost.sh` wrote.
 
 **Backup:**
 
-Back up `/var/lib/safepit` and `/etc/safepit`. Treat the backup as a secret, because it holds your API keys, encrypted credentials, and `<data-dir>/hibernate-key` (which encrypts `<data-dir>/hibernated/`).
+Back up `/var/lib/safepit` and `/etc/safepit`. On a [data volume](#data-volume), back up the files in the mounted directory rather than the image, which holds free space too. Treat the backup as a secret, because it holds your API keys, encrypted credentials, and `<data-dir>/hibernate-key` (which encrypts `<data-dir>/hibernated/`).
 
 **Remove:**
 
@@ -165,7 +204,7 @@ Back up `/var/lib/safepit` and `/etc/safepit`. Treat the backup as a secret, bec
 curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc8/selfhost.sh | sudo sh -s -- --uninstall
 ```
 
-This removes the service and `/usr/local/bin/sp`. Your data, configuration, and runtime stay on disk, and the script prints how to remove the runtime.
+This removes the service and `/usr/local/bin/sp`. Your data, configuration, and runtime stay on disk, and the script prints how to remove the runtime. A [data volume](#data-volume) is unmounted and its unit removed. The image stays in `/var/lib/safepit.xfs`, and the next install mounts it again. Deleting the image deletes the data on it.
 
 🟡 `selfhost.sh` runs in CI on Ubuntu 24.04 (`amd64`, Firecracker), but has not been tried on physical bare-metal hardware yet. See [What has been tested](#what-has-been-tested).
 
@@ -362,7 +401,7 @@ Re-run the same `install.sh` command. It verifies `SHA256SUMS` before replacing 
 
 For `--join`, re-running keeps `node.env`, so you do not need a join token again. Edit `node.env` directly to switch gateways.
 
-`install.sh` never restarts running services on its own. Restarting `safepit-server` or `safepit-node` stops running and paused sandboxes on that host, and they show as `lost` in `sp ls` for up to 24 hours. Hibernated sandboxes survive restarts and resume on next use. After upgrading, the script prints the `systemctl restart` command to run when ready.
+`install.sh` never restarts running services on its own. Restarting `safepit-server` or `safepit-node` keeps hibernated sandboxes, which resume on next use. On Firecracker with its jailer it also keeps running and paused sandboxes. On gVisor or with `--no-jailer` it stops them, and they show as `lost` in `sp ls` for up to 24 hours. A stopped service leaves its Firecracker VMs running for its next start; `sudo sp node stop-sandboxes --data-dir /var/lib/safepit` stops them. After upgrading, the script prints the `systemctl restart` command to run when ready.
 
 ### Uninstalling
 
@@ -376,7 +415,7 @@ Or run it directly from your release URL (no `SAFEPIT_DOWNLOAD_URL` is needed if
 curl -fsSL "$SAFEPIT_DOWNLOAD_URL/install.sh" | sh -s -- --uninstall
 ```
 
-This stops and disables all Safepit services, including every `safepit-gateway@N` replica. It removes `safepit-server.service`, `safepit-node.service`, and `safepit-gateway@.service` from `/etc/systemd/system`, and deletes `/usr/local/bin/sp`. It keeps `/etc/safepit`, `/var/lib/safepit`, and `/var/lib/safepit-node` and prints their paths.
+This stops and disables all Safepit services, including every `safepit-gateway@N` replica, and stops the Firecracker VMs the stopped node left running (`sp node stop-sandboxes`). It removes `safepit-server.service`, `safepit-node.service`, and `safepit-gateway@.service` from `/etc/systemd/system`, and deletes `/usr/local/bin/sp`. It keeps `/etc/safepit`, `/var/lib/safepit`, and `/var/lib/safepit-node` and prints their paths.
 
 ## systemd units
 
@@ -402,7 +441,7 @@ Run worker nodes separately with `safepit-node.service` (`sp join`). Never run `
 
 ### Details
 
-- Process limits and shutdown: `Restart=on-failure`, `RestartSec=2s`, `LimitNOFILE=1048576`, `TasksMax=infinity`, `KillMode=mixed`, and `TimeoutStopSec=45s` (longer than `--shutdown-timeout=30s`).
+- Process limits and shutdown: `Restart=on-failure`, `RestartSec=2s`, `LimitNOFILE=1048576`, `TasksMax=infinity`, `KillMode=mixed`, and `TimeoutStopSec=45s` (longer than `--shutdown-timeout=30s`). `KillMode=mixed` sends `SIGTERM` to `sp` alone, then `SIGKILL` to what is left in the unit's cgroup. Jailed Firecracker VMMs live in cgroups of their own, so they keep running for the next start; `runsc` and VMMs without the jailer are in the unit's cgroup and end with it.
 - Secrets stay in the `0600` env files and never appear in `ExecStart`. `SAFEPIT_EXTRA_ARGS` is visible in `ps`.
 - Server and node units must run as root (do not add `User=`). `jailer` needs root for per-VM chroots, users, and cgroups, and `runsc` mounts a tmpfs per sandbox. Comments in each unit explain why `NoNewPrivileges`, `PrivateDevices`/`DevicePolicy`, `ProtectSystem`/`ProtectHome`, `ProtectControlGroups`/`ProtectKernelTunables`, and `SystemCallFilter`/`RestrictNamespaces`/`RestrictAddressFamilies` are left off. `safepit-gateway@.service` starts no sandboxes and could be confined, but that has not been tested yet.
 

@@ -14,6 +14,31 @@ DIR=$(cd "$1" && pwd)
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
+# The disk of the runner is ext4, without reflink: selfhost.sh put the data on an
+# XFS volume with it, mounted before the server and with direct I/O.
+data=/var/lib/safepit
+[ "$(findmnt -n -o FSTYPE --mountpoint "$data")" = xfs ] || fail "$data is not the XFS volume"
+dev=$(findmnt -n -o SOURCE --mountpoint "$data")
+[ "$(cat "/sys/block/${dev#/dev/}/loop/backing_file")" = "$data.xfs" ] || fail "$data is not on $data.xfs"
+[ "$(cat "/sys/block/${dev#/dev/}/loop/dio")" = 1 ] || fail "the loop device of $data has no direct I/O"
+sudo xfs_info "$data" | grep -q 'reflink=1' || fail "the volume has no reflink"
+systemctl show -p RequiresMountsFor --value safepit-server | grep -qw "$data" || fail "the server does not require the volume"
+df -h / "$data"
+# What each create does with the template's disk, on the volume and on the disk
+# of the runner.
+tpl="$data/templates/coding-agent/rootfs.ext4"
+ms() { s=$(date +%s%N); "$@"; echo "$(( ($(date +%s%N) - s) / 1000000 )) ms"; }
+echo "copy of $(sudo du -h "$tpl" | cut -f1) of $tpl:"
+printf 'clone on the volume: '; ms sudo cp --reflink=always "$tpl" "$data/clone.ext4"
+printf 'full copy on the disk of the runner: '; ms sudo cp --reflink=never "$tpl" /var/tmp/copy.ext4
+sudo rm -f "$data/clone.ext4" /var/tmp/copy.ext4
+# Grown as docs/INSTALL.md says, while the server runs.
+before=$(df -k --output=size "$data" | tail -n 1)
+sudo fallocate -l $(($(stat -c %s "$data.xfs") + 1073741824)) "$data.xfs"
+sudo losetup -c "$dev"
+sudo xfs_growfs "$data" > /dev/null
+[ "$(df -k --output=size "$data" | tail -n 1)" -gt "$before" ] || fail "the volume did not grow"
+
 # The user reaches the server with ssh already.
 sudo systemctl start ssh
 mkdir -p -m 0700 ~/.ssh
@@ -79,6 +104,9 @@ if on "$bare curl -fsS -m 10 https://example.com" >/dev/null 2>&1; then
   fail "without the proxy variables the sandbox reaches a host that is not on its list"
 fi
 
+# A restart of the server, clean or kill -9, keeps the sandboxes.
+sh scripts/test-server-restart.sh "$id"
+
 # A rebuild keeps the id, the files with their owner, and SSH; it drops the rest.
 on 'mkdir -p ~/kept && echo mine > ~/kept/f && chmod 0600 ~/kept/f && ln -s f ~/kept/link
   nohup sleep 1000 < /dev/null > /dev/null 2>&1 &'
@@ -94,3 +122,21 @@ sp rebuild -y "$id" || fail "a second sp rebuild"
 on 'cat ~/kept/f' | grep -qx mine || fail "a second rebuild did not keep the files"
 [ "$(sp ls -q | grep -cx "$id")" = 1 ] || fail "the sandbox is not listed once"
 echo "the short way: OK"
+
+sp rm "$id" >/dev/null
+trap - EXIT
+
+# Stopped, the server leaves the VMs for its next start; sp node stop-sandboxes,
+# which an uninstall runs, stops them.
+left=$(sp create --template base --timeout 20m) || fail "sp create"
+data=$(sudo sed -n 's/^SAFEPIT_DATA_DIR=//p' /etc/safepit/server.env | tail -n 1)
+sudo systemctl stop safepit-server
+pgrep -x firecracker > /dev/null || fail "the stopped server left no VM for its next start"
+sudo /usr/local/bin/sp node stop-sandboxes --data-dir "${data:-/var/lib/safepit}" || fail "sp node stop-sandboxes"
+if pgrep -x firecracker; then fail "VMs still run after sp node stop-sandboxes"; fi
+sudo systemctl start safepit-server
+# Lost now: its record goes once the gateway saw that.
+for _ in $(seq 1 30); do sp rm "$left" >/dev/null 2>&1 && break; sleep 1; done
+echo "stopping the sandboxes: OK"
+
+sh "$(dirname "$0")/test-server-perf.sh"

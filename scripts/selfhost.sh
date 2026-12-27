@@ -90,6 +90,10 @@ main() {
 
   # The free space that the coding-agent template needs to be installed.
   AGENT_GIB=12
+  # The data volume of a disk without reflink: the smallest worth making, and the
+  # least that stays free for the system beside it (a quarter, if more).
+  VOLUME_MIN_GIB=10
+  VOLUME_KEEP_GIB=5
 
   STAGE=""
   STOPPED=0
@@ -713,7 +717,14 @@ or run this script again with --install-tailscale, which does the same"
 
   uninstall() {
     data=$(env_value SAFEPIT_DATA_DIR)
-    STATE="$ROOT${data:-/var/lib/safepit}/selfhost"
+    DATADIR="$ROOT${data:-/var/lib/safepit}"
+    STATE="$DATADIR/selfhost"
+    VOLUME=0
+    if volume_names && [ -f "$UNITDIR/$MOUNT_UNIT" ]; then
+      VOLUME=1
+      # The installer that a run kept is on it.
+      systemctl start "$MOUNT_UNIT" || true
+    fi
     installer="${FROM:-$HERE}/install.sh"
     # A script downloaded alone uses the installer that its last run kept.
     [ -f "$installer" ] || installer="$STATE/install.sh"
@@ -731,6 +742,11 @@ or run this script again with --install-tailscale, which does the same"
       esac
     fi
     sh "$installer" --uninstall
+    if [ "$VOLUME" -eq 1 ]; then
+      systemctl disable --now "$MOUNT_UNIT" || warn "$WHERE could not be unmounted now; without its unit it is not mounted again at the next boot"
+      drop_volume_units
+      log "unmounted and kept the data volume $IMAGE_PATH: a new install mounts it again. rm -f $IMAGE_PATH deletes the data on it"
+    fi
     log ""
     log "kept: the API key in $ETCDIR, the runtime, and Tailscale if it is installed"
     case " $(env_value SAFEPIT_EXTRA_ARGS) " in
@@ -1088,6 +1104,201 @@ Nothing becomes public, and they still need the API key."; then
       die "port $PORT is used by another program, and $UNIT is not running. Free the port, or change it in $ENVFILE"
     fi
     die "port $PORT is used by another program on this machine; choose another with --port"
+  }
+
+  # --- the data volume -------------------------------------------------
+
+  # Each Firecracker sandbox starts from a copy of its template's disk. On XFS
+  # with reflink or btrfs the copy is a clone; on ext4 it is all the data, for
+  # seconds. Where the disk has no reflink, a first install puts the whole data
+  # directory on an XFS image: the disks, snapshots and templates must share one
+  # filesystem to be cloned and linked. docs/INSTALL.md, "Data volume".
+
+  # volume_names sets IMAGE (and IMAGE_PATH, without ROOT), MOUNT_UNIT and
+  # DROPIN for $DATADIR; false for a path that a unit name would have to escape.
+  volume_names() {
+    WHERE=${DATADIR#"$ROOT"}
+    case "$WHERE" in
+      /?*/?*) ;;
+      *) return 1 ;;
+    esac
+    case "$WHERE" in
+      *[!A-Za-z0-9/_]*|*//*|*/) return 1 ;;
+    esac
+    IMAGE_PATH="$WHERE.xfs"
+    IMAGE="$ROOT$IMAGE_PATH"
+    MOUNT_UNIT="$(printf '%s' "${WHERE#/}" | tr / -).mount"
+    DROPIN="$UNITDIR/$UNIT.d/data-volume.conf"
+  }
+
+  # has_reflink <dir>: whether a file there can be cloned. Any cp but GNU's
+  # refuses the option, which reads as a no.
+  has_reflink() {
+    probe="$1/.safepit-reflink.$$"
+    rc=0
+    { printf x > "$probe" && cp --reflink=always "$probe" "$probe.2"; } 2>/dev/null || rc=1
+    rm -f "$probe" "$probe.2"
+    return "$rc"
+  }
+
+  xfs_known() {
+    grep -qw xfs "$ROOT/proc/filesystems" 2>/dev/null && return 0
+    # A module until the first XFS is mounted.
+    [ -z "$ROOT" ] && command -v modprobe >/dev/null 2>&1 && modprobe -q xfs 2>/dev/null &&
+      grep -qw xfs /proc/filesystems
+  }
+
+  no_volume() {
+    warn "$1, so the data stays on the disk of $(dirname "$DATADIR"), without reflink: each sandbox starts from a full copy of its template, which takes seconds. docs/INSTALL.md, \"Data volume\""
+  }
+
+  write_volume_units() {
+    mkdir -p "$UNITDIR/$UNIT.d"
+    cat > "$UNITDIR/$MOUNT_UNIT.tmp" <<EOF
+# Written by selfhost.sh: Safepit's data on an XFS image with reflink, where a
+# copy of a template's disk is a clone (docs/INSTALL.md, "Data volume").
+[Unit]
+Description=Safepit data volume
+Documentation=$REPO/blob/main/docs/INSTALL.md
+RequiresMountsFor=$IMAGE_PATH
+
+[Mount]
+What=$IMAGE_PATH
+Where=$WHERE
+Type=xfs
+Options=loop,noatime
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    mv -f "$UNITDIR/$MOUNT_UNIT.tmp" "$UNITDIR/$MOUNT_UNIT"
+    cat > "$DROPIN.tmp" <<EOF
+# Written by selfhost.sh: the server starts once its data volume is mounted,
+# never on the empty directory under it, and stops before it is unmounted.
+[Unit]
+RequiresMountsFor=$WHERE
+
+[Service]
+# Direct I/O on the loop device: the data is cached once, by XFS, and not again
+# for the image behind it. Without it the volume works as well.
+ExecStartPre=-/bin/sh -c 'losetup --direct-io=on "\$\$(findmnt -n -o SOURCE --mountpoint $WHERE)"'
+EOF
+    mv -f "$DROPIN.tmp" "$DROPIN"
+    systemctl daemon-reload
+  }
+
+  mount_volume() {
+    systemctl enable --now "$MOUNT_UNIT" && systemctl is-active --quiet "$MOUNT_UNIT"
+  }
+
+  drop_volume_units() {
+    systemctl disable --now "$MOUNT_UNIT" >/dev/null 2>&1 || true
+    rm -f "$UNITDIR/$MOUNT_UNIT" "$DROPIN"
+    rmdir "$UNITDIR/$UNIT.d" 2>/dev/null || true
+    systemctl daemon-reload || true
+  }
+
+  # ensure_volume: before anything is written in $DATADIR. A volume of an
+  # earlier run is mounted; a new one is made only for a first install.
+  ensure_volume() {
+    volume_names || return 0
+    if [ -f "$UNITDIR/$MOUNT_UNIT" ]; then
+      mount_volume ||
+        die "the data volume $IMAGE_PATH does not mount, and the data of Safepit is on it. See: journalctl -u $MOUNT_UNIT -n 50"
+      return 0
+    fi
+    if [ -f "$IMAGE" ]; then
+      # Kept by --uninstall, or made by hand as docs/INSTALL.md says.
+      if [ -n "$(ls -A "$DATADIR" 2>/dev/null)" ]; then
+        warn "$IMAGE_PATH is not mounted, because $WHERE has files of its own"
+        return 0
+      fi
+      log "mounting the data volume $IMAGE_PATH at $WHERE"
+      write_volume_units
+      mount_volume ||
+        die "the data volume $IMAGE_PATH does not mount. See: journalctl -u $MOUNT_UNIT -n 50"
+      return 0
+    fi
+    [ "$RUNTIME" = firecracker ] || return 0
+    if [ "$KEEP_ENV" -eq 1 ] || [ -e "$DATADIR" ]; then
+      # Not moved: docs/INSTALL.md has the steps.
+      if [ -d "$DATADIR" ] && ! has_reflink "$DATADIR"; then
+        log "note: $WHERE has no reflink, so each sandbox starts from a full copy of its template. docs/INSTALL.md, \"Data volume\", has the steps to move it to a volume"
+      fi
+      return 0
+    fi
+    parent=$(dirname "$DATADIR")
+    mkdir -p "$parent"
+    if has_reflink "$parent"; then
+      log "data: $(dirname "$WHERE") clones files (reflink), so a sandbox's copy of its template costs nothing"
+      return 0
+    fi
+    if [ -e "$ROOT/run/systemd/container" ]; then
+      no_volume "this is a container, where a loop device would be the host's"
+      return 0
+    fi
+    if [ ! -e "$ROOT/dev/loop-control" ]; then
+      no_volume "the kernel has no loop devices"
+      return 0
+    fi
+    if [ "$(cat "$ROOT/sys/fs/selinux/enforce" 2>/dev/null)" = 1 ]; then
+      no_volume "SELinux enforces its policy, which would need a label for the volume"
+      return 0
+    fi
+    if ! xfs_known; then
+      no_volume "the kernel has no XFS"
+      return 0
+    fi
+    free=$(free_gib) || free=""
+    case "$free" in
+      ""|*[!0-9]*) no_volume "cannot read the free space of $parent"; return 0 ;;
+    esac
+    keep=$((free / 4))
+    [ "$keep" -ge "$VOLUME_KEEP_GIB" ] || keep=$VOLUME_KEEP_GIB
+    size=$((free - keep))
+    if [ "$size" -lt "$VOLUME_MIN_GIB" ]; then
+      no_volume "$free GiB free is too little for a volume of $VOLUME_MIN_GIB GiB beside $keep GiB for the system"
+      return 0
+    fi
+    if ! command -v mkfs.xfs >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+      log "installing with apt-get: xfsprogs"
+      { DEBIAN_FRONTEND=noninteractive apt-get update -qq &&
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq xfsprogs; } < /dev/null >&2 || true
+      hash -r
+    fi
+    if ! command -v mkfs.xfs >/dev/null 2>&1; then
+      no_volume "mkfs.xfs is missing (package xfsprogs)"
+      return 0
+    fi
+    if ! command -v fallocate >/dev/null 2>&1; then
+      no_volume "fallocate is missing (package util-linux)"
+      return 0
+    fi
+    log "data volume: $size GiB of XFS with reflink in $IMAGE_PATH, mounted at $WHERE; $keep GiB stay free on the disk"
+    # Reserved now, not sparse: an XFS whose image cannot grow on a full disk
+    # loses writes it took as done.
+    if ! fallocate -l "${size}G" "$IMAGE"; then
+      rm -f "$IMAGE"
+      no_volume "fallocate cannot reserve the image in $parent"
+      return 0
+    fi
+    chmod 0600 "$IMAGE"
+    if ! mkfs.xfs -q -L safepit-data -m reflink=1 "$IMAGE" >&2; then
+      rm -f "$IMAGE"
+      no_volume "mkfs.xfs could not make the volume (reflink needs xfsprogs 4.16 or newer)"
+      return 0
+    fi
+    write_volume_units
+    mkdir -m 0700 "$DATADIR"
+    if ! mount_volume; then
+      drop_volume_units
+      rmdir "$DATADIR" 2>/dev/null || true
+      rm -f "$IMAGE"
+      no_volume "the volume did not mount (journalctl -u $MOUNT_UNIT)"
+      return 0
+    fi
+    # The root of a new XFS is open to all.
+    chmod 0700 "$DATADIR"
   }
 
   # --- prepare, next to the final place, while the server still runs ----
@@ -1481,6 +1692,9 @@ EOF
         [ "$TAILSCALE" -eq 0 ] || preview_step
         ;;
     esac
+    if volume_names && [ -f "$UNITDIR/$MOUNT_UNIT" ]; then
+      log "Data      $WHERE is the XFS volume $IMAGE_PATH (docs/INSTALL.md, \"Data volume\")"
+    fi
     log "Back up   $DATADIR and $ETCDIR, as secrets: they hold the keys and the data"
     log "          of your sandboxes. The templates, vmlinux and selfhost directories can be left out"
     log "Remove    selfhost.sh --uninstall (data stays)"
@@ -1537,6 +1751,7 @@ EOF
   [ "$TAILSCALE" -eq 0 ] || TS_ON=1
   read_config
   choose_runtime
+  ensure_volume
 
   # With their modes from the start, as install.sh makes them.
   if [ ! -d "$DATADIR" ]; then
