@@ -3,6 +3,7 @@
 package node
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -124,6 +125,41 @@ func TestRealFirecrackerRunningSurvivesItsNode(t *testing.T) {
 			guestSays(t, e, "echo console > /dev/ttyS0 && echo ok", "ok\n")
 			p, err := n.acquire(t.Context(), "paused")
 			if err != nil {
+				t.Fatal(err)
+			}
+			guestSays(t, p, "echo awake", "awake\n")
+
+			// Adopted, they hibernate without a copy, which ends the VMM
+			// that this node did not start, and wake with what they had.
+			key, err := n.records.key(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var vmms []int
+			for _, id := range []string{"kept", "paused"} {
+				r, err := n.records.readRunning(key, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				vmms = append(vmms, r.VM.PID)
+				hibernate(t, n, id)
+			}
+			if left, err := n.records.listRunning(); err != nil || len(left) > 0 {
+				t.Errorf("running records of hibernated sandboxes: %v %v", left, err)
+			}
+			for _, pid := range vmms {
+				if _, err := os.Stat(fmt.Sprintf("/proc/%d", pid)); err == nil {
+					t.Errorf("the adopted VMM %d still runs after its hibernation", pid)
+				}
+			}
+			e, err = n.acquire(t.Context(), "kept")
+			if err != nil {
+				t.Fatal(err)
+			}
+			guestSays(t, e, `cat /root/note; echo "$RESTART_ENV"`, "kept\nfrom the record\n")
+			guestSays(t, e, `for p in /proc/[0-9]*; do tr '\0' ' ' < $p/cmdline; echo; done | grep -c "[s]leep 4343"`, "1\n")
+			guestSays(t, e, "export http_proxy=http://127.0.0.1:3128; wget -qO- "+up.URL+" 2>/dev/null || curl -s --noproxy '' "+up.URL, "upstream got the key")
+			if p, err = n.acquire(t.Context(), "paused"); err != nil {
 				t.Fatal(err)
 			}
 			guestSays(t, p, "echo awake", "awake\n")

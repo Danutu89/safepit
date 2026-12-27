@@ -69,7 +69,7 @@ type keptRuntime struct {
 	refuse  map[string]bool
 	keepErr error
 	// Called once the runtime did it, before the node knows.
-	afterPause, afterRestore func(id string)
+	afterPause, afterRestore, afterHibernate func(id string)
 
 	stateMu        sync.Mutex
 	killed, closed bool
@@ -111,6 +111,28 @@ func (r *keptRuntime) Restore(ctx context.Context, spec runtime.Spec, store snap
 		}
 	}
 	return in, err
+}
+
+// Hibernate ends the VM once its snapshot is written, as Firecracker does.
+func (r *keptRuntime) Hibernate(ctx context.Context, id string, store snapshot.SnapshotStore, prefix string) (*snapshot.Manifest, error) {
+	m, err := r.hookRuntime.Snapshot(ctx, id, store, prefix)
+	if err != nil {
+		return nil, err
+	}
+	r.m.mu.Lock()
+	if pid, vm := r.find(id); vm != nil {
+		vm.guest.Close()
+		delete(r.m.vms, pid)
+	}
+	r.m.mu.Unlock()
+	if r.afterHibernate != nil {
+		r.afterHibernate(id)
+	}
+	return m, nil
+}
+
+func (r *keptRuntime) Wake(ctx context.Context, spec runtime.Spec, store snapshot.SnapshotStore, m *snapshot.Manifest) (*runtime.Instance, error) {
+	return r.Restore(ctx, spec, store, m)
 }
 
 func (r *keptRuntime) setPaused(id string, paused bool) {
@@ -226,7 +248,10 @@ func (r *keptRuntime) dead() bool {
 	return r.killed
 }
 
-var _ runtime.Keeper = (*keptRuntime)(nil)
+var (
+	_ runtime.Keeper     = (*keptRuntime)(nil)
+	_ runtime.Hibernator = (*keptRuntime)(nil)
+)
 
 // keptNode is a node on d whose VMs run on m.
 type keptNode struct {
@@ -459,6 +484,12 @@ func TestKilledNodeLeavesNothingHalfAdopted(t *testing.T) {
 			first.rt.onDestroy = func(context.Context, string) error { crash(); return nil }
 			hibernate(t, first.Node, "sb1")
 		}, []string{"sb1"}, proto.StateHibernated},
+		{"hibernation with its VM ended, before its record", func(t *testing.T, first keptNode, crash func()) {
+			// Its running record is still there, for a VMM that is gone.
+			mustCreate(t, first.Node, "sb1")
+			first.rt.afterHibernate = func(string) { crash() }
+			hibernate(t, first.Node, "sb1")
+		}, nil, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d, m := newHostDisk(t), newKeptMachine(t)
@@ -478,6 +509,8 @@ func TestKilledNodeLeavesNothingHalfAdopted(t *testing.T) {
 				if s, err := second.Get("sb1"); err != nil || s.State != c.state {
 					t.Fatalf("sb1: %+v %v", s, err)
 				}
+			} else if s, err := second.Get("sb1"); err == nil {
+				t.Errorf("the next node has sb1: %+v", s)
 			}
 			// Nothing runs that the node doesn't have.
 			for _, id := range m.alive() {

@@ -342,3 +342,61 @@ func TestFirecrackerKeepsOnlyJailedVMs(t *testing.T) {
 		t.Fatalf("keep without the jailer: %v", err)
 	}
 }
+
+// An adopted VM hibernates as one this node started: its files go to the store
+// without a copy, the VMM it adopted ends first, and the snapshot names the
+// Firecracker that wrote it. It wakes on the disk of that snapshot.
+func TestFirecrackerHibernatesAnAdoptedVM(t *testing.T) {
+	f, ctl, procs := jailedFake(t)
+	k := startKept(t, f, ctl)
+	vmm := ctl.vmmsCopy()[0]
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	g := nextLife(t, f, procs)
+	spec := Spec{ID: "sb1", DiskMiB: 1, MemoryMiB: 256}
+	if paused, err := g.Adopt(t.Context(), spec, k); err != nil || paused {
+		t.Fatalf("adopt: paused %v, %v", paused, err)
+	}
+	if err := g.SweepLeftovers(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(g.layout("sb1").hostPath("rootfs.ext4"), []byte("WRITTEN BY THE GUEST"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Pause(t.Context(), "sb1"); err != nil {
+		t.Fatal(err)
+	}
+	st := hibernationStore(t, g)
+	m, err := g.Hibernate(t.Context(), "sb1", st, "sandboxes/sb1/hibernate/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := st.puts.Load(); n != 1 {
+		t.Errorf("hibernation wrote %d blobs, want only the manifest", n)
+	}
+	if !vmm.isDead() {
+		t.Error("the adopted VMM still runs after its hibernation")
+	}
+	if m.FirecrackerVersion != "Firecracker v1.15.0" {
+		t.Errorf("the snapshot of an adopted VM names %q, not the Firecracker that wrote it", m.FirecrackerVersion)
+	}
+	if err := g.Destroy(t.Context(), "sb1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(g.CgroupRoot, "firecracker", "sb1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Wake(t.Context(), spec, st, m); err != nil {
+		t.Fatal(err)
+	}
+	sameFile(t, g.layout("sb1").hostPath("rootfs.ext4"), blobPath(t, st, m.Parts["rootfs"]))
+	if got := readFile(t, g.layout("sb1").hostPath("rootfs.ext4")); got != "WRITTEN BY THE GUEST" {
+		t.Errorf("the woken disk has %q", got)
+	}
+	guestAnswers(t, g, "sb1")
+	if err := g.Destroy(t.Context(), "sb1"); err != nil {
+		t.Fatal(err)
+	}
+	wantNoEntries(t, filepath.Join(f.DataDir, "firecracker"))
+}
