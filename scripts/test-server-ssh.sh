@@ -107,6 +107,11 @@ fi
 # A restart of the server, clean or kill -9, keeps the sandboxes.
 sh scripts/test-server-restart.sh "$id"
 
+# Temporary files take disk, not memory.
+[ "$(on 'stat -f -c %T /tmp; stat -c %a /tmp' | tr '\n' ' ')" = "ext2/ext3 1777 " ] || fail "/tmp is not on the disk"
+
+sh scripts/test-server-memory.sh
+
 # A rebuild keeps the id, the files with their owner, and SSH; it drops the rest.
 on 'mkdir -p ~/kept && echo mine > ~/kept/f && chmod 0600 ~/kept/f && ln -s f ~/kept/link
   nohup sleep 1000 < /dev/null > /dev/null 2>&1 &'

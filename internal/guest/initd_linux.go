@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -29,6 +30,9 @@ func RunInit(cfg InitConfig) error {
 	}
 	if err := mountAll(log); err != nil {
 		return err
+	}
+	if err := emptyTmp("/tmp"); err != nil {
+		log.Error("init: /tmp", "err", err)
 	}
 
 	hostname := hostnameFromCmdline()
@@ -144,15 +148,18 @@ type mountSpec struct {
 
 // mountAll mounts the filesystems the agent and its commands need. EBUSY is
 // ignored so a second mount (or an already pre-mounted target) is a no-op.
+//
+// What is in a tmpfs takes memory that the kernel can't get back, as the guest
+// has no swap. So /tmp, where programs leave gigabytes, stays on the disk, and
+// the others get less than the default, half of the memory each.
 func mountAll(log *slog.Logger) error {
 	specs := []mountSpec{
 		{source: "proc", target: "/proc", fstype: "proc"},
 		{source: "sysfs", target: "/sys", fstype: "sysfs"},
 		{source: "devtmpfs", target: "/dev", fstype: "devtmpfs", data: "mode=0755"},
 		{source: "devpts", target: "/dev/pts", fstype: "devpts", data: "mode=0620,ptmxmode=0666"},
-		{source: "tmpfs", target: "/dev/shm", fstype: "tmpfs", data: "mode=1777"},
-		{source: "tmpfs", target: "/tmp", fstype: "tmpfs", data: "mode=1777"},
-		{source: "tmpfs", target: "/run", fstype: "tmpfs", data: "mode=0755"},
+		{source: "tmpfs", target: "/dev/shm", fstype: "tmpfs", data: "mode=1777,size=25%"},
+		{source: "tmpfs", target: "/run", fstype: "tmpfs", data: "mode=0755,size=20%"},
 		// For Docker (templates/docker); a guest kernel may have no cgroups.
 		{source: "cgroup2", target: "/sys/fs/cgroup", fstype: "cgroup2", data: "nsdelegate", optional: true},
 	}
@@ -173,6 +180,24 @@ func mountAll(log *slog.Logger) error {
 		log.Debug("init: mounted", "target", m.target, "fstype", m.fstype)
 	}
 	return linkDevFDs("/dev")
+}
+
+// emptyTmp makes dir an empty directory for everyone's temporary files, whatever
+// the build of the image left there.
+func emptyTmp(dir string) error {
+	if fi, err := os.Lstat(dir); err == nil && !fi.IsDir() {
+		if err := os.Remove(dir); err != nil {
+			return err
+		}
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	left, err := os.ReadDir(dir)
+	for _, f := range left {
+		err = errors.Join(err, os.RemoveAll(filepath.Join(dir, f.Name())))
+	}
+	return errors.Join(err, os.Chmod(dir, 0o777|os.ModeSticky))
 }
 
 // hostnameFromCmdline returns the value of safepit.hostname= on /proc/cmdline.

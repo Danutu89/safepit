@@ -73,7 +73,7 @@ client ─► gateway (auth, owner check, usage row)
 4. The node dials guest port `10000` (`Runtime.Dial`) and forwards the request.
 5. The guest-agent runs the command and returns the exit code and output as JSON, an SSE stream, or a detached background process.
 
-A background process writes straight to its log file, so it needs neither the agent nor a client to go on. In a VM the log is on a tmpfs and takes guest memory. The agent looks at the logs every 50–250 ms while a background process runs and cuts one above 8 MiB down to its last 4 MiB, in place: the process appends and does not notice. What it writes in the instant of the cut can be lost. The agent holds each log open and never cuts or deletes by path, because the sandbox can replace the path. It deletes the logs of all but the last 16 finished processes, but not one that ended less than a minute ago, whose process group has members, or that another process has open: a deleted file that a daemon still writes to would grow unseen.
+A background process writes straight to its log file, so it needs neither the agent nor a client to go on. The agent looks at the logs every 50–250 ms while a background process runs and cuts one above 8 MiB down to its last 4 MiB, in place: the process appends and does not notice. What it writes in the instant of the cut can be lost. The agent holds each log open and never cuts or deletes by path, because the sandbox can replace the path. It deletes the logs of all but the last 16 finished processes, but not one that ended less than a minute ago, whose process group has members, or that another process has open: a deleted file that a daemon still writes to would grow unseen.
 
 ## Isolation
 
@@ -114,6 +114,8 @@ A cold boot configures five endpoints in order:
 3. `PUT /drives/rootfs` attaches a per-sandbox copy of `<TemplatesDir>/<template>/rootfs.ext4`, truncated to `DiskMiB` (default 4096). On Firecracker 1.17+ it also sets `discard: true` with `io_engine: "Sync"`, so the guest can [give disk space back](#giving-disk-space-back). An older Firecracker refuses the field, so it is left out there.
 4. `PUT /vsock` sets `guest_cid: 3` and `uds_path`.
 5. `PUT /actions` (`InstanceStart`) boots the VM, and `Create` waits for `GET /healthz` on port `10000`.
+
+A VM has no swap. When its memory is full, the kernel drops the code of the running programs and reads it back, over and over, and may kill nothing, or nothing that helps. The guest-agent locks its own code in memory (`LockProgram` in `internal/guest/lock_linux.go`), so the sandbox still answers, slowly, and a command can end the program that filled it.
 
 Most creates do not cold-boot; they restore a template snapshot instead.
 
@@ -220,7 +222,7 @@ One `--data-dir` belongs to one node process. Starting a node locks that directo
 
 In a Firecracker VM, the kernel boots straight into `init=/sbin/guest-agent` (or `--init`). Init mode activates automatically only on a bare kernel boot where PID is 1 and `/proc` is not mounted, so gVisor and Docker containers stay out of init mode.
 
-As PID 1, the binary mounts `/proc`, `/sys`, `/dev`, `/dev/pts`, `/tmp`, `/run` (ignoring `EBUSY`), and cgroup v2 on `/sys/fs/cgroup` where available (for Docker-in-sandbox). It sets the hostname from kernel arg `safepit.hostname=` (or `--hostname`, default `sandbox`), brings up `lo`, and re-execs itself with `--init-child` minus `--init`. PID 1 forwards `SIGTERM` and `SIGINT`, reaps orphans via `wait4(-1, …)`, and powers off (`LINUX_REBOOT_CMD_POWER_OFF`) when the child exits.
+As PID 1, the binary mounts `/proc`, `/sys`, `/dev`, `/dev/pts`, `/dev/shm`, `/run` (ignoring `EBUSY`), and cgroup v2 on `/sys/fs/cgroup` where available (for Docker-in-sandbox). It sets the hostname from kernel arg `safepit.hostname=` (or `--hostname`, default `sandbox`), brings up `lo`, and re-execs itself with `--init-child` minus `--init`. PID 1 forwards `SIGTERM` and `SIGINT`, reaps orphans via `wait4(-1, …)`, and powers off (`LINUX_REBOOT_CMD_POWER_OFF`) when the child exits.
 
 In init mode, the egress forwarder starts automatically (`tcp:127.0.0.1:3128` → `vsock:2:10001`). Exec processes receive `HTTP(S)_PROXY` (upper and lower case) and `NO_PROXY=localhost,127.0.0.1` unless already set. Control and preview stay on vsock `10000` and `10002`.
 

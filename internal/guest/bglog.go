@@ -10,8 +10,7 @@ import (
 )
 
 // The output of a background process goes straight into a file, which the
-// process may outlive the agent's interest in and which in a VM is on a tmpfs:
-// it takes memory. logLimits bounds it.
+// process may outlive the agent's interest in. logLimits bounds it.
 type logLimits struct {
 	// size is what one log may take. Above it, the older output goes and the
 	// last keep bytes stay.
@@ -89,6 +88,8 @@ func (s *Server) watchLogs() {
 // checkLogs applies the limits. grew says whether a log got much longer since
 // the last time, running whether a background process still runs.
 func (s *Server) checkLogs() (grew, running bool) {
+	s.checkingLogs.Lock()
+	defer s.checkingLogs.Unlock()
 	s.mu.Lock()
 	logs := slices.Clone(s.logs)
 	s.mu.Unlock()
