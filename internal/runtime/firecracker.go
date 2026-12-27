@@ -1259,17 +1259,16 @@ func (f *Firecracker) restore(ctx context.Context, spec Spec, store snapshot.Sna
 				return "", false
 			}
 			p, err := lp.LocalPath(key)
-			if err != nil || p == "" {
-				return "", false
-			}
-			if _, err := os.Stat(p); err != nil {
-				return "", false
-			}
-			return p, true
+			return p, err == nil && p != ""
 		}
+		// A blob that is gone by the time it is used was evicted for another
+		// restore: it is read from the store.
 		place := func(key, name string) error {
 			if p, ok := localPath(key); ok {
-				return f.stageBlob(p, l, spec.ID, name)
+				err := f.stageBlob(p, l, spec.ID, name)
+				if !errors.Is(err, fs.ErrNotExist) {
+					return err
+				}
 			}
 			return f.fetchFile(ctx, store, key, l, spec.ID, name)
 		}
@@ -1281,12 +1280,16 @@ func (f *Firecracker) restore(ctx context.Context, spec Spec, store snapshot.Sna
 		}
 		// The rootfs is the sandbox's own copy, or after its own hibernation
 		// the blob itself.
-		if p, ok := localPath(rootKey); ok {
+		p, ok := localPath(rootKey)
+		if ok {
 			if takes && os.Link(p, l.hostPath("rootfs.ext4")) == nil {
 				taken = p
 			} else {
 				err = cloneOrCopy(p, l.hostPath("rootfs.ext4"))
+				ok = !errors.Is(err, fs.ErrNotExist)
 			}
+		}
+		if ok {
 			if err == nil {
 				// The blob may be read-only.
 				err = os.Chmod(l.hostPath("rootfs.ext4"), 0o600)

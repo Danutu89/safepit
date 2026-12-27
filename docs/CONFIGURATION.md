@@ -36,7 +36,7 @@ Run `sp server -h` or `sp join -h` to print the current flags for your binary.
 
 **`--store`:** Accepts `sqlite:<path>`, `file` (`state.json`), `memory`, or `--store=postgres://...`. For Postgres, prefer `--store=postgres` with `SAFEPIT_DATABASE_URL` so the password stays out of `ps`. A new SQLite database imports an existing `<data-dir>/state.json` once and renames it to `state.json.imported`. SQLite runs with WAL, `busy_timeout`, foreign keys, and one writer connection.
 
-**`--snapshots`:** Accepts `disk:<dir>` or `s3://bucket/prefix?endpoint=https://…&region=us-east-1&path_style=true`. S3 reads `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and defaults to path-style URLs for MinIO. Objects larger than `PartSize` (64 MiB) use multipart upload. Restores keep an LRU cache in `<data-dir>/snapshot-cache` (`cache_max_bytes`).
+**`--snapshots`:** Accepts `disk:<dir>` or `s3://bucket/prefix?endpoint=https://…&region=us-east-1&path_style=true`. S3 reads `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and defaults to path-style URLs for MinIO. Objects larger than `PartSize` (64 MiB) use multipart upload. Restores keep an LRU cache in `<data-dir>/snapshot-cache`. It takes up to a tenth of the disk that `<data-dir>` is on; set another limit in bytes with `cache_max_bytes=` in the URL (`0` = no limit). The limit counts the space the files occupy, not their holes.
 
 ### Node, runtime, and egress
 

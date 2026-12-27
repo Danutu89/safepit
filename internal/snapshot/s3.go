@@ -31,8 +31,9 @@ type S3Config struct {
 	// PartSize is the single-PUT limit and multipart chunk size (default
 	// 64 MiB).
 	PartSize int64
-	// CacheMaxBytes bounds the disk cache; least-recently-used files are
-	// evicted above it (0 = unlimited).
+	// CacheMaxBytes bounds what the disk cache takes on the disk (holes don't
+	// count); least-recently-used files are evicted above it (0 = unlimited;
+	// Open sets a share of the disk).
 	CacheMaxBytes int64
 	// PathStyle uses path-style URLs (bucket in the path). It defaults to
 	// true when neither PathStyle nor VirtualHost is set (MinIO-compatible).

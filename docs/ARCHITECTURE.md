@@ -359,7 +359,7 @@ When the source node is full, the gateway picks another ready, connected node wi
 
 Unexpected responses always return errors rather than empty or partial data. Redirects are never followed because requests carry sandbox memory. Truncated downloads, bad XML, and listings outside the prefix all fail. `PathStyle` defaults to `true` for MinIO compatibility. Configure with `--snapshots=disk:<dir>` (default) or `--snapshots=s3://bucket/prefix?endpoint=https://…&region=…&path_style=true`. Credentials come only from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`.
 
-S3 implements `snapshot.LocalPather`. `LocalPath(key)` downloads atomically into `CacheDir`, deduplicates concurrent fetches, re-downloads when ETag or size changes, and evicts least-recently-used files above `CacheMaxBytes` without evicting the file being returned. Runtimes hard-link restored files into sandbox directories, so eviction never affects running VMs.
+S3 implements `snapshot.LocalPather`. `LocalPath(key)` downloads atomically into `CacheDir`, deduplicates concurrent fetches, re-downloads when ETag or size changes, and evicts least-recently-used files above `CacheMaxBytes` without evicting the file being returned. The limit is a tenth of the disk unless `cache_max_bytes` says otherwise, and counts occupied blocks, not holes. Runtimes hard-link restored files into sandbox directories, so eviction never affects running VMs. A restore whose file another restore evicted first reads it from the store.
 
 #### Block lists
 

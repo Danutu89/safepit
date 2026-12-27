@@ -78,6 +78,14 @@ These are single runs on shared CI machines, timed in whole seconds for `sp code
 
 Deflate (level 1) brought the non-zero blocks here to 32% at about 250 MiB/s per core, so blocks are deflated when that saves an eighth. With 256 KiB blocks, the second snapshot sent 294 MiB instead of 307, at four times the requests, so 1 MiB stays the default. Real guest memory compresses better than random pages, and Firecracker already leaves pages not in use as holes.
 
+### What may grow, and how far
+
+Limits on storage that used to grow for as long as a server ran. Nothing here deletes user data by default.
+
+| What | Limit | Change it |
+| --- | --- | --- |
+| S3 restore cache (`<data-dir>/snapshot-cache`) | A tenth of its disk, by occupied blocks; least recently used first | `cache_max_bytes=` in `--snapshots`, `0` = no limit |
+
 ### Small files in gVisor
 
 Workloads that touch many small files take about five times longer in gVisor than in a Firecracker VM. Two measured causes explain it.
