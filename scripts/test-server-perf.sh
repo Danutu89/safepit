@@ -68,17 +68,30 @@ done
 
 title "The SSH connection of sp"
 id=$(sp create)
-for persist in 0 10m; do
+# <what> [VARIABLE=value...]: ms of `sp exec true`, five times after a first one
+# that may log in.
+commands() {
+  what=$1; shift
   took=
-  # The first one with 10m may log in; the median is of the next ones.
   for i in 0 1 2 3 4 5; do
     from=$(ms)
-    SAFEPIT_SSH_PERSIST=$persist sp exec "$id" -- true
+    env "$@" "$HOME/.safepit/bin/sp" exec "$id" -- true
     to=$(ms)
     [ "$i" = 0 ] || took="$took $((to - from))"
   done
-  note "sp exec true, SAFEPIT_SSH_PERSIST=$persist, ms:$took"
-done
+  note "sp exec true, $what, ms:$took"
+}
+commands "a login each time" SAFEPIT_SSH_PERSIST=0
+commands "one SSH connection" SAFEPIT_SSH_PERSIST=10m
+# TEMPORARY: is the rest Nagle's algorithm?
+sock=$(ls "$HOME"/.cache/safepit/ssh-*)
+ssh -o ControlPath="$sock" "$(id -un)@localhost" true
+commands "one SSH connection, after a session in it" SAFEPIT_SSH_PERSIST=10m
+SAFEPIT_URL="http://$(sudo sed -n 's/^SAFEPIT_LISTEN=//p' /etc/safepit/server.env)"
+SAFEPIT_API_KEY=$(sudo cat /etc/safepit/api-key)
+export SAFEPIT_URL SAFEPIT_API_KEY
+commands "without SSH"
+unset SAFEPIT_URL SAFEPIT_API_KEY
 sp rm "$id" > /dev/null
 
 title "Tests that need KVM"
