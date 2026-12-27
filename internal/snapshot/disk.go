@@ -189,18 +189,30 @@ func (d *Disk) Delete(ctx context.Context, key string) error {
 	return nil
 }
 
+// List starts at the directory that prefix names, so that the blobs of one
+// sandbox cost nothing for those of the others.
 func (d *Disk) List(ctx context.Context, prefix string) ([]Info, error) {
+	root, err := d.listRoot(prefix)
+	if root == "" || err != nil {
+		return nil, err
+	}
 	var out []Info
-	err := filepath.WalkDir(d.Dir, func(p string, e fs.DirEntry, err error) error {
+	err = filepath.WalkDir(root, func(p string, e fs.DirEntry, err error) error {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil // deleted meanwhile
 		}
-		if err != nil || e.IsDir() || strings.HasPrefix(e.Name(), ".put-") {
+		if err != nil {
 			return err
 		}
 		rel, _ := filepath.Rel(d.Dir, p)
 		key := filepath.ToSlash(rel)
-		if !strings.HasPrefix(key, prefix) {
+		if e.IsDir() {
+			if p != root && !strings.HasPrefix(key+"/", prefix) {
+				return fs.SkipDir // a prefix that ends within a name
+			}
+			return nil
+		}
+		if strings.HasPrefix(e.Name(), putTmp) || !strings.HasPrefix(key, prefix) {
 			return nil
 		}
 		info, err := e.Info()
@@ -215,6 +227,31 @@ func (d *Disk) List(ctx context.Context, prefix string) ([]Info, error) {
 	})
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
 	return out, err
+}
+
+// listRoot is the deepest directory that holds every blob whose key starts with
+// prefix, or "" when no key does: one that is not there, one that is not clean
+// ("../", "a//b/"), or one that goes through a link, which List does not follow.
+func (d *Disk) listRoot(prefix string) (string, error) {
+	i := strings.LastIndexByte(prefix, '/')
+	if i < 0 {
+		return d.Dir, nil
+	}
+	if clean, err := cleanObjectKey(prefix[:i]); err != nil || clean != prefix[:i] {
+		return "", nil
+	}
+	dir := d.Dir
+	for _, name := range strings.Split(prefix[:i], "/") {
+		dir = filepath.Join(dir, name)
+		st, err := os.Lstat(dir)
+		if errors.Is(err, fs.ErrNotExist) || err == nil && !st.IsDir() {
+			return "", nil
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	return dir, nil
 }
 
 func bytesReader(b []byte) io.Reader { return bytes.NewReader(b) }

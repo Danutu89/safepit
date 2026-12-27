@@ -61,6 +61,9 @@ A create, a fork and every heartbeat of a node used to read the sandboxes of all
 | create, 10 sandboxes in the database | 4.63 | 4.44 |
 | create, 1000 | 12.6 | 4.34 |
 | create, 10,000 | 93.0 | 5.11 |
+| finding a sandbox's blobs among 1000 snapshots | 13.7 | 0.016 |
+
+The last row is `go test -bench Disk/List ./internal/snapshot`. A destroy, and a fork through the snapshot store, look for a sandbox's blobs. The disk store went through all of its files for that, and now starts at the directory of the sandbox.
 
 ### Data volume on ext4
 
@@ -222,7 +225,7 @@ Data volume, not CPU, drives snapshot and fork latency:
 - **gVisor** writes a checkpoint, copies it into a tar archive in the store, and unpacks it into a third copy on restore. Forking 100 MB writes 430 MB and spends 65% of server CPU copying bytes. Four simultaneous 100 MB forks write 1.7 GB.
 - **Local** writes sandbox data twice per fork.
 - **Reaper**: the reaper hibernated sandboxes one at a time, so one large hibernation held up the others. It now works on up to 4 at once.
-- **Store scans**: finding a sandbox's blobs scans the entire store, growing from 0.7 ms at 10 snapshots to 74 ms at 1000 on every destroy and fork.
+- **Store scans**: finding a sandbox's blobs scanned the entire store, growing from 0.7 ms at 10 snapshots to 74 ms at 1000 on every destroy and fork. It now [reads one directory](#many-sandboxes-in-one-database).
 - **Serialized loads**: Firecracker serializes snapshot loads per node (`restoreMu`) for nested KVM even on bare metal, though file preparation runs in parallel.
 - **S3 parts**: the S3 backend read 64 MiB parts into memory, hashed them, and uploaded them sequentially, the whole disk with its holes each time. Firecracker snapshots on S3 now go as block lists (see [ARCHITECTURE.md](ARCHITECTURE.md#block-lists)); whole blobs (gVisor, local) still use the sequential multipart upload.
 
