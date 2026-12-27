@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 // PutBlocks implements BlockPutter. Blocks go up Parallel at a time, with
@@ -23,6 +24,17 @@ import (
 // names a block that is not there; what an upload that stopped half way
 // left behind goes with the next sweep of the space.
 func (s *S3) PutBlocks(ctx context.Context, key string, f *os.File, opt BlockOptions) (BlockStats, error) {
+	stats, err := s.putBlocks(ctx, key, f, opt)
+	if errors.Is(err, errBaseGone) && ctx.Err() == nil {
+		// The blocks go with the sandbox, as if there were no image.
+		sent := stats.Sent
+		stats, err = s.putBlocks(ctx, key, f, BlockOptions{})
+		stats.Sent += sent
+	}
+	return stats, err
+}
+
+func (s *S3) putBlocks(ctx context.Context, key string, f *os.File, opt BlockOptions) (BlockStats, error) {
 	if clean, err := cleanObjectKey(key); err != nil || clean != key || !isBlocksKey(key) {
 		return BlockStats{}, fmt.Errorf("snapshot/s3: bad block list key %q", key)
 	}
@@ -38,7 +50,7 @@ func (s *S3) PutBlocks(ctx context.Context, key string, f *os.File, opt BlockOpt
 	size := fi.Size()
 	stats := BlockStats{Size: size, Blocks: int((size + bs - 1) / bs)}
 
-	var base *baseImage
+	var base *storedBase
 	if opt.Base != "" {
 		b, sent, err := s.ensureBase(ctx, opt.Base)
 		stats.BaseSent, stats.Sent = sent, sent
@@ -110,7 +122,11 @@ func (s *S3) PutBlocks(ctx context.Context, key string, f *os.File, opt BlockOpt
 	sort.Slice(entries, func(a, b int) bool { return entries[a].I < entries[b].I })
 	idx := &blockIndex{Format: blockIndexFormat, Size: size, BlockSize: bs, Blocks: entries}
 	if stats.BaseBlocks > 0 {
-		idx.Base = base.id
+		idx.Base = base.img.id
+		// The blocks may have taken hours to send.
+		if err := s.keepBase(ctx, base); err != nil {
+			return stats, err
+		}
 	}
 	b, err := idx.encode()
 	if err != nil {
@@ -286,21 +302,27 @@ type baseImage struct {
 
 	mu sync.Mutex
 	// has is filled once the image is known to be stored: its blocks, true
-	// when stored deflated.
+	// when stored deflated. A filled map does not change.
+	has map[string]bool
+	// used is when this process last marked the image as used (markBase).
+	used time.Time
+}
+
+// storedBase is an image that was in the store when ensureBase returned it.
+type storedBase struct {
+	img *baseImage
 	has map[string]bool
 }
 
-// stored reports whether the stored image has a block. has does not change
-// once filled.
-func (b *baseImage) stored(hash string) bool {
+func (b *storedBase) stored(hash string) bool {
 	_, ok := b.has[hash]
 	return ok
 }
 
-// ensureBase reads the image at path (once per version of the file) and
-// stores it under bases/<id>/ unless it is there already. sent is what that
-// took.
-func (s *S3) ensureBase(ctx context.Context, p string) (_ *baseImage, sent int64, _ error) {
+// ensureBase reads the image at path (once per version of the file), marks it
+// as used and stores it under bases/<id>/ unless it is there already. sent is
+// what that took.
+func (s *S3) ensureBase(ctx context.Context, p string) (_ *storedBase, sent int64, _ error) {
 	fh, err := os.Open(p)
 	if err != nil {
 		return nil, 0, fmt.Errorf("%w %s: %w", errLocalBase, p, err)
@@ -328,8 +350,12 @@ func (s *S3) ensureBase(ctx context.Context, p string) (_ *baseImage, sent int64
 	s.HintBase(p)
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.has != nil {
-		return b, 0, nil
+	if b.has != nil && b.marked() {
+		return &storedBase{b, b.has}, 0, nil
+	}
+	b.has = nil // it may have been deleted since
+	if err := s.markBase(ctx, b); err != nil {
+		return nil, 0, err
 	}
 	stored, err := s.readStoredBase(ctx, b)
 	if err != nil {
@@ -341,7 +367,7 @@ func (s *S3) ensureBase(ctx context.Context, p string) (_ *baseImage, sent int64
 		}
 	}
 	b.has = stored
-	return b, sent, nil
+	return &storedBase{b, stored}, sent, nil
 }
 
 // readBase hashes the blocks of an image. Its id is the hash of its list.

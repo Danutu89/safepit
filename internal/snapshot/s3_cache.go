@@ -16,7 +16,8 @@ import (
 // atomically (temp file + rename), deduplicates concurrent downloads of the
 // same key, re-downloads when the object is no longer the one cached (its
 // ETag changed), and evicts least-recently-used files above CacheMaxBytes
-// (never the file returned).
+// (never the file returned). Another call may evict it right after: a caller
+// that finds it gone reads the blob with Get.
 func (s *S3) LocalPath(key string) (string, error) {
 	if s.Config.CacheDir == "" {
 		return "", errors.New("snapshot/s3: CacheDir is not configured")
@@ -162,8 +163,9 @@ func (s *S3) evict(currentKey, currentPath string) {
 		if used == 0 {
 			used = fi.ModTime().UnixNano()
 		}
-		entries = append(entries, entry{key: k, path: p, size: fi.Size(), used: used})
-		total += fi.Size()
+		size := diskUsage(fi)
+		entries = append(entries, entry{key: k, path: p, size: size, used: used})
+		total += size
 		return nil
 	})
 	if total <= s.Config.CacheMaxBytes {

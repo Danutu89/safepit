@@ -21,6 +21,7 @@ func TestNegativeFlagsAreRefused(t *testing.T) {
 		{server, "--join-token-ttl=-1h"},
 		{server, "--max-sandboxes-per-owner=-1"},
 		{server, "--reaper-interval=-1s"},
+		{server, "--history-retention=-1h"},
 		{server, "--node-token-ttl=-1h"},
 		{server, "--capacity=-1"},
 		{server, "--idle-timeout=-1s"},
@@ -51,5 +52,22 @@ func TestNegativeFlagsAreRefused(t *testing.T) {
 				t.Errorf("%v, want exit status 1 and an error about %s; output:\n%s", err, name, out)
 			}
 		})
+	}
+}
+
+// A retention too short to be meant is refused: what it deletes is gone.
+func TestShortHistoryRetentionIsRefused(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	dir := t.TempDir()
+	c := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSafepitHelper$")
+	c.Env = append(os.Environ(), "HOME="+dir, "TMPDIR="+dir, "SAFEPIT_TEST_ARGS="+strings.Join(
+		[]string{"server", "--role=gateway", "--listen=127.0.0.1:0", "--store=memory", "--data-dir=" + dir, "--history-retention=90m"}, "\n"))
+	out, err := c.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatal("it started")
+	}
+	if c.ProcessState.ExitCode() != 1 || !strings.Contains(string(out), "--history-retention 1h30m0s: must be at least 24h") {
+		t.Errorf("%v; output:\n%s", err, out)
 	}
 }

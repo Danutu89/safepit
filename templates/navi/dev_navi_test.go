@@ -111,6 +111,21 @@ func (f *naviFixture) waitRead(t *testing.T, path, want string) {
 	}
 }
 
+func (f *naviFixture) waitEmpty(t *testing.T, path string) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		st, err := os.Stat(path)
+		if err == nil && st.Size() == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s was not emptied: %v, %v", filepath.Base(path), st, err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func TestDevNaviPairsStartsAndStops(t *testing.T) {
 	f := newNaviFixture(t)
 	const code = "SECRET-PAIR-CODE-xyz"
@@ -485,5 +500,105 @@ func TestDevNaviLeavesAnotherDisplayAlone(t *testing.T) {
 	f.waitRead(t, filepath.Join(f.state, "runner.display"), ":7\n")
 	if _, err := os.Stat(filepath.Join(f.state, "screens")); err == nil {
 		t.Error("a screen was started beside the one given")
+	}
+}
+
+// The runner's log is cut while the runner writes to it, also after an update,
+// when the runner may take long to restart.
+func TestDevNaviCutsTheLogOfTheRunner(t *testing.T) {
+	f := newNaviFixture(t)
+	if out, err := f.run(t, map[string]string{"SAFEPIT_SANDBOX_ID": "sb-log", "NAVI_PAIR_CODE": "CODE"}, "start"); err != nil {
+		t.Fatalf("start: %v: %s", err, out)
+	}
+	naviHome := filepath.Join(f.home, ".navi")
+	log, before := filepath.Join(naviHome, "runner.log"), filepath.Join(naviHome, "runner.log.1")
+	f.waitRead(t, filepath.Join(f.state, "calls"), "pair\nrunner\n")
+	for _, last := range []string{"first", "second"} {
+		w, err := os.OpenFile(log, os.O_WRONLY|os.O_APPEND, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer w.Close()
+		// Only the last, short write takes it over the limit: a cut in the middle of
+		// a long one would lose its rest.
+		const line = "a line of the runner\n"
+		for _, text := range []string{strings.Repeat(line, 8<<20/len(line)), line + last + "\n"} {
+			if _, err := w.WriteString(text); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.waitEmpty(t, log)
+		if got := f.read(t, before); !strings.HasSuffix(got, "\n"+last+"\n") || len(got) > 10<<20 {
+			t.Fatalf("runner.log.1 has %d bytes and does not end with %q", len(got), last)
+		}
+		// The same open file goes on, from the start of the emptied log.
+		if _, err := w.WriteString("after " + last + "\n"); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.read(t, log); got != "after "+last+"\n" {
+			t.Fatalf("log after the cut: %q", got)
+		}
+		if out, err := f.run(t, nil, "logs", "2"); err != nil || out != last+"\nafter "+last+"\n" {
+			t.Fatalf("logs 2: %v: %q", err, out)
+		}
+		if out, err := f.run(t, nil, "logs", "1"); err != nil || out != "after "+last+"\n" {
+			t.Fatalf("logs 1: %v: %q", err, out)
+		}
+	}
+}
+
+// A runner that was told of its update still runs its turns, and still logs.
+func TestDevNaviCutsTheLogAfterAnUpdate(t *testing.T) {
+	f := newNaviFixture(t)
+	bin := filepath.Join(f.bin, "navi-runner")
+	busy := strings.Replace(f.read(t, bin), `>> "$state/calls"; exit 0' USR2`, `>> "$state/calls"' USR2`, 1)
+	if busy == f.read(t, bin) {
+		t.Fatal("the stub changed")
+	}
+	if err := os.WriteFile(bin, []byte(busy), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := f.run(t, map[string]string{"SAFEPIT_SANDBOX_ID": "sb-log", "NAVI_PAIR_CODE": "CODE"}, "start"); err != nil {
+		t.Fatalf("start: %v: %s", err, out)
+	}
+	calls := filepath.Join(f.state, "calls")
+	f.waitRead(t, calls, "pair\nrunner\n")
+	later := time.Now().Add(time.Second)
+	if err := os.Chtimes(bin, later, later); err != nil {
+		t.Fatal(err)
+	}
+	f.waitRead(t, calls, "pair\nrunner\nusr2\n")
+	log := filepath.Join(f.home, ".navi", "runner.log")
+	if err := os.WriteFile(log, make([]byte, 9<<20), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.waitEmpty(t, log)
+	if got := f.read(t, calls); got != "pair\nrunner\nusr2\n" {
+		t.Fatalf("calls %q: the runner is told of an update once", got)
+	}
+}
+
+// What was cut from the log is a log too: it is no pairing, and stays.
+func TestDevNaviKeepsTheCutLogWithTheLog(t *testing.T) {
+	f := newNaviFixture(t)
+	naviHome := filepath.Join(f.home, ".navi")
+	if err := os.MkdirAll(naviHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	before := filepath.Join(naviHome, "runner.log.1")
+	if err := os.WriteFile(before, []byte("before\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := f.run(t, map[string]string{"SAFEPIT_SANDBOX_ID": "sb-log"}, "start"); err != nil {
+		t.Fatalf("start without a code: %v: %s", err, out)
+	}
+	if out, err := f.run(t, map[string]string{"SAFEPIT_SANDBOX_ID": "sb-log", "NAVI_PAIR_CODE": "CODE"}, "start"); err != nil {
+		t.Fatalf("start: %v: %s", err, out)
+	}
+	if got := f.read(t, before); got != "before\n" {
+		t.Errorf("runner.log.1: %q", got)
+	}
+	if old, _ := filepath.Glob(naviHome + ".old-*"); len(old) != 0 {
+		t.Errorf("set aside: %v", old)
 	}
 }

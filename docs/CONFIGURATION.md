@@ -36,7 +36,24 @@ Run `sp server -h` or `sp join -h` to print the current flags for your binary.
 
 **`--store`:** Accepts `sqlite:<path>`, `file` (`state.json`), `memory`, or `--store=postgres://...`. For Postgres, prefer `--store=postgres` with `SAFEPIT_DATABASE_URL` so the password stays out of `ps`. A new SQLite database imports an existing `<data-dir>/state.json` once and renames it to `state.json.imported`. SQLite runs with WAL, `busy_timeout`, foreign keys, and one writer connection.
 
-**`--snapshots`:** Accepts `disk:<dir>` or `s3://bucket/prefix?endpoint=https://…&region=us-east-1&path_style=true`. S3 reads `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and defaults to path-style URLs for MinIO. Objects larger than `PartSize` (64 MiB) use multipart upload. Restores keep an LRU cache in `<data-dir>/snapshot-cache` (`cache_max_bytes`).
+**`--snapshots`:** Accepts `disk:<dir>` or `s3://bucket/prefix?endpoint=https://…&region=us-east-1&path_style=true`. S3 reads `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and defaults to path-style URLs for MinIO. Objects larger than `PartSize` (64 MiB) use multipart upload. Restores keep an LRU cache in `<data-dir>/snapshot-cache`. It takes up to a tenth of the disk that `<data-dir>` is on; set another limit in bytes with `cache_max_bytes=` in the URL (`0` = no limit). The limit counts the space the files occupy, not their holes.
+
+#### Unused template images on S3
+
+The nodes keep one copy of each template image under `bases/` in the bucket, and every new version of a template adds one. List them, and delete those that no snapshot uses:
+
+```bash
+sp snapshots prune-images --snapshots 's3://bucket/prefix?endpoint=https://…&region=…'
+sp snapshots prune-images --snapshots 's3://bucket/prefix?endpoint=https://…&region=…' --delete
+```
+
+- An image goes only when no snapshot of any sandbox names it and no node used it for `--older-than` (default `168h`, at least `24h`).
+- One snapshot list that cannot be read stops the command before it deletes anything.
+- Nodes may keep running and taking snapshots. A node that needs a deleted image later uploads it again.
+- Every node that writes to the bucket must run a version that has this command. Builds of `main` from between block lists and this command use `bases/` without marking it, so the command cannot see them. No release has that gap.
+- The endpoint must show a write to every read that starts after it, as AWS S3 and MinIO do.
+
+Nothing runs this automatically, because no node can tell whether an older one still writes to the bucket.
 
 ### Node, runtime, and egress
 
@@ -79,6 +96,7 @@ Good to know:
 | `--node-token-ttl` | `168h` | Rotate node tokens older than this (`0` = off; see [TOKENS.md](TOKENS.md)) |
 | `--preview-secret` | `$SAFEPIT_PREVIEW_SECRET` | HMAC secret for token-gated preview links (`preview_auth: "token"`) |
 | `--reaper-interval` | `30s` | How often expired sandboxes (`timeout_sec`) are deleted (`0` = default) |
+| `--history-retention` | `0` (keep everything) | Delete usage events and records of destroyed sandboxes older than this |
 | `--rate-limit` | `0` (off) | Per-API-key request limit in requests per second |
 | `--rate-burst` | `ceil(rate)` | Per-API-key burst size (`429` + `Retry-After` above limit) |
 | `--max-sandboxes-per-owner` | `0` (unlimited) | Maximum live sandboxes per owner (`429` on create or fork above limit) |
@@ -92,6 +110,12 @@ Good to know:
 | `--acme-email`, `--acme-directory` | empty (Let's Encrypt prod) | ACME account email and directory URL |
 
 If `--preview-secret` is unset, the gateway generates one once in `<data-dir>/preview-secret` (`0600`) and never logs it.
+
+**`--history-retention`:** The database keeps every usage event (`usage_events`) and the record of every destroyed sandbox until you set this. They may be somebody's billing record, and deleting them cannot be undone: export what you need first. The value is a duration such as `2160h` (90 days), at least `24h`.
+
+- The gateway deletes once an hour, 500 rows at a time, and leaves the database to other requests between steps. With `--ha`, only the leader does it.
+- It covers the usage events of sandboxes that still run. The record of a destroyed sandbox stays while a fork of it has one.
+- SQLite uses the freed space again, so the file stops growing, but it does not shrink. To shrink it once, stop the server and run `sqlite3 <data-dir>/safepit.db VACUUM`. On Postgres, autovacuum makes the space reusable.
 
 Without `--ha`, rate limiting runs in memory. With `--ha`, replicas share a rate-limit window in the SQL store.
 
@@ -123,6 +147,7 @@ Use `0` explicitly to disable a timer or limit. Any negative value exits `1` (fo
 | `--node-token-ttl` | Node tokens are not rotated |
 | `--max-sandboxes-per-owner` | Unlimited |
 | `--reaper-interval` | Default (`30s`); the reaper cannot be turned off |
+| `--history-retention` | Keep the history of usage and destroyed sandboxes for ever |
 | `--shutdown-timeout` | Do not wait for in-flight requests |
 | `--capacity` (also `sp join`) | Unlimited on this node |
 | `--idle-timeout` (also `sp join`) | Never auto-pause idle sandboxes (except keys with `--idle-pause`) |

@@ -31,8 +31,9 @@ type S3Config struct {
 	// PartSize is the single-PUT limit and multipart chunk size (default
 	// 64 MiB).
 	PartSize int64
-	// CacheMaxBytes bounds the disk cache; least-recently-used files are
-	// evicted above it (0 = unlimited).
+	// CacheMaxBytes bounds what the disk cache takes on the disk (holes don't
+	// count); least-recently-used files are evicted above it (0 = unlimited;
+	// Open sets a share of the disk).
 	CacheMaxBytes int64
 	// PathStyle uses path-style URLs (bucket in the path). It defaults to
 	// true when neither PathStyle nor VirtualHost is set (MinIO-compatible).
@@ -581,13 +582,23 @@ func (s *S3) Delete(ctx context.Context, key string) error {
 // List returns the objects under prefix. DeleteSnapshotPrefix deletes what it
 // returns, so an answer about other objects is an error.
 func (s *S3) List(ctx context.Context, prefix string) ([]Info, error) {
+	var out []Info
+	if err := s.walk(ctx, prefix, func(in Info) { out = append(out, in) }); err != nil {
+		return nil, err
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	return out, nil
+}
+
+// walk calls fn for each object under prefix, a page at a time: a bucket may
+// have millions.
+func (s *S3) walk(ctx context.Context, prefix string, fn func(Info)) error {
 	base := s.Config.Prefix
 	fullPrefix := base
 	if base != "" {
 		fullPrefix += "/"
 	}
 	fullPrefix += strings.TrimPrefix(prefix, "/")
-	var out []Info
 	token := ""
 	seen := map[string]bool{}
 	for {
@@ -598,16 +609,16 @@ func (s *S3) List(ctx context.Context, prefix string) ([]Info, error) {
 		u := s.bucketURL(q)
 		resp, err := s.send(ctx, http.MethodGet, u, nil, nil)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if resp.StatusCode == http.StatusNotFound {
 			resp.Body.Close()
-			return nil, ErrNotFound
+			return ErrNotFound
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			err := s3HTTPError("list", resp)
 			resp.Body.Close()
-			return nil, err
+			return err
 		}
 		var res struct {
 			XMLName               xml.Name `xml:"ListBucketResult"`
@@ -622,12 +633,12 @@ func (s *S3) List(ctx context.Context, prefix string) ([]Info, error) {
 		derr := xml.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&res)
 		resp.Body.Close()
 		if derr != nil {
-			return nil, fmt.Errorf("snapshot/s3: list: %w", derr)
+			return fmt.Errorf("snapshot/s3: list: %w", derr)
 		}
 		for _, c := range res.Contents {
 			k := c.Key
 			if !strings.HasPrefix(k, fullPrefix) || c.Size < 0 {
-				return nil, fmt.Errorf("snapshot/s3: list %q: unexpected object %q, size %d", fullPrefix, k, c.Size)
+				return fmt.Errorf("snapshot/s3: list %q: unexpected object %q, size %d", fullPrefix, k, c.Size)
 			}
 			if base != "" {
 				k = strings.TrimPrefix(k, base+"/")
@@ -639,19 +650,18 @@ func (s *S3) List(ctx context.Context, prefix string) ([]Info, error) {
 				continue
 			}
 			mt, _ := time.Parse(time.RFC3339, c.LastModified)
-			out = append(out, Info{Key: k, Size: c.Size, ModTime: mt.UTC()})
+			fn(Info{Key: k, Size: c.Size, ModTime: mt.UTC()})
 		}
 		if !res.IsTruncated {
 			break
 		}
 		if res.NextContinuationToken == "" || seen[res.NextContinuationToken] {
-			return nil, errors.New("snapshot/s3: list: truncated without a usable continuation token")
+			return errors.New("snapshot/s3: list: truncated without a usable continuation token")
 		}
 		seen[res.NextContinuationToken] = true
 		token = res.NextContinuationToken
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
-	return out, nil
+	return nil
 }
 
 var (

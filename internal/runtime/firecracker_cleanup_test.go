@@ -392,3 +392,36 @@ func TestFirecrackerRestoreOutlivesASmallCache(t *testing.T) {
 	checkVMMFile(t, f, "sb2", load.MemBackend.BackendPath, filepath.Join(disk.Dir, "p", "mem"))
 	checkVMMFile(t, f, "sb2", load.SnapshotPath, filepath.Join(disk.Dir, "p", "vmstate"))
 }
+
+// goneCache evicts what it hands out before the caller gets to use it, as
+// another restore can on a node with a small cache.
+type goneCache struct{ *snapshot.Disk }
+
+func (c goneCache) LocalPath(key string) (string, error) {
+	return filepath.Join(c.Dir, "evicted", filepath.Base(key)), nil
+}
+
+func TestFirecrackerRestoreReadsWhatTheCacheEvicted(t *testing.T) {
+	f, ctl := fakeFirecracker(t)
+	disk, err := snapshot.NewDisk(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Create(t.Context(), Spec{ID: "sb1", DiskMiB: 1}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := f.Snapshot(t.Context(), "sb1", disk, "p/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctl.takeCalls()
+	if _, err := f.Restore(t.Context(), Spec{ID: "sb2"}, goneCache{disk}, m); err != nil {
+		t.Fatal(err)
+	}
+	var load fcSnapshotLoad
+	if err := json.Unmarshal([]byte(ctl.takeCalls()[0].Body), &load); err != nil {
+		t.Fatal(err)
+	}
+	checkVMMFile(t, f, "sb2", load.MemBackend.BackendPath, filepath.Join(disk.Dir, "p", "mem"))
+	checkVMMFile(t, f, "sb2", load.SnapshotPath, filepath.Join(disk.Dir, "p", "vmstate"))
+}

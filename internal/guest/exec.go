@@ -40,6 +40,7 @@ type bgProc struct {
 	cmdGroup
 	cmd       []string
 	startedAt time.Time
+	endedAt   time.Time
 	exitCode  int
 	c         *exec.Cmd
 }
@@ -323,16 +324,17 @@ func (s *Server) execBackground(w http.ResponseWriter, req proto.ExecRequest) {
 	}
 	// Appending, or a script that opens /dev/stdout itself would write over the
 	// output before it.
-	appendf, err := os.OpenFile(logf.Name(), os.O_WRONLY|os.O_APPEND, 0)
-	logf.Close()
+	whole := logf // for the limits: reads, and writes anywhere
+	logf, err = os.OpenFile(whole.Name(), os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
-		os.Remove(logf.Name())
+		whole.Close()
+		os.Remove(whole.Name())
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	logf = appendf
 	if err := ownLog(c, logf); err != nil {
 		logf.Close()
+		whole.Close()
 		os.Remove(logf.Name())
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -341,6 +343,7 @@ func (s *Server) execBackground(w http.ResponseWriter, req proto.ExecRequest) {
 	p := &bgProc{cmd: argv, startedAt: time.Now(), c: c}
 	if err := s.start(c, &p.cmdGroup); err != nil {
 		logf.Close()
+		whole.Close()
 		os.Remove(logf.Name())
 		writeJSON(w, http.StatusOK, proto.ExecResult{ExitCode: -1, Error: err.Error()})
 		return
@@ -350,6 +353,7 @@ func (s *Server) execBackground(w http.ResponseWriter, req proto.ExecRequest) {
 	s.mu.Lock()
 	s.procs[p.pid] = p
 	s.mu.Unlock()
+	s.watchLog(&bgLog{p: p, f: whole, path: final})
 	go func() {
 		err := c.Wait()
 		logf.Close()
@@ -362,6 +366,7 @@ func (s *Server) execBackground(w http.ResponseWriter, req proto.ExecRequest) {
 		}
 		p.mu.Lock()
 		p.running = false
+		p.endedAt = time.Now()
 		p.exitCode = code
 		p.groupGone()
 		p.mu.Unlock()

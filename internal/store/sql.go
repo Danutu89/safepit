@@ -673,6 +673,10 @@ CREATE INDEX IF NOT EXISTS sandboxes_node_state ON sandboxes (node_id, state, de
 DROP INDEX IF EXISTS sandboxes_owner;
 DROP INDEX IF EXISTS sandboxes_node`
 
+// Migration 16: PruneHistory asks whether a destroyed sandbox has forks, and so
+// does the foreign key on Postgres.
+const parentIndex = "CREATE INDEX IF NOT EXISTS sandboxes_parent ON sandboxes (parent_id) WHERE parent_id IS NOT NULL"
+
 func migrationsFor(pg bool) []migration {
 	if pg {
 		return []migration{
@@ -691,6 +695,7 @@ func migrationsFor(pg bool) []migration {
 			{version: 13, sql: "ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS state_reason TEXT NOT NULL DEFAULT ''"},
 			{version: 14, sql: "ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS agent_auth TEXT NOT NULL DEFAULT ''; " + authProfilesSchema(pg)},
 			{version: 15, sql: listIndexes},
+			{version: 16, sql: parentIndex},
 		}
 	}
 	return []migration{
@@ -709,6 +714,7 @@ func migrationsFor(pg bool) []migration {
 		{version: 13, sql: "ALTER TABLE sandboxes ADD COLUMN state_reason TEXT NOT NULL DEFAULT ''"},
 		{version: 14, sql: "ALTER TABLE sandboxes ADD COLUMN agent_auth TEXT NOT NULL DEFAULT ''; " + authProfilesSchema(pg)},
 		{version: 15, sql: listIndexes},
+		{version: 16, sql: parentIndex},
 	}
 }
 

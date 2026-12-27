@@ -17,7 +17,8 @@ import (
 //
 // S3 credentials come from AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY (never
 // from the spec or logs). Optional query parameters: path_style (default
-// true), cache_max_bytes, part_size, block_size, parallel.
+// true), cache_max_bytes (default a tenth of the disk of dataDir, 0 = no
+// limit), part_size, block_size, parallel.
 //
 // It also removes what a crashed process left on the local disk, so a node
 // calls it once, when it already has dataDir for itself.
@@ -72,6 +73,7 @@ func Open(spec, dataDir string) (SnapshotStore, error) {
 			if err := emptyDir(cfg.CacheDir); err != nil {
 				return nil, fmt.Errorf("snapshot: empty the cache: %w", err)
 			}
+			cfg.CacheMaxBytes = defaultCacheBytes(dataDir)
 		}
 		if v := q.Get("cache_max_bytes"); v != "" {
 			n, err := strconv.ParseInt(v, 10, 64)
