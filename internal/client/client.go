@@ -484,6 +484,23 @@ func (c *Client) ListSandboxes(ctx context.Context) ([]proto.Sandbox, error) {
 	return list, err
 }
 
+// ListSandboxPage lists up to limit of the caller's sandboxes, the oldest first,
+// from where cursor says ("" = the first). next is the cursor of the page after
+// it, "" when there is none. A gateway without pages answers with all of them.
+func (c *Client) ListSandboxPage(ctx context.Context, limit int, cursor string) (list []proto.Sandbox, next string, err error) {
+	q := url.Values{"limit": {strconv.Itoa(limit)}}
+	if cursor != "" {
+		q.Set("cursor", cursor)
+	}
+	resp, err := c.send(ctx, http.MethodGet, "/v1/sandboxes", q, nil, "", "")
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close()
+	err = c.hideKey(decodeAnswer(resp.Body, &list))
+	return list, resp.Header.Get(proto.HeaderNextCursor), err
+}
+
 // ListSecrets lists the secrets a policy of the caller can name, without their
 // values.
 func (c *Client) ListSecrets(ctx context.Context) ([]proto.SecretInfo, error) {

@@ -353,22 +353,57 @@ func (m *Memory) SetSandboxEgress(ctx context.Context, id, policy string) error 
 }
 
 func (m *Memory) ListSandboxes(ctx context.Context, ownerID string) ([]Sandbox, error) {
+	out := m.sandboxes(func(s Sandbox) bool { return ownerID == "" || s.OwnerID == ownerID })
+	sort.Slice(out, func(i, j int) bool { return out[i].cursor().before(out[j].cursor()) })
+	return out, nil
+}
+
+func (m *Memory) ListSandboxPage(ctx context.Context, q SandboxPage) ([]Sandbox, error) {
+	out := m.sandboxes(func(s Sandbox) bool {
+		return s.OwnerID == q.OwnerID && (q.APIKeyID == "" || s.APIKeyID == q.APIKeyID) &&
+			(q.After.ID == "" || q.After.before(s.cursor()))
+	})
+	sort.Slice(out, func(i, j int) bool { return out[i].cursor().before(out[j].cursor()) })
+	return out[:min(len(out), q.Limit)], nil
+}
+
+func (m *Memory) ListNodeSandboxes(ctx context.Context, nodeID string) ([]Sandbox, error) {
+	return m.sandboxes(func(s Sandbox) bool { return nodeID != "" && s.NodeID == nodeID }), nil
+}
+
+func (m *Memory) CountSandboxesByNode(ctx context.Context) (map[string]int, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := map[string]int{}
+	for _, s := range m.data.Sandboxes {
+		if s.DeletedAt == nil && s.NodeID != "" && s.State != "lost" {
+			out[s.NodeID]++
+		}
+	}
+	return out, nil
+}
+
+func (s Sandbox) cursor() SandboxCursor { return SandboxCursor{CreatedAt: s.CreatedAt, ID: s.ID} }
+
+func (c SandboxCursor) before(o SandboxCursor) bool {
+	if c.CreatedAt.Equal(o.CreatedAt) {
+		return c.ID < o.ID
+	}
+	return c.CreatedAt.Before(o.CreatedAt)
+}
+
+// sandboxes copies the live ones that want accepts.
+func (m *Memory) sandboxes(want func(Sandbox) bool) []Sandbox {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	var out []Sandbox
 	for _, s := range m.data.Sandboxes {
-		if s.DeletedAt == nil && (ownerID == "" || s.OwnerID == ownerID) {
+		if s.DeletedAt == nil && want(s) {
 			s.Metadata = maps.Clone(s.Metadata)
 			out = append(out, s)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
-			return out[i].ID < out[j].ID
-		}
-		return out[i].CreatedAt.Before(out[j].CreatedAt)
-	})
-	return out, nil
+	return out
 }
 
 // DeleteSandbox soft-deletes (the row stays for usage history).

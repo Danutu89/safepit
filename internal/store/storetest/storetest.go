@@ -25,6 +25,7 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 	t.Run("Nodes", func(t *testing.T) { testNodes(t, open(t)) })
 	t.Run("Templates", func(t *testing.T) { testTemplates(t, open(t)) })
 	t.Run("Sandboxes", func(t *testing.T) { testSandboxes(t, open(t)) })
+	t.Run("SandboxLists", func(t *testing.T) { testSandboxLists(t, open(t)) })
 	t.Run("MarkSandboxLost", func(t *testing.T) { testMarkSandboxLost(t, open(t)) })
 	t.Run("Usage", func(t *testing.T) { testUsage(t, open(t)) })
 	t.Run("PruneHistory", func(t *testing.T) { testPruneHistory(t, open(t)) })

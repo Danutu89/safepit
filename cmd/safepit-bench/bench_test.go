@@ -125,7 +125,7 @@ func TestRun(t *testing.T) {
 	t.Setenv("GORACE", os.Getenv("GORACE")+" atexit_sleep_ms=0")
 	out := filepath.Join(t.TempDir(), "r.json")
 	err := cmdRun([]string{"-rounds", "1", "-budget", "1ms", "-batch", "2", "-forks", "2", "-data", "1", "-seeds", "10", "-c", "1,2",
-		"-groups", "life,exec,hibernate,fork,control,tunnel,direct", "-o", out})
+		"-groups", "life,warm,exec,hibernate,fork,control,tunnel,direct", "-o", out})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,8 +133,8 @@ func TestRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"life/create", "life/create-exec-c2", "exec/stream-8MiB", "hibernate/pause-hibernate-data",
-		"fork/fork-data-x2", "control/list-own-n10-c1", "tunnel/true-c2", "direct/true-c2"} {
+	for _, name := range []string{"life/create", "life/create-exec-c2", "warm/create", "warm/create-c10", "exec/stream-8MiB", "hibernate/pause-hibernate-data",
+		"fork/fork-data-x2", "control/list-own-n10-c1", "control/list-page-n10-c1", "tunnel/true-c2", "direct/true-c2"} {
 		i := slices.IndexFunc(rep.Results, func(r *result) bool { return r.Name == name })
 		if i < 0 {
 			t.Errorf("%s is missing", name)

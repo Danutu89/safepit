@@ -456,15 +456,10 @@ func (s *Server) loadSandbox(r *http.Request) (store.Sandbox, *nodeConn, error) 
 
 // ---- sandboxes ----
 
+// activeByNode is how many sandboxes take room on each node.
 func (s *Server) activeByNode(ctx context.Context) map[string]int {
-	out := map[string]int{}
-	list, _ := s.cfg.Store.ListSandboxes(ctx, "")
-	for _, sb := range list {
-		if sb.State != proto.StateLost {
-			out[sb.NodeID]++
-		}
-	}
-	return out
+	active, _ := s.cfg.Store.CountSandboxesByNode(ctx)
+	return active
 }
 
 // codingAgentTemplate is templates/coding-agent. An agent with a build or a
@@ -547,10 +542,22 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
-	list, err := s.listSandboxes(r.Context(), callerOf(r))
+	page, paged, err := pageOf(r.URL.Query())
+	var list []store.Sandbox
+	var next string
+	switch {
+	case err != nil:
+	case paged:
+		list, next, err = s.sandboxPage(r.Context(), callerOf(r), page)
+	default:
+		list, err = s.listSandboxes(r.Context(), callerOf(r))
+	}
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
+	}
+	if next != "" {
+		w.Header().Set(proto.HeaderNextCursor, next)
 	}
 	out := make([]proto.Sandbox, 0, len(list))
 	for _, sb := range list {

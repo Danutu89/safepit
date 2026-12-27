@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -393,6 +394,7 @@ func (d *differ) state(ctx context.Context) string {
 	}))
 	sbs, err := d.st.ListSandboxes(ctx, "")
 	fmt.Fprintln(&b, "sandboxes", d.err(err), mine(d, sbs, func(s store.Sandbox) string { return s.ID }, normSandbox))
+	fmt.Fprintln(&b, "lists", d.lists(ctx, sbs))
 	use, err := d.st.ListUsage(ctx, "")
 	fmt.Fprintln(&b, "usage", d.err(err), d.usage(use))
 	joins, err := d.st.ListJoinTokens(ctx)
@@ -400,6 +402,58 @@ func (d *differ) state(ctx context.Context) string {
 	reps, err := d.st.ListReplicas(ctx, diffBase.Add(20*time.Second))
 	fmt.Fprintln(&b, "replicas", d.err(err), mine(d, reps, func(r store.Replica) string { return r.ID }, normReplica))
 	return b.String()
+}
+
+// lists compares the reads of a part of the sandboxes with the list of all.
+func (d *differ) lists(ctx context.Context, all []store.Sandbox) string {
+	perNode, owned := map[string]int{}, map[string][]string{}
+	nodes := map[string]int{}
+	for _, sb := range all {
+		if !strings.HasPrefix(sb.ID, d.prefix) || !strings.HasPrefix(sb.NodeID, d.prefix) {
+			continue
+		}
+		nodes[sb.NodeID]++
+		if sb.State != "lost" {
+			perNode[sb.NodeID]++
+		}
+	}
+	for _, sb := range all {
+		if strings.HasPrefix(sb.OwnerID, d.prefix) {
+			owned[sb.OwnerID] = append(owned[sb.OwnerID], sb.ID)
+		}
+	}
+	counts, err := d.st.CountSandboxesByNode(ctx)
+	if err != nil {
+		return d.err(err)
+	}
+	for id, n := range nodes {
+		if counts[id] != perNode[id] {
+			return fmt.Sprintf("FAILED node counts %d, not %d", counts[id], perNode[id])
+		}
+		if on, err := d.st.ListNodeSandboxes(ctx, id); err != nil || len(on) != n {
+			return fmt.Sprintf("FAILED node holds %d, not %d: %v", len(on), n, err)
+		}
+	}
+	for owner, want := range owned {
+		var got []string
+		for q := (store.SandboxPage{OwnerID: owner, Limit: 2}); ; {
+			page, err := d.st.ListSandboxPage(ctx, q)
+			if err != nil || len(got) > len(want) {
+				return fmt.Sprintf("FAILED pages: %v", err)
+			}
+			if len(page) == 0 {
+				break
+			}
+			for _, sb := range page {
+				got = append(got, sb.ID)
+				q.After = store.SandboxCursor{CreatedAt: sb.CreatedAt, ID: sb.ID}
+			}
+		}
+		if !slices.Equal(got, want) {
+			return fmt.Sprintf("FAILED pages have %d of %d sandboxes, or another order", len(got), len(want))
+		}
+	}
+	return "ok"
 }
 
 // run applies the whole sequence and returns one line per answer.

@@ -32,6 +32,9 @@ type Options struct {
 	// NoTemplateSnapshots boots every microVM instead of restoring a snapshot
 	// of its template.
 	NoTemplateSnapshots bool
+	// Restores is how many snapshots Firecracker loads at once; 0 is what is
+	// safe on this machine: one where it is a VM or may be one, else a few.
+	Restores int
 	// KeepRunning leaves the jailed VMs of a previous process running, for
 	// the node to adopt (Keeper) and then sweep what is left. Without it,
 	// Open removes them all.
@@ -111,6 +114,7 @@ func choose(pref, dataDir string, opts Options, m machine) (Runtime, error) {
 		fc.KernelPath = DefaultKernelPath(dataDir)
 		fc.TemplatesDir = DefaultTemplatesDir(dataDir)
 		fc.BootTimeout = opts.BootTimeout
+		fc.openRestores(opts.Restores)
 		if opts.NoJailer {
 			return fc, nil
 		}

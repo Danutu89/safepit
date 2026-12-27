@@ -21,3 +21,29 @@ func OpenSQLiteWith(driver, path string) (*SQL, error) {
 	}
 	return s, nil
 }
+
+// PlanOf is how SQLite runs the reads that must not grow with the sandboxes of
+// others.
+func PlanOf(ctx context.Context, s *SQL, read string, page SandboxPage) (plan string, err error) {
+	q, args := s.pageQuery(page)
+	switch read {
+	case "count":
+		q, args = countByNodeQuery, nil
+	case "node":
+		q, args = nodeSandboxesQuery, []any{"n1"}
+	}
+	rows, err := s.db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+q, args...)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			return "", err
+		}
+		plan += detail + "\n"
+	}
+	return plan, rows.Err()
+}

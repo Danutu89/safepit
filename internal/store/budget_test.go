@@ -258,9 +258,9 @@ func TestDatabaseBudget(t *testing.T) {
 
 	budget := map[string]struct {
 		dbCost
-		perOther int64 // rows read for each sandbox of somebody else
+		more int64 // rows read when there are sandboxes of others, however many
 	}{
-		"create": {dbCost{statements: 9, rows: 5, writes: 3}, 1}, // the scheduler reads them all
+		"create": {dbCost{statements: 9, rows: 5, writes: 3}, 1}, // the count of their node
 		"get":    {dbCost{statements: 2, rows: 2, writes: 0}, 0},
 		"exec":   {dbCost{statements: 3, rows: 3, writes: 1}, 0},
 		"write":  {dbCost{statements: 2, rows: 2, writes: 0}, 0},
@@ -280,8 +280,8 @@ func TestDatabaseBudget(t *testing.T) {
 		if a.statements > b.statements || a.rows > b.rows || a.writes > b.writes {
 			t.Errorf("%s costs %+v, more than its budget %+v", r, a, b.dbCost)
 		}
-		if grown := c.rows - a.rows; grown > b.perOther*others {
-			t.Errorf("%s reads %d more rows with %d sandboxes of others, more than %d for each", r, grown, others, b.perOther)
+		if grown := c.rows - a.rows; grown > b.more {
+			t.Errorf("%s reads %d more rows with %d sandboxes of others, more than %d", r, grown, others, b.more)
 		}
 		if c.statements > b.statements || c.writes > b.writes {
 			t.Errorf("%s costs %+v with %d sandboxes of others, more than its budget %+v", r, c, others, b.dbCost)
