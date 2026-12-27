@@ -152,6 +152,8 @@ On a first install with Firecracker, `selfhost.sh` checks whether the disk under
 
 Check the volume with `findmnt /var/lib/safepit` (type `xfs`) and `sudo xfs_info /var/lib/safepit` (`reflink=1`). `sp doctor` reports reflink on XFS as unknown, because it does not try a clone. The free space that Safepit and `df /var/lib/safepit` report is the volume's.
 
+**Space inside the volume:** what sandboxes delete goes back to the volume for other sandboxes ([how](ARCHITECTURE.md#giving-disk-space-back)). The image keeps its size, so the host's own disk does not get that space.
+
 **Grow the volume** while the server runs. XFS cannot shrink.
 
 ```bash
