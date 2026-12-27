@@ -3,6 +3,7 @@ package runtime
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -53,6 +54,9 @@ func openWarm(t *testing.T, f *Firecracker) {
 		if err := os.WriteFile(f.Binary, []byte("BINARY"), 0o755); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if f.warm.room == nil { // not that of the machine the test runs on
+		f.warm.room = func() (Room, error) { return Room{DiskBytes: 1 << 40, MemoryBytes: 1 << 40}, nil }
 	}
 	if err := f.openWarm(); err != nil {
 		t.Fatal(err)
@@ -209,25 +213,140 @@ func TestTemplateVMKnowsNothingOfWhoAskedForIt(t *testing.T) {
 	}
 }
 
-func TestTemplateSnapshotOfAnotherSizeIsMadeWhenAskedTwice(t *testing.T) {
+// The memory that is configured is not what a snapshot costs: a VM of 8 GiB has
+// one like any other, from its first create on.
+func TestTemplateSnapshotOfAnotherSizeIsMadeWhenAskedOnce(t *testing.T) {
 	f, ctl := warmFirecracker(t, nil)
 	openWarm(t, f)
 	waitWarm(t, f)
-	for i, want := range []int{1, 2, 2} {
-		ctl.takeCalls()
-		if _, err := f.Create(t.Context(), Spec{ID: "sb-" + string(rune('a'+i)), VCPUs: 2}); err != nil {
+	for i, spec := range []Spec{{VCPUs: 2}, {VCPUs: 4, MemoryMiB: 8192, DiskMiB: 40960}} {
+		for j, restored := range []bool{false, true} {
+			ctl.takeCalls()
+			spec.ID = fmt.Sprintf("sb-%d-%d", i, j)
+			inst, err := f.Create(t.Context(), spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if inst.GuestTold != restored {
+				t.Errorf("%s: restored %t, want %t", spec.ID, inst.GuestTold, restored)
+			}
+			if got := waitWarm(t, f); len(got) != 2+i {
+				t.Errorf("%s: snapshots %v, want %d", spec.ID, got, 2+i)
+			}
+		}
+	}
+}
+
+// Whoever waits for a boot doesn't share the machine with the VM of a snapshot,
+// and a size that doesn't boot has none.
+func TestTemplateSnapshotIsMadeAfterTheBoot(t *testing.T) {
+	var broken atomic.Bool
+	f, ctl := warmFirecracker(t, nil)
+	ctl.refuse = func(path string) bool { return broken.Load() && path == "/boot-source" }
+	openWarm(t, f)
+	waitWarm(t, f)
+	broken.Store(true)
+	ctl.takeCalls()
+	if _, err := f.Create(t.Context(), Spec{ID: "sb-one", VCPUs: 2}); err == nil {
+		t.Fatal("no error")
+	}
+	if got := waitWarm(t, f); len(got) != 1 {
+		t.Errorf("snapshots: %v", got)
+	}
+	if n := called(ctl.takeCalls(), "/boot-source"); n != 1 {
+		t.Errorf("%d VMs booted, want only the one of the sandbox", n)
+	}
+}
+
+// The sizes are the clients' to choose. One that comes once doesn't take the
+// place of a snapshot that others use.
+func TestOneRequestReplacesNoTemplateSnapshot(t *testing.T) {
+	f, _ := warmFirecracker(t, nil)
+	openWarm(t, f)
+	waitWarm(t, f)
+	create := func(id string, memMiB int) []string {
+		t.Helper()
+		if _, err := f.Create(t.Context(), Spec{ID: id, MemoryMiB: memMiB}); err != nil {
 			t.Fatal(err)
 		}
-		if i == 2 && called(ctl.takeCalls(), "/snapshot/load") != 1 {
-			t.Error("the third sandbox was not restored")
+		return waitWarm(t, f)
+	}
+	var full []string
+	for i := 1; i < maxWarm; i++ { // the default one is there
+		full = create(fmt.Sprintf("sb-%d", i), 1024+2*i)
+	}
+	if len(full) != maxWarm {
+		t.Fatalf("%d snapshots, want %d", len(full), maxWarm)
+	}
+	if got := create("sb-once", 4096); !slices.Equal(got, full) {
+		t.Errorf("one request changed the snapshots from %v to %v", full, got)
+	}
+	if got := create("sb-twice", 4096); len(got) != maxWarm || slices.Equal(got, full) {
+		t.Errorf("snapshots after a second request: %v, before: %v", got, full)
+	}
+}
+
+// The VM of a snapshot is on top of what the node counts. On a machine without
+// room for it or for its files none is started, and that is no failure of the
+// template: it is made once there is room.
+func TestNoTemplateSnapshotWithoutRoom(t *testing.T) {
+	const gib = 1 << 30
+	for name, room := range map[string]Room{
+		"memory": {DiskBytes: 100 * gib, MemoryBytes: gib / 2},
+		"disk":   {DiskBytes: 4 * gib, MemoryBytes: 100 * gib},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var now atomic.Pointer[Room]
+			now.Store(&room)
+			f, ctl := warmFirecracker(t, nil)
+			f.warm.room = func() (Room, error) { return *now.Load(), nil }
+			openWarm(t, f)
+			waitWarm(t, f)
+			spec := Spec{VCPUs: 4, MemoryMiB: 8192}
+			for i := range maxWarmFailures + 1 {
+				spec.ID = fmt.Sprintf("sb-%d", i)
+				ctl.takeCalls()
+				if _, err := f.Create(t.Context(), spec); err != nil {
+					t.Fatal(err)
+				}
+				if got := waitWarm(t, f); len(got) != 0 {
+					t.Fatalf("snapshots: %v", got)
+				}
+				if n := called(ctl.takeCalls(), "/boot-source"); n != 1 {
+					t.Fatalf("%d VMs booted, want only the one of the sandbox", n)
+				}
+			}
+			now.Store(&Room{DiskBytes: 100 * gib, MemoryBytes: -1}) // not known, as on a Mac
+			spec.ID = "sb-room"
+			if _, err := f.Create(t.Context(), spec); err != nil {
+				t.Fatal(err)
+			}
+			if got := waitWarm(t, f); len(got) != 1 {
+				t.Errorf("snapshots once there is room: %v", got)
+			}
+		})
+	}
+}
+
+// Every create waits for all the memory in the snapshot. One with too much of it
+// is not kept, nor made again.
+func TestTemplateSnapshotWithMuchMemoryInUseIsNotKept(t *testing.T) {
+	f, ctl := warmFirecracker(t, nil)
+	f.warm.maxMemory = 1
+	openWarm(t, f)
+	for i := range 3 {
+		if got := waitWarm(t, f); len(got) != 0 {
+			t.Fatalf("snapshots: %v", got)
 		}
-		if got := waitWarm(t, f); len(got) != want {
-			t.Errorf("request %d: snapshots %v, want %d", i+1, got, want)
+		if _, err := f.Create(t.Context(), Spec{ID: fmt.Sprintf("sb-%d", i)}); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if _, release := f.useWarm(Spec{MemoryMiB: maxWarmMemoryMiB + 1}); release != nil {
-		t.Error("a VM over the limit has a snapshot")
+	waitWarm(t, f)
+	if n := called(ctl.takeCalls(), "/snapshot/create"); n != 1 {
+		t.Errorf("the snapshot was made %d times, want once", n)
 	}
+	wantNoEntries(t, f.warmDir())
 }
 
 // A snapshot that doesn't restore costs time, not the sandbox, and the egress
