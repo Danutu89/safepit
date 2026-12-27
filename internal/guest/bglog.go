@@ -89,6 +89,8 @@ func (s *Server) watchLogs() {
 // checkLogs applies the limits. grew says whether a log got much longer since
 // the last time, running whether a background process still runs.
 func (s *Server) checkLogs() (grew, running bool) {
+	s.checkingLogs.Lock()
+	defer s.checkingLogs.Unlock()
 	s.mu.Lock()
 	logs := slices.Clone(s.logs)
 	s.mu.Unlock()
