@@ -5,6 +5,7 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"os"
 	"testing"
 	"time"
 
@@ -100,6 +101,53 @@ func TestRealFirecrackerMeasureDropCaches(t *testing.T) {
 			took("git --version"), took(work), took(work))
 		if err := f.Destroy(context.Background(), spec.ID); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+// Using freed memory again where the VMM maps the memory file.
+func TestRealFirecrackerMeasureReuseAfterMappedWake(t *testing.T) {
+	for _, off := range []bool{false, true} {
+		f := realFirecracker(t, Options{NoTemplateSnapshots: true, NoFreePageReporting: off})
+		store, err := snapshot.NewDisk(f.DataDir + "/store")
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec := Spec{ID: fmt.Sprintf("mapped%t", off), VCPUs: 2, MemoryMiB: 8192}
+		if _, err := f.Create(t.Context(), spec); err != nil {
+			t.Fatal(err)
+		}
+		reuse := func(when string) {
+			u := memoryUser{t, realFCGuest(t, f, spec.ID), spec.ID}
+			var took []time.Duration
+			for range 3 {
+				u.free()
+				time.Sleep(12 * time.Second)
+				from := time.Now()
+				u.fill(3072)
+				took = append(took, time.Since(from).Round(time.Millisecond))
+			}
+			t.Logf("MEASURE no reporting %t, %s: 3 GiB written again after 12 s: %v", off, when, took)
+		}
+		memoryUser{t, realFCGuest(t, f, spec.ID), spec.ID}.fill(3072)
+		reuse("booted")
+		m, err := f.Hibernate(t.Context(), spec.ID, store, "h/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Destroy(t.Context(), spec.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Wake(t.Context(), spec, store, m); err != nil {
+			t.Fatal(err)
+		}
+		memoryUser{t, realFCGuest(t, f, spec.ID), spec.ID}.check(3072)
+		reuse("woken, memory mapped")
+		if err := f.Destroy(t.Context(), spec.ID); err != nil {
+			t.Fatal(err)
+		}
+		if blob, err := store.LocalPath(m.Part("mem")); err == nil {
+			_ = os.Remove(blob)
 		}
 	}
 }
