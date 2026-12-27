@@ -115,8 +115,15 @@ type Server struct {
 
 	mu     sync.Mutex
 	procs  map[int]*bgProc
+	logs   []*bgLog               // of background processes (bglog.go)
 	ptys   map[*cmdGroup]struct{} // sessions with a terminal
 	groups map[*cmdGroup]struct{} // with SharedHost: may have something in them
+
+	logLimits    logLimits     // set before the first background process
+	watchingLogs bool          // under mu
+	logStarted   chan struct{} // there is another log to watch
+	stopLogs     chan struct{} // closed by Close
+	closeOnce    sync.Once
 
 	tcpPing time.Duration // how often a tunnel asks whether its client is there
 
@@ -164,6 +171,7 @@ func New(cfg Config) (*Server, error) {
 		s.env = map[string]string{}
 	}
 	s.tcpPing = tcpPingEvery
+	s.logLimits, s.logStarted, s.stopLogs = defaultLogLimits, make(chan struct{}, 1), make(chan struct{})
 	s.started.Store(time.Now())
 	s.locked.Store(cfg.Locked)
 	s.touch()
@@ -249,6 +257,7 @@ func (s *Server) Status() proto.GuestStatus {
 // Close kills every background process and, with SharedHost, everything else
 // the commands left running.
 func (s *Server) Close() error {
+	s.closeOnce.Do(func() { close(s.stopLogs) })
 	s.starting.Lock()
 	s.closed = true
 	s.starting.Unlock()
