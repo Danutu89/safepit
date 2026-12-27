@@ -664,6 +664,15 @@ ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS idle_delete_sec INTEGER NOT NULL 
 // Migration 10: keys bound to one sandbox, made with another key.
 const boundKeyIndex = "CREATE INDEX IF NOT EXISTS api_keys_sandbox ON api_keys (sandbox_id) WHERE sandbox_id <> ''"
 
+// Migration 15: the sandboxes of each node are counted from the index alone
+// (SQLite reads the row for a column that is only in the WHERE of the index),
+// and those of an owner are in order in theirs.
+const listIndexes = `
+CREATE INDEX IF NOT EXISTS sandboxes_owner_created ON sandboxes (owner_id, created_at, id) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS sandboxes_node_state ON sandboxes (node_id, state, deleted_at) WHERE deleted_at IS NULL;
+DROP INDEX IF EXISTS sandboxes_owner;
+DROP INDEX IF EXISTS sandboxes_node`
+
 func migrationsFor(pg bool) []migration {
 	if pg {
 		return []migration{
@@ -681,6 +690,7 @@ func migrationsFor(pg bool) []migration {
 			{version: 12, sql: "ALTER TABLE secrets ADD COLUMN IF NOT EXISTS config TEXT NOT NULL DEFAULT ''"},
 			{version: 13, sql: "ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS state_reason TEXT NOT NULL DEFAULT ''"},
 			{version: 14, sql: "ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS agent_auth TEXT NOT NULL DEFAULT ''; " + authProfilesSchema(pg)},
+			{version: 15, sql: listIndexes},
 		}
 	}
 	return []migration{
@@ -698,6 +708,7 @@ func migrationsFor(pg bool) []migration {
 		{version: 12, sql: "ALTER TABLE secrets ADD COLUMN config TEXT NOT NULL DEFAULT ''"},
 		{version: 13, sql: "ALTER TABLE sandboxes ADD COLUMN state_reason TEXT NOT NULL DEFAULT ''"},
 		{version: 14, sql: "ALTER TABLE sandboxes ADD COLUMN agent_auth TEXT NOT NULL DEFAULT ''; " + authProfilesSchema(pg)},
+		{version: 15, sql: listIndexes},
 	}
 }
 
@@ -1205,7 +1216,56 @@ func (s *SQL) ListSandboxes(ctx context.Context, ownerID string) ([]Sandbox, err
 		q += " AND owner_id = ?"
 		args = append(args, ownerID)
 	}
-	q += " ORDER BY created_at, id"
+	return s.sandboxes(ctx, q+" ORDER BY created_at, id", args...)
+}
+
+func (s *SQL) ListSandboxPage(ctx context.Context, p SandboxPage) ([]Sandbox, error) {
+	q, args := s.pageQuery(p)
+	return s.sandboxes(ctx, q, args...)
+}
+
+func (s *SQL) pageQuery(p SandboxPage) (q string, args []any) {
+	q = "SELECT " + selectSandboxCols + " FROM sandboxes WHERE deleted_at IS NULL AND owner_id = ?"
+	args = append(args, p.OwnerID)
+	if p.APIKeyID != "" {
+		q += " AND api_key_id = ?"
+		args = append(args, p.APIKeyID)
+	}
+	if p.After.ID != "" {
+		q += " AND (created_at, id) > (?, ?)"
+		args = append(args, s.timeArg(p.After.CreatedAt), p.After.ID)
+	}
+	return q + " ORDER BY created_at, id LIMIT ?", append(args, p.Limit)
+}
+
+const nodeSandboxesQuery = "SELECT " + selectSandboxCols + " FROM sandboxes WHERE deleted_at IS NULL AND node_id = ?"
+
+func (s *SQL) ListNodeSandboxes(ctx context.Context, nodeID string) ([]Sandbox, error) {
+	return s.sandboxes(ctx, nodeSandboxesQuery, nodeID)
+}
+
+const countByNodeQuery = "SELECT node_id, COUNT(*) FROM sandboxes WHERE deleted_at IS NULL AND node_id IS NOT NULL AND state <> 'lost' GROUP BY node_id"
+
+func (s *SQL) CountSandboxesByNode(ctx context.Context) (map[string]int, error) {
+	rows, err := s.query(ctx, countByNodeQuery)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var id string
+		var n int
+		if err := rows.Scan(&id, &n); err != nil {
+			return nil, err
+		}
+		out[id] = n
+	}
+	return out, rows.Err()
+}
+
+// sandboxes returns the rows of a query for selectSandboxCols.
+func (s *SQL) sandboxes(ctx context.Context, q string, args ...any) ([]Sandbox, error) {
 	rows, err := s.query(ctx, q, args...)
 	if err != nil {
 		return nil, err

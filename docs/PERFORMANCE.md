@@ -52,6 +52,16 @@ Creates of one size in one run, before `swiotlb=noforce`, through the runtime (n
 
 Building a snapshot took 5 to 8 s in the background. `swiotlb=noforce` took an 8 GiB VM from 281 to 217 MiB of resident memory (its 64 MiB of bounce buffers) and its kernel start to init from about 0.09 to 0.08 s. `8250.nr_uarts=1` made no measurable difference, so the serial port stays as it was.
 
+### Many sandboxes in one database
+
+A create, a fork and every heartbeat of a node used to read the sandboxes of all owners. The gateway now counts them per node in SQL, from an index (`sandboxes_node_state`), and a heartbeat reads only the sandboxes of its node. Measured with `safepit-bench run -groups control -c 1` on the `local` runtime with SQLite, on x86_64 with 4 CPUs (a Safepit sandbox itself), before and after on the same machine:
+
+| p50, ms | before | after |
+|---|---|---|
+| create, 10 sandboxes in the database | 4.63 | 4.44 |
+| create, 1000 | 12.6 | 4.34 |
+| create, 10,000 | 93.0 | 5.11 |
+
 ### Data volume on ext4
 
 Each Firecracker sandbox gets its own copy of its template's disk. On ext4, the Ubuntu default, that copy moves every byte. Copying an image with 4.2 GB of data took 9.4–10.4 s on ext4. On XFS with `reflink=1`, loop-mounted with direct I/O from a file on the same ext4, the clone took 20–28 ms. Both were measured with `snapshot.CopyFile`. The template copies made ahead of time hide part of that cost, but only while the pool lasts.
@@ -186,7 +196,7 @@ On gVisor, a calm create takes 64 ms. Measured separately under higher load, `ru
 
 On `local`, create takes 1.3 ms on macOS (about 30% in SQLite commit) and 9.5 ms on Linux where each `fsync` takes 1.3 ms.
 
-When a database holds many sandboxes, create and fork read every sandbox across all tenants to count active sandboxes per node (`activeByNode`). That grows from 1.3 ms on an empty database to 30.8 ms and 441,000 allocations at 10,000 rows. Every node heartbeat runs the same scan every 10 s.
+In the baseline, create and fork read every sandbox across all tenants to count active sandboxes per node (`activeByNode`). That grew from 1.3 ms on an empty database to 30.8 ms and 441,000 allocations at 10,000 rows, and every node heartbeat ran the same scan every 10 s. Both now [use an index](#many-sandboxes-in-one-database).
 
 ### Command
 
@@ -252,7 +262,7 @@ What the baseline confirmed or refuted:
 | fixed polling intervals | small: up to 10 ms of a gVisor create; matters once the rest is gone |
 | new `runsc` process per operation | confirmed, 5–8 ms: most of pause and resume |
 | new HTTP connection per request | only for previews and for each Firecracker API client |
-| SQLite work per request | confirmed, 10–25 % of a small request; linear in `activeByNode` and the heartbeat; with a real `fsync` it limits concurrent commands |
+| SQLite work per request | confirmed, 10–25 % of a small request; was linear in `activeByNode` and the heartbeat; with a real `fsync` it limits concurrent commands |
 | JSON and proxy hops | small in time, most of the allocations |
 | restores serialized per node | confirmed, Firecracker only |
 

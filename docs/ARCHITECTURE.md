@@ -490,6 +490,7 @@ type Store interface {
     UpsertNode / GetNode / ListNodes
     UpsertTemplate / GetTemplate / ListTemplates
     CreateSandbox / GetSandbox / UpdateSandbox / ListSandboxes / DeleteSandbox
+    ListSandboxPage / ListNodeSandboxes / CountSandboxesByNode   // from an index
     AppendUsage / ListUsage
     Close
 }
