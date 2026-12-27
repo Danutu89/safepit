@@ -23,9 +23,15 @@ These changes were measured on Firecracker running on arm64 nested KVM on an App
 | first use of restored memory | each page read from the file at its first use, 4 KiB at a time | the node fills the memory over userfaultfd before the guest runs |
 | ten at once failed | a fixed limit of 15 s for the boot and of 2 s for the environment | `--boot-timeout`, 60 s by default, 30 s for the first call to the agent, and a 504 with the reason |
 | fork, 8 to 13 s | memory and the whole disk, holes included, written into the store and copied out again | no store between them; only the memory pages in use are written, and only the disk blocks that differ from the template's |
-| a real copy of the disk per create on ext4 | no reflinks | up to 8 copies made ahead of time |
+| a real copy of the disk per create on ext4 | no reflinks | up to 8 copies made ahead of time, and `selfhost.sh` puts the data on an [XFS volume](#data-volume-on-ext4) where the copy is a clone |
 | 64 MiB into a sandbox, 1.9 s | the same page faults, then small vsock buffers and 32 KiB copies in the agent | 2 MiB pages, 1 MiB buffers, 256 KiB copies |
 | small files, 0.5 s | the page faults, not the disk: journal and checksums of the guest's ext4 are still on | 2 MiB pages |
+
+### Data volume on ext4
+
+Each Firecracker sandbox gets its own copy of its template's disk. On ext4, the Ubuntu default, that copy moves every byte. Copying an image with 4.2 GB of data took 9.4–10.4 s on ext4. On XFS with `reflink=1`, loop-mounted with direct I/O from a file on the same ext4, the clone took 20–28 ms. Both were measured with `snapshot.CopyFile`, on x86_64. The template copies made ahead of time hide part of that cost, but only while the pool lasts.
+
+On a first install with Firecracker, `selfhost.sh` now puts the data directory on such a volume when the disk cannot clone files ([INSTALL.md](INSTALL.md#data-volume)). The job "A server with coding-agent" checks the volume on every server change and prints how long `sp code` takes to create a sandbox.
 
 ### Small files in gVisor
 

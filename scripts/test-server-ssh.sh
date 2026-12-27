@@ -14,6 +14,31 @@ DIR=$(cd "$1" && pwd)
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
+# The disk of the runner is ext4, without reflink: selfhost.sh put the data on an
+# XFS volume with it, mounted before the server and with direct I/O.
+data=/var/lib/safepit
+[ "$(findmnt -n -o FSTYPE --mountpoint "$data")" = xfs ] || fail "$data is not the XFS volume"
+dev=$(findmnt -n -o SOURCE --mountpoint "$data")
+[ "$(cat "/sys/block/${dev#/dev/}/loop/backing_file")" = "$data.xfs" ] || fail "$data is not on $data.xfs"
+[ "$(cat "/sys/block/${dev#/dev/}/loop/dio")" = 1 ] || fail "the loop device of $data has no direct I/O"
+sudo xfs_info "$data" | grep -q 'reflink=1' || fail "the volume has no reflink"
+systemctl show -p RequiresMountsFor --value safepit-server | grep -qw "$data" || fail "the server does not require the volume"
+df -h / "$data"
+# What each create does with the template's disk, on the volume and on the disk
+# of the runner.
+tpl="$data/templates/coding-agent/rootfs.ext4"
+ms() { s=$(date +%s%N); "$@"; echo "$(( ($(date +%s%N) - s) / 1000000 )) ms"; }
+echo "copy of $(sudo du -h "$tpl" | cut -f1) of $tpl:"
+printf 'clone on the volume: '; ms sudo cp --reflink=always "$tpl" "$data/clone.ext4"
+printf 'full copy on the disk of the runner: '; ms sudo cp --reflink=never "$tpl" /var/tmp/copy.ext4
+sudo rm -f "$data/clone.ext4" /var/tmp/copy.ext4
+# Grown as docs/INSTALL.md says, while the server runs.
+before=$(df -k --output=size "$data" | tail -n 1)
+sudo fallocate -l $(($(stat -c %s "$data.xfs") + 1073741824)) "$data.xfs"
+sudo losetup -c "$dev"
+sudo xfs_growfs "$data" > /dev/null
+[ "$(df -k --output=size "$data" | tail -n 1)" -gt "$before" ] || fail "the volume did not grow"
+
 # The user reaches the server with ssh already.
 sudo systemctl start ssh
 mkdir -p -m 0700 ~/.ssh
