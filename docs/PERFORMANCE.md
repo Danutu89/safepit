@@ -11,7 +11,7 @@ Treat the baseline numbers with care:
 - The baseline is provisional because other jobs kept the host busy. Re-measure on a quiet machine before claiming a speedup.
 - Baseline Firecracker runs used QEMU emulation without KVM, where `fork+exec` is about 100x slower. Read only their byte counts and ratios, never the wall times.
 - Firecracker improved after the baseline on arm64 nested KVM, completing plan steps 1, 2, 3, and 10 (see [Done since the baseline](#done-since-the-baseline)). [COMPARISON.md](COMPARISON.md) compares other products against an older commit before those changes, plus interim numbers after them.
-- Only [Large VMs and the x86 boot](#large-vms-and-the-x86-boot) ran on x86_64: GitHub-hosted runners with 4 CPUs, 16 GiB and ext4, which are VMs themselves, so Firecracker runs on nested KVM there. Before and after come from two runs on two such runners, not from one machine.
+- Only [Large VMs and the x86 boot](#large-vms-and-the-x86-boot) ran on x86_64: GitHub-hosted runners with 4 CPUs, 16 GiB and ext4, which are VMs themselves, so Firecracker runs on nested KVM there. Before and after come from runs on different runners of that kind, not from one machine.
 
 ## Done since the baseline
 
@@ -31,16 +31,16 @@ These changes were measured on Firecracker running on arm64 nested KVM on an App
 
 Measured in the server job of CI (`scripts/test-server-perf.sh` and the `RealFirecracker` tests), on x86_64. The node used to skip template snapshots for VMs configured with more than 4 GiB, so those booted on every create; and its kernel command line, which replaces Firecracker's default one, had left out the flags that stop an x86 guest from waiting for a keyboard. The limit is now on what a snapshot costs, as described in [ARCHITECTURE.md](ARCHITECTURE.md#template-snapshots).
 
-| x86_64 | before (`main`, 0ef759f) | after |
+| x86_64 | before (`main`, 0ef759f) | after, two runs |
 |---|---|---|
-| kernel start to init, 512 MiB | 0.557 s | 0.035 s |
-| kernel start to init, 6 GiB | 0.589 s | 0.076 s |
-| a cold boot (`TestRealFirecrackerLifecycle`, jailer and plain) | 721, 703 ms | 223, 200 ms |
-| `sp create --memory 6144`, four in a row | 3236, 1113, 1395, 1032 ms, all booted | 739, 552 ms booted, then 828, 377 ms restored |
+| kernel start to init, 512 MiB | 0.557 s | 0.035 s, 0.020 s |
+| kernel start to init, 6 GiB | 0.589 s | 0.076 s, 0.039 s |
+| a cold boot (`TestRealFirecrackerLifecycle`, jailer and plain) | 721, 703 ms | 223, 200 ms; 147, 126 ms |
+| `sp create --memory 6144`, four in a row | 3236, 1113, 1395, 1032 ms, all booted | 739, 552 ms booted, then 828, 377 ms restored; 774, 389 ms booted, then 556, 297 ms restored |
 
 The half second is the kernel waiting 500 ms for an answer to a keyboard ID command, which Firecracker's keyboard controller doesn't give. With `i8042.noaux i8042.nomux i8042.dumbkbd`, `input: AT Raw Set 2 keyboard` comes at 0.044 s in the guest's `dmesg`.
 
-Creates of one size in one run, with this change, through the runtime (no gateway); the first one of each size boots:
+Creates of one size in one run, before `swiotlb=noforce`, through the runtime (no gateway); the first one of each size boots:
 
 | memory | boot | restore, four times | memory file of the snapshot |
 |---|---|---|---|
