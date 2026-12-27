@@ -1,6 +1,6 @@
 # Fast on purpose: a job runs only if what it checks has changed (see "changes"),
 # with the caches of main (.github/actions/go), and nothing waits for a Mac:
-# macos.yml runs there after a merge. A release runs every job here, uncached.
+# macos.yml runs there once a week. A release runs every job here, uncached.
 name: CI
 
 on:
