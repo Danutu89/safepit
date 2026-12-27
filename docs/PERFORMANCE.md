@@ -52,6 +52,12 @@ Creates of one size in one run, before `swiotlb=noforce`, through the runtime (n
 
 Building a snapshot took 5 to 8 s in the background. `swiotlb=noforce` took an 8 GiB VM from 281 to 217 MiB of resident memory (its 64 MiB of bounce buffers) and its kernel start to init from about 0.09 to 0.08 s. `8250.nr_uarts=1` made no measurable difference, so the serial port stays as it was.
 
+### The SSH connection of `sp`
+
+Through SSH, every `sp` command used to log in to the server again, which took most of the 274 ms of `sp exec true` measured on CI below. The first command now leaves its connection in the background for the next ones ([CLI.md](CLI.md#sp-connect)). `TestCommandsShareAnSSHConnection` (`cmd/sp`) runs a real `sshd` on the loopback of an Apple M1: a request through a new login took 150 ms, and 12–17 ms through the shared connection. On Linux, OpenSSH also holds back the small parts of an answer for 40 ms (Nagle's algorithm) until its connection had a session, so `sp` opens a short one in it: 46 ms became 8.5 ms for an answer in four parts on a CI runner. A login needs several round trips, so a server farther away gains more. `scripts/test-server-perf.sh` prints `sp exec true` with a login each time, with one connection, and without SSH on every server change.
+
+`ssh <id>.safepit` still logs in to the sandbox each time. Only its way to the server is shared. A shared connection to the sandbox would count as use and keep it awake.
+
 ### Many sandboxes in one database
 
 A create, a fork and every heartbeat of a node used to read the sandboxes of all owners. The gateway now counts them per node in SQL, from an index (`sandboxes_node_state`), and a heartbeat reads only the sandboxes of its node. Measured with `safepit-bench run -groups control -c 1` on the `local` runtime with SQLite, on x86_64 with 4 CPUs (a Safepit sandbox itself), before and after on the same machine:
@@ -105,6 +111,19 @@ These are single runs on shared CI machines, timed in whole seconds for `sp code
 | restore on a node without the image (received) | 5120 MiB | 438 MiB |
 
 Deflate (level 1) brought the non-zero blocks here to 32% at about 250 MiB/s per core, so blocks are deflated when that saves an eighth. With 256 KiB blocks, the second snapshot sent 294 MiB instead of 307, at four times the requests, so 1 MiB stays the default. Real guest memory compresses better than random pages, and Firecracker already leaves pages not in use as holes.
+
+### What may grow, and how far
+
+Limits on storage that used to grow for as long as a server ran. Nothing here deletes user data by default.
+
+| What | Limit | Change it |
+| --- | --- | --- |
+| S3 restore cache (`<data-dir>/snapshot-cache`) | A tenth of its disk, by occupied blocks; least recently used first | `cache_max_bytes=` in `--snapshots`, `0` = no limit |
+| Template images in an S3 store (`bases/`) | None by itself; an operator deletes the unused ones | [`sp snapshots prune-images`](CONFIGURATION.md#unused-template-images-on-s3) |
+| Usage events and records of destroyed sandboxes | None by default | [`--history-retention`](CONFIGURATION.md#security-limits-ha-and-tls) |
+| Logs of background processes in a sandbox (guest memory in a VM) | 8 MiB each, then the last 4 MiB stay; the last 16 finished processes | Redirect the output to a file ([API.md](API.md#background-processes-and-cleanup)) |
+| Log of the Navi runner (`navi` template) | About 8 MiB, and as much of what came before it (`runner.log.1`) | - |
+| Old Navi homes in a fork (`~/.navi.old-*`, `navi` template) | None: they may have work that is nowhere else | [Delete them by hand](../templates/navi/README.md#fork-safety) |
 
 ### Small files in gVisor
 
@@ -256,7 +275,7 @@ On real Firecracker, `scripts/test-server-perf.sh` measures `sp exec <id> -- tru
 
 | `sp exec true`, ms | without | with a wake ahead |
 |---|---|---|
-| running (the floor: mostly the SSH connection of `sp`) | 274 | |
+| running (the floor: mostly the SSH login of `sp`, since then [shared](#the-ssh-connection-of-sp)) | 274 | |
 | paused for being idle | 296 | 276 |
 | hibernated | 394 | 276 |
 

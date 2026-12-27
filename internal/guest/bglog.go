@@ -1,0 +1,192 @@
+package guest
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"time"
+)
+
+// The output of a background process goes straight into a file, which the
+// process may outlive the agent's interest in and which in a VM is on a tmpfs:
+// it takes memory. logLimits bounds it.
+type logLimits struct {
+	// size is what one log may take. Above it, the older output goes and the
+	// last keep bytes stay.
+	size, keep int64
+	// finished is how many logs of processes that ended are kept, the last
+	// ones; one that ended less than grace ago stays whatever the number.
+	finished int
+	grace    time.Duration
+}
+
+var defaultLogLimits = logLimits{size: 8 << 20, keep: 4 << 20, finished: 16, grace: time.Minute}
+
+// The pauses between two looks at the logs: short while one grows fast, long
+// when no background process runs.
+const (
+	logCheckFast = 50 * time.Millisecond
+	logCheckSlow = 250 * time.Millisecond
+	logCheckIdle = 10 * time.Second
+)
+
+// droppedMark starts a log whose older output is gone.
+const droppedMark = "[safepit: older output of this process was dropped]\n"
+
+// bgLog is the log of one background process.
+type bgLog struct {
+	p *bgProc
+	// f is the file itself: the sandbox may put anything else at path.
+	f    *os.File
+	path string
+	seen int64 // its size at the last look
+}
+
+// watchLog adds the log of a process that was just started.
+func (s *Server) watchLog(l *bgLog) {
+	s.mu.Lock()
+	s.logs = append(s.logs, l)
+	start := !s.watchingLogs
+	s.watchingLogs = true
+	s.mu.Unlock()
+	if start {
+		go s.watchLogs()
+		return
+	}
+	select {
+	case s.logStarted <- struct{}{}:
+	default: // it was told already
+	}
+}
+
+func (s *Server) watchLogs() {
+	pause := logCheckFast
+	t := time.NewTimer(pause)
+	defer t.Stop()
+	for {
+		select {
+		case <-s.stopLogs:
+			return
+		case <-s.logStarted:
+			pause = logCheckFast
+		case <-t.C:
+			grew, running := s.checkLogs()
+			switch {
+			case grew:
+				pause = logCheckFast
+			case running:
+				pause = min(2*pause, logCheckSlow)
+			default:
+				pause = min(2*pause, logCheckIdle)
+			}
+		}
+		t.Reset(pause)
+	}
+}
+
+// checkLogs applies the limits. grew says whether a log got much longer since
+// the last time, running whether a background process still runs.
+func (s *Server) checkLogs() (grew, running bool) {
+	s.mu.Lock()
+	logs := slices.Clone(s.logs)
+	s.mu.Unlock()
+	type ended struct {
+		l  *bgLog
+		at time.Time
+	}
+	var finished []ended
+	for _, l := range logs {
+		if fi, err := l.f.Stat(); err == nil {
+			size := fi.Size()
+			grew = grew || size-l.seen > s.logLimits.size/16
+			if fileUsage(fi) > s.logLimits.size {
+				grew = true
+				if n, err := dropHead(l.f, size, s.logLimits.keep); err != nil {
+					s.log.Warn("background process: shorten its log", "log", l.path, "err", err)
+				} else {
+					size = n
+				}
+			}
+			l.seen = size
+		}
+		l.p.mu.Lock()
+		if l.p.running {
+			running = true
+		} else {
+			finished = append(finished, ended{l, l.p.endedAt})
+		}
+		l.p.mu.Unlock()
+	}
+	slices.SortFunc(finished, func(a, b ended) int { return a.at.Compare(b.at) })
+	extra := len(finished) - s.logLimits.finished
+	for _, e := range finished {
+		if extra <= 0 {
+			break
+		}
+		if time.Since(e.at) >= s.logLimits.grace && s.removeLog(e.l) {
+			extra--
+		}
+	}
+	return grew, running
+}
+
+// removeLog deletes a log that nothing can write to any more. While something
+// can, the file would go on taking space, where nobody sees or bounds it.
+func (s *Server) removeLog(l *bgLog) bool {
+	l.p.mu.Lock()
+	gone := l.p.groupGone()
+	l.p.mu.Unlock()
+	if !gone || openElsewhere(l.f) {
+		return false
+	}
+	// Its name may belong to a newer process with the same PID by now.
+	if own, err := l.f.Stat(); err == nil {
+		if at, err := os.Lstat(l.path); err == nil && os.SameFile(own, at) {
+			_ = os.Remove(l.path)
+		}
+	}
+	l.f.Close()
+	s.mu.Lock()
+	s.logs = slices.DeleteFunc(s.logs, func(o *bgLog) bool { return o == l })
+	s.mu.Unlock()
+	return true
+}
+
+// dropHead leaves the last keep bytes of the file, from the start of a line,
+// after droppedMark, and returns its new size. Whoever writes to it appends, and
+// goes on after them: only what is written in the instant between the last read
+// and the cut is lost.
+func dropHead(f *os.File, size, keep int64) (int64, error) {
+	buf := make([]byte, 256<<10)
+	from := max(size-keep, int64(len(droppedMark)))
+	n, err := f.ReadAt(buf, from)
+	if err != nil && err != io.EOF {
+		return 0, err
+	}
+	if i := bytes.IndexByte(buf[:n], '\n'); i >= 0 {
+		from += int64(i) + 1
+	}
+	if _, err := f.WriteAt([]byte(droppedMark), 0); err != nil {
+		return 0, err
+	}
+	// The copy goes towards the start, so it never overtakes what it reads.
+	to := int64(len(droppedMark))
+	for copied := int64(0); copied < 2*keep; { // more only if the writer is faster
+		n, rerr := f.ReadAt(buf, from+copied)
+		if n > 0 {
+			if _, err := f.WriteAt(buf[:n], to+copied); err != nil {
+				return 0, fmt.Errorf("move the end of the log: %w", err)
+			}
+			copied += int64(n)
+			size = to + copied
+			continue
+		}
+		if rerr != nil && rerr != io.EOF {
+			return 0, rerr
+		}
+		break
+	}
+	return size, f.Truncate(size)
+}

@@ -22,6 +22,7 @@ import (
 //	sandboxes/<id>/blocks/<sha256>[.z]       the blocks of every list of <id>
 //	bases/<image id>/index.blocks            a template's image, as a list
 //	bases/<image id>/blocks/<sha256>[.z]     and its blocks
+//	bases/<image id>/used                    when a node last used it (bases_prune.go)
 //
 // A block whose deflated bytes (level 1) are at least an eighth smaller is
 // stored so, under <sha256>.z, and its entry says so; the hash is always of

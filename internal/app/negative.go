@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/Danutu89/safepit/internal/runtime"
 )
@@ -18,6 +19,7 @@ func checkNotNegative(cfg *Config) error {
 		{"join-token-ttl", cfg.JoinTokenTTL, cfg.JoinTokenTTL < 0, "no expiry"},
 		{"max-sandboxes-per-owner", cfg.MaxSandboxesPerOwner, cfg.MaxSandboxesPerOwner < 0, "unlimited"},
 		{"reaper-interval", cfg.ReaperInterval, cfg.ReaperInterval < 0, "the default, 30s"},
+		{"history-retention", cfg.HistoryRetention, cfg.HistoryRetention < 0, "keep everything"},
 		{"node-token-ttl", cfg.NodeTokenTTL, cfg.NodeTokenTTL < 0, "no rotation"},
 		{"capacity", cfg.Capacity, cfg.Capacity < 0, "unlimited"},
 		{"idle-timeout", cfg.IdleTimeout, cfg.IdleTimeout < 0, "never"},
@@ -31,5 +33,12 @@ func checkNotNegative(cfg *Config) error {
 			return fmt.Errorf("--%s %v: must not be negative (0 = %s)", v.flag, v.value, v.zero)
 		}
 	}
+	if cfg.HistoryRetention > 0 && cfg.HistoryRetention < minHistoryRetention {
+		return fmt.Errorf("--history-retention %v: must be at least %v: what is older is deleted for good (0 = keep everything)", cfg.HistoryRetention, minHistoryRetention)
+	}
 	return nil
 }
+
+// minHistoryRetention is there for typing errors: nothing brings the history
+// back.
+const minHistoryRetention = 24 * time.Hour

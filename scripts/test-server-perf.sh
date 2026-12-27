@@ -66,6 +66,30 @@ for memory in 512 6144; do
   note "create, $memory MiB, ms:$took; kernel to init: ${init:-?} s"
 done
 
+title "The SSH connection of sp"
+id=$(sp create)
+# <what> [VARIABLE=value...]: ms of `sp exec true`, five times after a first one
+# that may log in.
+commands() {
+  what=$1; shift
+  took=
+  for i in 0 1 2 3 4 5; do
+    from=$(ms)
+    env "$@" "$HOME/.safepit/bin/sp" exec "$id" -- true
+    to=$(ms)
+    [ "$i" = 0 ] || took="$took $((to - from))"
+  done
+  note "sp exec true, $what, ms:$took"
+}
+commands "a login each time" SAFEPIT_SSH_PERSIST=0
+commands "one SSH connection" SAFEPIT_SSH_PERSIST=10m
+SAFEPIT_URL="http://$(sudo sed -n 's/^SAFEPIT_LISTEN=//p' /etc/safepit/server.env)"
+SAFEPIT_API_KEY=$(sudo cat /etc/safepit/api-key)
+export SAFEPIT_URL SAFEPIT_API_KEY
+commands "without SSH"
+unset SAFEPIT_URL SAFEPIT_API_KEY
+sp rm "$id" > /dev/null
+
 title "Tests that need KVM"
 for p in runtime node; do go test -c -o "$OUT/$p.test" "./internal/$p"; done
 sudo systemctl stop safepit-server
@@ -158,14 +182,22 @@ rounds() { # <id> <state> <wake>: the first command, 3 times
   done
   echo $took
 }
+# The gateway answers a moment before its node is ready for a sandbox.
+created() {
+  n=0
+  until id=$(sp create); do
+    n=$((n + 1)); [ "$n" -lt 60 ] || { echo "FAIL: sp create after a restart" >&2; exit 1; }
+    sleep 0.5
+  done
+}
 serve --idle-timeout=2s --hibernate-after=0
-id=$(sp create)
+created
 running=$(rounds "$id" running none)
 paused=$(rounds "$id" paused none)
 paused_wake=$(rounds "$id" paused wake)
 sp rm "$id" > /dev/null
 serve --idle-timeout=2s --hibernate-after=2s
-id=$(sp create)
+created
 hibernated=$(rounds "$id" hibernated none)
 hibernated_wake=$(rounds "$id" hibernated wake)
 sp rm "$id" > /dev/null

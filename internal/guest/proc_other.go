@@ -38,3 +38,5 @@ func killTree(pid int) {
 func groupAlive(pid int) bool { return false }
 
 func holdGroup(pid int) (*exec.Cmd, error) { return nil, errors.ErrUnsupported }
+
+func fileUsage(fi os.FileInfo) int64 { return fi.Size() }

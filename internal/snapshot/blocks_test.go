@@ -238,7 +238,7 @@ func TestBlocksBase(t *testing.T) {
 		t.Fatalf("sandbox blocks %v, want the 2 it changed", got)
 	}
 	bases := f.keys("bases/")
-	if len(bases) != 5 { // 4 blocks + the image's list
+	if len(bases) != 6 { // 4 blocks + the image's list + the mark that it is used
 		t.Fatalf("base objects %v", bases)
 	}
 
