@@ -81,6 +81,13 @@ func (d hostDisk) files(t *testing.T) []string {
 func (d hostDisk) start(t *testing.T, cfg Config) (*Node, *hookRuntime, string) {
 	t.Helper()
 	rt := &hookRuntime{bindRuntime: newBindRuntime(t), live: map[string]bool{}}
+	n, log := d.startOn(t, cfg, rt, rt)
+	return n, rt, log
+}
+
+// startOn is start with r, which is rt or wraps it.
+func (d hostDisk) startOn(t *testing.T, cfg Config, r runtime.Runtime, rt *hookRuntime) (*Node, string) {
+	t.Helper()
 	if cfg.Snapshots == nil {
 		disk, err := snapshot.NewDisk(d.snaps)
 		if err != nil {
@@ -90,7 +97,7 @@ func (d hostDisk) start(t *testing.T, cfg Config) (*Node, *hookRuntime, string) 
 	}
 	var log bytes.Buffer
 	out := &switchWriter{w: &log}
-	cfg.ID, cfg.Runtime, cfg.StateDir, cfg.HibernateAfter = "n1", rt, d.state, time.Nanosecond
+	cfg.ID, cfg.Runtime, cfg.StateDir, cfg.HibernateAfter = "n1", r, d.state, time.Nanosecond
 	cfg.Logger = slog.New(slog.NewTextHandler(out, nil))
 	n := New(cfg)
 	out.w = io.Discard
@@ -98,7 +105,7 @@ func (d hostDisk) start(t *testing.T, cfg Config) (*Node, *hookRuntime, string) 
 		rt.onDestroy = nil
 		n.Close()
 	})
-	return n, rt, log.String()
+	return n, log.String()
 }
 
 type switchWriter struct{ w io.Writer }

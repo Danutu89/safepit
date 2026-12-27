@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -120,6 +121,16 @@ type fcInst struct {
 
 	roomMu   sync.Mutex
 	memFiles int // memory files that its limit has room for
+
+	// stopped: Hibernate ended the VMM, whose files are the snapshot's from
+	// then on. lost says why the sandbox is gone when what came after failed.
+	// Both guarded by Firecracker.mu.
+	stopped bool
+	lost    string
+
+	// wake: the guest is to run on the files of its snapshot (Wake). mayRun
+	// turns true before it can run.
+	wake, mayRun bool
 }
 
 // fcLayout maps a sandbox's files between host paths and the paths the VMM
@@ -823,6 +834,12 @@ func (f *Firecracker) setPaused(ctx context.Context, id string, paused bool) err
 		return err
 	}
 	defer api.close()
+	f.mu.Lock()
+	stopped := in.stopped
+	f.mu.Unlock()
+	if stopped {
+		return fmt.Errorf("runtime/firecracker: the VMM of %s ended with its hibernation", id)
+	}
 	state := "Resumed"
 	if paused {
 		state = "Paused"
@@ -953,39 +970,156 @@ func (f *Firecracker) Snapshot(ctx context.Context, id string, store snapshot.Sn
 		return nil, err
 	}
 
-	parts := map[string]string{
-		"mem":     prefix + "mem",
-		"vmstate": prefix + "vmstate",
-		"rootfs":  prefix + "rootfs",
-	}
-	uploads := []struct {
-		part string
-		path string
-	}{
-		{"mem", l.hostPath("snap.mem")},
-		{"vmstate", l.hostPath("snap.state")},
-		{"rootfs", l.hostPath("rootfs.ext4")},
-	}
-	for _, u := range uploads {
-		if err := uploadFile(ctx, store, parts[u.part], u.path); err != nil {
+	m := f.manifest(in, prefix)
+	for _, u := range snapshotFiles(l) {
+		if err := uploadFile(ctx, store, m.Parts[u.part], u.path); err != nil {
 			return nil, fmt.Errorf("runtime/firecracker: upload %s: %w", u.part, err)
 		}
-	}
-	m := &snapshot.Manifest{
-		SandboxID:          id,
-		Runtime:            f.Name(),
-		Template:           templateName(in.spec),
-		CreatedAt:          time.Now().UTC(),
-		Parts:              parts,
-		CPUTemplate:        f.CPUTemplateName(),
-		FirecrackerVersion: f.FirecrackerVersion,
-		VCPUs:              in.spec.VCPUs,
-		MemoryMiB:          in.spec.MemoryMiB,
 	}
 	if err := snapshot.PutManifest(ctx, store, prefix, m); err != nil {
 		return nil, err
 	}
 	return m, nil
+}
+
+// manifest describes the snapshot of in under prefix.
+func (f *Firecracker) manifest(in *fcInst, prefix string) *snapshot.Manifest {
+	return &snapshot.Manifest{
+		SandboxID: in.id,
+		Runtime:   f.Name(),
+		Template:  templateName(in.spec),
+		CreatedAt: time.Now().UTC(),
+		Parts: map[string]string{
+			"mem":     prefix + "mem",
+			"vmstate": prefix + "vmstate",
+			"rootfs":  prefix + "rootfs",
+		},
+		CPUTemplate:        f.CPUTemplateName(),
+		FirecrackerVersion: f.FirecrackerVersion,
+		VCPUs:              in.spec.VCPUs,
+		MemoryMiB:          in.spec.MemoryMiB,
+	}
+}
+
+// snapshotFiles are the files of a frozen VM that make its snapshot.
+func snapshotFiles(l fcLayout) []struct{ part, path string } {
+	return []struct{ part, path string }{
+		{"mem", l.hostPath("snap.mem")},
+		{"vmstate", l.hostPath("snap.state")},
+		{"rootfs", l.hostPath("rootfs.ext4")},
+	}
+}
+
+// Hibernate implements Hibernator. On a disk store on the file system of the
+// VMs, the snapshot is the files that the VMM wrote and the sandbox's own disk,
+// given to the store: nothing is copied, and the memory is written once. A VMM
+// that was broken into could still write them through what it holds open, so
+// they are the snapshot's only once it is gone: Hibernate ends it, then makes
+// them the node's. A file that can't be linked is copied, as by Snapshot.
+func (f *Firecracker) Hibernate(ctx context.Context, id string, store snapshot.SnapshotStore, prefix string) (_ *snapshot.Manifest, err error) {
+	lk, ok := store.(snapshot.Linker)
+	if !ok {
+		return f.Snapshot(ctx, id, store, prefix)
+	}
+	in, api, err := f.apiFor(id)
+	if err != nil {
+		return nil, err
+	}
+	defer api.close()
+	l := in.layout
+	defer f.roomForMemoryFile(in)()
+	defer removeSnapshot(l)
+	thaw, err := f.freeze(ctx, in, api)
+	var linked []string
+	defer func() {
+		if err != nil {
+			// The VM may run again, and its disk with it.
+			for _, key := range linked {
+				_ = store.Delete(context.WithoutCancel(ctx), key)
+			}
+			err = errors.Join(err, thaw())
+		}
+	}()
+	if err != nil {
+		return nil, err
+	}
+	m := f.manifest(in, prefix)
+	for _, u := range snapshotFiles(l) {
+		key := m.Parts[u.part]
+		err := handOver(lk, key, u.path)
+		if err == nil {
+			linked = append(linked, key)
+		} else if errors.Is(err, syscall.EXDEV) {
+			err = uploadFile(ctx, store, key, u.path)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("runtime/firecracker: hibernate %s: %w", u.part, err)
+		}
+	}
+	if err := snapshot.PutManifest(ctx, store, prefix, m); err != nil {
+		return nil, err
+	}
+	if in.proc != nil {
+		if err := in.proc.Kill(); err != nil {
+			return nil, fmt.Errorf("runtime/firecracker: hibernate: stop the VMM: %w", err)
+		}
+		_ = in.proc.Wait()
+	}
+	f.mu.Lock()
+	in.stopped = true
+	f.mu.Unlock()
+	for _, key := range linked {
+		if err := ownBlob(lk, key); err != nil {
+			f.mu.Lock()
+			in.lost = "its hibernation failed: " + err.Error()
+			f.mu.Unlock()
+			return nil, fmt.Errorf("runtime/firecracker: hibernate: %w", err)
+		}
+	}
+	return m, nil
+}
+
+// handOver gives the store a file of a sandbox's directory, the file itself.
+// Only a regular file, as openRegular: a VMM that was broken into may put a
+// symlink there, or another file between the check and the link.
+func handOver(store snapshot.Linker, key, path string) error {
+	fh, err := openRegular(path)
+	if err != nil {
+		return err
+	}
+	defer fh.Close()
+	want, err := fh.Stat()
+	if err != nil {
+		return err
+	}
+	if err := store.Link(key, path); err != nil {
+		return err
+	}
+	blob, err := store.LocalPath(key)
+	if err != nil {
+		return err
+	}
+	if got, err := os.Lstat(blob); err != nil || !os.SameFile(got, want) {
+		_ = os.Remove(blob)
+		return cmp.Or(err, fmt.Errorf("%s changed while it was handed over", path))
+	}
+	return nil
+}
+
+// ownBlob makes a blob that a VMM had the node's, which nobody else may write.
+func ownBlob(store snapshot.LocalPather, key string) error {
+	p, err := store.LocalPath(key)
+	if err != nil {
+		return err
+	}
+	return ownFile(p)
+}
+
+func ownFile(p string) error {
+	if err := os.Lchown(p, os.Getuid(), os.Getgid()); err != nil {
+		return err
+	}
+	return os.Chmod(p, 0o600)
 }
 
 // uploadFile stores a file from a sandbox's directory.
@@ -1019,6 +1153,23 @@ func openRegular(path string) (*os.File, error) {
 }
 
 func (f *Firecracker) Restore(ctx context.Context, spec Spec, store snapshot.SnapshotStore, m *snapshot.Manifest) (*Instance, error) {
+	return f.restore(ctx, spec, store, m, false)
+}
+
+// Wake implements Hibernator. On a disk store on the file system of the VMs,
+// the guest runs on the disk of its snapshot, without a copy; memory and
+// vmstate are linked as by Restore. The guest runs only once the VM is whole:
+// before that, a failure leaves the disk the node's again and the snapshot as
+// it was.
+func (f *Firecracker) Wake(ctx context.Context, spec Spec, store snapshot.SnapshotStore, m *snapshot.Manifest) (*Instance, error) {
+	return f.restore(ctx, spec, store, m, true)
+}
+
+// restore is Restore, and Wake when wake is set.
+func (f *Firecracker) restore(ctx context.Context, spec Spec, store snapshot.SnapshotStore, m *snapshot.Manifest, wake bool) (*Instance, error) {
+	_, takes := store.(snapshot.Linker)
+	takes = takes && wake
+	taken := "" // the blob that is the sandbox's disk
 	prepare := func(l fcLayout) (err error) {
 		if m == nil {
 			return errors.New("runtime/firecracker: nil manifest")
@@ -1064,9 +1215,15 @@ func (f *Firecracker) Restore(ctx context.Context, spec Spec, store snapshot.Sna
 		if err = place(stateKey, "snap.state"); err != nil {
 			return fmt.Errorf("runtime/firecracker: fetch vmstate: %w", err)
 		}
-		// The rootfs is always the sandbox's own copy.
+		// The rootfs is the sandbox's own copy, or after its own hibernation
+		// the blob itself.
 		if p, ok := localPath(rootKey); ok {
-			if err = cloneOrCopy(p, l.hostPath("rootfs.ext4")); err == nil {
+			if takes && os.Link(p, l.hostPath("rootfs.ext4")) == nil {
+				taken = p
+			} else {
+				err = cloneOrCopy(p, l.hostPath("rootfs.ext4"))
+			}
+			if err == nil {
 				// The blob may be read-only.
 				err = os.Chmod(l.hostPath("rootfs.ext4"), 0o600)
 			}
@@ -1083,7 +1240,26 @@ func (f *Firecracker) Restore(ctx context.Context, spec Spec, store snapshot.Sna
 	}
 	configure, loaded := f.restoring(nil, func() error { return nil })
 	defer loaded()
-	return f.launch(ctx, spec, prepare, configure, func(ctx context.Context) error { return f.waitGuest(ctx, spec.ID) })
+	mayRun := false
+	inst, err := f.launch(ctx, spec, prepare, func(ctx context.Context, in *fcInst, api *fcClient) error {
+		in.wake = taken != ""
+		err := configure(ctx, in, api)
+		mayRun = in.mayRun
+		return err
+	}, func(ctx context.Context) error { return f.waitGuest(ctx, spec.ID) })
+	if err == nil || taken == "" {
+		return inst, err
+	}
+	// The blob is whole only if no guest ran on it and no VMM is left to
+	// write it.
+	if _, gone := f.get(spec.ID); gone != nil && !mayRun {
+		rerr := ownFile(taken)
+		if rerr == nil {
+			return nil, err
+		}
+		err = errors.Join(err, rerr)
+	}
+	return nil, fmt.Errorf("%w: %w", ErrSnapshotUsed, err)
 }
 
 // restoring is the configure step of a sandbox that has snap.state and snap.mem
@@ -1124,11 +1300,25 @@ func (f *Firecracker) loadSnapshot(ctx context.Context, in *fcInst, api *fcClien
 		ResumeVM:      true,
 		VsockOverride: &fcVsock{UDSPath: l.vsockArg},
 	}
+	resume := func() error {
+		in.mayRun = true
+		return f.setVMState(ctx, api, "Resumed")
+	}
 	byVMM := func() error {
 		if err := disk(); err != nil {
 			return err
 		}
-		return api.put(ctx, "/snapshot/load", load)
+		if !in.wake {
+			in.mayRun = true
+			return api.put(ctx, "/snapshot/load", load)
+		}
+		// The guest runs on the disk of its snapshot: not before the load
+		// went well, so that a failed one leaves the snapshot whole.
+		load.ResumeVM = false
+		if err := api.put(ctx, "/snapshot/load", load); err != nil {
+			return err
+		}
+		return resume()
 	}
 	vmm, ok := in.proc.(*execProcess)
 	if !ok && file == nil {
@@ -1186,7 +1376,7 @@ func (f *Firecracker) loadSnapshot(ctx context.Context, in *fcInst, api *fcClien
 	if err := disk(); err != nil {
 		return err
 	}
-	return f.setVMState(ctx, api, "Resumed")
+	return resume()
 }
 
 // fillsMemory says with which pages the node fills the memory of a VM from this

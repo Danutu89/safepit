@@ -27,6 +27,16 @@ func (s *countStore) Put(ctx context.Context, key string, r io.Reader) (int64, e
 	return n, err
 }
 
+// Link and LocalPath let a runtime give the store its files, which writes
+// nothing.
+func (s *countStore) Link(key, path string) error {
+	return s.SnapshotStore.(snapshot.Linker).Link(key, path)
+}
+
+func (s *countStore) LocalPath(key string) (string, error) {
+	return s.SnapshotStore.(snapshot.LocalPather).LocalPath(key)
+}
+
 func (s *countStore) List(ctx context.Context, prefix string) ([]snapshot.Info, error) {
 	in, err := s.SnapshotStore.List(ctx, prefix)
 	s.lists.Add(1)
@@ -41,7 +51,7 @@ func (s *countStore) List(ctx context.Context, prefix string) ([]snapshot.Info, 
 // cheaper, raise one only with the reason in the commit.
 func TestNodeBudget(t *testing.T) {
 	const data = 1 << 20 // what a snapshot of the test's sandbox holds
-	n, rt := newHookNode(t, Config{HibernateAfter: time.Nanosecond})
+	n, rt := newMoveNode(t, Config{HibernateAfter: time.Nanosecond})
 	st := &countStore{SnapshotStore: n.cfg.Snapshots}
 	n.cfg.Snapshots = st
 	rt.onSnapshot = func(ctx context.Context, id, prefix string) error {
@@ -86,7 +96,13 @@ func TestNodeBudget(t *testing.T) {
 		}},
 		{"fork", 3, 1, 1, 1, func() error { _, err := n.Fork(ctx, "sb1", "sb2"); return err }},
 		{"second fork", 3, 1, 1, 1, func() error { _, err := n.Fork(ctx, "sb1", "sb3"); return err }},
-		{"hibernate", 3, 1, 0, 0, func() error { hibernate(t, n, "sb1"); return nil }},
+		// The runtime gives the store the sandbox's own files: the node
+		// writes the manifest.
+		{"hibernate", 1, 0, 0, 0, func() error {
+			rt.writeDisk(t, "sb1", strings.Repeat("x", data))
+			hibernate(t, n, "sb1")
+			return nil
+		}},
 		{"wake", 0, 0, 0, 1, func() error { _, err := n.Resume(ctx, "sb1"); return err }},
 		{"destroy", 0, 0, 1, 0, func() error { return n.Destroy(ctx, "sb1") }},
 	}
