@@ -69,19 +69,20 @@ These are single runs on shared CI machines, timed in whole seconds for `sp code
 
 A Firecracker sandbox's disk is a sparse file that only grew: what the guest deleted stayed in it. A real `navi` sandbox after 22 h held 26 GB on the host, 10.45 GB of it Docker build cache. After a prune the guest used 16 GB, and the host had got nothing back. The node now asks the guest for a trim every hour and before a pause ([how](ARCHITECTURE.md#giving-disk-space-back)), and the Docker templates limit the build cache to 5 GB.
 
-`TestRealFirecrackerTrimGivesTheDiskBack` writes 400 MiB of random data, deletes it together with some files of the template, and trims. One run in the server job of CI (x86_64, nested KVM, ext4), the disk file on the host:
+`TestRealFirecrackerTrimGivesTheDiskBack` writes 400 MiB of random data, deletes it together with some files of the template, and trims. Two runs in the server job of CI (x86_64, nested KVM, ext4), the disk file on the host:
 
 | | booted, 40 GiB disk | restored from the template's snapshot, 4 GiB disk |
 |---|---|---|
 | new | 200 MiB | 194 MiB |
-| 400 MiB written | 622 MiB | 614 MiB |
-| deleted: before, all that the host ever got | 623 MiB | 614 MiB |
+| 400 MiB written | 622–623 MiB | 614 MiB |
+| deleted: where it stayed before | 623 MiB | 614 MiB |
 | after a trim | 222 MiB | 213 MiB |
-| time of that trim | 51.8 ms | 48.2 ms |
-| time of the first trim, of the whole free space | 22.7 ms | 2.9 ms |
-| time of a trim with nothing new | 0.5 ms | 1.8 ms |
+| a fork's own file, before and after the trim | 616, 214 MiB | 614, 213 MiB |
+| time of that trim | 52, 36 ms | 48, 21 ms |
+| time of the first trim, of the whole free space | 23, 37 ms | 3, 5 ms |
+| time of a trim with nothing new | 0.5, 0.7 ms | 1.8, 0.5 ms |
 
-The other scenarios of `safepit-bench` (`life`, `fork`, `hibernate`) stayed the same or within the noise against `main`. A trim of tens of GB that a sandbox deleted over a day has not been timed; it is limited to 30 seconds, and the next one goes on from there.
+The first fork in this test takes 4 to 7 s with or without a trim before it, and the next one about 0.4 s; why was not looked into. A trim of tens of GB that a sandbox deleted over a day has not been timed; it is limited to 30 seconds, and the next one goes on from there.
 
 ### S3 snapshots as block lists
 
