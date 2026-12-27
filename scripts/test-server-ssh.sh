@@ -36,6 +36,7 @@ started=$(date +%s)
 id=$(sp code --timeout 20m)
 trap 'sp rm "$id" >/dev/null 2>&1 || true' EXIT
 echo "sandbox $id, after $(($(date +%s) - started)) s"
+sh scripts/test-reattach-probe.sh "$id"; exit 1 # TEMPORARY
 
 # As T3 Code connects.
 on() { ssh -o BatchMode=yes -o ConnectTimeout=10 "$id.safepit" "$@"; }
