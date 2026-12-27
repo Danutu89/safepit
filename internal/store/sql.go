@@ -664,6 +664,10 @@ ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS idle_delete_sec INTEGER NOT NULL 
 // Migration 10: keys bound to one sandbox, made with another key.
 const boundKeyIndex = "CREATE INDEX IF NOT EXISTS api_keys_sandbox ON api_keys (sandbox_id) WHERE sandbox_id <> ''"
 
+// Migration 15: PruneHistory asks whether a destroyed sandbox has forks, and so
+// does the foreign key on Postgres.
+const parentIndex = "CREATE INDEX IF NOT EXISTS sandboxes_parent ON sandboxes (parent_id) WHERE parent_id IS NOT NULL"
+
 func migrationsFor(pg bool) []migration {
 	if pg {
 		return []migration{
@@ -681,6 +685,7 @@ func migrationsFor(pg bool) []migration {
 			{version: 12, sql: "ALTER TABLE secrets ADD COLUMN IF NOT EXISTS config TEXT NOT NULL DEFAULT ''"},
 			{version: 13, sql: "ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS state_reason TEXT NOT NULL DEFAULT ''"},
 			{version: 14, sql: "ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS agent_auth TEXT NOT NULL DEFAULT ''; " + authProfilesSchema(pg)},
+			{version: 15, sql: parentIndex},
 		}
 	}
 	return []migration{
@@ -698,6 +703,7 @@ func migrationsFor(pg bool) []migration {
 		{version: 12, sql: "ALTER TABLE secrets ADD COLUMN config TEXT NOT NULL DEFAULT ''"},
 		{version: 13, sql: "ALTER TABLE sandboxes ADD COLUMN state_reason TEXT NOT NULL DEFAULT ''"},
 		{version: 14, sql: "ALTER TABLE sandboxes ADD COLUMN agent_auth TEXT NOT NULL DEFAULT ''; " + authProfilesSchema(pg)},
+		{version: 15, sql: parentIndex},
 	}
 }
 

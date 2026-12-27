@@ -86,6 +86,7 @@ Limits on storage that used to grow for as long as a server ran. Nothing here de
 | --- | --- | --- |
 | S3 restore cache (`<data-dir>/snapshot-cache`) | A tenth of its disk, by occupied blocks; least recently used first | `cache_max_bytes=` in `--snapshots`, `0` = no limit |
 | Template images in an S3 store (`bases/`) | None by itself; an operator deletes the unused ones | [`sp snapshots prune-images`](CONFIGURATION.md#unused-template-images-on-s3) |
+| Usage events and records of destroyed sandboxes | None by default | [`--history-retention`](CONFIGURATION.md#security-limits-ha-and-tls) |
 
 ### Small files in gVisor
 

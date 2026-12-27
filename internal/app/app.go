@@ -47,6 +47,9 @@ type Config struct {
 	PreviewSecret string
 	// ReaperInterval is how often the timeout_sec reaper runs (default 30s).
 	ReaperInterval time.Duration
+	// HistoryRetention is how long usage events and the rows of destroyed
+	// sandboxes are kept (0 = for ever); at least minHistoryRetention.
+	HistoryRetention time.Duration
 	// TunnelKeyCheck is how often an open TCP tunnel checks its API key
 	// (default 30s).
 	TunnelKeyCheck time.Duration
@@ -511,6 +514,7 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 		PolicyKey:            policyKey,
 		PreviewSecret:        secret,
 		ReaperInterval:       cfg.ReaperInterval,
+		HistoryRetention:     cfg.HistoryRetention,
 		TunnelKeyCheck:       cfg.TunnelKeyCheck,
 		RateLimit:            cfg.RateLimit,
 		RateBurst:            cfg.RateBurst,

@@ -70,6 +70,9 @@ type Config struct {
 	// ReaperInterval is how often expired (timeout_sec) sandboxes are
 	// destroyed. 0 = default 30s; negative disables the reaper.
 	ReaperInterval time.Duration
+	// HistoryRetention is how long usage events and the rows of destroyed
+	// sandboxes are kept (0 = for ever). What is older is deleted.
+	HistoryRetention time.Duration
 	// TunnelKeyCheck is how often an open TCP tunnel checks that its API key
 	// was not revoked (0 = 30s).
 	TunnelKeyCheck time.Duration
@@ -114,6 +117,9 @@ type Server struct {
 	authKey       string               // seals the sessions of agents (auth_profiles.go)
 	savingAuth    atomic.Bool
 	authSavedAt   time.Time // only for the reaper
+
+	pruningHistory  atomic.Bool
+	historyPrunedAt time.Time // only for the reaper
 
 	// HA (cluster.go)
 	ha            bool

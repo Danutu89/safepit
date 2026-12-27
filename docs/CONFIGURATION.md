@@ -94,6 +94,7 @@ Good to know:
 | `--node-token-ttl` | `168h` | Rotate node tokens older than this (`0` = off; see [TOKENS.md](TOKENS.md)) |
 | `--preview-secret` | `$SAFEPIT_PREVIEW_SECRET` | HMAC secret for token-gated preview links (`preview_auth: "token"`) |
 | `--reaper-interval` | `30s` | How often expired sandboxes (`timeout_sec`) are deleted (`0` = default) |
+| `--history-retention` | `0` (keep everything) | Delete usage events and records of destroyed sandboxes older than this |
 | `--rate-limit` | `0` (off) | Per-API-key request limit in requests per second |
 | `--rate-burst` | `ceil(rate)` | Per-API-key burst size (`429` + `Retry-After` above limit) |
 | `--max-sandboxes-per-owner` | `0` (unlimited) | Maximum live sandboxes per owner (`429` on create or fork above limit) |
@@ -107,6 +108,12 @@ Good to know:
 | `--acme-email`, `--acme-directory` | empty (Let's Encrypt prod) | ACME account email and directory URL |
 
 If `--preview-secret` is unset, the gateway generates one once in `<data-dir>/preview-secret` (`0600`) and never logs it.
+
+**`--history-retention`:** The database keeps every usage event (`usage_events`) and the record of every destroyed sandbox until you set this. They may be somebody's billing record, and deleting them cannot be undone: export what you need first. The value is a duration such as `2160h` (90 days), at least `24h`.
+
+- The gateway deletes once an hour, 500 rows at a time, and leaves the database to other requests between steps. With `--ha`, only the leader does it.
+- It covers the usage events of sandboxes that still run. The record of a destroyed sandbox stays while a fork of it has one.
+- SQLite uses the freed space again, so the file stops growing, but it does not shrink. To shrink it once, stop the server and run `sqlite3 <data-dir>/safepit.db VACUUM`. On Postgres, autovacuum makes the space reusable.
 
 Without `--ha`, rate limiting runs in memory. With `--ha`, replicas share a rate-limit window in the SQL store.
 
@@ -138,6 +145,7 @@ Use `0` explicitly to disable a timer or limit. Any negative value exits `1` (fo
 | `--node-token-ttl` | Node tokens are not rotated |
 | `--max-sandboxes-per-owner` | Unlimited |
 | `--reaper-interval` | Default (`30s`); the reaper cannot be turned off |
+| `--history-retention` | Keep the history of usage and destroyed sandboxes for ever |
 | `--shutdown-timeout` | Do not wait for in-flight requests |
 | `--capacity` (also `sp join`) | Unlimited on this node |
 | `--idle-timeout` (also `sp join`) | Never auto-pause idle sandboxes (except keys with `--idle-pause`) |
