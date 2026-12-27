@@ -108,6 +108,12 @@ func main() {
 		}
 	}
 
+	if inVM {
+		if err := guest.LockProgram(); err != nil {
+			log.Warn("a sandbox that runs out of memory may not answer", "err", err)
+		}
+	}
+
 	srv, err := guest.New(cfg)
 	if err != nil {
 		log.Error("init", "err", err)

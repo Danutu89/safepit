@@ -10,8 +10,7 @@ import (
 )
 
 // The output of a background process goes straight into a file, which the
-// process may outlive the agent's interest in and which in a VM is on a tmpfs:
-// it takes memory. logLimits bounds it.
+// process may outlive the agent's interest in. logLimits bounds it.
 type logLimits struct {
 	// size is what one log may take. Above it, the older output goes and the
 	// last keep bytes stay.

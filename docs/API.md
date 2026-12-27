@@ -390,7 +390,7 @@ Event types are `stdout`, `stderr`, `error` (failed to start or timed out), and 
 
 #### Background processes and cleanup
 
-Set `"background": true` to launch a detached process group and return immediately with its PID: `{"exit_code": 0, "stdout": "", "stderr": "", "pid": 4242, "duration_ms": 0}` (`exit_code` is not final yet; check `procs`). If it fails to start, `pid` is omitted, `exit_code` is `-1`, and `error` explains why. Output goes to `proc-<pid>.log` in the guest-agent state directory (a temporary directory, on a tmpfs in a VM). A log above 8 MiB keeps its last 4 MiB, after a line that says so. Logs of the last 16 finished processes stay, and every log for at least a minute after its process ends; `procs` keeps listing the others. Redirect output to a file of your own to keep all of it. Running background processes prevent auto-pause.
+Set `"background": true` to launch a detached process group and return immediately with its PID: `{"exit_code": 0, "stdout": "", "stderr": "", "pid": 4242, "duration_ms": 0}` (`exit_code` is not final yet; check `procs`). If it fails to start, `pid` is omitted, `exit_code` is `-1`, and `error` explains why. Output goes to `proc-<pid>.log` in the guest-agent state directory (a temporary directory). A log above 8 MiB keeps its last 4 MiB, after a line that says so. Logs of the last 16 finished processes stay, and every log for at least a minute after its process ends; `procs` keeps listing the others. Redirect output to a file of your own to keep all of it. Running background processes prevent auto-pause.
 
 | Method | Path | What it returns |
 | --- | --- | --- |
