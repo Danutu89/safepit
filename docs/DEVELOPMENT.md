@@ -166,7 +166,7 @@ CI runs these jobs when their paths change:
 
 The live server job caches `base` and `coding-agent` rootfs images on branches and rebuilds them on release tags. `scripts/test-server-ssh.sh` verifies `install-cli.sh --server`, `sp code`, SSH as `dev`, coding agents, the T3 Code server, and egress allowlist checks.
 
-GitHub macOS runners can wait 15 minutes or more to start, so neither pull requests nor releases wait for one. `ci.yml` vets for macOS, and `.github/workflows/macos.yml` runs `make test-race` on `macos-15` after merges to `main`. Check its last run before cutting a release, or trigger it on a branch for macOS-specific changes:
+GitHub gives up on a macOS job after about 15 minutes without a free runner, so no pull request, merge, or release waits for one. `ci.yml` vets the Go code for macOS whenever it changes, and `.github/workflows/macos.yml` runs `make test-race` on `macos-15` every Monday. Run it by hand before cutting a release, and on a branch with macOS-specific changes:
 
 ```bash
 gh workflow run macos.yml --ref <branch>
