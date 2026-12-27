@@ -171,7 +171,15 @@ A [wake ahead](API.md#wake) takes the wake out of the first call when the client
 | MCP `tools/call`, paused for being idle, after `initialize` | 334–337 | 15–25 |
 | exec, hibernated, after `POST /wake` | 344–346 | 10–35 |
 
-The call keeps only what is left of the wake when it arrives: nothing when the model takes longer than the wake, which the baseline above puts at 94.5 ms on gVisor and 160 ms with 100 MB of data. Firecracker and gVisor themselves were not measured with it (🟡).
+On real Firecracker, `scripts/test-server-perf.sh` measures `sp exec <id> -- true` on the server that `selfhost.sh` installed, with `POST /wake` sent 500 ms before. CI ran it on an x86_64 runner with 4 CPUs, 16 GB, and kernel 7.0.0-1020-azure. Medians of 3:
+
+| `sp exec true`, ms | without | with a wake ahead |
+|---|---|---|
+| running (the floor: mostly the SSH connection of `sp`) | 274 | |
+| paused for being idle | 296 | 276 |
+| hibernated | 394 | 276 |
+
+With a wake ahead, both come down to the floor: the wake had ended before the command arrived. The call keeps only what is left of the wake when it arrives, so a model slower than the wake hides it entirely. gVisor was not measured with it (🟡).
 
 ### Requests that do not touch the sandbox
 
