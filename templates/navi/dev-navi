@@ -19,6 +19,10 @@
 # ~/.navi/.safepit-sandbox-id. A sandbox with another ID (a fork) refuses to
 # reuse the old pairing; a fresh NAVI_PAIR_CODE clears the old state and pairs
 # this sandbox. Without a code the sandbox boots normally for manual use.
+#
+# Screen: Navi's browser is a Chrome with a window, and the runner starts it only
+# where it finds a DISPLAY. A virtual one runs beside the runner, for as long as
+# the runner does. Nothing shows it: Navi takes its pictures from Chrome.
 set -euo pipefail
 umask 077
 
@@ -169,12 +173,28 @@ start_supervisor() {
   die "the Navi runner did not start; see $logfile"
 }
 
+# keep_screen runs the virtual screen until it gets a TERM. It starts again one
+# that died: the runner keeps the DISPLAY it was started with.
+keep_screen() {
+  local x=""
+  trap 'kill "$x" 2>/dev/null || true; wait "$x" 2>/dev/null || true; exit 0' TERM INT
+  while true; do
+    Xvfb "$DISPLAY" -screen 0 1440x900x24 -nolisten tcp -noreset >"$navi_dir/screen.log" 2>&1 &
+    x=$!
+    wait "$x" || true
+    sleep 1 &
+    x=$!
+    wait "$x" || true
+  done
+}
+
 case "${1:-}" in
   supervise)
     ensure_home
     printf '%s\n' "$$" > "$pidfile"
     child=""
     watcher=""
+    screen=""
     on_term() {
       trap - TERM INT
       if [ -n "$watcher" ]; then kill "$watcher" 2>/dev/null || true; fi
@@ -182,10 +202,20 @@ case "${1:-}" in
         kill -TERM "$child" 2>/dev/null || true
         wait "$child" 2>/dev/null || true
       fi
+      # After the runner: its Chrome saves its profile while the screen is there.
+      if [ -n "$screen" ]; then
+        kill -TERM "$screen" 2>/dev/null || true
+        wait "$screen" 2>/dev/null || true
+      fi
       rm -f "$pidfile"
       exit 0
     }
     trap on_term TERM INT
+    if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v Xvfb >/dev/null 2>&1; then
+      export DISPLAY=:1
+      keep_screen &
+      screen=$!
+    fi
     while true; do
       : > "$startfile"
       env -u NAVI_PAIR_CODE navi-runner serve >>"$logfile" 2>&1 &

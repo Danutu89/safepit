@@ -25,6 +25,7 @@ RUN apt-get update \
       build-essential \
       ca-certificates \
       curl \
+      ffmpeg \
       fonts-liberation \
       fonts-noto-color-emoji \
       git \
@@ -48,12 +49,17 @@ RUN apt-get update \
       ripgrep \
       socat \
       sudo \
+      tigervnc-standalone-server \
       unzip \
+      xauth \
       xdg-utils \
+      xvfb \
   && rm -rf /var/lib/apt/lists/* \
   && rm -f /etc/ssh/ssh_host_*
 
 # Google Chrome, for Navi's browser tools. Its apt repository has both arches.
+# Its window needs a screen: xvfb, which dev-navi starts. Xvnc, xauth and ffmpeg
+# are for the runner itself: the screen on which you log in to a site from Navi.
 RUN install -d /etc/apt/keyrings \
  && curl -fsSL -o /etc/apt/keyrings/google.asc https://dl.google.com/linux/linux_signing_key.pub \
  && echo "deb [arch=${GUEST_ARCH} signed-by=/etc/apt/keyrings/google.asc] https://dl.google.com/linux/chrome/deb/ stable main" \
@@ -212,7 +218,7 @@ RUN chmod 0755 /usr/local/lib/safepit/vendor-agents \
 # Every tool, for dev in a login shell with nothing else set, and no host key
 # of the build: dev-ssh makes one per sandbox at its first start.
 RUN setpriv --reuid dev --regid dev --init-groups env -i HOME=/home/dev USER=dev LOGNAME=dev \
-      sh -lc 'for a in codex gemini opencode bun gh navi-runner dev-navi docker google-chrome-stable; do command -v "$a" >/dev/null || { echo "$a is not on dev PATH" >&2; exit 1; }; done' \
+      sh -lc 'for a in codex gemini opencode bun gh navi-runner dev-navi docker google-chrome-stable Xvfb Xvnc xauth ffmpeg; do command -v "$a" >/dev/null || { echo "$a is not on dev PATH" >&2; exit 1; }; done' \
  && ! ls /etc/ssh/ssh_host_* /etc/ssh/dev-ssh 2>/dev/null
 
 COPY bin/guest-agent-linux-${GUEST_ARCH} /sbin/guest-agent

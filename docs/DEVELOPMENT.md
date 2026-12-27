@@ -162,6 +162,7 @@ CI runs these jobs when their paths change:
 | Container image | Builds and tests `amd64` and `arm64` images (QEMU for `arm64`) |
 | A server with coding-agent | Installs a live Ubuntu 24.04 `amd64` Firecracker server via `selfhost.sh` and runs `scripts/test-server-ssh.sh` |
 | Template t3os | Builds `templates/t3os` when it changes, never for a release, and runs `scripts/test-server-t3os.sh` on `amd64` Firecracker |
+| Template navi | Builds `templates/navi` when it changes, never for a release, and runs `scripts/test-server-navi.sh` on `amd64` Firecracker (a stand-in for the runner, the screen, Chrome, Docker) |
 
 The live server job caches `base` and `coding-agent` rootfs images on branches and rebuilds them on release tags. `scripts/test-server-ssh.sh` verifies `install-cli.sh --server`, `sp code`, SSH as `dev`, coding agents, the T3 Code server, and egress allowlist checks.
 
