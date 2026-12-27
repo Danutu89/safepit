@@ -75,8 +75,14 @@ func TestRealFirecrackerRunningSurvivesItsNode(t *testing.T) {
 	if _, err := exec.LookPath("jailer"); err != nil || os.Geteuid() != 0 {
 		t.Skip("needs root and the jailer in PATH")
 	}
+	// The proxy masks a credential's value in what a server answers, so the
+	// server says whether it got it instead of repeating it.
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, "upstream saw "+r.Header.Get("X-Key"))
+		if r.Header.Get("X-Key") == "injected" {
+			io.WriteString(w, "upstream got the key")
+		} else {
+			io.WriteString(w, "upstream got no key")
+		}
 	}))
 	defer up.Close()
 	for _, how := range []string{"kill -9", "Close"} {
@@ -110,7 +116,7 @@ func TestRealFirecrackerRunningSurvivesItsNode(t *testing.T) {
 			}
 			guestSays(t, e, `cat /root/note; echo "$RESTART_ENV"`, "kept\nfrom the record\n")
 			guestSays(t, e, `for p in /proc/[0-9]*; do tr '\0' ' ' < $p/cmdline; echo; done | grep -c "[s]leep 4343"`, "1\n")
-			guestSays(t, e, "export http_proxy=http://127.0.0.1:3128; wget -qO- "+up.URL+" 2>/dev/null || curl -s --noproxy '' "+up.URL, "upstream saw injected")
+			guestSays(t, e, "export http_proxy=http://127.0.0.1:3128; wget -qO- "+up.URL+" 2>/dev/null || curl -s --noproxy '' "+up.URL, "upstream got the key")
 			guestSays(t, e, "export http_proxy=http://127.0.0.1:3128; { wget -qO- http://example.com 2>&1 || curl -s -o /dev/null -w '%{http_code}' http://example.com; } | grep -c 403", "1\n")
 			// The guest read its CA at the start: the proxy has the same one.
 			guestSays(t, e, `cat "$SAFEPIT_CA_CERT"`, string(e.proxy.CACertPEM()))
