@@ -106,6 +106,8 @@ type fakeS3 struct {
 	putDelay    time.Duration
 	// discard keeps no bytes: objects are empty (for measuring uploads).
 	discard bool
+	// hook runs before each request is served.
+	hook func(method, key string)
 }
 
 func fakeETag(data []byte) string { return fmt.Sprintf(`"%x"`, sha256.Sum256(data)) }
@@ -181,6 +183,12 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !ok || bucket != f.bucket {
 		http.NotFound(w, r)
 		return
+	}
+	f.mu.Lock()
+	hook := f.hook
+	f.mu.Unlock()
+	if hook != nil {
+		hook(r.Method, key)
 	}
 	q := r.URL.Query()
 	switch {

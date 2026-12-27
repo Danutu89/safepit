@@ -38,6 +38,23 @@ Run `sp server -h` or `sp join -h` to print the current flags for your binary.
 
 **`--snapshots`:** Accepts `disk:<dir>` or `s3://bucket/prefix?endpoint=https://…&region=us-east-1&path_style=true`. S3 reads `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and defaults to path-style URLs for MinIO. Objects larger than `PartSize` (64 MiB) use multipart upload. Restores keep an LRU cache in `<data-dir>/snapshot-cache`. It takes up to a tenth of the disk that `<data-dir>` is on; set another limit in bytes with `cache_max_bytes=` in the URL (`0` = no limit). The limit counts the space the files occupy, not their holes.
 
+#### Unused template images on S3
+
+The nodes keep one copy of each template image under `bases/` in the bucket, and every new version of a template adds one. List them, and delete those that no snapshot uses:
+
+```bash
+sp snapshots prune-images --snapshots 's3://bucket/prefix?endpoint=https://…&region=…'
+sp snapshots prune-images --snapshots 's3://bucket/prefix?endpoint=https://…&region=…' --delete
+```
+
+- An image goes only when no snapshot of any sandbox names it and no node used it for `--older-than` (default `168h`, at least `24h`).
+- One snapshot list that cannot be read stops the command before it deletes anything.
+- Nodes may keep running and taking snapshots. A node that needs a deleted image later uploads it again.
+- Every node that writes to the bucket must run a version that has this command. Builds of `main` from between block lists and this command use `bases/` without marking it, so the command cannot see them. No release has that gap.
+- The endpoint must show a write to every read that starts after it, as AWS S3 and MinIO do.
+
+Nothing runs this automatically, because no node can tell whether an older one still writes to the bucket.
+
 ### Node, runtime, and egress
 
 These flags apply to `sp server` (`--role=all` or `node`) and `sp join`:

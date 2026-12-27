@@ -53,6 +53,8 @@ func main() {
 		err = cmdSecret(os.Args[2:])
 	case "node":
 		err = cmdNode(os.Args[2:])
+	case "snapshots":
+		err = cmdSnapshots(os.Args[2:])
 	case "doctor":
 		err = cmdDoctor(os.Args[2:])
 	case "login":
@@ -137,6 +139,7 @@ Usage:
   sp token create|ls|revoke      manage join tokens in the local store
   sp node ls|rotate|revoke       manage node tokens in the local store
   sp node stop-sandboxes         stop the VMs a stopped node left running
+  sp snapshots prune-images      remove unused template images from an S3 snapshot store
   sp doctor [flags]              check this host for a production runtime
   sp connect <user@server>       link this computer to your server: key and SSH, once
   sp code [flags]                create a sandbox for Claude Code, Codex and editors over SSH
