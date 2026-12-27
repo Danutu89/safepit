@@ -43,7 +43,7 @@ id=$(sp create --template navi --allow '*' -e NAVI_PAIR_CODE=<CODE>)
 
 ### Always online
 
-While the runner is up, the sandbox counts as busy, so idle limits (`--idle-timeout`, `--idle-pause`, `--idle-delete`) never pause or delete it. After `dev-navi stop` they apply again. A lifetime (`--timeout`, or `--max-ttl` of the key) still ends it, and so does a restart of the Safepit server or its machine.
+While the runner is up, the sandbox counts as busy, so idle limits (`--idle-timeout`, `--idle-pause`, `--idle-delete`) never pause or delete it. After `dev-navi stop` they apply again, counted from then. A lifetime (`--timeout`, or `--max-ttl` of the key) still ends it, and so does a restart of the Safepit server or its machine.
 
 ### The screen of the browser
 
@@ -68,9 +68,12 @@ Run as `dev` (or `sp exec` as root, which switches to `dev`):
 ```bash
 dev-navi status
 dev-navi logs 100
+dev-navi restart
 dev-navi stop
 dev-navi start
 ```
+
+`dev-navi restart` also works from a turn that runs in this sandbox: the turns go on after it. `dev-navi stop` there ends the turn that asked for it, so nothing is left to start the runner again.
 
 ## Network and keys
 
