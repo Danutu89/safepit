@@ -117,6 +117,9 @@ func (f *Firecracker) warmKey(spec Spec) (string, error) {
 		return "", err
 	}
 	from += " " + f.bootArgs("", true) + " " + string(drive)
+	if b := f.balloon(); b != nil {
+		from += fmt.Sprintf(" %+v", b)
+	}
 	return shortHash(asked) + "-" + shortHash(from), nil
 }
 

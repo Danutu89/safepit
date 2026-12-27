@@ -107,13 +107,14 @@ Guest connections to port `P` arrive on `<uds_path>_P`. Runtimes implementing `r
 
 Each Firecracker sandbox is its own VMM process with no `network-interfaces`. A small standard-library client talks to Firecracker's HTTP API over `<dir>/api.sock`.
 
-A cold boot configures five endpoints in order:
+A cold boot configures these endpoints in order:
 
 1. `PUT /machine-config` sets `vcpu_count`, `mem_size_mib`, `cpu_template`, and `huge_pages: Transparent` on Firecracker 1.17+. Huge pages reduce guest page faults from 4 KiB to 2 MiB.
 2. `PUT /boot-source` configures the kernel and command line: `console=ttyS0 quiet reboot=k panic=1 init=/sbin/guest-agent safepit.hostname=<id> safepit.resize=1`, plus `pci=off i8042.noaux i8042.nomux i8042.dumbkbd swiotlb=noforce` on amd64. These replace Firecracker's default command line, so the node takes back what it needs from it: without the `i8042` flags an x86 guest waits half a second for a keyboard that never answers, and without `swiotlb=noforce` a VM over 4 GiB reserves 64 MiB of bounce buffers that its virtio devices never use. Firecracker's `8250.nr_uarts=0` stays out, because the serial port carries kernel errors.
 3. `PUT /drives/rootfs` attaches a per-sandbox copy of `<TemplatesDir>/<template>/rootfs.ext4`, truncated to `DiskMiB` (default 4096). On Firecracker 1.17+ it also sets `discard: true` with `io_engine: "Sync"`, so the guest can [give disk space back](#giving-disk-space-back). An older Firecracker refuses the field, so it is left out there.
 4. `PUT /vsock` sets `guest_cid: 3` and `uds_path`.
-5. `PUT /actions` (`InstanceStart`) boots the VM, and `Create` waits for `GET /healthz` on port `10000`.
+5. `PUT /balloon` turns on `free_page_reporting`, on Firecracker 1.17+, so the guest can [give memory back](#giving-memory-back). The balloon stays empty (`amount_mib: 0`).
+6. `PUT /actions` (`InstanceStart`) boots the VM, and `Create` waits for `GET /healthz` on port `10000`.
 
 Most creates do not cold-boot; they restore a template snapshot instead.
 
@@ -147,7 +148,7 @@ A restored VM cannot run anything until it gets an identity. The node calls `POS
 
 Two sandboxes from the same template snapshot share only what the kernel and PID 1 chose at boot: kernel KASLR, the guest-agent's address layout, and internal agent filenames. Processes started in the sandbox get fresh layouts. None of this weakens isolation because guest root can already inspect its own VM, and the VM is the boundary.
 
-Snapshots are cached in `<data-dir>/vms/.templates`. The cache key includes template, kernel, rootfs, Firecracker version, CPU template, host CPU and kernel, vCPUs, memory, disk size, and the settings of the drive (a snapshot keeps the drive it was made with), so changing any input builds a new snapshot. The default size warms at startup. Another size warms after its first sandbox has booted, so the snapshot VM never competes with the boot someone is waiting for. The node builds one snapshot at a time and keeps up to 8; once all 8 are in use, a size needs a second create to replace the least recently used one, so a size requested once cannot push out a snapshot that others use.
+Snapshots are cached in `<data-dir>/vms/.templates`. The cache key includes template, kernel, rootfs, Firecracker version, CPU template, host CPU and kernel, vCPUs, memory, disk size, and the settings of the drive and the balloon (a snapshot keeps the devices it was made with), so changing any input builds a new snapshot. The default size warms at startup. Another size warms after its first sandbox has booted, so the snapshot VM never competes with the boot someone is waiting for. The node builds one snapshot at a time and keeps up to 8; once all 8 are in use, a size needs a second create to replace the least recently used one, so a size requested once cannot push out a snapshot that others use.
 
 What limits a snapshot is what it costs, not the memory a VM is configured with. The memory file holds only the pages in use after boot (about 200 MiB for an 8 GiB VM), and every restore waits until all of it is loaded. A snapshot holding more than 1 GiB is discarded and that size boots instead; on an x86_64 CI runner a 32 GiB VM kept a snapshot of 593 MiB, while a 48 GiB VM, with about 1 GiB in use after boot (the kernel keeps 64 bytes for every 4 KiB page), booted. The snapshot VM runs on top of what the node counts, so the node first checks that the machine has twice the expected memory free, and twice the expected files plus 4 GiB free on disk. If not, it skips the snapshot without counting a failure and tries again on a later create.
 
@@ -170,6 +171,20 @@ A sandbox's disk is a sparse file that grows as the guest writes. Deleting files
 - **Older sandboxes:** a VM keeps the drive it was made with, through hibernation and forks. One made without `discard`, or from a template whose guest-agent has no trim, answers so once and is not asked again. `sp rebuild` moves it to a new VM, once an image with the current guest-agent is installed.
 
 The space goes back to the file system that holds the data directory. On the [data volume](INSTALL.md#data-volume) that is the XFS volume, whose own image keeps its size on the host's disk.
+
+#### Giving memory back
+
+Memory that a guest touched once used to stay with its VMM until the VM ended, also when nothing in the guest used it any more. Now the guest's kernel reports what is free (free page reporting), and Firecracker gives it back to the host (`internal/runtime/balloon.go`).
+
+- **When:** all the time while the VM runs. About every 2 seconds the kernel reports a part of the free stretches it has not reported yet, so a few GiB take some seconds. It reports only free stretches of 2 MiB and more (4 KiB pages): memory that is free in smaller pieces stays with the VMM.
+- **Not free:** files that the guest keeps in its page cache. They stay until the guest needs the memory for something else.
+- **Using it again:** the memory is an ordinary page fault on the host and reads as zeros.
+- **After a restore:** the node fills the memory and unregisters it from userfaultfd before the guest runs, so nothing waits for the node when a page goes back. Where the VMM maps the memory file itself, Firecracker puts empty memory over the part that goes back. Each such part can split the mapping, and Firecracker ends at `vm.max_map_count` mappings (65530 by default). With stretches of 2 MiB, only a VM with more than 100 GiB could get there. A guest that makes its kernel report smaller pieces ends only its own VM.
+- **Snapshots:** memory that went back is a hole in the memory file. Hibernation, wakes, and forks have less to write and to load.
+- **Limits:** `memory.max` of the VMM's cgroup stays what it was. Do not plan with the memory that comes back: a sandbox may take all of its memory again at any time.
+- **Older sandboxes:** a VM keeps the devices it was made with, through hibernation and forks. `sp rebuild` moves it to a new VM.
+
+It needs Firecracker 1.17+ and a guest kernel with `CONFIG_VIRTIO_BALLOON` and `CONFIG_PAGE_REPORTING`; the kernel that `selfhost.sh` installs has both. A VM without them runs as before. Firecracker's [documentation](https://github.com/firecracker-microvm/firecracker/blob/v1.19.0/docs/ballooning.md) marks only free page *hinting* as a developer preview, which Safepit does not use. The changelog of 1.14, which added both, still calls reporting one. `--no-free-page-reporting` turns it off for new VMs.
 
 #### Firecracker snapshot internals (v1.16+)
 

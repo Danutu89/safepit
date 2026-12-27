@@ -1,0 +1,247 @@
+//go:build linux
+
+package runtime
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Danutu89/safepit/internal/guest"
+	"github.com/Danutu89/safepit/internal/snapshot"
+)
+
+// vmmFile reads a file of the VMM of a sandbox in /proc.
+func vmmFile(t *testing.T, f *Firecracker, id, name string) string {
+	t.Helper()
+	in, err := f.get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/%s", in.proc.(*execProcess).pid(), name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// residentMiB is the memory of the host that the VMM of a sandbox holds.
+func residentMiB(t *testing.T, f *Firecracker, id string) int {
+	t.Helper()
+	_, rest, _ := strings.Cut(vmmFile(t, f, id, "smaps_rollup"), "\nRss:")
+	var kib int
+	if n, _ := fmt.Sscanf(rest, "%d kB", &kib); n != 1 {
+		t.Fatal("no Rss in smaps_rollup")
+	}
+	return kib >> 10
+}
+
+// vmmCPU is the CPU time of a VMM and its vCPUs.
+func vmmCPU(t *testing.T, f *Firecracker, id string) time.Duration {
+	t.Helper()
+	_, rest, _ := strings.Cut(vmmFile(t, f, id, "stat"), ") ")
+	var ticks int
+	for _, field := range strings.Fields(rest)[11:13] {
+		n, err := strconv.Atoi(field)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ticks += n
+	}
+	return time.Duration(ticks) * 10 * time.Millisecond
+}
+
+// memoryUser fills the memory of a guest with blocks of 64 MiB that are all
+// different, and says whether they still are what it wrote.
+type memoryUser struct {
+	t  *testing.T
+	c  *guest.Client
+	id string
+}
+
+func (m memoryUser) sh(what, script string) string {
+	m.t.Helper()
+	from := time.Now()
+	r := realShell(m.t, m.c, script)
+	if r.ExitCode != 0 {
+		m.t.Fatalf("%s: %s: %+v", m.id, what, r)
+	}
+	m.t.Logf("%s: %s: %s", m.id, what, time.Since(from).Round(time.Millisecond))
+	return r.Stdout
+}
+
+func (m memoryUser) fill(mib int) {
+	m.t.Helper()
+	m.sh(fmt.Sprintf("write %d MiB", mib), fmt.Sprintf(`set -e
+		mount -o remount,size=90%% /dev/shm 2>/dev/null || mount -t tmpfs -o size=90%% tmpfs /dev/shm
+		cd /dev/shm; [ -e seed ] || dd if=/dev/urandom of=seed bs=1M count=64 2>/dev/null
+		for i in $(seq 100 %d); do { printf %%s $i; tail -c +4 seed; } > b$i; done`, 99+mib/64))
+}
+
+func (m memoryUser) check(mib int) {
+	m.t.Helper()
+	m.sh(fmt.Sprintf("read %d MiB", mib), fmt.Sprintf(`cd /dev/shm
+		for i in $(seq 100 %d); do
+			[ "$(head -c 3 b$i)" = $i ] && cmp -i 3 seed b$i || { echo "block $i changed" >&2; exit 1; }
+		done`, 99+mib/64))
+}
+
+func (m memoryUser) free() {
+	m.t.Helper()
+	m.sh("free it", "rm /dev/shm/b*")
+}
+
+// comesBack waits until the VMM holds at most want, and says how long it took.
+func comesBack(t *testing.T, f *Firecracker, id string, want int) {
+	t.Helper()
+	from, held := time.Now(), residentMiB(t, f, id)
+	for now := held; now > want; now = residentMiB(t, f, id) {
+		if time.Since(from) > 45*time.Second {
+			t.Fatalf("%s: the VMM still holds %d MiB of %d, want at most %d", id, now, held, want)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Logf("%s: the VMM held %d MiB, and %d after %s", id, held, residentMiB(t, f, id), time.Since(from).Round(100*time.Millisecond))
+}
+
+// Memory that a guest frees goes back to the host, and the guest can use it
+// again: in a VM that booted, that was restored from the template's snapshot,
+// woken with its memory filled by the node or mapped by the VMM, and forked. A
+// guest that waited for a page which nobody brings would hang here.
+func TestRealFirecrackerFreedMemoryGoesBack(t *testing.T) {
+	f := realFirecracker(t, Options{})
+	waitWarm(t, f)
+	store, err := snapshot.NewDisk(f.DataDir + "/store")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		much = 3072 // MiB, more than the node fills at a wake
+		idle = 1024 // what the VMM may hold when that is free
+	)
+	user := func(id string) memoryUser { return memoryUser{t, realFCGuest(t, f, id), id} }
+	// Free what the guest has, and use the same memory twice.
+	again := func(id string, mib int) {
+		t.Helper()
+		u := user(id)
+		for range 2 {
+			held := residentMiB(t, f, id)
+			u.free()
+			comesBack(t, f, id, min(idle, held-mib*3/4))
+			u.fill(mib)
+			u.check(mib)
+		}
+		if r := realShell(t, u.c, "dmesg | grep -iE 'bug:|stall|blocked for|out of memory|balloon'"); r.Stdout != "" {
+			t.Errorf("%s: the guest kernel says: %s", id, r.Stdout)
+		}
+	}
+	var made []*snapshot.Manifest
+	sleep := func(spec Spec) (mem int64) {
+		t.Helper()
+		var m *snapshot.Manifest
+		step(t, spec.ID+": hibernate", func() (err error) {
+			m, err = f.Hibernate(t.Context(), spec.ID, store, fmt.Sprintf("%s-%d/", spec.ID, len(made)))
+			return err
+		})
+		made = append(made, m)
+		if err := f.Destroy(t.Context(), spec.ID); err != nil {
+			t.Fatal(err)
+		}
+		blob, err := store.LocalPath(m.Part("mem"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		mem = onHostMiB(t, blob)
+		t.Logf("%s: its memory file has %d MiB", spec.ID, mem)
+		return mem
+	}
+	wake := func(spec Spec, filled bool) {
+		t.Helper()
+		step(t, spec.ID+": wake", func() error { _, err := f.Wake(t.Context(), spec, store, made[len(made)-1]); return err })
+		if in, err := f.get(spec.ID); err != nil || in.ownMemory != filled {
+			t.Errorf("%s: memory filled by the node: %t, want %t (%v)", spec.ID, in.ownMemory, filled, err)
+		}
+		t.Logf("%s: the VMM holds %d MiB after the wake", spec.ID, residentMiB(t, f, spec.ID))
+	}
+	create := func(spec Spec, restored bool) {
+		t.Helper()
+		var inst *Instance
+		step(t, spec.ID+": create", func() (err error) { inst, err = f.Create(t.Context(), spec); return err })
+		if inst.GuestTold != restored {
+			t.Fatalf("%s: restored %t, want %t", spec.ID, inst.GuestTold, restored)
+		}
+		t.Logf("%s: the VMM holds %d MiB when new", spec.ID, residentMiB(t, f, spec.ID))
+	}
+
+	spec := Spec{ID: "ramboot", VCPUs: 2, MemoryMiB: 8192}
+	create(spec, false)
+	defer f.Destroy(context.Background(), spec.ID)
+	user(spec.ID).fill(much)
+	again(spec.ID, much)
+	full := sleep(spec)
+	wake(spec, false)
+	user(spec.ID).check(much)
+	again(spec.ID, much)
+	user(spec.ID).free()
+	comesBack(t, f, spec.ID, idle)
+	if free := sleep(spec); full < much || free > idle {
+		t.Errorf("the memory file has %d MiB with %d in use, and %d without", full, much, free)
+	}
+	wake(spec, true)
+	user(spec.ID).fill(much)
+	again(spec.ID, much)
+	user(spec.ID).free()
+	comesBack(t, f, spec.ID, idle)
+
+	const some = 512
+	user(spec.ID).fill(some)
+	fork := Spec{ID: "ramfork", VCPUs: spec.VCPUs, MemoryMiB: spec.MemoryMiB}
+	step(t, "fork", func() error { _, err := f.Fork(t.Context(), spec.ID, fork, func() {}); return err })
+	defer f.Destroy(context.Background(), fork.ID)
+	user(fork.ID).check(some)
+	again(fork.ID, some)
+	user(spec.ID).check(some)
+	for _, id := range []string{fork.ID, spec.ID} {
+		if err := f.Destroy(t.Context(), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	waitWarm(t, f)
+	warm := Spec{ID: "ramwarm", VCPUs: spec.VCPUs, MemoryMiB: spec.MemoryMiB}
+	create(warm, true)
+	defer f.Destroy(context.Background(), warm.ID)
+	user(warm.ID).fill(much)
+	again(warm.ID, much)
+	// Its limit is what it was: the guest's memory and what the VMM needs.
+	_, cg := vmmProcess(t, warm.ID)
+	if b, err := os.ReadFile("/sys/fs/cgroup" + cg + "/memory.max"); err != nil || strings.TrimSpace(string(b)) != strconv.Itoa((8192+64)<<20) {
+		t.Errorf("memory.max %q %v", b, err)
+	}
+}
+
+// Without reporting the VMM keeps all of it, which is what the other test is
+// compared with.
+func TestRealFirecrackerFreedMemoryStaysWithoutReporting(t *testing.T) {
+	f := realFirecracker(t, Options{NoFreePageReporting: true, NoTemplateSnapshots: true})
+	spec := Spec{ID: "ramkept", VCPUs: 2, MemoryMiB: 8192}
+	if _, err := f.Create(t.Context(), spec); err != nil {
+		t.Fatal(err)
+	}
+	defer f.Destroy(context.Background(), spec.ID)
+	u := memoryUser{t, realFCGuest(t, f, spec.ID), spec.ID}
+	fresh := residentMiB(t, f, spec.ID)
+	u.fill(3072)
+	full := residentMiB(t, f, spec.ID)
+	u.free()
+	time.Sleep(20 * time.Second) // longer than the other test waits for it
+	kept := residentMiB(t, f, spec.ID)
+	t.Logf("the VMM holds %d MiB when new, %d when full, %d after 20 s with that free", fresh, full, kept)
+	if kept < 3072 {
+		t.Errorf("%d MiB: it went back without the balloon", kept)
+	}
+}

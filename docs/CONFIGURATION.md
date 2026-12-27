@@ -64,6 +64,7 @@ These flags apply to `sp server` (`--role=all` or `node`) and `sp join`:
 | `--runtime` | `auto` | `auto`, `firecracker`, `gvisor`, or `local` |
 | `--no-jailer` | off (`$SAFEPIT_NO_JAILER`) | Run Firecracker without its `jailer` (not for untrusted code) |
 | `--no-template-snapshots` | off | Firecracker: boot every VM fresh instead of restoring a template snapshot |
+| `--no-free-page-reporting` | off | Firecracker: keep the memory that a sandbox frees with its VM instead of giving it back to the host |
 | `--boot-timeout` | `60s` (`1m`) | How long a starting sandbox has to answer before create fails with `504` |
 | `--restore-concurrency` | `0` (automatic) | Firecracker: how many snapshots the node loads at once |
 | `--egress-allow` | empty (deny all) | `sp server`: default comma-separated allowlist (`*` = all) |
@@ -82,6 +83,7 @@ Good to know:
 - `--boot-timeout` applies to both Firecracker and gVisor. Raise it on busy hosts with few CPUs.
 - `--restore-concurrency` limits how many snapshots load at the same time, for creates, wakes and forks. With `0`, the node loads one at a time where the machine is a VM or may be one, because parallel loads have stalled the hypervisor under it, and 4 at once on an x86 server that is not a VM. It needs both the CPU flags and the firmware to say so; arm64 always counts as unknown. The node logs what it chose as `snapshot loads at once`. Set a number to decide yourself: `1` if starting many sandboxes freezes the machine, more if the node did not recognize bare metal.
 - `--no-template-snapshots` disables template snapshot restores and ext4 disk caches ([ARCHITECTURE.md](ARCHITECTURE.md#template-snapshots)).
+- `--no-free-page-reporting` applies to VMs made after the node starts with it. Existing sandboxes keep what they were made with ([ARCHITECTURE.md](ARCHITECTURE.md#giving-memory-back)).
 - `--egress-allow-private` applies only when a sandbox's egress policy leaves `block_private` unset. Explicit `block_private: true`, host loopback, link-local, and cloud metadata stay blocked.
 - `--idle-timeout 0` does not override an API key's own `--idle-pause` limit.
 - Omit `--advertise-url` to use the default outbound tunnel mode. On `sp join`, the gateway URL is a positional argument or `SAFEPIT_GATEWAY_URL`.
