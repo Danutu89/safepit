@@ -109,7 +109,7 @@ A cold boot configures five endpoints in order:
 
 1. `PUT /machine-config` sets `vcpu_count`, `mem_size_mib`, `cpu_template`, and `huge_pages: Transparent` on Firecracker 1.17+. Huge pages reduce guest page faults from 4 KiB to 2 MiB.
 2. `PUT /boot-source` configures the kernel and command line: `console=ttyS0 quiet reboot=k panic=1 init=/sbin/guest-agent safepit.hostname=<id> safepit.resize=1`, plus `pci=off i8042.noaux i8042.nomux i8042.dumbkbd swiotlb=noforce` on amd64. These replace Firecracker's default command line, so the node takes back what it needs from it: without the `i8042` flags an x86 guest waits half a second for a keyboard that never answers, and without `swiotlb=noforce` a VM over 4 GiB reserves 64 MiB of bounce buffers that its virtio devices never use. Firecracker's `8250.nr_uarts=0` stays out, because the serial port carries kernel errors.
-3. `PUT /drives/rootfs` attaches a per-sandbox copy of `<TemplatesDir>/<template>/rootfs.ext4`, truncated to `DiskMiB` (default 4096).
+3. `PUT /drives/rootfs` attaches a per-sandbox copy of `<TemplatesDir>/<template>/rootfs.ext4`, truncated to `DiskMiB` (default 4096). On Firecracker 1.17+ it also sets `discard: true` with `io_engine: "Sync"`, so the guest can [give disk space back](#giving-disk-space-back). An older Firecracker refuses the field, so it is left out there.
 4. `PUT /vsock` sets `guest_cid: 3` and `uds_path`.
 5. `PUT /actions` (`InstanceStart`) boots the VM, and `Create` waits for `GET /healthz` on port `10000`.
 
@@ -145,7 +145,7 @@ A restored VM cannot run anything until it gets an identity. The node calls `POS
 
 Two sandboxes from the same template snapshot share only what the kernel and PID 1 chose at boot: kernel KASLR, the guest-agent's address layout, and internal agent filenames. Processes started in the sandbox get fresh layouts. None of this weakens isolation because guest root can already inspect its own VM, and the VM is the boundary.
 
-Snapshots are cached in `<data-dir>/vms/.templates`. The cache key includes template, kernel, rootfs, Firecracker version, CPU template, host CPU and kernel, vCPUs, memory, and disk size, so changing any input builds a new snapshot. The default size warms at startup. Another size warms after its first sandbox has booted, so the snapshot VM never competes with the boot someone is waiting for. The node builds one snapshot at a time and keeps up to 8; once all 8 are in use, a size needs a second create to replace the least recently used one, so a size requested once cannot push out a snapshot that others use.
+Snapshots are cached in `<data-dir>/vms/.templates`. The cache key includes template, kernel, rootfs, Firecracker version, CPU template, host CPU and kernel, vCPUs, memory, disk size, and the settings of the drive (a snapshot keeps the drive it was made with), so changing any input builds a new snapshot. The default size warms at startup. Another size warms after its first sandbox has booted, so the snapshot VM never competes with the boot someone is waiting for. The node builds one snapshot at a time and keeps up to 8; once all 8 are in use, a size needs a second create to replace the least recently used one, so a size requested once cannot push out a snapshot that others use.
 
 What limits a snapshot is what it costs, not the memory a VM is configured with. The memory file holds only the pages in use after boot (about 200 MiB for an 8 GiB VM), and every restore waits until all of it is loaded. A snapshot holding more than 1 GiB is discarded and that size boots instead; on an x86_64 CI runner a 32 GiB VM kept a snapshot of 593 MiB, while a 48 GiB VM, with about 1 GiB in use after boot (the kernel keeps 64 bytes for every 4 KiB page), booted. The snapshot VM runs on top of what the node counts, so the node first checks that the machine has twice the expected memory free, and twice the expected files plus 4 GiB free on disk. If not, it skips the snapshot without counting a failure and tries again on a later create.
 
@@ -156,6 +156,18 @@ For power-loss safety, the node syncs every file and its directory before renami
 Every Firecracker sandbox needs its own writable rootfs file. On XFS or btrfs this is an instant reflink clone. On ext4 it is a real copy (about 230 MiB for `base`), so ten simultaneous creates push over 2 GB to disk.
 
 On filesystems without reflinks, the node pre-copies up to 8 disks for the most recently used template (`internal/runtime/disks.go`), using at most one tenth of free disk space. Copies run slowly only while no sandbox is starting. A create claims one permanently and never returns it. After a restart, ready disks survive only if intact and the host did not reboot in between (a power cut can undo a rename). Same-node forks also use a ready disk when available, writing only blocks that differ from the template.
+
+#### Giving disk space back
+
+A sandbox's disk is a sparse file that grows as the guest writes. Deleting files inside the guest does not shrink it: ext4 only marks the blocks free, and the host cannot see that. The node therefore asks the guest for a trim (`POST /v1/system/trim`, the `FITRIM` ioctl that `fstrim` uses). Firecracker turns each discard into a hole in the file (`internal/node/trim.go`, `trimFS` in `internal/guest/rootfs_linux.go`).
+
+- **When:** every hour while a sandbox runs, before the node pauses an idle sandbox that it may hibernate later, and before a pause that a client asks for if the last trim is at least a minute old. `/` is not mounted with `-o discard`, which would slow down every delete.
+- **Limits:** a trim takes at most 30 seconds, or 2 before a client's pause, and two run at once per node. The guest stops between pieces of 1 GiB, and ext4 remembers which block groups are done, so the next trim goes on from there. The idle pause waits at most a minute for a trim. Calls never wait for one, and a trim that fails is only logged.
+- **Not activity:** a trim does not keep a sandbox awake or put off its deletion for being idle, and it never wakes a paused or hibernated one.
+- **Snapshots:** a hole reads as zeros, also where the template's image has data. Hibernation, forks, and S3 block lists carry it as zeros or as a hole, never as the template's data.
+- **Older sandboxes:** a VM keeps the drive it was made with, through hibernation and forks. One made without `discard`, or from a template whose guest-agent has no trim, answers so once and is not asked again. `sp rebuild` moves it to a new VM, once an image with the current guest-agent is installed.
+
+The space goes back to the file system that holds the data directory. On the [data volume](INSTALL.md#data-volume) that is the XFS volume, whose own image keeps its size on the host's disk.
 
 #### Firecracker snapshot internals (v1.16+)
 

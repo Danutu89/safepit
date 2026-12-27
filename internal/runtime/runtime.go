@@ -136,6 +136,14 @@ type Hibernator interface {
 	Wake(ctx context.Context, spec Spec, store snapshot.SnapshotStore, m *snapshot.Manifest) (*Instance, error)
 }
 
+// Trimmer is implemented by runtimes whose sandboxes have a disk of their own: a
+// file on the host, from which nothing goes away when the guest deletes files.
+type Trimmer interface {
+	// Trims says that the file gives up the blocks that the guest trims
+	// (POST /v1/system/trim).
+	Trims() bool
+}
+
 // ErrSnapshotUsed is the error of a Wake that failed after the guest may have
 // run on the files of its snapshot: resuming that snapshot again could mix
 // its memory with a newer disk.

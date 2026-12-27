@@ -5,6 +5,7 @@
 package guest
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -110,6 +111,7 @@ type Server struct {
 	envMu sync.RWMutex
 	env   map[string]string // merged into every command's environment
 
+	trimMu sync.Mutex // held by the trim that runs
 	caMu   sync.Mutex // serializes PUT /v1/ca
 	authMu sync.Mutex // serializes /v1/auth-bundle
 
@@ -182,6 +184,7 @@ func (s *Server) ControlHandler() http.Handler {
 	outer.Handle("/", s.lockable(mux))
 	mux.HandleFunc("GET /v1/status", s.handleStatus)
 	mux.HandleFunc("POST /v1/system/sync", s.handleSystemSync)
+	mux.HandleFunc("POST /v1/system/trim", s.handleSystemTrim) // not activity: the node asks by itself
 	mux.Handle("PUT /v1/env", s.active(http.HandlerFunc(s.handleSetEnv)))
 	mux.Handle("PUT /v1/ca", s.active(http.HandlerFunc(s.handleSetCA)))
 	// Not activity: the gateway and the node ask for these by themselves.
@@ -341,6 +344,42 @@ func (s *Server) handleSystemSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := applySystemSync(req)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// maxTrim bounds a trim whose request doesn't.
+const maxTrim = 5 * time.Minute
+
+func (s *Server) handleSystemTrim(w http.ResponseWriter, r *http.Request) {
+	var req proto.TrimRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.LimitMs < 0 {
+		writeErr(w, http.StatusBadRequest, "limit_ms must not be negative")
+		return
+	}
+	if !s.cfg.System {
+		// The disk is that of the machine this runs on, not a sandbox's.
+		writeJSON(w, http.StatusOK, proto.TrimResponse{})
+		return
+	}
+	if !s.trimMu.TryLock() {
+		writeErr(w, http.StatusConflict, "a trim is running")
+		return
+	}
+	defer s.trimMu.Unlock()
+	limit := maxTrim
+	if ms := req.LimitMs; ms > 0 && ms < maxTrim.Milliseconds() {
+		limit = time.Duration(ms) * time.Millisecond
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), limit)
+	defer cancel()
+	res, err := trimFS(ctx, "/")
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

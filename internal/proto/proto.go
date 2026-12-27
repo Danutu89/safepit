@@ -352,6 +352,20 @@ type SyncResponse struct {
 	Reseeded bool `json:"reseeded"`
 }
 
+// TrimRequest is the body of POST /v1/system/trim: tell the disk which blocks of
+// the root filesystem are free, for LimitMs at most.
+type TrimRequest struct {
+	LimitMs int64 `json:"limit_ms"`
+}
+
+// TrimResponse is what a trim did. The guest kernel remembers what it told the
+// disk, so one that ran out of time goes on where it was the next time.
+type TrimResponse struct {
+	Supported bool  `json:"supported"` // the disk takes discards
+	Done      bool  `json:"done"`      // all of the filesystem, in time
+	Bytes     int64 `json:"bytes"`     // told to be free, not all of them in use on the host
+}
+
 // IdentityRequest is the body of POST /v1/identity: everything that makes a VM
 // restored from a template snapshot unlike the others restored from it.
 type IdentityRequest struct {

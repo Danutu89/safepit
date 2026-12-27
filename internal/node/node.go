@@ -131,6 +131,7 @@ type Node struct {
 
 	endedNow chan struct{} // wakes the heartbeat
 	reaping  chan struct{} // a place for each sandbox the reaper works on
+	trimming chan struct{} // a place for each trim that startTrim started
 }
 
 type entry struct {
@@ -172,6 +173,7 @@ type entry struct {
 	toldAt     time.Time
 
 	rebuilds atomic.Pointer[rebuild] // the last one, see rebuild.go
+	trim     trimState               // see trim.go
 
 	// auth is the session of each agent in agent_auth, as last read. authOut:
 	// the guest doesn't have them, or not all (see auth.go).
@@ -216,6 +218,7 @@ func New(cfg Config) *Node {
 		tokenGrace: cfg.TokenGrace, authTokens: map[string]time.Time{},
 		retellAfter: time.Second, openGrace: openGrace, endedNow: make(chan struct{}, 1),
 		reaping:    make(chan struct{}, reapParallel),
+		trimming:   make(chan struct{}, trimParallel),
 		stopScript: stopScript,
 	}
 	if n.tokenGrace <= 0 {
@@ -452,6 +455,7 @@ func (n *Node) newEntry(id string, policy *proto.EgressPolicy) *entry {
 func (n *Node) newEntryWith(id string, policy *proto.EgressPolicy, proxy *egress.Proxy) *entry {
 	e := &entry{id: id, policy: policy, proxy: proxy}
 	e.vmID.Store(id)
+	e.trim.at.Store(time.Now().UnixNano())
 	e.proxy.Logger = n.log
 	e.proxy.RefuseHost = !n.cfg.EgressHostAccess && n.cfg.Runtime.Name() != "local"
 	e.proxy.AllowPrivate = n.cfg.EgressAllowPrivate
@@ -891,6 +895,7 @@ func (n *Node) Pause(ctx context.Context, id string) (*proto.NodeSandbox, error)
 		return nil, err
 	}
 	defer e.op.Unlock()
+	n.trimForPause(ctx, e)
 	if err := n.pauseLocked(ctx, e); err != nil {
 		return nil, err
 	}
@@ -1425,6 +1430,7 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 	now := time.Now()
 	switch e.state.get() {
 	case proto.StateRunning:
+		n.trimNowAndThen(ctx, e)
 		d := n.pauseAfter(e)
 		if d == 0 || now.Sub(time.Unix(0, max(e.lastActive.Load(), e.aheadAt))) < d {
 			return
@@ -1451,6 +1457,9 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 		// itself, is away for a moment.
 		if now.Sub(e.idleSince()) < d {
 			return
+		}
+		if n.trimFirst(ctx, e) {
+			return // a later tick pauses it
 		}
 		if err := n.pauseLocked(ctx, e); err != nil {
 			n.log.Warn("auto-pause failed", "sandbox", e.id, "err", err)

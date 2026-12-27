@@ -3,8 +3,10 @@
 package guest
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +15,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/Danutu89/safepit/internal/proto"
 )
 
 // linkDevFDs creates the links udev or a container runtime would: devtmpfs
@@ -92,6 +96,77 @@ func deviceSectors(sysBlock string, dev uint64) (uint64, error) {
 		return 0, err
 	}
 	return strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
+}
+
+// fitrim is FITRIM, _IOWR('X', 121, struct fstrim_range).
+const fitrim = 0xc0185879
+
+// fstrimRange is struct fstrim_range. The kernel puts in len what it trimmed.
+type fstrimRange struct{ start, len, minlen uint64 }
+
+const (
+	// trimPiece is what one ioctl covers, which nothing can stop half way. It is
+	// whole block groups of ext4 (128 MiB): only for those the kernel remembers
+	// that they were trimmed, and passes over them the next time.
+	trimPiece = 1 << 30
+	// trimMin leaves out the free stretches that are too small to matter: each
+	// costs a request of its own.
+	trimMin = 64 << 10
+)
+
+// trimFS tells the disk under the filesystem mounted at dir which blocks are
+// free, as fstrim does: the image needs no util-linux. It stops between two
+// pieces once ctx is done.
+func trimFS(ctx context.Context, dir string) (proto.TrimResponse, error) {
+	root, err := os.Open(dir)
+	if err != nil {
+		return proto.TrimResponse{}, err
+	}
+	defer root.Close()
+	// What was deleted is free only once the journal says so.
+	if err := unix.Syncfs(int(root.Fd())); err != nil {
+		return proto.TrimResponse{}, fmt.Errorf("syncfs %s: %w", dir, err)
+	}
+	var fs unix.Statfs_t
+	if err := unix.Fstatfs(int(root.Fd()), &fs); err != nil {
+		return proto.TrimResponse{}, fmt.Errorf("statfs %s: %w", dir, err)
+	}
+	return trimPieces(ctx, fs.Blocks*uint64(fs.Bsize), func(r *fstrimRange) error {
+		if _, _, errno := unix.Syscall(unix.SYS_IOCTL, root.Fd(), fitrim, uintptr(unsafe.Pointer(r))); errno != 0 {
+			return errno
+		}
+		return nil
+	})
+}
+
+// trimPieces calls trim for each piece of a filesystem of size bytes. Statfs
+// leaves out what ext4 needs for itself, so the last piece has no end.
+func trimPieces(ctx context.Context, size uint64, trim func(*fstrimRange) error) (proto.TrimResponse, error) {
+	res := proto.TrimResponse{Supported: true}
+	for start := uint64(0); ; start += trimPiece {
+		if ctx.Err() != nil {
+			return res, nil
+		}
+		r := fstrimRange{start: start, len: trimPiece, minlen: trimMin}
+		last := start+trimPiece >= size
+		if last {
+			r.len = math.MaxUint64 - start
+		}
+		switch err := trim(&r); {
+		case errors.Is(err, unix.EINTR):
+			start -= trimPiece // the same again
+			continue
+		case errors.Is(err, unix.EOPNOTSUPP), errors.Is(err, unix.ENOTTY):
+			return proto.TrimResponse{}, nil
+		case err != nil:
+			return res, fmt.Errorf("trim at %d: %w", start, err)
+		}
+		res.Bytes += int64(r.len)
+		if last {
+			res.Done = true
+			return res, nil
+		}
+	}
 }
 
 // hasCmdlineFlag reports whether the kernel command line contains word.
