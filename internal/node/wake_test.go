@@ -23,7 +23,14 @@ func asleep(t *testing.T, n *Node, idle time.Duration) {
 
 func wakeAhead(t *testing.T, n *Node, want string) {
 	t.Helper()
-	if s, err := n.WakeAhead(t.Context(), "sb1"); err != nil || s.State != want {
+	wakeAheadAs(t, n, false, want)
+}
+
+// wakeAheadAs is wakeAhead as a client that asked for it (asked) or as the
+// gateway that guesses.
+func wakeAheadAs(t *testing.T, n *Node, asked bool, want string) {
+	t.Helper()
+	if s, err := n.WakeAhead(t.Context(), "sb1", asked); err != nil || s.State != want {
 		t.Fatalf("wake ahead: %+v (%v), want it %s", s, err, want)
 	}
 	wantState(t, n, "sb1", want)
@@ -72,6 +79,37 @@ func TestWakeAheadDoesNotPutOffTheDelete(t *testing.T) {
 	}
 }
 
+// A client that asks wakes what a call would: also what it paused itself and
+// what came back from disk. It is still not a call, and it still happens once.
+func TestAskedWakeAhead(t *testing.T) {
+	n, _ := newHookNode(t, Config{IdleTimeout: time.Minute, HibernateAfter: time.Nanosecond})
+	mustCreate(t, n, "sb1")
+	e, _ := n.get("sb1")
+	if _, err := n.Pause(t.Context(), "sb1"); err != nil {
+		t.Fatal(err)
+	}
+	wakeAheadAs(t, n, true, proto.StateRunning)
+
+	uncalled(t, n, "sb1", time.Hour)
+	e.aheadAt = time.Now().Add(-time.Minute).UnixNano()
+	n.reap(t.Context())
+	n.reap(t.Context())
+	wantState(t, n, "sb1", proto.StateHibernated)
+	wakeAheadAs(t, n, true, proto.StateHibernated) // nothing called it since
+
+	if _, err := n.acquire(t.Context(), "sb1"); err != nil {
+		t.Fatal(err)
+	}
+	asleep(t, n, time.Hour)
+	n.reap(t.Context())
+	wantState(t, n, "sb1", proto.StateHibernated)
+	last := e.idleSince()
+	wakeAheadAs(t, n, true, proto.StateRunning)
+	if !e.idleSince().Equal(last) {
+		t.Errorf("last called at %s, want still %s", e.idleSince(), last)
+	}
+}
+
 // Only what the node paused by itself: not what a client paused, and nothing
 // that has to come back from disk.
 func TestWakeAheadLeavesTheRestAsleep(t *testing.T) {
@@ -99,7 +137,7 @@ func TestWakeAheadLeavesTheRestAsleep(t *testing.T) {
 	wantState(t, n, "sb1", proto.StateHibernated)
 	wakeAhead(t, n, proto.StateHibernated)
 
-	if _, err := n.WakeAhead(t.Context(), "sbnone"); err == nil {
+	if _, err := n.WakeAhead(t.Context(), "sbnone", true); err == nil {
 		t.Error("woke a sandbox that is not here")
 	}
 }
@@ -110,7 +148,7 @@ func TestCallAfterAFailedWakeAhead(t *testing.T) {
 	mustCreate(t, n, "sb1")
 	asleep(t, n, time.Hour)
 	rt.onResume = func(context.Context, string) error { return errors.New("no") }
-	if _, err := n.WakeAhead(t.Context(), "sb1"); err == nil {
+	if _, err := n.WakeAhead(t.Context(), "sb1", false); err == nil {
 		t.Fatal("no error")
 	}
 	wantState(t, n, "sb1", proto.StatePaused)
@@ -142,6 +180,9 @@ func TestWakeAheadOnce(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			path := "/internal/v1/sandboxes/sb1/wake-ahead"
+			if i%2 == 1 {
+				path += "?asked=1"
+			}
 			if i%4 == 3 {
 				path = "/internal/v1/sandboxes/sb1/resume"
 			}

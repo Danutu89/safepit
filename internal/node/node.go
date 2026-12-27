@@ -1464,7 +1464,7 @@ func (n *Node) Handler() http.Handler {
 		n.reply(w, r, s, err)
 	})
 	mux.HandleFunc("POST /internal/v1/sandboxes/{id}/wake-ahead", func(w http.ResponseWriter, r *http.Request) {
-		s, err := n.WakeAhead(r.Context(), r.PathValue("id"))
+		s, err := n.WakeAhead(r.Context(), r.PathValue("id"), r.URL.Query().Get("asked") == "1")
 		n.reply(w, r, s, err)
 	})
 	mux.HandleFunc("POST /internal/v1/sandboxes/{id}/rebuild", func(w http.ResponseWriter, r *http.Request) {

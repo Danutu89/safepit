@@ -8,21 +8,25 @@ import (
 )
 
 // WakeAhead resumes a sandbox that is likely to be called soon, though nobody
-// has called it yet. It takes only what costs little and what nobody asked for
-// to be asleep: a sandbox that the reaper paused, not one that a client paused
-// or that has to come back from disk. The others stay as they are.
+// has called it yet. Unless a client asked for it (asked), it takes only what
+// costs little and what nobody wanted asleep: a sandbox that the reaper paused,
+// not one that a client paused or that has to come back from disk. A client
+// that asks wakes what a call would.
 //
 // It is not a call. The sandbox pauses again after its usual time, its delete
 // for being idle is not put off, and until a call comes it is not woken this
 // way again: a client that opens a session every few minutes and does nothing
 // must not keep it awake.
-func (n *Node) WakeAhead(ctx context.Context, id string) (*proto.NodeSandbox, error) {
+func (n *Node) WakeAhead(ctx context.Context, id string, asked bool) (*proto.NodeSandbox, error) {
 	e, err := n.lock(id)
 	if err != nil {
 		return nil, err
 	}
 	defer e.op.Unlock()
-	if e.state.get() != proto.StatePaused || !e.dozing || e.aheadAt != 0 {
+	switch st := e.state.get(); {
+	case e.aheadAt != 0,
+		st != proto.StatePaused && st != proto.StateHibernated,
+		!asked && (st != proto.StatePaused || !e.dozing):
 		return n.view(e), nil
 	}
 	// A request from before the pause that ends meanwhile is activity. It counts
