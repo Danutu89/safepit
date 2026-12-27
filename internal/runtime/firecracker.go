@@ -403,8 +403,9 @@ func (f *Firecracker) bootArgs(name string, template bool) string {
 		name = "template"
 	}
 	// Every character on the serial port is an exit of the VM, so the guest
-	// kernel writes only its errors there (quiet), and a panic.
-	args := "console=ttyS0 quiet reboot=k panic=1 init=/sbin/guest-agent safepit.hostname=" + name + " safepit.resize=1"
+	// kernel writes only its errors there (quiet), and a panic. With psi=1 it tells
+	// the guest-agent when programs wait for memory (guest.WatchMemory).
+	args := "console=ttyS0 quiet reboot=k panic=1 psi=1 init=/sbin/guest-agent safepit.hostname=" + name + " safepit.resize=1"
 	if template {
 		args += " safepit.template=1"
 	}

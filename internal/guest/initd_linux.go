@@ -34,7 +34,6 @@ func RunInit(cfg InitConfig) error {
 	if err := emptyTmp("/tmp"); err != nil {
 		log.Error("init: /tmp", "err", err)
 	}
-	preventThrashing(log, "/sys/kernel/mm/lru_gen")
 
 	hostname := hostnameFromCmdline()
 	if hostname == "" {
@@ -199,23 +198,6 @@ func emptyTmp(dir string) error {
 		err = errors.Join(err, os.RemoveAll(filepath.Join(dir, f.Name())))
 	}
 	return errors.Join(err, os.Chmod(dir, 0o777|os.ModeSticky))
-}
-
-// workingSetTTL is how recently used memory has to be for the kernel to keep it.
-const workingSetTTL = "1000" // ms, the kernel's own advice
-
-// preventThrashing has the kernel end a process once what was in use a moment
-// ago no longer fits in memory. Otherwise it drops the code of running programs
-// and reads it back, for ever: all CPUs are busy, no process gets anywhere, and
-// the agent doesn't answer. dir is the multi-gen LRU's, which the guest kernel
-// may lack.
-func preventThrashing(log *slog.Logger, dir string) {
-	for _, f := range [][2]string{{"min_ttl_ms", workingSetTTL}, {"enabled", "y"}} {
-		if err := os.WriteFile(filepath.Join(dir, f[0]), []byte(f[1]), 0o200); err != nil {
-			log.Warn("init: a guest that runs out of memory may hang", "err", err)
-			return
-		}
-	}
 }
 
 // hostnameFromCmdline returns the value of safepit.hostname= on /proc/cmdline.

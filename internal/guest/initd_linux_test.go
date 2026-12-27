@@ -1,7 +1,6 @@
 package guest
 
 import (
-	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -49,16 +48,4 @@ func TestEmptyTmp(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestPreventThrashing(t *testing.T) {
-	dir := t.TempDir()
-	preventThrashing(slog.New(slog.DiscardHandler), dir)
-	for name, want := range map[string]string{"min_ttl_ms": "1000", "enabled": "y"} {
-		_ = os.Chmod(filepath.Join(dir, name), 0o600)
-		if b, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(b) != want {
-			t.Errorf("%s: %q (%v)", name, b, err)
-		}
-	}
-	preventThrashing(slog.New(slog.DiscardHandler), filepath.Join(dir, "missing")) // an older kernel
 }

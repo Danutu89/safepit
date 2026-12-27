@@ -108,6 +108,10 @@ func main() {
 		}
 	}
 
+	if inVM {
+		go guest.WatchMemory(log)
+	}
+
 	srv, err := guest.New(cfg)
 	if err != nil {
 		log.Error("init", "err", err)
