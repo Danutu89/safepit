@@ -3,11 +3,15 @@
 package runtime
 
 import (
+	"context"
 	"fmt"
 	"math"
+	"path/filepath"
+	goruntime "runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -107,5 +111,89 @@ func TestRealFirecrackerTemplateIsolation(t *testing.T) {
 	}
 	if want := 8 * 4; len(seen) < want {
 		t.Errorf("only %d random values were compared, want at least %d", len(seen), want)
+	}
+}
+
+// More memory than 4 GiB makes a VM neither boot every time nor share anything:
+// what it has in use after the boot is what its snapshot holds.
+func TestRealFirecrackerLargeVMIsRestored(t *testing.T) {
+	f := realFirecracker(t, Options{})
+	waitWarm(t, f)
+	spec := Spec{VCPUs: 4, MemoryMiB: 8192, DiskMiB: 20480}
+	for _, id := range []string{"large-boot", "large-one", "large-two"} {
+		spec.ID, spec.Env = id, map[string]string{"MINE": id}
+		var inst *Instance
+		step(t, id, func() (err error) { inst, err = f.Create(t.Context(), spec); return err })
+		if want := id != "large-boot"; inst.GuestTold != want {
+			t.Fatalf("%s: restored %t, want %t", id, inst.GuestTold, want)
+		}
+		guest := realFCGuest(t, f, id)
+		// Files larger than what lies below the devices would end above 4 GiB.
+		r := realShell(t, guest, `
+			awk '/^MemTotal/ {print ($2 > 7500000)}' /proc/meminfo
+			df -m / | tail -1 | awk '{print ($2 > 18000)}'
+			nproc; echo "$MINE"
+			mount -o remount,size=6g /dev/shm 2>/dev/null || mount -t tmpfs -o size=6g tmpfs /dev/shm
+			dd if=/dev/urandom of=/dev/shm/a bs=1M count=700 2>/dev/null; cp /dev/shm/a /dev/shm/b; cmp /dev/shm/a /dev/shm/b && echo same`)
+		if want := "1\n1\n4\n" + id + "\nsame\n"; id == "large-boot" {
+			// The node sends the environment to a sandbox that booted.
+			if !strings.HasSuffix(r.Stdout, "same\n") {
+				t.Fatalf("%s: %+v", id, r)
+			}
+		} else if r.Stdout != want {
+			t.Fatalf("%s: %+v, want %q", id, r, want)
+		}
+		// The disk reads and writes that memory without bounce buffers (bootArgs).
+		r = realShell(t, guest, `
+			cp /dev/shm/a /root/a && sync && echo 3 > /proc/sys/vm/drop_caches && cmp /dev/shm/a /root/a && echo disk
+			rm -f /root/a /dev/shm/a /dev/shm/b
+			dmesg | grep -c 'software IO TLB: mapped'`)
+		want := "disk\n"
+		if goruntime.GOARCH == "amd64" {
+			want += "0\n"
+		}
+		if !strings.HasPrefix(r.Stdout, want) {
+			t.Fatalf("%s: %+v, want %q", id, r, want)
+		}
+		if err := f.Destroy(t.Context(), id); err != nil {
+			t.Fatal(err)
+		}
+		step(t, "its snapshot", func() error { waitWarm(t, f); return nil })
+	}
+	key, err := f.warmKey(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mem syscall.Stat_t
+	if err := syscall.Stat(filepath.Join(f.warmDir(), key, "snap.mem"), &mem); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%d of %d MiB are in the snapshot, %d were expected", mem.Blocks>>11, mem.Size>>20, warmMemory(spec)>>20)
+	if mem.Blocks*512 > warmMemory(spec) {
+		t.Error("the snapshot has more memory than the node makes sure is free")
+	}
+}
+
+// reboot=k goes through the keyboard controller, whose driver has nothing to do
+// on amd64 (see bootArgs). A guest that restarts still ends its VMM.
+func TestRealFirecrackerRebootEndsTheVMM(t *testing.T) {
+	f := realFirecracker(t, Options{})
+	if _, err := f.Create(t.Context(), Spec{ID: "reboot", MemoryMiB: 256}); err != nil {
+		t.Fatal(err)
+	}
+	in, err := f.get("reboot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { in.proc.Wait(); close(done) }()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	// No answer comes from a machine that is gone.
+	r, err := realFCGuest(t, f, "reboot").Exec(ctx, proto.ExecRequest{Shell: "reboot -f || echo b > /proc/sysrq-trigger", Cwd: "/"})
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatalf("the VMM still runs: %+v %v", r, err)
 	}
 }
