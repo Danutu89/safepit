@@ -62,8 +62,14 @@ func TestRealFirecrackerHibernatedSurvivesItsNode(t *testing.T) {
 	if src == "" {
 		t.Skip("SAFEPIT_TEST_FIRECRACKER_DATA is not set")
 	}
+	// The proxy masks a credential's value in what a server answers, so the
+	// server says whether it got it instead of repeating it.
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, "upstream saw "+r.Header.Get("X-Key"))
+		if r.Header.Get("X-Key") == "injected" {
+			io.WriteString(w, "upstream got the key")
+		} else {
+			io.WriteString(w, "upstream got no key")
+		}
 	}))
 	defer up.Close()
 
@@ -104,7 +110,7 @@ func TestRealFirecrackerHibernatedSurvivesItsNode(t *testing.T) {
 				t.Errorf("left of the running sandbox: %v", left)
 			}
 			e := resumeHibernated(t, n)
-			guestSays(t, e, "export http_proxy=http://127.0.0.1:3128; wget -qO- "+up.URL+" 2>/dev/null || curl -s --noproxy '' "+up.URL, "upstream saw injected")
+			guestSays(t, e, "export http_proxy=http://127.0.0.1:3128; wget -qO- "+up.URL+" 2>/dev/null || curl -s --noproxy '' "+up.URL, "upstream got the key")
 			ca := string(e.proxy.CACertPEM())
 			guestSays(t, e, `cat "$SAFEPIT_CA_CERT"`, ca)
 			r, err := e.guestCli.Exec(t.Context(), proto.ExecRequest{Shell: "cat /etc/ssl/certs/ca-certificates.crt", Cwd: "/"})
