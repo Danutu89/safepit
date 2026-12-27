@@ -80,7 +80,8 @@ if on "$bare curl -fsS -m 10 https://example.com" >/dev/null 2>&1; then
 fi
 
 # A rebuild keeps the id, the files with their owner, and SSH; it drops the rest.
-on 'mkdir -p ~/kept && echo mine > ~/kept/f && chmod 0600 ~/kept/f && ln -s f ~/kept/link && nohup sleep 1000 > /dev/null 2>&1 &'
+on 'mkdir -p ~/kept && echo mine > ~/kept/f && chmod 0600 ~/kept/f && ln -s f ~/kept/link
+  nohup sleep 1000 < /dev/null > /dev/null 2>&1 &'
 sp exec "$id" -- sh -c 'echo x > /usr/local/bin/dropped; mkdir -p /opt/also && echo x > /opt/also/f; echo root > /root/f'
 sp rebuild -y --keep /opt/also "$id" || fail "sp rebuild"
 [ "$(on 'cat ~/kept/link; stat -c "%U %a" ~/kept/f; cat /workspace/f /opt/also/f' | tr '\n' ' ')" = "mine dev 600 ok x " ] ||
