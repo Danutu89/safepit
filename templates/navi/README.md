@@ -97,10 +97,10 @@ Install it on each node as in [templates/README.md](../README.md#building-a-root
 - Several coding agents, Claude Code included, work through Navi, logged in with real accounts.
 - Docker containers reached the network after `socat` was added by hand; the image now includes it.
 
-That sandbox is older than the latest changes to the template (`socat`, and the runner restarting by itself after an update). The image with them was built and run in Docker on `linux/amd64`, but not booted on Firecracker yet.
+That sandbox is older than the latest changes to the template: `socat`, the runner restarting by itself after an update, and the screen. Navi's browser tool does not work in it; it needs a sandbox made from a new image.
+
+CI builds the current image and starts it on `linux/amd64` Firecracker (`scripts/test-server-navi.sh`). With a stand-in for the runner, Chrome opens a page on the virtual screen with the runner's options, and gives a picture and a live view. The server of the login screen and Docker start too. The browser tool and the login card themselves, used from Navi, have not been tried on it yet.
 
 The Go tests cover the start hooks (`internal/guest`), `dev-navi` with a stub `navi-runner` (`templates/navi/dev_navi_test.go`), the gateway's `navi` defaults, and `sp tunnel --ssh`.
-
-Navi's browser tool does not work in that sandbox, which was made before the template had a screen. A sandbox made from a new image has it.
 
 ⬜ Not tried: gVisor and arm64. Not confirmed: a physical machine.
