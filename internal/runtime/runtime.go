@@ -12,6 +12,7 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -53,7 +54,10 @@ func (e *StartTimeoutError) Unwrap() error { return context.DeadlineExceeded }
 
 // Spec describes a sandbox to boot.
 type Spec struct {
-	ID        string
+	ID string
+	// Name is who the guest is: its hostname and SAFEPIT_SANDBOX_ID. The ID when
+	// empty; a rebuilt sandbox can have another ID in the runtime.
+	Name      string `json:",omitempty"`
 	Template  string
 	Env       map[string]string
 	VCPUs     int // proto.DefaultVCPUs when 0
@@ -68,7 +72,12 @@ type Spec struct {
 	// AgentAuth: the guest gets agent sessions, which it keeps in memory. It
 	// can't change after Create.
 	AgentAuth bool `json:",omitempty"`
+	// HoldStart: Create leaves the services of the template for the node's
+	// first PUT /v1/env after it.
+	HoldStart bool `json:"-"`
 }
+
+func (s Spec) guestName() string { return cmp.Or(s.Name, s.ID) }
 
 // Instance is a running (or paused) sandbox on this node.
 type Instance struct {

@@ -134,7 +134,7 @@ type UsageEvent struct {
 	ID        int64     `json:"id"`
 	SandboxID string    `json:"sandbox_id"`
 	OwnerID   string    `json:"owner_id"`
-	Kind      string    `json:"kind"` // create, exec, pause, resume, fork, destroy, cpu_ms, egress_bytes
+	Kind      string    `json:"kind"` // create, exec, pause, resume, fork, rebuild, destroy, cpu_ms, egress_bytes
 	Quantity  int64     `json:"quantity"`
 	At        time.Time `json:"at"`
 }

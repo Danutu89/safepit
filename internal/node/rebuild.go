@@ -1,0 +1,472 @@
+package node
+
+import (
+	"cmp"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"path"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/Danutu89/safepit/internal/guest"
+	"github.com/Danutu89/safepit/internal/proto"
+	"github.com/Danutu89/safepit/internal/runtime"
+)
+
+// A rebuild gives a sandbox the system that its template has now, and lets it
+// keep its id, settings and the files of proto.RebuildKeeps. The new system
+// starts beside the old one, under another ID in the runtime, gets the files,
+// and only then takes its place: until that moment a failure costs nothing but
+// a restart of the sandbox's programs.
+
+const (
+	errRebuilding = publicError("the sandbox is being rebuilt: wait until that is over")
+	errNoRebuild  = publicError("the local runtime has no images: there is nothing to rebuild a sandbox from")
+)
+
+// keepError is a path that can't be kept.
+type keepError struct{ path, why string }
+
+func (e *keepError) Error() string { return fmt.Sprintf("keep %q: %s", e.path, e.why) }
+
+// rebuildTimeout is for the whole of it, most of which is copying.
+const rebuildTimeout = 2 * time.Hour
+
+type rebuild struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+	copied atomic.Int64
+
+	mu sync.Mutex
+	st proto.Rebuild
+}
+
+func (r *rebuild) step(s string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.st.Step = s
+}
+
+// view is nil for a sandbox that was never rebuilt.
+func (r *rebuild) view() *proto.Rebuild {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	st := r.st
+	st.CopiedBytes = r.copied.Load()
+	return &st
+}
+
+// rebuilding returns the rebuild that runs now, or nil.
+func (e *entry) rebuilding() *rebuild {
+	r := e.rebuilds.Load()
+	if r == nil {
+		return nil
+	}
+	select {
+	case <-r.done:
+		return nil
+	default:
+		return r
+	}
+}
+
+// stopRebuild ends a rebuild that runs, for a sandbox that has to go.
+func (e *entry) stopRebuild(ctx context.Context) error {
+	r := e.rebuilding()
+	if r == nil {
+		return nil
+	}
+	r.cancel()
+	select {
+	case <-r.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// vm is the sandbox's ID in the runtime: its own, or the other one of the two
+// after an odd number of rebuilds.
+func (e *entry) vm() string { return e.vmID.Load().(string) }
+
+// otherVM is the runtime ID that a sandbox gets when it has vm now. No sandbox's
+// own id has a '-'.
+func otherVM(id, vm string) string {
+	if vm == id {
+		return id + "-b"
+	}
+	return id
+}
+
+// cleanKeep returns the paths to keep, none of them inside another.
+func cleanKeep(more []string) ([]string, error) {
+	keep := slices.Clone(proto.RebuildKeeps)
+	for _, p := range more {
+		c := path.Clean(p)
+		switch {
+		case !path.IsAbs(p):
+			return nil, &keepError{p, "want an absolute path"}
+		case strings.ContainsRune(p, 0):
+			return nil, &keepError{p, "it has a NUL character"}
+		}
+		for _, no := range []string{"/proc", "/sys", "/dev", "/run"} {
+			if within(c, no) {
+				return nil, &keepError{p, "it is not on the disk"}
+			}
+		}
+		for _, agent := range []string{"/sbin/guest-agent", "/usr/sbin/guest-agent"} {
+			if within(agent, c) {
+				return nil, &keepError{p, "it has the system that a rebuild replaces"}
+			}
+		}
+		keep = append(keep, c)
+	}
+	slices.Sort(keep)
+	var out []string
+	for _, p := range slices.Compact(keep) {
+		if !slices.ContainsFunc(out, func(dir string) bool { return within(p, dir) }) {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+func within(p, dir string) bool {
+	return p == dir || strings.HasPrefix(p, strings.TrimSuffix(dir, "/")+"/")
+}
+
+// Rebuild starts a rebuild and returns. NodeSandbox.Rebuild tells how it goes;
+// meanwhile the sandbox takes no other calls but a delete, which stops it.
+func (n *Node) Rebuild(id string, req proto.RebuildRequest) (*proto.NodeSandbox, error) {
+	if n.cfg.Runtime.Name() == "local" {
+		return nil, errNoRebuild
+	}
+	keep, err := cleanKeep(req.Keep)
+	if err != nil {
+		return nil, err
+	}
+	e, err := n.lock(id)
+	if err != nil {
+		return nil, err
+	}
+	if st := e.state.get(); st == proto.StateError { // see stuck
+		e.op.Unlock()
+		return nil, publicError("sandbox is " + st)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), rebuildTimeout)
+	r := &rebuild{cancel: cancel, done: make(chan struct{}), st: proto.Rebuild{State: proto.RebuildRunning, StartedAt: time.Now()}}
+	e.rebuilds.Store(r)
+	if n.isClosing() { // Close may have looked before the line above
+		cancel()
+	}
+	go func() {
+		defer e.op.Unlock()
+		defer cancel()
+		err := n.rebuild(ctx, e, keep, r)
+		now := time.Now()
+		r.mu.Lock()
+		r.st.EndedAt = &now
+		if err != nil {
+			r.st.State, r.st.Error = proto.RebuildFailed, n.rebuildError(e, err)
+		} else {
+			r.st.State, r.st.Step = proto.RebuildDone, ""
+		}
+		r.mu.Unlock()
+		e.touch()
+		close(r.done)
+	}()
+	return n.view(e), nil
+}
+
+// rebuildError is what the client may know of err; the log has all of it.
+func (n *Node) rebuildError(e *entry, err error) string {
+	n.log.Error("rebuild failed", "sandbox", e.id, "err", err)
+	var pub publicError
+	var noTemplate *runtime.NoTemplateError
+	var slow *runtime.StartTimeoutError
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "it was stopped"
+	case errors.As(err, &pub):
+		return pub.Error()
+	case errors.As(err, &noTemplate):
+		return noTemplate.Error()
+	case errors.As(err, &slow):
+		return slow.Error()
+	case errors.Is(err, context.DeadlineExceeded):
+		return "it took too long"
+	}
+	return "internal error; the log of the node has it"
+}
+
+// rebuild does it all. Caller holds e.op.
+func (n *Node) rebuild(ctx context.Context, e *entry, keep []string, r *rebuild) error {
+	r.step("waking the sandbox")
+	if err := n.ensureRunning(ctx, e); err != nil {
+		return err
+	}
+	// The new one first: an image that doesn't start then costs nothing.
+	r.step("starting the new image")
+	next, err := n.stage(ctx, e)
+	if err != nil {
+		return err
+	}
+	r.step("stopping the programs")
+	err = n.stopPrograms(ctx, e)
+	if err == nil {
+		r.step("copying the files")
+		err = n.moveFiles(ctx, e, next, keep, r)
+	}
+	if err == nil {
+		r.step("starting the services")
+		err = n.introduce(ctx, e, next)
+	}
+	if err != nil {
+		n.discard(next)
+		n.startServices(e)
+		return err
+	}
+	n.replaceBy(e, next)
+	return nil
+}
+
+// stage starts a sandbox from e's template that knows nothing yet: no
+// environment, no files, and its services wait. The caller has to discard it or
+// let e be replaced by it.
+func (n *Node) stage(ctx context.Context, e *entry) (*entry, error) {
+	next := n.newEntry(otherVM(e.id, e.vm()), e.policy)
+	next.proxy = e.proxy // its CA, credentials and counters go on
+	if err := n.startProxy(next); err != nil {
+		return nil, err
+	}
+	spec := e.spec
+	spec.ID, spec.Name = next.id, e.id
+	spec.Env, spec.HoldStart = nil, true
+	spec.EgressAddr = next.egressAddr
+	if _, err := n.cfg.Runtime.Create(ctx, spec); err != nil {
+		n.discard(next)
+		return nil, err
+	}
+	next.spec = spec
+	sctx, cancel := context.WithTimeout(ctx, firstCallTimeout)
+	defer cancel()
+	st, err := next.guestCli.Status(sctx)
+	if err == nil && st.StartHooks != proto.StartHooksPending {
+		err = publicError(fmt.Sprintf("the image of the template %q is older than this server: build and install it again", spec.Template))
+	}
+	if err != nil {
+		n.discard(next)
+		return nil, err
+	}
+	return next, nil
+}
+
+// discard destroys a sandbox that no entry of the node stands for. What fails
+// is tried again for a while; the next start of the node clears the rest.
+func (n *Node) discard(x *entry) {
+	try := func() error {
+		ctx, cancel := detach(context.Background())
+		defer cancel()
+		if err := n.cfg.Runtime.Destroy(ctx, x.vm()); err != nil && !errors.Is(err, runtime.ErrNotFound) {
+			return err
+		}
+		return nil
+	}
+	x.guestRT.CloseIdleConnections()
+	n.stopProxy(x)
+	err := try()
+	if err == nil {
+		return
+	}
+	n.log.Error("a rebuild left a sandbox in the runtime", "vm", x.vm(), "err", err)
+	go func() {
+		for range 10 {
+			time.Sleep(30 * time.Second)
+			if n.isClosing() || try() == nil {
+				return
+			}
+		}
+	}()
+}
+
+// stopScript ends every program of a sandbox but its agent: files are copied
+// while nobody writes them. The first line keeps it from ever doing that to a
+// machine that isn't a sandbox.
+const stopScript = `[ "$(cat /proc/1/comm)" = guest-agent ] || { echo "process 1 is not the agent of a sandbox" >&2; exit 1; }
+stat() { # sets name, state, ppid and pgrp of process $1
+	{ read -r line < "/proc/$1/stat"; } 2>/dev/null || return 1
+	name=${line#*\(}; name=${name%\)*}
+	set -- ${line##*\) }
+	state=$1 ppid=$2 pgrp=$3
+}
+stat $$ || exit 1
+own=$pgrp
+all() { # sends $1 to all of them; fails when there was none
+	some=1
+	for d in /proc/[0-9]*; do
+		p=${d#/proc/}
+		stat "$p" || continue
+		[ "$p" -gt 2 ] && [ "$ppid" -ne 2 ] && [ "$state" != Z ] && [ "$pgrp" -ne "$own" ] && [ "$name" != guest-agent ] || continue
+		some=0
+		last="$p ($name)"
+		kill "-$1" "$p" 2>/dev/null
+	done
+	return "$some"
+}
+all TERM || exit 0
+i=0
+while [ "$i" -lt 100 ]; do sleep 0.1; all 0 || exit 0; i=$((i + 1)); done
+i=0
+while [ "$i" -lt 50 ]; do all KILL || exit 0; sleep 0.1; i=$((i + 1)); done
+echo "process $last does not end" >&2
+exit 1`
+
+// stopPrograms ends what runs in e.
+func (n *Node) stopPrograms(ctx context.Context, e *entry) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	res, err := e.guestCli.Exec(ctx, proto.ExecRequest{Shell: n.stopScript, Cwd: "/"})
+	if err != nil {
+		return fmt.Errorf("stop the programs: %w", err)
+	}
+	if res.ExitCode != 0 {
+		return publicError("the programs of the sandbox could not be stopped: " + brief(cmp.Or(res.Stderr, res.Error)))
+	}
+	return nil
+}
+
+// startServices starts the template's services again in a sandbox that stays
+// after all, as its agent did when it was new.
+func (n *Node) startServices(e *entry) {
+	ctx, cancel := detach(context.Background())
+	defer cancel()
+	res, err := e.guestCli.Exec(ctx, proto.ExecRequest{Cwd: "/", Shell: `for h in /etc/safepit/start.d/*; do
+	if [ -f "$h" ] && [ -x "$h" ]; then "$h" </dev/null >/dev/null 2>&1; fi
+done`})
+	if err != nil || res.ExitCode != 0 {
+		n.log.Warn("services not started again after a failed rebuild", "sandbox", e.id, "exit", res.ExitCode, "err", err)
+	}
+}
+
+// packScript writes a tar of its arguments that exist, in base64: the events of
+// an exec carry text. It is an exec, and not a call of its own, because agents
+// of every age know it.
+const packScript = `n=$#
+for p do if [ -e "$p" ] || [ -L "$p" ]; then set -- "$@" "$p"; fi; done
+shift "$n"
+[ "$#" -gt 0 ] || exit 0
+exec 3>&1
+code=$({ { tar --create --file=- --sparse --one-file-system --numeric-owner --acls --xattrs '--xattrs-include=*' -- "$@"; echo "$?" >&4; } | base64 -w 0 >&3; } 4>&1)
+exit "${code:-1}"`
+
+// moveFiles copies the kept paths from e to next.
+func (n *Node) moveFiles(ctx context.Context, e, next *entry, keep []string, r *rebuild) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := []string{"/bin/sh", "-c", n.packPrefix + packScript, "sh"}
+	for _, p := range keep {
+		cmd = append(cmd, "."+p)
+	}
+	pr, pw := io.Pipe()
+	unpacked := make(chan error, 1)
+	go func() {
+		tar := base64.NewDecoder(base64.StdEncoding, pr)
+		err := unlimited(next).Import(ctx, &countReader{tar, &r.copied})
+		pr.CloseWithError(cmp.Or(err, io.ErrClosedPipe))
+		if err != nil {
+			cancel() // the packing
+		}
+		unpacked <- err
+	}()
+	var stderr strings.Builder
+	code, err := unlimited(e).ExecStream(ctx, proto.ExecRequest{Cmd: cmd, Cwd: "/", TimeoutMs: int(rebuildTimeout.Milliseconds())}, func(ev proto.ExecEvent) {
+		switch ev.Type {
+		case "stdout":
+			_, _ = io.WriteString(pw, ev.Data) // what the reader has to say comes from unpacked
+		case "stderr", "error":
+			if stderr.Len() < 4<<10 {
+				stderr.WriteString(ev.Data)
+			}
+		}
+	})
+	packed := err
+	if err == nil && code != 0 {
+		packed = publicError("the files could not be read: " + brief(stderr.String()))
+	}
+	pw.CloseWithError(cmp.Or(packed, io.EOF))
+	err = <-unpacked
+	var se *guest.StatusError
+	if errors.As(err, &se) && (packed == nil || errors.Is(packed, context.Canceled)) {
+		return publicError("the files could not be written in the new image: " + brief(se.Message))
+	}
+	return cmp.Or(packed, err)
+}
+
+// introduce makes next e's sandbox, in all but the node's books: the CA, the
+// agent sessions and then the environment, with which its services start.
+func (n *Node) introduce(ctx context.Context, e, next *entry) error {
+	if err := n.pullAuth(ctx, e, false); err != nil {
+		return err
+	}
+	next.auth, next.authOut = maps.Clone(e.auth), len(e.auth) > 0
+	if err := n.writeCACert(ctx, next); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, firstCallTimeout)
+	defer cancel()
+	if err := n.pushAuth(ctx, next); err != nil {
+		return err
+	}
+	return next.guestCli.SetEnv(ctx, guestEnvFor(e))
+}
+
+// replaceBy puts next in the place of e's sandbox, which goes.
+func (n *Node) replaceBy(e, next *entry) {
+	old := n.newEntry(e.vm(), e.policy)
+	old.proxy, old.proxySrv, old.proxyLn = e.proxy, e.proxySrv, e.proxyLn
+	e.vmID.Store(next.vm())
+	e.guestRT.CloseIdleConnections() // they lead to the old one
+	e.proxySrv, e.proxyLn, e.egressAddr = next.proxySrv, next.proxyLn, next.egressAddr
+	e.spec.ID, e.spec.Name, e.spec.EgressAddr = next.spec.ID, next.spec.Name, next.egressAddr
+	e.auth, e.authOut = next.auth, next.authOut
+	n.guestTold(e, nil)
+	next.guestRT.CloseIdleConnections()
+	n.discard(old)
+	n.log.Info("rebuilt", "sandbox", e.id, "template", e.spec.Template)
+}
+
+// unlimited is a client for as much output as the guest has.
+func unlimited(e *entry) *guest.Client {
+	return &guest.Client{Base: "http://guest", HTTP: &http.Client{Transport: e.guestRT}}
+}
+
+type countReader struct {
+	r io.Reader
+	n *atomic.Int64
+}
+
+func (c *countReader) Read(p []byte) (int, error) {
+	k, err := c.r.Read(p)
+	c.n.Add(int64(k))
+	return k, err
+}
+
+// brief is the end of what a command said, where the reason is.
+func brief(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) > 500 {
+		s = "..." + strings.ToValidUTF8(s[len(s)-500:], "")
+	}
+	return cmp.Or(s, "no reason given")
+}

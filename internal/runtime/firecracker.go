@@ -365,13 +365,13 @@ func templateName(spec Spec) string {
 
 // bootArgs is the kernel command line. A template's VM has no name of its own:
 // all the sandboxes made from it can read what it says.
-func (f *Firecracker) bootArgs(id string, template bool) string {
+func (f *Firecracker) bootArgs(name string, template bool) string {
 	if template {
-		id = "template"
+		name = "template"
 	}
 	// Every character on the serial port is an exit of the VM, so the guest
 	// kernel writes only its errors there (quiet), and a panic.
-	args := "console=ttyS0 quiet reboot=k panic=1 init=/sbin/guest-agent safepit.hostname=" + id + " safepit.resize=1"
+	args := "console=ttyS0 quiet reboot=k panic=1 init=/sbin/guest-agent safepit.hostname=" + name + " safepit.resize=1"
 	if template {
 		args += " safepit.template=1"
 	}
@@ -697,7 +697,7 @@ func (f *Firecracker) boot(ctx context.Context, spec Spec, template bool) (*Inst
 				CPUTemplate: f.CPUTemplate,
 				HugePages:   f.hugePages(effectiveMemoryMiB(spec)),
 			}},
-			{"/boot-source", fcBootSource{KernelImagePath: f.kernelImagePath(l), BootArgs: f.bootArgs(spec.ID, template)}},
+			{"/boot-source", fcBootSource{KernelImagePath: f.kernelImagePath(l), BootArgs: f.bootArgs(spec.guestName(), template)}},
 			{"/drives/rootfs", fcDrive{DriveID: "rootfs", PathOnHost: l.vmmPath("rootfs.ext4"), IsRootDevice: true}},
 			{"/vsock", fcVsock{GuestCID: fcGuestCID, UDSPath: l.vsockArg}},
 			{"/actions", fcAction{ActionType: "InstanceStart"}},
