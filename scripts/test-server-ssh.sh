@@ -119,3 +119,7 @@ sp rebuild -y "$id" || fail "a second sp rebuild"
 on 'cat ~/kept/f' | grep -qx mine || fail "a second rebuild did not keep the files"
 [ "$(sp ls -q | grep -cx "$id")" = 1 ] || fail "the sandbox is not listed once"
 echo "the short way: OK"
+
+sp rm "$id" >/dev/null
+trap - EXIT
+sh "$(dirname "$0")/test-server-perf.sh"
