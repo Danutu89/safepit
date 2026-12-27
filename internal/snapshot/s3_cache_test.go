@@ -53,17 +53,28 @@ func TestCacheCountsWhatFilesOccupy(t *testing.T) {
 		putFile(t, s, m, prefix, "rootfs", p, BlockOptions{})
 	}
 	cache := newBlockS3(t, f)
-	cache.Config.CacheMaxBytes = 5 * testBlock // two files of two blocks, not three
+	cached := func(id string) string {
+		return filepath.Join(cache.Config.CacheDir, "sandboxes", id, "hibernate", "rootfs.blocks")
+	}
 	exists := func(id string) bool {
-		_, err := os.Stat(filepath.Join(cache.Config.CacheDir, "sandboxes", id, "hibernate", "rootfs.blocks"))
+		_, err := os.Stat(cached(id))
 		return err == nil
 	}
 	for i, id := range []string{"a", "b", "c"} {
 		if _, err := cache.LocalPath("sandboxes/" + id + "/hibernate/rootfs.blocks"); err != nil {
 			t.Fatal(err)
 		}
+		if i == 0 {
+			fi, err := os.Stat(cached(id))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Room for two such files, not three. How much one takes depends on
+			// the file system: APFS keeps no holes under 16 MiB.
+			cache.Config.CacheMaxBytes = fi.Sys().(*syscall.Stat_t).Blocks * 512 * 5 / 2
+		}
 		if i == 1 && !exists("a") {
-			t.Fatal("two files of 128 KiB did not fit in 320 KiB: the cache counted their holes")
+			t.Fatal("two files did not fit in the space of two and a half: the cache counted their holes")
 		}
 	}
 	if exists("a") || !exists("b") || !exists("c") {
