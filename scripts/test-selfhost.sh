@@ -124,6 +124,9 @@ shift
 rc=0
 for u; do
   case "$u" in -*|*'*'*|*@.service) continue ;; esac
+  case "$cmd:$u" in
+    start:*.mount|enable:*.mount) [ -z "${FAKE_MOUNT_RC:-}" ] || { rc=$FAKE_MOUNT_RC; continue; } ;;
+  esac
   case "$cmd" in
     start|enable) echo active > "$state/$u" ;;
     stop|disable) rm -f "$state/$u" ;;
@@ -1229,5 +1232,209 @@ is_file "$DATA/templates/base/rootfs/sbin/guest-agent"
 run_ok "$WORK/v1"
 eq "$(cat "$KEY")" sp_test_secret_1.0 "API key after a new install"
 ok "uninstall keeps the data, and a new install finds it"
+
+# --- 12. data volume ----------------------------------------------------
+
+# What a volume needs; cp clones nothing unless told to.
+VOLBIN="$WORK/volbin"
+mkdir "$VOLBIN"
+cat > "$VOLBIN/cp" <<'EOF'
+#!/bin/sh
+if [ "$1" = --reflink=always ]; then
+  printf 'cp --reflink %s\n' "$2" >> "$FAKE_LOG"
+  exit "${FAKE_REFLINK_RC:-1}"
+fi
+exec /bin/cp "$@"
+EOF
+cat > "$VOLBIN/fallocate" <<'EOF'
+#!/bin/sh
+printf 'fallocate %s\n' "$*" >> "$FAKE_LOG"
+[ -z "${FAKE_FALLOCATE_RC:-}" ] || exit "$FAKE_FALLOCATE_RC"
+echo empty > "$3"
+EOF
+cat > "$VOLBIN/mkfs.xfs" <<'EOF'
+#!/bin/sh
+printf 'mkfs.xfs %s\n' "$*" >> "$FAKE_LOG"
+[ -z "${FAKE_MKFS_XFS_RC:-}" ] || exit "$FAKE_MKFS_XFS_RC"
+for f; do :; done
+echo xfs > "$f"
+EOF
+chmod +x "$VOLBIN"/*
+VOL_PATH="$VOLBIN:$BASE_PATH"
+# volume_server: a first install where a volume can be made.
+volume_server() {
+  new_server kvm
+  : > "$P/dev/loop-control"
+  printf 'nodev\tsysfs\n\text4\n\txfs\n' > "$P/proc/filesystems"
+  IMG="$P/var/lib/safepit.xfs"
+  MOUNT="$P/etc/systemd/system/var-lib-safepit.mount"
+  DROPIN="$P/etc/systemd/system/safepit-server.service.d/data-volume.conf"
+}
+no_volume() {
+  is_gone "$IMG"
+  is_gone "$MOUNT"
+  is_gone "$DROPIN"
+  has_not "$FAKE_LOG" "var-lib-safepit.mount"
+}
+
+volume_server
+with PATH="$VOL_PATH" run_ok "$WORK/v1"
+is_file "$IMG"
+eq "$(cat "$IMG")" xfs "image"
+eq "$(mode_of "$IMG")" 600 "mode of the image"
+# 40 GiB free: a quarter stays with the system.
+has "$FAKE_LOG" "fallocate -l 30G $IMG"
+has "$FAKE_LOG" "mkfs.xfs -q -L safepit-data -m reflink=1 $IMG"
+has "$MOUNT" "What=/var/lib/safepit.xfs"
+has "$MOUNT" "Where=/var/lib/safepit"
+has "$MOUNT" "Type=xfs"
+has "$MOUNT" "Options=loop"
+has "$MOUNT" "WantedBy=multi-user.target"
+has "$DROPIN" "RequiresMountsFor=/var/lib/safepit"
+has "$DROPIN" "losetup --direct-io=on"
+has_not "$MOUNT" "$P"
+has_not "$DROPIN" "$P"
+has "$FAKE_LOG" "systemctl enable --now var-lib-safepit.mount"
+is_file "$P/fake-systemd/var-lib-safepit.mount"
+# Mounted before the first file of the data directory.
+[ "$(grep -n 'var-lib-safepit.mount' "$FAKE_LOG" | head -n 1 | cut -d: -f1)" -lt "$(grep -n '^sp key create' "$FAKE_LOG" | cut -d: -f1)" ] ||
+  fail "the volume is mounted after the data directory is used"
+eq "$(mode_of "$DATA")" 700 "mode of the data directory"
+has "$RUN_OUT" "data volume: 30 GiB of XFS with reflink"
+is_file "$DATA/templates/base/rootfs.ext4"
+ok "a first install of Firecracker puts the data on an XFS volume"
+
+with PATH="$VOL_PATH" run_ok "$WORK/v1"
+has "$RUN_OUT" "everything is up to date"
+has_not "$FAKE_LOG" "fallocate"
+has_not "$FAKE_LOG" "mkfs.xfs"
+ok "a second run keeps the volume as it is"
+
+# A volume that does not mount stops the run: the data is on it.
+rm "$P/fake-systemd/var-lib-safepit.mount"
+with PATH="$VOL_PATH" FAKE_MOUNT_RC=1 run_bad "$WORK/v1"
+has "$RUN_OUT" "does not mount"
+has_not "$FAKE_LOG" "sp "
+with PATH="$VOL_PATH" run_ok "$WORK/v1"
+ok "a volume that does not mount is an error"
+
+run "$WORK/v1" --uninstall
+eq "$RC" 0 "uninstall"
+is_gone "$MOUNT"
+is_gone "$DROPIN"
+is_gone "$P/fake-systemd/var-lib-safepit.mount"
+has "$FAKE_LOG" "systemctl disable --now var-lib-safepit.mount"
+is_file "$IMG"
+has "$RUN_OUT" "kept the data volume /var/lib/safepit.xfs"
+# What an unmounted volume leaves: its empty mount point.
+rm -rf "$DATA"
+mkdir -m 0700 "$DATA"
+with PATH="$VOL_PATH" run_ok "$WORK/v1"
+is_file "$MOUNT"
+is_file "$DROPIN"
+has "$RUN_OUT" "mounting the data volume"
+has_not "$FAKE_LOG" "fallocate"
+has_not "$FAKE_LOG" "mkfs.xfs"
+ok "uninstall unmounts the volume and keeps it; a new install mounts it again"
+
+# Where it cannot be made, the install is as before and says why.
+volume_server
+with PATH="$VOL_PATH" FAKE_REFLINK_RC=0 run_ok "$WORK/v1"
+no_volume
+has "$RUN_OUT" "reflink"
+has_not "$RUN_OUT" "warning: "
+volume_server
+with PATH="$VOL_PATH" FAKE_FREE_KB=12582912 run_ok "$WORK/v1"
+no_volume
+has "$RUN_OUT" "12 GiB free"
+volume_server
+rm "$P/dev/loop-control"
+with PATH="$VOL_PATH" run_ok "$WORK/v1"
+no_volume
+has "$RUN_OUT" "no loop devices"
+volume_server
+printf 'nodev\tsysfs\n\text4\n' > "$P/proc/filesystems"
+with PATH="$VOL_PATH" run_ok "$WORK/v1"
+no_volume
+has "$RUN_OUT" "no XFS"
+volume_server
+mkdir -p "$P/run/systemd"
+echo lxc > "$P/run/systemd/container"
+with PATH="$VOL_PATH" run_ok "$WORK/v1"
+no_volume
+has "$RUN_OUT" "container"
+volume_server
+mkdir -p "$P/sys/fs/selinux"
+echo 1 > "$P/sys/fs/selinux/enforce"
+with PATH="$VOL_PATH" run_ok "$WORK/v1"
+no_volume
+has "$RUN_OUT" "SELinux"
+volume_server
+with PATH="$VOL_PATH" FAKE_FALLOCATE_RC=95 run_ok "$WORK/v1"
+no_volume
+has "$RUN_OUT" "fallocate"
+volume_server
+with PATH="$VOL_PATH" FAKE_MKFS_XFS_RC=1 run_ok "$WORK/v1"
+no_volume
+volume_server
+with PATH="$VOL_PATH" FAKE_MOUNT_RC=1 run_ok "$WORK/v1"
+is_gone "$IMG"
+is_gone "$MOUNT"
+is_gone "$DROPIN"
+has "$RUN_OUT" "did not mount"
+is_file "$DATA/templates/base/rootfs.ext4"
+ok "without room, loop, XFS or a working mount, or in a container or under SELinux, the data stays where it was"
+
+# mkfs.xfs is installed on Debian, or the install goes on without it.
+mkdir "$WORK/noxfs"
+for f in "$WORK/minimal"/*; do ln -s "$(readlink "$f")" "$WORK/noxfs/"; done
+for c in mkfs.ext4 unshare zstd; do ln -sf "$FAKEBIN/$c" "$WORK/noxfs/$c"; done
+for c in cp fallocate; do ln -sf "$VOLBIN/$c" "$WORK/noxfs/$c"; done
+volume_server
+with PATH="$WORK/noxfs" run_ok "$WORK/v1"
+no_volume
+has "$RUN_OUT" "xfsprogs"
+cat > "$WORK/noxfs/apt-get" <<EOF
+#!/bin/sh
+printf 'apt-get %s\n' "\$*" >> "\$FAKE_LOG"
+[ -z "\${FAKE_APT_RC:-}" ] || exit "\$FAKE_APT_RC"
+[ "\$1" != install ] || ln -sf "$VOLBIN/mkfs.xfs" "$WORK/noxfs/mkfs.xfs"
+EOF
+chmod +x "$WORK/noxfs/apt-get"
+volume_server
+with PATH="$WORK/noxfs" FAKE_APT_RC=100 run_ok "$WORK/v1"
+no_volume
+volume_server
+with PATH="$WORK/noxfs" run_ok "$WORK/v1"
+has "$FAKE_LOG" "apt-get install -y -qq xfsprogs"
+is_file "$IMG"
+is_file "$MOUNT"
+ok "xfsprogs is installed with apt-get, or the data stays where it was"
+
+# gVisor, and installs that exist, are left as they are.
+volume_server
+rm "$P/dev/kvm"
+with PATH="$VOL_PATH" run_ok "$WORK/v1"
+no_volume
+has_not "$FAKE_LOG" "cp --reflink"
+volume_server
+with PATH="$VOL_PATH" run_ok "$WORK/v1" --runtime gvisor
+no_volume
+volume_server
+rm "$P/dev/loop-control"
+run_ok "$WORK/v1" # installed before volumes
+: > "$P/dev/loop-control"
+with PATH="$VOL_PATH" run_ok "$WORK/v1"
+no_volume
+has "$RUN_OUT" "Data volume"
+has "$RUN_OUT" "everything is up to date"
+# A data directory without a configuration is not covered either.
+volume_server
+mkdir -p "$DATA"
+echo mine > "$DATA/f"
+with PATH="$VOL_PATH" run_ok "$WORK/v1"
+no_volume
+eq "$(cat "$DATA/f")" mine "a file in the data directory"
+ok "gVisor and existing installs are not moved to a volume"
 
 echo "all selfhost tests passed"
