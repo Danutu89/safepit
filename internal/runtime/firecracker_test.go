@@ -43,6 +43,7 @@ type fakeVMMCtl struct {
 	newGuest func(*fakeVMM) http.Handler
 	// refuse, when set, picks the API calls that fail, by path.
 	refuse  func(path string) bool
+	onLoad  func() // during every /snapshot/load
 	lastPID int
 }
 
@@ -158,6 +159,9 @@ func (v *fakeVMM) handleAPI(w http.ResponseWriter, r *http.Request) {
 			v.startMuxer(uds)
 		}
 	case r.Method == "PUT" && r.URL.Path == "/snapshot/load":
+		if v.ctl.onLoad != nil {
+			v.ctl.onLoad()
+		}
 		v.mu.Lock()
 		v.locked = true // for newGuest: the tests that use it restore only templates
 		v.mu.Unlock()

@@ -69,8 +69,8 @@ CREATE TABLE IF NOT EXISTS sandboxes (
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     deleted_at    TIMESTAMPTZ
 );
-CREATE INDEX IF NOT EXISTS sandboxes_owner ON sandboxes (owner_id) WHERE deleted_at IS NULL;
-CREATE INDEX IF NOT EXISTS sandboxes_node  ON sandboxes (node_id)  WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS sandboxes_owner_created ON sandboxes (owner_id, created_at, id) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS sandboxes_node_state ON sandboxes (node_id, state, deleted_at) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS sandboxes_api_key ON sandboxes (api_key_id) WHERE deleted_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS usage_events (

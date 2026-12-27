@@ -117,7 +117,7 @@ Most creates do not cold-boot; they restore a template snapshot instead.
 
 Pause and resume send `PATCH /vm` with `Paused` or `Resumed`. Snapshot pauses the VM, calls `PUT /snapshot/create`, uploads `mem`, `vmstate`, and `rootfs` to the `SnapshotStore`, writes the manifest (`Runtime`, `CPUTemplate`, `FirecrackerVersion`, `VCPUs`, `MemoryMiB`), and resumes the source.
 
-Restore rejects any manifest whose `CPUTemplate` does not match the host. It copies the rootfs, hard-links `mem` and `vmstate` when the store implements `LocalPather` (or copies them otherwise), starts a VMM, and calls `PUT /snapshot/load` with `vsock_override.uds_path`. File prep runs in parallel, while snapshot loads are serialized per node (`restoreMu`) because parallel loads stall L1 hypervisors on nested KVM.
+Restore rejects any manifest whose `CPUTemplate` does not match the host. It copies the rootfs, hard-links `mem` and `vmstate` when the store implements `LocalPather` (or copies them otherwise), starts a VMM, and calls `PUT /snapshot/load` with `vsock_override.uds_path`. File prep runs in parallel, while snapshot loads [take turns](#proxmox-and-nested-kvm).
 
 Hibernation and wake skip the copies when the store is the disk store on the same file system as the VMs (`runtime.Hibernator`, `snapshot.Linker`):
 
@@ -462,7 +462,7 @@ Run workers as separate `--role=node` or `sp join` processes in HA, because `--r
 Safepit's initial cluster target is k3s inside Proxmox VMs, running Firecracker nested (L2 inside L1). Two constraints shape the design:
 
 - **Fixed `cpu_template`.** Snapshots restore only on matching CPUs. Nodes pick `T2` (Intel Skylake, Cascade Lake, Ice Lake), `T2A` (AMD Milan), or no template (exact CPU model). Set Proxmox VMs to a fixed CPU model instead of `host` so nodes match for cross-node forks.
-- **Serialized snapshot loads.** Parallel restores stall L1 hypervisors due to nested EPT faults, so Firecracker guards `/snapshot/load` with `restoreMu`. Resumes of loaded VMs are not serialized.
+- **Snapshot loads take turns.** Parallel restores stall L1 hypervisors due to nested EPT faults, so a node that is a VM, or can't tell, runs one `/snapshot/load` at a time (`internal/runtime/restores.go`). When the node fills the guest's memory, the turn ends with the load: the rest of the fill, the disk copy and the start of the guest, which finds its memory in place, hold up nobody. When the VMM maps the memory file itself, the guest faults its memory in while it starts, so the turn lasts until it answers. At most two memories fill at once on up to 8 CPUs, and up to 8 on larger machines. On bare metal 4 snapshots load at once; `--restore-concurrency` overrides the choice. 🟡 The shorter turn ran on the nested KVM of GitHub's runners, not on Proxmox, and several loads at once never ran on bare metal.
 
 Enable nested virtualization on the Proxmox host (`kvm_intel nested=1` or `kvm_amd nested=1`) and expose `vmx` or `svm` to the k3s VMs.
 
@@ -490,6 +490,7 @@ type Store interface {
     UpsertNode / GetNode / ListNodes
     UpsertTemplate / GetTemplate / ListTemplates
     CreateSandbox / GetSandbox / UpdateSandbox / ListSandboxes / DeleteSandbox
+    ListSandboxPage / ListNodeSandboxes / CountSandboxesByNode   // from an index
     AppendUsage / ListUsage
     Close
 }

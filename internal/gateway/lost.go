@@ -95,7 +95,7 @@ func (s *Server) nodeReported(nodeID string, reported *[]string) {
 // live and is missing from the later answer is really gone, unless a destroy
 // is under way (see destroyMark). If the node cannot answer, nothing changes.
 func (s *Server) checkHeld(ctx context.Context, nodeID string, reported []string) error {
-	list, err := s.cfg.Store.ListSandboxes(ctx, "")
+	list, err := s.cfg.Store.ListNodeSandboxes(ctx, nodeID)
 	if err != nil {
 		return err
 	}
@@ -103,9 +103,6 @@ func (s *Server) checkHeld(ctx context.Context, nodeID string, reported []string
 	known := map[string]bool{}
 	var missing []store.Sandbox
 	for _, sb := range list {
-		if sb.NodeID != nodeID {
-			continue
-		}
 		known[sb.ID] = true
 		if canBeLost(sb) && !inReport[sb.ID] {
 			missing = append(missing, sb)

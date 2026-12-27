@@ -222,6 +222,15 @@ func (c *chaosStore) UpdateSandbox(ctx context.Context, sb store.Sandbox) error 
 func (c *chaosStore) ListSandboxes(ctx context.Context, owner string) ([]store.Sandbox, error) {
 	return chaosDo(c, ctx, true, func(ctx context.Context) ([]store.Sandbox, error) { return c.fullStore.ListSandboxes(ctx, owner) })
 }
+func (c *chaosStore) ListSandboxPage(ctx context.Context, q store.SandboxPage) ([]store.Sandbox, error) {
+	return chaosDo(c, ctx, true, func(ctx context.Context) ([]store.Sandbox, error) { return c.fullStore.ListSandboxPage(ctx, q) })
+}
+func (c *chaosStore) ListNodeSandboxes(ctx context.Context, node string) ([]store.Sandbox, error) {
+	return chaosDo(c, ctx, true, func(ctx context.Context) ([]store.Sandbox, error) { return c.fullStore.ListNodeSandboxes(ctx, node) })
+}
+func (c *chaosStore) CountSandboxesByNode(ctx context.Context) (map[string]int, error) {
+	return chaosDo(c, ctx, true, c.fullStore.CountSandboxesByNode)
+}
 func (c *chaosStore) DeleteSandbox(ctx context.Context, id string) error {
 	return chaosErr(c, ctx, true, func(ctx context.Context) error { return c.fullStore.DeleteSandbox(ctx, id) })
 }

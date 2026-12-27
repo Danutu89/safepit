@@ -82,7 +82,7 @@ func TestNodeBudget(t *testing.T) {
 		name  string
 		puts  int64 // blobs written: the data, the runtime's state and the manifest
 		data  int64 // times the sandbox's data is written
-		lists int64 // of the whole store, each one
+		lists int64 // each of one prefix
 		dials int64
 		run   func() error
 	}{
