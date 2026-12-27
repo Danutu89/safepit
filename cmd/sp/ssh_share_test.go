@@ -13,6 +13,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -173,6 +174,35 @@ func TestCommandsShareAnSSHConnection(t *testing.T) {
 	if n := logins(); n != 3 {
 		t.Errorf("%d logins with %s=0, want 3", n, sshPersistEnv)
 	}
+}
+
+// An answer in several small parts must not wait for delayed acknowledgements,
+// which take 40 ms on Linux.
+func TestSharedSSHConnectionSendsAtOnce(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the time is Linux's")
+	}
+	realSSH(t)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for range 4 {
+			io.WriteString(w, "part\n")
+			w.(http.Flusher).Flush()
+			time.Sleep(time.Millisecond)
+		}
+		io.WriteString(w, "page "+r.URL.Path)
+	}))
+	t.Cleanup(s.Close)
+	var took []time.Duration
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		d, err := askThrough(t, s.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if took = append(took, d); d < 35*time.Millisecond {
+			return
+		}
+	}
+	t.Errorf("no answer in less than 35ms: %v", took)
 }
 
 // A connection that lost its network answers nothing and says nothing.

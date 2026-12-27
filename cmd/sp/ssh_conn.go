@@ -75,6 +75,9 @@ type sshConn struct {
 	once sync.Once
 	err  error // how ssh ended, after once
 
+	// onAnswer, if set, runs once, when the first bytes arrive.
+	onAnswer func()
+
 	mu     sync.Mutex
 	closed bool
 }
@@ -128,6 +131,10 @@ func (c *sshConn) end() error {
 
 func (c *sshConn) Read(p []byte) (int, error) {
 	n, err := c.out.Read(p)
+	if n > 0 && c.onAnswer != nil {
+		c.onAnswer()
+		c.onAnswer = nil
+	}
 	if err == nil || n > 0 {
 		return n, nil
 	}

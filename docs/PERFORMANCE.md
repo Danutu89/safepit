@@ -54,7 +54,7 @@ Building a snapshot took 5 to 8 s in the background. `swiotlb=noforce` took an 8
 
 ### The SSH connection of `sp`
 
-Through SSH, every `sp` command used to log in to the server again, which took most of the 274 ms of `sp exec true` measured on CI below. The first command now leaves its connection in the background for the next ones ([CLI.md](CLI.md#sp-connect)). `TestCommandsShareAnSSHConnection` (`cmd/sp`) runs a real `sshd` on the loopback of an Apple M1: a request through a new login took 150 ms, and 12–17 ms through the shared connection. A login needs several round trips, so a server farther away gains more. `scripts/test-server-perf.sh` prints both on every server change.
+Through SSH, every `sp` command used to log in to the server again, which took most of the 274 ms of `sp exec true` measured on CI below. The first command now leaves its connection in the background for the next ones ([CLI.md](CLI.md#sp-connect)). `TestCommandsShareAnSSHConnection` (`cmd/sp`) runs a real `sshd` on the loopback of an Apple M1: a request through a new login took 150 ms, and 12–17 ms through the shared connection. On Linux, OpenSSH also holds back the small parts of an answer for 40 ms (Nagle's algorithm) until its connection had a session, so `sp` opens a short one in it: 46 ms became 8.5 ms for an answer in four parts on a CI runner. A login needs several round trips, so a server farther away gains more. `scripts/test-server-perf.sh` prints `sp exec true` with a login each time, with one connection, and without SSH on every server change.
 
 `ssh <id>.safepit` still logs in to the sandbox each time. Only its way to the server is shared. A shared connection to the sandbox would count as use and keep it awake.
 

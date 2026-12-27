@@ -83,10 +83,6 @@ commands() {
 }
 commands "a login each time" SAFEPIT_SSH_PERSIST=0
 commands "one SSH connection" SAFEPIT_SSH_PERSIST=10m
-# TEMPORARY: is the rest Nagle's algorithm?
-sock=$(ls "$HOME"/.cache/safepit/ssh-*)
-ssh -o ControlPath="$sock" "$(id -un)@localhost" true
-commands "one SSH connection, after a session in it" SAFEPIT_SSH_PERSIST=10m
 SAFEPIT_URL="http://$(sudo sed -n 's/^SAFEPIT_LISTEN=//p' /etc/safepit/server.env)"
 SAFEPIT_API_KEY=$(sudo cat /etc/safepit/api-key)
 export SAFEPIT_URL SAFEPIT_API_KEY
@@ -180,14 +176,22 @@ rounds() { # <id> <state> <wake>: the first command, 3 times
   done
   echo $took
 }
+# The gateway answers a moment before its node is ready for a sandbox.
+created() {
+  n=0
+  until id=$(sp create); do
+    n=$((n + 1)); [ "$n" -lt 60 ] || { echo "FAIL: sp create after a restart" >&2; exit 1; }
+    sleep 0.5
+  done
+}
 serve --idle-timeout=2s --hibernate-after=0
-id=$(sp create)
+created
 running=$(rounds "$id" running none)
 paused=$(rounds "$id" paused none)
 paused_wake=$(rounds "$id" paused wake)
 sp rm "$id" > /dev/null
 serve --idle-timeout=2s --hibernate-after=2s
-id=$(sp create)
+created
 hibernated=$(rounds "$id" hibernated none)
 hibernated_wake=$(rounds "$id" hibernated wake)
 sp rm "$id" > /dev/null
