@@ -390,6 +390,8 @@ def test_lifecycle_egress_preview_processes_status_and_context_cleanup(fake_serv
             return sandbox_response({"state": "paused"})
         if path.endswith("/resume"):
             return sandbox_response({"state": "running"})
+        if path.endswith("/wake"):
+            return FakeResponse(status=202)
         if path.endswith("/fork"):
             return sandbox_response({"id": "sbchild12345678901"}, status=201)
         if path.endswith("/egress"):
@@ -447,6 +449,11 @@ def test_lifecycle_egress_preview_processes_status_and_context_cleanup(fake_serv
     assert sandbox.state == "paused"
     sandbox.resume()
     assert sandbox.state == "running"
+    sandbox.wake()
+    assert (fake_server.requests[-1].method, fake_server.requests[-1].path) == (
+        "POST",
+        "/v1/sandboxes/sbabcdefghijklmnop/wake",
+    )
     child = sandbox.fork(metadata={"branch": "b"})
     assert child.id == "sbchild12345678901"
     fork_req = next(req for req in fake_server.requests if req.path.endswith("/fork"))
@@ -639,6 +646,8 @@ def test_async_client_scenario(fake_server: FakeHTTPServer) -> None:
             return FakeResponse(headers={"Content-Type": "application/octet-stream"}, body=binary)
         if req.method == "POST" and path.endswith("/fork"):
             return sandbox_response({"id": "sbchild12345678901"}, status=201)
+        if req.method == "POST" and path.endswith("/wake"):
+            return FakeResponse(status=202)
         if req.method == "DELETE":
             return FakeResponse(status=204)
         return json_response('{"error":"not found"}', status=404)
@@ -661,6 +670,8 @@ def test_async_client_scenario(fake_server: FakeHTTPServer) -> None:
                 assert await sandbox.files.read("/a.bin") == binary
                 child = await sandbox.fork(metadata={"child": "true"})
                 assert child.id == "sbchild12345678901"
+                await sandbox.wake()
+                assert fake_server.requests[-1].path == "/v1/sandboxes/sbabcdefghijklmnop/wake"
             # leaving async with kills the sandbox
             with pytest.raises(safepit.AuthError):
                 bad = AsyncClient(url=fake_server.url, api_key="wrong")

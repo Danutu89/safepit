@@ -137,6 +137,7 @@ Redirects are followed only on the same origin so the API key is never sent else
 | Stream a command | `sandbox.execStream(cmd, options)` | `sandbox.exec_stream(cmd, ...)` |
 | Background processes | `sandbox.listProcesses()`, `sandbox.killProcess(pid)` | `sandbox.list_processes()`, `sandbox.kill_process(pid)` |
 | Status / pause / resume / fork | `sandbox.status()`, `sandbox.pause()`, `sandbox.resume()`, `sandbox.fork(options)` | `sandbox.status()`, `sandbox.pause()`, `sandbox.resume()`, `sandbox.fork(metadata=...)` |
+| Wake before the first call | `sandbox.wake()` | `sandbox.wake()` |
 | Egress policy | `sandbox.getEgress()`, `sandbox.setEgress(policy)`, `sandbox.patchEgress(patch)` | `sandbox.get_egress()`, `sandbox.set_egress(policy)`, `sandbox.patch_egress(...)` |
 | Single-sandbox MCP token | `sandbox.createMcpToken()` | `sandbox.create_mcp_token()` |
 | Preview URL | `sandbox.previewUrl(port)` | `sandbox.preview_url(port)` |
@@ -185,9 +186,29 @@ with Client() as client:
 
 To cancel a streaming command early, `break` out of the loop in TypeScript or close the iterator in Python (`events = sandbox.exec_stream(...)`, then `events.close()` or `await events.aclose()` on `AsyncSandbox`).
 
+### Wake before the first call
+
+A paused or hibernated sandbox wakes on its next call, and the wait adds to that call. `wake()` starts the wake and returns at once, so it can overlap the time before the call. Call it when a command is likely to come: in an agent loop, when the model starts writing a tool call for the sandbox.
+
+```ts
+for await (const event of modelStream) {
+  if (event.type === "tool_call_start" && event.name === "exec") {
+    void sandbox.wake().catch(() => {}); // a failed wake changes nothing
+  }
+}
+```
+
+```python
+for event in model_stream:
+    if event.type == "tool_call_start" and event.name == "exec":
+        sandbox.wake()
+```
+
+A wake is not activity: if no call follows, the sandbox pauses again after its usual idle time, and further wakes do nothing until a call comes. It needs the same key as `exec`, counts against the rate limit, and records no usage. See [API.md](API.md#wake).
+
 ### Background processes, egress, secrets, and agent logins
 
-Start background processes with `exec(..., { background: true })` / `exec(..., background=True)` and manage them with `listProcesses()` / `list_processes()` and `killProcess(pid)` / `kill_process(pid)`. Lifecycle helpers are `status()`, `pause()`, `resume()`, `fork({ metadata })` / `fork(metadata=...)`, and `previewUrl(port)` / `preview_url(port)`.
+Start background processes with `exec(..., { background: true })` / `exec(..., background=True)` and manage them with `listProcesses()` / `list_processes()` and `killProcess(pid)` / `kill_process(pid)`. Lifecycle helpers are `status()`, `pause()`, `resume()`, `wake()`, `fork({ metadata })` / `fork(metadata=...)`, and `previewUrl(port)` / `preview_url(port)`.
 
 `setEgress(...)` / `set_egress(...)` replaces the whole egress policy. `patchEgress(...)` / `patch_egress(...)` updates only the fields you pass and returns the resulting policy. Passing a list replaces the existing list, so an empty list clears it. `getEgress()` / `get_egress()` returns credential domains and headers without their values.
 

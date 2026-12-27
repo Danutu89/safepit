@@ -130,6 +130,7 @@ type Node struct {
 	ended   map[string]endedSandbox
 
 	endedNow chan struct{} // wakes the heartbeat
+	reaping  chan struct{} // a place for each sandbox the reaper works on
 }
 
 type entry struct {
@@ -145,6 +146,8 @@ type entry struct {
 	busyAt     atomic.Int64 // when the reaper last saw it work without a call
 	open       atomic.Int64 // proxied requests not over yet; raised with op held
 	pausedAt   time.Time
+	dozing     bool  // paused by the reaper, not by a client
+	aheadAt    int64 // when WakeAhead woke it, 0 once it was called; under op
 
 	// manifest is the snapshot of a hibernated sandbox, or of a paused one
 	// whose hibernation only has the runtime's Destroy left to do.
@@ -209,6 +212,7 @@ func New(cfg Config) *Node {
 		cfg: cfg, log: cfg.Logger, sbx: map[string]*entry{}, ended: map[string]endedSandbox{},
 		tokenGrace: cfg.TokenGrace, authTokens: map[string]time.Time{},
 		retellAfter: time.Second, openGrace: openGrace, endedNow: make(chan struct{}, 1),
+		reaping:    make(chan struct{}, reapParallel),
 		stopScript: stopScript,
 	}
 	if n.tokenGrace <= 0 {
@@ -805,7 +809,14 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 			}
 		}
 		e.spec.EgressAddr = e.egressAddr
-		if _, err := n.cfg.Runtime.Restore(ctx, e.spec, n.cfg.Snapshots, e.manifest); err != nil {
+		if _, err := n.wake(ctx, e); err != nil {
+			if errors.Is(err, runtime.ErrSnapshotUsed) {
+				// Resuming that snapshot again would pair its memory with a
+				// newer disk, and nothing runs: the sandbox is lost.
+				n.log.Error("sandbox lost: its guest may have run before its wake failed", "sandbox", e.id, "err", err)
+				n.stuck(e)
+				return err
+			}
 			didNotRun()
 			e.leftover = true
 			if cerr := n.clearLeftover(ctx, e); cerr != nil {
@@ -826,6 +837,24 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 	e.state.set(proto.StateRunning)
 	e.touch()
 	return nil
+}
+
+// hibernateSnapshot writes e's snapshot for its hibernation: the runtime gives
+// the store the sandbox's own files where it can (runtime.Hibernator).
+func (n *Node) hibernateSnapshot(ctx context.Context, e *entry) (*snapshot.Manifest, error) {
+	if h, ok := n.cfg.Runtime.(runtime.Hibernator); ok {
+		return h.Hibernate(ctx, e.vm(), n.cfg.Snapshots, hibernatePrefix(e.id))
+	}
+	return n.cfg.Runtime.Snapshot(ctx, e.vm(), n.cfg.Snapshots, hibernatePrefix(e.id))
+}
+
+// wake restores e from the snapshot of its hibernation, which the runtime may
+// take back instead of copying it.
+func (n *Node) wake(ctx context.Context, e *entry) (*runtime.Instance, error) {
+	if h, ok := n.cfg.Runtime.(runtime.Hibernator); ok {
+		return h.Wake(ctx, e.spec, n.cfg.Snapshots, e.manifest)
+	}
+	return n.cfg.Runtime.Restore(ctx, e.spec, n.cfg.Snapshots, e.manifest)
 }
 
 // clearLeftover destroys what a failed resume left in the runtime: a hibernated
@@ -853,6 +882,7 @@ func (n *Node) Pause(ctx context.Context, id string) (*proto.NodeSandbox, error)
 	if err := n.pauseLocked(ctx, e); err != nil {
 		return nil, err
 	}
+	e.dozing = false
 	return n.view(e), nil
 }
 
@@ -1269,21 +1299,48 @@ func (n *Node) closeOne(e *entry) error {
 }
 
 // Run drives auto-pause and hibernation, and destroys what is stuck (see
-// stuck), until ctx is done.
+// stuck), until ctx is done. A tick does not wait for what the one before
+// still works on: those sandboxes are locked, and it goes on to the others.
 func (n *Node) Run(ctx context.Context) {
 	t := time.NewTicker(n.cfg.TickInterval)
 	defer t.Stop()
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	starting := make(chan struct{}, 1) // one tick at a time hands out the work
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			n.reap(ctx)
+			select {
+			case starting <- struct{}{}:
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					n.startReap(ctx, &wg)
+					<-starting
+				}()
+			default: // the last tick still waits for a place
+			}
 		}
 	}
 }
 
+// reapParallel bounds the sandboxes that the reaper works on at once: one that
+// takes long to hibernate does not hold up the others, and only a few write a
+// whole disk at a time.
+const reapParallel = 4
+
+// reap is one tick of the reaper, until it is done with every sandbox.
 func (n *Node) reap(ctx context.Context) {
+	var wg sync.WaitGroup
+	n.startReap(ctx, &wg)
+	wg.Wait()
+}
+
+// startReap starts reapOne for each sandbox that no operation holds, at most
+// reapParallel at once on the node, and returns once each one has started.
+func (n *Node) startReap(ctx context.Context, wg *sync.WaitGroup) {
 	n.mu.Lock()
 	es := make([]*entry, 0, len(n.sbx))
 	for _, e := range n.sbx {
@@ -1291,11 +1348,23 @@ func (n *Node) reap(ctx context.Context) {
 	}
 	n.mu.Unlock()
 	for _, e := range es {
+		// The place first: a sandbox waiting for one stays free for requests.
+		select {
+		case n.reaping <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
 		if !e.op.TryLock() {
+			<-n.reaping
 			continue // a lifecycle operation is running: not idle
 		}
-		n.reapOne(ctx, e)
-		e.op.Unlock()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-n.reaping }()
+			defer e.op.Unlock()
+			n.reapOne(ctx, e)
+		}()
 	}
 }
 
@@ -1324,7 +1393,7 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 	switch e.state.get() {
 	case proto.StateRunning:
 		d := n.pauseAfter(e)
-		if d == 0 || now.Sub(time.Unix(0, e.lastActive.Load())) < d {
+		if d == 0 || now.Sub(time.Unix(0, max(e.lastActive.Load(), e.aheadAt))) < d {
 			return
 		}
 		// The guest doesn't count a request that is still on its way there.
@@ -1354,6 +1423,7 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 			n.log.Warn("auto-pause failed", "sandbox", e.id, "err", err)
 			return
 		}
+		e.dozing = true
 		n.log.Info("auto-paused", "sandbox", e.id)
 	case proto.StatePaused:
 		if !n.hibernates() || now.Sub(e.pausedAt) < n.cfg.HibernateAfter {
@@ -1372,7 +1442,7 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 				n.log.Warn("hibernate: state directory", "sandbox", e.id, "err", err)
 				return
 			}
-			m, err := n.cfg.Runtime.Snapshot(ctx, e.vm(), n.cfg.Snapshots, hibernatePrefix(e.id))
+			m, err := n.hibernateSnapshot(ctx, e)
 			if err != nil {
 				n.log.Warn("hibernate: snapshot failed", "sandbox", e.id, "err", err)
 				return
@@ -1463,6 +1533,10 @@ func (n *Node) Handler() http.Handler {
 	})
 	mux.HandleFunc("POST /internal/v1/sandboxes/{id}/resume", func(w http.ResponseWriter, r *http.Request) {
 		s, err := n.Resume(r.Context(), r.PathValue("id"))
+		n.reply(w, r, s, err)
+	})
+	mux.HandleFunc("POST /internal/v1/sandboxes/{id}/wake-ahead", func(w http.ResponseWriter, r *http.Request) {
+		s, err := n.WakeAhead(r.Context(), r.PathValue("id"), r.URL.Query().Get("asked") == "1")
 		n.reply(w, r, s, err)
 	})
 	mux.HandleFunc("POST /internal/v1/sandboxes/{id}/rebuild", func(w http.ResponseWriter, r *http.Request) {
@@ -1569,6 +1643,7 @@ func (n *Node) acquireLocked(ctx context.Context, id string) (*entry, error) {
 		return nil, err
 	}
 	e.touch()
+	e.aheadAt = 0
 	return e, nil
 }
 

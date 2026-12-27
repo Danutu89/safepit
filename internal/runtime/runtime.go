@@ -121,6 +121,26 @@ type Forker interface {
 	Fork(ctx context.Context, id string, spec Spec, done func()) (*Instance, error)
 }
 
+// Hibernator is implemented by runtimes that can give a sandbox's own files to
+// the snapshot store when it hibernates, and take them back when it wakes,
+// instead of copying them each way.
+type Hibernator interface {
+	// Hibernate is Snapshot for a paused sandbox that runs again only after
+	// a Wake. It may end the VM before it returns; the node destroys the
+	// sandbox once it recorded the snapshot, as after Snapshot. When it fails,
+	// the sandbox is still paused, or ExitChecker reports it ended.
+	Hibernate(ctx context.Context, id string, store snapshot.SnapshotStore, prefix string) (*snapshot.Manifest, error)
+	// Wake is Restore of a sandbox from its own Hibernate. It may run the
+	// guest on the snapshot's files, which are no longer a snapshot then.
+	// When it fails with ErrSnapshotUsed, the guest may have run on them.
+	Wake(ctx context.Context, spec Spec, store snapshot.SnapshotStore, m *snapshot.Manifest) (*Instance, error)
+}
+
+// ErrSnapshotUsed is the error of a Wake that failed after the guest may have
+// run on the files of its snapshot: resuming that snapshot again could mix
+// its memory with a newer disk.
+var ErrSnapshotUsed = errors.New("runtime: the guest may have run on its snapshot")
+
 // Resource limit helpers shared by the Firecracker jailer cgroups and the
 // gVisor OCI linux.resources: cpu.max is one full period per vCPU, and memory
 // includes 64 MiB of VMM/monitoring overhead above the guest's RAM.

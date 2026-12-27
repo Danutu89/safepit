@@ -22,6 +22,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/Danutu89/safepit/internal/guest"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/snapshot"
@@ -40,16 +42,23 @@ import (
 // Snapshots are a cache, in <DataDir>/.templates. What they depend on is in
 // their name, so a new kernel, rootfs, Firecracker or size gets a new one. They
 // are made in the background, one at a time, for the default size when the node
-// starts and for another one when it is asked for the second time. Until then,
+// starts and for another one once a sandbox of that size has booted. Until then,
 // and whenever a restore fails, Create boots the sandbox.
+//
+// What a snapshot costs is the memory in use after a boot, not what the VM is
+// configured with: its file has holes for the rest.
 
 const (
 	warmDirName = ".templates"
 	// maxWarm templates are kept, each with a rootfs and the memory in use after
 	// a boot. The one unused for longest goes first.
 	maxWarm = 8
-	// maxWarmMemoryMiB: the VM of a snapshot is on top of what the node counts.
-	maxWarmMemoryMiB = 4096
+	// maxWarmMemory in use after the boot: every create waits until all of it is
+	// copied, and above this a boot is no slower.
+	maxWarmMemory = 1 << 30
+	// warmSpareDisk is left free on the machine's disk next to a new snapshot, for
+	// the sandboxes.
+	warmSpareDisk = 4 << 30
 	// maxWarmFailures of a template end the attempts, until the node restarts.
 	maxWarmFailures = 2
 	warmBuildLimit  = 2 * time.Minute
@@ -64,6 +73,8 @@ type fcWarm struct {
 	stop      context.CancelFunc // of the build that runs
 	builds    sync.WaitGroup
 	kernel    string // of the host
+	maxMemory int64  // maxWarmMemory, except in tests
+	room      func() (Room, error)
 
 	// disks.go
 	created   chan struct{} // a create was here
@@ -83,6 +94,7 @@ type fcTemplate struct {
 	used     time.Time
 	asked    int
 	failures int
+	waiting  bool     // for room on the machine, which was logged
 	disks    []string // ready ones, disks.go
 }
 
@@ -113,6 +125,10 @@ func (f *Firecracker) warmKey(spec Spec) (string, error) {
 func (f *Firecracker) openWarm() error {
 	f.warm.kernel, f.warm.boot, f.warm.opened = hostKernel(), hostBoot(), time.Now()
 	f.warm.templates = map[string]*fcTemplate{}
+	f.warm.maxMemory = cmp.Or(f.warm.maxMemory, maxWarmMemory)
+	if f.warm.room == nil {
+		f.warm.room = f.Room
+	}
 	if err := os.MkdirAll(f.warmDir(), 0o700); err != nil {
 		return fmt.Errorf("runtime/firecracker: template snapshots: %w", err)
 	}
@@ -167,7 +183,7 @@ func (f *Firecracker) closeWarm() {
 
 // useWarm returns the snapshot for a spec, or nil. The caller has to release it.
 func (f *Firecracker) useWarm(spec Spec) (dir string, release func(failed bool)) {
-	if !f.TemplateSnapshots || effectiveMemoryMiB(spec) > maxWarmMemoryMiB {
+	if !f.TemplateSnapshots {
 		return "", nil
 	}
 	key, err := f.warmKey(spec)
@@ -187,11 +203,7 @@ func (f *Firecracker) useWarm(spec Spec) (dir string, release func(failed bool))
 	t.asked++
 	t.used = time.Now()
 	if !t.ready {
-		asked := t.asked
 		w.mu.Unlock()
-		if asked > 1 {
-			f.buildWarm(key, spec)
-		}
 		return "", nil
 	}
 	t.users++
@@ -208,6 +220,34 @@ func (f *Firecracker) useWarm(spec Spec) (dir string, release func(failed bool))
 			// Those that are reading it have its files open or linked.
 			_ = removeWarm(filepath.Join(f.warmDir(), key))
 		}
+	}
+}
+
+// wantWarm has the snapshot made that a create did not find, now that its sandbox
+// has booted. The first request for a size is enough while fewer than maxWarm are
+// kept. Then a second one is needed: sizes are the clients' to choose, and one
+// that comes once must not replace a snapshot that others use.
+func (f *Firecracker) wantWarm(spec Spec) {
+	if !f.TemplateSnapshots {
+		return
+	}
+	key, err := f.warmKey(spec)
+	if err != nil {
+		return
+	}
+	w := &f.warm
+	w.mu.Lock()
+	kept := 0
+	for _, t := range w.templates {
+		if t.ready {
+			kept++
+		}
+	}
+	t := w.templates[key]
+	want := t != nil && (kept < maxWarm || t.asked > 1)
+	w.mu.Unlock()
+	if want {
+		f.buildWarm(key, spec)
 	}
 }
 
@@ -244,11 +284,20 @@ func (f *Firecracker) buildWarm(key string, spec Spec) {
 			slog.Info("template snapshot ready", "template", templateName(spec), "vcpus", effectiveVCPUs(spec),
 				"memory_mib", effectiveMemoryMiB(spec), "took", time.Since(start).Round(time.Millisecond))
 		case w.closed:
+		case errors.Is(err, errNoRoom): // there may be, the next time
+			if !t.waiting {
+				t.waiting = true
+				slog.Warn("no template snapshot for now: sandboxes boot instead", "template", templateName(spec),
+					"memory_mib", effectiveMemoryMiB(spec), "err", err)
+			}
 		default:
 			t.failures++
 			if se := (*guest.StatusError)(nil); errors.As(err, &se) && se.Code == http.StatusNotFound {
 				t.failures = maxWarmFailures
 				err = errors.New("its guest-agent is older than this node: rebuild the rootfs")
+			}
+			if errors.Is(err, errMuchMemory) { // and will be again
+				t.failures = maxWarmFailures
 			}
 			slog.Warn("no template snapshot: sandboxes boot instead", "template", templateName(spec), "err", err)
 		}
@@ -301,8 +350,49 @@ func removeWarm(dir string) error {
 	return os.RemoveAll(tmp)
 }
 
+var (
+	errNoRoom     = errors.New("too little room on this machine")
+	errMuchMemory = errors.New("too much memory in use after the boot")
+)
+
+// warmMemory is about what the VM of a snapshot has in use: a page of the kernel's
+// for every 64 it manages, and what the kernel, the agent and their files take.
+func warmMemory(spec Spec) int64 {
+	return min(spec.MemoryBytes(), 256<<20+spec.MemoryBytes()/64)
+}
+
+// roomForWarm returns errNoRoom unless the machine can spare what making a
+// snapshot takes. Its VM is on top of what the node counts, and the sandboxes that
+// run may still grow, so it gets at most half of the free memory. Its disk and
+// memory are there twice until it is gone: in its directory and in the snapshot.
+func (f *Firecracker) roomForWarm(spec Spec) error {
+	room, err := f.warm.room()
+	if err != nil {
+		return err
+	}
+	mem := warmMemory(spec)
+	if room.MemoryBytes >= 0 && room.MemoryBytes < 2*mem {
+		return fmt.Errorf("%w: %d MiB of memory are free, it takes %d", errNoRoom, room.MemoryBytes>>20, 2*mem>>20)
+	}
+	files := mem
+	if !snapshot.HasReflinks(f.warmDir()) {
+		var st unix.Stat_t
+		if err := unix.Stat(filepath.Join(f.TemplatesDir, templateName(spec), "rootfs.ext4"), &st); err != nil {
+			return err
+		}
+		files += st.Blocks * 512
+	}
+	if need := 2*files + warmSpareDisk; room.DiskBytes < need {
+		return fmt.Errorf("%w: %d MiB of disk are free, it takes %d", errNoRoom, room.DiskBytes>>20, need>>20)
+	}
+	return nil
+}
+
 // makeWarm boots a VM that belongs to nobody and keeps its snapshot in dir.
 func (f *Firecracker) makeWarm(ctx context.Context, dir string, spec Spec) (err error) {
+	if err := f.roomForWarm(spec); err != nil {
+		return err
+	}
 	tmp := dir + ".tmp"
 	if err := os.RemoveAll(tmp); err != nil {
 		return err
@@ -345,6 +435,13 @@ func (f *Firecracker) makeWarm(ctx context.Context, dir string, spec Spec) (err 
 	f.roomForMemoryFile(in)
 	if err := f.writeSnapshot(ctx, in, api); err != nil {
 		return err
+	}
+	var mem unix.Stat_t
+	if err := unix.Lstat(l.hostPath("snap.mem"), &mem); err != nil {
+		return err
+	}
+	if used := mem.Blocks * 512; used > f.warm.maxMemory {
+		return fmt.Errorf("%w: %d MiB, at most %d are copied for every sandbox", errMuchMemory, used>>20, f.warm.maxMemory>>20)
 	}
 	for _, name := range warmFiles {
 		if err := keepFile(l.hostPath(name), filepath.Join(tmp, name)); err != nil {
