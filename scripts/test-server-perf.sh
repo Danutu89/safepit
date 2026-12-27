@@ -11,7 +11,7 @@
 #
 # Usage: sh scripts/test-server-perf.sh     (from the repository, with Go)
 #   PERF_ROUNDS   rounds of the bench for each build (default 4, what compare needs)
-#   PERF_GROUPS   its groups (default life,warm,fork,hibernate)
+#   PERF_GROUPS   its groups (default life,warm,ready-off,ready,fork,hibernate)
 #   PERF_BASE     what to compare with (default the base of the pull request; "" for nothing)
 
 set -eu
@@ -19,7 +19,7 @@ set -eu
 [ -n "${CI:-}" ] || { echo "it stops the server of this machine: set CI=1 if that is fine" >&2; exit 2; }
 DATA=/var/lib/safepit
 ROUNDS=${PERF_ROUNDS:-4}
-GROUPS_=${PERF_GROUPS:-life,warm,fork,hibernate}
+GROUPS_=${PERF_GROUPS:-life,warm,ready-off,ready,fork,hibernate}
 BASE=${PERF_BASE-${GITHUB_BASE_REF:-}}
 OUT=$(mktemp -d)
 sp() { "$HOME/.safepit/bin/sp" "$@"; }

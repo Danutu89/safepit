@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,9 +20,9 @@ import (
 )
 
 // keptNode is firecrackerNode for a node that adopts the VMs of the one before.
-func firecrackerKeptNode(t *testing.T, dir string) *Node {
+func firecrackerKeptNode(t *testing.T, dir string, readyVMs int) *Node {
 	t.Helper()
-	rt, err := runtime.Open("firecracker", dir, runtime.Options{KeepRunning: true})
+	rt, err := runtime.Open("firecracker", dir, runtime.Options{KeepRunning: true, ReadyVMs: readyVMs})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +37,39 @@ func TestFirecrackerKeptNodeHelper(t *testing.T) {
 	if dir == "" || os.Getenv("SAFEPIT_TEST_KEPT") == "" {
 		t.Skip("helper process of TestRealFirecrackerRunningSurvivesItsNode")
 	}
-	n := firecrackerKeptNode(t, dir)
+	ready := 0
+	if os.Getenv("SAFEPIT_TEST_READY") != "" {
+		ready = 4 // half of them are of the default size
+	}
+	n := firecrackerKeptNode(t, dir, ready)
+	var before runtime.ReadyStats
+	if ready > 0 {
+		// A sandbox of the size has its snapshot made, unless the node is making
+		// another one just then. Not many of them: where disks are copied, the
+		// node makes VMs ready only after a second without a create.
+		var asked time.Time
+		for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+			st, _ := n.ReadyVMs()
+			i := slices.IndexFunc(st.Sizes, func(s runtime.ReadySize) bool { return s.MemoryMiB == 128 })
+			if i >= 0 && st.Sizes[i].VMs == 2 {
+				before = st
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("ready VMs: %+v", st)
+			}
+			if i >= 0 || st.VMs == 0 || time.Since(asked) < 15*time.Second {
+				continue
+			}
+			asked = time.Now()
+			if _, err := n.Create(t.Context(), proto.NodeCreateRequest{ID: "size", MemoryMiB: 128}); err != nil {
+				t.Fatal(err)
+			}
+			if err := n.Destroy(t.Context(), "size"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	req := proto.NodeCreateRequest{ID: "kept", MemoryMiB: 128, Env: map[string]string{"RESTART_ENV": "from the record"},
 		Egress: &proto.EgressPolicy{
 			AllowDomains: []string{"127.0.0.1"}, InterceptTLS: true, BlockPrivate: new(bool),
@@ -57,6 +91,9 @@ func TestFirecrackerKeptNodeHelper(t *testing.T) {
 	}
 	if _, err := n.Pause(t.Context(), "paused"); err != nil {
 		t.Fatal(err)
+	}
+	if st, _ := n.ReadyVMs(); ready > 0 && (st.Served != before.Served+2 || len(n.List()) != 2) {
+		t.Fatalf("ready VMs: %+v; the node lists %+v", st, n.List())
 	}
 	os.Stdout.WriteString("ready\n")
 	io.Copy(io.Discard, os.Stdin) // until the test closes it, or kills us
@@ -87,16 +124,17 @@ func TestRealFirecrackerRunningSurvivesItsNode(t *testing.T) {
 		}
 	}))
 	defer up.Close()
-	for _, how := range []string{"kill -9", "Close"} {
-		t.Run(how, func(t *testing.T) {
+	for _, name := range []string{"kill -9", "Close", "kill -9, from ready VMs", "Close, from ready VMs"} {
+		t.Run(name, func(t *testing.T) {
+			how, ready, _ := strings.Cut(name, ", ")
 			dir := shortTempDir(t)
 			for _, name := range []string{"vmlinux", "templates"} {
 				if err := os.Symlink(filepath.Join(src, name), filepath.Join(dir, name)); err != nil {
 					t.Fatal(err)
 				}
 			}
-			endFirstNode(t, "TestFirecrackerKeptNodeHelper", dir, how, "SAFEPIT_TEST_KEPT=1")
-			n := firecrackerKeptNode(t, dir)
+			endFirstNode(t, "TestFirecrackerKeptNodeHelper", dir, how, "SAFEPIT_TEST_KEPT=1", "SAFEPIT_TEST_READY="+ready)
+			n := firecrackerKeptNode(t, dir, 0)
 			defer func() {
 				for _, id := range []string{"kept", "paused"} {
 					n.Destroy(t.Context(), id)
@@ -106,6 +144,10 @@ func TestRealFirecrackerRunningSurvivesItsNode(t *testing.T) {
 					t.Errorf("jails left: %v", left)
 				}
 			}()
+			// The ready VMs that nobody took are gone.
+			if jails, _ := filepath.Glob(filepath.Join(dir, "vms", "firecracker", "ready-*", "root")); len(jails) != map[bool]int{true: 2}[ready != ""] {
+				t.Errorf("ready VMs after the restart: %v, want only those that are sandboxes", jails)
+			}
 			if s, err := n.Get("paused"); err != nil || s.State != proto.StatePaused {
 				t.Fatalf("the paused sandbox after the restart: %+v %v", s, err)
 			}

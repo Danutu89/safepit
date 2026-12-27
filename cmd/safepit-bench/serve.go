@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	goruntime "runtime"
 	rpprof "runtime/pprof"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -40,6 +41,8 @@ type serveConfig struct {
 	AdvertiseURL string
 	Listen       string
 	NoJailer     bool
+	ReadyVMs     int
+	ReadyMemory  int // MiB
 	Hibernate    time.Duration
 	Tick         time.Duration
 	// EgressHost lets sandboxes reach the machine of the benchmark, where the
@@ -71,6 +74,8 @@ func (c *serveConfig) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.AdvertiseURL, "advertise-url", "", "")
 	fs.StringVar(&c.Listen, "listen", "127.0.0.1:0", "")
 	fs.BoolVar(&c.NoJailer, "no-jailer", false, "")
+	fs.IntVar(&c.ReadyVMs, "ready-vms", 0, "")
+	fs.IntVar(&c.ReadyMemory, "ready-vms-memory", 0, "")
 	fs.DurationVar(&c.Hibernate, "hibernate-after", 0, "")
 	fs.DurationVar(&c.Tick, "tick", 0, "")
 	fs.BoolVar(&c.EgressHost, "egress-host", false, "")
@@ -81,7 +86,8 @@ func (c *serveConfig) flags(fs *flag.FlagSet) {
 func (c serveConfig) args() []string {
 	a := []string{"serve", "-role", c.Role, "-runtime", c.Runtime, "-data-dir", c.DataDir, "-store", c.Store,
 		"-snapshots", c.Snapshots, "-gateway", c.GatewayURL, "-advertise-url", c.AdvertiseURL, "-listen", c.Listen,
-		"-hibernate-after", c.Hibernate.String(), "-tick", c.Tick.String(), "-root-ca", c.RootCA}
+		"-hibernate-after", c.Hibernate.String(), "-tick", c.Tick.String(), "-root-ca", c.RootCA,
+		"-ready-vms", strconv.Itoa(c.ReadyVMs), "-ready-vms-memory", strconv.Itoa(c.ReadyMemory)}
 	for name, on := range map[string]bool{"-no-jailer": c.NoJailer, "-egress-host": c.EgressHost, "-block-profile": c.BlockProfile} {
 		if on {
 			a = append(a, name)
@@ -117,7 +123,7 @@ func cmdServe(args []string) error {
 		Role: c.Role, Runtime: c.Runtime, DataDir: c.DataDir, Store: c.Store, Snapshots: c.Snapshots,
 		GatewayURL: c.GatewayURL, JoinToken: c.JoinToken, AdvertiseURL: c.AdvertiseURL, Listen: c.Listen,
 		NoJailer: c.NoJailer, HibernateAfter: c.Hibernate, TickInterval: c.Tick, TLS: "off",
-		NodeID: "bench", Logger: log,
+		NodeID: "bench", Logger: log, ReadyVMs: c.ReadyVMs, ReadyVMsMemory: c.ReadyMemory,
 	}
 	if c.EgressHost {
 		cfg.Role = "gateway"
@@ -147,6 +153,13 @@ func cmdServe(args []string) error {
 			return
 		}
 		json.NewEncoder(w).Encode(s)
+	})
+	mux.HandleFunc("GET /ready-vms", func(w http.ResponseWriter, _ *http.Request) {
+		var st runtime.ReadyStats
+		if a.Node != nil {
+			st, _ = a.Node.ReadyVMs()
+		}
+		json.NewEncoder(w).Encode(st)
 	})
 	mux.HandleFunc("/debug/pprof/", pprof.Index)
 	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)

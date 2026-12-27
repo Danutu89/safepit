@@ -28,10 +28,19 @@ func onlyLocal(o *options) bool { return o.runtime != "local" }
 // onPostgres leaves out of a Postgres run what the store has no part in.
 func onPostgres(o *options) bool { return o.postgres != "" }
 
+// onlyNamed leaves a group out unless it is asked for.
+func onlyNamed(*options) bool { return true }
+
 func allGroups() []group {
 	return []group{
 		{name: "life", run: lifecycle},
 		{name: "warm", run: warmCreates, optional: onPostgres},
+		{name: "ready-off", run: readyCreates, optional: onlyNamed},
+		{name: "ready", run: readyCreates, optional: onlyNamed, setup: func(_ *bench, c *serveConfig) error {
+			// Half for each size.
+			c.ReadyVMs, c.ReadyMemory = 2*warmBurst, 8192
+			return nil
+		}},
 		{name: "exec", run: execs},
 		{name: "files", run: files, optional: onPostgres},
 		{name: "hibernate", run: hibernation, optional: onPostgres, setup: func(_ *bench, c *serveConfig) error {
@@ -58,7 +67,11 @@ func groupNames() []string {
 }
 
 func (b *bench) create(ctx context.Context, egress *proto.EgressPolicy) (string, error) {
-	sb, err := b.c.CreateSandbox(ctx, proto.CreateSandboxRequest{MemoryMiB: b.opts.memory, Egress: egress})
+	return b.createSized(ctx, b.opts.memory, egress)
+}
+
+func (b *bench) createSized(ctx context.Context, memory int, egress *proto.EgressPolicy) (string, error) {
+	sb, err := b.c.CreateSandbox(ctx, proto.CreateSandboxRequest{MemoryMiB: memory, Egress: egress})
 	return sb.ID, err
 }
 
@@ -185,7 +198,7 @@ const warmBurst = 10
 // share the machine with the build of the template's snapshot. Here they start
 // once the snapshot is there, and one that booted anyway is an error.
 func warmCreates(ctx context.Context, b *bench) error {
-	if err := b.awaitTemplate(ctx); err != nil {
+	if err := b.awaitTemplate(ctx, b.opts.memory); err != nil {
 		return err
 	}
 	burst := func(name string, times, callers int) error {
@@ -246,9 +259,9 @@ func warmCreates(ctx context.Context, b *bench) error {
 
 // awaitTemplate creates sandboxes until one comes from a template snapshot: the
 // first of a size has the node make it, in the background.
-func (b *bench) awaitTemplate(ctx context.Context) error {
+func (b *bench) awaitTemplate(ctx context.Context, memory int) error {
 	for limit := time.Now().Add(3 * time.Minute); ; {
-		id, err := b.create(ctx, nil)
+		id, err := b.createSized(ctx, memory, nil)
 		if err != nil {
 			return err
 		}
