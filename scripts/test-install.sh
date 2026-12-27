@@ -516,6 +516,8 @@ assert_contains "$RUN_OUT" "kept data"
 assert_contains "$RUN_OUT" "$PREFIX/var/lib/safepit"
 assert_contains "$FAKE_SYSTEMCTL_LOG" "systemctl disable --now safepit-server.service safepit-node.service"
 assert_contains "$FAKE_SYSTEMCTL_LOG" "systemctl daemon-reload"
+# The VMs the stopped node left running for its next start go too.
+assert_contains "$FAKE_SAFEPIT_LOG" "Safepit node stop-sandboxes --data-dir $PREFIX/var/lib/safepit"
 [ ! -s "$FAKE_SUDO_LOG" ] || fail "sudo must not be called for a writable prefix"
 ok "--uninstall removes binary and units, keeps data and config"
 

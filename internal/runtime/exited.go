@@ -105,8 +105,8 @@ func (f *Firecracker) Exited(id string) (string, bool) {
 	if lost != "" {
 		return lost, true
 	}
-	p, ok := in.proc.(*execProcess)
-	if !ok || !closed(p.done) {
+	p, ok := in.proc.(watchedVMM)
+	if !ok || !closed(p.exited()) {
 		return "", false
 	}
 	if !in.layout.jailed {

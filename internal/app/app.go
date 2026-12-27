@@ -617,7 +617,10 @@ func (a *App) startNode(ctx context.Context, cfg *Config) error {
 	if cfg.JoinToken == "" {
 		return errors.New("node: join token is required")
 	}
-	rt, err := runtime.Open(cfg.Runtime, cfg.DataDir, runtime.Options{NoJailer: cfg.NoJailer, BootTimeout: cfg.BootTimeout, NoTemplateSnapshots: cfg.NoTemplateSnapshots})
+	// The VMs a previous node left running wait for this one to adopt them,
+	// unless the data directory goes with this process (see node.Config).
+	rt, err := runtime.Open(cfg.Runtime, cfg.DataDir, runtime.Options{NoJailer: cfg.NoJailer, BootTimeout: cfg.BootTimeout,
+		NoTemplateSnapshots: cfg.NoTemplateSnapshots, KeepRunning: a.tmp == ""})
 	if err != nil {
 		return err
 	}
@@ -691,8 +694,9 @@ func (a *App) Shutdown(ctx context.Context) error {
 	return err
 }
 
-// Close stops everything and destroys the local sandboxes, except the
-// hibernated ones of a persistent data directory. It is idempotent.
+// Close stops everything and destroys the local sandboxes, except, in a
+// persistent data directory, the hibernated ones and the Firecracker VMs that
+// the next process adopts. It is idempotent.
 func (a *App) Close() error {
 	a.closeOnce.Do(func() {
 		if a.cancel != nil {

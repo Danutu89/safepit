@@ -228,6 +228,12 @@ func (n *Node) rebuild(ctx context.Context, e *entry, keep []string, r *rebuild)
 	if err := n.roomForAnother(e, size); err != nil {
 		return err
 	}
+	// A node that stops in the middle leaves no VM that the next one adopts:
+	// whichever it is, it would not have what the sandbox should.
+	if err := n.unkeep(e); err != nil {
+		return err
+	}
+	defer n.keep(e) // the old one or the new one, as it ends
 	// The new one first: an image that doesn't start then costs nothing.
 	r.step("starting the new image")
 	next, err := n.stage(ctx, e)

@@ -219,7 +219,7 @@ Plain HTTP is forwarded unless the host has credentials. HTTPS uses `CONNECT` tu
 
 ### Hosts with credentials
 
-Any `CONNECT` to a credentialed host is terminated by the proxy with a cached ECDSA P-256 leaf certificate signed by an in-memory per-sandbox CA. If termination fails, the proxy replies `403` and never falls back to a raw tunnel. Adding a credential to a host closes any existing open tunnel to it.
+Any `CONNECT` to a credentialed host is terminated by the proxy with a cached ECDSA P-256 leaf certificate signed by a per-sandbox CA held in the proxy's memory (and, encrypted, in the running record of a Firecracker sandbox, see [Running Firecracker VMs](#running-firecracker-vms)). If termination fails, the proxy replies `403` and never falls back to a raw tunnel. Adding a credential to a host closes any existing open tunnel to it.
 
 Requests inside the terminated tunnel go over TLS to the `CONNECT` target regardless of the inner `Host` header, with allowlist and IP checks re-applied. Only HTTPS works to credentialed hosts (no SSH or WebSockets).
 
@@ -291,7 +291,7 @@ Any call to a paused or hibernated sandbox (exec, files, preview, MCP) resumes o
 
 ### Node restarts
 
-A node restart (clean or `kill -9`) ends running and paused sandboxes, which the gateway marks `lost`. Hibernated sandboxes survive and wake on the next call when the node restarts with the same `--data-dir` (default `~/.safepit`).
+A node restart (clean stop, upgrade, crash, or `kill -9`) keeps hibernated sandboxes on every runtime: they wake on the next call when the node restarts with the same `--data-dir` (default `~/.safepit`). On Firecracker with its jailer, running and paused sandboxes survive too: their VMs keep running while no node does, and the next node takes them back (see [Running Firecracker VMs](#running-firecracker-vms)). On gVisor, the local runtime, and Firecracker with `--no-jailer`, a restart ends running and paused sandboxes, which the gateway marks `lost`. A reboot of the machine ends them on every runtime.
 
 State not held in the VM snapshot (env, limits, egress policy, credentials) lives in `<data-dir>/hibernated/<id>.rec`, encrypted with AES-256-GCM authenticating the format version and sandbox ID. The key is `<data-dir>/hibernate-key`, separate from the rotating node token. Records are always local even when snapshots live in S3, so an empty data directory cannot recover hibernated sandboxes.
 
@@ -305,6 +305,29 @@ Each lifecycle transition writes state in crash-safe order:
 A single corrupt record or mismatched key costs only that sandbox (logged and left on disk). A missing or corrupt key file disables hibernation until fixed, and a corrupt key is never overwritten. If the hibernation directory itself cannot be read, the node tells the gateway it cannot list sandboxes so nothing is marked `lost`.
 
 If a node restarts with a different runtime, `cpu_template`, or incompatible Firecracker version, hibernated sandboxes remain hibernated and return the mismatch reason until the old configuration returns.
+
+#### Running Firecracker VMs
+
+A jailed VMM runs in a cgroup of its own (`/sys/fs/cgroup/firecracker/<id>`), outside the node's systemd unit, so `KillMode=mixed` does not kill it when the service stops or its main process dies. Its stdout and stderr (the serial console and Firecracker's log) are a pipe that the node reads, keeping the last 4 KiB in memory. While no node reads it, the VMM's writes fail with `EPIPE`, which Firecracker logs and ignores, and nothing reaches the disk (`internal/runtime/adopt.go`).
+
+While a sandbox runs or is paused, the node keeps `<data-dir>/running/<id>.rec` (`internal/node/running_store.go`): spec, environment, egress policy, limits, agent sessions, byte counters, the egress proxy's CA with its private key, and which process the VMM is. It is encrypted with `hibernate-key` like hibernation records, under its own authenticated header, and written the same crash-safe way. The node writes it once the sandbox runs (create, fork, restore, wake, rebuild), rewrites it before a new egress policy applies, and rewrites it with current counters on a clean stop. It removes it before the VM is destroyed or replaced. A hibernation removes it last, once the hibernation record is written; until then a restart adopts the paused VM, and the unfinished snapshot is discarded. Firecracker's hibernation ends the VMM once the snapshot's files are in the store, a moment before the hibernation record: a node killed in that moment loses the sandbox (its VMM is gone, so the running record is refused, and the snapshot without a record is removed), as it would without adoption. An adopted VM hibernates and wakes like any other. If a rewrite fails, the record is removed: that sandbox would be lost on the next restart, never adopted with an older policy. Egress bytes counted after the last write are lost on `kill -9`.
+
+The VMM is identified by PID, start time (`/proc/<pid>/stat`), boot ID, executable (device and inode), user (jailer UID plus slot), cgroup, and the inode of its console pipe. A VMM that was broken into owns its jail, so nothing in the jail counts. On start, the node opens a pidfd for the PID first, then checks all of the above, checks with `SO_PEERCRED` that `api.sock` and `v.sock` belong to that process, reads the VM's state (`GET /`: running or paused), resets `memory.max` (a node killed during a snapshot leaves it raised), and removes leftover snapshot files. A process that does not match is never signalled. The adopted VMM is not the node's child: the node watches it, detects its exit, and kills it through the pidfd, and reopens its console pipe through `/proc/<pid>/fd/1`.
+
+The egress proxy reopens on the same `v.sock_10001` with the record's policy and CA before it accepts a connection, so the policy is never wider than the last one applied and the guest keeps trusting the CA it read at start. Connections that were open through the old proxy break; new ones work.
+
+Startup order:
+
+1. The runtime opens and holds the jails of the current Firecracker binary, with their slots reserved. Everything else in `vms/` is removed as before.
+2. Hibernation records load. A hibernation record wins over a running record for the same sandbox: its VM had only its destroy left.
+3. Running records are adopted.
+4. Everything not adopted is removed (`SweepLeftovers`): template-snapshot VMs, VMs of a create, fork, or rebuild that a crash cut short, and VMs whose records are missing, unreadable, or do not match.
+
+Each refused record costs only its sandbox and is logged with its reason (`sandbox lost: …`). The node refuses records written by a newer Safepit with fields it does not know (one could narrow the policy), records of a VM of another Firecracker binary name, and any record when it runs without the jailer or with another runtime. An adopted VMM keeps running its own Firecracker version, and snapshots it takes carry that version. The guest-agent inside stays the one it started with, as for a hibernated sandbox woken after an upgrade.
+
+The gateway needs no change: adopted sandboxes are in the node's first register, so none is marked `lost`. While the node is away, calls to it fail with `503` and change nothing. In CI (`scripts/test-server-restart.sh`), a sandbox answers again within a few seconds of `systemctl restart` or `kill -9`, with its processes, files, egress, and policy.
+
+`sp node stop-sandboxes --data-dir <dir>` stops the VMs a stopped node left running and removes their records; their gateway then marks them `lost`. `install.sh --uninstall` (and `selfhost.sh --uninstall`) runs it.
 
 ### Rebuild
 

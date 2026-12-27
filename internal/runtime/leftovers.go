@@ -63,6 +63,11 @@ func (f *Firecracker) sweep(proc string) error {
 	if err != nil {
 		return err
 	}
+	return f.sweepNames(proc, names)
+}
+
+// sweepNames removes these directories of a previous node, and its sockets.
+func (f *Firecracker) sweepNames(proc string, names []string) error {
 	socks, _ := filepath.Glob(filepath.Join(f.DataDir, ".egress-*"))
 	for _, s := range socks {
 		_ = os.Remove(s)
@@ -159,4 +164,31 @@ func killIn(proc, dir string) error {
 		}
 		return false, fmt.Errorf("process %d still runs in %s", found, dir)
 	})
+}
+
+// StopLeftovers stops the microVMs that a node on dataDir left running, and
+// deletes their files, as the next node would when it doesn't adopt them. It
+// reports how many there were. The node must be stopped: it holds the lock.
+func StopLeftovers(dataDir string) (int, error) {
+	vms := filepath.Join(dataDir, "vms")
+	if _, err := os.Stat(vms); errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	lock, err := lockDir(vms)
+	if err != nil {
+		return 0, err
+	}
+	defer lock.Close()
+	mounts, _ := os.ReadFile("/proc/mounts")
+	f := &Firecracker{DataDir: vms, CgroupRoot: writableCgroup2(string(mounts))}
+	names, err := leftovers(vms)
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, name := range names {
+		jails, _ := filepath.Glob(filepath.Join(vms, name, "*", "root"))
+		count += max(len(jails), 1)
+	}
+	return count, f.sweepNames("/proc", names)
 }

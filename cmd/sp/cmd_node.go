@@ -13,7 +13,7 @@ import (
 
 func cmdNode(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: sp node ls | rotate <id> | revoke <id> [--data-dir …] [--store …]")
+		return errors.New("usage: sp node ls | rotate <id> | revoke <id> [--data-dir …] [--store …] | stop-sandboxes [--data-dir …]")
 	}
 	switch args[0] {
 	case "ls":
@@ -22,8 +22,10 @@ func cmdNode(args []string) error {
 		return cmdNodeRotate(args[1:])
 	case "revoke":
 		return cmdNodeRevoke(args[1:])
+	case "stop-sandboxes":
+		return cmdNodeStopSandboxes(args[1:])
 	default:
-		return fmt.Errorf("unknown node command %q (want ls, rotate or revoke)", args[0])
+		return fmt.Errorf("unknown node command %q (want ls, rotate, revoke or stop-sandboxes)", args[0])
 	}
 }
 
