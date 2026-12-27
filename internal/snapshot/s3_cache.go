@@ -44,8 +44,12 @@ func (s *S3) LocalPath(key string) (string, error) {
 			// It may have started before the object was replaced.
 			continue
 		}
+		size := info.Size
+		if isBlocksKey(clean) {
+			size = s.cacheSize[clean]
+		}
 		if version != "" && s.cacheVer[clean] == version {
-			if fi, err := os.Stat(path); err == nil && fi.Mode().IsRegular() && fi.Size() == info.Size {
+			if fi, err := os.Stat(path); err == nil && fi.Mode().IsRegular() && fi.Size() == size {
 				s.cacheUse[clean] = time.Now().UnixNano()
 				s.cacheMu.Unlock()
 				s.evict(clean, path)
@@ -56,10 +60,11 @@ func (s *S3) LocalPath(key string) (string, error) {
 		s.downloads[clean] = call
 		s.cacheMu.Unlock()
 
-		got, err := s.download(ctx, key, path)
+		got, size, err := s.download(ctx, key, path)
 		s.cacheMu.Lock()
 		if err == nil {
 			s.cacheVer[clean] = got
+			s.cacheSize[clean] = size
 			s.cacheUse[clean] = time.Now().UnixNano()
 		}
 		call.err = err
@@ -88,23 +93,33 @@ func (s *S3) dropCached(key string) {
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
 	delete(s.cacheVer, clean)
+	delete(s.cacheSize, clean)
 	delete(s.cacheUse, clean)
 	if os.Remove(s.cachePath(clean)) == nil {
 		pruneEmptyDirs(filepath.Dir(s.cachePath(clean)), s.Config.CacheDir)
 	}
 }
 
-// download returns the ETag of what it wrote to dst.
-func (s *S3) download(ctx context.Context, key, dst string) (string, error) {
+// download returns the ETag and size of what it wrote to dst. A block list
+// is written as the file it describes.
+func (s *S3) download(ctx context.Context, key, dst string) (string, int64, error) {
+	if isBlocksKey(key) {
+		version, size, err := s.assemble(ctx, key, dst)
+		if err != nil {
+			return "", 0, fmt.Errorf("snapshot/s3: cache download %s: %w", key, err)
+		}
+		return version, size, nil
+	}
 	rc, version, err := s.get(ctx, key)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	defer rc.Close()
-	if _, err := writeAtomic(dst, ".dl-*", rc); err != nil {
-		return "", fmt.Errorf("snapshot/s3: cache download %s: %w", key, err)
+	n, err := writeAtomic(dst, ".dl-*", rc)
+	if err != nil {
+		return "", 0, fmt.Errorf("snapshot/s3: cache download %s: %w", key, err)
 	}
-	return version, nil
+	return version, n, nil
 }
 
 // evict removes least-recently-used cached files until the cache fits in
@@ -169,6 +184,7 @@ func (s *S3) evict(currentKey, currentPath string) {
 			total -= e.size
 			delete(s.cacheUse, e.key)
 			delete(s.cacheVer, e.key)
+			delete(s.cacheSize, e.key)
 		}
 	}
 }

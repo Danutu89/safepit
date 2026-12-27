@@ -361,6 +361,26 @@ Unexpected responses always return errors rather than empty or partial data. Red
 
 S3 implements `snapshot.LocalPather`. `LocalPath(key)` downloads atomically into `CacheDir`, deduplicates concurrent fetches, re-downloads when ETag or size changes, and evicts least-recently-used files above `CacheMaxBytes` without evicting the file being returned. Runtimes hard-link restored files into sandbox directories, so eviction never affects running VMs.
 
+#### Block lists
+
+On S3, the Firecracker memory and root disk are stored as lists of blocks (`internal/snapshot/blocks*.go`), so a snapshot sends only what is new. A file is cut into 1 MiB blocks (`block_size=` in the `--snapshots` URL). The list (`<prefix>mem.blocks`, `<prefix>rootfs.blocks`) holds the file size and, for each block that is not all zeros, its index and SHA-256. Holes and zero blocks are skipped on upload and come back as holes. The small vmstate stays a whole blob.
+
+```text
+sandboxes/<id>/hibernate/rootfs.blocks   list (JSON, format 1)
+sandboxes/<id>/blocks/<sha256>[.z]       blocks of every list of <id>
+bases/<image id>/index.blocks            a template's root disk image, as a list
+bases/<image id>/blocks/<sha256>[.z]     its blocks
+```
+
+- **What is not sent.** A block that the sandbox's own space already holds (any earlier snapshot of the same sandbox), or that the template's image holds, is only named in the list. The image is identified by content: its id is the hash of its own block list, so nodes with the same image bytes share it whatever the template is called. The first snapshot from an image uploads the image once, and its list is written last as the mark that every block is there. Nothing is shared between sandboxes beyond the template's image, so no sandbox's upload depends on what another holds. A fork across nodes starts a new space (`sandboxes/<new_id>/`).
+- **Compression.** A block is stored deflated (level 1, standard library) under `<sha256>.z` when that saves at least an eighth, and the list says so.
+- **Parallel, bounded.** Blocks go up and down `parallel=` at a time (default 8), with at most twice that many blocks in memory. Each block upload carries `Content-MD5`.
+- **Reading.** `Get` and `LocalPath` of a `.blocks` key return the file, not the list. `LocalPath` writes it into the cache with holes, so restores are unchanged. Every block is checked against its hash and length. A missing, changed, or cut block or list is an error, never zeros. A restore names the template's current local image (`HintBase`): image blocks are read from it when their hash matches and fetched from `bases/` otherwise, so a node without the image, or with another image under the same name, still restores.
+- **Formats.** A manifest with block lists has `"format": 2` and names those parts under `blocks`, not `parts`. A node of the earlier format then finds no `mem` or `rootfs` part and refuses the snapshot instead of restoring a list as a disk. Manifests without a format (whole blobs) still read. A node refuses a format above its own, and a list format other than 1. The disk store keeps whole files and writes format 0.
+- **Deletion.** The list is written after its blocks, so it never names a missing block. Blocks are deleted only by a sweep of the sandbox's space (`Sweeper`), which runs after a manifest is written and after `DeleteSnapshotPrefix`. The sweep reads every list in the space and deletes the blocks none of them names. It stops before deleting anything if it can't read a list. A crash between steps leaves extra blocks, never missing ones, and the next sweep or the deletion of the whole `sandboxes/<id>/` removes them. In one process, uploads to a space wait for its sweep. Across processes, it relies on one node writing a sandbox's space at a time. `bases/` is never swept (see [ROADMAP.md](ROADMAP.md#known-limits)).
+
+The format is ready for snapshots taken more often and for moving a sandbox between servers: a new snapshot over the old one sends only changed blocks, and a reader with any local file it has a list for (today the template's image) fetches only the blocks it lacks.
+
 On startup, the node clears `<data-dir>/snapshot-cache` because a new process cannot verify cached versions. It also sweeps abandoned disk-store blobs older than a day (immediately in the private default store). Because a crash mid-upload leaves multipart parts in S3 that no node can safely distinguish from another node's upload, add an S3 lifecycle rule with `AbortIncompleteMultipartUpload` after 1 day.
 
 ## Several servers

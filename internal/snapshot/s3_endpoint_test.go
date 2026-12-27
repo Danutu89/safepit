@@ -1,0 +1,255 @@
+package snapshot
+
+import (
+	"bytes"
+	"context"
+	"crypto/md5"
+	"encoding/base64"
+	"io"
+	"net/http"
+	"os"
+	"path"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// These tests run against a real S3 endpoint (MinIO in CI) and are skipped
+// without one: SBX_TEST_S3_ENDPOINT, SBX_TEST_S3_BUCKET (created if missing),
+// AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY. Each works under a prefix of
+// its own and removes it.
+
+func endpointStore(t *testing.T) (newStore func() *S3) {
+	t.Helper()
+	ep := os.Getenv("SBX_TEST_S3_ENDPOINT")
+	if ep == "" {
+		t.Skip("set SBX_TEST_S3_ENDPOINT to run against a real endpoint")
+	}
+	cfg := S3Config{
+		Endpoint: ep, Bucket: os.Getenv("SBX_TEST_S3_BUCKET"), Region: "us-east-1", PathStyle: true,
+		AccessKey: os.Getenv("AWS_ACCESS_KEY_ID"), SecretKey: os.Getenv("AWS_SECRET_ACCESS_KEY"),
+		Prefix:    "test-" + strings.ToLower(t.Name()) + "-" + strconv.FormatInt(time.Now().UnixNano(), 36),
+		BlockSize: testBlock,
+		Parallel:  4,
+		PartSize:  5 << 20, // the smallest part S3 takes
+	}
+	first := NewS3(cfg)
+	ensureBucket(t, first)
+	t.Cleanup(func() {
+		for _, p := range []string{"sandboxes/", "bases/", "old/"} {
+			deletePrefix(t, first, p)
+		}
+	})
+	return func() *S3 {
+		c := cfg
+		c.CacheDir = t.TempDir()
+		return NewS3(c)
+	}
+}
+
+func ensureBucket(t *testing.T, s *S3) {
+	t.Helper()
+	resp, err := s.send(context.Background(), http.MethodPut, s.bucketURL(nil), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusConflict {
+		t.Fatal(s3HTTPError("create bucket", resp))
+	}
+}
+
+// TestEndpointOldFormat: a snapshot as the earlier code wrote it (whole
+// blobs, one of them multipart, a manifest without a format) is read and
+// restored by this code.
+func TestEndpointOldFormat(t *testing.T) {
+	newStore := endpointStore(t)
+	ctx := context.Background()
+	s := newStore()
+	dir := t.TempDir()
+	mem := sparseFile(t, dir, "mem", 12<<20, map[int64]int64{0: 1, 100: 2, 191: 3}) // 3 parts of 5 MiB
+	state := sparseFile(t, dir, "state", 4096, map[int64]int64{0: 4})
+	disk := sparseFile(t, dir, "disk", 2<<20, map[int64]int64{3: 5})
+	for name, p := range map[string]string{"mem": mem, "vmstate": state, "rootfs": disk} {
+		fh, err := os.Open(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Put(ctx, "old/"+name, fh); err != nil {
+			t.Fatalf("put %s: %v", name, err)
+		}
+		fh.Close()
+	}
+	if _, err := s.Put(ctx, "old/manifest.json", strings.NewReader(`{"sandbox_id":"sb","runtime":"firecracker","template":"base",
+		"created_at":"2026-12-01T00:00:00Z","parts":{"mem":"old/mem","vmstate":"old/vmstate","rootfs":"old/rootfs"}}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	r := newStore()
+	m, err := GetManifest(ctx, r, "old/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Format != 0 || len(m.Blocks) != 0 {
+		t.Fatalf("read as %+v", m)
+	}
+	for name, want := range map[string]string{"mem": mem, "vmstate": state, "rootfs": disk} {
+		p, err := r.LocalPath(m.Part(name))
+		if err != nil {
+			t.Fatalf("LocalPath %s: %v", name, err)
+		}
+		sameBytes(t, p, want)
+		b, err := readAllGet(t, r, m.Part(name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w, _ := os.ReadFile(want); !bytes.Equal(b, w) {
+			t.Fatalf("Get %s differs", name)
+		}
+	}
+}
+
+// TestEndpointBlocks: block lists round trip with the image, the second
+// snapshot sends the change, the sweep keeps every block a list names, and a
+// missing or cut block is an error.
+func TestEndpointBlocks(t *testing.T) {
+	newStore := endpointStore(t)
+	ctx := context.Background()
+	s := newStore()
+	dir := t.TempDir()
+	base := sparseFile(t, dir, "template.ext4", 2<<20, map[int64]int64{0: 10, 1: 11, 2: 12})
+	disk := dir + "/rootfs.ext4"
+	cloneFile(t, base, disk)
+	if err := os.Truncate(disk, 4<<20); err != nil {
+		t.Fatal(err)
+	}
+	writeBlock(t, disk, 1, 20)
+	writeBlock(t, disk, 40, 21)
+	mem := sparseFile(t, dir, "mem", 2<<20, map[int64]int64{0: 30, 5: 31, 31: 32})
+	prefix := "sandboxes/sb/hibernate/"
+
+	snap := func() *Manifest {
+		m := newManifest()
+		putFile(t, s, m, prefix, "mem", mem, BlockOptions{})
+		putFile(t, s, m, prefix, "rootfs", disk, BlockOptions{Base: base})
+		if err := PutManifest(ctx, s, prefix, m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	snap()
+	writeBlock(t, disk, 40, 22)
+	m := snap()
+	if n := len(listKeys(t, s, "sandboxes/sb/blocks/")); n != 5 { // mem 3, rootfs 1 + 1
+		t.Fatalf("%d blocks after the second snapshot, want 5", n)
+	}
+
+	// Every block a list names is there, and only those.
+	named := map[string]bool{}
+	for _, k := range []string{prefix + "mem.blocks", prefix + "rootfs.blocks"} {
+		idx, _, err := s.readIndex(ctx, k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range idx.Blocks {
+			if !e.Base {
+				named[blockKey("sandboxes/sb/", e.Hash, e.Z)] = true
+			}
+		}
+	}
+	for _, k := range listKeys(t, s, "sandboxes/sb/blocks/") {
+		if !named[k] {
+			t.Errorf("%s is named by no list", k)
+		}
+		delete(named, k)
+	}
+	if len(named) > 0 {
+		t.Fatalf("named but gone: %v", named)
+	}
+
+	r := newStore()
+	got, err := GetManifest(ctx, r, prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for part, want := range map[string]string{"mem": mem, "rootfs": disk} {
+		p, err := r.LocalPath(got.Part(part))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sameBytes(t, p, want)
+	}
+
+	// A cut block, then a missing one.
+	victim := listKeys(t, s, "sandboxes/sb/blocks/")[0]
+	rc, err := s.Get(ctx, victim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(rc)
+	rc.Close()
+	if _, err := s.Put(ctx, victim, bytes.NewReader(b[:len(b)-1])); err != nil {
+		t.Fatal(err)
+	}
+	readsAll := func() bool { // the victim is in one of the two
+		for _, part := range []string{"mem", "rootfs"} {
+			if _, err := readAllGet(t, newStore(), m.Part(part)); err != nil {
+				return false
+			}
+			if _, err := newStore().LocalPath(m.Part(part)); err != nil {
+				return false
+			}
+		}
+		return true
+	}
+	if readsAll() {
+		t.Fatal("a cut block was read")
+	}
+	if err := s.Delete(ctx, victim); err != nil {
+		t.Fatal(err)
+	}
+	if readsAll() {
+		t.Fatal("a missing block was not noticed")
+	}
+}
+
+// TestEndpointContentMD5: the endpoint takes the Content-MD5 of block
+// uploads, and refuses a body that does not match it.
+func TestEndpointContentMD5(t *testing.T) {
+	s := endpointStore(t)()
+	ctx := context.Background()
+	p := blockData(7, testBlock)
+	z, n, err := s.putBlock(ctx, "sandboxes/md5/", blockHash(p), p)
+	if err != nil || z || n != len(p) {
+		t.Fatalf("putBlock: z=%v n=%d err=%v", z, n, err)
+	}
+	u, err := s.objectURL(blockKey("sandboxes/md5/", strings.Repeat("0", 64), false), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong := md5.Sum([]byte("something else"))
+	resp, err := s.send(ctx, http.MethodPut, u, p, map[string]string{"Content-MD5": base64.StdEncoding.EncodeToString(wrong[:])})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("a wrong Content-MD5 got %d", resp.StatusCode)
+	}
+}
+
+func listKeys(t *testing.T, s *S3, prefix string) []string {
+	t.Helper()
+	infos, err := s.List(context.Background(), prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, in := range infos {
+		if path.Dir(in.Key)+"/" == prefix {
+			out = append(out, in.Key)
+		}
+	}
+	return out
+}
