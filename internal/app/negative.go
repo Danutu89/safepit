@@ -23,6 +23,7 @@ func checkNotNegative(cfg *Config) error {
 		{"idle-timeout", cfg.IdleTimeout, cfg.IdleTimeout < 0, "never"},
 		{"hibernate-after", cfg.HibernateAfter, cfg.HibernateAfter < 0, "never"},
 		{"boot-timeout", cfg.BootTimeout, cfg.BootTimeout < 0, "the default, " + runtime.DefaultBootTimeout.String()},
+		{"restore-concurrency", cfg.RestoreConcurrency, cfg.RestoreConcurrency < 0, "what is safe on this machine"},
 	} {
 		if v.negative {
 			return fmt.Errorf("--%s %v: must not be negative (0 = %s)", v.flag, v.value, v.zero)

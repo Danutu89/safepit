@@ -229,7 +229,7 @@ Data volume, not CPU, drives snapshot and fork latency:
 - **Local** writes sandbox data twice per fork.
 - **Reaper**: the reaper hibernated sandboxes one at a time, so one large hibernation held up the others. It now works on up to 4 at once.
 - **Store scans**: finding a sandbox's blobs scanned the entire store, growing from 0.7 ms at 10 snapshots to 74 ms at 1000 on every destroy and fork. It now [reads one directory](#many-sandboxes-in-one-database).
-- **Serialized loads**: Firecracker serializes snapshot loads per node (`restoreMu`) for nested KVM even on bare metal, though file preparation runs in parallel.
+- **Serialized loads**: Firecracker serialized restores per node for nested KVM, even on bare metal, from the load until the guest answered. The turn is now [shorter](#creates-at-the-same-time).
 - **S3 parts**: the S3 backend read 64 MiB parts into memory, hashed them, and uploaded them sequentially, the whole disk with its holes each time. Firecracker snapshots on S3 now go as block lists (see [ARCHITECTURE.md](ARCHITECTURE.md#block-lists)); whole blobs (gVisor, local) still use the sequential multipart upload.
 
 A [wake ahead](API.md#wake) takes the wake out of the first call when the client knows a call is coming. `TestFirstCommandAfterAWakeAhead` (`internal/e2e`) measures it on the local runtime with a resume and a restore slowed to 300 ms, the order of a VM's, and 500 ms between the wake and the call for the model. Medians of 3 rounds, two runs on an Apple M1 Pro:
@@ -270,7 +270,7 @@ What the baseline confirmed or refuted:
 | new HTTP connection per request | only for previews and for each Firecracker API client |
 | SQLite work per request | confirmed, 10–25 % of a small request; was linear in `activeByNode` and the heartbeat; with a real `fsync` it limits concurrent commands |
 | JSON and proxy hops | small in time, most of the allocations |
-| restores serialized per node | confirmed, Firecracker only |
+| restores serialized per node | confirmed, Firecracker only; now only the load |
 
 ## Plan
 
