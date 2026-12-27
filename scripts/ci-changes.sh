@@ -36,6 +36,7 @@ area() { # <name> <extended regular expression of whole paths>
 
 area go "$go|(scripts|templates|deploy|sdk/testdata)/.*|Makefile|THIRD_PARTY_NOTICES"
 area store "internal/store/.*|go\.(mod|sum)"
+area snapshots "internal/snapshot/.*|go\.(mod|sum)"
 area installer "scripts/(test-)?(install|install-cli|selfhost)\.sh|deploy/systemd/.*|internal/egress/presets\.go"
 area typescript "$go|sdk/(typescript|testdata)/.*"
 area python "$go|sdk/(python|testdata)/.*"

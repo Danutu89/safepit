@@ -62,8 +62,9 @@ func TestMeasureBlocks(t *testing.T) {
 	mem := filepath.Join(dir, "snap.mem")
 	fillMemory(t, mem, rng, int64(memMiB)<<20, 4)
 
+	var since int64 // requests at the start of the step
 	report := func(name string, sent int64, took time.Duration) {
-		t.Logf("%-46s %10.1f MiB  %8.2fs", name, float64(sent)/(1<<20), took.Seconds())
+		t.Logf("%-52s %10.1f MiB %7d requests %8.2fs", name, float64(sent)/(1<<20), measureRequests.Load()-since, took.Seconds())
 	}
 	t.Logf("disk %d MiB (image data %.0f MiB), memory %d MiB", diskMiB, float64(used)/(1<<20), memMiB)
 
@@ -77,6 +78,7 @@ func TestMeasureBlocks(t *testing.T) {
 		s := newOld()
 		counter := oldCounter
 		before, start := counter.Load(), time.Now()
+		since = measureRequests.Load()
 		for _, p := range []string{mem, disk} {
 			fh, _ := os.Open(p)
 			if _, err := s.Put(ctx, "sandboxes/old/hibernate/"+filepath.Base(p), fh); err != nil {
@@ -86,12 +88,14 @@ func TestMeasureBlocks(t *testing.T) {
 		}
 		report("whole blobs: snapshot (every time)", counter.Load()-before, time.Since(start))
 		if !real {
+			since = measureRequests.Load()
 			report("whole blobs: restore (the same bytes; not timed)", sizeOf(t, mem)+sizeOf(t, disk), 0)
 			goto blocks
 		}
 		r := newOld()
 		got := received.Load()
 		start = time.Now()
+		since = measureRequests.Load()
 		for _, p := range []string{mem, disk} {
 			if _, err := r.LocalPath("sandboxes/old/hibernate/" + filepath.Base(p)); err != nil {
 				t.Fatal(err)
@@ -105,6 +109,7 @@ blocks:
 	snap := func(name, id string) {
 		m := newManifest()
 		before, start := counter.Load(), time.Now()
+		since = measureRequests.Load()
 		var st [2]BlockStats
 		st[0] = putFile(t, s, m, "sandboxes/"+id+"/hibernate/", "mem", mem, BlockOptions{})
 		st[1] = putFile(t, s, m, "sandboxes/"+id+"/hibernate/", "rootfs", disk, BlockOptions{Base: image})
@@ -127,6 +132,7 @@ blocks:
 			r.HintBase(image)
 		}
 		before, start := received.Load(), time.Now()
+		since = measureRequests.Load()
 		for _, part := range []string{"mem", "rootfs"} {
 			p, err := r.LocalPath("sandboxes/a/hibernate/" + part + BlocksSuffix)
 			if err != nil {
@@ -203,6 +209,7 @@ func measureStore(t *testing.T, cacheRoot string, discard bool) (func() *S3, *at
 		s := NewS3(c)
 		base := s.client.Transport
 		s.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			measureRequests.Add(1)
 			if r.ContentLength > 0 {
 				sent.Add(r.ContentLength)
 			}
@@ -227,6 +234,9 @@ func (c *countingBody) Read(p []byte) (int, error) {
 	c.n.Add(int64(n))
 	return n, err
 }
+
+// measureRequests counts the requests of every measuring store.
+var measureRequests atomic.Int64
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
