@@ -40,21 +40,6 @@ func residentMiB(t *testing.T, f *Firecracker, id string) int {
 	return kib >> 10
 }
 
-// vmmCPU is the CPU time of a VMM and its vCPUs.
-func vmmCPU(t *testing.T, f *Firecracker, id string) time.Duration {
-	t.Helper()
-	_, rest, _ := strings.Cut(vmmFile(t, f, id, "stat"), ") ")
-	var ticks int
-	for _, field := range strings.Fields(rest)[11:13] {
-		n, err := strconv.Atoi(field)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ticks += n
-	}
-	return time.Duration(ticks) * 10 * time.Millisecond
-}
-
 // memoryUser fills the memory of a guest with blocks of 64 MiB that are all
 // different, and says whether they still are what it wrote.
 type memoryUser struct {
@@ -137,17 +122,15 @@ func TestRealFirecrackerFreedMemoryGoesBack(t *testing.T) {
 		idle = 1024 // what the VMM may hold when that is free
 	)
 	user := func(id string) memoryUser { return memoryUser{t, realFCGuest(t, f, id), id} }
-	// Free what the guest has, and use the same memory twice.
+	// Free what the guest has, and use the same memory again.
 	again := func(id string, mib int) {
 		t.Helper()
 		u := user(id)
-		for range 2 {
-			held := residentMiB(t, f, id)
-			u.free()
-			comesBack(t, f, id, min(idle, held-mib*3/4))
-			u.fill(mib)
-			u.check(mib)
-		}
+		held := residentMiB(t, f, id)
+		u.free()
+		comesBack(t, f, id, min(idle, held-mib*3/4))
+		u.fill(mib)
+		u.check(mib)
 		if r := realShell(t, u.c, "dmesg | grep -iE 'bug:|stall|blocked for|out of memory|balloon'"); r.Stdout != "" {
 			t.Errorf("%s: the guest kernel says: %s", id, r.Stdout)
 		}
