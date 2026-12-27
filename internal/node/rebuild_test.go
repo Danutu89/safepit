@@ -245,6 +245,23 @@ func TestRebuildThatFailsLeavesTheOldOne(t *testing.T) {
 	}
 }
 
+// Nothing to keep is no failure.
+func TestRebuildWithoutFiles(t *testing.T) {
+	n, rt := newRebuildNode(t, Config{})
+	if _, err := n.Create(t.Context(), proto.NodeCreateRequest{ID: "sb1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.Rebuild("sb1", proto.RebuildRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if r := awaitRebuild(t, n, "sb1"); r.State != proto.RebuildDone {
+		t.Fatalf("%+v", r)
+	}
+	if got := rt.ids(); !slices.Equal(got, []string{"sb1-b"}) {
+		t.Fatalf("the runtime has %v", got)
+	}
+}
+
 // A call meanwhile is refused at once, and a delete ends the rebuild.
 func TestDeleteDuringRebuild(t *testing.T) {
 	n, rt := newRebuildNode(t, Config{})

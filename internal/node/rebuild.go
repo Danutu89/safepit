@@ -177,16 +177,17 @@ func (n *Node) Rebuild(id string, req proto.RebuildRequest) (*proto.NodeSandbox,
 		defer e.op.Unlock()
 		defer cancel()
 		err := n.rebuild(ctx, e, keep, r)
+		e.touch()
 		now := time.Now()
+		// Who sees the end may call the sandbox: both change under the lock.
 		r.mu.Lock()
+		defer r.mu.Unlock()
 		r.st.EndedAt = &now
 		if err != nil {
 			r.st.State, r.st.Error = proto.RebuildFailed, n.rebuildError(e, err)
 		} else {
 			r.st.State, r.st.Step = proto.RebuildDone, ""
 		}
-		r.mu.Unlock()
-		e.touch()
 		close(r.done)
 	}()
 	return n.view(e), nil
@@ -417,18 +418,17 @@ done`})
 	}
 }
 
-// existing leaves of a script's arguments those that exist, and ends it when
-// there are none.
+// existing leaves of a script's arguments those that exist.
 const existing = `n=$#
 for p do if [ -e "$p" ] || [ -L "$p" ]; then set -- "$@" "$p"; fi; done
 shift "$n"
-[ "$#" -gt 0 ] || exit 0
 `
 
 // measure returns how much disk the kept paths take in e. Files may come and go
 // meanwhile, so what du complains about doesn't matter.
 func (n *Node) measure(ctx context.Context, e *entry, keep []string) (int64, error) {
-	cmd := n.scriptFor(existing+`du -skxc -- "$@" 2>/dev/null | tail -n 1`, keep)
+	cmd := n.scriptFor(existing+`[ "$#" -gt 0 ] || exit 0
+du -skxc -- "$@" 2>/dev/null | tail -n 1`, keep)
 	res, err := e.guestCli.Exec(ctx, proto.ExecRequest{Cmd: cmd, Cwd: "/", TimeoutMs: int(measureTimeout.Milliseconds())})
 	if err != nil {
 		return 0, fmt.Errorf("measure the files: %w", err)
@@ -454,9 +454,9 @@ func (n *Node) scriptFor(script string, keep []string) []string {
 
 // packScript writes a tar of its arguments that exist, in base64: the events of
 // an exec carry text. It is an exec, and not a call of its own, because agents
-// of every age know it.
+// of every age know it. The empty --files-from allows an archive of nothing.
 const packScript = existing + `exec 3>&1
-code=$({ { tar --create --file=- --sparse --one-file-system --numeric-owner --acls --xattrs '--xattrs-include=*' -- "$@"; echo "$?" >&4; } | base64 -w 0 >&3; } 4>&1)
+code=$({ { tar --create --file=- --sparse --one-file-system --numeric-owner --acls --xattrs '--xattrs-include=*' --files-from=/dev/null -- "$@"; echo "$?" >&4; } | base64 -w 0 >&3; } 4>&1)
 exit "${code:-1}"`
 
 // moveFiles copies the kept paths from e to next.
