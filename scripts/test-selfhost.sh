@@ -1385,31 +1385,40 @@ has "$RUN_OUT" "did not mount"
 is_file "$DATA/templates/base/rootfs.ext4"
 ok "without room, loop, XFS or a working mount, or in a container or under SELinux, the data stays where it was"
 
-# mkfs.xfs is installed on Debian, or the install goes on without it.
-mkdir "$WORK/noxfs"
-for f in "$WORK/minimal"/*; do ln -s "$(readlink "$f")" "$WORK/noxfs/"; done
-for c in mkfs.ext4 unshare zstd; do ln -sf "$FAKEBIN/$c" "$WORK/noxfs/$c"; done
-for c in cp fallocate; do ln -sf "$VOLBIN/$c" "$WORK/noxfs/$c"; done
-volume_server
-with PATH="$WORK/noxfs" run_ok "$WORK/v1"
-no_volume
-has "$RUN_OUT" "xfsprogs"
-cat > "$WORK/noxfs/apt-get" <<EOF
+# mkfs.xfs is installed on Debian, or the install goes on without it. The script
+# looks in the sbin directories too, so a machine that has it can't miss it.
+real_xfs=""
+for d in /usr/local/sbin /usr/sbin /sbin; do
+  [ ! -x "$d/mkfs.xfs" ] || real_xfs="$d/mkfs.xfs"
+done
+if [ -n "$real_xfs" ]; then
+  echo "skip - xfsprogs through apt-get: $real_xfs is installed on this machine"
+else
+  mkdir "$WORK/noxfs"
+  for f in "$WORK/minimal"/*; do ln -s "$(readlink "$f")" "$WORK/noxfs/"; done
+  for c in mkfs.ext4 unshare zstd; do ln -sf "$FAKEBIN/$c" "$WORK/noxfs/$c"; done
+  for c in cp fallocate; do ln -sf "$VOLBIN/$c" "$WORK/noxfs/$c"; done
+  volume_server
+  with PATH="$WORK/noxfs" run_ok "$WORK/v1"
+  no_volume
+  has "$RUN_OUT" "xfsprogs"
+  cat > "$WORK/noxfs/apt-get" <<EOF
 #!/bin/sh
 printf 'apt-get %s\n' "\$*" >> "\$FAKE_LOG"
 [ -z "\${FAKE_APT_RC:-}" ] || exit "\$FAKE_APT_RC"
 [ "\$1" != install ] || ln -sf "$VOLBIN/mkfs.xfs" "$WORK/noxfs/mkfs.xfs"
 EOF
-chmod +x "$WORK/noxfs/apt-get"
-volume_server
-with PATH="$WORK/noxfs" FAKE_APT_RC=100 run_ok "$WORK/v1"
-no_volume
-volume_server
-with PATH="$WORK/noxfs" run_ok "$WORK/v1"
-has "$FAKE_LOG" "apt-get install -y -qq xfsprogs"
-is_file "$IMG"
-is_file "$MOUNT"
-ok "xfsprogs is installed with apt-get, or the data stays where it was"
+  chmod +x "$WORK/noxfs/apt-get"
+  volume_server
+  with PATH="$WORK/noxfs" FAKE_APT_RC=100 run_ok "$WORK/v1"
+  no_volume
+  volume_server
+  with PATH="$WORK/noxfs" run_ok "$WORK/v1"
+  has "$FAKE_LOG" "apt-get install -y -qq xfsprogs"
+  is_file "$IMG"
+  is_file "$MOUNT"
+  ok "xfsprogs is installed with apt-get, or the data stays where it was"
+fi
 
 # gVisor, and installs that exist, are left as they are.
 volume_server
