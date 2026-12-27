@@ -66,6 +66,21 @@ for memory in 512 6144; do
   note "create, $memory MiB, ms:$took; kernel to init: ${init:-?} s"
 done
 
+title "The SSH connection of sp"
+id=$(sp create)
+for persist in 0 10m; do
+  took=
+  # The first one with 10m may log in; the median is of the next ones.
+  for i in 0 1 2 3 4 5; do
+    from=$(ms)
+    SAFEPIT_SSH_PERSIST=$persist sp exec "$id" -- true
+    to=$(ms)
+    [ "$i" = 0 ] || took="$took $((to - from))"
+  done
+  note "sp exec true, SAFEPIT_SSH_PERSIST=$persist, ms:$took"
+done
+sp rm "$id" > /dev/null
+
 title "Tests that need KVM"
 for p in runtime node; do go test -c -o "$OUT/$p.test" "./internal/$p"; done
 sudo systemctl stop safepit-server

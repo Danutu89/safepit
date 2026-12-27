@@ -75,7 +75,10 @@ What it does:
 
 Good to know:
 
-- Through SSH, each `sp` command starts `ssh -W` on demand. No port stays open and no background tunnel is needed.
+- Through SSH, `sp` starts your own `ssh` on demand, and no port opens on your computer. The first command logs in. Its SSH connection stays in the background for 10 minutes after the last use, so the commands after it skip the login.
+- `SAFEPIT_SSH_PERSIST` changes that time (`1h`, `30s`); `0` makes each command log in by itself. Whoever can run programs as you can use the connection meanwhile. Its socket is in your cache directory, in `safepit/`, which only you can open.
+- If your SSH config already shares connections to that server (`ControlPath`), `sp` leaves that to it.
+- After your computer slept or changed networks, the first command may take 2 seconds longer: `sp` checks the old connection and replaces it when nothing answers.
 - Editors cannot answer an SSH password prompt. Add your public key to the server with `ssh-copy-id`; `sp connect` warns you if SSH asks for a password.
 - Preview links still need the SSH port-forward command printed by `selfhost.sh`.
 - If you pass both `--url` (or `SAFEPIT_URL`) and `SAFEPIT_API_KEY`, `sp` connects directly to that other server instead of using SSH.

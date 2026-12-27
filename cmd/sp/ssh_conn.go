@@ -44,7 +44,11 @@ func cliNewSSHClient(base, key, dest string) (*client.Client, error) {
 		MaxIdleConns:    4,
 		IdleConnTimeout: 90 * time.Second,
 		DialContext: func(_ context.Context, _, addr string) (net.Conn, error) {
-			return dialSSH(dest, addr)
+			c, err := dialSSH(dest, addr)
+			if err != nil {
+				return nil, err // not a nil *sshConn
+			}
+			return c, nil
 		},
 	}
 	return client.New(client.Config{BaseURL: base, APIKey: key, HTTPClient: &http.Client{Transport: tr}})
@@ -75,12 +79,12 @@ type sshConn struct {
 	closed bool
 }
 
-// dialSSH starts ssh. It doesn't wait for it to connect: that fails in the first
-// Read or Write.
-func dialSSH(dest, addr string) (net.Conn, error) {
-	c := &sshConn{dest: dest, cmd: exec.Command("ssh", sshArgs(dest, []string{"-o", "ServerAliveInterval=30", "-W", addr})...)}
+// startSSH starts ssh for a connection to addr.
+func startSSH(dest, addr string, options []string) (*sshConn, error) {
+	options = append([]string{"-o", "ServerAliveInterval=30", "-W", addr}, options...)
+	c := &sshConn{dest: dest, cmd: exec.Command("ssh", sshArgs(dest, options)...)}
 	c.cmd.Stderr = &c.said
-	// A master that the user's configuration leaves behind may hold stderr open.
+	// A master that stays behind may hold stderr open.
 	c.cmd.WaitDelay = time.Second
 	var err error
 	if c.in, err = c.cmd.StdinPipe(); err != nil {
