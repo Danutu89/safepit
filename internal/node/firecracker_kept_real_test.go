@@ -45,8 +45,10 @@ func TestFirecrackerKeptNodeHelper(t *testing.T) {
 	var before runtime.ReadyStats
 	if ready > 0 {
 		// A sandbox of the size has its snapshot made, unless the node is making
-		// another one just then.
-		for deadline := time.Now().Add(time.Minute); ; time.Sleep(200 * time.Millisecond) {
+		// another one just then. Not many of them: where disks are copied, the
+		// node makes VMs ready only after a second without a create.
+		var asked time.Time
+		for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
 			st, _ := n.ReadyVMs()
 			i := slices.IndexFunc(st.Sizes, func(s runtime.ReadySize) bool { return s.MemoryMiB == 128 })
 			if i >= 0 && st.Sizes[i].VMs == 2 {
@@ -56,9 +58,10 @@ func TestFirecrackerKeptNodeHelper(t *testing.T) {
 			if time.Now().After(deadline) {
 				t.Fatalf("ready VMs: %+v", st)
 			}
-			if i >= 0 {
+			if i >= 0 || st.VMs == 0 || time.Since(asked) < 15*time.Second {
 				continue
 			}
+			asked = time.Now()
 			if _, err := n.Create(t.Context(), proto.NodeCreateRequest{ID: "size", MemoryMiB: 128}); err != nil {
 				t.Fatal(err)
 			}
