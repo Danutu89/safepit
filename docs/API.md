@@ -682,6 +682,7 @@ HTTP/1.1 over vsock (production) or a Unix socket (dev), with no auth because th
 | `PUT` | `/v1/ca` | Installs the egress proxy CA PEM at `/etc/safepit/ca.pem` and into the system trust store |
 | `PUT` · `GET` · `DELETE` | `/v1/auth-bundle` (`?agent=`) | Agent session files in `/run/safepit-auth` (JSON header line `{"agent","files":[{"name","size","mod_time"}]}` followed by raw file bytes, `internal/authbundle`) |
 | `POST` | `/v1/system/sync` | Syncs guest wall clock and entropy after resume, restore, or fork (`proto.SyncRequest {unix_nano, entropy}` → `proto.SyncResponse {clock_set, reseeded}`) |
+| `POST` | `/v1/system/trim` | Tells the disk which blocks of `/` are free (`proto.TrimRequest {limit_ms}` → `proto.TrimResponse {supported, done, bytes}`; `409` while one runs); does **not** count as activity. Outside init mode it does nothing and `supported` is `false` |
 | `POST` | `/v1/template/prepare` · `/v1/identity` | Template snapshot preparation and per-sandbox identity injection (`proto.IdentityRequest`) |
 
 Notes on guest-agent routes:

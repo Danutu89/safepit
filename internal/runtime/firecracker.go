@@ -528,6 +528,8 @@ type fcDrive struct {
 	PathOnHost   string `json:"path_on_host"`
 	IsRootDevice bool   `json:"is_root_device"`
 	IsReadOnly   bool   `json:"is_read_only"`
+	IOEngine     string `json:"io_engine,omitempty"`
+	Discard      bool   `json:"discard,omitempty"`
 }
 
 type fcVsock struct {
@@ -780,7 +782,7 @@ func (f *Firecracker) boot(ctx context.Context, spec Spec, template bool) (*Inst
 				HugePages:   f.hugePages(effectiveMemoryMiB(spec)),
 			}},
 			{"/boot-source", fcBootSource{KernelImagePath: f.kernelImagePath(l), BootArgs: f.bootArgs(spec.guestName(), template)}},
-			{"/drives/rootfs", fcDrive{DriveID: "rootfs", PathOnHost: l.vmmPath("rootfs.ext4"), IsRootDevice: true}},
+			{"/drives/rootfs", f.rootDrive(l)},
 			{"/vsock", fcVsock{GuestCID: fcGuestCID, UDSPath: l.vsockArg}},
 			{"/actions", fcAction{ActionType: "InstanceStart"}},
 		} {
@@ -839,6 +841,20 @@ func (f *Firecracker) hugePages(memMiB int) string {
 	}
 	return ""
 }
+
+// rootDrive is the sandbox's disk. With discard, what the guest trims becomes a
+// hole in the file (see Trimmer), which only the Sync engine can do. A snapshot
+// keeps the drive it was made with, so this is part of warmKey.
+func (f *Firecracker) rootDrive(l fcLayout) fcDrive {
+	d := fcDrive{DriveID: "rootfs", PathOnHost: l.vmmPath("rootfs.ext4"), IsRootDevice: true}
+	if f.Trims() {
+		d.IOEngine, d.Discard = "Sync", true
+	}
+	return d
+}
+
+// Trims implements Trimmer. A VM from a snapshot of before may still not.
+func (f *Firecracker) Trims() bool { return f.versionAtLeast(1, 17) }
 
 // versionAtLeast is false for a version that is not known.
 func (f *Firecracker) versionAtLeast(major, minor int) bool {
@@ -1608,3 +1624,4 @@ func (p *execProcess) Wait() error {
 
 var _ Runtime = (*Firecracker)(nil)
 var _ EgressBinder = (*Firecracker)(nil)
+var _ Trimmer = (*Firecracker)(nil)

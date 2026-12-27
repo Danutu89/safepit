@@ -58,7 +58,7 @@ Chrome, VS Code, and VS Code extensions use the sandbox egress proxy, so they re
 
 Run `dev-services start` (also `stop` and `status`) as `dev` to start Postgres and Redis. Connect at `postgres://dev@127.0.0.1:5432/app` and `redis://127.0.0.1:6379` with no password ([`coding-agent`](../coding-agent/README.md#postgres-and-redis)).
 
-On Firecracker only, run `dev-docker start` (also `stop` and `status`) as `dev` to use `docker` and `docker compose`. Allow container registries in the egress policy first ([`docker`](../docker/README.md#network-and-keys)).
+On Firecracker only, run `dev-docker start` (also `stop` and `status`) as `dev` to use `docker` and `docker compose`. Allow container registries in the egress policy first ([`docker`](../docker/README.md#network-and-keys)). The build cache is [limited to 5 GB](../docker/README.md#limits).
 
 ## Limits
 

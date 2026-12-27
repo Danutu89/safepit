@@ -303,6 +303,14 @@ func (c *Client) SetCA(ctx context.Context, pemBytes []byte) error {
 	return err
 }
 
+// Trim has the guest tell its disk which blocks are free.
+func (c *Client) Trim(ctx context.Context, req proto.TrimRequest) (proto.TrimResponse, error) {
+	var res proto.TrimResponse
+	b, _ := json.Marshal(req)
+	err := c.do(ctx, http.MethodPost, "/v1/system/trim", nil, bytes.NewReader(b), &res)
+	return res, err
+}
+
 // Sync pushes the current clock and fresh entropy to a guest after resume,
 // restore or fork.
 func (c *Client) Sync(ctx context.Context, req proto.SyncRequest) (*proto.SyncResponse, error) {

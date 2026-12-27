@@ -52,6 +52,7 @@ Goal: measure real nested-KVM behavior on Proxmox before optimizing further.
 | ✅ | Egress proxy: allowlist (`*.suffix`, `*`), credential injection, private-IP blocking with DNS pinning, live updates | Unit and e2e tests |
 | ✅ | `local` runtime with workdir snapshot, restore, and fork | macOS and Linux CI |
 | 🟡 | `firecracker` runtime (HTTP API, pause/resume, snapshot, restore with `vsock_override`, `PUT /v1/env`, `SAFEPIT_SANDBOX_ID`) | Firecracker 1.19.0 on arm64 and CI amd64 nested KVM; no bare metal |
+| 🟡 | Deleted files give their disk space back to the host on Firecracker 1.17+ (`discard`, trim every hour and before a pause) | Real Firecracker with the jailer on CI amd64 nested KVM; no bare metal, not with S3 |
 | 🟡 | Firecracker jailer (chroot, per-VM uid/gid, cgroup v2; fails closed unless `--no-jailer`) | Arm64 and CI amd64 nested KVM; not bare metal or k3s pod |
 | 🟡 | Per-node CPU template (`T2`, `T2A`, or exact model) | Sample `/proc/cpuinfo` tests; no bare-metal x86_64 |
 | 🟡 | `gvisor` runtime (OCI bundle, `DiskMiB` overlay, `--network=none`, `--host-uds=all`, `/run/safepit`) | Real arm64 `runsc` with cgroups; not x86_64 |

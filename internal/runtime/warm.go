@@ -113,12 +113,17 @@ func (f *Firecracker) warmKey(spec Spec) (string, error) {
 		}
 		from += fmt.Sprintf(" %d %d %d", st.Size(), st.ModTime().UnixNano(), inode(st))
 	}
-	from += " " + f.bootArgs("", true)
-	short := func(s string) string {
-		h := sha256.Sum256([]byte(s))
-		return hex.EncodeToString(h[:10])
+	drive, err := json.Marshal(f.rootDrive(f.layout("template")))
+	if err != nil {
+		return "", err
 	}
-	return short(asked) + "-" + short(from), nil
+	from += " " + f.bootArgs("", true) + " " + string(drive)
+	return shortHash(asked) + "-" + shortHash(from), nil
+}
+
+func shortHash(s string) string {
+	h := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(h[:10])
 }
 
 // openWarm takes over the snapshots of the previous node and makes the default

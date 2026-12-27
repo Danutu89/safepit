@@ -5,5 +5,11 @@
     "https-proxy": "http://127.0.0.1:3128",
     "no-proxy": "localhost,127.0.0.0/8"
   },
-  "log-driver": "local"
+  "log-driver": "local",
+  "builder": {
+    "gc": {
+      "enabled": true,
+      "defaultMaxUsedSpace": "5GB"
+    }
+  }
 }
