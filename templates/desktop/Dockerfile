@@ -146,14 +146,14 @@ RUN lib="/usr/lib/$(uname -m)-linux-gnu" \
  && ln -s pkcs11/p11-kit-trust.so "$lib/libnssckbi.so"
 
 # Codex without its background server. The check: an unknown name is ignored.
-COPY --chmod=u=rwX,go=rX templates/coding-agent/codex.toml /etc/codex/config.toml
+COPY --chmod=go+rX,go-w templates/coding-agent/codex.toml /etc/codex/config.toml
 RUN home="$(mktemp -d)" \
  && CODEX_HOME="$home" codex features list | grep -Eq '^daemon_auto_start .* false$' \
  && rm -rf "$home"
 
-COPY --chmod=u=rwX,go=rX templates/coding-agent/dev-services /usr/local/bin/dev-services
-COPY --chmod=u=rwX,go=rX templates/coding-agent/dev-ssh /usr/local/bin/dev-ssh
-COPY --chmod=u=rwX,go=rX templates/coding-agent/dev-sshd_config /etc/ssh/dev-sshd_config
+COPY --chmod=go+rX,go-w templates/coding-agent/dev-services /usr/local/bin/dev-services
+COPY --chmod=go+rX,go-w templates/coding-agent/dev-ssh /usr/local/bin/dev-ssh
+COPY --chmod=go+rX,go-w templates/coding-agent/dev-sshd_config /etc/ssh/dev-sshd_config
 
 # Agents run as dev, the user of the desktop and of SSH sessions. Not locked:
 # sshd runs without PAM. tty: sshd, as dev, gives its terminals to that group.
@@ -170,14 +170,14 @@ RUN userdel -r ubuntu 2>/dev/null; useradd --create-home --uid 1000 --shell /bin
  && setpriv --reuid dev --regid dev --init-groups sh -ec ' \
       dev-services start; createuser -h 127.0.0.1 --superuser root; createdb -h 127.0.0.1 app; dev-services stop'
 
-COPY --chmod=u=rwX,go=rX templates/docker/rootfs/ /
-COPY --chmod=u=rwX,go=rX templates/docker/config.json /root/.docker/config.json
-COPY --chmod=u=rwX,go=rX templates/docker/config.json /home/dev/.docker/config.json
-COPY --chmod=u=rwX,go=rX templates/desktop/rootfs/ /
+COPY --chmod=go+rX,go-w templates/docker/rootfs/ /
+COPY --chmod=go+rX,go-w templates/docker/config.json /root/.docker/config.json
+COPY --chmod=go+rX,go-w templates/docker/config.json /home/dev/.docker/config.json
+COPY --chmod=go+rX,go-w templates/desktop/rootfs/ /
 # Claude Code starts without its first-run screens. The settings are for root only.
-COPY --chmod=u=rwX,go=rX templates/coding-agent/claude.json /home/dev/.claude.json
-COPY --chmod=u=rwX,go=rX templates/coding-agent/claude.json /root/.claude.json
-COPY --chmod=u=rwX,go=rX templates/coding-agent/claude-settings.json /root/.claude/settings.json
+COPY --chmod=go+rX,go-w templates/coding-agent/claude.json /home/dev/.claude.json
+COPY --chmod=go+rX,go-w templates/coding-agent/claude.json /root/.claude.json
+COPY --chmod=go+rX,go-w templates/coding-agent/claude-settings.json /root/.claude/settings.json
 COPY --from=novnc /novnc /usr/local/share/novnc
 RUN mkdir -p /workspace /home/dev/.local/bin /home/dev/.config/google-chrome \
  && touch "/home/dev/.config/google-chrome/First Run" \

@@ -53,6 +53,10 @@ func TestImagesSetModes(t *testing.T) {
 			if !strings.Contains(l[1], "--chmod=") {
 				t.Errorf("%s: no --chmod: %s", name, l[0])
 			}
+			// Docker 28 reads X after = as nothing: directories lose their x.
+			if regexp.MustCompile(`--chmod=\S*=[rwx]*X`).MatchString(l[1]) {
+				t.Errorf("%s: X after = in --chmod: %s", name, l[0])
+			}
 		}
 	}
 }
