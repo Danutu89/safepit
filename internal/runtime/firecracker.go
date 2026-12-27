@@ -376,7 +376,10 @@ func (f *Firecracker) bootArgs(name string, template bool) string {
 		args += " safepit.template=1"
 	}
 	if goruntime.GOARCH == "amd64" {
-		args += " pci=off"
+		// Firecracker's keyboard controller is there for reboot=k, which writes to
+		// its port without a driver. It answers no question about a keyboard, and
+		// the kernel would wait half a second for that.
+		args += " pci=off i8042.noaux i8042.nomux i8042.dumbkbd"
 	}
 	return args
 }
@@ -640,7 +643,11 @@ func (f *Firecracker) Create(ctx context.Context, spec Spec) (*Instance, error) 
 	if dir, release := f.useWarm(spec); release != nil {
 		return f.createFromTemplate(ctx, spec, dir, release)
 	}
-	return f.boot(ctx, spec, false)
+	inst, err := f.boot(ctx, spec, false)
+	if err == nil {
+		f.wantWarm(spec)
+	}
+	return inst, err
 }
 
 // boot starts a sandbox, or the VM of a template snapshot: copy the template
