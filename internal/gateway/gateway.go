@@ -279,6 +279,7 @@ func (s *Server) routes() {
 	m.Handle("POST /v1/sandboxes/{id}/pause", s.authed(s.lifecycle("pause")))
 	m.Handle("POST /v1/sandboxes/{id}/resume", s.authed(s.lifecycle("resume")))
 	m.Handle("POST /v1/sandboxes/{id}/fork", s.authed(s.handleFork))
+	m.Handle("POST /v1/sandboxes/{id}/rebuild", s.authed(s.handleRebuild))
 	m.Handle("GET /v1/sandboxes/{id}/egress", s.authed(s.handleGetEgress))
 	m.Handle("PUT /v1/sandboxes/{id}/egress", s.authed(s.handlePutEgress))
 	m.Handle("PATCH /v1/sandboxes/{id}/egress", s.authed(s.handlePatchEgress))
@@ -562,7 +563,39 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
 		sb.State = ns.State // the node auto-pauses / hibernates on its own
 		s.cfg.Store.UpdateSandbox(r.Context(), sb)
 	}
-	writeJSON(w, http.StatusOK, toProto(sb))
+	out := toProto(sb)
+	out.Rebuild = ns.Rebuild
+	writeJSON(w, http.StatusOK, out)
+}
+
+// handleRebuild starts a rebuild on the sandbox's node, which goes on without
+// the client: a GET of the sandbox tells how it goes.
+func (s *Server) handleRebuild(w http.ResponseWriter, r *http.Request) {
+	var req proto.RebuildRequest
+	if r.ContentLength != 0 {
+		if err := decodeBody(r, &req); err != nil {
+			s.writeErr(w, r, err)
+			return
+		}
+	}
+	sb, nc, err := s.loadSandbox(r)
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	var ns proto.NodeSandbox
+	err = nc.do(r.Context(), http.MethodPost, "/internal/v1/sandboxes/"+sb.ID+"/rebuild", req, &ns)
+	if ae := (*apiError)(nil); errors.As(err, &ae) && ae.code == http.StatusNotFound && strings.Contains(ae.msg, "page not found") {
+		err = &apiError{code: http.StatusConflict, msg: "node " + nc.id + " is older than this server and can't rebuild: upgrade it"}
+	}
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	s.usage(r.Context(), sb, "rebuild")
+	out := toProto(sb)
+	out.Rebuild = ns.Rebuild
+	writeJSON(w, http.StatusAccepted, out)
 }
 
 func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {

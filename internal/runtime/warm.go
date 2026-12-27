@@ -521,13 +521,14 @@ func (f *Firecracker) identify(ctx context.Context, spec Spec) error {
 	if env == nil {
 		env = map[string]string{}
 	}
-	env["SAFEPIT_SANDBOX_ID"] = spec.ID
+	env["SAFEPIT_SANDBOX_ID"] = spec.guestName()
 	ctx, cancel := context.WithTimeout(ctx, identityTimeout)
 	defer cancel()
 	agent, done := f.agent(spec.ID)
 	defer done()
 	if err := agent.Identify(ctx, proto.IdentityRequest{
-		Hostname: spec.ID, UnixNano: time.Now().UnixNano(), Entropy: entropy, Env: env, CA: spec.CACert,
+		Hostname: spec.guestName(), UnixNano: time.Now().UnixNano(), Entropy: entropy, Env: env, CA: spec.CACert,
+		HoldStart: spec.HoldStart,
 	}); err != nil {
 		return fmt.Errorf("runtime/firecracker: identity: %w", err)
 	}

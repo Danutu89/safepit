@@ -170,7 +170,7 @@ func guestEnv(spec Spec, root string) map[string]string {
 	if env == nil {
 		env = map[string]string{}
 	}
-	env["SAFEPIT_SANDBOX_ID"] = spec.ID
+	env["SAFEPIT_SANDBOX_ID"] = spec.guestName()
 	env["HOME"] = root
 	if spec.EgressAddr != "" {
 		_, hostport, _ := strings.Cut(spec.EgressAddr, ":")

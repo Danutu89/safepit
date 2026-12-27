@@ -254,6 +254,11 @@ func (c *Client) DeleteFile(ctx context.Context, path string) error {
 	return c.do(ctx, http.MethodDelete, "/v1/files", url.Values{"path": {path}}, nil, nil)
 }
 
+// Import unpacks a tar over the sandbox's files (POST /v1/import).
+func (c *Client) Import(ctx context.Context, tar io.Reader) error {
+	return c.do(ctx, http.MethodPost, "/v1/import", nil, tar, nil)
+}
+
 // SetEnv merges env vars into the agent's exec environment (PUT /v1/env).
 func (c *Client) SetEnv(ctx context.Context, env map[string]string) error {
 	b, _ := json.Marshal(struct {

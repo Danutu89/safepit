@@ -82,8 +82,39 @@ type Sandbox struct {
 	PreviewAuth string            `json:"preview_auth,omitempty"`
 	Metadata    map[string]string `json:"metadata,omitempty"`
 	AgentAuth   []string          `json:"agent_auth,omitempty"`
+	// Rebuild is the last rebuild, as long as the node remembers it. Only
+	// GET /v1/sandboxes/{id} and the call that starts one tell it.
+	Rebuild *Rebuild `json:"rebuild,omitempty"`
 	IdleLimits
 }
+
+// RebuildRequest is the body of POST /v1/sandboxes/{id}/rebuild.
+type RebuildRequest struct {
+	// Keep are absolute paths whose files go along to the new image, besides
+	// RebuildKeeps.
+	Keep []string `json:"keep,omitempty"`
+}
+
+// RebuildKeeps is what every rebuild takes along: the homes, the code and the
+// SSH host key that editors know the sandbox by.
+var RebuildKeeps = []string{"/home", "/root", "/workspace", "/etc/ssh/dev-ssh"}
+
+// Rebuild is how the rebuild of a sandbox goes, or went.
+type Rebuild struct {
+	State       string     `json:"state"`                  // RebuildRunning | RebuildDone | RebuildFailed
+	Step        string     `json:"step,omitempty"`         // what it does now, or where it failed
+	CopiedBytes int64      `json:"copied_bytes,omitempty"` // of the kept files, as a tar
+	Error       string     `json:"error,omitempty"`
+	StartedAt   time.Time  `json:"started_at"`
+	EndedAt     *time.Time `json:"ended_at,omitempty"`
+}
+
+// The states of a Rebuild. After RebuildFailed the sandbox has its old system.
+const (
+	RebuildRunning = "running"
+	RebuildDone    = "done"
+	RebuildFailed  = "failed"
+)
 
 // IdleLimits are a sandbox's own limits on being idle: the time since the last
 // call to it.
@@ -296,7 +327,16 @@ type GuestStatus struct {
 	UptimeMs     int64     `json:"uptime_ms"`
 	LastActivity time.Time `json:"last_activity"`
 	Version      string    `json:"version"`
+	// StartHooks is StartHooksPending until the template's services were
+	// started. An agent too old for IdentityRequest.HoldStart says nothing.
+	StartHooks string `json:"start_hooks,omitempty"`
 }
+
+// The values of GuestStatus.StartHooks.
+const (
+	StartHooksPending = "pending"
+	StartHooksRan     = "ran"
+)
 
 // SyncRequest is the body of POST /v1/system/sync: the current wall clock
 // and fresh entropy the host pushes to a guest after restore or fork.
@@ -320,6 +360,9 @@ type IdentityRequest struct {
 	Entropy  []byte            `json:"entropy"` // at least 32 bytes
 	Env      map[string]string `json:"env,omitempty"`
 	CA       []byte            `json:"ca,omitempty"` // egress CA, PEM
+	// HoldStart leaves the template's services for the next PUT /v1/env: the
+	// sandbox gets files first.
+	HoldStart bool `json:"hold_start,omitempty"`
 }
 
 // ---- Internal API: gateway <-> node ----
@@ -439,6 +482,7 @@ type NodeSandbox struct {
 	// AgentAuth are the agents of NodeCreateRequest.Auth. A node that is too
 	// old to know them says nothing.
 	AgentAuth []string `json:"agent_auth,omitempty"`
+	Rebuild   *Rebuild `json:"rebuild,omitempty"`
 }
 
 // RegisterNodeRequest is sent by `sp join` (outbound) to the gateway.

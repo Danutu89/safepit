@@ -502,6 +502,14 @@ func (c *Client) GetSandbox(ctx context.Context, id string) (proto.Sandbox, erro
 	return checkSandbox(sb, err)
 }
 
+// RebuildSandbox starts to give a sandbox the system that its template has now.
+// Sandbox.Rebuild of GetSandbox tells how it goes.
+func (c *Client) RebuildSandbox(ctx context.Context, id string, req proto.RebuildRequest) (proto.Sandbox, error) {
+	var sb proto.Sandbox
+	err := c.doJSON(ctx, http.MethodPost, sandboxPath(id)+"/rebuild", nil, req, &sb)
+	return checkSandbox(sb, err)
+}
+
 // DeleteSandbox destroys a sandbox.
 func (c *Client) DeleteSandbox(ctx context.Context, id string) error {
 	return c.doJSON(ctx, http.MethodDelete, sandboxPath(id), nil, nil, nil)
