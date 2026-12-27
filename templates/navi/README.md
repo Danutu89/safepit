@@ -84,4 +84,17 @@ Install it on each node as in [templates/README.md](../README.md#building-a-root
 
 ## Status
 
-⬜ Not built or booted yet in this change. The Go unit tests cover the generic start-hook runner (`internal/guest`), the `dev-navi` script with a stub `navi-runner` (`templates/navi/dev_navi_test.go`), the gateway's `navi` defaults and overrides, and `sp tunnel --ssh` accepting the template. The Docker image build, a real `navi-runner` pairing, Chrome, Docker, gVisor, and bare-metal KVM Firecracker have not been run yet.
+🟡 Built with `make rootfs` and running on a self-hosted `linux/amd64` server with Firecracker. In that sandbox:
+
+- The runner paired with Navi and stayed online past the default idle limit.
+- Programs reached the internet without the proxy variables.
+- Several coding agents, Claude Code included, work through Navi, logged in with real accounts.
+- Docker containers reached the network after `socat` was added by hand; the image now includes it.
+
+That sandbox is older than the latest changes to the template (`socat`, and the runner restarting by itself after an update). The image with them was built and run in Docker on `linux/amd64`, but not booted on Firecracker yet.
+
+The Go tests cover the start hooks (`internal/guest`), `dev-navi` with a stub `navi-runner` (`templates/navi/dev_navi_test.go`), the gateway's `navi` defaults, and `sp tunnel --ssh`.
+
+Navi's browser tool does not work there: it needs a graphical display, and the template does not start one.
+
+⬜ Not tried: gVisor and arm64. Not confirmed: a physical machine.

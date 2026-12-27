@@ -34,14 +34,14 @@ You need a Linux server that you can log in to with SSH.
 **1. On the server, once.** The script asks when it needs a decision from you:
 
 ```bash
-curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc5/selfhost.sh | sudo sh
+curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc8/selfhost.sh | sudo sh
 ```
 
 **2. On your computer, once** (macOS or Linux). Step 1 ends by printing this line with your server
 in it:
 
 ```bash
-curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc5/install-cli.sh | sh -s -- --server you@your-server
+curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc8/install-cli.sh | sh -s -- --server you@your-server
 ```
 
 **3. Each time you want a sandbox:**
@@ -113,7 +113,7 @@ A template is what a sandbox starts from. `sp code` uses `coding-agent`; for the
 | [`coding-agent`](./templates/coding-agent/README.md) | Claude Code, Codex, Gemini CLI, OpenCode, Antigravity, Node, Python, Go, Postgres, Redis, SSH | 2 vCPUs, 2 GiB | 🟡 |
 | [`desktop`](./templates/desktop/README.md) | Ubuntu with a desktop in the browser, Chrome, VS Code, the same agents | 4 vCPUs, 8 GiB | 🟡 |
 | [`docker`](./templates/docker/README.md) | Docker Engine and Compose; needs Firecracker | 2 vCPUs, 4 GiB | 🟡 |
-| [`navi`](./templates/navi/README.md) | Navi runner, coding agents, Chrome, Docker, Bun, GitHub CLI, SSH | 4 vCPUs, 8 GiB | ⬜ |
+| [`navi`](./templates/navi/README.md) | Navi runner, coding agents, Chrome, Docker, Bun, GitHub CLI, SSH | 4 vCPUs, 8 GiB | 🟡 |
 | [`t3os`](./templates/t3os/README.md) | The tools of [t3os](https://github.com/pingdotgg/t3os): Ubuntu, a screen that agents drive, Chrome, Claude Code, Codex, OpenCode, T3 Code server, SSH | 4 vCPUs, 8 GiB | 🟡 |
 | [`playwright`](./templates/playwright/README.md) | Headless Chromium and Playwright | — | ⬜ |
 | [`android-apksim`](./templates/android-apksim/README.md) | Runs Android apps without an emulator | — | ⬜ |
@@ -152,7 +152,9 @@ Not for production. This is v0.1, and there are only prereleases so far.
 
 - The three steps above run in CI on a real x86-64 server with Firecracker. They have not been
   tried on a physical machine.
-- The T3 Code app, and agents logged in with real accounts, have not been tried yet.
+- Agents logged in with real accounts work: several of them, Claude Code included, are in use in a
+  [`navi`](./templates/navi/README.md) sandbox on a self-hosted x86-64 server with Firecracker.
+- The T3 Code app has not been tried yet.
 - S3 storage, Let's Encrypt certificates and the Kubernetes files have been tested only against
   stand-ins, not against the real services.
 
