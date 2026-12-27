@@ -105,6 +105,9 @@ type Config struct {
 	// NoTemplateSnapshots boots every microVM instead of restoring a snapshot
 	// of its template.
 	NoTemplateSnapshots bool
+	// NoFreePageReporting keeps the memory that a guest frees with its microVM
+	// instead of giving it back to the machine.
+	NoFreePageReporting bool
 	// ReadyVMs is how many microVMs a node keeps restored ahead of time, for the
 	// next creates (Firecracker; 0 is none), and ReadyVMsMemory how many MiB
 	// they may hold together (0 is runtime.DefaultReadyMemoryMiB).
@@ -634,7 +637,8 @@ func (a *App) startNode(ctx context.Context, cfg *Config) error {
 	// The VMs a previous node left running wait for this one to adopt them,
 	// unless the data directory goes with this process (see node.Config).
 	rt, err := runtime.Open(cfg.Runtime, cfg.DataDir, runtime.Options{NoJailer: cfg.NoJailer, BootTimeout: cfg.BootTimeout,
-		NoTemplateSnapshots: cfg.NoTemplateSnapshots, Restores: cfg.RestoreConcurrency, KeepRunning: a.tmp == "",
+		NoTemplateSnapshots: cfg.NoTemplateSnapshots, NoFreePageReporting: cfg.NoFreePageReporting,
+		Restores: cfg.RestoreConcurrency, KeepRunning: a.tmp == "",
 		ReadyVMs: cfg.ReadyVMs, ReadyMemoryMiB: cfg.ReadyVMsMemory})
 	if err != nil {
 		return err

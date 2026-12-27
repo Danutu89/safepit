@@ -166,7 +166,9 @@ func TestLoadMemory(t *testing.T) {
 	}
 	defer unix.Munmap(guest)
 	base := uint64(uintptr(unsafe.Pointer(&guest[0])))
-	api := struct{ api, features, ioctls uint64 }{api: 0xAA}
+	// Firecracker asks for UFFD_FEATURE_EVENT_REMOVE: memory that is given back
+	// (balloon.go) waits for whoever has the userfaultfd, if it is registered.
+	api := struct{ api, features, ioctls uint64 }{api: 0xAA, features: 1 << 3}
 	if err := uffdIoctl(int(fd), 0xc018aa3f, unsafe.Pointer(&api)); err != nil {
 		t.Fatal(err)
 	}
@@ -190,5 +192,25 @@ func TestLoadMemory(t *testing.T) {
 	copy(want[size-len(b):], b)
 	if !bytes.Equal(guest, want) {
 		t.Error("the memory is not what the file has")
+	}
+
+	// Nobody answers on the userfaultfd any more. A page that goes back to the
+	// host, as Firecracker does it, and is used again must not wait for that.
+	done := make(chan error, 1)
+	go func() {
+		err := unix.Madvise(guest[2*hugePage:4*hugePage], unix.MADV_DONTNEED)
+		clear(want[2*hugePage : 4*hugePage])
+		if err == nil && !bytes.Equal(guest, want) {
+			err = errors.New("memory that was given back is not zero, or other memory changed")
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("giving memory back waits for the userfaultfd")
 	}
 }

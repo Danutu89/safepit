@@ -92,6 +92,10 @@ type Firecracker struct {
 	BootTimeout        time.Duration // for a guest to answer once its VMM is configured; 0 is DefaultBootTimeout
 	TemplateSnapshots  bool          // Create restores the template's snapshot when there is one (see warm.go)
 
+	// NoFreePageReporting keeps the memory that a guest frees with its VMM
+	// (see balloon.go).
+	NoFreePageReporting bool
+
 	// StartVMM launches the VMM for a sandbox. apiSock is the host-side path
 	// of Firecracker's API socket, dir is the VMM's working directory (the
 	// sandbox dir without the jailer; empty when the jailer chroots the VMM)
@@ -784,8 +788,12 @@ func (f *Firecracker) boot(ctx context.Context, spec Spec, template bool) (*Inst
 			{"/boot-source", fcBootSource{KernelImagePath: f.kernelImagePath(l), BootArgs: f.bootArgs(spec.guestName(), template)}},
 			{"/drives/rootfs", f.rootDrive(l)},
 			{"/vsock", fcVsock{GuestCID: fcGuestCID, UDSPath: l.vsockArg}},
+			{"/balloon", f.balloon()},
 			{"/actions", fcAction{ActionType: "InstanceStart"}},
 		} {
+			if c.body == nil {
+				continue
+			}
 			if err := api.put(ctx, c.path, c.body); err != nil {
 				return err
 			}

@@ -32,6 +32,9 @@ type Options struct {
 	// NoTemplateSnapshots boots every microVM instead of restoring a snapshot
 	// of its template.
 	NoTemplateSnapshots bool
+	// NoFreePageReporting keeps the memory that a guest frees with its microVM
+	// instead of giving it back to the machine.
+	NoFreePageReporting bool
 	// Restores is how many snapshots Firecracker loads at once; 0 is what is
 	// safe on this machine: one where it is a VM or may be one, else a few.
 	Restores int
@@ -121,6 +124,7 @@ func choose(pref, dataDir string, opts Options, m machine) (Runtime, error) {
 		fc.KernelPath = DefaultKernelPath(dataDir)
 		fc.TemplatesDir = DefaultTemplatesDir(dataDir)
 		fc.BootTimeout = opts.BootTimeout
+		fc.NoFreePageReporting = opts.NoFreePageReporting
 		fc.openRestores(opts.Restores)
 		if opts.NoJailer {
 			return fc, nil

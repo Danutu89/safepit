@@ -11,7 +11,7 @@ Treat the baseline numbers with care:
 - The baseline is provisional because other jobs kept the host busy. Re-measure on a quiet machine before claiming a speedup.
 - Baseline Firecracker runs used QEMU emulation without KVM, where `fork+exec` is about 100x slower. Read only their byte counts and ratios, never the wall times.
 - Firecracker improved after the baseline on arm64 nested KVM, completing plan steps 1, 2, 3, and 10 (see [Done since the baseline](#done-since-the-baseline)). [COMPARISON.md](COMPARISON.md) compares other products against an older commit before those changes, plus interim numbers after them.
-- [Large VMs and the x86 boot](#large-vms-and-the-x86-boot), the [data volume](#data-volume-on-ext4), and [deleted files](#deleted-files-and-the-disk-on-the-host) ran on x86_64: GitHub-hosted runners with 4 CPUs, 16 GiB and ext4, which are VMs themselves, so Firecracker runs on nested KVM there. Before and after come from runs on different runners of that kind, not from one machine. [Creates at the same time](#creates-at-the-same-time) and [ready VMs](#ready-vms) ran there too, on XFS, with before and after on the same machine.
+- [Large VMs and the x86 boot](#large-vms-and-the-x86-boot), the [data volume](#data-volume-on-ext4), [deleted files](#deleted-files-and-the-disk-on-the-host), and [freed memory](#freed-memory-and-the-host) ran on x86_64: GitHub-hosted runners with 4 CPUs, 16 GiB and ext4, which are VMs themselves, so Firecracker runs on nested KVM there. Before and after come from runs on different runners of that kind, not from one machine. [Creates at the same time](#creates-at-the-same-time) and [ready VMs](#ready-vms) ran there too, on XFS, with before and after on the same machine.
 
 ## Done since the baseline
 
@@ -138,6 +138,37 @@ The trim after the delete took 18 to 52 ms in six of eight cases, with a 4 or a 
 What a trim cannot give back: a sandbox that boots, instead of starting from a template snapshot, fills the inode tables of its disk with zeros in the first seconds or minutes. They take space on the host, more with a larger `--disk`: 608 MiB with 40 GiB.
 
 The first fork in this test takes 4 to 15 s with or without a trim before it; why was not looked into. A trim of tens of GB that a sandbox deleted over a day has not been timed; it is limited to 30 seconds, and the next one goes on from there.
+
+### Freed memory and the host
+
+Memory that a guest touched once stayed with its VMM until the VM ended. The guest's kernel now reports what is free, and Firecracker gives it back ([how](ARCHITECTURE.md#giving-memory-back)). Measured in the server job of CI (x86_64, nested KVM), two runs, with a VM of 8 GiB in which 3 GiB were written to a tmpfs and deleted. The memory is `Rss` in `/proc/<vmm>/smaps_rollup`:
+
+| | before | now |
+|---|---|---|
+| new VM | 213 to 215 MiB | 211 to 213 MiB |
+| 3 GiB written | 3361 to 3363 MiB | 3361 to 3367 MiB |
+| deleted, about 10 s later | 3361 to 3363 MiB (after 20 s) | 742 to 853 MiB |
+| once it stops falling (one run; 64 MiB are still in use) | the same | 359 MiB |
+| memory file of a hibernation then (one run) | not measured; the VMM writes what it holds | 356 MiB |
+
+`TestRealFirecrackerFreedMemoryGoesBack` does this in a VM that booted, that was restored from a template snapshot, that was woken with its memory filled by the node or mapped by the VMM, and in a fork. Each time the guest writes the same amount again and compares every byte. `TestRealFirecrackerReadyVMGivesMemoryBack` does it in a sandbox made from a [ready VM](#ready-vms), in two runs: 3361 and 3363 MiB, 841 and 847 after 10 s, 317 and 327 in the end. A ready VM itself held 67 MiB at 512 MiB and 217 to 218 MiB at 8 GiB, against 63 to 65 and 215 in the last run without the balloon, on another machine; `safepit-bench`, with both on one machine, found no difference above its limit of 5%. A real build has not been measured: what it leaves in the page cache is not free and stays.
+
+**What it costs:**
+
+- **CPU:** nothing that can be told from noise. Taking and freeing 1 GiB twelve times in a row took 3.4 s with and 3.3 to 3.4 s without reporting in one run, and 4.2 s both ways in the other. Starting 1500 processes and an idle VM did not differ either.
+- **Using the memory again:** a page that went back is a new fault. Writing 3 GiB again after 12 s took 1.8 s instead of 1.5.
+- **After a wake with more than 2 GiB in use, much more:** there the VMM maps the memory file and has 4 KiB pages. Writing 3 GiB again took 8.2 s instead of 1.7. The first write after such a wake took 13 s with and without reporting.
+- **`safepit-bench`:** create, pause, hibernation, wake, and fork stayed within the noise.
+
+**Dropping the page cache before a pause** is not done. Two runs with a VM of 2 GiB that had read 600 MiB of files:
+
+| before the hibernation | memory file | wake | `git --version` after it | reading all files after it |
+|---|---|---|---|---|
+| nothing | 858 and 860 MiB | 352 and 432 ms | 3 ms | 93 and 114 ms |
+| `drop_caches` | 856 MiB | 359 and 374 ms | 9 and 11 ms | 502 and 799 ms |
+| `drop_caches`, then 12 s | 130 and 144 MiB | 72 and 78 ms | 7 ms | 558 and 696 ms |
+
+It only helps when the guest runs on for some seconds, so that the memory is reported. Then a sandbox wakes about 300 ms sooner, and is slower only if it reads most of its files again. The host still had those files in its own page cache, so a cold disk would make that part worse.
 
 ### S3 snapshots as block lists
 
