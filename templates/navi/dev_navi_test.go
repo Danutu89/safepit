@@ -391,6 +391,31 @@ func TestDevNaviRestartsAnUpdatedRunner(t *testing.T) {
 	}
 }
 
+// A stop and a start don't do from a turn of the runner: the stop ends the turn,
+// and with it the shell that would start it again.
+func TestDevNaviRestart(t *testing.T) {
+	f := newNaviFixture(t)
+	if out, err := f.run(t, nil, "restart"); err == nil || !strings.Contains(out, "dev-navi start") {
+		t.Fatalf("restart of a stopped runner: %v: %s", err, out)
+	}
+	env := map[string]string{"SAFEPIT_SANDBOX_ID": "sb-one", "NAVI_PAIR_CODE": "code"}
+	if out, err := f.run(t, env, "start"); err != nil {
+		t.Fatalf("start: %v: %s", err, out)
+	}
+	calls := filepath.Join(f.state, "calls")
+	f.waitRead(t, calls, "pair\nrunner\n")
+	f.waitRead(t, filepath.Join(f.state, "runner.navi-home"), filepath.Join(f.home, ".navi")+"\n")
+	pidfile := filepath.Join(f.home, ".navi", "supervisor.pid")
+	supervisor := f.read(t, pidfile)
+	if out, err := f.run(t, nil, "restart"); err != nil {
+		t.Fatalf("restart: %v: %s", err, out)
+	}
+	f.waitRead(t, calls, "pair\nrunner\nrunner\n")
+	if got := f.read(t, pidfile); got != supervisor { // it keeps the sandbox awake
+		t.Errorf("supervisor %q, want still %q", got, supervisor)
+	}
+}
+
 // Navi's browser is a Chrome with a window. Without a screen for it the runner
 // refuses to start it.
 func TestDevNaviKeepsAScreenForTheRunner(t *testing.T) {

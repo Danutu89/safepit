@@ -22,19 +22,16 @@ for _ in $(seq 100); do curl -fsS http://127.0.0.1:8080/healthz >/dev/null 2>&1 
 sudo cat /etc/safepit/api-key | sp login --url http://127.0.0.1:8080
 sp ssh-config --install
 
-# The gateway answers before its node is connected again after the restart:
-# until then a create gets "no ready node", and nothing is made.
-until_node() {
-  err=$(mktemp)
-  for _ in $(seq 60); do
-    if out=$("$@" 2>"$err"); then rm -f "$err"; printf '%s\n' "$out"; return 0; fi
-    grep -q 'no ready node' "$err" || break
-    sleep 0.5
-  done
-  cat "$err" >&2; rm -f "$err"; return 1
-}
-
-id=$(until_node sp create --template navi --allow '*' --timeout 20m)
+# /healthz answers a moment before the node of the server is there.
+err=$(mktemp)
+n=0
+until id=$(sp create --template navi --allow '*' --timeout 20m 2>"$err"); do
+  n=$((n + 1))
+  grep -q 'no ready node' "$err" && [ "$n" -lt 40 ] || { cat "$err" >&2; fail "sp create"; }
+  sleep 0.5
+done
+cat "$err" >&2
+rm -f "$err"
 trap 'sp rm "$id" >/dev/null 2>&1 || true' EXIT
 on() { ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new "$id.safepit" "$@"; }
 

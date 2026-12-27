@@ -205,11 +205,16 @@ func TestBackgroundWorkIsNotIdle(t *testing.T) {
 			t.Fatalf("the job doesn't end: %+v %v", st, err)
 		}
 	}
+	// The time it may be idle starts when the work ends: a service that restarts
+	// is away for a moment.
 	n.reap(ctx)
-	wantState(t, n, "sb1", proto.StatePaused)
+	wantState(t, n, "sb1", proto.StateRunning)
 	if s, _ := n.Get("sb1"); time.Since(s.LastActive) > time.Minute {
 		t.Errorf("last active %s, though it was at work just now", s.LastActive)
 	}
+	e.busyAt.Store(time.Now().Add(-time.Minute).UnixNano())
+	n.reap(ctx)
+	wantState(t, n, "sb1", proto.StatePaused)
 	if err := n.ExpireIdle(ctx, "sb1", 10*time.Minute); !errors.Is(err, errNotIdle) {
 		t.Fatalf("deleted right after its job: %v", err)
 	}
