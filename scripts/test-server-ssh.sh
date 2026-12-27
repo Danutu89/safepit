@@ -107,31 +107,10 @@ fi
 # A restart of the server, clean or kill -9, keeps the sandboxes.
 sh scripts/test-server-restart.sh "$id"
 
-# Temporary files take disk, not memory. A sandbox that runs out of memory loses
-# the program that filled it, and answers. The last megabytes go slowly while other
-# programs run, as then the kernel only reads their code again and again and ends
-# none by itself: the guest-agent has to (WatchMemory).
+# Temporary files take disk, not memory.
 [ "$(on 'stat -f -c %T /tmp; stat -c %a /tmp' | tr '\n' ' ')" = "ext2/ext3 1777 " ] || fail "/tmp is not on the disk"
-sp exec "$id" -- grep -q some /proc/pressure/memory || fail "the guest kernel does not tell its memory pressure"
-hog='
-  const fs = require("fs"), kept = [];
-  const free = () => +/MemAvailable: +(\d+)/.exec(fs.readFileSync("/proc/meminfo", "utf8"))[1] >> 10;
-  const more = () => {
-    const slow = free() < 150;
-    kept.push(Buffer.alloc((slow ? 1 : 16) << 20, 1));
-    setTimeout(more, slow ? 500 : 0);
-  };
-  more();'
-ended=$(timeout 420 "$HOME/.safepit/bin/sp" exec --timeout 6m "$id" -- sh -c '
-  for a in claude opencode gemini; do
-    (while [ ! -e /tmp/enough ]; do $a --version; done) >/dev/null 2>&1 &
-  done
-  sleep 5
-  node -e "$1" 2>/dev/null
-  echo "ended $?"
-  touch /tmp/enough' sh "$hog") || true
-sp exec "$id" -- sh -c 'cat /proc/pressure/memory; dmesg | grep -iE "sysrq|out of memory" | tail -n 5' || fail "a sandbox that ran out of memory does not answer"
-[ "$ended" = "ended 137" ] || fail "the program that filled the memory was not killed: $ended"
+
+sh scripts/test-server-memory.sh
 
 # A rebuild keeps the id, the files with their owner, and SSH; it drops the rest.
 on 'mkdir -p ~/kept && echo mine > ~/kept/f && chmod 0600 ~/kept/f && ln -s f ~/kept/link

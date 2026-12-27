@@ -4,8 +4,8 @@ import "time"
 
 // Out of memory, a guest without swap may not end a process but hang: the kernel
 // drops the code of the running programs, which it can read back from the disk,
-// and does so for ever. All CPUs are busy, nobody gets anywhere, and the kernel
-// sees progress, so its OOM killer stays out of it. See WatchMemory.
+// and does so for ever. All CPUs are busy and nobody gets anywhere, but the kernel
+// sees progress, so its OOM killer may stay out of it. See WatchMemory.
 const (
 	// In thrashWindow, some program waited for memory for thrashStall. The kernel
 	// tells this at most once per window.
