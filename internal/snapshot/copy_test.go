@@ -127,7 +127,21 @@ func TestCopyChanged(t *testing.T) {
 		"data in a hole":       func(f *os.File) { put(f, 4<<20+5, ones(10000, 9)) },
 		"the last byte":        func(f *os.File) { put(f, size-1, []byte{9}) },
 		"a hole in the middle": func(f *os.File) { f.Truncate(1 << 20); f.Truncate(size) },
-		"all of it":            func(f *os.File) { put(f, 0, ones(size, 9)) },
+		// What a guest trims: base has data where src has a hole.
+		"trimmed inside a piece": func(f *os.File) {
+			f.Truncate(1<<20 + 12<<10)
+			f.Truncate(size)
+			put(f, 1<<20+40<<10, ones(2<<20-40<<10, 1))
+			put(f, 6<<20, ones(1<<20, 2))
+		},
+		"trimmed, and written elsewhere": func(f *os.File) {
+			f.Truncate(0)
+			f.Truncate(size)
+			put(f, 2<<20, ones(100<<10, 9))
+			put(f, 5<<20, ones(100<<10, 9))
+		},
+		"all of it trimmed": func(f *os.File) { f.Truncate(0); f.Truncate(size) },
+		"all of it":         func(f *os.File) { put(f, 0, ones(size, 9)) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			base, dst := file("base", template), file("dst", template)

@@ -298,6 +298,65 @@ func TestBlocksBase(t *testing.T) {
 	f.mu.Unlock()
 }
 
+// TestBlocksOfATrimmedDisk: what a guest trims is a hole where the template's
+// image has data. It comes back as zeros, not as what the image has there, also
+// on a node that reads the image's blocks from its own copy; and a block that
+// the snapshot before had goes away.
+func TestBlocksOfATrimmedDisk(t *testing.T) {
+	f := newFakeS3(t)
+	s := newBlockS3(t, f)
+	dir := t.TempDir()
+	const size = 1 << 20
+	base := sparseFile(t, dir, "template.ext4", size, map[int64]int64{0: 1, 1: 2, 2: 3, 3: 4})
+	prefix := "sandboxes/sb/hibernate/"
+	put := func(disk string) (*Manifest, BlockStats) {
+		m := newManifest()
+		st := putFile(t, s, m, prefix, "rootfs", disk, BlockOptions{Base: base})
+		if err := PutManifest(t.Context(), s, prefix, m); err != nil {
+			t.Fatal(err)
+		}
+		return m, st
+	}
+	put(sparseFile(t, dir, "before.ext4", size, map[int64]int64{0: 1, 1: 2, 2: 3, 3: 4, 9: 5}))
+	if own := f.keys("sandboxes/sb/blocks/"); len(own) != 1 {
+		t.Fatalf("the sandbox has the blocks %v, want one", own)
+	}
+
+	// 1 and 9 are holes now, and so is half of 2.
+	disk := sparseFile(t, dir, "after.ext4", size, map[int64]int64{0: 1, 3: 4})
+	fh, err := os.OpenFile(disk, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fh.WriteAt(blockData(3, testBlock)[:testBlock/2], 2*testBlock); err != nil {
+		t.Fatal(err)
+	}
+	if err := fh.Close(); err != nil {
+		t.Fatal(err)
+	}
+	m, st := put(disk)
+	if st.BaseBlocks != 2 || st.SentBlocks != 1 || st.ZeroBlocks != st.Blocks-3 {
+		t.Errorf("stats %+v", st)
+	}
+	if own := f.keys("sandboxes/sb/blocks/"); len(own) != 1 {
+		t.Errorf("the sandbox has the blocks %v, want only the new one", own)
+	}
+	for name, with := range map[string]bool{"a node with the image": true, "a node without it": false} {
+		to := newBlockS3(t, f)
+		if with {
+			to.HintBase(base)
+		}
+		p, err := to.LocalPath(m.Part("rootfs"))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		sameBytes(t, p, disk)
+		if n := allocated(t, p); n > 4*testBlock {
+			t.Errorf("%s: %d bytes on disk, want holes", name, n)
+		}
+	}
+}
+
 // TestBlocksNoSharingBetweenSandboxes: the same data in two sandboxes is
 // stored twice, each in its own space, and one's list can't name the
 // other's blocks.

@@ -44,6 +44,9 @@ Docker passes `HTTP_PROXY` and `HTTPS_PROXY` to containers and builds via `~/.do
 - No Docker Swarm.
 - Anyone who can run Docker commands is effectively `root` inside the sandbox.
 - Images and containers are stored on the sandbox disk and included in snapshots and forks.
+- The build cache is limited to 5 GB (`builder.gc` in `/etc/docker/daemon.json`); Docker removes the oldest entries after a build, so it can be larger for a short time. Images and volumes have no limit: remove them with `docker system prune`. The space goes back to the server ([how](../../docs/ARCHITECTURE.md#giving-disk-space-back)).
+- `dev-docker start` cuts `/var/log/dockerd.log` to its last 1 MiB when it is over 10 MiB.
+- Sandboxes made from an older image have neither limit. Build and install the new image, then run [`sp rebuild`](../../docs/CLI.md#sp-rebuild); it does not keep Docker images and volumes.
 
 ## Build it
 

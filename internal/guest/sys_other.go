@@ -3,6 +3,7 @@
 package guest
 
 import (
+	"context"
 	"errors"
 
 	"github.com/Danutu89/safepit/internal/proto"
@@ -15,3 +16,5 @@ var errSystemSyncUnsupported = errors.New("guest: system sync is only supported 
 func applySystemSync(proto.SyncRequest) (proto.SyncResponse, error) {
 	return proto.SyncResponse{}, errSystemSyncUnsupported
 }
+
+func trimFS(context.Context, string) (proto.TrimResponse, error) { return proto.TrimResponse{}, nil }
