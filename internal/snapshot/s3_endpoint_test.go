@@ -214,6 +214,42 @@ func TestEndpointBlocks(t *testing.T) {
 	}
 }
 
+// TestEndpointPruneBases: what a prune needs of the endpoint, its dates and
+// that a read sees the writes before it.
+func TestEndpointPruneBases(t *testing.T) {
+	newStore := endpointStore(t)
+	ctx := context.Background()
+	s := newStore()
+	dir := t.TempDir()
+	image := sparseFile(t, dir, "template.ext4", 1<<20, map[int64]int64{0: 1, 3: 2})
+	const prefix = "sandboxes/a/hibernate/"
+	m := newManifest()
+	if st := putFile(t, s, m, prefix, "rootfs", image, BlockOptions{Base: image}); st.BaseBlocks != 2 {
+		t.Fatalf("stats %+v", st)
+	}
+	state := func(opt PruneOptions) string {
+		t.Helper()
+		r, err := newStore().pruneBases(ctx, opt)
+		if err != nil || len(r) != 1 {
+			t.Fatalf("%+v, %v", r, err)
+		}
+		return r[0].State
+	}
+	if got := state(PruneOptions{Delete: true}); got != BaseInUse {
+		t.Fatalf("a named image is %q", got)
+	}
+	deletePrefix(t, s, "sandboxes/")
+	if got := state(PruneOptions{OlderThan: minBaseAge, Delete: true}); got != BaseRecent {
+		t.Fatalf("an image used just now is %q", got)
+	}
+	if got := state(PruneOptions{Delete: true}); got != BaseDeleted {
+		t.Fatalf("an unused image is %q", got)
+	}
+	if left := listKeys(t, s, "bases/"); len(left) != 0 {
+		t.Fatalf("left %v", left)
+	}
+}
+
 // TestEndpointContentMD5: the endpoint takes the Content-MD5 of block
 // uploads, and refuses a body that does not match it.
 func TestEndpointContentMD5(t *testing.T) {

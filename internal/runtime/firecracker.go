@@ -65,8 +65,9 @@ type Process interface {
 //   - cpu_template follows the node's CPU (see hostCPUTemplate) and snapshots
 //     only restore on a host with the same template or, without one, the same
 //     CPU model (Restore refuses a differing manifest);
-//   - restores are serialized per node (restoreMu) because parallel snapshot
-//     loads on Proxmox nested KVM stall the L1 hypervisor.
+//   - snapshots load one at a time on a node that is a VM itself, because
+//     parallel loads on Proxmox nested KVM stall the L1 hypervisor, and a few
+//     at once on bare metal (see restores.go).
 //
 // With Jailer set, each sandbox's chroot layout follows the jailer docs:
 // <JailerChrootBase>/<exec_file_name>/<id>/root is the host directory that
@@ -97,10 +98,13 @@ type Firecracker struct {
 	// set). nil uses the real firecracker/jailer.
 	StartVMM func(ctx context.Context, apiSock, dir string, args []string) (Process, error)
 
-	warm      fcWarm
-	restoreMu sync.Mutex
-	mu        sync.Mutex
-	insts     map[string]*fcInst
+	warm     fcWarm
+	restores restoreGate
+	// fillMemory is loadMemory, except in tests.
+	fillMemory func(ctx context.Context, ln *net.UnixListener, mem *os.File, pid int) error
+
+	mu    sync.Mutex
+	insts map[string]*fcInst
 	// slots holds every id in use, from before its VMM starts until nothing
 	// of it is left, with a small number no other id has meanwhile.
 	slots map[string]int
@@ -1275,17 +1279,16 @@ func (f *Firecracker) restore(ctx context.Context, spec Spec, store snapshot.Sna
 				return "", false
 			}
 			p, err := lp.LocalPath(key)
-			if err != nil || p == "" {
-				return "", false
-			}
-			if _, err := os.Stat(p); err != nil {
-				return "", false
-			}
-			return p, true
+			return p, err == nil && p != ""
 		}
+		// A blob that is gone by the time it is used was evicted for another
+		// restore: it is read from the store.
 		place := func(key, name string) error {
 			if p, ok := localPath(key); ok {
-				return f.stageBlob(p, l, spec.ID, name)
+				err := f.stageBlob(p, l, spec.ID, name)
+				if !errors.Is(err, fs.ErrNotExist) {
+					return err
+				}
 			}
 			return f.fetchFile(ctx, store, key, l, spec.ID, name)
 		}
@@ -1297,12 +1300,16 @@ func (f *Firecracker) restore(ctx context.Context, spec Spec, store snapshot.Sna
 		}
 		// The rootfs is the sandbox's own copy, or after its own hibernation
 		// the blob itself.
-		if p, ok := localPath(rootKey); ok {
+		p, ok := localPath(rootKey)
+		if ok {
 			if takes && os.Link(p, l.hostPath("rootfs.ext4")) == nil {
 				taken = p
 			} else {
 				err = cloneOrCopy(p, l.hostPath("rootfs.ext4"))
+				ok = !errors.Is(err, fs.ErrNotExist)
 			}
+		}
+		if ok {
 			if err == nil {
 				// The blob may be read-only.
 				err = os.Chmod(l.hostPath("rootfs.ext4"), 0o600)
@@ -1345,34 +1352,31 @@ func (f *Firecracker) restore(ctx context.Context, spec Spec, store snapshot.Sna
 // restoring is the configure step of a sandbox that has snap.state and snap.mem
 // in its directory. mem, unless it is nil or returns nil, is the memory file
 // instead: the node fills the memory from it and the VMM never sees it. disk
-// returns once the root disk is complete. Nested KVM: one snapshot load at a
-// time per node, until its guest answers; the caller says when with done, more
-// than once if it likes.
+// returns once the root disk is complete. The caller says with done that the
+// guest answers, or that its VMM is gone, more than once if it likes: a load may
+// keep its turn until then.
 func (f *Firecracker) restoring(mem func() *os.File, disk func() error) (configure func(context.Context, *fcInst, *fcClient) error, done func()) {
-	loading := false
+	leave := func() {}
 	configure = func(ctx context.Context, in *fcInst, api *fcClient) error {
-		f.restoreMu.Lock()
-		loading = true
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 		var file *os.File
 		if mem != nil {
 			file = mem()
 		}
-		return f.loadSnapshot(ctx, in, api, file, disk)
+		return f.loadSnapshot(ctx, in, api, file, disk, func(l func()) { leave = l })
 	}
-	done = func() {
-		if loading {
-			loading = false
-			f.restoreMu.Unlock()
-		}
-	}
-	return configure, done
+	return configure, func() { leave() }
 }
 
 // loadSnapshot restores a VM and lets it run once its disk is complete.
-func (f *Firecracker) loadSnapshot(ctx context.Context, in *fcInst, api *fcClient, file *os.File, disk func() error) error {
+//
+// The load takes a turn at f.restores. With its memory filled by the node, the
+// turn ends when Firecracker has loaded the snapshot: the rest of the memory,
+// the disk and the start of the guest, which finds all of its memory, hold up
+// nobody. Else the guest faults its memory in while it starts, which is what
+// must not happen many times at once on nested KVM, and the turn is kept until
+// the caller of restoring ends it. So is that of a load that failed, whose VMM
+// may still be at it. keep gets what ends the turn.
+func (f *Firecracker) loadSnapshot(ctx context.Context, in *fcInst, api *fcClient, file *os.File, disk func() error, keep func(leave func())) error {
 	l := in.layout
 	load := fcSnapshotLoad{
 		SnapshotPath:  l.vmmPath("snap.state"),
@@ -1388,6 +1392,11 @@ func (f *Firecracker) loadSnapshot(ctx context.Context, in *fcInst, api *fcClien
 		if err := disk(); err != nil {
 			return err
 		}
+		leave, err := f.restores.load(ctx)
+		if err != nil {
+			return err
+		}
+		keep(leave)
 		if !in.wake {
 			in.mayRun = true
 			return api.put(ctx, "/snapshot/load", load)
@@ -1400,8 +1409,11 @@ func (f *Firecracker) loadSnapshot(ctx context.Context, in *fcInst, api *fcClien
 		}
 		return resume()
 	}
-	vmm, ok := in.proc.(*execProcess)
-	if !ok && file == nil {
+	fill, pid := f.fillMemory, 0
+	if vmm, ok := in.proc.(*execProcess); ok {
+		fill, pid = loadMemory, vmm.cmd.Process.Pid
+	}
+	if fill == nil && file == nil {
 		return byVMM()
 	}
 	given := file != nil
@@ -1414,7 +1426,7 @@ func (f *Firecracker) loadSnapshot(ctx context.Context, in *fcInst, api *fcClien
 	}
 	huge := f.fillsMemory(file)
 	switch {
-	case huge == "" && given || !ok:
+	case huge == "" && given || fill == nil:
 		return errors.New("runtime/firecracker: guest memory: the node cannot fill it")
 	case huge == "":
 		return byVMM()
@@ -1432,6 +1444,16 @@ func (f *Firecracker) loadSnapshot(ctx context.Context, in *fcInst, api *fcClien
 	load.HugePages = huge
 	// Not before all of its memory is there.
 	load.ResumeVM = false
+	filled, err := f.restores.fill(ctx)
+	if err != nil {
+		return err
+	}
+	defer filled()
+	leave, err := f.restores.load(ctx)
+	if err != nil {
+		return err
+	}
+	keep(leave)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	loaded := make(chan error, 1)
@@ -1439,10 +1461,12 @@ func (f *Firecracker) loadSnapshot(ctx context.Context, in *fcInst, api *fcClien
 		err := api.put(ctx, "/snapshot/load", load)
 		if err != nil {
 			cancel()
+		} else {
+			leave()
 		}
 		loaded <- err
 	}()
-	memErr := loadMemory(ctx, ln, file, vmm.cmd.Process.Pid)
+	memErr := fill(ctx, ln, file, pid)
 	if memErr != nil {
 		memErr = fmt.Errorf("runtime/firecracker: guest memory: %w", memErr)
 		cancel()
@@ -1450,6 +1474,7 @@ func (f *Firecracker) loadSnapshot(ctx context.Context, in *fcInst, api *fcClien
 	if err := errors.Join(<-loaded, memErr); err != nil {
 		return err
 	}
+	filled()
 	in.ownMemory = true
 	// Nobody reads it again, and it may be the last name of a large file.
 	_ = os.Remove(l.hostPath("snap.mem"))
@@ -1463,6 +1488,9 @@ func (f *Firecracker) loadSnapshot(ctx context.Context, in *fcInst, api *fcClien
 // file, before the VM runs; none when the VMM maps the file itself.
 func (f *Firecracker) fillsMemory(mem *os.File) (pages string) {
 	st, err := mem.Stat()
+	if err == nil && f.fillMemory != nil {
+		return "Transparent"
+	}
 	if err != nil || !canLoadMemory() || !eagerMemory(mem) {
 		return ""
 	}

@@ -91,7 +91,7 @@ Step 2 returns JSON with the exit code and output:
 | Method | Path | What it does |
 | --- | --- | --- |
 | `POST` | `/v1/sandboxes` | Create a sandbox (`201`) |
-| `GET` | `/v1/sandboxes` | List sandboxes visible to this key |
+| `GET` | `/v1/sandboxes` | List sandboxes visible to this key, all of them or [in pages](#pages) |
 | `GET` | `/v1/sandboxes/{id}` | Get one sandbox (refreshes state from the node; returns stored state if node is offline or sandbox is `lost`) |
 | `DELETE` | `/v1/sandboxes/{id}` | Destroy a sandbox (`204`) |
 | `POST` | `/v1/sandboxes/{id}/pause` | Pause a running sandbox |
@@ -145,6 +145,14 @@ Create request body (`proto.CreateSandboxRequest`). Every field is optional:
 | `agent_auth` | Coding agents that start signed in, such as `["codex"]` ([below](#agent-logins)). |
 
 Disk quota notes: `disk_mib` is a limit (`Spec.DiskMiB`), not a reservation, so a node can overcommit disk. At Firecracker boot, the guest grows its root filesystem to match (`safepit.resize=1` on the kernel cmdline). On gVisor, the same quota limits writes. A node older than this field ignores it.
+
+<a id="pages"></a>Pages:
+
+- `GET /v1/sandboxes` returns every sandbox, the oldest first. With thousands of them, ask for pages: `GET /v1/sandboxes?limit=100`, with `limit` from 1 to 1000.
+- The body is the same JSON array. While there are more, the answer has the header `X-Safepit-Next-Cursor`; send its value as `cursor` with the next request: `GET /v1/sandboxes?limit=100&cursor=<value>`. The last page has no such header.
+- A sandbox created meanwhile comes at the end; one deleted meanwhile is left out. No other one is repeated or skipped.
+- `cursor` without `limit` gives pages of 100. A wrong `limit` or `cursor` returns `400`.
+- The SDKs and `sp ls` read the whole list.
 
 <a id="rebuild"></a>Rebuild:
 
@@ -382,7 +390,7 @@ Event types are `stdout`, `stderr`, `error` (failed to start or timed out), and 
 
 #### Background processes and cleanup
 
-Set `"background": true` to launch a detached process group and return immediately with its PID: `{"exit_code": 0, "stdout": "", "stderr": "", "pid": 4242, "duration_ms": 0}` (`exit_code` is not final yet; check `procs`). If it fails to start, `pid` is omitted, `exit_code` is `-1`, and `error` explains why. Output logs go to the guest-agent state directory. Running background processes prevent auto-pause.
+Set `"background": true` to launch a detached process group and return immediately with its PID: `{"exit_code": 0, "stdout": "", "stderr": "", "pid": 4242, "duration_ms": 0}` (`exit_code` is not final yet; check `procs`). If it fails to start, `pid` is omitted, `exit_code` is `-1`, and `error` explains why. Output goes to `proc-<pid>.log` in the guest-agent state directory (a temporary directory, on a tmpfs in a VM). A log above 8 MiB keeps its last 4 MiB, after a line that says so. Logs of the last 16 finished processes stay, and every log for at least a minute after its process ends; `procs` keeps listing the others. Redirect output to a file of your own to keep all of it. Running background processes prevent auto-pause.
 
 | Method | Path | What it returns |
 | --- | --- | --- |

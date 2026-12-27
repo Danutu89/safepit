@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -49,6 +52,127 @@ func TestDiskRoundTrip(t *testing.T) {
 	p, _ := d.LocalPath("../../etc/passwd")
 	if !strings.HasPrefix(p, d.Dir) {
 		t.Fatalf("escaped: %s", p)
+	}
+}
+
+// listAll is List by its definition: every blob of the store whose key starts
+// with prefix.
+func listAll(t *testing.T, d *Disk, prefix string) []string {
+	t.Helper()
+	keys := []string{}
+	err := filepath.WalkDir(d.Dir, func(p string, e fs.DirEntry, err error) error {
+		if err != nil || e.IsDir() || strings.HasPrefix(e.Name(), putTmp) {
+			return err
+		}
+		rel, err := filepath.Rel(d.Dir, p)
+		if key := filepath.ToSlash(rel); strings.HasPrefix(key, prefix) {
+			keys = append(keys, key)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+func TestDiskListKeepsThePrefix(t *testing.T) {
+	ctx := t.Context()
+	parent := t.TempDir()
+	d, err := NewDisk(filepath.Join(parent, "store"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{
+		"top", "sandboxes/a/s1/mem", "sandboxes/a/s1/manifest.json", "sandboxes/a/fork/mem", "sandboxes/ab/s1/mem",
+		"sandboxes/b/hibernate/mem", "sandboxes/b/..odd", "sandboxes/b/ sp ace/x", "sandboxes-old/a/mem", "bases/1/x",
+	} {
+		if _, err := d.Put(ctx, key, strings.NewReader(key)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A blob being written, a file beside the store, and links out of it.
+	for p, link := range map[string]string{
+		"store/sandboxes/a/s1/" + putTmp + "1": "", "sandboxes/a/secret": "", "secret/x": "",
+		"store/out": parent, "store/sandboxes/a/out": filepath.Join(parent, "secret"),
+	} {
+		p = filepath.Join(parent, p)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if link != "" {
+			err = os.Symlink(link, p)
+		} else {
+			err = os.WriteFile(p, []byte("x"), 0o600)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	found := 0
+	for _, prefix := range []string{
+		"", "t", "top", "top/", "sandboxes", "sandboxes/", "sandboxes/a", "sandboxes/a/", "sandboxes/a/s1", "sandboxes/a/s1/", "sandboxes/a/s1/m",
+		"sandboxes/a/s1/mem", "sandboxes/a/s1/mem/", "sandboxes/a/s1/mem/x", "sandboxes/ab/", "sandboxes/b/", "sandboxes/b/.", "sandboxes/b/..", "sandboxes/b/ sp",
+		"sandboxes/none/", "none/", "bases/1/",
+		// None of these is the start of a key.
+		"/", "/sandboxes/", "//", ".", "./", "./sandboxes/", "..", "../", "../sandboxes/", "../sandboxes/a/", "sandboxes/../sandboxes/a/",
+		"sandboxes/../../sandboxes/a/", "sandboxes//a/", "sandboxes/a//", "sandboxes/./a/", "out/", "out/secret/", "out/sandboxes/a/", "sandboxes/a/out/", "a\x00/", "a\x00",
+		filepath.Join(parent, "sandboxes") + "/",
+	} {
+		want := listAll(t, d, prefix)
+		list, err := d.List(ctx, prefix)
+		if err != nil {
+			t.Errorf("%q: %v", prefix, err)
+		}
+		got := []string{}
+		for _, in := range list {
+			got = append(got, in.Key)
+			if in.ModTime.IsZero() || in.Size == 0 {
+				t.Errorf("%q: %+v", prefix, in)
+			}
+		}
+		found += len(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("%q lists %q, want %q", prefix, got, want)
+		}
+	}
+	if found < 40 {
+		t.Errorf("only %d blobs in all the lists: the test compares nothing", found)
+	}
+}
+
+// The blobs of one sandbox are found without a look at those of the others.
+func TestDiskListReadsOnlyThePrefix(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads every directory")
+	}
+	d, err := NewDisk(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"sandboxes/a/s1/mem", "sandboxes/b/s1/mem", "bases/1/x"} {
+		if _, err := d.Put(t.Context(), key, strings.NewReader("x")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, dir := range []string{"sandboxes/b", "bases"} {
+		p := filepath.Join(d.Dir, dir)
+		if err := os.Chmod(p, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(p, 0o700) })
+	}
+	for _, prefix := range []string{"sandboxes/a/", "sandboxes/a/s1/", "sandboxes/a"} {
+		if list, err := d.List(t.Context(), prefix); err != nil || len(list) != 1 {
+			t.Errorf("%q: %+v, %v", prefix, list, err)
+		}
+	}
+	// A sandbox whose blobs can't be read is not one without any.
+	for _, prefix := range []string{"sandboxes/b/", "sandboxes/b/s1/"} {
+		if list, err := d.List(t.Context(), prefix); err == nil {
+			t.Errorf("%q: %+v and no error", prefix, list)
+		}
 	}
 }
 

@@ -70,6 +70,9 @@ type Config struct {
 	// ReaperInterval is how often expired (timeout_sec) sandboxes are
 	// destroyed. 0 = default 30s; negative disables the reaper.
 	ReaperInterval time.Duration
+	// HistoryRetention is how long usage events and the rows of destroyed
+	// sandboxes are kept (0 = for ever). What is older is deleted.
+	HistoryRetention time.Duration
 	// TunnelKeyCheck is how often an open TCP tunnel checks that its API key
 	// was not revoked (0 = 30s).
 	TunnelKeyCheck time.Duration
@@ -114,6 +117,9 @@ type Server struct {
 	authKey       string               // seals the sessions of agents (auth_profiles.go)
 	savingAuth    atomic.Bool
 	authSavedAt   time.Time // only for the reaper
+
+	pruningHistory  atomic.Bool
+	historyPrunedAt time.Time // only for the reaper
 
 	// HA (cluster.go)
 	ha            bool
@@ -450,15 +456,10 @@ func (s *Server) loadSandbox(r *http.Request) (store.Sandbox, *nodeConn, error) 
 
 // ---- sandboxes ----
 
+// activeByNode is how many sandboxes take room on each node.
 func (s *Server) activeByNode(ctx context.Context) map[string]int {
-	out := map[string]int{}
-	list, _ := s.cfg.Store.ListSandboxes(ctx, "")
-	for _, sb := range list {
-		if sb.State != proto.StateLost {
-			out[sb.NodeID]++
-		}
-	}
-	return out
+	active, _ := s.cfg.Store.CountSandboxesByNode(ctx)
+	return active
 }
 
 // codingAgentTemplate is templates/coding-agent. An agent with a build or a
@@ -541,10 +542,22 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
-	list, err := s.listSandboxes(r.Context(), callerOf(r))
+	page, paged, err := pageOf(r.URL.Query())
+	var list []store.Sandbox
+	var next string
+	switch {
+	case err != nil:
+	case paged:
+		list, next, err = s.sandboxPage(r.Context(), callerOf(r), page)
+	default:
+		list, err = s.listSandboxes(r.Context(), callerOf(r))
+	}
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
+	}
+	if next != "" {
+		w.Header().Set(proto.HeaderNextCursor, next)
 	}
 	out := make([]proto.Sandbox, 0, len(list))
 	for _, sb := range list {

@@ -29,6 +29,10 @@ const HeaderPreviewPath = "X-Safepit-Preview-Path"
 // HeaderNodeToken authenticates gateway -> node calls.
 const HeaderNodeToken = "X-Safepit-Node-Token"
 
+// HeaderNextCursor is on a page of GET /v1/sandboxes that is not the last: the
+// cursor of the next one.
+const HeaderNextCursor = "X-Safepit-Next-Cursor"
+
 // Size of a sandbox whose create request names none.
 const (
 	DefaultVCPUs     = 1

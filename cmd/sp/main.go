@@ -53,6 +53,8 @@ func main() {
 		err = cmdSecret(os.Args[2:])
 	case "node":
 		err = cmdNode(os.Args[2:])
+	case "snapshots":
+		err = cmdSnapshots(os.Args[2:])
 	case "doctor":
 		err = cmdDoctor(os.Args[2:])
 	case "login":
@@ -137,6 +139,7 @@ Usage:
   sp token create|ls|revoke      manage join tokens in the local store
   sp node ls|rotate|revoke       manage node tokens in the local store
   sp node stop-sandboxes         stop the VMs a stopped node left running
+  sp snapshots prune-images      remove unused template images from an S3 snapshot store
   sp doctor [flags]              check this host for a production runtime
   sp connect <user@server>       link this computer to your server: key and SSH, once
   sp code [flags]                create a sandbox for Claude Code, Codex and editors over SSH
@@ -177,6 +180,7 @@ type commonFlags struct {
 	noJailer    *bool
 	noSnapshots *bool
 	bootTimeout *time.Duration
+	restores    *int
 	dataDir     *string
 	idle        *time.Duration
 	hibernate   *time.Duration
@@ -203,6 +207,7 @@ func addNodeFlags(fs *flag.FlagSet, c *commonFlags) {
 	hideEnv(fs, "no-jailer", "SAFEPIT_NO_JAILER")
 	c.noSnapshots = fs.Bool("no-template-snapshots", false, "boot every microVM instead of restoring a snapshot of its template (Firecracker)")
 	c.bootTimeout = fs.Duration("boot-timeout", runtime.DefaultBootTimeout, "how long a starting microVM may take to answer; raise it on a machine that starts many at once")
+	c.restores = fs.Int("restore-concurrency", 0, "snapshots Firecracker loads at once (0 = 1 where the machine is or may be a VM, else a few)")
 	c.egressPriv = fs.Bool("egress-allow-private", false, "let the sandboxes on this machine reach private addresses (10.0.0.0/8, 192.168.0.0/16...) when their egress policy doesn't say block_private")
 	c.dataDir = fs.String("data-dir", defaultDataDir(), "state, snapshots and sandboxes")
 	c.idle = fs.Duration("idle-timeout", 5*time.Minute, "auto-pause after this long idle (0 = never)")
@@ -262,6 +267,7 @@ func cmdServer(args []string) error {
 	previewSecret := fs.String("preview-secret", os.Getenv("SAFEPIT_PREVIEW_SECRET"), "HMAC secret for preview tokens (default: generated and persisted in <data-dir>/preview-secret)")
 	hideEnv(fs, "preview-secret", "SAFEPIT_PREVIEW_SECRET")
 	reaperInterval := fs.Duration("reaper-interval", 30*time.Second, "how often the timeout_sec reaper destroys expired sandboxes (0 = the default)")
+	historyRetention := fs.Duration("history-retention", 0, "delete usage events and the records of destroyed sandboxes older than this, at least 24h (0 = keep everything)")
 	rateLimit := fs.Float64("rate-limit", 0, "per-API-key request rate limit in req/s, from 0.001 to 1000000 (0 = off)")
 	rateBurst := fs.Int("rate-burst", 0, "per-API-key token bucket burst, up to 1000000 and to a day of --rate-limit, which it needs (0 = ceil(rate-limit), at least 1)")
 	maxPerOwner := fs.Int("max-sandboxes-per-owner", 0, "max live sandboxes per owner (0 = unlimited, 429 above it)")
@@ -335,6 +341,7 @@ func cmdServer(args []string) error {
 		NoJailer:             *c.noJailer,
 		NoTemplateSnapshots:  *c.noSnapshots,
 		BootTimeout:          *c.bootTimeout,
+		RestoreConcurrency:   *c.restores,
 		JoinToken:            *c.joinToken,
 		JoinTokenTTL:         *joinTokenTTL,
 		NodeTokenTTL:         *nodeTokenTTL,
@@ -347,6 +354,7 @@ func cmdServer(args []string) error {
 		Snapshots:            *c.snapshots,
 		PreviewSecret:        *previewSecret,
 		ReaperInterval:       *reaperInterval,
+		HistoryRetention:     *historyRetention,
 		RateLimit:            *rateLimit,
 		RateBurst:            *rateBurst,
 		MaxSandboxesPerOwner: *maxPerOwner,
@@ -478,6 +486,7 @@ func cmdJoin(args []string) error {
 		NoJailer:            *c.noJailer,
 		NoTemplateSnapshots: *c.noSnapshots,
 		BootTimeout:         *c.bootTimeout,
+		RestoreConcurrency:  *c.restores,
 		EgressAllowPrivate:  *c.egressPriv,
 		GatewayURL:          url,
 		JoinToken:           *c.joinToken,

@@ -47,6 +47,9 @@ type Config struct {
 	PreviewSecret string
 	// ReaperInterval is how often the timeout_sec reaper runs (default 30s).
 	ReaperInterval time.Duration
+	// HistoryRetention is how long usage events and the rows of destroyed
+	// sandboxes are kept (0 = for ever); at least minHistoryRetention.
+	HistoryRetention time.Duration
 	// TunnelKeyCheck is how often an open TCP tunnel checks its API key
 	// (default 30s).
 	TunnelKeyCheck time.Duration
@@ -96,6 +99,9 @@ type Config struct {
 	NoJailer bool
 	// BootTimeout limits the start of a microVM; 0 is the runtime's default.
 	BootTimeout time.Duration
+	// RestoreConcurrency is how many snapshots Firecracker loads at once; 0 is
+	// what is safe on this machine.
+	RestoreConcurrency int
 	// NoTemplateSnapshots boots every microVM instead of restoring a snapshot
 	// of its template.
 	NoTemplateSnapshots bool
@@ -511,6 +517,7 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 		PolicyKey:            policyKey,
 		PreviewSecret:        secret,
 		ReaperInterval:       cfg.ReaperInterval,
+		HistoryRetention:     cfg.HistoryRetention,
 		TunnelKeyCheck:       cfg.TunnelKeyCheck,
 		RateLimit:            cfg.RateLimit,
 		RateBurst:            cfg.RateBurst,
@@ -620,7 +627,7 @@ func (a *App) startNode(ctx context.Context, cfg *Config) error {
 	// The VMs a previous node left running wait for this one to adopt them,
 	// unless the data directory goes with this process (see node.Config).
 	rt, err := runtime.Open(cfg.Runtime, cfg.DataDir, runtime.Options{NoJailer: cfg.NoJailer, BootTimeout: cfg.BootTimeout,
-		NoTemplateSnapshots: cfg.NoTemplateSnapshots, KeepRunning: a.tmp == ""})
+		NoTemplateSnapshots: cfg.NoTemplateSnapshots, Restores: cfg.RestoreConcurrency, KeepRunning: a.tmp == ""})
 	if err != nil {
 		return err
 	}

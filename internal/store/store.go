@@ -129,6 +129,22 @@ type Sandbox struct {
 	DeletedAt     *time.Time `json:"deleted_at,omitempty"`
 }
 
+// SandboxPage asks for a part of an owner's sandboxes.
+type SandboxPage struct {
+	OwnerID  string
+	APIKeyID string // only those created with this key; "" = any
+	// After is the last sandbox of the page before; the zero value starts at
+	// the beginning. That sandbox may be gone meanwhile.
+	After SandboxCursor
+	Limit int
+}
+
+// SandboxCursor is the place of a sandbox in the order of ListSandboxes.
+type SandboxCursor struct {
+	CreatedAt time.Time
+	ID        string
+}
+
 // UsageEvent is one billable/auditable event.
 type UsageEvent struct {
 	ID        int64     `json:"id"`
@@ -198,7 +214,19 @@ type Store interface {
 	UpdateSandbox(ctx context.Context, s Sandbox) error
 	// SetSandboxEgress replaces the stored egress policy of a live sandbox.
 	SetSandboxEgress(ctx context.Context, id, policy string) error
+	// ListSandboxes returns the live sandboxes of an owner ("" = of all), the
+	// oldest first. It reads them whole: what runs for every request or
+	// heartbeat uses one of the three below.
 	ListSandboxes(ctx context.Context, ownerID string) ([]Sandbox, error)
+	// ListSandboxPage returns the first q.Limit of the live sandboxes that q
+	// asks for, in the order of ListSandboxes.
+	ListSandboxPage(ctx context.Context, q SandboxPage) ([]Sandbox, error)
+	// ListNodeSandboxes returns the live sandboxes recorded on a node, in no
+	// order.
+	ListNodeSandboxes(ctx context.Context, nodeID string) ([]Sandbox, error)
+	// CountSandboxesByNode counts the live sandboxes of each node that has
+	// any, without those in the state "lost".
+	CountSandboxesByNode(ctx context.Context) (map[string]int, error)
 	// DeleteSandbox marks a sandbox as gone, and drops the keys bound to it.
 	DeleteSandbox(ctx context.Context, id string) error
 	// MarkSandboxLost moves a running, paused or hibernated sandbox to the
