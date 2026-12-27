@@ -119,6 +119,12 @@ Pause and resume send `PATCH /vm` with `Paused` or `Resumed`. Snapshot pauses th
 
 Restore rejects any manifest whose `CPUTemplate` does not match the host. It copies the rootfs, hard-links `mem` and `vmstate` when the store implements `LocalPather` (or copies them otherwise), starts a VMM, and calls `PUT /snapshot/load` with `vsock_override.uds_path`. File prep runs in parallel, while snapshot loads are serialized per node (`restoreMu`) because parallel loads stall L1 hypervisors on nested KVM.
 
+Hibernation and wake skip the copies when the store is the disk store on the same file system as the VMs (`runtime.Hibernator`, `snapshot.Linker`):
+
+- **Hibernate** hard-links `snap.mem`, `snap.state`, and `rootfs.ext4` into the store, so the VMM writes memory once and the disk is not rewritten. It opens each file without following links and checks that the store's name is that same regular file. It writes the manifest, kills the VMM, and only then makes the blobs the node's (owner and `0600`), because a VMM that was broken into could still write through files it holds open. If a step before the kill fails, the links are removed and the VM stays paused.
+- **Wake** hard-links the `rootfs` blob back as the sandbox's disk and gives it to the jailed VMM. It loads the snapshot with `resume_vm: false` and resumes the VM only after the load succeeds, so a failed load leaves the disk unchanged and the node's again. A wake that fails after the guest may have run returns `ErrSnapshotUsed`.
+- **Fork, S3, and other file systems** copy as before. A fork from a hibernated sandbox always restores onto a copy, so its source stays unchanged.
+
 Destroy kills the VMM, deletes the sandbox directory, and removes the jailer cgroup. The node forgets the sandbox only after cleanup succeeds, so a failed destroy can be retried.
 
 #### Jailer and resource limits
@@ -273,6 +279,8 @@ Idle sandboxes tie up host RAM. The node reaper (`node.Run`) moves them through 
 1. **Pause** after `--idle-timeout` (default 5 min) of inactivity, only when the guest reports `in_flight == 0` and `background == 0`. `in_flight` counts active requests such as an exec or file upload; `background` counts detached processes started with `background: true` (such as `npm run dev`) and services a template keeps awake: each file in `/etc/safepit/keep-awake.d`, read once at boot, names a pid file whose process counts while it lives (the `navi` runner). Every proxied call updates `last_active` on the node. On gVisor, forks sever open source connections without notifying the guest-agent, so the agent sends empty pings every 20 s to active terminals and foreground execs to detect dead clients. Those pings do not count as activity.
 2. **Hibernate** after `--hibernate-after` (default 30 min) paused. The node snapshots the sandbox to `SnapshotStore`, writes a local hibernation record, frees the VM or container, and marks the sandbox `hibernated`. An open command or terminal pauses with the VM and holds off hibernation for at least 10 minutes regardless of `--hibernate-after`, then fails with `502`. Disconnected callers do not hold it open.
 
+The reaper works on up to 4 sandboxes at once. A sandbox that takes long to hibernate holds up neither the others nor the next tick, which skips sandboxes still being worked on. A request for a sandbox that is being hibernated waits for the hibernation to finish.
+
 Sandboxes created with a [restricted key](API.md#policies-of-api-keys) can carry per-sandbox limits that persist across hibernation and restarts. `idle_pause_sec` overrides `--idle-timeout` even when idle pausing is off on the node. `idle_delete_sec` deletes a sandbox that stays paused or hibernated that long.
 
 For `idle_delete_sec`, the gateway reaper asks nodes which sandboxes qualify and sends deletes. Each node rechecks under the sandbox lock so a concurrent request wins. Nothing is deleted while a node is unreachable, time with background processes is not idle, and an `idle_delete_sec` shorter than `--idle-timeout` pulls pausing forward too.
@@ -287,8 +295,8 @@ State not held in the VM snapshot (env, limits, egress policy, credentials) live
 
 Each lifecycle transition writes state in crash-safe order:
 
-- **Hibernate:** mark any prior snapshot stale (`<id>.stale`), write and sync the snapshot, write and fsync the record (temp file, fsync, rename, fsync directory), then destroy the VM. A crash before the record loses the sandbox; after it, the sandbox is hibernated. If VM cleanup fails, the next request or reaper pass finishes it first.
-- **Resume:** mark the record stale before the guest runs so a crash cannot roll back to an older state. If restore fails before the guest runs, the record is restored. A crash mid-resume loses the sandbox.
+- **Hibernate:** mark any prior snapshot stale (`<id>.stale`), write and sync the snapshot, write and fsync the record (temp file, fsync, rename, fsync directory), then destroy the VM. A crash before the record loses the sandbox; after it, the sandbox is hibernated. If VM cleanup fails, the next request or reaper pass finishes it first. When Firecracker hands its files to the store, the VMM is already gone before the record is written. A request that arrives before the destroy then wakes the sandbox from its snapshot instead of resuming the VM.
+- **Resume:** mark the record stale before the guest runs so a crash cannot roll back to an older state. If restore fails before the guest runs, the record is restored. A crash mid-resume loses the sandbox. After a wake, the store's `rootfs` is the running sandbox's disk, which only the stale mark covers until the next hibernation replaces it. A wake that fails after the guest may have run on that disk (`ErrSnapshotUsed`) does not restore the record, because the old memory with a newer disk would corrupt the guest. The sandbox goes to state `error` and is deleted.
 - **Destroy:** invalidate the record first, then delete the snapshot. Half-failed destroys, creates, forks, or restores enter state `error` (unusable, ID reserved, capacity held) and are retried by the reaper. Updating egress while hibernated rewrites the record.
 - **Startup:** read hibernation records before registering or listening, delete stale snapshots, and remove orphan snapshots from the private default store (`<data-dir>/snapshots`). Shared `--snapshots` stores remove only marked stale blobs. Runtime crash sweeps touch `vms/` and `containers/`, never snapshots or records.
 
