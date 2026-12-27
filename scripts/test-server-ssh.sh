@@ -98,12 +98,20 @@ on 'cat ~/kept/f' | grep -qx mine || fail "a second rebuild did not keep the fil
 [ "$(sp ls -q | grep -cx "$id")" = 1 ] || fail "the sandbox is not listed once"
 echo "the short way: OK"
 
+sp rm "$id" >/dev/null
+trap - EXIT
+
 # Stopped, the server leaves the VMs for its next start; sp node stop-sandboxes,
 # which an uninstall runs, stops them.
+left=$(sp create --template base --timeout 20m) || fail "sp create"
 data=$(sudo sed -n 's/^SAFEPIT_DATA_DIR=//p' /etc/safepit/server.env | tail -n 1)
 sudo systemctl stop safepit-server
 pgrep -x firecracker > /dev/null || fail "the stopped server left no VM for its next start"
 sudo /usr/local/bin/sp node stop-sandboxes --data-dir "${data:-/var/lib/safepit}" || fail "sp node stop-sandboxes"
 if pgrep -x firecracker; then fail "VMs still run after sp node stop-sandboxes"; fi
 sudo systemctl start safepit-server
+# Lost now: its record goes once the gateway saw that.
+for _ in $(seq 1 30); do sp rm "$left" >/dev/null 2>&1 && break; sleep 1; done
 echo "stopping the sandboxes: OK"
+
+sh "$(dirname "$0")/test-server-perf.sh"
