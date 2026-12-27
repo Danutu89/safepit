@@ -11,7 +11,7 @@
 #
 # Usage: sh scripts/test-server-perf.sh     (from the repository, with Go)
 #   PERF_ROUNDS   rounds of the bench for each build (default 4, what compare needs)
-#   PERF_GROUPS   its groups (default life,fork,hibernate)
+#   PERF_GROUPS   its groups (default life,warm,fork,hibernate)
 #   PERF_BASE     what to compare with (default the base of the pull request; "" for nothing)
 
 set -eu
@@ -19,7 +19,7 @@ set -eu
 [ -n "${CI:-}" ] || { echo "it stops the server of this machine: set CI=1 if that is fine" >&2; exit 2; }
 DATA=/var/lib/safepit
 ROUNDS=${PERF_ROUNDS:-4}
-GROUPS_=${PERF_GROUPS:-life,fork,hibernate}
+GROUPS_=${PERF_GROUPS:-life,warm,fork,hibernate}
 BASE=${PERF_BASE-${GITHUB_BASE_REF:-}}
 OUT=$(mktemp -d)
 sp() { "$HOME/.safepit/bin/sp" "$@"; }
@@ -111,8 +111,14 @@ if [ -n "$BASE" ]; then
 fi
 # On the disk where the sandboxes of a server are.
 sudo mkdir -p "$DATA/pb"
+known() { # <build>: the groups of $GROUPS_ that this build has; an older one may lack some
+  usage=$("$OUT/$1" run -h 2>&1)
+  for g in $(echo "$GROUPS_" | tr , ' '); do
+    if echo "$usage" | grep 'comma-separated, of' | grep -qw -- "$g"; then echo "$g"; fi
+  done | paste -sd, -
+}
 bench() { # <build> <file>
-  sudo env SAFEPIT_BENCH_COMMIT="$1" "$OUT/$1" run -runtime firecracker -assets "$DATA" -dir "$DATA/pb" -rounds 1 -groups "$GROUPS_" -o "$2" > "$OUT/log" 2>&1 ||
+  sudo env SAFEPIT_BENCH_COMMIT="$1" "$OUT/$1" run -runtime firecracker -assets "$DATA" -dir "$DATA/pb" -rounds 1 -groups "$(known "$1")" -o "$2" > "$OUT/log" 2>&1 ||
     { cat "$OUT/log"; echo "FAIL: safepit-bench ($1)" >&2; exit 1; }
 }
 i=0

@@ -58,6 +58,34 @@ Through SSH, every `sp` command used to log in to the server again, which took m
 
 `ssh <id>.safepit` still logs in to the sandbox each time. Only its way to the server is shared. A shared connection to the sandbox would count as use and keep it awake.
 
+### Many sandboxes in one database
+
+A create, a fork and every heartbeat of a node used to read the sandboxes of all owners. The gateway now counts them per node in SQL, from an index (`sandboxes_node_state`), and a heartbeat reads only the sandboxes of its node. Measured with `safepit-bench run -groups control -c 1` on the `local` runtime with SQLite, on x86_64 with 4 CPUs (a Safepit sandbox itself), before and after on the same machine:
+
+| p50, ms | before | after |
+|---|---|---|
+| create, 10 sandboxes in the database | 4.63 | 4.44 |
+| create, 1000 | 12.6 | 4.34 |
+| create, 10,000 | 93.0 | 5.11 |
+| finding a sandbox's blobs among 1000 snapshots | 13.7 | 0.016 |
+| a list of one's own 10,000, everything at once | 145 | 151 (same query as before) |
+| a page of 100 of them | none | 1.7 |
+
+The row about blobs is `go test -bench Disk/List ./internal/snapshot`. A destroy, and a fork through the snapshot store, look for a sandbox's blobs. The disk store went through all of its files for that, and now starts at the directory of the sandbox.
+
+### Creates at the same time
+
+A restore used to keep its turn from the load of the snapshot until the guest answered. When the node fills the guest's memory, the turn now ends with the load itself (see [ARCHITECTURE.md](ARCHITECTURE.md#proxmox-and-nested-kvm)). Measured with the `warm` group of `safepit-bench` in the server job of CI, on nested KVM with 4 CPUs (AMD EPYC 7763), so with one load at a time on both sides. The two builds took turns on one machine, 4 rounds each:
+
+| 10 creates at once, from a template snapshot | before | after |
+|---|---|---|
+| p50 | 228 ms | 216 ms |
+| p99 | 393 ms | 307 ms |
+| creates per second | 25.6 | 32.9 |
+| two forks at once (`fork/fork-x2`), p99 | 134 ms | 108 ms |
+
+A create by itself (`warm/create`) did not change beyond the noise: 53 ms in one run, 65 ms in another. A create takes about 75 ms of server CPU, so ten need about 190 ms on 4 CPUs however they queue. 🟡 Several loads at once, as on bare metal, are tested only with a fake VMM: no bare metal machine was at hand to time them.
+
 ### Data volume on ext4
 
 Each Firecracker sandbox gets its own copy of its template's disk. On ext4, the Ubuntu default, that copy moves every byte. Copying an image with 4.2 GB of data took 9.4–10.4 s on ext4. On XFS with `reflink=1`, loop-mounted with direct I/O from a file on the same ext4, the clone took 20–28 ms. Both were measured with `snapshot.CopyFile`. The template copies made ahead of time hide part of that cost, but only while the pool lasts.
@@ -192,7 +220,7 @@ On gVisor, a calm create takes 64 ms. Measured separately under higher load, `ru
 
 On `local`, create takes 1.3 ms on macOS (about 30% in SQLite commit) and 9.5 ms on Linux where each `fsync` takes 1.3 ms.
 
-When a database holds many sandboxes, create and fork read every sandbox across all tenants to count active sandboxes per node (`activeByNode`). That grows from 1.3 ms on an empty database to 30.8 ms and 441,000 allocations at 10,000 rows. Every node heartbeat runs the same scan every 10 s.
+In the baseline, create and fork read every sandbox across all tenants to count active sandboxes per node (`activeByNode`). That grew from 1.3 ms on an empty database to 30.8 ms and 441,000 allocations at 10,000 rows, and every node heartbeat ran the same scan every 10 s. Both now [use an index](#many-sandboxes-in-one-database).
 
 ### Command
 
@@ -218,8 +246,8 @@ Data volume, not CPU, drives snapshot and fork latency:
 - **gVisor** writes a checkpoint, copies it into a tar archive in the store, and unpacks it into a third copy on restore. Forking 100 MB writes 430 MB and spends 65% of server CPU copying bytes. Four simultaneous 100 MB forks write 1.7 GB.
 - **Local** writes sandbox data twice per fork.
 - **Reaper**: the reaper hibernated sandboxes one at a time, so one large hibernation held up the others. It now works on up to 4 at once.
-- **Store scans**: finding a sandbox's blobs scans the entire store, growing from 0.7 ms at 10 snapshots to 74 ms at 1000 on every destroy and fork.
-- **Serialized loads**: Firecracker serializes snapshot loads per node (`restoreMu`) for nested KVM even on bare metal, though file preparation runs in parallel.
+- **Store scans**: finding a sandbox's blobs scanned the entire store, growing from 0.7 ms at 10 snapshots to 74 ms at 1000 on every destroy and fork. It now [reads one directory](#many-sandboxes-in-one-database).
+- **Serialized loads**: Firecracker serialized restores per node for nested KVM, even on bare metal, from the load until the guest answered. The turn is now [shorter](#creates-at-the-same-time).
 - **S3 parts**: the S3 backend read 64 MiB parts into memory, hashed them, and uploaded them sequentially, the whole disk with its holes each time. Firecracker snapshots on S3 now go as block lists (see [ARCHITECTURE.md](ARCHITECTURE.md#block-lists)); whole blobs (gVisor, local) still use the sequential multipart upload.
 
 A [wake ahead](API.md#wake) takes the wake out of the first call when the client knows a call is coming. `TestFirstCommandAfterAWakeAhead` (`internal/e2e`) measures it on the local runtime with a resume and a restore slowed to 300 ms, the order of a VM's, and 500 ms between the wake and the call for the model. Medians of 3 rounds, two runs on an Apple M1 Pro:
@@ -242,7 +270,7 @@ With a wake ahead, both come down to the floor: the wake had ended before the co
 
 ### Requests that do not touch the sandbox
 
-`GET /v1/sandboxes/{id}` takes 0.2 ms, half spent preparing two SQL statements per call. Listing has no pagination and scans linearly (52 ms and 460,000 allocations for 10,000 sandboxes). The `sp join` tunnel adds no measurable latency over `--advertise-url`.
+`GET /v1/sandboxes/{id}` takes 0.2 ms, half spent preparing two SQL statements per call. Listing everything is linear (52 ms and 460,000 allocations for 10,000 sandboxes); a client can ask for [pages](API.md#pages). The `sp join` tunnel adds no measurable latency over `--advertise-url`.
 
 Preview requests open a new connection to the sandbox every time (12% of local CPU). In gVisor, a preview takes 1.8 ms while a small file read over a kept connection takes 0.6 ms.
 
@@ -258,9 +286,9 @@ What the baseline confirmed or refuted:
 | fixed polling intervals | small: up to 10 ms of a gVisor create; matters once the rest is gone |
 | new `runsc` process per operation | confirmed, 5–8 ms: most of pause and resume |
 | new HTTP connection per request | only for previews and for each Firecracker API client |
-| SQLite work per request | confirmed, 10–25 % of a small request; linear in `activeByNode` and the heartbeat; with a real `fsync` it limits concurrent commands |
+| SQLite work per request | confirmed, 10–25 % of a small request; was linear in `activeByNode` and the heartbeat; with a real `fsync` it limits concurrent commands |
 | JSON and proxy hops | small in time, most of the allocations |
-| restores serialized per node | confirmed, Firecracker only |
+| restores serialized per node | confirmed, Firecracker only; now only the load |
 
 ## Plan
 
@@ -272,14 +300,14 @@ Ordered by user impact relative to risk. "Expected" is an estimate from the base
 | 2 | **Done** on disk and, for Firecracker, on S3. Hole-aware copies, and store only the blocks that hold data | several times fewer bytes per create, fork and hibernation on ext4; depends on how full the disk is | high |
 | 3 | **Done for a Firecracker fork**, without the store. Reflinks between the store and the sandboxes; resume the source before storing | disk part of a fork ≥ 100x, pause of the source ≥ 10x, on XFS or btrfs | high |
 | 4 | gVisor: one copy of a checkpoint; one snapshot for forks that wait together | a fork 430 → ~110 MB, four 1.7 → ~0.5 GB; time 2–4x | high for bytes, medium for time |
-| 5 | Remove the linear work: count in SQL, find blobs by directory, pages in lists | create with 10,000 ~20x, finding blobs among 1000 ≥ 100x, a list ≥ 10x per page | high |
+| 5 | **Done.** Remove the linear work: count in SQL, find blobs by directory, pages in lists | measured [above](#many-sandboxes-in-one-database): create with 10,000 18x, finding blobs among 1000 850x, a page of 100 85x faster than the list of 10,000 | high |
 | 6 | Not made: a create is about 50 ms without it. Pool of ready gVisor sandboxes | create 64 ms → 3–6 ms, ≥ 10x | medium; costs memory |
 | 7 | **First half done**, by leaving out the pages not in use; on S3, memory blocks that did not change are not sent again. Memory: skip zero pages, then differential snapshots | several times fewer memory bytes for an idle Firecracker sandbox | medium |
 | 8 | Hot path: buffer pool, stream copies, `PATH` cache, prepared statements, kept preview connections | commands 1.1–1.3x, previews in gVisor 2–3x, ~2x fewer bytes allocated per command | high, but far from 10x |
 | 9 | Usage rows in group commits | nothing for one caller; up to 2–3x more commands per second at 100 on SQLite with a real `fsync`, as Postgres shows | medium |
 | 10 | **`quiet` done.** `quiet` kernel, readiness by event | cold boot up to 2x (emulated), gVisor create −5 ms on average | medium |
 
-Still open, with the most to gain: gVisor checkpoint copies (4) and the linear store and SQL scans (5).
+Still open, with the most to gain: gVisor checkpoint copies (4).
 
 ### Step details
 
@@ -292,7 +320,7 @@ Still open, with the most to gain: gVisor checkpoint copies (4) and the linear s
    *Isolation*: each sandbox keeps its own copy-on-write file. *Durability*: hibernation must still sync blobs (`snapshot.Syncer`) before writing its record. *Risk*: low; requires a reflink filesystem (which `sp doctor` should report), while step 2 covers ext4.
 4. **Fewer gVisor copies and shared fork snapshots.** Checkpoint directly into and restore from the store directory (S3 still streams). Concurrent forks waiting on the same source share one snapshot taken after all arrived.
    *Isolation*: each fork gets its own writable copy, clock, entropy, and CA; the shared snapshot is deleted once the last fork completes. *Durability*: blobs must still appear atomically via rename. *Risk*: medium (snapshot lifetime).
-5. **Remove linear work.** Use indexed `COUNT(*) … GROUP BY` in SQL, start blob walks at the prefix directory, and add opt-in cursor pagination to `GET /v1/sandboxes` so existing clients do not silently miss rows.
+5. **Remove linear work (done).** Use indexed `COUNT(*) … GROUP BY` in SQL, start blob walks at the prefix directory, and add opt-in cursor pagination to `GET /v1/sandboxes` so existing clients do not silently miss rows.
    *Isolation and durability*: unchanged. *Risk*: low.
 6. **Warm gVisor pool (not built).** Keep pre-started unowned gVisor sandboxes per template/size and assign identity at create (about 31 MB RAM each, operator opt-in, off by default; Firecracker at 54 MB each may not need one after step 1).
    *Isolation*: single-use, never returned to the pool; same rules as step 1 plus limits and egress proxy active before first command. *Durability*: not involved. *Risk*: medium because gVisor fixes hostname, mounts, and limits at creation.
@@ -339,6 +367,7 @@ The table below lists every benchmark group. `✔` marks the groups that run by 
 | group | what it does | local | gVisor | Firecracker | with Postgres |
 |---|---|---|---|---|---|
 | `life` | create, first command, pause, resume, destroy, memory of an idle sandbox | ✔ | ✔ | ✔ | ✔ |
+| `warm` | 10 creates one after another, then 10 at once, on a server that already has the snapshot of the template; a sandbox that booted counts as an error | ✔ | ✔ | ✔ | |
 | `exec` | `true` at 1/10/100 callers, first byte of a stream, 8 MiB of output | ✔ | ✔ | ✔ | ✔ |
 | `files` | write and read 1 KiB, 1 MiB, 64 MiB | ✔ | ✔ | ✔ | |
 | `hibernate` | pause+hibernate and wake, empty and with 100 MB of data | ✔ | ✔ | ✔ | |
@@ -347,6 +376,8 @@ The table below lists every benchmark group. `✔` marks the groups that run by 
 | `egress` | direct, tunnelled and intercepted HTTPS, new and kept connections | ✔ | ✔ | ✔ | |
 | `control` | get, list and create with 10 to 10,000 sandboxes in the database | ✔ | by name | by name | ✔ |
 | `tunnel`, `direct` | gateway and node as two processes, `sp join` or `--advertise-url` | ✔ | by name | by name | |
+
+A group starts its server on an empty data directory. On Firecracker, the creates of `life` therefore boot, or share the machine with the build of the template's snapshot. `warm` waits for that snapshot first, so its numbers are those of a server that has run for a while.
 
 How reports and comparisons work:
 

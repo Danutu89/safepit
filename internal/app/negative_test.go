@@ -23,6 +23,7 @@ func TestStartRefusesNegativeValues(t *testing.T) {
 		{"--idle-timeout -1s", Config{IdleTimeout: -time.Second}},
 		{"--hibernate-after -1s", Config{HibernateAfter: -time.Second}},
 		{"--boot-timeout -1s", Config{BootTimeout: -time.Second}},
+		{"--restore-concurrency -1", Config{RestoreConcurrency: -1}},
 	} {
 		t.Run(tc.want, func(t *testing.T) {
 			dir := t.TempDir()
