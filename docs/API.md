@@ -96,6 +96,7 @@ Step 2 returns JSON with the exit code and output:
 | `DELETE` | `/v1/sandboxes/{id}` | Destroy a sandbox (`204`) |
 | `POST` | `/v1/sandboxes/{id}/pause` | Pause a running sandbox |
 | `POST` | `/v1/sandboxes/{id}/resume` | Resume a paused or hibernated sandbox (any call also resumes it) |
+| `POST` | `/v1/sandboxes/{id}/wake` | [Start waking it](#wake) before its first call; answers at once (`202`) |
 | `POST` | `/v1/sandboxes/{id}/fork` | Copy a sandbox's state into a new sandbox (`201`) |
 | `POST` | `/v1/sandboxes/{id}/rebuild` | [Give a sandbox the current image](#rebuild) of its template (`202`) |
 | `GET` | `/v1/sandboxes/{id}/egress` | Read the egress policy (without credential values) |
@@ -151,6 +152,15 @@ Disk quota notes: `disk_mib` is a limit (`Spec.DiskMiB`), not a reservation, so 
 - It answers at once. `GET /v1/sandboxes/{id}` then has `rebuild`: `{state, step?, copied_bytes?, error?, started_at, ended_at?}`, with `state` `running`, `done` or `failed`. The node forgets it when it restarts.
 - Until it ends, other calls to the sandbox return `409`; a `DELETE` stops it. After `failed` the sandbox has its old system and files, with its programs stopped.
 - `400` is a path that can't be kept. `409` also means the `local` runtime or a node too old to rebuild.
+
+<a id="wake"></a>Wake ahead:
+
+- `POST /v1/sandboxes/{id}/wake` takes no body and answers `202` with no body, before the sandbox is awake. Call it when a call is likely to come soon, such as when the model starts writing a tool call: the wake then overlaps that time instead of adding to the first call.
+- It takes what an exec takes: an API key allowed to use the sandbox (a restricted key only for the sandboxes it created). A [token for one sandbox](#a-token-for-one-sandbox) gets `403`. It counts against the rate limit.
+- It wakes a paused or hibernated sandbox and leaves a running one as it is. Requests that arrive while a wake is under way make no second one.
+- It is not activity. Without a call after it, the sandbox pauses again after its usual idle time and `idle_delete_sec` is not put off. Until a call comes, further wakes do nothing, so a client that asks now and then cannot keep a sandbox awake. No usage event is recorded.
+- A wake that fails changes nothing: the next call wakes the sandbox as usual. A node older than the gateway ignores it.
+- On `/mcp/{id}`, opening a session also starts one, but only for a sandbox its node [paused for being idle](#mcp-mcp-and-mcpid).
 
 Expiry, forks, and cleanup:
 
@@ -470,6 +480,8 @@ Safepit serves two stateless Streamable HTTP MCP endpoints (protocol `2026-07-28
 
 Each `POST` carries one JSON-RPC 2.0 message and gets one JSON response (`202` for notifications). Both endpoints accept an API key; `/mcp/{id}` also accepts a [token for one sandbox](#a-token-for-one-sandbox).
 
+On `/mcp/{id}`, `initialize` (clients before `2026-07-28`) and `server/discover` start a [wake ahead](#wake) of the sandbox, so it wakes while the model works out its first tool call. They wake only a sandbox that its node paused for being idle: not one a client paused, and not a hibernated one, which would come back from disk only because a client started and listed its tools. `/mcp` doesn't know which sandbox comes next and wakes none.
+
 ```bash
 claude mcp add --transport http safepit https://api.safepit.example.com/mcp \
   --header "Authorization: Bearer sp_…"
@@ -599,6 +611,7 @@ Registration and heartbeat rules:
 | `DELETE` | `/internal/v1/sandboxes/{id}` | `204` (deletes snapshots too; gateway records `usage_events` row `kind: "egress_bytes"`, `quantity: in+out` when non-zero) |
 | `POST` | `/internal/v1/sandboxes/{id}/expire-idle` | `{"idle_sec"}` → `204` if paused/hibernated and idle that long by node clock; `409` otherwise |
 | `POST` | `/internal/v1/sandboxes/{id}/pause` · `/resume` | `NodeSandbox` |
+| `POST` | `/internal/v1/sandboxes/{id}/wake-ahead` | `NodeSandbox`. Without `?asked=1`, only a sandbox the node paused for being idle; with it, paused or hibernated. Not activity, and a no-op until a call after an earlier one |
 | `POST` | `/internal/v1/sandboxes/{id}/fork` | `{"new_id", egress?, idle_pause_sec?, idle_delete_sec?}` → child `NodeSandbox` |
 | `POST` | `/internal/v1/sandboxes/{id}/rebuild` | `proto.RebuildRequest {keep?}` → `NodeSandbox` with `rebuild`; goes on after the answer |
 | `POST` | `/internal/v1/sandboxes/{id}/snapshot` | `{"new_id"}` → `NodeSnapshotResponse {manifest_prefix, env?, vcpus?, memory_mib?, disk_mib?, egress?}` under `sandboxes/<new_id>/fork/` |

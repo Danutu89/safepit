@@ -277,7 +277,7 @@ Sandboxes created with a [restricted key](API.md#policies-of-api-keys) can carry
 
 For `idle_delete_sec`, the gateway reaper asks nodes which sandboxes qualify and sends deletes. Each node rechecks under the sandbox lock so a concurrent request wins. Nothing is deleted while a node is unreachable, time with background processes is not idle, and an `idle_delete_sec` shorter than `--idle-timeout` pulls pausing forward too.
 
-Any call to a paused or hibernated sandbox (exec, files, preview, MCP) resumes or restores it transparently. Measured wake times are in [PERFORMANCE.md](PERFORMANCE.md). The gateway keeps no timers for live state; `GET /v1/sandboxes/{id}` reads live state from the node.
+Any call to a paused or hibernated sandbox (exec, files, preview, MCP) resumes or restores it transparently. A client that knows a call is coming can start the wake earlier with `POST /v1/sandboxes/{id}/wake`, and `initialize` or `server/discover` on `/mcp/{id}` do it for a sandbox the node paused by itself ([API.md](API.md#wake)). The node runs such a wake under the sandbox lock like a resume, but leaves `last_active` alone: the reaper pauses the sandbox again an idle timeout after the wake, and the sandbox is not woken that way again until a call. Measured wake times are in [PERFORMANCE.md](PERFORMANCE.md). The gateway keeps no timers for live state; `GET /v1/sandboxes/{id}` reads live state from the node.
 
 ### Node restarts
 

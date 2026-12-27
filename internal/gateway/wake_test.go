@@ -58,7 +58,7 @@ func (n *wakeNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // open lets the wakes held, and those to come, answer.
-func (n *wakeNode) open() { n.opened.Do(func() { n.open() }) }
+func (n *wakeNode) open() { n.opened.Do(func() { close(n.release) }) }
 
 func (n *wakeNode) got() []string {
 	n.mu.Lock()
@@ -218,11 +218,14 @@ func TestMCPSessionWakesItsSandbox(t *testing.T) {
 
 	s.want(http.StatusOK, "bound", "POST", "/mcp/sb1", legacy)
 	n.waitDone(t)
-	if a := s.mcp("/mcp/sb1", mcpReq{method: "server/discover"}); a.status != http.StatusOK || a.Error != nil {
+	// Another sandbox: the wake of sb1 may still be leaving the gateway, and
+	// one that comes meanwhile is the same wake.
+	s.addSandbox("sb2", "a")
+	if a := s.mcp("/mcp/sb2", mcpReq{method: "server/discover"}); a.status != http.StatusOK || a.Error != nil {
 		t.Fatalf("server/discover: %d %s", a.status, a.body)
 	}
 	n.waitDone(t)
-	if got := n.got(); len(got) != 2 || got[0] != "sb1 guessed" || got[1] != "sb1 guessed" {
+	if got := n.got(); len(got) != 2 || got[0] != "sb1 guessed" || got[1] != "sb2 guessed" {
 		t.Errorf("wakes: %v", got)
 	}
 	if kinds := s.usageKinds("sb1"); len(kinds) != 0 {
