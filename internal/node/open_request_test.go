@@ -175,6 +175,7 @@ func TestAutoPauseSeesARequestTheGuestHasNot(t *testing.T) {
 		t.Fatalf("answer %d %s", rec.Code, rec.Body)
 	}
 	uncalled(t, n, "sb1", time.Hour)
+	e.busyAt.Store(time.Now().Add(-time.Hour).UnixNano())
 	n.reap(ctx)
 	wantState(t, n, "sb1", proto.StatePaused)
 }

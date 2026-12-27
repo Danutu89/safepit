@@ -66,7 +66,7 @@ type Config struct {
 	Snapshots snapshot.SnapshotStore
 	Capacity  int
 	// IdleTimeout pauses a sandbox with nothing in flight and no background
-	// process after this long without activity. 0 disables auto-pause.
+	// process after this long without either or a call. 0 disables auto-pause.
 	IdleTimeout time.Duration
 	// HibernateAfter snapshots a paused sandbox to the SnapshotStore and frees
 	// its runtime resources. 0 disables hibernation.
@@ -1323,7 +1323,8 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 	now := time.Now()
 	switch e.state.get() {
 	case proto.StateRunning:
-		if d := n.pauseAfter(e); d == 0 || now.Sub(time.Unix(0, e.lastActive.Load())) < d {
+		d := n.pauseAfter(e)
+		if d == 0 || now.Sub(time.Unix(0, e.lastActive.Load())) < d {
 			return
 		}
 		// The guest doesn't count a request that is still on its way there.
@@ -1342,6 +1343,11 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 		// counts detached processes (dev servers, watchers).
 		if st.InFlight > 0 || st.Background > 0 {
 			e.busyAt.Store(now.UnixNano())
+			return
+		}
+		// Work that ended just now may go on: a service that restarts, to update
+		// itself, is away for a moment.
+		if now.Sub(e.idleSince()) < d {
 			return
 		}
 		if err := n.pauseLocked(ctx, e); err != nil {

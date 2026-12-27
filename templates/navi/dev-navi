@@ -3,6 +3,8 @@
 #
 #   dev-navi start     pair with NAVI_PAIR_CODE if needed, then start the runner
 #   dev-navi stop      stop the supervisor and the runner
+#   dev-navi restart   restart the runner; its turns go on after. Works from a turn
+#                      too, where a stop would also end the shell that is to start it
 #   dev-navi status    say whether the supervisor is running
 #   dev-navi logs [N]  print the last N lines of the runner log (default 100)
 #
@@ -323,6 +325,17 @@ case "${1:-}" in
   stop)
     stop_runner
     ;;
+  restart)
+    pid_alive || die "the Navi runner is not running; start it: dev-navi start"
+    # Only the runner: its supervisor starts it again, and stays, which keeps the
+    # sandbox awake.
+    p="$(cat "$navi_dir/runner.pid" 2>/dev/null || true)"
+    if ! [[ "$p" =~ ^[1-9][0-9]*$ ]] || [ "$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')" != "$(read_pid)" ]; then
+      die "the Navi runner is still starting or stopping; try again"
+    fi
+    kill -TERM "$p"
+    echo "navi restarting"
+    ;;
   status)
     if pid_alive; then
       echo "navi up   pid $(read_pid)"
@@ -340,7 +353,7 @@ case "${1:-}" in
     tail -n "$lines" "$logfile"
     ;;
   *)
-    echo "usage: dev-navi start|stop|status|logs [N]" >&2
+    echo "usage: dev-navi start|stop|restart|status|logs [N]" >&2
     exit 2
     ;;
 esac
