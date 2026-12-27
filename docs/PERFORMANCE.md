@@ -195,8 +195,10 @@ At high concurrency, disk commits become the bottleneck. On macOS, callers seria
 Data volume, not CPU, drives snapshot and fork latency:
 
 - **Firecracker** originally wrote all guest memory and the entire 4096 MiB disk while keeping the VM paused. It now writes only pages in use, and same-node forks bypass the snapshot store.
+- **Firecracker hibernation and wake** used to copy the disk into the store and back out, and write the memory twice (once by the VMM, once into the store). On ext4, which has no reflinks, copying 4.2 GB took 9.4–10.4 s each way and needed twice the disk space, while a hard link plus a directory fsync took 0.6 ms. When the store is the disk store on the VMs' file system, the store now takes the VM's files by hard link and the wake takes the disk back the same way. The memory is written once and the disk is synced in place. With a fake VMM and 2 GiB of random data on macOS APFS, hibernation dropped from 0.51–0.61 s and 2 GiB written to 19–23 ms with nothing written (three runs). The wake was already a clone there (`clonefile`); on ext4 it was a full copy. S3, other file systems, and forks still copy.
 - **gVisor** writes a checkpoint, copies it into a tar archive in the store, and unpacks it into a third copy on restore. Forking 100 MB writes 430 MB and spends 65% of server CPU copying bytes. Four simultaneous 100 MB forks write 1.7 GB.
 - **Local** writes sandbox data twice per fork.
+- **Reaper**: the reaper hibernated sandboxes one at a time, so one large hibernation held up the others. It now works on up to 4 at once.
 - **Store scans**: finding a sandbox's blobs scans the entire store, growing from 0.7 ms at 10 snapshots to 74 ms at 1000 on every destroy and fork.
 - **Serialized loads**: Firecracker serializes snapshot loads per node (`restoreMu`) for nested KVM even on bare metal, though file preparation runs in parallel.
 - **S3 parts**: the S3 backend reads 64 MiB parts into memory, hashes them, and uploads them sequentially (observed in code, not measured).
@@ -272,7 +274,7 @@ Still open, with the most to gain: gVisor checkpoint copies (4), the linear stor
 
 **gVisor pause and resume.** Each calls `runsc` once, taking 5–8 ms. Avoiding it would mean driving gVisor's internal control socket directly.
 
-**User-written data.** Durable hibernation must write user data at least once. Safepit writes 2–4x today, so only that factor (or reflinks) can be saved.
+**User-written data.** Durable hibernation must write user data at least once. Firecracker on a disk store beside its VMs now writes it once: the VMM writes the memory file and the disk is synced in place. gVisor, `local`, and S3 still write it 2–4x, so only that factor (or reflinks) can be saved.
 
 **Large transfers.** Moving 64 MiB runs at 0.1–1 GB/s, bounded by kernel copies, gVisor, TLS, and the network. New intercepted HTTPS connections pay two TLS handshakes; kept connections are already about 10x faster.
 
