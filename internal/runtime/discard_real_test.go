@@ -79,6 +79,17 @@ func TestRealFirecrackerTrimGivesTheDiskBack(t *testing.T) {
 				}
 				return r.Stdout
 			}
+			// After a boot the kernel goes on to fill the inode tables of the
+			// filesystem that grew, with zeros that take space on the host. The
+			// template's snapshot has that behind it. Now, and not in between.
+			booted := onHostMiB(t, disk)
+			step(t, "inode tables", func() error {
+				shell(src, `mount -o remount,init_itable=0 /
+					n=0; while grep -qx ext4lazyinit /proc/[0-9]*/comm 2>/dev/null; do
+						n=$((n+1)); [ $n -lt 900 ] || { echo "ext4lazyinit still runs" >&2; exit 1; }; sleep 0.1
+					done; sync`)
+				return nil
+			})
 			fresh := onHostMiB(t, disk)
 			realTrim(t, "trim of a new disk", src)
 			// Files of the template go too: holes where its image has data.
@@ -98,7 +109,7 @@ func TestRealFirecrackerTrimGivesTheDiskBack(t *testing.T) {
 			src = realFCGuest(t, f, id) // a snapshot ends the connections
 			res := realTrim(t, "trim after 400 MiB were deleted", src)
 			trimmed := onHostMiB(t, disk)
-			t.Logf("on the host: new %d MiB, written %d MiB, deleted %d MiB, trimmed %d MiB", fresh, written, deleted, trimmed)
+			t.Logf("on the host: new %d MiB, with its inode tables %d MiB, written %d MiB, deleted %d MiB, trimmed %d MiB", booted, fresh, written, deleted, trimmed)
 			if written < fresh+400 || deleted < written-20 {
 				t.Errorf("the files were not on the host's disk")
 			}
