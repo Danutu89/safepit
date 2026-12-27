@@ -180,7 +180,7 @@ Memory that a guest touched once used to stay with its VMM until the VM ended, a
 - **Not free:** files that the guest keeps in its page cache. They stay until the guest needs the memory for something else.
 - **Using it again:** the memory is an ordinary page fault on the host and reads as zeros.
 - **After a restore:** the node fills the memory and unregisters it from userfaultfd before the guest runs, so nothing waits for the node when a page goes back. Where the VMM maps the memory file itself, Firecracker puts empty memory over the part that goes back. Each such part can split the mapping, and Firecracker ends at `vm.max_map_count` mappings (65530 by default). With stretches of 2 MiB, only a VM with more than 100 GiB could get there. A guest that makes its kernel report smaller pieces ends only its own VM.
-- **Snapshots:** memory that went back is a hole in the memory file. Hibernation, wakes, and forks have less to write and to load.
+- **Snapshots:** memory that went back is a hole in the memory file. Hibernation, wakes, and forks have less to write and to load. The exception is a VM whose VMM maps its memory file, which is one that slept with more than 2 GiB in use: its next snapshot is a `Full` one, with zeros for the free memory, as before.
 - **Limits:** `memory.max` of the VMM's cgroup stays what it was. Do not plan with the memory that comes back: a sandbox may take all of its memory again at any time.
 - **Older sandboxes:** a VM keeps the devices it was made with, through hibernation and forks. `sp rebuild` moves it to a new VM.
 

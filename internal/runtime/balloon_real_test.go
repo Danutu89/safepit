@@ -108,6 +108,19 @@ func comesBack(t *testing.T, f *Firecracker, id string, want int) {
 	t.Logf("%s: the VMM held %d MiB, and %d after %s", id, held, residentMiB(t, f, id), time.Since(from).Round(100*time.Millisecond))
 }
 
+// settles waits until the VMM holds the same for some rounds of reporting.
+func settles(t *testing.T, f *Firecracker, id string) {
+	t.Helper()
+	from, held, since := time.Now(), residentMiB(t, f, id), time.Now()
+	for time.Since(since) < 5*time.Second && time.Since(from) < 45*time.Second {
+		time.Sleep(100 * time.Millisecond)
+		if now := residentMiB(t, f, id); now < held-4 || now > held+4 {
+			held, since = now, time.Now()
+		}
+	}
+	t.Logf("%s: the VMM holds %d MiB in the end", id, held)
+}
+
 // Memory that a guest frees goes back to the host, and the guest can use it
 // again: in a VM that booted, that was restored from the template's snapshot,
 // woken with its memory filled by the node or mapped by the VMM, and forked. A
@@ -182,14 +195,11 @@ func TestRealFirecrackerFreedMemoryGoesBack(t *testing.T) {
 	defer f.Destroy(context.Background(), spec.ID)
 	user(spec.ID).fill(much)
 	again(spec.ID, much)
-	full := sleep(spec)
-	wake(spec, false)
-	user(spec.ID).check(much)
-	again(spec.ID, much)
 	user(spec.ID).free()
 	comesBack(t, f, spec.ID, idle)
-	if free := sleep(spec); full < much || free > idle {
-		t.Errorf("the memory file has %d MiB with %d in use, and %d without", full, much, free)
+	settles(t, f, spec.ID)
+	if mem := sleep(spec); mem > idle {
+		t.Errorf("the memory file has %d MiB after %d were freed", mem, much)
 	}
 	wake(spec, true)
 	user(spec.ID).fill(much)
@@ -205,10 +215,20 @@ func TestRealFirecrackerFreedMemoryGoesBack(t *testing.T) {
 	user(fork.ID).check(some)
 	again(fork.ID, some)
 	user(spec.ID).check(some)
-	for _, id := range []string{fork.ID, spec.ID} {
-		if err := f.Destroy(t.Context(), id); err != nil {
-			t.Fatal(err)
-		}
+	if err := f.Destroy(t.Context(), fork.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Asleep with more in use than the node fills: the VMM maps the file.
+	user(spec.ID).fill(much)
+	if mem := sleep(spec); mem < much {
+		t.Errorf("the memory file has %d MiB with %d in use", mem, much)
+	}
+	wake(spec, false)
+	user(spec.ID).check(much)
+	again(spec.ID, much)
+	if err := f.Destroy(t.Context(), spec.ID); err != nil {
+		t.Fatal(err)
 	}
 
 	waitWarm(t, f)
