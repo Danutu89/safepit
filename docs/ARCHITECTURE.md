@@ -171,6 +171,7 @@ With `--ready-vms=N` (off by default), the node restores up to N VMs from templa
 - **Sandboxes first.** One VM is made at a time, only when no sandbox is starting and 100 ms after the last create, through the same queue as all snapshot loads. A create that arrives meanwhile waits for one load at most. Where disks are copied (ext4), each VM takes a ready disk, or has one made slowly, and only after a second without creates: under a steady stream of creates the ready VMs run out there and don't come back until it pauses.
 - **Memory.** Their total stays under `--ready-vms-memory`, measured per VMM (`Pss`). The node drops them, largest first, when the machine has less than 1 GiB available, and the kernel's OOM killer picks them before any sandbox (`oom_score_adj` 1000, undone when taken).
 - **Stop and restart.** They end with the node, also when it leaves its sandboxes running. After a crash the next node removes them with the other leftovers. A sandbox made from one is adopted like any other; its running record has the VM's name, so an older Safepit refuses that record.
+- **What has run.** 🟡 Real Firecracker only in CI, on nested KVM (x86_64), with and without the jailer; not on bare metal, Proxmox, or arm64. The numbers are in [PERFORMANCE.md](PERFORMANCE.md#ready-vms).
 
 #### Firecracker snapshot internals (v1.16+)
 
