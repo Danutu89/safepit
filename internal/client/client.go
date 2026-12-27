@@ -510,6 +510,13 @@ func (c *Client) RebuildSandbox(ctx context.Context, id string, req proto.Rebuil
 	return checkSandbox(sb, err)
 }
 
+// Wake asks for a paused or hibernated sandbox to start waking, and returns
+// before it is awake. It is not activity: without a call after it, the sandbox
+// pauses again after its usual idle time.
+func (c *Client) Wake(ctx context.Context, id string) error {
+	return c.doJSON(ctx, http.MethodPost, sandboxPath(id)+"/wake", nil, nil, nil)
+}
+
 // DeleteSandbox destroys a sandbox.
 func (c *Client) DeleteSandbox(ctx context.Context, id string) error {
 	return c.doJSON(ctx, http.MethodDelete, sandboxPath(id), nil, nil, nil)

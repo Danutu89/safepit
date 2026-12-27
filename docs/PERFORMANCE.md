@@ -11,7 +11,7 @@ Treat the baseline numbers with care:
 - The baseline is provisional because other jobs kept the host busy. Re-measure on a quiet machine before claiming a speedup.
 - Baseline Firecracker runs used QEMU emulation without KVM, where `fork+exec` is about 100x slower. Read only their byte counts and ratios, never the wall times.
 - Firecracker improved after the baseline on arm64 nested KVM, completing plan steps 1, 2, 3, and 10 (see [Done since the baseline](#done-since-the-baseline)). [COMPARISON.md](COMPARISON.md) compares other products against an older commit before those changes, plus interim numbers after them.
-- Only [Large VMs and the x86 boot](#large-vms-and-the-x86-boot) ran on x86_64: GitHub-hosted runners with 4 CPUs, 16 GiB and ext4, which are VMs themselves, so Firecracker runs on nested KVM there. Before and after come from runs on different runners of that kind, not from one machine.
+- Only [Large VMs and the x86 boot](#large-vms-and-the-x86-boot) and the [data volume](#data-volume-on-ext4) ran on x86_64: GitHub-hosted runners with 4 CPUs, 16 GiB and ext4, which are VMs themselves, so Firecracker runs on nested KVM there. Before and after come from runs on different runners of that kind, not from one machine.
 
 ## Done since the baseline
 
@@ -23,7 +23,7 @@ These changes were measured on Firecracker running on arm64 nested KVM on an App
 | first use of restored memory | each page read from the file at its first use, 4 KiB at a time | the node fills the memory over userfaultfd before the guest runs |
 | ten at once failed | a fixed limit of 15 s for the boot and of 2 s for the environment | `--boot-timeout`, 60 s by default, 30 s for the first call to the agent, and a 504 with the reason |
 | fork, 8 to 13 s | memory and the whole disk, holes included, written into the store and copied out again | no store between them; only the memory pages in use are written, and only the disk blocks that differ from the template's |
-| a real copy of the disk per create on ext4 | no reflinks | up to 8 copies made ahead of time |
+| a real copy of the disk per create on ext4 | no reflinks | up to 8 copies made ahead of time, and `selfhost.sh` puts the data on an [XFS volume](#data-volume-on-ext4) where the copy is a clone |
 | 64 MiB into a sandbox, 1.9 s | the same page faults, then small vsock buffers and 32 KiB copies in the agent | 2 MiB pages, 1 MiB buffers, 256 KiB copies |
 | small files, 0.5 s | the page faults, not the disk: journal and checksums of the guest's ext4 are still on | 2 MiB pages |
 
@@ -51,6 +51,19 @@ Creates of one size in one run, before `swiotlb=noforce`, through the runtime (n
 | 48 GiB | 395–402 ms, five times | none: about 1 GiB in use after boot, over the limit | discarded |
 
 Building a snapshot took 5 to 8 s in the background. `swiotlb=noforce` took an 8 GiB VM from 281 to 217 MiB of resident memory (its 64 MiB of bounce buffers) and its kernel start to init from about 0.09 to 0.08 s. `8250.nr_uarts=1` made no measurable difference, so the serial port stays as it was.
+
+### Data volume on ext4
+
+Each Firecracker sandbox gets its own copy of its template's disk. On ext4, the Ubuntu default, that copy moves every byte. Copying an image with 4.2 GB of data took 9.4–10.4 s on ext4. On XFS with `reflink=1`, loop-mounted with direct I/O from a file on the same ext4, the clone took 20–28 ms. Both were measured with `snapshot.CopyFile`. The template copies made ahead of time hide part of that cost, but only while the pool lasts.
+
+On a first install with Firecracker, `selfhost.sh` now puts the data directory on such a volume when the disk cannot clone files ([INSTALL.md](INSTALL.md#data-volume)). The job "A server with coding-agent" checks the volume on every server change. On its Ubuntu 24.04 runner (x86_64, ext4), the first run with the volume measured:
+
+| | ext4 | XFS volume |
+|---|---|---|
+| copy of the coding-agent template, 3.0 GB of data | 4650 ms (`cp --reflink=never` on the runner's disk) | 8 ms (`cp --reflink=always` on the volume) |
+| `sp code`, a coding-agent sandbox, end to end | 5, 8 and 5 s in the last three runs on `main` | 2 s |
+
+These are single runs on shared CI machines, timed in whole seconds for `sp code`. Treat them as a direction, not a benchmark.
 
 ### Small files in gVisor
 
@@ -189,6 +202,24 @@ Data volume, not CPU, drives snapshot and fork latency:
 - **Store scans**: finding a sandbox's blobs scans the entire store, growing from 0.7 ms at 10 snapshots to 74 ms at 1000 on every destroy and fork.
 - **Serialized loads**: Firecracker serializes snapshot loads per node (`restoreMu`) for nested KVM even on bare metal, though file preparation runs in parallel.
 - **S3 parts**: the S3 backend reads 64 MiB parts into memory, hashes them, and uploads them sequentially (observed in code, not measured).
+
+A [wake ahead](API.md#wake) takes the wake out of the first call when the client knows a call is coming. `TestFirstCommandAfterAWakeAhead` (`internal/e2e`) measures it on the local runtime with a resume and a restore slowed to 300 ms, the order of a VM's, and 500 ms between the wake and the call for the model. Medians of 3 rounds, two runs on an Apple M1 Pro:
+
+| first call, ms | without | with a wake ahead |
+|---|---|---|
+| exec, paused for being idle, after `POST /wake` | 336–337 | 29–35 |
+| MCP `tools/call`, paused for being idle, after `initialize` | 334–337 | 15–25 |
+| exec, hibernated, after `POST /wake` | 344–346 | 10–35 |
+
+On real Firecracker, `scripts/test-server-perf.sh` measures `sp exec <id> -- true` on the server that `selfhost.sh` installed, with `POST /wake` sent 500 ms before. CI ran it on an x86_64 runner with 4 CPUs, 16 GB, and kernel 7.0.0-1020-azure. Medians of 3:
+
+| `sp exec true`, ms | without | with a wake ahead |
+|---|---|---|
+| running (the floor: mostly the SSH connection of `sp`) | 274 | |
+| paused for being idle | 296 | 276 |
+| hibernated | 394 | 276 |
+
+With a wake ahead, both come down to the floor: the wake had ended before the command arrived. The call keeps only what is left of the wake when it arrives, so a model slower than the wake hides it entirely. gVisor was not measured with it (🟡).
 
 ### Requests that do not touch the sandbox
 

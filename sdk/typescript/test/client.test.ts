@@ -419,6 +419,7 @@ describe("Sandbox resource calls", () => {
       }
       if (path.endsWith("/pause")) return json(sandboxJson({ state: "paused" }));
       if (path.endsWith("/resume")) return json(sandboxJson({ state: "running" }));
+      if (path.endsWith("/wake")) return new Response(null, { status: 202 });
       if (path.endsWith("/fork")) return json(sandboxJson({ id: "sbchild12345678901" }), 201);
       if (path.endsWith("/egress")) return new Response(null, { status: 204 });
       if (path.includes("/preview/")) return json({ url: "https://3000-sbabcdefghijklmnop.safepit.localhost:8080/" });
@@ -459,6 +460,9 @@ describe("Sandbox resource calls", () => {
     expect(sandbox.state).toBe("paused");
     await sandbox.resume();
     expect(sandbox.state).toBe("running");
+    expect(await sandbox.wake()).toBeUndefined();
+    expect(requests.at(-1)?.method).toBe("POST");
+    expect(requests.at(-1)?.url.pathname).toBe("/v1/sandboxes/sbabcdefghijklmnop/wake");
     const child = await sandbox.fork({ metadata: { branch: "b" } });
     expect(child.id).toBe("sbchild12345678901");
     expect(JSON.parse(decoder.decode(requests.find((r) => r.url.pathname.endsWith("/fork"))?.body))).toEqual({

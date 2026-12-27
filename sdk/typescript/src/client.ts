@@ -1256,6 +1256,23 @@ export class Sandbox {
     return this;
   }
 
+  /**
+   * Asks a paused or hibernated sandbox to start waking and returns before it
+   * is awake. Call it when a command for it is likely to come, for example as
+   * the model starts writing a tool call: the wake then overlaps the model.
+   * It is not activity: without a call after it, the sandbox pauses again
+   * after its usual idle time, and it is not woken this way again until a call
+   * comes.
+   */
+  async wake(options: RequestOptions = {}): Promise<void> {
+    await this.transport.requestVoid(
+      "POST",
+      `/v1/sandboxes/${encodeId(this.id)}/wake`,
+      { kind: "none" },
+      { signal: options.signal },
+    );
+  }
+
   async fork(options: ForkOptions = {}): Promise<Sandbox> {
     const body: Record<string, unknown> = {};
     if (options.metadata !== undefined) {

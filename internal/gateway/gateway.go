@@ -150,6 +150,10 @@ type Server struct {
 	heldChecks  map[string]bool            // nodes being checked
 	heldUnknown map[string]map[string]bool // sandboxes without a record already logged, by node
 
+	// The wakes ahead under way on this replica (wake.go), by node, sandbox
+	// and kind: clients that ask many times at once get one.
+	waking sync.Map
+
 	stop      chan struct{}
 	closeOnce sync.Once
 }
@@ -278,6 +282,7 @@ func (s *Server) routes() {
 	m.Handle("DELETE /v1/sandboxes/{id}", s.authed(s.handleDelete))
 	m.Handle("POST /v1/sandboxes/{id}/pause", s.authed(s.lifecycle("pause")))
 	m.Handle("POST /v1/sandboxes/{id}/resume", s.authed(s.lifecycle("resume")))
+	m.Handle("POST /v1/sandboxes/{id}/wake", s.authed(s.handleWake))
 	m.Handle("POST /v1/sandboxes/{id}/fork", s.authed(s.handleFork))
 	m.Handle("POST /v1/sandboxes/{id}/rebuild", s.authed(s.handleRebuild))
 	m.Handle("GET /v1/sandboxes/{id}/egress", s.authed(s.handleGetEgress))
