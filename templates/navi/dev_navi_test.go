@@ -327,7 +327,8 @@ func TestDevNaviKeepsAScreenForTheRunner(t *testing.T) {
 	stub := `#!/bin/sh
 echo "$*" >> "$FAKE_STATE/screens"
 echo "$$" > "$FAKE_STATE/screen.pid"
-exec sleep 60
+trap 'exit 0' TERM
+while true; do sleep 0.1; done
 `
 	if err := os.WriteFile(filepath.Join(f.bin, "Xvfb"), []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
@@ -353,6 +354,26 @@ exec sleep 60
 	}
 	if exec.Command("kill", "-0", pid).Run() == nil {
 		t.Error("the screen is still up after stop")
+	}
+
+	// Also the screen of a supervisor that had no time to stop it.
+	if out, err := f.run(t, map[string]string{"SAFEPIT_SANDBOX_ID": "sb-x"}, "start"); err != nil {
+		t.Fatalf("start again: %v: %s", err, out)
+	}
+	f.waitRead(t, screens, args+args+args)
+	supervisor := strings.TrimSpace(f.read(t, filepath.Join(f.home, ".navi", "supervisor.pid")))
+	runner := strings.TrimSpace(f.read(t, filepath.Join(f.home, ".navi", "runner.pid")))
+	if out, err := exec.Command("kill", "-KILL", supervisor, runner).CombinedOutput(); err != nil {
+		t.Fatalf("kill the supervisor: %v: %s", err, out)
+	}
+	if out, err := f.run(t, nil, "stop"); err != nil {
+		t.Fatalf("stop: %v: %s", err, out)
+	}
+	time.Sleep(1500 * time.Millisecond) // one that is kept up comes back after 1 s
+	pid = strings.TrimSpace(f.read(t, pidfile))
+	if exec.Command("kill", "-0", pid).Run() == nil {
+		t.Error("the screen of a killed supervisor is still up after stop")
+		_ = exec.Command("kill", "-KILL", pid).Run()
 	}
 }
 

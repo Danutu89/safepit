@@ -82,6 +82,13 @@ pid_alive() {
   [ -n "$p" ] && kill -0 "$p" 2>/dev/null
 }
 
+screen_args="-screen 0 1440x900x24 -nolisten tcp -noreset"
+
+# stop_stray_screen ends the screen of a supervisor that was killed.
+stop_stray_screen() {
+  pkill -u "$(id -u)" -f "Xvfb :1 $screen_args\$" 2>/dev/null || true
+}
+
 stop_runner() {
   local p i
   p="$(read_pid 2>/dev/null || true)"
@@ -96,6 +103,7 @@ stop_runner() {
       kill -KILL "$p" 2>/dev/null || true
     fi
   fi
+  stop_stray_screen
   rm -f "$pidfile"
 }
 
@@ -156,6 +164,7 @@ pair() {
 
 start_supervisor() {
   : >> "$logfile"
+  stop_stray_screen
   rm -f "$pidfile"
   if command -v setsid >/dev/null 2>&1; then
     env -u NAVI_PAIR_CODE setsid -f "$bash_bin" "$self" supervise >>"$logfile" 2>&1 </dev/null ||
@@ -173,13 +182,14 @@ start_supervisor() {
   die "the Navi runner did not start; see $logfile"
 }
 
-# keep_screen runs the virtual screen until it gets a TERM. It starts again one
-# that died: the runner keeps the DISPLAY it was started with.
+# keep_screen runs the virtual screen until it gets a TERM or the supervisor ($$)
+# is gone. It starts again one that died: the runner keeps its DISPLAY.
 keep_screen() {
   local x=""
   trap 'kill "$x" 2>/dev/null || true; wait "$x" 2>/dev/null || true; exit 0' TERM INT
-  while true; do
-    Xvfb "$DISPLAY" -screen 0 1440x900x24 -nolisten tcp -noreset >"$navi_dir/screen.log" 2>&1 &
+  while kill -0 "$$" 2>/dev/null; do
+    # shellcheck disable=SC2086 # one word for each
+    Xvfb "$DISPLAY" $screen_args >"$navi_dir/screen.log" 2>&1 &
     x=$!
     wait "$x" || true
     sleep 1 &
@@ -224,7 +234,7 @@ case "${1:-}" in
       # manager. SIGUSR2 is the runner's "restart once no turn runs".
       (
         bin="$(command -v navi-runner)"
-        while sleep 2; do
+        while sleep 2 && kill -0 "$$" 2>/dev/null; do
           if [ "$bin" -nt "$startfile" ]; then
             kill -USR2 "$child" 2>/dev/null || true
             exit 0
