@@ -203,6 +203,24 @@ Data volume, not CPU, drives snapshot and fork latency:
 - **Serialized loads**: Firecracker serializes snapshot loads per node (`restoreMu`) for nested KVM even on bare metal, though file preparation runs in parallel.
 - **S3 parts**: the S3 backend reads 64 MiB parts into memory, hashes them, and uploads them sequentially (observed in code, not measured).
 
+A [wake ahead](API.md#wake) takes the wake out of the first call when the client knows a call is coming. `TestFirstCommandAfterAWakeAhead` (`internal/e2e`) measures it on the local runtime with a resume and a restore slowed to 300 ms, the order of a VM's, and 500 ms between the wake and the call for the model. Medians of 3 rounds, two runs on an Apple M1 Pro:
+
+| first call, ms | without | with a wake ahead |
+|---|---|---|
+| exec, paused for being idle, after `POST /wake` | 336–337 | 29–35 |
+| MCP `tools/call`, paused for being idle, after `initialize` | 334–337 | 15–25 |
+| exec, hibernated, after `POST /wake` | 344–346 | 10–35 |
+
+On real Firecracker, `scripts/test-server-perf.sh` measures `sp exec <id> -- true` on the server that `selfhost.sh` installed, with `POST /wake` sent 500 ms before. CI ran it on an x86_64 runner with 4 CPUs, 16 GB, and kernel 7.0.0-1020-azure. Medians of 3:
+
+| `sp exec true`, ms | without | with a wake ahead |
+|---|---|---|
+| running (the floor: mostly the SSH connection of `sp`) | 274 | |
+| paused for being idle | 296 | 276 |
+| hibernated | 394 | 276 |
+
+With a wake ahead, both come down to the floor: the wake had ended before the command arrived. The call keeps only what is left of the wake when it arrives, so a model slower than the wake hides it entirely. gVisor was not measured with it (🟡).
+
 ### Requests that do not touch the sandbox
 
 `GET /v1/sandboxes/{id}` takes 0.2 ms, half spent preparing two SQL statements per call. Listing has no pagination and scans linearly (52 ms and 460,000 allocations for 10,000 sandboxes). The `sp join` tunnel adds no measurable latency over `--advertise-url`.

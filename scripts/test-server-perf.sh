@@ -29,6 +29,11 @@ title() { printf '\n== %s\n' "$*"; }
 note() { printf '%s\n' "$*" | tee -a "$OUT/summary"; }
 
 back() {
+  # The wake ahead section ran the server with short idle times.
+  if [ -f "$OUT/server.env" ]; then
+    sudo cp "$OUT/server.env" /etc/safepit/server.env
+    sudo systemctl restart safepit-server || true
+  fi
   sudo systemctl start safepit-server || true
   sudo rm -rf "$DATA/pb"
   git worktree remove --force "$OUT/base" 2>/dev/null || true
@@ -100,4 +105,65 @@ if [ -n "$BASE" ]; then
   note "against $BASE, what changed:"
   "$OUT/new" compare "$(files old)" "$(files new)" | tee -a "$OUT/summary"
 fi
+
+title "Wake ahead"
+# The first command to a sandbox that sleeps, without a wake ahead and with
+# POST /wake 500 ms before it, as a client sends it while the model writes the
+# command. The server runs with short idle times, once without hibernation and
+# once with it; back() puts its configuration back.
+ENVFILE=/etc/safepit/server.env
+sudo cp "$ENVFILE" "$OUT/server.env"
+URL="http://$(sudo sed -n 's/^SAFEPIT_LISTEN=//p' "$ENVFILE")"
+(umask 077 && printf 'Authorization: Bearer %s\n' "$(sudo cat /etc/safepit/api-key)" > "$OUT/auth")
+api() { curl -fsS -H @"$OUT/auth" -X "$1" "$URL$2"; } # <method> <path>
+serve() { # <sp server flags>
+  sudo sed "s|^SAFEPIT_EXTRA_ARGS=\(.*\)\$|SAFEPIT_EXTRA_ARGS=\1 $*|" "$OUT/server.env" | sudo tee "$ENVFILE" > /dev/null
+  sudo grep -q "^SAFEPIT_EXTRA_ARGS=.* $*\$" "$ENVFILE" || { echo "FAIL: $ENVFILE has no SAFEPIT_EXTRA_ARGS" >&2; exit 1; }
+  sudo systemctl restart safepit-server
+  n=0
+  until curl -fsS -o /dev/null "$URL/healthz"; do
+    n=$((n + 1)); [ "$n" -lt 120 ] || { echo "FAIL: the server did not come back with $*" >&2; exit 1; }
+    sleep 0.5
+  done
+}
+state() { api GET "/v1/sandboxes/$1" | sed -n 's/.*"state":"\([a-z]*\)".*/\1/p'; }
+asleep() { # <id> <state>: waits until the node put it there, at most 10 min
+  n=0
+  until [ "$(state "$1")" = "$2" ]; do
+    n=$((n + 1)); [ "$n" -lt 1200 ] || { echo "FAIL: $1 is not $2 after 10 min" >&2; exit 1; }
+    sleep 0.5
+  done
+}
+first() { # <id>: ms of `sp exec <id> -- true`
+  from=$(ms)
+  sp exec "$1" -- true || { echo "FAIL: sp exec $1" >&2; exit 1; }
+  echo $(($(ms) - from))
+}
+median() { tr ' ' '\n' | sed '/^$/d' | sort -n | sed -n 2p; } # of 3
+# No pipes below: an error in one would not stop the script.
+rounds() { # <id> <state> <wake>: the first command, 3 times
+  took=
+  for _ in 1 2 3; do
+    [ "$2" = running ] || asleep "$1" "$2" || exit 1
+    if [ "$3" = wake ]; then api POST "/v1/sandboxes/$1/wake" > /dev/null || { echo "FAIL: POST /wake" >&2; exit 1; }; fi
+    [ "$2" = running ] || sleep 0.5
+    t=$(first "$1") || exit 1
+    took="$took $t"
+  done
+  echo $took
+}
+serve --idle-timeout=2s --hibernate-after=0
+id=$(sp create)
+running=$(rounds "$id" running none)
+paused=$(rounds "$id" paused none)
+paused_wake=$(rounds "$id" paused wake)
+sp rm "$id" > /dev/null
+serve --idle-timeout=2s --hibernate-after=2s
+id=$(sp create)
+hibernated=$(rounds "$id" hibernated none)
+hibernated_wake=$(rounds "$id" hibernated wake)
+sp rm "$id" > /dev/null
+echo "running: $running; paused: $paused, after a wake: $paused_wake; hibernated: $hibernated, after a wake: $hibernated_wake"
+note "first sp exec true, median of 3, ms: running $(echo "$running" | median); paused $(echo "$paused" | median), $(echo "$paused_wake" | median) with a wake 500 ms before; hibernated $(echo "$hibernated" | median), $(echo "$hibernated_wake" | median) with a wake 500 ms before"
+
 echo "Firecracker on this machine: OK"

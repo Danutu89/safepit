@@ -146,6 +146,8 @@ type entry struct {
 	busyAt     atomic.Int64 // when the reaper last saw it work without a call
 	open       atomic.Int64 // proxied requests not over yet; raised with op held
 	pausedAt   time.Time
+	dozing     bool  // paused by the reaper, not by a client
+	aheadAt    int64 // when WakeAhead woke it, 0 once it was called; under op
 
 	// manifest is the snapshot of a hibernated sandbox, or of a paused one
 	// whose hibernation only has the runtime's Destroy left to do.
@@ -880,6 +882,7 @@ func (n *Node) Pause(ctx context.Context, id string) (*proto.NodeSandbox, error)
 	if err := n.pauseLocked(ctx, e); err != nil {
 		return nil, err
 	}
+	e.dozing = false
 	return n.view(e), nil
 }
 
@@ -1389,7 +1392,7 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 	now := time.Now()
 	switch e.state.get() {
 	case proto.StateRunning:
-		if d := n.pauseAfter(e); d == 0 || now.Sub(time.Unix(0, e.lastActive.Load())) < d {
+		if d := n.pauseAfter(e); d == 0 || now.Sub(time.Unix(0, max(e.lastActive.Load(), e.aheadAt))) < d {
 			return
 		}
 		// The guest doesn't count a request that is still on its way there.
@@ -1414,6 +1417,7 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 			n.log.Warn("auto-pause failed", "sandbox", e.id, "err", err)
 			return
 		}
+		e.dozing = true
 		n.log.Info("auto-paused", "sandbox", e.id)
 	case proto.StatePaused:
 		if !n.hibernates() || now.Sub(e.pausedAt) < n.cfg.HibernateAfter {
@@ -1525,6 +1529,10 @@ func (n *Node) Handler() http.Handler {
 		s, err := n.Resume(r.Context(), r.PathValue("id"))
 		n.reply(w, r, s, err)
 	})
+	mux.HandleFunc("POST /internal/v1/sandboxes/{id}/wake-ahead", func(w http.ResponseWriter, r *http.Request) {
+		s, err := n.WakeAhead(r.Context(), r.PathValue("id"), r.URL.Query().Get("asked") == "1")
+		n.reply(w, r, s, err)
+	})
 	mux.HandleFunc("POST /internal/v1/sandboxes/{id}/rebuild", func(w http.ResponseWriter, r *http.Request) {
 		var req proto.RebuildRequest
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
@@ -1629,6 +1637,7 @@ func (n *Node) acquireLocked(ctx context.Context, id string) (*entry, error) {
 		return nil, err
 	}
 	e.touch()
+	e.aheadAt = 0
 	return e, nil
 }
 
