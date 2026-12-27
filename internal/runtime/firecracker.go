@@ -378,8 +378,11 @@ func (f *Firecracker) bootArgs(name string, template bool) string {
 	if goruntime.GOARCH == "amd64" {
 		// Firecracker's keyboard controller is there for reboot=k, which writes to
 		// its port without a driver. It answers no question about a keyboard, and
-		// the kernel would wait half a second for that.
-		args += " pci=off i8042.noaux i8042.nomux i8042.dumbkbd"
+		// the kernel would wait half a second for that. Its virtio devices reach
+		// all of memory, so a VM over 4 GiB needs no 64 MiB of bounce buffers.
+		// These are Firecracker's own defaults, except 8250.nr_uarts=0: the serial
+		// port has the kernel's errors.
+		args += " pci=off i8042.noaux i8042.nomux i8042.dumbkbd swiotlb=noforce"
 	}
 	return args
 }

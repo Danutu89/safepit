@@ -6,8 +6,8 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -143,6 +143,18 @@ func TestRealFirecrackerLargeVMIsRestored(t *testing.T) {
 		} else if r.Stdout != want {
 			t.Fatalf("%s: %+v, want %q", id, r, want)
 		}
+		// The disk reads and writes that memory without bounce buffers (bootArgs).
+		r = realShell(t, guest, `
+			cp /dev/shm/a /root/a && sync && echo 3 > /proc/sys/vm/drop_caches && cmp /dev/shm/a /root/a && echo disk
+			rm -f /root/a /dev/shm/a /dev/shm/b
+			dmesg | grep -c 'software IO TLB: mapped'`)
+		want := "disk\n"
+		if goruntime.GOARCH == "amd64" {
+			want += "0\n"
+		}
+		if !strings.HasPrefix(r.Stdout, want) {
+			t.Fatalf("%s: %+v, want %q", id, r, want)
+		}
 		if err := f.Destroy(t.Context(), id); err != nil {
 			t.Fatal(err)
 		}
@@ -183,69 +195,5 @@ func TestRealFirecrackerRebootEndsTheVMM(t *testing.T) {
 	case <-done:
 	case <-ctx.Done():
 		t.Fatalf("the VMM still runs: %+v %v", r, err)
-	}
-}
-
-// TEMPORARY: what each argument costs, and how much memory which size needs.
-func TestRealFirecrackerProbe(t *testing.T) {
-	f := realFirecracker(t, Options{})
-	waitWarm(t, f)
-	rss := func(id string) int {
-		in, err := f.get(id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/smaps_rollup", in.proc.(*execProcess).cmd.Process.Pid))
-		_, rest, _ := strings.Cut(string(b), "\nRss:")
-		var kib int
-		fmt.Sscanf(rest, "%d kB", &kib)
-		return kib >> 10
-	}
-	for round := range 4 {
-		for i, v := range []struct{ name, args string }{
-			{"now", ""},
-			{"before", "i8042.noaux=0 i8042.nomux=0 i8042.dumbkbd=0"},
-			{"swiotlb", "swiotlb=noforce"},
-			{"uarts", "8250.nr_uarts=1"},
-			{"all", "swiotlb=noforce 8250.nr_uarts=1"},
-		} {
-			for _, mem := range []int{512, 8192} {
-				id := fmt.Sprintf("p%d-%d-%d", round, i, mem)
-				start := time.Now()
-				if _, err := f.boot(t.Context(), Spec{ID: id, Name: strings.TrimSpace("x " + v.args), VCPUs: 2, MemoryMiB: mem}, false); err != nil {
-					t.Fatal(err)
-				}
-				took := time.Since(start)
-				r := realShell(t, realFCGuest(t, f, id), `dmesg | sed -n 's/^\[ *\([0-9.]*\)\] Run .sbin.guest-agent.*/init \1/p'; dmesg | grep -iE 'software IO TLB|ttyS|AT Raw|i8042' | cut -c1-110; grep MemTotal /proc/meminfo`)
-				t.Logf("PROBE %s mem=%d boot=%dms rss=%dMiB %s", v.name, mem, took.Milliseconds(), rss(id), strings.ReplaceAll(r.Stdout, "\n", " | "))
-				if err := f.Destroy(t.Context(), id); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
-	}
-	for _, mem := range []int{2048, 8192, 16384, 32768, 49152} {
-		spec := Spec{VCPUs: 4, MemoryMiB: mem}
-		for i := range 5 {
-			spec.ID = fmt.Sprintf("s%d-%d", mem, i)
-			start := time.Now()
-			inst, err := f.Create(t.Context(), spec)
-			if err != nil {
-				t.Fatal(err)
-			}
-			took := time.Since(start)
-			t.Logf("PROBE size=%d restored=%t create=%dms rss=%dMiB", mem, inst.GuestTold, took.Milliseconds(), rss(spec.ID))
-			if err := f.Destroy(t.Context(), spec.ID); err != nil {
-				t.Fatal(err)
-			}
-			start = time.Now()
-			waitWarm(t, f)
-			if i == 0 {
-				key, _ := f.warmKey(spec)
-				var mem syscall.Stat_t
-				_ = syscall.Stat(filepath.Join(f.warmDir(), key, "snap.mem"), &mem)
-				t.Logf("PROBE size=%d snapshot took %dms, holds %d MiB, estimate %d", spec.MemoryMiB, time.Since(start).Milliseconds(), mem.Blocks>>11, warmMemory(spec)>>20)
-			}
-		}
 	}
 }
