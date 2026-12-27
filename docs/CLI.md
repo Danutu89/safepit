@@ -569,6 +569,7 @@ Extra or misplaced positional arguments fail without changing anything (the same
 | `sp secret set <name> \| ls \| rm <name>` | Manage host-side [secrets](#secrets) | [API.md](API.md#named-secrets) |
 | `sp token create \| ls \| revoke <id>` | Manage worker join tokens | [TOKENS.md](TOKENS.md) |
 | `sp node ls \| rotate <id> \| revoke <id>` | View, rotate, or revoke worker node tokens | [TOKENS.md](TOKENS.md) |
+| `sp node stop-sandboxes [--data-dir …]` | Stop the Firecracker VMs a stopped node left running for its next start | [ARCHITECTURE.md](ARCHITECTURE.md#running-firecracker-vms) |
 | `sp doctor [--json] [--runtime NAME]` | Read-only host check (`0` usable, `1` not usable, `2` usage) | [INSTALL.md](INSTALL.md#host-preparation-and-sp-doctor) |
 
 ### Limits of an API key

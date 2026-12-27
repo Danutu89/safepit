@@ -42,7 +42,8 @@ type fakeVMMCtl struct {
 	// newGuest, when set, makes the guest of each VMM.
 	newGuest func(*fakeVMM) http.Handler
 	// refuse, when set, picks the API calls that fail, by path.
-	refuse func(path string) bool
+	refuse  func(path string) bool
+	lastPID int
 }
 
 func (c *fakeVMMCtl) start(ctx context.Context, apiSock, dir string, args []string) (Process, error) {
@@ -58,6 +59,8 @@ func (c *fakeVMMCtl) start(ctx context.Context, apiSock, dir string, args []stri
 	v.srv = &http.Server{Handler: http.HandlerFunc(v.handleAPI)}
 	go v.srv.Serve(ln)
 	c.mu.Lock()
+	c.lastPID++
+	v.pidNum = 4000 + c.lastPID
 	c.vmms = append(c.vmms, v)
 	c.mu.Unlock()
 	return v, nil
@@ -89,7 +92,13 @@ type fakeVMM struct {
 	mux       *fakeMuxer
 	mu        sync.Mutex
 	dead      bool
+	paused    bool
+	pidNum    int // what /proc would say, see fakeProcs
 }
+
+func (v *fakeVMM) pid() int           { return v.pidNum }
+func (v *fakeVMM) consoleIno() uint64 { return uint64(7000 + v.pidNum) }
+func (v *fakeVMM) isDead() bool       { v.mu.Lock(); defer v.mu.Unlock(); return v.dead }
 
 // hostPath resolves a VMM path the way Firecracker does: relative paths are
 // relative to the VMM's working directory, and a jailed one has its chroot for /.
@@ -117,6 +126,20 @@ func (v *fakeVMM) handleAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case r.Method == "GET" && r.URL.Path == "/":
+		v.mu.Lock()
+		state := "Running"
+		if v.paused {
+			state = "Paused"
+		}
+		v.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"id":"x","state":%q,"vmm_version":"1.15.0","app_name":"Firecracker"}`, state)
+		return
+	case r.Method == "PATCH" && r.URL.Path == "/vm":
+		v.mu.Lock()
+		v.paused = body["state"] == "Paused"
+		v.mu.Unlock()
 	case r.Method == "PUT" && r.URL.Path == "/boot-source":
 		args, _ := body["boot_args"].(string)
 		v.mu.Lock()

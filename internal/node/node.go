@@ -156,6 +156,9 @@ type entry struct {
 	// recorded: the hibernation record on disk says all of the above, and
 	// another process can resume the sandbox.
 	recorded bool
+	// kept: a record says what another process needs to adopt its running or
+	// paused VM (see running_store.go).
+	kept bool
 
 	// Egress bytes counted by the processes before this one.
 	egressIn, egressOut int64
@@ -220,6 +223,7 @@ func New(cfg Config) *Node {
 		n.records = newHibernateStore(cfg.StateDir)
 		n.loadHibernated()
 	}
+	n.loadRunning()
 	return n
 }
 
@@ -437,7 +441,12 @@ func (n *Node) reserve(id string, policy *proto.EgressPolicy) (*entry, error) {
 const errClosing = publicError("node is shutting down")
 
 func (n *Node) newEntry(id string, policy *proto.EgressPolicy) *entry {
-	e := &entry{id: id, policy: policy, proxy: egress.New(id, policy)}
+	return n.newEntryWith(id, policy, egress.New(id, policy))
+}
+
+// newEntryWith is newEntry with the proxy given, which has policy.
+func (n *Node) newEntryWith(id string, policy *proto.EgressPolicy, proxy *egress.Proxy) *entry {
+	e := &entry{id: id, policy: policy, proxy: proxy}
 	e.vmID.Store(id)
 	e.proxy.Logger = n.log
 	e.proxy.RefuseHost = !n.cfg.EgressHostAccess && n.cfg.Runtime.Name() != "local"
@@ -468,6 +477,7 @@ func (n *Node) started(ctx context.Context, e *entry) (*proto.NodeSandbox, error
 	}
 	e.state.set(proto.StateRunning)
 	e.touch()
+	n.keep(e)
 	return n.view(e), nil
 }
 
@@ -820,6 +830,8 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 		ctx, cancel := detach(ctx)
 		defer cancel()
 		n.tellGuest(ctx, e)
+		e.state.set(proto.StateRunning)
+		n.keep(e)
 	default:
 		return publicError("sandbox is " + e.state.get())
 	}
@@ -1139,6 +1151,15 @@ func (n *Node) SetEgress(id string, p proto.EgressPolicy) error {
 			return fmt.Errorf("node: hibernation record: %w", err)
 		}
 	}
+	// The next process must not adopt the VM with the policy before.
+	if e.kept {
+		if err := n.saveRunning(e, &p, spec); err != nil {
+			if err := n.unkeep(e); err != nil {
+				return err
+			}
+			n.log.Warn("the sandbox will not outlive a restart of its node", "sandbox", e.id, "err", err)
+		}
+	}
 	e.policy, e.spec = &p, spec
 	e.proxy.SetPolicy(p)
 	if p.Intercepts() {
@@ -1210,6 +1231,9 @@ func (n *Node) destroyLocked(ctx context.Context, e *entry) error {
 	if _, err := n.aboutToRun(e); err != nil {
 		return err
 	}
+	if err := n.unkeep(e); err != nil {
+		return err
+	}
 	if e.state.get() != proto.StateHibernated || e.leftover {
 		if err := n.cfg.Runtime.Destroy(ctx, e.vm()); err != nil && !errors.Is(err, runtime.ErrNotFound) {
 			n.stuck(e)
@@ -1233,7 +1257,7 @@ func (n *Node) destroyLocked(ctx context.Context, e *entry) error {
 }
 
 // Close destroys every sandbox, except those that the next process can resume
-// (see Config.StateDir).
+// or adopt (see Config.StateDir).
 func (n *Node) Close() error {
 	n.mu.Lock()
 	n.closing = true
@@ -1264,6 +1288,9 @@ func (n *Node) closeOne(e *entry) error {
 	}
 	if left, err := n.leave(context.Background(), e); left {
 		return err
+	}
+	if n.leaveRunning(e) {
+		return nil
 	}
 	return n.destroyLocked(context.Background(), e)
 }
@@ -1384,6 +1411,9 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 			return
 		}
 		e.state.set(proto.StateHibernated)
+		if err := n.unkeep(e); err != nil {
+			n.log.Warn("hibernate: the running record is still there", "sandbox", e.id, "err", err)
+		}
 		n.log.Info("hibernated", "sandbox", e.id)
 	case proto.StateHibernated:
 		if err := n.clearLeftover(ctx, e); err != nil {

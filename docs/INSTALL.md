@@ -151,7 +151,7 @@ If you installed your own build, copy the new `make selfhost` directory and run 
 
 Upgrades keep `/etc/safepit/*.env`, `/etc/safepit/api-key`, and `/var/lib/safepit`.
 
-Restarting the service stops running sandboxes. If any sandboxes are running, the script asks before restarting. Without a terminal, it makes no changes unless you pass `--restart`. If no sandboxes are running, or all are hibernated, it restarts on its own. If API keys belong to more than one owner, it cannot check them all and asks first.
+On Firecracker with its jailer, restarting the service keeps running and paused sandboxes: the next start takes them back, with their processes and files ([details](ARCHITECTURE.md#running-firecracker-vms)). On gVisor, a restart stops them. The script does not tell the two apart yet: if any sandboxes are running, it asks before restarting. Without a terminal, it makes no changes unless you pass `--restart`. If no sandboxes are running, or all are hibernated, it restarts on its own. If API keys belong to more than one owner, it cannot check them all and asks first.
 
 Re-running with different flags does not overwrite existing config; the script prints the lines to edit in `/etc/safepit/server.env`. The one exception is adding `--tailscale` to a server installed without it, which updates the `localhost` addresses that `selfhost.sh` wrote.
 
@@ -362,7 +362,7 @@ Re-run the same `install.sh` command. It verifies `SHA256SUMS` before replacing 
 
 For `--join`, re-running keeps `node.env`, so you do not need a join token again. Edit `node.env` directly to switch gateways.
 
-`install.sh` never restarts running services on its own. Restarting `safepit-server` or `safepit-node` stops running and paused sandboxes on that host, and they show as `lost` in `sp ls` for up to 24 hours. Hibernated sandboxes survive restarts and resume on next use. After upgrading, the script prints the `systemctl restart` command to run when ready.
+`install.sh` never restarts running services on its own. Restarting `safepit-server` or `safepit-node` keeps hibernated sandboxes, which resume on next use. On Firecracker with its jailer it also keeps running and paused sandboxes. On gVisor or with `--no-jailer` it stops them, and they show as `lost` in `sp ls` for up to 24 hours. A stopped service leaves its Firecracker VMs running for its next start; `sudo sp node stop-sandboxes --data-dir /var/lib/safepit` stops them. After upgrading, the script prints the `systemctl restart` command to run when ready.
 
 ### Uninstalling
 
@@ -376,7 +376,7 @@ Or run it directly from your release URL (no `SAFEPIT_DOWNLOAD_URL` is needed if
 curl -fsSL "$SAFEPIT_DOWNLOAD_URL/install.sh" | sh -s -- --uninstall
 ```
 
-This stops and disables all Safepit services, including every `safepit-gateway@N` replica. It removes `safepit-server.service`, `safepit-node.service`, and `safepit-gateway@.service` from `/etc/systemd/system`, and deletes `/usr/local/bin/sp`. It keeps `/etc/safepit`, `/var/lib/safepit`, and `/var/lib/safepit-node` and prints their paths.
+This stops and disables all Safepit services, including every `safepit-gateway@N` replica, and stops the Firecracker VMs the stopped node left running (`sp node stop-sandboxes`). It removes `safepit-server.service`, `safepit-node.service`, and `safepit-gateway@.service` from `/etc/systemd/system`, and deletes `/usr/local/bin/sp`. It keeps `/etc/safepit`, `/var/lib/safepit`, and `/var/lib/safepit-node` and prints their paths.
 
 ## systemd units
 
@@ -402,7 +402,7 @@ Run worker nodes separately with `safepit-node.service` (`sp join`). Never run `
 
 ### Details
 
-- Process limits and shutdown: `Restart=on-failure`, `RestartSec=2s`, `LimitNOFILE=1048576`, `TasksMax=infinity`, `KillMode=mixed`, and `TimeoutStopSec=45s` (longer than `--shutdown-timeout=30s`).
+- Process limits and shutdown: `Restart=on-failure`, `RestartSec=2s`, `LimitNOFILE=1048576`, `TasksMax=infinity`, `KillMode=mixed`, and `TimeoutStopSec=45s` (longer than `--shutdown-timeout=30s`). `KillMode=mixed` sends `SIGTERM` to `sp` alone, then `SIGKILL` to what is left in the unit's cgroup. Jailed Firecracker VMMs live in cgroups of their own, so they keep running for the next start; `runsc` and VMMs without the jailer are in the unit's cgroup and end with it.
 - Secrets stay in the `0600` env files and never appear in `ExecStart`. `SAFEPIT_EXTRA_ARGS` is visible in `ps`.
 - Server and node units must run as root (do not add `User=`). `jailer` needs root for per-VM chroots, users, and cgroups, and `runsc` mounts a tmpfs per sandbox. Comments in each unit explain why `NoNewPrivileges`, `PrivateDevices`/`DevicePolicy`, `ProtectSystem`/`ProtectHome`, `ProtectControlGroups`/`ProtectKernelTunables`, and `SystemCallFilter`/`RestrictNamespaces`/`RestrictAddressFamilies` are left off. `safepit-gateway@.service` starts no sandboxes and could be confined, but that has not been tested yet.
 

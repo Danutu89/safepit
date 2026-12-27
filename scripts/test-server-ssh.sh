@@ -36,7 +36,6 @@ started=$(date +%s)
 id=$(sp code --timeout 20m)
 trap 'sp rm "$id" >/dev/null 2>&1 || true' EXIT
 echo "sandbox $id, after $(($(date +%s) - started)) s"
-sh scripts/test-reattach-probe.sh "$id"; exit 1 # TEMPORARY
 
 # As T3 Code connects.
 on() { ssh -o BatchMode=yes -o ConnectTimeout=10 "$id.safepit" "$@"; }
@@ -80,6 +79,9 @@ if on "$bare curl -fsS -m 10 https://example.com" >/dev/null 2>&1; then
   fail "without the proxy variables the sandbox reaches a host that is not on its list"
 fi
 
+# A restart of the server, clean or kill -9, keeps the sandboxes.
+sh scripts/test-server-restart.sh "$id"
+
 # A rebuild keeps the id, the files with their owner, and SSH; it drops the rest.
 on 'mkdir -p ~/kept && echo mine > ~/kept/f && chmod 0600 ~/kept/f && ln -s f ~/kept/link
   nohup sleep 1000 < /dev/null > /dev/null 2>&1 &'
@@ -95,3 +97,13 @@ sp rebuild -y "$id" || fail "a second sp rebuild"
 on 'cat ~/kept/f' | grep -qx mine || fail "a second rebuild did not keep the files"
 [ "$(sp ls -q | grep -cx "$id")" = 1 ] || fail "the sandbox is not listed once"
 echo "the short way: OK"
+
+# Stopped, the server leaves the VMs for its next start; sp node stop-sandboxes,
+# which an uninstall runs, stops them.
+data=$(sudo sed -n 's/^SAFEPIT_DATA_DIR=//p' /etc/safepit/server.env | tail -n 1)
+sudo systemctl stop safepit-server
+pgrep -x firecracker > /dev/null || fail "the stopped server left no VM for its next start"
+sudo /usr/local/bin/sp node stop-sandboxes --data-dir "${data:-/var/lib/safepit}" || fail "sp node stop-sandboxes"
+if pgrep -x firecracker; then fail "VMs still run after sp node stop-sandboxes"; fi
+sudo systemctl start safepit-server
+echo "stopping the sandboxes: OK"

@@ -1,0 +1,381 @@
+package runtime
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// A jailed VMM does not end with the node that started it: it lives in a
+// cgroup of its own, outside the node's systemd unit, and the guest's console
+// writes that nobody reads only fail. So a node that stops, crashes or is
+// upgraded can leave its VMs running, and the next one takes them back (Adopt)
+// instead of destroying them. The node keeps, encrypted, what tells it which
+// process each VMM is (Kept); everything in the jail belongs to the VMM, which
+// may have been broken into, so none of it is trusted for that.
+
+// ErrNotKept is a sandbox that can't outlive the node's process: one without
+// the jailer, or of another runtime.
+var ErrNotKept = errors.New("runtime: this sandbox can't outlive the node's process")
+
+// Kept is what the next process needs to take back a sandbox's VMM. The
+// process is the one with this PID, start time and executable, since this
+// boot of the machine, running as the sandbox's user in its cgroup.
+type Kept struct {
+	BootID    string `json:"boot_id"`
+	PID       int    `json:"pid"`
+	StartTime uint64 `json:"start_time"` // clock ticks after boot, /proc/PID/stat
+	ExeDev    uint64 `json:"exe_dev"`
+	ExeIno    uint64 `json:"exe_ino"`
+	// Console is the inode of the pipe on the VMM's stdout and stderr.
+	Console uint64 `json:"console"`
+	Slot    int    `json:"slot"`
+	// ExecName names the directory of its jail and its cgroup.
+	ExecName           string `json:"exec_name"`
+	FirecrackerVersion string `json:"firecracker_version,omitempty"`
+	OwnMemory          bool   `json:"own_memory,omitempty"`
+}
+
+// Keeper is implemented by runtimes whose sandboxes can outlive the node.
+type Keeper interface {
+	// Keep says what the next process needs to adopt the running or paused
+	// sandbox id, or ErrNotKept.
+	Keep(id string) (*Kept, error)
+	// Adopt takes back a sandbox that a previous process kept, as spec, and
+	// reports whether its VM is paused. When it fails the sandbox is a
+	// leftover that SweepLeftovers removes.
+	Adopt(ctx context.Context, spec Spec, k *Kept) (paused bool, err error)
+	// Release forgets a sandbox without stopping it, for the next process.
+	Release(id string)
+	// SweepLeftovers removes what previous processes left that was not
+	// adopted. Runtimes opened with Options.KeepRunning wait for it.
+	SweepLeftovers() error
+}
+
+// procInfo is what /proc says about a process.
+type procInfo struct {
+	StartTime      uint64
+	UID            int
+	Cgroup         string // in the cgroup v2 hierarchy: /<exec name>/<id>
+	ExeDev, ExeIno uint64
+	Console        uint64 // the pipe on its stdout; 0 when it is something else
+}
+
+// procSource looks at the processes of the machine. Tests replace it.
+type procSource interface {
+	bootID() (string, error)
+	inspect(pid int) (procInfo, error)
+	// attach returns a handle on a process that is not this one's child.
+	attach(pid int) (Process, error)
+	// openConsole opens for reading the pipe with this inode that the process
+	// has on its stdout.
+	openConsole(pid int, ino uint64) (*os.File, error)
+	// peer is the process that listens on a Unix socket.
+	peer(path string) (int, error)
+}
+
+func (f *Firecracker) procSrc() procSource {
+	if f.procs != nil {
+		return f.procs
+	}
+	return realProcs{}
+}
+
+// watchedVMM is a VMM whose process the node knows.
+type watchedVMM interface {
+	Process
+	pid() int
+	exited() <-chan struct{}
+}
+
+// leftover is the jail of a VMM of a previous process, until it is adopted or
+// swept.
+type leftover struct {
+	cgroup, dir string
+}
+
+// fcInstanceInfo is Firecracker's GET /.
+type fcInstanceInfo struct {
+	State      string `json:"state"`
+	VMMVersion string `json:"vmm_version"`
+}
+
+// Keep implements Keeper.
+func (f *Firecracker) Keep(id string) (*Kept, error) {
+	in, err := f.get(id)
+	if err != nil {
+		return nil, err
+	}
+	p, ok := in.proc.(interface{ pid() int })
+	if !in.layout.jailed || !ok {
+		return nil, ErrNotKept
+	}
+	ps := f.procSrc()
+	boot, err := ps.bootID()
+	if err != nil {
+		return nil, fmt.Errorf("runtime/firecracker: %w", err)
+	}
+	info, err := ps.inspect(p.pid())
+	if err != nil {
+		return nil, fmt.Errorf("runtime/firecracker: the VMM of %s: %w", id, err)
+	}
+	f.mu.Lock()
+	slot := f.slots[id]
+	f.mu.Unlock()
+	k := &Kept{
+		BootID: boot, PID: p.pid(), StartTime: info.StartTime, ExeDev: info.ExeDev, ExeIno: info.ExeIno,
+		Console: in.console, Slot: slot, ExecName: filepath.Base(f.Binary),
+		FirecrackerVersion: in.version(f), OwnMemory: in.ownMemory,
+	}
+	if err := f.isVMM(id, k, info); err != nil {
+		return nil, fmt.Errorf("runtime/firecracker: %w", err)
+	}
+	return k, nil
+}
+
+// isVMM checks that info is the process that k says, as the VMM of id.
+func (f *Firecracker) isVMM(id string, k *Kept, info procInfo) error {
+	switch {
+	case info.StartTime != k.StartTime:
+		return errors.New("its process ended, and another one has its PID")
+	case info.ExeDev != k.ExeDev || info.ExeIno != k.ExeIno:
+		return errors.New("its process runs another program")
+	case info.UID != f.JailerUID+k.Slot:
+		return fmt.Errorf("its process runs as user %d, not %d", info.UID, f.JailerUID+k.Slot)
+	case info.Cgroup != "/"+k.ExecName+"/"+id:
+		return fmt.Errorf("its process is in the cgroup %q", info.Cgroup)
+	case info.Console == 0 || info.Console != k.Console:
+		return errors.New("its console is not the pipe the node gave it")
+	}
+	return nil
+}
+
+// Adopt implements Keeper.
+func (f *Firecracker) Adopt(ctx context.Context, spec Spec, k *Kept) (paused bool, err error) {
+	switch {
+	case k == nil:
+		return false, errors.New("runtime/firecracker: nothing says which process the VMM is")
+	case f.Jailer == "":
+		return false, fmt.Errorf("%w: this node runs Firecracker without its jailer", ErrNotKept)
+	case k.ExecName != filepath.Base(f.Binary):
+		return false, fmt.Errorf("runtime/firecracker: its VMM is %q, and this node runs %q", k.ExecName, filepath.Base(f.Binary))
+	}
+	if err := checkID(spec.ID); err != nil {
+		return false, fmt.Errorf("runtime/firecracker: %w", err)
+	}
+	ps := f.procSrc()
+	boot, err := ps.bootID()
+	if err != nil {
+		return false, fmt.Errorf("runtime/firecracker: %w", err)
+	}
+	if boot != k.BootID {
+		return false, errors.New("runtime/firecracker: the machine restarted since: its VM is gone")
+	}
+	f.mu.Lock()
+	left, ok := f.leftovers[spec.ID]
+	if ok && f.slots[spec.ID] != k.Slot {
+		ok = false
+	}
+	f.mu.Unlock()
+	if !ok {
+		return false, errors.New("runtime/firecracker: no VMM of a previous process is left for it")
+	}
+
+	// The handle first: once it is there the PID can't go to another process.
+	proc, err := ps.attach(k.PID)
+	if err != nil {
+		return false, fmt.Errorf("runtime/firecracker: its VMM: %w", err)
+	}
+	// Not killed when something is wrong: it may be a process that only has
+	// the PID now. A VMM that stays a leftover goes with its cgroup.
+	fail := func(err error) (bool, error) {
+		if c, ok := proc.(io.Closer); ok {
+			c.Close()
+		}
+		return false, fmt.Errorf("runtime/firecracker: its VMM: %w", err)
+	}
+	info, err := ps.inspect(k.PID)
+	if err != nil {
+		return fail(err)
+	}
+	if err := f.isVMM(spec.ID, k, info); err != nil {
+		return fail(err)
+	}
+	l := f.layout(spec.ID)
+	for _, sock := range []string{l.apiSock, l.hostPath("v.sock")} {
+		pid, err := ps.peer(sock)
+		if err != nil {
+			return fail(err)
+		}
+		if pid != k.PID {
+			return fail(fmt.Errorf("%s is not its socket", filepath.Base(sock)))
+		}
+	}
+	console, err := ps.openConsole(k.PID, k.Console)
+	if err != nil {
+		return fail(fmt.Errorf("console: %w", err))
+	}
+	api := newFCClient(l.apiSock)
+	defer api.close()
+	actx, cancel := context.WithTimeout(ctx, fcAPITimeout)
+	defer cancel()
+	var vm fcInstanceInfo
+	if err := api.do(actx, "GET", "/", nil, &vm); err != nil {
+		console.Close()
+		return fail(err)
+	}
+	switch vm.State {
+	case "Paused":
+		paused = true
+	case "Running":
+	default:
+		console.Close()
+		return fail(fmt.Errorf("its VM is %q", vm.State))
+	}
+
+	in := &fcInst{id: spec.ID, spec: spec, layout: l, proc: proc, started: time.Now(), paused: paused,
+		ownMemory: k.OwnMemory, console: k.Console}
+	in.vmmVersion = cmp.Or(k.FirecrackerVersion, f.FirecrackerVersion)
+	if vm.VMMVersion != "" {
+		in.vmmVersion = "Firecracker v" + strings.TrimPrefix(vm.VMMVersion, "v")
+	}
+	if p, ok := proc.(interface{ readConsole(*os.File) }); ok {
+		p.readConsole(console)
+	} else {
+		console.Close()
+	}
+	// What a node killed in the middle of a snapshot left behind: the files,
+	// and the room it made for them in the memory limit.
+	removeSnapshot(l)
+	_ = os.Remove(l.hostPath("mem.sock"))
+	if err := writeLimit(filepath.Join(left.cgroup, "memory.max"), effectiveMemoryLimitBytes(spec)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fail(fmt.Errorf("memory limit: %w", err))
+	}
+	f.mu.Lock()
+	delete(f.leftovers, spec.ID)
+	if f.insts == nil {
+		f.insts = map[string]*fcInst{}
+	}
+	f.insts[spec.ID] = in
+	f.mu.Unlock()
+	return paused, nil
+}
+
+// writeLimit writes a cgroup file that the node made, through the jailer.
+func writeLimit(path string, v int64) error {
+	fh, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0)
+	if err != nil {
+		return err
+	}
+	_, err = fh.WriteString(strconv.FormatInt(v, 10))
+	return errors.Join(err, fh.Close())
+}
+
+// Release implements Keeper.
+func (f *Firecracker) Release(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.insts, id)
+	delete(f.slots, id)
+}
+
+// holdLeftovers is sweep for a node that may adopt what the one before left:
+// the jails of the current Firecracker stay, with their slots, until Adopt
+// or SweepLeftovers. A jail's root is its VMM's, which can't give it away.
+func (f *Firecracker) holdLeftovers(proc string) error {
+	names, err := leftovers(f.DataDir)
+	if err != nil {
+		return err
+	}
+	exec := filepath.Base(f.Binary)
+	var sweep []string
+	for _, name := range names {
+		dir := filepath.Join(f.DataDir, name)
+		jails, err := filepath.Glob(filepath.Join(dir, "*", "root"))
+		if err != nil {
+			return err
+		}
+		if name != exec || len(jails) == 0 {
+			sweep = append(sweep, name)
+			continue
+		}
+		for _, jail := range jails {
+			id := filepath.Base(filepath.Dir(jail))
+			left := leftover{cgroup: filepath.Join(f.cgroupRoot(), name, id), dir: filepath.Dir(jail)}
+			st, err := os.Lstat(jail)
+			slot := -1
+			if sys, ok := st.Sys().(*syscall.Stat_t); err == nil && ok && st.IsDir() {
+				slot = int(sys.Uid) - f.JailerUID
+			}
+			if !f.holdSlot(id, slot, left) {
+				if err := removeJail(left); err != nil {
+					return fmt.Errorf("runtime/firecracker: sandbox %s of a previous node: %w", id, err)
+				}
+			}
+		}
+	}
+	return f.sweepNames(proc, sweep)
+}
+
+// holdSlot reserves id and its slot for a leftover; false when either is
+// taken or not one.
+func (f *Firecracker) holdSlot(id string, slot int, left leftover) bool {
+	if checkID(id) != nil || slot < 0 || slot >= 1<<20 {
+		return false
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.slots[id]; ok {
+		return false
+	}
+	for _, n := range f.slots {
+		if n == slot {
+			return false
+		}
+	}
+	if f.slots == nil {
+		f.slots = map[string]int{}
+	}
+	if f.leftovers == nil {
+		f.leftovers = map[string]leftover{}
+	}
+	f.slots[id], f.leftovers[id] = slot, left
+	return true
+}
+
+// SweepLeftovers implements Keeper.
+func (f *Firecracker) SweepLeftovers() error {
+	f.mu.Lock()
+	left := f.leftovers
+	f.leftovers = nil
+	f.mu.Unlock()
+	var errs []error
+	for id, l := range left {
+		if err := removeJail(l); err != nil {
+			errs = append(errs, fmt.Errorf("runtime/firecracker: sandbox %s of a previous node: %w", id, err))
+			continue
+		}
+		f.mu.Lock()
+		delete(f.slots, id)
+		f.mu.Unlock()
+	}
+	return errors.Join(errs...)
+}
+
+// removeJail kills a jailed VMM and deletes its files.
+func removeJail(l leftover) error {
+	if err := removeCgroup(l.cgroup); err != nil {
+		return err
+	}
+	return os.RemoveAll(l.dir)
+}
+
+var _ Keeper = (*Firecracker)(nil)

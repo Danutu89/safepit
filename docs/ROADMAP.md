@@ -97,6 +97,7 @@ MCP tools on `/mcp/{id}` are `exec`, `read_file`, `write_file`, `list_files`, an
 | ✅ | Outbound worker tunnel, heartbeats, auto re-registration, direct mode (`--advertise-url`) | Full e2e suite |
 | 🟡 | Lost sandbox detection (`lost` state, quota freed, reaped after 24 h) | `local` runtime only |
 | 🟡 | Unexpected exit reasons (`state_reason` for OOM kills and guest shutdowns) | OOM on real arm64 gVisor; shutdown on `local` and fake Firecracker VMM |
+| 🟡 | Running and paused Firecracker sandboxes (jailer) surviving node restarts (clean and `kill -9`) | Real Firecracker with the jailer under systemd in CI (`scripts/test-server-restart.sh`); crashes mid-step and records of other versions on fake runtimes; an upgrade across Safepit or Firecracker versions not yet |
 | 🟡 | Hibernated sandboxes surviving node restarts (clean and `kill -9`) | Gateway+node on `local`; node-alone on real gVisor and emulated arm64 Firecracker; mid-step crashes on fake runtime |
 | 🟡 | k3s manifests (`deploy/k3s/` gateway Deployment and tainted node DaemonSet) | Schema check + plain containers (Postgres 17, `local`); never applied to k3s; no Firecracker node image |
 | 🟡 | TLS (`--tls=auto`, `acme`, `files`, `off`) with hot reload | Cert files over real TLS; ACME never run against real ACME server; wildcard preview needs file (no DNS-01) |
