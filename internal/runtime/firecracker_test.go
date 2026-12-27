@@ -167,6 +167,9 @@ func (v *fakeVMM) handleAPI(w http.ResponseWriter, r *http.Request) {
 		v.mu.Unlock()
 		if ov, ok := body["vsock_override"].(map[string]any); ok {
 			if uds, ok := ov["uds_path"].(string); ok {
+				v.mu.Lock()
+				v.vsockPath = uds
+				v.mu.Unlock()
 				v.startMuxer(uds)
 			}
 		}
@@ -391,14 +394,63 @@ func assertCalls(t *testing.T, got []apiCall, want []wantCall) {
 	}
 }
 
+// The path of a Unix socket has at most 103 bytes on macOS and 107 on Linux.
+const maxSocketPath = 103
+
+// longestSocket is the longest path of a socket that a test makes in a
+// shortTempDir: a ready VM with the jailer.
+const longestSocket = "/vms/firecracker/ready-0123456789abcdef/root/v.sock_10001"
+
+// shortTempDir is a directory with room for the sockets of any VM. That is not
+// always in $TMPDIR: on macOS it alone takes about 50 bytes.
 func shortTempDir(t *testing.T, prefix string) string {
 	t.Helper()
-	d, err := os.MkdirTemp("", prefix)
+	parent := os.TempDir()
+	const random = 10 // the most digits that MkdirTemp adds
+	if len(filepath.Join(parent, prefix))+random+len(longestSocket) > maxSocketPath {
+		parent = "/tmp"
+	}
+	d, err := os.MkdirTemp(parent, prefix)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(d) })
 	return d
+}
+
+// However long $TMPDIR is, the sockets of every VM fit, by the shorter limit of
+// macOS too.
+func TestShortTempDirHasRoomForSockets(t *testing.T) {
+	long := filepath.Join(t.TempDir(), strings.Repeat("d", maxSocketPath))
+	if err := os.Mkdir(long, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", long)
+	jailed, _, _ := jailedFake(t)
+	plain, _ := fakeFirecracker(t)
+	for _, f := range []*Firecracker{jailed, plain} {
+		for _, vm := range []string{"ready-0123456789abcdef", "template-0123456789ab"} {
+			l := f.layoutOf(vm)
+			if err := os.MkdirAll(l.dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"api.sock", "v.sock_10001"} {
+				path := l.hostPath(name)
+				if len(path) > maxSocketPath {
+					t.Errorf("%s has %d bytes, more than %d", path, len(path), maxSocketPath)
+				}
+				if in := strings.TrimPrefix(path, filepath.Dir(f.DataDir)); len(in) > len(longestSocket) {
+					t.Errorf("%s is longer than longestSocket", in)
+				}
+				ln, err := net.Listen("unix", path)
+				if err != nil {
+					t.Error(err)
+					continue
+				}
+				ln.Close()
+			}
+		}
+	}
 }
 
 func TestFirecrackerLifecycle(t *testing.T) {

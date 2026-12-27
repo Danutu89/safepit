@@ -35,6 +35,10 @@ type Options struct {
 	// Restores is how many snapshots Firecracker loads at once; 0 is what is
 	// safe on this machine: one where it is a VM or may be one, else a few.
 	Restores int
+	// ReadyVMs is how many VMs Firecracker keeps restored ahead of time (see
+	// ready.go), and ReadyMemoryMiB what they may hold together; 0 is none, and
+	// DefaultReadyMemoryMiB.
+	ReadyVMs, ReadyMemoryMiB int
 	// KeepRunning leaves the jailed VMs of a previous process running, for
 	// the node to adopt (Keeper) and then sweep what is left. Without it,
 	// Open removes them all.
@@ -90,6 +94,9 @@ func open(pref, dataDir string, opts Options, m machine) (Runtime, error) {
 			if err := rt.openWarm(); err != nil {
 				rt.lock.Close()
 				return nil, err
+			}
+			if opts.ReadyVMs > 0 {
+				rt.openReady(opts.ReadyVMs, opts.ReadyMemoryMiB)
 			}
 		}
 	case *GVisor:

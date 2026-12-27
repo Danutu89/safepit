@@ -29,11 +29,15 @@ func TestNegativeFlagsAreRefused(t *testing.T) {
 		{server, "--shutdown-timeout=-1s"},
 		{server, "--boot-timeout=-1s"},
 		{server, "--restore-concurrency=-1"},
+		{server, "--ready-vms=-1"},
+		{server, "--ready-vms-memory=-1"},
 		{join, "--capacity=-1"},
 		{join, "--idle-timeout=-1s"},
 		{join, "--hibernate-after=-1s"},
 		{join, "--boot-timeout=-1s"},
 		{join, "--restore-concurrency=-1"},
+		{join, "--ready-vms=-1"},
+		{join, "--ready-vms-memory=-1"},
 	} {
 		t.Run(tc.cmd[0]+" "+tc.flag, func(t *testing.T) {
 			t.Parallel()

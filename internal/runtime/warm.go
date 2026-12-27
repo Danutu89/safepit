@@ -96,6 +96,7 @@ type fcTemplate struct {
 	failures int
 	waiting  bool     // for room on the machine, which was logged
 	disks    []string // ready ones, disks.go
+	shape    *Spec    // what it is for; nil until this node was asked for it
 }
 
 func (f *Firecracker) warmDir() string { return filepath.Join(f.DataDir, warmDirName) }
@@ -207,6 +208,8 @@ func (f *Firecracker) useWarm(spec Spec) (dir string, release func(failed bool))
 	}
 	t.asked++
 	t.used = time.Now()
+	shape := spec.shape()
+	t.shape = &shape
 	if !t.ready {
 		w.mu.Unlock()
 		return "", nil
@@ -265,6 +268,10 @@ func (f *Firecracker) buildWarm(key string, spec Spec) {
 	if t == nil {
 		t = &fcTemplate{}
 		w.templates[key] = t
+	}
+	if t.shape == nil {
+		shape := spec.shape()
+		t.shape = &shape
 	}
 	if w.building || w.closed || t.ready || t.failures >= maxWarmFailures {
 		return
@@ -415,8 +422,8 @@ func (f *Firecracker) makeWarm(ctx context.Context, dir string, spec Spec) (err 
 		return err
 	}
 	// Only the shape of a spec: no environment and no CA, whoever asked.
-	spec = Spec{ID: "template-" + hex.EncodeToString(suffix[:]), Template: spec.Template,
-		VCPUs: spec.VCPUs, MemoryMiB: spec.MemoryMiB, DiskMiB: spec.DiskMiB}
+	spec = spec.shape()
+	spec.ID = "template-" + hex.EncodeToString(suffix[:])
 	if _, err := f.boot(ctx, spec, true); err != nil {
 		return err
 	}
@@ -537,6 +544,17 @@ func keepFile(src, dst string) error {
 
 // createWarm makes a sandbox from a template snapshot.
 func (f *Firecracker) createWarm(ctx context.Context, spec Spec, dir string) (*Instance, error) {
+	inst, err := f.restoreTemplate(ctx, spec, dir, func(ctx context.Context) error { return f.identify(ctx, spec) })
+	if err != nil {
+		return nil, err
+	}
+	inst.GuestTold = true
+	return inst, nil
+}
+
+// restoreTemplate restores a VM from a template snapshot. last ends it, once the
+// guest answers: until it gets an identity, the VM is nobody's.
+func (f *Firecracker) restoreTemplate(ctx context.Context, spec Spec, dir string, last func(context.Context) error) (*Instance, error) {
 	// The disk is copied while the VMM starts and loads the rest.
 	var disk chan error
 	defer func() {
@@ -581,18 +599,13 @@ func (f *Firecracker) createWarm(ctx context.Context, spec Spec, dir string) (*I
 		return nil
 	})
 	defer loaded()
-	inst, err := f.launch(ctx, spec, prepare, configure, func(ctx context.Context) error {
+	return f.launch(ctx, spec, prepare, configure, func(ctx context.Context) error {
 		if err := f.waitGuest(ctx, spec.ID); err != nil {
 			return err
 		}
 		loaded()
-		return f.identify(ctx, spec)
+		return last(ctx)
 	})
-	if err != nil {
-		return nil, err
-	}
-	inst.GuestTold = true
-	return inst, nil
 }
 
 // newFile makes a file of a sandbox, as large as src and empty, so that the VMM

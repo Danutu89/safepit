@@ -181,6 +181,8 @@ type commonFlags struct {
 	noSnapshots *bool
 	bootTimeout *time.Duration
 	restores    *int
+	readyVMs    *int
+	readyMemory *int
 	dataDir     *string
 	idle        *time.Duration
 	hibernate   *time.Duration
@@ -208,6 +210,8 @@ func addNodeFlags(fs *flag.FlagSet, c *commonFlags) {
 	c.noSnapshots = fs.Bool("no-template-snapshots", false, "boot every microVM instead of restoring a snapshot of its template (Firecracker)")
 	c.bootTimeout = fs.Duration("boot-timeout", runtime.DefaultBootTimeout, "how long a starting microVM may take to answer; raise it on a machine that starts many at once")
 	c.restores = fs.Int("restore-concurrency", 0, "snapshots Firecracker loads at once (0 = 1 where the machine is or may be a VM, else a few)")
+	c.readyVMs = fs.Int("ready-vms", 0, "microVMs to keep restored ahead of time, so that a create takes one instead of waiting for a restore; they use memory (Firecracker; 0 = none)")
+	c.readyMemory = fs.Int("ready-vms-memory", 0, fmt.Sprintf("MiB of memory all VMs of --ready-vms may take together (0 = the default, %d)", runtime.DefaultReadyMemoryMiB))
 	c.egressPriv = fs.Bool("egress-allow-private", false, "let the sandboxes on this machine reach private addresses (10.0.0.0/8, 192.168.0.0/16...) when their egress policy doesn't say block_private")
 	c.dataDir = fs.String("data-dir", defaultDataDir(), "state, snapshots and sandboxes")
 	c.idle = fs.Duration("idle-timeout", 5*time.Minute, "auto-pause after this long idle (0 = never)")
@@ -342,6 +346,8 @@ func cmdServer(args []string) error {
 		NoTemplateSnapshots:  *c.noSnapshots,
 		BootTimeout:          *c.bootTimeout,
 		RestoreConcurrency:   *c.restores,
+		ReadyVMs:             *c.readyVMs,
+		ReadyVMsMemory:       *c.readyMemory,
 		JoinToken:            *c.joinToken,
 		JoinTokenTTL:         *joinTokenTTL,
 		NodeTokenTTL:         *nodeTokenTTL,
@@ -487,6 +493,8 @@ func cmdJoin(args []string) error {
 		NoTemplateSnapshots: *c.noSnapshots,
 		BootTimeout:         *c.bootTimeout,
 		RestoreConcurrency:  *c.restores,
+		ReadyVMs:            *c.readyVMs,
+		ReadyVMsMemory:      *c.readyMemory,
 		EgressAllowPrivate:  *c.egressPriv,
 		GatewayURL:          url,
 		JoinToken:           *c.joinToken,

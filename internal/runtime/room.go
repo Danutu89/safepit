@@ -23,8 +23,15 @@ type Roomer interface {
 	Room() (Room, error)
 }
 
-// Room implements Roomer.
-func (f *Firecracker) Room() (Room, error) { return roomIn(f.DataDir) }
+// Room implements Roomer. The memory of ready VMs counts as free: they go when a
+// sandbox needs it.
+func (f *Firecracker) Room() (Room, error) {
+	room, err := roomIn(f.DataDir)
+	if room.MemoryBytes >= 0 {
+		room.MemoryBytes += f.ready.heldMemory()
+	}
+	return room, err
+}
 
 // Room implements Roomer.
 func (g *GVisor) Room() (Room, error) { return roomIn(g.DataDir) }

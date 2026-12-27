@@ -26,9 +26,9 @@ func (s *putCounter) Put(ctx context.Context, key string, r io.Reader) (int64, e
 	return n, err
 }
 
-func newPutCounter(t *testing.T) *putCounter {
+func newPutCounter(t *testing.T, dir string) *putCounter {
 	t.Helper()
-	d, err := snapshot.NewDisk(t.TempDir())
+	d, err := snapshot.NewDisk(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func TestGVisorProcessBudget(t *testing.T) {
 		TemplatesDir: filepath.Join(base, "templates"),
 		Run:          runner.run,
 	}
-	ctx, st := t.Context(), newPutCounter(t)
+	ctx, st := t.Context(), newPutCounter(t, filepath.Join(base, "snapshots"))
 	var m *snapshot.Manifest
 	for _, op := range []struct {
 		name   string
@@ -92,7 +92,8 @@ func TestFirecrackerBudget(t *testing.T) {
 	}
 	var asked atomic.Int64
 	ctl.guest = http.HandlerFunc(func(http.ResponseWriter, *http.Request) { asked.Add(1) })
-	ctx, st := t.Context(), newPutCounter(t)
+	// Beside the VMs: a hibernation makes no copy only on one file system.
+	ctx, st := t.Context(), newPutCounter(t, filepath.Join(filepath.Dir(f.DataDir), "snapshots"))
 	var m *snapshot.Manifest
 	for _, op := range []struct {
 		name       string
