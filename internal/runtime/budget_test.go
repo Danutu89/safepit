@@ -114,6 +114,15 @@ func TestFirecrackerBudget(t *testing.T) {
 			_, err := f.Fork(ctx, "sb1", Spec{ID: "sb3", Template: "base", DiskMiB: disk}, func() {})
 			return err
 		}},
+		// Pause and snapshot; the store takes the files the VMM wrote and the
+		// disk without a copy, and only the manifest is written.
+		{"hibernate", 3, 0, 1, 1024, func() (err error) { m, err = f.Hibernate(ctx, "sb1", st, "hibernate/"); return err }},
+		{"destroy", 0, 0, 0, 0, func() error { return f.Destroy(ctx, "sb1") }},
+		// Load, then resume once the load went well; the disk is taken back.
+		{"wake", 2, 1, 0, 0, func() error {
+			_, err := f.Wake(ctx, Spec{ID: "sb1", Template: "base", DiskMiB: disk}, st, m)
+			return err
+		}},
 		{"destroy", 0, 0, 0, 0, func() error { return f.Destroy(ctx, "sb1") }},
 	} {
 		ctl.takeCalls()

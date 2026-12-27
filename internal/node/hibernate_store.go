@@ -164,7 +164,8 @@ func (s *hibernateStore) key(create bool) ([]byte, error) {
 		if _, err := rand.Read(k); err != nil {
 			return nil, err
 		}
-		if err := writeDurable(s.keyPath, []byte(hex.EncodeToString(k)+"\n"), os.Link); err != nil {
+		// Another record being saved may have made one meanwhile: that one.
+		if err := writeDurable(s.keyPath, []byte(hex.EncodeToString(k)+"\n"), os.Link); err != nil && !errors.Is(err, fs.ErrExist) {
 			return nil, err
 		}
 		b, err = os.ReadFile(s.keyPath)

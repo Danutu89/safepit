@@ -446,7 +446,7 @@ func TestFirecrackerLifecycle(t *testing.T) {
 	}
 	wantBoot := "console=ttyS0 quiet reboot=k panic=1 init=/sbin/guest-agent safepit.hostname=sb1 safepit.resize=1"
 	if goruntime.GOARCH == "amd64" {
-		wantBoot += " pci=off"
+		wantBoot += " pci=off i8042.noaux i8042.nomux i8042.dumbkbd swiotlb=noforce"
 	}
 	assertCalls(t, ctl.takeCalls(), []wantCall{
 		{"PUT", "/machine-config", fcMachineConfig{VCPUCount: 2, MemSizeMiB: 512, CPUTemplate: "T2"}},

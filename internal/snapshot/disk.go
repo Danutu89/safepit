@@ -52,6 +52,43 @@ func (d *Disk) Put(ctx context.Context, key string, r io.Reader) (int64, error) 
 	return writeAtomic(p, putTmp+"*", r)
 }
 
+// Linker is implemented by stores that keep blobs as files on the node's own
+// disk and can take a file there without copying it.
+type Linker interface {
+	LocalPather
+	// Link makes key name the file at path: the blob is that file from then
+	// on, not a copy. On another file system it fails with an error wrapping
+	// syscall.EXDEV. Whoever links a file sees that nothing else writes it.
+	Link(key, path string) error
+}
+
+var _ Linker = (*Disk)(nil)
+
+// Link implements Linker. The blob is replaced at once, as with Put.
+func (d *Disk) Link(key, path string) error {
+	dst, err := d.path(key)
+	if err != nil {
+		return err
+	}
+	dirMu.Lock()
+	defer dirMu.Unlock()
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return err
+	}
+	tmp := filepath.Join(filepath.Dir(dst), putTmp+"link-"+filepath.Base(dst))
+	_ = os.Remove(tmp)
+	if err := os.Link(path, tmp); err != nil {
+		return err
+	}
+	err = os.Rename(tmp, dst)
+	// A rename between two names of one file does nothing: the key named it
+	// already, and only the temporary name has to go.
+	if rerr := os.Remove(tmp); err == nil && rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+		err = rerr
+	}
+	return err
+}
+
 // dirMu keeps pruneEmptyDirs from removing a directory that a writer has just
 // made and not used yet.
 var dirMu sync.Mutex
