@@ -33,6 +33,7 @@ jobs:
       image: ${{ steps.areas.outputs.image }}
       server: ${{ steps.areas.outputs.server }}
       t3os: ${{ steps.areas.outputs.t3os }}
+      navi: ${{ steps.areas.outputs.navi }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -271,5 +272,29 @@ jobs:
       - run: make selfhost ARCH=amd64 TEMPLATES=base COMPRESS='pigz -1nc'
       - run: sudo sh bin/safepit-selfhost-amd64/selfhost.sh --from "$PWD/bin/safepit-selfhost-amd64" < /dev/null
       - run: sh scripts/test-server-t3os.sh bin/t3os-rootfs-amd64.ext4
+      - if: failure()
+        run: sudo journalctl -u safepit-server -n 100 --no-pager
+
+  # As t3os, for the navi template: its runner's screen and Chrome.
+  navi:
+    name: Template navi
+    needs: changes
+    if: needs.changes.outputs.navi == 'true' && github.ref_type != 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GOFLAGS: -buildvcs=false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/go
+        with: { name: selfhost }
+      # The image is there four times: in Docker, as a tar, unpacked and as ext4.
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+      - run: make rootfs ARCH=amd64 TEMPLATE=navi
+      - run: make selfhost ARCH=amd64 TEMPLATES=base COMPRESS='pigz -1nc'
+      - run: sudo sh bin/safepit-selfhost-amd64/selfhost.sh --from "$PWD/bin/safepit-selfhost-amd64" < /dev/null
+      - run: sh scripts/test-server-navi.sh bin/navi-rootfs-amd64.ext4
       - if: failure()
         run: sudo journalctl -u safepit-server -n 100 --no-pager

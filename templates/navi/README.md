@@ -26,7 +26,7 @@ id=$(sp create --template navi --allow '*' -e NAVI_PAIR_CODE=<CODE>)
 | Navi | `navi-runner` in `/home/dev/.local/bin` (linked from `/usr/local/bin`), started as `dev` by `dev-navi`; updates itself from Navi |
 | Agents | Claude Code 2.1.357, Codex 0.180.0, Gemini CLI 0.74.1, OpenCode 1.19.6, Antigravity CLI (`agy`) 1.6.3 |
 | Languages | Node 24, Python 3.13 (`pip`, `venv`), Go 1.27, Bun 1.4.3, gcc, make |
-| Browser | Google Chrome stable (`/usr/bin/google-chrome-stable`, also `google-chrome`) |
+| Browser | Google Chrome stable (`/usr/bin/google-chrome-stable`, also `google-chrome`), on a [virtual screen](#the-screen-of-the-browser) |
 | Tools | GitHub CLI (`gh`), git, ripgrep, jq, curl, ssh client |
 | SSH | `sshd` on `127.0.0.1:22` for editors as `dev` ([`coding-agent`](../coding-agent/README.md#ssh)) |
 | Databases | Postgres 17, Redis (`dev-services start`) |
@@ -44,6 +44,12 @@ id=$(sp create --template navi --allow '*' -e NAVI_PAIR_CODE=<CODE>)
 ### Always online
 
 While the runner is up, the sandbox counts as busy, so idle limits (`--idle-timeout`, `--idle-pause`, `--idle-delete`) never pause or delete it. After `dev-navi stop` they apply again. A lifetime (`--timeout`, or `--max-ttl` of the key) still ends it, and so does a restart of the Safepit server or its machine.
+
+### The screen of the browser
+
+Navi's browser tool uses a Chrome with a window, so the runner needs a screen. `dev-navi` keeps a virtual one (Xvfb, `DISPLAY=:1`, 1440x900) for as long as the runner is up, and starts it again if it dies. The runner, and what it starts, gets that `DISPLAY`: other programs with a window can use it too. Nothing shows this screen from outside the sandbox. Its log is `/home/dev/.navi/screen.log`.
+
+To log in to a site, use the login card in Navi. It opens Chrome on a separate private screen, which you see in Navi; the image has what the runner needs for it (`Xvnc`, `xauth`, `ffmpeg`). The logins stay in this sandbox.
 
 ### Fork safety
 
@@ -91,10 +97,10 @@ Install it on each node as in [templates/README.md](../README.md#building-a-root
 - Several coding agents, Claude Code included, work through Navi, logged in with real accounts.
 - Docker containers reached the network after `socat` was added by hand; the image now includes it.
 
-That sandbox is older than the latest changes to the template (`socat`, and the runner restarting by itself after an update). The image with them was built and run in Docker on `linux/amd64`, but not booted on Firecracker yet.
+That sandbox is older than the latest changes to the template: `socat`, the runner restarting by itself after an update, and the screen. Navi's browser tool does not work in it; it needs a sandbox made from a new image.
+
+CI builds the current image and starts it on `linux/amd64` Firecracker (`scripts/test-server-navi.sh`). With a stand-in for the runner, Chrome opens a page on the virtual screen with the runner's options, and gives a picture and a live view. The server of the login screen and Docker start too. The browser tool and the login card themselves, used from Navi, have not been tried on it yet.
 
 The Go tests cover the start hooks (`internal/guest`), `dev-navi` with a stub `navi-runner` (`templates/navi/dev_navi_test.go`), the gateway's `navi` defaults, and `sp tunnel --ssh`.
-
-Navi's browser tool does not work there: it needs a graphical display, and the template does not start one.
 
 ⬜ Not tried: gVisor and arm64. Not confirmed: a physical machine.

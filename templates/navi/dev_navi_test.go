@@ -54,6 +54,7 @@ case "${1:-}" in
     echo "$$" > "$NAVI_HOME/runner.pid" # as the real one does
     printf '%s\n' "${NAVI_RUNNER_NAME:-}" > "$state/runner.name"
     printf '%s\n' "${NAVI_HOME:-}" > "$state/runner.navi-home"
+    printf '%s\n' "${DISPLAY:-}" > "$state/runner.display"
     if [ -n "${NAVI_PAIR_CODE:-}" ]; then echo leaked > "$state/leaked-pair-code"; fi
     trap 'exit 0' TERM INT
     trap 'echo usr2 >> "$state/calls"; exit 0' USR2
@@ -316,5 +317,77 @@ func TestDevNaviRestartsAnUpdatedRunner(t *testing.T) {
 	f.waitRead(t, calls, "pair\nrunner\nusr2\nrunner\n")
 	if out, err := f.run(t, nil, "status"); err != nil {
 		t.Fatalf("status: %v: %s", err, out)
+	}
+}
+
+// Navi's browser is a Chrome with a window. Without a screen for it the runner
+// refuses to start it.
+func TestDevNaviKeepsAScreenForTheRunner(t *testing.T) {
+	f := newNaviFixture(t)
+	stub := `#!/bin/sh
+echo "$*" >> "$FAKE_STATE/screens"
+echo "$$" > "$FAKE_STATE/screen.pid"
+trap 'exit 0' TERM
+while true; do sleep 0.1; done
+`
+	if err := os.WriteFile(filepath.Join(f.bin, "Xvfb"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := f.run(t, map[string]string{"SAFEPIT_SANDBOX_ID": "sb-x", "NAVI_PAIR_CODE": "CODE"}, "start"); err != nil {
+		t.Fatalf("start: %v: %s", err, out)
+	}
+	f.waitRead(t, filepath.Join(f.state, "runner.display"), ":1\n")
+	const args = ":1 -screen 0 1440x900x24 -nolisten tcp -noreset\n"
+	screens := filepath.Join(f.state, "screens")
+	f.waitRead(t, screens, args)
+
+	// One that dies comes back: the runner keeps the DISPLAY it started with.
+	pidfile := filepath.Join(f.state, "screen.pid")
+	if out, err := exec.Command("kill", strings.TrimSpace(f.read(t, pidfile))).CombinedOutput(); err != nil {
+		t.Fatalf("kill the screen: %v: %s", err, out)
+	}
+	f.waitRead(t, screens, args+args)
+
+	pid := strings.TrimSpace(f.read(t, pidfile))
+	if out, err := f.run(t, nil, "stop"); err != nil {
+		t.Fatalf("stop: %v: %s", err, out)
+	}
+	if exec.Command("kill", "-0", pid).Run() == nil {
+		t.Error("the screen is still up after stop")
+	}
+
+	// Also the screen of a supervisor that had no time to stop it.
+	if out, err := f.run(t, map[string]string{"SAFEPIT_SANDBOX_ID": "sb-x"}, "start"); err != nil {
+		t.Fatalf("start again: %v: %s", err, out)
+	}
+	f.waitRead(t, screens, args+args+args)
+	supervisor := strings.TrimSpace(f.read(t, filepath.Join(f.home, ".navi", "supervisor.pid")))
+	runner := strings.TrimSpace(f.read(t, filepath.Join(f.home, ".navi", "runner.pid")))
+	if out, err := exec.Command("kill", "-KILL", supervisor, runner).CombinedOutput(); err != nil {
+		t.Fatalf("kill the supervisor: %v: %s", err, out)
+	}
+	if out, err := f.run(t, nil, "stop"); err != nil {
+		t.Fatalf("stop: %v: %s", err, out)
+	}
+	time.Sleep(1500 * time.Millisecond) // one that is kept up comes back after 1 s
+	pid = strings.TrimSpace(f.read(t, pidfile))
+	if exec.Command("kill", "-0", pid).Run() == nil {
+		t.Error("the screen of a killed supervisor is still up after stop")
+		_ = exec.Command("kill", "-KILL", pid).Run()
+	}
+}
+
+func TestDevNaviLeavesAnotherDisplayAlone(t *testing.T) {
+	f := newNaviFixture(t)
+	if err := os.WriteFile(filepath.Join(f.bin, "Xvfb"), []byte("#!/bin/sh\necho up >> \"$FAKE_STATE/screens\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"SAFEPIT_SANDBOX_ID": "sb-y", "NAVI_PAIR_CODE": "CODE", "DISPLAY": ":7"}
+	if out, err := f.run(t, env, "start"); err != nil {
+		t.Fatalf("start: %v: %s", err, out)
+	}
+	f.waitRead(t, filepath.Join(f.state, "runner.display"), ":7\n")
+	if _, err := os.Stat(filepath.Join(f.state, "screens")); err == nil {
+		t.Error("a screen was started beside the one given")
 	}
 }

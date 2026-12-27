@@ -25,6 +25,7 @@ RUN apt-get update \
       build-essential \
       ca-certificates \
       curl \
+      ffmpeg \
       fonts-liberation \
       fonts-noto-color-emoji \
       git \
@@ -48,12 +49,17 @@ RUN apt-get update \
       ripgrep \
       socat \
       sudo \
+      tigervnc-standalone-server \
       unzip \
+      xauth \
       xdg-utils \
+      xvfb \
   && rm -rf /var/lib/apt/lists/* \
   && rm -f /etc/ssh/ssh_host_*
 
 # Google Chrome, for Navi's browser tools. Its apt repository has both arches.
+# Its window needs a screen: xvfb, which dev-navi starts. Xvnc, xauth and ffmpeg
+# are for the runner itself: the screen on which you log in to a site from Navi.
 RUN install -d /etc/apt/keyrings \
  && curl -fsSL -o /etc/apt/keyrings/google.asc https://dl.google.com/linux/linux_signing_key.pub \
  && echo "deb [arch=${GUEST_ARCH} signed-by=/etc/apt/keyrings/google.asc] https://dl.google.com/linux/chrome/deb/ stable main" \
@@ -102,7 +108,7 @@ RUN npm install -g --no-fund --no-audit \
 
 # --chmod, here and below: COPY keeps the modes of the checkout, also for /usr and
 # /etc. With those of umask 077 dev could not run a single program.
-COPY --chmod=u=rwX,go=rX templates/coding-agent/agy /usr/local/bin/agy
+COPY --chmod=go+rX,go-w templates/coding-agent/agy /usr/local/bin/agy
 
 # Bun, pinned with the checksum of its release archive.
 RUN set -eu; \
@@ -158,30 +164,30 @@ RUN set -eu; \
 # Claude Code starts without its first-run screens, and takes
 # --dangerously-skip-permissions from root, the user of `sp exec`. The settings
 # are for root only.
-COPY --chmod=u=rwX,go=rX templates/coding-agent/claude.json /root/.claude.json
-COPY --chmod=u=rwX,go=rX templates/coding-agent/claude.json /home/dev/.claude.json
-COPY --chmod=u=rwX,go=rX templates/coding-agent/claude-settings.json /root/.claude/settings.json
+COPY --chmod=go+rX,go-w templates/coding-agent/claude.json /root/.claude.json
+COPY --chmod=go+rX,go-w templates/coding-agent/claude.json /home/dev/.claude.json
+COPY --chmod=go+rX,go-w templates/coding-agent/claude-settings.json /root/.claude/settings.json
 
 # Codex without its background server. The check: an unknown name is ignored.
-COPY --chmod=u=rwX,go=rX templates/coding-agent/codex.toml /etc/codex/config.toml
+COPY --chmod=go+rX,go-w templates/coding-agent/codex.toml /etc/codex/config.toml
 RUN home="$(mktemp -d)" \
  && CODEX_HOME="$home" codex features list | grep -Eq '^daemon_auto_start .* false$' \
  && rm -rf "$home"
 
-COPY --chmod=u=rwX,go=rX templates/coding-agent/dev-services /usr/local/bin/dev-services
-COPY --chmod=u=rwX,go=rX templates/coding-agent/dev-ssh /usr/local/bin/dev-ssh
-COPY --chmod=u=rwX,go=rX templates/coding-agent/dev-sshd_config /etc/ssh/dev-sshd_config
-COPY --chmod=u=rwX,go=rX templates/navi/dev-navi /usr/local/bin/dev-navi
-COPY --chmod=u=rwX,go=rX templates/navi/10-navi /etc/safepit/start.d/10-navi
+COPY --chmod=go+rX,go-w templates/coding-agent/dev-services /usr/local/bin/dev-services
+COPY --chmod=go+rX,go-w templates/coding-agent/dev-ssh /usr/local/bin/dev-ssh
+COPY --chmod=go+rX,go-w templates/coding-agent/dev-sshd_config /etc/ssh/dev-sshd_config
+COPY --chmod=go+rX,go-w templates/navi/dev-navi /usr/local/bin/dev-navi
+COPY --chmod=go+rX,go-w templates/navi/10-navi /etc/safepit/start.d/10-navi
 # While the runner is up the sandbox is never idle: paused, it is offline in Navi.
-COPY --chmod=u=rwX,go=rX templates/navi/keep-awake /etc/safepit/keep-awake.d/navi
+COPY --chmod=go+rX,go-w templates/navi/keep-awake /etc/safepit/keep-awake.d/navi
 
 # Docker, Compose's NO_PROXY wrapper, and the proxy config for root and dev.
-COPY --chmod=u=rwX,go=rX templates/docker/rootfs/ /
-COPY --chmod=u=rwX,go=rX templates/docker/config.json /root/.docker/config.json
-COPY --chmod=u=rwX,go=rX templates/docker/config.json /home/dev/.docker/config.json
-COPY --chmod=u=rwX,go=rX templates/desktop/rootfs/etc/sudoers.d/dev /etc/sudoers.d/dev
-COPY --chmod=u=rwX,go=rX templates/desktop/rootfs/etc/opt/chrome/policies/managed/safepit.json /etc/opt/chrome/policies/managed/safepit.json
+COPY --chmod=go+rX,go-w templates/docker/rootfs/ /
+COPY --chmod=go+rX,go-w templates/docker/config.json /root/.docker/config.json
+COPY --chmod=go+rX,go-w templates/docker/config.json /home/dev/.docker/config.json
+COPY --chmod=go+rX,go-w templates/desktop/rootfs/etc/sudoers.d/dev /etc/sudoers.d/dev
+COPY --chmod=go+rX,go-w templates/desktop/rootfs/etc/opt/chrome/policies/managed/safepit.json /etc/opt/chrome/policies/managed/safepit.json
 
 # Development databases, reachable only from inside the sandbox: no password on
 # loopback, the superusers dev and root and an empty database app. They are
@@ -205,14 +211,14 @@ RUN mkdir -p /workspace /home/dev/.local/bin /home/dev/.config/google-chrome \
  && chown -R dev:dev /home/dev /workspace \
  && git config --system --add safe.directory /workspace
 
-COPY --chmod=u=rwX,go=rX templates/coding-agent/vendor-agents /usr/local/lib/safepit/vendor-agents
+COPY --chmod=go+rX,go-w templates/coding-agent/vendor-agents /usr/local/lib/safepit/vendor-agents
 RUN chmod 0755 /usr/local/lib/safepit/vendor-agents \
  && if [ "$VENDOR_AGENTS" != 0 ]; then /usr/local/lib/safepit/vendor-agents; fi
 
 # Every tool, for dev in a login shell with nothing else set, and no host key
 # of the build: dev-ssh makes one per sandbox at its first start.
 RUN setpriv --reuid dev --regid dev --init-groups env -i HOME=/home/dev USER=dev LOGNAME=dev \
-      sh -lc 'for a in codex gemini opencode bun gh navi-runner dev-navi docker google-chrome-stable; do command -v "$a" >/dev/null || { echo "$a is not on dev PATH" >&2; exit 1; }; done' \
+      sh -lc 'for a in codex gemini opencode bun gh navi-runner dev-navi docker google-chrome-stable Xvfb Xvnc xauth ffmpeg; do command -v "$a" >/dev/null || { echo "$a is not on dev PATH" >&2; exit 1; }; done' \
  && ! ls /etc/ssh/ssh_host_* /etc/ssh/dev-ssh 2>/dev/null
 
 COPY bin/guest-agent-linux-${GUEST_ARCH} /sbin/guest-agent
