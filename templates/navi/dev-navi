@@ -56,6 +56,8 @@ marker="$navi_dir/.safepit-sandbox-id"
 # Not runner.pid: that one is the runner's own, with its own PID.
 pidfile="$navi_dir/supervisor.pid"
 logfile="$navi_dir/runner.log"
+oldlog="$logfile.1"
+log_max=$((8 << 20))
 startfile="$navi_dir/.runner-started"
 lockdir="$navi_dir/.start.lock"
 
@@ -110,12 +112,12 @@ stop_runner() {
   rm -f "$pidfile"
 }
 
-# has_state says whether the Navi home has more than the log and the lock.
+# has_state says whether the Navi home has more than the logs and the lock.
 has_state() {
   local p
   for p in "$navi_dir"/* "$navi_dir"/.[!.]*; do
     case "${p##*/}" in
-      runner.log | .start.lock) ;;
+      runner.log | runner.log.1 | .start.lock) ;;
       *) if [ -e "$p" ] || [ -L "$p" ]; then return 0; fi ;;
     esac
   done
@@ -124,7 +126,7 @@ has_state() {
 
 # set_aside empties the Navi home for another pairing. It deletes nothing: the
 # home also has the repositories and worktrees of the runner's conversations,
-# with work that may be nowhere else. The log and the lock stay.
+# with work that may be nowhere else. The logs and the lock stay.
 set_aside() {
   local p old
   has_state || return 0
@@ -132,7 +134,7 @@ set_aside() {
   mkdir -m 700 "$old"
   for p in "$navi_dir"/* "$navi_dir"/.[!.]*; do
     case "${p##*/}" in
-      runner.log | .start.lock) ;;
+      runner.log | runner.log.1 | .start.lock) ;;
       *) if [ -e "$p" ] || [ -L "$p" ]; then mv -- "$p" "$old/"; fi ;;
     esac
   done
@@ -200,6 +202,18 @@ start_supervisor() {
   die "the Navi runner did not start; see $logfile"
 }
 
+# cut_log moves a log above log_max to runner.log.1, over what was cut before. The
+# file itself stays and is emptied: the runner appends to it and goes on.
+cut_log() {
+  local size
+  [ -f "$logfile" ] || return 0
+  size="$(wc -c <"$logfile")" || return 0
+  [ "$size" -gt "$log_max" ] || return 0
+  # On a full disk the space matters more than the old lines.
+  cp -f "$logfile" "$oldlog" 2>/dev/null || rm -f "$oldlog"
+  : > "$logfile"
+}
+
 # keep_screen runs the virtual screen until it gets a TERM or the supervisor ($$)
 # is gone. It starts again one that died: the runner keeps its DISPLAY.
 keep_screen() {
@@ -249,14 +263,16 @@ case "${1:-}" in
       env -u NAVI_PAIR_CODE navi-runner serve >>"$logfile" 2>&1 &
       child=$!
       # An update replaces the runner's file and leaves the restart to a service
-      # manager. SIGUSR2 is the runner's "restart once no turn runs".
+      # manager. SIGUSR2 is the runner's "restart once no turn runs"; it logs until
+      # then, so this goes on.
       (
         bin="$(command -v navi-runner)"
         while sleep 2 && kill -0 "$$" 2>/dev/null; do
-          if [ "$bin" -nt "$startfile" ]; then
+          if [ -n "$bin" ] && [ "$bin" -nt "$startfile" ]; then
             kill -USR2 "$child" 2>/dev/null || true
-            exit 0
+            bin=""
           fi
+          cut_log
         done
       ) &
       watcher=$!
@@ -350,7 +366,11 @@ case "${1:-}" in
     case "$lines" in
       '' | *[!0-9]*) die "logs: want a line count" ;;
     esac
-    tail -n "$lines" "$logfile"
+    if [ -f "$oldlog" ]; then
+      cat "$oldlog" "$logfile" | tail -n "$lines"
+    else
+      tail -n "$lines" "$logfile"
+    fi
     ;;
   *)
     echo "usage: dev-navi start|stop|restart|status|logs [N]" >&2
