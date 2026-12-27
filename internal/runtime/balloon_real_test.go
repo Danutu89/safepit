@@ -5,6 +5,7 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -80,6 +81,25 @@ func (m memoryUser) free() {
 	m.sh("free it", "rm /dev/shm/b*")
 }
 
+const (
+	much = 3072 // MiB, more than the node fills at a wake
+	idle = 1024 // what the VMM may hold when that is free
+)
+
+// again frees what the guest has, and uses the same memory again once the host
+// got it back.
+func (m memoryUser) again(f *Firecracker, mib int) {
+	m.t.Helper()
+	held := residentMiB(m.t, f, m.id)
+	m.free()
+	comesBack(m.t, f, m.id, min(idle, held-mib*3/4))
+	m.fill(mib)
+	m.check(mib)
+	if r := realShell(m.t, m.c, "dmesg | grep -iE 'bug:|stall|blocked for|out of memory|balloon'"); r.Stdout != "" {
+		m.t.Errorf("%s: the guest kernel says: %s", m.id, r.Stdout)
+	}
+}
+
 // comesBack waits until the VMM holds at most want, and says how long it took.
 func comesBack(t *testing.T, f *Firecracker, id string, want int) {
 	t.Helper()
@@ -117,24 +137,8 @@ func TestRealFirecrackerFreedMemoryGoesBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const (
-		much = 3072 // MiB, more than the node fills at a wake
-		idle = 1024 // what the VMM may hold when that is free
-	)
 	user := func(id string) memoryUser { return memoryUser{t, realFCGuest(t, f, id), id} }
-	// Free what the guest has, and use the same memory again.
-	again := func(id string, mib int) {
-		t.Helper()
-		u := user(id)
-		held := residentMiB(t, f, id)
-		u.free()
-		comesBack(t, f, id, min(idle, held-mib*3/4))
-		u.fill(mib)
-		u.check(mib)
-		if r := realShell(t, u.c, "dmesg | grep -iE 'bug:|stall|blocked for|out of memory|balloon'"); r.Stdout != "" {
-			t.Errorf("%s: the guest kernel says: %s", id, r.Stdout)
-		}
-	}
+	again := func(id string, mib int) { t.Helper(); user(id).again(f, mib) }
 	var made []*snapshot.Manifest
 	sleep := func(spec Spec) (mem int64) {
 		t.Helper()
@@ -220,11 +224,54 @@ func TestRealFirecrackerFreedMemoryGoesBack(t *testing.T) {
 	defer f.Destroy(context.Background(), warm.ID)
 	user(warm.ID).fill(much)
 	again(warm.ID, much)
-	// Its limit is what it was: the guest's memory and what the VMM needs.
-	_, cg := vmmProcess(t, warm.ID)
-	if b, err := os.ReadFile("/sys/fs/cgroup" + cg + "/memory.max"); err != nil || strings.TrimSpace(string(b)) != strconv.Itoa((8192+64)<<20) {
-		t.Errorf("memory.max %q %v", b, err)
+	limitStays(t, f, warm)
+}
+
+// limitStays checks that the limit of a VMM is still the memory of its guest and
+// what the VMM itself needs.
+func limitStays(t *testing.T, f *Firecracker, spec Spec) {
+	t.Helper()
+	_, cg := vmmProcess(t, f.vmName(spec.ID))
+	b, err := os.ReadFile("/sys/fs/cgroup" + cg + "/memory.max")
+	if err != nil || strings.TrimSpace(string(b)) != strconv.Itoa((spec.MemoryMiB+64)<<20) {
+		t.Errorf("%s: memory.max %q %v", spec.ID, b, err)
 	}
+}
+
+// A ready VM waits with the balloon of its snapshot, and the sandbox made from it
+// gives memory back like any other.
+func TestRealFirecrackerReadyVMGivesMemoryBack(t *testing.T) {
+	f := realFirecracker(t, Options{ReadyVMs: 1})
+	spec := Spec{ID: "ramready", VCPUs: 2, MemoryMiB: 8192}
+	realReady(t, f, spec, 1)
+	stopFilling(f)
+	vm := readyIDs(f)[0]
+	_, api, err := f.apiFor(vm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got fcBalloon
+	err = api.do(t.Context(), http.MethodGet, "/balloon", nil, &got)
+	api.close()
+	if want := (fcBalloon{DeflateOnOOM: true, FreePageReporting: true}); err != nil || got != want {
+		t.Fatalf("the balloon of a ready VM is %+v, want %+v (%v)", got, want, err)
+	}
+	t.Logf("%s: the VMM holds %d MiB while it waits", vm, residentMiB(t, f, vm))
+
+	if _, err := f.Create(t.Context(), spec); err != nil {
+		t.Fatal(err)
+	}
+	defer f.Destroy(context.Background(), spec.ID)
+	if f.vmName(spec.ID) != vm {
+		t.Fatalf("the sandbox is the VM %s, want %s", f.vmName(spec.ID), vm)
+	}
+	u := memoryUser{t, realFCGuest(t, f, spec.ID), spec.ID}
+	u.fill(much)
+	u.again(f, much)
+	u.free()
+	comesBack(t, f, spec.ID, idle)
+	settles(t, f, spec.ID)
+	limitStays(t, f, spec)
 }
 
 // Without reporting the VMM keeps all of it, which is what the other test is
