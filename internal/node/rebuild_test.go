@@ -14,6 +14,7 @@ import (
 
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/runtime"
+	"github.com/Danutu89/safepit/internal/snapshot"
 )
 
 // newRebuildNode has a runtime whose guests are directories of this machine:
@@ -171,6 +172,16 @@ func TestRebuildStartsServicesAfterTheFiles(t *testing.T) {
 	}
 }
 
+// roomOnce says that there is plenty of room, times times, and then none.
+func roomOnce(times int) func() runtime.Room {
+	return func() runtime.Room {
+		if times--; times < 0 {
+			return runtime.Room{MemoryBytes: 1 << 50}
+		}
+		return runtime.Room{DiskBytes: 1 << 50, MemoryBytes: 1 << 50}
+	}
+}
+
 func TestRebuildThatFailsLeavesTheOldOne(t *testing.T) {
 	for name, tc := range map[string]struct {
 		breaks func(n *Node, rt *bindRuntime)
@@ -192,6 +203,18 @@ func TestRebuildThatFailsLeavesTheOldOne(t *testing.T) {
 		"files that can't be written": {func(_ *Node, rt *bindRuntime) {
 			rt.prepare = func(root string) { put(t, root, "home/dev/data/x", "a directory in the way", 0o644) }
 		}, "could not be written"},
+		"a full disk": {func(_ *Node, rt *bindRuntime) {
+			rt.room = func() runtime.Room { return runtime.Room{DiskBytes: spareDisk, MemoryBytes: 1 << 50} }
+		}, "disk of the server is too full"},
+		"an image that fills the disk": {func(_ *Node, rt *bindRuntime) {
+			rt.room = roomOnce(2)
+		}, "disk of the server is too full"},
+		"files that fill the disk": {func(_ *Node, rt *bindRuntime) {
+			rt.room = roomOnce(3)
+		}, "disk of the server is too full"},
+		"little memory": {func(_ *Node, rt *bindRuntime) {
+			rt.room = func() runtime.Room { return runtime.Room{DiskBytes: 1 << 50, MemoryBytes: 1 << 20} }
+		}, "too little free memory"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			n, rt := newRebuildNode(t, Config{})
@@ -254,7 +277,12 @@ func TestDeleteDuringRebuild(t *testing.T) {
 // A sandbox under its other ID survives a restart of the node, hibernated.
 func TestRebuiltSandboxHibernates(t *testing.T) {
 	disk := newHostDisk(t)
-	n, rt := newRebuildNode(t, disk.config(nil))
+	snaps, err := snapshot.NewDisk(disk.snaps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{Snapshots: snaps, StateDir: disk.state, HibernateAfter: time.Nanosecond}
+	n, rt := newRebuildNode(t, cfg)
 	if _, err := n.Create(t.Context(), proto.NodeCreateRequest{ID: "sb1"}); err != nil {
 		t.Fatal(err)
 	}
@@ -264,12 +292,13 @@ func TestRebuiltSandboxHibernates(t *testing.T) {
 	if r := awaitRebuild(t, n, "sb1"); r.State != proto.RebuildDone {
 		t.Fatalf("%+v", r)
 	}
-	hibernateNow(t, n, "sb1")
+	hibernate(t, n, "sb1")
 	if got := rt.ids(); len(got) != 0 {
 		t.Fatalf("hibernated, but the runtime has %v", got)
 	}
 	n.Close()
-	n2 := New(disk.config(rt))
+	cfg.Runtime = rt
+	n2 := New(cfg)
 	defer n2.Close()
 	if _, err := n2.Resume(t.Context(), "sb1"); err != nil {
 		t.Fatal(err)

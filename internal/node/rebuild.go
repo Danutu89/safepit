@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,6 +40,8 @@ func (e *keepError) Error() string { return fmt.Sprintf("keep %q: %s", e.path, e
 
 // rebuildTimeout is for the whole of it, most of which is copying.
 const rebuildTimeout = 2 * time.Hour
+
+const measureTimeout = 10 * time.Minute
 
 type rebuild struct {
 	cancel context.CancelFunc
@@ -216,10 +219,22 @@ func (n *Node) rebuild(ctx context.Context, e *entry, keep []string, r *rebuild)
 	if err := n.ensureRunning(ctx, e); err != nil {
 		return err
 	}
+	r.step("measuring the files")
+	size, err := n.measure(ctx, e, keep)
+	if err != nil {
+		return err
+	}
+	if err := n.roomForAnother(e, size); err != nil {
+		return err
+	}
 	// The new one first: an image that doesn't start then costs nothing.
 	r.step("starting the new image")
 	next, err := n.stage(ctx, e)
 	if err != nil {
+		return err
+	}
+	if err := n.diskRoom(size); err != nil { // without what the image took
+		n.discard(next)
 		return err
 	}
 	r.step("stopping the programs")
@@ -238,6 +253,49 @@ func (n *Node) rebuild(ctx context.Context, e *entry, keep []string, r *rebuild)
 		return err
 	}
 	n.replaceBy(e, next)
+	return nil
+}
+
+// spareDisk is how much of the machine's disk a rebuild leaves free: a sandbox
+// that can't write to its disk, the old one or a neighbour, breaks.
+const spareDisk = 4 << 30
+
+// diskRoom returns an error unless size more bytes fit on the machine's disk.
+func (n *Node) diskRoom(size int64) error {
+	rt, ok := n.cfg.Runtime.(runtime.Roomer)
+	if !ok {
+		return nil
+	}
+	room, err := rt.Room()
+	if err != nil {
+		return err
+	}
+	if room.DiskBytes < size+spareDisk {
+		return publicError(fmt.Sprintf("the disk of the server is too full: a rebuild needs %d MiB free, for a second copy of the files, and there are %d MiB",
+			(size+spareDisk)>>20, room.DiskBytes>>20))
+	}
+	return nil
+}
+
+// roomForAnother returns an error unless e could run twice on this machine, with
+// size bytes of files: its old and new system do for a while, and the kernel
+// may choose the old one when memory runs out.
+func (n *Node) roomForAnother(e *entry, size int64) error {
+	if err := n.diskRoom(size); err != nil {
+		return err
+	}
+	rt, ok := n.cfg.Runtime.(runtime.Roomer)
+	if !ok {
+		return nil
+	}
+	room, err := rt.Room()
+	if err != nil {
+		return err
+	}
+	if need := e.spec.MemoryBytes(); room.MemoryBytes >= 0 && room.MemoryBytes < need {
+		return publicError(fmt.Sprintf("the server has too little free memory: a rebuild needs %d MiB, for a second system beside the old one, and there are %d MiB",
+			need>>20, room.MemoryBytes>>20))
+	}
 	return nil
 }
 
@@ -359,33 +417,67 @@ done`})
 	}
 }
 
-// packScript writes a tar of its arguments that exist, in base64: the events of
-// an exec carry text. It is an exec, and not a call of its own, because agents
-// of every age know it.
-const packScript = `n=$#
+// existing leaves of a script's arguments those that exist, and ends it when
+// there are none.
+const existing = `n=$#
 for p do if [ -e "$p" ] || [ -L "$p" ]; then set -- "$@" "$p"; fi; done
 shift "$n"
 [ "$#" -gt 0 ] || exit 0
-exec 3>&1
+`
+
+// measure returns how much disk the kept paths take in e. Files may come and go
+// meanwhile, so what du complains about doesn't matter.
+func (n *Node) measure(ctx context.Context, e *entry, keep []string) (int64, error) {
+	cmd := n.scriptFor(existing+`du -skxc -- "$@" 2>/dev/null | tail -n 1`, keep)
+	res, err := e.guestCli.Exec(ctx, proto.ExecRequest{Cmd: cmd, Cwd: "/", TimeoutMs: int(measureTimeout.Milliseconds())})
+	if err != nil {
+		return 0, fmt.Errorf("measure the files: %w", err)
+	}
+	if strings.TrimSpace(res.Stdout) == "" && res.ExitCode == 0 {
+		return 0, nil // none of them exists
+	}
+	kb, err := strconv.ParseInt(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(res.Stdout), "total")), 10, 64)
+	if err != nil || kb < 0 || kb > 1<<40 {
+		return 0, publicError("the files could not be measured: " + brief(cmp.Or(res.Stderr, res.Error)))
+	}
+	return kb << 10, nil
+}
+
+// scriptFor is the command that runs script with the kept paths as arguments.
+func (n *Node) scriptFor(script string, keep []string) []string {
+	cmd := []string{"/bin/sh", "-c", n.packPrefix + script, "sh"}
+	for _, p := range keep {
+		cmd = append(cmd, "."+p)
+	}
+	return cmd
+}
+
+// packScript writes a tar of its arguments that exist, in base64: the events of
+// an exec carry text. It is an exec, and not a call of its own, because agents
+// of every age know it.
+const packScript = existing + `exec 3>&1
 code=$({ { tar --create --file=- --sparse --one-file-system --numeric-owner --acls --xattrs '--xattrs-include=*' -- "$@"; echo "$?" >&4; } | base64 -w 0 >&3; } 4>&1)
 exit "${code:-1}"`
 
 // moveFiles copies the kept paths from e to next.
 func (n *Node) moveFiles(ctx context.Context, e, next *entry, keep []string, r *rebuild) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	cmd := []string{"/bin/sh", "-c", n.packPrefix + packScript, "sh"}
-	for _, p := range keep {
-		cmd = append(cmd, "."+p)
-	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	cmd := n.scriptFor(packScript, keep)
 	pr, pw := io.Pipe()
 	unpacked := make(chan error, 1)
 	go func() {
 		tar := base64.NewDecoder(base64.StdEncoding, pr)
-		err := unlimited(next).Import(ctx, &countReader{tar, &r.copied})
+		err := unlimited(next).Import(ctx, &countReader{r: tar, n: &r.copied, check: func() error {
+			err := n.diskRoom(0)
+			if err != nil {
+				cancel(err)
+			}
+			return err
+		}})
 		pr.CloseWithError(cmp.Or(err, io.ErrClosedPipe))
 		if err != nil {
-			cancel() // the packing
+			cancel(err) // the packing
 		}
 		unpacked <- err
 	}()
@@ -406,6 +498,9 @@ func (n *Node) moveFiles(ctx context.Context, e, next *entry, keep []string, r *
 	}
 	pw.CloseWithError(cmp.Or(packed, io.EOF))
 	err = <-unpacked
+	if full := publicError(""); errors.As(context.Cause(ctx), &full) {
+		return full
+	}
 	var se *guest.StatusError
 	if errors.As(err, &se) && (packed == nil || errors.Is(packed, context.Canceled)) {
 		return publicError("the files could not be written in the new image: " + brief(se.Message))
@@ -451,12 +546,21 @@ func unlimited(e *entry) *guest.Client {
 	return &guest.Client{Base: "http://guest", HTTP: &http.Client{Transport: e.guestRT}}
 }
 
+// countReader counts what is read, and asks check now and then whether to go on.
 type countReader struct {
-	r io.Reader
-	n *atomic.Int64
+	r     io.Reader
+	n     *atomic.Int64
+	check func() error
+	next  int64 // the count at which to ask again
 }
 
 func (c *countReader) Read(p []byte) (int, error) {
+	if c.n.Load() >= c.next {
+		if err := c.check(); err != nil {
+			return 0, err
+		}
+		c.next = c.n.Load() + 64<<20
+	}
 	k, err := c.r.Read(p)
 	c.n.Add(int64(k))
 	return k, err

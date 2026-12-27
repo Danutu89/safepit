@@ -57,6 +57,10 @@ A fork starts as a copy of its source, including `/home/dev/.navi`. If the recor
 
 A runner paired by hand (`navi-runner pair`) has no recorded sandbox ID. `dev-navi start` then changes nothing and says how to record it.
 
+### A newer image
+
+After you [build and install](#build-it) a newer image, `sp rebuild <id>` gives it to an existing sandbox. The runner's pairing, repositories and worktrees and the logins of the agents are in `/home/dev`, so they stay; turns that run then are cut off. Docker images and databases do not stay: add `--keep /var/lib/postgresql` for Postgres, stopped cleanly first (`dev-services stop`).
+
 ## Manage the runner
 
 Run as `dev` (or `sp exec` as root, which switches to `dev`):

@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -31,7 +32,7 @@ type fakeGuest struct {
 	hs  *http.Server
 }
 
-func startFakeGuest() (*fakeGuest, error) {
+func startFakeGuest(wrap ...func(http.Handler) http.Handler) (*fakeGuest, error) {
 	dir, err := os.MkdirTemp("", "spg-")
 	if err != nil {
 		return nil, err
@@ -52,7 +53,11 @@ func startFakeGuest() (*fakeGuest, error) {
 		os.RemoveAll(dir)
 		return nil, err
 	}
-	hs := &http.Server{Handler: srv.ControlHandler()}
+	h := srv.ControlHandler()
+	for _, w := range wrap {
+		h = w(h)
+	}
+	hs := &http.Server{Handler: h}
 	go hs.Serve(ln)
 	return &fakeGuest{dir: dir, srv: srv, ln: ln, hs: hs}, nil
 }
@@ -78,6 +83,41 @@ type bindRuntime struct {
 	specs  map[string]runtime.Spec
 	lns    map[string]net.Listener
 	guests map[string]*fakeGuest
+
+	// For Create.
+	createErr error
+	oldAgent  bool              // the guest's agent is from before rebuilds
+	prepare   func(root string) // puts files in the image
+
+	room func() runtime.Room // what Room says; plenty when nil
+}
+
+func (r *bindRuntime) Room() (runtime.Room, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.room == nil {
+		return runtime.Room{DiskBytes: 1 << 50, MemoryBytes: 1 << 50}, nil
+	}
+	return r.room(), nil
+}
+
+// withoutStartHooks leaves out of a guest's status what an old agent doesn't say.
+func withoutStartHooks(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/status" {
+			h.ServeHTTP(w, r)
+			return
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		var st proto.GuestStatus
+		if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		st.StartHooks = ""
+		_ = json.NewEncoder(w).Encode(st)
+	})
 }
 
 func newBindRuntime(t testing.TB) *bindRuntime {
@@ -106,9 +146,22 @@ func (r *bindRuntime) EgressListen(id string) (net.Listener, error) {
 }
 
 func (r *bindRuntime) Create(ctx context.Context, spec runtime.Spec) (*runtime.Instance, error) {
-	g, err := startFakeGuest()
+	r.mu.Lock()
+	createErr, oldAgent, prepare := r.createErr, r.oldAgent, r.prepare
+	r.mu.Unlock()
+	if createErr != nil {
+		return nil, createErr
+	}
+	var wrap []func(http.Handler) http.Handler
+	if oldAgent {
+		wrap = append(wrap, withoutStartHooks)
+	}
+	g, err := startFakeGuest(wrap...)
 	if err != nil {
 		return nil, err
+	}
+	if prepare != nil {
+		prepare(filepath.Join(g.dir, "root"))
 	}
 	r.mu.Lock()
 	r.specs[spec.ID] = spec
