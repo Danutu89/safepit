@@ -42,21 +42,28 @@ func TestFirecrackerKeptNodeHelper(t *testing.T) {
 		ready = 4 // half of them are of the default size
 	}
 	n := firecrackerKeptNode(t, dir, ready)
+	var before runtime.ReadyStats
 	if ready > 0 {
-		// The node knows the size after the first of it.
-		if _, err := n.Create(t.Context(), proto.NodeCreateRequest{ID: "size", MemoryMiB: 128}); err != nil {
-			t.Fatal(err)
-		}
-		if err := n.Destroy(t.Context(), "size"); err != nil {
-			t.Fatal(err)
-		}
-		for deadline := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
+		// A sandbox of the size has its snapshot made, unless the node is making
+		// another one just then.
+		for deadline := time.Now().Add(time.Minute); ; time.Sleep(200 * time.Millisecond) {
 			st, _ := n.ReadyVMs()
-			if slices.ContainsFunc(st.Sizes, func(s runtime.ReadySize) bool { return s.MemoryMiB == 128 && s.VMs == 2 }) {
+			i := slices.IndexFunc(st.Sizes, func(s runtime.ReadySize) bool { return s.MemoryMiB == 128 })
+			if i >= 0 && st.Sizes[i].VMs == 2 {
+				before = st
 				break
 			}
 			if time.Now().After(deadline) {
 				t.Fatalf("ready VMs: %+v", st)
+			}
+			if i >= 0 {
+				continue
+			}
+			if _, err := n.Create(t.Context(), proto.NodeCreateRequest{ID: "size", MemoryMiB: 128}); err != nil {
+				t.Fatal(err)
+			}
+			if err := n.Destroy(t.Context(), "size"); err != nil {
+				t.Fatal(err)
 			}
 		}
 	}
@@ -82,7 +89,7 @@ func TestFirecrackerKeptNodeHelper(t *testing.T) {
 	if _, err := n.Pause(t.Context(), "paused"); err != nil {
 		t.Fatal(err)
 	}
-	if st, _ := n.ReadyVMs(); ready > 0 && (st.Served != 2 || len(n.List()) != 2) {
+	if st, _ := n.ReadyVMs(); ready > 0 && (st.Served != before.Served+2 || len(n.List()) != 2) {
 		t.Fatalf("ready VMs: %+v; the node lists %+v", st, n.List())
 	}
 	os.Stdout.WriteString("ready\n")
@@ -135,8 +142,8 @@ func TestRealFirecrackerRunningSurvivesItsNode(t *testing.T) {
 				}
 			}()
 			// The ready VMs that nobody took are gone.
-			if jails, _ := filepath.Glob(filepath.Join(dir, "vms", "firecracker", "*", "root")); len(jails) != 2 {
-				t.Errorf("jails after the restart: %v, want those of the two sandboxes", jails)
+			if jails, _ := filepath.Glob(filepath.Join(dir, "vms", "firecracker", "ready-*", "root")); len(jails) != map[bool]int{true: 2}[ready != ""] {
+				t.Errorf("ready VMs after the restart: %v, want only those that are sandboxes", jails)
 			}
 			if s, err := n.Get("paused"); err != nil || s.State != proto.StatePaused {
 				t.Fatalf("the paused sandbox after the restart: %+v %v", s, err)
