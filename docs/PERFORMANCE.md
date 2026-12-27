@@ -11,7 +11,7 @@ Treat the baseline numbers with care:
 - The baseline is provisional because other jobs kept the host busy. Re-measure on a quiet machine before claiming a speedup.
 - Baseline Firecracker runs used QEMU emulation without KVM, where `fork+exec` is about 100x slower. Read only their byte counts and ratios, never the wall times.
 - Firecracker improved after the baseline on arm64 nested KVM, completing plan steps 1, 2, 3, and 10 (see [Done since the baseline](#done-since-the-baseline)). [COMPARISON.md](COMPARISON.md) compares other products against an older commit before those changes, plus interim numbers after them.
-- Nothing here ran on x86_64.
+- Only the [data volume](#data-volume-on-ext4) numbers ran on x86_64, on a GitHub runner.
 
 ## Done since the baseline
 
@@ -29,9 +29,16 @@ These changes were measured on Firecracker running on arm64 nested KVM on an App
 
 ### Data volume on ext4
 
-Each Firecracker sandbox gets its own copy of its template's disk. On ext4, the Ubuntu default, that copy moves every byte. Copying an image with 4.2 GB of data took 9.4–10.4 s on ext4. On XFS with `reflink=1`, loop-mounted with direct I/O from a file on the same ext4, the clone took 20–28 ms. Both were measured with `snapshot.CopyFile`, on x86_64. The template copies made ahead of time hide part of that cost, but only while the pool lasts.
+Each Firecracker sandbox gets its own copy of its template's disk. On ext4, the Ubuntu default, that copy moves every byte. Copying an image with 4.2 GB of data took 9.4–10.4 s on ext4. On XFS with `reflink=1`, loop-mounted with direct I/O from a file on the same ext4, the clone took 20–28 ms. Both were measured with `snapshot.CopyFile`. The template copies made ahead of time hide part of that cost, but only while the pool lasts.
 
-On a first install with Firecracker, `selfhost.sh` now puts the data directory on such a volume when the disk cannot clone files ([INSTALL.md](INSTALL.md#data-volume)). The job "A server with coding-agent" checks the volume on every server change and prints how long `sp code` takes to create a sandbox.
+On a first install with Firecracker, `selfhost.sh` now puts the data directory on such a volume when the disk cannot clone files ([INSTALL.md](INSTALL.md#data-volume)). The job "A server with coding-agent" checks the volume on every server change. On its Ubuntu 24.04 runner (x86_64, ext4), the first run with the volume measured:
+
+| | ext4 | XFS volume |
+|---|---|---|
+| copy of the coding-agent template, 3.0 GB of data | 4650 ms (`cp --reflink=never` on the runner's disk) | 8 ms (`cp --reflink=always` on the volume) |
+| `sp code`, a coding-agent sandbox, end to end | 5, 8 and 5 s in the last three runs on `main` | 2 s |
+
+These are single runs on shared CI machines, timed in whole seconds for `sp code`. Treat them as a direction, not a benchmark.
 
 ### Small files in gVisor
 

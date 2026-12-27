@@ -150,7 +150,7 @@ On a first install with Firecracker, `selfhost.sh` checks whether the disk under
 - **No volume:** with gVisor, on a disk that already clones files, in a container, without loop devices or XFS in the kernel, with SELinux enforcing, or without `mkfs.xfs` (installed with `apt-get` where possible), the data stays on the disk as before and the script prints a warning explaining why.
 - **Later runs** mount the volume they find and change nothing else on it.
 
-Check the volume with `findmnt /var/lib/safepit` (type `xfs`) and `sp doctor` (`reflink supported`). The free space that Safepit and `df /var/lib/safepit` report is the volume's.
+Check the volume with `findmnt /var/lib/safepit` (type `xfs`) and `sudo xfs_info /var/lib/safepit` (`reflink=1`). `sp doctor` reports reflink on XFS as unknown, because it does not try a clone. The free space that Safepit and `df /var/lib/safepit` report is the volume's.
 
 **Grow the volume** while the server runs. XFS cannot shrink.
 
