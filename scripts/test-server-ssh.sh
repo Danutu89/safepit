@@ -107,6 +107,27 @@ fi
 # A restart of the server, clean or kill -9, keeps the sandboxes.
 sh scripts/test-server-restart.sh "$id"
 
+# Temporary files take disk, not memory. A sandbox that fills its memory loses the
+# program that did it, and answers: without the kernel's help it would only read
+# the code of its programs again and again. The last megabytes go slowly, as that
+# is when it happens.
+[ "$(on 'stat -f -c %T /tmp; stat -c %a /tmp' | tr '\n' ' ')" = "ext2/ext3 1777 " ] || fail "/tmp is not on the disk"
+[ "$(sp exec "$id" -- cat /sys/kernel/mm/lru_gen/min_ttl_ms)" = 1000 ] || fail "the guest kernel does not prevent thrashing"
+sp exec "$id" -- sh -c 'head -c 2G /dev/zero > /dev/shm/full 2>/dev/null; df -m /dev/shm; free -m'
+hog='
+  const fs = require("fs"), kept = [];
+  const free = () => +/MemAvailable: +(\d+)/.exec(fs.readFileSync("/proc/meminfo", "utf8"))[1] >> 10;
+  const more = () => {
+    const slow = free() < 200;
+    kept.push(Buffer.alloc((slow ? 1 : 32) << 20, 1));
+    setTimeout(more, slow ? 20 : 0);
+  };
+  more();'
+ended=$(timeout 300 "$HOME/.safepit/bin/sp" exec --timeout 4m "$id" -- sh -c 'node -e "$1"; echo "ended $?"' sh "$hog") || true
+[ "$ended" = "ended 137" ] || fail "the program that filled the memory was not killed: $ended"
+[ "$(timeout 30 "$HOME/.safepit/bin/sp" exec "$id" -- echo here)" = here ] || fail "a sandbox that ran out of memory does not answer"
+sp exec "$id" -- rm /dev/shm/full
+
 # A rebuild keeps the id, the files with their owner, and SSH; it drops the rest.
 on 'mkdir -p ~/kept && echo mine > ~/kept/f && chmod 0600 ~/kept/f && ln -s f ~/kept/link
   nohup sleep 1000 < /dev/null > /dev/null 2>&1 &'

@@ -191,6 +191,8 @@ Default template sizes:
 Good to know:
 
 - On Firecracker, `--vcpus` and `--memory` set the VM's CPUs and RAM.
+- A Firecracker VM has no swap. When its programs need more memory than it has, its kernel kills one of them, usually the largest, and the sandbox goes on.
+- On Firecracker, `/tmp` is on the sandbox's disk and counts toward `--disk`. `/dev/shm` is in memory and holds at most a quarter of it.
 - On gVisor, limits are enforced by cgroups (memory adds 64 MiB for gVisor, `nproc` may show host CPUs, and there is no swap). Exceeding memory kills the whole sandbox and wipes its files. Later calls return `410` (`it ran out of memory (<size> MiB)`), and `sp ls` marks it `lost`.
 - `--disk` caps how much the sandbox can write. On Firecracker, the template image counts toward that limit and cannot shrink below the image's size.
 - Disk space is not pre-reserved on the host. A hibernated Firecracker sandbox writes its full disk size to the local snapshot store.

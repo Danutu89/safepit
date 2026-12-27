@@ -73,7 +73,7 @@ client ─► gateway (auth, owner check, usage row)
 4. The node dials guest port `10000` (`Runtime.Dial`) and forwards the request.
 5. The guest-agent runs the command and returns the exit code and output as JSON, an SSE stream, or a detached background process.
 
-A background process writes straight to its log file, so it needs neither the agent nor a client to go on. In a VM the log is on a tmpfs and takes guest memory. The agent looks at the logs every 50–250 ms while a background process runs and cuts one above 8 MiB down to its last 4 MiB, in place: the process appends and does not notice. What it writes in the instant of the cut can be lost. The agent holds each log open and never cuts or deletes by path, because the sandbox can replace the path. It deletes the logs of all but the last 16 finished processes, but not one that ended less than a minute ago, whose process group has members, or that another process has open: a deleted file that a daemon still writes to would grow unseen.
+A background process writes straight to its log file, so it needs neither the agent nor a client to go on. The agent looks at the logs every 50–250 ms while a background process runs and cuts one above 8 MiB down to its last 4 MiB, in place: the process appends and does not notice. What it writes in the instant of the cut can be lost. The agent holds each log open and never cuts or deletes by path, because the sandbox can replace the path. It deletes the logs of all but the last 16 finished processes, but not one that ended less than a minute ago, whose process group has members, or that another process has open: a deleted file that a daemon still writes to would grow unseen.
 
 ## Isolation
 
