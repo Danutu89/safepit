@@ -62,11 +62,23 @@ A create, a fork and every heartbeat of a node used to read the sandboxes of all
 | create, 1000 | 12.6 | 4.34 |
 | create, 10,000 | 93.0 | 5.11 |
 | finding a sandbox's blobs among 1000 snapshots | 13.7 | 0.016 |
-
-| a list of one's own 10,000 | 145 | 145 (unchanged: everything, as before) |
+| a list of one's own 10,000, everything at once | 145 | 151 (same query as before) |
 | a page of 100 of them | none | 1.7 |
 
 The row about blobs is `go test -bench Disk/List ./internal/snapshot`. A destroy, and a fork through the snapshot store, look for a sandbox's blobs. The disk store went through all of its files for that, and now starts at the directory of the sandbox.
+
+### Creates at the same time
+
+A restore used to keep its turn from the load of the snapshot until the guest answered. When the node fills the guest's memory, the turn now ends with the load itself (see [ARCHITECTURE.md](ARCHITECTURE.md#proxmox-and-nested-kvm)). Measured with the `warm` group of `safepit-bench` in the server job of CI, on nested KVM with 4 CPUs (AMD EPYC 7763), so with one load at a time on both sides. The two builds took turns on one machine, 4 rounds each:
+
+| 10 creates at once, from a template snapshot | before | after |
+|---|---|---|
+| p50 | 228 ms | 216 ms |
+| p99 | 393 ms | 307 ms |
+| creates per second | 25.6 | 32.9 |
+| two forks at once (`fork/fork-x2`), p99 | 134 ms | 108 ms |
+
+A create by itself (`warm/create`) did not change beyond the noise: 53 ms in one run, 65 ms in another. A create takes about 75 ms of server CPU, so ten need about 190 ms on 4 CPUs however they queue. 🟡 Several loads at once, as on bare metal, are tested only with a fake VMM: no bare metal machine was at hand to time them.
 
 ### Data volume on ext4
 
