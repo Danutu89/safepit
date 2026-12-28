@@ -289,6 +289,8 @@ func (s *Server) routes() {
 	m.Handle("POST /v1/sandboxes/{id}/pause", s.authed(s.lifecycle("pause")))
 	m.Handle("POST /v1/sandboxes/{id}/resume", s.authed(s.lifecycle("resume")))
 	m.Handle("POST /v1/sandboxes/{id}/wake", s.authed(s.handleWake))
+	m.Handle("PUT /v1/sandboxes/{id}/leases/{lease}", s.authed(s.handlePutLease))
+	m.Handle("DELETE /v1/sandboxes/{id}/leases/{lease}", s.authed(s.handleDeleteLease))
 	m.Handle("POST /v1/sandboxes/{id}/fork", s.authed(s.handleFork))
 	m.Handle("POST /v1/sandboxes/{id}/rebuild", s.authed(s.handleRebuild))
 	m.Handle("GET /v1/sandboxes/{id}/egress", s.authed(s.handleGetEgress))
@@ -582,7 +584,7 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
 		s.cfg.Store.UpdateSandbox(r.Context(), sb)
 	}
 	out := toProto(sb)
-	out.Rebuild = ns.Rebuild
+	out.Rebuild, out.PauseReason = ns.Rebuild, ns.PauseReason
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -603,10 +605,7 @@ func (s *Server) handleRebuild(w http.ResponseWriter, r *http.Request) {
 	}
 	var ns proto.NodeSandbox
 	err = nc.do(r.Context(), http.MethodPost, "/internal/v1/sandboxes/"+sb.ID+"/rebuild", req, &ns)
-	if ae := (*apiError)(nil); errors.As(err, &ae) && ae.code == http.StatusNotFound && strings.Contains(ae.msg, "page not found") {
-		err = &apiError{code: http.StatusConflict, msg: "node " + nc.id + " is older than this server and can't rebuild: upgrade it"}
-	}
-	if err != nil {
+	if err = olderNode(err, nc, "rebuild"); err != nil {
 		s.writeErr(w, r, err)
 		return
 	}
@@ -638,7 +637,9 @@ func (s *Server) lifecycle(op string) http.HandlerFunc {
 		}
 		sb.State = ns.State
 		s.recordState(r.Context(), sb, sb, op)
-		writeJSON(w, http.StatusOK, toProto(sb))
+		out := toProto(sb)
+		out.PauseReason = ns.PauseReason
+		writeJSON(w, http.StatusOK, out)
 	}
 }
 

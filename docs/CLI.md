@@ -26,6 +26,7 @@ Every remote command also accepts `--url URL` to target a different gateway for 
 | `sp agent login \| ls \| logout` | Manage coding agent subscription logins |
 | `sp cp [-r] <src> <dst>` | Copy files or directories to or from a sandbox |
 | `sp firewall get \| set <id>` | View or change which sites a running sandbox can reach |
+| `sp pause <id>` · `sp resume <id>` | Stop a sandbox until you resume it |
 | `sp rm <id>...` | Delete one or more sandboxes |
 | `sp run [flags] -- <cmd...>` | Run a command in a throwaway local sandbox |
 | `sp upgrade [--check] [version]` | Replace `sp` with a newer release (`sp update` alias) |
@@ -293,7 +294,7 @@ Good to know:
 
 - Forwards all keys including Ctrl-C, window resizes, and `TERM`. Stdout and stderr share one terminal stream, and exit code is the program's exit code or `128 + signal`.
 - Closing your terminal sends `SIGHUP` and then kills the process. For long-running background work, use `sp exec` with `nohup … &` or run `tmux` in the sandbox.
-- An open terminal wakes paused or hibernated sandboxes and keeps them awake (the sandbox's `--timeout` still applies).
+- An open terminal wakes sandboxes that were paused for being idle and keeps them awake (the sandbox's `--timeout` still applies).
 - Requires a local terminal on Linux or macOS and does not accept `--timeout`.
 
 ## `sp desktop`
@@ -336,7 +337,7 @@ Good to know:
 - `--ssh` works only on templates that include `dev-ssh` (`coding-agent`, `desktop`, `navi`, and `t3os`).
 - `--listen` opens one tunnel per incoming connection until Ctrl-C. Non-loopback addresses are refused. It asks for the sandbox to [wake](API.md#wake) as soon as it starts, while you open the program that connects.
 - Needs an API key allowed to use the sandbox; single-sandbox MCP tokens are refused.
-- Wakes paused or hibernated sandboxes and keeps them awake while open (sandbox `--timeout` still applies). Revoking your API key closes open tunnels within 30 seconds.
+- Wakes sandboxes that were paused for being idle and keeps them awake while open (sandbox `--timeout` still applies). Revoking your API key closes open tunnels within 30 seconds.
 - If nothing listens on the target port inside the sandbox, `sp` fails with HTTP `502` before forwarding bytes. Both directions can close independently, and errors after one side closes are still reported immediately.
 
 ## `sp ssh-config`
@@ -475,6 +476,15 @@ Good to know:
 - Only the allowlist changes; credentials and private-address settings stay as they are (change those through the [API](API.md)).
 - Restricted API keys can only narrow a sandbox's allowlist (`403` to widen). `409` means the sandbox has no recorded policy; set a full policy via `PUT /v1/sandboxes/{id}/egress`.
 - Agents cannot view or change firewall rules over MCP.
+
+## `sp pause` and `sp resume`
+
+```bash
+sp pause [--url URL] <id>
+sp resume [--url URL] <id>
+```
+
+`sp pause` stops a sandbox where it is, with its memory, until `sp resume`. Nothing else wakes it: `sp exec`, `sp cp`, SSH and previews fail with a message that says so. A sandbox that was paused for being idle is different: it wakes by itself on the next command. Both print the state of the sandbox.
 
 ## `sp rebuild`
 

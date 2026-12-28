@@ -49,6 +49,7 @@ Goal: measure real nested-KVM behavior on Proxmox before optimizing further.
 | --- | --- | --- |
 | ✅ | Node daemon lifecycle, internal API, guest and preview passthrough with auto-resume | Unit and e2e tests |
 | ✅ | Auto-pause (`in_flight == 0 && background == 0`), hibernate to `SnapshotStore`, transparent restore | Unit and e2e tests |
+| ✅ | Activity leases, and a pause by a client that only a resume ends | Unit and e2e tests on `local` and fakes; 🟡 not yet on Firecracker or gVisor |
 | ✅ | Egress proxy: allowlist (`*.suffix`, `*`), credential injection, private-IP blocking with DNS pinning, live updates | Unit and e2e tests |
 | ✅ | `local` runtime with workdir snapshot, restore, and fork | macOS and Linux CI |
 | 🟡 | `firecracker` runtime (HTTP API, pause/resume, snapshot, restore with `vsock_override`, `PUT /v1/env`, `SAFEPIT_SANDBOX_ID`) | Firecracker 1.19.0 on arm64 and CI amd64 nested KVM; no bare metal |

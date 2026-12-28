@@ -137,19 +137,21 @@ type Node struct {
 type entry struct {
 	op sync.Mutex // serializes lifecycle operations on this sandbox
 
-	id         string
-	vmID       atomic.Value // string; see vm
-	spec       runtime.Spec
-	policy     *proto.EgressPolicy
-	idle       proto.IdleLimits
-	state      stateVar
-	lastActive atomic.Int64
-	busyAt     atomic.Int64 // when the reaper last saw it work without a call
-	open       atomic.Int64 // proxied requests not over yet; raised with op held
-	pausedAt   time.Time
-	dozing     bool  // paused by the reaper, not by a client
-	aheadAt    int64 // when WakeAhead woke it, 0 once it was called; under op
-	silence    silence
+	id            string
+	vmID          atomic.Value // string; see vm
+	spec          runtime.Spec
+	policy        *proto.EgressPolicy
+	idle          proto.IdleLimits
+	state         stateVar
+	lastActive    atomic.Int64
+	busyAt        atomic.Int64 // when the reaper last saw it work without a call
+	open          atomic.Int64 // proxied requests not over yet; raised with op held
+	pausedAt      time.Time
+	pausedBy      string       // proto.PausedBy*, "" while it runs or when nobody knows; under op
+	shownPausedBy atomic.Value // string; pausedBy for readers without op
+	aheadAt       int64        // when WakeAhead woke it, 0 once it was called; under op
+	leases        leases       // see leases.go
+	silence       silence
 
 	// manifest is the snapshot of a hibernated sandbox, or of a paused one
 	// whose hibernation only has the runtime's Destroy left to do.
@@ -723,6 +725,7 @@ func (n *Node) view(e *entry) *proto.NodeSandbox {
 		ID:             e.id,
 		State:          e.state.get(),
 		Runtime:        n.cfg.Runtime.Name(),
+		PauseReason:    e.pauseReason(),
 		LastActive:     e.idleSince(),
 		EgressBytesIn:  e.egressIn + in,
 		EgressBytesOut: e.egressOut + out,
@@ -772,6 +775,7 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 			// fork with the random state of its source.
 			n.tellGuest(context.WithoutCancel(ctx), e)
 		}
+		e.setPausedBy("") // see pauseAgain
 		return nil
 	case proto.StatePaused:
 		ctx, cancel := detach(ctx)
@@ -846,11 +850,13 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 		ctx, cancel := detach(ctx)
 		defer cancel()
 		n.tellGuest(ctx, e)
+		e.setPausedBy("")
 		e.state.set(proto.StateRunning)
 		n.keep(e)
 	default:
 		return publicError("sandbox is " + e.state.get())
 	}
+	e.setPausedBy("")
 	e.state.set(proto.StateRunning)
 	e.touch()
 	return nil
@@ -889,7 +895,8 @@ func (n *Node) clearLeftover(ctx context.Context, e *entry) error {
 	return nil
 }
 
-// Pause pauses a running sandbox.
+// Pause pauses a running sandbox until a client resumes it: no call wakes it,
+// also when the reaper had paused or hibernated it before.
 func (n *Node) Pause(ctx context.Context, id string) (*proto.NodeSandbox, error) {
 	e, err := n.lock(id)
 	if err != nil {
@@ -900,7 +907,9 @@ func (n *Node) Pause(ctx context.Context, id string) (*proto.NodeSandbox, error)
 	if err := n.pauseLocked(ctx, e); err != nil {
 		return nil, err
 	}
-	e.dozing = false
+	if err := n.pausedByUser(e); err != nil {
+		return nil, err
+	}
 	return n.view(e), nil
 }
 
@@ -1045,8 +1054,16 @@ func (n *Node) SnapshotForFork(ctx context.Context, id, newID string) (*proto.No
 	if len(e.auth) > 0 {
 		return nil, errForkWithAuth
 	}
-	if err := n.ensureRunning(ctx, e); err != nil {
-		return nil, err
+	// A client's pause outlasts the copy. Only a snapshot in the node's own
+	// place has to come back from there first.
+	byUser := e.pausedBy == proto.PausedByUser
+	if !byUser || e.state.get() != proto.StatePaused {
+		if err := n.ensureRunning(ctx, e); err != nil {
+			return nil, err
+		}
+	}
+	if byUser {
+		defer n.pauseAgain(ctx, e)
 	}
 	e.touch()
 	prefix := "sandboxes/" + newID + "/fork/"
@@ -1256,7 +1273,7 @@ func (n *Node) ExpireIdle(ctx context.Context, id string, idle time.Duration) er
 	default:
 		return errNotIdle
 	}
-	if idle <= 0 || time.Since(e.idleSince()) < idle {
+	if e.leases.active(e, time.Now()) || idle <= 0 || time.Since(e.idleSince()) < idle {
 		return errNotIdle
 	}
 	if err := n.destroyLocked(ctx, e); err != nil {
@@ -1452,8 +1469,16 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 	now := time.Now()
 	switch e.state.get() {
 	case proto.StateRunning:
+		if e.pausedBy == proto.PausedByUser {
+			n.pauseAgain(ctx, e)
+			return
+		}
 		n.trimNowAndThen(ctx, e)
 		d := n.pauseAfter(e)
+		// Also when it isn't idle yet: it notes when the last one ended.
+		if e.leases.active(e, now) {
+			return
+		}
 		if d == 0 || now.Sub(time.Unix(0, max(e.lastActive.Load(), e.aheadAt))) < d {
 			return
 		}
@@ -1499,7 +1524,8 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 			n.log.Warn("auto-pause failed", "sandbox", e.id, "err", err)
 			return
 		}
-		e.dozing = true
+		e.setPausedBy(proto.PausedByIdle)
+		n.keep(e)
 		n.log.Info("auto-paused", "sandbox", e.id)
 	case proto.StatePaused:
 		if !n.hibernates() || now.Sub(e.pausedAt) < n.cfg.HibernateAfter {
@@ -1633,6 +1659,8 @@ func (n *Node) Handler() http.Handler {
 		s, err := n.WakeAhead(r.Context(), r.PathValue("id"), r.URL.Query().Get("asked") == "1")
 		n.reply(w, r, s, err)
 	})
+	mux.HandleFunc("PUT /internal/v1/sandboxes/{id}/leases/{lease}", n.handlePutLease)
+	mux.HandleFunc("DELETE /internal/v1/sandboxes/{id}/leases/{lease}", n.handleDeleteLease)
 	mux.HandleFunc("POST /internal/v1/sandboxes/{id}/rebuild", func(w http.ResponseWriter, r *http.Request) {
 		var req proto.RebuildRequest
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
@@ -1717,7 +1745,8 @@ func (n *Node) auth(h http.Handler) http.Handler {
 	})
 }
 
-// acquire makes sure the sandbox is running (auto-resume) and marks activity.
+// acquire makes sure the sandbox is running (auto-resume) and marks activity. One
+// that a client paused stays paused: errPausedByUser.
 func (n *Node) acquire(ctx context.Context, id string) (*entry, error) {
 	e, err := n.acquireLocked(ctx, id)
 	if err == nil {
@@ -1731,6 +1760,10 @@ func (n *Node) acquireLocked(ctx context.Context, id string) (*entry, error) {
 	e, err := n.lock(id)
 	if err != nil {
 		return nil, err
+	}
+	if e.pausedBy == proto.PausedByUser {
+		e.op.Unlock()
+		return nil, errPausedByUser
 	}
 	if err := n.ensureRunning(ctx, e); err != nil {
 		e.op.Unlock()
@@ -1862,6 +1895,8 @@ func (n *Node) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
 		writeErr(w, http.StatusGone, gone)
 	case errors.Is(err, runtime.ErrNotFound):
 		writeErr(w, http.StatusNotFound, err)
+	case errors.Is(err, errPausedByUser):
+		writeJSON(w, http.StatusConflict, proto.Error{Error: err.Error(), Code: proto.CodeSandboxPaused})
 	case errors.Is(err, errRebuilding), errors.Is(err, errNoRebuild):
 		writeErr(w, http.StatusConflict, err)
 	case errors.As(err, &badKeep):

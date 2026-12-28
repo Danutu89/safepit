@@ -3,7 +3,11 @@
 // field here is part of the public or internal API documented in docs/API.md.
 package proto
 
-import "time"
+import (
+	"errors"
+	"fmt"
+	"time"
+)
 
 // vsock ports used inside a NIC-less microVM. The guest has no network
 // interface; everything goes through virtio-vsock.
@@ -52,6 +56,13 @@ const (
 	StateLost = "lost"
 )
 
+// Who paused a sandbox. One paused for being idle wakes on the next call; one
+// that a client paused stays paused until a client resumes it.
+const (
+	PausedByIdle = "idle"
+	PausedByUser = "user"
+)
+
 // ---- Public API ----
 
 // CreateSandboxRequest is the body of POST /v1/sandboxes.
@@ -74,12 +85,15 @@ type CreateSandboxRequest struct {
 
 // Sandbox is what the public API returns for a sandbox.
 type Sandbox struct {
-	ID          string            `json:"id"`
-	Template    string            `json:"template"`
-	NodeID      string            `json:"node_id"`
-	Runtime     string            `json:"runtime"`
-	State       string            `json:"state"`
-	StateReason string            `json:"state_reason,omitempty"` // why it is lost, when its node knows
+	ID          string `json:"id"`
+	Template    string `json:"template"`
+	NodeID      string `json:"node_id"`
+	Runtime     string `json:"runtime"`
+	State       string `json:"state"`
+	StateReason string `json:"state_reason,omitempty"` // why it is lost, when its node knows
+	// PauseReason is one of PausedBy*, for a paused or hibernated sandbox. Only
+	// GET /v1/sandboxes/{id}, pause and resume tell it.
+	PauseReason string            `json:"pause_reason,omitempty"`
 	CreatedAt   time.Time         `json:"created_at"`
 	UpdatedAt   time.Time         `json:"updated_at"`
 	ExpiresAt   *time.Time        `json:"expires_at,omitempty"`
@@ -128,6 +142,43 @@ type IdleLimits struct {
 	IdlePauseSec int `json:"idle_pause_sec,omitempty"`
 	// IdleDeleteSec: deleted after this long, once it is paused. 0 = never.
 	IdleDeleteSec int `json:"idle_delete_sec,omitempty"`
+}
+
+// The time a lease may last, in seconds.
+const (
+	MinLeaseSec = 30
+	MaxLeaseSec = 3600
+)
+
+// LeaseRequest is the body of PUT /v1/sandboxes/{id}/leases/{lease_id}.
+type LeaseRequest struct {
+	TTLSec int `json:"ttl_sec"`
+}
+
+// Lease keeps a sandbox from being paused for being idle until it expires, is
+// renewed (another PUT) or deleted.
+type Lease struct {
+	ID        string    `json:"id"`
+	SandboxID string    `json:"sandbox_id"`
+	TTLSec    int       `json:"ttl_sec"`
+	ExpiresAt time.Time `json:"expires_at"` // by the clock of the node
+}
+
+// CheckLease refuses a lease ID that is too long or has other characters than
+// letters, digits and . _ -, and a time out of range.
+func CheckLease(id string, ttlSec int) error {
+	if id == "" || len(id) > 64 {
+		return errors.New("a lease id has 1 to 64 characters")
+	}
+	for _, c := range id {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '.' && c != '_' && c != '-' {
+			return errors.New("a lease id has only letters, digits, '.', '_' and '-'")
+		}
+	}
+	if ttlSec < MinLeaseSec || ttlSec > MaxLeaseSec {
+		return fmt.Errorf("ttl_sec must be from %d to %d", MinLeaseSec, MaxLeaseSec)
+	}
+	return nil
 }
 
 // ForkRequest is the body of POST /v1/sandboxes/{id}/fork.
@@ -494,6 +545,7 @@ type NodeSandbox struct {
 	ID             string    `json:"id"`
 	State          string    `json:"state"`
 	Runtime        string    `json:"runtime"`
+	PauseReason    string    `json:"pause_reason,omitempty"` // PausedBy*; "" when it runs or nobody knows
 	LastActive     time.Time `json:"last_active"`
 	EgressBytesIn  int64     `json:"egress_bytes_in,omitempty"`  // upstream -> guest
 	EgressBytesOut int64     `json:"egress_bytes_out,omitempty"` // guest -> upstream
@@ -550,4 +602,10 @@ type HeartbeatResponse struct {
 // Error is the JSON error body of every API.
 type Error struct {
 	Error string `json:"error"`
+	// Code tells apart failures that share a status, for programs.
+	Code string `json:"code,omitempty"`
 }
+
+// CodeSandboxPaused is the Code of a call that a sandbox paused by a client did
+// not take (409).
+const CodeSandboxPaused = "sandbox_paused"

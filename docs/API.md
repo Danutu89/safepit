@@ -94,8 +94,10 @@ Step 2 returns JSON with the exit code and output:
 | `GET` | `/v1/sandboxes` | List sandboxes visible to this key, all of them or [in pages](#pages) |
 | `GET` | `/v1/sandboxes/{id}` | Get one sandbox (refreshes state from the node; returns stored state if node is offline or sandbox is `lost`) |
 | `DELETE` | `/v1/sandboxes/{id}` | Destroy a sandbox (`204`) |
-| `POST` | `/v1/sandboxes/{id}/pause` | Pause a running sandbox |
-| `POST` | `/v1/sandboxes/{id}/resume` | Resume a paused or hibernated sandbox (any call also resumes it) |
+| `POST` | `/v1/sandboxes/{id}/pause` | Pause a sandbox [until a `resume`](#pause) |
+| `POST` | `/v1/sandboxes/{id}/resume` | Resume a paused or hibernated sandbox, whoever [paused it](#pause) |
+| `PUT` | `/v1/sandboxes/{id}/leases/{lease}` | Make or renew a [lease](#leases): the sandbox is not paused for being idle |
+| `DELETE` | `/v1/sandboxes/{id}/leases/{lease}` | End a lease (`204`, also when it has ended) |
 | `POST` | `/v1/sandboxes/{id}/wake` | [Start waking it](#wake) before its first call; answers at once (`202`) |
 | `POST` | `/v1/sandboxes/{id}/fork` | Copy a sandbox's state into a new sandbox (`201`) |
 | `POST` | `/v1/sandboxes/{id}/rebuild` | [Give a sandbox the current image](#rebuild) of its template (`202`) |
@@ -161,11 +163,26 @@ Disk quota notes: `disk_mib` is a limit (`Spec.DiskMiB`), not a reservation, so 
 - Until it ends, other calls to the sandbox return `409`; a `DELETE` stops it. After `failed` the sandbox has its old system and files, with its programs stopped.
 - `400` is a path that can't be kept. `409` also means the `local` runtime or a node too old to rebuild.
 
+<a id="pause"></a>Paused by a client or for being idle:
+
+- `pause_reason` is `idle` when the node paused the sandbox by itself and `user` when a client did. `GET /v1/sandboxes/{id}`, `pause` and `resume` return it; lists don't, and it is missing while the sandbox runs and when nobody knows (paused by an older version). It stays the same when the sandbox is hibernated later and when its node restarts.
+- After an idle pause the next call (exec, files, terminal, tunnel, preview, MCP) wakes the sandbox.
+- After `POST /v1/sandboxes/{id}/pause` it stays paused until `POST /v1/sandboxes/{id}/resume`. Calls to it return `409` with `"code": "sandbox_paused"`. This is also how to stop a sandbox that others still call, such as through a public preview. Pausing one that was already paused for being idle makes the pause yours.
+- You can fork and delete a sandbox that a client paused. A fork runs; its source stays paused.
+
+<a id="leases"></a>Leases:
+
+- A lease keeps a sandbox running while nothing in it shows that somebody works with it, such as an agent that waits for its model or for a person. As long as one has not expired, the sandbox is not paused for being idle and `idle_delete_sec` does not delete it. Its `timeout_sec` still applies.
+- `PUT /v1/sandboxes/{id}/leases/{lease}` takes `{"ttl_sec": 300}`, from 30 to 3600, and returns `{id, sandbox_id, ttl_sec, expires_at}`. You choose the id: 1 to 64 letters, digits, `.`, `_` and `-`. Another `PUT` with the same id renews it, counted from now, so a client that crashes stops holding the sandbox at most one `ttl_sec` later.
+- Idle time counts from the end of the last lease. A sandbox can have 64 at once; one more returns `409`.
+- A `PUT` counts as a call: it wakes a sandbox that was paused for being idle, and returns `409` for one that a client paused. A lease doesn't prevent a `pause`. `DELETE` wakes nothing.
+- The node keeps the leases. They outlive its restart only together with the running sandbox (Firecracker with its jailer). `409` also means a node too old for leases.
+
 <a id="wake"></a>Wake ahead:
 
 - `POST /v1/sandboxes/{id}/wake` takes no body and answers `202` with no body, before the sandbox is awake. Call it when a call is likely to come soon, such as when the model starts writing a tool call: the wake then overlaps that time instead of adding to the first call.
 - It takes what an exec takes: an API key allowed to use the sandbox (a restricted key only for the sandboxes it created). A [token for one sandbox](#a-token-for-one-sandbox) gets `403`. It counts against the rate limit.
-- It wakes a paused or hibernated sandbox and leaves a running one as it is. Requests that arrive while a wake is under way make no second one.
+- It wakes a sandbox that was paused for being idle or hibernated, and leaves a running one as it is. One that a [client paused](#pause) stays paused. Requests that arrive while a wake is under way make no second one.
 - It is not activity. Without a call after it, the sandbox pauses again after its usual idle time and `idle_delete_sec` is not put off. Until a call comes, further wakes do nothing, so a client that asks now and then cannot keep a sandbox awake. No usage event is recorded.
 - A wake that fails changes nothing: the next call wakes the sandbox as usual. A node older than the gateway ignores it.
 - On `/mcp/{id}`, opening a session also starts one, but only for a sandbox its node [paused for being idle](#mcp-mcp-and-mcpid).
@@ -428,7 +445,7 @@ Closing the WebSocket sends `SIGHUP` and then kills the command and its children
 
 `GET /v1/sandboxes/{id}/tunnel/{port}` opens a WebSocket bridged to `127.0.0.1:{port}` inside the sandbox (used by `sp tunnel` and SSH). Auth and WebSocket errors match `/pty`: invalid ports (not decimal 1–65535) return `400`, closed ports return `502` before the `101` upgrade, and older guest-agents return `501`.
 
-Opening a tunnel resumes a paused or hibernated sandbox and keeps it awake while connected. The gateway re-checks the API key every 30 seconds and closes the tunnel if revoked (close code `1008`, reason `"the API key was revoked"`).
+Opening a tunnel resumes a sandbox that was [paused for being idle](#pause) or hibernated after that, and keeps it awake while connected. The gateway re-checks the API key every 30 seconds and closes the tunnel if revoked (close code `1008`, reason `"the API key was revoked"`).
 
 Messages are binary frames in the same 5-byte header format as `/pty`:
 
@@ -618,8 +635,9 @@ Registration and heartbeat rules:
 | `GET` | `/internal/v1/sandboxes/{id}` | `NodeSandbox` including `egress_bytes_in?` (upstream→guest) and `egress_bytes_out?` (guest→upstream) when non-zero |
 | `DELETE` | `/internal/v1/sandboxes/{id}` | `204` (deletes snapshots too; gateway records `usage_events` row `kind: "egress_bytes"`, `quantity: in+out` when non-zero) |
 | `POST` | `/internal/v1/sandboxes/{id}/expire-idle` | `{"idle_sec"}` → `204` if paused/hibernated and idle that long by node clock; `409` otherwise |
-| `POST` | `/internal/v1/sandboxes/{id}/pause` · `/resume` | `NodeSandbox` |
-| `POST` | `/internal/v1/sandboxes/{id}/wake-ahead` | `NodeSandbox`. Without `?asked=1`, only a sandbox the node paused for being idle; with it, paused or hibernated. Not activity, and a no-op until a call after an earlier one |
+| `POST` | `/internal/v1/sandboxes/{id}/pause` · `/resume` | `NodeSandbox`; `pause_reason?` is `idle` or `user` |
+| `PUT` · `DELETE` | `/internal/v1/sandboxes/{id}/leases/{lease}` | `{"ttl_sec"}` → `{id, sandbox_id, ttl_sec, expires_at}` · `204` |
+| `POST` | `/internal/v1/sandboxes/{id}/wake-ahead` | `NodeSandbox`. Without `?asked=1`, only a sandbox the node paused for being idle; with it, also a hibernated one. Never one that a client paused. Not activity, and a no-op until a call after an earlier one |
 | `POST` | `/internal/v1/sandboxes/{id}/fork` | `{"new_id", egress?, idle_pause_sec?, idle_delete_sec?}` → child `NodeSandbox` |
 | `POST` | `/internal/v1/sandboxes/{id}/rebuild` | `proto.RebuildRequest {keep?}` → `NodeSandbox` with `rebuild`; goes on after the answer |
 | `POST` | `/internal/v1/sandboxes/{id}/snapshot` | `{"new_id"}` → `NodeSnapshotResponse {manifest_prefix, env?, vcpus?, memory_mib?, disk_mib?, egress?}` under `sandboxes/<new_id>/fork/` |

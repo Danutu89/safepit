@@ -302,9 +302,9 @@ func (l *realLife) do(ctx context.Context, e seqEntry, clean bool) {
 	if before != nil {
 		before = before.clone()
 	}
-	from := "nothing"
+	from, byUser := "nothing", false
 	if s, ok := l.n.get(e.ID); ok {
-		from = s.state.get()
+		from, byUser = s.state.get(), s.pauseReason() == proto.PausedByUser
 	}
 	l.write(e)
 	l.mu.Unlock()
@@ -354,6 +354,12 @@ func (l *realLife) do(ctx context.Context, e seqEntry, clean bool) {
 	}
 
 	exists := before != nil
+	if byUser && (e.Op == "write" || e.Op == "read") {
+		if err == nil || !strings.Contains(err.Error(), errPausedByUser.Error()) && !strings.Contains(err.Error(), proto.CodeSandboxPaused) {
+			l.t.Errorf("%s of %s, which a client had paused: %v", e.Op, e.ID, err)
+		}
+		return
+	}
 	switch {
 	case err == nil && (e.Op == "create" && exists || e.Op == "fork" && taken):
 		l.t.Errorf("%s: the id was taken", e.Op)

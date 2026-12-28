@@ -167,6 +167,10 @@ func (n *Node) Rebuild(id string, req proto.RebuildRequest) (*proto.NodeSandbox,
 		e.op.Unlock()
 		return nil, publicError("sandbox is " + st)
 	}
+	if e.pausedBy == proto.PausedByUser { // it has to run for that
+		e.op.Unlock()
+		return nil, errPausedByUser
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), rebuildTimeout)
 	r := &rebuild{cancel: cancel, done: make(chan struct{}), st: proto.Rebuild{State: proto.RebuildRunning, StartedAt: time.Now()}}
 	e.rebuilds.Store(r)

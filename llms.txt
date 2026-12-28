@@ -33,11 +33,12 @@ Remote commands read `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPI
 - `sp exec [-it] [-i] [--user U] [--cwd DIR] [-e K=V]... [--timeout D] <id> -- <cmd...>` (or `--shell 'cmd' <id>`)
 - `sp shell [--user U] [--cwd DIR] [-e K=V]... <id>` — interactive PTY.
 - `sp desktop [--stop] <id>` — start or stop XFCE + noVNC on `desktop` template (port 6080, user `dev`) and print the token-gated preview URL.
-- `sp tunnel [--ssh] [--identity KEY] [--listen ADDR] <id>[.safepit] <port>` — authenticated TCP tunnel to `127.0.0.1:<port>` inside the sandbox over gateway WebSocket, on stdin/stdout (`ProxyCommand`) or loopback `--listen` (`--listen 127.0.0.1:8022`). Wakes paused/hibernated sandboxes and keeps them awake; closes within 30 s if the key is revoked. `--ssh` runs `dev-ssh start` first (`coding-agent`, `desktop` and `navi`).
+- `sp tunnel [--ssh] [--identity KEY] [--listen ADDR] <id>[.safepit] <port>` — authenticated TCP tunnel to `127.0.0.1:<port>` inside the sandbox over gateway WebSocket, on stdin/stdout (`ProxyCommand`) or loopback `--listen` (`--listen 127.0.0.1:8022`). Wakes sandboxes paused for being idle and keeps them awake; closes within 30 s if the key is revoked. `--ssh` runs `dev-ssh start` first (`coding-agent`, `desktop` and `navi`).
 - `sp ssh-config [--print | --install [--config FILE]]` — generates `Host *.safepit` block (`ProxyCommand <abs sp> tunnel --ssh %h 22`, `User dev`, `~/.ssh/safepit_ed25519`, `~/.ssh/safepit_known_hosts`). `--install` writes it between `# safepit start` and `# safepit end` in `~/.ssh/config`.
 - `sp cp [-r] <src> <dst>` — copy files to or from `<id>:/path` (64 MiB per-file limit).
 - `sp firewall get <id> | set [--allow HOSTS|--preset NAME|--add HOSTS|--remove HOSTS] <id>` — inspect or update egress allowlist live without restart.
 - `sp agent login <claude|codex|opencode|agy> [--setup-token|--port-forward] | ls | logout <agent> [--force]`
+- `sp pause <id>` / `sp resume <id>` — a sandbox that a client paused stays paused until `resume` (calls get `409 sandbox_paused`); one paused for being idle wakes on the next call.
 - `sp rebuild [--keep PATH] <id>` — give a sandbox the current image of its template; its files in `/home`, `/root` and `/workspace` stay.
 - `sp rm <id>...` — destroy sandboxes.
 - `sp run [flags] -- <cmd...>` — one-shot throwaway sandbox on the local runtime (no server, no isolation).
@@ -56,7 +57,7 @@ Stateless Streamable HTTP (protocol `2026-07-28`, backward-compatible with `2025
 
 All routes require `Authorization: Bearer <api-key>` (except `GET /healthz`):
 
-- Sandboxes: `POST/GET /v1/sandboxes`, `GET/DELETE /v1/sandboxes/{id}`, `POST /v1/sandboxes/{id}/{pause|resume|fork}`, `GET/PUT/PATCH /v1/sandboxes/{id}/egress`, `GET /v1/sandboxes/{id}/preview/{port}`, `POST /v1/sandboxes/{id}/mcp-token`
+- Sandboxes: `POST/GET /v1/sandboxes`, `GET/DELETE /v1/sandboxes/{id}`, `POST /v1/sandboxes/{id}/{pause|resume|fork|wake|rebuild}`, `PUT/DELETE /v1/sandboxes/{id}/leases/{lease}` (`{"ttl_sec": 30..3600}`; no idle pause while a lease lasts), `GET/PUT/PATCH /v1/sandboxes/{id}/egress`, `GET /v1/sandboxes/{id}/preview/{port}`, `POST /v1/sandboxes/{id}/mcp-token`
 - Execution and terminal: `POST /v1/sandboxes/{id}/exec` (JSON or `Accept: text/event-stream` SSE), `GET /v1/sandboxes/{id}/pty` (WebSocket), `GET /v1/sandboxes/{id}/tunnel/{port}` (WebSocket TCP tunnel, half-close per direction), `GET /v1/sandboxes/{id}/status`, `GET /v1/sandboxes/{id}/procs`, `POST /v1/sandboxes/{id}/procs/{pid}/kill`
 - Files: `GET/PUT/DELETE /v1/sandboxes/{id}/files`, `GET /v1/sandboxes/{id}/files/list`
 - Metadata: `GET /v1/secrets` (names/bindings only, never values), `GET /v1/auth-profiles`, `PUT/DELETE /v1/auth-profiles/{agent}`, `POST /v1/auth-profiles/{agent}/{login-sandbox|commit}`

@@ -188,7 +188,7 @@ To cancel a streaming command early, `break` out of the loop in TypeScript or cl
 
 ### Wake before the first call
 
-A paused or hibernated sandbox wakes on its next call, and the wait adds to that call. `wake()` starts the wake and returns at once, so it can overlap the time before the call. Call it when a command is likely to come: in an agent loop, when the model starts writing a tool call for the sandbox.
+A sandbox that was paused for being idle wakes on its next call, and the wait adds to that call. `wake()` starts the wake and returns at once, so it can overlap the time before the call. Call it when a command is likely to come: in an agent loop, when the model starts writing a tool call for the sandbox.
 
 ```ts
 for await (const event of modelStream) {

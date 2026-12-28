@@ -91,6 +91,10 @@ func main() {
 		err = cmdCp(os.Args[2:])
 	case "firewall":
 		err = cmdFirewall(os.Args[2:])
+	case "pause":
+		err = cmdPause(os.Args[2:])
+	case "resume":
+		err = cmdResume(os.Args[2:])
 	case "rebuild":
 		err = cmdRebuild(os.Args[2:])
 	case "rm":
@@ -154,6 +158,7 @@ Usage:
   sp ssh-config [--install]      make <id>.safepit an SSH host (ssh, VS Code, Cursor, Zed)
   sp cp [-r] <src> <dst>         copy files to/from a sandbox (<id>:/path)
   sp firewall get|set <id>       show or change what a sandbox may reach
+  sp pause|resume <id>           stop a sandbox until you resume it, and resume it
   sp rebuild [flags] <id>        give a sandbox the current image of its template, keeping its files
   sp rm <id>...                  destroy sandboxes
   sp run [flags] -- <cmd...>     run a command in a throwaway local sandbox

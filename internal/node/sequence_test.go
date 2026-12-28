@@ -72,6 +72,7 @@ type seqSandbox struct {
 	maybe  map[string]bool // may be there
 	secret string
 	policy proto.EgressPolicy
+	byUser bool // a client paused it, so only a resume wakes it
 }
 
 type seq struct {
@@ -87,7 +88,8 @@ type seq struct {
 	// The operation under way.
 	fault  fault
 	step   int
-	hit    bool // the fault happened
+	hit    bool   // the fault happened
+	cut    string // the sandbox whose pause or resume the fault met
 	cancel context.CancelFunc
 	dead   bool
 	after  hostDisk // the disk at the crash
@@ -98,6 +100,8 @@ type seq struct {
 
 	// stuck: failed to start or deleted, and not out of the runtime yet.
 	stuck map[string]bool
+
+	late map[string]bool // runs although a client paused it
 
 	lives, tokens int
 	trace         []string
@@ -246,7 +250,7 @@ func seqPolicy(b byte, tag string) proto.EgressPolicy {
 
 // runSequence runs the operations in ops.
 func runSequence(t testing.TB, dir string, ops []byte) {
-	s := &seq{t: t, dir: dir, priv: true, sbx: map[string]*seqSandbox{}, dirty: map[string]bool{}, cancel: func() {}}
+	s := &seq{t: t, dir: dir, priv: true, sbx: map[string]*seqSandbox{}, dirty: map[string]bool{}, late: map[string]bool{}, cancel: func() {}}
 	if len(ops) > 0 {
 		s.priv = ops[0]&1 == 0
 		ops = ops[1:]
@@ -365,7 +369,7 @@ func (s *seq) one(b [seqOpLen]byte) {
 		f.kind = k
 	}
 	survivors := s.recorded() // of a crash during this operation
-	s.fault = f
+	s.fault, s.cut = f, ""
 
 	m := s.sbx[id]
 	notHere := []string{}
@@ -374,6 +378,16 @@ func (s *seq) one(b [seqOpLen]byte) {
 	}
 	if m == nil {
 		notHere = append(notHere, runtime.ErrNotFound.Error())
+	}
+	// What a call to a sandbox may answer, and must when a client paused it.
+	notCalled := notHere
+	if m != nil && m.byUser {
+		notCalled = append(slices.Clone(notHere), proto.CodeSandboxPaused)
+	}
+	called := func(err error) {
+		if err == nil && m.byUser {
+			s.fatalf("a call reached %s, which a client had paused", id)
+		}
 	}
 	newSandbox := func(from *seqSandbox, p proto.EgressPolicy, secret string) *seqSandbox {
 		n := &seqSandbox{acked: map[string]bool{}, maybe: map[string]bool{}, secret: secret, policy: p}
@@ -422,7 +436,8 @@ func (s *seq) one(b [seqOpLen]byte) {
 		}
 		err := s.do("write "+tok, id, func(ctx context.Context) error {
 			return s.guest(ctx, "PUT", id, "/v1/files?path=/"+tok, nil)
-		}, notHere...)
+		}, notCalled...)
+		called(err)
 		if err == nil {
 			delete(m.maybe, tok)
 			m.acked[tok] = true
@@ -438,7 +453,8 @@ func (s *seq) one(b [seqOpLen]byte) {
 		err := s.do("read", id, func(ctx context.Context) (err error) {
 			got, err = s.list(ctx, id)
 			return err
-		}, notHere...)
+		}, notCalled...)
+		called(err)
 		if err == nil {
 			s.checkData(id, got)
 			if !s.hit {
@@ -447,13 +463,22 @@ func (s *seq) one(b [seqOpLen]byte) {
 		}
 		delete(survivors, id)
 	case 7:
-		s.do("pause", id, func(ctx context.Context) error { _, err := s.n.Pause(ctx, id); return err }, notHere...)
+		if err := s.do("pause", id, func(ctx context.Context) error { _, err := s.n.Pause(ctx, id); return err }, notHere...); s.hit {
+			s.cut = id
+		} else if err == nil {
+			m.byUser = true
+		}
 	case 8:
-		s.do("resume", id, func(ctx context.Context) error { _, err := s.n.Resume(ctx, id); return err }, notHere...)
+		if err := s.do("resume", id, func(ctx context.Context) error { _, err := s.n.Resume(ctx, id); return err }, notHere...); s.hit {
+			s.cut = id
+		} else if err == nil {
+			m.byUser = false
+		}
 		delete(survivors, id)
 	case 9, 10:
 		s.do("reap", "", func(ctx context.Context) error { s.n.reap(ctx); return nil })
 		if !s.hit {
+			s.late = map[string]bool{}
 			for id := range s.stuck {
 				if s.n.sbx[id] != nil {
 					s.fatalf("%s had to go and is still there", id)
@@ -636,6 +661,17 @@ func (s *seq) check() {
 		}
 		if got := e.spec.Env["SECRET"]; got != m.secret {
 			s.fatalf("%s has the environment of another sandbox: %q, want %q", id, got, m.secret)
+		}
+		if byUser := e.pausedBy == proto.PausedByUser; s.cut == id {
+			m.byUser = byUser // either is right
+		} else if byUser != m.byUser {
+			s.fatalf("%s is paused by %q, a client paused it: %v", id, e.pausedBy, m.byUser)
+		}
+		// Between a fork that could not pause it again and the next reap.
+		late := s.hit && e.pausedBy == proto.PausedByUser || s.late[id]
+		s.late[id] = late && e.state.get() == proto.StateRunning
+		if state := e.state.get(); state == proto.StateRunning && e.pausedBy != "" && !late || e.pauseReason() != e.pausedBy {
+			s.fatalf("%s is %s, paused by %q, shown %q", id, state, e.pausedBy, e.pauseReason())
 		}
 		_, err := os.Stat(s.disk.record(id))
 		if hasRecord := err == nil; hasRecord != e.recorded {

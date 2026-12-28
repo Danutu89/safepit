@@ -71,6 +71,17 @@ func (r *randomRun) read(ctx context.Context, b *randomBox) ([]string, error) {
 	return strings.Fields(res.Stdout), nil
 }
 
+// refused checks that no call wakes b, which a client just paused, and resumes it.
+func (r *randomRun) refused(ctx context.Context, b *randomBox) error {
+	if _, err := r.read(ctx, b); err == nil || !strings.Contains(err.Error(), "paused by a client") {
+		return fmt.Errorf("a call to %s, which a client paused: %v", b.id, err)
+	}
+	if code := r.apis[b.owner].do("POST", "/v1/sandboxes/"+b.id+"/resume", nil, nil); code != http.StatusOK {
+		return fmt.Errorf("resume %s: %d", b.id, code)
+	}
+	return nil
+}
+
 func (r *randomRun) check(ctx context.Context, b *randomBox) error {
 	got, err := r.read(ctx, b)
 	if err == nil && !slices.Equal(got, b.lines) {
@@ -112,6 +123,9 @@ func (r *randomRun) step(ctx context.Context, rng *rand.Rand) error {
 		r.note("%s %s: %d", what, b.id, code)
 		if code != http.StatusOK {
 			return fmt.Errorf("%s %s: %d", what, b.id, code)
+		}
+		if what == "pause" {
+			return r.refused(ctx, b)
 		}
 	case 6, 7:
 		full := r.owned(b.owner) >= randomQuota
@@ -177,6 +191,9 @@ func (r *randomRun) together(ctx context.Context, b *randomBox, del bool) error 
 				if del && (err == nil || errors.As(err, &se)) {
 					return nil // the sandbox was going away
 				}
+				if err != nil && strings.Contains(err.Error(), "paused by a client") {
+					return nil // it came between the pause and the resume, and did not run
+				}
 				return fmt.Errorf("append in %s: %+v %v", b.id, res, err)
 			}
 			mu.Lock()
@@ -212,6 +229,11 @@ func (r *randomRun) together(ctx context.Context, b *randomBox, del bool) error 
 	wg.Wait()
 	if err := errors.Join(errs...); err != nil {
 		return err
+	}
+	if !del { // the pause may have come after the resume
+		if code := c.do("POST", path+"/resume", nil, nil); code != http.StatusOK {
+			return fmt.Errorf("resume %s: %d", b.id, code)
+		}
 	}
 	all := append(slices.Clone(b.lines), fresh...)
 	if child.ID != "" {
