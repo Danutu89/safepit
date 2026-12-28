@@ -221,6 +221,7 @@ A sandbox that wakes from S3 on a node with nothing of it in the cache used to w
 - **Memory that the guest frees meanwhile** is reported to the node, which leaves it zero instead of filling it with what was there before.
 - **Until all of it is there,** the VM depends on the node process and on the store. A snapshot, hibernation, or fork of it waits. A node that stops waits up to 20 seconds for the memory and can leave the VM to the next process only when it is whole; a sandbox that is not goes the way of any VM that can't be left. A node that is killed in that time loses the VM.
 - **Failures.** Downloads that a running guest depends on are tried again for 2 minutes. After that the VM is ended and the sandbox is `lost`: a guest never sees zeros in place of its memory. If userfaultfd itself does not work, that restore fails before the guest runs, and later restores on the node wait for all of the memory.
+- **A page that the node did not bring.** On Linux 7.0, about one restore in 2,000 found zeros in place before the node had copied anything there; why is not known. The node looks for such pages right before the guest runs, and then the wake fails with the snapshot intact, so it can be tried again. One found later ends the VM, and the sandbox is `lost`, unless the page has the right bytes.
 - **Only for a sandbox's own snapshot,** which stays in the store as long as the sandbox: a wake, and the restore of a fork that was sent to another node. Forks of a sleeping sandbox read the snapshot of another one, which may be deleted meanwhile, so they wait for all of the memory. So does every restore from the disk store, with older Firecracker or kernels, and with `lazy_memory=false` in the `--snapshots` URL.
 
 The disk always arrives before the guest runs. It is written straight into the sandbox's directory, not into the restore cache first.
@@ -570,6 +571,14 @@ Safepit's initial cluster target is k3s inside Proxmox VMs, running Firecracker 
 - **Snapshot loads take turns.** Parallel restores stall L1 hypervisors due to nested EPT faults, so a node that is a VM, or can't tell, runs one `/snapshot/load` at a time (`internal/runtime/restores.go`). When the node fills the guest's memory, the turn ends with the load: the rest of the fill, the disk copy and the start of the guest, which finds its memory in place, hold up nobody. When the VMM maps the memory file itself, the guest faults its memory in while it starts, so the turn lasts until it answers. At most two memories fill at once on up to 8 CPUs, and up to 8 on larger machines. On bare metal 4 snapshots load at once; `--restore-concurrency` overrides the choice. 🟡 The shorter turn ran on the nested KVM of GitHub's runners, not on Proxmox, and several loads at once never ran on bare metal.
 
 Enable nested virtualization on the Proxmox host (`kvm_intel nested=1` or `kvm_amd nested=1`) and expose `vmx` or `svm` to the k3s VMs.
+
+### EC2 with nested virtualization
+
+On an EC2 instance that is itself a VM, a vCPU that moves to another CPU can make that CPU refuse to enter any VM for up to a second (`KVM_EXIT_FAIL_ENTRY`, reason 7). Firecracker then exits, and the sandbox is `lost` with the reason `it stopped by itself`. The fault is in the hypervisor under the instance ([report](https://github.com/actions/runner-images/issues/15441)).
+
+A node that finds itself there keeps each Firecracker process on one CPU, the next in turn, from before it has vCPUs (`internal/runtime/pinvmm.go`), and logs a warning when it starts. **A sandbox with several vCPUs then has at most one CPU to run on.** Use a bare metal instance, where nothing is pinned, for sandboxes that need more.
+
+🟡 Measured on GitHub's EC2 runners (`m8id.xlarge`), 16 sandboxes at a time: 54 of 4,708 were lost without this and none of 3,775 with it. It is not a full cure: once, entries were still refused, and three restores failed and booted instead. On GitHub's Azure runners none of 10,128 were lost, without pinning.
 
 ## Storage and interfaces
 

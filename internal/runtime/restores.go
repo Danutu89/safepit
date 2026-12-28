@@ -96,13 +96,7 @@ func safeRestores(goarch, root string) (loads int, why string) {
 	if goarch != "amd64" {
 		return 1, "this CPU does not tell whether the machine is a VM"
 	}
-	flags := ""
-	for line := range strings.Lines(read("proc/cpuinfo")) {
-		if k, v, ok := strings.Cut(line, ":"); ok && strings.TrimSpace(k) == "flags" {
-			flags = " " + strings.TrimSpace(v) + " "
-			break
-		}
-	}
+	flags := cpuFlags(root)
 	switch {
 	case flags == "":
 		return 1, "unknown whether the machine is a VM"
@@ -120,4 +114,15 @@ func safeRestores(goarch, root string) (loads int, why string) {
 		}
 	}
 	return bareMetalRestores, "the machine is not a VM"
+}
+
+// cpuFlags are the flags of an x86 CPU, with a space around each, or "".
+func cpuFlags(root string) string {
+	b, _ := os.ReadFile(filepath.Join(root, "proc/cpuinfo"))
+	for line := range strings.Lines(string(b)) {
+		if k, v, ok := strings.Cut(line, ":"); ok && strings.TrimSpace(k) == "flags" {
+			return " " + strings.TrimSpace(v) + " "
+		}
+	}
+	return ""
 }

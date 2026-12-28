@@ -15,6 +15,7 @@ import (
 	goruntime "runtime"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -60,6 +61,9 @@ func TestPagedGuestHelper(t *testing.T) {
 		}
 		return area[off+5*4096:][:pagedGuestSize-off]
 	}
+	if off, err := strconv.ParseInt(os.Getenv("SAFEPIT_TEST_PAGED_FOREIGN"), 10, 64); err == nil {
+		at(off)[0] = 0 // a page of zeros that nobody brought
+	}
 	fail(uffdAPI(int(fd)))
 	for _, r := range regions {
 		reg := struct{ start, len, mode, ioctls uint64 }{r.Base, r.Size, 1, 0}
@@ -104,14 +108,14 @@ type pagedGuest struct {
 	ln   *net.UnixListener
 }
 
-func startPagedGuest(t *testing.T) *pagedGuest {
+func startPagedGuest(t *testing.T, env ...string) *pagedGuest {
 	t.Helper()
 	if !canPageMemory() {
 		t.Skip("needs /dev/userfaultfd (root)")
 	}
 	ln, sock := memSocket(t)
 	g := &pagedGuest{t: t, ln: ln, cmd: exec.Command(os.Args[0], "-test.run=^TestPagedGuestHelper$")}
-	g.cmd.Env = append(os.Environ(), "SAFEPIT_TEST_PAGED_GUEST="+sock)
+	g.cmd.Env = append(append(os.Environ(), "SAFEPIT_TEST_PAGED_GUEST="+sock), env...)
 	g.in, _ = g.cmd.StdinPipe()
 	out, _ := g.cmd.StdoutPipe()
 	g.dump, _ = g.cmd.StderrPipe()
@@ -384,6 +388,74 @@ func TestPagerEnds(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A page that is there before the node brought it, as seen on CI, is no copy of
+// the guest's: unless it has the same bytes, the guest must not go on with it.
+func TestPagerForeignPage(t *testing.T) {
+	const off = 7*slowBlock + 3*4096
+	start := func(t *testing.T) (*uffdPager, *slowMemory) {
+		g, m := startPagedGuest(t, fmt.Sprintf("SAFEPIT_TEST_PAGED_FOREIGN=%d", off)), newSlowMemory()
+		copy(m.data[off:], "not zero")
+		p, err := startPager(t.Context(), g.ln, m, g.cmd.Process.Pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		close(m.gate)
+		return p.(*uffdPager), m
+	}
+	run := func(t *testing.T, p *uffdPager) error {
+		end := make(chan pagerEnd, 1)
+		go func() {
+			needed, err := p.run(t.Context(), nil)
+			end <- pagerEnd{needed, err}
+		}()
+		return waitPager(t, end).err
+	}
+	t.Run("zeros", func(t *testing.T) {
+		p, _ := start(t)
+		if err := p.untouched(); !errors.Is(err, errForeignPage) {
+			t.Errorf("before the guest runs: %v", err)
+		}
+		if err := run(t, p); !errors.Is(err, errForeignPage) {
+			t.Errorf("the guest goes on with zeros: %v", err)
+		}
+	})
+	t.Run("the same bytes", func(t *testing.T) {
+		p, m := start(t)
+		page := m.data[off:][:4096]
+		to := unix.RemoteIovec{Base: uintptr(p.where(off, 4096)[0].addr), Len: 4096}
+		from := unix.Iovec{Base: &page[0]}
+		from.SetLen(4096)
+		if n, err := unix.ProcessVMWritev(p.pid, []unix.Iovec{from}, []unix.RemoteIovec{to}, 0); n != 4096 || err != nil {
+			t.Fatal(n, err)
+		}
+		if err := run(t, p); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Run("none", func(t *testing.T) {
+		g, m := startPagedGuest(t), newSlowMemory()
+		gp, err := startPager(t.Context(), g.ln, m, g.cmd.Process.Pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := gp.(*uffdPager)
+		if err := p.untouched(); err != nil {
+			t.Error(err)
+		}
+		// Nor are the blocks that the node did bring.
+		if err := m.Read(t.Context(), 7, func(b []byte) error { return p.install(t.Context(), 7, b) }); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.untouched(); err != nil {
+			t.Error(err)
+		}
+		close(m.gate)
+		if err := run(t, p); err != nil {
+			t.Error(err)
+		}
+	})
 }
 
 func TestPagerRefusesABadHandshake(t *testing.T) {

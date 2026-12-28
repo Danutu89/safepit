@@ -126,6 +126,7 @@ func choose(pref, dataDir string, opts Options, m machine) (Runtime, error) {
 		fc.BootTimeout = opts.BootTimeout
 		fc.NoFreePageReporting = opts.NoFreePageReporting
 		fc.openRestores(opts.Restores)
+		fc.openPins()
 		if opts.NoJailer {
 			return fc, nil
 		}
