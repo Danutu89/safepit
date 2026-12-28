@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -60,7 +61,11 @@ const ext4IocResizeFS = 0x40086610
 
 // growRootfs grows the mounted ext4 root to the size of its block device,
 // online, with the ioctl resize2fs uses: the image needs no e2fsprogs.
-func growRootfs() error {
+func growRootfs() error { return growRootfsTo(context.Background(), 0) }
+
+// growRootfsTo is growRootfs once the device has at least want bytes: the kernel
+// hears a moment later that its disk was made bigger.
+func growRootfsTo(ctx context.Context, want int64) error {
 	root, err := os.Open("/")
 	if err != nil {
 		return err
@@ -77,7 +82,7 @@ func growRootfs() error {
 	if err := unix.Fstat(int(root.Fd()), &st); err != nil {
 		return fmt.Errorf("stat /: %w", err)
 	}
-	sectors, err := deviceSectors("/sys/dev/block", uint64(st.Dev))
+	sectors, err := awaitSectors(ctx, "/sys/dev/block", uint64(st.Dev), uint64(want)/512)
 	if err != nil {
 		return err
 	}
@@ -86,6 +91,21 @@ func growRootfs() error {
 		return fmt.Errorf("resize ext4 to %d blocks: %w", blocks, errno)
 	}
 	return nil
+}
+
+// awaitSectors is deviceSectors once there are at least want.
+func awaitSectors(ctx context.Context, sysBlock string, dev, want uint64) (uint64, error) {
+	for {
+		n, err := deviceSectors(sysBlock, dev)
+		if err != nil || n >= want {
+			return n, err
+		}
+		select {
+		case <-ctx.Done():
+			return 0, fmt.Errorf("the disk still has %d MiB, not %d", n>>11, want>>11)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }
 
 // deviceSectors returns a block device's size in 512-byte sectors.

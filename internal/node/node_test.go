@@ -86,8 +86,9 @@ type bindRuntime struct {
 
 	// For Create.
 	createErr error
-	oldAgent  bool              // the guest's agent is from before rebuilds
-	prepare   func(root string) // puts files in the image
+	oldAgent  bool                            // the guest's agent is from before rebuilds
+	prepare   func(root string)               // puts files in the image
+	wrap      func(http.Handler) http.Handler // the guest's agent; nil leaves it as it is
 
 	room func() runtime.Room // what Room says; plenty when nil
 }
@@ -155,6 +156,9 @@ func (r *bindRuntime) Create(ctx context.Context, spec runtime.Spec) (*runtime.I
 	var wrap []func(http.Handler) http.Handler
 	if oldAgent {
 		wrap = append(wrap, withoutStartHooks)
+	}
+	if r.wrap != nil {
+		wrap = append(wrap, r.wrap)
 	}
 	g, err := startFakeGuest(wrap...)
 	if err != nil {

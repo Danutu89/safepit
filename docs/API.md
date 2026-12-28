@@ -2,7 +2,7 @@
 
 This page documents Safepit's HTTP and WebSocket endpoints. It covers the public REST API (`/v1/...`), the remote MCP servers (`/mcp` and `/mcp/{id}`), and the internal contracts between gateway, node, and guest-agent at the end.
 
-All request and response bodies are JSON unless noted. Go wire types live in `internal/proto`. `GET /healthz` is the only unauthenticated route and returns `{"status":"ok","version":"…"}`.
+All request and response bodies are JSON unless noted. Go wire types live in `internal/proto`. Two routes need no key: `GET /healthz` returns `{"status":"ok","version":"…"}`, and `GET /llms.txt` returns instructions for AI agents as plain text, with the templates that the server has now.
 
 ## Authentication
 
@@ -93,6 +93,7 @@ Step 2 returns JSON with the exit code and output:
 | `POST` | `/v1/sandboxes` | Create a sandbox (`201`) |
 | `GET` | `/v1/sandboxes` | List sandboxes visible to this key, all of them or [in pages](#pages) |
 | `GET` | `/v1/sandboxes/{id}` | Get one sandbox (refreshes state from the node; returns stored state if node is offline or sandbox is `lost`) |
+| `PATCH` | `/v1/sandboxes/{id}` | [Change its size](#resize) (`200`, or `202` with `restart`) |
 | `DELETE` | `/v1/sandboxes/{id}` | Destroy a sandbox (`204`) |
 | `POST` | `/v1/sandboxes/{id}/pause` | Pause a running sandbox |
 | `POST` | `/v1/sandboxes/{id}/resume` | Resume a paused or hibernated sandbox (any call also resumes it) |
@@ -153,6 +154,16 @@ Disk quota notes: `disk_mib` is a limit (`Spec.DiskMiB`), not a reservation, so 
 - A sandbox created meanwhile comes at the end; one deleted meanwhile is left out. No other one is repeated or skipped.
 - `cursor` without `limit` gives pages of 100. A wrong `limit` or `cursor` returns `400`.
 - The SDKs and `sp ls` read the whole list.
+
+<a id="resize"></a>Resize:
+
+- `PATCH /v1/sandboxes/{id}` takes at least one of `vcpus`, `memory_mib`, `disk_mib` and `restart`, such as `{"vcpus": 4, "disk_mib": 20480, "restart": true}`. What is left out stays. A field that is not known returns `400`.
+- More disk is there when the call returns, and a paused or hibernated sandbox wakes for it. CPUs, memory and a smaller disk wait for the next restart or [rebuild](#rebuild). Waking a sandbox is no restart.
+- The answer, and `GET /v1/sandboxes/{id}`, have `size` and, when something waits, `next_size`: `{vcpus, memory_mib, disk_mib}`. Lists do not have them, nor do runtimes that can't resize.
+- With `"restart": true` it answers `202` at once and goes on as a rebuild does, with `"kind": "resize"` in `rebuild`. The programs end and all files stay. After `failed` the sandbox has its old size and files.
+- `400` is a size outside the limits (1 to 32 vCPUs, 128 to 1048576 MiB) or more than the server of the sandbox has.
+- `409` is a disk too small for the files (they need a tenth and 256 MiB more), a runtime other than Firecracker, or a node too old to resize.
+- An API key with [limits](CLI.md#limits-of-an-api-key) resizes only the sandboxes it may use. Its limits have none for sizes.
 
 <a id="rebuild"></a>Rebuild:
 
@@ -395,6 +406,7 @@ Set `"background": true` to launch a detached process group and return immediate
 | Method | Path | What it returns |
 | --- | --- | --- |
 | `GET` | `/v1/sandboxes/{id}/procs` | `[{"pid", "cmd", "started_at", "running", "exit_code"}]` |
+| `GET` | `/v1/sandboxes/{id}/procs/{pid}/log?offset=0` | The output of a background process from that byte on, at most 1 MiB of it. The header `X-Safepit-Log-Offset` says where the part starts, and `X-Safepit-Log-End` where the log ends now: read on from the offset plus the length of the part. Offsets stay right when the start of a log was dropped. `404` when there is no log |
 | `POST` | `/v1/sandboxes/{id}/procs/{pid}/kill` | Sends `SIGKILL` to the process group and descendant sessions (`su user -c …`, `server &`). Returns `200` with the process (`running` may briefly still be `true`), `404` if not tracked, or `400` if `{pid}` is not decimal |
 | `GET` | `/v1/sandboxes/{id}/status` | `{"in_flight", "background", "uptime_ms", "last_activity", "version"}` |
 
@@ -622,6 +634,7 @@ Registration and heartbeat rules:
 | `POST` | `/internal/v1/sandboxes/{id}/wake-ahead` | `NodeSandbox`. Without `?asked=1`, only a sandbox the node paused for being idle; with it, paused or hibernated. Not activity, and a no-op until a call after an earlier one |
 | `POST` | `/internal/v1/sandboxes/{id}/fork` | `{"new_id", egress?, idle_pause_sec?, idle_delete_sec?}` → child `NodeSandbox` |
 | `POST` | `/internal/v1/sandboxes/{id}/rebuild` | `proto.RebuildRequest {keep?}` → `NodeSandbox` with `rebuild`; goes on after the answer |
+| `PATCH` | `/internal/v1/sandboxes/{id}` | `proto.ResizeRequest {vcpus?, memory_mib?, disk_mib?, restart?}` → `NodeSandbox` with `size`, `next_size?`; a restart goes on after the answer |
 | `POST` | `/internal/v1/sandboxes/{id}/snapshot` | `{"new_id"}` → `NodeSnapshotResponse {manifest_prefix, env?, vcpus?, memory_mib?, disk_mib?, egress?}` under `sandboxes/<new_id>/fork/` |
 | `POST` | `/internal/v1/sandboxes/restore` | `NodeRestoreRequest {id, template, env?, vcpus?, memory_mib?, disk_mib?, egress?, manifest_prefix, idle_pause_sec?, idle_delete_sec?}` → `NodeSandbox` |
 | `DELETE` | `/internal/v1/snapshots?prefix=…` | `204` (cleans up snapshot blobs after a failed cross-node fork) |
@@ -677,12 +690,14 @@ HTTP/1.1 over vsock (production) or a Unix socket (dev), with no auth because th
 | `GET` | `/v1/files/list?path=` | Directory listing |
 | `GET` | `/v1/procs` | List background processes |
 | `POST` | `/v1/procs/{pid}/kill` | Kill a background process |
+| `GET` | `/v1/procs/{pid}/log?offset=` | Same as the public log route |
 | `POST` | `/v1/import` | Unpacks the tar in the body over the sandbox's files, with owners and attributes (`204`; `422` with what `tar` said). For rebuilds |
 | `PUT` | `/v1/env` | `{"env": {"K": "V"}}` merges vars into later child commands (`204`; `400` on invalid keys/NUL). Pushed after create (with `SAFEPIT_SANDBOX_ID`) and best-effort after restore/fork |
 | `PUT` | `/v1/ca` | Installs the egress proxy CA PEM at `/etc/safepit/ca.pem` and into the system trust store |
 | `PUT` · `GET` · `DELETE` | `/v1/auth-bundle` (`?agent=`) | Agent session files in `/run/safepit-auth` (JSON header line `{"agent","files":[{"name","size","mod_time"}]}` followed by raw file bytes, `internal/authbundle`) |
 | `POST` | `/v1/system/sync` | Syncs guest wall clock and entropy after resume, restore, or fork (`proto.SyncRequest {unix_nano, entropy}` → `proto.SyncResponse {clock_set, reseeded}`) |
 | `POST` | `/v1/system/trim` | Tells the disk which blocks of `/` are free (`proto.TrimRequest {limit_ms}` → `proto.TrimResponse {supported, done, bytes}`; `409` while one runs); does **not** count as activity. Outside init mode it does nothing and `supported` is `false` |
+| `POST` | `/v1/system/grow` | Makes `/` fill a disk that was made bigger while the VM runs (`proto.GrowRequest {disk_bytes}`; `204`). `409` outside init mode, where the disk is not the sandbox's |
 | `POST` | `/v1/template/prepare` · `/v1/identity` | Template snapshot preparation and per-sandbox identity injection (`proto.IdentityRequest`) |
 
 Notes on guest-agent routes:

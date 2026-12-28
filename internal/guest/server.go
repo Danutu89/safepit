@@ -194,6 +194,7 @@ func (s *Server) ControlHandler() http.Handler {
 	mux.HandleFunc("GET /v1/status", s.handleStatus)
 	mux.HandleFunc("POST /v1/system/sync", s.handleSystemSync)
 	mux.HandleFunc("POST /v1/system/trim", s.handleSystemTrim) // not activity: the node asks by itself
+	mux.HandleFunc("POST /v1/system/grow", s.handleSystemGrow)
 	mux.Handle("PUT /v1/env", s.active(http.HandlerFunc(s.handleSetEnv)))
 	mux.Handle("PUT /v1/ca", s.active(http.HandlerFunc(s.handleSetCA)))
 	// Not activity: the gateway and the node ask for these by themselves.
@@ -209,6 +210,7 @@ func (s *Server) ControlHandler() http.Handler {
 	mux.Handle("POST /v1/import", s.active(http.HandlerFunc(s.handleImport)))
 	mux.Handle("GET /v1/files/list", s.active(http.HandlerFunc(s.handleListFiles)))
 	mux.Handle("GET /v1/procs", s.active(http.HandlerFunc(s.handleListProcs)))
+	mux.Handle("GET /v1/procs/{pid}/log", s.active(http.HandlerFunc(s.handleProcLog)))
 	mux.Handle("POST /v1/procs/{pid}/kill", s.active(http.HandlerFunc(s.handleKillProc)))
 	return outer
 }

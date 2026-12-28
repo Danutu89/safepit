@@ -19,6 +19,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/snapshot"
 )
 
@@ -79,6 +80,9 @@ type Spec struct {
 	// The caller leaves it as it is until MemoryLoader says that the sandbox
 	// needs it no more, so the guest may run before all of it was read.
 	OwnSnapshot bool `json:"-"`
+	// Next is the size the node gives the sandbox when it next starts from its
+	// disk. It is only kept here, for the records; a runtime ignores it.
+	Next *proto.Size `json:",omitempty"`
 }
 
 func (s Spec) guestName() string { return cmp.Or(s.Name, s.ID) }

@@ -122,6 +122,37 @@ export interface CreateSandboxOptions extends RequestOptions {
   egress?: EgressPolicy;
 }
 
+/** What a sandbox has, or gets at its next restart. */
+export interface SandboxSize {
+  vcpus: number;
+  memoryMiB: number;
+  diskMiB: number;
+}
+
+/** A rebuild of a sandbox, or its restart in another size, as `resize` with `restart` does it. */
+export interface RebuildInfo {
+  /** `resize` for a restart that keeps every file; empty for a rebuild from the template. */
+  kind: string;
+  /** `running`, `done` or `failed`; after `failed` the sandbox is as it was before. */
+  state: string;
+  /** What it does now, or where it failed. */
+  step: string;
+  /** Why it failed. */
+  error: string;
+}
+
+/** What to change in the size of a sandbox: a field left out stays as it is. */
+export interface ResizeOptions extends RequestOptions {
+  vcpus?: number;
+  memoryMiB?: number;
+  /** More is there at once; less waits for a restart, as do `vcpus` and `memoryMiB`. */
+  diskMiB?: number;
+  /** Ends the programs and starts the sandbox in its new size, with all of its files. */
+  restart?: boolean;
+  /** With `restart`: false returns once it has begun; `rebuild` then tells how far it is. Default true. */
+  wait?: boolean;
+}
+
 export interface ForkOptions extends RequestOptions {
   metadata?: Record<string, string>;
 }
@@ -232,4 +263,10 @@ export interface SandboxData {
   idlePauseSec: number;
   /** Deleted for good after this many seconds without a call; 0 = never. */
   idleDeleteSec: number;
+  /** null where the runtime can't change it, or in a list. */
+  size: SandboxSize | null;
+  /** The size that it gets at its next restart; null when that changes nothing. */
+  nextSize: SandboxSize | null;
+  /** The last rebuild or restart in another size, while its node remembers it. */
+  rebuild: RebuildInfo | null;
 }

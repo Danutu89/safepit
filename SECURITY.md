@@ -19,7 +19,7 @@ Security rests on four guarantees. Sandboxed code stays inside its isolation bou
 | **Preview visitor** | HTTP or WebSocket request to `<port>-<id>.safepit.<domain>` | Reaches `127.0.0.1:<port>` inside that sandbox, except port 22. Public by URL unless `preview_auth: "token"` is set. |
 | **Node (`safepitd`)** | Registers via `POST /internal/v1/nodes/register` and stores its random token in `<data-dir>/node-token` | Runs assigned sandboxes, sends heartbeats, and serves `/internal/v1/...` over direct HTTP or `safepit-tunnel`. Trusted for the sandboxes it hosts. |
 | **Code inside a sandbox** | Commands, processes, and files inside the guest | Untrusted. May use its own CPU, memory, and disk within runtime limits, listen on loopback for previews, and make outbound HTTP/HTTPS requests only as its egress policy allows. |
-| **Internet (unauthenticated)** | Connects to the gateway's public listener | Reaches `GET /healthz`, public preview URLs with a valid ID, and ACME HTTP-01 challenges when `--tls=acme`. Nothing else. |
+| **Internet (unauthenticated)** | Connects to the gateway's public listener | Reaches `GET /healthz`, `GET /llms.txt` (how to use the server, with the names and sizes of its templates and its public URL), public preview URLs with a valid ID, and ACME HTTP-01 challenges when `--tls=acme`. Nothing else. |
 
 Details on preview, node, and sandbox principals:
 
@@ -45,7 +45,7 @@ A valid vulnerability crosses one of these seven boundaries:
 
 **The `local` runtime has no isolation.** It runs commands directly as host processes for macOS and Linux development and CI, and shares the host network (`EgressHostAccess` is enabled). On macOS, processes that start a new session or process group can survive destroy. On Linux, `--runtime=auto` refuses to select `local`.
 
-**`--no-jailer` (`SAFEPIT_NO_JAILER=1`).** This flag turns off Firecracker's jailer (chroot, per-VM uid/gid, cgroup limits). A VMM breakout then runs as the node's user (root). Do not use it for untrusted code.
+**`--no-jailer` (`SAFEPIT_NO_JAILER=1`).** This flag turns off Firecracker's jailer (chroot, per-VM uid/gid, cgroup limits). A VMM breakout then runs as the node's user (root), and so do `e2fsck` and `resize2fs` when a sandbox's disk is made smaller: with the jailer they read that filesystem, which the sandbox wrote, as the jail's own user. Do not use it for untrusted code.
 
 **Shared address layout across template snapshots.** Sandboxes restored from the same template snapshot share kernel KASLR and the guest-agent's address layout. Hostname, environment, tokens, and random state are unique per sandbox. The VM is the boundary, not guest KASLR (see [Template snapshots](./docs/ARCHITECTURE.md#template-snapshots)).
 

@@ -741,6 +741,72 @@ describe("Egress", () => {
   });
 });
 
+describe("resize", () => {
+  const now = { vcpus: 1, memory_mib: 512, disk_mib: 8192 };
+  const next = { vcpus: 4, memory_mib: 512, disk_mib: 8192 };
+
+  // Answers the PATCH with the first of steps, and each GET after it with the next.
+  function resizeClient(...steps: Record<string, unknown>[]): Client {
+    requests = [];
+    handler = (req) => {
+      if (req.method === "POST") {
+        return json(sandboxJson(), 201);
+      }
+      return json(sandboxJson(steps.shift() ?? {}), req.method === "PATCH" ? 202 : 200);
+    };
+    return new Client({ url: baseUrl, apiKey: "k" });
+  }
+
+  test("sends only what was given and says what waits", async () => {
+    const sandbox = await resizeClient({ size: now, next_size: next }, { size: next }).create();
+    expect(sandbox.size).toBeNull();
+    expect(await sandbox.resize({ vcpus: 4, diskMiB: 8192 })).toBe(sandbox);
+    expect(sandbox.size).toEqual({ vcpus: 1, memoryMiB: 512, diskMiB: 8192 });
+    expect(sandbox.nextSize).toEqual({ vcpus: 4, memoryMiB: 512, diskMiB: 8192 });
+    await sandbox.resize({ memoryMiB: 512 });
+    expect(sandbox.nextSize).toBeNull();
+    const sent = requests.slice(1);
+    expect(sent.map((req) => `${req.method} ${req.url.pathname}`)).toEqual([
+      "PATCH /v1/sandboxes/sbabcdefghijklmnop",
+      "PATCH /v1/sandboxes/sbabcdefghijklmnop",
+    ]);
+    expect(sent.map((req) => JSON.parse(decoder.decode(req.body)))).toEqual([
+      { vcpus: 4, disk_mib: 8192 },
+      { memory_mib: 512 },
+    ]);
+  });
+
+  const running = { rebuild: { kind: "resize", state: "running", step: "stopping the programs" } };
+
+  test("waits for the restart", async () => {
+    const sandbox = await resizeClient(running, running, { size: next, rebuild: { kind: "resize", state: "done" } }).create();
+    await sandbox.resize({ restart: true });
+    expect(requests.slice(1).map((req) => req.method)).toEqual(["PATCH", "GET", "GET"]);
+    expect(JSON.parse(decoder.decode(requests[1]!.body))).toEqual({ restart: true });
+    expect(sandbox.size?.vcpus).toBe(4);
+    expect(sandbox.rebuild).toEqual({ kind: "resize", state: "done", step: "", error: "" });
+  });
+
+  test("does not wait when told so", async () => {
+    const sandbox = await resizeClient(running).create();
+    await sandbox.resize({ restart: true, wait: false });
+    expect(requests).toHaveLength(2);
+    expect(sandbox.rebuild?.state).toBe("running");
+  });
+
+  test("throws when the restart fails or is forgotten, and stops on abort", async () => {
+    const failed = { rebuild: { kind: "resize", state: "failed", step: "starting on the same disk", error: "no room" } };
+    await expect((await resizeClient(running, failed).create()).resize({ restart: true })).rejects.toThrow(
+      "the restart failed while starting on the same disk: no room",
+    );
+    await expect((await resizeClient(running, {}).create()).resize({ restart: true })).rejects.toThrow("no longer knows");
+    const abort = new AbortController();
+    const waiting = (await resizeClient(running).create()).resize({ restart: true, signal: abort.signal });
+    setTimeout(() => abort.abort(), 20);
+    await expect(waiting).rejects.toBeInstanceOf(AbortError);
+  });
+});
+
 describe("secrets", () => {
   test("are listed by name, destinations and variables", async () => {
     reset(() =>

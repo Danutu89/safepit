@@ -28,9 +28,10 @@ Remote commands read `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPI
 - `sp connect <user@server>` — one-time setup for a `selfhost.sh` server: fetches address and API key over `ssh` (root or `sudo`), saves config (`0600`), and runs `sp ssh-config --install`. Uses `ssh -W` per command when no `https://` or tailnet URL answers directly.
 - `sp code [flags of sp create]` — runs `sp create --template coding-agent --preset coding-agent`, starts SSH in the sandbox, prints the id to stdout and connection commands to stderr. `--allow` and `--preset` add hosts.
 - `sp login [--url URL]` — verify and save API key (`0600` config).
-- `sp create [--template NAME] [--timeout D] [-e K=V]... [--env-file PATH]... [--secret NAMES]... [--agent-auth NAMES]... [--allow HOSTS] [--preset NAME] [--vcpus N] [--memory SIZE] [--disk SIZE] [--metadata K=V]... [--json]`
+- `sp create [--template NAME] [--timeout D] [-e K=V]... [--env-file PATH]... [--secret NAMES]... [--agent-auth NAMES]... [--allow HOSTS] [--preset NAME] [--vcpus N] [--memory SIZE] [--disk SIZE] [--metadata K=V]... [--setup-file PATH] [--devcontainer [PATH] [--upload]] [--json]` — `--setup-file` (64 KiB) must exit 0 before the id is printed; `--devcontainer` maps env, `workspaceFolder`, `postCreateCommand`, `forwardPorts` and `hostRequirements` of a `devcontainer.json` onto the nearest template. A failed setup deletes the sandbox.
 - `sp ls [--json | -q]`
 - `sp exec [-it] [-i] [--user U] [--cwd DIR] [-e K=V]... [--timeout D] <id> -- <cmd...>` (or `--shell 'cmd' <id>`)
+- `sp exec --background <id> -- <cmd...>` — prints the number of a job. `sp jobs ls [--json] <id> | logs [-f] <id> [job] | wait <id> [job] | kill <id> <job>`; `wait` exits with the job's exit code.
 - `sp shell [--user U] [--cwd DIR] [-e K=V]... <id>` — interactive PTY.
 - `sp desktop [--stop] <id>` — start or stop XFCE + noVNC on `desktop` template (port 6080, user `dev`) and print the token-gated preview URL.
 - `sp tunnel [--ssh] [--identity KEY] [--listen ADDR] <id>[.safepit] <port>` — authenticated TCP tunnel to `127.0.0.1:<port>` inside the sandbox over gateway WebSocket, on stdin/stdout (`ProxyCommand`) or loopback `--listen` (`--listen 127.0.0.1:8022`). Wakes paused/hibernated sandboxes and keeps them awake; closes within 30 s if the key is revoked. `--ssh` runs `dev-ssh start` first (`coding-agent`, `desktop` and `navi`).
@@ -39,8 +40,10 @@ Remote commands read `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPI
 - `sp firewall get <id> | set [--allow HOSTS|--preset NAME|--add HOSTS|--remove HOSTS] <id>` — inspect or update egress allowlist live without restart.
 - `sp agent login <claude|codex|opencode|agy> [--setup-token|--port-forward] | ls | logout <agent> [--force]`
 - `sp rebuild [--keep PATH] <id>` — give a sandbox the current image of its template; its files in `/home`, `/root` and `/workspace` stay.
+- `sp resize [--vcpus N] [--memory SIZE] [--disk SIZE] [--restart] [--no-wait] <id>` — Firecracker only, keeps all files. More disk is there at once; CPUs, memory and a smaller disk wait for `--restart` or `sp rebuild`.
 - `sp rm <id>...` — destroy sandboxes.
 - `sp run [flags] -- <cmd...>` — one-shot throwaway sandbox on the local runtime (no server, no isolation).
+- `sp skills install [-y] [--dir PATH]` — writes `safepit/SKILL.md` for the coding agents on this computer (`~/.claude`, `~/.agents`, `~/.gemini`).
 - `sp upgrade [--check] [version]` (alias `sp update`) — replace this `sp` binary from GitHub Releases or `SAFEPIT_DOWNLOAD_URL` (SHA-256 verified, atomic; refuses systemd server binaries).
 
 ## MCP Endpoints
@@ -54,10 +57,10 @@ Stateless Streamable HTTP (protocol `2026-07-28`, backward-compatible with `2025
 
 ## REST API (`/v1/...`)
 
-All routes require `Authorization: Bearer <api-key>` (except `GET /healthz`):
+All routes require `Authorization: Bearer <api-key>` (except `GET /healthz` and `GET /llms.txt`, a short guide for agents with the live template list):
 
-- Sandboxes: `POST/GET /v1/sandboxes`, `GET/DELETE /v1/sandboxes/{id}`, `POST /v1/sandboxes/{id}/{pause|resume|fork}`, `GET/PUT/PATCH /v1/sandboxes/{id}/egress`, `GET /v1/sandboxes/{id}/preview/{port}`, `POST /v1/sandboxes/{id}/mcp-token`
-- Execution and terminal: `POST /v1/sandboxes/{id}/exec` (JSON or `Accept: text/event-stream` SSE), `GET /v1/sandboxes/{id}/pty` (WebSocket), `GET /v1/sandboxes/{id}/tunnel/{port}` (WebSocket TCP tunnel, half-close per direction), `GET /v1/sandboxes/{id}/status`, `GET /v1/sandboxes/{id}/procs`, `POST /v1/sandboxes/{id}/procs/{pid}/kill`
+- Sandboxes: `POST/GET /v1/sandboxes`, `GET/PATCH/DELETE /v1/sandboxes/{id}` (`PATCH`: `vcpus`, `memory_mib`, `disk_mib`, `restart`), `POST /v1/sandboxes/{id}/{pause|resume|fork}`, `GET/PUT/PATCH /v1/sandboxes/{id}/egress`, `GET /v1/sandboxes/{id}/preview/{port}`, `POST /v1/sandboxes/{id}/mcp-token`
+- Execution and terminal: `POST /v1/sandboxes/{id}/exec` (JSON or `Accept: text/event-stream` SSE), `GET /v1/sandboxes/{id}/pty` (WebSocket), `GET /v1/sandboxes/{id}/tunnel/{port}` (WebSocket TCP tunnel, half-close per direction), `GET /v1/sandboxes/{id}/status`, `GET /v1/sandboxes/{id}/procs`, `GET /v1/sandboxes/{id}/procs/{pid}/log?offset=N`, `POST /v1/sandboxes/{id}/procs/{pid}/kill`
 - Files: `GET/PUT/DELETE /v1/sandboxes/{id}/files`, `GET /v1/sandboxes/{id}/files/list`
 - Metadata: `GET /v1/secrets` (names/bindings only, never values), `GET /v1/auth-profiles`, `PUT/DELETE /v1/auth-profiles/{agent}`, `POST /v1/auth-profiles/{agent}/{login-sandbox|commit}`
 - Previews: `<port>-<id>.safepit.<domain>` (HTTP + WebSocket; `preview_auth: "token"` gates access with HMAC `?safepit_token=`)

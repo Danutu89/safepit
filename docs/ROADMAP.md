@@ -54,6 +54,7 @@ Goal: measure real nested-KVM behavior on Proxmox before optimizing further.
 | 🟡 | `firecracker` runtime (HTTP API, pause/resume, snapshot, restore with `vsock_override`, `PUT /v1/env`, `SAFEPIT_SANDBOX_ID`) | Firecracker 1.19.0 on arm64 and CI amd64 nested KVM; no bare metal |
 | 🟡 | Deleted files give their disk space back to the host on Firecracker 1.17+ (`discard`, trim every hour and before a pause) | Real Firecracker with the jailer on CI amd64 nested KVM; no bare metal, not with S3 |
 | 🟡 | Memory that a guest frees goes back to the host on Firecracker 1.17+ (free page reporting, `--no-free-page-reporting`) | Real Firecracker with the jailer on CI amd64 nested KVM; no bare metal, not on arm64 |
+| 🟡 | Resize (`sp resize`: disk grows while it runs; CPUs, memory and a smaller disk with a restart that keeps the files) | Fake VMM and runtime, `resize2fs` on a real ext4 image; `TestRealFirecrackerResize` runs on CI amd64 nested KVM; no bare metal, Firecracker only |
 | 🟡 | Firecracker jailer (chroot, per-VM uid/gid, cgroup v2; fails closed unless `--no-jailer`) | Arm64 and CI amd64 nested KVM; not bare metal or k3s pod |
 | 🟡 | Per-node CPU template (`T2`, `T2A`, or exact model) | Sample `/proc/cpuinfo` tests; no bare-metal x86_64 |
 | 🟡 | `gvisor` runtime (OCI bundle, `DiskMiB` overlay, `--network=none`, `--host-uds=all`, `/run/safepit`) | Real arm64 `runsc` with cgroups; not x86_64 |
@@ -98,6 +99,7 @@ MCP tools on `/mcp/{id}` are `exec`, `read_file`, `write_file`, `list_files`, an
 
 | Status | Item | Where tested / limits |
 | --- | --- | --- |
+| ✅ | `sp create --setup-file` and `--devcontainer`, `sp exec --background` and `sp jobs`, `sp skills install`, `GET /llms.txt` | e2e on `local`; 🟡 not yet on Firecracker or gVisor |
 | ✅ | Single binary: `sp server` (`all`, `gateway`, `node`), `sp join <url>`, `sp run -- cmd` | Full e2e suite |
 | ✅ | Outbound worker tunnel, heartbeats, auto re-registration, direct mode (`--advertise-url`) | Full e2e suite |
 | 🟡 | Lost sandbox detection (`lost` state, quota freed, reaped after 24 h) | `local` runtime only |

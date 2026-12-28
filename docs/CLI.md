@@ -26,8 +26,11 @@ Every remote command also accepts `--url URL` to target a different gateway for 
 | `sp agent login \| ls \| logout` | Manage coding agent subscription logins |
 | `sp cp [-r] <src> <dst>` | Copy files or directories to or from a sandbox |
 | `sp firewall get \| set <id>` | View or change which sites a running sandbox can reach |
+| `sp jobs ls \| logs \| wait \| kill <id>` | Follow and end what `sp exec --background` started |
+| `sp resize [flags] <id>` | Change the CPUs, memory or disk of a sandbox, keeping its files |
 | `sp rm <id>...` | Delete one or more sandboxes |
 | `sp run [flags] -- <cmd...>` | Run a command in a throwaway local sandbox |
+| `sp skills install [-y]` | Teach the coding agents on this computer to use Safepit |
 | `sp upgrade [--check] [version]` | Replace `sp` with a newer release (`sp update` alias) |
 
 ## Configuration
@@ -155,6 +158,9 @@ sbogxun5daad4rcird
 | `--vcpus N` | template default | Virtual CPUs (ignored on `local`) |
 | `--memory SIZE` | template default | Memory such as `512M` or `2G` (minimum `128` MiB; ignored on `local`) |
 | `--disk SIZE` | `4G` or template default | Disk size such as `20G` (minimum `128` MiB; ignored on `local`) |
+| `--setup-file PATH` | — | Script to run in it first (at most 64 KiB): [Prepare a sandbox](#prepare-a-sandbox) |
+| `--devcontainer [PATH]` | — | Take the configuration of a `devcontainer.json`, of this folder or of `PATH`: [Dev containers](#dev-containers) |
+| `--upload` | off | With `--devcontainer`: copy the project into the sandbox first |
 | `--json` | off | Print the full sandbox JSON instead of only its id |
 
 Allowed host patterns for `--allow`:
@@ -196,6 +202,58 @@ Good to know:
 - On gVisor, limits are enforced by cgroups (memory adds 64 MiB for gVisor, `nproc` may show host CPUs, and there is no swap). Exceeding memory kills the whole sandbox and wipes its files. Later calls return `410` (`it ran out of memory (<size> MiB)`), and `sp ls` marks it `lost`.
 - `--disk` caps how much the sandbox can write. On Firecracker, the template image counts toward that limit and cannot shrink below the image's size.
 - Disk space is not pre-reserved on the host. On Firecracker, the space of deleted files goes back to the host within about an hour, and before an idle sandbox pauses ([details](ARCHITECTURE.md#giving-disk-space-back)).
+
+[`sp resize`](#sp-resize) changes the size of a sandbox that exists.
+
+### Prepare a sandbox
+
+`--setup-file` runs a script in the new sandbox and prints the id only once it ended with exit code `0`:
+
+```sh
+$ sp create --preset coding --setup-file ./setup.sh
+sp: running the setup file...
+Collecting ruff
+Successfully installed ruff
+sbogxun5daad4rcird
+```
+
+Good to know:
+
+- What the script prints goes to stderr, so `ID=$(sp create --setup-file ./setup.sh)` still works.
+- When the script fails, or you press Ctrl-C, `sp` deletes the sandbox and exits `1`. The output of the script says why.
+- The script runs as root in the default directory, with the program of its `#!` line or else with `sh`, for at most an hour. It sees the variables of `-e` and `--env-file`, and reaches only the hosts that the sandbox is allowed.
+
+### Dev containers
+
+`--devcontainer` starts a sandbox that is set up like the [dev container](https://containers.dev) of a project:
+
+```sh
+$ sp create --devcontainer --upload --preset coding
+sp: devcontainer: the image node:22 is not used: the sandbox starts from the template coding-agent (--template chooses another)
+sp: copying /home/you/shop to /workspace...
+sp: running postCreateCommand...
+Port 3000 (web): https://3000-sbogxun5daad4rcird.safepit.example.com/
+sbogxun5daad4rcird
+```
+
+It looks for `.devcontainer/devcontainer.json`, `.devcontainer.json` and `devcontainer.json` in the folder, or takes the file that you name.
+
+| Property | What `sp` does with it |
+| --- | --- |
+| `containerEnv`, `remoteEnv` | Variables of the sandbox; `-e` and `--env-file` win |
+| `workspaceFolder` | The directory for the project and the commands (default `/workspace`) |
+| `onCreateCommand`, `updateContentCommand`, `postCreateCommand` | Run in this order; the first that fails deletes the sandbox |
+| `forwardPorts` | Prints the preview URL of each port |
+| `remoteUser`, `containerUser` | Who runs the commands, if the template has that user; else `dev`, else root |
+| `hostRequirements` | CPUs, memory and disk, unless you pass `--vcpus`, `--memory` or `--disk` |
+| `image`, `features` | Only choose the nearest template: `base` for a plain Debian, Ubuntu or Alpine, `docker` for Docker in Docker, else `coding-agent` |
+| `customizations.safepit.template` | The template to use |
+
+Good to know:
+
+- A sandbox starts from a template, so images, Dockerfiles, Compose files and features are not built or installed. `sp` says what it leaves out.
+- `${localEnv:NAME}` is never read from your computer, so a repository can't ask for your tokens. A variable that needs it is left out with a message: pass it with `-e`, or a key with `--secret`.
+- Without `--upload` the commands run without the files of the project.
 
 ### Variables and secrets
 
@@ -259,6 +317,7 @@ Put all flags before `<id>`:
 | `--timeout D` | `10m` (server default) | Stop the command after this duration (not allowed with `-t` or `-it`) |
 | `-i` | off | Send piped stdin to the command |
 | `-t`, `-it` | off | Run interactively in your terminal |
+| `--background` | off | Start the command, print its number and return: see [`sp jobs`](#sp-jobs) |
 
 ### Piped input (`-i`)
 
@@ -292,9 +351,34 @@ sp exec -it sbogxun5daad4rcird -- claude
 Good to know:
 
 - Forwards all keys including Ctrl-C, window resizes, and `TERM`. Stdout and stderr share one terminal stream, and exit code is the program's exit code or `128 + signal`.
-- Closing your terminal sends `SIGHUP` and then kills the process. For long-running background work, use `sp exec` with `nohup … &` or run `tmux` in the sandbox.
+- Closing your terminal sends `SIGHUP` and then kills the process. For long-running background work, use [`sp exec --background`](#sp-jobs) or run `tmux` in the sandbox.
 - An open terminal wakes paused or hibernated sandboxes and keeps them awake (the sandbox's `--timeout` still applies).
 - Requires a local terminal on Linux or macOS and does not accept `--timeout`.
+
+## `sp jobs`
+
+Follows and ends commands that run in the background of a sandbox, such as a dev server.
+
+```sh
+$ JOB=$(sp exec --background --cwd /workspace/shop sbogxun5daad4rcird -- npm run dev)
+$ sp jobs ls sbogxun5daad4rcird
+JOB   STATE    STARTED  COMMAND
+4242  running  5s ago   npm run dev
+$ sp jobs logs -f sbogxun5daad4rcird "$JOB"
+```
+
+| Command | What it does |
+| --- | --- |
+| `sp jobs ls [--json] <id>` | List the jobs, also those that ended, with their exit codes |
+| `sp jobs logs [-f] <id> [job]` | Print what a job wrote, or the job that was started last; `-f` goes on until it ends |
+| `sp jobs wait <id> [job]` | Wait until a job ends and exit with its exit code. Without a job: all that run, and the first exit code that isn't `0` |
+| `sp jobs kill <id> <job>` | Kill a job with all that it started |
+
+Good to know:
+
+- The number of a job is its PID in the sandbox. A killed job exits `137`.
+- A log keeps the last 4 to 8 MiB, and only the last 16 jobs that ended keep theirs.
+- A sandbox with a job that runs is not paused for being idle. Its `--timeout` still applies.
 
 ## `sp desktop`
 
@@ -503,6 +587,33 @@ Good to know:
 - Ctrl-C stops the waiting, not the rebuild. Meanwhile other calls to the sandbox get `409`; `sp rm` works and ends it.
 - It needs Firecracker or gVisor, and an image whose guest agent is as new as this command.
 
+## `sp resize`
+
+Changes the size of a sandbox and keeps all of its files.
+
+```sh
+$ sp resize --disk 20G sbogxun5daad4rcird
+sbogxun5daad4rcird has 2 vCPUs, 2048 MiB of memory, 20480 MiB of disk
+$ sp resize --vcpus 4 --memory 8G --restart sbogxun5daad4rcird
+stopping the programs...
+starting on the same disk...
+sbogxun5daad4rcird has 4 vCPUs, 8192 MiB of memory, 20480 MiB of disk
+```
+
+| Flag | What it does |
+| --- | --- |
+| `--vcpus N`, `--memory SIZE`, `--disk SIZE` | The new size; what you leave out stays |
+| `--restart` | End the programs and start the sandbox in its new size now |
+| `--no-wait` | With `--restart`: return once it has started |
+
+Good to know:
+
+- More disk is there at once, while programs run. CPUs, memory and a smaller disk wait for a restart: `sp resize --restart <id>` or [`sp rebuild`](#sp-rebuild). Waking from a pause is not one.
+- A restart keeps the whole disk, also installed packages. The template's services start again after it; other programs do not. If it fails, the sandbox goes on with its old size and files.
+- The disk can't get smaller than its files, plus a tenth and 256 MiB. The server needs `e2fsck` and `resize2fs` for it (the package `e2fsprogs`, which Debian and Ubuntu have).
+- A sandbox can't get more than its server has: CPUs, memory or disk. For a while a restart needs free memory for a second sandbox and disk for a copy of the files, as a rebuild does.
+- It needs Firecracker.
+
 ## `sp rm`
 
 Deletes one or more sandboxes.
@@ -539,6 +650,26 @@ Good to know:
 
 - `sp run` uses the `local` runtime with **no isolation**. Commands can read your user's files, including the data directory, so never run untrusted code with it.
 - `--vcpus`, `--memory`, and `--disk` print a warning and do nothing. `--agent-auth` is not supported.
+
+## `sp skills`
+
+Teaches the coding agents on your computer to use Safepit.
+
+```sh
+$ sp skills install
+create: /home/you/.claude/skills/safepit/SKILL.md
+Go on? [y/N] y
+Installed. Agents that run now see it in their next session.
+```
+
+| Flag | What it does |
+| --- | --- |
+| `-y` | Do not ask first |
+| `--dir PATH` | Write `PATH/safepit/SKILL.md` only |
+
+Without `--dir` it writes a `SKILL.md` for each agent that has a folder in your home: `~/.claude/skills`, `~/.agents/skills` and `~/.gemini/config/skills`. Run it again after `sp upgrade`.
+
+Agents without the skill can read `GET /llms.txt` of your server. It needs no key, and lists the templates that the server has.
 
 ## `sp upgrade`
 

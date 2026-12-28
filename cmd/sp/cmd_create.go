@@ -14,7 +14,7 @@ import (
 // agentTemplate has the coding agents.
 const agentTemplate = "coding-agent"
 
-const createUsage = "usage: sp create [--template NAME] [--timeout D] [-e K=V]... [--env-file PATH]... [--secret NAMES]... [--agent-auth NAMES]... [--metadata K=V]... [--allow HOSTS] [--preset NAME] [--vcpus N] [--memory SIZE] [--disk SIZE] [--json] [--url URL]"
+const createUsage = "usage: sp create [--template NAME] [--timeout D] [-e K=V]... [--env-file PATH]... [--secret NAMES]... [--agent-auth NAMES]... [--metadata K=V]... [--allow HOSTS] [--preset NAME] [--vcpus N] [--memory SIZE] [--disk SIZE] [--setup-file PATH] [--devcontainer [PATH]] [--upload] [--json] [--url URL]"
 
 const codeUsage = "usage: sp code [--timeout D] [--allow HOSTS] [flags of sp create]"
 
@@ -49,6 +49,10 @@ func createCommand(name string, args []string) error {
 	more.register(fs)
 	var agentAuth cliKVFlag
 	fs.Var(&agentAuth, "agent-auth", "coding agents to start logged in, after sp agent login ("+agentNames()+"), comma-separated, repeatable")
+	setupFile := fs.String("setup-file", "", "script of at most 64 KiB to run in the new sandbox, as root; if it fails, the sandbox is deleted")
+	var devFlag optionalValue
+	fs.Var(&devFlag, "devcontainer", "configure the sandbox from a devcontainer.json: a `file`, a folder that has one, or nothing for the current folder")
+	upload := fs.Bool("upload", false, "with --devcontainer: copy its project to the workspace folder before its commands run")
 	jsonOut := fs.Bool("json", false, "print the full sandbox as JSON")
 	fs.Usage = func() {
 		fmt.Fprintln(cliErr, usage)
@@ -58,7 +62,7 @@ func createCommand(name string, args []string) error {
 		fmt.Fprintln(cliErr, "Prints only the sandbox id unless --json is set.")
 		cliPrintDefaults(fs)
 	}
-	if done, err := cliParse(fs, args); done || err != nil {
+	if done, err := cliParse(fs, joinValue(args, "devcontainer")); done || err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
@@ -66,6 +70,23 @@ func createCommand(name string, args []string) error {
 	}
 	if code {
 		allow.preset = append(allow.preset, codePreset)
+	}
+	var prepare setup
+	if *setupFile != "" {
+		var err error
+		if prepare.script, err = readSetupFile(*setupFile); err != nil {
+			return err
+		}
+	}
+	if *upload && !devFlag.given {
+		return errors.New("--upload goes with --devcontainer: sp cp -r copies files to any sandbox")
+	}
+	if devFlag.given {
+		var err error
+		if prepare.dev, err = readDevcontainer(devFlag.value); err != nil {
+			return err
+		}
+		prepare.upload = *upload
 	}
 	if *timeout < 0 {
 		return errors.New("--timeout must not be negative")
@@ -84,6 +105,18 @@ func createCommand(name string, args []string) error {
 	if env, err = more.vars(env); err != nil {
 		return err
 	}
+	given := func(name string) (yes bool) {
+		fs.Visit(func(f *flag.Flag) { yes = yes || f.Name == name })
+		return yes
+	}
+	if prepare.dev != nil {
+		env = prepare.dev.vars(env)
+		if given("template") || code || len(agentAuth) > 0 {
+			prepare.dev.template = "" // these need theirs
+		} else {
+			*template = prepare.dev.template
+		}
+	}
 	names, err := more.names()
 	if err != nil {
 		return err
@@ -96,9 +129,7 @@ func createCommand(name string, args []string) error {
 		if err := authbundle.CheckNames(agents); err != nil {
 			return fmt.Errorf("--agent-auth: %w", err)
 		}
-		given := false
-		fs.Visit(func(f *flag.Flag) { given = given || f.Name == "template" })
-		if !given {
+		if !given("template") {
 			*template = agentTemplate
 		}
 	}
@@ -142,12 +173,19 @@ func createCommand(name string, args []string) error {
 		MemoryMiB:  more.memory,
 		DiskMiB:    more.disk,
 	}
+	if prepare.dev != nil {
+		prepare.dev.resize(&req)
+		prepare.dev.sayNotes(prepare.upload)
+	}
 	sb, err := c.CreateSandbox(ctx, req)
 	if err != nil {
-		if code {
+		if code || prepare.dev != nil {
 			err = codeError(err)
 		}
 		return cliError(base, err)
+	}
+	if err := prepare.run(base, c, sb); err != nil {
+		return err
 	}
 	if *jsonOut {
 		err = writeJSON(cliOut, sb)
