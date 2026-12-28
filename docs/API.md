@@ -22,11 +22,22 @@ For HTTPS, join tokens, and node token rotation, see [TLS.md](TLS.md) and [TOKEN
 
 ## Errors and limits
 
-Errors return a JSON object with a message:
+Errors return a JSON object with a message, a code for programs, and whether to try again:
 
 ```json
-{"error": "message"}
+{"error": "rate limit exceeded for API key", "code": "rate_limited", "retryable": true, "retry_after_sec": 2}
 ```
+
+With the header `X-Safepit-Errors: structured` the same fields come inside `error`:
+
+```json
+{"error": {"code": "rate_limited", "message": "rate limit exceeded for API key", "retryable": true, "retry_after_sec": 2}}
+```
+
+- `code` follows from the status (`invalid_request`, `unauthorized`, `forbidden`, `not_found`, `conflict`, `sandbox_lost`, `too_large`, `unprocessable`, `rate_limited`, `internal`, `not_supported`, `unreachable`, `unavailable`, `timeout`), except for `sandbox_paused`, `idempotency_key_reused` and `idempotency_in_progress` (`409`) and `quota_exceeded` (`429`). There may be more of them later.
+- `retryable` means that the same request may work later and that sending it again can't do anything twice. After a `502`, an `exec` may have run, so it is `false` there.
+- `retry_after_sec` is there when the server knows how long to wait; the `Retry-After` header says the same.
+- Previews answer only `{"error": "message"}`, or whatever the app behind them does. An answer that isn't JSON, such as `404 page not found` for an unknown path, has no code.
 
 When something fails inside the gateway or node, the message is `internal error (ref 1f2e…)`. Find the cause in that process's log by searching for the same `ref`.
 
@@ -45,6 +56,14 @@ When something fails inside the gateway or node, the message is `internal error 
 | `503` | Node disconnected or database unavailable; safe to retry |
 
 Request body limits are 1 MiB for REST JSON, 8 MiB for MCP, and 64 MiB for files.
+
+<a id="idempotency"></a>**Sending a request again.** When the answer to a create gets lost, you can't tell whether there is a sandbox. Send an `Idempotency-Key` header (1 to 255 printable ASCII characters, such as a UUID) with `POST /v1/sandboxes`, `/fork`, `/pause`, `/resume` or `DELETE /v1/sandboxes/{id}`, and the same key when you send the request again:
+
+- For 24 hours after a success, the same request gets the same answer with `Idempotent-Replayed: true`, and nothing happens again. It is the answer from then: the sandbox may be gone by now.
+- The same key with another method, path or body returns `409 idempotency_key_reused`.
+- While the first request still runs, the others get `409 idempotency_in_progress`, which is retryable.
+- After an error the key is free, and the next request does the work.
+- Keys belong to the owner of the API key; a [restricted key](#policies-of-api-keys) has its own. If the gateway dies in the middle of a request, the key is free again after a minute, and what that request had started may be there too.
 
 Rate limits (`--rate-limit` and `--rate-burst`) apply per API key and return `429` with `Retry-After`. With `--ha`, replicas share a fixed window of `ceil(burst / rate)` seconds (at most one day).
 

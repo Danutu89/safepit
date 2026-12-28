@@ -88,7 +88,7 @@ func (s *Server) reapExpired(now time.Time) {
 		s.saveAuthsSoon(ctx, list)
 	}
 	s.pruneHistorySoon(ctx, now)
-	s.pruneDeliveries(ctx, now)
+	s.pruneSent(ctx, now)
 	for _, sb := range list {
 		stuck := abandoned(sb, now)
 		if !stuck && !lostTooLong(sb, now) && (sb.ExpiresAt == nil || now.Before(*sb.ExpiresAt)) {

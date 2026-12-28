@@ -76,6 +76,10 @@ type APIError struct {
 	Message    string
 	// RetryAfter is set on 429 when the server sent a valid Retry-After.
 	RetryAfter time.Duration
+	// Code tells apart errors with the same status; "" from an older gateway.
+	Code string
+	// Retryable: the same request may work later, and can't do anything twice.
+	Retryable bool
 }
 
 func (e *APIError) Error() string {
@@ -393,14 +397,12 @@ func decodeAPIError(resp *http.Response, retryAfter time.Duration, key string) *
 		return strings.ReplaceAll(s, key, "[redacted]")
 	}
 	text := hide(string(b[:min(len(b), cut)]))
-	var pe struct {
-		Error string `json:"error"`
-	}
 	msg := strings.TrimSpace(text)
-	if json.Unmarshal([]byte(text), &pe) == nil && pe.Error != "" {
-		msg = hide(pe.Error)
+	d, ok := proto.ParseError([]byte(text))
+	if ok {
+		msg = hide(d.Message)
 	}
-	return &APIError{StatusCode: resp.StatusCode, Message: msg, RetryAfter: retryAfter}
+	return &APIError{StatusCode: resp.StatusCode, Message: msg, RetryAfter: retryAfter, Code: hide(d.Code), Retryable: d.Retryable}
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, q url.Values, in, out any) error {

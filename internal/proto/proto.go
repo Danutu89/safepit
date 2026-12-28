@@ -599,13 +599,10 @@ type HeartbeatResponse struct {
 	NodeToken string `json:"node_token,omitempty"`
 }
 
-// Error is the JSON error body of every API.
+// Error is the JSON error body of nodes and guest-agents. The gateway adds to it,
+// see ErrorDetail.
 type Error struct {
 	Error string `json:"error"`
 	// Code tells apart failures that share a status, for programs.
 	Code string `json:"code,omitempty"`
 }
-
-// CodeSandboxPaused is the Code of a call that a sandbox paused by a client did
-// not take (409).
-const CodeSandboxPaused = "sandbox_paused"

@@ -262,13 +262,16 @@ func (s *Server) send(ctx context.Context, h store.Webhook, d store.Delivery) (i
 	return resp.StatusCode, nil
 }
 
-// pruneDeliveries forgets deliveries past webhookKept.
-func (s *Server) pruneDeliveries(ctx context.Context, now time.Time) {
+// pruneSent forgets deliveries past webhookKept and answers past callKept.
+func (s *Server) pruneSent(ctx context.Context, now time.Time) {
 	if now.Sub(s.hooksPrunedAt) < pruneHistoryEvery {
 		return
 	}
 	s.hooksPrunedAt = now
 	if _, err := s.cfg.Store.PruneDeliveries(ctx, now.Add(-webhookKept)); err != nil && ctx.Err() == nil {
 		s.log.Warn("old webhook deliveries are still in the store, will retry", "err", err)
+	}
+	if _, err := s.cfg.Store.PruneCalls(ctx, now); err != nil && ctx.Err() == nil {
+		s.log.Warn("old Idempotency-Keys are still in the store, will retry", "err", err)
 	}
 }
