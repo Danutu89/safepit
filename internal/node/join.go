@@ -158,6 +158,7 @@ func (n *Node) Join(ctx context.Context, jc JoinConfig) error {
 		interval = 10 * time.Second
 	}
 	go n.heartbeatLoop(ctx, jc, interval)
+	go n.eventLoop(ctx, jc)
 	if jc.AdvertiseURL == "" {
 		idle := jc.IdleTunnels
 		if idle <= 0 {

@@ -171,6 +171,7 @@ func (s *Server) markLost(ctx context.Context, sb store.Sandbox, reason string) 
 	marked, err := s.cfg.Store.MarkSandboxLost(ctx, sb.ID, reason)
 	if marked {
 		s.usage(ctx, sb, "lost")
+		s.ended(ctx, sb, proto.EventSandboxLost, reason)
 	}
 	return marked, err
 }

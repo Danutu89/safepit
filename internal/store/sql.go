@@ -696,6 +696,8 @@ func migrationsFor(pg bool) []migration {
 			{version: 14, sql: "ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS agent_auth TEXT NOT NULL DEFAULT ''; " + authProfilesSchema(pg)},
 			{version: 15, sql: listIndexes},
 			{version: 16, sql: parentIndex},
+			{version: 17, sql: webhooksSchema(pg)},
+			{version: 18, sql: callsSchema(pg)},
 		}
 	}
 	return []migration{
@@ -715,6 +717,8 @@ func migrationsFor(pg bool) []migration {
 		{version: 14, sql: "ALTER TABLE sandboxes ADD COLUMN agent_auth TEXT NOT NULL DEFAULT ''; " + authProfilesSchema(pg)},
 		{version: 15, sql: listIndexes},
 		{version: 16, sql: parentIndex},
+		{version: 17, sql: webhooksSchema(pg)},
+		{version: 18, sql: callsSchema(pg)},
 	}
 }
 

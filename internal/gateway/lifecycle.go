@@ -229,7 +229,7 @@ func (s *Server) remove(ctx context.Context, c caller, id string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deleteTimeout)
 	defer cancel()
-	return s.destroySandbox(ctx, sb)
+	return s.destroySandbox(ctx, sb, "user")
 }
 
 // fork starts a copy of sb, which findSandbox returned with its node nc. The
@@ -404,6 +404,8 @@ func (s *Server) recordCreated(ctx context.Context, sb, billed store.Sandbox, ki
 		}
 		return store.Sandbox{}, err
 	}
+	s.emit(ctx, cur, proto.EventSandboxCreated, kind)
+	s.emit(ctx, cur, proto.EventSandboxStarted, kind)
 	return cur, nil
 }
 
@@ -436,6 +438,7 @@ const usageTimeout = 5 * time.Second
 func (s *Server) discardSandbox(sb store.Sandbox, cause error) {
 	ctx, cancel := context.WithTimeout(context.Background(), discardTimeout)
 	defer cancel()
+	defer s.ended(ctx, sb, proto.EventSandboxError, "it could not be started")
 	if nodeDidNothing(cause) {
 		if err := s.cfg.Store.DeleteSandbox(ctx, sb.ID); err != nil {
 			s.log.Error("delete failed sandbox", "sandbox", sb.ID, "err", err)
@@ -447,7 +450,7 @@ func (s *Server) discardSandbox(sb store.Sandbox, cause error) {
 	if err := s.cfg.Store.UpdateSandbox(ctx, sb); err != nil {
 		s.log.Error("expire failed sandbox", "sandbox", sb.ID, "err", err)
 	}
-	if err := s.destroySandbox(ctx, sb); err != nil {
+	if err := s.destroySandbox(ctx, sb, ""); err != nil {
 		s.log.Warn("failed sandbox left to the reaper", "sandbox", sb.ID, "node", sb.NodeID, "err", err)
 	}
 }

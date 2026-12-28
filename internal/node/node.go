@@ -130,6 +130,7 @@ type Node struct {
 	ended   map[string]endedSandbox
 
 	endedNow chan struct{} // wakes the heartbeat
+	events   events        // for the webhooks of the gateway
 	reaping  chan struct{} // a place for each sandbox the reaper works on
 	trimming chan struct{} // a place for each trim that startTrim started
 }
@@ -151,6 +152,7 @@ type entry struct {
 	shownPausedBy atomic.Value // string; pausedBy for readers without op
 	aheadAt       int64        // when WakeAhead woke it, 0 once it was called; under op
 	leases        leases       // see leases.go
+	copying       bool         // SnapshotForFork has it run for a moment; under op
 	silence       silence
 
 	// manifest is the snapshot of a hibernated sandbox, or of a paused one
@@ -219,7 +221,7 @@ func New(cfg Config) *Node {
 	n := &Node{
 		cfg: cfg, log: cfg.Logger, sbx: map[string]*entry{}, ended: map[string]endedSandbox{},
 		tokenGrace: cfg.TokenGrace, authTokens: map[string]time.Time{},
-		retellAfter: time.Second, openGrace: openGrace, endedNow: make(chan struct{}, 1),
+		retellAfter: time.Second, openGrace: openGrace, endedNow: make(chan struct{}, 1), events: events{more: make(chan struct{}, 1)},
 		reaping:    make(chan struct{}, reapParallel),
 		trimming:   make(chan struct{}, trimParallel),
 		stopScript: stopScript,
@@ -834,6 +836,7 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 				// newer disk, and nothing runs: the sandbox is lost.
 				n.log.Error("sandbox lost: its guest may have run before its wake failed", "sandbox", e.id, "err", err)
 				n.stuck(e)
+				n.tell(e, proto.EventSandboxError, "its guest may have run before its wake failed")
 				return err
 			}
 			didNotRun()
@@ -859,6 +862,7 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 	e.setPausedBy("")
 	e.state.set(proto.StateRunning)
 	e.touch()
+	n.tell(e, proto.EventSandboxStarted, "")
 	return nil
 }
 
@@ -904,8 +908,12 @@ func (n *Node) Pause(ctx context.Context, id string) (*proto.NodeSandbox, error)
 	}
 	defer e.op.Unlock()
 	n.trimForPause(ctx, e)
+	ran := e.state.get() == proto.StateRunning
 	if err := n.pauseLocked(ctx, e); err != nil {
 		return nil, err
+	}
+	if ran {
+		n.tell(e, proto.EventSandboxPaused, proto.PausedByUser)
 	}
 	if err := n.pausedByUser(e); err != nil {
 		return nil, err
@@ -1057,6 +1065,10 @@ func (n *Node) SnapshotForFork(ctx context.Context, id, newID string) (*proto.No
 	// A client's pause outlasts the copy. Only a snapshot in the node's own
 	// place has to come back from there first.
 	byUser := e.pausedBy == proto.PausedByUser
+	if byUser {
+		e.copying = true
+		defer func() { e.copying = false }()
+	}
 	if !byUser || e.state.get() != proto.StatePaused {
 		if err := n.ensureRunning(ctx, e); err != nil {
 			return nil, err
@@ -1526,6 +1538,7 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 		}
 		e.setPausedBy(proto.PausedByIdle)
 		n.keep(e)
+		n.tell(e, proto.EventSandboxPaused, proto.PausedByIdle)
 		n.log.Info("auto-paused", "sandbox", e.id)
 	case proto.StatePaused:
 		if !n.hibernates() || now.Sub(e.pausedAt) < n.cfg.HibernateAfter {
@@ -1562,6 +1575,7 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 			return
 		}
 		e.state.set(proto.StateHibernated)
+		n.tell(e, proto.EventSandboxStopped, e.pausedBy)
 		if err := n.unkeep(e); err != nil {
 			n.log.Warn("hibernate: the running record is still there", "sandbox", e.id, "err", err)
 		}

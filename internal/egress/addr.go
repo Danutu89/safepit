@@ -91,6 +91,11 @@ func hasAddr(addrs []net.Addr, ip net.IP) bool {
 	return false
 }
 
+// IsPrivate reports whether a is not an address of the public internet.
+func IsPrivate(a netip.Addr) bool {
+	return !a.IsValid() || isPrivate(a.WithZone("").AsSlice())
+}
+
 // isPrivate reports whether ip is not an address of the public internet.
 func isPrivate(ip net.IP) bool {
 	a, ok := netip.AddrFromSlice(ip)

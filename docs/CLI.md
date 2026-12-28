@@ -27,6 +27,7 @@ Every remote command also accepts `--url URL` to target a different gateway for 
 | `sp cp [-r] <src> <dst>` | Copy files or directories to or from a sandbox |
 | `sp firewall get \| set <id>` | View or change which sites a running sandbox can reach |
 | `sp pause <id>` · `sp resume <id>` | Stop a sandbox until you resume it |
+| `sp webhook create \| ls \| …` | Be told over HTTPS what happens to your sandboxes |
 | `sp rm <id>...` | Delete one or more sandboxes |
 | `sp run [flags] -- <cmd...>` | Run a command in a throwaway local sandbox |
 | `sp upgrade [--check] [version]` | Replace `sp` with a newer release (`sp update` alias) |
@@ -512,6 +513,27 @@ Good to know:
 - For a while the server has both systems. It refuses a rebuild without free memory for a second sandbox of this size, or without disk space for a second copy of the files and 4 GiB to spare.
 - Ctrl-C stops the waiting, not the rebuild. Meanwhile other calls to the sandbox get `409`; `sp rm` works and ends it.
 - It needs Firecracker or gVisor, and an image whose guest agent is as new as this command.
+
+## `sp webhook`
+
+Have Safepit call a URL of yours when something happens to your sandboxes. The events, the format and the signature are in [API.md](API.md#webhooks).
+
+```bash
+sp webhook create --events sandbox.paused,sandbox.lost https://example.com/hooks/safepit
+sp webhook test <id>
+sp webhook deliveries <id>
+```
+
+| Command | What it does |
+| --- | --- |
+| `create [--events LIST] [--description TEXT] <url>` | Make one. Prints its id and, only now, its secret. Without `--events` it gets all of them |
+| `ls [--json]` | List them |
+| `set [--url-to URL] [--events LIST] [--description TEXT] [--enable \| --disable] <id>` | Change one; `--events all` is every event |
+| `rotate <id>` | Print a new secret. The old one signs too for 24 hours |
+| `test <id>` | Send a test event and wait for the answer |
+| `deliveries [--limit N] [--json] <id>` | What was sent, and the last answer or error |
+| `retry <id> <delivery-id>` | Send one again |
+| `rm <id>` | Delete it |
 
 ## `sp rm`
 

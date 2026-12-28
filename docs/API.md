@@ -354,6 +354,52 @@ Additional rules:
 - The agent's domains are added to `allow_domains` automatically. Its traffic is never intercepted, so adding a credential for one of those hosts returns `400` on create and live updates.
 - Sandboxes with `agent_auth` cannot be forked (`409`).
 
+### Webhooks
+
+A webhook is a URL of yours that Safepit calls when something happens to your sandboxes, so that you don't have to poll. Requests are signed as in [Standard Webhooks](https://www.standardwebhooks.com), so its libraries can check them.
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `POST` | `/v1/webhooks` | Make one: `{"url", "events"?, "description"?, "disabled"?}` (`201`). The answer has its `secret`, which is not shown again |
+| `GET` | `/v1/webhooks` · `/v1/webhooks/{id}` | List them, or get one |
+| `PATCH` | `/v1/webhooks/{id}` | Change any of the four fields |
+| `DELETE` | `/v1/webhooks/{id}` | Delete it, with what is on its way (`204`) |
+| `POST` | `/v1/webhooks/{id}/rotate` | Give it a new `secret`; the old one signs too for 24 hours |
+| `POST` | `/v1/webhooks/{id}/test` | Send a `webhook.test` event (`202`) |
+| `GET` | `/v1/webhooks/{id}/deliveries` | What was sent in the last 7 days, the newest first, in pages (`limit`, `cursor`, and the `X-Safepit-Next-Cursor` header) |
+| `POST` | `/v1/webhooks/{id}/deliveries/{did}/retry` | Send one again, whether it arrived or was given up (`202`; `409` while it is on its way) |
+
+| Event | When | `reason` |
+| --- | --- | --- |
+| `sandbox.created` | A create or a fork is done | `create` or `fork` |
+| `sandbox.started` | It runs: just made, resumed, or woken by a call | `create`, `fork`, or empty |
+| `sandbox.paused` | It is paused, with its memory | `idle` or `user` |
+| `sandbox.stopped` | A paused sandbox was hibernated: it is on disk and uses no memory | `idle` or `user`, as when it was paused |
+| `sandbox.error` | It could not be started, or its wake broke it | In words |
+| `sandbox.deleted` | It is gone for good | `user`, `timeout`, `idle`, `lost` or `error` |
+| `sandbox.lost` | Its node no longer has it | In words, when the node knows |
+
+An empty `events` means all of them, also those of later versions. A request looks like this:
+
+```text
+POST /your/path
+webhook-id: evt_…
+webhook-timestamp: 1767225600
+webhook-signature: v1,<base64>
+
+{"id":"evt_…","type":"sandbox.paused","timestamp":"2026-01-01T00:00:00Z",
+ "data":{"sandbox_id":"sb…","template":"base","state":"paused","reason":"idle","metadata":{"task":"7"}}}
+```
+
+- **Signature:** HMAC-SHA256 of `<webhook-id>.<webhook-timestamp>.<body>`, with the bytes that the secret holds in base64 after `whsec_`. In the 24 hours after a rotation the header has two signatures, separated by a space; one good one is enough. Refuse a timestamp that is more than a few minutes off.
+- **Answer** with any `2xx` within 10 seconds. Anything else, a redirect included, is a failure. It is tried again after 5 s, 30 s, 2 min, 10 min, 30 min, 1 h and 2 h, then given up; one older than 24 hours is given up at its next failure.
+- **More than once:** the same event can arrive again, with the same `webhook-id`. Skip those you have seen.
+- **Order:** the events of one sandbox arrive one after the other. While one is being tried again, the later ones of that sandbox wait. Other sandboxes don't.
+- **URL:** `https://` only, at a public address. Private, loopback and link-local addresses are refused when the request is made, whatever the name resolves to.
+- **Who gets what:** an owner can have 20. A [restricted key](#policies-of-api-keys) sees only the webhooks it made, and those get only the events of the sandboxes it made.
+- **Disabled:** it gets nothing new. What was on its way waits and goes out when it is enabled again.
+- What a node does by itself (`paused`, `started`, `stopped`) needs a node of this version. Such events wait in the node's memory while the gateway can't be reached, and are lost if the node stops meanwhile; a node that hibernates its sandboxes because it stops tells nothing. Read `GET /v1/sandboxes/{id}` when you must be sure.
+
 ### Exec
 
 Run a command inside a sandbox with `POST /v1/sandboxes/{id}/exec` (`proto.ExecRequest`):
@@ -615,6 +661,7 @@ call to a node. Requests travel over direct HTTP or over the node's outbound HTT
 | --- | --- | --- | --- |
 | `POST` | `/internal/v1/nodes/register` | `Bearer <join token>` (explicit `--join-token` / `SAFEPIT_JOIN_TOKEN` or a `join_tokens` row), or `X-Safepit-Node-Token` matching the node's current/pending token | `{"id", "url", "runtime", "capacity", "version", "cpu_template?", "snapshots_shared?", "sandbox_ids?"}` → `{"node_token", "heartbeat_interval_s", "heartbeat_interval_ms?"}` |
 | `POST` | `/internal/v1/nodes/{id}/heartbeat` | `Bearer <node token>` (current or pending; validated by hash on any HA replica) | `{"sandboxes": N, "cpu_template?", "snapshots_shared?", "sandbox_ids?"}` → `204`, or `200 {"node_token": "…"}` on rotation (`--node-token-ttl` or `sp node rotate`); `404` means re-register |
+| `POST` | `/internal/v1/nodes/{id}/events` | `Bearer <node token>` (current or pending) | `{"events": [{id, sandbox_id, type, reason?, at}]}`, at most 200 in order → `204`. For [webhooks](#webhooks); an event sent twice counts once |
 | `GET` | `/internal/v1/nodes/{id}/tunnel` | `Bearer <node token>` (current or pending), `Connection: Upgrade`, `Upgrade: safepit-tunnel` | `101` parked tunnel. Gateway writes `0x01` when claiming a tunnel, then speaks HTTP/1.1 over it |
 
 Registration and heartbeat rules:
