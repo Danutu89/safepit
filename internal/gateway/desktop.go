@@ -27,6 +27,12 @@ func (s *Server) guestDesktop(op string) http.HandlerFunc {
 			s.writeErr(w, r, err)
 			return
 		}
+		if like, ok := guestBodies["/v1/desktop/"+op]; ok {
+			if err := checkBody(r, like); err != nil {
+				s.writeErr(w, r, err)
+				return
+			}
+		}
 		s.proxyEdited(w, r, nc, "/internal/v1/sandboxes/"+sb.ID+"/guest/v1/desktop/"+op, nil, func(resp *http.Response) error {
 			// The guest-agent says why in JSON; this is the mux of an older one.
 			if resp.StatusCode == http.StatusNotFound && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/plain") {
