@@ -56,6 +56,8 @@ sp create --preset coding-agent --allow registry.npmjs.org
 sp firewall set --add pypi.org,files.pythonhosted.org "$id"
 ```
 
+After a failed command `sp exec` names the hosts that Safepit blocked. Do not look for a way around a block. Say which host you need and why, and let the user decide: requests are approved by a human, with `sp access` or in another way of theirs. Never approve or answer one yourself, also not your own.
+
 Do not put API keys in a sandbox with `-e`. `--secret NAME` lets it use a key of the server without seeing it; the user makes one with `sp secret set`.
 
 ## Size
@@ -66,3 +68,11 @@ sp resize "$id" --vcpus 4 --memory 8G --restart          # keeps the files, ends
 ```
 
 Only on servers with Firecracker.
+
+## With the MCP server
+
+If you have the MCP tools of Safepit (`sp mcp install claude|codex|cursor` adds them), they do the same without `sp`:
+
+- `exec` answers after `wait_ms` at the latest. What still runs goes on as a job: follow it with `job` (list, logs, wait, kill).
+- `edit_file` changes a part of a file, `write_file` replaces all of it.
+- `request_access` asks the user to let the sandbox reach a blocked host, with your reason. It changes nothing by itself: go on with something else or stop, until the user has decided.

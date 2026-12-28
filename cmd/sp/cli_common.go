@@ -290,6 +290,8 @@ func nextStep(ae *client.APIError) string {
 	switch {
 	case ae.StatusCode == http.StatusNotFound && ae.Message == "sandbox not found":
 		return "; sp ls lists yours"
+	case ae.StatusCode == http.StatusNotFound && ae.Message == "access request not found":
+		return "; sp access ls lists those that wait"
 	case ae.StatusCode == http.StatusGone:
 		return "; start another with sp create"
 	case ae.Code == proto.CodeSandboxPaused:

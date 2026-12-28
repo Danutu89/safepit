@@ -1,0 +1,190 @@
+// What an agent asks before and while it works: templates, its key, refused
+// hosts, access to more of them, and commands that outlive the wait.
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { Client, ConflictError, NotFoundError, SafepitError } from "../src/index.js";
+import type { Sandbox } from "../src/index.js";
+
+let server: ReturnType<typeof Bun.serve>;
+let requests: { method: string; path: string; body: unknown }[] = [];
+let answers: [unknown, number?][] = [];
+
+beforeAll(() => {
+  server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      const url = new URL(req.url);
+      const text = await req.text();
+      requests.push({
+        method: req.method,
+        path: url.pathname + url.search,
+        body: text === "" ? undefined : JSON.parse(text),
+      });
+      const [value, status = 200] = (answers.length > 1 ? answers.shift() : answers[0]) ?? ["no answer", 500];
+      return Response.json(value, { status });
+    },
+  });
+});
+
+afterAll(() => server.stop(true));
+
+function serve(...list: [unknown, number?][]): Client {
+  requests = [];
+  answers = list;
+  return new Client({ url: `http://127.0.0.1:${server.port}`, apiKey: "sp_test_key_123", maxRetries: 0 });
+}
+
+const AT = "2026-01-02T03:04:05Z";
+
+async function sandbox(...list: [unknown, number?][]): Promise<Sandbox> {
+  const sb = await serve([{ id: "sb1", state: "running", created_at: AT, updated_at: AT }], ...list).get("sb1");
+  requests = [];
+  return sb;
+}
+
+test("templates", async () => {
+  const client = serve([
+    [
+      { id: "base", description: "Minimal.", vcpus: 1, memory_mib: 512, disk_mib: 4096, default: true },
+      { id: "mine", vcpus: 2, memory_mib: 2048 },
+    ],
+  ]);
+  expect(await client.templates()).toEqual([
+    { id: "base", description: "Minimal.", vcpus: 1, memoryMiB: 512, diskMiB: 4096, default: true },
+    { id: "mine", description: "", vcpus: 2, memoryMiB: 2048, diskMiB: 0, default: false },
+  ]);
+  expect(requests).toEqual([{ method: "GET", path: "/v1/templates", body: undefined }]);
+  await expect(serve([{ templates: [] }]).templates()).rejects.toThrow("unexpected template list response");
+});
+
+test("me, with and without limits", async () => {
+  const key = { owner_id: "o1", key_id: "k1", key_name: "agent", sandboxes: 2, version: "1.2.3" };
+  const client = serve([key]);
+  const plain = { ownerId: "o1", keyId: "k1", keyName: "agent", limits: null, sandboxes: 2, version: "1.2.3" };
+  expect(await client.me()).toEqual(plain);
+  expect(requests).toEqual([{ method: "GET", path: "/v1/me", body: undefined }]);
+
+  const limits = {
+    egress: { allow_domains: ["pypi.org"], block_private: true },
+    secrets: ["GITHUB"],
+    max_concurrent: 3,
+    idle_pause_sec: 60,
+    idle_delete_sec: 600,
+    max_ttl_sec: 3600,
+  };
+  expect((await serve([{ ...key, limits }]).me()).limits).toEqual({
+    egress: {
+      allowDomains: ["pypi.org"],
+      credentials: [],
+      blockPrivate: true,
+      upgradeHttps: [],
+      interceptTls: false,
+    },
+    secrets: ["GITHUB"],
+    maxConcurrent: 3,
+    idlePauseSec: 60,
+    idleDeleteSec: 600,
+    maxTtlSec: 3600,
+  });
+  expect((await serve([{ ...key, limits: { max_concurrent: 1 } }]).me()).limits).toEqual({
+    egress: null,
+    secrets: [],
+    maxConcurrent: 1,
+    idlePauseSec: 0,
+    idleDeleteSec: 0,
+    maxTtlSec: 0,
+  });
+  await expect(serve([[]]).me()).rejects.toBeInstanceOf(SafepitError);
+  await expect(serve([{ ok: true }]).me()).rejects.toThrow("missing key_id");
+});
+
+test("a command that outlives waitMs is not a failure", async () => {
+  const sb = await sandbox([{ exit_code: -1, stdout: "so far", stderr: "", pid: 42, running: true, duration_ms: 500 }]);
+  const res = await sb.exec("sleep 60", { waitMs: 500, check: true });
+  expect([res.running, res.pid, res.stdout]).toEqual([true, 42, "so far"]);
+  expect(requests).toEqual([
+    { method: "POST", path: "/v1/sandboxes/sb1/exec", body: { shell: "sleep 60", wait_ms: 500 } },
+  ]);
+
+  const done = await sandbox([{ exit_code: 0, stdout: "", stderr: "" }]);
+  expect((await done.exec("true", { waitMs: 500 })).running).toBe(false);
+});
+
+test("a process that was killed after its timeout", async () => {
+  const process = { pid: 7, cmd: ["sleep", "9"], started_at: AT, running: false, exit_code: -1 };
+  const sb = await sandbox([[{ ...process, timed_out: true }, process]]);
+  expect((await sb.listProcesses()).map((p) => p.timedOut)).toEqual([true, false]);
+});
+
+test("blocked hosts", async () => {
+  const sb = await sandbox([
+    [
+      { host: "example.com", port: 443, count: 2, last_at: AT },
+      { host: "example.org", count: 1, last_at: AT },
+    ],
+  ]);
+  expect(await sb.blockedHosts({ withinMs: 5000 })).toEqual([
+    { host: "example.com", port: 443, count: 2, lastAt: new Date(AT) },
+    { host: "example.org", port: null, count: 1, lastAt: new Date(AT) },
+  ]);
+  await sb.blockedHosts();
+  expect(requests.map((r) => `${r.method} ${r.path}`)).toEqual([
+    "GET /v1/sandboxes/sb1/egress/blocked?within_ms=5000",
+    "GET /v1/sandboxes/sb1/egress/blocked",
+  ]);
+  await expect((await sandbox([{}])).blockedHosts()).rejects.toThrow("unexpected blocked host list response");
+});
+
+const pending = {
+  id: "ar1",
+  sandbox_id: "sb1",
+  hosts: ["example.com"],
+  reason: "docs",
+  state: "pending",
+  created_at: AT,
+};
+const parsed = {
+  id: "ar1",
+  sandboxId: "sb1",
+  hosts: ["example.com"],
+  reason: "docs",
+  state: "pending",
+  createdAt: new Date(AT),
+  decidedAt: null,
+};
+
+test("a sandbox asks for access", async () => {
+  const sb = await sandbox([pending, 201]);
+  expect(await sb.requestAccess(["example.com"], "docs")).toEqual(parsed);
+  // 200, not 201: there was one already, which is the answer.
+  answers = [[pending, 200]];
+  expect((await sb.requestAccess(["example.com"])).id).toBe("ar1");
+  expect(requests).toEqual([
+    {
+      method: "POST",
+      path: "/v1/sandboxes/sb1/access-requests",
+      body: { hosts: ["example.com"], reason: "docs" },
+    },
+    { method: "POST", path: "/v1/sandboxes/sb1/access-requests", body: { hosts: ["example.com"] } },
+  ]);
+});
+
+test("access requests are listed, approved and denied", async () => {
+  const client = serve([[pending]], [[]], [{ ...pending, state: "approved", decided_at: AT }], [
+    { ...pending, state: "denied", decided_at: AT },
+  ]);
+  expect(await client.accessRequests.list({ state: "pending", sandbox: "sb1" })).toEqual([parsed]);
+  expect(await client.accessRequests.list()).toEqual([]);
+  expect(await client.accessRequests.approve("ar1")).toEqual({ ...parsed, state: "approved", decidedAt: new Date(AT) });
+  expect((await client.accessRequests.deny("a/b")).state).toBe("denied");
+  expect(requests.map((r) => `${r.method} ${r.path}`)).toEqual([
+    "GET /v1/access-requests?state=pending&sandbox=sb1",
+    "GET /v1/access-requests",
+    "POST /v1/access-requests/ar1/approve",
+    "POST /v1/access-requests/a%2Fb/deny",
+  ]);
+  await expect(client.accessRequests.approve("..")).rejects.toThrow('invalid access request id ".."');
+  await expect(serve([{}]).accessRequests.list()).rejects.toThrow("unexpected access request list response");
+  await expect(serve([{ error: "no" }, 404]).accessRequests.deny("ar1")).rejects.toBeInstanceOf(NotFoundError);
+  await expect(serve([{ error: "no" }, 409]).accessRequests.approve("ar1")).rejects.toBeInstanceOf(ConflictError);
+});

@@ -32,6 +32,7 @@ Every remote command also accepts `--url URL` to target a different gateway for 
 | `sp agent login \| ls \| logout` | Manage coding agent subscription logins |
 | `sp cp [-r] <src> <dst>` | Copy files or directories to or from a sandbox |
 | `sp firewall get \| set <id>` | View or change which sites a running sandbox can reach |
+| `sp access ls \| approve \| deny` | Decide what agents asked their sandboxes to reach |
 | `sp jobs ls \| logs \| wait \| kill <id>` | Follow and end what `sp exec --background` started |
 | `sp resize [flags] <id>` | Change the CPUs, memory or disk of a sandbox, keeping its files |
 | `sp pause <id>` · `sp resume <id>` | Stop a sandbox until you resume it |
@@ -395,6 +396,13 @@ $ sp exec --json sbogxun5daad4rcird sh -c 'echo out; exit 3'
 - Of more than 8 MiB of stdout or of stderr, the beginning and the end are there, with a line between them that says how much is missing, and `truncated` is `true`.
 - It does not go with `-t`, `-it` or `--background`.
 
+When a command fails and the sandbox's egress policy refused hosts while it ran, `sp exec` says which on stderr, with the command that allows them:
+
+```text
+sp: Safepit blocked pypi.org:443 while the command ran (it, or another process of the sandbox); they are not allowed for this sandbox.
+sp: to allow them: sp firewall set --add pypi.org sbogxun5daad4rcird
+```
+
 ### Piped input (`-i`)
 
 ```sh
@@ -672,7 +680,35 @@ Good to know:
 - `--add` and `--remove` read the list and write it back, so two edits at the same time can overwrite each other.
 - Only the allowlist changes; credentials and private-address settings stay as they are (change those through the [API](API.md)).
 - Restricted API keys can only narrow a sandbox's allowlist (`403` to widen). `409` means the sandbox has no recorded policy; set a full policy via `PUT /v1/sandboxes/{id}/egress`.
-- Agents cannot view or change firewall rules over MCP.
+- Agents cannot view or change firewall rules over MCP. They see which hosts were blocked in their sandbox, and can ask for access: you decide with [`sp access`](#sp-access).
+
+## `sp access`
+
+Shows and decides what agents asked their sandboxes to reach. An agent asks with the MCP tool `request_access` (or `POST /v1/sandboxes/{id}/access-requests`) after Safepit blocked a host; nothing changes until you approve.
+
+```sh
+$ sp access ls
+ID                    SANDBOX             STATE    AGE  HOSTS                            REASON (THE AGENT'S WORDS)
+arf3k2m4q7c5j1x6v8b2  sbogxun5daad4rcird  pending  42s  files.pythonhosted.org,pypi.org  pip install requests for the tests
+$ sp access approve arf3k2m4q7c5j1x6v8b2
+arf3k2m4q7c5j1x6v8b2: let sandbox sbogxun5daad4rcird reach files.pythonhosted.org, pypi.org
+  the agent says: pip install requests for the tests
+Approve? [y/N] y
+approved arf3k2m4q7c5j1x6v8b2: sbogxun5daad4rcird may now reach files.pythonhosted.org, pypi.org
+```
+
+| Command / flag | Meaning |
+| --- | --- |
+| `sp access ls [--json] [--all] [--sandbox ID]` | The requests waiting for a decision; `--all` the decided ones too |
+| `sp access approve [-y] [--json] <id>...` | Show what each one opens and ask, then add its hosts to the sandbox's allowlist (`-y`: without asking) |
+| `sp access deny [--json] <id>...` | Refuse them; the allowlist stays as it is |
+
+Good to know:
+
+- The reason is written by the agent: `sp` escapes its control characters and labels it as such. Read the hosts, not the reason.
+- Approving works like `sp firewall set --add`: credentials and the private-address setting stay as they are, and a private address stays blocked.
+- Whoever holds an API key that may change a sandbox's egress can approve its requests, so give agents a [restricted key](#limits-of-an-api-key) or a token for one sandbox. A restricted key can only narrow a policy (`403`); a token for one sandbox can never approve.
+- A sandbox has at most 5 requests waiting. They are deleted with it.
 
 ## `sp pause` and `sp resume`
 

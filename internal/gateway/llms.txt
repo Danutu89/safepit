@@ -32,11 +32,12 @@ Every call but this page, `GET /openapi.json` and `GET /healthz` needs `Authoriz
 
 ## With MCP
 
-`{{URL}}/mcp` is a Streamable HTTP server with the same key: `create_sandbox`, `list_sandboxes`, `fork_sandbox`, `stop_sandbox`, `exec`, `job`, `read_file`, `write_file`, `edit_file`, `list_files`, `get_preview_url`. A command that `exec` doesn't see the end of goes on as a job, for `job`.
+`{{URL}}/mcp` is a Streamable HTTP server with the same key: `create_sandbox`, `list_sandboxes`, `fork_sandbox`, `stop_sandbox`, `exec`, `job`, `read_file`, `write_file`, `edit_file`, `list_files`, `get_preview_url`, `request_access`. A command that `exec` doesn't see the end of goes on as a job, for `job`.
 
 ## Good to know
 
 - Outbound traffic is denied unless the server, the key or the sandbox allows the host; a blocked request answers `403`.
+- `exec` over MCP names the hosts Safepit blocked (`GET /v1/sandboxes/{id}/egress/blocked` lists them). Don't guess around it: ask with the tool `request_access` or `POST /v1/sandboxes/{id}/access-requests` (`{"hosts": [...], "reason": "..."}`), and ask your user to run `sp access approve <id>`.
 - An idle sandbox pauses and wakes with the next call. Give each one a timeout and delete it when you are done.
 - Errors are `{"error": "..."}`. On `429` wait for `Retry-After`.
 

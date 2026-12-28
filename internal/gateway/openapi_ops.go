@@ -269,7 +269,8 @@ var apiOps = []apiOp{
 	{
 		route: "POST /v1/sandboxes/{id}/access-requests", id: "createAccessRequest", summary: "Ask a human to let the sandbox reach more hosts",
 		about: "Changes nothing until somebody approves it.", body: proto.CreateAccessRequest{}, example: `{"hosts":["pypi.org"],"reason":"to install pytest"}`,
-		answers: answer(http.StatusCreated, "The request, pending", proto.AccessRequest{}),
+		answers: append(answer(http.StatusCreated, "The request, pending", proto.AccessRequest{}),
+			apiAnswer{status: http.StatusOK, about: "The pending request for the same hosts, asked before", body: proto.AccessRequest{}}),
 	},
 	{
 		route: "GET /v1/access-requests", id: "listAccessRequests", summary: "List access requests",

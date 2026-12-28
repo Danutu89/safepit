@@ -18,6 +18,10 @@ func TestMCPExecWait(t *testing.T) {
 	s.addSandbox("sb1", "a")
 	var got map[string]any
 	s.addNode(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet { // what the egress policy blocked meanwhile
+			writeJSON(w, http.StatusOK, []proto.BlockedHost{})
+			return
+		}
 		b, _ := io.ReadAll(r.Body)
 		got = nil
 		json.Unmarshal(b, &got)

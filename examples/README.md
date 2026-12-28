@@ -55,6 +55,15 @@ Limits to know:
 - `sp cp` writes files as `root`. Run `sp exec "$id" -- chown -R dev:dev /workspace` so `dev` can edit them.
 - On gVisor, forking a sandbox closes open SSH connections on the source; your editor reconnects on its own.
 
+## Write your own agent
+
+A complete agent loop in one short file: Claude calls the tools of `sandbox.tools()`, and Safepit runs them in a sandbox that is deleted at the end. Each file starts with the commands to run it.
+
+- TypeScript: [agent.ts](agent.ts)
+- Python: [agent.py](agent.py)
+
+For OpenAI, only the calls to the model change: see [Tools for a model](../docs/SDK.md#tools-for-a-model).
+
 ## Connect MCP from an agent
 
 Safepit serves stateless Streamable HTTP MCP (protocol `2026-07-28`, backward-compatible with older clients) on two URLs:
@@ -66,7 +75,7 @@ Safepit serves stateless Streamable HTTP MCP (protocol `2026-07-28`, backward-co
 
 `sp mcp install claude` (or `codex`, `cursor`) writes the configurations below for you, with `--sandbox ID` for one sandbox; see [CLI.md](../docs/CLI.md#sp-mcp).
 
-No MCP tool can read or change egress policies, secrets, or limits. Give agents a restricted API key or a single-sandbox token.
+No MCP tool can change egress policies, secrets, or limits, or show them; an agent can only see which hosts were blocked and ask for access, which a human approves with `sp access`. Give agents a restricted API key or a single-sandbox token.
 
 ### Claude Code
 

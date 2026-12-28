@@ -95,6 +95,11 @@ type Proxy struct {
 	// count every byte copied in the tunnel.
 	bytesIn  atomic.Int64
 	bytesOut atomic.Int64
+
+	// blocked is what the allowlist refused (blocked.go); now is its clock,
+	// replaced in tests.
+	blocked blockedList
+	now     func() time.Time
 }
 
 // New builds a proxy with a policy and a fresh per-sandbox CA (used only
@@ -144,6 +149,7 @@ func (p *Proxy) SetPolicy(pol proto.EgressPolicy) {
 		}
 	}
 	p.mu.Unlock()
+	p.forgetAllowed(pol.AllowDomains)
 	p.tr.CloseIdleConnections()
 }
 
@@ -421,7 +427,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	host := r.URL.Hostname()
 	if err := p.Check(host); err != nil {
-		p.deny(w, host)
+		port := r.URL.Port()
+		if port == "" {
+			port = map[string]string{"http": "80", "https": "443"}[r.URL.Scheme]
+		}
+		p.deny(w, host, port)
 		return
 	}
 	if refuseTrace(w, r) {
@@ -572,7 +582,9 @@ func (p *Proxy) logInjected(r *http.Request, used []proto.Credential) {
 		"method", r.Method, "headers", headers)
 }
 
-func (p *Proxy) deny(w http.ResponseWriter, host string) {
+// deny answers for a host outside the allowlist, and remembers it.
+func (p *Proxy) deny(w http.ResponseWriter, host, port string) {
+	p.noteBlocked(host, port)
 	reason := host + " is not in the sandbox allowlist"
 	if _, _, ok := canonicalHost(host); !ok {
 		reason = fmt.Sprintf("%q is not a host name; international names go in their ASCII form (xn--...)", host)
@@ -603,7 +615,7 @@ func (p *Proxy) serveConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := p.Check(host); err != nil {
-		p.deny(w, host)
+		p.deny(w, host, port)
 		return
 	}
 	if pol := p.Policy(); len(credentialsFor(&pol, host)) > 0 {
@@ -730,7 +742,7 @@ func (p *Proxy) serveIntercept(w http.ResponseWriter, r *http.Request, host, por
 	target := net.JoinHostPort(host, port)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := p.Check(host); err != nil {
-			p.deny(w, host)
+			p.deny(w, host, port)
 			return
 		}
 		if refuseTrace(w, r) {

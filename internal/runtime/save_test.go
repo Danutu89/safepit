@@ -186,6 +186,31 @@ func TestFirecrackerSave(t *testing.T) {
 	}
 }
 
+// A node compares the disk of a snapshot with the one that the sandbox really
+// has, which may have grown, or be that of an image bigger than was asked for.
+func TestFirecrackerSaveTellsTheRealDisk(t *testing.T) {
+	f, _ := fakeFirecracker(t)
+	if _, err := f.Create(t.Context(), Spec{ID: "src", DiskMiB: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.GrowDisk(t.Context(), "src", 5); err != nil {
+		t.Fatal(err)
+	}
+	has, err := f.DiskMiB("src")
+	if err != nil || has != 5 {
+		t.Fatalf("disk %d, %v", has, err)
+	}
+	for _, rootOnly := range []bool{false, true} {
+		m, err := f.Save(t.Context(), "src", diskStore(t), "s/", SaveOptions{RootOnly: rootOnly})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.DiskMiB != has {
+			t.Errorf("root only %v: the snapshot says %d MiB, the disk has %d", rootOnly, m.DiskMiB, has)
+		}
+	}
+}
+
 func TestFailedSaveWakesTheSandbox(t *testing.T) {
 	f, ctl := fakeFirecracker(t)
 	if _, err := f.Create(t.Context(), Spec{ID: "src", DiskMiB: 1}); err != nil {

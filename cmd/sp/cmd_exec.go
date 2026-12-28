@@ -177,6 +177,7 @@ func runExec(fs *flag.FlagSet, args []string, f execFlags) (int, error) {
 			cancel()
 		}
 	}
+	blocked := blockedAfterExec(c, id) // cmd_access.go
 	code, err := c.ExecStream(ctx, id, req, func(ev proto.ExecEvent) {
 		switch ev.Type {
 		case "stdout":
@@ -210,6 +211,9 @@ func runExec(fs *flag.FlagSet, args []string, f execFlags) (int, error) {
 		fmt.Fprintln(cliErr, "sp: command failed to start or timed out")
 	}
 	sayExecHint(exit, code, id, req)
+	if startExit(why) == 0 { // else nothing ran
+		blocked(exit)
+	}
 	return exit, nil
 }
 
@@ -230,6 +234,7 @@ func sayExecHint(exit, code int, id string, req proto.ExecRequest) {
 // execToJSON is `sp exec --json`. The server caps the output, so that the
 // answer has a limit too.
 func execToJSON(ctx context.Context, base string, c *client.Client, id string, req proto.ExecRequest) (int, error) {
+	blocked := blockedAfterExec(c, id)
 	res, err := c.Exec(ctx, id, req)
 	if err != nil {
 		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
@@ -245,6 +250,9 @@ func execToJSON(ctx context.Context, base string, c *client.Client, id string, r
 		return exitTrouble, fmt.Errorf("cannot write the result: %w", err)
 	}
 	sayExecHint(exit, res.ExitCode, id, req)
+	if startExit(res.Error) == 0 {
+		blocked(exit)
+	}
 	return exit, nil
 }
 

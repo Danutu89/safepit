@@ -44,6 +44,7 @@ Remote commands read `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPI
 - `sp ssh-config [--print | --install [--config FILE]]` — generates `Host *.safepit` block (`ProxyCommand <abs sp> tunnel --ssh %h 22`, `User dev`, `~/.ssh/safepit_ed25519`, `~/.ssh/safepit_known_hosts`). `--install` writes it between `# safepit start` and `# safepit end` in `~/.ssh/config`.
 - `sp cp [-r] <src> <dst>` — copy files to or from `<id>:/path` (64 MiB per-file limit).
 - `sp firewall get <id> | set [--allow HOSTS|--preset NAME|--add HOSTS|--remove HOSTS] <id>` — inspect or update egress allowlist live without restart.
+- `sp access ls [--json] [--all] | approve [-y] <id>... | deny <id>...` — decide what agents asked to reach (MCP `request_access`, `POST /v1/sandboxes/{id}/access-requests`; `GET /v1/sandboxes/{id}/egress/blocked` lists what was refused); approving adds the hosts like `PATCH /egress`, never for a token bound to a sandbox. After a failed command `sp exec` prints what was blocked.
 - `sp agent login <claude|codex|opencode|agy> [--setup-token|--port-forward] | ls | logout <agent> [--force]`
 - `sp pause <id>` / `sp resume <id>` — a sandbox that a client paused stays paused until `resume` (calls get `409 sandbox_paused`); one paused for being idle wakes on the next call.
 - `sp rebuild [--keep PATH] <id>` — give a sandbox the current image of its template; its files in `/home`, `/root` and `/workspace` stay.
@@ -62,11 +63,11 @@ Remote commands read `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPI
 
 Stateless Streamable HTTP (protocol `2026-07-28`, backward-compatible with `2025-11-25`..`2024-11-05`; `POST` JSON-RPC 2.0, no session state, HA-safe). Auth: `Authorization: Bearer <token>`.
 
-- **`POST /mcp`** — 17 tools bounded by API key policy: `create_sandbox`, `list_sandboxes`, `fork_sandbox`, `stop_sandbox`, plus the 13 below with `sandbox_id`.
-- **`POST /mcp/{id}`** — 13 tools scoped to one sandbox: `exec`, `job` (list, logs, wait, kill), `read_file`, `write_file`, `edit_file`, `list_files`, `get_preview_url`, `desktop_screenshot` (image), `desktop_click`, `desktop_type`, `desktop_press`, `desktop_scroll`, `desktop_open` (`desktop_*` need a template with a desktop and start it).
+- **`POST /mcp`** — 18 tools bounded by API key policy: `create_sandbox`, `list_sandboxes`, `fork_sandbox`, `stop_sandbox`, plus the 14 below with `sandbox_id`.
+- **`POST /mcp/{id}`** — 14 tools scoped to one sandbox: `exec`, `job` (list, logs, wait, kill), `read_file`, `write_file`, `edit_file`, `list_files`, `get_preview_url`, `desktop_screenshot` (image), `desktop_click`, `desktop_type`, `desktop_press`, `desktop_scroll`, `desktop_open` (`desktop_*` need a template with a desktop and start it), `request_access` (`exec` names the hosts Safepit blocked while it ran).
 - Unknown arguments are refused. One answer has at most 30,000 bytes of output or file. `exec` hands a command that still runs after `wait_ms` (default 45000) over to `job`; a non-zero exit code is not `isError`.
 - **Single-sandbox MCP token:** `POST /v1/sandboxes/{id}/mcp-token` returns a token restricted to `/mcp/{id}` (no REST API or other sandboxes).
-- **Security invariant:** No MCP tool can read or widen egress policies, secrets, or API key limits.
+- **Security invariant:** No MCP tool can change egress policies, credentials or API key limits, nor show the policy, a credential or a secret. Agents see only which hosts were blocked in their own sandbox, and `request_access` changes nothing until a human approves it outside MCP.
 
 ## REST API (`/v1/...`)
 

@@ -21,19 +21,6 @@ import (
 	"github.com/Danutu89/safepit/internal/store"
 )
 
-// notServedYet are routes that the document has from the shared contract
-// (internal/proto/agents.go) while another branch builds them.
-//
-// REMOVE each entry, in the end the whole map, when that branch is merged:
-// TestOpenAPIHasEveryRoute fails as long as a route is both here and served.
-var notServedYet = map[string]bool{
-	"GET /v1/sandboxes/{id}/egress/blocked":   true,
-	"POST /v1/sandboxes/{id}/access-requests": true,
-	"GET /v1/access-requests":                 true,
-	"POST /v1/access-requests/{id}/approve":   true,
-	"POST /v1/access-requests/{id}/deny":      true,
-}
-
 // registeredRoutes are the patterns that the source of this package gives to a
 // mux: the mux itself doesn't tell.
 func registeredRoutes(t *testing.T) []string {
@@ -138,24 +125,16 @@ func TestOpenAPIHasEveryRoute(t *testing.T) {
 		if !documented[route] {
 			t.Errorf("%s is not in openapi_ops.go", route)
 		}
-		if notServedYet[route] {
-			t.Errorf("%s is served now: remove it from notServedYet", route)
-		}
 	}
 	for route := range documented {
-		if !registered[route] && !notServedYet[route] {
+		if !registered[route] {
 			t.Errorf("the document has %s, which no mux does", route)
 		}
 		// And the source does not lie: the server that runs has it.
 		method, path, _ := strings.Cut(route, " ")
 		_, pattern := s.mux.Handler(httptest.NewRequest(method, "http://api.test.local"+pathParam.ReplaceAllString(path, "x"), nil))
-		if !notServedYet[route] && pattern != route {
+		if pattern != route {
 			t.Errorf("%s goes to %q", route, pattern)
-		}
-	}
-	for route := range notServedYet {
-		if !documented[route] {
-			t.Errorf("%s is in notServedYet and not in the document", route)
 		}
 	}
 	// An agent reads all of it.
@@ -512,10 +491,6 @@ func TestOpenAPIRequestsAreWhatTheHandlersRead(t *testing.T) {
 	for _, op := range apiOps {
 		method, path, _ := strings.Cut(op.route, " ")
 		if op.body == nil {
-			continue
-		}
-		if notServedYet[op.route] {
-			t.Logf("not served yet: %s", op.route)
 			continue
 		}
 		schema, err := doc.resolve(dig(doc.Paths[path][strings.ToLower(method)], "requestBody", "content", "application/json", "schema").(map[string]any))

@@ -3,7 +3,7 @@ import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs"
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { AuthError, Client, ConflictError, ExecError, NotFoundError } from "../src/index.js";
+import { ApiError, AuthError, Client, ConflictError, ExecError, NotFoundError } from "../src/index.js";
 import type { ExecEvent } from "../src/index.js";
 
 function freePort(): Promise<number> {
@@ -326,7 +326,9 @@ integrationTest(
         expect(token.sandboxId).toBe(sandbox.id);
         const answer = await mcpTools(`${baseUrl}/mcp/${sandbox.id}`, token.token);
         expect(answer.status).toBe(200);
-        const { result } = (await answer.json()) as { result: { tools: { name: string }[] } };
+        const { result } = (await answer.json()) as {
+          result: { tools: { name: string; inputSchema: { properties: object; required?: string[] } }[] };
+        };
         expect(result.tools.map((tool) => tool.name).sort()).toEqual([
           "desktop_click",
           "desktop_open",
@@ -334,18 +336,139 @@ integrationTest(
           "desktop_screenshot",
           "desktop_scroll",
           "desktop_type",
+          "edit_file",
           "exec",
           "get_preview_url",
+          "job",
           "list_files",
           "read_file",
+          "request_access",
           "write_file",
         ]);
+        // sandbox.tools() has the same arguments, but for the wait that the tool job goes on with.
+        for (const { name, inputSchema } of sandbox.tools().definitions()) {
+          const same = result.tools.find((tool) => tool.name === name)?.inputSchema;
+          const names = Object.keys(same?.properties ?? {}).filter((key) => key !== "wait_ms");
+          expect([name, Object.keys(inputSchema.properties).sort()]).toEqual([name, names.sort()]);
+          expect([name, inputSchema.required]).toEqual([name, same?.required ?? []]);
+        }
         expect((await mcpTools(`${baseUrl}/mcp/${other.id}`, token.token)).status).toBe(404);
         expect((await mcpTools(`${baseUrl}/mcp`, token.token)).status).toBe(403);
         const bound = new Client({ url: baseUrl, apiKey: token.token });
         await expect(bound.list()).rejects.toBeInstanceOf(AuthError);
         await other.kill();
         created.delete(other.id);
+
+        // what an agent asks first, and the tools it works with.
+        const templates = await client.templates();
+        expect(templates.filter((item) => item.default).map((item) => item.id)).toEqual([sandbox.template]);
+        expect(templates.every((item) => item.vcpus > 0 && item.memoryMiB > 0 && item.diskMiB > 0)).toBe(true);
+        const me = await client.me();
+        expect([me.keyId === "", me.version === "", me.limits]).toEqual([false, false, null]);
+        expect(me.sandboxes).toBe((await client.list()).length);
+
+        const tools = sandbox.tools();
+        const say = async (name: string, input: unknown): Promise<string> => {
+          const { text, isError } = await tools.run(name, input);
+          return isError ? `ERROR ${text}` : text;
+        };
+        const file = { path: "agent/a.sh" };
+        expect(await say("write_file", { ...file, content: "echo one\necho one\necho two\n" })).toBe(
+          "wrote 27 bytes to agent/a.sh",
+        );
+        expect(await say("exec", { command: "chmod 750 agent/a.sh; exit 3" })).toBe("exit_code: 3\n");
+        expect(await say("edit_file", { ...file, old_string: "one", new_string: "1" })).toStartWith(
+          "ERROR agent/a.sh: old_string is there 2 times, first on line 1;",
+        );
+        expect(await say("edit_file", { ...file, old_string: "two", new_string: "2" })).toBe(
+          "replaced once in agent/a.sh, on line 3",
+        );
+        expect(await say("read_file", { ...file, offset: 3 })).toBe("echo 2\n[lines 3-3 of 3, 25 bytes in all]");
+        // The edit kept the permissions of the file.
+        expect(await say("exec", { command: "./a.sh", cwd: "agent" })).toBe(
+          "exit_code: 0\n--- stdout ---\none\none\n2\n",
+        );
+        expect(await say("list_files", { path: "agent" })).toMatch(/^f +25 .*a\.sh\n$/);
+        expect(await say("read_file", { path: "agent" })).toBe("ERROR agent: is a directory; use list_files");
+        expect(await say("read_file", { path: "agent/none" })).toBe(
+          'ERROR "agent/none": no such file or directory; list_files shows what is there',
+        );
+        expect(await say("exec", { command: "true", cwd: "/no/such/dir" })).toStartWith("ERROR ");
+        expect(await say("exec", { command: "sleep 5", timeout_ms: 200 })).toStartWith("ERROR exit_code: ");
+        expect((await say("exec", { command: "seq 1 20000" })).length).toBeLessThan(30_400);
+        // A command that outlives waitMs goes on, with its output so far.
+        const slow = await sandbox.exec("echo first; sleep 1; echo late > late.txt", { waitMs: 300, check: true });
+        expect([slow.running, slow.stdout, slow.pid !== null]).toEqual([true, "first\n", true]);
+        expect(await say("exec", { command: "sleep 1.5; cat late.txt" })).toContain("late\n");
+        expect((await sandbox.exec("exit 4", { waitMs: 5000 })).running).toBe(false);
+        // A background process ends the way its answer says, with its children.
+        const started = await say("exec", { command: "sleep 61 & sleep 61", background: true });
+        const [, stop = "", server = ""] = /the command (kill -TERM -(\d+)) ends it/.exec(started) ?? [];
+        expect(await say("exec", { command: stop })).toBe("exit_code: 0\n");
+        const left = `for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 -${server} 2>/dev/null || exit 0; sleep 0.2; done; exit 1`;
+        expect(await say("exec", { command: left })).toBe("exit_code: 0\n");
+
+        // what the proxy refused, and asking a human for it. Nothing here
+        // leaves the machine: the proxy refuses a host before it looks it up.
+        const closed = await client.create({ egress: { allowDomains: ["allowed.example.org"] } });
+        created.add(closed.id);
+        expect(await closed.blockedHosts()).toEqual([]);
+        const fetchBoth =
+          "curl -s -o /dev/null -w '%{http_code} ' -o /dev/null http://one.example.com/ http://one.example.com/; curl -s https://two.example.com/; true";
+        expect((await closed.exec(fetchBoth)).stdout).toBe("403 403 ");
+        const blocked = await closed.blockedHosts({ withinMs: 60_000 });
+        expect(blocked.map((b) => [b.host, b.port, b.count])).toEqual([
+          ["two.example.com", 443, 1],
+          ["one.example.com", 80, 2],
+        ]);
+        expect(Math.abs(Date.now() - (blocked[0]?.lastAt.getTime() ?? 0))).toBeLessThan(60_000);
+        await Bun.sleep(20);
+        expect(await closed.blockedHosts({ withinMs: 1 })).toEqual([]);
+
+        const asked = await closed.requestAccess(["one.example.com:80", "allowed.example.org"], "to fetch it");
+        expect(asked).toEqual({
+          id: asked.id,
+          sandboxId: closed.id,
+          hosts: ["one.example.com"], // without the port, and without what is allowed
+          reason: "to fetch it",
+          state: "pending",
+          createdAt: asked.createdAt,
+          decidedAt: null,
+        });
+        expect(await closed.requestAccess(["one.example.com"], "again")).toEqual(asked);
+        const second = await closed.requestAccess(["two.example.com"]);
+        expect(second.reason).toBe("");
+        const { accessRequests } = client;
+        expect(await accessRequests.list({ state: "pending", sandbox: closed.id })).toEqual([asked, second]);
+        expect(await accessRequests.list({ sandbox: sandbox.id })).toEqual([]);
+        const approved = await accessRequests.approve(asked.id);
+        expect([approved.id, approved.state, approved.decidedAt instanceof Date]).toEqual([asked.id, "approved", true]);
+        expect((await accessRequests.deny(second.id)).state).toBe("denied");
+        expect((await accessRequests.list({ sandbox: closed.id })).map((r) => r.state)).toEqual(["approved", "denied"]);
+        expect((await closed.getEgress()).allowDomains).toEqual(["allowed.example.org", "one.example.com"]);
+
+        const failure = async (call: Promise<unknown>): Promise<unknown[]> => {
+          const error = await call.then(() => undefined, (reason: unknown) => reason);
+          return error instanceof ApiError ? [error.status, error.code] : ["not an ApiError", error];
+        };
+        expect(await failure(accessRequests.approve(asked.id))).toEqual([409, "conflict"]);
+        expect(await failure(accessRequests.approve("ar_none"))).toEqual([404, "not_found"]);
+        expect(await failure(closed.requestAccess(["one.example.com"]))).toEqual([409, "already_allowed"]);
+        expect(await failure(closed.requestAccess(["127.0.0.1"]))).toEqual([400, "invalid_request"]);
+        for (let i = 0; i < 5; i++) await closed.requestAccess([`h${i}.example.net`]);
+        expect(await failure(closed.requestAccess(["h5.example.net"]))).toEqual([409, "too_many_access_requests"]);
+
+        // a command that outlived the wait, and then its timeout.
+        const long = await closed.exec("sleep 30", { waitMs: 100, timeoutMs: 400 });
+        expect(long.running).toBe(true);
+        let ended = (await closed.listProcesses()).find((p) => p.pid === long.pid);
+        for (let i = 0; i < 100 && ended?.running === true; i++) {
+          await Bun.sleep(50);
+          ended = (await closed.listProcesses()).find((p) => p.pid === long.pid);
+        }
+        expect([ended?.running, ended?.timedOut]).toEqual([false, true]);
+        await closed.kill();
+        created.delete(closed.id);
 
         // cleanup the parent and verify the list.
         await sandbox.kill();

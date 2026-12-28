@@ -96,6 +96,11 @@ func namedSnapshots(t *testing.T, n *Node) {
 	if _, err := n.Create(ctx, proto.NodeCreateRequest{ID: "named", MemoryMiB: 256, DiskMiB: 1024, Env: map[string]string{"K": "v"}}); err != nil {
 		t.Fatal(err)
 	}
+	e, err := n.acquire(ctx, "named")
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk := e.spec.Size().DiskMiB // more than was asked for, if the image is bigger
 	run("named", start)
 	for _, s := range []struct {
 		id    string
@@ -105,8 +110,8 @@ func namedSnapshots(t *testing.T, n *Node) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.SizeBytes == 0 || got.MemoryMiB != 256 || got.DiskMiB != 1024 {
-			t.Errorf("%+v", got)
+		if got.SizeBytes == 0 || got.MemoryMiB != 256 || got.DiskMiB != disk {
+			t.Errorf("%+v, want a disk of %d MiB", got, disk)
 		}
 		l, err := n.SnapshotFiles(ctx, s.id, "/workspace")
 		if err != nil || len(l) != 1 || l[0].Name != "f" || l[0].Size != 4 {

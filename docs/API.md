@@ -170,6 +170,8 @@ The server can't see which images its nodes have: a listed template that is not 
 | `GET` | `/v1/sandboxes/{id}/egress` | Read the egress policy (without credential values) |
 | `PUT` | `/v1/sandboxes/{id}/egress` | Replace the egress policy live (`204`) |
 | `PATCH` | `/v1/sandboxes/{id}/egress` | Update given egress fields live (`200`) |
+| `GET` | `/v1/sandboxes/{id}/egress/blocked` | Hosts the egress policy refused, see [Blocked hosts](#blocked-hosts-and-access-requests). Wakes nothing |
+| `POST` | `/v1/sandboxes/{id}/access-requests` | [Ask a human](#blocked-hosts-and-access-requests) to allow more hosts (`201`, or `200` with the pending one) |
 | `POST` | `/v1/sandboxes/{id}/mcp-token` | Mint a [token for one sandbox](#a-token-for-one-sandbox) (`201`) |
 | `GET` | `/v1/sandboxes/{id}/preview/{port}` | Get `{"url": "https://3000-<id>.safepit.<domain>/"}` (with `?safepit_token=…` when `preview_auth` is `token`) |
 | `GET` | `/v1/sandboxes/{id}/desktop/status` | State of its [desktop](#desktop) |
@@ -349,6 +351,35 @@ On intercepted hosts:
 - If a response echoes the credential value, the proxy replaces it with `*`. The proxy requests uncompressed responses; anything compressed with a codec other than gzip returns `502`. See [SECURITY.md](../SECURITY.md#intended-not-vulnerabilities) for what redaction does not cover.
 
 After boot (and after restore, fork, or live policy update), the node writes the CA certificate to `/etc/safepit/ca.pem`, installs it in the system trust store if one exists, and sets `NODE_EXTRA_CA_CERTS=/etc/safepit/ca.pem` and `SAFEPIT_CA_CERT=/etc/safepit/ca.pem`. Python's `requests` and `httpx` ignore both; point `REQUESTS_CA_BUNDLE` and `SSL_CERT_FILE` at the system bundle for them.
+
+### Blocked hosts and access requests
+
+When the allowlist refuses a host, the sandbox's node remembers it: the last 50 destinations (host and port), in memory only, so a restart of the node forgets them. `GET /v1/sandboxes/{id}/egress/blocked` returns them, the latest first:
+
+```json
+[{"host": "pypi.org", "port": 443, "count": 3, "last_at": "2026-12-28T15:04:05Z"}]
+```
+
+`?within_ms=N` keeps those refused in the last `N` milliseconds, by the node's clock. Like the [exec history](#exec-history), asking wakes nothing and is not activity. A node older than the gateway returns `409`.
+
+Only refusals of the allowlist are listed, and only hosts an access request could name. A destination refused because it is (or resolves to) a private address, the node itself, or cloud metadata is never listed: no approval would open it, and the `403` already says why. Names that only make sense on a local network (`localhost`, `*.local`, `*.internal`, a single label) are not listed either.
+
+An agent that needs one of them asks a human. The request changes nothing until someone decides it:
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `POST` | `/v1/sandboxes/{id}/access-requests` | `{"hosts": ["pypi.org"], "reason": "…"}`: `201` with a new request, `200` with the pending one for the same hosts |
+| `GET` | `/v1/access-requests` | Requests of the sandboxes the key may use, oldest first. `?state=pending\|approved\|denied`, `?sandbox=<id>` |
+| `POST` | `/v1/access-requests/{id}/approve` | Add its hosts to the sandbox's `allow_domains` (`200`) |
+| `POST` | `/v1/access-requests/{id}/deny` | Refuse it (`200`); the policy stays as it is |
+
+A request is `{"id", "sandbox_id", "hosts", "reason", "state", "created_at", "decided_at"}`, with `state` one of `pending`, `approved`, `denied`.
+
+- `hosts`: 1 to 10 names, `*.domain` wildcards (not over a whole top-level domain), or public addresses. A port is dropped (`pypi.org:443` asks for `pypi.org`). `*`, private, loopback, link-local and cloud metadata addresses, and local names return `400`, whatever the sandbox's `block_private` says. Hosts the sandbox already reaches are left out; when all of them are, the answer is `409` with the code `already_allowed`.
+- `reason`: at most 500 bytes. The agent wrote it: `sp access` shows it escaped and labelled as the agent's words. Don't trust it.
+- A sandbox has at most 5 pending requests (`409`, code `too_many_access_requests`). Requests are deleted with their sandbox.
+- Approving goes through the same path and checks as `PATCH /v1/sandboxes/{id}/egress`: it adds the hosts and keeps everything else (credentials, `block_private`, `upgrade_https`). It is serialized with every other change of the sandbox's egress, on all replicas, and with a second decision, which gets `409`. An approved host still goes through the private address checks when it is dialed.
+- **Whoever holds an API key that may change a sandbox's egress can approve its requests.** An unrestricted key can approve any of them. A [restricted key](#policies-of-api-keys) can only narrow a policy, so it gets `403`. A [token for one sandbox](#a-token-for-one-sandbox) never can (`403`). Give agents a restricted key or a token for one sandbox, and approve with your own key ([`sp access approve`](CLI.md#sp-access)).
 
 ### Policies of API keys
 
@@ -693,7 +724,7 @@ Safepit serves two stateless Streamable HTTP MCP endpoints (protocol `2026-07-28
 | URL | Use case | Tools |
 | --- | --- | --- |
 | `/mcp` | An agent that creates and manages its own sandboxes | `create_sandbox`, `list_sandboxes`, `fork_sandbox`, `stop_sandbox`, plus those below with a `sandbox_id` argument |
-| `/mcp/{id}` | An agent scoped to one existing sandbox | `exec`, `job`, `read_file`, `write_file`, `edit_file`, `list_files`, `get_preview_url`, and `desktop_screenshot`, `desktop_click`, `desktop_type`, `desktop_press`, `desktop_scroll`, `desktop_open` |
+| `/mcp/{id}` | An agent scoped to one existing sandbox | `exec`, `job`, `read_file`, `write_file`, `edit_file`, `list_files`, `get_preview_url`, and `desktop_screenshot`, `desktop_click`, `desktop_type`, `desktop_press`, `desktop_scroll`, `desktop_open`, `request_access` |
 
 Each `POST` carries one JSON-RPC 2.0 message and gets one JSON response (`202` for notifications). Both endpoints accept an API key; `/mcp/{id}` also accepts a [token for one sandbox](#a-token-for-one-sandbox).
 
@@ -706,7 +737,7 @@ claude mcp add --transport http safepit https://api.safepit.example.com/mcp \
 
 Give agents an API key [with a policy](#policies-of-api-keys). An unrestricted key lets an agent use, fork, and delete every sandbox of that owner with any egress policy.
 
-**No MCP tool reads or changes egress policies, credentials, or limits.** Sandboxes created through `/mcp` inherit the API key's policy and limits, and forks can never exceed them. Set or update policies outside MCP (on the key, in `POST /v1/sandboxes`, or with `PUT /v1/sandboxes/{id}/egress`).
+**No MCP tool changes egress policies, credentials, or limits, and none shows the policy itself, a credential, or a secret.** An agent learns only which hosts were [blocked](#blocked-hosts-and-access-requests) in its own sandbox (from `exec`), and may ask for more with `request_access`, which changes nothing until a human approves it outside MCP. Sandboxes created through `/mcp` inherit the API key's policy and limits, and forks can never exceed them. Set or update policies outside MCP (on the key, in `POST /v1/sandboxes`, or with `PUT /v1/sandboxes/{id}/egress`).
 
 ### A token for one sandbox
 
@@ -785,6 +816,7 @@ An agent that forgets its `sandbox_id` can recover it with `list_sandboxes`. Set
 | `desktop_press` | `keys` | Where the mouse is |
 | `desktop_scroll` | `direction`, `amount`, `x`, `y` | Where the mouse is |
 | `desktop_open` | `url` | Where the mouse is |
+| `request_access` | `hosts` (required), `reason` | The [access request](#blocked-hosts-and-access-requests) as JSON, and what to do next |
 
 Notes on tool output:
 
@@ -796,6 +828,8 @@ Notes on tool output:
 - `list_files` formats each line as `f|d size path`.
 - The `desktop_*` tools start the desktop if it isn't running. No tool makes or revokes [links to it](#links-to-a-desktop).
 - `exec` says `killed: the sandbox ran out of memory` when the kernel killed the command for that.
+- After an `exec` that was not started in the background, a line names the hosts the allowlist refused while it ran (at most 5, then `and N more`): `Safepit blocked: pypi.org:443 (not allowed for this sandbox; refused while this command ran, by it or by another process of the sandbox). Ask with request_access.` Commands running at once in one sandbox can't be told apart. When the node doesn't say within 500 ms, nothing is added.
+- `request_access` makes a request, or reports the latest one for the same hosts: pending (it tells the model to ask its user to run `sp access approve <id>`), `Allowed: …` once the sandbox reaches them, or `Denied`. A denied request is not made again. No tool approves.
 - If the sandbox connection drops after 20 seconds, `exec` returns `isError: true` with `lost the connection to the sandbox before the whole answer arrived; the command may have run, in part or in full`.
 
 Example call:
@@ -855,6 +889,7 @@ Registration and heartbeat rules:
 | `POST` | `/internal/v1/sandboxes/restore` | `NodeRestoreRequest {id, template, env?, vcpus?, memory_mib?, disk_mib?, egress?, manifest_prefix, idle_pause_sec?, idle_delete_sec?}` → `NodeSandbox` |
 | `DELETE` | `/internal/v1/snapshots?prefix=…` | `204` (cleans up snapshot blobs after a failed cross-node fork) |
 | `PUT` | `/internal/v1/sandboxes/{id}/egress` | `EgressPolicy` → `204` |
+| `GET` | `/internal/v1/sandboxes/{id}/egress/blocked` | `[]BlockedHost {host, port?, count, last_at}`, latest first; `?within_ms=N`. Wakes nothing |
 | `GET` · `DELETE` | `/internal/v1/sandboxes/{id}/auth/{agent}` | Read current agent session (`proto.AuthBundle`, does not wake or count as activity) or wipe it (`204`) |
 | any | `/internal/v1/sandboxes/{id}/guest/{path…}` | Passthrough to guest-agent control API (`/v1/exec`, `/v1/files`, …); auto-resumes |
 | any | `/internal/v1/sandboxes/{id}/preview/{port}/{path…}` | Passthrough to guest preview with `X-Safepit-Port: port` and `X-Safepit-Preview-Path` (raw escaped path); auto-resumes |

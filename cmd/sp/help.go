@@ -48,6 +48,7 @@ var helpGroups = []helpGroup{
 	}},
 	{"Change or keep a sandbox", []helpLine{
 		{"firewall get|set <id>", "show or change what a sandbox may reach"},
+		{"access ls|approve|deny", "decide, as the human, what agents asked to reach"},
 		{"resize [flags] <id>", "change its CPUs, memory or disk, keeping its files"},
 		{"pause <id>", "stop a sandbox until you resume it"},
 		{"resume <id>", "let a paused sandbox go on"},

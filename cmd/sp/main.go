@@ -99,6 +99,8 @@ func main() {
 		err = cmdCp(os.Args[2:])
 	case "firewall":
 		err = cmdFirewall(os.Args[2:])
+	case "access":
+		err = cmdAccess(os.Args[2:])
 	case "pause":
 		err = cmdPause(os.Args[2:])
 	case "resume":
