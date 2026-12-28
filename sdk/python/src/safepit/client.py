@@ -475,13 +475,6 @@ def _clean_api_key(value: str) -> str:
     return key
 
 
-def _segment(value: str, what: str) -> str:
-    # These would name another path of the API.
-    if value in ("", ".", "..") or any("\ud800" <= char <= "\udfff" for char in value):
-        raise SafepitError(f"invalid {what} {value!r}")
-    return quote(value, safe="")
-
-
 def _sandbox_path(sandbox_id: str, suffix: str = "") -> str:
     return f"/v1/sandboxes/{_segment(sandbox_id, 'sandbox')}{suffix}"
 
