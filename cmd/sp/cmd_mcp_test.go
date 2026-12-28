@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -27,6 +28,15 @@ func mcpHome(t *testing.T) (home string, a *answers, env []string) {
 	})
 	home = t.TempDir()
 	return home, a, append(env, "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, "conf"))
+}
+
+// mcpConfigDir is the os.UserConfigDir of a process with mcpHome's environment:
+// macOS doesn't read XDG_CONFIG_HOME.
+func mcpConfigDir(home string) string {
+	if runtime.GOOS == "darwin" {
+		return filepath.Join(home, "Library", "Application Support")
+	}
+	return filepath.Join(home, "conf")
 }
 
 func writeFile(t *testing.T, path, content string, mode os.FileMode) {
@@ -148,7 +158,7 @@ func TestMCPInstall(t *testing.T) {
 func TestMCPInstallWithASavedLogin(t *testing.T) {
 	t.Parallel()
 	home, _, env := mcpHome(t)
-	conf := filepath.Join(home, "conf", "safepit")
+	conf := filepath.Join(mcpConfigDir(home), "safepit")
 	writeFile(t, filepath.Join(conf, "config.json"), `{"url":"`+serverURL(env)+`","api_key":"`+testKey+`"}`, 0o600)
 	env = append(env, "SAFEPIT_URL=", "SAFEPIT_API_KEY=")
 	code, out, errOut := spProcess(t, env, "mcp", "install", "claude")
@@ -175,7 +185,7 @@ func TestMCPInstallForOneSandbox(t *testing.T) {
 	if code != 0 || strings.Contains(out+errOut, "sp_token_of_sb1") || strings.Contains(out+errOut, testKey) {
 		t.Fatalf("exit %d, %q %s", code, out, errOut)
 	}
-	file := filepath.Join(home, "conf", "safepit", "mcp", "SAFEPIT_MCP_TOKEN_SB1")
+	file := filepath.Join(mcpConfigDir(home), "safepit", "mcp", "SAFEPIT_MCP_TOKEN_SB1")
 	if got := readFile(t, file); got != "sp_token_of_sb1\n" || !strings.Contains(out, file) {
 		t.Errorf("the token file has %q; %s", got, out)
 	}
@@ -320,7 +330,7 @@ func TestMCPInstallRefusals(t *testing.T) {
 		}
 	}
 	// Through SSH the URL leads nowhere for anybody but sp.
-	writeFile(t, filepath.Join(home, "conf", "safepit", "config.json"), `{"url":"http://localhost:8080","api_key":"`+testKey+`","ssh":"me@server.test"}`, 0o600)
+	writeFile(t, filepath.Join(mcpConfigDir(home), "safepit", "config.json"), `{"url":"http://localhost:8080","api_key":"`+testKey+`","ssh":"me@server.test"}`, 0o600)
 	saved := append(env, "SAFEPIT_URL=", "SAFEPIT_API_KEY=")
 	for _, args := range [][]string{{"claude"}, {"claude", "--print"}} {
 		code, out, errOut := spProcess(t, saved, append([]string{"mcp", "install"}, args...)...)
