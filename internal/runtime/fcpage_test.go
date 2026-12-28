@@ -340,3 +340,76 @@ func TestWakeWithoutItsDisk(t *testing.T) {
 		t.Error("the sandbox is left")
 	}
 }
+
+// Something else that reads the memory of a new VMM leaves pages in it. The node
+// ends that VMM and restores with another, with no trace of the first.
+func TestRestoreAgainAfterAForeignPage(t *testing.T) {
+	for _, how := range []string{"paged", "filled"} {
+		for bad := 1; bad <= maxRestores; bad++ {
+			t.Run(fmt.Sprintf("%s, %d bad", how, bad), func(t *testing.T) {
+				f, ctl := warmFirecracker(t, nil)
+				f.restores.open(1, 1) // a turn that is kept would block the next VMM
+				_, open := newFakeS3(t)
+				m, _, disk := storedVM(t, f, open(), "sb")
+				dir := f.layout("sb").dir
+				tries := 0
+				try := func() error {
+					tries++
+					if _, err := os.Lstat(filepath.Join(dir, "left")); err == nil {
+						t.Error("a file of the VMM before is still there")
+					}
+					if err := os.WriteFile(filepath.Join(dir, "left"), nil, 0o600); err != nil {
+						t.Error(err)
+					}
+					if tries <= bad {
+						return errForeignPage
+					}
+					return nil
+				}
+				spec := Spec{ID: "sb", DiskMiB: 8}
+				if how == "paged" {
+					spec.OwnSnapshot = true
+					f.pageMemory = func(_ context.Context, _ *net.UnixListener, mem pagedMemory, _ int) (guestPager, error) {
+						if err := try(); err != nil {
+							return nil, err
+						}
+						p := &testPager{mem: mem, may: make(chan struct{}), first: make(chan []int64, 1)}
+						close(p.may)
+						return p, nil
+					}
+				} else {
+					f.fillMemory = func(context.Context, *net.UnixListener, *os.File, int) error { return try() }
+				}
+				_, err := f.Wake(t.Context(), spec, open(), m)
+				ctl.mu.Lock()
+				vmms := len(ctl.vmms)
+				ctl.mu.Unlock()
+				if want := min(bad+1, maxRestores); tries != want || vmms != want {
+					t.Errorf("%d tries with %d VMMs, want %d", tries, vmms, want)
+				}
+				if n := len(f.restores.loads); err != nil && n != 0 {
+					t.Errorf("%d loads never ended", n)
+				}
+				if bad == maxRestores {
+					if !errors.Is(err, errForeignPage) || errors.Is(err, ErrSnapshotUsed) {
+						t.Fatalf("got %v", err)
+					}
+					if _, err := os.Lstat(dir); err == nil {
+						t.Error("the failed wake left its files")
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if f.noPaging.Load() {
+					t.Error("later wakes wait for all of their memory")
+				}
+				checkDisk(t, f, "sb", disk)
+				if err := f.Destroy(t.Context(), "sb"); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+	}
+}

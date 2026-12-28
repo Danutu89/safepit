@@ -668,61 +668,108 @@ func (f *Firecracker) launch(ctx context.Context, spec Spec, prepare func(fcLayo
 	if err := f.giveToVMM(l, spec.ID, "v.sock_10001"); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fail(fmt.Errorf("runtime/firecracker: egress socket: %w", err))
 	}
-	bin, dir, args := f.vmmCommand(l, spec)
-	var err error
-	if proc, err = f.startVMM(ctx, l.apiSock, dir, bin, args); err != nil {
-		proc = nil
-		return fail(err)
-	}
-	// A VMM that exits, because of its configuration or of a guest that cannot
-	// boot, ends every wait below.
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	if ep, ok := proc.(*execProcess); ok {
-		boot := fail
-		fail = func(err error) (*Instance, error) {
-			select {
-			case <-ep.done:
-				err = fmt.Errorf("runtime/firecracker: the VMM of %s exited: %v", spec.ID, ep.err)
-			default:
-			}
-			_, err = boot(err)
-			// What it said last is on its way, once its VMM is gone.
-			select {
-			case <-ep.consoleRead:
-			case <-time.After(time.Second):
-			}
-			if out := ep.console.String(); out != "" {
-				err = fmt.Errorf("%w; the VM said: %s", err, out)
-			}
-			return nil, err
-		}
-		go func() {
-			select {
-			case <-ep.done:
-				cancel()
-			case <-ctx.Done():
-			}
-		}()
-	}
-	if err := waitAPIReady(ctx, l.apiSock, fcAPITimeout); err != nil {
-		return fail(err)
-	}
-	f.pinVMM(spec.ID, proc) // before it has vCPUs
-	api := newFCClient(l.apiSock)
-	inst.proc = proc
-	if p, ok := proc.(interface{ consoleIno() uint64 }); ok {
-		inst.console = p.consoleIno()
-	}
-	err = configure(ctx, inst, api)
-	api.close()
+	files, err := os.ReadDir(l.dir)
 	if err != nil {
 		return fail(err)
 	}
-	if err := answer(ctx); err != nil {
-		return fail(err)
+	// start returns neither when a new VMM may do better.
+	start := func(ctx context.Context, fail func(error) (*Instance, error), try int) (*Instance, error) {
+		bin, dir, args := f.vmmCommand(l, spec)
+		if proc, err = f.startVMM(ctx, l.apiSock, dir, bin, args); err != nil {
+			proc = nil
+			return fail(err)
+		}
+		// A VMM that exits, because of its configuration or of a guest that cannot
+		// boot, ends every wait below.
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		if ep, ok := proc.(*execProcess); ok {
+			boot := fail
+			fail = func(err error) (*Instance, error) {
+				select {
+				case <-ep.done:
+					err = fmt.Errorf("runtime/firecracker: the VMM of %s exited: %v", spec.ID, ep.err)
+				default:
+				}
+				_, err = boot(err)
+				// What it said last is on its way, once its VMM is gone.
+				select {
+				case <-ep.consoleRead:
+				case <-time.After(time.Second):
+				}
+				if out := ep.console.String(); out != "" {
+					err = fmt.Errorf("%w; the VM said: %s", err, out)
+				}
+				return nil, err
+			}
+			go func() {
+				select {
+				case <-ep.done:
+					cancel()
+				case <-ctx.Done():
+				}
+			}()
+		}
+		if err := waitAPIReady(ctx, l.apiSock, fcAPITimeout); err != nil {
+			return fail(err)
+		}
+		f.pinVMM(spec.ID, proc) // before it has vCPUs
+		api := newFCClient(l.apiSock)
+		inst.proc = proc
+		if p, ok := proc.(interface{ consoleIno() uint64 }); ok {
+			inst.console = p.consoleIno()
+		}
+		err = configure(ctx, inst, api)
+		api.close()
+		if errors.Is(err, errForeignPage) && try < maxRestores && !inst.mayRun && inst.paging == nil && ctx.Err() == nil {
+			if cerr := f.clearVMM(l, spec.ID, proc, files); cerr != nil {
+				return fail(errors.Join(err, cerr))
+			}
+			slog.Info("a VM is restored again: something else on this machine read its memory too early", "sandbox", spec.ID, "try", try, "err", err)
+			proc = nil
+			return nil, nil
+		}
+		if err != nil {
+			return fail(err)
+		}
+		if err := answer(ctx); err != nil {
+			return fail(err)
+		}
+		return &Instance{ID: spec.ID, Runtime: f.Name(), StartedAt: register().started}, nil
 	}
-	return &Instance{ID: spec.ID, Runtime: f.Name(), StartedAt: register().started}, nil
+	for try := 1; ; try++ {
+		if in, err := start(ctx, fail, try); in != nil || err != nil {
+			return in, err
+		}
+	}
+}
+
+// maxRestores is how many VMMs are tried for one restore (see errForeignPage).
+const maxRestores = 3
+
+// clearVMM ends a VMM whose guest never ran, and removes what it and the jailer
+// made, so that another can start on the files that were there before.
+func (f *Firecracker) clearVMM(l fcLayout, id string, proc Process, files []os.DirEntry) error {
+	_ = proc.Kill()
+	_ = proc.Wait()
+	if l.jailed {
+		if err := removeCgroup(f.cgroup(id)); err != nil {
+			return fmt.Errorf("runtime/firecracker: %w", err)
+		}
+	}
+	now, err := os.ReadDir(l.dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range now {
+		if slices.ContainsFunc(files, func(was os.DirEntry) bool { return was.Name() == e.Name() }) {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(l.dir, e.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Create makes a sandbox from a ready VM or its template's snapshot, or boots it.
@@ -1461,6 +1508,7 @@ func (f *Firecracker) restore(ctx context.Context, spec Spec, store snapshot.Sna
 	inst, err := f.launch(ctx, spec, prepare, func(ctx context.Context, in *fcInst, api *fcClient) (err error) {
 		in.wake = taken != ""
 		if paged != nil {
+			leave() // the turn of a VMM that is gone (see maxRestores)
 			err = f.loadPaged(ctx, in, api, paged, diskThere, func(l func()) { leave = l })
 			pg = in.paging
 		} else {
@@ -1506,6 +1554,7 @@ func (f *Firecracker) restore(ctx context.Context, spec Spec, store snapshot.Sna
 func (f *Firecracker) restoring(mem func() *os.File, disk func() error) (configure func(context.Context, *fcInst, *fcClient) error, done func()) {
 	leave := func() {}
 	configure = func(ctx context.Context, in *fcInst, api *fcClient) error {
+		leave() // the turn of a VMM that is gone (see maxRestores)
 		var file *os.File
 		if mem != nil {
 			file = mem()
@@ -1559,7 +1608,10 @@ func (f *Firecracker) loadSnapshot(ctx context.Context, in *fcInst, api *fcClien
 	}
 	fill, pid := f.fillMemory, 0
 	if vmm, ok := in.proc.(*execProcess); ok {
-		fill, pid = loadMemory, vmm.cmd.Process.Pid
+		pid = vmm.pid()
+		if fill == nil {
+			fill = loadMemory
+		}
 	}
 	if fill == nil && file == nil {
 		return byVMM()

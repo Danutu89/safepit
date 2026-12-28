@@ -5,6 +5,8 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"net"
+	"os"
 	"runtime"
 	"testing"
 	"time"
@@ -129,5 +131,65 @@ func TestRealFirecrackerMemoryComesLater(t *testing.T) {
 	step(t, fmt.Sprintf("destroy, memory pending: %t", pending), func() error { return f.Destroy(t.Context(), spec.ID) })
 	if n := len(f.restores.loads); n != 0 {
 		t.Errorf("%d loads never ended", n)
+	}
+}
+
+// The first VMM of each restore has a page that the node did not bring. The next
+// one starts in the same jail, with memory that comes later and with all of it first.
+func TestRealFirecrackerRestoresAgain(t *testing.T) {
+	for _, mode := range []string{"jailer", "plain"} {
+		t.Run(mode, func(t *testing.T) {
+			f := realFirecracker(t, Options{NoJailer: mode == "plain"})
+			waitWarm(t, f)
+			if !f.pagesMemory() {
+				t.Fatalf("this machine can't bring memory later (%s, %s)", f.FirecrackerVersion, runtime.GOARCH)
+			}
+			pagers, fills := 0, 0
+			f.pageMemory = func(ctx context.Context, ln *net.UnixListener, mem pagedMemory, pid int) (guestPager, error) {
+				p, err := startPager(ctx, ln, mem, pid)
+				if pagers++; pagers == 1 && err == nil {
+					return nil, errForeignPage
+				}
+				return p, err
+			}
+			_, open := newFakeS3(t)
+			spec := Spec{ID: "again", MemoryMiB: 256, DiskMiB: 1024}
+			step(t, "create", func() error { _, err := f.Create(t.Context(), spec); return err })
+			defer f.Destroy(context.Background(), spec.ID)
+			sh := func(cmd string) {
+				t.Helper()
+				if r := realShell(t, realFCGuest(t, f, spec.ID), cmd); r.ExitCode != 0 {
+					t.Fatalf("%s: %+v", cmd, r)
+				}
+			}
+			sh("head -c 32M /dev/urandom > /dev/shm/data; sha256sum /dev/shm/data > /root/sum")
+			var m *snapshot.Manifest
+			for _, how := range []string{"paged", "filled"} {
+				step(t, "hibernate", func() (err error) {
+					m, err = f.Hibernate(t.Context(), spec.ID, open(), "sandboxes/again/hibernate/")
+					return err
+				})
+				if err := f.Destroy(t.Context(), spec.ID); err != nil {
+					t.Fatal(err)
+				}
+				spec.OwnSnapshot = how == "paged"
+				if how == "filled" {
+					f.fillMemory = func(ctx context.Context, ln *net.UnixListener, mem *os.File, pid int) error {
+						if fills++; fills == 1 {
+							return errForeignPage
+						}
+						return loadMemory(ctx, ln, mem, pid)
+					}
+				}
+				step(t, "wake, "+how, func() error { _, err := f.Wake(t.Context(), spec, open(), m); return err })
+				sh("sha256sum -c /root/sum")
+				if err := f.WaitMemory(t.Context(), spec.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if pagers != 2 || fills != 2 {
+				t.Errorf("%d pagers and %d fills, want 2 of each", pagers, fills)
+			}
+		})
 	}
 }
