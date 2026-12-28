@@ -326,7 +326,9 @@ integrationTest(
         expect(token.sandboxId).toBe(sandbox.id);
         const answer = await mcpTools(`${baseUrl}/mcp/${sandbox.id}`, token.token);
         expect(answer.status).toBe(200);
-        const { result } = (await answer.json()) as { result: { tools: { name: string }[] } };
+        const { result } = (await answer.json()) as {
+          result: { tools: { name: string; inputSchema: { properties: object; required?: string[] } }[] };
+        };
         expect(result.tools.map((tool) => tool.name).sort()).toEqual([
           "desktop_click",
           "desktop_open",
@@ -334,12 +336,21 @@ integrationTest(
           "desktop_screenshot",
           "desktop_scroll",
           "desktop_type",
+          "edit_file",
           "exec",
           "get_preview_url",
+          "job",
           "list_files",
           "read_file",
           "write_file",
         ]);
+        // sandbox.tools() has the same arguments, but for the wait that the tool job goes on with.
+        for (const { name, inputSchema } of sandbox.tools().definitions()) {
+          const same = result.tools.find((tool) => tool.name === name)?.inputSchema;
+          const names = Object.keys(same?.properties ?? {}).filter((key) => key !== "wait_ms");
+          expect([name, Object.keys(inputSchema.properties).sort()]).toEqual([name, names.sort()]);
+          expect([name, inputSchema.required]).toEqual([name, same?.required ?? []]);
+        }
         expect((await mcpTools(`${baseUrl}/mcp/${other.id}`, token.token)).status).toBe(404);
         expect((await mcpTools(`${baseUrl}/mcp`, token.token)).status).toBe(403);
         const bound = new Client({ url: baseUrl, apiKey: token.token });
@@ -384,6 +395,11 @@ integrationTest(
         expect(await say("exec", { command: "true", cwd: "/no/such/dir" })).toStartWith("ERROR ");
         expect(await say("exec", { command: "sleep 5", timeout_ms: 200 })).toStartWith("ERROR exit_code: ");
         expect((await say("exec", { command: "seq 1 20000" })).length).toBeLessThan(30_400);
+        // A command that outlives waitMs goes on, with its output so far.
+        const slow = await sandbox.exec("echo first; sleep 1; echo late > late.txt", { waitMs: 300, check: true });
+        expect([slow.running, slow.stdout, slow.pid !== null]).toEqual([true, "first\n", true]);
+        expect(await say("exec", { command: "sleep 1.5; cat late.txt" })).toContain("late\n");
+        expect((await sandbox.exec("exit 4", { waitMs: 5000 })).running).toBe(false);
         // A background process ends the way its answer says, with its children.
         const started = await say("exec", { command: "sleep 61 & sleep 61", background: true });
         const [, stop = "", server = ""] = /the command (kill -TERM -(\d+)) ends it/.exec(started) ?? [];

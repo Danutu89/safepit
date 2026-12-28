@@ -410,7 +410,8 @@ def test_real_server_mcp_token_and_named_secret(real_server: Tuple[str, str, Pat
             assert answer.status_code == 200, answer.text
             tools = {tool["name"] for tool in answer.json()["result"]["tools"]}
             desktop = {"desktop_" + name for name in ("screenshot", "click", "type", "press", "scroll", "open")}
-            assert tools == {"exec", "read_file", "write_file", "list_files", "get_preview_url"} | desktop
+            files = {"read_file", "write_file", "edit_file", "list_files"}
+            assert tools == {"exec", "job", "get_preview_url"} | files | desktop
             assert mcp_tools(f"{base_url}/mcp/{other.id}", token.token).status_code == 404
             assert mcp_tools(f"{base_url}/mcp", token.token).status_code == 403
             with Client(url=base_url, api_key=token.token) as bound, pytest.raises(AuthError):
@@ -453,6 +454,11 @@ def test_real_server_templates_me_and_tools(real_server: Tuple[str, str, Path]) 
         assert say("exec", command="true", cwd="/no/such/dir").startswith("ERROR ")
         assert say("exec", command="sleep 5", timeout_ms=200).startswith("ERROR exit_code: ")
         assert len(say("exec", command="seq 1 20000")) < 30_400
+        # A command that outlives wait_ms goes on, with its output so far.
+        slow = sandbox.exec("echo first; sleep 1; echo late > late.txt", wait_ms=300, check=True)
+        assert (slow.running, slow.stdout, slow.pid is not None) == (True, "first\n", True)
+        assert "late\n" in say("exec", command="sleep 1.5; cat late.txt")
+        assert not sandbox.exec("exit 4", wait_ms=5000).running
         # A background process ends the way its answer says, with its children.
         started = say("exec", command="sleep 62 & sleep 62", background=True)
         stop = re.search(r"the command (kill -TERM -([0-9]+)) ends it", started)
