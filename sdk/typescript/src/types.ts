@@ -106,6 +106,11 @@ export interface RequestOptions {
 
 export interface CreateSandboxOptions extends RequestOptions {
   template?: string;
+  /**
+   * Starts from this snapshot, a name or an id, in the place of a template. Not
+   * together with `template` or `agentAuth`.
+   */
+  snapshot?: string;
   env?: Record<string, string>;
   timeoutSec?: number;
   vcpus?: number;
@@ -123,7 +128,60 @@ export interface CreateSandboxOptions extends RequestOptions {
 }
 
 export interface ForkOptions extends RequestOptions {
+  /** By default that of the source. `fork_of`, the id of the source, is always added. */
   metadata?: Record<string, string>;
+}
+
+export interface ForkManyOptions extends ForkOptions {
+  /**
+   * `"allow"` lets the copies that don't fit on the node of the source go to
+   * others, which need the same shared snapshot store.
+   */
+  elsewhere?: "allow";
+}
+
+export interface ListSandboxesOptions extends RequestOptions {
+  /** Only those that have all of this in their metadata, such as `{ fork_of: id }`. */
+  metadata?: Record<string, string>;
+}
+
+export interface SaveSnapshotOptions extends RequestOptions {
+  /**
+   * Only the files, without the memory and the running programs: smaller, and
+   * the sandboxes made of it may have another size.
+   */
+  rootOnly?: boolean;
+}
+
+export interface ImportSnapshotOptions extends RequestOptions {
+  name: string;
+  /** The template whose guest agent goes in it; by default the server's default one. */
+  template?: string;
+}
+
+/** A sandbox or an image, kept under a name. */
+export interface Snapshot {
+  id: string;
+  name: string;
+  /** `creating`, `ready`, or `error`, with the reason in `error`. */
+  state: string;
+  error: string;
+  rootOnly: boolean;
+  template: string;
+  runtime: string;
+  nodeId: string;
+  /** Every node with the same snapshot store can use it, not only `nodeId`. */
+  shared: boolean;
+  /** The sandbox it was made of; empty for an image. */
+  sandboxId: string;
+  /** The image it was made of; empty for a sandbox. */
+  image: string;
+  vcpus: number;
+  memoryMiB: number;
+  diskMiB: number;
+  sizeBytes: number;
+  createdAt: Date;
+  updatedAt: Date;
 }
 
 export type ExecInput = string | readonly string[];

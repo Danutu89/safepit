@@ -1,4 +1,4 @@
-export { Client, Files, Sandbox, createClient } from "./client.js";
+export { Client, Files, Sandbox, Snapshots, createClient } from "./client.js";
 export {
   AbortError,
   ApiError,
@@ -31,13 +31,18 @@ export type {
   FileEntry,
   FileListOptions,
   FileWriteOptions,
+  ForkManyOptions,
   ForkOptions,
   GuestStatus,
+  ImportSnapshotOptions,
+  ListSandboxesOptions,
   McpToken,
   ProcessInfo,
   RequestOptions,
   SandboxData,
+  SaveSnapshotOptions,
   SecretCredential,
   SecretInfo,
+  Snapshot,
   WriteResult,
 } from "./types.js";

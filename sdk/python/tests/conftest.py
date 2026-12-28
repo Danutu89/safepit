@@ -25,6 +25,7 @@ class RecordedRequest:
     query: Dict[str, str]
     headers: Dict[str, str]
     body: bytes
+    raw_query: str = ""
 
 
 @dataclass
@@ -82,7 +83,7 @@ class _Handler(BaseHTTPRequestHandler):
         parsed = urlsplit(self.path)
         query = {key: values[-1] for key, values in parse_qs(parsed.query, keep_blank_values=True).items()}
         headers = {key.lower(): value for key, value in self.headers.items()}
-        request = RecordedRequest(self.command, parsed.path, query, headers, body)
+        request = RecordedRequest(self.command, parsed.path, query, headers, body, parsed.query)
         server = self.server
         assert isinstance(server, FakeHTTPServer)
         server.requests.append(request)

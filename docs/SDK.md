@@ -131,12 +131,15 @@ Redirects are followed only on the same origin so the API key is never sent else
 | Task | TypeScript | Python (`Client` / `AsyncClient`) |
 | --- | --- | --- |
 | Create a sandbox | `client.create(options)` | `client.create(...)` |
-| Get / list sandboxes | `client.get(id)`, `client.list()` | `client.get(sandbox_id)`, `client.list()` |
+| Get / list sandboxes | `client.get(id)`, `client.list({ metadata })` | `client.get(sandbox_id)`, `client.list(metadata=...)` |
 | List usable secrets | `client.listSecrets()` | `client.list_secrets()` |
 | Run a command | `sandbox.exec(cmd, options)` | `sandbox.exec(cmd, ...)` |
 | Stream a command | `sandbox.execStream(cmd, options)` | `sandbox.exec_stream(cmd, ...)` |
 | Background processes | `sandbox.listProcesses()`, `sandbox.killProcess(pid)` | `sandbox.list_processes()`, `sandbox.kill_process(pid)` |
 | Status / pause / resume / fork | `sandbox.status()`, `sandbox.pause()`, `sandbox.resume()`, `sandbox.fork(options)` | `sandbox.status()`, `sandbox.pause()`, `sandbox.resume()`, `sandbox.fork(metadata=...)` |
+| Several forks at once | `sandbox.forkMany(count, options)` | `sandbox.fork_many(count, metadata=..., elsewhere=...)` |
+| Save / restore a snapshot | `sandbox.saveSnapshot(name, options)`, `sandbox.restore(snapshot)` | `sandbox.save_snapshot(name, root_only=...)`, `sandbox.restore(snapshot)` |
+| Snapshots | `client.snapshots.list`, `get`, `files`, `delete`, `importImage`, `waitReady` | `client.snapshots.list`, `get`, `files`, `delete`, `import_image`, `wait_ready` |
 | Wake before the first call | `sandbox.wake()` | `sandbox.wake()` |
 | Egress policy | `sandbox.getEgress()`, `sandbox.setEgress(policy)`, `sandbox.patchEgress(patch)` | `sandbox.get_egress()`, `sandbox.set_egress(policy)`, `sandbox.patch_egress(...)` |
 | Single-sandbox MCP token | `sandbox.createMcpToken()` | `sandbox.create_mcp_token()` |
@@ -144,7 +147,7 @@ Redirects are followed only on the same origin so the API key is never sent else
 | Delete a sandbox | `sandbox.kill()` | `sandbox.kill()` |
 | Files | `sandbox.files.read`, `readText`, `write`, `list`, `delete` | `sandbox.files.read`, `read_text`, `write`, `list`, `delete` |
 
-`create` accepts `template`, `env`, `timeoutSec` / `timeout_sec`, `vcpus`, `memoryMiB` / `memory_mib`, `diskMiB` / `disk_mib`, `metadata`, `previewAuth` / `preview_auth` (`"public"` or `"token"`), `agentAuth` / `agent_auth`, and `egress`.
+`create` accepts `template` or `snapshot`, `env`, `timeoutSec` / `timeout_sec`, `vcpus`, `memoryMiB` / `memory_mib`, `diskMiB` / `disk_mib`, `metadata`, `previewAuth` / `preview_auth` (`"public"` or `"token"`), `agentAuth` / `agent_auth`, and `egress`.
 
 ### Streaming exec
 
@@ -205,6 +208,59 @@ for event in model_stream:
 ```
 
 A wake is not activity: if no call follows, the sandbox pauses again after its usual idle time, and further wakes do nothing until a call comes. It needs the same key as `exec`, counts against the rate limit, and records no usage. See [API.md](API.md#wake).
+
+### Snapshots and several forks
+
+A snapshot keeps a sandbox under a name. New sandboxes start from it, and a sandbox can be put back to it with the same ID and preview URLs. A snapshot is named by its name or its ID everywhere. What each kind holds, and where it can be used, is in [SNAPSHOTS.md](SNAPSHOTS.md).
+
+TypeScript:
+
+```ts
+import { Client } from "@safepit/sdk";
+
+const client = new Client();
+const sandbox = await client.create();
+await sandbox.exec("echo ready > /root/state");
+
+await sandbox.saveSnapshot("ready", { rootOnly: true }); // without rootOnly: also the memory
+const files = await client.snapshots.files("ready", "/root"); // starts no sandbox
+const again = await client.create({ snapshot: "ready" });
+await sandbox.restore("ready"); // what the sandbox had since is lost
+
+const forks = await sandbox.forkMany(3, { metadata: { task: "42" } }); // all, or none
+const same = await client.list({ metadata: { fork_of: sandbox.id } });
+
+const image = await client.snapshots.importImage("python:3.13-slim", { name: "python" });
+await client.snapshots.waitReady(image.id);
+const python = await client.create({ snapshot: "python" });
+```
+
+Python (the same methods of `AsyncClient` and `AsyncSandbox` are awaited):
+
+```python
+from safepit import Client
+
+client = Client()
+sandbox = client.create()
+sandbox.exec("echo ready > /root/state")
+
+sandbox.save_snapshot("ready", root_only=True)  # without root_only: also the memory
+files = client.snapshots.files("ready", "/root")  # starts no sandbox
+again = client.create(snapshot="ready")
+sandbox.restore("ready")  # what the sandbox had since is lost
+
+forks = sandbox.fork_many(3, metadata={"task": "42"})  # all, or none
+same = client.list(metadata={"fork_of": sandbox.id})
+
+image = client.snapshots.import_image("python:3.13-slim", name="python")
+client.snapshots.wait_ready(image.id, timeout=600)
+python = client.create(snapshot="python")
+```
+
+- `fork` returns one sandbox and `forkMany` / `fork_many` a list of 1 to 10. Every fork has the ID of its source in the metadata, under `fork_of`.
+- `elsewhere: "allow"` / `elsewhere="allow"` lets the copies that don't fit on the node of the source start on other nodes with the same snapshot store.
+- `waitReady` / `wait_ready` raises `SafepitError` with the reason when the image could not be imported. It has no time limit of its own: pass a `signal` in TypeScript, or `timeout` in Python.
+- `create` with a snapshot first asks for that snapshot, so that a server from before snapshots answers `404` in the place of an empty sandbox.
 
 ### Background processes, egress, secrets, and agent logins
 

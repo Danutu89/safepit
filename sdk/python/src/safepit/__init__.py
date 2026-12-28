@@ -1,6 +1,6 @@
 """Python SDK for the Safepit sandbox public REST API."""
 
-from .client import AsyncClient, AsyncFiles, AsyncSandbox, Client, Files, Sandbox
+from .client import AsyncClient, AsyncFiles, AsyncSandbox, AsyncSnapshots, Client, Files, Sandbox, Snapshots
 from .errors import (
     ApiError,
     AuthError,
@@ -30,6 +30,7 @@ from .models import (
     SandboxInfo,
     SecretCredential,
     SecretInfo,
+    SnapshotInfo,
     StderrEvent,
     StdoutEvent,
     WriteResult,
@@ -41,6 +42,7 @@ __all__ = [
     "AsyncClient",
     "AsyncFiles",
     "AsyncSandbox",
+    "AsyncSnapshots",
     "AuthError",
     "Client",
     "ConflictError",
@@ -69,6 +71,8 @@ __all__ = [
     "SafepitError",
     "SecretCredential",
     "SecretInfo",
+    "SnapshotInfo",
+    "Snapshots",
     "StderrEvent",
     "StdoutEvent",
     "StreamError",

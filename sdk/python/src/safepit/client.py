@@ -54,6 +54,7 @@ from .models import (
     ProcessInfo,
     SandboxInfo,
     SecretInfo,
+    SnapshotInfo,
     WriteResult,
     decode_exec_event,
     egress_patch_to_wire,
@@ -308,6 +309,7 @@ def _too_large(limit: int) -> SafepitError:
 def _create_body(
     *,
     template: Optional[str],
+    snapshot: Optional[str],
     env: Optional[Mapping[str, str]],
     timeout_sec: Optional[int],
     vcpus: Optional[int],
@@ -321,6 +323,8 @@ def _create_body(
     body: dict[str, object] = {}
     if template is not None:
         body["template"] = template
+    if snapshot is not None:
+        body["snapshot"] = snapshot
     if env is not None:
         body["env"] = dict(env)
     if timeout_sec is not None:
@@ -403,11 +407,68 @@ def _clean_api_key(value: str) -> str:
     return key
 
 
+def _segment(value: str, what: str) -> str:
+    # These would name another path of the API.
+    if value in ("", ".", "..") or any("\ud800" <= char <= "\udfff" for char in value):
+        raise SafepitError(f"invalid {what} {value!r}")
+    return quote(value, safe="")
+
+
 def _sandbox_path(sandbox_id: str, suffix: str = "") -> str:
-    # These would name another path of the API, not a sandbox.
-    if sandbox_id in ("", ".", "..") or any("\ud800" <= char <= "\udfff" for char in sandbox_id):
-        raise SafepitError(f"invalid sandbox id {sandbox_id!r}")
-    return f"/v1/sandboxes/{quote(sandbox_id, safe='')}{suffix}"
+    return f"/v1/sandboxes/{_segment(sandbox_id, 'sandbox id')}{suffix}"
+
+
+def _snapshot_path(snapshot: str, suffix: str = "") -> str:
+    return f"/v1/snapshots/{_segment(snapshot, 'snapshot')}{suffix}"
+
+
+def _snapshots(payload: object) -> List[SnapshotInfo]:
+    if not isinstance(payload, list):
+        raise SafepitError("unexpected snapshot list response")
+    return [SnapshotInfo.from_json(item) for item in cast(List[object], payload)]
+
+
+def _snapshot_ready(info: SnapshotInfo) -> bool:
+    if info.state not in ("creating", "ready"):
+        raise SafepitError(f"the snapshot {info.name} could not be made: {info.error}")
+    return info.state == "ready"
+
+
+def _list_path(metadata: Optional[Mapping[str, str]]) -> str:
+    query = urlencode([("meta", _utf8(f"{key}={value}")) for key, value in (metadata or {}).items()])
+    return f"/v1/sandboxes?{query}" if query else "/v1/sandboxes"
+
+
+def _listed(payload: object, metadata: Optional[Mapping[str, str]]) -> List[SandboxInfo]:
+    if not isinstance(payload, list):
+        raise SafepitError("unexpected sandbox list response")
+    infos = [SandboxInfo.from_json(item) for item in cast(List[object], payload)]
+    # An older server doesn't know the filter and answers with all of them.
+    want = (metadata or {}).items()
+    return [info for info in infos if all(info.metadata.get(key) == value for key, value in want)]
+
+
+def _fork_many_body(
+    count: int, metadata: Optional[Mapping[str, str]], elsewhere: Optional[str]
+) -> dict[str, object]:
+    if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+        raise SafepitError("count must be a whole number, at least 1")
+    body: dict[str, object] = {"count": count}
+    if metadata is not None:
+        body["metadata"] = dict(metadata)
+    if elsewhere is not None:
+        body["elsewhere"] = elsewhere
+    return body
+
+
+def _forks(payload: object, count: int) -> List[SandboxInfo]:
+    items = cast(List[object], payload) if isinstance(payload, list) else [payload]
+    infos = [SandboxInfo.from_json(item) for item in items]
+    if len(infos) != count:
+        # A server from before counts makes a single fork.
+        ids = ", ".join(info.id for info in infos)
+        raise SafepitError(f"the server made {len(infos)} forks, not {count} (is it older than this SDK?): {ids}")
+    return infos
 
 
 def _secrets(payload: object) -> List[SecretInfo]:
@@ -460,6 +521,10 @@ class Client:
 
     def __str__(self) -> str:
         return repr(self)
+
+    @property
+    def snapshots(self) -> Snapshots:
+        return Snapshots(self)
 
     def close(self) -> None:
         self._http.close()
@@ -666,6 +731,7 @@ class Client:
         self,
         *,
         template: Optional[str] = None,
+        snapshot: Optional[str] = None,
         env: Optional[Mapping[str, str]] = None,
         timeout_sec: Optional[int] = None,
         vcpus: Optional[int] = None,
@@ -679,6 +745,7 @@ class Client:
     ) -> Sandbox:
         body = _create_body(
             template=template,
+            snapshot=snapshot,
             env=env,
             timeout_sec=timeout_sec,
             vcpus=vcpus,
@@ -689,6 +756,9 @@ class Client:
             agent_auth=agent_auth,
             egress=egress,
         )
+        if snapshot is not None:
+            # A server from before snapshots would create a sandbox without it.
+            self.snapshots.get(snapshot, timeout=timeout)
         payload = self._request_json_sync("POST", "/v1/sandboxes", json_body=body, timeout=timeout)
         return Sandbox(self, SandboxInfo.from_json(payload))
 
@@ -696,11 +766,12 @@ class Client:
         payload = self._request_json_sync("GET", _sandbox_path(sandbox_id), timeout=timeout)
         return Sandbox(self, SandboxInfo.from_json(payload))
 
-    def list(self, *, timeout: Optional[float] = None) -> List[Sandbox]:
-        payload = self._request_json_sync("GET", "/v1/sandboxes", timeout=timeout)
-        if not isinstance(payload, list):
-            raise SafepitError("unexpected sandbox list response")
-        return [Sandbox(self, SandboxInfo.from_json(item)) for item in cast(List[object], payload)]
+    def list(
+        self, *, metadata: Optional[Mapping[str, str]] = None, timeout: Optional[float] = None
+    ) -> List[Sandbox]:
+        """The sandboxes, or only those that have all of metadata, such as {"fork_of": id}."""
+        payload = self._request_json_sync("GET", _list_path(metadata), timeout=timeout)
+        return [Sandbox(self, info) for info in _listed(payload, metadata)]
 
     def list_secrets(self, *, timeout: Optional[float] = None) -> List[SecretInfo]:
         """The secrets a policy of this API key can name, without their values."""
@@ -750,6 +821,10 @@ class AsyncClient:
 
     def __str__(self) -> str:
         return repr(self)
+
+    @property
+    def snapshots(self) -> AsyncSnapshots:
+        return AsyncSnapshots(self)
 
     async def close(self) -> None:
         await self._http.aclose()
@@ -950,6 +1025,7 @@ class AsyncClient:
         self,
         *,
         template: Optional[str] = None,
+        snapshot: Optional[str] = None,
         env: Optional[Mapping[str, str]] = None,
         timeout_sec: Optional[int] = None,
         vcpus: Optional[int] = None,
@@ -963,6 +1039,7 @@ class AsyncClient:
     ) -> AsyncSandbox:
         body = _create_body(
             template=template,
+            snapshot=snapshot,
             env=env,
             timeout_sec=timeout_sec,
             vcpus=vcpus,
@@ -973,6 +1050,9 @@ class AsyncClient:
             agent_auth=agent_auth,
             egress=egress,
         )
+        if snapshot is not None:
+            # A server from before snapshots would create a sandbox without it.
+            await self.snapshots.get(snapshot, timeout=timeout)
         payload = await self._request_json_async(
             "POST", "/v1/sandboxes", json_body=body, timeout=timeout
         )
@@ -984,17 +1064,138 @@ class AsyncClient:
         )
         return AsyncSandbox(self, SandboxInfo.from_json(payload))
 
-    async def list(self, *, timeout: Optional[float] = None) -> List[AsyncSandbox]:
-        payload = await self._request_json_async("GET", "/v1/sandboxes", timeout=timeout)
-        if not isinstance(payload, list):
-            raise SafepitError("unexpected sandbox list response")
-        return [
-            AsyncSandbox(self, SandboxInfo.from_json(item)) for item in cast(List[object], payload)
-        ]
+    async def list(
+        self, *, metadata: Optional[Mapping[str, str]] = None, timeout: Optional[float] = None
+    ) -> List[AsyncSandbox]:
+        """The sandboxes, or only those that have all of metadata, such as {"fork_of": id}."""
+        payload = await self._request_json_async("GET", _list_path(metadata), timeout=timeout)
+        return [AsyncSandbox(self, info) for info in _listed(payload, metadata)]
 
     async def list_secrets(self, *, timeout: Optional[float] = None) -> List[SecretInfo]:
         """The secrets a policy of this API key can name, without their values."""
         return _secrets(await self._request_json_async("GET", "/v1/secrets", timeout=timeout))
+
+
+class Snapshots:
+    """The named snapshots of the owner of the API key, for a Client."""
+
+    def __init__(self, client: "Client") -> None:
+        self._client = client
+
+    def list(self, *, timeout: Optional[float] = None) -> List[SnapshotInfo]:
+        """The oldest first."""
+        return _snapshots(self._client._request_json_sync("GET", "/v1/snapshots", timeout=timeout))
+
+    def get(self, snapshot: str, *, timeout: Optional[float] = None) -> SnapshotInfo:
+        """By name or id, as everywhere."""
+        payload = self._client._request_json_sync("GET", _snapshot_path(snapshot), timeout=timeout)
+        return SnapshotInfo.from_json(payload)
+
+    def delete(self, snapshot: str, *, timeout: Optional[float] = None) -> None:
+        """Delete a snapshot. The sandboxes made of it stay."""
+        self._client._request_void_sync("DELETE", _snapshot_path(snapshot), timeout=timeout)
+
+    def files(self, snapshot: str, path: str = "/", *, timeout: Optional[float] = None) -> List[FileEntry]:
+        """List a directory of a snapshot, without starting a sandbox."""
+        payload = self._client._request_json_sync(
+            "GET", _snapshot_path(snapshot, "/files"), params={"path": path}, timeout=timeout
+        )
+        if not isinstance(payload, list):
+            raise SafepitError("unexpected file list response")
+        return [FileEntry.from_json(item) for item in cast(List[object], payload)]
+
+    def import_image(
+        self, image: str, *, name: str, template: Optional[str] = None, timeout: Optional[float] = None
+    ) -> SnapshotInfo:
+        """Start to make a snapshot out of a public Docker or OCI image.
+
+        It returns while the snapshot is "creating"; wait_ready waits for the
+        end. template is the one whose guest agent goes in the snapshot.
+        """
+        body = {"image": image, "name": name}
+        if template is not None:
+            body["template"] = template
+        payload = self._client._request_json_sync(
+            "POST", "/v1/snapshots/import", json_body=body, timeout=timeout
+        )
+        return SnapshotInfo.from_json(payload)
+
+    def wait_ready(
+        self, snapshot: str, *, timeout: Optional[float] = None, poll_interval: float = 1.0
+    ) -> SnapshotInfo:
+        """Wait until a snapshot is "ready"; raises when it could not be made.
+
+        timeout is for the whole wait, by default without an end.
+        """
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            info = self.get(snapshot)
+            if _snapshot_ready(info):
+                return info
+            if deadline is not None and time.monotonic() + poll_interval > deadline:
+                raise TimeoutError(f"the snapshot {info.name} is not ready after {timeout} seconds")
+            time.sleep(poll_interval)
+
+
+class AsyncSnapshots:
+    """The named snapshots of the owner of the API key, for an AsyncClient."""
+
+    def __init__(self, client: "AsyncClient") -> None:
+        self._client = client
+
+    async def list(self, *, timeout: Optional[float] = None) -> List[SnapshotInfo]:
+        """The oldest first."""
+        return _snapshots(await self._client._request_json_async("GET", "/v1/snapshots", timeout=timeout))
+
+    async def get(self, snapshot: str, *, timeout: Optional[float] = None) -> SnapshotInfo:
+        """By name or id, as everywhere."""
+        payload = await self._client._request_json_async("GET", _snapshot_path(snapshot), timeout=timeout)
+        return SnapshotInfo.from_json(payload)
+
+    async def delete(self, snapshot: str, *, timeout: Optional[float] = None) -> None:
+        """Delete a snapshot. The sandboxes made of it stay."""
+        await self._client._request_void_async("DELETE", _snapshot_path(snapshot), timeout=timeout)
+
+    async def files(self, snapshot: str, path: str = "/", *, timeout: Optional[float] = None) -> List[FileEntry]:
+        """List a directory of a snapshot, without starting a sandbox."""
+        payload = await self._client._request_json_async(
+            "GET", _snapshot_path(snapshot, "/files"), params={"path": path}, timeout=timeout
+        )
+        if not isinstance(payload, list):
+            raise SafepitError("unexpected file list response")
+        return [FileEntry.from_json(item) for item in cast(List[object], payload)]
+
+    async def import_image(
+        self, image: str, *, name: str, template: Optional[str] = None, timeout: Optional[float] = None
+    ) -> SnapshotInfo:
+        """Start to make a snapshot out of a public Docker or OCI image.
+
+        It returns while the snapshot is "creating"; wait_ready waits for the
+        end. template is the one whose guest agent goes in the snapshot.
+        """
+        body = {"image": image, "name": name}
+        if template is not None:
+            body["template"] = template
+        payload = await self._client._request_json_async(
+            "POST", "/v1/snapshots/import", json_body=body, timeout=timeout
+        )
+        return SnapshotInfo.from_json(payload)
+
+    async def wait_ready(
+        self, snapshot: str, *, timeout: Optional[float] = None, poll_interval: float = 1.0
+    ) -> SnapshotInfo:
+        """Wait until a snapshot is "ready"; raises when it could not be made.
+
+        timeout is for the whole wait, by default without an end.
+        """
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            info = await self.get(snapshot)
+            if _snapshot_ready(info):
+                return info
+            if deadline is not None and time.monotonic() + poll_interval > deadline:
+                raise TimeoutError(f"the snapshot {info.name} is not ready after {timeout} seconds")
+            await asyncio.sleep(poll_interval)
 
 
 class Files:
@@ -1315,6 +1516,54 @@ class Sandbox:
         )
         return Sandbox(self._client, SandboxInfo.from_json(payload))
 
+    def fork_many(
+        self,
+        count: int,
+        metadata: Optional[Mapping[str, str]] = None,
+        *,
+        elsewhere: Optional[Literal["allow"]] = None,
+        timeout: Optional[float] = None,
+    ) -> List["Sandbox"]:
+        """Make several copies, up to 10, of one moment of the sandbox: all, or none.
+
+        elsewhere="allow" lets the copies that don't fit on the node of the
+        sandbox go to others, which need the same shared snapshot store.
+        """
+        payload = self._client._request_json_sync(
+            "POST",
+            _sandbox_path(self.id, "/fork"),
+            json_body=_fork_many_body(count, metadata, elsewhere),
+            timeout=timeout,
+        )
+        return [Sandbox(self._client, info) for info in _forks(payload, count)]
+
+    def save_snapshot(
+        self, name: str, *, root_only: bool = False, timeout: Optional[float] = None
+    ) -> SnapshotInfo:
+        """Keep the sandbox under a name; it goes on.
+
+        The snapshot has its files and, without root_only, its memory with the
+        running programs.
+        """
+        body: dict[str, object] = {"name": name}
+        if root_only:
+            body["root_only"] = True
+        payload = self._client._request_json_sync(
+            "POST", _sandbox_path(self.id, "/snapshots"), json_body=body, timeout=timeout
+        )
+        return SnapshotInfo.from_json(payload)
+
+    def restore(self, snapshot: str, *, timeout: Optional[float] = None) -> "Sandbox":
+        """Put a snapshot, by name or id, in the place of what the sandbox has now.
+
+        What it has now is lost. Its id, settings and preview URLs stay.
+        """
+        payload = self._client._request_json_sync(
+            "POST", _sandbox_path(self.id, "/restore"), json_body={"snapshot": snapshot}, timeout=timeout
+        )
+        self._replace(payload)
+        return self
+
     def set_egress(
         self, policy: EgressPolicyInput, *, timeout: Optional[float] = None
     ) -> None:
@@ -1602,6 +1851,54 @@ class AsyncSandbox:
             "POST", _sandbox_path(self.id, "/fork"), json_body=body, timeout=timeout
         )
         return AsyncSandbox(self._client, SandboxInfo.from_json(payload))
+
+    async def fork_many(
+        self,
+        count: int,
+        metadata: Optional[Mapping[str, str]] = None,
+        *,
+        elsewhere: Optional[Literal["allow"]] = None,
+        timeout: Optional[float] = None,
+    ) -> List["AsyncSandbox"]:
+        """Make several copies, up to 10, of one moment of the sandbox: all, or none.
+
+        elsewhere="allow" lets the copies that don't fit on the node of the
+        sandbox go to others, which need the same shared snapshot store.
+        """
+        payload = await self._client._request_json_async(
+            "POST",
+            _sandbox_path(self.id, "/fork"),
+            json_body=_fork_many_body(count, metadata, elsewhere),
+            timeout=timeout,
+        )
+        return [AsyncSandbox(self._client, info) for info in _forks(payload, count)]
+
+    async def save_snapshot(
+        self, name: str, *, root_only: bool = False, timeout: Optional[float] = None
+    ) -> SnapshotInfo:
+        """Keep the sandbox under a name; it goes on.
+
+        The snapshot has its files and, without root_only, its memory with the
+        running programs.
+        """
+        body: dict[str, object] = {"name": name}
+        if root_only:
+            body["root_only"] = True
+        payload = await self._client._request_json_async(
+            "POST", _sandbox_path(self.id, "/snapshots"), json_body=body, timeout=timeout
+        )
+        return SnapshotInfo.from_json(payload)
+
+    async def restore(self, snapshot: str, *, timeout: Optional[float] = None) -> "AsyncSandbox":
+        """Put a snapshot, by name or id, in the place of what the sandbox has now.
+
+        What it has now is lost. Its id, settings and preview URLs stay.
+        """
+        payload = await self._client._request_json_async(
+            "POST", _sandbox_path(self.id, "/restore"), json_body={"snapshot": snapshot}, timeout=timeout
+        )
+        self._replace(payload)
+        return self
 
     async def set_egress(
         self, policy: EgressPolicyInput, *, timeout: Optional[float] = None

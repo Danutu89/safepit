@@ -27,6 +27,6 @@ try {
 }
 ```
 
-Streaming exec, files, egress policies, named secrets, MCP tokens, forks, and error types: [docs/SDK.md](https://github.com/Danutu89/safepit/blob/main/docs/SDK.md).
+Streaming exec, files, egress policies, named secrets, MCP tokens, forks, snapshots, and error types: [docs/SDK.md](https://github.com/Danutu89/safepit/blob/main/docs/SDK.md).
 
 Apache-2.0
