@@ -117,8 +117,8 @@ func shortName(s string) string {
 	return s
 }
 
-// otherNames are what the tools of other servers call the same thing.
-var otherNames = map[string][]string{
+// toolArgNames are what the tools of other servers call the same argument.
+var toolArgNames = map[string][]string{
 	"command":    {"cmd", "shell", "script", "code"},
 	"path":       {"file", "filename", "file_path", "filepath", "dir", "directory"},
 	"cwd":        {"dir", "directory", "workdir", "working_directory"},
@@ -140,7 +140,7 @@ func nearestName(name string, names []string) string {
 		return ""
 	}
 	for _, n := range names {
-		if slices.Contains(otherNames[n], name) {
+		if slices.Contains(toolArgNames[n], name) {
 			return n
 		}
 	}
@@ -148,7 +148,7 @@ func nearestName(name string, names []string) string {
 	best, least := "", 0
 	for _, n := range names {
 		a, b := plain(name), plain(n)
-		d := editDistance(a, b)
+		d := distance(a, b)
 		if len(a) >= 3 && (strings.HasPrefix(b, a) || strings.HasPrefix(a, b)) {
 			d = min(d, 1)
 		}
@@ -157,25 +157,4 @@ func nearestName(name string, names []string) string {
 		}
 	}
 	return best
-}
-
-// editDistance is how many letters have to change to get b from a.
-func editDistance(a, b string) int {
-	row := make([]int, len(b)+1)
-	for j := range row {
-		row[j] = j
-	}
-	for i := range len(a) {
-		diagonal := row[0]
-		row[0] = i + 1
-		for j := range len(b) {
-			d := diagonal
-			if a[i] != b[j] {
-				d++
-			}
-			diagonal = row[j+1]
-			row[j+1] = min(d, row[j+1]+1, row[j]+1)
-		}
-	}
-	return row[len(b)]
 }

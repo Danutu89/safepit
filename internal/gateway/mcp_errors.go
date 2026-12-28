@@ -1,16 +1,13 @@
 package gateway
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/Danutu89/safepit/internal/guest"
 	"github.com/Danutu89/safepit/internal/proto"
-	"github.com/Danutu89/safepit/internal/store"
 )
 
 // What the tools say when something fails: in their own words, not those of
@@ -64,15 +61,14 @@ func (s *Server) hinted(ctx context.Context, msg string) string {
 
 // templateNames are those that create_sandbox takes, or "" if they aren't known.
 func (s *Server) templateNames(ctx context.Context) string {
-	list, err := s.cfg.Store.ListTemplates(ctx)
+	list, err := s.templateList(ctx)
 	if err != nil {
 		return ""
 	}
-	slices.SortFunc(list, func(a, b store.Template) int { return cmp.Compare(a.ID, b.ID) })
 	var names []string
 	for _, t := range list {
 		name := oneLine(t.ID)
-		if t.ID == s.cfg.DefaultTemplate {
+		if t.Default {
 			name += " (default)"
 		}
 		names = append(names, name)
