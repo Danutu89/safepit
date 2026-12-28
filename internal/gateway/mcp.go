@@ -7,10 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 
 	"github.com/Danutu89/safepit/internal/guest"
-	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/store"
 )
 
@@ -37,40 +35,52 @@ func str(desc string) map[string]any { return map[string]any{"type": "string", "
 
 var mcpTools = append([]mcpTool{
 	{
-		Name:        "exec",
-		Description: "Run a shell command in the sandbox and return its exit code, stdout and stderr. Set background=true for long-running processes (dev servers); it returns the PID.",
-		InputSchema: obj(map[string]any{
-			"command":    str("Shell command, run with /bin/sh -c"),
-			"cwd":        str("Working directory (default: the sandbox workdir)"),
-			"user":       str("Name of the user to run as (default: root)"),
-			"timeout_ms": map[string]any{"type": "integer", "description": "Kill after this many milliseconds (foreground only)"},
-			"background": map[string]any{"type": "boolean", "description": "Start detached and return immediately"},
+		Name: "exec",
+		Description: "Run a shell command, as root by default. Files stay between calls; the cwd and variables of a command do not. " +
+			"A long output loses its middle. A command still running after wait_ms goes on as a job. Network access may be limited.",
+		InputSchema: strictObj(map[string]any{
+			"command":    str("For /bin/sh -c"),
+			"cwd":        str("Default: the workdir"),
+			"user":       str("User to run as"),
+			"timeout_ms": integer("Kill it after this long"),
+			"wait_ms":    integer("Wait this long for its end (default 45000, at most 50000)"),
+			"background": map[string]any{"type": "boolean", "description": "Start it as a job and return at once, as for a server"},
 		}, "command"),
 	},
+	jobTool,
 	{
 		Name:        "read_file",
-		Description: "Read a text file from the sandbox.",
-		InputSchema: obj(map[string]any{"path": str("File path")}, "path"),
+		Description: "Read a text file, or some of its lines.",
+		InputSchema: strictObj(map[string]any{
+			"path":   str("Absolute, or from the workdir"),
+			"offset": integer("First line (default 1)"),
+			"limit":  integer("Lines (default 2000)"),
+		}, "path"),
 		Annotations: map[string]bool{"readOnlyHint": true},
 	},
 	{
 		Name:        "write_file",
-		Description: "Create or overwrite a file in the sandbox (parent directories are created).",
-		InputSchema: obj(map[string]any{"path": str("File path"), "content": str("Full file content")}, "path", "content"),
+		Description: "Make a file, with its directories, or replace all of it.",
+		InputSchema: strictObj(map[string]any{"path": str("File path"), "content": str("Full file content")}, "path", "content"),
 	},
+	editFileTool,
 	{
 		Name:        "list_files",
-		Description: "List a directory in the sandbox.",
-		InputSchema: obj(map[string]any{"path": str("Directory (default: workdir)")}),
+		Description: "List a directory: d or f, size, path.",
+		InputSchema: strictObj(map[string]any{"path": str("Default: the workdir")}),
 		Annotations: map[string]bool{"readOnlyHint": true},
 	},
 	{
 		Name:        "get_preview_url",
-		Description: "Public URL for an HTTP server listening on a port inside the sandbox.",
-		InputSchema: obj(map[string]any{"port": map[string]any{"type": "integer", "description": "Port inside the sandbox"}}, "port"),
+		Description: "Public URL for an HTTP server listening on a port in the sandbox.",
+		InputSchema: strictObj(map[string]any{"port": integer("Port in the sandbox")}, "port"),
 		Annotations: map[string]bool{"readOnlyHint": true},
 	},
 }, slices.Concat(desktopTools, accessTools)...)
+
+// mcpHowTo is in the instructions of both URLs.
+const mcpHowTo = "Files and background processes stay between calls; the cwd and variables of a command do not. " +
+	"Answers are cut to fit: search with exec (grep, sed -n) rather than reading everything. Network access may be limited, and no tool changes that."
 
 // handleMCP serves /mcp/{id}: the tools of one sandbox.
 func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
@@ -80,7 +90,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.serveMCP(w, r, mcpEndpoint{
-		instructions: "Tools act on sandbox " + sb.ID + ". Files and processes persist between calls.",
+		instructions: "Tools act on sandbox " + sb.ID + ", a Linux computer. " + mcpHowTo,
 		tools:        mcpTools,
 		call: func(r *http.Request, name string, args json.RawMessage) ([]mcpContent, bool) {
 			return s.toolOf(r, sb, nc, name, args)
@@ -103,7 +113,7 @@ func guestErr(ctx context.Context, nc *nodeConn, err error) string {
 		if se.Code == http.StatusUnauthorized { // the node's, never the guest's
 			return nc.unreachable(errNodeRefused).Error()
 		}
-		return se.Error()
+		return toolWords(se)
 	}
 	var cut *guest.CutAnswerError
 	if errors.As(err, &cut) && nc.answers(ctx) {
@@ -118,16 +128,7 @@ func guestErr(ctx context.Context, nc *nodeConn, err error) string {
 func (s *Server) sandboxTool(r *http.Request, sb store.Sandbox, nc *nodeConn, name string, raw json.RawMessage) (string, bool) {
 	ctx := r.Context()
 	gc := s.guestClient(nc, sb.ID)
-	var a struct {
-		Command    string `json:"command"`
-		Cwd        string `json:"cwd"`
-		User       string `json:"user"`
-		TimeoutMs  int    `json:"timeout_ms"`
-		Background bool   `json:"background"`
-		Path       string `json:"path"`
-		Content    string `json:"content"`
-		Port       int    `json:"port"`
-	}
+	var a toolArgs
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &a); err != nil {
 			return "invalid arguments: " + err.Error(), true
@@ -135,75 +136,20 @@ func (s *Server) sandboxTool(r *http.Request, sb store.Sandbox, nc *nodeConn, na
 	}
 	switch name {
 	case "exec":
-		if a.Command == "" {
-			return "command is required", true
-		}
-		defer s.usage(ctx, sb, "exec")
-		res, err := gc.Exec(ctx, proto.ExecRequest{Shell: a.Command, Cwd: a.Cwd, User: a.User, TimeoutMs: a.TimeoutMs, Background: a.Background})
-		if err != nil {
-			msg := guestErr(ctx, nc, err)
-			if msg == answerCut {
-				msg += "; the command may have run, in part or in full"
-			}
-			return msg, true
-		}
-		if a.Background {
-			if res.Error != "" {
-				return "could not start: " + res.Error, true
-			}
-			return fmt.Sprintf("started in background, pid %d", res.PID), false
-		}
-		var b strings.Builder
-		fmt.Fprintf(&b, "exit_code: %d\n", res.ExitCode)
-		if res.OOMKilled {
-			b.WriteString("killed: the sandbox ran out of memory; use less, or a sandbox with more memory\n")
-		} else if res.TimedOut {
-			b.WriteString("timed out\n")
-		} else if res.Error != "" {
-			b.WriteString("error: " + res.Error + "\n")
-		}
-		if res.Truncated {
-			b.WriteString("output truncated: only the beginning is below; write it to a file to read the rest\n")
-		}
-		if res.Stdout != "" {
-			b.WriteString("--- stdout ---\n" + res.Stdout)
-			if !strings.HasSuffix(res.Stdout, "\n") {
-				b.WriteString("\n")
-			}
-		}
-		if res.Stderr != "" {
-			b.WriteString("--- stderr ---\n" + res.Stderr)
-		}
-		return b.String(), res.ExitCode != 0
+		return s.execTool(ctx, sb, nc, gc, a)
+	case "job":
+		return s.jobTool(ctx, nc, gc, a)
 	case "read_file":
-		data, err := gc.ReadFile(ctx, a.Path)
-		if err != nil {
-			return guestErr(ctx, nc, err), true
-		}
-		return string(data), false
+		return s.readFileTool(ctx, nc, gc, a)
+	case "edit_file":
+		return s.editFileTool(ctx, nc, gc, a)
 	case "write_file":
 		if err := gc.WriteFile(ctx, a.Path, []byte(a.Content)); err != nil {
-			return guestErr(ctx, nc, err), true
+			return fileErr(ctx, nc, a.Path, err), true
 		}
 		return fmt.Sprintf("wrote %d bytes to %s", len(a.Content), a.Path), false
 	case "list_files":
-		p := a.Path
-		if p == "" {
-			p = "."
-		}
-		list, err := gc.ListFiles(ctx, p)
-		if err != nil {
-			return guestErr(ctx, nc, err), true
-		}
-		var b strings.Builder
-		for _, e := range list {
-			kind := "f"
-			if e.IsDir {
-				kind = "d"
-			}
-			fmt.Fprintf(&b, "%s %10d %s\n", kind, e.Size, e.Path)
-		}
-		return b.String(), false
+		return s.listFilesTool(ctx, nc, gc, a.Path)
 	case "get_preview_url":
 		if a.Port <= 0 || a.Port > 65535 {
 			return "port must be 1-65535", true

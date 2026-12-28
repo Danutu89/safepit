@@ -523,14 +523,17 @@ func (s *Server) handleWriteFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	asked := p
+	p = s.behindLink(p)
 	mode := os.FileMode(0o644)
-	if st, err := os.Stat(p); err == nil {
+	old, err := os.Stat(p)
+	if err == nil {
 		// The rename below would put a plain file in place of a device.
-		if msg := notRegular(st); msg != "" {
+		if msg := notRegular(old); msg != "" {
 			writeErr(w, http.StatusBadRequest, msg)
 			return
 		}
-		mode = st.Mode().Perm() // overwriting a script keeps its x bit
+		mode = old.Mode().Perm() // overwriting a script keeps its x bit
 	}
 	if m := r.URL.Query().Get("mode"); m != "" {
 		v, err := strconv.ParseUint(m, 8, 32)
@@ -553,6 +556,9 @@ func (s *Server) handleWriteFile(w http.ResponseWriter, r *http.Request) {
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
+	if err == nil && old != nil {
+		keepOwner(tmp.Name(), old)
+	}
 	if err == nil {
 		err = os.Chmod(tmp.Name(), mode)
 	}
@@ -564,7 +570,7 @@ func (s *Server) handleWriteFile(w http.ResponseWriter, r *http.Request) {
 		s.writeFSErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"path": s.apiPath(p), "size": n})
+	writeJSON(w, http.StatusOK, map[string]any{"path": s.apiPath(asked), "size": n})
 }
 
 func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request) {

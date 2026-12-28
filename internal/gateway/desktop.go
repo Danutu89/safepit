@@ -28,6 +28,12 @@ func (s *Server) guestDesktop(op string) http.HandlerFunc {
 			s.writeErr(w, r, err)
 			return
 		}
+		if like, ok := guestBodies["/v1/desktop/"+op]; ok {
+			if err := checkBody(r, like); err != nil {
+				s.writeErr(w, r, err)
+				return
+			}
+		}
 		s.proxyEdited(w, r, nc, "/internal/v1/sandboxes/"+sb.ID+"/guest/v1/desktop/"+op, nil, func(resp *http.Response) error {
 			// The guest-agent says why in JSON; this is the mux of an older one.
 			if resp.StatusCode == http.StatusNotFound && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/plain") {
@@ -56,13 +62,13 @@ var desktopTools = []mcpTool{
 		Name: "desktop_screenshot",
 		Description: "See the desktop of the sandbox, as a PNG. The other desktop tools use the pixels of this picture. " +
 			"Only sandboxes from a template with a desktop (desktop, t3os) have one; it starts at the first call of any desktop tool.",
-		InputSchema: obj(map[string]any{}),
+		InputSchema: strictObj(map[string]any{}),
 		Annotations: map[string]bool{"readOnlyHint": true},
 	},
 	{
 		Name:        "desktop_click",
 		Description: "Move the mouse to x, y on the desktop and click.",
-		InputSchema: obj(map[string]any{
+		InputSchema: strictObj(map[string]any{
 			"x": integer("Pixels from the left"), "y": integer("Pixels from the top"),
 			"button": choice("Default: left", "left", "right", "middle"),
 			"double": map[string]any{"type": "boolean", "description": "Double click"},
@@ -71,12 +77,12 @@ var desktopTools = []mcpTool{
 	{
 		Name:        "desktop_type",
 		Description: "Type text into the window that has the focus, any characters. A line break is the Enter key, so it can send a form.",
-		InputSchema: obj(map[string]any{"text": str("Text to type, at most 5000 characters")}, "text"),
+		InputSchema: strictObj(map[string]any{"text": str("Text to type, at most 5000 characters")}, "text"),
 	},
 	{
 		Name:        "desktop_press",
 		Description: `Press keys together, for example ["ctrl", "l"] or ["enter"].`,
-		InputSchema: obj(map[string]any{"keys": map[string]any{
+		InputSchema: strictObj(map[string]any{"keys": map[string]any{
 			"type": "array", "items": map[string]any{"type": "string"}, "minItems": 1, "maxItems": 8,
 			"description": "Each is one character or a name: ctrl, shift, alt, super, enter, tab, escape, backspace, delete, up, pagedown, f5",
 		}}, "keys"),
@@ -84,7 +90,7 @@ var desktopTools = []mcpTool{
 	{
 		Name:        "desktop_scroll",
 		Description: "Turn the mouse wheel, at x, y if given.",
-		InputSchema: obj(map[string]any{
+		InputSchema: strictObj(map[string]any{
 			"direction": choice("Where to", "up", "down", "left", "right"),
 			"amount":    integer("Steps of the wheel, 1 to 100 (default: 3)"),
 			"x":         integer("Pixels from the left"), "y": integer("Pixels from the top"),
@@ -93,7 +99,7 @@ var desktopTools = []mcpTool{
 	{
 		Name:        "desktop_open",
 		Description: "Open a web page in the browser on the desktop. It returns before the page has loaded.",
-		InputSchema: obj(map[string]any{"url": str("An http or https URL")}, "url"),
+		InputSchema: strictObj(map[string]any{"url": str("An http or https URL")}, "url"),
 	},
 }
 

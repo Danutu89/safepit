@@ -1,0 +1,212 @@
+package gateway
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+	"testing"
+	"testing/iotest"
+	"unicode/utf8"
+
+	"github.com/Danutu89/safepit/internal/proto"
+)
+
+func TestClip(t *testing.T) {
+	long := "first\n" + strings.Repeat("🙂é", 20_000) + "\nlast"
+	for limit := 1000; limit < 1010; limit++ {
+		got := clip(long, limit)
+		head, rest, ok := strings.Cut(got, "\n[... ")
+		n, tail, ok2 := strings.Cut(rest, " bytes left out here ...]\n")
+		if !ok || !ok2 || !utf8.ValidString(got) || len(head)+len(tail) > limit || len(head)+len(tail) < limit-8 ||
+			!strings.HasPrefix(long, head) || !strings.HasSuffix(long, tail) || n != fmt.Sprint(len(long)-len(head)-len(tail)) {
+			t.Fatalf("limit %d: %d bytes, %.60q ... %q", limit, len(got), got, got[len(got)-20:])
+		}
+	}
+	if got := clip("short", 5); got != "short" {
+		t.Errorf("%q", got)
+	}
+	// What the guest left out counts too.
+	cut := strings.Repeat("a", 5000) + "\n[safepit: 1000000 bytes of output left out here]\n" + strings.Repeat("b", 5000)
+	if got := clip(cut, 1000); !strings.Contains(got, "[... 1009000 bytes left out here ...]") || strings.Contains(got, "safepit") {
+		t.Errorf("cut twice: %q", got[490:560])
+	}
+}
+
+func TestClipBothSharesTheRoom(t *testing.T) {
+	x := func(n int) string { return strings.Repeat("x", n) }
+	for _, tc := range []struct{ out, err, wantOut, wantErr int }{
+		{10, 20, 10, 20},
+		{mcpMaxText, 0, mcpMaxText, 0},
+		{1 << 20, 100, mcpMaxText - 100, 100},
+		{100, 1 << 20, 100, mcpMaxText - 100},
+		{1 << 20, 1 << 20, mcpMaxText / 2, mcpMaxText / 2},
+	} {
+		a, b, cut := clipBoth(x(tc.out), x(tc.err))
+		if n, m := strings.Count(a, "x"), strings.Count(b, "x"); n != tc.wantOut || m != tc.wantErr || cut != (tc.out+tc.err > mcpMaxText) {
+			t.Errorf("%d and %d: %d and %d, cut %v", tc.out, tc.err, n, m, cut)
+		}
+	}
+}
+
+func TestExecText(t *testing.T) {
+	big := strings.Repeat("x", 100_000)
+	for name, tc := range map[string]struct {
+		args   toolArgs
+		res    proto.ExecResult
+		want   []string
+		not    []string
+		failed bool
+	}{
+		"nothing found": {res: proto.ExecResult{ExitCode: 1}, want: []string{"exit_code: 1\n"}},
+		"could not start": {res: proto.ExecResult{ExitCode: -1, Error: "chdir /x: no such file or directory"},
+			want: []string{"could not start: chdir /x"}, failed: true},
+		"in the background": {args: toolArgs{Background: true}, res: proto.ExecResult{PID: 7}, want: []string{"job 7"}},
+		"not in the background": {args: toolArgs{Background: true}, res: proto.ExecResult{ExitCode: -1, Error: "no"},
+			want: []string{"could not start: no"}, failed: true},
+		"killed by a signal": {res: proto.ExecResult{ExitCode: -1, Error: "signal: killed"}, want: []string{"exit_code: -1\nerror: signal: killed\n"}},
+		"out of memory":      {res: proto.ExecResult{ExitCode: -1, Error: "signal: killed", OOMKilled: true}, want: []string{"ran out of memory"}},
+		"timed out": {res: proto.ExecResult{ExitCode: -1, TimedOut: true, Error: "timed out", DurationMs: 1500, Stdout: "so far"},
+			want: []string{"timed out: killed after 1.5 s", "timeout_ms", "so far"}, failed: true},
+		"left a process": {res: proto.ExecResult{ExitCode: -1, Error: "exec: WaitDelay expired before I/O complete"},
+			want: []string{"exit_code: 0\n", "background=true"}, not: []string{"WaitDelay"}},
+		"still running": {res: proto.ExecResult{Running: true, PID: 12, DurationMs: 45_012, Stdout: "ab\n", Stderr: "é"},
+			want: []string{"still running after 45 s", "job 12", "job=12 and offset=5", "ab\n"}, not: []string{"exit_code"}},
+		"still running, not UTF-8": {res: proto.ExecResult{Running: true, PID: 12, Stdout: "\ufffd"}, want: []string{"job=12 for"}, not: []string{"offset"}},
+		"still running, much": {res: proto.ExecResult{Running: true, PID: 12, Stdout: big},
+			want: []string{"output truncated", "offset=0", "offset=100000"}},
+		"much":           {res: proto.ExecResult{Stdout: big, Stderr: "the error\n"}, want: []string{"output truncated", "/tmp/out", "left out here", "the error\n"}},
+		"an older guest": {res: proto.ExecResult{Stdout: big, Truncated: true}, want: []string{"output truncated: its end is lost"}},
+	} {
+		text, failed := execText(tc.args, tc.res)
+		if failed != tc.failed || len(text) > mcpMaxText+1000 {
+			t.Errorf("%s: failed %v, %d bytes: %.300q", name, failed, len(text), text)
+		}
+		for _, w := range tc.want {
+			if !strings.Contains(text, w) {
+				t.Errorf("%s: no %q in %.300q", name, w, text)
+			}
+		}
+		for _, w := range tc.not {
+			if strings.Contains(text, w) {
+				t.Errorf("%s: %q in %.300q", name, w, text)
+			}
+		}
+	}
+}
+
+func TestReadWindow(t *testing.T) {
+	numbered := func(n int) string {
+		var b strings.Builder
+		for i := 1; i <= n; i++ {
+			fmt.Fprintf(&b, "line %d\n", i)
+		}
+		return b.String()
+	}
+	wide := "a\n" + strings.Repeat("é", 100_000) + "\nz\n"
+	for name, tc := range map[string]struct {
+		file          string
+		from, lines   int
+		text, note    string // note is a part of the last line
+		failed, whole bool
+	}{
+		"whole":              {file: "a\nb\n", from: 1, lines: 10, text: "a\nb\n", whole: true},
+		"no last line break": {file: "a\nb", from: 1, lines: 2, text: "a\nb", whole: true},
+		"empty":              {file: "", from: 1, lines: 10, note: "is empty]"},
+		"only a line break":  {file: "\n", from: 1, lines: 10, text: "\n", whole: true},
+		"some lines":         {file: numbered(5000), from: 3, lines: 2, text: "line 3\nline 4\n", note: "[lines 3-4 of 5000, 48 KB in all; go on with offset=5]"},
+		"the last lines":     {file: numbered(5), from: 5, lines: 9, text: "line 5\n", note: "[lines 5-5 of 5, 35 bytes in all]"},
+		"after the end":      {file: numbered(5), from: 6, lines: 1, note: "has only 5 lines", failed: true},
+		"a long line":        {file: wide, from: 2, lines: 5, text: strings.Repeat("é", 500) + "\n", note: "[line 2 of 3 is 200001 bytes long and only its beginning is here"},
+		"before a long line": {file: wide, from: 1, lines: 5, text: "a\n", note: "[lines 1-1 of 3, 200 KB in all; go on with offset=2]"},
+		"not UTF-8":          {file: "caf\xe9\n", from: 1, lines: 5, text: "caf\ufffd\n", note: "not all of it is UTF-8"},
+	} {
+		for how, r := range map[string]io.Reader{"at once": strings.NewReader(tc.file), "in halves": iotest.HalfReader(strings.NewReader(tc.file))} {
+			w, err := readWindow(r, tc.from, tc.lines, 1001)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, failed := w.show("f", tc.from)
+			rest, ok := strings.CutPrefix(got, tc.text)
+			if !ok || failed != tc.failed || !strings.Contains(rest, tc.note) || tc.whole != (rest == "") {
+				t.Errorf("%s, %s: %v %.200q ... %q", name, how, failed, got, rest)
+			}
+		}
+	}
+	if w, err := readWindow(bytes.NewReader([]byte("\x7fELF\x00\x01")), 1, 1, 100); err != nil || !w.binary {
+		t.Errorf("binary: %+v %v", w, err)
+	}
+	if _, err := readWindow(io.MultiReader(strings.NewReader("a\n"), iotest.ErrReader(io.ErrUnexpectedEOF)), 1, 1, 100); err == nil {
+		t.Error("a file that was cut looks whole")
+	}
+	// Following the offsets reads every line once.
+	file, all := numbered(3000), ""
+	for from := 1; from <= 3000; {
+		w, err := readWindow(strings.NewReader(file), from, 2000, 1000)
+		if err != nil || w.last < from || len(w.text) > 1000 {
+			t.Fatalf("from %d: %+v, %v", from, w, err)
+		}
+		all, from = all+string(w.text), w.last+1
+	}
+	if all != file {
+		t.Error("the parts aren't the file")
+	}
+}
+
+func TestCheckArgs(t *testing.T) {
+	tool := func(name string) mcpTool {
+		for _, tl := range mcpGlobalTools {
+			if tl.Name == name {
+				return tl
+			}
+		}
+		t.Fatal(name)
+		return mcpTool{}
+	}
+	for _, tc := range []struct{ tool, args, want string }{
+		{"exec", `{"sandbox_id":"a","command":"b","timeout":5}`, "unknown argument timeout; did you mean timeout_ms? exec takes sandbox_id, command, background, cwd, timeout_ms, user, wait_ms"},
+		{"exec", `{"sandbox_id":"a","cmd":"b"}`, "unknown argument cmd; did you mean command?"},
+		{"exec", `{"sandbox_id":"a","Command":"b"}`, "unknown argument Command; did you mean command?"},
+		{"exec", `{"sandbox_id":"a","command":"b","env":{}}`, "unknown argument env. exec takes"},
+		{"exec", `{"sandbox_id":"a","command":"b","run_in_background":true}`, "did you mean background?"},
+		{"exec", `{"sandbox_id":"a"}`, "command is required"},
+		{"exec", `{"sandbox_id":"a","command":null}`, "command is required"},
+		{"exec", `{"sandbox_id":"a","command":"b","timeout_ms":"5"}`, "timeout_ms must be an integer"},
+		{"exec", `{"sandbox_id":"a","command":"b","timeout_ms":5.5}`, "timeout_ms must be an integer"},
+		{"exec", `{"sandbox_id":"a","command":"b","background":"yes"}`, "background must be true or false"},
+		{"exec", `{"sandbox_id":"a","command":"b","cwd":null}`, ""},
+		{"exec", ` {"sandbox_id":"a","command":"b","wait_ms":5} `, ""},
+		{"read_file", `{"sandbox_id":"a","file_path":"b"}`, "did you mean path?"},
+		{"edit_file", `{"sandbox_id":"a","path":"b","old_str":"c","new_string":"d"}`, "did you mean old_string?"},
+		{"write_file", `{"sandbox_id":"a","path":"b"}`, "content is required"},
+		{"write_file", `{"sandbox_id":"a","path":"b","content":""}`, ""},
+		{"job", `{"sandbox_id":"a","action":"logs","pid":5}`, "did you mean job?"},
+		{"create_sandbox", `{"egress":{}}`, "set by the owner of the API key"},
+		{"create_sandbox", ``, ""},
+		{"create_sandbox", `null`, ""},
+		{"list_sandboxes", `{"x":1}`, "unknown argument x. list_sandboxes takes none"},
+		{"list_sandboxes", `[]`, "must be a JSON object"},
+	} {
+		if got := checkArgs(tool(tc.tool), json.RawMessage(tc.args)); !strings.Contains(got, tc.want) || (got == "") != (tc.want == "") {
+			t.Errorf("%s %s: %q, want %q", tc.tool, tc.args, got, tc.want)
+		}
+	}
+	long := `{"` + strings.Repeat("é", 5000) + `":1}`
+	if got := checkArgs(tool("exec"), json.RawMessage(long)); len(got) > 300 || !utf8.ValidString(got) {
+		t.Errorf("a long name: %d bytes", len(got))
+	}
+}
+
+// The list of the tools is in the context of every request a model makes.
+func TestToolsListStaysSmall(t *testing.T) {
+	for url, tc := range map[string]struct {
+		tools []mcpTool
+		most  int
+	}{"/mcp/{id}": {mcpTools, 6500}, "/mcp": {mcpGlobalTools, 10_000}} {
+		b, err := json.Marshal(tc.tools)
+		if err != nil || len(b) > tc.most {
+			t.Errorf("%s: %d bytes, want at most %d (%v)", url, len(b), tc.most, err)
+		}
+	}
+}

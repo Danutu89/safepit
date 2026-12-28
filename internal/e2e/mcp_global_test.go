@@ -108,7 +108,7 @@ func TestMCPGlobalWholeLife(t *testing.T) {
 	if got := egressStatus(t, closed, shut, up.URL); got != http.StatusForbidden {
 		t.Errorf("egress with a key that allows nothing: %d", got)
 	}
-	if text, failed := closed.tool("/mcp", "exec", map[string]any{"sandbox_id": id, "command": "cat a.txt"}); !failed || text != "sandbox not found" {
+	if text, failed := closed.tool("/mcp", "exec", map[string]any{"sandbox_id": id, "command": "cat a.txt"}); !failed || !strings.HasPrefix(text, "sandbox not found; ") {
 		t.Errorf("exec with another key: %v %q", failed, text)
 	}
 
@@ -148,7 +148,7 @@ func TestMCPOnTwoReplicas(t *testing.T) {
 		}
 		child := sandboxID(t, next().ok("/mcp", "fork_sandbox", map[string]any{"sandbox_id": id}))
 		next().ok("/mcp", "stop_sandbox", map[string]any{"sandbox_id": id})
-		if text, failed := next().tool("/mcp", "exec", map[string]any{"sandbox_id": id, "command": "true"}); !failed || text != "sandbox not found" {
+		if text, failed := next().tool("/mcp", "exec", map[string]any{"sandbox_id": id, "command": "true"}); !failed || !strings.HasPrefix(text, "sandbox not found; ") {
 			t.Errorf("exec after stop: %v %q", failed, text)
 		}
 		next().ok("/mcp/"+child, "read_file", map[string]any{"path": "a.txt"})

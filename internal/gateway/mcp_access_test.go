@@ -48,7 +48,7 @@ func TestExecSaysWhatSafepitBlocked(t *testing.T) {
 		text, failed := s.tool("a", path, "exec", args)
 		want := "exit_code: 1\n--- stderr ---\nERROR: No matching distribution found for requests\n" +
 			"Safepit blocked: pypi.org:443, files.pythonhosted.org:443 (not allowed for this sandbox; refused while this command ran, by it or by another process of the sandbox). Ask with request_access.\n"
-		if !failed || text != want {
+		if failed || text != want { // an exit code other than 0 is a result
 			t.Errorf("%s: %v %q", path, failed, text)
 		}
 		// The window is that of the command.
@@ -92,7 +92,7 @@ func TestExecWithoutWhatWasBlocked(t *testing.T) {
 			execNode(t, s, 0, blocked)
 			start := time.Now()
 			text, failed := s.tool("a", "/mcp/sb1", "exec", `{"command":"pip install requests"}`)
-			if !failed || text != "exit_code: 1\n--- stderr ---\nERROR: No matching distribution found for requests\n" {
+			if failed || text != "exit_code: 1\n--- stderr ---\nERROR: No matching distribution found for requests\n" {
 				t.Errorf("%v %q", failed, text)
 			}
 			if took := time.Since(start); took > blockedLookup+5*time.Second {

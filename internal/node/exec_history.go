@@ -299,7 +299,7 @@ func (r *recorder) finish() {
 	switch {
 	case !r.ended:
 		rec.State, rec.ExitCode = proto.ExecInterrupted, nil
-	case rec.Background && rec.PID > 0:
+	case rec.Background && rec.PID > 0: // what it printed so far, if anything, stays
 		rec.State, rec.ExitCode = proto.ExecBackground, nil
 	default:
 		rec.State = proto.ExecExited
@@ -330,6 +330,8 @@ func (r *recorder) scanResult() func([]byte) {
 				rec.TimedOut = v == "true"
 			case "oom_killed":
 				rec.OOMKilled = v == "true"
+			case "running": // past its wait_ms: it goes on as a background process
+				rec.Background = rec.Background || v == "true"
 			case "truncated":
 				rec.Truncated = rec.Truncated || v == "true"
 			}

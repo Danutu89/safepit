@@ -64,8 +64,8 @@ func TestResizeGoesToTheNode(t *testing.T) {
 		`{"memory_mib":127}`:          "memory_mib must be from 128",
 		`{"memory_mib":-1}`:           "memory_mib must be",
 		`{"disk_mib":1048577}`:        "disk_mib must be from 128 to 1048576",
-		`{"disk_mib":"8G"}`:           "bad json",
-		`{"disk_mib":99999999999999999999999999}`: "bad json",
+		`{"disk_mib":"8G"}`:           `\"disk_mib\" must be an integer, not a string`,
+		`{"disk_mib":99999999999999999999999999}`: `\"disk_mib\" is too large`,
 	} {
 		if text := s.want(http.StatusBadRequest, "a", "PATCH", "/v1/sandboxes/sb1", body); !strings.Contains(text, says) {
 			t.Errorf("%s: %s, want %q", body, text, says)

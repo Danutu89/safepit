@@ -494,13 +494,17 @@ func TestDesktopTools(t *testing.T) {
 			{"desktop_type", `"text":"a \"b\" ș"`, `{"action":"type","text":"a \"b\" ș"}`},
 			{"desktop_press", `"keys":["ctrl","l"]`, `{"action":"press","keys":["ctrl","l"]}`},
 			{"desktop_scroll", `"direction":"down"`, `{"action":"scroll","direction":"down"}`},
-			{"desktop_open", `"url":"https://x.example","action":"type"`, `{"action":"open","url":"https://x.example"}`},
+			{"desktop_open", `"url":"https://x.example"`, `{"action":"open","url":"https://x.example"}`},
 		} {
 			acts = nil
 			text, failed := s.tool(tc.key, tc.path, call.tool, "{"+tc.id+call.args+"}")
 			if failed || len(acts) != 1 || acts[0] != call.want {
 				t.Errorf("%s: %q, the desktop got %q, want %s", call.tool, text, acts, call.want)
 			}
+		}
+		acts = nil
+		if text, failed := s.tool(tc.key, tc.path, "desktop_open", "{"+tc.id+`"url":"https://x.example","action":"type"}`); !failed || len(acts) != 0 {
+			t.Errorf("a tool that names another action: %q, the desktop got %q", text, acts)
 		}
 		if text, failed := s.tool(tc.key, tc.path, "desktop_press", "{"+tc.id+`"keys":["bad"]}`); !failed || !strings.Contains(text, "unknown key") {
 			t.Errorf("a bad key: %q", text)

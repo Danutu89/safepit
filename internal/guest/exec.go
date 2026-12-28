@@ -26,7 +26,8 @@ import (
 )
 
 const (
-	// maxOutput bounds captured stdout/stderr of a non-streaming exec.
+	// maxOutput bounds captured stdout/stderr of a non-streaming exec: more than
+	// that loses its middle.
 	maxOutput = 8 << 20
 	// waitDelay is how long what a command left behind may keep its output open
 	// after it exits (or was killed): a grandchild cannot hang an exec forever.
@@ -43,15 +44,20 @@ type bgProc struct {
 	endedAt   time.Time
 	exitCode  int
 	oomKilled bool
+	timedOut  bool
 	stopped   bool // somebody asked for its end
+	copying   bool // it began in the foreground, and its output still comes
 	c         *exec.Cmd
 }
 
 func (p *bgProc) snapshot() proto.Process {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return proto.Process{PID: p.pid, Cmd: p.cmd, StartedAt: p.startedAt, Running: p.running, ExitCode: p.exitCode, OOMKilled: p.oomKilled}
+	return proto.Process{PID: p.pid, Cmd: p.cmd, StartedAt: p.startedAt, Running: p.live(), ExitCode: p.exitCode, OOMKilled: p.oomKilled, TimedOut: p.timedOut}
 }
+
+// live reports whether more may come from the process. Call with mu held.
+func (p *bgProc) live() bool { return p.running || p.copying }
 
 func (s *Server) runningBackground() int {
 	s.mu.Lock()
@@ -59,7 +65,7 @@ func (s *Server) runningBackground() int {
 	n := 0
 	for _, p := range s.procs {
 		p.mu.Lock()
-		if p.running {
+		if p.live() {
 			n++
 		}
 		p.mu.Unlock()
@@ -200,13 +206,16 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 	}
 	timeout := defaultTimeout
 	if req.TimeoutMs > 0 {
-		// A larger number would overflow into a deadline in the past.
-		ms := min(int64(req.TimeoutMs), math.MaxInt64/int64(time.Millisecond))
-		timeout = time.Duration(ms) * time.Millisecond
+		timeout = millis(req.TimeoutMs)
+	}
+	stream := strings.Contains(r.Header.Get("Accept"), "text/event-stream")
+	if req.WaitMs > 0 && !stream {
+		s.execWait(w, r, req, timeout, millis(req.WaitMs))
+		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
-	if strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+	if stream {
 		s.execStream(ctx, w, req)
 		return
 	}
@@ -215,8 +224,7 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var stdout, stderr limitedBuffer
-	stdout.max, stderr.max = maxOutput, maxOutput
+	stdout, stderr := headTail{max: maxOutput}, headTail{max: maxOutput}
 	c.Stdout, c.Stderr = &stdout, &stderr
 	start := time.Now()
 	wait := &jsonWait{w: w}
@@ -225,15 +233,20 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 	oomKilled := s.watchOOM()
 	runErr := s.run(ctx, c)
 	res := proto.ExecResult{
-		Stdout:     stdout.buf.String(),
-		Stderr:     stderr.buf.String(),
-		Truncated:  stdout.truncated || stderr.truncated,
+		Stdout:     stdout.String(),
+		Stderr:     stderr.String(),
+		Truncated:  stdout.truncated() || stderr.truncated(),
 		DurationMs: time.Since(start).Milliseconds(),
 	}
 	res.ExitCode, res.TimedOut, res.Error = exitInfo(runErr)
 	res.OOMKilled = oomKilled(ctx, runErr)
 	stop() // after the result: a slow client can hold up the last ping, not the command
 	wait.finish(res)
+}
+
+// millis is ms as a duration. A larger number would overflow into one in the past.
+func millis(ms int) time.Duration {
+	return time.Duration(min(int64(ms), math.MaxInt64/int64(time.Millisecond))) * time.Millisecond
 }
 
 // jsonWait writes the answer of an exec that isn't streamed. A command that

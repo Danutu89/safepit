@@ -61,8 +61,8 @@ Safepit serves stateless Streamable HTTP MCP (protocol `2026-07-28`, backward-co
 
 | Endpoint | Scope | Tools |
 | --- | --- | --- |
-| `/mcp` | Sandboxes the API key may use | `create_sandbox`, `list_sandboxes`, `fork_sandbox`, `stop_sandbox`, `exec`, `read_file`, `write_file`, `list_files`, `get_preview_url` |
-| `/mcp/{id}` | One existing sandbox | `exec`, `read_file`, `write_file`, `list_files`, `get_preview_url` |
+| `/mcp` | Sandboxes the API key may use | `create_sandbox`, `list_sandboxes`, `fork_sandbox`, `stop_sandbox`, and those below |
+| `/mcp/{id}` | One existing sandbox | `exec`, `job`, `read_file`, `write_file`, `edit_file`, `list_files`, `get_preview_url`, and `desktop_*` in templates with a desktop |
 
 No MCP tool can change egress policies, secrets, or limits, or show them; an agent can only see which hosts were blocked and ask for access, which a human approves with `sp access`. Give agents a restricted API key or a single-sandbox token.
 

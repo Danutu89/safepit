@@ -95,8 +95,13 @@ func (e *lostOutputError) Unwrap() error { return e.exit }
 // run is c.Run for a command of ctx whose group Close must know. How it ended is
 // settled when its process exits; its output may take longer to reach a client.
 func (s *Server) run(ctx context.Context, c *exec.Cmd) error {
+	return s.runIn(ctx, c, &cmdGroup{}, func() {})
+}
+
+// runIn is run with the group g, which has its PID when started is called.
+func (s *Server) runIn(ctx context.Context, c *exec.Cmd, g *cmdGroup, started func()) error {
 	ended := func(err error) error {
-		if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if err != nil && errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
 			return errTimedOut
 		}
 		return err
@@ -105,11 +110,11 @@ func (s *Server) run(ctx context.Context, c *exec.Cmd) error {
 	if err != nil {
 		return err
 	}
-	g := &cmdGroup{}
 	if err := s.start(c, g); err != nil {
 		pipes.drop()
 		return ended(err)
 	}
+	started()
 	pipes.started()
 	err = ended(c.Wait())
 	g.mu.Lock()

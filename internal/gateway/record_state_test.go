@@ -42,7 +42,7 @@ func (n *vmNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			ID    string `json:"id"`
 			NewID string `json:"new_id"`
 		}
-		if err := decodeBody(r, &req); err != nil {
+		if err := decodeLenient(r, &req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
