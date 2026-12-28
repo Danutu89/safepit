@@ -46,7 +46,16 @@ type guestPager interface {
 	// run returns when all of the memory is there, or can't be. needed are the
 	// blocks that the guest waited for in its first seconds.
 	run(ctx context.Context, first []int64) (needed []int64, err error)
+	// untouched fails with errForeignPage if the VMM has a page of a block that
+	// was not brought yet. For a guest that does not run.
+	untouched() error
 }
+
+// errForeignPage is a page of guest memory that is there without the node having
+// brought it, with something else than the guest had. Seen on Linux 7.0 in about
+// one restore of 2,000: zeros in the first huge pages. Who puts them there is not
+// known.
+var errForeignPage = errors.New("a page that the node did not bring")
 
 // errPager marks an error of userfaultfd, not of the store or of the VMM.
 var errPager = errors.New("userfaultfd")
@@ -199,6 +208,13 @@ func (f *Firecracker) loadPaged(ctx context.Context, in *fcInst, api *fcClient, 
 		return err
 	}
 	keep(leave)
+	// The last moment when a wake that fails can be tried again.
+	if err := pager.untouched(); err != nil {
+		return fmt.Errorf("runtime/firecracker: guest memory: %w", err)
+	}
+	if closed(in.paging.whole) && in.paging.err != nil {
+		return in.paging.err
+	}
 	in.mayRun = true
 	return f.setVMState(ctx, api, "Resumed")
 }

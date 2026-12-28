@@ -22,11 +22,14 @@ type testPager struct {
 	mem   pagedMemory
 	may   chan struct{}
 	fail  error
+	odd   error // of untouched
 	first chan []int64
 
 	mu  sync.Mutex
 	got []byte
 }
+
+func (p *testPager) untouched() error { return p.odd }
 
 func (p *testPager) run(ctx context.Context, first []int64) ([]int64, error) {
 	p.first <- first
@@ -252,6 +255,38 @@ func TestPagingThatDoesNotWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkDisk(t, f, "sb", disk)
+}
+
+// Memory with a page that the node did not bring fails the wake before the guest
+// runs, so the snapshot is still good and the next wake works.
+func TestWakeWithAForeignPage(t *testing.T) {
+	f, ctl, _ := pagedFirecracker(t)
+	good := f.pageMemory
+	f.pageMemory = func(_ context.Context, _ *net.UnixListener, mem pagedMemory, _ int) (guestPager, error) {
+		return &testPager{mem: mem, may: make(chan struct{}), first: make(chan []int64, 1), odd: errForeignPage}, nil
+	}
+	_, open := newFakeS3(t)
+	m, _, disk := storedVM(t, f, open(), "sb")
+	spec := Spec{ID: "sb", DiskMiB: 8, OwnSnapshot: true}
+	if _, err := f.Wake(t.Context(), spec, open(), m); !errors.Is(err, errForeignPage) || errors.Is(err, ErrSnapshotUsed) {
+		t.Fatalf("got %v", err)
+	}
+	for _, c := range ctl.takeCalls() {
+		if c.Path == "/vm" {
+			t.Errorf("the guest ran: %s", c.Body)
+		}
+	}
+	if n := len(f.restores.loads); n != 0 {
+		t.Errorf("%d loads never ended", n)
+	}
+	f.pageMemory = good
+	if _, err := f.Wake(t.Context(), spec, open(), m); err != nil {
+		t.Fatal(err)
+	}
+	checkDisk(t, f, "sb", disk)
+	if err := f.Destroy(t.Context(), "sb"); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // A guest whose memory can't be had never sees something else instead.

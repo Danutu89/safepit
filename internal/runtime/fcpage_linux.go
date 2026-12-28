@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -349,11 +350,18 @@ func (p *uffdPager) copy(ctx context.Context, dst uint64, off int64, b []byte) e
 			if err == nil || c.copied > 0 {
 				return int(c.copied), nil
 			}
+			if errors.Is(err, syscall.EEXIST) {
+				// Nobody else brings pages, and what the guest gave back is in
+				// removed. So whatever this is, the guest may have read it.
+				same, err := p.same(dst, b[:min(page, len(b))])
+				if err == nil && !same {
+					err = fmt.Errorf("%w, at %#x", errForeignPage, off)
+				}
+				return page, err
+			}
 			return 0, err
 		}()
 		switch {
-		case errors.Is(err, syscall.EEXIST):
-			done = page // somebody was faster, with the same bytes
 		case errors.Is(err, syscall.EAGAIN):
 			// An event waits to be read, for which p.mu has to be free.
 			time.Sleep(20 * time.Microsecond)
@@ -393,4 +401,49 @@ func (p *uffdPager) collapse() {
 	}
 	slices.SortFunc(chunks, func(a, b memChunk) int { return int(int64(a.dst - b.dst)) })
 	collapse(p.pid, chunks)
+}
+
+// same reports whether the VMM has b at addr. Caller holds p.mu, so the page
+// can't go away meanwhile: that would leave this process waiting for itself.
+func (p *uffdPager) same(addr uint64, b []byte) (bool, error) {
+	got := make([]byte, len(b))
+	to := unix.Iovec{Base: &got[0]}
+	to.SetLen(len(got))
+	n, err := unix.ProcessVMReadv(p.pid, []unix.Iovec{to}, []unix.RemoteIovec{{Base: uintptr(addr), Len: len(b)}}, 0)
+	if err != nil {
+		return false, fmt.Errorf("read a page that is there: %w", err)
+	}
+	return n == len(b) && bytes.Equal(got, b), nil
+}
+
+// untouched implements guestPager.
+func (p *uffdPager) untouched() error {
+	f, err := os.Open(fmt.Sprintf("/proc/%d/pagemap", p.pid))
+	if err != nil {
+		return nil // copy still looks at each page that it finds
+	}
+	defer f.Close()
+	page, bs := int64(os.Getpagesize()), p.mem.BlockSize()
+	entries := make([]byte, bs/page*8)
+	for i := range p.state {
+		if p.state[i].Load() != blockMissing {
+			continue
+		}
+		start := int64(i) * bs
+		for _, h := range p.where(start, min(bs, p.mem.Size()-start)) {
+			b := entries[:h.len/page*8]
+			if _, err := f.ReadAt(b, int64(h.addr)/page*8); err != nil {
+				return nil
+			}
+			for at := 0; at < len(b); at += 8 {
+				const present, swapped = 1 << 63, 1 << 62
+				// Only then the state: a block on its way now may have been
+				// missing when the loop came to it.
+				if binary.NativeEndian.Uint64(b[at:])&(present|swapped) != 0 && p.state[i].Load() == blockMissing {
+					return fmt.Errorf("%w, at %#x", errForeignPage, h.off+int64(at)/8*page)
+				}
+			}
+		}
+	}
+	return nil
 }
