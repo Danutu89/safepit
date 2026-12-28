@@ -112,6 +112,21 @@ For buffered `exec`, the timeout covers the entire response, including keepalive
 
 Buffered `exec` keeps at most 8 MiB each of `stdout` and `stderr` and sets `truncated` when output was dropped. Use streaming exec or write to a file for larger output.
 
+Pass `waitMs` / `wait_ms` to stop waiting before the command ends. A command that still runs then goes on in the background: the result has `running` set, its `pid`, and the output so far. It has no exit code yet, so `check` does not raise. A server that does not know this field waits for the end of the command.
+
+```ts
+const result = await sandbox.exec("npm run build", { waitMs: 30_000 });
+if (result.running) {
+  console.log(`still running as ${result.pid}`);
+}
+```
+
+```python
+result = sandbox.exec("npm run build", wait_ms=30_000)
+if result.running:
+    print(f"still running as {result.pid}")
+```
+
 ### Input validation and exit codes
 
 The gateway URL must be `http://` or `https://` with a host and no credentials, query, or fragment. Whitespace around the API key is stripped, and characters invalid in HTTP headers are rejected in the constructor. Unpaired UTF-16 surrogates and invalid sandbox IDs (`""`, `.`, `..`) are rejected before sending a request.
@@ -143,6 +158,7 @@ Redirects are followed only on the same origin so the API key is never sent else
 | Create a sandbox | `client.create(options)` | `client.create(...)` |
 | Get / list sandboxes | `client.get(id)`, `client.list({ metadata })` | `client.get(sandbox_id)`, `client.list(metadata=...)` |
 | List usable secrets | `client.listSecrets()` | `client.list_secrets()` |
+| [Templates, and what the API key may do](#templates-limits-and-access) | `client.templates()`, `client.me()` | The same |
 | Run a command | `sandbox.exec(cmd, options)` | `sandbox.exec(cmd, ...)` |
 | Stream a command | `sandbox.execStream(cmd, options)` | `sandbox.exec_stream(cmd, ...)` |
 | Background processes | `sandbox.listProcesses()`, `sandbox.killProcess(pid)` | `sandbox.list_processes()`, `sandbox.kill_process(pid)` |
@@ -157,6 +173,8 @@ Redirects are followed only on the same origin so the API key is never sent else
 | Webhooks | `client.webhooks.create`, `list`, `get`, `update`, `delete`, `rotate`, `test`, `deliveries`, `retry` | the same |
 | Check a webhook request | `verifyWebhook(body, headers, secret)` | `verify_webhook(body, headers, secret)` |
 | Egress policy | `sandbox.getEgress()`, `sandbox.setEgress(policy)`, `sandbox.patchEgress(patch)` | `sandbox.get_egress()`, `sandbox.set_egress(policy)`, `sandbox.patch_egress(...)` |
+| [Refused hosts, asking for access](#templates-limits-and-access) | `sandbox.blockedHosts({ withinMs })`, `sandbox.requestAccess(hosts, reason)` | `sandbox.blocked_hosts(within_ms)`, `sandbox.request_access(hosts, reason)` |
+| Decide on access requests | `client.accessRequests.list({ state, sandbox })`, `approve(id)`, `deny(id)` | `client.access_requests.list(state=..., sandbox=...)`, `approve(id)`, `deny(id)` |
 | Single-sandbox MCP token | `sandbox.createMcpToken()` | `sandbox.create_mcp_token()` |
 | Preview URL | `sandbox.previewUrl(port)` | `sandbox.preview_url(port)` |
 | Delete a sandbox | `sandbox.kill()` | `sandbox.kill()` |
@@ -403,6 +421,47 @@ const sandbox = await client.create({ template: "coding-agent", agentAuth: ["cla
 ```python
 sandbox = client.create(template="coding-agent", agent_auth=["claude"])
 ```
+
+### Templates, limits and access
+
+`client.templates()` lists what a sandbox can be made from, with its default size. `client.me()` returns the API key's owner, id and name, the number of live sandboxes it sees, the server version, and `limits`, which is null for a key without a policy. A limit that is 0 limits nothing.
+
+When a command fails on the network, ask which hosts the egress policy refused:
+
+```ts
+const result = await sandbox.exec("npm install");
+if (result.exitCode !== 0) {
+  const blocked = await sandbox.blockedHosts({ withinMs: result.durationMs + 1000 });
+  if (blocked.length > 0) {
+    await sandbox.requestAccess(blocked.map((b) => b.host), "npm install needs them");
+  }
+}
+```
+
+```python
+result = sandbox.exec("npm install")
+if result.exit_code != 0:
+    blocked = sandbox.blocked_hosts(within_ms=result.duration_ms + 1000)
+    if blocked:
+        sandbox.request_access([b.host for b in blocked], "npm install needs them")
+```
+
+An access request changes nothing by itself. A human approves or denies it, with `sp access` or in your own code:
+
+```ts
+for (const request of await client.accessRequests.list({ state: "pending" })) {
+  console.log(request.sandboxId, request.hosts, request.reason);
+  // after a human said yes: await client.accessRequests.approve(request.id);
+}
+```
+
+```python
+for request in client.access_requests.list(state="pending"):
+    print(request.sandbox_id, request.hosts, request.reason)
+    # after a human said yes: client.access_requests.approve(request.id)
+```
+
+`reason` is written by the agent, so do not trust it, and do not give an agent a way to call `approve`. A server without one of these endpoints answers with `NotFoundError`.
 
 ### MCP access to one sandbox
 

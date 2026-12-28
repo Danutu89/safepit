@@ -1,5 +1,14 @@
 """Python SDK for the Safepit sandbox public REST API."""
 
+from .access import (
+    AccessRequest,
+    AccessRequests,
+    AsyncAccessRequests,
+    BlockedHost,
+    KeyInfo,
+    KeyLimits,
+    TemplateInfo,
+)
 from .client import (
     AsyncClient,
     AsyncDesktop,
@@ -59,7 +68,10 @@ from .sse import SSEEvent, SSEParser, parse_sse, parse_sse_async
 from .webhooks import AsyncWebhooks, Webhook, WebhookDelivery, WebhookEvent, Webhooks, verify_webhook
 
 __all__ = [
+    "AccessRequest",
+    "AccessRequests",
     "ApiError",
+    "AsyncAccessRequests",
     "AsyncClient",
     "AsyncDesktop",
     "AsyncFiles",
@@ -67,6 +79,7 @@ __all__ = [
     "AsyncSnapshots",
     "AsyncWebhooks",
     "AuthError",
+    "BlockedHost",
     "Client",
     "ConflictError",
     "ConnectionError",
@@ -87,6 +100,8 @@ __all__ = [
     "FileEntry",
     "Files",
     "GuestStatus",
+    "KeyInfo",
+    "KeyLimits",
     "Lease",
     "MCPToken",
     "MouseButton",
@@ -108,6 +123,7 @@ __all__ = [
     "StderrEvent",
     "StdoutEvent",
     "StreamError",
+    "TemplateInfo",
     "TimeoutError",
     "Webhook",
     "WebhookDelivery",
