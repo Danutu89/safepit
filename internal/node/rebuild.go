@@ -167,8 +167,13 @@ func (n *Node) Rebuild(id string, req proto.RebuildRequest) (*proto.NodeSandbox,
 		e.op.Unlock()
 		return nil, publicError("sandbox is " + st)
 	}
+	return n.startRebuild(e, "", func(ctx context.Context, r *rebuild) error { return n.rebuild(ctx, e, keep, r) }), nil
+}
+
+// startRebuild runs do beside the caller, who holds e.op and gives it away.
+func (n *Node) startRebuild(e *entry, kind string, do func(context.Context, *rebuild) error) *proto.NodeSandbox {
 	ctx, cancel := context.WithTimeout(context.Background(), rebuildTimeout)
-	r := &rebuild{cancel: cancel, done: make(chan struct{}), st: proto.Rebuild{State: proto.RebuildRunning, StartedAt: time.Now()}}
+	r := &rebuild{cancel: cancel, done: make(chan struct{}), st: proto.Rebuild{Kind: kind, State: proto.RebuildRunning, StartedAt: time.Now()}}
 	e.rebuilds.Store(r)
 	if n.isClosing() { // Close may have looked before the line above
 		cancel()
@@ -176,7 +181,7 @@ func (n *Node) Rebuild(id string, req proto.RebuildRequest) (*proto.NodeSandbox,
 	go func() {
 		defer e.op.Unlock()
 		defer cancel()
-		err := n.rebuild(ctx, e, keep, r)
+		err := do(ctx, r)
 		e.touch()
 		now := time.Now()
 		// Who sees the end may call the sandbox: both change under the lock.
@@ -190,7 +195,7 @@ func (n *Node) Rebuild(id string, req proto.RebuildRequest) (*proto.NodeSandbox,
 		}
 		close(r.done)
 	}()
-	return n.view(e), nil
+	return n.view(e)
 }
 
 // rebuildError is what the client may know of err; the log has all of it.
@@ -199,7 +204,10 @@ func (n *Node) rebuildError(e *entry, err error) string {
 	var pub publicError
 	var noTemplate *runtime.NoTemplateError
 	var slow *runtime.StartTimeoutError
+	var shrink *runtime.ShrinkError
 	switch {
+	case errors.As(err, &shrink):
+		return shrink.Error()
 	case errors.Is(err, context.Canceled):
 		return "it was stopped"
 	case errors.As(err, &pub):
@@ -236,7 +244,7 @@ func (n *Node) rebuild(ctx context.Context, e *entry, keep []string, r *rebuild)
 	defer n.keep(e) // the old one or the new one, as it ends
 	// The new one first: an image that doesn't start then costs nothing.
 	r.step("starting the new image")
-	next, err := n.stage(ctx, e)
+	next, err := n.stage(ctx, e, n.cfg.Runtime.Create)
 	if err != nil {
 		return err
 	}
@@ -299,7 +307,7 @@ func (n *Node) roomForAnother(e *entry, size int64) error {
 	if err != nil {
 		return err
 	}
-	if need := e.spec.MemoryBytes(); room.MemoryBytes >= 0 && room.MemoryBytes < need {
+	if need := e.spec.Resized(nextSize(e)).MemoryBytes(); room.MemoryBytes >= 0 && room.MemoryBytes < need {
 		return publicError(fmt.Sprintf("the server has too little free memory: a rebuild needs %d MiB, for a second system beside the old one, and there are %d MiB",
 			need>>20, room.MemoryBytes>>20))
 	}
@@ -309,21 +317,24 @@ func (n *Node) roomForAnother(e *entry, size int64) error {
 // stage starts a sandbox from e's template that knows nothing yet: no
 // environment, no files, and its services wait. The caller has to discard it or
 // let e be replaced by it.
-func (n *Node) stage(ctx context.Context, e *entry) (*entry, error) {
+//
+// It has the size that e waits for. start is the runtime's Create, or stands in
+// for it.
+func (n *Node) stage(ctx context.Context, e *entry, start func(context.Context, runtime.Spec) (*runtime.Instance, error)) (*entry, error) {
 	next := n.newEntry(otherVM(e.id, e.vm()), e.policy)
 	next.proxy = e.proxy // its CA, credentials and counters go on
 	if err := n.startProxy(next); err != nil {
 		return nil, err
 	}
-	spec := e.spec
+	spec := e.spec.Resized(nextSize(e))
 	spec.ID, spec.Name = next.id, e.id
 	spec.Env, spec.HoldStart = nil, true
 	spec.EgressAddr = next.egressAddr
-	if _, err := n.cfg.Runtime.Create(ctx, spec); err != nil {
+	if _, err := start(ctx, spec); err != nil {
 		n.discard(next)
 		return nil, err
 	}
-	next.spec = spec
+	next.setSpec(spec)
 	sctx, cancel := context.WithTimeout(ctx, firstCallTimeout)
 	defer cancel()
 	st, err := next.guestCli.Status(sctx)
@@ -524,6 +535,12 @@ func (n *Node) introduce(ctx context.Context, e, next *entry) error {
 	if err := n.pullAuth(ctx, e, false); err != nil {
 		return err
 	}
+	return n.introduceWith(ctx, e, next)
+}
+
+// introduceWith is introduce with the sessions that e's guest had when it was
+// last asked.
+func (n *Node) introduceWith(ctx context.Context, e, next *entry) error {
 	next.auth, next.authOut = maps.Clone(e.auth), len(e.auth) > 0
 	if err := n.writeCACert(ctx, next); err != nil {
 		return err
@@ -543,12 +560,14 @@ func (n *Node) replaceBy(e, next *entry) {
 	e.vmID.Store(next.vm())
 	e.guestRT.CloseIdleConnections() // they lead to the old one
 	e.proxySrv, e.proxyLn, e.egressAddr = next.proxySrv, next.proxyLn, next.egressAddr
-	e.spec.ID, e.spec.Name, e.spec.EgressAddr = next.spec.ID, next.spec.Name, next.egressAddr
+	spec := e.spec.Resized(next.spec.Size())
+	spec.ID, spec.Name, spec.EgressAddr = next.spec.ID, next.spec.Name, next.egressAddr
+	e.setSpec(spec)
 	e.auth, e.authOut = next.auth, next.authOut
 	n.guestTold(e, nil)
 	next.guestRT.CloseIdleConnections()
 	n.discard(old)
-	n.log.Info("rebuilt", "sandbox", e.id, "template", e.spec.Template)
+	n.log.Info("rebuilt", "sandbox", e.id, "template", e.spec.Template, "vcpus", e.spec.VCPUs, "memory_mib", e.spec.MemoryMiB, "disk_mib", e.spec.DiskMiB)
 }
 
 // unlimited is a client for as much output as the guest has.

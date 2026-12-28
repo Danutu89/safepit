@@ -89,6 +89,10 @@ type Sandbox struct {
 	// Rebuild is the last rebuild, as long as the node remembers it. Only
 	// GET /v1/sandboxes/{id} and the call that starts one tell it.
 	Rebuild *Rebuild `json:"rebuild,omitempty"`
+	// Size is what it has, NextSize what it gets when it next starts from its
+	// disk. Told like Rebuild, by a node whose runtime can resize.
+	Size     *Size `json:"size,omitempty"`
+	NextSize *Size `json:"next_size,omitempty"`
 	IdleLimits
 }
 
@@ -105,6 +109,9 @@ var RebuildKeeps = []string{"/home", "/root", "/workspace", "/etc/ssh/dev-ssh"}
 
 // Rebuild is how the rebuild of a sandbox goes, or went.
 type Rebuild struct {
+	// Kind is RebuildResize for a restart in a new size, which keeps every
+	// file, and empty for a rebuild from the template.
+	Kind        string     `json:"kind,omitempty"`
 	State       string     `json:"state"`                  // RebuildRunning | RebuildDone | RebuildFailed
 	Step        string     `json:"step,omitempty"`         // what it does now, or where it failed
 	CopiedBytes int64      `json:"copied_bytes,omitempty"` // of the kept files, as a tar
@@ -501,6 +508,8 @@ type NodeSandbox struct {
 	// old to know them says nothing.
 	AgentAuth []string `json:"agent_auth,omitempty"`
 	Rebuild   *Rebuild `json:"rebuild,omitempty"`
+	Size      *Size    `json:"size,omitempty"`
+	NextSize  *Size    `json:"next_size,omitempty"`
 }
 
 // RegisterNodeRequest is sent by `sp join` (outbound) to the gateway.

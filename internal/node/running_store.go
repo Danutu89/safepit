@@ -323,7 +323,7 @@ func (n *Node) adoptOne(ctx context.Context, k runtime.Keeper, id string, r *run
 		}
 	}
 	e := n.newEntryWith(id, r.Egress, proxy)
-	e.spec = r.Spec
+	e.setSpec(r.Spec)
 	e.vmID.Store(r.Spec.ID)
 	e.idle = r.IdleLimits
 	e.auth = r.Auth // and the guest still has them

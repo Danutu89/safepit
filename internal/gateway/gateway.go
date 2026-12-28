@@ -285,6 +285,7 @@ func (s *Server) routes() {
 	m.Handle("POST /v1/sandboxes", s.authed(s.handleCreate))
 	m.Handle("GET /v1/sandboxes", s.authed(s.handleList))
 	m.Handle("GET /v1/sandboxes/{id}", s.authed(s.handleGet))
+	m.Handle("PATCH /v1/sandboxes/{id}", s.authed(s.handleResize))
 	m.Handle("DELETE /v1/sandboxes/{id}", s.authed(s.handleDelete))
 	m.Handle("POST /v1/sandboxes/{id}/pause", s.authed(s.lifecycle("pause")))
 	m.Handle("POST /v1/sandboxes/{id}/resume", s.authed(s.lifecycle("resume")))
@@ -581,9 +582,7 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
 		sb.State = ns.State // the node auto-pauses / hibernates on its own
 		s.cfg.Store.UpdateSandbox(r.Context(), sb)
 	}
-	out := toProto(sb)
-	out.Rebuild = ns.Rebuild
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, withNode(sb, ns))
 }
 
 // handleRebuild starts a rebuild on the sandbox's node, which goes on without
@@ -611,9 +610,7 @@ func (s *Server) handleRebuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.usage(r.Context(), sb, "rebuild")
-	out := toProto(sb)
-	out.Rebuild = ns.Rebuild
-	writeJSON(w, http.StatusAccepted, out)
+	writeJSON(w, http.StatusAccepted, withNode(sb, ns))
 }
 
 func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {

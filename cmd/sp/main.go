@@ -93,6 +93,8 @@ func main() {
 		err = cmdFirewall(os.Args[2:])
 	case "rebuild":
 		err = cmdRebuild(os.Args[2:])
+	case "resize":
+		err = cmdResize(os.Args[2:])
 	case "rm":
 		err = cmdRm(os.Args[2:])
 	case "run":
@@ -155,6 +157,7 @@ Usage:
   sp cp [-r] <src> <dst>         copy files to/from a sandbox (<id>:/path)
   sp firewall get|set <id>       show or change what a sandbox may reach
   sp rebuild [flags] <id>        give a sandbox the current image of its template, keeping its files
+  sp resize [flags] <id>         change the CPUs, memory or disk of a sandbox, keeping its files
   sp rm <id>...                  destroy sandboxes
   sp run [flags] -- <cmd...>     run a command in a throwaway local sandbox
   sp upgrade [--check] [version] replace this sp with the latest release or the given one

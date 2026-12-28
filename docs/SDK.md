@@ -138,6 +138,7 @@ Redirects are followed only on the same origin so the API key is never sent else
 | Background processes | `sandbox.listProcesses()`, `sandbox.killProcess(pid)` | `sandbox.list_processes()`, `sandbox.kill_process(pid)` |
 | Status / pause / resume / fork | `sandbox.status()`, `sandbox.pause()`, `sandbox.resume()`, `sandbox.fork(options)` | `sandbox.status()`, `sandbox.pause()`, `sandbox.resume()`, `sandbox.fork(metadata=...)` |
 | Wake before the first call | `sandbox.wake()` | `sandbox.wake()` |
+| [Change the size](#change-the-size) | `sandbox.resize(options)` | `sandbox.resize(...)` |
 | Egress policy | `sandbox.getEgress()`, `sandbox.setEgress(policy)`, `sandbox.patchEgress(patch)` | `sandbox.get_egress()`, `sandbox.set_egress(policy)`, `sandbox.patch_egress(...)` |
 | Single-sandbox MCP token | `sandbox.createMcpToken()` | `sandbox.create_mcp_token()` |
 | Preview URL | `sandbox.previewUrl(port)` | `sandbox.preview_url(port)` |
@@ -205,6 +206,24 @@ for event in model_stream:
 ```
 
 A wake is not activity: if no call follows, the sandbox pauses again after its usual idle time, and further wakes do nothing until a call comes. It needs the same key as `exec`, counts against the rate limit, and records no usage. See [API.md](API.md#wake).
+
+### Change the size
+
+`resize` changes the CPUs, memory or disk of a sandbox and keeps its files. It needs a server with Firecracker; others answer `409`.
+
+```ts
+await sandbox.resize({ diskMiB: 20480 }); // at once
+await sandbox.resize({ vcpus: 4, memoryMiB: 8192, restart: true }); // ends the programs, then waits
+console.log(sandbox.size); // { vcpus: 4, memoryMiB: 8192, diskMiB: 20480 }
+```
+
+```python
+sandbox.resize(disk_mib=20480)  # at once
+sandbox.resize(vcpus=4, memory_mib=8192, restart=True)  # ends the programs, then waits
+print(sandbox.info.size)  # SandboxSize(vcpus=4, memory_mib=8192, disk_mib=20480)
+```
+
+More disk is there at once. Without `restart`, the rest waits in `nextSize` / `info.next_size` for the next restart. With it, `resize` returns once the sandbox answers in its new size, and throws a `SafepitError` when the restart fails; the sandbox then has its old size and all of its files. `wait: false` / `wait=False` returns at once, and `rebuild` / `info.rebuild` of a later `get` tells how far it is. See [API.md](API.md#resize).
 
 ### Background processes, egress, secrets, and agent logins
 

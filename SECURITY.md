@@ -45,7 +45,7 @@ A valid vulnerability crosses one of these seven boundaries:
 
 **The `local` runtime has no isolation.** It runs commands directly as host processes for macOS and Linux development and CI, and shares the host network (`EgressHostAccess` is enabled). On macOS, processes that start a new session or process group can survive destroy. On Linux, `--runtime=auto` refuses to select `local`.
 
-**`--no-jailer` (`SAFEPIT_NO_JAILER=1`).** This flag turns off Firecracker's jailer (chroot, per-VM uid/gid, cgroup limits). A VMM breakout then runs as the node's user (root). Do not use it for untrusted code.
+**`--no-jailer` (`SAFEPIT_NO_JAILER=1`).** This flag turns off Firecracker's jailer (chroot, per-VM uid/gid, cgroup limits). A VMM breakout then runs as the node's user (root), and so do `e2fsck` and `resize2fs` when a sandbox's disk is made smaller: with the jailer they read that filesystem, which the sandbox wrote, as the jail's own user. Do not use it for untrusted code.
 
 **Shared address layout across template snapshots.** Sandboxes restored from the same template snapshot share kernel KASLR and the guest-agent's address layout. Hostname, environment, tokens, and random state are unique per sandbox. The VM is the boundary, not guest KASLR (see [Template snapshots](./docs/ARCHITECTURE.md#template-snapshots)).
 

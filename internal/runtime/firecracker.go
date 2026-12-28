@@ -735,6 +735,12 @@ func (f *Firecracker) Create(ctx context.Context, spec Spec) (*Instance, error) 
 // rootfs, start the VMM, configure it over the API (no network interface),
 // start the instance and wait until the guest-agent answers /healthz.
 func (f *Firecracker) boot(ctx context.Context, spec Spec, template bool) (*Instance, error) {
+	return f.bootOn(ctx, spec, template, nil)
+}
+
+// bootOn is boot with the disk that disk puts at the path it is given, instead
+// of a copy of the template's.
+func (f *Firecracker) bootOn(ctx context.Context, spec Spec, template bool, disk func(dst string) error) (*Instance, error) {
 	prepare := func(l fcLayout) error {
 		if f.KernelPath == "" {
 			return errors.New("runtime/firecracker: KernelPath is not configured")
@@ -743,10 +749,13 @@ func (f *Firecracker) boot(ctx context.Context, spec Spec, template bool) (*Inst
 			return errors.New("runtime/firecracker: TemplatesDir is not configured")
 		}
 		rootfs, rootfsDst := filepath.Join(f.TemplatesDir, templateName(spec), "rootfs.ext4"), l.hostPath("rootfs.ext4")
-		if _, err := os.Stat(rootfs); errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("runtime/firecracker: %w: %w", &NoTemplateError{templateName(spec)}, err)
+		if disk == nil {
+			disk = func(dst string) error { return cloneOrCopy(rootfs, dst) }
+			if _, err := os.Stat(rootfs); errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("runtime/firecracker: %w: %w", &NoTemplateError{templateName(spec)}, err)
+			}
 		}
-		if err := cloneOrCopy(rootfs, rootfsDst); err != nil {
+		if err := disk(rootfsDst); err != nil {
 			return fmt.Errorf("runtime/firecracker: rootfs copy: %w", err)
 		}
 		// Never cut the image: that would destroy its filesystem.

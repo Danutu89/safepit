@@ -102,9 +102,17 @@ func waitRebuild(ctx context.Context, base string, c *client.Client, sb proto.Sa
 				return errors.New("the server no longer knows of the rebuild (did its node restart?): see sp ls")
 			}
 		case r.State == proto.RebuildDone:
+			if r.Kind == proto.RebuildResize {
+				sayResized(sb)
+				return nil
+			}
 			fmt.Fprintf(cliErr, "%s is rebuilt, with %d MiB of its files\n", sanitizeCell(sb.ID), r.CopiedBytes>>20)
 			return nil
 		case r.State == proto.RebuildFailed:
+			if r.Kind == proto.RebuildResize {
+				return fmt.Errorf("the restart failed while %s: %s\nThe sandbox still has its old size and all of its files; its programs may have to be started again, except the template's services",
+					sanitizeCell(r.Step), sanitizeCell(r.Error))
+			}
 			return fmt.Errorf("the rebuild failed while %s: %s\nThe sandbox still has its old system and files; programs that were stopped have to be started again, except the template's services",
 				sanitizeCell(r.Step), sanitizeCell(r.Error))
 		default:

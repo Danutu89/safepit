@@ -194,6 +194,7 @@ func (s *Server) ControlHandler() http.Handler {
 	mux.HandleFunc("GET /v1/status", s.handleStatus)
 	mux.HandleFunc("POST /v1/system/sync", s.handleSystemSync)
 	mux.HandleFunc("POST /v1/system/trim", s.handleSystemTrim) // not activity: the node asks by itself
+	mux.HandleFunc("POST /v1/system/grow", s.handleSystemGrow)
 	mux.Handle("PUT /v1/env", s.active(http.HandlerFunc(s.handleSetEnv)))
 	mux.Handle("PUT /v1/ca", s.active(http.HandlerFunc(s.handleSetCA)))
 	// Not activity: the gateway and the node ask for these by themselves.

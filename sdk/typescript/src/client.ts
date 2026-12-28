@@ -31,8 +31,11 @@ import type {
   GuestStatus,
   McpToken,
   ProcessInfo,
+  RebuildInfo,
   RequestOptions,
+  ResizeOptions,
   SandboxData,
+  SandboxSize,
   SecretInfo,
   WriteResult,
 } from "./types.js";
@@ -144,7 +147,43 @@ function parseSandboxData(value: unknown): SandboxData {
     metadata: stringMap(obj["metadata"]),
     idlePauseSec: num(obj, "idle_pause_sec"),
     idleDeleteSec: num(obj, "idle_delete_sec"),
+    size: parseSize(obj["size"]),
+    nextSize: parseSize(obj["next_size"]),
+    rebuild: parseRebuild(obj["rebuild"]),
   };
+}
+
+function parseSize(value: unknown): SandboxSize | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  const obj = asRecord(value, "sandbox size");
+  return { vcpus: num(obj, "vcpus"), memoryMiB: num(obj, "memory_mib"), diskMiB: num(obj, "disk_mib") };
+}
+
+function parseRebuild(value: unknown): RebuildInfo | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  const obj = asRecord(value, "rebuild");
+  return { kind: str(obj, "kind"), state: str(obj, "state"), step: str(obj, "step"), error: str(obj, "error") };
+}
+
+function resizeBody(options: ResizeOptions): Record<string, unknown> {
+  const body: Record<string, unknown> = {};
+  if (options.vcpus !== undefined) {
+    body["vcpus"] = options.vcpus;
+  }
+  if (options.memoryMiB !== undefined) {
+    body["memory_mib"] = options.memoryMiB;
+  }
+  if (options.diskMiB !== undefined) {
+    body["disk_mib"] = options.diskMiB;
+  }
+  if (options.restart !== undefined) {
+    body["restart"] = options.restart;
+  }
+  return body;
 }
 
 function parseExecResult(value: unknown): ExecResult {
@@ -636,7 +675,7 @@ class Transport {
     return new ConnectionError(`${what}: ${this.hideKey(message)}`);
   }
 
-  private async delay(ms: number, signal?: AbortSignal): Promise<void> {
+  async delay(ms: number, signal?: AbortSignal): Promise<void> {
     if (ms <= 0) {
       if (signal?.aborted === true) {
         throw new AbortError("request aborted");
@@ -1042,6 +1081,9 @@ if (typeof (Symbol as { asyncDispose?: symbol }).asyncDispose !== "symbol") {
   }
 }
 
+// How often resize asks whether the restart is over.
+const RESIZE_POLL_MS = 500;
+
 export class Sandbox {
   private readonly transport: Transport;
   private data: SandboxData;
@@ -1112,6 +1154,18 @@ export class Sandbox {
 
   get metadata(): Record<string, string> {
     return this.data.metadata;
+  }
+
+  get size(): SandboxSize | null {
+    return this.data.size;
+  }
+
+  get nextSize(): SandboxSize | null {
+    return this.data.nextSize;
+  }
+
+  get rebuild(): RebuildInfo | null {
+    return this.data.rebuild;
   }
 
   private replaceData(data: unknown): void {
@@ -1285,6 +1339,41 @@ export class Sandbox {
       { signal: options.signal },
     );
     return new Sandbox(this.transport, parseSandboxData(data));
+  }
+
+  /**
+   * Changes the size of the sandbox and keeps its files. More disk is there at
+   * once. CPUs, memory and a smaller disk wait in `nextSize` for a restart;
+   * `restart: true` does it now, which ends the programs, and waits for its end.
+   * Throws a SafepitError when the restart fails: the sandbox then has its old
+   * size and all of its files. Only servers with Firecracker can do it; others
+   * answer 409.
+   */
+  async resize(options: ResizeOptions): Promise<Sandbox> {
+    const path = `/v1/sandboxes/${encodeId(this.id)}`;
+    this.replaceData(
+      await this.transport.requestJson(
+        "PATCH",
+        path,
+        { kind: "json", value: resizeBody(options) },
+        { signal: options.signal },
+      ),
+    );
+    if (options.restart !== true || options.wait === false) {
+      return this;
+    }
+    while (this.data.rebuild?.state === "running") {
+      await this.transport.delay(RESIZE_POLL_MS, options.signal);
+      this.replaceData(await this.transport.requestJson("GET", path, { kind: "none" }, { signal: options.signal }));
+    }
+    const { rebuild } = this.data;
+    if (rebuild === null) {
+      throw new SafepitError("the server no longer knows of the restart: did its node restart?");
+    }
+    if (rebuild.state !== "done") {
+      throw new SafepitError(`the restart failed while ${rebuild.step}: ${rebuild.error}`);
+    }
+    return this;
   }
 
   async setEgress(policy: EgressPolicy, options: RequestOptions = {}): Promise<void> {

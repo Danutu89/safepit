@@ -85,8 +85,8 @@ func (s *Server) listSandboxes(ctx context.Context, c caller) ([]store.Sandbox, 
 
 // The disk a create may ask for. Nothing is reserved on the node for it.
 const (
-	minDiskMiB = 128
-	maxDiskMiB = 1 << 20
+	minDiskMiB = proto.MinDiskMiB
+	maxDiskMiB = proto.MaxDiskMiB
 )
 
 // create starts a sandbox for c. The caller bounds ctx with createTimeout.

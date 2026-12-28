@@ -441,7 +441,7 @@ func (n *Node) adopt(id string, r *hibernateRecord) {
 		n.log.Warn("this node can't resume one of its hibernated sandboxes", "sandbox", id, "err", err)
 	}
 	e := n.newEntry(id, r.Egress)
-	e.spec = r.Spec
+	e.setSpec(r.Spec)
 	e.vmID.Store(r.Spec.ID)
 	e.manifest = r.Manifest
 	e.recorded = true

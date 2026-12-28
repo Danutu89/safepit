@@ -17,4 +17,6 @@ func applySystemSync(proto.SyncRequest) (proto.SyncResponse, error) {
 	return proto.SyncResponse{}, errSystemSyncUnsupported
 }
 
+func growRootfsTo(context.Context, int64) error { return errSystemSyncUnsupported }
+
 func trimFS(context.Context, string) (proto.TrimResponse, error) { return proto.TrimResponse{}, nil }

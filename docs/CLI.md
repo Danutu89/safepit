@@ -26,6 +26,7 @@ Every remote command also accepts `--url URL` to target a different gateway for 
 | `sp agent login \| ls \| logout` | Manage coding agent subscription logins |
 | `sp cp [-r] <src> <dst>` | Copy files or directories to or from a sandbox |
 | `sp firewall get \| set <id>` | View or change which sites a running sandbox can reach |
+| `sp resize [flags] <id>` | Change the CPUs, memory or disk of a sandbox, keeping its files |
 | `sp rm <id>...` | Delete one or more sandboxes |
 | `sp run [flags] -- <cmd...>` | Run a command in a throwaway local sandbox |
 | `sp upgrade [--check] [version]` | Replace `sp` with a newer release (`sp update` alias) |
@@ -196,6 +197,8 @@ Good to know:
 - On gVisor, limits are enforced by cgroups (memory adds 64 MiB for gVisor, `nproc` may show host CPUs, and there is no swap). Exceeding memory kills the whole sandbox and wipes its files. Later calls return `410` (`it ran out of memory (<size> MiB)`), and `sp ls` marks it `lost`.
 - `--disk` caps how much the sandbox can write. On Firecracker, the template image counts toward that limit and cannot shrink below the image's size.
 - Disk space is not pre-reserved on the host. On Firecracker, the space of deleted files goes back to the host within about an hour, and before an idle sandbox pauses ([details](ARCHITECTURE.md#giving-disk-space-back)).
+
+[`sp resize`](#sp-resize) changes the size of a sandbox that exists.
 
 ### Variables and secrets
 
@@ -502,6 +505,33 @@ Good to know:
 - For a while the server has both systems. It refuses a rebuild without free memory for a second sandbox of this size, or without disk space for a second copy of the files and 4 GiB to spare.
 - Ctrl-C stops the waiting, not the rebuild. Meanwhile other calls to the sandbox get `409`; `sp rm` works and ends it.
 - It needs Firecracker or gVisor, and an image whose guest agent is as new as this command.
+
+## `sp resize`
+
+Changes the size of a sandbox and keeps all of its files.
+
+```sh
+$ sp resize --disk 20G sbogxun5daad4rcird
+sbogxun5daad4rcird has 2 vCPUs, 2048 MiB of memory, 20480 MiB of disk
+$ sp resize --vcpus 4 --memory 8G --restart sbogxun5daad4rcird
+stopping the programs...
+starting on the same disk...
+sbogxun5daad4rcird has 4 vCPUs, 8192 MiB of memory, 20480 MiB of disk
+```
+
+| Flag | What it does |
+| --- | --- |
+| `--vcpus N`, `--memory SIZE`, `--disk SIZE` | The new size; what you leave out stays |
+| `--restart` | End the programs and start the sandbox in its new size now |
+| `--no-wait` | With `--restart`: return once it has started |
+
+Good to know:
+
+- More disk is there at once, while programs run. CPUs, memory and a smaller disk wait for a restart: `sp resize --restart <id>` or [`sp rebuild`](#sp-rebuild). Waking from a pause is not one.
+- A restart keeps the whole disk, also installed packages. The template's services start again after it; other programs do not. If it fails, the sandbox goes on with its old size and files.
+- The disk can't get smaller than its files, plus a tenth and 256 MiB. The server needs `e2fsck` and `resize2fs` for it (the package `e2fsprogs`, which Debian and Ubuntu have).
+- A sandbox can't get more than its server has: CPUs, memory or disk. For a while a restart needs free memory for a second sandbox and disk for a copy of the files, as a rebuild does.
+- It needs Firecracker.
 
 ## `sp rm`
 

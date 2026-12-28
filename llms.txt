@@ -39,6 +39,7 @@ Remote commands read `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPI
 - `sp firewall get <id> | set [--allow HOSTS|--preset NAME|--add HOSTS|--remove HOSTS] <id>` — inspect or update egress allowlist live without restart.
 - `sp agent login <claude|codex|opencode|agy> [--setup-token|--port-forward] | ls | logout <agent> [--force]`
 - `sp rebuild [--keep PATH] <id>` — give a sandbox the current image of its template; its files in `/home`, `/root` and `/workspace` stay.
+- `sp resize [--vcpus N] [--memory SIZE] [--disk SIZE] [--restart] [--no-wait] <id>` — Firecracker only, keeps all files. More disk is there at once; CPUs, memory and a smaller disk wait for `--restart` or `sp rebuild`.
 - `sp rm <id>...` — destroy sandboxes.
 - `sp run [flags] -- <cmd...>` — one-shot throwaway sandbox on the local runtime (no server, no isolation).
 - `sp upgrade [--check] [version]` (alias `sp update`) — replace this `sp` binary from GitHub Releases or `SAFEPIT_DOWNLOAD_URL` (SHA-256 verified, atomic; refuses systemd server binaries).
@@ -56,7 +57,7 @@ Stateless Streamable HTTP (protocol `2026-07-28`, backward-compatible with `2025
 
 All routes require `Authorization: Bearer <api-key>` (except `GET /healthz`):
 
-- Sandboxes: `POST/GET /v1/sandboxes`, `GET/DELETE /v1/sandboxes/{id}`, `POST /v1/sandboxes/{id}/{pause|resume|fork}`, `GET/PUT/PATCH /v1/sandboxes/{id}/egress`, `GET /v1/sandboxes/{id}/preview/{port}`, `POST /v1/sandboxes/{id}/mcp-token`
+- Sandboxes: `POST/GET /v1/sandboxes`, `GET/PATCH/DELETE /v1/sandboxes/{id}` (`PATCH`: `vcpus`, `memory_mib`, `disk_mib`, `restart`), `POST /v1/sandboxes/{id}/{pause|resume|fork}`, `GET/PUT/PATCH /v1/sandboxes/{id}/egress`, `GET /v1/sandboxes/{id}/preview/{port}`, `POST /v1/sandboxes/{id}/mcp-token`
 - Execution and terminal: `POST /v1/sandboxes/{id}/exec` (JSON or `Accept: text/event-stream` SSE), `GET /v1/sandboxes/{id}/pty` (WebSocket), `GET /v1/sandboxes/{id}/tunnel/{port}` (WebSocket TCP tunnel, half-close per direction), `GET /v1/sandboxes/{id}/status`, `GET /v1/sandboxes/{id}/procs`, `POST /v1/sandboxes/{id}/procs/{pid}/kill`
 - Files: `GET/PUT/DELETE /v1/sandboxes/{id}/files`, `GET /v1/sandboxes/{id}/files/list`
 - Metadata: `GET /v1/secrets` (names/bindings only, never values), `GET /v1/auth-profiles`, `PUT/DELETE /v1/auth-profiles/{agent}`, `POST /v1/auth-profiles/{agent}/{login-sandbox|commit}`

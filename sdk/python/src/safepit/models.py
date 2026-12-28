@@ -276,6 +276,55 @@ class MCPToken:
 
 
 @dataclass(frozen=True)
+class SandboxSize:
+    """What a sandbox has, or gets at its next restart."""
+
+    vcpus: int
+    memory_mib: int
+    disk_mib: int
+
+    @classmethod
+    def from_json(cls, data: object) -> "Optional[SandboxSize]":
+        if data is None:
+            return None
+        obj = _object(data, "sandbox size")
+        return cls(vcpus=_int(obj, "vcpus"), memory_mib=_int(obj, "memory_mib"), disk_mib=_int(obj, "disk_mib"))
+
+
+@dataclass(frozen=True)
+class RebuildInfo:
+    """A rebuild of a sandbox, or its restart in another size (``Sandbox.resize``)."""
+
+    #: ``resize`` for a restart that keeps every file; empty for a rebuild.
+    kind: str
+    #: ``running``, ``done`` or ``failed``; after ``failed`` the sandbox is as before.
+    state: str
+    #: What it does now, or where it failed.
+    step: str = ""
+    #: Why it failed.
+    error: str = ""
+
+    @classmethod
+    def from_json(cls, data: object) -> "Optional[RebuildInfo]":
+        if data is None:
+            return None
+        obj = _object(data, "rebuild")
+        return cls(
+            kind=_str(obj, "kind"), state=_str(obj, "state"), step=_str(obj, "step"), error=_str(obj, "error")
+        )
+
+
+def resize_to_wire(
+    vcpus: Optional[int], memory_mib: Optional[int], disk_mib: Optional[int], restart: bool
+) -> dict[str, object]:
+    given = {"vcpus": vcpus, "memory_mib": memory_mib, "disk_mib": disk_mib}
+    out: dict[str, object] = {key: value for key, value in given.items() if value is not None}
+    if restart:
+        out["restart"] = True
+    return out
+
+
+@dataclass(frozen=True)
 class SandboxInfo:
     id: str
     template: str
@@ -298,6 +347,12 @@ class SandboxInfo:
     state_reason: str = ""
     #: The coding agents it was started signed in to.
     agent_auth: List[str] = field(default_factory=list)
+    #: None where the runtime can't change it, or in a list.
+    size: Optional[SandboxSize] = None
+    #: The size that it gets at its next restart; None when that changes nothing.
+    next_size: Optional[SandboxSize] = None
+    #: The last rebuild or restart in another size, while its node remembers it.
+    rebuild: Optional[RebuildInfo] = None
 
     @classmethod
     def from_json(cls, data: object) -> "SandboxInfo":
@@ -320,6 +375,9 @@ class SandboxInfo:
             idle_delete_sec=_int(obj, "idle_delete_sec"),
             state_reason=_str(obj, "state_reason"),
             agent_auth=_str_list(obj.get("agent_auth")),
+            size=SandboxSize.from_json(obj.get("size")),
+            next_size=SandboxSize.from_json(obj.get("next_size")),
+            rebuild=RebuildInfo.from_json(obj.get("rebuild")),
         )
 
 

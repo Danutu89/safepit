@@ -59,6 +59,7 @@ from .models import (
     egress_patch_to_wire,
     egress_to_wire,
     no_constant,
+    resize_to_wire,
     whole_text,
 )
 from .sse import SSEParser
@@ -408,6 +409,19 @@ def _sandbox_path(sandbox_id: str, suffix: str = "") -> str:
     if sandbox_id in ("", ".", "..") or any("\ud800" <= char <= "\udfff" for char in sandbox_id):
         raise SafepitError(f"invalid sandbox id {sandbox_id!r}")
     return f"/v1/sandboxes/{quote(sandbox_id, safe='')}{suffix}"
+
+
+#: Seconds between two questions whether a restart is over.
+_RESIZE_POLL = 0.5
+
+
+def _restarted(info: SandboxInfo) -> bool:
+    """Whether the restart of a resize is over; raises when it failed."""
+    if info.rebuild is None:
+        raise SafepitError("the server no longer knows of the restart: did its node restart?")
+    if info.rebuild.state == "failed":
+        raise SafepitError(f"the restart failed while {info.rebuild.step}: {info.rebuild.error}")
+    return info.rebuild.state != "running"
 
 
 def _secrets(payload: object) -> List[SecretInfo]:
@@ -1315,6 +1329,34 @@ class Sandbox:
         )
         return Sandbox(self._client, SandboxInfo.from_json(payload))
 
+    def resize(
+        self,
+        *,
+        vcpus: Optional[int] = None,
+        memory_mib: Optional[int] = None,
+        disk_mib: Optional[int] = None,
+        restart: bool = False,
+        wait: bool = True,
+        timeout: Optional[float] = None,
+    ) -> "Sandbox":
+        """Change the size of the sandbox and keep its files.
+
+        More disk is there at once. CPUs, memory and a smaller disk wait in
+        ``info.next_size`` for a restart; ``restart=True`` does it now, which
+        ends the programs, and waits for its end unless ``wait`` is False.
+        ``timeout`` is for each request, not for the whole restart. Raises
+        SafepitError when the restart fails: the sandbox then has its old size
+        and all of its files. Only servers with Firecracker can do it; others
+        answer 409.
+        """
+        path = _sandbox_path(self.id)
+        body = resize_to_wire(vcpus, memory_mib, disk_mib, restart)
+        self._replace(self._client._request_json_sync("PATCH", path, json_body=body, timeout=timeout))
+        while restart and wait and not _restarted(self._info):
+            time.sleep(_RESIZE_POLL)
+            self._replace(self._client._request_json_sync("GET", path, timeout=timeout))
+        return self
+
     def set_egress(
         self, policy: EgressPolicyInput, *, timeout: Optional[float] = None
     ) -> None:
@@ -1602,6 +1644,34 @@ class AsyncSandbox:
             "POST", _sandbox_path(self.id, "/fork"), json_body=body, timeout=timeout
         )
         return AsyncSandbox(self._client, SandboxInfo.from_json(payload))
+
+    async def resize(
+        self,
+        *,
+        vcpus: Optional[int] = None,
+        memory_mib: Optional[int] = None,
+        disk_mib: Optional[int] = None,
+        restart: bool = False,
+        wait: bool = True,
+        timeout: Optional[float] = None,
+    ) -> "AsyncSandbox":
+        """Change the size of the sandbox and keep its files.
+
+        More disk is there at once. CPUs, memory and a smaller disk wait in
+        ``info.next_size`` for a restart; ``restart=True`` does it now, which
+        ends the programs, and waits for its end unless ``wait`` is False.
+        ``timeout`` is for each request, not for the whole restart. Raises
+        SafepitError when the restart fails: the sandbox then has its old size
+        and all of its files. Only servers with Firecracker can do it; others
+        answer 409.
+        """
+        path = _sandbox_path(self.id)
+        body = resize_to_wire(vcpus, memory_mib, disk_mib, restart)
+        self._replace(await self._client._request_json_async("PATCH", path, json_body=body, timeout=timeout))
+        while restart and wait and not _restarted(self._info):
+            await asyncio.sleep(_RESIZE_POLL)
+            self._replace(await self._client._request_json_async("GET", path, timeout=timeout))
+        return self
 
     async def set_egress(
         self, policy: EgressPolicyInput, *, timeout: Optional[float] = None

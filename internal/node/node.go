@@ -139,7 +139,8 @@ type entry struct {
 
 	id         string
 	vmID       atomic.Value // string; see vm
-	spec       runtime.Spec
+	spec       runtime.Spec // changed only by setSpec, but for its addresses
+	sizes      atomic.Pointer[sizes]
 	policy     *proto.EgressPolicy
 	idle       proto.IdleLimits
 	state      stateVar
@@ -524,7 +525,7 @@ func (n *Node) Create(ctx context.Context, req proto.NodeCreateRequest) (*proto.
 		return nil, err
 	}
 	env := withPolicyEnv(maps.Clone(req.Env), e.policy)
-	e.spec = runtime.Spec{
+	e.setSpec(runtime.Spec{
 		ID:         req.ID,
 		Template:   req.Template,
 		Env:        env,
@@ -533,7 +534,7 @@ func (n *Node) Create(ctx context.Context, req proto.NodeCreateRequest) (*proto.
 		DiskMiB:    req.DiskMiB,
 		EgressAddr: e.egressAddr,
 		AgentAuth:  len(e.auth) > 0,
-	}
+	})
 	spec := e.spec
 	if interceptEnabled(e.policy) {
 		spec.CACert = e.proxy.CACertPEM()
@@ -552,6 +553,7 @@ func (n *Node) Create(ctx context.Context, req proto.NodeCreateRequest) (*proto.
 		}
 		n.guestTold(e, n.writeCACert(ctx, e))
 	}
+	n.measureDisk(e)
 	actx, cancel := context.WithTimeout(ctx, firstCallTimeout)
 	defer cancel()
 	if err := n.pushAuth(actx, e); err != nil {
@@ -719,7 +721,7 @@ func (n *Node) free(e *entry) {
 
 func (n *Node) view(e *entry) *proto.NodeSandbox {
 	in, out := e.proxy.Bytes()
-	return &proto.NodeSandbox{
+	v := &proto.NodeSandbox{
 		ID:             e.id,
 		State:          e.state.get(),
 		Runtime:        n.cfg.Runtime.Name(),
@@ -728,6 +730,12 @@ func (n *Node) view(e *entry) *proto.NodeSandbox {
 		EgressBytesOut: e.egressOut + out,
 		Rebuild:        e.rebuilds.Load().view(),
 	}
+	if _, ok := n.cfg.Runtime.(runtime.Resizer); ok {
+		if s := e.sizes.Load(); s != nil {
+			v.Size, v.NextSize = &s.now, s.next
+		}
+	}
+	return v
 }
 
 // Get returns a sandbox's state.
@@ -989,6 +997,7 @@ func (n *Node) ForkAs(ctx context.Context, id string, req proto.NodeForkRequest)
 	defer e.op.Unlock()
 	defer n.free(e)
 	spec := src.spec
+	spec.Next = nil // the copy is as big as its source is
 	m := src.manifest
 	forker, direct := n.cfg.Runtime.(runtime.Forker)
 	direct = direct && m == nil
@@ -1011,7 +1020,7 @@ func (n *Node) ForkAs(ctx context.Context, id string, req proto.NodeForkRequest)
 	spec.ID, spec.Name = newID, ""
 	spec.Env = withPolicyEnv(maps.Clone(spec.Env), e.policy)
 	spec.EgressAddr = e.egressAddr
-	e.spec = spec
+	e.setSpec(spec)
 	if direct {
 		_, err = forker.Fork(ctx, src.vm(), spec, func() {
 			src.guestRT.CloseIdleConnections() // as in snapshotFor
@@ -1162,7 +1171,7 @@ func (n *Node) RestoreSnapshot(ctx context.Context, req proto.NodeRestoreRequest
 		DiskMiB:    req.DiskMiB,
 		EgressAddr: e.egressAddr,
 	}
-	e.spec = spec
+	e.setSpec(spec)
 	if _, err := n.cfg.Runtime.Restore(ctx, spec, n.cfg.Snapshots, m); err != nil {
 		n.abandon(ctx, e)
 		return fail(err)
@@ -1202,7 +1211,8 @@ func (n *Node) SetEgress(id string, p proto.EgressPolicy) error {
 			n.log.Warn("the sandbox will not outlive a restart of its node", "sandbox", e.id, "err", err)
 		}
 	}
-	e.policy, e.spec = &p, spec
+	e.policy = &p
+	e.setSpec(spec)
 	e.proxy.SetPolicy(p)
 	if p.Intercepts() {
 		if e.state.get() == proto.StateRunning {
@@ -1642,6 +1652,7 @@ func (n *Node) Handler() http.Handler {
 		s, err := n.Rebuild(r.PathValue("id"), req)
 		n.reply(w, r, s, err)
 	})
+	mux.HandleFunc("PATCH /internal/v1/sandboxes/{id}", n.handleResize)
 	mux.HandleFunc("POST /internal/v1/sandboxes/restore", func(w http.ResponseWriter, r *http.Request) {
 		var req proto.NodeRestoreRequest
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
@@ -1855,6 +1866,7 @@ func (n *Node) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
 	var noTemplate *runtime.NoTemplateError
 	var gone *goneError
 	var badKeep *keepError
+	var badSize *sizeError
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, v)
@@ -1862,8 +1874,10 @@ func (n *Node) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
 		writeErr(w, http.StatusGone, gone)
 	case errors.Is(err, runtime.ErrNotFound):
 		writeErr(w, http.StatusNotFound, err)
-	case errors.Is(err, errRebuilding), errors.Is(err, errNoRebuild):
+	case errors.Is(err, errRebuilding), errors.Is(err, errNoRebuild), errors.Is(err, errNoResize):
 		writeErr(w, http.StatusConflict, err)
+	case errors.As(err, &badSize):
+		writeErr(w, http.StatusBadRequest, badSize)
 	case errors.As(err, &badKeep):
 		writeErr(w, http.StatusBadRequest, badKeep)
 	case errors.Is(err, runtime.ErrNotImplemented):

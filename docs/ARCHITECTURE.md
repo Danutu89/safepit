@@ -388,6 +388,21 @@ The gateway needs no change: adopted sandboxes are in the node's first register,
 
 A failure in any step before the last destroys the new one and starts the template's services in the old one again. The disk is checked again while files are copied. The gateway's record does not change, and hibernation records hold the runtime ID. A node restart ends a rebuild together with the running sandbox.
 
+### Resize
+
+`PATCH /v1/sandboxes/{id}` changes the size of a Firecracker sandbox (`internal/node/resize.go`, `internal/runtime/resize.go`).
+
+**More disk**, while the VM runs: the node makes the disk file longer, tells Firecracker with `PATCH /drives/rootfs`, and asks the guest agent to grow the mounted ext4 with the ioctl of `resize2fs` (`POST /v1/system/grow`).
+
+**CPUs, memory and a smaller disk** need a new VM, since a memory snapshot fixes them. The node keeps the size that waits (`Spec.Next`) in the sandbox's record until a restart or a rebuild. A restart goes like a rebuild, but from the sandbox's own disk:
+
+1. Wake the sandbox, measure its files, and refuse a disk too small for them or a machine without room for a second VM.
+2. Stop its programs, sync its disk and pause it.
+3. Copy the disk for a second VM under the other runtime ID. For a smaller disk, run `e2fsck` and `resize2fs` on the copy, as the unprivileged user of the new VM's jail: the sandbox wrote that filesystem.
+4. Boot the second VM, give it the CA, agent sessions and environment, and destroy the old one.
+
+A failure before the last step wakes the old VM, which has its disk untouched.
+
 ### Cross-node fork
 
 Nodes report `cpu_template` (Firecracker template or exact CPU model; empty for other runtimes) and `snapshots_shared` (`true` for S3) on register and every heartbeat (`store.Node`).

@@ -15,6 +15,9 @@ import (
 type Room struct {
 	DiskBytes   int64 // where the disks of the sandboxes are
 	MemoryBytes int64 // -1 when not known
+
+	// What the machine has in all; 0 when not known.
+	TotalDisk, TotalMemory int64
 }
 
 // Roomer is implemented by runtimes whose sandboxes share the machine's disk
@@ -41,16 +44,22 @@ func roomIn(dir string) (Room, error) {
 	if err := unix.Statfs(dir, &st); err != nil {
 		return Room{}, fmt.Errorf("runtime: free space of %s: %w", dir, err)
 	}
-	return Room{DiskBytes: int64(st.Bavail) * int64(st.Bsize), MemoryBytes: availableMemory("/proc/meminfo")}, nil
+	return Room{
+		DiskBytes: int64(st.Bavail) * int64(st.Bsize), MemoryBytes: availableMemory("/proc/meminfo"),
+		TotalDisk: int64(st.Blocks) * int64(st.Bsize), TotalMemory: max(meminfoBytes("/proc/meminfo", "MemTotal:"), 0),
+	}, nil
 }
 
-func availableMemory(meminfo string) int64 {
+func availableMemory(meminfo string) int64 { return meminfoBytes(meminfo, "MemAvailable:") }
+
+// meminfoBytes is a line of /proc/meminfo in bytes, or -1.
+func meminfoBytes(meminfo, name string) int64 {
 	b, err := os.ReadFile(meminfo)
 	if err != nil {
 		return -1
 	}
 	for line := range strings.Lines(string(b)) {
-		if f := strings.Fields(line); len(f) == 3 && f[0] == "MemAvailable:" && f[2] == "kB" {
+		if f := strings.Fields(line); len(f) == 3 && f[0] == name && f[2] == "kB" {
 			if kb, err := strconv.ParseInt(f[1], 10, 64); err == nil {
 				return kb << 10
 			}

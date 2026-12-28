@@ -19,6 +19,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/snapshot"
 )
 
@@ -75,6 +76,9 @@ type Spec struct {
 	// HoldStart: Create leaves the services of the template for the node's
 	// first PUT /v1/env after it.
 	HoldStart bool `json:"-"`
+	// Next is the size the node gives the sandbox when it next starts from its
+	// disk. It is only kept here, for the records; a runtime ignores it.
+	Next *proto.Size `json:",omitempty"`
 }
 
 func (s Spec) guestName() string { return cmp.Or(s.Name, s.ID) }
