@@ -105,6 +105,7 @@ type Firecracker struct {
 
 	warm     fcWarm
 	restores restoreGate
+	pins     vmmPins
 	ready    fcReady
 	// names has the VM of each sandbox that was made from a ready one (vmName).
 	names sync.Map
@@ -707,6 +708,7 @@ func (f *Firecracker) launch(ctx context.Context, spec Spec, prepare func(fcLayo
 	if err := waitAPIReady(ctx, l.apiSock, fcAPITimeout); err != nil {
 		return fail(err)
 	}
+	f.pinVMM(spec.ID, proc) // before it has vCPUs
 	api := newFCClient(l.apiSock)
 	inst.proc = proc
 	if p, ok := proc.(interface{ consoleIno() uint64 }); ok {

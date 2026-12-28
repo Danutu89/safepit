@@ -474,7 +474,7 @@ What `sp doctor` checks:
 
 ### Firecracker prerequisites
 
-1. Linux with `/dev/kvm`. On a Proxmox guest, turn on nested virtualization and expose `vmx` or `svm`.
+1. Linux with `/dev/kvm`. On a Proxmox guest, turn on nested virtualization and expose `vmx` or `svm`. On EC2, prefer a bare metal instance: with nested virtualization each sandbox runs on one CPU ([why](ARCHITECTURE.md#ec2-with-nested-virtualization)).
 2. Firecracker v1.16+ and its matching `jailer` in `PATH`:
 
 ```bash

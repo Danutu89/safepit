@@ -571,6 +571,14 @@ Safepit's initial cluster target is k3s inside Proxmox VMs, running Firecracker 
 
 Enable nested virtualization on the Proxmox host (`kvm_intel nested=1` or `kvm_amd nested=1`) and expose `vmx` or `svm` to the k3s VMs.
 
+### EC2 with nested virtualization
+
+On an EC2 instance that is itself a VM, a vCPU that moves to another CPU can make that CPU refuse to enter any VM for up to a second (`KVM_EXIT_FAIL_ENTRY`, reason 7). Firecracker then exits, and the sandbox is `lost` with the reason `it stopped by itself`. The fault is in the hypervisor under the instance ([report](https://github.com/actions/runner-images/issues/15441)).
+
+A node that finds itself there keeps each Firecracker process on one CPU, the next in turn, from before it has vCPUs (`internal/runtime/pinvmm.go`), and logs a warning when it starts. **A sandbox with several vCPUs then has at most one CPU to run on.** Use a bare metal instance, where nothing is pinned, for sandboxes that need more.
+
+🟡 Measured on GitHub's EC2 runners (`m8id.xlarge`), 16 sandboxes at a time: 54 of 4,708 were lost without this and none of 3,775 with it. It is not a full cure: once, entries were still refused, and three restores failed and booted instead. On GitHub's Azure runners none of 10,128 were lost, without pinning.
+
 ## Storage and interfaces
 
 Host-specific code sits behind three interfaces, each with a local development implementation:

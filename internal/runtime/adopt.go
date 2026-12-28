@@ -287,6 +287,7 @@ func (f *Firecracker) Adopt(ctx context.Context, spec Spec, k *Kept) (paused boo
 	}
 	f.insts[spec.ID] = in
 	f.mu.Unlock()
+	f.pinVMM(spec.ID, proc) // the node before may not have done it
 	return paused, nil
 }
 
