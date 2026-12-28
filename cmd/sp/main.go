@@ -36,10 +36,12 @@ var version = buildversion.Version
 
 func main() {
 	if len(os.Args) < 2 {
-		usage()
+		usage(os.Stderr)
 		os.Exit(2)
 	}
+	os.Args = helpArgs(os.Args)
 	var err error
+	var code int // of the command that ran; with err, 1 if it is 0
 	switch os.Args[1] {
 	case "server":
 		err = cmdServer(os.Args[2:])
@@ -71,18 +73,20 @@ func main() {
 		err = cmdCreate(os.Args[2:])
 	case "ls":
 		err = cmdLs(os.Args[2:])
+	case "status":
+		err = cmdStatus(os.Args[2:])
+	case "logs":
+		code, err = cmdJobs(append([]string{"logs"}, os.Args[2:]...))
+	case "preview":
+		err = cmdPreview(os.Args[2:])
+	case "templates":
+		err = cmdTemplates(os.Args[2:])
+	case "whoami":
+		err = cmdWhoami(os.Args[2:])
 	case "exec":
-		var code int
 		code, err = cmdExec(os.Args[2:])
-		if err == nil && code != 0 {
-			os.Exit(code)
-		}
 	case "shell":
-		var code int
 		code, err = cmdShell(os.Args[2:])
-		if err == nil && code != 0 {
-			os.Exit(code)
-		}
 	case "desktop":
 		err = cmdDesktop(os.Args[2:])
 	case "tunnel":
@@ -112,35 +116,29 @@ func main() {
 	case "resize":
 		err = cmdResize(os.Args[2:])
 	case "jobs":
-		var code int
 		code, err = cmdJobs(os.Args[2:])
-		if err == nil && code != 0 {
-			os.Exit(code)
-		}
 	case "skills":
 		err = cmdSkills(os.Args[2:])
 	case "rm":
 		err = cmdRm(os.Args[2:])
 	case "run":
-		var code int
 		code, err = cmdRun(os.Args[2:])
-		if err == nil {
-			os.Exit(code)
-		}
 	case "upgrade", "update":
 		err = cmdUpgrade(os.Args[2:])
 	case "version", "--version", "-v":
 		fmt.Println("safepit", version)
-	case "help", "-h", "--help":
-		usage()
+	case "help", "-h", "-help", "--help":
+		usage(os.Stdout)
 	default:
-		fmt.Fprintf(os.Stderr, "sp: unknown command %q\n\n", os.Args[1])
-		usage()
+		fmt.Fprint(os.Stderr, unknownCommand(os.Args[1]))
 		os.Exit(2)
 	}
 	if err != nil {
 		printError(os.Stderr, err)
-		os.Exit(1)
+		code = max(code, 1)
+	}
+	if code != 0 {
+		os.Exit(code)
 	}
 }
 
@@ -152,54 +150,6 @@ func printError(w io.Writer, err error) {
 		lines[i] = sanitizeCell(l)
 	}
 	fmt.Fprintln(w, "sp:", strings.Join(lines, "\n"))
-}
-
-func usage() {
-	fmt.Fprint(os.Stderr, `Safepit - sandboxes for AI agents
-
-Usage:
-  sp server [flags]              run gateway + node (or one role with --role)
-  sp join <gateway-url>          add this machine as a node (join token in SAFEPIT_JOIN_TOKEN)
-  sp key create|ls|set|revoke    manage API keys and their limits in the local store
-  sp secret set|ls|rm            manage the secrets that sandboxes use without seeing them
-  sp token create|ls|revoke      manage join tokens in the local store
-  sp node ls|rotate|revoke       manage node tokens in the local store
-  sp node stop-sandboxes         stop the VMs a stopped node left running
-  sp snapshots prune-images      remove unused template images from an S3 snapshot store
-  sp doctor [flags]              check this host for a production runtime
-  sp connect <user@server>       link this computer to your server: key and SSH, once
-  sp code [flags]                create a sandbox for Claude Code, Codex and editors over SSH
-  sp login [--url URL]           save and check an API key
-  sp agent login|ls|logout       log in to coding agents with a subscription
-  sp create [flags]              create a sandbox (prints its id)
-  sp ls [--meta K=V] [-q]        list your sandboxes
-  sp exec [flags] <id> -- <cmd>  run a command in a sandbox (-it: in a terminal)
-  sp history <id> [--json]       list what ran in a sandbox through exec
-  sp output <id> [exec-id]       show what a command of the history printed
-  sp shell [flags] <id>          open a shell in a sandbox
-  sp desktop [flags] <id>        start the desktop of a sandbox and print its link (--stream: one to share)
-  sp desktop screenshot <id>     take a picture of the desktop of a sandbox
-  sp tunnel [flags] <id> <port>  connect stdin/stdout to a port of a sandbox (an ssh ProxyCommand)
-  sp ssh-config [--install]      make <id>.safepit an SSH host (ssh, VS Code, Cursor, Zed)
-  sp cp [-r] <src> <dst>         copy files to/from a sandbox (<id>:/path)
-  sp firewall get|set <id>       show or change what a sandbox may reach
-  sp pause|resume <id>           stop a sandbox until you resume it, and resume it
-  sp webhook create|ls|...       be told over HTTPS what happens to your sandboxes
-  sp fork [--count N] <id>       copy a sandbox, with its memory, one or more times
-  sp snapshot save|ls|rm|files   keep a sandbox under a name, to start others from
-  sp snapshot import <image>     make a snapshot out of a Docker image
-  sp restore <id> --snapshot N   put a snapshot in the place of what a sandbox has
-  sp rebuild [flags] <id>        give a sandbox the current image of its template, keeping its files
-  sp resize [flags] <id>         change the CPUs, memory or disk of a sandbox, keeping its files
-  sp jobs ls|logs|wait|kill <id> follow and end what sp exec --background started
-  sp rm <id>...                  destroy sandboxes
-  sp run [flags] -- <cmd...>     run a command in a throwaway local sandbox
-  sp skills install [-y]         teach the coding agents on this computer to use Safepit
-  sp upgrade [--check] [version] replace this sp with the latest release or the given one
-  sp version
-
-Run "sp <command> -h" for flags.
-`)
 }
 
 func defaultDataDir() string {
@@ -333,7 +283,7 @@ func cmdServer(args []string) error {
 	hideEnv(fs, "gateway-url", "SAFEPIT_GATEWAY_URL")
 	c.advertise = fs.String("advertise-url", os.Getenv("SAFEPIT_ADVERTISE_URL"), "role=node: URL the gateway dials (direct mode)")
 	hideEnv(fs, "advertise-url", "SAFEPIT_ADVERTISE_URL")
-	fs.Parse(args)
+	parseFlags(fs, args)
 	if err := noMoreArgs(fs, fs.Args()); err != nil {
 		return err
 	}

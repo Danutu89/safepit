@@ -230,26 +230,26 @@ func TestCLIExec(t *testing.T) {
 	}
 	// Binary stdin is rejected (the API carries stdin as a JSON string).
 	code, _, _, err = runExecCLI(t, string([]byte{0xff, 0xfe}), []string{"-i", "--shell", "cat", id})
-	if err == nil || code != 1 || !strings.Contains(err.Error(), "UTF-8") {
+	if err == nil || code != 125 || !strings.Contains(err.Error(), "UTF-8") {
 		t.Fatalf("binary stdin: code=%d err=%v", code, err)
 	}
 	// Too much stdin is refused with a clear limit error.
 	code, _, _, err = runExecCLI(t, strings.Repeat("a", client.MaxExecRequestBytes+1), []string{"-i", "--shell", "cat", id})
-	if err == nil || code != 1 || !strings.Contains(err.Error(), "1 MiB") {
+	if err == nil || code != 125 || !strings.Contains(err.Error(), "1 MiB") {
 		t.Fatalf("huge stdin: code=%d err=%v", code, err)
 	}
 	// Just under the stdin read cap still exceeds the JSON body limit once
 	// argv/env/JSON overhead is included.
 	code, _, _, err = runExecCLI(t, strings.Repeat("a", client.MaxExecRequestBytes-10), []string{"-i", "--shell", "cat", id})
-	if err == nil || code != 1 || !strings.Contains(err.Error(), "1 MiB") {
+	if err == nil || code != 125 || !strings.Contains(err.Error(), "1 MiB") {
 		t.Fatalf("JSON-encoded stdin over limit: code=%d err=%v", code, err)
 	}
 
 	// Timeout: server kills the process group, reports the error event, and
-	// the CLI exits 1.
+	// the CLI exits 124.
 	start := time.Now()
 	code, _, errOut, err = runExecCLI(t, "", []string{"--timeout", "150ms", "--shell", "sleep 5", id})
-	if err != nil || code != 1 || !strings.Contains(errOut, "timed out") {
+	if err != nil || code != 124 || !strings.Contains(errOut, "timed out") {
 		t.Fatalf("timeout: code=%d errOut=%q err=%v", code, errOut, err)
 	}
 	if time.Since(start) > 3*time.Second {

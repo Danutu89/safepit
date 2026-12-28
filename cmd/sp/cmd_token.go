@@ -46,8 +46,13 @@ func randomHexCLI(prefix string, n int) string {
 }
 
 func cmdToken(args []string) error {
+	const use = "usage: sp token create [--ttl 24h] [--max-uses N] | ls | revoke <id> [--data-dir …] [--store …]"
 	if len(args) == 0 {
-		return errors.New("usage: sp token create [--ttl 24h] [--max-uses N] | ls | revoke <id> [--data-dir …] [--store …]")
+		return errors.New(use)
+	}
+	if isHelp(args[0]) {
+		fmt.Fprintln(cliErr, use)
+		return nil
 	}
 	switch args[0] {
 	case "create":
@@ -67,7 +72,7 @@ func cmdTokenCreate(args []string) error {
 	dsn := fs.String("store", "", "store DSN (default sqlite:<data-dir>/safepit.db)")
 	ttl := fs.Duration("ttl", 24*time.Hour, "token lifetime (0 = never expires)")
 	maxUses := fs.Int("max-uses", 0, "max registrations with this token (0 = unlimited)")
-	fs.Parse(args)
+	parseFlags(fs, args)
 	if err := noMoreArgs(fs, fs.Args()); err != nil {
 		return err
 	}
@@ -115,7 +120,7 @@ func cmdTokenList(args []string) error {
 	fs := flag.NewFlagSet("token ls", flag.ExitOnError)
 	dataDir := fs.String("data-dir", defaultDataDir(), "state directory")
 	dsn := fs.String("store", "", "store DSN (default sqlite:<data-dir>/safepit.db)")
-	fs.Parse(args)
+	parseFlags(fs, args)
 	if err := noMoreArgs(fs, fs.Args()); err != nil {
 		return err
 	}

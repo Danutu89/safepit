@@ -26,19 +26,18 @@ usable, 1 otherwise, 2 on usage errors.
 
 func cmdDoctor(args []string) error {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs.Usage = func() {}
 	asJSON := fs.Bool("json", false, "machine-readable JSON report")
 	dataDir := fs.String("data-dir", defaultDataDir(), "state, templates and kernel directory")
 	rt := fs.String("runtime", "auto", "runtime to check: auto | firecracker | gvisor | local")
 	noJailerEnv, _ := strconv.ParseBool(os.Getenv("SAFEPIT_NO_JAILER"))
 	noJailer := fs.Bool("no-jailer", noJailerEnv, "the node runs Firecracker without its jailer")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			doctorUsage()
 			os.Exit(0)
 		}
-		fmt.Fprintf(os.Stderr, "sp doctor: %v\n", err)
-		doctorUsage()
+		fmt.Fprintf(os.Stderr, "sp: %v\n", err)
 		os.Exit(2)
 	}
 	if fs.NArg() != 0 {

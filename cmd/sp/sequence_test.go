@@ -560,7 +560,11 @@ func (s *sequence) gone() {
 		}
 	}
 	args := pick(s, [][]string{{"exec", id, "--", "true"}, {"rm", id}, {"cp", id + ":/a", filepath.Join(s.t.TempDir(), "x")}})
-	if code, _, errOut := s.cli("", args...); code != 1 || !strings.Contains(errOut, "404") {
+	want := 1
+	if args[0] == "exec" {
+		want = 125 // 1 could be the command's own
+	}
+	if code, _, errOut := s.cli("", args...); code != want || !strings.Contains(errOut, "404") {
 		s.fatalf("sp %q on a killed sandbox: exit %d, %q", args, code, errOut)
 	}
 }
@@ -931,7 +935,7 @@ func (s *sequence) cliExec(op seqOp, want map[string]any) {
 	exit, msg := int(want["exit"].(float64)), want["error"].(string)
 	if exit < 0 {
 		// The CLI has no exit code to pass on, so it says why.
-		if code != 1 || stdout != want["stdout"] || !strings.Contains(stderr, sanitizeCell(msg)) && !strings.Contains(stderr, msg) {
+		if code != execExit(exit, false, false, msg) || stdout != want["stdout"] || !strings.Contains(stderr, sanitizeCell(msg)) && !strings.Contains(stderr, msg) {
 			s.fatalf("sp exec: exit %d, stdout %.500q, stderr %.500q; the SDKs got %.1000q", code, stdout, stderr, fmt.Sprint(want))
 		}
 		return

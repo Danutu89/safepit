@@ -92,7 +92,7 @@ func TestExecTTYRefusals(t *testing.T) {
 		"needs a terminal": {"-it", "abc", "--", "sh"},
 		"--timeout":        {"-t", "--timeout", "5s", "abc", "--", "sh"},
 	} {
-		if code, _, _, err := runExecCLI(t, "", args); code != 1 || err == nil || !strings.Contains(err.Error(), want) {
+		if code, _, _, err := runExecCLI(t, "", args); code != 125 || err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%v: exit %d, %v", args, code, err)
 		}
 	}

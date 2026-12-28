@@ -36,7 +36,7 @@ func TestLostOutputIsAnError(t *testing.T) {
 	cliOut = fullDisk{}
 
 	code, err := cmdExec([]string{"abc", "--", "yes"})
-	if code != 1 || err == nil || !strings.Contains(err.Error(), "no space left") {
+	if code != 125 || err == nil || !strings.Contains(err.Error(), "no space left") {
 		t.Errorf("exec: code=%d err=%v", code, err)
 	}
 	for name, run := range map[string]func() error{

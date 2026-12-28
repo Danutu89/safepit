@@ -19,8 +19,13 @@ import (
 )
 
 func cmdKey(args []string) error {
+	const use = "usage: sp key create [--owner O] [--name N] [limits] | ls | set <id> [limits] | revoke <id> [--data-dir …] [--store …]"
 	if len(args) == 0 {
-		return errors.New("usage: sp key create [--owner O] [--name N] [limits] | ls | set <id> [limits] | revoke <id> [--data-dir …] [--store …]")
+		return errors.New(use)
+	}
+	if isHelp(args[0]) {
+		fmt.Fprintln(cliErr, use)
+		return nil
 	}
 	switch args[0] {
 	case "create":
@@ -56,7 +61,7 @@ func cmdKeyCreate(args []string) error {
 	name := fs.String("name", "", "label shown by `sp key ls`")
 	var limits keyPolicyFlags
 	limits.register(fs)
-	fs.Parse(args)
+	parseFlags(fs, args)
 	if fs.NArg() > 0 {
 		return fmt.Errorf("key create: unexpected argument %q (the owner goes in --owner)", fs.Arg(0))
 	}
@@ -123,7 +128,7 @@ func cmdKeyList(args []string) error {
 	fs := flag.NewFlagSet("key ls", flag.ExitOnError)
 	dataDir := fs.String("data-dir", defaultDataDir(), "state directory")
 	dsn := fs.String("store", "", "store DSN (default sqlite:<data-dir>/safepit.db)")
-	fs.Parse(args)
+	parseFlags(fs, args)
 	if err := noMoreArgs(fs, fs.Args()); err != nil {
 		return err
 	}
