@@ -17,7 +17,7 @@ Every remote command also accepts `--url URL` to target a different gateway for 
 | `sp code [flags]` | Start a `coding-agent` sandbox with SSH ready |
 | `sp login [--url URL]` | Verify and save an API key manually |
 | `sp create [flags]` | Create a sandbox and print its id |
-| `sp ls [--json \| -q]` | List your sandboxes |
+| `sp ls [--meta K=V] [--json \| -q]` | List your sandboxes |
 | `sp exec [flags] <id> -- <cmd...>` | Run a command in a sandbox |
 | `sp shell [flags] <id>` | Open an interactive shell in a sandbox |
 | `sp desktop [--stop] <id>` | Start or stop the browser desktop (`desktop` and `t3os` templates) |
@@ -26,6 +26,9 @@ Every remote command also accepts `--url URL` to target a different gateway for 
 | `sp agent login \| ls \| logout` | Manage coding agent subscription logins |
 | `sp cp [-r] <src> <dst>` | Copy files or directories to or from a sandbox |
 | `sp firewall get \| set <id>` | View or change which sites a running sandbox can reach |
+| `sp fork [--count N] <id>` | Copy a sandbox one or more times |
+| `sp snapshot save \| ls \| rm \| files \| import` | Keep sandboxes and images under a name, to start others from |
+| `sp restore <id> --snapshot NAME` | Put a snapshot in the place of what a sandbox has |
 | `sp rm <id>...` | Delete one or more sandboxes |
 | `sp run [flags] -- <cmd...>` | Run a command in a throwaway local sandbox |
 | `sp upgrade [--check] [version]` | Replace `sp` with a newer release (`sp update` alias) |
@@ -144,6 +147,7 @@ sbogxun5daad4rcird
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--template NAME` | `base` | Template to boot (`coding-agent` when `--agent-auth` is set) |
+| `--snapshot NAME` | — | Start from a [snapshot](#sp-snapshot), by name or id, in the place of a template (not with `--agent-auth`) |
 | `--timeout D` | none | Sandbox lifetime such as `30m` or `2h` (minimum `1s`) |
 | `-e K=V` | — | Environment variable inside the sandbox (repeatable) |
 | `--env-file PATH` | — | Read `KEY=VALUE` lines from a file (repeatable) |
@@ -230,6 +234,7 @@ sbogxun5daad4rcird  running  base      my-laptop                   0s   in 30m
 
 | Flag | Meaning |
 | --- | --- |
+| `--meta K=V` | Only those with this metadata (repeatable: all of them), such as the forks of a sandbox: `fork_of=<id>` |
 | `-q` | Print sandbox ids only, one per line (cannot be combined with `--json`) |
 | `--json` | Print a JSON array (`[]` when empty) |
 
@@ -502,6 +507,75 @@ Good to know:
 - For a while the server has both systems. It refuses a rebuild without free memory for a second sandbox of this size, or without disk space for a second copy of the files and 4 GiB to spare.
 - Ctrl-C stops the waiting, not the rebuild. Meanwhile other calls to the sandbox get `409`; `sp rm` works and ends it.
 - It needs Firecracker or gVisor, and an image whose guest agent is as new as this command.
+
+## `sp snapshot`
+
+Keeps a sandbox, or a Docker image, under a name. [SNAPSHOTS.md](SNAPSHOTS.md) says what is in a snapshot and what is not.
+
+```sh
+$ sp snapshot save sbogxun5daad4rcird --name ready
+snapq3v7k2m5x4b6n7t2
+$ sp snapshot import alpine:3.22 --name alpine
+importing docker.io/library/alpine:3.22...
+snapw2c6h4j7r5d3f6g2
+$ sp snapshot ls
+NAME    STATE  HAS           TEMPLATE  FROM                           SIZE       AGE
+ready   ready  files+memory  base      sbogxun5daad4rcird             175.0 MiB  2m
+alpine  ready  files         base      docker.io/library/alpine:3.22  9.8 MiB    5s
+$ sp create --snapshot ready
+sbk7w2m4c5x3v6n2q4
+```
+
+| Command | What it does |
+| --- | --- |
+| `sp snapshot save <id> --name NAME [--root-only] [--json]` | Save a sandbox, which goes on, and print the id of the snapshot |
+| `sp snapshot import <image> --name NAME [--template NAME] [--no-wait] [--json]` | Make a snapshot out of a public image |
+| `sp snapshot ls [--json \| -q]` | List your snapshots |
+| `sp snapshot files [--json] <name> [PATH]` | List a directory of a snapshot without starting a sandbox |
+| `sp snapshot rm <name>...` | Delete snapshots; the sandboxes made of them stay |
+
+Good to know:
+
+- `--root-only` leaves out the memory. The snapshot is smaller, and `sp create` can give it another `--vcpus`, `--memory`, or a bigger `--disk`.
+- Ctrl-C stops the waiting of `import`, not the import. `sp snapshot ls` shows how it ended.
+- `sp snapshots prune-images`, with an `s`, is for the operator of an S3 store.
+
+## `sp restore`
+
+Puts a snapshot in the place of what a sandbox has now.
+
+```sh
+$ sp restore sbogxun5daad4rcird --snapshot ready
+Restore sbogxun5daad4rcird to the snapshot ready of 2026-12-28 12:00?
+All that changed in the sandbox since then is lost.
+Go on? [y/N] y
+sbogxun5daad4rcird
+```
+
+| Flag | What it does |
+| --- | --- |
+| `--snapshot NAME` | The name or id of the snapshot |
+| `--yes`, `-y` | Do not ask first |
+
+The id, settings, secrets, and preview links stay. If the restore fails, the sandbox stays as it is.
+
+## `sp fork`
+
+Copies a sandbox as it is now, with its memory and running programs, and prints the ids of the copies.
+
+```sh
+$ sp fork sbogxun5daad4rcird --count 2
+sbk7w2m4c5x3v6n2q4
+sbt5r3g6h2j4k7m5n3
+$ sp rm $(sp ls -q --meta fork_of=sbogxun5daad4rcird)
+```
+
+| Flag | What it does |
+| --- | --- |
+| `--count N` | How many copies, 1 to 10: all of them are made, or none |
+| `--elsewhere` | Make those that don't fit on the node of the sandbox on others ([needs a shared store](SNAPSHOTS.md#several-forks)) |
+| `--metadata K=V` | Metadata of the copies (repeatable; default: that of the source). `fork_of` is always added |
+| `--json` | Print a JSON array |
 
 ## `sp rm`
 

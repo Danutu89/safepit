@@ -460,6 +460,7 @@ func (c *Client) CreateSandbox(ctx context.Context, req proto.CreateSandboxReque
 	var sb proto.Sandbox
 	if err := cmp.Or(
 		checkText("the template", req.Template),
+		checkText("the snapshot", req.Snapshot),
 		checkTextMap("the environment", req.Env),
 		checkTextMap("the metadata", req.Metadata),
 	); err != nil {

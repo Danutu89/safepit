@@ -388,6 +388,23 @@ The gateway needs no change: adopted sandboxes are in the node's first register,
 
 A failure in any step before the last destroys the new one and starts the template's services in the old one again. The disk is checked again while files are copied. The gateway's record does not change, and hibernation records hold the runtime ID. A node restart ends a rebuild together with the running sandbox.
 
+### Named snapshots
+
+The gateway keeps the record of a named snapshot (`snapshots` table: owner, name, node, runtime, sizes, state) and a node its files, under `snapshots/<id>/` in the snapshot store. No sandbox owns them: only `DELETE /v1/snapshots/{id}` removes them, the files first and then the record. The calls between gateway and node have paths of their own, so a node from before them answers `404` and the client gets a `409` that says to upgrade it.
+
+- **Save** (`internal/runtime/save_*.go`): the sandbox stands still while its state is read, and is free again before a remote store has all of it. Firecracker keeps `mem`, `vmstate`, and `rootfs`, or only `rootfs`. gVisor keeps a checkpoint and a tar of the changed files, or only the tar.
+- **Start from one:** with memory it is a restore. A root-only one boots: Firecracker from a copy of `rootfs`, gVisor with the tar as the upper layer over the template.
+- **Restore in place** (`internal/node/restore.go`): like a [rebuild](#rebuild), a second VM starts from the snapshot under the other runtime ID, gets the environment and the CA, and then takes the place of the first.
+- **List files:** read from the store, with nothing started. `internal/ext4` reads Firecracker's disk image, journal included, without mounting it, and on S3 only the blocks that it needs. gVisor's tar is laid over the template.
+- **Import** (`internal/oci`): the node downloads an image through the same checks as a sandbox's egress, verifies every digest, and unpacks the layers in a directory that nothing in them can leave. One import runs at a time per node. The gateway answers at once and records the end.
+- **Clean-up:** a snapshot that stays `creating` after its gateway stopped is deleted by the reaper 35 minutes after it was begun.
+
+### Several forks at once
+
+With `count`, the gateway checks the quota for all copies in one transaction, then asks the node of the source for all of them in one call (`internal/node/forks.go`). The node takes the places, saves the source once, and starts the copies in parallel, four at a time. One failure undoes the rest. A node with an S3 store keeps this one save on its own disk, under `<data-dir>/work`.
+
+With `"elsewhere": "allow"`, the copies that don't fit are placed as for a [cross-node fork](#cross-node-fork). Then the source is saved once to the shared store, and every copy starts from there, also those on its own node, so that all are of the same moment.
+
 ### Cross-node fork
 
 Nodes report `cpu_template` (Firecracker template or exact CPU model; empty for other runtimes) and `snapshots_shared` (`true` for S3) on register and every heartbeat (`store.Node`).
@@ -396,7 +413,7 @@ Nodes report `cpu_template` (Firecracker template or exact CPU model; empty for 
 
 When the source node is full, the gateway picks another ready, connected node with free capacity and the same runtime and `cpu_template` (`PickFork`). Both nodes must report shared snapshot storage, or the gateway returns `409`.
 
-1. The gateway calls `POST /internal/v1/sandboxes/{id}/snapshot` on the source node with `{"new_id"}`. The node uploads to `sandboxes/<new_id>/fork/` and returns `manifest_prefix` plus the source spec (`env`, `vcpus`, `memory_mib`, `disk_mib`, `egress`).
+1. The gateway calls `POST /internal/v1/sandboxes/{id}/snapshot` on the source node with `{"new_id"}`. The node uploads to `sandboxes/<new_id>/fork/`, with the source held only until its files are read, and returns `manifest_prefix` plus the source spec (`env`, `vcpus`, `memory_mib`, `disk_mib`, `egress`).
 2. The gateway calls `POST /internal/v1/sandboxes/restore` on the destination node with `{id, template, env, vcpus, memory_mib, disk_mib, egress, manifest_prefix}`. The node restores the child, sets `SAFEPIT_SANDBOX_ID`, and syncs clock and entropy.
 3. The gateway moves the child's record to the destination node and records a `fork` usage event.
 

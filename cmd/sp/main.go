@@ -53,6 +53,8 @@ func main() {
 		err = cmdSecret(os.Args[2:])
 	case "node":
 		err = cmdNode(os.Args[2:])
+	case "snapshot":
+		err = cmdSnapshot(os.Args[2:])
 	case "snapshots":
 		err = cmdSnapshots(os.Args[2:])
 	case "doctor":
@@ -91,6 +93,10 @@ func main() {
 		err = cmdCp(os.Args[2:])
 	case "firewall":
 		err = cmdFirewall(os.Args[2:])
+	case "fork":
+		err = cmdFork(os.Args[2:])
+	case "restore":
+		err = cmdRestore(os.Args[2:])
 	case "rebuild":
 		err = cmdRebuild(os.Args[2:])
 	case "rm":
@@ -146,7 +152,7 @@ Usage:
   sp login [--url URL]           save and check an API key
   sp agent login|ls|logout       log in to coding agents with a subscription
   sp create [flags]              create a sandbox (prints its id)
-  sp ls [--json | -q]            list your sandboxes
+  sp ls [--meta K=V] [-q]        list your sandboxes
   sp exec [flags] <id> -- <cmd>  run a command in a sandbox (-it: in a terminal)
   sp shell [flags] <id>          open a shell in a sandbox
   sp desktop [flags] <id>        start the desktop of a sandbox and print its link
@@ -154,6 +160,10 @@ Usage:
   sp ssh-config [--install]      make <id>.safepit an SSH host (ssh, VS Code, Cursor, Zed)
   sp cp [-r] <src> <dst>         copy files to/from a sandbox (<id>:/path)
   sp firewall get|set <id>       show or change what a sandbox may reach
+  sp fork [--count N] <id>       copy a sandbox, with its memory, one or more times
+  sp snapshot save|ls|rm|files   keep a sandbox under a name, to start others from
+  sp snapshot import <image>     make a snapshot out of a Docker image
+  sp restore <id> --snapshot N   put a snapshot in the place of what a sandbox has
   sp rebuild [flags] <id>        give a sandbox the current image of its template, keeping its files
   sp rm <id>...                  destroy sandboxes
   sp run [flags] -- <cmd...>     run a command in a throwaway local sandbox
