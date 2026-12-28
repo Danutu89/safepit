@@ -18,7 +18,10 @@ Every remote command also accepts `--url URL` to target a different gateway for 
 | `sp login [--url URL]` | Verify and save an API key manually |
 | `sp create [flags]` | Create a sandbox and print its id |
 | `sp ls [--meta K=V] [--json \| -q]` | List your sandboxes |
-| `sp exec [flags] <id> -- <cmd...>` | Run a command in a sandbox |
+| `sp status [--json] <id>` | Show one sandbox: state, template, size, expiry and running jobs |
+| `sp exec [flags] <id> <cmd...>` | Run a command in a sandbox |
+| `sp logs [-f] <id> [job]` | Print what a background command wrote (the same as `sp jobs logs`) |
+| `sp preview [--json] <id> <port>` | Print the URL of a server in a sandbox |
 | `sp history <id> [--json]` | List what ran in a sandbox through exec |
 | `sp output <id> [exec-id]` | Show what a command of the history printed |
 | `sp shell [flags] <id>` | Open an interactive shell in a sandbox |
@@ -37,9 +40,15 @@ Every remote command also accepts `--url URL` to target a different gateway for 
 | `sp snapshot save \| ls \| rm \| files \| import` | Keep sandboxes and images under a name, to start others from |
 | `sp restore <id> --snapshot NAME` | Put a snapshot in the place of what a sandbox has |
 | `sp rm <id>...` | Delete one or more sandboxes |
+| `sp templates [--json]` | List what a sandbox can start from |
+| `sp whoami [--json]` | Show the server, the name of your API key and what it may do |
 | `sp run [flags] -- <cmd...>` | Run a command in a throwaway local sandbox |
+| `sp mcp install <claude \| codex \| cursor>` | Give a coding agent the MCP server of Safepit |
 | `sp skills install [-y]` | Teach the coding agents on this computer to use Safepit |
 | `sp upgrade [--check] [version]` | Replace `sp` with a newer release (`sp update` alias) |
+| `sp version` | Print the version of this `sp` |
+
+`sp help` prints the commands by task, and `sp help <command>` (or `sp <command> -h`) the flags of one. After a mistyped or guessed name, such as `sp delete` or `--workdir`, `sp` names the command or flag that was probably meant, and exits without doing anything.
 
 ## Configuration
 
@@ -307,20 +316,40 @@ Good to know:
 - `EXPIRES` rounds remaining time up (`in 30m`, `expired`, or `-` for no expiry).
 - Control characters from the server are escaped in both table output (`\xNN`/`\uNNNN`) and JSON strings (`\uXXXX`).
 
+## `sp status`
+
+Shows one sandbox, and the jobs that run in it.
+
+```sh
+$ sp status sbogxun5daad4rcird
+id        sbogxun5daad4rcird
+state     running
+template  base
+size      1 vCPUs, 512 MiB of memory, 4096 MiB of disk
+node      my-laptop
+age       5m
+expires   in 2h
+job 4242  npm run dev
+```
+
+- It wakes nothing: the jobs of a paused sandbox are not listed. The state says whether the next command wakes it or `sp resume` has to.
+- The size is there only on servers with Firecracker.
+- `--json` prints the sandbox as the [API](API.md) has it, with the running jobs in `jobs` (`null` when they were not asked for).
+
 ## `sp exec`
 
 Runs a command inside a sandbox, streaming output as it runs and exiting with the command's exit code.
 
 ```sh
-sp exec sbogxun5daad4rcird -- echo "hello world"
+sp exec sbogxun5daad4rcird echo "hello world"
 sp exec -e K=V --shell 'printf %s "$K"' sbogxun5daad4rcird
 ```
 
-Put all flags before `<id>`:
+All that follows `<id>` is the command, also what looks like a flag: `sp exec <id> ls -la`. A `--` between the two is allowed and changes nothing. Put the flags of `sp exec` before `<id>`:
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--shell STRING` | — | Run a command string with `/bin/sh -c` instead of `-- <cmd...>` |
+| `--shell STRING` | — | Run a command string with `/bin/sh -c` instead of `<cmd...>` |
 | `-e K=V` | — | Environment variable (repeatable) |
 | `--cwd DIR` | user home or workdir | Working directory inside the sandbox |
 | `--user NAME` | `root` | Run as this sandbox user (not supported on `local`) |
@@ -328,6 +357,43 @@ Put all flags before `<id>`:
 | `-i` | off | Send piped stdin to the command |
 | `-t`, `-it` | off | Run interactively in your terminal |
 | `--background` | off | Start the command, print its number and return: see [`sp jobs`](#sp-jobs) |
+| `--json` | off | Print [one JSON object](#the-result-as-json) when the command has ended, instead of its output |
+
+### Exit codes
+
+`sp exec` exits with the command's own exit code. The codes for all else are those of `timeout`, a shell and `docker`:
+
+| Code | Meaning |
+| --- | --- |
+| `124` | The command was stopped at its `--timeout`, or at the server's 10 minutes |
+| `125` | `sp` itself had trouble: wrong flags, no login, no such sandbox or `--cwd`, server unreachable: the command did not run. Also when the connection was lost or the output could not be written: then it may have run |
+| `126` | The command was found but can't be run |
+| `127` | The command was not found |
+| `130` | Ctrl-C |
+| `128 + N` | Signal N ended the command: `137` when it was killed, also when the sandbox ran out of memory |
+
+A command can exit with these codes too, as `sh` does with `127`. With `--json`, `error` is empty then. With `--background` they tell why the job did not start.
+
+### The result as JSON
+
+```sh
+$ sp exec --json sbogxun5daad4rcird sh -c 'echo out; exit 3'
+{
+  "exit_code": 3,
+  "stdout": "out\n",
+  "stderr": "",
+  "duration_ms": 4,
+  "timed_out": false,
+  "oom_killed": false,
+  "truncated": false,
+  "error": ""
+}
+```
+
+- All fields are always there. `exit_code` is what `sp` exits with, and `error` says why the command has no exit code of its own.
+- When `sp` itself has trouble the object is printed too, with `125` and the message in `error`, which also goes to stderr. Only wrong flags leave stdout empty.
+- The server keeps the first 8 MiB of stdout and of stderr. `truncated` says that there was more.
+- It does not go with `-t`, `-it` or `--background`.
 
 ### Piped input (`-i`)
 
@@ -345,10 +411,10 @@ Good to know:
 
 ### Timeouts and Ctrl-C
 
-- When `--timeout` expires, the server kills the command and its children, prints `timed out` to stderr, and `sp` exits `1`.
-- When the sandbox runs out of memory and its kernel kills the command, `sp` says so on stderr. The exit code alone (`1`, or `137` from a shell) doesn't.
+- When `--timeout` expires, the server kills the command and its children, prints `timed out` to stderr, and `sp` exits `124`.
+- When the sandbox runs out of memory and its kernel kills the command, `sp` says so on stderr. The exit code alone (`137`, as for any killed command) doesn't.
 - Pressing Ctrl-C cancels the request, kills the command's process group and child sessions (such as `su user -c …`) with `SIGKILL`, and exits `130`.
-- If `sp` cannot write output locally (for example, disk full), it cancels the remote command and exits `1`. If the command fails to start, `sp` prints the error and exits `1`.
+- If `sp` cannot write output locally (for example, disk full), it cancels the remote command and exits `125`.
 
 ### A terminal: `-it` and `sp shell`
 
@@ -356,7 +422,7 @@ Good to know:
 
 ```sh
 sp shell sbogxun5daad4rcird
-sp exec -it sbogxun5daad4rcird -- claude
+sp exec -it sbogxun5daad4rcird claude
 ```
 
 Good to know:
@@ -371,17 +437,17 @@ Good to know:
 Follows and ends commands that run in the background of a sandbox, such as a dev server.
 
 ```sh
-$ JOB=$(sp exec --background --cwd /workspace/shop sbogxun5daad4rcird -- npm run dev)
+$ JOB=$(sp exec --background --cwd /workspace/shop sbogxun5daad4rcird npm run dev)
 $ sp jobs ls sbogxun5daad4rcird
 JOB   STATE    STARTED  COMMAND
 4242  running  5s ago   npm run dev
-$ sp jobs logs -f sbogxun5daad4rcird "$JOB"
+$ sp logs -f sbogxun5daad4rcird "$JOB"
 ```
 
 | Command | What it does |
 | --- | --- |
 | `sp jobs ls [--json] <id>` | List the jobs, also those that ended, with their exit codes |
-| `sp jobs logs [-f] <id> [job]` | Print what a job wrote, or the job that was started last; `-f` goes on until it ends |
+| `sp jobs logs [-f] <id> [job]` | Print what a job wrote, or the job that was started last; `-f` goes on until it ends. `sp logs` is the same |
 | `sp jobs wait <id> [job]` | Wait until a job ends and exit with its exit code. Without a job: all that run, and the first exit code that isn't `0` |
 | `sp jobs kill <id> <job>` | Kill a job with all that it started |
 
@@ -390,9 +456,18 @@ Good to know:
 - The number of a job is its PID in the sandbox. A killed job exits `137`.
 - A log keeps the last 4 to 8 MiB, and only the last 16 jobs that ended keep theirs.
 - A sandbox with a job that runs is not paused for being idle. Its `--timeout` still applies.
-- Closing your terminal sends `SIGHUP` and then kills the process. For long-running background work, use `sp exec` with `nohup … &` or run `tmux` in the sandbox.
-- An open terminal wakes sandboxes that were paused for being idle and keeps them awake (the sandbox's `--timeout` still applies).
-- Requires a local terminal on Linux or macOS and does not accept `--timeout`.
+
+## `sp preview`
+
+Prints the URL that opens a port of a sandbox in a browser.
+
+```sh
+$ sp preview sbogxun5daad4rcird 3000
+http://3000-sbogxun5daad4rcird.safepit.localhost:8080/
+```
+
+- The server in the sandbox must listen on that port. `sp preview` does not check it.
+- `--json` prints `id`, `port` and `url`. Who has the URL can open it.
 
 ## `sp history` and `sp output`
 
@@ -752,7 +827,7 @@ Deletes one or more sandboxes.
 
 ```sh
 $ sp rm sbgood1 sbmissing sbgood2
-sp: rm sbmissing: not found (HTTP 404): sandbox not found
+sp: rm sbmissing: not found (HTTP 404): sandbox not found; sp ls lists yours
 sp: 1 of 3 sandbox(es) could not be removed
 ```
 
@@ -781,7 +856,59 @@ sp run -- 'echo hi from $SAFEPIT_SANDBOX_ID'
 Good to know:
 
 - `sp run` uses the `local` runtime with **no isolation**. Commands can read your user's files, including the data directory, so never run untrusted code with it.
+- It takes no sandbox id: `sp run <id> …` is refused, because the command would run on your computer. Use [`sp exec`](#sp-exec).
 - `--vcpus`, `--memory`, and `--disk` print a warning and do nothing. `--agent-auth` is not supported.
+
+## `sp templates` and `sp whoami`
+
+```sh
+$ sp templates
+TEMPLATE      CPUS  MEMORY    DISK      DESCRIPTION
+base          1     512 MiB   4096 MiB  Minimal Debian 12 with curl, git and bash. (default)
+$ sp whoami
+server     https://safepit.example.com
+version    0.1.0
+owner      dev
+key        agent (key_…)
+limits     allow=pypi.org max-concurrent=3 max-ttl=24h
+sandboxes  1
+```
+
+- `limits` are those of [`sp key`](#limits-of-an-api-key). `sandboxes` counts the live ones that the key sees. The key itself is never printed.
+- Both take `--json`. They need a server that has `GET /v1/templates` and `GET /v1/me`; on an older one `sp` says so.
+- `sp create` with a template that the server doesn't have names those it has.
+
+## `sp mcp`
+
+Adds the [MCP server](../examples/README.md#connect-mcp-from-an-agent) of Safepit to the configuration of a coding agent.
+
+```sh
+$ sp mcp install claude
+added the MCP server safepit (https://safepit.example.com/mcp) to /home/you/.claude.json
+the key is in /home/you/.config/safepit/mcp/SAFEPIT_API_KEY, which only you can read. Start claude with it:
+  SAFEPIT_API_KEY="$(cat /home/you/.config/safepit/mcp/SAFEPIT_API_KEY)" claude
+```
+
+| Flag | What it does |
+| --- | --- |
+| `--sandbox ID` | Only this sandbox (`/mcp/{id}`), with a new token that opens nothing else |
+| `--dir PATH` | Write the configuration of the project in `PATH` instead of yours |
+| `--print` | Print what would be added, and change nothing |
+
+| Agent | Your configuration | Of a project |
+| --- | --- | --- |
+| `claude` | `~/.claude.json` (or in `$CLAUDE_CONFIG_DIR`) | `.mcp.json` |
+| `codex` | `~/.codex/config.toml` (or in `$CODEX_HOME`) | `.codex/config.toml` |
+| `cursor` | `~/.cursor/mcp.json` | `.cursor/mcp.json` |
+
+Good to know:
+
+- The configuration names an environment variable, never the key, so that of a project can be committed. The agent must have that variable when it starts: `SAFEPIT_API_KEY`, or `SAFEPIT_MCP_TOKEN_<ID>` with `--sandbox`.
+- If `SAFEPIT_API_KEY` is set in your shell, nothing is copied. Otherwise the saved key, or the token, goes into a `0600` file beside the config of `sp`, and `sp` prints how to start the agent with it. Run the command again after `sp login` to renew that copy.
+- All else in the file stays as it is, comments too. A file that doesn't parse, or that can't be changed safely, is refused and not touched. Doing it twice changes nothing.
+- When this computer reaches the server only [through SSH](#sp-connect), `sp` refuses: agents open MCP servers by their URL. Give the server a URL that answers directly, or use [`sp skills`](#sp-skills).
+
+🟡 Claude Code `2.1.357` connected to both endpoints with what this writes, and Codex `0.180.0` read it; Cursor was not tried.
 
 ## `sp skills`
 
@@ -925,17 +1052,17 @@ Good to know:
 
 ## Errors
 
-Errors go to stderr prefixed with `sp: ` and exit `1`. `sp exec` exits with the command's exit code (or `130` on Ctrl-C), and `-h` exits `0`.
+Errors go to stderr prefixed with `sp: ` and exit `1`. An unknown command exits `2`, `sp exec` has [its own exit codes](#exit-codes), and `-h` exits `0`.
 
 Control characters in server messages, sandbox file names, and local admin tables (`sp node ls`) are escaped. Raw output from `sp exec` and `sp cp ... -` passes through unchanged.
 
 | Error | Message |
 | --- | --- |
-| No API key | ``no API key set: run `sp login` or set SAFEPIT_API_KEY`` |
+| No API key | ``no API key set: run `sp connect <user@server>` for a server of yours, `sp login`, or set SAFEPIT_API_KEY`` |
 | `401` | ``authentication failed (HTTP 401): check your API key with `sp login` `` |
-| `403` | `not allowed (HTTP 403): <server message>` (exceeds [API key limits](#limits-of-an-api-key)) |
-| `404` | `not found (HTTP 404): <server message>` |
-| `410` | `server error (HTTP 410): sandbox <id> was lost: ...` |
+| `403` | `not allowed (HTTP 403): <server message>; sp whoami shows what your key may do` (exceeds [API key limits](#limits-of-an-api-key)) |
+| `404` | `not found (HTTP 404): <server message>`, and for a sandbox `; sp ls lists yours` |
+| `410` | `server error (HTTP 410): sandbox <id> was lost: ...; start another with sp create` |
 | `429` | `rate limited (HTTP 429): <message>` (plus `(retry after Ns)` if sent) |
 | Server unreachable | `cannot reach server at <url>: dial tcp ...` |
 

@@ -8,12 +8,15 @@ Every call but this page, `GET /openapi.json` and `GET /healthz` needs `Authoriz
 
 `sp` reads `SAFEPIT_URL` and `SAFEPIT_API_KEY`, or the login that `sp login --url {{URL}}` saved.
 
+- `sp whoami` shows what your key may do, `sp templates` what a sandbox can start from.
 - `sp create --template NAME --timeout 2h` prints the id of a new sandbox. `--setup-file PATH` runs a script in it first, `--devcontainer [PATH]` configures it from a `devcontainer.json`.
-- `sp exec <id> -- <cmd...>` runs a command and exits with its exit code. `sp exec --background <id> -- <cmd...>` prints the number of a job, for `sp jobs ls|logs|wait|kill <id> [job]`.
+- `sp exec [flags] <id> -- <cmd...>` runs a command and exits with its exit code, or 124: timed out, 125: `sp` had trouble, 126: can't be run, 127: not found. `--json` prints one object with `exit_code`, `stdout`, `stderr`; `--shell 'a | b' <id>` runs a line.
+- `sp exec --background <id> -- <cmd...>` prints the number of a job, for `sp logs [-f] <id> [job]` and `sp jobs ls|wait|kill <id> [job]`. `sp preview <id> <port>` prints the URL of a server in it.
+- `sp status <id>` shows its state, size, expiry and jobs; `sp ls` lists all.
 - `sp cp [-r] <src> <dst>` copies files; `<id>:/path` is a path in a sandbox.
 - `sp resize <id> [--vcpus N] [--memory SIZE] [--disk SIZE] [--restart]` changes its size and keeps its files (Firecracker only).
 - `sp firewall set --add HOSTS <id>` lets it reach more hosts. `sp rm <id>` deletes it.
-- `sp skills install` teaches this to the coding agents on a computer.
+- `sp skills install` teaches this to the coding agents on a computer, `sp mcp install claude|codex|cursor` gives one the MCP server below.
 
 ## With HTTP
 

@@ -483,3 +483,39 @@ func TestRunRefusesASandboxID(t *testing.T) {
 		t.Errorf("exit %d, %q %s", code, out, errOut)
 	}
 }
+
+// The docs that agents read have every command, and the list of llms.txt has
+// each once: merges have doubled its lines before.
+func TestDocsHaveEveryCommand(t *testing.T) {
+	t.Parallel()
+	read := func(path string) string {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	cli, llms := read("../../docs/CLI.md"), read("../../llms.txt")
+	for _, name := range commandNames() {
+		if !strings.Contains(cli, "`sp "+name) {
+			t.Errorf("docs/CLI.md has no sp %s", name)
+		}
+		if !strings.Contains(llms, "sp "+name) {
+			t.Errorf("llms.txt has no sp %s", name)
+		}
+	}
+	seen := map[string]bool{}
+	for line := range strings.Lines(llms) {
+		what, _, _ := strings.Cut(line, "[")
+		if !strings.HasPrefix(what, "- ") || strings.HasPrefix(what, "- [") || what == "- " {
+			continue
+		}
+		if name, _, ok := strings.Cut(what, ":"); ok {
+			what = name
+		}
+		if seen[what] {
+			t.Errorf("llms.txt has two lines about %q", what)
+		}
+		seen[what] = true
+	}
+}

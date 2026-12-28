@@ -11,7 +11,7 @@
 
 ## CLI (`sp`)
 
-Remote commands read `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPIT_API_KEY`, or saved config from `sp connect` / `sp login`. Errors go to stderr prefixed `sp: `.
+Remote commands read `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPIT_API_KEY`, or saved config from `sp connect` / `sp login`. Errors go to stderr prefixed `sp: `. An unknown command or flag exits non-zero with the closest one; `sp help <command>` lists flags.
 
 ### Server, cluster, and local admin
 - `sp doctor [--json] [--data-dir D] [--runtime auto|firecracker|gvisor|local] [--no-jailer]` — read-only host readiness check (`/dev/kvm`, `firecracker`, `jailer`, `/dev/vhost-vsock`, `runsc`, cgroups v2, `data-dir` >=5 GiB free, `reflink`, `vmlinux`, template rootfs; no `/dev/net/tun` required).
@@ -22,19 +22,21 @@ Remote commands read `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPI
 - `sp secret set <name> --provider NAME | --bind HOST=HEADER[:FORMAT] [--env NAMES] [--placeholder TEXT]` — reads value from stdin; encrypted at rest.
 - `sp secret ls | rm <name> [--force]`
 - `sp token create [--ttl 24h] [--max-uses N] | ls | revoke <id>`
-- `sp node ls | rotate <id> | revoke <id>`
+- `sp node ls | rotate <id> | revoke <id> | stop-sandboxes`
+- `sp snapshots prune-images --snapshots s3://… [--older-than 168h] [--delete]` — remove template images that no snapshot in the store uses.
 
 ### Remote client commands
 - `sp connect <user@server>` — one-time setup for a `selfhost.sh` server: fetches address and API key over `ssh` (root or `sudo`), saves config (`0600`), and runs `sp ssh-config --install`. Uses `ssh -W` per command when no `https://` or tailnet URL answers directly.
 - `sp code [flags of sp create]` — runs `sp create --template coding-agent --preset coding-agent`, starts SSH in the sandbox, prints the id to stdout and connection commands to stderr. `--allow` and `--preset` add hosts.
 - `sp login [--url URL]` — verify and save API key (`0600` config).
-- `sp create [--template NAME] [--timeout D] [-e K=V]... [--env-file PATH]... [--secret NAMES]... [--agent-auth NAMES]... [--allow HOSTS] [--preset NAME] [--vcpus N] [--memory SIZE] [--disk SIZE] [--metadata K=V]... [--setup-file PATH] [--devcontainer [PATH] [--upload]] [--json]` — `--setup-file` (64 KiB) must exit 0 before the id is printed; `--devcontainer` maps env, `workspaceFolder`, `postCreateCommand`, `forwardPorts` and `hostRequirements` of a `devcontainer.json` onto the nearest template. A failed setup deletes the sandbox.
-- `sp ls [--json | -q]`
-- `sp create [--template NAME | --snapshot NAME] [--timeout D] [-e K=V]... [--env-file PATH]... [--secret NAMES]... [--agent-auth NAMES]... [--allow HOSTS] [--preset NAME] [--vcpus N] [--memory SIZE] [--disk SIZE] [--metadata K=V]... [--json]`
+- `sp create [--template NAME | --snapshot NAME] [--timeout D] [-e K=V]... [--env-file PATH]... [--secret NAMES]... [--agent-auth NAMES]... [--allow HOSTS] [--preset NAME] [--vcpus N] [--memory SIZE] [--disk SIZE] [--metadata K=V]... [--setup-file PATH] [--devcontainer [PATH] [--upload]] [--json]` — `--setup-file` (64 KiB) must exit 0 before the id is printed; `--devcontainer` maps env, `workspaceFolder`, `postCreateCommand`, `forwardPorts` and `hostRequirements` of a `devcontainer.json` onto the nearest template. A failed setup deletes the sandbox.
+- `sp whoami [--json]` / `sp templates [--json]` — the server, the key's name and limits (never the key); what a sandbox can start from.
 - `sp ls [--meta K=V]... [--json | -q]` — `--meta fork_of=<id>` lists the forks of a sandbox.
-- `sp exec [-it] [-i] [--user U] [--cwd DIR] [-e K=V]... [--timeout D] <id> -- <cmd...>` (or `--shell 'cmd' <id>`)
-- `sp exec --background <id> -- <cmd...>` — prints the number of a job. `sp jobs ls [--json] <id> | logs [-f] <id> [job] | wait <id> [job] | kill <id> <job>`; `wait` exits with the job's exit code.
+- `sp exec [-it] [-i] [--user U] [--cwd DIR] [-e K=V]... [--timeout D] [--json] <id> <cmd...>` (or `--shell 'cmd' <id>`) — flags go before the id; all that follows it is the command, with or without `--`. Exits with the command's code, or `124` timed out, `125` trouble of `sp` itself, `126` can't be run, `127` not found, `130` Ctrl-C, `128+N` signal N. `--json` prints one object: `exit_code`, `stdout`, `stderr`, `duration_ms`, `timed_out`, `oom_killed`, `truncated`, `error`.
+- `sp exec --background <id> <cmd...>` — prints the number of a job. `sp logs [-f] <id> [job]` prints what it wrote. `sp jobs ls [--json] <id> | logs [-f] <id> [job] | wait <id> [job] | kill <id> <job>`; `wait` exits with the job's exit code.
 - `sp history <id> [--json]` / `sp output <id> [exec-id] [--json]` — what ran through exec and the end of what it printed, also while the sandbox is paused, without waking it.
+- `sp status [--json] <id>` — state, template, size, expiry and running jobs; wakes nothing.
+- `sp preview [--json] <id> <port>` — the URL of a server in a sandbox.
 - `sp shell [--user U] [--cwd DIR] [-e K=V]... <id>` — interactive PTY.
 - `sp desktop [--stop] <id>` — start or stop XFCE + noVNC on `desktop` template (port 6080, user `dev`) and print the token-gated preview URL (full control).
 - `sp desktop --stream [--view-only=false] [--ttl 1h] <id>` — print a link that expires (1m..24h), only shows the desktop by default (enforced by the gateway) and works in an `<iframe>`; `sp desktop --revoke <id>` ends all of them and disconnects viewers. `sp desktop screenshot [-o FILE] <id>` — PNG.
@@ -52,8 +54,9 @@ Remote commands read `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPI
 - `sp restore <id> --snapshot N [--yes]` — put a snapshot in place of what a sandbox has; id, settings and preview URLs stay.
 - `sp rm <id>...` — destroy sandboxes.
 - `sp run [flags] -- <cmd...>` — one-shot throwaway sandbox on the local runtime (no server, no isolation).
+- `sp mcp install <claude|codex|cursor> [--sandbox ID] [--dir PATH] [--print]` — adds the server's `/mcp` (or `/mcp/{id}`, with a token of its own) to the agent's configuration, which names an environment variable instead of the key.
 - `sp skills install [-y] [--dir PATH]` — writes `safepit/SKILL.md` for the coding agents on this computer (`~/.claude`, `~/.agents`, `~/.gemini`).
-- `sp upgrade [--check] [version]` (alias `sp update`) — replace this `sp` binary from GitHub Releases or `SAFEPIT_DOWNLOAD_URL` (SHA-256 verified, atomic; refuses systemd server binaries).
+- `sp upgrade [--check] [version]` (alias `sp update`) — replace this `sp` binary from GitHub Releases or `SAFEPIT_DOWNLOAD_URL` (SHA-256 verified, atomic; refuses systemd server binaries). `sp version` prints which one this is.
 
 ## MCP Endpoints
 
@@ -70,13 +73,11 @@ All routes require `Authorization: Bearer <api-key>` (except `GET /healthz`, `GE
 
 - Discovery: `GET /openapi.json` (OpenAPI 3.1), `GET /v1/templates` (`[{id, description, vcpus, memory_mib, disk_mib, default}]`), `GET /v1/me` (the calling key and its limits)
 - Strict bodies: an unknown field or a wrong type answers `400`, does nothing, and names the closest valid field. Unknown `/v1` paths answer `404` and wrong methods `405` in the API's error shape.
-- Sandboxes: `POST/GET /v1/sandboxes`, `GET/PATCH/DELETE /v1/sandboxes/{id}` (`PATCH`: `vcpus`, `memory_mib`, `disk_mib`, `restart`), `POST /v1/sandboxes/{id}/{pause|resume|fork|wake|rebuild}`, `PUT/DELETE /v1/sandboxes/{id}/leases/{lease}` (`{"ttl_sec": 30..3600}`; no idle pause while a lease lasts), `GET/PUT/PATCH /v1/sandboxes/{id}/egress`, `GET /v1/sandboxes/{id}/preview/{port}`, `POST /v1/sandboxes/{id}/mcp-token`
+- Sandboxes: `POST/GET /v1/sandboxes` (`GET ?meta=key=value` filters), `GET/PATCH/DELETE /v1/sandboxes/{id}` (`PATCH`: `vcpus`, `memory_mib`, `disk_mib`, `restart`), `POST /v1/sandboxes/{id}/{pause|resume|fork|wake|rebuild|restore}` (`fork`: `{"count":1..10,"elsewhere":"allow"}`; `restore`: `{"snapshot":"<id or name>"}`), `PUT/DELETE /v1/sandboxes/{id}/leases/{lease}` (`{"ttl_sec": 30..3600}`; no idle pause while a lease lasts), `GET/PUT/PATCH /v1/sandboxes/{id}/egress`, `GET /v1/sandboxes/{id}/preview/{port}`, `POST /v1/sandboxes/{id}/mcp-token`
 - Execution and terminal: `POST /v1/sandboxes/{id}/exec` (JSON or `Accept: text/event-stream` SSE; `oom_killed: true` in the answer or the `exit` event when the sandbox ran out of memory), `GET /v1/sandboxes/{id}/pty` (WebSocket), `GET /v1/sandboxes/{id}/tunnel/{port}` (WebSocket TCP tunnel, half-close per direction), `GET /v1/sandboxes/{id}/status`, `GET /v1/sandboxes/{id}/procs`, `GET /v1/sandboxes/{id}/procs/{pid}/log?offset=N`, `POST /v1/sandboxes/{id}/procs/{pid}/kill`, `GET /v1/sandboxes/{id}/history` and `GET /v1/sandboxes/{id}/history/{exec_id}/output` (last 100 commands, last 32 KiB of stdout and stderr each; wake nothing; exec answers carry `X-Safepit-Exec-Id`)
 - Webhooks: `POST/GET /v1/webhooks`, `GET/PATCH/DELETE /v1/webhooks/{id}`, `POST /v1/webhooks/{id}/{rotate|test}`, `GET /v1/webhooks/{id}/deliveries`, `POST /v1/webhooks/{id}/deliveries/{did}/retry`. HTTPS to public addresses only; headers `webhook-id`, `webhook-timestamp`, `webhook-signature: v1,<base64 HMAC-SHA256>`; at least once, in order per sandbox.
 - Errors: `{"error", "code", "retryable", "retry_after_sec"?}`; with `X-Safepit-Errors: structured`, the same inside `error`. `Idempotency-Key` on create, fork, pause, resume and delete replays the answer for 24 h.
-- Sandboxes: `POST/GET /v1/sandboxes`, `GET/DELETE /v1/sandboxes/{id}`, `POST /v1/sandboxes/{id}/{pause|resume|fork|restore}` (`fork`: `{"count":1..10,"elsewhere":"allow"}`), `GET /v1/sandboxes?meta=key=value`, `GET/PUT/PATCH /v1/sandboxes/{id}/egress`, `GET /v1/sandboxes/{id}/preview/{port}`, `POST /v1/sandboxes/{id}/mcp-token`
 - Snapshots: `POST /v1/sandboxes/{id}/snapshots` (`{"name","root_only"}`), `GET /v1/snapshots`, `GET/DELETE /v1/snapshots/{id_or_name}`, `GET /v1/snapshots/{id_or_name}/files?path=`, `POST /v1/snapshots/import` (`{"image","name"}`), `POST /v1/sandboxes` with `{"snapshot":"<id or name>"}`; see `docs/SNAPSHOTS.md`
-- Execution and terminal: `POST /v1/sandboxes/{id}/exec` (JSON or `Accept: text/event-stream` SSE), `GET /v1/sandboxes/{id}/pty` (WebSocket), `GET /v1/sandboxes/{id}/tunnel/{port}` (WebSocket TCP tunnel, half-close per direction), `GET /v1/sandboxes/{id}/status`, `GET /v1/sandboxes/{id}/procs`, `POST /v1/sandboxes/{id}/procs/{pid}/kill`
 - Files: `GET/PUT/DELETE /v1/sandboxes/{id}/files`, `GET /v1/sandboxes/{id}/files/list`
 - Desktop (`desktop`, `t3os`): `GET /v1/sandboxes/{id}/desktop/{status|screenshot}`, `POST /v1/sandboxes/{id}/desktop/{start|stop|action}` (`{"action": "click|move|drag|scroll|type|press|open|cursor_position", ...}`), `POST /v1/sandboxes/{id}/desktop/stream` (`{"view_only": true, "ttl_sec": 3600}` → `{url, expires_at, view_only}`), `DELETE /v1/sandboxes/{id}/desktop/stream` (revoke all). SDKs: `sandbox.desktop`.
 - Metadata: `GET /v1/secrets` (names/bindings only, never values), `GET /v1/auth-profiles`, `PUT/DELETE /v1/auth-profiles/{agent}`, `POST /v1/auth-profiles/{agent}/{login-sandbox|commit}`

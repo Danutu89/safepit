@@ -90,7 +90,7 @@ func TestSkillHasItsFrontmatter(t *testing.T) {
 	if m == nil || len(m[1]) > 1024 || bytes.Contains(m[1], []byte(": ")) {
 		t.Fatalf("frontmatter: %.300s", safepitSkill)
 	}
-	for _, want := range []string{"sp create", "sp exec", "sp cp", "sp resize", "sp firewall", "sp jobs", "/llms.txt"} {
+	for _, want := range []string{"sp create", "sp exec", "sp cp", "sp resize", "sp firewall", "sp jobs", "sp logs", "sp preview", "sp status", "sp whoami", "sp templates", "`125`", "/llms.txt"} {
 		if !bytes.Contains(safepitSkill, []byte(want)) {
 			t.Errorf("no %s", want)
 		}
