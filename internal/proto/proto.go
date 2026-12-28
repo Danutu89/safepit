@@ -356,14 +356,14 @@ type PTYStartRequest struct {
 // ExecResult is the answer of a foreground (non-streaming) exec, or the PID
 // of a background one.
 type ExecResult struct {
-	ExitCode   int    `json:"exit_code"`
-	Stdout     string `json:"stdout"`
-	Stderr     string `json:"stderr"`
-	PID        int    `json:"pid,omitempty"`
+	ExitCode int    `json:"exit_code"`
+	Stdout   string `json:"stdout"`
+	Stderr   string `json:"stderr"`
+	PID      int    `json:"pid,omitempty"`
 	// Running: the command outlived WaitMs and goes on as process PID.
-	Running    bool   `json:"running,omitempty"`
-	DurationMs int64  `json:"duration_ms"`
-	TimedOut   bool   `json:"timed_out,omitempty"`
+	Running    bool  `json:"running,omitempty"`
+	DurationMs int64 `json:"duration_ms"`
+	TimedOut   bool  `json:"timed_out,omitempty"`
 	// OOMKilled: the sandbox ran out of memory and its kernel killed the command.
 	OOMKilled bool `json:"oom_killed,omitempty"`
 	// Truncated: stdout or stderr went over the limit and the rest was dropped.
