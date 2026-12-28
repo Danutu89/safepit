@@ -277,6 +277,9 @@ func uffdFill(uffd int, dst uint64, b []byte) error {
 		c := uffdCopy{dst: dst, src: uint64(uintptr(unsafe.Pointer(&b[0]))), len: uint64(len(b))}
 		err := uffdIoctl(uffd, uffdioCopy, unsafe.Pointer(&c))
 		goruntime.KeepAlive(b)
+		if errors.Is(err, syscall.EEXIST) {
+			return fmt.Errorf("fill guest memory: %w, at %#x", errForeignPage, dst)
+		}
 		if err != nil && !errors.Is(err, syscall.EAGAIN) {
 			return fmt.Errorf("fill guest memory: %w", err)
 		}

@@ -214,3 +214,45 @@ func TestLoadMemory(t *testing.T) {
 		t.Fatal("giving memory back waits for the userfaultfd")
 	}
 }
+
+// A page that something else put there before the node is not written over, and
+// not taken for the one of the snapshot.
+func TestLoadMemoryForeignPage(t *testing.T) {
+	const size = 2 * hugePage
+	fd, _, errno := unix.Syscall(unix.SYS_USERFAULTFD, unix.O_CLOEXEC, 0, 0)
+	if errno != 0 {
+		t.Skipf("userfaultfd: %v (needs root)", errno)
+	}
+	defer unix.Close(int(fd))
+	guest, err := unix.Mmap(-1, 0, size, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Munmap(guest)
+	base := uint64(uintptr(unsafe.Pointer(&guest[0])))
+	// As a process that reads the memory of this one.
+	page := make([]byte, 4096)
+	from, to := unix.Iovec{Base: &page[0]}, unix.RemoteIovec{Base: uintptr(base), Len: len(page)}
+	from.SetLen(len(page))
+	if _, err := unix.ProcessVMReadv(os.Getpid(), []unix.Iovec{from}, []unix.RemoteIovec{to}, 0); err != nil {
+		t.Fatal(err)
+	}
+	api := struct{ api, features, ioctls uint64 }{api: 0xAA, features: 1 << 3}
+	if err := uffdIoctl(int(fd), 0xc018aa3f, unsafe.Pointer(&api)); err != nil {
+		t.Fatal(err)
+	}
+	reg := struct{ start, len, mode, ioctls uint64 }{base, size, 1, 0}
+	if err := uffdIoctl(int(fd), 0xc020aa00, unsafe.Pointer(&reg)); err != nil {
+		t.Fatal(err)
+	}
+	f := memFile(t, size, map[int64][]byte{0: bytes.Repeat([]byte("a"), size)})
+	ln, sock := memSocket(t)
+	msg, _ := json.Marshal([]uffdRegion{{Base: base, Size: size}})
+	go offer(t, sock, msg, int(fd))
+	if err := loadMemory(t.Context(), ln, f, os.Getpid()); !errors.Is(err, errForeignPage) {
+		t.Fatalf("got %v", err)
+	}
+	if !allZero(guest[:4096]) {
+		t.Error("the page was written over")
+	}
+}

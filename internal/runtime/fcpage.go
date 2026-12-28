@@ -52,9 +52,11 @@ type guestPager interface {
 }
 
 // errForeignPage is a page of guest memory that is there without the node having
-// brought it, with something else than the guest had. Seen on Linux 7.0 in about
-// one restore of 2,000: zeros in the first huge pages. Who puts them there is not
-// known.
+// brought it, with something else than the guest had. Another process that reads
+// the memory of a new VMM (/proc/PID/mem) makes such pages, of zeros, if it comes
+// between the mmap and the userfaultfd. Seen on GitHub's runners in about one
+// restore of 2,000. The node does not write over them: Firecracker may have read
+// them meanwhile, or put the new generation ID there. It starts another VMM.
 var errForeignPage = errors.New("a page that the node did not bring")
 
 // errPager marks an error of userfaultfd, not of the store or of the VMM.

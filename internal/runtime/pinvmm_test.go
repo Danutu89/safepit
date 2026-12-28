@@ -30,6 +30,13 @@ func TestMovedVCPUsDie(t *testing.T) {
 		if got := movedVCPUsDie(root); got != c.want {
 			t.Errorf("%s: %t, want %t", name, got, c.want)
 		}
+		// It is a reason for a warning. Only the operator turns pinning on.
+		for _, on := range []bool{false, true} {
+			f := &Firecracker{}
+			if f.openPins(root, on); f.pins.on != on {
+				t.Errorf("%s: pinned: %t, asked for: %t", name, f.pins.on, on)
+			}
+		}
 	}
 }
 
@@ -102,7 +109,7 @@ func TestVMMsArePinned(t *testing.T) {
 		}
 		before(t, p, ctl)
 	})
-	t.Run("other machines", func(t *testing.T) {
+	t.Run("not asked for", func(t *testing.T) {
 		f, ctl, _ := jailedFake(t)
 		p := notePins(f, ctl)
 		f.pins.on = false

@@ -20,9 +20,10 @@ import (
 //
 // To keep each vCPU on a CPU of its own is not enough: the thread that starts a VM
 // creates all of its vCPUs, and each then moves once, to its own thread. So the
-// whole VMM gets one CPU, before it has vCPUs. The price is that a sandbox with
-// several vCPUs has no more than one CPU to run them on, so this is done only on
-// these machines.
+// whole VMM gets one CPU, before it has vCPUs. The price is high: its vCPUs and
+// the threads that serve its disk and vsock wait for each other. A rebuild that
+// copies 767 MiB took 588 s instead of 14. So this is done only when the operator
+// asks for it (Options.OneCPUPerVM), on whatever machine.
 
 type vmmPins struct {
 	on   bool
@@ -38,20 +39,23 @@ func movedVCPUsDie(root string) bool {
 	return strings.TrimSpace(string(vendor)) == "Amazon EC2" && strings.Contains(cpuFlags(root), " hypervisor ")
 }
 
-func (f *Firecracker) openPins() {
-	f.pins.pin = pinProcess
-	if f.pins.on = movedVCPUsDie("/"); f.pins.on {
-		slog.Warn("each sandbox runs on one CPU, however many vCPUs it has: EC2 with nested virtualization can end a VM that moves to another; its bare metal instances do not")
+func (f *Firecracker) openPins(root string, on bool) {
+	f.pins.pin, f.pins.on = pinProcess, on
+	switch {
+	case on:
+		slog.Warn("each sandbox runs on one CPU, however many vCPUs it has, and is much slower (--one-cpu-per-vm)")
+	case movedVCPUsDie(root):
+		slog.Warn("EC2 with nested virtualization can end a microVM when many start at once, and its sandbox is lost: use a bare metal instance, or --one-cpu-per-vm, which makes sandboxes much slower")
 	}
 }
 
-// pinVMM keeps a VMM, and so its vCPUs, on one CPU, where VMs that move die.
+// pinVMM keeps a VMM, and so its vCPUs, on one CPU, if the operator wants that.
 func (f *Firecracker) pinVMM(id string, proc Process) {
 	p, ok := proc.(interface{ pid() int })
 	if !ok || !f.pins.on {
 		return
 	}
 	if err := f.pins.pin(p.pid(), func() uint32 { return f.pins.next.Add(1) - 1 }); err != nil {
-		slog.Warn("a sandbox can move to another CPU: EC2 may end it", "sandbox", id, "err", err)
+		slog.Warn("a sandbox is not kept on one CPU", "sandbox", id, "err", err)
 	}
 }

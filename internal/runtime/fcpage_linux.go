@@ -92,6 +92,8 @@ func startPager(ctx context.Context, ln *net.UnixListener, mem pagedMemory, pid 
 	if err != nil {
 		return nil, err
 	}
+	// A page that is there already came before the userfaultfd: from here on,
+	// whoever reads the memory waits for the pager.
 	p, err := newUffdPager(fd, pid, mem, regions)
 	if err != nil {
 		unix.Close(fd)
@@ -125,7 +127,7 @@ func newUffdPager(fd, pid int, mem pagedMemory, regions []uffdRegion) (*uffdPage
 		}
 		next = i + 1
 	}
-	return p, nil
+	return p, p.untouched()
 }
 
 // hostRange is where a part of the memory file is in the VMM.

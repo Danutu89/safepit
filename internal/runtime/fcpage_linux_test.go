@@ -394,15 +394,23 @@ func TestPagerEnds(t *testing.T) {
 // the guest's: unless it has the same bytes, the guest must not go on with it.
 func TestPagerForeignPage(t *testing.T) {
 	const off = 7*slowBlock + 3*4096
-	start := func(t *testing.T) (*uffdPager, *slowMemory) {
-		g, m := startPagedGuest(t, fmt.Sprintf("SAFEPIT_TEST_PAGED_FOREIGN=%d", off)), newSlowMemory()
+	// start has somebody else put a page there once the pager is ready.
+	start := func(t *testing.T, page []byte) *uffdPager {
+		g, m := startPagedGuest(t), newSlowMemory()
 		copy(m.data[off:], "not zero")
-		p, err := startPager(t.Context(), g.ln, m, g.cmd.Process.Pid)
+		gp, err := startPager(t.Context(), g.ln, m, g.cmd.Process.Pid)
 		if err != nil {
 			t.Fatal(err)
 		}
+		p := gp.(*uffdPager)
+		if page == nil {
+			page = m.data[off:][:4096]
+		}
+		if err := uffdFill(p.fd, p.where(off, 4096)[0].addr, page); err != nil {
+			t.Fatal(err)
+		}
 		close(m.gate)
-		return p.(*uffdPager), m
+		return p
 	}
 	run := func(t *testing.T, p *uffdPager) error {
 		end := make(chan pagerEnd, 1)
@@ -412,8 +420,14 @@ func TestPagerForeignPage(t *testing.T) {
 		}()
 		return waitPager(t, end).err
 	}
+	t.Run("before the pager", func(t *testing.T) {
+		g, m := startPagedGuest(t, fmt.Sprintf("SAFEPIT_TEST_PAGED_FOREIGN=%d", off)), newSlowMemory()
+		if _, err := startPager(t.Context(), g.ln, m, g.cmd.Process.Pid); !errors.Is(err, errForeignPage) || errors.Is(err, errPager) {
+			t.Errorf("got %v", err)
+		}
+	})
 	t.Run("zeros", func(t *testing.T) {
-		p, _ := start(t)
+		p := start(t, make([]byte, 4096))
 		if err := p.untouched(); !errors.Is(err, errForeignPage) {
 			t.Errorf("before the guest runs: %v", err)
 		}
@@ -422,15 +436,7 @@ func TestPagerForeignPage(t *testing.T) {
 		}
 	})
 	t.Run("the same bytes", func(t *testing.T) {
-		p, m := start(t)
-		page := m.data[off:][:4096]
-		to := unix.RemoteIovec{Base: uintptr(p.where(off, 4096)[0].addr), Len: 4096}
-		from := unix.Iovec{Base: &page[0]}
-		from.SetLen(4096)
-		if n, err := unix.ProcessVMWritev(p.pid, []unix.Iovec{from}, []unix.RemoteIovec{to}, 0); n != 4096 || err != nil {
-			t.Fatal(n, err)
-		}
-		if err := run(t, p); err != nil {
+		if err := run(t, start(t, nil)); err != nil {
 			t.Error(err)
 		}
 	})
