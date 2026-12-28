@@ -78,8 +78,10 @@ func TestBlockedNoteNamesAFew(t *testing.T) {
 // would have, and not much later.
 func TestExecWithoutWhatWasBlocked(t *testing.T) {
 	for name, blocked := range map[string]http.HandlerFunc{
-		"nothing":    func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, []proto.BlockedHost{}) },
-		"an error":   func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusInternalServerError, proto.Error{Error: "no"}) },
+		"nothing": func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, []proto.BlockedHost{}) },
+		"an error": func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusInternalServerError, proto.Error{Error: "no"})
+		},
 		"old node":   http.NotFound,
 		"no answer":  func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() },
 		"not json":   func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "[{") },
