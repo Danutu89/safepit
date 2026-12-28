@@ -75,6 +75,10 @@ type Spec struct {
 	// HoldStart: Create leaves the services of the template for the node's
 	// first PUT /v1/env after it.
 	HoldStart bool `json:"-"`
+	// OwnSnapshot: the snapshot of a Restore or a Wake is this sandbox's alone.
+	// The caller leaves it as it is until MemoryLoader says that the sandbox
+	// needs it no more, so the guest may run before all of it was read.
+	OwnSnapshot bool `json:"-"`
 }
 
 func (s Spec) guestName() string { return cmp.Or(s.Name, s.ID) }

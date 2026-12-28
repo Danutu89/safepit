@@ -18,7 +18,8 @@ import (
 // S3 credentials come from AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY (never
 // from the spec or logs). Optional query parameters: path_style (default
 // true), cache_max_bytes (default a tenth of the disk of dataDir, 0 = no
-// limit), part_size, block_size, parallel.
+// limit), part_size, block_size, pack_size (0 = no packs), parallel, workers,
+// lazy_memory (default true).
 //
 // It also removes what a crashed process left on the local disk, so a node
 // calls it once, when it already has dataDir for itself.
@@ -102,6 +103,29 @@ func Open(spec, dataDir string) (SnapshotStore, error) {
 				return nil, fmt.Errorf("snapshot: bad parallel %q (1 to 64)", v)
 			}
 			cfg.Parallel = n
+		}
+		if v := q.Get("pack_size"); v != "" {
+			n, err := strconv.ParseInt(v, 10, 64)
+			if err != nil || n != 0 && (n < minPackSize || n > maxPackSize) {
+				return nil, fmt.Errorf("snapshot: bad pack_size %q (0, or 1 MiB to 64 MiB in bytes)", v)
+			}
+			if cfg.PackSize = n; n == 0 {
+				cfg.PackSize = -1
+			}
+		}
+		if v := q.Get("workers"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 || n > 1024 {
+				return nil, fmt.Errorf("snapshot: bad workers %q (1 to 1024)", v)
+			}
+			cfg.Workers = n
+		}
+		if v := q.Get("lazy_memory"); v != "" {
+			on, err := strconv.ParseBool(v)
+			if err != nil {
+				return nil, fmt.Errorf("snapshot: bad lazy_memory %q", v)
+			}
+			cfg.NoLazyMemory = !on
 		}
 		return NewS3(cfg), nil
 	}

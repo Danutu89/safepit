@@ -93,6 +93,8 @@ type fakeS3 struct {
 	listPageSize  int
 	failPart      int
 	getDelay      time.Duration
+	// noRanges answers a request for a range with the whole object.
+	noRanges bool
 	// busy answers that many requests with 503 before serving again.
 	busy int
 	// completeAnswer replaces the body of the 200 answer to a complete.
@@ -269,8 +271,20 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			io.WriteString(w, `<Error><Code>NoSuchKey</Code><Message>missing</Message></Error>`)
 			return
 		}
-		w.Header().Set("Content-Length", strconv.Itoa(len(obj.data)))
 		w.Header().Set("ETag", fakeETag(obj.data))
+		if from, to, ok := strings.Cut(strings.TrimPrefix(r.Header.Get("Range"), "bytes="), "-"); ok && !f.noRanges {
+			a, _ := strconv.Atoi(from)
+			z, _ := strconv.Atoi(to)
+			if z = min(z+1, len(obj.data)); a >= z {
+				w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+				return
+			}
+			w.Header().Set("Content-Length", strconv.Itoa(z-a))
+			w.WriteHeader(http.StatusPartialContent)
+			w.Write(obj.data[a:z])
+			return
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(obj.data)))
 		w.Write(obj.data)
 	case r.Method == http.MethodDelete:
 		f.mu.Lock()

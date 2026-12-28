@@ -71,8 +71,37 @@ type keptRuntime struct {
 	// Called once the runtime did it, before the node knows.
 	afterPause, afterRestore, afterHibernate func(id string)
 
+	// memory, when set, is closed once the memory of a restored sandbox is
+	// there. restored has the specs of all of them.
+	memory   chan struct{}
+	restored []runtime.Spec
+
 	stateMu        sync.Mutex
 	killed, closed bool
+}
+
+func (r *keptRuntime) MemoryPending(id string) bool {
+	if r.memory == nil {
+		return false
+	}
+	select {
+	case <-r.memory:
+		return false
+	default:
+		return true
+	}
+}
+
+func (r *keptRuntime) WaitMemory(ctx context.Context, id string) error {
+	if r.memory == nil {
+		return nil
+	}
+	select {
+	case <-r.memory:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (r *keptRuntime) find(id string) (int, *keptVM) {
@@ -103,6 +132,7 @@ func (r *keptRuntime) Create(ctx context.Context, spec runtime.Spec) (*runtime.I
 }
 
 func (r *keptRuntime) Restore(ctx context.Context, spec runtime.Spec, store snapshot.SnapshotStore, m *snapshot.Manifest) (*runtime.Instance, error) {
+	r.restored = append(r.restored, spec)
 	in, err := r.hookRuntime.Restore(ctx, spec, store, m)
 	if err == nil {
 		r.started(spec.ID)
@@ -193,6 +223,9 @@ func (r *keptRuntime) Keep(id string) (*runtime.Kept, error) {
 	if vm == nil {
 		return nil, runtime.ErrNotFound
 	}
+	if r.MemoryPending(id) {
+		return nil, runtime.ErrNotKept
+	}
 	return &runtime.Kept{BootID: r.m.boot, PID: pid, ExecName: "fake"}, nil
 }
 
@@ -249,8 +282,9 @@ func (r *keptRuntime) dead() bool {
 }
 
 var (
-	_ runtime.Keeper     = (*keptRuntime)(nil)
-	_ runtime.Hibernator = (*keptRuntime)(nil)
+	_ runtime.Keeper       = (*keptRuntime)(nil)
+	_ runtime.Hibernator   = (*keptRuntime)(nil)
+	_ runtime.MemoryLoader = (*keptRuntime)(nil)
 )
 
 // keptNode is a node on d whose VMs run on m.

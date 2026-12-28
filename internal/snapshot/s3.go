@@ -3,6 +3,7 @@ package snapshot
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/xml"
 	"errors"
@@ -44,9 +45,18 @@ type S3Config struct {
 	// BlockSize is the block of files stored with PutBlocks (default
 	// DefaultBlockSize, 1 MiB; a multiple of 4 KiB up to 64 MiB).
 	BlockSize int64
-	// Parallel is how many blocks go up or down at once (default
-	// DefaultParallel).
+	// PackSize is the size of the packs that new blocks are stored in (default
+	// DefaultPackSize, 8 MiB; from 1 to 64 MiB). Below 0 every block is an
+	// object, as nodes from before packs need it.
+	PackSize int64
+	// Parallel is how many blocks of a file are hashed and sent at once
+	// (default DefaultParallel).
 	Parallel int
+	// Workers is how many downloads of blocks or packs this node has under way
+	// at once, for all the files it restores (default DefaultWorkers).
+	Workers int
+	// NoLazyMemory has OpenPaged refuse: memory is there before a guest runs.
+	NoLazyMemory bool
 }
 
 // S3 stores snapshots in an S3-compatible bucket using AWS Signature V4
@@ -78,6 +88,9 @@ type S3 struct {
 	baseMu     sync.Mutex
 	baseImages map[string]*baseImage
 	baseHints  []string
+
+	pool *fetchPool
+	bufs sync.Pool // of *fetchBuffer
 }
 
 type downloadCall struct {
@@ -108,11 +121,18 @@ func NewS3(cfg S3Config) *S3 {
 		u = &url.URL{Scheme: "invalid", Host: "invalid"}
 	}
 	u.Path = strings.TrimRight(u.Path, "/")
+	workers := cmp.Or(max(cfg.Workers, 0), DefaultWorkers)
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	// By default only two connections outlive their request, and the others are
+	// made again, TLS and all, for the next one.
+	transport.MaxIdleConnsPerHost = workers + workers/8 + DefaultParallel
+	transport.MaxIdleConns = max(transport.MaxIdleConns, transport.MaxIdleConnsPerHost)
 	return &S3{
 		Config:   cfg,
+		pool:     newFetchPool(workers),
 		endpoint: u,
 		client: &http.Client{
-			Transport: http.DefaultTransport.(*http.Transport).Clone(),
+			Transport: transport,
 			// A redirect would send a sandbox's memory to whatever host the
 			// answer names, over http too: it is an error like any other.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -261,7 +281,7 @@ func (s *S3) sendOnce(ctx context.Context, method string, u *url.URL, body []byt
 		watch.close()
 		return nil, err
 	}
-	resp.Body = &watchedBody{rc: resp.Body, watch: watch}
+	resp.Body = &watchedBody{rc: resp.Body, watch: watch, partial: resp.StatusCode == http.StatusPartialContent}
 	return resp, nil
 }
 
@@ -494,11 +514,31 @@ func (s *S3) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 
 // get also returns the object's ETag.
 func (s *S3) get(ctx context.Context, key string) (io.ReadCloser, string, error) {
+	return s.getHeaders(ctx, key, nil)
+}
+
+// getRange returns n bytes of an object from off, or fewer where it ends.
+func (s *S3) getRange(ctx context.Context, key string, off, n int64) (io.ReadCloser, error) {
+	rc, _, err := s.getHeaders(ctx, key, map[string]string{"Range": fmt.Sprintf("bytes=%d-%d", off, off+n-1)})
+	if err != nil {
+		return nil, err
+	}
+	if b, ok := rc.(*watchedBody); ok && !b.partial {
+		// An endpoint may answer with all of it.
+		if _, err := io.CopyN(io.Discard, rc, off); err != nil {
+			rc.Close()
+			return nil, fmt.Errorf("snapshot/s3: get %s: %w", key, err)
+		}
+	}
+	return rc, nil
+}
+
+func (s *S3) getHeaders(ctx context.Context, key string, headers map[string]string) (io.ReadCloser, string, error) {
 	u, err := s.objectURL(key, nil)
 	if err != nil {
 		return nil, "", err
 	}
-	resp, err := s.send(ctx, http.MethodGet, u, nil, nil)
+	resp, err := s.send(ctx, http.MethodGet, u, nil, headers)
 	if err != nil {
 		return nil, "", err
 	}
@@ -507,7 +547,7 @@ func (s *S3) get(ctx context.Context, key string) (io.ReadCloser, string, error)
 		resp.Body.Close()
 		return nil, "", ErrNotFound
 	}
-	if resp.StatusCode != http.StatusOK { // 206 is a part of the object
+	if resp.StatusCode != http.StatusOK && (resp.StatusCode != http.StatusPartialContent || headers["Range"] == "") { // 206 is a part of the object
 		err := s3HTTPError("get "+key, resp)
 		resp.Body.Close()
 		return nil, "", err

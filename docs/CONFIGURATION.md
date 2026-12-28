@@ -38,6 +38,15 @@ Run `sp server -h` or `sp join -h` to print the current flags for your binary.
 
 **`--snapshots`:** Accepts `disk:<dir>` or `s3://bucket/prefix?endpoint=https://…&region=us-east-1&path_style=true`. S3 reads `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and defaults to path-style URLs for MinIO. Objects larger than `PartSize` (64 MiB) use multipart upload. Restores keep an LRU cache in `<data-dir>/snapshot-cache`. It takes up to a tenth of the disk that `<data-dir>` is on; set another limit in bytes with `cache_max_bytes=` in the URL (`0` = no limit). The limit counts the space the files occupy, not their holes.
 
+More options in the S3 URL, for Firecracker snapshots ([how they work](ARCHITECTURE.md#block-lists)):
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `pack_size=` | `8388608` | Bytes of memory or disk that go into one object, 1 to 64 MiB. `0` writes one object per block, which nodes from before packs can read |
+| `workers=` | `64` | Downloads at once on this node, for all restores together (1 to 1024) |
+| `lazy_memory=` | `true` | Lets a sandbox run [while its memory still arrives](ARCHITECTURE.md#memory-that-arrives-while-the-guest-runs), where the kernel and Firecracker can. `false` waits for all of it |
+| `parallel=` | `8` | Blocks of one file that are prepared at once for the upload (1 to 64) |
+
 #### Unused template images on S3
 
 The nodes keep one copy of each template image under `bases/` in the bucket, and every new version of a template adds one. List them, and delete those that no snapshot uses:

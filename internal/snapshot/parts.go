@@ -2,6 +2,7 @@ package snapshot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -11,6 +12,10 @@ import (
 // FormatBlocks is the manifest format whose Blocks name parts kept as lists of
 // blocks. Manifests without a format (0) have only whole blobs in Parts.
 const FormatBlocks = 2
+
+// FormatPacks is FormatBlocks with lists that may name packs of blocks
+// (packs.go), which a node of before can't read.
+const FormatPacks = 3
 
 // BlocksSuffix ends the key of a block list. Get and LocalPath of such a key
 // return the file it describes, not the list.
@@ -33,6 +38,8 @@ type BlockStats struct {
 	// Blocks is how many the file has; each was zeros (or a hole), in the
 	// image, already in the sandbox's space (kept), or sent.
 	Blocks, ZeroBlocks, BaseBlocks, KeptBlocks, SentBlocks int
+	// Packed: the list is one that only a reader of FormatPacks understands.
+	Packed bool
 }
 
 // BlockPutter is implemented by stores that keep big files as blocks (S3).
@@ -56,6 +63,20 @@ type BaseHinter interface {
 	HintBase(path string)
 }
 
+// PagedOpener is implemented by stores that can read a file kept as blocks in
+// any order: straight to where it is wanted, or while a guest already uses it.
+type PagedOpener interface {
+	// OpenPaged opens the block list under key, or returns ErrNotPaged for a
+	// blob that is not one.
+	OpenPaged(ctx context.Context, key string) (*Paged, error)
+	// LazyMemory says that the operator lets guests run before all of their
+	// memory is there.
+	LazyMemory() bool
+}
+
+// ErrNotPaged is the answer about a blob that is only read whole.
+var ErrNotPaged = errors.New("snapshot: this blob is only read whole")
+
 // HintBase tells s, when it cares, which local image a restore may read.
 func HintBase(s SnapshotStore, path string) {
 	if h, ok := s.(BaseHinter); ok && path != "" {
@@ -65,7 +86,7 @@ func HintBase(s SnapshotStore, path string) {
 
 // PutFile stores f as the part name of the snapshot under prefix and records
 // it in m: as blocks when the store keeps them and the file is big enough
-// (Blocks, FormatBlocks), else as a whole blob (Parts).
+// (Blocks, FormatBlocks or FormatPacks), else as a whole blob (Parts).
 func PutFile(ctx context.Context, s SnapshotStore, m *Manifest, prefix, name string, f *os.File, opt BlockOptions) (BlockStats, error) {
 	st, err := f.Stat()
 	if err != nil {
@@ -82,7 +103,9 @@ func PutFile(ctx context.Context, s SnapshotStore, m *Manifest, prefix, name str
 		}
 		m.Blocks[name] = key
 		delete(m.Parts, name)
-		m.Format = FormatBlocks
+		if m.Format = max(m.Format, FormatBlocks); stats.Packed {
+			m.Format = FormatPacks
+		}
 		return stats, nil
 	}
 	key := prefix + name
@@ -126,10 +149,11 @@ func (m *Manifest) Keys() []string {
 
 // checkFormat validates what a manifest of the block format adds.
 func (m *Manifest) checkFormat(prefix string) error {
-	if m.Format > FormatBlocks {
-		return fmt.Errorf("snapshot: %smanifest.json has format %d, from a newer version (this node reads up to %d)", prefix, m.Format, FormatBlocks)
+	if m.Format > FormatPacks {
+		return fmt.Errorf("snapshot: %smanifest.json has format %d, from a newer version (this node reads up to %d)", prefix, m.Format, FormatPacks)
 	}
-	if m.Format < 0 || (m.Format != FormatBlocks && len(m.Blocks) > 0) || (m.Format == FormatBlocks && len(m.Blocks) == 0) {
+	lists := m.Format == FormatBlocks || m.Format == FormatPacks
+	if m.Format < 0 || lists != (len(m.Blocks) > 0) {
 		return fmt.Errorf("snapshot: %smanifest.json: format %d does not match its parts", prefix, m.Format)
 	}
 	for name, key := range m.Blocks {

@@ -183,6 +183,48 @@ It only helps when the guest runs on for some seconds, so that the memory is rep
 
 Deflate (level 1) brought the non-zero blocks here to 32% at about 250 MiB/s per core, so blocks are deflated when that saves an eighth. With 256 KiB blocks, the second snapshot sent 294 MiB instead of 307, at four times the requests, so 1 MiB stays the default. Real guest memory compresses better than random pages, and Firecracker already leaves pages not in use as holes.
 
+That table is from before packs, which changed the number of requests and hardly the bytes. Main and the packs in turn on one machine, `TestMeasureBlocks` with a 2048 MiB disk and 512 MiB of memory (Linux x86_64, 4 CPUs):
+
+| step | one object per block | packs |
+|---|---|---|
+| first snapshot, empty bucket | 1009 requests, 317 MiB | 322, 314 MiB |
+| first snapshot, image already stored | 728, 238 MiB | 41, 234 MiB |
+| second snapshot after a small change | 1064, 156 MiB | 49, 153 MiB |
+| restore on a node without the image | 860, 296 MiB | 166, 293 MiB |
+| restore on a node with the image | 736, 261 MiB | 42, 258 MiB |
+
+### Waking on another node, from S3
+
+A restore from S3 made a request for each block, eight at a time. Now blocks travel in [packs](ARCHITECTURE.md#block-lists) of 8 MiB, all restores of a node share 64 downloads, and on Firecracker the guest [runs before all of its memory is there](ARCHITECTURE.md#memory-that-arrives-while-the-guest-runs).
+
+`TestMeasureRestore` and `TestMeasurePaged` (`SBX_MEASURE_S3=1 go test -run 'TestMeasure(Restore|Paged)' -v ./internal/snapshot/`) use a bucket in the process that answers after 30 ms and gives each request 90 MB/s, about what S3 gives one request; the sum has no limit, which a real network card has. The memory is 512 MiB with one page in four in use, random bytes. Three rounds of main and of the change in turn, on Linux x86_64 with 4 CPUs that other jobs kept busy (load 6 to 8):
+
+| step | before, ms | after, ms | requests |
+|---|---|---|---|
+| store the memory | 2537 to 2867 | 840 to 1297 | 514 → 19 |
+| restore all of it, one VM | 2656, 2421, 2423 | 459, 848, 449 | 514 → 19 |
+| restore all of it, two VMs at once (the slower one) | 2721, 4626, 2619 | 539, 1231, 562 | 1028 → 38 |
+
+With the memory read in the order that a guest needs, in two rounds:
+
+| from the start of the restore, ms | one VM | two VMs at once |
+|---|---|---|
+| the list of blocks is there | 32, 32 | 32 to 34 |
+| the 48 blocks needed first the last time are there | 159, 198 | 232 to 442 |
+| all of the memory is there | 234, 339 | 505 to 520 |
+
+A block asked for in the middle of the download took 35 to 43 ms in five cases of six, and 167 ms in the other. These are the reads alone: there is no VM, no disk, and no userfaultfd in them.
+
+On real Firecracker, `TestRealFirecrackerMemoryComesLater` wakes a VM of 2 GiB, of which 512 MiB are files in memory, with nothing of it in the cache and from a bucket of the same speed in the test itself. Two runs in the server job of CI (x86_64, 4 CPUs, nested KVM); the first ended before the last row:
+
+| ms from the wake to | the VM runs | the first command | all of the memory |
+|---|---|---|---|
+| all of the memory first (`lazy_memory=false`) | 1178, 820 | 1181, 822 | - |
+| memory later | 689, 515 | 698, 541 | 933, 737 |
+| memory later, when it is known what comes first | 474 | 482 | 665 |
+
+The disk still comes before the VM runs. The last row had 476 MiB to fetch instead of 535, so it says little about the order alone. In the second run `safepit-bench` compared the change with main on the same machine, with the disk store: 193 metrics the same or within the noise, one better, none worse. Nothing here ran against real S3.
+
 ### What may grow, and how far
 
 Limits on storage that used to grow for as long as a server ran. Nothing here deletes user data by default.

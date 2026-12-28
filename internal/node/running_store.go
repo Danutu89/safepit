@@ -149,14 +149,29 @@ func (s *hibernateStore) readRunning(key []byte, id string) (*runningRecord, err
 // ---- The node's side ----
 
 // keep records e for the next process, when its runtime can leave the VM
-// running. When it can't be written, no older record may stay. Caller holds
-// e.op.
+// running. When it can't be written, no older record may stay. A VM whose memory
+// is still on its way is recorded once that is there. Caller holds e.op.
 func (n *Node) keep(e *entry) {
 	if n.records == nil {
 		return
 	}
 	if _, ok := n.cfg.Runtime.(runtime.Keeper); !ok {
 		return
+	}
+	if ml, ok := n.cfg.Runtime.(runtime.MemoryLoader); ok && ml.MemoryPending(e.vm()) {
+		vm := e.vm()
+		go func() {
+			// It ends with the sandbox at the latest.
+			if ml.WaitMemory(context.Background(), vm) != nil {
+				return
+			}
+			e.op.Lock()
+			defer e.op.Unlock()
+			// A node that closes does this itself, before it lets the VM go.
+			if !n.isClosing() && e.vm() == vm {
+				n.keep(e)
+			}
+		}()
 	}
 	switch e.state.get() {
 	case proto.StateRunning, proto.StatePaused:
@@ -213,11 +228,29 @@ func (n *Node) unkeep(e *entry) error {
 	return nil
 }
 
+// leaveMemoryTimeout is how long a node that stops waits for the memory of a
+// sandbox that just woke. systemd gives it 45 s for everything.
+const leaveMemoryTimeout = 20 * time.Second
+
 // leaveRunning ends this process's part in a sandbox whose VM the next one
 // adopts, and reports whether e is one. Caller holds e.op.
 func (n *Node) leaveRunning(e *entry) bool {
 	k, ok := n.cfg.Runtime.(runtime.Keeper)
-	if !ok || !e.kept {
+	if !ok {
+		return false
+	}
+	if ml, ok := n.cfg.Runtime.(runtime.MemoryLoader); ok && !e.kept && ml.MemoryPending(e.vm()) {
+		// Nobody brings the rest of its memory once this process is gone.
+		ctx, cancel := context.WithTimeout(context.Background(), leaveMemoryTimeout)
+		err := ml.WaitMemory(ctx, e.vm())
+		cancel()
+		if err != nil {
+			n.log.Error("a sandbox that just woke can't be left running: it is destroyed", "sandbox", e.id, "err", err)
+			return false
+		}
+		n.keep(e)
+	}
+	if !e.kept {
 		return false
 	}
 	// Its counters and last activity as they are now.

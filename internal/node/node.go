@@ -868,10 +868,13 @@ func (n *Node) hibernateSnapshot(ctx context.Context, e *entry) (*snapshot.Manif
 // wake restores e from the snapshot of its hibernation, which the runtime may
 // take back instead of copying it.
 func (n *Node) wake(ctx context.Context, e *entry) (*runtime.Instance, error) {
+	spec := e.spec
+	// Only the next hibernation, which waits for the memory, and Destroy touch it.
+	spec.OwnSnapshot = true
 	if h, ok := n.cfg.Runtime.(runtime.Hibernator); ok {
-		return h.Wake(ctx, e.spec, n.cfg.Snapshots, e.manifest)
+		return h.Wake(ctx, spec, n.cfg.Snapshots, e.manifest)
 	}
-	return n.cfg.Runtime.Restore(ctx, e.spec, n.cfg.Snapshots, e.manifest)
+	return n.cfg.Runtime.Restore(ctx, spec, n.cfg.Snapshots, e.manifest)
 }
 
 // clearLeftover destroys what a failed resume left in the runtime: a hibernated
@@ -1163,6 +1166,8 @@ func (n *Node) RestoreSnapshot(ctx context.Context, req proto.NodeRestoreRequest
 		EgressAddr: e.egressAddr,
 	}
 	e.spec = spec
+	// It was made for this sandbox, and is under its prefix as long as it lives.
+	spec.OwnSnapshot = strings.HasPrefix(req.ManifestPrefix, "sandboxes/"+req.ID+"/")
 	if _, err := n.cfg.Runtime.Restore(ctx, spec, n.cfg.Snapshots, m); err != nil {
 		n.abandon(ctx, e)
 		return fail(err)
