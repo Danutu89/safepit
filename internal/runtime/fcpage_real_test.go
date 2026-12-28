@@ -28,11 +28,13 @@ func TestRealFirecrackerMemoryComesLater(t *testing.T) {
 	bucket.mu.Unlock()
 	const some = 512
 	spec := Spec{ID: "later", VCPUs: 2, MemoryMiB: 2048}
-	user := memoryUser{t, realFCGuest(t, f, spec.ID), spec.ID}
+	// A connection to a guest does not survive a snapshot of it, so each use
+	// makes its own, as the node does.
+	user := func() memoryUser { return memoryUser{t, realFCGuest(t, f, spec.ID), spec.ID} }
 	step(t, "create", func() error { _, err := f.Create(t.Context(), spec); return err })
 	defer f.Destroy(context.Background(), spec.ID)
-	user.fill(some)
-	user.sh("write a file", "head -c 32M /dev/urandom > /root/data; sha256sum /root/data > /root/sum; sync")
+	user().fill(some)
+	user().sh("write a file", "head -c 32M /dev/urandom > /root/data; sha256sum /root/data > /root/sum; sync")
 
 	var m *snapshot.Manifest
 	sleep := func() {
@@ -58,7 +60,7 @@ func TestRealFirecrackerMemoryComesLater(t *testing.T) {
 			t.Fatalf("%s: %v", how, err)
 		}
 		woke := time.Since(from)
-		if r := realShell(t, user.c, "true"); r.ExitCode != 0 {
+		if r := realShell(t, user().c, "true"); r.ExitCode != 0 {
 			t.Fatalf("%s: %+v", how, r)
 		}
 		first := time.Since(from)
@@ -69,7 +71,7 @@ func TestRealFirecrackerMemoryComesLater(t *testing.T) {
 		if got := in.paging != nil; got != later {
 			t.Fatalf("%s: its memory comes later: %t, want %t", how, got, later)
 		}
-		user.check(64)
+		user().check(64)
 		if err := f.WaitMemory(t.Context(), spec.ID); err != nil {
 			t.Fatalf("%s: %v", how, err)
 		}
@@ -79,8 +81,8 @@ func TestRealFirecrackerMemoryComesLater(t *testing.T) {
 		bucket.mu.Unlock()
 		t.Logf("%s: awake after %d ms, first command after %d ms, all of the memory after %d ms; %d requests, %d MiB",
 			how, woke.Milliseconds(), first.Milliseconds(), whole.Milliseconds(), gets, sent>>20)
-		user.check(some)
-		user.sh("check the file", "sha256sum -c /root/sum")
+		user().check(some)
+		user().sh("check the file", "sha256sum -c /root/sum")
 	}
 
 	sleep()
@@ -93,7 +95,7 @@ func TestRealFirecrackerMemoryComesLater(t *testing.T) {
 		}
 	}
 	testNothingLeftOut(t, f, spec.ID)
-	user.again(f, some)
+	user().again(f, some)
 	sleep()
 	wake("memory later, known order", open(), true)
 	limitStays(t, f, spec)
@@ -103,15 +105,15 @@ func TestRealFirecrackerMemoryComesLater(t *testing.T) {
 	own := spec
 	own.OwnSnapshot = true
 	step(t, "wake", func() error { _, err := f.Wake(t.Context(), own, open(), m); return err })
-	user.free()
-	user.fill(some)
+	user().free()
+	user().fill(some)
 	fork := Spec{ID: "laterfork", VCPUs: spec.VCPUs, MemoryMiB: spec.MemoryMiB}
 	step(t, "fork", func() error { _, err := f.Fork(t.Context(), spec.ID, fork, func() {}); return err })
 	defer f.Destroy(context.Background(), fork.ID)
 	if f.MemoryPending(spec.ID) {
 		t.Error("forked before all of the memory was there")
 	}
-	user.check(some)
+	user().check(some)
 	memoryUser{t, realFCGuest(t, f, fork.ID), fork.ID}.check(some)
 	if err := f.Destroy(t.Context(), fork.ID); err != nil {
 		t.Fatal(err)
