@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import shutil
 import socket
 import subprocess
@@ -415,6 +416,60 @@ def test_real_server_mcp_token_and_named_secret(real_server: Tuple[str, str, Pat
             with Client(url=base_url, api_key=token.token) as bound, pytest.raises(AuthError):
                 bound.list()
         assert mcp_tools(f"{base_url}/mcp/{token.sandbox_id}", token.token).status_code == 401
+
+
+def test_real_server_templates_me_and_tools(real_server: Tuple[str, str, Path]) -> None:
+    base_url, key, _ = real_server
+    with Client(url=base_url, api_key=key) as client, client.create() as sandbox:
+        templates = client.templates()
+        assert [item.id for item in templates if item.default] == [sandbox.template]
+        assert all(item.vcpus > 0 and item.memory_mib > 0 and item.disk_mib > 0 for item in templates)
+        me = client.me()
+        assert me.key_id and me.version and me.limits is None
+        assert me.sandboxes == len(client.list())
+
+        tools = sandbox.tools()
+
+        def say(name: str, **input: object) -> str:
+            result = tools.run(name, input)
+            return f"ERROR {result.text}" if result.is_error else result.text
+
+        file = "agent/a.sh"
+        assert (
+            say("write_file", path=file, content="echo one\necho one\necho two\n") == "wrote 27 bytes to agent/a.sh"
+        )
+        assert say("exec", command="chmod 750 agent/a.sh; exit 3") == "exit_code: 3\n"
+        assert say("edit_file", path=file, old_string="one", new_string="1").startswith(
+            "ERROR agent/a.sh: old_string is there 2 times, first on line 1;"
+        )
+        assert say("edit_file", path=file, old_string="two", new_string="2") == "replaced once in agent/a.sh, on line 3"
+        assert say("read_file", path=file, offset=3) == "echo 2\n[lines 3-3 of 3, 25 bytes in all]"
+        # The edit kept the permissions of the file.
+        assert say("exec", command="./a.sh", cwd="agent") == "exit_code: 0\n--- stdout ---\none\none\n2\n"
+        assert re.fullmatch(r"f +25 .*a\.sh\n", say("list_files", path="agent"))
+        assert say("read_file", path="agent") == "ERROR agent: is a directory; use list_files"
+        none = say("read_file", path="agent/none")
+        assert none == 'ERROR "agent/none": no such file or directory; list_files shows what is there'
+        assert say("exec", command="true", cwd="/no/such/dir").startswith("ERROR ")
+        assert say("exec", command="sleep 5", timeout_ms=200).startswith("ERROR exit_code: ")
+        assert len(say("exec", command="seq 1 20000")) < 30_400
+        # A background process ends the way its answer says, with its children.
+        started = say("exec", command="sleep 62 & sleep 62", background=True)
+        stop = re.search(r"the command (kill -TERM -([0-9]+)) ends it", started)
+        assert stop is not None
+        assert say("exec", command=stop.group(1)) == "exit_code: 0\n"
+        poll = f"kill -0 -{stop.group(2)} 2>/dev/null || exit 0; sleep 0.2"
+        assert say("exec", command=f"for i in 1 2 3 4 5 6 7 8 9 10; do {poll}; done; exit 1") == "exit_code: 0\n"
+
+    async def smoke() -> None:
+        async with AsyncClient(url=base_url, api_key=key) as client:
+            assert (await client.me()).sandboxes == 0
+            assert len(await client.templates()) == len(templates)
+            async with await client.create() as sandbox:
+                result = await sandbox.tools().run("exec", '{"command": "echo hi"}')
+                assert result.text == "exit_code: 0\n--- stdout ---\nhi\n"
+
+    asyncio.run(smoke())
 
 
 def test_real_server_desktop_links(real_server: Tuple[str, str, Path]) -> None:

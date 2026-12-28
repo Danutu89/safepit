@@ -159,6 +159,7 @@ Redirects are followed only on the same origin so the API key is never sent else
 | Get / list sandboxes | `client.get(id)`, `client.list({ metadata })` | `client.get(sandbox_id)`, `client.list(metadata=...)` |
 | List usable secrets | `client.listSecrets()` | `client.list_secrets()` |
 | [Templates, and what the API key may do](#templates-limits-and-access) | `client.templates()`, `client.me()` | The same |
+| [Tools for a model](#tools-for-a-model) | `sandbox.tools()` | `sandbox.tools()` |
 | Run a command | `sandbox.exec(cmd, options)` | `sandbox.exec(cmd, ...)` |
 | Stream a command | `sandbox.execStream(cmd, options)` | `sandbox.exec_stream(cmd, ...)` |
 | Background processes | `sandbox.listProcesses()`, `sandbox.killProcess(pid)` | `sandbox.list_processes()`, `sandbox.kill_process(pid)` |
@@ -462,6 +463,54 @@ for request in client.access_requests.list(state="pending"):
 ```
 
 `reason` is written by the agent, so do not trust it, and do not give an agent a way to call `approve`. A server without one of these endpoints answers with `NotFoundError`.
+
+### Tools for a model
+
+`sandbox.tools()` gives a model the tools `exec`, `read_file`, `write_file`, `edit_file` and `list_files`, with their JSON schemas, and runs what it calls. It needs no other package and works with any model API. The names and arguments are those of the MCP server.
+
+| API | Pass as `tools` | Run a call and get the answer to send back |
+| --- | --- | --- |
+| Anthropic Messages | `forAnthropic()` / `for_anthropic()` | `answerAnthropic(block)` / `answer_anthropic(block)`: a `tool_result` with `is_error` |
+| OpenAI Responses | `forOpenAI()` / `for_openai()` | `answerOpenAI(item)` / `answer_openai(item)`: a `function_call_output` |
+| OpenAI Chat Completions | `forOpenAIChat()` / `for_openai_chat()` | `answerOpenAIChat(call)` / `answer_openai_chat(call)`: a message with the role `tool` |
+| Any other | `definitions()` | `run(name, input)`: the text, and whether it is an error |
+
+```ts
+const tools = sandbox.tools();
+const input: OpenAI.Responses.ResponseInputItem[] = [{ role: "user", content: task }];
+for (let step = 0; step < 30; step++) {
+  const response = await openai.responses.create({ model, input, tools: tools.forOpenAI() });
+  input.push(...(response.output as OpenAI.Responses.ResponseInputItem[]));
+  const calls = response.output.filter((item) => item.type === "function_call");
+  if (calls.length === 0) break;
+  for (const call of calls) input.push(await tools.answerOpenAI(call));
+}
+```
+
+```python
+tools = sandbox.tools()
+messages = [{"role": "user", "content": task}]
+for _ in range(30):
+    answer = claude.messages.create(model=model, max_tokens=8000, tools=tools.for_anthropic(), messages=messages)
+    messages.append({"role": "assistant", "content": answer.content})
+    if answer.stop_reason != "tool_use":
+        break
+    results = [tools.answer_anthropic(block) for block in answer.content if block.type == "tool_use"]
+    messages.append({"role": "user", "content": results})
+```
+
+Complete programs: [examples/agent.ts](../examples/agent.ts) and [examples/agent.py](../examples/agent.py). With `AsyncClient`, `run` and the `answer_` methods are awaited.
+
+What to know about the answers:
+
+- A mistake of the model never throws. Unknown arguments, a missing file or invalid JSON come back as text that says what to do instead, marked as an error. OpenAI's APIs have no such mark, so there the text starts with `Error: `.
+- A command that ran is a normal result, whatever its exit code. It is an error only when it could not start or ran out of time.
+- `input` is an object or a JSON string, and an argument that is `null` counts as left out.
+- One answer holds about 30,000 characters. A longer output keeps its beginning and its end, and says how many characters are missing between them. `read_file` stops at a whole line and says which `offset` to go on with.
+- `read_file` refuses binary files. `edit_file` needs `old_string` to be in the file exactly once, unless `replace_all` is set, and leaves every other byte as it was. It takes files up to 8 MiB.
+- What a model can do nothing about does throw: a refused API key (`AuthError` with status 401), no connection (`ConnectionError`), and in TypeScript an aborted `signal`.
+
+No tool asks for more network access. If you offer one, build it on [`requestAccess` / `request_access`](#templates-limits-and-access) and let a human decide.
 
 ### MCP access to one sandbox
 

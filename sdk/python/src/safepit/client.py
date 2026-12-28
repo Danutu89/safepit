@@ -84,6 +84,7 @@ from .models import (
     whole_text,
 )
 from .sse import SSEParser
+from .tools import AsyncSandboxTools, SandboxTools
 from .webhooks import AsyncWebhooks, Webhooks, _segment
 
 DEFAULT_URL = "http://localhost:8080"
@@ -1776,6 +1777,14 @@ class Sandbox:
     def _replace(self, payload: object) -> None:
         self._info = SandboxInfo.from_json(payload)
 
+    def tools(self) -> SandboxTools:
+        """The tools for an agent to work in this sandbox.
+
+        They are exec, read_file, write_file, edit_file and list_files, in the
+        shapes that the APIs of Anthropic and OpenAI take.
+        """
+        return SandboxTools(self)
+
     def exec(
         self,
         cmd: Union[str, Sequence[str]],
@@ -2233,6 +2242,14 @@ class AsyncSandbox:
 
     def _replace(self, payload: object) -> None:
         self._info = SandboxInfo.from_json(payload)
+
+    def tools(self) -> AsyncSandboxTools:
+        """The tools for an agent to work in this sandbox.
+
+        They are exec, read_file, write_file, edit_file and list_files, in the
+        shapes that the APIs of Anthropic and OpenAI take.
+        """
+        return AsyncSandboxTools(self)
 
     async def exec(
         self,

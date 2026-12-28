@@ -65,6 +65,7 @@ from .models import (
     WriteResult,
 )
 from .sse import SSEEvent, SSEParser, parse_sse, parse_sse_async
+from .tools import AsyncSandboxTools, SandboxTools, ToolDefinition, ToolResult
 from .webhooks import AsyncWebhooks, Webhook, WebhookDelivery, WebhookEvent, Webhooks, verify_webhook
 
 __all__ = [
@@ -76,6 +77,7 @@ __all__ = [
     "AsyncDesktop",
     "AsyncFiles",
     "AsyncSandbox",
+    "AsyncSandboxTools",
     "AsyncSnapshots",
     "AsyncWebhooks",
     "AuthError",
@@ -115,6 +117,7 @@ __all__ = [
     "Sandbox",
     "SandboxInfo",
     "SandboxSize",
+    "SandboxTools",
     "SafepitError",
     "SecretCredential",
     "SecretInfo",
@@ -125,6 +128,8 @@ __all__ = [
     "StreamError",
     "TemplateInfo",
     "TimeoutError",
+    "ToolDefinition",
+    "ToolResult",
     "Webhook",
     "WebhookDelivery",
     "WebhookEvent",

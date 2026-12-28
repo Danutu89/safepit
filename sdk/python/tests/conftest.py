@@ -54,7 +54,7 @@ class FakeHTTPServer(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), _Handler)
         self.requests: List[RecordedRequest] = []
         self.handler: Handler = lambda req: json_response('{"error":"no handler"}', 500)
-        self._thread = threading.Thread(target=self.serve_forever, daemon=True)
+        self._thread = threading.Thread(target=self.serve_forever, args=(0.01,), daemon=True)  # close() waits that long
         self._thread.start()
 
     @property

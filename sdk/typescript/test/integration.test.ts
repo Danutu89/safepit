@@ -347,6 +347,50 @@ integrationTest(
         await other.kill();
         created.delete(other.id);
 
+        // what an agent asks first, and the tools it works with.
+        const templates = await client.templates();
+        expect(templates.filter((item) => item.default).map((item) => item.id)).toEqual([sandbox.template]);
+        expect(templates.every((item) => item.vcpus > 0 && item.memoryMiB > 0 && item.diskMiB > 0)).toBe(true);
+        const me = await client.me();
+        expect([me.keyId === "", me.version === "", me.limits]).toEqual([false, false, null]);
+        expect(me.sandboxes).toBe((await client.list()).length);
+
+        const tools = sandbox.tools();
+        const say = async (name: string, input: unknown): Promise<string> => {
+          const { text, isError } = await tools.run(name, input);
+          return isError ? `ERROR ${text}` : text;
+        };
+        const file = { path: "agent/a.sh" };
+        expect(await say("write_file", { ...file, content: "echo one\necho one\necho two\n" })).toBe(
+          "wrote 27 bytes to agent/a.sh",
+        );
+        expect(await say("exec", { command: "chmod 750 agent/a.sh; exit 3" })).toBe("exit_code: 3\n");
+        expect(await say("edit_file", { ...file, old_string: "one", new_string: "1" })).toStartWith(
+          "ERROR agent/a.sh: old_string is there 2 times, first on line 1;",
+        );
+        expect(await say("edit_file", { ...file, old_string: "two", new_string: "2" })).toBe(
+          "replaced once in agent/a.sh, on line 3",
+        );
+        expect(await say("read_file", { ...file, offset: 3 })).toBe("echo 2\n[lines 3-3 of 3, 25 bytes in all]");
+        // The edit kept the permissions of the file.
+        expect(await say("exec", { command: "./a.sh", cwd: "agent" })).toBe(
+          "exit_code: 0\n--- stdout ---\none\none\n2\n",
+        );
+        expect(await say("list_files", { path: "agent" })).toMatch(/^f +25 .*a\.sh\n$/);
+        expect(await say("read_file", { path: "agent" })).toBe("ERROR agent: is a directory; use list_files");
+        expect(await say("read_file", { path: "agent/none" })).toBe(
+          'ERROR "agent/none": no such file or directory; list_files shows what is there',
+        );
+        expect(await say("exec", { command: "true", cwd: "/no/such/dir" })).toStartWith("ERROR ");
+        expect(await say("exec", { command: "sleep 5", timeout_ms: 200 })).toStartWith("ERROR exit_code: ");
+        expect((await say("exec", { command: "seq 1 20000" })).length).toBeLessThan(30_400);
+        // A background process ends the way its answer says, with its children.
+        const started = await say("exec", { command: "sleep 61 & sleep 61", background: true });
+        const [, stop = "", server = ""] = /the command (kill -TERM -(\d+)) ends it/.exec(started) ?? [];
+        expect(await say("exec", { command: stop })).toBe("exit_code: 0\n");
+        const left = `for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 -${server} 2>/dev/null || exit 0; sleep 0.2; done; exit 1`;
+        expect(await say("exec", { command: left })).toBe("exit_code: 0\n");
+
         // cleanup the parent and verify the list.
         await sandbox.kill();
         created.delete(sandbox.id);

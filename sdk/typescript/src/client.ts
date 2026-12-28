@@ -14,6 +14,7 @@ import { AccessRequests, parseAccessRequest, parseBlockedHosts, parseMe, parseTe
 import type { ApiErrorDetails } from "./errors.js";
 import { SseParser } from "./sse.js";
 import { Webhooks } from "./webhooks.js";
+import { SandboxTools } from "./tools.js";
 import type {
   ClientOptions,
   CreateSandboxOptions,
@@ -1559,6 +1560,15 @@ export class Sandbox {
 
   private replaceData(data: unknown): void {
     this.data = parseSandboxData(data);
+  }
+
+  /**
+   * The tools for an agent to work in this sandbox: exec, read_file,
+   * write_file, edit_file and list_files, in the shapes that the APIs of
+   * Anthropic and OpenAI take.
+   */
+  tools(): SandboxTools {
+    return new SandboxTools(this);
   }
 
   async exec(input: ExecInput, options: ExecOptions = {}): Promise<ExecResult> {
