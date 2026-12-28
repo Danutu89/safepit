@@ -10,6 +10,7 @@ This page explains how to run Safepit's test suites, fuzz targets, and randomize
 | Race detector | `make test-race` | Go 1.24+ |
 | Store conformance on Postgres | `SAFEPIT_TEST_POSTGRES_DSN='postgres://postgres:test@127.0.0.1:5432/safepit?sslmode=disable' go test ./internal/store` | Postgres user allowed to create schemas (one per test) |
 | Store conformance on temporary Postgres | `sh scripts/test-postgres.sh` | Local Postgres server binaries (`initdb`, `postgres`) |
+| Desktop API and links on a real X server | `go test ./internal/x11` and `go test ./internal/guest ./internal/e2e -run Desktop` | `Xvnc` (`tigervnc-standalone-server`) and `Xvfb`; skipped without them, or if port 6080 is taken |
 | Real gVisor runtime and node tests | `SAFEPIT_TEST_GVISOR_TEMPLATES=/path/to/templates go test ./internal/runtime ./internal/node` | Linux with `runsc` and unpacked templates |
 | Real Firecracker runtime and node tests | `SAFEPIT_TEST_FIRECRACKER_DATA=/path/to/data go test ./internal/runtime ./internal/node` | Linux with KVM, Firecracker, kernel, and ext4 template |
 

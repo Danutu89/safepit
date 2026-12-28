@@ -28,6 +28,7 @@ import (
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/transport"
 	"github.com/Danutu89/safepit/internal/version"
+	"github.com/Danutu89/safepit/internal/x11"
 )
 
 // maxFileSize bounds a single read or write through the API.
@@ -128,6 +129,10 @@ type Server struct {
 	stopLogs     chan struct{} // closed by Close
 	closeOnce    sync.Once
 
+	x11Dir       string        // where the screens have their sockets
+	desktopPort  int           // of the web page of the desktop
+	desktopInput chan struct{} // held by the action on the desktop
+
 	tcpPing time.Duration // how often a tunnel asks whether its client is there
 
 	starting sync.RWMutex // held for reading from the look at closed until the group is known
@@ -174,6 +179,7 @@ func New(cfg Config) (*Server, error) {
 		s.env = map[string]string{}
 	}
 	s.tcpPing = tcpPingEvery
+	s.x11Dir, s.desktopPort, s.desktopInput = x11.SocketDir, proto.DesktopPort, make(chan struct{}, 1)
 	s.logLimits, s.logStarted, s.stopLogs = defaultLogLimits, make(chan struct{}, 1), make(chan struct{})
 	s.started.Store(time.Now())
 	s.locked.Store(cfg.Locked)
@@ -210,6 +216,7 @@ func (s *Server) ControlHandler() http.Handler {
 	mux.Handle("GET /v1/files/list", s.active(http.HandlerFunc(s.handleListFiles)))
 	mux.Handle("GET /v1/procs", s.active(http.HandlerFunc(s.handleListProcs)))
 	mux.Handle("POST /v1/procs/{pid}/kill", s.active(http.HandlerFunc(s.handleKillProc)))
+	s.desktopRoutes(mux)
 	return outer
 }
 
