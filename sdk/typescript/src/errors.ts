@@ -8,12 +8,27 @@ export class SafepitError extends Error {
   }
 }
 
+export interface ApiErrorDetails {
+  code?: string | undefined;
+  retryable?: boolean | undefined;
+  retryAfter?: number | undefined;
+}
+
 export class ApiError extends SafepitError {
   readonly status: number;
+  /** What went wrong, such as `sandbox_paused`; empty from an older server. */
+  readonly code: string;
+  /** The same request may work later, and sending it again can't do anything twice. */
+  readonly retryable: boolean;
+  /** Seconds to wait before retrying, if the server said so. */
+  readonly retryAfter: number | undefined;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, details: ApiErrorDetails = {}) {
     super(message);
     this.status = status;
+    this.code = details.code ?? "";
+    this.retryable = details.retryable ?? false;
+    this.retryAfter = details.retryAfter;
   }
 }
 
@@ -24,12 +39,8 @@ export class NotFoundError extends ApiError {}
 export class ConflictError extends ApiError {}
 
 export class RateLimitError extends ApiError {
-  /** Seconds to wait before retrying, from the Retry-After header. */
-  readonly retryAfter: number | undefined;
-
-  constructor(status: number, message: string, retryAfter?: number) {
-    super(status, message);
-    this.retryAfter = retryAfter;
+  constructor(status: number, message: string, retryAfter?: number, details: ApiErrorDetails = {}) {
+    super(status, message, { ...details, retryAfter });
   }
 }
 
@@ -43,12 +54,18 @@ export class StreamError extends SafepitError {}
 
 export class ExecError extends SafepitError {
   readonly exitCode: number;
+  /** The sandbox ran out of memory and its kernel killed the command. */
+  readonly oomKilled: boolean;
 
-  constructor(exitCode: number, message?: string) {
-    super(message ?? `command exited with code ${exitCode}`);
+  constructor(exitCode: number, message?: string, oomKilled = false) {
+    super(message ?? `command exited with code ${exitCode}${oomKilled ? ": the sandbox ran out of memory" : ""}`);
     this.exitCode = exitCode;
+    this.oomKilled = oomKilled;
   }
 }
+
+/** A request that says it is from a webhook, and isn't, or is too old. */
+export class WebhookVerificationError extends SafepitError {}
 
 const HTTP_DATE = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d\d [A-Z][a-z]{2} \d{4} \d\d:\d\d:\d\d GMT$/;
 
@@ -68,19 +85,19 @@ export function parseRetryAfter(value: string | null, now = Date.now()): number 
 export function apiErrorFromStatus(
   status: number,
   message: string,
-  retryAfter: number | undefined,
+  details: ApiErrorDetails,
 ): ApiError {
   if (status === 401 || status === 403) {
-    return new AuthError(status, message);
+    return new AuthError(status, message, details);
   }
   if (status === 404) {
-    return new NotFoundError(status, message);
+    return new NotFoundError(status, message, details);
   }
   if (status === 409) {
-    return new ConflictError(status, message);
+    return new ConflictError(status, message, details);
   }
   if (status === 429) {
-    return new RateLimitError(status, message, retryAfter);
+    return new RateLimitError(status, message, details.retryAfter, details);
   }
-  return new ApiError(status, message);
+  return new ApiError(status, message, details);
 }

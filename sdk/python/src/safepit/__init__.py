@@ -12,6 +12,7 @@ from .errors import (
     SafepitError,
     StreamError,
     TimeoutError,
+    WebhookVerificationError,
 )
 from .models import (
     Credential,
@@ -21,10 +22,12 @@ from .models import (
     EgressPolicy,
     ErrorEvent,
     ExecEvent,
+    ExecRecord,
     ExecResult,
     ExitEvent,
     FileEntry,
     GuestStatus,
+    Lease,
     MCPToken,
     ProcessInfo,
     SandboxInfo,
@@ -35,12 +38,14 @@ from .models import (
     WriteResult,
 )
 from .sse import SSEEvent, SSEParser, parse_sse, parse_sse_async
+from .webhooks import AsyncWebhooks, Webhook, WebhookDelivery, WebhookEvent, Webhooks, verify_webhook
 
 __all__ = [
     "ApiError",
     "AsyncClient",
     "AsyncFiles",
     "AsyncSandbox",
+    "AsyncWebhooks",
     "AuthError",
     "Client",
     "ConflictError",
@@ -53,11 +58,13 @@ __all__ = [
     "ErrorEvent",
     "ExecError",
     "ExecEvent",
+    "ExecRecord",
     "ExecResult",
     "ExitEvent",
     "FileEntry",
     "Files",
     "GuestStatus",
+    "Lease",
     "MCPToken",
     "NotFoundError",
     "ProcessInfo",
@@ -73,7 +80,13 @@ __all__ = [
     "StdoutEvent",
     "StreamError",
     "TimeoutError",
+    "Webhook",
+    "WebhookDelivery",
+    "WebhookEvent",
+    "WebhookVerificationError",
+    "Webhooks",
     "WriteResult",
     "parse_sse",
     "parse_sse_async",
+    "verify_webhook",
 ]

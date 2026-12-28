@@ -120,7 +120,17 @@ A non-zero exit code returns a normal `ExecResult`. Pass `check: true` (TypeScri
 
 ### Retries and redirects
 
-The SDK retries up to `maxRetries` / `max_retries` on only two failures: HTTP `429` with a valid `Retry-After` header (whole seconds or an HTTP date within `maxRetryDelayMs` / `max_retry_delay`), and connection errors on `GET` requests. Mutating calls (`create`, `exec`, `fork`, etc.) are never retried after a connection error.
+The SDK retries up to `maxRetries` / `max_retries` on only two failures: HTTP `429` with a valid wait (`Retry-After`, as whole seconds or an HTTP date, within `maxRetryDelayMs` / `max_retry_delay`), and connection errors on `GET` requests. Mutating calls (`create`, `exec`, `fork`, etc.) are not retried after a connection error, except for those with an idempotency key.
+
+`create`, `fork`, `pause`, `resume` and `kill` take `idempotencyKey` / `idempotency_key`: 1 to 255 visible ASCII characters that name the request. For 24 hours, sending it again returns the first answer and does nothing new, so with a key the SDK also retries after a connection error, and while the first request still runs. The same key with another request raises `ConflictError` with code `idempotency_key_reused`. A server older than [idempotency keys](API.md#idempotency) ignores them and may do the same thing twice.
+
+```ts
+const sandbox = await client.create({ template: "base", idempotencyKey: `task-${taskId}` });
+```
+
+```python
+sandbox = client.create(template="base", idempotency_key=f"task-{task_id}")
+```
 
 Redirects are followed only on the same origin so the API key is never sent elsewhere. Writes refuse `301`, `302`, and `303` (which turn them into `GET`) and follow only `307` and `308`. In browsers, opaque redirects always fail; set `url` to the final address.
 
@@ -138,6 +148,10 @@ Redirects are followed only on the same origin so the API key is never sent else
 | Background processes | `sandbox.listProcesses()`, `sandbox.killProcess(pid)` | `sandbox.list_processes()`, `sandbox.kill_process(pid)` |
 | Status / pause / resume / fork | `sandbox.status()`, `sandbox.pause()`, `sandbox.resume()`, `sandbox.fork(options)` | `sandbox.status()`, `sandbox.pause()`, `sandbox.resume()`, `sandbox.fork(metadata=...)` |
 | Wake before the first call | `sandbox.wake()` | `sandbox.wake()` |
+| Keep awake while nothing runs | `sandbox.putLease(id, ttlSec)`, `sandbox.deleteLease(id)` | `sandbox.put_lease(id, ttl_sec)`, `sandbox.delete_lease(id)` |
+| What ran, and what it printed | `sandbox.history()`, `sandbox.execOutput(execId)` | `sandbox.history()`, `sandbox.exec_output(exec_id)` |
+| Webhooks | `client.webhooks.create`, `list`, `get`, `update`, `delete`, `rotate`, `test`, `deliveries`, `retry` | the same |
+| Check a webhook request | `verifyWebhook(body, headers, secret)` | `verify_webhook(body, headers, secret)` |
 | Egress policy | `sandbox.getEgress()`, `sandbox.setEgress(policy)`, `sandbox.patchEgress(patch)` | `sandbox.get_egress()`, `sandbox.set_egress(policy)`, `sandbox.patch_egress(...)` |
 | Single-sandbox MCP token | `sandbox.createMcpToken()` | `sandbox.create_mcp_token()` |
 | Preview URL | `sandbox.previewUrl(port)` | `sandbox.preview_url(port)` |
@@ -205,6 +219,66 @@ for event in model_stream:
 ```
 
 A wake is not activity: if no call follows, the sandbox pauses again after its usual idle time, and further wakes do nothing until a call comes. It needs the same key as `exec`, counts against the rate limit, and records no usage. See [API.md](API.md#wake).
+
+### Pauses and leases
+
+`pause()` lasts until `resume()`: any other call raises `ConflictError` with code `sandbox_paused`. A sandbox that was paused for being idle wakes on its next call instead. `pauseReason` / `pause_reason` says which one it is (`user` or `idle`) after `get`, `pause` and `resume`.
+
+A [lease](API.md#leases) keeps a sandbox from being paused for being idle while your agent waits for its model, or for a person. It ends by itself after `ttlSec` / `ttl_sec` (30 to 3600), so renew it, with the same id, for as long as the work lasts:
+
+```ts
+await sandbox.putLease("turn-7", 300);
+const answer = await askModel(); // takes minutes
+await sandbox.exec(answer.command);
+await sandbox.deleteLease("turn-7");
+```
+
+```python
+sandbox.put_lease("turn-7", 300)
+answer = ask_model()  # takes minutes
+sandbox.exec(answer.command)
+sandbox.delete_lease("turn-7")
+```
+
+### Exec history
+
+`history()` lists the last 100 commands that ran through exec, the newest first, and `execOutput(id)` / `exec_output(id)` returns one of them with the last 32 KiB of its `stdout` and `stderr`. Neither wakes a paused sandbox. After a lost connection, look there before you run a command again:
+
+```ts
+const [last] = await sandbox.history();
+if (last !== undefined) console.log(last.state, last.exitCode, (await sandbox.execOutput(last.id)).stdout);
+```
+
+```python
+for last in sandbox.history()[:1]:
+    print(last.state, last.exit_code, sandbox.exec_output(last.id).stdout)
+```
+
+What is kept, and for how long, is in [API.md](API.md#exec-history).
+
+### Webhooks
+
+`client.webhooks` manages [webhooks](API.md#webhooks). `create` and `rotate` return the `secret`, which can't be read again. In the server that receives the events, pass the body as it arrived, not parsed and written again, to `verifyWebhook` / `verify_webhook`. It checks the signature and that the timestamp is at most five minutes away, and returns the event, or raises `WebhookVerificationError`. The same event can arrive twice: skip an `id` you have seen.
+
+```ts
+import { verifyWebhook } from "@safepit/sdk";
+
+async function onRequest(request: Request): Promise<Response> {
+  const event = await verifyWebhook(await request.text(), request.headers, process.env.WEBHOOK_SECRET ?? "");
+  if (event.type === "sandbox.lost") console.log(event.data.sandboxId, event.data.reason);
+  return new Response(null, { status: 204 });
+}
+```
+
+```python
+from safepit import verify_webhook
+
+
+def on_request(body: bytes, headers: dict[str, str]) -> None:
+    event = verify_webhook(body, headers, os.environ["WEBHOOK_SECRET"])
+    if event.type == "sandbox.lost":
+        print(event.sandbox_id, event.reason)
+```
 
 ### Background processes, egress, secrets, and agent logins
 
@@ -321,12 +395,17 @@ Every SDK error extends `SafepitError`. The API key is never included in error m
 | `NotFoundError` | `404` (sandbox, file, or process not found) |
 | `ConflictError` | `409` (state conflict, such as an unroutable fork or missing secret) |
 | `RateLimitError` | `429` (`retryAfter` / `retry_after` holds `Retry-After` seconds when present) |
-| `ApiError` | Any other non-2xx response (`status` and server message) |
+| `ApiError` | Any other non-2xx response (`status` and server message), and the base of the four above |
 | `TimeoutError` | HTTP timeout expired |
 | `AbortError` (TypeScript) | Caller's `AbortSignal` aborted the request |
 | `ConnectionError` | Network, TLS, or disallowed redirect error before a complete response |
 | `StreamError` | Malformed SSE event, event over 32 MiB, or stream ending without `exit` |
-| `ExecError` | Non-zero exit code with `check` enabled (`exitCode` / `exit_code`; Python also sets `result`) |
+| `ExecError` | Non-zero exit code with `check` enabled (`exitCode` / `exit_code`, `oomKilled` / `oom_killed`; Python also sets `result`) |
+| `WebhookVerificationError` | A webhook request with a bad signature, or too old |
+
+Every `ApiError` also has the server's `code` (such as `sandbox_paused` or `quota_exceeded`, see [API.md](API.md#errors-and-limits); empty from an older server), `retryable` (the same request may work later, and sending it again can't do anything twice) and `retryAfter` / `retry_after` in seconds, when the server names a wait.
+
+When a sandbox runs out of memory and its kernel kills a command, `oomKilled` / `oom_killed` is true in the `ExecResult`, the `exit` event, `ExecError` and the history. Running it again won't help: use less memory, or a sandbox with more.
 
 An `ApiError` with status `410` means the sandbox is `lost` and cannot come back. Read `sandbox.stateReason` (TypeScript) or `sandbox.info.state_reason` (Python) for why, then create a new sandbox.
 

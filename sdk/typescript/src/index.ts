@@ -11,12 +11,16 @@ export {
   SafepitError,
   StreamError,
   TimeoutError,
+  WebhookVerificationError,
 } from "./errors.js";
+export type { ApiErrorDetails } from "./errors.js";
+export { Webhooks, verifyWebhook } from "./webhooks.js";
 export { SseParser, parseSse } from "./sse.js";
 export type { SseEvent } from "./sse.js";
 export type {
   ClientOptions,
   CreateSandboxOptions,
+  CreateWebhookOptions,
   Credential,
   CredentialInfo,
   CredentialInput,
@@ -26,6 +30,8 @@ export type {
   ExecEvent,
   ExecInput,
   ExecOptions,
+  ExecOutput,
+  ExecRecord,
   ExecResult,
   ExecStreamOptions,
   FileEntry,
@@ -33,11 +39,20 @@ export type {
   FileWriteOptions,
   ForkOptions,
   GuestStatus,
+  Lease,
+  ListDeliveriesOptions,
   McpToken,
+  MutationOptions,
   ProcessInfo,
   RequestOptions,
   SandboxData,
   SecretCredential,
   SecretInfo,
+  UpdateWebhookOptions,
+  VerifyWebhookOptions,
+  Webhook,
+  WebhookDelivery,
+  WebhookEvent,
+  WebhookWithSecret,
   WriteResult,
 } from "./types.js";
