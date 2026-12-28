@@ -16,41 +16,45 @@ import (
 // /mcp: the agent makes, uses and stops sandboxes by itself, within the policy
 // of its API key.
 //
-// No tool here reads or changes network access, credentials or limits, and none
-// may be added: the agent can be talked into anything by what it reads.
+// No tool here changes network access, credentials or limits, and none shows
+// the egress policy, a credential or a secret; none may be added: the agent can
+// be talked into anything by what it reads. What an agent may learn is which
+// hosts were blocked in its own sandbox (the note exec adds), and it may ask
+// for more with request_access, which changes nothing until a human approves
+// it outside MCP (mcp_access.go, access.go).
 
 var mcpLifecycleTools = []mcpTool{
 	{
 		Name: "create_sandbox",
-		Description: "Start a new sandbox: a disposable Linux computer. Returns its sandbox_id, which the other tools take. " +
-			"It keeps its files and processes until stop_sandbox, until expires_at if there is one, or until it stays unused for idle_delete_sec; keep a copy of what must outlive it. " +
-			"Unused for idle_pause_sec it is only paused, and the next call wakes it. Network access is set by the owner of the API key and can't be changed from here.",
+		Description: "Start a disposable Linux computer. Returns the sandbox_id that the other tools take. " +
+			"Files and processes stay until stop_sandbox, expires_at, or idle_delete_sec without use; keep a copy of what must outlive it. " +
+			"After idle_pause_sec without use it is paused, and the next call wakes it. Its network access is set by the owner of the API key.",
 		InputSchema: strictObj(map[string]any{
-			"template":    str("Template to start from (default: the server's)"),
-			"timeout_sec": map[string]any{"type": "integer", "minimum": 1, "description": "Delete it after this many seconds, used or not (default: the API key's limit, or never)"},
-			"metadata":    metadataSchema("Labels to recognize it by in list_sandboxes"),
+			"template":    str("Default: the server's"),
+			"timeout_sec": map[string]any{"type": "integer", "minimum": 1, "description": "Delete it after this long, used or not (default: the API key's limit, or never)"},
+			"metadata":    metadataSchema("Labels, shown by list_sandboxes"),
 		}),
 		Annotations: map[string]bool{"destructiveHint": false},
 	},
 	{
 		Name:        "list_sandboxes",
-		Description: "List the sandboxes this API key may use, with their sandbox_id, state and metadata. Look here before creating another one.",
+		Description: "List the sandboxes this API key may use. Look here before creating another one.",
 		InputSchema: strictObj(map[string]any{}),
 		Annotations: map[string]bool{"readOnlyHint": true},
 	},
 	{
 		Name:        "fork_sandbox",
-		Description: "Copy a sandbox as it is now, files and state, into a new one. Returns the copy; the original is unchanged. Use it to try something risky or several ways at once.",
+		Description: "Copy a sandbox, files and state, to try something risky or several ways at once. Returns the copy; the original is unchanged.",
 		InputSchema: strictObj(map[string]any{
-			"sandbox_id": str("Sandbox to copy"),
-			"metadata":   metadataSchema("Labels of the copy (default: those of the original)"),
+			"sandbox_id": str(""),
+			"metadata":   metadataSchema("Default: those of the original"),
 		}, "sandbox_id"),
 		Annotations: map[string]bool{"destructiveHint": false},
 	},
 	{
 		Name:        "stop_sandbox",
 		Description: "Delete a sandbox for good, with all its files. Call it when the work is done.",
-		InputSchema: strictObj(map[string]any{"sandbox_id": str("Sandbox to delete")}, "sandbox_id"),
+		InputSchema: strictObj(map[string]any{"sandbox_id": str("")}, "sandbox_id"),
 		Annotations: map[string]bool{"destructiveHint": true},
 	},
 }
@@ -61,9 +65,9 @@ var mcpGlobalTools = func() []mcpTool {
 	tools := slices.Clone(mcpLifecycleTools)
 	for _, t := range mcpTools {
 		props := maps.Clone(t.InputSchema["properties"].(map[string]any))
-		props["sandbox_id"] = str("Sandbox to act on, from create_sandbox or list_sandboxes")
+		props["sandbox_id"] = str("")
 		required, _ := t.InputSchema["required"].([]string)
-		t.InputSchema = obj(props, append([]string{"sandbox_id"}, required...)...)
+		t.InputSchema = strictObj(props, append([]string{"sandbox_id"}, required...)...)
 		tools = append(tools, t)
 	}
 	return tools
@@ -83,7 +87,7 @@ func metadataSchema(desc string) map[string]any {
 func (s *Server) handleGlobalMCP(w http.ResponseWriter, r *http.Request) {
 	s.serveMCP(w, r, mcpEndpoint{
 		instructions: "Disposable Linux computers to run commands and edit files in. Call create_sandbox once, pass its sandbox_id to the other tools, " +
-			"and call stop_sandbox when the work is done. Files and processes persist between calls.",
+			"and call stop_sandbox at the end. " + mcpHowTo,
 		tools: mcpGlobalTools,
 		call: func(r *http.Request, name string, args json.RawMessage) ([]mcpContent, bool) {
 			content, failed, err := s.globalTool(r, name, args)
@@ -102,7 +106,7 @@ func (s *Server) toolErr(r *http.Request, err error) string {
 	if code == http.StatusTooManyRequests { // a quota: rates are limited before any tool
 		return shown.Error() + "; stop_sandbox one that is no longer needed, or use one from list_sandboxes"
 	}
-	return shown.Error()
+	return s.hinted(r.Context(), shown.Error())
 }
 
 // globalTool runs one of mcpGlobalTools for the caller of r. Every call finds

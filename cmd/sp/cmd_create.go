@@ -195,6 +195,7 @@ func createCommand(name string, args []string) error {
 	}
 	sb, err := c.CreateSandbox(ctx, req)
 	if err != nil {
+		err = nameTemplates(ctx, base, c, err)
 		if code || prepare.dev != nil {
 			err = codeError(err)
 		}

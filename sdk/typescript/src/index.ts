@@ -14,10 +14,27 @@ export {
   WebhookVerificationError,
 } from "./errors.js";
 export type { ApiErrorDetails } from "./errors.js";
+export { AccessRequests } from "./access.js";
+export { SandboxTools } from "./tools.js";
+export type {
+  AnthropicTool,
+  AnthropicToolResult,
+  OpenAIChatTool,
+  OpenAIChatToolResult,
+  OpenAITool,
+  OpenAIToolResult,
+  ToolDefinition,
+  ToolProperty,
+  ToolResult,
+  ToolSchema,
+} from "./tools.js";
 export { Webhooks, verifyWebhook } from "./webhooks.js";
 export { SseParser, parseSse } from "./sse.js";
 export type { SseEvent } from "./sse.js";
 export type {
+  AccessRequest,
+  BlockedHost,
+  BlockedHostsOptions,
   ClientOptions,
   CreateSandboxOptions,
   CreateWebhookOptions,
@@ -47,7 +64,10 @@ export type {
   ForkOptions,
   GuestStatus,
   ImportSnapshotOptions,
+  KeyInfo,
+  KeyLimits,
   Lease,
+  ListAccessRequestsOptions,
   ListDeliveriesOptions,
   ListSandboxesOptions,
   McpToken,
@@ -64,6 +84,7 @@ export type {
   SecretCredential,
   SecretInfo,
   Snapshot,
+  TemplateInfo,
   UpdateWebhookOptions,
   VerifyWebhookOptions,
   Webhook,

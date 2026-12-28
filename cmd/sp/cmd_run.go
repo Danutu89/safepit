@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -16,6 +17,9 @@ import (
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/store"
 )
+
+// createdID matches the ids that a gateway gives to sandboxes.
+var createdID = regexp.MustCompile(`^sb[a-z2-7]{16}$`)
 
 func cmdRun(args []string) (int, error) {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
@@ -31,11 +35,15 @@ func cmdRun(args []string) (int, error) {
 		fmt.Fprintln(fs.Output(), "usage: sp run [flags] -- <cmd> [args...]")
 		fs.PrintDefaults()
 	}
-	fs.Parse(args)
+	parseFlags(fs, args)
 	argv := fs.Args()
 	if len(argv) == 0 {
 		fs.Usage()
 		return 2, nil
+	}
+	if createdID.MatchString(argv[0]) {
+		// It would run here, outside of any sandbox.
+		return 2, fmt.Errorf("sp run makes a sandbox of its own on this computer; to run a command in %s: sp exec %s <cmd...>", argv[0], argv[0])
 	}
 	names, err := flags.names()
 	if err != nil {

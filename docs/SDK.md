@@ -112,6 +112,21 @@ For buffered `exec`, the timeout covers the entire response, including keepalive
 
 Buffered `exec` keeps at most 8 MiB each of `stdout` and `stderr` and sets `truncated` when output was dropped. Use streaming exec or write to a file for larger output.
 
+Pass `waitMs` / `wait_ms` to stop waiting before the command ends. A command that still runs then goes on in the background: the result has `running` set, its `pid`, and the output so far. It has no exit code yet, so `check` does not raise. A server that does not know this field waits for the end of the command.
+
+```ts
+const result = await sandbox.exec("npm run build", { waitMs: 30_000 });
+if (result.running) {
+  console.log(`still running as ${result.pid}`);
+}
+```
+
+```python
+result = sandbox.exec("npm run build", wait_ms=30_000)
+if result.running:
+    print(f"still running as {result.pid}")
+```
+
 ### Input validation and exit codes
 
 The gateway URL must be `http://` or `https://` with a host and no credentials, query, or fragment. Whitespace around the API key is stripped, and characters invalid in HTTP headers are rejected in the constructor. Unpaired UTF-16 surrogates and invalid sandbox IDs (`""`, `.`, `..`) are rejected before sending a request.
@@ -143,6 +158,8 @@ Redirects are followed only on the same origin so the API key is never sent else
 | Create a sandbox | `client.create(options)` | `client.create(...)` |
 | Get / list sandboxes | `client.get(id)`, `client.list({ metadata })` | `client.get(sandbox_id)`, `client.list(metadata=...)` |
 | List usable secrets | `client.listSecrets()` | `client.list_secrets()` |
+| [Templates, and what the API key may do](#templates-limits-and-access) | `client.templates()`, `client.me()` | The same |
+| [Tools for a model](#tools-for-a-model) | `sandbox.tools()` | `sandbox.tools()` |
 | Run a command | `sandbox.exec(cmd, options)` | `sandbox.exec(cmd, ...)` |
 | Stream a command | `sandbox.execStream(cmd, options)` | `sandbox.exec_stream(cmd, ...)` |
 | Background processes | `sandbox.listProcesses()`, `sandbox.killProcess(pid)` | `sandbox.list_processes()`, `sandbox.kill_process(pid)` |
@@ -157,6 +174,8 @@ Redirects are followed only on the same origin so the API key is never sent else
 | Webhooks | `client.webhooks.create`, `list`, `get`, `update`, `delete`, `rotate`, `test`, `deliveries`, `retry` | the same |
 | Check a webhook request | `verifyWebhook(body, headers, secret)` | `verify_webhook(body, headers, secret)` |
 | Egress policy | `sandbox.getEgress()`, `sandbox.setEgress(policy)`, `sandbox.patchEgress(patch)` | `sandbox.get_egress()`, `sandbox.set_egress(policy)`, `sandbox.patch_egress(...)` |
+| [Refused hosts, asking for access](#templates-limits-and-access) | `sandbox.blockedHosts({ withinMs })`, `sandbox.requestAccess(hosts, reason)` | `sandbox.blocked_hosts(within_ms)`, `sandbox.request_access(hosts, reason)` |
+| Decide on access requests | `client.accessRequests.list({ state, sandbox })`, `approve(id)`, `deny(id)` | `client.access_requests.list(state=..., sandbox=...)`, `approve(id)`, `deny(id)` |
 | Single-sandbox MCP token | `sandbox.createMcpToken()` | `sandbox.create_mcp_token()` |
 | Preview URL | `sandbox.previewUrl(port)` | `sandbox.preview_url(port)` |
 | Delete a sandbox | `sandbox.kill()` | `sandbox.kill()` |
@@ -358,7 +377,7 @@ python = client.create(snapshot="python")
 
 ### Background processes, egress, secrets, and agent logins
 
-Start background processes with `exec(..., { background: true })` / `exec(..., background=True)` and manage them with `listProcesses()` / `list_processes()` and `killProcess(pid)` / `kill_process(pid)`. Lifecycle helpers are `status()`, `pause()`, `resume()`, `wake()`, `fork({ metadata })` / `fork(metadata=...)`, and `previewUrl(port)` / `preview_url(port)`.
+Start background processes with `exec(..., { background: true })` / `exec(..., background=True)` and manage them with `listProcesses()` / `list_processes()` and `killProcess(pid)` / `kill_process(pid)`. A process that was killed for its `timeoutMs` / `timeout_ms` has `timedOut` / `timed_out`. Lifecycle helpers are `status()`, `pause()`, `resume()`, `wake()`, `fork({ metadata })` / `fork(metadata=...)`, and `previewUrl(port)` / `preview_url(port)`.
 
 `setEgress(...)` / `set_egress(...)` replaces the whole egress policy. `patchEgress(...)` / `patch_egress(...)` updates only the fields you pass and returns the resulting policy. Passing a list replaces the existing list, so an empty list clears it. `getEgress()` / `get_egress()` returns credential domains and headers without their values.
 
@@ -403,6 +422,102 @@ const sandbox = await client.create({ template: "coding-agent", agentAuth: ["cla
 ```python
 sandbox = client.create(template="coding-agent", agent_auth=["claude"])
 ```
+
+### Templates, limits and access
+
+`client.templates()` lists what a sandbox can be made from, with its default size. `installed` is false for a template that no node has the files of, and null / `None` when the nodes don't say. `client.me()` returns the API key's owner, id and name, the number of live sandboxes it sees, the server version, and `limits`, which is null for a key without a policy. A limit that is 0 limits nothing.
+
+When a command fails on the network, ask which hosts the egress policy refused:
+
+```ts
+const result = await sandbox.exec("npm install");
+if (result.exitCode !== 0) {
+  const blocked = await sandbox.blockedHosts({ withinMs: result.durationMs + 1000 });
+  if (blocked.length > 0) {
+    const hosts = [...new Set(blocked.map((b) => b.host))].slice(0, 10); // at most 10 in a request
+    await sandbox.requestAccess(hosts, "npm install needs them");
+  }
+}
+```
+
+```python
+result = sandbox.exec("npm install")
+if result.exit_code != 0:
+    blocked = sandbox.blocked_hosts(within_ms=result.duration_ms + 1000)
+    if blocked:
+        hosts = list(dict.fromkeys(b.host for b in blocked))[:10]  # at most 10 in a request
+        sandbox.request_access(hosts, "npm install needs them")
+```
+
+An access request changes nothing by itself. A human approves or denies it, with `sp access` or in your own code:
+
+```ts
+for (const request of await client.accessRequests.list({ state: "pending" })) {
+  console.log(request.sandboxId, request.hosts, request.reason);
+  // after a human said yes: await client.accessRequests.approve(request.id);
+}
+```
+
+```python
+for request in client.access_requests.list(state="pending"):
+    print(request.sandbox_id, request.hosts, request.reason)
+    # after a human said yes: client.access_requests.approve(request.id)
+```
+
+`reason` is written by the agent, so do not trust it, and do not give an agent a way to call `approve`. Approve with a key that may change the sandbox's egress: a restricted key gets `AuthError`.
+
+- The server lists the last 50 hosts that the allowlist refused. A private or local address is not among them, because no approval would open it.
+- Hosts that are already allowed are left out of a request. Asking again for the same hosts returns the pending request.
+- `ConflictError` has the code `already_allowed` when nothing is left to ask for, `too_many_access_requests` when 5 requests of the sandbox are pending, and `conflict` when a request was already decided.
+- A gateway without these endpoints answers with `NotFoundError`, and a node older than its gateway with `ConflictError`.
+
+### Tools for a model
+
+`sandbox.tools()` gives a model the tools `exec`, `read_file`, `write_file`, `edit_file` and `list_files`, with their JSON schemas, and runs what it calls. It needs no other package and works with any model API. The names and arguments are those of the MCP server.
+
+| API | Pass as `tools` | Run a call and get the answer to send back |
+| --- | --- | --- |
+| Anthropic Messages | `forAnthropic()` / `for_anthropic()` | `answerAnthropic(block)` / `answer_anthropic(block)`: a `tool_result` with `is_error` |
+| OpenAI Responses | `forOpenAI()` / `for_openai()` | `answerOpenAI(item)` / `answer_openai(item)`: a `function_call_output` |
+| OpenAI Chat Completions | `forOpenAIChat()` / `for_openai_chat()` | `answerOpenAIChat(call)` / `answer_openai_chat(call)`: a message with the role `tool` |
+| Any other | `definitions()` | `run(name, input)`: the text, and whether it is an error |
+
+```ts
+const tools = sandbox.tools();
+const input: OpenAI.Responses.ResponseInputItem[] = [{ role: "user", content: task }];
+for (let step = 0; step < 30; step++) {
+  const response = await openai.responses.create({ model, input, tools: tools.forOpenAI() });
+  input.push(...(response.output as OpenAI.Responses.ResponseInputItem[]));
+  const calls = response.output.filter((item) => item.type === "function_call");
+  if (calls.length === 0) break;
+  for (const call of calls) input.push(await tools.answerOpenAI(call));
+}
+```
+
+```python
+tools = sandbox.tools()
+messages = [{"role": "user", "content": task}]
+for _ in range(30):
+    answer = claude.messages.create(model=model, max_tokens=8000, tools=tools.for_anthropic(), messages=messages)
+    messages.append({"role": "assistant", "content": answer.content})
+    if answer.stop_reason != "tool_use":
+        break
+    results = [tools.answer_anthropic(block) for block in answer.content if block.type == "tool_use"]
+    messages.append({"role": "user", "content": results})
+```
+
+Complete programs: [examples/agent.ts](../examples/agent.ts) and [examples/agent.py](../examples/agent.py). With `AsyncClient`, `run` and the `answer_` methods are awaited.
+
+What to know about the answers:
+
+- A mistake of the model never throws. Unknown arguments, a missing file or invalid JSON come back as text that says what to do instead, marked as an error. OpenAI's APIs have no such mark, so there the text starts with `Error: `.
+- A command that ran is a normal result, whatever its exit code. It is an error only when it could not start or ran out of time.
+- `input` is an object or a JSON string, and an argument that is `null` counts as left out.
+- One answer holds at most 10,000 bytes of output or file, counted in UTF-8, because the model pays for it again with every step after it. A longer output keeps its beginning (30%) and its end (70%), and says how many bytes are missing between them and how to get them. `read_file` stops at a whole line and says which `offset` to go on with.
+- `read_file` refuses binary files. `edit_file` needs `old_string` to be in the file exactly once, unless `replace_all` is set, and leaves every other byte as it was. It takes files up to 8 MiB.
+- What a model can do nothing about does throw: a refused API key (`AuthError` with status 401), no connection (`ConnectionError`), and in TypeScript an aborted `signal`.
+
+No tool asks for more network access. If you offer one, build it on [`requestAccess` / `request_access`](#templates-limits-and-access) and let a human decide.
 
 ### MCP access to one sandbox
 

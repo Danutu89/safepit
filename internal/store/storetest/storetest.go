@@ -30,6 +30,8 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 	t.Run("SandboxMetadataFilter", func(t *testing.T) { testSandboxMetadataFilter(t, open(t)) })
 	t.Run("Snapshots", func(t *testing.T) { testSnapshots(t, open(t)) })
 	t.Run("SnapshotLimitConcurrent", func(t *testing.T) { testSnapshotLimitConcurrent(t, open(t)) })
+	t.Run("AccessRequests", func(t *testing.T) { testAccessRequests(t, open(t)) })
+	t.Run("AccessRequestsConcurrent", func(t *testing.T) { testAccessRequestsConcurrent(t, open(t)) })
 	t.Run("Usage", func(t *testing.T) { testUsage(t, open(t)) })
 	t.Run("PruneHistory", func(t *testing.T) { testPruneHistory(t, open(t)) })
 	t.Run("Webhooks", func(t *testing.T) { testWebhooks(t, open(t)) })

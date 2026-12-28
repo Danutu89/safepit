@@ -41,18 +41,19 @@ func cmdShell(args []string) (int, error) {
 	return execTerminal(*urlFlag, fs.Arg(0), proto.PTYStartRequest{Cwd: *cwd, Env: env, User: *user})
 }
 
+// execTerminal is also `sp exec -t`, whose exit codes it returns.
 func execTerminal(urlFlag, id string, req proto.PTYStartRequest) (int, error) {
 	in, err := terminalIn()
 	if err != nil {
-		return 1, err
+		return exitTrouble, err
 	}
 	base, c, err := cliConnect(urlFlag)
 	if err != nil {
-		return 1, err
+		return exitTrouble, err
 	}
 	code, err := runTerminal(context.Background(), c, in, id, req)
 	if err != nil {
-		return 1, cliError(base, err)
+		return startErrorExit(err), cliError(base, err)
 	}
 	return code, nil
 }

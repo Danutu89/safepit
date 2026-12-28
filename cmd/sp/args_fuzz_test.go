@@ -161,6 +161,9 @@ func FuzzRemoteArgs(f *testing.F) {
 			return append(a, b...), err != nil
 		}
 		want, wantErr := run(append(append([][]string{}, front...), back...))
+		if cmd == "exec" {
+			return // after the id nothing is a flag: TestExecTakesTheCommandAsItIs
+		}
 		// The flags keep their order, and so do the words.
 		var mixed [][]string
 		a, b := front, back

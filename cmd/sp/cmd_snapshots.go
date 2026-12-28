@@ -15,8 +15,13 @@ import (
 )
 
 func cmdSnapshots(args []string) error {
+	const use = "usage: sp snapshots prune-images --snapshots s3://… [--older-than 168h] [--delete]"
 	if len(args) == 0 {
-		return errors.New("usage: sp snapshots prune-images --snapshots s3://… [--older-than 168h] [--delete]")
+		return errors.New(use)
+	}
+	if isHelp(args[0]) {
+		fmt.Fprintln(cliErr, use)
+		return nil
 	}
 	if args[0] != "prune-images" {
 		return fmt.Errorf("unknown snapshots command %q (want prune-images)", args[0])
@@ -40,7 +45,7 @@ func cmdPruneImages(args []string) error {
 			"Reads AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.")
 		fs.PrintDefaults()
 	}
-	fs.Parse(args)
+	parseFlags(fs, args)
 	if err := noMoreArgs(fs, fs.Args()); err != nil {
 		return err
 	}

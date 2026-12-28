@@ -470,7 +470,7 @@ func (s *Server) handleNodeEvents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var req proto.NodeEvents
-	if err := decodeBody(r, &req); err != nil {
+	if err := decodeLenient(r, &req); err != nil {
 		s.writeErr(w, r, err)
 		return
 	}

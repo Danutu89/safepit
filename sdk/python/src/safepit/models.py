@@ -530,6 +530,8 @@ class ExecResult:
     """The output went over the server's limit (8 MiB per stream) and was cut."""
     oom_killed: bool = False
     """The sandbox ran out of memory and its kernel killed the command."""
+    running: bool = False
+    """The command outlived wait_ms and goes on as process pid: it has no exit code yet, whatever exit_code is."""
 
     @classmethod
     def from_json(cls, data: object) -> "ExecResult":
@@ -548,6 +550,7 @@ class ExecResult:
             error=_opt_str(obj, "error"),
             truncated=_bool(obj, "truncated"),
             oom_killed=_bool(obj, "oom_killed"),
+            running=_bool(obj, "running"),
         )
 
 
@@ -592,6 +595,8 @@ class ProcessInfo:
     running: bool
     exit_code: int
     oom_killed: bool = False
+    #: It was killed after the timeout_ms of its exec.
+    timed_out: bool = False
 
     @classmethod
     def from_json(cls, data: object) -> "ProcessInfo":
@@ -603,6 +608,7 @@ class ProcessInfo:
             running=_bool(obj, "running"),
             exit_code=_int(obj, "exit_code"),
             oom_killed=_bool(obj, "oom_killed"),
+            timed_out=_bool(obj, "timed_out"),
         )
 
 

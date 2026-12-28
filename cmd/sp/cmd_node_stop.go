@@ -18,7 +18,7 @@ func cmdNodeStopSandboxes(args []string) error {
 			"start would take back. Stop the node first. Their gateway marks them lost.")
 		fs.PrintDefaults()
 	}
-	fs.Parse(args)
+	parseFlags(fs, args)
 	if err := noMoreArgs(fs, fs.Args()); err != nil {
 		return err
 	}

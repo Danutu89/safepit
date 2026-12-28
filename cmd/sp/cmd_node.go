@@ -12,8 +12,13 @@ import (
 )
 
 func cmdNode(args []string) error {
+	const use = "usage: sp node ls | rotate <id> | revoke <id> [--data-dir …] [--store …] | stop-sandboxes [--data-dir …]"
 	if len(args) == 0 {
-		return errors.New("usage: sp node ls | rotate <id> | revoke <id> [--data-dir …] [--store …] | stop-sandboxes [--data-dir …]")
+		return errors.New(use)
+	}
+	if isHelp(args[0]) {
+		fmt.Fprintln(cliErr, use)
+		return nil
 	}
 	switch args[0] {
 	case "ls":
@@ -33,7 +38,7 @@ func cmdNodeList(args []string) error {
 	fs := flag.NewFlagSet("node ls", flag.ExitOnError)
 	dataDir := fs.String("data-dir", defaultDataDir(), "state directory")
 	dsn := fs.String("store", "", "store DSN (default sqlite:<data-dir>/safepit.db)")
-	fs.Parse(args)
+	parseFlags(fs, args)
 	if err := noMoreArgs(fs, fs.Args()); err != nil {
 		return err
 	}

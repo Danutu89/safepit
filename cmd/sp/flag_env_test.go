@@ -28,8 +28,8 @@ func TestUsageHelper(t *testing.T) {
 	os.Exit(0)
 }
 
-// Help ends up in terminals, tickets and logs, also when it is printed after a
-// mistyped flag: it must not carry what the environment holds.
+// Help and the error about a mistyped flag end up in terminals, tickets and
+// logs: they must not carry what the environment holds.
 func TestUsageHidesEnvironment(t *testing.T) {
 	const marker = "test-marker-from-env"
 	secretEnv := []string{
@@ -72,14 +72,19 @@ func TestUsageHidesEnvironment(t *testing.T) {
 					t.Fatalf("did not exit: %s", b)
 				}
 				out := string(b)
-				if !strings.Contains(strings.ToLower(out), "usage") {
+				if arg == "--no-such-flag" {
+					// Short: an agent reads all of it.
+					if err == nil || !strings.Contains(out, "unknown flag --no-such-flag") || !strings.Contains(out, "sp "+cmd+" -h") || strings.Count(out, "\n") != 1 {
+						t.Errorf("want one line about the flag, got %v: %s", err, out)
+					}
+				} else if err != nil || !strings.Contains(strings.ToLower(out), "usage") {
 					t.Fatalf("no usage printed (%v): %s", err, out)
 				}
 				if strings.Contains(out, marker) {
 					t.Errorf("the help prints a value from the environment:\n%s", out)
 				}
 				for _, name := range named[cmd] {
-					if !strings.Contains(out, "$"+name) {
+					if arg == "-h" && !strings.Contains(out, "$"+name) {
 						t.Errorf("the help does not name $%s", name)
 					}
 				}

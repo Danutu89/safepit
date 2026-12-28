@@ -57,6 +57,8 @@ type memData struct {
 	DeliverySeq  int64                     `json:"webhook_delivery_seq,omitempty"`
 	Calls        map[string]IdempotentCall `json:"idempotent_calls,omitempty"`
 	Snapshots    []Snapshot                `json:"snapshots,omitempty"`
+	// AccessRequests: access_requests.go.
+	AccessRequests []AccessRequest `json:"access_requests,omitempty"`
 }
 
 // memVersion is the version of the state files written now. Files from before
@@ -449,6 +451,7 @@ func (m *Memory) DeleteSandbox(ctx context.Context, id string) error {
 	s.UpdatedAt = now
 	m.data.Sandboxes[id] = s
 	maps.DeleteFunc(m.data.APIKeys, func(_ string, k APIKey) bool { return id != "" && k.SandboxID == id })
+	m.dropAccessRequests(id)
 	return m.persist()
 }
 

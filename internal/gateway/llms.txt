@@ -2,21 +2,27 @@
 
 > This server gives AI agents isolated Linux sandboxes over REST, MCP and the `sp` command. Its address is {{URL}}.
 
-Every call but this page and `GET /healthz` needs `Authorization: Bearer <api-key>`. Whoever runs the server gives you a key. Never put it in a file, a log or a sandbox.
+Every call but this page, `GET /openapi.json` and `GET /healthz` needs `Authorization: Bearer <api-key>`. Whoever runs the server gives you a key. Never put it in a file, a log or a sandbox.
 
 ## With `sp`
 
 `sp` reads `SAFEPIT_URL` and `SAFEPIT_API_KEY`, or the login that `sp login --url {{URL}}` saved.
 
+- `sp whoami` shows what your key may do, `sp templates` what a sandbox can start from.
 - `sp create --template NAME --timeout 2h` prints the id of a new sandbox. `--setup-file PATH` runs a script in it first, `--devcontainer [PATH]` configures it from a `devcontainer.json`.
-- `sp exec <id> -- <cmd...>` runs a command and exits with its exit code. `sp exec --background <id> -- <cmd...>` prints the number of a job, for `sp jobs ls|logs|wait|kill <id> [job]`.
+- `sp exec [flags] <id> -- <cmd...>` runs a command and exits with its exit code, or 124: timed out, 125: `sp` had trouble, 126: can't be run, 127: not found. `--json` prints one object with `exit_code`, `stdout`, `stderr`; `--shell 'a | b' <id>` runs a line.
+- `sp exec --background <id> -- <cmd...>` prints the number of a job, for `sp logs [-f] <id> [job]` and `sp jobs ls|wait|kill <id> [job]`. `sp preview <id> <port>` prints the URL of a server in it.
+- `sp status <id>` shows its state, size, expiry and jobs; `sp ls` lists all.
 - `sp cp [-r] <src> <dst>` copies files; `<id>:/path` is a path in a sandbox.
 - `sp resize <id> [--vcpus N] [--memory SIZE] [--disk SIZE] [--restart]` changes its size and keeps its files (Firecracker only).
 - `sp firewall set --add HOSTS <id>` lets it reach more hosts. `sp rm <id>` deletes it.
-- `sp skills install` teaches this to the coding agents on a computer.
+- `sp skills install` teaches this to the coding agents on a computer, `sp mcp install claude|codex|cursor` gives one the MCP server below.
 
 ## With HTTP
 
+`GET /openapi.json` describes every route. An unknown field or a wrong type in a body answers `400` and says what is valid.
+
+- `GET /v1/me` tells what your key may do, `GET /v1/templates` what a sandbox can start from.
 - `POST /v1/sandboxes` with `{"template": "NAME", "timeout_sec": 7200}` answers `201` with `id`.
 - `POST /v1/sandboxes/{id}/exec` with `{"cmd": ["ls", "-la"]}` or `{"shell": "a | b"}` answers `exit_code`, `stdout`, `stderr`. With `"background": true` it answers `pid`; then `GET /v1/sandboxes/{id}/procs` and `GET /v1/sandboxes/{id}/procs/{pid}/log`.
 - `PUT` and `GET /v1/sandboxes/{id}/files?path=/workspace/f` write and read a file.
@@ -26,11 +32,12 @@ Every call but this page and `GET /healthz` needs `Authorization: Bearer <api-ke
 
 ## With MCP
 
-`{{URL}}/mcp` is a Streamable HTTP server with the same key: `create_sandbox`, `list_sandboxes`, `fork_sandbox`, `stop_sandbox`, `exec`, `read_file`, `write_file`, `list_files`, `get_preview_url`.
+`{{URL}}/mcp` is a Streamable HTTP server with the same key: `create_sandbox`, `list_sandboxes`, `fork_sandbox`, `stop_sandbox`, `exec`, `job`, `read_file`, `write_file`, `edit_file`, `list_files`, `get_preview_url`, `request_access`. A command that `exec` doesn't see the end of goes on as a job, for `job`. One answer has at most 10,000 bytes of output or file, and says how to get the rest.
 
 ## Good to know
 
 - Outbound traffic is denied unless the server, the key or the sandbox allows the host; a blocked request answers `403`.
+- `exec` over MCP names the hosts Safepit blocked (`GET /v1/sandboxes/{id}/egress/blocked` lists them). Don't guess around it: ask with the tool `request_access` or `POST /v1/sandboxes/{id}/access-requests` (`{"hosts": [...], "reason": "..."}`), and ask your user to run `sp access approve <id>`.
 - An idle sandbox pauses and wakes with the next call. Give each one a timeout and delete it when you are done.
 - Errors are `{"error": "..."}`. On `429` wait for `Retry-After`.
 
@@ -38,4 +45,4 @@ Every call but this page and `GET /healthz` needs `Authorization: Bearer <api-ke
 
 {{TEMPLATES}}
 
-A template whose image is not installed on a node fails when a sandbox is created from it.
+No sandbox can be created from a template that is marked as not installed.

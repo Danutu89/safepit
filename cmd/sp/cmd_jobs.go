@@ -27,18 +27,20 @@ const jobsUsage = `usage: sp jobs ls [--json] <id>
 // jobsPoll is how often a command asks again; shorter in tests.
 var jobsPoll = 500 * time.Millisecond
 
-// startJob is `sp exec --background`.
+// startJob is `sp exec --background`, with the exit codes of sp exec.
 func startJob(ctx context.Context, base string, c *client.Client, id string, req proto.ExecRequest) (int, error) {
 	req.Background = true
 	res, err := c.Exec(ctx, id, req)
 	if err != nil {
-		return 1, cliError(base, err)
+		return startErrorExit(err), cliError(base, err)
 	}
 	if res.PID == 0 {
-		return 1, sanitizeError(errors.New("the command did not start: " + cmp.Or(res.Error, "no reason given")))
+		return cmp.Or(startExit(res.Error), 1), sanitizeError(errors.New("the command did not start: " + cmp.Or(res.Error, "no reason given")))
 	}
-	_, err = fmt.Fprintln(cliOut, res.PID)
-	return 0, err
+	if _, err := fmt.Fprintln(cliOut, res.PID); err != nil {
+		return exitTrouble, err
+	}
+	return 0, nil
 }
 
 func cmdJobs(args []string) (int, error) {
@@ -115,12 +117,12 @@ func cmdJobs(args []string) (int, error) {
 	return code, nil
 }
 
-// parseMixed parses flags that may stand between the arguments, and returns
+// parseJobFlags parses flags that may stand between the arguments, and returns
 // those.
 func parseJobFlags(fs *flag.FlagSet, args []string) ([]string, error) {
 	var rest []string
 	for {
-		if err := fs.Parse(args); err != nil {
+		if err := parseFlags(fs, args); err != nil {
 			return nil, err
 		}
 		if fs.NArg() == 0 {

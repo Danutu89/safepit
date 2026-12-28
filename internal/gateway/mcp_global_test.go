@@ -56,8 +56,8 @@ func (s *testServer) listed(key string) []string {
 // for the firewall, the credentials or the limits.
 func TestMCPToolsOfEachURL(t *testing.T) {
 	s := newMCPServer(t)
-	one := []string{"exec", "read_file", "write_file", "list_files", "get_preview_url",
-		"desktop_screenshot", "desktop_click", "desktop_type", "desktop_press", "desktop_scroll", "desktop_open"}
+	one := []string{"exec", "job", "read_file", "write_file", "edit_file", "list_files", "get_preview_url",
+		"desktop_screenshot", "desktop_click", "desktop_type", "desktop_press", "desktop_scroll", "desktop_open", "request_access"}
 	for path, want := range map[string][]string{
 		"/mcp/sb1": one,
 		"/mcp":     append([]string{"create_sandbox", "list_sandboxes", "fork_sandbox", "stop_sandbox"}, one...),
@@ -73,6 +73,9 @@ func TestMCPToolsOfEachURL(t *testing.T) {
 				if props[p] != nil {
 					t.Errorf("%s: %s takes %s", path, name, p)
 				}
+			}
+			if schema["additionalProperties"] != false {
+				t.Errorf("%s: %s takes any argument", path, name)
 			}
 			required, _ := schema["required"].([]any)
 			takesID := path == "/mcp" && name != "create_sandbox" && name != "list_sandboxes"
@@ -182,15 +185,17 @@ func TestMCPGlobalOnlyOwnSandboxes(t *testing.T) {
 	args := map[string]string{
 		"fork_sandbox": ``, "stop_sandbox": ``, "exec": `,"command":"id"`, "read_file": `,"path":"a"`,
 		"write_file": `,"path":"a","content":"x"`, "list_files": ``, "get_preview_url": `,"port":80`,
+		"job": `,"action":"list"`, "edit_file": `,"path":"a","old_string":"x","new_string":"y"`,
+		"request_access": `,"hosts":["pypi.org"]`,
 	}
 	for name, rest := range args {
 		for _, id := range []string{"nope", "sbb", theirs, admins, `a\u0000b`, `../` + theirs} {
-			if text, failed := s.tool("k", "/mcp", name, `{"sandbox_id":"`+id+`"`+rest+`}`); !failed || text != "sandbox not found" {
+			if text, failed := s.tool("k", "/mcp", name, `{"sandbox_id":"`+id+`"`+rest+`}`); !failed || text != "sandbox not found; list_sandboxes shows those there are" {
 				t.Errorf("%s of %s: %v %q", name, id, failed, text)
 			}
 		}
 		for _, a := range []string{`{"x":1` + rest + `}`, `{"sandbox_id":""` + rest + `}`, `{"sandbox_id":7` + rest + `}`} {
-			if text, failed := s.tool("k", "/mcp", name, a); !failed || !strings.Contains(text, "sandbox_id") && !strings.Contains(text, "unknown field") {
+			if text, failed := s.tool("k", "/mcp", name, a); !failed || !strings.Contains(text, "sandbox_id") {
 				t.Errorf("%s %s: %v %q", name, a, failed, text)
 			}
 		}

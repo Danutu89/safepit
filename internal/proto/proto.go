@@ -332,6 +332,10 @@ type ExecRequest struct {
 	Stdin      string            `json:"stdin,omitempty"`
 	Background bool              `json:"background,omitempty"`
 	TimeoutMs  int               `json:"timeout_ms,omitempty"`
+	// WaitMs, on a foreground command that isn't streamed, is how long to wait
+	// for its end. One that still runs then goes on as a background process:
+	// the answer has Running, its PID and what it printed so far.
+	WaitMs int `json:"wait_ms,omitempty"`
 }
 
 // PTYStartRequest starts a command in a terminal of its own. It is the first
@@ -352,15 +356,18 @@ type PTYStartRequest struct {
 // ExecResult is the answer of a foreground (non-streaming) exec, or the PID
 // of a background one.
 type ExecResult struct {
-	ExitCode   int    `json:"exit_code"`
-	Stdout     string `json:"stdout"`
-	Stderr     string `json:"stderr"`
-	PID        int    `json:"pid,omitempty"`
-	DurationMs int64  `json:"duration_ms"`
-	TimedOut   bool   `json:"timed_out,omitempty"`
+	ExitCode int    `json:"exit_code"`
+	Stdout   string `json:"stdout"`
+	Stderr   string `json:"stderr"`
+	PID      int    `json:"pid,omitempty"`
+	// Running: the command outlived WaitMs and goes on as process PID.
+	Running    bool  `json:"running,omitempty"`
+	DurationMs int64 `json:"duration_ms"`
+	TimedOut   bool  `json:"timed_out,omitempty"`
 	// OOMKilled: the sandbox ran out of memory and its kernel killed the command.
 	OOMKilled bool `json:"oom_killed,omitempty"`
-	// Truncated: stdout or stderr went over the limit and the rest was dropped.
+	// Truncated: stdout or stderr went over the limit. Its beginning and its end
+	// are here, with a line between them that says how much is missing.
 	Truncated bool   `json:"truncated,omitempty"`
 	Error     string `json:"error,omitempty"`
 }
@@ -393,6 +400,7 @@ type Process struct {
 	Running   bool      `json:"running"`
 	ExitCode  int       `json:"exit_code"`
 	OOMKilled bool      `json:"oom_killed,omitempty"` // as in ExecResult
+	TimedOut  bool      `json:"timed_out,omitempty"`  // killed after the timeout_ms of its exec
 }
 
 // GuestStatus drives auto-pause: a sandbox is idle only when nothing is in

@@ -21,8 +21,13 @@ import (
 // cmdSecret manages the named secrets, which only who runs the server can: no
 // request to it writes or lists them.
 func cmdSecret(args []string) error {
+	const use = "usage: sp secret set <name> --provider NAME | --bind HOST=HEADER[:FORMAT] … | ls | rm <name> [--owner O] [--data-dir …] [--store …]"
 	if len(args) == 0 {
-		return errors.New("usage: sp secret set <name> --provider NAME | --bind HOST=HEADER[:FORMAT] … | ls | rm <name> [--owner O] [--data-dir …] [--store …]")
+		return errors.New(use)
+	}
+	if isHelp(args[0]) {
+		fmt.Fprintln(cliErr, use)
+		return nil
 	}
 	switch args[0] {
 	case "set":
@@ -144,7 +149,7 @@ func cmdSecretList(args []string) error {
 	dataDir := fs.String("data-dir", defaultDataDir(), "state directory")
 	dsn := fs.String("store", "", "store DSN (default sqlite:<data-dir>/safepit.db)")
 	owner := fs.String("owner", "", "only the secrets of this owner")
-	fs.Parse(args)
+	parseFlags(fs, args)
 	if err := noMoreArgs(fs, fs.Args()); err != nil {
 		return err
 	}

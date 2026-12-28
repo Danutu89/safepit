@@ -702,6 +702,7 @@ func migrationsFor(pg bool) []migration {
 			{version: 18, sql: webhooksSchema(pg)},
 			{version: 19, sql: callsSchema(pg)},
 			{version: 20, sql: snapshotsSchema(pg)},
+			{version: 21, sql: accessRequestsSchema(pg)},
 		}
 	}
 	return []migration{
@@ -725,6 +726,7 @@ func migrationsFor(pg bool) []migration {
 		{version: 18, sql: webhooksSchema(pg)},
 		{version: 19, sql: callsSchema(pg)},
 		{version: 20, sql: snapshotsSchema(pg)},
+		{version: 21, sql: accessRequestsSchema(pg)},
 	}
 }
 
@@ -1324,7 +1326,10 @@ func (s *SQL) DeleteSandbox(ctx context.Context, id string) error {
 			return err
 		}
 		// The second condition lets the partial index serve the first.
-		_, err := tx.ExecContext(ctx, s.rebind("DELETE FROM api_keys WHERE sandbox_id = ? AND sandbox_id <> ''"), id)
+		if _, err := tx.ExecContext(ctx, s.rebind("DELETE FROM api_keys WHERE sandbox_id = ? AND sandbox_id <> ''"), id); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, s.rebind("DELETE FROM access_requests WHERE sandbox_id = ?"), id)
 		return err
 	})
 }

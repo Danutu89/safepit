@@ -72,6 +72,77 @@ export interface EgressInfo {
   interceptTls: boolean;
 }
 
+/** What a sandbox can be made from. */
+export interface TemplateInfo {
+  id: string;
+  description: string;
+  /** The size of a sandbox that asks for none. */
+  vcpus: number;
+  memoryMiB: number;
+  diskMiB: number;
+  /** A sandbox made without a template starts from this one. */
+  default: boolean;
+  /** Whether a node of the server has its files: no sandbox can be made from it when it is false. null: not known. */
+  installed: boolean | null;
+}
+
+/** An API key and what it may do. */
+export interface KeyInfo {
+  ownerId: string;
+  keyId: string;
+  keyName: string;
+  /** null: a key without limits of its own. */
+  limits: KeyLimits | null;
+  /** How many live sandboxes the key sees. */
+  sandboxes: number;
+  /** Of the server. */
+  version: string;
+}
+
+/** The limits of an API key. A number that is 0 limits nothing. */
+export interface KeyLimits {
+  /** The most a sandbox may ask for, and what it gets when it asks for nothing. null: as the server does by default. */
+  egress: EgressInfo | null;
+  /** Names of the secrets that its sandboxes may use. */
+  secrets: string[];
+  maxConcurrent: number;
+  idlePauseSec: number;
+  idleDeleteSec: number;
+  maxTtlSec: number;
+}
+
+/** A host that the egress policy of a sandbox refused. */
+export interface BlockedHost {
+  host: string;
+  port: number | null;
+  count: number;
+  lastAt: Date;
+}
+
+export interface BlockedHostsOptions extends RequestOptions {
+  /** Only those refused in the last so many milliseconds, by the clock of the server. */
+  withinMs?: number;
+}
+
+/** What a sandbox asked for with `requestAccess`. */
+export interface AccessRequest {
+  id: string;
+  sandboxId: string;
+  hosts: string[];
+  /** The words of the agent: don't trust them. */
+  reason: string;
+  /** `pending`, `approved` or `denied`. */
+  state: string;
+  createdAt: Date;
+  decidedAt: Date | null;
+}
+
+export interface ListAccessRequestsOptions extends RequestOptions {
+  state?: "pending" | "approved" | "denied";
+  /** Id of a sandbox. */
+  sandbox?: string;
+}
+
 /** A token that opens `/mcp/{sandboxId}` and nothing else. */
 export interface McpToken {
   /** What `sp key revoke` takes. */
@@ -226,6 +297,12 @@ export interface ExecOptions extends RequestOptions {
   /** Command timeout in milliseconds (server default 10 minutes). */
   timeoutMs?: number;
   background?: boolean;
+  /**
+   * How long to wait for the end of the command. One that still runs then goes
+   * on in the background, and the result has `running` and its `pid`. A server
+   * that doesn't know it waits for the end.
+   */
+  waitMs?: number;
   /** Throw ExecError when the exit code is non-zero. Default false. */
   check?: boolean;
 }
@@ -259,6 +336,8 @@ export interface ExecResult {
   truncated: boolean;
   /** The sandbox ran out of memory and its kernel killed the command. */
   oomKilled: boolean;
+  /** The command outlived `waitMs` and goes on as process `pid`: it has no exit code yet, whatever `exitCode` is. */
+  running: boolean;
   pid: number | null;
   error: string | null;
 }
@@ -291,6 +370,8 @@ export interface ProcessInfo {
   running: boolean;
   exitCode: number;
   oomKilled: boolean;
+  /** It was killed after the `timeoutMs` of its exec. */
+  timedOut: boolean;
 }
 
 export interface GuestStatus {

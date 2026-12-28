@@ -1668,6 +1668,12 @@ func (n *Node) Handler() http.Handler {
 		if ready, ok := n.ReadyVMs(); ok {
 			info["ready_vms"] = ready
 		}
+		// A runtime that needs no files for its templates doesn't have it.
+		if rt, ok := n.cfg.Runtime.(interface{ Templates() ([]string, error) }); ok {
+			if names, err := rt.Templates(); err == nil {
+				info["templates"] = names
+			}
+		}
 		writeJSON(w, http.StatusOK, info)
 	})
 	mux.HandleFunc("GET /internal/v1/held", n.handleHeld)
@@ -1725,6 +1731,7 @@ func (n *Node) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /internal/v1/sandboxes/{id}/history", n.handleExecHistory)
 	mux.HandleFunc("GET /internal/v1/sandboxes/{id}/history/{exec}/output", n.handleExecOutput)
+	mux.HandleFunc("GET /internal/v1/sandboxes/{id}/egress/blocked", n.handleEgressBlocked)
 	mux.HandleFunc("PUT /internal/v1/sandboxes/{id}/leases/{lease}", n.handlePutLease)
 	mux.HandleFunc("DELETE /internal/v1/sandboxes/{id}/leases/{lease}", n.handleDeleteLease)
 	mux.HandleFunc("POST /internal/v1/sandboxes/{id}/rebuild", func(w http.ResponseWriter, r *http.Request) {

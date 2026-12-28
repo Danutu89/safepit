@@ -16,6 +16,7 @@ import (
 	"unicode"
 
 	"github.com/Danutu89/safepit/internal/client"
+	"github.com/Danutu89/safepit/internal/proto"
 )
 
 // These are variables so tests can replace the process's streams.
@@ -175,7 +176,7 @@ func cliResolveConn(flagURL string) (base, key string, err error) {
 		}
 		return "", "", fmt.Errorf("the API key in %s belongs to %s, not %s; not sending it there. Run `sp login --url %s` or set SAFEPIT_API_KEY", path, saved, base, base)
 	}
-	return base, "", errors.New("no API key set: run `sp login` or set SAFEPIT_API_KEY")
+	return base, "", errors.New("no API key set: run `sp connect <user@server>` for a server of yours, `sp login`, or set SAFEPIT_API_KEY")
 }
 
 func cliNewClient(base, key string) (*client.Client, error) {
@@ -245,25 +246,26 @@ func describeError(base string, err error) error {
 	}
 	var ae *client.APIError
 	if errors.As(err, &ae) {
+		msg := ae.Message + nextStep(ae)
 		switch ae.StatusCode {
 		case http.StatusUnauthorized:
 			return errors.New("authentication failed (HTTP 401): check your API key with `sp login`")
 		case http.StatusForbidden:
-			return fmt.Errorf("not allowed (HTTP 403): %s", ae.Message)
+			return fmt.Errorf("not allowed (HTTP 403): %s", msg)
 		case http.StatusNotFound:
-			return fmt.Errorf("not found (HTTP 404): %s", ae.Message)
+			return fmt.Errorf("not found (HTTP 404): %s", msg)
 		case http.StatusTooManyRequests:
 			if ae.RetryAfter > 0 {
-				return fmt.Errorf("rate limited (HTTP 429): %s (retry after %s)", ae.Message, ae.RetryAfter)
+				return fmt.Errorf("rate limited (HTTP 429): %s (retry after %s)", msg, ae.RetryAfter)
 			}
-			return fmt.Errorf("rate limited (HTTP 429): %s", ae.Message)
+			return fmt.Errorf("rate limited (HTTP 429): %s", msg)
 		case http.StatusRequestEntityTooLarge:
 			return errors.New("file is too large: the server's per-file limit is 64 MiB")
 		case http.StatusBadRequest:
-			return fmt.Errorf("bad request (HTTP 400): %s", ae.Message)
+			return fmt.Errorf("bad request (HTTP 400): %s", msg)
 		default:
 			if ae.Message != "" {
-				return fmt.Errorf("server error (HTTP %d): %s", ae.StatusCode, ae.Message)
+				return fmt.Errorf("server error (HTTP %d): %s", ae.StatusCode, msg)
 			}
 			return fmt.Errorf("server error (HTTP %d)", ae.StatusCode)
 		}
@@ -277,9 +279,40 @@ func describeError(base string, err error) error {
 		if errors.Is(ue.Err, context.DeadlineExceeded) {
 			return fmt.Errorf("cannot reach server at %s: timed out", base)
 		}
-		return fmt.Errorf("cannot reach server at %s: %v", base, ue.Err)
+		return fmt.Errorf("cannot reach server at %s: %v%s", base, ue.Err, noServerHint(base))
 	}
 	return err
+}
+
+// nextStep is what to do about an error of the server, to go after its message,
+// where that is always the same thing.
+func nextStep(ae *client.APIError) string {
+	switch {
+	case ae.StatusCode == http.StatusNotFound && ae.Message == "sandbox not found":
+		return "; sp ls lists yours"
+	case ae.StatusCode == http.StatusNotFound && ae.Message == "access request not found":
+		return "; sp access ls lists those that wait"
+	case ae.StatusCode == http.StatusGone:
+		return "; start another with sp create"
+	case ae.Code == proto.CodeSandboxPaused:
+		return "; with sp: sp resume <id>"
+	case ae.Code == proto.CodeQuotaExceeded:
+		return "; sp ls lists them and sp rm <id> deletes one"
+	case ae.StatusCode == http.StatusForbidden:
+		return "; sp whoami shows what your key may do"
+	}
+	return ""
+}
+
+// noServerHint says how to name a server, to who has not named any.
+func noServerHint(base string) string {
+	if base != client.DefaultBaseURL || os.Getenv("SAFEPIT_URL") != "" {
+		return ""
+	}
+	if cfg, _, err := cliLoadConfig(); err != nil || cfg.URL != "" {
+		return ""
+	}
+	return "; no server is set: run `sp connect <user@server>` or `sp login --url URL`, or set SAFEPIT_URL"
 }
 
 func cliFlagSet(name string) *flag.FlagSet {
@@ -297,7 +330,7 @@ func cliPrintDefaults(fs *flag.FlagSet) {
 
 // cliParse returns done=true when the user asked for help.
 func cliParse(fs *flag.FlagSet, args []string) (done bool, err error) {
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return true, nil
 		}
@@ -314,7 +347,7 @@ func parseOneArg(fs *flag.FlagSet, args []string) (string, error) {
 	if given {
 		arg, args = args[0], args[1:]
 	}
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return "", err
 	}
 	rest := fs.Args()

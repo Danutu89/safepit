@@ -271,7 +271,8 @@ func TestDatabaseBudget(t *testing.T) {
 		// Two of the writes are the mark that tells every replica that this
 		// sandbox is being deleted, not lost, and its removal. The removal takes
 		// the tokens bound to the sandbox along: a statement, not a write more.
-		"destroy": {dbCost{statements: 7, rows: 3, writes: 4}, 0},
+		// So do its access requests: one more statement.
+		"destroy": {dbCost{statements: 8, rows: 3, writes: 4}, 0},
 	}
 	for _, r := range requests {
 		b := budget[r]

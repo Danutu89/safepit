@@ -27,7 +27,7 @@ func cmdFirewall(args []string) error {
 		return cmdFirewallGet(args[1:])
 	case "set":
 		return cmdFirewallSet(args[1:])
-	case "-h", "--help":
+	case "-h", "-help", "--help", "help":
 		fmt.Fprintln(cliErr, firewallUsage)
 		return nil
 	default:

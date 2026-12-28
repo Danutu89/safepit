@@ -22,6 +22,17 @@ type ExitChecker interface {
 	Exited(id string) (reason string, exited bool)
 }
 
+// ExitDetailer is implemented by runtimes that know more about the end of a
+// sandbox than its owner is told.
+type ExitDetailer interface {
+	// ExitDetails tells, for the log of the node, how the process of an ended
+	// sandbox exited and the last that it and the guest said, or "".
+	ExitDetails(id string) string
+}
+
+// maxExitDetails bounds what a guest can put in the log of its node.
+const maxExitDetails = 1500
+
 const (
 	exitedByItself   = "it stopped by itself"
 	exitedNodeMemory = "its node ran out of memory"
@@ -115,6 +126,32 @@ func (f *Firecracker) Exited(id string) (string, bool) {
 	return exitReason(filepath.Join(f.cgroup(id), "memory.events"), in.spec), true
 }
 
+// ExitDetails implements ExitDetailer. A VMM that the node adopted isn't its
+// child, so nothing is known of its exit.
+func (f *Firecracker) ExitDetails(id string) string {
+	in, err := f.get(id)
+	if err != nil {
+		return ""
+	}
+	p, ok := in.proc.(*execProcess)
+	if !ok || !closed(p.done) {
+		return ""
+	}
+	select { // the last of it may still be on its way
+	case <-p.consoleRead:
+	case <-time.After(100 * time.Millisecond):
+	}
+	how := "exit status 0"
+	if p.err != nil {
+		how = p.err.Error()
+	}
+	out := p.console.String()
+	if extra := len(out) - maxExitDetails; extra > 0 {
+		out = "..." + out[extra:]
+	}
+	return "VMM: " + how + "; console: " + out
+}
+
 // Exited implements ExitChecker, for a sandbox whose agent is a process.
 func (l *Local) Exited(id string) (string, bool) {
 	in, err := l.get(id)
@@ -128,4 +165,6 @@ var (
 	_ ExitChecker = (*GVisor)(nil)
 	_ ExitChecker = (*Firecracker)(nil)
 	_ ExitChecker = (*Local)(nil)
+
+	_ ExitDetailer = (*Firecracker)(nil)
 )
