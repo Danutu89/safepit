@@ -119,7 +119,7 @@ known() { # <build>: the groups of $GROUPS_ that this build has; an older one ma
 }
 bench() { # <build> <file>
   sudo env SAFEPIT_BENCH_COMMIT="$1" "$OUT/$1" run -runtime firecracker -assets "$DATA" -dir "$DATA/pb" -rounds 1 -groups "$(known "$1")" -o "$2" > "$OUT/log" 2>&1 ||
-    { cat "$OUT/log"; echo "FAIL: safepit-bench ($1)" >&2; exit 1; }
+    { cat "$OUT/log"; free -m; sudo dmesg | tail -n 40; echo "FAIL: safepit-bench ($1)" >&2; exit 1; }
 }
 i=0
 while [ "$i" -lt "$ROUNDS" ]; do

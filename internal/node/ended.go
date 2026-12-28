@@ -64,7 +64,13 @@ func (n *Node) checkEnded(e *entry) error {
 	n.mu.Lock()
 	n.rememberEnded(e.id, reason, time.Now())
 	n.mu.Unlock()
-	n.log.Warn("sandbox ended by itself", "sandbox", e.id, "reason", reason)
+	args := []any{"sandbox", e.id, "reason", reason}
+	if d, ok := n.cfg.Runtime.(runtime.ExitDetailer); ok {
+		if how := d.ExitDetails(e.vm()); how != "" {
+			args = append(args, "details", how)
+		}
+	}
+	n.log.Warn("sandbox ended by itself", args...)
 	select {
 	case n.endedNow <- struct{}{}:
 	default: // the heartbeat to come tells about this one too

@@ -123,3 +123,36 @@ func TestLocalExited(t *testing.T) {
 		}
 	})
 }
+
+// The node's log has what the owner isn't told: how the VMM exited, and the end
+// of what it said.
+func TestFirecrackerExitDetails(t *testing.T) {
+	f := &Firecracker{insts: map[string]*fcInst{}}
+	for script, want := range map[string]string{
+		"echo Kernel panic; exit 3": "VMM: exit status 3; console: Kernel panic",
+		"kill -9 $$":                "VMM: signal: killed; console: ",
+		"true":                      "VMM: exit status 0; console: ",
+	} {
+		proc, err := f.startVMM(t.Context(), "", t.TempDir(), "/bin/sh", []string{"-c", script})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.insts["vm"] = &fcInst{id: "vm", proc: proc}
+		waitExited(t, f, "vm")
+		if got := f.ExitDetails("vm"); got != want {
+			t.Errorf("%s: %q, want %q", script, got, want)
+		}
+	}
+	proc, err := f.startVMM(t.Context(), "", t.TempDir(), "/bin/sh", []string{"-c", "head -c 9000 /dev/zero | tr '\\0' x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.insts["vm"] = &fcInst{id: "vm", proc: proc}
+	waitExited(t, f, "vm")
+	if got := f.ExitDetails("vm"); len(got) > maxExitDetails+100 {
+		t.Errorf("%d bytes for the log", len(got))
+	}
+	if got := f.ExitDetails("none"); got != "" {
+		t.Errorf("no sandbox: %q", got)
+	}
+}
