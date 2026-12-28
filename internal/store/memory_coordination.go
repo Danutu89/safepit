@@ -113,31 +113,44 @@ func (m *Memory) ReleaseLease(ctx context.Context, name, holder string) error {
 }
 
 func (m *Memory) CreateSandboxWithQuota(ctx context.Context, s Sandbox, q Quota) error {
+	return m.CreateSandboxesWithQuota(ctx, []Sandbox{s}, q)
+}
+
+func (m *Memory) CreateSandboxesWithQuota(ctx context.Context, sbs []Sandbox, q Quota) error {
+	if len(sbs) == 0 {
+		return nil
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	owned, keyed := 0, 0
 	for _, old := range m.data.Sandboxes {
-		if old.DeletedAt != nil || old.OwnerID != s.OwnerID || old.State == "lost" {
+		if old.DeletedAt != nil || old.OwnerID != sbs[0].OwnerID || old.State == "lost" {
 			continue
 		}
 		owned++
-		if old.APIKeyID == s.APIKeyID {
+		if old.APIKeyID == sbs[0].APIKeyID {
 			keyed++
 		}
 	}
-	if err := q.Check(owned, keyed); err != nil {
+	if err := q.CheckN(owned, keyed, len(sbs)); err != nil {
 		return err
 	}
-	if _, ok := m.data.Sandboxes[s.ID]; ok {
-		return ErrConflict
+	ids := map[string]bool{}
+	for _, s := range sbs {
+		if _, ok := m.data.Sandboxes[s.ID]; ok || ids[s.ID] {
+			return ErrConflict
+		}
+		ids[s.ID] = true
 	}
 	now := time.Now().UTC()
-	if s.CreatedAt.IsZero() {
-		s.CreatedAt = now
+	for _, s := range sbs {
+		if s.CreatedAt.IsZero() {
+			s.CreatedAt = now
+		}
+		s.UpdatedAt = now
+		s.Metadata = maps.Clone(s.Metadata)
+		m.data.Sandboxes[s.ID] = s
 	}
-	s.UpdatedAt = now
-	s.Metadata = maps.Clone(s.Metadata)
-	m.data.Sandboxes[s.ID] = s
 	return m.persist()
 }
 

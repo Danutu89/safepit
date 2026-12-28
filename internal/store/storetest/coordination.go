@@ -20,6 +20,7 @@ func RunCoordination(t *testing.T, open func(t *testing.T) store.Store) {
 	t.Run("Leases", func(t *testing.T) { testLeases(t, open(t)) })
 	t.Run("SandboxQuota", func(t *testing.T) { testSandboxQuota(t, open(t)) })
 	t.Run("SandboxQuotaConcurrent", func(t *testing.T) { testSandboxQuotaConcurrent(t, open(t)) })
+	t.Run("SandboxBatchQuota", func(t *testing.T) { testSandboxBatchQuota(t, open(t)) })
 	t.Run("RateLimit", func(t *testing.T) { testRateLimit(t, open(t)) })
 	t.Run("NodeRoutes", func(t *testing.T) { testNodeRoutes(t, open(t)) })
 	t.Run("Settings", func(t *testing.T) { testSettings(t, open(t)) })

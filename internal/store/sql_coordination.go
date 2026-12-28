@@ -126,30 +126,42 @@ func (s *SQL) ReleaseLease(ctx context.Context, name, holder string) error {
 // several gateway replicas cannot exceed q. A key has one owner, so the same
 // lock serves its own limit.
 func (s *SQL) CreateSandboxWithQuota(ctx context.Context, sb Sandbox, q Quota) error {
+	return s.CreateSandboxesWithQuota(ctx, []Sandbox{sb}, q)
+}
+
+func (s *SQL) CreateSandboxesWithQuota(ctx context.Context, sbs []Sandbox, q Quota) error {
+	if len(sbs) == 0 {
+		return nil
+	}
 	return s.withTx(ctx, func(tx *sql.Tx) error {
 		if q.Owner > 0 || q.Key > 0 {
-			if err := s.txLock(ctx, tx, "quota/"+sb.OwnerID); err != nil {
+			if err := s.txLock(ctx, tx, "quota/"+sbs[0].OwnerID); err != nil {
 				return err
 			}
 			var owned, keyed int
 			if err := tx.QueryRowContext(ctx, s.rebind(
 				"SELECT COUNT(*), COALESCE(SUM(CASE WHEN api_key_id = ? THEN 1 ELSE 0 END), 0) FROM sandboxes WHERE owner_id = ? AND deleted_at IS NULL AND state <> 'lost'"),
-				sb.APIKeyID, sb.OwnerID).Scan(&owned, &keyed); err != nil {
+				sbs[0].APIKeyID, sbs[0].OwnerID).Scan(&owned, &keyed); err != nil {
 				return err
 			}
-			if err := q.Check(owned, keyed); err != nil {
+			if err := q.CheckN(owned, keyed, len(sbs)); err != nil {
 				return err
 			}
 		}
-		var one int
-		err := tx.QueryRowContext(ctx, s.rebind("SELECT 1 FROM sandboxes WHERE id = ? LIMIT 1"), sb.ID).Scan(&one)
-		if err == nil {
-			return ErrConflict
+		for _, sb := range sbs {
+			var one int
+			err := tx.QueryRowContext(ctx, s.rebind("SELECT 1 FROM sandboxes WHERE id = ? LIMIT 1"), sb.ID).Scan(&one)
+			if err == nil {
+				return ErrConflict
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if err := s.insertSandboxRow(ctx, tx, sb); err != nil {
+				return err
+			}
 		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		return s.insertSandboxRow(ctx, tx, sb)
+		return nil
 	})
 }
 

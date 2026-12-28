@@ -19,11 +19,14 @@ type Quota struct {
 
 // Check returns the *QuotaError of the first limit reached by the live
 // sandboxes counted for the owner and for the key.
-func (q Quota) Check(owned, keyed int) error {
-	if q.Owner > 0 && owned >= q.Owner {
+func (q Quota) Check(owned, keyed int) error { return q.CheckN(owned, keyed, 1) }
+
+// CheckN is Check for n new sandboxes, of which all have to fit.
+func (q Quota) CheckN(owned, keyed, n int) error {
+	if q.Owner > 0 && owned+n > q.Owner {
 		return &QuotaError{Max: q.Owner}
 	}
-	if q.Key > 0 && keyed >= q.Key {
+	if q.Key > 0 && keyed+n > q.Key {
 		return &QuotaError{Max: q.Key, Key: true}
 	}
 	return nil
@@ -86,6 +89,9 @@ type SandboxQuotaStore interface {
 	// *QuotaError when it would. Lost sandboxes don't count, paused and
 	// hibernated ones do.
 	CreateSandboxWithQuota(ctx context.Context, sb Sandbox, q Quota) error
+	// CreateSandboxesWithQuota inserts all of them, which have the same owner
+	// and the same key, or none.
+	CreateSandboxesWithQuota(ctx context.Context, sbs []Sandbox, q Quota) error
 }
 
 // RateLimitStore is a shared fixed-window rate limiter per key.

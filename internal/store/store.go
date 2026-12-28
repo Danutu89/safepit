@@ -133,6 +133,8 @@ type Sandbox struct {
 type SandboxPage struct {
 	OwnerID  string
 	APIKeyID string // only those created with this key; "" = any
+	// Metadata is what they have in theirs, each key with its value.
+	Metadata map[string]string
 	// After is the last sandbox of the page before; the zero value starts at
 	// the beginning. That sandbox may be gone meanwhile.
 	After SandboxCursor
@@ -197,6 +199,18 @@ type Store interface {
 	// ErrConflict: it is not old any more. The lease stays: it ends with its
 	// sandbox.
 	ReplaceAuthBlob(ctx context.Context, ownerID, agent, old, blob string, at time.Time) error
+
+	// CreateSnapshot returns ErrConflict when the owner has one of that name,
+	// and ErrTooManySnapshots when they have limit of them (0 = no limit).
+	CreateSnapshot(ctx context.Context, sn Snapshot, limit int) error
+	// GetSnapshot finds the owner's by its id or its name.
+	GetSnapshot(ctx context.Context, ownerID, ref string) (Snapshot, error)
+	// ListSnapshots returns an owner's ("" = of all), the oldest first.
+	ListSnapshots(ctx context.Context, ownerID string) ([]Snapshot, error)
+	// FinishSnapshot writes the state, the error, the sizes and the config of
+	// one that is being created. ErrNotFound: it is not, any more.
+	FinishSnapshot(ctx context.Context, sn Snapshot) error
+	DeleteSnapshot(ctx context.Context, id string) error
 
 	UpsertNode(ctx context.Context, n Node) error
 	GetNode(ctx context.Context, id string) (Node, error)

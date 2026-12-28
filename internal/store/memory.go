@@ -52,6 +52,7 @@ type memData struct {
 	JoinTokens   map[string]JoinToken `json:"join_tokens,omitempty"`
 	Secrets      []Secret             `json:"secrets,omitempty"`
 	AuthProfiles []AuthProfile        `json:"auth_profiles,omitempty"`
+	Snapshots    []Snapshot           `json:"snapshots,omitempty"`
 }
 
 // memVersion is the version of the state files written now. Files from before
@@ -360,7 +361,7 @@ func (m *Memory) ListSandboxes(ctx context.Context, ownerID string) ([]Sandbox, 
 
 func (m *Memory) ListSandboxPage(ctx context.Context, q SandboxPage) ([]Sandbox, error) {
 	out := m.sandboxes(func(s Sandbox) bool {
-		return s.OwnerID == q.OwnerID && (q.APIKeyID == "" || s.APIKeyID == q.APIKeyID) &&
+		return s.OwnerID == q.OwnerID && (q.APIKeyID == "" || s.APIKeyID == q.APIKeyID) && s.HasMetadata(q.Metadata) &&
 			(q.After.ID == "" || q.After.before(s.cursor()))
 	})
 	sort.Slice(out, func(i, j int) bool { return out[i].cursor().before(out[j].cursor()) })
@@ -381,6 +382,17 @@ func (m *Memory) CountSandboxesByNode(ctx context.Context) (map[string]int, erro
 		}
 	}
 	return out, nil
+}
+
+// HasMetadata reports whether every key of want is in the metadata of s, with
+// the same value.
+func (s Sandbox) HasMetadata(want map[string]string) bool {
+	for k, v := range want {
+		if got, ok := s.Metadata[k]; !ok || got != v {
+			return false
+		}
+	}
+	return true
 }
 
 func (s Sandbox) cursor() SandboxCursor { return SandboxCursor{CreatedAt: s.CreatedAt, ID: s.ID} }

@@ -25,6 +25,7 @@ func dropPolicies(t *testing.T, db *sql.DB) {
 		"ALTER TABLE sandboxes DROP COLUMN agent_auth",
 		"DROP TABLE auth_profiles",
 		"DROP TABLE secrets",
+		"DROP TABLE snapshots",
 		"DELETE FROM schema_migrations WHERE version >= 9",
 	} {
 		if _, err := db.Exec(q); err != nil {

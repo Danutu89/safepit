@@ -154,3 +154,31 @@ CREATE TABLE IF NOT EXISTS auth_profiles (
     updated_at        TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (owner_id, agent)
 );
+
+-- Named snapshots (sp snapshot): where the data of each one is, and what a
+-- sandbox made from it needs. The data itself is in the snapshot store of the
+-- nodes, under snapshots/<id>/.
+CREATE TABLE IF NOT EXISTS snapshots (
+    id            TEXT PRIMARY KEY,
+    owner_id      TEXT        NOT NULL,
+    name          TEXT        NOT NULL,
+    api_key_id    TEXT        NOT NULL DEFAULT '',   -- key that made it
+    node_id       TEXT        NOT NULL,              -- node that wrote it
+    shared        BOOLEAN     NOT NULL DEFAULT false, -- in the store all nodes share
+    runtime       TEXT        NOT NULL,
+    cpu_template  TEXT        NOT NULL DEFAULT '',
+    template_id   TEXT        NOT NULL,
+    root_only     BOOLEAN     NOT NULL DEFAULT false, -- files only, no memory
+    source_id     TEXT        NOT NULL DEFAULT '',   -- sandbox it was saved from
+    image         TEXT        NOT NULL DEFAULT '',   -- OCI image it was imported from
+    state         TEXT        NOT NULL,              -- creating | ready | error
+    error         TEXT        NOT NULL DEFAULT '',
+    vcpus         INTEGER     NOT NULL DEFAULT 0,
+    memory_mib    INTEGER     NOT NULL DEFAULT 0,
+    disk_mib      INTEGER     NOT NULL DEFAULT 0,
+    size_bytes    BIGINT      NOT NULL DEFAULT 0,
+    config        TEXT        NOT NULL DEFAULT '',   -- JSON: env of an image
+    created_at    TIMESTAMPTZ NOT NULL,
+    updated_at    TIMESTAMPTZ NOT NULL,
+    UNIQUE (owner_id, name)
+);

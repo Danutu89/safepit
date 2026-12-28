@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -696,6 +698,7 @@ func migrationsFor(pg bool) []migration {
 			{version: 14, sql: "ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS agent_auth TEXT NOT NULL DEFAULT ''; " + authProfilesSchema(pg)},
 			{version: 15, sql: listIndexes},
 			{version: 16, sql: parentIndex},
+			{version: 17, sql: snapshotsSchema(pg)},
 		}
 	}
 	return []migration{
@@ -715,6 +718,7 @@ func migrationsFor(pg bool) []migration {
 		{version: 14, sql: "ALTER TABLE sandboxes ADD COLUMN agent_auth TEXT NOT NULL DEFAULT ''; " + authProfilesSchema(pg)},
 		{version: 15, sql: listIndexes},
 		{version: 16, sql: parentIndex},
+		{version: 17, sql: snapshotsSchema(pg)},
 	}
 }
 
@@ -1236,6 +1240,18 @@ func (s *SQL) pageQuery(p SandboxPage) (q string, args []any) {
 	if p.APIKeyID != "" {
 		q += " AND api_key_id = ?"
 		args = append(args, p.APIKeyID)
+	}
+	if s.pg && len(p.Metadata) > 0 {
+		meta, err := encodeMeta(p.Metadata)
+		if err == nil { // a map of strings always is JSON
+			q += " AND metadata @> CAST(? AS jsonb)"
+			args = append(args, meta)
+		}
+	} else {
+		for _, k := range slices.Sorted(maps.Keys(p.Metadata)) {
+			q += " AND EXISTS (SELECT 1 FROM json_each(sandboxes.metadata) m WHERE m.key = ? AND m.value = ?)"
+			args = append(args, k, p.Metadata[k])
+		}
 	}
 	if p.After.ID != "" {
 		q += " AND (created_at, id) > (?, ?)"

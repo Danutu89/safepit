@@ -72,6 +72,8 @@ func (d *differ) err(err error) string {
 		return "not found"
 	case errors.Is(err, store.ErrConflict):
 		return "conflict"
+	case errors.Is(err, store.ErrTooManySnapshots):
+		return "too many snapshots"
 	case errors.Is(err, store.ErrJoinTokenInvalid):
 		return "join invalid"
 	case errors.As(err, &q):
@@ -132,6 +134,11 @@ func normSecret(s store.Secret) store.Secret {
 	return s
 }
 
+func normSnapshot(s store.Snapshot) store.Snapshot {
+	s.CreatedAt, s.UpdatedAt = normTime(s.CreatedAt), normTime(s.UpdatedAt)
+	return s
+}
+
 func normReplica(r store.Replica) store.Replica {
 	r.StartedAt, r.HeartbeatAt = normTime(r.StartedAt), normTime(r.HeartbeatAt)
 	return r
@@ -148,7 +155,7 @@ func mine[T any](d *differ, rows []T, id func(T) string, norm func(T) T) string 
 	return show(out)
 }
 
-const diffOps = 38
+const diffOps = 42
 
 const diffPolicy = `{"allow_domains":["a.example"]}`
 
@@ -356,6 +363,18 @@ func (d *differ) step(ctx context.Context, o *opBytes) string {
 		return name("PutSecret") + d.err(st.PutSecret(ctx, sec))
 	case 37:
 		return name("DeleteSecret") + d.err(st.DeleteSecret(ctx, d.id("o", o.n(2)), []string{"a", "B", "c_1"}[o.n(3)]))
+	case 38:
+		sn := store.Snapshot{ID: d.id("sn", o.n(5)), OwnerID: d.id("o", o.n(2)), Name: d.id("nm", o.n(3)), NodeID: d.id("n", o.n(2)),
+			Shared: o.n(2) == 1, Runtime: "local", TemplateID: d.id("t", 0), RootOnly: o.n(2) == 1, State: "creating", CreatedAt: d.time(o)}
+		return name("CreateSnapshot") + d.err(st.CreateSnapshot(ctx, sn, o.n(4)))
+	case 39:
+		sn := store.Snapshot{ID: d.id("sn", o.n(5)), State: []string{"ready", "error"}[o.n(2)], Error: "e", SizeBytes: int64(o.n(9)), VCPUs: 1, Config: "{}"}
+		return name("FinishSnapshot") + d.err(st.FinishSnapshot(ctx, sn))
+	case 40:
+		sn, err := st.GetSnapshot(ctx, d.id("o", o.n(2)), d.id([]string{"sn", "nm"}[o.n(2)], o.n(5)))
+		return name("GetSnapshot") + d.err(err) + show(normSnapshot(sn))
+	case 41:
+		return name("DeleteSnapshot") + d.err(st.DeleteSnapshot(ctx, d.id("sn", o.n(5))))
 	default:
 		key, a, b := d.id("set", o.n(2)), strconv.Itoa(o.n(3)), strconv.Itoa(o.n(3))
 		switch o.n(4) {
@@ -385,6 +404,8 @@ func (d *differ) state(ctx context.Context) string {
 	fmt.Fprintln(&b, "keys", d.err(err), mine(d, keys, func(k store.APIKey) string { return k.ID }, normKey))
 	secrets, err := d.st.ListSecrets(ctx, "")
 	fmt.Fprintln(&b, "secrets", d.err(err), mine(d, secrets, func(s store.Secret) string { return s.OwnerID }, normSecret))
+	snaps, err := d.st.ListSnapshots(ctx, "")
+	fmt.Fprintln(&b, "snapshots", d.err(err), mine(d, snaps, func(s store.Snapshot) string { return s.ID }, normSnapshot))
 	nodes, err := d.st.ListNodes(ctx)
 	fmt.Fprintln(&b, "nodes", d.err(err), mine(d, nodes, func(n store.Node) string { return n.ID }, normNode))
 	tpls, err := d.st.ListTemplates(ctx)
@@ -504,7 +525,7 @@ func openDiffPostgres(t testing.TB) (fullStore, func()) {
 	}
 	t.Cleanup(func() { raw.Close() })
 	return s, func() {
-		if _, err := raw.Exec("TRUNCATE api_keys, nodes, templates, sandboxes, usage_events, replicas, leases, rate_windows, node_routes, settings, join_tokens, secrets CASCADE"); err != nil {
+		if _, err := raw.Exec("TRUNCATE api_keys, nodes, templates, sandboxes, usage_events, replicas, leases, rate_windows, node_routes, settings, join_tokens, secrets, snapshots CASCADE"); err != nil {
 			panic(err)
 		}
 	}
