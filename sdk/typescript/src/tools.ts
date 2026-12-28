@@ -15,6 +15,7 @@ import type { ExecOptions, ExecResult, FileEntry, RequestOptions } from "./types
 // The same limits as the MCP server has. What a tool answers goes into the
 // context of a model, which pays for it again with every step after it.
 const MAX_TEXT = 10_000; // bytes of UTF-8
+const LINE_PART = 9000; // of a long line, with room for a character that is cut
 const FILE_LINES = 2000;
 const LIST_ENTRIES = 500;
 const MAX_EDIT_SIZE = 8 << 20;
@@ -357,7 +358,7 @@ function fileWindow(path: string, data: Uint8Array, from: number, limit?: number
     last += 1;
     notes.push(
       `line ${last} of ${ends.length} is ${size} bytes long, and only its first ${end - start} are here; ` +
-        `read on with exec: sed -n ${last}p ${shellPath(path)} | tail -c +${end - start + 1} | head -c ${MAX_TEXT}`,
+        `read on with exec: sed -n ${last}p ${shellPath(path)} | tail -c +${end - start + 1} | head -c ${LINE_PART}`,
     );
   } else if (from > 1 || last < ends.length) {
     notes.push(`lines ${from}-${last} of ${ends.length}, ${sizeText(data.length)} in all`);

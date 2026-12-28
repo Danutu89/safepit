@@ -15,9 +15,13 @@ import (
 )
 
 const (
-	mcpFileLines   = 2000    // of a file in one answer, unless limit says otherwise
-	mcpListEntries = 500     // of a directory in one answer
-	maxEditSize    = 8 << 20 // of a file that edit_file changes, which the gateway holds
+	mcpFileLines   = 2000 // of a file in one answer, unless limit says otherwise
+	mcpListEntries = 500  // of a directory in one answer
+	// mcpLinePart is how much of a long line a command reads on with. It has to
+	// fit in an answer of exec with a character cut at its end, each byte of which
+	// becomes three; characters of the same size aren't cut at all.
+	mcpLinePart = 9000
+	maxEditSize = 8 << 20 // of a file that edit_file changes, which the gateway holds
 )
 
 var editFileTool = mcpTool{
@@ -146,7 +150,7 @@ func (w window) show(path string, from int, asked bool) (string, bool) {
 	switch {
 	case w.cut > 0:
 		notes = append(notes, fmt.Sprintf("line %d of %d is %d bytes long, and only its first %d are here; read on with exec: sed -n %dp %s | tail -c +%d | head -c %d",
-			w.last, w.lines, w.cut, len(text), w.last, shellPath(path), len(text)+1, mcpMaxText))
+			w.last, w.lines, w.cut, len(text), w.last, shellPath(path), len(text)+1, mcpLinePart))
 	case from > 1 || w.last < w.lines:
 		notes = append(notes, fmt.Sprintf("lines %d-%d of %d, %s in all", from, w.last, w.lines, sizeText(w.size)))
 	}

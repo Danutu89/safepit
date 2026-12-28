@@ -197,7 +197,7 @@ func TestMCPReadAndEdit(t *testing.T) {
 
 	text := b.run("read_file", args{"path": "n"})
 	b.has(text, "1\n2\n", "\n2000\n[lines 1-2000 of 5000", "offset=2001, or find a line with grep -n")
-	b.run("exec", args{"command": "seq -f 'a line with the number %g' 1 5000 > wide; head -c 25000 /dev/zero | tr '\\0' z > one"})
+	b.run("exec", args{"command": "seq -f 'a line with the number %g' 1 5000 > wide; printf '日%.0s' $(seq 1 9000) > one"})
 	text = b.run("read_file", args{"path": "wide"})
 	if at := strings.LastIndex(text, "["); at > 10_000 || at < 9_900 || text[at-1] != '\n' {
 		t.Errorf("%d bytes, then %q", at, text[max(0, at):])
@@ -205,10 +205,10 @@ func TestMCPReadAndEdit(t *testing.T) {
 	// A line that is longer than an answer can be read to its end as the answer says.
 	text = b.run("read_file", args{"path": "one"})
 	_, how, ok := strings.Cut(text, "read on with exec: ")
-	if !ok || !strings.HasPrefix(text, strings.Repeat("z", 10_000)+"\n[") {
+	if !ok || !strings.HasPrefix(text, strings.Repeat("日", 3333)+"\n[") {
 		t.Errorf("a long line: %.100q", text)
 	}
-	if text := b.run("exec", args{"command": strings.TrimSuffix(how, "]")}); text != "exit_code: 0\n--- stdout ---\n"+strings.Repeat("z", 10_000)+"\n" {
+	if text := b.run("exec", args{"command": strings.TrimSuffix(how, "]")}); text != "exit_code: 0\n--- stdout ---\n"+strings.Repeat("日", 3000)+"\n" {
 		t.Errorf("%q: %d bytes, %.200q", how, len(text), text)
 	}
 	// And a file that exec cut, from where the gap begins.

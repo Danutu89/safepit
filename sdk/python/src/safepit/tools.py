@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 # The same limits as the MCP server has. What a tool answers goes into the
 # context of a model, which pays for it again with every step after it.
 _MAX_TEXT = 10_000  # bytes of UTF-8
+_LINE_PART = 9000  # of a long line, with room for a character that is cut
 _FILE_LINES = 2000
 _LIST_ENTRIES = 500
 _MAX_EDIT_SIZE = 8 << 20
@@ -374,7 +375,7 @@ def _file_window(path: str, data: bytes, first: int, limit: Optional[int]) -> st
         last += 1
         notes.append(
             f"line {last} of {len(lines)} is {len(line)} bytes long, and only its first {len(part)} are here; "
-            f"read on with exec: sed -n {last}p {_shell_path(path)} | tail -c +{len(part) + 1} | head -c {_MAX_TEXT}"
+            f"read on with exec: sed -n {last}p {_shell_path(path)} | tail -c +{len(part) + 1} | head -c {_LINE_PART}"
         )
     elif first > 1 or last < len(lines):
         notes.append(f"lines {first}-{last} of {len(lines)}, {_size(len(data))} in all")

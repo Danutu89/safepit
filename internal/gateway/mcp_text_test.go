@@ -126,7 +126,7 @@ func TestReadWindow(t *testing.T) {
 		"not all by itself":  {file: numbered(5000), from: 3, lines: 2, text: "line 3\nline 4\n", note: "; go on with offset=5, or find a line with grep -n]"},
 		"the last lines":     {file: numbered(5), from: 5, lines: 9, text: "line 5\n", note: "[lines 5-5 of 5, 35 bytes in all]"},
 		"after the end":      {file: numbered(5), from: 6, lines: 1, note: "has only 5 lines", failed: true},
-		"a long line":        {file: wide, from: 2, lines: 5, text: strings.Repeat("é", 500) + "\n", note: "[line 2 of 3 is 200001 bytes long, and only its first 1000 are here; read on with exec: sed -n 2p f | tail -c +1001 | head -c 10000; go on with offset=3]"},
+		"a long line":        {file: wide, from: 2, lines: 5, text: strings.Repeat("é", 500) + "\n", note: "[line 2 of 3 is 200001 bytes long, and only its first 1000 are here; read on with exec: sed -n 2p f | tail -c +1001 | head -c 9000; go on with offset=3]"},
 		"before a long line": {file: wide, from: 1, lines: 5, text: "a\n", asked: true, note: "[lines 1-1 of 3, 200 KB in all; go on with offset=2, or find a line with grep -n]"},
 		"not UTF-8":          {file: "caf\xe9\n", from: 1, lines: 5, text: "caf\ufffd\n", note: "not all of it is UTF-8"},
 	} {
