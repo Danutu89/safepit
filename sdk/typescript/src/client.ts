@@ -290,6 +290,7 @@ function parseProcess(value: unknown): ProcessInfo {
     running: bool(obj, "running"),
     exitCode: num(obj, "exit_code"),
     oomKilled: bool(obj, "oom_killed"),
+    timedOut: bool(obj, "timed_out"),
   };
 }
 
@@ -1925,8 +1926,9 @@ export class Sandbox {
   }
 
   /**
-   * The hosts that the egress policy refused lately, the latest first. The
-   * server keeps a few, and forgets them when it restarts.
+   * The hosts that the allowlist refused lately, the latest first: the last 50,
+   * until the node of the sandbox restarts. One that no approval would open,
+   * such as a private address, is not among them.
    */
   async blockedHosts(options: BlockedHostsOptions = {}): Promise<BlockedHost[]> {
     const within = options.withinMs;
@@ -1941,8 +1943,11 @@ export class Sandbox {
   }
 
   /**
-   * Asks for access to more hosts. It changes nothing until a human approves
-   * it: see `client.accessRequests`.
+   * Asks for access to more hosts, at most 10 at once. It changes nothing until
+   * a human approves it: see `client.accessRequests`. Hosts that are allowed
+   * already are left out, and asking again for the same ones returns the request
+   * that is pending. A ConflictError has the code `already_allowed` when there is
+   * nothing left to ask for, and `too_many_access_requests` when 5 are pending.
    */
   async requestAccess(
     hosts: readonly string[],

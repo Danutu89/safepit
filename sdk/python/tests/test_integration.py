@@ -8,12 +8,13 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
-from typing import Iterator, List, Set, Tuple
+from typing import Any, Callable, Iterator, List, Set, Tuple
 
 import httpx
 import pytest
 
 from safepit import (
+    ApiError,
     AsyncClient,
     AuthError,
     Client,
@@ -411,7 +412,7 @@ def test_real_server_mcp_token_and_named_secret(real_server: Tuple[str, str, Pat
             tools = {tool["name"] for tool in answer.json()["result"]["tools"]}
             desktop = {"desktop_" + name for name in ("screenshot", "click", "type", "press", "scroll", "open")}
             files = {"read_file", "write_file", "edit_file", "list_files"}
-            assert tools == {"exec", "job", "get_preview_url"} | files | desktop
+            assert tools == {"exec", "job", "get_preview_url", "request_access"} | files | desktop
             assert mcp_tools(f"{base_url}/mcp/{other.id}", token.token).status_code == 404
             assert mcp_tools(f"{base_url}/mcp", token.token).status_code == 403
             with Client(url=base_url, api_key=token.token) as bound, pytest.raises(AuthError):
@@ -476,6 +477,84 @@ def test_real_server_templates_me_and_tools(real_server: Tuple[str, str, Path]) 
                 assert result.text == "exit_code: 0\n--- stdout ---\nhi\n"
 
     asyncio.run(smoke())
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+def test_real_server_blocked_hosts_and_access_requests(real_server: Tuple[str, str, Path], kind: str) -> None:
+    """Nothing here leaves the machine: the proxy refuses a host before it looks it up."""
+    base_url, key, _ = real_server
+
+    def scenario(client: Any, wait: Callable[[Any], Any]) -> None:
+        def failure(call: Callable[[], Any]) -> Tuple[int, str]:
+            with pytest.raises(ApiError) as caught:
+                wait(call())
+            return caught.value.status, caught.value.code
+
+        other = wait(client.create())
+        sandbox = wait(client.create(egress=EgressPolicy(allow_domains=["allowed.example.org"])))
+        assert wait(sandbox.blocked_hosts()) == []
+        fetch = (
+            "curl -s -o /dev/null -o /dev/null -w '%{http_code} ' http://one.example.com/ http://one.example.com/; "
+            "curl -s https://two.example.com/; true"
+        )
+        assert wait(sandbox.exec(fetch)).stdout == "403 403 "
+        blocked = wait(sandbox.blocked_hosts(within_ms=60_000))
+        assert [(b.host, b.port, b.count) for b in blocked] == [("two.example.com", 443, 1), ("one.example.com", 80, 2)]
+        assert abs(time.time() - blocked[0].last_at.timestamp()) < 60
+        time.sleep(0.02)
+        assert wait(sandbox.blocked_hosts(within_ms=1)) == []
+
+        asked = wait(sandbox.request_access(["one.example.com:80", "allowed.example.org"], "to fetch it"))
+        # Without the port, and without what is allowed.
+        assert (asked.sandbox_id, asked.hosts, asked.reason) == (sandbox.id, ["one.example.com"], "to fetch it")
+        assert (asked.state, asked.decided_at) == ("pending", None)
+        assert wait(sandbox.request_access(["one.example.com"], "again")) == asked
+        second = wait(sandbox.request_access(["two.example.com"]))
+        assert second.reason == ""
+        requests = client.access_requests
+        assert wait(requests.list(state="pending", sandbox=sandbox.id)) == [asked, second]
+        assert wait(requests.list(sandbox=other.id)) == []
+        approved = wait(requests.approve(asked.id))
+        assert (approved.id, approved.state, approved.decided_at is not None) == (asked.id, "approved", True)
+        assert wait(requests.deny(second.id)).state == "denied"
+        assert [r.state for r in wait(requests.list(sandbox=sandbox.id))] == ["approved", "denied"]
+        assert wait(sandbox.get_egress()).allow_domains == ["allowed.example.org", "one.example.com"]
+
+        assert failure(lambda: requests.approve(asked.id)) == (409, "conflict")
+        assert failure(lambda: requests.approve("ar_none")) == (404, "not_found")
+        assert failure(lambda: sandbox.request_access(["one.example.com"])) == (409, "already_allowed")
+        assert failure(lambda: sandbox.request_access(["127.0.0.1"])) == (400, "invalid_request")
+        for i in range(5):
+            wait(sandbox.request_access([f"h{i}.example.net"]))
+        assert failure(lambda: sandbox.request_access(["h5.example.net"])) == (409, "too_many_access_requests")
+
+        # A command that outlived the wait, and then its timeout.
+        slow = wait(sandbox.exec("sleep 30", wait_ms=100, timeout_ms=400))
+        assert slow.running
+        deadline = time.monotonic() + 5
+        while True:
+            ended = next(p for p in wait(sandbox.list_processes()) if p.pid == slow.pid)
+            if not ended.running or time.monotonic() > deadline:
+                break
+            time.sleep(0.05)
+        assert (ended.running, ended.timed_out) == (False, True)
+        wait(sandbox.kill())
+        wait(other.kill())
+
+    if kind == "sync":
+        with Client(url=base_url, api_key=key) as client:
+            scenario(client, lambda value: value)
+        return
+
+    async def main() -> None:
+        loop = asyncio.get_running_loop()
+        async with AsyncClient(url=base_url, api_key=key) as client:
+            # The scenario blocks its own thread, not the loop.
+            await loop.run_in_executor(
+                None, scenario, client, lambda call: asyncio.run_coroutine_threadsafe(call, loop).result()
+            )
+
+    asyncio.run(main())
 
 
 def test_real_server_desktop_links(real_server: Tuple[str, str, Path]) -> None:

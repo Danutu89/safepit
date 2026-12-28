@@ -110,6 +110,12 @@ test("a command that outlives waitMs is not a failure", async () => {
   expect((await done.exec("true", { waitMs: 500 })).running).toBe(false);
 });
 
+test("a process that was killed after its timeout", async () => {
+  const process = { pid: 7, cmd: ["sleep", "9"], started_at: AT, running: false, exit_code: -1 };
+  const sb = await sandbox([[{ ...process, timed_out: true }, process]]);
+  expect((await sb.listProcesses()).map((p) => p.timedOut)).toEqual([true, false]);
+});
+
 test("blocked hosts", async () => {
   const sb = await sandbox([
     [
@@ -150,7 +156,9 @@ const parsed = {
 test("a sandbox asks for access", async () => {
   const sb = await sandbox([pending, 201]);
   expect(await sb.requestAccess(["example.com"], "docs")).toEqual(parsed);
-  await sb.requestAccess(["example.com"]);
+  // 200, not 201: there was one already, which is the answer.
+  answers = [[pending, 200]];
+  expect((await sb.requestAccess(["example.com"])).id).toBe("ar1");
   expect(requests).toEqual([
     {
       method: "POST",

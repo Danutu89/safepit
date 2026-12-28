@@ -2090,10 +2090,12 @@ class Sandbox:
     def blocked_hosts(
         self, within_ms: Optional[int] = None, *, timeout: Optional[float] = None
     ) -> List[BlockedHost]:
-        """The hosts that the egress policy refused lately, the latest first.
+        """The hosts that the allowlist refused lately, the latest first.
 
+        They are the last 50, until the node of the sandbox restarts. One that
+        no approval would open, such as a private address, is not among them.
         With within_ms, only those of the last so many milliseconds, by the
-        clock of the server. It keeps a few, and forgets them when it restarts.
+        clock of the node.
         """
         path = _sandbox_path(self.id, "/egress/blocked")
         return _blocked_hosts(
@@ -2103,10 +2105,13 @@ class Sandbox:
     def request_access(
         self, hosts: Sequence[str], reason: Optional[str] = None, *, timeout: Optional[float] = None
     ) -> AccessRequest:
-        """Ask for access to more hosts.
+        """Ask for access to more hosts, at most 10 at once.
 
         It changes nothing until a human approves it: see
-        ``client.access_requests``.
+        ``client.access_requests``. Hosts that are allowed already are left out,
+        and asking again for the same ones returns the request that is pending.
+        A ConflictError has the code ``already_allowed`` when there is nothing
+        left to ask for, and ``too_many_access_requests`` when 5 are pending.
         """
         path = _sandbox_path(self.id, "/access-requests")
         body = _access_body(hosts, reason)
@@ -2558,10 +2563,12 @@ class AsyncSandbox:
     async def blocked_hosts(
         self, within_ms: Optional[int] = None, *, timeout: Optional[float] = None
     ) -> List[BlockedHost]:
-        """The hosts that the egress policy refused lately, the latest first.
+        """The hosts that the allowlist refused lately, the latest first.
 
+        They are the last 50, until the node of the sandbox restarts. One that
+        no approval would open, such as a private address, is not among them.
         With within_ms, only those of the last so many milliseconds, by the
-        clock of the server. It keeps a few, and forgets them when it restarts.
+        clock of the node.
         """
         path = _sandbox_path(self.id, "/egress/blocked")
         return _blocked_hosts(
@@ -2571,10 +2578,13 @@ class AsyncSandbox:
     async def request_access(
         self, hosts: Sequence[str], reason: Optional[str] = None, *, timeout: Optional[float] = None
     ) -> AccessRequest:
-        """Ask for access to more hosts.
+        """Ask for access to more hosts, at most 10 at once.
 
         It changes nothing until a human approves it: see
-        ``client.access_requests``.
+        ``client.access_requests``. Hosts that are allowed already are left out,
+        and asking again for the same ones returns the request that is pending.
+        A ConflictError has the code ``already_allowed`` when there is nothing
+        left to ask for, and ``too_many_access_requests`` when 5 are pending.
         """
         path = _sandbox_path(self.id, "/access-requests")
         body = _access_body(hosts, reason)

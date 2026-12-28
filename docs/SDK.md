@@ -377,7 +377,7 @@ python = client.create(snapshot="python")
 
 ### Background processes, egress, secrets, and agent logins
 
-Start background processes with `exec(..., { background: true })` / `exec(..., background=True)` and manage them with `listProcesses()` / `list_processes()` and `killProcess(pid)` / `kill_process(pid)`. Lifecycle helpers are `status()`, `pause()`, `resume()`, `wake()`, `fork({ metadata })` / `fork(metadata=...)`, and `previewUrl(port)` / `preview_url(port)`.
+Start background processes with `exec(..., { background: true })` / `exec(..., background=True)` and manage them with `listProcesses()` / `list_processes()` and `killProcess(pid)` / `kill_process(pid)`. A process that was killed for its `timeoutMs` / `timeout_ms` has `timedOut` / `timed_out`. Lifecycle helpers are `status()`, `pause()`, `resume()`, `wake()`, `fork({ metadata })` / `fork(metadata=...)`, and `previewUrl(port)` / `preview_url(port)`.
 
 `setEgress(...)` / `set_egress(...)` replaces the whole egress policy. `patchEgress(...)` / `patch_egress(...)` updates only the fields you pass and returns the resulting policy. Passing a list replaces the existing list, so an empty list clears it. `getEgress()` / `get_egress()` returns credential domains and headers without their values.
 
@@ -434,7 +434,8 @@ const result = await sandbox.exec("npm install");
 if (result.exitCode !== 0) {
   const blocked = await sandbox.blockedHosts({ withinMs: result.durationMs + 1000 });
   if (blocked.length > 0) {
-    await sandbox.requestAccess(blocked.map((b) => b.host), "npm install needs them");
+    const hosts = [...new Set(blocked.map((b) => b.host))].slice(0, 10); // at most 10 in a request
+    await sandbox.requestAccess(hosts, "npm install needs them");
   }
 }
 ```
@@ -444,7 +445,8 @@ result = sandbox.exec("npm install")
 if result.exit_code != 0:
     blocked = sandbox.blocked_hosts(within_ms=result.duration_ms + 1000)
     if blocked:
-        sandbox.request_access([b.host for b in blocked], "npm install needs them")
+        hosts = list(dict.fromkeys(b.host for b in blocked))[:10]  # at most 10 in a request
+        sandbox.request_access(hosts, "npm install needs them")
 ```
 
 An access request changes nothing by itself. A human approves or denies it, with `sp access` or in your own code:
@@ -462,7 +464,12 @@ for request in client.access_requests.list(state="pending"):
     # after a human said yes: client.access_requests.approve(request.id)
 ```
 
-`reason` is written by the agent, so do not trust it, and do not give an agent a way to call `approve`. A server without one of these endpoints answers with `NotFoundError`.
+`reason` is written by the agent, so do not trust it, and do not give an agent a way to call `approve`. Approve with a key that may change the sandbox's egress: a restricted key gets `AuthError`.
+
+- The server lists the last 50 hosts that the allowlist refused. A private or local address is not among them, because no approval would open it.
+- Hosts that are already allowed are left out of a request. Asking again for the same hosts returns the pending request.
+- `ConflictError` has the code `already_allowed` when nothing is left to ask for, `too_many_access_requests` when 5 requests of the sandbox are pending, and `conflict` when a request was already decided.
+- A gateway without these endpoints answers with `NotFoundError`, and a node older than its gateway with `ConflictError`.
 
 ### Tools for a model
 

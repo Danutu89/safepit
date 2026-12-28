@@ -113,6 +113,12 @@ def test_a_command_that_outlives_wait_ms_is_not_a_failure(both: Both) -> None:  
     assert on_sandbox(both, lambda sb: sb.exec("true", wait_ms=500), answer(done)).running is False
 
 
+def test_a_process_that_was_killed_after_its_timeout(both: Both) -> None:  # noqa: F811
+    process = {"pid": 7, "cmd": ["sleep", "9"], "started_at": AT, "running": False, "exit_code": -1}
+    got = on_sandbox(both, lambda sb: sb.list_processes(), answer([{**process, "timed_out": True}, process]))
+    assert [p.timed_out for p in got] == [True, False]
+
+
 def test_blocked_hosts(both: Both) -> None:  # noqa: F811
     hosts = [
         {"host": "example.com", "port": 443, "count": 2, "last_at": AT},
@@ -136,7 +142,8 @@ def test_a_sandbox_asks_for_access(both: Both) -> None:  # noqa: F811
     assert (got.state, got.created_at, got.decided_at) == ("pending", WHEN, None)
     assert paths(both) == ["POST /v1/sandboxes/sb1/access-requests"]
     assert json.loads(both.server.requests[0].body) == {"hosts": ["example.com"], "reason": "docs"}
-    on_sandbox(both, lambda sb: sb.request_access(["example.com"]), answer(PENDING, 201))
+    # 200, not 201: there was one already, which is the answer.
+    assert on_sandbox(both, lambda sb: sb.request_access(["example.com"]), answer(PENDING, 200)).id == "ar1"
     assert json.loads(both.server.requests[0].body) == {"hosts": ["example.com"]}
     with pytest.raises(TypeError, match="not a string"):
         on_sandbox(both, lambda sb: sb.request_access("example.com"), answer(PENDING, 201))

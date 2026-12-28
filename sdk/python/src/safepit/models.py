@@ -595,6 +595,8 @@ class ProcessInfo:
     running: bool
     exit_code: int
     oom_killed: bool = False
+    #: It was killed after the timeout_ms of its exec.
+    timed_out: bool = False
 
     @classmethod
     def from_json(cls, data: object) -> "ProcessInfo":
@@ -606,6 +608,7 @@ class ProcessInfo:
             running=_bool(obj, "running"),
             exit_code=_int(obj, "exit_code"),
             oom_killed=_bool(obj, "oom_killed"),
+            timed_out=_bool(obj, "timed_out"),
         )
 
 

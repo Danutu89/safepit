@@ -368,6 +368,8 @@ export interface ProcessInfo {
   running: boolean;
   exitCode: number;
   oomKilled: boolean;
+  /** It was killed after the `timeoutMs` of its exec. */
+  timedOut: boolean;
 }
 
 export interface GuestStatus {
