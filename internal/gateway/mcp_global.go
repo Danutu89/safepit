@@ -16,8 +16,12 @@ import (
 // /mcp: the agent makes, uses and stops sandboxes by itself, within the policy
 // of its API key.
 //
-// No tool here reads or changes network access, credentials or limits, and none
-// may be added: the agent can be talked into anything by what it reads.
+// No tool here changes network access, credentials or limits, and none shows
+// the egress policy, a credential or a secret; none may be added: the agent can
+// be talked into anything by what it reads. What an agent may learn is which
+// hosts were blocked in its own sandbox (the note exec adds), and it may ask
+// for more with request_access, which changes nothing until a human approves
+// it outside MCP (mcp_access.go, access.go).
 
 var mcpLifecycleTools = []mcpTool{
 	{

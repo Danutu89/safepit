@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/Danutu89/safepit/internal/guest"
@@ -69,7 +70,7 @@ var mcpTools = append([]mcpTool{
 		InputSchema: obj(map[string]any{"port": map[string]any{"type": "integer", "description": "Port inside the sandbox"}}, "port"),
 		Annotations: map[string]bool{"readOnlyHint": true},
 	},
-}, desktopTools...)
+}, slices.Concat(desktopTools, accessTools)...)
 
 // handleMCP serves /mcp/{id}: the tools of one sandbox.
 func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {

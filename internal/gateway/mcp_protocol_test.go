@@ -153,7 +153,7 @@ func TestMCPStateless(t *testing.T) {
 			names = append(names, tl.(map[string]any)["name"].(string))
 		}
 		if want := []string{"exec", "read_file", "write_file", "list_files", "get_preview_url",
-			"desktop_screenshot", "desktop_click", "desktop_type", "desktop_press", "desktop_scroll", "desktop_open"}; !reflect.DeepEqual(names, want) {
+			"desktop_screenshot", "desktop_click", "desktop_type", "desktop_press", "desktop_scroll", "desktop_open", "request_access"}; !reflect.DeepEqual(names, want) {
 			t.Errorf("tools: %v", names)
 		}
 	})

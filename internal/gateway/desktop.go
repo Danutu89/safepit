@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Danutu89/safepit/internal/guest"
 	"github.com/Danutu89/safepit/internal/proto"
@@ -128,7 +129,15 @@ func (s *Server) toolOf(r *http.Request, sb store.Sandbox, nc *nodeConn, name st
 	if strings.HasPrefix(name, "desktop_") {
 		return s.desktopTool(r, sb, nc, name, raw)
 	}
+	if name == "request_access" { // mcp_access.go
+		text, failed := s.requestAccessTool(r, sb, raw)
+		return textContent(text), failed
+	}
+	start := time.Now()
 	text, failed := s.sandboxTool(r, sb, nc, name, raw)
+	if name == "exec" {
+		text = s.withBlockedNote(r.Context(), sb, nc, raw, text, time.Since(start))
+	}
 	return textContent(text), failed
 }
 

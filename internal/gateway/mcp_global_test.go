@@ -57,7 +57,7 @@ func (s *testServer) listed(key string) []string {
 func TestMCPToolsOfEachURL(t *testing.T) {
 	s := newMCPServer(t)
 	one := []string{"exec", "read_file", "write_file", "list_files", "get_preview_url",
-		"desktop_screenshot", "desktop_click", "desktop_type", "desktop_press", "desktop_scroll", "desktop_open"}
+		"desktop_screenshot", "desktop_click", "desktop_type", "desktop_press", "desktop_scroll", "desktop_open", "request_access"}
 	for path, want := range map[string][]string{
 		"/mcp/sb1": one,
 		"/mcp":     append([]string{"create_sandbox", "list_sandboxes", "fork_sandbox", "stop_sandbox"}, one...),
@@ -182,6 +182,7 @@ func TestMCPGlobalOnlyOwnSandboxes(t *testing.T) {
 	args := map[string]string{
 		"fork_sandbox": ``, "stop_sandbox": ``, "exec": `,"command":"id"`, "read_file": `,"path":"a"`,
 		"write_file": `,"path":"a","content":"x"`, "list_files": ``, "get_preview_url": `,"port":80`,
+		"request_access": `,"hosts":["pypi.org"]`,
 	}
 	for name, rest := range args {
 		for _, id := range []string{"nope", "sbb", theirs, admins, `a\u0000b`, `../` + theirs} {
