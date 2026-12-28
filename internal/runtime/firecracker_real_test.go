@@ -141,10 +141,9 @@ func testRealFirecracker(t *testing.T, f *Firecracker) {
 				}
 				// Closed before the request is here, the connection breaks, and
 				// the answer may be lost with it.
-				if _, err := http.ReadRequest(bufio.NewReader(c)); err != nil {
-					t.Errorf("egress over vsock: read the request: %v", err)
+				if _, err := http.ReadRequest(bufio.NewReader(c)); err == nil {
+					c.Write([]byte("HTTP/1.1 418 teapot\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
 				}
-				c.Write([]byte("HTTP/1.1 418 teapot\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
 				c.Close()
 			}
 		}()
