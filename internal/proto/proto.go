@@ -495,6 +495,9 @@ type NodeRestoreRequest struct {
 	DiskMiB        int               `json:"disk_mib,omitempty"`
 	Egress         *EgressPolicy     `json:"egress,omitempty"`
 	ManifestPrefix string            `json:"manifest_prefix"`
+	// KeepSnapshot: others start from it too, so a node where the restore fails
+	// leaves it for who asked.
+	KeepSnapshot bool `json:"keep_snapshot,omitempty"`
 	IdleLimits
 }
 

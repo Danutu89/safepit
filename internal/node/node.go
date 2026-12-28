@@ -1147,7 +1147,8 @@ func (n *Node) cleanupSnapshotPrefix(prefix string) {
 // RestoreSnapshot boots a new sandbox on this node from a manifest written
 // by another node into the shared snapshot store (cross-node fork). If the
 // restore fails, the blobs under manifest_prefix are deleted (best effort)
-// so a failed fork does not leak objects in the shared store.
+// so a failed fork does not leak objects in the shared store, unless others
+// start from them too.
 func (n *Node) RestoreSnapshot(ctx context.Context, req proto.NodeRestoreRequest) (*proto.NodeSandbox, error) {
 	if req.ID == "" || req.ManifestPrefix == "" {
 		return nil, publicError("id and manifest_prefix are required")
@@ -1156,7 +1157,9 @@ func (n *Node) RestoreSnapshot(ctx context.Context, req proto.NodeRestoreRequest
 		return nil, publicError("node has no snapshot store")
 	}
 	fail := func(err error) (*proto.NodeSandbox, error) {
-		n.cleanupSnapshotPrefix(req.ManifestPrefix)
+		if !req.KeepSnapshot {
+			n.cleanupSnapshotPrefix(req.ManifestPrefix)
+		}
 		return nil, err
 	}
 	m, err := snapshot.GetManifest(ctx, n.cfg.Snapshots, req.ManifestPrefix)

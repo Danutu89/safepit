@@ -91,6 +91,9 @@ const (
 
 // create starts a sandbox for c. The caller bounds ctx with createTimeout.
 func (s *Server) create(ctx context.Context, c caller, req proto.CreateSandboxRequest) (store.Sandbox, error) {
+	if req.Snapshot != "" && (req.Template != "" || len(req.AgentAuth) > 0) {
+		return store.Sandbox{}, &apiError{code: http.StatusBadRequest, msg: "snapshot can't be used with template or agent_auth"}
+	}
 	auths, err := s.authFor(ctx, c, req.AgentAuth)
 	if err != nil {
 		return store.Sandbox{}, err
@@ -100,6 +103,14 @@ func (s *Server) create(ctx context.Context, c caller, req proto.CreateSandboxRe
 
 // createWith is create with the agents of the sandbox given.
 func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandboxRequest, auths []sandboxAuth) (store.Sandbox, error) {
+	var from *store.Snapshot
+	if req.Snapshot != "" {
+		sn, err := s.readySnapshot(ctx, c, req.Snapshot)
+		if err != nil {
+			return store.Sandbox{}, err
+		}
+		from, req.Template = &sn, sn.TemplateID
+	}
 	if req.Template == "" {
 		req.Template = s.cfg.DefaultTemplate
 	}
@@ -117,7 +128,7 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	if err != nil {
 		return store.Sandbox{}, err
 	}
-	desktop := req.Template == desktopTemplate.ID || req.Template == t3osTemplate.ID
+	desktop := isDesktop(req.Template)
 	if desktop && req.PreviewAuth == "public" {
 		return store.Sandbox{}, &apiError{code: http.StatusBadRequest, msg: "the preview of a desktop can't be public: whoever opens it controls the sandbox"}
 	}
@@ -149,27 +160,39 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	if !storableText(req.Template) {
 		return store.Sandbox{}, &apiError{code: http.StatusBadRequest, msg: fmt.Sprintf("unknown template %q", req.Template)}
 	}
-	tmpl, err := s.cfg.Store.GetTemplate(ctx, req.Template)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			err = &apiError{code: http.StatusBadRequest, msg: fmt.Sprintf("unknown template %q", req.Template)}
+	if from != nil {
+		if req, err = fromSnapshot(req, *from, egress); err != nil {
+			return store.Sandbox{}, err
 		}
-		return store.Sandbox{}, err
-	}
-	if req.VCPUs == 0 {
-		req.VCPUs = tmpl.VCPUs
-	}
-	if req.MemoryMiB == 0 {
-		req.MemoryMiB = tmpl.MemoryMiB
-	}
-	if req.DiskMiB == 0 {
-		req.DiskMiB = templateDiskMiB[req.Template]
+	} else {
+		tmpl, err := s.cfg.Store.GetTemplate(ctx, req.Template)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				err = &apiError{code: http.StatusBadRequest, msg: fmt.Sprintf("unknown template %q", req.Template)}
+			}
+			return store.Sandbox{}, err
+		}
+		if req.VCPUs == 0 {
+			req.VCPUs = tmpl.VCPUs
+		}
+		if req.MemoryMiB == 0 {
+			req.MemoryMiB = tmpl.MemoryMiB
+		}
+		if req.DiskMiB == 0 {
+			req.DiskMiB = templateDiskMiB[req.Template]
+		}
 	}
 	nodes, err := s.cfg.Store.ListNodes(ctx)
 	if err != nil {
 		return store.Sandbox{}, err
 	}
+	if from != nil {
+		nodes = slices.DeleteFunc(nodes, func(n store.Node) bool { return !snapshotOn(*from, n) })
+	}
 	n, err := Pick(nodes, s.activeByNode(ctx), func(id string) bool { return s.nodeConnected(ctx, id) }, "", time.Now())
+	if from != nil && errors.Is(err, ErrNoCapacity) {
+		err = &apiError{code: http.StatusServiceUnavailable, msg: "no node that has the snapshot " + from.Name + " is connected with room for a sandbox; it was made on " + from.NodeID}
+	}
 	if err != nil {
 		return store.Sandbox{}, err
 	}
@@ -204,13 +227,17 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 		return store.Sandbox{}, err
 	}
 	var ns proto.NodeSandbox
-	err = nc.do(ctx, http.MethodPost, "/internal/v1/sandboxes", proto.NodeCreateRequest{
+	path := "/internal/v1/sandboxes"
+	if from != nil {
+		path = "/internal/v1/snapshots/" + from.ID + "/sandboxes"
+	}
+	err = nc.do(ctx, http.MethodPost, path, proto.NodeCreateRequest{
 		ID: sb.ID, Template: req.Template, Env: req.Env, VCPUs: req.VCPUs, MemoryMiB: req.MemoryMiB, DiskMiB: req.DiskMiB, Egress: egress,
 		Auth: sessions, IdleLimits: idle,
 	}, &ns)
 	if err != nil {
 		s.discardSandbox(sb, err)
-		return store.Sandbox{}, err
+		return store.Sandbox{}, tooOld(nc, err, "create a sandbox from a snapshot")
 	}
 	if err := checkTookAuth(sb, ns); err != nil {
 		s.discardSandbox(sb, errNotRecorded)
@@ -238,44 +265,11 @@ func (s *Server) remove(ctx context.Context, c caller, id string) error {
 // The copy gets the policy read here, not whatever the node has by the time it
 // gets there: what was checked is what runs.
 func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeConn, req proto.ForkRequest) (store.Sandbox, error) {
-	if err := checkMetadata(req.Metadata); err != nil {
-		return store.Sandbox{}, err
-	}
-	if sb.AgentAuth != "" {
-		return store.Sandbox{}, &apiError{code: http.StatusConflict, msg: "a sandbox with agent_auth can't be forked: two copies would share one session"}
-	}
-	egress, err := s.forkEgress(ctx, c, sb)
+	child, egress, err := s.newFork(ctx, c, sb, req)
 	if err != nil {
 		return store.Sandbox{}, err
 	}
-	idle := idleLimits(sb)
-	if c.policy != nil {
-		idle = c.idle()
-	}
-	child := store.Sandbox{
-		ID:          newID("sb"),
-		OwnerID:     sb.OwnerID,
-		TemplateID:  sb.TemplateID,
-		NodeID:      sb.NodeID,
-		Runtime:     sb.Runtime,
-		State:       proto.StateCreating,
-		ParentID:    sb.ID,
-		Metadata:    req.Metadata,
-		ExpiresAt:   c.forkExpiry(sb, time.Now()), // the same moment, not a new period
-		PreviewAuth: sb.PreviewAuth,
-
-		APIKeyID:      c.keyID,
-		IdlePauseSec:  idle.IdlePauseSec,
-		IdleDeleteSec: idle.IdleDeleteSec,
-	}
-	if egress != nil {
-		if child.EgressPolicy, err = s.sealPolicy(egress); err != nil {
-			return store.Sandbox{}, err
-		}
-	}
-	if child.Metadata == nil {
-		child.Metadata = sb.Metadata
-	}
+	idle := idleLimits(child)
 
 	// Same-node fork when the source node has capacity, or when we cannot
 	// route cross-node (source node record missing): the node snapshots

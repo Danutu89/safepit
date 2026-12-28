@@ -24,6 +24,9 @@ const (
 // pageOf reads limit and cursor. A client that sends neither knows nothing of
 // pages and gets everything (paged is false): a shorter list would look whole.
 func pageOf(q url.Values) (page store.SandboxPage, paged bool, err error) {
+	if page.Metadata, err = metaOf(q); err != nil {
+		return page, false, err
+	}
 	if !q.Has("limit") && !q.Has("cursor") {
 		return page, false, nil
 	}
@@ -39,6 +42,22 @@ func pageOf(q url.Values) (page store.SandboxPage, paged bool, err error) {
 		}
 	}
 	return page, true, nil
+}
+
+// metaOf reads the meta=key=value of a list: a sandbox has to have them all.
+func metaOf(q url.Values) (map[string]string, error) {
+	want := map[string]string{}
+	for _, kv := range q["meta"] {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok || k == "" || !storableText(kv) {
+			return nil, &apiError{code: http.StatusBadRequest, msg: "meta must be key=value"}
+		}
+		if old, twice := want[k]; twice && old != v {
+			return nil, &apiError{code: http.StatusBadRequest, msg: fmt.Sprintf("meta has two values for %q", k)}
+		}
+		want[k] = v
+	}
+	return want, nil
 }
 
 // A cursor is a place in the list, not a secret: whoever makes one up still

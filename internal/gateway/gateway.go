@@ -291,6 +291,7 @@ func (s *Server) routes() {
 	m.Handle("POST /v1/sandboxes/{id}/wake", s.authed(s.handleWake))
 	m.Handle("POST /v1/sandboxes/{id}/fork", s.authed(s.handleFork))
 	m.Handle("POST /v1/sandboxes/{id}/rebuild", s.authed(s.handleRebuild))
+	s.snapshotRoutes()
 	m.Handle("GET /v1/sandboxes/{id}/egress", s.authed(s.handleGetEgress))
 	m.Handle("PUT /v1/sandboxes/{id}/egress", s.authed(s.handlePutEgress))
 	m.Handle("PATCH /v1/sandboxes/{id}/egress", s.authed(s.handlePatchEgress))
@@ -466,6 +467,11 @@ func (s *Server) activeByNode(ctx context.Context) map[string]int {
 // database beside it doesn't fit in the size of base.
 var codingAgentTemplate = store.Template{ID: "coding-agent", Name: "coding-agent", VCPUs: 2, MemoryMiB: 2048}
 
+// isDesktop: who opens the preview of such a sandbox controls it.
+func isDesktop(template string) bool {
+	return template == desktopTemplate.ID || template == t3osTemplate.ID
+}
+
 // desktopTemplate is templates/desktop: a browser and an editor beside what
 // coding-agent has. Whoever opens its preview controls it (see create).
 var desktopTemplate = store.Template{ID: "desktop", Name: "desktop", VCPUs: 4, MemoryMiB: 8192}
@@ -551,6 +557,7 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 		list, next, err = s.sandboxPage(r.Context(), callerOf(r), page)
 	default:
 		list, err = s.listSandboxes(r.Context(), callerOf(r))
+		list = slices.DeleteFunc(list, func(sb store.Sandbox) bool { return !sb.HasMetadata(page.Metadata) })
 	}
 	if err != nil {
 		s.writeErr(w, r, err)
@@ -603,11 +610,8 @@ func (s *Server) handleRebuild(w http.ResponseWriter, r *http.Request) {
 	}
 	var ns proto.NodeSandbox
 	err = nc.do(r.Context(), http.MethodPost, "/internal/v1/sandboxes/"+sb.ID+"/rebuild", req, &ns)
-	if ae := (*apiError)(nil); errors.As(err, &ae) && ae.code == http.StatusNotFound && strings.Contains(ae.msg, "page not found") {
-		err = &apiError{code: http.StatusConflict, msg: "node " + nc.id + " is older than this server and can't rebuild: upgrade it"}
-	}
 	if err != nil {
-		s.writeErr(w, r, err)
+		s.writeErr(w, r, tooOld(nc, err, "rebuild"))
 		return
 	}
 	s.usage(r.Context(), sb, "rebuild")
@@ -657,6 +661,14 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request) {
 			s.writeErr(w, r, err)
 			return
 		}
+	}
+	if err := checkForks(req); err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	if req.Count > 0 {
+		s.handleForks(w, r, sb, nc, req)
+		return
 	}
 	child, err := s.fork(ctx, callerOf(r), sb, nc, req)
 	if err != nil {

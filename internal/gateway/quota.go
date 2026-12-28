@@ -63,17 +63,27 @@ func (k *keyedMutex) lock(key string) func() {
 	}
 }
 
-// createSandbox applies the quotas of the owner and of c's key and inserts
-// sb, which c makes. SQL stores check the quota and insert in one transaction
+// createSandbox is createSandboxes for one.
+func (s *Server) createSandbox(ctx context.Context, c caller, sb store.Sandbox) error {
+	return s.createSandboxes(ctx, c, []store.Sandbox{sb})
+}
+
+// createSandboxes applies the quotas of the owner and of c's key and inserts
+// sbs, which c makes: all of them or none. SQL stores check the quota and insert in one transaction
 // (CreateSandboxWithQuota); other stores fall back to the in-process per-owner
 // mutex.
-func (s *Server) createSandbox(ctx context.Context, c caller, sb store.Sandbox) error {
+func (s *Server) createSandboxes(ctx context.Context, c caller, sbs []store.Sandbox) error {
 	q := store.Quota{Owner: s.cfg.MaxSandboxesPerOwner}
 	if c.policy != nil {
 		q.Key = c.policy.MaxConcurrent
 	}
 	if qs, ok := s.cfg.Store.(store.SandboxQuotaStore); ok {
-		err := qs.CreateSandboxWithQuota(ctx, sb, q)
+		var err error
+		if len(sbs) == 1 {
+			err = qs.CreateSandboxWithQuota(ctx, sbs[0], q)
+		} else {
+			err = qs.CreateSandboxesWithQuota(ctx, sbs, q)
+		}
 		if errors.Is(err, store.ErrQuotaExceeded) {
 			var qe *store.QuotaError
 			if errors.As(err, &qe) {
@@ -83,9 +93,17 @@ func (s *Server) createSandbox(ctx context.Context, c caller, sb store.Sandbox) 
 		}
 		return err
 	}
-	defer s.lockOwner(sb.OwnerID)()
-	if err := s.checkQuota(ctx, sb, q); err != nil {
+	defer s.lockOwner(sbs[0].OwnerID)()
+	if err := s.checkQuota(ctx, sbs[0], len(sbs), q); err != nil {
 		return err
 	}
-	return s.cfg.Store.CreateSandbox(ctx, sb)
+	for i, sb := range sbs {
+		if err := s.cfg.Store.CreateSandbox(ctx, sb); err != nil {
+			for _, made := range sbs[:i] {
+				s.dropCreate(ctx, made)
+			}
+			return err
+		}
+	}
+	return nil
 }
