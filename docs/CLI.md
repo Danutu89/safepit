@@ -30,6 +30,7 @@ Every remote command also accepts `--url URL` to target a different gateway for 
 | `sp resize [flags] <id>` | Change the CPUs, memory or disk of a sandbox, keeping its files |
 | `sp rm <id>...` | Delete one or more sandboxes |
 | `sp run [flags] -- <cmd...>` | Run a command in a throwaway local sandbox |
+| `sp skills install [-y]` | Teach the coding agents on this computer to use Safepit |
 | `sp upgrade [--check] [version]` | Replace `sp` with a newer release (`sp update` alias) |
 
 ## Configuration
@@ -649,6 +650,26 @@ Good to know:
 
 - `sp run` uses the `local` runtime with **no isolation**. Commands can read your user's files, including the data directory, so never run untrusted code with it.
 - `--vcpus`, `--memory`, and `--disk` print a warning and do nothing. `--agent-auth` is not supported.
+
+## `sp skills`
+
+Teaches the coding agents on your computer to use Safepit.
+
+```sh
+$ sp skills install
+create: /home/you/.claude/skills/safepit/SKILL.md
+Go on? [y/N] y
+Installed. Agents that run now see it in their next session.
+```
+
+| Flag | What it does |
+| --- | --- |
+| `-y` | Do not ask first |
+| `--dir PATH` | Write `PATH/safepit/SKILL.md` only |
+
+Without `--dir` it writes a `SKILL.md` for each agent that has a folder in your home: `~/.claude/skills`, `~/.agents/skills` and `~/.gemini/config/skills`. Run it again after `sp upgrade`.
+
+Agents without the skill can read `GET /llms.txt` of your server. It needs no key, and lists the templates that the server has.
 
 ## `sp upgrade`
 

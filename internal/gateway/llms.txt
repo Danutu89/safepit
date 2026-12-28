@@ -1,0 +1,41 @@
+# Safepit
+
+> This server gives AI agents isolated Linux sandboxes over REST, MCP and the `sp` command. Its address is {{URL}}.
+
+Every call but this page and `GET /healthz` needs `Authorization: Bearer <api-key>`. Whoever runs the server gives you a key. Never put it in a file, a log or a sandbox.
+
+## With `sp`
+
+`sp` reads `SAFEPIT_URL` and `SAFEPIT_API_KEY`, or the login that `sp login --url {{URL}}` saved.
+
+- `sp create --template NAME --timeout 2h` prints the id of a new sandbox. `--setup-file PATH` runs a script in it first, `--devcontainer [PATH]` configures it from a `devcontainer.json`.
+- `sp exec <id> -- <cmd...>` runs a command and exits with its exit code. `sp exec --background <id> -- <cmd...>` prints the number of a job, for `sp jobs ls|logs|wait|kill <id> [job]`.
+- `sp cp [-r] <src> <dst>` copies files; `<id>:/path` is a path in a sandbox.
+- `sp resize <id> [--vcpus N] [--memory SIZE] [--disk SIZE] [--restart]` changes its size and keeps its files (Firecracker only).
+- `sp firewall set --add HOSTS <id>` lets it reach more hosts. `sp rm <id>` deletes it.
+- `sp skills install` teaches this to the coding agents on a computer.
+
+## With HTTP
+
+- `POST /v1/sandboxes` with `{"template": "NAME", "timeout_sec": 7200}` answers `201` with `id`.
+- `POST /v1/sandboxes/{id}/exec` with `{"cmd": ["ls", "-la"]}` or `{"shell": "a | b"}` answers `exit_code`, `stdout`, `stderr`. With `"background": true` it answers `pid`; then `GET /v1/sandboxes/{id}/procs` and `GET /v1/sandboxes/{id}/procs/{pid}/log`.
+- `PUT` and `GET /v1/sandboxes/{id}/files?path=/workspace/f` write and read a file.
+- `GET /v1/sandboxes/{id}/preview/{port}` answers the public `url` of a server in the sandbox.
+- `PATCH /v1/sandboxes/{id}` with `vcpus`, `memory_mib`, `disk_mib`, `restart` changes its size.
+- `DELETE /v1/sandboxes/{id}` deletes it with its files.
+
+## With MCP
+
+`{{URL}}/mcp` is a Streamable HTTP server with the same key: `create_sandbox`, `list_sandboxes`, `fork_sandbox`, `stop_sandbox`, `exec`, `read_file`, `write_file`, `list_files`, `get_preview_url`.
+
+## Good to know
+
+- Outbound traffic is denied unless the server, the key or the sandbox allows the host; a blocked request answers `403`.
+- An idle sandbox pauses and wakes with the next call. Give each one a timeout and delete it when you are done.
+- Errors are `{"error": "..."}`. On `429` wait for `Retry-After`.
+
+## Templates of this server
+
+{{TEMPLATES}}
+
+A template whose image is not installed on a node fails when a sandbox is created from it.

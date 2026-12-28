@@ -19,7 +19,7 @@ Security rests on four guarantees. Sandboxed code stays inside its isolation bou
 | **Preview visitor** | HTTP or WebSocket request to `<port>-<id>.safepit.<domain>` | Reaches `127.0.0.1:<port>` inside that sandbox, except port 22. Public by URL unless `preview_auth: "token"` is set. |
 | **Node (`safepitd`)** | Registers via `POST /internal/v1/nodes/register` and stores its random token in `<data-dir>/node-token` | Runs assigned sandboxes, sends heartbeats, and serves `/internal/v1/...` over direct HTTP or `safepit-tunnel`. Trusted for the sandboxes it hosts. |
 | **Code inside a sandbox** | Commands, processes, and files inside the guest | Untrusted. May use its own CPU, memory, and disk within runtime limits, listen on loopback for previews, and make outbound HTTP/HTTPS requests only as its egress policy allows. |
-| **Internet (unauthenticated)** | Connects to the gateway's public listener | Reaches `GET /healthz`, public preview URLs with a valid ID, and ACME HTTP-01 challenges when `--tls=acme`. Nothing else. |
+| **Internet (unauthenticated)** | Connects to the gateway's public listener | Reaches `GET /healthz`, `GET /llms.txt` (how to use the server, with the names and sizes of its templates and its public URL), public preview URLs with a valid ID, and ACME HTTP-01 challenges when `--tls=acme`. Nothing else. |
 
 Details on preview, node, and sandbox principals:
 

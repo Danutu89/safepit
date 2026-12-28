@@ -160,6 +160,8 @@ type Server struct {
 	// and kind: clients that ask many times at once get one.
 	waking sync.Map
 
+	llms llmsPage
+
 	stop      chan struct{}
 	closeOnce sync.Once
 }
@@ -275,6 +277,8 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": version.Version})
 	})
+
+	m.HandleFunc("GET /llms.txt", s.handleLLMs) // like /healthz, without a key
 
 	// Node-facing (authenticated by join token / node token).
 	m.HandleFunc("POST /internal/v1/nodes/register", s.handleRegister)

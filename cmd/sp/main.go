@@ -101,6 +101,8 @@ func main() {
 		if err == nil && code != 0 {
 			os.Exit(code)
 		}
+	case "skills":
+		err = cmdSkills(os.Args[2:])
 	case "rm":
 		err = cmdRm(os.Args[2:])
 	case "run":
@@ -167,6 +169,7 @@ Usage:
   sp jobs ls|logs|wait|kill <id> follow and end what sp exec --background started
   sp rm <id>...                  destroy sandboxes
   sp run [flags] -- <cmd...>     run a command in a throwaway local sandbox
+  sp skills install [-y]         teach the coding agents on this computer to use Safepit
   sp upgrade [--check] [version] replace this sp with the latest release or the given one
   sp version
 
