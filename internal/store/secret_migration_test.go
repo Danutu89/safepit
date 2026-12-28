@@ -30,6 +30,7 @@ func TestUpgradeKeepsSecrets(t *testing.T) {
 			"ALTER TABLE secrets DROP COLUMN config",
 			"ALTER TABLE sandboxes DROP COLUMN state_reason",
 			"ALTER TABLE sandboxes DROP COLUMN agent_auth",
+			"ALTER TABLE sandboxes DROP COLUMN desktop_link_gen",
 			"DROP TABLE auth_profiles",
 			"DELETE FROM schema_migrations WHERE version >= 12",
 		} {

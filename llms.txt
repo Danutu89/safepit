@@ -33,7 +33,8 @@ Remote commands read `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPI
 - `sp exec [-it] [-i] [--user U] [--cwd DIR] [-e K=V]... [--timeout D] <id> -- <cmd...>` (or `--shell 'cmd' <id>`)
 - `sp exec --background <id> -- <cmd...>` — prints the number of a job. `sp jobs ls [--json] <id> | logs [-f] <id> [job] | wait <id> [job] | kill <id> <job>`; `wait` exits with the job's exit code.
 - `sp shell [--user U] [--cwd DIR] [-e K=V]... <id>` — interactive PTY.
-- `sp desktop [--stop] <id>` — start or stop XFCE + noVNC on `desktop` template (port 6080, user `dev`) and print the token-gated preview URL.
+- `sp desktop [--stop] <id>` — start or stop XFCE + noVNC on `desktop` template (port 6080, user `dev`) and print the token-gated preview URL (full control).
+- `sp desktop --stream [--view-only=false] [--ttl 1h] <id>` — print a link that expires (1m..24h), only shows the desktop by default (enforced by the gateway) and works in an `<iframe>`; `sp desktop --revoke <id>` ends all of them and disconnects viewers. `sp desktop screenshot [-o FILE] <id>` — PNG.
 - `sp tunnel [--ssh] [--identity KEY] [--listen ADDR] <id>[.safepit] <port>` — authenticated TCP tunnel to `127.0.0.1:<port>` inside the sandbox over gateway WebSocket, on stdin/stdout (`ProxyCommand`) or loopback `--listen` (`--listen 127.0.0.1:8022`). Wakes paused/hibernated sandboxes and keeps them awake; closes within 30 s if the key is revoked. `--ssh` runs `dev-ssh start` first (`coding-agent`, `desktop` and `navi`).
 - `sp ssh-config [--print | --install [--config FILE]]` — generates `Host *.safepit` block (`ProxyCommand <abs sp> tunnel --ssh %h 22`, `User dev`, `~/.ssh/safepit_ed25519`, `~/.ssh/safepit_known_hosts`). `--install` writes it between `# safepit start` and `# safepit end` in `~/.ssh/config`.
 - `sp cp [-r] <src> <dst>` — copy files to or from `<id>:/path` (64 MiB per-file limit).
@@ -50,8 +51,8 @@ Remote commands read `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPI
 
 Stateless Streamable HTTP (protocol `2026-07-28`, backward-compatible with `2025-11-25`..`2024-11-05`; `POST` JSON-RPC 2.0, no session state, HA-safe). Auth: `Authorization: Bearer <token>`.
 
-- **`POST /mcp`** — 9 tools bounded by API key policy: `create_sandbox`, `list_sandboxes`, `fork_sandbox`, `stop_sandbox`, `exec`, `read_file`, `write_file`, `list_files`, `get_preview_url`.
-- **`POST /mcp/{id}`** — 5 tools scoped to one sandbox: `exec`, `read_file`, `write_file`, `list_files`, `get_preview_url`.
+- **`POST /mcp`** — 15 tools bounded by API key policy: `create_sandbox`, `list_sandboxes`, `fork_sandbox`, `stop_sandbox`, plus the 11 below with `sandbox_id`.
+- **`POST /mcp/{id}`** — 11 tools scoped to one sandbox: `exec`, `read_file`, `write_file`, `list_files`, `get_preview_url`, `desktop_screenshot` (image), `desktop_click`, `desktop_type`, `desktop_press`, `desktop_scroll`, `desktop_open` (`desktop_*` need a template with a desktop and start it).
 - **Single-sandbox MCP token:** `POST /v1/sandboxes/{id}/mcp-token` returns a token restricted to `/mcp/{id}` (no REST API or other sandboxes).
 - **Security invariant:** No MCP tool can read or widen egress policies, secrets, or API key limits.
 
@@ -62,6 +63,7 @@ All routes require `Authorization: Bearer <api-key>` (except `GET /healthz` and 
 - Sandboxes: `POST/GET /v1/sandboxes`, `GET/PATCH/DELETE /v1/sandboxes/{id}` (`PATCH`: `vcpus`, `memory_mib`, `disk_mib`, `restart`), `POST /v1/sandboxes/{id}/{pause|resume|fork}`, `GET/PUT/PATCH /v1/sandboxes/{id}/egress`, `GET /v1/sandboxes/{id}/preview/{port}`, `POST /v1/sandboxes/{id}/mcp-token`
 - Execution and terminal: `POST /v1/sandboxes/{id}/exec` (JSON or `Accept: text/event-stream` SSE), `GET /v1/sandboxes/{id}/pty` (WebSocket), `GET /v1/sandboxes/{id}/tunnel/{port}` (WebSocket TCP tunnel, half-close per direction), `GET /v1/sandboxes/{id}/status`, `GET /v1/sandboxes/{id}/procs`, `GET /v1/sandboxes/{id}/procs/{pid}/log?offset=N`, `POST /v1/sandboxes/{id}/procs/{pid}/kill`
 - Files: `GET/PUT/DELETE /v1/sandboxes/{id}/files`, `GET /v1/sandboxes/{id}/files/list`
+- Desktop (`desktop`, `t3os`): `GET /v1/sandboxes/{id}/desktop/{status|screenshot}`, `POST /v1/sandboxes/{id}/desktop/{start|stop|action}` (`{"action": "click|move|drag|scroll|type|press|open|cursor_position", ...}`), `POST /v1/sandboxes/{id}/desktop/stream` (`{"view_only": true, "ttl_sec": 3600}` → `{url, expires_at, view_only}`), `DELETE /v1/sandboxes/{id}/desktop/stream` (revoke all). SDKs: `sandbox.desktop`.
 - Metadata: `GET /v1/secrets` (names/bindings only, never values), `GET /v1/auth-profiles`, `PUT/DELETE /v1/auth-profiles/{agent}`, `POST /v1/auth-profiles/{agent}/{login-sandbox|commit}`
 - Previews: `<port>-<id>.safepit.<domain>` (HTTP + WebSocket; `preview_auth: "token"` gates access with HMAC `?safepit_token=`)
 

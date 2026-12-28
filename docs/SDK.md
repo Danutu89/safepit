@@ -143,6 +143,7 @@ Redirects are followed only on the same origin so the API key is never sent else
 | Single-sandbox MCP token | `sandbox.createMcpToken()` | `sandbox.create_mcp_token()` |
 | Preview URL | `sandbox.previewUrl(port)` | `sandbox.preview_url(port)` |
 | Delete a sandbox | `sandbox.kill()` | `sandbox.kill()` |
+| [Desktop](#desktop) | `sandbox.desktop.screenshot`, `click`, `type`, `press`, `scroll`, … | The same, in snake case |
 | Files | `sandbox.files.read`, `readText`, `write`, `list`, `delete` | `sandbox.files.read`, `read_text`, `write`, `list`, `delete` |
 
 `create` accepts `template`, `env`, `timeoutSec` / `timeout_sec`, `vcpus`, `memoryMiB` / `memory_mib`, `diskMiB` / `disk_mib`, `metadata`, `previewAuth` / `preview_auth` (`"public"` or `"token"`), `agentAuth` / `agent_auth`, and `egress`.
@@ -329,6 +330,55 @@ with Client() as client:
         print([entry.name for entry in sandbox.files.list("/project")])
         sandbox.files.delete("/project/hello.txt")
 ```
+
+### Desktop
+
+`sandbox.desktop` sees and uses the screen of a sandbox made from the `desktop` or `t3os` template ([API.md](API.md#desktop)).
+
+| Task | TypeScript | Python |
+| --- | --- | --- |
+| Start, stop, state | `start()`, `stop()`, `status()` | `start()`, `stop()`, `status()` |
+| PNG of the screen | `screenshot()` | `screenshot()` |
+| Mouse | `click(x, y, { button, double })`, `move(x, y)`, `drag(from, to, { button })`, `cursorPosition()` | `click(x, y, button=, double=)`, `move(x, y)`, `drag(start, end, button=)`, `cursor_position()` |
+| Wheel | `scroll(direction, { amount, at })` | `scroll(direction, amount, at=)` |
+| Keyboard | `type(text)`, `press("enter")`, `press(["ctrl", "l"])` | `type(text)`, `press("enter")`, `press("ctrl", "l")` |
+| Browser | `open(url)` | `open(url)` |
+| Link to watch it, or to control it | `createStream({ viewOnly, ttlSec })` | `create_stream(view_only=, ttl_sec=)` |
+| End all links | `revokeStreams()` | `revoke_streams()` |
+
+TypeScript:
+
+```ts
+const sandbox = await client.create({ template: "desktop" });
+await sandbox.desktop.start();
+await sandbox.desktop.open("https://example.com");
+await sandbox.desktop.click(640, 400);
+await sandbox.desktop.type("hello");
+await sandbox.desktop.press("enter");
+const png = await sandbox.desktop.screenshot(); // Uint8Array
+
+const { url } = await sandbox.desktop.createStream({ ttlSec: 1800 }); // for an <iframe>
+await sandbox.desktop.revokeStreams();
+```
+
+Python:
+
+```python
+with client.create(template="desktop") as sandbox:
+    sandbox.desktop.start()
+    sandbox.desktop.open("https://example.com")
+    sandbox.desktop.click(640, 400)
+    sandbox.desktop.type("hello")
+    sandbox.desktop.press("enter")
+    png = sandbox.desktop.screenshot()  # bytes
+
+    link = sandbox.desktop.create_stream(ttl_sec=1800)  # link.url, for an <iframe>
+    sandbox.desktop.revoke_streams()
+```
+
+- Mouse and keyboard calls return where the mouse is after them (`x`, `y`). They raise `ConflictError` while the desktop isn't running.
+- A link only shows the desktop unless you pass `viewOnly: false` / `view_only=False`. It works for an hour by default, 60 to 86400 seconds. Treat it as a secret: who has it needs nothing else.
+- Unless the client has its own timeout, desktop calls other than links wait up to 90 seconds, because starting a desktop or typing a long text takes a while.
 
 ### Errors
 

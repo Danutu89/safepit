@@ -55,6 +55,8 @@ A valid vulnerability crosses one of these seven boundaries:
 
 **Public preview URLs (`preview_auth: "public"`).** The default mode treats the 80-bit random sandbox ID as a capability URL. Anyone with the URL can access that port. Use `preview_auth: "token"` when URL secrecy is not enough.
 
+**Links to a desktop.** A link from `POST /v1/sandboxes/{id}/desktop/stream` is a capability URL, and any site may show it in a frame: whoever has it watches the desktop, and controls it if it was made with `view_only: false`, until it expires or is revoked. A view-only viewer also receives the text copied on the desktop. Getting any input through a view-only link, or using a link after it was revoked, is a vulnerability.
+
 **`--tls-preview-acme` and Certificate Transparency logs.** This flag is off by default, logs a warning at startup, and applies only to live `preview_auth: "token"` sandboxes because CT logs publish hostnames containing sandbox IDs.
 
 **Owner-chosen permissive policies.** An API key grants full shell access inside that owner's sandboxes. Several keys of one owner share its sandboxes and quota on purpose, except keys with a policy. Setting `allow_domains: ["*"]`, `block_private: false`, or `allow_http: true` on your own sandbox is allowed, while loopback, link-local, cloud metadata, and node interface addresses remain blocked on Firecracker and gVisor.
@@ -81,7 +83,7 @@ A valid vulnerability crosses one of these seven boundaries:
 
 ### Revocation, artifacts, and verification status
 
-**In-flight streams after key revocation.** Revoking an API key immediately blocks new REST, MCP, and token-preview requests across all replicas. Already-open exec streams and WebSocket previews run until they close. Open TCP tunnels (`sp tunnel`, SSH) are the exception: they recheck the key every 30 s and close once revoked.
+**In-flight streams after key revocation.** Revoking an API key immediately blocks new REST, MCP, and token-preview requests across all replicas. Already-open exec streams and WebSocket previews run until they close. Open TCP tunnels (`sp tunnel`, SSH) and viewers of a [desktop link](./docs/API.md#links-to-a-desktop) are the exception: they recheck the key every 30 s and close once revoked.
 
 **S3 `UNSIGNED-PAYLOAD` and release checksums.** S3 uploads use `UNSIGNED-PAYLOAD`, so S3 endpoints must use `https://`. `SHA256SUMS` from `make release` is not cryptographically signed; it catches transfer corruption, not a compromised download server. Releases on GitHub also have build attestations (see [Verify a release](./docs/DEVELOPMENT.md#verify-a-release)).
 
@@ -95,6 +97,7 @@ A valid vulnerability crosses one of these seven boundaries:
 | API key policies, egress ceiling, sealed credentials and secrets | [`internal/gateway/policy.go`](./internal/gateway/policy.go), [`internal/gateway/secrets.go`](./internal/gateway/secrets.go), [`internal/gateway/attach.go`](./internal/gateway/attach.go), [`internal/egress/covers.go`](./internal/egress/covers.go) |
 | Agent logins (`agent_auth`), encryption, leases, pre-snapshot removal | [`internal/gateway/auth_profiles.go`](./internal/gateway/auth_profiles.go), [`internal/store/auth_profiles.go`](./internal/store/auth_profiles.go), [`internal/node/auth.go`](./internal/node/auth.go), [`internal/guest/auth.go`](./internal/guest/auth.go), [`internal/authbundle`](./internal/authbundle) |
 | Preview HMAC tokens, cookies, stripping `safepit_token` and `safepit_preview` | [`internal/gateway/preview.go`](./internal/gateway/preview.go) |
+| Links to a desktop: tokens, revocation, and the filter of view-only viewers | [`internal/gateway/desktop_stream.go`](./internal/gateway/desktop_stream.go), [`internal/gateway/rfb.go`](./internal/gateway/rfb.go) |
 | Rate limits and per-owner quotas | [`internal/gateway/ratelimit.go`](./internal/gateway/ratelimit.go), [`internal/gateway/quota.go`](./internal/gateway/quota.go), [`internal/store/sql_coordination.go`](./internal/store/sql_coordination.go) |
 | MCP endpoints (`/mcp`, `/mcp/{id}`) | [`internal/gateway/mcp.go`](./internal/gateway/mcp.go) |
 | Node registration, join/node tokens, rotation, revocation | [`internal/gateway/nodes.go`](./internal/gateway/nodes.go), [`internal/store/sql_joins.go`](./internal/store/sql_joins.go), [`internal/store/node_tokens.go`](./internal/store/node_tokens.go), [`internal/node/join.go`](./internal/node/join.go), [`internal/node/tokenfile.go`](./internal/node/tokenfile.go) |

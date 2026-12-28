@@ -332,7 +332,7 @@ func (m *Memory) UpdateSandbox(ctx context.Context, s Sandbox) error {
 	}
 	s.CreatedAt = old.CreatedAt
 	s.APIKeyID, s.EgressPolicy, s.StateReason, s.AgentAuth = old.APIKeyID, old.EgressPolicy, old.StateReason, old.AgentAuth
-	s.IdlePauseSec, s.IdleDeleteSec = old.IdlePauseSec, old.IdleDeleteSec
+	s.IdlePauseSec, s.IdleDeleteSec, s.DesktopLinkGen = old.IdlePauseSec, old.IdleDeleteSec, old.DesktopLinkGen
 	s.UpdatedAt = time.Now().UTC()
 	s.Metadata = maps.Clone(s.Metadata)
 	m.data.Sandboxes[s.ID] = s
@@ -347,6 +347,19 @@ func (m *Memory) SetSandboxEgress(ctx context.Context, id, policy string) error 
 		return ErrNotFound
 	}
 	s.EgressPolicy = policy
+	s.UpdatedAt = time.Now().UTC()
+	m.data.Sandboxes[id] = s
+	return m.persist()
+}
+
+func (m *Memory) RevokeDesktopLinks(ctx context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.data.Sandboxes[id]
+	if !ok || s.DeletedAt != nil {
+		return ErrNotFound
+	}
+	s.DesktopLinkGen++
 	s.UpdatedAt = time.Now().UTC()
 	m.data.Sandboxes[id] = s
 	return m.persist()

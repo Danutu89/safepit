@@ -6,7 +6,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import List, Literal, Mapping, Optional, Sequence, Union, cast
+from typing import List, Literal, Mapping, NamedTuple, Optional, Sequence, Union, cast
 
 from .errors import SafepitError, StreamError
 
@@ -121,6 +121,7 @@ class SecretCredential:
         return out
 
 
+MouseButton = Literal["left", "right", "middle"]
 CredentialInput = Union[Credential, SecretCredential]
 
 
@@ -482,6 +483,65 @@ class GuestStatus:
             uptime_ms=_int(obj, "uptime_ms"),
             last_activity=_parse_datetime(obj.get("last_activity"), "status last_activity"),
             version=_str(obj, "version"),
+        )
+
+
+@dataclass(frozen=True)
+class DesktopStatus:
+    #: The sandbox has a desktop to start.
+    installed: bool
+    #: There is a screen: screenshots and actions work.
+    running: bool
+    #: The web page of the desktop answers: links work.
+    viewer: bool
+    #: The X display, such as ``:1``; empty when it isn't running.
+    display: str
+    width: int
+    height: int
+
+    @classmethod
+    def from_json(cls, data: object) -> "DesktopStatus":
+        obj = _object(data, "desktop status")
+        return cls(
+            installed=_bool(obj, "installed"),
+            running=_bool(obj, "running"),
+            viewer=_bool(obj, "viewer"),
+            display=_str(obj, "display"),
+            width=_int(obj, "width"),
+            height=_int(obj, "height"),
+        )
+
+
+class Point(NamedTuple):
+    """A pixel of the screen, from its top left corner."""
+
+    x: int
+    y: int
+
+    @classmethod
+    def from_json(cls, data: object) -> "Point":
+        obj = _object(data, "desktop action")
+        return cls(x=_int(obj, "x"), y=_int(obj, "y"))
+
+
+@dataclass(frozen=True)
+class DesktopStream:
+    """A link to the desktop. Who has it needs nothing else."""
+
+    url: str = field(repr=False)
+    expires_at: datetime
+    view_only: bool
+
+    @classmethod
+    def from_json(cls, data: object) -> "DesktopStream":
+        obj = _object(data, "desktop link")
+        url = _str(obj, "url")
+        if url == "":
+            raise SafepitError("unexpected desktop link response")
+        return cls(
+            url=url,
+            expires_at=_parse_datetime(obj.get("expires_at"), "desktop link expires_at"),
+            view_only=_bool(obj, "view_only"),
         )
 
 

@@ -1,4 +1,4 @@
-export { Client, Files, Sandbox, createClient } from "./client.js";
+export { Client, Desktop, Files, Sandbox, createClient } from "./client.js";
 export {
   AbortError,
   ApiError,
@@ -20,6 +20,12 @@ export type {
   Credential,
   CredentialInfo,
   CredentialInput,
+  DesktopClickOptions,
+  DesktopDragOptions,
+  DesktopScrollOptions,
+  DesktopStatus,
+  DesktopStream,
+  DesktopStreamOptions,
   EgressInfo,
   EgressPatch,
   EgressPolicy,
@@ -34,6 +40,8 @@ export type {
   ForkOptions,
   GuestStatus,
   McpToken,
+  MouseButton,
+  Point,
   ProcessInfo,
   RebuildInfo,
   RequestOptions,

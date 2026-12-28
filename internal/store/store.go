@@ -122,11 +122,14 @@ type Sandbox struct {
 	// IdlePauseSec and IdleDeleteSec are how long the sandbox may stay idle
 	// before it is paused, and then destroyed; 0 leaves it to the node, and to
 	// nobody.
-	IdlePauseSec  int        `json:"idle_pause_sec,omitempty"`
-	IdleDeleteSec int        `json:"idle_delete_sec,omitempty"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
-	DeletedAt     *time.Time `json:"deleted_at,omitempty"`
+	IdlePauseSec  int `json:"idle_pause_sec,omitempty"`
+	IdleDeleteSec int `json:"idle_delete_sec,omitempty"`
+	// DesktopLinkGen is part of every link to the desktop: a link made before
+	// the last RevokeDesktopLinks opens nothing. Only that changes it.
+	DesktopLinkGen int64      `json:"desktop_link_gen,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
+	DeletedAt      *time.Time `json:"deleted_at,omitempty"`
 }
 
 // SandboxPage asks for a part of an owner's sandboxes.
@@ -208,12 +211,14 @@ type Store interface {
 
 	CreateSandbox(ctx context.Context, s Sandbox) error
 	GetSandbox(ctx context.Context, id string) (Sandbox, error)
-	// UpdateSandbox writes s, except for APIKeyID, EgressPolicy, AgentAuth, IdlePauseSec
-	// and IdleDeleteSec: callers write back a record they read earlier, which
+	// UpdateSandbox writes s, except for APIKeyID, EgressPolicy, AgentAuth, IdlePauseSec,
+	// IdleDeleteSec and DesktopLinkGen: callers write back a record they read earlier, which
 	// must not undo a policy set meanwhile.
 	UpdateSandbox(ctx context.Context, s Sandbox) error
 	// SetSandboxEgress replaces the stored egress policy of a live sandbox.
 	SetSandboxEgress(ctx context.Context, id, policy string) error
+	// RevokeDesktopLinks adds one to the DesktopLinkGen of a live sandbox.
+	RevokeDesktopLinks(ctx context.Context, id string) error
 	// ListSandboxes returns the live sandboxes of an owner ("" = of all), the
 	// oldest first. It reads them whole: what runs for every request or
 	// heartbeat uses one of the three below.

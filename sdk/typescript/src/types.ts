@@ -239,6 +239,59 @@ export interface GuestStatus {
   version: string;
 }
 
+export interface DesktopStatus {
+  /** The sandbox has a desktop to start. */
+  installed: boolean;
+  /** There is a screen: screenshots and actions work. */
+  running: boolean;
+  /** The web page of the desktop answers: links work. */
+  viewer: boolean;
+  /** The X display, such as `:1`; empty when it isn't running. */
+  display: string;
+  width: number;
+  height: number;
+}
+
+/** A pixel of the screen, from its top left corner. */
+export interface Point {
+  x: number;
+  y: number;
+}
+
+export type MouseButton = "left" | "right" | "middle";
+
+export interface DesktopClickOptions extends RequestOptions {
+  /** `left` by default. */
+  button?: MouseButton;
+  double?: boolean;
+}
+
+export interface DesktopDragOptions extends RequestOptions {
+  /** `left` by default. */
+  button?: MouseButton;
+}
+
+export interface DesktopScrollOptions extends RequestOptions {
+  /** Steps of the wheel, 1 to 100; 3 by default. */
+  amount?: number;
+  /** Where to move the mouse first; by default it scrolls where it is. */
+  at?: Point;
+}
+
+export interface DesktopStreamOptions extends RequestOptions {
+  /** Who has the link sees the desktop and can't use it; true by default. */
+  viewOnly?: boolean;
+  /** How long the link works, 60 to 86400 seconds; an hour by default. */
+  ttlSec?: number;
+}
+
+/** A link to the desktop. Who has it needs nothing else. */
+export interface DesktopStream {
+  url: string;
+  expiresAt: Date;
+  viewOnly: boolean;
+}
+
 export interface SandboxData {
   id: string;
   template: string;

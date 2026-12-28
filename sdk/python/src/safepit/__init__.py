@@ -1,6 +1,6 @@
 """Python SDK for the Safepit sandbox public REST API."""
 
-from .client import AsyncClient, AsyncFiles, AsyncSandbox, Client, Files, Sandbox
+from .client import AsyncClient, AsyncDesktop, AsyncFiles, AsyncSandbox, Client, Desktop, Files, Sandbox
 from .errors import (
     ApiError,
     AuthError,
@@ -17,6 +17,8 @@ from .models import (
     Credential,
     CredentialInfo,
     CredentialInput,
+    DesktopStatus,
+    DesktopStream,
     EgressInfo,
     EgressPolicy,
     ErrorEvent,
@@ -26,6 +28,8 @@ from .models import (
     FileEntry,
     GuestStatus,
     MCPToken,
+    MouseButton,
+    Point,
     ProcessInfo,
     RebuildInfo,
     SandboxInfo,
@@ -41,6 +45,7 @@ from .sse import SSEEvent, SSEParser, parse_sse, parse_sse_async
 __all__ = [
     "ApiError",
     "AsyncClient",
+    "AsyncDesktop",
     "AsyncFiles",
     "AsyncSandbox",
     "AuthError",
@@ -50,6 +55,9 @@ __all__ = [
     "Credential",
     "CredentialInfo",
     "CredentialInput",
+    "Desktop",
+    "DesktopStatus",
+    "DesktopStream",
     "EgressInfo",
     "EgressPolicy",
     "ErrorEvent",
@@ -61,7 +69,9 @@ __all__ = [
     "Files",
     "GuestStatus",
     "MCPToken",
+    "MouseButton",
     "NotFoundError",
+    "Point",
     "ProcessInfo",
     "RateLimitError",
     "RebuildInfo",
