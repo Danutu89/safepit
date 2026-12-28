@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Danutu89/safepit/internal/app"
 	"github.com/Danutu89/safepit/internal/proto"
@@ -74,7 +75,7 @@ func TestMCPExecResults(t *testing.T) {
 		t.Errorf("grep: %q", text)
 	}
 	text := b.run("exec", args{"command": "echo first; head -c 20000000 /dev/zero | tr '\\0' x; echo; echo the error; exit 2"})
-	if len(text) > 31_000 {
+	if len(text) > 10_500 {
 		t.Errorf("%d bytes", len(text))
 	}
 	b.has(text, "exit_code: 2\noutput truncated", "--- stdout ---\nfirst\nxxx", " bytes left out here ...]\n", "xxx\nthe error\n")
@@ -83,7 +84,7 @@ func TestMCPExecResults(t *testing.T) {
 	if m != nil {
 		fmt.Sscan(m[1], &left)
 	}
-	if want := 20_000_017 - 30_000; left != want { // all that it printed, less what is here
+	if want := 20_000_017 - 10_000; left != want { // all that it printed, less what is here
 		t.Errorf("%d bytes left out, want %d", left, want)
 	}
 	b.refused("exec", args{"command": "sleep 30", "timeout_ms": 100}, "timed out")
@@ -110,8 +111,8 @@ func TestMCPJob(t *testing.T) {
 	// The end of a long log, then the parts of it one after the other.
 	job = jobOf(t, b.run("exec", args{"command": "seq 1 20000; echo é", "background": true}))
 	text = b.run("job", args{"action": "wait", "job": job})
-	b.has(text, "ended with exit_code 0", "20000\né\n", "only the end")
-	if len(text) > 31_000 {
+	b.has(text, "ended with exit_code 0", "output of 108897 bytes ---\n1\n2\n", "bytes left out here; offset=", "20000\né\n")
+	if len(text) > 10_500 {
 		t.Errorf("%d bytes", len(text))
 	}
 	all, at := "", 0
@@ -139,6 +140,8 @@ func TestMCPJob(t *testing.T) {
 	b.has(b.run("job", args{"action": "logs", "job": job}), "killed by a signal", "up\n")
 	b.has(b.run("job", args{"action": "kill", "job": job}), "already")
 
+	b.testLogsWait()
+
 	b.refused("job", args{"action": "logs", "job": 1}, "there is no job 1. Jobs:")
 	b.refused("job", args{"action": "wait"}, "job is required")
 	b.refused("job", args{"action": "stop", "job": job}, "must be list, logs, wait or kill")
@@ -147,12 +150,69 @@ func TestMCPJob(t *testing.T) {
 	}
 }
 
+// logs with a wait_ms returns when there is something to read, not before and
+// not much later.
+func (b agentBox) testLogsWait() {
+	b.t.Helper()
+	next := filepath.Join(b.t.TempDir(), "go")
+	job := jobOf(b.t, b.run("exec", args{"command": "for i in 1 2; do until [ -e " + next + "$i ]; do sleep 0.01; done; echo line $i; done; exec sleep 60", "background": true}))
+	// logs calls it, and says how long that took; meanwhile, what the job waits for.
+	logs := func(a args, file string) (string, time.Duration) {
+		b.t.Helper()
+		if file != "" {
+			time.AfterFunc(200*time.Millisecond, func() { os.WriteFile(file, nil, 0o600) })
+		}
+		a["action"], a["job"] = "logs", job
+		began := time.Now()
+		return b.run("job", a), time.Since(began)
+	}
+	const long = 20_000
+	if text, took := logs(args{}, ""); !strings.Contains(text, "printed nothing so far") || took > 5*time.Second {
+		b.t.Errorf("without a wait: %q after %s", text, took)
+	}
+	if text, took := logs(args{"offset": 0, "wait_ms": 100}, ""); !strings.Contains(text, "printed nothing so far") || took < 100*time.Millisecond {
+		b.t.Errorf("a wait for nothing: %q after %s", text, took)
+	}
+	if text, took := logs(args{"wait_ms": long}, next+"1"); !strings.Contains(text, "line 1\n") || took > 10*time.Second {
+		b.t.Errorf("the first output: %q after %s", text, took)
+	}
+	if text, took := logs(args{"wait_ms": long}, ""); !strings.Contains(text, "line 1\n") || took > 10*time.Second {
+		b.t.Errorf("without an offset, what is there: %q after %s", text, took)
+	}
+	if text, took := logs(args{"offset": 7, "wait_ms": 100}, ""); !strings.Contains(text, "nothing new") || took < 100*time.Millisecond {
+		b.t.Errorf("nothing new: %q after %s", text, took)
+	}
+	if text, took := logs(args{"offset": 7, "wait_ms": long}, next+"2"); !strings.Contains(text, "line 2\n") || strings.Contains(text, "line 1") || took > 10*time.Second {
+		b.t.Errorf("the next output: %q after %s", text, took)
+	}
+	time.AfterFunc(200*time.Millisecond, func() { b.tool(b.path, "job", args{"action": "kill", "job": job}) })
+	if text, took := logs(args{"offset": 14, "wait_ms": long}, ""); !strings.Contains(text, "killed by a signal") || took > 10*time.Second {
+		b.t.Errorf("the end of the job: %q after %s", text, took)
+	}
+}
+
 func TestMCPReadAndEdit(t *testing.T) {
 	b := newAgentBox(t)
 	b.run("exec", args{"command": "seq 1 5000 > n; head -c 3000000 /dev/zero > zero; printf 'caf\\351 x\\nb\\r\\nc\\r\\n' > latin; chmod 750 latin; ln -s latin link; mkdir d; cd d; seq 1 700 | xargs touch"})
 
 	text := b.run("read_file", args{"path": "n"})
-	b.has(text, "1\n2\n", "\n2000\n[lines 1-2000 of 5000", "offset=2001")
+	b.has(text, "1\n2\n", "\n2000\n[lines 1-2000 of 5000", "offset=2001, or find a line with grep -n")
+	b.run("exec", args{"command": "seq -f 'a line with the number %g' 1 5000 > wide; head -c 25000 /dev/zero | tr '\\0' z > one"})
+	text = b.run("read_file", args{"path": "wide"})
+	if at := strings.LastIndex(text, "["); at > 10_000 || at < 9_900 || text[at-1] != '\n' {
+		t.Errorf("%d bytes, then %q", at, text[max(0, at):])
+	}
+	// A line that is longer than an answer can be read to its end as the answer says.
+	text = b.run("read_file", args{"path": "one"})
+	_, how, ok := strings.Cut(text, "read on with exec: ")
+	if !ok || !strings.HasPrefix(text, strings.Repeat("z", 10_000)+"\n[") {
+		t.Errorf("a long line: %.100q", text)
+	}
+	if text := b.run("exec", args{"command": strings.TrimSuffix(how, "]")}); text != "exit_code: 0\n--- stdout ---\n"+strings.Repeat("z", 10_000)+"\n" {
+		t.Errorf("%q: %d bytes, %.200q", how, len(text), text)
+	}
+	// And a file that exec cut, from where the gap begins.
+	b.has(b.run("exec", args{"command": "cat wide"}), "read_file with path=wide and offset=")
 	if text := b.run("read_file", args{"path": "n", "offset": 4999}); text != "4999\n5000\n[lines 4999-5000 of 5000, 23 KB in all]" {
 		t.Errorf("the end: %q", text)
 	}

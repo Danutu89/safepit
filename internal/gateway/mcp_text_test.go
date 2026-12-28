@@ -42,6 +42,7 @@ func TestClipBothSharesTheRoom(t *testing.T) {
 		{1 << 20, 100, mcpMaxText - 100, 100},
 		{100, 1 << 20, 100, mcpMaxText - 100},
 		{1 << 20, 1 << 20, mcpMaxText / 2, mcpMaxText / 2},
+		{mcpMaxText, 1, mcpMaxText - 1, 1},
 	} {
 		a, b, cut := clipBoth(x(tc.out), x(tc.err))
 		if n, m := strings.Count(a, "x"), strings.Count(b, "x"); n != tc.wantOut || m != tc.wantErr || cut != (tc.out+tc.err > mcpMaxText) {
@@ -75,8 +76,10 @@ func TestExecText(t *testing.T) {
 			want: []string{"still running after 45 s", "job 12", "job=12 and offset=5", "ab\n"}, not: []string{"exit_code"}},
 		"still running, not UTF-8": {res: proto.ExecResult{Running: true, PID: 12, Stdout: "\ufffd"}, want: []string{"job=12 for"}, not: []string{"offset"}},
 		"still running, much": {res: proto.ExecResult{Running: true, PID: 12, Stdout: big},
-			want: []string{"output truncated", "offset=0", "offset=100000"}},
-		"much":           {res: proto.ExecResult{Stdout: big, Stderr: "the error\n"}, want: []string{"output truncated", "/tmp/out", "left out here", "the error\n"}},
+			want: []string{"output truncated", "job with action=logs and offset=3000 goes on from the gap", "offset=100000"}},
+		"much": {res: proto.ExecResult{Stdout: big, Stderr: "the error\n"}, want: []string{"output truncated", "/tmp/out", "left out here", "the error\n"}, not: []string{"read_file with path"}},
+		"a file": {args: toolArgs{Command: "cat src/a.log"}, res: proto.ExecResult{Stdout: strings.Repeat("0123456\n", 5000)},
+			want: []string{"read_file with path=src/a.log and offset=376 goes on from the gap", "grep -n"}, not: []string{"/tmp/out"}},
 		"an older guest": {res: proto.ExecResult{Stdout: big, Truncated: true}, want: []string{"output truncated: its end is lost"}},
 	} {
 		text, failed := execText(tc.args, tc.res)
@@ -110,16 +113,18 @@ func TestReadWindow(t *testing.T) {
 		from, lines   int
 		text, note    string // note is a part of the last line
 		failed, whole bool
+		asked         bool // for that many lines
 	}{
 		"whole":              {file: "a\nb\n", from: 1, lines: 10, text: "a\nb\n", whole: true},
 		"no last line break": {file: "a\nb", from: 1, lines: 2, text: "a\nb", whole: true},
 		"empty":              {file: "", from: 1, lines: 10, note: "is empty]"},
 		"only a line break":  {file: "\n", from: 1, lines: 10, text: "\n", whole: true},
-		"some lines":         {file: numbered(5000), from: 3, lines: 2, text: "line 3\nline 4\n", note: "[lines 3-4 of 5000, 48 KB in all; go on with offset=5]"},
+		"some lines":         {file: numbered(5000), from: 3, lines: 2, asked: true, text: "line 3\nline 4\n", note: "[lines 3-4 of 5000, 48 KB in all; go on with offset=5]"},
+		"not all by itself":  {file: numbered(5000), from: 3, lines: 2, text: "line 3\nline 4\n", note: "; go on with offset=5, or find a line with grep -n]"},
 		"the last lines":     {file: numbered(5), from: 5, lines: 9, text: "line 5\n", note: "[lines 5-5 of 5, 35 bytes in all]"},
 		"after the end":      {file: numbered(5), from: 6, lines: 1, note: "has only 5 lines", failed: true},
-		"a long line":        {file: wide, from: 2, lines: 5, text: strings.Repeat("é", 500) + "\n", note: "[line 2 of 3 is 200001 bytes long and only its beginning is here"},
-		"before a long line": {file: wide, from: 1, lines: 5, text: "a\n", note: "[lines 1-1 of 3, 200 KB in all; go on with offset=2]"},
+		"a long line":        {file: wide, from: 2, lines: 5, text: strings.Repeat("é", 500) + "\n", note: "[line 2 of 3 is 200001 bytes long, and only its first 1000 are here; read on with exec: sed -n 2p f | tail -c +1001 | head -c 10000; go on with offset=3]"},
+		"before a long line": {file: wide, from: 1, lines: 5, text: "a\n", asked: true, note: "[lines 1-1 of 3, 200 KB in all; go on with offset=2, or find a line with grep -n]"},
 		"not UTF-8":          {file: "caf\xe9\n", from: 1, lines: 5, text: "caf\ufffd\n", note: "not all of it is UTF-8"},
 	} {
 		for how, r := range map[string]io.Reader{"at once": strings.NewReader(tc.file), "in halves": iotest.HalfReader(strings.NewReader(tc.file))} {
@@ -127,7 +132,7 @@ func TestReadWindow(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, failed := w.show("f", tc.from)
+			got, failed := w.show("f", tc.from, tc.asked)
 			rest, ok := strings.CutPrefix(got, tc.text)
 			if !ok || failed != tc.failed || !strings.Contains(rest, tc.note) || tc.whole != (rest == "") {
 				t.Errorf("%s, %s: %v %.200q ... %q", name, how, failed, got, rest)
@@ -203,10 +208,75 @@ func TestToolsListStaysSmall(t *testing.T) {
 	for url, tc := range map[string]struct {
 		tools []mcpTool
 		most  int
-	}{"/mcp/{id}": {mcpTools, 6500}, "/mcp": {mcpGlobalTools, 10_000}} {
+	}{"/mcp/{id}": {mcpTools, 5000}, "/mcp": {mcpGlobalTools, 7600}} {
 		b, err := json.Marshal(tc.tools)
 		if err != nil || len(b) > tc.most {
 			t.Errorf("%s: %d bytes, want at most %d (%v)", url, len(b), tc.most, err)
+		}
+	}
+}
+
+// The end has more room than the beginning: what went wrong stands there.
+func TestClipLeavesMoreRoomForTheEnd(t *testing.T) {
+	got := clip(strings.Repeat("a", 50_000)+strings.Repeat("b", 50_000), 10_000)
+	if a, b := strings.Count(got, "a"), strings.Count(got, "b"); a < 3000 || b != 7000 {
+		t.Errorf("%d of the beginning, %d of the end", a, b)
+	}
+}
+
+// How to get the rest depends on the command: what is in a file already
+// doesn't have to be sent to one.
+func TestRestOf(t *testing.T) {
+	const (
+		file  = "it comes from a file: read_file with offset and limit shows any part of it, and grep -n finds a line"
+		other = "for the rest print less (grep, tail), or send it to a file (command > /tmp/out 2>&1) and use read_file"
+	)
+	at := func(path string) string {
+		return "read_file with path=" + path + " and offset=3 goes on from the gap, and grep -n finds a line"
+	}
+	for _, tc := range []struct {
+		a    toolArgs
+		want string
+	}{
+		{toolArgs{Command: "cat big.log"}, at("big.log")},
+		{toolArgs{Command: " cat  /var/log/big-1.log\n"}, at("/var/log/big-1.log")},
+		{toolArgs{Command: "cat big.log", Cwd: "/srv"}, at("/srv/big.log")},
+		{toolArgs{Command: "cat big.log", Cwd: "sub/"}, at("sub/big.log")},
+		{toolArgs{Command: "cat /big.log", Cwd: "/srv", User: "dev"}, at("/big.log")},
+		{toolArgs{Command: "cd logs && cat big.log"}, at("logs/big.log")},
+		{toolArgs{Command: "cd logs && cat big.log", Cwd: "/srv"}, at("/srv/logs/big.log")},
+		{toolArgs{Command: "cd /logs && cat big.log", Cwd: "/srv"}, at("/logs/big.log")},
+		{toolArgs{Command: "cat big.log", User: "dev"}, file}, // from the home of dev, not from the workdir
+		{toolArgs{Command: "cat a b"}, file},
+		{toolArgs{Command: "cat -n a"}, file},
+		{toolArgs{Command: "cat 'my file'"}, file},
+		{toolArgs{Command: "cat ~/a"}, file},
+		{toolArgs{Command: "sed -n '1,9000p' a"}, file},
+		{toolArgs{Command: "cd x && tail -n 9000 a"}, file},
+		{toolArgs{Command: "cat a | sort"}, other},
+		{toolArgs{Command: "cat a; make"}, other},
+		{toolArgs{Command: "cat a && make"}, other},
+		{toolArgs{Command: "cat a\nmake"}, other},
+		{toolArgs{Command: "cat $(ls)"}, other},
+		{toolArgs{Command: "cat <<EOF"}, other},
+		{toolArgs{Command: "cat"}, other},
+		{toolArgs{Command: "category a"}, other},
+		{toolArgs{Command: "make"}, other},
+		{toolArgs{Command: "grep -r x ."}, other},
+	} {
+		if got := restOf(tc.a, "one\ntwo\nth"); got != tc.want {
+			t.Errorf("%+v:\n%q, want\n%q", tc.a, got, tc.want)
+		}
+	}
+}
+
+// The instructions are paid for like the list of the tools.
+func TestInstructionsStaySmall(t *testing.T) {
+	s := newMCPServer(t)
+	for path, most := range map[string]int{"/mcp/sb1": 420, "/mcp": 520} {
+		text, _ := s.mcp(path, mcpReq{method: "server/discover"}).Result["instructions"].(string)
+		if text == "" || len(text) > most {
+			t.Errorf("%s: %d bytes, want at most %d: %s", path, len(text), most, text)
 		}
 	}
 }
