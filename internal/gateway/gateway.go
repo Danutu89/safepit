@@ -106,6 +106,8 @@ type Server struct {
 	mux   *http.ServeMux
 
 	previewSecret string
+	streamKey     string  // signs the links to desktops (desktop_stream.go)
+	viewers       viewers // who has one open
 	limiter       *rateLimiter
 	rateStore     store.RateLimitStore // shared fixed-window limiter (HA + SQL store)
 	rateWindow    int64                // length of its window, in seconds
@@ -216,6 +218,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	s.authKey = derivedKey(cfg.PolicyKey, authKeyLabel)
 	s.policyKey, s.secretKey = derivedKey(cfg.PolicyKey, policyKeyLabel), derivedKey(cfg.PolicyKey, secretKeyLabel)
+	s.streamKey = derivedKey(s.previewSecret, streamKeyLabel)
 	s.nodeTokenTTL = cfg.NodeTokenTTL
 	s.heartbeatInterval = cfg.HeartbeatInterval
 	if s.heartbeatInterval <= 0 {
@@ -296,6 +299,13 @@ func (s *Server) routes() {
 	m.Handle("PATCH /v1/sandboxes/{id}/egress", s.authed(s.handlePatchEgress))
 	m.Handle("GET /v1/sandboxes/{id}/preview/{port}", s.authed(s.handlePreviewURL))
 	m.Handle("POST /v1/sandboxes/{id}/mcp-token", s.authed(s.handleMCPToken))
+	m.Handle("GET /v1/sandboxes/{id}/desktop/status", s.authed(s.guestDesktop("status")))
+	m.Handle("GET /v1/sandboxes/{id}/desktop/screenshot", s.authed(s.guestDesktop("screenshot")))
+	m.Handle("POST /v1/sandboxes/{id}/desktop/start", s.authed(s.guestDesktop("start")))
+	m.Handle("POST /v1/sandboxes/{id}/desktop/stop", s.authed(s.guestDesktop("stop")))
+	m.Handle("POST /v1/sandboxes/{id}/desktop/action", s.authed(s.guestDesktop("action")))
+	m.Handle("POST /v1/sandboxes/{id}/desktop/stream", s.authed(s.handleDesktopStream))
+	m.Handle("DELETE /v1/sandboxes/{id}/desktop/stream", s.authed(s.handleRevokeStream))
 	m.Handle("GET /v1/secrets", s.authed(s.handleListSecrets))
 	m.Handle("GET /v1/auth-profiles", s.authed(s.handleListAuthProfiles))
 	m.Handle("PUT /v1/auth-profiles/{agent}", s.authed(s.handlePutAuthProfile))
@@ -336,6 +346,10 @@ func (s *Server) routes() {
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if port, id, ok := s.parsePreviewHost(r.Host); ok {
+			if port == proto.DesktopPort && strings.HasPrefix(r.URL.EscapedPath(), streamPath) {
+				s.serveStream(w, r, id)
+				return
+			}
 			s.servePreview(w, r, id, port)
 			return
 		}
@@ -729,6 +743,12 @@ func (s *Server) guest(guestPath string) http.HandlerFunc {
 }
 
 func (s *Server) proxyToNode(w http.ResponseWriter, r *http.Request, nc *nodeConn, path string, extra http.Header) {
+	s.proxyEdited(w, r, nc, path, extra, nil)
+}
+
+// proxyEdited is proxyToNode that lets edit, if there is one, change the answer
+// or put an *apiError in its place.
+func (s *Server) proxyEdited(w http.ResponseWriter, r *http.Request, nc *nodeConn, path string, extra http.Header, edit func(*http.Response) error) {
 	base, err := url.Parse(nc.base)
 	if err != nil {
 		s.writeErr(w, r, &apiError{code: http.StatusBadGateway, msg: "node " + nc.id + " has an unusable url; re-register it"})
@@ -757,10 +777,16 @@ func (s *Server) proxyToNode(w http.ResponseWriter, r *http.Request, nc *nodeCon
 			if resp.StatusCode == http.StatusUnauthorized && extra == nil {
 				return errNodeRefused
 			}
+			if edit != nil {
+				return edit(resp)
+			}
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			s.writeErr(w, r, nc.unreachable(err))
+			if ae := (*apiError)(nil); edit == nil || !errors.As(err, &ae) {
+				err = nc.unreachable(err)
+			}
+			s.writeErr(w, r, err)
 		},
 	}
 	transport.FullDuplex(w)
@@ -845,8 +871,13 @@ func (s *Server) servePreview(w http.ResponseWriter, r *http.Request, id string,
 	if clean != "/" && strings.HasSuffix(r.URL.Path, "/") {
 		clean += "/"
 	}
-	s.proxyToNode(w, r, nc, "/internal/v1/sandboxes/"+sb.ID+"/preview/"+strconv.Itoa(port)+clean,
+	s.proxyToNode(w, r, nc, previewPath(sb.ID, port, clean),
 		http.Header{proto.HeaderPreviewPath: {r.URL.EscapedPath()}})
+}
+
+// previewPath is where a node serves a port of a sandbox.
+func previewPath(id string, port int, path string) string {
+	return "/internal/v1/sandboxes/" + id + "/preview/" + strconv.Itoa(port) + path
 }
 
 // ---- helpers ----

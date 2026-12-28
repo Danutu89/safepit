@@ -85,12 +85,12 @@ func (s *Server) handleGlobalMCP(w http.ResponseWriter, r *http.Request) {
 		instructions: "Disposable Linux computers to run commands and edit files in. Call create_sandbox once, pass its sandbox_id to the other tools, " +
 			"and call stop_sandbox when the work is done. Files and processes persist between calls.",
 		tools: mcpGlobalTools,
-		call: func(r *http.Request, name string, args json.RawMessage) (string, bool) {
-			text, failed, err := s.globalTool(r, name, args)
+		call: func(r *http.Request, name string, args json.RawMessage) ([]mcpContent, bool) {
+			content, failed, err := s.globalTool(r, name, args)
 			if err != nil {
-				return s.toolErr(r, err), true
+				return textContent(s.toolErr(r, err)), true
 			}
-			return text, failed
+			return content, failed
 		},
 	})
 }
@@ -107,7 +107,32 @@ func (s *Server) toolErr(r *http.Request, err error) string {
 
 // globalTool runs one of mcpGlobalTools for the caller of r. Every call finds
 // its sandbox again and checks that the caller may use it.
-func (s *Server) globalTool(r *http.Request, name string, raw json.RawMessage) (text string, failed bool, err error) {
+func (s *Server) globalTool(r *http.Request, name string, raw json.RawMessage) (content []mcpContent, failed bool, err error) {
+	if slices.ContainsFunc(mcpLifecycleTools, func(t mcpTool) bool { return t.Name == name }) {
+		text, failed, err := s.lifecycleTool(r, name, raw)
+		return textContent(text), failed, err
+	}
+	var a struct {
+		SandboxID string `json:"sandbox_id"`
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return textContent("invalid arguments: " + err.Error()), true, nil
+		}
+	}
+	if a.SandboxID == "" {
+		return textContent("sandbox_id is required"), true, nil
+	}
+	sb, nc, err := s.findSandbox(r.Context(), callerOf(r), a.SandboxID)
+	if err != nil {
+		return nil, true, err
+	}
+	content, failed = s.toolOf(r, sb, nc, name, raw)
+	return content, failed, nil
+}
+
+// lifecycleTool runs one of mcpLifecycleTools.
+func (s *Server) lifecycleTool(r *http.Request, name string, raw json.RawMessage) (text string, failed bool, err error) {
 	c := callerOf(r)
 	switch name {
 	case "create_sandbox":
@@ -176,24 +201,7 @@ func (s *Server) globalTool(r *http.Request, name string, raw json.RawMessage) (
 		}
 		return "sandbox " + a.SandboxID + " deleted", false, nil
 	}
-
-	var a struct {
-		SandboxID string `json:"sandbox_id"`
-	}
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &a); err != nil {
-			return "invalid arguments: " + err.Error(), true, nil
-		}
-	}
-	if a.SandboxID == "" {
-		return "sandbox_id is required", true, nil
-	}
-	sb, nc, err := s.findSandbox(r.Context(), c, a.SandboxID)
-	if err != nil {
-		return "", true, err
-	}
-	text, failed = s.sandboxTool(r, sb, nc, name, raw)
-	return text, failed, nil
+	return "unknown tool: " + name, true, nil
 }
 
 // strictArgs decodes the arguments of a tool and refuses those it doesn't know.

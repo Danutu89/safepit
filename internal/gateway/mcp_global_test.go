@@ -56,7 +56,8 @@ func (s *testServer) listed(key string) []string {
 // for the firewall, the credentials or the limits.
 func TestMCPToolsOfEachURL(t *testing.T) {
 	s := newMCPServer(t)
-	one := []string{"exec", "read_file", "write_file", "list_files", "get_preview_url"}
+	one := []string{"exec", "read_file", "write_file", "list_files", "get_preview_url",
+		"desktop_screenshot", "desktop_click", "desktop_type", "desktop_press", "desktop_scroll", "desktop_open"}
 	for path, want := range map[string][]string{
 		"/mcp/sb1": one,
 		"/mcp":     append([]string{"create_sandbox", "list_sandboxes", "fork_sandbox", "stop_sandbox"}, one...),

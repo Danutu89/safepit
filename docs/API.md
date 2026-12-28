@@ -104,6 +104,11 @@ Step 2 returns JSON with the exit code and output:
 | `PATCH` | `/v1/sandboxes/{id}/egress` | Update given egress fields live (`200`) |
 | `POST` | `/v1/sandboxes/{id}/mcp-token` | Mint a [token for one sandbox](#a-token-for-one-sandbox) (`201`) |
 | `GET` | `/v1/sandboxes/{id}/preview/{port}` | Get `{"url": "https://3000-<id>.safepit.<domain>/"}` (with `?safepit_token=…` when `preview_auth` is `token`) |
+| `GET` | `/v1/sandboxes/{id}/desktop/status` | State of its [desktop](#desktop) |
+| `POST` | `/v1/sandboxes/{id}/desktop/start` · `/stop` | Start or stop the desktop |
+| `GET` | `/v1/sandboxes/{id}/desktop/screenshot` | The screen as `image/png` |
+| `POST` | `/v1/sandboxes/{id}/desktop/action` | Use the mouse, the keyboard or the browser of the desktop |
+| `POST` · `DELETE` | `/v1/sandboxes/{id}/desktop/stream` | Make a [link to the desktop](#links-to-a-desktop) (`201`), or revoke them all (`204`) |
 | `GET` | `/v1/secrets` | List [named secrets](#named-secrets) usable by this key |
 | `GET` | `/v1/auth-profiles` | List saved [agent logins](#agent-logins) |
 | `POST` | `/v1/auth-profiles/{agent}/login-sandbox` | Start a temporary sandbox to sign in to an agent (`201`) |
@@ -477,14 +482,59 @@ If nothing listens on port `P`, preview returns `502` with `preview: nothing lis
 
 DNS needs one wildcard record `*.safepit.<domain>` pointing at the gateway and one wildcard certificate. Locally, `*.safepit.localhost` resolves to `127.0.0.1` in most browsers (`http://3000-<id>.safepit.localhost:8080/`).
 
+### Desktop
+
+Sandboxes of the `desktop` and `t3os` templates have a screen that an agent can see and use. `start` waits until it is ready and answers like `status` and `stop`:
+
+```json
+{"installed": true, "running": true, "viewer": true, "display": ":1", "width": 1280, "height": 800}
+```
+
+`running` says that screenshots and actions work, `viewer` that the web page of the desktop answers. The display is the `DISPLAY` of the sandbox's environment, or the first one found, `:1` before others.
+
+`POST …/desktop/action` takes one action and answers with where the mouse is after it, `{"x": 640, "y": 400}`. Coordinates are pixels of the screenshot.
+
+| `action` | Other fields |
+| --- | --- |
+| `click` | `x`, `y`, optional `button` (`left`, `right`, `middle`) and `double` |
+| `move` | `x`, `y` |
+| `drag` | `from` and `to` (`{"x", "y"}`), optional `button` |
+| `scroll` | `direction` (`up`, `down`, `left`, `right`), optional `amount` (1 to 100, default 3), `x` and `y` |
+| `type` | `text`, any characters, at most 5000; a line break is the Enter key |
+| `press` | `keys`, 1 to 8 pressed together: one character each, or a name such as `ctrl`, `enter`, `pagedown`, `f5` |
+| `open` | `url`, `http` or `https`, in the browser of the desktop |
+| `cursor_position` | None |
+
+A bad action returns `400` and does nothing. `409` means that the desktop isn't running, `501` that the image has no desktop or its guest agent is older than this API ([rebuild](#rebuild) the sandbox). Actions of one sandbox run one after another.
+
+#### Links to a desktop
+
+`POST /v1/sandboxes/{id}/desktop/stream` makes a link for somebody without an API key. Both fields are optional; `ttl_sec` is 60 to 86400, and a link never outlives its sandbox:
+
+```json
+{"view_only": true, "ttl_sec": 3600}
+```
+
+```json
+{"url": "https://6080-<id>.safepit.<domain>/.safepit/stream/<token>/?view_only=1&resize=scale", "expires_at": "2026-12-28T13:00:00Z", "view_only": true}
+```
+
+- The link opens in a browser or in an `<iframe>` on any site. Its token opens this one page: not the API, other ports, or the rest of the preview.
+- With `view_only` (the default) the gateway reads the VNC messages of the viewer and drops keys, mouse, clipboard and screen resizing, whatever the page sends. Changing the query of the link doesn't change that. The desktop must accept viewers without a VNC password, as those of the templates do.
+- A viewer sees everything on the screen and receives the text copied on it.
+- `DELETE` ends all links of the sandbox and closes their open connections at once, on every replica. Deleting the sandbox does the same. After the API key that made a link is revoked, open connections close within 30 seconds.
+- The sandbox must have `preview_auth: "token"`, as those of both templates do; otherwise `409`, because the desktop is already public.
+- An open viewer keeps the sandbox awake. One desktop takes at most 50 connections at a time (`429`).
+- Restarting the gateway keeps the links; a new preview secret ends them.
+
 ## MCP: `/mcp` and `/mcp/{id}`
 
 Safepit serves two stateless Streamable HTTP MCP endpoints (protocol `2026-07-28`):
 
 | URL | Use case | Tools |
 | --- | --- | --- |
-| `/mcp` | An agent that creates and manages its own sandboxes | `create_sandbox`, `list_sandboxes`, `fork_sandbox`, `stop_sandbox`, plus the five below with a `sandbox_id` argument |
-| `/mcp/{id}` | An agent scoped to one existing sandbox | `exec`, `read_file`, `write_file`, `list_files`, `get_preview_url` |
+| `/mcp` | An agent that creates and manages its own sandboxes | `create_sandbox`, `list_sandboxes`, `fork_sandbox`, `stop_sandbox`, plus those below with a `sandbox_id` argument |
+| `/mcp/{id}` | An agent scoped to one existing sandbox | `exec`, `read_file`, `write_file`, `list_files`, `get_preview_url`, and `desktop_screenshot`, `desktop_click`, `desktop_type`, `desktop_press`, `desktop_scroll`, `desktop_open` |
 
 Each `POST` carries one JSON-RPC 2.0 message and gets one JSON response (`202` for notifications). Both endpoints accept an API key; `/mcp/{id}` also accepts a [token for one sandbox](#a-token-for-one-sandbox).
 
@@ -566,10 +616,17 @@ An agent that forgets its `sandbox_id` can recover it with `list_sandboxes`. Set
 | `write_file` | `path`, `content` | `wrote N bytes to path` |
 | `list_files` | `path` (default workdir) | One line per entry (`f` or `d`, size, path) |
 | `get_preview_url` | `port` | Preview URL (includes token when `preview_auth` is `token`) |
+| `desktop_screenshot` | None | The [desktop](#desktop) as an image (`image/png`) |
+| `desktop_click` | `x`, `y`, `button`, `double` | Where the mouse is |
+| `desktop_type` | `text` | Where the mouse is |
+| `desktop_press` | `keys` | Where the mouse is |
+| `desktop_scroll` | `direction`, `amount`, `x`, `y` | Where the mouse is |
+| `desktop_open` | `url` | Where the mouse is |
 
 Notes on tool output:
 
 - `list_files` formats each line as `f|d size path`.
+- The `desktop_*` tools start the desktop if it isn't running. No tool makes or revokes [links to it](#links-to-a-desktop).
 - `exec` prepends `output truncated` when output exceeds 8 MiB, and sets `isError: true` when exit code is non-zero or the command fails to start.
 - If the sandbox connection drops after 20 seconds, `exec` returns `isError: true` with `lost the connection to the sandbox before the whole answer arrived; the command may have run, in part or in full`.
 
@@ -639,6 +696,7 @@ With `--ha`, each gateway replica serves a Unix socket relay at `<data-dir>/repl
 | Method | Path | Auth | Purpose |
 | ------ | ---- | ---- | ------- |
 | any | `/relay/{node-id}/internal/v1/{path…}` | `X-Safepit-Cluster-Secret: <cluster secret>` | Forwarded to the local node connection over its tunnel (normal requests, SSE, WebSocket Upgrade); `401` with a bad/absent secret, `503` if this replica does not hold the node |
+| `POST` | `/viewers/close/{sandbox-id}` | The same | Closes this replica's open [viewers of a desktop](#links-to-a-desktop) (`204`) |
 
 Node tokens and join tokens are random and stored hashed. Join tokens with expiry, `max_uses`, and revocation live in `join_tokens` (auto-generated ones use `--join-token-ttl`; explicit `--join-token` never expires). In HA mode, plaintexts needed by peer replicas (`nodes.token_enc`, `nodes.pending_token_enc`, `settings.join_token_enc`) are encrypted with AES-256-GCM using a key derived from `<data-dir>/cluster-secret` (`0600`). No node or cluster secret is ever logged or placed in errors or relay URLs.
 
@@ -677,6 +735,8 @@ HTTP/1.1 over vsock (production) or a Unix socket (dev), with no auth because th
 | `GET` | `/v1/files/list?path=` | Directory listing |
 | `GET` | `/v1/procs` | List background processes |
 | `POST` | `/v1/procs/{pid}/kill` | Kill a background process |
+| `GET` | `/v1/desktop/status` · `/v1/desktop/screenshot` | Same as the public [desktop](#desktop) API |
+| `POST` | `/v1/desktop/start` · `/stop` · `/action` | The same |
 | `POST` | `/v1/import` | Unpacks the tar in the body over the sandbox's files, with owners and attributes (`204`; `422` with what `tar` said). For rebuilds |
 | `PUT` | `/v1/env` | `{"env": {"K": "V"}}` merges vars into later child commands (`204`; `400` on invalid keys/NUL). Pushed after create (with `SAFEPIT_SANDBOX_ID`) and best-effort after restore/fork |
 | `PUT` | `/v1/ca` | Installs the egress proxy CA PEM at `/etc/safepit/ca.pem` and into the system trust store |

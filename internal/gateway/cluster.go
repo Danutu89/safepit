@@ -440,7 +440,15 @@ func (s *Server) directConnFor(n store.Node) (*nodeConn, error) {
 // relayNodeConn is a nodeConn whose HTTP transport dials another replica's
 // relay Unix socket and prefixes every request path with /relay/<node-id>.
 func newRelayNodeConn(nodeID, sockPath, secret string) *nodeConn {
-	base := &http.Transport{
+	base := unixTransport(sockPath)
+	nc := &nodeConn{id: nodeID, base: "http://relay"}
+	nc.client = &http.Client{CheckRedirect: noRedirect, Transport: &relayTransport{nodeID: nodeID, secret: secret, base: base}}
+	return nc
+}
+
+// unixTransport dials another replica's relay socket.
+func unixTransport(sockPath string) *http.Transport {
+	return &http.Transport{
 		Proxy: nil,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var d net.Dialer
@@ -449,9 +457,6 @@ func newRelayNodeConn(nodeID, sockPath, secret string) *nodeConn {
 		MaxIdleConnsPerHost: 32,
 		IdleConnTimeout:     60 * time.Second,
 	}
-	nc := &nodeConn{id: nodeID, base: "http://relay"}
-	nc.client = &http.Client{CheckRedirect: noRedirect, Transport: &relayTransport{nodeID: nodeID, secret: secret, base: base}}
-	return nc
 }
 
 type relayTransport struct {
@@ -479,6 +484,11 @@ func (s *Server) relayHandler() http.Handler {
 		got := r.Header.Get(headerClusterSecret)
 		if subtle.ConstantTimeCompare([]byte(got), []byte(s.clusterSecret)) != 1 {
 			s.writeErr(w, r, &apiError{code: http.StatusUnauthorized, msg: "bad cluster secret"})
+			return
+		}
+		if id, ok := strings.CutPrefix(r.URL.Path, peerViewers); ok && r.Method == http.MethodPost {
+			s.viewers.close(id)
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		rest, ok := strings.CutPrefix(r.URL.Path, "/relay/")

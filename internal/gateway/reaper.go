@@ -227,6 +227,7 @@ func (s *Server) dropSandbox(ctx context.Context, sb store.Sandbox, egress int64
 		}
 		return err
 	}
+	s.viewers.close(sb.ID) // on another replica they end with the node's side
 	s.usage(ctx, sb, "destroy")
 	if egress > 0 {
 		s.usageOf(ctx, sb, "egress_bytes", egress)

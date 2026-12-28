@@ -34,7 +34,7 @@ func obj(props map[string]any, required ...string) map[string]any {
 
 func str(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
 
-var mcpTools = []mcpTool{
+var mcpTools = append([]mcpTool{
 	{
 		Name:        "exec",
 		Description: "Run a shell command in the sandbox and return its exit code, stdout and stderr. Set background=true for long-running processes (dev servers); it returns the PID.",
@@ -69,7 +69,7 @@ var mcpTools = []mcpTool{
 		InputSchema: obj(map[string]any{"port": map[string]any{"type": "integer", "description": "Port inside the sandbox"}}, "port"),
 		Annotations: map[string]bool{"readOnlyHint": true},
 	},
-}
+}, desktopTools...)
 
 // handleMCP serves /mcp/{id}: the tools of one sandbox.
 func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
@@ -81,8 +81,8 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	s.serveMCP(w, r, mcpEndpoint{
 		instructions: "Tools act on sandbox " + sb.ID + ". Files and processes persist between calls.",
 		tools:        mcpTools,
-		call: func(r *http.Request, name string, args json.RawMessage) (string, bool) {
-			return s.sandboxTool(r, sb, nc, name, args)
+		call: func(r *http.Request, name string, args json.RawMessage) ([]mcpContent, bool) {
+			return s.toolOf(r, sb, nc, name, args)
 		},
 		// Only a sandbox the node paused by itself: a client that lists its
 		// tools when it starts must not bring one back from disk.
@@ -112,7 +112,7 @@ func guestErr(ctx context.Context, nc *nodeConn, err error) string {
 	return nc.unreachable(err).Error()
 }
 
-// sandboxTool runs one of mcpTools in sb. It returns the tool's text and whether
+// sandboxTool runs one of mcpTools in sb, except for desktopTools. It returns the tool's text and whether
 // it failed; wrong arguments are a failure too, which the model can correct.
 func (s *Server) sandboxTool(r *http.Request, sb store.Sandbox, nc *nodeConn, name string, raw json.RawMessage) (string, bool) {
 	ctx := r.Context()

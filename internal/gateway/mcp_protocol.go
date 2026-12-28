@@ -73,8 +73,8 @@ type rpcResponse struct {
 type mcpEndpoint struct {
 	instructions string
 	tools        []mcpTool
-	// call runs one of tools and returns its text and whether it failed.
-	call func(r *http.Request, name string, args json.RawMessage) (text string, failed bool)
+	// call runs one of tools and returns its answer and whether it failed.
+	call func(r *http.Request, name string, args json.RawMessage) (content []mcpContent, failed bool)
 	// opened, if set, is told that a client starts a session: calls are
 	// likely to follow.
 	opened func()
@@ -199,9 +199,9 @@ func (s *Server) serveMCP(w http.ResponseWriter, r *http.Request, ep mcpEndpoint
 			fail(http.StatusOK, &rpcError{Code: rpcInvalidParams, Message: "unknown tool: " + p.Name})
 			return
 		}
-		text, failed := ep.call(r, p.Name, p.Arguments)
+		content, failed := ep.call(r, p.Name, p.Arguments)
 		res := map[string]any{
-			"content": []map[string]any{{"type": "text", "text": text}},
+			"content": content,
 			"isError": failed,
 		}
 		if modern {

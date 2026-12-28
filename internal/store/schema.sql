@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS sandboxes (
     idle_delete_sec INTEGER   NOT NULL DEFAULT 0,  -- 0 = never
     state_reason  TEXT        NOT NULL DEFAULT '', -- why it is lost; '' = unknown
     agent_auth    TEXT        NOT NULL DEFAULT '', -- auth profiles it was given, comma separated
+    desktop_link_gen BIGINT   NOT NULL DEFAULT 0,  -- raised to revoke the links to its desktop
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     deleted_at    TIMESTAMPTZ

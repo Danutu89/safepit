@@ -378,6 +378,13 @@ func testSandboxes(t *testing.T, st store.Store) {
 	wantNotFound(t, st.SetSandboxEgress(ctx, "missing", narrow))
 	wantNotFound(t, st.SetSandboxEgress(ctx, "parent", narrow)) // deleted
 
+	// So have the links to the desktop: writing back an old record must not
+	// bring revoked ones back.
+	must(t, st.RevokeDesktopLinks(ctx, "s1"))
+	must(t, st.RevokeDesktopLinks(ctx, "s1"))
+	wantNotFound(t, st.RevokeDesktopLinks(ctx, "missing"))
+	wantNotFound(t, st.RevokeDesktopLinks(ctx, "parent")) // deleted
+
 	// Update: state/snapshot/metadata/parent change, CreatedAt is preserved.
 	oldCreated := got.CreatedAt
 	up := gotAgain
@@ -395,7 +402,7 @@ func testSandboxes(t *testing.T, st store.Store) {
 	if got.State != "paused" || got.SnapshotKey != "sandboxes/s1/hibernate/" || got.ParentID != "parent" ||
 		!maps.Equal(got.Metadata, up.Metadata) || !got.CreatedAt.Equal(oldCreated) || got.UpdatedAt.IsZero() ||
 		got.ExpiresAt != nil || got.PreviewAuth != "public" ||
-		got.APIKeyID != "k1" || got.EgressPolicy != narrow || got.IdlePauseSec != 60 || got.IdleDeleteSec != 600 {
+		got.APIKeyID != "k1" || got.EgressPolicy != narrow || got.IdlePauseSec != 60 || got.IdleDeleteSec != 600 || got.DesktopLinkGen != 2 {
 		t.Fatalf("updated sandbox: %+v", got)
 	}
 

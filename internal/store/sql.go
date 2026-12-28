@@ -696,6 +696,7 @@ func migrationsFor(pg bool) []migration {
 			{version: 14, sql: "ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS agent_auth TEXT NOT NULL DEFAULT ''; " + authProfilesSchema(pg)},
 			{version: 15, sql: listIndexes},
 			{version: 16, sql: parentIndex},
+			{version: 17, sql: "ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS desktop_link_gen BIGINT NOT NULL DEFAULT 0"},
 		}
 	}
 	return []migration{
@@ -715,6 +716,7 @@ func migrationsFor(pg bool) []migration {
 		{version: 14, sql: "ALTER TABLE sandboxes ADD COLUMN agent_auth TEXT NOT NULL DEFAULT ''; " + authProfilesSchema(pg)},
 		{version: 15, sql: listIndexes},
 		{version: 16, sql: parentIndex},
+		{version: 17, sql: "ALTER TABLE sandboxes ADD COLUMN desktop_link_gen INTEGER NOT NULL DEFAULT 0"},
 	}
 }
 
@@ -1136,20 +1138,20 @@ func (s *SQL) insertSandboxRow(ctx context.Context, tx *sql.Tx, sb Sandbox) erro
 	}
 	q := `INSERT INTO sandboxes
 		(id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at,
-		 api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ` + s.metaExpr() + `, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		 api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ` + s.metaExpr() + `, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	_, err = tx.ExecContext(ctx, s.rebind(q),
 		sb.ID, sb.OwnerID, sb.TemplateID, nullStr(sb.NodeID), sb.Runtime, sb.State,
 		nullStr(sb.SnapshotKey), nullStr(sb.ParentID), meta, s.timePtr(sb.ExpiresAt), sb.PreviewAuth,
 		s.timeArg(sb.CreatedAt), s.timeArg(now), s.timePtr(sb.DeletedAt),
-		sb.APIKeyID, sb.EgressPolicy, sb.IdlePauseSec, sb.IdleDeleteSec, sb.StateReason, sb.AgentAuth)
+		sb.APIKeyID, sb.EgressPolicy, sb.IdlePauseSec, sb.IdleDeleteSec, sb.StateReason, sb.AgentAuth, sb.DesktopLinkGen)
 	if isUniqueErr(err) {
 		return ErrConflict
 	}
 	return err
 }
 
-const selectSandboxCols = "id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at, api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth"
+const selectSandboxCols = "id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at, api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen"
 
 func scanSandbox(sc interface{ Scan(...any) error }) (Sandbox, error) {
 	var sb Sandbox
@@ -1157,7 +1159,7 @@ func scanSandbox(sc interface{ Scan(...any) error }) (Sandbox, error) {
 	var metaRaw, expires, created, updated, deleted any
 	err := sc.Scan(&sb.ID, &sb.OwnerID, &sb.TemplateID, &nodeID, &sb.Runtime, &sb.State,
 		&snapKey, &parentID, &metaRaw, &expires, &previewAuth, &created, &updated, &deleted,
-		&sb.APIKeyID, &sb.EgressPolicy, &sb.IdlePauseSec, &sb.IdleDeleteSec, &sb.StateReason, &sb.AgentAuth)
+		&sb.APIKeyID, &sb.EgressPolicy, &sb.IdlePauseSec, &sb.IdleDeleteSec, &sb.StateReason, &sb.AgentAuth, &sb.DesktopLinkGen)
 	if err != nil {
 		return Sandbox{}, err
 	}
@@ -1213,6 +1215,11 @@ func (s *SQL) UpdateSandbox(ctx context.Context, sb Sandbox) error {
 func (s *SQL) SetSandboxEgress(ctx context.Context, id, policy string) error {
 	return affected(s.exec(ctx, "UPDATE sandboxes SET egress_policy = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL",
 		policy, s.timeArg(time.Now().UTC()), id))
+}
+
+func (s *SQL) RevokeDesktopLinks(ctx context.Context, id string) error {
+	return affected(s.exec(ctx, "UPDATE sandboxes SET desktop_link_gen = desktop_link_gen + 1, updated_at = ? WHERE id = ? AND deleted_at IS NULL",
+		s.timeArg(time.Now().UTC()), id))
 }
 
 func (s *SQL) ListSandboxes(ctx context.Context, ownerID string) ([]Sandbox, error) {
