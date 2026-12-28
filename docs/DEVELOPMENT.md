@@ -138,6 +138,7 @@ External direct Go dependencies in `go.mod` are kept small and `CGO_ENABLED=0`-c
 | `golang.org/x/sys` | `AF_VSOCK`, mounts, and ioctls in the guest agent |
 | `golang.org/x/crypto` | ACME certificate issuance |
 | `golang.org/x/net` | DNS message parsing for `--preview-dns` (`dnsmessage`) |
+| `github.com/pelletier/go-toml/v2` | Reads and checks `~/.codex/config.toml` for `sp mcp install`; as strict as the parser of Codex |
 | `modernc.org/sqlite` | Pure-Go SQLite driver (no CGO required) |
 | `github.com/jackc/pgx/v5/stdlib` | Postgres `database/sql` driver |
 

@@ -83,6 +83,8 @@ func main() {
 		err = cmdTemplates(os.Args[2:])
 	case "whoami":
 		err = cmdWhoami(os.Args[2:])
+	case "mcp":
+		err = cmdMCP(os.Args[2:])
 	case "exec":
 		code, err = cmdExec(os.Args[2:])
 	case "shell":

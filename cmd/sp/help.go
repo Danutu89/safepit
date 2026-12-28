@@ -62,6 +62,7 @@ var helpGroups = []helpGroup{
 		{"templates", "list what a sandbox can start from"},
 		{"connect <user@server>", "link this computer to your server: key and SSH, once"},
 		{"login [--url URL]", "save and check an API key"},
+		{"mcp install <agent>", "give claude, codex or cursor the MCP server of Safepit"},
 		{"skills install [-y]", "teach the coding agents on this computer to use sp"},
 		{"agent login|ls|logout", "log in to coding agents with a subscription"},
 		{"webhook create|ls|...", "be told over HTTPS what happens to your sandboxes"},
