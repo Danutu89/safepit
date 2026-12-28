@@ -332,6 +332,10 @@ type ExecRequest struct {
 	Stdin      string            `json:"stdin,omitempty"`
 	Background bool              `json:"background,omitempty"`
 	TimeoutMs  int               `json:"timeout_ms,omitempty"`
+	// WaitMs, on a foreground command that isn't streamed, is how long to wait
+	// for its end. One that still runs then goes on as a background process:
+	// the answer has Running, its PID and what it printed so far.
+	WaitMs int `json:"wait_ms,omitempty"`
 }
 
 // PTYStartRequest starts a command in a terminal of its own. It is the first
@@ -356,6 +360,8 @@ type ExecResult struct {
 	Stdout     string `json:"stdout"`
 	Stderr     string `json:"stderr"`
 	PID        int    `json:"pid,omitempty"`
+	// Running: the command outlived WaitMs and goes on as process PID.
+	Running    bool   `json:"running,omitempty"`
 	DurationMs int64  `json:"duration_ms"`
 	TimedOut   bool   `json:"timed_out,omitempty"`
 	// OOMKilled: the sandbox ran out of memory and its kernel killed the command.
