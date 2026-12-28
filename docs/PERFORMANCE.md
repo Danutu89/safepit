@@ -213,7 +213,17 @@ With the memory read in the order that a guest needs, in two rounds:
 | the 48 blocks needed first the last time are there | 159, 198 | 232 to 442 |
 | all of the memory is there | 234, 339 | 505 to 520 |
 
-A block asked for in the middle of the download took 35 to 43 ms in five cases of six, and 167 ms in the other. These are the reads alone: there is no VM, no disk, and no userfaultfd in them. `TestRealFirecrackerMemoryComesLater` logs the time to the first command on real Firecracker with both ways, against a bucket of the same speed. Nothing here ran against real S3.
+A block asked for in the middle of the download took 35 to 43 ms in five cases of six, and 167 ms in the other. These are the reads alone: there is no VM, no disk, and no userfaultfd in them.
+
+On real Firecracker, `TestRealFirecrackerMemoryComesLater` wakes a VM of 2 GiB, of which 512 MiB are files in memory, with nothing of it in the cache and from a bucket of the same speed in the test itself. Two runs in the server job of CI (x86_64, 4 CPUs, nested KVM); the first ended before the last row:
+
+| ms from the wake to | the VM runs | the first command | all of the memory |
+|---|---|---|---|
+| all of the memory first (`lazy_memory=false`) | 1178, 820 | 1181, 822 | - |
+| memory later | 689, 515 | 698, 541 | 933, 737 |
+| memory later, when it is known what comes first | 474 | 482 | 665 |
+
+The disk still comes before the VM runs. The last row had 476 MiB to fetch instead of 535, so it says little about the order alone. In the second run `safepit-bench` compared the change with main on the same machine, with the disk store: 193 metrics the same or within the noise, one better, none worse. Nothing here ran against real S3.
 
 ### What may grow, and how far
 
