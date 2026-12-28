@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -235,9 +236,9 @@ func (s *Server) forksThroughStore(ctx context.Context, sb store.Sandbox, conns 
 	if egress == nil {
 		egress = snap.Egress // the record doesn't know it, the node does
 	}
-	// The first failure ends the others; which one it was says why.
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
+	// A failure does not cancel the others: the deletion of a copy could get to its
+	// node before the request to start it, and the copy would take a place after
+	// the client was told that there is none.
 	var wg sync.WaitGroup
 	for i, child := range children {
 		wg.Add(1)
@@ -248,15 +249,13 @@ func (s *Server) forksThroughStore(ctx context.Context, sb store.Sandbox, conns 
 				ID: child.ID, Template: child.TemplateID, Env: snap.Env, VCPUs: snap.VCPUs, MemoryMiB: snap.MemoryMiB, DiskMiB: snap.DiskMiB,
 				Egress: egress, ManifestPrefix: snap.ManifestPrefix, KeepSnapshot: true, IdleLimits: idleLimits(child),
 			}, &ns)
-			if errs[i] != nil {
-				cancel(errs[i])
-				return
+			if errs[i] == nil {
+				children[i].State = ns.State
 			}
-			children[i].State = ns.State
 		}()
 	}
 	wg.Wait()
-	return context.Cause(ctx)
+	return cmp.Or(errs...)
 }
 
 func (s *Server) handleForks(w http.ResponseWriter, r *http.Request, sb store.Sandbox, nc *nodeConn, req proto.ForkRequest) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -384,6 +385,59 @@ func TestForksThatFail(t *testing.T) {
 	node.set(nil)
 	s.want(http.StatusInternalServerError, "a", "POST", path, `{"count":3}`)
 	check("not recorded")
+}
+
+// A node that is still starting a copy when another one failed is waited for. If
+// it were only told to delete the copy, that could get there before the request
+// to start it, and the copy would take a place after the answer.
+func TestForksThatFailElsewhereWaitForTheOthers(t *testing.T) {
+	st := store.NewMemory()
+	s, node := snapServer(t, st)
+	other := &snapNode{snapshots: map[string]bool{}, sandboxes: map[string]bool{}}
+	other.set(fail(http.StatusInternalServerError, "no", "/restore"))
+	ts := httptest.NewServer(other)
+	t.Cleanup(ts.Close)
+	s.nodes.put(newNodeConn("n2", "tok", ts.URL))
+	id := s.make("a", `{}`)
+	for _, n := range []string{"n1", "n2"} {
+		if err := st.UpsertNode(t.Context(), store.Node{ID: n, Runtime: "local", State: "ready", Capacity: 2, SnapshotsShared: true, LastHeartbeat: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cancelled := false
+	node.set(func(w http.ResponseWriter, r *http.Request) bool {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/snapshot"):
+			writeJSON(w, http.StatusOK, proto.NodeSnapshotResponse{ManifestPrefix: "sandboxes/x/fork/"})
+		case strings.HasSuffix(r.URL.Path, "/sandboxes/restore"):
+			var req proto.NodeRestoreRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_, _ = io.Copy(io.Discard, r.Body) // or the server does not see a client that goes away
+			select {
+			case <-r.Context().Done():
+				cancelled = true
+			case <-time.After(200 * time.Millisecond):
+			}
+			node.sandboxes[req.ID] = true
+			writeJSON(w, http.StatusOK, proto.NodeSandbox{ID: req.ID, State: proto.StateRunning, Runtime: "local"})
+		default:
+			return false
+		}
+		return true
+	})
+	s.want(http.StatusInternalServerError, "a", "POST", "/v1/sandboxes/"+id+"/fork", `{"count":3,"elsewhere":"allow"}`)
+	l, err := st.ListSandboxes(t.Context(), "a")
+	if _, n := node.has(); err != nil || len(l) != 1 || n != 1 {
+		t.Errorf("%+v %v, on the node %d", l, err, n)
+	}
+	node.mu.Lock()
+	defer node.mu.Unlock()
+	if cancelled {
+		t.Error("the node was not waited for")
+	}
+	if !slices.ContainsFunc(node.calls, func(c string) bool { return strings.HasSuffix(c, "sandboxes/restore") }) {
+		t.Errorf("no copy was started on the first node: %v", node.calls)
+	}
 }
 
 func TestForksWithinKeyPolicy(t *testing.T) {
