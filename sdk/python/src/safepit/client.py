@@ -31,6 +31,18 @@ from urllib.parse import quote, urlencode, urljoin, urlsplit
 
 import httpx
 
+from .access import (
+    AccessRequest,
+    AccessRequests,
+    AsyncAccessRequests,
+    BlockedHost,
+    KeyInfo,
+    TemplateInfo,
+    _access_body,
+    _blocked_hosts,
+    _templates,
+    _within,
+)
 from .errors import (
     MAX_RETRY_AFTER,
     ApiError,
@@ -72,6 +84,7 @@ from .models import (
     whole_text,
 )
 from .sse import SSEParser
+from .tools import AsyncSandboxTools, SandboxTools
 from .webhooks import AsyncWebhooks, Webhooks, _segment
 
 DEFAULT_URL = "http://localhost:8080"
@@ -423,6 +436,7 @@ def _exec_body(
     stdin: Optional[str],
     timeout_ms: Optional[int],
     background: Optional[bool] = None,
+    wait_ms: Optional[int] = None,
 ) -> dict[str, object]:
     body: dict[str, object] = {}
     if isinstance(cmd, str):
@@ -441,6 +455,8 @@ def _exec_body(
         body["timeout_ms"] = timeout_ms
     if background is not None:
         body["background"] = background
+    if wait_ms is not None:
+        body["wait_ms"] = wait_ms
     return body
 
 
@@ -473,13 +489,6 @@ def _clean_api_key(value: str) -> str:
     if any(not "!" <= char <= "~" for char in key):
         raise SafepitError("the api key contains whitespace or characters an HTTP header cannot carry")
     return key
-
-
-def _segment(value: str, what: str) -> str:
-    # These would name another path of the API.
-    if value in ("", ".", "..") or any("\ud800" <= char <= "\udfff" for char in value):
-        raise SafepitError(f"invalid {what} {value!r}")
-    return quote(value, safe="")
 
 
 def _sandbox_path(sandbox_id: str, suffix: str = "") -> str:
@@ -597,6 +606,7 @@ class Client:
         self._max_retry_delay = max_retry_delay
         self._http = httpx.Client(follow_redirects=False, trust_env=False, transport=transport)
         self.webhooks = Webhooks(self)
+        self.access_requests = AccessRequests(self)
 
     def __repr__(self) -> str:
         return f"Client(url={self._url!r}, api_key='***')"
@@ -869,6 +879,14 @@ class Client:
         """The secrets a policy of this API key can name, without their values."""
         return _secrets(self._request_json_sync("GET", "/v1/secrets", timeout=timeout))
 
+    def templates(self, *, timeout: Optional[float] = None) -> List[TemplateInfo]:
+        """What a sandbox can be made from, with the size it gets by default."""
+        return _templates(self._request_json_sync("GET", "/v1/templates", timeout=timeout))
+
+    def me(self, *, timeout: Optional[float] = None) -> KeyInfo:
+        """The API key of this client and what it may do."""
+        return KeyInfo.from_json(self._request_json_sync("GET", "/v1/me", timeout=timeout))
+
 
 class AsyncClient:
     """Asyncio client. Reads SAFEPIT_URL and SAFEPIT_API_KEY by default."""
@@ -908,6 +926,7 @@ class AsyncClient:
         self._max_retry_delay = max_retry_delay
         self._http = httpx.AsyncClient(follow_redirects=False, trust_env=False, transport=transport)
         self.webhooks = AsyncWebhooks(self)
+        self.access_requests = AsyncAccessRequests(self)
 
     def __repr__(self) -> str:
         return f"AsyncClient(url={self._url!r}, api_key='***')"
@@ -1175,6 +1194,14 @@ class AsyncClient:
     async def list_secrets(self, *, timeout: Optional[float] = None) -> List[SecretInfo]:
         """The secrets a policy of this API key can name, without their values."""
         return _secrets(await self._request_json_async("GET", "/v1/secrets", timeout=timeout))
+
+    async def templates(self, *, timeout: Optional[float] = None) -> List[TemplateInfo]:
+        """What a sandbox can be made from, with the size it gets by default."""
+        return _templates(await self._request_json_async("GET", "/v1/templates", timeout=timeout))
+
+    async def me(self, *, timeout: Optional[float] = None) -> KeyInfo:
+        """The API key of this client and what it may do."""
+        return KeyInfo.from_json(await self._request_json_async("GET", "/v1/me", timeout=timeout))
 
 
 class Snapshots:
@@ -1750,6 +1777,14 @@ class Sandbox:
     def _replace(self, payload: object) -> None:
         self._info = SandboxInfo.from_json(payload)
 
+    def tools(self) -> SandboxTools:
+        """The tools for an agent to work in this sandbox.
+
+        They are exec, read_file, write_file, edit_file and list_files, in the
+        shapes that the APIs of Anthropic and OpenAI take.
+        """
+        return SandboxTools(self)
+
     def exec(
         self,
         cmd: Union[str, Sequence[str]],
@@ -1760,9 +1795,16 @@ class Sandbox:
         stdin: Optional[str] = None,
         timeout_ms: Optional[int] = None,
         background: bool = False,
+        wait_ms: Optional[int] = None,
         check: bool = False,
         timeout: Optional[float] = None,
     ) -> ExecResult:
+        """Run a command and return its result, whatever its exit code.
+
+        wait_ms is how long to wait for its end. A command that still runs then
+        goes on in the background, and the result has ``running`` and its
+        ``pid``. A server that doesn't know wait_ms waits for the end.
+        """
         body = _exec_body(
             cmd,
             cwd=cwd,
@@ -1771,6 +1813,7 @@ class Sandbox:
             stdin=stdin,
             timeout_ms=timeout_ms,
             background=True if background else None,
+            wait_ms=wait_ms,
         )
         if timeout is None:
             timeout = _exec_timeout(self._client._timeout_option, timeout_ms, background)
@@ -1778,7 +1821,7 @@ class Sandbox:
             "POST", _sandbox_path(self.id, "/exec"), json_body=body, timeout=timeout, whole=True
         )
         result = ExecResult.from_json(payload)
-        if check and not background and result.exit_code != 0:
+        if check and not background and not result.running and result.exit_code != 0:
             raise ExecError(result.exit_code, result=result, oom_killed=result.oom_killed)
         return result
 
@@ -2044,6 +2087,33 @@ class Sandbox:
         )
         return EgressInfo.from_json(payload)
 
+    def blocked_hosts(
+        self, within_ms: Optional[int] = None, *, timeout: Optional[float] = None
+    ) -> List[BlockedHost]:
+        """The hosts that the egress policy refused lately, the latest first.
+
+        With within_ms, only those of the last so many milliseconds, by the
+        clock of the server. It keeps a few, and forgets them when it restarts.
+        """
+        path = _sandbox_path(self.id, "/egress/blocked")
+        return _blocked_hosts(
+            self._client._request_json_sync("GET", path, params=_within(within_ms), timeout=timeout)
+        )
+
+    def request_access(
+        self, hosts: Sequence[str], reason: Optional[str] = None, *, timeout: Optional[float] = None
+    ) -> AccessRequest:
+        """Ask for access to more hosts.
+
+        It changes nothing until a human approves it: see
+        ``client.access_requests``.
+        """
+        path = _sandbox_path(self.id, "/access-requests")
+        body = _access_body(hosts, reason)
+        return AccessRequest.from_json(
+            self._client._request_json_sync("POST", path, json_body=body, timeout=timeout)
+        )
+
     def create_mcp_token(self, *, timeout: Optional[float] = None) -> MCPToken:
         """Make a token that opens the MCP endpoint of this sandbox only.
 
@@ -2173,6 +2243,14 @@ class AsyncSandbox:
     def _replace(self, payload: object) -> None:
         self._info = SandboxInfo.from_json(payload)
 
+    def tools(self) -> AsyncSandboxTools:
+        """The tools for an agent to work in this sandbox.
+
+        They are exec, read_file, write_file, edit_file and list_files, in the
+        shapes that the APIs of Anthropic and OpenAI take.
+        """
+        return AsyncSandboxTools(self)
+
     async def exec(
         self,
         cmd: Union[str, Sequence[str]],
@@ -2183,9 +2261,16 @@ class AsyncSandbox:
         stdin: Optional[str] = None,
         timeout_ms: Optional[int] = None,
         background: bool = False,
+        wait_ms: Optional[int] = None,
         check: bool = False,
         timeout: Optional[float] = None,
     ) -> ExecResult:
+        """Run a command and return its result, whatever its exit code.
+
+        wait_ms is how long to wait for its end. A command that still runs then
+        goes on in the background, and the result has ``running`` and its
+        ``pid``. A server that doesn't know wait_ms waits for the end.
+        """
         body = _exec_body(
             cmd,
             cwd=cwd,
@@ -2194,6 +2279,7 @@ class AsyncSandbox:
             stdin=stdin,
             timeout_ms=timeout_ms,
             background=True if background else None,
+            wait_ms=wait_ms,
         )
         if timeout is None:
             timeout = _exec_timeout(self._client._timeout_option, timeout_ms, background)
@@ -2201,7 +2287,7 @@ class AsyncSandbox:
             "POST", _sandbox_path(self.id, "/exec"), json_body=body, timeout=timeout, whole=True
         )
         result = ExecResult.from_json(payload)
-        if check and not background and result.exit_code != 0:
+        if check and not background and not result.running and result.exit_code != 0:
             raise ExecError(result.exit_code, result=result, oom_killed=result.oom_killed)
         return result
 
@@ -2468,6 +2554,33 @@ class AsyncSandbox:
             "PATCH", _sandbox_path(self.id, "/egress"), json_body=body, timeout=timeout
         )
         return EgressInfo.from_json(payload)
+
+    async def blocked_hosts(
+        self, within_ms: Optional[int] = None, *, timeout: Optional[float] = None
+    ) -> List[BlockedHost]:
+        """The hosts that the egress policy refused lately, the latest first.
+
+        With within_ms, only those of the last so many milliseconds, by the
+        clock of the server. It keeps a few, and forgets them when it restarts.
+        """
+        path = _sandbox_path(self.id, "/egress/blocked")
+        return _blocked_hosts(
+            await self._client._request_json_async("GET", path, params=_within(within_ms), timeout=timeout)
+        )
+
+    async def request_access(
+        self, hosts: Sequence[str], reason: Optional[str] = None, *, timeout: Optional[float] = None
+    ) -> AccessRequest:
+        """Ask for access to more hosts.
+
+        It changes nothing until a human approves it: see
+        ``client.access_requests``.
+        """
+        path = _sandbox_path(self.id, "/access-requests")
+        body = _access_body(hosts, reason)
+        return AccessRequest.from_json(
+            await self._client._request_json_async("POST", path, json_body=body, timeout=timeout)
+        )
 
     async def create_mcp_token(self, *, timeout: Optional[float] = None) -> MCPToken:
         """Make a token that opens the MCP endpoint of this sandbox only.

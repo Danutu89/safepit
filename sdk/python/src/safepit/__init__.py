@@ -1,6 +1,26 @@
 """Python SDK for the Safepit sandbox public REST API."""
 
-from .client import AsyncClient, AsyncDesktop, AsyncFiles, AsyncSandbox, AsyncSnapshots, Client, Desktop, Files, Sandbox, Snapshots
+from .access import (
+    AccessRequest,
+    AccessRequests,
+    AsyncAccessRequests,
+    BlockedHost,
+    KeyInfo,
+    KeyLimits,
+    TemplateInfo,
+)
+from .client import (
+    AsyncClient,
+    AsyncDesktop,
+    AsyncFiles,
+    AsyncSandbox,
+    AsyncSnapshots,
+    Client,
+    Desktop,
+    Files,
+    Sandbox,
+    Snapshots,
+)
 from .errors import (
     ApiError,
     AuthError,
@@ -45,17 +65,23 @@ from .models import (
     WriteResult,
 )
 from .sse import SSEEvent, SSEParser, parse_sse, parse_sse_async
+from .tools import AsyncSandboxTools, SandboxTools, ToolDefinition, ToolResult
 from .webhooks import AsyncWebhooks, Webhook, WebhookDelivery, WebhookEvent, Webhooks, verify_webhook
 
 __all__ = [
+    "AccessRequest",
+    "AccessRequests",
     "ApiError",
+    "AsyncAccessRequests",
     "AsyncClient",
     "AsyncDesktop",
     "AsyncFiles",
     "AsyncSandbox",
+    "AsyncSandboxTools",
     "AsyncSnapshots",
     "AsyncWebhooks",
     "AuthError",
+    "BlockedHost",
     "Client",
     "ConflictError",
     "ConnectionError",
@@ -76,6 +102,8 @@ __all__ = [
     "FileEntry",
     "Files",
     "GuestStatus",
+    "KeyInfo",
+    "KeyLimits",
     "Lease",
     "MCPToken",
     "MouseButton",
@@ -89,6 +117,7 @@ __all__ = [
     "Sandbox",
     "SandboxInfo",
     "SandboxSize",
+    "SandboxTools",
     "SafepitError",
     "SecretCredential",
     "SecretInfo",
@@ -97,7 +126,10 @@ __all__ = [
     "StderrEvent",
     "StdoutEvent",
     "StreamError",
+    "TemplateInfo",
     "TimeoutError",
+    "ToolDefinition",
+    "ToolResult",
     "Webhook",
     "WebhookDelivery",
     "WebhookEvent",

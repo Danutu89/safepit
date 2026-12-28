@@ -10,9 +10,11 @@ import {
   apiErrorFromStatus,
   parseRetryAfter,
 } from "./errors.js";
+import { AccessRequests, parseAccessRequest, parseBlockedHosts, parseMe, parseTemplates } from "./access.js";
 import type { ApiErrorDetails } from "./errors.js";
 import { SseParser } from "./sse.js";
 import { Webhooks } from "./webhooks.js";
+import { SandboxTools } from "./tools.js";
 import type {
   ClientOptions,
   CreateSandboxOptions,
@@ -56,6 +58,11 @@ import type {
   Lease,
   MutationOptions,
   WriteResult,
+  AccessRequest,
+  BlockedHost,
+  BlockedHostsOptions,
+  KeyInfo,
+  TemplateInfo,
 } from "./types.js";
 
 const DEFAULT_URL = "http://localhost:8080";
@@ -249,6 +256,7 @@ function parseExecResult(value: unknown): ExecResult {
     timedOut: bool(obj, "timed_out"),
     truncated: bool(obj, "truncated"),
     oomKilled: bool(obj, "oom_killed"),
+    running: bool(obj, "running"),
     pid: optNum(obj, "pid"),
     error: optStr(obj, "error"),
   };
@@ -429,7 +437,7 @@ function parseSecretInfo(data: unknown): SecretInfo {
   };
 }
 
-function parseEgressInfo(data: unknown): EgressInfo {
+export function parseEgressInfo(data: unknown): EgressInfo {
   const obj = asRecord(data, "egress");
   // A missing list must not read as "nothing is allowed".
   if (!Array.isArray(obj["allow_domains"])) {
@@ -486,6 +494,9 @@ function execBody(input: ExecInput, options: ExecOptions | ExecStreamOptions): R
   }
   if ("background" in options && options.background !== undefined) {
     body["background"] = options.background;
+  }
+  if ("waitMs" in options && options.waitMs !== undefined) {
+    body["wait_ms"] = options.waitMs;
   }
   return body;
 }
@@ -1059,6 +1070,7 @@ export class Client {
   readonly url: string;
   readonly webhooks: Webhooks;
   readonly snapshots: Snapshots;
+  readonly accessRequests: AccessRequests;
   private readonly transport: Transport;
 
   constructor(options: ClientOptions = {}) {
@@ -1082,6 +1094,7 @@ export class Client {
     });
     this.webhooks = new Webhooks(this.transport);
     this.snapshots = new Snapshots(this.transport);
+    this.accessRequests = new AccessRequests(this.transport);
   }
 
   toJSON(): { url: string } {
@@ -1149,6 +1162,18 @@ export class Client {
       throw new SafepitError("unexpected secret list response");
     }
     return data.map(parseSecretInfo);
+  }
+
+  /** What a sandbox can be made from, with the size it gets by default. */
+  async templates(options: RequestOptions = {}): Promise<TemplateInfo[]> {
+    return parseTemplates(
+      await this.transport.requestJson("GET", "/v1/templates", { kind: "none" }, { signal: options.signal }),
+    );
+  }
+
+  /** The API key of this client and what it may do. */
+  async me(options: RequestOptions = {}): Promise<KeyInfo> {
+    return parseMe(await this.transport.requestJson("GET", "/v1/me", { kind: "none" }, { signal: options.signal }));
   }
 }
 
@@ -1537,6 +1562,15 @@ export class Sandbox {
     this.data = parseSandboxData(data);
   }
 
+  /**
+   * The tools for an agent to work in this sandbox: exec, read_file,
+   * write_file, edit_file and list_files, in the shapes that the APIs of
+   * Anthropic and OpenAI take.
+   */
+  tools(): SandboxTools {
+    return new SandboxTools(this);
+  }
+
   async exec(input: ExecInput, options: ExecOptions = {}): Promise<ExecResult> {
     const body = execBody(input, options);
     const data = await this.transport.requestJson(
@@ -1546,7 +1580,7 @@ export class Sandbox {
       { signal: options.signal, timeoutMs: this.transport.execTimeoutMs(options) },
     );
     const result = parseExecResult(data);
-    if (options.check === true && options.background !== true && result.exitCode !== 0) {
+    if (options.check === true && options.background !== true && !result.running && result.exitCode !== 0) {
       throw new ExecError(result.exitCode, undefined, result.oomKilled);
     }
     return result;
@@ -1888,6 +1922,40 @@ export class Sandbox {
       { signal: options.signal },
     );
     return parseEgressInfo(data);
+  }
+
+  /**
+   * The hosts that the egress policy refused lately, the latest first. The
+   * server keeps a few, and forgets them when it restarts.
+   */
+  async blockedHosts(options: BlockedHostsOptions = {}): Promise<BlockedHost[]> {
+    const within = options.withinMs;
+    return parseBlockedHosts(
+      await this.transport.requestJson(
+        "GET",
+        `/v1/sandboxes/${encodeId(this.id)}/egress/blocked`,
+        { kind: "none" },
+        { query: { within_ms: within === undefined ? undefined : String(within) }, signal: options.signal },
+      ),
+    );
+  }
+
+  /**
+   * Asks for access to more hosts. It changes nothing until a human approves
+   * it: see `client.accessRequests`.
+   */
+  async requestAccess(
+    hosts: readonly string[],
+    reason?: string,
+    options: RequestOptions = {},
+  ): Promise<AccessRequest> {
+    const data = await this.transport.requestJson(
+      "POST",
+      `/v1/sandboxes/${encodeId(this.id)}/access-requests`,
+      { kind: "json", value: { hosts, reason } },
+      { signal: options.signal },
+    );
+    return parseAccessRequest(data);
   }
 
   /**
