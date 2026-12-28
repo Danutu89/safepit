@@ -239,7 +239,7 @@ func (n *Node) restart(ctx context.Context, rt runtime.Resizer, e *entry, r *reb
 			return err
 		}
 	}
-	if err := n.roomForAnother(e, used); err != nil {
+	if err := n.roomForAnother("a resize", e, used); err != nil {
 		return err
 	}
 	// As in rebuild: no other process may adopt a VM in the middle of this.

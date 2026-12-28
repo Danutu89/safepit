@@ -150,8 +150,12 @@ func (f *blockFile) block(n int64) ([]byte, error) {
 	}
 	b := f.cache[n]
 	if b == nil {
-		var err error
-		if b, err = f.r.read(f.ctx, e, make([]byte, f.r.idx.BlockSize)); err != nil {
+		buf := f.r.s.buffer(f.r.idx.BlockSize)
+		defer f.r.s.bufs.Put(buf)
+		if err := f.r.run(f.ctx, fetchJob{e}, buf, func(_ blockEntry, p []byte) error {
+			b = append([]byte(nil), p...)
+			return nil
+		}); err != nil {
 			return nil, err
 		}
 		if len(f.order) == keptBlocks {

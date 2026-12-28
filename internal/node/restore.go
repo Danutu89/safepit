@@ -31,7 +31,7 @@ func (n *Node) RestoreInPlace(ctx context.Context, id, snap string) (*proto.Node
 	if err != nil {
 		return nil, err
 	}
-	if err := fits(e.spec, m); err != nil {
+	if err := restoreFits(e.spec, m); err != nil {
 		return nil, err
 	}
 	if err := n.roomForAnother("a restore", e, 0); err != nil {
@@ -72,8 +72,8 @@ func (n *Node) RestoreInPlace(ctx context.Context, id, snap string) (*proto.Node
 	return n.view(e), nil
 }
 
-// fits refuses a snapshot that a sandbox of this size can't become.
-func fits(spec runtime.Spec, m *snapshot.Manifest) error {
+// restoreFits refuses a snapshot that a sandbox of this size can't become.
+func restoreFits(spec runtime.Spec, m *snapshot.Manifest) error {
 	type size struct{ vcpus, memory, disk int }
 	of := func(vcpus, memory, disk int) size {
 		return size{cmp.Or(vcpus, proto.DefaultVCPUs), cmp.Or(memory, proto.DefaultMemoryMiB), cmp.Or(disk, proto.DefaultDiskMiB)}

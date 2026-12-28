@@ -71,7 +71,7 @@ func cmdJobs(args []string) (int, error) {
 		fmt.Fprintln(cliErr, about)
 		cliPrintDefaults(fs)
 	}
-	rest, err := parseMixed(fs, args[1:])
+	rest, err := parseJobFlags(fs, args[1:])
 	if errors.Is(err, flag.ErrHelp) {
 		return 0, nil
 	}
@@ -117,7 +117,7 @@ func cmdJobs(args []string) (int, error) {
 
 // parseMixed parses flags that may stand between the arguments, and returns
 // those.
-func parseMixed(fs *flag.FlagSet, args []string) ([]string, error) {
+func parseJobFlags(fs *flag.FlagSet, args []string) ([]string, error) {
 	var rest []string
 	for {
 		if err := fs.Parse(args); err != nil {
