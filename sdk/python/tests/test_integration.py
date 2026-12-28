@@ -232,10 +232,38 @@ def test_real_server_scenario(real_server: Tuple[str, str, Path]) -> None:
         child = sandbox.fork(metadata={"forked": "yes"})
         created.add(child.id)
         assert child.id != sandbox.id
-        assert child.metadata == {"forked": "yes"}
+        assert child.metadata == {"forked": "yes", "fork_of": sandbox.id}
+        assert [item.id for item in client.list(metadata={"fork_of": sandbox.id})] == [child.id]
         assert child.files.read("/data/test.bin") == binary
         child.files.write("/data/test.bin", bytes([9, 9]))
         assert sandbox.files.read("/data/test.bin") == binary
+
+        # a snapshot: its files, a sandbox made of it, and the sandbox put back.
+        snapshot = sandbox.save_snapshot("sdk-ready", root_only=True)
+        assert (snapshot.name, snapshot.state, snapshot.sandbox_id) == ("sdk-ready", "ready", sandbox.id)
+        assert [item.id for item in client.snapshots.list()] == [snapshot.id]
+        assert "test.bin" in [entry.name for entry in client.snapshots.files("sdk-ready", "/data")]
+        sandbox.files.write("/data/test.bin", b"changed")
+        sandbox.restore("sdk-ready")
+        assert sandbox.files.read("/data/test.bin") == binary
+        again = client.create(snapshot="sdk-ready")
+        created.add(again.id)
+        assert again.files.read("/data/test.bin") == binary
+        again.kill()
+        created.discard(again.id)
+        client.snapshots.delete("sdk-ready")
+        with pytest.raises(NotFoundError):
+            client.snapshots.get("sdk-ready")
+
+        # several forks at once.
+        forks = sandbox.fork_many(2, metadata={"group": "sdk"})
+        created.update(fork.id for fork in forks)
+        group = client.list(metadata={"fork_of": sandbox.id, "group": "sdk"})
+        assert sorted(item.id for item in group) == sorted(fork.id for fork in forks)
+        for fork in forks:
+            assert fork.files.read("/data/test.bin") == binary
+            fork.kill()
+            created.discard(fork.id)
 
         # preview URL.
         preview = sandbox.preview_url(3000)

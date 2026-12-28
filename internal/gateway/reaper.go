@@ -118,6 +118,7 @@ func (s *Server) reapExpired(now time.Time) {
 		}
 		s.log.Info("reaper: destroyed sandbox", "sandbox", sb.ID, "abandoned_create", stuck)
 	}
+	s.reapSnapshots(ctx, now)
 	s.reapIdle(ctx, list, now)
 }
 
@@ -249,9 +250,9 @@ func (s *Server) dropSandbox(ctx context.Context, sb store.Sandbox, why string, 
 	return nil
 }
 
-// checkQuota answers 429 when the owner or the key of sb, a sandbox about to
-// be made, already has as many live sandboxes as q allows.
-func (s *Server) checkQuota(ctx context.Context, sb store.Sandbox, q store.Quota) error {
+// checkQuota answers 429 when the owner or the key of sb, one of n sandboxes
+// about to be made, would have more live sandboxes with them than q allows.
+func (s *Server) checkQuota(ctx context.Context, sb store.Sandbox, n int, q store.Quota) error {
 	if q.Owner <= 0 && q.Key <= 0 {
 		return nil
 	}
@@ -269,7 +270,7 @@ func (s *Server) checkQuota(ctx context.Context, sb store.Sandbox, q store.Quota
 			keyed++
 		}
 	}
-	if err := q.Check(owned, keyed); err != nil {
+	if err := q.CheckN(owned, keyed, n); err != nil {
 		return quotaError(err.Error())
 	}
 	return nil

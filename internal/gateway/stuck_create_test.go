@@ -49,7 +49,7 @@ func TestReaperTakesOverStuckCreates(t *testing.T) {
 	if list, _ := st.ListSandboxes(t.Context(), "a"); len(list) != 3 {
 		t.Fatalf("%d records left, want 3: a create was reaped while it could still finish", len(list))
 	}
-	if err := s.checkQuota(t.Context(), store.Sandbox{OwnerID: "a"}, store.Quota{Owner: s.cfg.MaxSandboxesPerOwner}); err == nil {
+	if err := s.checkQuota(t.Context(), store.Sandbox{OwnerID: "a"}, 1, store.Quota{Owner: s.cfg.MaxSandboxesPerOwner}); err == nil {
 		t.Fatal("quota not held by the creates under way")
 	}
 
@@ -62,7 +62,7 @@ func TestReaperTakesOverStuckCreates(t *testing.T) {
 	if _, err := st.GetSandbox(t.Context(), "sbrun"); err != nil {
 		t.Errorf("running sandbox: %v", err)
 	}
-	if err := s.checkQuota(t.Context(), store.Sandbox{OwnerID: "a"}, store.Quota{Owner: s.cfg.MaxSandboxesPerOwner}); err != nil {
+	if err := s.checkQuota(t.Context(), store.Sandbox{OwnerID: "a"}, 1, store.Quota{Owner: s.cfg.MaxSandboxesPerOwner}); err != nil {
 		t.Errorf("quota still held: %v", err)
 	}
 	mu.Lock()

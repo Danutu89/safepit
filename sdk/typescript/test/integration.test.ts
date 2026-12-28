@@ -219,10 +219,38 @@ integrationTest(
         const child = await sandbox.fork({ metadata: { forked: "yes" } });
         created.add(child.id);
         expect(child.id).not.toBe(sandbox.id);
-        expect(child.metadata).toEqual({ forked: "yes" });
+        expect(child.metadata).toEqual({ forked: "yes", fork_of: sandbox.id });
+        expect((await client.list({ metadata: { fork_of: sandbox.id } })).map((item) => item.id)).toEqual([child.id]);
         expect(await child.files.read("/data/test.bin")).toEqual(binary);
         await child.files.write("/data/test.bin", new Uint8Array([9, 9]));
         expect(await sandbox.files.read("/data/test.bin")).toEqual(binary);
+
+        // a snapshot: its files, a sandbox made of it, and the sandbox put back.
+        const snapshot = await sandbox.saveSnapshot("sdk-ready", { rootOnly: true });
+        expect(snapshot).toMatchObject({ name: "sdk-ready", state: "ready", rootOnly: true, sandboxId: sandbox.id });
+        expect((await client.snapshots.list()).map((item) => item.id)).toEqual([snapshot.id]);
+        expect((await client.snapshots.files("sdk-ready", "/data")).map((entry) => entry.name)).toContain("test.bin");
+        await sandbox.files.write("/data/test.bin", new Uint8Array([7]));
+        await sandbox.restore("sdk-ready");
+        expect(await sandbox.files.read("/data/test.bin")).toEqual(binary);
+        const again = await client.create({ snapshot: "sdk-ready" });
+        created.add(again.id);
+        expect(await again.files.read("/data/test.bin")).toEqual(binary);
+        await again.kill();
+        created.delete(again.id);
+        await client.snapshots.delete("sdk-ready");
+        await expect(client.snapshots.get("sdk-ready")).rejects.toBeInstanceOf(NotFoundError);
+
+        // several forks at once.
+        const forks = await sandbox.forkMany(2, { metadata: { group: "sdk" } });
+        for (const fork of forks) created.add(fork.id);
+        const group = await client.list({ metadata: { fork_of: sandbox.id, group: "sdk" } });
+        expect(group.map((item) => item.id).sort()).toEqual(forks.map((fork) => fork.id).sort());
+        for (const fork of forks) {
+          expect(await fork.files.read("/data/test.bin")).toEqual(binary);
+          await fork.kill();
+          created.delete(fork.id);
+        }
 
         // preview URL.
         const preview = await sandbox.previewUrl(3000);

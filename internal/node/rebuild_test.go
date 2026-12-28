@@ -32,26 +32,6 @@ func newRebuildNode(t *testing.T, cfg Config) (*Node, *bindRuntime) {
 	return n, rt
 }
 
-func (r *bindRuntime) root(id string) string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if g := r.guests[id]; g != nil {
-		return filepath.Join(g.dir, "root")
-	}
-	return ""
-}
-
-func (r *bindRuntime) ids() []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	var ids []string
-	for id := range r.guests {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-	return ids
-}
-
 func put(t *testing.T, root, name, text string, mode os.FileMode) {
 	t.Helper()
 	p := filepath.Join(root, name)

@@ -465,6 +465,59 @@ class ExecRecord:
 
 
 @dataclass(frozen=True)
+class SnapshotInfo:
+    """A sandbox or an image, kept under a name."""
+
+    id: str
+    name: str
+    #: "creating", "ready", or "error", with the reason in error.
+    state: str
+    error: str
+    root_only: bool
+    template: str
+    runtime: str
+    node_id: str
+    #: Every node with the same snapshot store can use it, not only node_id.
+    shared: bool
+    #: The sandbox it was made of; empty for an image.
+    sandbox_id: str
+    #: The image it was made of; empty for a sandbox.
+    image: str
+    vcpus: int
+    memory_mib: int
+    disk_mib: int
+    size_bytes: int
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_json(cls, data: object) -> "SnapshotInfo":
+        obj = _object(data, "snapshot")
+        snapshot_id = _str(obj, "id")
+        if not snapshot_id:
+            raise SafepitError("unexpected snapshot response: missing id")
+        return cls(
+            id=snapshot_id,
+            name=_str(obj, "name"),
+            state=_str(obj, "state"),
+            error=_str(obj, "error"),
+            root_only=_bool(obj, "root_only"),
+            template=_str(obj, "template"),
+            runtime=_str(obj, "runtime"),
+            node_id=_str(obj, "node_id"),
+            shared=_bool(obj, "shared"),
+            sandbox_id=_str(obj, "sandbox_id"),
+            image=_str(obj, "image"),
+            vcpus=_int(obj, "vcpus"),
+            memory_mib=_int(obj, "memory_mib"),
+            disk_mib=_int(obj, "disk_mib"),
+            size_bytes=_int(obj, "size_bytes"),
+            created_at=_parse_datetime(obj.get("created_at"), "snapshot created_at"),
+            updated_at=_parse_datetime(obj.get("updated_at"), "snapshot updated_at"),
+        )
+
+
+@dataclass(frozen=True)
 class ExecResult:
     exit_code: int
     stdout: str

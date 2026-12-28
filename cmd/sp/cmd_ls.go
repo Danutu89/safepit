@@ -13,8 +13,11 @@ func cmdLs(args []string) error {
 	urlFlag := fs.String("url", "", "gateway URL (default: $SAFEPIT_URL, saved URL, or http://localhost:8080)")
 	jsonOut := fs.Bool("json", false, "print the sandboxes as JSON")
 	quiet := fs.Bool("q", false, "print only sandbox ids, one per line")
+	var metaFlags cliKVFlag
+	fs.Var(&metaFlags, "meta", "only those with this metadata, KEY=VALUE (repeatable: all of them)")
+	const use = "usage: sp ls [--meta K=V]... [--json | -q] [--url URL]"
 	fs.Usage = func() {
-		fmt.Fprintln(cliErr, "usage: sp ls [--json | -q] [--url URL]")
+		fmt.Fprintln(cliErr, use)
 		fmt.Fprintln(cliErr, "Lists your sandboxes.")
 		cliPrintDefaults(fs)
 	}
@@ -22,16 +25,20 @@ func cmdLs(args []string) error {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return errors.New("usage: sp ls [--json | -q] [--url URL]")
+		return errors.New(use)
 	}
 	if *jsonOut && *quiet {
 		return errors.New("choose one of --json and -q")
+	}
+	meta, err := cliParseKV(metaFlags, "--meta")
+	if err != nil {
+		return err
 	}
 	base, c, err := cliConnect(*urlFlag)
 	if err != nil {
 		return err
 	}
-	list, err := c.ListSandboxes(context.Background())
+	list, err := c.ListSandboxesWith(context.Background(), meta)
 	if err != nil {
 		return cliError(base, err)
 	}

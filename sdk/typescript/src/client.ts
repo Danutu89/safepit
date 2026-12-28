@@ -35,8 +35,11 @@ import type {
   FileEntry,
   FileListOptions,
   FileWriteOptions,
+  ForkManyOptions,
   ForkOptions,
   GuestStatus,
+  ImportSnapshotOptions,
+  ListSandboxesOptions,
   McpToken,
   Point,
   ProcessInfo,
@@ -45,7 +48,9 @@ import type {
   ResizeOptions,
   SandboxData,
   SandboxSize,
+  SaveSnapshotOptions,
   SecretInfo,
+  Snapshot,
   ExecOutput,
   ExecRecord,
   Lease,
@@ -200,6 +205,33 @@ function resizeBody(options: ResizeOptions): Record<string, unknown> {
     body["restart"] = options.restart;
   }
   return body;
+}
+
+function parseSnapshot(value: unknown): Snapshot {
+  const obj = asRecord(value, "snapshot");
+  const id = str(obj, "id");
+  if (id === "") {
+    throw new SafepitError("unexpected snapshot response: missing id");
+  }
+  return {
+    id,
+    name: str(obj, "name"),
+    state: str(obj, "state"),
+    error: str(obj, "error"),
+    rootOnly: bool(obj, "root_only"),
+    template: str(obj, "template"),
+    runtime: str(obj, "runtime"),
+    nodeId: str(obj, "node_id"),
+    shared: bool(obj, "shared"),
+    sandboxId: str(obj, "sandbox_id"),
+    image: str(obj, "image"),
+    vcpus: num(obj, "vcpus"),
+    memoryMiB: num(obj, "memory_mib"),
+    diskMiB: num(obj, "disk_mib"),
+    sizeBytes: num(obj, "size_bytes"),
+    createdAt: parseDate(obj["created_at"], "snapshot created_at"),
+    updatedAt: parseDate(obj["updated_at"], "snapshot updated_at"),
+  };
 }
 
 function parseExecResult(value: unknown): ExecResult {
@@ -553,7 +585,7 @@ type BodySpec =
   | { kind: "none" };
 
 interface RequestSpec {
-  query?: Record<string, string | undefined> | undefined;
+  query?: Record<string, string | readonly string[] | undefined> | undefined;
   headers?: Record<string, string> | undefined;
   signal?: AbortSignal | undefined;
   timeoutMs?: number | undefined;
@@ -711,12 +743,12 @@ export class Transport {
     await this.request(method, path, body, spec);
   }
 
-  private buildUrl(path: string, query?: Record<string, string | undefined>): string {
+  private buildUrl(path: string, query?: Record<string, string | readonly string[] | undefined>): string {
     const url = new URL(`${this.url}${path}`);
     if (query !== undefined) {
       for (const [key, value] of Object.entries(query)) {
-        if (value !== undefined) {
-          url.searchParams.set(key, checkText(value));
+        for (const item of value === undefined ? [] : typeof value === "string" ? [value] : value) {
+          url.searchParams.append(key, checkText(item));
         }
       }
     }
@@ -1026,6 +1058,7 @@ function mutation(options: MutationOptions): RequestSpec {
 export class Client {
   readonly url: string;
   readonly webhooks: Webhooks;
+  readonly snapshots: Snapshots;
   private readonly transport: Transport;
 
   constructor(options: ClientOptions = {}) {
@@ -1048,6 +1081,7 @@ export class Client {
       fetchImpl,
     });
     this.webhooks = new Webhooks(this.transport);
+    this.snapshots = new Snapshots(this.transport);
   }
 
   toJSON(): { url: string } {
@@ -1061,6 +1095,11 @@ export class Client {
   async create(options: CreateSandboxOptions = {}): Promise<Sandbox> {
     const body: Record<string, unknown> = {};
     if (options.template !== undefined) body["template"] = options.template;
+    if (options.snapshot !== undefined) {
+      // A server from before snapshots would create a sandbox without it.
+      await this.snapshots.get(options.snapshot, options);
+      body["snapshot"] = options.snapshot;
+    }
     if (options.env !== undefined) body["env"] = options.env;
     if (options.timeoutSec !== undefined) body["timeout_sec"] = options.timeoutSec;
     if (options.vcpus !== undefined) body["vcpus"] = options.vcpus;
@@ -1086,14 +1125,19 @@ export class Client {
     return new Sandbox(this.transport, parseSandboxData(data));
   }
 
-  async list(options: RequestOptions = {}): Promise<Sandbox[]> {
+  async list(options: ListSandboxesOptions = {}): Promise<Sandbox[]> {
+    const want = Object.entries(options.metadata ?? {});
     const data = await this.transport.requestJson("GET", "/v1/sandboxes", { kind: "none" }, {
+      query: { meta: want.map(([key, value]) => `${key}=${value}`) },
       signal: options.signal,
     });
     if (!Array.isArray(data)) {
       throw new SafepitError("unexpected sandbox list response");
     }
-    return data.map((item) => new Sandbox(this.transport, parseSandboxData(item)));
+    // An older server doesn't know the filter and answers with all of them.
+    return data
+      .map((item) => new Sandbox(this.transport, parseSandboxData(item)))
+      .filter((sandbox) => want.every(([key, value]) => Object.hasOwn(sandbox.metadata, key) && sandbox.metadata[key] === value));
   }
 
   /** The secrets a policy of this API key can name, without their values. */
@@ -1105,6 +1149,78 @@ export class Client {
       throw new SafepitError("unexpected secret list response");
     }
     return data.map(parseSecretInfo);
+  }
+}
+
+/** The named snapshots of the owner of the API key. */
+export class Snapshots {
+  private readonly transport: Transport;
+
+  constructor(transport: Transport) {
+    this.transport = transport;
+  }
+
+  /** The oldest first. */
+  async list(options: RequestOptions = {}): Promise<Snapshot[]> {
+    const data = await this.transport.requestJson("GET", "/v1/snapshots", { kind: "none" }, {
+      signal: options.signal,
+    });
+    if (!Array.isArray(data)) {
+      throw new SafepitError("unexpected snapshot list response");
+    }
+    return data.map(parseSnapshot);
+  }
+
+  /** By name or id, as everywhere. */
+  async get(snapshot: string, options: RequestOptions = {}): Promise<Snapshot> {
+    const data = await this.transport.requestJson("GET", `/v1/snapshots/${encodeId(snapshot)}`, { kind: "none" }, {
+      signal: options.signal,
+    });
+    return parseSnapshot(data);
+  }
+
+  /** Deletes a snapshot. The sandboxes made of it stay. */
+  async delete(snapshot: string, options: RequestOptions = {}): Promise<void> {
+    await this.transport.requestVoid("DELETE", `/v1/snapshots/${encodeId(snapshot)}`, { kind: "none" }, {
+      signal: options.signal,
+    });
+  }
+
+  /** Lists a directory of a snapshot, without starting a sandbox. */
+  async files(snapshot: string, path = "/", options: RequestOptions = {}): Promise<FileEntry[]> {
+    const data = await this.transport.requestJson("GET", `/v1/snapshots/${encodeId(snapshot)}/files`, { kind: "none" }, {
+      query: { path },
+      signal: options.signal,
+    });
+    if (!Array.isArray(data)) {
+      throw new SafepitError("unexpected file list response");
+    }
+    return data.map(parseFileEntry);
+  }
+
+  /**
+   * Starts to make a snapshot out of a public Docker or OCI image, and returns
+   * while it is `creating`. `waitReady` waits for the end.
+   */
+  async importImage(image: string, options: ImportSnapshotOptions): Promise<Snapshot> {
+    const body: Record<string, unknown> = { image, name: options.name };
+    if (options.template !== undefined) body["template"] = options.template;
+    const data = await this.transport.requestJson("POST", "/v1/snapshots/import", { kind: "json", value: body }, {
+      signal: options.signal,
+    });
+    return parseSnapshot(data);
+  }
+
+  /** Waits until a snapshot is `ready`; throws when it could not be made. */
+  async waitReady(snapshot: string, options: RequestOptions & { pollMs?: number } = {}): Promise<Snapshot> {
+    for (;;) {
+      const found = await this.get(snapshot, options);
+      if (found.state === "ready") return found;
+      if (found.state !== "creating") {
+        throw new SafepitError(`the snapshot ${found.name} could not be made: ${found.error}`);
+      }
+      await this.transport.delay(options.pollMs ?? 1000, options.signal);
+    }
   }
 }
 
@@ -1684,6 +1800,63 @@ export class Sandbox {
     if (rebuild.state !== "done") {
       throw new SafepitError(`the restart failed while ${rebuild.step}: ${rebuild.error}`);
     }
+    return this;
+  }
+
+  /**
+   * Makes several copies, up to 10, of one moment of the sandbox: all of them,
+   * or none.
+   */
+  async forkMany(count: number, options: ForkManyOptions = {}): Promise<Sandbox[]> {
+    if (!Number.isInteger(count) || count < 1) {
+      throw new SafepitError("count must be a whole number, at least 1");
+    }
+    const body: Record<string, unknown> = { count };
+    if (options.metadata !== undefined) body["metadata"] = options.metadata;
+    if (options.elsewhere !== undefined) body["elsewhere"] = options.elsewhere;
+    const data = await this.transport.requestJson(
+      "POST",
+      `/v1/sandboxes/${encodeId(this.id)}/fork`,
+      { kind: "json", value: body },
+      { signal: options.signal },
+    );
+    const forks = (Array.isArray(data) ? data : [data]).map((item) => new Sandbox(this.transport, parseSandboxData(item)));
+    if (forks.length !== count) {
+      // A server from before counts makes a single fork.
+      const ids = forks.map((fork) => fork.id).join(", ");
+      throw new SafepitError(`the server made ${forks.length} forks, not ${count} (is it older than this SDK?): ${ids}`);
+    }
+    return forks;
+  }
+
+  /**
+   * Keeps the sandbox under a name: its files and, without `rootOnly`, its
+   * memory with the running programs. The sandbox goes on.
+   */
+  async saveSnapshot(name: string, options: SaveSnapshotOptions = {}): Promise<Snapshot> {
+    const body: Record<string, unknown> = { name };
+    if (options.rootOnly !== undefined) body["root_only"] = options.rootOnly;
+    const data = await this.transport.requestJson(
+      "POST",
+      `/v1/sandboxes/${encodeId(this.id)}/snapshots`,
+      { kind: "json", value: body },
+      { signal: options.signal },
+    );
+    return parseSnapshot(data);
+  }
+
+  /**
+   * Puts a snapshot, by name or id, in the place of what the sandbox has now,
+   * which is lost. Its id, settings and preview URLs stay.
+   */
+  async restore(snapshot: string, options: RequestOptions = {}): Promise<Sandbox> {
+    const data = await this.transport.requestJson(
+      "POST",
+      `/v1/sandboxes/${encodeId(this.id)}/restore`,
+      { kind: "json", value: { snapshot } },
+      { signal: options.signal },
+    );
+    this.replaceData(data);
     return this;
   }
 

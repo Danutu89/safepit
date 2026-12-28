@@ -1,0 +1,113 @@
+package gateway
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/Danutu89/safepit/internal/oci"
+	"github.com/Danutu89/safepit/internal/proto"
+	"github.com/Danutu89/safepit/internal/store"
+)
+
+// importSnapshot starts to make a snapshot out of a public image and returns its
+// record: the download takes minutes, so it goes on by itself.
+func (s *Server) importSnapshot(ctx context.Context, c caller, req proto.ImportSnapshotRequest) (store.Snapshot, error) {
+	if c.policy != nil {
+		// The registry is reached from the node, outside of the key's egress.
+		return store.Snapshot{}, &apiError{code: http.StatusForbidden, msg: "a key with a policy can't import images"}
+	}
+	if err := checkSnapshotName(req.Name); err != nil {
+		return store.Snapshot{}, err
+	}
+	ref, err := oci.ParseRef(req.Image)
+	if err != nil {
+		return store.Snapshot{}, &apiError{code: http.StatusBadRequest, msg: err.Error()}
+	}
+	template := cmp.Or(req.Template, s.cfg.DefaultTemplate)
+	unknown := &apiError{code: http.StatusBadRequest, msg: fmt.Sprintf("unknown template %q", template)}
+	if !storableText(template) {
+		return store.Snapshot{}, unknown
+	}
+	if _, err := s.cfg.Store.GetTemplate(ctx, template); errors.Is(err, store.ErrNotFound) {
+		return store.Snapshot{}, unknown
+	} else if err != nil {
+		return store.Snapshot{}, err
+	}
+	nodes, err := s.cfg.Store.ListNodes(ctx)
+	if err != nil {
+		return store.Snapshot{}, err
+	}
+	n, err := Pick(nodes, s.activeByNode(ctx), func(id string) bool { return s.nodeConnected(ctx, id) }, "", time.Now())
+	if err != nil {
+		return store.Snapshot{}, err
+	}
+	nc, err := s.resolveNode(ctx, n.ID)
+	if err != nil {
+		return store.Snapshot{}, err
+	}
+	sn := store.Snapshot{
+		ID: newID("snap"), OwnerID: c.owner, Name: req.Name, APIKeyID: c.keyID, NodeID: n.ID, Runtime: n.Runtime,
+		TemplateID: template, RootOnly: true, Image: ref.String(), State: proto.SnapshotCreating,
+	}
+	if err := s.newSnapshot(ctx, c, sn); err != nil {
+		return store.Snapshot{}, err
+	}
+	if cur, err := s.cfg.Store.GetSnapshot(ctx, c.owner, sn.ID); err == nil {
+		sn = cur
+	}
+	go s.runImport(nc, sn, proto.NodeImportRequest{Image: ref.String(), Template: template})
+	return sn, nil
+}
+
+// runImport waits for the node to make sn. A gateway that stops meanwhile leaves
+// the record to the reaper of the next one.
+func (s *Server) runImport(nc *nodeConn, sn store.Snapshot, req proto.NodeImportRequest) {
+	ctx, cancel := context.WithTimeout(s.baseCtx, createTimeout)
+	defer cancel()
+	var got proto.NodeSnapshot
+	err := nc.do(ctx, http.MethodPost, "/internal/v1/snapshots/"+sn.ID+"/import", req, &got)
+	if err == nil {
+		_, err = s.finishSnapshot(context.WithoutCancel(ctx), sn, got, sn.TemplateID)
+		if err != nil {
+			s.log.Warn("an imported image was not recorded", "snapshot", sn.ID, "err", err)
+		}
+		return
+	}
+	if s.baseCtx.Err() != nil {
+		return
+	}
+	s.log.Warn("import failed", "snapshot", sn.ID, "image", sn.Image, "node", sn.NodeID, "err", err)
+	// The record stays to say why, and a new import of that name replaces it.
+	sn.State = proto.SnapshotError
+	var ae *apiError
+	switch err = tooOld(nc, err, "import images"); {
+	case errors.As(err, &ae):
+		sn.Error = strings.TrimPrefix(ae.msg, "node: ")
+	case errors.Is(err, context.DeadlineExceeded):
+		sn.Error = "it took too long"
+	default:
+		sn.Error = "the node could not be reached, or went away"
+	}
+	if err := s.putSnapshotState(context.WithoutCancel(ctx), sn); err != nil {
+		s.log.Error("store snapshot state", "snapshot", sn.ID, "err", err)
+	}
+}
+
+func (s *Server) handleImportSnapshot(w http.ResponseWriter, r *http.Request) {
+	var req proto.ImportSnapshotRequest
+	if err := decodeBody(r, &req); err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	sn, err := s.importSnapshot(r.Context(), callerOf(r), req)
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, snapshotToProto(sn))
+}

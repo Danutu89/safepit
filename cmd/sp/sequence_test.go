@@ -25,6 +25,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Danutu89/safepit/internal/proto"
 )
 
 // TestSequence runs random operations against a real `sp server` through the
@@ -523,7 +525,9 @@ func (s *sequence) fork() {
 	s.boxes[b.id] = b
 	s.order = append(s.order, b.id)
 	if len(meta) > 0 {
-		s.metadata(b.id, meta)
+		want := maps.Clone(meta)
+		want[proto.ForkOf] = from.id
+		s.metadata(b.id, want)
 	}
 	s.download(b)
 }

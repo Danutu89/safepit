@@ -14,7 +14,7 @@ import (
 // agentTemplate has the coding agents.
 const agentTemplate = "coding-agent"
 
-const createUsage = "usage: sp create [--template NAME] [--timeout D] [-e K=V]... [--env-file PATH]... [--secret NAMES]... [--agent-auth NAMES]... [--metadata K=V]... [--allow HOSTS] [--preset NAME] [--vcpus N] [--memory SIZE] [--disk SIZE] [--setup-file PATH] [--devcontainer [PATH]] [--upload] [--json] [--url URL]"
+const createUsage = "usage: sp create [--template NAME | --snapshot NAME] [--timeout D] [-e K=V]... [--env-file PATH]... [--secret NAMES]... [--agent-auth NAMES]... [--metadata K=V]... [--allow HOSTS] [--preset NAME] [--vcpus N] [--memory SIZE] [--disk SIZE] [--setup-file PATH] [--devcontainer [PATH]] [--upload] [--json] [--url URL]"
 
 const codeUsage = "usage: sp code [--timeout D] [--allow HOSTS] [flags of sp create]"
 
@@ -39,6 +39,7 @@ func createCommand(name string, args []string) error {
 		allowAbout = "more hosts the sandbox may reach, on top of --preset " + codePreset
 	}
 	template := fs.String("template", defTemplate, about)
+	from := fs.String("snapshot", "", "start from this snapshot, a name or an id, in the place of a template (see sp snapshot)")
 	timeout := fs.Duration("timeout", 0, "sandbox lifetime, e.g. 30m or 2h (0 = no expiry)")
 	var envFlags, metaFlags cliKVFlag
 	fs.Var(&envFlags, "e", "environment variable KEY=VALUE (repeatable)")
@@ -133,6 +134,14 @@ func createCommand(name string, args []string) error {
 			*template = agentTemplate
 		}
 	}
+	if *from != "" {
+		given := false
+		fs.Visit(func(f *flag.Flag) { given = given || f.Name == "template" })
+		if given || len(agents) > 0 {
+			return errors.New("--snapshot can't be used with --template or --agent-auth")
+		}
+		*template = ""
+	}
 	meta, err := cliParseKV(metaFlags, "--metadata")
 	if err != nil {
 		return err
@@ -150,6 +159,12 @@ func createCommand(name string, args []string) error {
 		return err
 	}
 	ctx := context.Background()
+	if *from != "" {
+		// A server from before snapshots would create a sandbox without it.
+		if _, err := c.GetSnapshot(ctx, *from); err != nil {
+			return cliError(base, err)
+		}
+	}
 	if len(names) > 0 {
 		list, err := c.ListSecrets(ctx)
 		if err != nil {
@@ -164,6 +179,7 @@ func createCommand(name string, args []string) error {
 	}
 	req := proto.CreateSandboxRequest{
 		Template:   *template,
+		Snapshot:   *from,
 		Env:        env,
 		TimeoutSec: timeoutSec,
 		Metadata:   meta,

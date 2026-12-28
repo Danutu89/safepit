@@ -86,6 +86,9 @@ type gvInst struct {
 	bundle  string
 	sockDir string
 	overlay string // backing store of the writable layer
+	// onFiles: the container was started on the files of an archive, or is a
+	// checkpoint of one that was, see gvUpperNote.
+	onFiles bool
 	started time.Time
 	console console
 	output  chan struct{} // closed when nothing can write to console any more
@@ -108,13 +111,17 @@ func (g *GVisor) Name() string { return "gvisor" }
 // args returns the runsc arguments for a subcommand of this sandbox, with the
 // global flags that must precede it.
 func (in *gvInst) args(cmd ...string) []string {
-	return append([]string{
+	flags := []string{
 		"--network=none", // isolated netns with only loopback; egress goes over bind-mounted UDS
 		"--host-uds=all", // allow creating/connecting the agent and egress sockets in /run/safepit
 		// Not root:self: that keeps the written data in a file inside the
 		// template directory, which every other sandbox of the template can read.
 		fmt.Sprintf("--overlay2=root:dir=%s,size=%dm", in.overlay, effectiveDiskMiB(in.spec)),
-	}, cmd...)
+	}
+	if in.onFiles {
+		flags = append(flags, "--allow-rootfs-tar-annotation")
+	}
+	return append(flags, cmd...)
 }
 
 func (g *GVisor) run(ctx context.Context, args ...string) error {
@@ -144,6 +151,7 @@ func (g *GVisor) runSandbox(ctx context.Context, in *gvInst, args ...string) err
 		return fmt.Errorf("runtime/gvisor: %w", err)
 	}
 	cmd := exec.CommandContext(ctx, g.Runsc, args...)
+	cmd.Dir = in.dir                // for gvUpperPath
 	cmd.Stdout, cmd.Stderr = pw, pw // an *os.File: Run waits only for the process
 	err = cmd.Run()
 	pw.Close()
@@ -176,6 +184,8 @@ type ociSpec struct {
 	Root       ociRoot    `json:"root"`
 	Mounts     []ociMount `json:"mounts"`
 	Linux      ociLinux   `json:"linux"`
+
+	Annotations map[string]string `json:"annotations,omitempty"`
 }
 
 type ociProcess struct {
@@ -298,7 +308,6 @@ func (g *GVisor) canLimitSwap() bool {
 }
 
 func (g *GVisor) bundleSpec(spec Spec, sockDir string) ociSpec {
-	rootfs := filepath.Join(g.TemplatesDir, templateName(spec), "rootfs")
 	memLimit := effectiveMemoryLimitBytes(spec)
 	cpuQuota := effectiveCPUQuota(spec)
 	period := uint64(fcCgroupPeriod)
@@ -338,7 +347,7 @@ func (g *GVisor) bundleSpec(spec Spec, sockDir string) ociSpec {
 		},
 		// Writable: the writes go to the overlay. With Readonly the guest
 		// could not write anywhere, overlay or not.
-		Root:   ociRoot{Path: rootfs},
+		Root:   ociRoot{Path: g.templateRoot(spec)},
 		Mounts: mounts,
 		Linux: ociLinux{
 			// A private network namespace (no host sharing); --network=none
@@ -374,7 +383,13 @@ func (g *GVisor) writeBundle(in *gvInst) error {
 	if g.TemplatesDir == "" {
 		return errors.New("runtime/gvisor: TemplatesDir is not configured")
 	}
-	rootfs := filepath.Join(g.TemplatesDir, templateName(in.spec), "rootfs")
+	rootfs := g.templateRoot(in.spec)
+	if in.spec.NoTemplate {
+		rootfs = filepath.Join(in.dir, "rootfs") // empty: all it has is in the writable layer
+		if err := os.MkdirAll(rootfs, 0o755); err != nil {
+			return err
+		}
+	}
 	if st, err := os.Stat(rootfs); errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("runtime/gvisor: %w: %w", &NoTemplateError{templateName(in.spec)}, err)
 	} else if err != nil || !st.IsDir() {
@@ -392,7 +407,12 @@ func (g *GVisor) writeBundle(in *gvInst) error {
 	if err := os.MkdirAll(in.overlay, 0o700); err != nil {
 		return err
 	}
-	b, err := json.MarshalIndent(g.bundleSpec(in.spec, in.sockDir), "", "  ")
+	bundle := g.bundleSpec(in.spec, in.sockDir)
+	bundle.Root.Path = rootfs
+	if in.onFiles {
+		bundle.Annotations = map[string]string{gvUpperNote: gvUpperPath}
+	}
+	b, err := json.MarshalIndent(bundle, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -522,12 +542,14 @@ func (g *GVisor) get(id string) (*gvInst, error) {
 }
 
 func (g *GVisor) Create(ctx context.Context, spec Spec) (*Instance, error) {
-	return g.launch(ctx, spec, g.writeBundle, func(in *gvInst) error {
-		if err := g.runSandbox(ctx, in, in.args("create", "--bundle", in.bundle, spec.ID)...); err != nil {
-			return err
-		}
-		return g.run(ctx, in.args("start", spec.ID)...)
-	})
+	return g.launch(ctx, spec, g.writeBundle, func(in *gvInst) error { return g.start(ctx, in) })
+}
+
+func (g *GVisor) start(ctx context.Context, in *gvInst) error {
+	if err := g.runSandbox(ctx, in, in.args("create", "--bundle", in.bundle, in.id)...); err != nil {
+		return err
+	}
+	return g.run(ctx, in.args("start", in.id)...)
 }
 
 func (g *GVisor) Dial(ctx context.Context, id string, port uint32) (net.Conn, error) {
@@ -620,6 +642,8 @@ func (g *GVisor) Snapshot(ctx context.Context, id string, store snapshot.Snapsho
 		Template:  templateName(in.spec),
 		CreatedAt: time.Now().UTC(),
 		Parts:     map[string]string{"checkpoint.tar": key},
+		// Restore needs both.
+		NoTemplate: in.spec.NoTemplate, StartedOnFiles: in.onFiles,
 	}
 	if err := snapshot.PutManifest(ctx, store, prefix, m); err != nil {
 		return nil, err
@@ -637,6 +661,9 @@ func readTarFromStore(ctx context.Context, store snapshot.SnapshotStore, key, di
 }
 
 func (g *GVisor) Restore(ctx context.Context, spec Spec, store snapshot.SnapshotStore, m *snapshot.Manifest) (*Instance, error) {
+	if m != nil && m.Runtime == g.Name() && m.RootOnly {
+		return g.startFrom(ctx, spec, store, m)
+	}
 	ckptDir := func(in *gvInst) string { return filepath.Join(in.dir, "checkpoint") }
 	inst, err := g.launch(ctx, spec, func(in *gvInst) error {
 		if m == nil {
@@ -651,6 +678,12 @@ func (g *GVisor) Restore(ctx context.Context, spec Spec, store snapshot.Snapshot
 		}
 		if err := readTarFromStore(ctx, store, key, ckptDir(in)); err != nil {
 			return fmt.Errorf("runtime/gvisor: extract checkpoint: %w", err)
+		}
+		if in.onFiles = m.StartedOnFiles; in.onFiles {
+			// The files are in the checkpoint: runsc opens the archive, no more.
+			if err := os.WriteFile(filepath.Join(in.dir, gvUpperPart), nil, 0o600); err != nil {
+				return err
+			}
 		}
 		return g.writeBundle(in)
 	}, func(in *gvInst) error {

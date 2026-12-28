@@ -1,4 +1,4 @@
-export { Client, Desktop, Files, Sandbox, createClient } from "./client.js";
+export { Client, Desktop, Files, Sandbox, Snapshots, createClient } from "./client.js";
 export {
   AbortError,
   ApiError,
@@ -43,10 +43,13 @@ export type {
   FileEntry,
   FileListOptions,
   FileWriteOptions,
+  ForkManyOptions,
   ForkOptions,
   GuestStatus,
+  ImportSnapshotOptions,
   Lease,
   ListDeliveriesOptions,
+  ListSandboxesOptions,
   McpToken,
   MouseButton,
   MutationOptions,
@@ -57,8 +60,10 @@ export type {
   ResizeOptions,
   SandboxData,
   SandboxSize,
+  SaveSnapshotOptions,
   SecretCredential,
   SecretInfo,
+  Snapshot,
   UpdateWebhookOptions,
   VerifyWebhookOptions,
   Webhook,
