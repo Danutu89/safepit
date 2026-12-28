@@ -576,9 +576,18 @@ Enable nested virtualization on the Proxmox host (`kvm_intel nested=1` or `kvm_a
 
 On an EC2 instance that is itself a VM, a vCPU that moves to another CPU can make that CPU refuse to enter any VM for up to a second (`KVM_EXIT_FAIL_ENTRY`, reason 7). Firecracker then exits, and the sandbox is `lost` with the reason `it stopped by itself`. The fault is in the hypervisor under the instance ([report](https://github.com/actions/runner-images/issues/15441)).
 
-A node that finds itself there keeps each Firecracker process on one CPU, the next in turn, from before it has vCPUs (`internal/runtime/pinvmm.go`), and logs a warning when it starts. **A sandbox with several vCPUs then has at most one CPU to run on.** Use a bare metal instance, where nothing is pinned, for sandboxes that need more.
+A node that finds itself there logs a warning when it starts. Use a bare metal instance, which does not have this fault.
 
-🟡 Measured on GitHub's EC2 runners (`m8id.xlarge`), 16 sandboxes at a time: 54 of 4,708 were lost without this and none of 3,775 with it. It is not a full cure: once, entries were still refused, and three restores failed and booted instead. On GitHub's Azure runners none of 10,128 were lost, without pinning.
+With `--one-cpu-per-vm` (off by default) the node keeps each Firecracker process on one CPU, the next in turn, from before it has vCPUs (`internal/runtime/pinvmm.go`). Fewer sandboxes are lost, but **all of them are much slower**: vCPUs and the threads that serve the disk and vsock share that CPU.
+
+🟡 Measured on GitHub's EC2 runners (`m8id.xlarge`):
+
+| | default | `--one-cpu-per-vm` |
+| --- | --- | --- |
+| Sandboxes lost, 16 made at a time | 54 of 4,708 | 0 of 3,775 |
+| `sp rebuild` with 767 MiB of files, 2 vCPUs | 14 s (3 runs) | 588 s (1 run) |
+
+It is not a full cure: once, entries were still refused, and three restores failed and booted instead. On GitHub's Azure runners none of 10,128 were lost, without pinning.
 
 ## Storage and interfaces
 

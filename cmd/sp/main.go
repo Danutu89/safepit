@@ -172,6 +172,7 @@ type commonFlags struct {
 	noJailer    *bool
 	noSnapshots *bool
 	noReporting *bool
+	oneCPU      *bool
 	bootTimeout *time.Duration
 	restores    *int
 	readyVMs    *int
@@ -202,6 +203,7 @@ func addNodeFlags(fs *flag.FlagSet, c *commonFlags) {
 	hideEnv(fs, "no-jailer", "SAFEPIT_NO_JAILER")
 	c.noSnapshots = fs.Bool("no-template-snapshots", false, "boot every microVM instead of restoring a snapshot of its template (Firecracker)")
 	c.noReporting = fs.Bool("no-free-page-reporting", false, "keep the memory that a sandbox frees with its microVM until that ends, instead of giving it back to this machine (Firecracker)")
+	c.oneCPU = fs.Bool("one-cpu-per-vm", false, "keep each microVM on one CPU of this machine, however many vCPUs it has: on EC2 with nested virtualization fewer are lost, and all are much slower (Firecracker)")
 	c.bootTimeout = fs.Duration("boot-timeout", runtime.DefaultBootTimeout, "how long a starting microVM may take to answer; raise it on a machine that starts many at once")
 	c.restores = fs.Int("restore-concurrency", 0, "snapshots Firecracker loads at once (0 = 1 where the machine is or may be a VM, else a few)")
 	c.readyVMs = fs.Int("ready-vms", 0, "microVMs to keep restored ahead of time, so that a create takes one instead of waiting for a restore; they use memory (Firecracker; 0 = none)")
@@ -339,6 +341,7 @@ func cmdServer(args []string) error {
 		NoJailer:             *c.noJailer,
 		NoTemplateSnapshots:  *c.noSnapshots,
 		NoFreePageReporting:  *c.noReporting,
+		OneCPUPerVM:          *c.oneCPU,
 		BootTimeout:          *c.bootTimeout,
 		RestoreConcurrency:   *c.restores,
 		ReadyVMs:             *c.readyVMs,
@@ -487,6 +490,7 @@ func cmdJoin(args []string) error {
 		NoJailer:            *c.noJailer,
 		NoTemplateSnapshots: *c.noSnapshots,
 		NoFreePageReporting: *c.noReporting,
+		OneCPUPerVM:         *c.oneCPU,
 		BootTimeout:         *c.bootTimeout,
 		RestoreConcurrency:  *c.restores,
 		ReadyVMs:            *c.readyVMs,

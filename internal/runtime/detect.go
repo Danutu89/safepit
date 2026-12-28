@@ -35,6 +35,8 @@ type Options struct {
 	// NoFreePageReporting keeps the memory that a guest frees with its microVM
 	// instead of giving it back to the machine.
 	NoFreePageReporting bool
+	// OneCPUPerVM keeps each VM of Firecracker on one CPU (see pinvmm.go).
+	OneCPUPerVM bool
 	// Restores is how many snapshots Firecracker loads at once; 0 is what is
 	// safe on this machine: one where it is a VM or may be one, else a few.
 	Restores int
@@ -126,7 +128,7 @@ func choose(pref, dataDir string, opts Options, m machine) (Runtime, error) {
 		fc.BootTimeout = opts.BootTimeout
 		fc.NoFreePageReporting = opts.NoFreePageReporting
 		fc.openRestores(opts.Restores)
-		fc.openPins()
+		fc.openPins("/", opts.OneCPUPerVM)
 		if opts.NoJailer {
 			return fc, nil
 		}
