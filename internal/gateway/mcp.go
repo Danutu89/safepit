@@ -31,20 +31,38 @@ func obj(props map[string]any, required ...string) map[string]any {
 	return s
 }
 
-func str(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
+// An argument whose name says it all has no description: each is in the context
+// of every request that a model makes.
+func arg(kind, desc string) map[string]any {
+	a := map[string]any{"type": kind}
+	if desc != "" {
+		a["description"] = desc
+	}
+	return a
+}
+
+func str(desc string) map[string]any     { return arg("string", desc) }
+func integer(desc string) map[string]any { return arg("integer", desc) }
+func yesNo(desc string) map[string]any   { return arg("boolean", desc) }
+
+func choice(desc string, of ...string) map[string]any {
+	a := str(desc)
+	a["enum"] = of
+	return a
+}
 
 var mcpTools = append([]mcpTool{
 	{
 		Name: "exec",
-		Description: "Run a shell command, as root by default. Files stay between calls; the cwd and variables of a command do not. " +
-			"A long output loses its middle. A command still running after wait_ms goes on as a job. Network access may be limited.",
+		Description: "Run a shell command, as root by default. Its cwd and variables are gone at the next call. " +
+			"Long output loses its middle. A command still running after wait_ms goes on as a job.",
 		InputSchema: strictObj(map[string]any{
 			"command":    str("For /bin/sh -c"),
 			"cwd":        str("Default: the workdir"),
-			"user":       str("User to run as"),
+			"user":       str(""),
 			"timeout_ms": integer("Kill it after this long"),
 			"wait_ms":    integer("Wait this long for its end (default 45000, at most 50000)"),
-			"background": map[string]any{"type": "boolean", "description": "Start it as a job and return at once, as for a server"},
+			"background": yesNo("Start it as a job and return at once, as for a server"),
 		}, "command"),
 	},
 	jobTool,
@@ -61,7 +79,7 @@ var mcpTools = append([]mcpTool{
 	{
 		Name:        "write_file",
 		Description: "Make a file, with its directories, or replace all of it.",
-		InputSchema: strictObj(map[string]any{"path": str("File path"), "content": str("Full file content")}, "path", "content"),
+		InputSchema: strictObj(map[string]any{"path": str(""), "content": str("")}, "path", "content"),
 	},
 	editFileTool,
 	{
@@ -72,15 +90,15 @@ var mcpTools = append([]mcpTool{
 	},
 	{
 		Name:        "get_preview_url",
-		Description: "Public URL for an HTTP server listening on a port in the sandbox.",
-		InputSchema: strictObj(map[string]any{"port": integer("Port in the sandbox")}, "port"),
+		Description: "Public URL of an HTTP server on a port of the sandbox.",
+		InputSchema: strictObj(map[string]any{"port": integer("")}, "port"),
 		Annotations: map[string]bool{"readOnlyHint": true},
 	},
 }, slices.Concat(desktopTools, accessTools)...)
 
 // mcpHowTo is in the instructions of both URLs.
-const mcpHowTo = "Files and background processes stay between calls; the cwd and variables of a command do not. " +
-	"Answers are cut to fit: search with exec (grep, sed -n) rather than reading everything. Network access may be limited and no tool changes it: when exec says that Safepit blocked a host, ask a human with request_access."
+const mcpHowTo = "Files and jobs stay between calls. An answer has at most 10,000 bytes of text: search with exec (grep, sed -n) rather than reading everything. " +
+	"The network may be limited and no tool changes that: when exec says that Safepit blocked a host, ask a human with request_access."
 
 // handleMCP serves /mcp/{id}: the tools of one sandbox.
 func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {

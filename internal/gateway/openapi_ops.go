@@ -131,8 +131,8 @@ var apiOps = []apiOp{
 	},
 	{
 		route: "GET /v1/templates", id: "listTemplates", summary: "List what a sandbox can start from",
-		answers: []apiAnswer{{status: http.StatusOK, about: "The templates of this server. One whose image is not installed on a node fails when a sandbox is created from it", body: []proto.TemplateInfo{},
-			example: `[{"id":"base","description":"Minimal Debian 12 with curl, git and bash.","vcpus":1,"memory_mib":512,"disk_mib":4096,"default":true}]`}},
+		answers: []apiAnswer{{status: http.StatusOK, about: "The templates of this server. No sandbox can be created from one with installed: false", body: []proto.TemplateInfo{},
+			example: `[{"id":"base","description":"Minimal Debian 12 with curl, git and bash.","vcpus":1,"memory_mib":512,"disk_mib":4096,"default":true,"installed":true}]`}},
 	},
 	{
 		route: "GET /healthz", id: "getHealth", summary: "Whether the server runs", open: true,
@@ -516,6 +516,7 @@ var fieldDocs = map[string]object{
 	"Rebuild.state":                    about("running, done or failed"),
 	"Snapshot.state":                   about("creating, ready or error"),
 	"TemplateInfo.default":             about("A sandbox made without a template starts from this one"),
+	"TemplateInfo.installed":           about("Whether a node has its files. Not there: the nodes don't say"),
 	"Me.limits":                        about("Not there: the key has none"),
 	"Me.sandboxes":                     about("How many live ones the key sees"),
 	"KeyPolicy.egress":                 about("The most that a sandbox may reach, and what it gets when the request has no egress"),

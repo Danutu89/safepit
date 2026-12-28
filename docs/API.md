@@ -132,10 +132,10 @@ What an agent can ask before it starts:
 `GET /v1/templates` returns a list, sorted by `id`. The sizes are what a sandbox gets when the request names none, and `default` marks the template of a request without one. Custom templates have no `description`:
 
 ```json
-[{"id": "base", "description": "Minimal Debian 12 with curl, git and bash.", "vcpus": 1, "memory_mib": 512, "disk_mib": 4096, "default": true}]
+[{"id": "base", "description": "Minimal Debian 12 with curl, git and bash.", "vcpus": 1, "memory_mib": 512, "disk_mib": 4096, "default": true, "installed": true}]
 ```
 
-The server can't see which images its nodes have: a listed template that is not installed on the node makes the create fail.
+`installed` says whether a node has the files of the template: `true` when at least one ready node has them, `false` when every ready node answered and none does. It is missing when that isn't known: a node didn't answer within 2 seconds, is older than this field, or uses the `local` runtime, which needs no files. With several nodes, a create can still land on one without the template and fail.
 
 `GET /v1/me`:
 
@@ -820,11 +820,11 @@ An agent that forgets its `sandbox_id` can recover it with `list_sandboxes`. Set
 
 Notes on tool output:
 
-- One answer has at most 30,000 bytes of output or file. Of a longer output `exec` shows the beginning and the end of each stream, says `output truncated`, and marks the place with `[... N bytes left out here ...]`. The guest itself keeps 8 MiB of each stream, also its beginning and its end.
+- One answer of `exec`, `job`, `read_file` or `list_files` has at most 10,000 bytes of output or file, because a model pays for it again with every step after it. Of a longer output `exec` shows the beginning (30%) and the end (70%) of each stream, says `output truncated` and how to get the rest, and marks the place with `[... N bytes left out here ...]`. After a plain `cat FILE` it names the `offset` where `read_file` goes on. The guest itself keeps 8 MiB of each stream, also its beginning and its end.
 - `exec` waits `wait_ms` for the end of a command: 45000 by default, 50000 at most, because some clients give up on a call after 60 seconds. A command that is still running then goes on as a job, with all its output from the start in its log. `timeout_ms` still ends it; without one, a job has no limit. A guest-agent older than this waits for the end instead.
-- `job` with `logs` or `wait` shows the end of the output, or from byte `offset` on, and says at which `offset` to go on. `wait` returns when the job ends or after `wait_ms`. `kill` ends a job with all it started.
+- `job` with `logs` or `wait` shows the output from byte `offset` on, or its beginning and its end, and says at which `offset` to go on. `wait` returns when the job ends or after `wait_ms`. `logs` answers at once; with `wait_ms` it waits until there is output after `offset` (without one, until there is any) or the job ends. `kill` ends a job with all it started.
 - `isError: true` means that a command could not start, timed out or could not be reached, or that the arguments were wrong. A command that exits with something else than 0, as `grep` that finds nothing, is a normal result.
-- `read_file` refuses binary files and says their size. `edit_file` wants `old_string` in the file exactly once, unless `replace_all` is set, and changes no other byte, nor the mode or the owner. It takes files up to 8 MiB.
+- `read_file` stops at a whole line and gives the next `offset`. Of a line that is longer than an answer it shows the beginning, and the command that reads on. It refuses binary files and says their size. `edit_file` wants `old_string` in the file exactly once, unless `replace_all` is set, and changes no other byte, nor the mode or the owner. It takes files up to 8 MiB.
 - `list_files` formats each line as `f|d size path`.
 - The `desktop_*` tools start the desktop if it isn't running. No tool makes or revokes [links to it](#links-to-a-desktop).
 - `exec` says `killed: the sandbox ran out of memory` when the kernel killed the command for that.

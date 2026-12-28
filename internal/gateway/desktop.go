@@ -46,60 +46,52 @@ func (s *Server) guestDesktop(op string) http.HandlerFunc {
 
 // ---- MCP ----
 
-func integer(desc string) map[string]any {
-	return map[string]any{"type": "integer", "description": desc}
-}
-
-func choice(desc string, of ...string) map[string]any {
-	return map[string]any{"type": "string", "enum": of, "description": desc}
-}
-
 // desktopTools act on the desktop as somebody in front of it would. Like exec
 // they reach only what the sandbox may: there is none for the links that show
 // the desktop to others.
 var desktopTools = []mcpTool{
 	{
 		Name: "desktop_screenshot",
-		Description: "See the desktop of the sandbox, as a PNG. The other desktop tools use the pixels of this picture. " +
-			"Only sandboxes from a template with a desktop (desktop, t3os) have one; it starts at the first call of any desktop tool.",
+		Description: "PNG of the desktop; the other desktop tools use its pixels. " +
+			"Only the templates desktop and t3os have one. The first call of a desktop tool starts it.",
 		InputSchema: strictObj(map[string]any{}),
 		Annotations: map[string]bool{"readOnlyHint": true},
 	},
 	{
 		Name:        "desktop_click",
-		Description: "Move the mouse to x, y on the desktop and click.",
+		Description: "Click at x, y.",
 		InputSchema: strictObj(map[string]any{
-			"x": integer("Pixels from the left"), "y": integer("Pixels from the top"),
+			"x": integer(""), "y": integer(""),
 			"button": choice("Default: left", "left", "right", "middle"),
-			"double": map[string]any{"type": "boolean", "description": "Double click"},
+			"double": yesNo(""),
 		}, "x", "y"),
 	},
 	{
 		Name:        "desktop_type",
-		Description: "Type text into the window that has the focus, any characters. A line break is the Enter key, so it can send a form.",
-		InputSchema: strictObj(map[string]any{"text": str("Text to type, at most 5000 characters")}, "text"),
+		Description: "Type text into the focused window. A line break is the Enter key, so it can send a form.",
+		InputSchema: strictObj(map[string]any{"text": str("At most 5000 characters")}, "text"),
 	},
 	{
 		Name:        "desktop_press",
-		Description: `Press keys together, for example ["ctrl", "l"] or ["enter"].`,
+		Description: `Press keys together, for example ["ctrl", "l"].`,
 		InputSchema: strictObj(map[string]any{"keys": map[string]any{
 			"type": "array", "items": map[string]any{"type": "string"}, "minItems": 1, "maxItems": 8,
-			"description": "Each is one character or a name: ctrl, shift, alt, super, enter, tab, escape, backspace, delete, up, pagedown, f5",
+			"description": "Characters or names: ctrl, shift, alt, super, enter, tab, escape, backspace, delete, up, pagedown, f5",
 		}}, "keys"),
 	},
 	{
 		Name:        "desktop_scroll",
 		Description: "Turn the mouse wheel, at x, y if given.",
 		InputSchema: strictObj(map[string]any{
-			"direction": choice("Where to", "up", "down", "left", "right"),
-			"amount":    integer("Steps of the wheel, 1 to 100 (default: 3)"),
-			"x":         integer("Pixels from the left"), "y": integer("Pixels from the top"),
+			"direction": choice("", "up", "down", "left", "right"),
+			"amount":    integer("Steps, 1 to 100 (default: 3)"),
+			"x":         integer(""), "y": integer(""),
 		}, "direction"),
 	},
 	{
 		Name:        "desktop_open",
-		Description: "Open a web page in the browser on the desktop. It returns before the page has loaded.",
-		InputSchema: strictObj(map[string]any{"url": str("An http or https URL")}, "url"),
+		Description: "Open a web page in the desktop's browser. Returns before it has loaded.",
+		InputSchema: strictObj(map[string]any{"url": str("http or https")}, "url"),
 	},
 }
 

@@ -51,27 +51,9 @@ func (s *Server) hinted(ctx context.Context, msg string) string {
 	switch {
 	case msg == sandboxNotFound:
 		return msg + "; list_sandboxes shows those there are"
-	case strings.HasPrefix(msg, "unknown template "):
-		if names := s.templateNames(ctx); names != "" {
-			return msg + "; there are: " + names
-		}
+	case strings.HasPrefix(msg, "unknown template "),
+		strings.Contains(msg, "template ") && strings.HasSuffix(msg, " is not installed on the node"):
+		return msg + s.templatesHint(ctx)
 	}
 	return msg
-}
-
-// templateNames are those that create_sandbox takes, or "" if they aren't known.
-func (s *Server) templateNames(ctx context.Context) string {
-	list, err := s.templateList(ctx)
-	if err != nil {
-		return ""
-	}
-	var names []string
-	for _, t := range list {
-		name := oneLine(t.ID)
-		if t.Default {
-			name += " (default)"
-		}
-		names = append(names, name)
-	}
-	return strings.Join(names, ", ")
 }

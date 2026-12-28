@@ -6,14 +6,12 @@ import (
 	_ "embed"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
 
 	"github.com/Danutu89/safepit/internal/proto"
-	"github.com/Danutu89/safepit/internal/store"
 )
 
 //go:embed llms.txt
@@ -34,7 +32,7 @@ type llmsPage struct {
 func (s *Server) handleLLMs(w http.ResponseWriter, r *http.Request) {
 	text, err := s.llms.get(r.Context(), s)
 	if err != nil {
-		s.writeErr(w, r, s.storeErr(err))
+		s.writeErr(w, r, err)
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -49,7 +47,7 @@ func (p *llmsPage) get(ctx context.Context, s *Server) (string, error) {
 		// Not with the reader's context: others wait for the same answer.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		list, err := s.cfg.Store.ListTemplates(ctx)
+		list, err := s.templateList(ctx)
 		if err != nil {
 			return "", err
 		}
@@ -58,16 +56,18 @@ func (p *llmsPage) get(ctx context.Context, s *Server) (string, error) {
 	return p.text, nil
 }
 
-func (s *Server) llmsFor(list []store.Template) string {
-	slices.SortFunc(list, func(a, b store.Template) int { return cmp.Compare(a.ID, b.ID) })
+func (s *Server) llmsFor(list []proto.TemplateInfo) string {
 	var lines []string
 	for _, t := range list {
-		line := fmt.Sprintf("- `%s`: %d vCPU, %d MiB of memory", oneLine(t.ID), cmp.Or(t.VCPUs, proto.DefaultVCPUs), cmp.Or(t.MemoryMiB, proto.DefaultMemoryMiB))
+		line := fmt.Sprintf("- `%s`: %d vCPU, %d MiB of memory", oneLine(t.ID), t.VCPUs, t.MemoryMiB)
 		if d := templateDiskMiB[t.ID]; d > 0 {
 			line += fmt.Sprintf(", %d MiB of disk", d)
 		}
-		if t.ID == s.cfg.DefaultTemplate {
+		if t.Default {
 			line += " (default)"
+		}
+		if notInstalled(t) {
+			line += " (not installed)"
 		}
 		lines = append(lines, line)
 	}

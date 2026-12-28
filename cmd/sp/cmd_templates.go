@@ -52,6 +52,9 @@ func cmdTemplates(args []string) error {
 		if t.Default {
 			about = strings.TrimSpace(about + " (default)")
 		}
+		if t.Installed != nil && !*t.Installed {
+			about = strings.TrimSpace(about + " (not installed)")
+		}
 		fmt.Fprintf(tw, "%s\t%d\t%d MiB\t%s\t%s\n", sanitizeCell(t.ID), t.VCPUs, t.MemoryMiB, disk, sanitizeCell(about))
 	}
 	return tw.Flush()
@@ -73,15 +76,17 @@ func nameTemplates(ctx context.Context, base string, c *client.Client, err error
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	list, lerr := c.ListTemplates(ctx)
+	list, _ := c.ListTemplates(ctx) // without it, the page has them
 	more := *ae
-	if lerr != nil || len(list) == 0 {
-		more.Message += "; the server's templates are in " + base + "/llms.txt"
-		return &more
-	}
 	var names []string
 	for _, t := range list {
-		names = append(names, t.ID)
+		if t.Installed == nil || *t.Installed {
+			names = append(names, t.ID)
+		}
+	}
+	if len(names) == 0 {
+		more.Message += "; the server's templates are in " + base + "/llms.txt"
+		return &more
 	}
 	if !slices.ContainsFunc(names, func(n string) bool { return !strings.Contains(ae.Message, n) }) {
 		return err // the server has said it

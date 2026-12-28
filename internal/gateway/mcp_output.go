@@ -18,8 +18,9 @@ import (
 // What a tool answers goes into the context of a model, which pays for it again
 // with every step after it.
 const (
-	// mcpMaxText is the most bytes of output or file that one answer has.
-	mcpMaxText = 30_000
+	// mcpMaxText is the most bytes of output or file that one answer has. The
+	// tools of the SDKs have the same limit (sdk/testdata/tools.json).
+	mcpMaxText = 10_000
 	// How long exec and job wait, unless they are asked to; and the most that
 	// they do. Some clients give up on a call after 60 s.
 	mcpWaitMs    = 45_000
@@ -106,11 +107,11 @@ func execText(a toolArgs, res proto.ExecResult) (string, bool) {
 	switch {
 	case res.Truncated && !guestCut.MatchString(res.Stdout) && !guestCut.MatchString(res.Stderr):
 		// From an older guest-agent, which kept the beginning.
-		b.WriteString("output truncated: its end is lost; send the output to a file (command > /tmp/out 2>&1) to read it with read_file or grep\n")
+		b.WriteString("output truncated: its end is lost; " + restOf(a, res.Stdout) + "\n")
 	case cut && res.Running:
-		b.WriteString("output truncated: the beginning and the end are below; job with action=logs and offset=0 reads all of it\n")
+		fmt.Fprintf(&b, "output truncated: the beginning and the end are below; job with action=logs and offset=%d goes on from the gap\n", logGap(res))
 	case cut || res.Truncated:
-		b.WriteString("output truncated: the beginning and the end are below; for the rest send the output to a file (command > /tmp/out 2>&1) and use read_file or grep on it\n")
+		b.WriteString("output truncated: the beginning and the end are below; " + restOf(a, headOf(res)) + "\n")
 	}
 	if stdout != "" {
 		b.WriteString("--- stdout ---\n" + stdout)
@@ -147,23 +148,60 @@ func clipBoth(stdout, stderr string) (string, string, bool) {
 	if len(stdout)+len(stderr) <= mcpMaxText {
 		return stdout, stderr, false
 	}
-	half := mcpMaxText / 2
-	return clip(stdout, max(half, mcpMaxText-len(stderr))), clip(stderr, max(half, mcpMaxText-len(stdout))), true
+	return clip(stdout, roomBeside(stderr)), clip(stderr, roomBeside(stdout)), true
+}
+
+// roomBeside is how much of the other stream an answer has next to this one.
+func roomBeside(other string) int { return max(mcpMaxText/2, mcpMaxText-len(other)) }
+
+// headOf is what an answer shows of stdout before the gap.
+func headOf(res proto.ExecResult) string {
+	head := res.Stdout[:headLen(res.Stdout, roomBeside(res.Stderr))]
+	if m := guestCut.FindStringIndex(head); m != nil {
+		head = head[:m[0]]
+	}
+	return head
+}
+
+// logGap is an offset in the log of a command that still runs, from which on is
+// all that its answer left out. The log has stdout and stderr as they came, and
+// a byte that isn't UTF-8 is longer in res, so it may be a bit before the gap.
+func logGap(res proto.ExecResult) int {
+	at := math.MaxInt
+	for _, s := range [][2]string{{res.Stdout, res.Stderr}, {res.Stderr, res.Stdout}} {
+		if room := roomBeside(s[1]); len(s[0]) > room {
+			head := s[0][:headLen(s[0], room)]
+			at = min(at, len(head)-2*strings.Count(head, "\ufffd"))
+		}
+	}
+	return at
 }
 
 // clip keeps the beginning and the end of a text that is longer than limit,
-// whole characters, and says in between how much is missing.
+// whole characters, and says in between how much is missing. The end has more
+// room: what went wrong stands there.
 func clip(text string, limit int) string {
 	if len(text) <= limit {
 		return text
 	}
-	head, tail := text[:cutBefore(text, limit/2)], text[cutAfter(text, len(text)-(limit-limit/2)):]
+	head, tail := text[:headLen(text, limit)], text[cutAfter(text, len(text)-(limit-headRoom(limit))):]
 	left := int64(len(text) - len(head) - len(tail))
 	if m := guestCut.FindStringSubmatchIndex(text); m != nil && m[0] >= len(head) && m[1] <= len(text)-len(tail) {
 		n, _ := strconv.ParseInt(text[m[2]:m[3]], 10, 64)
 		left += n - int64(m[1]-m[0])
 	}
 	return fmt.Sprintf("%s\n[... %d bytes left out here ...]\n%s", head, left, tail)
+}
+
+// headRoom is how much of limit goes to the beginning.
+func headRoom(limit int) int { return limit * 3 / 10 }
+
+// headLen is how much clip keeps of the beginning of text.
+func headLen(text string, limit int) int {
+	if len(text) <= limit {
+		return len(text)
+	}
+	return cutBefore(text, headRoom(limit))
 }
 
 // cutBefore is the last place up to at where text can be cut between two characters.

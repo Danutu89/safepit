@@ -21,12 +21,12 @@ import (
 
 var accessTools = []mcpTool{{
 	Name: "request_access",
-	Description: "Ask a human to let this sandbox reach more hosts, after Safepit's egress policy blocked them (exec says \"Safepit blocked: ...\"). " +
-		"It changes nothing by itself: it returns the request and its state. Ask your user to run `sp access approve <id>`, " +
-		"then call request_access again with the same hosts to see whether it was approved, denied or is still pending.",
+	Description: "Ask a human to let this sandbox reach hosts that exec says Safepit blocked. " +
+		"Returns the request and its state. Ask your user to run `sp access approve ID`, " +
+		"then call it again with the same hosts to see the answer.",
 	InputSchema: strictObj(map[string]any{
-		"hosts":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Host names, as exec reported them (e.g. pypi.org)"},
-		"reason": str("Why the task needs them, in one sentence, for the human who decides"),
+		"hosts":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "As exec names them, e.g. pypi.org"},
+		"reason": str("Why, for the human who decides"),
 	}, "hosts"),
 	Annotations: map[string]bool{"destructiveHint": false},
 }}

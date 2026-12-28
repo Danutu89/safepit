@@ -20,13 +20,13 @@ import (
 
 var jobTool = mcpTool{
 	Name: "job",
-	Description: "Follow what exec left running: list the jobs, show the output of one, wait for its end, or kill it with all it started. " +
-		"Shows the end of the output, or what comes after offset.",
+	Description: "Follow what exec left running: list the jobs, show the output of one (logs), wait for its end, or kill it with all it started. " +
+		"Output is from byte offset on, or the beginning and the end.",
 	InputSchema: strictObj(map[string]any{
-		"action":  choice("What to do", "list", "logs", "wait", "kill"),
-		"job":     integer("Its number, from exec or list"),
-		"offset":  integer("Byte of the output to go on from"),
-		"wait_ms": integer("As in exec"),
+		"action":  choice("", "list", "logs", "wait", "kill"),
+		"job":     integer("From exec or list"),
+		"offset":  integer(""),
+		"wait_ms": integer("As in exec; with logs, wait for output after offset (default 0)"),
 	}, "action"),
 }
 
@@ -65,12 +65,14 @@ func (s *Server) jobTool(ctx context.Context, nc *nodeConn, gc *guest.Client, a 
 	if !ok {
 		return fmt.Sprintf("there is no job %d. %s", a.Job, jobList(list)), true
 	}
-	if a.Action == "logs" {
-		return jobOutput(ctx, nc, gc, p, a.Offset)
-	}
 	until := time.Duration(wait) * time.Millisecond
 	was := p.Running
-	if a.Action == "kill" {
+	switch a.Action {
+	case "logs":
+		if a.WaitMs == nil {
+			until = 0
+		}
+	case "kill":
 		// Also one that ended: something it started may still run.
 		if err := gc.Kill(ctx, p.PID); err != nil {
 			return guestErr(ctx, nc, err), true
@@ -84,6 +86,15 @@ func (s *Server) jobTool(ctx context.Context, nc *nodeConn, gc *guest.Client, a 
 		if left <= 0 {
 			break
 		}
+		if a.Action == "logs" {
+			_, _, end, err := gc.ProcLog(ctx, p.PID, math.MaxInt64, 0)
+			if err != nil {
+				return jobLogErr(ctx, nc, p, err)
+			}
+			if a.Offset == nil && end > 0 || a.Offset != nil && end > *a.Offset {
+				break
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return "the wait was cancelled", true
@@ -96,7 +107,7 @@ func (s *Server) jobTool(ctx context.Context, nc *nodeConn, gc *guest.Client, a 
 			return fmt.Sprintf("job %d is gone", a.Job), true
 		}
 	}
-	if a.Action == "wait" {
+	if a.Action == "wait" || a.Action == "logs" {
 		return jobOutput(ctx, nc, gc, p, a.Offset)
 	}
 	switch {
@@ -154,28 +165,31 @@ func jobList(list []proto.Process) string {
 }
 
 // jobOutput shows the state of a job and a part of what it printed: from offset
-// on, or the end.
+// on, or the beginning and the end.
 func jobOutput(ctx context.Context, nc *nodeConn, gc *guest.Client, p proto.Process, offset *int64) (string, bool) {
-	at, tail := int64(0), offset == nil
-	if tail {
-		_, _, end, err := gc.ProcLog(ctx, p.PID, math.MaxInt64, 0)
-		if err != nil {
-			return jobLogErr(ctx, nc, p, err)
-		}
-		at = max(0, end-mcpMaxText)
-	} else {
+	at := int64(0)
+	if offset != nil {
 		at = *offset
 	}
 	part, from, end, err := gc.ProcLog(ctx, p.PID, at, mcpMaxText)
 	if err != nil {
 		return jobLogErr(ctx, nc, p, err)
 	}
-	text := string(part)
-	if tail && from > 0 {
-		skip := cutAfter(text, 0)
-		text, from = text[skip:], from+int64(skip)
+	text, next := string(part), from+int64(len(part))
+	gap := int64(0) // where what is left out begins, or 0
+	if offset == nil && next < end {
+		text = text[:cutBefore(text, headRoom(mcpMaxText))]
+		gap = from + int64(len(text))
+		room := mcpMaxText - headRoom(mcpMaxText)
+		part, from, _, err = gc.ProcLog(ctx, p.PID, end-int64(room), room)
+		if err != nil {
+			return jobLogErr(ctx, nc, p, err)
+		}
+		tail := string(part)
+		skip := cutAfter(tail, 0)
+		text += fmt.Sprintf("\n[... %d bytes left out here; offset=%d goes on from them ...]\n", from+int64(skip)-gap, gap) + tail[skip:]
+		next = from + int64(len(part))
 	}
-	next := from + int64(len(text))
 	if next < end || p.Running { // the rest of a character may come with the next part
 		if cut := wholeRunes(text); cut > 0 {
 			next -= int64(len(text) - cut)
@@ -190,7 +204,12 @@ func jobOutput(ctx context.Context, nc *nodeConn, gc *guest.Client, p proto.Proc
 	case text == "" && offset != nil:
 		fmt.Fprintf(&b, "nothing new: the output ends at byte %d\n", end)
 	default:
-		fmt.Fprintf(&b, "--- output, bytes %d to %d of %d ---\n%s", from, next, end, strings.ToValidUTF8(text, "\ufffd"))
+		if gap > 0 {
+			fmt.Fprintf(&b, "--- output of %d bytes ---\n", end)
+		} else {
+			fmt.Fprintf(&b, "--- output, bytes %d to %d of %d ---\n", from, next, end)
+		}
+		b.WriteString(strings.ToValidUTF8(text, "\ufffd"))
 		if !strings.HasSuffix(text, "\n") {
 			b.WriteString("\n")
 		}
@@ -199,9 +218,6 @@ func jobOutput(ctx context.Context, nc *nodeConn, gc *guest.Client, p proto.Proc
 			fmt.Fprintf(&b, "[there is more: go on with offset=%d]\n", next)
 		case p.Running:
 			fmt.Fprintf(&b, "[what comes next starts at offset=%d]\n", next)
-		}
-		if tail && from > 0 {
-			b.WriteString("[this is only the end: offset=0 reads from the beginning]\n")
 		}
 	}
 	return b.String(), false

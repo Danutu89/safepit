@@ -24,10 +24,10 @@ var editFileTool = mcpTool{
 	Name:        "edit_file",
 	Description: "Replace text in a file. old_string must match exactly, and only once unless replace_all is set.",
 	InputSchema: strictObj(map[string]any{
-		"path":        str("File path"),
-		"old_string":  str("Text to replace"),
-		"new_string":  str("What takes its place"),
-		"replace_all": map[string]any{"type": "boolean"},
+		"path":        str(""),
+		"old_string":  str(""),
+		"new_string":  str(""),
+		"replace_all": yesNo(""),
 	}, "path", "old_string", "new_string"),
 }
 
@@ -63,7 +63,7 @@ func (s *Server) readFileTool(ctx context.Context, nc *nodeConn, gc *guest.Clien
 	if w.binary {
 		return fmt.Sprintf("%s is a binary file (%s), so its content isn't shown; use exec to look into it, for example with file, strings or xxd", path, sizeText(size)), true
 	}
-	return w.show(path, from)
+	return w.show(path, from, a.Limit != nil)
 }
 
 // window is some of the lines of a file.
@@ -73,6 +73,7 @@ type window struct {
 	lines  int // of the whole file
 	size   int64
 	binary bool // then the rest says nothing
+	full   bool // there were more lines to show, but no room
 	// cut is how long the only line in text is, if it isn't there whole.
 	cut int64
 }
@@ -94,7 +95,6 @@ func readWindow(f io.Reader, from, lines, limit int) (window, error) {
 	line := 1          // the one being read
 	begun := 0         // where it begins in w.text
 	length := int64(0) // of it so far
-	full := false      // nothing more fits
 	w.last = from - 1
 	for {
 		piece, err := r.ReadSlice('\n')
@@ -106,11 +106,11 @@ func readWindow(f io.Reader, from, lines, limit int) (window, error) {
 			w.lines, begun = line, len(w.text)
 		}
 		length += int64(len(piece))
-		if len(piece) > 0 && line >= from && line-from < lines && !full {
+		if len(piece) > 0 && line >= from && line-from < lines && !w.full {
 			w.last = line
 			if room := limit - len(w.text); len(piece) <= room {
 				w.text = append(w.text, piece...)
-			} else if full = true; begun == 0 { // one line is more than fits
+			} else if w.full = true; begun == 0 { // one line is more than fits
 				w.text = append(w.text, piece[:room]...)
 				w.cut = -1
 			} else {
@@ -130,8 +130,8 @@ func readWindow(f io.Reader, from, lines, limit int) (window, error) {
 }
 
 // show is the answer of read_file: the text and, when it isn't the whole file,
-// what it is and how to go on.
-func (w window) show(path string, from int) (string, bool) {
+// what it is and how to go on. asked is whether the caller said how many lines.
+func (w window) show(path string, from int, asked bool) (string, bool) {
 	if w.lines == 0 {
 		return "[" + path + " is empty]", false
 	}
@@ -145,12 +145,17 @@ func (w window) show(path string, from int) (string, bool) {
 	var notes []string
 	switch {
 	case w.cut > 0:
-		notes = append(notes, fmt.Sprintf("line %d of %d is %d bytes long and only its beginning is here; exec can cut out the rest, for example with cut -c", w.last, w.lines, w.cut))
+		notes = append(notes, fmt.Sprintf("line %d of %d is %d bytes long, and only its first %d are here; read on with exec: sed -n %dp %s | tail -c +%d | head -c %d",
+			w.last, w.lines, w.cut, len(text), w.last, shellPath(path), len(text)+1, mcpMaxText))
 	case from > 1 || w.last < w.lines:
 		notes = append(notes, fmt.Sprintf("lines %d-%d of %d, %s in all", from, w.last, w.lines, sizeText(w.size)))
 	}
 	if w.last < w.lines {
-		notes = append(notes, fmt.Sprintf("go on with offset=%d", w.last+1))
+		next := fmt.Sprintf("go on with offset=%d", w.last+1)
+		if w.cut == 0 && (w.full || !asked) {
+			next += ", or find a line with grep -n"
+		}
+		notes = append(notes, next)
 	}
 	if !utf8.ValidString(text) {
 		text = strings.ToValidUTF8(text, "\ufffd")

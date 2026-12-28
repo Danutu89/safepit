@@ -1668,6 +1668,12 @@ func (n *Node) Handler() http.Handler {
 		if ready, ok := n.ReadyVMs(); ok {
 			info["ready_vms"] = ready
 		}
+		// A runtime that needs no files for its templates doesn't have it.
+		if rt, ok := n.cfg.Runtime.(interface{ Templates() ([]string, error) }); ok {
+			if names, err := rt.Templates(); err == nil {
+				info["templates"] = names
+			}
+		}
 		writeJSON(w, http.StatusOK, info)
 	})
 	mux.HandleFunc("GET /internal/v1/held", n.handleHeld)

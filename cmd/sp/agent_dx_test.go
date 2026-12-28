@@ -373,7 +373,7 @@ func TestPreview(t *testing.T) {
 	}
 }
 
-const twoTemplates = `200 [{"id":"base","vcpus":1,"memory_mib":512,"default":true},{"id":"coding-agent","description":"Claude Code and others","vcpus":2,"memory_mib":2048,"disk_mib":8192}]`
+const twoTemplates = `200 [{"id":"base","vcpus":1,"memory_mib":512,"default":true},{"id":"coding-agent","description":"Claude Code and others","vcpus":2,"memory_mib":2048,"disk_mib":8192},{"id":"docker","vcpus":2,"memory_mib":2048,"installed":false}]`
 
 func TestTemplates(t *testing.T) {
 	t.Parallel()
@@ -382,18 +382,18 @@ func TestTemplates(t *testing.T) {
 		"POST /v1/sandboxes": `400 {"error":"unknown template \"python\"","code":"bad_request"}`,
 	})
 	code, out, errOut := spProcess(t, env, "templates")
-	for _, want := range []string{"base", "(default)", "coding-agent", "Claude Code and others", "2048 MiB", "8192 MiB"} {
+	for _, want := range []string{"base", "(default)", "coding-agent", "Claude Code and others", "2048 MiB", "8192 MiB", "  (not installed)"} {
 		if code != 0 || !strings.Contains(out, want) {
 			t.Errorf("exit %d, no %q in %q %s", code, want, out, errOut)
 		}
 	}
 	code, out, _ = spProcess(t, env, "templates", "--json")
 	var list []struct{ ID string }
-	if err := json.Unmarshal([]byte(out), &list); err != nil || code != 0 || len(list) != 2 || list[1].ID != "coding-agent" {
+	if err := json.Unmarshal([]byte(out), &list); err != nil || code != 0 || len(list) != 3 || list[1].ID != "coding-agent" {
 		t.Errorf("--json: exit %d, %v, %s", code, err, out)
 	}
 	for _, cmd := range []string{"create", "code"} {
-		if code, _, errOut := spProcess(t, env, cmd, "--template", "python"); code != 1 || !strings.Contains(errOut, `"python"`) || !strings.Contains(errOut, "base, coding-agent") {
+		if code, _, errOut := spProcess(t, env, cmd, "--template", "python"); code != 1 || !strings.Contains(errOut, `"python"`) || !strings.Contains(errOut, "base, coding-agent") || strings.Contains(errOut, "docker") {
 			t.Errorf("%s: exit %d, %s", cmd, code, errOut)
 		}
 	}

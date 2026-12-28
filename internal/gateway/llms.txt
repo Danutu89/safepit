@@ -32,7 +32,7 @@ Every call but this page, `GET /openapi.json` and `GET /healthz` needs `Authoriz
 
 ## With MCP
 
-`{{URL}}/mcp` is a Streamable HTTP server with the same key: `create_sandbox`, `list_sandboxes`, `fork_sandbox`, `stop_sandbox`, `exec`, `job`, `read_file`, `write_file`, `edit_file`, `list_files`, `get_preview_url`, `request_access`. A command that `exec` doesn't see the end of goes on as a job, for `job`.
+`{{URL}}/mcp` is a Streamable HTTP server with the same key: `create_sandbox`, `list_sandboxes`, `fork_sandbox`, `stop_sandbox`, `exec`, `job`, `read_file`, `write_file`, `edit_file`, `list_files`, `get_preview_url`, `request_access`. A command that `exec` doesn't see the end of goes on as a job, for `job`. One answer has at most 10,000 bytes of output or file, and says how to get the rest.
 
 ## Good to know
 
@@ -45,4 +45,4 @@ Every call but this page, `GET /openapi.json` and `GET /healthz` needs `Authoriz
 
 {{TEMPLATES}}
 
-A template whose image is not installed on a node fails when a sandbox is created from it.
+No sandbox can be created from a template that is marked as not installed.

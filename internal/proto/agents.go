@@ -14,6 +14,9 @@ type TemplateInfo struct {
 	DiskMiB     int    `json:"disk_mib,omitempty"`
 	// Default: a sandbox made without a template starts from this one.
 	Default bool `json:"default,omitempty"`
+	// Installed is false when no node has the files of the template, so that
+	// no sandbox can be made from it. Nil when the nodes don't say.
+	Installed *bool `json:"installed,omitempty"`
 }
 
 // Me is GET /v1/me: the key of the caller, and what it may do.
