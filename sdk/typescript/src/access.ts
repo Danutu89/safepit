@@ -27,6 +27,7 @@ export function parseTemplates(data: unknown): TemplateInfo[] {
       memoryMiB: num(obj, "memory_mib"),
       diskMiB: num(obj, "disk_mib"),
       default: bool(obj, "default"),
+      installed: typeof obj["installed"] === "boolean" ? obj["installed"] : null,
     };
   });
 }

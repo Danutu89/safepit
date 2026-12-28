@@ -2,7 +2,12 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { AbortError, AuthError, Client, ConnectionError } from "../src/index.js";
 import type { SandboxTools } from "../src/index.js";
-import shared from "../../testdata/tools.json" with { type: "json" };
+import testdata from "../../testdata/tools.json" with { type: "json" };
+
+// {{x*3}} in the file stands for xxx.
+const shared = JSON.parse(
+  JSON.stringify(testdata).replace(/\{\{(.+?)\*(\d+)\}\}/g, (_, unit: string, times: string) => unit.repeat(Number(times))),
+) as typeof testdata;
 
 interface Reply {
   status: number;
@@ -77,27 +82,12 @@ for (const item of shared.cases) {
   });
 }
 
-test("a long output loses its middle, and says how much", async () => {
-  const kit = await tools(ran(`start${"x".repeat(50_000)}end`));
-  const { text } = await kit.run("exec", { command: "x" });
-  expect(text.length).toBeLessThan(30_400);
-  expect(text).toContain("output truncated: the beginning and the end are below");
-  expect(text).toContain("\n[... 20008 characters left out here ...]\n");
-  expect(text).toContain("--- stdout ---\nstartx");
-  expect(text.endsWith("xend\n")).toBe(true);
-});
-
-test("the shorter stream leaves its room to the other", async () => {
-  const kit = await tools(ran("x".repeat(50_000), { stderr: "why" }));
-  const { text } = await kit.run("exec", { command: "x" });
-  expect(text).toContain("[... 20003 characters left out here ...]");
-  expect(text.endsWith("--- stderr ---\nwhy")).toBe(true);
-});
-
-test("what the server left out counts too", async () => {
-  const out = `${"x".repeat(20_000)}\n[safepit: 1000000 bytes of output left out here]\n${"y".repeat(20_000)}`;
-  const { text } = await (await tools(ran(out, { truncated: true }))).run("exec", { command: "x" });
-  expect(text).toContain("[... about 1010000 characters left out here ...]");
+test("how to get the rest of an output", async () => {
+  const stdout = "one\ntwo\nth\n[safepit: 99 bytes of output left out here]\nend\n";
+  for (const { input, text } of shared.rest) {
+    const got = await (await tools(ran(stdout, { truncated: true }))).run("exec", input);
+    expect(got.text.split("\n")[1]).toBe(`output truncated: the beginning and the end are below; ${text}`);
+  }
 });
 
 test("a cut leaves characters whole", async () => {
@@ -105,24 +95,6 @@ test("a cut leaves characters whole", async () => {
   const kit = await tools(ran(`a${wide}`), { status: 200, text: `a${wide}` });
   expect((await kit.run("exec", { command: "x" })).text).not.toMatch(/\p{Surrogate}/u);
   expect((await kit.run("read_file", { path: "f" })).text).not.toMatch(/\p{Surrogate}/u);
-});
-
-test("a long file is shown up to a whole line", async () => {
-  const line = `${"x".repeat(99)}\n`;
-  const kit = await tools({ status: 200, text: line.repeat(1000) }, { status: 200, text: "a\n".repeat(3000) });
-  const long = await kit.run("read_file", { path: "f" });
-  expect(long.text).toBe(`${line.repeat(300)}[lines 1-300 of 1000, 100 KB in all; go on with offset=301]`);
-  const many = await kit.run("read_file", { path: "f" });
-  expect(many.text).toEndWith("[lines 1-2000 of 3000, 6000 bytes in all; go on with offset=2001]");
-});
-
-test("a line that is too long is cut, and the next one can be read", async () => {
-  const kit = await tools({ status: 200, text: `${"x".repeat(40_000)}\nb\n` });
-  const { text, isError } = await kit.run("read_file", { path: "f" });
-  expect(isError).toBe(false);
-  expect(text).toBe(
-    `${"x".repeat(30_000)}\n[line 1 of 2 is 40001 characters long and only its beginning is here; exec can cut out the rest, for example with cut -c; go on with offset=2]`,
-  );
 });
 
 test("a file that is too large to edit stays as it is", async () => {

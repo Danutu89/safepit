@@ -37,10 +37,14 @@ class TemplateInfo:
     disk_mib: int
     #: A sandbox made without a template starts from this one.
     default: bool
+    #: Whether a node of the server has its files: no sandbox can be made from
+    #: it when it is False. None: not known.
+    installed: Optional[bool] = None
 
     @classmethod
     def from_json(cls, data: object) -> "TemplateInfo":
         obj = _object(data, "template")
+        installed = obj.get("installed")
         return cls(
             id=_str(obj, "id"),
             description=_str(obj, "description"),
@@ -48,6 +52,7 @@ class TemplateInfo:
             memory_mib=_int(obj, "memory_mib"),
             disk_mib=_int(obj, "disk_mib"),
             default=_bool(obj, "default"),
+            installed=installed if isinstance(installed, bool) else None,
         )
 
 

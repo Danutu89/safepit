@@ -45,13 +45,13 @@ async function sandbox(...list: [unknown, number?][]): Promise<Sandbox> {
 test("templates", async () => {
   const client = serve([
     [
-      { id: "base", description: "Minimal.", vcpus: 1, memory_mib: 512, disk_mib: 4096, default: true },
+      { id: "base", description: "Minimal.", vcpus: 1, memory_mib: 512, disk_mib: 4096, default: true, installed: false },
       { id: "mine", vcpus: 2, memory_mib: 2048 },
     ],
   ]);
   expect(await client.templates()).toEqual([
-    { id: "base", description: "Minimal.", vcpus: 1, memoryMiB: 512, diskMiB: 4096, default: true },
-    { id: "mine", description: "", vcpus: 2, memoryMiB: 2048, diskMiB: 0, default: false },
+    { id: "base", description: "Minimal.", vcpus: 1, memoryMiB: 512, diskMiB: 4096, default: true, installed: false },
+    { id: "mine", description: "", vcpus: 2, memoryMiB: 2048, diskMiB: 0, default: false, installed: null },
   ]);
   expect(requests).toEqual([{ method: "GET", path: "/v1/templates", body: undefined }]);
   await expect(serve([{ templates: [] }]).templates()).rejects.toThrow("unexpected template list response");

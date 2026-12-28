@@ -14,7 +14,7 @@ import type { ExecOptions, ExecResult, FileEntry, RequestOptions } from "./types
 
 // The same limits as the MCP server has. What a tool answers goes into the
 // context of a model, which pays for it again with every step after it.
-const MAX_TEXT = 30_000;
+const MAX_TEXT = 10_000; // bytes of UTF-8
 const FILE_LINES = 2000;
 const LIST_ENTRIES = 500;
 const MAX_EDIT_SIZE = 8 << 20;
@@ -56,22 +56,25 @@ function schema(properties: Record<string, ToolProperty>, ...required: string[])
   return { type: "object", properties, required, additionalProperties: false };
 }
 
-const text = (description: string): ToolProperty => ({ type: "string", description });
-const integer = (description: string): ToolProperty => ({ type: "integer", description });
-const yesNo = (description: string): ToolProperty => ({ type: "boolean", description });
+// An argument whose name says it all has no description.
+const property = (type: ToolProperty["type"], description?: string): ToolProperty =>
+  description === undefined ? { type } : { type, description };
+const text = (description?: string): ToolProperty => property("string", description);
+const integer = (description?: string): ToolProperty => property("integer", description);
+const yesNo = (description?: string): ToolProperty => property("boolean", description);
 
 function definitions(): ToolDefinition[] {
   return [
     {
       name: "exec",
       description:
-        "Run a shell command, as root by default. Files stay between calls; the cwd and variables of a command do not. " +
-        "A long output loses its middle. Network access may be limited.",
+        "Run a shell command, as root by default. Its cwd and variables are gone at the next call. " +
+        "Long output loses its middle. Network access may be limited.",
       inputSchema: schema(
         {
           command: text("For /bin/sh -c"),
           cwd: text("Default: the workdir"),
-          user: text("User to run as"),
+          user: text(),
           timeout_ms: integer("Kill it after this long (default 10 minutes)"),
           background: yesNo("Start it and return at once, as for a server; send its output to a file to read it"),
         },
@@ -93,7 +96,7 @@ function definitions(): ToolDefinition[] {
     {
       name: "write_file",
       description: "Make a file, with its directories, or replace all of it.",
-      inputSchema: schema({ path: text("File path"), content: text("Full file content") }, "path", "content"),
+      inputSchema: schema({ path: text(), content: text() }, "path", "content"),
     },
     {
       name: "edit_file",
@@ -101,10 +104,10 @@ function definitions(): ToolDefinition[] {
         "Replace text in a file. old_string must match exactly, and only once unless replace_all is set.",
       inputSchema: schema(
         {
-          path: text("File path"),
-          old_string: text("Text to replace"),
-          new_string: text("What takes its place"),
-          replace_all: yesNo("Replace every occurrence"),
+          path: text(),
+          old_string: text(),
+          new_string: text(),
+          replace_all: yesNo(),
         },
         "path",
         "old_string",
@@ -176,33 +179,87 @@ function sizeText(bytes: number): string {
   return `${(bytes / 1e6).toFixed(1)} MB`;
 }
 
-// cutAt moves a cut out of the middle of a character that takes two units.
-function cutAt(value: string, at: number): number {
-  const before = value.charCodeAt(at - 1);
-  return before >= 0xd800 && before <= 0xdbff ? at - 1 : at;
+const utf8 = new TextEncoder();
+
+// cutBefore is the last place up to at where UTF-8 can be cut between two
+// characters, cutAfter the first one from at on.
+function cutBefore(data: Uint8Array, at: number): number {
+  for (let i = at; i > 0 && i > at - 4; i--) {
+    if (((data[i] ?? 0) & 0xc0) !== 0x80) return i;
+  }
+  return at;
 }
+
+function cutAfter(data: Uint8Array, at: number): number {
+  for (let i = at; i < data.length && i < at + 4; i++) {
+    if (((data[i] ?? 0) & 0xc0) !== 0x80) return i;
+  }
+  return at;
+}
+
+const decode = (data: Uint8Array): string => new TextDecoder("utf-8", { ignoreBOM: true }).decode(data);
 
 // The line that the server puts where it left something out itself.
 const SERVER_CUT = /\n\[safepit: (\d+) bytes of output left out here\]\n/;
 
-// clip keeps the beginning and the end of a text that is longer than limit.
-function clip(value: string, limit: number): string {
-  if (value.length <= limit) {
-    return value;
+// clip keeps the beginning and the end of a text that is longer than limit
+// bytes. The end has more room: what went wrong stands there. head is what is
+// there before the first gap.
+function clip(value: string, limit: number): { text: string; head: string } {
+  const data = utf8.encode(value);
+  const until = (text: string): string => text.slice(0, SERVER_CUT.exec(text)?.index);
+  if (data.length <= limit) {
+    return { text: value, head: until(value) };
   }
-  const head = value.slice(0, cutAt(value, Math.floor(limit / 2)));
-  const tail = value.slice(cutAt(value, value.length - Math.ceil(limit / 2)));
-  const middle = value.slice(head.length, value.length - tail.length);
-  const cut = SERVER_CUT.exec(middle);
-  const left = cut === null ? middle.length : middle.length - cut[0].length + Number(cut[1]);
-  return `${head}\n[... ${cut === null ? "" : "about "}${left} characters left out here ...]\n${tail}`;
+  const room = Math.floor((limit * 3) / 10);
+  const from = cutBefore(data, room);
+  const to = cutAfter(data, data.length - (limit - room));
+  const cut = SERVER_CUT.exec(decode(data.subarray(from, to)));
+  const left = to - from + (cut === null ? 0 : Number(cut[1]) - cut[0].length);
+  const head = decode(data.subarray(0, from));
+  return { text: `${head}\n[... ${left} bytes left out here ...]\n${decode(data.subarray(to))}`, head: until(head) };
+}
+
+// A command that only shows files: no pipe, no other command after it, and
+// nothing that the shell replaces with an output.
+const READS_FILES = /^(?:cd[ \t]+([^\s|;&<>()$`]+)[ \t]*&&[ \t]*)?(cat|head|tail|sed|nl)[ \t]+([^|;&<>()$`\n]+)$/;
+// A path that means the same to the shell and to read_file.
+const PLAIN_PATH = /^[\w./+@%,:=][\w./+@%,:=-]*$/;
+
+// below is where file is for a command that runs in dir.
+function below(dir: string, file: string): string {
+  if (dir === "" || file.startsWith("/")) return file;
+  return file === "" ? dir : `${dir.replace(/\/+$/, "")}/${file}`;
+}
+
+// restOf says how to get what is missing from the output of a command, of which
+// head is what is there before the gap.
+function restOf(args: Arguments, head: string): string {
+  const [, cd = "", program, file = ""] = READS_FILES.exec(String(args["command"]).trim()) ?? [];
+  if (program === undefined) {
+    return "for the rest print less (grep, tail), or send it to a file (command > /tmp/out 2>&1) and use read_file";
+  }
+  const path = below(below(String(args["cwd"] ?? ""), cd), file);
+  const plain = [path, file, cd || "."].every((item) => PLAIN_PATH.test(item));
+  // A user's commands start in their home, read_file in the workdir.
+  if (program === "cat" && plain && ((args["user"] ?? "") === "" || path.startsWith("/"))) {
+    return `read_file with path=${path} and offset=${head.split("\n").length} goes on from the gap, and grep -n finds a line`;
+  }
+  return "it comes from a file: read_file with offset and limit shows any part of it, and grep -n finds a line";
+}
+
+// shellPath is a path as an argument in a command.
+function shellPath(path: string): string {
+  const file = path.startsWith("-") ? `./${path}` : path;
+  return PLAIN_PATH.test(file) ? file : `'${file.replaceAll("'", "'\\''")}'`;
 }
 
 // What the server says of a command that exited with 0, while something that it
 // started went on and held its output.
 const LEFT_BEHIND = "exec: WaitDelay expired before I/O complete";
 
-function execResult(background: boolean, res: ExecResult): ToolResult {
+function execResult(args: Arguments, res: ExecResult): ToolResult {
+  const background = args["background"] === true;
   const error = res.error ?? "";
   const leftBehind = error === LEFT_BEHIND;
   // The server says that a command never ran only with the reason, where one
@@ -236,17 +293,15 @@ function execResult(background: boolean, res: ExecResult): ToolResult {
     out += `error: ${error}\n`;
   }
   // The shorter stream leaves the room that it doesn't need to the other.
-  const whole = res.stdout.length + res.stderr.length <= MAX_TEXT;
-  const room = (other: string): number => (whole ? MAX_TEXT : Math.max(MAX_TEXT / 2, MAX_TEXT - other.length));
-  const stdout = clip(res.stdout, room(res.stderr));
-  const stderr = clip(res.stderr, room(res.stdout));
+  const [outSize, errSize] = [utf8.encode(res.stdout).length, utf8.encode(res.stderr).length];
+  const room = (other: number): number => Math.max(MAX_TEXT / 2, MAX_TEXT - other);
+  const { text: stdout, head } = clip(res.stdout, room(errSize));
+  const { text: stderr } = clip(res.stderr, room(outSize));
   if (res.truncated && !SERVER_CUT.test(res.stdout) && !SERVER_CUT.test(res.stderr)) {
     // From an older server, which kept the beginning.
-    out +=
-      "output truncated: its end is lost; send the output to a file (command > /tmp/out 2>&1) to read it with read_file or grep\n";
-  } else if (!whole || res.truncated) {
-    out +=
-      "output truncated: the beginning and the end are below; for the rest send the output to a file (command > /tmp/out 2>&1) and use read_file or grep on it\n";
+    out += `output truncated: its end is lost; ${restOf(args, res.stdout)}\n`;
+  } else if (outSize + errSize > MAX_TEXT || res.truncated) {
+    out += `output truncated: the beginning and the end are below; ${restOf(args, head)}\n`;
   }
   if (stdout !== "") {
     out += `--- stdout ---\n${stdout}${stdout.endsWith("\n") ? "" : "\n"}`;
@@ -270,42 +325,50 @@ function isUtf8(data: Uint8Array): boolean {
 }
 
 // fileWindow shows lines of a file, as many whole ones as fit, and when that
-// isn't the whole file what it is and how to go on.
-function fileWindow(path: string, data: Uint8Array, from: number, limit: number): string {
+// isn't the whole file what it is and how to go on. limit is how many lines the
+// caller asked for, if it did.
+function fileWindow(path: string, data: Uint8Array, from: number, limit?: number): string {
   if (data.length === 0) {
     return `[${path} is empty]`;
   }
-  const lines = new TextDecoder("utf-8", { ignoreBOM: true }).decode(data).split("\n");
-  const whole = lines[lines.length - 1] === ""; // the last line has its line break
-  if (whole) {
-    lines.pop();
+  const ends: number[] = []; // where each line ends
+  for (let at = data.indexOf(10); at >= 0; at = data.indexOf(10, at + 1)) {
+    ends.push(at + 1);
   }
-  const line = (i: number): string => (lines[i] ?? "") + (whole || i < lines.length - 1 ? "\n" : "");
-  if (from > lines.length) {
-    throw new Refusal(`${path} has only ${lines.length} lines`);
+  if (ends.at(-1) !== data.length) {
+    ends.push(data.length); // the last line has no line break
   }
-  let shown = "";
+  if (from > ends.length) {
+    throw new Refusal(`${path} has only ${ends.length} lines`);
+  }
+  const start = ends[from - 2] ?? 0;
+  const most = Math.min(ends.length, from - 1 + (limit ?? FILE_LINES));
   let last = from - 1;
-  while (last < lines.length && last - from + 1 < limit && shown.length + line(last).length <= MAX_TEXT) {
-    shown += line(last);
+  while (last < most && (ends[last] ?? 0) - start <= MAX_TEXT) {
     last += 1;
   }
+  const full = last < most;
+  let end = ends[last - 1] ?? 0;
   const notes: string[] = [];
-  if (last < from) {
-    // Not even one line fits.
-    const first = line(last);
-    shown = first.slice(0, cutAt(first, MAX_TEXT));
+  const cut = last < from; // not even one line fits
+  if (cut) {
+    const size = (ends[last] ?? 0) - start;
+    end = cutBefore(data, start + MAX_TEXT);
     last += 1;
     notes.push(
-      `line ${last} of ${lines.length} is ${first.length} characters long and only its beginning is here; exec can cut out the rest, for example with cut -c`,
+      `line ${last} of ${ends.length} is ${size} bytes long, and only its first ${end - start} are here; ` +
+        `read on with exec: sed -n ${last}p ${shellPath(path)} | tail -c +${end - start + 1} | head -c ${MAX_TEXT}`,
     );
-  } else if (from > 1 || last < lines.length) {
-    notes.push(`lines ${from}-${last} of ${lines.length}, ${sizeText(data.length)} in all`);
+  } else if (from > 1 || last < ends.length) {
+    notes.push(`lines ${from}-${last} of ${ends.length}, ${sizeText(data.length)} in all`);
   }
-  if (last < lines.length) {
-    notes.push(`go on with offset=${last + 1}`);
+  if (last < ends.length) {
+    const grep = !cut && (full || limit === undefined) ? ", or find a line with grep -n" : "";
+    notes.push(`go on with offset=${last + 1}${grep}`);
   }
-  if (shown.includes("\ufffd") && !isUtf8(data)) {
+  const part = data.subarray(start, end);
+  const shown = decode(part);
+  if (!isUtf8(part)) {
     notes.push("not all of it is UTF-8: \ufffd stands for the other bytes");
   }
   if (notes.length === 0) {
@@ -383,7 +446,7 @@ function encode(value: string): Uint8Array {
   if (/\p{Surrogate}/u.test(value)) {
     throw new Refusal("the arguments hold text that is not valid Unicode");
   }
-  return new TextEncoder().encode(value);
+  return utf8.encode(value);
 }
 
 // noMatch says why old_string may not be in the file: what a model can't see in
@@ -408,10 +471,12 @@ function listText(list: readonly FileEntry[]): string {
     return "[the directory is empty]";
   }
   let out = "";
+  let room = MAX_TEXT;
   let shown = 0;
   for (const entry of list.slice(0, LIST_ENTRIES)) {
     const line = `${entry.isDir ? "d" : "f"} ${String(entry.size).padStart(10)} ${entry.path}\n`;
-    if (out.length + line.length > MAX_TEXT) {
+    room -= utf8.encode(line).length;
+    if (room < 0) {
       break;
     }
     out += line;
@@ -519,7 +584,7 @@ export class SandboxTools {
       if (timeoutMs > 0) execOptions.timeoutMs = timeoutMs;
       if (background) execOptions.background = true;
       const result = await this.#sandbox.exec(command, execOptions);
-      return execResult(background, result);
+      return execResult(args, result);
     }
     const path = String(args["path"] ?? "") || (name === "list_files" ? "." : "");
     if (path === "") {
@@ -531,11 +596,11 @@ export class SandboxTools {
     }
     if (name === "read_file") {
       const from = Number(args["offset"] ?? 1);
-      const limit = Number(args["limit"] ?? FILE_LINES);
+      const limit = args["limit"] === undefined ? undefined : Number(args["limit"]);
       if (from < 1) {
         throw new Refusal("offset is a line number, from 1 on");
       }
-      if (limit < 1) {
+      if (limit !== undefined && limit < 1) {
         throw new Refusal("limit must be at least 1");
       }
       const data = await files.read(path, request);

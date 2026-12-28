@@ -51,14 +51,15 @@ def test_templates(both: Both) -> None:  # noqa: F811
                     "memory_mib": 512,
                     "disk_mib": 4096,
                     "default": True,
+                    "installed": False,
                 },
                 {"id": "mine", "vcpus": 2, "memory_mib": 2048},
             ]
         ),
     )
-    assert [(t.id, t.description, t.vcpus, t.memory_mib, t.disk_mib, t.default) for t in got] == [
-        ("base", "Minimal.", 1, 512, 4096, True),
-        ("mine", "", 2, 2048, 0, False),
+    assert [(t.id, t.description, t.vcpus, t.memory_mib, t.disk_mib, t.default, t.installed) for t in got] == [
+        ("base", "Minimal.", 1, 512, 4096, True, False),
+        ("mine", "", 2, 2048, 0, False, None),
     ]
     assert paths(both) == ["GET /v1/templates"]
     with pytest.raises(SafepitError, match="unexpected template list response"):

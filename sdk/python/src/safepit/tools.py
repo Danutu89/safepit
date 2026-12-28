@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable, Generator, List, Mapping, Sequence, Tuple, Union, cast
+from typing import TYPE_CHECKING, Any, Callable, Generator, List, Mapping, Optional, Sequence, Tuple, Union, cast
 
 from .errors import ApiError, ConnectionError, SafepitError, TimeoutError
 from .models import ExecResult, FileEntry, no_constant
@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
 # The same limits as the MCP server has. What a tool answers goes into the
 # context of a model, which pays for it again with every step after it.
-_MAX_TEXT = 30_000
+_MAX_TEXT = 10_000  # bytes of UTF-8
 _FILE_LINES = 2000
 _LIST_ENTRIES = 500
 _MAX_EDIT_SIZE = 8 << 20
@@ -54,21 +54,22 @@ def _schema(properties: dict[str, Any], *required: str) -> dict[str, Any]:
     return {"type": "object", "properties": properties, "required": list(required), "additionalProperties": False}
 
 
-def _property(kind: str, description: str) -> dict[str, str]:
-    return {"type": kind, "description": description}
+def _property(kind: str, description: str = "") -> dict[str, str]:
+    """An argument. One whose name says it all has no description."""
+    return {"type": kind, "description": description} if description else {"type": kind}
 
 
 def _definitions() -> List[ToolDefinition]:
     return [
         ToolDefinition(
             "exec",
-            "Run a shell command, as root by default. Files stay between calls; the cwd and variables of a command "
-            "do not. A long output loses its middle. Network access may be limited.",
+            "Run a shell command, as root by default. Its cwd and variables are gone at the next call. "
+            "Long output loses its middle. Network access may be limited.",
             _schema(
                 {
                     "command": _property("string", "For /bin/sh -c"),
                     "cwd": _property("string", "Default: the workdir"),
-                    "user": _property("string", "User to run as"),
+                    "user": _property("string"),
                     "timeout_ms": _property("integer", "Kill it after this long (default 10 minutes)"),
                     "background": _property(
                         "boolean", "Start it and return at once, as for a server; send its output to a file to read it"
@@ -93,7 +94,7 @@ def _definitions() -> List[ToolDefinition]:
             "write_file",
             "Make a file, with its directories, or replace all of it.",
             _schema(
-                {"path": _property("string", "File path"), "content": _property("string", "Full file content")},
+                {"path": _property("string"), "content": _property("string")},
                 "path",
                 "content",
             ),
@@ -103,10 +104,10 @@ def _definitions() -> List[ToolDefinition]:
             "Replace text in a file. old_string must match exactly, and only once unless replace_all is set.",
             _schema(
                 {
-                    "path": _property("string", "File path"),
-                    "old_string": _property("string", "Text to replace"),
-                    "new_string": _property("string", "What takes its place"),
-                    "replace_all": _property("boolean", "Replace every occurrence"),
+                    "path": _property("string"),
+                    "old_string": _property("string"),
+                    "new_string": _property("string"),
+                    "replace_all": _property("boolean"),
                 },
                 "path",
                 "old_string",
@@ -196,16 +197,86 @@ def _size(count: int) -> str:
 _SERVER_CUT = re.compile(r"\n\[safepit: ([0-9]+) bytes of output left out here\]\n")
 
 
-def _clip(text: str, limit: int) -> str:
-    """Keep the beginning and the end of a text that is longer than limit."""
-    if len(text) <= limit:
-        return text
-    head, middle, tail = text[: limit // 2], text[limit // 2 : -(limit - limit // 2)], text[-(limit - limit // 2) :]
-    cut = _SERVER_CUT.search(middle)
-    left, about = len(middle), ""
+def _utf8_size(text: str) -> int:
+    return len(text.encode("utf-8", "replace"))
+
+
+def _cut_before(data: bytes, at: int) -> int:
+    """The last place up to at where UTF-8 can be cut between two characters."""
+    for i in range(at, max(at - 4, 0), -1):
+        if data[i] & 0xC0 != 0x80:
+            return i
+    return at
+
+
+def _cut_after(data: bytes, at: int) -> int:
+    """The first such place from at on."""
+    for i in range(at, min(at + 4, len(data))):
+        if data[i] & 0xC0 != 0x80:
+            return i
+    return at
+
+
+def _until_cut(text: str) -> str:
+    cut = _SERVER_CUT.search(text)
+    return text if cut is None else text[: cut.start()]
+
+
+def _clip(text: str, limit: int) -> Tuple[str, str]:
+    """Keep the beginning and the end of a text that is longer than limit bytes.
+
+    The end has more room: what went wrong stands there. The second value is
+    what is there before the first gap.
+    """
+    data = text.encode("utf-8", "replace")
+    if len(data) <= limit:
+        return text, _until_cut(text)
+    room = limit * 3 // 10
+    start, end = _cut_before(data, room), _cut_after(data, len(data) - (limit - room))
+    left = end - start
+    cut = _SERVER_CUT.search(data[start:end].decode("utf-8", "replace"))
     if cut is not None:
-        left, about = left - len(cut.group()) + int(cut.group(1)), "about "
-    return f"{head}\n[... {about}{left} characters left out here ...]\n{tail}"
+        left += int(cut.group(1)) - len(cut.group())
+    head, tail = data[:start].decode("utf-8", "replace"), data[end:].decode("utf-8", "replace")
+    return f"{head}\n[... {left} bytes left out here ...]\n{tail}", _until_cut(head)
+
+
+# A command that only shows files: no pipe, no other command after it, and
+# nothing that the shell replaces with an output.
+_READS_FILES = re.compile(
+    r"(?:cd[ \t]+([^\s|;&<>()$`]+)[ \t]*&&[ \t]*)?(cat|head|tail|sed|nl)[ \t]+([^|;&<>()$`\n]+)", re.ASCII
+)
+# A path that means the same to the shell and to read_file.
+_PLAIN_PATH = re.compile(r"[\w./+@%,:=][\w./+@%,:=-]*", re.ASCII)
+
+
+def _below(directory: str, file: str) -> str:
+    """Where file is for a command that runs in directory."""
+    if not directory or file.startswith("/"):
+        return file
+    return f"{directory.rstrip('/')}/{file}" if file else directory
+
+
+def _rest_of(args: Mapping[str, Any], head: str) -> str:
+    """How to get what is missing from the output of a command, of which head is there before the gap."""
+    reads = _READS_FILES.fullmatch(args["command"].strip())
+    if reads is None:
+        return "for the rest print less (grep, tail), or send it to a file (command > /tmp/out 2>&1) and use read_file"
+    cd, program, file = reads.groups(default="")
+    path = _below(_below(args.get("cwd") or "", cd), file)
+    plain = all(_PLAIN_PATH.fullmatch(item) for item in (path, file, cd or "."))
+    # A user's commands start in their home, read_file in the workdir.
+    if program == "cat" and plain and (not args.get("user") or path.startswith("/")):
+        line = head.count("\n") + 1
+        return f"read_file with path={path} and offset={line} goes on from the gap, and grep -n finds a line"
+    return "it comes from a file: read_file with offset and limit shows any part of it, and grep -n finds a line"
+
+
+def _shell_path(path: str) -> str:
+    """A path as an argument in a command."""
+    file = f"./{path}" if path.startswith("-") else path
+    quoted = file.replace("'", "'\\''")
+    return file if _PLAIN_PATH.fullmatch(file) else f"'{quoted}'"
 
 
 # What the server says of a command that exited with 0, while something that it
@@ -213,7 +284,8 @@ def _clip(text: str, limit: int) -> str:
 _LEFT_BEHIND = "exec: WaitDelay expired before I/O complete"
 
 
-def _exec_result(background: bool, res: ExecResult) -> ToolResult:
+def _exec_result(args: Mapping[str, Any], res: ExecResult) -> ToolResult:
+    background = args.get("background") is True
     error = res.error or ""
     left_behind = error == _LEFT_BEHIND
     # The server says that a command never ran only with the reason, where one
@@ -250,21 +322,14 @@ def _exec_result(background: bool, res: ExecResult) -> ToolResult:
     elif error and not left_behind:
         out += f"error: {error}\n"
     # The shorter stream leaves the room that it doesn't need to the other.
-    whole = len(res.stdout) + len(res.stderr) <= _MAX_TEXT
-    half = _MAX_TEXT // 2
-    stdout = res.stdout if whole else _clip(res.stdout, max(half, _MAX_TEXT - len(res.stderr)))
-    stderr = res.stderr if whole else _clip(res.stderr, max(half, _MAX_TEXT - len(res.stdout)))
+    out_size, err_size = _utf8_size(res.stdout), _utf8_size(res.stderr)
+    stdout, head = _clip(res.stdout, max(_MAX_TEXT // 2, _MAX_TEXT - err_size))
+    stderr, _ = _clip(res.stderr, max(_MAX_TEXT // 2, _MAX_TEXT - out_size))
     if res.truncated and not _SERVER_CUT.search(res.stdout) and not _SERVER_CUT.search(res.stderr):
         # From an older server, which kept the beginning.
-        out += (
-            "output truncated: its end is lost; send the output to a file (command > /tmp/out 2>&1) "
-            "to read it with read_file or grep\n"
-        )
-    elif res.truncated or not whole:
-        out += (
-            "output truncated: the beginning and the end are below; for the rest send the output to a file "
-            "(command > /tmp/out 2>&1) and use read_file or grep on it\n"
-        )
+        out += f"output truncated: its end is lost; {_rest_of(args, res.stdout)}\n"
+    elif res.truncated or out_size + err_size > _MAX_TEXT:
+        out += f"output truncated: the beginning and the end are below; {_rest_of(args, head)}\n"
     if stdout:
         out += f"--- stdout ---\n{stdout}" + ("" if stdout.endswith("\n") else "\n")
     if stderr:
@@ -280,38 +345,45 @@ def _is_utf8(data: bytes) -> bool:
         return False
 
 
-def _file_window(path: str, data: bytes, first: int, limit: int) -> str:
+def _file_window(path: str, data: bytes, first: int, limit: Optional[int]) -> str:
     """Lines of a file, as many whole ones as fit.
 
     When that isn't the whole file, it also says what it is and how to go on.
+    limit is how many lines the caller asked for, if it did.
     """
     if not data:
         return f"[{path} is empty]"
     # Not splitlines, which knows more line breaks than the other tools do.
-    pieces = data.decode("utf-8", "replace").split("\n")
-    lines = [piece + "\n" for piece in pieces[:-1]] + ([pieces[-1]] if pieces[-1] else [])
+    pieces = data.split(b"\n")
+    lines = [piece + b"\n" for piece in pieces[:-1]] + ([pieces[-1]] if pieces[-1] else [])
     if first > len(lines):
         raise _Refusal(f"{path} has only {len(lines)} lines")
     last = first - 1
+    most = min(len(lines), last + (_FILE_LINES if limit is None else limit))
     room = _MAX_TEXT
-    while last < len(lines) and last - first + 1 < limit and len(lines[last]) <= room:
+    while last < most and len(lines[last]) <= room:
         room -= len(lines[last])
         last += 1
-    shown = "".join(lines[first - 1 : last])
+    full = last < most
+    part = b"".join(lines[first - 1 : last])
     notes: List[str] = []
-    if last < first:  # not even one line fits
-        shown = lines[last][:_MAX_TEXT]
+    cut = last < first  # not even one line fits
+    if cut:
+        line = lines[last]
+        part = line[: _cut_before(line, _MAX_TEXT)]
         last += 1
         notes.append(
-            f"line {last} of {len(lines)} is {len(lines[last - 1])} characters long and only its beginning is here; "
-            "exec can cut out the rest, for example with cut -c"
+            f"line {last} of {len(lines)} is {len(line)} bytes long, and only its first {len(part)} are here; "
+            f"read on with exec: sed -n {last}p {_shell_path(path)} | tail -c +{len(part) + 1} | head -c {_MAX_TEXT}"
         )
     elif first > 1 or last < len(lines):
         notes.append(f"lines {first}-{last} of {len(lines)}, {_size(len(data))} in all")
     if last < len(lines):
-        notes.append(f"go on with offset={last + 1}")
-    if "\ufffd" in shown and not _is_utf8(data):
+        grep = ", or find a line with grep -n" if not cut and (full or limit is None) else ""
+        notes.append(f"go on with offset={last + 1}{grep}")
+    if not _is_utf8(part):
         notes.append("not all of it is UTF-8: \ufffd stands for the other bytes")
+    shown = part.decode("utf-8", "replace")
     if not notes:
         return shown
     return shown + ("" if shown.endswith("\n") else "\n") + f"[{'; '.join(notes)}]"
@@ -368,9 +440,10 @@ def _list_text(entries: Sequence[FileEntry]) -> str:
     room = _MAX_TEXT
     for entry in entries[:_LIST_ENTRIES]:
         line = f"{'d' if entry.is_dir else 'f'} {entry.size:10d} {entry.path}\n"
-        if len(line) > room:
+        size = _utf8_size(line)
+        if size > room:
             break
-        room -= len(line)
+        room -= size
         out.append(line)
     if len(out) < len(entries):
         out.append(
@@ -415,22 +488,21 @@ def _exec_steps(args: Mapping[str, Any]) -> Generator[_Request, Any, ToolResult]
     timeout_ms = args.get("timeout_ms", 0)
     if timeout_ms < 0:
         raise _Refusal("timeout_ms must be positive")
-    background = args.get("background", False)
     result: ExecResult = yield lambda sandbox: sandbox.exec(
         args["command"],
         cwd=args.get("cwd"),
         user=args.get("user"),
         timeout_ms=min(timeout_ms, _MAX_TIMEOUT_MS) or None,
-        background=background,
+        background=args.get("background", False),
     )
-    return _exec_result(background, result)
+    return _exec_result(args, result)
 
 
 def _read_steps(path: str, args: Mapping[str, Any]) -> Generator[_Request, Any, ToolResult]:
-    first, limit = args.get("offset", 1), args.get("limit", _FILE_LINES)
+    first, limit = args.get("offset", 1), args.get("limit")
     if first < 1:
         raise _Refusal("offset is a line number, from 1 on")
-    if limit < 1:
+    if limit is not None and limit < 1:
         raise _Refusal("limit must be at least 1")
     data: bytes = yield lambda sandbox: sandbox.files.read(path)
     if b"\0" in data[:8000]:  # like git: text has no NUL near its beginning

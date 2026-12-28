@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -224,48 +227,88 @@ func TestClipLeavesMoreRoomForTheEnd(t *testing.T) {
 	}
 }
 
-// How to get the rest depends on the command: what is in a file already
-// doesn't have to be sent to one.
-func TestRestOf(t *testing.T) {
-	const (
-		file  = "it comes from a file: read_file with offset and limit shows any part of it, and grep -n finds a line"
-		other = "for the rest print less (grep, tail), or send it to a file (command > /tmp/out 2>&1) and use read_file"
-	)
-	at := func(path string) string {
-		return "read_file with path=" + path + " and offset=3 goes on from the gap, and grep -n finds a line"
+// The cases that the tools of the SDKs share with these (sdk/testdata/tools.json):
+// what is cut, where, and how to get the rest. That depends on the command: what
+// is in a file already doesn't have to be sent to one.
+func TestSharedToolCases(t *testing.T) {
+	raw, err := os.ReadFile("../../sdk/testdata/tools.json")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, tc := range []struct {
-		a    toolArgs
-		want string
-	}{
-		{toolArgs{Command: "cat big.log"}, at("big.log")},
-		{toolArgs{Command: " cat  /var/log/big-1.log\n"}, at("/var/log/big-1.log")},
-		{toolArgs{Command: "cat big.log", Cwd: "/srv"}, at("/srv/big.log")},
-		{toolArgs{Command: "cat big.log", Cwd: "sub/"}, at("sub/big.log")},
-		{toolArgs{Command: "cat /big.log", Cwd: "/srv", User: "dev"}, at("/big.log")},
-		{toolArgs{Command: "cd logs && cat big.log"}, at("logs/big.log")},
-		{toolArgs{Command: "cd logs && cat big.log", Cwd: "/srv"}, at("/srv/logs/big.log")},
-		{toolArgs{Command: "cd /logs && cat big.log", Cwd: "/srv"}, at("/logs/big.log")},
-		{toolArgs{Command: "cat big.log", User: "dev"}, file}, // from the home of dev, not from the workdir
-		{toolArgs{Command: "cat a b"}, file},
-		{toolArgs{Command: "cat -n a"}, file},
-		{toolArgs{Command: "cat 'my file'"}, file},
-		{toolArgs{Command: "cat ~/a"}, file},
-		{toolArgs{Command: "sed -n '1,9000p' a"}, file},
-		{toolArgs{Command: "cd x && tail -n 9000 a"}, file},
-		{toolArgs{Command: "cat a | sort"}, other},
-		{toolArgs{Command: "cat a; make"}, other},
-		{toolArgs{Command: "cat a && make"}, other},
-		{toolArgs{Command: "cat a\nmake"}, other},
-		{toolArgs{Command: "cat $(ls)"}, other},
-		{toolArgs{Command: "cat <<EOF"}, other},
-		{toolArgs{Command: "cat"}, other},
-		{toolArgs{Command: "category a"}, other},
-		{toolArgs{Command: "make"}, other},
-		{toolArgs{Command: "grep -r x ."}, other},
-	} {
-		if got := restOf(tc.a, "one\ntwo\nth"); got != tc.want {
-			t.Errorf("%+v:\n%q, want\n%q", tc.a, got, tc.want)
+	// {{x*3}} in the file stands for xxx.
+	raw = regexp.MustCompile(`\{\{(.+?)\*(\d+)\}\}`).ReplaceAllFunc(raw, func(m []byte) []byte {
+		at := bytes.LastIndexByte(m, '*')
+		n, _ := strconv.Atoi(string(m[at+1 : len(m)-2]))
+		return bytes.Repeat(m[2:at], n)
+	})
+	var shared struct {
+		Cases []struct {
+			Name, Tool, Text string
+			MCP              bool
+			IsError          bool `json:"is_error"`
+			Input            json.RawMessage
+			Answers          []struct {
+				JSON json.RawMessage
+				Text string
+			}
+		}
+		Rest []struct {
+			Input toolArgs
+			Text  string
+		}
+	}
+	if err := json.Unmarshal(raw, &shared); err != nil {
+		t.Fatal(err)
+	}
+	ran := 0
+	for _, tc := range shared.Cases {
+		if !tc.MCP {
+			continue
+		}
+		ran++
+		var a toolArgs
+		if err := json.Unmarshal(tc.Input, &a); err != nil {
+			t.Fatal(tc.Name, err)
+		}
+		var text string
+		var failed bool
+		switch answer := tc.Answers[0]; tc.Tool {
+		case "exec":
+			var res proto.ExecResult
+			if err := json.Unmarshal(answer.JSON, &res); err != nil {
+				t.Fatal(tc.Name, err)
+			}
+			text, failed = execText(a, res)
+		case "read_file":
+			from, lines := 1, mcpFileLines
+			if a.Offset != nil {
+				from = int(*a.Offset)
+			}
+			if a.Limit != nil {
+				lines = *a.Limit
+			}
+			w, err := readWindow(strings.NewReader(answer.Text), from, lines, mcpMaxText)
+			if err != nil {
+				t.Fatal(tc.Name, err)
+			}
+			text, failed = w.show(a.Path, from, a.Limit != nil)
+		case "list_files":
+			var list []proto.FileEntry
+			if err := json.Unmarshal(answer.JSON, &list); err != nil {
+				t.Fatal(tc.Name, err)
+			}
+			text = listText(list, len(list))
+		}
+		if text != tc.Text || failed != tc.IsError {
+			t.Errorf("%s: %v, %d bytes, want %d:\n%.300q, want\n%.300q", tc.Name, failed, len(text), len(tc.Text), text, tc.Text)
+		}
+	}
+	if ran < 10 || len(shared.Rest) < 20 {
+		t.Errorf("only %d cases, and %d of the rest", ran, len(shared.Rest))
+	}
+	for _, tc := range shared.Rest {
+		if got := restOf(tc.Input, "one\ntwo\nth"); got != tc.Text {
+			t.Errorf("%+v:\n%q, want\n%q", tc.Input, got, tc.Text)
 		}
 	}
 }

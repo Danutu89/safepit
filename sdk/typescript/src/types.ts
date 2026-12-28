@@ -82,6 +82,8 @@ export interface TemplateInfo {
   diskMiB: number;
   /** A sandbox made without a template starts from this one. */
   default: boolean;
+  /** Whether a node of the server has its files: no sandbox can be made from it when it is false. null: not known. */
+  installed: boolean | null;
 }
 
 /** An API key and what it may do. */

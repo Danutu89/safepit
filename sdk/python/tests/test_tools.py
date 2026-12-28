@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 from urllib.parse import unquote
 
 import pytest
@@ -16,8 +17,13 @@ from safepit import AuthError, Client, ConnectionError
 from safepit.tools import ToolResult
 from test_agents import SANDBOX, Both, both  # noqa: F401  (both is a fixture)
 
-SHARED: Dict[str, List[Dict[str, Any]]] = json.loads(
-    (Path(__file__).resolve().parents[2] / "testdata" / "tools.json").read_text(encoding="utf-8")
+# {{x*3}} in the file stands for xxx.
+SHARED: Dict[str, Any] = json.loads(
+    re.sub(
+        r"\{\{(.+?)\*([0-9]+)\}\}",
+        lambda m: m[1] * int(m[2]),
+        (Path(__file__).resolve().parents[2] / "testdata" / "tools.json").read_text(encoding="utf-8"),
+    )
 )
 AT = "2026-01-02T03:04:05Z"
 
@@ -73,41 +79,11 @@ def test_shared_cases(both: Both, case: Dict[str, Any]) -> None:  # noqa: F811
             assert request.body == base64.b64decode(want["base64"])
 
 
-def test_a_long_output_loses_its_middle_and_says_how_much(both: Both) -> None:  # noqa: F811
-    text = run(both, "exec", {"command": "x"}, ran("start" + "x" * 50_000 + "end")).text
-    assert len(text) < 30_400
-    assert "output truncated: the beginning and the end are below" in text
-    assert "\n[... 20008 characters left out here ...]\n" in text
-    assert "--- stdout ---\nstartx" in text
-    assert text.endswith("xend\n")
-
-
-def test_the_shorter_stream_leaves_its_room_to_the_other(both: Both) -> None:  # noqa: F811
-    text = run(both, "exec", {"command": "x"}, ran("x" * 50_000, stderr="why")).text
-    assert "[... 20003 characters left out here ...]" in text
-    assert text.endswith("--- stderr ---\nwhy")
-
-
-def test_what_the_server_left_out_counts_too(both: Both) -> None:  # noqa: F811
-    out = "x" * 20_000 + "\n[safepit: 1000000 bytes of output left out here]\n" + "y" * 20_000
-    text = run(both, "exec", {"command": "x"}, ran(out, truncated=True)).text
-    assert "[... about 1010000 characters left out here ...]" in text
-
-
-def test_a_long_file_is_shown_up_to_a_whole_line(both: Both) -> None:  # noqa: F811
-    line = "x" * 99 + "\n"
-    text = run(both, "read_file", {"path": "f"}, reply(text=line * 1000)).text
-    assert text == line * 300 + "[lines 1-300 of 1000, 100 KB in all; go on with offset=301]"
-    text = run(both, "read_file", {"path": "f"}, reply(text="a\n" * 3000)).text
-    assert text.endswith("[lines 1-2000 of 3000, 6000 bytes in all; go on with offset=2001]")
-
-
-def test_a_line_that_is_too_long_is_cut(both: Both) -> None:  # noqa: F811
-    got = run(both, "read_file", {"path": "f"}, reply(text="x" * 40_000 + "\nb\n"))
-    assert got == ToolResult(
-        "x" * 30_000 + "\n[line 1 of 2 is 40001 characters long and only its beginning is here; "
-        "exec can cut out the rest, for example with cut -c; go on with offset=2]"
-    )
+def test_how_to_get_the_rest_of_an_output(both: Both) -> None:  # noqa: F811
+    stdout = "one\ntwo\nth\n[safepit: 99 bytes of output left out here]\nend\n"
+    for case in SHARED["rest"]:
+        text = run(both, "exec", case["input"], ran(stdout, truncated=True)).text
+        assert text.split("\n")[1] == "output truncated: the beginning and the end are below; " + case["text"]
 
 
 def test_a_file_that_is_too_large_to_edit_stays_as_it_is(both: Both) -> None:  # noqa: F811

@@ -425,7 +425,7 @@ sandbox = client.create(template="coding-agent", agent_auth=["claude"])
 
 ### Templates, limits and access
 
-`client.templates()` lists what a sandbox can be made from, with its default size. `client.me()` returns the API key's owner, id and name, the number of live sandboxes it sees, the server version, and `limits`, which is null for a key without a policy. A limit that is 0 limits nothing.
+`client.templates()` lists what a sandbox can be made from, with its default size. `installed` is false for a template that no node has the files of, and null / `None` when the nodes don't say. `client.me()` returns the API key's owner, id and name, the number of live sandboxes it sees, the server version, and `limits`, which is null for a key without a policy. A limit that is 0 limits nothing.
 
 When a command fails on the network, ask which hosts the egress policy refused:
 
@@ -513,7 +513,7 @@ What to know about the answers:
 - A mistake of the model never throws. Unknown arguments, a missing file or invalid JSON come back as text that says what to do instead, marked as an error. OpenAI's APIs have no such mark, so there the text starts with `Error: `.
 - A command that ran is a normal result, whatever its exit code. It is an error only when it could not start or ran out of time.
 - `input` is an object or a JSON string, and an argument that is `null` counts as left out.
-- One answer holds about 30,000 characters. A longer output keeps its beginning and its end, and says how many characters are missing between them. `read_file` stops at a whole line and says which `offset` to go on with.
+- One answer holds at most 10,000 bytes of output or file, counted in UTF-8, because the model pays for it again with every step after it. A longer output keeps its beginning (30%) and its end (70%), and says how many bytes are missing between them and how to get them. `read_file` stops at a whole line and says which `offset` to go on with.
 - `read_file` refuses binary files. `edit_file` needs `old_string` to be in the file exactly once, unless `replace_all` is set, and leaves every other byte as it was. It takes files up to 8 MiB.
 - What a model can do nothing about does throw: a refused API key (`AuthError` with status 401), no connection (`ConnectionError`), and in TypeScript an aborted `signal`.
 
