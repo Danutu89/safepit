@@ -207,8 +207,9 @@ type Store interface {
 	GetSnapshot(ctx context.Context, ownerID, ref string) (Snapshot, error)
 	// ListSnapshots returns an owner's ("" = of all), the oldest first.
 	ListSnapshots(ctx context.Context, ownerID string) ([]Snapshot, error)
-	// FinishSnapshot writes the state, the error, the sizes and the config of
-	// one that is being created. ErrNotFound: it is not, any more.
+	// FinishSnapshot writes the state, the error, the sizes, the config and
+	// where it can be used (Shared, CPUTemplate) of one that is being created.
+	// ErrNotFound: it is not, any more.
 	FinishSnapshot(ctx context.Context, sn Snapshot) error
 	DeleteSnapshot(ctx context.Context, id string) error
 

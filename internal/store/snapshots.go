@@ -117,6 +117,7 @@ func (m *Memory) FinishSnapshot(ctx context.Context, sn Snapshot) error {
 	}
 	o := m.data.Snapshots[i]
 	o.State, o.Error, o.Config, o.SizeBytes = sn.State, sn.Error, sn.Config, sn.SizeBytes
+	o.Shared, o.CPUTemplate = sn.Shared, sn.CPUTemplate
 	o.VCPUs, o.MemoryMiB, o.DiskMiB = sn.VCPUs, sn.MemoryMiB, sn.DiskMiB
 	o.UpdatedAt = time.Now().UTC()
 	m.data.Snapshots[i] = o
@@ -259,9 +260,9 @@ func (s *SQL) snapshots(ctx context.Context, q string, args ...any) ([]Snapshot,
 }
 
 func (s *SQL) FinishSnapshot(ctx context.Context, sn Snapshot) error {
-	return affected(s.exec(ctx, `UPDATE snapshots SET state = ?, error = ?, config = ?, size_bytes = ?, vcpus = ?, memory_mib = ?, disk_mib = ?, updated_at = ?
+	return affected(s.exec(ctx, `UPDATE snapshots SET state = ?, error = ?, shared = ?, cpu_template = ?, config = ?, size_bytes = ?, vcpus = ?, memory_mib = ?, disk_mib = ?, updated_at = ?
 		WHERE id = ? AND state = 'creating'`,
-		sn.State, sn.Error, sn.Config, sn.SizeBytes, sn.VCPUs, sn.MemoryMiB, sn.DiskMiB, s.timeArg(time.Now().UTC()), sn.ID))
+		sn.State, sn.Error, s.boolArg(sn.Shared), sn.CPUTemplate, sn.Config, sn.SizeBytes, sn.VCPUs, sn.MemoryMiB, sn.DiskMiB, s.timeArg(time.Now().UTC()), sn.ID))
 }
 
 func (s *SQL) DeleteSnapshot(ctx context.Context, id string) error {

@@ -75,6 +75,7 @@ func testSnapshots(t *testing.T, st store.Store) {
 
 	done := a
 	done.State, done.Config, done.SizeBytes, done.VCPUs, done.MemoryMiB, done.DiskMiB = "ready", "{}", 1<<40, 2, 512, 4096
+	done.Shared, done.CPUTemplate = true, "T2S"
 	try := done
 	try.OwnerID, try.Name, try.NodeID = "o9", "z", "n9" // not what it may change
 	must(t, st.FinishSnapshot(ctx, try))
