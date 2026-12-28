@@ -69,6 +69,19 @@ func TestExecSaysWhenOutputIsCut(t *testing.T) {
 	}
 }
 
+// What went wrong stands at the end, however much came before it.
+func TestExecKeepsTheEndOfALongOutput(t *testing.T) {
+	_, c := newTestGuest(t)
+	res, err := c.Exec(t.Context(), proto.ExecRequest{Shell: "echo first; head -c 20000000 /dev/zero | tr '\\0' x; echo; echo the error; exit 1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Truncated || !strings.HasPrefix(res.Stdout, "first\nxxx") || !strings.HasSuffix(res.Stdout, "xxx\nthe error\n") ||
+		!strings.Contains(res.Stdout, " bytes of output left out here]\n") || len(res.Stdout) > maxOutput || res.ExitCode != 1 {
+		t.Errorf("%d bytes, truncated %v: %.40q ... %q", len(res.Stdout), res.Truncated, res.Stdout, res.Stdout[max(0, len(res.Stdout)-40):])
+	}
+}
+
 func TestExecTimeoutKillsGroup(t *testing.T) {
 	_, c := newTestGuest(t)
 	start := time.Now()

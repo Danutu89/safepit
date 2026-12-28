@@ -366,7 +366,8 @@ type ExecResult struct {
 	TimedOut   bool  `json:"timed_out,omitempty"`
 	// OOMKilled: the sandbox ran out of memory and its kernel killed the command.
 	OOMKilled bool `json:"oom_killed,omitempty"`
-	// Truncated: stdout or stderr went over the limit and the rest was dropped.
+	// Truncated: stdout or stderr went over the limit. Its beginning and its end
+	// are here, with a line between them that says how much is missing.
 	Truncated bool   `json:"truncated,omitempty"`
 	Error     string `json:"error,omitempty"`
 }
@@ -399,6 +400,7 @@ type Process struct {
 	Running   bool      `json:"running"`
 	ExitCode  int       `json:"exit_code"`
 	OOMKilled bool      `json:"oom_killed,omitempty"` // as in ExecResult
+	TimedOut  bool      `json:"timed_out,omitempty"`  // killed after the timeout_ms of its exec
 }
 
 // GuestStatus drives auto-pause: a sandbox is idle only when nothing is in

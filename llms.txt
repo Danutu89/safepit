@@ -59,8 +59,9 @@ Remote commands read `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPI
 
 Stateless Streamable HTTP (protocol `2026-07-28`, backward-compatible with `2025-11-25`..`2024-11-05`; `POST` JSON-RPC 2.0, no session state, HA-safe). Auth: `Authorization: Bearer <token>`.
 
-- **`POST /mcp`** — 15 tools bounded by API key policy: `create_sandbox`, `list_sandboxes`, `fork_sandbox`, `stop_sandbox`, plus the 11 below with `sandbox_id`.
-- **`POST /mcp/{id}`** — 11 tools scoped to one sandbox: `exec`, `read_file`, `write_file`, `list_files`, `get_preview_url`, `desktop_screenshot` (image), `desktop_click`, `desktop_type`, `desktop_press`, `desktop_scroll`, `desktop_open` (`desktop_*` need a template with a desktop and start it).
+- **`POST /mcp`** — 17 tools bounded by API key policy: `create_sandbox`, `list_sandboxes`, `fork_sandbox`, `stop_sandbox`, plus the 13 below with `sandbox_id`.
+- **`POST /mcp/{id}`** — 13 tools scoped to one sandbox: `exec`, `job` (list, logs, wait, kill), `read_file`, `write_file`, `edit_file`, `list_files`, `get_preview_url`, `desktop_screenshot` (image), `desktop_click`, `desktop_type`, `desktop_press`, `desktop_scroll`, `desktop_open` (`desktop_*` need a template with a desktop and start it).
+- Unknown arguments are refused. One answer has at most 30,000 bytes of output or file. `exec` hands a command that still runs after `wait_ms` (default 45000) over to `job`; a non-zero exit code is not `isError`.
 - **Single-sandbox MCP token:** `POST /v1/sandboxes/{id}/mcp-token` returns a token restricted to `/mcp/{id}` (no REST API or other sandboxes).
 - **Security invariant:** No MCP tool can read or widen egress policies, secrets, or API key limits.
 

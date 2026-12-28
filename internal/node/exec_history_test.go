@@ -143,6 +143,34 @@ func TestExecHistory(t *testing.T) {
 
 // While a command runs, its output so far is there; when its caller goes away,
 // nobody knows how it ended.
+// A command that outlives wait_ms is recorded as the background process it
+// became, with its PID and what it had printed.
+func TestExecHistoryAfterWaitMs(t *testing.T) {
+	n, _ := newHistoryNode(t, Config{})
+	w := guestExec(t, n, "sb1", proto.ExecRequest{Shell: "echo so far; exec sleep 30", WaitMs: 200}, "")
+	var res proto.ExecResult
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil || !res.Running || res.PID == 0 {
+		t.Fatalf("%s, %v", w.Body, err)
+	}
+	guestExec(t, n, "sb1", proto.ExecRequest{Shell: "echo done", WaitMs: 20_000}, "")
+	list := mustHistory(t, n, "sb1")
+	if len(list) != 2 {
+		t.Fatalf("%+v", list)
+	}
+	for _, rec := range list {
+		out := mustOutput(t, n, "sb1", rec.ID)
+		if rec.Shell == "echo done" {
+			if rec.State != proto.ExecExited || rec.Background || rec.PID != 0 || out.Stdout != "done\n" {
+				t.Errorf("the short one: %+v", out)
+			}
+			continue
+		}
+		if rec.State != proto.ExecBackground || !rec.Background || rec.PID != res.PID || rec.ExitCode != nil || out.Stdout != "so far\n" {
+			t.Errorf("the long one: %+v", out)
+		}
+	}
+}
+
 func TestExecHistoryOfARunningCommand(t *testing.T) {
 	n, _ := newHistoryNode(t, Config{})
 	ctx, cancel := context.WithCancel(t.Context())

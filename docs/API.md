@@ -693,7 +693,7 @@ Safepit serves two stateless Streamable HTTP MCP endpoints (protocol `2026-07-28
 | URL | Use case | Tools |
 | --- | --- | --- |
 | `/mcp` | An agent that creates and manages its own sandboxes | `create_sandbox`, `list_sandboxes`, `fork_sandbox`, `stop_sandbox`, plus those below with a `sandbox_id` argument |
-| `/mcp/{id}` | An agent scoped to one existing sandbox | `exec`, `read_file`, `write_file`, `list_files`, `get_preview_url`, and `desktop_screenshot`, `desktop_click`, `desktop_type`, `desktop_press`, `desktop_scroll`, `desktop_open` |
+| `/mcp/{id}` | An agent scoped to one existing sandbox | `exec`, `job`, `read_file`, `write_file`, `edit_file`, `list_files`, `get_preview_url`, and `desktop_screenshot`, `desktop_click`, `desktop_type`, `desktop_press`, `desktop_scroll`, `desktop_open` |
 
 Each `POST` carries one JSON-RPC 2.0 message and gets one JSON response (`202` for notifications). Both endpoints accept an API key; `/mcp/{id}` also accepts a [token for one sandbox](#a-token-for-one-sandbox).
 
@@ -762,7 +762,9 @@ Older clients (`2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`) use the s
 
 Each sandbox object contains `{"sandbox_id", "state", "template", "parent_id", "created_at", "expires_at", "metadata", "idle_pause_sec", "idle_delete_sec"}` with empty fields omitted.
 
-These four tools reject unknown arguments (such as `egress` or `env`) and do nothing. All tools in the next table also take a required `sandbox_id` on `/mcp`. Inaccessible and nonexistent sandboxes both return `sandbox not found`. REST errors (`404`, `409`, `410`, `429`, `503`) surface as `isError: true` with the same message.
+All tools in the next table also take a required `sandbox_id` on `/mcp`. Inaccessible and nonexistent sandboxes both return `sandbox not found; list_sandboxes shows those there are`. An unknown `template` is answered with the names there are.
+
+Every tool, here and below, refuses arguments it doesn't know and then does nothing: `unknown argument timeout; did you mean timeout_ms? exec takes …`. `create_sandbox` therefore refuses `egress` or `env`. REST errors (`404`, `409`, `410`, `429`, `503`) surface as `isError: true`, in the words of the tools.
 
 An agent that forgets its `sandbox_id` can recover it with `list_sandboxes`. Set `idle_delete_sec` on its API key to clean up sandboxes it forgets to stop.
 
@@ -770,10 +772,12 @@ An agent that forgets its `sandbox_id` can recover it with `list_sandboxes`. Set
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `exec` | `command` (required), `cwd`, `user`, `timeout_ms`, `background` | `exit_code: N` with `--- stdout ---` and `--- stderr ---` sections; background returns `started in background, pid N` |
-| `read_file` | `path` | File contents |
+| `exec` | `command` (required), `cwd`, `user`, `timeout_ms`, `wait_ms`, `background` | `exit_code: N` with `--- stdout ---` and `--- stderr ---` sections, or the number of a job |
+| `job` | `action` (`list`, `logs`, `wait`, `kill`), `job`, `offset`, `wait_ms` | The state of a job and a part of its output |
+| `read_file` | `path`, `offset` (first line, from 1), `limit` (lines, default 2000) | File contents; when that isn't all of it, a last line in brackets says which lines these are and how to go on |
 | `write_file` | `path`, `content` | `wrote N bytes to path` |
-| `list_files` | `path` (default workdir) | One line per entry (`f` or `d`, size, path) |
+| `edit_file` | `path`, `old_string`, `new_string`, `replace_all` | `replaced once in path, on line N` |
+| `list_files` | `path` (default workdir) | One line per entry (`f` or `d`, size, path), at most 500 |
 | `get_preview_url` | `port` | Preview URL (includes token when `preview_auth` is `token`) |
 | `desktop_screenshot` | None | The [desktop](#desktop) as an image (`image/png`) |
 | `desktop_click` | `x`, `y`, `button`, `double` | Where the mouse is |
@@ -784,10 +788,14 @@ An agent that forgets its `sandbox_id` can recover it with `list_sandboxes`. Set
 
 Notes on tool output:
 
+- One answer has at most 30,000 bytes of output or file. Of a longer output `exec` shows the beginning and the end of each stream, says `output truncated`, and marks the place with `[... N bytes left out here ...]`. The guest itself keeps 8 MiB of each stream, also its beginning and its end.
+- `exec` waits `wait_ms` for the end of a command: 45000 by default, 50000 at most, because some clients give up on a call after 60 seconds. A command that is still running then goes on as a job, with all its output from the start in its log. `timeout_ms` still ends it; without one, a job has no limit. A guest-agent older than this waits for the end instead.
+- `job` with `logs` or `wait` shows the end of the output, or from byte `offset` on, and says at which `offset` to go on. `wait` returns when the job ends or after `wait_ms`. `kill` ends a job with all it started.
+- `isError: true` means that a command could not start, timed out or could not be reached, or that the arguments were wrong. A command that exits with something else than 0, as `grep` that finds nothing, is a normal result.
+- `read_file` refuses binary files and says their size. `edit_file` wants `old_string` in the file exactly once, unless `replace_all` is set, and changes no other byte, nor the mode or the owner. It takes files up to 8 MiB.
 - `list_files` formats each line as `f|d size path`.
 - The `desktop_*` tools start the desktop if it isn't running. No tool makes or revokes [links to it](#links-to-a-desktop).
 - `exec` says `killed: the sandbox ran out of memory` when the kernel killed the command for that.
-- `exec` prepends `output truncated` when output exceeds 8 MiB, and sets `isError: true` when exit code is non-zero or the command fails to start.
 - If the sandbox connection drops after 20 seconds, `exec` returns `isError: true` with `lost the connection to the sandbox before the whole answer arrived; the command may have run, in part or in full`.
 
 Example call:

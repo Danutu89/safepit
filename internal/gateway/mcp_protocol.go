@@ -80,6 +80,18 @@ type mcpEndpoint struct {
 	opened func()
 }
 
+// checkedCall is call for arguments that the tool takes; others are its answer.
+func (e mcpEndpoint) checkedCall(r *http.Request, name string, args json.RawMessage) ([]mcpContent, bool) {
+	for _, t := range e.tools {
+		if t.Name == name {
+			if wrong := checkArgs(t, args); wrong != "" {
+				return textContent(wrong), true
+			}
+		}
+	}
+	return e.call(r, name, args)
+}
+
 func (e mcpEndpoint) has(tool string) bool {
 	return slices.ContainsFunc(e.tools, func(t mcpTool) bool { return t.Name == tool })
 }
@@ -199,7 +211,7 @@ func (s *Server) serveMCP(w http.ResponseWriter, r *http.Request, ep mcpEndpoint
 			fail(http.StatusOK, &rpcError{Code: rpcInvalidParams, Message: "unknown tool: " + p.Name})
 			return
 		}
-		content, failed := ep.call(r, p.Name, p.Arguments)
+		content, failed := ep.checkedCall(r, p.Name, p.Arguments)
 		res := map[string]any{
 			"content": content,
 			"isError": failed,
