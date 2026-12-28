@@ -43,6 +43,8 @@ from .errors import (
 )
 from .models import (
     CredentialInput,
+    DesktopStatus,
+    DesktopStream,
     EgressInfo,
     EgressPolicyInput,
     ExecEvent,
@@ -51,6 +53,8 @@ from .models import (
     FileEntry,
     GuestStatus,
     MCPToken,
+    MouseButton,
+    Point,
     ProcessInfo,
     SandboxInfo,
     SecretInfo,
@@ -71,6 +75,8 @@ MAX_REDIRECTS = 5
 # The server ends a command after 10 minutes when the request names no timeout.
 SERVER_EXEC_TIMEOUT = 600.0
 EXEC_TIMEOUT_MARGIN = 30.0
+# Starting the desktop, or typing a long text, may take the server this long.
+SERVER_DESKTOP_TIMEOUT_MS = 60_000
 # What is kept in memory of an answer, the same as in the Go client.
 MAX_ERROR_BODY = 64 << 10
 MAX_JSON_BODY = 128 << 20
@@ -1105,6 +1111,264 @@ class AsyncFiles:
         )
 
 
+class Desktop:
+    """The screen, mouse and keyboard of a synchronous Sandbox.
+
+    Its template must have a desktop (``desktop``, ``t3os``). Each action
+    returns where the mouse is after it, and raises ConflictError while the
+    desktop isn't running.
+    """
+
+    def __init__(self, sandbox: "Sandbox") -> None:
+        self._sandbox = sandbox
+
+    def _path(self, name: str) -> str:
+        return _sandbox_path(self._sandbox.id, "/desktop/" + name)
+
+    def _timeout(self, timeout: Optional[float]) -> Optional[float]:
+        if timeout is not None:
+            return timeout
+        return _exec_timeout(self._sandbox._client._timeout_option, SERVER_DESKTOP_TIMEOUT_MS, False)
+
+    def _act(self, timeout: Optional[float], action: str, **fields: object) -> Point:
+        body = {"action": action, **{k: v for k, v in fields.items() if v is not None}}
+        payload = self._sandbox._client._request_json_sync(
+            "POST", self._path("action"), json_body=body, timeout=self._timeout(timeout)
+        )
+        return Point.from_json(payload)
+
+    def status(self, *, timeout: Optional[float] = None) -> DesktopStatus:
+        payload = self._sandbox._client._request_json_sync(
+            "GET", self._path("status"), timeout=self._timeout(timeout)
+        )
+        return DesktopStatus.from_json(payload)
+
+    def start(self, *, timeout: Optional[float] = None) -> DesktopStatus:
+        """Start the desktop and wait until it is ready."""
+        payload = self._sandbox._client._request_json_sync(
+            "POST", self._path("start"), timeout=self._timeout(timeout)
+        )
+        return DesktopStatus.from_json(payload)
+
+    def stop(self, *, timeout: Optional[float] = None) -> DesktopStatus:
+        """Stop the desktop and the programs open on it."""
+        payload = self._sandbox._client._request_json_sync(
+            "POST", self._path("stop"), timeout=self._timeout(timeout)
+        )
+        return DesktopStatus.from_json(payload)
+
+    def screenshot(self, *, timeout: Optional[float] = None) -> bytes:
+        """The screen as a PNG image."""
+        return self._sandbox._client._request_bytes_sync(
+            "GET", self._path("screenshot"), timeout=self._timeout(timeout)
+        )
+
+    def click(
+        self,
+        x: int,
+        y: int,
+        *,
+        button: Optional[MouseButton] = None,
+        double: bool = False,
+        timeout: Optional[float] = None,
+    ) -> Point:
+        return self._act(timeout, "click", x=x, y=y, button=button, double=double or None)
+
+    def move(self, x: int, y: int, *, timeout: Optional[float] = None) -> Point:
+        return self._act(timeout, "move", x=x, y=y)
+
+    def drag(
+        self,
+        start: Tuple[int, int],
+        end: Tuple[int, int],
+        *,
+        button: Optional[MouseButton] = None,
+        timeout: Optional[float] = None,
+    ) -> Point:
+        ends = {"from": {"x": start[0], "y": start[1]}, "to": {"x": end[0], "y": end[1]}}
+        return self._act(timeout, "drag", button=button, **ends)
+
+    def scroll(
+        self,
+        direction: Literal["up", "down", "left", "right"],
+        amount: Optional[int] = None,
+        *,
+        at: Optional[Tuple[int, int]] = None,
+        timeout: Optional[float] = None,
+    ) -> Point:
+        """Turn the wheel ``amount`` steps (1 to 100, 3 by default).
+
+        The mouse is moved to ``at`` first; without it, it scrolls where it is.
+        """
+        x, y = at if at is not None else (None, None)
+        return self._act(timeout, "scroll", direction=direction, amount=amount, x=x, y=y)
+
+    def type(self, text: str, *, timeout: Optional[float] = None) -> Point:
+        """Type a text of at most 5000 characters, in any language."""
+        return self._act(timeout, "type", text=text)
+
+    def press(self, *keys: str, timeout: Optional[float] = None) -> Point:
+        """Press a key, ``press("Return")``, or several together, ``press("ctrl", "l")``."""
+        return self._act(timeout, "press", keys=list(keys))
+
+    def open(self, url: str, *, timeout: Optional[float] = None) -> Point:
+        """Open an http or https address in the browser of the desktop."""
+        return self._act(timeout, "open", url=url)
+
+    def cursor_position(self, *, timeout: Optional[float] = None) -> Point:
+        return self._act(timeout, "cursor_position")
+
+    def create_stream(
+        self, *, view_only: bool = True, ttl_sec: Optional[int] = None, timeout: Optional[float] = None
+    ) -> DesktopStream:
+        """Make a link that shows the desktop in a browser or an ``<iframe>``.
+
+        It works for ``ttl_sec`` seconds, 60 to 86400, an hour by default. With
+        ``view_only`` who has it can't use the desktop. The sandbox needs
+        ``preview_auth="token"``, as the desktop templates have.
+        """
+        body: dict[str, object] = {"view_only": view_only}
+        if ttl_sec is not None:
+            body["ttl_sec"] = ttl_sec
+        payload = self._sandbox._client._request_json_sync(
+            "POST", self._path("stream"), json_body=body, timeout=timeout
+        )
+        return DesktopStream.from_json(payload)
+
+    def revoke_streams(self, *, timeout: Optional[float] = None) -> None:
+        """End every link of the sandbox and disconnect who uses one."""
+        self._sandbox._client._request_void_sync("DELETE", self._path("stream"), timeout=timeout)
+
+
+class AsyncDesktop:
+    """The screen, mouse and keyboard of an AsyncSandbox.
+
+    Its template must have a desktop (``desktop``, ``t3os``). Each action
+    returns where the mouse is after it, and raises ConflictError while the
+    desktop isn't running.
+    """
+
+    def __init__(self, sandbox: "AsyncSandbox") -> None:
+        self._sandbox = sandbox
+
+    def _path(self, name: str) -> str:
+        return _sandbox_path(self._sandbox.id, "/desktop/" + name)
+
+    def _timeout(self, timeout: Optional[float]) -> Optional[float]:
+        if timeout is not None:
+            return timeout
+        return _exec_timeout(self._sandbox._client._timeout_option, SERVER_DESKTOP_TIMEOUT_MS, False)
+
+    async def _act(self, timeout: Optional[float], action: str, **fields: object) -> Point:
+        body = {"action": action, **{k: v for k, v in fields.items() if v is not None}}
+        payload = await self._sandbox._client._request_json_async(
+            "POST", self._path("action"), json_body=body, timeout=self._timeout(timeout)
+        )
+        return Point.from_json(payload)
+
+    async def status(self, *, timeout: Optional[float] = None) -> DesktopStatus:
+        payload = await self._sandbox._client._request_json_async(
+            "GET", self._path("status"), timeout=self._timeout(timeout)
+        )
+        return DesktopStatus.from_json(payload)
+
+    async def start(self, *, timeout: Optional[float] = None) -> DesktopStatus:
+        """Start the desktop and wait until it is ready."""
+        payload = await self._sandbox._client._request_json_async(
+            "POST", self._path("start"), timeout=self._timeout(timeout)
+        )
+        return DesktopStatus.from_json(payload)
+
+    async def stop(self, *, timeout: Optional[float] = None) -> DesktopStatus:
+        """Stop the desktop and the programs open on it."""
+        payload = await self._sandbox._client._request_json_async(
+            "POST", self._path("stop"), timeout=self._timeout(timeout)
+        )
+        return DesktopStatus.from_json(payload)
+
+    async def screenshot(self, *, timeout: Optional[float] = None) -> bytes:
+        """The screen as a PNG image."""
+        return await self._sandbox._client._request_bytes_async(
+            "GET", self._path("screenshot"), timeout=self._timeout(timeout)
+        )
+
+    async def click(
+        self,
+        x: int,
+        y: int,
+        *,
+        button: Optional[MouseButton] = None,
+        double: bool = False,
+        timeout: Optional[float] = None,
+    ) -> Point:
+        return await self._act(timeout, "click", x=x, y=y, button=button, double=double or None)
+
+    async def move(self, x: int, y: int, *, timeout: Optional[float] = None) -> Point:
+        return await self._act(timeout, "move", x=x, y=y)
+
+    async def drag(
+        self,
+        start: Tuple[int, int],
+        end: Tuple[int, int],
+        *,
+        button: Optional[MouseButton] = None,
+        timeout: Optional[float] = None,
+    ) -> Point:
+        ends = {"from": {"x": start[0], "y": start[1]}, "to": {"x": end[0], "y": end[1]}}
+        return await self._act(timeout, "drag", button=button, **ends)
+
+    async def scroll(
+        self,
+        direction: Literal["up", "down", "left", "right"],
+        amount: Optional[int] = None,
+        *,
+        at: Optional[Tuple[int, int]] = None,
+        timeout: Optional[float] = None,
+    ) -> Point:
+        """Turn the wheel ``amount`` steps (1 to 100, 3 by default).
+
+        The mouse is moved to ``at`` first; without it, it scrolls where it is.
+        """
+        x, y = at if at is not None else (None, None)
+        return await self._act(timeout, "scroll", direction=direction, amount=amount, x=x, y=y)
+
+    async def type(self, text: str, *, timeout: Optional[float] = None) -> Point:
+        """Type a text of at most 5000 characters, in any language."""
+        return await self._act(timeout, "type", text=text)
+
+    async def press(self, *keys: str, timeout: Optional[float] = None) -> Point:
+        """Press a key, ``press("Return")``, or several together, ``press("ctrl", "l")``."""
+        return await self._act(timeout, "press", keys=list(keys))
+
+    async def open(self, url: str, *, timeout: Optional[float] = None) -> Point:
+        """Open an http or https address in the browser of the desktop."""
+        return await self._act(timeout, "open", url=url)
+
+    async def cursor_position(self, *, timeout: Optional[float] = None) -> Point:
+        return await self._act(timeout, "cursor_position")
+
+    async def create_stream(
+        self, *, view_only: bool = True, ttl_sec: Optional[int] = None, timeout: Optional[float] = None
+    ) -> DesktopStream:
+        """Make a link that shows the desktop in a browser or an ``<iframe>``.
+
+        It works for ``ttl_sec`` seconds, 60 to 86400, an hour by default. With
+        ``view_only`` who has it can't use the desktop. The sandbox needs
+        ``preview_auth="token"``, as the desktop templates have.
+        """
+        body: dict[str, object] = {"view_only": view_only}
+        if ttl_sec is not None:
+            body["ttl_sec"] = ttl_sec
+        payload = await self._sandbox._client._request_json_async(
+            "POST", self._path("stream"), json_body=body, timeout=timeout
+        )
+        return DesktopStream.from_json(payload)
+
+    async def revoke_streams(self, *, timeout: Optional[float] = None) -> None:
+        """End every link of the sandbox and disconnect who uses one."""
+        await self._sandbox._client._request_void_async("DELETE", self._path("stream"), timeout=timeout)
+
+
 class Sandbox:
     """A sandbox handle; use it as a context manager to kill it on exit."""
 
@@ -1112,6 +1376,7 @@ class Sandbox:
         self._client = client
         self._info = info
         self._files = Files(self)
+        self._desktop = Desktop(self)
 
     def __repr__(self) -> str:
         return f"Sandbox(id={self._info.id!r}, state={self._info.state!r})"
@@ -1176,6 +1441,10 @@ class Sandbox:
     @property
     def files(self) -> Files:
         return self._files
+
+    @property
+    def desktop(self) -> Desktop:
+        return self._desktop
 
     def _replace(self, payload: object) -> None:
         self._info = SandboxInfo.from_json(payload)
@@ -1398,6 +1667,7 @@ class AsyncSandbox:
         self._client = client
         self._info = info
         self._files = AsyncFiles(self)
+        self._desktop = AsyncDesktop(self)
 
     def __repr__(self) -> str:
         return f"AsyncSandbox(id={self._info.id!r}, state={self._info.state!r})"
@@ -1462,6 +1732,10 @@ class AsyncSandbox:
     @property
     def files(self) -> AsyncFiles:
         return self._files
+
+    @property
+    def desktop(self) -> AsyncDesktop:
+        return self._desktop
 
     def _replace(self, payload: object) -> None:
         self._info = SandboxInfo.from_json(payload)

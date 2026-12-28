@@ -343,9 +343,24 @@ def test_real_server_mcp_token_and_named_secret(real_server: Tuple[str, str, Pat
             answer = mcp_tools(f"{base_url}/mcp/{sandbox.id}", token.token)
             assert answer.status_code == 200, answer.text
             tools = {tool["name"] for tool in answer.json()["result"]["tools"]}
-            assert tools == {"exec", "read_file", "write_file", "list_files", "get_preview_url"}
+            desktop = {"desktop_" + name for name in ("screenshot", "click", "type", "press", "scroll", "open")}
+            assert tools == {"exec", "read_file", "write_file", "list_files", "get_preview_url"} | desktop
             assert mcp_tools(f"{base_url}/mcp/{other.id}", token.token).status_code == 404
             assert mcp_tools(f"{base_url}/mcp", token.token).status_code == 403
             with Client(url=base_url, api_key=token.token) as bound, pytest.raises(AuthError):
                 bound.list()
         assert mcp_tools(f"{base_url}/mcp/{token.sandbox_id}", token.token).status_code == 401
+
+
+def test_real_server_desktop_links(real_server: Tuple[str, str, Path]) -> None:
+    base_url, key, _ = real_server
+    with Client(url=base_url, api_key=key) as client:
+        with client.create() as public, client.create(preview_auth="token") as sandbox:
+            # base has no desktop to start.
+            assert not sandbox.desktop.status().installed
+            with pytest.raises(ConflictError):
+                public.desktop.create_stream()
+            link = sandbox.desktop.create_stream(ttl_sec=60)
+            assert link.view_only
+            assert f"//6080-{sandbox.id}." in link.url
+            sandbox.desktop.revoke_streams()

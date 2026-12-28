@@ -16,6 +16,12 @@ import type {
   CreateSandboxOptions,
   CredentialInfo,
   CredentialInput,
+  DesktopClickOptions,
+  DesktopDragOptions,
+  DesktopScrollOptions,
+  DesktopStatus,
+  DesktopStream,
+  DesktopStreamOptions,
   EgressInfo,
   EgressPatch,
   EgressPolicy,
@@ -30,6 +36,7 @@ import type {
   ForkOptions,
   GuestStatus,
   McpToken,
+  Point,
   ProcessInfo,
   RequestOptions,
   SandboxData,
@@ -42,6 +49,8 @@ const DEFAULT_TIMEOUT_MS = 60_000;
 // The server ends a command after 10 minutes when the request names no timeout.
 const SERVER_EXEC_TIMEOUT_MS = 600_000;
 const EXEC_TIMEOUT_MARGIN_MS = 30_000;
+// Starting the desktop, or typing a long text, may take the server this long.
+const SERVER_DESKTOP_TIMEOUT_MS = 60_000;
 const DEFAULT_MAX_RETRIES = 2;
 const DEFAULT_MAX_RETRY_DELAY_MS = 30_000;
 const MAX_REDIRECTS = 5;
@@ -204,6 +213,36 @@ function parseGuestStatus(value: unknown): GuestStatus {
     uptimeMs: num(obj, "uptime_ms"),
     lastActivity: parseDate(obj["last_activity"], "status last_activity"),
     version: str(obj, "version"),
+  };
+}
+
+function parseDesktopStatus(value: unknown): DesktopStatus {
+  const obj = asRecord(value, "desktop status");
+  return {
+    installed: bool(obj, "installed"),
+    running: bool(obj, "running"),
+    viewer: bool(obj, "viewer"),
+    display: str(obj, "display"),
+    width: num(obj, "width"),
+    height: num(obj, "height"),
+  };
+}
+
+function parsePoint(value: unknown): Point {
+  const obj = asRecord(value, "desktop action");
+  return { x: num(obj, "x"), y: num(obj, "y") };
+}
+
+function parseDesktopStream(value: unknown): DesktopStream {
+  const obj = asRecord(value, "desktop link");
+  const url = str(obj, "url");
+  if (url === "") {
+    throw new SafepitError("unexpected desktop link response");
+  }
+  return {
+    url,
+    expiresAt: parseDate(obj["expires_at"], "desktop link expires_at"),
+    viewOnly: bool(obj, "view_only"),
   };
 }
 
@@ -1029,6 +1068,142 @@ export class Files {
   }
 }
 
+/**
+ * The screen, mouse and keyboard of a sandbox made from a template with a
+ * desktop (`desktop`, `t3os`). Each action answers with where the mouse is
+ * after it, and fails with a `ConflictError` while the desktop isn't running.
+ */
+export class Desktop {
+  private readonly transport: Transport;
+  private readonly sandboxId: string;
+
+  constructor(transport: Transport, sandboxId: string) {
+    this.transport = transport;
+    this.sandboxId = sandboxId;
+  }
+
+  private path(name: string): string {
+    return `/v1/sandboxes/${encodeId(this.sandboxId)}/desktop/${name}`;
+  }
+
+  private spec(options: RequestOptions): RequestSpec {
+    return {
+      signal: options.signal,
+      timeoutMs: this.transport.execTimeoutMs({ timeoutMs: SERVER_DESKTOP_TIMEOUT_MS }),
+    };
+  }
+
+  private async act(action: Record<string, unknown>, options: RequestOptions): Promise<Point> {
+    return parsePoint(
+      await this.transport.requestJson(
+        "POST",
+        this.path("action"),
+        { kind: "json", value: action },
+        this.spec(options),
+      ),
+    );
+  }
+
+  async status(options: RequestOptions = {}): Promise<DesktopStatus> {
+    return parseDesktopStatus(
+      await this.transport.requestJson("GET", this.path("status"), { kind: "none" }, this.spec(options)),
+    );
+  }
+
+  /** Starts the desktop and waits until it is ready. */
+  async start(options: RequestOptions = {}): Promise<DesktopStatus> {
+    return parseDesktopStatus(
+      await this.transport.requestJson("POST", this.path("start"), { kind: "none" }, this.spec(options)),
+    );
+  }
+
+  /** Stops the desktop and the programs open on it. */
+  async stop(options: RequestOptions = {}): Promise<DesktopStatus> {
+    return parseDesktopStatus(
+      await this.transport.requestJson("POST", this.path("stop"), { kind: "none" }, this.spec(options)),
+    );
+  }
+
+  /** The screen as a PNG image. */
+  async screenshot(options: RequestOptions = {}): Promise<Uint8Array> {
+    return this.transport.requestBytes("GET", this.path("screenshot"), { kind: "none" }, {
+      ...this.spec(options),
+      headers: { Accept: "image/png" },
+    });
+  }
+
+  async click(x: number, y: number, options: DesktopClickOptions = {}): Promise<Point> {
+    return this.act({ action: "click", x, y, button: options.button, double: options.double }, options);
+  }
+
+  async move(x: number, y: number, options: RequestOptions = {}): Promise<Point> {
+    return this.act({ action: "move", x, y }, options);
+  }
+
+  async drag(from: Point, to: Point, options: DesktopDragOptions = {}): Promise<Point> {
+    return this.act(
+      {
+        action: "drag",
+        from: { x: from.x, y: from.y },
+        to: { x: to.x, y: to.y },
+        button: options.button,
+      },
+      options,
+    );
+  }
+
+  async scroll(
+    direction: "up" | "down" | "left" | "right",
+    options: DesktopScrollOptions = {},
+  ): Promise<Point> {
+    return this.act(
+      { action: "scroll", direction, amount: options.amount, x: options.at?.x, y: options.at?.y },
+      options,
+    );
+  }
+
+  /** Types a text of at most 5000 characters, in any language. */
+  async type(text: string, options: RequestOptions = {}): Promise<Point> {
+    return this.act({ action: "type", text }, options);
+  }
+
+  /** Presses a key, `"Return"`, or several together, `["ctrl", "l"]`. */
+  async press(keys: string | readonly string[], options: RequestOptions = {}): Promise<Point> {
+    return this.act({ action: "press", keys: typeof keys === "string" ? [keys] : keys }, options);
+  }
+
+  /** Opens an http or https address in the browser of the desktop. */
+  async open(url: string, options: RequestOptions = {}): Promise<Point> {
+    return this.act({ action: "open", url }, options);
+  }
+
+  async cursorPosition(options: RequestOptions = {}): Promise<Point> {
+    return this.act({ action: "cursor_position" }, options);
+  }
+
+  /**
+   * Makes a link that shows the desktop in a browser or an `<iframe>`. The
+   * sandbox needs `previewAuth: "token"`, as the desktop templates have.
+   */
+  async createStream(options: DesktopStreamOptions = {}): Promise<DesktopStream> {
+    return parseDesktopStream(
+      await this.transport.requestJson(
+        "POST",
+        this.path("stream"),
+        { kind: "json", value: { view_only: options.viewOnly ?? true, ttl_sec: options.ttlSec } },
+        { signal: options.signal },
+      ),
+    );
+  }
+
+  /** Ends every link of the sandbox and disconnects who uses one. */
+  async revokeStreams(options: RequestOptions = {}): Promise<void> {
+    await this.transport.requestVoid("DELETE", this.path("stream"), { kind: "none" }, {
+      signal: options.signal,
+    });
+  }
+}
+
 // Node 18 does not define Symbol.asyncDispose; install a shared symbol so
 // both `await using` (downlevelled by TypeScript) and manual disposal work.
 if (typeof (Symbol as { asyncDispose?: symbol }).asyncDispose !== "symbol") {
@@ -1046,11 +1221,13 @@ export class Sandbox {
   private readonly transport: Transport;
   private data: SandboxData;
   readonly files: Files;
+  readonly desktop: Desktop;
 
   constructor(transport: Transport, data: SandboxData) {
     this.transport = transport;
     this.data = data;
     this.files = new Files(transport, data.id);
+    this.desktop = new Desktop(transport, data.id);
   }
 
   get info(): SandboxData {

@@ -246,6 +246,19 @@ integrationTest(
         created.add(other.id);
         expect((await other.getEgress()).credentials).toEqual(named);
 
+        // links to a desktop; base has none to start.
+        expect((await sandbox.desktop.status()).installed).toBe(false);
+        await expect(sandbox.desktop.createStream()).rejects.toBeInstanceOf(ConflictError);
+        const gated = await client.create({ previewAuth: "token" });
+        created.add(gated.id);
+        const stream = await gated.desktop.createStream({ ttlSec: 60 });
+        expect(stream.viewOnly).toBe(true);
+        expect(stream.url).toContain(`//6080-${gated.id}.`);
+        expect(stream.expiresAt.getTime()).toBeGreaterThan(Date.now());
+        await gated.desktop.revokeStreams();
+        await gated.kill();
+        created.delete(gated.id);
+
         // a token for this sandbox only.
         const token = await sandbox.createMcpToken();
         expect(token.sandboxId).toBe(sandbox.id);
@@ -253,6 +266,12 @@ integrationTest(
         expect(answer.status).toBe(200);
         const { result } = (await answer.json()) as { result: { tools: { name: string }[] } };
         expect(result.tools.map((tool) => tool.name).sort()).toEqual([
+          "desktop_click",
+          "desktop_open",
+          "desktop_press",
+          "desktop_screenshot",
+          "desktop_scroll",
+          "desktop_type",
           "exec",
           "get_preview_url",
           "list_files",
