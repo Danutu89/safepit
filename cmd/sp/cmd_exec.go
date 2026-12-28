@@ -135,6 +135,7 @@ func cmdExec(args []string) (int, error) {
 			cancel()
 		}
 	}
+	blocked := blockedAfterExec(c, id) // cmd_access.go
 	code, err := c.ExecStream(ctx, id, req, func(ev proto.ExecEvent) {
 		switch ev.Type {
 		case "stdout":
@@ -163,6 +164,7 @@ func cmdExec(args []string) (int, error) {
 		}
 		return 1, cliError(base, err)
 	}
+	blocked(code)
 	if code < 0 {
 		if !errorShown {
 			fmt.Fprintln(cliErr, "sp: command failed to start or timed out")

@@ -93,6 +93,8 @@ func main() {
 		err = cmdCp(os.Args[2:])
 	case "firewall":
 		err = cmdFirewall(os.Args[2:])
+	case "access":
+		err = cmdAccess(os.Args[2:])
 	case "pause":
 		err = cmdPause(os.Args[2:])
 	case "resume":
@@ -183,6 +185,7 @@ Usage:
   sp ssh-config [--install]      make <id>.safepit an SSH host (ssh, VS Code, Cursor, Zed)
   sp cp [-r] <src> <dst>         copy files to/from a sandbox (<id>:/path)
   sp firewall get|set <id>       show or change what a sandbox may reach
+  sp access ls|approve|deny      decide what agents asked their sandboxes to reach
   sp pause|resume <id>           stop a sandbox until you resume it, and resume it
   sp webhook create|ls|...       be told over HTTPS what happens to your sandboxes
   sp fork [--count N] <id>       copy a sandbox, with its memory, one or more times
