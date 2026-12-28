@@ -157,10 +157,44 @@ integrationTest(
         await expect(sandbox.files.read("/data/hello.txt")).rejects.toBeInstanceOf(NotFoundError);
 
         // pause/resume, egress policy, status.
+        const lease = await sandbox.putLease("turn-1", 60);
+        expect([lease.sandboxId, lease.ttlSec]).toEqual([sandbox.id, 60]);
+        await sandbox.deleteLease("turn-1");
+        expect((await sandbox.exec("echo kept; exit 3")).exitCode).toBe(3);
         await sandbox.pause();
         expect(sandbox.state).toBe("paused");
+        expect(sandbox.pauseReason).toBe("user");
+        // Nothing but a resume wakes it, and what ran can still be read.
+        await expect(sandbox.exec("true")).rejects.toMatchObject({ status: 409, code: "sandbox_paused" });
+        const [ran] = await sandbox.history();
+        expect(ran).toMatchObject({ shell: "echo kept; exit 3", state: "exited", exitCode: 3 });
+        expect((await sandbox.execOutput(ran?.id ?? "")).stdout).toBe("kept\n");
+        expect((await client.get(sandbox.id)).state).toBe("paused");
         await sandbox.resume();
         expect(sandbox.state).toBe("running");
+
+        // a request with a key happens once.
+        const once = await client.create({ metadata: { n: "1" }, idempotencyKey: "ts-create-1" });
+        created.add(once.id);
+        expect((await client.create({ metadata: { n: "1" }, idempotencyKey: "ts-create-1" })).id).toBe(once.id);
+        await expect(client.create({ metadata: { n: "2" }, idempotencyKey: "ts-create-1" })).rejects.toMatchObject({
+          code: "idempotency_key_reused",
+        });
+        await once.kill();
+        created.delete(once.id);
+
+        // webhooks.
+        const hook = await client.webhooks.create("https://hooks.example.com/x", { events: ["sandbox.lost"] });
+        expect(hook.secret).toStartWith("whsec_");
+        expect((await client.webhooks.list()).map((item) => [item.id, item.events])).toEqual([
+          [hook.id, ["sandbox.lost"]],
+        ]);
+        expect((await client.webhooks.update(hook.id, { disabled: true })).disabled).toBe(true);
+        expect((await client.webhooks.rotate(hook.id)).secret).not.toBe(hook.secret);
+        expect((await client.webhooks.get(hook.id)).previousSecretExpiresAt).not.toBeNull();
+        expect(await client.webhooks.deliveries(hook.id)).toEqual([]);
+        await client.webhooks.delete(hook.id);
+        await expect(client.webhooks.get(hook.id)).rejects.toBeInstanceOf(NotFoundError);
         await sandbox.setEgress({ allowDomains: ["example.com"], blockPrivate: true });
         const status = await sandbox.status();
         expect(status.version.length).toBeGreaterThan(0);

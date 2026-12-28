@@ -102,7 +102,7 @@ Gateway seeds `base`, `coding-agent`, `docker`, `desktop`, `navi`, and `t3os` at
 - [docs/CONFIGURATION.md](./docs/CONFIGURATION.md) — `sp server` and `sp join` flags, validation rules, same-VPS HA on shared SQLite
 - [docs/TLS.md](./docs/TLS.md) — `--tls=auto|acme|files|off`, preview certificates
 - [docs/TOKENS.md](./docs/TOKENS.md) — API keys, join tokens, node token rotation and revocation
-- [docs/SDK.md](./docs/SDK.md) — TypeScript (`sdk/typescript`, `@safepit/sdk`) and Python (`sdk/python`, `safepit-sdk`) SDKs
+- [docs/SDK.md](./docs/SDK.md) — TypeScript (`sdk/typescript`, `@safepit/sdk`) and Python (`sdk/python`, `safepit-sdk`) SDKs: sandboxes, exec and its history, leases, idempotency keys, webhooks and `verifyWebhook` / `verify_webhook`
 - [docs/API.md](./docs/API.md) — REST API, MCP protocol, internal contracts
 - [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) — NIC-less vsock model, runtimes, egress proxy, multi-VPS tunnel, k3s
 - [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md) — layout, build targets, release workflow, dependencies

@@ -104,7 +104,7 @@ export interface RequestOptions {
   signal?: AbortSignal;
 }
 
-export interface CreateSandboxOptions extends RequestOptions {
+export interface CreateSandboxOptions extends MutationOptions {
   template?: string;
   env?: Record<string, string>;
   timeoutSec?: number;
@@ -122,7 +122,7 @@ export interface CreateSandboxOptions extends RequestOptions {
   egress?: EgressPolicy;
 }
 
-export interface ForkOptions extends RequestOptions {
+export interface ForkOptions extends MutationOptions {
   metadata?: Record<string, string>;
 }
 
@@ -168,6 +168,8 @@ export interface ExecResult {
   timedOut: boolean;
   /** The output went over the server's limit (8 MiB per stream) and was cut. */
   truncated: boolean;
+  /** The sandbox ran out of memory and its kernel killed the command. */
+  oomKilled: boolean;
   pid: number | null;
   error: string | null;
 }
@@ -176,7 +178,8 @@ export type ExecEvent =
   | { type: "stdout"; data: string }
   | { type: "stderr"; data: string }
   | { type: "error"; data: string }
-  | { type: "exit"; exitCode: number };
+  /** `oomKilled` is there only when true. */
+  | { type: "exit"; exitCode: number; oomKilled?: true };
 
 export interface WriteResult {
   path: string;
@@ -198,6 +201,7 @@ export interface ProcessInfo {
   startedAt: Date;
   running: boolean;
   exitCode: number;
+  oomKilled: boolean;
 }
 
 export interface GuestStatus {
@@ -221,6 +225,12 @@ export interface SandboxData {
   state: string;
   /** Why it is `lost`; empty when the server doesn't know. */
   stateReason: string;
+  /**
+   * Who paused it: `user` (it stays paused until `resume`), `idle` (the next
+   * call wakes it), or empty when it runs or in the answers that don't say, such
+   * as those of `list`.
+   */
+  pauseReason: string;
   createdAt: Date;
   updatedAt: Date;
   expiresAt: Date | null;
@@ -232,4 +242,137 @@ export interface SandboxData {
   idlePauseSec: number;
   /** Deleted for good after this many seconds without a call; 0 = never. */
   idleDeleteSec: number;
+}
+
+/** For the calls that change a sandbox. */
+export interface MutationOptions extends RequestOptions {
+  /**
+   * Names the request (1 to 255 visible ASCII characters), so that sending it
+   * again changes nothing: for 24 hours the server answers with what it answered
+   * the first time. With a key the client also tries again by itself after a
+   * connection error. A server too old for keys ignores them, and may then do
+   * the same thing twice.
+   */
+  idempotencyKey?: string;
+}
+
+/** Keeps a sandbox from being paused for being idle, until it ends. */
+export interface Lease {
+  id: string;
+  sandboxId: string;
+  ttlSec: number;
+  expiresAt: Date;
+}
+
+/** One command that ran in a sandbox through exec. */
+export interface ExecRecord {
+  id: string;
+  /** What ran: `cmd` or `shell`, as it was asked for; the other is empty. */
+  cmd: string[];
+  shell: string;
+  cwd: string;
+  user: string;
+  background: boolean;
+  /** The command was too long to keep whole. */
+  cmdTruncated: boolean;
+  /**
+   * `running`, `exited`, `background` (it goes on by itself, see
+   * `listProcesses`) or `interrupted` (its caller or the sandbox went away: it
+   * may have run, in part or in full).
+   */
+  state: string;
+  /** null unless it exited. */
+  exitCode: number | null;
+  oomKilled: boolean;
+  timedOut: boolean;
+  error: string | null;
+  pid: number | null;
+  startedAt: Date;
+  durationMs: number;
+  /** Some of the output, or all of it, isn't kept. */
+  truncated: boolean;
+}
+
+/** A command with the end of what it printed, at most 32 KiB of each stream. */
+export interface ExecOutput extends ExecRecord {
+  stdout: string;
+  stderr: string;
+}
+
+export interface CreateWebhookOptions extends RequestOptions {
+  /** Which events it gets, such as `sandbox.paused`; none means all. */
+  events?: readonly string[];
+  description?: string;
+  disabled?: boolean;
+}
+
+export interface UpdateWebhookOptions extends CreateWebhookOptions {
+  url?: string;
+}
+
+export interface ListDeliveriesOptions extends RequestOptions {
+  limit?: number;
+}
+
+export interface VerifyWebhookOptions {
+  /** How far from now the timestamp may be. Default 300. */
+  toleranceSec?: number;
+}
+
+export interface Webhook {
+  id: string;
+  url: string;
+  /** Empty: all. */
+  events: string[];
+  description: string;
+  disabled: boolean;
+  /** Until when the secret from before the last rotation signs as well. */
+  previousSecretExpiresAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface WebhookWithSecret extends Webhook {
+  /** Checks what the webhook sends (`verifyWebhook`). It can't be read again. */
+  secret: string;
+}
+
+export interface WebhookDelivery {
+  id: string;
+  /** `id` of the event, and the `webhook-id` header. */
+  eventId: string;
+  type: string;
+  sandboxId: string;
+  /** `pending`, `delivered` or `failed`. */
+  state: string;
+  attempts: number;
+  /** HTTP status of the last attempt, if there was an answer. */
+  status: number | null;
+  error: string | null;
+  nextAttemptAt: Date | null;
+  createdAt: Date;
+  doneAt: Date | null;
+  /** The body, as it is sent. */
+  payload: unknown;
+}
+
+export interface WebhookEvent {
+  id: string;
+  /** Such as `sandbox.paused`. A newer server may send others. */
+  type: string;
+  timestamp: Date;
+  /** What doesn't apply is empty. */
+  data: {
+    sandboxId: string;
+    template: string;
+    /** The sandbox it was forked from. */
+    parentId: string;
+    /** After the event. */
+    state: string;
+    /** Why, such as `idle` or `user` for a pause. */
+    reason: string;
+    metadata: Record<string, string>;
+    /** Of a `webhook.test`. */
+    webhookId: string;
+  };
 }

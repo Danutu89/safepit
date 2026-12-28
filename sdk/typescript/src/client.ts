@@ -10,7 +10,9 @@ import {
   apiErrorFromStatus,
   parseRetryAfter,
 } from "./errors.js";
+import type { ApiErrorDetails } from "./errors.js";
 import { SseParser } from "./sse.js";
+import { Webhooks } from "./webhooks.js";
 import type {
   ClientOptions,
   CreateSandboxOptions,
@@ -34,6 +36,10 @@ import type {
   RequestOptions,
   SandboxData,
   SecretInfo,
+  ExecOutput,
+  ExecRecord,
+  Lease,
+  MutationOptions,
   WriteResult,
 } from "./types.js";
 
@@ -63,39 +69,39 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function asRecord(value: unknown, what: string): Record<string, unknown> {
+export function asRecord(value: unknown, what: string): Record<string, unknown> {
   if (!isRecord(value)) {
     throw new SafepitError(`unexpected ${what} response`);
   }
   return value;
 }
 
-function str(obj: Record<string, unknown>, key: string, fallback = ""): string {
+export function str(obj: Record<string, unknown>, key: string, fallback = ""): string {
   const value = obj[key];
   return typeof value === "string" ? value : fallback;
 }
 
-function num(obj: Record<string, unknown>, key: string, fallback = 0): number {
+export function num(obj: Record<string, unknown>, key: string, fallback = 0): number {
   const value = obj[key];
   return typeof value === "number" ? value : fallback;
 }
 
-function bool(obj: Record<string, unknown>, key: string, fallback = false): boolean {
+export function bool(obj: Record<string, unknown>, key: string, fallback = false): boolean {
   const value = obj[key];
   return typeof value === "boolean" ? value : fallback;
 }
 
-function optStr(obj: Record<string, unknown>, key: string): string | null {
+export function optStr(obj: Record<string, unknown>, key: string): string | null {
   const value = obj[key];
   return typeof value === "string" ? value : null;
 }
 
-function optNum(obj: Record<string, unknown>, key: string): number | null {
+export function optNum(obj: Record<string, unknown>, key: string): number | null {
   const value = obj[key];
   return typeof value === "number" ? value : null;
 }
 
-function stringMap(value: unknown): Record<string, string> {
+export function stringMap(value: unknown): Record<string, string> {
   if (!isRecord(value)) {
     return {};
   }
@@ -105,7 +111,7 @@ function stringMap(value: unknown): Record<string, string> {
   );
 }
 
-function parseDate(value: unknown, what: string): Date {
+export function parseDate(value: unknown, what: string): Date {
   if (typeof value !== "string") {
     throw new SafepitError(`unexpected ${what} timestamp`);
   }
@@ -116,7 +122,7 @@ function parseDate(value: unknown, what: string): Date {
   return date;
 }
 
-function parseOptDate(value: unknown, what: string): Date | null {
+export function parseOptDate(value: unknown, what: string): Date | null {
   if (value === undefined || value === null || value === "") {
     return null;
   }
@@ -136,6 +142,7 @@ function parseSandboxData(value: unknown): SandboxData {
     runtime: str(obj, "runtime"),
     state: str(obj, "state"),
     stateReason: str(obj, "state_reason"),
+    pauseReason: str(obj, "pause_reason"),
     createdAt: parseDate(obj["created_at"], "sandbox created_at"),
     updatedAt: parseDate(obj["updated_at"], "sandbox updated_at"),
     expiresAt: parseOptDate(obj["expires_at"], "sandbox expires_at"),
@@ -161,6 +168,7 @@ function parseExecResult(value: unknown): ExecResult {
     durationMs: num(obj, "duration_ms"),
     timedOut: bool(obj, "timed_out"),
     truncated: bool(obj, "truncated"),
+    oomKilled: bool(obj, "oom_killed"),
     pid: optNum(obj, "pid"),
     error: optStr(obj, "error"),
   };
@@ -193,7 +201,45 @@ function parseProcess(value: unknown): ProcessInfo {
     startedAt: parseDate(obj["started_at"], "process started_at"),
     running: bool(obj, "running"),
     exitCode: num(obj, "exit_code"),
+    oomKilled: bool(obj, "oom_killed"),
   };
+}
+
+function parseLease(value: unknown): Lease {
+  const obj = asRecord(value, "lease");
+  return {
+    id: str(obj, "id"),
+    sandboxId: str(obj, "sandbox_id"),
+    ttlSec: num(obj, "ttl_sec"),
+    expiresAt: parseDate(obj["expires_at"], "lease expires_at"),
+  };
+}
+
+function parseExecRecord(value: unknown): ExecRecord {
+  const obj = asRecord(value, "exec history");
+  return {
+    id: str(obj, "id"),
+    cmd: strings(obj["cmd"]),
+    shell: str(obj, "shell"),
+    cwd: str(obj, "cwd"),
+    user: str(obj, "user"),
+    background: bool(obj, "background"),
+    cmdTruncated: bool(obj, "cmd_truncated"),
+    state: str(obj, "state"),
+    exitCode: optNum(obj, "exit_code"),
+    oomKilled: bool(obj, "oom_killed"),
+    timedOut: bool(obj, "timed_out"),
+    error: optStr(obj, "error"),
+    pid: optNum(obj, "pid"),
+    startedAt: parseDate(obj["started_at"], "exec started_at"),
+    durationMs: num(obj, "duration_ms"),
+    truncated: bool(obj, "truncated"),
+  };
+}
+
+function parseExecOutput(value: unknown): ExecOutput {
+  const obj = asRecord(value, "exec output");
+  return { ...parseExecRecord(value), stdout: str(obj, "stdout"), stderr: str(obj, "stderr") };
 }
 
 function parseGuestStatus(value: unknown): GuestStatus {
@@ -252,7 +298,7 @@ function parseMcpToken(data: unknown): McpToken {
   return { id: str(obj, "id"), token: str(obj, "token"), sandboxId: str(obj, "sandbox_id") };
 }
 
-function strings(value: unknown): string[] {
+export function strings(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 }
 
@@ -291,7 +337,7 @@ function parseEgressInfo(data: unknown): EgressInfo {
 
 // checkText refuses half of a surrogate pair. fetch and TextEncoder would turn
 // it into U+FFFD, so another command would run or another file be written.
-function checkText(text: string): string {
+export function checkText(text: string): string {
   if (/\p{Surrogate}/u.test(text)) {
     throw new SafepitError("the request holds text that is not valid Unicode");
   }
@@ -299,9 +345,9 @@ function checkText(text: string): string {
 }
 
 // encodeId refuses the ids that would change the path of the request.
-function encodeId(id: string): string {
+export function encodeId(id: string, what = "sandbox"): string {
   if (id === "" || id === "." || id === ".." || /\p{Surrogate}/u.test(id)) {
-    throw new SafepitError(`invalid sandbox id ${JSON.stringify(id)}`);
+    throw new SafepitError(`invalid ${what} id ${JSON.stringify(id)}`);
   }
   return encodeURIComponent(id);
 }
@@ -359,7 +405,8 @@ function decodeExecEvent(eventName: string | undefined, data: string): ExecEvent
   }
   if (name === "exit") {
     // + 0 turns -0 into 0.
-    return { type: "exit", exitCode: (exitCode as number) + 0 };
+    const exit = { type: "exit" as const, exitCode: (exitCode as number) + 0 };
+    return parsed["oom_killed"] === true ? { ...exit, oomKilled: true } : exit;
   }
   throw new StreamError("unknown exec event type");
 }
@@ -391,23 +438,35 @@ async function readBody(response: Response, limit: number): Promise<{ bytes: Uin
   return { bytes, whole };
 }
 
-function errorMessageFromText(text: string, status: number): string {
+// errorFromText reads the body of an error: {"error": "message", …}, or all of
+// it inside "error".
+function errorFromText(text: string, status: number): { message: string; details: ApiErrorDetails } {
   const trimmed = text.trim();
-  if (trimmed !== "") {
-    try {
-      const parsed: unknown = JSON.parse(trimmed);
-      if (isRecord(parsed)) {
-        const message = parsed["error"];
-        if (typeof message === "string" && message !== "") {
-          return message;
-        }
-      }
-    } catch {
-      // not JSON; use the raw text below
-    }
-    return trimmed;
+  if (trimmed === "") {
+    return { message: `HTTP ${status}`, details: {} };
   }
-  return `HTTP ${status}`;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (isRecord(parsed)) {
+      const inner = parsed["error"];
+      const fields = isRecord(inner) ? inner : parsed;
+      const message = isRecord(inner) ? inner["message"] : inner;
+      if (typeof message === "string" && message !== "") {
+        const after = optNum(fields, "retry_after_sec");
+        return {
+          message,
+          details: {
+            code: str(fields, "code"),
+            retryable: bool(fields, "retryable"),
+            retryAfter: after !== null && after >= 0 ? after : undefined,
+          },
+        };
+      }
+    }
+  } catch {
+    // not JSON; use the raw text below
+  }
+  return { message: trimmed, details: {} };
 }
 
 type BodySpec =
@@ -499,7 +558,7 @@ function cleanUrl(value: string): string {
   );
 }
 
-class Transport {
+export class Transport {
   readonly url: string;
   readonly #apiKey: string;
   readonly #timeoutMs: number;
@@ -532,14 +591,19 @@ class Transport {
     return text.replace(new RegExp(key, "gi"), "[redacted]");
   }
 
-  // errorMessage is the server's message, without the key if it was echoed. A
-  // key at the cut is kept whole until then: a piece of it would not be found.
-  private async errorMessage(response: Response): Promise<string> {
+  // error is what the server says, without the key if it was echoed. A key at
+  // the cut is kept whole until then: a piece of it would not be found.
+  private async error(response: Response): Promise<ApiError> {
     const { bytes } = await readBody(response, MAX_ERROR_BODY + this.#apiKey.length);
     let text = new TextDecoder("latin1").decode(bytes);
     const at = text.lastIndexOf(this.#apiKey, MAX_ERROR_BODY - 1);
     text = new TextDecoder("utf-8").decode(bytes.subarray(0, Math.max(MAX_ERROR_BODY, at + this.#apiKey.length)));
-    return this.hideKey(errorMessageFromText(text, response.status));
+    const { message, details } = errorFromText(text, response.status);
+    return apiErrorFromStatus(response.status, this.hideKey(message), {
+      code: this.hideKey(details.code ?? ""),
+      retryable: details.retryable,
+      retryAfter: parseRetryAfter(response.headers.get("retry-after")) ?? details.retryAfter,
+    });
   }
 
   // execTimeoutMs is the HTTP timeout of a buffered exec; undefined means the
@@ -723,6 +787,18 @@ class Transport {
     throw new ConnectionError("too many redirects");
   }
 
+  // retryDelayMs is how long to wait before the request is sent again, or
+  // undefined when it isn't. A 429 did nothing yet. Neither did a call that waits
+  // for the first one with its idempotency key.
+  private retryDelayMs(error: ApiError, attempt: number): number | undefined {
+    const again = error.status === 429 || error.code === "idempotency_in_progress";
+    if (!again || error.retryAfter === undefined || attempt >= this.#maxRetries) {
+      return undefined;
+    }
+    const ms = error.retryAfter * 1000;
+    return ms <= this.#maxRetryDelayMs ? ms : undefined;
+  }
+
   private headersFor(body: BodySpec, extra?: Record<string, string>): Headers {
     const headers = new Headers();
     headers.set("Authorization", `Bearer ${this.#apiKey}`);
@@ -749,7 +825,7 @@ class Transport {
     const url = this.buildUrl(path, spec.query);
     const payload = bodyInitFor(body);
     const timeoutMs = spec.timeoutMs ?? this.#timeoutMs;
-    const idempotent = method === "GET";
+    const idempotent = method === "GET" || spec.headers?.["Idempotency-Key"] !== undefined;
     for (let attempt = 0; ; attempt += 1) {
       const abort = this.makeAbort(spec.signal, timeoutMs);
       let response: Response;
@@ -771,28 +847,15 @@ class Transport {
         throw mapped;
       }
       try {
-        if (response.status === 429) {
-          const retryAfter = parseRetryAfter(response.headers.get("retry-after"));
-          const message = await this.errorMessage(response).catch(() => "HTTP 429");
-          abort.dispose();
-          if (
-            retryAfter !== undefined &&
-            attempt < this.#maxRetries &&
-            retryAfter * 1000 <= this.#maxRetryDelayMs
-          ) {
-            await this.delay(retryAfter * 1000, spec.signal);
-            continue;
-          }
-          throw apiErrorFromStatus(429, message, retryAfter);
-        }
         if (!response.ok) {
-          const message = await this.errorMessage(response);
+          const error = await this.error(response);
           abort.dispose();
-          throw apiErrorFromStatus(
-            response.status,
-            message,
-            parseRetryAfter(response.headers.get("retry-after")),
-          );
+          const wait = this.retryDelayMs(error, attempt);
+          if (wait === undefined) {
+            throw error;
+          }
+          await this.delay(wait, spec.signal);
+          continue;
         }
         const { bytes, whole } =
           spec.maxBytes === undefined
@@ -843,28 +906,15 @@ class Transport {
         throw this.mapFetchError(err, abort.state, spec.signal);
       }
       try {
-        if (response.status === 429) {
-          const retryAfter = parseRetryAfter(response.headers.get("retry-after"));
-          const message = await this.errorMessage(response).catch(() => "HTTP 429");
-          abort.dispose();
-          if (
-            retryAfter !== undefined &&
-            attempt < this.#maxRetries &&
-            retryAfter * 1000 <= this.#maxRetryDelayMs
-          ) {
-            await this.delay(retryAfter * 1000, spec.signal);
-            continue;
-          }
-          throw apiErrorFromStatus(429, message, retryAfter);
-        }
         if (!response.ok) {
-          const message = await this.errorMessage(response);
+          const error = await this.error(response);
           abort.dispose();
-          throw apiErrorFromStatus(
-            response.status,
-            message,
-            parseRetryAfter(response.headers.get("retry-after")),
-          );
+          const wait = this.retryDelayMs(error, attempt);
+          if (wait === undefined) {
+            throw error;
+          }
+          await this.delay(wait, spec.signal);
+          continue;
         }
         abort.clearTimer();
         return {
@@ -883,8 +933,21 @@ class Transport {
   }
 }
 
+// mutation is what a call that changes a sandbox sends besides its body.
+function mutation(options: MutationOptions): RequestSpec {
+  const key = options.idempotencyKey;
+  if (key === undefined) {
+    return { signal: options.signal };
+  }
+  if (!/^[\x21-\x7e]{1,255}$/.test(key)) {
+    throw new SafepitError("an idempotency key is 1 to 255 visible ASCII characters");
+  }
+  return { signal: options.signal, headers: { "Idempotency-Key": key } };
+}
+
 export class Client {
   readonly url: string;
+  readonly webhooks: Webhooks;
   private readonly transport: Transport;
 
   constructor(options: ClientOptions = {}) {
@@ -906,6 +969,7 @@ export class Client {
       maxRetryDelayMs: options.maxRetryDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS,
       fetchImpl,
     });
+    this.webhooks = new Webhooks(this.transport);
   }
 
   toJSON(): { url: string } {
@@ -928,9 +992,12 @@ export class Client {
     if (options.previewAuth !== undefined) body["preview_auth"] = options.previewAuth;
     if (options.agentAuth !== undefined) body["agent_auth"] = options.agentAuth;
     if (options.egress !== undefined) body["egress"] = serializeEgress(options.egress);
-    const data = await this.transport.requestJson("POST", "/v1/sandboxes", { kind: "json", value: body }, {
-      signal: options.signal,
-    });
+    const data = await this.transport.requestJson(
+      "POST",
+      "/v1/sandboxes",
+      { kind: "json", value: body },
+      mutation(options),
+    );
     return new Sandbox(this.transport, parseSandboxData(data));
   }
 
@@ -1082,6 +1149,11 @@ export class Sandbox {
     return this.data.stateReason;
   }
 
+  /** Who paused it: `user`, `idle`, or empty (see SandboxData). */
+  get pauseReason(): string {
+    return this.data.pauseReason;
+  }
+
   get createdAt(): Date {
     return this.data.createdAt;
   }
@@ -1128,7 +1200,7 @@ export class Sandbox {
     );
     const result = parseExecResult(data);
     if (options.check === true && options.background !== true && result.exitCode !== 0) {
-      throw new ExecError(result.exitCode);
+      throw new ExecError(result.exitCode, undefined, result.oomKilled);
     }
     return result;
   }
@@ -1168,7 +1240,7 @@ export class Sandbox {
             if (event.type === "exit") {
               sawExit = true;
               if (options.check === true && event.exitCode !== 0) {
-                throw new ExecError(event.exitCode);
+                throw new ExecError(event.exitCode, undefined, event.oomKilled);
               }
               return;
             }
@@ -1180,7 +1252,7 @@ export class Sandbox {
           if (event.type === "exit") {
             sawExit = true;
             if (options.check === true && event.exitCode !== 0) {
-              throw new ExecError(event.exitCode);
+              throw new ExecError(event.exitCode, undefined, event.oomKilled);
             }
             return;
           }
@@ -1234,26 +1306,88 @@ export class Sandbox {
     return parseGuestStatus(data);
   }
 
-  async pause(options: RequestOptions = {}): Promise<Sandbox> {
+  /**
+   * Pauses it until `resume`: any other call then fails with a ConflictError
+   * whose code is `sandbox_paused`. One that was paused for being idle wakes on
+   * the next call instead.
+   */
+  async pause(options: MutationOptions = {}): Promise<Sandbox> {
     const data = await this.transport.requestJson(
       "POST",
       `/v1/sandboxes/${encodeId(this.id)}/pause`,
       { kind: "none" },
-      { signal: options.signal },
+      mutation(options),
     );
     this.replaceData(data);
     return this;
   }
 
-  async resume(options: RequestOptions = {}): Promise<Sandbox> {
+  async resume(options: MutationOptions = {}): Promise<Sandbox> {
     const data = await this.transport.requestJson(
       "POST",
       `/v1/sandboxes/${encodeId(this.id)}/resume`,
       { kind: "none" },
-      { signal: options.signal },
+      mutation(options),
     );
     this.replaceData(data);
     return this;
+  }
+
+  /**
+   * Makes a lease, or renews the one with this id: until it ends (30 to 3600
+   * seconds) the sandbox is not paused for being idle. For an agent that waits
+   * for its model, or for a person. It wakes a sandbox that was paused for being
+   * idle.
+   */
+  async putLease(id: string, ttlSec = 300, options: RequestOptions = {}): Promise<Lease> {
+    const data = await this.transport.requestJson(
+      "PUT",
+      `/v1/sandboxes/${encodeId(this.id)}/leases/${encodeId(id, "lease")}`,
+      { kind: "json", value: { ttl_sec: ttlSec } },
+      { signal: options.signal },
+    );
+    return parseLease(data);
+  }
+
+  /** Ends a lease, if it is still there. */
+  async deleteLease(id: string, options: RequestOptions = {}): Promise<void> {
+    await this.transport.requestVoid(
+      "DELETE",
+      `/v1/sandboxes/${encodeId(this.id)}/leases/${encodeId(id, "lease")}`,
+      { kind: "none" },
+      { signal: options.signal },
+    );
+  }
+
+  /**
+   * What ran through exec, the newest first: the last 100 commands. It doesn't
+   * wake a paused sandbox.
+   */
+  async history(options: RequestOptions = {}): Promise<ExecRecord[]> {
+    const data = await this.transport.requestJson(
+      "GET",
+      `/v1/sandboxes/${encodeId(this.id)}/history`,
+      { kind: "none" },
+      { signal: options.signal },
+    );
+    if (!Array.isArray(data)) {
+      throw new SafepitError("unexpected exec history response");
+    }
+    return data.map(parseExecRecord);
+  }
+
+  /**
+   * One command of the history, with the end of what it printed (so far, if it
+   * runs). It doesn't wake a paused sandbox.
+   */
+  async execOutput(execId: string, options: RequestOptions = {}): Promise<ExecOutput> {
+    const data = await this.transport.requestJson(
+      "GET",
+      `/v1/sandboxes/${encodeId(this.id)}/history/${encodeId(execId, "exec")}/output`,
+      { kind: "none" },
+      { signal: options.signal },
+    );
+    return parseExecOutput(data);
   }
 
   /**
@@ -1282,7 +1416,7 @@ export class Sandbox {
       "POST",
       `/v1/sandboxes/${encodeId(this.id)}/fork`,
       { kind: "json", value: body },
-      { signal: options.signal },
+      mutation(options),
     );
     return new Sandbox(this.transport, parseSandboxData(data));
   }
@@ -1347,12 +1481,12 @@ export class Sandbox {
     return url;
   }
 
-  async kill(options: RequestOptions = {}): Promise<void> {
+  async kill(options: MutationOptions = {}): Promise<void> {
     await this.transport.requestVoid(
       "DELETE",
       `/v1/sandboxes/${encodeId(this.id)}`,
       { kind: "none" },
-      { signal: options.signal },
+      mutation(options),
     );
   }
 
