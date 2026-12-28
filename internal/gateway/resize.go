@@ -1,10 +1,8 @@
 package gateway
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 
 	"github.com/Danutu89/safepit/internal/proto"
@@ -19,8 +17,7 @@ func withNode(sb store.Sandbox, ns proto.NodeSandbox) proto.Sandbox {
 }
 
 // handleResize changes the size of a sandbox: 200 when all that could be done
-// now is done, 202 when it restarts, which a GET of the sandbox tells about. An
-// unknown field is refused, or a misspelled one would look like it worked.
+// now is done, 202 when it restarts, which a GET of the sandbox tells about.
 func (s *Server) handleResize(w http.ResponseWriter, r *http.Request) {
 	sb, nc, err := s.loadSandbox(r)
 	if err != nil {
@@ -68,13 +65,8 @@ func resizeRequest(r *http.Request) (proto.ResizeRequest, error) {
 		DiskMiB   *int `json:"disk_mib"`
 		Restart   bool `json:"restart"`
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&body); err != nil && err != io.EOF {
-		if tooLarge := bodyTooLarge(err); tooLarge != nil {
-			return proto.ResizeRequest{}, tooLarge
-		}
-		return bad("bad json: %v", err)
+	if err := decodeBody(r, &body); err != nil {
+		return proto.ResizeRequest{}, err
 	}
 	req := proto.ResizeRequest{Restart: body.Restart}
 	for _, f := range []struct {

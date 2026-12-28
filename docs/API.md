@@ -2,7 +2,7 @@
 
 This page documents Safepit's HTTP and WebSocket endpoints. It covers the public REST API (`/v1/...`), the remote MCP servers (`/mcp` and `/mcp/{id}`), and the internal contracts between gateway, node, and guest-agent at the end.
 
-All request and response bodies are JSON unless noted. Go wire types live in `internal/proto`. Two routes need no key: `GET /healthz` returns `{"status":"ok","version":"…"}`, and `GET /llms.txt` returns instructions for AI agents as plain text, with the templates that the server has now.
+All request and response bodies are JSON unless noted. Go wire types live in `internal/proto`. Three routes need no key: `GET /healthz` returns `{"status":"ok","version":"…"}`, `GET /llms.txt` returns instructions for AI agents as plain text, with the templates that the server has now, and `GET /openapi.json` describes [every public route](#discovery).
 
 ## Authentication
 
@@ -34,19 +34,21 @@ With the header `X-Safepit-Errors: structured` the same fields come inside `erro
 {"error": {"code": "rate_limited", "message": "rate limit exceeded for API key", "retryable": true, "retry_after_sec": 2}}
 ```
 
-- `code` follows from the status (`invalid_request`, `unauthorized`, `forbidden`, `not_found`, `conflict`, `sandbox_lost`, `too_large`, `unprocessable`, `rate_limited`, `internal`, `not_supported`, `unreachable`, `unavailable`, `timeout`), except for `sandbox_paused`, `idempotency_key_reused` and `idempotency_in_progress` (`409`) and `quota_exceeded` (`429`). There may be more of them later.
+- `code` follows from the status (`invalid_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `sandbox_lost`, `too_large`, `unprocessable`, `rate_limited`, `internal`, `not_supported`, `unreachable`, `unavailable`, `timeout`), except for `sandbox_paused`, `idempotency_key_reused` and `idempotency_in_progress` (`409`) and `quota_exceeded` (`429`). There may be more of them later.
 - `retryable` means that the same request may work later and that sending it again can't do anything twice. After a `502`, an `exec` may have run, so it is `false` there.
 - `retry_after_sec` is there when the server knows how long to wait; the `Retry-After` header says the same.
-- Previews answer only `{"error": "message"}`, or whatever the app behind them does. An answer that isn't JSON, such as `404 page not found` for an unknown path, has no code.
+- Previews answer only `{"error": "message"}`, or whatever the app behind them does. An answer that isn't JSON, such as `404 page not found` for an unknown path outside `/v1`, has no code.
+- An unknown path below `/v1` returns `404`, and a method that a path doesn't take returns `405` with the `Allow` header. Both point to `/openapi.json`.
 
 When something fails inside the gateway or node, the message is `internal error (ref 1f2e…)`. Find the cause in that process's log by searching for the same `ref`.
 
 | Status | Meaning |
 | --- | --- |
-| `400` | Invalid JSON, field value, path, port, or header |
+| `400` | Invalid JSON, unknown field, wrong field type or value, path, port, or header |
 | `401` | Missing, invalid, or revoked API key or preview token |
 | `403` | Blocked by API key policy, wrong token scope, or cross-site `Origin` |
 | `404` | Sandbox, file, process, or login profile not found |
+| `405` | The path doesn't take this method; `Allow` lists those it does |
 | `409` | State conflict, such as an unroutable fork or missing secret |
 | `410` | Sandbox is `lost` and cannot come back; create a new one |
 | `413` | Request body or file exceeds the size limit |
@@ -56,6 +58,18 @@ When something fails inside the gateway or node, the message is `internal error 
 | `503` | Node disconnected or database unavailable; safe to retry |
 
 Request body limits are 1 MiB for REST JSON, 8 MiB for MCP, and 64 MiB for files.
+
+<a id="strict-bodies"></a>**Strict bodies.** A JSON body with an unknown field or a wrong type returns `400` and does nothing. The error names the field, the closest valid one, and all valid ones:
+
+```text
+{"timeout": 60}    → unknown field "timeout"; did you mean "timeout_sec"? Valid fields: agent_auth, disk_mib, …
+{"cmd": "ls -la"}  → "cmd" must be a list of strings, not a string; to run a command line, send it as "shell"
+```
+
+- **This is a breaking change before 0.1.0.** Until now most routes ignored unknown fields, so `{"timeout": 60}` made a sandbox that never expires. Remove fields that this page doesn't list, and anything after the JSON object.
+- It holds for every public route with a JSON body, including `exec` and `desktop/action`, whose body then reaches the guest-agent unchanged. A request that is refused there is not in the exec history and wakes nothing.
+- `null` counts as a field that is left out. Letter case doesn't matter. The keys of `env` and `metadata` are yours.
+- Routes that take no body ignore one. The first message of a [terminal](#terminal) and MCP are not covered.
 
 <a id="idempotency"></a>**Sending a request again.** When the answer to a create gets lost, you can't tell whether there is a sandbox. Send an `Idempotency-Key` header (1 to 255 printable ASCII characters, such as a UUID) with `POST /v1/sandboxes`, `/fork`, `/pause`, `/resume` or `DELETE /v1/sandboxes/{id}`, and the same key when you send the request again:
 
@@ -104,6 +118,36 @@ Step 2 returns JSON with the exit code and output:
 ```
 
 ## Public REST API
+
+### Discovery
+
+What an agent can ask before it starts:
+
+| Method | Path | What it returns |
+| --- | --- | --- |
+| `GET` | `/openapi.json` | OpenAPI 3.1 of every public route, with examples. No key needed. `/mcp` describes itself with `tools/list` |
+| `GET` | `/v1/templates` | The templates of the server |
+| `GET` | `/v1/me` | The calling key and its [limits](#policies-of-api-keys) |
+
+`GET /v1/templates` returns a list, sorted by `id`. The sizes are what a sandbox gets when the request names none, and `default` marks the template of a request without one. Custom templates have no `description`:
+
+```json
+[{"id": "base", "description": "Minimal Debian 12 with curl, git and bash.", "vcpus": 1, "memory_mib": 512, "disk_mib": 4096, "default": true}]
+```
+
+The server can't see which images its nodes have: a listed template that is not installed on the node makes the create fail.
+
+`GET /v1/me`:
+
+```json
+{
+  "owner_id": "dev", "key_id": "key…", "key_name": "ci",
+  "limits": {"egress": {"allow_domains": ["github.com"]}, "secrets": ["github"], "max_concurrent": 3, "max_ttl_sec": 7200},
+  "sandboxes": 1, "version": "0.1.0"
+}
+```
+
+`limits` is missing for a key without a policy. `sandboxes` counts those that the key sees, without `lost` ones. The answer never has the key, its hash, or the value of a secret. A [token for one sandbox](#a-token-for-one-sandbox) gets `403` on both `/v1` routes.
 
 ### Sandboxes
 
@@ -163,7 +207,7 @@ Create request body (`proto.CreateSandboxRequest`). Every field is optional:
 
 | Field | Default and rules |
 | --- | --- |
-| `template` | `"base"`. Seeded templates are `base`, `coding-agent`, `docker`, and `desktop`. Missing template files on the chosen node return `500` with `template "…" is not installed on the node`. |
+| `template` | The `default` one of [`GET /v1/templates`](#discovery), normally `"base"`. Missing template files on the chosen node return `500` with `template "…" is not installed on the node`. |
 | `vcpus`, `memory_mib` | From the template: `base` gets 1 vCPU / 512 MiB, `coding-agent` gets 2 / 2048 MiB, `docker` gets 2 / 4096 MiB, `desktop` gets 4 / 8192 MiB. |
 | `disk_mib` | 4096 MiB (20480 MiB for `desktop` and `docker`). Range: 128 to 1048576. On Firecracker, never smaller than the template image. |
 | `timeout_sec` | `0` or omitted means no expiry. Max `315360000` (10 years). Negative or larger values return `400`. |

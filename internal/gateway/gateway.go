@@ -348,6 +348,7 @@ func (s *Server) routes() {
 	m.Handle("POST /v1/auth-profiles/{agent}/commit", s.authed(s.handleAuthCommit))
 
 	s.webhookRoutes()
+	s.discoverRoutes()
 
 	// Guest passthrough: the public path mirrors the guest-agent's.
 	m.Handle("POST /v1/sandboxes/{id}/exec", s.authed(s.guest("/v1/exec")))
@@ -773,6 +774,12 @@ func (s *Server) guest(guestPath string) http.HandlerFunc {
 			s.writeErr(w, r, err)
 			return
 		}
+		if like, ok := guestBodies[guestPath]; ok {
+			if err := checkBody(r, like); err != nil {
+				s.writeErr(w, r, err)
+				return
+			}
+		}
 		if guestPath == "/v1/exec" {
 			s.usage(r.Context(), sb, "exec")
 		}
@@ -1023,8 +1030,10 @@ func (s *Server) errorAnswer(r *http.Request, err error) (int, error) {
 	return code, err
 }
 
-func decodeBody(r *http.Request, v any) error {
-	if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20)).Decode(v); err != nil && err != io.EOF {
+// decodeLenient reads the body of a request of a node: it may be of another
+// version, with fields that this one doesn't know. See decodeBody for clients.
+func decodeLenient(r *http.Request, v any) error {
+	if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxBody)).Decode(v); err != nil && err != io.EOF {
 		if tooLarge := bodyTooLarge(err); tooLarge != nil {
 			return tooLarge
 		}
