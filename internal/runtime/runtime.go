@@ -158,7 +158,9 @@ type SaveOptions struct {
 // in Runtime for the sake of the fakes in tests.
 type Saver interface {
 	// Save writes a snapshot of a sandbox under prefix. The sandbox stands still
-	// for as little as possible, and goes on as it was.
+	// for as little as possible, and goes on as it was, but the connections to its
+	// guest may be gone. A root-only snapshot has what is on the disk: have the
+	// guest sync before.
 	Save(ctx context.Context, id string, store snapshot.SnapshotStore, prefix string, opt SaveOptions) (*snapshot.Manifest, error)
 	// SaveTree writes a root-only snapshot of the directory dir, which has the
 	// files of an image. It adds to them what a sandbox needs, with the

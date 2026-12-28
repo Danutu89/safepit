@@ -56,7 +56,9 @@ func testRealSaves(t *testing.T, rt interface {
 			}
 		}
 	}
-	// The source goes on, and what it does later is in none of them.
+	// The source goes on, and what it does later is in none of them. Firecracker
+	// ended the connections to it.
+	src = guestOf(spec.ID)
 	if r := realShell(t, src, "echo two > /etc/mine; cat /run/mine"); r.Stdout != "run\n" {
 		t.Fatalf("the source after the saves: %+v", r)
 	}
@@ -172,6 +174,9 @@ func testRealTree(t *testing.T, rt interface {
 		t.Fatalf("the sandbox of the tree: %+v", r)
 	}
 	for i, rootOnly := range []bool{false, true} {
+		if rootOnly { // the other one has in its memory what is not on the disk yet
+			realShell(t, guestOf(spec.ID), "sync")
+		}
 		again, err := rt.Save(t.Context(), spec.ID, disk, "snapshots/"+string(rune('a'+i))+"/", SaveOptions{RootOnly: rootOnly})
 		if err != nil || !again.NoTemplate {
 			t.Fatalf("%+v, %v", again, err)
