@@ -44,6 +44,7 @@ func TestToolWhoseAnswerIsCut(t *testing.T) {
 		"the node is gone":          {tool: exec, answer: "\n", dies: true, info: alive, want: "node unreachable", failed: true},
 		"the replica has lost it":   {tool: exec, answer: "\n", info: info(http.StatusBadGateway, `{"error":"node unreachable"}`), want: "node unreachable", failed: true},
 		"the result, after a while": {tool: exec, answer: "\n\n{\"exit_code\":0,\"stdout\":\"hi\\n\",\"stderr\":\"\"}\n", whole: true, info: alive, want: "exit_code: 0\n--- stdout ---\nhi\n"},
+		"killed for memory":         {tool: exec, answer: `{"exit_code":137,"stdout":"","stderr":"Killed\n","oom_killed":true}`, whole: true, info: alive, want: "exit_code: 137\nkilled: the sandbox ran out of memory; use less, or a sandbox with more memory\n--- stderr ---\nKilled\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			log := &syncBuffer{}

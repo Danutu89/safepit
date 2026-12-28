@@ -342,6 +342,8 @@ type ExecResult struct {
 	PID        int    `json:"pid,omitempty"`
 	DurationMs int64  `json:"duration_ms"`
 	TimedOut   bool   `json:"timed_out,omitempty"`
+	// OOMKilled: the sandbox ran out of memory and its kernel killed the command.
+	OOMKilled bool `json:"oom_killed,omitempty"`
 	// Truncated: stdout or stderr went over the limit and the rest was dropped.
 	Truncated bool   `json:"truncated,omitempty"`
 	Error     string `json:"error,omitempty"`
@@ -353,6 +355,8 @@ type ExecEvent struct {
 	Type     string `json:"type"` // stdout | stderr | exit | error
 	Data     string `json:"data,omitempty"`
 	ExitCode int    `json:"exit_code,omitempty"`
+	// OOMKilled is only on exit, as in ExecResult.
+	OOMKilled bool `json:"oom_killed,omitempty"`
 }
 
 // FileEntry is one item of a directory listing.
@@ -372,6 +376,7 @@ type Process struct {
 	StartedAt time.Time `json:"started_at"`
 	Running   bool      `json:"running"`
 	ExitCode  int       `json:"exit_code"`
+	OOMKilled bool      `json:"oom_killed,omitempty"` // as in ExecResult
 }
 
 // GuestStatus drives auto-pause: a sandbox is idle only when nothing is in

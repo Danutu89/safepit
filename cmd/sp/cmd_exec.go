@@ -139,6 +139,11 @@ func cmdExec(args []string) (int, error) {
 				}
 			}
 			write(cliErr, ev.Data)
+		case "exit":
+			if ev.OOMKilled {
+				errorShown = true
+				write(cliErr, "sp: the sandbox ran out of memory and the command was killed\n")
+			}
 		}
 	})
 	if writeErr != nil {

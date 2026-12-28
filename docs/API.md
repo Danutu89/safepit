@@ -450,6 +450,7 @@ Waits for the command to finish and returns `proto.ExecResult`:
 
 - Output is capped at 8 MiB per stream. Excess output is dropped and `truncated: true` is set.
 - A timed-out command returns `timed_out: true` and `exit_code: -1`. A command that failed to start returns `exit_code: -1` with the reason in `error`. Those three fields are omitted otherwise.
+- `oom_killed: true`: the sandbox ran out of memory and its kernel killed the command, or the last command of its shell (`exit_code` is then `-1` or `137`). It is omitted otherwise, also when only a deeper child was killed and its parent went on or ended with a code of its own. gVisor never sets it: the host stops the whole sandbox there. Neither does the `local` runtime on macOS, nor a guest-agent older than this field.
 - Commands running longer than 20 seconds start the `200` response early and emit a blank line every 20 seconds to detect disconnected clients, followed by the final JSON object. Standard JSON parsers skip leading whitespace. Under 20 seconds, the response has `Content-Length` and no blank lines, and a lost connection returns `502`.
 - HTTP `200` does not mean the command succeeded; check `exit_code`. **A response body that ends without a complete JSON object is a failure**, even with status `200`: the connection to the sandbox dropped (for example, it was deleted or forked on gVisor) and the command may have partially or fully run.
 
@@ -468,7 +469,7 @@ event: exit
 data: {"type":"exit","exit_code":1}
 ```
 
-Event types are `stdout`, `stderr`, `error` (failed to start or timed out), and `exit` (last; `exit_code` is omitted when `0`). Every 20 seconds the server sends an SSE comment (`: ping`) to detect dead clients.
+Event types are `stdout`, `stderr`, `error` (failed to start or timed out), and `exit` (last; `exit_code` is omitted when `0`, and `oom_killed` is there as in the JSON answer). Every 20 seconds the server sends an SSE comment (`: ping`) to detect dead clients.
 
 #### Background processes and cleanup
 
@@ -476,7 +477,7 @@ Set `"background": true` to launch a detached process group and return immediate
 
 | Method | Path | What it returns |
 | --- | --- | --- |
-| `GET` | `/v1/sandboxes/{id}/procs` | `[{"pid", "cmd", "started_at", "running", "exit_code"}]` |
+| `GET` | `/v1/sandboxes/{id}/procs` | `[{"pid", "cmd", "started_at", "running", "exit_code", "oom_killed"}]` |
 | `POST` | `/v1/sandboxes/{id}/procs/{pid}/kill` | Sends `SIGKILL` to the process group and descendant sessions (`su user -c …`, `server &`). Returns `200` with the process (`running` may briefly still be `true`), `404` if not tracked, or `400` if `{pid}` is not decimal |
 | `GET` | `/v1/sandboxes/{id}/status` | `{"in_flight", "background", "uptime_ms", "last_activity", "version"}` |
 
@@ -652,6 +653,7 @@ An agent that forgets its `sandbox_id` can recover it with `list_sandboxes`. Set
 Notes on tool output:
 
 - `list_files` formats each line as `f|d size path`.
+- `exec` says `killed: the sandbox ran out of memory` when the kernel killed the command for that.
 - `exec` prepends `output truncated` when output exceeds 8 MiB, and sets `isError: true` when exit code is non-zero or the command fails to start.
 - If the sandbox connection drops after 20 seconds, `exec` returns `isError: true` with `lost the connection to the sandbox before the whole answer arrived; the command may have run, in part or in full`.
 

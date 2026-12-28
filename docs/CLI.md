@@ -279,6 +279,7 @@ Good to know:
 ### Timeouts and Ctrl-C
 
 - When `--timeout` expires, the server kills the command and its children, prints `timed out` to stderr, and `sp` exits `1`.
+- When the sandbox runs out of memory and its kernel kills the command, `sp` says so on stderr. The exit code alone (`1`, or `137` from a shell) doesn't.
 - Pressing Ctrl-C cancels the request, kills the command's process group and child sessions (such as `su user -c …`) with `SIGKILL`, and exits `130`.
 - If `sp` cannot write output locally (for example, disk full), it cancels the remote command and exits `1`. If the command fails to start, `sp` prints the error and exits `1`.
 
