@@ -18,11 +18,14 @@ import (
 // testBlock is the block size of these tests: small, so files stay small.
 const testBlock = 64 << 10
 
+// newBlockS3 writes manifests of format 2: a block is an object. newPackS3
+// (packs_test.go) writes the current ones.
 func newBlockS3(t *testing.T, f *fakeS3) *S3 {
 	t.Helper()
 	cfg := testS3Config(f, t.TempDir())
 	cfg.BlockSize = testBlock
 	cfg.Parallel = 4
+	cfg.PackSize = -1
 	return NewS3(cfg)
 }
 
@@ -446,16 +449,26 @@ func TestBlocksIntegrity(t *testing.T) {
 func TestBlockIndexRejectsBadLists(t *testing.T) {
 	h := strings.Repeat("a", 64)
 	for name, idx := range map[string]string{
-		"newer format":   `{"format":2,"size":10,"block_size":65536,"blocks":[]}`,
-		"no format":      `{"size":10,"block_size":65536,"blocks":[]}`,
-		"block past end": `{"format":1,"size":65536,"block_size":65536,"blocks":[{"i":1,"h":"` + h + `"}]}`,
-		"out of order":   `{"format":1,"size":262144,"block_size":65536,"blocks":[{"i":2,"h":"` + h + `"},{"i":1,"h":"` + h + `"}]}`,
-		"twice":          `{"format":1,"size":262144,"block_size":65536,"blocks":[{"i":1,"h":"` + h + `"},{"i":1,"h":"` + h + `"}]}`,
-		"bad hash":       `{"format":1,"size":262144,"block_size":65536,"blocks":[{"i":1,"h":"../../x"}]}`,
-		"base unnamed":   `{"format":1,"size":262144,"block_size":65536,"blocks":[{"i":1,"h":"` + h + `","b":true}]}`,
-		"odd block size": `{"format":1,"size":262144,"block_size":1000,"blocks":[]}`,
-		"negative size":  `{"format":1,"size":-1,"block_size":65536,"blocks":[]}`,
-		"trailing data":  `{"format":1,"size":10,"block_size":65536,"blocks":[]} {}`,
+		"newer format":              `{"format":3,"size":10,"block_size":65536,"blocks":[]}`,
+		"no format":                 `{"size":10,"block_size":65536,"blocks":[]}`,
+		"block past end":            `{"format":1,"size":65536,"block_size":65536,"blocks":[{"i":1,"h":"` + h + `"}]}`,
+		"out of order":              `{"format":1,"size":262144,"block_size":65536,"blocks":[{"i":2,"h":"` + h + `"},{"i":1,"h":"` + h + `"}]}`,
+		"twice":                     `{"format":1,"size":262144,"block_size":65536,"blocks":[{"i":1,"h":"` + h + `"},{"i":1,"h":"` + h + `"}]}`,
+		"bad hash":                  `{"format":1,"size":262144,"block_size":65536,"blocks":[{"i":1,"h":"../../x"}]}`,
+		"base unnamed":              `{"format":1,"size":262144,"block_size":65536,"blocks":[{"i":1,"h":"` + h + `","b":true}]}`,
+		"odd block size":            `{"format":1,"size":262144,"block_size":1000,"blocks":[]}`,
+		"negative size":             `{"format":1,"size":-1,"block_size":65536,"blocks":[]}`,
+		"trailing data":             `{"format":1,"size":10,"block_size":65536,"blocks":[]} {}`,
+		"packs before their format": `{"format":1,"size":65536,"block_size":65536,"packs":["` + h + `"],"blocks":[]}`,
+		"frame before its format":   `{"format":1,"size":65536,"block_size":65536,"blocks":[{"i":0,"h":"` + h + `","p":1,"n":5}]}`,
+		"bad pack id":               `{"format":2,"size":65536,"block_size":65536,"packs":["../x"],"blocks":[]}`,
+		"unknown pack":              `{"format":2,"size":65536,"block_size":65536,"packs":["` + h + `"],"blocks":[{"i":0,"h":"` + h + `","p":2,"n":5}]}`,
+		"negative pack":             `{"format":2,"size":65536,"block_size":65536,"packs":["` + h + `"],"blocks":[{"i":0,"h":"` + h + `","p":-1,"n":5}]}`,
+		"empty frame":               `{"format":2,"size":65536,"block_size":65536,"packs":["` + h + `"],"blocks":[{"i":0,"h":"` + h + `","p":1}]}`,
+		"huge frame":                `{"format":2,"size":65536,"block_size":65536,"packs":["` + h + `"],"blocks":[{"i":0,"h":"` + h + `","p":1,"n":99999}]}`,
+		"negative place":            `{"format":2,"size":65536,"block_size":65536,"packs":["` + h + `"],"blocks":[{"i":0,"h":"` + h + `","p":1,"o":-1,"n":5}]}`,
+		"far place":                 `{"format":2,"size":65536,"block_size":65536,"packs":["` + h + `"],"blocks":[{"i":0,"h":"` + h + `","p":1,"o":1099511627776,"n":5}]}`,
+		"image block in a pack":     `{"format":2,"size":65536,"block_size":65536,"base":"` + h + `","packs":["` + h + `"],"blocks":[{"i":0,"h":"` + h + `","b":true,"p":1,"n":5}]}`,
 	} {
 		if _, err := parseBlockIndex([]byte(idx)); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -494,7 +507,7 @@ func TestManifestFormats(t *testing.T) {
 		t.Fatalf("Keys = %v", keys)
 	}
 
-	put("newer/", `{"format":3,"sandbox_id":"sb","runtime":"firecracker","parts":{"vmstate":"newer/vmstate"}}`)
+	put("newer/", `{"format":4,"sandbox_id":"sb","runtime":"firecracker","parts":{"vmstate":"newer/vmstate"}}`)
 	if _, err := GetManifest(ctx, d, "newer/"); err == nil || !strings.Contains(err.Error(), "newer") {
 		t.Fatalf("newer format: %v", err)
 	}
@@ -701,10 +714,22 @@ func TestOpenBlockOptions(t *testing.T) {
 	if s.blockSize() != 4<<20 || s.parallel() != 16 {
 		t.Fatalf("block size %d, parallel %d", s.blockSize(), s.parallel())
 	}
-	if st, _ := Open("s3://b/p", ""); st.(*S3).blockSize() != DefaultBlockSize || st.(*S3).parallel() != DefaultParallel {
+	if st, _ := Open("s3://b/p", ""); st.(*S3).blockSize() != DefaultBlockSize || st.(*S3).parallel() != DefaultParallel ||
+		st.(*S3).packSize() != DefaultPackSize || st.(*S3).pool.size != DefaultWorkers || st.(*S3).Config.NoLazyMemory {
 		t.Fatal("defaults")
 	}
-	for _, q := range []string{"block_size=1000", "block_size=0", "block_size=134217728", "parallel=0", "parallel=x", "parallel=65"} {
+	st, err = Open("s3://b/p?pack_size=16777216&workers=12&lazy_memory=false", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := st.(*S3); s.packSize() != 16<<20 || s.pool.size != 12 || !s.Config.NoLazyMemory {
+		t.Fatalf("pack size %d, workers %d, %+v", s.packSize(), s.pool.size, s.Config.NoLazyMemory)
+	}
+	if st, err := Open("s3://b/p?pack_size=0", ""); err != nil || st.(*S3).packSize() != 0 {
+		t.Fatalf("no packs: %v", err)
+	}
+	for _, q := range []string{"block_size=1000", "block_size=0", "block_size=134217728", "parallel=0", "parallel=x", "parallel=65",
+		"pack_size=1000", "pack_size=-1", "pack_size=134217728", "workers=0", "workers=2000", "lazy_memory=maybe"} {
 		if _, err := Open("s3://b/p?"+q, ""); err == nil {
 			t.Errorf("%s accepted", q)
 		}
@@ -769,6 +794,7 @@ func FuzzParseBlockIndex(f *testing.F) {
 	h := strings.Repeat("0f", 32)
 	f.Add([]byte(`{"format":1,"size":262144,"block_size":65536,"base":"` + h + `","blocks":[{"i":0,"h":"` + h + `","b":true,"z":true},{"i":3,"h":"` + h + `"}]}`))
 	f.Add([]byte(`{"format":1,"size":0,"block_size":4096,"blocks":[]}`))
+	f.Add([]byte(`{"format":2,"size":262144,"block_size":65536,"packs":["` + h + `"],"blocks":[{"i":0,"h":"` + h + `","p":1,"o":7,"n":9},{"i":3,"h":"` + h + `"}]}`))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		x, err := parseBlockIndex(b)
 		if err != nil {
@@ -778,6 +804,9 @@ func FuzzParseBlockIndex(f *testing.F) {
 		for _, e := range x.Blocks {
 			if e.I <= last || e.I*x.BlockSize >= x.Size || !isHash(e.Hash) || (e.Base && x.Base == "") {
 				t.Fatalf("accepted %+v in %s", e, b)
+			}
+			if e.P != 0 && (e.P < 0 || e.P > len(x.Packs) || e.O < 0 || e.N <= 0 || e.Base) {
+				t.Fatalf("accepted the place %+v in %s", e, b)
 			}
 			if n := x.length(e.I); n <= 0 || n > x.BlockSize {
 				t.Fatalf("block %d has length %d", e.I, n)

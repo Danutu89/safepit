@@ -56,6 +56,8 @@ func (p *progressReader) Read(b []byte) (int, error) {
 type watchedBody struct {
 	rc    io.ReadCloser
 	watch *stallWatch
+	// partial: it has only the range that was asked for.
+	partial bool
 }
 
 func (b *watchedBody) Read(p []byte) (int, error) {

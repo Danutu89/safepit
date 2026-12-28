@@ -55,8 +55,8 @@ type Manifest struct {
 	Runtime   string    `json:"runtime"`
 	Template  string    `json:"template"`
 	CreatedAt time.Time `json:"created_at"`
-	// Format is 0 for manifests with whole blobs only, FormatBlocks when
-	// Blocks may name parts. A node refuses a format above its own.
+	// Format is 0 for manifests with whole blobs only, FormatBlocks or
+	// FormatPacks when Blocks names parts. A node refuses a format above its own.
 	Format int `json:"format,omitempty"`
 	// Parts maps a part name (mem, vmstate, rootfs, workdir.tar) to its key.
 	Parts map[string]string `json:"parts"`

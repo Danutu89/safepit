@@ -5,12 +5,9 @@ import (
 	"cmp"
 	"compress/flate"
 	"context"
-	"crypto/md5"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path"
 	"sort"
@@ -19,10 +16,10 @@ import (
 	"time"
 )
 
-// PutBlocks implements BlockPutter. Blocks go up Parallel at a time, with
-// 2×Parallel blocks in memory. The list is written last, so a list never
-// names a block that is not there; what an upload that stopped half way
-// left behind goes with the next sweep of the space.
+// PutBlocks implements BlockPutter. Parallel blocks are hashed and deflated at a
+// time, with 2×Parallel of them in memory, and half as many packs go up. The
+// list is written last, so a list never names a block that is not there; what an
+// upload that stopped half way left behind goes with the next sweep of the space.
 func (s *S3) PutBlocks(ctx context.Context, key string, f *os.File, opt BlockOptions) (BlockStats, error) {
 	stats, err := s.putBlocks(ctx, key, f, opt)
 	if errors.Is(err, errBaseGone) && ctx.Err() == nil {
@@ -67,60 +64,97 @@ func (s *S3) putBlocks(ctx context.Context, key string, f *os.File, opt BlockOpt
 
 	release := s.useSpace(space, false)
 	defer release()
-	have, err := s.listHashes(ctx, space+"blocks/")
+	have, err := s.readSpace(ctx, space)
 	if err != nil {
 		return stats, err
+	}
+	var packs *packWriter
+	if s.packSize() > 0 {
+		packs = s.newPackWriter(space)
 	}
 
 	var (
 		mu      sync.Mutex
 		entries []blockEntry
+		packed  = map[string]blockEntry{} // by hash, those in packs of this call
 	)
+	// find looks for a block that need not be sent. Caller holds mu.
+	find := func(e *blockEntry) bool {
+		if base != nil && base.stored(e.Hash) {
+			e.Base, e.Z = true, base.has[e.Hash]
+			stats.BaseBlocks++
+			return true
+		}
+		if b, ok := packed[e.Hash]; ok {
+			e.Z, e.P, e.O, e.N = b.Z, b.P, b.O, b.N
+		} else if b, ok := have[e.Hash]; !ok || b.pack != "" && packs == nil {
+			return false
+		} else if e.Z = b.z; b.pack != "" {
+			e.P, e.O, e.N = packs.keep(b.pack), b.off, b.n
+		}
+		stats.KeptBlocks++
+		return true
+	}
 	err = scanBlocks(ctx, f, size, bs, s.parallel(), func(i int64, p []byte) error {
 		if allZero(p) {
 			return nil
 		}
 		e := blockEntry{I: i, Hash: blockHash(p)}
-		send := false
 		mu.Lock()
-		switch {
-		case base != nil && base.stored(e.Hash):
-			e.Base, e.Z = true, base.has[e.Hash]
-			stats.BaseBlocks++
-		case kept(have, e.Hash):
-			e.Z = have[e.Hash]
-			stats.KeptBlocks++
-		default:
-			send = true
+		found := find(&e)
+		if found {
+			entries = append(entries, e)
 		}
 		mu.Unlock()
+		if found {
+			return nil
+		}
 		var n int
-		if send {
+		if packs != nil {
+			d := deflaters.Get().(*deflater)
+			defer deflaters.Put(d)
+			frame, z := d.frame(p)
+			var err error
+			if e.P, e.O, e.N, err = packs.add(ctx, frame); err != nil {
+				return err
+			}
+			e.Z = z
+		} else {
 			var err error
 			if e.Z, n, err = s.putBlock(ctx, space, e.Hash, p); err != nil {
 				return err
 			}
 		}
 		mu.Lock()
-		if send {
-			if z, dup := have[e.Hash]; dup {
-				// Another worker sent the same bytes meanwhile.
-				e.Z = z
-			} else {
-				have[e.Hash] = e.Z
-			}
-			stats.SentBlocks++
-			stats.Sent += int64(n)
+		defer mu.Unlock()
+		if packs != nil {
+			packed[e.Hash] = e
+		} else if b, dup := have[e.Hash]; dup && b.pack == "" {
+			e.Z = b.z // another worker sent the same bytes meanwhile
+		} else {
+			have[e.Hash] = storedBlock{z: e.Z}
 		}
+		stats.SentBlocks++
+		stats.Sent += int64(n)
 		entries = append(entries, e)
-		mu.Unlock()
 		return nil
 	})
+	if packs != nil {
+		perr := packs.close(ctx, err != nil)
+		if err == nil {
+			err = perr
+		}
+		stats.Sent += packs.sent
+		stats.Packed = true
+	}
 	if err != nil {
 		return stats, fmt.Errorf("snapshot/s3: blocks of %s: %w", key, err)
 	}
 	sort.Slice(entries, func(a, b int) bool { return entries[a].I < entries[b].I })
 	idx := &blockIndex{Format: blockIndexFormat, Size: size, BlockSize: bs, Blocks: entries}
+	if packs != nil {
+		idx.Format, idx.Packs = packIndexFormat, packs.ids
+	}
 	if stats.BaseBlocks > 0 {
 		idx.Base = base.img.id
 		// The blocks may have taken hours to send.
@@ -141,7 +175,6 @@ func (s *S3) putBlocks(ctx context.Context, key string, f *os.File, opt BlockOpt
 }
 
 // putBlock stores one block of space, deflated when that saves an eighth.
-// Content-MD5 has the endpoint check what it got: the payload is not signed.
 // It returns whether it deflated and the bytes it sent.
 func (s *S3) putBlock(ctx context.Context, space, hash string, p []byte) (z bool, sent int, err error) {
 	body := p
@@ -150,27 +183,16 @@ func (s *S3) putBlock(ctx context.Context, space, hash string, p []byte) (z bool
 	if c := zb.deflate(p); len(c) <= len(p)-len(p)/8 {
 		body, z = c, true
 	}
-	key := blockKey(space, hash, z)
-	u, err := s.objectURL(key, nil)
-	if err != nil {
+	if err := s.putChecked(ctx, blockKey(space, hash, z), body); err != nil {
 		return false, 0, err
 	}
-	sum := md5.Sum(body)
-	resp, err := s.send(ctx, http.MethodPut, u, body, map[string]string{"Content-MD5": base64.StdEncoding.EncodeToString(sum[:])})
-	if err != nil {
-		return false, 0, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return false, 0, s3HTTPError("put "+key, resp)
-	}
-	io.Copy(io.Discard, resp.Body)
 	return z, len(body), nil
 }
 
 type deflater struct {
 	buf bytes.Buffer
 	w   *flate.Writer
+	raw []byte // see frame
 }
 
 var deflaters = sync.Pool{New: func() any {
@@ -553,6 +575,6 @@ func (s *S3) blockSize() int64 {
 
 func (s *S3) parallel() int { return cmp.Or(max(s.Config.Parallel, 0), DefaultParallel) }
 
-// DefaultParallel is how many blocks go up or down at once unless S3Config
-// says otherwise.
+// DefaultParallel is how many blocks of a file are read, hashed and sent at once
+// unless S3Config says otherwise.
 const DefaultParallel = 8

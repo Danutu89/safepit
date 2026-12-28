@@ -36,9 +36,16 @@ import (
 //
 // The space of a key is "sandboxes/<id>/" under sandboxes/, else the
 // directory of the key.
+//
+// Since format 2 of the list the blocks of a sandbox are stored in packs
+// (packs.go). Lists of format 1 are read as before, and an image's list, whose
+// hash is its id, is still one.
 
-// blockIndexFormat is the version of the list. A reader refuses others.
-const blockIndexFormat = 1
+// The versions of the list. A reader refuses others.
+const (
+	blockIndexFormat = 1
+	packIndexFormat  = 2
+)
 
 const (
 	// DefaultBlockSize is the size of a block unless S3Config says otherwise.
@@ -50,6 +57,9 @@ const (
 	maxBlockIndex = 64 << 20
 	// maxBlockFileSize bounds the size a list may claim (16 TiB).
 	maxBlockFileSize = 1 << 44
+	// maxPackBytes bounds where a frame may start: a pack is at most
+	// maxPackSize or one frame.
+	maxPackBytes = 2 * maxPackSize
 )
 
 type blockIndex struct {
@@ -57,6 +67,7 @@ type blockIndex struct {
 	Size      int64        `json:"size"`
 	BlockSize int64        `json:"block_size"`
 	Base      string       `json:"base,omitempty"`
+	Packs     []string     `json:"packs,omitempty"`
 	Blocks    []blockEntry `json:"blocks"`
 }
 
@@ -65,8 +76,13 @@ type blockEntry struct {
 	Hash string `json:"h"`
 	// Base: the block is one of the image's, under bases/<Base>/blocks/.
 	Base bool `json:"b,omitempty"`
-	// Z: the block is stored deflated, under <hash>.z.
+	// Z: the block is stored deflated, under <hash>.z, or its frame is.
 	Z bool `json:"z,omitempty"`
+	// P: the block is a frame in Packs[P-1], N bytes from O. 0: it is an
+	// object of its own.
+	P int   `json:"p,omitempty"`
+	O int64 `json:"o,omitempty"`
+	N int64 `json:"n,omitempty"`
 }
 
 // length is the size of block i: BlockSize except at the end of the file.
@@ -84,8 +100,8 @@ func parseBlockIndex(b []byte) (*blockIndex, error) {
 	if dec.More() {
 		return nil, errors.New("block list: data after the list")
 	}
-	if x.Format != blockIndexFormat {
-		return nil, fmt.Errorf("block list: format %d, this node reads %d", x.Format, blockIndexFormat)
+	if x.Format != blockIndexFormat && x.Format != packIndexFormat {
+		return nil, fmt.Errorf("block list: format %d, this node reads up to %d", x.Format, packIndexFormat)
 	}
 	if x.BlockSize < minBlockSize || x.BlockSize > maxBlockSize || x.BlockSize%minBlockSize != 0 {
 		return nil, fmt.Errorf("block list: bad block size %d", x.BlockSize)
@@ -95,6 +111,14 @@ func parseBlockIndex(b []byte) (*blockIndex, error) {
 	}
 	if x.Base != "" && !isHash(x.Base) {
 		return nil, errors.New("block list: bad image id")
+	}
+	if x.Format == blockIndexFormat && len(x.Packs) > 0 {
+		return nil, errors.New("block list: packs in a list of format 1")
+	}
+	for _, id := range x.Packs {
+		if !isHash(id) {
+			return nil, errors.New("block list: bad pack id")
+		}
 	}
 	count := (x.Size + x.BlockSize - 1) / x.BlockSize
 	last := int64(-1)
@@ -107,6 +131,13 @@ func parseBlockIndex(b []byte) (*blockIndex, error) {
 		}
 		if e.Base && x.Base == "" {
 			return nil, fmt.Errorf("block list: block %d is from an image it does not name", e.I)
+		}
+		switch {
+		case e.P == 0 && e.O == 0 && e.N == 0:
+		case e.P < 1 || e.P > len(x.Packs) || e.Base:
+			return nil, fmt.Errorf("block list: block %d is in no pack of the list", e.I)
+		case e.O < 0 || e.O > maxPackBytes || e.N < 1 || e.N > maxFrame(x.length(e.I)):
+			return nil, fmt.Errorf("block list: bad place in a pack for block %d", e.I)
 		}
 		last = e.I
 	}

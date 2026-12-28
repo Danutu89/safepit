@@ -183,6 +183,30 @@ It only helps when the guest runs on for some seconds, so that the memory is rep
 
 Deflate (level 1) brought the non-zero blocks here to 32% at about 250 MiB/s per core, so blocks are deflated when that saves an eighth. With 256 KiB blocks, the second snapshot sent 294 MiB instead of 307, at four times the requests, so 1 MiB stays the default. Real guest memory compresses better than random pages, and Firecracker already leaves pages not in use as holes.
 
+That table is from before packs, which changed the number of requests and hardly the bytes. Main and the packs in turn on one machine, `TestMeasureBlocks` with a 2048 MiB disk and 512 MiB of memory (Linux x86_64, 4 CPUs):
+
+| step | one object per block | packs |
+|---|---|---|
+| first snapshot, empty bucket | 1009 requests, 317 MiB | 322, 314 MiB |
+| first snapshot, image already stored | 728, 238 MiB | 41, 234 MiB |
+| second snapshot after a small change | 1064, 156 MiB | 49, 153 MiB |
+| restore on a node without the image | 860, 296 MiB | 166, 293 MiB |
+| restore on a node with the image | 736, 261 MiB | 42, 258 MiB |
+
+### Waking on another node, from S3
+
+A restore from S3 made a request for each block, eight at a time. Now blocks travel in [packs](ARCHITECTURE.md#block-lists) of 8 MiB, and all restores of a node share 64 downloads.
+
+`TestMeasureRestore` (`SBX_MEASURE_S3=1 go test -run TestMeasureRestore -v ./internal/snapshot/`) uses a bucket in the process that answers after 30 ms and gives each request 90 MB/s, about what S3 gives one request; the sum has no limit, which a real network card has. The memory is 512 MiB with one page in four in use, random bytes. Three rounds of main and of the change in turn, on Linux x86_64 with 4 CPUs that other jobs kept busy (load 6 to 8):
+
+| step | before, ms | after, ms | requests |
+|---|---|---|---|
+| store the memory | 2537 to 2867 | 840 to 1297 | 514 → 19 |
+| restore all of it, one VM | 2656, 2421, 2423 | 459, 848, 449 | 514 → 19 |
+| restore all of it, two VMs at once (the slower one) | 2721, 4626, 2619 | 539, 1231, 562 | 1028 → 38 |
+
+Nothing here ran against real S3.
+
 ### What may grow, and how far
 
 Limits on storage that used to grow for as long as a server ran. Nothing here deletes user data by default.
