@@ -3,6 +3,7 @@
 package runtime
 
 import (
+	"bufio"
 	"context"
 	"net"
 	"net/http"
@@ -137,6 +138,11 @@ func testRealFirecracker(t *testing.T, f *Firecracker) {
 				c, err := ln.Accept()
 				if err != nil {
 					return
+				}
+				// Closed before the request is here, the connection breaks, and
+				// the answer may be lost with it.
+				if _, err := http.ReadRequest(bufio.NewReader(c)); err != nil {
+					t.Errorf("egress over vsock: read the request: %v", err)
 				}
 				c.Write([]byte("HTTP/1.1 418 teapot\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
 				c.Close()
