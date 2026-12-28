@@ -23,7 +23,8 @@ import (
 // may have been broken into, so none of it is trusted for that.
 
 // ErrNotKept is a sandbox that can't outlive the node's process: one without
-// the jailer, or of another runtime.
+// the jailer, one whose memory is still on its way (MemoryLoader), or one of
+// another runtime.
 var ErrNotKept = errors.New("runtime: this sandbox can't outlive the node's process")
 
 // Kept is what the next process needs to take back a sandbox's VMM. The
@@ -121,6 +122,10 @@ func (f *Firecracker) Keep(id string) (*Kept, error) {
 	if !in.layout.jailed || !ok {
 		return nil, ErrNotKept
 	}
+	if in.paging != nil && !in.ownsMemory() {
+		// Without this process nobody brings the rest of its memory.
+		return nil, ErrNotKept
+	}
 	ps := f.procSrc()
 	boot, err := ps.bootID()
 	if err != nil {
@@ -136,7 +141,7 @@ func (f *Firecracker) Keep(id string) (*Kept, error) {
 	k := &Kept{
 		BootID: boot, PID: p.pid(), StartTime: info.StartTime, ExeDev: info.ExeDev, ExeIno: info.ExeIno,
 		Console: in.console, Slot: slot, ExecName: filepath.Base(f.Binary),
-		FirecrackerVersion: in.version(f), OwnMemory: in.ownMemory,
+		FirecrackerVersion: in.version(f), OwnMemory: in.ownsMemory(),
 	}
 	name := f.vmName(id)
 	if name != id {

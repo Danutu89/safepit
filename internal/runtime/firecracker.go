@@ -112,6 +112,10 @@ type Firecracker struct {
 	launching atomic.Int32
 	// fillMemory is loadMemory, except in tests.
 	fillMemory func(ctx context.Context, ln *net.UnixListener, mem *os.File, pid int) error
+	// pageMemory is startPager, except in tests, and noPaging says that it
+	// failed on this host (see fcpage.go).
+	pageMemory func(ctx context.Context, ln *net.UnixListener, mem pagedMemory, pid int) (guestPager, error)
+	noPaging   atomic.Bool
 
 	mu    sync.Mutex
 	insts map[string]*fcInst
@@ -135,8 +139,11 @@ type fcInst struct {
 	paused  bool // guarded by Firecracker.mu
 
 	// ownMemory says that all of the guest's memory is the VMM's own: a page
-	// that it does not have is zero, not still in a file.
+	// that it does not have is zero, not still in a file. See ownsMemory.
 	ownMemory bool
+	// paging is its memory on the way from the store, nil when it was all there
+	// before the guest ran. It does not change once the sandbox is known.
+	paging *paging
 
 	roomMu   sync.Mutex
 	memFiles int // memory files that its limit has room for
@@ -644,6 +651,7 @@ func (f *Firecracker) launch(ctx context.Context, spec Spec, prepare func(fcLayo
 		return inst
 	}
 	fail := func(err error) (*Instance, error) {
+		inst.paging.stop()
 		rmErr := f.remove(l, spec.ID, proc)
 		if rmErr != nil {
 			register()
@@ -978,6 +986,9 @@ func (f *Firecracker) roomForMemoryFile(in *fcInst) (restore func()) {
 // be called even after an error.
 func (f *Firecracker) freeze(ctx context.Context, in *fcInst, api *fcClient) (thaw func() error, err error) {
 	thaw = func() error { return nil }
+	if err := in.paging.wait(ctx); err != nil {
+		return thaw, err
+	}
 	f.mu.Lock()
 	paused := in.paused
 	f.mu.Unlock()
@@ -1014,7 +1025,7 @@ func (f *Firecracker) writeSnapshot(ctx context.Context, in *fcInst, api *fcClie
 	if versionAtLeast(in.version(f), 1, 17) {
 		req.Sync = new(bool)
 	}
-	if vmm, ok := in.proc.(interface{ swapped() bool }); ok && in.ownMemory && versionAtLeast(in.version(f), 1, 16) {
+	if vmm, ok := in.proc.(interface{ swapped() bool }); ok && in.ownsMemory() && versionAtLeast(in.version(f), 1, 16) {
 		diff := req
 		diff.SnapshotType = "Diff"
 		if err := api.put(ctx, "/snapshot/create", diff); err != nil || !vmm.swapped() {
@@ -1277,6 +1288,17 @@ func (f *Firecracker) restore(ctx context.Context, spec Spec, store snapshot.Sna
 	_, takes := store.(snapshot.Linker)
 	takes = takes && wake
 	taken := "" // the blob that is the sandbox's disk
+	// What is read from blocks in the store without a copy in its cache: the
+	// disk while the VMM starts, the memory even while the guest runs.
+	var paged *pagedRestore
+	var copied chan error
+	copyCtx, stopCopy := context.WithCancel(ctx)
+	defer func() {
+		stopCopy()
+		if copied != nil {
+			<-copied
+		}
+	}()
 	prepare := func(l fcLayout) (err error) {
 		if m == nil {
 			return errors.New("runtime/firecracker: nil manifest")
@@ -1317,11 +1339,42 @@ func (f *Firecracker) restore(ctx context.Context, spec Spec, store snapshot.Sna
 			}
 			return f.fetchFile(ctx, store, key, l, spec.ID, name)
 		}
-		if err = place(memKey, "snap.mem"); err != nil {
-			return fmt.Errorf("runtime/firecracker: fetch mem: %w", err)
+		var disk *snapshot.Paged
+		if spec.OwnSnapshot {
+			if paged, disk, err = f.openPaged(ctx, store, m); err != nil {
+				return fmt.Errorf("runtime/firecracker: fetch mem and rootfs: %w", err)
+			}
 		}
-		if err = place(stateKey, "snap.state"); err != nil {
+		if disk != nil {
+			out, err := f.newSized(l, spec.ID, "rootfs.ext4", disk.Size())
+			if err != nil {
+				disk.Close()
+				return fmt.Errorf("runtime/firecracker: restore rootfs: %w", err)
+			}
+			copied = make(chan error, 1)
+			go func() {
+				defer close(copied)
+				defer disk.Close()
+				if err := errors.Join(disk.CopyTo(copyCtx, out), out.Close()); err != nil {
+					copied <- fmt.Errorf("runtime/firecracker: restore rootfs: %w", err)
+				}
+			}()
+		}
+		if paged == nil {
+			if err = place(memKey, "snap.mem"); err != nil {
+				return fmt.Errorf("runtime/firecracker: fetch mem: %w", err)
+			}
+		}
+		if disk != nil || paged != nil {
+			err = f.fetchFile(ctx, store, stateKey, l, spec.ID, "snap.state")
+		} else {
+			err = place(stateKey, "snap.state")
+		}
+		if err != nil {
 			return fmt.Errorf("runtime/firecracker: fetch vmstate: %w", err)
+		}
+		if disk != nil {
+			return nil
 		}
 		// The rootfs is the sandbox's own copy, or after its own hibernation
 		// the blob itself.
@@ -1350,15 +1403,41 @@ func (f *Firecracker) restore(ctx context.Context, spec Spec, store snapshot.Sna
 		}
 		return nil
 	}
-	configure, loaded := f.restoring(nil, func() error { return nil })
-	defer loaded()
+	diskThere := func() error {
+		if copied == nil {
+			return nil
+		}
+		return <-copied // nil once it is closed
+	}
+	configure, loaded := f.restoring(nil, diskThere)
+	leave := func() {}
+	defer func() { loaded(); leave() }()
 	mayRun := false
-	inst, err := f.launch(ctx, spec, prepare, func(ctx context.Context, in *fcInst, api *fcClient) error {
+	var pg *paging
+	inst, err := f.launch(ctx, spec, prepare, func(ctx context.Context, in *fcInst, api *fcClient) (err error) {
 		in.wake = taken != ""
-		err := configure(ctx, in, api)
+		if paged != nil {
+			err = f.loadPaged(ctx, in, api, paged, diskThere, func(l func()) { leave = l })
+			pg = in.paging
+		} else {
+			err = configure(ctx, in, api)
+		}
 		mayRun = in.mayRun
 		return err
-	}, func(ctx context.Context) error { return f.waitGuest(ctx, spec.ID) })
+	}, func(ctx context.Context) error {
+		for {
+			// A store that is slow is not a guest that hangs.
+			pending := pg.pending()
+			err := f.waitGuest(ctx, spec.ID)
+			var late *StartTimeoutError
+			if !pending || !errors.As(err, &late) {
+				return err
+			}
+		}
+	})
+	if paged != nil && pg == nil {
+		paged.mem.Close()
+	}
 	if err == nil || taken == "" {
 		return inst, err
 	}
@@ -1565,6 +1644,7 @@ func (f *Firecracker) Destroy(_ context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	in.paging.stop()
 	return f.remove(in.layout, id, in.proc)
 }
 

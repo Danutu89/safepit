@@ -195,9 +195,9 @@ That table is from before packs, which changed the number of requests and hardly
 
 ### Waking on another node, from S3
 
-A restore from S3 made a request for each block, eight at a time. Now blocks travel in [packs](ARCHITECTURE.md#block-lists) of 8 MiB, and all restores of a node share 64 downloads.
+A restore from S3 made a request for each block, eight at a time. Now blocks travel in [packs](ARCHITECTURE.md#block-lists) of 8 MiB, all restores of a node share 64 downloads, and on Firecracker the guest [runs before all of its memory is there](ARCHITECTURE.md#memory-that-arrives-while-the-guest-runs).
 
-`TestMeasureRestore` (`SBX_MEASURE_S3=1 go test -run TestMeasureRestore -v ./internal/snapshot/`) uses a bucket in the process that answers after 30 ms and gives each request 90 MB/s, about what S3 gives one request; the sum has no limit, which a real network card has. The memory is 512 MiB with one page in four in use, random bytes. Three rounds of main and of the change in turn, on Linux x86_64 with 4 CPUs that other jobs kept busy (load 6 to 8):
+`TestMeasureRestore` and `TestMeasurePaged` (`SBX_MEASURE_S3=1 go test -run 'TestMeasure(Restore|Paged)' -v ./internal/snapshot/`) use a bucket in the process that answers after 30 ms and gives each request 90 MB/s, about what S3 gives one request; the sum has no limit, which a real network card has. The memory is 512 MiB with one page in four in use, random bytes. Three rounds of main and of the change in turn, on Linux x86_64 with 4 CPUs that other jobs kept busy (load 6 to 8):
 
 | step | before, ms | after, ms | requests |
 |---|---|---|---|
@@ -205,7 +205,15 @@ A restore from S3 made a request for each block, eight at a time. Now blocks tra
 | restore all of it, one VM | 2656, 2421, 2423 | 459, 848, 449 | 514 → 19 |
 | restore all of it, two VMs at once (the slower one) | 2721, 4626, 2619 | 539, 1231, 562 | 1028 → 38 |
 
-Nothing here ran against real S3.
+With the memory read in the order that a guest needs, in two rounds:
+
+| from the start of the restore, ms | one VM | two VMs at once |
+|---|---|---|
+| the list of blocks is there | 32, 32 | 32 to 34 |
+| the 48 blocks needed first the last time are there | 159, 198 | 232 to 442 |
+| all of the memory is there | 234, 339 | 505 to 520 |
+
+A block asked for in the middle of the download took 35 to 43 ms in five cases of six, and 167 ms in the other. These are the reads alone: there is no VM, no disk, and no userfaultfd in them. `TestRealFirecrackerMemoryComesLater` logs the time to the first command on real Firecracker with both ways, against a bucket of the same speed. Nothing here ran against real S3.
 
 ### What may grow, and how far
 

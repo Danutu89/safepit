@@ -148,14 +148,11 @@ func recvUffd(conn *net.UnixConn) (fd int, regions []uffdRegion, err error) {
 
 // memChunks lists what has data in the memory file.
 func memChunks(mem *os.File, size int64, regions []uffdRegion) ([]memChunk, error) {
-	var total uint64
+	if err := checkRegions(regions, size); err != nil {
+		return nil, err
+	}
 	var chunks []memChunk
-	page := uint64(os.Getpagesize())
 	for _, r := range regions {
-		if r.Size == 0 || (r.Base|r.Size|r.Offset)%page != 0 || r.Offset > uint64(size) || r.Size > uint64(size)-r.Offset {
-			return nil, fmt.Errorf("guest memory: bad region %+v for %d bytes", r, size)
-		}
-		total += r.Size
 		for off, end := int64(r.Offset), int64(r.Offset+r.Size); off < end; {
 			data, err := unix.Seek(int(mem.Fd()), off, unix.SEEK_DATA)
 			if errors.Is(err, unix.ENXIO) || err == nil && data >= end {
@@ -173,10 +170,24 @@ func memChunks(mem *os.File, size int64, regions []uffdRegion) ([]memChunk, erro
 			off = c.off + int64(c.len)
 		}
 	}
-	if total != uint64(size) {
-		return nil, fmt.Errorf("guest memory: %d bytes in regions, %d in the file", total, size)
-	}
 	return chunks, nil
+}
+
+// checkRegions checks that the regions that a VMM offers are those of a memory
+// file of this size.
+func checkRegions(regions []uffdRegion, size int64) error {
+	var total uint64
+	page := uint64(os.Getpagesize())
+	for _, r := range regions {
+		if r.Size == 0 || (r.Base|r.Size|r.Offset)%page != 0 || r.Offset > uint64(size) || r.Size > uint64(size)-r.Offset || r.Base+r.Size < r.Base {
+			return fmt.Errorf("guest memory: bad region %+v for %d bytes", r, size)
+		}
+		total += r.Size
+	}
+	if total != uint64(size) {
+		return fmt.Errorf("guest memory: %d bytes in regions, %d in the file", total, size)
+	}
+	return nil
 }
 
 func copyChunks(ctx context.Context, uffd int, mem *os.File, chunks []memChunk) error {

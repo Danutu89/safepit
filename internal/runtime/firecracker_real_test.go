@@ -253,7 +253,7 @@ func testNothingLeftOut(t *testing.T, f *Firecracker, id string) {
 		t.Fatal(err)
 	}
 	defer api.close()
-	if !in.ownMemory {
+	if !in.ownsMemory() {
 		t.Logf("%s: its memory is mapped from a file", id)
 		return
 	}
@@ -265,8 +265,9 @@ func testNothingLeftOut(t *testing.T, f *Firecracker, id string) {
 	defer removeSnapshot(in.layout)
 	take := func(own bool) []byte {
 		removeSnapshot(in.layout)
-		in.ownMemory = own
-		defer func() { in.ownMemory = true }()
+		was, paging := in.ownMemory, in.paging
+		in.ownMemory, in.paging = own, nil
+		defer func() { in.ownMemory, in.paging = was, paging }()
 		if err := f.writeSnapshot(t.Context(), in, api); err != nil {
 			t.Fatal(err)
 		}

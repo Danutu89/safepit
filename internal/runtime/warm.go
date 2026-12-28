@@ -618,11 +618,16 @@ func (f *Firecracker) newFile(l fcLayout, id, name string, src *os.File) (*os.Fi
 	if err != nil {
 		return nil, err
 	}
+	return f.newSized(l, id, name, st.Size())
+}
+
+// newSized is newFile for a size that is known.
+func (f *Firecracker) newSized(l fcLayout, id, name string, size int64) (*os.File, error) {
 	out, err := os.OpenFile(l.hostPath(name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	if err := cmp.Or(out.Truncate(st.Size()), f.giveToVMM(l, id, name)); err != nil {
+	if err := cmp.Or(out.Truncate(size), f.giveToVMM(l, id, name)); err != nil {
 		out.Close()
 		return nil, err
 	}

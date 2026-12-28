@@ -44,6 +44,7 @@ More options in the S3 URL, for Firecracker snapshots ([how they work](ARCHITECT
 | --- | --- | --- |
 | `pack_size=` | `8388608` | Bytes of memory or disk that go into one object, 1 to 64 MiB. `0` writes one object per block, which nodes from before packs can read |
 | `workers=` | `64` | Downloads at once on this node, for all restores together (1 to 1024) |
+| `lazy_memory=` | `true` | Lets a sandbox run [while its memory still arrives](ARCHITECTURE.md#memory-that-arrives-while-the-guest-runs), where the kernel and Firecracker can. `false` waits for all of it |
 | `parallel=` | `8` | Blocks of one file that are prepared at once for the upload (1 to 64) |
 
 #### Unused template images on S3
