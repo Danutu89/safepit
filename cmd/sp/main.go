@@ -149,7 +149,8 @@ Usage:
   sp ls [--json | -q]            list your sandboxes
   sp exec [flags] <id> -- <cmd>  run a command in a sandbox (-it: in a terminal)
   sp shell [flags] <id>          open a shell in a sandbox
-  sp desktop [flags] <id>        start the desktop of a sandbox and print its link
+  sp desktop [flags] <id>        start the desktop of a sandbox and print its link (--stream: one to share)
+  sp desktop screenshot <id>     take a picture of the desktop of a sandbox
   sp tunnel [flags] <id> <port>  connect stdin/stdout to a port of a sandbox (an ssh ProxyCommand)
   sp ssh-config [--install]      make <id>.safepit an SSH host (ssh, VS Code, Cursor, Zed)
   sp cp [-r] <src> <dst>         copy files to/from a sandbox (<id>:/path)

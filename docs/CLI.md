@@ -20,7 +20,8 @@ Every remote command also accepts `--url URL` to target a different gateway for 
 | `sp ls [--json \| -q]` | List your sandboxes |
 | `sp exec [flags] <id> -- <cmd...>` | Run a command in a sandbox |
 | `sp shell [flags] <id>` | Open an interactive shell in a sandbox |
-| `sp desktop [--stop] <id>` | Start or stop the browser desktop (`desktop` and `t3os` templates) |
+| `sp desktop [--stop \| --stream \| --revoke] <id>` | Start or stop the browser desktop (`desktop` and `t3os` templates), make or revoke links to share |
+| `sp desktop screenshot [-o FILE] <id>` | Take a picture of the desktop |
 | `sp tunnel [flags] <id> <port>` | Tunnel TCP traffic to a port inside a sandbox |
 | `sp ssh-config [--print \| --install]` | Set up `ssh <id>.safepit` in `~/.ssh/config` |
 | `sp agent login \| ls \| logout` | Manage coding agent subscription logins |
@@ -304,15 +305,26 @@ Starts or stops the browser desktop (XFCE and noVNC on port `6080` as user `dev`
 id=$(sp create --template desktop --secret anthropic --preset coding)
 sp desktop "$id"          # prints http://6080-….safepit.localhost:8080/?safepit_token=…
 sp desktop --stop "$id"   # stops the desktop and its open programs
+
+sp desktop --stream --ttl 30m "$id"            # a link to watch it, to share or to put in an <iframe>
+sp desktop --stream --view-only=false "$id"    # one that controls it too
+sp desktop --revoke "$id"                      # ends those links and disconnects who uses them
+sp desktop screenshot -o screen.png "$id"      # a PNG of the running desktop
 ```
 
 | Flag | Meaning |
 | --- | --- |
 | `--stop` | Stop the running desktop and any programs open in it |
+| `--stream` | Start the desktop and print a [link that expires and can be revoked](API.md#links-to-a-desktop) |
+| `--view-only` | With `--stream`: who has the link can only watch (default; `--view-only=false` lets them control the desktop) |
+| `--ttl` | With `--stream`: how long the link works, `1m` to `24h` (default `1h`) |
+| `--revoke` | End all `--stream` links of the sandbox now |
 
 Good to know:
 
-- Anyone who has the printed preview URL can control the desktop until your API key is revoked or the sandbox is deleted.
+- Anyone who has the URL that plain `sp desktop` prints can control the desktop until your API key is revoked or the sandbox is deleted, and `--revoke` doesn't end it. Share a `--stream` link instead.
+- Who watches also receives the text that is copied on the desktop.
+- `screenshot` writes to standard output without `-o`. It needs a sandbox whose image has a guest agent with the desktop API; older ones answer `501` until you [rebuild](#sp-rebuild) them. Links work with older images too.
 
 ## `sp tunnel`
 

@@ -13,6 +13,7 @@ sp desktop "$id"    # prints the token-gated browser URL
 ```
 
 - **Anyone with the link controls the sandbox.** A `desktop` preview is never public; the link stays valid until your API key is revoked or the sandbox is deleted.
+- To let somebody watch, share the link of `sp desktop --stream "$id"` instead: it can't control the desktop, expires after an hour and ends with `sp desktop --revoke "$id"` ([flags](../../docs/CLI.md#sp-desktop)).
 - The desktop stays stopped until you run `sp desktop "$id"`. Stop it with `sp desktop --stop "$id"`.
 - An open browser tab keeps the sandbox awake. After 30 minutes without keyboard or mouse input, the page disconnects so the sandbox can pause; opening the link again wakes it with your windows intact.
 
@@ -44,7 +45,7 @@ sp exec --user dev --cwd /workspace/my-app --timeout 30m \
 - `sp cp` writes files as `root`, so run `chown -R dev:dev /workspace` afterward.
 - Other agents and their secrets match [`coding-agent`](../coding-agent/README.md#run-an-agent); they also run in a terminal on the desktop.
 - Logins from [`sp agent`](../../docs/CLI.md#sp-agent) (`--agent-auth`) belong to `root` and are not visible to `dev` on the desktop. You can log in inside the sandbox instead; that session stays on disk, snapshots, and forks.
-- Agents can drive the desktop with `DISPLAY=:1`, `google-chrome <url>`, and `xdotool`.
+- Agents can drive the desktop with `DISPLAY=:1`, `google-chrome <url>`, and `xdotool`. From outside the sandbox, use the `desktop_*` [MCP tools](../../docs/API.md#tools-of-one-sandbox), the [API](../../docs/API.md#desktop) or `sandbox.desktop` in the [SDKs](../../docs/SDK.md#desktop).
 
 ## Network and keys
 
