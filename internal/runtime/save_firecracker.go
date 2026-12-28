@@ -72,11 +72,9 @@ func (f *Firecracker) Save(ctx context.Context, id string, store snapshot.Snapsh
 		}
 		files[u.part] = fh
 	}
-	st, err := files["rootfs"].Stat()
-	if err != nil {
-		return nil, err
-	}
-	m.DiskMiB = int(st.Size() >> 20)
+	// Not the size of the file: that of a big image is more than the sandbox asked
+	// for, and another one of its size has to be able to take the snapshot.
+	m.DiskMiB = effectiveDiskMiB(in.spec)
 	if _, here := store.(snapshot.Linker); !here {
 		disk, err := ownCopy(l.sandboxDir, files["rootfs"])
 		if err != nil {
