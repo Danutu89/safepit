@@ -14,7 +14,7 @@ import (
 // withNode is sb with what only its node knows.
 func withNode(sb store.Sandbox, ns proto.NodeSandbox) proto.Sandbox {
 	out := toProto(sb)
-	out.Rebuild, out.Size, out.NextSize = ns.Rebuild, ns.Size, ns.NextSize
+	out.Rebuild, out.Size, out.NextSize, out.PauseReason = ns.Rebuild, ns.Size, ns.NextSize, ns.PauseReason
 	return out
 }
 

@@ -19,6 +19,8 @@ Every remote command also accepts `--url URL` to target a different gateway for 
 | `sp create [flags]` | Create a sandbox and print its id |
 | `sp ls [--json \| -q]` | List your sandboxes |
 | `sp exec [flags] <id> -- <cmd...>` | Run a command in a sandbox |
+| `sp history <id> [--json]` | List what ran in a sandbox through exec |
+| `sp output <id> [exec-id]` | Show what a command of the history printed |
 | `sp shell [flags] <id>` | Open an interactive shell in a sandbox |
 | `sp desktop [--stop \| --stream \| --revoke] <id>` | Start or stop the browser desktop (`desktop` and `t3os` templates), make or revoke links to share |
 | `sp desktop screenshot [-o FILE] <id>` | Take a picture of the desktop |
@@ -29,6 +31,8 @@ Every remote command also accepts `--url URL` to target a different gateway for 
 | `sp firewall get \| set <id>` | View or change which sites a running sandbox can reach |
 | `sp jobs ls \| logs \| wait \| kill <id>` | Follow and end what `sp exec --background` started |
 | `sp resize [flags] <id>` | Change the CPUs, memory or disk of a sandbox, keeping its files |
+| `sp pause <id>` · `sp resume <id>` | Stop a sandbox until you resume it |
+| `sp webhook create \| ls \| …` | Be told over HTTPS what happens to your sandboxes |
 | `sp rm <id>...` | Delete one or more sandboxes |
 | `sp run [flags] -- <cmd...>` | Run a command in a throwaway local sandbox |
 | `sp skills install [-y]` | Teach the coding agents on this computer to use Safepit |
@@ -337,6 +341,7 @@ Good to know:
 ### Timeouts and Ctrl-C
 
 - When `--timeout` expires, the server kills the command and its children, prints `timed out` to stderr, and `sp` exits `1`.
+- When the sandbox runs out of memory and its kernel kills the command, `sp` says so on stderr. The exit code alone (`1`, or `137` from a shell) doesn't.
 - Pressing Ctrl-C cancels the request, kills the command's process group and child sessions (such as `su user -c …`) with `SIGKILL`, and exits `130`.
 - If `sp` cannot write output locally (for example, disk full), it cancels the remote command and exits `1`. If the command fails to start, `sp` prints the error and exits `1`.
 
@@ -380,6 +385,23 @@ Good to know:
 - The number of a job is its PID in the sandbox. A killed job exits `137`.
 - A log keeps the last 4 to 8 MiB, and only the last 16 jobs that ended keep theirs.
 - A sandbox with a job that runs is not paused for being idle. Its `--timeout` still applies.
+- Closing your terminal sends `SIGHUP` and then kills the process. For long-running background work, use `sp exec` with `nohup … &` or run `tmux` in the sandbox.
+- An open terminal wakes sandboxes that were paused for being idle and keeps them awake (the sandbox's `--timeout` still applies).
+- Requires a local terminal on Linux or macOS and does not accept `--timeout`.
+
+## `sp history` and `sp output`
+
+```sh
+sp history sbogxun5daad4rcird            # what ran, the newest first
+sp output sbogxun5daad4rcird             # what the newest command printed
+sp output sbogxun5daad4rcird ex_5f0c…    # or another one
+```
+
+The server remembers the last 100 commands that ran through `sp exec`, the API, the SDKs and MCP, with the last 32 KiB that each printed to stdout and to stderr. Neither command wakes a paused sandbox.
+
+- `RESULT` is `exit N`, `out of memory`, `timed out`, `failed` (it did not start), `background, pid N`, `running`, or `interrupted` (its caller or the sandbox went away before the end).
+- `sp output` writes stdout to stdout and stderr to stderr, and says on stderr when the output is not complete. It exits `0` whatever the command did.
+- `--json` prints the records as the API has them. What is kept and for how long is in [API.md](API.md#exec-history).
 
 ## `sp desktop`
 
@@ -432,7 +454,7 @@ Good to know:
 - `--ssh` works only on templates that include `dev-ssh` (`coding-agent`, `desktop`, `navi`, and `t3os`).
 - `--listen` opens one tunnel per incoming connection until Ctrl-C. Non-loopback addresses are refused. It asks for the sandbox to [wake](API.md#wake) as soon as it starts, while you open the program that connects.
 - Needs an API key allowed to use the sandbox; single-sandbox MCP tokens are refused.
-- Wakes paused or hibernated sandboxes and keeps them awake while open (sandbox `--timeout` still applies). Revoking your API key closes open tunnels within 30 seconds.
+- Wakes sandboxes that were paused for being idle and keeps them awake while open (sandbox `--timeout` still applies). Revoking your API key closes open tunnels within 30 seconds.
 - If nothing listens on the target port inside the sandbox, `sp` fails with HTTP `502` before forwarding bytes. Both directions can close independently, and errors after one side closes are still reported immediately.
 
 ## `sp ssh-config`
@@ -572,6 +594,15 @@ Good to know:
 - Restricted API keys can only narrow a sandbox's allowlist (`403` to widen). `409` means the sandbox has no recorded policy; set a full policy via `PUT /v1/sandboxes/{id}/egress`.
 - Agents cannot view or change firewall rules over MCP.
 
+## `sp pause` and `sp resume`
+
+```bash
+sp pause [--url URL] <id>
+sp resume [--url URL] <id>
+```
+
+`sp pause` stops a sandbox where it is, with its memory, until `sp resume`. Nothing else wakes it: `sp exec`, `sp cp`, SSH and previews fail with a message that says so. A sandbox that was paused for being idle is different: it wakes by itself on the next command. Both print the state of the sandbox.
+
 ## `sp rebuild`
 
 Gives a sandbox the system that its template has now, and keeps its files.
@@ -625,6 +656,26 @@ Good to know:
 - The disk can't get smaller than its files, plus a tenth and 256 MiB. The server needs `e2fsck` and `resize2fs` for it (the package `e2fsprogs`, which Debian and Ubuntu have).
 - A sandbox can't get more than its server has: CPUs, memory or disk. For a while a restart needs free memory for a second sandbox and disk for a copy of the files, as a rebuild does.
 - It needs Firecracker.
+## `sp webhook`
+
+Have Safepit call a URL of yours when something happens to your sandboxes. The events, the format and the signature are in [API.md](API.md#webhooks).
+
+```bash
+sp webhook create --events sandbox.paused,sandbox.lost https://example.com/hooks/safepit
+sp webhook test <id>
+sp webhook deliveries <id>
+```
+
+| Command | What it does |
+| --- | --- |
+| `create [--events LIST] [--description TEXT] <url>` | Make one. Prints its id and, only now, its secret. Without `--events` it gets all of them |
+| `ls [--json]` | List them |
+| `set [--url-to URL] [--events LIST] [--description TEXT] [--enable \| --disable] <id>` | Change one; `--events all` is every event |
+| `rotate <id>` | Print a new secret. The old one signs too for 24 hours |
+| `test <id>` | Send a test event and wait for the answer |
+| `deliveries [--limit N] [--json] <id>` | What was sent, and the last answer or error |
+| `retry <id> <delivery-id>` | Send one again |
+| `rm <id>` | Delete it |
 
 ## `sp rm`
 

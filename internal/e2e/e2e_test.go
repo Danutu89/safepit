@@ -275,16 +275,23 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatalf("fork is not isolated from its parent: %q", data)
 	}
 
-	// Pause / resume; a call on a paused sandbox resumes it.
+	// Pause / resume; a call does not wake what a client paused.
 	var st proto.Sandbox
 	if c.do("POST", "/v1/sandboxes/"+sb.ID+"/pause", nil, &st); st.State != proto.StatePaused {
 		t.Fatalf("pause: %+v", st)
 	}
-	if res, err := g.Exec(ctx, proto.ExecRequest{Cmd: []string{"echo", "awake"}}); err != nil || res.Stdout != "awake\n" {
-		t.Fatalf("exec on paused sandbox: %+v %v", res, err)
+	if _, err := g.Exec(ctx, proto.ExecRequest{Cmd: []string{"echo", "awake"}}); err == nil || !strings.Contains(err.Error(), "resume") {
+		t.Fatalf("exec on a sandbox that a client paused: %v", err)
 	}
-	if c.do("GET", "/v1/sandboxes/"+sb.ID, nil, &st); st.State != proto.StateRunning {
-		t.Fatalf("auto-resume: %+v", st)
+	if c.do("GET", "/v1/sandboxes/"+sb.ID, nil, &st); st.State != proto.StatePaused || st.PauseReason != proto.PausedByUser {
+		t.Fatalf("after a call: %+v", st)
+	}
+	st = proto.Sandbox{}
+	if c.do("POST", "/v1/sandboxes/"+sb.ID+"/resume", nil, &st); st.State != proto.StateRunning || st.PauseReason != "" {
+		t.Fatalf("resume: %+v", st)
+	}
+	if res, err := g.Exec(ctx, proto.ExecRequest{Cmd: []string{"echo", "awake"}}); err != nil || res.Stdout != "awake\n" {
+		t.Fatalf("exec after a resume: %+v %v", res, err)
 	}
 
 	// List, delete.

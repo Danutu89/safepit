@@ -22,7 +22,7 @@ func cmdShell(args []string) (int, error) {
 	user := fs.String("user", "", "open the shell of this user of the sandbox, in their home unless --cwd is given (default: root)")
 	fs.Usage = func() {
 		fmt.Fprintln(cliErr, "usage: sp shell [flags] <id>")
-		fmt.Fprintln(cliErr, "Opens a shell in the sandbox, which resumes first if it is paused.")
+		fmt.Fprintln(cliErr, "Opens a shell in the sandbox, which resumes first if it was paused for being idle.")
 		cliPrintDefaults(fs)
 	}
 	if done, err := cliParse(fs, args); done || err != nil {

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sync"
 
+	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/store"
 )
 
@@ -16,7 +17,7 @@ import (
 const quotaRetryAfter = 60
 
 func quotaError(msg string) error {
-	return &apiError{code: http.StatusTooManyRequests, msg: msg, retryAfter: quotaRetryAfter}
+	return &apiError{code: http.StatusTooManyRequests, msg: msg, kind: proto.CodeQuotaExceeded, retryAfter: quotaRetryAfter}
 }
 
 // lockOwner returns the unlock function for a per-owner mutex. It serializes

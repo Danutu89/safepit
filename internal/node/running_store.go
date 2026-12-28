@@ -47,6 +47,9 @@ type runningRecord struct {
 	LastActive time.Time           `json:"last_active"`
 	EgressIn   int64               `json:"egress_bytes_in"`
 	EgressOut  int64               `json:"egress_bytes_out"`
+	// PausedBy counts only if the VM is found paused.
+	PausedBy string               `json:"paused_by,omitempty"`
+	Leases   map[string]time.Time `json:"leases,omitempty"`
 	proto.IdleLimits
 	Auth map[string]proto.AuthBundle `json:"auth,omitempty"`
 	VM   *runtime.Kept               `json:"vm"`
@@ -208,6 +211,7 @@ func (n *Node) saveRunning(e *entry, policy *proto.EgressPolicy, spec runtime.Sp
 	err = n.records.saveRunning(e.id, &runningRecord{
 		Version: version.Version, Spec: spec, Egress: policy, CA: ca,
 		LastActive: v.LastActive, EgressIn: v.EgressBytesIn, EgressOut: v.EgressBytesOut,
+		PausedBy: e.pausedBy, Leases: e.leases.until,
 		IdleLimits: e.idle, Auth: e.auth, VM: vm,
 	})
 	if err == nil {
@@ -359,6 +363,7 @@ func (n *Node) adoptOne(ctx context.Context, k runtime.Keeper, id string, r *run
 	e.setSpec(r.Spec)
 	e.vmID.Store(r.Spec.ID)
 	e.idle = r.IdleLimits
+	e.leases.restore(r.Leases)
 	e.auth = r.Auth // and the guest still has them
 	e.egressIn, e.egressOut = r.EgressIn, r.EgressOut
 	e.lastActive.Store(r.LastActive.UnixNano())
@@ -380,6 +385,7 @@ func (n *Node) adoptOne(ctx context.Context, k runtime.Keeper, id string, r *run
 	if paused {
 		e.state.set(proto.StatePaused)
 		e.pausedAt = time.Now()
+		e.setPausedBy(r.PausedBy)
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()

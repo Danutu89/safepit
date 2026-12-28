@@ -168,10 +168,47 @@ def test_real_server_scenario(real_server: Tuple[str, str, Path]) -> None:
             sandbox.files.read("/data/hello.txt")
 
         # pause/resume, egress policy, status.
+        lease = sandbox.put_lease("turn-1", 60)
+        assert lease.sandbox_id == sandbox.id and lease.ttl_sec == 60
+        sandbox.delete_lease("turn-1")
+        assert sandbox.exec("echo kept; exit 3").exit_code == 3
         sandbox.pause()
         assert sandbox.state == "paused"
+        assert sandbox.pause_reason == "user"
+        # Nothing but a resume wakes it, and what ran can still be read.
+        with pytest.raises(ConflictError) as paused:
+            sandbox.exec("true")
+        assert paused.value.code == "sandbox_paused" and not paused.value.retryable
+        ran = sandbox.history()[0]
+        assert (ran.shell, ran.state, ran.exit_code) == ("echo kept; exit 3", "exited", 3)
+        assert sandbox.exec_output(ran.id).stdout == "kept\n"
+        assert client.get(sandbox.id).state == "paused"
         sandbox.resume()
         assert sandbox.state == "running"
+
+        # a request with a key happens once.
+        once = client.create(metadata={"n": "1"}, idempotency_key="py-create-1")
+        created.add(once.id)
+        assert client.create(metadata={"n": "1"}, idempotency_key="py-create-1").id == once.id
+        with pytest.raises(ConflictError) as reused:
+            client.create(metadata={"n": "2"}, idempotency_key="py-create-1")
+        assert reused.value.code == "idempotency_key_reused"
+        once.kill()
+        created.discard(once.id)
+
+        # webhooks.
+        hook = client.webhooks.create("https://hooks.example.com/x", events=["sandbox.lost"], description="py")
+        assert hook.secret.startswith("whsec_")
+        assert [(item.id, item.events, item.secret) for item in client.webhooks.list()] == [
+            (hook.id, ["sandbox.lost"], "")
+        ]
+        assert client.webhooks.update(hook.id, disabled=True).disabled
+        assert client.webhooks.rotate(hook.id).secret != hook.secret
+        assert client.webhooks.get(hook.id).previous_secret_expires_at is not None
+        assert list(client.webhooks.deliveries(hook.id)) == []
+        client.webhooks.delete(hook.id)
+        with pytest.raises(NotFoundError):
+            client.webhooks.get(hook.id)
         sandbox.set_egress(EgressPolicy(allow_domains=["example.com"], block_private=True))
         status = sandbox.status()
         assert status.version != ""

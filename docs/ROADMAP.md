@@ -49,6 +49,9 @@ Goal: measure real nested-KVM behavior on Proxmox before optimizing further.
 | --- | --- | --- |
 | ✅ | Node daemon lifecycle, internal API, guest and preview passthrough with auto-resume | Unit and e2e tests |
 | ✅ | Auto-pause (`in_flight == 0 && background == 0`), hibernate to `SnapshotStore`, transparent restore | Unit and e2e tests |
+| ✅ | Activity leases, and a pause by a client that only a resume ends | Unit and e2e tests on `local` and fakes; 🟡 not yet on Firecracker or gVisor |
+| ✅ | Exec history: the last 100 commands and the end of their output, also of a sleeping sandbox | Unit, fuzz and e2e tests on `local` and fakes; 🟡 not yet on Firecracker or gVisor |
+| ✅ | `oom_killed` in the answer of exec | Unit tests, and a real OOM kill in a container with cgroup v2 (`TestRealOOM`); 🟡 not yet in a Firecracker VM |
 | ✅ | Egress proxy: allowlist (`*.suffix`, `*`), credential injection, private-IP blocking with DNS pinning, live updates | Unit and e2e tests |
 | ✅ | `local` runtime with workdir snapshot, restore, and fork | macOS and Linux CI |
 | 🟡 | `firecracker` runtime (HTTP API, pause/resume, snapshot, restore with `vsock_override`, `PUT /v1/env`, `SAFEPIT_SANDBOX_ID`) | Firecracker 1.19.0 on arm64 and CI amd64 nested KVM; no bare metal |
@@ -72,6 +75,8 @@ Goal: measure real nested-KVM behavior on Proxmox before optimizing further.
 | ✅ | Public REST API (CRUD, JSON + SSE exec, files, procs, pause/resume/fork, egress, previews) | Full e2e suite |
 | ✅ | Wildcard preview routing (`<port>-<id>.safepit.<domain>`) | Full e2e suite |
 | ✅ | Stateless MCP (`/mcp`, `/mcp/{id}`, protocol `2026-07-28`, `POST /v1/sandboxes/{id}/mcp-token`) | Two HA replicas and official TS clients (v2.6.0, v1.32.3) on `local` |
+| ✅ | `Idempotency-Key` on create, fork, pause, resume and delete; error codes and `retryable` | Unit tests, SQLite and Postgres 17 |
+| ✅ | Signed webhooks (`/v1/webhooks`, `sp webhook`): retries, order per sandbox, rotation, public addresses only | Unit and e2e tests on `local`, store on SQLite and Postgres 17; 🟡 not yet sent to a real endpoint on the internet |
 | ✅ | Hashed API keys (`sp key`), least-loaded scheduler, usage events | Full e2e suite |
 | ✅ | Per-key policies (`sp key create`/`set`, egress ceiling, caps, `sp firewall`) | `local`, SQLite, Postgres; 🟡 not yet on Firecracker or gVisor |
 | ✅ | Named secrets (`sp secret`, `--secret`, multi-host, `Bearer`/`Basic`, provider presets) | `local`, SQLite, Postgres; 🟡 not yet on Firecracker or gVisor |

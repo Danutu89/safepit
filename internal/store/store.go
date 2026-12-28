@@ -242,6 +242,9 @@ type Store interface {
 	AppendUsage(ctx context.Context, e UsageEvent) error
 	ListUsage(ctx context.Context, sandboxID string) ([]UsageEvent, error)
 
+	WebhookStore
+	IdempotencyStore
+
 	Close() error
 }
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import socket
 import threading
 import time
@@ -31,6 +32,7 @@ from urllib.parse import quote, urlencode, urljoin, urlsplit
 import httpx
 
 from .errors import (
+    MAX_RETRY_AFTER,
     ApiError,
     ConnectionError,
     ExecError,
@@ -48,10 +50,12 @@ from .models import (
     EgressInfo,
     EgressPolicyInput,
     ExecEvent,
+    ExecRecord,
     ExecResult,
     ExitEvent,
     FileEntry,
     GuestStatus,
+    Lease,
     MCPToken,
     MouseButton,
     Point,
@@ -67,6 +71,7 @@ from .models import (
     whole_text,
 )
 from .sse import SSEParser
+from .webhooks import AsyncWebhooks, Webhooks, _segment
 
 DEFAULT_URL = "http://localhost:8080"
 DEFAULT_TIMEOUT = 60.0
@@ -136,27 +141,83 @@ def _cut_error_body(content: bytes, api_key: str) -> bytes:
     return content[: max(MAX_ERROR_BODY, at + len(key))]
 
 
-def _error_message(content: bytes, status: int) -> str:
+class _ErrorText(NamedTuple):
+    message: str
+    code: str = ""
+    retryable: bool = False
+    retry_after: Optional[float] = None
+
+
+def _error_text(content: bytes, status: int) -> _ErrorText:
+    """Read the body of an error: ``{"error": "message", ...}``, or all of it inside "error"."""
     text = content.decode("utf-8", errors="replace").strip()
     if text == "":
-        return f"HTTP {status}"
+        return _ErrorText(f"HTTP {status}")
     try:
         parsed: object = json.loads(text)
     except (ValueError, RecursionError):
-        return text
+        return _ErrorText(text)
     if isinstance(parsed, Mapping):
-        message = cast(Mapping[str, object], parsed).get("error")
+        fields = cast(Mapping[str, object], parsed)
+        message = fields.get("error")
+        if isinstance(message, Mapping):
+            fields = cast(Mapping[str, object], message)
+            message = fields.get("message")
         if isinstance(message, str) and message != "":
-            return whole_text(message)
-    return text
+            code, after = fields.get("code"), fields.get("retry_after_sec")
+            return _ErrorText(
+                whole_text(message),
+                whole_text(code) if isinstance(code, str) else "",
+                fields.get("retryable") is True,
+                float(min(after, MAX_RETRY_AFTER))
+                if isinstance(after, int) and not isinstance(after, bool) and after >= 0
+                else None,
+            )
+    return _ErrorText(text)
 
 
 def _api_error_from_answer(answer: _Answer, redact: Callable[[str], str]) -> ApiError:
+    text = _error_text(answer.content, answer.status)
+    after = parse_retry_after(answer.headers.get("retry-after"))
     return api_error_from_status(
         answer.status,
-        redact(_error_message(answer.content, answer.status)),
-        parse_retry_after(answer.headers.get("retry-after")),
+        redact(text.message),
+        text.retry_after if after is None else after,
+        redact(text.code),
+        text.retryable,
     )
+
+
+def _wait_before_retry(error: ApiError) -> Optional[float]:
+    """How long to wait before the same request is sent again; None when it is not to be.
+
+    A 429 did nothing yet. Neither did a call that waits for the first one with
+    its idempotency key.
+    """
+    if error.status == 429 or error.code == "idempotency_in_progress":
+        return error.retry_after
+    return None
+
+
+_IDEMPOTENCY_KEY_RE = re.compile("[!-~]{1,255}")
+
+
+def _key_headers(idempotency_key: Optional[str]) -> Optional[dict[str, str]]:
+    if idempotency_key is None:
+        return None
+    if _IDEMPOTENCY_KEY_RE.fullmatch(idempotency_key) is None:
+        raise SafepitError("an idempotency key is 1 to 255 visible ASCII characters")
+    return {"Idempotency-Key": idempotency_key}
+
+
+def _records(payload: object) -> List[ExecRecord]:
+    if not isinstance(payload, list):
+        raise SafepitError("unexpected exec history response")
+    return [ExecRecord.from_json(item) for item in cast(List[object], payload)]
+
+
+def _lease_path(sandbox_id: str, lease_id: str) -> str:
+    return _sandbox_path(sandbox_id, f"/leases/{_segment(lease_id, 'lease')}")
 
 
 def _decode_json_content(content: bytes) -> object:
@@ -411,10 +472,7 @@ def _clean_api_key(value: str) -> str:
 
 
 def _sandbox_path(sandbox_id: str, suffix: str = "") -> str:
-    # These would name another path of the API, not a sandbox.
-    if sandbox_id in ("", ".", "..") or any("\ud800" <= char <= "\udfff" for char in sandbox_id):
-        raise SafepitError(f"invalid sandbox id {sandbox_id!r}")
-    return f"/v1/sandboxes/{quote(sandbox_id, safe='')}{suffix}"
+    return f"/v1/sandboxes/{_segment(sandbox_id, 'sandbox')}{suffix}"
 
 
 #: Seconds between two questions whether a restart is over.
@@ -474,6 +532,7 @@ class Client:
         self._max_retries = max(0, max_retries)
         self._max_retry_delay = max_retry_delay
         self._http = httpx.Client(follow_redirects=False, trust_env=False, transport=transport)
+        self.webhooks = Webhooks(self)
 
     def __repr__(self) -> str:
         return f"Client(url={self._url!r}, api_key='***')"
@@ -559,10 +618,10 @@ class Client:
             raise ConnectionError(self._redact(f"request failed: {exc}")) from None
         raise ConnectionError("too many redirects")
 
-    def _retry_429_sync(self, answer: _Answer, attempt: int) -> None:
-        """Waits as long as a 429 asks for, or raises it when it is not to be retried."""
+    def _retry_sync(self, answer: _Answer, attempt: int) -> None:
+        """Waits as long as an error asks for, or raises it when it is not to be retried."""
         error = _api_error_from_answer(answer, self._redact)
-        wait = parse_retry_after(answer.headers.get("retry-after"))
+        wait = _wait_before_retry(error)
         if wait is None or attempt >= self._max_retries or wait > self._max_retry_delay:
             raise error
         time.sleep(wait)
@@ -588,7 +647,7 @@ class Client:
         )
         req_headers["Accept"] = accept
         effective_timeout = self._timeout if timeout is None else timeout
-        idempotent = method == "GET"
+        idempotent = method == "GET" or (headers is not None and "Idempotency-Key" in headers)
         for attempt in range(self._max_retries + 1):
             try:
                 answer = self._send_sync(
@@ -599,11 +658,9 @@ class Client:
                     time.sleep(_backoff(attempt))
                     continue
                 raise
-            if answer.status == 429:
-                self._retry_429_sync(answer, attempt)
-                continue
             if not answer.response.is_success:
-                raise _api_error_from_answer(answer, self._redact)
+                self._retry_sync(answer, attempt)
+                continue
             return answer.content
         raise ConnectionError("request failed")
 
@@ -653,9 +710,12 @@ class Client:
         *,
         json_body: object = _UNSET,
         params: Optional[Mapping[str, str]] = None,
+        headers: Optional[Mapping[str, str]] = None,
         timeout: Optional[float] = None,
     ) -> None:
-        self._request_sync(method, path, json_body=json_body, params=params, timeout=timeout)
+        self._request_sync(
+            method, path, json_body=json_body, params=params, headers=headers, timeout=timeout
+        )
 
     def _open_stream_sync(
         self,
@@ -674,11 +734,9 @@ class Client:
             answer = self._send_sync(
                 "POST", url, req_headers, content, effective_timeout, stream=True
             )
-            if answer.status == 429:
-                self._retry_429_sync(answer, attempt)
-                continue
             if not answer.response.is_success:
-                raise _api_error_from_answer(answer, self._redact)
+                self._retry_sync(answer, attempt)
+                continue
             return answer.response
         raise ConnectionError("request failed")
 
@@ -695,8 +753,17 @@ class Client:
         preview_auth: Optional[Literal["public", "token"]] = None,
         agent_auth: Optional[Sequence[str]] = None,
         egress: Optional[EgressPolicyInput] = None,
+        idempotency_key: Optional[str] = None,
         timeout: Optional[float] = None,
     ) -> Sandbox:
+        """Create a sandbox.
+
+        idempotency_key names the request, so that sending it again changes
+        nothing: for 24 hours the server answers with what it answered the first
+        time. With a key the client also tries again by itself after a connection
+        error. ``fork``, ``pause``, ``resume`` and ``kill`` take one too. A server
+        too old for keys ignores them, and may then do the same thing twice.
+        """
         body = _create_body(
             template=template,
             env=env,
@@ -709,7 +776,9 @@ class Client:
             agent_auth=agent_auth,
             egress=egress,
         )
-        payload = self._request_json_sync("POST", "/v1/sandboxes", json_body=body, timeout=timeout)
+        payload = self._request_json_sync(
+            "POST", "/v1/sandboxes", json_body=body, headers=_key_headers(idempotency_key), timeout=timeout
+        )
         return Sandbox(self, SandboxInfo.from_json(payload))
 
     def get(self, sandbox_id: str, *, timeout: Optional[float] = None) -> Sandbox:
@@ -764,6 +833,7 @@ class AsyncClient:
         self._max_retries = max(0, max_retries)
         self._max_retry_delay = max_retry_delay
         self._http = httpx.AsyncClient(follow_redirects=False, trust_env=False, transport=transport)
+        self.webhooks = AsyncWebhooks(self)
 
     def __repr__(self) -> str:
         return f"AsyncClient(url={self._url!r}, api_key='***')"
@@ -843,10 +913,10 @@ class AsyncClient:
             raise ConnectionError(self._redact(f"request failed: {exc}")) from None
         raise ConnectionError("too many redirects")
 
-    async def _retry_429_async(self, answer: _Answer, attempt: int) -> None:
-        """Waits as long as a 429 asks for, or raises it when it is not to be retried."""
+    async def _retry_async(self, answer: _Answer, attempt: int) -> None:
+        """Waits as long as an error asks for, or raises it when it is not to be retried."""
         error = _api_error_from_answer(answer, self._redact)
-        wait = parse_retry_after(answer.headers.get("retry-after"))
+        wait = _wait_before_retry(error)
         if wait is None or attempt >= self._max_retries or wait > self._max_retry_delay:
             raise error
         await asyncio.sleep(wait)
@@ -872,7 +942,7 @@ class AsyncClient:
         )
         req_headers["Accept"] = accept
         effective_timeout = self._timeout if timeout is None else timeout
-        idempotent = method == "GET"
+        idempotent = method == "GET" or (headers is not None and "Idempotency-Key" in headers)
         for attempt in range(self._max_retries + 1):
             try:
                 answer = await self._send_async(
@@ -883,11 +953,9 @@ class AsyncClient:
                     await asyncio.sleep(_backoff(attempt))
                     continue
                 raise
-            if answer.status == 429:
-                await self._retry_429_async(answer, attempt)
-                continue
             if not answer.response.is_success:
-                raise _api_error_from_answer(answer, self._redact)
+                await self._retry_async(answer, attempt)
+                continue
             return answer.content
         raise ConnectionError("request failed")
 
@@ -937,9 +1005,12 @@ class AsyncClient:
         *,
         json_body: object = _UNSET,
         params: Optional[Mapping[str, str]] = None,
+        headers: Optional[Mapping[str, str]] = None,
         timeout: Optional[float] = None,
     ) -> None:
-        await self._request_async(method, path, json_body=json_body, params=params, timeout=timeout)
+        await self._request_async(
+            method, path, json_body=json_body, params=params, headers=headers, timeout=timeout
+        )
 
     async def _open_stream_async(
         self,
@@ -958,11 +1029,9 @@ class AsyncClient:
             answer = await self._send_async(
                 "POST", url, req_headers, content, effective_timeout, stream=True
             )
-            if answer.status == 429:
-                await self._retry_429_async(answer, attempt)
-                continue
             if not answer.response.is_success:
-                raise _api_error_from_answer(answer, self._redact)
+                await self._retry_async(answer, attempt)
+                continue
             return answer.response
         raise ConnectionError("request failed")
 
@@ -979,8 +1048,17 @@ class AsyncClient:
         preview_auth: Optional[Literal["public", "token"]] = None,
         agent_auth: Optional[Sequence[str]] = None,
         egress: Optional[EgressPolicyInput] = None,
+        idempotency_key: Optional[str] = None,
         timeout: Optional[float] = None,
     ) -> AsyncSandbox:
+        """Create a sandbox.
+
+        idempotency_key names the request, so that sending it again changes
+        nothing: for 24 hours the server answers with what it answered the first
+        time. With a key the client also tries again by itself after a connection
+        error. ``fork``, ``pause``, ``resume`` and ``kill`` take one too. A server
+        too old for keys ignores them, and may then do the same thing twice.
+        """
         body = _create_body(
             template=template,
             env=env,
@@ -994,7 +1072,7 @@ class AsyncClient:
             egress=egress,
         )
         payload = await self._request_json_async(
-            "POST", "/v1/sandboxes", json_body=body, timeout=timeout
+            "POST", "/v1/sandboxes", json_body=body, headers=_key_headers(idempotency_key), timeout=timeout
         )
         return AsyncSandbox(self, SandboxInfo.from_json(payload))
 
@@ -1420,6 +1498,11 @@ class Sandbox:
         return self._info.state
 
     @property
+    def pause_reason(self) -> str:
+        """Who paused it: ``user``, ``idle``, or empty (see SandboxInfo)."""
+        return self._info.pause_reason
+
+    @property
     def created_at(self) -> datetime:
         return self._info.created_at
 
@@ -1492,7 +1575,7 @@ class Sandbox:
         )
         result = ExecResult.from_json(payload)
         if check and not background and result.exit_code != 0:
-            raise ExecError(result.exit_code, result=result)
+            raise ExecError(result.exit_code, result=result, oom_killed=result.oom_killed)
         return result
 
     def exec_stream(
@@ -1520,14 +1603,14 @@ class Sandbox:
                         yield event
                         if isinstance(event, ExitEvent):
                             if check and event.exit_code != 0:
-                                raise ExecError(event.exit_code)
+                                raise ExecError(event.exit_code, oom_killed=event.oom_killed)
                             return
                 for sse_event in parser.finish():
                     event = decode_exec_event(sse_event.event, sse_event.data)
                     yield event
                     if isinstance(event, ExitEvent):
                         if check and event.exit_code != 0:
-                            raise ExecError(event.exit_code)
+                            raise ExecError(event.exit_code, oom_killed=event.oom_killed)
                         return
             except httpx.TimeoutException:
                 raise TimeoutError("request timed out") from None
@@ -1559,19 +1642,63 @@ class Sandbox:
         )
         return GuestStatus.from_json(payload)
 
-    def pause(self, *, timeout: Optional[float] = None) -> "Sandbox":
+    def pause(
+        self, *, idempotency_key: Optional[str] = None, timeout: Optional[float] = None
+    ) -> "Sandbox":
+        """Pause it until ``resume``: any other call then raises a ConflictError with code ``sandbox_paused``.
+
+        One that was paused for being idle wakes on the next call instead.
+        """
         payload = self._client._request_json_sync(
-            "POST", _sandbox_path(self.id, "/pause"), timeout=timeout
+            "POST", _sandbox_path(self.id, "/pause"), headers=_key_headers(idempotency_key), timeout=timeout
         )
         self._replace(payload)
         return self
 
-    def resume(self, *, timeout: Optional[float] = None) -> "Sandbox":
+    def resume(
+        self, *, idempotency_key: Optional[str] = None, timeout: Optional[float] = None
+    ) -> "Sandbox":
         payload = self._client._request_json_sync(
-            "POST", _sandbox_path(self.id, "/resume"), timeout=timeout
+            "POST", _sandbox_path(self.id, "/resume"), headers=_key_headers(idempotency_key), timeout=timeout
         )
         self._replace(payload)
         return self
+
+    def put_lease(
+        self, lease_id: str, ttl_sec: int = 300, *, timeout: Optional[float] = None
+    ) -> Lease:
+        """Make a lease, or renew the one with this id.
+
+        Until it ends (30 to 3600 seconds) the sandbox is not paused for being
+        idle. For an agent that waits for its model, or for a person. It wakes a
+        sandbox that was paused for being idle.
+        """
+        payload = self._client._request_json_sync(
+            "PUT", _lease_path(self.id, lease_id), json_body={"ttl_sec": ttl_sec}, timeout=timeout
+        )
+        return Lease.from_json(payload)
+
+    def delete_lease(self, lease_id: str, *, timeout: Optional[float] = None) -> None:
+        """End a lease, if it is still there."""
+        self._client._request_void_sync("DELETE", _lease_path(self.id, lease_id), timeout=timeout)
+
+    def history(self, *, timeout: Optional[float] = None) -> List[ExecRecord]:
+        """What ran through exec, the newest first: the last 100 commands.
+
+        It doesn't wake a paused sandbox.
+        """
+        payload = self._client._request_json_sync(
+            "GET", _sandbox_path(self.id, "/history"), timeout=timeout
+        )
+        return _records(payload)
+
+    def exec_output(self, exec_id: str, *, timeout: Optional[float] = None) -> ExecRecord:
+        """One command of the history, with the end of what it printed (so far, if it runs).
+
+        It doesn't wake a paused sandbox.
+        """
+        path = _sandbox_path(self.id, f"/history/{_segment(exec_id, 'exec')}/output")
+        return ExecRecord.from_json(self._client._request_json_sync("GET", path, timeout=timeout))
 
     def wake(self, *, timeout: Optional[float] = None) -> None:
         """Ask a paused or hibernated sandbox to start waking, without waiting.
@@ -1588,13 +1715,18 @@ class Sandbox:
         self,
         metadata: Optional[Mapping[str, str]] = None,
         *,
+        idempotency_key: Optional[str] = None,
         timeout: Optional[float] = None,
     ) -> "Sandbox":
         body: dict[str, object] = {}
         if metadata is not None:
             body["metadata"] = dict(metadata)
         payload = self._client._request_json_sync(
-            "POST", _sandbox_path(self.id, "/fork"), json_body=body, timeout=timeout
+            "POST",
+            _sandbox_path(self.id, "/fork"),
+            json_body=body,
+            headers=_key_headers(idempotency_key),
+            timeout=timeout,
         )
         return Sandbox(self._client, SandboxInfo.from_json(payload))
 
@@ -1684,8 +1816,10 @@ class Sandbox:
             raise SafepitError("unexpected preview URL response")
         return url
 
-    def kill(self, *, timeout: Optional[float] = None) -> None:
-        self._client._request_void_sync("DELETE", _sandbox_path(self.id), timeout=timeout)
+    def kill(self, *, idempotency_key: Optional[str] = None, timeout: Optional[float] = None) -> None:
+        self._client._request_void_sync(
+            "DELETE", _sandbox_path(self.id), headers=_key_headers(idempotency_key), timeout=timeout
+        )
 
     def __enter__(self) -> "Sandbox":
         return self
@@ -1737,6 +1871,11 @@ class AsyncSandbox:
     @property
     def state(self) -> str:
         return self._info.state
+
+    @property
+    def pause_reason(self) -> str:
+        """Who paused it: ``user``, ``idle``, or empty (see SandboxInfo)."""
+        return self._info.pause_reason
 
     @property
     def created_at(self) -> datetime:
@@ -1811,7 +1950,7 @@ class AsyncSandbox:
         )
         result = ExecResult.from_json(payload)
         if check and not background and result.exit_code != 0:
-            raise ExecError(result.exit_code, result=result)
+            raise ExecError(result.exit_code, result=result, oom_killed=result.oom_killed)
         return result
 
     async def exec_stream(
@@ -1839,14 +1978,14 @@ class AsyncSandbox:
                         yield event
                         if isinstance(event, ExitEvent):
                             if check and event.exit_code != 0:
-                                raise ExecError(event.exit_code)
+                                raise ExecError(event.exit_code, oom_killed=event.oom_killed)
                             return
                 for sse_event in parser.finish():
                     event = decode_exec_event(sse_event.event, sse_event.data)
                     yield event
                     if isinstance(event, ExitEvent):
                         if check and event.exit_code != 0:
-                            raise ExecError(event.exit_code)
+                            raise ExecError(event.exit_code, oom_killed=event.oom_killed)
                         return
             except httpx.TimeoutException:
                 raise TimeoutError("request timed out") from None
@@ -1878,19 +2017,63 @@ class AsyncSandbox:
         )
         return GuestStatus.from_json(payload)
 
-    async def pause(self, *, timeout: Optional[float] = None) -> "AsyncSandbox":
+    async def pause(
+        self, *, idempotency_key: Optional[str] = None, timeout: Optional[float] = None
+    ) -> "AsyncSandbox":
+        """Pause it until ``resume``: any other call then raises a ConflictError with code ``sandbox_paused``.
+
+        One that was paused for being idle wakes on the next call instead.
+        """
         payload = await self._client._request_json_async(
-            "POST", _sandbox_path(self.id, "/pause"), timeout=timeout
+            "POST", _sandbox_path(self.id, "/pause"), headers=_key_headers(idempotency_key), timeout=timeout
         )
         self._replace(payload)
         return self
 
-    async def resume(self, *, timeout: Optional[float] = None) -> "AsyncSandbox":
+    async def resume(
+        self, *, idempotency_key: Optional[str] = None, timeout: Optional[float] = None
+    ) -> "AsyncSandbox":
         payload = await self._client._request_json_async(
-            "POST", _sandbox_path(self.id, "/resume"), timeout=timeout
+            "POST", _sandbox_path(self.id, "/resume"), headers=_key_headers(idempotency_key), timeout=timeout
         )
         self._replace(payload)
         return self
+
+    async def put_lease(
+        self, lease_id: str, ttl_sec: int = 300, *, timeout: Optional[float] = None
+    ) -> Lease:
+        """Make a lease, or renew the one with this id.
+
+        Until it ends (30 to 3600 seconds) the sandbox is not paused for being
+        idle. For an agent that waits for its model, or for a person. It wakes a
+        sandbox that was paused for being idle.
+        """
+        payload = await self._client._request_json_async(
+            "PUT", _lease_path(self.id, lease_id), json_body={"ttl_sec": ttl_sec}, timeout=timeout
+        )
+        return Lease.from_json(payload)
+
+    async def delete_lease(self, lease_id: str, *, timeout: Optional[float] = None) -> None:
+        """End a lease, if it is still there."""
+        await self._client._request_void_async("DELETE", _lease_path(self.id, lease_id), timeout=timeout)
+
+    async def history(self, *, timeout: Optional[float] = None) -> List[ExecRecord]:
+        """What ran through exec, the newest first: the last 100 commands.
+
+        It doesn't wake a paused sandbox.
+        """
+        payload = await self._client._request_json_async(
+            "GET", _sandbox_path(self.id, "/history"), timeout=timeout
+        )
+        return _records(payload)
+
+    async def exec_output(self, exec_id: str, *, timeout: Optional[float] = None) -> ExecRecord:
+        """One command of the history, with the end of what it printed (so far, if it runs).
+
+        It doesn't wake a paused sandbox.
+        """
+        path = _sandbox_path(self.id, f"/history/{_segment(exec_id, 'exec')}/output")
+        return ExecRecord.from_json(await self._client._request_json_async("GET", path, timeout=timeout))
 
     async def wake(self, *, timeout: Optional[float] = None) -> None:
         """Ask a paused or hibernated sandbox to start waking, without waiting.
@@ -1909,13 +2092,18 @@ class AsyncSandbox:
         self,
         metadata: Optional[Mapping[str, str]] = None,
         *,
+        idempotency_key: Optional[str] = None,
         timeout: Optional[float] = None,
     ) -> "AsyncSandbox":
         body: dict[str, object] = {}
         if metadata is not None:
             body["metadata"] = dict(metadata)
         payload = await self._client._request_json_async(
-            "POST", _sandbox_path(self.id, "/fork"), json_body=body, timeout=timeout
+            "POST",
+            _sandbox_path(self.id, "/fork"),
+            json_body=body,
+            headers=_key_headers(idempotency_key),
+            timeout=timeout,
         )
         return AsyncSandbox(self._client, SandboxInfo.from_json(payload))
 
@@ -2005,9 +2193,9 @@ class AsyncSandbox:
             raise SafepitError("unexpected preview URL response")
         return url
 
-    async def kill(self, *, timeout: Optional[float] = None) -> None:
+    async def kill(self, *, idempotency_key: Optional[str] = None, timeout: Optional[float] = None) -> None:
         await self._client._request_void_async(
-            "DELETE", _sandbox_path(self.id), timeout=timeout
+            "DELETE", _sandbox_path(self.id), headers=_key_headers(idempotency_key), timeout=timeout
         )
 
     async def __aenter__(self) -> "AsyncSandbox":

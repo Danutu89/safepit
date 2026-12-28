@@ -389,7 +389,8 @@ func (b *bench) times(ctx context.Context, fn func() error) error {
 	return nil
 }
 
-// hibernation: a paused sandbox goes to disk, and an exec brings it back.
+// hibernation: a paused sandbox goes to disk, and a resume with an exec after it
+// brings it back. An exec alone doesn't wake what a client paused.
 func hibernation(ctx context.Context, b *bench) error {
 	id, err := b.create(ctx, nil)
 	if err != nil {
@@ -416,9 +417,10 @@ func hibernation(ctx context.Context, b *bench) error {
 		}
 		return errors.New("the sandbox did not hibernate")
 	}
+	resume := func() error { return b.post(ctx, "/v1/sandboxes/"+id+"/resume", nil) }
 	for _, suffix := range []string{"", "-data"} {
 		if suffix != "" {
-			if err := b.fill(ctx, id); err != nil {
+			if err := errors.Join(resume(), b.fill(ctx, id)); err != nil {
 				return err
 			}
 		}
@@ -427,7 +429,12 @@ func hibernation(ctx context.Context, b *bench) error {
 		}
 		wake, sleep := b.tally("wake-exec"+suffix), b.tally("pause-hibernate"+suffix)
 		err := b.times(ctx, func() error {
-			if err := wake.one(func() error { return b.execTrue(ctx, id) }); err != nil {
+			if err := wake.one(func() error {
+				if err := resume(); err != nil {
+					return err
+				}
+				return b.execTrue(ctx, id)
+			}); err != nil {
 				return err
 			}
 			return sleep.one(asleep)

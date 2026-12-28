@@ -354,6 +354,10 @@ class SandboxInfo:
     next_size: Optional[SandboxSize] = None
     #: The last rebuild or restart in another size, while its node remembers it.
     rebuild: Optional[RebuildInfo] = None
+    #: Who paused it: ``user`` (it stays paused until ``resume``), ``idle`` (the
+    #: next call wakes it), or empty when it runs or in the answers that don't
+    #: say, such as those of ``list``.
+    pause_reason: str = ""
 
     @classmethod
     def from_json(cls, data: object) -> "SandboxInfo":
@@ -379,6 +383,84 @@ class SandboxInfo:
             size=SandboxSize.from_json(obj.get("size")),
             next_size=SandboxSize.from_json(obj.get("next_size")),
             rebuild=RebuildInfo.from_json(obj.get("rebuild")),
+            pause_reason=_str(obj, "pause_reason"),
+        )
+
+
+@dataclass(frozen=True)
+class Lease:
+    """Keeps a sandbox from being paused for being idle, until it ends."""
+
+    id: str
+    sandbox_id: str
+    ttl_sec: int
+    expires_at: datetime
+
+    @classmethod
+    def from_json(cls, data: object) -> "Lease":
+        obj = _object(data, "lease")
+        return cls(
+            id=_str(obj, "id"),
+            sandbox_id=_str(obj, "sandbox_id"),
+            ttl_sec=_int(obj, "ttl_sec"),
+            expires_at=_parse_datetime(obj.get("expires_at"), "lease expires_at"),
+        )
+
+
+@dataclass(frozen=True)
+class ExecRecord:
+    """One command that ran in a sandbox through exec."""
+
+    id: str
+    #: What ran: ``cmd`` or ``shell``, as it was asked for; the other is empty.
+    cmd: List[str]
+    shell: str
+    cwd: str
+    user: str
+    background: bool
+    #: The command was too long to keep whole.
+    cmd_truncated: bool
+    #: ``running``, ``exited``, ``background`` (it goes on by itself, see
+    #: ``list_processes``) or ``interrupted`` (its caller or the sandbox went
+    #: away: it may have run, in part or in full).
+    state: str
+    #: None unless it exited.
+    exit_code: Optional[int]
+    oom_killed: bool
+    timed_out: bool
+    error: Optional[str]
+    pid: Optional[int]
+    started_at: datetime
+    duration_ms: int
+    #: Some of the output, or all of it, isn't kept.
+    truncated: bool
+    #: The end of what it printed, at most 32 KiB of each stream. Only
+    #: ``exec_output`` returns them; in ``history`` they are None.
+    stdout: Optional[str] = None
+    stderr: Optional[str] = None
+
+    @classmethod
+    def from_json(cls, data: object) -> "ExecRecord":
+        obj = _object(data, "exec history")
+        return cls(
+            id=_str(obj, "id"),
+            cmd=_str_list(obj.get("cmd")),
+            shell=_str(obj, "shell"),
+            cwd=_str(obj, "cwd"),
+            user=_str(obj, "user"),
+            background=_bool(obj, "background"),
+            cmd_truncated=_bool(obj, "cmd_truncated"),
+            state=_str(obj, "state"),
+            exit_code=_opt_int(obj, "exit_code"),
+            oom_killed=_bool(obj, "oom_killed"),
+            timed_out=_bool(obj, "timed_out"),
+            error=_opt_str(obj, "error"),
+            pid=_opt_int(obj, "pid"),
+            started_at=_parse_datetime(obj.get("started_at"), "exec started_at"),
+            duration_ms=_int(obj, "duration_ms"),
+            truncated=_bool(obj, "truncated"),
+            stdout=_opt_str(obj, "stdout"),
+            stderr=_opt_str(obj, "stderr"),
         )
 
 
@@ -393,6 +475,8 @@ class ExecResult:
     error: Optional[str] = None
     truncated: bool = False
     """The output went over the server's limit (8 MiB per stream) and was cut."""
+    oom_killed: bool = False
+    """The sandbox ran out of memory and its kernel killed the command."""
 
     @classmethod
     def from_json(cls, data: object) -> "ExecResult":
@@ -410,6 +494,7 @@ class ExecResult:
             pid=_opt_int(obj, "pid"),
             error=_opt_str(obj, "error"),
             truncated=_bool(obj, "truncated"),
+            oom_killed=_bool(obj, "oom_killed"),
         )
 
 
@@ -453,6 +538,7 @@ class ProcessInfo:
     started_at: datetime
     running: bool
     exit_code: int
+    oom_killed: bool = False
 
     @classmethod
     def from_json(cls, data: object) -> "ProcessInfo":
@@ -463,6 +549,7 @@ class ProcessInfo:
             started_at=_parse_datetime(obj.get("started_at"), "process started_at"),
             running=_bool(obj, "running"),
             exit_code=_int(obj, "exit_code"),
+            oom_killed=_bool(obj, "oom_killed"),
         )
 
 
@@ -566,6 +653,8 @@ class ErrorEvent:
 @dataclass(frozen=True)
 class ExitEvent:
     exit_code: int = 0
+    #: As in ExecResult.
+    oom_killed: bool = False
     type: Literal["exit"] = field(default="exit", init=False)
 
 
@@ -610,5 +699,5 @@ def decode_exec_event(event_name: Optional[str], data: str) -> ExecEvent:
     if name == "error":
         return ErrorEvent(text)
     if name == "exit":
-        return ExitEvent(code or 0)
+        return ExitEvent(code or 0, oom_killed=fields.get("oom_killed") is True)
     raise StreamError("unknown exec event type")

@@ -44,7 +44,7 @@ func startSlowWake(t *testing.T, idle, hibernate time.Duration) *api {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	gw, err := gateway.New(gateway.Config{Store: store.NewMemory(), Domain: "safepit-test.local", JoinToken: "join-wake-test", Logger: quiet})
+	gw, err := gateway.New(gateway.Config{Store: store.NewMemory(), Domain: "safepit-test.local", JoinToken: "join-wake-test", WebhooksAnywhere: true, Logger: quiet})
 	if err != nil {
 		t.Fatal(err)
 	}

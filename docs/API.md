@@ -22,11 +22,22 @@ For HTTPS, join tokens, and node token rotation, see [TLS.md](TLS.md) and [TOKEN
 
 ## Errors and limits
 
-Errors return a JSON object with a message:
+Errors return a JSON object with a message, a code for programs, and whether to try again:
 
 ```json
-{"error": "message"}
+{"error": "rate limit exceeded for API key", "code": "rate_limited", "retryable": true, "retry_after_sec": 2}
 ```
+
+With the header `X-Safepit-Errors: structured` the same fields come inside `error`:
+
+```json
+{"error": {"code": "rate_limited", "message": "rate limit exceeded for API key", "retryable": true, "retry_after_sec": 2}}
+```
+
+- `code` follows from the status (`invalid_request`, `unauthorized`, `forbidden`, `not_found`, `conflict`, `sandbox_lost`, `too_large`, `unprocessable`, `rate_limited`, `internal`, `not_supported`, `unreachable`, `unavailable`, `timeout`), except for `sandbox_paused`, `idempotency_key_reused` and `idempotency_in_progress` (`409`) and `quota_exceeded` (`429`). There may be more of them later.
+- `retryable` means that the same request may work later and that sending it again can't do anything twice. After a `502`, an `exec` may have run, so it is `false` there.
+- `retry_after_sec` is there when the server knows how long to wait; the `Retry-After` header says the same.
+- Previews answer only `{"error": "message"}`, or whatever the app behind them does. An answer that isn't JSON, such as `404 page not found` for an unknown path, has no code.
 
 When something fails inside the gateway or node, the message is `internal error (ref 1f2e…)`. Find the cause in that process's log by searching for the same `ref`.
 
@@ -45,6 +56,14 @@ When something fails inside the gateway or node, the message is `internal error 
 | `503` | Node disconnected or database unavailable; safe to retry |
 
 Request body limits are 1 MiB for REST JSON, 8 MiB for MCP, and 64 MiB for files.
+
+<a id="idempotency"></a>**Sending a request again.** When the answer to a create gets lost, you can't tell whether there is a sandbox. Send an `Idempotency-Key` header (1 to 255 printable ASCII characters, such as a UUID) with `POST /v1/sandboxes`, `/fork`, `/pause`, `/resume` or `DELETE /v1/sandboxes/{id}`, and the same key when you send the request again:
+
+- For 24 hours after a success, the same request gets the same answer with `Idempotent-Replayed: true`, and nothing happens again. It is the answer from then: the sandbox may be gone by now.
+- The same key with another method, path or body returns `409 idempotency_key_reused`.
+- While the first request still runs, the others get `409 idempotency_in_progress`, which is retryable.
+- After an error the key is free, and the next request does the work.
+- Keys belong to the owner of the API key; a [restricted key](#policies-of-api-keys) has its own. If the gateway dies in the middle of a request, the key is free again after a minute, and what that request had started may be there too.
 
 Rate limits (`--rate-limit` and `--rate-burst`) apply per API key and return `429` with `Retry-After`. With `--ha`, replicas share a fixed window of `ceil(burst / rate)` seconds (at most one day).
 
@@ -95,8 +114,12 @@ Step 2 returns JSON with the exit code and output:
 | `GET` | `/v1/sandboxes/{id}` | Get one sandbox (refreshes state from the node; returns stored state if node is offline or sandbox is `lost`) |
 | `PATCH` | `/v1/sandboxes/{id}` | [Change its size](#resize) (`200`, or `202` with `restart`) |
 | `DELETE` | `/v1/sandboxes/{id}` | Destroy a sandbox (`204`) |
-| `POST` | `/v1/sandboxes/{id}/pause` | Pause a running sandbox |
-| `POST` | `/v1/sandboxes/{id}/resume` | Resume a paused or hibernated sandbox (any call also resumes it) |
+| `POST` | `/v1/sandboxes/{id}/pause` | Pause a sandbox [until a `resume`](#pause) |
+| `POST` | `/v1/sandboxes/{id}/resume` | Resume a paused or hibernated sandbox, whoever [paused it](#pause) |
+| `GET` | `/v1/sandboxes/{id}/history` | What ran through exec, see [Exec history](#exec-history). Wakes nothing |
+| `GET` | `/v1/sandboxes/{id}/history/{exec_id}/output` | The end of what one command printed. Wakes nothing |
+| `PUT` | `/v1/sandboxes/{id}/leases/{lease}` | Make or renew a [lease](#leases): the sandbox is not paused for being idle |
+| `DELETE` | `/v1/sandboxes/{id}/leases/{lease}` | End a lease (`204`, also when it has ended) |
 | `POST` | `/v1/sandboxes/{id}/wake` | [Start waking it](#wake) before its first call; answers at once (`202`) |
 | `POST` | `/v1/sandboxes/{id}/fork` | Copy a sandbox's state into a new sandbox (`201`) |
 | `POST` | `/v1/sandboxes/{id}/rebuild` | [Give a sandbox the current image](#rebuild) of its template (`202`) |
@@ -177,11 +200,26 @@ Disk quota notes: `disk_mib` is a limit (`Spec.DiskMiB`), not a reservation, so 
 - Until it ends, other calls to the sandbox return `409`; a `DELETE` stops it. After `failed` the sandbox has its old system and files, with its programs stopped.
 - `400` is a path that can't be kept. `409` also means the `local` runtime or a node too old to rebuild.
 
+<a id="pause"></a>Paused by a client or for being idle:
+
+- `pause_reason` is `idle` when the node paused the sandbox by itself and `user` when a client did. `GET /v1/sandboxes/{id}`, `pause` and `resume` return it; lists don't, and it is missing while the sandbox runs and when nobody knows (paused by an older version). It stays the same when the sandbox is hibernated later and when its node restarts.
+- After an idle pause the next call (exec, files, terminal, tunnel, preview, MCP) wakes the sandbox.
+- After `POST /v1/sandboxes/{id}/pause` it stays paused until `POST /v1/sandboxes/{id}/resume`. Calls to it return `409` with `"code": "sandbox_paused"`. This is also how to stop a sandbox that others still call, such as through a public preview. Pausing one that was already paused for being idle makes the pause yours.
+- You can fork and delete a sandbox that a client paused. A fork runs; its source stays paused.
+
+<a id="leases"></a>Leases:
+
+- A lease keeps a sandbox running while nothing in it shows that somebody works with it, such as an agent that waits for its model or for a person. As long as one has not expired, the sandbox is not paused for being idle and `idle_delete_sec` does not delete it. Its `timeout_sec` still applies.
+- `PUT /v1/sandboxes/{id}/leases/{lease}` takes `{"ttl_sec": 300}`, from 30 to 3600, and returns `{id, sandbox_id, ttl_sec, expires_at}`. You choose the id: 1 to 64 letters, digits, `.`, `_` and `-`. Another `PUT` with the same id renews it, counted from now, so a client that crashes stops holding the sandbox at most one `ttl_sec` later.
+- Idle time counts from the end of the last lease. A sandbox can have 64 at once; one more returns `409`.
+- A `PUT` counts as a call: it wakes a sandbox that was paused for being idle, and returns `409` for one that a client paused. A lease doesn't prevent a `pause`. `DELETE` wakes nothing.
+- The node keeps the leases. They outlive its restart only together with the running sandbox (Firecracker with its jailer). `409` also means a node too old for leases.
+
 <a id="wake"></a>Wake ahead:
 
 - `POST /v1/sandboxes/{id}/wake` takes no body and answers `202` with no body, before the sandbox is awake. Call it when a call is likely to come soon, such as when the model starts writing a tool call: the wake then overlaps that time instead of adding to the first call.
 - It takes what an exec takes: an API key allowed to use the sandbox (a restricted key only for the sandboxes it created). A [token for one sandbox](#a-token-for-one-sandbox) gets `403`. It counts against the rate limit.
-- It wakes a paused or hibernated sandbox and leaves a running one as it is. Requests that arrive while a wake is under way make no second one.
+- It wakes a sandbox that was paused for being idle or hibernated, and leaves a running one as it is. One that a [client paused](#pause) stays paused. Requests that arrive while a wake is under way make no second one.
 - It is not activity. Without a call after it, the sandbox pauses again after its usual idle time and `idle_delete_sec` is not put off. Until a call comes, further wakes do nothing, so a client that asks now and then cannot keep a sandbox awake. No usage event is recorded.
 - A wake that fails changes nothing: the next call wakes the sandbox as usual. A node older than the gateway ignores it.
 - On `/mcp/{id}`, opening a session also starts one, but only for a sandbox its node [paused for being idle](#mcp-mcp-and-mcpid).
@@ -353,6 +391,52 @@ Additional rules:
 - The agent's domains are added to `allow_domains` automatically. Its traffic is never intercepted, so adding a credential for one of those hosts returns `400` on create and live updates.
 - Sandboxes with `agent_auth` cannot be forked (`409`).
 
+### Webhooks
+
+A webhook is a URL of yours that Safepit calls when something happens to your sandboxes, so that you don't have to poll. Requests are signed as in [Standard Webhooks](https://www.standardwebhooks.com), so its libraries can check them.
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `POST` | `/v1/webhooks` | Make one: `{"url", "events"?, "description"?, "disabled"?}` (`201`). The answer has its `secret`, which is not shown again |
+| `GET` | `/v1/webhooks` · `/v1/webhooks/{id}` | List them, or get one |
+| `PATCH` | `/v1/webhooks/{id}` | Change any of the four fields |
+| `DELETE` | `/v1/webhooks/{id}` | Delete it, with what is on its way (`204`) |
+| `POST` | `/v1/webhooks/{id}/rotate` | Give it a new `secret`; the old one signs too for 24 hours |
+| `POST` | `/v1/webhooks/{id}/test` | Send a `webhook.test` event (`202`) |
+| `GET` | `/v1/webhooks/{id}/deliveries` | What was sent in the last 7 days, the newest first, in pages (`limit`, `cursor`, and the `X-Safepit-Next-Cursor` header) |
+| `POST` | `/v1/webhooks/{id}/deliveries/{did}/retry` | Send one again, whether it arrived or was given up (`202`; `409` while it is on its way) |
+
+| Event | When | `reason` |
+| --- | --- | --- |
+| `sandbox.created` | A create or a fork is done | `create` or `fork` |
+| `sandbox.started` | It runs: just made, resumed, or woken by a call | `create`, `fork`, or empty |
+| `sandbox.paused` | It is paused, with its memory | `idle` or `user` |
+| `sandbox.stopped` | A paused sandbox was hibernated: it is on disk and uses no memory | `idle` or `user`, as when it was paused |
+| `sandbox.error` | It could not be started, or its wake broke it | In words |
+| `sandbox.deleted` | It is gone for good | `user`, `timeout`, `idle`, `lost` or `error` |
+| `sandbox.lost` | Its node no longer has it | In words, when the node knows |
+
+An empty `events` means all of them, also those of later versions. A request looks like this:
+
+```text
+POST /your/path
+webhook-id: evt_…
+webhook-timestamp: 1767225600
+webhook-signature: v1,<base64>
+
+{"id":"evt_…","type":"sandbox.paused","timestamp":"2026-01-01T00:00:00Z",
+ "data":{"sandbox_id":"sb…","template":"base","state":"paused","reason":"idle","metadata":{"task":"7"}}}
+```
+
+- **Signature:** HMAC-SHA256 of `<webhook-id>.<webhook-timestamp>.<body>`, with the bytes that the secret holds in base64 after `whsec_`. In the 24 hours after a rotation the header has two signatures, separated by a space; one good one is enough. Refuse a timestamp that is more than a few minutes off.
+- **Answer** with any `2xx` within 10 seconds. Anything else, a redirect included, is a failure. It is tried again after 5 s, 30 s, 2 min, 10 min, 30 min, 1 h and 2 h, then given up; one older than 24 hours is given up at its next failure.
+- **More than once:** the same event can arrive again, with the same `webhook-id`. Skip those you have seen.
+- **Order:** the events of one sandbox arrive one after the other. While one is being tried again, the later ones of that sandbox wait. Other sandboxes don't.
+- **URL:** `https://` only, at a public address. Private, loopback and link-local addresses are refused when the request is made, whatever the name resolves to.
+- **Who gets what:** an owner can have 20. A [restricted key](#policies-of-api-keys) sees only the webhooks it made, and those get only the events of the sandboxes it made.
+- **Disabled:** it gets nothing new. What was on its way waits and goes out when it is enabled again.
+- What a node does by itself (`paused`, `started`, `stopped`) needs a node of this version. Such events wait in the node's memory while the gateway can't be reached, and are lost if the node stops meanwhile; a node that hibernates its sandboxes because it stops tells nothing. Read `GET /v1/sandboxes/{id}` when you must be sure.
+
 ### Exec
 
 Run a command inside a sandbox with `POST /v1/sandboxes/{id}/exec` (`proto.ExecRequest`):
@@ -384,6 +468,7 @@ Waits for the command to finish and returns `proto.ExecResult`:
 
 - Output is capped at 8 MiB per stream. Excess output is dropped and `truncated: true` is set.
 - A timed-out command returns `timed_out: true` and `exit_code: -1`. A command that failed to start returns `exit_code: -1` with the reason in `error`. Those three fields are omitted otherwise.
+- `oom_killed: true`: the sandbox ran out of memory and its kernel killed the command, or the last command of its shell (`exit_code` is then `-1` or `137`). It is omitted otherwise, also when only a deeper child was killed and its parent went on or ended with a code of its own. gVisor never sets it: the host stops the whole sandbox there. Neither does the `local` runtime on macOS, nor a guest-agent older than this field.
 - Commands running longer than 20 seconds start the `200` response early and emit a blank line every 20 seconds to detect disconnected clients, followed by the final JSON object. Standard JSON parsers skip leading whitespace. Under 20 seconds, the response has `Content-Length` and no blank lines, and a lost connection returns `502`.
 - HTTP `200` does not mean the command succeeded; check `exit_code`. **A response body that ends without a complete JSON object is a failure**, even with status `200`: the connection to the sandbox dropped (for example, it was deleted or forked on gVisor) and the command may have partially or fully run.
 
@@ -402,7 +487,7 @@ event: exit
 data: {"type":"exit","exit_code":1}
 ```
 
-Event types are `stdout`, `stderr`, `error` (failed to start or timed out), and `exit` (last; `exit_code` is omitted when `0`). Every 20 seconds the server sends an SSE comment (`: ping`) to detect dead clients.
+Event types are `stdout`, `stderr`, `error` (failed to start or timed out), and `exit` (last; `exit_code` is omitted when `0`, and `oom_killed` is there as in the JSON answer). Every 20 seconds the server sends an SSE comment (`: ping`) to detect dead clients.
 
 #### Background processes and cleanup
 
@@ -410,7 +495,7 @@ Set `"background": true` to launch a detached process group and return immediate
 
 | Method | Path | What it returns |
 | --- | --- | --- |
-| `GET` | `/v1/sandboxes/{id}/procs` | `[{"pid", "cmd", "started_at", "running", "exit_code"}]` |
+| `GET` | `/v1/sandboxes/{id}/procs` | `[{"pid", "cmd", "started_at", "running", "exit_code", "oom_killed"}]` |
 | `GET` | `/v1/sandboxes/{id}/procs/{pid}/log?offset=0` | The output of a background process from that byte on, at most 1 MiB of it. The header `X-Safepit-Log-Offset` says where the part starts, and `X-Safepit-Log-End` where the log ends now: read on from the offset plus the length of the part. Offsets stay right when the start of a log was dropped. `404` when there is no log |
 | `POST` | `/v1/sandboxes/{id}/procs/{pid}/kill` | Sends `SIGKILL` to the process group and descendant sessions (`su user -c …`, `server &`). Returns `200` with the process (`running` may briefly still be `true`), `404` if not tracked, or `400` if `{pid}` is not decimal |
 | `GET` | `/v1/sandboxes/{id}/status` | `{"in_flight", "background", "uptime_ms", "last_activity", "version"}` |
@@ -418,6 +503,24 @@ Set `"background": true` to launch a detached process group and return immediate
 Timeout, client disconnect, and `kill` terminate the process group and any child sessions it spawned inside a sandbox (`su user -c …`, `setsid -w …`). A daemon whose parents all exited lives until the sandbox stops.
 
 Processes left behind by a command that exited normally (`server &`) keep running until the sandbox is destroyed. Destroying a VM or container stops everything. On the `local` runtime, stopping or pausing kills each command's process group, but misses processes that moved to another session or group (on macOS: `setsid`, `set -m`, detached spawns; on Linux: daemons whose parents exited) — stop those yourself.
+
+#### Exec history
+
+The node remembers what ran in a sandbox through exec, over REST and MCP, and the end of what it printed. An agent that lost its connection, or its context, can look it up instead of running the command again. Asking for it wakes nothing and is not activity: it works the same on a sandbox that is paused, by whomever, or hibernated.
+
+Every answer of an exec that was accepted has the id of its record in the `X-Safepit-Exec-Id` header. `GET /v1/sandboxes/{id}/history` lists the records, the newest first:
+
+```json
+[{"id": "ex_5f0c…", "shell": "npm test", "cwd": "/workspace", "state": "exited", "exit_code": 1,
+  "started_at": "2026-01-01T12:00:00Z", "duration_ms": 8120, "truncated": true}]
+```
+
+- `cmd`, `shell`, `cwd`, `user` and `background` are those of the request. The environment and the `stdin` are not kept, but the command and its output are: don't put a secret in either. A command above 4 KiB is cut (`cmd_truncated`).
+- `state` is `running`; `exited`, with `exit_code` and, as in the answer of exec, `oom_killed`, `timed_out` and `error`; `background`, with `pid` (`procs` says how the process goes on, and its output is in the sandbox); or `interrupted`, when the answer broke off because the caller or the sandbox went away. An interrupted command may have run, in part or in full.
+- `GET /v1/sandboxes/{id}/history/{exec_id}/output` returns the record with `stdout` and `stderr`: the last 32 KiB of each, or what there is so far of a command that runs. `404` when there is no such record.
+- A sandbox keeps its last 100 commands and 1 MiB of their output. Beyond that the oldest output goes first. `truncated` says that some of the output, or all of it, is not there.
+- Terminals, SSH, tunnels and file calls are not recorded. A fork starts with an empty history, and deleting the sandbox deletes it.
+- The node keeps the history in memory while the sandbox runs, and in an encrypted file while it is hibernated or its node is stopped. A node that crashes loses what came after the last of these. `409` means a node too old to keep a history.
 
 ### Terminal
 
@@ -445,7 +548,7 @@ Closing the WebSocket sends `SIGHUP` and then kills the command and its children
 
 `GET /v1/sandboxes/{id}/tunnel/{port}` opens a WebSocket bridged to `127.0.0.1:{port}` inside the sandbox (used by `sp tunnel` and SSH). Auth and WebSocket errors match `/pty`: invalid ports (not decimal 1–65535) return `400`, closed ports return `502` before the `101` upgrade, and older guest-agents return `501`.
 
-Opening a tunnel resumes a paused or hibernated sandbox and keeps it awake while connected. The gateway re-checks the API key every 30 seconds and closes the tunnel if revoked (close code `1008`, reason `"the API key was revoked"`).
+Opening a tunnel resumes a sandbox that was [paused for being idle](#pause) or hibernated after that, and keeps it awake while connected. The gateway re-checks the API key every 30 seconds and closes the tunnel if revoked (close code `1008`, reason `"the API key was revoked"`).
 
 Messages are binary frames in the same 5-byte header format as `/pty`:
 
@@ -639,6 +742,7 @@ Notes on tool output:
 
 - `list_files` formats each line as `f|d size path`.
 - The `desktop_*` tools start the desktop if it isn't running. No tool makes or revokes [links to it](#links-to-a-desktop).
+- `exec` says `killed: the sandbox ran out of memory` when the kernel killed the command for that.
 - `exec` prepends `output truncated` when output exceeds 8 MiB, and sets `isError: true` when exit code is non-zero or the command fails to start.
 - If the sandbox connection drops after 20 seconds, `exec` returns `isError: true` with `lost the connection to the sandbox before the whole answer arrived; the command may have run, in part or in full`.
 
@@ -667,6 +771,7 @@ call to a node. Requests travel over direct HTTP or over the node's outbound HTT
 | --- | --- | --- | --- |
 | `POST` | `/internal/v1/nodes/register` | `Bearer <join token>` (explicit `--join-token` / `SAFEPIT_JOIN_TOKEN` or a `join_tokens` row), or `X-Safepit-Node-Token` matching the node's current/pending token | `{"id", "url", "runtime", "capacity", "version", "cpu_template?", "snapshots_shared?", "sandbox_ids?"}` → `{"node_token", "heartbeat_interval_s", "heartbeat_interval_ms?"}` |
 | `POST` | `/internal/v1/nodes/{id}/heartbeat` | `Bearer <node token>` (current or pending; validated by hash on any HA replica) | `{"sandboxes": N, "cpu_template?", "snapshots_shared?", "sandbox_ids?"}` → `204`, or `200 {"node_token": "…"}` on rotation (`--node-token-ttl` or `sp node rotate`); `404` means re-register |
+| `POST` | `/internal/v1/nodes/{id}/events` | `Bearer <node token>` (current or pending) | `{"events": [{id, sandbox_id, type, reason?, at}]}`, at most 200 in order → `204`. For [webhooks](#webhooks); an event sent twice counts once |
 | `GET` | `/internal/v1/nodes/{id}/tunnel` | `Bearer <node token>` (current or pending), `Connection: Upgrade`, `Upgrade: safepit-tunnel` | `101` parked tunnel. Gateway writes `0x01` when claiming a tunnel, then speaks HTTP/1.1 over it |
 
 Registration and heartbeat rules:
@@ -687,8 +792,10 @@ Registration and heartbeat rules:
 | `GET` | `/internal/v1/sandboxes/{id}` | `NodeSandbox` including `egress_bytes_in?` (upstream→guest) and `egress_bytes_out?` (guest→upstream) when non-zero |
 | `DELETE` | `/internal/v1/sandboxes/{id}` | `204` (deletes snapshots too; gateway records `usage_events` row `kind: "egress_bytes"`, `quantity: in+out` when non-zero) |
 | `POST` | `/internal/v1/sandboxes/{id}/expire-idle` | `{"idle_sec"}` → `204` if paused/hibernated and idle that long by node clock; `409` otherwise |
-| `POST` | `/internal/v1/sandboxes/{id}/pause` · `/resume` | `NodeSandbox` |
-| `POST` | `/internal/v1/sandboxes/{id}/wake-ahead` | `NodeSandbox`. Without `?asked=1`, only a sandbox the node paused for being idle; with it, paused or hibernated. Not activity, and a no-op until a call after an earlier one |
+| `POST` | `/internal/v1/sandboxes/{id}/pause` · `/resume` | `NodeSandbox`; `pause_reason?` is `idle` or `user` |
+| `GET` | `/internal/v1/sandboxes/{id}/history` · `/history/{exec_id}/output` | `[proto.ExecRecord]` · `proto.ExecOutput` |
+| `PUT` · `DELETE` | `/internal/v1/sandboxes/{id}/leases/{lease}` | `{"ttl_sec"}` → `{id, sandbox_id, ttl_sec, expires_at}` · `204` |
+| `POST` | `/internal/v1/sandboxes/{id}/wake-ahead` | `NodeSandbox`. Without `?asked=1`, only a sandbox the node paused for being idle; with it, also a hibernated one. Never one that a client paused. Not activity, and a no-op until a call after an earlier one |
 | `POST` | `/internal/v1/sandboxes/{id}/fork` | `{"new_id", egress?, idle_pause_sec?, idle_delete_sec?}` → child `NodeSandbox` |
 | `POST` | `/internal/v1/sandboxes/{id}/rebuild` | `proto.RebuildRequest {keep?}` → `NodeSandbox` with `rebuild`; goes on after the answer |
 | `PATCH` | `/internal/v1/sandboxes/{id}` | `proto.ResizeRequest {vcpus?, memory_mib?, disk_mib?, restart?}` → `NodeSandbox` with `size`, `next_size?`; a restart goes on after the answer |

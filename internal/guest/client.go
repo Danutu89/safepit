@@ -108,15 +108,15 @@ func cutAnswer(err error) error {
 type StatusError struct {
 	Code    int
 	Message string
+	Kind    string // proto.Code*, if the answer has one
 }
 
 func (e *StatusError) Error() string { return fmt.Sprintf("http %d: %s", e.Code, e.Message) }
 
 func decodeErr(resp *http.Response) error {
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-	var pe proto.Error
-	if json.Unmarshal(b, &pe) == nil && pe.Error != "" {
-		return &StatusError{Code: resp.StatusCode, Message: pe.Error}
+	if d, ok := proto.ParseError(b); ok {
+		return &StatusError{Code: resp.StatusCode, Message: d.Message, Kind: d.Code}
 	}
 	return &StatusError{Code: resp.StatusCode, Message: strings.TrimSpace(string(b))}
 }

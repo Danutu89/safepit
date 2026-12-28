@@ -79,8 +79,8 @@ func TestWakeAheadDoesNotPutOffTheDelete(t *testing.T) {
 	}
 }
 
-// A client that asks wakes what a call would: also what it paused itself and
-// what came back from disk. It is still not a call, and it still happens once.
+// A client that asks wakes what a call would, also what came back from disk, but
+// not what a client paused. It is still not a call, and it still happens once.
 func TestAskedWakeAhead(t *testing.T) {
 	n, _ := newHookNode(t, Config{IdleTimeout: time.Minute, HibernateAfter: time.Nanosecond})
 	mustCreate(t, n, "sb1")
@@ -88,6 +88,11 @@ func TestAskedWakeAhead(t *testing.T) {
 	if _, err := n.Pause(t.Context(), "sb1"); err != nil {
 		t.Fatal(err)
 	}
+	wakeAheadAs(t, n, true, proto.StatePaused)
+	if _, err := n.Resume(t.Context(), "sb1"); err != nil {
+		t.Fatal(err)
+	}
+	asleep(t, n, time.Hour)
 	wakeAheadAs(t, n, true, proto.StateRunning)
 
 	uncalled(t, n, "sb1", time.Hour)

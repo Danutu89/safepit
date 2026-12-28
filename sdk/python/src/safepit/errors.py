@@ -18,10 +18,24 @@ class SafepitError(Exception):
 class ApiError(SafepitError):
     """Non-2xx API response with its HTTP status and server message."""
 
-    def __init__(self, status: int, message: str) -> None:
+    def __init__(
+        self,
+        status: int,
+        message: str,
+        *,
+        code: str = "",
+        retryable: bool = False,
+        retry_after: Optional[float] = None,
+    ) -> None:
         super().__init__(message)
         self.status = status
         self.message = message
+        #: What went wrong, such as ``sandbox_paused``; empty from an older server.
+        self.code = code
+        #: The same request may work later, and sending it again can't do anything twice.
+        self.retryable = retryable
+        #: Seconds to wait before retrying, if the server said so.
+        self.retry_after = retry_after
 
 
 class AuthError(ApiError):
@@ -39,9 +53,16 @@ class ConflictError(ApiError):
 class RateLimitError(ApiError):
     """429: rate limited or over quota; retry_after is in seconds."""
 
-    def __init__(self, status: int, message: str, retry_after: Optional[float] = None) -> None:
-        super().__init__(status, message)
-        self.retry_after = retry_after
+    def __init__(
+        self,
+        status: int,
+        message: str,
+        retry_after: Optional[float] = None,
+        *,
+        code: str = "",
+        retryable: bool = False,
+    ) -> None:
+        super().__init__(status, message, code=code, retryable=retryable, retry_after=retry_after)
 
 
 class TimeoutError(SafepitError):
@@ -56,6 +77,10 @@ class StreamError(SafepitError):
     """An exec event stream was malformed or ended without an exit event."""
 
 
+class WebhookVerificationError(SafepitError):
+    """A request that says it is from a webhook, and isn't, or is too old."""
+
+
 class ExecError(SafepitError):
     """Raised for check=True when a command exits with a non-zero code."""
 
@@ -64,10 +89,14 @@ class ExecError(SafepitError):
         exit_code: int,
         message: Optional[str] = None,
         result: Optional["ExecResult"] = None,
+        oom_killed: bool = False,
     ) -> None:
-        super().__init__(message if message is not None else f"command exited with code {exit_code}")
+        why = ": the sandbox ran out of memory" if oom_killed else ""
+        super().__init__(message if message is not None else f"command exited with code {exit_code}{why}")
         self.exit_code = exit_code
         self.result = result
+        #: The sandbox ran out of memory and its kernel killed the command.
+        self.oom_killed = oom_killed
 
 
 # Longest wait a Retry-After header may ask for; what is above it means this.
@@ -98,13 +127,14 @@ def parse_retry_after(value: Optional[str], now: Optional[float] = None) -> Opti
         return None
 
 
-def api_error_from_status(status: int, message: str, retry_after: Optional[float]) -> ApiError:
-    if status in (401, 403):
-        return AuthError(status, message)
-    if status == 404:
-        return NotFoundError(status, message)
-    if status == 409:
-        return ConflictError(status, message)
-    if status == 429:
-        return RateLimitError(status, message, retry_after)
-    return ApiError(status, message)
+def api_error_from_status(
+    status: int, message: str, retry_after: Optional[float], code: str = "", retryable: bool = False
+) -> ApiError:
+    kinds: dict[int, type[ApiError]] = {
+        401: AuthError,
+        403: AuthError,
+        404: NotFoundError,
+        409: ConflictError,
+        429: RateLimitError,
+    }
+    return kinds.get(status, ApiError)(status, message, retry_after=retry_after, code=code, retryable=retryable)

@@ -154,7 +154,9 @@ func (s *Server) sandboxTool(r *http.Request, sb store.Sandbox, nc *nodeConn, na
 		}
 		var b strings.Builder
 		fmt.Fprintf(&b, "exit_code: %d\n", res.ExitCode)
-		if res.TimedOut {
+		if res.OOMKilled {
+			b.WriteString("killed: the sandbox ran out of memory; use less, or a sandbox with more memory\n")
+		} else if res.TimedOut {
 			b.WriteString("timed out\n")
 		} else if res.Error != "" {
 			b.WriteString("error: " + res.Error + "\n")

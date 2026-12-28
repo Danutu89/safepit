@@ -91,6 +91,16 @@ func main() {
 		err = cmdCp(os.Args[2:])
 	case "firewall":
 		err = cmdFirewall(os.Args[2:])
+	case "pause":
+		err = cmdPause(os.Args[2:])
+	case "resume":
+		err = cmdResume(os.Args[2:])
+	case "history":
+		err = cmdHistory(os.Args[2:])
+	case "output":
+		err = cmdOutput(os.Args[2:])
+	case "webhook":
+		err = cmdWebhook(os.Args[2:])
 	case "rebuild":
 		err = cmdRebuild(os.Args[2:])
 	case "resize":
@@ -158,6 +168,8 @@ Usage:
   sp create [flags]              create a sandbox (prints its id)
   sp ls [--json | -q]            list your sandboxes
   sp exec [flags] <id> -- <cmd>  run a command in a sandbox (-it: in a terminal)
+  sp history <id> [--json]       list what ran in a sandbox through exec
+  sp output <id> [exec-id]       show what a command of the history printed
   sp shell [flags] <id>          open a shell in a sandbox
   sp desktop [flags] <id>        start the desktop of a sandbox and print its link (--stream: one to share)
   sp desktop screenshot <id>     take a picture of the desktop of a sandbox
@@ -165,6 +177,8 @@ Usage:
   sp ssh-config [--install]      make <id>.safepit an SSH host (ssh, VS Code, Cursor, Zed)
   sp cp [-r] <src> <dst>         copy files to/from a sandbox (<id>:/path)
   sp firewall get|set <id>       show or change what a sandbox may reach
+  sp pause|resume <id>           stop a sandbox until you resume it, and resume it
+  sp webhook create|ls|...       be told over HTTPS what happens to your sandboxes
   sp rebuild [flags] <id>        give a sandbox the current image of its template, keeping its files
   sp resize [flags] <id>         change the CPUs, memory or disk of a sandbox, keeping its files
   sp jobs ls|logs|wait|kill <id> follow and end what sp exec --background started

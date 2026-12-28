@@ -42,13 +42,15 @@ type bgProc struct {
 	startedAt time.Time
 	endedAt   time.Time
 	exitCode  int
+	oomKilled bool
+	stopped   bool // somebody asked for its end
 	c         *exec.Cmd
 }
 
 func (p *bgProc) snapshot() proto.Process {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return proto.Process{PID: p.pid, Cmd: p.cmd, StartedAt: p.startedAt, Running: p.running, ExitCode: p.exitCode}
+	return proto.Process{PID: p.pid, Cmd: p.cmd, StartedAt: p.startedAt, Running: p.running, ExitCode: p.exitCode, OOMKilled: p.oomKilled}
 }
 
 func (s *Server) runningBackground() int {
@@ -220,6 +222,7 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 	wait := &jsonWait{w: w}
 	// net/http cancels ctx, which ends the command, when a write fails.
 	stop := s.keepPinging(wait.ping)
+	oomKilled := s.watchOOM()
 	runErr := s.run(ctx, c)
 	res := proto.ExecResult{
 		Stdout:     stdout.buf.String(),
@@ -228,6 +231,7 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 		DurationMs: time.Since(start).Milliseconds(),
 	}
 	res.ExitCode, res.TimedOut, res.Error = exitInfo(runErr)
+	res.OOMKilled = oomKilled(ctx, runErr)
 	stop() // after the result: a slow client can hold up the last ping, not the command
 	wait.finish(res)
 }
@@ -299,16 +303,18 @@ func (s *Server) execStream(ctx context.Context, w http.ResponseWriter, req prot
 	c.Stdout, c.Stderr = stdout, stderr
 	// net/http cancels ctx, which ends the command, when a write fails.
 	stop := s.keepPinging(sse.ping)
+	oomKilled := s.watchOOM()
 	runErr := s.run(ctx, c)
 	// Before anything that waits for the client: the time that takes isn't the command's.
 	code, _, msg := exitInfo(runErr)
+	oom := oomKilled(ctx, runErr)
 	stop()
 	stdout.flush()
 	stderr.flush()
 	if msg != "" {
 		sse.send(proto.ExecEvent{Type: "error", Data: msg})
 	}
-	sse.send(proto.ExecEvent{Type: "exit", ExitCode: code})
+	sse.send(proto.ExecEvent{Type: "exit", ExitCode: code, OOMKilled: oom})
 }
 
 func (s *Server) execBackground(w http.ResponseWriter, req proto.ExecRequest) {
@@ -341,6 +347,7 @@ func (s *Server) execBackground(w http.ResponseWriter, req proto.ExecRequest) {
 	}
 	c.Stdout, c.Stderr = logf, logf
 	p := &bgProc{cmd: argv, startedAt: time.Now(), c: c}
+	oomKilled := s.watchOOM()
 	if err := s.start(c, &p.cmdGroup); err != nil {
 		logf.Close()
 		whole.Close()
@@ -368,6 +375,7 @@ func (s *Server) execBackground(w http.ResponseWriter, req proto.ExecRequest) {
 		p.running = false
 		p.endedAt = time.Now()
 		p.exitCode = code
+		p.oomKilled = !p.stopped && oomKilled(nil, err)
 		p.groupGone()
 		p.mu.Unlock()
 		s.leaderExited()
@@ -400,6 +408,9 @@ func (s *Server) handleKillProc(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "no such background process")
 		return
 	}
+	p.mu.Lock()
+	p.stopped = true
+	p.mu.Unlock()
 	p.kill()
 	writeJSON(w, http.StatusOK, p.snapshot())
 }

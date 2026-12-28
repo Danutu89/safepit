@@ -23,6 +23,6 @@ with Client() as client:  # reads SAFEPIT_URL and SAFEPIT_API_KEY
         print(result.exit_code, result.stdout.strip())
 ```
 
-Streaming exec, asyncio, files, egress policies, named secrets, MCP tokens, forks, and error types: [docs/SDK.md](https://github.com/Danutu89/safepit/blob/main/docs/SDK.md).
+Streaming exec, exec history, asyncio, files, leases, webhooks and their signatures, idempotency keys, egress policies, named secrets, MCP tokens, forks, and error types: [docs/SDK.md](https://github.com/Danutu89/safepit/blob/main/docs/SDK.md).
 
 Apache-2.0

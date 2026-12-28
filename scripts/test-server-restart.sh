@@ -75,5 +75,8 @@ restart "systemctl restart" sudo systemctl restart safepit-server
 # systemd starts it again by itself (Restart=on-failure).
 restart "kill -9" sudo systemctl kill --signal=SIGKILL --kill-whom=main safepit-server
 
+# A client paused it, so only a resume wakes it, also after the restarts.
+if sp exec "$paused" -- true > /dev/null 2>&1; then fail "an exec woke $paused, which a client had paused"; fi
+sp resume "$paused" > /dev/null || fail "sp resume $paused"
 [ "$(sp exec "$paused" -- cat /root/paused-note)" = before ] || fail "the paused sandbox lost its file"
 echo "restarts: OK"

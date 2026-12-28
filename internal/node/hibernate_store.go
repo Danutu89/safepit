@@ -64,6 +64,7 @@ type hibernateRecord struct {
 	LastActive time.Time           `json:"last_active"`
 	EgressIn   int64               `json:"egress_bytes_in"`
 	EgressOut  int64               `json:"egress_bytes_out"`
+	PausedBy   string              `json:"paused_by,omitempty"`
 	proto.IdleLimits
 	Auth map[string]proto.AuthBundle `json:"auth,omitempty"`
 }
@@ -448,6 +449,7 @@ func (n *Node) adopt(id string, r *hibernateRecord) {
 	e.lastActive.Store(r.LastActive.UnixNano())
 	e.egressIn, e.egressOut = r.EgressIn, r.EgressOut
 	e.idle = r.IdleLimits
+	e.setPausedBy(r.PausedBy)
 	e.auth, e.authOut = r.Auth, len(r.Auth) > 0
 	e.state.set(proto.StateHibernated)
 	n.mu.Lock()
@@ -527,7 +529,7 @@ func (n *Node) record(e *entry, policy *proto.EgressPolicy, spec runtime.Spec) e
 	err := n.records.save(e.id, &hibernateRecord{
 		Spec: spec, Egress: policy, Manifest: e.manifest,
 		LastActive: v.LastActive, EgressIn: v.EgressBytesIn, EgressOut: v.EgressBytesOut,
-		IdleLimits: e.idle, Auth: e.auth,
+		IdleLimits: e.idle, Auth: e.auth, PausedBy: e.pausedBy,
 	})
 	if err == nil {
 		e.recorded = true

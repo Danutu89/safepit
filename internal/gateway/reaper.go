@@ -88,13 +88,23 @@ func (s *Server) reapExpired(now time.Time) {
 		s.saveAuthsSoon(ctx, list)
 	}
 	s.pruneHistorySoon(ctx, now)
+	s.pruneSent(ctx, now)
 	for _, sb := range list {
 		stuck := abandoned(sb, now)
 		if !stuck && !lostTooLong(sb, now) && (sb.ExpiresAt == nil || now.Before(*sb.ExpiresAt)) {
 			continue
 		}
 		dctx, cancel := context.WithTimeout(ctx, reaperDestroyTimeout)
-		err := s.destroySandbox(dctx, sb)
+		why := "timeout"
+		switch {
+		case stuck:
+			why = "" // it never was a sandbox
+		case sb.State == proto.StateError:
+			why = "error"
+		case sb.State == proto.StateLost:
+			why = "lost"
+		}
+		err := s.destroySandbox(dctx, sb, why)
 		cancel()
 		if err != nil {
 			s.log.Warn("reaper: destroy expired sandbox failed, will retry", "sandbox", sb.ID, "err", err)
@@ -144,7 +154,7 @@ func (s *Server) reapIdle(ctx context.Context, list []store.Sandbox, now time.Ti
 				continue
 			}
 			dctx, cancel := context.WithTimeout(ctx, reaperDestroyTimeout)
-			err := s.destroyWith(dctx, sb, func(nc *nodeConn) error {
+			err := s.destroyWith(dctx, sb, "idle", func(nc *nodeConn) error {
 				return nc.do(dctx, http.MethodPost, "/internal/v1/sandboxes/"+sb.ID+"/expire-idle", proto.NodeExpireIdleRequest{IdleSec: sb.IdleDeleteSec}, nil)
 			})
 			cancel()
@@ -164,9 +174,10 @@ func (s *Server) reapIdle(ctx context.Context, list []store.Sandbox, now time.Ti
 // records the destroy and egress_bytes usage events. If the sandbox's node
 // is not connected it returns a 503 without touching the record (the node
 // may still be running the VM); the reaper retries on a later tick. A lost
-// sandbox has nothing on its node, so only its record goes.
-func (s *Server) destroySandbox(ctx context.Context, sb store.Sandbox) error {
-	return s.destroyWith(ctx, sb, func(nc *nodeConn) error {
+// sandbox has nothing on its node, so only its record goes. why is the reason
+// its webhooks get, "" to tell them nothing.
+func (s *Server) destroySandbox(ctx context.Context, sb store.Sandbox, why string) error {
+	return s.destroyWith(ctx, sb, why, func(nc *nodeConn) error {
 		err := nc.do(ctx, http.MethodDelete, "/internal/v1/sandboxes/"+sb.ID, nil, nil)
 		var ae *apiError
 		if errors.As(err, &ae) && ae.code == http.StatusNotFound {
@@ -178,9 +189,9 @@ func (s *Server) destroySandbox(ctx context.Context, sb store.Sandbox) error {
 
 // destroyWith is destroySandbox with the node's part given: the record goes
 // once onNode says that the node no longer has the sandbox.
-func (s *Server) destroyWith(ctx context.Context, sb store.Sandbox, onNode func(*nodeConn) error) error {
+func (s *Server) destroyWith(ctx context.Context, sb store.Sandbox, why string, onNode func(*nodeConn) error) error {
 	if sb.State == proto.StateLost {
-		return s.dropSandbox(ctx, sb, 0)
+		return s.dropSandbox(ctx, sb, why, 0)
 	}
 	nc, err := s.resolveNode(ctx, sb.NodeID)
 	if err != nil {
@@ -206,7 +217,7 @@ func (s *Server) destroyWith(ctx context.Context, sb store.Sandbox, onNode func(
 	if err := onNode(nc); err != nil {
 		return err
 	}
-	if err := s.dropSandbox(ctx, sb, ns.EgressBytesIn+ns.EgressBytesOut); err != nil {
+	if err := s.dropSandbox(ctx, sb, why, ns.EgressBytesIn+ns.EgressBytesOut); err != nil {
 		return err
 	}
 	// After a failure the mark stays until it expires: the node may still be
@@ -220,7 +231,7 @@ func (s *Server) destroyWith(ctx context.Context, sb store.Sandbox, onNode func(
 }
 
 // dropSandbox removes the record of a sandbox its node no longer has.
-func (s *Server) dropSandbox(ctx context.Context, sb store.Sandbox, egress int64) error {
+func (s *Server) dropSandbox(ctx context.Context, sb store.Sandbox, why string, egress int64) error {
 	if err := s.cfg.Store.DeleteSandbox(ctx, sb.ID); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return nil
@@ -231,6 +242,9 @@ func (s *Server) dropSandbox(ctx context.Context, sb store.Sandbox, egress int64
 	s.usage(ctx, sb, "destroy")
 	if egress > 0 {
 		s.usageOf(ctx, sb, "egress_bytes", egress)
+	}
+	if why != "" {
+		s.ended(ctx, sb, proto.EventSandboxDeleted, why)
 	}
 	return nil
 }

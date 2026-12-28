@@ -38,7 +38,7 @@ func cmdTunnel(args []string) error {
 	listen := fs.String("listen", "", "serve the tunnel on this local address (loopback only, e.g. 127.0.0.1:8022) instead of stdin and stdout")
 	fs.Usage = func() {
 		fmt.Fprintln(cliErr, "usage: sp tunnel [flags] <id> <port>")
-		fmt.Fprintln(cliErr, "Connects stdin and stdout to 127.0.0.1:<port> in the sandbox, which resumes first if it is paused.")
+		fmt.Fprintln(cliErr, "Connects stdin and stdout to 127.0.0.1:<port> in the sandbox, which resumes first if it was paused for being idle.")
 		fmt.Fprintln(cliErr, "<id> may end in "+sshHostSuffix+", as `sp ssh-config` names sandboxes for ssh.")
 		cliPrintDefaults(fs)
 	}

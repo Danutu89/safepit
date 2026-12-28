@@ -697,6 +697,8 @@ func migrationsFor(pg bool) []migration {
 			{version: 15, sql: listIndexes},
 			{version: 16, sql: parentIndex},
 			{version: 17, sql: "ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS desktop_link_gen BIGINT NOT NULL DEFAULT 0"},
+			{version: 18, sql: webhooksSchema(pg)},
+			{version: 19, sql: callsSchema(pg)},
 		}
 	}
 	return []migration{
@@ -717,6 +719,8 @@ func migrationsFor(pg bool) []migration {
 		{version: 15, sql: listIndexes},
 		{version: 16, sql: parentIndex},
 		{version: 17, sql: "ALTER TABLE sandboxes ADD COLUMN desktop_link_gen INTEGER NOT NULL DEFAULT 0"},
+		{version: 18, sql: webhooksSchema(pg)},
+		{version: 19, sql: callsSchema(pg)},
 	}
 }
 

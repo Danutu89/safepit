@@ -72,7 +72,7 @@ func (s *SQL) hasState(ctx context.Context, q interface {
 	var n int
 	err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM (
 		SELECT 1 FROM api_keys UNION ALL SELECT 1 FROM nodes UNION ALL SELECT 1 FROM templates
-		UNION ALL SELECT 1 FROM sandboxes UNION ALL SELECT 1 FROM usage_events UNION ALL SELECT 1 FROM secrets LIMIT 1) t`).Scan(&n)
+		UNION ALL SELECT 1 FROM sandboxes UNION ALL SELECT 1 FROM usage_events UNION ALL SELECT 1 FROM secrets UNION ALL SELECT 1 FROM webhooks LIMIT 1) t`).Scan(&n)
 	return n > 0, err
 }
 
@@ -167,6 +167,12 @@ func (s *SQL) importState(ctx context.Context, d memData) error {
 	}
 	for _, sec := range d.Secrets {
 		if err := exec(insertSecret, s.secretArgs(sec)...); err != nil {
+			return err
+		}
+	}
+	// What was on its way to them stays behind.
+	for _, w := range d.Webhooks {
+		if err := exec(insertWebhook, s.webhookArgs(w)...); err != nil {
 			return err
 		}
 	}

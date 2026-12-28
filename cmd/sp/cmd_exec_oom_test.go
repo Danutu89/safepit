@@ -1,0 +1,30 @@
+package main
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+// The exit code alone (-1, or 137) says nothing about memory.
+func TestExecSaysOutOfMemory(t *testing.T) {
+	for exit, wantCode := range map[string]int{`{"type":"exit","exit_code":-1,"oom_killed":true}`: 1, `{"type":"exit","exit_code":137,"oom_killed":true}`: 137} {
+		setupTestHome(t)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			io.WriteString(w, "event: exit\ndata: "+exit+"\n\n")
+		}))
+		t.Setenv("SAFEPIT_API_KEY", "sp_test_key")
+		code := -2
+		_, errOut, err := runCLI(t, "", func() (err error) {
+			code, err = cmdExec([]string{"--url", srv.URL, "sb1", "--", "build"})
+			return err
+		})
+		srv.Close()
+		if err != nil || code != wantCode || !strings.Contains(errOut, "ran out of memory") || strings.Contains(errOut, "failed to start") {
+			t.Errorf("%s: exit code %d, %v, %q", exit, code, err, errOut)
+		}
+	}
+}

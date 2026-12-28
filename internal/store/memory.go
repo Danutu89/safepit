@@ -43,15 +43,19 @@ type memLease struct {
 }
 
 type memData struct {
-	Version      int                  `json:"version,omitempty"`
-	APIKeys      map[string]APIKey    `json:"api_keys"` // by hash
-	Nodes        map[string]Node      `json:"nodes"`
-	Templates    map[string]Template  `json:"templates"`
-	Sandboxes    map[string]Sandbox   `json:"sandboxes"`
-	Usage        []UsageEvent         `json:"usage_events"`
-	JoinTokens   map[string]JoinToken `json:"join_tokens,omitempty"`
-	Secrets      []Secret             `json:"secrets,omitempty"`
-	AuthProfiles []AuthProfile        `json:"auth_profiles,omitempty"`
+	Version      int                       `json:"version,omitempty"`
+	APIKeys      map[string]APIKey         `json:"api_keys"` // by hash
+	Nodes        map[string]Node           `json:"nodes"`
+	Templates    map[string]Template       `json:"templates"`
+	Sandboxes    map[string]Sandbox        `json:"sandboxes"`
+	Usage        []UsageEvent              `json:"usage_events"`
+	JoinTokens   map[string]JoinToken      `json:"join_tokens,omitempty"`
+	Secrets      []Secret                  `json:"secrets,omitempty"`
+	AuthProfiles []AuthProfile             `json:"auth_profiles,omitempty"`
+	Webhooks     []Webhook                 `json:"webhooks,omitempty"`
+	Deliveries   []Delivery                `json:"webhook_deliveries,omitempty"`
+	DeliverySeq  int64                     `json:"webhook_delivery_seq,omitempty"`
+	Calls        map[string]IdempotentCall `json:"idempotent_calls,omitempty"`
 }
 
 // memVersion is the version of the state files written now. Files from before

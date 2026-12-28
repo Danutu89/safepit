@@ -95,7 +95,10 @@ type Config struct {
 	RelaySocket   string
 	RelayListener net.Listener
 	ClusterSecret string
-	Logger        *slog.Logger
+	// WebhooksAnywhere lets webhooks go to http URLs and private addresses. It
+	// is for tests: whoever has an API key could reach what the gateway does.
+	WebhooksAnywhere bool
+	Logger           *slog.Logger
 }
 
 // Server is the gateway.
@@ -118,7 +121,17 @@ type Server struct {
 	secretKey     string               // seals named secrets (secrets.go)
 	authKey       string               // seals the sessions of agents (auth_profiles.go)
 	savingAuth    atomic.Bool
-	authSavedAt   time.Time // only for the reaper
+
+	// webhooks.go
+	webhookKey    string // seals their secrets
+	hooks         hookCache
+	hookKick      chan struct{} // wakes webhookLoop
+	hookClient    *http.Client
+	hookLocks     keyedMutex // by webhook id
+	eventLocks    keyedMutex // by sandbox id
+	hooksPrunedAt time.Time  // only for the reaper
+
+	authSavedAt time.Time // only for the reaper
 
 	pruningHistory  atomic.Bool
 	historyPrunedAt time.Time // only for the reaper
@@ -221,6 +234,8 @@ func New(cfg Config) (*Server, error) {
 	s.authKey = derivedKey(cfg.PolicyKey, authKeyLabel)
 	s.policyKey, s.secretKey = derivedKey(cfg.PolicyKey, policyKeyLabel), derivedKey(cfg.PolicyKey, secretKeyLabel)
 	s.streamKey = derivedKey(s.previewSecret, streamKeyLabel)
+	s.webhookKey = derivedKey(cfg.PolicyKey, webhookKeyLabel)
+	s.hookKick, s.hookClient = make(chan struct{}, 1), newWebhookClient(cfg.WebhooksAnywhere)
 	s.nodeTokenTTL = cfg.NodeTokenTTL
 	s.heartbeatInterval = cfg.HeartbeatInterval
 	if s.heartbeatInterval <= 0 {
@@ -250,6 +265,13 @@ func New(cfg Config) (*Server, error) {
 	s.seedTemplates()
 	s.routes()
 	go s.nodeSyncLoop()
+	if cfg.Store != nil {
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			s.webhookLoop()
+		}()
+	}
 	if s.ha {
 		s.startCluster()
 	} else if cfg.ReaperInterval > 0 {
@@ -270,6 +292,8 @@ func (s *Server) Close() {
 		}
 		if s.ha {
 			s.stopCluster()
+		} else {
+			s.wg.Wait() // webhookLoop, which baseCancel ends
 		}
 		s.nodes.closeAll()
 	})
@@ -289,15 +313,19 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /internal/v1/nodes/{id}/tunnel", s.handleTunnel)
 
 	// Public API (API key).
-	m.Handle("POST /v1/sandboxes", s.authed(s.handleCreate))
+	m.Handle("POST /v1/sandboxes", s.authed(s.idempotent(s.handleCreate)))
 	m.Handle("GET /v1/sandboxes", s.authed(s.handleList))
 	m.Handle("GET /v1/sandboxes/{id}", s.authed(s.handleGet))
 	m.Handle("PATCH /v1/sandboxes/{id}", s.authed(s.handleResize))
-	m.Handle("DELETE /v1/sandboxes/{id}", s.authed(s.handleDelete))
-	m.Handle("POST /v1/sandboxes/{id}/pause", s.authed(s.lifecycle("pause")))
-	m.Handle("POST /v1/sandboxes/{id}/resume", s.authed(s.lifecycle("resume")))
+	m.Handle("DELETE /v1/sandboxes/{id}", s.authed(s.idempotent(s.handleDelete)))
+	m.Handle("POST /v1/sandboxes/{id}/pause", s.authed(s.idempotent(s.lifecycle("pause"))))
+	m.Handle("POST /v1/sandboxes/{id}/resume", s.authed(s.idempotent(s.lifecycle("resume"))))
 	m.Handle("POST /v1/sandboxes/{id}/wake", s.authed(s.handleWake))
-	m.Handle("POST /v1/sandboxes/{id}/fork", s.authed(s.handleFork))
+	m.Handle("GET /v1/sandboxes/{id}/history", s.authed(s.handleExecHistory))
+	m.Handle("GET /v1/sandboxes/{id}/history/{exec}/output", s.authed(s.handleExecOutput))
+	m.Handle("PUT /v1/sandboxes/{id}/leases/{lease}", s.authed(s.handlePutLease))
+	m.Handle("DELETE /v1/sandboxes/{id}/leases/{lease}", s.authed(s.handleDeleteLease))
+	m.Handle("POST /v1/sandboxes/{id}/fork", s.authed(s.idempotent(s.handleFork)))
 	m.Handle("POST /v1/sandboxes/{id}/rebuild", s.authed(s.handleRebuild))
 	m.Handle("GET /v1/sandboxes/{id}/egress", s.authed(s.handleGetEgress))
 	m.Handle("PUT /v1/sandboxes/{id}/egress", s.authed(s.handlePutEgress))
@@ -317,6 +345,8 @@ func (s *Server) routes() {
 	m.Handle("DELETE /v1/auth-profiles/{agent}", s.authed(s.handleDeleteAuthProfile))
 	m.Handle("POST /v1/auth-profiles/{agent}/login-sandbox", s.authed(s.handleAuthLogin))
 	m.Handle("POST /v1/auth-profiles/{agent}/commit", s.authed(s.handleAuthCommit))
+
+	s.webhookRoutes()
 
 	// Guest passthrough: the public path mirrors the guest-agent's.
 	m.Handle("POST /v1/sandboxes/{id}/exec", s.authed(s.guest("/v1/exec")))
@@ -613,10 +643,7 @@ func (s *Server) handleRebuild(w http.ResponseWriter, r *http.Request) {
 	}
 	var ns proto.NodeSandbox
 	err = nc.do(r.Context(), http.MethodPost, "/internal/v1/sandboxes/"+sb.ID+"/rebuild", req, &ns)
-	if ae := (*apiError)(nil); errors.As(err, &ae) && ae.code == http.StatusNotFound && strings.Contains(ae.msg, "page not found") {
-		err = &apiError{code: http.StatusConflict, msg: "node " + nc.id + " is older than this server and can't rebuild: upgrade it"}
-	}
-	if err != nil {
+	if err = olderNode(err, nc, "rebuild"); err != nil {
 		s.writeErr(w, r, err)
 		return
 	}
@@ -646,7 +673,9 @@ func (s *Server) lifecycle(op string) http.HandlerFunc {
 		}
 		sb.State = ns.State
 		s.recordState(r.Context(), sb, sb, op)
-		writeJSON(w, http.StatusOK, toProto(sb))
+		out := toProto(sb)
+		out.PauseReason = ns.PauseReason
+		writeJSON(w, http.StatusOK, out)
 	}
 }
 
@@ -785,7 +814,12 @@ func (s *Server) proxyEdited(w http.ResponseWriter, r *http.Request, nc *nodeCon
 				return errNodeRefused
 			}
 			if edit != nil {
-				return edit(resp)
+				if err := edit(resp); err != nil {
+					return err
+				}
+			}
+			if extra == nil {
+				return completeError(r, resp)
 			}
 			return nil
 		},
@@ -892,7 +926,9 @@ func previewPath(id string, port int, path string) string {
 type apiError struct {
 	code       int
 	msg        string
-	retryAfter int // Retry-After in seconds, sent when positive
+	retryAfter int    // Retry-After in seconds, sent when positive
+	kind       string // the code in the body, "" = that of the status
+	retry      bool   // sending it again may work; for 429, 502 and 503 it is known
 }
 
 func (e *apiError) Error() string { return e.msg }
@@ -932,7 +968,18 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 		w.Header().Set("Retry-After", strconv.Itoa(ae.retryAfter))
 	}
 	code, err := s.errorAnswer(r, err)
-	writeJSON(w, code, proto.Error{Error: err.Error()})
+	d := proto.ErrorDetail{Message: err.Error()}
+	if ae != nil {
+		d.Code, d.Retryable = ae.kind, ae.retry
+	}
+	if errors.Is(err, store.ErrQuotaExceeded) {
+		d.Code = proto.CodeQuotaExceeded
+	}
+	if _, _, preview := s.parsePreviewHost(r.Host); preview {
+		writeJSON(w, code, proto.Error{Error: d.Message}) // for a browser, not for a client of the API
+		return
+	}
+	writeJSON(w, code, errorBody(r, detail(r, code, w.Header(), d)))
 }
 
 // errorAnswer returns the status of err and the error to show for it. One nobody

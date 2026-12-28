@@ -29,6 +29,9 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 	t.Run("MarkSandboxLost", func(t *testing.T) { testMarkSandboxLost(t, open(t)) })
 	t.Run("Usage", func(t *testing.T) { testUsage(t, open(t)) })
 	t.Run("PruneHistory", func(t *testing.T) { testPruneHistory(t, open(t)) })
+	t.Run("Webhooks", func(t *testing.T) { testWebhooks(t, open(t)) })
+	t.Run("Deliveries", func(t *testing.T) { testDeliveries(t, open(t)) })
+	t.Run("IdempotentCalls", func(t *testing.T) { testIdempotentCalls(t, open(t)) })
 	t.Run("SameAnswers", func(t *testing.T) { testSameAnswers(t, open(t)) })
 	t.Run("Coordination", func(t *testing.T) { RunCoordination(t, open) })
 }

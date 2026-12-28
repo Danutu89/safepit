@@ -109,6 +109,8 @@ type Server struct {
 
 	pingEvery time.Duration // see keepPinging; shorter in tests
 
+	oomCounters []string // see oom.go; others in tests
+
 	envMu sync.RWMutex
 	env   map[string]string // merged into every command's environment
 
@@ -185,6 +187,7 @@ func New(cfg Config) (*Server, error) {
 	s.locked.Store(cfg.Locked)
 	s.touch()
 	s.pingEvery = pingEvery
+	s.oomCounters = oomCounters
 	return s, nil
 }
 

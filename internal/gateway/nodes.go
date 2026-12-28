@@ -343,7 +343,7 @@ func (nc *nodeConn) do(ctx context.Context, method, path string, in, out any) er
 		if resp.StatusCode == http.StatusGone { // reads as lostError, which answers the next call
 			return &apiError{code: http.StatusGone, msg: pe.Error}
 		}
-		return &apiError{code: resp.StatusCode, msg: "node: " + pe.Error}
+		return &apiError{code: resp.StatusCode, kind: pe.Code, msg: "node: " + pe.Error}
 	}
 	if out != nil {
 		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {

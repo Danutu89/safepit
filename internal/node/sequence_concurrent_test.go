@@ -232,6 +232,9 @@ func (c *conRun) caller(who int, rnd *rand.Rand, stop <-chan struct{}) {
 			c.writing[id].Add(-1)
 			if w.Code != http.StatusOK {
 				err = fmt.Errorf("status %d: %s", w.Code, w.Body)
+				if c.pausing[id].Load() > 0 {
+					allowed = append(allowed, proto.CodeSandboxPaused)
+				}
 				if id != conKept || c.pausing[id].Load() > pausesBefore {
 					// Destroyed, or paused and then hibernated, while it answered.
 					allowed = append(allowed, "502")
@@ -541,6 +544,15 @@ func (c *conRun) quiet(ask bool) {
 		return
 	}
 	for _, id := range held {
+		if c.n.sbx[id].pausedBy == proto.PausedByUser {
+			if _, err := c.files(id); err == nil || !strings.Contains(err.Error(), proto.CodeSandboxPaused) {
+				c.errorf("%s, which a client paused, answers: %v", id, err)
+			}
+			if _, err := c.n.Resume(context.Background(), id); err != nil {
+				c.errorf("resume %s: %v", id, err)
+				continue
+			}
+		}
 		got, err := c.files(id)
 		if err != nil {
 			c.errorf("%s does not answer: %v", id, err)

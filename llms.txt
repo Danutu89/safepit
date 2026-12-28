@@ -32,16 +32,19 @@ Remote commands read `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPI
 - `sp ls [--json | -q]`
 - `sp exec [-it] [-i] [--user U] [--cwd DIR] [-e K=V]... [--timeout D] <id> -- <cmd...>` (or `--shell 'cmd' <id>`)
 - `sp exec --background <id> -- <cmd...>` — prints the number of a job. `sp jobs ls [--json] <id> | logs [-f] <id> [job] | wait <id> [job] | kill <id> <job>`; `wait` exits with the job's exit code.
+- `sp history <id> [--json]` / `sp output <id> [exec-id] [--json]` — what ran through exec and the end of what it printed, also while the sandbox is paused, without waking it.
 - `sp shell [--user U] [--cwd DIR] [-e K=V]... <id>` — interactive PTY.
 - `sp desktop [--stop] <id>` — start or stop XFCE + noVNC on `desktop` template (port 6080, user `dev`) and print the token-gated preview URL (full control).
 - `sp desktop --stream [--view-only=false] [--ttl 1h] <id>` — print a link that expires (1m..24h), only shows the desktop by default (enforced by the gateway) and works in an `<iframe>`; `sp desktop --revoke <id>` ends all of them and disconnects viewers. `sp desktop screenshot [-o FILE] <id>` — PNG.
-- `sp tunnel [--ssh] [--identity KEY] [--listen ADDR] <id>[.safepit] <port>` — authenticated TCP tunnel to `127.0.0.1:<port>` inside the sandbox over gateway WebSocket, on stdin/stdout (`ProxyCommand`) or loopback `--listen` (`--listen 127.0.0.1:8022`). Wakes paused/hibernated sandboxes and keeps them awake; closes within 30 s if the key is revoked. `--ssh` runs `dev-ssh start` first (`coding-agent`, `desktop` and `navi`).
+- `sp tunnel [--ssh] [--identity KEY] [--listen ADDR] <id>[.safepit] <port>` — authenticated TCP tunnel to `127.0.0.1:<port>` inside the sandbox over gateway WebSocket, on stdin/stdout (`ProxyCommand`) or loopback `--listen` (`--listen 127.0.0.1:8022`). Wakes sandboxes paused for being idle and keeps them awake; closes within 30 s if the key is revoked. `--ssh` runs `dev-ssh start` first (`coding-agent`, `desktop` and `navi`).
 - `sp ssh-config [--print | --install [--config FILE]]` — generates `Host *.safepit` block (`ProxyCommand <abs sp> tunnel --ssh %h 22`, `User dev`, `~/.ssh/safepit_ed25519`, `~/.ssh/safepit_known_hosts`). `--install` writes it between `# safepit start` and `# safepit end` in `~/.ssh/config`.
 - `sp cp [-r] <src> <dst>` — copy files to or from `<id>:/path` (64 MiB per-file limit).
 - `sp firewall get <id> | set [--allow HOSTS|--preset NAME|--add HOSTS|--remove HOSTS] <id>` — inspect or update egress allowlist live without restart.
 - `sp agent login <claude|codex|opencode|agy> [--setup-token|--port-forward] | ls | logout <agent> [--force]`
+- `sp pause <id>` / `sp resume <id>` — a sandbox that a client paused stays paused until `resume` (calls get `409 sandbox_paused`); one paused for being idle wakes on the next call.
 - `sp rebuild [--keep PATH] <id>` — give a sandbox the current image of its template; its files in `/home`, `/root` and `/workspace` stay.
 - `sp resize [--vcpus N] [--memory SIZE] [--disk SIZE] [--restart] [--no-wait] <id>` — Firecracker only, keeps all files. More disk is there at once; CPUs, memory and a smaller disk wait for `--restart` or `sp rebuild`.
+- `sp webhook create [--events LIST] <url> | ls | set | rotate | test | deliveries | retry | rm` — signed calls (Standard Webhooks) on `sandbox.{created,started,paused,stopped,error,deleted,lost}`.
 - `sp rm <id>...` — destroy sandboxes.
 - `sp run [flags] -- <cmd...>` — one-shot throwaway sandbox on the local runtime (no server, no isolation).
 - `sp skills install [-y] [--dir PATH]` — writes `safepit/SKILL.md` for the coding agents on this computer (`~/.claude`, `~/.agents`, `~/.gemini`).
@@ -60,8 +63,10 @@ Stateless Streamable HTTP (protocol `2026-07-28`, backward-compatible with `2025
 
 All routes require `Authorization: Bearer <api-key>` (except `GET /healthz` and `GET /llms.txt`, a short guide for agents with the live template list):
 
-- Sandboxes: `POST/GET /v1/sandboxes`, `GET/PATCH/DELETE /v1/sandboxes/{id}` (`PATCH`: `vcpus`, `memory_mib`, `disk_mib`, `restart`), `POST /v1/sandboxes/{id}/{pause|resume|fork}`, `GET/PUT/PATCH /v1/sandboxes/{id}/egress`, `GET /v1/sandboxes/{id}/preview/{port}`, `POST /v1/sandboxes/{id}/mcp-token`
-- Execution and terminal: `POST /v1/sandboxes/{id}/exec` (JSON or `Accept: text/event-stream` SSE), `GET /v1/sandboxes/{id}/pty` (WebSocket), `GET /v1/sandboxes/{id}/tunnel/{port}` (WebSocket TCP tunnel, half-close per direction), `GET /v1/sandboxes/{id}/status`, `GET /v1/sandboxes/{id}/procs`, `GET /v1/sandboxes/{id}/procs/{pid}/log?offset=N`, `POST /v1/sandboxes/{id}/procs/{pid}/kill`
+- Sandboxes: `POST/GET /v1/sandboxes`, `GET/PATCH/DELETE /v1/sandboxes/{id}` (`PATCH`: `vcpus`, `memory_mib`, `disk_mib`, `restart`), `POST /v1/sandboxes/{id}/{pause|resume|fork|wake|rebuild}`, `PUT/DELETE /v1/sandboxes/{id}/leases/{lease}` (`{"ttl_sec": 30..3600}`; no idle pause while a lease lasts), `GET/PUT/PATCH /v1/sandboxes/{id}/egress`, `GET /v1/sandboxes/{id}/preview/{port}`, `POST /v1/sandboxes/{id}/mcp-token`
+- Execution and terminal: `POST /v1/sandboxes/{id}/exec` (JSON or `Accept: text/event-stream` SSE; `oom_killed: true` in the answer or the `exit` event when the sandbox ran out of memory), `GET /v1/sandboxes/{id}/pty` (WebSocket), `GET /v1/sandboxes/{id}/tunnel/{port}` (WebSocket TCP tunnel, half-close per direction), `GET /v1/sandboxes/{id}/status`, `GET /v1/sandboxes/{id}/procs`, `GET /v1/sandboxes/{id}/procs/{pid}/log?offset=N`, `POST /v1/sandboxes/{id}/procs/{pid}/kill`, `GET /v1/sandboxes/{id}/history` and `GET /v1/sandboxes/{id}/history/{exec_id}/output` (last 100 commands, last 32 KiB of stdout and stderr each; wake nothing; exec answers carry `X-Safepit-Exec-Id`)
+- Webhooks: `POST/GET /v1/webhooks`, `GET/PATCH/DELETE /v1/webhooks/{id}`, `POST /v1/webhooks/{id}/{rotate|test}`, `GET /v1/webhooks/{id}/deliveries`, `POST /v1/webhooks/{id}/deliveries/{did}/retry`. HTTPS to public addresses only; headers `webhook-id`, `webhook-timestamp`, `webhook-signature: v1,<base64 HMAC-SHA256>`; at least once, in order per sandbox.
+- Errors: `{"error", "code", "retryable", "retry_after_sec"?}`; with `X-Safepit-Errors: structured`, the same inside `error`. `Idempotency-Key` on create, fork, pause, resume and delete replays the answer for 24 h.
 - Files: `GET/PUT/DELETE /v1/sandboxes/{id}/files`, `GET /v1/sandboxes/{id}/files/list`
 - Desktop (`desktop`, `t3os`): `GET /v1/sandboxes/{id}/desktop/{status|screenshot}`, `POST /v1/sandboxes/{id}/desktop/{start|stop|action}` (`{"action": "click|move|drag|scroll|type|press|open|cursor_position", ...}`), `POST /v1/sandboxes/{id}/desktop/stream` (`{"view_only": true, "ttl_sec": 3600}` → `{url, expires_at, view_only}`), `DELETE /v1/sandboxes/{id}/desktop/stream` (revoke all). SDKs: `sandbox.desktop`.
 - Metadata: `GET /v1/secrets` (names/bindings only, never values), `GET /v1/auth-profiles`, `PUT/DELETE /v1/auth-profiles/{agent}`, `POST /v1/auth-profiles/{agent}/{login-sandbox|commit}`
@@ -102,7 +107,7 @@ Gateway seeds `base`, `coding-agent`, `docker`, `desktop`, `navi`, and `t3os` at
 - [docs/CONFIGURATION.md](./docs/CONFIGURATION.md) — `sp server` and `sp join` flags, validation rules, same-VPS HA on shared SQLite
 - [docs/TLS.md](./docs/TLS.md) — `--tls=auto|acme|files|off`, preview certificates
 - [docs/TOKENS.md](./docs/TOKENS.md) — API keys, join tokens, node token rotation and revocation
-- [docs/SDK.md](./docs/SDK.md) — TypeScript (`sdk/typescript`, `@safepit/sdk`) and Python (`sdk/python`, `safepit-sdk`) SDKs
+- [docs/SDK.md](./docs/SDK.md) — TypeScript (`sdk/typescript`, `@safepit/sdk`) and Python (`sdk/python`, `safepit-sdk`) SDKs: sandboxes, exec and its history, leases, idempotency keys, webhooks and `verifyWebhook` / `verify_webhook`
 - [docs/API.md](./docs/API.md) — REST API, MCP protocol, internal contracts
 - [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) — NIC-less vsock model, runtimes, egress proxy, multi-VPS tunnel, k3s
 - [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md) — layout, build targets, release workflow, dependencies
