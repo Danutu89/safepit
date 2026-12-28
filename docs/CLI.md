@@ -392,7 +392,7 @@ $ sp exec --json sbogxun5daad4rcird sh -c 'echo out; exit 3'
 
 - All fields are always there. `exit_code` is what `sp` exits with, and `error` says why the command has no exit code of its own.
 - When `sp` itself has trouble the object is printed too, with `125` and the message in `error`, which also goes to stderr. Only wrong flags leave stdout empty.
-- The server keeps the first 8 MiB of stdout and of stderr. `truncated` says that there was more.
+- Of more than 8 MiB of stdout or of stderr, the beginning and the end are there, with a line between them that says how much is missing, and `truncated` is `true`.
 - It does not go with `-t`, `-it` or `--background`.
 
 ### Piped input (`-i`)
