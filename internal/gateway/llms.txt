@@ -32,7 +32,7 @@ Every call but this page, `GET /openapi.json` and `GET /healthz` needs `Authoriz
 
 ## With MCP
 
-`{{URL}}/mcp` is a Streamable HTTP server with the same key: `create_sandbox`, `list_sandboxes`, `fork_sandbox`, `stop_sandbox`, `exec`, `read_file`, `write_file`, `list_files`, `get_preview_url`.
+`{{URL}}/mcp` is a Streamable HTTP server with the same key: `create_sandbox`, `list_sandboxes`, `fork_sandbox`, `stop_sandbox`, `exec`, `job`, `read_file`, `write_file`, `edit_file`, `list_files`, `get_preview_url`. A command that `exec` doesn't see the end of goes on as a job, for `job`.
 
 ## Good to know
 

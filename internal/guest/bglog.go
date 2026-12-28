@@ -45,6 +45,8 @@ type bgLog struct {
 	// the mark there: what is at p in it was written at p+dropped. Guarded by
 	// Server.checkingLogs.
 	dropped int64
+	// bounded: who writes to it keeps it in its limits (exec_detach.go).
+	bounded bool
 }
 
 // watchLog adds the log of a process that was just started.
@@ -106,7 +108,7 @@ func (s *Server) checkLogs() (grew, running bool) {
 		if fi, err := l.f.Stat(); err == nil {
 			size := fi.Size()
 			grew = grew || size-l.seen > s.logLimits.size/16
-			if fileUsage(fi) > s.logLimits.size {
+			if !l.bounded && fileUsage(fi) > s.logLimits.size {
 				grew = true
 				if n, dropped, err := dropHead(l.f, size, s.logLimits.keep); err != nil {
 					s.log.Warn("background process: shorten its log", "log", l.path, "err", err)
@@ -118,7 +120,7 @@ func (s *Server) checkLogs() (grew, running bool) {
 			l.seen = size
 		}
 		l.p.mu.Lock()
-		if l.p.running {
+		if l.p.live() {
 			running = true
 		} else {
 			finished = append(finished, ended{l, l.p.endedAt})

@@ -61,9 +61,9 @@ var mcpGlobalTools = func() []mcpTool {
 	tools := slices.Clone(mcpLifecycleTools)
 	for _, t := range mcpTools {
 		props := maps.Clone(t.InputSchema["properties"].(map[string]any))
-		props["sandbox_id"] = str("Sandbox to act on, from create_sandbox or list_sandboxes")
+		props["sandbox_id"] = str("From create_sandbox or list_sandboxes")
 		required, _ := t.InputSchema["required"].([]string)
-		t.InputSchema = obj(props, append([]string{"sandbox_id"}, required...)...)
+		t.InputSchema = strictObj(props, append([]string{"sandbox_id"}, required...)...)
 		tools = append(tools, t)
 	}
 	return tools
@@ -83,7 +83,7 @@ func metadataSchema(desc string) map[string]any {
 func (s *Server) handleGlobalMCP(w http.ResponseWriter, r *http.Request) {
 	s.serveMCP(w, r, mcpEndpoint{
 		instructions: "Disposable Linux computers to run commands and edit files in. Call create_sandbox once, pass its sandbox_id to the other tools, " +
-			"and call stop_sandbox when the work is done. Files and processes persist between calls.",
+			"and call stop_sandbox when the work is done. " + mcpHowTo,
 		tools: mcpGlobalTools,
 		call: func(r *http.Request, name string, args json.RawMessage) ([]mcpContent, bool) {
 			content, failed, err := s.globalTool(r, name, args)
@@ -102,7 +102,7 @@ func (s *Server) toolErr(r *http.Request, err error) string {
 	if code == http.StatusTooManyRequests { // a quota: rates are limited before any tool
 		return shown.Error() + "; stop_sandbox one that is no longer needed, or use one from list_sandboxes"
 	}
-	return shown.Error()
+	return s.hinted(r.Context(), shown.Error())
 }
 
 // globalTool runs one of mcpGlobalTools for the caller of r. Every call finds
