@@ -3,6 +3,7 @@
 package node
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -166,11 +167,10 @@ func TestRealFirecrackerRunningSurvivesItsNode(t *testing.T) {
 			guestSays(t, e, `cat "$SAFEPIT_CA_CERT"`, string(e.proxy.CACertPEM()))
 			// Nobody read its console while the node was away; it still runs.
 			guestSays(t, e, "echo console > /dev/ttyS0 && echo ok", "ok\n")
-			p, err := n.acquire(t.Context(), "paused")
-			if err != nil {
-				t.Fatal(err)
+			if _, err := n.acquire(t.Context(), "paused"); !errors.Is(err, errPausedByUser) {
+				t.Errorf("a call to what a client had paused before the restart: %v", err)
 			}
-			guestSays(t, p, "echo awake", "awake\n")
+			guestSays(t, resumed(t, n, "paused"), "echo awake", "awake\n")
 
 			// Adopted, they hibernate without a copy, which ends the VMM
 			// that this node did not start, and wake with what they had.
@@ -197,19 +197,26 @@ func TestRealFirecrackerRunningSurvivesItsNode(t *testing.T) {
 					t.Errorf("the adopted VMM %d still runs after its hibernation", pid)
 				}
 			}
-			e, err = n.acquire(t.Context(), "kept")
-			if err != nil {
-				t.Fatal(err)
-			}
+			e = resumed(t, n, "kept")
 			guestSays(t, e, `cat /root/note; echo "$RESTART_ENV"`, "kept\nfrom the record\n")
 			guestSays(t, e, `for p in /proc/[0-9]*; do tr '\0' ' ' < $p/cmdline; echo; done | grep -c "[s]leep 4343"`, "1\n")
 			guestSays(t, e, "export http_proxy=http://127.0.0.1:3128; wget -qO- "+up.URL+" 2>/dev/null || curl -s --noproxy '' "+up.URL, "upstream got the key")
-			if p, err = n.acquire(t.Context(), "paused"); err != nil {
-				t.Fatal(err)
-			}
-			guestSays(t, p, "echo awake", "awake\n")
+			guestSays(t, resumed(t, n, "paused"), "echo awake", "awake\n")
 		})
 	}
+}
+
+// resumed resumes what n.Pause paused.
+func resumed(t *testing.T, n *Node, id string) *entry {
+	t.Helper()
+	if _, err := n.Resume(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	e, err := n.acquire(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e
 }
 
 // hibernateReal pauses id and runs the reaper until it hibernated: a tick may
