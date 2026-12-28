@@ -168,3 +168,14 @@ func TestRequestAccessTool(t *testing.T) {
 		t.Fatalf("/mcp: %v %q", failed, text)
 	}
 }
+
+// The instructions of both URLs say where to turn when a host is blocked.
+func TestMCPInstructionsPointToRequestAccess(t *testing.T) {
+	s := newMCPServer(t)
+	for _, path := range []string{"/mcp/sb1", "/mcp"} {
+		a := s.mcp(path, mcpReq{method: "server/discover"})
+		if got, _ := a.Result["instructions"].(string); !strings.Contains(got, "request_access") {
+			t.Errorf("%s: %q", path, got)
+		}
+	}
+}

@@ -80,7 +80,7 @@ var mcpTools = append([]mcpTool{
 
 // mcpHowTo is in the instructions of both URLs.
 const mcpHowTo = "Files and background processes stay between calls; the cwd and variables of a command do not. " +
-	"Answers are cut to fit: search with exec (grep, sed -n) rather than reading everything. Network access may be limited, and no tool changes that."
+	"Answers are cut to fit: search with exec (grep, sed -n) rather than reading everything. Network access may be limited and no tool changes it: when exec says that Safepit blocked a host, ask a human with request_access."
 
 // handleMCP serves /mcp/{id}: the tools of one sandbox.
 func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
