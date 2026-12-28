@@ -97,7 +97,7 @@ MCP tools on `/mcp/{id}` are `exec`, `read_file`, `write_file`, `list_files`, an
 
 | Status | Item | Where tested / limits |
 | --- | --- | --- |
-| ✅ | `sp exec --background` and `sp jobs` | e2e on `local`; 🟡 not yet on Firecracker or gVisor |
+| ✅ | `sp create --setup-file` and `--devcontainer`, `sp exec --background` and `sp jobs` | e2e on `local`; 🟡 not yet on Firecracker or gVisor |
 | ✅ | Single binary: `sp server` (`all`, `gateway`, `node`), `sp join <url>`, `sp run -- cmd` | Full e2e suite |
 | ✅ | Outbound worker tunnel, heartbeats, auto re-registration, direct mode (`--advertise-url`) | Full e2e suite |
 | 🟡 | Lost sandbox detection (`lost` state, quota freed, reaped after 24 h) | `local` runtime only |

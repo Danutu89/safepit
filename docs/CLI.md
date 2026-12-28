@@ -157,6 +157,9 @@ sbogxun5daad4rcird
 | `--vcpus N` | template default | Virtual CPUs (ignored on `local`) |
 | `--memory SIZE` | template default | Memory such as `512M` or `2G` (minimum `128` MiB; ignored on `local`) |
 | `--disk SIZE` | `4G` or template default | Disk size such as `20G` (minimum `128` MiB; ignored on `local`) |
+| `--setup-file PATH` | — | Script to run in it first (at most 64 KiB): [Prepare a sandbox](#prepare-a-sandbox) |
+| `--devcontainer [PATH]` | — | Take the configuration of a `devcontainer.json`, of this folder or of `PATH`: [Dev containers](#dev-containers) |
+| `--upload` | off | With `--devcontainer`: copy the project into the sandbox first |
 | `--json` | off | Print the full sandbox JSON instead of only its id |
 
 Allowed host patterns for `--allow`:
@@ -200,6 +203,56 @@ Good to know:
 - Disk space is not pre-reserved on the host. On Firecracker, the space of deleted files goes back to the host within about an hour, and before an idle sandbox pauses ([details](ARCHITECTURE.md#giving-disk-space-back)).
 
 [`sp resize`](#sp-resize) changes the size of a sandbox that exists.
+
+### Prepare a sandbox
+
+`--setup-file` runs a script in the new sandbox and prints the id only once it ended with exit code `0`:
+
+```sh
+$ sp create --preset coding --setup-file ./setup.sh
+sp: running the setup file...
+Collecting ruff
+Successfully installed ruff
+sbogxun5daad4rcird
+```
+
+Good to know:
+
+- What the script prints goes to stderr, so `ID=$(sp create --setup-file ./setup.sh)` still works.
+- When the script fails, or you press Ctrl-C, `sp` deletes the sandbox and exits `1`. The output of the script says why.
+- The script runs as root in the default directory, with the program of its `#!` line or else with `sh`, for at most an hour. It sees the variables of `-e` and `--env-file`, and reaches only the hosts that the sandbox is allowed.
+
+### Dev containers
+
+`--devcontainer` starts a sandbox that is set up like the [dev container](https://containers.dev) of a project:
+
+```sh
+$ sp create --devcontainer --upload --preset coding
+sp: devcontainer: the image node:22 is not used: the sandbox starts from the template coding-agent (--template chooses another)
+sp: copying /home/you/shop to /workspace...
+sp: running postCreateCommand...
+Port 3000 (web): https://3000-sbogxun5daad4rcird.safepit.example.com/
+sbogxun5daad4rcird
+```
+
+It looks for `.devcontainer/devcontainer.json`, `.devcontainer.json` and `devcontainer.json` in the folder, or takes the file that you name.
+
+| Property | What `sp` does with it |
+| --- | --- |
+| `containerEnv`, `remoteEnv` | Variables of the sandbox; `-e` and `--env-file` win |
+| `workspaceFolder` | The directory for the project and the commands (default `/workspace`) |
+| `onCreateCommand`, `updateContentCommand`, `postCreateCommand` | Run in this order; the first that fails deletes the sandbox |
+| `forwardPorts` | Prints the preview URL of each port |
+| `remoteUser`, `containerUser` | Who runs the commands, if the template has that user; else `dev`, else root |
+| `hostRequirements` | CPUs, memory and disk, unless you pass `--vcpus`, `--memory` or `--disk` |
+| `image`, `features` | Only choose the nearest template: `base` for a plain Debian, Ubuntu or Alpine, `docker` for Docker in Docker, else `coding-agent` |
+| `customizations.safepit.template` | The template to use |
+
+Good to know:
+
+- A sandbox starts from a template, so images, Dockerfiles, Compose files and features are not built or installed. `sp` says what it leaves out.
+- `${localEnv:NAME}` is never read from your computer, so a repository can't ask for your tokens. A variable that needs it is left out with a message: pass it with `-e`, or a key with `--secret`.
+- Without `--upload` the commands run without the files of the project.
 
 ### Variables and secrets
 

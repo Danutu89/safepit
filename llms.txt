@@ -28,7 +28,7 @@ Remote commands read `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPI
 - `sp connect <user@server>` — one-time setup for a `selfhost.sh` server: fetches address and API key over `ssh` (root or `sudo`), saves config (`0600`), and runs `sp ssh-config --install`. Uses `ssh -W` per command when no `https://` or tailnet URL answers directly.
 - `sp code [flags of sp create]` — runs `sp create --template coding-agent --preset coding-agent`, starts SSH in the sandbox, prints the id to stdout and connection commands to stderr. `--allow` and `--preset` add hosts.
 - `sp login [--url URL]` — verify and save API key (`0600` config).
-- `sp create [--template NAME] [--timeout D] [-e K=V]... [--env-file PATH]... [--secret NAMES]... [--agent-auth NAMES]... [--allow HOSTS] [--preset NAME] [--vcpus N] [--memory SIZE] [--disk SIZE] [--metadata K=V]... [--json]`
+- `sp create [--template NAME] [--timeout D] [-e K=V]... [--env-file PATH]... [--secret NAMES]... [--agent-auth NAMES]... [--allow HOSTS] [--preset NAME] [--vcpus N] [--memory SIZE] [--disk SIZE] [--metadata K=V]... [--setup-file PATH] [--devcontainer [PATH] [--upload]] [--json]` — `--setup-file` (64 KiB) must exit 0 before the id is printed; `--devcontainer` maps env, `workspaceFolder`, `postCreateCommand`, `forwardPorts` and `hostRequirements` of a `devcontainer.json` onto the nearest template. A failed setup deletes the sandbox.
 - `sp ls [--json | -q]`
 - `sp exec [-it] [-i] [--user U] [--cwd DIR] [-e K=V]... [--timeout D] <id> -- <cmd...>` (or `--shell 'cmd' <id>`)
 - `sp exec --background <id> -- <cmd...>` — prints the number of a job. `sp jobs ls [--json] <id> | logs [-f] <id> [job] | wait <id> [job] | kill <id> <job>`; `wait` exits with the job's exit code.
