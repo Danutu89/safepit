@@ -400,7 +400,7 @@ When a command fails and the sandbox's egress policy refused hosts while it ran,
 
 ```text
 sp: Safepit blocked pypi.org:443 while the command ran (it, or another process of the sandbox); they are not allowed for this sandbox.
-sp: to allow them: sp firewall set --add pypi.org sbogxun5daad4rcird
+sp: allowing them is up to the owner of the sandbox; an agent asks first: sp firewall set --add pypi.org sbogxun5daad4rcird
 ```
 
 ### Piped input (`-i`)

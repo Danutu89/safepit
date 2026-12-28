@@ -208,6 +208,6 @@ func blockedAfterExec(c *client.Client, id string) func(code int) {
 		}
 		fmt.Fprintf(cliErr, "sp: Safepit blocked %s while the command ran (it, or another process of the sandbox); they are not allowed for this sandbox.\n",
 			strings.Join(names, ", "))
-		fmt.Fprintf(cliErr, "sp: to allow them: sp firewall set --add %s %s\n", strings.Join(hosts, ","), sanitizeCell(id))
+		fmt.Fprintf(cliErr, "sp: allowing them is up to the owner of the sandbox; an agent asks first: sp firewall set --add %s %s\n", strings.Join(hosts, ","), sanitizeCell(id))
 	}
 }

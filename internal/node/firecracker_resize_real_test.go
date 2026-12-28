@@ -128,6 +128,9 @@ func testRealResize(t *testing.T, n *Node) {
 	if _, err := n.Pause(ctx, "size"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := n.Resume(ctx, "size"); err != nil {
+		t.Fatal(err)
+	}
 	if got := sh(sum); got != want {
 		t.Fatal("after a pause the file changed")
 	}

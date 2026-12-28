@@ -132,7 +132,7 @@ func TestExecSaysWhatWasBlocked(t *testing.T) {
 	}
 	want := "Tunnel connection failed: 403 Forbidden\n" +
 		"sp: Safepit blocked pypi.org:443, pypi.org:80, files.pythonhosted.org:443 while the command ran (it, or another process of the sandbox); they are not allowed for this sandbox.\n" +
-		"sp: to allow them: sp firewall set --add pypi.org,files.pythonhosted.org sb1\n"
+		"sp: allowing them is up to the owner of the sandbox; an agent asks first: sp firewall set --add pypi.org,files.pythonhosted.org sb1\n"
 	if errOut.String() != want {
 		t.Errorf("stderr %q, want %q", errOut, want)
 	}
