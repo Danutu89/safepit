@@ -331,6 +331,11 @@ func (s *Server) routes() {
 	m.Handle("GET /v1/sandboxes/{id}/egress", s.authed(s.handleGetEgress))
 	m.Handle("PUT /v1/sandboxes/{id}/egress", s.authed(s.handlePutEgress))
 	m.Handle("PATCH /v1/sandboxes/{id}/egress", s.authed(s.handlePatchEgress))
+	m.Handle("GET /v1/sandboxes/{id}/egress/blocked", s.authed(s.handleEgressBlocked)) // access.go
+	m.Handle("POST /v1/sandboxes/{id}/access-requests", s.authed(s.handleCreateAccessRequest))
+	m.Handle("GET /v1/access-requests", s.authed(s.handleListAccessRequests))
+	m.Handle("POST /v1/access-requests/{id}/approve", s.authed(s.handleDecideAccess(true)))
+	m.Handle("POST /v1/access-requests/{id}/deny", s.authed(s.handleDecideAccess(false)))
 	m.Handle("GET /v1/sandboxes/{id}/preview/{port}", s.authed(s.handlePreviewURL))
 	m.Handle("POST /v1/sandboxes/{id}/mcp-token", s.authed(s.handleMCPToken))
 	m.Handle("GET /v1/sandboxes/{id}/desktop/status", s.authed(s.guestDesktop("status")))

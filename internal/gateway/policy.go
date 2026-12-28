@@ -373,6 +373,11 @@ func (s *Server) changeEgress(ctx context.Context, c caller, id string, change f
 		return nil, err
 	}
 	defer unlock()
+	return s.changeEgressLocked(ctx, c, id, change)
+}
+
+// changeEgressLocked is changeEgress for a caller that holds lockEgress(id).
+func (s *Server) changeEgressLocked(ctx context.Context, c caller, id string, change func(cur *proto.EgressPolicy) (*proto.EgressPolicy, error)) (*proto.EgressPolicy, error) {
 	sb, nc, err := s.findSandbox(ctx, c, id) // as the change before this one left it
 	if err != nil {
 		return nil, err
