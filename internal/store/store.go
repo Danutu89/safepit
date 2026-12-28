@@ -259,6 +259,7 @@ type Store interface {
 
 	WebhookStore
 	IdempotencyStore
+	AccessRequestStore
 
 	Close() error
 }

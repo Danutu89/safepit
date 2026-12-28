@@ -187,6 +187,15 @@ func (s *SQL) importState(ctx context.Context, d memData) error {
 			return err
 		}
 	}
+	for _, ar := range d.AccessRequests {
+		args, err := s.accessRequestArgs(ar)
+		if err != nil {
+			return err
+		}
+		if err := exec(insertAccessRequest, args...); err != nil {
+			return err
+		}
+	}
 	for _, n := range d.Nodes {
 		if n.CreatedAt.IsZero() {
 			n.CreatedAt = time.Now().UTC()
