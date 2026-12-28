@@ -735,20 +735,20 @@ func (f *Firecracker) Create(ctx context.Context, spec Spec) (*Instance, error) 
 // rootfs, start the VMM, configure it over the API (no network interface),
 // start the instance and wait until the guest-agent answers /healthz.
 func (f *Firecracker) boot(ctx context.Context, spec Spec, template bool) (*Instance, error) {
+	return f.bootDisk(ctx, spec, template, func(l fcLayout) error { return f.templateDisk(spec, l.hostPath("rootfs.ext4")) })
+}
+
+// bootDisk is boot with another root disk: disk makes rootfs.ext4 in the
+// directory of the VM.
+func (f *Firecracker) bootDisk(ctx context.Context, spec Spec, template bool, disk func(fcLayout) error) (*Instance, error) {
 	prepare := func(l fcLayout) error {
 		if f.KernelPath == "" {
 			return errors.New("runtime/firecracker: KernelPath is not configured")
 		}
-		if f.TemplatesDir == "" {
-			return errors.New("runtime/firecracker: TemplatesDir is not configured")
+		if err := disk(l); err != nil {
+			return err
 		}
-		rootfs, rootfsDst := filepath.Join(f.TemplatesDir, templateName(spec), "rootfs.ext4"), l.hostPath("rootfs.ext4")
-		if _, err := os.Stat(rootfs); errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("runtime/firecracker: %w: %w", &NoTemplateError{templateName(spec)}, err)
-		}
-		if err := cloneOrCopy(rootfs, rootfsDst); err != nil {
-			return fmt.Errorf("runtime/firecracker: rootfs copy: %w", err)
-		}
+		rootfsDst := l.hostPath("rootfs.ext4")
 		// Never cut the image: that would destroy its filesystem.
 		st, err := os.Stat(rootfsDst)
 		if err != nil {
@@ -801,6 +801,21 @@ func (f *Firecracker) boot(ctx context.Context, spec Spec, template bool) (*Inst
 		return nil
 	}
 	return f.launch(ctx, spec, prepare, configure, func(ctx context.Context) error { return f.waitGuest(ctx, spec.ID) })
+}
+
+// templateDisk copies the root disk image of the template.
+func (f *Firecracker) templateDisk(spec Spec, dst string) error {
+	if f.TemplatesDir == "" {
+		return errors.New("runtime/firecracker: TemplatesDir is not configured")
+	}
+	rootfs := f.templateRootfs(spec)
+	if _, err := os.Stat(rootfs); errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("runtime/firecracker: %w: %w", &NoTemplateError{templateName(spec)}, err)
+	}
+	if err := cloneOrCopy(rootfs, dst); err != nil {
+		return fmt.Errorf("runtime/firecracker: rootfs copy: %w", err)
+	}
+	return nil
 }
 
 // kernelImagePath is the kernel path passed to /boot-source: absolute inside
@@ -977,6 +992,18 @@ func (f *Firecracker) roomForMemoryFile(in *fcInst) (restore func()) {
 // directory. thaw lets the VM run again, unless it was paused before; it is to
 // be called even after an error.
 func (f *Firecracker) freeze(ctx context.Context, in *fcInst, api *fcClient) (thaw func() error, err error) {
+	if thaw, err = f.stop(ctx, in, api); err != nil {
+		return thaw, err
+	}
+	// Restore left its own here; the VMM may still have them mapped, which the
+	// removal does not disturb.
+	removeSnapshot(in.layout)
+	return thaw, f.writeSnapshot(ctx, in, api)
+}
+
+// stop is the first half of freeze: the VM is paused, and its files stay as they
+// are until thaw.
+func (f *Firecracker) stop(ctx context.Context, in *fcInst, api *fcClient) (thaw func() error, err error) {
 	thaw = func() error { return nil }
 	f.mu.Lock()
 	paused := in.paused
@@ -991,10 +1018,7 @@ func (f *Firecracker) freeze(ctx context.Context, in *fcInst, api *fcClient) (th
 			return thaw, err
 		}
 	}
-	// Restore left its own here; the VMM may still have them mapped, which the
-	// removal does not disturb.
-	removeSnapshot(in.layout)
-	return thaw, f.writeSnapshot(ctx, in, api)
+	return thaw, nil
 }
 
 // writeSnapshot has the VMM of a paused VM write snap.state and snap.mem in its
@@ -1260,6 +1284,9 @@ func openRegular(path string) (*os.File, error) {
 }
 
 func (f *Firecracker) Restore(ctx context.Context, spec Spec, store snapshot.SnapshotStore, m *snapshot.Manifest) (*Instance, error) {
+	if m != nil && m.Runtime == f.Name() && m.RootOnly {
+		return f.bootFrom(ctx, spec, store, m)
+	}
 	return f.restore(ctx, spec, store, m, false)
 }
 

@@ -70,6 +70,15 @@ type Manifest struct {
 	FirecrackerVersion string `json:"firecracker_version,omitempty"`
 	MemoryMiB          int    `json:"memory_mib,omitempty"`
 	VCPUs              int    `json:"vcpus,omitempty"`
+	DiskMiB            int    `json:"disk_mib,omitempty"`
+	// RootOnly: the files without the memory. A sandbox boots from them.
+	RootOnly bool `json:"root_only,omitempty"`
+	// NoTemplate: they are a whole system (an imported image), and not changes
+	// to that of the template.
+	NoTemplate bool `json:"no_template,omitempty"`
+	// StartedOnFiles (gVisor): the sandbox of the checkpoint, or one that it
+	// comes from, was started from a root-only snapshot. Restoring depends on it.
+	StartedOnFiles bool `json:"started_on_files,omitempty"`
 }
 
 // PutManifest writes m under prefix + "manifest.json". With block lists,

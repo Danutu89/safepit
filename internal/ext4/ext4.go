@@ -43,6 +43,9 @@ const (
 // ErrTooMany is returned for a directory with more entries than asked for.
 var ErrTooMany = errors.New("ext4: the directory has too many entries")
 
+// ErrNotDir is a path that goes through, or ends at, what is no directory.
+var ErrNotDir = errors.New("not a directory")
+
 // FS is an open image.
 type FS struct {
 	r         io.ReaderAt
@@ -453,7 +456,7 @@ func (f *FS) resolve(name string) (*inode, string, error) {
 		todo = todo[1:]
 		cur := stack[len(stack)-1]
 		if !cur.isDir() {
-			return nil, "", &fs.PathError{Op: "open", Path: name, Err: errors.New("not a directory")}
+			return nil, "", &fs.PathError{Op: "open", Path: name, Err: ErrNotDir}
 		}
 		if c == ".." {
 			if len(stack) > 1 {
@@ -518,7 +521,7 @@ func (f *FS) ReadDir(name string, limit int) ([]Info, error) {
 		return nil, err
 	}
 	if !dir.isDir() {
-		return nil, &fs.PathError{Op: "readdir", Path: name, Err: errors.New("not a directory")}
+		return nil, &fs.PathError{Op: "readdir", Path: name, Err: ErrNotDir}
 	}
 	base := path.Clean("/" + name)
 	out := []Info{}

@@ -420,6 +420,11 @@ func tarEntry(tw *tar.Writer, root, p string, info os.FileInfo) error {
 	if err != nil || rel == "." {
 		return err
 	}
+	return tarNamed(tw, filepath.ToSlash(rel), p, info)
+}
+
+// tarNamed archives the file p under name.
+func tarNamed(tw *tar.Writer, name, p string, info os.FileInfo) (err error) {
 	link := ""
 	var f *os.File
 	switch {
@@ -450,7 +455,7 @@ func tarEntry(tw *tar.Writer, root, p string, info os.FileInfo) error {
 	if err != nil {
 		return err
 	}
-	hdr.Name = filepath.ToSlash(rel)
+	hdr.Name = name
 	if err := tw.WriteHeader(hdr); err != nil || f == nil {
 		return err
 	}

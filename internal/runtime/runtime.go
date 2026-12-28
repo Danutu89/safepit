@@ -19,6 +19,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/snapshot"
 )
 
@@ -72,6 +73,9 @@ type Spec struct {
 	// AgentAuth: the guest gets agent sessions, which it keeps in memory. It
 	// can't change after Create.
 	AgentAuth bool `json:",omitempty"`
+	// NoTemplate: the sandbox comes from a snapshot with a whole system in it
+	// (Manifest.NoTemplate), and has nothing of its template.
+	NoTemplate bool `json:",omitempty"`
 	// HoldStart: Create leaves the services of the template for the node's
 	// first PUT /v1/env after it.
 	HoldStart bool `json:"-"`
@@ -135,6 +139,39 @@ type Hibernator interface {
 	// When it fails with ErrSnapshotUsed, the guest may have run on them.
 	Wake(ctx context.Context, spec Spec, store snapshot.SnapshotStore, m *snapshot.Manifest) (*Instance, error)
 }
+
+// SaveOptions says what Save keeps.
+type SaveOptions struct {
+	// RootOnly leaves out the memory: a sandbox boots from the files, and may
+	// have another size.
+	RootOnly bool
+	// Done is called once the sandbox may run and go away: what is left of the
+	// work does not need it. It is called before Save returns in any case.
+	Done func()
+}
+
+// Saver is implemented by runtimes with snapshots that outlive their sandbox and
+// are restored any number of times, with Restore. The three have it; it is not
+// in Runtime for the sake of the fakes in tests.
+type Saver interface {
+	// Save writes a snapshot of a sandbox under prefix. The sandbox stands still
+	// for as little as possible, and goes on as it was.
+	Save(ctx context.Context, id string, store snapshot.SnapshotStore, prefix string, opt SaveOptions) (*snapshot.Manifest, error)
+	// SaveTree writes a root-only snapshot of the directory dir, which has the
+	// files of an image. It adds to them what a sandbox needs, with the
+	// guest-agent of the template of spec, which the snapshot counts as.
+	SaveTree(ctx context.Context, dir string, spec Spec, store snapshot.SnapshotStore, prefix string) (*snapshot.Manifest, error)
+	// SnapshotFiles lists a directory of a snapshot without starting anything,
+	// by name. It fails with ErrTooManyFiles over limit files, and with an
+	// fs.ErrNotExist when there is no such directory.
+	SnapshotFiles(ctx context.Context, store snapshot.SnapshotStore, m *snapshot.Manifest, dir string, limit int) ([]proto.FileEntry, error)
+}
+
+// ErrTooManyFiles is a directory with more files than SnapshotFiles may list.
+var ErrTooManyFiles = errors.New("runtime: the directory has too many files")
+
+// ErrNotDir is a path of SnapshotFiles that is no directory.
+var ErrNotDir = errors.New("runtime: not a directory")
 
 // Trimmer is implemented by runtimes whose sandboxes have a disk of their own: a
 // file on the host, from which nothing goes away when the guest deletes files.
