@@ -115,6 +115,8 @@ Step 2 returns JSON with the exit code and output:
 | `DELETE` | `/v1/sandboxes/{id}` | Destroy a sandbox (`204`) |
 | `POST` | `/v1/sandboxes/{id}/pause` | Pause a sandbox [until a `resume`](#pause) |
 | `POST` | `/v1/sandboxes/{id}/resume` | Resume a paused or hibernated sandbox, whoever [paused it](#pause) |
+| `GET` | `/v1/sandboxes/{id}/history` | What ran through exec, see [Exec history](#exec-history). Wakes nothing |
+| `GET` | `/v1/sandboxes/{id}/history/{exec_id}/output` | The end of what one command printed. Wakes nothing |
 | `PUT` | `/v1/sandboxes/{id}/leases/{lease}` | Make or renew a [lease](#leases): the sandbox is not paused for being idle |
 | `DELETE` | `/v1/sandboxes/{id}/leases/{lease}` | End a lease (`204`, also when it has ended) |
 | `POST` | `/v1/sandboxes/{id}/wake` | [Start waking it](#wake) before its first call; answers at once (`202`) |
@@ -485,6 +487,24 @@ Timeout, client disconnect, and `kill` terminate the process group and any child
 
 Processes left behind by a command that exited normally (`server &`) keep running until the sandbox is destroyed. Destroying a VM or container stops everything. On the `local` runtime, stopping or pausing kills each command's process group, but misses processes that moved to another session or group (on macOS: `setsid`, `set -m`, detached spawns; on Linux: daemons whose parents exited) — stop those yourself.
 
+#### Exec history
+
+The node remembers what ran in a sandbox through exec, over REST and MCP, and the end of what it printed. An agent that lost its connection, or its context, can look it up instead of running the command again. Asking for it wakes nothing and is not activity: it works the same on a sandbox that is paused, by whomever, or hibernated.
+
+Every answer of an exec that was accepted has the id of its record in the `X-Safepit-Exec-Id` header. `GET /v1/sandboxes/{id}/history` lists the records, the newest first:
+
+```json
+[{"id": "ex_5f0c…", "shell": "npm test", "cwd": "/workspace", "state": "exited", "exit_code": 1,
+  "started_at": "2026-01-01T12:00:00Z", "duration_ms": 8120, "truncated": true}]
+```
+
+- `cmd`, `shell`, `cwd`, `user` and `background` are those of the request. The environment and the `stdin` are not kept, but the command and its output are: don't put a secret in either. A command above 4 KiB is cut (`cmd_truncated`).
+- `state` is `running`; `exited`, with `exit_code` and, as in the answer of exec, `oom_killed`, `timed_out` and `error`; `background`, with `pid` (`procs` says how the process goes on, and its output is in the sandbox); or `interrupted`, when the answer broke off because the caller or the sandbox went away. An interrupted command may have run, in part or in full.
+- `GET /v1/sandboxes/{id}/history/{exec_id}/output` returns the record with `stdout` and `stderr`: the last 32 KiB of each, or what there is so far of a command that runs. `404` when there is no such record.
+- A sandbox keeps its last 100 commands and 1 MiB of their output. Beyond that the oldest output goes first. `truncated` says that some of the output, or all of it, is not there.
+- Terminals, SSH, tunnels and file calls are not recorded. A fork starts with an empty history, and deleting the sandbox deletes it.
+- The node keeps the history in memory while the sandbox runs, and in an encrypted file while it is hibernated or its node is stopped. A node that crashes loses what came after the last of these. `409` means a node too old to keep a history.
+
 ### Terminal
 
 `GET /v1/sandboxes/{id}/pty` opens a WebSocket connected to an interactive PTY. Authentication uses the normal API key header (single-sandbox MCP tokens are refused). Missing WebSocket headers return `426`, and an older guest-agent returns `501`.
@@ -704,6 +724,7 @@ Registration and heartbeat rules:
 | `DELETE` | `/internal/v1/sandboxes/{id}` | `204` (deletes snapshots too; gateway records `usage_events` row `kind: "egress_bytes"`, `quantity: in+out` when non-zero) |
 | `POST` | `/internal/v1/sandboxes/{id}/expire-idle` | `{"idle_sec"}` → `204` if paused/hibernated and idle that long by node clock; `409` otherwise |
 | `POST` | `/internal/v1/sandboxes/{id}/pause` · `/resume` | `NodeSandbox`; `pause_reason?` is `idle` or `user` |
+| `GET` | `/internal/v1/sandboxes/{id}/history` · `/history/{exec_id}/output` | `[proto.ExecRecord]` · `proto.ExecOutput` |
 | `PUT` · `DELETE` | `/internal/v1/sandboxes/{id}/leases/{lease}` | `{"ttl_sec"}` → `{id, sandbox_id, ttl_sec, expires_at}` · `204` |
 | `POST` | `/internal/v1/sandboxes/{id}/wake-ahead` | `NodeSandbox`. Without `?asked=1`, only a sandbox the node paused for being idle; with it, also a hibernated one. Never one that a client paused. Not activity, and a no-op until a call after an earlier one |
 | `POST` | `/internal/v1/sandboxes/{id}/fork` | `{"new_id", egress?, idle_pause_sec?, idle_delete_sec?}` → child `NodeSandbox` |

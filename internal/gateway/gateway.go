@@ -313,6 +313,8 @@ func (s *Server) routes() {
 	m.Handle("POST /v1/sandboxes/{id}/pause", s.authed(s.idempotent(s.lifecycle("pause"))))
 	m.Handle("POST /v1/sandboxes/{id}/resume", s.authed(s.idempotent(s.lifecycle("resume"))))
 	m.Handle("POST /v1/sandboxes/{id}/wake", s.authed(s.handleWake))
+	m.Handle("GET /v1/sandboxes/{id}/history", s.authed(s.handleExecHistory))
+	m.Handle("GET /v1/sandboxes/{id}/history/{exec}/output", s.authed(s.handleExecOutput))
 	m.Handle("PUT /v1/sandboxes/{id}/leases/{lease}", s.authed(s.handlePutLease))
 	m.Handle("DELETE /v1/sandboxes/{id}/leases/{lease}", s.authed(s.handleDeleteLease))
 	m.Handle("POST /v1/sandboxes/{id}/fork", s.authed(s.idempotent(s.handleFork)))

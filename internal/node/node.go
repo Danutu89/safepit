@@ -152,6 +152,7 @@ type entry struct {
 	shownPausedBy atomic.Value // string; pausedBy for readers without op
 	aheadAt       int64        // when WakeAhead woke it, 0 once it was called; under op
 	leases        leases       // see leases.go
+	history       execHistory  // see exec_history.go
 	copying       bool         // SnapshotForFork has it run for a moment; under op
 	silence       silence
 
@@ -236,6 +237,7 @@ func New(cfg Config) *Node {
 		n.loadHibernated()
 	}
 	n.loadRunning()
+	n.findHistories()
 	return n
 }
 
@@ -1313,6 +1315,7 @@ func (n *Node) destroyLocked(ctx context.Context, e *entry) error {
 	}
 	n.end(e)
 	defer n.free(e)
+	n.dropHistory(e)
 	if n.cfg.Snapshots != nil {
 		if err := n.DeleteSnapshotPrefix(ctx, "sandboxes/"+e.id+"/"); err != nil {
 			n.log.Error("snapshots of a destroyed sandbox are still in the store", "sandbox", e.id, "err", err)
@@ -1358,9 +1361,11 @@ func (n *Node) closeOne(e *entry) error {
 		return nil
 	}
 	if left, err := n.leave(context.Background(), e); left {
+		n.saveHistory(e)
 		return err
 	}
 	if n.leaveRunning(e) {
+		n.saveHistory(e)
 		return nil
 	}
 	return n.destroyLocked(context.Background(), e)
@@ -1575,6 +1580,7 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 			return
 		}
 		e.state.set(proto.StateHibernated)
+		n.saveHistory(e)
 		n.tell(e, proto.EventSandboxStopped, e.pausedBy)
 		if err := n.unkeep(e); err != nil {
 			n.log.Warn("hibernate: the running record is still there", "sandbox", e.id, "err", err)
@@ -1588,6 +1594,7 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 		if err := n.recordHibernation(ctx, e); err != nil {
 			n.log.Warn("a hibernated sandbox has no record", "sandbox", e.id, "err", err)
 		}
+		n.saveHistory(e)
 	case proto.StateError: // see stuck
 		if err := n.destroyLocked(ctx, e); err != nil {
 			n.log.Warn("sandbox still in the runtime", "sandbox", e.id, "err", err)
@@ -1673,6 +1680,8 @@ func (n *Node) Handler() http.Handler {
 		s, err := n.WakeAhead(r.Context(), r.PathValue("id"), r.URL.Query().Get("asked") == "1")
 		n.reply(w, r, s, err)
 	})
+	mux.HandleFunc("GET /internal/v1/sandboxes/{id}/history", n.handleExecHistory)
+	mux.HandleFunc("GET /internal/v1/sandboxes/{id}/history/{exec}/output", n.handleExecOutput)
 	mux.HandleFunc("PUT /internal/v1/sandboxes/{id}/leases/{lease}", n.handlePutLease)
 	mux.HandleFunc("DELETE /internal/v1/sandboxes/{id}/leases/{lease}", n.handleDeleteLease)
 	mux.HandleFunc("POST /internal/v1/sandboxes/{id}/rebuild", func(w http.ResponseWriter, r *http.Request) {
@@ -1819,12 +1828,15 @@ func (n *Node) acquireFor(r *http.Request) (e *entry, req *http.Request, done fu
 }
 
 func (n *Node) serveGuest(w http.ResponseWriter, r *http.Request) {
+	body := execBody(r)
 	e, req, done, err := n.acquireFor(r)
 	if err != nil {
 		n.reply(w, r, nil, err)
 		return
 	}
 	defer done()
+	rec := n.recordExec(e, body)
+	defer rec.finish()
 	path := "/" + r.PathValue("path")
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -1835,9 +1847,15 @@ func (n *Node) serveGuest(w http.ResponseWriter, r *http.Request) {
 			pr.Out.Host = "guest"
 			pr.Out.Header.Del(proto.HeaderNodeToken)
 		},
-		Transport:      e.guestRT,
-		FlushInterval:  -1,
-		ModifyResponse: transport.CheckStatus,
+		Transport:     e.guestRT,
+		FlushInterval: -1,
+		ModifyResponse: func(resp *http.Response) error {
+			if err := transport.CheckStatus(resp); err != nil {
+				return err
+			}
+			rec.answer(resp)
+			return nil
+		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
 			n.unreachable(w, r, e.id, done, err)
 		},
@@ -1917,7 +1935,7 @@ func (n *Node) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
 		writeErr(w, http.StatusBadRequest, badKeep)
 	case errors.Is(err, runtime.ErrNotImplemented):
 		writeErr(w, http.StatusNotImplemented, err)
-	case errors.Is(err, snapshot.ErrNotFound):
+	case errors.Is(err, snapshot.ErrNotFound), errors.Is(err, errNoExec):
 		writeErr(w, http.StatusNotFound, err)
 	case errors.As(err, &pub):
 		writeErr(w, http.StatusInternalServerError, pub)

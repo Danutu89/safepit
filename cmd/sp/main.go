@@ -95,6 +95,10 @@ func main() {
 		err = cmdPause(os.Args[2:])
 	case "resume":
 		err = cmdResume(os.Args[2:])
+	case "history":
+		err = cmdHistory(os.Args[2:])
+	case "output":
+		err = cmdOutput(os.Args[2:])
 	case "webhook":
 		err = cmdWebhook(os.Args[2:])
 	case "rebuild":
@@ -154,6 +158,8 @@ Usage:
   sp create [flags]              create a sandbox (prints its id)
   sp ls [--json | -q]            list your sandboxes
   sp exec [flags] <id> -- <cmd>  run a command in a sandbox (-it: in a terminal)
+  sp history <id> [--json]       list what ran in a sandbox through exec
+  sp output <id> [exec-id]       show what a command of the history printed
   sp shell [flags] <id>          open a shell in a sandbox
   sp desktop [flags] <id>        start the desktop of a sandbox and print its link
   sp tunnel [flags] <id> <port>  connect stdin/stdout to a port of a sandbox (an ssh ProxyCommand)

@@ -19,6 +19,8 @@ Every remote command also accepts `--url URL` to target a different gateway for 
 | `sp create [flags]` | Create a sandbox and print its id |
 | `sp ls [--json \| -q]` | List your sandboxes |
 | `sp exec [flags] <id> -- <cmd...>` | Run a command in a sandbox |
+| `sp history <id> [--json]` | List what ran in a sandbox through exec |
+| `sp output <id> [exec-id]` | Show what a command of the history printed |
 | `sp shell [flags] <id>` | Open an interactive shell in a sandbox |
 | `sp desktop [--stop] <id>` | Start or stop the browser desktop (`desktop` and `t3os` templates) |
 | `sp tunnel [flags] <id> <port>` | Tunnel TCP traffic to a port inside a sandbox |
@@ -298,6 +300,20 @@ Good to know:
 - Closing your terminal sends `SIGHUP` and then kills the process. For long-running background work, use `sp exec` with `nohup … &` or run `tmux` in the sandbox.
 - An open terminal wakes sandboxes that were paused for being idle and keeps them awake (the sandbox's `--timeout` still applies).
 - Requires a local terminal on Linux or macOS and does not accept `--timeout`.
+
+## `sp history` and `sp output`
+
+```sh
+sp history sbogxun5daad4rcird            # what ran, the newest first
+sp output sbogxun5daad4rcird             # what the newest command printed
+sp output sbogxun5daad4rcird ex_5f0c…    # or another one
+```
+
+The server remembers the last 100 commands that ran through `sp exec`, the API, the SDKs and MCP, with the last 32 KiB that each printed to stdout and to stderr. Neither command wakes a paused sandbox.
+
+- `RESULT` is `exit N`, `out of memory`, `timed out`, `failed` (it did not start), `background, pid N`, `running`, or `interrupted` (its caller or the sandbox went away before the end).
+- `sp output` writes stdout to stdout and stderr to stderr, and says on stderr when the output is not complete. It exits `0` whatever the command did.
+- `--json` prints the records as the API has them. What is kept and for how long is in [API.md](API.md#exec-history).
 
 ## `sp desktop`
 
