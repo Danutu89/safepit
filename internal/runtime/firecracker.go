@@ -29,7 +29,7 @@ import (
 
 const (
 	fcGuestCID    = 3
-	fcDefaultDisk = 4096 // MiB
+	fcDefaultDisk = proto.DefaultDiskMiB
 
 	fcAPITimeout     = 10 * time.Second
 	fcPollInterval   = 2 * time.Millisecond
@@ -1120,6 +1120,7 @@ func (f *Firecracker) manifest(in *fcInst, prefix string) *snapshot.Manifest {
 		FirecrackerVersion: in.version(f),
 		VCPUs:              in.spec.VCPUs,
 		MemoryMiB:          in.spec.MemoryMiB,
+		NoTemplate:         in.spec.NoTemplate,
 	}
 }
 

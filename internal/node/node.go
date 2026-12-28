@@ -122,6 +122,12 @@ type Node struct {
 	retellAfter time.Duration
 	openGrace   time.Duration // the constant, but in tests
 
+	// forks is where the snapshots for forks on this node go: cfg.Snapshots, or a
+	// directory of the node's own when that is a bucket.
+	forks     snapshot.SnapshotStore
+	workDir   string        // what the node writes while it imports an image
+	importing chan struct{} // a place for the one import at a time
+
 	stopScript, packPrefix string // see rebuild.go; other ones in tests
 
 	mu      sync.Mutex
@@ -221,6 +227,7 @@ func New(cfg Config) *Node {
 		reaping:    make(chan struct{}, reapParallel),
 		trimming:   make(chan struct{}, trimParallel),
 		stopScript: stopScript,
+		forks:      cfg.Snapshots, importing: make(chan struct{}, 1),
 	}
 	if n.tokenGrace <= 0 {
 		n.tokenGrace = 30 * time.Second
@@ -232,6 +239,7 @@ func New(cfg Config) *Node {
 		n.loadHibernated()
 	}
 	n.loadRunning()
+	n.prepareWork()
 	return n
 }
 
@@ -458,13 +466,18 @@ func (n *Node) newEntryWith(id string, policy *proto.EgressPolicy, proxy *egress
 	e.vmID.Store(id)
 	e.trim.at.Store(time.Now().UnixNano())
 	e.proxy.Logger = n.log
-	e.proxy.RefuseHost = !n.cfg.EgressHostAccess && n.cfg.Runtime.Name() != "local"
-	e.proxy.AllowPrivate = n.cfg.EgressAllowPrivate
+	n.limitProxy(e.proxy)
 	e.guestRT = transport.RoundTripper(func(ctx context.Context) (net.Conn, error) {
 		return n.cfg.Runtime.Dial(ctx, e.vm(), proto.VsockControlPort)
 	})
 	e.guestCli = &guest.Client{Base: "http://guest", HTTP: &http.Client{Transport: e.guestRT}, MaxResponse: 1 << 20}
 	return e
+}
+
+// limitProxy applies the operator's rules about the node and its network.
+func (n *Node) limitProxy(p *egress.Proxy) {
+	p.RefuseHost = !n.cfg.EgressHostAccess && n.cfg.Runtime.Name() != "local"
+	p.AllowPrivate = n.cfg.EgressAllowPrivate
 }
 
 // opTimeout bounds an operation that goes on after its caller went away:
@@ -1041,26 +1054,31 @@ func (n *Node) SnapshotForFork(ctx context.Context, id, newID string) (*proto.No
 	if err != nil {
 		return nil, err
 	}
-	defer e.op.Unlock()
+	release := onceUnlock(e)
+	defer release()
 	if len(e.auth) > 0 {
 		return nil, errForkWithAuth
 	}
-	if err := n.ensureRunning(ctx, e); err != nil {
-		return nil, err
-	}
-	e.touch()
 	prefix := "sandboxes/" + newID + "/fork/"
-	if _, err := n.snapshotFor(ctx, e, prefix); err != nil {
-		return nil, err
-	}
-	return &proto.NodeSnapshotResponse{
+	res := &proto.NodeSnapshotResponse{
 		ManifestPrefix: prefix,
 		Env:            maps.Clone(e.spec.Env),
 		VCPUs:          e.spec.VCPUs,
 		MemoryMiB:      e.spec.MemoryMiB,
 		DiskMiB:        e.spec.DiskMiB,
 		Egress:         clonePolicy(e.policy),
-	}, nil
+	}
+	if _, ok := n.cfg.Runtime.(runtime.Saver); ok {
+		// The source is not held while its files are sent to the store.
+		_, err = n.save(ctx, e, n.cfg.Snapshots, prefix, runtime.SaveOptions{ForFork: true}, release)
+	} else if err = n.ensureRunning(ctx, e); err == nil {
+		e.touch()
+		_, err = n.snapshotFor(ctx, e, prefix)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
 }
 
 func clonePolicy(p *proto.EgressPolicy) *proto.EgressPolicy {
@@ -1088,13 +1106,17 @@ func (n *Node) DeleteSnapshotPrefix(ctx context.Context, prefix string) error {
 	if prefix == "" {
 		return publicError("prefix is required")
 	}
-	infos, err := n.cfg.Snapshots.List(ctx, prefix)
+	return n.deletePrefix(ctx, n.cfg.Snapshots, prefix)
+}
+
+func (n *Node) deletePrefix(ctx context.Context, store snapshot.SnapshotStore, prefix string) error {
+	infos, err := store.List(ctx, prefix)
 	if err != nil {
 		return err
 	}
 	var firstErr error
 	for _, in := range infos {
-		if err := n.cfg.Snapshots.Delete(ctx, in.Key); err != nil {
+		if err := store.Delete(ctx, in.Key); err != nil {
 			n.log.Warn("snapshot cleanup: delete failed", "key", in.Key, "err", err)
 			if firstErr == nil {
 				firstErr = err
@@ -1102,7 +1124,7 @@ func (n *Node) DeleteSnapshotPrefix(ctx context.Context, prefix string) error {
 		}
 	}
 	// Blocks that only the deleted lists named: the next sweep retries.
-	if sw, ok := n.cfg.Snapshots.(snapshot.Sweeper); ok && firstErr == nil {
+	if sw, ok := store.(snapshot.Sweeper); ok && firstErr == nil {
 		if err := sw.Sweep(ctx, prefix); err != nil {
 			n.log.Warn("snapshot cleanup: sweep failed", "prefix", prefix, "err", err)
 		}
@@ -1161,6 +1183,7 @@ func (n *Node) RestoreSnapshot(ctx context.Context, req proto.NodeRestoreRequest
 		MemoryMiB:  req.MemoryMiB,
 		DiskMiB:    req.DiskMiB,
 		EgressAddr: e.egressAddr,
+		NoTemplate: m.NoTemplate,
 	}
 	e.spec = spec
 	if _, err := n.cfg.Runtime.Restore(ctx, spec, n.cfg.Snapshots, m); err != nil {
@@ -1582,6 +1605,7 @@ func (n *Node) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, info)
 	})
 	mux.HandleFunc("GET /internal/v1/held", n.handleHeld)
+	n.snapshotRoutes(mux)
 	mux.HandleFunc("GET /internal/v1/sandboxes", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, n.List())
 	})
@@ -1849,12 +1873,19 @@ type publicError string
 
 func (e publicError) Error() string { return string(e) }
 
+// conflictError is a publicError about what the sandbox is, or the snapshot:
+// trying again changes nothing.
+type conflictError string
+
+func (e conflictError) Error() string { return string(e) }
+
 func (n *Node) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
 	var pub publicError
 	var slow *runtime.StartTimeoutError
 	var noTemplate *runtime.NoTemplateError
 	var gone *goneError
 	var badKeep *keepError
+	var conflict conflictError
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, v)
@@ -1864,6 +1895,8 @@ func (n *Node) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
 		writeErr(w, http.StatusNotFound, err)
 	case errors.Is(err, errRebuilding), errors.Is(err, errNoRebuild):
 		writeErr(w, http.StatusConflict, err)
+	case errors.As(err, &conflict):
+		writeErr(w, http.StatusConflict, conflict)
 	case errors.As(err, &badKeep):
 		writeErr(w, http.StatusBadRequest, badKeep)
 	case errors.Is(err, runtime.ErrNotImplemented):

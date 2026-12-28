@@ -31,6 +31,7 @@ import (
 const (
 	errRebuilding = publicError("the sandbox is being rebuilt: wait until that is over")
 	errNoRebuild  = publicError("the local runtime has no images: there is nothing to rebuild a sandbox from")
+	errNoTemplate = conflictError("the sandbox runs an imported image: a rebuild would put the system of a template in its place")
 )
 
 // keepError is a path that can't be kept.
@@ -167,6 +168,10 @@ func (n *Node) Rebuild(id string, req proto.RebuildRequest) (*proto.NodeSandbox,
 		e.op.Unlock()
 		return nil, publicError("sandbox is " + st)
 	}
+	if e.spec.NoTemplate {
+		e.op.Unlock()
+		return nil, errNoTemplate
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), rebuildTimeout)
 	r := &rebuild{cancel: cancel, done: make(chan struct{}), st: proto.Rebuild{State: proto.RebuildRunning, StartedAt: time.Now()}}
 	e.rebuilds.Store(r)
@@ -225,7 +230,7 @@ func (n *Node) rebuild(ctx context.Context, e *entry, keep []string, r *rebuild)
 	if err != nil {
 		return err
 	}
-	if err := n.roomForAnother(e, size); err != nil {
+	if err := n.roomForAnother("a rebuild", e, size); err != nil {
 		return err
 	}
 	// A node that stops in the middle leaves no VM that the next one adopts:
@@ -260,6 +265,7 @@ func (n *Node) rebuild(ctx context.Context, e *entry, keep []string, r *rebuild)
 		return err
 	}
 	n.replaceBy(e, next)
+	n.log.Info("rebuilt", "sandbox", e.id, "template", e.spec.Template)
 	return nil
 }
 
@@ -268,7 +274,9 @@ func (n *Node) rebuild(ctx context.Context, e *entry, keep []string, r *rebuild)
 const spareDisk = 4 << 30
 
 // diskRoom returns an error unless size more bytes fit on the machine's disk.
-func (n *Node) diskRoom(size int64) error {
+func (n *Node) diskRoom(size int64) error { return n.diskRoomFor("a rebuild", size) }
+
+func (n *Node) diskRoomFor(what string, size int64) error {
 	rt, ok := n.cfg.Runtime.(runtime.Roomer)
 	if !ok {
 		return nil
@@ -278,8 +286,8 @@ func (n *Node) diskRoom(size int64) error {
 		return err
 	}
 	if room.DiskBytes < size+spareDisk {
-		return publicError(fmt.Sprintf("the disk of the server is too full: a rebuild needs %d MiB free, for a second copy of the files, and there are %d MiB",
-			(size+spareDisk)>>20, room.DiskBytes>>20))
+		return publicError(fmt.Sprintf("the disk of the server is too full: %s needs %d MiB free, for a second copy of the files, and there are %d MiB",
+			what, (size+spareDisk)>>20, room.DiskBytes>>20))
 	}
 	return nil
 }
@@ -287,8 +295,8 @@ func (n *Node) diskRoom(size int64) error {
 // roomForAnother returns an error unless e could run twice on this machine, with
 // size bytes of files: its old and new system do for a while, and the kernel
 // may choose the old one when memory runs out.
-func (n *Node) roomForAnother(e *entry, size int64) error {
-	if err := n.diskRoom(size); err != nil {
+func (n *Node) roomForAnother(what string, e *entry, size int64) error {
+	if err := n.diskRoomFor(what, size); err != nil {
 		return err
 	}
 	rt, ok := n.cfg.Runtime.(runtime.Roomer)
@@ -300,8 +308,8 @@ func (n *Node) roomForAnother(e *entry, size int64) error {
 		return err
 	}
 	if need := e.spec.MemoryBytes(); room.MemoryBytes >= 0 && room.MemoryBytes < need {
-		return publicError(fmt.Sprintf("the server has too little free memory: a rebuild needs %d MiB, for a second system beside the old one, and there are %d MiB",
-			need>>20, room.MemoryBytes>>20))
+		return publicError(fmt.Sprintf("the server has too little free memory: %s needs %d MiB, for a second system beside the old one, and there are %d MiB",
+			what, need>>20, room.MemoryBytes>>20))
 	}
 	return nil
 }
@@ -354,7 +362,7 @@ func (n *Node) discard(x *entry) {
 	if err == nil {
 		return
 	}
-	n.log.Error("a rebuild left a sandbox in the runtime", "vm", x.vm(), "err", err)
+	n.log.Error("a rebuild or a restore left a sandbox in the runtime", "vm", x.vm(), "err", err)
 	go func() {
 		for range 10 {
 			time.Sleep(30 * time.Second)
@@ -548,7 +556,6 @@ func (n *Node) replaceBy(e, next *entry) {
 	n.guestTold(e, nil)
 	next.guestRT.CloseIdleConnections()
 	n.discard(old)
-	n.log.Info("rebuilt", "sandbox", e.id, "template", e.spec.Template)
 }
 
 // unlimited is a client for as much output as the guest has.

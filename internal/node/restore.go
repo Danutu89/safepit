@@ -1,0 +1,121 @@
+package node
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+
+	"github.com/Danutu89/safepit/internal/proto"
+	"github.com/Danutu89/safepit/internal/runtime"
+	"github.com/Danutu89/safepit/internal/snapshot"
+)
+
+// RestoreInPlace gives a sandbox the files of a named snapshot, and its memory
+// if it has any. The sandbox keeps its id, environment, egress policy and
+// limits. As for a rebuild, the new system starts beside the old one and only
+// then takes its place: until that moment a failure costs nothing.
+func (n *Node) RestoreInPlace(ctx context.Context, id, snap string) (*proto.NodeSandbox, error) {
+	e, err := n.lock(id)
+	if err != nil {
+		return nil, err
+	}
+	defer e.op.Unlock()
+	st := e.state.get()
+	if st == proto.StateError { // see stuck
+		return nil, publicError("sandbox is " + st)
+	}
+	if len(e.auth) > 0 {
+		return nil, errSaveWithAuth
+	}
+	m, err := n.named(ctx, snap)
+	if err != nil {
+		return nil, err
+	}
+	if err := fits(e.spec, m); err != nil {
+		return nil, err
+	}
+	if err := n.roomForAnother("a restore", e, 0); err != nil {
+		return nil, err
+	}
+	// As for a rebuild: a node that stops in the middle leaves no VM that the
+	// next one adopts.
+	if st != proto.StateHibernated {
+		if err := n.unkeep(e); err != nil {
+			return nil, err
+		}
+	}
+	next, err := n.stageFrom(ctx, e, m)
+	if err == nil {
+		// The record of its hibernation names what it no longer is.
+		if _, err = n.aboutToRun(e); err != nil {
+			n.discard(next)
+		}
+	}
+	if err != nil {
+		if st != proto.StateHibernated {
+			n.keep(e)
+		}
+		return nil, err
+	}
+	e.spec.Template, e.spec.NoTemplate = next.spec.Template, next.spec.NoTemplate
+	n.replaceBy(e, next)
+	hibernated := e.manifest != nil
+	e.manifest, e.leftover, e.dozing = nil, false, false
+	e.state.set(proto.StateRunning)
+	e.touch()
+	n.keep(e)
+	if hibernated {
+		n.cleanupSnapshotPrefix(hibernatePrefix(e.id))
+	}
+	n.log.Info("restored in place", "sandbox", e.id, "snapshot", snap)
+	return n.view(e), nil
+}
+
+// fits refuses a snapshot that a sandbox of this size can't become.
+func fits(spec runtime.Spec, m *snapshot.Manifest) error {
+	type size struct{ vcpus, memory, disk int }
+	of := func(vcpus, memory, disk int) size {
+		return size{cmp.Or(vcpus, proto.DefaultVCPUs), cmp.Or(memory, proto.DefaultMemoryMiB), cmp.Or(disk, proto.DefaultDiskMiB)}
+	}
+	has := of(spec.VCPUs, spec.MemoryMiB, spec.DiskMiB)
+	if m.RootOnly {
+		if m.DiskMiB > has.disk {
+			return conflictError(fmt.Sprintf("the snapshot needs a disk of %d MiB and the sandbox has %d MiB: create a new sandbox from it", m.DiskMiB, has.disk))
+		}
+		return nil
+	}
+	// A manifest leaves out what its sandbox left out.
+	if want := of(m.VCPUs, m.MemoryMiB, m.DiskMiB); m.Runtime != "local" && want != has {
+		return conflictError(fmt.Sprintf("the snapshot has the memory of a sandbox with %d vCPUs, %d MiB and a disk of %d MiB, and this one has %d, %d MiB and %d MiB: create a new sandbox from it",
+			want.vcpus, want.memory, want.disk, has.vcpus, has.memory, has.disk))
+	}
+	return nil
+}
+
+// stageFrom is stage with a snapshot in the place of the template. The new
+// system already has all that is e's.
+func (n *Node) stageFrom(ctx context.Context, e *entry, m *snapshot.Manifest) (*entry, error) {
+	next := n.newEntry(otherVM(e.id, e.vm()), e.policy)
+	next.proxy = e.proxy // its CA, credentials and counters go on
+	if err := n.startProxy(next); err != nil {
+		return nil, err
+	}
+	spec := e.spec
+	spec.ID, spec.Name = next.id, e.id
+	spec.Env, spec.HoldStart = nil, true
+	spec.EgressAddr = next.egressAddr
+	spec.Template, spec.NoTemplate = m.Template, m.NoTemplate
+	next.spec = spec
+	_, err := n.cfg.Runtime.Restore(ctx, spec, n.cfg.Snapshots, m)
+	if err == nil {
+		err = n.introduce(ctx, e, next)
+	}
+	if err == nil && !m.RootOnly {
+		err = n.syncGuest(ctx, next)
+	}
+	if err != nil {
+		n.discard(next)
+		return nil, err
+	}
+	return next, nil
+}

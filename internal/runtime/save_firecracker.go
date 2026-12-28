@@ -61,7 +61,7 @@ func (f *Firecracker) Save(ctx context.Context, id string, store snapshot.Snapsh
 		}
 	}()
 	m := f.manifest(in, prefix)
-	m.Parts, m.RootOnly, m.NoTemplate = map[string]string{}, opt.RootOnly, in.spec.NoTemplate
+	m.Parts, m.RootOnly = map[string]string{}, opt.RootOnly
 	for _, u := range snapshotFiles(l) {
 		if opt.RootOnly && u.part != "rootfs" {
 			continue

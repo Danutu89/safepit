@@ -37,6 +37,7 @@ const HeaderNextCursor = "X-Safepit-Next-Cursor"
 const (
 	DefaultVCPUs     = 1
 	DefaultMemoryMiB = 512
+	DefaultDiskMiB   = 4096
 )
 
 // Sandbox states.
@@ -70,6 +71,9 @@ type CreateSandboxRequest struct {
 	// AgentAuth names the coding agents (claude, codex, opencode, agy) that
 	// start logged in, with the session kept by `sp agent login`.
 	AgentAuth []string `json:"agent_auth,omitempty"`
+	// Snapshot is the id or the name of a snapshot to start from, in the place
+	// of a template.
+	Snapshot string `json:"snapshot,omitempty"`
 }
 
 // Sandbox is what the public API returns for a sandbox.
@@ -133,6 +137,11 @@ type IdleLimits struct {
 // ForkRequest is the body of POST /v1/sandboxes/{id}/fork.
 type ForkRequest struct {
 	Metadata map[string]string `json:"metadata,omitempty"`
+	// Count is how many copies to make, up to MaxForks: all of them or none.
+	// With it the answer is a list.
+	Count int `json:"count,omitempty"`
+	// Elsewhere is ForkElsewhere or empty: only on the node of the source.
+	Elsewhere string `json:"elsewhere,omitempty"`
 }
 
 // EgressPolicy decides what a sandbox may reach and which credentials the

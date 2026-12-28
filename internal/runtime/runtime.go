@@ -145,6 +145,9 @@ type SaveOptions struct {
 	// RootOnly leaves out the memory: a sandbox boots from the files, and may
 	// have another size.
 	RootOnly bool
+	// ForFork: it is restored right away and then deleted. What only SnapshotFiles
+	// needs is left out.
+	ForFork bool
 	// Done is called once the sandbox may run and go away: what is left of the
 	// work does not need it. It is called before Save returns in any case.
 	Done func()

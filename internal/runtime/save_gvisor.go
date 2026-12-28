@@ -52,17 +52,20 @@ func (g *GVisor) Save(ctx context.Context, id string, store snapshot.SnapshotSto
 	}
 	defer os.RemoveAll(dir)
 	upper, ckpt := filepath.Join(dir, "upper"), filepath.Join(dir, "checkpoint")
-	if err := g.capture(ctx, in, upper, ckpt, opt.RootOnly); err != nil {
+	if err := g.capture(ctx, in, upper, ckpt, opt); err != nil {
 		return nil, err
 	}
 
 	// From here on the open files are all it takes: the sandbox may be deleted,
 	// with its directory.
-	layer, err := openRegular(upper)
-	if err != nil {
-		return nil, err
+	withLayer := opt.RootOnly || !opt.ForFork
+	var layer *os.File
+	if withLayer {
+		if layer, err = openRegular(upper); err != nil {
+			return nil, err
+		}
+		defer layer.Close()
 	}
-	defer layer.Close()
 	var parts []*os.File
 	defer func() {
 		for _, fh := range parts {
@@ -92,10 +95,13 @@ func (g *GVisor) Save(ctx context.Context, id string, store snapshot.SnapshotSto
 	m := g.savedManifest(in.spec)
 	m.SandboxID, m.RootOnly = id, opt.RootOnly
 	m.StartedOnFiles = in.onFiles && !opt.RootOnly
-	if _, err := store.Put(ctx, prefix+gvUpperPart, layer); err != nil {
-		return nil, fmt.Errorf("runtime/gvisor: store the files: %w", err)
+	m.Parts = map[string]string{}
+	if withLayer {
+		if _, err := store.Put(ctx, prefix+gvUpperPart, layer); err != nil {
+			return nil, fmt.Errorf("runtime/gvisor: store the files: %w", err)
+		}
+		m.Parts[gvUpperPart] = prefix + gvUpperPart
 	}
-	m.Parts = map[string]string{gvUpperPart: prefix + gvUpperPart}
 	if !opt.RootOnly {
 		if err := addTar(ctx, store, m, prefix, gvCheckpointPart, func(w io.Writer) error { return tarOpenFiles(w, parts) }); err != nil {
 			return nil, err
@@ -111,7 +117,7 @@ func (g *GVisor) savedManifest(spec Spec) *snapshot.Manifest {
 
 // capture writes the files of a running sandbox, and its checkpoint, of one and
 // the same moment.
-func (g *GVisor) capture(ctx context.Context, in *gvInst, upper, ckpt string, rootOnly bool) (err error) {
+func (g *GVisor) capture(ctx context.Context, in *gvInst, upper, ckpt string, opt SaveOptions) (err error) {
 	if err := g.run(ctx, in.args("pause", in.id)...); err != nil {
 		return err
 	}
@@ -120,10 +126,12 @@ func (g *GVisor) capture(ctx context.Context, in *gvInst, upper, ckpt string, ro
 		defer cancel()
 		err = errors.Join(err, g.run(ctx, in.args("resume", in.id)...))
 	}()
-	if err := g.run(ctx, in.args("tar", "rootfs-upper", "--file", upper, in.id)...); err != nil {
-		return err
+	if opt.RootOnly || !opt.ForFork {
+		if err := g.run(ctx, in.args("tar", "rootfs-upper", "--file", upper, in.id)...); err != nil {
+			return err
+		}
 	}
-	if rootOnly {
+	if opt.RootOnly {
 		return nil
 	}
 	if err := os.Mkdir(ckpt, 0o700); err != nil {

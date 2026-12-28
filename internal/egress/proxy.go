@@ -350,6 +350,12 @@ func (p *Proxy) isOwn(ip net.IP) bool {
 	return hasAddr(addrs, ip)
 }
 
+// DialContext makes a connection as for the sandbox, without counting it: for
+// what the node downloads itself, on somebody's word.
+func (p *Proxy) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	return p.dial(ctx, network, addr)
+}
+
 func (p *Proxy) dial(ctx context.Context, network, addr string) (net.Conn, error) {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
