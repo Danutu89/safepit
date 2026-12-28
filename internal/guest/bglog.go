@@ -41,6 +41,10 @@ type bgLog struct {
 	f    *os.File
 	path string
 	seen int64 // its size at the last look
+	// dropped is how many bytes the file has lost at its start, less those of
+	// the mark there: what is at p in it was written at p+dropped. Guarded by
+	// Server.checkingLogs.
+	dropped int64
 }
 
 // watchLog adds the log of a process that was just started.
@@ -104,10 +108,11 @@ func (s *Server) checkLogs() (grew, running bool) {
 			grew = grew || size-l.seen > s.logLimits.size/16
 			if fileUsage(fi) > s.logLimits.size {
 				grew = true
-				if n, err := dropHead(l.f, size, s.logLimits.keep); err != nil {
+				if n, dropped, err := dropHead(l.f, size, s.logLimits.keep); err != nil {
 					s.log.Warn("background process: shorten its log", "log", l.path, "err", err)
 				} else {
 					size = n
+					l.dropped += dropped
 				}
 			}
 			l.seen = size
@@ -156,21 +161,22 @@ func (s *Server) removeLog(l *bgLog) bool {
 }
 
 // dropHead leaves the last keep bytes of the file, from the start of a line,
-// after droppedMark, and returns its new size. Whoever writes to it appends, and
+// after droppedMark, and returns its new size and by how much what stays has moved
+// towards the start. Whoever writes to it appends, and
 // goes on after them: only what is written in the instant between the last read
 // and the cut is lost.
-func dropHead(f *os.File, size, keep int64) (int64, error) {
+func dropHead(f *os.File, size, keep int64) (left, moved int64, err error) {
 	buf := make([]byte, 256<<10)
 	from := max(size-keep, int64(len(droppedMark)))
 	n, err := f.ReadAt(buf, from)
 	if err != nil && err != io.EOF {
-		return 0, err
+		return 0, 0, err
 	}
 	if i := bytes.IndexByte(buf[:n], '\n'); i >= 0 {
 		from += int64(i) + 1
 	}
 	if _, err := f.WriteAt([]byte(droppedMark), 0); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	// The copy goes towards the start, so it never overtakes what it reads.
 	to := int64(len(droppedMark))
@@ -178,16 +184,16 @@ func dropHead(f *os.File, size, keep int64) (int64, error) {
 		n, rerr := f.ReadAt(buf, from+copied)
 		if n > 0 {
 			if _, err := f.WriteAt(buf[:n], to+copied); err != nil {
-				return 0, fmt.Errorf("move the end of the log: %w", err)
+				return 0, 0, fmt.Errorf("move the end of the log: %w", err)
 			}
 			copied += int64(n)
 			size = to + copied
 			continue
 		}
 		if rerr != nil && rerr != io.EOF {
-			return 0, rerr
+			return 0, 0, rerr
 		}
 		break
 	}
-	return size, f.Truncate(size)
+	return size, from - to, f.Truncate(size)
 }

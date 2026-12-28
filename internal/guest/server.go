@@ -210,6 +210,7 @@ func (s *Server) ControlHandler() http.Handler {
 	mux.Handle("POST /v1/import", s.active(http.HandlerFunc(s.handleImport)))
 	mux.Handle("GET /v1/files/list", s.active(http.HandlerFunc(s.handleListFiles)))
 	mux.Handle("GET /v1/procs", s.active(http.HandlerFunc(s.handleListProcs)))
+	mux.Handle("GET /v1/procs/{pid}/log", s.active(http.HandlerFunc(s.handleProcLog)))
 	mux.Handle("POST /v1/procs/{pid}/kill", s.active(http.HandlerFunc(s.handleKillProc)))
 	return outer
 }

@@ -44,11 +44,13 @@ func cmdExec(args []string) (int, error) {
 	var tty, both bool
 	fs.BoolVar(&tty, "t", false, "run the command in a terminal, connected to this one")
 	fs.BoolVar(&both, "it", false, "the same as -t")
+	background := fs.Bool("background", false, "start the command, print its number and return: sp jobs shows, follows and ends it")
 	shell := fs.String("shell", "", "run a shell command string with /bin/sh -c")
 	fs.Usage = func() {
 		fmt.Fprintln(cliErr, "usage: sp exec [flags] <id> -- <cmd...>")
 		fmt.Fprintln(cliErr, "       sp exec [flags] --shell 'string' <id>")
 		fmt.Fprintln(cliErr, "       sp exec -it [flags] <id> -- <cmd...>")
+		fmt.Fprintln(cliErr, "       sp exec --background [flags] <id> -- <cmd...>")
 		fmt.Fprintln(cliErr, "Streams stdout/stderr over SSE and exits with the command's exit code.")
 		cliPrintDefaults(fs)
 	}
@@ -93,6 +95,9 @@ func cmdExec(args []string) (int, error) {
 	if len(env) > 0 {
 		req.Env = env
 	}
+	if *background && (tty || both || *timeout > 0) {
+		return 1, errors.New("--background goes with neither a terminal nor --timeout")
+	}
 	if tty || both {
 		if *timeout > 0 {
 			return 1, errors.New("--timeout does not apply to a terminal: leave out one of -t and --timeout")
@@ -118,6 +123,9 @@ func cmdExec(args []string) (int, error) {
 	}
 	ctx, cancel := execSignalContext()
 	defer cancel()
+	if *background {
+		return startJob(ctx, base, c, id, req)
+	}
 	errorShown := false
 	var writeErr error
 	write := func(w io.Writer, s string) {

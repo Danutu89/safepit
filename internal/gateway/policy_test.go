@@ -207,7 +207,7 @@ func TestRestrictedKeySeesOnlyItsSandboxes(t *testing.T) {
 	for _, id := range []string{admin, one} {
 		for _, req := range [][2]string{
 			{"GET", ""}, {"DELETE", ""}, {"POST", "/pause"}, {"POST", "/resume"}, {"POST", "/fork"},
-			{"POST", "/rebuild"}, {"PATCH", ""}, {"GET", "/egress"}, {"PUT", "/egress"}, {"PATCH", "/egress"}, {"GET", "/preview/80"},
+			{"POST", "/rebuild"}, {"PATCH", ""}, {"GET", "/procs/1/log"}, {"GET", "/egress"}, {"PUT", "/egress"}, {"PATCH", "/egress"}, {"GET", "/preview/80"},
 			{"POST", "/exec"}, {"GET", "/status"}, {"GET", "/files?path=/a"}, {"PUT", "/files?path=/a"},
 			{"DELETE", "/files?path=/a"}, {"GET", "/files/list"}, {"GET", "/procs"}, {"POST", "/procs/1/kill"},
 		} {

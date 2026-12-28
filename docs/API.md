@@ -406,6 +406,7 @@ Set `"background": true` to launch a detached process group and return immediate
 | Method | Path | What it returns |
 | --- | --- | --- |
 | `GET` | `/v1/sandboxes/{id}/procs` | `[{"pid", "cmd", "started_at", "running", "exit_code"}]` |
+| `GET` | `/v1/sandboxes/{id}/procs/{pid}/log?offset=0` | The output of a background process from that byte on, at most 1 MiB of it. The header `X-Safepit-Log-Offset` says where the part starts, and `X-Safepit-Log-End` where the log ends now: read on from the offset plus the length of the part. Offsets stay right when the start of a log was dropped. `404` when there is no log |
 | `POST` | `/v1/sandboxes/{id}/procs/{pid}/kill` | Sends `SIGKILL` to the process group and descendant sessions (`su user -c …`, `server &`). Returns `200` with the process (`running` may briefly still be `true`), `404` if not tracked, or `400` if `{pid}` is not decimal |
 | `GET` | `/v1/sandboxes/{id}/status` | `{"in_flight", "background", "uptime_ms", "last_activity", "version"}` |
 
@@ -689,6 +690,7 @@ HTTP/1.1 over vsock (production) or a Unix socket (dev), with no auth because th
 | `GET` | `/v1/files/list?path=` | Directory listing |
 | `GET` | `/v1/procs` | List background processes |
 | `POST` | `/v1/procs/{pid}/kill` | Kill a background process |
+| `GET` | `/v1/procs/{pid}/log?offset=` | Same as the public log route |
 | `POST` | `/v1/import` | Unpacks the tar in the body over the sandbox's files, with owners and attributes (`204`; `422` with what `tar` said). For rebuilds |
 | `PUT` | `/v1/env` | `{"env": {"K": "V"}}` merges vars into later child commands (`204`; `400` on invalid keys/NUL). Pushed after create (with `SAFEPIT_SANDBOX_ID`) and best-effort after restore/fork |
 | `PUT` | `/v1/ca` | Installs the egress proxy CA PEM at `/etc/safepit/ca.pem` and into the system trust store |

@@ -31,6 +31,7 @@ Remote commands read `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPI
 - `sp create [--template NAME] [--timeout D] [-e K=V]... [--env-file PATH]... [--secret NAMES]... [--agent-auth NAMES]... [--allow HOSTS] [--preset NAME] [--vcpus N] [--memory SIZE] [--disk SIZE] [--metadata K=V]... [--json]`
 - `sp ls [--json | -q]`
 - `sp exec [-it] [-i] [--user U] [--cwd DIR] [-e K=V]... [--timeout D] <id> -- <cmd...>` (or `--shell 'cmd' <id>`)
+- `sp exec --background <id> -- <cmd...>` — prints the number of a job. `sp jobs ls [--json] <id> | logs [-f] <id> [job] | wait <id> [job] | kill <id> <job>`; `wait` exits with the job's exit code.
 - `sp shell [--user U] [--cwd DIR] [-e K=V]... <id>` — interactive PTY.
 - `sp desktop [--stop] <id>` — start or stop XFCE + noVNC on `desktop` template (port 6080, user `dev`) and print the token-gated preview URL.
 - `sp tunnel [--ssh] [--identity KEY] [--listen ADDR] <id>[.safepit] <port>` — authenticated TCP tunnel to `127.0.0.1:<port>` inside the sandbox over gateway WebSocket, on stdin/stdout (`ProxyCommand`) or loopback `--listen` (`--listen 127.0.0.1:8022`). Wakes paused/hibernated sandboxes and keeps them awake; closes within 30 s if the key is revoked. `--ssh` runs `dev-ssh start` first (`coding-agent`, `desktop` and `navi`).
@@ -58,7 +59,7 @@ Stateless Streamable HTTP (protocol `2026-07-28`, backward-compatible with `2025
 All routes require `Authorization: Bearer <api-key>` (except `GET /healthz`):
 
 - Sandboxes: `POST/GET /v1/sandboxes`, `GET/PATCH/DELETE /v1/sandboxes/{id}` (`PATCH`: `vcpus`, `memory_mib`, `disk_mib`, `restart`), `POST /v1/sandboxes/{id}/{pause|resume|fork}`, `GET/PUT/PATCH /v1/sandboxes/{id}/egress`, `GET /v1/sandboxes/{id}/preview/{port}`, `POST /v1/sandboxes/{id}/mcp-token`
-- Execution and terminal: `POST /v1/sandboxes/{id}/exec` (JSON or `Accept: text/event-stream` SSE), `GET /v1/sandboxes/{id}/pty` (WebSocket), `GET /v1/sandboxes/{id}/tunnel/{port}` (WebSocket TCP tunnel, half-close per direction), `GET /v1/sandboxes/{id}/status`, `GET /v1/sandboxes/{id}/procs`, `POST /v1/sandboxes/{id}/procs/{pid}/kill`
+- Execution and terminal: `POST /v1/sandboxes/{id}/exec` (JSON or `Accept: text/event-stream` SSE), `GET /v1/sandboxes/{id}/pty` (WebSocket), `GET /v1/sandboxes/{id}/tunnel/{port}` (WebSocket TCP tunnel, half-close per direction), `GET /v1/sandboxes/{id}/status`, `GET /v1/sandboxes/{id}/procs`, `GET /v1/sandboxes/{id}/procs/{pid}/log?offset=N`, `POST /v1/sandboxes/{id}/procs/{pid}/kill`
 - Files: `GET/PUT/DELETE /v1/sandboxes/{id}/files`, `GET /v1/sandboxes/{id}/files/list`
 - Metadata: `GET /v1/secrets` (names/bindings only, never values), `GET /v1/auth-profiles`, `PUT/DELETE /v1/auth-profiles/{agent}`, `POST /v1/auth-profiles/{agent}/{login-sandbox|commit}`
 - Previews: `<port>-<id>.safepit.<domain>` (HTTP + WebSocket; `preview_auth: "token"` gates access with HMAC `?safepit_token=`)

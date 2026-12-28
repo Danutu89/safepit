@@ -44,7 +44,7 @@ func TestUsageHidesEnvironment(t *testing.T) {
 	}
 	for _, cmd := range []string{
 		"server", "join", "run", "doctor", "login", "create", "ls", "exec", "cp", "rm",
-		"resize",
+		"resize", "jobs ls", "jobs logs", "jobs wait", "jobs kill",
 		"firewall get", "firewall set",
 		"key create", "key ls", "key set", "key revoke",
 		"secret set", "secret ls", "secret rm",

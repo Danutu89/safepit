@@ -26,6 +26,7 @@ Every remote command also accepts `--url URL` to target a different gateway for 
 | `sp agent login \| ls \| logout` | Manage coding agent subscription logins |
 | `sp cp [-r] <src> <dst>` | Copy files or directories to or from a sandbox |
 | `sp firewall get \| set <id>` | View or change which sites a running sandbox can reach |
+| `sp jobs ls \| logs \| wait \| kill <id>` | Follow and end what `sp exec --background` started |
 | `sp resize [flags] <id>` | Change the CPUs, memory or disk of a sandbox, keeping its files |
 | `sp rm <id>...` | Delete one or more sandboxes |
 | `sp run [flags] -- <cmd...>` | Run a command in a throwaway local sandbox |
@@ -262,6 +263,7 @@ Put all flags before `<id>`:
 | `--timeout D` | `10m` (server default) | Stop the command after this duration (not allowed with `-t` or `-it`) |
 | `-i` | off | Send piped stdin to the command |
 | `-t`, `-it` | off | Run interactively in your terminal |
+| `--background` | off | Start the command, print its number and return: see [`sp jobs`](#sp-jobs) |
 
 ### Piped input (`-i`)
 
@@ -295,9 +297,34 @@ sp exec -it sbogxun5daad4rcird -- claude
 Good to know:
 
 - Forwards all keys including Ctrl-C, window resizes, and `TERM`. Stdout and stderr share one terminal stream, and exit code is the program's exit code or `128 + signal`.
-- Closing your terminal sends `SIGHUP` and then kills the process. For long-running background work, use `sp exec` with `nohup … &` or run `tmux` in the sandbox.
+- Closing your terminal sends `SIGHUP` and then kills the process. For long-running background work, use [`sp exec --background`](#sp-jobs) or run `tmux` in the sandbox.
 - An open terminal wakes paused or hibernated sandboxes and keeps them awake (the sandbox's `--timeout` still applies).
 - Requires a local terminal on Linux or macOS and does not accept `--timeout`.
+
+## `sp jobs`
+
+Follows and ends commands that run in the background of a sandbox, such as a dev server.
+
+```sh
+$ JOB=$(sp exec --background --cwd /workspace/shop sbogxun5daad4rcird -- npm run dev)
+$ sp jobs ls sbogxun5daad4rcird
+JOB   STATE    STARTED  COMMAND
+4242  running  5s ago   npm run dev
+$ sp jobs logs -f sbogxun5daad4rcird "$JOB"
+```
+
+| Command | What it does |
+| --- | --- |
+| `sp jobs ls [--json] <id>` | List the jobs, also those that ended, with their exit codes |
+| `sp jobs logs [-f] <id> [job]` | Print what a job wrote, or the job that was started last; `-f` goes on until it ends |
+| `sp jobs wait <id> [job]` | Wait until a job ends and exit with its exit code. Without a job: all that run, and the first exit code that isn't `0` |
+| `sp jobs kill <id> <job>` | Kill a job with all that it started |
+
+Good to know:
+
+- The number of a job is its PID in the sandbox. A killed job exits `137`.
+- A log keeps the last 4 to 8 MiB, and only the last 16 jobs that ended keep theirs.
+- A sandbox with a job that runs is not paused for being idle. Its `--timeout` still applies.
 
 ## `sp desktop`
 

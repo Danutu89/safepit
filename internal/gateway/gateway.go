@@ -314,15 +314,8 @@ func (s *Server) routes() {
 	m.Handle("DELETE /v1/sandboxes/{id}/files", s.authed(s.guest("/v1/files")))
 	m.Handle("GET /v1/sandboxes/{id}/files/list", s.authed(s.guest("/v1/files/list")))
 	m.Handle("GET /v1/sandboxes/{id}/procs", s.authed(s.guest("/v1/procs")))
-	m.Handle("POST /v1/sandboxes/{id}/procs/{pid}/kill", s.authed(func(w http.ResponseWriter, r *http.Request) {
-		// PathValue is decoded: only a number may enter the node's path.
-		pid, err := strconv.ParseUint(r.PathValue("pid"), 10, 31)
-		if err != nil {
-			s.writeErr(w, r, &apiError{code: http.StatusBadRequest, msg: "bad pid"})
-			return
-		}
-		s.guest("/v1/procs/"+strconv.FormatUint(pid, 10)+"/kill")(w, r)
-	}))
+	m.Handle("POST /v1/sandboxes/{id}/procs/{pid}/kill", s.authed(s.guestProc("/kill")))
+	m.Handle("GET /v1/sandboxes/{id}/procs/{pid}/log", s.authed(s.guestProc("/log")))
 
 	// MCP (Streamable HTTP, JSON responses).
 	m.Handle("POST /mcp", s.mcpRoute(false, s.handleGlobalMCP))
@@ -722,6 +715,19 @@ func (s *Server) guest(guestPath string) http.HandlerFunc {
 			s.usage(r.Context(), sb, "exec")
 		}
 		s.proxyToNode(w, r, nc, "/internal/v1/sandboxes/"+sb.ID+"/guest"+guestPath, nil)
+	}
+}
+
+// guestProc is guest for what is under /v1/procs/{pid}.
+func (s *Server) guestProc(what string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		// PathValue is decoded: only a number may enter the node's path.
+		pid, err := strconv.ParseUint(r.PathValue("pid"), 10, 31)
+		if err != nil {
+			s.writeErr(w, r, &apiError{code: http.StatusBadRequest, msg: "bad pid"})
+			return
+		}
+		s.guest("/v1/procs/"+strconv.FormatUint(pid, 10)+what)(w, r)
 	}
 }
 
