@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -237,6 +238,26 @@ func (r *bindRuntime) spec(id string) runtime.Spec {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.specs[id]
+}
+
+func (r *bindRuntime) root(id string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if g := r.guests[id]; g != nil {
+		return filepath.Join(g.dir, "root")
+	}
+	return ""
+}
+
+func (r *bindRuntime) ids() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var ids []string
+	for id := range r.guests {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return ids
 }
 
 var _ runtime.Runtime = (*bindRuntime)(nil)
