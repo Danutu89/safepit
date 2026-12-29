@@ -10,7 +10,8 @@ from test_client import body_json, sandbox_response
 def renamed(req: RecordedRequest) -> FakeResponse:
     sent = body_json(req)
     end = "2026-01-02T03:04:05Z" if sent.get("timeout_sec") else None
-    return sandbox_response({"name": sent.get("name", ""), "expires_at": end}, status=201 if req.method == "POST" else 200)
+    status = 201 if req.method == "POST" else 200
+    return sandbox_response({"name": sent.get("name", ""), "expires_at": end}, status=status)
 
 
 def test_update_changes_name_and_end(fake_server: FakeHTTPServer) -> None:
