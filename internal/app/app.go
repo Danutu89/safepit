@@ -35,6 +35,11 @@ import (
 type Config struct {
 	Role   string // all | gateway | node
 	Listen string // gateway (or direct-mode node) listen address, e.g. ":8080"
+	// AdminListen is where the admin API is served, with the TLS of the
+	// gateway; "" = nowhere.
+	AdminListen string
+	// LoginURL is where people log in to get an API key (gateway.Config).
+	LoginURL string
 	// PublicURL is how clients reach the gateway; defaults to the listen address.
 	PublicURL string
 	// DataDir holds state.json, snapshots and sandboxes. "" = temp, nothing kept.
@@ -50,6 +55,9 @@ type Config struct {
 	// HistoryRetention is how long usage events and the rows of destroyed
 	// sandboxes are kept (0 = for ever); at least minHistoryRetention.
 	HistoryRetention time.Duration
+	// EventRetention is how long the events of the admin API are kept (0 = 30
+	// days); at least minHistoryRetention.
+	EventRetention time.Duration
 	// TunnelKeyCheck is how often an open TCP tunnel checks its API key
 	// (default 30s).
 	TunnelKeyCheck time.Duration
@@ -66,6 +74,10 @@ type Config struct {
 	// HA runs the gateway as one of several replicas sharing the SQL store
 	// (shared leases, rate limits, quotas and node routing via relay sockets).
 	HA bool
+	// RelayListen is the host:port on which this replica takes the requests of
+	// replicas on other hosts, over TLS, instead of on a Unix socket in DataDir
+	// ("" = the socket). RelayAdvertise is where they reach it, if elsewhere.
+	RelayListen, RelayAdvertise string
 	// ReusePort sets SO_REUSEPORT on the gateway listener so several gateway
 	// processes can bind the same --listen port (linux/darwin only).
 	ReusePort bool
@@ -114,6 +126,11 @@ type Config struct {
 	// next creates (Firecracker; 0 is none), and ReadyVMsMemory how many MiB
 	// they may hold together (0 is runtime.DefaultReadyMemoryMiB).
 	ReadyVMs, ReadyVMsMemory int
+	// TemplateSnapshotsTrust is a PEM file of public keys: a node takes template
+	// snapshots that one of them signed from its S3 snapshot store.
+	// TemplateSnapshotsSign is one of a private key: the node publishes there what
+	// it makes, signed with it. Empty is off.
+	TemplateSnapshotsTrust, TemplateSnapshotsSign string
 	// EgressAllowPrivate opens private addresses to the sandboxes of this
 	// process's node whose policy leaves block_private out.
 	EgressAllowPrivate bool
@@ -135,7 +152,8 @@ type Config struct {
 	Logger        *slog.Logger
 
 	// gatewayDial connects the in-process node to its gateway (role all).
-	gatewayDial func(context.Context) (net.Conn, error)
+	gatewayDial   func(context.Context) (net.Conn, error)
+	templateShare *runtime.TemplateShare
 }
 
 // App is a running process.
@@ -151,12 +169,15 @@ type App struct {
 	APIKeysRevoked bool
 	// JoinToken is what other nodes use with `sp join`.
 	JoinToken string
+	// AdminURL is where the admin API is, "" without one.
+	AdminURL string
 
 	Gateway *gateway.Server
 	Node    *node.Node
 	Store   store.Store
 
 	srv         *http.Server
+	srvAdmin    *http.Server // --admin-listen
 	srv80       *http.Server // acme mode: HTTP-01 + redirect to https
 	cancel      context.CancelFunc
 	tmp         string
@@ -178,8 +199,20 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 	if cfg.HA && cfg.Role == "node" {
 		return nil, errors.New("ha: --ha applies to the gateway role (gateway or all), not node")
 	}
+	if err := checkRelay(&cfg); err != nil {
+		return nil, err
+	}
 	if cfg.PreviewDNS != "" && cfg.Role == "node" {
 		return nil, errors.New("--preview-dns applies to the gateway role (gateway or all), not node")
+	}
+	if cfg.AdminListen != "" && cfg.Role == "node" {
+		return nil, errors.New("--admin-listen applies to the gateway role (gateway or all), not node")
+	}
+	if cfg.LoginURL != "" && cfg.Role == "node" {
+		return nil, errors.New("--login-url applies to the gateway role (gateway or all), not node")
+	}
+	if err := gateway.CheckLoginURL(cfg.LoginURL); err != nil {
+		return nil, err
 	}
 	if err := gateway.CheckRateLimit(cfg.RateLimit, cfg.RateBurst); err != nil {
 		return nil, err
@@ -190,6 +223,11 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 	if err := checkReadyVMs(&cfg); err != nil {
 		return nil, err
 	}
+	share, err := templateShare(&cfg)
+	if err != nil {
+		return nil, err
+	}
+	cfg.templateShare = share
 	a := &App{}
 	ctx, a.cancel = context.WithCancel(ctx)
 	if cfg.DataDir == "" {
@@ -199,7 +237,6 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 		}
 		a.tmp, cfg.DataDir = d, d
 	}
-	var err error
 	switch cfg.Role {
 	case "all":
 		err = a.startGateway(ctx, &cfg)
@@ -235,6 +272,17 @@ func (a *App) firstAPIKey(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if leases, ok := a.Store.(store.LeaseStore); ok && len(keys) == 0 {
+		// Replicas that start together take turns, and look again in theirs.
+		done, err := firstKeyTurn(ctx, leases)
+		if err != nil {
+			return err
+		}
+		defer done()
+		if keys, err = a.Store.ListAPIKeys(ctx); err != nil {
+			return err
+		}
+	}
 	if len(keys) == 0 {
 		a.APIKey, err = a.Gateway.CreateAPIKey(ctx, "dev", "dev key")
 		return err
@@ -242,6 +290,27 @@ func (a *App) firstAPIKey(ctx context.Context) error {
 	a.ExistingAPIKey = true
 	a.APIKeysRevoked = !slices.ContainsFunc(keys, func(k store.APIKey) bool { return k.RevokedAt == nil && k.SandboxID == "" })
 	return nil
+}
+
+// firstKeyTurn waits until no other replica makes the first API key. One that
+// died meanwhile holds the others up for as long as its lease lasts.
+func firstKeyTurn(ctx context.Context, leases store.LeaseStore) (done func(), err error) {
+	const name, ttl = "first-api-key", 15 * time.Second
+	holder := rand.Text()
+	for {
+		got, err := leases.AcquireLease(ctx, name, holder, ttl, time.Now())
+		if err != nil {
+			return nil, err
+		}
+		if got {
+			return func() { _ = leases.ReleaseLease(context.WithoutCancel(ctx), name, holder) }, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 // openStore resolves Config.Store. A SQLite database without data imports a legacy
@@ -425,8 +494,10 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 	if cfg.HA {
 		var err error
 		replicaID = randomHex("r", 6)
-		if relaySocket, err = relaySocketPath(cfg.DataDir, replicaID); err != nil {
-			return err
+		if cfg.RelayListen == "" {
+			if relaySocket, err = relaySocketPath(cfg.DataDir, replicaID); err != nil {
+				return err
+			}
 		}
 	}
 	// The names browsers send are compared with the domain as they are.
@@ -486,8 +557,22 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 			return fmt.Errorf("tls acme: http listener: %w", err)
 		}
 	}
+	var lnAdmin net.Listener
+	if cfg.AdminListen != "" {
+		if lnAdmin, err = listenTCP(cfg.AdminListen, cfg.ReusePort); err != nil {
+			ln.Close()
+			if ln80 != nil {
+				ln80.Close()
+			}
+			st.Close()
+			return fmt.Errorf("admin API: %w", err)
+		}
+	}
 	closeLn := func() {
 		ln.Close()
+		if lnAdmin != nil {
+			lnAdmin.Close()
+		}
 		if ln80 != nil {
 			ln80.Close()
 		}
@@ -530,6 +615,8 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 		PreviewSecret:        secret,
 		ReaperInterval:       cfg.ReaperInterval,
 		HistoryRetention:     cfg.HistoryRetention,
+		EventRetention:       cfg.EventRetention,
+		LoginURL:             cfg.LoginURL,
 		TunnelKeyCheck:       cfg.TunnelKeyCheck,
 		RateLimit:            cfg.RateLimit,
 		RateBurst:            cfg.RateBurst,
@@ -546,7 +633,8 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 			st.Close()
 			return errors.New("ha: --ha requires a shared SQL store (sqlite:<path> or postgres://…)")
 		}
-		if _, ok := st.(store.ReplicaStore); !ok {
+		replicas, ok := st.(store.ReplicaStore)
+		if !ok {
 			closeLn()
 			st.Close()
 			return errors.New("ha: store does not support replicas (use sqlite or postgres)")
@@ -568,6 +656,13 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 			return errors.New("ha: store does not support settings (use sqlite or postgres)")
 		}
 		csec := policyKey
+		if cfg.RelayListen != "" {
+			if err := checkSharedSecret(ctx, replicas, settings, csec); err != nil {
+				closeLn()
+				st.Close()
+				return err
+			}
+		}
 		jt, err := resolveHAJoinToken(ctx, st, settings, csec, cfg.JoinToken, cfg.JoinTokenTTL)
 		if err != nil {
 			closeLn()
@@ -576,7 +671,12 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 		}
 		a.JoinToken = jt.AppToken
 		joinTokenStatic = jt.GatewayToken
-		relayLn, err := listenRelay(relaySocket)
+		var relayLn net.Listener
+		if cfg.RelayListen != "" {
+			relayLn, gcfg.RelayAdvertise, err = listenNetworkRelay(ctx, cfg)
+		} else {
+			relayLn, err = listenRelay(relaySocket)
+		}
 		if err != nil {
 			closeLn()
 			st.Close()
@@ -616,6 +716,19 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 		a.srv80 = &http.Server{Handler: bundle.httpHandler, ReadHeaderTimeout: 15 * time.Second, IdleTimeout: idleTimeout}
 		go a.srv80.Serve(ln80)
 	}
+	if lnAdmin != nil {
+		a.AdminURL = scheme + "://" + loopbackAddr(lnAdmin.Addr().String())
+		a.srvAdmin = &http.Server{Handler: a.Gateway.AdminHandler(), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: idleTimeout}
+		if bundle != nil {
+			a.srvAdmin.TLSConfig = bundle.config.Clone()
+			go a.srvAdmin.ServeTLS(lnAdmin, "", "")
+		} else {
+			if ip := net.ParseIP(hostOf(lnAdmin.Addr().String())); ip == nil || !ip.IsLoopback() {
+				cfg.Logger.Warn("the admin API is served without TLS: whoever can read this network gets the admin token", "addr", lnAdmin.Addr().String())
+			}
+			go a.srvAdmin.Serve(lnAdmin)
+		}
+	}
 	a.local = newLocalListener()
 	go a.srv.Serve(a.local)
 	if bundle != nil {
@@ -641,12 +754,15 @@ func (a *App) startNode(ctx context.Context, cfg *Config) error {
 	rt, err := runtime.Open(cfg.Runtime, cfg.DataDir, runtime.Options{NoJailer: cfg.NoJailer, BootTimeout: cfg.BootTimeout,
 		NoTemplateSnapshots: cfg.NoTemplateSnapshots, NoFreePageReporting: cfg.NoFreePageReporting,
 		OneCPUPerVM: cfg.OneCPUPerVM, Restores: cfg.RestoreConcurrency, KeepRunning: a.tmp == "",
-		ReadyVMs: cfg.ReadyVMs, ReadyMemoryMiB: cfg.ReadyVMsMemory})
+		ReadyVMs: cfg.ReadyVMs, ReadyMemoryMiB: cfg.ReadyVMsMemory, Share: cfg.templateShare})
 	if err != nil {
 		return err
 	}
 	if cfg.ReadyVMs > 0 && rt.Name() != "firecracker" {
 		cfg.Logger.Warn("--ready-vms does nothing here: only Firecracker has ready VMs", "runtime", rt.Name())
+	}
+	if cfg.templateShare != nil && rt.Name() != "firecracker" {
+		cfg.Logger.Warn("--template-snapshots-trust and --template-snapshots-sign do nothing here: only Firecracker has template snapshots", "runtime", rt.Name())
 	}
 	if fc, ok := rt.(*runtime.Firecracker); ok && fc.Jailer == "" {
 		cfg.Logger.Warn("Firecracker runs WITHOUT its jailer (--no-jailer): a guest that breaks out of its VM " +
@@ -709,8 +825,11 @@ func (a *App) Shutdown(ctx context.Context) error {
 	if a.srv != nil {
 		err = a.srv.Shutdown(ctx)
 	}
-	if a.srv80 != nil {
-		if e := a.srv80.Shutdown(ctx); err == nil {
+	for _, srv := range []*http.Server{a.srv80, a.srvAdmin} {
+		if srv == nil {
+			continue
+		}
+		if e := srv.Shutdown(ctx); err == nil {
 			err = e
 		}
 	}
@@ -731,6 +850,9 @@ func (a *App) Close() error {
 		}
 		if a.srv80 != nil {
 			a.srv80.Close()
+		}
+		if a.srvAdmin != nil {
+			a.srvAdmin.Close()
 		}
 		if a.Gateway != nil {
 			a.Gateway.Close()
@@ -760,6 +882,11 @@ func (a *App) Close() error {
 		}
 	})
 	return nil
+}
+
+func hostOf(addr string) string {
+	host, _, _ := net.SplitHostPort(addr)
+	return host
 }
 
 func loopbackAddr(addr string) string {

@@ -133,7 +133,10 @@ func (s *Server) newSnapshot(ctx context.Context, c caller, sn store.Snapshot) e
 	if err := checkSnapshotName(sn.Name); err != nil {
 		return err
 	}
-	err := s.cfg.Store.CreateSnapshot(ctx, sn, maxSnapshotsPerOwner)
+	sn.CreatedAt = time.Now().UTC()
+	sn.UpdatedAt = sn.CreatedAt
+	made := s.snapshotEvent(ctx, proto.EventSnapshotCreated)
+	err := s.cfg.Store.CreateSnapshot(ctx, sn, maxSnapshotsPerOwner, made.make(sn))
 	if errors.Is(err, store.ErrConflict) {
 		old, ferr := s.findSnapshot(ctx, c, sn.Name)
 		if ferr != nil || old.State != proto.SnapshotError {
@@ -142,9 +145,12 @@ func (s *Server) newSnapshot(ctx context.Context, c caller, sn store.Snapshot) e
 		if err := s.removeSnapshot(ctx, old); err != nil {
 			return err
 		}
-		err = s.cfg.Store.CreateSnapshot(ctx, sn, maxSnapshotsPerOwner)
+		err = s.cfg.Store.CreateSnapshot(ctx, sn, maxSnapshotsPerOwner, made.make(sn))
 	}
-	switch {
+	if err == nil {
+		made.tell(ctx)
+	}
+	switch err = ownerErr(err); {
 	case errors.Is(err, store.ErrConflict):
 		return &apiError{code: http.StatusConflict, msg: "there is a snapshot named " + sn.Name + " already"}
 	case errors.Is(err, store.ErrTooManySnapshots):
@@ -159,6 +165,9 @@ func (s *Server) saveSnapshot(ctx context.Context, c caller, sb store.Sandbox, n
 	if sb.AgentAuth != "" {
 		return store.Snapshot{}, &apiError{code: http.StatusConflict, msg: "a sandbox with agent_auth can't be saved: the snapshot could have its session"}
 	}
+	if err := refuseWhileRun(sb); err != nil {
+		return store.Snapshot{}, err
+	}
 	sn := store.Snapshot{
 		ID: newID("snap"), OwnerID: c.owner, Name: req.Name, APIKeyID: c.keyID, NodeID: sb.NodeID, Runtime: sb.Runtime,
 		TemplateID: sb.TemplateID, RootOnly: req.RootOnly, SourceID: sb.ID, State: proto.SnapshotCreating,
@@ -171,7 +180,7 @@ func (s *Server) saveSnapshot(ctx context.Context, c caller, sb store.Sandbox, n
 	var got proto.NodeSnapshot
 	err := nc.do(ctx, http.MethodPost, "/internal/v1/sandboxes/"+sb.ID+"/save", proto.NodeSaveRequest{SnapshotID: sn.ID, RootOnly: req.RootOnly}, &got)
 	if err != nil {
-		s.discardSnapshot(sn, err)
+		s.discardSnapshot(ctx, sn, err)
 		return store.Snapshot{}, tooOld(nc, err, "save snapshots")
 	}
 	sn, err = s.finishSnapshot(ctx, sn, got, sb.TemplateID)
@@ -186,21 +195,46 @@ func (s *Server) saveSnapshot(ctx context.Context, c caller, sb store.Sandbox, n
 type snapshotConfig struct {
 	Env    map[string]string `json:"env,omitempty"`    // of the image
 	Digest string            `json:"digest,omitempty"` // of the image
+	// LeastDiskMiB is what the files need, when Snapshot.DiskMiB is a size that
+	// somebody chose. Without it, that is both.
+	LeastDiskMiB int `json:"least_disk_mib,omitempty"`
+}
+
+// snapshotSettings reads store.Snapshot.Config.
+func snapshotSettings(sn store.Snapshot) (cfg snapshotConfig, err error) {
+	if sn.Config != "" {
+		if err = json.Unmarshal([]byte(sn.Config), &cfg); err != nil {
+			err = fmt.Errorf("the record of the snapshot %s: %w", sn.ID, err)
+		}
+	}
+	return cfg, err
+}
+
+// leastDisk is the smallest disk that the files of sn fit on.
+func (cfg snapshotConfig) leastDisk(sn store.Snapshot) int {
+	return cmp.Or(cfg.LeastDiskMiB, sn.DiskMiB)
 }
 
 // finishSnapshot records what the node wrote. Without a record nobody could use
 // it or delete it, so then it goes.
 func (s *Server) finishSnapshot(ctx context.Context, sn store.Snapshot, got proto.NodeSnapshot, template string) (store.Snapshot, error) {
 	maps.DeleteFunc(got.Env, func(k, v string) bool { return !storableText(k, v) })
-	config, err := json.Marshal(snapshotConfig{Env: got.Env, Digest: got.Digest})
+	cfg := snapshotConfig{Env: got.Env, Digest: got.Digest}
+	if sn.DiskMiB != 0 {
+		cfg.LeastDiskMiB = got.DiskMiB
+	}
+	config, err := json.Marshal(cfg)
 	if err != nil {
 		return store.Snapshot{}, err
 	}
 	sn.State, sn.Runtime, sn.CPUTemplate, sn.TemplateID = proto.SnapshotReady, got.Runtime, got.CPUTemplate, template
 	sn.Shared, sn.RootOnly, sn.SizeBytes, sn.Config = got.Shared, got.RootOnly, got.SizeBytes, string(config)
-	sn.VCPUs, sn.MemoryMiB, sn.DiskMiB = got.VCPUs, got.MemoryMiB, got.DiskMiB
-	if err := s.putSnapshotState(ctx, sn); err != nil {
-		s.discardSnapshot(sn, errNotRecorded)
+	sn.VCPUs, sn.MemoryMiB, sn.DiskMiB = cmp.Or(sn.VCPUs, got.VCPUs), cmp.Or(sn.MemoryMiB, got.MemoryMiB), cmp.Or(sn.DiskMiB, got.DiskMiB)
+	if err := s.putSnapshotState(ctx, sn); errors.As(err, new(*store.LimitError)) {
+		s.dropFiles(sn) // the record stays, to say why
+		return store.Snapshot{}, ownerErr(err)
+	} else if err != nil {
+		s.discardSnapshot(ctx, sn, errNotRecorded)
 		if errors.Is(err, store.ErrNotFound) {
 			err = &apiError{code: http.StatusConflict, msg: "the snapshot " + sn.Name + " was deleted while it was made"}
 		}
@@ -212,15 +246,20 @@ func (s *Server) finishSnapshot(ctx context.Context, sn store.Snapshot, got prot
 	return sn, nil
 }
 
-// putSnapshotState is FinishSnapshot with a few more tries, as for sandboxes.
+// putSnapshotState is FinishSnapshot with a few more tries, as for sandboxes,
+// and tells the webhooks what became of sn.
 func (s *Server) putSnapshotState(ctx context.Context, sn store.Snapshot) error {
-	err := s.cfg.Store.FinishSnapshot(ctx, sn)
+	done := s.snapshotEvent(ctx, "")
+	err := s.cfg.Store.FinishSnapshot(ctx, sn, done.make)
 	for _, pause := range recordRetries {
-		if err == nil || errors.Is(err, store.ErrNotFound) {
+		if err == nil || errors.Is(err, store.ErrNotFound) || errors.As(err, new(*store.LimitError)) {
 			break
 		}
 		time.Sleep(pause)
-		err = s.cfg.Store.FinishSnapshot(ctx, sn)
+		err = s.cfg.Store.FinishSnapshot(ctx, sn, done.make)
+	}
+	if err == nil || errors.As(err, new(*store.LimitError)) {
+		done.tell(ctx)
 	}
 	return err
 }
@@ -228,40 +267,65 @@ func (s *Server) putSnapshotState(ctx context.Context, sn store.Snapshot) error 
 // discardSnapshot drops the record of a snapshot that its node failed to make
 // with cause. While the node may have some of its files the record stays, as one
 // that failed or, at worst, for the reaper.
-func (s *Server) discardSnapshot(sn store.Snapshot, cause error) {
-	ctx, cancel := context.WithTimeout(context.Background(), discardTimeout)
+func (s *Server) discardSnapshot(ctx context.Context, sn store.Snapshot, cause error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discardTimeout)
 	defer cancel()
+	done, gone := s.snapshotEvent(ctx, ""), s.snapshotEvent(ctx, proto.EventSnapshotDeleted)
+	sn.State, sn.Error = proto.SnapshotError, "it could not be saved"
 	var err error
 	if nodeDidNothing(cause) { // or it cleaned up
-		err = s.cfg.Store.DeleteSnapshot(ctx, sn.ID)
-	} else {
-		err = s.removeSnapshot(ctx, sn)
+		err = s.cfg.Store.DeleteSnapshot(ctx, sn.ID, done.make(sn), gone.make(sn))
+	} else if err = s.removeFiles(ctx, sn); err == nil {
+		err = s.cfg.Store.DeleteSnapshot(ctx, sn.ID, done.make(sn), gone.make(sn))
+	}
+	if err == nil {
+		done.tell(ctx)
+		gone.tell(ctx)
 	}
 	if err == nil || errors.Is(err, store.ErrNotFound) {
 		return
 	}
 	s.log.Warn("a snapshot that failed is still there", "snapshot", sn.ID, "node", sn.NodeID, "err", err)
-	sn.State, sn.Error = proto.SnapshotError, "it could not be saved; delete it"
-	if err := s.cfg.Store.FinishSnapshot(ctx, sn); err != nil {
+	sn.Error = "it could not be saved; delete it"
+	if err := s.cfg.Store.FinishSnapshot(ctx, sn, done.make); err != nil {
 		s.log.Error("store snapshot state", "snapshot", sn.ID, "err", err)
+		return
 	}
+	done.tell(ctx)
+}
+
+// dropFiles deletes the files of sn, whose record stays. What is left of them
+// goes when that is deleted.
+func (s *Server) dropFiles(sn store.Snapshot) {
+	ctx, cancel := context.WithTimeout(context.Background(), discardTimeout)
+	defer cancel()
+	if err := s.removeFiles(ctx, sn); err != nil {
+		s.log.Warn("the files of a snapshot over the limit of its owner are still there", "snapshot", sn.ID, "node", sn.NodeID, "err", err)
+	}
+}
+
+func (s *Server) removeFiles(ctx context.Context, sn store.Snapshot) error {
+	nc, err := s.snapshotNode(ctx, sn)
+	if err != nil || nc == nil {
+		return err
+	}
+	return nc.do(ctx, http.MethodDelete, "/internal/v1/snapshots?prefix="+url.QueryEscape(snapshot.NamedPrefix(sn.ID)), nil, nil)
 }
 
 // removeSnapshot deletes the files of sn and then its record.
 func (s *Server) removeSnapshot(ctx context.Context, sn store.Snapshot) error {
-	nc, err := s.snapshotNode(ctx, sn)
-	if err != nil {
+	if err := s.removeFiles(ctx, sn); err != nil {
 		return err
 	}
-	if nc != nil {
-		if err := nc.do(ctx, http.MethodDelete, "/internal/v1/snapshots?prefix="+url.QueryEscape(snapshot.NamedPrefix(sn.ID)), nil, nil); err != nil {
-			return err
-		}
+	gone := s.snapshotEvent(ctx, proto.EventSnapshotDeleted)
+	err := s.cfg.Store.DeleteSnapshot(ctx, sn.ID, gone.make(sn))
+	if errors.Is(err, store.ErrNotFound) { // another request was faster
+		return nil
 	}
-	if err := s.cfg.Store.DeleteSnapshot(ctx, sn.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
-		return err
+	if err == nil {
+		gone.tell(ctx)
 	}
-	return nil
+	return err
 }
 
 // reapSnapshots clears the snapshots that nobody finishes any more, as abandoned
@@ -277,12 +341,22 @@ func (s *Server) reapSnapshots(ctx context.Context, now time.Time) {
 			continue
 		}
 		dctx, cancel := context.WithTimeout(ctx, reaperDestroyTimeout)
-		err := s.removeSnapshot(dctx, sn)
+		done, gone := s.snapshotEvent(ctx, ""), s.snapshotEvent(ctx, proto.EventSnapshotDeleted)
+		sn.State, sn.Error = proto.SnapshotError, "the server stopped while it was made"
+		err := s.removeFiles(dctx, sn)
+		if err == nil {
+			err = s.cfg.Store.DeleteSnapshot(dctx, sn.ID, done.make(sn), gone.make(sn))
+		}
 		cancel()
+		if errors.Is(err, store.ErrNotFound) {
+			continue // another replica was faster
+		}
 		if err != nil {
 			s.log.Warn("reaper: delete abandoned snapshot failed, will retry", "snapshot", sn.ID, "err", err)
 			continue
 		}
+		done.tell(ctx)
+		gone.tell(ctx)
 		s.log.Info("reaper: deleted abandoned snapshot", "snapshot", sn.ID)
 	}
 }
@@ -292,13 +366,20 @@ func fromSnapshot(req proto.CreateSandboxRequest, sn store.Snapshot, egress *pro
 	bad := func(format string, args ...any) (proto.CreateSandboxRequest, error) {
 		return req, &apiError{code: http.StatusBadRequest, msg: fmt.Sprintf(format, args...)}
 	}
+	cfg, err := snapshotSettings(sn)
+	if err != nil {
+		return req, err
+	}
 	if sn.RootOnly {
-		if req.DiskMiB != 0 && req.DiskMiB < sn.DiskMiB {
-			return bad("disk_mib: the snapshot %s needs %d", sn.Name, sn.DiskMiB)
+		if least := cfg.leastDisk(sn); req.DiskMiB != 0 && req.DiskMiB < least {
+			return bad("disk_mib: the snapshot %s needs %d", sn.Name, least)
 		}
 		req.VCPUs = cmp.Or(req.VCPUs, sn.VCPUs)
 		req.MemoryMiB = cmp.Or(req.MemoryMiB, sn.MemoryMiB)
-		req.DiskMiB = cmp.Or(req.DiskMiB, max(sn.DiskMiB, proto.DefaultDiskMiB))
+		if cfg.LeastDiskMiB == 0 {
+			req.DiskMiB = cmp.Or(req.DiskMiB, max(sn.DiskMiB, proto.DefaultDiskMiB))
+		}
+		req.DiskMiB = cmp.Or(req.DiskMiB, sn.DiskMiB)
 	} else {
 		for _, f := range []struct {
 			name      string
@@ -309,12 +390,6 @@ func fromSnapshot(req proto.CreateSandboxRequest, sn store.Snapshot, egress *pro
 			}
 		}
 		req.VCPUs, req.MemoryMiB, req.DiskMiB = sn.VCPUs, sn.MemoryMiB, sn.DiskMiB
-	}
-	var cfg snapshotConfig
-	if sn.Config != "" {
-		if err := json.Unmarshal([]byte(sn.Config), &cfg); err != nil {
-			return req, fmt.Errorf("the record of the snapshot %s: %w", sn.ID, err)
-		}
 	}
 	if len(cfg.Env) > 0 {
 		env := cfg.Env
@@ -399,6 +474,9 @@ func (s *Server) handleDeleteSnapshot(w http.ResponseWriter, r *http.Request) {
 	sn, err := s.findSnapshot(r.Context(), callerOf(r), r.PathValue("id"))
 	if err == nil && sn.State == proto.SnapshotCreating {
 		err = &apiError{code: http.StatusConflict, msg: "the snapshot " + sn.Name + " is still being made", retryAfter: 5}
+	}
+	if own := callerOf(r).own; err == nil && own != nil && own.DefaultSnapshot == sn.ID {
+		err = &apiError{code: http.StatusConflict, kind: proto.CodeDefaultSnapshot, msg: "new sandboxes of this owner start from the snapshot " + sn.Name + ": whoever runs the server has to choose another default first"}
 	}
 	if err == nil {
 		// As for a sandbox: what began is finished without the client.

@@ -145,7 +145,7 @@ func guestErr(ctx context.Context, nc *nodeConn, err error) string {
 // it failed; wrong arguments are a failure too, which the model can correct.
 func (s *Server) sandboxTool(r *http.Request, sb store.Sandbox, nc *nodeConn, name string, raw json.RawMessage) (string, bool) {
 	ctx := r.Context()
-	gc := s.guestClient(nc, sb.ID)
+	gc := s.guestClient(ctx, nc, sb.ID)
 	var a toolArgs
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &a); err != nil {

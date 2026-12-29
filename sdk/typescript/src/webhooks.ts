@@ -10,9 +10,11 @@ import {
   optStr,
   parseDate,
   parseOptDate,
+  parseRun,
   str,
   stringMap,
   strings,
+  parseSnapshot,
 } from "./client.js";
 import type { Transport } from "./client.js";
 import { SafepitError, WebhookVerificationError } from "./errors.js";
@@ -69,6 +71,8 @@ function parseEvent(value: unknown): WebhookEvent {
       reason: str(data, "reason"),
       metadata: stringMap(data["metadata"]),
       webhookId: str(data, "webhook_id"),
+      snapshot: data["snapshot"] == null ? null : parseSnapshot(data["snapshot"]),
+      run: parseRun(data["run"]),
     },
   };
 }

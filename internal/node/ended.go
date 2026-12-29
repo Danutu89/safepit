@@ -64,6 +64,7 @@ func (n *Node) checkEnded(e *entry) error {
 	n.mu.Lock()
 	n.rememberEnded(e.id, reason, time.Now())
 	n.mu.Unlock()
+	e.meter.moved(e, proto.StateDestroyed)
 	args := []any{"sandbox", e.id, "reason", reason}
 	if d, ok := n.cfg.Runtime.(runtime.ExitDetailer); ok {
 		if how := d.ExitDetails(e.vm()); how != "" {

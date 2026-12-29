@@ -49,6 +49,10 @@ func main() {
 		err = cmdJoin(os.Args[2:])
 	case "token":
 		err = cmdToken(os.Args[2:])
+	case "admin":
+		err = cmdAdmin(os.Args[2:])
+	case "owner":
+		err = cmdOwner(os.Args[2:])
 	case "key":
 		err = cmdKey(os.Args[2:])
 	case "secret":
@@ -81,6 +85,8 @@ func main() {
 		err = cmdPreview(os.Args[2:])
 	case "templates":
 		err = cmdTemplates(os.Args[2:])
+	case "template":
+		err = cmdTemplate(os.Args[2:])
 	case "whoami":
 		err = cmdWhoami(os.Args[2:])
 	case "mcp":
@@ -117,6 +123,8 @@ func main() {
 		err = cmdRestore(os.Args[2:])
 	case "rebuild":
 		err = cmdRebuild(os.Args[2:])
+	case "set":
+		err = cmdSet(os.Args[2:])
 	case "resize":
 		err = cmdResize(os.Args[2:])
 	case "jobs":
@@ -177,6 +185,8 @@ type commonFlags struct {
 	restores    *int
 	readyVMs    *int
 	readyMemory *int
+	shareTrust  *string
+	shareSign   *string
 	dataDir     *string
 	idle        *time.Duration
 	hibernate   *time.Duration
@@ -208,6 +218,8 @@ func addNodeFlags(fs *flag.FlagSet, c *commonFlags) {
 	c.restores = fs.Int("restore-concurrency", 0, "snapshots Firecracker loads at once (0 = 1 where the machine is or may be a VM, else a few)")
 	c.readyVMs = fs.Int("ready-vms", 0, "microVMs to keep restored ahead of time, so that a create takes one instead of waiting for a restore; they use memory (Firecracker; 0 = none)")
 	c.readyMemory = fs.Int("ready-vms-memory", 0, fmt.Sprintf("MiB of memory all VMs of --ready-vms may take together (0 = the default, %d)", runtime.DefaultReadyMemoryMiB))
+	c.shareTrust = fs.String("template-snapshots-trust", "", "PEM file of public keys: take template snapshots that one of them signed from the S3 store of --snapshots (Firecracker)")
+	c.shareSign = fs.String("template-snapshots-sign", "", "PEM file of an Ed25519 private key: publish the template snapshots of this node to that store, signed with it; whoever has the key can run code in every sandbox of the nodes that trust it (Firecracker)")
 	c.egressPriv = fs.Bool("egress-allow-private", false, "let the sandboxes on this machine reach private addresses (10.0.0.0/8, 192.168.0.0/16...) when their egress policy doesn't say block_private")
 	c.dataDir = fs.String("data-dir", defaultDataDir(), "state, snapshots and sandboxes")
 	c.idle = fs.Duration("idle-timeout", 5*time.Minute, "auto-pause after this long idle (0 = never)")
@@ -258,6 +270,8 @@ func cmdServer(args []string) error {
 	addNodeFlags(fs, &c)
 	c.role = fs.String("role", "all", "all | gateway | node")
 	c.listen = fs.String("listen", ":8080", "listen address (gateway; node in direct mode)")
+	adminListen := fs.String("admin-listen", "", "address for the admin API, with the TLS of the gateway; keep it private, e.g. 127.0.0.1:8081 (default: no admin API)")
+	loginURL := fs.String("login-url", "", "`URL` of a service where people log in to get an API key with sp login (default: none, sp login asks for a key)")
 	c.publicURL = fs.String("public-url", "", "public URL of the gateway (default http://localhost:<port>, or the --listen address if localhost does not reach it)")
 	c.domain = fs.String("domain", "localhost", "preview domain: <port>-<id>.safepit.<domain>")
 	previewDNS := fs.String("preview-dns", "", "private IP:port on which to answer DNS queries for the preview hosts with that IP, for split DNS in a VPN (UDP; needs --domain; default off)")
@@ -268,10 +282,13 @@ func cmdServer(args []string) error {
 	hideEnv(fs, "preview-secret", "SAFEPIT_PREVIEW_SECRET")
 	reaperInterval := fs.Duration("reaper-interval", 30*time.Second, "how often the timeout_sec reaper destroys expired sandboxes (0 = the default)")
 	historyRetention := fs.Duration("history-retention", 0, "delete usage events and the records of destroyed sandboxes older than this, at least 24h (0 = keep everything)")
+	eventRetention := fs.Duration("event-retention", 30*24*time.Hour, "keep the events of the admin API this long, at least 24h")
 	rateLimit := fs.Float64("rate-limit", 0, "per-API-key request rate limit in req/s, from 0.001 to 1000000 (0 = off)")
 	rateBurst := fs.Int("rate-burst", 0, "per-API-key token bucket burst, up to 1000000 and to a day of --rate-limit, which it needs (0 = ceil(rate-limit), at least 1)")
 	maxPerOwner := fs.Int("max-sandboxes-per-owner", 0, "max live sandboxes per owner (0 = unlimited, 429 above it)")
 	ha := fs.Bool("ha", false, "run as an HA gateway replica on a shared SQL store (gateway/all roles; shared leases, quota, rate limit and node relay)")
+	relayListen := fs.String("relay-listen", "", "with --ha and Postgres, for replicas on several hosts: host:port to take their requests on, over TLS with the cluster secret (default: a Unix socket in --data-dir, for replicas on one host)")
+	relayAdvertise := fs.String("relay-advertise", "", "host:port at which the other replicas reach --relay-listen (default: the same)")
 	reusePort := fs.Bool("reuse-port", false, "SO_REUSEPORT on the gateway listener: several gateway processes bind the same --listen port (linux/darwin)")
 	shutdownTimeout := fs.Duration("shutdown-timeout", 30*time.Second, "graceful shutdown: how long to drain in-flight requests (0 = don't wait)")
 	tlsMode := fs.String("tls", "auto", "TLS mode: auto | acme | files | off (auto: files if --tls-cert/--tls-key; acme if a real --domain without explicit --listen/--public-url; else off)")
@@ -332,6 +349,8 @@ func cmdServer(args []string) error {
 	a, err := app.Start(ctx, app.Config{
 		Role:                 *c.role,
 		Listen:               *c.listen,
+		AdminListen:          *adminListen,
+		LoginURL:             *loginURL,
 		PublicURL:            public,
 		DataDir:              *c.dataDir,
 		Store:                *c.storeKind,
@@ -359,12 +378,15 @@ func cmdServer(args []string) error {
 		PreviewSecret:        *previewSecret,
 		ReaperInterval:       *reaperInterval,
 		HistoryRetention:     *historyRetention,
+		EventRetention:       *eventRetention,
 		RateLimit:            *rateLimit,
 		RateBurst:            *rateBurst,
 		MaxSandboxesPerOwner: *maxPerOwner,
 		DefaultEgress:        egressPolicy(*c.egressAllow, false),
 		EgressAllowPrivate:   *c.egressPriv,
 		HA:                   *ha,
+		RelayListen:          *relayListen,
+		RelayAdvertise:       *relayAdvertise,
 		ReusePort:            *reusePort,
 		TLS:                  resolvedTLS,
 		TLSCert:              *tlsCert,
@@ -377,6 +399,9 @@ func cmdServer(args []string) error {
 		ListenExplicit:       listenSet,
 		PublicURLExplicit:    publicURLSet,
 		Logger:               logger(*c.verbose),
+
+		TemplateSnapshotsTrust: *c.shareTrust,
+		TemplateSnapshotsSign:  *c.shareSign,
 	})
 	if err != nil {
 		return err
@@ -433,6 +458,9 @@ func localhostReaches(listen string, lookup func(context.Context, string) ([]str
 func printServerInfo(w io.Writer, a *app.App, keyCreate string) {
 	if a.URL != "" {
 		fmt.Fprintf(w, "Safepit %s: gateway on %s\n", version, a.URL)
+	}
+	if a.AdminURL != "" {
+		fmt.Fprintf(w, "  admin API: %s (tokens: sp admin create)\n", a.AdminURL)
 	}
 	if a.Node != nil {
 		fmt.Fprintf(w, "  node:      %s\n", a.Node.ID())
@@ -506,6 +534,9 @@ func cmdJoin(args []string) error {
 		HibernateAfter:      *c.hibernate,
 		Snapshots:           *c.snapshots,
 		Logger:              logger(*c.verbose),
+
+		TemplateSnapshotsTrust: *c.shareTrust,
+		TemplateSnapshotsSign:  *c.shareSign,
 	})
 	if err != nil {
 		return err

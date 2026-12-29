@@ -13,8 +13,10 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/Danutu89/safepit/internal/authbundle"
 	"github.com/Danutu89/safepit/internal/cluster"
 	"github.com/Danutu89/safepit/internal/egress"
 	"github.com/Danutu89/safepit/internal/proto"
@@ -83,6 +85,15 @@ func checkKeyPolicy(p *proto.KeyPolicy) error {
 			return fmt.Errorf("key policy: secret %q is there twice", name)
 		}
 	}
+	for i, account := range p.AgentAccounts {
+		agent, name, ok := strings.Cut(account, "=")
+		if !ok || !slices.Contains(authbundle.AccountAgents(), agent) || checkSecretName(name) != nil {
+			return fmt.Errorf("key policy: agent_accounts: %q must be agent=name, with one of the agents %s", account, strings.Join(authbundle.AccountAgents(), ", "))
+		}
+		if slices.Contains(p.AgentAccounts[:i], account) {
+			return fmt.Errorf("key policy: account %q is there twice", account)
+		}
+	}
 	if p.Egress == nil {
 		return nil
 	}
@@ -113,6 +124,33 @@ func (c caller) expiry(timeoutSec int, now time.Time) (*time.Time, error) {
 	}
 	t := now.UTC().Add(time.Duration(timeoutSec) * time.Second)
 	return &t, nil
+}
+
+// laterExpiry is when sb expires after c asked for timeoutSec from now. A key
+// with a longest time counts it from when the sandbox was made: asking again
+// gains nothing.
+func (c caller) laterExpiry(sb store.Sandbox, timeoutSec int, now time.Time) (*time.Time, error) {
+	var at *time.Time
+	if timeoutSec > 0 {
+		t := now.UTC().Add(time.Duration(timeoutSec) * time.Second)
+		at = &t
+	}
+	if c.policy != nil && c.policy.MaxTTLSec > 0 {
+		if most := sb.CreatedAt.Add(time.Duration(c.policy.MaxTTLSec) * time.Second); at == nil || at.After(most) {
+			return nil, &apiError{code: http.StatusForbidden, msg: fmt.Sprintf("this API key keeps a sandbox for at most %d seconds, so this one until %s", c.policy.MaxTTLSec, most.UTC().Format(time.RFC3339))}
+		}
+	}
+	return at, nil
+}
+
+func checkTimeout(sec int, never string) error {
+	if sec < 0 {
+		return &apiError{code: http.StatusBadRequest, msg: "timeout_sec must be >= 0"}
+	}
+	if sec > maxTimeoutSec {
+		return &apiError{code: http.StatusBadRequest, msg: fmt.Sprintf("timeout_sec must be at most %d (10 years); %s for no expiry", maxTimeoutSec, never)}
+	}
+	return nil
 }
 
 // forkExpiry is when a copy of sb that c makes now expires: with its source, or
@@ -204,11 +242,11 @@ func (s *Server) egressFor(ctx context.Context, c caller, req *proto.EgressPolic
 // forkEgress is the policy of a copy of sb made by c, nil when the record of sb
 // doesn't know it. A key can't copy a sandbox that has more than the key
 // allows now: the policy may have been widened from outside, or the key's
-// narrowed since. A secret of the key gets the value it has now.
+// narrowed since. Its secrets are those of now.
 func (s *Server) forkEgress(ctx context.Context, c caller, sb store.Sandbox) (*proto.EgressPolicy, error) {
-	p := s.openPolicy(sb)
-	if c.policy == nil {
-		return p, nil
+	p, err := s.policyNow(ctx, sb)
+	if err != nil || c.policy == nil {
+		return p, err
 	}
 	if p == nil {
 		return nil, errPolicyUnknown(http.StatusForbidden)
@@ -217,6 +255,11 @@ func (s *Server) forkEgress(ctx context.Context, c caller, sb store.Sandbox) (*p
 	if err != nil {
 		return nil, err
 	}
+	accounts, err := s.keyAccounts(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	ceiling = withAccounts(ceiling, accounts)
 	p = renewed(ceiling, p)
 	if err := egress.Covers(ceiling, p); err != nil {
 		return nil, &apiError{code: http.StatusForbidden, msg: "the sandbox has more egress than this API key allows: " + err.Error()}
@@ -378,22 +421,38 @@ func (s *Server) changeEgress(ctx context.Context, c caller, id string, change f
 
 // changeEgressLocked is changeEgress for a caller that holds lockEgress(id).
 func (s *Server) changeEgressLocked(ctx context.Context, c caller, id string, change func(cur *proto.EgressPolicy) (*proto.EgressPolicy, error)) (*proto.EgressPolicy, error) {
-	sb, nc, err := s.findSandbox(ctx, c, id) // as the change before this one left it
-	if err != nil {
-		return nil, err
-	}
-	cur := s.openPolicy(sb)
-	next, err := change(cur)
-	if err != nil {
-		return nil, err
-	}
-	if c.policy != nil {
+	return s.replaceEgress(ctx, c, id, func(cur *proto.EgressPolicy) (*proto.EgressPolicy, error) {
+		next, err := change(cur)
+		if err != nil {
+			return nil, err
+		}
+		next = keepAccounts(cur, next)
+		if err := checkAccountHosts(next.Credentials); err != nil {
+			return nil, err
+		}
+		if c.policy == nil {
+			return next, nil
+		}
 		if cur == nil {
 			return nil, errPolicyUnknown(http.StatusForbidden)
 		}
-		if next, err = narrowed(cur, next, "the sandbox has now, and this API key can only narrow it"); err != nil {
-			return nil, err
-		}
+		return narrowed(cur, next, "the sandbox has now, and this API key can only narrow it")
+	})
+}
+
+// replaceEgress is changeEgressLocked for a change that c may make.
+func (s *Server) replaceEgress(ctx context.Context, c caller, id string, change func(cur *proto.EgressPolicy) (*proto.EgressPolicy, error)) (*proto.EgressPolicy, error) {
+	sb, nc, err := s.findForEgress(ctx, c, id) // as the change before this one left it
+	if err != nil {
+		return nil, err
+	}
+	cur, err := s.policyNow(ctx, sb)
+	if err != nil {
+		return nil, err
+	}
+	next, err := change(cur)
+	if err != nil {
+		return nil, err
 	}
 	if err := checkAuthEgress(next, sandboxAuths(sb)); err != nil {
 		return nil, err
@@ -404,26 +463,30 @@ func (s *Server) changeEgressLocked(ctx context.Context, c caller, id string, ch
 	}
 
 	ctx = context.WithoutCancel(ctx) // a client that leaves doesn't stop it halfway
-	push := func(p *proto.EgressPolicy) error {
-		ctx, cancel := context.WithTimeout(ctx, egressPushTimeout)
-		defer cancel()
-		return nc.do(ctx, http.MethodPut, "/internal/v1/sandboxes/"+sb.ID+"/egress", p, nil)
-	}
-	if err := s.cfg.Store.SetSandboxEgress(ctx, sb.ID, sealed); err != nil {
+	// Until the node has it, rollOut is to give it the policy on record, should
+	// this end halfway.
+	if err := s.cfg.Store.SetSandboxEgress(ctx, sb.ID, sealed, notKnown(next)...); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, &apiError{code: http.StatusNotFound, msg: "sandbox not found"}
 		}
 		return nil, s.storeErr(err)
 	}
-	failed := push(next)
+	failed := s.pushEgress(ctx, nc, sb.ID, next)
 	if failed == nil {
+		uses, err := s.usesOf(ctx, sb.OwnerID, next)
+		if err == nil && uses != nil {
+			err = s.setEgress(ctx, sb.ID, sealed, uses)
+		}
+		if err != nil {
+			s.log.Warn("the secrets of a sandbox are not on record, and will be sent again", "sandbox", sb.ID, "err", err)
+		}
 		return next, nil
 	}
-	if err := s.cfg.Store.SetSandboxEgress(ctx, sb.ID, sb.EgressPolicy); err != nil && !errors.Is(err, store.ErrNotFound) {
+	if err := s.cfg.Store.SetSandboxEgress(ctx, sb.ID, sb.EgressPolicy, notKnown(cur)...); err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.log.Error("egress policy on record is not the one on the node", "sandbox", sb.ID, "err", err)
 	}
 	if !nodeDidNothing(failed) && cur != nil {
-		if err := push(cur); err != nil && !nodeDidNothing(err) {
+		if err := s.pushEgress(ctx, nc, sb.ID, cur); err != nil && !nodeDidNothing(err) {
 			s.log.Error("node may have an egress policy that was refused to the client", "sandbox", sb.ID, "node", sb.NodeID, "err", err)
 		}
 	}
@@ -495,7 +558,7 @@ func (s *Server) handlePatchEgress(w http.ResponseWriter, r *http.Request) {
 // egressRequest reads the request into body and then does changeEgress.
 func (s *Server) egressRequest(r *http.Request, body any, change func(cur *proto.EgressPolicy) (*proto.EgressPolicy, error)) (*proto.EgressPolicy, error) {
 	c, id := callerOf(r), r.PathValue("id")
-	if _, _, err := s.findSandbox(r.Context(), c, id); err != nil {
+	if _, _, err := s.findForEgress(r.Context(), c, id); err != nil {
 		return nil, err
 	}
 	if err := decodeBody(r, body); err != nil {

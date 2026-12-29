@@ -71,7 +71,9 @@ func TestRealGVisorHibernatedSurvivesItsNode(t *testing.T) {
 		t.Skip("SAFEPIT_TEST_GVISOR_TEMPLATES is not set")
 	}
 	up := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, "upstream saw "+r.Header.Get("X-Key"))
+		if key := r.Header.Get("X-Key"); key == "injected" {
+			io.WriteString(w, "upstream got the key: "+key) // which the proxy masks on its way back
+		}
 	}))
 	defer up.Close()
 	pool := x509.NewCertPool()
@@ -86,7 +88,7 @@ func TestRealGVisorHibernatedSurvivesItsNode(t *testing.T) {
 			e := resumeHibernated(t, n)
 			e.proxy.UpstreamTLS = &tls.Config{RootCAs: pool}
 			// Only the system trust store: it has the CA of this start.
-			guestSays(t, e, "env -u SSL_CERT_FILE -u CURL_CA_BUNDLE -u SSL_CERT_DIR curl -sS --noproxy '' --max-time 10 "+up.URL, "upstream saw injected")
+			guestSays(t, e, "env -u SSL_CERT_FILE -u CURL_CA_BUNDLE -u SSL_CERT_DIR curl -sS --noproxy '' --max-time 10 "+up.URL, "upstream got the key: ********")
 			if left, _ := filepath.Glob(filepath.Join(dir, "containers", "running*")); len(left) > 0 {
 				t.Errorf("left of the running sandbox: %v", left)
 			}

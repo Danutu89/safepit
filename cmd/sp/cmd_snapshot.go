@@ -216,13 +216,15 @@ func cmdSnapshotFiles(args []string) error {
 var importPoll = time.Second
 
 func cmdSnapshotImport(args []string) error {
-	const use = "usage: sp snapshot import <image> --name NAME [--template NAME] [--no-wait] [--json] [--url URL]"
+	const use = "usage: sp snapshot import <image> --name NAME [--template NAME] [--vcpus N] [--memory SIZE] [--disk SIZE] [--no-wait] [--json] [--url URL]"
 	fs, urlFlag := apiFlags("snapshot import", use,
 		"Makes a snapshot with the files of a public Docker or OCI image, which the server",
 		"downloads. Its ENV is the environment of the sandboxes made of it; its ENTRYPOINT and",
 		"CMD are not run. Prints the id of the snapshot.")
 	name := fs.String("name", "", "name of the snapshot: lower case letters, digits, '.', '_' and '-'")
 	template := fs.String("template", "", "the template whose guest-agent goes in it (default: the server's default one)")
+	req := proto.ImportSnapshotRequest{}
+	sizeFlags(fs, "of the sandboxes made of it that ask for no size: ", &req.VCPUs, &req.MemoryMiB, &req.DiskMiB)
 	noWait := fs.Bool("no-wait", false, "return once it has started")
 	jsonOut := fs.Bool("json", false, "print the snapshot as JSON")
 	image, done, err := oneArg(fs, args, use)
@@ -237,7 +239,8 @@ func cmdSnapshotImport(args []string) error {
 		return err
 	}
 	ctx := context.Background()
-	sn, err := c.ImportSnapshot(ctx, proto.ImportSnapshotRequest{Image: image, Name: *name, Template: *template})
+	req.Image, req.Name, req.Template = image, *name, *template
+	sn, err := c.ImportSnapshot(ctx, req)
 	if err != nil {
 		return cliError(base, err)
 	}

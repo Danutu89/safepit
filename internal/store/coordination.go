@@ -23,20 +23,43 @@ func (q Quota) Check(owned, keyed int) error { return q.CheckN(owned, keyed, 1) 
 
 // CheckN is Check for n new sandboxes, of which all have to fit.
 func (q Quota) CheckN(owned, keyed, n int) error {
-	if q.Owner > 0 && owned+n > q.Owner {
-		return &QuotaError{Max: q.Owner}
+	return q.check(OwnerLimits{}, owned, keyed, n)
+}
+
+// check is CheckN with the limits of the owner, which win over q.Owner.
+func (q Quota) check(l OwnerLimits, owned, keyed, n int) error {
+	if most, ok := l.sandboxes(q.Owner); ok && owned+n > most {
+		return &QuotaError{Max: most, Used: owned}
 	}
 	if q.Key > 0 && keyed+n > q.Key {
-		return &QuotaError{Max: q.Key, Key: true}
+		return &QuotaError{Max: q.Key, Used: keyed, Key: true}
 	}
 	return nil
+}
+
+// checkNew returns why the owner o, nil when nothing was decided about them, may
+// not have sbs too. Their storage is checked apart: it takes a query.
+func (q Quota) checkNew(o *Owner, owned, keyed int, sbs []Sandbox) error {
+	if err := o.checkSuspended(); err != nil {
+		return err
+	}
+	var l OwnerLimits
+	if o != nil {
+		l = o.Limits
+	}
+	for _, sb := range sbs {
+		if err := l.CheckSize(sb.VCPUs, sb.MemoryMiB, sb.DiskMiB); err != nil {
+			return err
+		}
+	}
+	return q.check(l, owned, keyed, len(sbs))
 }
 
 // QuotaError is returned by CreateSandboxWithQuota when the owner, or the API
 // key, already has the maximum number of live sandboxes.
 type QuotaError struct {
-	Max int
-	Key bool // the limit is the API key's
+	Max, Used int
+	Key       bool // the limit is the API key's
 }
 
 func (e *QuotaError) Error() string {
@@ -86,7 +109,9 @@ type LeaseStore interface {
 // write transaction (HA-safe across gateway processes).
 type SandboxQuotaStore interface {
 	// CreateSandboxWithQuota inserts sb unless that would exceed q; returns
-	// *QuotaError when it would. Lost sandboxes don't count, paused and
+	// *QuotaError when it would. The limits of the owner (OwnerStore) hold as
+	// well, with a *LimitError, and a suspended owner gets a *SuspendedError.
+	// Lost sandboxes don't count, paused and
 	// hibernated ones do.
 	CreateSandboxWithQuota(ctx context.Context, sb Sandbox, q Quota) error
 	// CreateSandboxesWithQuota inserts all of them, which have the same owner

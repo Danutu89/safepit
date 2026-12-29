@@ -332,9 +332,7 @@ func buildTLSBundle(cfg *Config, st store.Store, log *slog.Logger) (*tlsBundle, 
 			Cache:      autocert.DirCache(cacheDir),
 			HostPolicy: acmeHostPolicy(st, cfg.Domain, apiHost, cfg.TLSPreviewACME),
 			Email:      cfg.ACMEEmail,
-		}
-		if cfg.ACMEDirectory != "" {
-			m.Client = &acme.Client{DirectoryURL: cfg.ACMEDirectory}
+			Client:     newACMEClient(cfg.ACMEDirectory),
 		}
 		httpHandler := m.HTTPHandler(httpsRedirectHandler())
 		src := &tlsCertSource{acme: m, preview: preview, domain: cfg.Domain}

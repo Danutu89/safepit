@@ -21,7 +21,7 @@ const canary = "canary-value-of-a-secret"
 // giveSecret stores a secret in the running a, as sp secret set --provider does.
 func giveSecret(t *testing.T, a *app.App, provider string) {
 	t.Helper()
-	sec, err := gateway.SealSecret("other-cluster", "dev", provider, secretProviders[provider], canary)
+	sec, err := gateway.SealSecret("other-cluster", "dev", provider, gateway.SecretProviders[provider], canary)
 	if err != nil {
 		t.Fatal(err)
 	}

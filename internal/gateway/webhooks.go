@@ -126,8 +126,8 @@ func (s *Server) checkWebhook(h store.Webhook, events []string) error {
 		return bad("url and description must be text of at most %d bytes", maxWebhookText)
 	}
 	for _, e := range events {
-		if !slices.Contains(proto.SandboxEvents, e) {
-			return bad("unknown event %q; there are %s", e, strings.Join(proto.SandboxEvents, ", "))
+		if !slices.Contains(proto.WebhookEvents, e) {
+			return bad("unknown event %q; there are %s", e, strings.Join(proto.WebhookEvents, ", "))
 		}
 	}
 	u, err := url.Parse(h.URL)
@@ -402,23 +402,22 @@ const eventTimeout = 5 * time.Second
 // emit tells the webhooks of sb's owner about sb. Like a usage event it is
 // written even if the client has left, and one that can't be written goes to
 // the log.
-func (s *Server) emit(ctx context.Context, sb store.Sandbox, typ, reason string) {
-	s.emitAs(ctx, sb, proto.NodeEvent{ID: newID("evt_"), Type: typ, Reason: reason, At: time.Now().UTC()})
+func (s *Server) emit(ctx context.Context, sb store.Sandbox, ne proto.NodeEvent) error {
+	return s.toHooks(ctx, proto.Event{ID: ne.ID, Type: ne.Type, Timestamp: ne.At, Data: sandboxData(sb, ne)}, sb.OwnerID, sb.APIKeyID, "sandbox/"+sb.ID)
 }
 
-func (s *Server) emitAs(ctx context.Context, sb store.Sandbox, ne proto.NodeEvent) error {
+// toHooks sends ev, about something that the key keyID of owner made, after the
+// earlier ones with the same order.
+func (s *Server) toHooks(ctx context.Context, ev proto.Event, owner, keyID, order string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), eventTimeout)
 	defer cancel()
-	ev := proto.Event{ID: ne.ID, Type: ne.Type, Timestamp: ne.At, Data: proto.EventData{
-		SandboxID: sb.ID, Template: sb.TemplateID, ParentID: sb.ParentID, State: stateAfter(ne.Type), Reason: ne.Reason, Metadata: sb.Metadata,
-	}}
 	var ds []store.Delivery
 	for _, h := range s.allHooks(ctx, hooksFor) {
-		if h.OwnerID != sb.OwnerID || h.Disabled || h.KeyID != "" && h.KeyID != sb.APIKeyID ||
+		if h.OwnerID != owner || h.Disabled || h.KeyID != "" && h.KeyID != keyID ||
 			h.Events != "" && !slices.Contains(strings.Split(h.Events, ","), ev.Type) {
 			continue
 		}
-		d, err := newDelivery(h, ev, "sandbox/"+sb.ID)
+		d, err := newDelivery(h, ev, order)
 		if err != nil {
 			return err
 		}
@@ -428,7 +427,7 @@ func (s *Server) emitAs(ctx context.Context, sb store.Sandbox, ne proto.NodeEven
 		return nil
 	}
 	if err := s.cfg.Store.AddDeliveries(ctx, ds); err != nil {
-		s.log.Error("event not recorded for its webhooks", "sandbox", sb.ID, "type", ev.Type, "event", ev.ID, "err", err)
+		s.log.Error("event not recorded for its webhooks", "about", order, "type", ev.Type, "event", ev.ID, "err", err)
 		return err
 	}
 	s.kickWebhooks()
@@ -478,12 +477,14 @@ func (s *Server) handleNodeEvents(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, &apiError{code: http.StatusBadRequest, msg: fmt.Sprintf("at most %d events at once", proto.MaxNodeEvents)})
 		return
 	}
-	if len(s.allHooks(r.Context(), hooksFor)) > 0 {
-		for _, ev := range req.Events {
-			if err := s.nodeEvent(r.Context(), nodeID, ev); err != nil {
-				s.writeErr(w, r, s.storeErr(err)) // the node sends them again; what is recorded stays so once
-				return
-			}
+	heard := s.eventsOn(r.Context()) || len(s.allHooks(r.Context(), hooksFor)) > 0
+	for _, ev := range req.Events {
+		if !heard && ev.Type != proto.EventSandboxExited { // that one also decides when the sandbox is deleted
+			continue
+		}
+		if err := s.nodeEvent(r.Context(), nodeID, ev); err != nil {
+			s.writeErr(w, r, s.storeErr(err)) // the node sends them again; what is recorded stays so once
+			return
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -492,11 +493,18 @@ func (s *Server) handleNodeEvents(w http.ResponseWriter, r *http.Request) {
 func (s *Server) nodeEvent(ctx context.Context, nodeID string, ev proto.NodeEvent) error {
 	switch ev.Type {
 	case proto.EventSandboxStarted, proto.EventSandboxPaused, proto.EventSandboxStopped, proto.EventSandboxError:
+	case proto.EventSandboxExited:
+		if ev.Run == nil {
+			return nil
+		}
 	default:
 		return nil
 	}
 	if !validEventID(ev.ID) || !storableText(ev.SandboxID) {
 		return nil
+	}
+	if !validActor(ev.Actor) {
+		ev.Actor = ""
 	}
 	defer s.eventLocks.lock(ev.SandboxID)() // nothing comes after its end, see ended
 	sb, err := s.cfg.Store.GetSandbox(ctx, ev.SandboxID)
@@ -506,6 +514,10 @@ func (s *Server) nodeEvent(ctx context.Context, nodeID string, ev proto.NodeEven
 	if err != nil {
 		return err
 	}
+	exited := ev.Type == proto.EventSandboxExited
+	if exited && sb.NodeID == nodeID && sb.State == proto.StateCreating && time.Since(ev.At) < runLateFor {
+		return &apiError{code: http.StatusServiceUnavailable, msg: "sandbox " + sb.ID + " is still being created"}
+	}
 	if sb.NodeID != nodeID || sb.State == proto.StateCreating || sb.State == proto.StateLost {
 		return nil
 	}
@@ -513,13 +525,22 @@ func (s *Server) nodeEvent(ctx context.Context, nodeID string, ev proto.NodeEven
 	if off := time.Since(ev.At); off < 0 || off > 24*time.Hour { // the node's clock is wrong
 		ev.At = time.Now().UTC()
 	}
-	return s.emitAs(ctx, sb, ev)
+	if exited {
+		return s.runEnded(ctx, sb, *ev.Run, ev)
+	}
+	ev.Run = nil
+	if s.eventsOn(ctx) {
+		if err := s.cfg.Store.AddNodeEvents(ctx, nodeID, []store.Event{aboutSandbox(sb, ev)}); err != nil {
+			return err
+		}
+	}
+	return s.emit(ctx, sb, ev)
 }
 
 // ended emits the last event of a sandbox, once its record is gone or lost.
-func (s *Server) ended(ctx context.Context, sb store.Sandbox, typ, reason string) {
+func (s *Server) ended(ctx context.Context, sb store.Sandbox, ne proto.NodeEvent) {
 	defer s.eventLocks.lock(sb.ID)()
-	s.emit(ctx, sb, typ, reason)
+	s.emit(ctx, sb, ne)
 }
 
 func sameToken(a, b string) bool {

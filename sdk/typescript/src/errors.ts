@@ -8,10 +8,22 @@ export class SafepitError extends Error {
   }
 }
 
+/** The limit that a request met: one of the owner, of its key or of the server. */
+export interface ErrorLimit {
+  /** Such as `max_sandboxes` or `max_vcpus_per_sandbox`. */
+  name: string;
+  max: number;
+  /** What was asked for; undefined when it is only how many there may be. */
+  asked: number | undefined;
+  /** What is in use; undefined for the size of one sandbox. */
+  used: number | undefined;
+}
+
 export interface ApiErrorDetails {
   code?: string | undefined;
   retryable?: boolean | undefined;
   retryAfter?: number | undefined;
+  limit?: ErrorLimit | undefined;
 }
 
 export class ApiError extends SafepitError {
@@ -22,6 +34,8 @@ export class ApiError extends SafepitError {
   readonly retryable: boolean;
   /** Seconds to wait before retrying, if the server said so. */
   readonly retryAfter: number | undefined;
+  /** With `quota_exceeded` and `limit_exceeded`: which limit, and how far; undefined from an older server. */
+  readonly limit: ErrorLimit | undefined;
 
   constructor(status: number, message: string, details: ApiErrorDetails = {}) {
     super(message);
@@ -29,6 +43,7 @@ export class ApiError extends SafepitError {
     this.code = details.code ?? "";
     this.retryable = details.retryable ?? false;
     this.retryAfter = details.retryAfter;
+    this.limit = details.limit;
   }
 }
 

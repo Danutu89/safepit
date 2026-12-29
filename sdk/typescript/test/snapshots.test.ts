@@ -157,6 +157,9 @@ describe("snapshots", () => {
       { method: "POST", path: "/v1/snapshots/import", body: { image: "alpine:3", name: "alpine", template: "base" } },
     ]);
 
+    await client.snapshots.importImage("alpine:3", { name: "sized", vcpus: 2, memoryMiB: 1024, diskMiB: 6144 });
+    expect(seen.pop()).toMatchObject({ body: { image: "alpine:3", name: "sized", vcpus: 2, memory_mib: 1024, disk_mib: 6144 } });
+
     answer = () => Response.json(snapshotJson({ state: seen.length < 4 ? "creating" : "ready" }));
     expect((await client.snapshots.waitReady(snapshot.id, { pollMs: 1 })).state).toBe("ready");
     expect(seen).toHaveLength(4);

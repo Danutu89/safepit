@@ -44,6 +44,9 @@ type Options struct {
 	// ready.go), and ReadyMemoryMiB what they may hold together; 0 is none, and
 	// DefaultReadyMemoryMiB.
 	ReadyVMs, ReadyMemoryMiB int
+	// Share is where Firecracker's template snapshots are shared with other
+	// nodes (see shared.go); nil shares nothing.
+	Share *TemplateShare
 	// KeepRunning leaves the jailed VMs of a previous process running, for
 	// the node to adopt (Keeper) and then sweep what is left. Without it,
 	// Open removes them all.
@@ -127,6 +130,7 @@ func choose(pref, dataDir string, opts Options, m machine) (Runtime, error) {
 		fc.TemplatesDir = DefaultTemplatesDir(dataDir)
 		fc.BootTimeout = opts.BootTimeout
 		fc.NoFreePageReporting = opts.NoFreePageReporting
+		fc.Share = opts.Share
 		fc.openRestores(opts.Restores)
 		fc.openPins("/", opts.OneCPUPerVM)
 		if opts.NoJailer {

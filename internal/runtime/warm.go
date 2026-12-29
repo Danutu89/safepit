@@ -85,6 +85,17 @@ type fcWarm struct {
 	opened    time.Time
 	boot      string // of the host, disks.go
 	disks     int    // made since
+
+	// shared.go
+	hostCPU    string // its features, not only its model
+	hostBuild  string // of its kernel
+	sums       fileSums
+	looked     atomic.Int32 // how many looks at the store have ended
+	offers     sync.WaitGroup
+	offerTurn  sync.Mutex      // one upload at a time
+	offerStop  context.Context // ends when the node does
+	stopOffers context.CancelFunc
+	offerPause time.Duration
 }
 
 // fcTemplate is what is known about one key. Guarded by fcWarm.mu.
@@ -94,9 +105,11 @@ type fcTemplate struct {
 	used     time.Time
 	asked    int
 	failures int
-	waiting  bool     // for room on the machine, which was logged
-	disks    []string // ready ones, disks.go
-	shape    *Spec    // what it is for; nil until this node was asked for it
+	waiting  bool      // for room on the machine, which was logged
+	disks    []string  // ready ones, disks.go
+	shape    *Spec     // what it is for; nil until this node was asked for it
+	offered  time.Time // when it was last offered to the other nodes, shared.go
+	settled  bool      // it need not be offered again
 }
 
 func (f *Firecracker) warmDir() string { return filepath.Join(f.DataDir, warmDirName) }
@@ -168,6 +181,7 @@ func (f *Firecracker) openWarm() error {
 		f.warm.templates[e.Name()] = t
 	}
 	f.TemplateSnapshots = true
+	f.openShare()
 	f.openDisks()
 	if key, err := f.warmKey(Spec{}); err == nil { // else there is no base template
 		f.buildWarm(key, Spec{})
@@ -185,8 +199,12 @@ func (f *Firecracker) closeWarm() {
 	if f.warm.stopDisks != nil {
 		f.warm.stopDisks()
 	}
+	if f.warm.stopOffers != nil {
+		f.warm.stopOffers()
+	}
 	f.warm.mu.Unlock()
 	f.warm.builds.Wait()
+	f.warm.offers.Wait()
 	f.warm.diskLoop.Wait()
 }
 
@@ -218,6 +236,7 @@ func (f *Firecracker) useWarm(spec Spec) (dir string, release func(failed bool))
 		return "", nil
 	}
 	t.users++
+	f.offerWarm(key, t)
 	w.mu.Unlock()
 	w.sawCreate()
 	return filepath.Join(f.warmDir(), key), func(failed bool) {
@@ -276,9 +295,12 @@ func (f *Firecracker) buildWarm(key string, spec Spec) {
 		shape := spec.shape()
 		t.shape = &shape
 	}
+	f.offerWarm(key, t) // when the previous node made it
 	if w.building || w.closed || t.ready || t.failures >= maxWarmFailures {
 		return
 	}
+	// One from the store that did not work is not tried twice.
+	share := t.failures == 0
 	w.building = true
 	ctx, cancel := context.WithTimeout(context.Background(), warmBuildLimit)
 	w.stop = cancel
@@ -287,7 +309,7 @@ func (f *Firecracker) buildWarm(key string, spec Spec) {
 		defer w.builds.Done()
 		defer cancel()
 		start := time.Now()
-		err := f.makeWarm(ctx, filepath.Join(f.warmDir(), key), spec)
+		taken, err := f.getWarm(ctx, key, spec, share)
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		w.building, w.stop = false, nil
@@ -295,9 +317,11 @@ func (f *Firecracker) buildWarm(key string, spec Spec) {
 		case err == nil:
 			t.ready, t.used = true, time.Now()
 			w.sawCreate()
+			t.settled, t.offered = taken, time.Time{}
 			f.evictWarm(key)
 			slog.Info("template snapshot ready", "template", templateName(spec), "vcpus", effectiveVCPUs(spec),
-				"memory_mib", effectiveMemoryMiB(spec), "took", time.Since(start).Round(time.Millisecond))
+				"memory_mib", effectiveMemoryMiB(spec), "took", time.Since(start).Round(time.Millisecond), "from_store", taken)
+			f.offerWarm(key, t)
 		case w.closed:
 		case errors.Is(err, errNoRoom): // there may be, the next time
 			if !t.waiting {
@@ -403,8 +427,9 @@ func (f *Firecracker) roomForWarm(spec Spec) error {
 	return nil
 }
 
-// makeWarm boots a VM that belongs to nobody and keeps its snapshot in dir.
-func (f *Firecracker) makeWarm(ctx context.Context, dir string, spec Spec) (err error) {
+// makeWarm boots a VM that belongs to nobody and keeps its snapshot in dir, as
+// seal puts it there (sealWarm).
+func (f *Firecracker) makeWarm(ctx context.Context, dir string, spec Spec, seal func(tmp, dir string) error) (err error) {
 	if err := f.roomForWarm(spec); err != nil {
 		return err
 	}
@@ -420,13 +445,9 @@ func (f *Firecracker) makeWarm(ctx context.Context, dir string, spec Spec) (err 
 			err = errors.Join(err, os.RemoveAll(tmp))
 		}
 	}()
-	var suffix [6]byte
-	if _, err := rand.Read(suffix[:]); err != nil {
+	if spec, err = templateSpec(spec); err != nil {
 		return err
 	}
-	// Only the shape of a spec: no environment and no CA, whoever asked.
-	spec = spec.shape()
-	spec.ID = "template-" + hex.EncodeToString(suffix[:])
 	if _, err := f.boot(ctx, spec, true); err != nil {
 		return err
 	}
@@ -463,7 +484,19 @@ func (f *Firecracker) makeWarm(ctx context.Context, dir string, spec Spec) (err 
 			return err
 		}
 	}
-	return sealWarm(tmp, dir)
+	return seal(tmp, dir)
+}
+
+// templateSpec is a VM like that of spec which belongs to nobody. It has only the
+// shape: no environment and no CA, whoever asked.
+func templateSpec(spec Spec) (Spec, error) {
+	var suffix [6]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return Spec{}, err
+	}
+	spec = spec.shape()
+	spec.ID = "template-" + hex.EncodeToString(suffix[:])
+	return spec, nil
 }
 
 // warmFiles are what a sandbox is restored from. warmSizes says how large each

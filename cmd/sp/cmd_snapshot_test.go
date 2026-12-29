@@ -109,6 +109,10 @@ func TestCLISnapshots(t *testing.T) {
 	if got := sh(createCLI(t, "--snapshot", "img"), `echo "$GREETING $(cat f)"`); got != "hi of the image" {
 		t.Errorf("a sandbox of the image: %q", got)
 	}
+	var sized proto.Snapshot
+	if err := json.Unmarshal([]byte(run(cmdSnapshot, "import", ref, "--name", "sized", "--vcpus", "2", "--memory", "1G", "--disk", "6G", "--json")), &sized); err != nil || sized.VCPUs != 2 || sized.MemoryMiB != 1024 || sized.DiskMiB != 6144 {
+		t.Errorf("%+v, %v", sized, err)
+	}
 	fails("the import failed: ", cmdSnapshot, "import", ref+"0", "--name", "none")
 	if got := run(cmdSnapshot, "rm", "base", "none"); got != "base\nnone" {
 		t.Errorf("rm printed %q", got)
@@ -146,5 +150,18 @@ func TestNewFlagsOnAnOlderServer(t *testing.T) {
 	}
 	if _, _, err := runCLI(t, "", func() error { return cmdCreate([]string{"--snapshot", "base"}) }); err == nil {
 		t.Error("create --snapshot worked")
+	}
+}
+
+func TestSnapshotsPruneTemplatesArguments(t *testing.T) {
+	for want, args := range map[string][]string{
+		"usage: sp snapshots prune-images|prune-templates": nil,
+		"want prune-images or prune-templates":             {"prune"},
+		"want the s3:// URL of the store":                  {"prune-templates", "--snapshots", "disk:/x"},
+		"is too short":                                     {"prune-templates", "--snapshots", "s3://b?endpoint=http://127.0.0.1:1", "--older-than", "1h"},
+	} {
+		if err := cmdSnapshots(args); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%v: %v, want %q", args, err, want)
+		}
 	}
 }

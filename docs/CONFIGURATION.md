@@ -22,6 +22,8 @@ Run `sp server -h` or `sp join -h` to print the current flags for your binary.
 | --- | --- | --- |
 | `--role` | `all` | Process role: `all` (gateway and node), `gateway`, or `node` |
 | `--listen` | `:8080` (`:7070` on `sp join`) | Address to listen on for the gateway, or for a direct-mode node |
+| `--admin-listen` | off | Address for the [admin API](ADMIN-API.md), with the TLS of the gateway. Whoever has an admin token can do everything there: keep it on loopback or a private network |
+| `--login-url` | off | `https://` address of a service where people log in, for `sp login`. The service makes the API key; [what it has to do](ADMIN-API.md#login-with-a-browser) |
 | `--public-url` | `http://localhost:<port>` | Public URL of the gateway, used for startup messages and preview links |
 | `--domain` | `localhost` | Base domain for preview links (`<port>-<id>.safepit.<domain>`) |
 | `--preview-dns` | off | Private `IP:port` (UDP) answering DNS queries for preview hosts |
@@ -64,6 +66,39 @@ sp snapshots prune-images --snapshots 's3://bucket/prefix?endpoint=https://…&r
 
 Nothing runs this automatically, because no node can tell whether an older one still writes to the bucket.
 
+#### Template snapshots from S3
+
+A new Firecracker node boots its first sandboxes, until it has made a [template snapshot](ARCHITECTURE.md#template-snapshots) of its own. Nodes on equal machines can share them through the S3 store instead. This is off by default: whoever may publish a template snapshot can run code in every sandbox of the nodes that trust it.
+
+Make a key pair on the machine that will publish (OpenSSL 1.1.1 or newer):
+
+```bash
+openssl genpkey -algorithm ed25519 -out /etc/safepit/templates.key    # secret, mode 0600
+openssl pkey -in /etc/safepit/templates.key -pubout -out templates.pub
+```
+
+Then start one node with the key, and give the others only the public one:
+
+```bash
+sp server --snapshots 's3://…' --template-snapshots-sign /etc/safepit/templates.key
+sp join https://gateway --snapshots 's3://…' --template-snapshots-trust /etc/safepit/templates.pub
+```
+
+- **Who publishes.** Only nodes with the private key, and only what they made themselves. Use one node that you trust most, or one that runs no sandboxes of others. A node with the key also takes snapshots signed with it.
+- **Who takes.** Nodes with `--template-snapshots-trust`. The file may have several public keys, for example while you change one. Access to the bucket is not enough to publish.
+- **Which nodes match.** All of these must be equal: architecture, CPU model with its features and microcode, build of the host kernel, Firecracker, guest kernel, template image (the guest agent is in it), vCPUs, memory, disk size, and whether the jailer is used. One difference, and the node makes its own snapshot as usual. Update nodes together to keep them matching, and let one of each kind publish.
+- **Nothing waits for S3.** The node starts to make its own snapshot at the same moment, and keeps the one that is ready first. The log says which: `template snapshot ready … from_store=true`.
+- **To stop trusting a key**, remove it from the file, restart the node, and delete `<data-dir>/vms/.templates` while the node is stopped: snapshots taken earlier are in there.
+
+Every new version of a template, kernel, or Firecracker adds a snapshot under `templates/` in the bucket. List them, and delete those that no node published or took lately:
+
+```bash
+sp snapshots prune-templates --snapshots 's3://bucket/prefix?endpoint=https://…&region=…'
+sp snapshots prune-templates --snapshots 's3://bucket/prefix?endpoint=https://…&region=…' --delete
+```
+
+It takes `--older-than` (default `168h`, at least `24h`), also removes what interrupted uploads left, and may run while nodes work. A node that finds its snapshot gone makes its own; the publisher uploads it again after its next restart. A shared snapshot uses the template image under `bases/`, so run this before `prune-images`.
+
 ### Node, runtime, and egress
 
 These flags apply to `sp server` (`--role=all` or `node`) and `sp join`:
@@ -73,6 +108,8 @@ These flags apply to `sp server` (`--role=all` or `node`) and `sp join`:
 | `--runtime` | `auto` | `auto`, `firecracker`, `gvisor`, or `local` |
 | `--no-jailer` | off (`$SAFEPIT_NO_JAILER`) | Run Firecracker without its `jailer` (not for untrusted code) |
 | `--no-template-snapshots` | off | Firecracker: boot every VM fresh instead of restoring a template snapshot |
+| `--template-snapshots-trust` | empty (off) | Firecracker: PEM file of public keys; take [template snapshots](#template-snapshots-from-s3) that one of them signed from the S3 store |
+| `--template-snapshots-sign` | empty (off) | Firecracker: PEM file of an Ed25519 private key (mode `0600`); publish this node's template snapshots to the S3 store |
 | `--no-free-page-reporting` | off | Firecracker: keep the memory that a sandbox frees with its VM instead of giving it back to the host |
 | `--one-cpu-per-vm` | off | Firecracker: keep each VM on one CPU of the host, however many vCPUs it has (for EC2 with nested virtualization; much slower) |
 | `--boot-timeout` | `60s` (`1m`) | How long a starting sandbox has to answer before create fails with `504` |
@@ -96,6 +133,7 @@ Good to know:
 - `--restore-concurrency` limits how many snapshots load at the same time, for creates, wakes and forks. With `0`, the node loads one at a time where the machine is a VM or may be one, because parallel loads have stalled the hypervisor under it, and 4 at once on an x86 server that is not a VM. It needs both the CPU flags and the firmware to say so; arm64 always counts as unknown. The node logs what it chose as `snapshot loads at once`. Set a number to decide yourself: `1` if starting many sandboxes freezes the machine, more if the node did not recognize bare metal.
 - `--ready-vms` trades memory for faster creates: a create takes a VM that is already restored instead of waiting for a restore ([ARCHITECTURE.md](ARCHITECTURE.md#ready-vms)). Each one holds what a sandbox uses right after it starts, not its configured size; `GET /internal/v1/info` on the node shows how many there are, what they hold, and how many creates got one (`ready_vms`). The templates and sizes of the last 10 minutes share them. The node keeps fewer when `--ready-vms-memory` is reached, makes none unless 2 GiB of the machine's memory stay available, and drops them when less than 1 GiB is. `--ready-vms-memory` without `--ready-vms`, and `--ready-vms` with `--no-template-snapshots`, stop the start with an error. On gVisor and `local` the node warns and has none.
 - `--no-template-snapshots` disables template snapshot restores and ext4 disk caches ([ARCHITECTURE.md](ARCHITECTURE.md#template-snapshots)).
+- `--template-snapshots-trust` and `--template-snapshots-sign` need `--snapshots s3://…`. Without it, with `--no-template-snapshots`, or with a file that is not a key, the start stops with an error. On gVisor and `local` the node warns and shares nothing.
 - `--one-cpu-per-vm` trades speed for fewer lost sandboxes on EC2 instances with nested virtualization ([ARCHITECTURE.md](ARCHITECTURE.md#ec2-with-nested-virtualization)). It works on any host, but no other is known to need it. Turned off again, VMs that a restart keeps running stay on their CPU until they hibernate or end.
 - `--no-free-page-reporting` applies to VMs made after the node starts with it. Existing sandboxes keep what they were made with ([ARCHITECTURE.md](ARCHITECTURE.md#giving-memory-back)).
 - `--egress-allow-private` applies only when a sandbox's egress policy leaves `block_private` unset. Explicit `block_private: true`, host loopback, link-local, and cloud metadata stay blocked.
@@ -112,11 +150,14 @@ Good to know:
 | `--node-token-ttl` | `168h` | Rotate node tokens older than this (`0` = off; see [TOKENS.md](TOKENS.md)) |
 | `--preview-secret` | `$SAFEPIT_PREVIEW_SECRET` | HMAC secret for token-gated preview links (`preview_auth: "token"`) |
 | `--reaper-interval` | `30s` | How often expired sandboxes (`timeout_sec`) are deleted (`0` = default) |
-| `--history-retention` | `0` (keep everything) | Delete usage events and records of destroyed sandboxes older than this |
+| `--history-retention` | `0` (keep everything) | Delete usage, usage events and records of destroyed sandboxes older than this |
+| `--event-retention` | `720h` (30 days) | How long the [events of the admin API](ADMIN-API.md#events) are kept, at least `24h`. There are none before the first admin token |
 | `--rate-limit` | `0` (off) | Per-API-key request limit in requests per second |
 | `--rate-burst` | `ceil(rate)` | Per-API-key burst size (`429` + `Retry-After` above limit) |
-| `--max-sandboxes-per-owner` | `0` (unlimited) | Maximum live sandboxes per owner (`429` on create or fork above limit) |
+| `--max-sandboxes-per-owner` | `0` (unlimited) | Maximum live sandboxes per owner (`429` on create or fork above limit). `sp owner set` gives [one owner](CLI.md#limits-of-an-owner) another |
 | `--ha` | off | Run as an HA gateway replica on a shared SQL store |
+| `--relay-listen` | off (Unix socket in `--data-dir`) | With `--ha` and Postgres: `host:port` on which replicas on other hosts reach this one, over TLS ([below](#gateway-ha-on-several-hosts-postgres)) |
+| `--relay-advertise` | the `--relay-listen` address | `host:port` that the other replicas dial |
 | `--reuse-port` | off | Allow multiple gateway processes to share `--listen` (`SO_REUSEPORT`) |
 | `--shutdown-timeout` | `30s` | How long to drain in-flight requests on shutdown (`0` = do not wait) |
 | `--tls` | `auto` | `auto`, `acme`, `files`, or `off` ([TLS.md](TLS.md)) |
@@ -127,7 +168,7 @@ Good to know:
 
 If `--preview-secret` is unset, the gateway generates one once in `<data-dir>/preview-secret` (`0600`) and never logs it.
 
-**`--history-retention`:** The database keeps every usage event (`usage_events`) and the record of every destroyed sandbox until you set this. They may be somebody's billing record, and deleting them cannot be undone: export what you need first. The value is a duration such as `2160h` (90 days), at least `24h`.
+**`--history-retention`:** The database keeps every usage event (`usage_events`), how long each sandbox ran ([`usage_hours`](ADMIN-API.md#usage)) and the record of every destroyed sandbox until you set this. They may be somebody's billing record, and deleting them cannot be undone: export what you need first. The value is a duration such as `2160h` (90 days), at least `24h`.
 
 - The gateway deletes once an hour, 500 rows at a time, and leaves the database to other requests between steps. With `--ha`, only the leader does it.
 - It covers the usage events of sandboxes that still run. The record of a destroyed sandbox stays while a fork of it has one.
@@ -205,13 +246,43 @@ The old replica stops accepting new connections, drains active requests for up t
 - All replicas share API keys (`sp key create` and `sp key revoke` apply everywhere right away). They also share one auto-generated join token, unless overridden by `--join-token` or `SAFEPIT_JOIN_TOKEN`.
 - Back up `<data-dir>/cluster-secret` alongside your database. It encrypts stored secrets, egress credentials, and tokens; without it they cannot be read (this also applies without `--ha`).
 - Re-registering a node ID that is already online requires its current node token (`sp join` sends it automatically); using only the join token returns `409`. An offline node ID can re-register with a valid join token and gets a fresh node token.
-- Any replica on the same host can reach tunneled nodes by relaying requests to the replica holding the tunnel. Across multiple hosts, only direct-mode nodes are reachable from every replica.
+- Any replica on the same host can reach tunneled nodes by relaying requests to the replica holding the tunnel. Replicas on several hosts need `--relay-listen` for that; without it, only direct-mode nodes are reachable from every replica.
 
-🟡 Two replicas sharing Postgres with a direct-mode node were tested in containers on one machine, not across separate hosts.
+## Gateway HA on several hosts (Postgres)
 
-### Details
+Replicas on different hosts share a Postgres database instead of a data directory. With `--relay-listen` they also relay to each other over TLS, so that every replica reaches the nodes that joined with an outbound tunnel to any of them:
+
+```bash
+# On each host, the same secrets, from a file that only root reads:
+#   SAFEPIT_DATABASE_URL, SAFEPIT_CLUSTER_SECRET, SAFEPIT_PREVIEW_SECRET
+# Make a secret with: openssl rand -hex 32
+
+# Host 1 (10.0.0.1)
+sp server --role=gateway --ha --store=postgres --listen=:8080 --data-dir=/var/lib/safepit \
+  --relay-listen=10.0.0.1:7443 --public-url https://safepit.example.com --domain example.com
+
+# Host 2 (10.0.0.2)
+sp server --role=gateway --ha --store=postgres --listen=:8080 --data-dir=/var/lib/safepit \
+  --relay-listen=10.0.0.2:7443 --public-url https://safepit.example.com --domain example.com
+```
+
+Put a load balancer in front of `--listen`, for clients and nodes. Every replica must reach the relay port of every other one. Nobody else needs to, so close it to the rest in your firewall, although it lets in only replicas with the same cluster secret.
+
+- With `--relay-listen=:7443` or behind NAT, say with `--relay-advertise=host:port` what the others dial.
+- The clocks of the hosts must agree to within a few seconds: replicas judge each other by the time of the last heartbeat.
+- `--relay-listen` stops the start with an error without `--ha`, with any store but Postgres, without an address that others can dial, without a cluster secret in `SAFEPIT_CLUSTER_SECRET` or `<data-dir>/cluster-secret`, with one shorter than 32 bytes, and when the replicas that run on the database have another one.
+- Replicas on one host don't need it. They keep the Unix socket.
+- To turn it on, first upgrade every replica, then restart them one at a time with the flag. A version from before the flag can't call a replica that has it: it answers `503` (`node … is not connected`) for the nodes whose tunnels end there.
+- To change the cluster secret, stop all the replicas. It also encrypts what is stored (see above).
+- If a replica can't reach another one, its log says why: `ha: relay to another replica failed`.
+
+How it works: [ARCHITECTURE.md](ARCHITECTURE.md#relay-between-hosts).
+
+🟡 Two replicas with their own data directories, a tunnel node, and Postgres 17 were tested in containers on one machine, not on separate machines.
+
+## Details of gateway HA
 
 - `<data-dir>/cluster-secret` (`0600`, never logged) authenticates internal relay sockets at `<data-dir>/replicas/<replica-id>.sock` (`0600`). It also derives the AES-256-GCM key for `settings.join_token_enc`, `nodes.token_enc`, named secrets, and egress credentials. Replicas that share a database without sharing `--data-dir` must share `SAFEPIT_CLUSTER_SECRET`.
-- Unix socket paths are limited to 107 bytes on Linux and 103 bytes on macOS. Under `--ha`, `--data-dir` can therefore be at most 79 bytes on Linux or 75 bytes on macOS.
+- Unix socket paths are limited to 107 bytes on Linux and 103 bytes on macOS. Under `--ha` without `--relay-listen`, `--data-dir` can therefore be at most 79 bytes on Linux or 75 bytes on macOS.
 - Nodes prove their identity on re-registration with the `X-Safepit-Node-Token` header.
-- Relay sockets carry JSON, SSE, and WebSocket preview traffic between replicas on the same host.
+- The relay carries JSON, SSE, WebSocket previews, terminals, and TCP tunnels between replicas.

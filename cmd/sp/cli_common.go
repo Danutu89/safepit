@@ -180,7 +180,7 @@ func cliResolveConn(flagURL string) (base, key string, err error) {
 }
 
 func cliNewClient(base, key string) (*client.Client, error) {
-	return client.New(client.Config{BaseURL: base, APIKey: key})
+	return client.New(client.Config{BaseURL: base, APIKey: key, UserAgent: "sp/" + version})
 }
 
 // cliConnect returns the gateway's URL and a client for it.
@@ -292,6 +292,8 @@ func nextStep(ae *client.APIError) string {
 		return "; sp ls lists yours"
 	case ae.StatusCode == http.StatusNotFound && ae.Message == "access request not found":
 		return "; sp access ls lists those that wait"
+	case ae.StatusCode == http.StatusBadRequest && strings.HasPrefix(ae.Message, "unknown field "): // sp sends only fields that there are
+		return "; the server is older than this sp"
 	case ae.StatusCode == http.StatusGone:
 		return "; start another with sp create"
 	case ae.Code == proto.CodeSandboxPaused:

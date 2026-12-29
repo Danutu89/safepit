@@ -5,12 +5,13 @@
 # Direct mode: the gateway dials the pod IP (inside the cluster no tunnel is
 # needed). The node still registers itself with the join token.
 #
-# Status: checked offline. Firecracker and its jailer have not run in a pod
-# yet: the jailer makes a cgroup for each VM, so the container needs root and a
-# writable cgroup v2 at /sys/fs/cgroup. The image needs Safepit, firecracker and
-# jailer in PATH and CA certificates. The published image has no Firecracker and
+# Status: ran on a real k3s with one node, in an emulated arm64 machine
+# (scripts/k3s-probe), not yet on physical servers. The jailer makes a cgroup
+# for each VM, so the container needs root and a writable cgroup v2 at
+# /sys/fs/cgroup. The image needs Safepit, firecracker and jailer in PATH and CA
+# certificates. The published image has no Firecracker and
 # is not root, so build one from it, with the two binaries of a Firecracker
-# release (docs/INSTALL.md), and push it to a registry of yours. Not tried yet:
+# release (docs/INSTALL.md), and push it to a registry of yours:
 #   FROM ghcr.io/danutu89/safepit:0.1.0
 #   COPY firecracker jailer /usr/local/bin/
 #   USER 0:0
@@ -20,7 +21,8 @@
 #   /var/lib/safepit/templates/base/rootfs.ext4
 # (scripts/build-rootfs.sh, docs/INSTALL.md). The secret is in gateway.yaml.
 #
-# Replacing a node pod ends the sandboxes that run on it.
+# Replacing a node pod ends the sandboxes that run or are paused on it. The
+# hibernated ones are in the snapshot store, and wake in the new pod.
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:

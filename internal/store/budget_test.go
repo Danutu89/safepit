@@ -260,19 +260,23 @@ func TestDatabaseBudget(t *testing.T) {
 		dbCost
 		more int64 // rows read when there are sandboxes of others, however many
 	}{
-		"create": {dbCost{statements: 9, rows: 5, writes: 3}, 1}, // the count of their node
-		"get":    {dbCost{statements: 2, rows: 2, writes: 0}, 0},
+		// One of the reads is what the owner has and may have. What writes events
+		// asks first whether anybody follows them.
+		"create": {dbCost{statements: 11, rows: 6, writes: 3}, 1}, // the count of their node
+		// What it used, and until its first heartbeat whether its node counts.
+		"get":    {dbCost{statements: 4, rows: 4, writes: 0}, 0},
 		"exec":   {dbCost{statements: 3, rows: 3, writes: 1}, 0},
 		"write":  {dbCost{statements: 2, rows: 2, writes: 0}, 0},
 		"pause":  {dbCost{statements: 5, rows: 4, writes: 2}, 0},
 		"resume": {dbCost{statements: 5, rows: 4, writes: 2}, 0},
-		"fork":   {dbCost{statements: 9, rows: 6, writes: 3}, 1},
-		"list":   {dbCost{statements: 2, rows: 3, writes: 0}, 0},
+		// One of the reads is what the owner has and may have.
+		"fork": {dbCost{statements: 11, rows: 7, writes: 3}, 1},
+		"list": {dbCost{statements: 2, rows: 3, writes: 0}, 0},
 		// Two of the writes are the mark that tells every replica that this
 		// sandbox is being deleted, not lost, and its removal. The removal takes
 		// the tokens bound to the sandbox along: a statement, not a write more.
 		// So do its access requests: one more statement.
-		"destroy": {dbCost{statements: 8, rows: 3, writes: 4}, 0},
+		"destroy": {dbCost{statements: 9, rows: 3, writes: 4}, 0},
 	}
 	for _, r := range requests {
 		b := budget[r]

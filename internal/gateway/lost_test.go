@@ -293,13 +293,8 @@ func TestReportDuringDestroyIsNotALoss(t *testing.T) {
 				s.addSandbox("sb1", "a")
 				switch how {
 				case "reaper":
-					sb, err := st.GetSandbox(ctx, "sb1")
-					if err != nil {
-						t.Fatal(err)
-					}
 					past := time.Now().Add(-time.Minute)
-					sb.ExpiresAt = &past
-					if err := st.UpdateSandbox(ctx, sb); err != nil {
+					if err := st.SetSandboxExpiry(ctx, "sb1", &past); err != nil {
 						t.Fatal(err)
 					}
 					s.reapExpired(time.Now())

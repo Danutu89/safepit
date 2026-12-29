@@ -29,6 +29,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -149,7 +150,7 @@ func (p *Proxy) SetPolicy(pol proto.EgressPolicy) {
 		}
 	}
 	p.mu.Unlock()
-	p.forgetAllowed(pol.AllowDomains)
+	p.forgetAllowed(&pol)
 	p.tr.CloseIdleConnections()
 }
 
@@ -172,7 +173,7 @@ func (t *tunnel) close() {
 
 // permits reports whether the current policy allows t. Called with p.mu held.
 func (p *Proxy) permits(t *tunnel) bool {
-	if !Allowed(p.policy.AllowDomains, t.host) {
+	if !allows(&p.policy, t.host) {
 		return false
 	}
 	if t.up == nil {
@@ -314,7 +315,7 @@ func Allowed(allow []string, host string) bool {
 
 // Check returns ErrDenied when host is outside the allowlist.
 func (p *Proxy) Check(host string) error {
-	if !Allowed(p.Policy().AllowDomains, host) {
+	if pol := p.Policy(); !allows(&pol, host) {
 		return ErrDenied
 	}
 	return nil
@@ -368,7 +369,7 @@ func (p *Proxy) dial(ctx context.Context, network, addr string) (net.Conn, error
 		return nil, err
 	}
 	pol := p.Policy()
-	if !Allowed(pol.AllowDomains, host) {
+	if !allows(&pol, host) {
 		return nil, ErrDenied
 	}
 	d := p.dialer
@@ -434,7 +435,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.deny(w, host, port)
 		return
 	}
-	if refuseTrace(w, r) {
+	if refuseTrace(w, r) || p.refuseWebSocket(w, r, host) {
 		return
 	}
 	out := r.Clone(r.Context())
@@ -463,10 +464,28 @@ func refuseTrace(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
+// refuseWebSocket answers a client that wants a WebSocket to a host with a
+// credential. The proxy reads requests one by one there and can't carry one:
+// 426 is what clients that also speak plain HTTPS fall back to it for.
+func (p *Proxy) refuseWebSocket(w http.ResponseWriter, r *http.Request, host string) bool {
+	asked := slices.ContainsFunc(r.Header.Values("Upgrade"), func(v string) bool { return strings.Contains(strings.ToLower(v), "websocket") })
+	if pol := p.Policy(); !asked || len(credentialsFor(&pol, host)) == 0 {
+		return false
+	}
+	w.Header().Set("Upgrade", "HTTP/1.1")
+	w.Header().Set("Connection", "Upgrade")
+	http.Error(w, "egress: no WebSockets to "+host+", where the proxy adds a credential; use HTTPS requests", http.StatusUpgradeRequired)
+	return true
+}
+
 // forward sends out, a request of the sandbox for host, with the credentials of
 // the host, and copies the answer.
 func (p *Proxy) forward(w http.ResponseWriter, out *http.Request, host string) {
 	pol := p.Policy()
+	if slices.ContainsFunc(credentialsFor(&pol, out.URL.Hostname()), func(c proto.Credential) bool { return c.Gone }) {
+		p.refuse(w, host, "the secret that this sandbox used for "+host+" was deleted; have the owner of the sandbox store it again or change the sandbox's credentials")
+		return
+	}
 	used, ok := inject(&pol, out)
 	if !ok {
 		p.refuse(w, host, "the credential for "+host+" is sent only over https; use an https:// URL, or have the owner "+
@@ -745,7 +764,7 @@ func (p *Proxy) serveIntercept(w http.ResponseWriter, r *http.Request, host, por
 			p.deny(w, host, port)
 			return
 		}
-		if refuseTrace(w, r) {
+		if refuseTrace(w, r) || p.refuseWebSocket(w, r, host) {
 			return
 		}
 		// "GET https:https://other/path" and CONNECT put a name of the

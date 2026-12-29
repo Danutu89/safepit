@@ -32,13 +32,7 @@ func (s *Server) validPreviewToken(ctx context.Context, id string, port int, tok
 	if !hmac.Equal([]byte(tok), []byte(s.previewToken(id, port, keyID))) {
 		return false, nil
 	}
-	k, err := s.cfg.Store.GetAPIKey(ctx, keyID)
-	if err == nil {
-		if k.RevokedAt != nil {
-			return false, nil
-		}
-		_, err = s.actsFor(ctx, k)
-	}
+	err := s.linkWorks(ctx, keyID)
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil
 	}

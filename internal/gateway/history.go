@@ -26,7 +26,7 @@ func (s *Server) pruneHistorySoon(ctx context.Context, now time.Time) {
 		defer s.pruningHistory.Store(false)
 		n, err := hs.PruneHistory(ctx, now.Add(-s.cfg.HistoryRetention))
 		if n != (store.Pruned{}) {
-			s.log.Info("history: deleted what is past --history-retention", "usage_events", n.Usage, "sandboxes", n.Sandboxes)
+			s.log.Info("history: deleted what is past --history-retention", "usage_events", n.Usage, "sandboxes", n.Sandboxes, "usage_hours", n.Hours)
 		}
 		if err != nil && ctx.Err() == nil {
 			s.log.Warn("history: could not delete everything past --history-retention, will retry", "err", err)

@@ -353,8 +353,10 @@ func makeSQLitePrivate(path string) error {
 	if path == ":memory:" {
 		return nil
 	}
-	if _, err := os.Stat(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if fi, err := os.Stat(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
+	} else if err == nil && fi.IsDir() {
+		return fmt.Errorf("store: %s is a directory, not a database file", path)
 	}
 	// SQLite follows a symlink, even to a file that doesn't exist yet, and
 	// names -wal and -shm after the target.
@@ -703,6 +705,16 @@ func migrationsFor(pg bool) []migration {
 			{version: 19, sql: callsSchema(pg)},
 			{version: 20, sql: snapshotsSchema(pg)},
 			{version: 21, sql: accessRequestsSchema(pg)},
+			{version: 22, sql: adminSchema(pg)},
+			{version: 23, sql: ownersSchema(pg)},
+			{version: 24, sql: usageSchema(pg)},
+			{version: 25, sql: eventsSchema(pg)},
+			{version: 26, sql: "ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS name TEXT NOT NULL DEFAULT ''"},
+			{version: 27, sql: keyUseSchema(pg)},
+			{version: 28, sql: secretUsesSchema(pg)},
+			{version: 29, sql: agentDefaultsSchema},
+			{version: 30, sql: runsSchema(pg)},
+			{version: 31, sql: defaultSizeSchema(pg)},
 		}
 	}
 	return []migration{
@@ -727,6 +739,16 @@ func migrationsFor(pg bool) []migration {
 		{version: 19, sql: callsSchema(pg)},
 		{version: 20, sql: snapshotsSchema(pg)},
 		{version: 21, sql: accessRequestsSchema(pg)},
+		{version: 22, sql: adminSchema(pg)},
+		{version: 23, sql: ownersSchema(pg)},
+		{version: 24, sql: usageSchema(pg)},
+		{version: 25, sql: eventsSchema(pg)},
+		{version: 26, sql: "ALTER TABLE sandboxes ADD COLUMN name TEXT NOT NULL DEFAULT ''"},
+		{version: 27, sql: keyUseSchema(pg)},
+		{version: 28, sql: secretUsesSchema(pg)},
+		{version: 29, sql: agentDefaultsSchema},
+		{version: 30, sql: runsSchema(pg)},
+		{version: 31, sql: defaultSizeSchema(pg)},
 	}
 }
 
@@ -847,20 +869,21 @@ func (s *SQL) CreateAPIKey(ctx context.Context, k APIKey) error {
 		k.CreatedAt = time.Now().UTC()
 	}
 	_, err = s.exec(ctx,
-		"INSERT INTO api_keys (id, owner_id, name, hash, prefix, created_at, revoked_at, policy, sandbox_id, parent_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		k.ID, k.OwnerID, k.Name, k.Hash, k.Prefix, s.timeArg(k.CreatedAt), s.timePtr(k.RevokedAt), k.Policy, k.SandboxID, k.ParentID)
+		"INSERT INTO api_keys (id, owner_id, name, hash, prefix, created_at, revoked_at, policy, sandbox_id, parent_id, last_used_at, last_client) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		k.ID, k.OwnerID, k.Name, k.Hash, k.Prefix, s.timeArg(k.CreatedAt), s.timePtr(k.RevokedAt), k.Policy, k.SandboxID, k.ParentID, s.timePtr(k.LastUsedAt), k.LastClient)
 	if isUniqueErr(err) {
 		return ErrConflict
 	}
 	return err
 }
 
-const selectAPIKeyCols = "id, owner_id, name, hash, prefix, created_at, revoked_at, policy, sandbox_id, parent_id"
+const selectAPIKeyCols = "id, owner_id, name, hash, prefix, created_at, revoked_at, policy, sandbox_id, parent_id, last_used_at, last_client"
 
-func scanAPIKey(sc interface{ Scan(...any) error }) (APIKey, error) {
+// scanAPIKey scans selectAPIKeyCols, and what follows them into more.
+func scanAPIKey(sc interface{ Scan(...any) error }, more ...any) (APIKey, error) {
 	var k APIKey
-	var created, revoked any
-	err := sc.Scan(&k.ID, &k.OwnerID, &k.Name, &k.Hash, &k.Prefix, &created, &revoked, &k.Policy, &k.SandboxID, &k.ParentID)
+	var created, revoked, used any
+	err := sc.Scan(append([]any{&k.ID, &k.OwnerID, &k.Name, &k.Hash, &k.Prefix, &created, &revoked, &k.Policy, &k.SandboxID, &k.ParentID, &used, &k.LastClient}, more...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return APIKey{}, ErrNotFound
 	}
@@ -868,20 +891,31 @@ func scanAPIKey(sc interface{ Scan(...any) error }) (APIKey, error) {
 		return APIKey{}, err
 	}
 	k.CreatedAt = scanTime(created)
-	k.RevokedAt = scanTimePtr(revoked)
+	k.RevokedAt, k.LastUsedAt = scanTimePtr(revoked), scanTimePtr(used)
 	return k, nil
 }
 
+var lookupKeyQuery = "SELECT k." + strings.ReplaceAll(selectAPIKeyCols, ", ", ", k.") + ", " + ownerDecided +
+	" FROM api_keys k LEFT JOIN owners o ON o.id = k.owner_id WHERE k.hash = ? AND k.revoked_at IS NULL"
+
 func (s *SQL) LookupAPIKey(ctx context.Context, hash string) (APIKey, error) {
-	return scanAPIKey(s.queryRow(ctx, "SELECT "+selectAPIKeyCols+" FROM api_keys WHERE hash = ? AND revoked_at IS NULL", hash))
+	var row ownerRow
+	k, err := scanAPIKey(s.queryRow(ctx, lookupKeyQuery, hash), row.dest()...)
+	if err != nil {
+		return APIKey{}, err
+	}
+	k.Owner, err = row.owner(k.OwnerID)
+	return k, err
 }
 
 func (s *SQL) GetAPIKey(ctx context.Context, id string) (APIKey, error) {
 	return scanAPIKey(s.queryRow(ctx, "SELECT "+selectAPIKeyCols+" FROM api_keys WHERE id = ?", id))
 }
 
-func (s *SQL) ListAPIKeys(ctx context.Context) ([]APIKey, error) {
-	rows, err := s.query(ctx, "SELECT "+selectAPIKeyCols+" FROM api_keys ORDER BY created_at, id")
+func (s *SQL) ListAPIKeys(ctx context.Context) ([]APIKey, error) { return s.apiKeys(ctx, "") }
+
+func (s *SQL) apiKeys(ctx context.Context, where string, args ...any) ([]APIKey, error) {
+	rows, err := s.query(ctx, "SELECT "+selectAPIKeyCols+" FROM api_keys"+where+" ORDER BY created_at, id", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -944,14 +978,14 @@ func (s *SQL) upsertNode(ctx context.Context, n Node, read *Node) (bool, error) 
 	}
 	q := `INSERT INTO nodes
 		(id, url, runtime, capacity, token_hash, token_enc, state, sandboxes, version, cpu_template, snapshots_shared, last_heartbeat, created_at,
-		 pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, features)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			url = excluded.url, runtime = excluded.runtime, capacity = excluded.capacity,
 			token_hash = excluded.token_hash, token_enc = excluded.token_enc,
 			state = excluded.state, sandboxes = excluded.sandboxes,
 			version = excluded.version, cpu_template = excluded.cpu_template,
-			snapshots_shared = excluded.snapshots_shared,
+			snapshots_shared = excluded.snapshots_shared, features = excluded.features,
 			last_heartbeat = excluded.last_heartbeat, created_at = excluded.created_at,
 			pending_token_hash = excluded.pending_token_hash, pending_token_enc = excluded.pending_token_enc,
 			pending_token_issued_at = excluded.pending_token_issued_at,
@@ -969,6 +1003,7 @@ func (s *SQL) upsertNode(ctx context.Context, n Node, read *Node) (bool, error) 
 		n.CPUTemplate, s.boolArg(n.SnapshotsShared), s.timeArg(n.LastHeartbeat), s.timeArg(n.CreatedAt),
 		n.PendingTokenHash, nullStr(n.PendingTokenEnc), s.timeArgOrNil(n.PendingTokenIssuedAt),
 		s.timeArgOrNil(n.TokenIssuedAt), s.boolArg(n.TokenRotate),
+		n.Features,
 	}
 	if read != nil {
 		args = append(args, read.TokenHash, read.PendingTokenHash)
@@ -985,17 +1020,17 @@ func (s *SQL) upsertNode(ctx context.Context, n Node, read *Node) (bool, error) 
 }
 
 func selectNodeCols() string {
-	return "id, url, runtime, capacity, token_hash, token_enc, state, sandboxes, version, cpu_template, snapshots_shared, last_heartbeat, created_at, pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate"
+	return "id, url, runtime, capacity, token_hash, token_enc, state, sandboxes, version, cpu_template, snapshots_shared, last_heartbeat, created_at, pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, cordoned, features"
 }
 
 func scanNode(sc interface{ Scan(...any) error }) (Node, error) {
 	var n Node
 	var shared, hb, created any
 	var tokenEnc, pendingHash, pendingEnc sql.NullString
-	var pendingIssued, tokenIssued, rotate any
+	var pendingIssued, tokenIssued, rotate, cordoned any
 	err := sc.Scan(&n.ID, &n.URL, &n.Runtime, &n.Capacity, &n.TokenHash, &tokenEnc, &n.State, &n.Sandboxes,
 		&n.Version, &n.CPUTemplate, &shared, &hb, &created,
-		&pendingHash, &pendingEnc, &pendingIssued, &tokenIssued, &rotate)
+		&pendingHash, &pendingEnc, &pendingIssued, &tokenIssued, &rotate, &cordoned, &n.Features)
 	if err != nil {
 		return Node{}, err
 	}
@@ -1008,7 +1043,7 @@ func scanNode(sc interface{ Scan(...any) error }) (Node, error) {
 	if t := scanTimePtr(tokenIssued); t != nil {
 		n.TokenIssuedAt = *t
 	}
-	n.TokenRotate = scanBool(rotate)
+	n.TokenRotate, n.Cordoned = scanBool(rotate), scanBool(cordoned)
 	n.SnapshotsShared = scanBool(shared)
 	n.LastHeartbeat = scanTime(hb)
 	n.CreatedAt = scanTime(created)
@@ -1146,30 +1181,38 @@ func (s *SQL) insertSandboxRow(ctx context.Context, tx *sql.Tx, sb Sandbox) erro
 	if err != nil {
 		return err
 	}
+	if err := s.lockUses(ctx, tx, sb.OwnerID, sb.Uses); err != nil {
+		return err
+	}
+	if sb.SecretState, err = s.addUses(ctx, tx, sb.ID, sb.OwnerID, sb.Uses); err != nil {
+		return err
+	}
 	q := `INSERT INTO sandboxes
 		(id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at,
-		 api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ` + s.metaExpr() + `, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		 api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended, name, secret_state, run, end_reason)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ` + s.metaExpr() + `, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	_, err = tx.ExecContext(ctx, s.rebind(q),
 		sb.ID, sb.OwnerID, sb.TemplateID, nullStr(sb.NodeID), sb.Runtime, sb.State,
 		nullStr(sb.SnapshotKey), nullStr(sb.ParentID), meta, s.timePtr(sb.ExpiresAt), sb.PreviewAuth,
 		s.timeArg(sb.CreatedAt), s.timeArg(now), s.timePtr(sb.DeletedAt),
-		sb.APIKeyID, sb.EgressPolicy, sb.IdlePauseSec, sb.IdleDeleteSec, sb.StateReason, sb.AgentAuth, sb.DesktopLinkGen)
+		sb.APIKeyID, sb.EgressPolicy, sb.IdlePauseSec, sb.IdleDeleteSec, sb.StateReason, sb.AgentAuth, sb.DesktopLinkGen,
+		sb.VCPUs, sb.MemoryMiB, sb.DiskMiB, sb.StoredBytes, sb.FromSnapshot, sb.Suspended, sb.Name, sb.SecretState, sb.Run, sb.EndReason)
 	if isUniqueErr(err) {
 		return ErrConflict
 	}
 	return err
 }
 
-const selectSandboxCols = "id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at, api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen"
+const selectSandboxCols = "id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at, api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended, told_state, told_at, name, secret_state, run, end_reason, (SELECT suspended_at FROM owners WHERE owners.id = sandboxes.owner_id)"
 
 func scanSandbox(sc interface{ Scan(...any) error }) (Sandbox, error) {
 	var sb Sandbox
 	var nodeID, snapKey, parentID, previewAuth sql.NullString
-	var metaRaw, expires, created, updated, deleted any
+	var metaRaw, expires, created, updated, deleted, suspended any
 	err := sc.Scan(&sb.ID, &sb.OwnerID, &sb.TemplateID, &nodeID, &sb.Runtime, &sb.State,
 		&snapKey, &parentID, &metaRaw, &expires, &previewAuth, &created, &updated, &deleted,
-		&sb.APIKeyID, &sb.EgressPolicy, &sb.IdlePauseSec, &sb.IdleDeleteSec, &sb.StateReason, &sb.AgentAuth, &sb.DesktopLinkGen)
+		&sb.APIKeyID, &sb.EgressPolicy, &sb.IdlePauseSec, &sb.IdleDeleteSec, &sb.StateReason, &sb.AgentAuth, &sb.DesktopLinkGen,
+		&sb.VCPUs, &sb.MemoryMiB, &sb.DiskMiB, &sb.StoredBytes, &sb.FromSnapshot, &sb.Suspended, &sb.ToldState, &sb.ToldAt, &sb.Name, &sb.SecretState, &sb.Run, &sb.EndReason, &suspended)
 	if err != nil {
 		return Sandbox{}, err
 	}
@@ -1178,6 +1221,7 @@ func scanSandbox(sc interface{ Scan(...any) error }) (Sandbox, error) {
 	sb.ParentID = parentID.String
 	sb.PreviewAuth = previewAuth.String
 	sb.ExpiresAt = scanTimePtr(expires)
+	sb.OwnerSuspendedAt = scanTimePtr(suspended)
 	sb.Metadata, err = decodeMeta(metaRaw)
 	if err != nil {
 		return Sandbox{}, err
@@ -1196,7 +1240,7 @@ func (s *SQL) GetSandbox(ctx context.Context, id string) (Sandbox, error) {
 	return sb, err
 }
 
-func (s *SQL) UpdateSandbox(ctx context.Context, sb Sandbox) error {
+func (s *SQL) UpdateSandbox(ctx context.Context, sb Sandbox, evs ...Event) error {
 	now := time.Now().UTC()
 	meta, err := encodeMeta(sb.Metadata)
 	if err != nil {
@@ -1204,27 +1248,41 @@ func (s *SQL) UpdateSandbox(ctx context.Context, sb Sandbox) error {
 	}
 	q := `UPDATE sandboxes SET
 		owner_id = ?, template_id = ?, node_id = ?, runtime = ?, state = ?, snapshot_key = ?,
-		parent_id = ?, metadata = ` + s.metaExpr() + `, expires_at = ?, preview_auth = ?, updated_at = ?, deleted_at = ?
+		suspended = CASE WHEN node_id = ? THEN suspended ELSE '' END,
+		parent_id = ?, metadata = ` + s.metaExpr() + `, preview_auth = ?, updated_at = ?, deleted_at = ?
 		WHERE id = ? AND deleted_at IS NULL`
-	res, err := s.exec(ctx, q,
-		sb.OwnerID, sb.TemplateID, nullStr(sb.NodeID), sb.Runtime, sb.State, nullStr(sb.SnapshotKey),
-		nullStr(sb.ParentID), meta, s.timePtr(sb.ExpiresAt), sb.PreviewAuth, s.timeArg(now), s.timePtr(sb.DeletedAt), sb.ID)
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return s.changeWith(ctx, evs, q,
+		sb.OwnerID, sb.TemplateID, nullStr(sb.NodeID), sb.Runtime, sb.State, nullStr(sb.SnapshotKey), sb.NodeID,
+		nullStr(sb.ParentID), meta, sb.PreviewAuth, s.timeArg(now), s.timePtr(sb.DeletedAt), sb.ID)
 }
 
-func (s *SQL) SetSandboxEgress(ctx context.Context, id, policy string) error {
-	return affected(s.exec(ctx, "UPDATE sandboxes SET egress_policy = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL",
-		policy, s.timeArg(time.Now().UTC()), id))
+// changeWith runs q and adds evs, or answers ErrNotFound when q changed nothing.
+func (s *SQL) changeWith(ctx context.Context, evs []Event, q string, args ...any) error {
+	if len(evs) == 0 {
+		return affected(s.exec(ctx, q, args...))
+	}
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		if err := affected(tx.ExecContext(ctx, s.rebind(q), args...)); err != nil {
+			return err
+		}
+		return s.addEvents(ctx, tx, evs...)
+	})
+}
+
+func (s *SQL) ChangeSandbox(ctx context.Context, id string, c SandboxChange) error {
+	now := s.timeArg(time.Now().UTC())
+	set, where, args := "updated_at = ?", "id = ? AND deleted_at IS NULL AND state <> 'error'", []any{now}
+	if c.Name != nil {
+		set, args = set+", name = ?", append(args, *c.Name)
+	}
+	if c.Expires {
+		set, args = set+", expires_at = ?, end_reason = ''", append(args, s.timePtr(c.ExpiresAt))
+	}
+	args = append(args, id)
+	if c.Expires {
+		where, args = where+" AND (expires_at IS NULL OR expires_at > ?)", append(args, now)
+	}
+	return affected(s.exec(ctx, "UPDATE sandboxes SET "+set+" WHERE "+where, args...))
 }
 
 func (s *SQL) RevokeDesktopLinks(ctx context.Context, id string) error {
@@ -1317,7 +1375,7 @@ func (s *SQL) sandboxes(ctx context.Context, q string, args ...any) ([]Sandbox, 
 	return out, rows.Err()
 }
 
-func (s *SQL) DeleteSandbox(ctx context.Context, id string) error {
+func (s *SQL) DeleteSandbox(ctx context.Context, id string, evs ...Event) error {
 	now := time.Now().UTC()
 	return s.withTx(ctx, func(tx *sql.Tx) error {
 		if err := affected(tx.ExecContext(ctx, s.rebind(
@@ -1329,20 +1387,21 @@ func (s *SQL) DeleteSandbox(ctx context.Context, id string) error {
 		if _, err := tx.ExecContext(ctx, s.rebind("DELETE FROM api_keys WHERE sandbox_id = ? AND sandbox_id <> ''"), id); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, s.rebind("DELETE FROM access_requests WHERE sandbox_id = ?"), id)
-		return err
+		if _, err := tx.ExecContext(ctx, s.rebind("DELETE FROM access_requests WHERE sandbox_id = ?"), id); err != nil {
+			return err
+		}
+		return s.addEvents(ctx, tx, evs...)
 	})
 }
 
-func (s *SQL) MarkSandboxLost(ctx context.Context, id, reason string) (bool, error) {
-	res, err := s.exec(ctx,
+func (s *SQL) MarkSandboxLost(ctx context.Context, id, reason string, evs ...Event) (bool, error) {
+	err := s.changeWith(ctx, evs,
 		"UPDATE sandboxes SET state = 'lost', state_reason = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL AND state IN ('running', 'paused', 'hibernated')",
 		reason, s.timeArg(time.Now().UTC()), id)
-	if err != nil {
-		return false, err
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
 	}
-	n, err := res.RowsAffected()
-	return n > 0, err
+	return err == nil, err
 }
 
 // ---- usage ----

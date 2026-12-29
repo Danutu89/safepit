@@ -232,6 +232,10 @@ func (s *session) retry(ctx context.Context, f func() error) error {
 	for try := 1; ; try++ {
 		err := f()
 		var final *Error
+		var full *roomError
+		if errors.As(err, &full) {
+			return full.error
+		}
 		if err == nil || errors.As(err, &final) || ctx.Err() != nil {
 			return err
 		}
@@ -417,8 +421,16 @@ func (s *session) room() error {
 	if s.Room == nil {
 		return nil
 	}
-	return s.Room()
+	if err := s.Room(); err != nil {
+		return &roomError{err}
+	}
+	return nil
 }
+
+// roomError is an error of Room: of this machine, not of the way to the registry.
+type roomError struct{ error }
+
+func (e *roomError) Unwrap() error { return e.error }
 
 // download puts a layer in the file path, once it is what its digest says.
 func (s *session) download(ctx context.Context, d descriptor, path string) error {

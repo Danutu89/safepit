@@ -54,3 +54,12 @@ func ownLog(c *exec.Cmd, f *os.File) error {
 	}
 	return nil
 }
+
+// giveTo makes the owner of of that of f too, where this process may.
+func giveTo(f *os.File, of os.FileInfo) error {
+	st, ok := of.Sys().(*syscall.Stat_t)
+	if !ok || os.Geteuid() != 0 {
+		return nil
+	}
+	return f.Chown(int(st.Uid), int(st.Gid))
+}

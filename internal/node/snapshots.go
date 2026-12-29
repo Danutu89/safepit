@@ -189,6 +189,9 @@ func (n *Node) SaveSnapshot(ctx context.Context, id string, req proto.NodeSaveRe
 	if len(e.auth) > 0 {
 		return nil, errSaveWithAuth
 	}
+	if err := n.refuseWhileRun(ctx, e); err != nil {
+		return nil, err
+	}
 	var need int64
 	if !req.RootOnly {
 		need = e.spec.MemoryBytes()
@@ -305,6 +308,10 @@ func (n *Node) CreateFromSnapshot(ctx context.Context, snap string, req proto.No
 	if err := n.startFrom(ctx, e, spec, n.cfg.Snapshots, m); err != nil {
 		return nil, err
 	}
+	if err := n.startRun(ctx, e, req.Run); err != nil {
+		n.abandon(ctx, e)
+		return nil, err
+	}
 	return n.started(ctx, e)
 }
 
@@ -338,6 +345,12 @@ func (n *Node) startFrom(ctx context.Context, e *entry, spec runtime.Spec, store
 			return fmt.Errorf("node: guest env: %w", err)
 		}
 		n.guestTold(e, n.writeCACert(ctx, e))
+	}
+	if m.RootOnly { // it boots; tellGuest did it for the others
+		if err := n.writePlaceholders(ctx, e, firstCallTimeout); err != nil {
+			n.abandon(ctx, e)
+			return err
+		}
 	}
 	return nil
 }

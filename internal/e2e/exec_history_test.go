@@ -33,6 +33,12 @@ func TestExecHistoryOfASleepingSandbox(t *testing.T) {
 		if list[0].Shell != "echo from an agent" || list[1].ExitCode == nil || *list[1].ExitCode != 4 {
 			t.Errorf("%s: %+v", state, list)
 		}
+		// Also after they were in the file of a hibernated sandbox.
+		agent, person := list[0].By, list[1].By
+		if agent == nil || person == nil || agent.KeyID == "" || agent.KeyID != person.KeyID || agent.Client == nil || agent.Client.Kind != proto.ClientMCP ||
+			person.Client == nil || person.Client.Kind != proto.ClientOther {
+			t.Errorf("%s: by %+v and %+v", state, agent, person)
+		}
 		var out proto.ExecOutput
 		if code := c.do("GET", path+"/history/"+list[1].ID+"/output", nil, &out); code != http.StatusOK || out.Stdout != "out\n" || out.Stderr != "err\n" {
 			t.Errorf("%s: %d %+v", state, code, out)

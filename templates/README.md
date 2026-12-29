@@ -17,6 +17,16 @@ Templates define the Linux root filesystem that a sandbox boots from. Pass `--te
 
 🟡 works in CI (`coding-agent` on `linux/amd64` Firecracker), arm64 `runsc`, nested KVM, or emulation, but has not run on bare-metal KVM; each template page has its exact status. ⬜ starter spec, not built or verified yet (no Google Play Services in `android-apksim`). Status marks match [docs/ROADMAP.md](../docs/ROADMAP.md).
 
+## Installing one from a release
+
+```bash
+sudo sp template pull docker --data-dir /var/lib/safepit
+```
+
+[`sp template pull`](../docs/CLI.md#sp-template-pull) installs a template of the server's own release, without Docker and without a restart. A release may have `base`, `coding-agent` (without Claude Code and Antigravity CLI) and `docker`. The other templates have programs that only their makers may distribute, so you build them.
+
+🟡 No release has `docker` yet: up to `v0.1.0-rc10` they have `base` and `coding-agent`.
+
 ## Building a rootfs
 
 `base`, `coding-agent`, `desktop`, `docker`, `navi`, and `t3os` have a `Dockerfile`. You need Go and Docker, plus `e2fsprogs` and `fakeroot` for ext4 images when not running as root.
@@ -34,7 +44,13 @@ make rootfs ARCH=amd64 TEMPLATE=navi                      # 16G sparse (override
 
 `scripts/build-rootfs.sh` compiles the static `/sbin/guest-agent`, builds `templates/<name>/Dockerfile`, and exports the filesystem. It also writes `/etc/hosts`, `/etc/hostname`, and an empty `/etc/resolv.conf`, then packs a `.tar` archive or ext4 image (`mkfs.ext4 -d`).
 
-Install the built image on each node as root:
+Install the built image on each node as root. `sp template pull` takes a `.tar` for both runtimes, and replaces a template while the server runs:
+
+```bash
+sudo sp template pull desktop --data-dir <data-dir> --from desktop-rootfs-amd64.tar --sha256 SUM
+```
+
+By hand, for a template that is not there yet:
 
 ```bash
 # Firecracker

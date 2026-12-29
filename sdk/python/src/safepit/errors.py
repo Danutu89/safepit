@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Optional
@@ -13,6 +14,19 @@ if TYPE_CHECKING:
 
 class SafepitError(Exception):
     """Base error of the SDK."""
+
+
+@dataclass(frozen=True)
+class ErrorLimit:
+    """The limit that a request met: one of the owner, of its key or of the server."""
+
+    #: Such as ``max_sandboxes`` or ``max_vcpus_per_sandbox``.
+    name: str
+    max: int
+    #: What was asked for; None when it is only how many there may be.
+    asked: Optional[int] = None
+    #: What is in use; None for the size of one sandbox.
+    used: Optional[int] = None
 
 
 class ApiError(SafepitError):
@@ -26,6 +40,7 @@ class ApiError(SafepitError):
         code: str = "",
         retryable: bool = False,
         retry_after: Optional[float] = None,
+        limit: Optional[ErrorLimit] = None,
     ) -> None:
         super().__init__(message)
         self.status = status
@@ -36,6 +51,8 @@ class ApiError(SafepitError):
         self.retryable = retryable
         #: Seconds to wait before retrying, if the server said so.
         self.retry_after = retry_after
+        #: With ``quota_exceeded`` and ``limit_exceeded``: which limit, and how far; None from an older server.
+        self.limit = limit
 
 
 class AuthError(ApiError):
@@ -61,8 +78,9 @@ class RateLimitError(ApiError):
         *,
         code: str = "",
         retryable: bool = False,
+        limit: Optional[ErrorLimit] = None,
     ) -> None:
-        super().__init__(status, message, code=code, retryable=retryable, retry_after=retry_after)
+        super().__init__(status, message, code=code, retryable=retryable, retry_after=retry_after, limit=limit)
 
 
 class TimeoutError(SafepitError):
@@ -128,7 +146,12 @@ def parse_retry_after(value: Optional[str], now: Optional[float] = None) -> Opti
 
 
 def api_error_from_status(
-    status: int, message: str, retry_after: Optional[float], code: str = "", retryable: bool = False
+    status: int,
+    message: str,
+    retry_after: Optional[float],
+    code: str = "",
+    retryable: bool = False,
+    limit: Optional[ErrorLimit] = None,
 ) -> ApiError:
     kinds: dict[int, type[ApiError]] = {
         401: AuthError,
@@ -137,4 +160,5 @@ def api_error_from_status(
         409: ConflictError,
         429: RateLimitError,
     }
-    return kinds.get(status, ApiError)(status, message, retry_after=retry_after, code=code, retryable=retryable)
+    kind = kinds.get(status, ApiError)
+    return kind(status, message, retry_after=retry_after, code=code, retryable=retryable, limit=limit)

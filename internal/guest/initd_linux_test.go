@@ -3,6 +3,7 @@ package guest
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -47,5 +48,17 @@ func TestEmptyTmp(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The init starts the agent again with its own flags, and only one that says
+// it is the child: otherwise it would be an init as well.
+func TestChildArgs(t *testing.T) {
+	in := []string{"--init", "-init", "--init=true", "-init=1", "--init-child", "-init-child=false", "--initial", "--root=/", "--vsock"}
+	if got, want := childArgs(in), []string{"--initial", "--root=/", "--vsock", "--init-child"}; !slices.Equal(got, want) {
+		t.Errorf("%q, want %q", got, want)
+	}
+	if got := childArgs(nil); !slices.Equal(got, []string{"--init-child"}) {
+		t.Errorf("without flags: %q", got)
 	}
 }

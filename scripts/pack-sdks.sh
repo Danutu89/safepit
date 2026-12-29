@@ -64,12 +64,14 @@ cp src/safepit/*.py src/safepit/py.typed "$TMP/py/src/safepit/"
 
 cd "$TMP/ts"
 set_version package.json '  "version": "0.0.0",' "  \"version\": \"$VERSION\","
+set_version src/version.ts 'export const VERSION = "0.0.0";' "export const VERSION = \"$VERSION\";"
 bun install --frozen-lockfile --ignore-scripts
 bun run build
 npm pack --ignore-scripts --pack-destination "$OUT"
 
 cd "$TMP/py"
 set_version pyproject.toml 'version = "0.0.0"' "version = \"$python\""
+set_version src/safepit/_version.py 'VERSION = "0.0.0"' "VERSION = \"$python\""
 echo "hatchling==$HATCHLING" > "$TMP/constraints"
 uv build --python "$PYTHON" --build-constraints "$TMP/constraints" --out-dir "$OUT" .
 rm -f "$OUT/.gitignore"

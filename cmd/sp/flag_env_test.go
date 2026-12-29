@@ -44,12 +44,12 @@ func TestUsageHidesEnvironment(t *testing.T) {
 	}
 	for _, cmd := range []string{
 		"server", "join", "run", "doctor", "login", "create", "ls", "exec", "cp", "rm",
-		"resize", "jobs ls", "jobs logs", "jobs wait", "jobs kill", "skills install",
+		"set", "resize", "jobs ls", "jobs logs", "jobs wait", "jobs kill", "skills install",
 		"firewall get", "firewall set",
 		"key create", "key ls", "key set", "key revoke",
 		"secret set", "secret ls", "secret rm",
 		"token create", "token ls", "token revoke",
-		"node ls", "node rotate", "node revoke", "snapshots prune-images",
+		"node ls", "node rotate", "node revoke", "snapshots prune-images", "snapshots prune-templates",
 	} {
 		for _, arg := range []string{"-h", "--no-such-flag"} {
 			t.Run(cmd+" "+arg, func(t *testing.T) {

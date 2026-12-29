@@ -14,6 +14,9 @@ var errPausedByUser = errors.New("the sandbox was paused by a client and stays p
 // only one that knows e.
 func (e *entry) setPausedBy(who string) {
 	e.pausedBy = who
+	if !e.suspendedAt.IsZero() {
+		who = proto.PausedBySuspension
+	}
 	e.shownPausedBy.Store(who)
 }
 

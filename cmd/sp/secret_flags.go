@@ -11,37 +11,8 @@ import (
 	"github.com/Danutu89/safepit/internal/gateway"
 )
 
-// secretProviders is where the keys of known APIs go and what their clients
-// read them from. Only sp secret set uses it: what is stored doesn't change
-// when a later version changes this.
-var secretProviders = map[string]gateway.SecretConfig{
-	"anthropic": {
-		Bindings: []gateway.Binding{{Domain: "api.anthropic.com", Header: "x-api-key", Format: gateway.FormatRaw}},
-		Env:      []string{"ANTHROPIC_API_KEY"},
-	},
-	"openai": {
-		Bindings: []gateway.Binding{{Domain: "api.openai.com", Header: "Authorization", Format: gateway.FormatBearer}},
-		Env:      []string{"OPENAI_API_KEY", "CODEX_API_KEY"}, // codex exec reads only the second
-	},
-	"gemini": {
-		Bindings: []gateway.Binding{{Domain: "generativelanguage.googleapis.com", Header: "x-goog-api-key", Format: gateway.FormatRaw}},
-		Env:      []string{"GEMINI_API_KEY"},
-	},
-	"openrouter": {
-		Bindings: []gateway.Binding{{Domain: "openrouter.ai", Header: "Authorization", Format: gateway.FormatBearer}},
-		Env:      []string{"OPENROUTER_API_KEY"},
-	},
-	"github": {
-		Bindings: []gateway.Binding{
-			{Domain: "api.github.com", Header: "Authorization", Format: gateway.FormatBearer},
-			{Domain: "github.com", Header: "Authorization", Format: gateway.FormatBasic + ":x-access-token"}, // git over https
-		},
-		Env: []string{"GITHUB_TOKEN", "GH_TOKEN"},
-	},
-}
-
 func secretProviderNames() string {
-	return strings.Join(slices.Sorted(maps.Keys(secretProviders)), ", ")
+	return strings.Join(slices.Sorted(maps.Keys(gateway.SecretProviders)), ", ")
 }
 
 // secretFlags are the flags of sp secret set that say where a secret goes and
@@ -69,7 +40,7 @@ func (f *secretFlags) config(old *gateway.SecretConfig) (gateway.SecretConfig, e
 		if f.bind != nil || single {
 			return c, errors.New("--provider says where the secret goes: use it without --bind, --domain and --header")
 		}
-		p, ok := secretProviders[f.provider]
+		p, ok := gateway.SecretProviders[f.provider]
 		if !ok {
 			return c, fmt.Errorf("--provider: there is no provider %q (want %s); for another API use --bind", f.provider, secretProviderNames())
 		}

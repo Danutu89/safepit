@@ -56,3 +56,15 @@ func TestSelectRuntimeLeavesTheDataDirAlone(t *testing.T) {
 		t.Errorf("doctor removed a sandbox of the node: %v", err)
 	}
 }
+
+// Without Firecracker auto is gVisor, if it is there.
+func TestSelectRuntimeAutoIsGVisor(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "runsc"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	if rt, err := NewProbe().SelectRuntime("auto"); rt != "gvisor" || err != nil {
+		t.Errorf("auto: %q, %v", rt, err)
+	}
+}

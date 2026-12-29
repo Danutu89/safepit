@@ -45,6 +45,9 @@ case "${1:-}" in
     # Several agents may ask for the screen at once.
     exec 9>"$run/lock"
     flock -w 45 9 || { echo "desktop: another start holds $run/lock" >&2; exit 1; }
+    # Without a locale of its own, a program on the screen, like the terminal,
+    # drops every letter that is not ASCII.
+    [ -n "${LC_ALL:-}${LC_CTYPE:-}${LANG:-}" ] || export LANG=C.UTF-8
     export XDG_RUNTIME_DIR="$run" PATH="$HOME/.local/bin:$PATH" NO_AT_BRIDGE=1
     if ! x_up; then
       rm -f "$run/vnc.sock" /tmp/.X1-lock /tmp/.X11-unix/X1

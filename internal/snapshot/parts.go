@@ -40,6 +40,8 @@ type BlockStats struct {
 	Blocks, ZeroBlocks, BaseBlocks, KeptBlocks, SentBlocks int
 	// Packed: the list is one that only a reader of FormatPacks understands.
 	Packed bool
+	// List is the SHA-256 of the list as it was sent.
+	List string
 }
 
 // BlockPutter is implemented by stores that keep big files as blocks (S3).

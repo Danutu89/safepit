@@ -31,6 +31,7 @@ var mcpLifecycleTools = []mcpTool{
 			"After idle_pause_sec without use it is paused, and the next call wakes it. Its network access is set by the owner of the API key.",
 		InputSchema: strictObj(map[string]any{
 			"template":    str("Default: the server's"),
+			"name":        str("For people"),
 			"timeout_sec": map[string]any{"type": "integer", "minimum": 1, "description": "Delete it after this long, used or not (default: the API key's limit, or never)"},
 			"metadata":    metadataSchema("Labels, shown by list_sandboxes"),
 		}),
@@ -143,14 +144,15 @@ func (s *Server) lifecycleTool(r *http.Request, name string, raw json.RawMessage
 		var a struct {
 			Template   string            `json:"template"`
 			TimeoutSec int               `json:"timeout_sec"`
+			Name       string            `json:"name"`
 			Metadata   map[string]string `json:"metadata"`
 		}
 		if err := strictArgs(raw, &a); err != nil {
-			return "create_sandbox: " + err.Error() + ". It takes only template, timeout_sec and metadata; everything else is set by the owner of the API key", true, nil
+			return "create_sandbox: " + err.Error() + ". It takes only template, name, timeout_sec and metadata; everything else is set by the owner of the API key", true, nil
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), createTimeout)
 		defer cancel()
-		sb, err := s.create(ctx, c, proto.CreateSandboxRequest{Template: a.Template, TimeoutSec: a.TimeoutSec, Metadata: a.Metadata})
+		sb, err := s.create(ctx, c, proto.CreateSandboxRequest{Template: a.Template, Name: a.Name, TimeoutSec: a.TimeoutSec, Metadata: a.Metadata})
 		if err != nil {
 			return "", true, err
 		}
@@ -221,6 +223,7 @@ func strictArgs(raw json.RawMessage, v any) error {
 // mcpSandbox is a sandbox as the tools show it.
 type mcpSandbox struct {
 	SandboxID string            `json:"sandbox_id"`
+	Name      string            `json:"name,omitempty"`
 	State     string            `json:"state"`
 	Template  string            `json:"template"`
 	ParentID  string            `json:"parent_id,omitempty"`
@@ -232,7 +235,7 @@ type mcpSandbox struct {
 
 func toMCP(sb store.Sandbox) mcpSandbox {
 	return mcpSandbox{
-		SandboxID: sb.ID, State: sb.State, Template: sb.TemplateID, ParentID: sb.ParentID,
+		SandboxID: sb.ID, Name: sb.Name, State: sb.State, Template: sb.TemplateID, ParentID: sb.ParentID,
 		CreatedAt: sb.CreatedAt, ExpiresAt: sb.ExpiresAt, Metadata: sb.Metadata, IdleLimits: idleLimits(sb),
 	}
 }

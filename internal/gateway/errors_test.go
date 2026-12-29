@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -50,7 +51,7 @@ func TestErrorsHaveACode(t *testing.T) {
 	}{
 		{"GET", "/v1/sandboxes/none", "", 404, proto.ErrorDetail{Code: "not_found", Message: "sandbox not found"}},
 		{"POST", "/v1/sandboxes", "x", 400, proto.ErrorDetail{Code: "invalid_request", Message: "bad json: invalid character 'x' looking for beginning of value"}},
-		{"POST", "/v1/sandboxes", "{}", 429, proto.ErrorDetail{Code: "quota_exceeded", Retryable: true, RetryAfterSec: 60}},
+		{"POST", "/v1/sandboxes", "{}", 429, proto.ErrorDetail{Code: "quota_exceeded", Retryable: true, RetryAfterSec: 60, Limit: &proto.ErrorLimit{Name: "max_sandboxes", Max: 2, Used: 2}}},
 		{"POST", "/v1/sandboxes/sb1/resume", "", 409, proto.ErrorDetail{Code: "sandbox_paused", Message: "node: paused"}},
 		{"GET", "/v1/sandboxes/sb1/files?path=x", "", 404, proto.ErrorDetail{Code: "not_found", Message: "no such file"}},
 		{"POST", "/v1/sandboxes/sb1/exec", "{}", 502, proto.ErrorDetail{Code: "unreachable"}}, // it may have run
@@ -69,7 +70,7 @@ func TestErrorsHaveACode(t *testing.T) {
 		if c.want.Message == "" {
 			c.want.Message = old.Error
 		}
-		if old.Error == "" || got != c.want || again != c.want {
+		if old.Error == "" || !reflect.DeepEqual(got, c.want) || !reflect.DeepEqual(again, c.want) {
 			t.Errorf("%s %s:\n%s%swant %+v", c.method, c.path, plain.Body, asked.Body, c.want)
 		}
 		if !strings.Contains(plain.Body.String(), `"retryable":`) {

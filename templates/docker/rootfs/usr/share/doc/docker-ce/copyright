@@ -1,0 +1,12 @@
+The packages of download.docker.com carry no licence text of their own. What
+this image has of them, and where the sources are:
+
+  docker-ce              https://github.com/moby/moby
+  docker-ce-cli          https://github.com/docker/cli
+  containerd.io          https://github.com/containerd/containerd
+                         https://github.com/opencontainers/runc
+  docker-buildx-plugin   https://github.com/docker/buildx
+  docker-compose-plugin  https://github.com/docker/compose
+
+License: Apache-2.0
+  The full text is in /usr/share/common-licenses/Apache-2.0.

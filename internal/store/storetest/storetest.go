@@ -21,6 +21,28 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 	t.Helper()
 	t.Run("APIKeys", func(t *testing.T) { testAPIKeys(t, open(t)) })
 	t.Run("Secrets", func(t *testing.T) { testSecrets(t, open(t)) })
+	t.Run("AdminTokens", func(t *testing.T) { testAdminTokens(t, open(t)) })
+	t.Run("UpdateAPIKey", func(t *testing.T) { testUpdateAPIKey(t, open(t)) })
+	t.Run("SecretVersions", func(t *testing.T) { testSecretVersions(t, open(t)) })
+	t.Run("Owners", func(t *testing.T) { testOwners(t, open(t)) })
+	t.Run("OwnerLimits", func(t *testing.T) { testOwnerLimits(t, open(t)) })
+	t.Run("OwnerStorage", func(t *testing.T) { testOwnerStorage(t, open(t)) })
+	t.Run("OwnerLimitsConcurrent", func(t *testing.T) { testOwnerLimitsConcurrent(t, open(t)) })
+	t.Run("Suspension", func(t *testing.T) { testSuspension(t, open(t)) })
+	t.Run("UsageHours", func(t *testing.T) { testUsageHours(t, open(t)) })
+	t.Run("UsagePruned", func(t *testing.T) { testUsagePruned(t, open(t)) })
+	t.Run("UsageConcurrent", func(t *testing.T) { testUsageConcurrent(t, open(t)) })
+	t.Run("TouchAPIKey", func(t *testing.T) { testTouchAPIKey(t, open(t)) })
+	t.Run("SecretUses", func(t *testing.T) { testSecretUses(t, open(t)) })
+	t.Run("SecretUsesConcurrent", func(t *testing.T) { testSecretUsesConcurrent(t, open(t)) })
+	t.Run("AgentAccounts", func(t *testing.T) { testAgentAccounts(t, open(t)) })
+	t.Run("ChangeSandbox", func(t *testing.T) { testChangeSandbox(t, open(t)) })
+	t.Run("SandboxRun", func(t *testing.T) { testSandboxRun(t, open(t)) })
+	t.Run("Events", func(t *testing.T) { testEvents(t, open(t)) })
+	t.Run("NodeEvents", func(t *testing.T) { testNodeEvents(t, open(t)) })
+	t.Run("EventsPruned", func(t *testing.T) { testEventsPruned(t, open(t)) })
+	t.Run("EventsConcurrent", func(t *testing.T) { testEventsConcurrent(t, open(t)) })
+	t.Run("Cordon", func(t *testing.T) { testCordon(t, open(t)) })
 	t.Run("AuthProfiles", func(t *testing.T) { testAuthProfiles(t, open(t)) })
 	t.Run("Nodes", func(t *testing.T) { testNodes(t, open(t)) })
 	t.Run("Templates", func(t *testing.T) { testTemplates(t, open(t)) })
@@ -78,7 +100,7 @@ func testSecrets(t *testing.T, st store.Store) {
 	}
 	want("")
 	secret := func(owner, name string) store.Secret {
-		return store.Secret{OwnerID: owner, Name: name, Domain: "x.org", Header: "H", Value: "v", CreatedAt: at, UpdatedAt: at}
+		return store.Secret{OwnerID: owner, Name: name, Domain: "x.org", Header: "H", Value: "v", Version: 1, CreatedAt: at, UpdatedAt: at}
 	}
 	a, b, other := secret("o1", "a"), secret("o1", "B"), secret("o2", "a")
 	for _, s := range []store.Secret{other, a, b} {
@@ -89,6 +111,7 @@ func testSecrets(t *testing.T, st store.Store) {
 	want("o3")
 
 	a.Domain, a.Header, a.Config, a.Value, a.UpdatedAt = "y.org", "K", `{"c":1}`, "w", at.Add(time.Minute)
+	a.Version = 2
 	replaced := a
 	replaced.CreatedAt = a.UpdatedAt // not what it gets
 	must(t, st.PutSecret(ctx, replaced))
@@ -404,14 +427,24 @@ func testSandboxes(t *testing.T, st store.Store) {
 	up.PreviewAuth = "public"
 	up.CreatedAt = us(time.Now()) // must be ignored
 	up.APIKeyID, up.IdlePauseSec, up.IdleDeleteSec = "k9", 1, 2
+	up.VCPUs, up.Suspended, up.FromSnapshot = 9, "node", "snap9"
 	must(t, st.UpdateSandbox(ctx, up))
 	got, err = st.GetSandbox(ctx, "s1")
 	must(t, err)
 	if got.State != "paused" || got.SnapshotKey != "sandboxes/s1/hibernate/" || got.ParentID != "parent" ||
 		!maps.Equal(got.Metadata, up.Metadata) || !got.CreatedAt.Equal(oldCreated) || got.UpdatedAt.IsZero() ||
-		got.ExpiresAt != nil || got.PreviewAuth != "public" ||
+		got.ExpiresAt == nil || got.VCPUs != 0 || got.Suspended != "" || got.FromSnapshot != "" || got.PreviewAuth != "public" ||
 		got.APIKeyID != "k1" || got.EgressPolicy != narrow || got.IdlePauseSec != 60 || got.IdleDeleteSec != 600 || got.DesktopLinkGen != 2 {
 		t.Fatalf("updated sandbox: %+v", got)
+	}
+	must(t, st.SetSandboxExpiry(ctx, "s1", nil))
+	must(t, st.SetSandboxSize(ctx, "s1", 2, 4096, 8192))
+	wantNotFound(t, st.SetSandboxExpiry(ctx, "parent", nil)) // deleted
+	wantNotFound(t, st.SetSandboxSize(ctx, "missing", 1, 1, 1))
+	got, err = st.GetSandbox(ctx, "s1")
+	must(t, err)
+	if got.ExpiresAt != nil || got.VCPUs != 2 || got.MemoryMiB != 4096 || got.DiskMiB != 8192 {
+		t.Fatalf("after a new end and size: %+v", got)
 	}
 
 	// Ownership, listing and soft deletion.

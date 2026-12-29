@@ -27,6 +27,10 @@ if [ -e coding-agent-rootfs-amd64.tar.gz ] || [ -e coding-agent-rootfs-arm64.tar
   expected=$(printf '%s' "$expected" | sed 's/ install-cli.sh/ coding-agent-rootfs-amd64.tar.gz coding-agent-rootfs-arm64.tar.gz&/')
   count=16
 fi
+if [ -e docker-rootfs-amd64.tar.gz ] || [ -e docker-rootfs-arm64.tar.gz ]; then
+  expected=$(printf '%s' "$expected" | sed 's/ install-cli.sh/ docker-rootfs-amd64.tar.gz docker-rootfs-arm64.tar.gz&/')
+  count=$((count + 2))
+fi
 # shellcheck disable=SC2012 # the names are ours
 found=$(LC_ALL=C ls | tr '\n' ' ' | sed 's/ $//')
 [ "$found" = "$expected" ] || fail "expected: $expected
@@ -116,13 +120,35 @@ check_free_agents() {
   if grep -E '(^|/)(@anthropic-ai|antigravity|claude)(/|$)|^usr/local/lib/agy/.' "$target/files" >&2; then
     fail "coding-agent-rootfs-$1.tar.gz has a program that a release may not have (above)"
   fi
-  # GitHub takes no file of 2 GiB or more.
-  [ "$(wc -c < "coding-agent-rootfs-$1.tar.gz")" -lt 2147483648 ] || fail "coding-agent-rootfs-$1.tar.gz is too large for a release"
+  check_size "coding-agent-rootfs-$1.tar.gz"
 }
-if [ "$count" -eq 16 ]; then
+
+# check_docker <arch>: Docker Engine and what it needs, all under free licences,
+# which the image names.
+check_docker() {
+  tar -tzf "docker-rootfs-$1.tar.gz" > "$target/files"
+  for path in usr/bin/dockerd usr/bin/containerd usr/libexec/docker/cli-plugins/docker-compose usr/local/bin/dev-docker usr/share/doc/docker-ce/copyright; do
+    grep -qx "$path" "$target/files" || fail "docker-rootfs-$1.tar.gz has no $path"
+  done
+  if grep -E '(^|/)(@anthropic-ai|antigravity|claude|google|chrome|docker-desktop)(/|$)' "$target/files" >&2; then
+    fail "docker-rootfs-$1.tar.gz has a program that a release may not have (above)"
+  fi
+  check_size "docker-rootfs-$1.tar.gz"
+}
+
+# check_size <file>: GitHub takes no file of 2 GiB or more.
+check_size() {
+  [ "$(wc -c < "$1")" -lt 2147483648 ] || fail "$1 is too large for a release"
+}
+if [ -e coding-agent-rootfs-amd64.tar.gz ]; then
   for a in amd64 arm64; do check_free_agents "$a"; done
   check_rootfs coding-agent amd64 62
   check_rootfs coding-agent arm64 183
+fi
+if [ -e docker-rootfs-amd64.tar.gz ]; then
+  for a in amd64 arm64; do check_docker "$a"; done
+  check_rootfs docker amd64 62
+  check_rootfs docker arm64 183
 fi
 
 # check_version <binary>

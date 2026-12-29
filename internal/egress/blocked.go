@@ -108,13 +108,13 @@ func (p *Proxy) Blocked(within time.Duration) []proto.BlockedHost {
 	return out
 }
 
-// forgetAllowed drops what allow now lets through.
-func (p *Proxy) forgetAllowed(allow []string) {
+// forgetAllowed drops what pol now lets through.
+func (p *Proxy) forgetAllowed(pol *proto.EgressPolicy) {
 	b := &p.blocked
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for k := range b.m {
-		if Allowed(allow, k.host) {
+		if allows(pol, k.host) {
 			delete(b.m, k)
 		}
 	}

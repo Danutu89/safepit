@@ -14,14 +14,22 @@ const (
 	EventSandboxError   = "sandbox.error"
 	EventSandboxDeleted = "sandbox.deleted"
 	EventSandboxLost    = "sandbox.lost"
-	EventWebhookTest    = "webhook.test"
+	EventSandboxExited  = "sandbox.exited"
+	// EventSnapshotCreated: it is being made. EventSnapshotReady says when it can
+	// be used.
+	EventSnapshotCreated = "snapshot.created"
+	EventSnapshotReady   = "snapshot.ready"
+	EventSnapshotFailed  = "snapshot.failed"
+	EventSnapshotDeleted = "snapshot.deleted"
+	EventWebhookTest     = "webhook.test"
 )
 
-// SandboxEvents are the types a webhook can choose from. EventWebhookTest is
+// WebhookEvents are the types a webhook can choose from. EventWebhookTest is
 // sent only by hand.
-var SandboxEvents = []string{
+var WebhookEvents = []string{
 	EventSandboxCreated, EventSandboxStarted, EventSandboxPaused, EventSandboxStopped,
-	EventSandboxError, EventSandboxDeleted, EventSandboxLost,
+	EventSandboxError, EventSandboxDeleted, EventSandboxLost, EventSandboxExited,
+	EventSnapshotCreated, EventSnapshotReady, EventSnapshotFailed, EventSnapshotDeleted,
 }
 
 // Webhook is what the API returns for one. The secret is there only in the
@@ -82,7 +90,7 @@ type Event struct {
 	Data      EventData `json:"data"`
 }
 
-// EventData says which sandbox an event is about.
+// EventData says which sandbox or snapshot an event is about.
 type EventData struct {
 	SandboxID string            `json:"sandbox_id,omitempty"`
 	Template  string            `json:"template,omitempty"`
@@ -91,6 +99,8 @@ type EventData struct {
 	Reason    string            `json:"reason,omitempty"`
 	Metadata  map[string]string `json:"metadata,omitempty"`
 	WebhookID string            `json:"webhook_id,omitempty"` // of a test
+	Snapshot  *Snapshot         `json:"snapshot,omitempty" doc:"In snapshot.*"`
+	Run       *SandboxRun       `json:"run,omitempty" doc:"In sandbox.exited: how the command ended"`
 }
 
 // NodeEvent is something that a node did to a sandbox, or saw happen to it.
@@ -100,6 +110,10 @@ type NodeEvent struct {
 	Type      string    `json:"type"`
 	Reason    string    `json:"reason,omitempty"`
 	At        time.Time `json:"at"`
+	// Actor is the HeaderActor of the request that did it.
+	Actor string `json:"actor,omitempty"`
+	// Run is with EventSandboxExited.
+	Run *SandboxRun `json:"run,omitempty"`
 }
 
 // NodeEvents is POST /internal/v1/nodes/{id}/events, in the order in which they

@@ -14,13 +14,13 @@ var ErrNoCapacity = errors.New("scheduler: no ready node with free capacity")
 // NodeTTL: a node without a heartbeat for this long is not scheduled on.
 const NodeTTL = 3 * heartbeatInterval
 
-// Pick chooses the node for a new sandbox: ready, heartbeat fresh,
+// Pick chooses the node for a new sandbox: ready, not cordoned, heartbeat fresh,
 // connected, below capacity, with the fewest active sandboxes (ties broken
 // by id for determinism). runtime, when set, restricts the choice.
 func Pick(nodes []store.Node, active map[string]int, connected func(id string) bool, runtime string, now time.Time) (store.Node, error) {
 	var cands []store.Node
 	for _, n := range nodes {
-		if n.State != "ready" || now.Sub(n.LastHeartbeat) > NodeTTL {
+		if n.State != "ready" || n.Cordoned || now.Sub(n.LastHeartbeat) > NodeTTL {
 			continue
 		}
 		if connected != nil && !connected(n.ID) {
@@ -58,7 +58,7 @@ func PickFork(nodes []store.Node, active map[string]int, connected func(id strin
 		if n.ID == excludeID {
 			continue
 		}
-		if n.State != "ready" || now.Sub(n.LastHeartbeat) > NodeTTL {
+		if n.State != "ready" || n.Cordoned || now.Sub(n.LastHeartbeat) > NodeTTL {
 			continue
 		}
 		if connected != nil && !connected(n.ID) {

@@ -381,15 +381,10 @@ func releaseDirectory(base string) (*releaseSource, error) {
 			return copyLimited(w, f, limit, name)
 		}}, nil
 	}
-	u, err := url.Parse(base)
-	if err != nil || u.Host == "" || !urlPattern.MatchString(base) {
-		return nil, errors.New("SAFEPIT_DOWNLOAD_URL is not a URL that can be used")
+	shown, err := checkSource(base, "SAFEPIT_DOWNLOAD_URL")
+	if err != nil {
+		return nil, err
 	}
-	loopback := u.User == nil && slices.Contains([]string{"127.0.0.1", "localhost", "::1"}, u.Hostname())
-	if u.Scheme != "https" && !(u.Scheme == "http" && loopback) {
-		return nil, errors.New("SAFEPIT_DOWNLOAD_URL must use https:// (plain http is only accepted for loopback tests)")
-	}
-	shown := (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}).String()
 	return &releaseSource{name: shown, fetch: func(ctx context.Context, name string, w io.Writer, limit int64) error {
 		code, err := download(ctx, base+"/"+name, w, limit)
 		if err == nil && code != http.StatusOK {
@@ -400,6 +395,20 @@ func releaseDirectory(base string) (*releaseSource, error) {
 		}
 		return nil
 	}}, nil
+}
+
+// checkSource refuses a URL that nothing should be downloaded from, and returns
+// what messages may show of it. Its errors name it by what the user set.
+func checkSource(raw, what string) (shown string, err error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || !urlPattern.MatchString(raw) {
+		return "", fmt.Errorf("%s is not a URL that can be used", what)
+	}
+	loopback := u.User == nil && slices.Contains([]string{"127.0.0.1", "localhost", "::1"}, u.Hostname())
+	if u.Scheme != "https" && !(u.Scheme == "http" && loopback) {
+		return "", fmt.Errorf("%s must use https:// (plain http is only accepted for loopback tests)", what)
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}).String(), nil
 }
 
 // download writes the body of a 200 answer to w, and returns the status of any

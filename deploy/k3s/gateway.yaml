@@ -2,15 +2,15 @@
 # Postgres is external (managed or in-cluster); Traefik terminates TLS for
 # api.safepit.<domain> and the wildcard *.safepit.<domain> (previews).
 #
-# Status: checked offline and run as plain containers; never applied to a
-# k3s cluster. The image comes with a release on GitHub (docs/INSTALL.md); set
+# Status: ran on a real k3s with one node, in an emulated arm64 machine
+# (scripts/k3s-probe), not yet on physical servers. The image comes with a release on GitHub (docs/INSTALL.md); set
 # its version below. There is no release yet: until then, and for your own
 # build, `make image` and push it to a registry of yours. While the image is
 # private, the pods also need an imagePullSecrets for ghcr.io.
 #
 # Before applying, create the namespace and the secret both manifests read.
 # Keep the values out of the shell history, e.g. one file per key:
-#   kubectl -n sp create secret generic sp --from-file=./secrets/
+#   kubectl -n safepit create secret generic safepit --from-file=./secrets/
 #     database-url          postgres://user:password@host:5432/safepit?sslmode=require
 #     join-token            random; nodes register with it
 #     cluster-secret        random; encrypts the tokens the replicas share
@@ -21,7 +21,7 @@
 #
 # The first replica to start on an empty database prints an API key once, in
 # its log: kubectl -n safepit logs -l app=safepit-gateway --tail=-1
-# More keys: kubectl -n sp exec deploy/safepit-gateway -- sp key create --store=postgres
+# More keys: kubectl -n safepit exec deploy/safepit-gateway -- sp key create --store=postgres
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -34,9 +34,13 @@ metadata:
   namespace: safepit
 spec:
   # Replicas share Postgres and the secrets below and dial the nodes of
-  # node.yaml directly. The relay between replicas is a Unix socket, so it
-  # does not cross pods: with nodes that joined from outside the cluster
-  # (`sp join`, outbound tunnel) use replicas: 1.
+  # node.yaml directly. The relay between replicas is a Unix socket by default,
+  # so it does not cross pods. With nodes that joined from outside the cluster
+  # (`sp join`, outbound tunnel) use replicas: 1, or a relay over TLS. For that
+  # add these args, and before them an env POD_IP with
+  # valueFrom: { fieldRef: { fieldPath: status.podIP } }
+  #   - --relay-listen=:7443
+  #   - --relay-advertise=$(POD_IP):7443
   replicas: 2
   selector:
     matchLabels: { app: safepit-gateway }
@@ -92,7 +96,7 @@ spec:
             requests: { cpu: 100m, memory: 128Mi }
             limits: { memory: 512Mi }
       volumes:
-        # Only the relay socket; all state is in Postgres.
+        # Only the relay socket, if any; all state is in Postgres.
         - name: data
           emptyDir: {}
 ---
