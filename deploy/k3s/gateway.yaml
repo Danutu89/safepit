@@ -10,7 +10,7 @@
 #
 # Before applying, create the namespace and the secret both manifests read.
 # Keep the values out of the shell history, e.g. one file per key:
-#   kubectl -n sp create secret generic sp --from-file=./secrets/
+#   kubectl -n safepit create secret generic safepit --from-file=./secrets/
 #     database-url          postgres://user:password@host:5432/safepit?sslmode=require
 #     join-token            random; nodes register with it
 #     cluster-secret        random; encrypts the tokens the replicas share
@@ -21,7 +21,7 @@
 #
 # The first replica to start on an empty database prints an API key once, in
 # its log: kubectl -n safepit logs -l app=safepit-gateway --tail=-1
-# More keys: kubectl -n sp exec deploy/safepit-gateway -- sp key create --store=postgres
+# More keys: kubectl -n safepit exec deploy/safepit-gateway -- sp key create --store=postgres
 apiVersion: v1
 kind: Namespace
 metadata:
