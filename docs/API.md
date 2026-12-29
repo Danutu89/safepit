@@ -898,11 +898,12 @@ The gateway generates sandbox IDs and passes them to nodes, so retries after a t
 
 ### Replica relay (HA, internal)
 
-With `--ha`, each gateway replica serves a Unix socket relay at `<data-dir>/replicas/<replica-id>.sock` (`0600`) to reach nodes connected to another replica:
+With `--ha`, each gateway replica serves a Unix socket relay at `<data-dir>/replicas/<replica-id>.sock` (`0600`) to reach nodes connected to another replica. With `--relay-listen` it serves the same paths over TLS 1.3 instead, where the caller's certificate takes the place of the header ([ARCHITECTURE.md](ARCHITECTURE.md#relay-between-hosts)):
 
 | Method | Path | Auth | Purpose |
 | ------ | ---- | ---- | ------- |
 | any | `/relay/{node-id}/internal/v1/{path…}` | `X-Safepit-Cluster-Secret: <cluster secret>` | Forwarded to the local node connection over its tunnel (normal requests, SSE, WebSocket Upgrade); `401` with a bad/absent secret, `503` if this replica does not hold the node |
+| `GET` | `/ping` | The same | Whether the replica is there (`204`) |
 | `POST` | `/viewers/close/{sandbox-id}` | The same | Closes this replica's open [viewers of a desktop](#links-to-a-desktop) (`204`) |
 
 Node tokens and join tokens are random and stored hashed. Join tokens with expiry, `max_uses`, and revocation live in `join_tokens` (auto-generated ones use `--join-token-ttl`; explicit `--join-token` never expires). In HA mode, plaintexts needed by peer replicas (`nodes.token_enc`, `nodes.pending_token_enc`, `settings.join_token_enc`) are encrypted with AES-256-GCM using a key derived from `<data-dir>/cluster-secret` (`0600`). No node or cluster secret is ever logged or placed in errors or relay URLs.

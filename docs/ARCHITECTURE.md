@@ -68,7 +68,7 @@ client ─► gateway (auth, owner check, usage row)
 ```
 
 1. A client calls exec through REST, the CLI, an SDK, or MCP.
-2. The gateway checks that the key owns the sandbox, writes a usage row, and routes the request to the sandbox's node. In HA mode, another replica relays the request over its Unix socket if needed.
+2. The gateway checks that the key owns the sandbox, writes a usage row, and routes the request to the sandbox's node. In HA mode, another replica relays the request if needed.
 3. If the sandbox is paused or hibernated, the node resumes or restores it first. Any concurrent pause, hibernate, or destroy waits up to 2 seconds while the node connects to the guest.
 4. The node dials guest port `10000` (`Runtime.Dial`) and forwards the request.
 5. The guest-agent runs the command and returns the exit code and output as JSON, an SSE stream, or a detached background process.
@@ -519,7 +519,7 @@ A sandbox can also exit on a healthy node, such as an OOM kill on gVisor or a gu
 
 ### Gateway HA (same-VPS replicas)
 
-Gateway HA runs two or more `--role=gateway --ha --reuse-port` processes on one VPS sharing one SQLite database (`WAL`, `BEGIN IMMEDIATE`, busy retry) and one `--data-dir`. This survives a gateway crash and supports rolling restarts on that host. Surviving a full host outage requires Postgres across hosts.
+Gateway HA runs two or more `--role=gateway --ha --reuse-port` processes on one VPS sharing one SQLite database (`WAL`, `BEGIN IMMEDIATE`, busy retry) and one `--data-dir`. This survives a gateway crash and supports rolling restarts on that host. Surviving a full host outage requires Postgres and replicas on several hosts, which relay to each other [over the network](#relay-between-hosts).
 
 ```text
             client / LB (or SO_REUSEPORT on the same --listen port)
@@ -551,11 +551,28 @@ With `SO_REUSEPORT`, a node's register, heartbeat, and tunnel connections can la
 
 When another replica needs a plaintext token (calling a direct-mode node, printing the join command, or rotating pending tokens), HA encrypts it with AES-256-GCM under a key derived from the cluster secret (`sp token encryption v1`). Encrypted values live in `nodes.token_enc`, `nodes.pending_token_enc`, and `settings` row `join_token_enc`. Non-HA stores no encrypted copy. A sync loop on every replica promotes rotated tokens and closes tunnels of revoked or removed nodes.
 
-To reach node X, a replica tries four options in order: a local connection with capacity, a relay to a live replica holding X's tunnels, a direct-mode connection built from the node row, or `503`. The relay listens on `<data-dir>/replicas/<replica-id>.sock` (mode `0600`), checks `X-Safepit-Cluster-Secret`, and forwards `/<node-id>/internal/v1/...` (rewritten as `/relay/<node-id>/internal/v1/...`) for JSON, SSE, and WebSocket traffic. The cluster secret lives in `<data-dir>/cluster-secret` (`0600`) or `SAFEPIT_CLUSTER_SECRET` and is never logged.
+To reach node X, a replica tries four options in order: a local connection with capacity, a relay to a live replica holding X's tunnels, a direct-mode connection built from the node row, or `503`. By default the relay listens on `<data-dir>/replicas/<replica-id>.sock` (mode `0600`), checks `X-Safepit-Cluster-Secret`, and forwards `/<node-id>/internal/v1/...` (rewritten as `/relay/<node-id>/internal/v1/...`) for JSON, SSE, and WebSocket traffic. The cluster secret lives in `<data-dir>/cluster-secret` (`0600`) or `SAFEPIT_CLUSTER_SECRET` and is never logged.
+
+#### Relay between hosts
+
+`--relay-listen` replaces the Unix socket with TLS 1.3 over TCP, for replicas that share Postgres but no disk. The paths behind it are the same, so JSON, SSE, WebSockets, terminals, TCP tunnels, and the closing of desktop viewers work as on the socket. The replica's address in the `replicas` table is then `tls://<host>:<port>`; anything else there is the path of a socket. A replica calls each of the others the way its row says, so both kinds can run together.
+
+Every replica derives the same Ed25519 certificate authority from the cluster secret (HMAC-SHA256, `sp relay authority v1`). At each start it makes a new key, which stays in memory, and signs a certificate for it with its replica ID in the name (`internal/cluster/relay.go`). This gives:
+
+- **Both ends prove who they are.** A replica accepts a connection only with a certificate of that authority, and a caller accepts only the certificate of the replica ID it read from the table. Another secret, a replaced certificate, or an address that another replica took over ends the handshake before any request is sent.
+- **The secret stays home.** It is never sent, not even encrypted, and the `X-Safepit-Cluster-Secret` header is worth nothing on this listener.
+- **Guessing does not help.** Whoever can open a connection sees a signature made with a key derived from the secret, and could test guesses against it. So the start refuses a cluster secret shorter than 32 bytes. It cannot tell whether a long one is random.
+- **Nothing to renew.** The certificates have no useful end date: they end with the process, or when the cluster secret changes. A wrong clock does not break the relay.
+
+There is no TLS 1.2, no session resumption, and no redirect is followed. The public API listener does not serve the relay's paths. Whoever has the cluster secret is a replica: the relay does not protect against a compromised gateway host, which also has the database.
+
+Before it relays a request, a replica asks the other one for `/ping`, for at most 2 s, on a connection that is already open if there is one. A replica whose process died is skipped at once. One whose whole host disappeared costs up to 2 s per request until its row is 10 s old, and then it is skipped as well. A host that disappears does not close its connections, so every 2 s each replica looks for peers without a live row, asks them once more, and closes the connections of those that do not answer. A stream in progress then ends with an error. The row alone is not enough: a replica that shuts down deletes its row before its last requests end.
+
+#### Shutdown and roles
 
 On `SIGTERM` or `SIGINT`, a replica stops accepting connections, drains in-flight requests (`--shutdown-timeout`, default 30 s), stops background loops, releases its lease, deletes its replica and route rows, removes its relay socket, and closes tunnels so nodes reconnect elsewhere. Nodes retry heartbeats and tunnels with backoff from 150 ms to 2 s; a tunnel unanswered for 15 s fails.
 
-Run workers as separate `--role=node` or `sp join` processes in HA, because `--role=all` defaults the node ID to the hostname and two replicas would collide. Two replicas sharing Postgres 17 with a direct-mode node have been run in containers on one host, not yet across hosts.
+Run workers as separate `--role=node` or `sp join` processes in HA, because `--role=all` defaults the node ID to the hostname and two replicas would collide. Two replicas sharing Postgres 17 have been run in containers on one host, with a direct-mode node, and with a tunnel node and the network relay, not yet on separate machines.
 
 ### k3s
 

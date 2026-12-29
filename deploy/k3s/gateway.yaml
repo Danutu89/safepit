@@ -34,9 +34,13 @@ metadata:
   namespace: safepit
 spec:
   # Replicas share Postgres and the secrets below and dial the nodes of
-  # node.yaml directly. The relay between replicas is a Unix socket, so it
-  # does not cross pods: with nodes that joined from outside the cluster
-  # (`sp join`, outbound tunnel) use replicas: 1.
+  # node.yaml directly. The relay between replicas is a Unix socket by default,
+  # so it does not cross pods. With nodes that joined from outside the cluster
+  # (`sp join`, outbound tunnel) use replicas: 1, or a relay over TLS. For that
+  # add these args, and before them an env POD_IP with
+  # valueFrom: { fieldRef: { fieldPath: status.podIP } }
+  #   - --relay-listen=:7443
+  #   - --relay-advertise=$(POD_IP):7443
   replicas: 2
   selector:
     matchLabels: { app: safepit-gateway }
@@ -92,7 +96,7 @@ spec:
             requests: { cpu: 100m, memory: 128Mi }
             limits: { memory: 512Mi }
       volumes:
-        # Only the relay socket; all state is in Postgres.
+        # Only the relay socket, if any; all state is in Postgres.
         - name: data
           emptyDir: {}
 ---

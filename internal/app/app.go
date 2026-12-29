@@ -66,6 +66,10 @@ type Config struct {
 	// HA runs the gateway as one of several replicas sharing the SQL store
 	// (shared leases, rate limits, quotas and node routing via relay sockets).
 	HA bool
+	// RelayListen is the host:port on which this replica takes the requests of
+	// replicas on other hosts, over TLS, instead of on a Unix socket in DataDir
+	// ("" = the socket). RelayAdvertise is where they reach it, if elsewhere.
+	RelayListen, RelayAdvertise string
 	// ReusePort sets SO_REUSEPORT on the gateway listener so several gateway
 	// processes can bind the same --listen port (linux/darwin only).
 	ReusePort bool
@@ -177,6 +181,9 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 	}
 	if cfg.HA && cfg.Role == "node" {
 		return nil, errors.New("ha: --ha applies to the gateway role (gateway or all), not node")
+	}
+	if err := checkRelay(&cfg); err != nil {
+		return nil, err
 	}
 	if cfg.PreviewDNS != "" && cfg.Role == "node" {
 		return nil, errors.New("--preview-dns applies to the gateway role (gateway or all), not node")
@@ -425,8 +432,10 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 	if cfg.HA {
 		var err error
 		replicaID = randomHex("r", 6)
-		if relaySocket, err = relaySocketPath(cfg.DataDir, replicaID); err != nil {
-			return err
+		if cfg.RelayListen == "" {
+			if relaySocket, err = relaySocketPath(cfg.DataDir, replicaID); err != nil {
+				return err
+			}
 		}
 	}
 	// The names browsers send are compared with the domain as they are.
@@ -546,7 +555,8 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 			st.Close()
 			return errors.New("ha: --ha requires a shared SQL store (sqlite:<path> or postgres://…)")
 		}
-		if _, ok := st.(store.ReplicaStore); !ok {
+		replicas, ok := st.(store.ReplicaStore)
+		if !ok {
 			closeLn()
 			st.Close()
 			return errors.New("ha: store does not support replicas (use sqlite or postgres)")
@@ -568,6 +578,13 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 			return errors.New("ha: store does not support settings (use sqlite or postgres)")
 		}
 		csec := policyKey
+		if cfg.RelayListen != "" {
+			if err := checkSharedSecret(ctx, replicas, settings, csec); err != nil {
+				closeLn()
+				st.Close()
+				return err
+			}
+		}
 		jt, err := resolveHAJoinToken(ctx, st, settings, csec, cfg.JoinToken, cfg.JoinTokenTTL)
 		if err != nil {
 			closeLn()
@@ -576,7 +593,12 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 		}
 		a.JoinToken = jt.AppToken
 		joinTokenStatic = jt.GatewayToken
-		relayLn, err := listenRelay(relaySocket)
+		var relayLn net.Listener
+		if cfg.RelayListen != "" {
+			relayLn, gcfg.RelayAdvertise, err = listenNetworkRelay(ctx, cfg)
+		} else {
+			relayLn, err = listenRelay(relaySocket)
+		}
 		if err != nil {
 			closeLn()
 			st.Close()
