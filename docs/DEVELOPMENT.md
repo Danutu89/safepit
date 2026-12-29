@@ -115,6 +115,8 @@ docs/                Documentation (index in docs/README.md)
 | `scripts/agent-probe/probe.sh` | `coding-agent` template on real gVisor with fake API providers (needs Docker 28) |
 | `scripts/desktop-probe/probe.sh` | `desktop` template on real gVisor: browser UI, Chrome, VS Code, databases |
 | `scripts/fork-probe/probe.sh` | Terminals and streaming execs across a fork on real gVisor |
+| `scripts/node-probe/probe.sh` | Users, terminals, limits, secrets, hibernation on MinIO, a killed node, and forks to a second node, on emulated Firecracker or real gVisor (`RUNTIME=gvisor`) |
+| `scripts/test-acme.sh` | Certificates for the API and for previews from Pebble, the ACME test server (needs Docker) |
 
 Check the SDKs directly:
 

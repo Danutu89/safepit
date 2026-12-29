@@ -84,7 +84,7 @@ Use `--acme-directory` with Let's Encrypt staging while testing. Use a wildcard 
 
 - Automatic DNS-01 issuance for wildcard preview certificates is not built in. Use a certificate file with `--tls-preview-cert` and `--tls-preview-key`.
 - HTTP/2 is intentionally disabled on the gateway listener so HTTP/1.1 `Upgrade` works for node tunnels and WebSocket previews.
-- 🟡 ACME has not been tested against a live ACME server. Automated tests cover mode selection, host policy, port 80 redirects, file reloads, cache permissions, and TLS with a self-signed CA.
+- 🟡 ACME has been tested against Pebble, the test server of Let's Encrypt (`scripts/test-acme.sh`), not yet against Let's Encrypt itself. Automated tests cover mode selection, host policy, port 80 redirects, file reloads, cache permissions, and TLS with a self-signed CA.
 
 ## Details
 
