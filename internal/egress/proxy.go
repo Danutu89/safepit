@@ -435,7 +435,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.deny(w, host, port)
 		return
 	}
-	if refuseTrace(w, r) {
+	if refuseTrace(w, r) || p.refuseWebSocket(w, r, host) {
 		return
 	}
 	out := r.Clone(r.Context())
@@ -461,6 +461,20 @@ func refuseTrace(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	http.Error(w, "egress: TRACE is not allowed", http.StatusMethodNotAllowed)
+	return true
+}
+
+// refuseWebSocket answers a client that wants a WebSocket to a host with a
+// credential. The proxy reads requests one by one there and can't carry one:
+// 426 is what clients that also speak plain HTTPS fall back to it for.
+func (p *Proxy) refuseWebSocket(w http.ResponseWriter, r *http.Request, host string) bool {
+	asked := slices.ContainsFunc(r.Header.Values("Upgrade"), func(v string) bool { return strings.Contains(strings.ToLower(v), "websocket") })
+	if pol := p.Policy(); !asked || len(credentialsFor(&pol, host)) == 0 {
+		return false
+	}
+	w.Header().Set("Upgrade", "HTTP/1.1")
+	w.Header().Set("Connection", "Upgrade")
+	http.Error(w, "egress: no WebSockets to "+host+", where the proxy adds a credential; use HTTPS requests", http.StatusUpgradeRequired)
 	return true
 }
 
@@ -750,7 +764,7 @@ func (p *Proxy) serveIntercept(w http.ResponseWriter, r *http.Request, host, por
 			p.deny(w, host, port)
 			return
 		}
-		if refuseTrace(w, r) {
+		if refuseTrace(w, r) || p.refuseWebSocket(w, r, host) {
 			return
 		}
 		// "GET https:https://other/path" and CONNECT put a name of the

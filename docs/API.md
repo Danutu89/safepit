@@ -364,7 +364,7 @@ Adding a credential turns on TLS interception for its matching hosts. On `CONNEC
 
 On intercepted hosts:
 
-- Only HTTPS works. SSH and WebSockets (`Upgrade` headers) are blocked.
+- Only HTTPS works. SSH and WebSockets are blocked: a request for a WebSocket to a host with a credential gets `426 Upgrade Required`, after which clients that can, such as Codex, go on over HTTPS.
 - Auth headers sent by the sandbox are stripped, along with `api_key`, `apikey`, `api-key`, and `access_token` query parameters (plus `key` and `oauth_token` on Google hosts). Cookies and request bodies are not touched.
 - If a response echoes the credential value, the proxy replaces it with `*`. The proxy requests uncompressed responses; anything compressed with a codec other than gzip returns `502`. See [SECURITY.md](../SECURITY.md#intended-not-vulnerabilities) for what redaction does not cover.
 

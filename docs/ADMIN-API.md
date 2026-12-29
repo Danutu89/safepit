@@ -294,7 +294,7 @@ A customer's subscription or key for a coding agent. The login happens in the se
 - **Files** are written for `root` and `dev` with mode `0600`, before the first command. Other entries that a file already has stay. A login that somebody made in the sandbox is replaced.
 - **What the file says** is made up, in the shape that the client wants: for Codex, unsigned tokens that expire far in the future, with the `email`, `plan` and `account_id` it was given. Nothing in it opens anything.
 - **The client must not renew it.** Hosts where logins are renewed are not opened by an account. If a client tries all the same, it fails there and keeps its placeholder. The service has to write a new token before `expires_at`. Safepit doesn't do it and only shows the date.
-- **WebSockets.** On hosts with a credential the proxy answers `426 Upgrade Required`. Codex then uses HTTPS for the rest of its session. This is new for every such host; until now the proxy dropped the header.
+- **WebSockets.** On hosts with a credential the proxy answers `426 Upgrade Required`. Codex then uses HTTPS for the rest of its session. This holds for every such host, not only for accounts.
 - The first account of an agent is its default. `"default": true` moves that to another. When the default is deleted and others remain, there is none until one is chosen.
 
 **Use.** `agent_auth` takes `agent=name`, or `agent` alone:
