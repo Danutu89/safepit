@@ -87,6 +87,7 @@ All routes require `Authorization: Bearer <api-key>` (except `GET /healthz`, `GE
 - Snapshots: `POST /v1/sandboxes/{id}/snapshots` (`{"name","root_only"}`), `GET /v1/snapshots`, `GET/DELETE /v1/snapshots/{id_or_name}`, `GET /v1/snapshots/{id_or_name}/files?path=`, `POST /v1/snapshots/import` (`{"image","name"}`), `POST /v1/sandboxes` with `{"snapshot":"<id or name>"}`; see `docs/SNAPSHOTS.md`
 - Files: `GET/PUT/DELETE /v1/sandboxes/{id}/files`, `GET /v1/sandboxes/{id}/files/list`
 - Desktop (`desktop`, `t3os`): `GET /v1/sandboxes/{id}/desktop/{status|screenshot}`, `POST /v1/sandboxes/{id}/desktop/{start|stop|action}` (`{"action": "click|move|drag|scroll|type|press|open|cursor_position", ...}`), `POST /v1/sandboxes/{id}/desktop/stream` (`{"view_only": true, "ttl_sec": 3600}` → `{url, expires_at, view_only}`), `DELETE /v1/sandboxes/{id}/desktop/stream` (revoke all). SDKs: `sandbox.desktop`.
+- Agent accounts (placeholder in the sandbox, token added by the proxy; any number of sandboxes): `GET /v1/agent-accounts`, `agent_auth: ["claude=work"]` on create, `PUT /v1/sandboxes/{id}/agent-auth`
 - Metadata: `GET /v1/secrets` (names/bindings only, never values), `GET /v1/auth-profiles`, `PUT/DELETE /v1/auth-profiles/{agent}`, `POST /v1/auth-profiles/{agent}/{login-sandbox|commit}`
 - Previews: `<port>-<id>.safepit.<domain>` (HTTP + WebSocket; `preview_auth: "token"` gates access with HMAC `?safepit_token=`)
 

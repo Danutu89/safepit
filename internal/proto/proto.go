@@ -126,6 +126,8 @@ type Sandbox struct {
 	PreviewAuth string            `json:"preview_auth,omitempty"`
 	Metadata    map[string]string `json:"metadata,omitempty"`
 	AgentAuth   []string          `json:"agent_auth,omitempty"`
+	// AgentAccounts are the accounts for coding agents that it uses.
+	AgentAccounts []SandboxAccount `json:"agent_accounts,omitempty"`
 	// Rebuild is the last rebuild, as long as the node remembers it. Only
 	// GET /v1/sandboxes/{id} and the call that starts one tell it.
 	Rebuild *Rebuild `json:"rebuild,omitempty"`
@@ -362,6 +364,9 @@ type KeyPolicy struct {
 	// Secrets names the secrets of the key's owner that its sandboxes may use.
 	// One made without an egress policy uses them all.
 	Secrets []string `json:"secrets,omitempty"`
+	// AgentAccounts are the accounts for coding agents, as agent=name, that
+	// agent_auth may name.
+	AgentAccounts []string `json:"agent_accounts,omitempty"`
 	// MaxConcurrent caps the live sandboxes of the key, paused and hibernated
 	// ones included (0 = no limit).
 	MaxConcurrent int `json:"max_concurrent,omitempty"`

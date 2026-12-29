@@ -296,6 +296,9 @@ func (s *Server) secrets(ctx context.Context, owner string, names []string) ([][
 // credentials are those of sec as the policy on the record of a sandbox has
 // them.
 func (s *Server) credentials(sec store.Secret) ([]proto.Credential, error) {
+	if isAccount(sec.Name) {
+		return s.accountCredentials(sec)
+	}
 	cfg, creds, err := openSecret(s.secretKey, sec)
 	if err != nil {
 		return nil, err
@@ -363,14 +366,15 @@ func (s *Server) named(ctx context.Context, c caller, creds []proto.Credential) 
 // renewed returns p with the values ceiling has now for the credentials that
 // both have: a secret stored again since p was made is not a wider policy. They
 // become those of ceiling, secret and all: one that kept the name of another
-// secret would get the values of that one later.
+// secret would get the values of that one later. An account only becomes itself:
+// a copy that says nothing would have another one than its source.
 func renewed(ceiling, p *proto.EgressPolicy) *proto.EgressPolicy {
 	q := *p
 	q.Credentials = slices.Clone(p.Credentials)
 	for i, c := range q.Credentials {
 		best, rank := proto.Credential{}, 0
 		for _, o := range ceiling.Credentials {
-			if o.Domain != c.Domain || o.Header != c.Header {
+			if o.Domain != c.Domain || o.Header != c.Header || o.Secret != c.Secret && (ofAccount(o) || ofAccount(c)) {
 				continue
 			}
 			r := 1

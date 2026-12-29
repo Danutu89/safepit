@@ -34,7 +34,7 @@ With the header `X-Safepit-Errors: structured` the same fields come inside `erro
 {"error": {"code": "rate_limited", "message": "rate limit exceeded for API key", "retryable": true, "retry_after_sec": 2}}
 ```
 
-- `code` follows from the status (`invalid_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `sandbox_lost`, `too_large`, `unprocessable`, `rate_limited`, `internal`, `not_supported`, `unreachable`, `unavailable`, `timeout`), except for `owner_suspended` and `limit_exceeded` (`403`), `sandbox_paused`, `idempotency_key_reused`, `idempotency_in_progress`, `default_missing`, `snapshot_is_default` and `node_too_old` (`409`) and `quota_exceeded` (`429`). There may be more of them later.
+- `code` follows from the status (`invalid_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `sandbox_lost`, `too_large`, `unprocessable`, `rate_limited`, `internal`, `not_supported`, `unreachable`, `unavailable`, `timeout`), except for `owner_suspended` and `limit_exceeded` (`403`), `sandbox_paused`, `idempotency_key_reused`, `idempotency_in_progress`, `default_missing`, `snapshot_is_default`, `node_too_old` and `account_ambiguous` (`409`) and `quota_exceeded` (`429`). There may be more of them later.
 - `retryable` means that the same request may work later and that sending it again can't do anything twice. After a `502`, an `exec` may have run, so it is `false` there.
 - `limit` is there with `quota_exceeded` and `limit_exceeded`: `{"name", "max", "asked"?, "used"?}`, such as `{"name": "max_vcpus_per_sandbox", "max": 2, "asked": 4}`. The names are those of the [limits of an owner](ADMIN-API.md#owners-and-limits), and `max_concurrent` for that of the API key.
 - `owner_suspended` means that whoever runs the server suspended the owner of the key. The message says why, and only `GET /v1/me` works until that ends.
@@ -185,6 +185,8 @@ What an agent can ask before it starts:
 | `POST` | `/v1/sandboxes/{id}/desktop/action` | Use the mouse, the keyboard or the browser of the desktop |
 | `POST` · `DELETE` | `/v1/sandboxes/{id}/desktop/stream` | Make a [link to the desktop](#links-to-a-desktop) (`201`), or revoke them all (`204`) |
 | `GET` | `/v1/secrets` | List [named secrets](#named-secrets) usable by this key |
+| `GET` | `/v1/agent-accounts` | List the [agent accounts](#agent-accounts) usable by this key |
+| `PUT` | `/v1/sandboxes/{id}/agent-auth` | Replace the [agent accounts](#agent-accounts) of a sandbox: `{"agent_auth": ["claude=work"]}` |
 | `GET` | `/v1/auth-profiles` | List saved [agent logins](#agent-logins) |
 | `POST` | `/v1/auth-profiles/{agent}/login-sandbox` | Start a temporary sandbox to sign in to an agent (`201`) |
 | `POST` | `/v1/auth-profiles/{agent}/commit` | Save the session from that login sandbox (`204`) |
@@ -223,7 +225,7 @@ Create request body (`proto.CreateSandboxRequest`). Every field is optional:
 | `metadata` | String key-value labels. A NUL byte in any key or value returns `400`. |
 | `preview_auth` | `"public"` (default) or `"token"`; other values return `400`. `desktop` defaults to `"token"` and rejects `"public"`. |
 | `egress` | Defaults to the API key's policy, then the server default (`--egress-allow`). With no default, **all outbound traffic is denied**. |
-| `agent_auth` | Coding agents that start signed in, such as `["codex"]` ([below](#agent-logins)). |
+| `agent_auth` | Coding agents that start signed in, such as `["claude=work", "codex"]`: with an [agent account](#agent-accounts), or else an [agent login](#agent-logins). |
 
 Disk quota notes: `disk_mib` is a limit (`Spec.DiskMiB`), not a reservation, so a node can overcommit disk. At Firecracker boot, the guest grows its root filesystem to match (`safepit.resize=1` on the kernel cmdline). On gVisor, the same quota limits writes. A node older than this field ignores it.
 
@@ -315,7 +317,8 @@ Optional fields on `proto.Sandbox`:
 - `state_reason`: present only when `state` is `lost` and the node reported why.
 - `expires_at`: omitted when the sandbox never expires.
 - `idle_pause_sec` and `idle_delete_sec`: present when set by the API key's policy.
-- `agent_auth`: lists the agents attached at create time, if any.
+- `agent_auth`: lists the agents attached at create time with an [agent login](#agent-logins), if any.
+- `agent_accounts`: `[{"agent", "account"}]`, the [agent accounts](#agent-accounts) it uses now.
 - `size`: `{vcpus, memory_mib, disk_mib}`. In lists too, except for sandboxes from before it was kept there.
 - `usage`: `{active_ms, egress_bytes_in, egress_bytes_out, as_of}`, how long it [ran](ADMIN-API.md#usage) since it was made and its traffic, as of the last heartbeat that counted it. Only in `GET` of one, and not there if its node is too old to count.
 - `key_id`, `parent_id` and `snapshot`: the API key that made it, the sandbox that it is a fork of and the id of the snapshot that it started from. Only for keys without a policy.
@@ -410,6 +413,7 @@ An API key without a policy has full control over its owner's sandboxes. A key w
 | `max_concurrent` | Max live sandboxes created by this key (including paused and hibernated, excluding `lost`). `0` = no per-key cap. Owner quota still applies. |
 | `idle_pause_sec` | Pause idle sandboxes after this many seconds instead of the node's `--idle-timeout`. `0` = node default. |
 | `idle_delete_sec` | Permanently delete paused or hibernated sandboxes after this many seconds idle. `0` = never. Must be at least `idle_pause_sec`. |
+| `agent_accounts` | [Agent accounts](#agent-accounts) its sandboxes may use, as `["claude=work"]`. Left out: none. |
 | `max_ttl_sec` | Longest allowed `timeout_sec` and default when omitted. `0` = no limit. |
 
 Rules for restricted keys:
@@ -455,6 +459,17 @@ How named secrets work in sandboxes:
 - When a secret is deleted, requests of its sandboxes to where it went get `403` from the proxy until it is stored again or their `credentials` are changed. They don't go out without it.
 - A credential sent by value belongs to no secret and stays as it is. So does one from before sandboxes kept the name of their secrets, if its value was no longer that of a secret at the upgrade: name the secret again with `PATCH`.
 
+### Agent accounts
+
+An agent account is a customer's subscription or key for a coding agent (`claude`, `codex`, `agy`, `copilot`, `opencode-go`), kept and renewed by whoever runs the server over the [admin API](ADMIN-API.md#agent-accounts). A sandbox that uses one gets only a placeholder where the agent looks for its login. The proxy puts the token into its requests to that vendor.
+
+- `GET /v1/agent-accounts` lists them: `[{"agent": "claude", "name": "work", "default": true, "expires_at"?}]`, never the token.
+- `agent_auth` takes `agent=name`, or `agent` alone for the default account or the only one (`409 account_ambiguous` when it could be several). With no account of that agent it means the [agent login](#agent-logins) of that name.
+- `PUT /v1/sandboxes/{id}/agent-auth` replaces the accounts of a sandbox and returns the sandbox. Hosts and files change at once; variables reach processes that start later. It doesn't touch an agent login.
+- They work in any number of sandboxes at once and with forks and snapshots. A fork has the accounts of its source; one from a snapshot has those that its create names.
+- The vendor's hosts are open to that sandbox without being in `allow_domains`, and changes of its egress leave the accounts alone. Another credential for one of those hosts is `400`.
+- A key with a policy may use only the accounts in its `agent_accounts` (`403`).
+
 ### Agent logins
 
 Agent logins store a subscription session for a coding agent (`claude`, `codex`, `opencode`, `agy`) so sandboxes naming it in `agent_auth` start signed in. [`sp agent`](CLI.md#sp-agent) wraps these routes. They require an unrestricted API key (restricted keys and single-sandbox tokens get `403`). No route or MCP tool returns the raw session.
@@ -484,7 +499,7 @@ Additional rules:
 - `DELETE /v1/auth-profiles/{agent}` returns `200` with `{"wiped": [...], "failed": [...]}`. It returns `404` if no login exists, and `409` while a sandbox holds an `exclusive` login unless `?force=true` is passed.
 - An `exclusive` login can be used by only one sandbox at a time (a second create returns `409`). Create also returns `404` without a saved login, and `409` if the profile cannot be decrypted or the chosen node is too old for `agent_auth`.
 - The agent's domains are added to `allow_domains` automatically. Its traffic is never intercepted, so adding a credential for one of those hosts returns `400` on create and live updates.
-- Sandboxes with `agent_auth` cannot be forked (`409`).
+- Sandboxes with an agent login cannot be forked (`409`).
 
 ### Webhooks
 

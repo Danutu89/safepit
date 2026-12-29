@@ -26,6 +26,8 @@ const (
 	CodeQuotaExceeded  = "quota_exceeded"
 	CodeKeyReused      = "idempotency_key_reused"
 	CodeCallInProgress = "idempotency_in_progress"
+	// CodeAccountAmbiguous: agent_auth names an agent with several accounts.
+	CodeAccountAmbiguous = "account_ambiguous"
 
 	// Of the admin API, and of requests through it.
 	CodeOwnerRequired   = "owner_required"
@@ -37,6 +39,7 @@ const (
 	CodeVersionConflict = "version_conflict"
 	CodeSecretInUse     = "secret_in_use"
 	CodeNodeInUse       = "node_in_use"
+	CodeAccountInUse    = "account_in_use"
 	CodeCursorExpired   = "cursor_expired"
 )
 

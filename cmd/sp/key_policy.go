@@ -138,6 +138,9 @@ func policyText(p *proto.KeyPolicy) string {
 	if len(p.Secrets) > 0 {
 		out += " secret=" + strings.Join(p.Secrets, ",")
 	}
+	if len(p.AgentAccounts) > 0 {
+		out += " agent-account=" + strings.Join(p.AgentAccounts, ",")
+	}
 	return sanitizeCell(out)
 }
 

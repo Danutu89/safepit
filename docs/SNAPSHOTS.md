@@ -30,7 +30,7 @@ A restore changes the files, the memory, and the template of the sandbox. Its id
 - **Who sees them:** all the keys of an owner. A key with [limits](CLI.md#limits-of-an-api-key) sees only the snapshots it made itself.
 - **Where they are:** on the node that made them, or in the S3 store of `--snapshots`, where every node with that store can use them. Without S3, a new sandbox from a snapshot starts on that one node.
 - **Deleting** a sandbox leaves its snapshots, and deleting a snapshot leaves its sandboxes. A snapshot whose node is offline can't be deleted until the node is back.
-- **Agent logins:** a sandbox with `agent_auth` can't be saved, restored, or forked. Its session would be in the snapshot.
+- **Agent logins:** a sandbox with an [agent login](API.md#agent-logins) can't be saved, restored, or forked. Its session would be in the snapshot. [Agent accounts](API.md#agent-accounts) can: only a placeholder is.
 - **Disk:** a save needs the memory of the sandbox and 4 GiB more free on the server.
 - **gVisor:** a snapshot has only what changed since the template. Keep the template installed, unchanged, for as long as you use the snapshot. An imported image has everything and does not need it.
 - **Older nodes** answer `409` and say to upgrade them.
@@ -99,7 +99,7 @@ A snapshot is `creating`, `ready`, or `error` with the reason in `error`. The na
 
 | Status | Meaning |
 | --- | --- |
-| `400` | A bad name, image, or path; a size that the snapshot does not allow; `snapshot` together with `template` or `agent_auth` |
+| `400` | A bad name, image, or path; a size that the snapshot does not allow; `snapshot` together with `template` or an agent login in `agent_auth` |
 | `403` | An import with a key that has limits |
 | `404` | No such snapshot, or none that this key can see; no such directory in it |
 | `409` | The name is taken; the snapshot is not ready, or not on the node of the sandbox; no room for all the forks |

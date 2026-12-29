@@ -321,9 +321,11 @@ Presets from `sp secret set --provider` are resolved only when set, so future pr
 
 **New values.** On the record of a sandbox, a credential also says which secret it is from; nodes don't get that name. `secret_uses` holds which version of each secret the node of the sandbox has, and `sandboxes.secret_state` whether that is the current one. Writing or deleting a secret marks its sandboxes as behind in the same transaction, under a lock that whoever records uses takes too, so neither can miss the other. Every 2 seconds the leader, and at once the replica that took an admin request, builds the policies of those sandboxes again and gives them to their nodes with `PUT …/egress`, which wakes nothing. A request that could wake such a sandbox does it first. The node is told before the record: until the record has the new version, the sandbox is behind and is told again. Once a minute the leader compares versions, for secrets written by a server of an older version during an upgrade, and matches sandboxes from before with secrets by value.
 
+**Agent accounts** are rows of `secrets` too, named `<agent>/<name>`, which no named secret can be called. So versions, sealing, the rollout of a new token and what a deletion does are the same. Which one is the default is in `agent_defaults`. The fixed table in `internal/authbundle` turns an account into credentials: the hosts of the vendor, the header, and the placeholder variable or file. On the record of a sandbox these credentials stand beside those of its egress policy. A change of the egress keeps them, a change of the accounts leaves the egress, and `GET …/egress` doesn't show them.
+
 ### Subscription logins of coding agents
 
-Subscription logins (`sp agent login`, `agent_auth`) have no static API key for the proxy to inject. The vendor CLI logs in and renews its own session, so the session enters the sandbox.
+Subscription logins (`sp agent login`, `agent_auth` without an account) have no static API key for the proxy to inject. The vendor CLI logs in and renews its own session, so the session enters the sandbox.
 
 ```text
 login sandbox          gateway                     sandbox with agent_auth
@@ -331,11 +333,11 @@ login sandbox          gateway                     sandbox with agent_auth
   makes a session      with AES-256-GCM        ←   vendor's client renews it
 ```
 
-Provider hosts for `agent_auth` stay plain `CONNECT` tunnels. The gateway refuses credentials that would turn on TLS interception for those hosts.
+Provider hosts for these logins stay plain `CONNECT` tunnels. The gateway refuses credentials that would turn on TLS interception for those hosts.
 
 One profile per owner and agent is sealed in `auth_profiles` under a distinct key derived from the cluster secret, authenticating owner and agent. Each login increments `gen` so an older sandbox cannot overwrite a newer login. The reaper pulls updated sessions back roughly once a minute, and destroy syncs before deleting; the newer file wins.
 
-Codex rotates its refresh token on every renewal, so two sandboxes sharing one copy would log each other out. Its profile holds a single-sandbox lease until deletion, and sandboxes with `agent_auth` cannot be forked.
+Codex rotates its refresh token on every renewal, so two sandboxes sharing one copy would log each other out. Its profile holds a single-sandbox lease until deletion, and such sandboxes cannot be forked.
 
 Inside the guest, session files sit in a tmpfs at `/run/safepit-auth`, linked from the paths each CLI expects. Non-secret workspace data (Claude projects, Codex history) stays on disk. Before any pause that could lead to hibernation, the node removes sessions from the guest and stores them in memory and the encrypted hibernation record. If removal fails, the pause is aborted. The guest-agent clears its own buffers, and resume writes the sessions back. Residual memory limits are documented in [SECURITY.md](../SECURITY.md#intended-not-vulnerabilities).
 

@@ -294,6 +294,7 @@ type Store interface {
 	// the secrets that it uses.
 	SetSandboxEgress(ctx context.Context, id, policy string, uses ...SecretUse) error
 	SecretUseStore
+	AgentAccountStore
 	// RevokeDesktopLinks adds one to the DesktopLinkGen of a live sandbox.
 	RevokeDesktopLinks(ctx context.Context, id string) error
 	// ListSandboxes returns the live sandboxes of an owner ("" = of all), the

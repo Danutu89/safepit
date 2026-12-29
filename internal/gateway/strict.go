@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Danutu89/safepit/internal/proto"
 )
@@ -106,8 +107,13 @@ func kindOf(raw json.RawMessage) string {
 	return "a number"
 }
 
+var timeType = reflect.TypeFor[time.Time]()
+
 // wants says what a Go type is in JSON.
 func wants(t reflect.Type) string {
+	if t == timeType {
+		return "a string"
+	}
 	switch t.Kind() {
 	case reflect.Pointer:
 		return wants(t.Elem())
@@ -141,6 +147,13 @@ func checkValue(raw json.RawMessage, t reflect.Type, path string) error {
 	if want := wants(t); got != strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(want, " of strings"), " of objects"), " with string values") &&
 		!(want == "an integer" && got == "a number") {
 		return badBody("%q must be %s, not %s%s", path, want, got, typeHints[path+" "+got])
+	}
+	if t == timeType {
+		var at time.Time
+		if err := json.Unmarshal(raw, &at); err != nil {
+			return badBody("%q must be a time like 2027-01-20T09:00:00Z", path)
+		}
+		return nil
 	}
 	switch t.Kind() {
 	case reflect.Struct:

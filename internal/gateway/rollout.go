@@ -81,7 +81,7 @@ func (s *Server) usesOf(ctx context.Context, owner string, p *proto.EgressPolicy
 	if len(uses) == 0 {
 		return nil, nil
 	}
-	all, err := s.cfg.Store.ListSecrets(ctx, owner)
+	all, err := s.secretsFor(ctx, owner, secretNames(p))
 	if err != nil {
 		return nil, s.storeErr(err)
 	}
@@ -102,7 +102,7 @@ func (s *Server) usesOf(ctx context.Context, owner string, p *proto.EgressPolicy
 }
 
 func sameCredential(a, b proto.Credential) bool {
-	return a.Domain == b.Domain && a.Header == b.Header && a.Value == b.Value && a.OnlySent == b.OnlySent && a.Gone == b.Gone
+	return a.Domain == b.Domain && a.Header == b.Header && a.Value == b.Value && a.OnlySent == b.OnlySent && a.Gone == b.Gone && a.Allow == b.Allow
 }
 
 func secretIn(all []store.Secret, owner, name string) (store.Secret, bool) {
@@ -123,7 +123,7 @@ func (s *Server) refreshed(ctx context.Context, owner string, auths []sandboxAut
 	if len(names) == 0 {
 		return p, nil, nil
 	}
-	all, err := s.cfg.Store.ListSecrets(ctx, owner)
+	all, err := s.secretsFor(ctx, owner, names)
 	if err != nil {
 		return nil, nil, s.storeErr(err)
 	}
@@ -135,7 +135,7 @@ func (s *Server) refreshed(ctx context.Context, owner string, auths []sandboxAut
 		sec, ok := secretIn(all, owner, name)
 		if !ok {
 			for j := range old {
-				old[j].Value, old[j].Env, old[j].OnlySent, old[j].Gone = goneValue, nil, false, true
+				old[j].Value, old[j].Env, old[j].Files, old[j].OnlySent, old[j].Gone = goneValue, nil, nil, false, true
 			}
 			fresh[name] = old
 			continue
@@ -303,12 +303,13 @@ func (s *Server) setEgress(ctx context.Context, id, sealed string, uses []store.
 
 // setUses notes that sb can't have its secrets as they are now.
 func (s *Server) setUses(ctx context.Context, sb store.Sandbox, sealed, why string) error {
-	all, err := s.cfg.Store.ListSecrets(ctx, sb.OwnerID)
+	names := secretNames(s.sealedPolicy(sb))
+	all, err := s.secretsFor(ctx, sb.OwnerID, names)
 	if err != nil {
 		return err
 	}
 	var uses []store.SecretUse
-	for _, name := range secretNames(s.sealedPolicy(sb)) {
+	for _, name := range names {
 		sec, _ := secretIn(all, sb.OwnerID, name)
 		uses = append(uses, store.SecretUse{Name: name, Version: sec.Version, WrittenAt: sec.UpdatedAt, Error: why})
 	}

@@ -5,8 +5,8 @@
 
 | Part | |
 | --- | --- |
-| [Access](#access), [acting for an owner](#acting-for-an-owner), [owners and limits](#owners-and-limits), [suspension](#suspension), [default template](#default-template), [keys](#keys), [secrets](#secrets), [nodes](#nodes), [join tokens](#join-tokens), [usage](#usage), [events](#events), [name and end of a sandbox](#name-and-end-of-a-sandbox), [who uses a key](#who-uses-a-key) | Works. Marked where something is missing |
-| Everything else | **Not implemented yet** |
+| [Access](#access), [acting for an owner](#acting-for-an-owner), [owners and limits](#owners-and-limits), [suspension](#suspension), [default template](#default-template), [keys](#keys), [secrets](#secrets), [agent accounts](#agent-accounts), [nodes](#nodes), [join tokens](#join-tokens), [usage](#usage), [events](#events), [name and end of a sandbox](#name-and-end-of-a-sandbox), [who uses a key](#who-uses-a-key) | Works. Marked where something is missing |
+| [Login with a browser](#login-with-a-browser), and what [`sp` and the SDKs](#command-line-and-sdks) get | **Not implemented yet** |
 
 For whoever runs one Safepit for many customers: a service of their own holds the people and the screens, and tells Safepit what each customer may do. Every customer is an **owner**, an id that the service picks. Whatever has to hold for a customer is enforced by Safepit itself, because API keys, `sp`, the SDKs and MCP talk to it without passing through that service.
 
@@ -289,12 +289,14 @@ A customer's subscription or key for a coding agent. The login happens in the se
 | `codex` | Access token of a ChatGPT login; `account_id` too | `~/.codex/auth.json` | `chatgpt.com`: `Authorization: Bearer`, `ChatGPT-Account-ID` |
 | `copilot` | GitHub token of a Copilot login in OpenCode | `github-copilot` in `~/.local/share/opencode/auth.json` | `api.githubcopilot.com`: `Authorization: Bearer` |
 | `opencode-go` | API key of OpenCode Go | `OPENCODE_API_KEY` | `opencode.ai`: `Authorization: Bearer` or `x-api-key`, whichever the client sent |
-| `agy` | Access token of a Google login | Its token file, for the pinned version | The hosts of the `agy-sub` preset, without those that renew logins: `Authorization: Bearer` |
+| `agy` | Access token of a Google login | `~/.gemini/antigravity-cli/antigravity-oauth-token`, as `agy` 1.6.3 reads it | `www.googleapis.com`, `daily-cloudcode-pa.googleapis.com`: `Authorization: Bearer` |
 
 - **Files** are written for `root` and `dev` with mode `0600`, before the first command. Other entries that a file already has stay. A login that somebody made in the sandbox is replaced.
 - **What the file says** is made up, in the shape that the client wants: for Codex, unsigned tokens that expire far in the future, with the `email`, `plan` and `account_id` it was given. Nothing in it opens anything.
 - **The client must not renew it.** Hosts where logins are renewed are not opened by an account. If a client tries all the same, it fails there and keeps its placeholder. The service has to write a new token before `expires_at`. Safepit doesn't do it and only shows the date.
 - **WebSockets.** On hosts with a credential the proxy answers `426 Upgrade Required`. Codex then uses HTTPS for the rest of its session. This holds for every such host, not only for accounts.
+- **Fields.** `codex` needs `account_id`. `email` and `plan` are taken for every agent, though only Codex shows them. `PATCH` leaves out what stays, `expires_at` too: send the new date with a new token.
+- `unreadable: true` marks an account that this server can't open, because it was stored with another cluster secret. Write it again with `PUT`.
 - The first account of an agent is its default. `"default": true` moves that to another. When the default is deleted and others remain, there is none until one is chosen.
 
 **Use.** `agent_auth` takes `agent=name`, or `agent` alone:
@@ -314,11 +316,12 @@ POST /v1/sandboxes
 - One account works in any number of sandboxes at once, Codex too. They can be forked, snapshotted, restored and rebuilt, which old agent logins can't. A fork has the accounts of its source. A sandbox from a snapshot has those that its create names; placeholder files of others stay in it and open nothing.
 - The hosts of an agent are opened by themselves, as today, and intercepted. A credential for the same host in `egress` is `400`.
 - A **restricted key** needs `"agent_accounts": ["claude=work"]` in its policy, else `403`. Then it can also use that agent's hosts, though its `allow_domains` don't have them.
-- A node without `agent_accounts` in its `features` isn't chosen; with no other, `409 node_too_old`.
+- When an account is [renewed](#new-values), its sandboxes get the new token by themselves. When it is deleted with `force=true`, its hosts answer `403` in them.
+- A node without `agent_accounts` in its `features` isn't chosen; with no other, `409 node_too_old`. Rebuild templates of your own too: an older guest agent in them can't take the files, and the create says so.
 
 **Old agent logins stay** as they are: `/v1/auth-profiles`, `sp agent login`, the session in the sandbox, with their limits. They are the way for whoever has no service that renews logins.
 
-**Not known until somebody tries it with real accounts:** that each vendor takes the token through the proxy; that `plan` alone is enough for Codex to offer the right models; the headers of OpenCode Go; how long each token lives. The format of the `agy` file isn't documented by its vendor, so that row may change. Tests use fake vendors, and the [roadmap](ROADMAP.md) will say 🟡.
+**Not known until somebody tries it with real accounts:** that each vendor takes the token through the proxy; that `plan` alone is enough for Codex to offer the right models; the headers of OpenCode Go; how long each token lives. The format of the `agy` file isn't documented by its vendor, so that row may change. Tests use fake vendors, so the [roadmap](ROADMAP.md) says 🟡.
 
 ## Nodes
 

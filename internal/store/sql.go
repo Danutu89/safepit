@@ -710,6 +710,7 @@ func migrationsFor(pg bool) []migration {
 			{version: 26, sql: "ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS name TEXT NOT NULL DEFAULT ''"},
 			{version: 27, sql: keyUseSchema(pg)},
 			{version: 28, sql: secretUsesSchema(pg)},
+			{version: 29, sql: agentDefaultsSchema},
 		}
 	}
 	return []migration{
@@ -741,6 +742,7 @@ func migrationsFor(pg bool) []migration {
 		{version: 26, sql: "ALTER TABLE sandboxes ADD COLUMN name TEXT NOT NULL DEFAULT ''"},
 		{version: 27, sql: keyUseSchema(pg)},
 		{version: 28, sql: secretUsesSchema(pg)},
+		{version: 29, sql: agentDefaultsSchema},
 	}
 }
 

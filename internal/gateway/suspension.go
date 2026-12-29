@@ -59,6 +59,7 @@ var asleepRoutes = map[string]bool{
 	"DELETE /v1/snapshots/{id}":                    true,
 	"GET /v1/snapshots/{id}/files":                 true,
 	"GET /v1/secrets":                              true,
+	"GET /v1/agent-accounts":                       true,
 	"GET /v1/auth-profiles":                        true,
 	"DELETE /v1/auth-profiles/{agent}":             true,
 	"GET /v1/webhooks":                             true,

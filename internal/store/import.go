@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -302,6 +303,12 @@ func (s *SQL) importState(ctx context.Context, d memData) error {
 	}
 	if d.UsageKeptFrom > 0 {
 		if _, err := tx.ExecContext(ctx, s.rebind("INSERT INTO settings (key, value) VALUES (?, ?)"), usageKeptFrom, strconv.FormatInt(d.UsageKeptFrom, 10)); err != nil {
+			return err
+		}
+	}
+	for key, name := range d.AgentDefaults {
+		agent, owner, _ := strings.Cut(key, "/")
+		if err := exec("INSERT INTO agent_defaults (owner_id, agent, name) VALUES (?, ?, ?)", owner, agent, name); err != nil {
 			return err
 		}
 	}

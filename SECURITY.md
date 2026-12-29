@@ -72,7 +72,7 @@ A valid vulnerability crosses one of these seven boundaries:
 
 ### Agent logins (`agent_auth`), SSH, and git
 
-**Sandboxed code can read an attached `agent_auth` session.** The vendor CLI needs its session file, so any process inside that sandbox can read, use, exfiltrate, or modify it. Modified sessions are saved back for the owner's future sandboxes. Any unrestricted key of the owner can start such a sandbox. Use a named secret instead for untrusted code.
+**Sandboxed code can read an attached agent login.** This is `agent_auth` with a login of `sp agent login`; an [agent account](docs/API.md#agent-accounts) stays outside, and code in the sandbox can only use it. The vendor CLI needs its session file, so any process inside that sandbox can read, use, exfiltrate, or modify it. Modified sessions are saved back for the owner's future sandboxes. Any unrestricted key of the owner can start such a sandbox. Use a named secret instead for untrusted code.
 
 **Memory traces of `agent_auth` in snapshots.** The node removes the session before hibernation and the guest-agent clears its own buffers. A memory snapshot can still retain traces from a running agent process, a `claude setup-token` in process environments, output printed via `exec` or a terminal (`cat ~/.codex/auth.json`), a write between removal and pause, or freed guest kernel pages. Replacing symlinks to `/run/safepit-auth` with regular files also writes the session to disk. Protect snapshots like `--data-dir`.
 

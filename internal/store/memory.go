@@ -68,6 +68,8 @@ type memData struct {
 	EventsPruned int64   `json:"events_pruned,omitempty"`
 	// SecretUses, by sandbox: secret_uses.go.
 	SecretUses map[string][]SecretUse `json:"secret_uses,omitempty"`
+	// AgentDefaults: agent_accounts.go.
+	AgentDefaults map[string]string `json:"agent_defaults,omitempty"`
 	// AccessRequests: access_requests.go.
 	AccessRequests []AccessRequest `json:"access_requests,omitempty"`
 }

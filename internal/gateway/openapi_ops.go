@@ -287,6 +287,15 @@ var apiOps = []apiOp{
 		answers: answer(http.StatusOK, "The request, denied", proto.AccessRequest{}),
 	},
 	{
+		route: "PUT /v1/sandboxes/{id}/agent-auth", id: "setAgentAuth", summary: "Choose the agent accounts of a sandbox",
+		about: "Replaces all of them. Wakes nothing.", body: proto.AgentAuthRequest{}, example: `{"agent_auth":["claude=work","codex"]}`,
+		answers: answer(http.StatusOK, "The sandbox", proto.Sandbox{}),
+	},
+	{
+		route: "GET /v1/agent-accounts", id: "listAgentAccounts", summary: "List the agent accounts that this key can use",
+		answers: answer(http.StatusOK, "The accounts, without their tokens", []proto.AgentAccountInfo{}),
+	},
+	{
 		route: "GET /v1/secrets", id: "listSecrets", summary: "List the named secrets that this key can use",
 		about: "Never their values.", answers: answer(http.StatusOK, "The secrets", []proto.SecretInfo{}),
 	},
@@ -447,7 +456,7 @@ var fieldDocs = map[string]object{
 	"CreateSandboxRequest.egress":       about("Which hosts the sandbox may reach. Default: what the key or the server says, else none"),
 	"CreateSandboxRequest.metadata":     about("Labels of yours, to find the sandbox by"),
 	"CreateSandboxRequest.preview_auth": about("Who can open previews: everybody with the URL, or only with a token in it", "enum", []string{"public", "token"}),
-	"CreateSandboxRequest.agent_auth":   about("Coding agents that start logged in, from GET /v1/auth-profiles"),
+	"CreateSandboxRequest.agent_auth":   about("Coding agents that start logged in: agent=name for an account of GET /v1/agent-accounts, or agent alone for the default account, else the login of GET /v1/auth-profiles"),
 	"CreateSandboxRequest.name":         about("For people: 1 to 100 characters on one line. It need not be unique"),
 	"CreateSandboxRequest.snapshot":     about("Id or name of a snapshot to start from, instead of a template"),
 
@@ -524,6 +533,8 @@ var fieldDocs = map[string]object{
 	"Me.limits":                        about("Not there: the key has none"),
 	"Me.sandboxes":                     about("How many live ones the key sees"),
 	"KeyPolicy.egress":                 about("The most that a sandbox may reach, and what it gets when the request has no egress"),
+	"KeyPolicy.agent_accounts":         about("Accounts for coding agents that agent_auth may name, each as agent=name"),
+	"AgentAuthRequest.agent_auth":      about("Agents, each as agent=name or as agent alone for the default account. An empty list removes them all"),
 	"KeyPolicy.secrets":                about("Named secrets that the key may use"),
 	"KeyPolicy.max_concurrent":         about("Live sandboxes at once. Not there: no limit"),
 	"KeyPolicy.max_ttl_sec":            about("Longest timeout_sec, and the default"),

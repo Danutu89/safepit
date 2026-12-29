@@ -118,15 +118,19 @@ type (
 		IfVersion *int64 `json:"if_version,omitempty" doc:"Write only over this version"`
 	}
 	AgentAccount struct {
-		OwnerID   string     `json:"owner_id"`
-		Agent     string     `json:"agent" enum:"claude,codex,agy,copilot,opencode-go"`
-		Name      string     `json:"name"`
-		Default   bool       `json:"default" doc:"Used when a request names only the agent"`
-		Version   int64      `json:"version" doc:"Goes up with every write"`
-		ExpiresAt *time.Time `json:"expires_at,omitempty" doc:"As written. The server does nothing about it"`
-		Rollout   *Rollout   `json:"rollout,omitempty" doc:"Only in the answers about one account, not in the list"`
-		CreatedAt time.Time  `json:"created_at"`
-		UpdatedAt time.Time  `json:"updated_at"`
+		OwnerID    string     `json:"owner_id"`
+		Agent      string     `json:"agent" enum:"agy,claude,codex,copilot,opencode-go"`
+		Name       string     `json:"name"`
+		Default    bool       `json:"default" doc:"Used when a request names only the agent"`
+		Version    int64      `json:"version" doc:"Goes up with every write"`
+		AccountID  string     `json:"account_id,omitempty"`
+		Email      string     `json:"email,omitempty"`
+		Plan       string     `json:"plan,omitempty"`
+		ExpiresAt  *time.Time `json:"expires_at,omitempty" doc:"As written. The server does nothing about it"`
+		Unreadable bool       `json:"unreadable,omitempty" doc:"It was stored with another cluster secret: write it again"`
+		Rollout    *Rollout   `json:"rollout,omitempty" doc:"Only in the answers about one account, not in the list"`
+		CreatedAt  time.Time  `json:"created_at"`
+		UpdatedAt  time.Time  `json:"updated_at"`
 	}
 	PutAgentAccountRequest struct {
 		Token     string     `json:"token" doc:"What the vendor accepts from its client: a setup token, an access token, or an API key. No answer ever has it"`

@@ -144,9 +144,6 @@ func (s *Server) defaults(ctx context.Context, c caller, req *proto.CreateSandbo
 	if id == "" {
 		return nil, nil
 	}
-	if len(req.AgentAuth) > 0 {
-		return nil, &apiError{code: http.StatusConflict, msg: "the default of this owner is a snapshot, and agent_auth can't be used with one: name a template"}
-	}
 	sn, err := s.cfg.Store.GetSnapshot(ctx, c.owner, id)
 	if errors.Is(err, store.ErrNotFound) || err == nil && (sn.ID != id || sn.State != proto.SnapshotReady) {
 		return nil, gone("snapshot", id)

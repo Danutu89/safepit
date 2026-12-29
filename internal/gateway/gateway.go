@@ -385,6 +385,8 @@ func (s *Server) routes() {
 	m.Handle("POST /v1/sandboxes/{id}/desktop/stream", s.authed(s.handleDesktopStream))
 	m.Handle("DELETE /v1/sandboxes/{id}/desktop/stream", s.authed(s.handleRevokeStream))
 	m.Handle("GET /v1/secrets", s.authed(s.handleListSecrets))
+	m.Handle("PUT /v1/sandboxes/{id}/agent-auth", s.authed(s.handleSetAgentAuth)) // agent_accounts.go
+	m.Handle("GET /v1/agent-accounts", s.authed(s.handleListAgentAccounts))
 	m.Handle("GET /v1/auth-profiles", s.authed(s.handleListAuthProfiles))
 	m.Handle("PUT /v1/auth-profiles/{agent}", s.authed(s.handlePutAuthProfile))
 	m.Handle("DELETE /v1/auth-profiles/{agent}", s.authed(s.handleDeleteAuthProfile))
@@ -1165,7 +1167,9 @@ func toProto(sb store.Sandbox) proto.Sandbox {
 		PreviewAuth: sb.PreviewAuth,
 		Metadata:    sb.Metadata,
 		AgentAuth:   authAgents(sb),
-		IdleLimits:  idleLimits(sb),
+
+		AgentAccounts: accountsOf(sb),
+		IdleLimits:    idleLimits(sb),
 	}
 }
 

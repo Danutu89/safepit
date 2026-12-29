@@ -279,4 +279,12 @@ CREATE TABLE IF NOT EXISTS secret_uses (
     error      TEXT   NOT NULL DEFAULT '',         -- why it can't have that version
     PRIMARY KEY (sandbox_id, name)
 );
+-- The account to use when only the agent is said. Accounts are rows of secrets
+-- with the name "<agent>/<name>". Migration 29.
+CREATE TABLE IF NOT EXISTS agent_defaults (
+    owner_id TEXT NOT NULL,
+    agent    TEXT NOT NULL,
+    name     TEXT NOT NULL,
+    PRIMARY KEY (owner_id, agent)
+);
 CREATE INDEX IF NOT EXISTS sandboxes_secret_state ON sandboxes (secret_state) WHERE secret_state <> 1 AND deleted_at IS NULL;

@@ -124,8 +124,15 @@ const (
 
 // create starts a sandbox for c. The caller bounds ctx with createTimeout.
 func (s *Server) create(ctx context.Context, c caller, req proto.CreateSandboxRequest) (store.Sandbox, error) {
-	if req.Snapshot != "" && (req.Template != "" || len(req.AgentAuth) > 0) {
-		return store.Sandbox{}, &apiError{code: http.StatusBadRequest, msg: "snapshot can't be used with template or agent_auth"}
+	if req.Snapshot != "" && req.Template != "" {
+		return store.Sandbox{}, &apiError{code: http.StatusBadRequest, msg: "snapshot can't be used with template"}
+	}
+	accounts, logins, err := s.agentAuth(ctx, c, req.AgentAuth)
+	if err != nil {
+		return store.Sandbox{}, err
+	}
+	if len(logins) > 0 && req.Snapshot != "" {
+		return store.Sandbox{}, &apiError{code: http.StatusBadRequest, msg: "snapshot can't be used with agent_auth of sp agent login, only with agent accounts"}
 	}
 	from, err := s.defaults(ctx, c, &req)
 	if err != nil {
@@ -138,16 +145,19 @@ func (s *Server) create(ctx context.Context, c caller, req proto.CreateSandboxRe
 		}
 		from = &sn
 	}
-	auths, err := s.authFor(ctx, c, req.AgentAuth)
+	if len(logins) > 0 && from != nil {
+		return store.Sandbox{}, &apiError{code: http.StatusConflict, msg: "the default of this owner is a snapshot, and agent_auth of sp agent login can't be used with one: name a template"}
+	}
+	auths, err := s.authFor(ctx, c, logins)
 	if err != nil {
 		return store.Sandbox{}, err
 	}
-	return s.createWith(ctx, c, req, auths, from)
+	return s.createWith(ctx, c, req, auths, accounts, from)
 }
 
-// createWith is create with the agents of the sandbox given, and the snapshot
-// that it starts from, if any.
-func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandboxRequest, auths []sandboxAuth, from *store.Snapshot) (store.Sandbox, error) {
+// createWith is create with the agents of the sandbox given, as logins and as
+// the credentials of accounts, and the snapshot that it starts from, if any.
+func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandboxRequest, auths []sandboxAuth, accounts []proto.Credential, from *store.Snapshot) (store.Sandbox, error) {
 	if from != nil {
 		req.Template = from.TemplateID
 	}
@@ -160,6 +170,12 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	}
 	if egress, err = authEgress(egress, auths); err != nil {
 		return store.Sandbox{}, err
+	}
+	if len(accounts) > 0 {
+		egress = withAccounts(egress, accounts)
+		if err := cmp.Or(checkClashes(egress.Credentials), checkAuthEgress(egress, auths)); err != nil {
+			return store.Sandbox{}, err
+		}
 	}
 	if err := checkEnv(req.Env, egress); err != nil {
 		return store.Sandbox{}, err
@@ -245,6 +261,9 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	}
 	if from != nil {
 		nodes = slices.DeleteFunc(nodes, func(n store.Node) bool { return !snapshotOn(*from, n) })
+	}
+	if nodes, err = canHoldAccounts(egress, nodes); err != nil {
+		return store.Sandbox{}, err
 	}
 	n, err := Pick(nodes, s.activeByNode(ctx), func(id string) bool { return s.nodeConnected(ctx, id) }, "", time.Now())
 	if from != nil && errors.Is(err, ErrNoCapacity) {
@@ -370,6 +389,9 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 	}
 	nodes, err := s.cfg.Store.ListNodes(ctx)
 	if err != nil {
+		return store.Sandbox{}, err
+	}
+	if nodes, err = canHoldAccounts(egress, nodes); err != nil {
 		return store.Sandbox{}, err
 	}
 	dest, err := PickFork(nodes, active, func(id string) bool { return s.nodeConnected(ctx, id) }, sb.Runtime, srcNode.CPUTemplate, sb.NodeID, time.Now())

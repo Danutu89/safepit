@@ -360,8 +360,16 @@ func (d *differ) step(ctx context.Context, o *opBytes) string {
 		return name("SetSandboxEgress") + d.err(st.SetSandboxEgress(ctx, d.id("s", o.n(6)), strconv.Itoa(o.n(3)), d.uses(ctx, st, o)...))
 	case 36:
 		sec := store.Secret{OwnerID: d.id("o", o.n(2)), Name: []string{"a", "B", "c_1"}[o.n(3)], Domain: "x.org", Header: "H" + strconv.Itoa(o.n(2)), Config: []string{"", "{}"}[o.n(2)], Value: "v" + strconv.Itoa(o.n(3)), UpdatedAt: d.time(o)}
+		if o.n(3) == 0 {
+			sec.Name = []string{"x", "y"}[o.n(2)] + "/" + sec.Name
+			a, err := st.WriteAgentAccount(ctx, sec, nil, o.n(3) == 0)
+			return name("WriteAgentAccount") + d.err(err) + flag(a.Default, nil)
+		}
 		return name("PutSecret") + d.err(st.PutSecret(ctx, sec))
 	case 37:
+		if o.n(3) == 0 {
+			return name("DeleteAgentAccount") + d.err(st.DeleteAgentAccount(ctx, d.id("o", o.n(2)), []string{"x", "y"}[o.n(2)]+"/"+[]string{"a", "B", "c_1"}[o.n(3)]))
+		}
 		return name("DeleteSecret") + d.err(st.DeleteSecret(ctx, d.id("o", o.n(2)), []string{"a", "B", "c_1"}[o.n(3)]))
 	case 38:
 		sn := store.Snapshot{ID: d.id("sn", o.n(5)), OwnerID: d.id("o", o.n(2)), Name: d.id("nm", o.n(3)), NodeID: d.id("n", o.n(2)),
@@ -405,6 +413,13 @@ func (d *differ) state(ctx context.Context) string {
 	for _, state := range []int{store.SecretsUnmatched, store.SecretsBehind} {
 		l, err := d.st.ListSecretState(ctx, state)
 		fmt.Fprintln(&b, "secret state", state, d.err(err), mine(d, l, func(s store.Sandbox) string { return s.ID }, func(s store.Sandbox) store.Sandbox { return store.Sandbox{ID: s.ID} }))
+	}
+	for i := range 2 {
+		accounts, err := d.st.ListAgentAccounts(ctx, d.id("o", i))
+		fmt.Fprintln(&b, "accounts", d.err(err))
+		for _, a := range accounts {
+			fmt.Fprintln(&b, a.Default, show(normSecret(a.Secret)))
+		}
 	}
 	for _, name := range []string{"a", "B", "c_1"} {
 		ro, err := d.st.SecretRollout(ctx, d.id("o", 0), name, 100)
@@ -533,7 +548,7 @@ func openDiffPostgres(t testing.TB) (fullStore, func()) {
 	}
 	t.Cleanup(func() { raw.Close() })
 	return s, func() {
-		if _, err := raw.Exec("TRUNCATE api_keys, nodes, templates, sandboxes, usage_events, replicas, leases, rate_windows, node_routes, settings, join_tokens, secrets, secret_uses, snapshots CASCADE"); err != nil {
+		if _, err := raw.Exec("TRUNCATE api_keys, nodes, templates, sandboxes, usage_events, replicas, leases, rate_windows, node_routes, settings, join_tokens, secrets, secret_uses, agent_defaults, snapshots CASCADE"); err != nil {
 			panic(err)
 		}
 	}

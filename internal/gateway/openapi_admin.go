@@ -61,7 +61,7 @@ func newAdminOpenAPI() ([]byte, error) {
 }
 
 const adminCodesAbout = "Here there are also " + proto.CodeOwnerRequired + " (400), and " + proto.CodeVersionConflict + ", " +
-	proto.CodeSecretInUse + " and " + proto.CodeNodeInUse + " (409)."
+	proto.CodeSecretInUse + ", " + proto.CodeAccountInUse + " and " + proto.CodeNodeInUse + " (409)."
 
 var (
 	adminForce = apiParam{name: "force", like: false, about: "Also while something uses it"}
@@ -79,6 +79,8 @@ func init() {
 		"key":    "Id of the key, not the key",
 		"secret": "Name of the secret",
 		"node":   "Id of the node",
+		"agent":  "claude, codex, agy, copilot or opencode-go",
+		"name":   "Name of the account: 1 to 64 letters, digits, '.', '_' and '-', beginning with a letter or a digit",
 		"token":  "Id of the join token, not the token",
 	} {
 		pathParams["v1 "+name] = pathParamDoc{about: about, like: ""}
@@ -180,6 +182,28 @@ var adminOps = []apiOp{
 	},
 	{
 		route: "DELETE /admin/v1/owners/{owner}/secrets/{secret}", id: "deleteSecret", summary: "Delete a secret",
+		params: []apiParam{adminForce}, answers: answer(http.StatusNoContent, "It is gone", nil),
+	},
+	{
+		route: "GET /admin/v1/owners/{owner}/agent-accounts", id: "listOwnerAgentAccounts", summary: "List the accounts for coding agents",
+		answers: answer(http.StatusOK, "The accounts, without their tokens", []proto.AgentAccount{}),
+	},
+	{
+		route: "GET /admin/v1/owners/{owner}/agent-accounts/{agent}/{name}", id: "getAgentAccount", summary: "Get an account, and which sandboxes have its last token",
+		answers: answer(http.StatusOK, "The account, without its token", proto.AgentAccount{}),
+	},
+	{
+		route: "PUT /admin/v1/owners/{owner}/agent-accounts/{agent}/{name}", id: "putAgentAccount", summary: "Make an account, or replace all of it",
+		body: proto.PutAgentAccountRequest{}, example: `{"token":"…","account_id":"…","plan":"plus","expires_at":"2027-01-20T09:00:00Z"}`,
+		answers: append(answer(http.StatusOK, "It was replaced", proto.AgentAccount{}), answer(http.StatusCreated, "It is new", proto.AgentAccount{})...),
+	},
+	{
+		route: "PATCH /admin/v1/owners/{owner}/agent-accounts/{agent}/{name}", id: "updateAgentAccount", summary: "Renew the token of an account, or change it",
+		about: "What is left out stays.", body: proto.UpdateAgentAccountRequest{}, example: `{"token":"…","expires_at":"2027-01-30T09:00:00Z","if_version":3}`,
+		answers: answer(http.StatusOK, "The account, without its token", proto.AgentAccount{}),
+	},
+	{
+		route: "DELETE /admin/v1/owners/{owner}/agent-accounts/{agent}/{name}", id: "deleteAgentAccount", summary: "Delete an account, also from the sandboxes that use it",
 		params: []apiParam{adminForce}, answers: answer(http.StatusNoContent, "It is gone", nil),
 	},
 	{

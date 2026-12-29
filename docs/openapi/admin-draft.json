@@ -305,11 +305,14 @@
       },
       "AgentAccount": {
         "properties": {
+          "account_id": {
+            "type": "string"
+          },
           "agent": {
             "enum": [
+              "agy",
               "claude",
               "codex",
-              "agy",
               "copilot",
               "opencode-go"
             ],
@@ -323,6 +326,9 @@
             "description": "Used when a request names only the agent",
             "type": "boolean"
           },
+          "email": {
+            "type": "string"
+          },
           "expires_at": {
             "description": "As written. The server does nothing about it",
             "format": "date-time",
@@ -334,9 +340,16 @@
           "owner_id": {
             "type": "string"
           },
+          "plan": {
+            "type": "string"
+          },
           "rollout": {
             "$ref": "#/components/schemas/Rollout",
             "description": "Only in the answers about one account, not in the list"
+          },
+          "unreadable": {
+            "description": "It was stored with another cluster secret: write it again",
+            "type": "boolean"
           },
           "updated_at": {
             "format": "date-time",
@@ -458,7 +471,7 @@
         "additionalProperties": false,
         "properties": {
           "agent_auth": {
-            "description": "Coding agents that start logged in, from GET /v1/auth-profiles",
+            "description": "Coding agents that start logged in: agent=name for an account of GET /v1/agent-accounts, or agent alone for the default account, else the login of GET /v1/auth-profiles",
             "items": {
               "type": "string"
             },

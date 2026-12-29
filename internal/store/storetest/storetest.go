@@ -35,6 +35,7 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 	t.Run("TouchAPIKey", func(t *testing.T) { testTouchAPIKey(t, open(t)) })
 	t.Run("SecretUses", func(t *testing.T) { testSecretUses(t, open(t)) })
 	t.Run("SecretUsesConcurrent", func(t *testing.T) { testSecretUsesConcurrent(t, open(t)) })
+	t.Run("AgentAccounts", func(t *testing.T) { testAgentAccounts(t, open(t)) })
 	t.Run("ChangeSandbox", func(t *testing.T) { testChangeSandbox(t, open(t)) })
 	t.Run("Events", func(t *testing.T) { testEvents(t, open(t)) })
 	t.Run("NodeEvents", func(t *testing.T) { testNodeEvents(t, open(t)) })

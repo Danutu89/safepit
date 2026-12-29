@@ -50,7 +50,7 @@ func NewAdminID() string { return newID(adminIDPrefix) }
 func isAdminID(id string) bool { return strings.HasPrefix(id, adminIDPrefix) }
 
 // adminFeatures are the parts of the contract that work.
-var adminFeatures = []string{"keys", "secrets", "rollout", "nodes", "join_tokens", "on_behalf", "limits", "suspension", "defaults", "usage", "events"}
+var adminFeatures = []string{"keys", "secrets", "rollout", "nodes", "join_tokens", "on_behalf", "limits", "suspension", "defaults", "usage", "events", "agent_accounts"}
 
 // ownerID is what a new owner may be called. An older one with another name is
 // there already, see ownerIn.
@@ -76,6 +76,12 @@ func (s *Server) adminRoutes() {
 	m.HandleFunc("PUT /admin/v1/owners/{owner}/secrets/{secret}", s.ofOwner(s.handleAdminPutSecret))
 	m.HandleFunc("PUT /admin/v1/owners/{owner}/secrets/{secret}/value", s.ofOwner(s.handleAdminPutSecretValue))
 	m.HandleFunc("DELETE /admin/v1/owners/{owner}/secrets/{secret}", s.ofOwner(s.handleAdminDeleteSecret))
+
+	m.HandleFunc("GET /admin/v1/owners/{owner}/agent-accounts", s.ofOwner(s.handleAdminAccounts)) // agent_accounts.go
+	m.HandleFunc("GET /admin/v1/owners/{owner}/agent-accounts/{agent}/{name}", s.ofOwner(s.handleAdminAccount))
+	m.HandleFunc("PUT /admin/v1/owners/{owner}/agent-accounts/{agent}/{name}", s.ofOwner(s.handleAdminPutAccount))
+	m.HandleFunc("PATCH /admin/v1/owners/{owner}/agent-accounts/{agent}/{name}", s.ofOwner(s.handleAdminUpdateAccount))
+	m.HandleFunc("DELETE /admin/v1/owners/{owner}/agent-accounts/{agent}/{name}", s.ofOwner(s.handleAdminDeleteAccount))
 
 	m.HandleFunc("GET /admin/v1/nodes", s.handleAdminNodes)
 	m.HandleFunc("GET /admin/v1/nodes/{node}", s.handleAdminNode)
@@ -354,7 +360,21 @@ func (s *Server) storedPolicy(ctx context.Context, owner string, p *proto.KeyPol
 	if err != nil {
 		return "", badBody("policy: %v", err)
 	}
-	if p == nil || len(p.Secrets) == 0 {
+	if p == nil {
+		return stored, nil
+	}
+	if len(p.AgentAccounts) > 0 {
+		have, err := s.cfg.Store.ListAgentAccounts(ctx, owner)
+		if err != nil {
+			return "", s.storeErr(err)
+		}
+		for _, name := range p.AgentAccounts {
+			if !slices.ContainsFunc(have, func(a store.AgentAccount) bool { return strings.Replace(a.Name, "/", "=", 1) == name }) {
+				return "", badBody("policy: this owner has no agent account %q", name)
+			}
+		}
+	}
+	if len(p.Secrets) == 0 {
 		return stored, nil
 	}
 	have, err := s.cfg.Store.ListSecrets(ctx, owner)
