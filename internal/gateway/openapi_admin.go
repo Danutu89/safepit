@@ -91,6 +91,31 @@ var adminOps = []apiOp{
 			example: `{"version":"0.2.0","features":["keys","secrets"],"event_retention_sec":0,"usage_grace_sec":0}`}},
 	},
 	{
+		route: "GET /admin/v1/owners", id: "listOwners", summary: "List owners, by id",
+		params:  append([]apiParam{{name: "suspended", like: false, about: "Only those that are, or are not"}}, adminPaged...),
+		answers: adminList("The owners", []proto.Owner{}),
+	},
+	{
+		route: "GET /admin/v1/owners/{owner}", id: "getOwner", summary: "Get an owner",
+		answers: []apiAnswer{{status: http.StatusOK, about: "The owner", body: proto.Owner{},
+			example: `{"id":"ws_7f3k","limits":{"max_sandboxes":5,"max_vcpus_per_sandbox":4,"max_memory_mib_per_sandbox":8192,"max_disk_mib_per_sandbox":40960,"max_storage_mib":102400},"default":{"template":"coding-agent"},"in_use":{"sandboxes":2,"snapshot_bytes":183500800,"asleep_bytes":0},"created_at":"2027-01-10T09:00:00Z","updated_at":"2027-01-10T09:00:00Z"}`}},
+	},
+	{
+		route: "PATCH /admin/v1/owners/{owner}", id: "updateOwner", summary: "Set the limits and the default of an owner",
+		about: "Makes the owner if there is none.", body: proto.UpdateOwnerRequest{},
+		example: `{"limits":{"max_sandboxes":5,"max_vcpus_per_sandbox":4,"max_storage_mib":102400}}`,
+		answers: answer(http.StatusOK, "The owner", proto.Owner{}),
+	},
+	{
+		route: "PUT /admin/v1/owners/{owner}/suspension", id: "suspendOwner", summary: "Suspend an owner",
+		about: "Again with another reason: changes only the reason.", body: proto.SuspendRequest{}, example: `{"reason":"Contact support to continue."}`,
+		answers: answer(http.StatusOK, "The owner. Its sandboxes go to sleep after the answer", proto.Owner{}),
+	},
+	{
+		route: "DELETE /admin/v1/owners/{owner}/suspension", id: "unsuspendOwner", summary: "End the suspension of an owner",
+		answers: answer(http.StatusOK, "The owner, also when it was not suspended", proto.Owner{}),
+	},
+	{
 		route: "GET /admin/v1/owners/{owner}/keys", id: "listOwnerKeys", summary: "List API keys, the oldest first",
 		params: append([]apiParam{{name: "state", like: "", about: "active (default), revoked or all"},
 			{name: "bound", like: false, about: "Also the tokens for one sandbox"}}, adminPaged...),

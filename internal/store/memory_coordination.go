@@ -132,8 +132,14 @@ func (m *Memory) CreateSandboxesWithQuota(ctx context.Context, sbs []Sandbox, q 
 			keyed++
 		}
 	}
-	if err := q.CheckN(owned, keyed, len(sbs)); err != nil {
+	o := m.owner(sbs[0].OwnerID)
+	if err := q.checkNew(o, owned, keyed, sbs); err != nil {
 		return err
+	}
+	if o != nil {
+		if err := o.Limits.checkStorage(m.useOfOwner(o.ID).storage()); err != nil {
+			return err
+		}
 	}
 	ids := map[string]bool{}
 	for _, s := range sbs {

@@ -704,6 +704,7 @@ func migrationsFor(pg bool) []migration {
 			{version: 20, sql: snapshotsSchema(pg)},
 			{version: 21, sql: accessRequestsSchema(pg)},
 			{version: 22, sql: adminSchema(pg)},
+			{version: 23, sql: ownersSchema(pg)},
 		}
 	}
 	return []migration{
@@ -729,6 +730,7 @@ func migrationsFor(pg bool) []migration {
 		{version: 20, sql: snapshotsSchema(pg)},
 		{version: 21, sql: accessRequestsSchema(pg)},
 		{version: 22, sql: adminSchema(pg)},
+		{version: 23, sql: ownersSchema(pg)},
 	}
 }
 
@@ -859,10 +861,11 @@ func (s *SQL) CreateAPIKey(ctx context.Context, k APIKey) error {
 
 const selectAPIKeyCols = "id, owner_id, name, hash, prefix, created_at, revoked_at, policy, sandbox_id, parent_id"
 
-func scanAPIKey(sc interface{ Scan(...any) error }) (APIKey, error) {
+// scanAPIKey scans selectAPIKeyCols, and what follows them into more.
+func scanAPIKey(sc interface{ Scan(...any) error }, more ...any) (APIKey, error) {
 	var k APIKey
 	var created, revoked any
-	err := sc.Scan(&k.ID, &k.OwnerID, &k.Name, &k.Hash, &k.Prefix, &created, &revoked, &k.Policy, &k.SandboxID, &k.ParentID)
+	err := sc.Scan(append([]any{&k.ID, &k.OwnerID, &k.Name, &k.Hash, &k.Prefix, &created, &revoked, &k.Policy, &k.SandboxID, &k.ParentID}, more...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return APIKey{}, ErrNotFound
 	}
@@ -874,8 +877,17 @@ func scanAPIKey(sc interface{ Scan(...any) error }) (APIKey, error) {
 	return k, nil
 }
 
+var lookupKeyQuery = "SELECT k." + strings.ReplaceAll(selectAPIKeyCols, ", ", ", k.") + ", " + ownerDecided +
+	" FROM api_keys k LEFT JOIN owners o ON o.id = k.owner_id WHERE k.hash = ? AND k.revoked_at IS NULL"
+
 func (s *SQL) LookupAPIKey(ctx context.Context, hash string) (APIKey, error) {
-	return scanAPIKey(s.queryRow(ctx, "SELECT "+selectAPIKeyCols+" FROM api_keys WHERE hash = ? AND revoked_at IS NULL", hash))
+	var row ownerRow
+	k, err := scanAPIKey(s.queryRow(ctx, lookupKeyQuery, hash), row.dest()...)
+	if err != nil {
+		return APIKey{}, err
+	}
+	k.Owner, err = row.owner(k.OwnerID)
+	return k, err
 }
 
 func (s *SQL) GetAPIKey(ctx context.Context, id string) (APIKey, error) {
@@ -948,14 +960,14 @@ func (s *SQL) upsertNode(ctx context.Context, n Node, read *Node) (bool, error) 
 	}
 	q := `INSERT INTO nodes
 		(id, url, runtime, capacity, token_hash, token_enc, state, sandboxes, version, cpu_template, snapshots_shared, last_heartbeat, created_at,
-		 pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, features)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			url = excluded.url, runtime = excluded.runtime, capacity = excluded.capacity,
 			token_hash = excluded.token_hash, token_enc = excluded.token_enc,
 			state = excluded.state, sandboxes = excluded.sandboxes,
 			version = excluded.version, cpu_template = excluded.cpu_template,
-			snapshots_shared = excluded.snapshots_shared,
+			snapshots_shared = excluded.snapshots_shared, features = excluded.features,
 			last_heartbeat = excluded.last_heartbeat, created_at = excluded.created_at,
 			pending_token_hash = excluded.pending_token_hash, pending_token_enc = excluded.pending_token_enc,
 			pending_token_issued_at = excluded.pending_token_issued_at,
@@ -973,6 +985,7 @@ func (s *SQL) upsertNode(ctx context.Context, n Node, read *Node) (bool, error) 
 		n.CPUTemplate, s.boolArg(n.SnapshotsShared), s.timeArg(n.LastHeartbeat), s.timeArg(n.CreatedAt),
 		n.PendingTokenHash, nullStr(n.PendingTokenEnc), s.timeArgOrNil(n.PendingTokenIssuedAt),
 		s.timeArgOrNil(n.TokenIssuedAt), s.boolArg(n.TokenRotate),
+		n.Features,
 	}
 	if read != nil {
 		args = append(args, read.TokenHash, read.PendingTokenHash)
@@ -989,7 +1002,7 @@ func (s *SQL) upsertNode(ctx context.Context, n Node, read *Node) (bool, error) 
 }
 
 func selectNodeCols() string {
-	return "id, url, runtime, capacity, token_hash, token_enc, state, sandboxes, version, cpu_template, snapshots_shared, last_heartbeat, created_at, pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, cordoned"
+	return "id, url, runtime, capacity, token_hash, token_enc, state, sandboxes, version, cpu_template, snapshots_shared, last_heartbeat, created_at, pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, cordoned, features"
 }
 
 func scanNode(sc interface{ Scan(...any) error }) (Node, error) {
@@ -999,7 +1012,7 @@ func scanNode(sc interface{ Scan(...any) error }) (Node, error) {
 	var pendingIssued, tokenIssued, rotate, cordoned any
 	err := sc.Scan(&n.ID, &n.URL, &n.Runtime, &n.Capacity, &n.TokenHash, &tokenEnc, &n.State, &n.Sandboxes,
 		&n.Version, &n.CPUTemplate, &shared, &hb, &created,
-		&pendingHash, &pendingEnc, &pendingIssued, &tokenIssued, &rotate, &cordoned)
+		&pendingHash, &pendingEnc, &pendingIssued, &tokenIssued, &rotate, &cordoned, &n.Features)
 	if err != nil {
 		return Node{}, err
 	}
@@ -1152,28 +1165,30 @@ func (s *SQL) insertSandboxRow(ctx context.Context, tx *sql.Tx, sb Sandbox) erro
 	}
 	q := `INSERT INTO sandboxes
 		(id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at,
-		 api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ` + s.metaExpr() + `, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		 api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ` + s.metaExpr() + `, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	_, err = tx.ExecContext(ctx, s.rebind(q),
 		sb.ID, sb.OwnerID, sb.TemplateID, nullStr(sb.NodeID), sb.Runtime, sb.State,
 		nullStr(sb.SnapshotKey), nullStr(sb.ParentID), meta, s.timePtr(sb.ExpiresAt), sb.PreviewAuth,
 		s.timeArg(sb.CreatedAt), s.timeArg(now), s.timePtr(sb.DeletedAt),
-		sb.APIKeyID, sb.EgressPolicy, sb.IdlePauseSec, sb.IdleDeleteSec, sb.StateReason, sb.AgentAuth, sb.DesktopLinkGen)
+		sb.APIKeyID, sb.EgressPolicy, sb.IdlePauseSec, sb.IdleDeleteSec, sb.StateReason, sb.AgentAuth, sb.DesktopLinkGen,
+		sb.VCPUs, sb.MemoryMiB, sb.DiskMiB, sb.StoredBytes, sb.FromSnapshot, sb.Suspended)
 	if isUniqueErr(err) {
 		return ErrConflict
 	}
 	return err
 }
 
-const selectSandboxCols = "id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at, api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen"
+const selectSandboxCols = "id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at, api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended, (SELECT suspended_at FROM owners WHERE owners.id = sandboxes.owner_id)"
 
 func scanSandbox(sc interface{ Scan(...any) error }) (Sandbox, error) {
 	var sb Sandbox
 	var nodeID, snapKey, parentID, previewAuth sql.NullString
-	var metaRaw, expires, created, updated, deleted any
+	var metaRaw, expires, created, updated, deleted, suspended any
 	err := sc.Scan(&sb.ID, &sb.OwnerID, &sb.TemplateID, &nodeID, &sb.Runtime, &sb.State,
 		&snapKey, &parentID, &metaRaw, &expires, &previewAuth, &created, &updated, &deleted,
-		&sb.APIKeyID, &sb.EgressPolicy, &sb.IdlePauseSec, &sb.IdleDeleteSec, &sb.StateReason, &sb.AgentAuth, &sb.DesktopLinkGen)
+		&sb.APIKeyID, &sb.EgressPolicy, &sb.IdlePauseSec, &sb.IdleDeleteSec, &sb.StateReason, &sb.AgentAuth, &sb.DesktopLinkGen,
+		&sb.VCPUs, &sb.MemoryMiB, &sb.DiskMiB, &sb.StoredBytes, &sb.FromSnapshot, &sb.Suspended, &suspended)
 	if err != nil {
 		return Sandbox{}, err
 	}
@@ -1182,6 +1197,7 @@ func scanSandbox(sc interface{ Scan(...any) error }) (Sandbox, error) {
 	sb.ParentID = parentID.String
 	sb.PreviewAuth = previewAuth.String
 	sb.ExpiresAt = scanTimePtr(expires)
+	sb.OwnerSuspendedAt = scanTimePtr(suspended)
 	sb.Metadata, err = decodeMeta(metaRaw)
 	if err != nil {
 		return Sandbox{}, err
@@ -1208,11 +1224,12 @@ func (s *SQL) UpdateSandbox(ctx context.Context, sb Sandbox) error {
 	}
 	q := `UPDATE sandboxes SET
 		owner_id = ?, template_id = ?, node_id = ?, runtime = ?, state = ?, snapshot_key = ?,
-		parent_id = ?, metadata = ` + s.metaExpr() + `, expires_at = ?, preview_auth = ?, updated_at = ?, deleted_at = ?
+		suspended = CASE WHEN node_id = ? THEN suspended ELSE '' END,
+		parent_id = ?, metadata = ` + s.metaExpr() + `, preview_auth = ?, updated_at = ?, deleted_at = ?
 		WHERE id = ? AND deleted_at IS NULL`
 	res, err := s.exec(ctx, q,
-		sb.OwnerID, sb.TemplateID, nullStr(sb.NodeID), sb.Runtime, sb.State, nullStr(sb.SnapshotKey),
-		nullStr(sb.ParentID), meta, s.timePtr(sb.ExpiresAt), sb.PreviewAuth, s.timeArg(now), s.timePtr(sb.DeletedAt), sb.ID)
+		sb.OwnerID, sb.TemplateID, nullStr(sb.NodeID), sb.Runtime, sb.State, nullStr(sb.SnapshotKey), sb.NodeID,
+		nullStr(sb.ParentID), meta, sb.PreviewAuth, s.timeArg(now), s.timePtr(sb.DeletedAt), sb.ID)
 	if err != nil {
 		return err
 	}

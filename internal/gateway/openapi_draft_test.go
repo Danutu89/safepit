@@ -36,44 +36,6 @@ type (
 		EventRetentionSec int      `json:"event_retention_sec" doc:"How long events are kept"`
 		UsageGraceSec     int      `json:"usage_grace_sec" doc:"How long after its end an hour of usage still changes"`
 	}
-	Owner struct {
-		ID         string        `json:"id"`
-		Limits     OwnerLimits   `json:"limits" doc:"What was set for this owner; a limit that was not is left out"`
-		Default    *OwnerDefault `json:"default,omitempty" doc:"What a sandbox starts from when its request doesn't say. Not there: the default template of the server"`
-		Suspension *Suspension   `json:"suspension,omitempty" doc:"Not there: the owner is not suspended"`
-		InUse      *OwnerInUse   `json:"in_use,omitempty" doc:"Only in the answers about one owner, not in the list"`
-		CreatedAt  time.Time     `json:"created_at"`
-		UpdatedAt  time.Time     `json:"updated_at"`
-	}
-	OwnerLimits struct {
-		MaxSandboxes           *int `json:"max_sandboxes,omitempty" doc:"Live sandboxes at once, paused and hibernated ones included. Left out: --max-sandboxes-per-owner. 0: none more. -1: no limit"`
-		MaxVCPUsPerSandbox     *int `json:"max_vcpus_per_sandbox,omitempty" doc:"Left out or -1: only the limits of the server"`
-		MaxMemoryMiBPerSandbox *int `json:"max_memory_mib_per_sandbox,omitempty" doc:"Left out or -1: only the limits of the server"`
-		MaxDiskMiBPerSandbox   *int `json:"max_disk_mib_per_sandbox,omitempty" doc:"Left out or -1: only the limits of the server"`
-		MaxStorageMiB          *int `json:"max_storage_mib,omitempty" doc:"Snapshots and hibernated sandboxes together, as stored. Left out or -1: no limit. 0: no snapshots"`
-	}
-	OwnerDefault struct {
-		Template string `json:"template,omitempty" doc:"Id of a template. Not together with snapshot"`
-		Snapshot string `json:"snapshot,omitempty" doc:"Id or name of a ready snapshot of this owner. Answers have the id"`
-	}
-	OwnerInUse struct {
-		Sandboxes     int   `json:"sandboxes" doc:"As max_sandboxes counts them: without lost ones"`
-		SnapshotBytes int64 `json:"snapshot_bytes"`
-		AsleepBytes   int64 `json:"asleep_bytes" doc:"What hibernated sandboxes take, as their nodes last said"`
-	}
-	Suspension struct {
-		Reason  string    `json:"reason" doc:"The owner's clients see it"`
-		Since   time.Time `json:"since"`
-		State   string    `json:"state" enum:"applying,applied" doc:"applied: every sandbox is asleep"`
-		Pending []string  `json:"pending" doc:"Sandboxes not known to be asleep yet, at most 100: their node is not connected, or is at it"`
-	}
-	UpdateOwnerRequest struct {
-		Limits  *OwnerLimits  `json:"limits,omitempty" doc:"Replaces all of them. {} removes them"`
-		Default *OwnerDefault `json:"default,omitempty" doc:"{} removes it"`
-	}
-	SuspendRequest struct {
-		Reason string `json:"reason" doc:"1 to 500 bytes. The owner's clients see it"`
-	}
 )
 
 // ---- keys ----
@@ -301,9 +263,6 @@ type (
 		Name          string           `json:"name,omitempty"`
 		Usage         *SandboxUsage    `json:"usage,omitempty" doc:"Only in GET /v1/sandboxes/{id}. Not there: its node is too old to count"`
 		AgentAccounts []SandboxAccount `json:"agent_accounts,omitempty"`
-		KeyID         string           `json:"key_id,omitempty" doc:"The API key that made it, for the admin token and keys without a policy. Not there: the admin token did"`
-		ParentID      string           `json:"parent_id,omitempty" doc:"The sandbox that it is a fork of. Not for keys with a policy"`
-		Snapshot      string           `json:"snapshot,omitempty" doc:"Id of the snapshot that it started from. Not for keys with a policy"`
 	}
 	SandboxAccount struct {
 		Agent   string `json:"agent"`
@@ -322,23 +281,13 @@ type (
 		TimeoutSec *int    `json:"timeout_sec,omitempty" doc:"Delete it so many seconds from now. 0: never"`
 	}
 	Me struct {
-		OwnerID   string     `json:"owner_id"`
-		KeyID     string     `json:"key_id"`
-		KeyName   string     `json:"key_name,omitempty"`
-		Limits    *KeyPolicy `json:"limits,omitempty"`
-		Owner     *MeOwner   `json:"owner,omitempty" doc:"What holds for all the keys of the owner"`
-		Sandboxes int        `json:"sandboxes"`
-		Version   string     `json:"version"`
-	}
-	MeOwner struct {
-		Limits    OwnerLimits   `json:"limits"`
-		Default   *OwnerDefault `json:"default,omitempty"`
-		InUse     *OwnerInUse   `json:"in_use,omitempty" doc:"Not there for a key with a policy"`
-		Suspended *MeSuspended  `json:"suspended,omitempty"`
-	}
-	MeSuspended struct {
-		Reason string    `json:"reason"`
-		Since  time.Time `json:"since"`
+		OwnerID   string         `json:"owner_id"`
+		KeyID     string         `json:"key_id"`
+		KeyName   string         `json:"key_name,omitempty"`
+		Limits    *KeyPolicy     `json:"limits,omitempty"`
+		Owner     *proto.MeOwner `json:"owner,omitempty" doc:"What holds for all the keys of the owner"`
+		Sandboxes int            `json:"sandboxes"`
+		Version   string         `json:"version"`
 	}
 	ExecBy struct {
 		KeyID  string      `json:"key_id,omitempty" doc:"Not there for one that came through the admin API"`
@@ -390,27 +339,27 @@ var draftOps = []apiOp{
 	{
 		route: "GET /admin/v1/owners", id: "listOwners", summary: "List owners, by id",
 		params:  append([]apiParam{{name: "suspended", like: false, about: "Only those that are, or are not"}}, draftPaged...),
-		answers: draftList("The owners", []Owner{}),
+		answers: draftList("The owners", []proto.Owner{}),
 	},
 	{
 		route: "GET /admin/v1/owners/{owner}", id: "getOwner", summary: "Get an owner",
-		answers: []apiAnswer{{status: http.StatusOK, about: "The owner", body: Owner{},
+		answers: []apiAnswer{{status: http.StatusOK, about: "The owner", body: proto.Owner{},
 			example: `{"id":"ws_7f3k","limits":{"max_sandboxes":5,"max_vcpus_per_sandbox":4,"max_memory_mib_per_sandbox":8192,"max_disk_mib_per_sandbox":40960,"max_storage_mib":102400},"default":{"template":"coding-agent"},"in_use":{"sandboxes":2,"snapshot_bytes":183500800,"asleep_bytes":0},"created_at":"2027-01-10T09:00:00Z","updated_at":"2027-01-10T09:00:00Z"}`}},
 	},
 	{
 		route: "PATCH /admin/v1/owners/{owner}", id: "updateOwner", summary: "Set the limits and the default of an owner",
-		about: "Makes the owner if there is none.", body: UpdateOwnerRequest{},
+		about: "Makes the owner if there is none.", body: proto.UpdateOwnerRequest{},
 		example: `{"limits":{"max_sandboxes":5,"max_vcpus_per_sandbox":4,"max_storage_mib":102400}}`,
-		answers: answer(http.StatusOK, "The owner", Owner{}),
+		answers: answer(http.StatusOK, "The owner", proto.Owner{}),
 	},
 	{
 		route: "PUT /admin/v1/owners/{owner}/suspension", id: "suspendOwner", summary: "Suspend an owner",
-		about: "Again with another reason: changes only the reason.", body: SuspendRequest{}, example: `{"reason":"Contact support to continue."}`,
-		answers: answer(http.StatusOK, "The owner. Its sandboxes go to sleep after the answer", Owner{}),
+		about: "Again with another reason: changes only the reason.", body: proto.SuspendRequest{}, example: `{"reason":"Contact support to continue."}`,
+		answers: answer(http.StatusOK, "The owner. Its sandboxes go to sleep after the answer", proto.Owner{}),
 	},
 	{
 		route: "DELETE /admin/v1/owners/{owner}/suspension", id: "unsuspendOwner", summary: "End the suspension of an owner",
-		answers: answer(http.StatusOK, "The owner, also when it was not suspended", Owner{}),
+		answers: answer(http.StatusOK, "The owner, also when it was not suspended", proto.Owner{}),
 	},
 	{
 		route: "GET /admin/v1/owners/{owner}/keys", id: "listOwnerKeys", summary: "List API keys, the oldest first",
@@ -631,18 +580,11 @@ func draftOpenAPI(t *testing.T) []byte {
 
 // draftError is the body of an error with what this contract adds to it.
 type draftError struct {
-	Error         string      `json:"error"`
-	Code          string      `json:"code"`
-	Retryable     bool        `json:"retryable"`
-	RetryAfterSec int         `json:"retry_after_sec,omitempty"`
-	Limit         *ErrorLimit `json:"limit,omitempty"`
-}
-
-type ErrorLimit struct {
-	Name  string `json:"name"`
-	Max   int64  `json:"max"`
-	Asked int64  `json:"asked,omitempty"`
-	Used  int64  `json:"used,omitempty"`
+	Error         string            `json:"error"`
+	Code          string            `json:"code"`
+	Retryable     bool              `json:"retryable"`
+	RetryAfterSec int               `json:"retry_after_sec,omitempty"`
+	Limit         *proto.ErrorLimit `json:"limit,omitempty"`
 }
 
 func TestDraftOpenAPIIsCurrent(t *testing.T) {

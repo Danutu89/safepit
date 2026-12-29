@@ -260,14 +260,16 @@ func TestDatabaseBudget(t *testing.T) {
 		dbCost
 		more int64 // rows read when there are sandboxes of others, however many
 	}{
-		"create": {dbCost{statements: 9, rows: 5, writes: 3}, 1}, // the count of their node
+		// One of the reads is what the owner has and may have.
+		"create": {dbCost{statements: 10, rows: 6, writes: 3}, 1}, // the count of their node
 		"get":    {dbCost{statements: 2, rows: 2, writes: 0}, 0},
 		"exec":   {dbCost{statements: 3, rows: 3, writes: 1}, 0},
 		"write":  {dbCost{statements: 2, rows: 2, writes: 0}, 0},
 		"pause":  {dbCost{statements: 5, rows: 4, writes: 2}, 0},
 		"resume": {dbCost{statements: 5, rows: 4, writes: 2}, 0},
-		"fork":   {dbCost{statements: 9, rows: 6, writes: 3}, 1},
-		"list":   {dbCost{statements: 2, rows: 3, writes: 0}, 0},
+		// One of the reads is what the owner has and may have.
+		"fork": {dbCost{statements: 10, rows: 7, writes: 3}, 1},
+		"list": {dbCost{statements: 2, rows: 3, writes: 0}, 0},
 		// Two of the writes are the mark that tells every replica that this
 		// sandbox is being deleted, not lost, and its removal. The removal takes
 		// the tokens bound to the sandbox along: a statement, not a write more.

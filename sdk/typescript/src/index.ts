@@ -13,7 +13,7 @@ export {
   TimeoutError,
   WebhookVerificationError,
 } from "./errors.js";
-export type { ApiErrorDetails } from "./errors.js";
+export type { ApiErrorDetails, ErrorLimit } from "./errors.js";
 export { AccessRequests } from "./access.js";
 export { SandboxTools } from "./tools.js";
 export type {
@@ -73,6 +73,8 @@ export type {
   McpToken,
   MouseButton,
   MutationOptions,
+  OwnerInfo,
+  OwnerLimits,
   Point,
   ProcessInfo,
   RebuildInfo,

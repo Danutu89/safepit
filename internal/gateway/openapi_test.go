@@ -467,7 +467,8 @@ func TestOpenAPIFieldsAreExplained(t *testing.T) {
 
 // The codes that a program can get are all named.
 func TestOpenAPINamesTheCodes(t *testing.T) {
-	codes := []string{proto.CodeSandboxPaused, proto.CodeQuotaExceeded, proto.CodeKeyReused, proto.CodeCallInProgress, "method_not_allowed"}
+	codes := []string{proto.CodeSandboxPaused, proto.CodeQuotaExceeded, proto.CodeKeyReused, proto.CodeCallInProgress, "method_not_allowed",
+		proto.CodeOwnerSuspended, proto.CodeLimitExceeded, proto.CodeDefaultMissing, proto.CodeDefaultSnapshot, proto.CodeNodeTooOld}
 	for status := 400; status < 600; status++ {
 		if c := codeOf(status); c != "error" {
 			codes = append(codes, c)

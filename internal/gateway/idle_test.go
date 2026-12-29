@@ -64,12 +64,7 @@ func TestTimeoutWithinKeyPolicy(t *testing.T) {
 		t.Errorf("a fork lasts %s, its source 20m", got)
 	}
 	ctx := t.Context()
-	forever, err := s.cfg.Store.GetSandbox(ctx, asked)
-	if err != nil {
-		t.Fatal(err)
-	}
-	forever.ExpiresAt = nil
-	if err := s.cfg.Store.UpdateSandbox(ctx, forever); err != nil {
+	if err := s.cfg.Store.SetSandboxExpiry(ctx, asked, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := lasts(s.fork("k", asked)); got != time.Hour {

@@ -116,7 +116,7 @@ Good to know:
 | `--history-retention` | `0` (keep everything) | Delete usage events and records of destroyed sandboxes older than this |
 | `--rate-limit` | `0` (off) | Per-API-key request limit in requests per second |
 | `--rate-burst` | `ceil(rate)` | Per-API-key burst size (`429` + `Retry-After` above limit) |
-| `--max-sandboxes-per-owner` | `0` (unlimited) | Maximum live sandboxes per owner (`429` on create or fork above limit) |
+| `--max-sandboxes-per-owner` | `0` (unlimited) | Maximum live sandboxes per owner (`429` on create or fork above limit). `sp owner set` gives [one owner](CLI.md#limits-of-an-owner) another |
 | `--ha` | off | Run as an HA gateway replica on a shared SQL store |
 | `--reuse-port` | off | Allow multiple gateway processes to share `--listen` (`SO_REUSEPORT`) |
 | `--shutdown-timeout` | `30s` | How long to drain in-flight requests on shutdown (`0` = do not wait) |

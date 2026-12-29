@@ -211,7 +211,7 @@ func (n *Node) saveRunning(e *entry, policy *proto.EgressPolicy, spec runtime.Sp
 	err = n.records.saveRunning(e.id, &runningRecord{
 		Version: version.Version, Spec: spec, Egress: policy, CA: ca,
 		LastActive: v.LastActive, EgressIn: v.EgressBytesIn, EgressOut: v.EgressBytesOut,
-		PausedBy: e.pausedBy, Leases: e.leases.until,
+		PausedBy: e.recordedPause(), Leases: e.leases.until,
 		IdleLimits: e.idle, Auth: e.auth, VM: vm,
 	})
 	if err == nil {
@@ -385,7 +385,7 @@ func (n *Node) adoptOne(ctx context.Context, k runtime.Keeper, id string, r *run
 	if paused {
 		e.state.set(proto.StatePaused)
 		e.pausedAt = time.Now()
-		e.setPausedBy(r.PausedBy)
+		e.takePause(r.PausedBy)
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()

@@ -5,7 +5,7 @@
 
 | Part | |
 | --- | --- |
-| [Access](#access), [acting for an owner](#acting-for-an-owner), [keys](#keys), [secrets](#secrets), [nodes](#nodes), [join tokens](#join-tokens) | Works. Marked where something is missing |
+| [Access](#access), [acting for an owner](#acting-for-an-owner), [owners and limits](#owners-and-limits), [suspension](#suspension), [default template](#default-template), [keys](#keys), [secrets](#secrets), [nodes](#nodes), [join tokens](#join-tokens) | Works. Marked where something is missing |
 | Everything else | **Not implemented yet** |
 
 For whoever runs one Safepit for many customers: a service of their own holds the people and the screens, and tells Safepit what each customer may do. Every customer is an **owner**, an id that the service picks. Whatever has to hold for a customer is enforced by Safepit itself, because API keys, `sp`, the SDKs and MCP talk to it without passing through that service.
@@ -170,13 +170,16 @@ From the moment of the answer, on all replicas:
 
 Then, in the background:
 
-- Terminals, tunnels, streams, WebSockets and desktops are cut within 5 seconds. Commands that run are not killed; they sleep with their sandbox.
+- Terminals, tunnels, streams, WebSockets and desktops are cut within 5 seconds. Commands that run are not killed; they sleep with their sandbox. The program of a terminal ends with it, as always.
+- The one thing that isn't cut is an `exec` whose caller waits for its answer, because cutting it would kill the command. Nothing comes through it while the sandbox sleeps, and it goes on after the return if both sides still hold the connection.
 - Every running sandbox is paused with its memory (`pause_reason: "suspended"`). `state` is `applying` until the last one is, then `applied`. `pending` lists the others. One whose node isn't connected is paused when the node returns, before anything else can use it.
 - A snapshot or an import that is being written is finished.
 
 **Nothing is deleted.** `timeout_sec` and `idle_delete_sec` stand still. Paused sandboxes may move to disk, as always. Webhooks and [events](#events) go on.
 
 **After the return** keys work again at once. Each `expires_at` moves by as long as the suspension took. Sandboxes stay asleep and wake with the next call; those that somebody had paused by hand stay paused until they are resumed.
+
+`sp owner suspend` and `sp owner resume` on the server do the same without the admin API.
 
 ## Default template
 
@@ -331,7 +334,7 @@ POST /v1/sandboxes
 - `state` is `ready`, `offline` (no heartbeat for 30 seconds) or `revoked`. `cordoned` is apart from it and survives restarts of both sides.
 - A cordoned node gets no new sandboxes: no create, import, or wake of a sandbox from another node. What is on it goes on, wakes there, and can be resized and rebuilt. A fork that can only be made there is `409`.
 - `sandboxes` says when a node is empty. Moving running sandboxes away is not in this contract.
-- `features` is what the node can do of this contract. A node from before it has `[]`, and so has every node now: no part that needs one is implemented yet.
+- `features` is what the node can do of this contract. Now there is `suspend`: it keeps a sandbox asleep by itself, whoever asks. A node from before has `[]`.
 - New commands on the server: `sp node cordon <id>` and `sp node uncordon <id>`.
 
 ## Join tokens
@@ -558,7 +561,7 @@ What the service must do:
 | --- | --- |
 | Limits of one sandbox | The gateway sends every size, so they hold for new sandboxes. For an older one whose size isn't known, fork, rebuild and resize are `409 node_too_old` while the owner has such a limit |
 | `max_storage_mib` | Its hibernated sandboxes count as `0` |
-| Suspension | Holds at the gateway. The sandbox is paused with the pause that the node has |
+| Suspension | Holds at the gateway. The sandbox is paused with the pause that the node has. After the return it is resumed at once, since only that ends such a pause, and goes to sleep when it is idle |
 | New secret values | Work |
 | Agent accounts | `409 node_too_old` |
 | Usage | Not counted; the node is in `unmetered_nodes` |

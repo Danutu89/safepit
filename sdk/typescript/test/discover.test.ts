@@ -60,7 +60,7 @@ test("templates", async () => {
 test("me, with and without limits", async () => {
   const key = { owner_id: "o1", key_id: "k1", key_name: "agent", sandboxes: 2, version: "1.2.3" };
   const client = serve([key]);
-  const plain = { ownerId: "o1", keyId: "k1", keyName: "agent", limits: null, sandboxes: 2, version: "1.2.3" };
+  const plain = { ownerId: "o1", keyId: "k1", keyName: "agent", limits: null, sandboxes: 2, version: "1.2.3", owner: null };
   expect(await client.me()).toEqual(plain);
   expect(requests).toEqual([{ method: "GET", path: "/v1/me", body: undefined }]);
 
@@ -187,4 +187,45 @@ test("access requests are listed, approved and denied", async () => {
   await expect(serve([{}]).accessRequests.list()).rejects.toThrow("unexpected access request list response");
   await expect(serve([{ error: "no" }, 404]).accessRequests.deny("ar1")).rejects.toBeInstanceOf(NotFoundError);
   await expect(serve([{ error: "no" }, 409]).accessRequests.approve("ar1")).rejects.toBeInstanceOf(ConflictError);
+});
+
+test("the owner of a key", async () => {
+  const key = { owner_id: "o1", key_id: "k1", key_name: "agent", sandboxes: 2, version: "1.2.3" };
+  const owner = async (value: unknown) => (await serve([{ ...key, owner: value }]).me()).owner;
+  const none = {
+    limits: {
+      maxSandboxes: null,
+      maxVcpusPerSandbox: null,
+      maxMemoryMiBPerSandbox: null,
+      maxDiskMiBPerSandbox: null,
+      maxStorageMiB: null,
+    },
+    defaultTemplate: "",
+    defaultSnapshot: "",
+    inUse: null,
+    suspended: null,
+  };
+  expect(await owner({ limits: {} })).toEqual(none);
+  expect(
+    await owner({
+      limits: { max_sandboxes: 0, max_storage_mib: -1 },
+      default: { snapshot: "snap1" },
+      in_use: { sandboxes: 2, snapshot_bytes: 10, asleep_bytes: 0 },
+      suspended: { reason: "Contact support.", since: AT },
+    }),
+  ).toEqual({
+    ...none,
+    limits: { ...none.limits, maxSandboxes: 0, maxStorageMiB: -1 },
+    defaultSnapshot: "snap1",
+    inUse: { sandboxes: 2, snapshotBytes: 10, asleepBytes: 0 },
+    suspended: { reason: "Contact support.", since: new Date(AT) },
+  });
+});
+
+test("what a sandbox was made with", async () => {
+  const made = { id: "sb1", state: "running", created_at: AT, updated_at: AT };
+  const plain = await serve([made]).get("sb1");
+  expect([plain.keyId, plain.parentId, plain.fromSnapshot]).toEqual(["", "", ""]);
+  const sb = await serve([{ ...made, key_id: "k1", parent_id: "sb0", snapshot: "snap1" }]).get("sb1");
+  expect([sb.keyId, sb.parentId, sb.fromSnapshot]).toEqual(["k1", "sb0", "snap1"]);
 });

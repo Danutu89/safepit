@@ -99,6 +99,9 @@ func (s *Server) openStream(ctx context.Context, id, token string) (store.Sandbo
 	if err := s.linkWorks(ctx, l.keyID); err != nil {
 		return fail(err)
 	}
+	if err := ownerAsleep(sb); err != nil {
+		return store.Sandbox{}, streamLink{}, err
+	}
 	return sb, l, nil
 }
 
@@ -203,6 +206,9 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request, id string) 
 		s.writeErr(w, r, &apiError{code: http.StatusServiceUnavailable, msg: "node not connected"})
 		return
 	}
+	s.returned(r.Context(), nc, sb)
+	r, done := s.cuttable(r, sb.OwnerID)
+	defer done()
 	switch {
 	case socket && r.URL.Path != "/websockify":
 		s.writeErr(w, r, &apiError{code: http.StatusNotFound, msg: "the WebSocket of a desktop is at websockify"})
@@ -256,6 +262,10 @@ func (s *Server) serveViewer(w http.ResponseWriter, r *http.Request, nc *nodeCon
 		return // answered
 	}
 	defer c.Close(ws.CloseNormal, "")
+	defer s.conns.add(sb.OwnerID, func() {
+		c.Close(ws.ClosePolicy, "the sandbox was suspended")
+		desk.Close(ws.CloseNormal, "")
+	})()
 	go c.KeepAlive(ptyPing)
 
 	end := func(why string) { c.Close(ws.ClosePolicy, why) } // ends both sides, see the reader below

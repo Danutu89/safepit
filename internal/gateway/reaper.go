@@ -91,6 +91,9 @@ func (s *Server) reapExpired(now time.Time) {
 	s.pruneSent(ctx, now)
 	for _, sb := range list {
 		stuck := abandoned(sb, now)
+		if sb.OwnerSuspendedAt != nil && !stuck && sb.State != proto.StateError {
+			continue // its time stands still
+		}
 		if !stuck && !lostTooLong(sb, now) && (sb.ExpiresAt == nil || now.Before(*sb.ExpiresAt)) {
 			continue
 		}
@@ -127,7 +130,7 @@ func (s *Server) reapExpired(now time.Time) {
 func (s *Server) reapIdle(ctx context.Context, list []store.Sandbox, now time.Time) {
 	byNode := map[string][]store.Sandbox{}
 	for _, sb := range list {
-		if sb.IdleDeleteSec > 0 && sb.State != proto.StateCreating && sb.State != proto.StateLost {
+		if sb.IdleDeleteSec > 0 && sb.OwnerSuspendedAt == nil && sb.Suspended == "" && sb.State != proto.StateCreating && sb.State != proto.StateLost {
 			byNode[sb.NodeID] = append(byNode[sb.NodeID], sb)
 		}
 	}
@@ -271,7 +274,7 @@ func (s *Server) checkQuota(ctx context.Context, sb store.Sandbox, n int, q stor
 		}
 	}
 	if err := q.CheckN(owned, keyed, n); err != nil {
-		return quotaError(err.Error())
+		return ownerErr(err)
 	}
 	return nil
 }

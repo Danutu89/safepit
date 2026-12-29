@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -498,6 +499,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		Version:         req.Version,
 		CPUTemplate:     req.CPUTemplate,
 		SnapshotsShared: req.SnapshotsShared,
+		Features:        storedFeatures(req.Features),
 		LastHeartbeat:   now,
 		TokenIssuedAt:   now,
 	}
@@ -768,6 +770,7 @@ func (s *Server) recordHeartbeat(ctx context.Context, n store.Node, presented st
 	n.State = "ready"
 	n.CPUTemplate = hb.CPUTemplate
 	n.SnapshotsShared = hb.SnapshotsShared
+	n.Features = storedFeatures(hb.Features)
 
 	issuedPending := false
 	if n.PendingTokenHash != "" {
@@ -811,7 +814,42 @@ func (s *Server) recordHeartbeat(ctx context.Context, n store.Node, presented st
 		s.clearNodeTokenRotate(ctx, n.ID)
 	}
 	s.nodeReported(n.ID, hb.SandboxIDs)
+	s.noteStored(ctx, n.ID, hb.Stored)
 	return newToken, true, nil
+}
+
+// storedNote is what a node last said that its hibernated sandboxes take.
+type storedNote struct {
+	bytes map[string]int64
+	at    time.Time
+}
+
+// storedAgain is how old a note may be before the store is compared with it
+// again: with several replicas another one may have heard something else since.
+const storedAgain = time.Minute
+
+// noteStored records what the hibernated sandboxes of a node take, when that
+// changed.
+func (s *Server) noteStored(ctx context.Context, nodeID string, bytes map[string]int64) {
+	if bytes == nil {
+		return // an older node
+	}
+	now := time.Now()
+	s.storedMu.Lock()
+	last, ok := s.stored[nodeID]
+	s.storedMu.Unlock()
+	if ok && now.Sub(last.at) < storedAgain && maps.Equal(last.bytes, bytes) {
+		return
+	}
+	bytes = maps.Clone(bytes)
+	maps.DeleteFunc(bytes, func(_ string, n int64) bool { return n < 0 })
+	if err := s.cfg.Store.SetStoredBytes(ctx, nodeID, bytes); err != nil {
+		s.log.Warn("what the hibernated sandboxes of a node take is not recorded", "node", nodeID, "err", err)
+		return
+	}
+	s.storedMu.Lock()
+	defer s.storedMu.Unlock()
+	s.stored[nodeID] = storedNote{bytes: bytes, at: now}
 }
 
 func (s *Server) handleTunnel(w http.ResponseWriter, r *http.Request) {

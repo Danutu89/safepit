@@ -54,6 +54,10 @@ func (s *Server) handleTCPTunnel(w http.ResponseWriter, r *http.Request) {
 		return // answered
 	}
 	defer c.Close(ws.CloseNormal, "")
+	defer s.conns.add(sb.OwnerID, func() {
+		c.Close(ws.ClosePolicy, "the owner was suspended")
+		guest.Close()
+	})()
 	go c.KeepAlive(ptyPing)
 
 	ctx, cancel := context.WithCancel(r.Context())

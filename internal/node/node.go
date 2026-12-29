@@ -157,6 +157,8 @@ type entry struct {
 	pausedAt      time.Time
 	pausedBy      string       // proto.PausedBy*, "" while it runs or when nobody knows; under op
 	shownPausedBy atomic.Value // string; pausedBy for readers without op
+	suspendedAt   time.Time    // zero unless its owner is suspended, see Suspend; under op
+	stored        atomic.Int64 // bytes in the store while it hibernates, 0 when not known yet
 	aheadAt       int64        // when WakeAhead woke it, 0 once it was called; under op
 	leases        leases       // see leases.go
 	history       execHistory  // see exec_history.go
@@ -793,6 +795,9 @@ func (n *Node) List() []proto.NodeSandbox {
 // ensureRunning resumes a paused sandbox or restores a hibernated one.
 // Caller holds e.op.
 func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
+	if !e.suspendedAt.IsZero() {
+		return errSuspended
+	}
 	switch e.state.get() {
 	case proto.StateRunning:
 		if e.guestStale && time.Since(e.toldAt) >= n.retellAfter {
@@ -1015,6 +1020,9 @@ func (n *Node) ForkAs(ctx context.Context, id string, req proto.NodeForkRequest)
 	if st := src.state.get(); st == proto.StateError {
 		return nil, publicError("sandbox is " + st) // it is being deleted
 	}
+	if !src.suspendedAt.IsZero() {
+		return nil, errSuspended
+	}
 	if len(src.auth) > 0 {
 		return nil, errForkWithAuth
 	}
@@ -1087,6 +1095,9 @@ func (n *Node) SnapshotForFork(ctx context.Context, id, newID string) (*proto.No
 	}
 	release := onceUnlock(e)
 	defer release()
+	if !e.suspendedAt.IsZero() {
+		return nil, errSuspended
+	}
 	if len(e.auth) > 0 {
 		return nil, errForkWithAuth
 	}
@@ -1329,7 +1340,7 @@ func (n *Node) ExpireIdle(ctx context.Context, id string, idle time.Duration) er
 	default:
 		return errNotIdle
 	}
-	if e.leases.active(e, time.Now()) || idle <= 0 || time.Since(e.idleSince()) < idle {
+	if !e.suspendedAt.IsZero() || e.leases.active(e, time.Now()) || idle <= 0 || time.Since(e.idleSince()) < idle {
 		return errNotIdle
 	}
 	if err := n.destroyLocked(ctx, e); err != nil {
@@ -1528,6 +1539,14 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 	now := time.Now()
 	switch e.state.get() {
 	case proto.StateRunning:
+		if !e.suspendedAt.IsZero() { // its pause failed
+			if err := n.pauseSuspended(ctx, e); err != nil {
+				n.log.Error("a sandbox of a suspended owner still runs", "sandbox", e.id, "err", err)
+				return
+			}
+			n.keep(e)
+			return
+		}
 		if e.pausedBy == proto.PausedByUser {
 			n.pauseAgain(ctx, e)
 			return
@@ -1622,13 +1641,17 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 			return
 		}
 		e.state.set(proto.StateHibernated)
+		n.noteStored(ctx, e)
 		n.saveHistory(e)
-		n.tell(e, proto.EventSandboxStopped, e.pausedBy)
+		n.tell(e, proto.EventSandboxStopped, e.pauseReason())
 		if err := n.unkeep(e); err != nil {
 			n.log.Warn("hibernate: the running record is still there", "sandbox", e.id, "err", err)
 		}
 		n.log.Info("hibernated", "sandbox", e.id)
 	case proto.StateHibernated:
+		if e.stored.Load() == 0 {
+			n.noteStored(ctx, e)
+		}
 		if err := n.clearLeftover(ctx, e); err != nil {
 			n.log.Warn("sandbox that failed to resume is still in the runtime", "sandbox", e.id, "err", err)
 		}
@@ -1723,6 +1746,14 @@ func (n *Node) Handler() http.Handler {
 	})
 	mux.HandleFunc("POST /internal/v1/sandboxes/{id}/resume", func(w http.ResponseWriter, r *http.Request) {
 		s, err := n.Resume(r.Context(), r.PathValue("id"))
+		n.reply(w, r, s, err)
+	})
+	mux.HandleFunc("PUT /internal/v1/sandboxes/{id}/suspension", func(w http.ResponseWriter, r *http.Request) {
+		s, err := n.Suspend(r.Context(), r.PathValue("id"))
+		n.reply(w, r, s, err)
+	})
+	mux.HandleFunc("DELETE /internal/v1/sandboxes/{id}/suspension", func(w http.ResponseWriter, r *http.Request) {
+		s, err := n.Unsuspend(r.Context(), r.PathValue("id"))
 		n.reply(w, r, s, err)
 	})
 	mux.HandleFunc("POST /internal/v1/sandboxes/{id}/wake-ahead", func(w http.ResponseWriter, r *http.Request) {
@@ -1835,7 +1866,7 @@ func (n *Node) acquireLocked(ctx context.Context, id string) (*entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	if e.pausedBy == proto.PausedByUser {
+	if e.pausedBy == proto.PausedByUser && e.suspendedAt.IsZero() {
 		e.op.Unlock()
 		return nil, errPausedByUser
 	}
@@ -1986,6 +2017,8 @@ func (n *Node) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
 		writeErr(w, http.StatusGone, gone)
 	case errors.Is(err, runtime.ErrNotFound):
 		writeErr(w, http.StatusNotFound, err)
+	case errors.Is(err, errSuspended):
+		writeJSON(w, http.StatusForbidden, proto.Error{Error: err.Error(), Code: proto.CodeOwnerSuspended})
 	case errors.Is(err, errPausedByUser):
 		writeJSON(w, http.StatusConflict, proto.Error{Error: err.Error(), Code: proto.CodeSandboxPaused})
 	case errors.Is(err, errRebuilding), errors.Is(err, errNoRebuild), errors.Is(err, errNoResize):

@@ -348,16 +348,24 @@ class SandboxInfo:
     state_reason: str = ""
     #: The coding agents it was started signed in to.
     agent_auth: List[str] = field(default_factory=list)
-    #: None where the runtime can't change it, or in a list.
+    #: None when the server doesn't know it, as in a list for older sandboxes.
     size: Optional[SandboxSize] = None
     #: The size that it gets at its next restart; None when that changes nothing.
     next_size: Optional[SandboxSize] = None
     #: The last rebuild or restart in another size, while its node remembers it.
     rebuild: Optional[RebuildInfo] = None
     #: Who paused it: ``user`` (it stays paused until ``resume``), ``idle`` (the
-    #: next call wakes it), or empty when it runs or in the answers that don't
-    #: say, such as those of ``list``.
+    #: next call wakes it), ``suspended`` (whoever runs the server suspended its
+    #: owner), or empty when it runs or in the answers that don't say, such as
+    #: those of ``list``.
     pause_reason: str = ""
+    #: The API key that made it. This and the next two are empty for a client
+    #: with a restricted key.
+    key_id: str = ""
+    #: The sandbox that it is a fork of.
+    parent_id: str = ""
+    #: Id of the snapshot that it started from.
+    snapshot: str = ""
 
     @classmethod
     def from_json(cls, data: object) -> "SandboxInfo":
@@ -384,6 +392,9 @@ class SandboxInfo:
             next_size=SandboxSize.from_json(obj.get("next_size")),
             rebuild=RebuildInfo.from_json(obj.get("rebuild")),
             pause_reason=_str(obj, "pause_reason"),
+            key_id=_str(obj, "key_id"),
+            parent_id=_str(obj, "parent_id"),
+            snapshot=_str(obj, "snapshot"),
         )
 
 

@@ -144,7 +144,7 @@ func (s *Server) newSnapshot(ctx context.Context, c caller, sn store.Snapshot) e
 		}
 		err = s.cfg.Store.CreateSnapshot(ctx, sn, maxSnapshotsPerOwner)
 	}
-	switch {
+	switch err = ownerErr(err); {
 	case errors.Is(err, store.ErrConflict):
 		return &apiError{code: http.StatusConflict, msg: "there is a snapshot named " + sn.Name + " already"}
 	case errors.Is(err, store.ErrTooManySnapshots):
@@ -199,7 +199,10 @@ func (s *Server) finishSnapshot(ctx context.Context, sn store.Snapshot, got prot
 	sn.State, sn.Runtime, sn.CPUTemplate, sn.TemplateID = proto.SnapshotReady, got.Runtime, got.CPUTemplate, template
 	sn.Shared, sn.RootOnly, sn.SizeBytes, sn.Config = got.Shared, got.RootOnly, got.SizeBytes, string(config)
 	sn.VCPUs, sn.MemoryMiB, sn.DiskMiB = got.VCPUs, got.MemoryMiB, got.DiskMiB
-	if err := s.putSnapshotState(ctx, sn); err != nil {
+	if err := s.putSnapshotState(ctx, sn); errors.As(err, new(*store.LimitError)) {
+		s.dropFiles(sn) // the record stays, to say why
+		return store.Snapshot{}, ownerErr(err)
+	} else if err != nil {
 		s.discardSnapshot(sn, errNotRecorded)
 		if errors.Is(err, store.ErrNotFound) {
 			err = &apiError{code: http.StatusConflict, msg: "the snapshot " + sn.Name + " was deleted while it was made"}
@@ -216,7 +219,7 @@ func (s *Server) finishSnapshot(ctx context.Context, sn store.Snapshot, got prot
 func (s *Server) putSnapshotState(ctx context.Context, sn store.Snapshot) error {
 	err := s.cfg.Store.FinishSnapshot(ctx, sn)
 	for _, pause := range recordRetries {
-		if err == nil || errors.Is(err, store.ErrNotFound) {
+		if err == nil || errors.Is(err, store.ErrNotFound) || errors.As(err, new(*store.LimitError)) {
 			break
 		}
 		time.Sleep(pause)
@@ -247,16 +250,28 @@ func (s *Server) discardSnapshot(sn store.Snapshot, cause error) {
 	}
 }
 
-// removeSnapshot deletes the files of sn and then its record.
-func (s *Server) removeSnapshot(ctx context.Context, sn store.Snapshot) error {
+// dropFiles deletes the files of sn, whose record stays. What is left of them
+// goes when that is deleted.
+func (s *Server) dropFiles(sn store.Snapshot) {
+	ctx, cancel := context.WithTimeout(context.Background(), discardTimeout)
+	defer cancel()
+	if err := s.removeFiles(ctx, sn); err != nil {
+		s.log.Warn("the files of a snapshot over the limit of its owner are still there", "snapshot", sn.ID, "node", sn.NodeID, "err", err)
+	}
+}
+
+func (s *Server) removeFiles(ctx context.Context, sn store.Snapshot) error {
 	nc, err := s.snapshotNode(ctx, sn)
-	if err != nil {
+	if err != nil || nc == nil {
 		return err
 	}
-	if nc != nil {
-		if err := nc.do(ctx, http.MethodDelete, "/internal/v1/snapshots?prefix="+url.QueryEscape(snapshot.NamedPrefix(sn.ID)), nil, nil); err != nil {
-			return err
-		}
+	return nc.do(ctx, http.MethodDelete, "/internal/v1/snapshots?prefix="+url.QueryEscape(snapshot.NamedPrefix(sn.ID)), nil, nil)
+}
+
+// removeSnapshot deletes the files of sn and then its record.
+func (s *Server) removeSnapshot(ctx context.Context, sn store.Snapshot) error {
+	if err := s.removeFiles(ctx, sn); err != nil {
+		return err
 	}
 	if err := s.cfg.Store.DeleteSnapshot(ctx, sn.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
@@ -399,6 +414,9 @@ func (s *Server) handleDeleteSnapshot(w http.ResponseWriter, r *http.Request) {
 	sn, err := s.findSnapshot(r.Context(), callerOf(r), r.PathValue("id"))
 	if err == nil && sn.State == proto.SnapshotCreating {
 		err = &apiError{code: http.StatusConflict, msg: "the snapshot " + sn.Name + " is still being made", retryAfter: 5}
+	}
+	if own := callerOf(r).own; err == nil && own != nil && own.DefaultSnapshot == sn.ID {
+		err = &apiError{code: http.StatusConflict, kind: proto.CodeDefaultSnapshot, msg: "new sandboxes of this owner start from the snapshot " + sn.Name + ": whoever runs the server has to choose another default first"}
 	}
 	if err == nil {
 		// As for a sandbox: what began is finished without the client.

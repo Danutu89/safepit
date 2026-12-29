@@ -9,6 +9,7 @@ import re
 import socket
 import threading
 import time
+from dataclasses import replace
 from datetime import datetime
 from enum import Enum
 from types import TracebackType
@@ -47,6 +48,7 @@ from .errors import (
     MAX_RETRY_AFTER,
     ApiError,
     ConnectionError,
+    ErrorLimit,
     ExecError,
     NotFoundError,
     SafepitError,
@@ -76,6 +78,9 @@ from .models import (
     SecretInfo,
     SnapshotInfo,
     WriteResult,
+    _int,
+    _opt_int,
+    _str,
     decode_exec_event,
     egress_patch_to_wire,
     egress_to_wire,
@@ -160,6 +165,17 @@ class _ErrorText(NamedTuple):
     code: str = ""
     retryable: bool = False
     retry_after: Optional[float] = None
+    limit: Optional[ErrorLimit] = None
+
+
+def _error_limit(value: object) -> Optional[ErrorLimit]:
+    if not isinstance(value, Mapping):
+        return None
+    obj = cast(Mapping[str, object], value)
+    name = _str(obj, "name")
+    if name == "":
+        return None
+    return ErrorLimit(name, _int(obj, "max"), _opt_int(obj, "asked"), _opt_int(obj, "used"))
 
 
 def _error_text(content: bytes, status: int) -> _ErrorText:
@@ -186,6 +202,7 @@ def _error_text(content: bytes, status: int) -> _ErrorText:
                 float(min(after, MAX_RETRY_AFTER))
                 if isinstance(after, int) and not isinstance(after, bool) and after >= 0
                 else None,
+                _error_limit(fields.get("limit")),
             )
     return _ErrorText(text)
 
@@ -199,6 +216,7 @@ def _api_error_from_answer(answer: _Answer, redact: Callable[[str], str]) -> Api
         text.retry_after if after is None else after,
         redact(text.code),
         text.retryable,
+        text.limit and replace(text.limit, name=redact(text.limit.name)),
     )
 
 

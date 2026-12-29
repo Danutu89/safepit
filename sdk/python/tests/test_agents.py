@@ -16,7 +16,16 @@ import pytest
 
 import safepit
 from conftest import FakeHTTPServer, FakeResponse, RecordedRequest, json_response
-from safepit import ApiError, AsyncClient, Client, ConflictError, RateLimitError, SafepitError, verify_webhook
+from safepit import (
+    ApiError,
+    AsyncClient,
+    Client,
+    ConflictError,
+    ErrorLimit,
+    RateLimitError,
+    SafepitError,
+    verify_webhook,
+)
 
 KEY = "sp_test_key_123"
 AT = "2026-01-02T03:04:05Z"
@@ -92,6 +101,21 @@ def test_the_retry_after_header_wins(both: Both) -> None:
     with pytest.raises(RateLimitError) as caught:
         both.run(lambda client, wait: wait(client.list()), answer(body, 429, {"Retry-After": "80"}))
     assert (caught.value.retry_after, caught.value.code) == (80, "quota_exceeded")
+    assert caught.value.limit is None
+
+
+def test_errors_say_which_limit_was_met(both: Both) -> None:
+    def met(limit: object, inside: bool = False) -> Optional[ErrorLimit]:
+        fields = {"message" if inside else "error": "x", "limit": limit}
+        with pytest.raises(ApiError) as caught:
+            both.run(lambda client, wait: wait(client.list()), answer({"error": fields} if inside else fields, 403))
+        return caught.value.limit
+
+    limit = {"name": "max_vcpus_per_sandbox", "max": 2, "asked": 4}
+    assert met(limit) == met(limit, inside=True) == ErrorLimit("max_vcpus_per_sandbox", 2, 4, None)
+    assert met({"name": KEY, "max": 1}) == ErrorLimit("[redacted]", 1)
+    for odd in (7, {}, {"name": 7}, None):
+        assert met(odd) is None
 
 
 def test_idempotency_keys_go_with_every_change(both: Both) -> None:

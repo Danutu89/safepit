@@ -81,7 +81,11 @@ func (s *Server) me(ctx context.Context, c caller) (proto.Me, error) {
 	if err != nil {
 		return proto.Me{}, s.storeErr(err)
 	}
-	me := proto.Me{OwnerID: c.owner, KeyID: c.keyID, KeyName: k.Name, Version: version.Version}
+	own, err := s.meOwner(ctx, c)
+	if err != nil {
+		return proto.Me{}, s.storeErr(err)
+	}
+	me := proto.Me{Owner: own, OwnerID: c.owner, KeyID: c.keyID, KeyName: k.Name, Version: version.Version}
 	for _, sb := range list {
 		if sb.State != proto.StateLost { // as the quotas count
 			me.Sandboxes++

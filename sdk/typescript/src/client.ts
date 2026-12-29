@@ -11,7 +11,7 @@ import {
   parseRetryAfter,
 } from "./errors.js";
 import { AccessRequests, parseAccessRequest, parseBlockedHosts, parseMe, parseTemplates } from "./access.js";
-import type { ApiErrorDetails } from "./errors.js";
+import type { ApiErrorDetails, ErrorLimit } from "./errors.js";
 import { SseParser } from "./sse.js";
 import { Webhooks } from "./webhooks.js";
 import { SandboxTools } from "./tools.js";
@@ -178,6 +178,9 @@ function parseSandboxData(value: unknown): SandboxData {
     size: parseSize(obj["size"]),
     nextSize: parseSize(obj["next_size"]),
     rebuild: parseRebuild(obj["rebuild"]),
+    keyId: str(obj, "key_id"),
+    parentId: str(obj, "parent_id"),
+    fromSnapshot: str(obj, "snapshot"),
   };
 }
 
@@ -560,6 +563,18 @@ async function readBody(response: Response, limit: number): Promise<{ bytes: Uin
   return { bytes, whole };
 }
 
+function errorLimit(value: unknown): ErrorLimit | undefined {
+  if (!isRecord(value) || typeof value["name"] !== "string") {
+    return undefined;
+  }
+  return {
+    name: value["name"],
+    max: num(value, "max"),
+    asked: optNum(value, "asked") ?? undefined,
+    used: optNum(value, "used") ?? undefined,
+  };
+}
+
 // errorFromText reads the body of an error: {"error": "message", …}, or all of
 // it inside "error".
 function errorFromText(text: string, status: number): { message: string; details: ApiErrorDetails } {
@@ -581,6 +596,7 @@ function errorFromText(text: string, status: number): { message: string; details
             code: str(fields, "code"),
             retryable: bool(fields, "retryable"),
             retryAfter: after !== null && after >= 0 ? after : undefined,
+            limit: errorLimit(fields["limit"]),
           },
         };
       }
@@ -725,6 +741,7 @@ export class Transport {
       code: this.hideKey(details.code ?? ""),
       retryable: details.retryable,
       retryAfter: parseRetryAfter(response.headers.get("retry-after")) ?? details.retryAfter,
+      limit: details.limit && { ...details.limit, name: this.hideKey(details.limit.name) },
     });
   }
 
@@ -1549,6 +1566,21 @@ export class Sandbox {
 
   get size(): SandboxSize | null {
     return this.data.size;
+  }
+
+  /** The API key that made it; empty for a client with a restricted key. */
+  get keyId(): string {
+    return this.data.keyId;
+  }
+
+  /** The sandbox that it is a fork of; empty for a client with a restricted key. */
+  get parentId(): string {
+    return this.data.parentId;
+  }
+
+  /** Id of the snapshot that it started from; empty for a client with a restricted key. */
+  get fromSnapshot(): string {
+    return this.data.fromSnapshot;
   }
 
   get nextSize(): SandboxSize | null {

@@ -168,6 +168,10 @@ func (n *Node) Rebuild(id string, req proto.RebuildRequest) (*proto.NodeSandbox,
 		e.op.Unlock()
 		return nil, publicError("sandbox is " + st)
 	}
+	if !e.suspendedAt.IsZero() {
+		e.op.Unlock()
+		return nil, errSuspended
+	}
 	if e.pausedBy == proto.PausedByUser { // it has to run for that
 		e.op.Unlock()
 		return nil, errPausedByUser

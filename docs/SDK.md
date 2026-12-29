@@ -263,7 +263,7 @@ print(sandbox.info.size)  # SandboxSize(vcpus=4, memory_mib=8192, disk_mib=20480
 More disk is there at once. Without `restart`, the rest waits in `nextSize` / `info.next_size` for the next restart. With it, `resize` returns once the sandbox answers in its new size, and throws a `SafepitError` when the restart fails; the sandbox then has its old size and all of its files. `wait: false` / `wait=False` returns at once, and `rebuild` / `info.rebuild` of a later `get` tells how far it is. See [API.md](API.md#resize).
 ### Pauses and leases
 
-`pause()` lasts until `resume()`: any other call raises `ConflictError` with code `sandbox_paused`. A sandbox that was paused for being idle wakes on its next call instead. `pauseReason` / `pause_reason` says which one it is (`user` or `idle`) after `get`, `pause` and `resume`.
+`pause()` lasts until `resume()`: any other call raises `ConflictError` with code `sandbox_paused`. A sandbox that was paused for being idle wakes on its next call instead. `pauseReason` / `pause_reason` says which one it is (`user` or `idle`; `suspended` while the server's operator has suspended the owner) after `get`, `pause` and `resume`.
 
 A [lease](API.md#leases) keeps a sandbox from being paused for being idle while your agent waits for its model, or for a person. It ends by itself after `ttlSec` / `ttl_sec` (30 to 3600), so renew it, with the same id, for as long as the work lasts:
 
@@ -425,7 +425,7 @@ sandbox = client.create(template="coding-agent", agent_auth=["claude"])
 
 ### Templates, limits and access
 
-`client.templates()` lists what a sandbox can be made from, with its default size. `installed` is false for a template that no node has the files of, and null / `None` when the nodes don't say. `client.me()` returns the API key's owner, id and name, the number of live sandboxes it sees, the server version, and `limits`, which is null for a key without a policy. A limit that is 0 limits nothing.
+`client.templates()` lists what a sandbox can be made from, with its default size. `installed` is false for a template that no node has the files of, and null / `None` when the nodes don't say. `client.me()` returns the API key's owner, id and name, the number of live sandboxes it sees, the server version, and `limits`, which is null for a key without a policy. A limit that is 0 limits nothing. `owner` has what holds for all the owner's keys: its limits (null: that of the server, -1: none), what a sandbox starts from by default, and whether and why the owner is suspended.
 
 When a command fails on the network, ask which hosts the egress policy refused:
 
@@ -643,7 +643,7 @@ Every SDK error extends `SafepitError`. The API key is never included in error m
 | `ExecError` | Non-zero exit code with `check` enabled (`exitCode` / `exit_code`, `oomKilled` / `oom_killed`; Python also sets `result`) |
 | `WebhookVerificationError` | A webhook request with a bad signature, or too old |
 
-Every `ApiError` also has the server's `code` (such as `sandbox_paused` or `quota_exceeded`, see [API.md](API.md#errors-and-limits); empty from an older server), `retryable` (the same request may work later, and sending it again can't do anything twice) and `retryAfter` / `retry_after` in seconds, when the server names a wait.
+Every `ApiError` also has the server's `code` (such as `sandbox_paused` or `quota_exceeded`, see [API.md](API.md#errors-and-limits); empty from an older server), `retryable` (the same request may work later, and sending it again can't do anything twice) and `retryAfter` / `retry_after` in seconds, when the server names a wait. With `quota_exceeded` and `limit_exceeded`, `limit` says which limit was met: `name`, `max`, and `asked` or `used`. `owner_suspended` means that nothing but `client.me()` works until whoever runs the server ends the suspension.
 
 When a sandbox runs out of memory and its kernel kills a command, `oomKilled` / `oom_killed` is true in the `ExecResult`, the `exit` event, `ExecError` and the history. Running it again won't help: use less memory, or a sandbox with more.
 

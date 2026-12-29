@@ -42,6 +42,9 @@ type APIKey struct {
 	// ParentID is the key a bound key was made with and acts for; it opens
 	// nothing once that one is revoked.
 	ParentID string `json:"parent_id,omitempty"`
+	// Owner is what was decided about the owner, or nil. Only LookupAPIKey
+	// fills it in.
+	Owner *Owner `json:"-"`
 }
 
 // Node is a worker (safepitd) known to the gateway.
@@ -73,6 +76,9 @@ type Node struct {
 	CPUTemplate string `json:"cpu_template,omitempty"` // snapshots restore only on equal templates
 	// Cordoned: it gets no new sandboxes. Only SetNodeCordoned changes it.
 	Cordoned bool `json:"cordoned,omitempty"`
+	// Features is what the node says it can do (proto.NodeFeature*), separated by
+	// commas. One from before they were asked for has none.
+	Features string `json:"features,omitempty"`
 	// SnapshotsShared reports a shared SnapshotStore (S3): cross-node
 	// forks/restores can read snapshots on any node using it.
 	SnapshotsShared bool      `json:"snapshots_shared,omitempty"`
@@ -128,10 +134,27 @@ type Sandbox struct {
 	IdleDeleteSec int `json:"idle_delete_sec,omitempty"`
 	// DesktopLinkGen is part of every link to the desktop: a link made before
 	// the last RevokeDesktopLinks opens nothing. Only that changes it.
-	DesktopLinkGen int64      `json:"desktop_link_gen,omitempty"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
-	DeletedAt      *time.Time `json:"deleted_at,omitempty"`
+	DesktopLinkGen int64 `json:"desktop_link_gen,omitempty"`
+	// The size it has, 0 in one from before sizes were kept. SetSandboxSize
+	// changes it.
+	VCPUs     int `json:"vcpus,omitempty"`
+	MemoryMiB int `json:"memory_mib,omitempty"`
+	DiskMiB   int `json:"disk_mib,omitempty"`
+	// StoredBytes is what it takes while it hibernates. SetStoredBytes changes it.
+	StoredBytes int64 `json:"stored_bytes,omitempty"`
+	// FromSnapshot is the id of the named snapshot that it was made of, which
+	// may be gone. Set once.
+	FromSnapshot string `json:"from_snapshot,omitempty"`
+	// Suspended says that its node was told of the suspension of the owner:
+	// one of the Suspended* marks. MarkSuspended changes it, and UpdateSandbox
+	// clears it when the sandbox moves to another node.
+	Suspended string `json:"suspended,omitempty"`
+	// OwnerSuspendedAt is there while the owner is suspended. The store fills
+	// it in.
+	OwnerSuspendedAt *time.Time `json:"-"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
+	DeletedAt        *time.Time `json:"deleted_at,omitempty"`
 }
 
 // SandboxPage asks for a part of an owner's sandboxes.
@@ -210,7 +233,9 @@ type Store interface {
 	ReplaceAuthBlob(ctx context.Context, ownerID, agent, old, blob string, at time.Time) error
 
 	// CreateSnapshot returns ErrConflict when the owner has one of that name,
-	// and ErrTooManySnapshots when they have limit of them (0 = no limit).
+	// ErrTooManySnapshots when they have limit of them (0 = no limit), a
+	// *LimitError when they are at the limit of their storage, and a
+	// *SuspendedError.
 	CreateSnapshot(ctx context.Context, sn Snapshot, limit int) error
 	// GetSnapshot finds the owner's by its id or its name.
 	GetSnapshot(ctx context.Context, ownerID, ref string) (Snapshot, error)
@@ -218,7 +243,8 @@ type Store interface {
 	ListSnapshots(ctx context.Context, ownerID string) ([]Snapshot, error)
 	// FinishSnapshot writes the state, the error, the sizes, the config and
 	// where it can be used (Shared, CPUTemplate) of one that is being created.
-	// ErrNotFound: it is not, any more.
+	// ErrNotFound: it is not, any more. A *LimitError: with it the owner would be
+	// over a limit, so it is written down as failed, for that reason.
 	FinishSnapshot(ctx context.Context, sn Snapshot) error
 	DeleteSnapshot(ctx context.Context, id string) error
 
@@ -232,9 +258,10 @@ type Store interface {
 
 	CreateSandbox(ctx context.Context, s Sandbox) error
 	GetSandbox(ctx context.Context, id string) (Sandbox, error)
-	// UpdateSandbox writes s, except for APIKeyID, EgressPolicy, AgentAuth, IdlePauseSec,
-	// IdleDeleteSec and DesktopLinkGen: callers write back a record they read earlier, which
-	// must not undo a policy set meanwhile.
+	// UpdateSandbox writes s, except for what another method changes (ExpiresAt,
+	// EgressPolicy, the size and so on) or nothing does (APIKeyID, AgentAuth):
+	// callers write back a record they read earlier, which must not undo what was
+	// set meanwhile.
 	UpdateSandbox(ctx context.Context, s Sandbox) error
 	// SetSandboxEgress replaces the stored egress policy of a live sandbox.
 	SetSandboxEgress(ctx context.Context, id, policy string) error
@@ -267,6 +294,7 @@ type Store interface {
 	IdempotencyStore
 	AccessRequestStore
 	AdminStore
+	OwnerStore
 
 	Close() error
 }

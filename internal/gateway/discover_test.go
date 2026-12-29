@@ -67,10 +67,14 @@ func TestMe(t *testing.T) {
 	}
 	body := s.want(http.StatusOK, "a", "GET", "/v1/me", "")
 	me := decode[proto.Me](t, body)
+	if o := me.Owner; o == nil || o.Limits != (proto.OwnerLimits{}) || o.Default != nil || o.Suspended != nil || *o.InUse != (proto.OwnerInUse{Sandboxes: 1}) {
+		t.Errorf("the owner: %s", body)
+	}
+	me.Owner = nil
 	if want := (proto.Me{OwnerID: "a", KeyID: s.keyID("a"), KeyName: "test", Sandboxes: 1, Version: version.Version}); me != want {
 		t.Errorf("%+v, want %+v", me, want)
 	}
-	if strings.Contains(body, "limits") {
+	if me.Limits != nil {
 		t.Errorf("a key without a policy has limits: %s", body)
 	}
 
@@ -86,7 +90,7 @@ func TestMe(t *testing.T) {
 	}
 	body = s.want(http.StatusOK, "a", "GET", "/v1/me", "")
 	me = decode[proto.Me](t, body)
-	if me.Sandboxes != 0 || me.Limits == nil || me.Limits.MaxConcurrent != 2 || me.Limits.MaxTTLSec != 60 ||
+	if me.Sandboxes != 0 || me.Owner.InUse != nil || me.Limits == nil || me.Limits.MaxConcurrent != 2 || me.Limits.MaxTTLSec != 60 ||
 		len(me.Limits.Egress.AllowDomains) != 1 || len(me.Limits.Secrets) != 1 {
 		t.Errorf("%s", body)
 	}

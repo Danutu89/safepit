@@ -96,6 +96,20 @@ describe("errors", () => {
     const err = (await failure(client.list())) as RateLimitError;
     expect(err).toBeInstanceOf(RateLimitError);
     expect([err.retryAfter, err.code]).toEqual([80, "quota_exceeded"]);
+    expect(err.limit).toBeUndefined();
+  });
+
+  test("say which limit was met", async () => {
+    const limit = { name: "max_vcpus_per_sandbox", max: 2, asked: 4 };
+    for (const body of [{ error: "x", limit }, { error: { message: "x", limit } }]) {
+      const err = (await failure(serve([body, 403]).list())) as ApiError;
+      expect(err.limit).toEqual({ ...limit, used: undefined });
+    }
+    const echo = (await failure(serve([{ error: "x", limit: { name: "sp_test_key_123", max: 1 } }, 429]).list())) as ApiError;
+    expect(echo.limit?.name).toBe("[redacted]");
+    for (const odd of [7, {}, { name: 7 }, null]) {
+      expect(((await failure(serve([{ error: "x", limit: odd }, 429]).list())) as ApiError).limit).toBeUndefined();
+    }
   });
 });
 

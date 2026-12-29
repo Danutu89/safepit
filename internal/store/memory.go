@@ -58,6 +58,7 @@ type memData struct {
 	Calls        map[string]IdempotentCall `json:"idempotent_calls,omitempty"`
 	Snapshots    []Snapshot                `json:"snapshots,omitempty"`
 	AdminTokens  []AdminToken              `json:"admin_tokens,omitempty"`
+	Owners       map[string]Owner          `json:"owners,omitempty"`
 	// AccessRequests: access_requests.go.
 	AccessRequests []AccessRequest `json:"access_requests,omitempty"`
 }
@@ -153,6 +154,7 @@ func (m *Memory) LookupAPIKey(ctx context.Context, hash string) (APIKey, error) 
 	if !ok || k.RevokedAt != nil {
 		return APIKey{}, ErrNotFound
 	}
+	k.Owner = m.owner(k.OwnerID)
 	return k, nil
 }
 
@@ -330,7 +332,7 @@ func (m *Memory) GetSandbox(ctx context.Context, id string) (Sandbox, error) {
 		return Sandbox{}, ErrNotFound
 	}
 	s.Metadata = maps.Clone(s.Metadata)
-	return s, nil
+	return m.withOwner(s), nil
 }
 
 func (m *Memory) UpdateSandbox(ctx context.Context, s Sandbox) error {
@@ -342,7 +344,12 @@ func (m *Memory) UpdateSandbox(ctx context.Context, s Sandbox) error {
 	}
 	s.CreatedAt = old.CreatedAt
 	s.APIKeyID, s.EgressPolicy, s.StateReason, s.AgentAuth = old.APIKeyID, old.EgressPolicy, old.StateReason, old.AgentAuth
-	s.IdlePauseSec, s.IdleDeleteSec, s.DesktopLinkGen = old.IdlePauseSec, old.IdleDeleteSec, old.DesktopLinkGen
+	s.IdlePauseSec, s.IdleDeleteSec, s.DesktopLinkGen, s.ExpiresAt = old.IdlePauseSec, old.IdleDeleteSec, old.DesktopLinkGen, old.ExpiresAt
+	s.VCPUs, s.MemoryMiB, s.DiskMiB, s.StoredBytes, s.FromSnapshot = old.VCPUs, old.MemoryMiB, old.DiskMiB, old.StoredBytes, old.FromSnapshot
+	s.Suspended = old.Suspended
+	if s.NodeID != old.NodeID {
+		s.Suspended = ""
+	}
 	s.UpdatedAt = time.Now().UTC()
 	s.Metadata = maps.Clone(s.Metadata)
 	m.data.Sandboxes[s.ID] = s
@@ -434,7 +441,7 @@ func (m *Memory) sandboxes(want func(Sandbox) bool) []Sandbox {
 	for _, s := range m.data.Sandboxes {
 		if s.DeletedAt == nil && want(s) {
 			s.Metadata = maps.Clone(s.Metadata)
-			out = append(out, s)
+			out = append(out, m.withOwner(s))
 		}
 	}
 	return out

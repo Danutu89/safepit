@@ -31,7 +31,7 @@ func createCommand(name string, args []string) error {
 	code := name == "code"
 	fs := cliFlagSet(name)
 	urlFlag := fs.String("url", "", "gateway URL (default: $SAFEPIT_URL, saved URL, or http://localhost:8080)")
-	defTemplate, about := "base", "template name (default with --agent-auth: "+agentTemplate+")"
+	defTemplate, about := "", "template name (default: what the server says; with --agent-auth: "+agentTemplate+")"
 	allowAbout := "hosts the sandbox may reach (default: what the API key or the server says)"
 	usage := createUsage
 	if code {

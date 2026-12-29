@@ -20,7 +20,7 @@ New here? Start with [Get started](../README.md#get-started). It takes three com
 | [Install](INSTALL.md) | Your own server, the CLI on your computer, Tailscale, upgrades, more servers |
 | [Server configuration](CONFIGURATION.md) | Every `sp server` and `sp join` flag, and several gateways on one server |
 | [TLS](TLS.md) | HTTPS with your own certificate or Let's Encrypt |
-| [Admin API](ADMIN-API.md) | Keys, secrets and nodes of many customers over HTTP; limits, usage and events are **not implemented yet** |
+| [Admin API](ADMIN-API.md) | Limits, keys, secrets and nodes of many customers over HTTP; usage and events are **not implemented yet** |
 | [Tokens](TOKENS.md) | API keys, join tokens and node tokens: how to make, limit and revoke them |
 
 ## Know what you run

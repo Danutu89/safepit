@@ -97,6 +97,30 @@ export interface KeyInfo {
   sandboxes: number;
   /** Of the server. */
   version: string;
+  /** What holds for all the keys of the owner; null from an older server. */
+  owner: OwnerInfo | null;
+}
+
+/** What holds for all the keys of an owner. */
+export interface OwnerInfo {
+  limits: OwnerLimits;
+  /** What a sandbox starts from when a create names neither; both empty: the default template of the server. */
+  defaultTemplate: string;
+  defaultSnapshot: string;
+  /** What counts towards the limits; null for a restricted key. */
+  inUse: { sandboxes: number; snapshotBytes: number; asleepBytes: number } | null;
+  /** Not null: nothing but `me()` works until whoever runs the server ends it. */
+  suspended: { reason: string; since: Date } | null;
+}
+
+/** null: that of the server. -1: no limit. */
+export interface OwnerLimits {
+  maxSandboxes: number | null;
+  maxVcpusPerSandbox: number | null;
+  maxMemoryMiBPerSandbox: number | null;
+  maxDiskMiBPerSandbox: number | null;
+  /** Snapshots and hibernated sandboxes together, as stored. */
+  maxStorageMiB: number | null;
 }
 
 /** The limits of an API key. A number that is 0 limits nothing. */
@@ -450,8 +474,9 @@ export interface SandboxData {
   stateReason: string;
   /**
    * Who paused it: `user` (it stays paused until `resume`), `idle` (the next
-   * call wakes it), or empty when it runs or in the answers that don't say, such
-   * as those of `list`.
+   * call wakes it), `suspended` (whoever runs the server suspended its owner),
+   * or empty when it runs or in the answers that don't say, such as those of
+   * `list`.
    */
   pauseReason: string;
   createdAt: Date;
@@ -465,12 +490,18 @@ export interface SandboxData {
   idlePauseSec: number;
   /** Deleted for good after this many seconds without a call; 0 = never. */
   idleDeleteSec: number;
-  /** null where the runtime can't change it, or in a list. */
+  /** null when the server doesn't know it, as in a list for older sandboxes. */
   size: SandboxSize | null;
   /** The size that it gets at its next restart; null when that changes nothing. */
   nextSize: SandboxSize | null;
   /** The last rebuild or restart in another size, while its node remembers it. */
   rebuild: RebuildInfo | null;
+  /** The API key that made it. This and the next two are empty for a client with a restricted key. */
+  keyId: string;
+  /** The sandbox that it is a fork of. */
+  parentId: string;
+  /** Id of the snapshot that it started from. */
+  fromSnapshot: string;
 }
 
 /** For the calls that change a sandbox. */

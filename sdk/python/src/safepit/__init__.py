@@ -7,6 +7,7 @@ from .access import (
     BlockedHost,
     KeyInfo,
     KeyLimits,
+    OwnerInfo,
     TemplateInfo,
 )
 from .client import (
@@ -26,6 +27,7 @@ from .errors import (
     AuthError,
     ConflictError,
     ConnectionError,
+    ErrorLimit,
     ExecError,
     NotFoundError,
     RateLimitError,
@@ -94,6 +96,7 @@ __all__ = [
     "EgressInfo",
     "EgressPolicy",
     "ErrorEvent",
+    "ErrorLimit",
     "ExecError",
     "ExecEvent",
     "ExecRecord",
@@ -108,6 +111,7 @@ __all__ = [
     "MCPToken",
     "MouseButton",
     "NotFoundError",
+    "OwnerInfo",
     "Point",
     "ProcessInfo",
     "RateLimitError",

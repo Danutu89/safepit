@@ -85,6 +85,59 @@ class KeyLimits:
 
 
 @dataclass(frozen=True)
+class OwnerInfo:
+    """What holds for all the keys of an owner.
+
+    A limit that is None is that of the server; -1 is no limit.
+    """
+
+    max_sandboxes: Optional[int]
+    max_vcpus_per_sandbox: Optional[int]
+    max_memory_mib_per_sandbox: Optional[int]
+    max_disk_mib_per_sandbox: Optional[int]
+    #: Snapshots and hibernated sandboxes together, as stored.
+    max_storage_mib: Optional[int]
+    #: What a sandbox starts from when a create names neither. Both empty: the
+    #: default template of the server.
+    default_template: str
+    default_snapshot: str
+    #: What counts towards the limits. None for a restricted key.
+    sandboxes: Optional[int]
+    snapshot_bytes: Optional[int]
+    asleep_bytes: Optional[int]
+    #: Not None: nothing but ``me()`` works until whoever runs the server ends it.
+    suspended_since: Optional[datetime]
+    #: Why, in the words of whoever runs the server.
+    suspended_reason: str
+
+    @classmethod
+    def from_json(cls, data: object) -> "Optional[OwnerInfo]":
+        if data is None:
+            return None
+        obj = _object(data, "owner")
+
+        def part(name: str) -> Mapping[str, object]:
+            value = obj.get(name)
+            return {} if value is None else _object(value, f"owner {name}")
+
+        limits, start, used, suspended = part("limits"), part("default"), part("in_use"), part("suspended")
+        return cls(
+            max_sandboxes=_opt_int(limits, "max_sandboxes"),
+            max_vcpus_per_sandbox=_opt_int(limits, "max_vcpus_per_sandbox"),
+            max_memory_mib_per_sandbox=_opt_int(limits, "max_memory_mib_per_sandbox"),
+            max_disk_mib_per_sandbox=_opt_int(limits, "max_disk_mib_per_sandbox"),
+            max_storage_mib=_opt_int(limits, "max_storage_mib"),
+            default_template=_str(start, "template"),
+            default_snapshot=_str(start, "snapshot"),
+            sandboxes=_opt_int(used, "sandboxes"),
+            snapshot_bytes=_opt_int(used, "snapshot_bytes"),
+            asleep_bytes=_opt_int(used, "asleep_bytes"),
+            suspended_since=_parse_datetime(suspended.get("since"), "owner suspended since") if suspended else None,
+            suspended_reason=_str(suspended, "reason"),
+        )
+
+
+@dataclass(frozen=True)
 class KeyInfo:
     """An API key and what it may do."""
 
@@ -97,6 +150,8 @@ class KeyInfo:
     sandboxes: int
     #: Of the server.
     version: str
+    #: What holds for all the keys of the owner. None from an older server.
+    owner: Optional[OwnerInfo] = None
 
     @classmethod
     def from_json(cls, data: object) -> "KeyInfo":
@@ -112,6 +167,7 @@ class KeyInfo:
             limits=None if limits is None else KeyLimits.from_json(limits),
             sandboxes=_int(obj, "sandboxes"),
             version=_str(obj, "version"),
+            owner=OwnerInfo.from_json(obj.get("owner")),
         )
 
 

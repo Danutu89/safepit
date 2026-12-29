@@ -51,6 +51,8 @@ func main() {
 		err = cmdToken(os.Args[2:])
 	case "admin":
 		err = cmdAdmin(os.Args[2:])
+	case "owner":
+		err = cmdOwner(os.Args[2:])
 	case "key":
 		err = cmdKey(os.Args[2:])
 	case "secret":

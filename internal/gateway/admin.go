@@ -50,7 +50,7 @@ func NewAdminID() string { return newID(adminIDPrefix) }
 func isAdminID(id string) bool { return strings.HasPrefix(id, adminIDPrefix) }
 
 // adminFeatures are the parts of the contract that work.
-var adminFeatures = []string{"keys", "secrets", "nodes", "join_tokens", "on_behalf"}
+var adminFeatures = []string{"keys", "secrets", "nodes", "join_tokens", "on_behalf", "limits", "suspension", "defaults"}
 
 // ownerID is what a new owner may be called. An older one with another name is
 // there already, see ownerIn.
@@ -60,6 +60,8 @@ func (s *Server) adminRoutes() {
 	m := s.admin
 	m.HandleFunc("GET /admin/v1", s.handleAdminInfo)
 	m.HandleFunc("GET /admin/v1/openapi.json", s.handleAdminOpenAPI())
+
+	s.ownerRoutes() // owners.go
 
 	m.HandleFunc("GET /admin/v1/owners/{owner}/keys", s.ofOwner(s.handleAdminKeys))
 	m.HandleFunc("POST /admin/v1/owners/{owner}/keys", s.ofOwner(s.handleAdminCreateKey))
@@ -113,6 +115,19 @@ func (s *Server) AdminHandler() http.Handler {
 			if c.owner, err = ownerIn(r.Header.Values(proto.HeaderOwner)...); err != nil {
 				s.writeErr(w, r, err)
 				return
+			}
+			switch o, err := s.cfg.Store.GetOwner(r.Context(), c.owner); {
+			case err == nil:
+				c.own = &o
+			case !errors.Is(err, store.ErrNotFound):
+				s.writeErr(w, r, s.storeErr(err))
+				return
+			}
+			if sus := c.suspension(); sus != nil {
+				if _, pattern := s.mux.Handler(r); !asleepRoutes[pattern] {
+					s.writeErr(w, r, suspendedErr(sus))
+					return
+				}
 			}
 		} else if _, pattern := s.admin.Handler(r); pattern == "" {
 			s.noRouteIn(s.admin, w, r)
@@ -183,17 +198,26 @@ func okOwner(owner string) bool { return owner != "" && len(owner) <= 1024 && st
 // newOwner refuses to make something for the first time for an owner whose id
 // is not one. What an older owner has is reached all the same.
 func (s *Server) newOwner(ctx context.Context, owner string) error {
+	return s.ownErr(checkNewOwner(ctx, s.cfg.Store, owner))
+}
+
+// ownErr is storeErr for an error that isn't an answer already.
+func (s *Server) ownErr(err error) error {
+	if err == nil || errors.As(err, new(*apiError)) {
+		return err
+	}
+	return s.storeErr(err)
+}
+
+func checkNewOwner(ctx context.Context, st store.Store, owner string) error {
 	if ownerID.MatchString(owner) {
 		return nil
 	}
-	keys, err := s.cfg.Store.ListOwnerAPIKeys(ctx, owner)
-	if err != nil {
-		return s.storeErr(err)
-	}
-	if len(keys) == 0 {
+	_, err := st.GetOwner(ctx, owner)
+	if errors.Is(err, store.ErrNotFound) {
 		return badBody("an owner id must be 1 to 128 letters, digits, '.', '_', ':', '@' and '-', beginning with a letter or a digit")
 	}
-	return nil
+	return err
 }
 
 // ofOwner gives h the owner in the path.
@@ -440,7 +464,7 @@ func adminNode(n store.Node, sandboxes int, now time.Time) proto.AdminNode {
 	}
 	return proto.AdminNode{ID: n.ID, State: state, Cordoned: n.Cordoned, Runtime: n.Runtime, Version: n.Version, URL: n.URL,
 		Capacity: n.Capacity, Sandboxes: sandboxes, CPUTemplate: n.CPUTemplate, SnapshotsShared: n.SnapshotsShared,
-		Features: []string{}, LastHeartbeat: n.LastHeartbeat.UTC(), TokenIssuedAt: n.TokenIssuedAt.UTC(), CreatedAt: n.CreatedAt.UTC()}
+		Features: nodeFeatures(n), LastHeartbeat: n.LastHeartbeat.UTC(), TokenIssuedAt: n.TokenIssuedAt.UTC(), CreatedAt: n.CreatedAt.UTC()}
 }
 
 func (s *Server) handleAdminNodes(w http.ResponseWriter, r *http.Request) {

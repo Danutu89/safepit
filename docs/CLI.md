@@ -164,7 +164,7 @@ sbogxun5daad4rcird
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--template NAME` | `base` | Template to boot (`coding-agent` when `--agent-auth` is set) |
+| `--template NAME` | that of the server | Template to boot. Without it the server picks: the [default of the owner](ADMIN-API.md#default-template), else `base` (`coding-agent` when `--agent-auth` is set) |
 | `--snapshot NAME` | — | Start from a [snapshot](#sp-snapshot), by name or id, in the place of a template (not with `--agent-auth`) |
 | `--timeout D` | none | Sandbox lifetime such as `30m` or `2h` (minimum `1s`) |
 | `-e K=V` | — | Environment variable inside the sandbox (repeatable) |
@@ -999,6 +999,7 @@ Extra or misplaced positional arguments fail without changing anything (the same
 | --- | --- | --- |
 | `sp key create \| ls \| set <id> \| revoke <id>` | Manage API keys and their [limits](#limits-of-an-api-key) | [TOKENS.md](TOKENS.md#api-keys) |
 | `sp secret set <name> \| ls \| rm <name>` | Manage host-side [secrets](#secrets) | [API.md](API.md#named-secrets) |
+| `sp owner ls \| set <owner> \| suspend <owner> \| resume <owner>` | [Limits](#limits-of-an-owner), default template and suspension of all that an owner has | [ADMIN-API.md](ADMIN-API.md#owners-and-limits) |
 | `sp token create \| ls \| revoke <id>` | Manage worker join tokens | [TOKENS.md](TOKENS.md) |
 | `sp node ls \| rotate <id> \| revoke <id>` | View, rotate, or revoke worker node tokens | [TOKENS.md](TOKENS.md) |
 | `sp node cordon <id> \| uncordon <id>` | Stop giving a node new sandboxes, or start again; those it has go on | [ADMIN-API.md](ADMIN-API.md#nodes) |
@@ -1041,6 +1042,22 @@ Good to know:
 - `sp key set` changes only the flags you pass. Use `--allow-default` to return to the server's `--egress-allow`, or `--no-policy` to remove all limits (prints a warning).
 - `--max-concurrent` takes effect right away; other limits apply to newly created sandboxes. Revoked keys and single-sandbox MCP tokens cannot be edited.
 - `sp key ls` shows limits under `POLICY` (`none` if unrestricted; `unreadable` if written by a newer version, which the server refuses) and single-sandbox scope under `SANDBOX`.
+
+### Limits of an owner
+
+What holds for all the keys of an owner together, and for its sandboxes whichever key makes them. The [admin API](ADMIN-API.md#owners-and-limits) sets the same over HTTP and has the rules.
+
+```sh
+$ sp owner set team-a --max-sandboxes 5 --max-vcpus 4 --max-memory 8G --max-disk 40G --max-storage 100G
+owner: team-a
+limits: max-sandboxes=5 max-vcpus=4 max-memory=8192 max-disk=40960 max-storage=102400
+default: -
+```
+
+- `--max-vcpus`, `--max-memory` and `--max-disk` are for one sandbox; `--max-storage` is for snapshots and hibernated sandboxes together. `none` is no limit, also over `--max-sandboxes-per-owner`; `unset` is that of the server. Limits that you don't name stay.
+- `--default T` is the template that sandboxes start from when a create names none, and `--default-snapshot S` a snapshot of the owner in its place. `--default ""` removes either.
+- `sp owner suspend team-a --reason "Contact support."` stops the owner's keys at once and puts its sandboxes to sleep within seconds. Nothing is deleted. Its clients see the reason. `sp owner resume team-a` ends it.
+- `sp owner ls` shows what each owner has, uses and may use.
 
 ### Secrets
 

@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS nodes (
     token_rotate    BOOLEAN     NOT NULL DEFAULT false, -- rotate at next heartbeat
     state           TEXT        NOT NULL DEFAULT 'ready', -- ready | draining | offline | revoked
     cordoned        BOOLEAN     NOT NULL DEFAULT false, -- takes no new sandboxes
+    features        TEXT        NOT NULL DEFAULT '', -- what it can do, comma separated
     sandboxes       INTEGER     NOT NULL DEFAULT 0,
     version         TEXT        NOT NULL DEFAULT '',
     cpu_template    TEXT        NOT NULL DEFAULT '', -- snapshots restore only on equal templates
@@ -67,6 +68,12 @@ CREATE TABLE IF NOT EXISTS sandboxes (
     state_reason  TEXT        NOT NULL DEFAULT '', -- why it is lost; '' = unknown
     agent_auth    TEXT        NOT NULL DEFAULT '', -- auth profiles it was given, comma separated
     desktop_link_gen BIGINT   NOT NULL DEFAULT 0,  -- raised to revoke the links to its desktop
+    vcpus         INTEGER     NOT NULL DEFAULT 0,  -- its size; 0 = unknown
+    memory_mib    INTEGER     NOT NULL DEFAULT 0,
+    disk_mib      INTEGER     NOT NULL DEFAULT 0,
+    stored_bytes  BIGINT      NOT NULL DEFAULT 0,  -- what it takes while it hibernates
+    from_snapshot TEXT        NOT NULL DEFAULT '', -- the named snapshot it was made of
+    suspended     TEXT        NOT NULL DEFAULT '', -- its node knows that the owner is suspended: node | paused | left
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     deleted_at    TIMESTAMPTZ
@@ -74,6 +81,7 @@ CREATE TABLE IF NOT EXISTS sandboxes (
 CREATE INDEX IF NOT EXISTS sandboxes_owner_created ON sandboxes (owner_id, created_at, id) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS sandboxes_node_state ON sandboxes (node_id, state, deleted_at) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS sandboxes_api_key ON sandboxes (api_key_id) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS sandboxes_suspended ON sandboxes (id) WHERE suspended <> '' AND deleted_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS usage_events (
     id          BIGSERIAL PRIMARY KEY,
@@ -187,6 +195,18 @@ CREATE TABLE IF NOT EXISTS snapshots (
 );
 
 -- Tokens of the admin API. They are not API keys, and no API key is one.
+CREATE TABLE IF NOT EXISTS owners (
+    id               TEXT PRIMARY KEY,             -- an owner without a row has no limits of its own
+    limits           TEXT        NOT NULL DEFAULT '{}', -- JSON
+    default_template TEXT        NOT NULL DEFAULT '',
+    default_snapshot TEXT        NOT NULL DEFAULT '',
+    suspended_reason TEXT        NOT NULL DEFAULT '',
+    suspended_at     TIMESTAMPTZ,
+    created_at       TIMESTAMPTZ NOT NULL,
+    updated_at       TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS owners_suspended ON owners (id) WHERE suspended_at IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS admin_tokens (
     id           TEXT PRIMARY KEY,
     name         TEXT        NOT NULL,

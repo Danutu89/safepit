@@ -222,13 +222,8 @@ func testNodeProcessRestart(t *testing.T, upstream string, sig os.Signal) {
 	checkRecordsAreSecret(t, data, kept, expired)
 
 	node.stop(t, sig)
-	sb, err := gw.Store.GetSandbox(ctx, expired)
-	if err != nil {
-		t.Fatal(err)
-	}
 	past := time.Now().Add(-time.Second)
-	sb.ExpiresAt = &past
-	if err := gw.Store.UpdateSandbox(ctx, sb); err != nil {
+	if err := gw.Store.SetSandboxExpiry(ctx, expired, &past); err != nil {
 		t.Fatal(err)
 	}
 	startNodeProcess(t, gw, dir)

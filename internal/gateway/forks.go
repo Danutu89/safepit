@@ -43,6 +43,9 @@ func (s *Server) newFork(ctx context.Context, c caller, sb store.Sandbox, req pr
 		Metadata:    forkMetadata(sb, req.Metadata),
 		ExpiresAt:   c.forkExpiry(sb, time.Now()), // the same moment, not a new period
 		PreviewAuth: sb.PreviewAuth,
+		VCPUs:       sb.VCPUs,
+		MemoryMiB:   sb.MemoryMiB,
+		DiskMiB:     sb.DiskMiB,
 
 		APIKeyID:      c.keyID,
 		IdlePauseSec:  idle.IdlePauseSec,
@@ -80,6 +83,10 @@ func (s *Server) forks(ctx context.Context, c caller, sb store.Sandbox, nc *node
 			return nil, err
 		}
 		return []store.Sandbox{child}, nil
+	}
+	sb, err := s.fits(ctx, c, sb, nc, false)
+	if err != nil {
+		return nil, err
 	}
 	first, egress, err := s.newFork(ctx, c, sb, req)
 	if err != nil {
@@ -269,7 +276,7 @@ func (s *Server) handleForks(w http.ResponseWriter, r *http.Request, sb store.Sa
 	}
 	out := make([]proto.Sandbox, 0, len(list))
 	for _, child := range list {
-		out = append(out, toProto(child))
+		out = append(out, callerOf(r).show(child))
 	}
 	writeJSON(w, http.StatusCreated, out)
 }

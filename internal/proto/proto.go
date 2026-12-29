@@ -62,7 +62,18 @@ const (
 const (
 	PausedByIdle = "idle"
 	PausedByUser = "user"
+	// PausedBySuspension: nothing wakes it while its owner is suspended.
+	PausedBySuspension = "suspended"
 )
+
+// What a node can do that older ones can't (HeartbeatRequest.Features).
+const (
+	// NodeFeatureSuspend: PUT and DELETE /internal/v1/sandboxes/{id}/suspension.
+	NodeFeatureSuspend = "suspend"
+)
+
+// NodeFeatures are those of this version.
+var NodeFeatures = []string{NodeFeatureSuspend}
 
 // ---- Public API ----
 
@@ -108,9 +119,16 @@ type Sandbox struct {
 	// GET /v1/sandboxes/{id} and the call that starts one tell it.
 	Rebuild *Rebuild `json:"rebuild,omitempty"`
 	// Size is what it has, NextSize what it gets when it next starts from its
-	// disk. Told like Rebuild, by a node whose runtime can resize.
+	// disk. A node whose runtime can resize tells both, like Rebuild; without it
+	// Size is what the gateway last knew, nil for a sandbox from before that.
 	Size     *Size `json:"size,omitempty"`
 	NextSize *Size `json:"next_size,omitempty"`
+	// What it was made with, for keys without a policy: the key (that of the fork,
+	// for one), the sandbox it is a fork of, the snapshot it started from. The
+	// last two may be gone.
+	KeyID    string `json:"key_id,omitempty" doc:"The API key that made it, for the admin token and keys without a policy. Not there: the admin token did"`
+	ParentID string `json:"parent_id,omitempty" doc:"The sandbox that it is a fork of. Not for keys with a policy"`
+	Snapshot string `json:"snapshot,omitempty" doc:"Id of the snapshot that it started from. Not for keys with a policy"`
 	IdleLimits
 }
 
@@ -601,6 +619,8 @@ type RegisterNodeRequest struct {
 	// SandboxIDs lists every sandbox the node holds, in any state. An empty
 	// list means none; nil means the node is too old to say.
 	SandboxIDs *[]string `json:"sandbox_ids,omitempty"`
+	// Features is what the node can do, one of NodeFeature* each.
+	Features []string `json:"features,omitempty"`
 }
 
 // RegisterNodeResponse carries the token the gateway will present to the node.
@@ -615,8 +635,12 @@ type HeartbeatRequest struct {
 	Sandboxes       int    `json:"sandboxes"`
 	CPUTemplate     string `json:"cpu_template,omitempty"`
 	SnapshotsShared bool   `json:"snapshots_shared,omitempty"`
-	// SandboxIDs is the same list as in RegisterNodeRequest.
+	// SandboxIDs and Features are the same as in RegisterNodeRequest.
 	SandboxIDs *[]string `json:"sandbox_ids,omitempty"`
+	Features   []string  `json:"features,omitempty"`
+	// Stored is how many bytes each hibernated sandbox takes in the snapshot
+	// store. Nil means that the node is too old to say.
+	Stored map[string]int64 `json:"stored"`
 }
 
 // HeldSandboxes is the node's answer to GET /internal/v1/held.

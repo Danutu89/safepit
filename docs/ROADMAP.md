@@ -152,8 +152,8 @@ MCP tools on `/mcp/{id}` are `exec`, `job`, `read_file`, `write_file`, `edit_fil
 | 🟡 | Sandbox SSH (`sp tunnel`, `sp ssh-config`, `GET /v1/sandboxes/{id}/tunnel/{port}`, `dev-ssh`) | `local` Go tests; full `ssh`/`scp`/`sftp`/`-L`/fork/pause/isolation on arm64 gVisor; SSH + agents on arm64 emulated and CI amd64 nested-KVM Firecracker. Untested: VS Code, Cursor, Zed, T3 Code, bare-metal KVM |
 | ✅ | Remote CLI subcommands (`login`, `create`, `ls`, `exec`, `cp`, `rm`) | End to end against local gateway |
 | 🟡 | TypeScript and Python SDKs (`@safepit/sdk`, `safepit-sdk`) | Tested against local server including packed installs; prereleases published, no final stable release yet |
-| 🟡 | [Admin API](ADMIN-API.md): API keys, secrets, nodes and join tokens over HTTP, and `/v1` for an owner without a key of theirs | Go tests with fake nodes and one `local` server; the stores also on Postgres. No service uses it yet |
-| ⬜ | Admin API: limits, suspension, usage and events of owners, new secret values in sandboxes that exist, agent accounts, login with a browser | Only the [contract](ADMIN-API.md) is written |
+| 🟡 | [Admin API](ADMIN-API.md): API keys, secrets, nodes and join tokens over HTTP, and `/v1` for an owner without a key of theirs. Limits, suspension and default template of an owner, also with `sp owner` | Go tests with fake nodes and one `local` server; the stores also on Postgres. A suspension with two replicas and a `local` node, not yet on Firecracker or gVisor. No service uses it yet |
+| ⬜ | Admin API: usage and events of owners, new secret values in sandboxes that exist, agent accounts, login with a browser | Only the [contract](ADMIN-API.md) is written |
 | ⬜ | Managed cloud private beta | Not started |
 
 ## Known limits

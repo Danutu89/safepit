@@ -114,6 +114,9 @@ func (n *Node) Resize(ctx context.Context, id string, req proto.ResizeRequest) (
 	if st := e.state.get(); st == proto.StateError { // see stuck
 		return nil, publicError("sandbox is " + st)
 	}
+	if !e.suspendedAt.IsZero() {
+		return nil, errSuspended
+	}
 	if req.DiskMiB != 0 || req.Restart {
 		if err := n.ensureRunning(ctx, e); err != nil {
 			return nil, err

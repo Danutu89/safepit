@@ -9,7 +9,7 @@ from typing import Any, Callable, List
 
 import pytest
 
-from safepit import ConflictError, EgressInfo, NotFoundError, SafepitError
+from safepit import ConflictError, EgressInfo, NotFoundError, OwnerInfo, SafepitError
 from test_agents import SANDBOX, Both, answer, both  # noqa: F401  (both is a fixture)
 
 AT = "2026-01-02T03:04:05Z"
@@ -186,3 +186,36 @@ def test_access_requests_are_listed_approved_and_denied(both: Both) -> None:  # 
         both.run(lambda client, wait: wait(client.access_requests.deny("ar1")), answer({"error": "no"}, 404))
     with pytest.raises(ConflictError):
         both.run(lambda client, wait: wait(client.access_requests.approve("ar1")), answer({"error": "no"}, 409))
+
+
+def test_the_owner_of_a_key(both: Both) -> None:  # noqa: F811
+    def owner(value: object) -> Any:
+        key = {"owner_id": "o1", "key_id": "k1", "key_name": "agent", "sandboxes": 2, "version": "1.2.3"}
+        return both.run(lambda client, wait: wait(client.me()), answer({**key, "owner": value})).owner
+
+    assert owner(None) is None
+    assert owner({"limits": {}}) == OwnerInfo(None, None, None, None, None, "", "", None, None, None, None, "")
+    got = owner(
+        {
+            "limits": {"max_sandboxes": 0, "max_storage_mib": -1},
+            "default": {"snapshot": "snap1"},
+            "in_use": {"sandboxes": 2, "snapshot_bytes": 10, "asleep_bytes": 0},
+            "suspended": {"reason": "Contact support.", "since": "2027-01-10T09:00:00Z"},
+        }
+    )
+    assert (got.max_sandboxes, got.max_vcpus_per_sandbox, got.max_storage_mib) == (0, None, -1)
+    assert (got.default_template, got.default_snapshot) == ("", "snap1")
+    assert (got.sandboxes, got.snapshot_bytes, got.asleep_bytes) == (2, 10, 0)
+    assert got.suspended_since == datetime(2027, 1, 10, 9, tzinfo=timezone.utc)
+    assert got.suspended_reason == "Contact support."
+
+
+def test_what_a_sandbox_was_made_with(both: Both) -> None:  # noqa: F811
+    def made(**fields: str) -> Any:
+        at = "2027-01-10T09:00:00Z"
+        body = {"id": "sb1", "state": "running", "created_at": at, "updated_at": at, **fields}
+        info = both.run(lambda client, wait: wait(client.get("sb1")), answer(body)).info
+        return info.key_id, info.parent_id, info.snapshot
+
+    assert made() == ("", "", "")
+    assert made(key_id="k1", parent_id="sb0", snapshot="snap1") == ("k1", "sb0", "snap1")

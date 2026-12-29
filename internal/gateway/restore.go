@@ -35,6 +35,9 @@ func (s *Server) restoreSandbox(ctx context.Context, c caller, sb store.Sandbox,
 	if !snapshotOn(sn, node) {
 		return conflict("the snapshot " + sn.Name + " is on the node " + sn.NodeID + " and the sandbox on " + sb.NodeID + ", which can't use it: create a new sandbox from the snapshot")
 	}
+	if _, err := s.fits(ctx, c, sb, nc, false); err != nil {
+		return store.Sandbox{}, err
+	}
 	// Without the client: a sandbox that changed has to be recorded.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), createTimeout)
 	defer cancel()
@@ -61,5 +64,5 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toProto(sb))
+	writeJSON(w, http.StatusOK, callerOf(r).show(sb))
 }

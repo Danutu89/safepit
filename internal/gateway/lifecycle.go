@@ -29,13 +29,22 @@ type caller struct {
 	// actor who the service that has it says is behind the request. Such a
 	// request has no key.
 	admin, actor string
+	// own is what was decided about the owner, nil when nothing was.
+	own *store.Owner
+}
+
+func (c caller) suspension() *store.Suspension {
+	if c.own == nil {
+		return nil
+	}
+	return c.own.Suspension
 }
 
 // newCaller is who k acts for: itself, or the key it was made with (parent),
 // in one sandbox.
 func newCaller(k, parent store.APIKey) (caller, error) {
 	p, err := ParseKeyPolicy(parent.Policy)
-	return caller{owner: parent.OwnerID, keyID: parent.ID, policy: p, sandboxID: k.SandboxID, tokenID: k.ID}, err
+	return caller{owner: parent.OwnerID, keyID: parent.ID, policy: p, sandboxID: k.SandboxID, tokenID: k.ID, own: k.Owner}, err
 }
 
 // linkID is what a link or a token made by c depends on: it works as long as
@@ -80,6 +89,7 @@ func (s *Server) findSandbox(ctx context.Context, c caller, id string) (store.Sa
 	if err != nil {
 		return sb, nil, err
 	}
+	s.returned(ctx, nc, sb)
 	return sb, nc, nil
 }
 
@@ -103,22 +113,29 @@ func (s *Server) create(ctx context.Context, c caller, req proto.CreateSandboxRe
 	if req.Snapshot != "" && (req.Template != "" || len(req.AgentAuth) > 0) {
 		return store.Sandbox{}, &apiError{code: http.StatusBadRequest, msg: "snapshot can't be used with template or agent_auth"}
 	}
-	auths, err := s.authFor(ctx, c, req.AgentAuth)
+	from, err := s.defaults(ctx, c, &req)
 	if err != nil {
 		return store.Sandbox{}, err
 	}
-	return s.createWith(ctx, c, req, auths)
-}
-
-// createWith is create with the agents of the sandbox given.
-func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandboxRequest, auths []sandboxAuth) (store.Sandbox, error) {
-	var from *store.Snapshot
 	if req.Snapshot != "" {
 		sn, err := s.readySnapshot(ctx, c, req.Snapshot)
 		if err != nil {
 			return store.Sandbox{}, err
 		}
-		from, req.Template = &sn, sn.TemplateID
+		from = &sn
+	}
+	auths, err := s.authFor(ctx, c, req.AgentAuth)
+	if err != nil {
+		return store.Sandbox{}, err
+	}
+	return s.createWith(ctx, c, req, auths, from)
+}
+
+// createWith is create with the agents of the sandbox given, and the snapshot
+// that it starts from, if any.
+func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandboxRequest, auths []sandboxAuth, from *store.Snapshot) (store.Sandbox, error) {
+	if from != nil {
+		req.Template = from.TemplateID
 	}
 	if req.Template == "" {
 		req.Template = s.cfg.DefaultTemplate
@@ -169,6 +186,7 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	if !storableText(req.Template) {
 		return store.Sandbox{}, &apiError{code: http.StatusBadRequest, msg: fmt.Sprintf("unknown template %q", req.Template)}
 	}
+	asked := req
 	if from != nil {
 		if req, err = fromSnapshot(req, *from, egress); err != nil {
 			return store.Sandbox{}, err
@@ -181,14 +199,24 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 			}
 			return store.Sandbox{}, err
 		}
-		if req.VCPUs == 0 {
-			req.VCPUs = tmpl.VCPUs
+		// Whole, so that the record has it and the limits hold on any node.
+		req.VCPUs = cmp.Or(req.VCPUs, tmpl.VCPUs, proto.DefaultVCPUs)
+		req.MemoryMiB = cmp.Or(req.MemoryMiB, tmpl.MemoryMiB, proto.DefaultMemoryMiB)
+		req.DiskMiB = cmp.Or(req.DiskMiB, templateDiskMiB[req.Template], proto.DefaultDiskMiB)
+	}
+	if from == nil || from.RootOnly { // with a memory, the size is that of the memory
+		l := c.limits()
+		if asked.VCPUs == 0 {
+			req.VCPUs = orLimit(req.VCPUs, l.MaxVCPUsPerSandbox)
 		}
-		if req.MemoryMiB == 0 {
-			req.MemoryMiB = tmpl.MemoryMiB
+		if asked.MemoryMiB == 0 {
+			req.MemoryMiB = orLimit(req.MemoryMiB, l.MaxMemoryMiBPerSandbox)
 		}
-		if req.DiskMiB == 0 {
-			req.DiskMiB = templateDiskMiB[req.Template]
+		if asked.DiskMiB == 0 {
+			req.DiskMiB = orLimit(req.DiskMiB, l.MaxDiskMiBPerSandbox)
+			if from != nil {
+				req.DiskMiB = max(req.DiskMiB, from.DiskMiB) // its files need that
+			}
 		}
 	}
 	nodes, err := s.cfg.Store.ListNodes(ctx)
@@ -226,6 +254,13 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 		IdlePauseSec:  idle.IdlePauseSec,
 		IdleDeleteSec: idle.IdleDeleteSec,
 		AgentAuth:     encodeAuths(auths),
+
+		VCPUs:     req.VCPUs,
+		MemoryMiB: req.MemoryMiB,
+		DiskMiB:   req.DiskMiB,
+	}
+	if from != nil {
+		sb.FromSnapshot = from.ID
 	}
 	if err := s.createSandbox(ctx, c, sb); err != nil {
 		return store.Sandbox{}, err
@@ -274,6 +309,10 @@ func (s *Server) remove(ctx context.Context, c caller, id string) error {
 // The copy gets the policy read here, not whatever the node has by the time it
 // gets there: what was checked is what runs.
 func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeConn, req proto.ForkRequest) (store.Sandbox, error) {
+	sb, err := s.fits(ctx, c, sb, nc, false)
+	if err != nil {
+		return store.Sandbox{}, err
+	}
 	child, egress, err := s.newFork(ctx, c, sb, req)
 	if err != nil {
 		return store.Sandbox{}, err
@@ -452,8 +491,11 @@ func (s *Server) discardSandbox(sb store.Sandbox, cause error) {
 		return
 	}
 	now := time.Now().UTC()
-	sb.State, sb.ExpiresAt = proto.StateError, &now
+	sb.State = proto.StateError
 	if err := s.cfg.Store.UpdateSandbox(ctx, sb); err != nil {
+		s.log.Error("expire failed sandbox", "sandbox", sb.ID, "err", err)
+	}
+	if err := s.cfg.Store.SetSandboxExpiry(ctx, sb.ID, &now); err != nil {
 		s.log.Error("expire failed sandbox", "sandbox", sb.ID, "err", err)
 	}
 	if err := s.destroySandbox(ctx, sb, ""); err != nil {

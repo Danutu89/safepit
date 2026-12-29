@@ -24,6 +24,9 @@ func (n *Node) RestoreInPlace(ctx context.Context, id, snap string) (*proto.Node
 	if st == proto.StateError { // see stuck
 		return nil, publicError("sandbox is " + st)
 	}
+	if !e.suspendedAt.IsZero() {
+		return nil, errSuspended
+	}
 	if len(e.auth) > 0 {
 		return nil, errSaveWithAuth
 	}

@@ -24,7 +24,7 @@ func (n *Node) WakeAhead(ctx context.Context, id string, asked bool) (*proto.Nod
 	}
 	defer e.op.Unlock()
 	switch st := e.state.get(); {
-	case e.aheadAt != 0, e.pausedBy == proto.PausedByUser,
+	case e.aheadAt != 0, e.pausedBy == proto.PausedByUser, !e.suspendedAt.IsZero(),
 		st != proto.StatePaused && st != proto.StateHibernated,
 		!asked && (st != proto.StatePaused || e.pausedBy != proto.PausedByIdle):
 		return n.view(e), nil

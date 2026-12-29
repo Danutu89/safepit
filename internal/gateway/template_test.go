@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -63,7 +64,7 @@ func TestCreateUsesTheSizeOfItsTemplate(t *testing.T) {
 		{`{"template":"coding-agent"}`, 2, 2048},
 		{`{"template":"coding-agent","memory_mib":4096}`, 2, 4096},
 		{`{"template":"coding-agent","vcpus":1,"memory_mib":1024}`, 1, 1024},
-		{`{"template":"mine"}`, 4, 0}, // 0: the runtime's default
+		{`{"template":"mine"}`, 4, 512}, // what it doesn't say is the default
 	} {
 		if rec := s.call(t.Context(), "a", http.MethodPost, "/v1/sandboxes", c.body); rec.Code != http.StatusCreated {
 			t.Fatalf("%s: %d %s", c.body, rec.Code, rec.Body)
@@ -93,8 +94,8 @@ func TestCreateWithDisk(t *testing.T) {
 	s, n := policyServer(t, store.NewMemory(), nil)
 	for _, disk := range []int{0, minDiskMiB, 20480, maxDiskMiB} {
 		s.make("a", fmt.Sprintf(`{"disk_mib":%d}`, disk))
-		if n.last.DiskMiB != disk {
-			t.Errorf("node got a disk of %d MiB, want %d", n.last.DiskMiB, disk)
+		if want := cmp.Or(disk, proto.DefaultDiskMiB); n.last.DiskMiB != want {
+			t.Errorf("node got a disk of %d MiB, want %d", n.last.DiskMiB, want)
 		}
 	}
 	for _, disk := range []int{-1, minDiskMiB - 1, maxDiskMiB + 1} {
