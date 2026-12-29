@@ -24,7 +24,7 @@ const (
 func (nc *nodeConn) upgradeTransport() http.RoundTripper {
 	t, ok := nc.client.Transport.(*http.Transport)
 	if !ok {
-		return nc.client.Transport // a relay, over a Unix socket: HTTP/1.1
+		return nc.client.Transport // a relay: always HTTP/1.1
 	}
 	t = t.Clone()
 	t.ForceAttemptHTTP2 = false

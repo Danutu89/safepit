@@ -405,7 +405,7 @@ func (vs *viewers) close(id string) {
 }
 
 // peerViewers is where a replica takes the word of another that the links of a
-// sandbox were revoked, on its relay socket.
+// sandbox were revoked, on its relay.
 const peerViewers = "/viewers/close/"
 
 // closePeerViewers closes the viewers of a sandbox on the other replicas. One
@@ -429,20 +429,12 @@ func (s *Server) closePeerViewers(ctx context.Context, id string) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			t := unixTransport(p.InternalAddr)
-			defer t.CloseIdleConnections()
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://relay"+peerViewers+url.PathEscape(id), nil)
-			if err != nil {
-				return
-			}
-			req.Header.Set(headerClusterSecret, s.clusterSecret)
-			resp, err := t.RoundTrip(req)
+			code, err := s.tellReplica(ctx, p, http.MethodPost, peerViewers+url.PathEscape(id))
 			if err == nil {
-				resp.Body.Close()
-				if resp.StatusCode == http.StatusNoContent {
+				if code == http.StatusNoContent {
 					return
 				}
-				err = errors.New(resp.Status)
+				err = fmt.Errorf("status %d", code)
 			}
 			s.log.Warn("ha: viewers of a desktop on another replica not closed", "sandbox", id, "replica", p.ID, "err", err)
 		}()

@@ -6,7 +6,7 @@
 
 - **Binary (`sp`):** Combines gateway (`--role=gateway`), node daemon (`--role=node`), combined server (`--role=all`, default), worker join (`sp join`), one-shot runner (`sp run`), and remote CLI. Each sandbox runs a static `/sbin/guest-agent`.
 - **Runtimes (`--runtime=auto|firecracker|gvisor|local`):** Firecracker v1.16+ inside `jailer` (chroot, dedicated uid/gid, cgroup v2 `cpu.max`/`memory.max`, NIC-less over `virtio-vsock`), gVisor `runsc` (`--network=none`, bind-mounted Unix sockets), or `local` (dev only, no isolation). On Linux, `--runtime=auto` refuses to fall back to `local`.
-- **State and snapshots:** SQLite (`sqlite:<data-dir>/safepit.db`) and local disk snapshots by default; optional Postgres (`postgres://...`) and S3 (`s3://bucket/prefix?endpoint=...`). Same-VPS gateway HA uses `--role=gateway --ha --reuse-port` on shared SQLite.
+- **State and snapshots:** SQLite (`sqlite:<data-dir>/safepit.db`) and local disk snapshots by default; optional Postgres (`postgres://...`) and S3 (`s3://bucket/prefix?endpoint=...`). Same-VPS gateway HA uses `--role=gateway --ha --reuse-port` on shared SQLite; across hosts, Postgres and `--relay-listen`.
 - **Multi-node:** Worker hosts run `SAFEPIT_JOIN_TOKEN=<tok> sp join <gateway-url>` over an outbound parked HTTP/1.1 tunnel (no open inbound ports required on workers).
 
 ## CLI (`sp`)
@@ -15,7 +15,7 @@ Remote commands read `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPI
 
 ### Server, cluster, and local admin
 - `sp doctor [--json] [--data-dir D] [--runtime auto|firecracker|gvisor|local] [--no-jailer]` — read-only host readiness check (`/dev/kvm`, `firecracker`, `jailer`, `/dev/vhost-vsock`, `runsc`, cgroups v2, `data-dir` >=5 GiB free, `reflink`, `vmlinux`, template rootfs; no `/dev/net/tun` required).
-- `sp server [--role all|gateway|node] [--listen :8080] [--data-dir D] [--public-url URL] [--domain D] [--store DSN] [--snapshots SPEC] [--tls auto|acme|files|off] [--ha] [--reuse-port]`
+- `sp server [--role all|gateway|node] [--listen :8080] [--data-dir D] [--public-url URL] [--domain D] [--store DSN] [--snapshots SPEC] [--tls auto|acme|files|off] [--ha] [--relay-listen host:port] [--relay-advertise host:port] [--reuse-port]`
 - `SAFEPIT_JOIN_TOKEN=<tok> sp join <gateway-url> [--data-dir D] [--runtime auto|firecracker|gvisor]`
 - `sp key create [--owner O] [--name N] [--allow HOSTS] [--preset NAME] [--secret NAMES] [--max-concurrent N] [--idle-pause D] [--idle-delete D] [--max-ttl D]`
 - `sp key ls | set <id> [limits|--allow-default|--no-policy] | revoke <id>`

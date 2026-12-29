@@ -272,6 +272,8 @@ func cmdServer(args []string) error {
 	rateBurst := fs.Int("rate-burst", 0, "per-API-key token bucket burst, up to 1000000 and to a day of --rate-limit, which it needs (0 = ceil(rate-limit), at least 1)")
 	maxPerOwner := fs.Int("max-sandboxes-per-owner", 0, "max live sandboxes per owner (0 = unlimited, 429 above it)")
 	ha := fs.Bool("ha", false, "run as an HA gateway replica on a shared SQL store (gateway/all roles; shared leases, quota, rate limit and node relay)")
+	relayListen := fs.String("relay-listen", "", "with --ha and Postgres, for replicas on several hosts: host:port to take their requests on, over TLS with the cluster secret (default: a Unix socket in --data-dir, for replicas on one host)")
+	relayAdvertise := fs.String("relay-advertise", "", "host:port at which the other replicas reach --relay-listen (default: the same)")
 	reusePort := fs.Bool("reuse-port", false, "SO_REUSEPORT on the gateway listener: several gateway processes bind the same --listen port (linux/darwin)")
 	shutdownTimeout := fs.Duration("shutdown-timeout", 30*time.Second, "graceful shutdown: how long to drain in-flight requests (0 = don't wait)")
 	tlsMode := fs.String("tls", "auto", "TLS mode: auto | acme | files | off (auto: files if --tls-cert/--tls-key; acme if a real --domain without explicit --listen/--public-url; else off)")
@@ -365,6 +367,8 @@ func cmdServer(args []string) error {
 		DefaultEgress:        egressPolicy(*c.egressAllow, false),
 		EgressAllowPrivate:   *c.egressPriv,
 		HA:                   *ha,
+		RelayListen:          *relayListen,
+		RelayAdvertise:       *relayAdvertise,
 		ReusePort:            *reusePort,
 		TLS:                  resolvedTLS,
 		TLSCert:              *tlsCert,

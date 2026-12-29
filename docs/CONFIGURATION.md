@@ -117,6 +117,8 @@ Good to know:
 | `--rate-burst` | `ceil(rate)` | Per-API-key burst size (`429` + `Retry-After` above limit) |
 | `--max-sandboxes-per-owner` | `0` (unlimited) | Maximum live sandboxes per owner (`429` on create or fork above limit) |
 | `--ha` | off | Run as an HA gateway replica on a shared SQL store |
+| `--relay-listen` | off (Unix socket in `--data-dir`) | With `--ha` and Postgres: `host:port` on which replicas on other hosts reach this one, over TLS ([below](#gateway-ha-on-several-hosts-postgres)) |
+| `--relay-advertise` | the `--relay-listen` address | `host:port` that the other replicas dial |
 | `--reuse-port` | off | Allow multiple gateway processes to share `--listen` (`SO_REUSEPORT`) |
 | `--shutdown-timeout` | `30s` | How long to drain in-flight requests on shutdown (`0` = do not wait) |
 | `--tls` | `auto` | `auto`, `acme`, `files`, or `off` ([TLS.md](TLS.md)) |
@@ -205,13 +207,43 @@ The old replica stops accepting new connections, drains active requests for up t
 - All replicas share API keys (`sp key create` and `sp key revoke` apply everywhere right away). They also share one auto-generated join token, unless overridden by `--join-token` or `SAFEPIT_JOIN_TOKEN`.
 - Back up `<data-dir>/cluster-secret` alongside your database. It encrypts stored secrets, egress credentials, and tokens; without it they cannot be read (this also applies without `--ha`).
 - Re-registering a node ID that is already online requires its current node token (`sp join` sends it automatically); using only the join token returns `409`. An offline node ID can re-register with a valid join token and gets a fresh node token.
-- Any replica on the same host can reach tunneled nodes by relaying requests to the replica holding the tunnel. Across multiple hosts, only direct-mode nodes are reachable from every replica.
+- Any replica on the same host can reach tunneled nodes by relaying requests to the replica holding the tunnel. Replicas on several hosts need `--relay-listen` for that; without it, only direct-mode nodes are reachable from every replica.
 
-🟡 Two replicas sharing Postgres with a direct-mode node were tested in containers on one machine, not across separate hosts.
+## Gateway HA on several hosts (Postgres)
 
-### Details
+Replicas on different hosts share a Postgres database instead of a data directory. With `--relay-listen` they also relay to each other over TLS, so that every replica reaches the nodes that joined with an outbound tunnel to any of them:
+
+```bash
+# On each host, the same secrets, from a file that only root reads:
+#   SAFEPIT_DATABASE_URL, SAFEPIT_CLUSTER_SECRET, SAFEPIT_PREVIEW_SECRET
+# Make a secret with: openssl rand -hex 32
+
+# Host 1 (10.0.0.1)
+sp server --role=gateway --ha --store=postgres --listen=:8080 --data-dir=/var/lib/safepit \
+  --relay-listen=10.0.0.1:7443 --public-url https://safepit.example.com --domain example.com
+
+# Host 2 (10.0.0.2)
+sp server --role=gateway --ha --store=postgres --listen=:8080 --data-dir=/var/lib/safepit \
+  --relay-listen=10.0.0.2:7443 --public-url https://safepit.example.com --domain example.com
+```
+
+Put a load balancer in front of `--listen`, for clients and nodes. Every replica must reach the relay port of every other one. Nobody else needs to, so close it to the rest in your firewall, although it lets in only replicas with the same cluster secret.
+
+- With `--relay-listen=:7443` or behind NAT, say with `--relay-advertise=host:port` what the others dial.
+- The clocks of the hosts must agree to within a few seconds: replicas judge each other by the time of the last heartbeat.
+- `--relay-listen` stops the start with an error without `--ha`, with any store but Postgres, without an address that others can dial, without a cluster secret in `SAFEPIT_CLUSTER_SECRET` or `<data-dir>/cluster-secret`, with one shorter than 32 bytes, and when the replicas that run on the database have another one.
+- Replicas on one host don't need it. They keep the Unix socket.
+- To turn it on, first upgrade every replica, then restart them one at a time with the flag. A version from before the flag can't call a replica that has it: it answers `503` (`node … is not connected`) for the nodes whose tunnels end there.
+- To change the cluster secret, stop all the replicas. It also encrypts what is stored (see above).
+- If a replica can't reach another one, its log says why: `ha: relay to another replica failed`.
+
+How it works: [ARCHITECTURE.md](ARCHITECTURE.md#relay-between-hosts).
+
+🟡 Two replicas with their own data directories, a tunnel node, and Postgres 17 were tested in containers on one machine, not on separate machines.
+
+## Details of gateway HA
 
 - `<data-dir>/cluster-secret` (`0600`, never logged) authenticates internal relay sockets at `<data-dir>/replicas/<replica-id>.sock` (`0600`). It also derives the AES-256-GCM key for `settings.join_token_enc`, `nodes.token_enc`, named secrets, and egress credentials. Replicas that share a database without sharing `--data-dir` must share `SAFEPIT_CLUSTER_SECRET`.
-- Unix socket paths are limited to 107 bytes on Linux and 103 bytes on macOS. Under `--ha`, `--data-dir` can therefore be at most 79 bytes on Linux or 75 bytes on macOS.
+- Unix socket paths are limited to 107 bytes on Linux and 103 bytes on macOS. Under `--ha` without `--relay-listen`, `--data-dir` can therefore be at most 79 bytes on Linux or 75 bytes on macOS.
 - Nodes prove their identity on re-registration with the `X-Safepit-Node-Token` header.
-- Relay sockets carry JSON, SSE, and WebSocket preview traffic between replicas on the same host.
+- The relay carries JSON, SSE, WebSocket previews, terminals, and TCP tunnels between replicas.

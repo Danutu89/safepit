@@ -42,7 +42,7 @@ internal/
   app/               Wires roles (all, gateway, node), TLS, and preview DNS
   authbundle/        Agent subscription session bundle format
   client/            HTTP client used by remote CLI commands
-  cluster/           Gateway HA cluster secret and token encryption
+  cluster/           Gateway HA: token encryption and the identity of replicas
   doctor/            Host readiness checks for sp doctor
   e2e/               End-to-end tests across the full stack
   egress/            HTTP/HTTPS forward proxy: allowlist, credential injection, masking
