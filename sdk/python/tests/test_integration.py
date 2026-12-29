@@ -465,8 +465,13 @@ def test_real_server_templates_me_and_tools(real_server: Tuple[str, str, Path]) 
         stop = re.search(r"the command (kill -TERM -([0-9]+)) ends it", started)
         assert stop is not None
         assert say("exec", command=stop.group(1)) == "exit_code: 0\n"
-        poll = f"kill -0 -{stop.group(2)} 2>/dev/null || exit 0; sleep 0.2"
-        assert say("exec", command=f"for i in 1 2 3 4 5 6 7 8 9 10; do {poll}; done; exit 1") == "exit_code: 0\n"
+        # One command per look: the agent keeps the number of an emptied group
+        # until the next command ends, so a loop inside one could never see it go.
+        for _ in range(20):
+            if say("exec", command=f"kill -0 -{stop.group(2)} 2>/dev/null || exit 9; sleep 0.1") == "exit_code: 9\n":
+                break
+        else:
+            pytest.fail("the background process is still there")
 
     async def smoke() -> None:
         async with AsyncClient(url=base_url, api_key=key) as client:
