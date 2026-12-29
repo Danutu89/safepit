@@ -235,6 +235,17 @@ func (a *App) firstAPIKey(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if leases, ok := a.Store.(store.LeaseStore); ok && len(keys) == 0 {
+		// Replicas that start together take turns, and look again in theirs.
+		done, err := firstKeyTurn(ctx, leases)
+		if err != nil {
+			return err
+		}
+		defer done()
+		if keys, err = a.Store.ListAPIKeys(ctx); err != nil {
+			return err
+		}
+	}
 	if len(keys) == 0 {
 		a.APIKey, err = a.Gateway.CreateAPIKey(ctx, "dev", "dev key")
 		return err
@@ -242,6 +253,27 @@ func (a *App) firstAPIKey(ctx context.Context) error {
 	a.ExistingAPIKey = true
 	a.APIKeysRevoked = !slices.ContainsFunc(keys, func(k store.APIKey) bool { return k.RevokedAt == nil && k.SandboxID == "" })
 	return nil
+}
+
+// firstKeyTurn waits until no other replica makes the first API key. One that
+// died meanwhile holds the others up for as long as its lease lasts.
+func firstKeyTurn(ctx context.Context, leases store.LeaseStore) (done func(), err error) {
+	const name, ttl = "first-api-key", 15 * time.Second
+	holder := rand.Text()
+	for {
+		got, err := leases.AcquireLease(ctx, name, holder, ttl, time.Now())
+		if err != nil {
+			return nil, err
+		}
+		if got {
+			return func() { _ = leases.ReleaseLease(context.WithoutCancel(ctx), name, holder) }, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 // openStore resolves Config.Store. A SQLite database without data imports a legacy
