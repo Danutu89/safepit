@@ -289,7 +289,7 @@ dist/
   safepit-gateway@.service
 ```
 
-`SHA256SUMS` covers every other file in `dist/`. `base-rootfs-*.tar.gz` is the `base` template, `safepit-darwin-*` is the macOS CLI, and `safepit-linux-<arch>` is the Linux binary.
+`SHA256SUMS` covers every other file in `dist/`. `base-rootfs-*.tar.gz` is the `base` template (`make release AGENT_TEMPLATES=DIR` adds `coding-agent`, and `docker` if `DIR` has it), `safepit-darwin-*` is the macOS CLI, and `safepit-linux-<arch>` is the Linux binary.
 
 Host `dist/` over HTTPS and point `SAFEPIT_DOWNLOAD_URL` to it. Plain `http://` is refused except for loopback addresses (`127.0.0.1`, `localhost`, `[::1]`) used in tests, and `http://localhost:x@other.example` is rejected. Passwords in `https://user:password@host/…` are never printed.
 
@@ -512,6 +512,24 @@ sha512sum -c gvisor.tar.zstd.sha512 &&
 4. cgroup v2 with `cpu` and `memory` controllers.
 
 Place kernel and template files under the data directory of the service running the runtime: `/var/lib/safepit` for `safepit-server`, or `/var/lib/safepit-node` for `safepit-node`.
+
+### More templates
+
+A template that a release has is installed by one command on the server, or on each node, while it runs ([details](CLI.md#sp-template-pull)):
+
+```bash
+sudo sp template pull docker --data-dir /var/lib/safepit
+```
+
+Run it again after each upgrade: `selfhost.sh` only upgrades `base` and `coding-agent`. A template that no release has is built on a machine with Docker, copied here, and installed with its checksum:
+
+```bash
+make rootfs ARCH=amd64 TEMPLATE=desktop FORMAT=tar      # in a checkout of the server's version; add VERSION=0.2.0 for a release
+sudo sp template pull desktop --data-dir /var/lib/safepit \
+  --from desktop-rootfs-amd64.tar --sha256 "$(sha256sum desktop-rootfs-amd64.tar | cut -d ' ' -f 1)"
+```
+
+With Firecracker this needs `mkfs.ext4` (package `e2fsprogs`).
 
 ## Container image
 
