@@ -27,8 +27,9 @@ type Me struct {
 	// Limits is nil for a key without a policy. Its egress has no credentials.
 	Limits *KeyPolicy `json:"limits,omitempty"`
 	// Sandboxes counts the live ones that the key sees.
-	Sandboxes int    `json:"sandboxes"`
-	Version   string `json:"version"`
+	Sandboxes int      `json:"sandboxes"`
+	Version   string   `json:"version"`
+	Owner     *MeOwner `json:"owner,omitempty" doc:"What holds for all the keys of the owner"`
 }
 
 // BlockedHost is one item of GET /v1/sandboxes/{id}/egress/blocked, which

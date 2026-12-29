@@ -10,8 +10,9 @@ import (
 
 // HistoryStore can forget what nothing needs any more but the record itself.
 type HistoryStore interface {
-	// PruneHistory deletes the usage events from before the given time and
-	// the rows of the sandboxes destroyed before it. A row stays while a
+	// PruneHistory deletes the usage from before the given time, but for the
+	// hours that may still change, and the rows of the sandboxes destroyed
+	// before it. A row stays while a
 	// sandbox forked from it has one. It works in small steps, so that others
 	// get to the database in between, and returns what it deleted, also with
 	// an error.
@@ -19,7 +20,7 @@ type HistoryStore interface {
 }
 
 // Pruned counts the rows PruneHistory deleted.
-type Pruned struct{ Usage, Sandboxes int64 }
+type Pruned struct{ Usage, Sandboxes, Hours int64 }
 
 var (
 	_ HistoryStore = (*SQL)(nil)
@@ -33,6 +34,10 @@ const historyStep = 500
 // what is written later; the file of SQLite does not shrink.
 func (s *SQL) PruneHistory(ctx context.Context, before time.Time) (Pruned, error) {
 	var out Pruned
+	var err error
+	if out.Hours, err = s.pruneUsage(ctx, before, time.Now()); err != nil {
+		return out, err
+	}
 	// Usage events are read from the oldest, by id: there is no index on the
 	// time alone, and the rest of the table may be long.
 	for done := false; !done; {
@@ -102,7 +107,7 @@ func yield(ctx context.Context, took time.Duration) error {
 func (m *Memory) PruneHistory(ctx context.Context, before time.Time) (Pruned, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var out Pruned
+	out := Pruned{Hours: m.pruneUsage(before, time.Now())}
 	n := len(m.data.Usage)
 	m.data.Usage = slices.DeleteFunc(m.data.Usage, func(e UsageEvent) bool { return e.At.Before(before) })
 	out.Usage = int64(n - len(m.data.Usage))

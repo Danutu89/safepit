@@ -17,6 +17,9 @@ import (
 // checkClashes refuses credentials that a sandbox can't have together: only
 // one can be sent in a header of a host, and a variable has one placeholder.
 func checkClashes(creds []proto.Credential) error {
+	if err := checkAccountHosts(creds); err != nil {
+		return err
+	}
 	for i, c := range creds {
 		for _, o := range creds[:i] {
 			if strings.EqualFold(o.Header, c.Header) && egress.Overlap(o.Domain, c.Domain) {

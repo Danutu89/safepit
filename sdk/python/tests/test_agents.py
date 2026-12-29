@@ -16,7 +16,16 @@ import pytest
 
 import safepit
 from conftest import FakeHTTPServer, FakeResponse, RecordedRequest, json_response
-from safepit import ApiError, AsyncClient, Client, ConflictError, RateLimitError, SafepitError, verify_webhook
+from safepit import (
+    ApiError,
+    AsyncClient,
+    Client,
+    ConflictError,
+    ErrorLimit,
+    RateLimitError,
+    SafepitError,
+    verify_webhook,
+)
 
 KEY = "sp_test_key_123"
 AT = "2026-01-02T03:04:05Z"
@@ -92,6 +101,21 @@ def test_the_retry_after_header_wins(both: Both) -> None:
     with pytest.raises(RateLimitError) as caught:
         both.run(lambda client, wait: wait(client.list()), answer(body, 429, {"Retry-After": "80"}))
     assert (caught.value.retry_after, caught.value.code) == (80, "quota_exceeded")
+    assert caught.value.limit is None
+
+
+def test_errors_say_which_limit_was_met(both: Both) -> None:
+    def met(limit: object, inside: bool = False) -> Optional[ErrorLimit]:
+        fields = {"message" if inside else "error": "x", "limit": limit}
+        with pytest.raises(ApiError) as caught:
+            both.run(lambda client, wait: wait(client.list()), answer({"error": fields} if inside else fields, 403))
+        return caught.value.limit
+
+    limit = {"name": "max_vcpus_per_sandbox", "max": 2, "asked": 4}
+    assert met(limit) == met(limit, inside=True) == ErrorLimit("max_vcpus_per_sandbox", 2, 4, None)
+    assert met({"name": KEY, "max": 1}) == ErrorLimit("[redacted]", 1)
+    for odd in (7, {}, {"name": 7}, None):
+        assert met(odd) is None
 
 
 def test_idempotency_keys_go_with_every_change(both: Both) -> None:
@@ -185,6 +209,7 @@ def test_exec_history(both: Both) -> None:
         "oom_killed": True,
         "started_at": AT,
         "truncated": True,
+        "by": {"key_id": "key_1", "client": {"kind": "mcp", "name": "claude-code", "version": "2.1.0"}},
     }
     running = {"id": "ex_0", "cmd": ["a", "b"], "state": "running", "started_at": AT}
 
@@ -199,6 +224,8 @@ def test_exec_history(both: Both) -> None:
             None,
         )
         assert (second.cmd, second.state, second.exit_code) == (["a", "b"], "running", None)
+        named = safepit.ClientInfo(kind="mcp", name="claude-code", version="2.1.0")
+        assert (first.by, second.by) == (safepit.ExecBy(key_id="key_1", client=named), None)
         out = wait(sandbox.exec_output("ex_1"))
         assert (out.id, out.stdout, out.stderr) == ("ex_1", "o", "")
 
@@ -268,8 +295,8 @@ BODY = json.dumps(
 ).encode()
 
 
-def sign(at: int, key: bytes = RAW) -> str:
-    return "v1," + base64.b64encode(hmac.new(key, b"evt_1.%d." % at + BODY, hashlib.sha256).digest()).decode()
+def sign(at: int, key: bytes = RAW, body: bytes = BODY) -> str:
+    return "v1," + base64.b64encode(hmac.new(key, b"evt_1.%d." % at + body, hashlib.sha256).digest()).decode()
 
 
 def signed(signature: str, at: int) -> Dict[str, str]:
@@ -280,6 +307,19 @@ def test_verify_webhook() -> None:
     now = int(time.time())
     event = verify_webhook(BODY, signed(sign(now), now), SECRET)
     assert (event.type, event.sandbox_id, event.reason, event.parent_id) == ("sandbox.paused", "sb1", "idlé", "")
+    assert event.snapshot is None
+    snapshot = {
+        "id": "snap1",
+        "name": "ready",
+        "state": "error",
+        "error": "too large",
+        "created_at": AT,
+        "updated_at": AT,
+    }
+    about = {"id": "evt_1", "type": "snapshot.failed", "timestamp": AT, "data": {"snapshot": snapshot}}
+    body = json.dumps(about).encode()
+    failed = verify_webhook(body, signed(sign(now, body=body), now), SECRET).snapshot
+    assert failed is not None and (failed.id, failed.error) == ("snap1", "too large")
     verify_webhook(BODY.decode(), signed(sign(now), now), SECRET)
     # After a rotation there are two, and other versions may come.
     verify_webhook(BODY, signed(f"v1a,xx {sign(now, b'other')} {sign(now)}", now), SECRET)

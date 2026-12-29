@@ -76,7 +76,7 @@ func TestKeyCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !regexp.MustCompile(id + ` +alice +ci +` + plain[:12] + `… +\S+ +- +- +none\n`).MatchString(out) {
+	if !regexp.MustCompile(id + ` +alice +ci +` + plain[:12] + `… +\S+Z Go-http-client +\S+Z +- +- +none\n`).MatchString(out) {
 		t.Errorf("ls does not list the new key")
 	}
 	for _, secret := range []string{plain, store.HashKey(plain), a.APIKey, store.HashKey(a.APIKey)} {

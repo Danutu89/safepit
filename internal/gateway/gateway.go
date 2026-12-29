@@ -74,9 +74,18 @@ type Config struct {
 	// HistoryRetention is how long usage events and the rows of destroyed
 	// sandboxes are kept (0 = for ever). What is older is deleted.
 	HistoryRetention time.Duration
+	// EventRetention is how long the events of the admin API are kept (default
+	// 30 days).
+	EventRetention time.Duration
+	// LoginURL is the issuer (RFC 8414) that `sp login` gets API keys from, ""
+	// for none.
+	LoginURL string
 	// TunnelKeyCheck is how often an open TCP tunnel checks that its API key
 	// was not revoked (0 = 30s).
 	TunnelKeyCheck time.Duration
+	// OwnerCheck is how often the gateway looks for owners that were suspended
+	// or came back (0 = 2s).
+	OwnerCheck time.Duration
 	// RateLimit is the per-API-key request rate limit in req/s (0 = off).
 	// New refuses the values CheckRateLimit does.
 	RateLimit float64
@@ -112,10 +121,14 @@ type Server struct {
 	log   *slog.Logger
 	nodes *registry
 	mux   *http.ServeMux
+	admin *http.ServeMux // the admin API (admin.go)
 
 	previewSecret string
-	streamKey     string  // signs the links to desktops (desktop_stream.go)
-	viewers       viewers // who has one open
+	runKey        string   // for requests with run (run.go)
+	mcpClientKey  string   // signs what an MCP client says of itself (attribution.go)
+	touching      sync.Map // the keys whose last use is being noted
+	streamKey     string   // signs the links to desktops (desktop_stream.go)
+	viewers       viewers  // who has one open
 	limiter       *rateLimiter
 	rateStore     store.RateLimitStore // shared fixed-window limiter (HA + SQL store)
 	rateWindow    int64                // length of its window, in seconds
@@ -140,6 +153,9 @@ type Server struct {
 
 	pruningHistory  atomic.Bool
 	historyPrunedAt time.Time // only for the reaper
+	eventState                // events.go
+	pruningEvents   atomic.Bool
+	eventsPrunedAt  time.Time // only for the reaper
 
 	// HA (cluster.go)
 	ha            bool
@@ -177,11 +193,24 @@ type Server struct {
 	// Comparing what nodes hold with the records (lost.go).
 	heldMu      sync.Mutex
 	heldChecks  map[string]bool            // nodes being checked
+	runChecks   sync.Map                   // node id -> when checkRuns last did its work
 	heldUnknown map[string]map[string]bool // sandboxes without a record already logged, by node
 
 	// The wakes ahead under way on this replica (wake.go), by node, sandbox
 	// and kind: clients that ask many times at once get one.
 	waking sync.Map
+
+	// Suspended owners (suspension.go): what to cut, and the nodes being told.
+	conns     openConns
+	ownerKick chan struct{}
+	settling  sync.Map
+	// rolling: the nodes that are getting new values of secrets, "" for
+	// matchLoop.
+	rolling sync.Map
+
+	// What each node last said that its hibernated sandboxes take (nodes.go).
+	storedMu sync.Mutex
+	stored   map[string]storedNote
 
 	llms llmsPage
 
@@ -214,6 +243,12 @@ func New(cfg Config) (*Server, error) {
 	if cfg.TunnelKeyCheck <= 0 {
 		cfg.TunnelKeyCheck = 30 * time.Second
 	}
+	if cfg.OwnerCheck <= 0 {
+		cfg.OwnerCheck = ownerCheck
+	}
+	if cfg.EventRetention <= 0 {
+		cfg.EventRetention = defaultEventRetention
+	}
 	if cfg.ReaperInterval == 0 {
 		cfg.ReaperInterval = 30 * time.Second
 	}
@@ -228,6 +263,7 @@ func New(cfg Config) (*Server, error) {
 		log:           cfg.Logger,
 		nodes:         newRegistry(),
 		mux:           http.NewServeMux(),
+		admin:         http.NewServeMux(),
 		previewSecret: secret,
 		stop:          make(chan struct{}),
 		routesKnown:   map[string]bool{},
@@ -237,6 +273,9 @@ func New(cfg Config) (*Server, error) {
 		pendingPlain:  map[string]pendingPlainToken{},
 		heldChecks:    map[string]bool{},
 		heldUnknown:   map[string]map[string]bool{},
+		eventState:    eventState{missed: map[string]map[string]missedState{}},
+		ownerKick:     make(chan struct{}, 1),
+		stored:        map[string]storedNote{},
 	}
 	if cfg.PolicyKey == "" {
 		cfg.PolicyKey = randomToken("")
@@ -244,6 +283,8 @@ func New(cfg Config) (*Server, error) {
 	s.authKey = derivedKey(cfg.PolicyKey, authKeyLabel)
 	s.policyKey, s.secretKey = derivedKey(cfg.PolicyKey, policyKeyLabel), derivedKey(cfg.PolicyKey, secretKeyLabel)
 	s.streamKey = derivedKey(s.previewSecret, streamKeyLabel)
+	s.runKey = derivedKey(cfg.PolicyKey, runKeyLabel)
+	s.mcpClientKey = derivedKey(s.previewSecret, mcpClientKeyLabel)
 	s.webhookKey = derivedKey(cfg.PolicyKey, webhookKeyLabel)
 	s.hookKick, s.hookClient = make(chan struct{}, 1), newWebhookClient(cfg.WebhooksAnywhere)
 	s.nodeTokenTTL = cfg.NodeTokenTTL
@@ -281,10 +322,14 @@ func New(cfg Config) (*Server, error) {
 	s.routes()
 	go s.nodeSyncLoop()
 	if cfg.Store != nil {
-		s.wg.Add(1)
+		s.wg.Add(2)
 		go func() {
 			defer s.wg.Done()
 			s.webhookLoop()
+		}()
+		go func() {
+			defer s.wg.Done()
+			s.ownerLoop()
 		}()
 	}
 	if s.ha {
@@ -308,7 +353,7 @@ func (s *Server) Close() {
 		if s.ha {
 			s.stopCluster()
 		} else {
-			s.wg.Wait() // webhookLoop, which baseCancel ends
+			s.wg.Wait() // webhookLoop and ownerLoop, which baseCancel ends
 		}
 		s.nodes.closeAll()
 	})
@@ -320,7 +365,9 @@ func (s *Server) routes() {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": version.Version})
 	})
 
-	m.HandleFunc("GET /llms.txt", s.handleLLMs) // like /healthz, without a key
+	// Like /healthz, without a key.
+	m.HandleFunc("GET /llms.txt", s.handleLLMs)
+	m.HandleFunc("GET /.well-known/safepit", s.handleDiscovery)
 
 	// Node-facing (authenticated by join token / node token).
 	m.HandleFunc("POST /internal/v1/nodes/register", s.handleRegister)
@@ -361,6 +408,8 @@ func (s *Server) routes() {
 	m.Handle("POST /v1/sandboxes/{id}/desktop/stream", s.authed(s.handleDesktopStream))
 	m.Handle("DELETE /v1/sandboxes/{id}/desktop/stream", s.authed(s.handleRevokeStream))
 	m.Handle("GET /v1/secrets", s.authed(s.handleListSecrets))
+	m.Handle("PUT /v1/sandboxes/{id}/agent-auth", s.authed(s.handleSetAgentAuth)) // agent_accounts.go
+	m.Handle("GET /v1/agent-accounts", s.authed(s.handleListAgentAccounts))
 	m.Handle("GET /v1/auth-profiles", s.authed(s.handleListAuthProfiles))
 	m.Handle("PUT /v1/auth-profiles/{agent}", s.authed(s.handlePutAuthProfile))
 	m.Handle("DELETE /v1/auth-profiles/{agent}", s.authed(s.handleDeleteAuthProfile))
@@ -368,6 +417,7 @@ func (s *Server) routes() {
 	m.Handle("POST /v1/auth-profiles/{agent}/commit", s.authed(s.handleAuthCommit))
 
 	s.webhookRoutes()
+	s.adminRoutes()
 	s.discoverRoutes()
 
 	// Guest passthrough: the public path mirrors the guest-agent's.
@@ -448,12 +498,21 @@ func (s *Server) CreateAPIKey(ctx context.Context, ownerID, name string) (string
 
 // authed lets in requests with an API key. A token bound to one sandbox opens
 // only the routes made with authedFor.
-func (s *Server) authed(h http.HandlerFunc) http.Handler { return s.authedFor(false, h) }
+func (s *Server) authed(h http.HandlerFunc) http.Handler {
+	return s.authedFor(false, func(w http.ResponseWriter, r *http.Request) {
+		s.used(r)
+		h(w, r)
+	})
+}
 
 // authedFor is authed; with bound, also for the tokens of one sandbox. The
-// handler has to go through mayUse.
+// handler has to go through mayUse, and to call used.
 func (s *Server) authedFor(bound bool, h http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if callerOf(r).admin != "" { // AdminHandler let it in
+			h(w, r)
+			return
+		}
 		key := requestKey(r)
 		if key == "" {
 			s.writeErr(w, r, &apiError{code: http.StatusUnauthorized, msg: "missing API key"})
@@ -496,8 +555,13 @@ func (s *Server) authedFor(bound bool, h http.HandlerFunc) http.Handler {
 			s.writeErr(w, r, &apiError{code: http.StatusForbidden, msg: "the policy of this API key can't be read; whoever runs the server has to set it again"})
 			return
 		}
+		c.client = clientOf(r.UserAgent())
 		if c.sandboxID != "" && !bound {
 			s.writeErr(w, r, &apiError{code: http.StatusForbidden, msg: "this token works only on the MCP endpoint of its sandbox"})
+			return
+		}
+		if sus := c.suspension(); sus != nil && r.Pattern != "GET /v1/me" {
+			s.writeErr(w, r, suspendedErr(sus))
 			return
 		}
 		h(w, r.WithContext(context.WithValue(r.Context(), callerKey, c)))
@@ -611,7 +675,7 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, toProto(sb))
+	writeJSON(w, http.StatusCreated, callerOf(r).show(sb))
 }
 
 func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
@@ -635,7 +699,7 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]proto.Sandbox, 0, len(list))
 	for _, sb := range list {
-		out = append(out, toProto(sb))
+		out = append(out, callerOf(r).show(sb))
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -644,18 +708,25 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
 	sb, nc, err := s.loadSandbox(r)
 	if err != nil {
 		if ae, ok := err.(*apiError); ok && sb.ID != "" && (ae.code == http.StatusServiceUnavailable || sb.State == proto.StateLost) {
-			writeJSON(w, http.StatusOK, toProto(sb)) // stale but useful, or lost
+			out := callerOf(r).show(sb) // stale but useful, or lost
+			out.Usage = s.usageOfSandbox(r.Context(), sb)
+			writeJSON(w, http.StatusOK, out)
 			return
 		}
 		s.writeErr(w, r, err)
 		return
 	}
 	var ns proto.NodeSandbox
-	if err := nc.do(r.Context(), http.MethodGet, "/internal/v1/sandboxes/"+sb.ID, nil, &ns); err == nil && ns.State != sb.State {
-		sb.State = ns.State // the node auto-pauses / hibernates on its own
-		s.cfg.Store.UpdateSandbox(r.Context(), sb)
+	if err := nc.do(r.Context(), http.MethodGet, "/internal/v1/sandboxes/"+sb.ID, nil, &ns); err == nil {
+		if ns.State != sb.State {
+			sb.State = ns.State // the node auto-pauses / hibernates on its own
+			s.cfg.Store.UpdateSandbox(r.Context(), sb)
+		}
+		s.noteSize(r.Context(), &sb, ns.Size)
 	}
-	writeJSON(w, http.StatusOK, withNode(sb, ns))
+	out := withNode(callerOf(r), sb, ns)
+	out.Usage = s.usageOfSandbox(r.Context(), sb)
+	writeJSON(w, http.StatusOK, out)
 }
 
 // handleRebuild starts a rebuild on the sandbox's node, which goes on without
@@ -673,6 +744,14 @@ func (s *Server) handleRebuild(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
+	if err := refuseWhileRun(sb); err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	if _, err := s.fits(r.Context(), callerOf(r), sb, nc, true); err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
 	var ns proto.NodeSandbox
 	err = nc.do(r.Context(), http.MethodPost, "/internal/v1/sandboxes/"+sb.ID+"/rebuild", req, &ns)
 	if err = olderNode(err, nc, "rebuild"); err != nil {
@@ -680,7 +759,7 @@ func (s *Server) handleRebuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.usage(r.Context(), sb, "rebuild")
-	writeJSON(w, http.StatusAccepted, withNode(sb, ns))
+	writeJSON(w, http.StatusAccepted, withNode(callerOf(r), sb, ns))
 }
 
 func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
@@ -705,7 +784,7 @@ func (s *Server) lifecycle(op string) http.HandlerFunc {
 		}
 		sb.State = ns.State
 		s.recordState(r.Context(), sb, sb, op)
-		out := toProto(sb)
+		out := callerOf(r).show(sb)
 		out.PauseReason = ns.PauseReason
 		writeJSON(w, http.StatusOK, out)
 	}
@@ -740,7 +819,7 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, toProto(child))
+	writeJSON(w, http.StatusCreated, callerOf(r).show(child))
 }
 
 func (s *Server) handlePreviewURL(w http.ResponseWriter, r *http.Request) {
@@ -807,6 +886,11 @@ func (s *Server) guest(guestPath string) http.HandlerFunc {
 		if guestPath == "/v1/exec" {
 			s.usage(r.Context(), sb, "exec")
 		}
+		if r.Method == http.MethodGet { // an exec isn't cut: that would kill the command
+			var done func()
+			r, done = s.cuttable(r, sb.OwnerID)
+			defer done()
+		}
 		s.proxyToNode(w, r, nc, "/internal/v1/sandboxes/"+sb.ID+"/guest"+guestPath, nil)
 	}
 }
@@ -846,7 +930,7 @@ func (s *Server) proxyEdited(w http.ResponseWriter, r *http.Request, nc *nodeCon
 			pr.Out.URL = &url.URL{Scheme: base.Scheme, Host: base.Host, Path: path, RawQuery: pr.In.URL.RawQuery}
 			pr.Out.Header.Del("Authorization")
 			pr.Out.Header.Del("X-API-Key")
-			pr.Out.Header.Set(proto.HeaderNodeToken, nc.getToken())
+			nc.sign(pr.Out)
 			for k, vs := range extra {
 				pr.Out.Header[k] = vs
 			}
@@ -881,11 +965,11 @@ func (s *Server) proxyEdited(w http.ResponseWriter, r *http.Request, nc *nodeCon
 }
 
 // guestClient reaches a sandbox's guest-agent through its node (used by MCP).
-func (s *Server) guestClient(nc *nodeConn, id string) *guest.Client {
+func (s *Server) guestClient(ctx context.Context, nc *nodeConn, id string) *guest.Client {
 	return &guest.Client{
 		Base:   nc.base + "/internal/v1/sandboxes/" + id + "/guest",
 		HTTP:   nc.client,
-		Header: http.Header{proto.HeaderNodeToken: {nc.getToken()}},
+		Header: nc.headers(ctx),
 	}
 }
 
@@ -949,6 +1033,14 @@ func (s *Server) servePreview(w http.ResponseWriter, r *http.Request, id string,
 	if !s.previewGate(w, r, sb, port) {
 		return
 	}
+	if err := ownerAsleep(sb); err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	s.returned(r.Context(), nc, sb)
+	s.current(r.Context(), nc, sb)
+	r, done := s.cuttable(r, sb.OwnerID)
+	defer done()
 	if sb.PreviewAuth == "token" {
 		r = withoutPreviewAuth(r)
 	}
@@ -974,7 +1066,8 @@ type apiError struct {
 	msg        string
 	retryAfter int    // Retry-After in seconds, sent when positive
 	kind       string // the code in the body, "" = that of the status
-	retry      bool   // sending it again may work; for 429, 502 and 503 it is known
+	limit      *proto.ErrorLimit
+	retry      bool // sending it again may work; for 429, 502 and 503 it is known
 }
 
 func (e *apiError) Error() string { return e.msg }
@@ -1016,7 +1109,7 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 	code, err := s.errorAnswer(r, err)
 	d := proto.ErrorDetail{Message: err.Error()}
 	if ae != nil {
-		d.Code, d.Retryable = ae.kind, ae.retry
+		d.Code, d.Retryable, d.Limit = ae.kind, ae.retry, ae.limit
 	}
 	if errors.Is(err, store.ErrQuotaExceeded) {
 		d.Code = proto.CodeQuotaExceeded
@@ -1076,9 +1169,24 @@ func bodyTooLarge(err error) error {
 	return nil
 }
 
+// show is sb as c gets it.
+func (c caller) show(sb store.Sandbox) proto.Sandbox {
+	out := toProto(sb)
+	if c.policy == nil {
+		out.KeyID, out.ParentID, out.Snapshot = sb.APIKeyID, sb.ParentID, sb.FromSnapshot
+	}
+	return out
+}
+
 func toProto(sb store.Sandbox) proto.Sandbox {
+	var size *proto.Size
+	if sb.VCPUs != 0 {
+		size = &proto.Size{VCPUs: sb.VCPUs, MemoryMiB: sb.MemoryMiB, DiskMiB: sb.DiskMiB}
+	}
 	return proto.Sandbox{
+		Size:        size,
 		ID:          sb.ID,
+		Name:        sb.Name,
 		Template:    sb.TemplateID,
 		NodeID:      sb.NodeID,
 		Runtime:     sb.Runtime,
@@ -1090,7 +1198,10 @@ func toProto(sb store.Sandbox) proto.Sandbox {
 		PreviewAuth: sb.PreviewAuth,
 		Metadata:    sb.Metadata,
 		AgentAuth:   authAgents(sb),
-		IdleLimits:  idleLimits(sb),
+
+		AgentAccounts: accountsOf(sb),
+		IdleLimits:    idleLimits(sb),
+		Run:           runOf(sb),
 	}
 }
 

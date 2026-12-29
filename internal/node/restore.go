@@ -24,8 +24,14 @@ func (n *Node) RestoreInPlace(ctx context.Context, id, snap string) (*proto.Node
 	if st == proto.StateError { // see stuck
 		return nil, publicError("sandbox is " + st)
 	}
+	if !e.suspendedAt.IsZero() {
+		return nil, errSuspended
+	}
 	if len(e.auth) > 0 {
 		return nil, errSaveWithAuth
+	}
+	if err := n.refuseWhileRun(ctx, e); err != nil {
+		return nil, err
 	}
 	m, err := n.named(ctx, snap)
 	if err != nil {
@@ -98,6 +104,7 @@ func restoreFits(spec runtime.Spec, m *snapshot.Manifest) error {
 func (n *Node) stageFrom(ctx context.Context, e *entry, m *snapshot.Manifest) (*entry, error) {
 	next := n.newEntry(otherVM(e.id, e.vm()), e.policy)
 	next.proxy = e.proxy // its CA, credentials and counters go on
+	next.meter = nil     // e counts them
 	if err := n.startProxy(next); err != nil {
 		return nil, err
 	}

@@ -55,7 +55,7 @@ func (s *Server) handlePTY(w http.ResponseWriter, r *http.Request) {
 	}
 	s.usage(r.Context(), sb, "exec")
 	guest, err := ptywire.Dial(r.Context(), nc.upgradeTransport(), nc.base+"/internal/v1/sandboxes/"+sb.ID+"/guest/v1/pty",
-		http.Header{proto.HeaderNodeToken: {nc.getToken()}}, ptywire.Protocol)
+		nc.headers(r.Context()), ptywire.Protocol)
 	if err != nil {
 		s.writeErr(w, r, guestDialErr(nc, err, "this sandbox has no terminals: its template was built with an older guest-agent"))
 		return
@@ -66,6 +66,10 @@ func (s *Server) handlePTY(w http.ResponseWriter, r *http.Request) {
 		return // answered
 	}
 	defer c.Close(ws.CloseNormal, "")
+	defer s.conns.add(sb.OwnerID, func() {
+		c.Close(ws.ClosePolicy, "the owner was suspended")
+		guest.Close()
+	})()
 	go c.KeepAlive(ptyPing)
 	go func() {
 		// Whatever ends the client's side ends the command.

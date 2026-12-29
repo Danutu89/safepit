@@ -97,17 +97,17 @@ func (b *badStore) GetTemplate(ctx context.Context, id string) (store.Template, 
 func (b *badStore) GetSandbox(ctx context.Context, id string) (store.Sandbox, error) {
 	return badDo(b, "GetSandbox", func() (store.Sandbox, error) { return b.Memory.GetSandbox(ctx, id) })
 }
-func (b *badStore) UpdateSandbox(ctx context.Context, sb store.Sandbox) error {
-	return cmpErr(b.hit("UpdateSandbox"), func() error { return b.Memory.UpdateSandbox(ctx, sb) })
+func (b *badStore) UpdateSandbox(ctx context.Context, sb store.Sandbox, evs ...store.Event) error {
+	return cmpErr(b.hit("UpdateSandbox"), func() error { return b.Memory.UpdateSandbox(ctx, sb, evs...) })
 }
-func (b *badStore) DeleteSandbox(ctx context.Context, id string) error {
-	return cmpErr(b.hit("DeleteSandbox"), func() error { return b.Memory.DeleteSandbox(ctx, id) })
+func (b *badStore) DeleteSandbox(ctx context.Context, id string, evs ...store.Event) error {
+	return cmpErr(b.hit("DeleteSandbox"), func() error { return b.Memory.DeleteSandbox(ctx, id, evs...) })
 }
 func (b *badStore) CreateSandboxWithQuota(ctx context.Context, sb store.Sandbox, q store.Quota) error {
 	return cmpErr(b.hit("CreateSandbox"), func() error { return b.Memory.CreateSandboxWithQuota(ctx, sb, q) })
 }
-func (b *badStore) SetSandboxEgress(ctx context.Context, id, policy string) error {
-	return cmpErr(b.hit("SetSandboxEgress"), func() error { return b.Memory.SetSandboxEgress(ctx, id, policy) })
+func (b *badStore) SetSandboxEgress(ctx context.Context, id, policy string, uses ...store.SecretUse) error {
+	return cmpErr(b.hit("SetSandboxEgress"), func() error { return b.Memory.SetSandboxEgress(ctx, id, policy, uses...) })
 }
 func (b *badStore) RevokeDesktopLinks(ctx context.Context, id string) error {
 	return cmpErr(b.hit("RevokeDesktopLinks"), func() error { return b.Memory.RevokeDesktopLinks(ctx, id) })
@@ -115,20 +115,20 @@ func (b *badStore) RevokeDesktopLinks(ctx context.Context, id string) error {
 func (b *badStore) CreateSnapshot(ctx context.Context, sn store.Snapshot, limit int) error {
 	return cmpErr(b.hit("CreateSnapshot"), func() error { return b.Memory.CreateSnapshot(ctx, sn, limit) })
 }
-func (b *badStore) FinishSnapshot(ctx context.Context, sn store.Snapshot) error {
-	return cmpErr(b.hit("FinishSnapshot"), func() error { return b.Memory.FinishSnapshot(ctx, sn) })
+func (b *badStore) FinishSnapshot(ctx context.Context, sn store.Snapshot, evs ...func(store.Snapshot) store.Event) error {
+	return cmpErr(b.hit("FinishSnapshot"), func() error { return b.Memory.FinishSnapshot(ctx, sn, evs...) })
 }
-func (b *badStore) DeleteSnapshot(ctx context.Context, id string) error {
-	return cmpErr(b.hit("DeleteSnapshot"), func() error { return b.Memory.DeleteSnapshot(ctx, id) })
+func (b *badStore) DeleteSnapshot(ctx context.Context, id string, evs ...store.Event) error {
+	return cmpErr(b.hit("DeleteSnapshot"), func() error { return b.Memory.DeleteSnapshot(ctx, id, evs...) })
 }
 func (b *badStore) ListSnapshots(ctx context.Context, owner string) ([]store.Snapshot, error) {
 	return badDo(b, "ListSnapshots", func() ([]store.Snapshot, error) { return b.Memory.ListSnapshots(ctx, owner) })
 }
-func (b *badStore) CreateAccessRequest(ctx context.Context, ar store.AccessRequest, limit int) (store.AccessRequest, bool, error) {
+func (b *badStore) CreateAccessRequest(ctx context.Context, ar store.AccessRequest, limit int, evs ...store.Event) (store.AccessRequest, bool, error) {
 	if err := b.hit("CreateAccessRequest"); err != nil {
 		return store.AccessRequest{}, false, err
 	}
-	return b.Memory.CreateAccessRequest(ctx, ar, limit)
+	return b.Memory.CreateAccessRequest(ctx, ar, limit, evs...)
 }
 func (b *badStore) GetAccessRequest(ctx context.Context, id string) (store.AccessRequest, error) {
 	return badDo(b, "GetAccessRequest", func() (store.AccessRequest, error) { return b.Memory.GetAccessRequest(ctx, id) })
@@ -136,8 +136,8 @@ func (b *badStore) GetAccessRequest(ctx context.Context, id string) (store.Acces
 func (b *badStore) ListAccessRequests(ctx context.Context, q store.AccessRequestQuery) ([]store.AccessRequest, error) {
 	return badDo(b, "ListAccessRequests", func() ([]store.AccessRequest, error) { return b.Memory.ListAccessRequests(ctx, q) })
 }
-func (b *badStore) DecideAccessRequest(ctx context.Context, id, state string, at time.Time) error {
-	return cmpErr(b.hit("DecideAccessRequest"), func() error { return b.Memory.DecideAccessRequest(ctx, id, state, at) })
+func (b *badStore) DecideAccessRequest(ctx context.Context, id, state string, at time.Time, evs ...store.Event) error {
+	return cmpErr(b.hit("DecideAccessRequest"), func() error { return b.Memory.DecideAccessRequest(ctx, id, state, at, evs...) })
 }
 func (b *badStore) AcquireLease(ctx context.Context, name, holder string, ttl time.Duration, now time.Time) (bool, error) {
 	return badDo(b, "AcquireLease", func() (bool, error) { return b.Memory.AcquireLease(ctx, name, holder, ttl, now) })

@@ -372,13 +372,8 @@ func testFailoverAndReaper(t *testing.T, opts haOpts) {
 // have stopped A, which closes its own handle.
 func expireSandbox(t *testing.T, env *haEnv, id string) {
 	t.Helper()
-	sb, err := env.b.Store.GetSandbox(context.Background(), id)
-	if err != nil {
-		t.Fatal(err)
-	}
 	past := time.Now().UTC().Add(-time.Second)
-	sb.ExpiresAt = &past
-	if err := env.b.Store.UpdateSandbox(context.Background(), sb); err != nil {
+	if err := env.b.Store.SetSandboxExpiry(context.Background(), id, &past); err != nil {
 		t.Fatal(err)
 	}
 }

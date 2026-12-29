@@ -9,7 +9,17 @@ from typing import Any, Callable, List
 
 import pytest
 
-from safepit import ConflictError, EgressInfo, NotFoundError, SafepitError
+from safepit import (
+    ConflictError,
+    EgressInfo,
+    NotFoundError,
+    OwnerInfo,
+    RunCommand,
+    SafepitError,
+    SandboxAccount,
+    SandboxRun,
+    SandboxUsage,
+)
 from test_agents import SANDBOX, Both, answer, both  # noqa: F401  (both is a fixture)
 
 AT = "2026-01-02T03:04:05Z"
@@ -82,6 +92,7 @@ def test_me_with_and_without_limits(both: Both) -> None:  # noqa: F811
             "limits": {
                 "egress": {"allow_domains": ["pypi.org"], "block_private": True},
                 "secrets": ["GITHUB"],
+                "agent_accounts": ["claude=work"],
                 "max_concurrent": 3,
                 "idle_pause_sec": 60,
                 "idle_delete_sec": 600,
@@ -91,6 +102,7 @@ def test_me_with_and_without_limits(both: Both) -> None:  # noqa: F811
     ).limits
     assert limits.egress == EgressInfo(["pypi.org"], [], True, [], False)
     assert limits.secrets == ["GITHUB"]
+    assert limits.agent_accounts == ["claude=work"]
     assert (limits.max_concurrent, limits.idle_pause_sec, limits.idle_delete_sec, limits.max_ttl_sec) == (
         3,
         60,
@@ -103,6 +115,28 @@ def test_me_with_and_without_limits(both: Both) -> None:  # noqa: F811
         me([])
     with pytest.raises(SafepitError, match="missing key_id"):
         me({"ok": True})
+
+
+def test_agent_accounts_and_the_ones_of_a_sandbox(both: Both) -> None:  # noqa: F811
+    rows = [
+        {"agent": "claude", "name": "work", "default": True, "expires_at": AT, "updated_at": AT},
+        {"agent": "codex", "name": "me", "default": False, "updated_at": AT},
+    ]
+    got = both.run(lambda client, wait: wait(client.agent_accounts()), answer(rows))
+    assert [(a.agent, a.name, a.default, a.expires_at is None) for a in got] == [
+        ("claude", "work", True, False),
+        ("codex", "me", False, True),
+    ]
+    assert paths(both) == ["GET /v1/agent-accounts"]
+    with pytest.raises(SafepitError, match="unexpected agent account list"):
+        both.run(lambda client, wait: wait(client.agent_accounts()), answer({}))
+
+    after = {**SANDBOX, "agent_accounts": [{"agent": "claude", "account": "work"}]}
+    sandbox = on_sandbox(both, lambda sb: sb.set_agent_auth(["claude"]), answer(after))
+    assert sandbox.agent_accounts == [SandboxAccount("claude", "work")]
+    assert paths(both) == ["PUT /v1/sandboxes/sb1/agent-auth"]
+    assert json.loads(both.server.requests[0].body) == {"agent_auth": ["claude"]}
+    assert on_sandbox(both, lambda sb: sb.set_agent_auth([]), answer(SANDBOX)).agent_accounts == []
 
 
 def test_a_command_that_outlives_wait_ms_is_not_a_failure(both: Both) -> None:  # noqa: F811
@@ -186,3 +220,79 @@ def test_access_requests_are_listed_approved_and_denied(both: Both) -> None:  # 
         both.run(lambda client, wait: wait(client.access_requests.deny("ar1")), answer({"error": "no"}, 404))
     with pytest.raises(ConflictError):
         both.run(lambda client, wait: wait(client.access_requests.approve("ar1")), answer({"error": "no"}, 409))
+
+
+def test_the_owner_of_a_key(both: Both) -> None:  # noqa: F811
+    def owner(value: object) -> Any:
+        key = {"owner_id": "o1", "key_id": "k1", "key_name": "agent", "sandboxes": 2, "version": "1.2.3"}
+        return both.run(lambda client, wait: wait(client.me()), answer({**key, "owner": value})).owner
+
+    assert owner(None) is None
+    assert owner({"limits": {}}) == OwnerInfo(None, None, None, None, None, "", "", None, None, None, None, "")
+    got = owner(
+        {
+            "limits": {"max_sandboxes": 0, "max_storage_mib": -1},
+            "default": {"snapshot": "snap1"},
+            "in_use": {"sandboxes": 2, "snapshot_bytes": 10, "asleep_bytes": 0},
+            "suspended": {"reason": "Contact support.", "since": "2027-01-10T09:00:00Z"},
+        }
+    )
+    assert (got.max_sandboxes, got.max_vcpus_per_sandbox, got.max_storage_mib) == (0, None, -1)
+    assert (got.default_template, got.default_snapshot) == ("", "snap1")
+    assert (got.sandboxes, got.snapshot_bytes, got.asleep_bytes) == (2, 10, 0)
+    assert got.suspended_since == datetime(2027, 1, 10, 9, tzinfo=timezone.utc)
+    assert got.suspended_reason == "Contact support."
+
+
+def test_what_a_sandbox_was_made_with(both: Both) -> None:  # noqa: F811
+    def info(**fields: object) -> Any:
+        at = "2027-01-10T09:00:00Z"
+        body = {"id": "sb1", "state": "running", "created_at": at, "updated_at": at, **fields}
+        return both.run(lambda client, wait: wait(client.get("sb1")), answer(body)).info
+
+    def made(**fields: str) -> Any:
+        got = info(**fields)
+        return got.key_id, got.parent_id, got.snapshot
+
+    assert made() == ("", "", "")
+    assert made(key_id="k1", parent_id="sb0", snapshot="snap1") == ("k1", "sb0", "snap1")
+    assert info().usage is None
+    usage = info(usage={"active_ms": 1500, "egress_bytes_in": 10, "egress_bytes_out": 20, "as_of": AT}).usage
+    assert usage == SandboxUsage(1500, 10, 20, WHEN)
+
+
+def test_a_sandbox_for_one_command(both: Both) -> None:  # noqa: F811
+    def create(run: RunCommand, *answers: Any) -> Any:
+        return both.run(lambda client, wait: wait(client.create(run=run)), *answers)
+
+    running = {"state": "running", "pid": 7, "started_at": AT, "on_exit": {"delete_after_sec": 0}}
+    command = RunCommand(
+        ["job", "-v"], cwd="/w", user="dev", env={"A": "1"}, stdin="in-secret", timeout_ms=5, delete_after_sec=0
+    )
+    assert "in-secret" not in repr(command)
+    sandbox = create(command, answer({**SANDBOX, "run": running}))
+    assert sandbox.run == SandboxRun("running", 7, WHEN, delete_after_sec=0)
+    assert json.loads(both.server.requests[0].body) == {
+        "run": {
+            "cmd": ["job", "-v"],
+            "cwd": "/w",
+            "user": "dev",
+            "env": {"A": "1"},
+            "stdin": "in-secret",
+            "timeout_ms": 5,
+            "on_exit": {"delete_after_sec": 0},
+        }
+    }
+
+    exited = {"state": "exited", "pid": 7, "started_at": AT, "exited_at": AT, "exit_code": 0, "oom_killed": True}
+    sandbox = create(RunCommand("job"), answer({**SANDBOX, "run": exited}))
+    assert sandbox.run == SandboxRun("exited", 7, WHEN, exited_at=WHEN, exit_code=0, oom_killed=True)
+    assert json.loads(both.server.requests[0].body) == {"run": {"shell": "job"}}
+
+    with pytest.raises(SafepitError, match="no such file"):
+        create(RunCommand(["nope"]), answer({"error": "run: no such file", "code": "run_failed"}, 422))
+
+    # A server from before it makes a sandbox that does nothing.
+    with pytest.raises(SafepitError, match="too old for run"):
+        create(RunCommand("job"), answer(SANDBOX), answer({}))
+    assert paths(both) == ["POST /v1/sandboxes", "DELETE /v1/sandboxes/sb1"]

@@ -149,7 +149,7 @@ func (s *Server) desktopTool(r *http.Request, sb store.Sandbox, nc *nodeConn, na
 		}
 	}
 	a.Action = desktopActions[name]
-	ctx, gc := r.Context(), s.guestClient(nc, sb.ID)
+	ctx, gc := r.Context(), s.guestClient(r.Context(), nc, sb.ID)
 	var img []byte
 	var at proto.Point
 	do := func() (err error) {

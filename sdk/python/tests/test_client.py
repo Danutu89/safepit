@@ -52,6 +52,7 @@ def test_env_configuration_and_key_redaction(fake_server: FakeHTTPServer, monkey
     client = Client()
     assert client.list() == []
     assert fake_server.requests[0].headers["authorization"] == f"Bearer {KEY}"
+    assert fake_server.requests[0].headers["user-agent"] == "safepit-sdk-py/0.0.0"
     assert KEY not in repr(client)
     assert KEY not in str(client)
     assert KEY not in repr(vars(client))

@@ -158,9 +158,11 @@ Redirects are followed only on the same origin so the API key is never sent else
 | Create a sandbox | `client.create(options)` | `client.create(...)` |
 | Get / list sandboxes | `client.get(id)`, `client.list({ metadata })` | `client.get(sandbox_id)`, `client.list(metadata=...)` |
 | List usable secrets | `client.listSecrets()` | `client.list_secrets()` |
+| List usable [agent accounts](API.md#agent-accounts), change those of a sandbox | `client.agentAccounts()`, `sandbox.setAgentAuth(list)` | `client.agent_accounts()`, `sandbox.set_agent_auth(list)` |
 | [Templates, and what the API key may do](#templates-limits-and-access) | `client.templates()`, `client.me()` | The same |
 | [Tools for a model](#tools-for-a-model) | `sandbox.tools()` | `sandbox.tools()` |
 | Run a command | `sandbox.exec(cmd, options)` | `sandbox.exec(cmd, ...)` |
+| [Make a sandbox for one command](#a-sandbox-for-one-command) | `client.create({ run })`, `sandbox.run` | `client.create(run=RunCommand(...))`, `sandbox.run` |
 | Stream a command | `sandbox.execStream(cmd, options)` | `sandbox.exec_stream(cmd, ...)` |
 | Background processes | `sandbox.listProcesses()`, `sandbox.killProcess(pid)` | `sandbox.list_processes()`, `sandbox.kill_process(pid)` |
 | Status / pause / resume / fork | `sandbox.status()`, `sandbox.pause()`, `sandbox.resume()`, `sandbox.fork(options)` | `sandbox.status()`, `sandbox.pause()`, `sandbox.resume()`, `sandbox.fork(metadata=...)` |
@@ -168,6 +170,7 @@ Redirects are followed only on the same origin so the API key is never sent else
 | Save / restore a snapshot | `sandbox.saveSnapshot(name, options)`, `sandbox.restore(snapshot)` | `sandbox.save_snapshot(name, root_only=...)`, `sandbox.restore(snapshot)` |
 | Snapshots | `client.snapshots.list`, `get`, `files`, `delete`, `importImage`, `waitReady` | `client.snapshots.list`, `get`, `files`, `delete`, `import_image`, `wait_ready` |
 | Wake before the first call | `sandbox.wake()` | `sandbox.wake()` |
+| Change the name, or when it is deleted | `sandbox.update({ name, timeoutSec })` | `sandbox.update(name=..., timeout_sec=...)` |
 | [Change the size](#change-the-size) | `sandbox.resize(options)` | `sandbox.resize(...)` |
 | Keep awake while nothing runs | `sandbox.putLease(id, ttlSec)`, `sandbox.deleteLease(id)` | `sandbox.put_lease(id, ttl_sec)`, `sandbox.delete_lease(id)` |
 | What ran, and what it printed | `sandbox.history()`, `sandbox.execOutput(execId)` | `sandbox.history()`, `sandbox.exec_output(exec_id)` |
@@ -182,7 +185,7 @@ Redirects are followed only on the same origin so the API key is never sent else
 | [Desktop](#desktop) | `sandbox.desktop.screenshot`, `click`, `type`, `press`, `scroll`, … | The same, in snake case |
 | Files | `sandbox.files.read`, `readText`, `write`, `list`, `delete` | `sandbox.files.read`, `read_text`, `write`, `list`, `delete` |
 
-`create` accepts `template` or `snapshot`, `env`, `timeoutSec` / `timeout_sec`, `vcpus`, `memoryMiB` / `memory_mib`, `diskMiB` / `disk_mib`, `metadata`, `previewAuth` / `preview_auth` (`"public"` or `"token"`), `agentAuth` / `agent_auth`, and `egress`.
+`create` accepts `template` or `snapshot`, `name`, `env`, `timeoutSec` / `timeout_sec`, `vcpus`, `memoryMiB` / `memory_mib`, `diskMiB` / `disk_mib`, `metadata`, `previewAuth` / `preview_auth` (`"public"` or `"token"`), `agentAuth` / `agent_auth`, and `egress`.
 
 ### Streaming exec
 
@@ -244,6 +247,37 @@ for event in model_stream:
 
 A wake is not activity: if no call follows, the sandbox pauses again after its usual idle time, and further wakes do nothing until a call comes. It needs the same key as `exec`, counts against the rate limit, and records no usage. See [API.md](API.md#wake).
 
+### A sandbox for one command
+
+For work that nobody waits for, such as a CI job. `create` returns once the command runs, and fails with an `ApiError` whose code is `run_failed` when it can't be started. A webhook or `get` says how it ended ([rules](ADMIN-API.md#a-sandbox-that-runs-one-command)).
+
+TypeScript:
+
+```ts
+const job = await client.create({
+  timeoutSec: 3600, // the longest that all of it may take
+  run: { cmd: ["/usr/local/bin/job"], stdin: token, deleteAfterSec: 60 },
+});
+const { run } = await client.get(job.id); // run.state: "running", "exited" or "interrupted"
+if (run?.state === "exited") console.log(run.exitCode, run.oomKilled);
+```
+
+Python:
+
+```python
+from safepit import RunCommand
+
+job = client.create(
+    timeout_sec=3600,
+    run=RunCommand(["/usr/local/bin/job"], stdin=token, delete_after_sec=60),
+)
+run = client.get(job.id).run
+if run and run.state == "exited":
+    print(run.exit_code, run.oom_killed)
+```
+
+`stdin` may be a secret; the server neither shows nor stores it. Without `deleteAfterSec` / `delete_after_sec` the sandbox stays.
+
 ### Change the size
 
 `resize` changes the CPUs, memory or disk of a sandbox and keeps its files. It needs a server with Firecracker; others answer `409`.
@@ -263,7 +297,9 @@ print(sandbox.info.size)  # SandboxSize(vcpus=4, memory_mib=8192, disk_mib=20480
 More disk is there at once. Without `restart`, the rest waits in `nextSize` / `info.next_size` for the next restart. With it, `resize` returns once the sandbox answers in its new size, and throws a `SafepitError` when the restart fails; the sandbox then has its old size and all of its files. `wait: false` / `wait=False` returns at once, and `rebuild` / `info.rebuild` of a later `get` tells how far it is. See [API.md](API.md#resize).
 ### Pauses and leases
 
-`pause()` lasts until `resume()`: any other call raises `ConflictError` with code `sandbox_paused`. A sandbox that was paused for being idle wakes on its next call instead. `pauseReason` / `pause_reason` says which one it is (`user` or `idle`) after `get`, `pause` and `resume`.
+`pause()` lasts until `resume()`: any other call raises `ConflictError` with code `sandbox_paused`. A sandbox that was paused for being idle wakes on its next call instead. `pauseReason` / `pause_reason` says which one it is (`user` or `idle`; `exited` after the command that the sandbox was [made for](#a-sandbox-for-one-command), which a call wakes too; `suspended` while the server's operator has suspended the owner) after `get`, `pause` and `resume`.
+
+`sandbox.usage` / `sandbox.info.usage` has how long the sandbox ran since it was made and its traffic, as of its last `get`. It is null / `None` in a list and when its node is too old to count.
 
 A [lease](API.md#leases) keeps a sandbox from being paused for being idle while your agent waits for its model, or for a person. It ends by itself after `ttlSec` / `ttl_sec` (30 to 3600), so renew it, with the same id, for as long as the work lasts:
 
@@ -295,11 +331,11 @@ for last in sandbox.history()[:1]:
     print(last.state, last.exit_code, sandbox.exec_output(last.id).stdout)
 ```
 
-What is kept, and for how long, is in [API.md](API.md#exec-history).
+`by` says which API key ran it and from which program; the SDKs name themselves `safepit-sdk-ts` and `safepit-sdk-py`. What is kept, and for how long, is in [API.md](API.md#exec-history).
 
 ### Webhooks
 
-`client.webhooks` manages [webhooks](API.md#webhooks). `create` and `rotate` return the `secret`, which can't be read again. In the server that receives the events, pass the body as it arrived, not parsed and written again, to `verifyWebhook` / `verify_webhook`. It checks the signature and that the timestamp is at most five minutes away, and returns the event, or raises `WebhookVerificationError`. The same event can arrive twice: skip an `id` you have seen.
+`client.webhooks` manages [webhooks](API.md#webhooks). `create` and `rotate` return the `secret`, which can't be read again. In the server that receives the events, pass the body as it arrived, not parsed and written again, to `verifyWebhook` / `verify_webhook`. It checks the signature and that the timestamp is at most five minutes away, and returns the event, or raises `WebhookVerificationError`. `snapshot.ready` and `snapshot.failed` have a `snapshot`. The same event can arrive twice: skip an `id` you have seen.
 
 ```ts
 import { verifyWebhook } from "@safepit/sdk";
@@ -413,7 +449,7 @@ sandbox = client.create(
 
 A missing secret raises `ConflictError`; a secret your API key is not allowed to use raises `AuthError`.
 
-To start a coding agent signed in with a subscription saved via [`sp agent login`](CLI.md#sp-agent), pass `agentAuth` / `agent_auth` on a template that includes that agent. The agent's domains are added to `allow_domains` automatically:
+To start a coding agent signed in with an [agent account](API.md#agent-accounts) that whoever runs the server set up, or with a subscription saved via [`sp agent login`](CLI.md#sp-agent), pass `agentAuth` / `agent_auth` on a template that includes that agent. The agent's domains are added to `allow_domains` automatically:
 
 ```ts
 const sandbox = await client.create({ template: "coding-agent", agentAuth: ["claude"] });
@@ -423,9 +459,11 @@ const sandbox = await client.create({ template: "coding-agent", agentAuth: ["cla
 sandbox = client.create(template="coding-agent", agent_auth=["claude"])
 ```
 
+`"claude=work"` names one of several accounts. An account can also be given to a sandbox that runs, or changed: `await sandbox.setAgentAuth(["claude=home"])`, `sandbox.set_agent_auth(["claude=home"])`. The sandbox says in `agentAccounts` / `agent_accounts` which ones it uses.
+
 ### Templates, limits and access
 
-`client.templates()` lists what a sandbox can be made from, with its default size. `installed` is false for a template that no node has the files of, and null / `None` when the nodes don't say. `client.me()` returns the API key's owner, id and name, the number of live sandboxes it sees, the server version, and `limits`, which is null for a key without a policy. A limit that is 0 limits nothing.
+`client.templates()` lists what a sandbox can be made from, with its default size. `installed` is false for a template that no node has the files of, and null / `None` when the nodes don't say. `client.me()` returns the API key's owner, id and name, the number of live sandboxes it sees, the server version, and `limits`, which is null for a key without a policy. A limit that is 0 limits nothing. `owner` has what holds for all the owner's keys: its limits (null: that of the server, -1: none), what a sandbox starts from by default, and whether and why the owner is suspended.
 
 When a command fails on the network, ask which hosts the egress policy refused:
 
@@ -643,7 +681,7 @@ Every SDK error extends `SafepitError`. The API key is never included in error m
 | `ExecError` | Non-zero exit code with `check` enabled (`exitCode` / `exit_code`, `oomKilled` / `oom_killed`; Python also sets `result`) |
 | `WebhookVerificationError` | A webhook request with a bad signature, or too old |
 
-Every `ApiError` also has the server's `code` (such as `sandbox_paused` or `quota_exceeded`, see [API.md](API.md#errors-and-limits); empty from an older server), `retryable` (the same request may work later, and sending it again can't do anything twice) and `retryAfter` / `retry_after` in seconds, when the server names a wait.
+Every `ApiError` also has the server's `code` (such as `sandbox_paused` or `quota_exceeded`, see [API.md](API.md#errors-and-limits); empty from an older server), `retryable` (the same request may work later, and sending it again can't do anything twice) and `retryAfter` / `retry_after` in seconds, when the server names a wait. With `quota_exceeded` and `limit_exceeded`, `limit` says which limit was met: `name`, `max`, and `asked` or `used`. `owner_suspended` means that nothing but `client.me()` works until whoever runs the server ends the suspension.
 
 When a sandbox runs out of memory and its kernel kills a command, `oomKilled` / `oom_killed` is true in the `ExecResult`, the `exit` event, `ExecError` and the history. Running it again won't help: use less memory, or a sandbox with more.
 

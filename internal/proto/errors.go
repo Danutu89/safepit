@@ -26,6 +26,24 @@ const (
 	CodeQuotaExceeded  = "quota_exceeded"
 	CodeKeyReused      = "idempotency_key_reused"
 	CodeCallInProgress = "idempotency_in_progress"
+	// CodeRunFailed: the command of a new sandbox can't be started, so there is
+	// no sandbox.
+	CodeRunFailed = "run_failed"
+	// CodeAccountAmbiguous: agent_auth names an agent with several accounts.
+	CodeAccountAmbiguous = "account_ambiguous"
+
+	// Of the admin API, and of requests through it.
+	CodeOwnerRequired   = "owner_required"
+	CodeOwnerSuspended  = "owner_suspended"
+	CodeLimitExceeded   = "limit_exceeded"
+	CodeDefaultMissing  = "default_missing"
+	CodeDefaultSnapshot = "snapshot_is_default"
+	CodeNodeTooOld      = "node_too_old"
+	CodeVersionConflict = "version_conflict"
+	CodeSecretInUse     = "secret_in_use"
+	CodeNodeInUse       = "node_in_use"
+	CodeAccountInUse    = "account_in_use"
+	CodeCursorExpired   = "cursor_expired"
 )
 
 // ErrorDetail is all there is to say about an error.
@@ -36,6 +54,16 @@ type ErrorDetail struct {
 	// anything twice.
 	Retryable     bool `json:"retryable"`
 	RetryAfterSec int  `json:"retry_after_sec,omitempty"`
+	// Limit is there with CodeLimitExceeded and CodeQuotaExceeded.
+	Limit *ErrorLimit `json:"limit,omitempty"`
+}
+
+// ErrorLimit is the limit that a request would exceed.
+type ErrorLimit struct {
+	Name  string `json:"name"`
+	Max   int64  `json:"max"`
+	Asked int64  `json:"asked,omitempty"`
+	Used  int64  `json:"used,omitempty"`
 }
 
 // ParseError reads the body of an error in either form. It reports false for
@@ -46,17 +74,18 @@ func ParseError(body []byte) (ErrorDetail, bool) {
 		Code          string          `json:"code"`
 		Retryable     bool            `json:"retryable"`
 		RetryAfterSec int             `json:"retry_after_sec"`
+		Limit         *ErrorLimit     `json:"limit"`
 	}
 	if json.Unmarshal(body, &e) != nil {
 		// A field of another type must not cost the message.
-		e.Code, e.Retryable, e.RetryAfterSec = "", false, 0
+		e.Code, e.Retryable, e.RetryAfterSec, e.Limit = "", false, 0, nil
 		if json.Unmarshal(body, &struct {
 			Error *json.RawMessage `json:"error"`
 		}{&e.Error}) != nil {
 			return ErrorDetail{}, false
 		}
 	}
-	d := ErrorDetail{Code: e.Code, Retryable: e.Retryable, RetryAfterSec: e.RetryAfterSec}
+	d := ErrorDetail{Code: e.Code, Retryable: e.Retryable, RetryAfterSec: e.RetryAfterSec, Limit: e.Limit}
 	if json.Unmarshal(e.Error, &d.Message) == nil {
 		return d, strings.TrimSpace(d.Message) != ""
 	}

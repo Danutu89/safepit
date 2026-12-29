@@ -240,7 +240,7 @@ func TestWebhookOrder(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for i := range each {
-				s.emit(t.Context(), store.Sandbox{ID: fmt.Sprintf("sb%d", b), OwnerID: "a"}, proto.EventSandboxPaused, strconv.Itoa(i))
+				s.emit(t.Context(), store.Sandbox{ID: fmt.Sprintf("sb%d", b), OwnerID: "a"}, newEvent(t.Context(), proto.EventSandboxPaused, strconv.Itoa(i)))
 			}
 		}()
 	}
@@ -421,9 +421,9 @@ func TestWebhooksOfARestrictedKey(t *testing.T) {
 	if l := decode[[]proto.Webhook](t, s.want(200, "a", "GET", "/v1/webhooks", "")); len(l) != 1 || l[0].ID != mine.ID {
 		t.Errorf("the restricted key lists %+v", l)
 	}
-	s.emit(t.Context(), store.Sandbox{ID: "sb1", OwnerID: "a", APIKeyID: "another"}, proto.EventSandboxLost, "")
-	s.emit(t.Context(), store.Sandbox{ID: "sb2", OwnerID: "a", APIKeyID: s.keyID("a")}, proto.EventSandboxLost, "")
-	s.emit(t.Context(), store.Sandbox{ID: "sb3", OwnerID: "b"}, proto.EventSandboxLost, "")
+	s.emit(t.Context(), store.Sandbox{ID: "sb1", OwnerID: "a", APIKeyID: "another"}, newEvent(t.Context(), proto.EventSandboxLost, ""))
+	s.emit(t.Context(), store.Sandbox{ID: "sb2", OwnerID: "a", APIKeyID: s.keyID("a")}, newEvent(t.Context(), proto.EventSandboxLost, ""))
+	s.emit(t.Context(), store.Sandbox{ID: "sb3", OwnerID: "b"}, newEvent(t.Context(), proto.EventSandboxLost, ""))
 	all.wait(t, 2)
 	if got := r.wait(t, 1); len(got) != 1 || got[0].event.Data.SandboxID != "sb2" {
 		t.Errorf("the restricted key's webhook got %+v", got)
@@ -486,7 +486,7 @@ func TestDisabledWebhook(t *testing.T) {
 	h := s.addHook("a", r.URL)
 	s.want(200, "a", "PATCH", "/v1/webhooks/"+h.ID, `{"disabled":true}`)
 	sb := store.Sandbox{ID: "sb1", OwnerID: "a"}
-	s.emit(t.Context(), sb, proto.EventSandboxPaused, "1")
+	s.emit(t.Context(), sb, newEvent(t.Context(), proto.EventSandboxPaused, "1"))
 	d, err := newDelivery(store.Webhook{ID: h.ID}, proto.Event{ID: "evt_1", Type: proto.EventSandboxPaused}, "x")
 	if err != nil {
 		t.Fatal(err)

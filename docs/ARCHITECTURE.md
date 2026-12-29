@@ -332,6 +332,8 @@ The node writes the CA PEM to `/etc/safepit/ca.pem` and sets `NODE_EXTRA_CA_CERT
 
 The proxy counts bytes upstream-to-guest (`in`) and guest-to-upstream (`out`) across plain HTTP, intercepted HTTPS, and `CONNECT` tunnels (`Proxy.Bytes()`). The node exposes `egress_bytes_in` and `egress_bytes_out`, and the gateway writes an `egress_bytes` usage event on destroy. A failed usage write is logged and never fails the destroy.
 
+The node also counts, by the hour, how long each sandbox ran and its traffic (`internal/node/usage.go`), and sends totals with its heartbeats. The gateway adds what is new to the hour, or to the oldest hour that isn't final yet (`internal/store/usage.go`). [ADMIN-API.md](ADMIN-API.md#usage) has the guarantees.
+
 Live policy updates (`PUT` or `PATCH /v1/sandboxes/{id}/egress`) close any active tunnel or in-flight response that the new policy disallows.
 
 ### Who decides the policy
@@ -350,9 +352,15 @@ Named secrets live in the `secrets` table, sealed under a second key derived fro
 
 Presets from `sp secret set --provider` are resolved only when set, so future preset changes never move stored secrets. A multi-host secret expands into one credential per host. Key policies store secret names only; the gateway expands them when computing the ceiling so the node receives plain credentials plus placeholder variables. The gateway refuses requests that try to set those variables themselves. Older nodes ignore the placeholder field while still injecting credentials.
 
+**Placeholders.** What a sandbox gets in the place of a value travels with the credential in its policy: variables (`env`) and files (`files`), such as the login file of a coding agent. So a fork, a restore, a rebuild and a change while the sandbox sleeps need nothing of their own for them; the node tells the guest whenever it tells it its environment. A credential can also open its host by itself (`allow`), so that changing `allow_domains` doesn't cut a login off. No request can send these fields.
+
+**New values.** On the record of a sandbox, a credential also says which secret it is from; nodes don't get that name. `secret_uses` holds which version of each secret the node of the sandbox has, and `sandboxes.secret_state` whether that is the current one. Writing or deleting a secret marks its sandboxes as behind in the same transaction, under a lock that whoever records uses takes too, so neither can miss the other. Every 2 seconds the leader, and at once the replica that took an admin request, builds the policies of those sandboxes again and gives them to their nodes with `PUT …/egress`, which wakes nothing. A request that could wake such a sandbox does it first. The node is told before the record: until the record has the new version, the sandbox is behind and is told again. Once a minute the leader compares versions, for secrets written by a server of an older version during an upgrade, and matches sandboxes from before with secrets by value.
+
+**Agent accounts** are rows of `secrets` too, named `<agent>/<name>`, which no named secret can be called. So versions, sealing, the rollout of a new token and what a deletion does are the same. Which one is the default is in `agent_defaults`. The fixed table in `internal/authbundle` turns an account into credentials: the hosts of the vendor, the header, and the placeholder variable or file. On the record of a sandbox these credentials stand beside those of its egress policy. A change of the egress keeps them, a change of the accounts leaves the egress, and `GET …/egress` doesn't show them.
+
 ### Subscription logins of coding agents
 
-Subscription logins (`sp agent login`, `agent_auth`) have no static API key for the proxy to inject. The vendor CLI logs in and renews its own session, so the session enters the sandbox.
+Subscription logins (`sp agent login`, `agent_auth` without an account) have no static API key for the proxy to inject. The vendor CLI logs in and renews its own session, so the session enters the sandbox.
 
 ```text
 login sandbox          gateway                     sandbox with agent_auth
@@ -360,11 +368,11 @@ login sandbox          gateway                     sandbox with agent_auth
   makes a session      with AES-256-GCM        ←   vendor's client renews it
 ```
 
-Provider hosts for `agent_auth` stay plain `CONNECT` tunnels. The gateway refuses credentials that would turn on TLS interception for those hosts.
+Provider hosts for these logins stay plain `CONNECT` tunnels. The gateway refuses credentials that would turn on TLS interception for those hosts.
 
 One profile per owner and agent is sealed in `auth_profiles` under a distinct key derived from the cluster secret, authenticating owner and agent. Each login increments `gen` so an older sandbox cannot overwrite a newer login. The reaper pulls updated sessions back roughly once a minute, and destroy syncs before deleting; the newer file wins.
 
-Codex rotates its refresh token on every renewal, so two sandboxes sharing one copy would log each other out. Its profile holds a single-sandbox lease until deletion, and sandboxes with `agent_auth` cannot be forked.
+Codex rotates its refresh token on every renewal, so two sandboxes sharing one copy would log each other out. Its profile holds a single-sandbox lease until deletion, and such sandboxes cannot be forked.
 
 Inside the guest, session files sit in a tmpfs at `/run/safepit-auth`, linked from the paths each CLI expects. Non-secret workspace data (Claude projects, Codex history) stays on disk. Before any pause that could lead to hibernation, the node removes sessions from the guest and stores them in memory and the encrypted hibernation record. If removal fails, the pause is aborted. The guest-agent clears its own buffers, and resume writes the sessions back. Residual memory limits are documented in [SECURITY.md](../SECURITY.md#intended-not-vulnerabilities).
 
@@ -387,11 +395,25 @@ Any call to a sandbox that the reaper paused, hibernated since or not, resumes o
 
 ### Exec history
 
-The node keeps the [history of exec](API.md#exec-history) (`internal/node/exec_history.go`): the proxy for guest calls reads along with the answer of `/v1/exec`, JSON or SSE, and keeps the end of each stream. The guest may be hostile, so the reader holds a bounded amount whatever it sends. The history moves to `<data-dir>/history/<id>.rec`, encrypted with the key of the hibernation records, when the sandbox hibernates or the node stops, and is deleted with the sandbox. Reading it takes neither the sandbox lock nor the idle clock, so it wakes nothing and waits for nothing.
+The node keeps the [history of exec](API.md#exec-history) (`internal/node/exec_history.go`): the proxy for guest calls reads along with the answer of `/v1/exec`, JSON or SSE, and keeps the end of each stream. The guest may be hostile, so the reader holds a bounded amount whatever it sends. Who ran a command comes from the gateway in `X-Safepit-By`, only to a node with the feature `attribution`, which keeps it from the sandbox. The history moves to `<data-dir>/history/<id>.rec`, encrypted with the key of the hibernation records, when the sandbox hibernates or the node stops, and is deleted with the sandbox. Reading it takes neither the sandbox lock nor the idle clock, so it wakes nothing and waits for nothing.
+
+### A sandbox that runs one command
+
+`run` in a create goes to the node with the rest (`internal/node/run.go`). The node starts the command as a background process before the sandbox is anybody's; if that fails, it takes the sandbox down again and the create fails. With each round of its reaper it asks the guest how the process goes, and the sandbox isn't idle meanwhile. What is known is in `<data-dir>/runs/<id>.json`, for the next process of the node: the times, the pid and the exit code, never the command or its stdin. It is a file of its own because a node from before refuses a record with a field that it doesn't know. The start in the guest's own time tells the process from another one with the same pid after the VM started again; then the run is `interrupted`.
+
+The end goes to the gateway as the event `sandbox.exited`, which is on the node's disk until the gateway has it, and it is in every answer about the sandbox too: once a minute the gateway asks a node about the runs that it still thinks are going on. Whichever comes first changes the row with a compare-and-set (`SetSandboxRun`) that writes the result, the new `expires_at`, `end_reason` and the events in one transaction, so two replicas can't tell it twice. The reaper then deletes the sandbox like any other whose time is over, with the reason in `end_reason`.
+
+`stdin` is only ever in memory: in the request, in the node's call to the guest, and in the pipe. The time limit of the command goes to the guest in a header, which it repeats in its answer; without that the node stops the process and refuses the run, because an older guest agent would ignore the limit.
 
 ### Webhook events
 
-The gateway makes the events it knows first (created, deleted, lost, a create that failed); nodes send it the rest in batches (`internal/node/events.go`). Each event becomes one row per webhook in `webhook_deliveries`, written before the request that caused it is answered, and `internal/gateway/webhook_delivery.go` sends them. Any replica can: an attempt begins with a compare-and-set on the row, and one that a dead replica left behind is taken over after 30 seconds. Only the first pending row of each webhook and sandbox is due, which keeps their order. The dialer refuses addresses that are not public after the name is resolved, and no proxy or redirect is followed.
+The gateway makes the events it knows first (created, deleted, lost, a create that failed); nodes send it the rest in batches (`internal/node/events.go`), from a file that a restart doesn't lose. Each event becomes one row per webhook in `webhook_deliveries`, written before the request that caused it is answered, and `internal/gateway/webhook_delivery.go` sends them. Any replica can: an attempt begins with a compare-and-set on the row, and one that a dead replica left behind is taken over after 30 seconds. Only the first pending row of each webhook and sandbox is due, which keeps their order. The dialer refuses addresses that are not public after the name is resolved, and no proxy or redirect is followed.
+
+### Events of all owners
+
+With an admin token there is also one stream of everything that happens (`internal/store/events.go`, `GET /admin/v1/events`). The store writes an event in the transaction of its change. The last thing such a transaction does is take the next numbers from the one row of `event_stream`, which it then holds until its commit: whoever reads up to `last` can't miss an event that is committed later with a lower number. That makes these transactions wait for each other, for one insert and a commit.
+
+`sandboxes.told_state` and `told_at` are what the stream last said of a sandbox. With every heartbeat a node says what state its sandboxes are in, unless it still has events to send. If the two differ, the gateway asks the node again and adds an event marked `reconciled`, only if `told_at` is still the one it read before it asked.
 
 ### Node restarts
 
@@ -668,6 +690,8 @@ type Store interface {
     CreateSandbox / GetSandbox / UpdateSandbox / ListSandboxes / DeleteSandbox
     ListSandboxPage / ListNodeSandboxes / CountSandboxesByNode   // from an index
     AppendUsage / ListUsage
+    AddUsage / SumUsage / UsageOfSandbox                         // what the nodes counted
+    AddNodeEvents / AddMissedEvent / ListEvents / PruneEvents    // the others are written with their change
     Close
 }
 

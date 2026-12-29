@@ -62,6 +62,22 @@ export interface SecretInfo {
   env: string[];
 }
 
+/** An account for a coding agent that whoever runs the server set up. */
+export interface AgentAccount {
+  agent: string;
+  name: string;
+  /** `agentAuth` can name only the agent. */
+  default: boolean;
+  /** null: nobody said. */
+  expiresAt: Date | null;
+}
+
+/** An agent account that a sandbox uses. */
+export interface SandboxAccount {
+  agent: string;
+  account: string;
+}
+
 /** The egress policy a sandbox has. */
 export interface EgressInfo {
   allowDomains: string[];
@@ -97,6 +113,30 @@ export interface KeyInfo {
   sandboxes: number;
   /** Of the server. */
   version: string;
+  /** What holds for all the keys of the owner; null from an older server. */
+  owner: OwnerInfo | null;
+}
+
+/** What holds for all the keys of an owner. */
+export interface OwnerInfo {
+  limits: OwnerLimits;
+  /** What a sandbox starts from when a create names neither; both empty: the default template of the server. */
+  defaultTemplate: string;
+  defaultSnapshot: string;
+  /** What counts towards the limits; null for a restricted key. */
+  inUse: { sandboxes: number; snapshotBytes: number; asleepBytes: number } | null;
+  /** Not null: nothing but `me()` works until whoever runs the server ends it. */
+  suspended: { reason: string; since: Date } | null;
+}
+
+/** null: that of the server. -1: no limit. */
+export interface OwnerLimits {
+  maxSandboxes: number | null;
+  maxVcpusPerSandbox: number | null;
+  maxMemoryMiBPerSandbox: number | null;
+  maxDiskMiBPerSandbox: number | null;
+  /** Snapshots and hibernated sandboxes together, as stored. */
+  maxStorageMiB: number | null;
 }
 
 /** The limits of an API key. A number that is 0 limits nothing. */
@@ -105,6 +145,8 @@ export interface KeyLimits {
   egress: EgressInfo | null;
   /** Names of the secrets that its sandboxes may use. */
   secrets: string[];
+  /** Agent accounts that its sandboxes may use, as `agent=name`. */
+  agentAccounts: string[];
   maxConcurrent: number;
   idlePauseSec: number;
   idleDeleteSec: number;
@@ -179,23 +221,75 @@ export interface CreateSandboxOptions extends MutationOptions {
   template?: string;
   /**
    * Starts from this snapshot, a name or an id, in the place of a template. Not
-   * together with `template` or `agentAuth`.
+   * together with `template`, or with a login of `sp agent login`.
    */
   snapshot?: string;
   env?: Record<string, string>;
   timeoutSec?: number;
+  /** For people: 1 to 100 characters on one line. It need not be unique. */
+  name?: string;
   vcpus?: number;
   memoryMiB?: number;
   diskMiB?: number;
   metadata?: Record<string, string>;
   previewAuth?: "public" | "token";
   /**
-   * Coding agents that start signed in with your saved login (`sp agent
-   * login`): `claude`, `codex`, `opencode`, `agy`. They are in the
-   * `coding-agent` template.
+   * Coding agents that start signed in: `claude=work` with that account of
+   * `agentAccounts()`, `claude` with the default one, or else with your saved
+   * login (`sp agent login`). They are in the `coding-agent` template.
    */
   agentAuth?: readonly string[];
   egress?: EgressPolicy;
+  /**
+   * Starts this command with the sandbox, as one operation: if it can't be
+   * started, there is no sandbox and the error has the code `run_failed`.
+   */
+  run?: RunCommand;
+}
+
+/** The command that a sandbox is made for. */
+export interface RunCommand {
+  /** A string runs with `/bin/sh -c`. It is in the history: put no secret here. */
+  cmd: ExecInput;
+  cwd?: string;
+  user?: string;
+  /** For this command only. Not shown or stored. */
+  env?: Record<string, string>;
+  /** May be a secret: the server shows it nowhere and doesn't store it. */
+  stdin?: string;
+  /** Default: only the end of the sandbox ends it. */
+  timeoutMs?: number;
+  /**
+   * Deletes the sandbox so many seconds after the command ended, 0 at once;
+   * meanwhile it is paused. Left out: it stays.
+   */
+  deleteAfterSec?: number;
+}
+
+/** How the command that a sandbox was made for goes, or went. */
+export interface SandboxRun {
+  /** `running`, `exited`, or `interrupted`: nobody knows how far it came, see `error`. */
+  state: string;
+  /** Of a background process: `GET /v1/sandboxes/{id}/procs/{pid}/log` has its output. */
+  pid: number;
+  startedAt: Date;
+  exitedAt: Date | null;
+  /** null unless it `exited`. */
+  exitCode: number | null;
+  /** The kernel ended it because the sandbox had no memory left. */
+  oomKilled: boolean;
+  timedOut: boolean;
+  error: string;
+  /** null: the sandbox stays. */
+  deleteAfterSec: number | null;
+}
+
+/** For `update`. What is left out stays. */
+export interface UpdateSandboxOptions extends RequestOptions {
+  /** `""` removes the name. */
+  name?: string;
+  /** Delete it so many seconds from now; 0: never. */
+  timeoutSec?: number;
 }
 
 /** What a sandbox has, or gets at its next restart. */
@@ -435,6 +529,16 @@ export interface DesktopStream {
   viewOnly: boolean;
 }
 
+/** What a sandbox used since it was made. */
+export interface SandboxUsage {
+  /** How long it ran; paused and hibernated don't count. */
+  activeMs: number;
+  egressBytesIn: number;
+  egressBytesOut: number;
+  /** When its node last counted. */
+  asOf: Date;
+}
+
 export interface SandboxData {
   id: string;
   template: string;
@@ -450,27 +554,43 @@ export interface SandboxData {
   stateReason: string;
   /**
    * Who paused it: `user` (it stays paused until `resume`), `idle` (the next
-   * call wakes it), or empty when it runs or in the answers that don't say, such
-   * as those of `list`.
+   * call wakes it), `exited` (its `run` has ended; a call wakes it too),
+   * `suspended` (whoever runs the server suspended its owner),
+   * or empty when it runs or in the answers that don't say, such as those of
+   * `list`.
    */
   pauseReason: string;
   createdAt: Date;
   updatedAt: Date;
   expiresAt: Date | null;
   previewAuth: string;
-  /** The coding agents it was started signed in to. */
+  /** The coding agents it was started signed in to with a saved login. */
   agentAuth: string[];
+  /** The agent accounts that it uses. */
+  agentAccounts: SandboxAccount[];
+  /** The command that it was made to run, or null. */
+  run: SandboxRun | null;
   metadata: Record<string, string>;
   /** Paused after this many seconds without a call; 0 = as its node does. */
   idlePauseSec: number;
   /** Deleted for good after this many seconds without a call; 0 = never. */
   idleDeleteSec: number;
-  /** null where the runtime can't change it, or in a list. */
+  /** null when the server doesn't know it, as in a list for older sandboxes. */
   size: SandboxSize | null;
   /** The size that it gets at its next restart; null when that changes nothing. */
   nextSize: SandboxSize | null;
   /** The last rebuild or restart in another size, while its node remembers it. */
   rebuild: RebuildInfo | null;
+  /** How long it ran and its traffic. null in a list, and when its node is too old to count. */
+  usage: SandboxUsage | null;
+  /** The API key that made it. This and the next two are empty for a client with a restricted key. */
+  keyId: string;
+  /** The sandbox that it is a fork of. */
+  parentId: string;
+  /** Id of the snapshot that it started from. */
+  fromSnapshot: string;
+  /** What it is called, for people; empty when it has no name. */
+  name: string;
 }
 
 /** For the calls that change a sandbox. */
@@ -520,6 +640,26 @@ export interface ExecRecord {
   durationMs: number;
   /** Some of the output, or all of it, isn't kept. */
   truncated: boolean;
+  /** Who ran it; null when it ran before the server kept that, or its node is too old. */
+  by: ExecBy | null;
+}
+
+/** Who ran a command. */
+export interface ExecBy {
+  /** The API key; empty for a request of the service that runs the server for others. */
+  keyId: string;
+  /** The program, by its own words: nobody checks them. */
+  client: ClientInfo | null;
+  /** The person behind it, as that service calls them. */
+  actor: string;
+}
+
+/** A program that uses the API. */
+export interface ClientInfo {
+  /** `mcp`, `cli`, `sdk` or `other`. */
+  kind: string;
+  name: string;
+  version: string;
 }
 
 /** A command with the end of what it printed, at most 32 KiB of each stream. */
@@ -603,5 +743,9 @@ export interface WebhookEvent {
     metadata: Record<string, string>;
     /** Of a `webhook.test`. */
     webhookId: string;
+    /** Of `snapshot.ready` and `snapshot.failed`, else null. */
+    snapshot: Snapshot | null;
+    /** Of `sandbox.exited`: how the command ended, else null. */
+    run: SandboxRun | null;
   };
 }

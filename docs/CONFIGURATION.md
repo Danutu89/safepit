@@ -22,6 +22,8 @@ Run `sp server -h` or `sp join -h` to print the current flags for your binary.
 | --- | --- | --- |
 | `--role` | `all` | Process role: `all` (gateway and node), `gateway`, or `node` |
 | `--listen` | `:8080` (`:7070` on `sp join`) | Address to listen on for the gateway, or for a direct-mode node |
+| `--admin-listen` | off | Address for the [admin API](ADMIN-API.md), with the TLS of the gateway. Whoever has an admin token can do everything there: keep it on loopback or a private network |
+| `--login-url` | off | `https://` address of a service where people log in, for `sp login`. The service makes the API key; [what it has to do](ADMIN-API.md#login-with-a-browser) |
 | `--public-url` | `http://localhost:<port>` | Public URL of the gateway, used for startup messages and preview links |
 | `--domain` | `localhost` | Base domain for preview links (`<port>-<id>.safepit.<domain>`) |
 | `--preview-dns` | off | Private `IP:port` (UDP) answering DNS queries for preview hosts |
@@ -148,10 +150,11 @@ Good to know:
 | `--node-token-ttl` | `168h` | Rotate node tokens older than this (`0` = off; see [TOKENS.md](TOKENS.md)) |
 | `--preview-secret` | `$SAFEPIT_PREVIEW_SECRET` | HMAC secret for token-gated preview links (`preview_auth: "token"`) |
 | `--reaper-interval` | `30s` | How often expired sandboxes (`timeout_sec`) are deleted (`0` = default) |
-| `--history-retention` | `0` (keep everything) | Delete usage events and records of destroyed sandboxes older than this |
+| `--history-retention` | `0` (keep everything) | Delete usage, usage events and records of destroyed sandboxes older than this |
+| `--event-retention` | `720h` (30 days) | How long the [events of the admin API](ADMIN-API.md#events) are kept, at least `24h`. There are none before the first admin token |
 | `--rate-limit` | `0` (off) | Per-API-key request limit in requests per second |
 | `--rate-burst` | `ceil(rate)` | Per-API-key burst size (`429` + `Retry-After` above limit) |
-| `--max-sandboxes-per-owner` | `0` (unlimited) | Maximum live sandboxes per owner (`429` on create or fork above limit) |
+| `--max-sandboxes-per-owner` | `0` (unlimited) | Maximum live sandboxes per owner (`429` on create or fork above limit). `sp owner set` gives [one owner](CLI.md#limits-of-an-owner) another |
 | `--ha` | off | Run as an HA gateway replica on a shared SQL store |
 | `--relay-listen` | off (Unix socket in `--data-dir`) | With `--ha` and Postgres: `host:port` on which replicas on other hosts reach this one, over TLS ([below](#gateway-ha-on-several-hosts-postgres)) |
 | `--relay-advertise` | the `--relay-listen` address | `host:port` that the other replicas dial |
@@ -165,7 +168,7 @@ Good to know:
 
 If `--preview-secret` is unset, the gateway generates one once in `<data-dir>/preview-secret` (`0600`) and never logs it.
 
-**`--history-retention`:** The database keeps every usage event (`usage_events`) and the record of every destroyed sandbox until you set this. They may be somebody's billing record, and deleting them cannot be undone: export what you need first. The value is a duration such as `2160h` (90 days), at least `24h`.
+**`--history-retention`:** The database keeps every usage event (`usage_events`), how long each sandbox ran ([`usage_hours`](ADMIN-API.md#usage)) and the record of every destroyed sandbox until you set this. They may be somebody's billing record, and deleting them cannot be undone: export what you need first. The value is a duration such as `2160h` (90 days), at least `24h`.
 
 - The gateway deletes once an hour, 500 rows at a time, and leaves the database to other requests between steps. With `--ha`, only the leader does it.
 - It covers the usage events of sandboxes that still run. The record of a destroyed sandbox stays while a fork of it has one.

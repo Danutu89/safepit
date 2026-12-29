@@ -329,8 +329,8 @@ func TestTunnelKeyCheck(t *testing.T) {
 	}))
 	s.addSandbox("sb1", "a")
 	c := (&streamServer{testServer: s, url: serveNode(t, s.Handler())}).mustDial(tcpPath)
-	st.breaks("LookupAPIKey", 1)
-	eventually(t, "a few checks fail", func() bool { return st.called("LookupAPIKey") >= 3 })
+	st.breaks("GetAPIKey", 1)
+	eventually(t, "a few checks fail", func() bool { return st.called("GetAPIKey") >= 3 })
 	_ = c.Write(ptywire.Append(nil, ptywire.Frame{Type: ptywire.TCPData, Data: []byte("still here")}))
 	if f, bye := readFrame(t, c); bye != nil || string(f.Data) != "still here" {
 		t.Fatalf("%+v %v", f, bye)

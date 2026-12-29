@@ -44,14 +44,14 @@ type AccessRequestStore interface {
 	// When a pending request of that sandbox has the same Hosts it returns that
 	// one instead, and made is false. ErrTooManyAccessRequests: the sandbox has
 	// limit pending (0 = no limit); ErrNotFound: no such live sandbox of the
-	// owner.
-	CreateAccessRequest(ctx context.Context, ar AccessRequest, limit int) (got AccessRequest, made bool, err error)
+	// owner. evs are written when it is made.
+	CreateAccessRequest(ctx context.Context, ar AccessRequest, limit int, evs ...Event) (got AccessRequest, made bool, err error)
 	GetAccessRequest(ctx context.Context, id string) (AccessRequest, error)
 	// ListAccessRequests returns what q selects, the oldest first.
 	ListAccessRequests(ctx context.Context, q AccessRequestQuery) ([]AccessRequest, error)
 	// DecideAccessRequest moves a pending request to state, as of at.
 	// ErrConflict: it is not pending any more; ErrNotFound: there is none.
-	DecideAccessRequest(ctx context.Context, id, state string, at time.Time) error
+	DecideAccessRequest(ctx context.Context, id, state string, at time.Time, evs ...Event) error
 }
 
 const accessPending = "pending"
@@ -73,7 +73,7 @@ func cloneAccessRequest(ar AccessRequest) AccessRequest {
 
 // ---- memory ----
 
-func (m *Memory) CreateAccessRequest(ctx context.Context, ar AccessRequest, limit int) (AccessRequest, bool, error) {
+func (m *Memory) CreateAccessRequest(ctx context.Context, ar AccessRequest, limit int, evs ...Event) (AccessRequest, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if sb, ok := m.data.Sandboxes[ar.SandboxID]; !ok || sb.DeletedAt != nil || sb.OwnerID != ar.OwnerID {
@@ -102,6 +102,7 @@ func (m *Memory) CreateAccessRequest(ctx context.Context, ar AccessRequest, limi
 	ar.CreatedAt = ar.CreatedAt.UTC()
 	ar = cloneAccessRequest(ar)
 	m.data.AccessRequests = append(m.data.AccessRequests, ar)
+	m.addEvents(evs...)
 	return cloneAccessRequest(ar), true, m.persist()
 }
 
@@ -129,7 +130,7 @@ func (m *Memory) ListAccessRequests(ctx context.Context, q AccessRequestQuery) (
 	return out, nil
 }
 
-func (m *Memory) DecideAccessRequest(ctx context.Context, id, state string, at time.Time) error {
+func (m *Memory) DecideAccessRequest(ctx context.Context, id, state string, at time.Time, evs ...Event) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	i := slices.IndexFunc(m.data.AccessRequests, func(o AccessRequest) bool { return o.ID == id })
@@ -141,6 +142,7 @@ func (m *Memory) DecideAccessRequest(ctx context.Context, id, state string, at t
 	}
 	at = at.UTC()
 	m.data.AccessRequests[i].State, m.data.AccessRequests[i].DecidedAt = state, &at
+	m.addEvents(evs...)
 	return m.persist()
 }
 
@@ -186,7 +188,7 @@ func (s *SQL) accessRequestArgs(ar AccessRequest) ([]any, error) {
 	return []any{ar.ID, ar.OwnerID, ar.SandboxID, string(hosts), ar.Reason, ar.State, s.timeArg(ar.CreatedAt), s.timePtr(ar.DecidedAt)}, nil
 }
 
-func (s *SQL) CreateAccessRequest(ctx context.Context, ar AccessRequest, limit int) (AccessRequest, bool, error) {
+func (s *SQL) CreateAccessRequest(ctx context.Context, ar AccessRequest, limit int, evs ...Event) (AccessRequest, bool, error) {
 	ar.State, ar.DecidedAt = accessPending, nil
 	if ar.CreatedAt.IsZero() {
 		ar.CreatedAt = time.Now()
@@ -235,7 +237,10 @@ func (s *SQL) CreateAccessRequest(ctx context.Context, ar AccessRequest, limit i
 		if isUniqueErr(err) {
 			return ErrConflict
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		return s.addEvents(ctx, tx, evs...)
 	})
 	if err != nil {
 		return AccessRequest{}, false, err
@@ -265,15 +270,17 @@ func (s *SQL) ListAccessRequests(ctx context.Context, q AccessRequestQuery) ([]A
 	return s.accessRequests(ctx, nil, query, args...)
 }
 
-func (s *SQL) DecideAccessRequest(ctx context.Context, id, state string, at time.Time) error {
+func (s *SQL) DecideAccessRequest(ctx context.Context, id, state string, at time.Time, evs ...Event) error {
 	return s.withTx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, s.rebind("UPDATE access_requests SET state = ?, decided_at = ? WHERE id = ? AND state = ?"),
 			state, s.timeArg(at), id, accessPending)
 		if err != nil {
 			return err
 		}
-		if n, err := res.RowsAffected(); err != nil || n > 0 {
+		if n, err := res.RowsAffected(); err != nil {
 			return err
+		} else if n > 0 {
+			return s.addEvents(ctx, tx, evs...)
 		}
 		var there int
 		if err := tx.QueryRowContext(ctx, s.rebind("SELECT COUNT(*) FROM access_requests WHERE id = ?"), id).Scan(&there); err != nil {

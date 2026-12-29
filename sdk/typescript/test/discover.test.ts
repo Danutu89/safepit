@@ -57,16 +57,44 @@ test("templates", async () => {
   await expect(serve([{ templates: [] }]).templates()).rejects.toThrow("unexpected template list response");
 });
 
+test("agent accounts, and the ones of a sandbox", async () => {
+  const list = [
+    { agent: "claude", name: "work", default: true, expires_at: AT, updated_at: AT },
+    { agent: "codex", name: "me", default: false, updated_at: AT },
+  ];
+  expect(await serve([list]).agentAccounts()).toEqual([
+    { agent: "claude", name: "work", default: true, expiresAt: new Date(AT) },
+    { agent: "codex", name: "me", default: false, expiresAt: null },
+  ]);
+  expect(requests).toEqual([{ method: "GET", path: "/v1/agent-accounts", body: undefined }]);
+  await expect(serve([{}]).agentAccounts()).rejects.toThrow("unexpected agent account list response");
+
+  const now = { id: "sb1", state: "running", created_at: AT, updated_at: AT };
+  const sb = await sandbox([{ ...now, agent_accounts: [{ agent: "claude", account: "work" }] }], [now]);
+  expect(sb.agentAccounts).toEqual([]);
+  expect(await sb.setAgentAuth(["claude"])).toBe(sb);
+  expect(sb.agentAccounts).toEqual([{ agent: "claude", account: "work" }]);
+  expect((await sb.setAgentAuth([])).agentAccounts).toEqual([]);
+  expect(requests).toEqual([
+    { method: "PUT", path: "/v1/sandboxes/sb1/agent-auth", body: { agent_auth: ["claude"] } },
+    { method: "PUT", path: "/v1/sandboxes/sb1/agent-auth", body: { agent_auth: [] } },
+  ]);
+
+  const several = await sandbox([{ error: "name one", code: "account_ambiguous" }, 409]);
+  await expect(several.setAgentAuth(["claude"])).rejects.toMatchObject({ status: 409, code: "account_ambiguous" });
+});
+
 test("me, with and without limits", async () => {
   const key = { owner_id: "o1", key_id: "k1", key_name: "agent", sandboxes: 2, version: "1.2.3" };
   const client = serve([key]);
-  const plain = { ownerId: "o1", keyId: "k1", keyName: "agent", limits: null, sandboxes: 2, version: "1.2.3" };
+  const plain = { ownerId: "o1", keyId: "k1", keyName: "agent", limits: null, sandboxes: 2, version: "1.2.3", owner: null };
   expect(await client.me()).toEqual(plain);
   expect(requests).toEqual([{ method: "GET", path: "/v1/me", body: undefined }]);
 
   const limits = {
     egress: { allow_domains: ["pypi.org"], block_private: true },
     secrets: ["GITHUB"],
+    agent_accounts: ["claude=work"],
     max_concurrent: 3,
     idle_pause_sec: 60,
     idle_delete_sec: 600,
@@ -81,6 +109,7 @@ test("me, with and without limits", async () => {
       interceptTls: false,
     },
     secrets: ["GITHUB"],
+    agentAccounts: ["claude=work"],
     maxConcurrent: 3,
     idlePauseSec: 60,
     idleDeleteSec: 600,
@@ -89,6 +118,7 @@ test("me, with and without limits", async () => {
   expect((await serve([{ ...key, limits: { max_concurrent: 1 } }]).me()).limits).toEqual({
     egress: null,
     secrets: [],
+    agentAccounts: [],
     maxConcurrent: 1,
     idlePauseSec: 0,
     idleDeleteSec: 0,
@@ -187,4 +217,79 @@ test("access requests are listed, approved and denied", async () => {
   await expect(serve([{}]).accessRequests.list()).rejects.toThrow("unexpected access request list response");
   await expect(serve([{ error: "no" }, 404]).accessRequests.deny("ar1")).rejects.toBeInstanceOf(NotFoundError);
   await expect(serve([{ error: "no" }, 409]).accessRequests.approve("ar1")).rejects.toBeInstanceOf(ConflictError);
+});
+
+test("the owner of a key", async () => {
+  const key = { owner_id: "o1", key_id: "k1", key_name: "agent", sandboxes: 2, version: "1.2.3" };
+  const owner = async (value: unknown) => (await serve([{ ...key, owner: value }]).me()).owner;
+  const none = {
+    limits: {
+      maxSandboxes: null,
+      maxVcpusPerSandbox: null,
+      maxMemoryMiBPerSandbox: null,
+      maxDiskMiBPerSandbox: null,
+      maxStorageMiB: null,
+    },
+    defaultTemplate: "",
+    defaultSnapshot: "",
+    inUse: null,
+    suspended: null,
+  };
+  expect(await owner({ limits: {} })).toEqual(none);
+  expect(
+    await owner({
+      limits: { max_sandboxes: 0, max_storage_mib: -1 },
+      default: { snapshot: "snap1" },
+      in_use: { sandboxes: 2, snapshot_bytes: 10, asleep_bytes: 0 },
+      suspended: { reason: "Contact support.", since: AT },
+    }),
+  ).toEqual({
+    ...none,
+    limits: { ...none.limits, maxSandboxes: 0, maxStorageMiB: -1 },
+    defaultSnapshot: "snap1",
+    inUse: { sandboxes: 2, snapshotBytes: 10, asleepBytes: 0 },
+    suspended: { reason: "Contact support.", since: new Date(AT) },
+  });
+});
+
+test("what a sandbox was made with", async () => {
+  const made = { id: "sb1", state: "running", created_at: AT, updated_at: AT };
+  const plain = await serve([made]).get("sb1");
+  expect([plain.keyId, plain.parentId, plain.fromSnapshot]).toEqual(["", "", ""]);
+  const sb = await serve([{ ...made, key_id: "k1", parent_id: "sb0", snapshot: "snap1" }]).get("sb1");
+  expect([sb.keyId, sb.parentId, sb.fromSnapshot]).toEqual(["k1", "sb0", "snap1"]);
+  expect(sb.usage).toBeNull();
+  const usage = { active_ms: 1500, egress_bytes_in: 10, egress_bytes_out: 20, as_of: AT };
+  expect((await serve([{ ...made, usage }]).get("sb1")).usage).toEqual({
+    activeMs: 1500,
+    egressBytesIn: 10,
+    egressBytesOut: 20,
+    asOf: new Date(AT),
+  });
+});
+
+test("a sandbox for one command", async () => {
+  const row = { id: "sb1", state: "running", created_at: AT, updated_at: AT };
+  const running = { state: "running", pid: 7, started_at: AT, on_exit: { delete_after_sec: 0 } };
+  const client = serve([{ ...row, run: running }, 201]);
+  const run = { cmd: ["job", "-v"], cwd: "/w", user: "dev", env: { A: "1" }, stdin: "in", timeoutMs: 5, deleteAfterSec: 0 };
+  const sb = await client.create({ run });
+  expect(sb.run).toEqual({
+    state: "running", pid: 7, startedAt: new Date(AT), exitedAt: null, exitCode: null, oomKilled: false, timedOut: false, error: "", deleteAfterSec: 0,
+  });
+  expect(requests[0]?.body).toEqual({
+    run: { cmd: ["job", "-v"], cwd: "/w", user: "dev", env: { A: "1" }, stdin: "in", timeout_ms: 5, on_exit: { delete_after_sec: 0 } },
+  });
+
+  const exited = { state: "exited", pid: 7, started_at: AT, exited_at: AT, exit_code: 0, oom_killed: true };
+  const plain = await serve([{ ...row, run: exited }, 201]).create({ run: { cmd: "job" } });
+  expect(plain.run).toMatchObject({ state: "exited", exitedAt: new Date(AT), exitCode: 0, oomKilled: true, deleteAfterSec: null });
+  expect(requests[0]?.body).toEqual({ run: { shell: "job" } });
+
+  const failed = serve([{ error: "run: no such file", code: "run_failed" }, 422]);
+  await expect(failed.create({ run: { cmd: ["nope"] } })).rejects.toMatchObject({ status: 422, code: "run_failed" });
+
+  // A server from before it makes a sandbox that does nothing.
+  await expect(serve([row, 201], [{}]).create({ run: { cmd: "job" } })).rejects.toThrow("too old for run");
+  expect(requests.map((r) => `${r.method} ${r.path}`)).toEqual(["POST /v1/sandboxes", "DELETE /v1/sandboxes/sb1"]);
 });

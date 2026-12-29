@@ -1,0 +1,627 @@
+# Admin API
+
+For whoever runs one Safepit for many customers: a service of their own holds the people and the screens, and tells Safepit what each customer may do. Every customer is an **owner**, an id that the service picks. Whatever has to hold for a customer is enforced by Safepit itself, because API keys, `sp`, the SDKs and MCP talk to it without passing through that service.
+
+A server describes its routes and types in `GET /admin/v1/openapi.json`, and `features` in the answer of [`GET /admin/v1`](#access) says what it has of this page. This page has the rules.
+
+- [Access](#access) · [Errors](#errors) · [Acting for an owner](#acting-for-an-owner)
+- [Owners and limits](#owners-and-limits) · [Suspension](#suspension) · [Default template](#default-template)
+- [Keys](#keys) · [Secrets](#secrets) · [Agent accounts](#agent-accounts)
+- [Nodes](#nodes) · [Join tokens](#join-tokens)
+- [Usage](#usage) · [Events](#events)
+- [Changes to the public API](#changes-to-the-public-api) · [Login with a browser](#login-with-a-browser)
+- [Upgrades and old versions](#upgrades-and-old-versions) · [Not in this contract](#not-in-this-contract)
+
+## Access
+
+The admin API is off. Two things turn it on:
+
+1. `sp server --admin-listen ADDR` opens an address of its own for it, with the TLS settings of the server. Without TLS on an address that isn't loopback, the server warns at start.
+2. `sp admin create [--name N]` on the server makes an **admin token**, `spa_…`, shown once. The database keeps only its hash.
+
+| Command | What it does |
+| --- | --- |
+| `sp admin create [--name N]` | Make an admin token |
+| `sp admin ls` | List them: id, name, prefix, created, last used, revoked |
+| `sp admin rotate <id>` | Give one a new token; the old one works for 24 more hours |
+| `sp admin revoke <id>` | Revoke one, at once |
+
+No HTTP route makes, lists or changes admin tokens.
+
+| | API key `sp_…` | Admin token `spa_…` | None |
+| --- | --- | --- | --- |
+| Main address, `/v1` and `/mcp` | as today | `401` | `401` |
+| Main address, `/admin/…` | `404` | `404` | `404` |
+| Admin address, `/admin/v1` | `401` | yes | `401` |
+| Admin address, `/v1` and `/mcp` | `401` | [for an owner](#acting-for-an-owner) | `401` |
+
+- API keys and admin tokens are in different tables and are looked up by different code: no policy and no lack of one makes a key an admin token.
+- The admin address serves no previews, no desktop links, no `/internal` and no relay between replicas. Browsers are refused: a request with an `Origin` header gets `403`.
+- An admin token can do everything on this page, for all owners. Keep the address on a private network.
+- Every request that changes something is logged with the id of the token, the route, the owner and `X-Safepit-Actor`, never with its body.
+- With several replicas, each one that has `--admin-listen` serves all of it.
+
+Conventions are those of [API.md](API.md#errors-and-limits): JSON, [strict bodies](API.md#strict-bodies), at most 1 MiB, times in UTC as RFC 3339. Lists in pages take `limit` and `cursor` and answer with `X-Safepit-Next-Cursor`. A new owner id is 1 to 128 of `A-Z a-z 0-9 . _ : @ -` and begins with a letter or a digit; an owner from before with other characters is reached percent-encoded, in the path and in `X-Safepit-Owner`. What belongs to another owner than the one in the path is `404`.
+
+`GET /admin/v1` says what the server has, so that a client can check before it relies on something:
+
+```json
+{"version": "0.2.0", "features": ["keys", "secrets", "limits"], "event_retention_sec": 2592000, "usage_grace_sec": 86400}
+```
+
+The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events` and `agent_accounts`. One is there only when all of it works.
+
+## Errors
+
+The body is the one of [API.md](API.md#errors-and-limits). These codes are new, there and here:
+
+| Status | `code` | Meaning | `retryable` |
+| --- | --- | --- | --- |
+| `400` | `owner_required` | `X-Safepit-Owner` is missing or isn't an owner id | no |
+| `403` | `owner_suspended` | The owner is suspended; the message has the reason | no |
+| `403` | `limit_exceeded` | One sandbox would be larger than the owner's sandboxes may be | no |
+| `409` | `version_conflict` | `if_version` isn't the version it has now | no |
+| `409` | `secret_in_use`, `account_in_use` | Sandboxes or key policies use it; `force=true` deletes it anyway | no |
+| `409` | `node_in_use` | The node has sandboxes; `force=true` revokes it anyway | no |
+| `422` | `run_failed` | The command of a [`run`](#a-sandbox-that-runs-one-command) can't be started; there is no sandbox | no |
+| `409` | `account_ambiguous` | Several accounts of that agent, none named and none the default | no |
+| `409` | `default_missing` | The default of the owner is gone or not ready | no |
+| `409` | `snapshot_is_default` | The snapshot is the default of its owner | no |
+| `409` | `node_too_old` | No node that could take it knows how | no |
+| `410` | `cursor_expired` | The events after this cursor are not all kept any more | no |
+
+`limit_exceeded` and `quota_exceeded` (`429`, as today) also have a `limit`:
+
+```json
+{"error": "4 vCPUs is more than the 2 that a sandbox of this owner may have", "code": "limit_exceeded", "retryable": false,
+ "limit": {"name": "max_vcpus_per_sandbox", "max": 2, "asked": 4}}
+```
+
+A `POST` that makes a key, an admin token or a join token takes no `Idempotency-Key`: replaying its answer would mean keeping the secret. When an answer is lost, find the new one in the list and revoke it.
+
+## Acting for an owner
+
+The service needs `/v1` for its own screens, and must not keep an unrestricted key of every customer for that. On the admin address, `/v1` and `/mcp` take the admin token and say for whom:
+
+```http
+GET /v1/sandboxes HTTP/1.1
+Authorization: Bearer spa_…
+X-Safepit-Owner: ws_7f3k
+X-Safepit-Actor: user_19
+```
+
+- `X-Safepit-Owner` is required. The request sees and does what an API key of that owner without a policy would, and nothing of other owners. The owner's limits and suspension hold here too.
+- `X-Safepit-Actor` is optional: an id of the person, at most 128 printable ASCII characters, opaque to Safepit. It is in the log and in the [exec history](#who-uses-a-key), whose readers are the owner's keys. Don't put a name or an address in it.
+- Both headers are ignored on the main address. They can't widen what an API key may do.
+- No rate limit per key holds here; the service has its own.
+- Terminals, tunnels and streams work as on the main address.
+- Preview tokens, desktop links and tokens for one sandbox made this way carry the admin token's id in the place of a key's. They stop when it is revoked, not when it is rotated. They open on the main address.
+- What was made this way has no `key_id`. Restricted keys don't see it, as for a sandbox that another key made.
+
+## Owners and limits
+
+An owner is there from its first key or sandbox, or from the first `PATCH` or suspension. Nothing has to be made first. Owners of a database from before this version are listed too.
+
+| Method | Path | |
+| --- | --- | --- |
+| `GET` | `/admin/v1/owners` | List, by id, in pages. `suspended=true` or `false` |
+| `GET` | `/admin/v1/owners/{owner}` | One, with what it uses (`in_use`) |
+| `PATCH` | `/admin/v1/owners/{owner}` | `{"limits"?, "default"?}`. Makes it if there is none |
+
+```http
+PATCH /admin/v1/owners/ws_7f3k
+
+{"limits": {"max_sandboxes": 5, "max_vcpus_per_sandbox": 4, "max_memory_mib_per_sandbox": 8192,
+            "max_disk_mib_per_sandbox": 40960, "max_storage_mib": 102400}}
+```
+
+`limits` replaces all of them.
+
+| Limit | Counts | Left out | Over it |
+| --- | --- | --- | --- |
+| `max_sandboxes` | Live sandboxes, paused and hibernated ones too; not lost ones | `--max-sandboxes-per-owner` | `429 quota_exceeded` |
+| `max_vcpus_per_sandbox` | vCPUs of one | no limit | `403 limit_exceeded` |
+| `max_memory_mib_per_sandbox` | Memory of one | no limit | `403 limit_exceeded` |
+| `max_disk_mib_per_sandbox` | Disk of one | no limit | `403 limit_exceeded` |
+| `max_storage_mib` | Snapshots and hibernated sandboxes together, as stored (compressed) | no limit | `429 quota_exceeded` |
+
+`-1` is no limit, also over the flag of the server. `0` is allowed for `max_sandboxes` (none more) and `max_storage_mib` (no snapshots).
+
+**Where they hold.** On whatever makes or grows something, whichever way it came:
+
+| | `max_sandboxes` | Size of one | `max_storage_mib` |
+| --- | --- | --- | --- |
+| Create, also from a snapshot | yes | yes | yes |
+| Fork | yes, for all copies at once | yes | yes |
+| Resize | | only what grows | |
+| Rebuild | | yes | |
+| Restore in place | | yes | |
+| Snapshot | | | yes |
+| Import of an image | | yes, its disk | yes |
+
+- The check and the reservation are one transaction under a lock of the owner, so replicas can't exceed a limit together.
+- What a request **asks** for is never lowered in silence: it is refused. A size that it **leaves out** is the default, or the owner's limit if that is smaller. A snapshot with memory has the size it was made with; if that is over a limit, a create from it is refused.
+- Lowering a limit stops and deletes nothing. A larger sandbox keeps running, pauses and wakes. It can't be forked, rebuilt or restored until it is resized to fit.
+- **Storage** is known only when it is written. While an owner is at or over the limit, what the table says is refused. A snapshot that turns out not to fit fails, with the reason in its `error`, and its files are deleted. A sandbox that goes to sleep is never refused, because the other choice is to lose its work: it may take the owner over the limit. Sleeping, waking and deleting always work.
+- A key's own `max_concurrent` holds as well; the smaller one wins.
+- `GET /v1/me` shows the owner's clients their limits.
+
+## Suspension
+
+`PUT /admin/v1/owners/{owner}/suspension` with `{"reason": "…"}`, and `DELETE` to end it. Both answer with the owner and can be repeated.
+
+```json
+{"id": "ws_7f3k", "limits": {}, "suspension": {"reason": "Contact support to continue.", "since": "2027-01-10T09:00:00Z",
+ "state": "applying", "pending": ["sbt3jxrsdak64o2nvl"]}, "created_at": "…", "updated_at": "…"}
+```
+
+From the moment of the answer, on all replicas:
+
+- **API keys** of the owner get `403 owner_suspended` with the reason on every route and on MCP, reads and deletes too. Only `GET /v1/me` still answers, so that a client can show why.
+- **Nothing starts or wakes** a sandbox: not `/v1`, MCP, SSH and other tunnels, terminals, previews (public ones too), desktop links, nor a request that was already on its way.
+- **The admin token** acting for the owner may read, and delete, what needs no running sandbox. The rest is `403 owner_suspended`.
+
+Then, in the background:
+
+- Terminals, tunnels, streams, WebSockets and desktops are cut within 5 seconds. Commands that run are not killed; they sleep with their sandbox. The program of a terminal ends with it, as always.
+- The one thing that isn't cut is an `exec` whose caller waits for its answer, because cutting it would kill the command. Nothing comes through it while the sandbox sleeps, and it goes on after the return if both sides still hold the connection.
+- Every running sandbox is paused with its memory (`pause_reason: "suspended"`). `state` is `applying` until the last one is, then `applied`. `pending` lists the others. One whose node isn't connected is paused when the node returns, before anything else can use it.
+- A snapshot or an import that is being written is finished.
+
+**Nothing is deleted.** `timeout_sec` and `idle_delete_sec` stand still. Paused sandboxes may move to disk, as always. Webhooks and [events](#events) go on.
+
+**After the return** keys work again at once. Each `expires_at` moves by as long as the suspension took. Sandboxes stay asleep and wake with the next call; those that somebody had paused by hand stay paused until they are resumed.
+
+`sp owner suspend` and `sp owner resume` on the server do the same without the admin API.
+
+## Default template
+
+What a sandbox starts from when its request names neither a `template` nor a `snapshot`, over REST, MCP and the CLI. `PATCH /admin/v1/owners/{owner}`:
+
+```json
+{"default": {"snapshot": "team-setup"}}
+```
+
+- Either `template` or `snapshot`. A snapshot is given by id or name and kept by id. `404` if the owner has no such snapshot, `409` if it isn't ready, `400` for a template that no node has. `{}` removes the default.
+- A template or snapshot in the request always wins. `sp create` stops sending `base` when nobody asked for it.
+- The snapshot can't be deleted while it is the default (`409 snapshot_is_default`). If the default is gone all the same, a create that relies on it is `409 default_missing`. It never falls back to something else in silence.
+- A restricted key can use it, also when it could not see the snapshot otherwise: the owner chose it for everybody.
+- A create with an old [agent login](API.md#agent-logins) can't start from a snapshot. If the default is one, it is `409` and has to name a template. [Agent accounts](#agent-accounts) work with both.
+
+## Keys
+
+| Method | Path | |
+| --- | --- | --- |
+| `GET` | `/admin/v1/owners/{owner}/keys` | List in pages. `state=active` (default), `revoked` or `all`; `bound=true` adds the tokens for one sandbox |
+| `POST` | `/admin/v1/owners/{owner}/keys` | `{"name"?, "policy"?}` → `201` with `key`, shown only here |
+| `GET` | `/admin/v1/owners/{owner}/keys/{key}` | One, by its id |
+| `PATCH` | `/admin/v1/owners/{owner}/keys/{key}` | `{"name"?, "policy"?}`, or `"remove_policy": true` |
+| `DELETE` | `/admin/v1/owners/{owner}/keys/{key}` | Revoke it, and the tokens made with it → `204` |
+
+```http
+POST /admin/v1/owners/ws_7f3k/keys
+
+{"name": "ci", "policy": {"egress": {"allow_domains": ["github.com"]}, "max_concurrent": 3, "max_ttl_sec": 7200}}
+```
+
+```json
+{"id": "key_…", "owner_id": "ws_7f3k", "name": "ci", "prefix": "sp_4jx82kqa9", "policy": {"…": "…"},
+ "created_at": "2027-01-10T09:00:00Z", "key": "sp_…"}
+```
+
+- `policy` is the one of [API.md](API.md#policies-of-api-keys), checked in the same way, and [`agent_accounts`](#agent-accounts). It replaces the old one whole. `{}` is a policy too: such a key still sees only the sandboxes that it made. Only `remove_policy` makes it unrestricted.
+- A change holds from the next request, on all replicas. Sandboxes that are there keep the network rules and idle times they were made with, as with `sp key set`.
+- A revoked key can't be changed (`409`).
+- `unreadable` means that a newer version stored the policy. Such a key opens nothing until it gets another policy.
+- A key is stored as a hash. No route shows it again.
+- `last_used` is up to a minute old, and names [the program](#who-uses-a-key) that used it then: `{"at": "2027-01-10T09:12:00Z", "client": {"kind": "cli", "name": "sp", "version": "0.2.0"}}`. It isn't there for a key that was not used since the server keeps it.
+
+## Secrets
+
+The [named secrets](API.md#named-secrets) of an owner. No answer, error, log or event has a value.
+
+| Method | Path | |
+| --- | --- | --- |
+| `GET` | `/admin/v1/owners/{owner}/secrets` | List |
+| `GET` | `/admin/v1/owners/{owner}/secrets/{secret}` | One, with its [rollout](#new-values) |
+| `PUT` | `/admin/v1/owners/{owner}/secrets/{secret}` | All of it: `{"bindings" or "provider", "env"?, "placeholder"?, "value", "if_version"?}` → `201` new, `200` replaced |
+| `PUT` | `/admin/v1/owners/{owner}/secrets/{secret}/value` | Only a new value: `{"value", "if_version"?}` |
+| `DELETE` | `/admin/v1/owners/{owner}/secrets/{secret}` | `204`; `409 secret_in_use` without `force=true` |
+
+```http
+PUT /admin/v1/owners/ws_7f3k/secrets/billing-api
+
+{"bindings": [{"domain": "api.example.com", "header": "Authorization", "format": "bearer"},
+              {"domain": "files.example.com", "header": "X-Token"}],
+ "env": ["EXAMPLE_API_KEY"], "placeholder": "ex-placeholder", "value": "…"}
+```
+
+- `provider` is short for the bindings, `env` and `placeholder` of a known API: `anthropic`, `gemini`, `github`, `openai`, `openrouter` as in `sp secret set`, and `claude` for a setup token.
+- `only_sent` in a binding sets the header only in requests that came with that header. It is for hosts that take either of two headers, and lets one secret have a binding for each. What the sandbox sent in such headers is removed in any case. A node from before this version sets the header always.
+- `version` goes up with every write. With `if_version` a write on top of somebody else's is `409 version_conflict`; `0` means that there must be none yet.
+
+### New values
+
+A sandbox remembers **which** secrets it uses, not only their values. After a write:
+
+- **Running, paused and hibernated sandboxes** on nodes that are connected have the new value within 10 seconds. None is woken for it. A sandbox also gets the newest values before it wakes, so none runs with an old one.
+- **A node that isn't connected** gets them at its first heartbeat. Until then its sandboxes use the old value.
+- Connections that are open keep the old value; the next request has the new one.
+- New bindings go the same way. New `env` and `placeholder` reach processes that start later.
+
+`GET` of one secret shows how far it is:
+
+```json
+"version": 4, "rollout": {"version": 4, "sandboxes": 12, "applied": 11, "pending": ["sbt3jxrsdak64o2nvl"], "failed": []}
+```
+
+**Delete.** With `force=true` the sandboxes lose it: the host stays on their list of credentials without one, and requests to it get `403` from the proxy. They don't go out without the secret and don't keep the old value. A node from before this version doesn't know that: it sends the text `deleted` in the place of the value.
+
+**Sandboxes from before.** They have values without names. At the upgrade each one is matched to the owner's secrets by binding and value, and follows the secret from then on. One whose secret had already changed can't be matched; it keeps its value until its rules are changed with `PATCH /v1/sandboxes/{id}/egress`. A credential given by value in a request belongs to no secret and is never touched.
+
+`failed` has the sandboxes that can't take the value, because it now goes to the same place as another credential of theirs or can't be read. They keep the one before.
+
+The same holds for `sp secret set` and `sp secret rm --force`.
+
+## Agent accounts
+
+A customer's subscription or key for a coding agent. The login happens in the service, which also renews it. Safepit gets the token of the moment. The sandbox gets only a placeholder, in the variable or file where the agent looks for its login, and the proxy puts the real token into requests to the hosts of that vendor. The token is never in the sandbox, in a snapshot, or in a log.
+
+| Method | Path | |
+| --- | --- | --- |
+| `GET` | `/admin/v1/owners/{owner}/agent-accounts` | List |
+| `GET` | `/admin/v1/owners/{owner}/agent-accounts/{agent}/{name}` | One, with its [rollout](#new-values) |
+| `PUT` | `/admin/v1/owners/{owner}/agent-accounts/{agent}/{name}` | All of it: `{"token", "account_id"?, "email"?, "plan"?, "expires_at"?, "default"?, "if_version"?}` |
+| `PATCH` | `/admin/v1/owners/{owner}/agent-accounts/{agent}/{name}` | Renew it: `{"token", "expires_at"?, "if_version"?}`, or change any other field |
+| `DELETE` | `/admin/v1/owners/{owner}/agent-accounts/{agent}/{name}` | `204`; `409 account_in_use` without `force=true` |
+| `GET` | `/v1/agent-accounts` | For the owner's clients: agent, name, default. Not the token |
+
+| `agent` | `token` | In the sandbox | Real login goes to |
+| --- | --- | --- | --- |
+| `claude` | Setup token of a Claude subscription | `CLAUDE_CODE_OAUTH_TOKEN` | `api.anthropic.com`: `Authorization: Bearer` |
+| `codex` | Access token of a ChatGPT login; `account_id` too | `~/.codex/auth.json` | `chatgpt.com`: `Authorization: Bearer`, `ChatGPT-Account-ID` |
+| `copilot` | GitHub token of a Copilot login in OpenCode | `github-copilot` in `~/.local/share/opencode/auth.json` | `api.githubcopilot.com`: `Authorization: Bearer` |
+| `opencode-go` | API key of OpenCode Go | `OPENCODE_API_KEY` | `opencode.ai`: `Authorization: Bearer` or `x-api-key`, whichever the client sent |
+| `agy` | Access token of a Google login | `~/.gemini/antigravity-cli/antigravity-oauth-token`, as `agy` 1.6.3 reads it | `www.googleapis.com`, `daily-cloudcode-pa.googleapis.com`: `Authorization: Bearer` |
+
+- **Files** are written for `root` and `dev` with mode `0600`, before the first command. Other entries that a file already has stay. A login that somebody made in the sandbox is replaced.
+- **What the file says** is made up, in the shape that the client wants: for Codex, unsigned tokens that expire far in the future, with the `email`, `plan` and `account_id` it was given. Nothing in it opens anything.
+- **The client must not renew it.** Hosts where logins are renewed are not opened by an account. If a client tries all the same, it fails there and keeps its placeholder. The service has to write a new token before `expires_at`. Safepit doesn't do it and only shows the date.
+- **WebSockets.** On hosts with a credential the proxy answers `426 Upgrade Required`. Codex then uses HTTPS for the rest of its session. This holds for every such host, not only for accounts.
+- **Fields.** `codex` needs `account_id`. `email` and `plan` are taken for every agent, though only Codex shows them. `PATCH` leaves out what stays, `expires_at` too: send the new date with a new token.
+- `unreadable: true` marks an account that this server can't open, because it was stored with another cluster secret. Write it again with `PUT`.
+- The first account of an agent is its default. `"default": true` moves that to another. When the default is deleted and others remain, there is none until one is chosen.
+
+**Use.** `agent_auth` takes `agent=name`, or `agent` alone:
+
+```http
+POST /v1/sandboxes
+
+{"agent_auth": ["claude=work", "codex"]}
+```
+
+```json
+{"id": "sbt3jxrsdak64o2nvl", "agent_accounts": [{"agent": "claude", "account": "work"}, {"agent": "codex", "account": "personal"}], "…": "…"}
+```
+
+- `agent` alone is the default account, else the only one, else `409 account_ambiguous`. With no account at all it is the old [agent login](API.md#agent-logins) of that name, as today. A name that isn't there is `404`. One account for each agent.
+- For a sandbox that is there: `PUT /v1/sandboxes/{id}/agent-auth` with the same list replaces its accounts. Files and hosts change without a restart; variables reach processes that start later.
+- One account works in any number of sandboxes at once, Codex too. They can be forked, snapshotted, restored and rebuilt, which old agent logins can't. A fork has the accounts of its source. A sandbox from a snapshot has those that its create names; placeholder files of others stay in it and open nothing.
+- The hosts of an agent are opened by themselves, as today, and intercepted. A credential for the same host in `egress` is `400`.
+- A **restricted key** needs `"agent_accounts": ["claude=work"]` in its policy, else `403`. Then it can also use that agent's hosts, though its `allow_domains` don't have them.
+- When an account is [renewed](#new-values), its sandboxes get the new token by themselves. When it is deleted with `force=true`, its hosts answer `403` in them.
+- A node without `agent_accounts` in its `features` isn't chosen; with no other, `409 node_too_old`. Rebuild templates of your own too: an older guest agent in them can't take the files, and the create says so.
+
+**Old agent logins stay** as they are: `/v1/auth-profiles`, `sp agent login`, the session in the sandbox, with their limits. They are the way for whoever has no service that renews logins.
+
+**Not known until somebody tries it with real accounts:** that each vendor takes the token through the proxy; that `plan` alone is enough for Codex to offer the right models; the headers of OpenCode Go; how long each token lives. The format of the `agy` file isn't documented by its vendor, so that row may change. Tests use fake vendors, so the [roadmap](ROADMAP.md) says 🟡.
+
+## Nodes
+
+| Method | Path | |
+| --- | --- | --- |
+| `GET` | `/admin/v1/nodes` | List, revoked ones too |
+| `GET` | `/admin/v1/nodes/{node}` | One |
+| `PATCH` | `/admin/v1/nodes/{node}` | `{"cordoned": true}`: no more sandboxes for it; `false`: again |
+| `POST` | `/admin/v1/nodes/{node}/rotate` | A new token at its next heartbeat → `202` |
+| `POST` | `/admin/v1/nodes/{node}/revoke` | Its tokens stop, its tunnels are cut within one heartbeat. `409 node_in_use` without `force=true` |
+
+- `state` is `ready`, `offline` (no heartbeat for 30 seconds) or `revoked`. `cordoned` is apart from it and survives restarts of both sides.
+- A cordoned node gets no new sandboxes: no create, import, or wake of a sandbox from another node. What is on it goes on, wakes there, and can be resized and rebuilt. A fork that can only be made there is `409`.
+- `sandboxes` says when a node is empty. Moving running sandboxes away is not in this contract.
+- `features` is what the node can do of this contract. Now there are `suspend` (it keeps a sandbox asleep by itself, whoever asks), `usage` (it counts), `states` (it says with every heartbeat what state its sandboxes are in), `attribution` (it keeps who ran a command), `agent_accounts` (it can give a sandbox the files for them) and `run` (it can make one that [runs one command](#a-sandbox-that-runs-one-command)). A node from before has `[]`.
+- New commands on the server: `sp node cordon <id>` and `sp node uncordon <id>`.
+
+## Join tokens
+
+| Method | Path | |
+| --- | --- | --- |
+| `GET` | `/admin/v1/join-tokens` | List |
+| `POST` | `/admin/v1/join-tokens` | `{"ttl_sec"?, "max_uses"?}` → `201` with `token`, shown only here |
+| `DELETE` | `/admin/v1/join-tokens/{token}` | Revoke it, by its id → `204`. Nodes that joined with it stay |
+
+## Usage
+
+A node counts how long each of its sandboxes **ran**: from the moment it runs until it is paused, stopped, or gone. Paused, hibernated, being created and being restored don't count. Neither does the time while the node itself is down or restarts, though a Firecracker VM may go on running then. Traffic is counted by the egress proxy.
+
+| | |
+| --- | --- |
+| **Sent** | With every heartbeat (10 seconds), as totals for each hour, not as differences. A total that arrives twice, late, or out of order changes nothing |
+| **Kept** | In `usage.json` in the node's data directory, just before it is sent, until the gateway has it. A crash of the node loses at most one heartbeat interval, and never adds time. A node that loses the file begins another count, and what the gateway has stays |
+| **Moved** | Each run on each node counts for itself; a sandbox that sleeps on one node and wakes on another isn't counted twice |
+| **Clock** | How long is measured with a clock that doesn't jump. Which hour it belongs to is by the node's clock |
+
+`GET /admin/v1/usage?from=…&to=…` for all owners, `owner=` and `sandbox=` for one. `by=sandbox`, `by=hour` or `by=day` split it; `by=sandbox&by=day` does both.
+
+```json
+{"from": "2027-01-01T00:00:00Z", "to": "2027-02-01T00:00:00Z", "final": true, "final_before": "2027-02-03T08:00:00Z",
+ "items": [{"owner_id": "ws_7f3k", "active_ms": 7200000, "vcpu_ms": 14400000, "memory_mib_sec": 29491200,
+            "egress_bytes_in": 1048576, "egress_bytes_out": 20480}],
+ "unmetered_nodes": []}
+```
+
+- `from` and `to` are full hours in UTC, at most 366 days apart. Others are `400`.
+- **An hour is final 24 hours after its end.** With `final: true` the same question gives the same answer for as long as the usage is kept, also after the sandbox, its keys and its node are gone. Bill from final periods.
+- **A node that was away for longer** still reports what it ran. What belongs to a final hour is counted in the oldest hour that isn't final. Nothing is lost, nothing final changes, and an hour can so have more than 60 minutes for one sandbox.
+- A sandbox that is resized counts with each size for its time.
+- What a gateway from before this version doesn't take, the node keeps and says again: up to 50,000 sandbox-hours, then it forgets the oldest and logs an error.
+- `--history-retention` also deletes usage of that age. A period that begins before what is kept is `400`, not a smaller number.
+- Not in the period: what a sandbox used that the server doesn't have any more, or never had.
+- Nodes from before this version don't count. Those that have sandboxes are in `unmetered_nodes`.
+
+`GET /v1/sandboxes/{id}` has the total of one sandbox while it lives, for the owner's own clients:
+
+```json
+"usage": {"active_ms": 5423000, "egress_bytes_in": 1048576, "egress_bytes_out": 20480, "as_of": "2027-01-10T09:05:10Z"}
+```
+
+## Events
+
+`GET /admin/v1/events?after=<cursor>` gives what happened to all owners, the oldest first. It is what a service follows; [webhooks](API.md#webhooks) stay for the owners.
+
+```json
+{"events": [{"id": "evt_5f0c", "cursor": "41877", "type": "sandbox.paused", "owner_id": "ws_7f3k", "timestamp": "2027-01-10T09:05:00Z",
+             "data": {"sandbox_id": "sbt3jxrsdak64o2nvl", "template": "base", "state": "paused", "reason": "idle"}}],
+ "cursor": "41877", "more": false}
+```
+
+| Type | When | In `data` |
+| --- | --- | --- |
+| `sandbox.*` | As for [webhooks](API.md#webhooks) | The sandbox, as there, with the `key_id` that made it, and `actor` when the change came through the admin address with `X-Safepit-Actor` |
+| `snapshot.ready`, `snapshot.failed` | A snapshot or an import is done | `snapshot`; on failure with its `error` |
+| `access_request.created` | A sandbox [asks for a host](API.md#blocked-hosts-and-access-requests) | `access_request` |
+| `access_request.decided` | Somebody answered it | `access_request`, with its `state` |
+
+More types may come; skip those you don't know.
+
+- **Loop.** Handle the events, store `cursor`, ask again with it. `wait_sec` up to 60 holds the request until there is something. Without `after` it begins with the oldest event that is kept; `after=now` begins now.
+- **No gaps.** An event is written in the same transaction as the change it tells of. It never appears behind a cursor that was already given out, whichever replica answered.
+- **Order.** Events of one sandbox come in the order in which they happened. Across sandboxes the order is that of the cursors, and `timestamp` can go back a little.
+- **Twice.** An event is in the stream once. After a crash of yours you may read it again; `id` tells, and is the same as the `webhook-id`.
+- **Kept** for 30 days (`--event-retention`, at least 24 hours). A cursor from before is `410 cursor_expired`: begin again without `after`, and read the state with `GET`.
+- **From when.** They are recorded once there is an admin token, for all replicas, also when it is revoked later. Without one, nothing is stored. A sandbox from before the first token comes into the stream at the next heartbeat, with its state then and `"reconciled": true`.
+- **What a node does by itself** (pause when idle, hibernate, wake) is in `events.jsonl` in its data directory until the gateway has it, so a restart doesn't lose it. If it is lost all the same (the disk couldn't be written, the machine lost its power, more than 5,000 waited), the gateway notices at the next heartbeat that the state is another one, and adds one event for it with `"reconciled": true`: the state is right, steps in between may be missing. The same goes for nodes from before this version, at the heartbeat after that: the gateway has to ask them, and an event may still be on its way. Webhooks don't get such an event.
+- **`actor`** is also that of a pause, a resume and a wake, when the node is of this version.
+- Filters (`owner`, `type`, which can be there more than once) don't change what a cursor means. An unknown `type` is `400`.
+- A cursor from after the last event, which a database put back from a backup may cause, is `410` too.
+- A server with `--store file` or `memory` keeps the last 10,000 events.
+
+`snapshot.ready` and `snapshot.failed` are new for webhooks too. One with an empty `events` list gets them, as API.md says. A restricted key's webhook gets those of the snapshots that key made. Access requests don't go to webhooks.
+
+## Changes to the public API
+
+All of it is added; a request that works today means the same. Fields that clients don't know can come in answers, as always.
+
+### Name and end of a sandbox
+
+`PATCH /v1/sandboxes/{id}` takes two more fields:
+
+```json
+{"name": "Fix the login page", "timeout_sec": 86400}
+```
+
+- `name` is for people: 1 to 100 characters on one line, not unique, not an id. `""` removes it. `POST /v1/sandboxes` takes it too, and a fork has none. It isn't visible inside the sandbox.
+- `timeout_sec` deletes the sandbox that many seconds **from now**; `0` means never. The answer has the new `expires_at`.
+- With a **restricted key**, the end can't be later than `max_ttl_sec` after the sandbox was **created**, so asking again and again gains nothing. Later, or `0`, is `403` and changes nothing.
+- Once its time has passed, a sandbox can't get more: `409`, like one that is being deleted.
+- They need no node and wake nothing. The size (`vcpus`, `memory_mib`, `disk_mib`, `restart`) goes in a request of its own; both in one is `400`.
+- MCP: `create_sandbox` takes `name`, and `list_sandboxes` shows it.
+
+### A sandbox that runs one command
+
+`run` in `POST /v1/sandboxes` makes a sandbox, starts a command in it, and says what happens when the command ends. It is for work that nobody waits for: a CI job, a batch, one task of an agent.
+
+```http
+POST /v1/sandboxes
+
+{"template": "docker", "vcpus": 2, "memory_mib": 8192, "timeout_sec": 21600,
+ "run": {"cmd": ["/usr/local/bin/job"], "user": "dev", "stdin": "a secret", "on_exit": {"delete_after_sec": 60}}}
+```
+
+```json
+{"id": "sbt3jxrsdak64o2nvl", "state": "paused", "pause_reason": "exited", "expires_at": "2027-01-10T09:13:20Z",
+ "run": {"state": "exited", "pid": 412, "started_at": "2027-01-10T09:00:04Z", "exited_at": "2027-01-10T09:12:20Z", "exit_code": 1}, "…": "…"}
+```
+
+| Field of `run` | |
+| --- | --- |
+| `cmd` or `shell`, `cwd`, `user`, `env`, `stdin`, `timeout_ms` | As in [exec](API.md#exec), except that without `timeout_ms` only the end of the sandbox stops it |
+| `on_exit.delete_after_sec` | Delete the sandbox that long after the command ended: 0 (at once) to 86400. Without `on_exit` it stays, like any other |
+
+**One operation.** The answer is `201` once the command runs. If it can't be started (no such program or user, or a `timeout_ms` with a template whose guest agent is too old for it), the create fails with `422 run_failed`, says why, and leaves no sandbox. A caller that goes away in between changes nothing: either both are there or neither. `Idempotency-Key` covers both, so the same request again doesn't run the command twice.
+
+**`stdin` is a secret.** It goes through memory to the command's standard input, which is then closed, and nowhere else: not into an answer, a list, the history, an event, a webhook, a log or an audit record, nor on the disk of the node or into the database. `Idempotency-Key` keeps a keyed hash of such a request, not the request. `env` isn't shown or stored either, but `cmd` and `shell` are in the [history](API.md#exec-history): put no secret there. Once the program has read it, it is in the memory of the sandbox. When the sandbox sleeps, that memory is on the disk of its node, like that of any other.
+
+**While it runs** the sandbox doesn't fall asleep by itself, and what is in it works as always: exec, files, previews, `PATCH`. The command is a [background process](API.md#background-processes-and-cleanup) with the `pid` of the answer; its output is at `/procs/{pid}/log`. `POST …/pause` and a [suspension](#suspension) stop it like everything else, and it goes on afterwards. `expires_at` doesn't wait for it: `timeout_sec` is the longest that all of it may take. A fork, a snapshot, a restore and a rebuild are `409` until it has ended.
+
+**When it ends**
+
+- `run.state` says how, in `GET`, in lists and in the event `sandbox.exited`:
+
+| `run.state` | |
+| --- | --- |
+| `running` | |
+| `exited` | With `exit_code`, and `oom_killed`, `timed_out` as for exec |
+| `interrupted` | Nobody knows how far it came: its sandbox was lost, or its machine or VM started again, also for a new size. `error` says what is known |
+
+- With `on_exit` the sandbox is paused, with what the command left running in it, and `pause_reason` is `exited`. That is within seconds, or once no call to it is open and no [lease](API.md#leases) is left, so nobody who is looking at it is cut off. A call wakes it, as after `idle`. `expires_at` becomes the end of the command plus `delete_after_sec`, unless it was earlier already; the deletion follows with the next round of the gateway's reaper (30 s apart), except for `0`, which doesn't wait for one. An interrupted run counts as ended, so its sandbox goes too, and doesn't use up a limit for ever.
+- **To look into a job that failed**, send `PATCH {"timeout_sec": 3600}` before it is deleted, then use the sandbox. With `delete_after_sec: 0` there is no time for that.
+- A restart of the node's own process ends nothing where sandboxes outlive it (Firecracker, gVisor): the node finds the command again, or how it ended meanwhile.
+
+**Events.** `sandbox.exited` comes once for each run that ended or was interrupted, with `run` in its `data`; webhooks get it too. Then `sandbox.deleted` with `reason: "exited"`. A sandbox that is lost has `sandbox.lost` before both. If the sandbox is deleted while the command runs, there is only `sandbox.deleted`, with `timeout` or `user`. After a `PATCH` of the end, its reason is `timeout`, as always.
+
+**Unchanged:** limits, sizes, usage, suspension, egress and secrets. A node without `run` in its `features` isn't chosen; with no other, `409 node_too_old`. A fork of the sandbox has no `run`.
+
+### What a sandbox was made with
+
+For the admin token acting for the owner, and for keys without a policy, a `Sandbox` also says:
+
+```json
+{"id": "sbt3jxrsdak64o2nvl", "key_id": "key_…", "parent_id": "sbq…", "snapshot": "snap…", "size": {"vcpus": 2, "memory_mib": 4096, "disk_mib": 20480}}
+```
+
+- `key_id`: the API key that made it. For a fork, the key that asked for the fork. With a token for one sandbox, the key that this was made with. Not there when it was made with the admin token.
+- `parent_id`: the sandbox that it is a fork of, also after that one is gone.
+- `snapshot`: the id of the snapshot that it started from, also after that is deleted.
+- `size` is in lists too when the server knows it without asking the node: for sandboxes made since this version. Everybody sees it, as in `GET` of one.
+- A restricted key sees only its own sandboxes, and doesn't get the first three.
+
+### Who uses a key
+
+- `last_used` of a [key](#keys) has the time, up to a minute old, and the client.
+- Each command in `GET /v1/sandboxes/{id}/history` has `by`:
+
+```json
+"by": {"key_id": "key_…", "client": {"kind": "mcp", "name": "claude-code", "version": "2.1.0"}}
+```
+
+| `kind` | From |
+| --- | --- |
+| `mcp` | `io.modelcontextprotocol/clientInfo` in `_meta`. For clients of older protocols, which name themselves only in `initialize`: a signed `Mcp-Session-Id` that carries the name, so the server still keeps no session |
+| `cli`, `sdk` | `User-Agent`, which `sp` and the SDKs begin to send: `sp/0.2.0`, `safepit-sdk-ts/0.2.0`, `safepit-sdk-py/0.2.0` |
+| `other` | Any other `User-Agent`: its first product name |
+
+A client says its own name and can lie; the key is checked. Names are cut to 100 printable characters. Nothing is decided by them. An MCP client that doesn't name itself is `{"kind": "mcp"}`.
+
+`key_id` is the key that the request came with; for a token for one sandbox, that token, whose `parent_id` is the key that it was made with. A request through the admin API has no `key_id`, but `actor`, if the service sent `X-Safepit-Actor`. Nodes from before this version don't keep `by`.
+
+### The owner in `GET /v1/me`
+
+```json
+{"owner_id": "ws_7f3k", "key_id": "key_…", "sandboxes": 2, "version": "0.2.0",
+ "owner": {"limits": {"max_sandboxes": 5}, "in_use": {"sandboxes": 2, "snapshot_bytes": 183500800, "asleep_bytes": 0},
+           "suspended": {"reason": "Contact support to continue.", "since": "2027-01-10T09:00:00Z"}}}
+```
+
+`limits` stays the policy of the key. A key with a policy doesn't see `in_use`.
+
+### Command line and SDKs
+
+| | |
+| --- | --- |
+| `sp create --preview-auth public\|token` | Who can open its previews |
+| `sp create --name N`, `sp set <id> [--name N] [--timeout 24h\|never]` | Name and end |
+| `sp create --agent-auth claude=work,codex` | [Agent accounts](#agent-accounts); `sp agent ls` lists them too, and `sp key create --agent-account claude=work` lets a key with limits use one |
+| `sp owner ls`, `sp owner set <owner> [limits] [--default T]`, `sp owner suspend <owner> --reason R`, `sp owner resume <owner>` | On the server, like `sp key`; needs no admin address |
+| `sp admin …`, `sp node cordon`, `sp node uncordon` | [Access](#access), [Nodes](#nodes) |
+| TypeScript and Python | `name`, `update`, `usage`, `agent_accounts`, `by`, the new error codes with `limit`. No client for the admin API |
+
+## Login with a browser
+
+`sp login` opens a page of the service, the person agrees there, and the CLI gets an API key: the device flow of [RFC 8628](https://www.rfc-editor.org/rfc/rfc8628). Safepit has no accounts of people, so the pages and routes below belong to the service. Safepit has the CLI and the pointer to them.
+
+**1. Discovery.** `sp server --login-url https://app.example.com` makes the gateway say where to log in. No key is needed:
+
+```http
+GET /.well-known/safepit
+
+{"version": "0.2.0", "login": {"issuer": "https://app.example.com"}}
+```
+
+Without the flag there is no `login`, and older servers answer `404`. In both cases `sp login` asks for a key, as today.
+
+**2. The service's metadata** ([RFC 8414](https://www.rfc-editor.org/rfc/rfc8414)), at `{issuer}/.well-known/oauth-authorization-server`; for an issuer with a path, the well-known part goes before it, as the RFC says:
+
+```json
+{"issuer": "https://app.example.com",
+ "device_authorization_endpoint": "https://app.example.com/oauth/device",
+ "token_endpoint": "https://app.example.com/oauth/token",
+ "grant_types_supported": ["urn:ietf:params:oauth:grant-type:device_code"]}
+```
+
+`issuer` must be exactly the one of step 1. All URLs must be `https`, except on loopback. The CLI follows no redirects.
+
+**3. The device asks for a code**, `application/x-www-form-urlencoded`:
+
+```http
+POST /oauth/device
+
+client_id=sp&device_name=my-laptop
+```
+
+```json
+{"device_code": "…", "user_code": "WDJB-MJHT", "verification_uri": "https://app.example.com/device",
+ "verification_uri_complete": "https://app.example.com/device?code=WDJB-MJHT", "expires_in": 900, "interval": 5}
+```
+
+- `client_id` is always `sp`, without a secret. `device_name` is the host name, for the approval page and the name of the key. It is not checked, so show it as such.
+- The CLI prints the code and the address and opens the browser (`--no-browser` doesn't).
+
+**4. It asks for the result** every `interval` seconds:
+
+```http
+POST /oauth/token
+
+grant_type=urn:ietf:params:oauth:grant-type:device_code&device_code=…&client_id=sp
+```
+
+| Answer | The CLI |
+| --- | --- |
+| `200 {"access_token": "sp_…", "token_type": "Bearer"}` | Goes to step 5 |
+| `400 {"error": "authorization_pending"}` | Goes on |
+| `400 {"error": "slow_down"}` | Goes on, 5 seconds slower |
+| `400 {"error": "access_denied"}` | Stops: refused in the browser |
+| `400 {"error": "expired_token"}` | Stops: too late, run it again |
+| No answer, or `5xx` | Goes on, slower each time, until the code expires |
+| Anything else | Stops, with `error_description` |
+
+`access_token` is an API key that the service made with [`POST /admin/v1/owners/{owner}/keys`](#keys). It has no `expires_in` and no `refresh_token`: it works until it is revoked. If both are there, the CLI stops and says that it doesn't know them.
+
+**5. The CLI checks the key** with `GET /v1/me` on the gateway and saves it as today. The key goes only to the gateway, never back to the service.
+
+What the service must do:
+
+- Show `user_code`, the device name and **which owner** the key will be for, and ask the logged-in person to agree. Opening `verification_uri_complete` must not agree by itself.
+- Make the key only when the device comes for it, give it once, and forget it. The same `device_code` afterwards is `expired_token`.
+- Limit attempts at `user_code`; a code of 8 letters from RFC 8628's alphabet that lives 15 minutes is enough with that.
+
+**Without a browser.** `sp login --paste`, or a key on stdin, does what `sp login` did before. `--no-browser` only prints the address; it also works without a terminal.
+
+## Upgrades and old versions
+
+**Database.** Migrations only add tables and columns, on SQLite and Postgres. A database that has been used by this version can still be opened by the one before, which knows nothing of what follows.
+
+**Gateways.** Replicas of different versions can run together during an upgrade, but the old ones apply neither limits nor suspensions. Upgrade all of them before you set the first. A key whose policy has `agent_accounts` is refused by an old gateway, and an old one deletes a sandbox whose command has ended with the reason `timeout`.
+
+**Nodes.** They can be upgraded one by one, after the gateways.
+
+| | With a node from before |
+| --- | --- |
+| Limits of one sandbox | The gateway sends every size, so they hold for new sandboxes. For an older one whose size isn't known, fork, rebuild and resize are `409 node_too_old` while the owner has such a limit |
+| `max_storage_mib` | Its hibernated sandboxes count as `0` |
+| Suspension | Holds at the gateway. The sandbox is paused with the pause that the node has. After the return it is resumed at once, since only that ends such a pause, and goes to sleep when it is idle |
+| New secret values | Work |
+| Agent accounts, a sandbox that runs one command | `409 node_too_old` |
+| Usage | Not counted; the node is in `unmetered_nodes` |
+| Events | Those of the gateway; what the node does by itself is `reconciled` |
+| Who ran a command | `by` isn't there |
+
+**Clients.** An older `sp` and older SDKs work. A gateway from before refuses the new fields with `400 unknown field`, which `sp` explains as "the server is too old".
+
+## Not in this contract
+
+- **Nodes that belong to an owner.** A node and a join token would get an `owner_id`; now that field isn't there, which will go on meaning "for all".
+- **Images from private registries** and **runners for CI systems.** Both can use named secrets and `X-Safepit-Actor` as they are here.
+- **Deleting an owner.** Revoke its keys, then delete its sandboxes, snapshots, webhooks and secrets one by one, acting for it. Its usage stays.
+- **Admin tokens that can do less**, such as only read.
+- **Payments, people and their roles.** They belong to the service.

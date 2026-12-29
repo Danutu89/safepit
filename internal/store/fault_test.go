@@ -594,34 +594,30 @@ func TestOpenWithFaults(t *testing.T) {
 			t.Fatalf("busy at step %d: %v", step, err)
 		}
 	}
-	// A migration that fails is not marked as done.
-	db, err := sql.Open("sqlite", store.NewSQLiteDSN(path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if _, err := db.Exec("DELETE FROM schema_migrations WHERE version = (SELECT MAX(version) FROM schema_migrations)"); err != nil {
-		t.Fatal(err)
-	}
-	versions := func() string {
-		l, err := queryAll(db, "SELECT version FROM schema_migrations ORDER BY version")
+	// All the migrations are one step: a new database whose migration fails
+	// has none of them, wherever it failed.
+	for step := 1; ; step++ {
+		path, f = faultyPath(t)
+		if steps, err := open(step, step, errDisk); steps < step {
+			if err != nil {
+				t.Fatal(err)
+			}
+			if step < 40 {
+				t.Fatalf("a new database was made in %d steps", steps)
+			}
+			return
+		} else if err == nil {
+			continue // a fault that opening gets over
+		}
+		db, err := sql.Open("sqlite", store.NewSQLiteDSN(path))
 		if err != nil {
 			t.Fatal(err)
 		}
-		return strings.Join(l, " ")
-	}
-	before := versions()
-	for step := 1; ; step++ {
-		steps, err := open(step, step, errDisk)
-		if steps < step {
-			break
+		tables, err := queryAll(db, "SELECT name FROM sqlite_master")
+		db.Close()
+		if err != nil || len(tables) != 0 {
+			t.Fatalf("step %d failed and left %v (%v)", step, tables, err)
 		}
-		if err != nil && versions() != before {
-			t.Fatalf("step %d failed and left versions %s, had %s", step, versions(), before)
-		}
-	}
-	if versions() == before {
-		t.Fatal("the last migration did not run")
 	}
 }
 

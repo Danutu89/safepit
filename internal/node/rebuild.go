@@ -168,6 +168,10 @@ func (n *Node) Rebuild(id string, req proto.RebuildRequest) (*proto.NodeSandbox,
 		e.op.Unlock()
 		return nil, publicError("sandbox is " + st)
 	}
+	if !e.suspendedAt.IsZero() {
+		e.op.Unlock()
+		return nil, errSuspended
+	}
 	if e.pausedBy == proto.PausedByUser { // it has to run for that
 		e.op.Unlock()
 		return nil, errPausedByUser
@@ -175,6 +179,10 @@ func (n *Node) Rebuild(id string, req proto.RebuildRequest) (*proto.NodeSandbox,
 	if e.spec.NoTemplate {
 		e.op.Unlock()
 		return nil, errNoTemplate
+	}
+	if err := n.refuseWhileRun(context.Background(), e); err != nil {
+		e.op.Unlock()
+		return nil, err
 	}
 	return n.startRebuild(e, "", func(ctx context.Context, r *rebuild) error { return n.rebuild(ctx, e, keep, r) }), nil
 }
@@ -335,6 +343,7 @@ func (n *Node) roomForAnother(what string, e *entry, size int64) error {
 func (n *Node) stage(ctx context.Context, e *entry, start func(context.Context, runtime.Spec) (*runtime.Instance, error)) (*entry, error) {
 	next := n.newEntry(otherVM(e.id, e.vm()), e.policy)
 	next.proxy = e.proxy // its CA, credentials and counters go on
+	next.meter = nil     // e counts them
 	if err := n.startProxy(next); err != nil {
 		return nil, err
 	}
@@ -554,7 +563,7 @@ func (n *Node) introduce(ctx context.Context, e, next *entry) error {
 // last asked.
 func (n *Node) introduceWith(ctx context.Context, e, next *entry) error {
 	next.auth, next.authOut = maps.Clone(e.auth), len(e.auth) > 0
-	if err := n.writeCACert(ctx, next); err != nil {
+	if err := cmp.Or(n.writeCACert(ctx, next), n.writePlaceholders(ctx, next, firstCallTimeout)); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, firstCallTimeout)
@@ -568,6 +577,7 @@ func (n *Node) introduceWith(ctx context.Context, e, next *entry) error {
 // replaceBy puts next in the place of e's sandbox, which goes.
 func (n *Node) replaceBy(e, next *entry) {
 	old := n.newEntry(e.vm(), e.policy)
+	old.meter = nil
 	old.proxy, old.proxySrv, old.proxyLn = e.proxy, e.proxySrv, e.proxyLn
 	e.vmID.Store(next.vm())
 	e.guestRT.CloseIdleConnections() // they lead to the old one

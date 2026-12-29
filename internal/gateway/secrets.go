@@ -46,6 +46,9 @@ type Binding struct {
 	// Format is FormatRaw (also when empty), FormatBearer, FormatBasic for a
 	// "user:password" value, or FormatBasic + ":USER" for a password of USER.
 	Format string `json:"format,omitempty"`
+	// OnlySent sets the header only in requests that came with it: for hosts
+	// that take either of two.
+	OnlySent bool `json:"only_sent,omitempty"`
 }
 
 const (
@@ -171,6 +174,10 @@ func SealSecret(clusterSecret, owner, name string, cfg SecretConfig, value strin
 	if clusterSecret == "" {
 		return store.Secret{}, errors.New("secret: no cluster secret to encrypt it with")
 	}
+	return sealSecret(derivedKey(clusterSecret, secretKeyLabel), owner, name, cfg, value)
+}
+
+func sealSecret(key, owner, name string, cfg SecretConfig, value string) (store.Secret, error) {
 	if err := checkSecretName(name); err != nil {
 		return store.Secret{}, err
 	}
@@ -193,7 +200,7 @@ func SealSecret(clusterSecret, owner, name string, cfg SecretConfig, value strin
 		return store.Secret{}, err
 	}
 	sec := store.Secret{OwnerID: owner, Name: name, Domain: cfg.Bindings[0].Domain, Header: cfg.Bindings[0].Header, Config: string(conf)}
-	sec.Value, err = cluster.Encrypt(derivedKey(clusterSecret, secretKeyLabel), string(plain))
+	sec.Value, err = cluster.Encrypt(key, string(plain))
 	return sec, err
 }
 
@@ -253,7 +260,7 @@ func openSecret(key string, sec store.Secret) (SecretConfig, []proto.Credential,
 		if err := b.checkFormat(value); err != nil {
 			return SecretConfig{}, nil, err
 		}
-		creds = append(creds, proto.Credential{Domain: b.Domain, Header: b.Header, Value: b.headerValue(value)})
+		creds = append(creds, proto.Credential{Domain: b.Domain, Header: b.Header, Value: b.headerValue(value), OnlySent: b.OnlySent})
 	}
 	return cfg, creds, nil
 }
@@ -272,27 +279,41 @@ func (s *Server) secrets(ctx context.Context, owner string, names []string) ([][
 	}
 	out := make([][]proto.Credential, 0, len(names))
 	for _, name := range names {
-		i := slices.IndexFunc(all, func(sec store.Secret) bool { return sec.OwnerID == owner && sec.Name == name })
-		if i < 0 {
+		sec, ok := secretIn(all, owner, name)
+		if !ok {
 			return nil, &apiError{code: http.StatusConflict, msg: fmt.Sprintf("the secret %q doesn't exist; who runs the server can add it with sp secret set", name)}
 		}
-		cfg, creds, err := openSecret(s.secretKey, all[i])
+		creds, err := s.credentials(sec)
 		if err != nil {
 			s.log.Error("a secret can't be read; was the cluster secret changed?", "owner", owner, "secret", name, "err", err)
 			return nil, &apiError{code: http.StatusConflict, msg: fmt.Sprintf("the secret %q can't be read; who runs the server can store it again with sp secret set", name)}
 		}
-		if len(cfg.Env) > 0 {
-			env := make(map[string]string, len(cfg.Env))
-			for _, v := range cfg.Env {
-				env[v] = cfg.Placeholder
-			}
-			for j := range creds {
-				creds[j].Env = env
-			}
-		}
 		out = append(out, creds)
 	}
 	return out, nil
+}
+
+// credentials are those of sec as the policy on the record of a sandbox has
+// them.
+func (s *Server) credentials(sec store.Secret) ([]proto.Credential, error) {
+	if isAccount(sec.Name) {
+		return s.accountCredentials(sec)
+	}
+	cfg, creds, err := openSecret(s.secretKey, sec)
+	if err != nil {
+		return nil, err
+	}
+	var env map[string]string
+	if len(cfg.Env) > 0 {
+		env = make(map[string]string, len(cfg.Env))
+		for _, v := range cfg.Env {
+			env[v] = cfg.Placeholder
+		}
+	}
+	for i := range creds {
+		creds[i].Secret, creds[i].Env = sec.Name, env
+	}
+	return creds, nil
 }
 
 // named returns creds with the values of the secrets they name. A key with a
@@ -302,6 +323,12 @@ func (s *Server) named(ctx context.Context, c caller, creds []proto.Credential) 
 	for _, cr := range creds {
 		if cr.Env != nil {
 			return nil, &apiError{code: http.StatusBadRequest, msg: "credentials: env can't be sent; the variables of a secret are stored with it"}
+		}
+		if cr.OnlySent {
+			return nil, &apiError{code: http.StatusBadRequest, msg: "credentials: only_sent can't be sent; it is stored with a secret"}
+		}
+		if cr.Gone || cr.Allow || cr.Files != nil {
+			return nil, &apiError{code: http.StatusBadRequest, msg: "credentials: gone, allow and files can't be sent"}
 		}
 		if cr.Secret == "" {
 			if c.policy != nil {
@@ -337,17 +364,32 @@ func (s *Server) named(ctx context.Context, c caller, creds []proto.Credential) 
 }
 
 // renewed returns p with the values ceiling has now for the credentials that
-// both have: a secret stored again since p was made is not a wider policy.
+// both have: a secret stored again since p was made is not a wider policy. They
+// become those of ceiling, secret and all: one that kept the name of another
+// secret would get the values of that one later. An account only becomes itself:
+// a copy that says nothing would have another one than its source.
 func renewed(ceiling, p *proto.EgressPolicy) *proto.EgressPolicy {
 	q := *p
 	q.Credentials = slices.Clone(p.Credentials)
 	for i, c := range q.Credentials {
-		same := func(o proto.Credential) bool { return o.Domain == c.Domain && o.Header == c.Header }
-		if slices.ContainsFunc(ceiling.Credentials, func(o proto.Credential) bool { return same(o) && o.Value == c.Value }) {
-			continue
+		best, rank := proto.Credential{}, 0
+		for _, o := range ceiling.Credentials {
+			if o.Domain != c.Domain || o.Header != c.Header || o.Secret != c.Secret && (ofAccount(o) || ofAccount(c)) {
+				continue
+			}
+			r := 1
+			if o.Value == c.Value {
+				r++
+			}
+			if o.Secret == c.Secret {
+				r += 2
+			}
+			if r > rank {
+				best, rank = o, r
+			}
 		}
-		if j := slices.IndexFunc(ceiling.Credentials, same); j >= 0 {
-			q.Credentials[i].Value = ceiling.Credentials[j].Value
+		if rank > 0 {
+			q.Credentials[i].Value, q.Credentials[i].OnlySent, q.Credentials[i].Secret = best.Value, best.OnlySent, best.Secret
 		}
 	}
 	return &q

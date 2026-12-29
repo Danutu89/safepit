@@ -68,6 +68,11 @@ func (m *Memory) CreateSnapshot(ctx context.Context, sn Snapshot, limit int) err
 	if sameID {
 		return ErrConflict
 	}
+	if o := m.owner(sn.OwnerID); o != nil {
+		if err := cmp.Or(o.checkSuspended(), o.Limits.checkNewSnapshot(m.useOfOwner(o.ID).storage())); err != nil {
+			return err
+		}
+	}
 	sn.UpdatedAt = time.Now().UTC()
 	if sn.CreatedAt.IsZero() {
 		sn.CreatedAt = sn.UpdatedAt
@@ -108,7 +113,7 @@ func (m *Memory) ListSnapshots(ctx context.Context, ownerID string) ([]Snapshot,
 	return out, nil
 }
 
-func (m *Memory) FinishSnapshot(ctx context.Context, sn Snapshot) error {
+func (m *Memory) FinishSnapshot(ctx context.Context, sn Snapshot, evs ...func(Snapshot) Event) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	i := slices.IndexFunc(m.data.Snapshots, func(o Snapshot) bool { return o.ID == sn.ID })
@@ -116,15 +121,24 @@ func (m *Memory) FinishSnapshot(ctx context.Context, sn Snapshot) error {
 		return ErrNotFound
 	}
 	o := m.data.Snapshots[i]
+	var over error
+	if w := m.owner(o.OwnerID); w != nil && sn.State == "ready" {
+		if over = w.Limits.checkSnapshot(sn, m.useOfOwner(w.ID).storage()); over != nil {
+			sn = sn.failed(over)
+		}
+	}
 	o.State, o.Error, o.Config, o.SizeBytes = sn.State, sn.Error, sn.Config, sn.SizeBytes
 	o.Shared, o.CPUTemplate = sn.Shared, sn.CPUTemplate
 	o.VCPUs, o.MemoryMiB, o.DiskMiB = sn.VCPUs, sn.MemoryMiB, sn.DiskMiB
 	o.UpdatedAt = time.Now().UTC()
 	m.data.Snapshots[i] = o
-	return m.persist()
+	for _, ev := range evs {
+		m.addEvents(ev(sn))
+	}
+	return cmp.Or(m.persist(), over)
 }
 
-func (m *Memory) DeleteSnapshot(ctx context.Context, id string) error {
+func (m *Memory) DeleteSnapshot(ctx context.Context, id string, evs ...Event) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	n := len(m.data.Snapshots)
@@ -132,6 +146,7 @@ func (m *Memory) DeleteSnapshot(ctx context.Context, id string) error {
 	if len(m.data.Snapshots) == n {
 		return ErrNotFound
 	}
+	m.addEvents(evs...)
 	return m.persist()
 }
 
@@ -195,6 +210,9 @@ func (s *SQL) CreateSnapshot(ctx context.Context, sn Snapshot, limit int) error 
 		if err := s.txLock(ctx, tx, "snapshots/"+sn.OwnerID); err != nil {
 			return err
 		}
+		if err := s.txLock(ctx, tx, ownerLock(sn.OwnerID)); err != nil {
+			return err
+		}
 		var owned, same int
 		if err := tx.QueryRowContext(ctx, s.rebind("SELECT COUNT(*), COALESCE(SUM(CASE WHEN name = ? THEN 1 ELSE 0 END), 0) FROM snapshots WHERE owner_id = ?"),
 			sn.Name, sn.OwnerID).Scan(&owned, &same); err != nil {
@@ -206,7 +224,19 @@ func (s *SQL) CreateSnapshot(ctx context.Context, sn Snapshot, limit int) error 
 		if limit > 0 && owned >= limit {
 			return ErrTooManySnapshots
 		}
-		_, err := tx.ExecContext(ctx, s.rebind(insertSnapshot), s.snapshotArgs(sn)...)
+		o, err := s.decided(ctx, tx, sn.OwnerID)
+		if err != nil {
+			return err
+		}
+		if err := o.checkSuspended(); err != nil {
+			return err
+		}
+		if o != nil {
+			if err := s.checkStorageTx(ctx, tx, o.ID, o.Limits, OwnerLimits.checkNewSnapshot); err != nil {
+				return err
+			}
+		}
+		_, err = tx.ExecContext(ctx, s.rebind(insertSnapshot), s.snapshotArgs(sn)...)
 		if isUniqueErr(err) {
 			return ErrConflict
 		}
@@ -259,12 +289,45 @@ func (s *SQL) snapshots(ctx context.Context, q string, args ...any) ([]Snapshot,
 	return out, rows.Err()
 }
 
-func (s *SQL) FinishSnapshot(ctx context.Context, sn Snapshot) error {
-	return affected(s.exec(ctx, `UPDATE snapshots SET state = ?, error = ?, shared = ?, cpu_template = ?, config = ?, size_bytes = ?, vcpus = ?, memory_mib = ?, disk_mib = ?, updated_at = ?
-		WHERE id = ? AND state = 'creating'`,
-		sn.State, sn.Error, s.boolArg(sn.Shared), sn.CPUTemplate, sn.Config, sn.SizeBytes, sn.VCPUs, sn.MemoryMiB, sn.DiskMiB, s.timeArg(time.Now().UTC()), sn.ID))
+func (s *SQL) FinishSnapshot(ctx context.Context, sn Snapshot, evs ...func(Snapshot) Event) error {
+	var over error
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		over = nil
+		if sn.State == "ready" {
+			if err := s.txLock(ctx, tx, ownerLock(sn.OwnerID)); err != nil {
+				return err
+			}
+			o, err := s.decided(ctx, tx, sn.OwnerID)
+			if err != nil {
+				return err
+			}
+			if o != nil {
+				check := func(l OwnerLimits, used int64) error { return l.checkSnapshot(sn, used) }
+				if over = cmp.Or(check(OwnerLimits{MaxDiskMiBPerSandbox: o.Limits.MaxDiskMiBPerSandbox}, 0), s.checkStorageTx(ctx, tx, o.ID, o.Limits, check)); over != nil {
+					if !errors.As(over, new(*LimitError)) {
+						return over
+					}
+				}
+			}
+		}
+		put := sn
+		if over != nil {
+			put = sn.failed(over)
+		}
+		if err := affected(tx.ExecContext(ctx, s.rebind(`UPDATE snapshots SET state = ?, error = ?, shared = ?, cpu_template = ?, config = ?, size_bytes = ?, vcpus = ?, memory_mib = ?, disk_mib = ?, updated_at = ?
+			WHERE id = ? AND state = 'creating'`),
+			put.State, put.Error, s.boolArg(put.Shared), put.CPUTemplate, put.Config, put.SizeBytes, put.VCPUs, put.MemoryMiB, put.DiskMiB, s.timeArg(time.Now().UTC()), put.ID)); err != nil {
+			return err
+		}
+		var add []Event
+		for _, ev := range evs {
+			add = append(add, ev(put))
+		}
+		return s.addEvents(ctx, tx, add...)
+	})
+	return cmp.Or(err, over)
 }
 
-func (s *SQL) DeleteSnapshot(ctx context.Context, id string) error {
-	return affected(s.exec(ctx, "DELETE FROM snapshots WHERE id = ?", id))
+func (s *SQL) DeleteSnapshot(ctx context.Context, id string, evs ...Event) error {
+	return s.changeWith(ctx, evs, "DELETE FROM snapshots WHERE id = ?", id)
 }

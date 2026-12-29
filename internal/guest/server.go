@@ -206,6 +206,7 @@ func (s *Server) ControlHandler() http.Handler {
 	mux.HandleFunc("POST /v1/system/grow", s.handleSystemGrow)
 	mux.Handle("PUT /v1/env", s.active(http.HandlerFunc(s.handleSetEnv)))
 	mux.Handle("PUT /v1/ca", s.active(http.HandlerFunc(s.handleSetCA)))
+	mux.Handle("PUT /v1/placeholders", s.active(http.HandlerFunc(s.handlePlaceholders)))
 	// Not activity: the gateway and the node ask for these by themselves.
 	mux.HandleFunc("PUT /v1/auth-bundle", s.handlePutAuth)
 	mux.HandleFunc("GET /v1/auth-bundle", s.handleGetAuth)

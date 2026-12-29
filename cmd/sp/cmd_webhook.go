@@ -43,7 +43,7 @@ func cmdWebhook(args []string) error {
 	var enable, disable, jsonOut bool
 	limit := 20
 	if name == "create" || name == "set" {
-		fs.StringVar(&events, "events", "", "comma-separated events, or all: "+strings.Join(proto.SandboxEvents, ", "))
+		fs.StringVar(&events, "events", "", "comma-separated events, or all: "+strings.Join(proto.WebhookEvents, ", "))
 		fs.StringVar(&description, "description", "", "a note for you")
 	}
 	switch name {

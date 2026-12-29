@@ -395,12 +395,12 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		// Nothing but the login is meant to be served from it.
 		PreviewAuth: "token",
 		Metadata:    map[string]string{"safepit-agent-login": agent},
-	}, []sandboxAuth{{agent: agent}})
+	}, []sandboxAuth{{agent: agent}}, nil, nil)
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, toProto(sb))
+	writeJSON(w, http.StatusCreated, callerOf(r).show(sb))
 }
 
 // handleAuthCommit keeps the session made in a login sandbox.

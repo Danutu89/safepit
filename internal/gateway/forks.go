@@ -24,6 +24,9 @@ func (s *Server) newFork(ctx context.Context, c caller, sb store.Sandbox, req pr
 	if sb.AgentAuth != "" {
 		return store.Sandbox{}, nil, &apiError{code: http.StatusConflict, msg: "a sandbox with agent_auth can't be forked: two copies would share one session"}
 	}
+	if err := refuseWhileRun(sb); err != nil {
+		return store.Sandbox{}, nil, err
+	}
 	egress, err := s.forkEgress(ctx, c, sb)
 	if err != nil {
 		return store.Sandbox{}, nil, err
@@ -43,6 +46,9 @@ func (s *Server) newFork(ctx context.Context, c caller, sb store.Sandbox, req pr
 		Metadata:    forkMetadata(sb, req.Metadata),
 		ExpiresAt:   c.forkExpiry(sb, time.Now()), // the same moment, not a new period
 		PreviewAuth: sb.PreviewAuth,
+		VCPUs:       sb.VCPUs,
+		MemoryMiB:   sb.MemoryMiB,
+		DiskMiB:     sb.DiskMiB,
 
 		APIKeyID:      c.keyID,
 		IdlePauseSec:  idle.IdlePauseSec,
@@ -50,6 +56,9 @@ func (s *Server) newFork(ctx context.Context, c caller, sb store.Sandbox, req pr
 	}
 	if egress != nil {
 		if child.EgressPolicy, err = s.sealPolicy(egress); err != nil {
+			return store.Sandbox{}, nil, err
+		}
+		if child.Uses, err = s.usesOf(ctx, sb.OwnerID, egress); err != nil {
 			return store.Sandbox{}, nil, err
 		}
 	}
@@ -81,6 +90,10 @@ func (s *Server) forks(ctx context.Context, c caller, sb store.Sandbox, nc *node
 		}
 		return []store.Sandbox{child}, nil
 	}
+	sb, err := s.fits(ctx, c, sb, nc, false)
+	if err != nil {
+		return nil, err
+	}
 	first, egress, err := s.newFork(ctx, c, sb, req)
 	if err != nil {
 		return nil, err
@@ -93,7 +106,7 @@ func (s *Server) forks(ctx context.Context, c caller, sb store.Sandbox, nc *node
 			children[i].ID = newID("sb")
 		}
 	}
-	elsewhere, err := s.placeForks(ctx, sb, children, req.Elsewhere == proto.ForkElsewhere)
+	elsewhere, err := s.placeForks(ctx, sb, children, egress, req.Elsewhere == proto.ForkElsewhere)
 	if err != nil {
 		return nil, err
 	}
@@ -117,14 +130,14 @@ func (s *Server) forks(ctx context.Context, c caller, sb store.Sandbox, nc *node
 		err = s.forksOnNode(ctx, sb, nc, children, egress, errs)
 	}
 	if err != nil {
-		s.discardForks(children, errs)
+		s.discardForks(ctx, children, errs)
 		return nil, err
 	}
 	out := make([]store.Sandbox, len(children))
 	for i, child := range children {
 		if out[i], err = s.recordCreated(ctx, child, sb, "fork"); err != nil {
 			errs[i] = errNotAsked // it is gone
-			s.discardForks(slices.Delete(slices.Clone(children), i, i+1), slices.Delete(slices.Clone(errs), i, i+1))
+			s.discardForks(ctx, slices.Delete(slices.Clone(children), i, i+1), slices.Delete(slices.Clone(errs), i, i+1))
 			return nil, err
 		}
 	}
@@ -137,7 +150,7 @@ var errNotAsked error = &apiError{code: http.StatusConflict, msg: "not started"}
 
 // discardForks takes down the copies of a fork that failed. A nil in errs is one
 // that runs.
-func (s *Server) discardForks(children []store.Sandbox, errs []error) {
+func (s *Server) discardForks(ctx context.Context, children []store.Sandbox, errs []error) {
 	var wg sync.WaitGroup
 	for i, child := range children {
 		cause := errs[i]
@@ -147,7 +160,7 @@ func (s *Server) discardForks(children []store.Sandbox, errs []error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			s.discardSandbox(child, cause)
+			s.discardSandbox(ctx, child, cause)
 		}()
 	}
 	wg.Wait()
@@ -155,7 +168,7 @@ func (s *Server) discardForks(children []store.Sandbox, errs []error) {
 
 // placeForks sets the node of each of the children of sb: its own as far as
 // there is room, and then the least busy of the others that can run a copy.
-func (s *Server) placeForks(ctx context.Context, sb store.Sandbox, children []store.Sandbox, elsewhere bool) (some bool, err error) {
+func (s *Server) placeForks(ctx context.Context, sb store.Sandbox, children []store.Sandbox, egress *proto.EgressPolicy, elsewhere bool) (some bool, err error) {
 	src, err := s.cfg.Store.GetNode(ctx, sb.NodeID)
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil // the node itself knows how much it takes
@@ -170,6 +183,9 @@ func (s *Server) placeForks(ctx context.Context, sb store.Sandbox, children []st
 	room := len(children)
 	if src.Capacity > 0 {
 		room = min(room, max(src.Capacity-active[src.ID], 0))
+	}
+	if src.Cordoned {
+		room = 0
 	}
 	if elsewhere && src.State != "ready" {
 		room = 0 // it takes nothing new, and the client doesn't mind where
@@ -191,6 +207,9 @@ func (s *Server) placeForks(ctx context.Context, sb store.Sandbox, children []st
 		return false, s.storeErr(err)
 	}
 	nodes = slices.DeleteFunc(nodes, func(n store.Node) bool { return !n.SnapshotsShared })
+	if nodes, err = canHoldAccounts(egress, nodes); err != nil {
+		return false, err
+	}
 	for i := range children[room:] {
 		dest, err := PickFork(nodes, active, func(id string) bool { return s.nodeConnected(ctx, id) }, sb.Runtime, src.CPUTemplate, src.ID, time.Now())
 		if errors.Is(err, ErrNoCapacity) {
@@ -209,7 +228,7 @@ func (s *Server) placeForks(ctx context.Context, sb store.Sandbox, children []st
 func (s *Server) forksOnNode(ctx context.Context, sb store.Sandbox, nc *nodeConn, children []store.Sandbox, egress *proto.EgressPolicy, errs []error) error {
 	var req proto.NodeForksRequest
 	for _, child := range children {
-		req.Forks = append(req.Forks, proto.NodeForkRequest{NewID: child.ID, Egress: egress, IdleLimits: idleLimits(child)})
+		req.Forks = append(req.Forks, proto.NodeForkRequest{NewID: child.ID, Egress: forNode(egress), IdleLimits: idleLimits(child)})
 	}
 	var got []proto.NodeSandbox
 	err := nc.do(ctx, http.MethodPost, "/internal/v1/sandboxes/"+sb.ID+"/forks", req, &got)
@@ -250,7 +269,7 @@ func (s *Server) forksThroughStore(ctx context.Context, sb store.Sandbox, conns 
 			var ns proto.NodeSandbox
 			errs[i] = conns[child.NodeID].do(ctx, http.MethodPost, "/internal/v1/sandboxes/restore", proto.NodeRestoreRequest{
 				ID: child.ID, Template: child.TemplateID, Env: snap.Env, VCPUs: snap.VCPUs, MemoryMiB: snap.MemoryMiB, DiskMiB: snap.DiskMiB,
-				Egress: egress, ManifestPrefix: snap.ManifestPrefix, KeepSnapshot: true, IdleLimits: idleLimits(child),
+				Egress: forNode(egress), ManifestPrefix: snap.ManifestPrefix, KeepSnapshot: true, IdleLimits: idleLimits(child),
 			}, &ns)
 			if errs[i] == nil {
 				children[i].State = ns.State
@@ -269,7 +288,7 @@ func (s *Server) handleForks(w http.ResponseWriter, r *http.Request, sb store.Sa
 	}
 	out := make([]proto.Sandbox, 0, len(list))
 	for _, child := range list {
-		out = append(out, toProto(child))
+		out = append(out, callerOf(r).show(child))
 	}
 	writeJSON(w, http.StatusCreated, out)
 }

@@ -42,6 +42,9 @@ type sizes struct {
 
 // setSpec changes e's spec. Caller holds e.op, or has e for itself.
 func (e *entry) setSpec(s runtime.Spec) {
+	if now := e.spec.Size(); e.sizes.Load() != nil && now != s.Size() {
+		e.meter.upTo(e) // in the size that it had
+	}
 	e.spec = s
 	e.sizes.Store(&sizes{now: s.Size(), next: s.Next})
 }
@@ -113,6 +116,9 @@ func (n *Node) Resize(ctx context.Context, id string, req proto.ResizeRequest) (
 	}()
 	if st := e.state.get(); st == proto.StateError { // see stuck
 		return nil, publicError("sandbox is " + st)
+	}
+	if !e.suspendedAt.IsZero() {
+		return nil, errSuspended
 	}
 	if req.DiskMiB != 0 || req.Restart {
 		if err := n.ensureRunning(ctx, e); err != nil {

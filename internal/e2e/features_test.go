@@ -45,13 +45,8 @@ func TestTimeoutReaper(t *testing.T) {
 
 	// Make the sandbox expire now in the store; the reaper destroys it
 	// through the normal delete path.
-	stored, err := a.Store.GetSandbox(ctx, sb.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
 	past := time.Now().UTC().Add(-time.Second)
-	stored.ExpiresAt = &past
-	if err := a.Store.UpdateSandbox(ctx, stored); err != nil {
+	if err := a.Store.SetSandboxExpiry(ctx, sb.ID, &past); err != nil {
 		t.Fatal(err)
 	}
 

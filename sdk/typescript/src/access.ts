@@ -10,6 +10,7 @@ import type {
   KeyInfo,
   KeyLimits,
   ListAccessRequestsOptions,
+  OwnerInfo,
   RequestOptions,
   TemplateInfo,
 } from "./types.js";
@@ -45,6 +46,38 @@ export function parseMe(data: unknown): KeyInfo {
     limits: parseLimits(obj["limits"]),
     sandboxes: num(obj, "sandboxes"),
     version: str(obj, "version"),
+    owner: parseOwner(obj["owner"]),
+  };
+}
+
+function parseOwner(value: unknown): OwnerInfo | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  const obj = asRecord(value, "owner");
+  const limits = asRecord(obj["limits"] ?? {}, "owner limits");
+  const start = asRecord(obj["default"] ?? {}, "owner default");
+  const used = obj["in_use"] === undefined ? null : asRecord(obj["in_use"], "owner use");
+  const suspended = obj["suspended"] === undefined ? null : asRecord(obj["suspended"], "owner suspension");
+  return {
+    limits: {
+      maxSandboxes: optNum(limits, "max_sandboxes"),
+      maxVcpusPerSandbox: optNum(limits, "max_vcpus_per_sandbox"),
+      maxMemoryMiBPerSandbox: optNum(limits, "max_memory_mib_per_sandbox"),
+      maxDiskMiBPerSandbox: optNum(limits, "max_disk_mib_per_sandbox"),
+      maxStorageMiB: optNum(limits, "max_storage_mib"),
+    },
+    defaultTemplate: str(start, "template"),
+    defaultSnapshot: str(start, "snapshot"),
+    inUse: used && {
+      sandboxes: num(used, "sandboxes"),
+      snapshotBytes: num(used, "snapshot_bytes"),
+      asleepBytes: num(used, "asleep_bytes"),
+    },
+    suspended: suspended && {
+      reason: str(suspended, "reason"),
+      since: parseDate(suspended["since"], "owner suspended since"),
+    },
   };
 }
 
@@ -57,6 +90,7 @@ function parseLimits(value: unknown): KeyLimits | null {
   return {
     egress: egress === undefined || egress === null ? null : parseEgressInfo(egress),
     secrets: strings(obj["secrets"]),
+    agentAccounts: strings(obj["agent_accounts"]),
     maxConcurrent: num(obj, "max_concurrent"),
     idlePauseSec: num(obj, "idle_pause_sec"),
     idleDeleteSec: num(obj, "idle_delete_sec"),

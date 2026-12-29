@@ -122,9 +122,10 @@ func (s *Server) askAccess(ctx context.Context, c caller, sb store.Sandbox, req 
 		}
 		hosts = missing
 	}
-	ar, made, err := s.cfg.Store.CreateAccessRequest(ctx, store.AccessRequest{
+	ar := store.AccessRequest{
 		ID: newID("ar"), OwnerID: c.owner, SandboxID: sb.ID, Hosts: hosts, Reason: reason, State: proto.AccessPending, CreatedAt: time.Now().UTC(),
-	}, maxPendingAccess)
+	}
+	ar, made, err := s.cfg.Store.CreateAccessRequest(ctx, ar, maxPendingAccess, aboutAccess(newEvent(ctx, proto.EventAccessCreated, ""), ar))
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return store.AccessRequest{}, false, &apiError{code: http.StatusNotFound, msg: "sandbox not found"}
@@ -287,7 +288,9 @@ func (s *Server) decideAccess(ctx context.Context, c caller, id string, approve 
 	now := time.Now().UTC()
 	// Past this point the policy has changed: the client leaving doesn't undo
 	// the record of it.
-	if err := s.cfg.Store.DecideAccessRequest(context.WithoutCancel(ctx), ar.ID, state, now); err != nil {
+	decided := ar
+	decided.State, decided.DecidedAt = state, &now
+	if err := s.cfg.Store.DecideAccessRequest(context.WithoutCancel(ctx), ar.ID, state, now, aboutAccess(newEvent(ctx, proto.EventAccessDecided, ""), decided)); err != nil {
 		if approve {
 			s.log.Error("access request approved, its hosts allowed, but not marked approved", "request", ar.ID, "sandbox", ar.SandboxID, "err", err)
 		}
@@ -299,6 +302,5 @@ func (s *Server) decideAccess(ctx context.Context, c caller, id string, approve 
 		}
 		return ar, s.storeErr(err)
 	}
-	ar.State, ar.DecidedAt = state, &now
-	return ar, nil
+	return decided, nil
 }

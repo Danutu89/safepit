@@ -207,7 +207,7 @@ func TestNodeCommand(t *testing.T) {
 		}
 		m := map[string][]string{}
 		for _, r := range rows(out) {
-			if len(r) != 9 {
+			if len(r) != 10 {
 				t.Fatalf("row %q", r)
 			}
 			m[r[0][:3]] = r
@@ -215,7 +215,7 @@ func TestNodeCommand(t *testing.T) {
 		return m
 	}
 	l := list()
-	if r := l["nea"]; r[1] != "online" || r[2] != "gvisor" || r[3] != "direct" || r[4] != "http://10.0.0.2:8080" || r[5] != "2026-05-04T03:02:01Z" || !strings.HasPrefix(r[6], "48h0m") || r[7] != "no" || r[8] != "no" {
+	if r := l["nea"]; r[1] != "online" || r[2] != "gvisor" || r[3] != "direct" || r[4] != "http://10.0.0.2:8080" || r[5] != "2026-05-04T03:02:01Z" || !strings.HasPrefix(r[6], "48h0m") || r[7] != "no" || r[8] != "no" || r[9] != "no" {
 		t.Errorf("near: %q", r)
 	}
 	if r := l["far"]; r[1] != "offline" || r[3] != "tunnel" || r[4] != "-" || r[7] != "yes" {

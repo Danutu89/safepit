@@ -376,6 +376,9 @@ func hibernatePrefix(id string) string { return "sandboxes/" + id + "/hibernate/
 func (n *Node) loadHibernated() {
 	s := n.records
 	records, stale, err := s.open()
+	if err == nil {
+		n.meter = newMeter(filepath.Join(n.cfg.StateDir, "usage.json"), n.log)
+	}
 	var key []byte
 	if err == nil && len(records) > 0 {
 		key, err = s.key(false)
@@ -449,7 +452,7 @@ func (n *Node) adopt(id string, r *hibernateRecord) {
 	e.lastActive.Store(r.LastActive.UnixNano())
 	e.egressIn, e.egressOut = r.EgressIn, r.EgressOut
 	e.idle = r.IdleLimits
-	e.setPausedBy(r.PausedBy)
+	e.takePause(r.PausedBy)
 	e.auth, e.authOut = r.Auth, len(r.Auth) > 0
 	e.state.set(proto.StateHibernated)
 	n.mu.Lock()
@@ -529,7 +532,7 @@ func (n *Node) record(e *entry, policy *proto.EgressPolicy, spec runtime.Spec) e
 	err := n.records.save(e.id, &hibernateRecord{
 		Spec: spec, Egress: policy, Manifest: e.manifest,
 		LastActive: v.LastActive, EgressIn: v.EgressBytesIn, EgressOut: v.EgressBytesOut,
-		IdleLimits: e.idle, Auth: e.auth, PausedBy: e.pausedBy,
+		IdleLimits: e.idle, Auth: e.auth, PausedBy: e.recordedPause(),
 	})
 	if err == nil {
 		e.recorded = true

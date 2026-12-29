@@ -126,7 +126,7 @@ func TestForkWithNowhereToGo(t *testing.T) {
 		name, why string
 		n1, n2    store.Node
 	}{
-		{"source not shared", "source node n1", store.Node{Capacity: 1}, store.Node{Capacity: 4, SnapshotsShared: true}},
+		{"source not shared", "node n1 takes no new sandboxes now", store.Node{Capacity: 1}, store.Node{Capacity: 4, SnapshotsShared: true}},
 		{"destination not shared", "destination node n2", store.Node{Capacity: 1, SnapshotsShared: true}, store.Node{Capacity: 4}},
 		{"other cpu", "no other node", store.Node{Capacity: 1, SnapshotsShared: true}, store.Node{Capacity: 4, SnapshotsShared: true, CPUTemplate: "T2"}},
 	} {

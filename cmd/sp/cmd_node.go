@@ -12,7 +12,7 @@ import (
 )
 
 func cmdNode(args []string) error {
-	const use = "usage: sp node ls | rotate <id> | revoke <id> [--data-dir …] [--store …] | stop-sandboxes [--data-dir …]"
+	const use = "usage: sp node ls | rotate <id> | revoke <id> | cordon <id> | uncordon <id> [--data-dir …] [--store …] | stop-sandboxes [--data-dir …]"
 	if len(args) == 0 {
 		return errors.New(use)
 	}
@@ -27,10 +27,14 @@ func cmdNode(args []string) error {
 		return cmdNodeRotate(args[1:])
 	case "revoke":
 		return cmdNodeRevoke(args[1:])
+	case "cordon":
+		return cmdNodeCordon("cordon", true, args[1:])
+	case "uncordon":
+		return cmdNodeCordon("uncordon", false, args[1:])
 	case "stop-sandboxes":
 		return cmdNodeStopSandboxes(args[1:])
 	default:
-		return fmt.Errorf("unknown node command %q (want ls, rotate, revoke or stop-sandboxes)", args[0])
+		return fmt.Errorf("unknown node command %q (want ls, rotate, revoke, cordon, uncordon or stop-sandboxes)", args[0])
 	}
 }
 
@@ -52,7 +56,7 @@ func cmdNodeList(args []string) error {
 		return err
 	}
 	tw := tabwriter.NewWriter(cliOut, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tSTATE\tRUNTIME\tMODE\tURL\tLAST HEARTBEAT\tTOKEN AGE\tPENDING\tROTATE")
+	fmt.Fprintln(tw, "ID\tSTATE\tRUNTIME\tMODE\tURL\tLAST HEARTBEAT\tTOKEN AGE\tPENDING\tROTATE\tCORDONED")
 	now := time.Now().UTC()
 	for _, n := range nodes {
 		mode := "tunnel"
@@ -72,8 +76,12 @@ func cmdNodeList(args []string) error {
 		if n.TokenRotate {
 			rotate = "yes"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			sanitizeCell(n.ID), sanitizeCell(n.State), sanitizeCell(n.Runtime), mode, sanitizeCell(url), n.LastHeartbeat.UTC().Format(time.RFC3339), age, pending, rotate)
+		cordoned := "no"
+		if n.Cordoned {
+			cordoned = "yes"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			sanitizeCell(n.ID), sanitizeCell(n.State), sanitizeCell(n.Runtime), mode, sanitizeCell(url), n.LastHeartbeat.UTC().Format(time.RFC3339), age, pending, rotate, cordoned)
 	}
 	return tw.Flush()
 }
@@ -117,6 +125,29 @@ func cmdNodeRotate(args []string) error {
 		}
 	}
 	fmt.Fprintf(cliOut, "rotation requested for node %s (at its next heartbeat)\n", id)
+	return nil
+}
+
+func cmdNodeCordon(name string, cordoned bool, args []string) error {
+	id, dataDir, dsn, err := parseNodeIDFlags(name, args)
+	if err != nil {
+		return err
+	}
+	st, err := openCLIStore(dataDir, dsn)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	if err := st.SetNodeCordoned(context.Background(), id, cordoned); errors.Is(err, store.ErrNotFound) {
+		return fmt.Errorf("node %s: no node %q in this store (see `sp node ls`)", name, id)
+	} else if err != nil {
+		return err
+	}
+	if cordoned {
+		fmt.Fprintf(cliOut, "node %s gets no new sandboxes; those it has go on\n", id)
+	} else {
+		fmt.Fprintf(cliOut, "node %s gets new sandboxes again\n", id)
+	}
 	return nil
 }
 

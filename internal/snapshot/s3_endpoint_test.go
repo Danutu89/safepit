@@ -321,7 +321,7 @@ func TestEndpointPruneBases(t *testing.T) {
 // TestEndpointTemplates: a template snapshot is published, taken by a node that
 // has nothing of it, and pruned by the dates of the endpoint.
 func TestEndpointTemplates(t *testing.T) {
-	newStore := endpointStore(t)
+	newStore := endpointStore(t, 0)
 	x := newTemplateFixture(t)
 	s := newStore()
 	if err := x.take(t, s); !errors.Is(err, ErrNotFound) {

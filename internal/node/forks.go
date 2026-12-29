@@ -42,6 +42,9 @@ func (n *Node) ForkMany(ctx context.Context, id string, forks []proto.NodeForkRe
 	if len(src.auth) > 0 {
 		return nil, errForkWithAuth
 	}
+	if err := n.refuseWhileRun(ctx, src); err != nil {
+		return nil, err
+	}
 
 	// The places first, as in ForkAs.
 	es := make([]*entry, 0, len(forks))

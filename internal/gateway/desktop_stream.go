@@ -96,12 +96,11 @@ func (s *Server) openStream(ctx context.Context, id, token string) (store.Sandbo
 	if !hmac.Equal([]byte(token), []byte(s.streamToken(sb, l))) || time.Now().Unix() >= l.expires || sb.State == proto.StateLost {
 		return fail(store.ErrNotFound)
 	}
-	k, err := s.cfg.Store.GetAPIKey(ctx, l.keyID)
-	if err == nil && k.RevokedAt != nil {
-		err = store.ErrNotFound
-	}
-	if err != nil {
+	if err := s.linkWorks(ctx, l.keyID); err != nil {
 		return fail(err)
+	}
+	if err := ownerAsleep(sb); err != nil {
+		return store.Sandbox{}, streamLink{}, err
 	}
 	return sb, l, nil
 }
@@ -131,7 +130,7 @@ func (s *Server) handleDesktopStream(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	l := streamLink{keyID: c.keyID, expires: time.Now().Unix() + int64(ttl), viewOnly: req.ViewOnly == nil || *req.ViewOnly}
+	l := streamLink{keyID: c.linkID(), expires: time.Now().Unix() + int64(ttl), viewOnly: req.ViewOnly == nil || *req.ViewOnly}
 	if sb.ExpiresAt != nil {
 		l.expires = min(l.expires, sb.ExpiresAt.Unix())
 	}
@@ -207,6 +206,10 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request, id string) 
 		s.writeErr(w, r, &apiError{code: http.StatusServiceUnavailable, msg: "node not connected"})
 		return
 	}
+	s.returned(r.Context(), nc, sb)
+	s.current(r.Context(), nc, sb)
+	r, done := s.cuttable(r, sb.OwnerID)
+	defer done()
 	switch {
 	case socket && r.URL.Path != "/websockify":
 		s.writeErr(w, r, &apiError{code: http.StatusNotFound, msg: "the WebSocket of a desktop is at websockify"})
@@ -260,6 +263,10 @@ func (s *Server) serveViewer(w http.ResponseWriter, r *http.Request, nc *nodeCon
 		return // answered
 	}
 	defer c.Close(ws.CloseNormal, "")
+	defer s.conns.add(sb.OwnerID, func() {
+		c.Close(ws.ClosePolicy, "the sandbox was suspended")
+		desk.Close(ws.CloseNormal, "")
+	})()
 	go c.KeepAlive(ptyPing)
 
 	end := func(why string) { c.Close(ws.ClosePolicy, why) } // ends both sides, see the reader below
