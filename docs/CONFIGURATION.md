@@ -64,6 +64,39 @@ sp snapshots prune-images --snapshots 's3://bucket/prefix?endpoint=https://…&r
 
 Nothing runs this automatically, because no node can tell whether an older one still writes to the bucket.
 
+#### Template snapshots from S3
+
+A new Firecracker node boots its first sandboxes, until it has made a [template snapshot](ARCHITECTURE.md#template-snapshots) of its own. Nodes on equal machines can share them through the S3 store instead. This is off by default: whoever may publish a template snapshot can run code in every sandbox of the nodes that trust it.
+
+Make a key pair on the machine that will publish (OpenSSL 1.1.1 or newer):
+
+```bash
+openssl genpkey -algorithm ed25519 -out /etc/safepit/templates.key    # secret, mode 0600
+openssl pkey -in /etc/safepit/templates.key -pubout -out templates.pub
+```
+
+Then start one node with the key, and give the others only the public one:
+
+```bash
+sp server --snapshots 's3://…' --template-snapshots-sign /etc/safepit/templates.key
+sp join https://gateway --snapshots 's3://…' --template-snapshots-trust /etc/safepit/templates.pub
+```
+
+- **Who publishes.** Only nodes with the private key, and only what they made themselves. Use one node that you trust most, or one that runs no sandboxes of others. A node with the key also takes snapshots signed with it.
+- **Who takes.** Nodes with `--template-snapshots-trust`. The file may have several public keys, for example while you change one. Access to the bucket is not enough to publish.
+- **Which nodes match.** All of these must be equal: architecture, CPU model with its features and microcode, build of the host kernel, Firecracker, guest kernel, template image (the guest agent is in it), vCPUs, memory, disk size, and whether the jailer is used. One difference, and the node makes its own snapshot as usual. Update nodes together to keep them matching, and let one of each kind publish.
+- **Nothing waits for S3.** The node starts to make its own snapshot at the same moment, and keeps the one that is ready first. The log says which: `template snapshot ready … from_store=true`.
+- **To stop trusting a key**, remove it from the file, restart the node, and delete `<data-dir>/vms/.templates` while the node is stopped: snapshots taken earlier are in there.
+
+Every new version of a template, kernel, or Firecracker adds a snapshot under `templates/` in the bucket. List them, and delete those that no node published or took lately:
+
+```bash
+sp snapshots prune-templates --snapshots 's3://bucket/prefix?endpoint=https://…&region=…'
+sp snapshots prune-templates --snapshots 's3://bucket/prefix?endpoint=https://…&region=…' --delete
+```
+
+It takes `--older-than` (default `168h`, at least `24h`), also removes what interrupted uploads left, and may run while nodes work. A node that finds its snapshot gone makes its own; the publisher uploads it again after its next restart. A shared snapshot uses the template image under `bases/`, so run this before `prune-images`.
+
 ### Node, runtime, and egress
 
 These flags apply to `sp server` (`--role=all` or `node`) and `sp join`:
@@ -73,6 +106,8 @@ These flags apply to `sp server` (`--role=all` or `node`) and `sp join`:
 | `--runtime` | `auto` | `auto`, `firecracker`, `gvisor`, or `local` |
 | `--no-jailer` | off (`$SAFEPIT_NO_JAILER`) | Run Firecracker without its `jailer` (not for untrusted code) |
 | `--no-template-snapshots` | off | Firecracker: boot every VM fresh instead of restoring a template snapshot |
+| `--template-snapshots-trust` | empty (off) | Firecracker: PEM file of public keys; take [template snapshots](#template-snapshots-from-s3) that one of them signed from the S3 store |
+| `--template-snapshots-sign` | empty (off) | Firecracker: PEM file of an Ed25519 private key (mode `0600`); publish this node's template snapshots to the S3 store |
 | `--no-free-page-reporting` | off | Firecracker: keep the memory that a sandbox frees with its VM instead of giving it back to the host |
 | `--one-cpu-per-vm` | off | Firecracker: keep each VM on one CPU of the host, however many vCPUs it has (for EC2 with nested virtualization; much slower) |
 | `--boot-timeout` | `60s` (`1m`) | How long a starting sandbox has to answer before create fails with `504` |
@@ -96,6 +131,7 @@ Good to know:
 - `--restore-concurrency` limits how many snapshots load at the same time, for creates, wakes and forks. With `0`, the node loads one at a time where the machine is a VM or may be one, because parallel loads have stalled the hypervisor under it, and 4 at once on an x86 server that is not a VM. It needs both the CPU flags and the firmware to say so; arm64 always counts as unknown. The node logs what it chose as `snapshot loads at once`. Set a number to decide yourself: `1` if starting many sandboxes freezes the machine, more if the node did not recognize bare metal.
 - `--ready-vms` trades memory for faster creates: a create takes a VM that is already restored instead of waiting for a restore ([ARCHITECTURE.md](ARCHITECTURE.md#ready-vms)). Each one holds what a sandbox uses right after it starts, not its configured size; `GET /internal/v1/info` on the node shows how many there are, what they hold, and how many creates got one (`ready_vms`). The templates and sizes of the last 10 minutes share them. The node keeps fewer when `--ready-vms-memory` is reached, makes none unless 2 GiB of the machine's memory stay available, and drops them when less than 1 GiB is. `--ready-vms-memory` without `--ready-vms`, and `--ready-vms` with `--no-template-snapshots`, stop the start with an error. On gVisor and `local` the node warns and has none.
 - `--no-template-snapshots` disables template snapshot restores and ext4 disk caches ([ARCHITECTURE.md](ARCHITECTURE.md#template-snapshots)).
+- `--template-snapshots-trust` and `--template-snapshots-sign` need `--snapshots s3://…`. Without it, with `--no-template-snapshots`, or with a file that is not a key, the start stops with an error. On gVisor and `local` the node warns and shares nothing.
 - `--one-cpu-per-vm` trades speed for fewer lost sandboxes on EC2 instances with nested virtualization ([ARCHITECTURE.md](ARCHITECTURE.md#ec2-with-nested-virtualization)). It works on any host, but no other is known to need it. Turned off again, VMs that a restart keeps running stay on their CPU until they hibernate or end.
 - `--no-free-page-reporting` applies to VMs made after the node starts with it. Existing sandboxes keep what they were made with ([ARCHITECTURE.md](ARCHITECTURE.md#giving-memory-back)).
 - `--egress-allow-private` applies only when a sandbox's egress policy leaves `block_private` unset. Explicit `block_private: true`, host loopback, link-local, and cloud metadata stay blocked.

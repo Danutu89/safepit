@@ -156,6 +156,41 @@ What limits a snapshot is what it costs, not the memory a VM is configured with.
 
 For power-loss safety, the node syncs every file and its directory before renaming a snapshot into place. On startup it checks sizes against `sizes.json` and rebuilds any incomplete cache entry.
 
+#### Shared template snapshots
+
+With `--template-snapshots-trust`, a node looks in its S3 store for a template snapshot before it has one of its own, and with `--template-snapshots-sign` it publishes those it made (`internal/runtime/shared.go`, `internal/snapshot/templates.go`). Both are off by default. How to set them up is in [CONFIGURATION.md](CONFIGURATION.md#template-snapshots-from-s3).
+
+```text
+templates/<id>/manifest.json    what the snapshot was made from and the hash of each file, signed; written last
+templates/<id>/<run>/…          the state of the VM, and block lists and packs of its memory and disk
+templates/<id>/used             when a node last took it
+```
+
+**The key.** `<id>` is the SHA-256 of a description of all that a snapshot depends on. The cache of one node may compare files by size, time, and inode; here the guest kernel, the template image (which has the guest agent), and the Firecracker binary count by content. The rest is the architecture, the Firecracker version, the CPU template, the CPU model with its features and microcode, `/proc/version` of the host, vCPUs, memory, disk size, boot arguments, page size, the drive, the balloon, the jailer, and a format number. The manifest repeats the whole description and the node compares it with its own. A node that can't tell one of them shares nothing. This is stricter than what Firecracker needs: a missed match costs a boot, a wrong one could cost a sandbox.
+
+**Nobody waits for the store.** A create never talks to it. When a snapshot is missing, the node starts to make its own at once, as without a store, and looks in the store beside that. The first to be ready is kept and ends the other. So a slow, empty, or broken store can't delay the node's own snapshot; what it costs is some CPU and bandwidth, bounded to 4 downloads at once. Asking the store first would save the boot of one VM but would make every node depend on its speed. The other side of this: where a VM boots in well under a second, the node's own snapshot often wins, and sharing gains little. It helps where booting is slow.
+
+**Tried before use.** The node checks names and sizes before it downloads the big files, then restores the snapshot once into a VM that belongs to nobody. Its agent must answer and be locked. Only then can a create see the snapshot. One that later fails a create is dropped, and the node makes its own instead of taking it again.
+
+**Trust.** A template snapshot runs in every sandbox of every owner, and every node can write to the bucket. So the bucket is not trusted:
+
+- The manifest is signed (Ed25519). The signature covers the hash of each small file and of each block list, and the lists have the hash of each block. The publisher signs the hashes of what it sent, never of what it reads back. Nothing is parsed before its hash or signature is right, except the envelope of the manifest, which may have 64 KiB.
+- File names are fixed in the node. The only name from the bucket is that of the upload, 32 hex digits. Sizes have to be those of the VM, and the data has to fit on the disk.
+- A manifest of another snapshot, put under this one's key, is refused because of the description in it.
+
+| Who is compromised | What they can do to other nodes |
+| --- | --- |
+| Someone who can write to the bucket, or a node with only the public key | Delete or damage snapshots, so that nodes make their own. Put back an older signed snapshot of exactly the same inputs |
+| A node with the private key | Put a program in every new sandbox of the nodes that trust the key, and give their Firecracker a VM state of its choice. The jailer still stands between that and the host |
+
+This is why publishing is off by default and why one key on all nodes is a bad idea: it makes every node a publisher. It is about template snapshots only. Snapshots of sandboxes in the same bucket are not signed, and any node with access to it can change them.
+
+**Nothing private.** What is published is the snapshot of a VM that never belonged to anybody: no environment, CA, token, or sandbox ID, since it is made before there is any (see above). It has the random state of that VM and its memory layout, which whoever can read the bucket then knows. The random state is replaced in every sandbox by the identity step, which mixes in 64 fresh bytes before anything runs, exactly as for clones on one node. The kernel's address layout is shared by the sandboxes of all nodes that took it, instead of those of one node.
+
+**Several nodes, and crashes.** Every upload has a directory of its own and the manifest is written last, so two nodes that publish at once can't mix files, and an upload that is cut leaves nothing a reader would take. A publisher that finds a good snapshot leaves it alone. `sp snapshots prune-templates` removes snapshots that no node published or took for a week, and leftovers of cut uploads. It needs no agreement with the nodes: one that finds half a snapshot makes its own.
+
+The disk is stored as its difference from the template's image, which goes under `bases/` once ([block lists](#block-lists)). A node that takes the snapshot reads those blocks from its own copy of the image.
+
 #### Ready disk copies
 
 Every Firecracker sandbox needs its own writable rootfs file. On XFS or btrfs this is an instant reflink clone. On ext4 it is a real copy (about 230 MiB for `base`), so ten simultaneous creates push over 2 GB to disk.
@@ -473,6 +508,7 @@ sandboxes/<id>/mem.hot                   which memory the last wake needed first
 bases/<image id>/index.blocks            a template's root disk image, as a list
 bases/<image id>/blocks/<sha256>[.z]     its blocks
 bases/<image id>/used                    when a node last used it
+templates/<id>/                          a shared template snapshot (see above)
 ```
 
 - **What is not sent.** A block that the sandbox's own space already holds (any earlier snapshot of the same sandbox), or that the template's image holds, is only named in the list. The image is identified by content: its id is the hash of its own block list, so nodes with the same image bytes share it whatever the template is called. The first snapshot from an image uploads the image once, and its list is written last as the mark that every block is there. Nothing is shared between sandboxes beyond the template's image, so no sandbox's upload depends on what another holds. A fork across nodes starts a new space (`sandboxes/<new_id>/`).

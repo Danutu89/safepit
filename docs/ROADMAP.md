@@ -12,7 +12,7 @@ This page shows what works today in Safepit v0.1, what has only been partly test
 - **Firecracker:** tested with `1.19.0` on Linux arm64 nested KVM and QEMU emulation (with and without jailer), plus real `linux/amd64` Firecracker on Ubuntu 24.04 GitHub runners (`selfhost.sh` and `scripts/test-server-ssh.sh`) and, with the jailer, on [our own server](#where-we-use-it). All of these are virtual machines.
 - **Stores, HA, installers, and releases:** Postgres 17 in containers, S3 against an in-process fake, HA on SQLite (in-process) and Postgres 17 (one host), installers in containers and emulated Debian 13 VMs, and public prereleases up to `v0.1.0-rc10` on GitHub, `ghcr.io/danutu89/safepit`, npm (`@safepit/sdk`), and PyPI (`safepit-sdk`).
 
-**Never run or not built yet (`⬜`).** Bare-metal KVM hosts (arm64 or x86_64), gVisor on a physical x86_64 machine (it ran only in virtual machines and under emulation), the jailer inside a k3s pod, applying k3s manifests to a cluster, real S3 or MinIO, a real ACME server, multi-host gateway replicas with tunnel nodes, pre-warmed S3 base snapshots, standalone release templates beyond `base` and `coding-agent`, a final `v0.1.0` release, and managed cloud private beta.
+**Never run or not built yet (`⬜`).** Bare-metal KVM hosts (arm64 or x86_64), gVisor on a physical x86_64 machine (it ran only in virtual machines and under emulation), the jailer inside a k3s pod, applying k3s manifests to a cluster, real S3 or MinIO, a real ACME server, multi-host gateway replicas with tunnel nodes, standalone release templates beyond `base` and `coding-agent`, a final `v0.1.0` release, and managed cloud private beta.
 
 Real-runtime Go tests require `SAFEPIT_TEST_GVISOR_TEMPLATES` or `SAFEPIT_TEST_FIRECRACKER_DATA`; plain `go test ./...` skips them.
 
@@ -63,7 +63,7 @@ Goal: measure real nested-KVM behavior on Proxmox before optimizing further.
 | 🟡 | In-VM egress forwarder (`127.0.0.1:3128` → vsock 10001, `--egress-listen`) | Real gVisor, emulated and nested-KVM Firecracker |
 | 🟡 | PID 1 init companion (mounts, hostname, `lo`, orphan reaping, `POST /v1/system/sync`) | Arm64 emulated/nested KVM and CI amd64 nested KVM; no bare-metal KVM |
 | 🟡 | `base` template pipeline (`templates/base/`, `scripts/build-rootfs.sh`, `make rootfs`, kernel fragment) | Arm64 6.1 kernel on emulated/nested KVM; amd64 on CI nested KVM; no bare metal |
-| ⬜ | Pre-warmed `base` snapshot published to S3 | Not built yet |
+| 🟡 | Template snapshots shared through S3, signed, off by default (`--template-snapshots-sign`, `--template-snapshots-trust`, `sp snapshots prune-templates`) | Fake VMM and in-process fake S3, with faults at each step of an upload, a download, and a prune |
 
 ## Phase 2: Node daemon (`safepitd`) and egress proxy
 

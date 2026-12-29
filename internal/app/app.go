@@ -114,6 +114,11 @@ type Config struct {
 	// next creates (Firecracker; 0 is none), and ReadyVMsMemory how many MiB
 	// they may hold together (0 is runtime.DefaultReadyMemoryMiB).
 	ReadyVMs, ReadyVMsMemory int
+	// TemplateSnapshotsTrust is a PEM file of public keys: a node takes template
+	// snapshots that one of them signed from its S3 snapshot store.
+	// TemplateSnapshotsSign is one of a private key: the node publishes there what
+	// it makes, signed with it. Empty is off.
+	TemplateSnapshotsTrust, TemplateSnapshotsSign string
 	// EgressAllowPrivate opens private addresses to the sandboxes of this
 	// process's node whose policy leaves block_private out.
 	EgressAllowPrivate bool
@@ -135,7 +140,8 @@ type Config struct {
 	Logger        *slog.Logger
 
 	// gatewayDial connects the in-process node to its gateway (role all).
-	gatewayDial func(context.Context) (net.Conn, error)
+	gatewayDial   func(context.Context) (net.Conn, error)
+	templateShare *runtime.TemplateShare
 }
 
 // App is a running process.
@@ -190,6 +196,11 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 	if err := checkReadyVMs(&cfg); err != nil {
 		return nil, err
 	}
+	share, err := templateShare(&cfg)
+	if err != nil {
+		return nil, err
+	}
+	cfg.templateShare = share
 	a := &App{}
 	ctx, a.cancel = context.WithCancel(ctx)
 	if cfg.DataDir == "" {
@@ -199,7 +210,6 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 		}
 		a.tmp, cfg.DataDir = d, d
 	}
-	var err error
 	switch cfg.Role {
 	case "all":
 		err = a.startGateway(ctx, &cfg)
@@ -641,12 +651,15 @@ func (a *App) startNode(ctx context.Context, cfg *Config) error {
 	rt, err := runtime.Open(cfg.Runtime, cfg.DataDir, runtime.Options{NoJailer: cfg.NoJailer, BootTimeout: cfg.BootTimeout,
 		NoTemplateSnapshots: cfg.NoTemplateSnapshots, NoFreePageReporting: cfg.NoFreePageReporting,
 		OneCPUPerVM: cfg.OneCPUPerVM, Restores: cfg.RestoreConcurrency, KeepRunning: a.tmp == "",
-		ReadyVMs: cfg.ReadyVMs, ReadyMemoryMiB: cfg.ReadyVMsMemory})
+		ReadyVMs: cfg.ReadyVMs, ReadyMemoryMiB: cfg.ReadyVMsMemory, Share: cfg.templateShare})
 	if err != nil {
 		return err
 	}
 	if cfg.ReadyVMs > 0 && rt.Name() != "firecracker" {
 		cfg.Logger.Warn("--ready-vms does nothing here: only Firecracker has ready VMs", "runtime", rt.Name())
+	}
+	if cfg.templateShare != nil && rt.Name() != "firecracker" {
+		cfg.Logger.Warn("--template-snapshots-trust and --template-snapshots-sign do nothing here: only Firecracker has template snapshots", "runtime", rt.Name())
 	}
 	if fc, ok := rt.(*runtime.Firecracker); ok && fc.Jailer == "" {
 		cfg.Logger.Warn("Firecracker runs WITHOUT its jailer (--no-jailer): a guest that breaks out of its VM " +

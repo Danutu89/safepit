@@ -119,6 +119,84 @@ func testRealIsolation(t *testing.T, f *Firecracker) {
 	}
 }
 
+// A node publishes the template snapshot that it made, and another one with a
+// data directory of its own restores its sandboxes from it. They share no random
+// number, nor one with a sandbox of the first node.
+func TestRealFirecrackerSharedTemplate(t *testing.T) {
+	bucket, open := newFakeS3(t)
+	first := realFirecracker(t, Options{Share: publisher(open())})
+	waitWarm(t, first)
+	start := time.Now()
+	first.warm.offers.Wait()
+	var stored int64
+	bucket.mu.Lock()
+	for _, b := range bucket.objects {
+		stored += int64(len(b))
+	}
+	bucket.mu.Unlock()
+	if !bucket.has("/manifest.json") {
+		t.Fatal("nothing was published")
+	}
+	t.Logf("published within %s of the snapshot: %d MiB in the bucket, the image included", time.Since(start).Round(time.Millisecond), stored>>20)
+	const random = "head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n'; cat /proc/sys/kernel/random/uuid /proc/sys/kernel/random/boot_id"
+	values := map[string]string{}
+	draw := func(f *Firecracker, id string) {
+		t.Helper()
+		inst, err := f.Create(t.Context(), Spec{ID: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !inst.GuestTold {
+			t.Errorf("%s booted", id)
+		}
+		r := realShell(t, realFCGuest(t, f, id), random)
+		for _, v := range strings.Fields(r.Stdout) {
+			if where, ok := values[v]; ok {
+				t.Errorf("%s has the value %s of %s", id, v, where)
+			}
+			values[v] = id
+		}
+	}
+	draw(first, "first-node")
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	second := realFirecracker(t, Options{Share: taker(open())})
+	kept := waitWarm(t, second)
+	if len(kept) != 1 {
+		t.Fatalf("snapshots: %v", kept)
+	}
+	key := kept[0]
+	t.Logf("which was ready first on the second node: from the store %t", isTaken(second, key))
+	dir := filepath.Join(second.warmDir(), key)
+	replace := func(name string, get func() error) {
+		t.Helper()
+		if err := removeWarm(dir); err != nil {
+			t.Fatal(err)
+		}
+		step(t, name, get)
+	}
+	replace("the node makes its own", func() error { return second.makeWarm(t.Context(), dir, Spec{}, sealWarm) })
+	take := func() error { return second.takeWarm(t.Context(), key, Spec{}, sealWarm) }
+	bucket.mu.Lock()
+	bucket.delay, bucket.rate = 30*time.Millisecond, 90<<20
+	bucket.mu.Unlock()
+	replace("taken from a bucket with 30 ms and 90 MiB/s a request", take)
+	bucket.mu.Lock()
+	bucket.delay, bucket.rate = 0, 0
+	bucket.mu.Unlock()
+	replace("taken from a bucket without delay", take)
+	if !isTaken(second, key) {
+		t.Fatal("the snapshot in place is not that of the first node")
+	}
+	draw(second, "second-node")
+	if len(values) != 6 {
+		t.Errorf("compared %d values, want 6", len(values))
+	}
+	testRealIsolation(t, second)
+}
+
 // More memory than 4 GiB makes a VM neither boot every time nor share anything:
 // what it has in use after the boot is what its snapshot holds.
 func TestRealFirecrackerLargeVMIsRestored(t *testing.T) {
