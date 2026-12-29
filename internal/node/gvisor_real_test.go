@@ -35,7 +35,9 @@ func TestRealGVisorEgress(t *testing.T) {
 		t.Fatal(err)
 	}
 	up := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, "upstream saw "+r.Header.Get("X-Key"))
+		if key := r.Header.Get("X-Key"); key == "injected" {
+			io.WriteString(w, "upstream got the key: "+key)
+		}
 	}))
 	defer up.Close()
 	pool := x509.NewCertPool()
@@ -83,7 +85,7 @@ func TestRealGVisorEgress(t *testing.T) {
 		// Without the variables that name the CA file: only the trust store.
 		// The upstream of this test is on 127.0.0.1, which NO_PROXY exempts.
 		curl := "env -u SSL_CERT_FILE -u CURL_CA_BUNDLE -u SSL_CERT_DIR curl -sS --noproxy '' --max-time 10 "
-		if r := run(curl + up.URL); r.Stdout != "upstream saw injected" {
+		if r := run(curl + up.URL); r.Stdout != "upstream got the key: ********" {
 			t.Fatalf("%s: allowed host: %+v", when, r)
 		}
 		if r := run(curl + "https://example.com"); r.ExitCode == 0 || !strings.Contains(r.Stderr, "403") {
