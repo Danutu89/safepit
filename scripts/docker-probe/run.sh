@@ -109,6 +109,10 @@ EOF
     ok "the desktop is drawn" 'xfwm4' 'pgrep -l xfwm4'
     got="$(curl -sL -c /tmp/jar -b /tmp/jar -o /dev/null -w '%{http_code}' --resolve "*:8080:127.0.0.1" "$(cat /tmp/link)")"
     if [ "$got" = 200 ]; then echo "ok    and its link opens"; else echo "FAIL  link: $got"; failed=1; fi ;;
+  api) # desktop only: the desktop API, with a real terminal
+    # shellcheck source=../desktop-probe/api.sh
+    . /probe/api.sh
+    DESKTOP_WAIT=300 desktop_api "$id" || failed=1 ;;
   go) # the tests of internal/runtime that need Firecracker, with this template as base
     mkdir -p /var/tmp/go/templates; ln -s /var/lib/safepit/vmlinux /var/tmp/go/vmlinux
     ln -s "/var/lib/safepit/templates/$TEMPLATE" /var/tmp/go/templates/base
