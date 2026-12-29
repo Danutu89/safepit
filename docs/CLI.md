@@ -1001,6 +1001,8 @@ Extra or misplaced positional arguments fail without changing anything (the same
 | `sp secret set <name> \| ls \| rm <name>` | Manage host-side [secrets](#secrets) | [API.md](API.md#named-secrets) |
 | `sp token create \| ls \| revoke <id>` | Manage worker join tokens | [TOKENS.md](TOKENS.md) |
 | `sp node ls \| rotate <id> \| revoke <id>` | View, rotate, or revoke worker node tokens | [TOKENS.md](TOKENS.md) |
+| `sp node cordon <id> \| uncordon <id>` | Stop giving a node new sandboxes, or start again; those it has go on | [ADMIN-API.md](ADMIN-API.md#nodes) |
+| `sp admin create \| ls \| rotate <id> \| revoke <id>` | Manage the tokens of the admin API (`--admin-listen`). After a rotation the old one works for 24 more hours | [ADMIN-API.md](ADMIN-API.md#access) |
 | `sp node stop-sandboxes [--data-dir …]` | Stop the Firecracker VMs a stopped node left running for its next start | [ARCHITECTURE.md](ARCHITECTURE.md#running-firecracker-vms) |
 | `sp snapshots prune-images --snapshots s3://… [--older-than 168h] [--delete]` | List template images that no snapshot in an S3 store uses, and delete them | [CONFIGURATION.md](CONFIGURATION.md#unused-template-images-on-s3) |
 | `sp doctor [--json] [--runtime NAME]` | Read-only host check (`0` usable, `1` not usable, `2` usage) | [INSTALL.md](INSTALL.md#host-preparation-and-sp-doctor) |
@@ -1059,6 +1061,7 @@ Built-in `--provider` presets:
 | `gemini` | `generativelanguage.googleapis.com` | `GEMINI_API_KEY` |
 | `openrouter` | `openrouter.ai` | `OPENROUTER_API_KEY` |
 | `github` | `api.github.com`, `github.com` (git over HTTPS) | `GITHUB_TOKEN`, `GH_TOKEN` |
+| `claude` | `api.anthropic.com` (the token of a Claude subscription, from `claude setup-token`) | `CLAUDE_CODE_OAUTH_TOKEN` |
 
 For any other API, use `--bind HOST=HEADER[:FORMAT]` (repeatable; `--domain HOST --header NAME` is equivalent to one raw `--bind HOST=NAME`):
 

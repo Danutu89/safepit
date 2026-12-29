@@ -166,6 +166,12 @@ func (s *SQL) importState(ctx context.Context, d memData) error {
 			return err
 		}
 	}
+	for _, t := range d.AdminTokens {
+		// Made on this store before the first start, one may be there already.
+		if err := exec(insertAdminToken+" ON CONFLICT DO NOTHING", s.adminTokenArgs(t)...); err != nil {
+			return err
+		}
+	}
 	for _, sec := range d.Secrets {
 		if err := exec(insertSecret, s.secretArgs(sec)...); err != nil {
 			return err
@@ -205,12 +211,12 @@ func (s *SQL) importState(ctx context.Context, d memData) error {
 		}
 		if err := exec(`INSERT INTO nodes
 			(id, url, runtime, capacity, token_hash, token_enc, state, sandboxes, version, cpu_template, snapshots_shared, last_heartbeat, created_at,
-			 pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, cordoned)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			n.ID, n.URL, n.Runtime, n.Capacity, n.TokenHash, nullStr(n.TokenEnc), n.State, n.Sandboxes, n.Version,
 			n.CPUTemplate, s.boolArg(n.SnapshotsShared), s.timeArg(n.LastHeartbeat), s.timeArg(n.CreatedAt),
 			n.PendingTokenHash, nullStr(n.PendingTokenEnc), s.timeArgOrNil(n.PendingTokenIssuedAt),
-			s.timeArgOrNil(n.TokenIssuedAt), s.boolArg(n.TokenRotate)); err != nil {
+			s.timeArgOrNil(n.TokenIssuedAt), s.boolArg(n.TokenRotate), s.boolArg(n.Cordoned)); err != nil {
 			return err
 		}
 	}

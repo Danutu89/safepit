@@ -1,11 +1,16 @@
-# Admin API (draft)
+# Admin API
 
 > [!WARNING]
-> **Nothing on this page is implemented yet.** It is the contract that the code will follow, written down first so that both sides can be built against it. What works today is in [API.md](API.md). Each part moves there, or loses this warning, in the pull request that implements it.
+> **Only a part of this page is implemented.** It is the contract that the code follows, written down first so that both sides can be built against it. `features` in the answer of [`GET /admin/v1`](#access) says what a server has.
+
+| Part | |
+| --- | --- |
+| [Access](#access), [acting for an owner](#acting-for-an-owner), [keys](#keys), [secrets](#secrets), [nodes](#nodes), [join tokens](#join-tokens) | Works. Marked where something is missing |
+| Everything else | **Not implemented yet** |
 
 For whoever runs one Safepit for many customers: a service of their own holds the people and the screens, and tells Safepit what each customer may do. Every customer is an **owner**, an id that the service picks. Whatever has to hold for a customer is enforced by Safepit itself, because API keys, `sp`, the SDKs and MCP talk to it without passing through that service.
 
-The exact types of every request and answer are in [openapi/admin-draft.json](openapi/admin-draft.json), made from Go types and checked by a test. This page has the rules.
+The exact types of the whole contract are in [openapi/admin-draft.json](openapi/admin-draft.json), made from Go types; a test compares them with what is implemented. A server describes what it has itself in `GET /admin/v1/openapi.json`. This page has the rules.
 
 - [Access](#access) · [Errors](#errors) · [Acting for an owner](#acting-for-an-owner)
 - [Owners and limits](#owners-and-limits) · [Suspension](#suspension) · [Default template](#default-template)
@@ -52,7 +57,7 @@ Conventions are those of [API.md](API.md#errors-and-limits): JSON, [strict bodie
 {"version": "0.2.0", "features": ["keys", "secrets", "limits"], "event_retention_sec": 2592000, "usage_grace_sec": 86400}
 ```
 
-The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events` and `agent_accounts`. One is there only when all of it works.
+`event_retention_sec` and `usage_grace_sec` are `0` in a server without events or usage. The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events` and `agent_accounts`. One is there only when all of it works.
 
 ## Errors
 
@@ -211,9 +216,14 @@ POST /admin/v1/owners/ws_7f3k/keys
 - `policy` is the one of [API.md](API.md#policies-of-api-keys), checked in the same way, and [`agent_accounts`](#agent-accounts). It replaces the old one whole. `{}` is a policy too: such a key still sees only the sandboxes that it made. Only `remove_policy` makes it unrestricted.
 - A change holds from the next request, on all replicas. Sandboxes that are there keep the network rules and idle times they were made with, as with `sp key set`.
 - A revoked key can't be changed (`409`).
+- `unreadable` means that a newer version stored the policy. Such a key opens nothing until it gets another policy.
 - A key is stored as a hash. No route shows it again.
+- `last_used` is **not implemented yet**.
 
 ## Secrets
+
+> [!NOTE]
+> **Not implemented yet:** `only_sent`, and all of [New values](#new-values): a sandbox keeps the value it was made with until its rules are changed, `rollout` isn't there, and only API keys whose policy names a secret make it `409 secret_in_use`.
 
 The [named secrets](API.md#named-secrets) of an owner. No answer, error, log or event has a value.
 
@@ -321,7 +331,7 @@ POST /v1/sandboxes
 - `state` is `ready`, `offline` (no heartbeat for 30 seconds) or `revoked`. `cordoned` is apart from it and survives restarts of both sides.
 - A cordoned node gets no new sandboxes: no create, import, or wake of a sandbox from another node. What is on it goes on, wakes there, and can be resized and rebuilt. A fork that can only be made there is `409`.
 - `sandboxes` says when a node is empty. Moving running sandboxes away is not in this contract.
-- `features` is what the node can do of this contract. A node from before it has `[]`.
+- `features` is what the node can do of this contract. A node from before it has `[]`, and so has every node now: no part that needs one is implemented yet.
 - New commands on the server: `sp node cordon <id>` and `sp node uncordon <id>`.
 
 ## Join tokens
@@ -377,7 +387,7 @@ A node counts how long each of its sandboxes **ran**: from the moment it runs un
 
 | Type | When | In `data` |
 | --- | --- | --- |
-| `sandbox.*` | As for [webhooks](API.md#webhooks) | The sandbox, as there |
+| `sandbox.*` | As for [webhooks](API.md#webhooks) | The sandbox, as there, with the `key_id` that made it, and `actor` when the change came through the admin address with `X-Safepit-Actor` |
 | `snapshot.ready`, `snapshot.failed` | A snapshot or an import is done | `snapshot`; on failure with its `error` |
 | `access_request.created` | A sandbox [asks for a host](API.md#blocked-hosts-and-access-requests) | `access_request` |
 | `access_request.decided` | Somebody answered it | `access_request`, with its `state` |
@@ -412,6 +422,20 @@ All of it is added; a request that works today means the same. Fields that clien
 - With a **restricted key**, the end can't be later than `max_ttl_sec` after the sandbox was **created**, so asking again and again gains nothing. Later, or `0`, is `403` and changes nothing.
 - They need no node and wake nothing. The size (`vcpus`, `memory_mib`, `disk_mib`, `restart`) goes in a request of its own; both in one is `400`.
 - MCP: `create_sandbox` takes `name`, and `list_sandboxes` shows it.
+
+### What a sandbox was made with
+
+For the admin token acting for the owner, and for keys without a policy, a `Sandbox` also says:
+
+```json
+{"id": "sbt3jxrsdak64o2nvl", "key_id": "key_…", "parent_id": "sbq…", "snapshot": "snap…", "size": {"vcpus": 2, "memory_mib": 4096, "disk_mib": 20480}}
+```
+
+- `key_id`: the API key that made it. For a fork, the key that asked for the fork. With a token for one sandbox, the key that this was made with. Not there when it was made with the admin token.
+- `parent_id`: the sandbox that it is a fork of, also after that one is gone.
+- `snapshot`: the id of the snapshot that it started from, also after that is deleted.
+- `size` is in lists too when the server knows it without asking the node: for sandboxes made since this version. Everybody sees it, as in `GET` of one.
+- A restricted key sees only its own sandboxes, and doesn't get the first three.
 
 ### Who uses a key
 

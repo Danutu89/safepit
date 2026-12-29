@@ -71,6 +71,8 @@ type Node struct {
 	Sandboxes   int    `json:"sandboxes"`
 	Version     string `json:"version"`
 	CPUTemplate string `json:"cpu_template,omitempty"` // snapshots restore only on equal templates
+	// Cordoned: it gets no new sandboxes. Only SetNodeCordoned changes it.
+	Cordoned bool `json:"cordoned,omitempty"`
 	// SnapshotsShared reports a shared SnapshotStore (S3): cross-node
 	// forks/restores can read snapshots on any node using it.
 	SnapshotsShared bool      `json:"snapshots_shared,omitempty"`
@@ -179,6 +181,10 @@ type Store interface {
 	// name. It is dated UpdatedAt (zero = now); a replaced one keeps the
 	// CreatedAt it had.
 	PutSecret(ctx context.Context, sec Secret) error
+	// WriteSecret is PutSecret, only over the version want (0 = only if there is
+	// none, nil = whatever it is). ErrConflict: it isn't that. It returns the
+	// secret as it was written, with its new Version.
+	WriteSecret(ctx context.Context, sec Secret, want *int64) (Secret, error)
 	// ListSecrets returns the secrets of an owner ("" = of all), by owner and
 	// name.
 	ListSecrets(ctx context.Context, ownerID string) ([]Secret, error)
@@ -260,6 +266,7 @@ type Store interface {
 	WebhookStore
 	IdempotencyStore
 	AccessRequestStore
+	AdminStore
 
 	Close() error
 }

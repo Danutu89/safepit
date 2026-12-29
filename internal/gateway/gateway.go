@@ -107,6 +107,7 @@ type Server struct {
 	log   *slog.Logger
 	nodes *registry
 	mux   *http.ServeMux
+	admin *http.ServeMux // the admin API (admin.go)
 
 	previewSecret string
 	streamKey     string  // signs the links to desktops (desktop_stream.go)
@@ -219,6 +220,7 @@ func New(cfg Config) (*Server, error) {
 		log:           cfg.Logger,
 		nodes:         newRegistry(),
 		mux:           http.NewServeMux(),
+		admin:         http.NewServeMux(),
 		previewSecret: secret,
 		stop:          make(chan struct{}),
 		routesKnown:   map[string]bool{},
@@ -353,6 +355,7 @@ func (s *Server) routes() {
 	m.Handle("POST /v1/auth-profiles/{agent}/commit", s.authed(s.handleAuthCommit))
 
 	s.webhookRoutes()
+	s.adminRoutes()
 	s.discoverRoutes()
 
 	// Guest passthrough: the public path mirrors the guest-agent's.
@@ -439,6 +442,10 @@ func (s *Server) authed(h http.HandlerFunc) http.Handler { return s.authedFor(fa
 // handler has to go through mayUse.
 func (s *Server) authedFor(bound bool, h http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if callerOf(r).admin != "" { // AdminHandler let it in
+			h(w, r)
+			return
+		}
 		key := requestKey(r)
 		if key == "" {
 			s.writeErr(w, r, &apiError{code: http.StatusUnauthorized, msg: "missing API key"})

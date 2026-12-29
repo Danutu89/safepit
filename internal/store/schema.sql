@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS nodes (
     token_issued_at TIMESTAMPTZ,                   -- when the current token was issued
     token_rotate    BOOLEAN     NOT NULL DEFAULT false, -- rotate at next heartbeat
     state           TEXT        NOT NULL DEFAULT 'ready', -- ready | draining | offline | revoked
+    cordoned        BOOLEAN     NOT NULL DEFAULT false, -- takes no new sandboxes
     sandboxes       INTEGER     NOT NULL DEFAULT 0,
     version         TEXT        NOT NULL DEFAULT '',
     cpu_template    TEXT        NOT NULL DEFAULT '', -- snapshots restore only on equal templates
@@ -129,6 +130,7 @@ CREATE TABLE IF NOT EXISTS secrets (
     value       TEXT        NOT NULL,
     created_at  TIMESTAMPTZ NOT NULL,
     updated_at  TIMESTAMPTZ NOT NULL,
+    version     BIGINT      NOT NULL DEFAULT 1,    -- goes up with every write
     PRIMARY KEY (owner_id, name)
 );
 
@@ -182,4 +184,17 @@ CREATE TABLE IF NOT EXISTS snapshots (
     created_at    TIMESTAMPTZ NOT NULL,
     updated_at    TIMESTAMPTZ NOT NULL,
     UNIQUE (owner_id, name)
+);
+
+-- Tokens of the admin API. They are not API keys, and no API key is one.
+CREATE TABLE IF NOT EXISTS admin_tokens (
+    id           TEXT PRIMARY KEY,
+    name         TEXT        NOT NULL,
+    hash         TEXT        NOT NULL UNIQUE,     -- sha256(token), hex
+    prefix       TEXT        NOT NULL,
+    prev_hash    TEXT        NOT NULL DEFAULT '', -- the one before the last rotation
+    prev_until   TIMESTAMPTZ,
+    created_at   TIMESTAMPTZ NOT NULL,
+    last_used_at TIMESTAMPTZ,
+    revoked_at   TIMESTAMPTZ
 );

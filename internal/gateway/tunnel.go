@@ -58,7 +58,7 @@ func (s *Server) handleTCPTunnel(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	go s.watchTunnelKey(ctx, requestKey(r), func() {
+	go s.watchTunnelKey(ctx, callerOf(r), func() {
 		c.Close(ws.ClosePolicy, "the API key was revoked")
 		guest.Close()
 	})
@@ -142,10 +142,10 @@ func tcpFromClient(c *ws.Conn, guest io.Writer, ended *atomic.Bool) string {
 	}
 }
 
-// watchTunnelKey calls revoked once key no longer opens anything, checking
+// watchTunnelKey calls revoked once what c came with no longer opens anything, checking
 // every TunnelKeyCheck until ctx ends. A store that doesn't answer keeps the
 // tunnel: that is not a revocation.
-func (s *Server) watchTunnelKey(ctx context.Context, key string, revoked func()) {
+func (s *Server) watchTunnelKey(ctx context.Context, c caller, revoked func()) {
 	t := time.NewTicker(s.cfg.TunnelKeyCheck)
 	defer t.Stop()
 	for {
@@ -155,10 +155,7 @@ func (s *Server) watchTunnelKey(ctx context.Context, key string, revoked func())
 		case <-t.C:
 		}
 		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		k, err := s.cfg.Store.LookupAPIKey(cctx, store.HashKey(key))
-		if err == nil {
-			_, err = s.actsFor(cctx, k)
-		}
+		err := s.linkWorks(cctx, c.tokenID)
 		cancel()
 		if errors.Is(err, store.ErrNotFound) {
 			revoked()

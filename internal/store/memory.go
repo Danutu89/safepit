@@ -57,6 +57,7 @@ type memData struct {
 	DeliverySeq  int64                     `json:"webhook_delivery_seq,omitempty"`
 	Calls        map[string]IdempotentCall `json:"idempotent_calls,omitempty"`
 	Snapshots    []Snapshot                `json:"snapshots,omitempty"`
+	AdminTokens  []AdminToken              `json:"admin_tokens,omitempty"`
 	// AccessRequests: access_requests.go.
 	AccessRequests []AccessRequest `json:"access_requests,omitempty"`
 }
@@ -216,9 +217,11 @@ func (m *Memory) SetAPIKeyPolicy(ctx context.Context, id, policy string) error {
 func (m *Memory) UpsertNode(ctx context.Context, n Node) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if old, ok := m.data.Nodes[n.ID]; ok && n.CreatedAt.IsZero() {
+	old := m.data.Nodes[n.ID]
+	if n.CreatedAt.IsZero() {
 		n.CreatedAt = old.CreatedAt
 	}
+	n.Cordoned = old.Cordoned
 	if n.CreatedAt.IsZero() {
 		n.CreatedAt = time.Now().UTC()
 	}

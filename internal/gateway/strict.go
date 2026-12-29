@@ -224,7 +224,8 @@ func eachField(raw json.RawMessage, f func(name string, value json.RawMessage) e
 type wireField struct {
 	name     string
 	typ      reflect.Type
-	optional bool   // omitempty
+	optional bool // omitempty
+	tag      reflect.StructTag
 	of       string // Type.name, with the struct that has it: "IdleLimits.idle_pause_sec"
 }
 
@@ -245,7 +246,7 @@ func wireFields(t reflect.Type) []wireField {
 			out = append(out, wireFields(f.Type)...)
 		default:
 			name = cmp.Or(name, f.Name)
-			out = append(out, wireField{name, f.Type, strings.Contains(opts, "omitempty"), t.Name() + "." + name})
+			out = append(out, wireField{name, f.Type, strings.Contains(opts, "omitempty"), f.Tag, t.Name() + "." + name})
 		}
 	}
 	return out

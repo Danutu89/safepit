@@ -49,6 +49,8 @@ func main() {
 		err = cmdJoin(os.Args[2:])
 	case "token":
 		err = cmdToken(os.Args[2:])
+	case "admin":
+		err = cmdAdmin(os.Args[2:])
 	case "key":
 		err = cmdKey(os.Args[2:])
 	case "secret":
@@ -258,6 +260,7 @@ func cmdServer(args []string) error {
 	addNodeFlags(fs, &c)
 	c.role = fs.String("role", "all", "all | gateway | node")
 	c.listen = fs.String("listen", ":8080", "listen address (gateway; node in direct mode)")
+	adminListen := fs.String("admin-listen", "", "address for the admin API, with the TLS of the gateway; keep it private, e.g. 127.0.0.1:8081 (default: no admin API)")
 	c.publicURL = fs.String("public-url", "", "public URL of the gateway (default http://localhost:<port>, or the --listen address if localhost does not reach it)")
 	c.domain = fs.String("domain", "localhost", "preview domain: <port>-<id>.safepit.<domain>")
 	previewDNS := fs.String("preview-dns", "", "private IP:port on which to answer DNS queries for the preview hosts with that IP, for split DNS in a VPN (UDP; needs --domain; default off)")
@@ -332,6 +335,7 @@ func cmdServer(args []string) error {
 	a, err := app.Start(ctx, app.Config{
 		Role:                 *c.role,
 		Listen:               *c.listen,
+		AdminListen:          *adminListen,
 		PublicURL:            public,
 		DataDir:              *c.dataDir,
 		Store:                *c.storeKind,
@@ -433,6 +437,9 @@ func localhostReaches(listen string, lookup func(context.Context, string) ([]str
 func printServerInfo(w io.Writer, a *app.App, keyCreate string) {
 	if a.URL != "" {
 		fmt.Fprintf(w, "Safepit %s: gateway on %s\n", version, a.URL)
+	}
+	if a.AdminURL != "" {
+		fmt.Fprintf(w, "  admin API: %s (tokens: sp admin create)\n", a.AdminURL)
 	}
 	if a.Node != nil {
 		fmt.Fprintf(w, "  node:      %s\n", a.Node.ID())

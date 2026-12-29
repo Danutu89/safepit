@@ -270,7 +270,7 @@ func TestImportStateFile(t *testing.T) {
 	if k, err := s.GetAPIKey(ctx, "k2"); err != nil || k.Policy != "{}" || k.SandboxID != "s1" || k.ParentID != "k1" {
 		t.Fatalf("imported bound key: %+v %v", k, err)
 	}
-	secret.CreatedAt = hb
+	secret.CreatedAt, secret.Version = hb, 1
 	if l, err := s.ListSecrets(ctx, ""); err != nil || len(l) != 1 || l[0] != secret {
 		t.Fatalf("imported secrets: %+v %v", l, err)
 	}

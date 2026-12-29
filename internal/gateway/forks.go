@@ -168,6 +168,9 @@ func (s *Server) placeForks(ctx context.Context, sb store.Sandbox, children []st
 	if src.Capacity > 0 {
 		room = min(room, max(src.Capacity-active[src.ID], 0))
 	}
+	if src.Cordoned {
+		room = 0
+	}
 	if elsewhere && src.State != "ready" {
 		room = 0 // it takes nothing new, and the client doesn't mind where
 	}

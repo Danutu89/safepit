@@ -22,7 +22,8 @@ Remote commands read `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPI
 - `sp secret set <name> --provider NAME | --bind HOST=HEADER[:FORMAT] [--env NAMES] [--placeholder TEXT]` — reads value from stdin; encrypted at rest.
 - `sp secret ls | rm <name> [--force]`
 - `sp token create [--ttl 24h] [--max-uses N] | ls | revoke <id>`
-- `sp node ls | rotate <id> | revoke <id> | stop-sandboxes`
+- `sp node ls | rotate <id> | revoke <id> | cordon <id> | uncordon <id> | stop-sandboxes`
+- `sp admin create [--name N] | ls | rotate <id> | revoke <id>` — tokens of the admin API, which `sp server --admin-listen ADDR` serves (docs/ADMIN-API.md).
 - `sp snapshots prune-images --snapshots s3://… [--older-than 168h] [--delete]` — remove template images that no snapshot in the store uses.
 
 ### Remote client commands
@@ -102,7 +103,7 @@ Gateway seeds `base`, `coding-agent`, `docker`, `desktop`, `navi`, and `t3os` at
 
 - **Default egress:** Deny-all plus private, loopback, link-local, and cloud-metadata IP blocking with DNS pinning.
 - **Presets (`--preset`):** `coding` (`registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `github.com`, `api.github.com`, `codeload.github.com`), `anthropic`, `openai`, `gemini`, `openrouter`, `claude-sub`, `codex-sub`, `copilot-sub`, `agy-sub`, and `coding-agent` (`coding` + `claude-sub` + `codex-sub` + `release-assets.githubusercontent.com`; used by `sp code`).
-- **Secret providers (`sp secret set <name> --provider <p>`):** `anthropic`, `openai`, `gemini`, `openrouter`, `github` (API Bearer + git HTTPS Basic). The proxy injects real values over HTTPS only; sandboxes receive placeholder env vars (`sp-proxy-managed`) and responses mask secret values.
+- **Secret providers (`sp secret set <name> --provider <p>`):** `anthropic`, `openai`, `gemini`, `openrouter`, `claude` (token of `claude setup-token`), `github` (API Bearer + git HTTPS Basic). The proxy injects real values over HTTPS only; sandboxes receive placeholder env vars (`sp-proxy-managed`) and responses mask secret values.
 - **Subscription auth (`sp agent login` / `--agent-auth`):** Runs the vendor's unmodified CLI login (`claude`, `codex`, `opencode`, `agy`); encrypted on the gateway and mounted in memory (`/run/safepit-auth`, excluded from snapshots). Root only; code inside the sandbox can read the session; sandboxes with `--agent-auth` cannot be forked (`409`). Use `sp secret` for untrusted code.
 
 ## Status (v0.1, pre-production)

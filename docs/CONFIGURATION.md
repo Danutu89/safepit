@@ -22,6 +22,7 @@ Run `sp server -h` or `sp join -h` to print the current flags for your binary.
 | --- | --- | --- |
 | `--role` | `all` | Process role: `all` (gateway and node), `gateway`, or `node` |
 | `--listen` | `:8080` (`:7070` on `sp join`) | Address to listen on for the gateway, or for a direct-mode node |
+| `--admin-listen` | off | Address for the [admin API](ADMIN-API.md), with the TLS of the gateway. Whoever has an admin token can do everything there: keep it on loopback or a private network |
 | `--public-url` | `http://localhost:<port>` | Public URL of the gateway, used for startup messages and preview links |
 | `--domain` | `localhost` | Base domain for preview links (`<port>-<id>.safepit.<domain>`) |
 | `--preview-dns` | off | Private `IP:port` (UDP) answering DNS queries for preview hosts |

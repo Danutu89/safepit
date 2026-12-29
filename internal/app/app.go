@@ -35,6 +35,9 @@ import (
 type Config struct {
 	Role   string // all | gateway | node
 	Listen string // gateway (or direct-mode node) listen address, e.g. ":8080"
+	// AdminListen is where the admin API is served, with the TLS of the
+	// gateway; "" = nowhere.
+	AdminListen string
 	// PublicURL is how clients reach the gateway; defaults to the listen address.
 	PublicURL string
 	// DataDir holds state.json, snapshots and sandboxes. "" = temp, nothing kept.
@@ -151,12 +154,15 @@ type App struct {
 	APIKeysRevoked bool
 	// JoinToken is what other nodes use with `sp join`.
 	JoinToken string
+	// AdminURL is where the admin API is, "" without one.
+	AdminURL string
 
 	Gateway *gateway.Server
 	Node    *node.Node
 	Store   store.Store
 
 	srv         *http.Server
+	srvAdmin    *http.Server // --admin-listen
 	srv80       *http.Server // acme mode: HTTP-01 + redirect to https
 	cancel      context.CancelFunc
 	tmp         string
@@ -180,6 +186,9 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 	}
 	if cfg.PreviewDNS != "" && cfg.Role == "node" {
 		return nil, errors.New("--preview-dns applies to the gateway role (gateway or all), not node")
+	}
+	if cfg.AdminListen != "" && cfg.Role == "node" {
+		return nil, errors.New("--admin-listen applies to the gateway role (gateway or all), not node")
 	}
 	if err := gateway.CheckRateLimit(cfg.RateLimit, cfg.RateBurst); err != nil {
 		return nil, err
@@ -486,8 +495,22 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 			return fmt.Errorf("tls acme: http listener: %w", err)
 		}
 	}
+	var lnAdmin net.Listener
+	if cfg.AdminListen != "" {
+		if lnAdmin, err = listenTCP(cfg.AdminListen, cfg.ReusePort); err != nil {
+			ln.Close()
+			if ln80 != nil {
+				ln80.Close()
+			}
+			st.Close()
+			return fmt.Errorf("admin API: %w", err)
+		}
+	}
 	closeLn := func() {
 		ln.Close()
+		if lnAdmin != nil {
+			lnAdmin.Close()
+		}
 		if ln80 != nil {
 			ln80.Close()
 		}
@@ -616,6 +639,19 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 		a.srv80 = &http.Server{Handler: bundle.httpHandler, ReadHeaderTimeout: 15 * time.Second, IdleTimeout: idleTimeout}
 		go a.srv80.Serve(ln80)
 	}
+	if lnAdmin != nil {
+		a.AdminURL = scheme + "://" + loopbackAddr(lnAdmin.Addr().String())
+		a.srvAdmin = &http.Server{Handler: a.Gateway.AdminHandler(), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: idleTimeout}
+		if bundle != nil {
+			a.srvAdmin.TLSConfig = bundle.config.Clone()
+			go a.srvAdmin.ServeTLS(lnAdmin, "", "")
+		} else {
+			if ip := net.ParseIP(hostOf(lnAdmin.Addr().String())); ip == nil || !ip.IsLoopback() {
+				cfg.Logger.Warn("the admin API is served without TLS: whoever can read this network gets the admin token", "addr", lnAdmin.Addr().String())
+			}
+			go a.srvAdmin.Serve(lnAdmin)
+		}
+	}
 	a.local = newLocalListener()
 	go a.srv.Serve(a.local)
 	if bundle != nil {
@@ -709,8 +745,11 @@ func (a *App) Shutdown(ctx context.Context) error {
 	if a.srv != nil {
 		err = a.srv.Shutdown(ctx)
 	}
-	if a.srv80 != nil {
-		if e := a.srv80.Shutdown(ctx); err == nil {
+	for _, srv := range []*http.Server{a.srv80, a.srvAdmin} {
+		if srv == nil {
+			continue
+		}
+		if e := srv.Shutdown(ctx); err == nil {
 			err = e
 		}
 	}
@@ -731,6 +770,9 @@ func (a *App) Close() error {
 		}
 		if a.srv80 != nil {
 			a.srv80.Close()
+		}
+		if a.srvAdmin != nil {
+			a.srvAdmin.Close()
 		}
 		if a.Gateway != nil {
 			a.Gateway.Close()
@@ -760,6 +802,11 @@ func (a *App) Close() error {
 		}
 	})
 	return nil
+}
+
+func hostOf(addr string) string {
+	host, _, _ := net.SplitHostPort(addr)
+	return host
 }
 
 func loopbackAddr(addr string) string {

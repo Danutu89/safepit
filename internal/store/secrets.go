@@ -3,6 +3,8 @@ package store
 import (
 	"cmp"
 	"context"
+	"database/sql"
+	"errors"
 	"slices"
 	"time"
 )
@@ -19,12 +21,19 @@ type Secret struct {
 	// Config is JSON that who calls the store writes and checks.
 	Config string `json:"config,omitempty"`
 	// Value is encrypted by who calls the store, which never sees it in clear.
-	Value     string    `json:"value"`
+	Value string `json:"value"`
+	// Version goes up with every write; the first is 1. Only the store sets it.
+	Version   int64     `json:"version,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
 func (m *Memory) PutSecret(ctx context.Context, sec Secret) error {
+	_, err := m.WriteSecret(ctx, sec, nil)
+	return err
+}
+
+func (m *Memory) WriteSecret(ctx context.Context, sec Secret, want *int64) (Secret, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if sec.UpdatedAt.IsZero() {
@@ -32,13 +41,21 @@ func (m *Memory) PutSecret(ctx context.Context, sec Secret) error {
 	}
 	sec.CreatedAt = sec.UpdatedAt
 	i := slices.IndexFunc(m.data.Secrets, func(o Secret) bool { return o.OwnerID == sec.OwnerID && o.Name == sec.Name })
+	var have int64
+	if i >= 0 {
+		have = max(m.data.Secrets[i].Version, 1) // a file from before versions
+	}
+	if want != nil && *want != have {
+		return Secret{}, ErrConflict
+	}
+	sec.Version = have + 1
 	if i < 0 {
 		m.data.Secrets = append(m.data.Secrets, sec)
 	} else {
 		sec.CreatedAt = m.data.Secrets[i].CreatedAt
 		m.data.Secrets[i] = sec
 	}
-	return m.persist()
+	return sec, m.persist()
 }
 
 func (m *Memory) ListSecrets(ctx context.Context, ownerID string) ([]Secret, error) {
@@ -47,6 +64,7 @@ func (m *Memory) ListSecrets(ctx context.Context, ownerID string) ([]Secret, err
 	out := []Secret{}
 	for _, sec := range m.data.Secrets {
 		if ownerID == "" || sec.OwnerID == ownerID {
+			sec.Version = max(sec.Version, 1)
 			out = append(out, sec)
 		}
 	}
@@ -94,23 +112,46 @@ CREATE TABLE IF NOT EXISTS secrets (
 }
 
 func (s *SQL) PutSecret(ctx context.Context, sec Secret) error {
-	if sec.UpdatedAt.IsZero() {
-		sec.UpdatedAt = time.Now().UTC()
-	}
-	sec.CreatedAt = sec.UpdatedAt
-	_, err := s.exec(ctx, insertSecret+` ON CONFLICT (owner_id, name) DO UPDATE SET
-		domain = excluded.domain, header = excluded.header, config = excluded.config, value = excluded.value, updated_at = excluded.updated_at`, s.secretArgs(sec)...)
+	_, err := s.WriteSecret(ctx, sec, nil)
 	return err
 }
 
-const insertSecret = "INSERT INTO secrets (owner_id, name, domain, header, config, value, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+func (s *SQL) WriteSecret(ctx context.Context, sec Secret, want *int64) (Secret, error) {
+	if sec.UpdatedAt.IsZero() {
+		sec.UpdatedAt = time.Now().UTC()
+	}
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		if err := s.txLock(ctx, tx, "secret/"+sec.OwnerID+"/"+sec.Name); err != nil {
+			return err
+		}
+		var have int64
+		created := any(s.timeArg(sec.UpdatedAt))
+		err := tx.QueryRowContext(ctx, s.rebind("SELECT version, created_at FROM secrets WHERE owner_id = ? AND name = ?"), sec.OwnerID, sec.Name).Scan(&have, &created)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if want != nil && *want != have {
+			return ErrConflict
+		}
+		sec.Version, sec.CreatedAt = have+1, scanTime(created)
+		_, err = tx.ExecContext(ctx, s.rebind(insertSecret+` ON CONFLICT (owner_id, name) DO UPDATE SET
+			domain = excluded.domain, header = excluded.header, config = excluded.config, value = excluded.value, version = excluded.version, updated_at = excluded.updated_at`), s.secretArgs(sec)...)
+		return err
+	})
+	if err != nil {
+		return Secret{}, err
+	}
+	return sec, nil
+}
+
+const insertSecret = "INSERT INTO secrets (owner_id, name, domain, header, config, value, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
 
 func (s *SQL) secretArgs(sec Secret) []any {
-	return []any{sec.OwnerID, sec.Name, sec.Domain, sec.Header, sec.Config, sec.Value, s.timeArg(sec.CreatedAt), s.timeArg(sec.UpdatedAt)}
+	return []any{sec.OwnerID, sec.Name, sec.Domain, sec.Header, sec.Config, sec.Value, max(sec.Version, 1), s.timeArg(sec.CreatedAt), s.timeArg(sec.UpdatedAt)}
 }
 
 func (s *SQL) ListSecrets(ctx context.Context, ownerID string) ([]Secret, error) {
-	q, args := "SELECT owner_id, name, domain, header, config, value, created_at, updated_at FROM secrets", []any(nil)
+	q, args := "SELECT owner_id, name, domain, header, config, value, version, created_at, updated_at FROM secrets", []any(nil)
 	if ownerID != "" {
 		q, args = q+" WHERE owner_id = ?", []any{ownerID}
 	}
@@ -123,7 +164,7 @@ func (s *SQL) ListSecrets(ctx context.Context, ownerID string) ([]Secret, error)
 	for rows.Next() {
 		var sec Secret
 		var created, updated any
-		if err := rows.Scan(&sec.OwnerID, &sec.Name, &sec.Domain, &sec.Header, &sec.Config, &sec.Value, &created, &updated); err != nil {
+		if err := rows.Scan(&sec.OwnerID, &sec.Name, &sec.Domain, &sec.Header, &sec.Config, &sec.Value, &sec.Version, &created, &updated); err != nil {
 			return nil, err
 		}
 		sec.CreatedAt, sec.UpdatedAt = scanTime(created), scanTime(updated)

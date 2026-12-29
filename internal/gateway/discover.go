@@ -66,7 +66,11 @@ func (s *Server) handleListTemplates(w http.ResponseWriter, r *http.Request) {
 
 // me is the key of c and what it may do, without anything that is secret.
 func (s *Server) me(ctx context.Context, c caller) (proto.Me, error) {
-	k, err := s.cfg.Store.GetAPIKey(ctx, c.keyID)
+	var k store.APIKey
+	var err error
+	if c.admin == "" {
+		k, err = s.cfg.Store.GetAPIKey(ctx, c.keyID)
+	}
 	if errors.Is(err, store.ErrNotFound) {
 		return proto.Me{}, &apiError{code: http.StatusUnauthorized, msg: "invalid API key"}
 	}
@@ -113,9 +117,13 @@ const noRoute = "/v1/"
 // handleNoRoute answers a wrong path or method below /v1 as the API answers,
 // where the mux would do it in plain text.
 func (s *Server) handleNoRoute(w http.ResponseWriter, r *http.Request) {
+	s.noRouteIn(s.mux, w, r)
+}
+
+func (s *Server) noRouteIn(mux *http.ServeMux, w http.ResponseWriter, r *http.Request) {
 	var allow []string
 	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
-		_, pattern := s.mux.Handler(&http.Request{Method: method, URL: r.URL, Host: r.Host})
+		_, pattern := mux.Handler(&http.Request{Method: method, URL: r.URL, Host: r.Host})
 		if strings.Contains(pattern, " ") { // it names a method, so it isn't one of ours
 			allow = append(allow, method)
 		}

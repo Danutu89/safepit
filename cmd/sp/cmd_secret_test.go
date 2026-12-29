@@ -310,7 +310,7 @@ func configOf(t *testing.T, dir string) string {
 }
 
 func TestSecretProviders(t *testing.T) {
-	for name := range secretProviders {
+	for name := range gateway.SecretProviders {
 		dir := secretDir(t)
 		if _, _, err := secretCmd(t, "find-me", "set", "k", "--provider="+name, "--data-dir="+dir); err != nil {
 			t.Errorf("%s: %v", name, err)

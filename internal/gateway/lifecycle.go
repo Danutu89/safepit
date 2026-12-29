@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -24,6 +25,10 @@ type caller struct {
 	policy    *proto.KeyPolicy // nil = everything its owner may do
 	sandboxID string           // the only sandbox, for a token bound to one
 	tokenID   string           // what the request came with: keyID, or a token made with that key
+	// admin is the admin token a request acts for the owner with (admin.go), and
+	// actor who the service that has it says is behind the request. Such a
+	// request has no key.
+	admin, actor string
 }
 
 // newCaller is who k acts for: itself, or the key it was made with (parent),
@@ -32,6 +37,10 @@ func newCaller(k, parent store.APIKey) (caller, error) {
 	p, err := ParseKeyPolicy(parent.Policy)
 	return caller{owner: parent.OwnerID, keyID: parent.ID, policy: p, sandboxID: k.SandboxID, tokenID: k.ID}, err
 }
+
+// linkID is what a link or a token made by c depends on: it works as long as
+// that is not revoked.
+func (c caller) linkID() string { return cmp.Or(c.keyID, c.admin) }
 
 func callerOf(r *http.Request) caller { c, _ := r.Context().Value(callerKey).(caller); return c }
 
@@ -277,6 +286,9 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 	srcNode, nodeErr := s.cfg.Store.GetNode(ctx, sb.NodeID)
 	active := s.activeByNode(ctx)
 	sameNode := nodeErr != nil || srcNode.Capacity == 0 || active[sb.NodeID] < srcNode.Capacity
+	if srcNode.Cordoned {
+		sameNode = false
+	}
 	if sameNode {
 		if err := s.createSandbox(ctx, c, child); err != nil {
 			return store.Sandbox{}, err
@@ -293,7 +305,7 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 	// Cross-node fork: both nodes must share a snapshot store and the
 	// destination must have the same runtime and cpu_template.
 	if !srcNode.SnapshotsShared {
-		return store.Sandbox{}, &apiError{code: http.StatusConflict, msg: "cross-node fork requires a shared snapshot store on both nodes; source node " + srcNode.ID + " uses a node-local store"}
+		return store.Sandbox{}, &apiError{code: http.StatusConflict, msg: "node " + srcNode.ID + " takes no new sandboxes now, and a cross-node fork requires a shared snapshot store on both nodes; that one uses a node-local store"}
 	}
 	nodes, err := s.cfg.Store.ListNodes(ctx)
 	if err != nil {

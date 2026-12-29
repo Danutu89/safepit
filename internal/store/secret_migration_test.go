@@ -28,6 +28,8 @@ func TestUpgradeKeepsSecrets(t *testing.T) {
 		defer db.Close()
 		for _, q := range []string{
 			"ALTER TABLE secrets DROP COLUMN config",
+			"ALTER TABLE secrets DROP COLUMN version",
+			"ALTER TABLE nodes DROP COLUMN cordoned",
 			"ALTER TABLE sandboxes DROP COLUMN state_reason",
 			"ALTER TABLE sandboxes DROP COLUMN agent_auth",
 			"ALTER TABLE sandboxes DROP COLUMN desktop_link_gen",

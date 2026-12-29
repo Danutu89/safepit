@@ -69,10 +69,11 @@ func registeredRoutes(t *testing.T) []string {
 }
 
 // publicRoute reports whether the document should have a route. /mcp speaks
-// JSON-RPC and describes itself; /internal and /relay are for our own programs.
+// JSON-RPC and describes itself, /admin/v1 has a document of its own (adminOps), and
+// /internal and /relay are for our own programs.
 func publicRoute(route string) bool {
 	method, path, ok := strings.Cut(route, " ")
-	return ok && method != "" && !strings.HasPrefix(path, "/internal/") && !strings.HasPrefix(path, "/relay/") &&
+	return ok && method != "" && !strings.HasPrefix(path, "/internal/") && !strings.HasPrefix(path, "/relay/") && !strings.HasPrefix(path, "/admin/") &&
 		!strings.HasPrefix(path, "/viewers/") && path != "/mcp" && !strings.HasPrefix(path, "/mcp/")
 }
 

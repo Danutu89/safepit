@@ -21,6 +21,10 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 	t.Helper()
 	t.Run("APIKeys", func(t *testing.T) { testAPIKeys(t, open(t)) })
 	t.Run("Secrets", func(t *testing.T) { testSecrets(t, open(t)) })
+	t.Run("AdminTokens", func(t *testing.T) { testAdminTokens(t, open(t)) })
+	t.Run("UpdateAPIKey", func(t *testing.T) { testUpdateAPIKey(t, open(t)) })
+	t.Run("SecretVersions", func(t *testing.T) { testSecretVersions(t, open(t)) })
+	t.Run("Cordon", func(t *testing.T) { testCordon(t, open(t)) })
 	t.Run("AuthProfiles", func(t *testing.T) { testAuthProfiles(t, open(t)) })
 	t.Run("Nodes", func(t *testing.T) { testNodes(t, open(t)) })
 	t.Run("Templates", func(t *testing.T) { testTemplates(t, open(t)) })
@@ -78,7 +82,7 @@ func testSecrets(t *testing.T, st store.Store) {
 	}
 	want("")
 	secret := func(owner, name string) store.Secret {
-		return store.Secret{OwnerID: owner, Name: name, Domain: "x.org", Header: "H", Value: "v", CreatedAt: at, UpdatedAt: at}
+		return store.Secret{OwnerID: owner, Name: name, Domain: "x.org", Header: "H", Value: "v", Version: 1, CreatedAt: at, UpdatedAt: at}
 	}
 	a, b, other := secret("o1", "a"), secret("o1", "B"), secret("o2", "a")
 	for _, s := range []store.Secret{other, a, b} {
@@ -89,6 +93,7 @@ func testSecrets(t *testing.T, st store.Store) {
 	want("o3")
 
 	a.Domain, a.Header, a.Config, a.Value, a.UpdatedAt = "y.org", "K", `{"c":1}`, "w", at.Add(time.Minute)
+	a.Version = 2
 	replaced := a
 	replaced.CreatedAt = a.UpdatedAt // not what it gets
 	must(t, st.PutSecret(ctx, replaced))

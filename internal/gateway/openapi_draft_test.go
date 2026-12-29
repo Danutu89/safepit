@@ -3,7 +3,9 @@ package gateway
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
+	"fmt"
 	"maps"
 	"net/http"
 	"os"
@@ -17,10 +19,9 @@ import (
 )
 
 // The contract of docs/ADMIN-API.md as types, and the OpenAPI document made of
-// them. NOTHING HERE IS IMPLEMENTED: it is in a test file so that no binary has
-// it. Whoever implements an operation moves its types to internal/proto and its
-// line to openapi_ops.go, or to the document that the admin API serves; what is
-// left here is what is still missing.
+// them. It is in a test file so that no binary has it: what is implemented is
+// in adminOps and apiOps, and TestAdminAPIKeepsToItsContract compares the two.
+// The page says which parts are not implemented yet.
 
 const draftFile = "../../docs/openapi/admin-draft.json"
 
@@ -92,16 +93,17 @@ type (
 		Client *ClientInfo `json:"client,omitempty"`
 	}
 	AdminKey struct {
-		ID        string     `json:"id"`
-		OwnerID   string     `json:"owner_id"`
-		Name      string     `json:"name"`
-		Prefix    string     `json:"prefix" doc:"The first 12 characters of the key"`
-		Policy    *KeyPolicy `json:"policy,omitempty" doc:"Not there: the key may do all that its owner may"`
-		SandboxID string     `json:"sandbox_id,omitempty" doc:"The only sandbox that a token made with POST /v1/sandboxes/{id}/mcp-token opens"`
-		ParentID  string     `json:"parent_id,omitempty" doc:"The key that such a token was made with"`
-		LastUsed  *KeyUse    `json:"last_used,omitempty" doc:"Not there: never, or not since the server counts it"`
-		CreatedAt time.Time  `json:"created_at"`
-		RevokedAt *time.Time `json:"revoked_at,omitempty"`
+		ID         string     `json:"id"`
+		OwnerID    string     `json:"owner_id"`
+		Name       string     `json:"name"`
+		Prefix     string     `json:"prefix" doc:"The first 12 characters of the key"`
+		Policy     *KeyPolicy `json:"policy,omitempty" doc:"Not there: the key may do all that its owner may"`
+		Unreadable bool       `json:"unreadable,omitempty" doc:"A newer version stored the policy: the key opens nothing until it gets another"`
+		SandboxID  string     `json:"sandbox_id,omitempty" doc:"The only sandbox that a token made with POST /v1/sandboxes/{id}/mcp-token opens"`
+		ParentID   string     `json:"parent_id,omitempty" doc:"The key that such a token was made with, or the admin token"`
+		LastUsed   *KeyUse    `json:"last_used,omitempty" doc:"Not there: never, or not since the server counts it"`
+		CreatedAt  time.Time  `json:"created_at"`
+		RevokedAt  *time.Time `json:"revoked_at,omitempty"`
 	}
 	CreateKeyRequest struct {
 		Name   string     `json:"name,omitempty" doc:"At most 200 bytes. For people; it need not be unique"`
@@ -269,6 +271,8 @@ type (
 	}
 	EventData struct {
 		proto.EventData
+		KeyID      string               `json:"key_id,omitempty" doc:"The API key that made the sandbox"`
+		Actor      string               `json:"actor,omitempty" doc:"X-Safepit-Actor of the request that did it, when it came through the admin address"`
 		Snapshot   *Snapshot            `json:"snapshot,omitempty" doc:"In snapshot.*"`
 		Access     *proto.AccessRequest `json:"access_request,omitempty" doc:"In access_request.*"`
 		Reconciled bool                 `json:"reconciled,omitempty" doc:"The node did it and could not tell: this is the state it has now, not all that it went through"`
@@ -297,6 +301,9 @@ type (
 		Name          string           `json:"name,omitempty"`
 		Usage         *SandboxUsage    `json:"usage,omitempty" doc:"Only in GET /v1/sandboxes/{id}. Not there: its node is too old to count"`
 		AgentAccounts []SandboxAccount `json:"agent_accounts,omitempty"`
+		KeyID         string           `json:"key_id,omitempty" doc:"The API key that made it, for the admin token and keys without a policy. Not there: the admin token did"`
+		ParentID      string           `json:"parent_id,omitempty" doc:"The sandbox that it is a fork of. Not for keys with a policy"`
+		Snapshot      string           `json:"snapshot,omitempty" doc:"Id of the snapshot that it started from. Not for keys with a policy"`
 	}
 	SandboxAccount struct {
 		Agent   string `json:"agent"`
@@ -565,7 +572,7 @@ var draftOps = []apiOp{
 	},
 }
 
-const draftAbout = `DRAFT: nothing in this document is implemented yet. docs/ADMIN-API.md has the rules; this file has the types.
+const draftAbout = `DRAFT: not all of this document is implemented. docs/ADMIN-API.md has the rules and says what is there; this file has the types.
 
 Paths below /admin/v1 are the admin API, on an address of its own (--admin-listen) and with an admin token. The other paths are the public API and show only what changes in it.`
 
@@ -593,10 +600,6 @@ func draftOpenAPI(t *testing.T) []byte {
 			paths[path] = pathItem{}
 		}
 		paths[path][strings.ToLower(method)] = item
-		described(t, g.made, reflect.TypeOf(op.body), map[reflect.Type]bool{})
-		for _, a := range op.answers {
-			described(t, g.made, reflect.TypeOf(a.body), map[reflect.Type]bool{})
-		}
 	}
 	b, err := json.Marshal(object{
 		"openapi":  "3.1.0",
@@ -640,50 +643,6 @@ type ErrorLimit struct {
 	Max   int64  `json:"max"`
 	Asked int64  `json:"asked,omitempty"`
 	Used  int64  `json:"used,omitempty"`
-}
-
-// described gives the schemas of the types of this file the words of their tags.
-func described(t *testing.T, made object, typ reflect.Type, seen map[reflect.Type]bool) {
-	for typ != nil && (typ.Kind() == reflect.Pointer || typ.Kind() == reflect.Slice) {
-		typ = typ.Elem()
-	}
-	if typ == nil || typ.Kind() != reflect.Struct || typ == reflect.TypeFor[time.Time]() || seen[typ] {
-		return
-	}
-	seen[typ] = true
-	name := typ.Name()
-	if n := schemaNames[name]; n != "" {
-		name = n
-	}
-	schema, _ := made[name].(object)
-	props, _ := schema["properties"].(object)
-	var fields func(typ reflect.Type)
-	fields = func(typ reflect.Type) {
-		for i := range typ.NumField() {
-			f := typ.Field(i)
-			tag, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-			if f.Anonymous && tag == "" {
-				fields(f.Type)
-				continue
-			}
-			if neverSent[typ.Name()+"."+tag] {
-				continue
-			}
-			p, ok := props[tag].(object)
-			if !ok {
-				t.Errorf("%s.%s is not in its schema: another type has that name", name, tag)
-				continue
-			}
-			if doc := f.Tag.Get("doc"); doc != "" {
-				p["description"] = doc
-			}
-			if enum := f.Tag.Get("enum"); enum != "" {
-				p["enum"] = strings.Split(enum, ",")
-			}
-			described(t, made, f.Type, seen)
-		}
-	}
-	fields(typ)
 }
 
 func TestDraftOpenAPIIsCurrent(t *testing.T) {
@@ -737,13 +696,103 @@ func TestDraftOpenAPIExamples(t *testing.T) {
 	}
 }
 
-// The draft must not promise what is there already, or hide it: an operation of
-// the admin API leaves this file when it is implemented.
-func TestDraftIsNotImplemented(t *testing.T) {
-	registered := registeredRoutes(t)
-	for _, op := range draftOps {
-		if strings.Contains(op.route, " /admin/") && slices.Contains(registered, op.route) {
-			t.Errorf("%s is implemented: take it out of the draft", op.route)
+// What is implemented is what the contract says: the same routes, parameters
+// and bodies. A field may still be missing in what is there; none may be new
+// without being in the contract.
+func TestAdminAPIKeepsToItsContract(t *testing.T) {
+	var contract, real apiDoc
+	if err := json.Unmarshal(draftOpenAPI(t), &contract); err != nil {
+		t.Fatal(err)
+	}
+	b, err := newAdminOpenAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &real); err != nil {
+		t.Fatal(err)
+	}
+	var routes []string
+	for path, item := range real.Paths {
+		for method, op := range item {
+			at := strings.ToUpper(method) + " " + path
+			routes = append(routes, at)
+			want, ok := contract.Paths[path][method]
+			if !ok {
+				t.Errorf("%s is not in the contract", at)
+				continue
+			}
+			theirs, _ := want["parameters"].([]any)
+			ours, _ := op["parameters"].([]any)
+			for _, p := range ours {
+				name := dig(p, "name")
+				if !slices.ContainsFunc(theirs, func(o any) bool { return dig(o, "name") == name && dig(o, "in") == dig(p, "in") }) {
+					t.Errorf("%s: the contract has no parameter %v", at, name)
+				}
+			}
+			if a, b := dig(op, "requestBody", "required"), dig(want, "requestBody", "required"); a != b {
+				t.Errorf("%s: body required %v, in the contract %v", at, a, b)
+			}
+			bodies := map[string][2]any{"request": {dig(op, "requestBody"), dig(want, "requestBody")}}
+			for status, a := range op["responses"].(map[string]any) {
+				if dig(want, "responses", status) == nil {
+					t.Errorf("%s: the contract has no answer %s", at, status)
+				}
+				bodies[status] = [2]any{a, dig(want, "responses", status)}
+			}
+			for what, two := range bodies {
+				got, _ := dig(two[0], "content", "application/json", "schema").(map[string]any)
+				say, _ := dig(two[1], "content", "application/json", "schema").(map[string]any)
+				within(t, real, contract, got, say, at+" "+what)
+			}
 		}
 	}
+	routes = append(routes, "GET /admin/v1/openapi.json")
+	for _, route := range registeredRoutes(t) {
+		if strings.Contains(route, " /admin/") != slices.Contains(routes, route) {
+			t.Errorf("%s is registered and not documented, or the other way around", route)
+		}
+	}
+}
+
+// within checks that the schema got of the document a has nothing that say of
+// the document b doesn't.
+func within(t *testing.T, a, b apiDoc, got, say map[string]any, at string) {
+	t.Helper()
+	if got == nil || len(got) == 0 {
+		return
+	}
+	if say == nil {
+		t.Errorf("%s: the contract has no such body", at)
+		return
+	}
+	got, err1 := a.resolve(got)
+	say, err2 := b.resolve(say)
+	if err := errors.Join(err1, err2); err != nil {
+		t.Errorf("%s: %v", at, err)
+		return
+	}
+	if fmt.Sprint(got["type"], got["format"], got["enum"]) != fmt.Sprint(say["type"], say["format"], say["enum"]) {
+		t.Errorf("%s is %v, in the contract %v", at, got, say)
+	}
+	if items, ok := got["items"].(map[string]any); ok {
+		within(t, a, b, items, say["items"].(map[string]any), at+"[]")
+	}
+	props, _ := got["properties"].(map[string]any)
+	theirs, _ := say["properties"].(map[string]any)
+	for name, p := range props {
+		q, ok := theirs[name].(map[string]any)
+		if !ok {
+			t.Errorf("%s.%s is not in the contract", at, name)
+			continue
+		}
+		within(t, a, b, p.(map[string]any), q, at+"."+name)
+		if x, y := has(got["required"], name), has(say["required"], name); x != y {
+			t.Errorf("%s.%s: required %v, in the contract %v", at, name, x, y)
+		}
+	}
+}
+
+func has(list any, name string) bool {
+	l, _ := list.([]any)
+	return slices.Contains(l, any(name))
 }

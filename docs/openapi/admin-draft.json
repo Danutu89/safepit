@@ -137,7 +137,7 @@
             "type": "string"
           },
           "parent_id": {
-            "description": "The key that such a token was made with",
+            "description": "The key that such a token was made with, or the admin token",
             "type": "string"
           },
           "policy": {
@@ -155,6 +155,10 @@
           "sandbox_id": {
             "description": "The only sandbox that a token made with POST /v1/sandboxes/{id}/mcp-token opens",
             "type": "string"
+          },
+          "unreadable": {
+            "description": "A newer version stored the policy: the key opens nothing until it gets another",
+            "type": "boolean"
           }
         },
         "required": [
@@ -624,6 +628,14 @@
             "$ref": "#/components/schemas/AccessRequest",
             "description": "In access_request.*"
           },
+          "actor": {
+            "description": "X-Safepit-Actor of the request that did it, when it came through the admin address",
+            "type": "string"
+          },
+          "key_id": {
+            "description": "The API key that made the sandbox",
+            "type": "string"
+          },
           "metadata": {
             "additionalProperties": {
               "type": "string"
@@ -1005,7 +1017,7 @@
             "type": "string"
           },
           "parent_id": {
-            "description": "The key that such a token was made with",
+            "description": "The key that such a token was made with, or the admin token",
             "type": "string"
           },
           "policy": {
@@ -1023,6 +1035,10 @@
           "sandbox_id": {
             "description": "The only sandbox that a token made with POST /v1/sandboxes/{id}/mcp-token opens",
             "type": "string"
+          },
+          "unreadable": {
+            "description": "A newer version stored the policy: the key opens nothing until it gets another",
+            "type": "boolean"
           }
         },
         "required": [
@@ -1355,6 +1371,10 @@
             "description": "Pauses after so long without a call",
             "type": "integer"
           },
+          "key_id": {
+            "description": "The API key that made it, for the admin token and keys without a policy. Not there: the admin token did",
+            "type": "string"
+          },
           "metadata": {
             "additionalProperties": {
               "type": "string"
@@ -1368,6 +1388,10 @@
             "$ref": "#/components/schemas/Size"
           },
           "node_id": {
+            "type": "string"
+          },
+          "parent_id": {
+            "description": "The sandbox that it is a fork of. Not for keys with a policy",
             "type": "string"
           },
           "pause_reason": {
@@ -1385,6 +1409,10 @@
           },
           "size": {
             "$ref": "#/components/schemas/Size"
+          },
+          "snapshot": {
+            "description": "Id of the snapshot that it started from. Not for keys with a policy",
+            "type": "string"
           },
           "state": {
             "description": "creating, running, paused, hibernated, lost, error or destroyed; others may come. A lost one can't come back",
@@ -1850,7 +1878,7 @@
     }
   },
   "info": {
-    "description": "DRAFT: nothing in this document is implemented yet. docs/ADMIN-API.md has the rules; this file has the types.\n\nPaths below /admin/v1 are the admin API, on an address of its own (--admin-listen) and with an admin token. The other paths are the public API and show only what changes in it.",
+    "description": "DRAFT: not all of this document is implemented. docs/ADMIN-API.md has the rules and says what is there; this file has the types.\n\nPaths below /admin/v1 are the admin API, on an address of its own (--admin-listen) and with an admin token. The other paths are the public API and show only what changes in it.",
     "title": "Safepit admin API (draft)",
     "version": "draft"
   },

@@ -96,11 +96,7 @@ func (s *Server) openStream(ctx context.Context, id, token string) (store.Sandbo
 	if !hmac.Equal([]byte(token), []byte(s.streamToken(sb, l))) || time.Now().Unix() >= l.expires || sb.State == proto.StateLost {
 		return fail(store.ErrNotFound)
 	}
-	k, err := s.cfg.Store.GetAPIKey(ctx, l.keyID)
-	if err == nil && k.RevokedAt != nil {
-		err = store.ErrNotFound
-	}
-	if err != nil {
+	if err := s.linkWorks(ctx, l.keyID); err != nil {
 		return fail(err)
 	}
 	return sb, l, nil
@@ -131,7 +127,7 @@ func (s *Server) handleDesktopStream(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	l := streamLink{keyID: c.keyID, expires: time.Now().Unix() + int64(ttl), viewOnly: req.ViewOnly == nil || *req.ViewOnly}
+	l := streamLink{keyID: c.linkID(), expires: time.Now().Unix() + int64(ttl), viewOnly: req.ViewOnly == nil || *req.ViewOnly}
 	if sb.ExpiresAt != nil {
 		l.expires = min(l.expires, sb.ExpiresAt.Unix())
 	}

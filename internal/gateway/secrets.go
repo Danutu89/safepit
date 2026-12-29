@@ -171,6 +171,10 @@ func SealSecret(clusterSecret, owner, name string, cfg SecretConfig, value strin
 	if clusterSecret == "" {
 		return store.Secret{}, errors.New("secret: no cluster secret to encrypt it with")
 	}
+	return sealSecret(derivedKey(clusterSecret, secretKeyLabel), owner, name, cfg, value)
+}
+
+func sealSecret(key, owner, name string, cfg SecretConfig, value string) (store.Secret, error) {
 	if err := checkSecretName(name); err != nil {
 		return store.Secret{}, err
 	}
@@ -193,7 +197,7 @@ func SealSecret(clusterSecret, owner, name string, cfg SecretConfig, value strin
 		return store.Secret{}, err
 	}
 	sec := store.Secret{OwnerID: owner, Name: name, Domain: cfg.Bindings[0].Domain, Header: cfg.Bindings[0].Header, Config: string(conf)}
-	sec.Value, err = cluster.Encrypt(derivedKey(clusterSecret, secretKeyLabel), string(plain))
+	sec.Value, err = cluster.Encrypt(key, string(plain))
 	return sec, err
 }
 

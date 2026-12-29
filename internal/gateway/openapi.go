@@ -264,6 +264,12 @@ func (g schemas) ofStruct(t reflect.Type, sent bool) object {
 			p = g.of(reflect.TypeOf(like), sent)
 		}
 		maps.Copy(p, fieldDocs[f.of])
+		if doc := f.tag.Get("doc"); doc != "" { // the types of the admin API say it there
+			p["description"] = doc
+		}
+		if enum := f.tag.Get("enum"); enum != "" {
+			p["enum"] = strings.Split(enum, ",")
+		}
 		props[f.name] = p
 		if !f.optional && !mayBeLeftOut[f.of] {
 			required = append(required, f.name)

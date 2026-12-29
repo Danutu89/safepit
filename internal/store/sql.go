@@ -703,6 +703,7 @@ func migrationsFor(pg bool) []migration {
 			{version: 19, sql: callsSchema(pg)},
 			{version: 20, sql: snapshotsSchema(pg)},
 			{version: 21, sql: accessRequestsSchema(pg)},
+			{version: 22, sql: adminSchema(pg)},
 		}
 	}
 	return []migration{
@@ -727,6 +728,7 @@ func migrationsFor(pg bool) []migration {
 		{version: 19, sql: callsSchema(pg)},
 		{version: 20, sql: snapshotsSchema(pg)},
 		{version: 21, sql: accessRequestsSchema(pg)},
+		{version: 22, sql: adminSchema(pg)},
 	}
 }
 
@@ -880,8 +882,10 @@ func (s *SQL) GetAPIKey(ctx context.Context, id string) (APIKey, error) {
 	return scanAPIKey(s.queryRow(ctx, "SELECT "+selectAPIKeyCols+" FROM api_keys WHERE id = ?", id))
 }
 
-func (s *SQL) ListAPIKeys(ctx context.Context) ([]APIKey, error) {
-	rows, err := s.query(ctx, "SELECT "+selectAPIKeyCols+" FROM api_keys ORDER BY created_at, id")
+func (s *SQL) ListAPIKeys(ctx context.Context) ([]APIKey, error) { return s.apiKeys(ctx, "") }
+
+func (s *SQL) apiKeys(ctx context.Context, where string, args ...any) ([]APIKey, error) {
+	rows, err := s.query(ctx, "SELECT "+selectAPIKeyCols+" FROM api_keys"+where+" ORDER BY created_at, id", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -985,17 +989,17 @@ func (s *SQL) upsertNode(ctx context.Context, n Node, read *Node) (bool, error) 
 }
 
 func selectNodeCols() string {
-	return "id, url, runtime, capacity, token_hash, token_enc, state, sandboxes, version, cpu_template, snapshots_shared, last_heartbeat, created_at, pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate"
+	return "id, url, runtime, capacity, token_hash, token_enc, state, sandboxes, version, cpu_template, snapshots_shared, last_heartbeat, created_at, pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, cordoned"
 }
 
 func scanNode(sc interface{ Scan(...any) error }) (Node, error) {
 	var n Node
 	var shared, hb, created any
 	var tokenEnc, pendingHash, pendingEnc sql.NullString
-	var pendingIssued, tokenIssued, rotate any
+	var pendingIssued, tokenIssued, rotate, cordoned any
 	err := sc.Scan(&n.ID, &n.URL, &n.Runtime, &n.Capacity, &n.TokenHash, &tokenEnc, &n.State, &n.Sandboxes,
 		&n.Version, &n.CPUTemplate, &shared, &hb, &created,
-		&pendingHash, &pendingEnc, &pendingIssued, &tokenIssued, &rotate)
+		&pendingHash, &pendingEnc, &pendingIssued, &tokenIssued, &rotate, &cordoned)
 	if err != nil {
 		return Node{}, err
 	}
@@ -1008,7 +1012,7 @@ func scanNode(sc interface{ Scan(...any) error }) (Node, error) {
 	if t := scanTimePtr(tokenIssued); t != nil {
 		n.TokenIssuedAt = *t
 	}
-	n.TokenRotate = scanBool(rotate)
+	n.TokenRotate, n.Cordoned = scanBool(rotate), scanBool(cordoned)
 	n.SnapshotsShared = scanBool(shared)
 	n.LastHeartbeat = scanTime(hb)
 	n.CreatedAt = scanTime(created)

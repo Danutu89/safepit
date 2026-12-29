@@ -383,7 +383,7 @@ A request is `{"id", "sandbox_id", "hosts", "reason", "state", "created_at", "de
 
 ### Policies of API keys
 
-An API key without a policy has full control over its owner's sandboxes. A key with a policy is restricted, which makes it safe to hand to an agent. Operators set policies on the server with [`sp key create` or `sp key set`](CLI.md#limits-of-an-api-key); no API call can change them.
+An API key without a policy has full control over its owner's sandboxes. A key with a policy is restricted, which makes it safe to hand to an agent. Operators set policies on the server with [`sp key create` or `sp key set`](CLI.md#limits-of-an-api-key), or through the [admin API](ADMIN-API.md#keys); no call with an API key can change them.
 
 | Field | What it limits |
 | --- | --- |
@@ -907,9 +907,9 @@ With `--ha`, each gateway replica serves a Unix socket relay at `<data-dir>/repl
 
 Node tokens and join tokens are random and stored hashed. Join tokens with expiry, `max_uses`, and revocation live in `join_tokens` (auto-generated ones use `--join-token-ttl`; explicit `--join-token` never expires). In HA mode, plaintexts needed by peer replicas (`nodes.token_enc`, `nodes.pending_token_enc`, `settings.join_token_enc`) are encrypted with AES-256-GCM using a key derived from `<data-dir>/cluster-secret` (`0600`). No node or cluster secret is ever logged or placed in errors or relay URLs.
 
-### Local admin CLI (no remote admin API)
+### Local admin CLI
 
-A remote one is planned; its [draft contract](ADMIN-API.md) is not implemented yet.
+The [admin API](ADMIN-API.md) does a part of this over HTTP, on an address of its own that is off by default.
 
 Admin commands operate directly on the local store (`--data-dir`, default `$SAFEPIT_DATA_DIR` or `~/.safepit`; `--store`, default `sqlite:<data-dir>/safepit.db`):
 
@@ -925,7 +925,9 @@ Admin commands operate directly on the local store (`--data-dir`, default `$SAFE
 | `sp token create [--ttl 24h] [--max-uses N]` | Create a join token; prints plaintext once |
 | `sp token ls` | List join tokens (id, created, expires, uses, max, revoked) |
 | `sp token revoke <id>` | Revoke a join token immediately |
-| `sp node ls` | List nodes (state, runtime, mode/url, last heartbeat, token age, pending, rotate) |
+| `sp node ls` | List nodes (state, runtime, mode/url, last heartbeat, token age, pending, rotate, cordoned) |
+| `sp node cordon <id>` · `sp node uncordon <id>` | Stop giving a node new sandboxes, or start again |
+| `sp admin create [--name N]` · `ls` · `rotate <id>` · `revoke <id>` | Manage the tokens of the [admin API](ADMIN-API.md#access) |
 | `sp node rotate <id>` | Trigger node token rotation on the next heartbeat |
 | `sp node revoke <id>` | Invalidate the node's tokens and drop its tunnels across replicas within one heartbeat |
 
