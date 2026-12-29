@@ -610,6 +610,10 @@ var desktopTemplate = store.Template{ID: "desktop", Name: "desktop", VCPUs: 4, M
 // dockerTemplate is templates/docker: images and builds need room.
 var dockerTemplate = store.Template{ID: "docker", Name: "docker", VCPUs: 2, MemoryMiB: 4096}
 
+// runnerTemplate is templates/github-runner: one job of GitHub Actions, with
+// Docker, in the size of the machines that GitHub gives private repositories.
+var runnerTemplate = store.Template{ID: "github-runner", Name: "github-runner", VCPUs: 2, MemoryMiB: 8192}
+
 // naviTemplate is templates/navi: a Navi runner with coding agents, Docker,
 // Chrome and the toolchains beside it. It is not the coding-agent template's
 // size either.
@@ -624,6 +628,7 @@ var templateDiskMiB = map[string]int{
 	desktopTemplate.ID: 20480,
 	dockerTemplate.ID:  20480,
 	naviTemplate.ID:    40960,
+	runnerTemplate.ID:  40960,
 	t3osTemplate.ID:    20480,
 }
 
@@ -634,7 +639,7 @@ func (s *Server) seedTemplates() {
 	if s.cfg.Store == nil {
 		return
 	}
-	named := []store.Template{codingAgentTemplate, desktopTemplate, dockerTemplate, naviTemplate, t3osTemplate}
+	named := []store.Template{codingAgentTemplate, desktopTemplate, dockerTemplate, naviTemplate, runnerTemplate, t3osTemplate}
 	id := s.cfg.DefaultTemplate
 	if !slices.ContainsFunc(named, func(t store.Template) bool { return t.ID == id }) {
 		s.seedTemplate(store.Template{ID: id, Name: id, VCPUs: proto.DefaultVCPUs, MemoryMiB: proto.DefaultMemoryMiB})

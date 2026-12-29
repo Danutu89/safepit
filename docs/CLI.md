@@ -224,6 +224,7 @@ Default template sizes:
 | `base` | 1 | 512 MiB | 4 GiB |
 | [`coding-agent`](../templates/coding-agent/README.md) | 2 | 2 GiB | 4 GiB |
 | [`docker`](../templates/docker/README.md) | 2 | 4 GiB | 20 GiB |
+| [`github-runner`](../templates/github-runner/README.md) | 2 | 8 GiB | 40 GiB |
 | [`desktop`](../templates/desktop/README.md) | 4 | 8 GiB | 20 GiB |
 | [`navi`](../templates/navi/README.md) | 4 | 8 GiB | 40 GiB |
 | [`t3os`](../templates/t3os/README.md) | 4 | 8 GiB | 20 GiB |
@@ -1080,10 +1081,10 @@ Good to know:
 - If anything fails (the download, the checksum, a full disk, Ctrl-C), the template that was there stays. 1 GiB of the disk always stays free.
 - `base` and `coding-agent` that `selfhost.sh` installed are upgraded by `selfhost.sh`, not by this command. From a release, `coding-agent` comes without Claude Code and Antigravity CLI.
 - No release has `desktop`, `navi` or `t3os`: they have Chrome or Claude Code, which only their makers may distribute. The command prints the steps to build one on another machine and install it with `--from`.
-- `docker` needs Firecracker.
+- `docker` and `github-runner` need Firecracker.
 - `sp template ls` is [`sp templates`](#sp-templates-and-sp-whoami).
 
-🟡 No release has the `docker` template yet: up to `v0.1.0-rc10` they have `base` and `coding-agent`. What ran is in the [roadmap](ROADMAP.md).
+🟡 No release has the `docker` or `github-runner` template yet: up to `v0.1.0-rc10` they have `base` and `coding-agent`. What ran is in the [roadmap](ROADMAP.md).
 
 ### Limits of an API key
 

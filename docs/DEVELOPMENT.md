@@ -63,6 +63,7 @@ templates/
   coding-agent/      Coding agents, toolchains, Postgres, and Redis
   desktop/           Browser desktop: XFCE, Chrome, VS Code, and databases
   docker/            Docker-in-sandbox template (Firecracker)
+  github-runner/     One job of GitHub Actions, with Docker (Firecracker)
   t3os/              Tools of pingdotgg/t3os, a screen for agents, and T3 Code
   android-apksim/    Starter Android simulator template
   playwright/        Starter Playwright browser template
@@ -90,7 +91,7 @@ docs/                Documentation (index in docs/README.md)
 | `make build` | Build `bin/sp` and `bin/guest-agent` for the host OS |
 | `make build-linux` | Build static Linux `bin/safepit-linux-$(ARCH)` (`ARCH=amd64\|arm64`) |
 | `make build-guest` | Build static Linux `bin/guest-agent-linux-$(ARCH)` (`ARCH=amd64\|arm64`) |
-| `make rootfs` | Build template rootfs (`TEMPLATE=base\|coding-agent\|desktop\|docker\|navi\|t3os`, `FORMAT=ext4\|tar`, `ARCH=amd64\|arm64`) |
+| `make rootfs` | Build template rootfs (`TEMPLATE=base\|coding-agent\|desktop\|docker\|github-runner\|navi\|t3os`, `FORMAT=ext4\|tar`, `ARCH=amd64\|arm64`) |
 | `make image` | Build server container image (`ARCH=amd64\|arm64`, needs Docker) |
 | `make selfhost` | Bundle everything `scripts/selfhost.sh` installs for one server (needs Docker) |
 | `make release` | Build `dist/`: Linux/macOS binaries, installers, systemd units, `base` template, `SHA256SUMS` (needs Docker or root on Linux). `AGENT_TEMPLATES=DIR` adds the `coding-agent` tarballs of `DIR`, and those of `docker` if it has them |

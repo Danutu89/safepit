@@ -50,7 +50,7 @@ var notInReleases = map[string]string{
 
 // needFirecracker are the templates that are of no use without it: gVisor has no
 // kernel for Docker.
-var needFirecracker = map[string]bool{"docker": true}
+var needFirecracker = map[string]bool{"docker": true, "github-runner": true}
 
 func cmdTemplate(args []string) error {
 	if len(args) == 0 {
@@ -355,7 +355,7 @@ func checkAgentVersion(r io.Reader, own bool) error {
 }
 
 // buildable are the templates with a Dockerfile in templates/.
-var buildable = map[string]bool{"base": true, "coding-agent": true, "desktop": true, "docker": true, "navi": true, "t3os": true}
+var buildable = map[string]bool{"base": true, "coding-agent": true, "desktop": true, "docker": true, "github-runner": true, "navi": true, "t3os": true}
 
 // howToBuild are the steps for a template that can't be downloaded.
 func howToBuild(name string) string {

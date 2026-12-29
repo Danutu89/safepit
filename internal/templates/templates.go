@@ -58,7 +58,7 @@ func ValidName(name string) bool { return namePattern.MatchString(name) }
 
 // diskGiB is the size of the ext4 image, as in scripts/build-rootfs.sh. A
 // sandbox with a larger disk has it grown.
-var diskGiB = map[string]int64{"coding-agent": 8, "navi": 16, "desktop": 12, "t3os": 12, "docker": 4}
+var diskGiB = map[string]int64{"coding-agent": 8, "navi": 16, "desktop": 12, "t3os": 12, "docker": 4, "github-runner": 8}
 
 // Dir is the templates of a data directory, held by one process at a time.
 type Dir struct {

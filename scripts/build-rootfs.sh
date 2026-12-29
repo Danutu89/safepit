@@ -30,7 +30,7 @@
 #   scripts/build-rootfs.sh [--template base] [--format ext4|tar]
 #                           [--arch amd64|arm64] [--size 2G]
 # Environment: TEMPLATE, FORMAT, ARCH (default amd64), SIZE (of the ext4; default
-# 2G, coding-agent 8G, navi 16G, desktop and t3os 12G, docker 4G), IMAGE, KEEP_TMP=1, BUILDER
+# 2G, coding-agent 8G, navi 16G, desktop and t3os 12G, github-runner 8G, docker 4G), IMAGE, KEEP_TMP=1, BUILDER
 # (docker or chroot; default docker, or chroot for root on a Linux without docker)
 set -euo pipefail
 
@@ -113,7 +113,7 @@ if [[ ! "$TEMPLATE" =~ ^[a-z0-9][a-z0-9-]*$ || ! -f "$DOCKERFILE" ]]; then
 fi
 if [[ -z "$SIZE" ]]; then
   case "$TEMPLATE" in
-    coding-agent) SIZE=8G ;;
+    coding-agent|github-runner) SIZE=8G ;;
     navi) SIZE=16G ;;
     desktop|t3os) SIZE=12G ;;
     docker) SIZE=4G ;;

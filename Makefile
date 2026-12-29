@@ -70,7 +70,7 @@ image:
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN)/image/safepit-linux-$(ARCH) ./cmd/sp
 	docker build --platform linux/$(ARCH) -f deploy/docker/Dockerfile --build-arg VERSION=$(or $(VERSION),dev) -t safepit:$(or $(VERSION),dev) $(BIN)/image
 
-## rootfs: image of TEMPLATE=base|coding-agent|desktop|docker|navi|t3os, FORMAT=ext4 (Firecracker; needs mkfs.ext4) or tar (gVisor); needs Docker; ARCH=amd64|arm64
+## rootfs: image of TEMPLATE=base|coding-agent|desktop|docker|github-runner|navi|t3os, FORMAT=ext4 (Firecracker; needs mkfs.ext4) or tar (gVisor); needs Docker; ARCH=amd64|arm64
 rootfs:
 	scripts/build-rootfs.sh --template $(TEMPLATE) --format $(FORMAT) --arch $(ARCH) --size "$(ROOTFS_SIZE)"
 
