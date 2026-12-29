@@ -89,6 +89,9 @@ func (s *Server) nodeReported(nodeID string, reported *[]string, tells bool, sta
 		if err := s.checkTold(ctx, nodeID, tells, states); err != nil && s.baseCtx.Err() == nil {
 			s.log.Warn("could not check whether the node told all that its sandboxes did, will retry", "node", nodeID, "err", err)
 		}
+		if err := s.checkRuns(ctx, nodeID); err != nil && s.baseCtx.Err() == nil {
+			s.log.Warn("could not check how the commands of the sandboxes go, will retry", "node", nodeID, "err", err)
+		}
 	}()
 }
 
@@ -178,6 +181,8 @@ func (s *Server) markLost(ctx context.Context, sb store.Sandbox, reason string) 
 	if marked {
 		s.usage(ctx, sb, "lost")
 		s.ended(ctx, sb, ne)
+		sb.State, sb.StateReason = proto.StateLost, reason
+		s.runLost(ctx, sb)
 	}
 	return marked, err
 }

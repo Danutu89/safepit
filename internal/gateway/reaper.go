@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -92,6 +93,9 @@ func (s *Server) reapExpired(now time.Time) {
 	s.pruneSent(ctx, now)
 	for _, sb := range list {
 		stuck := abandoned(sb, now)
+		if sb.State == proto.StateLost {
+			s.runLost(ctx, sb) // if who marked it so did not get to that
+		}
 		if sb.OwnerSuspendedAt != nil && !stuck && sb.State != proto.StateError {
 			continue // its time stands still
 		}
@@ -106,11 +110,13 @@ func (s *Server) reapExpired(now time.Time) {
 		case sb.State == proto.StateError:
 			why = "error"
 		case sb.State == proto.StateLost:
-			why = "lost"
+			why = cmp.Or(sb.EndReason, "lost")
 		default: // the list is from before the ones that this loop has destroyed
 			if cur, err := s.cfg.Store.GetSandbox(dctx, sb.ID); err != nil || cur.ExpiresAt == nil || now.Before(*cur.ExpiresAt) {
 				cancel()
 				continue
+			} else {
+				why = cmp.Or(cur.EndReason, why)
 			}
 		}
 		err := s.destroySandbox(dctx, sb, why)

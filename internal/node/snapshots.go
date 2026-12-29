@@ -189,6 +189,9 @@ func (n *Node) SaveSnapshot(ctx context.Context, id string, req proto.NodeSaveRe
 	if len(e.auth) > 0 {
 		return nil, errSaveWithAuth
 	}
+	if err := n.refuseWhileRun(ctx, e); err != nil {
+		return nil, err
+	}
 	var need int64
 	if !req.RootOnly {
 		need = e.spec.MemoryBytes()
@@ -303,6 +306,10 @@ func (n *Node) CreateFromSnapshot(ctx context.Context, snap string, req proto.No
 		spec.VCPUs, spec.MemoryMiB, spec.DiskMiB = req.VCPUs, req.MemoryMiB, max(req.DiskMiB, m.DiskMiB)
 	}
 	if err := n.startFrom(ctx, e, spec, n.cfg.Snapshots, m); err != nil {
+		return nil, err
+	}
+	if err := n.startRun(ctx, e, req.Run); err != nil {
+		n.abandon(ctx, e)
 		return nil, err
 	}
 	return n.started(ctx, e)

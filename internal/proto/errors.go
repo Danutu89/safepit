@@ -26,6 +26,9 @@ const (
 	CodeQuotaExceeded  = "quota_exceeded"
 	CodeKeyReused      = "idempotency_key_reused"
 	CodeCallInProgress = "idempotency_in_progress"
+	// CodeRunFailed: the command of a new sandbox can't be started, so there is
+	// no sandbox.
+	CodeRunFailed = "run_failed"
 	// CodeAccountAmbiguous: agent_auth names an agent with several accounts.
 	CodeAccountAmbiguous = "account_ambiguous"
 

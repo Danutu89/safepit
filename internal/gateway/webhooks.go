@@ -477,12 +477,14 @@ func (s *Server) handleNodeEvents(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, &apiError{code: http.StatusBadRequest, msg: fmt.Sprintf("at most %d events at once", proto.MaxNodeEvents)})
 		return
 	}
-	if s.eventsOn(r.Context()) || len(s.allHooks(r.Context(), hooksFor)) > 0 {
-		for _, ev := range req.Events {
-			if err := s.nodeEvent(r.Context(), nodeID, ev); err != nil {
-				s.writeErr(w, r, s.storeErr(err)) // the node sends them again; what is recorded stays so once
-				return
-			}
+	heard := s.eventsOn(r.Context()) || len(s.allHooks(r.Context(), hooksFor)) > 0
+	for _, ev := range req.Events {
+		if !heard && ev.Type != proto.EventSandboxExited { // that one also decides when the sandbox is deleted
+			continue
+		}
+		if err := s.nodeEvent(r.Context(), nodeID, ev); err != nil {
+			s.writeErr(w, r, s.storeErr(err)) // the node sends them again; what is recorded stays so once
+			return
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -491,6 +493,10 @@ func (s *Server) handleNodeEvents(w http.ResponseWriter, r *http.Request) {
 func (s *Server) nodeEvent(ctx context.Context, nodeID string, ev proto.NodeEvent) error {
 	switch ev.Type {
 	case proto.EventSandboxStarted, proto.EventSandboxPaused, proto.EventSandboxStopped, proto.EventSandboxError:
+	case proto.EventSandboxExited:
+		if ev.Run == nil {
+			return nil
+		}
 	default:
 		return nil
 	}
@@ -508,6 +514,10 @@ func (s *Server) nodeEvent(ctx context.Context, nodeID string, ev proto.NodeEven
 	if err != nil {
 		return err
 	}
+	exited := ev.Type == proto.EventSandboxExited
+	if exited && sb.NodeID == nodeID && sb.State == proto.StateCreating && time.Since(ev.At) < runLateFor {
+		return &apiError{code: http.StatusServiceUnavailable, msg: "sandbox " + sb.ID + " is still being created"}
+	}
 	if sb.NodeID != nodeID || sb.State == proto.StateCreating || sb.State == proto.StateLost {
 		return nil
 	}
@@ -515,6 +525,10 @@ func (s *Server) nodeEvent(ctx context.Context, nodeID string, ev proto.NodeEven
 	if off := time.Since(ev.At); off < 0 || off > 24*time.Hour { // the node's clock is wrong
 		ev.At = time.Now().UTC()
 	}
+	if exited {
+		return s.runEnded(ctx, sb, *ev.Run, ev)
+	}
+	ev.Run = nil
 	if s.eventsOn(ctx) {
 		if err := s.cfg.Store.AddNodeEvents(ctx, nodeID, []store.Event{aboutSandbox(sb, ev)}); err != nil {
 			return err

@@ -240,6 +240,48 @@ export interface CreateSandboxOptions extends MutationOptions {
    */
   agentAuth?: readonly string[];
   egress?: EgressPolicy;
+  /**
+   * Starts this command with the sandbox, as one operation: if it can't be
+   * started, there is no sandbox and the error has the code `run_failed`.
+   */
+  run?: RunCommand;
+}
+
+/** The command that a sandbox is made for. */
+export interface RunCommand {
+  /** A string runs with `/bin/sh -c`. It is in the history: put no secret here. */
+  cmd: ExecInput;
+  cwd?: string;
+  user?: string;
+  /** For this command only. Not shown or stored. */
+  env?: Record<string, string>;
+  /** May be a secret: the server shows it nowhere and doesn't store it. */
+  stdin?: string;
+  /** Default: only the end of the sandbox ends it. */
+  timeoutMs?: number;
+  /**
+   * Deletes the sandbox so many seconds after the command ended, 0 at once;
+   * meanwhile it is paused. Left out: it stays.
+   */
+  deleteAfterSec?: number;
+}
+
+/** How the command that a sandbox was made for goes, or went. */
+export interface SandboxRun {
+  /** `running`, `exited`, or `interrupted`: nobody knows how far it came, see `error`. */
+  state: string;
+  /** Of a background process: `GET /v1/sandboxes/{id}/procs/{pid}/log` has its output. */
+  pid: number;
+  startedAt: Date;
+  exitedAt: Date | null;
+  /** null unless it `exited`. */
+  exitCode: number | null;
+  /** The kernel ended it because the sandbox had no memory left. */
+  oomKilled: boolean;
+  timedOut: boolean;
+  error: string;
+  /** null: the sandbox stays. */
+  deleteAfterSec: number | null;
 }
 
 /** For `update`. What is left out stays. */
@@ -512,7 +554,8 @@ export interface SandboxData {
   stateReason: string;
   /**
    * Who paused it: `user` (it stays paused until `resume`), `idle` (the next
-   * call wakes it), `suspended` (whoever runs the server suspended its owner),
+   * call wakes it), `exited` (its `run` has ended; a call wakes it too),
+   * `suspended` (whoever runs the server suspended its owner),
    * or empty when it runs or in the answers that don't say, such as those of
    * `list`.
    */
@@ -525,6 +568,8 @@ export interface SandboxData {
   agentAuth: string[];
   /** The agent accounts that it uses. */
   agentAccounts: SandboxAccount[];
+  /** The command that it was made to run, or null. */
+  run: SandboxRun | null;
   metadata: Record<string, string>;
   /** Paused after this many seconds without a call; 0 = as its node does. */
   idlePauseSec: number;
@@ -700,5 +745,7 @@ export interface WebhookEvent {
     webhookId: string;
     /** Of `snapshot.ready` and `snapshot.failed`, else null. */
     snapshot: Snapshot | null;
+    /** Of `sandbox.exited`: how the command ended, else null. */
+    run: SandboxRun | null;
   };
 }

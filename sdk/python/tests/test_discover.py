@@ -9,7 +9,17 @@ from typing import Any, Callable, List
 
 import pytest
 
-from safepit import ConflictError, EgressInfo, NotFoundError, OwnerInfo, SafepitError, SandboxAccount, SandboxUsage
+from safepit import (
+    ConflictError,
+    EgressInfo,
+    NotFoundError,
+    OwnerInfo,
+    RunCommand,
+    SafepitError,
+    SandboxAccount,
+    SandboxRun,
+    SandboxUsage,
+)
 from test_agents import SANDBOX, Both, answer, both  # noqa: F401  (both is a fixture)
 
 AT = "2026-01-02T03:04:05Z"
@@ -249,3 +259,40 @@ def test_what_a_sandbox_was_made_with(both: Both) -> None:  # noqa: F811
     assert info().usage is None
     usage = info(usage={"active_ms": 1500, "egress_bytes_in": 10, "egress_bytes_out": 20, "as_of": AT}).usage
     assert usage == SandboxUsage(1500, 10, 20, WHEN)
+
+
+def test_a_sandbox_for_one_command(both: Both) -> None:  # noqa: F811
+    def create(run: RunCommand, *answers: Any) -> Any:
+        return both.run(lambda client, wait: wait(client.create(run=run)), *answers)
+
+    running = {"state": "running", "pid": 7, "started_at": AT, "on_exit": {"delete_after_sec": 0}}
+    command = RunCommand(
+        ["job", "-v"], cwd="/w", user="dev", env={"A": "1"}, stdin="in-secret", timeout_ms=5, delete_after_sec=0
+    )
+    assert "in-secret" not in repr(command)
+    sandbox = create(command, answer({**SANDBOX, "run": running}))
+    assert sandbox.run == SandboxRun("running", 7, WHEN, delete_after_sec=0)
+    assert json.loads(both.server.requests[0].body) == {
+        "run": {
+            "cmd": ["job", "-v"],
+            "cwd": "/w",
+            "user": "dev",
+            "env": {"A": "1"},
+            "stdin": "in-secret",
+            "timeout_ms": 5,
+            "on_exit": {"delete_after_sec": 0},
+        }
+    }
+
+    exited = {"state": "exited", "pid": 7, "started_at": AT, "exited_at": AT, "exit_code": 0, "oom_killed": True}
+    sandbox = create(RunCommand("job"), answer({**SANDBOX, "run": exited}))
+    assert sandbox.run == SandboxRun("exited", 7, WHEN, exited_at=WHEN, exit_code=0, oom_killed=True)
+    assert json.loads(both.server.requests[0].body) == {"run": {"shell": "job"}}
+
+    with pytest.raises(SafepitError, match="no such file"):
+        create(RunCommand(["nope"]), answer({"error": "run: no such file", "code": "run_failed"}, 422))
+
+    # A server from before it makes a sandbox that does nothing.
+    with pytest.raises(SafepitError, match="too old for run"):
+        create(RunCommand("job"), answer(SANDBOX), answer({}))
+    assert paths(both) == ["POST /v1/sandboxes", "DELETE /v1/sandboxes/sb1"]

@@ -162,6 +162,7 @@ Redirects are followed only on the same origin so the API key is never sent else
 | [Templates, and what the API key may do](#templates-limits-and-access) | `client.templates()`, `client.me()` | The same |
 | [Tools for a model](#tools-for-a-model) | `sandbox.tools()` | `sandbox.tools()` |
 | Run a command | `sandbox.exec(cmd, options)` | `sandbox.exec(cmd, ...)` |
+| [Make a sandbox for one command](#a-sandbox-for-one-command) | `client.create({ run })`, `sandbox.run` | `client.create(run=RunCommand(...))`, `sandbox.run` |
 | Stream a command | `sandbox.execStream(cmd, options)` | `sandbox.exec_stream(cmd, ...)` |
 | Background processes | `sandbox.listProcesses()`, `sandbox.killProcess(pid)` | `sandbox.list_processes()`, `sandbox.kill_process(pid)` |
 | Status / pause / resume / fork | `sandbox.status()`, `sandbox.pause()`, `sandbox.resume()`, `sandbox.fork(options)` | `sandbox.status()`, `sandbox.pause()`, `sandbox.resume()`, `sandbox.fork(metadata=...)` |
@@ -246,6 +247,37 @@ for event in model_stream:
 
 A wake is not activity: if no call follows, the sandbox pauses again after its usual idle time, and further wakes do nothing until a call comes. It needs the same key as `exec`, counts against the rate limit, and records no usage. See [API.md](API.md#wake).
 
+### A sandbox for one command
+
+For work that nobody waits for, such as a CI job. `create` returns once the command runs, and fails with an `ApiError` whose code is `run_failed` when it can't be started. A webhook or `get` says how it ended ([rules](ADMIN-API.md#a-sandbox-that-runs-one-command)).
+
+TypeScript:
+
+```ts
+const job = await client.create({
+  timeoutSec: 3600, // the longest that all of it may take
+  run: { cmd: ["/usr/local/bin/job"], stdin: token, deleteAfterSec: 60 },
+});
+const { run } = await client.get(job.id); // run.state: "running", "exited" or "interrupted"
+if (run?.state === "exited") console.log(run.exitCode, run.oomKilled);
+```
+
+Python:
+
+```python
+from safepit import RunCommand
+
+job = client.create(
+    timeout_sec=3600,
+    run=RunCommand(["/usr/local/bin/job"], stdin=token, delete_after_sec=60),
+)
+run = client.get(job.id).run
+if run and run.state == "exited":
+    print(run.exit_code, run.oom_killed)
+```
+
+`stdin` may be a secret; the server neither shows nor stores it. Without `deleteAfterSec` / `delete_after_sec` the sandbox stays.
+
 ### Change the size
 
 `resize` changes the CPUs, memory or disk of a sandbox and keeps its files. It needs a server with Firecracker; others answer `409`.
@@ -265,7 +297,7 @@ print(sandbox.info.size)  # SandboxSize(vcpus=4, memory_mib=8192, disk_mib=20480
 More disk is there at once. Without `restart`, the rest waits in `nextSize` / `info.next_size` for the next restart. With it, `resize` returns once the sandbox answers in its new size, and throws a `SafepitError` when the restart fails; the sandbox then has its old size and all of its files. `wait: false` / `wait=False` returns at once, and `rebuild` / `info.rebuild` of a later `get` tells how far it is. See [API.md](API.md#resize).
 ### Pauses and leases
 
-`pause()` lasts until `resume()`: any other call raises `ConflictError` with code `sandbox_paused`. A sandbox that was paused for being idle wakes on its next call instead. `pauseReason` / `pause_reason` says which one it is (`user` or `idle`; `suspended` while the server's operator has suspended the owner) after `get`, `pause` and `resume`.
+`pause()` lasts until `resume()`: any other call raises `ConflictError` with code `sandbox_paused`. A sandbox that was paused for being idle wakes on its next call instead. `pauseReason` / `pause_reason` says which one it is (`user` or `idle`; `exited` after the command that the sandbox was [made for](#a-sandbox-for-one-command), which a call wakes too; `suspended` while the server's operator has suspended the owner) after `get`, `pause` and `resume`.
 
 `sandbox.usage` / `sandbox.info.usage` has how long the sandbox ran since it was made and its traffic, as of its last `get`. It is null / `None` in a list and when its node is too old to count.
 

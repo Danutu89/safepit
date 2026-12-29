@@ -64,6 +64,9 @@ const (
 	PausedByUser = "user"
 	// PausedBySuspension: nothing wakes it while its owner is suspended.
 	PausedBySuspension = "suspended"
+	// PausedByExit: its command ended (SandboxRun). A call wakes it, as after
+	// PausedByIdle.
+	PausedByExit = "exited"
 )
 
 // What a node can do that older ones can't (HeartbeatRequest.Features).
@@ -79,10 +82,12 @@ const (
 	NodeFeatureAttribution = "attribution"
 	// NodeFeatureAgentAccounts: Credential.Files, Allow and Gone.
 	NodeFeatureAgentAccounts = "agent_accounts"
+	// NodeFeatureRun: NodeCreateRequest.Run.
+	NodeFeatureRun = "run"
 )
 
 // NodeFeatures are those of this version.
-var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts}
+var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun}
 
 // ---- Public API ----
 
@@ -106,6 +111,8 @@ type CreateSandboxRequest struct {
 	// of a template.
 	Snapshot string `json:"snapshot,omitempty"`
 	Name     string `json:"name,omitempty" doc:"For people: 1 to 100 characters on one line. It need not be unique"`
+	// Run is started with the sandbox, as one operation.
+	Run *RunRequest `json:"run,omitempty" doc:"Start this command with the sandbox, as one operation"`
 }
 
 // Sandbox is what the public API returns for a sandbox.
@@ -128,6 +135,8 @@ type Sandbox struct {
 	AgentAuth   []string          `json:"agent_auth,omitempty"`
 	// AgentAccounts are the accounts for coding agents that it uses.
 	AgentAccounts []SandboxAccount `json:"agent_accounts,omitempty"`
+	// Run is the command that it was made to run.
+	Run *SandboxRun `json:"run,omitempty" doc:"The command that it was made to run"`
 	// Rebuild is the last rebuild, as long as the node remembers it. Only
 	// GET /v1/sandboxes/{id} and the call that starts one tell it.
 	Rebuild *Rebuild `json:"rebuild,omitempty"`
@@ -459,13 +468,14 @@ type FileEntry struct {
 
 // Process is a background process tracked by the guest-agent.
 type Process struct {
-	PID       int       `json:"pid"`
-	Cmd       []string  `json:"cmd"`
-	StartedAt time.Time `json:"started_at"`
-	Running   bool      `json:"running"`
-	ExitCode  int       `json:"exit_code"`
-	OOMKilled bool      `json:"oom_killed,omitempty"` // as in ExecResult
-	TimedOut  bool      `json:"timed_out,omitempty"`  // killed after the timeout_ms of its exec
+	PID       int        `json:"pid"`
+	Cmd       []string   `json:"cmd"`
+	StartedAt time.Time  `json:"started_at"`
+	Running   bool       `json:"running"`
+	EndedAt   *time.Time `json:"ended_at,omitempty"`
+	ExitCode  int        `json:"exit_code"`
+	OOMKilled bool       `json:"oom_killed,omitempty"` // as in ExecResult
+	TimedOut  bool       `json:"timed_out,omitempty"`  // killed after the timeout_ms of its exec
 }
 
 // GuestStatus drives auto-pause: a sandbox is idle only when nothing is in
@@ -540,6 +550,7 @@ type NodeCreateRequest struct {
 	DiskMiB   int               `json:"disk_mib,omitempty"`
 	Egress    *EgressPolicy     `json:"egress,omitempty"`
 	Auth      []AuthBundle      `json:"auth,omitempty"`
+	Run       *RunRequest       `json:"run,omitempty"`
 	IdleLimits
 }
 
@@ -648,10 +659,11 @@ type NodeSandbox struct {
 	EgressBytesOut int64     `json:"egress_bytes_out,omitempty"` // guest -> upstream
 	// AgentAuth are the agents of NodeCreateRequest.Auth. A node that is too
 	// old to know them says nothing.
-	AgentAuth []string `json:"agent_auth,omitempty"`
-	Rebuild   *Rebuild `json:"rebuild,omitempty"`
-	Size      *Size    `json:"size,omitempty"`
-	NextSize  *Size    `json:"next_size,omitempty"`
+	AgentAuth []string    `json:"agent_auth,omitempty"`
+	Rebuild   *Rebuild    `json:"rebuild,omitempty"`
+	Size      *Size       `json:"size,omitempty"`
+	NextSize  *Size       `json:"next_size,omitempty"`
+	Run       *SandboxRun `json:"run,omitempty"`
 }
 
 // RegisterNodeRequest is sent by `sp join` (outbound) to the gateway.

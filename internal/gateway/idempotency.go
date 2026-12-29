@@ -61,7 +61,7 @@ func (s *Server) idempotent(h http.HandlerFunc) http.HandlerFunc {
 		}
 		call := store.IdempotentCall{
 			ID:          store.HashKey(who + "\x00\x00" + key),
-			Fingerprint: store.HashKey(r.Method + " " + r.URL.Path + "\n" + string(body)),
+			Fingerprint: s.fingerprint(r.Method, r.URL.Path, body),
 			Token:       randomToken(""),
 			LockedUntil: now.Add(callLock),
 			ExpiresAt:   now.Add(callKept),

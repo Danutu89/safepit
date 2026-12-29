@@ -2,7 +2,7 @@
 
 For whoever runs one Safepit for many customers: a service of their own holds the people and the screens, and tells Safepit what each customer may do. Every customer is an **owner**, an id that the service picks. Whatever has to hold for a customer is enforced by Safepit itself, because API keys, `sp`, the SDKs and MCP talk to it without passing through that service.
 
-A server describes its routes and types in `GET /admin/v1/openapi.json`, and `features` in the answer of [`GET /admin/v1`](#access) says what it has of this page. This page has the rules. [openapi/admin-draft.json](openapi/admin-draft.json) is the same contract as one file; a test compares it with the code.
+A server describes its routes and types in `GET /admin/v1/openapi.json`, and `features` in the answer of [`GET /admin/v1`](#access) says what it has of this page. This page has the rules.
 
 - [Access](#access) · [Errors](#errors) · [Acting for an owner](#acting-for-an-owner)
 - [Owners and limits](#owners-and-limits) · [Suspension](#suspension) · [Default template](#default-template)
@@ -329,7 +329,7 @@ POST /v1/sandboxes
 - `state` is `ready`, `offline` (no heartbeat for 30 seconds) or `revoked`. `cordoned` is apart from it and survives restarts of both sides.
 - A cordoned node gets no new sandboxes: no create, import, or wake of a sandbox from another node. What is on it goes on, wakes there, and can be resized and rebuilt. A fork that can only be made there is `409`.
 - `sandboxes` says when a node is empty. Moving running sandboxes away is not in this contract.
-- `features` is what the node can do of this contract. Now there are `suspend` (it keeps a sandbox asleep by itself, whoever asks), `usage` (it counts), `states` (it says with every heartbeat what state its sandboxes are in), `attribution` (it keeps who ran a command) and `agent_accounts` (it can give a sandbox the files for them). A node from before has `[]`.
+- `features` is what the node can do of this contract. Now there are `suspend` (it keeps a sandbox asleep by itself, whoever asks), `usage` (it counts), `states` (it says with every heartbeat what state its sandboxes are in), `attribution` (it keeps who ran a command), `agent_accounts` (it can give a sandbox the files for them) and `run` (it can make one that [runs one command](#a-sandbox-that-runs-one-command)). A node from before has `[]`.
 - New commands on the server: `sp node cordon <id>` and `sp node uncordon <id>`.
 
 ## Join tokens
@@ -429,9 +429,6 @@ All of it is added; a request that works today means the same. Fields that clien
 
 ### A sandbox that runs one command
 
-> [!NOTE]
-> Not implemented yet. `features` gets `run` when it is.
-
 `run` in `POST /v1/sandboxes` makes a sandbox, starts a command in it, and says what happens when the command ends. It is for work that nobody waits for: a CI job, a batch, one task of an agent.
 
 ```http
@@ -451,7 +448,7 @@ POST /v1/sandboxes
 | `cmd` or `shell`, `cwd`, `user`, `env`, `stdin`, `timeout_ms` | As in [exec](API.md#exec), except that without `timeout_ms` only the end of the sandbox stops it |
 | `on_exit.delete_after_sec` | Delete the sandbox that long after the command ended: 0 (at once) to 86400. Without `on_exit` it stays, like any other |
 
-**One operation.** The answer is `201` once the command runs. If it can't be started (no such program or user), the create fails with `422 run_failed`, says why, and leaves no sandbox. A caller that goes away in between changes nothing: either both are there or neither. `Idempotency-Key` covers both, so the same request again doesn't run the command twice.
+**One operation.** The answer is `201` once the command runs. If it can't be started (no such program or user, or a `timeout_ms` with a template whose guest agent is too old for it), the create fails with `422 run_failed`, says why, and leaves no sandbox. A caller that goes away in between changes nothing: either both are there or neither. `Idempotency-Key` covers both, so the same request again doesn't run the command twice.
 
 **`stdin` is a secret.** It goes through memory to the command's standard input, which is then closed, and nowhere else: not into an answer, a list, the history, an event, a webhook, a log or an audit record, nor on the disk of the node or into the database. `Idempotency-Key` keeps a keyed hash of such a request, not the request. `env` isn't shown or stored either, but `cmd` and `shell` are in the [history](API.md#exec-history): put no secret there. Once the program has read it, it is in the memory of the sandbox. When the sandbox sleeps, that memory is on the disk of its node, like that of any other.
 
@@ -465,13 +462,13 @@ POST /v1/sandboxes
 | --- | --- |
 | `running` | |
 | `exited` | With `exit_code`, and `oom_killed`, `timed_out` as for exec |
-| `interrupted` | Nobody knows how far it came: its sandbox was lost, or its machine or VM started again. `error` says what is known |
+| `interrupted` | Nobody knows how far it came: its sandbox was lost, or its machine or VM started again, also for a new size. `error` says what is known |
 
-- With `on_exit` the sandbox is paused at once, with what the command left running in it, and `pause_reason` is `exited`. A call wakes it, as after `idle`. `expires_at` becomes the end of the command plus `delete_after_sec`, unless it was earlier already. An interrupted run counts as ended, so its sandbox goes too, and doesn't use up a limit for ever.
+- With `on_exit` the sandbox is paused, with what the command left running in it, and `pause_reason` is `exited`. That is within seconds, or once no call to it is open and no [lease](API.md#leases) is left, so nobody who is looking at it is cut off. A call wakes it, as after `idle`. `expires_at` becomes the end of the command plus `delete_after_sec`, unless it was earlier already; the deletion follows with the next round of the gateway's reaper (30 s apart), except for `0`, which doesn't wait for one. An interrupted run counts as ended, so its sandbox goes too, and doesn't use up a limit for ever.
 - **To look into a job that failed**, send `PATCH {"timeout_sec": 3600}` before it is deleted, then use the sandbox. With `delete_after_sec: 0` there is no time for that.
 - A restart of the node's own process ends nothing where sandboxes outlive it (Firecracker, gVisor): the node finds the command again, or how it ended meanwhile.
 
-**Events.** `sandbox.exited` comes once for each run that ended or was interrupted, with `run` in its `data`; webhooks get it too. Then `sandbox.deleted` with `reason: "exited"`. If the sandbox is deleted while the command runs, there is only `sandbox.deleted`, with `timeout` or `user`. After a `PATCH` of the end, its reason is `timeout`, as always.
+**Events.** `sandbox.exited` comes once for each run that ended or was interrupted, with `run` in its `data`; webhooks get it too. Then `sandbox.deleted` with `reason: "exited"`. A sandbox that is lost has `sandbox.lost` before both. If the sandbox is deleted while the command runs, there is only `sandbox.deleted`, with `timeout` or `user`. After a `PATCH` of the end, its reason is `timeout`, as always.
 
 **Unchanged:** limits, sizes, usage, suspension, egress and secrets. A node without `run` in its `features` isn't chosen; with no other, `409 node_too_old`. A fork of the sandbox has no `run`.
 
@@ -604,7 +601,7 @@ What the service must do:
 
 **Database.** Migrations only add tables and columns, on SQLite and Postgres. A database that has been used by this version can still be opened by the one before, which knows nothing of what follows.
 
-**Gateways.** Replicas of different versions can run together during an upgrade, but the old ones apply neither limits nor suspensions. Upgrade all of them before you set the first. A key whose policy has `agent_accounts` is refused by an old gateway.
+**Gateways.** Replicas of different versions can run together during an upgrade, but the old ones apply neither limits nor suspensions. Upgrade all of them before you set the first. A key whose policy has `agent_accounts` is refused by an old gateway, and an old one deletes a sandbox whose command has ended with the reason `timeout`.
 
 **Nodes.** They can be upgraded one by one, after the gateways.
 
@@ -614,7 +611,7 @@ What the service must do:
 | `max_storage_mib` | Its hibernated sandboxes count as `0` |
 | Suspension | Holds at the gateway. The sandbox is paused with the pause that the node has. After the return it is resumed at once, since only that ends such a pause, and goes to sleep when it is idle |
 | New secret values | Work |
-| Agent accounts | `409 node_too_old` |
+| Agent accounts, a sandbox that runs one command | `409 node_too_old` |
 | Usage | Not counted; the node is in `unmetered_nodes` |
 | Events | Those of the gateway; what the node does by itself is `reconciled` |
 | Who ran a command | `by` isn't there |

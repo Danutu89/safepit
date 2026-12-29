@@ -10,6 +10,7 @@ import {
   optStr,
   parseDate,
   parseOptDate,
+  parseRun,
   str,
   stringMap,
   strings,
@@ -71,6 +72,7 @@ function parseEvent(value: unknown): WebhookEvent {
       metadata: stringMap(data["metadata"]),
       webhookId: str(data, "webhook_id"),
       snapshot: data["snapshot"] == null ? null : parseSnapshot(data["snapshot"]),
+      run: parseRun(data["run"]),
     },
   };
 }

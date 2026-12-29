@@ -386,6 +386,64 @@ class SandboxUsage:
 
 
 @dataclass(frozen=True)
+class RunCommand:
+    """The command that a sandbox is made for, for ``run`` of ``create``."""
+
+    #: A string runs with ``/bin/sh -c``. It is in the history: put no secret here.
+    cmd: Union[str, Sequence[str]]
+    cwd: Optional[str] = None
+    user: Optional[str] = None
+    #: For this command only. Not shown or stored.
+    env: Optional[Mapping[str, str]] = field(default=None, repr=False)
+    #: May be a secret: the server shows it nowhere and doesn't store it.
+    stdin: Optional[str] = field(default=None, repr=False)
+    #: Default: only the end of the sandbox ends it.
+    timeout_ms: Optional[int] = None
+    #: Deletes the sandbox so many seconds after the command ended, 0 at once;
+    #: meanwhile it is paused. None: it stays.
+    delete_after_sec: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class SandboxRun:
+    """How the command that a sandbox was made for goes, or went."""
+
+    #: ``running``, ``exited``, or ``interrupted``: nobody knows how far it came,
+    #: see ``error``.
+    state: str
+    #: Of a background process: ``GET /v1/sandboxes/{id}/procs/{pid}/log`` has its output.
+    pid: int
+    started_at: datetime
+    exited_at: Optional[datetime] = None
+    #: None unless it ``exited``.
+    exit_code: Optional[int] = None
+    #: The kernel ended it because the sandbox had no memory left.
+    oom_killed: bool = False
+    timed_out: bool = False
+    error: str = ""
+    #: None: the sandbox stays.
+    delete_after_sec: Optional[int] = None
+
+    @classmethod
+    def from_json(cls, data: object) -> "Optional[SandboxRun]":
+        if data is None:
+            return None
+        obj = _object(data, "run")
+        on_exit = obj.get("on_exit")
+        return cls(
+            state=_str(obj, "state"),
+            pid=_int(obj, "pid"),
+            started_at=_parse_datetime(obj.get("started_at"), "run started_at"),
+            exited_at=_parse_opt_datetime(obj.get("exited_at"), "run exited_at"),
+            exit_code=None if obj.get("exit_code") is None else _int(obj, "exit_code"),
+            oom_killed=obj.get("oom_killed") is True,
+            timed_out=obj.get("timed_out") is True,
+            error=_str(obj, "error"),
+            delete_after_sec=None if on_exit is None else _int(_object(on_exit, "run on_exit"), "delete_after_sec"),
+        )
+
+
+@dataclass(frozen=True)
 class SandboxInfo:
     id: str
     template: str
@@ -417,9 +475,10 @@ class SandboxInfo:
     #: How long it ran and its traffic. None in a list, and when its node is too old to count.
     usage: Optional[SandboxUsage] = None
     #: Who paused it: ``user`` (it stays paused until ``resume``), ``idle`` (the
-    #: next call wakes it), ``suspended`` (whoever runs the server suspended its
-    #: owner), or empty when it runs or in the answers that don't say, such as
-    #: those of ``list``.
+    #: next call wakes it), ``exited`` (its ``run`` has ended; a call wakes it
+    #: too), ``suspended`` (whoever runs the server suspended its owner), or
+    #: empty when it runs or in the answers that don't say, such as those of
+    #: ``list``.
     pause_reason: str = ""
     #: The API key that made it. This and the next two are empty for a client
     #: with a restricted key.
@@ -432,6 +491,8 @@ class SandboxInfo:
     name: str = ""
     #: The agent accounts that it uses.
     agent_accounts: List[SandboxAccount] = field(default_factory=list)
+    #: The command that it was made to run, or None.
+    run: Optional[SandboxRun] = None
 
     @classmethod
     def from_json(cls, data: object) -> "SandboxInfo":
@@ -464,6 +525,7 @@ class SandboxInfo:
             snapshot=_str(obj, "snapshot"),
             name=_str(obj, "name"),
             agent_accounts=SandboxAccount.list_from_json(obj.get("agent_accounts")),
+            run=SandboxRun.from_json(obj.get("run")),
         )
 
 

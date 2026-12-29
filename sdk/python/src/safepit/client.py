@@ -76,8 +76,10 @@ from .models import (
     MouseButton,
     Point,
     ProcessInfo,
+    RunCommand,
     SandboxAccount,
     SandboxInfo,
+    SandboxRun,
     SecretInfo,
     SnapshotInfo,
     WriteResult,
@@ -424,6 +426,7 @@ def _create_body(
     preview_auth: Optional[Literal["public", "token"]],
     agent_auth: Optional[Sequence[str]],
     egress: Optional[EgressPolicyInput],
+    run: Optional[RunCommand],
 ) -> dict[str, object]:
     body: dict[str, object] = {}
     if template is not None:
@@ -450,7 +453,17 @@ def _create_body(
         body["agent_auth"] = list(agent_auth)
     if egress is not None:
         body["egress"] = egress_to_wire(egress)
+    if run is not None:
+        command = _exec_body(
+            run.cmd, cwd=run.cwd, user=run.user, env=run.env, stdin=run.stdin, timeout_ms=run.timeout_ms
+        )
+        if run.delete_after_sec is not None:
+            command["on_exit"] = {"delete_after_sec": run.delete_after_sec}
+        body["run"] = command
     return body
+
+
+_TOO_OLD_FOR_RUN = "this server is too old for run"
 
 
 def _exec_body(
@@ -865,10 +878,14 @@ class Client:
         preview_auth: Optional[Literal["public", "token"]] = None,
         agent_auth: Optional[Sequence[str]] = None,
         egress: Optional[EgressPolicyInput] = None,
+        run: Optional[RunCommand] = None,
         idempotency_key: Optional[str] = None,
         timeout: Optional[float] = None,
     ) -> Sandbox:
         """Create a sandbox.
+
+        run starts a command with it, as one operation: if that can't be started,
+        there is no sandbox and the error has the code ``run_failed``.
 
         idempotency_key names the request, so that sending it again changes
         nothing: for 24 hours the server answers with what it answered the first
@@ -889,6 +906,7 @@ class Client:
             preview_auth=preview_auth,
             agent_auth=agent_auth,
             egress=egress,
+            run=run,
         )
         if snapshot is not None:
             # A server from before snapshots would create a sandbox without it.
@@ -896,7 +914,11 @@ class Client:
         payload = self._request_json_sync(
             "POST", "/v1/sandboxes", json_body=body, headers=_key_headers(idempotency_key), timeout=timeout
         )
-        return Sandbox(self, SandboxInfo.from_json(payload))
+        sandbox = Sandbox(self, SandboxInfo.from_json(payload))
+        if run is not None and sandbox.run is None:
+            sandbox.kill()  # the server is from before run and left it out
+            raise SafepitError(_TOO_OLD_FOR_RUN)
+        return sandbox
 
     def get(self, sandbox_id: str, *, timeout: Optional[float] = None) -> Sandbox:
         payload = self._request_json_sync("GET", _sandbox_path(sandbox_id), timeout=timeout)
@@ -1185,10 +1207,14 @@ class AsyncClient:
         preview_auth: Optional[Literal["public", "token"]] = None,
         agent_auth: Optional[Sequence[str]] = None,
         egress: Optional[EgressPolicyInput] = None,
+        run: Optional[RunCommand] = None,
         idempotency_key: Optional[str] = None,
         timeout: Optional[float] = None,
     ) -> AsyncSandbox:
         """Create a sandbox.
+
+        run starts a command with it, as one operation: if that can't be started,
+        there is no sandbox and the error has the code ``run_failed``.
 
         idempotency_key names the request, so that sending it again changes
         nothing: for 24 hours the server answers with what it answered the first
@@ -1209,6 +1235,7 @@ class AsyncClient:
             preview_auth=preview_auth,
             agent_auth=agent_auth,
             egress=egress,
+            run=run,
         )
         if snapshot is not None:
             # A server from before snapshots would create a sandbox without it.
@@ -1216,7 +1243,11 @@ class AsyncClient:
         payload = await self._request_json_async(
             "POST", "/v1/sandboxes", json_body=body, headers=_key_headers(idempotency_key), timeout=timeout
         )
-        return AsyncSandbox(self, SandboxInfo.from_json(payload))
+        sandbox = AsyncSandbox(self, SandboxInfo.from_json(payload))
+        if run is not None and sandbox.run is None:
+            await sandbox.kill()  # the server is from before run and left it out
+            raise SafepitError(_TOO_OLD_FOR_RUN)
+        return sandbox
 
     async def get(self, sandbox_id: str, *, timeout: Optional[float] = None) -> AsyncSandbox:
         payload = await self._request_json_async(
@@ -1774,7 +1805,7 @@ class Sandbox:
 
     @property
     def pause_reason(self) -> str:
-        """Who paused it: ``user``, ``idle``, or empty (see SandboxInfo)."""
+        """Who paused it: ``user``, ``idle``, ``exited``, or empty (see SandboxInfo)."""
         return self._info.pause_reason
 
     @property
@@ -1810,6 +1841,11 @@ class Sandbox:
     def agent_accounts(self) -> List[SandboxAccount]:
         """The agent accounts that it uses."""
         return self._info.agent_accounts
+
+    @property
+    def run(self) -> Optional[SandboxRun]:
+        """The command that it was made to run, as of when this was read; None without one."""
+        return self._info.run
 
     @property
     def metadata(self) -> dict[str, str]:
@@ -2277,7 +2313,7 @@ class AsyncSandbox:
 
     @property
     def pause_reason(self) -> str:
-        """Who paused it: ``user``, ``idle``, or empty (see SandboxInfo)."""
+        """Who paused it: ``user``, ``idle``, ``exited``, or empty (see SandboxInfo)."""
         return self._info.pause_reason
 
     @property
@@ -2313,6 +2349,11 @@ class AsyncSandbox:
     def agent_accounts(self) -> List[SandboxAccount]:
         """The agent accounts that it uses."""
         return self._info.agent_accounts
+
+    @property
+    def run(self) -> Optional[SandboxRun]:
+        """The command that it was made to run, as of when this was read; None without one."""
+        return self._info.run
 
     @property
     def metadata(self) -> dict[str, str]:

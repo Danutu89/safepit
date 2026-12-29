@@ -267,3 +267,29 @@ test("what a sandbox was made with", async () => {
     asOf: new Date(AT),
   });
 });
+
+test("a sandbox for one command", async () => {
+  const row = { id: "sb1", state: "running", created_at: AT, updated_at: AT };
+  const running = { state: "running", pid: 7, started_at: AT, on_exit: { delete_after_sec: 0 } };
+  const client = serve([{ ...row, run: running }, 201]);
+  const run = { cmd: ["job", "-v"], cwd: "/w", user: "dev", env: { A: "1" }, stdin: "in", timeoutMs: 5, deleteAfterSec: 0 };
+  const sb = await client.create({ run });
+  expect(sb.run).toEqual({
+    state: "running", pid: 7, startedAt: new Date(AT), exitedAt: null, exitCode: null, oomKilled: false, timedOut: false, error: "", deleteAfterSec: 0,
+  });
+  expect(requests[0]?.body).toEqual({
+    run: { cmd: ["job", "-v"], cwd: "/w", user: "dev", env: { A: "1" }, stdin: "in", timeout_ms: 5, on_exit: { delete_after_sec: 0 } },
+  });
+
+  const exited = { state: "exited", pid: 7, started_at: AT, exited_at: AT, exit_code: 0, oom_killed: true };
+  const plain = await serve([{ ...row, run: exited }, 201]).create({ run: { cmd: "job" } });
+  expect(plain.run).toMatchObject({ state: "exited", exitedAt: new Date(AT), exitCode: 0, oomKilled: true, deleteAfterSec: null });
+  expect(requests[0]?.body).toEqual({ run: { shell: "job" } });
+
+  const failed = serve([{ error: "run: no such file", code: "run_failed" }, 422]);
+  await expect(failed.create({ run: { cmd: ["nope"] } })).rejects.toMatchObject({ status: 422, code: "run_failed" });
+
+  // A server from before it makes a sandbox that does nothing.
+  await expect(serve([row, 201], [{}]).create({ run: { cmd: "job" } })).rejects.toThrow("too old for run");
+  expect(requests.map((r) => `${r.method} ${r.path}`)).toEqual(["POST /v1/sandboxes", "DELETE /v1/sandboxes/sb1"]);
+});

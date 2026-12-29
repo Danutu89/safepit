@@ -165,7 +165,12 @@ type Sandbox struct {
 	Uses        []SecretUse `json:"-"`
 	SecretState int         `json:"secret_state,omitempty"`
 	// Name is what its owner calls it, "" = nothing.
-	Name      string     `json:"name,omitempty"`
+	Name string `json:"name,omitempty"`
+	// Run is the JSON of how the command that it was made for goes, "" without
+	// one. SetSandboxRun changes it. EndReason is EndExited while ExpiresAt is
+	// there because the command has ended.
+	Run       string     `json:"run,omitempty"`
+	EndReason string     `json:"end_reason,omitempty"`
 	CreatedAt time.Time  `json:"created_at"`
 	UpdatedAt time.Time  `json:"updated_at"`
 	DeletedAt *time.Time `json:"deleted_at,omitempty"`
@@ -290,6 +295,9 @@ type Store interface {
 	// the state "error", and for a new end when the old one has passed: both
 	// are about to be deleted.
 	ChangeSandbox(ctx context.Context, id string, c SandboxChange) error
+	// SetSandboxRun changes Run of a live sandbox. ErrNotFound also when it isn't
+	// c.From any more: somebody else was first.
+	SetSandboxRun(ctx context.Context, id string, c RunChange) error
 	// SetSandboxEgress replaces the stored egress policy of a live sandbox, and
 	// the secrets that it uses.
 	SetSandboxEgress(ctx context.Context, id, policy string, uses ...SecretUse) error

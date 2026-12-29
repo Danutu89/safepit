@@ -119,6 +119,7 @@ type Server struct {
 	admin *http.ServeMux // the admin API (admin.go)
 
 	previewSecret string
+	runKey        string   // for requests with run (run.go)
 	mcpClientKey  string   // signs what an MCP client says of itself (attribution.go)
 	touching      sync.Map // the keys whose last use is being noted
 	streamKey     string   // signs the links to desktops (desktop_stream.go)
@@ -184,6 +185,7 @@ type Server struct {
 	// Comparing what nodes hold with the records (lost.go).
 	heldMu      sync.Mutex
 	heldChecks  map[string]bool            // nodes being checked
+	runChecks   sync.Map                   // node id -> when checkRuns last did its work
 	heldUnknown map[string]map[string]bool // sandboxes without a record already logged, by node
 
 	// The wakes ahead under way on this replica (wake.go), by node, sandbox
@@ -271,6 +273,7 @@ func New(cfg Config) (*Server, error) {
 	s.authKey = derivedKey(cfg.PolicyKey, authKeyLabel)
 	s.policyKey, s.secretKey = derivedKey(cfg.PolicyKey, policyKeyLabel), derivedKey(cfg.PolicyKey, secretKeyLabel)
 	s.streamKey = derivedKey(s.previewSecret, streamKeyLabel)
+	s.runKey = derivedKey(cfg.PolicyKey, runKeyLabel)
 	s.mcpClientKey = derivedKey(s.previewSecret, mcpClientKeyLabel)
 	s.webhookKey = derivedKey(cfg.PolicyKey, webhookKeyLabel)
 	s.hookKick, s.hookClient = make(chan struct{}, 1), newWebhookClient(cfg.WebhooksAnywhere)
@@ -719,6 +722,10 @@ func (s *Server) handleRebuild(w http.ResponseWriter, r *http.Request) {
 	}
 	sb, nc, err := s.loadSandbox(r)
 	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	if err := refuseWhileRun(sb); err != nil {
 		s.writeErr(w, r, err)
 		return
 	}
@@ -1175,6 +1182,7 @@ func toProto(sb store.Sandbox) proto.Sandbox {
 
 		AgentAccounts: accountsOf(sb),
 		IdleLimits:    idleLimits(sb),
+		Run:           runOf(sb),
 	}
 }
 

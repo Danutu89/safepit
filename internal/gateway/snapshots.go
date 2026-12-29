@@ -159,6 +159,9 @@ func (s *Server) saveSnapshot(ctx context.Context, c caller, sb store.Sandbox, n
 	if sb.AgentAuth != "" {
 		return store.Snapshot{}, &apiError{code: http.StatusConflict, msg: "a sandbox with agent_auth can't be saved: the snapshot could have its session"}
 	}
+	if err := refuseWhileRun(sb); err != nil {
+		return store.Snapshot{}, err
+	}
 	sn := store.Snapshot{
 		ID: newID("snap"), OwnerID: c.owner, Name: req.Name, APIKeyID: c.keyID, NodeID: sb.NodeID, Runtime: sb.Runtime,
 		TemplateID: sb.TemplateID, RootOnly: req.RootOnly, SourceID: sb.ID, State: proto.SnapshotCreating,

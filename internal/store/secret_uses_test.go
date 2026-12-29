@@ -41,6 +41,8 @@ func TestUpgradeFindsWhoMayUseSecrets(t *testing.T) {
 			"DROP TABLE secret_uses",
 			"DROP INDEX sandboxes_secret_state",
 			"ALTER TABLE sandboxes DROP COLUMN secret_state",
+			"ALTER TABLE sandboxes DROP COLUMN run",
+			"ALTER TABLE sandboxes DROP COLUMN end_reason",
 			"DELETE FROM schema_migrations WHERE version >= 28",
 		} {
 			if _, err := db.Exec(q); err != nil {

@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -53,7 +54,12 @@ type bgProc struct {
 func (p *bgProc) snapshot() proto.Process {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return proto.Process{PID: p.pid, Cmd: p.cmd, StartedAt: p.startedAt, Running: p.live(), ExitCode: p.exitCode, OOMKilled: p.oomKilled, TimedOut: p.timedOut}
+	s := proto.Process{PID: p.pid, Cmd: p.cmd, StartedAt: p.startedAt, Running: p.live(), ExitCode: p.exitCode, OOMKilled: p.oomKilled, TimedOut: p.timedOut}
+	if !s.Running && !p.endedAt.IsZero() {
+		at := p.endedAt.UTC()
+		s.EndedAt = &at
+	}
+	return s
 }
 
 // live reports whether more may come from the process. Call with mu held.
@@ -201,7 +207,8 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Background {
-		s.execBackground(w, req)
+		limit, _ := strconv.Atoi(r.Header.Get(proto.HeaderStopAfter))
+		s.execBackground(w, req, millis(max(limit, 0)))
 		return
 	}
 	timeout := defaultTimeout
@@ -330,7 +337,10 @@ func (s *Server) execStream(ctx context.Context, w http.ResponseWriter, req prot
 	sse.send(proto.ExecEvent{Type: "exit", ExitCode: code, OOMKilled: oom})
 }
 
-func (s *Server) execBackground(w http.ResponseWriter, req proto.ExecRequest) {
+// execBackground starts a command that nobody waits for. After limit, unless that
+// is 0, it is stopped with all that it started. Only the node asks for that: the
+// timeout_ms of a client has never ended a background process.
+func (s *Server) execBackground(w http.ResponseWriter, req proto.ExecRequest, limit time.Duration) {
 	c, argv, err := s.buildCmd(nil, req)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -374,8 +384,24 @@ func (s *Server) execBackground(w http.ResponseWriter, req proto.ExecRequest) {
 	s.procs[p.pid] = p
 	s.mu.Unlock()
 	s.watchLog(&bgLog{p: p, f: whole, path: final})
+	var late atomic.Bool
+	deadline := time.NewTimer(limit)
+	if limit == 0 {
+		deadline.Stop()
+	}
+	ended := make(chan struct{})
+	go func() {
+		select {
+		case <-ended:
+		case <-deadline.C:
+			late.Store(true)
+			p.kill()
+		}
+	}()
 	go func() {
 		err := c.Wait()
+		deadline.Stop()
+		close(ended)
 		logf.Close()
 		code := 0
 		var ee *exec.ExitError
@@ -388,12 +414,17 @@ func (s *Server) execBackground(w http.ResponseWriter, req proto.ExecRequest) {
 		p.running = false
 		p.endedAt = time.Now()
 		p.exitCode = code
-		p.oomKilled = !p.stopped && oomKilled(nil, err)
+		// It may have ended by itself in the moment that its time was up.
+		p.timedOut = err != nil && late.Load()
+		p.oomKilled = !p.stopped && !p.timedOut && oomKilled(nil, err)
 		p.groupGone()
 		p.mu.Unlock()
 		s.leaderExited()
 		s.touch()
 	}()
+	if limit > 0 {
+		w.Header().Set(proto.HeaderStopAfter, strconv.FormatInt(limit.Milliseconds(), 10))
+	}
 	writeJSON(w, http.StatusOK, proto.ExecResult{PID: p.pid})
 }
 

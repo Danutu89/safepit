@@ -24,6 +24,9 @@ func (s *Server) newFork(ctx context.Context, c caller, sb store.Sandbox, req pr
 	if sb.AgentAuth != "" {
 		return store.Sandbox{}, nil, &apiError{code: http.StatusConflict, msg: "a sandbox with agent_auth can't be forked: two copies would share one session"}
 	}
+	if err := refuseWhileRun(sb); err != nil {
+		return store.Sandbox{}, nil, err
+	}
 	egress, err := s.forkEgress(ctx, c, sb)
 	if err != nil {
 		return store.Sandbox{}, nil, err

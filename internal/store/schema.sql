@@ -80,6 +80,8 @@ CREATE TABLE IF NOT EXISTS sandboxes (
     told_at       BIGINT      NOT NULL DEFAULT 0,  -- events.seq of that one
     name          TEXT        NOT NULL DEFAULT '', -- for people
     secret_state  INTEGER     NOT NULL DEFAULT 0,  -- 0 = secret_uses doesn't know it, 1 = it has its secrets as they are now, 2 = behind
+    run           TEXT        NOT NULL DEFAULT '', -- JSON: how the command that it was made for goes
+    end_reason    TEXT        NOT NULL DEFAULT '', -- exited: expires_at is there because the command has ended
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     deleted_at    TIMESTAMPTZ

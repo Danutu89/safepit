@@ -14,6 +14,7 @@ const (
 	EventSandboxError   = "sandbox.error"
 	EventSandboxDeleted = "sandbox.deleted"
 	EventSandboxLost    = "sandbox.lost"
+	EventSandboxExited  = "sandbox.exited"
 	EventSnapshotReady  = "snapshot.ready"
 	EventSnapshotFailed = "snapshot.failed"
 	EventWebhookTest    = "webhook.test"
@@ -23,7 +24,7 @@ const (
 // sent only by hand.
 var WebhookEvents = []string{
 	EventSandboxCreated, EventSandboxStarted, EventSandboxPaused, EventSandboxStopped,
-	EventSandboxError, EventSandboxDeleted, EventSandboxLost, EventSnapshotReady, EventSnapshotFailed,
+	EventSandboxError, EventSandboxDeleted, EventSandboxLost, EventSandboxExited, EventSnapshotReady, EventSnapshotFailed,
 }
 
 // Webhook is what the API returns for one. The secret is there only in the
@@ -94,6 +95,7 @@ type EventData struct {
 	Metadata  map[string]string `json:"metadata,omitempty"`
 	WebhookID string            `json:"webhook_id,omitempty"` // of a test
 	Snapshot  *Snapshot         `json:"snapshot,omitempty" doc:"In snapshot.*"`
+	Run       *SandboxRun       `json:"run,omitempty" doc:"In sandbox.exited: how the command ended"`
 }
 
 // NodeEvent is something that a node did to a sandbox, or saw happen to it.
@@ -105,6 +107,8 @@ type NodeEvent struct {
 	At        time.Time `json:"at"`
 	// Actor is the HeaderActor of the request that did it.
 	Actor string `json:"actor,omitempty"`
+	// Run is with EventSandboxExited.
+	Run *SandboxRun `json:"run,omitempty"`
 }
 
 // NodeEvents is POST /internal/v1/nodes/{id}/events, in the order in which they

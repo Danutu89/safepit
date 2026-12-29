@@ -249,6 +249,17 @@ func (r *recorder) answer(resp *http.Response) {
 	resp.Body = &recordedBody{ReadCloser: resp.Body, r: r}
 }
 
+// background ends the record of a command that the node itself started.
+func (r *recorder) background(pid int) {
+	if r == nil {
+		return
+	}
+	r.h.mu.Lock()
+	r.run.rec.PID, r.ended = pid, true
+	r.h.mu.Unlock()
+	r.finish()
+}
+
 func (r *recorder) forget() {
 	r.h.mu.Lock()
 	defer r.h.mu.Unlock()

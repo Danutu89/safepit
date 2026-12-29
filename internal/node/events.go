@@ -145,12 +145,17 @@ func (q *events) close() {
 // tell queues an event of e, by who is behind ctx. Caller holds e.op, so that the events of a sandbox
 // keep their order.
 func (n *Node) tell(ctx context.Context, e *entry, typ, reason string) {
+	n.queue(ctx, e, proto.NodeEvent{Type: typ, Reason: reason, At: time.Now().UTC()})
+}
+
+// queue is tell for an event with more in it.
+func (n *Node) queue(ctx context.Context, e *entry, ev proto.NodeEvent) {
 	if e.copying {
 		return
 	}
 	var id [12]byte
 	rand.Read(id[:])
-	ev := proto.NodeEvent{ID: "evt_" + hex.EncodeToString(id[:]), SandboxID: e.id, Type: typ, Reason: reason, At: time.Now().UTC(), Actor: actorIn(ctx)}
+	ev.ID, ev.SandboxID, ev.Actor = "evt_"+hex.EncodeToString(id[:]), e.id, actorIn(ctx)
 	q := &n.events
 	q.mu.Lock()
 	q.waiting = append(q.waiting, ev)

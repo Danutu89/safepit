@@ -211,7 +211,7 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	if err != nil {
 		return store.Sandbox{}, err
 	}
-	if err := checkMetadata(req.Metadata); err != nil {
+	if err := cmp.Or(checkMetadata(req.Metadata), checkRun(req.Run)); err != nil {
 		return store.Sandbox{}, err
 	}
 	if req.Name != "" {
@@ -263,6 +263,9 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 		nodes = slices.DeleteFunc(nodes, func(n store.Node) bool { return !snapshotOn(*from, n) })
 	}
 	if nodes, err = canHoldAccounts(egress, nodes); err != nil {
+		return store.Sandbox{}, err
+	}
+	if nodes, err = canRun(req.Run, nodes); err != nil {
 		return store.Sandbox{}, err
 	}
 	n, err := Pick(nodes, s.activeByNode(ctx), func(id string) bool { return s.nodeConnected(ctx, id) }, "", time.Now())
@@ -318,7 +321,7 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	}
 	err = nc.do(ctx, http.MethodPost, path, proto.NodeCreateRequest{
 		ID: sb.ID, Template: req.Template, Env: req.Env, VCPUs: req.VCPUs, MemoryMiB: req.MemoryMiB, DiskMiB: req.DiskMiB, Egress: forNode(egress),
-		Auth: sessions, IdleLimits: idle,
+		Auth: sessions, IdleLimits: idle, Run: req.Run,
 	}, &ns)
 	if err != nil {
 		s.discardSandbox(ctx, sb, err)
@@ -329,6 +332,12 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 		return store.Sandbox{}, err
 	}
 	sb.State, sb.Runtime = ns.State, ns.Runtime
+	if req.Run != nil {
+		if err := s.recordRun(ctx, &sb, ns); err != nil {
+			s.discardSandbox(ctx, sb, errNotRecorded)
+			return store.Sandbox{}, err
+		}
+	}
 	return s.recordCreated(ctx, sb, sb, "create")
 }
 
@@ -455,20 +464,26 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 // already done: one database hiccup should not cost a sandbox.
 var recordRetries = []time.Duration{50 * time.Millisecond, 250 * time.Millisecond}
 
+// recorded tries write as often as recordRetries says.
+func (s *Server) recorded(write func() error) error {
+	err := write()
+	for _, pause := range recordRetries {
+		if err == nil || errors.Is(err, store.ErrNotFound) {
+			break
+		}
+		time.Sleep(pause)
+		err = write()
+	}
+	return err
+}
+
 // recordState stores the state the node reported for sb and a usage event of
 // the given kind on billed, and returns the stored record. The node has
 // already acted, so a client that disconnects must not stop the bookkeeping.
 // On an error the record still has its old state and nothing is billed.
 func (s *Server) recordState(ctx context.Context, sb, billed store.Sandbox, kind string, evs ...store.Event) (store.Sandbox, error) {
 	ctx = context.WithoutCancel(ctx)
-	err := s.cfg.Store.UpdateSandbox(ctx, sb, evs...)
-	for _, pause := range recordRetries {
-		if err == nil || errors.Is(err, store.ErrNotFound) {
-			break
-		}
-		time.Sleep(pause)
-		err = s.cfg.Store.UpdateSandbox(ctx, sb, evs...)
-	}
+	err := s.recorded(func() error { return s.cfg.Store.UpdateSandbox(ctx, sb, evs...) })
 	if err != nil {
 		s.log.Error("store sandbox state", "sandbox", sb.ID, "state", sb.State, "err", err)
 		return sb, err

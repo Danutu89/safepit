@@ -357,6 +357,10 @@ func (d *differ) step(ctx context.Context, o *opBytes) string {
 	case 34:
 		return name("SetAPIKeyPolicy") + d.err(st.SetAPIKeyPolicy(ctx, d.id("k", o.n(4)), strconv.Itoa(o.n(3))))
 	case 35:
+		if o.n(3) == 0 {
+			c := store.RunChange{From: []string{"", "r1", "r2"}[o.n(3)], To: []string{"r1", "r2"}[o.n(2)], End: d.timePtr(o)}
+			return name("SetSandboxRun") + d.err(st.SetSandboxRun(ctx, d.id("s", o.n(6)), c))
+		}
 		return name("SetSandboxEgress") + d.err(st.SetSandboxEgress(ctx, d.id("s", o.n(6)), strconv.Itoa(o.n(3)), d.uses(ctx, st, o)...))
 	case 36:
 		sec := store.Secret{OwnerID: d.id("o", o.n(2)), Name: []string{"a", "B", "c_1"}[o.n(3)], Domain: "x.org", Header: "H" + strconv.Itoa(o.n(2)), Config: []string{"", "{}"}[o.n(2)], Value: "v" + strconv.Itoa(o.n(3)), UpdatedAt: d.time(o)}

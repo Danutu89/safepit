@@ -49,6 +49,8 @@ import type {
   ProcessInfo,
   RebuildInfo,
   RequestOptions,
+  RunCommand,
+  SandboxRun,
   ResizeOptions,
   UpdateSandboxOptions,
   SandboxData,
@@ -179,6 +181,7 @@ function parseSandboxData(value: unknown): SandboxData {
     previewAuth: str(obj, "preview_auth", "public"),
     agentAuth: strings(obj["agent_auth"]),
     agentAccounts: accountsOf(obj["agent_accounts"]),
+    run: parseRun(obj["run"]),
     metadata: stringMap(obj["metadata"]),
     idlePauseSec: num(obj, "idle_pause_sec"),
     idleDeleteSec: num(obj, "idle_delete_sec"),
@@ -191,6 +194,32 @@ function parseSandboxData(value: unknown): SandboxData {
     fromSnapshot: str(obj, "snapshot"),
     name: str(obj, "name"),
   };
+}
+
+export function parseRun(value: unknown): SandboxRun | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  const obj = asRecord(value, "run");
+  const onExit = obj["on_exit"];
+  return {
+    state: str(obj, "state"),
+    pid: num(obj, "pid"),
+    startedAt: parseDate(obj["started_at"], "run started_at"),
+    exitedAt: parseOptDate(obj["exited_at"], "run exited_at"),
+    exitCode: optNum(obj, "exit_code"),
+    oomKilled: bool(obj, "oom_killed"),
+    timedOut: bool(obj, "timed_out"),
+    error: str(obj, "error"),
+    deleteAfterSec: isRecord(onExit) ? num(onExit, "delete_after_sec") : null,
+  };
+}
+
+function runBody(run: RunCommand): Record<string, unknown> {
+  const { cmd, deleteAfterSec, ...options } = run;
+  const body = execBody(cmd, options);
+  if (deleteAfterSec !== undefined) body["on_exit"] = { delete_after_sec: deleteAfterSec };
+  return body;
 }
 
 function accountsOf(value: unknown): SandboxAccount[] {
@@ -1185,13 +1214,19 @@ export class Client {
     if (options.previewAuth !== undefined) body["preview_auth"] = options.previewAuth;
     if (options.agentAuth !== undefined) body["agent_auth"] = options.agentAuth;
     if (options.egress !== undefined) body["egress"] = serializeEgress(options.egress);
+    if (options.run !== undefined) body["run"] = runBody(options.run);
     const data = await this.transport.requestJson(
       "POST",
       "/v1/sandboxes",
       { kind: "json", value: body },
       mutation(options),
     );
-    return new Sandbox(this.transport, parseSandboxData(data));
+    const sandbox = new Sandbox(this.transport, parseSandboxData(data));
+    if (options.run !== undefined && sandbox.run === null) {
+      await sandbox.kill(); // the server is from before `run` and left it out
+      throw new SafepitError("this server is too old for run");
+    }
+    return sandbox;
   }
 
   async get(id: string, options: RequestOptions = {}): Promise<Sandbox> {
@@ -1626,6 +1661,11 @@ export class Sandbox {
 
   get agentAccounts(): SandboxAccount[] {
     return this.data.agentAccounts;
+  }
+
+  /** The command that it was made to run, as of when this was read; null without one. */
+  get run(): SandboxRun | null {
+    return this.data.run;
   }
 
   get metadata(): Record<string, string> {

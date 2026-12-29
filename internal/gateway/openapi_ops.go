@@ -18,7 +18,7 @@ const apiAbout = `Isolated Linux sandboxes for AI agents. Create one (POST /v1/s
 - Outbound traffic is denied unless the key, the server or the egress policy allows the host.
 - /llms.txt is a shorter introduction. MCP clients use /mcp with the same key.`
 
-const codesAbout = `"code" is for programs: invalid_request (400), unauthorized (401), forbidden, owner_suspended, limit_exceeded (403), not_found (404), method_not_allowed (405), conflict, sandbox_paused, idempotency_key_reused, idempotency_in_progress, default_missing, snapshot_is_default, node_too_old (409), sandbox_lost (410), too_large (413), unprocessable (422), rate_limited, quota_exceeded (429), internal (500), not_supported (501), unreachable (502), unavailable (503), timeout (504); others may come. With limit_exceeded and quota_exceeded, "limit" says which one and how far. "retryable" says that the same request may work later and that sending it again does nothing twice. With the header X-Safepit-Errors: structured, the fields come as {"error": {"code", "message", "retryable", "retry_after_sec", "limit"}}.`
+const codesAbout = `"code" is for programs: invalid_request (400), unauthorized (401), forbidden, owner_suspended, limit_exceeded (403), not_found (404), method_not_allowed (405), conflict, sandbox_paused, idempotency_key_reused, idempotency_in_progress, default_missing, snapshot_is_default, node_too_old (409), sandbox_lost (410), too_large (413), unprocessable, run_failed (422), rate_limited, quota_exceeded (429), internal (500), not_supported (501), unreachable (502), unavailable (503), timeout (504); others may come. With limit_exceeded and quota_exceeded, "limit" says which one and how far. "retryable" says that the same request may work later and that sending it again does nothing twice. With the header X-Safepit-Errors: structured, the fields come as {"error": {"code", "message", "retryable", "retry_after_sec", "limit"}}.`
 
 // Answers that have no type of their own in proto.
 type (
@@ -464,6 +464,16 @@ var fieldDocs = map[string]object{
 	"CreateSandboxRequest.agent_auth":   about("Coding agents that start logged in: agent=name for an account of GET /v1/agent-accounts, or agent alone for the default account, else the login of GET /v1/auth-profiles"),
 	"CreateSandboxRequest.name":         about("For people: 1 to 100 characters on one line. It need not be unique"),
 	"CreateSandboxRequest.snapshot":     about("Id or name of a snapshot to start from, instead of a template"),
+	"CreateSandboxRequest.run":          about("Start this command with the sandbox, as one operation: if it can't be started, there is no sandbox (422 run_failed). The sandbox doesn't sleep while it runs"),
+	"RunRequest.cmd":                    about("The program and its arguments, without a shell. Either this or shell. It is in the history: no secrets here"),
+	"RunRequest.shell":                  about("Run with /bin/sh -c, instead of cmd"),
+	"RunRequest.cwd":                    about("Default: the working directory, or the home of user"),
+	"RunRequest.user":                   about("Default: root"),
+	"RunRequest.env":                    about("Variables for this command only. Not shown or stored"),
+	"RunRequest.stdin":                  about("Written to the command's input, which is then closed. May be a secret: it is in no answer, history, event or log, and not stored"),
+	"RunRequest.timeout_ms":             about("End the command after so long. Default: only the end of the sandbox does", "minimum", 0),
+	"RunRequest.on_exit":                about("What happens to the sandbox when the command has ended. Left out: it stays"),
+	"RunOnExit.delete_after_sec":        about("Delete the sandbox so long after the command ended; meanwhile it is paused. 0: at once", "minimum", 0, "maximum", proto.MaxDeleteAfterSec),
 
 	"EgressPolicy.allow_domains":       about(`Hosts as "github.com" or "*.github.com", or "*" for all. Empty: none`),
 	"EgressPolicy.credentials":         about("Headers that the proxy adds to requests to a host"),

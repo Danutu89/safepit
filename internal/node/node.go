@@ -164,6 +164,7 @@ type entry struct {
 	aheadAt       int64        // when WakeAhead woke it, 0 once it was called; under op
 	leases        leases       // see leases.go
 	history       execHistory  // see exec_history.go
+	run           sandboxRun   // see run.go
 	meter         *meter       // see usage.go; nil for the stand-in of a rebuild
 	metered       metered      // under meter.mu
 	copying       bool         // SnapshotForFork has it run for a moment; under op
@@ -262,6 +263,7 @@ func New(cfg Config) *Node {
 	}
 	n.loadRunning()
 	n.findHistories()
+	n.findRuns()
 	n.prepareWork()
 	return n
 }
@@ -537,6 +539,7 @@ func (n *Node) abandon(ctx context.Context, e *entry) {
 		n.stuck(e)
 		return
 	}
+	n.dropRun(e)
 	n.end(e)
 }
 
@@ -599,6 +602,10 @@ func (n *Node) Create(ctx context.Context, req proto.NodeCreateRequest) (*proto.
 	if err := n.pushAuth(actx, e); err != nil {
 		n.abandon(ctx, e)
 		return nil, fmt.Errorf("node: %w", err)
+	}
+	if err := n.startRun(ctx, e, req.Run); err != nil {
+		n.abandon(ctx, e)
+		return nil, err
 	}
 	ns, err := n.started(ctx, e)
 	if err == nil {
@@ -796,6 +803,7 @@ func (n *Node) view(e *entry) *proto.NodeSandbox {
 		EgressBytesIn:  e.egressIn + in,
 		EgressBytesOut: e.egressOut + out,
 		Rebuild:        e.rebuilds.Load().view(),
+		Run:            e.run.shown.Load(),
 	}
 	if _, ok := n.cfg.Runtime.(runtime.Resizer); ok {
 		if s := e.sizes.Load(); s != nil {
@@ -1016,6 +1024,7 @@ func (n *Node) pauseLocked(ctx context.Context, e *entry) error {
 	}
 	e.state.set(proto.StatePaused)
 	e.pausedAt = time.Now()
+	n.pausedAfterRun(e)
 	return nil
 }
 
@@ -1070,6 +1079,9 @@ func (n *Node) ForkAs(ctx context.Context, id string, req proto.NodeForkRequest)
 	}
 	if len(src.auth) > 0 {
 		return nil, errForkWithAuth
+	}
+	if err := n.refuseWhileRun(ctx, src); err != nil {
+		return nil, err
 	}
 	// The place first: there is no point in copying gigabytes for a fork that
 	// can't start here.
@@ -1145,6 +1157,9 @@ func (n *Node) SnapshotForFork(ctx context.Context, id, newID string) (*proto.No
 	}
 	if len(e.auth) > 0 {
 		return nil, errForkWithAuth
+	}
+	if err := n.refuseWhileRun(ctx, e); err != nil {
+		return nil, err
 	}
 	prefix := "sandboxes/" + newID + "/fork/"
 	res := &proto.NodeSnapshotResponse{
@@ -1414,6 +1429,7 @@ func (n *Node) destroyLocked(ctx context.Context, e *entry) error {
 	n.end(e)
 	defer n.free(e)
 	n.dropHistory(e)
+	n.dropRun(e)
 	if n.cfg.Snapshots != nil {
 		if err := n.DeleteSnapshotPrefix(ctx, "sandboxes/"+e.id+"/"); err != nil {
 			n.log.Error("snapshots of a destroyed sandbox are still in the store", "sandbox", e.id, "err", err)
@@ -1599,6 +1615,9 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 		}
 		if e.pausedBy == proto.PausedByUser {
 			n.pauseAgain(ctx, e)
+			return
+		}
+		if n.tendRun(ctx, e, now) {
 			return
 		}
 		n.trimNowAndThen(ctx, e)
@@ -2060,6 +2079,7 @@ func (n *Node) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
 	var badKeep *keepError
 	var badSize *sizeError
 	var conflict conflictError
+	var noRun runError
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, v)
@@ -2077,6 +2097,8 @@ func (n *Node) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
 		writeErr(w, http.StatusBadRequest, badSize)
 	case errors.As(err, &conflict):
 		writeErr(w, http.StatusConflict, conflict)
+	case errors.As(err, &noRun):
+		writeJSON(w, http.StatusUnprocessableEntity, proto.Error{Error: noRun.Error(), Code: proto.CodeRunFailed})
 	case errors.As(err, &badKeep):
 		writeErr(w, http.StatusBadRequest, badKeep)
 	case errors.Is(err, runtime.ErrNotImplemented):

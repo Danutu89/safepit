@@ -360,6 +360,7 @@ func (m *Memory) UpdateSandbox(ctx context.Context, s Sandbox, evs ...Event) err
 	s.VCPUs, s.MemoryMiB, s.DiskMiB, s.StoredBytes, s.FromSnapshot = old.VCPUs, old.MemoryMiB, old.DiskMiB, old.StoredBytes, old.FromSnapshot
 	s.Suspended, s.ToldState, s.ToldAt, s.Name = old.Suspended, old.ToldState, old.ToldAt, old.Name
 	s.Uses, s.SecretState = nil, old.SecretState
+	s.Run, s.EndReason = old.Run, old.EndReason
 	if s.NodeID != old.NodeID {
 		s.Suspended = ""
 	}
@@ -381,7 +382,7 @@ func (m *Memory) ChangeSandbox(ctx context.Context, id string, c SandboxChange) 
 		s.Name = *c.Name
 	}
 	if c.Expires {
-		s.ExpiresAt = c.ExpiresAt
+		s.ExpiresAt, s.EndReason = c.ExpiresAt, ""
 	}
 	s.UpdatedAt = time.Now().UTC()
 	m.data.Sandboxes[id] = s

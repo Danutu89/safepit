@@ -180,6 +180,10 @@ func (n *Node) Rebuild(id string, req proto.RebuildRequest) (*proto.NodeSandbox,
 		e.op.Unlock()
 		return nil, errNoTemplate
 	}
+	if err := n.refuseWhileRun(context.Background(), e); err != nil {
+		e.op.Unlock()
+		return nil, err
+	}
 	return n.startRebuild(e, "", func(ctx context.Context, r *rebuild) error { return n.rebuild(ctx, e, keep, r) }), nil
 }
 
