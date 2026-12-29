@@ -86,6 +86,7 @@ from .models import (
     egress_to_wire,
     no_constant,
     resize_to_wire,
+    update_to_wire,
     whole_text,
 )
 from .sse import SSEParser
@@ -411,6 +412,7 @@ def _create_body(
     snapshot: Optional[str],
     env: Optional[Mapping[str, str]],
     timeout_sec: Optional[int],
+    name: Optional[str],
     vcpus: Optional[int],
     memory_mib: Optional[int],
     disk_mib: Optional[int],
@@ -428,6 +430,8 @@ def _create_body(
         body["env"] = dict(env)
     if timeout_sec is not None:
         body["timeout_sec"] = timeout_sec
+    if name is not None:
+        body["name"] = name
     if vcpus is not None:
         body["vcpus"] = vcpus
     if memory_mib is not None:
@@ -843,6 +847,7 @@ class Client:
         snapshot: Optional[str] = None,
         env: Optional[Mapping[str, str]] = None,
         timeout_sec: Optional[int] = None,
+        name: Optional[str] = None,
         vcpus: Optional[int] = None,
         memory_mib: Optional[int] = None,
         disk_mib: Optional[int] = None,
@@ -866,6 +871,7 @@ class Client:
             snapshot=snapshot,
             env=env,
             timeout_sec=timeout_sec,
+            name=name,
             vcpus=vcpus,
             memory_mib=memory_mib,
             disk_mib=disk_mib,
@@ -1157,6 +1163,7 @@ class AsyncClient:
         snapshot: Optional[str] = None,
         env: Optional[Mapping[str, str]] = None,
         timeout_sec: Optional[int] = None,
+        name: Optional[str] = None,
         vcpus: Optional[int] = None,
         memory_mib: Optional[int] = None,
         disk_mib: Optional[int] = None,
@@ -1180,6 +1187,7 @@ class AsyncClient:
             snapshot=snapshot,
             env=env,
             timeout_sec=timeout_sec,
+            name=name,
             vcpus=vcpus,
             memory_mib=memory_mib,
             disk_mib=disk_mib,
@@ -1995,6 +2003,22 @@ class Sandbox:
         )
         return Sandbox(self._client, SandboxInfo.from_json(payload))
 
+    def update(
+        self,
+        *,
+        name: Optional[str] = None,
+        timeout_sec: Optional[int] = None,
+        timeout: Optional[float] = None,
+    ) -> "Sandbox":
+        """Change the name of the sandbox, or when it is deleted. It doesn't wake it.
+
+        ``name=""`` removes the name. ``timeout_sec`` counts from now, 0 means
+        never. What is left out stays.
+        """
+        body = update_to_wire(name, timeout_sec)
+        self._replace(self._client._request_json_sync("PATCH", _sandbox_path(self.id), json_body=body, timeout=timeout))
+        return self
+
     def resize(
         self,
         *,
@@ -2467,6 +2491,24 @@ class AsyncSandbox:
             timeout=timeout,
         )
         return AsyncSandbox(self._client, SandboxInfo.from_json(payload))
+
+    async def update(
+        self,
+        *,
+        name: Optional[str] = None,
+        timeout_sec: Optional[int] = None,
+        timeout: Optional[float] = None,
+    ) -> "AsyncSandbox":
+        """Change the name of the sandbox, or when it is deleted. It doesn't wake it.
+
+        ``name=""`` removes the name. ``timeout_sec`` counts from now, 0 means
+        never. What is left out stays.
+        """
+        body = update_to_wire(name, timeout_sec)
+        self._replace(
+            await self._client._request_json_async("PATCH", _sandbox_path(self.id), json_body=body, timeout=timeout)
+        )
+        return self
 
     async def resize(
         self,

@@ -107,6 +107,11 @@ func (s *Server) reapExpired(now time.Time) {
 			why = "error"
 		case sb.State == proto.StateLost:
 			why = "lost"
+		default: // the list is from before the ones that this loop has destroyed
+			if cur, err := s.cfg.Store.GetSandbox(dctx, sb.ID); err != nil || cur.ExpiresAt == nil || now.Before(*cur.ExpiresAt) {
+				cancel()
+				continue
+			}
 		}
 		err := s.destroySandbox(dctx, sb, why)
 		cancel()

@@ -741,6 +741,29 @@ describe("Egress", () => {
   });
 });
 
+describe("update", () => {
+  test("sends the name and the end, and has the answer", async () => {
+    requests = [];
+    const end = "2026-01-02T03:04:05Z";
+    handler = (req) =>
+      req.method === "POST"
+        ? json(sandboxJson({ name: "Login page" }), 201)
+        : json(sandboxJson(requests.length === 2 ? { name: "Login", expires_at: end } : {}));
+    const sandbox = await new Client({ url: baseUrl, apiKey: "k" }).create({ name: "Login page" });
+    expect(sandbox.name).toBe("Login page");
+    expect(await sandbox.update({ name: "Login", timeoutSec: 86400 })).toBe(sandbox);
+    expect(sandbox.name).toBe("Login");
+    expect(sandbox.expiresAt).toEqual(new Date(end));
+    await sandbox.update({ name: "", timeoutSec: 0 });
+    expect(sandbox.name).toBe("");
+    expect(requests.map((req) => [req.method, JSON.parse(decoder.decode(req.body))])).toEqual([
+      ["POST", { name: "Login page" }],
+      ["PATCH", { name: "Login", timeout_sec: 86400 }],
+      ["PATCH", { name: "", timeout_sec: 0 }],
+    ]);
+  });
+});
+
 describe("resize", () => {
   const now = { vcpus: 1, memory_mib: 512, disk_mib: 8192 };
   const next = { vcpus: 4, memory_mib: 512, disk_mib: 8192 };

@@ -353,7 +353,7 @@ func (m *Memory) UpdateSandbox(ctx context.Context, s Sandbox, evs ...Event) err
 	s.APIKeyID, s.EgressPolicy, s.StateReason, s.AgentAuth = old.APIKeyID, old.EgressPolicy, old.StateReason, old.AgentAuth
 	s.IdlePauseSec, s.IdleDeleteSec, s.DesktopLinkGen, s.ExpiresAt = old.IdlePauseSec, old.IdleDeleteSec, old.DesktopLinkGen, old.ExpiresAt
 	s.VCPUs, s.MemoryMiB, s.DiskMiB, s.StoredBytes, s.FromSnapshot = old.VCPUs, old.MemoryMiB, old.DiskMiB, old.StoredBytes, old.FromSnapshot
-	s.Suspended, s.ToldState, s.ToldAt = old.Suspended, old.ToldState, old.ToldAt
+	s.Suspended, s.ToldState, s.ToldAt, s.Name = old.Suspended, old.ToldState, old.ToldAt, old.Name
 	if s.NodeID != old.NodeID {
 		s.Suspended = ""
 	}
@@ -361,6 +361,24 @@ func (m *Memory) UpdateSandbox(ctx context.Context, s Sandbox, evs ...Event) err
 	s.Metadata = maps.Clone(s.Metadata)
 	m.data.Sandboxes[s.ID] = s
 	m.addEvents(evs...)
+	return m.persist()
+}
+
+func (m *Memory) ChangeSandbox(ctx context.Context, id string, c SandboxChange) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.data.Sandboxes[id]
+	if !ok || s.DeletedAt != nil || s.State == "error" || c.Expires && s.ExpiresAt != nil && !s.ExpiresAt.After(time.Now()) {
+		return ErrNotFound
+	}
+	if c.Name != nil {
+		s.Name = *c.Name
+	}
+	if c.Expires {
+		s.ExpiresAt = c.ExpiresAt
+	}
+	s.UpdatedAt = time.Now().UTC()
+	m.data.Sandboxes[id] = s
 	return m.persist()
 }
 

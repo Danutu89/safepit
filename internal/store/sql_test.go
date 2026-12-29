@@ -220,7 +220,7 @@ func TestImportStateFile(t *testing.T) {
 	if err := m.UpsertTemplate(ctx, store.Template{ID: "base", Name: "Base", RootfsKey: "r", KernelKey: "k", VCPUs: 2, MemoryMiB: 1024}); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.CreateSandbox(ctx, store.Sandbox{ID: "s1", OwnerID: "o1", TemplateID: "base", NodeID: "n1", Runtime: "local", State: "paused", Metadata: map[string]string{"task": "migrate"}}); err != nil {
+	if err := m.CreateSandbox(ctx, store.Sandbox{ID: "s1", OwnerID: "o1", TemplateID: "base", NodeID: "n1", Runtime: "local", State: "paused", Name: "Login page", Metadata: map[string]string{"task": "migrate"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.CreateSandbox(ctx, store.Sandbox{ID: "s2", OwnerID: "o1", TemplateID: "base", NodeID: "n1", Runtime: "local", State: "running"}); err != nil {
@@ -287,7 +287,7 @@ func TestImportStateFile(t *testing.T) {
 	}
 	sb, err := s.GetSandbox(ctx, "s1")
 	if err != nil || sb.State != "paused" || sb.Metadata["task"] != "migrate" ||
-		!sb.CreatedAt.Equal(before.CreatedAt) || !sb.UpdatedAt.Equal(before.UpdatedAt) {
+		!sb.CreatedAt.Equal(before.CreatedAt) || sb.Name != before.Name || !sb.UpdatedAt.Equal(before.UpdatedAt) {
 		t.Fatalf("imported sandbox: %+v want %+v err %v", sb, before, err)
 	}
 	if _, err := s.GetSandbox(ctx, "s2"); !errors.Is(err, store.ErrNotFound) {

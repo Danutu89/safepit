@@ -213,7 +213,6 @@ type (
 type (
 	Sandbox struct {
 		proto.Sandbox
-		Name          string           `json:"name,omitempty"`
 		AgentAccounts []SandboxAccount `json:"agent_accounts,omitempty"`
 	}
 	SandboxAccount struct {
@@ -222,15 +221,6 @@ type (
 	}
 	AgentAuthRequest struct {
 		AgentAuth []string `json:"agent_auth" doc:"Agents, each as agent=name or as agent alone for the default account. An empty list removes them all"`
-	}
-	CreateSandboxRequest struct {
-		proto.CreateSandboxRequest
-		Name string `json:"name,omitempty" doc:"For people: 1 to 100 characters on one line. It need not be unique"`
-	}
-	UpdateSandboxRequest struct {
-		proto.ResizeRequest
-		Name       *string `json:"name,omitempty" doc:"Empty: removes it"`
-		TimeoutSec *int    `json:"timeout_sec,omitempty" doc:"Delete it so many seconds from now. 0: never"`
 	}
 	Me struct {
 		OwnerID   string         `json:"owner_id"`
@@ -447,7 +437,7 @@ var draftOps = []apiOp{
 	},
 	{
 		route: "POST /v1/sandboxes", id: "createSandbox", summary: "Create a sandbox", params: []apiParam{idempotencyKey},
-		body: CreateSandboxRequest{}, optional: true, example: `{"name":"Fix the login page","agent_auth":["claude=work","codex"]}`,
+		body: proto.CreateSandboxRequest{}, optional: true, example: `{"name":"Fix the login page","agent_auth":["claude=work","codex"]}`,
 		answers: answer(http.StatusCreated, "The sandbox", Sandbox{}),
 	},
 	{
@@ -455,7 +445,7 @@ var draftOps = []apiOp{
 	},
 	{
 		route: "PATCH /v1/sandboxes/{id}", id: "updateSandbox", summary: "Change the name, the end or the size of a sandbox",
-		about: "The size goes in a request of its own.", body: UpdateSandboxRequest{}, example: `{"name":"Login page","timeout_sec":86400}`,
+		about: "The size goes in a request of its own.", body: proto.UpdateSandboxRequest{}, example: `{"name":"Login page","timeout_sec":86400}`,
 		answers: append(answer(http.StatusOK, "Done", Sandbox{}), answer(http.StatusAccepted, "It restarts for its new size", Sandbox{})...),
 	},
 	{

@@ -208,6 +208,8 @@ export interface CreateSandboxOptions extends MutationOptions {
   snapshot?: string;
   env?: Record<string, string>;
   timeoutSec?: number;
+  /** For people: 1 to 100 characters on one line. It need not be unique. */
+  name?: string;
   vcpus?: number;
   memoryMiB?: number;
   diskMiB?: number;
@@ -220,6 +222,14 @@ export interface CreateSandboxOptions extends MutationOptions {
    */
   agentAuth?: readonly string[];
   egress?: EgressPolicy;
+}
+
+/** For `update`. What is left out stays. */
+export interface UpdateSandboxOptions extends RequestOptions {
+  /** `""` removes the name. */
+  name?: string;
+  /** Delete it so many seconds from now; 0: never. */
+  timeoutSec?: number;
 }
 
 /** What a sandbox has, or gets at its next restart. */
@@ -514,6 +524,8 @@ export interface SandboxData {
   parentId: string;
   /** Id of the snapshot that it started from. */
   fromSnapshot: string;
+  /** What it is called, for people; empty when it has no name. */
+  name: string;
 }
 
 /** For the calls that change a sandbox. */

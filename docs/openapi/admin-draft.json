@@ -1741,6 +1741,8 @@
           },
           "timeout_sec": {
             "description": "Delete it so many seconds from now. 0: never",
+            "maximum": 315360000,
+            "minimum": 0,
             "type": "integer"
           },
           "vcpus": {

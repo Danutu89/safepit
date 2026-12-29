@@ -121,6 +121,8 @@ func main() {
 		err = cmdRestore(os.Args[2:])
 	case "rebuild":
 		err = cmdRebuild(os.Args[2:])
+	case "set":
+		err = cmdSet(os.Args[2:])
 	case "resize":
 		err = cmdResize(os.Args[2:])
 	case "jobs":

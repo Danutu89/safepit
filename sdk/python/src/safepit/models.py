@@ -315,6 +315,11 @@ class RebuildInfo:
         )
 
 
+def update_to_wire(name: Optional[str], timeout_sec: Optional[int]) -> dict[str, object]:
+    given = {"name": name, "timeout_sec": timeout_sec}
+    return {key: value for key, value in given.items() if value is not None}
+
+
 def resize_to_wire(
     vcpus: Optional[int], memory_mib: Optional[int], disk_mib: Optional[int], restart: bool
 ) -> dict[str, object]:
@@ -392,6 +397,8 @@ class SandboxInfo:
     parent_id: str = ""
     #: Id of the snapshot that it started from.
     snapshot: str = ""
+    #: What it is called, for people; empty when it has no name.
+    name: str = ""
 
     @classmethod
     def from_json(cls, data: object) -> "SandboxInfo":
@@ -422,6 +429,7 @@ class SandboxInfo:
             key_id=_str(obj, "key_id"),
             parent_id=_str(obj, "parent_id"),
             snapshot=_str(obj, "snapshot"),
+            name=_str(obj, "name"),
         )
 
 

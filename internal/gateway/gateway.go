@@ -1140,6 +1140,7 @@ func toProto(sb store.Sandbox) proto.Sandbox {
 	return proto.Sandbox{
 		Size:        size,
 		ID:          sb.ID,
+		Name:        sb.Name,
 		Template:    sb.TemplateID,
 		NodeID:      sb.NodeID,
 		Runtime:     sb.Runtime,

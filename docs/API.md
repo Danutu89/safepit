@@ -161,7 +161,7 @@ What an agent can ask before it starts:
 | `POST` | `/v1/sandboxes` | Create a sandbox (`201`) |
 | `GET` | `/v1/sandboxes` | List sandboxes visible to this key, all of them or [in pages](#pages) |
 | `GET` | `/v1/sandboxes/{id}` | Get one sandbox (refreshes state from the node; returns stored state if node is offline or sandbox is `lost`) |
-| `PATCH` | `/v1/sandboxes/{id}` | [Change its size](#resize) (`200`, or `202` with `restart`) |
+| `PATCH` | `/v1/sandboxes/{id}` | Change its [name or end](#name-and-end) (`200`), or its [size](#resize) (`200`, or `202` with `restart`) |
 | `DELETE` | `/v1/sandboxes/{id}` | Destroy a sandbox (`204`) |
 | `POST` | `/v1/sandboxes/{id}/pause` | Pause a sandbox [until a `resume`](#pause) |
 | `POST` | `/v1/sandboxes/{id}/resume` | Resume a paused or hibernated sandbox, whoever [paused it](#pause) |
@@ -217,6 +217,7 @@ Create request body (`proto.CreateSandboxRequest`). Every field is optional:
 | `template` | The [default of the owner](ADMIN-API.md#default-template) if it has one, which may be a snapshot, else the `default` one of [`GET /v1/templates`](#discovery), normally `"base"`. Missing template files on the chosen node return `500` with `template "…" is not installed on the node`. |
 | `vcpus`, `memory_mib` | From the template: `base` gets 1 vCPU / 512 MiB, `coding-agent` gets 2 / 2048 MiB, `docker` gets 2 / 4096 MiB, `desktop` gets 4 / 8192 MiB. |
 | `disk_mib` | 4096 MiB (20480 MiB for `desktop` and `docker`). Range: 128 to 1048576. On Firecracker, never smaller than the template image. |
+| `name` | What it is called, for people: 1 to 100 characters on one line. It need not be unique, is no id, and isn't visible inside the sandbox. |
 | `timeout_sec` | `0` or omitted means no expiry. Max `315360000` (10 years). Negative or larger values return `400`. |
 | `env` | Extra environment variables merged into commands. |
 | `metadata` | String key-value labels. A NUL byte in any key or value returns `400`. |
@@ -233,6 +234,14 @@ Disk quota notes: `disk_mib` is a limit (`Spec.DiskMiB`), not a reservation, so 
 - A sandbox created meanwhile comes at the end; one deleted meanwhile is left out. No other one is repeated or skipped.
 - `cursor` without `limit` gives pages of 100. A wrong `limit` or `cursor` returns `400`.
 - The SDKs and `sp ls` read the whole list.
+
+<a id="name-and-end"></a>Name and end:
+
+- `PATCH /v1/sandboxes/{id}` with `{"name": "Login page", "timeout_sec": 86400}`, or one of them, changes what the sandbox is called and when it is deleted. `""` removes the name; `timeout_sec` counts from **now**, and `0` means never. The answer has the new `expires_at`.
+- It wakes nothing and works while the node is away. Neither goes together with the fields of a [resize](#resize): `400`.
+- For an API key with `max_ttl_sec` the end can't be later than that long after the sandbox was **created**. Later, or `0`, is `403` and changes nothing.
+- `409`: the sandbox is being deleted, also because its time has passed.
+- A fork has no name.
 
 <a id="resize"></a>Resize:
 
@@ -409,7 +418,7 @@ Rules for restricted keys:
 - A create request may ask for less than the key allows; asking for more returns `403` and creates nothing. *More* means any host pattern not covered by the key (`*.example.com` covers `example.com`, `a.example.com`, and `*.b.example.com`; `example.com` covers only itself), `"block_private": false` when the key blocks private IPs, a secret not granted to the key, or any inline credential value.
 - `PUT` and `PATCH` on `/egress` can only narrow the sandbox's current policy. Once narrowed, a restricted key cannot widen it back (an unrestricted key can).
 - Forking returns `403` if the source has wider egress than the key allows.
-- `timeout_sec` above `max_ttl_sec` returns `403`. A fork expires with its source or `max_ttl_sec` from now, whichever comes first.
+- `timeout_sec` above `max_ttl_sec` returns `403`, and [a later end](#name-and-end) is counted from when the sandbox was created. A fork expires with its source or `max_ttl_sec` from now, whichever comes first.
 - Idle time counts from the end of the last call. Running background processes count as activity, so `max_ttl_sec` is what bounds a sandbox running a server. Idle deletion removes only paused or hibernated sandboxes (including manually paused ones).
 - Forks made with a restricted key inherit that key's idle limits; forks made with an unrestricted key keep the source's limits.
 - Updating `max_concurrent` applies right away (`429` with `Retry-After: 60` when exceeded). Other policy changes apply to new sandboxes.
@@ -799,12 +808,12 @@ Older clients (`2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`) use the s
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `create_sandbox` | Optional `template`, `timeout_sec`, `metadata` | Sandbox JSON |
+| `create_sandbox` | Optional `template`, `name`, `timeout_sec`, `metadata` | Sandbox JSON |
 | `list_sandboxes` | None | `{"sandboxes": [...]}` visible to the key |
 | `fork_sandbox` | `sandbox_id` (required), optional `metadata` | Copied sandbox JSON |
 | `stop_sandbox` | `sandbox_id` (required) | `sandbox … deleted` (permanent) |
 
-Each sandbox object contains `{"sandbox_id", "state", "template", "parent_id", "created_at", "expires_at", "metadata", "idle_pause_sec", "idle_delete_sec"}` with empty fields omitted.
+Each sandbox object contains `{"sandbox_id", "name", "state", "template", "parent_id", "created_at", "expires_at", "metadata", "idle_pause_sec", "idle_delete_sec"}` with empty fields omitted.
 
 All tools in the next table also take a required `sandbox_id` on `/mcp`. Inaccessible and nonexistent sandboxes both return `sandbox not found; list_sandboxes shows those there are`. An unknown `template` is answered with the names there are.
 

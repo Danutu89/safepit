@@ -170,11 +170,8 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	if req.DiskMiB != 0 && (req.DiskMiB < minDiskMiB || req.DiskMiB > maxDiskMiB) {
 		return store.Sandbox{}, &apiError{code: http.StatusBadRequest, msg: fmt.Sprintf("disk_mib must be from %d to %d", minDiskMiB, maxDiskMiB)}
 	}
-	if req.TimeoutSec < 0 {
-		return store.Sandbox{}, &apiError{code: http.StatusBadRequest, msg: "timeout_sec must be >= 0"}
-	}
-	if req.TimeoutSec > maxTimeoutSec {
-		return store.Sandbox{}, &apiError{code: http.StatusBadRequest, msg: fmt.Sprintf("timeout_sec must be at most %d (10 years); omit it for no expiry", maxTimeoutSec)}
+	if err := checkTimeout(req.TimeoutSec, "omit it"); err != nil {
+		return store.Sandbox{}, err
 	}
 	expires, err := c.expiry(req.TimeoutSec, time.Now())
 	if err != nil {
@@ -182,6 +179,11 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	}
 	if err := checkMetadata(req.Metadata); err != nil {
 		return store.Sandbox{}, err
+	}
+	if req.Name != "" {
+		if err := checkSandboxName(req.Name); err != nil {
+			return store.Sandbox{}, err
+		}
 	}
 	if !storableText(req.Template) {
 		return store.Sandbox{}, &apiError{code: http.StatusBadRequest, msg: fmt.Sprintf("unknown template %q", req.Template)}
@@ -241,6 +243,7 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	sb := store.Sandbox{
 		ID:          newID("sb"),
 		OwnerID:     c.owner,
+		Name:        req.Name,
 		TemplateID:  req.Template,
 		NodeID:      n.ID,
 		Runtime:     n.Runtime,

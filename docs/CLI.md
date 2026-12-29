@@ -34,6 +34,7 @@ Every remote command also accepts `--url URL` to target a different gateway for 
 | `sp firewall get \| set <id>` | View or change which sites a running sandbox can reach |
 | `sp access ls \| approve \| deny` | Decide what agents asked their sandboxes to reach |
 | `sp jobs ls \| logs \| wait \| kill <id>` | Follow and end what `sp exec --background` started |
+| `sp set <id> [--name N] [--timeout D]` | Change the name of a sandbox, or when it is deleted |
 | `sp resize [flags] <id>` | Change the CPUs, memory or disk of a sandbox, keeping its files |
 | `sp pause <id>` · `sp resume <id>` | Stop a sandbox until you resume it |
 | `sp webhook create \| ls \| …` | Be told over HTTPS what happens to your sandboxes |
@@ -166,7 +167,8 @@ sbogxun5daad4rcird
 | --- | --- | --- |
 | `--template NAME` | that of the server | Template to boot. Without it the server picks: the [default of the owner](ADMIN-API.md#default-template), else `base` (`coding-agent` when `--agent-auth` is set) |
 | `--snapshot NAME` | — | Start from a [snapshot](#sp-snapshot), by name or id, in the place of a template (not with `--agent-auth`) |
-| `--timeout D` | none | Sandbox lifetime such as `30m` or `2h` (minimum `1s`) |
+| `--name N` | — | What to call it, for people: 1 to 100 characters on one line. [`sp set`](#sp-set) changes it |
+| `--timeout D` | none | Sandbox lifetime such as `30m` or `2h` (minimum `1s`). [`sp set`](#sp-set) changes it |
 | `-e K=V` | — | Environment variable inside the sandbox (repeatable) |
 | `--env-file PATH` | — | Read `KEY=VALUE` lines from a file (repeatable) |
 | `--secret NAMES` | — | Named [secrets](#secrets) injected by the proxy (comma-separated, repeatable) |
@@ -297,12 +299,12 @@ Good to know:
 
 ## `sp ls`
 
-Lists your sandboxes with their state, template, node, age, and expiry.
+Lists your sandboxes with their state, template, node, age, expiry, and name.
 
 ```sh
 $ sp ls
-ID                  STATE    TEMPLATE  NODE                        AGE  EXPIRES
-sbogxun5daad4rcird  running  base      my-laptop                   0s   in 30m
+ID                  STATE    TEMPLATE  NODE       AGE  EXPIRES  NAME
+sbogxun5daad4rcird  running  base      my-laptop  0s   in 30m   Login page
 ```
 
 | Flag | Meaning |
@@ -745,6 +747,30 @@ Good to know:
 - For a while the server has both systems. It refuses a rebuild without free memory for a second sandbox of this size, or without disk space for a second copy of the files and 4 GiB to spare.
 - Ctrl-C stops the waiting, not the rebuild. Meanwhile other calls to the sandbox get `409`; `sp rm` works and ends it.
 - It needs Firecracker or gVisor, and an image whose guest agent is as new as this command.
+
+## `sp set`
+
+Changes the name of a sandbox, or when it is deleted.
+
+```sh
+$ sp set --name "Login page" --timeout 24h sbogxun5daad4rcird
+sbogxun5daad4rcird is "Login page" and is deleted in 24h
+$ sp set --timeout never sbogxun5daad4rcird
+sbogxun5daad4rcird is "Login page" and is not deleted by itself
+```
+
+| Flag | What it does |
+| --- | --- |
+| `--name N` | What to call it, for people: 1 to 100 characters on one line. `--name ""` removes the name |
+| `--timeout D` | Delete it this long **from now**, such as `30m` or `24h`, or `never` |
+| `--json` | Print the full sandbox JSON |
+
+Good to know:
+
+- A name need not be unique, and commands take only the id. It isn't visible inside the sandbox, and a fork has none.
+- A paused sandbox stays paused, and its server may be away.
+- A key with a longest time (`--max-ttl`) counts it from when the sandbox was created, so it can't keep one for longer by asking again: `403`.
+- Once its time has passed, a sandbox can't get more: `409`.
 
 ## `sp resize`
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -55,19 +56,20 @@ func cmdLs(args []string) error {
 	}
 	now := time.Now()
 	tw := tabwriter.NewWriter(cliOut, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tSTATE\tTEMPLATE\tNODE\tAGE\tEXPIRES")
+	fmt.Fprintln(tw, "ID\tSTATE\tTEMPLATE\tNODE\tAGE\tEXPIRES\tNAME")
 	for _, sb := range list {
 		expires := "-"
 		if sb.ExpiresAt != nil {
 			expires = humanUntil(sb.ExpiresAt.Sub(now))
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			sanitizeCell(sb.ID),
 			sanitizeCell(sb.State),
 			sanitizeCell(sb.Template),
 			sanitizeCell(sb.NodeID),
 			humanDuration(now.Sub(sb.CreatedAt)),
-			expires)
+			expires,
+			cmp.Or(sanitizeCell(sb.Name), "-"))
 	}
 	return tw.Flush()
 }

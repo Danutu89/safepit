@@ -154,8 +154,10 @@ type Sandbox struct {
 	OwnerSuspendedAt *time.Time `json:"-"`
 	// ToldState is the state after the last Event of this sandbox, and ToldAt
 	// the cursor of that one. Only what adds events changes them.
-	ToldState string     `json:"told_state,omitempty"`
-	ToldAt    int64      `json:"told_at,omitempty"`
+	ToldState string `json:"told_state,omitempty"`
+	ToldAt    int64  `json:"told_at,omitempty"`
+	// Name is what its owner calls it, "" = nothing.
+	Name      string     `json:"name,omitempty"`
 	CreatedAt time.Time  `json:"created_at"`
 	UpdatedAt time.Time  `json:"updated_at"`
 	DeletedAt *time.Time `json:"deleted_at,omitempty"`
@@ -171,6 +173,14 @@ type SandboxPage struct {
 	// the beginning. That sandbox may be gone meanwhile.
 	After SandboxCursor
 	Limit int
+}
+
+// SandboxChange is what ChangeSandbox writes.
+type SandboxChange struct {
+	Name *string
+	// Expires: ExpiresAt is written, nil for never.
+	Expires   bool
+	ExpiresAt *time.Time
 }
 
 // SandboxCursor is the place of a sandbox in the order of ListSandboxes.
@@ -268,6 +278,10 @@ type Store interface {
 	// callers write back a record they read earlier, which must not undo what was
 	// set meanwhile.
 	UpdateSandbox(ctx context.Context, s Sandbox, evs ...Event) error
+	// ChangeSandbox writes what c has of a live sandbox. ErrNotFound for one in
+	// the state "error", and for a new end when the old one has passed: both
+	// are about to be deleted.
+	ChangeSandbox(ctx context.Context, id string, c SandboxChange) error
 	// SetSandboxEgress replaces the stored egress policy of a live sandbox.
 	SetSandboxEgress(ctx context.Context, id, policy string) error
 	// RevokeDesktopLinks adds one to the DesktopLinkGen of a live sandbox.

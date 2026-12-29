@@ -48,6 +48,7 @@ import type {
   RebuildInfo,
   RequestOptions,
   ResizeOptions,
+  UpdateSandboxOptions,
   SandboxData,
   SandboxSize,
   SandboxUsage,
@@ -183,6 +184,7 @@ function parseSandboxData(value: unknown): SandboxData {
     keyId: str(obj, "key_id"),
     parentId: str(obj, "parent_id"),
     fromSnapshot: str(obj, "snapshot"),
+    name: str(obj, "name"),
   };
 }
 
@@ -1148,6 +1150,7 @@ export class Client {
     }
     if (options.env !== undefined) body["env"] = options.env;
     if (options.timeoutSec !== undefined) body["timeout_sec"] = options.timeoutSec;
+    if (options.name !== undefined) body["name"] = options.name;
     if (options.vcpus !== undefined) body["vcpus"] = options.vcpus;
     if (options.memoryMiB !== undefined) body["memory_mib"] = options.memoryMiB;
     if (options.diskMiB !== undefined) body["disk_mib"] = options.diskMiB;
@@ -1603,6 +1606,11 @@ export class Sandbox {
     return this.data.fromSnapshot;
   }
 
+  /** What it is called, for people; empty when it has no name. */
+  get name(): string {
+    return this.data.name;
+  }
+
   get nextSize(): SandboxSize | null {
     return this.data.nextSize;
   }
@@ -1853,6 +1861,22 @@ export class Sandbox {
       mutation(options),
     );
     return new Sandbox(this.transport, parseSandboxData(data));
+  }
+
+  /** Changes the name of the sandbox and when it is deleted. It doesn't wake it. */
+  async update(options: UpdateSandboxOptions): Promise<Sandbox> {
+    const body: Record<string, unknown> = {};
+    if (options.name !== undefined) body["name"] = options.name;
+    if (options.timeoutSec !== undefined) body["timeout_sec"] = options.timeoutSec;
+    this.replaceData(
+      await this.transport.requestJson(
+        "PATCH",
+        `/v1/sandboxes/${encodeId(this.id)}`,
+        { kind: "json", value: body },
+        { signal: options.signal },
+      ),
+    );
+    return this;
   }
 
   /**

@@ -707,6 +707,7 @@ func migrationsFor(pg bool) []migration {
 			{version: 23, sql: ownersSchema(pg)},
 			{version: 24, sql: usageSchema(pg)},
 			{version: 25, sql: eventsSchema(pg)},
+			{version: 26, sql: "ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS name TEXT NOT NULL DEFAULT ''"},
 		}
 	}
 	return []migration{
@@ -735,6 +736,7 @@ func migrationsFor(pg bool) []migration {
 		{version: 23, sql: ownersSchema(pg)},
 		{version: 24, sql: usageSchema(pg)},
 		{version: 25, sql: eventsSchema(pg)},
+		{version: 26, sql: "ALTER TABLE sandboxes ADD COLUMN name TEXT NOT NULL DEFAULT ''"},
 	}
 }
 
@@ -1169,21 +1171,21 @@ func (s *SQL) insertSandboxRow(ctx context.Context, tx *sql.Tx, sb Sandbox) erro
 	}
 	q := `INSERT INTO sandboxes
 		(id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at,
-		 api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ` + s.metaExpr() + `, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		 api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended, name)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ` + s.metaExpr() + `, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	_, err = tx.ExecContext(ctx, s.rebind(q),
 		sb.ID, sb.OwnerID, sb.TemplateID, nullStr(sb.NodeID), sb.Runtime, sb.State,
 		nullStr(sb.SnapshotKey), nullStr(sb.ParentID), meta, s.timePtr(sb.ExpiresAt), sb.PreviewAuth,
 		s.timeArg(sb.CreatedAt), s.timeArg(now), s.timePtr(sb.DeletedAt),
 		sb.APIKeyID, sb.EgressPolicy, sb.IdlePauseSec, sb.IdleDeleteSec, sb.StateReason, sb.AgentAuth, sb.DesktopLinkGen,
-		sb.VCPUs, sb.MemoryMiB, sb.DiskMiB, sb.StoredBytes, sb.FromSnapshot, sb.Suspended)
+		sb.VCPUs, sb.MemoryMiB, sb.DiskMiB, sb.StoredBytes, sb.FromSnapshot, sb.Suspended, sb.Name)
 	if isUniqueErr(err) {
 		return ErrConflict
 	}
 	return err
 }
 
-const selectSandboxCols = "id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at, api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended, told_state, told_at, (SELECT suspended_at FROM owners WHERE owners.id = sandboxes.owner_id)"
+const selectSandboxCols = "id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at, api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended, told_state, told_at, name, (SELECT suspended_at FROM owners WHERE owners.id = sandboxes.owner_id)"
 
 func scanSandbox(sc interface{ Scan(...any) error }) (Sandbox, error) {
 	var sb Sandbox
@@ -1192,7 +1194,7 @@ func scanSandbox(sc interface{ Scan(...any) error }) (Sandbox, error) {
 	err := sc.Scan(&sb.ID, &sb.OwnerID, &sb.TemplateID, &nodeID, &sb.Runtime, &sb.State,
 		&snapKey, &parentID, &metaRaw, &expires, &previewAuth, &created, &updated, &deleted,
 		&sb.APIKeyID, &sb.EgressPolicy, &sb.IdlePauseSec, &sb.IdleDeleteSec, &sb.StateReason, &sb.AgentAuth, &sb.DesktopLinkGen,
-		&sb.VCPUs, &sb.MemoryMiB, &sb.DiskMiB, &sb.StoredBytes, &sb.FromSnapshot, &sb.Suspended, &sb.ToldState, &sb.ToldAt, &suspended)
+		&sb.VCPUs, &sb.MemoryMiB, &sb.DiskMiB, &sb.StoredBytes, &sb.FromSnapshot, &sb.Suspended, &sb.ToldState, &sb.ToldAt, &sb.Name, &suspended)
 	if err != nil {
 		return Sandbox{}, err
 	}
@@ -1247,6 +1249,22 @@ func (s *SQL) changeWith(ctx context.Context, evs []Event, q string, args ...any
 		}
 		return s.addEvents(ctx, tx, evs...)
 	})
+}
+
+func (s *SQL) ChangeSandbox(ctx context.Context, id string, c SandboxChange) error {
+	now := s.timeArg(time.Now().UTC())
+	set, where, args := "updated_at = ?", "id = ? AND deleted_at IS NULL AND state <> 'error'", []any{now}
+	if c.Name != nil {
+		set, args = set+", name = ?", append(args, *c.Name)
+	}
+	if c.Expires {
+		set, args = set+", expires_at = ?", append(args, s.timePtr(c.ExpiresAt))
+	}
+	args = append(args, id)
+	if c.Expires {
+		where, args = where+" AND (expires_at IS NULL OR expires_at > ?)", append(args, now)
+	}
+	return affected(s.exec(ctx, "UPDATE sandboxes SET "+set+" WHERE "+where, args...))
 }
 
 func (s *SQL) SetSandboxEgress(ctx context.Context, id, policy string) error {

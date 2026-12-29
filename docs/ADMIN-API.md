@@ -5,7 +5,7 @@
 
 | Part | |
 | --- | --- |
-| [Access](#access), [acting for an owner](#acting-for-an-owner), [owners and limits](#owners-and-limits), [suspension](#suspension), [default template](#default-template), [keys](#keys), [secrets](#secrets), [nodes](#nodes), [join tokens](#join-tokens), [usage](#usage), [events](#events) | Works. Marked where something is missing |
+| [Access](#access), [acting for an owner](#acting-for-an-owner), [owners and limits](#owners-and-limits), [suspension](#suspension), [default template](#default-template), [keys](#keys), [secrets](#secrets), [nodes](#nodes), [join tokens](#join-tokens), [usage](#usage), [events](#events), [name and end of a sandbox](#name-and-end-of-a-sandbox) | Works. Marked where something is missing |
 | Everything else | **Not implemented yet** |
 
 For whoever runs one Safepit for many customers: a service of their own holds the people and the screens, and tells Safepit what each customer may do. Every customer is an **owner**, an id that the service picks. Whatever has to hold for a customer is enforced by Safepit itself, because API keys, `sp`, the SDKs and MCP talk to it without passing through that service.
@@ -428,6 +428,7 @@ All of it is added; a request that works today means the same. Fields that clien
 - `name` is for people: 1 to 100 characters on one line, not unique, not an id. `""` removes it. `POST /v1/sandboxes` takes it too, and a fork has none. It isn't visible inside the sandbox.
 - `timeout_sec` deletes the sandbox that many seconds **from now**; `0` means never. The answer has the new `expires_at`.
 - With a **restricted key**, the end can't be later than `max_ttl_sec` after the sandbox was **created**, so asking again and again gains nothing. Later, or `0`, is `403` and changes nothing.
+- Once its time has passed, a sandbox can't get more: `409`, like one that is being deleted.
 - They need no node and wake nothing. The size (`vcpus`, `memory_mib`, `disk_mib`, `restart`) goes in a request of its own; both in one is `400`.
 - MCP: `create_sandbox` takes `name`, and `list_sandboxes` shows it.
 

@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS sandboxes (
     suspended     TEXT        NOT NULL DEFAULT '', -- its node knows that the owner is suspended: node | paused | left
     told_state    TEXT        NOT NULL DEFAULT '', -- after the last of its events
     told_at       BIGINT      NOT NULL DEFAULT 0,  -- events.seq of that one
+    name          TEXT        NOT NULL DEFAULT '', -- for people
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     deleted_at    TIMESTAMPTZ

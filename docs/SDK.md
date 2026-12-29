@@ -168,6 +168,7 @@ Redirects are followed only on the same origin so the API key is never sent else
 | Save / restore a snapshot | `sandbox.saveSnapshot(name, options)`, `sandbox.restore(snapshot)` | `sandbox.save_snapshot(name, root_only=...)`, `sandbox.restore(snapshot)` |
 | Snapshots | `client.snapshots.list`, `get`, `files`, `delete`, `importImage`, `waitReady` | `client.snapshots.list`, `get`, `files`, `delete`, `import_image`, `wait_ready` |
 | Wake before the first call | `sandbox.wake()` | `sandbox.wake()` |
+| Change the name, or when it is deleted | `sandbox.update({ name, timeoutSec })` | `sandbox.update(name=..., timeout_sec=...)` |
 | [Change the size](#change-the-size) | `sandbox.resize(options)` | `sandbox.resize(...)` |
 | Keep awake while nothing runs | `sandbox.putLease(id, ttlSec)`, `sandbox.deleteLease(id)` | `sandbox.put_lease(id, ttl_sec)`, `sandbox.delete_lease(id)` |
 | What ran, and what it printed | `sandbox.history()`, `sandbox.execOutput(execId)` | `sandbox.history()`, `sandbox.exec_output(exec_id)` |
@@ -182,7 +183,7 @@ Redirects are followed only on the same origin so the API key is never sent else
 | [Desktop](#desktop) | `sandbox.desktop.screenshot`, `click`, `type`, `press`, `scroll`, … | The same, in snake case |
 | Files | `sandbox.files.read`, `readText`, `write`, `list`, `delete` | `sandbox.files.read`, `read_text`, `write`, `list`, `delete` |
 
-`create` accepts `template` or `snapshot`, `env`, `timeoutSec` / `timeout_sec`, `vcpus`, `memoryMiB` / `memory_mib`, `diskMiB` / `disk_mib`, `metadata`, `previewAuth` / `preview_auth` (`"public"` or `"token"`), `agentAuth` / `agent_auth`, and `egress`.
+`create` accepts `template` or `snapshot`, `name`, `env`, `timeoutSec` / `timeout_sec`, `vcpus`, `memoryMiB` / `memory_mib`, `diskMiB` / `disk_mib`, `metadata`, `previewAuth` / `preview_auth` (`"public"` or `"token"`), `agentAuth` / `agent_auth`, and `egress`.
 
 ### Streaming exec
 

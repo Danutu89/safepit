@@ -88,6 +88,7 @@ export type {
   SecretInfo,
   Snapshot,
   TemplateInfo,
+  UpdateSandboxOptions,
   UpdateWebhookOptions,
   VerifyWebhookOptions,
   Webhook,

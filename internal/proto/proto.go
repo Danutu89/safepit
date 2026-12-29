@@ -101,11 +101,13 @@ type CreateSandboxRequest struct {
 	// Snapshot is the id or the name of a snapshot to start from, in the place
 	// of a template.
 	Snapshot string `json:"snapshot,omitempty"`
+	Name     string `json:"name,omitempty" doc:"For people: 1 to 100 characters on one line. It need not be unique"`
 }
 
 // Sandbox is what the public API returns for a sandbox.
 type Sandbox struct {
 	ID          string `json:"id"`
+	Name        string `json:"name,omitempty"`
 	Template    string `json:"template"`
 	NodeID      string `json:"node_id"`
 	Runtime     string `json:"runtime"`

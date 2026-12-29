@@ -115,6 +115,33 @@ func (c caller) expiry(timeoutSec int, now time.Time) (*time.Time, error) {
 	return &t, nil
 }
 
+// laterExpiry is when sb expires after c asked for timeoutSec from now. A key
+// with a longest time counts it from when the sandbox was made: asking again
+// gains nothing.
+func (c caller) laterExpiry(sb store.Sandbox, timeoutSec int, now time.Time) (*time.Time, error) {
+	var at *time.Time
+	if timeoutSec > 0 {
+		t := now.UTC().Add(time.Duration(timeoutSec) * time.Second)
+		at = &t
+	}
+	if c.policy != nil && c.policy.MaxTTLSec > 0 {
+		if most := sb.CreatedAt.Add(time.Duration(c.policy.MaxTTLSec) * time.Second); at == nil || at.After(most) {
+			return nil, &apiError{code: http.StatusForbidden, msg: fmt.Sprintf("this API key keeps a sandbox for at most %d seconds, so this one until %s", c.policy.MaxTTLSec, most.UTC().Format(time.RFC3339))}
+		}
+	}
+	return at, nil
+}
+
+func checkTimeout(sec int, never string) error {
+	if sec < 0 {
+		return &apiError{code: http.StatusBadRequest, msg: "timeout_sec must be >= 0"}
+	}
+	if sec > maxTimeoutSec {
+		return &apiError{code: http.StatusBadRequest, msg: fmt.Sprintf("timeout_sec must be at most %d (10 years); %s for no expiry", maxTimeoutSec, never)}
+	}
+	return nil
+}
+
 // forkExpiry is when a copy of sb that c makes now expires: with its source, or
 // sooner if the key of c says so.
 func (c caller) forkExpiry(sb store.Sandbox, now time.Time) *time.Time {

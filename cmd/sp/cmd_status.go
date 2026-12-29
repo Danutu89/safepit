@@ -82,6 +82,7 @@ func printStatus(st sandboxStatus, now time.Time) error {
 		}
 	}
 	row("id", st.ID)
+	row("name", st.Name)
 	row("state", state)
 	row("template", st.Template)
 	if st.Size != nil {
