@@ -54,18 +54,19 @@ Building a snapshot took 5 to 8 s in the background. `swiotlb=noforce` took an 8
 
 ### Template snapshots from S3
 
-Until a new node has a template snapshot, its creates boot. `TestRealFirecrackerSharedTemplate` gives a node that has none the one of another node ([how](ARCHITECTURE.md#shared-template-snapshots)). One run in the server job of CI, on x86_64 with nested virtualization, `base` with 512 MiB. The bucket is in the test itself, not on a network.
+Until a new node has a template snapshot, its creates boot. `TestRealFirecrackerSharedTemplate` gives a node that has none the one of another node ([how](ARCHITECTURE.md#shared-template-snapshots)). Two runs in the server job of CI, on x86_64 with nested virtualization, `base` with 512 MiB. The bucket is in the test itself, not on a network.
 
-| Until the snapshot is ready to use | |
-| --- | --- |
-| the node makes its own, with nothing else going on | 7.2 s (5.8 s in an earlier run) |
-| taken, bucket without delay | 0.70 s |
-| taken, after 30 ms and at 90 MiB/s for each request | 0.88 s |
-| taken by a node that has to hash its image first | 0.74 s |
+| Until the snapshot is ready to use | first run | second run |
+| --- | --- | --- |
+| the node makes its own, with nothing else going on | 7.2 s | 3.4 s |
+| taken, bucket without delay | 0.70 s | 1.22 s |
+| taken, after 30 ms and at 90 MiB/s for each request | 0.88 s | 1.47 s |
+| taken by a node that has to hash its image first | 0.74 s | 1.26 s |
 
 - A take includes the restore into a throwaway VM. The image was in the page cache of the machine; from a cold disk the hash takes as long as reading the image.
-- Publishing took 3.2 s in the background and stored 88 MiB, the template's image included.
-- Both start at once and the first is kept. In this run that was the one from the store. In the run before, which hashed the image on one CPU and with its holes, it was the node's own, after 2.4 s.
+- Publishing took about 3 s in the background and stored 88 MiB, the template's image included.
+- Both start at once and the first is kept. In both runs that was the one from the store. In a run before them, which hashed the image on one CPU and with its holes, it was the node's own, after 2.4 s.
+- On an emulated arm64 machine with 2 CPUs (QEMU without KVM), where hashing and unpacking are slow, takes needed 9 to 64 s and the node's own snapshot 32 s. There the node kept its own: a slow take costs CPU, but never the snapshot.
 - Creates are as fast as from the node's own snapshot: it is the same kind of file, on the same disk. Only those in the first seconds of a node gain.
 
 ### The SSH connection of `sp`

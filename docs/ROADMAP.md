@@ -63,7 +63,7 @@ Goal: measure real nested-KVM behavior on Proxmox before optimizing further.
 | 🟡 | In-VM egress forwarder (`127.0.0.1:3128` → vsock 10001, `--egress-listen`) | Real gVisor, emulated and nested-KVM Firecracker |
 | 🟡 | PID 1 init companion (mounts, hostname, `lo`, orphan reaping, `POST /v1/system/sync`) | Arm64 emulated/nested KVM and CI amd64 nested KVM; no bare-metal KVM |
 | 🟡 | `base` template pipeline (`templates/base/`, `scripts/build-rootfs.sh`, `make rootfs`, kernel fragment) | Arm64 6.1 kernel on emulated/nested KVM; amd64 on CI nested KVM; no bare metal |
-| 🟡 | Template snapshots shared through S3, signed, off by default (`--template-snapshots-sign`, `--template-snapshots-trust`, `sp snapshots prune-templates`) | Real Firecracker with the jailer on x86_64 nested KVM in CI: two nodes one after the other on one machine, with the bucket in the test. Publish, take, and prune on a real MinIO, with files made for the test. Faults at each step on a fake VMM and fake S3. Not yet: two machines, AWS S3, bare metal |
+| 🟡 | Template snapshots shared through S3, signed, off by default (`--template-snapshots-sign`, `--template-snapshots-trust`, `sp snapshots prune-templates`) | Real Firecracker with the jailer, on x86_64 nested KVM in CI and once on emulated arm64: two nodes one after the other on one machine, with the bucket in the test. Publish, take, and prune on a real MinIO, with files made for the test. Faults at each step on a fake VMM and fake S3. Not yet: two machines, AWS S3, bare metal |
 
 ## Phase 2: Node daemon (`safepitd`) and egress proxy
 
