@@ -11,9 +11,10 @@ import (
 	"time"
 )
 
-// The benchmark starts itself as the server: here that is the test binary.
+// The benchmark starts itself as the server, and as a program in the sandboxes:
+// here that is the test binary.
 func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == "serve" {
+	if len(os.Args) > 1 && (os.Args[1] == "serve" || os.Args[1] == "guest") || os.Getenv(asBench) != "" {
 		main()
 		return
 	}
@@ -152,5 +153,57 @@ func TestRun(t *testing.T) {
 	raw, _ := os.ReadFile(out)
 	if !json.Valid(raw) || strings.Contains(string(raw), "sp_") {
 		t.Error("the report is not JSON or has a key in it")
+	}
+}
+
+// The groups that move data: files, a preview, and the proxy, where the sandbox
+// runs this program and has to trust a CA made for the run. With profiles, which
+// are written for each scenario.
+func TestRunData(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts servers")
+	}
+	t.Setenv("GORACE", os.Getenv("GORACE")+" atexit_sleep_ms=0")
+	t.Setenv("SAFEPIT_BENCH_POSTGRES", "")
+	oldTarget := target
+	t.Cleanup(func() { target = oldTarget })
+	target.url = ""
+	base, err := os.MkdirTemp("", "spb") // short, for the sockets
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(base) })
+	profiles, out := filepath.Join(t.TempDir(), "profiles"), filepath.Join(t.TempDir(), "r.json")
+	if err := cmdRun([]string{"-rounds", "1", "-budget", "1ms", "-batch", "2", "-c", "1", "-dir", base, "-profile", profiles, "-note", "a note",
+		"-only", "^(machine/|files/(put|get)-1|preview/|egress/(connect|intercept)-reused|egress/none-new)", "-groups", "files,preview,egress", "-o", out}); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := loadReport(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Note != "a note" || rep.Store != "sqlite" || rep.Runtime != "local" {
+		t.Errorf("report of %s on %s, note %q", rep.Runtime, rep.Store, rep.Note)
+	}
+	want := []string{"files/put-1KiB", "files/get-1KiB", "files/put-1MiB", "files/get-1MiB", "preview/get-c1", "egress/connect-reused-conn", "egress/intercept-reused-conn", "egress/none-new-conn"}
+	var got []string
+	for _, r := range rep.Results {
+		if strings.HasPrefix(r.Name, "machine/") {
+			continue
+		}
+		got = append(got, r.Name)
+		if m := r.Rounds[0]; r.Errors > 0 || r.Ops < 3 || m["p50_ms"] <= 0 || strings.HasPrefix(r.Name, "files/") && m["mb_s"] <= 0 {
+			t.Errorf("%s: %d errors (%s), %v", r.Name, r.Errors, r.FirstErr, m)
+		}
+		if _, err := os.Stat(filepath.Join(profiles, strings.ReplaceAll(r.Name, "/", "-")+".0.cpu.pb.gz")); err != nil {
+			t.Error(err)
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("scenarios %q, want %q", got, want)
+	}
+	left, err := filepath.Glob(filepath.Join(base, "d*"))
+	if err != nil || len(left) != 0 {
+		t.Errorf("data directories left: %v, %v", left, err)
 	}
 }
