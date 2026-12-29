@@ -275,6 +275,10 @@ type Credential struct {
 	// Env, never in a request, is what the sandbox gets instead of the value: a
 	// placeholder in each variable of the secret.
 	Env map[string]string `json:"env,omitempty"`
+	// OnlySent, never in a request, sets the header only in requests that came
+	// with it. The authentication of others is removed all the same. A node
+	// older than this field sets it always.
+	OnlySent bool `json:"only_sent,omitempty"`
 }
 
 // EgressInfo is a sandbox's egress policy as the API shows it: a credential is

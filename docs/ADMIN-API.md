@@ -226,7 +226,7 @@ POST /admin/v1/owners/ws_7f3k/keys
 ## Secrets
 
 > [!NOTE]
-> **Not implemented yet:** `only_sent`, and all of [New values](#new-values): a sandbox keeps the value it was made with until its rules are changed, `rollout` isn't there, and only API keys whose policy names a secret make it `409 secret_in_use`.
+> **Not implemented yet:** all of [New values](#new-values): a sandbox keeps the value it was made with until its rules are changed, `rollout` isn't there, and only API keys whose policy names a secret make it `409 secret_in_use`.
 
 The [named secrets](API.md#named-secrets) of an owner. No answer, error, log or event has a value.
 
@@ -247,7 +247,7 @@ PUT /admin/v1/owners/ws_7f3k/secrets/billing-api
 ```
 
 - `provider` is short for the bindings, `env` and `placeholder` of a known API: `anthropic`, `gemini`, `github`, `openai`, `openrouter` as in `sp secret set`, and `claude` for a setup token.
-- `only_sent` in a binding sets the header only in requests that came with that header. It is for hosts that take either of two headers, and lets one secret have a binding for each.
+- `only_sent` in a binding sets the header only in requests that came with that header. It is for hosts that take either of two headers, and lets one secret have a binding for each. What the sandbox sent in such headers is removed in any case. A node from before this version sets the header always.
 - `version` goes up with every write. With `if_version` a write on top of somebody else's is `409 version_conflict`; `0` means that there must be none yet.
 
 ### New values

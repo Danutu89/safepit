@@ -25,7 +25,7 @@ func (s *Server) adminSecret(sec store.Secret) proto.AdminSecret {
 		return out
 	}
 	for _, b := range cfg.Bindings {
-		out.Bindings = append(out.Bindings, proto.SecretBinding{Domain: b.Domain, Header: b.Header, Format: b.Format})
+		out.Bindings = append(out.Bindings, proto.SecretBinding{Domain: b.Domain, Header: b.Header, Format: b.Format, OnlySent: b.OnlySent})
 	}
 	out.Env, out.Placeholder = append(out.Env, cfg.Env...), cfg.Placeholder
 	return out
@@ -76,7 +76,7 @@ func secretConfig(req proto.PutSecretRequest) (SecretConfig, error) {
 	if req.Provider == "" {
 		cfg := SecretConfig{Env: req.Env, Placeholder: req.Placeholder}
 		for _, b := range req.Bindings {
-			cfg.Bindings = append(cfg.Bindings, Binding{Domain: b.Domain, Header: b.Header, Format: b.Format})
+			cfg.Bindings = append(cfg.Bindings, Binding{Domain: b.Domain, Header: b.Header, Format: b.Format, OnlySent: b.OnlySent})
 		}
 		return cfg, nil
 	}

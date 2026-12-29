@@ -15,7 +15,7 @@ import (
 
 const testClusterSecret = "cluster secret of the tests"
 
-func to(domain, header, format string) Binding { return Binding{domain, header, format} }
+func to(domain, header, format string) Binding { return Binding{Domain: domain, Header: header, Format: format} }
 
 // putSecret stores a secret of owner "a" for domain, as sp secret does.
 func (s *testServer) putSecret(name, domain, value string) {

@@ -60,9 +60,10 @@ type UpdateKeyRequest struct {
 
 // SecretBinding is a place that a secret goes to.
 type SecretBinding struct {
-	Domain string `json:"domain" doc:"Such as github.com or *.github.com"`
-	Header string `json:"header" doc:"Such as Authorization"`
-	Format string `json:"format,omitempty" doc:"raw (default), bearer, basic, or basic:USER"`
+	Domain   string `json:"domain" doc:"Such as github.com or *.github.com"`
+	Header   string `json:"header" doc:"Such as Authorization"`
+	Format   string `json:"format,omitempty" doc:"raw (default), bearer, basic, or basic:USER"`
+	OnlySent bool   `json:"only_sent,omitempty" doc:"Set the header only in requests that came with it"`
 }
 
 // AdminSecret is a named secret without its value.

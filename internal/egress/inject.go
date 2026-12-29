@@ -37,7 +37,8 @@ func credentialsFor(pol *proto.EgressPolicy, host string) []proto.Credential {
 // inject sets the credentials of the request's host and returns them. What the
 // sandbox sent to authenticate itself there is removed first: with a key of
 // somebody else, an allowed host is a way out for data. A request to a host
-// without credentials is left alone. ok is false when r would carry in clear
+// without credentials is left alone, and one with OnlySent is for requests that
+// came with its header. ok is false when r would carry in clear
 // text a credential that does not allow it.
 func inject(pol *proto.EgressPolicy, r *http.Request) (used []proto.Credential, ok bool) {
 	used = credentialsFor(pol, r.URL.Hostname())
@@ -47,15 +48,24 @@ func inject(pol *proto.EgressPolicy, r *http.Request) (used []proto.Credential, 
 	if r.URL.Scheme != "https" && slices.ContainsFunc(used, func(c proto.Credential) bool { return !c.AllowHTTP }) {
 		return nil, false
 	}
+	sent := func(c proto.Credential) bool {
+		for k := range r.Header {
+			if normalHeader(k) == normalHeader(c.Header) {
+				return true
+			}
+		}
+		return false
+	}
+	set := slices.DeleteFunc(slices.Clone(used), func(c proto.Credential) bool { return c.OnlySent && !sent(c) })
 	stripAuth(r, used)
 	// The answer is searched for the values: it has to come whole and readable.
 	r.Header.Del("Range")
 	r.Header.Del("If-Range")
 	r.Header.Set("Accept-Encoding", "identity")
-	for _, c := range used {
+	for _, c := range set {
 		r.Header.Set(c.Header, c.Value)
 	}
-	return used, true
+	return set, true
 }
 
 func stripAuth(r *http.Request, used []proto.Credential) {

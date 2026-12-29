@@ -46,6 +46,9 @@ type Binding struct {
 	// Format is FormatRaw (also when empty), FormatBearer, FormatBasic for a
 	// "user:password" value, or FormatBasic + ":USER" for a password of USER.
 	Format string `json:"format,omitempty"`
+	// OnlySent sets the header only in requests that came with it: for hosts
+	// that take either of two.
+	OnlySent bool `json:"only_sent,omitempty"`
 }
 
 const (
@@ -257,7 +260,7 @@ func openSecret(key string, sec store.Secret) (SecretConfig, []proto.Credential,
 		if err := b.checkFormat(value); err != nil {
 			return SecretConfig{}, nil, err
 		}
-		creds = append(creds, proto.Credential{Domain: b.Domain, Header: b.Header, Value: b.headerValue(value)})
+		creds = append(creds, proto.Credential{Domain: b.Domain, Header: b.Header, Value: b.headerValue(value), OnlySent: b.OnlySent})
 	}
 	return cfg, creds, nil
 }
@@ -307,6 +310,9 @@ func (s *Server) named(ctx context.Context, c caller, creds []proto.Credential) 
 		if cr.Env != nil {
 			return nil, &apiError{code: http.StatusBadRequest, msg: "credentials: env can't be sent; the variables of a secret are stored with it"}
 		}
+		if cr.OnlySent {
+			return nil, &apiError{code: http.StatusBadRequest, msg: "credentials: only_sent can't be sent; it is stored with a secret"}
+		}
 		if cr.Secret == "" {
 			if c.policy != nil {
 				return nil, &apiError{code: http.StatusForbidden, msg: "credentials: this API key can only name the secrets it was given, not send values"}
@@ -351,7 +357,7 @@ func renewed(ceiling, p *proto.EgressPolicy) *proto.EgressPolicy {
 			continue
 		}
 		if j := slices.IndexFunc(ceiling.Credentials, same); j >= 0 {
-			q.Credentials[i].Value = ceiling.Credentials[j].Value
+			q.Credentials[i].Value, q.Credentials[i].OnlySent = ceiling.Credentials[j].Value, ceiling.Credentials[j].OnlySent
 		}
 	}
 	return &q
