@@ -86,7 +86,7 @@ create() { local out; for _ in 1 2 3; do out="$(sp create "$@" 2>/tmp/err)" && {
 id="$(create)" || { grep ^time= /tmp/n1.log | tail -20; exit 1; }
 echo "sandbox after ${SECONDS} s"
 
-for c in ${CASES:-user pty jobs oom setup history lease policy secret s3 restart fork snapshot}; do echo "--- $c (${SECONDS} s)"; case $c in
+for c in ${CASES:-user pty jobs oom setup history lease policy secret lost rebuild resize s3 restart fork snapshot}; do echo "--- $c (${SECONDS} s)"; case $c in
   user)
     is "a command runs as another user" '^65534 /$' "$(sp exec --user nobody --cwd / --shell 'echo "$(id -u) $PWD"' "$id" 2>&1)"
     is "who can't write root's files" 'Permission denied' "$(sp exec --user nobody --cwd / --shell 'echo x > /root/x' "$id" 2>&1)"
@@ -157,6 +157,36 @@ for c in ${CASES:-user pty jobs oom setup history lease policy secret s3 restart
     sp pause "$k" >/dev/null; until_state hibernated "$k" || bad "it sleeps" hibernated "$(state "$k")"; sp resume "$k" >/dev/null 2>&1
     ok "also after it slept" 'PROBE-OK' 'curl -sS -H "x-api-key: $ANTHROPIC_API_KEY" https://api.anthropic.com/v1/messages -d "{}"' "$k"
     sp rm "$k" >/dev/null 2>&1 ;;
+  lost)
+    o="$(create)"
+    if [ "$RUNTIME" = gvisor ]; then
+      for p in /proc/[0-9]*; do grep -qza "^runsc-sandbox" "$p/cmdline" 2>/dev/null && grep -qza "$o" "$p/cmdline" && kill -9 "${p#/proc/}"; done
+    else sp exec --shell 'echo o > /proc/sysrq-trigger' "$o" >/dev/null 2>&1; fi
+    until_state lost "$o" 60
+    is "a sandbox that ended by itself is lost" '^lost it ' "$(api GET "/sandboxes/$o" | jq -r '"\(.state) \(.state_reason)"')"
+    is "a command in it says so" 'was lost' "$(sp exec "$o" -- true 2>&1)"
+    more=; for _ in 1 2; do more="$more $(create)"; done
+    is "and it takes no place on the node" '^2$' "$(wc -w <<< "$more" | tr -d ' ')"
+    ok "the others go on" '^alive$' 'echo alive'
+    for f in $o $more; do sp rm "$f" >/dev/null 2>&1; done ;;
+  rebuild)
+    r="$(create)"
+    sp exec --shell 'echo mine > /root/mine; mkdir -p /workspace /srv; echo work > /workspace/w; echo gone > /srv/gone; rm /usr/bin/env; echo kept > /srv/kept' "$r"
+    is "a rebuild ends well" 'exit=0' "$(sp rebuild -y --keep /srv/kept "$r" 2>&1; echo "exit=$?")"
+    ok "it keeps the files of its user, and those named" '^mine work kept$' 'echo "$(cat /root/mine) $(cat /workspace/w) $(cat /srv/kept)"' "$r"
+    ok "and has the system of the template" '^/usr/bin/env fresh$' '[ -e /srv/gone ] || echo "$(ls /usr/bin/env) fresh"' "$r"
+    ok "with the same id" "^$r\$" 'echo "$SAFEPIT_SANDBOX_ID"' "$r"
+    sp rm "$r" >/dev/null 2>&1 ;;
+  resize) # Firecracker only: says so on gVisor
+    if [ "$RUNTIME" = gvisor ]; then is "a resize is refused" 'exit=[^0]' "$(sp resize --disk 6G "$id" 2>&1; echo "exit=$?")"
+    else
+      r="$(create)"; sp exec --shell 'echo stays > /dev/shm/s; echo file > /root/f' "$r"
+      is "the disk grows" 'exit=0' "$(sp resize --disk 6G "$r" 2>&1; echo "exit=$?")"
+      ok "while the sandbox runs" '^stays [56]G$' 'echo "$(cat /dev/shm/s) $(df -BG --output=size / | tail -1 | tr -d " ")"' "$r"
+      is "CPUs and memory change with a restart" 'exit=0' "$(sp resize --vcpus 2 --memory 768M --restart "$r" 2>&1; echo "exit=$?")"
+      ok "which keeps the files" '^file 2 yes$' 'm=$(awk "/MemTotal/ {print int(\$2/1024)}" /proc/meminfo); echo "$(cat /root/f) $(nproc) $([ $m -gt 600 ] && [ $m -le 768 ] && echo yes || echo $m)"' "$r"
+      sp rm "$r" >/dev/null 2>&1
+    fi ;;
   s3)
     sp exec --shell 'head -c 40000000 /dev/urandom > /dev/shm/m; head -c 60000000 /dev/urandom > /root/f; sha256sum /dev/shm/m /root/f > /root/sums' "$id"
     sp exec --background --shell 'i=0; while :; do i=$((i+1)); echo $i > /dev/shm/n; sleep 0.2; done' "$id" >/dev/null 2>&1; sleep 2

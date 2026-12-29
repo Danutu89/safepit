@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Checks on a real runtime what the Go tests check on fakes and on `local`: users,
 # terminals, jobs, running out of memory, history, leases, API key policies,
-# secrets behind the TLS proxy, sleep and wake on a real S3 server (MinIO), a
-# node killed meanwhile, and forks and snapshots that go to a second node.
+# secrets behind the TLS proxy, sandboxes that end, rebuild, resize, sleep and
+# wake on a real S3 server (MinIO), a node killed meanwhile, and forks and
+# snapshots that go to a second node.
 #
 #   scripts/node-probe/probe.sh                          # on Firecracker
 #   RUNTIME=gvisor scripts/node-probe/probe.sh
