@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -351,24 +350,24 @@ func (f *Firecracker) publishWarm(ctx context.Context, key string, spec Spec) (p
 // madeFrom is all that a template snapshot depends on, as other nodes can compare
 // it. The guest agent is in the image.
 type madeFrom struct {
-	Format            int // of the files, and of what the node expects of the VM
-	Arch              string
-	Firecracker       string
-	FirecrackerSHA256 string
-	KernelSHA256      string
-	ImageSHA256       string
-	HostKernel        string // /proc/version: its name and build
-	CPUTemplate       string
-	HostCPU           string
-	HostCPUFeatures   string
-	VCPUs             int
-	MemoryMiB         int
-	DiskMiB           int
-	BootArgs          string
-	HugePages         string
-	Drive             fcDrive
-	Balloon           any
-	Jailer            bool
+	Format          int // of the files, and of what the node expects of the VM
+	Arch            string
+	Firecracker     string
+	FirecrackerHash string
+	KernelHash      string
+	ImageHash       string
+	HostKernel      string // /proc/version: its name and build
+	CPUTemplate     string
+	HostCPU         string
+	HostCPUFeatures string
+	VCPUs           int
+	MemoryMiB       int
+	DiskMiB         int
+	BootArgs        string
+	HugePages       string
+	Drive           fcDrive
+	Balloon         any
+	Jailer          bool
 }
 
 // sharedFormat changes when snapshots of before must not be taken any more.
@@ -392,7 +391,7 @@ func (f *Firecracker) sharedKey(ctx context.Context, spec Spec) (string, error) 
 	for _, x := range []struct {
 		path string
 		sum  *string
-	}{{f.Binary, &m.FirecrackerSHA256}, {f.KernelPath, &m.KernelSHA256}, {f.templateRootfs(spec), &m.ImageSHA256}} {
+	}{{f.Binary, &m.FirecrackerHash}, {f.KernelPath, &m.KernelHash}, {f.templateRootfs(spec), &m.ImageHash}} {
 		var err error
 		if *x.sum, err = w.sums.of(ctx, x.path); err != nil {
 			return "", err
@@ -456,14 +455,13 @@ func (s *fileSums) of(ctx context.Context, path string) (string, error) {
 	if known.version == was {
 		return known.sum, nil
 	}
-	h := sha256.New()
-	if _, err := io.Copy(h, ctxReader{ctx, in}); err != nil {
+	sum, err := snapshot.ContentHash(ctx, in)
+	if err != nil {
 		return "", err
 	}
 	if now, err := version(); err != nil || now != was {
 		return "", cmp.Or(err, fmt.Errorf("%s changed while it was read", path))
 	}
-	sum := hex.EncodeToString(h.Sum(nil))
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.sums == nil {
@@ -471,17 +469,4 @@ func (s *fileSums) of(ctx context.Context, path string) (string, error) {
 	}
 	s.sums[path] = fileSum{was, sum}
 	return sum, nil
-}
-
-// ctxReader ends a long read with its context.
-type ctxReader struct {
-	ctx context.Context
-	r   io.Reader
-}
-
-func (c ctxReader) Read(p []byte) (int, error) {
-	if err := c.ctx.Err(); err != nil {
-		return 0, err
-	}
-	return c.r.Read(p)
 }

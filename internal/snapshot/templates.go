@@ -2,6 +2,7 @@ package snapshot
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -11,7 +12,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -81,6 +85,34 @@ type templateFileEntry struct {
 	// Hash is of the file, or of its block list.
 	Hash   string `json:"sha256"`
 	Blocks bool   `json:"blocks,omitempty"`
+}
+
+// ContentHash is a hash of the size and the bytes of f: of its list of blocks, so
+// that holes are skipped and several CPUs share the work. An image of gigabytes is
+// mostly holes, and a new node waits for this before it can ask for a snapshot.
+func ContentHash(ctx context.Context, f *os.File) (string, error) {
+	st, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	var mu sync.Mutex
+	idx := &blockIndex{Format: blockIndexFormat, Size: st.Size(), BlockSize: DefaultBlockSize}
+	err = scanBlocks(ctx, f, idx.Size, idx.BlockSize, min(runtime.NumCPU(), 4), func(i int64, p []byte) error {
+		if allZero(p) {
+			return nil
+		}
+		e := blockEntry{I: i, Hash: blockHash(p)}
+		mu.Lock()
+		defer mu.Unlock()
+		idx.Blocks = append(idx.Blocks, e)
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	slices.SortFunc(idx.Blocks, func(a, b blockEntry) int { return cmp.Compare(a.I, b.I) })
+	b, err := idx.encode()
+	return blockHash(b), err
 }
 
 // OpenTemplates opens the bucket of spec, as Open does, for template snapshots

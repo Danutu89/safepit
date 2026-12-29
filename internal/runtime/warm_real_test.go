@@ -138,7 +138,7 @@ func TestRealFirecrackerSharedTemplate(t *testing.T) {
 		t.Fatal("nothing was published")
 	}
 	t.Logf("published within %s of the snapshot: %d MiB in the bucket, the image included", time.Since(start).Round(time.Millisecond), stored>>20)
-	const random = "head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n'; cat /proc/sys/kernel/random/uuid /proc/sys/kernel/random/boot_id"
+	const random = "head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n'; echo; cat /proc/sys/kernel/random/uuid /proc/sys/kernel/random/boot_id"
 	values := map[string]string{}
 	draw := func(f *Firecracker, id string) {
 		t.Helper()
@@ -190,6 +190,8 @@ func TestRealFirecrackerSharedTemplate(t *testing.T) {
 	if !isTaken(second, key) {
 		t.Fatal("the snapshot in place is not that of the first node")
 	}
+	second.warm.sums = fileSums{}
+	replace("taken by a node that has not read its image yet", take)
 	draw(second, "second-node")
 	if len(values) != 6 {
 		t.Errorf("compared %d values, want 6", len(values))

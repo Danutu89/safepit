@@ -635,6 +635,38 @@ func TestPruneTemplatesAgainstANodeAtEveryStep(t *testing.T) {
 	}
 }
 
+func TestContentHash(t *testing.T) {
+	dir := t.TempDir()
+	hash := func(size int64, blocks map[int64]int64) string {
+		t.Helper()
+		f, err := os.Open(sparseFile(t, dir, "f", size, blocks))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		h, err := ContentHash(t.Context(), f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	data := map[int64]int64{0: 1, 17: 2, 40: 3}
+	want := hash(8<<20, data)
+	if got := hash(8<<20, map[int64]int64{0: 1, 5: 0, 17: 2, 40: 3}); got != want {
+		t.Error("zeros that are written are not a hole")
+	}
+	for name, got := range map[string]string{
+		"a longer file":   hash(9<<20, data),
+		"another block":   hash(8<<20, map[int64]int64{0: 1, 17: 2, 40: 4}),
+		"a moved block":   hash(8<<20, map[int64]int64{0: 1, 18: 2, 40: 3}),
+		"a missing block": hash(8<<20, map[int64]int64{0: 1, 17: 2}),
+	} {
+		if got == want {
+			t.Errorf("%s has the same hash", name)
+		}
+	}
+}
+
 func TestOpenTemplates(t *testing.T) {
 	for _, spec := range []string{"", "disk:/tmp/x"} {
 		if _, err := OpenTemplates(spec); err == nil {
