@@ -909,6 +909,8 @@ Node tokens and join tokens are random and stored hashed. Join tokens with expir
 
 ### Local admin CLI (no remote admin API)
 
+A remote one is planned; its [draft contract](ADMIN-API.md) is not implemented yet.
+
 Admin commands operate directly on the local store (`--data-dir`, default `$SAFEPIT_DATA_DIR` or `~/.safepit`; `--store`, default `sqlite:<data-dir>/safepit.db`):
 
 | Command | Description |

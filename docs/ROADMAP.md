@@ -152,6 +152,7 @@ MCP tools on `/mcp/{id}` are `exec`, `job`, `read_file`, `write_file`, `edit_fil
 | 🟡 | Sandbox SSH (`sp tunnel`, `sp ssh-config`, `GET /v1/sandboxes/{id}/tunnel/{port}`, `dev-ssh`) | `local` Go tests; full `ssh`/`scp`/`sftp`/`-L`/fork/pause/isolation on arm64 gVisor; SSH + agents on arm64 emulated and CI amd64 nested-KVM Firecracker. Untested: VS Code, Cursor, Zed, T3 Code, bare-metal KVM |
 | ✅ | Remote CLI subcommands (`login`, `create`, `ls`, `exec`, `cp`, `rm`) | End to end against local gateway |
 | 🟡 | TypeScript and Python SDKs (`@safepit/sdk`, `safepit-sdk`) | Tested against local server including packed installs; prereleases published, no final stable release yet |
+| ⬜ | Admin API: limits, suspension, usage and events of owners, keys and secrets over HTTP, agent accounts, login with a browser | Only the [draft contract](ADMIN-API.md) is written; nothing is implemented |
 | ⬜ | Managed cloud private beta | Not started |
 
 ## Known limits
