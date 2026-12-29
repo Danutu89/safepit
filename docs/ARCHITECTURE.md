@@ -405,6 +405,12 @@ The end goes to the gateway as the event `sandbox.exited`, which is on the node'
 
 `stdin` is only ever in memory: in the request, in the node's call to the guest, and in the pipe. The time limit of the command goes to the guest in a header, which it repeats in its answer; without that the node stops the process and refuses the run, because an older guest agent would ignore the limit.
 
+### Creates that wait for a place
+
+A create with `queue_sec` that finds no place becomes a row of `sandbox_queue` (`internal/store/queue.go`), not of `sandboxes`. So nothing that counts, reaps, suspends or lists sandboxes needs to know of it. The row has the request as it came, encrypted like the secrets, because it is made again from that: every check of a create runs when it starts, with the key and the owner as they are then.
+
+Every replica looks at the queue every 2 seconds, and at once when a sandbox of its own ends (`internal/gateway/queue.go`). To start one, a replica takes a claim on it that runs out after a minute and that it renews meanwhile. An owner has at most one claimed row without a place, which keeps the order between replicas. The place itself is taken in one transaction with the same count and lock as any create, so both together stay within the limit. From then until the node is done the sandbox is in both tables, as `creating`; the transaction that makes it `running` deletes the row and writes the events. If the claim runs out before, the next replica deletes what the node may have, takes the place back and leaves the row where it was in the order.
+
 ### Webhook events
 
 The gateway makes the events it knows first (created, deleted, lost, a create that failed); nodes send it the rest in batches (`internal/node/events.go`), from a file that a restart doesn't lose. Each event becomes one row per webhook in `webhook_deliveries`, written before the request that caused it is answered, and `internal/gateway/webhook_delivery.go` sends them. Any replica can: an attempt begins with a compare-and-set on the row, and one that a dead replica left behind is taken over after 30 seconds. Only the first pending row of each webhook and sandbox is due, which keeps their order. The dialer refuses addresses that are not public after the name is resolved, and no proxy or redirect is followed.

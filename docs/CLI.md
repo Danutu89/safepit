@@ -181,6 +181,7 @@ sbogxun5daad4rcird
 | `--snapshot NAME` | — | Start from a [snapshot](#sp-snapshot), by name or id, in the place of a template (not with an [agent login](#sp-agent)) |
 | `--name N` | — | What to call it, for people: 1 to 100 characters on one line. [`sp set`](#sp-set) changes it |
 | `--timeout D` | none | Sandbox lifetime such as `30m` or `2h` (minimum `1s`). [`sp set`](#sp-set) changes it |
+| `--queue D` | off | With as many sandboxes as allowed: [wait](ADMIN-API.md#waiting-for-a-free-place) up to this long (`1m` to `24h`) for a free place instead of failing. The id is printed at once, and stderr says that it waits; [`sp ls`](#sp-ls) shows when it runs. Not with `--setup-file`, `--devcontainer` or `sp code` |
 | `-e K=V` | — | Environment variable inside the sandbox (repeatable) |
 | `--env-file PATH` | — | Read `KEY=VALUE` lines from a file (repeatable) |
 | `--secret NAMES` | — | Named [secrets](#secrets) injected by the proxy (comma-separated, repeatable) |

@@ -84,6 +84,7 @@ export type {
   ResizeOptions,
   RunCommand,
   SandboxData,
+  SandboxQueue,
   SandboxRun,
   SandboxSize,
   AgentAccount,

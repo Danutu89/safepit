@@ -5,6 +5,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base32"
@@ -86,6 +87,9 @@ type Config struct {
 	// OwnerCheck is how often the gateway looks for owners that were suspended
 	// or came back (0 = 2s).
 	OwnerCheck time.Duration
+	// QueuePoll is how often the gateway looks whether a sandbox that waits can
+	// start, besides when a place gets free on this replica.
+	QueuePoll time.Duration
 	// RateLimit is the per-API-key request rate limit in req/s (0 = off).
 	// New refuses the values CheckRateLimit does.
 	RateLimit float64
@@ -144,6 +148,8 @@ type Server struct {
 	webhookKey    string // seals their secrets
 	hooks         hookCache
 	hookKick      chan struct{} // wakes webhookLoop
+	queueKick     chan struct{} // wakes queueLoop
+	queueSeen     atomic.Bool   // somebody waited when it last looked
 	hookClient    *http.Client
 	hookLocks     keyedMutex // by webhook id
 	eventLocks    keyedMutex // by sandbox id
@@ -246,6 +252,9 @@ func New(cfg Config) (*Server, error) {
 	if cfg.OwnerCheck <= 0 {
 		cfg.OwnerCheck = ownerCheck
 	}
+	if cfg.QueuePoll <= 0 {
+		cfg.QueuePoll = queuePoll
+	}
 	if cfg.EventRetention <= 0 {
 		cfg.EventRetention = defaultEventRetention
 	}
@@ -286,6 +295,7 @@ func New(cfg Config) (*Server, error) {
 	s.runKey = derivedKey(cfg.PolicyKey, runKeyLabel)
 	s.mcpClientKey = derivedKey(s.previewSecret, mcpClientKeyLabel)
 	s.webhookKey = derivedKey(cfg.PolicyKey, webhookKeyLabel)
+	s.queueKick = make(chan struct{}, 1)
 	s.hookKick, s.hookClient = make(chan struct{}, 1), newWebhookClient(cfg.WebhooksAnywhere)
 	s.nodeTokenTTL = cfg.NodeTokenTTL
 	s.heartbeatInterval = cfg.HeartbeatInterval
@@ -322,7 +332,11 @@ func New(cfg Config) (*Server, error) {
 	s.routes()
 	go s.nodeSyncLoop()
 	if cfg.Store != nil {
-		s.wg.Add(2)
+		s.wg.Add(3)
+		go func() {
+			defer s.wg.Done()
+			s.queueLoop()
+		}()
 		go func() {
 			defer s.wg.Done()
 			s.webhookLoop()
@@ -353,7 +367,7 @@ func (s *Server) Close() {
 		if s.ha {
 			s.stopCluster()
 		} else {
-			s.wg.Wait() // webhookLoop and ownerLoop, which baseCancel ends
+			s.wg.Wait() // queueLoop, webhookLoop and ownerLoop, which baseCancel ends
 		}
 		s.nodes.closeAll()
 	})
@@ -687,7 +701,7 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	case paged:
 		list, next, err = s.sandboxPage(r.Context(), callerOf(r), page)
 	default:
-		list, err = s.listSandboxes(r.Context(), callerOf(r))
+		list, err = s.listAll(r.Context(), callerOf(r))
 		list = slices.DeleteFunc(list, func(sb store.Sandbox) bool { return !sb.HasMetadata(page.Metadata) })
 	}
 	if err != nil {
@@ -706,6 +720,17 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
 	sb, nc, err := s.loadSandbox(r)
+	if isQueued(err) && sb.ID != "" { // its node is making it
+		writeJSON(w, http.StatusOK, callerOf(r).show(sb))
+		return
+	}
+	if isQueued(err) {
+		if sb, qerr := s.findQueued(r.Context(), callerOf(r), r.PathValue("id")); qerr == nil {
+			writeJSON(w, http.StatusOK, callerOf(r).show(sb))
+			return
+		}
+		sb, nc, err = s.loadSandbox(r) // it has started in between
+	}
 	if err != nil {
 		if ae, ok := err.(*apiError); ok && sb.ID != "" && (ae.code == http.StatusServiceUnavailable || sb.State == proto.StateLost) {
 			out := callerOf(r).show(sb) // stale but useful, or lost
@@ -1016,7 +1041,19 @@ func (s *Server) servePreview(w http.ResponseWriter, r *http.Request, id string,
 		return
 	}
 	if err != nil {
+		if q, qerr := s.cfg.Store.GetQueued(r.Context(), id); qerr == nil && !q.Placed {
+			if s.previewGate(w, r, q.Sandbox, port) {
+				s.writeErr(w, r, errQueued)
+			}
+			return
+		}
 		s.writeErr(w, r, &apiError{code: http.StatusNotFound, msg: "sandbox not found"})
+		return
+	}
+	if yes, err := s.starting(r.Context(), sb); yes || err != nil {
+		if s.previewGate(w, r, sb, port) {
+			s.writeErr(w, r, cmp.Or(err, error(errQueued)))
+		}
 		return
 	}
 	if sb.State == proto.StateLost {
@@ -1202,7 +1239,15 @@ func toProto(sb store.Sandbox) proto.Sandbox {
 		AgentAccounts: accountsOf(sb),
 		IdleLimits:    idleLimits(sb),
 		Run:           runOf(sb),
+		Queue:         queueOf(sb),
 	}
+}
+
+func queueOf(sb store.Sandbox) *proto.SandboxQueue {
+	if sb.Queue == nil {
+		return nil
+	}
+	return &proto.SandboxQueue{Position: sb.Queue.Position, ExpiresAt: sb.Queue.ExpiresAt.UTC()}
 }
 
 var idEnc = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)

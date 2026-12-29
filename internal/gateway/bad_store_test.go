@@ -112,8 +112,8 @@ func (b *badStore) SetSandboxEgress(ctx context.Context, id, policy string, uses
 func (b *badStore) RevokeDesktopLinks(ctx context.Context, id string) error {
 	return cmpErr(b.hit("RevokeDesktopLinks"), func() error { return b.Memory.RevokeDesktopLinks(ctx, id) })
 }
-func (b *badStore) CreateSnapshot(ctx context.Context, sn store.Snapshot, limit int) error {
-	return cmpErr(b.hit("CreateSnapshot"), func() error { return b.Memory.CreateSnapshot(ctx, sn, limit) })
+func (b *badStore) CreateSnapshot(ctx context.Context, sn store.Snapshot, limit int, evs ...store.Event) error {
+	return cmpErr(b.hit("CreateSnapshot"), func() error { return b.Memory.CreateSnapshot(ctx, sn, limit, evs...) })
 }
 func (b *badStore) FinishSnapshot(ctx context.Context, sn store.Snapshot, evs ...func(store.Snapshot) store.Event) error {
 	return cmpErr(b.hit("FinishSnapshot"), func() error { return b.Memory.FinishSnapshot(ctx, sn, evs...) })

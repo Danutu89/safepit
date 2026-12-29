@@ -226,6 +226,13 @@ export interface CreateSandboxOptions extends MutationOptions {
   snapshot?: string;
   env?: Record<string, string>;
   timeoutSec?: number;
+  /**
+   * With as many sandboxes as allowed: wait up to so many seconds, 60 to 86400,
+   * for a free place, instead of failing. The sandbox is then `queued` and starts
+   * by itself: `get` of the client tells when, and until then nothing works on it
+   * but `kill()`. Not together with `run.stdin`.
+   */
+  queueSec?: number;
   /** For people: 1 to 100 characters on one line. It need not be unique. */
   name?: string;
   vcpus?: number;
@@ -264,6 +271,14 @@ export interface RunCommand {
    * meanwhile it is paused. Left out: it stays.
    */
   deleteAfterSec?: number;
+}
+
+/** The place of a sandbox that waits to be started, see `queueSec`. */
+export interface SandboxQueue {
+  /** 1 for the next one. */
+  position: number;
+  /** When it is deleted if it hasn't started. */
+  expiresAt: Date;
 }
 
 /** How the command that a sandbox was made for goes, or went. */
@@ -550,7 +565,7 @@ export interface SandboxData {
   nodeId: string;
   runtime: string;
   /**
-   * `creating`, `running`, `paused`, `hibernated`, `lost` (its node restarted
+   * `queued` (see `queueSec`), `creating`, `running`, `paused`, `hibernated`, `lost` (its node restarted
    * without it, or it ended by itself; every use answers 410), `error` or
    * `destroyed`. A newer server may send others.
    */
@@ -575,6 +590,8 @@ export interface SandboxData {
   agentAccounts: SandboxAccount[];
   /** The command that it was made to run, or null. */
   run: SandboxRun | null;
+  /** Its place while its state is `queued`, or else null. */
+  queue: SandboxQueue | null;
   metadata: Record<string, string>;
   /** Paused after this many seconds without a call; 0 = as its node does. */
   idlePauseSec: number;

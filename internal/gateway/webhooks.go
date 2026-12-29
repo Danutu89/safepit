@@ -448,6 +448,8 @@ func stateAfter(typ string) string {
 		return proto.StateDestroyed
 	case proto.EventSandboxLost:
 		return proto.StateLost
+	case proto.EventSandboxQueued:
+		return store.StateQueued
 	}
 	return ""
 }
