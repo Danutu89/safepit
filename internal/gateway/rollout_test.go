@@ -369,3 +369,27 @@ func TestRefreshedNeedsTheStore(t *testing.T) {
 		t.Error("no error")
 	}
 }
+
+// A copy that a restricted key made of a sandbox with another secret for the
+// same place follows the secret of the key, never the other one.
+func TestCopyFollowsTheSecretOfItsKey(t *testing.T) {
+	for _, value := range []string{"d-1", "g-1"} { // the values may even be the same
+		s, node := rolloutServer(t, store.NewMemory())
+		s.putSecret("gh", "x.org", "g-1")
+		s.putSecret("deploy", "x.org", value)
+		s.addKey("k", &proto.KeyPolicy{Egress: allow("x.org"), Secrets: []string{"gh"}}, "")
+		id := s.make("k", `{}`)
+		s.want(204, "a", "PUT", "/v1/sandboxes/"+id+"/egress", `{"allow_domains":["x.org"],"credentials":[{"secret":"deploy"}]}`)
+		fork := s.fork("k", id).ID
+		if got := node.creds(fork); got != "x.org Authorization g-1" {
+			t.Errorf("the copy has %q", got)
+		}
+		s.secretIs("deploy", "d-2")
+		s.rolled("deploy", id)
+		s.secretIs("gh", "g-2")
+		s.rolled("gh", fork)
+		if got := node.creds(fork); got != "x.org Authorization g-2" {
+			t.Errorf("after both are new, the copy has %q", got)
+		}
+	}
+}

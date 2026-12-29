@@ -361,17 +361,31 @@ func (s *Server) named(ctx context.Context, c caller, creds []proto.Credential) 
 }
 
 // renewed returns p with the values ceiling has now for the credentials that
-// both have: a secret stored again since p was made is not a wider policy.
+// both have: a secret stored again since p was made is not a wider policy. They
+// become those of ceiling, secret and all: one that kept the name of another
+// secret would get the values of that one later.
 func renewed(ceiling, p *proto.EgressPolicy) *proto.EgressPolicy {
 	q := *p
 	q.Credentials = slices.Clone(p.Credentials)
 	for i, c := range q.Credentials {
-		same := func(o proto.Credential) bool { return o.Domain == c.Domain && o.Header == c.Header }
-		if slices.ContainsFunc(ceiling.Credentials, func(o proto.Credential) bool { return same(o) && o.Value == c.Value }) {
-			continue
+		best, rank := proto.Credential{}, 0
+		for _, o := range ceiling.Credentials {
+			if o.Domain != c.Domain || o.Header != c.Header {
+				continue
+			}
+			r := 1
+			if o.Value == c.Value {
+				r++
+			}
+			if o.Secret == c.Secret {
+				r += 2
+			}
+			if r > rank {
+				best, rank = o, r
+			}
 		}
-		if j := slices.IndexFunc(ceiling.Credentials, same); j >= 0 {
-			q.Credentials[i].Value, q.Credentials[i].OnlySent = ceiling.Credentials[j].Value, ceiling.Credentials[j].OnlySent
+		if rank > 0 {
+			q.Credentials[i].Value, q.Credentials[i].OnlySent, q.Credentials[i].Secret = best.Value, best.OnlySent, best.Secret
 		}
 	}
 	return &q
