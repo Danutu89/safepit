@@ -714,6 +714,7 @@ func migrationsFor(pg bool) []migration {
 			{version: 28, sql: secretUsesSchema(pg)},
 			{version: 29, sql: agentDefaultsSchema},
 			{version: 30, sql: runsSchema(pg)},
+			{version: 31, sql: defaultSizeSchema(pg)},
 		}
 	}
 	return []migration{
@@ -747,6 +748,7 @@ func migrationsFor(pg bool) []migration {
 		{version: 28, sql: secretUsesSchema(pg)},
 		{version: 29, sql: agentDefaultsSchema},
 		{version: 30, sql: runsSchema(pg)},
+		{version: 31, sql: defaultSizeSchema(pg)},
 	}
 }
 

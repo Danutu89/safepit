@@ -376,6 +376,92 @@ func TestDefaultOfAnOwner(t *testing.T) {
 	started("a", `{}`, "base", "")
 }
 
+// The size of a default is for what a request leaves out, and never over the
+// limit of the owner.
+func TestSizeOfTheDefault(t *testing.T) {
+	s, n := ownerServer(t, store.NewMemory(), false, nil)
+	id := s.make("a", `{}`)
+	n.saved = proto.NodeSnapshot{Runtime: "local", RootOnly: true, SizeBytes: 1, VCPUs: 1, MemoryMiB: 512, DiskMiB: 6000}
+	s.want(201, "a", "POST", "/v1/sandboxes/"+id+"/snapshots", `{"name":"files","root_only":true}`)
+	n.saved.RootOnly = false
+	s.save("a", id, "memory")
+	owner := func(body string) proto.Owner {
+		t.Helper()
+		return admIn[proto.Owner](s, 200, "PATCH", "/admin/v1/owners/a", body)
+	}
+	size := func(body string, want proto.Size) {
+		t.Helper()
+		if got := s.sandbox("a", s.make("a", body)).Size; got == nil || *got != want {
+			t.Errorf("%s: %+v, want %+v", body, got, want)
+		}
+	}
+	if d := owner(`{"default":{"template":"docker","vcpus":3,"memory_mib":3000,"disk_mib":30000}}`).Default; *d != (proto.OwnerDefault{Template: "docker", VCPUs: 3, MemoryMiB: 3000, DiskMiB: 30000}) {
+		t.Errorf("%+v", d)
+	}
+	size(`{}`, proto.Size{VCPUs: 3, MemoryMiB: 3000, DiskMiB: 30000})
+	size(`{"memory_mib":700}`, proto.Size{VCPUs: 3, MemoryMiB: 700, DiskMiB: 30000})
+	size(`{"template":"base"}`, proto.Size{VCPUs: 1, MemoryMiB: 512, DiskMiB: 4096})
+	size(`{"snapshot":"files"}`, proto.Size{VCPUs: 1, MemoryMiB: 512, DiskMiB: 6000})
+	owner(`{"limits":{"max_vcpus_per_sandbox":2,"max_memory_mib_per_sandbox":2000,"max_disk_mib_per_sandbox":7000}}`)
+	size(`{}`, proto.Size{VCPUs: 2, MemoryMiB: 2000, DiskMiB: 7000})
+	s.refused(403, proto.CodeLimitExceeded, "a", "POST", "/v1/sandboxes", `{"vcpus":3}`)
+
+	owner(`{"default":{"snapshot":"files","vcpus":2,"disk_mib":6500}}`)
+	size(`{}`, proto.Size{VCPUs: 2, MemoryMiB: 512, DiskMiB: 6500})
+	owner(`{"limits":{"max_disk_mib_per_sandbox":5000}}`) // less than its files need
+	s.refused(403, proto.CodeLimitExceeded, "a", "POST", "/v1/sandboxes", `{}`)
+
+	for _, bad := range []string{`{"vcpus":2}`, `{"snapshot":"memory","vcpus":2}`, `{"snapshot":"files","disk_mib":5999}`,
+		`{"template":"base","vcpus":33}`, `{"template":"base","memory_mib":1}`, `{"template":"base","disk_mib":-1}`} {
+		s.admCode(400, "invalid_request", "PATCH", "/admin/v1/owners/a", `{"default":`+bad+`}`)
+	}
+	owner(`{"limits":{},"default":{"snapshot":"memory"}}`)
+	size(`{}`, proto.Size{VCPUs: 1, MemoryMiB: 512, DiskMiB: 6000})
+}
+
+func TestSizeOfAnImport(t *testing.T) {
+	s, n := ownerServer(t, store.NewMemory(), false, nil)
+	n.saved = proto.NodeSnapshot{Runtime: "local", RootOnly: true, SizeBytes: 1, VCPUs: 1, MemoryMiB: 512, DiskMiB: 1500}
+	admIn[proto.Owner](s, 200, "PATCH", "/admin/v1/owners/a", `{"limits":{"max_vcpus_per_sandbox":4,"max_disk_mib_per_sandbox":9000}}`)
+	const path = "/v1/snapshots/import"
+	done := func(body, name string) proto.Snapshot {
+		t.Helper()
+		sn := decode[proto.Snapshot](t, s.want(202, "a", "POST", path, body))
+		if !sn.RootOnly || sn.State != proto.SnapshotCreating {
+			t.Errorf("at first: %+v", sn)
+		}
+		until(t, "imported", func() bool {
+			sn = decode[proto.Snapshot](t, s.want(200, "a", "GET", "/v1/snapshots/"+name, ""))
+			return sn.State != proto.SnapshotCreating
+		})
+		return sn
+	}
+	size := func(body string, want proto.Size) {
+		t.Helper()
+		if got := s.sandbox("a", s.make("a", body)).Size; got == nil || *got != want {
+			t.Errorf("%s: %+v, want %+v", body, got, want)
+		}
+	}
+	sn := done(`{"image":"alpine","name":"i","vcpus":3,"memory_mib":2048,"disk_mib":2000}`, "i")
+	if sn.State != proto.SnapshotReady || sn.VCPUs != 3 || sn.MemoryMiB != 2048 || sn.DiskMiB != 2000 {
+		t.Errorf("%+v", sn)
+	}
+	size(`{"snapshot":"i"}`, proto.Size{VCPUs: 3, MemoryMiB: 2048, DiskMiB: 2000})
+	size(`{"snapshot":"i","vcpus":1,"disk_mib":1500}`, proto.Size{VCPUs: 1, MemoryMiB: 2048, DiskMiB: 1500})
+	s.refused(400, "invalid_request", "a", "POST", "/v1/sandboxes", `{"snapshot":"i","disk_mib":1499}`)
+	done(`{"image":"alpine","name":"plain"}`, "plain")
+	size(`{"snapshot":"plain"}`, proto.Size{VCPUs: 1, MemoryMiB: 512, DiskMiB: 4096}) // as before
+	if sn := done(`{"image":"alpine","name":"small","disk_mib":1000}`, "small"); sn.State != proto.SnapshotError || !strings.Contains(sn.Error, "1500") {
+		t.Errorf("%+v", sn)
+	}
+	for _, over := range []string{`"vcpus":5`, `"disk_mib":9001`} {
+		s.refused(403, proto.CodeLimitExceeded, "a", "POST", path, `{"image":"alpine","name":"x",`+over+`}`)
+	}
+	for _, bad := range []string{`"vcpus":-1`, `"vcpus":33`, `"memory_mib":127`, `"disk_mib":127`} {
+		s.refused(400, "invalid_request", "a", "POST", path, `{"image":"alpine","name":"x",`+bad+`}`)
+	}
+}
+
 // What a sandbox was made with is for those who see all of the owner's.
 func TestSandboxSaysWhatItWasMadeWith(t *testing.T) {
 	s, n := ownerServer(t, store.NewMemory(), true, nil)

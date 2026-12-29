@@ -140,17 +140,20 @@ func TestSnapshotEvents(t *testing.T) {
 	s.want(429, "a", "POST", "/v1/sandboxes/"+id+"/snapshots", `{"name":"three"}`)
 
 	p := s.events("after=" + from)
-	if types(p) != "snapshot.ready snapshot.ready snapshot.failed" {
+	if types(p) != "snapshot.created snapshot.ready snapshot.created snapshot.ready snapshot.created snapshot.failed" {
 		t.Fatal(types(p))
 	}
-	if sn := p.Events[0].Data.Snapshot; sn == nil || sn.ID != ready.ID || sn.State != "ready" || sn.SizeBytes != 5<<20 || p.Events[0].Data.SandboxID != "" {
+	if sn := p.Events[0].Data.Snapshot; sn == nil || sn.ID != ready.ID || sn.State != "creating" || sn.CreatedAt.IsZero() {
 		t.Errorf("%+v", p.Events[0])
 	}
-	if sn := p.Events[2].Data.Snapshot; sn == nil || sn.State != "error" || sn.Error == "" {
-		t.Errorf("%+v", p.Events[2])
+	if sn := p.Events[1].Data.Snapshot; sn == nil || sn.ID != ready.ID || sn.State != "ready" || sn.SizeBytes != 5<<20 || p.Events[1].Data.SandboxID != "" {
+		t.Errorf("%+v", p.Events[1])
+	}
+	if sn := p.Events[5].Data.Snapshot; sn == nil || sn.State != "error" || sn.Error == "" {
+		t.Errorf("%+v", p.Events[5])
 	}
 	told := map[string]string{} // each in its own order
-	for _, g := range all.wait(t, 3) {
+	for _, g := range all.wait(t, 6) {
 		told[g.id] = g.event.Type + " " + g.event.Data.Snapshot.ID
 	}
 	for _, ev := range p.Events {
@@ -159,8 +162,30 @@ func TestSnapshotEvents(t *testing.T) {
 		}
 	}
 	// A restricted key hears of the snapshots it made.
-	if got := limited.wait(t, 1); len(got) != 1 || got[0].id != p.Events[1].ID || got[0].event.Data.Snapshot.Name != "two" {
+	if got := limited.wait(t, 1); len(got) != 1 || got[0].id != p.Events[3].ID || got[0].event.Data.Snapshot.Name != "two" {
 		t.Errorf("%+v", got)
+	}
+
+	// Every one that began ends: also the failed one that makes room for another
+	// of its name.
+	from = p.Cursor
+	s.want(204, "a", "DELETE", "/v1/snapshots/one", "")
+	s.want(404, "a", "DELETE", "/v1/snapshots/one", "")
+	s.save("a", id, "three")
+	p = s.events("after=" + from)
+	if types(p) != "snapshot.deleted snapshot.deleted snapshot.created snapshot.ready" {
+		t.Fatal(types(p))
+	}
+	if sn := p.Events[0].Data.Snapshot; sn == nil || sn.ID != ready.ID || sn.Name != "one" {
+		t.Errorf("%+v", p.Events[0])
+	}
+	all.wait(t, 10)
+
+	// One that its node can't make leaves nothing behind.
+	s.nodes.put(newNodeConn("n1", "tok", "http://127.0.0.1:1"))
+	s.want(502, "a", "POST", "/v1/sandboxes/"+id+"/snapshots", `{"name":"four"}`)
+	if p = s.events("after=" + p.Cursor); types(p) != "snapshot.created snapshot.failed snapshot.deleted" {
+		t.Fatal(types(p))
 	}
 }
 

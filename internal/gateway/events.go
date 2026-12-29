@@ -93,21 +93,26 @@ func streamed(owner string, ne proto.NodeEvent, data proto.AdminEventData) store
 	return store.Event{ID: ne.ID, Type: ne.Type, OwnerID: owner, SandboxID: data.SandboxID, State: data.State, At: ne.At, Data: string(b)}
 }
 
-// snapshotDone is the event of a snapshot that is ready or failed. Its make
-// goes with the store's write, and its tell after that.
-type snapshotDone struct {
+// snapshotEvent is an event of a snapshot. Its make goes with the store's write,
+// and its tell after that.
+type snapshotEvent struct {
 	s     *Server
+	typ   string // "": ready or failed, as the snapshot is
 	ne    proto.NodeEvent
 	wrote store.Snapshot
 }
 
-func (s *Server) snapshotDone(ctx context.Context) *snapshotDone {
-	return &snapshotDone{s: s, ne: newEvent(ctx, "", "")}
+func (s *Server) snapshotEvent(ctx context.Context, typ string) *snapshotEvent {
+	return &snapshotEvent{s: s, typ: typ, ne: newEvent(ctx, "", "")}
 }
 
-func (d *snapshotDone) make(sn store.Snapshot) store.Event {
-	d.ne.Type = proto.EventSnapshotReady
-	if sn.State != proto.SnapshotReady {
+func (d *snapshotEvent) make(sn store.Snapshot) store.Event {
+	switch {
+	case d.typ != "":
+		d.ne.Type = d.typ
+	case sn.State == proto.SnapshotReady:
+		d.ne.Type = proto.EventSnapshotReady
+	default:
 		d.ne.Type = proto.EventSnapshotFailed
 	}
 	d.wrote = sn
@@ -120,7 +125,7 @@ func snapshotData(sn store.Snapshot) proto.EventData {
 }
 
 // tell tells the webhooks what was written.
-func (d *snapshotDone) tell(ctx context.Context) {
+func (d *snapshotEvent) tell(ctx context.Context) {
 	sn := d.wrote
 	d.s.toHooks(ctx, proto.Event{ID: d.ne.ID, Type: d.ne.Type, Timestamp: d.ne.At, Data: snapshotData(sn)}, sn.OwnerID, sn.APIKeyID, "snapshot/"+sn.ID)
 }

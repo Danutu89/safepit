@@ -75,7 +75,7 @@ func cmdOwnerList(args []string) error {
 				suspended = sus.Since.UTC().Format(time.RFC3339) + ": " + sus.Reason
 			}
 			fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\t%s\n", sanitizeCell(o.ID), u.Sandboxes, mebibytes(u.SnapshotBytes+u.AsleepBytes),
-				ownerLimits(o.Limits), sanitizeCell(cmp.Or(o.DefaultTemplate, o.DefaultSnapshot, "-")), sanitizeCell(suspended))
+				ownerLimits(o.Limits), sanitizeCell(ownerDefaultText(o)), sanitizeCell(suspended))
 		}
 		if len(list) < p.Limit {
 			return tw.Flush()
@@ -128,6 +128,38 @@ func ownerLimits(l store.OwnerLimits) string {
 	return cmp.Or(strings.Join(out, " "), "-")
 }
 
+// defaultSizeFlags adds the size of the default to fs.
+func defaultSizeFlags(fs *flag.FlagSet, d *proto.OwnerDefault) {
+	fs.Func("default-vcpus", "virtual CPUs of a sandbox that starts from the default and asks for no size", func(s string) (err error) {
+		if d.VCPUs, err = strconv.Atoi(s); err != nil || d.VCPUs < 1 {
+			return errors.New("want a number, at least 1")
+		}
+		return nil
+	})
+	for name, f := range map[string]struct {
+		what string
+		to   *int
+	}{"default-memory": {"its memory", &d.MemoryMiB}, "default-disk": {"its disk", &d.DiskMiB}} {
+		fs.Func(name, f.what+", in MiB or like 8G", func(s string) (err error) {
+			*f.to, err = parseMiB(s)
+			return err
+		})
+	}
+}
+
+func ownerDefaultText(o store.Owner) string {
+	text := cmp.Or(o.DefaultTemplate, o.DefaultSnapshot, "-")
+	for _, p := range []struct {
+		n    int
+		unit string
+	}{{o.DefaultSize.VCPUs, " vCPUs"}, {o.DefaultSize.MemoryMiB, " MiB memory"}, {o.DefaultSize.DiskMiB, " MiB disk"}} {
+		if p.n != 0 {
+			text += ", " + strconv.Itoa(p.n) + p.unit
+		}
+	}
+	return text
+}
+
 func cmdOwnerSet(args []string) error {
 	fs, open := ownerStore("set")
 	changes := map[string]*int{}
@@ -151,18 +183,23 @@ func cmdOwnerSet(args []string) error {
 	}
 	template := fs.String("default", "", "template that sandboxes start from when a create names none; empty = that of the server")
 	snapshot := fs.String("default-snapshot", "", "or a snapshot of the owner, by name or id")
+	var size proto.OwnerDefault
+	defaultSizeFlags(fs, &size)
 	id, err := parseOneArg(fs, args)
 	if err != nil {
 		return err
 	}
 	var req proto.UpdateOwnerRequest
+	named := false // or only another size for what is the default already
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "default" || f.Name == "default-snapshot" {
-			req.Default = &proto.OwnerDefault{Template: *template, Snapshot: *snapshot}
-		}
+		named = named || f.Name == "default" || f.Name == "default-snapshot"
 	})
+	if named || size != (proto.OwnerDefault{}) {
+		size.Template, size.Snapshot = *template, *snapshot
+		req.Default = &size
+	}
 	if id == "" || len(changes) == 0 && req.Default == nil {
-		return errors.New("usage: sp owner set <owner> [--max-sandboxes N] [--max-vcpus N] [--max-memory SIZE] [--max-disk SIZE] [--max-storage SIZE] [--default T | --default-snapshot S] [--data-dir …] [--store …]")
+		return errors.New("usage: sp owner set <owner> [--max-sandboxes N] [--max-vcpus N] [--max-memory SIZE] [--max-disk SIZE] [--max-storage SIZE] [--default T | --default-snapshot S] [--default-vcpus N] [--default-memory SIZE] [--default-disk SIZE] [--data-dir …] [--store …]")
 	}
 	st, err := open()
 	if err != nil {
@@ -184,11 +221,21 @@ func cmdOwnerSet(args []string) error {
 		l := proto.OwnerLimits(o.Limits)
 		req.Limits = &l
 	}
+	if req.Default != nil && !named {
+		o, err := st.GetOwner(ctx, id)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		size.Template, size.Snapshot = o.DefaultTemplate, o.DefaultSnapshot
+		size.VCPUs = cmp.Or(size.VCPUs, o.DefaultSize.VCPUs)
+		size.MemoryMiB = cmp.Or(size.MemoryMiB, o.DefaultSize.MemoryMiB)
+		size.DiskMiB = cmp.Or(size.DiskMiB, o.DefaultSize.DiskMiB)
+	}
 	o, err := gateway.ChangeOwner(ctx, st, id, req)
 	if err != nil {
 		return fmt.Errorf("owner set: %w", err)
 	}
-	fmt.Fprintf(cliOut, "owner: %s\nlimits: %s\ndefault: %s\n", sanitizeCell(o.ID), ownerLimits(o.Limits), sanitizeCell(cmp.Or(o.DefaultTemplate, o.DefaultSnapshot, "-")))
+	fmt.Fprintf(cliOut, "owner: %s\nlimits: %s\ndefault: %s\n", sanitizeCell(o.ID), ownerLimits(o.Limits), sanitizeCell(ownerDefaultText(o)))
 	return nil
 }
 

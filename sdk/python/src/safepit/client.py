@@ -1279,6 +1279,20 @@ class AsyncClient:
         return KeyInfo.from_json(await self._request_json_async("GET", "/v1/me", timeout=timeout))
 
 
+def _import_body(
+    image: str,
+    name: str,
+    template: Optional[str],
+    vcpus: Optional[int],
+    memory_mib: Optional[int],
+    disk_mib: Optional[int],
+) -> dict[str, object]:
+    body: dict[str, object] = {"image": image, "name": name}
+    given = {"template": template, "vcpus": vcpus, "memory_mib": memory_mib, "disk_mib": disk_mib}
+    body.update({k: v for k, v in given.items() if v is not None})
+    return body
+
+
 class Snapshots:
     """The named snapshots of the owner of the API key, for a Client."""
 
@@ -1308,16 +1322,24 @@ class Snapshots:
         return [FileEntry.from_json(item) for item in cast(List[object], payload)]
 
     def import_image(
-        self, image: str, *, name: str, template: Optional[str] = None, timeout: Optional[float] = None
+        self,
+        image: str,
+        *,
+        name: str,
+        template: Optional[str] = None,
+        vcpus: Optional[int] = None,
+        memory_mib: Optional[int] = None,
+        disk_mib: Optional[int] = None,
+        timeout: Optional[float] = None,
     ) -> SnapshotInfo:
         """Start to make a snapshot out of a public Docker or OCI image.
 
         It returns while the snapshot is "creating"; wait_ready waits for the
-        end. template is the one whose guest agent goes in the snapshot.
+        end. template is the one whose guest agent goes in the snapshot. The
+        size is that of the sandboxes made of it that ask for none; the files
+        have to fit in disk_mib.
         """
-        body = {"image": image, "name": name}
-        if template is not None:
-            body["template"] = template
+        body = _import_body(image, name, template, vcpus, memory_mib, disk_mib)
         payload = self._client._request_json_sync(
             "POST", "/v1/snapshots/import", json_body=body, timeout=timeout
         )
@@ -1369,16 +1391,24 @@ class AsyncSnapshots:
         return [FileEntry.from_json(item) for item in cast(List[object], payload)]
 
     async def import_image(
-        self, image: str, *, name: str, template: Optional[str] = None, timeout: Optional[float] = None
+        self,
+        image: str,
+        *,
+        name: str,
+        template: Optional[str] = None,
+        vcpus: Optional[int] = None,
+        memory_mib: Optional[int] = None,
+        disk_mib: Optional[int] = None,
+        timeout: Optional[float] = None,
     ) -> SnapshotInfo:
         """Start to make a snapshot out of a public Docker or OCI image.
 
         It returns while the snapshot is "creating"; wait_ready waits for the
-        end. template is the one whose guest agent goes in the snapshot.
+        end. template is the one whose guest agent goes in the snapshot. The
+        size is that of the sandboxes made of it that ask for none; the files
+        have to fit in disk_mib.
         """
-        body = {"image": image, "name": name}
-        if template is not None:
-            body["template"] = template
+        body = _import_body(image, name, template, vcpus, memory_mib, disk_mib)
         payload = await self._client._request_json_async(
             "POST", "/v1/snapshots/import", json_body=body, timeout=timeout
         )

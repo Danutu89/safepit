@@ -408,6 +408,7 @@ python = client.create(snapshot="python")
 
 - `fork` returns one sandbox and `forkMany` / `fork_many` a list of 1 to 10. Every fork has the ID of its source in the metadata, under `fork_of`.
 - `elsewhere: "allow"` / `elsewhere="allow"` lets the copies that don't fit on the node of the source start on other nodes with the same snapshot store.
+- `importImage` / `import_image` takes `vcpus`, `memoryMiB` / `memory_mib` and `diskMiB` / `disk_mib`: the size of the sandboxes made of it that ask for none.
 - `waitReady` / `wait_ready` raises `SafepitError` with the reason when the image could not be imported. It has no time limit of its own: pass a `signal` in TypeScript, or `timeout` in Python.
 - `create` with a snapshot first asks for that snapshot, so that a server from before snapshots answers `404` in the place of an empty sandbox.
 

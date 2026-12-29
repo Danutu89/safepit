@@ -50,6 +50,11 @@ type ImportSnapshotRequest struct {
 	// Template gives the guest-agent, and counts as the template of the
 	// sandboxes made of the snapshot. Empty = the default one.
 	Template string `json:"template,omitempty"`
+	// The size of the sandboxes made of it that ask for none. The files have to
+	// fit in DiskMiB.
+	VCPUs     int `json:"vcpus,omitempty"`
+	MemoryMiB int `json:"memory_mib,omitempty"`
+	DiskMiB   int `json:"disk_mib,omitempty"`
 }
 
 // RestoreRequest is the body of POST /v1/sandboxes/{id}/restore.
@@ -79,7 +84,7 @@ type NodeSaveRequest struct {
 type NodeImportRequest struct {
 	Image    string `json:"image"`
 	Template string `json:"template,omitempty"`
-	DiskMiB  int    `json:"disk_mib,omitempty"` // the most that its files may take
+	DiskMiB  int    `json:"disk_mib,omitempty"` // the disk that its files have to fit in
 }
 
 // NodeSnapshot is a node's view of a named snapshot that it wrote.

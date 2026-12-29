@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"slices"
@@ -60,6 +61,32 @@ func ownerErr(err error) error {
 		return out
 	}
 	return err
+}
+
+// checkSize refuses a size that no sandbox can have; nil is not said.
+func checkSize(vcpus, memoryMiB, diskMiB *int) error {
+	for _, f := range []struct {
+		name     string
+		given    *int
+		min, max int
+	}{
+		{"vcpus", vcpus, 1, proto.MaxVCPUs},
+		{"memory_mib", memoryMiB, proto.MinMemoryMiB, proto.MaxMemoryMiB},
+		{"disk_mib", diskMiB, proto.MinDiskMiB, proto.MaxDiskMiB},
+	} {
+		if f.given != nil && (*f.given < f.min || *f.given > f.max) {
+			return &apiError{code: http.StatusBadRequest, msg: fmt.Sprintf("%s must be from %d to %d", f.name, f.min, f.max)}
+		}
+	}
+	return nil
+}
+
+// given is v for checkSize, where 0 is not said.
+func given(v int) *int {
+	if v == 0 {
+		return nil
+	}
+	return &v
 }
 
 // orLimit is the size v that a request left out, or the limit if that is less.
@@ -122,8 +149,8 @@ func (s *Server) noteSize(ctx context.Context, sb *store.Sandbox, size *proto.Si
 	}
 }
 
-// defaults fills in what a sandbox starts from when req doesn't say. The
-// snapshot is returned: a key may use it without seeing it.
+// defaults fills in what a sandbox starts from when req doesn't say, and its
+// size. The snapshot is returned: a key may use it without seeing it.
 func (s *Server) defaults(ctx context.Context, c caller, req *proto.CreateSandboxRequest) (*store.Snapshot, error) {
 	if req.Template != "" || req.Snapshot != "" || c.own == nil {
 		return nil, nil
@@ -132,7 +159,11 @@ func (s *Server) defaults(ctx context.Context, c caller, req *proto.CreateSandbo
 		return &apiError{code: http.StatusConflict, kind: proto.CodeDefaultMissing,
 			msg: "the default " + what + " of this owner, " + id + ", can't be used any more: name a template or a snapshot"}
 	}
+	size, l := c.own.DefaultSize, c.limits()
+	req.VCPUs = cmp.Or(req.VCPUs, orLimit(size.VCPUs, l.MaxVCPUsPerSandbox))
+	req.MemoryMiB = cmp.Or(req.MemoryMiB, orLimit(size.MemoryMiB, l.MaxMemoryMiBPerSandbox))
 	if id := c.own.DefaultTemplate; id != "" {
+		req.DiskMiB = cmp.Or(req.DiskMiB, orLimit(size.DiskMiB, l.MaxDiskMiBPerSandbox))
 		if _, err := s.cfg.Store.GetTemplate(ctx, id); errors.Is(err, store.ErrNotFound) {
 			return nil, gone("template", id)
 		} else if err != nil {
@@ -148,7 +179,17 @@ func (s *Server) defaults(ctx context.Context, c caller, req *proto.CreateSandbo
 	if errors.Is(err, store.ErrNotFound) || err == nil && (sn.ID != id || sn.State != proto.SnapshotReady) {
 		return nil, gone("snapshot", id)
 	}
-	return &sn, err
+	if err != nil {
+		return nil, err
+	}
+	if size.DiskMiB != 0 && req.DiskMiB == 0 {
+		cfg, err := snapshotSettings(sn)
+		if err != nil {
+			return nil, err
+		}
+		req.DiskMiB = max(orLimit(size.DiskMiB, l.MaxDiskMiBPerSandbox), cfg.leastDisk(sn))
+	}
+	return &sn, nil
 }
 
 // ---- answers ----
@@ -157,7 +198,8 @@ func protoDefault(o store.Owner) *proto.OwnerDefault {
 	if o.DefaultTemplate == "" && o.DefaultSnapshot == "" {
 		return nil
 	}
-	return &proto.OwnerDefault{Template: o.DefaultTemplate, Snapshot: o.DefaultSnapshot}
+	return &proto.OwnerDefault{Template: o.DefaultTemplate, Snapshot: o.DefaultSnapshot,
+		VCPUs: o.DefaultSize.VCPUs, MemoryMiB: o.DefaultSize.MemoryMiB, DiskMiB: o.DefaultSize.DiskMiB}
 }
 
 func (s *Server) inUse(ctx context.Context, owner string) (*proto.OwnerInUse, error) {
@@ -315,14 +357,21 @@ func ownerDefault(ctx context.Context, st store.Store, owner string, d proto.Own
 	if !storableText(d.Template, d.Snapshot) {
 		return nil, badBody("default: not a name")
 	}
+	size := store.Size{VCPUs: d.VCPUs, MemoryMiB: d.MemoryMiB, DiskMiB: d.DiskMiB}
+	if err := checkSize(given(d.VCPUs), given(d.MemoryMiB), given(d.DiskMiB)); err != nil {
+		return nil, badBody("default: %s", err)
+	}
 	if d.Template != "" {
 		_, err := st.GetTemplate(ctx, d.Template)
 		if errors.Is(err, store.ErrNotFound) {
 			err = badBody("default: unknown template %q", d.Template)
 		}
-		return &store.OwnerDefault{Template: d.Template}, err
+		return &store.OwnerDefault{Template: d.Template, Size: size}, err
 	}
 	if d.Snapshot == "" {
+		if size != (store.Size{}) {
+			return nil, badBody("default: a size needs a template or a snapshot")
+		}
 		return &store.OwnerDefault{}, nil
 	}
 	sn, err := st.GetSnapshot(ctx, owner, d.Snapshot)
@@ -333,8 +382,15 @@ func ownerDefault(ctx context.Context, st store.Store, owner string, d proto.Own
 		return nil, err
 	case sn.State != proto.SnapshotReady:
 		return nil, notReady(sn.Name)
+	case !sn.RootOnly && size != (store.Size{}):
+		return nil, badBody("default: the snapshot %s has the memory of a running sandbox, and so its size: leave vcpus, memory_mib and disk_mib out, or save one with root_only", sn.Name)
 	}
-	return &store.OwnerDefault{Snapshot: sn.ID}, nil
+	if cfg, err := snapshotSettings(sn); err != nil {
+		return nil, err
+	} else if least := cfg.leastDisk(sn); size.DiskMiB != 0 && size.DiskMiB < least {
+		return nil, badBody("default: disk_mib: the snapshot %s needs %d", sn.Name, least)
+	}
+	return &store.OwnerDefault{Snapshot: sn.ID, Size: size}, nil
 }
 
 func notReady(snapshot string) error {

@@ -168,6 +168,13 @@ func (f *Firecracker) SaveTree(ctx context.Context, dir string, spec Spec, store
 	// Room for the tables of the file system and for a little more: a sandbox
 	// that asks for more has it grown when it boots.
 	size := max(used+used/4+int64(files)*512+(64<<20), 1<<30) >> 20 << 20
+	least := int64(spec.DiskMiB) << 20
+	tight := least > 0 && least < size
+	if tight {
+		if size = least; used >= size {
+			return nil, ErrDiskTooSmall
+		}
+	}
 	img, err := os.CreateTemp(filepath.Dir(dir), "rootfs-*.ext4")
 	if err != nil {
 		return nil, err
@@ -183,7 +190,11 @@ func (f *Firecracker) SaveTree(ctx context.Context, dir string, spec Spec, store
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("runtime/firecracker: mkfs.ext4: %w: %s", err, strings.TrimSpace(out.String()))
+		err = fmt.Errorf("runtime/firecracker: mkfs.ext4: %w: %s", err, strings.TrimSpace(out.String()))
+		if tight && ctx.Err() == nil {
+			err = fmt.Errorf("%w: %w", ErrDiskTooSmall, err)
+		}
+		return nil, err
 	}
 	m := &snapshot.Manifest{Runtime: f.Name(), Template: templateName(spec), CreatedAt: time.Now().UTC(), DiskMiB: int(size >> 20),
 		RootOnly: true, NoTemplate: true}
@@ -220,6 +231,9 @@ func (f *Firecracker) withAgent(spec Spec, use func(io.Reader) error) error {
 
 // ErrNoMkfs is a node that can't make the disk of an image.
 var ErrNoMkfs = errors.New("mkfs.ext4 is not installed on the node (package e2fsprogs)")
+
+// ErrDiskTooSmall is an image whose files don't fit in Spec.DiskMiB.
+var ErrDiskTooSmall = errors.New("the files don't fit in a disk of that size")
 
 // treeSize is the disk that the files under dir take, and their number.
 func treeSize(dir string) (bytes int64, files int, err error) {

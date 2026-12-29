@@ -417,6 +417,25 @@ func TestFirecrackerSaveTree(t *testing.T) {
 	if _, err := f.SnapshotFiles(t.Context(), d, m, "/none", 100); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("a directory that is not there: %v", err)
 	}
+	// A disk of a given size: the file system is made smaller to fit, if it can be.
+	if m, err := f.SaveTree(t.Context(), dir, Spec{DiskMiB: 200}, d, "snapshots/small/"); err != nil || m.DiskMiB != 200 {
+		t.Errorf("on 200 MiB: %+v, %v", m, err)
+	}
+	if m, err := f.SaveTree(t.Context(), dir, Spec{DiskMiB: 5000}, d, "snapshots/big/"); err != nil || m.DiskMiB != 1024 {
+		t.Errorf("on 5000 MiB: %+v, %v", m, err)
+	}
+	big := make([]byte, 126<<20) // fits by itself, but not with the tables
+	for i := range big {
+		big[i] = byte(i*i>>7 + 1)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "big"), big, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, mib := range []int{128, 100} {
+		if _, err := f.SaveTree(t.Context(), dir, Spec{DiskMiB: mib}, d, "snapshots/none/"); !errors.Is(err, ErrDiskTooSmall) {
+			t.Errorf("126 MiB of files on %d MiB: %v", mib, err)
+		}
+	}
 	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(dir), "rootfs-*")); len(left) != 0 {
 		t.Errorf("left: %v", left)
 	}

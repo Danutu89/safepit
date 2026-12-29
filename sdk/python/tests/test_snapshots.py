@@ -171,6 +171,10 @@ def test_import_and_wait(api: Call, fake_server: FakeHTTPServer) -> None:
     assert (req.method, req.path) == ("POST", "/v1/snapshots/import")
     assert sent(req) == {"image": "alpine:3", "name": "alpine", "template": "base"}
 
+    api(lambda c: c.snapshots.import_image("alpine:3", name="sized", vcpus=2, memory_mib=1024, disk_mib=6144))
+    size = {"vcpus": 2, "memory_mib": 1024, "disk_mib": 6144}
+    assert sent(fake_server.requests[-1]) == {"image": "alpine:3", "name": "sized", **size}
+
     fake_server.reset(lambda req: answer(creating if len(fake_server.requests) < 3 else snapshot_json()))
     assert api(lambda client: client.snapshots.wait_ready("alpine", poll_interval=0.001)).state == "ready"
     assert len(fake_server.requests) == 3

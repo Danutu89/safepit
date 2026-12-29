@@ -1,8 +1,10 @@
 package node
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -36,11 +38,8 @@ func (n *Node) ImportSnapshot(ctx context.Context, id string, req proto.NodeImpo
 	if err != nil {
 		return nil, publicError(err.Error())
 	}
-	limit := req.DiskMiB
-	if limit == 0 {
-		limit = proto.DefaultDiskMiB
-	}
-	if limit < 0 || limit > 1<<20 {
+	limit := cmp.Or(req.DiskMiB, proto.DefaultDiskMiB)
+	if limit < 0 || limit > proto.MaxDiskMiB {
 		return nil, errImageSize
 	}
 	select {
@@ -83,10 +82,13 @@ func (n *Node) ImportSnapshot(ctx context.Context, id string, req proto.NodeImpo
 	if err != nil {
 		return nil, importError(err)
 	}
-	spec := runtime.Spec{ID: id, Template: req.Template}
+	spec := runtime.Spec{ID: id, Template: req.Template, DiskMiB: req.DiskMiB}
 	m, err := s.SaveTree(ctx, root, spec, n.cfg.Snapshots, prefix)
 	if err != nil {
 		n.cleanupPrefix(n.cfg.Snapshots, prefix)
+		if errors.Is(err, runtime.ErrDiskTooSmall) {
+			err = publicError(fmt.Sprintf("disk_mib: the files of the image don't fit in %d MiB", req.DiskMiB))
+		}
 		return nil, importError(err)
 	}
 	res, err := n.saved(ctx, m, spec, prefix)

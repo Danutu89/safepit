@@ -81,14 +81,19 @@ func testOwners(t *testing.T, st store.Store) {
 		_, err = st.SetOwner(ctx, "Bkey", store.OwnerChange{Default: &store.OwnerDefault{Snapshot: id}})
 		wantConflict(t, err)
 	}
-	o, err = st.SetOwner(ctx, "Bkey", store.OwnerChange{Default: &store.OwnerDefault{Snapshot: "good"}})
+	o, err = st.SetOwner(ctx, "Bkey", store.OwnerChange{Default: &store.OwnerDefault{Snapshot: "good", Size: store.Size{VCPUs: 2, MemoryMiB: 1024, DiskMiB: 8192}}})
 	must(t, err)
 	if o.DefaultSnapshot != "good" || o.DefaultTemplate != "" {
 		t.Fatalf("%+v", o)
 	}
+	k, err = st.LookupAPIKey(ctx, "h1")
+	must(t, err)
+	if k.Owner.DefaultSize != (store.Size{VCPUs: 2, MemoryMiB: 1024, DiskMiB: 8192}) || k.Owner.DefaultSize != o.DefaultSize {
+		t.Fatalf("the size of the default: %+v and %+v", k.Owner.DefaultSize, o.DefaultSize)
+	}
 	o, err = st.SetOwner(ctx, "Bkey", store.OwnerChange{Default: &store.OwnerDefault{}})
 	must(t, err)
-	if o.DefaultSnapshot != "" {
+	if o.DefaultSnapshot != "" || o.DefaultSize != (store.Size{}) {
 		t.Fatalf("%+v", o)
 	}
 

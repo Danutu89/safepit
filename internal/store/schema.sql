@@ -208,6 +208,9 @@ CREATE TABLE IF NOT EXISTS owners (
     limits           TEXT        NOT NULL DEFAULT '{}', -- JSON
     default_template TEXT        NOT NULL DEFAULT '',
     default_snapshot TEXT        NOT NULL DEFAULT '',
+    default_vcpus      INTEGER   NOT NULL DEFAULT 0, -- 0: not said
+    default_memory_mib INTEGER   NOT NULL DEFAULT 0,
+    default_disk_mib   INTEGER   NOT NULL DEFAULT 0,
     suspended_reason TEXT        NOT NULL DEFAULT '',
     suspended_at     TIMESTAMPTZ,
     created_at       TIMESTAMPTZ NOT NULL,

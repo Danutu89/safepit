@@ -25,10 +25,15 @@ type OwnerLimits struct {
 	MaxStorageMiB          *int `json:"max_storage_mib,omitempty" doc:"Snapshots and hibernated sandboxes together, as stored. Left out or -1: no limit. 0: no snapshots"`
 }
 
-// OwnerDefault is one of the two.
+// OwnerDefault is a template or a snapshot, and maybe a size.
 type OwnerDefault struct {
 	Template string `json:"template,omitempty" doc:"Id of a template. Not together with snapshot"`
 	Snapshot string `json:"snapshot,omitempty" doc:"Id or name of a ready snapshot of this owner. Answers have the id"`
+	// The size of a sandbox whose request names neither a template nor a
+	// snapshot, for what it leaves out.
+	VCPUs     int `json:"vcpus,omitempty" doc:"With a template or a snapshot without memory. Left out: that of the template or the snapshot"`
+	MemoryMiB int `json:"memory_mib,omitempty" doc:"As vcpus"`
+	DiskMiB   int `json:"disk_mib,omitempty" doc:"As vcpus. Not less than the files of the snapshot need"`
 }
 
 // OwnerInUse is what counts towards the limits.

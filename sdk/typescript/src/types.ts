@@ -353,6 +353,11 @@ export interface ImportSnapshotOptions extends RequestOptions {
   name: string;
   /** The template whose guest agent goes in it; by default the server's default one. */
   template?: string;
+  /** This and the next two: the size of the sandboxes made of it that ask for none. */
+  vcpus?: number;
+  memoryMiB?: number;
+  /** The files of the image have to fit in it. */
+  diskMiB?: number;
 }
 
 /** A sandbox or an image, kept under a name. */
@@ -743,7 +748,7 @@ export interface WebhookEvent {
     metadata: Record<string, string>;
     /** Of a `webhook.test`. */
     webhookId: string;
-    /** Of `snapshot.ready` and `snapshot.failed`, else null. */
+    /** Of the events `snapshot.*`, else null. */
     snapshot: Snapshot | null;
     /** Of `sandbox.exited`: how the command ended, else null. */
     run: SandboxRun | null;

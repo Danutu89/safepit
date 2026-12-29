@@ -515,6 +515,9 @@ var fieldDocs = map[string]object{
 	"ImportSnapshotRequest.image":      about("What docker pull takes. Only public images"),
 	"ImportSnapshotRequest.name":       about("1 to 63 lower case letters, digits, '.', '_' or '-'"),
 	"ImportSnapshotRequest.template":   about("Whose guest-agent is added. Default: base"),
+	"ImportSnapshotRequest.vcpus":      about("Of the sandboxes made of it that ask for no size", "minimum", 1, "maximum", proto.MaxVCPUs),
+	"ImportSnapshotRequest.memory_mib": about("As vcpus", "minimum", proto.MinMemoryMiB, "maximum", proto.MaxMemoryMiB),
+	"ImportSnapshotRequest.disk_mib":   about("As vcpus. The files have to fit in it", "minimum", proto.MinDiskMiB, "maximum", proto.MaxDiskMiB),
 
 	"ExecRequest.cmd":        about(`Program and arguments, each its own string: ["ls", "-la"]. No shell`),
 	"ExecRequest.shell":      about(`Command line for /bin/sh -c: "ls -la | wc -l"`),

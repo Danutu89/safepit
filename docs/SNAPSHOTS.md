@@ -44,7 +44,8 @@ sp snapshot import python:3.13-slim --name py313
 sp create --snapshot py313
 ```
 
-- The server downloads it from the registry. Only public images work, for the CPU of the server, with up to 4 GiB of files. Layers compressed with zstd are refused.
+- The server downloads it from the registry. Only public images work, for the CPU of the server, with up to 4 GiB of files, or as much as fits on `--disk`. Layers compressed with zstd are refused.
+- `--vcpus`, `--memory` and `--disk` are the size of the sandboxes made of it that ask for none. If the files don't fit on the disk, the import fails and says so.
 - The variables of its `ENV` are set in the sandboxes. `-e` overrides them. `ENTRYPOINT`, `CMD`, `USER`, and `WORKDIR` are ignored: start programs with `sp exec`.
 - The guest agent of a template is added (`--template`, default `base`), so that template has to be installed. The image needs `/bin/sh` for `sp shell` and `--shell`.
 - `sp rebuild` refuses such a sandbox: it would put the template's system in the place of the image's.
@@ -65,7 +66,7 @@ sp create --snapshot py313
 | Call | Body or query | Answer |
 | --- | --- | --- |
 | `POST /v1/sandboxes/{id}/snapshots` | `{"name": "ready", "root_only": false}` | `201` and the snapshot, once it is saved |
-| `POST /v1/snapshots/import` | `{"image": "alpine", "name": "alpine", "template": "base"}` | `202` and the snapshot, as `creating` |
+| `POST /v1/snapshots/import` | `{"image": "alpine", "name": "alpine", "template": "base", "vcpus": 2, "memory_mib": 2048, "disk_mib": 8192}`; all but the first two can be left out | `202` and the snapshot, as `creating` |
 | `GET /v1/snapshots` | | A list, the oldest first |
 | `GET /v1/snapshots/{id or name}` | | The snapshot |
 | `GET /v1/snapshots/{id or name}/files` | `?path=/etc` (default `/`) | Name, size, mode, and time of each file there; up to 10,000 |

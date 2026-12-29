@@ -137,7 +137,7 @@ PATCH /admin/v1/owners/ws_7f3k
 | Rebuild | | yes | |
 | Restore in place | | yes | |
 | Snapshot | | | yes |
-| Import of an image | | yes, its disk | yes |
+| Import of an image | | yes | yes |
 
 - The check and the reservation are one transaction under a lock of the owner, so replicas can't exceed a limit together.
 - What a request **asks** for is never lowered in silence: it is refused. A size that it **leaves out** is the default, or the owner's limit if that is smaller. A snapshot with memory has the size it was made with; if that is over a limit, a create from it is refused.
@@ -182,6 +182,7 @@ What a sandbox starts from when its request names neither a `template` nor a `sn
 {"default": {"snapshot": "team-setup"}}
 ```
 
+- `vcpus`, `memory_mib` and `disk_mib` beside either one are the size, such as `{"default": {"template": "docker", "vcpus": 4, "memory_mib": 8192}}`. They count only when the request names neither a template nor a snapshot, and only for the ones it leaves out. What the owner's [limits](#owners-and-limits) don't allow is lowered to them, since nobody asked for it. `400` without a template or a snapshot, for a snapshot with memory, which has its size already, and for a disk that is too small for the files of the snapshot.
 - Either `template` or `snapshot`. A snapshot is given by id or name and kept by id. `404` if the owner has no such snapshot, `409` if it isn't ready, `400` for a template that no node has. `{}` removes the default.
 - A template or snapshot in the request always wins. `sp create` stops sending `base` when nobody asked for it.
 - The snapshot can't be deleted while it is the default (`409 snapshot_is_default`). If the default is gone all the same, a create that relies on it is `409 default_missing`. It never falls back to something else in silence.
@@ -388,7 +389,9 @@ A node counts how long each of its sandboxes **ran**: from the moment it runs un
 | Type | When | In `data` |
 | --- | --- | --- |
 | `sandbox.*` | As for [webhooks](API.md#webhooks) | The sandbox, as there, with the `key_id` that made it, and `actor` when the change came through the admin address with `X-Safepit-Actor` |
-| `snapshot.ready`, `snapshot.failed` | A snapshot or an import is done | `snapshot`; on failure with its `error` |
+| `snapshot.created` | A save or an import has begun | `snapshot`, with the state `creating` |
+| `snapshot.ready`, `snapshot.failed` | It is done, and can be used or not | `snapshot`; on failure with its `error` |
+| `snapshot.deleted` | It is gone. Also after `snapshot.failed`, when nothing of it was kept to say why | `snapshot`, as it was |
 | `access_request.created` | A sandbox [asks for a host](API.md#blocked-hosts-and-access-requests) | `access_request` |
 | `access_request.decided` | Somebody answered it | `access_request`, with its `state` |
 
@@ -406,7 +409,7 @@ More types may come; skip those you don't know.
 - A cursor from after the last event, which a database put back from a backup may cause, is `410` too.
 - A server with `--store file` or `memory` keeps the last 10,000 events.
 
-`snapshot.ready` and `snapshot.failed` are new for webhooks too. One with an empty `events` list gets them, as API.md says. A restricted key's webhook gets those of the snapshots that key made. Access requests don't go to webhooks.
+The four of snapshots are new for webhooks too. One with an empty `events` list gets them, as API.md says. A restricted key's webhook gets those of the snapshots that key made. Access requests don't go to webhooks.
 
 ## Changes to the public API
 
@@ -471,6 +474,44 @@ POST /v1/sandboxes
 **Events.** `sandbox.exited` comes once for each run that ended or was interrupted, with `run` in its `data`; webhooks get it too. Then `sandbox.deleted` with `reason: "exited"`. A sandbox that is lost has `sandbox.lost` before both. If the sandbox is deleted while the command runs, there is only `sandbox.deleted`, with `timeout` or `user`. After a `PATCH` of the end, its reason is `timeout`, as always.
 
 **Unchanged:** limits, sizes, usage, suspension, egress and secrets. A node without `run` in its `features` isn't chosen; with no other, `409 node_too_old`. A fork of the sandbox has no `run`.
+
+### The size of an imported image
+
+`POST /v1/snapshots/import` takes `vcpus`, `memory_mib` and `disk_mib`. They are in the snapshot from the first answer on, and are the size of the sandboxes made of it that don't ask for one. What is left out is as before.
+
+- Over a limit of the owner: `403 limit_exceeded`, and nothing begins.
+- The files of the image have to fit in `disk_mib`, else the snapshot ends as `error` and says so. Without it they may take 4 GiB; with it an image can be bigger than that.
+- A sandbox can ask for a smaller disk than that of the snapshot, as long as the files fit.
+- `root_only` is in every snapshot, in answers and in events: with `true`, a sandbox made of it can have another size.
+
+### Waiting for a free place
+
+> [!NOTE]
+> Not implemented yet. `features` gets `queue` when it is.
+
+`queue_sec` in `POST /v1/sandboxes`, from 60 to 86400, is how long the sandbox may wait when the owner has `max_sandboxes` or the key has `max_concurrent`. Without it that stays `429`.
+
+```json
+{"id": "sbt3jxrsdak64o2nvl", "state": "queued", "created_at": "2027-01-10T09:00:00Z",
+ "queue": {"position": 3, "expires_at": "2027-01-10T10:00:00Z"}, "…": "…"}
+```
+
+- The answer is `201` as always, with `state` `queued` if it has to wait and `running` if not. `position` is 1 for the next one of the owner.
+- **What it takes:** no place and no hours. It is in lists and in `GET`, but not in `sandboxes` of `in_use`, which has `queued` for them. An owner can have 100 of them; one more is `429 quota_exceeded` with the limit `max_queued`.
+- **Order:** the oldest first. A request with `queue_sec` waits behind those that are there already, even when a place is free at that moment. One that only the limit of its key holds back lets the others pass. A request without `queue_sec` takes a free place or gets `429`, as today.
+- **Its start** is like a create at that moment: policy and limits, secrets, agent accounts, template and snapshot are looked at again, and `timeout_sec` and `created_at` count from then. If it isn't allowed any more, or its key was revoked, it leaves the queue with an error. If only the nodes have no room, it goes on waiting.
+- **Calls to it** are `409 sandbox_queued`: exec, files, `PATCH`, pause, all but `GET` and `DELETE`, which takes it out of the queue. After `queue_sec` it is deleted with the reason `queue_timeout`.
+- **Suspension:** nothing starts, and the time of the queue stands still.
+- Until it starts, the request is in the database, encrypted like the secrets. So [`run`](#a-sandbox-that-runs-one-command) with `stdin`, which is never stored, can't be used with `queue_sec` (`400`).
+- Forks don't wait.
+- `sp create --queue 1h`; over MCP, `create_sandbox` takes `queue_sec` and its answer says that the sandbox is waiting.
+
+| Event, also for webhooks | When | `reason` |
+| --- | --- | --- |
+| `sandbox.queued` | It has to wait | |
+| `sandbox.queue_ended` | It doesn't any more | `started`, `timeout`, `user` or `error` |
+
+After `started` come `sandbox.created` and `sandbox.started`; after the others `sandbox.deleted`, with `queue_timeout`, `user` or `error`. Before `sandbox.deleted` with `error`, `sandbox.error` says why.
 
 ### What a sandbox was made with
 
