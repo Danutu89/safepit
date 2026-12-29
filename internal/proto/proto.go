@@ -113,6 +113,20 @@ type CreateSandboxRequest struct {
 	Name     string `json:"name,omitempty" doc:"For people: 1 to 100 characters on one line. It need not be unique"`
 	// Run is started with the sandbox, as one operation.
 	Run *RunRequest `json:"run,omitempty" doc:"Start this command with the sandbox, as one operation"`
+	// QueueSec is how long it may wait for a free place.
+	QueueSec int `json:"queue_sec,omitempty"`
+}
+
+// The bounds of CreateSandboxRequest.QueueSec.
+const (
+	MinQueueSec = 60
+	MaxQueueSec = 86400
+)
+
+// SandboxQueue is the place of a sandbox that waits to be started.
+type SandboxQueue struct {
+	Position  int       `json:"position" doc:"1 for the next one of the owner. One that only its key holds back lets others pass"`
+	ExpiresAt time.Time `json:"expires_at" doc:"It is deleted then, if it still waits"`
 }
 
 // Sandbox is what the public API returns for a sandbox.
@@ -137,6 +151,8 @@ type Sandbox struct {
 	AgentAccounts []SandboxAccount `json:"agent_accounts,omitempty"`
 	// Run is the command that it was made to run.
 	Run *SandboxRun `json:"run,omitempty" doc:"The command that it was made to run"`
+	// Queue is there in the state "queued".
+	Queue *SandboxQueue `json:"queue,omitempty" doc:"Its place, while its state is queued"`
 	// Rebuild is the last rebuild, as long as the node remembers it. Only
 	// GET /v1/sandboxes/{id} and the call that starts one tell it.
 	Rebuild *Rebuild `json:"rebuild,omitempty"`

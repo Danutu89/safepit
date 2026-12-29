@@ -38,6 +38,8 @@ const (
 	CodeLimitExceeded   = "limit_exceeded"
 	CodeDefaultMissing  = "default_missing"
 	CodeDefaultSnapshot = "snapshot_is_default"
+	// CodeSandboxQueued: it waits for a free place, and has not started yet.
+	CodeSandboxQueued   = "sandbox_queued"
 	CodeNodeTooOld      = "node_too_old"
 	CodeVersionConflict = "version_conflict"
 	CodeSecretInUse     = "secret_in_use"

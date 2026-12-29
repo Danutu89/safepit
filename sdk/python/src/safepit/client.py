@@ -79,6 +79,7 @@ from .models import (
     RunCommand,
     SandboxAccount,
     SandboxInfo,
+    SandboxQueue,
     SandboxRun,
     SecretInfo,
     SnapshotInfo,
@@ -427,6 +428,7 @@ def _create_body(
     agent_auth: Optional[Sequence[str]],
     egress: Optional[EgressPolicyInput],
     run: Optional[RunCommand],
+    queue_sec: Optional[int],
 ) -> dict[str, object]:
     body: dict[str, object] = {}
     if template is not None:
@@ -437,6 +439,8 @@ def _create_body(
         body["env"] = dict(env)
     if timeout_sec is not None:
         body["timeout_sec"] = timeout_sec
+    if queue_sec is not None:
+        body["queue_sec"] = queue_sec
     if name is not None:
         body["name"] = name
     if vcpus is not None:
@@ -879,6 +883,7 @@ class Client:
         agent_auth: Optional[Sequence[str]] = None,
         egress: Optional[EgressPolicyInput] = None,
         run: Optional[RunCommand] = None,
+        queue_sec: Optional[int] = None,
         idempotency_key: Optional[str] = None,
         timeout: Optional[float] = None,
     ) -> Sandbox:
@@ -886,6 +891,11 @@ class Client:
 
         run starts a command with it, as one operation: if that can't be started,
         there is no sandbox and the error has the code ``run_failed``.
+
+        queue_sec is for when there are as many sandboxes as allowed: wait up to so
+        many seconds, 60 to 86400, for a free place, instead of failing. The sandbox
+        is then ``queued`` and starts by itself: ``get`` tells when, and until then
+        nothing works on it but ``kill``. Not together with the stdin of run.
 
         idempotency_key names the request, so that sending it again changes
         nothing: for 24 hours the server answers with what it answered the first
@@ -907,6 +917,7 @@ class Client:
             agent_auth=agent_auth,
             egress=egress,
             run=run,
+            queue_sec=queue_sec,
         )
         if snapshot is not None:
             # A server from before snapshots would create a sandbox without it.
@@ -915,7 +926,7 @@ class Client:
             "POST", "/v1/sandboxes", json_body=body, headers=_key_headers(idempotency_key), timeout=timeout
         )
         sandbox = Sandbox(self, SandboxInfo.from_json(payload))
-        if run is not None and sandbox.run is None:
+        if run is not None and sandbox.run is None and sandbox.queue is None:
             sandbox.kill()  # the server is from before run and left it out
             raise SafepitError(_TOO_OLD_FOR_RUN)
         return sandbox
@@ -1208,6 +1219,7 @@ class AsyncClient:
         agent_auth: Optional[Sequence[str]] = None,
         egress: Optional[EgressPolicyInput] = None,
         run: Optional[RunCommand] = None,
+        queue_sec: Optional[int] = None,
         idempotency_key: Optional[str] = None,
         timeout: Optional[float] = None,
     ) -> AsyncSandbox:
@@ -1215,6 +1227,11 @@ class AsyncClient:
 
         run starts a command with it, as one operation: if that can't be started,
         there is no sandbox and the error has the code ``run_failed``.
+
+        queue_sec is for when there are as many sandboxes as allowed: wait up to so
+        many seconds, 60 to 86400, for a free place, instead of failing. The sandbox
+        is then ``queued`` and starts by itself: ``get`` tells when, and until then
+        nothing works on it but ``kill``. Not together with the stdin of run.
 
         idempotency_key names the request, so that sending it again changes
         nothing: for 24 hours the server answers with what it answered the first
@@ -1236,6 +1253,7 @@ class AsyncClient:
             agent_auth=agent_auth,
             egress=egress,
             run=run,
+            queue_sec=queue_sec,
         )
         if snapshot is not None:
             # A server from before snapshots would create a sandbox without it.
@@ -1244,7 +1262,7 @@ class AsyncClient:
             "POST", "/v1/sandboxes", json_body=body, headers=_key_headers(idempotency_key), timeout=timeout
         )
         sandbox = AsyncSandbox(self, SandboxInfo.from_json(payload))
-        if run is not None and sandbox.run is None:
+        if run is not None and sandbox.run is None and sandbox.queue is None:
             await sandbox.kill()  # the server is from before run and left it out
             raise SafepitError(_TOO_OLD_FOR_RUN)
         return sandbox
@@ -1878,6 +1896,11 @@ class Sandbox:
         return self._info.run
 
     @property
+    def queue(self) -> Optional[SandboxQueue]:
+        """Its place while its state is ``queued``, as of when this was read; or else None."""
+        return self._info.queue
+
+    @property
     def metadata(self) -> dict[str, str]:
         return self._info.metadata
 
@@ -2384,6 +2407,11 @@ class AsyncSandbox:
     def run(self) -> Optional[SandboxRun]:
         """The command that it was made to run, as of when this was read; None without one."""
         return self._info.run
+
+    @property
+    def queue(self) -> Optional[SandboxQueue]:
+        """Its place while its state is ``queued``, as of when this was read; or else None."""
+        return self._info.queue
 
     @property
     def metadata(self) -> dict[str, str]:

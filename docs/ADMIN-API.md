@@ -49,7 +49,7 @@ Conventions are those of [API.md](API.md#errors-and-limits): JSON, [strict bodie
 {"version": "0.2.0", "features": ["keys", "secrets", "limits"], "event_retention_sec": 2592000, "usage_grace_sec": 86400}
 ```
 
-The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events` and `agent_accounts`. One is there only when all of it works.
+The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events`, `agent_accounts` and `queue`. One is there only when all of it works.
 
 ## Errors
 
@@ -64,6 +64,7 @@ The body is the one of [API.md](API.md#errors-and-limits). These codes are new, 
 | `409` | `secret_in_use`, `account_in_use` | Sandboxes or key policies use it; `force=true` deletes it anyway | no |
 | `409` | `node_in_use` | The node has sandboxes; `force=true` revokes it anyway | no |
 | `422` | `run_failed` | The command of a [`run`](#a-sandbox-that-runs-one-command) can't be started; there is no sandbox | no |
+| `409` | `sandbox_queued` | It [waits for a free place](#waiting-for-a-free-place) and can't be used yet | no |
 | `409` | `account_ambiguous` | Several accounts of that agent, none named and none the default | no |
 | `409` | `default_missing` | The default of the owner is gone or not ready | no |
 | `409` | `snapshot_is_default` | The snapshot is the default of its owner | no |
@@ -486,9 +487,6 @@ POST /v1/sandboxes
 
 ### Waiting for a free place
 
-> [!NOTE]
-> Not implemented yet. `features` gets `queue` when it is.
-
 `queue_sec` in `POST /v1/sandboxes`, from 60 to 86400, is how long the sandbox may wait when the owner has `max_sandboxes` or the key has `max_concurrent`. Without it that stays `429`.
 
 ```json
@@ -500,10 +498,12 @@ POST /v1/sandboxes
 - **What it takes:** no place and no hours. It is in lists and in `GET`, but not in `sandboxes` of `in_use`, which has `queued` for them. An owner can have 100 of them; one more is `429 quota_exceeded` with the limit `max_queued`.
 - **Order:** the oldest first. A request with `queue_sec` waits behind those that are there already, even when a place is free at that moment. One that only the limit of its key holds back lets the others pass. A request without `queue_sec` takes a free place or gets `429`, as today.
 - **Its start** is like a create at that moment: policy and limits, secrets, agent accounts, template and snapshot are looked at again, and `timeout_sec` and `created_at` count from then. If it isn't allowed any more, or its key was revoked, it leaves the queue with an error. If only the nodes have no room, it goes on waiting.
-- **Calls to it** are `409 sandbox_queued`: exec, files, `PATCH`, pause, all but `GET` and `DELETE`, which takes it out of the queue. After `queue_sec` it is deleted with the reason `queue_timeout`.
+- **Calls to it** are `409 sandbox_queued` until it runs: exec, files, `PATCH`, pause, all but `GET` and `DELETE`, which takes it out of the queue. While its node makes it, the state is `creating` and it counts as a sandbox. After `queue_sec` it is deleted with the reason `queue_timeout`.
 - **Suspension:** nothing starts, and the time of the queue stands still.
 - Until it starts, the request is in the database, encrypted like the secrets. So [`run`](#a-sandbox-that-runs-one-command) with `stdin`, which is never stored, can't be used with `queue_sec` (`400`).
+- **When a node fails** to make it, it goes back to its place in the queue and is tried again 10 seconds later. After 5 failures it ends with an error. The same happens when a gateway goes away in the middle: another one, or the same after its restart, takes over within about a minute.
 - Forks don't wait.
+- In lists, those that wait come last.
 - `sp create --queue 1h`; over MCP, `create_sandbox` takes `queue_sec` and its answer says that the sandbox is waiting.
 
 | Event, also for webhooks | When | `reason` |
@@ -550,7 +550,7 @@ A client says its own name and can lie; the key is checked. Names are cut to 100
 
 ```json
 {"owner_id": "ws_7f3k", "key_id": "key_…", "sandboxes": 2, "version": "0.2.0",
- "owner": {"limits": {"max_sandboxes": 5}, "in_use": {"sandboxes": 2, "snapshot_bytes": 183500800, "asleep_bytes": 0},
+ "owner": {"limits": {"max_sandboxes": 5}, "in_use": {"sandboxes": 2, "snapshot_bytes": 183500800, "asleep_bytes": 0, "queued": 0},
            "suspended": {"reason": "Contact support to continue.", "since": "2027-01-10T09:00:00Z"}}}
 ```
 

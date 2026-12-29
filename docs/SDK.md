@@ -162,6 +162,7 @@ Redirects are followed only on the same origin so the API key is never sent else
 | [Templates, and what the API key may do](#templates-limits-and-access) | `client.templates()`, `client.me()` | The same |
 | [Tools for a model](#tools-for-a-model) | `sandbox.tools()` | `sandbox.tools()` |
 | Run a command | `sandbox.exec(cmd, options)` | `sandbox.exec(cmd, ...)` |
+| [Wait for a free place](#wait-for-a-free-place) | `client.create({ queueSec })`, `sandbox.queue` | `client.create(queue_sec=...)`, `sandbox.queue` |
 | [Make a sandbox for one command](#a-sandbox-for-one-command) | `client.create({ run })`, `sandbox.run` | `client.create(run=RunCommand(...))`, `sandbox.run` |
 | Stream a command | `sandbox.execStream(cmd, options)` | `sandbox.exec_stream(cmd, ...)` |
 | Background processes | `sandbox.listProcesses()`, `sandbox.killProcess(pid)` | `sandbox.list_processes()`, `sandbox.kill_process(pid)` |
@@ -277,6 +278,23 @@ if run and run.state == "exited":
 ```
 
 `stdin` may be a secret; the server neither shows nor stores it. Without `deleteAfterSec` / `delete_after_sec` the sandbox stays.
+
+### Wait for a free place
+
+With as many sandboxes as the server allows, `create` fails with `quota_exceeded`. With `queueSec` / `queue_sec` it waits its turn instead ([rules](ADMIN-API.md#waiting-for-a-free-place)): it returns at once with a sandbox whose state is `queued`, which starts by itself. Until then only `get`, `list` and `kill` work on it.
+
+```ts
+const sb = await client.create({ queueSec: 3600, run: { cmd: ["/usr/local/bin/job"], deleteAfterSec: 60 } });
+if (sb.queue) console.log(`number ${sb.queue.position}, until ${sb.queue.expiresAt}`);
+```
+
+```python
+sb = client.create(queue_sec=3600, run=RunCommand(["/usr/local/bin/job"], delete_after_sec=60))
+if sb.queue:
+    print(f"number {sb.queue.position}, until {sb.queue.expires_at}")
+```
+
+`get` with its id has the state of now, and [webhooks](API.md#webhooks) say `sandbox.queue_ended` when it starts or gives up. `run.stdin` can't be used with it, since a request that waits is stored.
 
 ### Change the size
 

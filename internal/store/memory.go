@@ -66,6 +66,8 @@ type memData struct {
 	Events       []Event `json:"events,omitempty"`
 	EventLast    int64   `json:"event_last,omitempty"`
 	EventsPruned int64   `json:"events_pruned,omitempty"`
+	// Queue: queue.go.
+	Queue map[string]QueuedSandbox `json:"queue,omitempty"`
 	// SecretUses, by sandbox: secret_uses.go.
 	SecretUses map[string][]SecretUse `json:"secret_uses,omitempty"`
 	// AgentDefaults: agent_accounts.go.
@@ -350,6 +352,10 @@ func (m *Memory) GetSandbox(ctx context.Context, id string) (Sandbox, error) {
 func (m *Memory) UpdateSandbox(ctx context.Context, s Sandbox, evs ...Event) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.updateSandbox(s, evs...)
+}
+
+func (m *Memory) updateSandbox(s Sandbox, evs ...Event) error {
 	old, ok := m.data.Sandboxes[s.ID]
 	if !ok || old.DeletedAt != nil {
 		return ErrNotFound
@@ -496,6 +502,7 @@ func (m *Memory) DeleteSandbox(ctx context.Context, id string, evs ...Event) err
 	m.data.Sandboxes[id] = s
 	maps.DeleteFunc(m.data.APIKeys, func(_ string, k APIKey) bool { return id != "" && k.SandboxID == id })
 	m.dropAccessRequests(id)
+	delete(m.data.Queue, id)
 	m.addEvents(evs...)
 	return m.persist()
 }

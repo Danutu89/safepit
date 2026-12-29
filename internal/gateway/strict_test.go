@@ -56,7 +56,7 @@ func TestMistakesInABodyAreExplained(t *testing.T) {
 		{"POST /v1/sandboxes", `{"tempalte":"base"}`, `did you mean "template"?`},
 		{"POST /v1/sandboxes", `{"cpu":2}`, `did you mean "vcpus"?`},
 		{"POST /v1/sandboxes", `{"memory":2048}`, `did you mean "memory_mib"?`},
-		{"POST /v1/sandboxes", `{"zzzzzz":1}`, `unknown field "zzzzzz". Valid fields: agent_auth, disk_mib, egress, env, memory_mib, metadata, name, preview_auth, run, snapshot, template, timeout_sec, vcpus`},
+		{"POST /v1/sandboxes", `{"zzzzzz":1}`, `unknown field "zzzzzz". Valid fields: agent_auth, disk_mib, egress, env, memory_mib, metadata, name, preview_auth, queue_sec, run, snapshot, template, timeout_sec, vcpus`},
 		{"POST /v1/sandboxes", `{"timeout_sec":"60"}`, `"timeout_sec" must be an integer, not a string`},
 		{"POST /v1/sandboxes", `{"timeout_sec":1.5}`, `"timeout_sec" must be an integer`},
 		{"POST /v1/sandboxes", `{"timeout_sec":99999999999999999999}`, `"timeout_sec" is too large`},
