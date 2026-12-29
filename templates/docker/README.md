@@ -48,6 +48,16 @@ Docker passes `HTTP_PROXY` and `HTTPS_PROXY` to containers and builds via `~/.do
 - `dev-docker start` cuts `/var/log/dockerd.log` to its last 1 MiB when it is over 10 MiB.
 - Sandboxes made from an older image have neither limit. Build and install the new image, then run [`sp rebuild`](../../docs/CLI.md#sp-rebuild); it does not keep Docker images and volumes.
 
+## Install it
+
+On each Firecracker server, from the release that it runs ([details](../../docs/CLI.md#sp-template-pull)):
+
+```bash
+sudo sp template pull docker --data-dir /var/lib/safepit
+```
+
+🟡 No release has it yet; until one does, build it.
+
 ## Build it
 
 Build the ext4 image and install it on your Firecracker nodes ([templates/README.md](../README.md#building-a-rootfs)):

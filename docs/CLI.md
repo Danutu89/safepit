@@ -1004,7 +1004,42 @@ Extra or misplaced positional arguments fail without changing anything (the same
 | `sp node stop-sandboxes [--data-dir …]` | Stop the Firecracker VMs a stopped node left running for its next start | [ARCHITECTURE.md](ARCHITECTURE.md#running-firecracker-vms) |
 | `sp snapshots prune-images --snapshots s3://… [--older-than 168h] [--delete]` | List template images that no snapshot in an S3 store uses, and delete them | [CONFIGURATION.md](CONFIGURATION.md#unused-template-images-on-s3) |
 | `sp snapshots prune-templates --snapshots s3://… [--older-than 168h] [--delete]` | List the [template snapshots that nodes share](CONFIGURATION.md#template-snapshots-from-s3) and that none needed lately, and delete them | [CONFIGURATION.md](CONFIGURATION.md#template-snapshots-from-s3) |
+| `sp template pull <name>` | Install another template on this server | [below](#sp-template-pull) |
 | `sp doctor [--json] [--runtime NAME]` | Read-only host check (`0` usable, `1` not usable, `2` usage) | [INSTALL.md](INSTALL.md#host-preparation-and-sp-doctor) |
+
+### `sp template pull`
+
+Installs a template on the server it runs on, such as [`docker`](../templates/docker/README.md), without Docker on it.
+
+```sh
+$ sudo sp template pull docker --data-dir /var/lib/safepit
+downloading docker-rootfs-amd64.tar.gz from release v0.2.0
+unpacking
+making the disk image
+installed template docker for firecracker in /var/lib/safepit/templates/docker
+No restart is needed: sp create --template docker
+```
+
+| Flag | Default | What it does |
+| --- | --- | --- |
+| `--data-dir DIR` | `$SAFEPIT_DATA_DIR` or `~/.safepit` | The data directory of the server: `/var/lib/safepit`, or `/var/lib/safepit-node` on a node that joined |
+| `--runtime R` | `auto` | `firecracker` or `gvisor`. `auto` is what this data directory was used with, or else what the server would choose |
+| `--replace` | off | Also replace a template that something else installed, or one of gVisor (below) |
+| `--from FILE\|URL`, `--sha256 SUM` | the release | Take a `.tar` or `.tar.gz` that you built, with its checksum, in the place of the release. The two go together |
+
+Good to know:
+
+- The template is that of the release and the architecture of this `sp`, checked against the `SHA256SUMS` of that release. `SAFEPIT_DOWNLOAD_URL` names a [release directory](INSTALL.md#release-directory) in the place of GitHub.
+- Run it again after an upgrade of the server. The same version is not downloaded twice. With several nodes, run it on each.
+- The server goes on, and so do the sandboxes that run. They keep what they have, and new ones start from the new template. [`sp rebuild`](#sp-rebuild) moves a sandbox to it.
+- **gVisor:** a sandbox that hibernates, or a snapshot with memory, may not start again once the files of its template are of another version. So a template that is there is only replaced with `--replace`. The files that running sandboxes use stay on the disk until the next `sp template pull` of that template after they end.
+- If anything fails (the download, the checksum, a full disk, Ctrl-C), the template that was there stays. 1 GiB of the disk always stays free.
+- `base` and `coding-agent` that `selfhost.sh` installed are upgraded by `selfhost.sh`, not by this command. From a release, `coding-agent` comes without Claude Code and Antigravity CLI.
+- No release has `desktop`, `navi` or `t3os`: they have Chrome or Claude Code, which only their makers may distribute. The command prints the steps to build one on another machine and install it with `--from`.
+- `docker` needs Firecracker.
+- `sp template ls` is [`sp templates`](#sp-templates-and-sp-whoami).
+
+🟡 No release has the `docker` template yet: up to `v0.1.0-rc10` they have `base` and `coding-agent`. What ran is in the [roadmap](ROADMAP.md).
 
 ### Limits of an API key
 

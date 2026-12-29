@@ -53,6 +53,7 @@ internal/
   ptywire/           PTY stream framing
   runtime/           Runtime interface: local, firecracker, gvisor
   snapshot/          SnapshotStore interface: local disk and S3 (SigV4, multipart, LRU cache)
+  templates/         Installs a template's files while the server runs (sp template pull)
   store/             Store interface: memory/file, SQLite, Postgres (migrations, state.json import)
   transport/         Unix, TCP, and vsock listeners; Firecracker vsock dialer
   version/           Build version string
@@ -92,7 +93,7 @@ docs/                Documentation (index in docs/README.md)
 | `make rootfs` | Build template rootfs (`TEMPLATE=base\|coding-agent\|desktop\|docker\|navi\|t3os`, `FORMAT=ext4\|tar`, `ARCH=amd64\|arm64`) |
 | `make image` | Build server container image (`ARCH=amd64\|arm64`, needs Docker) |
 | `make selfhost` | Bundle everything `scripts/selfhost.sh` installs for one server (needs Docker) |
-| `make release` | Build `dist/`: Linux/macOS binaries, installers, systemd units, `base` template, `SHA256SUMS` (needs Docker or root on Linux) |
+| `make release` | Build `dist/`: Linux/macOS binaries, installers, systemd units, `base` template, `SHA256SUMS` (needs Docker or root on Linux). `AGENT_TEMPLATES=DIR` adds the `coding-agent` tarballs of `DIR`, and those of `docker` if it has them |
 | `make notices` | Regenerate `THIRD_PARTY_NOTICES` after changing Go dependencies |
 | `make bench` | Run `cmd/safepit-bench` against a local server (~3 min; see [PERFORMANCE.md](PERFORMANCE.md)) |
 | `make fuzz` | Run all `Fuzz*` targets for `FUZZTIME` each (see [TESTING.md](TESTING.md)) |
@@ -236,7 +237,7 @@ gh attestation verify oci://ghcr.io/danutu89/safepit:0.2.0 --repo Danutu89/safep
 
 #### Not published
 
-**Template container images.** Nodes read templates from their local data directory and never pull them from a registry. Releases ship `base` and `coding-agent` tarballs as files.
+**Template container images.** Nodes read templates from their local data directory and never pull them from a registry. Releases ship `base` and `coding-agent` tarballs as files, which `sp template pull` installs. `make release` and `scripts/check-release.sh` also take the `docker` tarballs, but `release.yml` does not build them yet.
 
 **Claude Code and Antigravity CLI.** Their terms do not allow redistribution. Release `coding-agent` images are built with `VENDOR_AGENTS=0` and include `templates/coding-agent/vendor-agents`, which `selfhost.sh` runs on the server. `scripts/check-release.sh` rejects any release containing those binaries.
 

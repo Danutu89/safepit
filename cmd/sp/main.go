@@ -81,6 +81,8 @@ func main() {
 		err = cmdPreview(os.Args[2:])
 	case "templates":
 		err = cmdTemplates(os.Args[2:])
+	case "template":
+		err = cmdTemplate(os.Args[2:])
 	case "whoami":
 		err = cmdWhoami(os.Args[2:])
 	case "mcp":
