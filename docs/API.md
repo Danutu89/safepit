@@ -2,7 +2,7 @@
 
 This page documents Safepit's HTTP and WebSocket endpoints. It covers the public REST API (`/v1/...`), the remote MCP servers (`/mcp` and `/mcp/{id}`), and the internal contracts between gateway, node, and guest-agent at the end.
 
-All request and response bodies are JSON unless noted. Go wire types live in `internal/proto`. Three routes need no key: `GET /healthz` returns `{"status":"ok","version":"…"}`, `GET /llms.txt` returns instructions for AI agents as plain text, with the templates that the server has now, and `GET /openapi.json` describes [every public route](#discovery).
+All request and response bodies are JSON unless noted. Go wire types live in `internal/proto`. Four routes need no key: `GET /healthz` returns `{"status":"ok","version":"…"}`, `GET /.well-known/safepit` says [where people log in](ADMIN-API.md#login-with-a-browser), `GET /llms.txt` returns instructions for AI agents as plain text, with the templates that the server has now, and `GET /openapi.json` describes [every public route](#discovery).
 
 ## Authentication
 

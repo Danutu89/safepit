@@ -52,3 +52,14 @@ func (c *Client) CheckMCP(ctx context.Context, id string) error {
 	}
 	return err
 }
+
+// Discover asks the server what it says without a key. It says nothing if it is
+// older than that.
+func (c *Client) Discover(ctx context.Context) (proto.Discovery, error) {
+	var out proto.Discovery
+	err := c.doJSON(ctx, http.MethodGet, "/.well-known/safepit", nil, nil, &out)
+	if e := (*APIError)(nil); errors.As(err, &e) && e.StatusCode == http.StatusNotFound {
+		return proto.Discovery{}, nil
+	}
+	return out, err
+}

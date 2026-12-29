@@ -158,6 +158,7 @@ Redirects are followed only on the same origin so the API key is never sent else
 | Create a sandbox | `client.create(options)` | `client.create(...)` |
 | Get / list sandboxes | `client.get(id)`, `client.list({ metadata })` | `client.get(sandbox_id)`, `client.list(metadata=...)` |
 | List usable secrets | `client.listSecrets()` | `client.list_secrets()` |
+| List usable [agent accounts](API.md#agent-accounts), change those of a sandbox | `client.agentAccounts()`, `sandbox.setAgentAuth(list)` | `client.agent_accounts()`, `sandbox.set_agent_auth(list)` |
 | [Templates, and what the API key may do](#templates-limits-and-access) | `client.templates()`, `client.me()` | The same |
 | [Tools for a model](#tools-for-a-model) | `sandbox.tools()` | `sandbox.tools()` |
 | Run a command | `sandbox.exec(cmd, options)` | `sandbox.exec(cmd, ...)` |
@@ -416,7 +417,7 @@ sandbox = client.create(
 
 A missing secret raises `ConflictError`; a secret your API key is not allowed to use raises `AuthError`.
 
-To start a coding agent signed in with a subscription saved via [`sp agent login`](CLI.md#sp-agent), pass `agentAuth` / `agent_auth` on a template that includes that agent. The agent's domains are added to `allow_domains` automatically:
+To start a coding agent signed in with an [agent account](API.md#agent-accounts) that whoever runs the server set up, or with a subscription saved via [`sp agent login`](CLI.md#sp-agent), pass `agentAuth` / `agent_auth` on a template that includes that agent. The agent's domains are added to `allow_domains` automatically:
 
 ```ts
 const sandbox = await client.create({ template: "coding-agent", agentAuth: ["claude"] });
@@ -425,6 +426,8 @@ const sandbox = await client.create({ template: "coding-agent", agentAuth: ["cla
 ```python
 sandbox = client.create(template="coding-agent", agent_auth=["claude"])
 ```
+
+`"claude=work"` names one of several accounts. An account can also be given to a sandbox that runs, or changed: `await sandbox.setAgentAuth(["claude=home"])`, `sandbox.set_agent_auth(["claude=home"])`. The sandbox says in `agentAccounts` / `agent_accounts` which ones it uses.
 
 ### Templates, limits and access
 

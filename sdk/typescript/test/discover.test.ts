@@ -57,6 +57,33 @@ test("templates", async () => {
   await expect(serve([{ templates: [] }]).templates()).rejects.toThrow("unexpected template list response");
 });
 
+test("agent accounts, and the ones of a sandbox", async () => {
+  const list = [
+    { agent: "claude", name: "work", default: true, expires_at: AT, updated_at: AT },
+    { agent: "codex", name: "me", default: false, updated_at: AT },
+  ];
+  expect(await serve([list]).agentAccounts()).toEqual([
+    { agent: "claude", name: "work", default: true, expiresAt: new Date(AT) },
+    { agent: "codex", name: "me", default: false, expiresAt: null },
+  ]);
+  expect(requests).toEqual([{ method: "GET", path: "/v1/agent-accounts", body: undefined }]);
+  await expect(serve([{}]).agentAccounts()).rejects.toThrow("unexpected agent account list response");
+
+  const now = { id: "sb1", state: "running", created_at: AT, updated_at: AT };
+  const sb = await sandbox([{ ...now, agent_accounts: [{ agent: "claude", account: "work" }] }], [now]);
+  expect(sb.agentAccounts).toEqual([]);
+  expect(await sb.setAgentAuth(["claude"])).toBe(sb);
+  expect(sb.agentAccounts).toEqual([{ agent: "claude", account: "work" }]);
+  expect((await sb.setAgentAuth([])).agentAccounts).toEqual([]);
+  expect(requests).toEqual([
+    { method: "PUT", path: "/v1/sandboxes/sb1/agent-auth", body: { agent_auth: ["claude"] } },
+    { method: "PUT", path: "/v1/sandboxes/sb1/agent-auth", body: { agent_auth: [] } },
+  ]);
+
+  const several = await sandbox([{ error: "name one", code: "account_ambiguous" }, 409]);
+  await expect(several.setAgentAuth(["claude"])).rejects.toMatchObject({ status: 409, code: "account_ambiguous" });
+});
+
 test("me, with and without limits", async () => {
   const key = { owner_id: "o1", key_id: "k1", key_name: "agent", sandboxes: 2, version: "1.2.3" };
   const client = serve([key]);
@@ -67,6 +94,7 @@ test("me, with and without limits", async () => {
   const limits = {
     egress: { allow_domains: ["pypi.org"], block_private: true },
     secrets: ["GITHUB"],
+    agent_accounts: ["claude=work"],
     max_concurrent: 3,
     idle_pause_sec: 60,
     idle_delete_sec: 600,
@@ -81,6 +109,7 @@ test("me, with and without limits", async () => {
       interceptTls: false,
     },
     secrets: ["GITHUB"],
+    agentAccounts: ["claude=work"],
     maxConcurrent: 3,
     idlePauseSec: 60,
     idleDeleteSec: 600,
@@ -89,6 +118,7 @@ test("me, with and without limits", async () => {
   expect((await serve([{ ...key, limits: { max_concurrent: 1 } }]).me()).limits).toEqual({
     egress: null,
     secrets: [],
+    agentAccounts: [],
     maxConcurrent: 1,
     idlePauseSec: 0,
     idleDeleteSec: 0,

@@ -207,6 +207,37 @@ class SecretInfo:
 
 
 @dataclass(frozen=True)
+class AgentAccount:
+    """An account for a coding agent that whoever runs the server set up."""
+
+    agent: str
+    name: str
+    #: ``agent_auth`` can name only the agent.
+    default: bool
+    #: None: nobody said.
+    expires_at: Optional[datetime] = None
+
+    @classmethod
+    def from_json(cls, data: object) -> "AgentAccount":
+        obj = _object(data, "agent account")
+        ends = _parse_opt_datetime(obj.get("expires_at"), "agent account expires_at")
+        return cls(_str(obj, "agent"), _str(obj, "name"), obj.get("default") is True, ends)
+
+
+@dataclass(frozen=True)
+class SandboxAccount:
+    """An agent account that a sandbox uses."""
+
+    agent: str
+    account: str
+
+    @classmethod
+    def list_from_json(cls, data: object) -> "List[SandboxAccount]":
+        items = [_object(item, "agent account") for item in data] if isinstance(data, list) else []
+        return [cls(_str(item, "agent"), _str(item, "account")) for item in items]
+
+
+@dataclass(frozen=True)
 class EgressInfo:
     """The egress policy a sandbox has."""
 
@@ -375,7 +406,7 @@ class SandboxInfo:
     idle_delete_sec: int = 0
     #: Why it is ``lost``; empty when the server doesn't know.
     state_reason: str = ""
-    #: The coding agents it was started signed in to.
+    #: The coding agents it was started signed in to with a saved login.
     agent_auth: List[str] = field(default_factory=list)
     #: None when the server doesn't know it, as in a list for older sandboxes.
     size: Optional[SandboxSize] = None
@@ -399,6 +430,8 @@ class SandboxInfo:
     snapshot: str = ""
     #: What it is called, for people; empty when it has no name.
     name: str = ""
+    #: The agent accounts that it uses.
+    agent_accounts: List[SandboxAccount] = field(default_factory=list)
 
     @classmethod
     def from_json(cls, data: object) -> "SandboxInfo":
@@ -430,6 +463,7 @@ class SandboxInfo:
             parent_id=_str(obj, "parent_id"),
             snapshot=_str(obj, "snapshot"),
             name=_str(obj, "name"),
+            agent_accounts=SandboxAccount.list_from_json(obj.get("agent_accounts")),
         )
 
 

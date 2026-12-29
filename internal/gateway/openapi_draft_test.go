@@ -255,13 +255,6 @@ type (
 		Sandboxes int            `json:"sandboxes"`
 		Version   string         `json:"version"`
 	}
-	Discovery struct {
-		Version string     `json:"version"`
-		Login   *LoginInfo `json:"login,omitempty" doc:"Not there: log in with an API key"`
-	}
-	LoginInfo struct {
-		Issuer string `json:"issuer" doc:"Its /.well-known/oauth-authorization-server has the endpoints (RFC 8414)"`
-	}
 )
 
 // draftParams are the wildcards of the paths.
@@ -443,7 +436,7 @@ var draftOps = []apiOp{
 	// ---- the public API ----
 	{
 		route: "GET /.well-known/safepit", id: "discover", summary: "How to log in to this server", open: true,
-		answers: []apiAnswer{{status: http.StatusOK, about: "The server", body: Discovery{},
+		answers: []apiAnswer{{status: http.StatusOK, about: "The server", body: proto.Discovery{},
 			example: `{"version":"0.2.0","login":{"issuer":"https://app.example.com"}}`}},
 	},
 	{

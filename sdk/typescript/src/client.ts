@@ -16,6 +16,8 @@ import { SseParser } from "./sse.js";
 import { Webhooks } from "./webhooks.js";
 import { SandboxTools } from "./tools.js";
 import type {
+  AgentAccount,
+  SandboxAccount,
   ClientOptions,
   CreateSandboxOptions,
   CredentialInfo,
@@ -176,6 +178,7 @@ function parseSandboxData(value: unknown): SandboxData {
     expiresAt: parseOptDate(obj["expires_at"], "sandbox expires_at"),
     previewAuth: str(obj, "preview_auth", "public"),
     agentAuth: strings(obj["agent_auth"]),
+    agentAccounts: accountsOf(obj["agent_accounts"]),
     metadata: stringMap(obj["metadata"]),
     idlePauseSec: num(obj, "idle_pause_sec"),
     idleDeleteSec: num(obj, "idle_delete_sec"),
@@ -188,6 +191,13 @@ function parseSandboxData(value: unknown): SandboxData {
     fromSnapshot: str(obj, "snapshot"),
     name: str(obj, "name"),
   };
+}
+
+function accountsOf(value: unknown): SandboxAccount[] {
+  return (Array.isArray(value) ? value : []).map((raw) => {
+    const item = asRecord(raw, "agent account");
+    return { agent: str(item, "agent"), account: str(item, "account") };
+  });
 }
 
 function parseUsage(value: unknown): SandboxUsage | null {
@@ -1217,6 +1227,25 @@ export class Client {
     return data.map(parseSecretInfo);
   }
 
+  /** The accounts for coding agents that this API key can name in `agentAuth`. Never their tokens. */
+  async agentAccounts(options: RequestOptions = {}): Promise<AgentAccount[]> {
+    const data = await this.transport.requestJson("GET", "/v1/agent-accounts", { kind: "none" }, {
+      signal: options.signal,
+    });
+    if (!Array.isArray(data)) {
+      throw new SafepitError("unexpected agent account list response");
+    }
+    return data.map((raw) => {
+      const item = asRecord(raw, "agent account");
+      return {
+        agent: str(item, "agent"),
+        name: str(item, "name"),
+        default: bool(item, "default"),
+        expiresAt: parseOptDate(item["expires_at"], "agent account expires_at"),
+      };
+    });
+  }
+
   /** What a sandbox can be made from, with the size it gets by default. */
   async templates(options: RequestOptions = {}): Promise<TemplateInfo[]> {
     return parseTemplates(
@@ -1595,6 +1624,10 @@ export class Sandbox {
     return this.data.agentAuth;
   }
 
+  get agentAccounts(): SandboxAccount[] {
+    return this.data.agentAccounts;
+  }
+
   get metadata(): Record<string, string> {
     return this.data.metadata;
   }
@@ -1878,6 +1911,23 @@ export class Sandbox {
       mutation(options),
     );
     return new Sandbox(this.transport, parseSandboxData(data));
+  }
+
+  /**
+   * Replaces the agent accounts of the sandbox, each as in `agentAuth` of
+   * `create`; an empty list takes them all away. Files and hosts change at once,
+   * variables reach programs that start later.
+   */
+  async setAgentAuth(agentAuth: readonly string[], options: RequestOptions = {}): Promise<Sandbox> {
+    this.replaceData(
+      await this.transport.requestJson(
+        "PUT",
+        `/v1/sandboxes/${encodeId(this.id)}/agent-auth`,
+        { kind: "json", value: { agent_auth: agentAuth } },
+        { signal: options.signal },
+      ),
+    );
+    return this;
   }
 
   /** Changes the name of the sandbox and when it is deleted. It doesn't wake it. */

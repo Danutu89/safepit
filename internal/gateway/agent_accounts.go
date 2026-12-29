@@ -171,7 +171,7 @@ func (s *Server) agentAuth(ctx context.Context, c caller, entries []string) (cre
 		agent, name, named := strings.Cut(e, "=")
 		_, old := authbundle.Get(agent)
 		if !old && !slices.Contains(authbundle.AccountAgents(), agent) {
-			return nil, nil, badBody("agent_auth: unknown agent %q (there are: %s)", agent, strings.Join(allAgents(), ", "))
+			return nil, nil, badBody("agent_auth: unknown agent %q (there are: %s)", agent, strings.Join(authbundle.AllAgents(), ", "))
 		}
 		if slices.Contains(seen, agent) {
 			return nil, nil, badBody("agent_auth: agent %q is there twice", agent)
@@ -199,12 +199,6 @@ func (s *Server) agentAuth(ctx context.Context, c caller, entries []string) (cre
 		creds = append(creds, got...)
 	}
 	return creds, logins, nil
-}
-
-func allAgents() []string {
-	l := append(authbundle.Names(), authbundle.AccountAgents()...)
-	slices.Sort(l)
-	return slices.Compact(l)
 }
 
 // pickAccount returns nil when nobody has an account for agent and none was

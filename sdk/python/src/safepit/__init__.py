@@ -37,6 +37,7 @@ from .errors import (
     WebhookVerificationError,
 )
 from .models import (
+    AgentAccount,
     ClientInfo,
     Credential,
     CredentialInfo,
@@ -59,6 +60,7 @@ from .models import (
     Point,
     ProcessInfo,
     RebuildInfo,
+    SandboxAccount,
     SandboxInfo,
     SandboxSize,
     SandboxUsage,
@@ -74,6 +76,7 @@ from .tools import AsyncSandboxTools, SandboxTools, ToolDefinition, ToolResult
 from .webhooks import AsyncWebhooks, Webhook, WebhookDelivery, WebhookEvent, Webhooks, verify_webhook
 
 __all__ = [
+    "AgentAccount",
     "AccessRequest",
     "AccessRequests",
     "ApiError",
@@ -126,6 +129,7 @@ __all__ = [
     "Sandbox",
     "SandboxInfo",
     "SandboxSize",
+    "SandboxAccount",
     "SandboxUsage",
     "SandboxTools",
     "SafepitError",

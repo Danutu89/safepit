@@ -140,6 +140,11 @@ var apiOps = []apiOp{
 		answers: answer(http.StatusOK, "It does", health{}),
 	},
 	{
+		route: "GET /.well-known/safepit", id: "discover", summary: "The version of the server, and where people log in", open: true,
+		answers: []apiAnswer{{status: http.StatusOK, about: "What there is to know without a key", body: proto.Discovery{},
+			example: `{"version":"0.2.0","login":{"issuer":"https://app.example.com"}}`}},
+	},
+	{
 		route: "GET /llms.txt", id: "getLlmsTxt", summary: "How to use this server, for agents", open: true,
 		answers: []apiAnswer{{status: http.StatusOK, about: "Markdown", media: "text/plain"}},
 	},
