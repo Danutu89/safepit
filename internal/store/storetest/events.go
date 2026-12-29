@@ -106,7 +106,11 @@ func testEvents(t *testing.T, st store.Store) {
 	must(t, err)
 	for i, owner := range []string{"o1", "o2"} {
 		sn := store.Snapshot{ID: "sn" + owner, OwnerID: owner, Name: "a", NodeID: "n1", Runtime: "local", TemplateID: "t1", State: "creating"}
-		must(t, st.CreateSnapshot(ctx, sn, 0))
+		made := func(id string) store.Event {
+			return store.Event{ID: id, Type: "snapshot.creating", OwnerID: owner, At: at, Data: "{}"}
+		}
+		must(t, st.CreateSnapshot(ctx, sn, 0, made("c"+owner)))
+		wantConflict(t, st.CreateSnapshot(ctx, sn, 0, made("x7")))
 		sn.State, sn.SizeBytes = "ready", 10<<20
 		err := st.FinishSnapshot(ctx, sn, func(w store.Snapshot) store.Event {
 			return store.Event{ID: fmt.Sprintf("e%d", 5+i), Type: "snapshot." + w.State, OwnerID: owner, At: at, Data: "{}"}
@@ -118,8 +122,8 @@ func testEvents(t *testing.T, st store.Store) {
 	must(t, st.DeleteSandbox(ctx, "s1", event("e7", "s1", "destroyed")))
 	must(t, st.DeleteSnapshot(ctx, "sno1", store.Event{ID: "e8", Type: "snapshot.error", OwnerID: "o1", At: at, Data: "{}"}))
 
-	all := read(store.EventQuery{After: -1}, "e1 e2 e3 e4 e5 e6 e7 e8")
-	if all.More || all.Events[5].Type != "snapshot.error" || all.Events[7].Cursor != all.Cursor {
+	all := read(store.EventQuery{After: -1}, "e1 e2 e3 e4 co1 e5 co2 e6 e7 e8")
+	if all.More || all.Events[7].Type != "snapshot.error" || all.Events[9].Cursor != all.Cursor {
 		t.Fatalf("%+v", all)
 	}
 	first := all.Events[0]
@@ -132,8 +136,8 @@ func testEvents(t *testing.T, st store.Store) {
 	if !p.More || p.Cursor != p.Events[2].Cursor {
 		t.Fatalf("%+v", p)
 	}
-	read(store.EventQuery{After: p.Cursor, Limit: 5}, "e4 e5 e6 e7 e8")
-	p = read(store.EventQuery{After: -1, OwnerID: "o2"}, "e6")
+	read(store.EventQuery{After: p.Cursor, Limit: 7}, "e4 co1 e5 co2 e6 e7 e8")
+	p = read(store.EventQuery{After: -1, OwnerID: "o2"}, "co2 e6")
 	if p.Cursor != all.Cursor || p.More {
 		t.Fatalf("%+v: the rest is not for this filter", p)
 	}

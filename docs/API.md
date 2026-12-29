@@ -530,10 +530,12 @@ A webhook is a URL of yours that Safepit calls when something happens to your sa
 | `sandbox.error` | It could not be started, or its wake broke it | In words |
 | `sandbox.deleted` | It is gone for good | `user`, `timeout`, `idle`, `exited`, `lost` or `error` |
 | `sandbox.lost` | Its node no longer has it | In words, when the node knows |
-| `snapshot.ready` | A snapshot or an import is done | |
+| `snapshot.created` | A save or an import has begun | |
+| `snapshot.ready` | It is done and can be used | |
 | `snapshot.failed` | It could not be made | |
+| `snapshot.deleted` | It is gone, also one that failed and of which nothing was kept | |
 
-The `data` of the last two has a `snapshot`, as `GET /v1/snapshots/{id}` shows it, and nothing about a sandbox. A failed one says why in its `error`.
+The `data` of the last four has a `snapshot`, as `GET /v1/snapshots/{id}` shows it, and nothing about a sandbox. A failed one says why in its `error`. `root_only` is always there: with `true`, a sandbox made of it can have another size.
 
 An empty `events` means all of them, also those of later versions. A request looks like this:
 

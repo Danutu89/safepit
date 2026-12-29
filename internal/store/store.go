@@ -263,7 +263,7 @@ type Store interface {
 	// ErrTooManySnapshots when they have limit of them (0 = no limit), a
 	// *LimitError when they are at the limit of their storage, and a
 	// *SuspendedError.
-	CreateSnapshot(ctx context.Context, sn Snapshot, limit int) error
+	CreateSnapshot(ctx context.Context, sn Snapshot, limit int, evs ...Event) error
 	// GetSnapshot finds the owner's by its id or its name.
 	GetSnapshot(ctx context.Context, ownerID, ref string) (Snapshot, error)
 	// ListSnapshots returns an owner's ("" = of all), the oldest first.

@@ -48,7 +48,7 @@ type Snapshot struct {
 // ErrTooManySnapshots is returned by CreateSnapshot at the owner's limit.
 var ErrTooManySnapshots = errors.New("store: too many snapshots")
 
-func (m *Memory) CreateSnapshot(ctx context.Context, sn Snapshot, limit int) error {
+func (m *Memory) CreateSnapshot(ctx context.Context, sn Snapshot, limit int, evs ...Event) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	owned, sameID := 0, false
@@ -78,6 +78,7 @@ func (m *Memory) CreateSnapshot(ctx context.Context, sn Snapshot, limit int) err
 		sn.CreatedAt = sn.UpdatedAt
 	}
 	m.data.Snapshots = append(m.data.Snapshots, sn)
+	m.addEvents(evs...)
 	return m.persist()
 }
 
@@ -201,7 +202,7 @@ func (s *SQL) snapshotArgs(sn Snapshot) []any {
 		s.timeArg(sn.CreatedAt), s.timeArg(sn.UpdatedAt)}
 }
 
-func (s *SQL) CreateSnapshot(ctx context.Context, sn Snapshot, limit int) error {
+func (s *SQL) CreateSnapshot(ctx context.Context, sn Snapshot, limit int, evs ...Event) error {
 	sn.UpdatedAt = time.Now().UTC()
 	if sn.CreatedAt.IsZero() {
 		sn.CreatedAt = sn.UpdatedAt
@@ -240,7 +241,10 @@ func (s *SQL) CreateSnapshot(ctx context.Context, sn Snapshot, limit int) error 
 		if isUniqueErr(err) {
 			return ErrConflict
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		return s.addEvents(ctx, tx, evs...)
 	})
 }
 

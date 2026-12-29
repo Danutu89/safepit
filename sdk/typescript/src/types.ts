@@ -748,7 +748,7 @@ export interface WebhookEvent {
     metadata: Record<string, string>;
     /** Of a `webhook.test`. */
     webhookId: string;
-    /** Of `snapshot.ready` and `snapshot.failed`, else null. */
+    /** Of the events `snapshot.*`, else null. */
     snapshot: Snapshot | null;
     /** Of `sandbox.exited`: how the command ended, else null. */
     run: SandboxRun | null;

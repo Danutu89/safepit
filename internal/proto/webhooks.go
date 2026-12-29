@@ -15,16 +15,21 @@ const (
 	EventSandboxDeleted = "sandbox.deleted"
 	EventSandboxLost    = "sandbox.lost"
 	EventSandboxExited  = "sandbox.exited"
-	EventSnapshotReady  = "snapshot.ready"
-	EventSnapshotFailed = "snapshot.failed"
-	EventWebhookTest    = "webhook.test"
+	// EventSnapshotCreated: it is being made. EventSnapshotReady says when it can
+	// be used.
+	EventSnapshotCreated = "snapshot.created"
+	EventSnapshotReady   = "snapshot.ready"
+	EventSnapshotFailed  = "snapshot.failed"
+	EventSnapshotDeleted = "snapshot.deleted"
+	EventWebhookTest     = "webhook.test"
 )
 
 // WebhookEvents are the types a webhook can choose from. EventWebhookTest is
 // sent only by hand.
 var WebhookEvents = []string{
 	EventSandboxCreated, EventSandboxStarted, EventSandboxPaused, EventSandboxStopped,
-	EventSandboxError, EventSandboxDeleted, EventSandboxLost, EventSandboxExited, EventSnapshotReady, EventSnapshotFailed,
+	EventSandboxError, EventSandboxDeleted, EventSandboxLost, EventSandboxExited,
+	EventSnapshotCreated, EventSnapshotReady, EventSnapshotFailed, EventSnapshotDeleted,
 }
 
 // Webhook is what the API returns for one. The secret is there only in the

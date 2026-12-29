@@ -389,7 +389,9 @@ A node counts how long each of its sandboxes **ran**: from the moment it runs un
 | Type | When | In `data` |
 | --- | --- | --- |
 | `sandbox.*` | As for [webhooks](API.md#webhooks) | The sandbox, as there, with the `key_id` that made it, and `actor` when the change came through the admin address with `X-Safepit-Actor` |
-| `snapshot.ready`, `snapshot.failed` | A snapshot or an import is done | `snapshot`; on failure with its `error` |
+| `snapshot.created` | A save or an import has begun | `snapshot`, with the state `creating` |
+| `snapshot.ready`, `snapshot.failed` | It is done, and can be used or not | `snapshot`; on failure with its `error` |
+| `snapshot.deleted` | It is gone. Also after `snapshot.failed`, when nothing of it was kept to say why | `snapshot`, as it was |
 | `access_request.created` | A sandbox [asks for a host](API.md#blocked-hosts-and-access-requests) | `access_request` |
 | `access_request.decided` | Somebody answered it | `access_request`, with its `state` |
 
@@ -407,7 +409,7 @@ More types may come; skip those you don't know.
 - A cursor from after the last event, which a database put back from a backup may cause, is `410` too.
 - A server with `--store file` or `memory` keeps the last 10,000 events.
 
-`snapshot.ready` and `snapshot.failed` are new for webhooks too. One with an empty `events` list gets them, as API.md says. A restricted key's webhook gets those of the snapshots that key made. Access requests don't go to webhooks.
+The four of snapshots are new for webhooks too. One with an empty `events` list gets them, as API.md says. A restricted key's webhook gets those of the snapshots that key made. Access requests don't go to webhooks.
 
 ## Changes to the public API
 
@@ -510,13 +512,6 @@ POST /v1/sandboxes
 | `sandbox.queue_ended` | It doesn't any more | `started`, `timeout`, `user` or `error` |
 
 After `started` come `sandbox.created` and `sandbox.started`; after the others `sandbox.deleted`, with `queue_timeout`, `user` or `error`. Before `sandbox.deleted` with `error`, `sandbox.error` says why.
-
-### The life of a snapshot
-
-> [!NOTE]
-> Not implemented yet. `features` gets `snapshot_events` when it is.
-
-Two more [events](#events), also for webhooks, with the `snapshot` in `data`: `snapshot.created` when a save or an import begins, and `snapshot.deleted` when the snapshot is gone, also one that failed and of which nothing was kept. `snapshot.ready` still says that it can be used.
 
 ### What a sandbox was made with
 

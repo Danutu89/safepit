@@ -133,7 +133,10 @@ func (s *Server) newSnapshot(ctx context.Context, c caller, sn store.Snapshot) e
 	if err := checkSnapshotName(sn.Name); err != nil {
 		return err
 	}
-	err := s.cfg.Store.CreateSnapshot(ctx, sn, maxSnapshotsPerOwner)
+	sn.CreatedAt = time.Now().UTC()
+	sn.UpdatedAt = sn.CreatedAt
+	made := s.snapshotEvent(ctx, proto.EventSnapshotCreated)
+	err := s.cfg.Store.CreateSnapshot(ctx, sn, maxSnapshotsPerOwner, made.make(sn))
 	if errors.Is(err, store.ErrConflict) {
 		old, ferr := s.findSnapshot(ctx, c, sn.Name)
 		if ferr != nil || old.State != proto.SnapshotError {
@@ -142,7 +145,10 @@ func (s *Server) newSnapshot(ctx context.Context, c caller, sn store.Snapshot) e
 		if err := s.removeSnapshot(ctx, old); err != nil {
 			return err
 		}
-		err = s.cfg.Store.CreateSnapshot(ctx, sn, maxSnapshotsPerOwner)
+		err = s.cfg.Store.CreateSnapshot(ctx, sn, maxSnapshotsPerOwner, made.make(sn))
+	}
+	if err == nil {
+		made.tell(ctx)
 	}
 	switch err = ownerErr(err); {
 	case errors.Is(err, store.ErrConflict):
@@ -243,7 +249,7 @@ func (s *Server) finishSnapshot(ctx context.Context, sn store.Snapshot, got prot
 // putSnapshotState is FinishSnapshot with a few more tries, as for sandboxes,
 // and tells the webhooks what became of sn.
 func (s *Server) putSnapshotState(ctx context.Context, sn store.Snapshot) error {
-	done := s.snapshotDone(ctx)
+	done := s.snapshotEvent(ctx, "")
 	err := s.cfg.Store.FinishSnapshot(ctx, sn, done.make)
 	for _, pause := range recordRetries {
 		if err == nil || errors.Is(err, store.ErrNotFound) || errors.As(err, new(*store.LimitError)) {
@@ -264,16 +270,17 @@ func (s *Server) putSnapshotState(ctx context.Context, sn store.Snapshot) error 
 func (s *Server) discardSnapshot(ctx context.Context, sn store.Snapshot, cause error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discardTimeout)
 	defer cancel()
-	done := s.snapshotDone(ctx)
+	done, gone := s.snapshotEvent(ctx, ""), s.snapshotEvent(ctx, proto.EventSnapshotDeleted)
 	sn.State, sn.Error = proto.SnapshotError, "it could not be saved"
 	var err error
 	if nodeDidNothing(cause) { // or it cleaned up
-		err = s.cfg.Store.DeleteSnapshot(ctx, sn.ID, done.make(sn))
+		err = s.cfg.Store.DeleteSnapshot(ctx, sn.ID, done.make(sn), gone.make(sn))
 	} else if err = s.removeFiles(ctx, sn); err == nil {
-		err = s.cfg.Store.DeleteSnapshot(ctx, sn.ID, done.make(sn))
+		err = s.cfg.Store.DeleteSnapshot(ctx, sn.ID, done.make(sn), gone.make(sn))
 	}
 	if err == nil {
 		done.tell(ctx)
+		gone.tell(ctx)
 	}
 	if err == nil || errors.Is(err, store.ErrNotFound) {
 		return
@@ -310,10 +317,15 @@ func (s *Server) removeSnapshot(ctx context.Context, sn store.Snapshot) error {
 	if err := s.removeFiles(ctx, sn); err != nil {
 		return err
 	}
-	if err := s.cfg.Store.DeleteSnapshot(ctx, sn.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
-		return err
+	gone := s.snapshotEvent(ctx, proto.EventSnapshotDeleted)
+	err := s.cfg.Store.DeleteSnapshot(ctx, sn.ID, gone.make(sn))
+	if errors.Is(err, store.ErrNotFound) { // another request was faster
+		return nil
 	}
-	return nil
+	if err == nil {
+		gone.tell(ctx)
+	}
+	return err
 }
 
 // reapSnapshots clears the snapshots that nobody finishes any more, as abandoned
@@ -329,11 +341,11 @@ func (s *Server) reapSnapshots(ctx context.Context, now time.Time) {
 			continue
 		}
 		dctx, cancel := context.WithTimeout(ctx, reaperDestroyTimeout)
-		done := s.snapshotDone(ctx)
+		done, gone := s.snapshotEvent(ctx, ""), s.snapshotEvent(ctx, proto.EventSnapshotDeleted)
 		sn.State, sn.Error = proto.SnapshotError, "the server stopped while it was made"
 		err := s.removeFiles(dctx, sn)
 		if err == nil {
-			err = s.cfg.Store.DeleteSnapshot(dctx, sn.ID, done.make(sn))
+			err = s.cfg.Store.DeleteSnapshot(dctx, sn.ID, done.make(sn), gone.make(sn))
 		}
 		cancel()
 		if errors.Is(err, store.ErrNotFound) {
@@ -344,6 +356,7 @@ func (s *Server) reapSnapshots(ctx context.Context, now time.Time) {
 			continue
 		}
 		done.tell(ctx)
+		gone.tell(ctx)
 		s.log.Info("reaper: deleted abandoned snapshot", "snapshot", sn.ID)
 	}
 }

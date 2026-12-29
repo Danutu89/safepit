@@ -129,7 +129,7 @@ class WebhookEvent:
     metadata: dict[str, str]
     #: Of a ``webhook.test``.
     webhook_id: str
-    #: Of ``snapshot.ready`` and ``snapshot.failed``.
+    #: Of the events ``snapshot.*``.
     snapshot: Optional[SnapshotInfo] = None
     #: Of ``sandbox.exited``: how the command ended.
     run: Optional[SandboxRun] = None
