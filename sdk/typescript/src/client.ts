@@ -1347,6 +1347,9 @@ export class Snapshots {
   async importImage(image: string, options: ImportSnapshotOptions): Promise<Snapshot> {
     const body: Record<string, unknown> = { image, name: options.name };
     if (options.template !== undefined) body["template"] = options.template;
+    if (options.vcpus !== undefined) body["vcpus"] = options.vcpus;
+    if (options.memoryMiB !== undefined) body["memory_mib"] = options.memoryMiB;
+    if (options.diskMiB !== undefined) body["disk_mib"] = options.diskMiB;
     const data = await this.transport.requestJson("POST", "/v1/snapshots/import", { kind: "json", value: body }, {
       signal: options.signal,
     });

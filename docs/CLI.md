@@ -850,7 +850,7 @@ sbk7w2m4c5x3v6n2q4
 | `retry <id> <delivery-id>` | Send one again |
 | `rm <id>` | Delete it |
 | `sp snapshot save <id> --name NAME [--root-only] [--json]` | Save a sandbox, which goes on, and print the id of the snapshot |
-| `sp snapshot import <image> --name NAME [--template NAME] [--no-wait] [--json]` | Make a snapshot out of a public image |
+| `sp snapshot import <image> --name NAME [--template NAME] [--vcpus N] [--memory SIZE] [--disk SIZE] [--no-wait] [--json]` | Make a snapshot out of a public image, with the size of the sandboxes made of it |
 | `sp snapshot ls [--json \| -q]` | List your snapshots |
 | `sp snapshot files [--json] <name> [PATH]` | List a directory of a snapshot without starting a sandbox |
 | `sp snapshot rm <name>...` | Delete snapshots; the sandboxes made of them stay |
@@ -1097,7 +1097,7 @@ default: -
 ```
 
 - `--max-vcpus`, `--max-memory` and `--max-disk` are for one sandbox; `--max-storage` is for snapshots and hibernated sandboxes together. `none` is no limit, also over `--max-sandboxes-per-owner`; `unset` is that of the server. Limits that you don't name stay.
-- `--default T` is the template that sandboxes start from when a create names none, and `--default-snapshot S` a snapshot of the owner in its place. `--default ""` removes either.
+- `--default T` is the template that sandboxes start from when a create names none, and `--default-snapshot S` a snapshot of the owner in its place. `--default ""` removes either. `--default-vcpus`, `--default-memory` and `--default-disk` are the size of such a sandbox; by themselves they change that of the default that is there.
 - `sp owner suspend team-a --reason "Contact support."` stops the owner's keys at once and puts its sandboxes to sleep within seconds. Nothing is deleted. Its clients see the reason. `sp owner resume team-a` ends it.
 - `sp owner ls` shows what each owner has, uses and may use.
 

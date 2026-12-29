@@ -28,6 +28,10 @@ func (s *Server) importSnapshot(ctx context.Context, c caller, req proto.ImportS
 	if err != nil {
 		return store.Snapshot{}, &apiError{code: http.StatusBadRequest, msg: err.Error()}
 	}
+	if err := cmp.Or(checkSize(given(req.VCPUs), given(req.MemoryMiB), given(req.DiskMiB)),
+		ownerErr(c.limits().CheckSize(req.VCPUs, req.MemoryMiB, req.DiskMiB))); err != nil {
+		return store.Snapshot{}, err
+	}
 	template := cmp.Or(req.Template, s.cfg.DefaultTemplate)
 	unknown := &apiError{code: http.StatusBadRequest, msg: fmt.Sprintf("unknown template %q", template)}
 	if !storableText(template) {
@@ -53,6 +57,7 @@ func (s *Server) importSnapshot(ctx context.Context, c caller, req proto.ImportS
 	sn := store.Snapshot{
 		ID: newID("snap"), OwnerID: c.owner, Name: req.Name, APIKeyID: c.keyID, NodeID: n.ID, Runtime: n.Runtime,
 		TemplateID: template, RootOnly: true, Image: ref.String(), State: proto.SnapshotCreating,
+		VCPUs: req.VCPUs, MemoryMiB: req.MemoryMiB, DiskMiB: req.DiskMiB,
 	}
 	if err := s.newSnapshot(ctx, c, sn); err != nil {
 		return store.Snapshot{}, err
@@ -60,7 +65,7 @@ func (s *Server) importSnapshot(ctx context.Context, c caller, req proto.ImportS
 	if cur, err := s.cfg.Store.GetSnapshot(ctx, c.owner, sn.ID); err == nil {
 		sn = cur
 	}
-	go s.runImport(nc, sn, proto.NodeImportRequest{Image: ref.String(), Template: template})
+	go s.runImport(nc, sn, proto.NodeImportRequest{Image: ref.String(), Template: template, DiskMiB: req.DiskMiB})
 	return sn, nil
 }
 
@@ -71,6 +76,10 @@ func (s *Server) runImport(nc *nodeConn, sn store.Snapshot, req proto.NodeImport
 	defer cancel()
 	var got proto.NodeSnapshot
 	err := nc.do(ctx, http.MethodPost, "/internal/v1/snapshots/"+sn.ID+"/import", req, &got)
+	if err == nil && sn.DiskMiB != 0 && got.DiskMiB > sn.DiskMiB { // an older node looks only at the bytes
+		s.dropFiles(sn)
+		err = &apiError{code: http.StatusBadRequest, msg: fmt.Sprintf("disk_mib: the files of the image need a disk of %d MiB, not %d", got.DiskMiB, sn.DiskMiB)}
+	}
 	if err == nil {
 		_, err = s.finishSnapshot(context.WithoutCancel(ctx), sn, got, sn.TemplateID)
 		if err != nil {

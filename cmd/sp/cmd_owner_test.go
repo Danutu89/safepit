@@ -44,6 +44,10 @@ func TestOwnerCommand(t *testing.T) {
 	if out := must("ls"); !strings.Contains(out, "max-sandboxes=1 max-memory=1024 max-disk=none") || !strings.Contains(out, "docker") {
 		t.Errorf("%s", out)
 	}
+	must("set", id, "--default=docker", "--default-vcpus=2", "--default-disk=8G")
+	if out := must("set", id, "--default-memory=700M"); !strings.Contains(out, "default: docker, 2 vCPUs, 700 MiB memory, 8192 MiB disk") {
+		t.Errorf("%s", out)
+	}
 	must("set", id, "--max-sandboxes=unset", "--default=")
 	if out := must("ls"); strings.Contains(out, "max-sandboxes") || !strings.Contains(out, "max-memory=1024") || strings.Contains(out, "docker") {
 		t.Errorf("%s", out)
@@ -58,7 +62,7 @@ func TestOwnerCommand(t *testing.T) {
 	}
 
 	for _, bad := range [][]string{{"set", id}, {"set"}, {"set", id, "--default=none"},
-		{"suspend", id}, {"suspend", id, "--reason="}, {"resume", "nobody"}, {"set", id, "--default=base", "--default-snapshot=x"}} {
+		{"suspend", id}, {"suspend", id, "--reason="}, {"resume", "nobody"}, {"set", id, "--default=base", "--default-snapshot=x"}, {"set", id, "--default-vcpus=2"}} {
 		if out, err := owner(bad...); err == nil {
 			t.Errorf("sp owner %v: %s", bad, out)
 		}

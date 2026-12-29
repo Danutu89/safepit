@@ -251,7 +251,11 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 		if asked.DiskMiB == 0 {
 			req.DiskMiB = orLimit(req.DiskMiB, l.MaxDiskMiBPerSandbox)
 			if from != nil {
-				req.DiskMiB = max(req.DiskMiB, from.DiskMiB) // its files need that
+				cfg, err := snapshotSettings(*from)
+				if err != nil {
+					return store.Sandbox{}, err
+				}
+				req.DiskMiB = max(req.DiskMiB, cfg.leastDisk(*from)) // its files need that
 			}
 		}
 	}

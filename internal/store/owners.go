@@ -20,6 +20,7 @@ type Owner struct {
 	// when its request doesn't say.
 	DefaultTemplate string      `json:"default_template,omitempty"`
 	DefaultSnapshot string      `json:"default_snapshot,omitempty"`
+	DefaultSize     Size        `json:"default_size,omitzero"`
 	Suspension      *Suspension `json:"suspension,omitempty"`
 	CreatedAt       time.Time   `json:"created_at"`
 	UpdatedAt       time.Time   `json:"updated_at"`
@@ -169,8 +170,19 @@ type OwnerChange struct {
 	Default *OwnerDefault
 }
 
-// OwnerDefault is Owner.DefaultTemplate or Owner.DefaultSnapshot.
-type OwnerDefault struct{ Template, Snapshot string }
+// OwnerDefault is Owner.DefaultTemplate or Owner.DefaultSnapshot, with
+// Owner.DefaultSize.
+type OwnerDefault struct {
+	Template, Snapshot string
+	Size               Size
+}
+
+// Size is how big a sandbox is; what is 0 is not said.
+type Size struct {
+	VCPUs     int `json:"vcpus,omitempty"`
+	MemoryMiB int `json:"memory_mib,omitempty"`
+	DiskMiB   int `json:"disk_mib,omitempty"`
+}
 
 // OwnerUse is what an owner has.
 type OwnerUse struct {
@@ -345,7 +357,7 @@ func (o *Owner) apply(ch OwnerChange) {
 		o.Limits = *ch.Limits
 	}
 	if ch.Default != nil {
-		o.DefaultTemplate, o.DefaultSnapshot = ch.Default.Template, ch.Default.Snapshot
+		o.DefaultTemplate, o.DefaultSnapshot, o.DefaultSize = ch.Default.Template, ch.Default.Snapshot, ch.Default.Size
 	}
 }
 
@@ -544,16 +556,17 @@ ALTER TABLE nodes ` + add + ` features TEXT NOT NULL DEFAULT ''
 
 // ownerDecided are the columns of owners about which GetOwner's caller may have
 // no row: all of them can be NULL.
-const ownerDecided = "o.limits, o.default_template, o.default_snapshot, o.suspended_reason, o.suspended_at, o.created_at, o.updated_at"
+const ownerDecided = "o.limits, o.default_template, o.default_snapshot, o.default_vcpus, o.default_memory_mib, o.default_disk_mib, o.suspended_reason, o.suspended_at, o.created_at, o.updated_at"
 
 // ownerRow scans ownerDecided.
 type ownerRow struct {
 	limits, template, snapshot, reason sql.NullString
+	vcpus, memory, disk                sql.NullInt64
 	since, created, updated            any
 }
 
 func (r *ownerRow) dest() []any {
-	return []any{&r.limits, &r.template, &r.snapshot, &r.reason, &r.since, &r.created, &r.updated}
+	return []any{&r.limits, &r.template, &r.snapshot, &r.vcpus, &r.memory, &r.disk, &r.reason, &r.since, &r.created, &r.updated}
 }
 
 // owner is nil without a row.
@@ -562,7 +575,8 @@ func (r *ownerRow) owner(id string) (*Owner, error) {
 		return nil, nil
 	}
 	o := &Owner{ID: id, DefaultTemplate: r.template.String, DefaultSnapshot: r.snapshot.String,
-		CreatedAt: scanTime(r.created), UpdatedAt: scanTime(r.updated)}
+		DefaultSize: Size{VCPUs: int(r.vcpus.Int64), MemoryMiB: int(r.memory.Int64), DiskMiB: int(r.disk.Int64)},
+		CreatedAt:   scanTime(r.created), UpdatedAt: scanTime(r.updated)}
 	if err := json.Unmarshal([]byte(r.limits.String), &o.Limits); err != nil {
 		return nil, fmt.Errorf("store: the limits of the owner %s: %w", id, err)
 	}
@@ -573,7 +587,7 @@ func (r *ownerRow) owner(id string) (*Owner, error) {
 }
 
 const (
-	insertOwner = "INSERT INTO owners (id, limits, default_template, default_snapshot, suspended_reason, suspended_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+	insertOwner = "INSERT INTO owners (id, limits, default_template, default_snapshot, default_vcpus, default_memory_mib, default_disk_mib, suspended_reason, suspended_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 	allOwners   = "SELECT id FROM owners UNION SELECT owner_id FROM api_keys UNION SELECT owner_id FROM sandboxes WHERE deleted_at IS NULL"
 	ownerQuery  = "SELECT ids.id, " + ownerDecided + `,
 		(SELECT MIN(created_at) FROM api_keys k WHERE k.owner_id = ids.id),
@@ -591,7 +605,7 @@ func (s *SQL) ownerArgs(o Owner) ([]any, error) {
 	if o.Suspension != nil {
 		reason, since = o.Suspension.Reason, &o.Suspension.Since
 	}
-	return []any{o.ID, string(limits), o.DefaultTemplate, o.DefaultSnapshot, reason, s.timePtr(since), s.timeArg(o.CreatedAt), s.timeArg(o.UpdatedAt)}, nil
+	return []any{o.ID, string(limits), o.DefaultTemplate, o.DefaultSnapshot, o.DefaultSize.VCPUs, o.DefaultSize.MemoryMiB, o.DefaultSize.DiskMiB, reason, s.timePtr(since), s.timeArg(o.CreatedAt), s.timeArg(o.UpdatedAt)}, nil
 }
 
 func scanOwner(sc interface{ Scan(...any) error }) (Owner, error) {
@@ -690,7 +704,8 @@ func (s *SQL) changeOwner(ctx context.Context, id string, at time.Time, change f
 			return err
 		}
 		_, err = tx.ExecContext(ctx, s.rebind(insertOwner+` ON CONFLICT (id) DO UPDATE SET limits = excluded.limits, default_template = excluded.default_template,
-			default_snapshot = excluded.default_snapshot, suspended_reason = excluded.suspended_reason, suspended_at = excluded.suspended_at, updated_at = excluded.updated_at`), args...)
+			default_snapshot = excluded.default_snapshot,
+			default_vcpus = excluded.default_vcpus, default_memory_mib = excluded.default_memory_mib, default_disk_mib = excluded.default_disk_mib, suspended_reason = excluded.suspended_reason, suspended_at = excluded.suspended_at, updated_at = excluded.updated_at`), args...)
 		return err
 	})
 	if err != nil {
@@ -869,4 +884,17 @@ func (s *SQL) SetStoredBytes(ctx context.Context, nodeID string, bytes map[strin
 		}
 	}
 	return nil
+}
+
+// defaultSizeSchema is migration 31: Owner.DefaultSize.
+func defaultSizeSchema(pg bool) string {
+	add := "ADD COLUMN"
+	if pg {
+		add += " IF NOT EXISTS"
+	}
+	return `
+ALTER TABLE owners ` + add + ` default_vcpus INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE owners ` + add + ` default_memory_mib INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE owners ` + add + ` default_disk_mib INTEGER NOT NULL DEFAULT 0;
+`
 }

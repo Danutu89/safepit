@@ -109,6 +109,10 @@ func TestCLISnapshots(t *testing.T) {
 	if got := sh(createCLI(t, "--snapshot", "img"), `echo "$GREETING $(cat f)"`); got != "hi of the image" {
 		t.Errorf("a sandbox of the image: %q", got)
 	}
+	var sized proto.Snapshot
+	if err := json.Unmarshal([]byte(run(cmdSnapshot, "import", ref, "--name", "sized", "--vcpus", "2", "--memory", "1G", "--disk", "6G", "--json")), &sized); err != nil || sized.VCPUs != 2 || sized.MemoryMiB != 1024 || sized.DiskMiB != 6144 {
+		t.Errorf("%+v, %v", sized, err)
+	}
 	fails("the import failed: ", cmdSnapshot, "import", ref+"0", "--name", "none")
 	if got := run(cmdSnapshot, "rm", "base", "none"); got != "base\nnone" {
 		t.Errorf("rm printed %q", got)

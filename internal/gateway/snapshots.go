@@ -189,19 +189,41 @@ func (s *Server) saveSnapshot(ctx context.Context, c caller, sb store.Sandbox, n
 type snapshotConfig struct {
 	Env    map[string]string `json:"env,omitempty"`    // of the image
 	Digest string            `json:"digest,omitempty"` // of the image
+	// LeastDiskMiB is what the files need, when Snapshot.DiskMiB is a size that
+	// somebody chose. Without it, that is both.
+	LeastDiskMiB int `json:"least_disk_mib,omitempty"`
+}
+
+// snapshotSettings reads store.Snapshot.Config.
+func snapshotSettings(sn store.Snapshot) (cfg snapshotConfig, err error) {
+	if sn.Config != "" {
+		if err = json.Unmarshal([]byte(sn.Config), &cfg); err != nil {
+			err = fmt.Errorf("the record of the snapshot %s: %w", sn.ID, err)
+		}
+	}
+	return cfg, err
+}
+
+// leastDisk is the smallest disk that the files of sn fit on.
+func (cfg snapshotConfig) leastDisk(sn store.Snapshot) int {
+	return cmp.Or(cfg.LeastDiskMiB, sn.DiskMiB)
 }
 
 // finishSnapshot records what the node wrote. Without a record nobody could use
 // it or delete it, so then it goes.
 func (s *Server) finishSnapshot(ctx context.Context, sn store.Snapshot, got proto.NodeSnapshot, template string) (store.Snapshot, error) {
 	maps.DeleteFunc(got.Env, func(k, v string) bool { return !storableText(k, v) })
-	config, err := json.Marshal(snapshotConfig{Env: got.Env, Digest: got.Digest})
+	cfg := snapshotConfig{Env: got.Env, Digest: got.Digest}
+	if sn.DiskMiB != 0 {
+		cfg.LeastDiskMiB = got.DiskMiB
+	}
+	config, err := json.Marshal(cfg)
 	if err != nil {
 		return store.Snapshot{}, err
 	}
 	sn.State, sn.Runtime, sn.CPUTemplate, sn.TemplateID = proto.SnapshotReady, got.Runtime, got.CPUTemplate, template
 	sn.Shared, sn.RootOnly, sn.SizeBytes, sn.Config = got.Shared, got.RootOnly, got.SizeBytes, string(config)
-	sn.VCPUs, sn.MemoryMiB, sn.DiskMiB = got.VCPUs, got.MemoryMiB, got.DiskMiB
+	sn.VCPUs, sn.MemoryMiB, sn.DiskMiB = cmp.Or(sn.VCPUs, got.VCPUs), cmp.Or(sn.MemoryMiB, got.MemoryMiB), cmp.Or(sn.DiskMiB, got.DiskMiB)
 	if err := s.putSnapshotState(ctx, sn); errors.As(err, new(*store.LimitError)) {
 		s.dropFiles(sn) // the record stays, to say why
 		return store.Snapshot{}, ownerErr(err)
@@ -331,13 +353,20 @@ func fromSnapshot(req proto.CreateSandboxRequest, sn store.Snapshot, egress *pro
 	bad := func(format string, args ...any) (proto.CreateSandboxRequest, error) {
 		return req, &apiError{code: http.StatusBadRequest, msg: fmt.Sprintf(format, args...)}
 	}
+	cfg, err := snapshotSettings(sn)
+	if err != nil {
+		return req, err
+	}
 	if sn.RootOnly {
-		if req.DiskMiB != 0 && req.DiskMiB < sn.DiskMiB {
-			return bad("disk_mib: the snapshot %s needs %d", sn.Name, sn.DiskMiB)
+		if least := cfg.leastDisk(sn); req.DiskMiB != 0 && req.DiskMiB < least {
+			return bad("disk_mib: the snapshot %s needs %d", sn.Name, least)
 		}
 		req.VCPUs = cmp.Or(req.VCPUs, sn.VCPUs)
 		req.MemoryMiB = cmp.Or(req.MemoryMiB, sn.MemoryMiB)
-		req.DiskMiB = cmp.Or(req.DiskMiB, max(sn.DiskMiB, proto.DefaultDiskMiB))
+		if cfg.LeastDiskMiB == 0 {
+			req.DiskMiB = cmp.Or(req.DiskMiB, max(sn.DiskMiB, proto.DefaultDiskMiB))
+		}
+		req.DiskMiB = cmp.Or(req.DiskMiB, sn.DiskMiB)
 	} else {
 		for _, f := range []struct {
 			name      string
@@ -348,12 +377,6 @@ func fromSnapshot(req proto.CreateSandboxRequest, sn store.Snapshot, egress *pro
 			}
 		}
 		req.VCPUs, req.MemoryMiB, req.DiskMiB = sn.VCPUs, sn.MemoryMiB, sn.DiskMiB
-	}
-	var cfg snapshotConfig
-	if sn.Config != "" {
-		if err := json.Unmarshal([]byte(sn.Config), &cfg); err != nil {
-			return req, fmt.Errorf("the record of the snapshot %s: %w", sn.ID, err)
-		}
 	}
 	if len(cfg.Env) > 0 {
 		env := cfg.Env

@@ -218,7 +218,7 @@ Create request body (`proto.CreateSandboxRequest`). Every field is optional:
 | Field | Default and rules |
 | --- | --- |
 | `template` | The [default of the owner](ADMIN-API.md#default-template) if it has one, which may be a snapshot, else the `default` one of [`GET /v1/templates`](#discovery), normally `"base"`. Missing template files on the chosen node return `500` with `template "…" is not installed on the node`. |
-| `vcpus`, `memory_mib` | From the template: `base` gets 1 vCPU / 512 MiB, `coding-agent` gets 2 / 2048 MiB, `docker` gets 2 / 4096 MiB, `desktop` gets 4 / 8192 MiB. |
+| `vcpus`, `memory_mib` | From the [default of the owner](ADMIN-API.md#default-template) when the request names no template or snapshot and that one has a size; else from the snapshot or the template: `base` gets 1 vCPU / 512 MiB, `coding-agent` gets 2 / 2048 MiB, `docker` gets 2 / 4096 MiB, `desktop` gets 4 / 8192 MiB. |
 | `disk_mib` | 4096 MiB (20480 MiB for `desktop` and `docker`). Range: 128 to 1048576. On Firecracker, never smaller than the template image. |
 | `name` | What it is called, for people: 1 to 100 characters on one line. It need not be unique, is no id, and isn't visible inside the sandbox. |
 | `timeout_sec` | `0` or omitted means no expiry. Max `315360000` (10 years). Negative or larger values return `400`. |

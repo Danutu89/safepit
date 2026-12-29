@@ -12,24 +12,30 @@ import (
 
 const resizeUsage = "usage: sp resize <id> [--vcpus N] [--memory SIZE] [--disk SIZE] [--restart] [--no-wait] [--url URL]"
 
-func cmdResize(args []string) error {
-	fs := cliFlagSet("resize")
-	urlFlag := fs.String("url", "", "gateway URL (default: $SAFEPIT_URL, saved URL, or http://localhost:8080)")
-	var req proto.ResizeRequest
-	fs.Func("vcpus", "virtual CPUs", func(s string) (err error) {
-		if req.VCPUs, err = strconv.Atoi(s); err != nil || req.VCPUs < 1 {
+// sizeFlags adds --vcpus, --memory and --disk to fs. about goes before what each
+// one says.
+func sizeFlags(fs *flag.FlagSet, about string, vcpus, memoryMiB, diskMiB *int) {
+	fs.Func("vcpus", about+"virtual CPUs", func(s string) (err error) {
+		if *vcpus, err = strconv.Atoi(s); err != nil || *vcpus < 1 {
 			return errors.New("want a number, at least 1")
 		}
 		return nil
 	})
-	fs.Func("memory", "memory, in MiB or like 512M or 2G", func(s string) (err error) {
-		req.MemoryMiB, err = parseMiB(s)
+	fs.Func("memory", about+"memory, in MiB or like 512M or 2G", func(s string) (err error) {
+		*memoryMiB, err = parseMiB(s)
 		return err
 	})
-	fs.Func("disk", "disk, in MiB or like 20G; more is there at once, less needs a restart", func(s string) (err error) {
-		req.DiskMiB, err = parseMiB(s)
+	fs.Func("disk", about+"disk, in MiB or like 20G", func(s string) (err error) {
+		*diskMiB, err = parseMiB(s)
 		return err
 	})
+}
+
+func cmdResize(args []string) error {
+	fs := cliFlagSet("resize")
+	urlFlag := fs.String("url", "", "gateway URL (default: $SAFEPIT_URL, saved URL, or http://localhost:8080)")
+	var req proto.ResizeRequest
+	sizeFlags(fs, "", &req.VCPUs, &req.MemoryMiB, &req.DiskMiB)
 	fs.BoolVar(&req.Restart, "restart", false, "end the programs of the sandbox and start it again in its new size, with all of its files")
 	noWait := fs.Bool("no-wait", false, "with --restart: return once it has started")
 	fs.Usage = func() {

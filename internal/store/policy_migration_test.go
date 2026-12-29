@@ -41,6 +41,7 @@ func dropPolicies(t *testing.T, db *sql.DB) {
 		"ALTER TABLE sandboxes DROP COLUMN secret_state",
 		"ALTER TABLE sandboxes DROP COLUMN run",
 		"ALTER TABLE sandboxes DROP COLUMN end_reason",
+		"DROP TABLE owners",
 		"ALTER TABLE nodes DROP COLUMN features",
 		"DROP TABLE auth_profiles",
 		"DROP TABLE secrets",

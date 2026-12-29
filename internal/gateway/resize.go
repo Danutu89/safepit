@@ -148,23 +148,13 @@ func updateRequest(r *http.Request) (proto.UpdateSandboxRequest, error) {
 		return proto.UpdateSandboxRequest{}, err
 	}
 	req := proto.UpdateSandboxRequest{ResizeRequest: proto.ResizeRequest{Restart: body.Restart}, Name: body.Name, TimeoutSec: body.TimeoutSec}
-	for _, f := range []struct {
-		name     string
-		given    *int
-		to       *int
-		min, max int
-	}{
-		{"vcpus", body.VCPUs, &req.VCPUs, 1, proto.MaxVCPUs},
-		{"memory_mib", body.MemoryMiB, &req.MemoryMiB, proto.MinMemoryMiB, proto.MaxMemoryMiB},
-		{"disk_mib", body.DiskMiB, &req.DiskMiB, proto.MinDiskMiB, proto.MaxDiskMiB},
-	} {
-		if f.given == nil {
-			continue
+	if err := checkSize(body.VCPUs, body.MemoryMiB, body.DiskMiB); err != nil {
+		return proto.UpdateSandboxRequest{}, err
+	}
+	for to, given := range map[*int]*int{&req.VCPUs: body.VCPUs, &req.MemoryMiB: body.MemoryMiB, &req.DiskMiB: body.DiskMiB} {
+		if given != nil {
+			*to = *given
 		}
-		if *f.given < f.min || *f.given > f.max {
-			return bad("%s must be from %d to %d", f.name, f.min, f.max)
-		}
-		*f.to = *f.given
 	}
 	size, about := req.ResizeRequest != (proto.ResizeRequest{}), req.Name != nil || req.TimeoutSec != nil
 	if size && about {
