@@ -141,8 +141,8 @@ func guestDialErr(nc *nodeConn, err error, old string) error {
 	b, _ := io.ReadAll(io.LimitReader(se.Response.Body, 64<<10))
 	if json.Unmarshal(b, &e) != nil || e.Error == "" {
 		if code == http.StatusNotFound || code == http.StatusMethodNotAllowed {
-			// The mux of a guest-agent from before terminals.
-			return &apiError{code: http.StatusNotImplemented, msg: "this sandbox has no terminals: its template was built with an older guest-agent"}
+			// The mux of a guest-agent from before the endpoint.
+			return &apiError{code: http.StatusNotImplemented, msg: old}
 		}
 		return nc.unreachable(err)
 	}

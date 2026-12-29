@@ -163,7 +163,10 @@ func (s *Server) placeForks(ctx context.Context, sb store.Sandbox, children []st
 	if err != nil {
 		return false, s.storeErr(err)
 	}
-	active := s.activeByNode(ctx)
+	active, err := s.activeByNode(ctx)
+	if err != nil {
+		return false, err
+	}
 	room := len(children)
 	if src.Capacity > 0 {
 		room = min(room, max(src.Capacity-active[src.ID], 0))

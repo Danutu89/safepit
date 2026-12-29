@@ -189,7 +189,11 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	if from != nil {
 		nodes = slices.DeleteFunc(nodes, func(n store.Node) bool { return !snapshotOn(*from, n) })
 	}
-	n, err := Pick(nodes, s.activeByNode(ctx), func(id string) bool { return s.nodeConnected(ctx, id) }, "", time.Now())
+	active, err := s.activeByNode(ctx)
+	if err != nil {
+		return store.Sandbox{}, err
+	}
+	n, err := Pick(nodes, active, func(id string) bool { return s.nodeConnected(ctx, id) }, "", time.Now())
 	if from != nil && errors.Is(err, ErrNoCapacity) {
 		err = &apiError{code: http.StatusServiceUnavailable, msg: "no node that has the snapshot " + from.Name + " is connected with room for a sandbox; it was made on " + from.NodeID}
 	}
@@ -275,7 +279,10 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 	// route cross-node (source node record missing): the node snapshots
 	// locally and restores on the same node.
 	srcNode, nodeErr := s.cfg.Store.GetNode(ctx, sb.NodeID)
-	active := s.activeByNode(ctx)
+	active, err := s.activeByNode(ctx)
+	if err != nil {
+		return store.Sandbox{}, err
+	}
 	sameNode := nodeErr != nil || srcNode.Capacity == 0 || active[sb.NodeID] < srcNode.Capacity
 	if sameNode {
 		if err := s.createSandbox(ctx, c, child); err != nil {
