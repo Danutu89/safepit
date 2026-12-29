@@ -6,7 +6,7 @@
 | Part | |
 | --- | --- |
 | [Access](#access), [acting for an owner](#acting-for-an-owner), [owners and limits](#owners-and-limits), [suspension](#suspension), [default template](#default-template), [keys](#keys), [secrets](#secrets), [agent accounts](#agent-accounts), [nodes](#nodes), [join tokens](#join-tokens), [usage](#usage), [events](#events), [name and end of a sandbox](#name-and-end-of-a-sandbox), [who uses a key](#who-uses-a-key) | Works. Marked where something is missing |
-| [Login with a browser](#login-with-a-browser), and what [`sp` and the SDKs](#command-line-and-sdks) get | **Not implemented yet** |
+| [Login with a browser](#login-with-a-browser), what [`sp` and the SDKs](#command-line-and-sdks) get, and [a sandbox that runs one command](#a-sandbox-that-runs-one-command) | **Not implemented yet** |
 
 For whoever runs one Safepit for many customers: a service of their own holds the people and the screens, and tells Safepit what each customer may do. Every customer is an **owner**, an id that the service picks. Whatever has to hold for a customer is enforced by Safepit itself, because API keys, `sp`, the SDKs and MCP talk to it without passing through that service.
 
@@ -71,6 +71,7 @@ The body is the one of [API.md](API.md#errors-and-limits). These codes are new, 
 | `409` | `version_conflict` | `if_version` isn't the version it has now | no |
 | `409` | `secret_in_use`, `account_in_use` | Sandboxes or key policies use it; `force=true` deletes it anyway | no |
 | `409` | `node_in_use` | The node has sandboxes; `force=true` revokes it anyway | no |
+| `422` | `run_failed` | The command of a [`run`](#a-sandbox-that-runs-one-command) can't be started; there is no sandbox | no |
 | `409` | `account_ambiguous` | Several accounts of that agent, none named and none the default | no |
 | `409` | `default_missing` | The default of the owner is gone or not ready | no |
 | `409` | `snapshot_is_default` | The snapshot is the default of its owner | no |
@@ -433,6 +434,54 @@ All of it is added; a request that works today means the same. Fields that clien
 - Once its time has passed, a sandbox can't get more: `409`, like one that is being deleted.
 - They need no node and wake nothing. The size (`vcpus`, `memory_mib`, `disk_mib`, `restart`) goes in a request of its own; both in one is `400`.
 - MCP: `create_sandbox` takes `name`, and `list_sandboxes` shows it.
+
+### A sandbox that runs one command
+
+> [!NOTE]
+> Not implemented yet. `features` gets `run` when it is.
+
+`run` in `POST /v1/sandboxes` makes a sandbox, starts a command in it, and says what happens when the command ends. It is for work that nobody waits for: a CI job, a batch, one task of an agent.
+
+```http
+POST /v1/sandboxes
+
+{"template": "docker", "vcpus": 2, "memory_mib": 8192, "timeout_sec": 21600,
+ "run": {"cmd": ["/usr/local/bin/job"], "user": "dev", "stdin": "a secret", "on_exit": {"delete_after_sec": 60}}}
+```
+
+```json
+{"id": "sbt3jxrsdak64o2nvl", "state": "paused", "pause_reason": "exited", "expires_at": "2027-01-10T09:13:20Z",
+ "run": {"state": "exited", "pid": 412, "started_at": "2027-01-10T09:00:04Z", "exited_at": "2027-01-10T09:12:20Z", "exit_code": 1}, "…": "…"}
+```
+
+| Field of `run` | |
+| --- | --- |
+| `cmd` or `shell`, `cwd`, `user`, `env`, `stdin`, `timeout_ms` | As in [exec](API.md#exec), except that without `timeout_ms` only the end of the sandbox stops it |
+| `on_exit.delete_after_sec` | Delete the sandbox that long after the command ended: 0 (at once) to 86400. Without `on_exit` it stays, like any other |
+
+**One operation.** The answer is `201` once the command runs. If it can't be started (no such program or user), the create fails with `422 run_failed`, says why, and leaves no sandbox. A caller that goes away in between changes nothing: either both are there or neither. `Idempotency-Key` covers both, so the same request again doesn't run the command twice.
+
+**`stdin` is a secret.** It goes through memory to the command's standard input, which is then closed, and nowhere else: not into an answer, a list, the history, an event, a webhook, a log or an audit record, nor on the disk of the node or into the database. `Idempotency-Key` keeps a keyed hash of such a request, not the request. `env` isn't shown or stored either, but `cmd` and `shell` are in the [history](API.md#exec-history): put no secret there. Once the program has read it, it is in the memory of the sandbox. When the sandbox sleeps, that memory is on the disk of its node, like that of any other.
+
+**While it runs** the sandbox doesn't fall asleep by itself, and what is in it works as always: exec, files, previews, `PATCH`. The command is a [background process](API.md#background-processes-and-cleanup) with the `pid` of the answer; its output is at `/procs/{pid}/log`. `POST …/pause` and a [suspension](#suspension) stop it like everything else, and it goes on afterwards. `expires_at` doesn't wait for it: `timeout_sec` is the longest that all of it may take. A fork, a snapshot, a restore and a rebuild are `409` until it has ended.
+
+**When it ends**
+
+- `run.state` says how, in `GET`, in lists and in the event `sandbox.exited`:
+
+| `run.state` | |
+| --- | --- |
+| `running` | |
+| `exited` | With `exit_code`, and `oom_killed`, `timed_out` as for exec |
+| `interrupted` | Nobody knows how far it came: its sandbox was lost, or its machine or VM started again. `error` says what is known |
+
+- With `on_exit` the sandbox is paused at once, with what the command left running in it, and `pause_reason` is `exited`. A call wakes it, as after `idle`. `expires_at` becomes the end of the command plus `delete_after_sec`, unless it was earlier already. An interrupted run counts as ended, so its sandbox goes too, and doesn't use up a limit for ever.
+- **To look into a job that failed**, send `PATCH {"timeout_sec": 3600}` before it is deleted, then use the sandbox. With `delete_after_sec: 0` there is no time for that.
+- A restart of the node's own process ends nothing where sandboxes outlive it (Firecracker, gVisor): the node finds the command again, or how it ended meanwhile.
+
+**Events.** `sandbox.exited` comes once for each run that ended or was interrupted, with `run` in its `data`; webhooks get it too. Then `sandbox.deleted` with `reason: "exited"`. If the sandbox is deleted while the command runs, there is only `sandbox.deleted`, with `timeout` or `user`. After a `PATCH` of the end, its reason is `timeout`, as always.
+
+**Unchanged:** limits, sizes, usage, suspension, egress and secrets. A node without `run` in its `features` isn't chosen; with no other, `409 node_too_old`. A fork of the sandbox has no `run`.
 
 ### What a sandbox was made with
 

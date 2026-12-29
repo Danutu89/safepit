@@ -517,6 +517,10 @@
             ],
             "type": "string"
           },
+          "run": {
+            "$ref": "#/components/schemas/RunRequest",
+            "description": "Start this command with the sandbox, as one operation"
+          },
           "snapshot": {
             "description": "Id or name of a snapshot to start from, instead of a template",
             "type": "string"
@@ -1350,6 +1354,62 @@
         ],
         "type": "object"
       },
+      "RunOnExit": {
+        "additionalProperties": false,
+        "properties": {
+          "delete_after_sec": {
+            "description": "0: at once. At most 86400",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "delete_after_sec"
+        ],
+        "type": "object"
+      },
+      "RunRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "cmd": {
+            "description": "The program and its arguments. Either cmd or shell",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "env": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Not kept",
+            "type": "object"
+          },
+          "on_exit": {
+            "$ref": "#/components/schemas/RunOnExit",
+            "description": "Not there: the sandbox stays"
+          },
+          "shell": {
+            "description": "Run with /bin/sh -c",
+            "type": "string"
+          },
+          "stdin": {
+            "description": "May be a secret: it is in no answer, history, event or log, and not stored",
+            "type": "string"
+          },
+          "timeout_ms": {
+            "description": "Default: as long as the sandbox",
+            "type": "integer"
+          },
+          "user": {
+            "description": "Default: root",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "Sandbox": {
         "properties": {
           "agent_accounts": {
@@ -1417,6 +1477,10 @@
           "rebuild": {
             "$ref": "#/components/schemas/Rebuild"
           },
+          "run": {
+            "$ref": "#/components/schemas/SandboxRun",
+            "description": "The command that it was made to run"
+          },
           "runtime": {
             "type": "string"
           },
@@ -1469,6 +1533,50 @@
         "required": [
           "account",
           "agent"
+        ],
+        "type": "object"
+      },
+      "SandboxRun": {
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "exit_code": {
+            "description": "With exited",
+            "type": "integer"
+          },
+          "exited_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "on_exit": {
+            "$ref": "#/components/schemas/RunOnExit"
+          },
+          "oom_killed": {
+            "type": "boolean"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "running",
+              "exited",
+              "interrupted"
+            ],
+            "type": "string"
+          },
+          "timed_out": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "started_at",
+          "state"
         ],
         "type": "object"
       },
