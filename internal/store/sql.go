@@ -353,8 +353,10 @@ func makeSQLitePrivate(path string) error {
 	if path == ":memory:" {
 		return nil
 	}
-	if _, err := os.Stat(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if fi, err := os.Stat(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
+	} else if err == nil && fi.IsDir() {
+		return fmt.Errorf("store: %s is a directory, not a database file", path)
 	}
 	// SQLite follows a symlink, even to a file that doesn't exist yet, and
 	// names -wal and -shm after the target.
