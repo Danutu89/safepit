@@ -589,6 +589,10 @@ func (n *Node) Create(ctx context.Context, req proto.NodeCreateRequest) (*proto.
 		}
 		n.guestTold(e, n.writeCACert(ctx, e))
 	}
+	if err := n.writePlaceholders(ctx, e, firstCallTimeout); err != nil {
+		n.abandon(ctx, e)
+		return nil, err
+	}
 	n.measureDisk(e)
 	actx, cancel := context.WithTimeout(ctx, firstCallTimeout)
 	defer cancel()
@@ -666,6 +670,32 @@ func (n *Node) writeCACert(ctx context.Context, e *entry) error {
 	return nil
 }
 
+// writePlaceholders gives the guest the files in the policy of e. A guest that
+// is too old for them can't run a sandbox that was promised a login.
+func (n *Node) writePlaceholders(ctx context.Context, e *entry, limit time.Duration) error {
+	if e.policy == nil {
+		return nil
+	}
+	var files []proto.PlaceholderFile
+	for _, c := range e.policy.Credentials {
+		files = append(files, c.Files...)
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	err := e.guestCli.PutPlaceholders(ctx, files)
+	var se *guest.StatusError
+	if errors.As(err, &se) && se.Code == http.StatusNotFound {
+		return publicError("the template of this sandbox is too old for agent accounts: update it")
+	}
+	if err != nil {
+		return fmt.Errorf("node: login files: %w", err)
+	}
+	return nil
+}
+
 // guestEnvFor returns the environment pushed to the guest: the spec's env
 // plus the sandbox id. The node owns the id, so a fork gets its own.
 func guestEnvFor(e *entry) map[string]string {
@@ -697,7 +727,7 @@ func (n *Node) pushGuestEnv(ctx context.Context, e *entry, limit time.Duration) 
 // sandbox in the snapshot. A failure doesn't fail the lifecycle operation; the
 // next request tries again. Caller holds e.op.
 func (n *Node) tellGuest(ctx context.Context, e *entry) {
-	err := errors.Join(n.pushGuestEnv(ctx, e, guestCallTimeout), n.syncGuest(ctx, e), n.writeCACert(ctx, e))
+	err := errors.Join(n.pushGuestEnv(ctx, e, guestCallTimeout), n.syncGuest(ctx, e), n.writeCACert(ctx, e), n.writePlaceholders(ctx, e, guestCallTimeout))
 	actx, cancel := context.WithTimeout(ctx, guestCallTimeout)
 	defer cancel()
 	n.guestTold(e, errors.Join(err, n.pushAuth(actx, e)))

@@ -77,10 +77,12 @@ const (
 	NodeFeatureStates = "states"
 	// NodeFeatureAttribution: HeaderBy, likewise.
 	NodeFeatureAttribution = "attribution"
+	// NodeFeatureAgentAccounts: Credential.Files, Allow and Gone.
+	NodeFeatureAgentAccounts = "agent_accounts"
 )
 
 // NodeFeatures are those of this version.
-var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution}
+var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts}
 
 // ---- Public API ----
 
@@ -284,6 +286,27 @@ type Credential struct {
 	// domain are refused. A node older than this field sends Value, which then
 	// says nothing.
 	Gone bool `json:"gone,omitempty"`
+	// Allow, never in a request, lets the sandbox reach Domain though
+	// AllowDomains doesn't have it.
+	Allow bool `json:"allow,omitempty"`
+	// Files, never in a request, are Env for programs that look for their login
+	// in a file. They hold a placeholder, not the value.
+	Files []PlaceholderFile `json:"files,omitempty"`
+}
+
+// PlaceholderFile is a file in the home directories of a sandbox, which only
+// their user can read.
+type PlaceholderFile struct {
+	Path string `json:"path"` // under the home directory
+	Data string `json:"data"`
+	// Merge: Data is a JSON object, whose keys are set in the one that the file
+	// has. Without it, or when the file has none, the file becomes Data.
+	Merge bool `json:"merge,omitempty"`
+}
+
+// PlaceholdersRequest is the body of the guest's PUT /v1/placeholders.
+type PlaceholdersRequest struct {
+	Files []PlaceholderFile `json:"files"`
 }
 
 // EgressInfo is a sandbox's egress policy as the API shows it: a credential is

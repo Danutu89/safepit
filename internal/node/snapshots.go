@@ -339,6 +339,12 @@ func (n *Node) startFrom(ctx context.Context, e *entry, spec runtime.Spec, store
 		}
 		n.guestTold(e, n.writeCACert(ctx, e))
 	}
+	if m.RootOnly { // it boots; tellGuest did it for the others
+		if err := n.writePlaceholders(ctx, e, firstCallTimeout); err != nil {
+			n.abandon(ctx, e)
+			return err
+		}
+	}
 	return nil
 }
 

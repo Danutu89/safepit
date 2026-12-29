@@ -267,6 +267,15 @@ func (c *Client) SetEnv(ctx context.Context, env map[string]string) error {
 	return c.do(ctx, http.MethodPut, "/v1/env", nil, bytes.NewReader(b), nil)
 }
 
+// PutPlaceholders writes files into the home directories (PUT /v1/placeholders).
+func (c *Client) PutPlaceholders(ctx context.Context, files []proto.PlaceholderFile) error {
+	b, err := json.Marshal(proto.PlaceholdersRequest{Files: files})
+	if err != nil {
+		return err
+	}
+	return c.do(ctx, http.MethodPut, "/v1/placeholders", nil, bytes.NewReader(b), nil)
+}
+
 // PutAuth puts the session of an agent in the guest's memory, in place of the
 // one it has.
 func (c *Client) PutAuth(ctx context.Context, b proto.AuthBundle) error {

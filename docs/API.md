@@ -985,6 +985,7 @@ HTTP/1.1 over vsock (production) or a Unix socket (dev), with no auth because th
 | `POST` | `/v1/import` | Unpacks the tar in the body over the sandbox's files, with owners and attributes (`204`; `422` with what `tar` said). For rebuilds |
 | `PUT` | `/v1/env` | `{"env": {"K": "V"}}` merges vars into later child commands (`204`; `400` on invalid keys/NUL). Pushed after create (with `SAFEPIT_SANDBOX_ID`) and best-effort after restore/fork |
 | `PUT` | `/v1/ca` | Installs the egress proxy CA PEM at `/etc/safepit/ca.pem` and into the system trust store |
+| `PUT` | `/v1/placeholders` | `{"files": [{"path", "data", "merge"?}]}` writes files with mode `0600` under the home directories of `root` and `dev`, never through a link out of them. With `merge` the keys of the JSON object in `data` are set in the one that the file has (`204`) |
 | `PUT` · `GET` · `DELETE` | `/v1/auth-bundle` (`?agent=`) | Agent session files in `/run/safepit-auth` (JSON header line `{"agent","files":[{"name","size","mod_time"}]}` followed by raw file bytes, `internal/authbundle`) |
 | `POST` | `/v1/system/sync` | Syncs guest wall clock and entropy after resume, restore, or fork (`proto.SyncRequest {unix_nano, entropy}` → `proto.SyncResponse {clock_set, reseeded}`) |
 | `POST` | `/v1/system/trim` | Tells the disk which blocks of `/` are free (`proto.TrimRequest {limit_ms}` → `proto.TrimResponse {supported, done, bytes}`; `409` while one runs); does **not** count as activity. Outside init mode it does nothing and `supported` is `false` |

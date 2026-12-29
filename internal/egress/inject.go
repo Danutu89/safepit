@@ -34,6 +34,13 @@ func credentialsFor(pol *proto.EgressPolicy, host string) []proto.Credential {
 	return out
 }
 
+// allows reports whether pol lets the sandbox reach host.
+func allows(pol *proto.EgressPolicy, host string) bool {
+	return Allowed(pol.AllowDomains, host) || slices.ContainsFunc(pol.Credentials, func(c proto.Credential) bool {
+		return c.Allow && Allowed([]string{c.Domain}, host)
+	})
+}
+
 // inject sets the credentials of the request's host and returns them. What the
 // sandbox sent to authenticate itself there is removed first: with a key of
 // somebody else, an allowed host is a way out for data. A request to a host

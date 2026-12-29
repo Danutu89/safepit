@@ -150,7 +150,7 @@ func (p *Proxy) SetPolicy(pol proto.EgressPolicy) {
 		}
 	}
 	p.mu.Unlock()
-	p.forgetAllowed(pol.AllowDomains)
+	p.forgetAllowed(&pol)
 	p.tr.CloseIdleConnections()
 }
 
@@ -173,7 +173,7 @@ func (t *tunnel) close() {
 
 // permits reports whether the current policy allows t. Called with p.mu held.
 func (p *Proxy) permits(t *tunnel) bool {
-	if !Allowed(p.policy.AllowDomains, t.host) {
+	if !allows(&p.policy, t.host) {
 		return false
 	}
 	if t.up == nil {
@@ -315,7 +315,7 @@ func Allowed(allow []string, host string) bool {
 
 // Check returns ErrDenied when host is outside the allowlist.
 func (p *Proxy) Check(host string) error {
-	if !Allowed(p.Policy().AllowDomains, host) {
+	if pol := p.Policy(); !allows(&pol, host) {
 		return ErrDenied
 	}
 	return nil
@@ -369,7 +369,7 @@ func (p *Proxy) dial(ctx context.Context, network, addr string) (net.Conn, error
 		return nil, err
 	}
 	pol := p.Policy()
-	if !Allowed(pol.AllowDomains, host) {
+	if !allows(&pol, host) {
 		return nil, ErrDenied
 	}
 	d := p.dialer

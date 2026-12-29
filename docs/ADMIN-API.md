@@ -333,7 +333,7 @@ POST /v1/sandboxes
 - `state` is `ready`, `offline` (no heartbeat for 30 seconds) or `revoked`. `cordoned` is apart from it and survives restarts of both sides.
 - A cordoned node gets no new sandboxes: no create, import, or wake of a sandbox from another node. What is on it goes on, wakes there, and can be resized and rebuilt. A fork that can only be made there is `409`.
 - `sandboxes` says when a node is empty. Moving running sandboxes away is not in this contract.
-- `features` is what the node can do of this contract. Now there are `suspend` (it keeps a sandbox asleep by itself, whoever asks), `usage` (it counts) and `states` (it says with every heartbeat what state its sandboxes are in). A node from before has `[]`.
+- `features` is what the node can do of this contract. Now there are `suspend` (it keeps a sandbox asleep by itself, whoever asks), `usage` (it counts), `states` (it says with every heartbeat what state its sandboxes are in), `attribution` (it keeps who ran a command) and `agent_accounts` (it can give a sandbox the files for them). A node from before has `[]`.
 - New commands on the server: `sp node cordon <id>` and `sp node uncordon <id>`.
 
 ## Join tokens

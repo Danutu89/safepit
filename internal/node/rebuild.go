@@ -559,7 +559,7 @@ func (n *Node) introduce(ctx context.Context, e, next *entry) error {
 // last asked.
 func (n *Node) introduceWith(ctx context.Context, e, next *entry) error {
 	next.auth, next.authOut = maps.Clone(e.auth), len(e.auth) > 0
-	if err := n.writeCACert(ctx, next); err != nil {
+	if err := cmp.Or(n.writeCACert(ctx, next), n.writePlaceholders(ctx, next, firstCallTimeout)); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, firstCallTimeout)

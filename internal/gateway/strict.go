@@ -231,7 +231,7 @@ type wireField struct {
 
 // neverSent are the fields that a request can't have though the type has them,
 // because the server says so itself.
-var neverSent = map[string]bool{"Credential.env": true, "Credential.only_sent": true, "Credential.gone": true}
+var neverSent = map[string]bool{"Credential.env": true, "Credential.only_sent": true, "Credential.gone": true, "Credential.allow": true, "Credential.files": true}
 
 // wireFields are the fields of a struct with those of the structs embedded in
 // it, in the order of the source.

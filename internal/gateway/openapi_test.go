@@ -428,7 +428,7 @@ func TestOpenAPIFieldsAreExplained(t *testing.T) {
 			if sent && !neverSent[f.of] && fieldDocs[f.of]["description"] == nil {
 				t.Errorf("%s is not explained in fieldDocs", f.of)
 			}
-			walk(f.typ, sent)
+			walk(f.typ, sent && !neverSent[f.of])
 		}
 	}
 	walk(reflect.TypeFor[apiErrorBody](), false)
