@@ -245,6 +245,12 @@ func (l *realLife) write(e seqEntry) {
 	l.model.add(e)
 }
 
+func backwards(s string) string {
+	b := []byte(s)
+	slices.Reverse(b)
+	return string(b)
+}
+
 func (l *realLife) policy(tag string) *proto.EgressPolicy {
 	return &proto.EgressPolicy{
 		AllowDomains: []string{"127.0.0.1"}, InterceptTLS: true, BlockPrivate: new(bool),
@@ -283,7 +289,7 @@ func (l *realLife) ask(ctx context.Context, e *seqEntry) (secret string, err err
 	files, rest, _ := strings.Cut(res.Stdout, "=")
 	secret, cred, _ := strings.Cut(rest, "\n")
 	e.Files = strings.Fields(files)
-	e.Policy = strings.TrimPrefix(cred, "cred-")
+	e.Policy = strings.TrimPrefix(backwards(cred), "cred-")
 	return secret, nil
 }
 
@@ -569,7 +575,7 @@ func TestGVisorSequenceLife(t *testing.T) {
 		t.Fatal(err)
 	}
 	up := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, r.Header.Get("X-Key"))
+		io.WriteString(w, backwards(r.Header.Get("X-Key"))) // as it is, the proxy would mask it
 	}))
 	defer up.Close()
 

@@ -331,6 +331,8 @@ Sandbox IDs are `sb` followed by 16 characters from `[a-z2-7]` (DNS-safe, no hyp
 
 States are `creating`, `running`, `paused`, `hibernated`, `lost`, `error`, and `destroyed`. Clients should accept unknown state strings so new states do not break them.
 
+A list (`GET /v1/sandboxes`, `sp ls`) shows the state that the gateway saw last. A sandbox that its node paused or hibernated since may still be `running` or `paused` there; `GET /v1/sandboxes/{id}` asks the node.
+
 A `hibernated` sandbox survives a node restart when the node has a persistent data directory, and resumes on the next call.
 
 A `lost` sandbox is gone from its node and cannot come back. This happens when a node restarts (for running or paused sandboxes, or hibernated ones whose snapshot or record is missing) or when a sandbox exits on its own. In the second case, `state_reason` is `it ran out of memory (<size> MiB)`, `its node ran out of memory`, or `it stopped by itself`.
@@ -950,11 +952,12 @@ The gateway generates sandbox IDs and passes them to nodes, so retries after a t
 
 ### Replica relay (HA, internal)
 
-With `--ha`, each gateway replica serves a Unix socket relay at `<data-dir>/replicas/<replica-id>.sock` (`0600`) to reach nodes connected to another replica:
+With `--ha`, each gateway replica serves a Unix socket relay at `<data-dir>/replicas/<replica-id>.sock` (`0600`) to reach nodes connected to another replica. With `--relay-listen` it serves the same paths over TLS 1.3 instead, where the caller's certificate takes the place of the header ([ARCHITECTURE.md](ARCHITECTURE.md#relay-between-hosts)):
 
 | Method | Path | Auth | Purpose |
 | ------ | ---- | ---- | ------- |
 | any | `/relay/{node-id}/internal/v1/{path…}` | `X-Safepit-Cluster-Secret: <cluster secret>` | Forwarded to the local node connection over its tunnel (normal requests, SSE, WebSocket Upgrade); `401` with a bad/absent secret, `503` if this replica does not hold the node |
+| `GET` | `/ping` | The same | Whether the replica is there (`204`) |
 | `POST` | `/viewers/close/{sandbox-id}` | The same | Closes this replica's open [viewers of a desktop](#links-to-a-desktop) (`204`) |
 
 Node tokens and join tokens are random and stored hashed. Join tokens with expiry, `max_uses`, and revocation live in `join_tokens` (auto-generated ones use `--join-token-ttl`; explicit `--join-token` never expires). In HA mode, plaintexts needed by peer replicas (`nodes.token_enc`, `nodes.pending_token_enc`, `settings.join_token_enc`) are encrypted with AES-256-GCM using a key derived from `<data-dir>/cluster-secret` (`0600`). No node or cluster secret is ever logged or placed in errors or relay URLs.

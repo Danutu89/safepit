@@ -68,7 +68,7 @@ client ─► gateway (auth, owner check, usage row)
 ```
 
 1. A client calls exec through REST, the CLI, an SDK, or MCP.
-2. The gateway checks that the key owns the sandbox, writes a usage row, and routes the request to the sandbox's node. In HA mode, another replica relays the request over its Unix socket if needed.
+2. The gateway checks that the key owns the sandbox, writes a usage row, and routes the request to the sandbox's node. In HA mode, another replica relays the request if needed.
 3. If the sandbox is paused or hibernated, the node resumes or restores it first. Any concurrent pause, hibernate, or destroy waits up to 2 seconds while the node connects to the guest.
 4. The node dials guest port `10000` (`Runtime.Dial`) and forwards the request.
 5. The guest-agent runs the command and returns the exit code and output as JSON, an SSE stream, or a detached background process.
@@ -155,6 +155,41 @@ Snapshots are cached in `<data-dir>/vms/.templates`. The cache key includes temp
 What limits a snapshot is what it costs, not the memory a VM is configured with. The memory file holds only the pages in use after boot (about 200 MiB for an 8 GiB VM), and every restore waits until all of it is loaded. A snapshot holding more than 1 GiB is discarded and that size boots instead; on an x86_64 CI runner a 32 GiB VM kept a snapshot of 593 MiB, while a 48 GiB VM, with about 1 GiB in use after boot (the kernel keeps 64 bytes for every 4 KiB page), booted. The snapshot VM runs on top of what the node counts, so the node first checks that the machine has twice the expected memory free, and twice the expected files plus 4 GiB free on disk. If not, it skips the snapshot without counting a failure and tries again on a later create.
 
 For power-loss safety, the node syncs every file and its directory before renaming a snapshot into place. On startup it checks sizes against `sizes.json` and rebuilds any incomplete cache entry.
+
+#### Shared template snapshots
+
+With `--template-snapshots-trust`, a node looks in its S3 store for a template snapshot before it has one of its own, and with `--template-snapshots-sign` it publishes those it made (`internal/runtime/shared.go`, `internal/snapshot/templates.go`). Both are off by default. How to set them up is in [CONFIGURATION.md](CONFIGURATION.md#template-snapshots-from-s3).
+
+```text
+templates/<id>/manifest.json    what the snapshot was made from and the hash of each file, signed; written last
+templates/<id>/<run>/…          the state of the VM, and block lists and packs of its memory and disk
+templates/<id>/used             when a node last took it
+```
+
+**The key.** `<id>` is the SHA-256 of a description of all that a snapshot depends on. The cache of one node may compare files by size, time, and inode; here the guest kernel, the template image (which has the guest agent), and the Firecracker binary count by content. The rest is the architecture, the Firecracker version, the CPU template, the CPU model with its features and microcode, `/proc/version` of the host, vCPUs, memory, disk size, boot arguments, page size, the drive, the balloon, the jailer, and a format number. The manifest repeats the whole description and the node compares it with its own. A node that can't tell one of them shares nothing. This is stricter than what Firecracker needs: a missed match costs a boot, a wrong one could cost a sandbox.
+
+**Nobody waits for the store.** A create never talks to it. When a snapshot is missing, the node starts to make its own at once, as without a store, and looks in the store beside that. The first to be ready is kept and ends the other. So a slow, empty, or broken store can't delay the node's own snapshot; what it costs is some CPU and bandwidth, bounded to 4 downloads at once. Asking the store first would save the boot of one VM but would make every node depend on its speed. The other side of this: the node boots a VM that it may not need, and where making a snapshot is fast, sharing gains little. Times are in [PERFORMANCE.md](PERFORMANCE.md#template-snapshots-from-s3).
+
+**Tried before use.** The node checks names and sizes before it downloads the big files, then restores the snapshot once into a VM that belongs to nobody. Its agent must answer and be locked. Only then can a create see the snapshot. One that later fails a create is dropped, and the node makes its own instead of taking it again.
+
+**Trust.** A template snapshot runs in every sandbox of every owner, and every node can write to the bucket. So the bucket is not trusted:
+
+- The manifest is signed (Ed25519). The signature covers the hash of each small file and of each block list, and the lists have the hash of each block. The publisher signs the hashes of what it sent, never of what it reads back. Nothing is parsed before its hash or signature is right, except the envelope of the manifest, which may have 64 KiB.
+- File names are fixed in the node. The only name from the bucket is that of the upload, 32 hex digits. Sizes have to be those of the VM, and the data has to fit on the disk.
+- A manifest of another snapshot, put under this one's key, is refused because of the description in it.
+
+| Who is compromised | What they can do to other nodes |
+| --- | --- |
+| Someone who can write to the bucket, or a node with only the public key | Delete or damage snapshots, so that nodes make their own. Put back an older signed snapshot of exactly the same inputs |
+| A node with the private key | Put a program in every new sandbox of the nodes that trust the key, and give their Firecracker a VM state of its choice. The jailer still stands between that and the host |
+
+This is why publishing is off by default and why one key on all nodes is a bad idea: it makes every node a publisher. It is about template snapshots only. Snapshots of sandboxes in the same bucket are not signed, and any node with access to it can change them.
+
+**Nothing private.** What is published is the snapshot of a VM that never belonged to anybody: no environment, CA, token, or sandbox ID, since it is made before there is any (see above). It has the random state of that VM and its memory layout, which whoever can read the bucket then knows. The random state is replaced in every sandbox by the identity step, which mixes in 64 fresh bytes before anything runs, exactly as for clones on one node. The kernel's address layout is shared by the sandboxes of all nodes that took it, instead of those of one node.
+
+**Several nodes, and crashes.** Every upload has a directory of its own and the manifest is written last, so two nodes that publish at once can't mix files, and an upload that is cut leaves nothing a reader would take. A publisher that finds a good snapshot leaves it alone. `sp snapshots prune-templates` removes snapshots that no node published or took for a week, and leftovers of cut uploads. It needs no agreement with the nodes: one that finds half a snapshot makes its own.
+
+The disk is stored as its difference from the template's image, which goes under `bases/` once ([block lists](#block-lists)). A node that takes the snapshot reads those blocks from its own copy of the image.
 
 #### Ready disk copies
 
@@ -495,6 +530,7 @@ sandboxes/<id>/mem.hot                   which memory the last wake needed first
 bases/<image id>/index.blocks            a template's root disk image, as a list
 bases/<image id>/blocks/<sha256>[.z]     its blocks
 bases/<image id>/used                    when a node last used it
+templates/<id>/                          a shared template snapshot (see above)
 ```
 
 - **What is not sent.** A block that the sandbox's own space already holds (any earlier snapshot of the same sandbox), or that the template's image holds, is only named in the list. The image is identified by content: its id is the hash of its own block list, so nodes with the same image bytes share it whatever the template is called. The first snapshot from an image uploads the image once, and its list is written last as the mark that every block is there. Nothing is shared between sandboxes beyond the template's image, so no sandbox's upload depends on what another holds. A fork across nodes starts a new space (`sandboxes/<new_id>/`).
@@ -541,7 +577,7 @@ A sandbox can also exit on a healthy node, such as an OOM kill on gVisor or a gu
 
 ### Gateway HA (same-VPS replicas)
 
-Gateway HA runs two or more `--role=gateway --ha --reuse-port` processes on one VPS sharing one SQLite database (`WAL`, `BEGIN IMMEDIATE`, busy retry) and one `--data-dir`. This survives a gateway crash and supports rolling restarts on that host. Surviving a full host outage requires Postgres across hosts.
+Gateway HA runs two or more `--role=gateway --ha --reuse-port` processes on one VPS sharing one SQLite database (`WAL`, `BEGIN IMMEDIATE`, busy retry) and one `--data-dir`. This survives a gateway crash and supports rolling restarts on that host. Surviving a full host outage requires Postgres and replicas on several hosts, which relay to each other [over the network](#relay-between-hosts).
 
 ```text
             client / LB (or SO_REUSEPORT on the same --listen port)
@@ -573,11 +609,28 @@ With `SO_REUSEPORT`, a node's register, heartbeat, and tunnel connections can la
 
 When another replica needs a plaintext token (calling a direct-mode node, printing the join command, or rotating pending tokens), HA encrypts it with AES-256-GCM under a key derived from the cluster secret (`sp token encryption v1`). Encrypted values live in `nodes.token_enc`, `nodes.pending_token_enc`, and `settings` row `join_token_enc`. Non-HA stores no encrypted copy. A sync loop on every replica promotes rotated tokens and closes tunnels of revoked or removed nodes.
 
-To reach node X, a replica tries four options in order: a local connection with capacity, a relay to a live replica holding X's tunnels, a direct-mode connection built from the node row, or `503`. The relay listens on `<data-dir>/replicas/<replica-id>.sock` (mode `0600`), checks `X-Safepit-Cluster-Secret`, and forwards `/<node-id>/internal/v1/...` (rewritten as `/relay/<node-id>/internal/v1/...`) for JSON, SSE, and WebSocket traffic. The cluster secret lives in `<data-dir>/cluster-secret` (`0600`) or `SAFEPIT_CLUSTER_SECRET` and is never logged.
+To reach node X, a replica tries four options in order: a local connection with capacity, a relay to a live replica holding X's tunnels, a direct-mode connection built from the node row, or `503`. By default the relay listens on `<data-dir>/replicas/<replica-id>.sock` (mode `0600`), checks `X-Safepit-Cluster-Secret`, and forwards `/<node-id>/internal/v1/...` (rewritten as `/relay/<node-id>/internal/v1/...`) for JSON, SSE, and WebSocket traffic. The cluster secret lives in `<data-dir>/cluster-secret` (`0600`) or `SAFEPIT_CLUSTER_SECRET` and is never logged.
+
+#### Relay between hosts
+
+`--relay-listen` replaces the Unix socket with TLS 1.3 over TCP, for replicas that share Postgres but no disk. The paths behind it are the same, so JSON, SSE, WebSockets, terminals, TCP tunnels, and the closing of desktop viewers work as on the socket. The replica's address in the `replicas` table is then `tls://<host>:<port>`; anything else there is the path of a socket. A replica calls each of the others the way its row says, so both kinds can run together.
+
+Every replica derives the same Ed25519 certificate authority from the cluster secret (HMAC-SHA256, `sp relay authority v1`). At each start it makes a new key, which stays in memory, and signs a certificate for it with its replica ID in the name (`internal/cluster/relay.go`). This gives:
+
+- **Both ends prove who they are.** A replica accepts a connection only with a certificate of that authority, and a caller accepts only the certificate of the replica ID it read from the table. Another secret, a replaced certificate, or an address that another replica took over ends the handshake before any request is sent.
+- **The secret stays home.** It is never sent, not even encrypted, and the `X-Safepit-Cluster-Secret` header is worth nothing on this listener.
+- **Guessing does not help.** Whoever can open a connection sees a signature made with a key derived from the secret, and could test guesses against it. So the start refuses a cluster secret shorter than 32 bytes. It cannot tell whether a long one is random.
+- **Nothing to renew.** The certificates have no useful end date: they end with the process, or when the cluster secret changes. A wrong clock does not break the relay.
+
+There is no TLS 1.2, no session resumption, and no redirect is followed. The public API listener does not serve the relay's paths. Whoever has the cluster secret is a replica: the relay does not protect against a compromised gateway host, which also has the database.
+
+Before it relays a request, a replica asks the other one for `/ping`, for at most 2 s, on a connection that is already open if there is one. A replica whose process died is skipped at once. One whose whole host disappeared costs up to 2 s per request until its row is 10 s old, and then it is skipped as well. A host that disappears does not close its connections, so every 2 s each replica looks for peers without a live row, asks them once more, and closes the connections of those that do not answer. A stream in progress then ends with an error. The row alone is not enough: a replica that shuts down deletes its row before its last requests end.
+
+#### Shutdown and roles
 
 On `SIGTERM` or `SIGINT`, a replica stops accepting connections, drains in-flight requests (`--shutdown-timeout`, default 30 s), stops background loops, releases its lease, deletes its replica and route rows, removes its relay socket, and closes tunnels so nodes reconnect elsewhere. Nodes retry heartbeats and tunnels with backoff from 150 ms to 2 s; a tunnel unanswered for 15 s fails.
 
-Run workers as separate `--role=node` or `sp join` processes in HA, because `--role=all` defaults the node ID to the hostname and two replicas would collide. Two replicas sharing Postgres 17 with a direct-mode node have been run in containers on one host, not yet across hosts.
+Run workers as separate `--role=node` or `sp join` processes in HA, because `--role=all` defaults the node ID to the hostname and two replicas would collide. Two replicas sharing Postgres 17 have been run in containers on one host, with a direct-mode node, and with a tunnel node and the network relay, not yet on separate machines.
 
 ### k3s
 
@@ -654,7 +707,7 @@ type SnapshotStore interface {
 | --- | --- | --- | --- |
 | `Runtime` | `local` (Unix sockets, no isolation) | `firecracker`, `gvisor` | `local` works; `gvisor` on arm64 `runsc`, and in part on amd64 in a VM; `firecracker` on arm64 and amd64 nested KVM, not bare metal ([ROADMAP.md](ROADMAP.md)) |
 | `Store` | memory / file (`state.json`), SQLite (default) | Postgres (`internal/store/schema.sql`) | SQLite tested always; Postgres runs in CI and with `SAFEPIT_TEST_POSTGRES_DSN`; `state.json` auto-imports once |
-| `SnapshotStore` | local disk (`Disk`, atomic writes) | S3 + node disk cache (`LocalPather`) | Disk works; S3 tested against an in-process fake, not yet real AWS or MinIO |
+| `SnapshotStore` | local disk (`Disk`, atomic writes) | S3 + node disk cache (`LocalPather`) | Disk works; S3 tested against an in-process fake and a real MinIO, not yet AWS |
 
 ### SQL store (SQLite and Postgres)
 

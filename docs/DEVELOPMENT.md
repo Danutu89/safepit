@@ -42,7 +42,7 @@ internal/
   app/               Wires roles (all, gateway, node), TLS, and preview DNS
   authbundle/        Agent subscription session bundle format
   client/            HTTP client used by remote CLI commands
-  cluster/           Gateway HA cluster secret and token encryption
+  cluster/           Gateway HA: token encryption and the identity of replicas
   doctor/            Host readiness checks for sp doctor
   e2e/               End-to-end tests across the full stack
   egress/            HTTP/HTTPS forward proxy: allowlist, credential injection, masking
@@ -53,6 +53,7 @@ internal/
   ptywire/           PTY stream framing
   runtime/           Runtime interface: local, firecracker, gvisor
   snapshot/          SnapshotStore interface: local disk and S3 (SigV4, multipart, LRU cache)
+  templates/         Installs a template's files while the server runs (sp template pull)
   store/             Store interface: memory/file, SQLite, Postgres (migrations, state.json import)
   transport/         Unix, TCP, and vsock listeners; Firecracker vsock dialer
   version/           Build version string
@@ -92,7 +93,7 @@ docs/                Documentation (index in docs/README.md)
 | `make rootfs` | Build template rootfs (`TEMPLATE=base\|coding-agent\|desktop\|docker\|navi\|t3os`, `FORMAT=ext4\|tar`, `ARCH=amd64\|arm64`) |
 | `make image` | Build server container image (`ARCH=amd64\|arm64`, needs Docker) |
 | `make selfhost` | Bundle everything `scripts/selfhost.sh` installs for one server (needs Docker) |
-| `make release` | Build `dist/`: Linux/macOS binaries, installers, systemd units, `base` template, `SHA256SUMS` (needs Docker or root on Linux) |
+| `make release` | Build `dist/`: Linux/macOS binaries, installers, systemd units, `base` template, `SHA256SUMS` (needs Docker or root on Linux). `AGENT_TEMPLATES=DIR` adds the `coding-agent` tarballs of `DIR`, and those of `docker` if it has them |
 | `make notices` | Regenerate `THIRD_PARTY_NOTICES` after changing Go dependencies |
 | `make bench` | Run `cmd/safepit-bench` against a local server (~3 min; see [PERFORMANCE.md](PERFORMANCE.md)) |
 | `make fuzz` | Run all `Fuzz*` targets for `FUZZTIME` each (see [TESTING.md](TESTING.md)) |
@@ -113,8 +114,11 @@ docs/                Documentation (index in docs/README.md)
 | `sh scripts/test-postgres.sh` | Store suite on a temporary Postgres instance (needs Postgres server binaries) |
 | `scripts/test-install-docker.sh` | Installers, Go tests, and Postgres inside Linux containers (needs Docker) |
 | `scripts/agent-probe/probe.sh` | `coding-agent` template on real gVisor with fake API providers (needs Docker 28) |
-| `scripts/desktop-probe/probe.sh` | `desktop` template on real gVisor: browser UI, Chrome, VS Code, databases |
+| `scripts/desktop-probe/probe.sh` | `desktop` template on real gVisor: browser UI, desktop API, Chrome, VS Code, databases |
 | `scripts/fork-probe/probe.sh` | Terminals and streaming execs across a fork on real gVisor |
+| `scripts/node-probe/probe.sh` | Users, terminals, limits, secrets, hibernation on MinIO, a killed node, and forks to a second node, on emulated Firecracker or real gVisor (`RUNTIME=gvisor`) |
+| `scripts/k3s-probe/probe.sh` | `deploy/k3s` on a real k3s with Traefik, Postgres, MinIO, and Firecracker in the node pod, in an emulated machine (about 10 minutes, 6 GB of memory) |
+| `scripts/test-acme.sh` | Certificates for the API and for previews from Pebble, the ACME test server (needs Docker) |
 
 Check the SDKs directly:
 
@@ -233,7 +237,7 @@ gh attestation verify oci://ghcr.io/danutu89/safepit:0.2.0 --repo Danutu89/safep
 
 #### Not published
 
-**Template container images.** Nodes read templates from their local data directory and never pull them from a registry. Releases ship `base` and `coding-agent` tarballs as files.
+**Template container images.** Nodes read templates from their local data directory and never pull them from a registry. Releases ship `base` and `coding-agent` tarballs as files, which `sp template pull` installs. `make release` and `scripts/check-release.sh` also take the `docker` tarballs, but `release.yml` does not build them yet.
 
 **Claude Code and Antigravity CLI.** Their terms do not allow redistribution. Release `coding-agent` images are built with `VENDOR_AGENTS=0` and include `templates/coding-agent/vendor-agents`, which `selfhost.sh` runs on the server. `scripts/check-release.sh` rejects any release containing those binaries.
 

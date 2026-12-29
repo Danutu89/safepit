@@ -55,6 +55,7 @@ type nodeConn struct {
 	closed     bool
 	done       chan struct{} // closed by close; tunnel mode only
 	waiting    atomic.Int32  // requests in take
+	peer       *relayPeer    // the replica it goes through, if on the network
 	keepsActor atomic.Bool   // see proto.NodeFeatureStates
 	keepsBy    atomic.Bool   // see proto.NodeFeatureAttribution
 	log        *slog.Logger  // where failures to reach the node are told in full; nil = default

@@ -402,15 +402,24 @@ integrationTest(
         expect(await say("exec", { command: "sleep 1.5; cat late.txt" })).toContain("late\n");
         expect((await sandbox.exec("exit 4", { waitMs: 5000 })).running).toBe(false);
         // A background process ends the way its answer says, with its children.
-        const started = await say("exec", { command: "sleep 61 & sleep 61", background: true });
+        // Both children are there before it is told to end: a shell holds signals
+        // back while it forks, so one sent just then misses the child.
+        const started = await say("exec", {
+          command: "sleep 61 & sleep 61 & touch both-started; wait",
+          background: true,
+        });
+        const up = "for i in $(seq 50); do test -e both-started && exit 0; sleep 0.1; done; exit 1";
+        expect(await say("exec", { command: up })).toBe("exit_code: 0\n");
         const [, stop = "", server = ""] = /the command (kill -TERM -(\d+)) ends it/.exec(started) ?? [];
         expect(await say("exec", { command: stop })).toBe("exit_code: 0\n");
         // One command per look: the agent keeps the number of an emptied group
         // until the next command ends, so a loop inside one could never see it go.
         const look = `kill -0 -${server} 2>/dev/null || exit 9; sleep 0.1`;
-        let left = "";
-        for (let i = 0; i < 20 && left !== "exit_code: 9\n"; i++) left = await say("exec", { command: look });
-        expect(left).toBe("exit_code: 9\n");
+        let last = "";
+        for (let i = 0; i < 20 && last !== "exit_code: 9\n"; i++) {
+          last = await say("exec", { command: look });
+        }
+        expect(last).toBe("exit_code: 9\n");
 
         // what the proxy refused, and asking a human for it. Nothing here
         // leaves the machine: the proxy refuses a host before it looks it up.

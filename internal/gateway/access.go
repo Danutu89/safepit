@@ -222,7 +222,11 @@ func (s *Server) accessOf(ctx context.Context, c caller, id string) (store.Acces
 		return store.AccessRequest{}, s.storeErr(err)
 	}
 	if _, err := s.ownSandbox(ctx, c, ar.SandboxID); err != nil {
-		return store.AccessRequest{}, notFound
+		var ae *apiError
+		if errors.As(err, &ae) && ae.code == http.StatusNotFound {
+			return store.AccessRequest{}, notFound
+		}
+		return store.AccessRequest{}, err // the store: the request may well exist
 	}
 	return ar, nil
 }

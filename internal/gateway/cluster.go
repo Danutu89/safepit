@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -33,6 +35,9 @@ const (
 	leaseTickInterval        = 500 * time.Millisecond
 )
 
+// ReplicaTTL is how long a replica counts as running after its last heartbeat.
+const ReplicaTTL = replicaTTL
+
 // headerClusterSecret authenticates replica-to-replica relay calls.
 const headerClusterSecret = "X-Safepit-Cluster-Secret"
 
@@ -56,20 +61,15 @@ func newReplicaID() string {
 func (s *Server) startCluster() {
 	now := time.Now().UTC()
 	s.startedAt = now
-	if s.cfg.ReplicaID == "" {
-		s.replicaID = newReplicaID()
-	} else {
-		s.replicaID = s.cfg.ReplicaID
-	}
-	if s.cfg.ClusterSecret == "" {
-		s.clusterSecret = randomToken("")
-	} else {
-		s.clusterSecret = s.cfg.ClusterSecret
-	}
 	if s.cfg.RelayListener != nil {
-		s.relayAddr = s.cfg.RelaySocket
 		s.relaySrv = &http.Server{Handler: s.relayHandler(), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 2 * time.Minute}
 		ln := s.cfg.RelayListener
+		if s.relayNetwork {
+			ln = tls.NewListener(ln, s.relayID.ServerConfig())
+			// Anybody on the network can make a handshake fail. The replica that
+			// calls logs why its own did.
+			s.relaySrv.ErrorLog = slog.NewLogLogger(s.log.Handler(), slog.LevelDebug)
+		}
 		go s.relaySrv.Serve(ln)
 	}
 	s.wg.Add(3)
@@ -115,6 +115,10 @@ func (s *Server) stopCluster() {
 		nc.close()
 		delete(s.relayConns, k)
 	}
+	for k, p := range s.relayPeers {
+		p.closeAll()
+		delete(s.relayPeers, k)
+	}
 	s.relayMu.Unlock()
 }
 
@@ -140,6 +144,7 @@ func (s *Server) replicaKeeper() {
 			}
 			s.syncRoutes(ctx, now)
 			cancel()
+			s.dropDeadPeers(s.baseCtx)
 		}
 	}
 }
@@ -377,10 +382,12 @@ func (s *Server) relayConnFor(ctx context.Context, nodeID string) *nodeConn {
 		return nil
 	}
 	for _, rt := range routes {
-		if rt.InternalAddr == "" || !unixDialable(rt.InternalAddr) {
+		if !s.replicaReachable(ctx, rt) {
 			continue
 		}
-		return s.cachedRelayConn(nodeID, rt)
+		if nc := s.cachedRelayConn(nodeID, rt); nc != nil {
+			return nc
+		}
 	}
 	return nil
 }
@@ -394,14 +401,26 @@ func unixDialable(path string) bool {
 	return true
 }
 
+// cachedRelayConn returns nil for a replica that has no usable address.
 func (s *Server) cachedRelayConn(nodeID string, rt store.Replica) *nodeConn {
+	peer, network, err := s.networkPeer(rt)
+	if err != nil {
+		return nil
+	}
 	key := "relay|" + rt.ID + "|" + nodeID + "|" + rt.InternalAddr
 	s.relayMu.Lock()
 	defer s.relayMu.Unlock()
-	if nc := s.relayConns[key]; nc != nil {
+	// One whose peer was dropped meanwhile (dropDeadPeers) is made again.
+	if nc := s.relayConns[key]; nc != nil && nc.peer == peer {
 		return nc
 	}
-	nc := newRelayNodeConn(nodeID, rt.InternalAddr, s.clusterSecret)
+	var nc *nodeConn
+	if network {
+		nc = newRelayNodeConn(nodeID, peer.transport, "")
+		nc.peer = peer
+	} else {
+		nc = newRelayNodeConn(nodeID, unixTransport(rt.InternalAddr), s.clusterSecret)
+	}
 	nc.log = s.log
 	s.relayConns[key] = nc
 	return nc
@@ -440,9 +459,9 @@ func (s *Server) directConnFor(n store.Node) (*nodeConn, error) {
 }
 
 // relayNodeConn is a nodeConn whose HTTP transport dials another replica's
-// relay Unix socket and prefixes every request path with /relay/<node-id>.
-func newRelayNodeConn(nodeID, sockPath, secret string) *nodeConn {
-	base := unixTransport(sockPath)
+// relay and prefixes every request path with /relay/<node-id>. secret is only
+// for a Unix socket: on the network the connection says who calls.
+func newRelayNodeConn(nodeID string, base *http.Transport, secret string) *nodeConn {
 	nc := &nodeConn{id: nodeID, base: "http://relay"}
 	nc.learn(proto.NodeFeatures) // the other replica knows the node
 	nc.client = &http.Client{CheckRedirect: noRedirect, Transport: &relayTransport{nodeID: nodeID, secret: secret, base: base}}
@@ -472,21 +491,37 @@ func (t *relayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	out := req.Clone(req.Context())
 	out.URL.Path = "/relay/" + t.nodeID + req.URL.Path
 	out.URL.RawPath = ""
-	out.Header.Set(headerClusterSecret, t.secret)
+	out.Header.Del(headerClusterSecret) // whatever a client sent
+	if t.secret != "" {
+		out.Header.Set(headerClusterSecret, t.secret)
+	}
 	return t.base.RoundTrip(out)
 }
 
 func (t *relayTransport) CloseIdleConnections() { t.base.CloseIdleConnections() }
 
-// relayHandler serves the internal relay endpoint on this replica's Unix
-// socket: /relay/{node-id}{internal-node-path}. It verifies the cluster
-// secret, then forwards the request to the local node connection through the
-// node's tunnel (normal requests, SSE streams and Upgrade/WebSocket).
+// fromReplica reports whether a request to the relay comes from a replica of
+// this cluster: by its certificate on the network, where the secret would not
+// be enough, and by the secret on the Unix socket.
+func (s *Server) fromReplica(r *http.Request) bool {
+	if s.relayNetwork {
+		return r.TLS != nil && len(r.TLS.VerifiedChains) > 0
+	}
+	return subtle.ConstantTimeCompare([]byte(r.Header.Get(headerClusterSecret)), []byte(s.clusterSecret)) == 1
+}
+
+// relayHandler serves this replica's internal relay:
+// /relay/{node-id}{internal-node-path}. It verifies who calls, then forwards the
+// request to the local node connection through the node's tunnel (normal
+// requests, SSE streams and Upgrade/WebSocket).
 func (s *Server) relayHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got := r.Header.Get(headerClusterSecret)
-		if subtle.ConstantTimeCompare([]byte(got), []byte(s.clusterSecret)) != 1 {
+		if !s.fromReplica(r) {
 			s.writeErr(w, r, &apiError{code: http.StatusUnauthorized, msg: "bad cluster secret"})
+			return
+		}
+		if r.URL.Path == relayPing {
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		if id, ok := strings.CutPrefix(r.URL.Path, peerViewers); ok && r.Method == http.MethodPost {

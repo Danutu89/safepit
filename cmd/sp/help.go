@@ -75,6 +75,7 @@ var helpGroups = []helpGroup{
 		{"server [flags]", "run gateway + node (or one role with --role)"},
 		{"join <gateway-url>", "add this machine as a node (join token in SAFEPIT_JOIN_TOKEN)"},
 		{"doctor [flags]", "check this host for a production runtime"},
+		{"template pull <name>", "install another template, like docker, without Docker"},
 		{"key create|ls|set|revoke", "manage API keys and their limits in the local store"},
 		{"secret set|ls|rm", "manage the secrets that sandboxes use without seeing them"},
 		{"token create|ls|revoke", "manage join tokens in the local store"},
@@ -84,6 +85,7 @@ var helpGroups = []helpGroup{
 		{"owner ls|set|suspend|resume", "limits, default template and suspension of an owner"},
 		{"node stop-sandboxes", "stop the VMs a stopped node left running"},
 		{"snapshots prune-images", "remove unused template images from an S3 snapshot store"},
+		{"snapshots prune-templates", "remove unused template snapshots from an S3 snapshot store"},
 		{"run [flags] -- <cmd...>", "run a command in a throwaway local sandbox, without isolation"},
 	}},
 }

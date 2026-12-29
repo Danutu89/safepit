@@ -514,6 +514,48 @@ describe("Sandbox resource calls", () => {
     }
     expect(await createAndDispose()).toBe("sbabcdefghijklmnop");
     expect(requests.map((r) => r.method)).toEqual(["POST", "DELETE"]);
+
+    // Whoever deleted it, it is gone. Any other error is told.
+    for (const status of [404, 409]) {
+      handler = (req) => (req.method === "DELETE" ? json({ error: "x" }, status) : json(sandboxJson(), 201));
+      if (status === 404) await createAndDispose();
+      else await expect(createAndDispose()).rejects.toBeInstanceOf(ConflictError);
+    }
+  });
+
+  test("a sandbox says what the server said of it", async () => {
+    const sandbox = await reset(() =>
+      json(
+        sandboxJson({
+          state: "paused",
+          pause_reason: "user",
+          expires_at: "2027-01-01T00:00:00Z",
+          idle_pause_sec: 60,
+          idle_delete_sec: 3600,
+          agent_auth: ["claude"],
+        }),
+      ),
+    ).get("sbabcdefghijklmnop");
+    const said: Record<string, unknown> = {
+      id: "sbabcdefghijklmnop",
+      template: "base",
+      nodeId: "node-1",
+      runtime: "local",
+      state: "paused",
+      pauseReason: "user",
+      createdAt: new Date("2026-12-21T19:03:19Z"),
+      updatedAt: new Date("2026-12-21T19:03:19.123Z"),
+      expiresAt: new Date("2027-01-01T00:00:00Z"),
+      idlePauseSec: 60,
+      idleDeleteSec: 3600,
+      previewAuth: "public",
+      agentAuth: ["claude"],
+      metadata: { task: "fix-issue-42" },
+    };
+    for (const [name, value] of Object.entries(said)) {
+      expect({ [name]: (sandbox as unknown as Record<string, unknown>)[name] }).toEqual({ [name]: value });
+      expect((sandbox.info as unknown as Record<string, unknown>)[name]).toEqual(value);
+    }
   });
 });
 

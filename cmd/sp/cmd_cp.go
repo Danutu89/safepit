@@ -310,29 +310,40 @@ func rootMkdirAll(root *os.Root, rel string, perm os.FileMode) error {
 	if err := ensureSafeRel(rel); err != nil {
 		return err
 	}
-	cur := ""
-	for _, part := range strings.Split(rel, string(filepath.Separator)) {
-		if part == "" || part == "." {
-			continue
+	// Each directory is opened from the one above it: from root, every look at a
+	// deep one would open all of those above again.
+	in := root
+	defer func() {
+		if in != root {
+			in.Close()
 		}
-		if cur == "" {
-			cur = part
-		} else {
-			cur = filepath.Join(cur, part)
-		}
-		info, err := root.Lstat(cur)
-		if err == nil {
-			if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-				return fmt.Errorf("destination path %s is not a directory", sanitizeCell(cur))
+	}()
+	parts := strings.Split(rel, string(filepath.Separator))
+	for i, part := range parts {
+		info, err := in.Lstat(part)
+		switch {
+		case err == nil:
+			if !info.IsDir() { // nor a symlink
+				return fmt.Errorf("destination path %s is not a directory", sanitizeCell(filepath.Join(parts[:i+1]...)))
 			}
-			continue
+		case !errors.Is(err, fs.ErrNotExist):
+			return err
+		default:
+			if err := in.Mkdir(part, perm); err != nil && !errors.Is(err, fs.ErrExist) {
+				return err
+			}
 		}
-		if !errors.Is(err, fs.ErrNotExist) {
+		if i == len(parts)-1 {
+			break
+		}
+		next, err := in.OpenRoot(part)
+		if err != nil {
 			return err
 		}
-		if err := root.Mkdir(cur, perm); err != nil && !errors.Is(err, fs.ErrExist) {
-			return err
+		if in != root {
+			in.Close()
 		}
+		in = next
 	}
 	return nil
 }

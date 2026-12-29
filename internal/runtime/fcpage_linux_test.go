@@ -311,9 +311,10 @@ func TestPager(t *testing.T) {
 	}
 	clear(want[:4096])
 	fmt.Fprintln(g.in, "all")
-	got, err := io.ReadAll(g.dump)
-	if err != nil || len(got) != len(want) {
-		t.Fatalf("%d bytes, %v", len(got), err)
+	// Not to the end: a test built with -cover adds a warning there.
+	got := make([]byte, len(want))
+	if n, err := io.ReadFull(g.dump, got); err != nil {
+		t.Fatalf("%d bytes, %v", n, err)
 	}
 	for off := 0; off < len(want); off += 4096 {
 		if !bytes.Equal(got[off:off+4096], want[off:off+4096]) {

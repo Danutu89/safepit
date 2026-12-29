@@ -27,6 +27,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Danutu89/safepit/internal/cluster"
 	"github.com/Danutu89/safepit/internal/guest"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/store"
@@ -104,6 +105,10 @@ type Config struct {
 	RelaySocket   string
 	RelayListener net.Listener
 	ClusterSecret string
+	// RelayAdvertise is set for replicas on several hosts: the host:port at
+	// which the others reach RelayListener, which is then a TCP listener
+	// without TLS (relay.go adds it). There is no RelaySocket.
+	RelayAdvertise string
 	// WebhooksAnywhere lets webhooks go to http URLs and private addresses. It
 	// is for tests: whoever has an API key could reach what the gateway does.
 	WebhooksAnywhere bool
@@ -159,6 +164,8 @@ type Server struct {
 	clusterSecret string
 	relayAddr     string
 	relaySrv      *http.Server
+	relayNetwork  bool                   // relayAddr is on the network (relay.go)
+	relayID       *cluster.RelayIdentity // nil with a secret too short for one
 	replicaStore  store.ReplicaStore
 	leaseStore    store.LeaseStore
 	routeStore    store.NodeRouteStore
@@ -175,6 +182,7 @@ type Server struct {
 
 	relayMu    sync.Mutex
 	relayConns map[string]*nodeConn
+	relayPeers map[string]*relayPeer // by relayPeerKey
 
 	// Node token rotation/revocation (nodes.go).
 	nodeTokenTTL      time.Duration
@@ -217,7 +225,8 @@ const (
 )
 
 // New builds a gateway and starts its background work. It fails, before it
-// starts anything, for a rate limit that CheckRateLimit refuses.
+// starts anything, for a rate limit that CheckRateLimit refuses and for a
+// network relay that can't work.
 func New(cfg Config) (*Server, error) {
 	if err := CheckRateLimit(cfg.RateLimit, cfg.RateBurst); err != nil {
 		return nil, err
@@ -260,6 +269,7 @@ func New(cfg Config) (*Server, error) {
 		routesKnown:   map[string]bool{},
 		lastRoutes:    map[string]int{},
 		relayConns:    map[string]*nodeConn{},
+		relayPeers:    map[string]*relayPeer{},
 		pendingPlain:  map[string]pendingPlainToken{},
 		heldChecks:    map[string]bool{},
 		heldUnknown:   map[string]map[string]bool{},
@@ -281,6 +291,11 @@ func New(cfg Config) (*Server, error) {
 	s.heartbeatInterval = cfg.HeartbeatInterval
 	if s.heartbeatInterval <= 0 {
 		s.heartbeatInterval = heartbeatInterval
+	}
+	if cfg.HA {
+		if err := s.setupRelay(); err != nil {
+			return nil, err
+		}
 	}
 	s.baseCtx, s.baseCancel = context.WithCancel(context.Background())
 	if cfg.RateLimit > 0 {
@@ -569,10 +584,14 @@ func (s *Server) loadSandbox(r *http.Request) (store.Sandbox, *nodeConn, error) 
 
 // ---- sandboxes ----
 
-// activeByNode is how many sandboxes take room on each node.
-func (s *Server) activeByNode(ctx context.Context) map[string]int {
-	active, _ := s.cfg.Store.CountSandboxesByNode(ctx)
-	return active
+// activeByNode is how many sandboxes take room on each node. Without the count
+// a full node would look empty, so nothing is placed.
+func (s *Server) activeByNode(ctx context.Context) (map[string]int, error) {
+	active, err := s.cfg.Store.CountSandboxesByNode(ctx)
+	if err != nil {
+		return nil, s.storeErr(err)
+	}
+	return active, nil
 }
 
 // codingAgentTemplate is templates/coding-agent. An agent with a build or a

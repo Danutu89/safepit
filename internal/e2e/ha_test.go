@@ -108,6 +108,7 @@ type haOpts struct {
 	rateBurst   int
 	maxPerOwner int
 	directNode  bool
+	network     bool // replicas as on two hosts (relay_test.go)
 }
 
 type haEnv struct {
@@ -116,6 +117,7 @@ type haEnv struct {
 	a, b   *app.App
 	node   *node.Node
 	front  *tcpFront
+	wire   *relayWire // network: what replica B goes through to reach A
 	key    string
 	apiA   *api
 	apiB   *api
@@ -150,6 +152,11 @@ func startHA(t *testing.T, opts haOpts) *haEnv {
 		}
 		t.Cleanup(func() { a.Close() })
 		return a
+	}
+	var wire *relayWire
+	if opts.network {
+		wire = newRelayWire(t)
+		startGW = networkReplicas(t, dir, wire)
 	}
 	a := startGW()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -190,7 +197,7 @@ func startHA(t *testing.T, opts haOpts) *haEnv {
 	}
 	hc := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 30 * time.Second}
 	return &haEnv{
-		t: t, dir: dir, a: a, b: b, node: n, front: front, key: key,
+		t: t, dir: dir, a: a, b: b, node: n, front: front, wire: wire, key: key,
 		apiA: &api{t: t, base: a.URL, key: key, hc: hc},
 		apiB: &api{t: t, base: b.URL, key: key, hc: hc},
 		ctx:  ctx, cancel: cancel,
@@ -214,8 +221,9 @@ func waitFor(t *testing.T, max time.Duration, what string, cond func() bool) {
 // TestHAGatewayRelay: the node's tunnel connections all go to replica A;
 // calls sent to replica B (create, exec JSON, exec SSE, files, WebSocket
 // preview) succeed through B's relay to A.
-func TestHAGatewayRelay(t *testing.T) {
-	env := startHA(t, haOpts{})
+func TestHAGatewayRelay(t *testing.T) { testGatewayRelay(t, startHA(t, haOpts{})) }
+
+func testGatewayRelay(t *testing.T, env *haEnv) {
 	c := env.apiB
 	ctx := context.Background()
 
@@ -291,8 +299,10 @@ func TestHADirectNodeReachableFromEveryReplica(t *testing.T) {
 // TestHAFailoverAndReaper: replica A leads and holds the node; stopping A
 // gracefully lets the node reconnect to B and the reaper lease move to B.
 // Expired sandboxes are reaped exactly once across replicas.
-func TestHAFailoverAndReaper(t *testing.T) {
-	env := startHA(t, haOpts{})
+func TestHAFailoverAndReaper(t *testing.T) { testFailoverAndReaper(t, haOpts{}) }
+
+func testFailoverAndReaper(t *testing.T, opts haOpts) {
+	env := startHA(t, opts)
 	ctx := context.Background()
 
 	waitFor(t, 5*time.Second, "replica A to hold the reaper lease", func() bool {

@@ -15,7 +15,7 @@ import (
 )
 
 func cmdSnapshots(args []string) error {
-	const use = "usage: sp snapshots prune-images --snapshots s3://… [--older-than 168h] [--delete]"
+	const use = "usage: sp snapshots prune-images|prune-templates --snapshots s3://… [--older-than 168h] [--delete]"
 	if len(args) == 0 {
 		return errors.New(use)
 	}
@@ -23,10 +23,13 @@ func cmdSnapshots(args []string) error {
 		fmt.Fprintln(cliErr, use)
 		return nil
 	}
-	if args[0] != "prune-images" {
-		return fmt.Errorf("unknown snapshots command %q (want prune-images)", args[0])
+	switch args[0] {
+	case "prune-images":
+		return cmdPruneImages(args[1:])
+	case "prune-templates":
+		return cmdPruneTemplates(args[1:])
 	}
-	return cmdPruneImages(args[1:])
+	return fmt.Errorf("unknown snapshots command %q (want prune-images or prune-templates)", args[0])
 }
 
 // cmdPruneImages deletes the template images that no snapshot in an S3 store

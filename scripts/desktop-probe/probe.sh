@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the desktop template on real gVisor: the desktop and its page, who may
+# Checks the desktop template on real gVisor: the desktop, its page and its API, who may
 # open it, Chrome and VS Code behind the credential proxy (the sandbox's CA, the
 # key put on by the host, also in a fork), the databases as dev, and pausing
 # once nobody looks. A fake provider on a Docker network with no way out, no

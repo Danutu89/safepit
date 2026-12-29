@@ -46,7 +46,11 @@ func (s *Server) importSnapshot(ctx context.Context, c caller, req proto.ImportS
 	if err != nil {
 		return store.Snapshot{}, err
 	}
-	n, err := Pick(nodes, s.activeByNode(ctx), func(id string) bool { return s.nodeConnected(ctx, id) }, "", time.Now())
+	active, err := s.activeByNode(ctx)
+	if err != nil {
+		return store.Snapshot{}, err
+	}
+	n, err := Pick(nodes, active, func(id string) bool { return s.nodeConnected(ctx, id) }, "", time.Now())
 	if err != nil {
 		return store.Snapshot{}, err
 	}

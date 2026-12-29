@@ -45,7 +45,7 @@ sp exec --user dev --cwd /workspace/my-app --timeout 30m \
 - `sp cp` writes files as `root`, so run `chown -R dev:dev /workspace` afterward.
 - Other agents and their secrets match [`coding-agent`](../coding-agent/README.md#run-an-agent); they also run in a terminal on the desktop.
 - Logins from [`sp agent`](../../docs/CLI.md#sp-agent) (`--agent-auth`) belong to `root` and are not visible to `dev` on the desktop. You can log in inside the sandbox instead; that session stays on disk, snapshots, and forks.
-- Agents can drive the desktop with `DISPLAY=:1`, `google-chrome <url>`, and `xdotool`. From outside the sandbox, use the `desktop_*` [MCP tools](../../docs/API.md#tools-of-one-sandbox), the [API](../../docs/API.md#desktop) or `sandbox.desktop` in the [SDKs](../../docs/SDK.md#desktop).
+- Agents can drive the desktop with `DISPLAY=:1`, `google-chrome <url>`, and `xdotool`. A program that `sp exec` starts on the screen also needs `LANG=C.UTF-8` to take letters that are not ASCII. From outside the sandbox, use the `desktop_*` [MCP tools](../../docs/API.md#tools-of-one-sandbox), the [API](../../docs/API.md#desktop) or `sandbox.desktop` in the [SDKs](../../docs/SDK.md#desktop).
 
 ## Network and keys
 
