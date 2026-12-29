@@ -123,6 +123,32 @@ func AccountAgents() []string {
 	return out
 }
 
+// AllAgents are those that agent_auth can name, with a login or an account.
+func AllAgents() []string {
+	l := append(Names(), AccountAgents()...)
+	slices.Sort(l)
+	return slices.Compact(l)
+}
+
+// CheckAuth refuses what can't be an agent_auth: each entry is an agent, or
+// agent=name for one of its accounts, and an agent is there once.
+func CheckAuth(entries []string) error {
+	var seen []string
+	for _, e := range entries {
+		agent, name, named := strings.Cut(e, "=")
+		switch {
+		case !slices.Contains(AllAgents(), agent):
+			return fmt.Errorf("unknown agent %q (there are: %s)", agent, strings.Join(AllAgents(), ", "))
+		case named && name == "":
+			return fmt.Errorf("%q names no account", e)
+		case slices.Contains(seen, agent):
+			return fmt.Errorf("agent %q is there twice", agent)
+		}
+		seen = append(seen, agent)
+	}
+	return nil
+}
+
 // Check returns an error that says what is wrong with a for agent, without the
 // token.
 func (a Account) Check(agent string) error {

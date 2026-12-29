@@ -90,6 +90,7 @@ function parseLimits(value: unknown): KeyLimits | null {
   return {
     egress: egress === undefined || egress === null ? null : parseEgressInfo(egress),
     secrets: strings(obj["secrets"]),
+    agentAccounts: strings(obj["agent_accounts"]),
     maxConcurrent: num(obj, "max_concurrent"),
     idlePauseSec: num(obj, "idle_pause_sec"),
     idleDeleteSec: num(obj, "idle_delete_sec"),

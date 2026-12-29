@@ -178,13 +178,14 @@ sbogxun5daad4rcird
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--template NAME` | that of the server | Template to boot. Without it the server picks: the [default of the owner](ADMIN-API.md#default-template), else `base` (`coding-agent` when `--agent-auth` is set) |
-| `--snapshot NAME` | — | Start from a [snapshot](#sp-snapshot), by name or id, in the place of a template (not with `--agent-auth`) |
+| `--snapshot NAME` | — | Start from a [snapshot](#sp-snapshot), by name or id, in the place of a template (not with an [agent login](#sp-agent)) |
 | `--name N` | — | What to call it, for people: 1 to 100 characters on one line. [`sp set`](#sp-set) changes it |
 | `--timeout D` | none | Sandbox lifetime such as `30m` or `2h` (minimum `1s`). [`sp set`](#sp-set) changes it |
 | `-e K=V` | — | Environment variable inside the sandbox (repeatable) |
 | `--env-file PATH` | — | Read `KEY=VALUE` lines from a file (repeatable) |
 | `--secret NAMES` | — | Named [secrets](#secrets) injected by the proxy (comma-separated, repeatable) |
-| `--agent-auth AGENTS` | — | Coding agents to start logged in via [`sp agent`](#sp-agent) (comma-separated, repeatable) |
+| `--agent-auth AGENTS` | — | Coding agents to start logged in: `claude=work` with that [agent account](API.md#agent-accounts), `claude` with the default one, or else with the login of [`sp agent`](#sp-agent) (comma-separated, repeatable) |
+| `--preview-auth public\|token` | that of the template | Who can open its [previews](#sp-preview): whoever has the address, or only with a link of `sp preview` |
 | `--metadata K=V` | — | Key-value metadata on the sandbox (repeatable) |
 | `--allow HOSTS` | key or server default | Allowed egress hosts (comma-separated, repeatable) |
 | `--preset NAME` | — | Named host list added to `--allow` (repeatable) |
@@ -624,17 +625,18 @@ Subcommands and flags:
 | `sp agent login <agent>` | Run the vendor's CLI login in a temporary sandbox (10-minute limit) |
 | `sp agent login claude --setup-token` | Read a token from `claude setup-token` without starting a sandbox |
 | `sp agent login codex --port-forward` | Forward `127.0.0.1:1455` to log in via your browser instead of a device code |
-| `sp agent ls [--json]` | List stored logins, their ages, and sandboxes using them |
+| `sp agent ls [--json]` | List stored logins, their ages, and sandboxes using them; then the [agent accounts](API.md#agent-accounts) you can use |
 | `sp agent logout <agent> [--force]` | Delete the login from the gateway and active sandboxes (`--force` required for `codex` while in use) |
 
 Good to know:
 
-- **Untrusted code warning:** Anything running inside a sandbox started with `--agent-auth <agent>` can read and use your subscription session. Use API keys with [`--secret`](#secrets) for untrusted code.
+- [Agent accounts](API.md#agent-accounts) are something else: whoever runs the server sets them up, the sandbox gets only a placeholder, and none of the limits below hold for them.
+- **Untrusted code warning:** Anything running inside a sandbox started with a login of `sp agent login` can read and use your subscription session. Use API keys with [`--secret`](#secrets) for untrusted code.
 - Safepit runs the vendor's unmodified login client, encrypts the session on the gateway, and never reads or renews it itself. Your vendor's terms apply, and `logout` does not revoke the session at the vendor.
 - The session is mounted in memory at `/run/safepit-auth`, removed before hibernation, and restored on wake. Do not print it with `sp exec`, because command output can end up in snapshots ([SECURITY.md](../SECURITY.md#intended-not-vulnerabilities)).
 - Works for `root` commands only; `--user` commands are not logged in.
 - Session renewals sync back about once a minute and on sandbox delete. If the node crashes in between, you may need to log in again.
-- Sandboxes with `--agent-auth` cannot be forked (`409`). They require an unrestricted API key (no [key limits](#limits-of-an-api-key)), cannot combine with `--secret` for the same agent's hosts, and are not supported by `sp run`. On `local`, non-session settings beside the login are lost on hibernation.
+- Sandboxes with such a login cannot be forked (`409`). They require an unrestricted API key (no [key limits](#limits-of-an-api-key)), cannot combine with `--secret` for the same agent's hosts, and are not supported by `sp run`. On `local`, non-session settings beside the login are lost on hibernation.
 
 ## `sp cp`
 
@@ -1064,6 +1066,7 @@ policy: allow=registry.npmjs.org,pypi.org,... max-concurrent=3 idle-pause=10m id
 | --- | --- | --- |
 | `--allow HOSTS`, `--preset NAME` | Max allowed hosts, and default when create omits egress | `--allow ""` = nothing |
 | `--max-concurrent N` | Live sandboxes at once (including paused and hibernated) | No limit |
+| `--agent-account AGENT=NAME` | [Agent accounts](API.md#agent-accounts) its sandboxes may use (comma-separated, repeatable) | None |
 | `--idle-pause D` | Pause idle sandboxes after `D` (overrides node's `--idle-timeout`) | Follow node |
 | `--idle-delete D` | Delete idle sandboxes permanently after `D` (must be ≥ `--idle-pause`) | Never |
 | `--max-ttl D` | Max and default sandbox lifetime | No limit |

@@ -3,7 +3,7 @@ key, the hosts it was refused, and access to more of them."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, List, Literal, Mapping, Optional, Sequence, cast
 
@@ -69,6 +69,8 @@ class KeyLimits:
     idle_pause_sec: int
     idle_delete_sec: int
     max_ttl_sec: int
+    #: Agent accounts that its sandboxes may use, as ``agent=name``.
+    agent_accounts: List[str] = field(default_factory=list)
 
     @classmethod
     def from_json(cls, data: object) -> "KeyLimits":
@@ -81,6 +83,7 @@ class KeyLimits:
             idle_pause_sec=_int(obj, "idle_pause_sec"),
             idle_delete_sec=_int(obj, "idle_delete_sec"),
             max_ttl_sec=_int(obj, "max_ttl_sec"),
+            agent_accounts=_str_list(obj.get("agent_accounts")),
         )
 
 

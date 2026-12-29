@@ -62,6 +62,22 @@ export interface SecretInfo {
   env: string[];
 }
 
+/** An account for a coding agent that whoever runs the server set up. */
+export interface AgentAccount {
+  agent: string;
+  name: string;
+  /** `agentAuth` can name only the agent. */
+  default: boolean;
+  /** null: nobody said. */
+  expiresAt: Date | null;
+}
+
+/** An agent account that a sandbox uses. */
+export interface SandboxAccount {
+  agent: string;
+  account: string;
+}
+
 /** The egress policy a sandbox has. */
 export interface EgressInfo {
   allowDomains: string[];
@@ -129,6 +145,8 @@ export interface KeyLimits {
   egress: EgressInfo | null;
   /** Names of the secrets that its sandboxes may use. */
   secrets: string[];
+  /** Agent accounts that its sandboxes may use, as `agent=name`. */
+  agentAccounts: string[];
   maxConcurrent: number;
   idlePauseSec: number;
   idleDeleteSec: number;
@@ -203,7 +221,7 @@ export interface CreateSandboxOptions extends MutationOptions {
   template?: string;
   /**
    * Starts from this snapshot, a name or an id, in the place of a template. Not
-   * together with `template` or `agentAuth`.
+   * together with `template`, or with a login of `sp agent login`.
    */
   snapshot?: string;
   env?: Record<string, string>;
@@ -216,9 +234,9 @@ export interface CreateSandboxOptions extends MutationOptions {
   metadata?: Record<string, string>;
   previewAuth?: "public" | "token";
   /**
-   * Coding agents that start signed in with your saved login (`sp agent
-   * login`): `claude`, `codex`, `opencode`, `agy`. They are in the
-   * `coding-agent` template.
+   * Coding agents that start signed in: `claude=work` with that account of
+   * `agentAccounts()`, `claude` with the default one, or else with your saved
+   * login (`sp agent login`). They are in the `coding-agent` template.
    */
   agentAuth?: readonly string[];
   egress?: EgressPolicy;
@@ -503,8 +521,10 @@ export interface SandboxData {
   updatedAt: Date;
   expiresAt: Date | null;
   previewAuth: string;
-  /** The coding agents it was started signed in to. */
+  /** The coding agents it was started signed in to with a saved login. */
   agentAuth: string[];
+  /** The agent accounts that it uses. */
+  agentAccounts: SandboxAccount[];
   metadata: Record<string, string>;
   /** Paused after this many seconds without a call; 0 = as its node does. */
   idlePauseSec: number;

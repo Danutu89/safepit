@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 
@@ -10,6 +11,17 @@ import (
 
 func authProfilePath(agent string) string {
 	return "/v1/auth-profiles/" + url.PathEscape(agent)
+}
+
+// ListAgentAccounts lists the agent accounts that the caller may use. A server
+// from before them has none.
+func (c *Client) ListAgentAccounts(ctx context.Context) ([]proto.AgentAccountInfo, error) {
+	list := []proto.AgentAccountInfo{}
+	err := c.doJSON(ctx, http.MethodGet, "/v1/agent-accounts", nil, nil, &list)
+	if e := (*APIError)(nil); errors.As(err, &e) && e.StatusCode == http.StatusNotFound {
+		err = nil
+	}
+	return list, err
 }
 
 // ListAuthProfiles lists the coding agents the caller is logged in to. No

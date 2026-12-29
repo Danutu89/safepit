@@ -269,7 +269,7 @@ func TestSealedAccounts(t *testing.T) {
 
 func TestAccountsStayWithOldLogins(t *testing.T) {
 	s, _ := accountServer(t, false)
-	if got := allAgents(); !reflect.DeepEqual(got, []string{"agy", "claude", "codex", "copilot", "opencode", "opencode-go"}) {
+	if got := authbundle.AllAgents(); !reflect.DeepEqual(got, []string{"agy", "claude", "codex", "copilot", "opencode", "opencode-go"}) {
 		t.Errorf("%q", got)
 	}
 	// No account: it is the login of before, and there is none.

@@ -59,6 +59,7 @@ from .errors import (
     parse_retry_after,
 )
 from .models import (
+    AgentAccount,
     CredentialInput,
     DesktopStatus,
     DesktopStream,
@@ -75,6 +76,7 @@ from .models import (
     MouseButton,
     Point,
     ProcessInfo,
+    SandboxAccount,
     SandboxInfo,
     SecretInfo,
     SnapshotInfo,
@@ -585,6 +587,12 @@ def _forks(payload: object, count: int) -> List[SandboxInfo]:
     return infos
 
 
+def _agent_accounts(payload: object) -> List[AgentAccount]:
+    if not isinstance(payload, list):
+        raise SafepitError("unexpected agent account list response")
+    return [AgentAccount.from_json(item) for item in cast(List[object], payload)]
+
+
 def _secrets(payload: object) -> List[SecretInfo]:
     if not isinstance(payload, list):
         raise SafepitError("unexpected secret list response")
@@ -905,6 +913,10 @@ class Client:
         """The secrets a policy of this API key can name, without their values."""
         return _secrets(self._request_json_sync("GET", "/v1/secrets", timeout=timeout))
 
+    def agent_accounts(self, *, timeout: Optional[float] = None) -> List[AgentAccount]:
+        """The accounts for coding agents that this API key can name in ``agent_auth``. Never their tokens."""
+        return _agent_accounts(self._request_json_sync("GET", "/v1/agent-accounts", timeout=timeout))
+
     def templates(self, *, timeout: Optional[float] = None) -> List[TemplateInfo]:
         """What a sandbox can be made from, with the size it gets by default."""
         return _templates(self._request_json_sync("GET", "/v1/templates", timeout=timeout))
@@ -1222,6 +1234,10 @@ class AsyncClient:
     async def list_secrets(self, *, timeout: Optional[float] = None) -> List[SecretInfo]:
         """The secrets a policy of this API key can name, without their values."""
         return _secrets(await self._request_json_async("GET", "/v1/secrets", timeout=timeout))
+
+    async def agent_accounts(self, *, timeout: Optional[float] = None) -> List[AgentAccount]:
+        """The accounts for coding agents that this API key can name in ``agent_auth``. Never their tokens."""
+        return _agent_accounts(await self._request_json_async("GET", "/v1/agent-accounts", timeout=timeout))
 
     async def templates(self, *, timeout: Optional[float] = None) -> List[TemplateInfo]:
         """What a sandbox can be made from, with the size it gets by default."""
@@ -1787,8 +1803,13 @@ class Sandbox:
 
     @property
     def agent_auth(self) -> List[str]:
-        """The coding agents it was started signed in to."""
+        """The coding agents it was started signed in to with a saved login."""
         return self._info.agent_auth
+
+    @property
+    def agent_accounts(self) -> List[SandboxAccount]:
+        """The agent accounts that it uses."""
+        return self._info.agent_accounts
 
     @property
     def metadata(self) -> dict[str, str]:
@@ -2004,6 +2025,17 @@ class Sandbox:
             timeout=timeout,
         )
         return Sandbox(self._client, SandboxInfo.from_json(payload))
+
+    def set_agent_auth(self, agent_auth: Sequence[str], *, timeout: Optional[float] = None) -> "Sandbox":
+        """Replace the agent accounts of the sandbox, each as in ``agent_auth`` of ``create``.
+
+        An empty list takes them all away. Files and hosts change at once,
+        variables reach programs that start later.
+        """
+        body: dict[str, object] = {"agent_auth": list(agent_auth)}
+        path = _sandbox_path(self.id, "/agent-auth")
+        self._replace(self._client._request_json_sync("PUT", path, json_body=body, timeout=timeout))
+        return self
 
     def update(
         self,
@@ -2274,8 +2306,13 @@ class AsyncSandbox:
 
     @property
     def agent_auth(self) -> List[str]:
-        """The coding agents it was started signed in to."""
+        """The coding agents it was started signed in to with a saved login."""
         return self._info.agent_auth
+
+    @property
+    def agent_accounts(self) -> List[SandboxAccount]:
+        """The agent accounts that it uses."""
+        return self._info.agent_accounts
 
     @property
     def metadata(self) -> dict[str, str]:
@@ -2493,6 +2530,17 @@ class AsyncSandbox:
             timeout=timeout,
         )
         return AsyncSandbox(self._client, SandboxInfo.from_json(payload))
+
+    async def set_agent_auth(self, agent_auth: Sequence[str], *, timeout: Optional[float] = None) -> "AsyncSandbox":
+        """Replace the agent accounts of the sandbox, each as in ``agent_auth`` of ``create``.
+
+        An empty list takes them all away. Files and hosts change at once,
+        variables reach programs that start later.
+        """
+        body: dict[str, object] = {"agent_auth": list(agent_auth)}
+        path = _sandbox_path(self.id, "/agent-auth")
+        self._replace(await self._client._request_json_async("PUT", path, json_body=body, timeout=timeout))
+        return self
 
     async def update(
         self,

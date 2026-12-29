@@ -9,7 +9,7 @@ from typing import Any, Callable, List
 
 import pytest
 
-from safepit import ConflictError, EgressInfo, NotFoundError, OwnerInfo, SafepitError, SandboxUsage
+from safepit import ConflictError, EgressInfo, NotFoundError, OwnerInfo, SafepitError, SandboxAccount, SandboxUsage
 from test_agents import SANDBOX, Both, answer, both  # noqa: F401  (both is a fixture)
 
 AT = "2026-01-02T03:04:05Z"
@@ -82,6 +82,7 @@ def test_me_with_and_without_limits(both: Both) -> None:  # noqa: F811
             "limits": {
                 "egress": {"allow_domains": ["pypi.org"], "block_private": True},
                 "secrets": ["GITHUB"],
+                "agent_accounts": ["claude=work"],
                 "max_concurrent": 3,
                 "idle_pause_sec": 60,
                 "idle_delete_sec": 600,
@@ -91,6 +92,7 @@ def test_me_with_and_without_limits(both: Both) -> None:  # noqa: F811
     ).limits
     assert limits.egress == EgressInfo(["pypi.org"], [], True, [], False)
     assert limits.secrets == ["GITHUB"]
+    assert limits.agent_accounts == ["claude=work"]
     assert (limits.max_concurrent, limits.idle_pause_sec, limits.idle_delete_sec, limits.max_ttl_sec) == (
         3,
         60,
@@ -103,6 +105,28 @@ def test_me_with_and_without_limits(both: Both) -> None:  # noqa: F811
         me([])
     with pytest.raises(SafepitError, match="missing key_id"):
         me({"ok": True})
+
+
+def test_agent_accounts_and_the_ones_of_a_sandbox(both: Both) -> None:  # noqa: F811
+    rows = [
+        {"agent": "claude", "name": "work", "default": True, "expires_at": AT, "updated_at": AT},
+        {"agent": "codex", "name": "me", "default": False, "updated_at": AT},
+    ]
+    got = both.run(lambda client, wait: wait(client.agent_accounts()), answer(rows))
+    assert [(a.agent, a.name, a.default, a.expires_at is None) for a in got] == [
+        ("claude", "work", True, False),
+        ("codex", "me", False, True),
+    ]
+    assert paths(both) == ["GET /v1/agent-accounts"]
+    with pytest.raises(SafepitError, match="unexpected agent account list"):
+        both.run(lambda client, wait: wait(client.agent_accounts()), answer({}))
+
+    after = {**SANDBOX, "agent_accounts": [{"agent": "claude", "account": "work"}]}
+    sandbox = on_sandbox(both, lambda sb: sb.set_agent_auth(["claude"]), answer(after))
+    assert sandbox.agent_accounts == [SandboxAccount("claude", "work")]
+    assert paths(both) == ["PUT /v1/sandboxes/sb1/agent-auth"]
+    assert json.loads(both.server.requests[0].body) == {"agent_auth": ["claude"]}
+    assert on_sandbox(both, lambda sb: sb.set_agent_auth([]), answer(SANDBOX)).agent_accounts == []
 
 
 def test_a_command_that_outlives_wait_ms_is_not_a_failure(both: Both) -> None:  # noqa: F811

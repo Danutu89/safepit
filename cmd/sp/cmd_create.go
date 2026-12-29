@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Danutu89/safepit/internal/authbundle"
@@ -14,7 +15,7 @@ import (
 // agentTemplate has the coding agents.
 const agentTemplate = "coding-agent"
 
-const createUsage = "usage: sp create [--template NAME | --snapshot NAME] [--name N] [--timeout D] [-e K=V]... [--env-file PATH]... [--secret NAMES]... [--agent-auth NAMES]... [--metadata K=V]... [--allow HOSTS] [--preset NAME] [--vcpus N] [--memory SIZE] [--disk SIZE] [--setup-file PATH] [--devcontainer [PATH]] [--upload] [--json] [--url URL]"
+const createUsage = "usage: sp create [--template NAME | --snapshot NAME] [--name N] [--timeout D] [-e K=V]... [--env-file PATH]... [--secret NAMES]... [--agent-auth NAMES]... [--preview-auth public|token] [--metadata K=V]... [--allow HOSTS] [--preset NAME] [--vcpus N] [--memory SIZE] [--disk SIZE] [--setup-file PATH] [--devcontainer [PATH]] [--upload] [--json] [--url URL]"
 
 const codeUsage = "usage: sp code [--timeout D] [--allow HOSTS] [flags of sp create]"
 
@@ -50,7 +51,8 @@ func createCommand(name string, args []string) error {
 	var more sandboxFlags
 	more.register(fs)
 	var agentAuth cliKVFlag
-	fs.Var(&agentAuth, "agent-auth", "coding agents to start logged in, after sp agent login ("+agentNames()+"), comma-separated, repeatable")
+	fs.Var(&agentAuth, "agent-auth", "coding agents to start logged in, each as AGENT or AGENT=ACCOUNT ("+strings.Join(authbundle.AllAgents(), ", ")+"; see sp agent ls), comma-separated, repeatable")
+	previewAuth := fs.String("preview-auth", "", "who can open its previews: public (whoever has the address) or token (only with a link of sp preview) (default: what the template says)")
 	setupFile := fs.String("setup-file", "", "script of at most 64 KiB to run in the new sandbox, as root; if it fails, the sandbox is deleted")
 	var devFlag optionalValue
 	fs.Var(&devFlag, "devcontainer", "configure the sandbox from a devcontainer.json: a `file`, a folder that has one, or nothing for the current folder")
@@ -128,20 +130,21 @@ func createCommand(name string, args []string) error {
 		return err
 	}
 	if len(agents) > 0 {
-		if err := authbundle.CheckNames(agents); err != nil {
+		if err := authbundle.CheckAuth(agents); err != nil {
 			return fmt.Errorf("--agent-auth: %w", err)
 		}
-		if !given("template") {
+		if !given("template") && *from == "" {
 			*template = agentTemplate
 		}
 	}
 	if *from != "" {
-		given := false
-		fs.Visit(func(f *flag.Flag) { given = given || f.Name == "template" })
-		if given || len(agents) > 0 {
-			return errors.New("--snapshot can't be used with --template or --agent-auth")
+		if given("template") {
+			return errors.New("--snapshot can't be used with --template")
 		}
 		*template = ""
+	}
+	if given("preview-auth") && *previewAuth != "public" && *previewAuth != "token" {
+		return errors.New("--preview-auth must be public or token")
 	}
 	meta, err := cliParseKV(metaFlags, "--metadata")
 	if err != nil {
@@ -179,17 +182,18 @@ func createCommand(name string, args []string) error {
 		}
 	}
 	req := proto.CreateSandboxRequest{
-		Template:   *template,
-		Snapshot:   *from,
-		Name:       *label,
-		Env:        env,
-		TimeoutSec: timeoutSec,
-		Metadata:   meta,
-		Egress:     egress,
-		AgentAuth:  agents,
-		VCPUs:      more.vcpus,
-		MemoryMiB:  more.memory,
-		DiskMiB:    more.disk,
+		PreviewAuth: *previewAuth,
+		Template:    *template,
+		Snapshot:    *from,
+		Name:        *label,
+		Env:         env,
+		TimeoutSec:  timeoutSec,
+		Metadata:    meta,
+		Egress:      egress,
+		AgentAuth:   agents,
+		VCPUs:       more.vcpus,
+		MemoryMiB:   more.memory,
+		DiskMiB:     more.disk,
 	}
 	if prepare.dev != nil {
 		prepare.dev.resize(&req)

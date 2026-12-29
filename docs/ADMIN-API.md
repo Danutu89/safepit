@@ -1,16 +1,8 @@
 # Admin API
 
-> [!WARNING]
-> **Only a part of this page is implemented.** It is the contract that the code follows, written down first so that both sides can be built against it. `features` in the answer of [`GET /admin/v1`](#access) says what a server has.
-
-| Part | |
-| --- | --- |
-| [Access](#access), [acting for an owner](#acting-for-an-owner), [owners and limits](#owners-and-limits), [suspension](#suspension), [default template](#default-template), [keys](#keys), [secrets](#secrets), [agent accounts](#agent-accounts), [login with a browser](#login-with-a-browser), [nodes](#nodes), [join tokens](#join-tokens), [usage](#usage), [events](#events), [name and end of a sandbox](#name-and-end-of-a-sandbox), [who uses a key](#who-uses-a-key) | Works. Marked where something is missing |
-| What [`sp` and the SDKs](#command-line-and-sdks) get | **Not implemented yet** |
-
 For whoever runs one Safepit for many customers: a service of their own holds the people and the screens, and tells Safepit what each customer may do. Every customer is an **owner**, an id that the service picks. Whatever has to hold for a customer is enforced by Safepit itself, because API keys, `sp`, the SDKs and MCP talk to it without passing through that service.
 
-The exact types of the whole contract are in [openapi/admin-draft.json](openapi/admin-draft.json), made from Go types; a test compares them with what is implemented. A server describes what it has itself in `GET /admin/v1/openapi.json`. This page has the rules.
+A server describes its routes and types in `GET /admin/v1/openapi.json`, and `features` in the answer of [`GET /admin/v1`](#access) says what it has of this page. This page has the rules. [openapi/admin-draft.json](openapi/admin-draft.json) is the same contract as one file; a test compares it with the code.
 
 - [Access](#access) · [Errors](#errors) · [Acting for an owner](#acting-for-an-owner)
 - [Owners and limits](#owners-and-limits) · [Suspension](#suspension) · [Default template](#default-template)
@@ -481,9 +473,9 @@ A client says its own name and can lie; the key is checked. Names are cut to 100
 
 | | |
 | --- | --- |
-| `sp create --preview-auth public\|token` | The `preview_auth` that the API has already |
+| `sp create --preview-auth public\|token` | Who can open its previews |
 | `sp create --name N`, `sp set <id> [--name N] [--timeout 24h\|never]` | Name and end |
-| `sp create --agent-auth claude=work,codex` | [Agent accounts](#agent-accounts); `sp agent ls` lists them too |
+| `sp create --agent-auth claude=work,codex` | [Agent accounts](#agent-accounts); `sp agent ls` lists them too, and `sp key create --agent-account claude=work` lets a key with limits use one |
 | `sp owner ls`, `sp owner set <owner> [limits] [--default T]`, `sp owner suspend <owner> --reason R`, `sp owner resume <owner>` | On the server, like `sp key`; needs no admin address |
 | `sp admin …`, `sp node cordon`, `sp node uncordon` | [Access](#access), [Nodes](#nodes) |
 | TypeScript and Python | `name`, `update`, `usage`, `agent_accounts`, `by`, the new error codes with `limit`. No client for the admin API |

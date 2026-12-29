@@ -241,10 +241,11 @@ func cmdAgentList(args []string) error {
 	const usage = "usage: sp agent ls [--json] [--url URL]"
 	fs := cliFlagSet("agent ls")
 	urlFlag := fs.String("url", "", "gateway URL (default: $SAFEPIT_URL, saved URL, or http://localhost:8080)")
-	jsonOut := fs.Bool("json", false, "print the logins as JSON")
+	jsonOut := fs.Bool("json", false, "print them as JSON")
 	fs.Usage = func() {
 		fmt.Fprintln(cliErr, usage)
-		fmt.Fprintln(cliErr, "Lists the coding agents you are logged in to, and the sandboxes that have each login.")
+		fmt.Fprintln(cliErr, "Lists the coding agents you are logged in to, and the sandboxes that have each login,")
+		fmt.Fprintln(cliErr, "then the accounts that whoever runs the server set up for you.")
 		cliPrintDefaults(fs)
 	}
 	if done, err := cliParse(fs, args); done || err != nil {
@@ -257,16 +258,32 @@ func cmdAgentList(args []string) error {
 	if err != nil {
 		return err
 	}
+	accounts, err := c.ListAgentAccounts(context.Background())
+	if err != nil {
+		return cliError(base, err)
+	}
 	list, err := c.ListAuthProfiles(context.Background())
+	if e := (*client.APIError)(nil); errors.As(err, &e) && e.StatusCode == http.StatusForbidden && len(accounts) > 0 {
+		err = nil // a key with limits has no logins
+	}
 	if err != nil {
 		return cliError(base, err)
 	}
 	if *jsonOut {
-		return writeJSON(cliOut, list)
+		out := make([]any, 0, len(list)+len(accounts))
+		for _, p := range list {
+			out = append(out, p)
+		}
+		for _, a := range accounts {
+			out = append(out, accountRow{Agent: a.Agent, Account: a.Name, Default: a.Default, ExpiresAt: a.ExpiresAt, UpdatedAt: a.UpdatedAt})
+		}
+		return writeJSON(cliOut, out)
 	}
 	now := time.Now()
 	tw := tabwriter.NewWriter(cliOut, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "AGENT\tLOGGED IN\tRENEWED\tSANDBOXES")
+	if len(list) > 0 || len(accounts) == 0 {
+		fmt.Fprintln(tw, "AGENT\tLOGGED IN\tRENEWED\tSANDBOXES")
+	}
 	for _, p := range list {
 		in := "-"
 		if len(p.Sandboxes) > 0 {
@@ -274,7 +291,34 @@ func cmdAgentList(args []string) error {
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", sanitizeCell(p.Agent), humanDuration(now.Sub(p.CreatedAt)), humanDuration(now.Sub(p.UpdatedAt)), sanitizeCell(in))
 	}
+	if err := tw.Flush(); err != nil || len(accounts) == 0 {
+		return err
+	}
+	if len(list) > 0 {
+		fmt.Fprintln(cliOut)
+	}
+	fmt.Fprintln(tw, "AGENT\tACCOUNT\tDEFAULT\tEXPIRES")
+	for _, a := range accounts {
+		def, ends := "-", "-"
+		if a.Default {
+			def = "yes"
+		}
+		if a.ExpiresAt != nil {
+			ends = humanUntil(a.ExpiresAt.Sub(now))
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", sanitizeCell(a.Agent), sanitizeCell(a.Name), def, ends)
+	}
 	return tw.Flush()
+}
+
+// accountRow is an agent account in `sp agent ls --json`, beside the logins:
+// only accounts have an "account".
+type accountRow struct {
+	Agent     string     `json:"agent"`
+	Account   string     `json:"account"`
+	Default   bool       `json:"default"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	UpdatedAt time.Time  `json:"updated_at"`
 }
 
 func cmdAgentLogout(args []string) error {
