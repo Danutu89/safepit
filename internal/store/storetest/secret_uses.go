@@ -25,7 +25,10 @@ func testSecretUses(t *testing.T, st store.Store) {
 	defer st.Close()
 	ctx := t.Context()
 	ownersReady(t, st)
-	a, b := written(t, st, "o1", "a"), written(t, st, "o1", "b")
+	// Finer than Postgres keeps: what a write returns is what is read later.
+	a, err := st.WriteSecret(ctx, store.Secret{OwnerID: "o1", Name: "a", Domain: "x.org", Header: "H", Value: "v", UpdatedAt: us(time.Now()).Add(789)}, nil)
+	must(t, err)
+	b := written(t, st, "o1", "b")
 	theirs := written(t, st, "o2", "a")
 
 	make := func(id, owner string, uses ...store.SecretUse) {

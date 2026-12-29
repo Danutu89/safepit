@@ -39,6 +39,7 @@ func (m *Memory) WriteSecret(ctx context.Context, sec Secret, want *int64) (Secr
 	if sec.UpdatedAt.IsZero() {
 		sec.UpdatedAt = time.Now().UTC()
 	}
+	sec.UpdatedAt = sec.UpdatedAt.Truncate(time.Microsecond) // as Postgres keeps it
 	sec.CreatedAt = sec.UpdatedAt
 	i := slices.IndexFunc(m.data.Secrets, func(o Secret) bool { return o.OwnerID == sec.OwnerID && o.Name == sec.Name })
 	var have int64
@@ -122,6 +123,7 @@ func (s *SQL) WriteSecret(ctx context.Context, sec Secret, want *int64) (Secret,
 	if sec.UpdatedAt.IsZero() {
 		sec.UpdatedAt = time.Now().UTC()
 	}
+	sec.UpdatedAt = sec.UpdatedAt.Truncate(time.Microsecond) // as Postgres keeps it
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
 		if err := s.txLock(ctx, tx, secretLock(sec.OwnerID, sec.Name)); err != nil {
 			return err
