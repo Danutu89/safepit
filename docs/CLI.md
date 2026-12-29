@@ -15,7 +15,7 @@ Every remote command also accepts `--url URL` to target a different gateway for 
 | --- | --- |
 | `sp connect <user@server>` | Link this computer to a `selfhost.sh` server |
 | `sp code [flags]` | Start a `coding-agent` sandbox with SSH ready |
-| `sp login [--url URL]` | Verify and save an API key manually |
+| `sp login [--no-browser \| --paste] [--url URL]` | Log in with a browser, or save an API key, and check it |
 | `sp create [flags]` | Create a sandbox and print its id |
 | `sp ls [--meta K=V] [--json \| -q]` | List your sandboxes |
 | `sp status [--json] <id>` | Show one sandbox: state, template, size, expiry and running jobs |
@@ -134,11 +134,21 @@ Good to know:
 
 ## `sp login`
 
-Saves and verifies an API key for servers not installed with `selfhost.sh`.
+Gets, checks and saves an API key for a server that wasn't installed with `selfhost.sh`.
 
 ```sh
 $ sp login --url https://safepit.example.com
+To log in, open https://app.example.com/device?code=WDJB-MJHT
+and check that it shows this code: WDJB-MJHT
+Waiting for you to agree there...
 ```
+
+If the server has [a page to log in at](CONFIGURATION.md#server-flags), `sp` opens it in the browser, and gets the key when you agree there. Agree only if the page shows the code of your terminal. Otherwise `sp` asks for a key.
+
+| Flag | |
+| --- | --- |
+| `--no-browser` | Only print the address, to open it on another device. Also for a shell without a terminal |
+| `--paste` | Ask for a key, also when the server has a page |
 
 You can also pipe the key from stdin:
 
@@ -150,7 +160,9 @@ logged in to http://127.0.0.1:59464 (saved to /Users/me/Library/Application Supp
 Good to know:
 
 - Without `--url`, uses `$SAFEPIT_URL`, then the saved `url`, then `http://localhost:8080`.
-- Verifies the key with `GET /v1/sandboxes` before writing the `0600` config file (directory `0700`). If the check fails, nothing is saved.
+- Over SSH, or on Linux without a display, no browser is opened: the address is printed.
+- The key goes only to the server, never to the page. The page must be `https://`, except on this machine.
+- Checks the key before writing the `0600` config file (directory `0700`). If the check fails, nothing is saved.
 - Pressing Ctrl-C (or receiving `SIGTERM` or `SIGHUP`) at the prompt restores terminal echo and exits `1`.
 
 ## `sp create`

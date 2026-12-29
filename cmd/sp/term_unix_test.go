@@ -155,7 +155,13 @@ func TestLoginPromptOnTTY(t *testing.T) {
 // window between turning echo off and catching signals is small.
 func TestLoginPromptInterruptedRestoresEcho(t *testing.T) {
 	var requests atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/.well-known/safepit" && r.Header.Get("Authorization") == "" {
+			http.NotFound(w, r) // it asks for a key then
+			return
+		}
+		requests.Add(1)
+	}))
 	defer srv.Close()
 	send := func(sig syscall.Signal) func(*ttyLogin) {
 		return func(l *ttyLogin) { l.cmd.Process.Signal(sig) }

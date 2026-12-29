@@ -5,8 +5,8 @@
 
 | Part | |
 | --- | --- |
-| [Access](#access), [acting for an owner](#acting-for-an-owner), [owners and limits](#owners-and-limits), [suspension](#suspension), [default template](#default-template), [keys](#keys), [secrets](#secrets), [agent accounts](#agent-accounts), [nodes](#nodes), [join tokens](#join-tokens), [usage](#usage), [events](#events), [name and end of a sandbox](#name-and-end-of-a-sandbox), [who uses a key](#who-uses-a-key) | Works. Marked where something is missing |
-| [Login with a browser](#login-with-a-browser), and what [`sp` and the SDKs](#command-line-and-sdks) get | **Not implemented yet** |
+| [Access](#access), [acting for an owner](#acting-for-an-owner), [owners and limits](#owners-and-limits), [suspension](#suspension), [default template](#default-template), [keys](#keys), [secrets](#secrets), [agent accounts](#agent-accounts), [login with a browser](#login-with-a-browser), [nodes](#nodes), [join tokens](#join-tokens), [usage](#usage), [events](#events), [name and end of a sandbox](#name-and-end-of-a-sandbox), [who uses a key](#who-uses-a-key) | Works. Marked where something is missing |
+| What [`sp` and the SDKs](#command-line-and-sdks) get | **Not implemented yet** |
 
 For whoever runs one Safepit for many customers: a service of their own holds the people and the screens, and tells Safepit what each customer may do. Every customer is an **owner**, an id that the service picks. Whatever has to hold for a customer is enforced by Safepit itself, because API keys, `sp`, the SDKs and MCP talk to it without passing through that service.
 
@@ -557,7 +557,7 @@ What the service must do:
 - Make the key only when the device comes for it, give it once, and forget it. The same `device_code` afterwards is `expired_token`.
 - Limit attempts at `user_code`; a code of 8 letters from RFC 8628's alphabet that lives 15 minutes is enough with that.
 
-**Without a browser.** `sp login --paste`, or a key on stdin, does what `sp login` does today.
+**Without a browser.** `sp login --paste`, or a key on stdin, does what `sp login` did before. `--no-browser` only prints the address; it also works without a terminal.
 
 ## Upgrades and old versions
 

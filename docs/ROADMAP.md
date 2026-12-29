@@ -159,7 +159,7 @@ MCP tools on `/mcp/{id}` are `exec`, `job`, `read_file`, `write_file`, `edit_fil
 | 🟡 | [Events](ADMIN-API.md#events) of all owners for a service that follows them, and webhooks for snapshots | Go tests: concurrent writers and readers on SQLite and Postgres, two replicas with a `local` node, restarts, nodes that are older or lost what they had to tell. No service follows it yet |
 | 🟡 | New values of [secrets](API.md#named-secrets) in sandboxes that exist, also asleep, and `403` after a deletion | Go tests with fake nodes and one `local` server; the stores also on Postgres. Not yet on Firecracker or gVisor, nor with a node of an older version |
 | 🟡 | [Agent accounts](ADMIN-API.md#agent-accounts): Claude, Codex, Antigravity, Copilot and OpenCode Go in any number of sandboxes, with only a placeholder inside | Go tests with fake vendors and one `local` server. Never tried with a real account of any vendor, nor with the clients themselves. Not yet on Firecracker or gVisor |
-| ⬜ | Admin API: login with a browser | Only the [contract](ADMIN-API.md) is written |
+| 🟡 | [`sp login` with a browser](ADMIN-API.md#login-with-a-browser), at a service named by `--login-url` | Go tests against a fake service and a `local` server. No real service has it yet, and that a browser really opens was not tested |
 | ⬜ | Managed cloud private beta | Not started |
 
 ## Known limits

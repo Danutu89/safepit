@@ -38,6 +38,8 @@ type Config struct {
 	// AdminListen is where the admin API is served, with the TLS of the
 	// gateway; "" = nowhere.
 	AdminListen string
+	// LoginURL is where people log in to get an API key (gateway.Config).
+	LoginURL string
 	// PublicURL is how clients reach the gateway; defaults to the listen address.
 	PublicURL string
 	// DataDir holds state.json, snapshots and sandboxes. "" = temp, nothing kept.
@@ -192,6 +194,12 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 	}
 	if cfg.AdminListen != "" && cfg.Role == "node" {
 		return nil, errors.New("--admin-listen applies to the gateway role (gateway or all), not node")
+	}
+	if cfg.LoginURL != "" && cfg.Role == "node" {
+		return nil, errors.New("--login-url applies to the gateway role (gateway or all), not node")
+	}
+	if err := gateway.CheckLoginURL(cfg.LoginURL); err != nil {
+		return nil, err
 	}
 	if err := gateway.CheckRateLimit(cfg.RateLimit, cfg.RateBurst); err != nil {
 		return nil, err
@@ -557,6 +565,7 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 		ReaperInterval:       cfg.ReaperInterval,
 		HistoryRetention:     cfg.HistoryRetention,
 		EventRetention:       cfg.EventRetention,
+		LoginURL:             cfg.LoginURL,
 		TunnelKeyCheck:       cfg.TunnelKeyCheck,
 		RateLimit:            cfg.RateLimit,
 		RateBurst:            cfg.RateBurst,

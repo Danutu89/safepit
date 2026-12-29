@@ -76,6 +76,9 @@ type Config struct {
 	// EventRetention is how long the events of the admin API are kept (default
 	// 30 days).
 	EventRetention time.Duration
+	// LoginURL is the issuer (RFC 8414) that `sp login` gets API keys from, ""
+	// for none.
+	LoginURL string
 	// TunnelKeyCheck is how often an open TCP tunnel checks that its API key
 	// was not revoked (0 = 30s).
 	TunnelKeyCheck time.Duration
@@ -344,7 +347,9 @@ func (s *Server) routes() {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": version.Version})
 	})
 
-	m.HandleFunc("GET /llms.txt", s.handleLLMs) // like /healthz, without a key
+	// Like /healthz, without a key.
+	m.HandleFunc("GET /llms.txt", s.handleLLMs)
+	m.HandleFunc("GET /.well-known/safepit", s.handleDiscovery)
 
 	// Node-facing (authenticated by join token / node token).
 	m.HandleFunc("POST /internal/v1/nodes/register", s.handleRegister)
