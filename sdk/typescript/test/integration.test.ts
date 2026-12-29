@@ -405,8 +405,12 @@ integrationTest(
         const started = await say("exec", { command: "sleep 61 & sleep 61", background: true });
         const [, stop = "", server = ""] = /the command (kill -TERM -(\d+)) ends it/.exec(started) ?? [];
         expect(await say("exec", { command: stop })).toBe("exit_code: 0\n");
-        const left = `for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 -${server} 2>/dev/null || exit 0; sleep 0.2; done; exit 1`;
-        expect(await say("exec", { command: left })).toBe("exit_code: 0\n");
+        // One command per look: the agent keeps the number of an emptied group
+        // until the next command ends, so a loop inside one could never see it go.
+        const look = `kill -0 -${server} 2>/dev/null || exit 9; sleep 0.1`;
+        let left = "";
+        for (let i = 0; i < 20 && left !== "exit_code: 9\n"; i++) left = await say("exec", { command: look });
+        expect(left).toBe("exit_code: 9\n");
 
         // what the proxy refused, and asking a human for it. Nothing here
         // leaves the machine: the proxy refuses a host before it looks it up.
