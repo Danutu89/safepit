@@ -92,6 +92,10 @@ type Firecracker struct {
 	BootTimeout        time.Duration // for a guest to answer once its VMM is configured; 0 is DefaultBootTimeout
 	TemplateSnapshots  bool          // Create restores the template's snapshot when there is one (see warm.go)
 
+	// Share is where template snapshots are taken from and published to, nil
+	// for nowhere (see shared.go).
+	Share *TemplateShare
+
 	// NoFreePageReporting keeps the memory that a guest frees with its VMM
 	// (see balloon.go).
 	NoFreePageReporting bool

@@ -80,6 +80,7 @@ var helpGroups = []helpGroup{
 		{"node ls|rotate|revoke", "manage node tokens in the local store"},
 		{"node stop-sandboxes", "stop the VMs a stopped node left running"},
 		{"snapshots prune-images", "remove unused template images from an S3 snapshot store"},
+		{"snapshots prune-templates", "remove unused template snapshots from an S3 snapshot store"},
 		{"run [flags] -- <cmd...>", "run a command in a throwaway local sandbox, without isolation"},
 	}},
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/md5"
 	"encoding/base64"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -39,7 +40,7 @@ func endpointStore(t *testing.T, packSize int64) (newStore func() *S3) {
 	first := NewS3(cfg)
 	ensureBucket(t, first)
 	t.Cleanup(func() {
-		for _, p := range []string{"sandboxes/", "bases/", "old/"} {
+		for _, p := range []string{"sandboxes/", "bases/", "old/", "templates/"} {
 			deletePrefix(t, first, p)
 		}
 	})
@@ -313,6 +314,51 @@ func TestEndpointPruneBases(t *testing.T) {
 		t.Fatalf("an unused image is %q", got)
 	}
 	if left := listKeys(t, s, "bases/"); len(left) != 0 {
+		t.Fatalf("left %v", left)
+	}
+}
+
+// TestEndpointTemplates: a template snapshot is published, taken by a node that
+// has nothing of it, and pruned by the dates of the endpoint.
+func TestEndpointTemplates(t *testing.T) {
+	newStore := endpointStore(t)
+	x := newTemplateFixture(t)
+	s := newStore()
+	if err := x.take(t, s); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("an empty bucket: %v", err)
+	}
+	for i, want := range []bool{true, false} {
+		if ok, err := x.publish(t, newStore(), 1, madeOf); ok != want || err != nil {
+			t.Fatalf("publish %d: %t, %v", i, ok, err)
+		}
+	}
+	if err := x.take(t, newStore()); err != nil {
+		t.Fatal(err)
+	}
+	_, trusted := testKey(1)
+	tpl, err := s.FindTemplate(t.Context(), trusted, madeOf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tpl.MarkUsed(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		opt  PruneOptions
+		want string
+	}{
+		{PruneOptions{OlderThan: minBaseAge, Delete: true}, BaseRecent},
+		{PruneOptions{}, BaseUnused},
+		{PruneOptions{Delete: true}, BaseDeleted},
+	} {
+		// By the clock of the endpoint, which counts in seconds.
+		time.Sleep(1100 * time.Millisecond)
+		r, err := newStore().pruneTemplates(t.Context(), c.opt)
+		if err != nil || len(r) != 1 || r[0].State != c.want {
+			t.Fatalf("%+v: %+v, %v, want %s", c.opt, r, err, c.want)
+		}
+	}
+	if left := listKeys(t, s, "templates/"); len(left) != 0 {
 		t.Fatalf("left %v", left)
 	}
 }

@@ -177,6 +177,8 @@ type commonFlags struct {
 	restores    *int
 	readyVMs    *int
 	readyMemory *int
+	shareTrust  *string
+	shareSign   *string
 	dataDir     *string
 	idle        *time.Duration
 	hibernate   *time.Duration
@@ -208,6 +210,8 @@ func addNodeFlags(fs *flag.FlagSet, c *commonFlags) {
 	c.restores = fs.Int("restore-concurrency", 0, "snapshots Firecracker loads at once (0 = 1 where the machine is or may be a VM, else a few)")
 	c.readyVMs = fs.Int("ready-vms", 0, "microVMs to keep restored ahead of time, so that a create takes one instead of waiting for a restore; they use memory (Firecracker; 0 = none)")
 	c.readyMemory = fs.Int("ready-vms-memory", 0, fmt.Sprintf("MiB of memory all VMs of --ready-vms may take together (0 = the default, %d)", runtime.DefaultReadyMemoryMiB))
+	c.shareTrust = fs.String("template-snapshots-trust", "", "PEM file of public keys: take template snapshots that one of them signed from the S3 store of --snapshots (Firecracker)")
+	c.shareSign = fs.String("template-snapshots-sign", "", "PEM file of an Ed25519 private key: publish the template snapshots of this node to that store, signed with it; whoever has the key can run code in every sandbox of the nodes that trust it (Firecracker)")
 	c.egressPriv = fs.Bool("egress-allow-private", false, "let the sandboxes on this machine reach private addresses (10.0.0.0/8, 192.168.0.0/16...) when their egress policy doesn't say block_private")
 	c.dataDir = fs.String("data-dir", defaultDataDir(), "state, snapshots and sandboxes")
 	c.idle = fs.Duration("idle-timeout", 5*time.Minute, "auto-pause after this long idle (0 = never)")
@@ -381,6 +385,9 @@ func cmdServer(args []string) error {
 		ListenExplicit:       listenSet,
 		PublicURLExplicit:    publicURLSet,
 		Logger:               logger(*c.verbose),
+
+		TemplateSnapshotsTrust: *c.shareTrust,
+		TemplateSnapshotsSign:  *c.shareSign,
 	})
 	if err != nil {
 		return err
@@ -510,6 +517,9 @@ func cmdJoin(args []string) error {
 		HibernateAfter:      *c.hibernate,
 		Snapshots:           *c.snapshots,
 		Logger:              logger(*c.verbose),
+
+		TemplateSnapshotsTrust: *c.shareTrust,
+		TemplateSnapshotsSign:  *c.shareSign,
 	})
 	if err != nil {
 		return err

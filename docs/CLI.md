@@ -818,7 +818,7 @@ Good to know:
 
 - `--root-only` leaves out the memory. The snapshot is smaller, and `sp create` can give it another `--vcpus`, `--memory`, or a bigger `--disk`.
 - Ctrl-C stops the waiting of `import`, not the import. `sp snapshot ls` shows how it ended.
-- `sp snapshots prune-images`, with an `s`, is for the operator of an S3 store.
+- `sp snapshots prune-images` and `sp snapshots prune-templates`, with an `s`, are for the operator of an S3 store.
 
 ## `sp restore`
 
@@ -1003,6 +1003,7 @@ Extra or misplaced positional arguments fail without changing anything (the same
 | `sp node ls \| rotate <id> \| revoke <id>` | View, rotate, or revoke worker node tokens | [TOKENS.md](TOKENS.md) |
 | `sp node stop-sandboxes [--data-dir …]` | Stop the Firecracker VMs a stopped node left running for its next start | [ARCHITECTURE.md](ARCHITECTURE.md#running-firecracker-vms) |
 | `sp snapshots prune-images --snapshots s3://… [--older-than 168h] [--delete]` | List template images that no snapshot in an S3 store uses, and delete them | [CONFIGURATION.md](CONFIGURATION.md#unused-template-images-on-s3) |
+| `sp snapshots prune-templates --snapshots s3://… [--older-than 168h] [--delete]` | List the [template snapshots that nodes share](CONFIGURATION.md#template-snapshots-from-s3) and that none needed lately, and delete them | [CONFIGURATION.md](CONFIGURATION.md#template-snapshots-from-s3) |
 | `sp doctor [--json] [--runtime NAME]` | Read-only host check (`0` usable, `1` not usable, `2` usage) | [INSTALL.md](INSTALL.md#host-preparation-and-sp-doctor) |
 
 ### Limits of an API key

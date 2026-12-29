@@ -24,6 +24,7 @@ Remote commands read `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPI
 - `sp token create [--ttl 24h] [--max-uses N] | ls | revoke <id>`
 - `sp node ls | rotate <id> | revoke <id> | stop-sandboxes`
 - `sp snapshots prune-images --snapshots s3://… [--older-than 168h] [--delete]` — remove template images that no snapshot in the store uses.
+- `sp snapshots prune-templates --snapshots s3://… [--older-than 168h] [--delete]` — remove shared template snapshots that no node needed for that long.
 
 ### Remote client commands
 - `sp connect <user@server>` — one-time setup for a `selfhost.sh` server: fetches address and API key over `ssh` (root or `sudo`), saves config (`0600`), and runs `sp ssh-config --install`. Uses `ssh -W` per command when no `https://` or tailnet URL answers directly.

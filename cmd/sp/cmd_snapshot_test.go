@@ -148,3 +148,16 @@ func TestNewFlagsOnAnOlderServer(t *testing.T) {
 		t.Error("create --snapshot worked")
 	}
 }
+
+func TestSnapshotsPruneTemplatesArguments(t *testing.T) {
+	for want, args := range map[string][]string{
+		"usage: sp snapshots prune-images|prune-templates": nil,
+		"want prune-images or prune-templates":             {"prune"},
+		"want the s3:// URL of the store":                  {"prune-templates", "--snapshots", "disk:/x"},
+		"is too short":                                     {"prune-templates", "--snapshots", "s3://b?endpoint=http://127.0.0.1:1", "--older-than", "1h"},
+	} {
+		if err := cmdSnapshots(args); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%v: %v, want %q", args, err, want)
+		}
+	}
+}
