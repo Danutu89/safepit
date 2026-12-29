@@ -169,6 +169,9 @@ CI runs these jobs when their paths change:
 | A server with coding-agent | Installs a live Ubuntu 24.04 `amd64` Firecracker server via `selfhost.sh` and runs `scripts/test-server-ssh.sh` |
 | Template t3os | Builds `templates/t3os` when it changes, never for a release, and runs `scripts/test-server-t3os.sh` on `amd64` Firecracker |
 | Template navi | Builds `templates/navi` when it changes, never for a release, and runs `scripts/test-server-navi.sh` on `amd64` Firecracker (a stand-in for the runner, the screen, Chrome, Docker) |
+| Template github-runner | Builds `templates/github-runner` when it changes, never for a release, and runs `scripts/test-server-runner.sh` on `amd64` Firecracker (the real runner against a stand-in for GitHub, Docker, services, network, `actions/setup-*`). It never registers a runner |
+
+`.github/workflows/runner-version.yml` opens a pull request once a week when `actions/runner` has a newer version than the template ([why](../templates/github-runner/README.md#new-versions-of-the-runner)).
 
 The live server job caches `base` and `coding-agent` rootfs images on branches and rebuilds them on release tags. `scripts/test-server-ssh.sh` verifies `install-cli.sh --server`, `sp code`, SSH as `dev`, coding agents, the T3 Code server, and egress allowlist checks. It ends with `scripts/test-server-perf.sh`, which times creates on real Firecracker, runs the tests that need KVM, and runs `safepit-bench` for the pull request and its base in turns on the same machine. Slow numbers never fail the job; the summary of the run shows them.
 

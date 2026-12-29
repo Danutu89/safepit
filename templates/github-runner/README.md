@@ -67,7 +67,7 @@ Docker starts once, in the VM of the [template snapshot](../../docs/ARCHITECTURE
 
 GitHub gives no jobs to a runner that is more than 63 days behind a newer version, and may ask for an urgent update sooner. The runner of the template doesn't update itself: that would make each job wait for a download of about 140 MB. So:
 
-- `gh api repos/actions/runner/releases/latest | sh scripts/update-runner.sh` writes the newest version and its checksums to the `Dockerfile`.
+- `.github/workflows/runner-version.yml` looks once a week and opens a pull request with the newest version and its checksums. By hand: `gh api repos/actions/runner/releases/latest | sh scripts/update-runner.sh`.
 - Build the template again and [install it](../README.md#building-a-rootfs) on your servers at least once a month. New sandboxes have it at once.
 - If GitHub refuses the version, the run ends with exit code `7`.
 

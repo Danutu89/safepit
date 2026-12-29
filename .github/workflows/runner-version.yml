@@ -1,0 +1,54 @@
+# GitHub gives no jobs to a runner that is more than 63 days behind, and the one in
+# templates/github-runner doesn't update itself. Once a week this opens a pull
+# request with the newest version, or brings the open one up to date.
+#
+# It needs "Allow GitHub Actions to create and approve pull requests" in the
+# settings of the repository. GitHub starts no checks for a pull request made this
+# way: close it and open it again, which starts them.
+name: Runner version
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runner-version
+  cancel-in-progress: false
+
+jobs:
+  update:
+    name: Newest version of actions/runner
+    # Not in forks.
+    if: github.repository == 'Danutu89/safepit'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: runner-version
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Look for one, and open a pull request
+        run: |
+          version=$(gh api repos/actions/runner/releases/latest | sh scripts/update-runner.sh)
+          if [ -z "$version" ]; then echo "the template has the newest version"; exit 0; fi
+          title="Template github-runner: actions/runner $version"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git commit -m "$title" -- templates/github-runner/Dockerfile
+          git push --force origin "$BRANCH"
+          printf '%s\n' \
+            "The [release]($GITHUB_SERVER_URL/actions/runner/releases/tag/v$version), with the checksums that GitHub has for its files." "" \
+            "GitHub starts no checks for this by itself: close it and open it again. A server has the new runner once the template is built and installed there." > body.md
+          if [ "$(gh pr list --head "$BRANCH" --state open --json number --jq length)" = 0 ]; then
+            gh pr create --base main --head "$BRANCH" --title "$title" --body-file body.md
+          else
+            gh pr edit "$BRANCH" --title "$title" --body-file body.md
+          fi
