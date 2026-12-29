@@ -38,7 +38,8 @@ type OwnerDefault struct {
 
 // OwnerInUse is what counts towards the limits.
 type OwnerInUse struct {
-	Sandboxes     int   `json:"sandboxes" doc:"As max_sandboxes counts them: without lost ones"`
+	Sandboxes     int   `json:"sandboxes" doc:"As max_sandboxes counts them: without lost ones and those in the queue"`
+	Queued        int   `json:"queued" doc:"Sandboxes that wait for a free place"`
 	SnapshotBytes int64 `json:"snapshot_bytes"`
 	AsleepBytes   int64 `json:"asleep_bytes" doc:"What hibernated sandboxes take, as their nodes last said"`
 }

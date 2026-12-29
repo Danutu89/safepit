@@ -464,6 +464,7 @@ var fieldDocs = map[string]object{
 	"CreateSandboxRequest.agent_auth":   about("Coding agents that start logged in: agent=name for an account of GET /v1/agent-accounts, or agent alone for the default account, else the login of GET /v1/auth-profiles"),
 	"CreateSandboxRequest.name":         about("For people: 1 to 100 characters on one line. It need not be unique"),
 	"CreateSandboxRequest.snapshot":     about("Id or name of a snapshot to start from, instead of a template"),
+	"CreateSandboxRequest.queue_sec":    about("Wait so long for a free place when max_sandboxes or max_concurrent is reached, as a sandbox in the state queued. Left out: 429", "minimum", proto.MinQueueSec, "maximum", proto.MaxQueueSec),
 	"CreateSandboxRequest.run":          about("Start this command with the sandbox, as one operation: if it can't be started, there is no sandbox (422 run_failed). The sandbox doesn't sleep while it runs"),
 	"RunRequest.cmd":                    about("The program and its arguments, without a shell. Either this or shell. It is in the history: no secrets here"),
 	"RunRequest.shell":                  about("Run with /bin/sh -c, instead of cmd"),
@@ -539,7 +540,7 @@ var fieldDocs = map[string]object{
 	"ExecEvent.exit_code":    about("Of exit; left out for 0"),
 	"ExecRecord.state":       about("running, exited, background or interrupted"),
 
-	"Sandbox.state":                    about("creating, running, paused, hibernated, lost, error or destroyed; others may come. A lost one can't come back"),
+	"Sandbox.state":                    about("queued, creating, running, paused, hibernated, lost, error or destroyed; others may come. A lost one can't come back"),
 	"Sandbox.expires_at":               about("Not there: never"),
 	"Sandbox.pause_reason":             about("idle: the next call wakes it. user: until resume"),
 	"IdleLimits.idle_pause_sec":        about("Pauses after so long without a call"),

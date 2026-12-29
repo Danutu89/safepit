@@ -271,12 +271,13 @@ func TestDatabaseBudget(t *testing.T) {
 		"resume": {dbCost{statements: 5, rows: 4, writes: 2}, 0},
 		// One of the reads is what the owner has and may have.
 		"fork": {dbCost{statements: 11, rows: 7, writes: 3}, 1},
-		"list": {dbCost{statements: 2, rows: 3, writes: 0}, 0},
+		// One of the reads is for those that wait for a free place.
+		"list": {dbCost{statements: 3, rows: 3, writes: 0}, 0},
 		// Two of the writes are the mark that tells every replica that this
 		// sandbox is being deleted, not lost, and its removal. The removal takes
 		// the tokens bound to the sandbox along: a statement, not a write more.
-		// So do its access requests: one more statement.
-		"destroy": {dbCost{statements: 9, rows: 3, writes: 4}, 0},
+		// So do its access requests, and its row in the queue: two more statements.
+		"destroy": {dbCost{statements: 10, rows: 3, writes: 4}, 0},
 	}
 	for _, r := range requests {
 		b := budget[r]

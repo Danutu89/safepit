@@ -15,7 +15,7 @@ import (
 // agentTemplate has the coding agents.
 const agentTemplate = "coding-agent"
 
-const createUsage = "usage: sp create [--template NAME | --snapshot NAME] [--name N] [--timeout D] [-e K=V]... [--env-file PATH]... [--secret NAMES]... [--agent-auth NAMES]... [--preview-auth public|token] [--metadata K=V]... [--allow HOSTS] [--preset NAME] [--vcpus N] [--memory SIZE] [--disk SIZE] [--setup-file PATH] [--devcontainer [PATH]] [--upload] [--json] [--url URL]"
+const createUsage = "usage: sp create [--template NAME | --snapshot NAME] [--name N] [--timeout D] [--queue D] [-e K=V]... [--env-file PATH]... [--secret NAMES]... [--agent-auth NAMES]... [--preview-auth public|token] [--metadata K=V]... [--allow HOSTS] [--preset NAME] [--vcpus N] [--memory SIZE] [--disk SIZE] [--setup-file PATH] [--devcontainer [PATH]] [--upload] [--json] [--url URL]"
 
 const codeUsage = "usage: sp code [--timeout D] [--allow HOSTS] [flags of sp create]"
 
@@ -43,6 +43,7 @@ func createCommand(name string, args []string) error {
 	from := fs.String("snapshot", "", "start from this snapshot, a name or an id, in the place of a template (see sp snapshot)")
 	label := fs.String("name", "", "what to call it, for people; sp ls shows it")
 	timeout := fs.Duration("timeout", 0, "sandbox lifetime, e.g. 30m or 2h (0 = no expiry)")
+	queue := fs.Duration("queue", 0, "with as many sandboxes as allowed: wait up to this long for a free place, 1m to 24h (0 = fail)")
 	var envFlags, metaFlags cliKVFlag
 	fs.Var(&envFlags, "e", "environment variable KEY=VALUE (repeatable)")
 	fs.Var(&metaFlags, "metadata", "metadata KEY=VALUE (repeatable)")
@@ -101,6 +102,13 @@ func createCommand(name string, args []string) error {
 			return errors.New("--timeout must be at least 1s")
 		}
 		timeoutSec = int(*timeout / time.Second)
+	}
+	queueSec, err := queueSeconds(*queue)
+	if err != nil {
+		return err
+	}
+	if *queue != 0 && (code || *setupFile != "" || devFlag.given) {
+		return errors.New("--queue can't be used with sp code, --setup-file or --devcontainer: they need a sandbox that runs")
 	}
 	env, err := cliParseKV(envFlags, "-e")
 	if err != nil {
@@ -194,6 +202,7 @@ func createCommand(name string, args []string) error {
 		VCPUs:       more.vcpus,
 		MemoryMiB:   more.memory,
 		DiskMiB:     more.disk,
+		QueueSec:    queueSec,
 	}
 	if prepare.dev != nil {
 		prepare.dev.resize(&req)
@@ -207,6 +216,7 @@ func createCommand(name string, args []string) error {
 		}
 		return cliError(base, err)
 	}
+	sayQueued(cliErr, sb)
 	if err := prepare.run(base, c, sb); err != nil {
 		return err
 	}

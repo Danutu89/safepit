@@ -26,35 +26,36 @@ import (
 var mcpLifecycleTools = []mcpTool{
 	{
 		Name: "create_sandbox",
-		Description: "Start a disposable Linux computer. Returns the sandbox_id that the other tools take. " +
+		Description: "Start a disposable Linux computer. Returns the sandbox_id the other tools take. " +
 			"Files and processes stay until stop_sandbox, expires_at, or idle_delete_sec without use; keep a copy of what must outlive it. " +
-			"After idle_pause_sec without use it is paused, and the next call wakes it. Its network access is set by the owner of the API key.",
+			"After idle_pause_sec without use it is paused, and the next call wakes it. Its network access is set by the API key's owner.",
 		InputSchema: strictObj(map[string]any{
 			"template":    str("Default: the server's"),
 			"name":        str("For people"),
-			"timeout_sec": map[string]any{"type": "integer", "minimum": 1, "description": "Delete it after this long, used or not (default: the API key's limit, or never)"},
+			"timeout_sec": map[string]any{"type": "integer", "description": "Delete it after this long (default: the key's limit, or never)"},
 			"metadata":    metadataSchema("Labels, shown by list_sandboxes"),
+			"queue_sec":   map[string]any{"type": "integer", "description": "Without a free place, wait this long for one"},
 		}),
 		Annotations: map[string]bool{"destructiveHint": false},
 	},
 	{
 		Name:        "list_sandboxes",
-		Description: "List the sandboxes this API key may use. Look here before creating another one.",
+		Description: "List the sandboxes this API key may use. Look here before creating one.",
 		InputSchema: strictObj(map[string]any{}),
 		Annotations: map[string]bool{"readOnlyHint": true},
 	},
 	{
 		Name:        "fork_sandbox",
-		Description: "Copy a sandbox, files and state, to try something risky or several ways at once. Returns the copy; the original is unchanged.",
+		Description: "Copy a sandbox, files and state, to try something risky or several ways at once. Returns the copy.",
 		InputSchema: strictObj(map[string]any{
 			"sandbox_id": str(""),
-			"metadata":   metadataSchema("Default: those of the original"),
+			"metadata":   metadataSchema("Default: the original's"),
 		}, "sandbox_id"),
 		Annotations: map[string]bool{"destructiveHint": false},
 	},
 	{
 		Name:        "stop_sandbox",
-		Description: "Delete a sandbox for good, with all its files. Call it when the work is done.",
+		Description: "Delete a sandbox and all its files. Call it when the work is done.",
 		InputSchema: strictObj(map[string]any{"sandbox_id": str("")}, "sandbox_id"),
 		Annotations: map[string]bool{"destructiveHint": true},
 	},
@@ -146,13 +147,14 @@ func (s *Server) lifecycleTool(r *http.Request, name string, raw json.RawMessage
 			TimeoutSec int               `json:"timeout_sec"`
 			Name       string            `json:"name"`
 			Metadata   map[string]string `json:"metadata"`
+			QueueSec   int               `json:"queue_sec"`
 		}
 		if err := strictArgs(raw, &a); err != nil {
-			return "create_sandbox: " + err.Error() + ". It takes only template, name, timeout_sec and metadata; everything else is set by the owner of the API key", true, nil
+			return "create_sandbox: " + err.Error() + ". It takes only template, name, timeout_sec, metadata and queue_sec; everything else is set by the owner of the API key", true, nil
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), createTimeout)
 		defer cancel()
-		sb, err := s.create(ctx, c, proto.CreateSandboxRequest{Template: a.Template, Name: a.Name, TimeoutSec: a.TimeoutSec, Metadata: a.Metadata})
+		sb, err := s.create(ctx, c, proto.CreateSandboxRequest{Template: a.Template, Name: a.Name, TimeoutSec: a.TimeoutSec, Metadata: a.Metadata, QueueSec: a.QueueSec})
 		if err != nil {
 			return "", true, err
 		}
@@ -161,7 +163,7 @@ func (s *Server) lifecycleTool(r *http.Request, name string, raw json.RawMessage
 		if err := strictArgs(raw, &struct{}{}); err != nil {
 			return "list_sandboxes: " + err.Error(), true, nil
 		}
-		list, err := s.listSandboxes(r.Context(), c)
+		list, err := s.listAll(r.Context(), c)
 		if err != nil {
 			return "", true, s.storeErr(err)
 		}
@@ -231,10 +233,18 @@ type mcpSandbox struct {
 	ExpiresAt *time.Time        `json:"expires_at,omitempty"`
 	Metadata  map[string]string `json:"metadata,omitempty"`
 	proto.IdleLimits
+	// Queue and Note are for one that waits to be started.
+	Queue *proto.SandboxQueue `json:"queue,omitempty"`
+	Note  string              `json:"note,omitempty"`
 }
 
 func toMCP(sb store.Sandbox) mcpSandbox {
+	note := ""
+	if sb.Queue != nil {
+		note = "This sandbox waits for a free place and has not started: other tools fail on it until list_sandboxes shows it as running. It starts by itself, or is deleted at queue.expires_at. stop_sandbox takes it out of the queue; stopping another sandbox makes room."
+	}
 	return mcpSandbox{
+		Queue: queueOf(sb), Note: note,
 		SandboxID: sb.ID, Name: sb.Name, State: sb.State, Template: sb.TemplateID, ParentID: sb.ParentID,
 		CreatedAt: sb.CreatedAt, ExpiresAt: sb.ExpiresAt, Metadata: sb.Metadata, IdleLimits: idleLimits(sb),
 	}

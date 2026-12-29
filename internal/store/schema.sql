@@ -292,4 +292,21 @@ CREATE TABLE IF NOT EXISTS agent_defaults (
     name     TEXT NOT NULL,
     PRIMARY KEY (owner_id, agent)
 );
+-- Sandboxes that wait for a free place, by seq for each owner. One with placed
+-- is in sandboxes too, while it is being created. Migration 32.
+CREATE TABLE IF NOT EXISTS sandbox_queue (
+    sandbox_id  TEXT PRIMARY KEY,
+    owner_id    TEXT        NOT NULL,
+    seq         BIGINT      NOT NULL,
+    sandbox     TEXT        NOT NULL,              -- JSON: what is shown of it
+    key_max     INTEGER     NOT NULL DEFAULT 0,    -- max_concurrent of its key
+    request     TEXT        NOT NULL,              -- encrypted
+    expires_at  TIMESTAMPTZ NOT NULL,
+    attempts    INTEGER     NOT NULL DEFAULT 0,
+    retry_at    TIMESTAMPTZ,
+    claim       TEXT        NOT NULL DEFAULT '',   -- of the gateway that works on it, until claim_until
+    claim_until TIMESTAMPTZ,
+    placed      BOOLEAN     NOT NULL DEFAULT false
+);
+CREATE INDEX IF NOT EXISTS sandbox_queue_owner ON sandbox_queue (owner_id, seq);
 CREATE INDEX IF NOT EXISTS sandboxes_secret_state ON sandboxes (secret_state) WHERE secret_state <> 1 AND deleted_at IS NULL;

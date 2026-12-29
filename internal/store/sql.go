@@ -715,6 +715,7 @@ func migrationsFor(pg bool) []migration {
 			{version: 29, sql: agentDefaultsSchema},
 			{version: 30, sql: runsSchema(pg)},
 			{version: 31, sql: defaultSizeSchema(pg)},
+			{version: 32, sql: queueSchema(pg)},
 		}
 	}
 	return []migration{
@@ -749,6 +750,7 @@ func migrationsFor(pg bool) []migration {
 		{version: 29, sql: agentDefaultsSchema},
 		{version: 30, sql: runsSchema(pg)},
 		{version: 31, sql: defaultSizeSchema(pg)},
+		{version: 32, sql: queueSchema(pg)},
 	}
 }
 
@@ -1241,19 +1243,28 @@ func (s *SQL) GetSandbox(ctx context.Context, id string) (Sandbox, error) {
 }
 
 func (s *SQL) UpdateSandbox(ctx context.Context, sb Sandbox, evs ...Event) error {
+	q, args, err := s.updateSandbox(sb)
+	if err != nil {
+		return err
+	}
+	return s.changeWith(ctx, evs, q, args...)
+}
+
+// updateSandbox is the statement of UpdateSandbox.
+func (s *SQL) updateSandbox(sb Sandbox) (string, []any, error) {
 	now := time.Now().UTC()
 	meta, err := encodeMeta(sb.Metadata)
 	if err != nil {
-		return err
+		return "", nil, err
 	}
 	q := `UPDATE sandboxes SET
 		owner_id = ?, template_id = ?, node_id = ?, runtime = ?, state = ?, snapshot_key = ?,
 		suspended = CASE WHEN node_id = ? THEN suspended ELSE '' END,
 		parent_id = ?, metadata = ` + s.metaExpr() + `, preview_auth = ?, updated_at = ?, deleted_at = ?
 		WHERE id = ? AND deleted_at IS NULL`
-	return s.changeWith(ctx, evs, q,
+	return q, []any{
 		sb.OwnerID, sb.TemplateID, nullStr(sb.NodeID), sb.Runtime, sb.State, nullStr(sb.SnapshotKey), sb.NodeID,
-		nullStr(sb.ParentID), meta, sb.PreviewAuth, s.timeArg(now), s.timePtr(sb.DeletedAt), sb.ID)
+		nullStr(sb.ParentID), meta, sb.PreviewAuth, s.timeArg(now), s.timePtr(sb.DeletedAt), sb.ID}, nil
 }
 
 // changeWith runs q and adds evs, or answers ErrNotFound when q changed nothing.
@@ -1388,6 +1399,9 @@ func (s *SQL) DeleteSandbox(ctx context.Context, id string, evs ...Event) error 
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, s.rebind("DELETE FROM access_requests WHERE sandbox_id = ?"), id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, s.rebind("DELETE FROM sandbox_queue WHERE sandbox_id = ?"), id); err != nil {
 			return err
 		}
 		return s.addEvents(ctx, tx, evs...)

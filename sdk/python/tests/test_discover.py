@@ -17,6 +17,7 @@ from safepit import (
     RunCommand,
     SafepitError,
     SandboxAccount,
+    SandboxQueue,
     SandboxRun,
     SandboxUsage,
 )
@@ -259,6 +260,16 @@ def test_what_a_sandbox_was_made_with(both: Both) -> None:  # noqa: F811
     assert info().usage is None
     usage = info(usage={"active_ms": 1500, "egress_bytes_in": 10, "egress_bytes_out": 20, "as_of": AT}).usage
     assert usage == SandboxUsage(1500, 10, 20, WHEN)
+
+
+def test_a_sandbox_that_waits_for_a_free_place(both: Both) -> None:  # noqa: F811
+    row = {**SANDBOX, "state": "queued", "queue": {"position": 2, "expires_at": AT}}
+    # That it says nothing about its command yet doesn't mean an old server.
+    sandbox = both.run(lambda client, wait: wait(client.create(queue_sec=60, run=RunCommand("job"))), answer(row))
+    assert sandbox.state == "queued"
+    assert sandbox.queue == SandboxQueue(2, WHEN)
+    assert [json.loads(r.body) for r in both.server.requests] == [{"queue_sec": 60, "run": {"shell": "job"}}]
+    assert both.run(lambda client, wait: wait(client.get("sb1")), answer(SANDBOX)).queue is None
 
 
 def test_a_sandbox_for_one_command(both: Both) -> None:  # noqa: F811

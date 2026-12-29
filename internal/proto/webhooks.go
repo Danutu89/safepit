@@ -21,14 +21,18 @@ const (
 	EventSnapshotReady   = "snapshot.ready"
 	EventSnapshotFailed  = "snapshot.failed"
 	EventSnapshotDeleted = "snapshot.deleted"
-	EventWebhookTest     = "webhook.test"
+	// EventSandboxQueued: it waits for a free place. EventSandboxQueueEnded: it
+	// does not any more.
+	EventSandboxQueued     = "sandbox.queued"
+	EventSandboxQueueEnded = "sandbox.queue_ended"
+	EventWebhookTest       = "webhook.test"
 )
 
 // WebhookEvents are the types a webhook can choose from. EventWebhookTest is
 // sent only by hand.
 var WebhookEvents = []string{
 	EventSandboxCreated, EventSandboxStarted, EventSandboxPaused, EventSandboxStopped,
-	EventSandboxError, EventSandboxDeleted, EventSandboxLost, EventSandboxExited,
+	EventSandboxError, EventSandboxDeleted, EventSandboxLost, EventSandboxExited, EventSandboxQueued, EventSandboxQueueEnded,
 	EventSnapshotCreated, EventSnapshotReady, EventSnapshotFailed, EventSnapshotDeleted,
 }
 

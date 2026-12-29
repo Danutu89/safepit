@@ -64,17 +64,31 @@ func (c caller) mayUse(sb store.Sandbox) bool {
 		(c.sandboxID == "" || sb.ID == c.sandboxID)
 }
 
-// ownSandbox fetches the record of a sandbox c may use.
+// ownSandbox fetches the record of a sandbox c may use. One that waits for its
+// place is errQueued, with the record once it has that and is being made.
 func (s *Server) ownSandbox(ctx context.Context, c caller, id string) (store.Sandbox, error) {
 	if !storableText(id) { // Postgres would call it an error
 		return store.Sandbox{}, &apiError{code: http.StatusNotFound, msg: "sandbox not found"}
 	}
 	sb, err := s.cfg.Store.GetSandbox(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		if _, qerr := s.findQueued(ctx, c, id); qerr == nil {
+			return store.Sandbox{}, errQueued
+		} else if !errors.Is(qerr, store.ErrNotFound) {
+			return store.Sandbox{}, qerr
+		}
+		sb, err = s.cfg.Store.GetSandbox(ctx, id) // it may have started in between
+	}
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return store.Sandbox{}, s.storeErr(err)
 	}
 	if err != nil || !c.mayUse(sb) {
 		return store.Sandbox{}, &apiError{code: http.StatusNotFound, msg: "sandbox not found"}
+	}
+	if yes, err := s.starting(ctx, sb); err != nil {
+		return store.Sandbox{}, s.storeErr(err)
+	} else if yes {
+		return sb, errQueued
 	}
 	return sb, nil
 }
@@ -94,7 +108,7 @@ func (s *Server) findSandbox(ctx context.Context, c caller, id string) (store.Sa
 func (s *Server) findForEgress(ctx context.Context, c caller, id string) (store.Sandbox, *nodeConn, error) {
 	sb, err := s.ownSandbox(ctx, c, id)
 	if err != nil {
-		return store.Sandbox{}, nil, err
+		return sb, nil, err
 	}
 	if sb.State == proto.StateLost {
 		return sb, nil, lostError(sb)
@@ -122,8 +136,17 @@ const (
 	maxDiskMiB = proto.MaxDiskMiB
 )
 
-// create starts a sandbox for c. The caller bounds ctx with createTimeout.
+// create starts a sandbox for c, or has it wait for a free place. The caller
+// bounds ctx with createTimeout.
 func (s *Server) create(ctx context.Context, c caller, req proto.CreateSandboxRequest) (store.Sandbox, error) {
+	if err := checkQueue(req); err != nil {
+		return store.Sandbox{}, err
+	}
+	return s.createAs(ctx, c, req, &queueing{asked: req})
+}
+
+// createAs is create with q, what is known about its waiting.
+func (s *Server) createAs(ctx context.Context, c caller, req proto.CreateSandboxRequest, q *queueing) (store.Sandbox, error) {
 	if req.Snapshot != "" && req.Template != "" {
 		return store.Sandbox{}, &apiError{code: http.StatusBadRequest, msg: "snapshot can't be used with template"}
 	}
@@ -152,12 +175,13 @@ func (s *Server) create(ctx context.Context, c caller, req proto.CreateSandboxRe
 	if err != nil {
 		return store.Sandbox{}, err
 	}
-	return s.createWith(ctx, c, req, auths, accounts, from)
+	return s.createWith(ctx, c, req, auths, accounts, from, q)
 }
 
 // createWith is create with the agents of the sandbox given, as logins and as
-// the credentials of accounts, and the snapshot that it starts from, if any.
-func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandboxRequest, auths []sandboxAuth, accounts []proto.Credential, from *store.Snapshot) (store.Sandbox, error) {
+// the credentials of accounts, and the snapshot that it starts from, if any. q is
+// nil for one that never waits.
+func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandboxRequest, auths []sandboxAuth, accounts []proto.Credential, from *store.Snapshot, q *queueing) (store.Sandbox, error) {
 	if from != nil {
 		req.Template = from.TemplateID
 	}
@@ -272,29 +296,12 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	if nodes, err = canRun(req.Run, nodes); err != nil {
 		return store.Sandbox{}, err
 	}
-	active, err := s.activeByNode(ctx)
-	if err != nil {
-		return store.Sandbox{}, err
-	}
-	n, err := Pick(nodes, active, func(id string) bool { return s.nodeConnected(ctx, id) }, "", time.Now())
-	if from != nil && errors.Is(err, ErrNoCapacity) {
-		err = &apiError{code: http.StatusServiceUnavailable, msg: "no node that has the snapshot " + from.Name + " is connected with room for a sandbox; it was made on " + from.NodeID}
-	}
-	if err != nil {
-		return store.Sandbox{}, err
-	}
-	nc, err := s.resolveNode(ctx, n.ID)
-	if err != nil {
-		return store.Sandbox{}, err
-	}
 	idle := c.idle()
 	sb := store.Sandbox{
 		ID:          newID("sb"),
 		OwnerID:     c.owner,
 		Name:        req.Name,
 		TemplateID:  req.Template,
-		NodeID:      n.ID,
-		Runtime:     n.Runtime,
 		State:       proto.StateCreating,
 		Metadata:    req.Metadata,
 		ExpiresAt:   expires,
@@ -314,12 +321,49 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	if from != nil {
 		sb.FromSnapshot = from.ID
 	}
-	if err := s.createSandbox(ctx, c, sb); err != nil {
+	if q.mayWait() {
+		if w, waits, err := s.enqueue(ctx, c, sb, q); waits || err != nil {
+			return w, err
+		}
+	}
+	active, err := s.activeByNode(ctx)
+	if err != nil {
+		return store.Sandbox{}, err
+	}
+	n, err := Pick(nodes, active, func(id string) bool { return s.nodeConnected(ctx, id) }, "", time.Now())
+	if from != nil && errors.Is(err, ErrNoCapacity) {
+		err = &apiError{code: http.StatusServiceUnavailable, msg: "no node that has the snapshot " + from.Name + " is connected with room for a sandbox; it was made on " + from.NodeID}
+	}
+	if err != nil {
+		return store.Sandbox{}, err
+	}
+	nc, err := s.resolveNode(ctx, n.ID)
+	if err != nil {
+		return store.Sandbox{}, err
+	}
+	sb.NodeID, sb.Runtime = n.ID, n.Runtime
+	// One that has waited is put back or ends, which is up to who started it.
+	discard := func(cause error) { s.discardSandbox(ctx, sb, cause) }
+	if q.claimed() {
+		sb.ID, q.node = q.id, n.ID
+		discard = func(cause error) { q.cause = cause }
+		err = s.place(ctx, c, sb, q)
+	} else {
+		err = s.createSandbox(ctx, c, sb)
+		if q.mayWait() && limitOf(err) != "" { // somebody was faster
+			if w, waits, qerr := s.enqueue(ctx, c, sb, q); waits || qerr != nil {
+				return w, qerr
+			}
+		}
+	}
+	if err != nil {
 		return store.Sandbox{}, err
 	}
 	sessions, err := s.lendAuth(ctx, sb)
 	if err != nil {
-		s.dropCreate(ctx, sb)
+		if !q.claimed() {
+			s.dropCreate(ctx, sb)
+		}
 		return store.Sandbox{}, err
 	}
 	var ns proto.NodeSandbox
@@ -332,19 +376,22 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 		Auth: sessions, IdleLimits: idle, Run: req.Run,
 	}, &ns)
 	if err != nil {
-		s.discardSandbox(ctx, sb, err)
+		discard(err)
 		return store.Sandbox{}, tooOld(nc, err, "create a sandbox from a snapshot")
 	}
 	if err := checkTookAuth(sb, ns); err != nil {
-		s.discardSandbox(ctx, sb, errNotRecorded)
+		discard(errNotRecorded)
 		return store.Sandbox{}, err
 	}
 	sb.State, sb.Runtime = ns.State, ns.Runtime
 	if req.Run != nil {
 		if err := s.recordRun(ctx, &sb, ns); err != nil {
-			s.discardSandbox(ctx, sb, errNotRecorded)
+			discard(errNotRecorded)
 			return store.Sandbox{}, err
 		}
+	}
+	if q.claimed() {
+		return s.recordStarted(ctx, sb, q)
 	}
 	return s.recordCreated(ctx, sb, sb, "create")
 }
@@ -353,7 +400,18 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 // leaves.
 func (s *Server) remove(ctx context.Context, c caller, id string) error {
 	sb, _, err := s.findSandbox(ctx, c, id)
-	if err != nil && sb.State != proto.StateLost {
+	for try := 0; isQueued(err) && sb.ID == "" && try < 5; try++ {
+		if sb, err = s.findQueued(ctx, c, id); err == nil {
+			if err = s.removeQueued(ctx, sb); err == nil {
+				return nil
+			}
+		}
+		if !errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrConflict) {
+			return err
+		}
+		sb, _, err = s.findSandbox(ctx, c, id) // it is starting by now, or gone
+	}
+	if err != nil && sb.State != proto.StateLost && (!isQueued(err) || sb.ID == "") {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deleteTimeout)
