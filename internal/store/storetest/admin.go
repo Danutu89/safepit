@@ -123,7 +123,7 @@ func testSecretVersions(t *testing.T, st store.Store) {
 	wg.Wait()
 	l, err := st.ListSecrets(ctx, "o")
 	must(t, err)
-	if wrote.Load() != 1 || len(l) != 1 || l[0].Version != 3 || l[0].Value != "e" || !l[0].CreatedAt.Equal(us(first.CreatedAt)) {
+	if wrote.Load() != 1 || len(l) != 1 || l[0].Version != 3 || l[0].Value != "e" || !us(l[0].CreatedAt).Equal(us(first.CreatedAt)) {
 		t.Fatalf("%d wrote: %+v", wrote.Load(), l)
 	}
 }
