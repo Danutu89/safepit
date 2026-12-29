@@ -657,7 +657,9 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
 	sb, nc, err := s.loadSandbox(r)
 	if err != nil {
 		if ae, ok := err.(*apiError); ok && sb.ID != "" && (ae.code == http.StatusServiceUnavailable || sb.State == proto.StateLost) {
-			writeJSON(w, http.StatusOK, callerOf(r).show(sb)) // stale but useful, or lost
+			out := callerOf(r).show(sb) // stale but useful, or lost
+			out.Usage = s.usageOfSandbox(r.Context(), sb)
+			writeJSON(w, http.StatusOK, out)
 			return
 		}
 		s.writeErr(w, r, err)
@@ -671,7 +673,9 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
 		}
 		s.noteSize(r.Context(), &sb, ns.Size)
 	}
-	writeJSON(w, http.StatusOK, withNode(callerOf(r), sb, ns))
+	out := withNode(callerOf(r), sb, ns)
+	out.Usage = s.usageOfSandbox(r.Context(), sb)
+	writeJSON(w, http.StatusOK, out)
 }
 
 // handleRebuild starts a rebuild on the sandbox's node, which goes on without

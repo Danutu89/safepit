@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/version"
@@ -88,7 +89,18 @@ var adminOps = []apiOp{
 	{
 		route: "GET /admin/v1", id: "getAdminInfo", summary: "What this server implements",
 		answers: []apiAnswer{{status: http.StatusOK, about: "The server", body: proto.AdminInfo{},
-			example: `{"version":"0.2.0","features":["keys","secrets"],"event_retention_sec":0,"usage_grace_sec":0}`}},
+			example: `{"version":"0.2.0","features":["keys","secrets"],"event_retention_sec":0,"usage_grace_sec":86400}`}},
+	},
+	{
+		route: "GET /admin/v1/usage", id: "getUsage", summary: "How long sandboxes ran, and their traffic",
+		params: append([]apiParam{
+			{name: "from", needed: true, like: time.Time{}, about: "A full hour, UTC"},
+			{name: "to", needed: true, like: time.Time{}, about: "A full hour, UTC; not part of the period. At most 366 days after from"},
+			{name: "owner", like: "", about: "Only this owner"}, {name: "sandbox", like: "", about: "Only this sandbox, also a deleted one"},
+			{name: "by", like: []string(nil), about: "sandbox, and hour or day. Default: one item for each owner. Repeat it for both"},
+		}, adminPaged...),
+		answers: []apiAnswer{{status: http.StatusOK, about: "Sorted by owner, sandbox and start; what has no usage is not there", body: proto.Usage{}, headers: nextPage,
+			example: `{"from":"2027-01-01T00:00:00Z","to":"2027-02-01T00:00:00Z","final":true,"final_before":"2027-02-03T08:00:00Z","items":[{"owner_id":"ws_7f3k","active_ms":7200000,"vcpu_ms":14400000,"memory_mib_sec":29491200,"egress_bytes_in":1048576,"egress_bytes_out":20480}],"unmetered_nodes":[]}`}},
 	},
 	{
 		route: "GET /admin/v1/owners", id: "listOwners", summary: "List owners, by id",

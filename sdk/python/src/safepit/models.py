@@ -326,6 +326,30 @@ def resize_to_wire(
 
 
 @dataclass(frozen=True)
+class SandboxUsage:
+    """What a sandbox used since it was made."""
+
+    #: How long it ran; paused and hibernated don't count.
+    active_ms: int
+    egress_bytes_in: int
+    egress_bytes_out: int
+    #: When its node last counted.
+    as_of: datetime
+
+    @classmethod
+    def from_json(cls, data: object) -> "Optional[SandboxUsage]":
+        if data is None:
+            return None
+        obj = _object(data, "sandbox usage")
+        return cls(
+            active_ms=_int(obj, "active_ms"),
+            egress_bytes_in=_int(obj, "egress_bytes_in"),
+            egress_bytes_out=_int(obj, "egress_bytes_out"),
+            as_of=_parse_datetime(obj.get("as_of"), "sandbox usage as_of"),
+        )
+
+
+@dataclass(frozen=True)
 class SandboxInfo:
     id: str
     template: str
@@ -354,6 +378,8 @@ class SandboxInfo:
     next_size: Optional[SandboxSize] = None
     #: The last rebuild or restart in another size, while its node remembers it.
     rebuild: Optional[RebuildInfo] = None
+    #: How long it ran and its traffic. None in a list, and when its node is too old to count.
+    usage: Optional[SandboxUsage] = None
     #: Who paused it: ``user`` (it stays paused until ``resume``), ``idle`` (the
     #: next call wakes it), ``suspended`` (whoever runs the server suspended its
     #: owner), or empty when it runs or in the answers that don't say, such as
@@ -391,6 +417,7 @@ class SandboxInfo:
             size=SandboxSize.from_json(obj.get("size")),
             next_size=SandboxSize.from_json(obj.get("next_size")),
             rebuild=RebuildInfo.from_json(obj.get("rebuild")),
+            usage=SandboxUsage.from_json(obj.get("usage")),
             pause_reason=_str(obj, "pause_reason"),
             key_id=_str(obj, "key_id"),
             parent_id=_str(obj, "parent_id"),

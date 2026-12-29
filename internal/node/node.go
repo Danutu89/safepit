@@ -116,6 +116,7 @@ type Node struct {
 	authTokens map[string]time.Time // accepted gateway->node tokens -> expiry (zero = current, never expires)
 
 	records *hibernateStore // nil without a StateDir
+	meter   *meter
 
 	// retellAfter is the pause between two tries to tell a running guest what
 	// it missed: each may take seconds, and requests wait for it.
@@ -162,6 +163,8 @@ type entry struct {
 	aheadAt       int64        // when WakeAhead woke it, 0 once it was called; under op
 	leases        leases       // see leases.go
 	history       execHistory  // see exec_history.go
+	meter         *meter       // see usage.go; nil for the stand-in of a rebuild
+	metered       metered      // under meter.mu
 	copying       bool         // SnapshotForFork has it run for a moment; under op
 	silence       silence
 
@@ -211,9 +214,15 @@ type entry struct {
 
 // stateVar is a sandbox's state: written with entry.op held, read by anyone,
 // so that asking for the state never waits for a long hibernation or restore.
-type stateVar struct{ v atomic.Value }
+type stateVar struct {
+	v     atomic.Value
+	moved func(state string) // told of each set
+}
 
-func (s *stateVar) set(state string) { s.v.Store(state) }
+func (s *stateVar) set(state string) {
+	s.v.Store(state)
+	s.moved(state)
+}
 
 func (s *stateVar) get() string {
 	state, _ := s.v.Load().(string)
@@ -229,7 +238,8 @@ func New(cfg Config) *Node {
 		cfg.Logger = slog.Default()
 	}
 	n := &Node{
-		cfg: cfg, log: cfg.Logger, sbx: map[string]*entry{}, ended: map[string]endedSandbox{},
+		meter: newMeter("", cfg.Logger),
+		cfg:   cfg, log: cfg.Logger, sbx: map[string]*entry{}, ended: map[string]endedSandbox{},
 		tokenGrace: cfg.TokenGrace, authTokens: map[string]time.Time{},
 		retellAfter: time.Second, openGrace: openGrace, endedNow: make(chan struct{}, 1), events: events{more: make(chan struct{}, 1)},
 		reaping:    make(chan struct{}, reapParallel),
@@ -471,7 +481,8 @@ func (n *Node) newEntry(id string, policy *proto.EgressPolicy) *entry {
 
 // newEntryWith is newEntry with the proxy given, which has policy.
 func (n *Node) newEntryWith(id string, policy *proto.EgressPolicy, proxy *egress.Proxy) *entry {
-	e := &entry{id: id, policy: policy, proxy: proxy}
+	e := &entry{id: id, policy: policy, proxy: proxy, meter: n.meter}
+	e.state.moved = func(state string) { e.meter.moved(e, state) }
 	e.vmID.Store(id)
 	e.trim.at.Store(time.Now().UnixNano())
 	e.proxy.Logger = n.log
@@ -1399,6 +1410,7 @@ func (n *Node) Close() error {
 			errs = append(errs, fmt.Errorf("destroy %s: %w", e.id, err))
 		}
 	}
+	n.meterAll()
 	errs = append(errs, n.cfg.Runtime.Close())
 	if n.records != nil {
 		n.records.close()
@@ -1443,6 +1455,9 @@ func (n *Node) Run(ctx context.Context) {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
+					if n.meter.saveDue() {
+						n.meterAll()
+					}
 					n.startReap(ctx, &wg)
 					<-starting
 				}()

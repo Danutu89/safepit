@@ -215,12 +215,14 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 // the response is persisted before it is used; a persist failure keeps the
 // old token (the gateway resends the pending token on the next heartbeat).
 func (n *Node) heartbeatOnce(ctx context.Context, jc JoinConfig) (proto.HeartbeatResponse, error) {
+	n.meterAll()
+	usage := n.meter.news()
 	cur := n.currentToken()
-	resp, err := n.heartbeatWithToken(ctx, jc, cur)
+	resp, err := n.heartbeatWithToken(ctx, jc, cur, usage)
 	if err != nil {
 		if isAuthStatus(err) {
 			if prev := n.previousToken(); prev != "" && prev != cur {
-				if resp2, err2 := n.heartbeatWithToken(ctx, jc, prev); err2 == nil {
+				if resp2, err2 := n.heartbeatWithToken(ctx, jc, prev, usage); err2 == nil {
 					n.revertToPrevious(prev)
 					if n.cfg.TokenPath != "" {
 						if perr := saveNodeTokens(n.cfg.TokenPath, jc.GatewayURL, n.cfg.ID, prev, ""); perr != nil {
@@ -235,6 +237,9 @@ func (n *Node) heartbeatOnce(ctx context.Context, jc JoinConfig) (proto.Heartbea
 	}
 	if err != nil {
 		return proto.HeartbeatResponse{}, err
+	}
+	if resp.UsageTaken || usage == nil {
+		n.meter.taken(usage)
 	}
 	if resp.NodeToken != "" && resp.NodeToken != cur {
 		if old := cur; old != "" {
@@ -257,7 +262,7 @@ func (n *Node) heartbeatOnce(ctx context.Context, jc JoinConfig) (proto.Heartbea
 	return resp, nil
 }
 
-func (n *Node) heartbeatWithToken(ctx context.Context, jc JoinConfig, tok string) (proto.HeartbeatResponse, error) {
+func (n *Node) heartbeatWithToken(ctx context.Context, jc JoinConfig, tok string, usage *proto.NodeUsage) (proto.HeartbeatResponse, error) {
 	var resp proto.HeartbeatResponse
 	err := postJSON(ctx, jc.client(), jc.GatewayURL+"/internal/v1/nodes/"+n.cfg.ID+"/heartbeat", tok, proto.HeartbeatRequest{
 		Sandboxes:       n.Count(),
@@ -266,6 +271,7 @@ func (n *Node) heartbeatWithToken(ctx context.Context, jc JoinConfig, tok string
 		SandboxIDs:      n.held(),
 		Features:        proto.NodeFeatures,
 		Stored:          n.storedBytes(),
+		Usage:           usage,
 	}, &resp)
 	return resp, err
 }

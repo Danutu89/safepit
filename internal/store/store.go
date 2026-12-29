@@ -295,6 +295,7 @@ type Store interface {
 	AccessRequestStore
 	AdminStore
 	OwnerStore
+	UsageStore
 
 	Close() error
 }

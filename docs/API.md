@@ -308,6 +308,7 @@ Optional fields on `proto.Sandbox`:
 - `idle_pause_sec` and `idle_delete_sec`: present when set by the API key's policy.
 - `agent_auth`: lists the agents attached at create time, if any.
 - `size`: `{vcpus, memory_mib, disk_mib}`. In lists too, except for sandboxes from before it was kept there.
+- `usage`: `{active_ms, egress_bytes_in, egress_bytes_out, as_of}`, how long it [ran](ADMIN-API.md#usage) since it was made and its traffic, as of the last heartbeat that counted it. Only in `GET` of one, and not there if its node is too old to count.
 - `key_id`, `parent_id` and `snapshot`: the API key that made it, the sandbox that it is a fork of and the id of the snapshot that it started from. Only for keys without a policy.
 
 Sandbox IDs are `sb` followed by 16 characters from `[a-z2-7]` (DNS-safe, no hyphens).
@@ -864,7 +865,7 @@ call to a node. Requests travel over direct HTTP or over the node's outbound HTT
 | Method | Path | Auth | Request → response |
 | --- | --- | --- | --- |
 | `POST` | `/internal/v1/nodes/register` | `Bearer <join token>` (explicit `--join-token` / `SAFEPIT_JOIN_TOKEN` or a `join_tokens` row), or `X-Safepit-Node-Token` matching the node's current/pending token | `{"id", "url", "runtime", "capacity", "version", "cpu_template?", "snapshots_shared?", "sandbox_ids?", "features?", "stored?"}` → `{"node_token", "heartbeat_interval_s", "heartbeat_interval_ms?"}` |
-| `POST` | `/internal/v1/nodes/{id}/heartbeat` | `Bearer <node token>` (current or pending; validated by hash on any HA replica) | `{"sandboxes": N, "cpu_template?", "snapshots_shared?", "sandbox_ids?", "features?", "stored?"}` → `204`, or `200 {"node_token": "…"}` on rotation (`--node-token-ttl` or `sp node rotate`); `404` means re-register |
+| `POST` | `/internal/v1/nodes/{id}/heartbeat` | `Bearer <node token>` (current or pending; validated by hash on any HA replica) | `{"sandboxes": N, "cpu_template?", "snapshots_shared?", "sandbox_ids?", "features?", "stored?", "usage?"}` → `204`, or `200 {"node_token"?, "usage_taken"?}`, with the token on rotation (`--node-token-ttl` or `sp node rotate`); `404` means re-register |
 | `POST` | `/internal/v1/nodes/{id}/events` | `Bearer <node token>` (current or pending) | `{"events": [{id, sandbox_id, type, reason?, at}]}`, at most 200 in order → `204`. For [webhooks](#webhooks); an event sent twice counts once |
 | `GET` | `/internal/v1/nodes/{id}/tunnel` | `Bearer <node token>` (current or pending), `Connection: Upgrade`, `Upgrade: safepit-tunnel` | `101` parked tunnel. Gateway writes `0x01` when claiming a tunnel, then speaks HTTP/1.1 over it |
 
@@ -872,7 +873,7 @@ Registration and heartbeat rules:
 
 - Empty `url` selects tunnel mode. `id` must be at most 253 bytes of UTF-8 without control characters or `/ ? # % \|`, and not `.` or `..` (invalid IDs, NUL bytes, or numbers over 32 bits return `400` before checking the join token).
 - Re-registering an online node (fresh heartbeat within the 30 s TTL, not revoked) also requires its current node token in `X-Safepit-Node-Token` (`409` otherwise). An offline or revoked node ID can re-register with just a join token and gets a fresh random token. A registered node can re-register with its own node token alone even after the join token expired.
-- `features` lists what the node can do that older ones can't, such as `suspend`. `stored` maps each hibernated sandbox to the bytes that it takes. Without them the gateway treats the node as [one from before](ADMIN-API.md#upgrades-and-old-versions).
+- `features` lists what the node can do that older ones can't, such as `suspend`. `stored` maps each hibernated sandbox to the bytes that it takes. `usage` is `{source, totals: [{sandbox_id, hour, vcpus, memory_mib, active_ms, egress_bytes_in, egress_bytes_out}]}`: totals that only grow, sent again until the gateway answers `usage_taken`. Without them the gateway treats the node as [one from before](ADMIN-API.md#upgrades-and-old-versions).
 - Using a pending rotation token on heartbeat or tunnel promotes it to current. The old token stays valid until promotion.
 - `sandbox_ids` lists all sandboxes the node holds (`[]` means none; omitted by older nodes or when hibernated records cannot be read). If a live sandbox is missing from the list, the gateway double-checks `GET /internal/v1/held` (which also returns `ended`: `{"sandbox_ids": […], "ended": {"<id>": "<reason>"}}`) before marking it `lost`. Sandboxes being deleted are skipped (a failed delete is re-checked after 3 minutes). Unknown sandboxes are only logged.
 

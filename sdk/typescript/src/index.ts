@@ -82,6 +82,7 @@ export type {
   ResizeOptions,
   SandboxData,
   SandboxSize,
+  SandboxUsage,
   SaveSnapshotOptions,
   SecretCredential,
   SecretInfo,

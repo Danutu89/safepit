@@ -50,6 +50,7 @@ import type {
   ResizeOptions,
   SandboxData,
   SandboxSize,
+  SandboxUsage,
   SaveSnapshotOptions,
   SecretInfo,
   Snapshot,
@@ -178,9 +179,23 @@ function parseSandboxData(value: unknown): SandboxData {
     size: parseSize(obj["size"]),
     nextSize: parseSize(obj["next_size"]),
     rebuild: parseRebuild(obj["rebuild"]),
+    usage: parseUsage(obj["usage"]),
     keyId: str(obj, "key_id"),
     parentId: str(obj, "parent_id"),
     fromSnapshot: str(obj, "snapshot"),
+  };
+}
+
+function parseUsage(value: unknown): SandboxUsage | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  const obj = asRecord(value, "sandbox usage");
+  return {
+    activeMs: num(obj, "active_ms"),
+    egressBytesIn: num(obj, "egress_bytes_in"),
+    egressBytesOut: num(obj, "egress_bytes_out"),
+    asOf: parseDate(obj["as_of"], "sandbox usage as_of"),
   };
 }
 
@@ -1566,6 +1581,11 @@ export class Sandbox {
 
   get size(): SandboxSize | null {
     return this.data.size;
+  }
+
+  /** How long it ran and its traffic, as of when it was read; null when its node is too old to count. */
+  get usage(): SandboxUsage | null {
+    return this.data.usage;
   }
 
   /** The API key that made it; empty for a client with a restricted key. */

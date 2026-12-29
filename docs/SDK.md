@@ -265,6 +265,8 @@ More disk is there at once. Without `restart`, the rest waits in `nextSize` / `i
 
 `pause()` lasts until `resume()`: any other call raises `ConflictError` with code `sandbox_paused`. A sandbox that was paused for being idle wakes on its next call instead. `pauseReason` / `pause_reason` says which one it is (`user` or `idle`; `suspended` while the server's operator has suspended the owner) after `get`, `pause` and `resume`.
 
+`sandbox.usage` / `sandbox.info.usage` has how long the sandbox ran since it was made and its traffic, as of its last `get`. It is null / `None` in a list and when its node is too old to count.
+
 A [lease](API.md#leases) keeps a sandbox from being paused for being idle while your agent waits for its model, or for a person. It ends by itself after `ttlSec` / `ttl_sec` (30 to 3600), so renew it, with the same id, for as long as the work lasts:
 
 ```ts

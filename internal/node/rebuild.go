@@ -339,6 +339,7 @@ func (n *Node) roomForAnother(what string, e *entry, size int64) error {
 func (n *Node) stage(ctx context.Context, e *entry, start func(context.Context, runtime.Spec) (*runtime.Instance, error)) (*entry, error) {
 	next := n.newEntry(otherVM(e.id, e.vm()), e.policy)
 	next.proxy = e.proxy // its CA, credentials and counters go on
+	next.meter = nil     // e counts them
 	if err := n.startProxy(next); err != nil {
 		return nil, err
 	}
@@ -572,6 +573,7 @@ func (n *Node) introduceWith(ctx context.Context, e, next *entry) error {
 // replaceBy puts next in the place of e's sandbox, which goes.
 func (n *Node) replaceBy(e, next *entry) {
 	old := n.newEntry(e.vm(), e.policy)
+	old.meter = nil
 	old.proxy, old.proxySrv, old.proxyLn = e.proxy, e.proxySrv, e.proxyLn
 	e.vmID.Store(next.vm())
 	e.guestRT.CloseIdleConnections() // they lead to the old one

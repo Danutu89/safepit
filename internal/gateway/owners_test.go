@@ -98,7 +98,7 @@ func ownerServer(t *testing.T, st store.Store, old bool, mod func(*Config)) (*te
 	if err != nil {
 		t.Fatal(err)
 	}
-	if row.Features = proto.NodeFeatureSuspend; old {
+	if row.Features = storedFeatures(proto.NodeFeatures); old {
 		row.Features = ""
 	}
 	row.TokenHash = store.HashKey("tok") // else the reconcile loop drops the node

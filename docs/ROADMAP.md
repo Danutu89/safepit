@@ -153,7 +153,8 @@ MCP tools on `/mcp/{id}` are `exec`, `job`, `read_file`, `write_file`, `edit_fil
 | ✅ | Remote CLI subcommands (`login`, `create`, `ls`, `exec`, `cp`, `rm`) | End to end against local gateway |
 | 🟡 | TypeScript and Python SDKs (`@safepit/sdk`, `safepit-sdk`) | Tested against local server including packed installs; prereleases published, no final stable release yet |
 | 🟡 | [Admin API](ADMIN-API.md): API keys, secrets, nodes and join tokens over HTTP, and `/v1` for an owner without a key of theirs. Limits, suspension and default template of an owner, also with `sp owner` | Go tests with fake nodes and one `local` server; the stores also on Postgres. A suspension with two replicas and a `local` node, not yet on Firecracker or gVisor. No service uses it yet |
-| ⬜ | Admin API: usage and events of owners, new secret values in sandboxes that exist, agent accounts, login with a browser | Only the [contract](ADMIN-API.md) is written |
+| 🟡 | How long sandboxes ran and their traffic, by the hour and final after a day ([`GET /admin/v1/usage`](ADMIN-API.md#usage), `usage` of a sandbox) | Go tests: crashes, late and repeated reports, clocks that jump, concurrent replicas; stores on SQLite and Postgres; one `local` node end to end. Not measured on Firecracker or gVisor, and no invoice was made from it yet |
+| ⬜ | Admin API: events of owners, new secret values in sandboxes that exist, agent accounts, login with a browser | Only the [contract](ADMIN-API.md) is written |
 | ⬜ | Managed cloud private beta | Not started |
 
 ## Known limits

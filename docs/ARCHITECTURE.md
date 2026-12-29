@@ -297,6 +297,8 @@ The node writes the CA PEM to `/etc/safepit/ca.pem` and sets `NODE_EXTRA_CA_CERT
 
 The proxy counts bytes upstream-to-guest (`in`) and guest-to-upstream (`out`) across plain HTTP, intercepted HTTPS, and `CONNECT` tunnels (`Proxy.Bytes()`). The node exposes `egress_bytes_in` and `egress_bytes_out`, and the gateway writes an `egress_bytes` usage event on destroy. A failed usage write is logged and never fails the destroy.
 
+The node also counts, by the hour, how long each sandbox ran and its traffic (`internal/node/usage.go`), and sends totals with its heartbeats. The gateway adds what is new to the hour, or to the oldest hour that isn't final yet (`internal/store/usage.go`). [ADMIN-API.md](ADMIN-API.md#usage) has the guarantees.
+
 Live policy updates (`PUT` or `PATCH /v1/sandboxes/{id}/egress`) close any active tunnel or in-flight response that the new policy disallows.
 
 ### Who decides the policy
@@ -615,6 +617,7 @@ type Store interface {
     CreateSandbox / GetSandbox / UpdateSandbox / ListSandboxes / DeleteSandbox
     ListSandboxPage / ListNodeSandboxes / CountSandboxesByNode   // from an index
     AppendUsage / ListUsage
+    AddUsage / SumUsage / UsageOfSandbox                         // what the nodes counted
     Close
 }
 

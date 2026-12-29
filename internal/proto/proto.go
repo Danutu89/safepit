@@ -70,10 +70,12 @@ const (
 const (
 	// NodeFeatureSuspend: PUT and DELETE /internal/v1/sandboxes/{id}/suspension.
 	NodeFeatureSuspend = "suspend"
+	// NodeFeatureUsage: HeartbeatRequest.Usage.
+	NodeFeatureUsage = "usage"
 )
 
 // NodeFeatures are those of this version.
-var NodeFeatures = []string{NodeFeatureSuspend}
+var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage}
 
 // ---- Public API ----
 
@@ -126,9 +128,10 @@ type Sandbox struct {
 	// What it was made with, for keys without a policy: the key (that of the fork,
 	// for one), the sandbox it is a fork of, the snapshot it started from. The
 	// last two may be gone.
-	KeyID    string `json:"key_id,omitempty" doc:"The API key that made it, for the admin token and keys without a policy. Not there: the admin token did"`
-	ParentID string `json:"parent_id,omitempty" doc:"The sandbox that it is a fork of. Not for keys with a policy"`
-	Snapshot string `json:"snapshot,omitempty" doc:"Id of the snapshot that it started from. Not for keys with a policy"`
+	KeyID    string        `json:"key_id,omitempty" doc:"The API key that made it, for the admin token and keys without a policy. Not there: the admin token did"`
+	ParentID string        `json:"parent_id,omitempty" doc:"The sandbox that it is a fork of. Not for keys with a policy"`
+	Snapshot string        `json:"snapshot,omitempty" doc:"Id of the snapshot that it started from. Not for keys with a policy"`
+	Usage    *SandboxUsage `json:"usage,omitempty" doc:"Only in GET /v1/sandboxes/{id}. Not there: its node is too old to count"`
 	IdleLimits
 }
 
@@ -641,6 +644,26 @@ type HeartbeatRequest struct {
 	// Stored is how many bytes each hibernated sandbox takes in the snapshot
 	// store. Nil means that the node is too old to say.
 	Stored map[string]int64 `json:"stored"`
+	// Usage is what changed since the gateway last answered with UsageTaken.
+	Usage *NodeUsage `json:"usage,omitempty"`
+}
+
+// NodeUsage is how much the sandboxes of a node used.
+type NodeUsage struct {
+	// Source names the count: another one of the same node begins at zero.
+	Source string       `json:"source"`
+	Totals []UsageTotal `json:"totals"`
+}
+
+// UsageTotal is how much a sandbox used within an hour in one size, so far.
+type UsageTotal struct {
+	SandboxID      string    `json:"sandbox_id"`
+	Hour           time.Time `json:"hour"` // its beginning
+	VCPUs          int       `json:"vcpus"`
+	MemoryMiB      int       `json:"memory_mib"`
+	ActiveMs       int64     `json:"active_ms"`
+	EgressBytesIn  int64     `json:"egress_bytes_in"`
+	EgressBytesOut int64     `json:"egress_bytes_out"`
 }
 
 // HeldSandboxes is the node's answer to GET /internal/v1/held.
@@ -652,9 +675,12 @@ type HeldSandboxes struct {
 }
 
 // HeartbeatResponse is returned (200) when the heartbeat carries a new node
-// token during rotation; a plain heartbeat answers 204 with no body.
+// token during rotation or took the usage; a plain heartbeat answers 204 with no
+// body.
 type HeartbeatResponse struct {
 	NodeToken string `json:"node_token,omitempty"`
+	// UsageTaken: all of HeartbeatRequest.Usage is in the store.
+	UsageTaken bool `json:"usage_taken,omitempty"`
 }
 
 // Error is the JSON error body of nodes and guest-agents. The gateway adds to it,

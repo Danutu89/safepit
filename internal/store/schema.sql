@@ -194,9 +194,9 @@ CREATE TABLE IF NOT EXISTS snapshots (
     UNIQUE (owner_id, name)
 );
 
--- Tokens of the admin API. They are not API keys, and no API key is one.
+-- What was decided about an owner. One without a row has no limits of its own.
 CREATE TABLE IF NOT EXISTS owners (
-    id               TEXT PRIMARY KEY,             -- an owner without a row has no limits of its own
+    id               TEXT PRIMARY KEY,
     limits           TEXT        NOT NULL DEFAULT '{}', -- JSON
     default_template TEXT        NOT NULL DEFAULT '',
     default_snapshot TEXT        NOT NULL DEFAULT '',
@@ -207,6 +207,7 @@ CREATE TABLE IF NOT EXISTS owners (
 );
 CREATE INDEX IF NOT EXISTS owners_suspended ON owners (id) WHERE suspended_at IS NOT NULL;
 
+-- Tokens of the admin API. They are not API keys, and no API key is one.
 CREATE TABLE IF NOT EXISTS admin_tokens (
     id           TEXT PRIMARY KEY,
     name         TEXT        NOT NULL,
@@ -218,3 +219,26 @@ CREATE TABLE IF NOT EXISTS admin_tokens (
     last_used_at TIMESTAMPTZ,
     revoked_at   TIMESTAMPTZ
 );
+
+-- What the nodes counted, by the hour. said_* is the total that a node reported
+-- for the hour; active_ms and bytes_* are what counts for it. They differ when
+-- the report came after the hour was final: then an hour that was still open
+-- has the rest.
+CREATE TABLE IF NOT EXISTS usage_hours (
+    sandbox_id  TEXT        NOT NULL,
+    hour        INTEGER     NOT NULL,              -- since 1970
+    source      TEXT        NOT NULL,              -- <node id>/<id of the count>
+    vcpus       INTEGER     NOT NULL,
+    memory_mib  INTEGER     NOT NULL,
+    owner_id    TEXT        NOT NULL,
+    said_ms     BIGINT      NOT NULL,
+    said_in     BIGINT      NOT NULL,
+    said_out    BIGINT      NOT NULL,
+    active_ms   BIGINT      NOT NULL,
+    bytes_in    BIGINT      NOT NULL,
+    bytes_out   BIGINT      NOT NULL,
+    at          TIMESTAMPTZ NOT NULL,              -- of the last change
+    PRIMARY KEY (sandbox_id, hour, source, vcpus, memory_mib)
+);
+CREATE INDEX IF NOT EXISTS usage_hours_hour ON usage_hours (hour);
+CREATE INDEX IF NOT EXISTS usage_hours_owner ON usage_hours (owner_id, hour);

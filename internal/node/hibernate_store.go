@@ -376,6 +376,9 @@ func hibernatePrefix(id string) string { return "sandboxes/" + id + "/hibernate/
 func (n *Node) loadHibernated() {
 	s := n.records
 	records, stale, err := s.open()
+	if err == nil {
+		n.meter = newMeter(filepath.Join(n.cfg.StateDir, "usage.json"), n.log)
+	}
 	var key []byte
 	if err == nil && len(records) > 0 {
 		key, err = s.key(false)

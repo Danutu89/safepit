@@ -262,7 +262,8 @@ func TestDatabaseBudget(t *testing.T) {
 	}{
 		// One of the reads is what the owner has and may have.
 		"create": {dbCost{statements: 10, rows: 6, writes: 3}, 1}, // the count of their node
-		"get":    {dbCost{statements: 2, rows: 2, writes: 0}, 0},
+		// What it used, and until its first heartbeat whether its node counts.
+		"get":    {dbCost{statements: 4, rows: 4, writes: 0}, 0},
 		"exec":   {dbCost{statements: 3, rows: 3, writes: 1}, 0},
 		"write":  {dbCost{statements: 2, rows: 2, writes: 0}, 0},
 		"pause":  {dbCost{statements: 5, rows: 4, writes: 2}, 0},

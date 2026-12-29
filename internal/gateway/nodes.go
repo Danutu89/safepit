@@ -730,7 +730,7 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	var hb proto.HeartbeatRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&hb); err != nil {
-		hb.SandboxIDs = nil // maybe cut short: it proves nothing
+		hb.SandboxIDs, hb.Usage = nil, nil // maybe cut short: it proves nothing
 	}
 	if !storableText(hb.CPUTemplate) || !storableInt(hb.Sandboxes) {
 		s.writeErr(w, r, &apiError{code: http.StatusBadRequest, msg: "a field has a NUL or a number over 32 bits"})
@@ -742,10 +742,11 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		case err != nil:
 			s.writeErr(w, r, err)
 			return
-		case wrote && newToken != "":
-			writeJSON(w, http.StatusOK, proto.HeartbeatResponse{NodeToken: newToken})
-			return
 		case wrote:
+			if ans := (proto.HeartbeatResponse{NodeToken: newToken, UsageTaken: s.takeUsage(r.Context(), n.ID, hb.Usage)}); ans != (proto.HeartbeatResponse{}) {
+				writeJSON(w, http.StatusOK, ans)
+				return
+			}
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}

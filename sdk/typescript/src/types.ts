@@ -459,6 +459,16 @@ export interface DesktopStream {
   viewOnly: boolean;
 }
 
+/** What a sandbox used since it was made. */
+export interface SandboxUsage {
+  /** How long it ran; paused and hibernated don't count. */
+  activeMs: number;
+  egressBytesIn: number;
+  egressBytesOut: number;
+  /** When its node last counted. */
+  asOf: Date;
+}
+
 export interface SandboxData {
   id: string;
   template: string;
@@ -496,6 +506,8 @@ export interface SandboxData {
   nextSize: SandboxSize | null;
   /** The last rebuild or restart in another size, while its node remembers it. */
   rebuild: RebuildInfo | null;
+  /** How long it ran and its traffic. null in a list, and when its node is too old to count. */
+  usage: SandboxUsage | null;
   /** The API key that made it. This and the next two are empty for a client with a restricted key. */
   keyId: string;
   /** The sandbox that it is a fork of. */

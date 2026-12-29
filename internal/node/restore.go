@@ -101,6 +101,7 @@ func restoreFits(spec runtime.Spec, m *snapshot.Manifest) error {
 func (n *Node) stageFrom(ctx context.Context, e *entry, m *snapshot.Manifest) (*entry, error) {
 	next := n.newEntry(otherVM(e.id, e.vm()), e.policy)
 	next.proxy = e.proxy // its CA, credentials and counters go on
+	next.meter = nil     // e counts them
 	if err := n.startProxy(next); err != nil {
 		return nil, err
 	}

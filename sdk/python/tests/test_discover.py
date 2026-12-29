@@ -9,7 +9,7 @@ from typing import Any, Callable, List
 
 import pytest
 
-from safepit import ConflictError, EgressInfo, NotFoundError, OwnerInfo, SafepitError
+from safepit import ConflictError, EgressInfo, NotFoundError, OwnerInfo, SafepitError, SandboxUsage
 from test_agents import SANDBOX, Both, answer, both  # noqa: F401  (both is a fixture)
 
 AT = "2026-01-02T03:04:05Z"
@@ -211,11 +211,17 @@ def test_the_owner_of_a_key(both: Both) -> None:  # noqa: F811
 
 
 def test_what_a_sandbox_was_made_with(both: Both) -> None:  # noqa: F811
-    def made(**fields: str) -> Any:
+    def info(**fields: object) -> Any:
         at = "2027-01-10T09:00:00Z"
         body = {"id": "sb1", "state": "running", "created_at": at, "updated_at": at, **fields}
-        info = both.run(lambda client, wait: wait(client.get("sb1")), answer(body)).info
-        return info.key_id, info.parent_id, info.snapshot
+        return both.run(lambda client, wait: wait(client.get("sb1")), answer(body)).info
+
+    def made(**fields: str) -> Any:
+        got = info(**fields)
+        return got.key_id, got.parent_id, got.snapshot
 
     assert made() == ("", "", "")
     assert made(key_id="k1", parent_id="sb0", snapshot="snap1") == ("k1", "sb0", "snap1")
+    assert info().usage is None
+    usage = info(usage={"active_ms": 1500, "egress_bytes_in": 10, "egress_bytes_out": 20, "as_of": AT}).usage
+    assert usage == SandboxUsage(1500, 10, 20, WHEN)

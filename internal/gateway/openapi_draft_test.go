@@ -204,33 +204,9 @@ type (
 	}
 )
 
-// ---- usage and events ----
+// ---- events ----
 
 type (
-	Usage struct {
-		From         time.Time   `json:"from"`
-		To           time.Time   `json:"to"`
-		Final        bool        `json:"final" doc:"The same question will always have this answer"`
-		FinalBefore  time.Time   `json:"final_before" doc:"Usage of the hours before this moment doesn't change any more"`
-		Items        []UsageItem `json:"items"`
-		UnmeteredIDs []string    `json:"unmetered_nodes" doc:"Nodes that are too old to count, with live sandboxes now"`
-	}
-	UsageItem struct {
-		OwnerID        string     `json:"owner_id"`
-		SandboxID      string     `json:"sandbox_id,omitempty" doc:"With by=sandbox"`
-		Start          *time.Time `json:"start,omitempty" doc:"Of the hour or the UTC day, with by=hour or by=day"`
-		ActiveMs       int64      `json:"active_ms" doc:"How long sandboxes ran, together"`
-		VCPUMs         int64      `json:"vcpu_ms" doc:"active_ms times the vCPUs that each one had"`
-		MemoryMiBSec   int64      `json:"memory_mib_sec" doc:"Active seconds times the MiB of memory that each one had, rounded down"`
-		EgressBytesIn  int64      `json:"egress_bytes_in"`
-		EgressBytesOut int64      `json:"egress_bytes_out"`
-	}
-	SandboxUsage struct {
-		ActiveMs       int64     `json:"active_ms" doc:"How long it ran since it was made"`
-		EgressBytesIn  int64     `json:"egress_bytes_in"`
-		EgressBytesOut int64     `json:"egress_bytes_out"`
-		AsOf           time.Time `json:"as_of" doc:"The last heartbeat of its node that counted it"`
-	}
 	EventData struct {
 		proto.EventData
 		KeyID      string               `json:"key_id,omitempty" doc:"The API key that made the sandbox"`
@@ -261,7 +237,6 @@ type (
 	Sandbox struct {
 		proto.Sandbox
 		Name          string           `json:"name,omitempty"`
-		Usage         *SandboxUsage    `json:"usage,omitempty" doc:"Only in GET /v1/sandboxes/{id}. Not there: its node is too old to count"`
 		AgentAccounts []SandboxAccount `json:"agent_accounts,omitempty"`
 	}
 	SandboxAccount struct {
@@ -469,7 +444,7 @@ var draftOps = []apiOp{
 			{name: "owner", like: "", about: "Only this owner"}, {name: "sandbox", like: "", about: "Only this sandbox, also a deleted one"},
 			{name: "by", like: []string(nil), about: "sandbox, and hour or day. Default: one item for each owner. Repeat it for both"},
 		}, draftPaged...),
-		answers: []apiAnswer{{status: http.StatusOK, about: "Sorted by owner, sandbox and start; what has no usage is not there", body: Usage{}, headers: nextPage,
+		answers: []apiAnswer{{status: http.StatusOK, about: "Sorted by owner, sandbox and start; what has no usage is not there", body: proto.Usage{}, headers: nextPage,
 			example: `{"from":"2027-01-01T00:00:00Z","to":"2027-02-01T00:00:00Z","final":true,"final_before":"2027-02-03T08:00:00Z","items":[{"owner_id":"ws_7f3k","active_ms":7200000,"vcpu_ms":14400000,"memory_mib_sec":29491200,"egress_bytes_in":1048576,"egress_bytes_out":20480}],"unmetered_nodes":[]}`}},
 	},
 	{

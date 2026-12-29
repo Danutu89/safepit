@@ -113,7 +113,7 @@ Good to know:
 | `--node-token-ttl` | `168h` | Rotate node tokens older than this (`0` = off; see [TOKENS.md](TOKENS.md)) |
 | `--preview-secret` | `$SAFEPIT_PREVIEW_SECRET` | HMAC secret for token-gated preview links (`preview_auth: "token"`) |
 | `--reaper-interval` | `30s` | How often expired sandboxes (`timeout_sec`) are deleted (`0` = default) |
-| `--history-retention` | `0` (keep everything) | Delete usage events and records of destroyed sandboxes older than this |
+| `--history-retention` | `0` (keep everything) | Delete usage, usage events and records of destroyed sandboxes older than this |
 | `--rate-limit` | `0` (off) | Per-API-key request limit in requests per second |
 | `--rate-burst` | `ceil(rate)` | Per-API-key burst size (`429` + `Retry-After` above limit) |
 | `--max-sandboxes-per-owner` | `0` (unlimited) | Maximum live sandboxes per owner (`429` on create or fork above limit). `sp owner set` gives [one owner](CLI.md#limits-of-an-owner) another |
@@ -128,7 +128,7 @@ Good to know:
 
 If `--preview-secret` is unset, the gateway generates one once in `<data-dir>/preview-secret` (`0600`) and never logs it.
 
-**`--history-retention`:** The database keeps every usage event (`usage_events`) and the record of every destroyed sandbox until you set this. They may be somebody's billing record, and deleting them cannot be undone: export what you need first. The value is a duration such as `2160h` (90 days), at least `24h`.
+**`--history-retention`:** The database keeps every usage event (`usage_events`), how long each sandbox ran ([`usage_hours`](ADMIN-API.md#usage)) and the record of every destroyed sandbox until you set this. They may be somebody's billing record, and deleting them cannot be undone: export what you need first. The value is a duration such as `2160h` (90 days), at least `24h`.
 
 - The gateway deletes once an hour, 500 rows at a time, and leaves the database to other requests between steps. With `--ha`, only the leader does it.
 - It covers the usage events of sandboxes that still run. The record of a destroyed sandbox stays while a fork of it has one.

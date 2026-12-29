@@ -705,6 +705,7 @@ func migrationsFor(pg bool) []migration {
 			{version: 21, sql: accessRequestsSchema(pg)},
 			{version: 22, sql: adminSchema(pg)},
 			{version: 23, sql: ownersSchema(pg)},
+			{version: 24, sql: usageSchema(pg)},
 		}
 	}
 	return []migration{
@@ -731,6 +732,7 @@ func migrationsFor(pg bool) []migration {
 		{version: 21, sql: accessRequestsSchema(pg)},
 		{version: 22, sql: adminSchema(pg)},
 		{version: 23, sql: ownersSchema(pg)},
+		{version: 24, sql: usageSchema(pg)},
 	}
 }
 

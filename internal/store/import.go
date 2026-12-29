@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"strconv"
 	"time"
 )
 
@@ -293,6 +294,14 @@ func (s *SQL) importState(ctx context.Context, d memData) error {
 			_, err = tx.ExecContext(ctx, s.rebind(q), e.SandboxID, e.OwnerID, e.Kind, e.Quantity, s.timeArg(e.At))
 		}
 		if err != nil {
+			return err
+		}
+	}
+	if err := s.writeUsageTx(ctx, tx, d.UsageHours); err != nil {
+		return err
+	}
+	if d.UsageKeptFrom > 0 {
+		if _, err := tx.ExecContext(ctx, s.rebind("INSERT INTO settings (key, value) VALUES (?, ?)"), usageKeptFrom, strconv.FormatInt(d.UsageKeptFrom, 10)); err != nil {
 			return err
 		}
 	}

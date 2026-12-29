@@ -5,7 +5,7 @@
 
 | Part | |
 | --- | --- |
-| [Access](#access), [acting for an owner](#acting-for-an-owner), [owners and limits](#owners-and-limits), [suspension](#suspension), [default template](#default-template), [keys](#keys), [secrets](#secrets), [nodes](#nodes), [join tokens](#join-tokens) | Works. Marked where something is missing |
+| [Access](#access), [acting for an owner](#acting-for-an-owner), [owners and limits](#owners-and-limits), [suspension](#suspension), [default template](#default-template), [keys](#keys), [secrets](#secrets), [nodes](#nodes), [join tokens](#join-tokens), [usage](#usage) | Works. Marked where something is missing |
 | Everything else | **Not implemented yet** |
 
 For whoever runs one Safepit for many customers: a service of their own holds the people and the screens, and tells Safepit what each customer may do. Every customer is an **owner**, an id that the service picks. Whatever has to hold for a customer is enforced by Safepit itself, because API keys, `sp`, the SDKs and MCP talk to it without passing through that service.
@@ -57,7 +57,7 @@ Conventions are those of [API.md](API.md#errors-and-limits): JSON, [strict bodie
 {"version": "0.2.0", "features": ["keys", "secrets", "limits"], "event_retention_sec": 2592000, "usage_grace_sec": 86400}
 ```
 
-`event_retention_sec` and `usage_grace_sec` are `0` in a server without events or usage. The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events` and `agent_accounts`. One is there only when all of it works.
+`event_retention_sec` is `0` in a server without events, which is every one now. The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events` and `agent_accounts`. One is there only when all of it works.
 
 ## Errors
 
@@ -334,7 +334,7 @@ POST /v1/sandboxes
 - `state` is `ready`, `offline` (no heartbeat for 30 seconds) or `revoked`. `cordoned` is apart from it and survives restarts of both sides.
 - A cordoned node gets no new sandboxes: no create, import, or wake of a sandbox from another node. What is on it goes on, wakes there, and can be resized and rebuilt. A fork that can only be made there is `409`.
 - `sandboxes` says when a node is empty. Moving running sandboxes away is not in this contract.
-- `features` is what the node can do of this contract. Now there is `suspend`: it keeps a sandbox asleep by itself, whoever asks. A node from before has `[]`.
+- `features` is what the node can do of this contract. Now there are `suspend` (it keeps a sandbox asleep by itself, whoever asks) and `usage` (it counts). A node from before has `[]`.
 - New commands on the server: `sp node cordon <id>` and `sp node uncordon <id>`.
 
 ## Join tokens
@@ -347,12 +347,12 @@ POST /v1/sandboxes
 
 ## Usage
 
-A node counts how long each of its sandboxes **ran**: from the moment it runs until it is paused, stopped, or gone. Paused, hibernated, being created and being restored don't count. Traffic is counted by the egress proxy.
+A node counts how long each of its sandboxes **ran**: from the moment it runs until it is paused, stopped, or gone. Paused, hibernated, being created and being restored don't count. Neither does the time while the node itself is down or restarts, though a Firecracker VM may go on running then. Traffic is counted by the egress proxy.
 
 | | |
 | --- | --- |
 | **Sent** | With every heartbeat (10 seconds), as totals for each hour, not as differences. A total that arrives twice, late, or out of order changes nothing |
-| **Kept** | On the node's disk, just before it is sent. A crash of the node loses at most one heartbeat interval, and never adds time |
+| **Kept** | In `usage.json` in the node's data directory, just before it is sent, until the gateway has it. A crash of the node loses at most one heartbeat interval, and never adds time. A node that loses the file begins another count, and what the gateway has stays |
 | **Moved** | Each run on each node counts for itself; a sandbox that sleeps on one node and wakes on another isn't counted twice |
 | **Clock** | How long is measured with a clock that doesn't jump. Which hour it belongs to is by the node's clock |
 
@@ -369,7 +369,9 @@ A node counts how long each of its sandboxes **ran**: from the moment it runs un
 - **An hour is final 24 hours after its end.** With `final: true` the same question gives the same answer for as long as the usage is kept, also after the sandbox, its keys and its node are gone. Bill from final periods.
 - **A node that was away for longer** still reports what it ran. What belongs to a final hour is counted in the oldest hour that isn't final. Nothing is lost, nothing final changes, and an hour can so have more than 60 minutes for one sandbox.
 - A sandbox that is resized counts with each size for its time.
+- What a gateway from before this version doesn't take, the node keeps and says again: up to 50,000 sandbox-hours, then it forgets the oldest and logs an error.
 - `--history-retention` also deletes usage of that age. A period that begins before what is kept is `400`, not a smaller number.
+- Not in the period: what a sandbox used that the server doesn't have any more, or never had.
 - Nodes from before this version don't count. Those that have sandboxes are in `unmetered_nodes`.
 
 `GET /v1/sandboxes/{id}` has the total of one sandbox while it lives, for the owner's own clients:

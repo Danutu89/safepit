@@ -59,6 +59,9 @@ type memData struct {
 	Snapshots    []Snapshot                `json:"snapshots,omitempty"`
 	AdminTokens  []AdminToken              `json:"admin_tokens,omitempty"`
 	Owners       map[string]Owner          `json:"owners,omitempty"`
+	UsageHours   []usageRow                `json:"usage_hours,omitempty"`
+	// UsageKeptFrom is the setting usageKeptFrom of the SQL stores.
+	UsageKeptFrom int64 `json:"usage_kept_from,omitempty"`
 	// AccessRequests: access_requests.go.
 	AccessRequests []AccessRequest `json:"access_requests,omitempty"`
 }

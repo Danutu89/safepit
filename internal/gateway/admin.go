@@ -50,7 +50,7 @@ func NewAdminID() string { return newID(adminIDPrefix) }
 func isAdminID(id string) bool { return strings.HasPrefix(id, adminIDPrefix) }
 
 // adminFeatures are the parts of the contract that work.
-var adminFeatures = []string{"keys", "secrets", "nodes", "join_tokens", "on_behalf", "limits", "suspension", "defaults"}
+var adminFeatures = []string{"keys", "secrets", "nodes", "join_tokens", "on_behalf", "limits", "suspension", "defaults", "usage"}
 
 // ownerID is what a new owner may be called. An older one with another name is
 // there already, see ownerIn.
@@ -61,7 +61,8 @@ func (s *Server) adminRoutes() {
 	m.HandleFunc("GET /admin/v1", s.handleAdminInfo)
 	m.HandleFunc("GET /admin/v1/openapi.json", s.handleAdminOpenAPI())
 
-	s.ownerRoutes() // owners.go
+	s.ownerRoutes()                                               // owners.go
+	s.admin.HandleFunc("GET /admin/v1/usage", s.handleAdminUsage) // usage.go
 
 	m.HandleFunc("GET /admin/v1/owners/{owner}/keys", s.ofOwner(s.handleAdminKeys))
 	m.HandleFunc("POST /admin/v1/owners/{owner}/keys", s.ofOwner(s.handleAdminCreateKey))
@@ -233,7 +234,7 @@ func (s *Server) ofOwner(h func(w http.ResponseWriter, r *http.Request, owner st
 }
 
 func (s *Server) handleAdminInfo(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, proto.AdminInfo{Version: version.Version, Features: adminFeatures})
+	writeJSON(w, http.StatusOK, proto.AdminInfo{Version: version.Version, Features: adminFeatures, UsageGraceSec: int(store.UsageGrace.Seconds())})
 }
 
 // queryBool reads a true or false of the query; without it, it is false.

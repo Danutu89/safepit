@@ -228,4 +228,12 @@ test("what a sandbox was made with", async () => {
   expect([plain.keyId, plain.parentId, plain.fromSnapshot]).toEqual(["", "", ""]);
   const sb = await serve([{ ...made, key_id: "k1", parent_id: "sb0", snapshot: "snap1" }]).get("sb1");
   expect([sb.keyId, sb.parentId, sb.fromSnapshot]).toEqual(["k1", "sb0", "snap1"]);
+  expect(sb.usage).toBeNull();
+  const usage = { active_ms: 1500, egress_bytes_in: 10, egress_bytes_out: 20, as_of: AT };
+  expect((await serve([{ ...made, usage }]).get("sb1")).usage).toEqual({
+    activeMs: 1500,
+    egressBytesIn: 10,
+    egressBytesOut: 20,
+    asOf: new Date(AT),
+  });
 });
