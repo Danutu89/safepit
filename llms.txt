@@ -75,6 +75,7 @@ Stateless Streamable HTTP (protocol `2026-07-28`, backward-compatible with `2025
 
 All routes require `Authorization: Bearer <api-key>` (except `GET /healthz`, `GET /openapi.json`, which describes every route, and `GET /llms.txt`, a short guide for agents with the live template list):
 
+- Webhooks (`/v1/webhooks`) also send `snapshot.ready` and `snapshot.failed`, with `snapshot` in `data`.
 - `GET /v1/sandboxes/{id}` has `usage`: `{active_ms, egress_bytes_in, egress_bytes_out, as_of}`, how long it ran and its traffic.
 - Discovery: `GET /openapi.json` (OpenAPI 3.1), `GET /v1/templates` (`[{id, description, vcpus, memory_mib, disk_mib, default, installed}]`; `installed` is missing when the nodes don't say), `GET /v1/me` (the calling key, its limits and those of its owner)
 - Strict bodies: an unknown field or a wrong type answers `400`, does nothing, and names the closest valid field. Unknown `/v1` paths answer `404` and wrong methods `405` in the API's error shape.

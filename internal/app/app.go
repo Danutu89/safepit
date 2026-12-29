@@ -53,6 +53,9 @@ type Config struct {
 	// HistoryRetention is how long usage events and the rows of destroyed
 	// sandboxes are kept (0 = for ever); at least minHistoryRetention.
 	HistoryRetention time.Duration
+	// EventRetention is how long the events of the admin API are kept (0 = 30
+	// days); at least minHistoryRetention.
+	EventRetention time.Duration
 	// TunnelKeyCheck is how often an open TCP tunnel checks its API key
 	// (default 30s).
 	TunnelKeyCheck time.Duration
@@ -553,6 +556,7 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 		PreviewSecret:        secret,
 		ReaperInterval:       cfg.ReaperInterval,
 		HistoryRetention:     cfg.HistoryRetention,
+		EventRetention:       cfg.EventRetention,
 		TunnelKeyCheck:       cfg.TunnelKeyCheck,
 		RateLimit:            cfg.RateLimit,
 		RateBurst:            cfg.RateBurst,

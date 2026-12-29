@@ -88,6 +88,7 @@ func (s *Server) reapExpired(now time.Time) {
 		s.saveAuthsSoon(ctx, list)
 	}
 	s.pruneHistorySoon(ctx, now)
+	s.pruneEventsSoon(ctx, now)
 	s.pruneSent(ctx, now)
 	for _, sb := range list {
 		stuck := abandoned(sb, now)
@@ -179,7 +180,7 @@ func (s *Server) reapIdle(ctx context.Context, list []store.Sandbox, now time.Ti
 // is not connected it returns a 503 without touching the record (the node
 // may still be running the VM); the reaper retries on a later tick. A lost
 // sandbox has nothing on its node, so only its record goes. why is the reason
-// its webhooks get, "" to tell them nothing.
+// its event has, "" for none.
 func (s *Server) destroySandbox(ctx context.Context, sb store.Sandbox, why string) error {
 	return s.destroyWith(ctx, sb, why, func(nc *nodeConn) error {
 		err := nc.do(ctx, http.MethodDelete, "/internal/v1/sandboxes/"+sb.ID, nil, nil)
@@ -236,7 +237,12 @@ func (s *Server) destroyWith(ctx context.Context, sb store.Sandbox, why string, 
 
 // dropSandbox removes the record of a sandbox its node no longer has.
 func (s *Server) dropSandbox(ctx context.Context, sb store.Sandbox, why string, egress int64) error {
-	if err := s.cfg.Store.DeleteSandbox(ctx, sb.ID); err != nil {
+	ne := newEvent(ctx, proto.EventSandboxDeleted, why)
+	var evs []store.Event
+	if why != "" {
+		evs = append(evs, aboutSandbox(sb, ne))
+	}
+	if err := s.cfg.Store.DeleteSandbox(ctx, sb.ID, evs...); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return nil
 		}
@@ -248,7 +254,7 @@ func (s *Server) dropSandbox(ctx context.Context, sb store.Sandbox, why string, 
 		s.usageOf(ctx, sb, "egress_bytes", egress)
 	}
 	if why != "" {
-		s.ended(ctx, sb, proto.EventSandboxDeleted, why)
+		s.ended(ctx, sb, ne)
 	}
 	return nil
 }

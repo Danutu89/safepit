@@ -706,6 +706,7 @@ func migrationsFor(pg bool) []migration {
 			{version: 22, sql: adminSchema(pg)},
 			{version: 23, sql: ownersSchema(pg)},
 			{version: 24, sql: usageSchema(pg)},
+			{version: 25, sql: eventsSchema(pg)},
 		}
 	}
 	return []migration{
@@ -733,6 +734,7 @@ func migrationsFor(pg bool) []migration {
 		{version: 22, sql: adminSchema(pg)},
 		{version: 23, sql: ownersSchema(pg)},
 		{version: 24, sql: usageSchema(pg)},
+		{version: 25, sql: eventsSchema(pg)},
 	}
 }
 
@@ -1181,7 +1183,7 @@ func (s *SQL) insertSandboxRow(ctx context.Context, tx *sql.Tx, sb Sandbox) erro
 	return err
 }
 
-const selectSandboxCols = "id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at, api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended, (SELECT suspended_at FROM owners WHERE owners.id = sandboxes.owner_id)"
+const selectSandboxCols = "id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at, api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended, told_state, told_at, (SELECT suspended_at FROM owners WHERE owners.id = sandboxes.owner_id)"
 
 func scanSandbox(sc interface{ Scan(...any) error }) (Sandbox, error) {
 	var sb Sandbox
@@ -1190,7 +1192,7 @@ func scanSandbox(sc interface{ Scan(...any) error }) (Sandbox, error) {
 	err := sc.Scan(&sb.ID, &sb.OwnerID, &sb.TemplateID, &nodeID, &sb.Runtime, &sb.State,
 		&snapKey, &parentID, &metaRaw, &expires, &previewAuth, &created, &updated, &deleted,
 		&sb.APIKeyID, &sb.EgressPolicy, &sb.IdlePauseSec, &sb.IdleDeleteSec, &sb.StateReason, &sb.AgentAuth, &sb.DesktopLinkGen,
-		&sb.VCPUs, &sb.MemoryMiB, &sb.DiskMiB, &sb.StoredBytes, &sb.FromSnapshot, &sb.Suspended, &suspended)
+		&sb.VCPUs, &sb.MemoryMiB, &sb.DiskMiB, &sb.StoredBytes, &sb.FromSnapshot, &sb.Suspended, &sb.ToldState, &sb.ToldAt, &suspended)
 	if err != nil {
 		return Sandbox{}, err
 	}
@@ -1218,7 +1220,7 @@ func (s *SQL) GetSandbox(ctx context.Context, id string) (Sandbox, error) {
 	return sb, err
 }
 
-func (s *SQL) UpdateSandbox(ctx context.Context, sb Sandbox) error {
+func (s *SQL) UpdateSandbox(ctx context.Context, sb Sandbox, evs ...Event) error {
 	now := time.Now().UTC()
 	meta, err := encodeMeta(sb.Metadata)
 	if err != nil {
@@ -1229,20 +1231,22 @@ func (s *SQL) UpdateSandbox(ctx context.Context, sb Sandbox) error {
 		suspended = CASE WHEN node_id = ? THEN suspended ELSE '' END,
 		parent_id = ?, metadata = ` + s.metaExpr() + `, preview_auth = ?, updated_at = ?, deleted_at = ?
 		WHERE id = ? AND deleted_at IS NULL`
-	res, err := s.exec(ctx, q,
+	return s.changeWith(ctx, evs, q,
 		sb.OwnerID, sb.TemplateID, nullStr(sb.NodeID), sb.Runtime, sb.State, nullStr(sb.SnapshotKey), sb.NodeID,
 		nullStr(sb.ParentID), meta, sb.PreviewAuth, s.timeArg(now), s.timePtr(sb.DeletedAt), sb.ID)
-	if err != nil {
-		return err
+}
+
+// changeWith runs q and adds evs, or answers ErrNotFound when q changed nothing.
+func (s *SQL) changeWith(ctx context.Context, evs []Event, q string, args ...any) error {
+	if len(evs) == 0 {
+		return affected(s.exec(ctx, q, args...))
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		if err := affected(tx.ExecContext(ctx, s.rebind(q), args...)); err != nil {
+			return err
+		}
+		return s.addEvents(ctx, tx, evs...)
+	})
 }
 
 func (s *SQL) SetSandboxEgress(ctx context.Context, id, policy string) error {
@@ -1340,7 +1344,7 @@ func (s *SQL) sandboxes(ctx context.Context, q string, args ...any) ([]Sandbox, 
 	return out, rows.Err()
 }
 
-func (s *SQL) DeleteSandbox(ctx context.Context, id string) error {
+func (s *SQL) DeleteSandbox(ctx context.Context, id string, evs ...Event) error {
 	now := time.Now().UTC()
 	return s.withTx(ctx, func(tx *sql.Tx) error {
 		if err := affected(tx.ExecContext(ctx, s.rebind(
@@ -1352,20 +1356,21 @@ func (s *SQL) DeleteSandbox(ctx context.Context, id string) error {
 		if _, err := tx.ExecContext(ctx, s.rebind("DELETE FROM api_keys WHERE sandbox_id = ? AND sandbox_id <> ''"), id); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, s.rebind("DELETE FROM access_requests WHERE sandbox_id = ?"), id)
-		return err
+		if _, err := tx.ExecContext(ctx, s.rebind("DELETE FROM access_requests WHERE sandbox_id = ?"), id); err != nil {
+			return err
+		}
+		return s.addEvents(ctx, tx, evs...)
 	})
 }
 
-func (s *SQL) MarkSandboxLost(ctx context.Context, id, reason string) (bool, error) {
-	res, err := s.exec(ctx,
+func (s *SQL) MarkSandboxLost(ctx context.Context, id, reason string, evs ...Event) (bool, error) {
+	err := s.changeWith(ctx, evs,
 		"UPDATE sandboxes SET state = 'lost', state_reason = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL AND state IN ('running', 'paused', 'hibernated')",
 		reason, s.timeArg(time.Now().UTC()), id)
-	if err != nil {
-		return false, err
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
 	}
-	n, err := res.RowsAffected()
-	return n > 0, err
+	return err == nil, err
 }
 
 // ---- usage ----

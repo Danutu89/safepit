@@ -77,7 +77,7 @@ func (n *Node) pauseSuspended(ctx context.Context, e *entry) error {
 	if e.pausedBy == "" {
 		e.setPausedBy(proto.PausedByIdle) // what it is when the suspension ends
 	}
-	n.tell(e, proto.EventSandboxPaused, proto.PausedBySuspension)
+	n.tell(ctx, e, proto.EventSandboxPaused, proto.PausedBySuspension)
 	return nil
 }
 

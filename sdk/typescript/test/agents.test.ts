@@ -252,17 +252,25 @@ describe("verifyWebhook", () => {
   const secret = `whsec_${raw.toString("base64")}`;
   const body = JSON.stringify({ id: "evt_1", type: "sandbox.paused", timestamp: AT, data: { sandbox_id: "sb1", reason: "idlé" } });
   const now = Math.floor(Date.now() / 1000);
-  const sign = (at: number, key = raw): string =>
-    `v1,${new Bun.CryptoHasher("sha256", key).update(`evt_1.${at}.${body}`).digest("base64")}`;
+  const sign = (at: number, key = raw, text = body): string =>
+    `v1,${new Bun.CryptoHasher("sha256", key).update(`evt_1.${at}.${text}`).digest("base64")}`;
   const headers = (signature: string, at = now): Record<string, string> => ({
     "Webhook-Id": "evt_1",
     "webhook-timestamp": String(at),
     "webhook-signature": signature,
   });
 
+  test("has the snapshot of an event about one", async () => {
+    const snapshot = { id: "snap1", name: "ready", state: "error", error: "too large", root_only: true, template: "base", shared: false, size_bytes: 5, created_at: AT, updated_at: AT };
+    const text = JSON.stringify({ id: "evt_1", type: "snapshot.failed", timestamp: AT, data: { snapshot } });
+    const { data } = await verifyWebhook(text, headers(sign(now, raw, text)), secret);
+    expect([data.snapshot?.id, data.snapshot?.error, data.sandboxId]).toEqual(["snap1", "too large", ""]);
+  });
+
   test("returns the event", async () => {
     const event = await verifyWebhook(body, headers(sign(now)), secret);
     expect([event.type, event.data.sandboxId, event.data.reason, event.data.parentId]).toEqual(["sandbox.paused", "sb1", "idlé", ""]);
+    expect(event.data.snapshot).toBeNull();
     await verifyWebhook(new TextEncoder().encode(body), new Headers(headers(sign(now))), secret);
     // After a rotation there are two, and other versions may come.
     await verifyWebhook(body, headers(`v1a,xx ${sign(now, Buffer.from("other"))} ${sign(now)}`), secret);

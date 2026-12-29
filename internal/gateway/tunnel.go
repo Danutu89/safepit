@@ -10,7 +10,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/ptywire"
 	"github.com/Danutu89/safepit/internal/store"
 	"github.com/Danutu89/safepit/internal/ws"
@@ -43,7 +42,7 @@ func (s *Server) handleTCPTunnel(w http.ResponseWriter, r *http.Request) {
 	s.usage(r.Context(), sb, "tunnel")
 	guest, err := ptywire.Dial(r.Context(), nc.upgradeTransport(),
 		nc.base+"/internal/v1/sandboxes/"+sb.ID+"/guest/v1/tcp/"+strconv.Itoa(port),
-		http.Header{proto.HeaderNodeToken: {nc.getToken()}}, ptywire.TCPProtocol)
+		nc.headers(r.Context()), ptywire.TCPProtocol)
 	if err != nil {
 		s.writeErr(w, r, guestDialErr(nc, err, "this sandbox has no TCP tunnels: its template was built with an older guest-agent; rebuild the template"))
 		return

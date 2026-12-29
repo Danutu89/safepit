@@ -124,14 +124,14 @@ func (s *Server) forks(ctx context.Context, c caller, sb store.Sandbox, nc *node
 		err = s.forksOnNode(ctx, sb, nc, children, egress, errs)
 	}
 	if err != nil {
-		s.discardForks(children, errs)
+		s.discardForks(ctx, children, errs)
 		return nil, err
 	}
 	out := make([]store.Sandbox, len(children))
 	for i, child := range children {
 		if out[i], err = s.recordCreated(ctx, child, sb, "fork"); err != nil {
 			errs[i] = errNotAsked // it is gone
-			s.discardForks(slices.Delete(slices.Clone(children), i, i+1), slices.Delete(slices.Clone(errs), i, i+1))
+			s.discardForks(ctx, slices.Delete(slices.Clone(children), i, i+1), slices.Delete(slices.Clone(errs), i, i+1))
 			return nil, err
 		}
 	}
@@ -144,7 +144,7 @@ var errNotAsked error = &apiError{code: http.StatusConflict, msg: "not started"}
 
 // discardForks takes down the copies of a fork that failed. A nil in errs is one
 // that runs.
-func (s *Server) discardForks(children []store.Sandbox, errs []error) {
+func (s *Server) discardForks(ctx context.Context, children []store.Sandbox, errs []error) {
 	var wg sync.WaitGroup
 	for i, child := range children {
 		cause := errs[i]
@@ -154,7 +154,7 @@ func (s *Server) discardForks(children []store.Sandbox, errs []error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			s.discardSandbox(child, cause)
+			s.discardSandbox(ctx, child, cause)
 		}()
 	}
 	wg.Wait()

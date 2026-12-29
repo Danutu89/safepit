@@ -114,6 +114,7 @@ Good to know:
 | `--preview-secret` | `$SAFEPIT_PREVIEW_SECRET` | HMAC secret for token-gated preview links (`preview_auth: "token"`) |
 | `--reaper-interval` | `30s` | How often expired sandboxes (`timeout_sec`) are deleted (`0` = default) |
 | `--history-retention` | `0` (keep everything) | Delete usage, usage events and records of destroyed sandboxes older than this |
+| `--event-retention` | `720h` (30 days) | How long the [events of the admin API](ADMIN-API.md#events) are kept, at least `24h`. There are none before the first admin token |
 | `--rate-limit` | `0` (off) | Per-API-key request limit in requests per second |
 | `--rate-burst` | `ceil(rate)` | Per-API-key burst size (`429` + `Retry-After` above limit) |
 | `--max-sandboxes-per-owner` | `0` (unlimited) | Maximum live sandboxes per owner (`429` on create or fork above limit). `sp owner set` gives [one owner](CLI.md#limits-of-an-owner) another |

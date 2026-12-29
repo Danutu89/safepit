@@ -62,6 +62,10 @@ type memData struct {
 	UsageHours   []usageRow                `json:"usage_hours,omitempty"`
 	// UsageKeptFrom is the setting usageKeptFrom of the SQL stores.
 	UsageKeptFrom int64 `json:"usage_kept_from,omitempty"`
+	// Events and the row of event_stream: events.go.
+	Events       []Event `json:"events,omitempty"`
+	EventLast    int64   `json:"event_last,omitempty"`
+	EventsPruned int64   `json:"events_pruned,omitempty"`
 	// AccessRequests: access_requests.go.
 	AccessRequests []AccessRequest `json:"access_requests,omitempty"`
 }
@@ -338,7 +342,7 @@ func (m *Memory) GetSandbox(ctx context.Context, id string) (Sandbox, error) {
 	return m.withOwner(s), nil
 }
 
-func (m *Memory) UpdateSandbox(ctx context.Context, s Sandbox) error {
+func (m *Memory) UpdateSandbox(ctx context.Context, s Sandbox, evs ...Event) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	old, ok := m.data.Sandboxes[s.ID]
@@ -349,13 +353,14 @@ func (m *Memory) UpdateSandbox(ctx context.Context, s Sandbox) error {
 	s.APIKeyID, s.EgressPolicy, s.StateReason, s.AgentAuth = old.APIKeyID, old.EgressPolicy, old.StateReason, old.AgentAuth
 	s.IdlePauseSec, s.IdleDeleteSec, s.DesktopLinkGen, s.ExpiresAt = old.IdlePauseSec, old.IdleDeleteSec, old.DesktopLinkGen, old.ExpiresAt
 	s.VCPUs, s.MemoryMiB, s.DiskMiB, s.StoredBytes, s.FromSnapshot = old.VCPUs, old.MemoryMiB, old.DiskMiB, old.StoredBytes, old.FromSnapshot
-	s.Suspended = old.Suspended
+	s.Suspended, s.ToldState, s.ToldAt = old.Suspended, old.ToldState, old.ToldAt
 	if s.NodeID != old.NodeID {
 		s.Suspended = ""
 	}
 	s.UpdatedAt = time.Now().UTC()
 	s.Metadata = maps.Clone(s.Metadata)
 	m.data.Sandboxes[s.ID] = s
+	m.addEvents(evs...)
 	return m.persist()
 }
 
@@ -451,7 +456,7 @@ func (m *Memory) sandboxes(want func(Sandbox) bool) []Sandbox {
 }
 
 // DeleteSandbox soft-deletes (the row stays for usage history).
-func (m *Memory) DeleteSandbox(ctx context.Context, id string) error {
+func (m *Memory) DeleteSandbox(ctx context.Context, id string, evs ...Event) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s, ok := m.data.Sandboxes[id]
@@ -465,10 +470,11 @@ func (m *Memory) DeleteSandbox(ctx context.Context, id string) error {
 	m.data.Sandboxes[id] = s
 	maps.DeleteFunc(m.data.APIKeys, func(_ string, k APIKey) bool { return id != "" && k.SandboxID == id })
 	m.dropAccessRequests(id)
+	m.addEvents(evs...)
 	return m.persist()
 }
 
-func (m *Memory) MarkSandboxLost(ctx context.Context, id, reason string) (bool, error) {
+func (m *Memory) MarkSandboxLost(ctx context.Context, id, reason string, evs ...Event) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s, ok := m.data.Sandboxes[id]
@@ -483,6 +489,7 @@ func (m *Memory) MarkSandboxLost(ctx context.Context, id, reason string) (bool, 
 	s.State, s.StateReason = "lost", reason
 	s.UpdatedAt = time.Now().UTC()
 	m.data.Sandboxes[id] = s
+	m.addEvents(evs...)
 	return true, m.persist()
 }
 

@@ -37,6 +37,7 @@ const (
 	CodeVersionConflict = "version_conflict"
 	CodeSecretInUse     = "secret_in_use"
 	CodeNodeInUse       = "node_in_use"
+	CodeCursorExpired   = "cursor_expired"
 )
 
 // ErrorDetail is all there is to say about an error.

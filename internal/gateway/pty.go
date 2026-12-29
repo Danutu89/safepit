@@ -55,7 +55,7 @@ func (s *Server) handlePTY(w http.ResponseWriter, r *http.Request) {
 	}
 	s.usage(r.Context(), sb, "exec")
 	guest, err := ptywire.Dial(r.Context(), nc.upgradeTransport(), nc.base+"/internal/v1/sandboxes/"+sb.ID+"/guest/v1/pty",
-		http.Header{proto.HeaderNodeToken: {nc.getToken()}}, ptywire.Protocol)
+		nc.headers(r.Context()), ptywire.Protocol)
 	if err != nil {
 		s.writeErr(w, r, guestDialErr(nc, err, "this sandbox has no terminals: its template was built with an older guest-agent"))
 		return

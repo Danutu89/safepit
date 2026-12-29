@@ -50,7 +50,7 @@ func NewAdminID() string { return newID(adminIDPrefix) }
 func isAdminID(id string) bool { return strings.HasPrefix(id, adminIDPrefix) }
 
 // adminFeatures are the parts of the contract that work.
-var adminFeatures = []string{"keys", "secrets", "nodes", "join_tokens", "on_behalf", "limits", "suspension", "defaults", "usage"}
+var adminFeatures = []string{"keys", "secrets", "nodes", "join_tokens", "on_behalf", "limits", "suspension", "defaults", "usage", "events"}
 
 // ownerID is what a new owner may be called. An older one with another name is
 // there already, see ownerIn.
@@ -61,8 +61,9 @@ func (s *Server) adminRoutes() {
 	m.HandleFunc("GET /admin/v1", s.handleAdminInfo)
 	m.HandleFunc("GET /admin/v1/openapi.json", s.handleAdminOpenAPI())
 
-	s.ownerRoutes()                                               // owners.go
-	s.admin.HandleFunc("GET /admin/v1/usage", s.handleAdminUsage) // usage.go
+	s.ownerRoutes()                                                 // owners.go
+	s.admin.HandleFunc("GET /admin/v1/usage", s.handleAdminUsage)   // usage.go
+	s.admin.HandleFunc("GET /admin/v1/events", s.handleAdminEvents) // events.go
 
 	m.HandleFunc("GET /admin/v1/owners/{owner}/keys", s.ofOwner(s.handleAdminKeys))
 	m.HandleFunc("POST /admin/v1/owners/{owner}/keys", s.ofOwner(s.handleAdminCreateKey))
@@ -175,10 +176,14 @@ func actorOf(r *http.Request) (string, error) {
 	if len(v) == 0 {
 		return "", nil
 	}
-	if len(v) > 1 || len(v[0]) > proto.MaxActor || strings.ContainsFunc(v[0], func(c rune) bool { return c <= ' ' || c > '~' }) {
+	if len(v) > 1 || !validActor(v[0]) {
 		return "", badBody("%s must be one id of at most %d ASCII characters, without spaces", proto.HeaderActor, proto.MaxActor)
 	}
 	return v[0], nil
+}
+
+func validActor(a string) bool {
+	return len(a) <= proto.MaxActor && !strings.ContainsFunc(a, func(c rune) bool { return c <= ' ' || c > '~' })
 }
 
 // ownerIn reads the header with the owner. A name that a new owner can't have
@@ -234,7 +239,8 @@ func (s *Server) ofOwner(h func(w http.ResponseWriter, r *http.Request, owner st
 }
 
 func (s *Server) handleAdminInfo(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, proto.AdminInfo{Version: version.Version, Features: adminFeatures, UsageGraceSec: int(store.UsageGrace.Seconds())})
+	writeJSON(w, http.StatusOK, proto.AdminInfo{Version: version.Version, Features: adminFeatures,
+		EventRetentionSec: int(s.cfg.EventRetention.Seconds()), UsageGraceSec: int(store.UsageGrace.Seconds())})
 }
 
 // queryBool reads a true or false of the query; without it, it is false.

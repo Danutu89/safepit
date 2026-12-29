@@ -73,6 +73,9 @@ type Config struct {
 	// HistoryRetention is how long usage events and the rows of destroyed
 	// sandboxes are kept (0 = for ever). What is older is deleted.
 	HistoryRetention time.Duration
+	// EventRetention is how long the events of the admin API are kept (default
+	// 30 days).
+	EventRetention time.Duration
 	// TunnelKeyCheck is how often an open TCP tunnel checks that its API key
 	// was not revoked (0 = 30s).
 	TunnelKeyCheck time.Duration
@@ -139,6 +142,9 @@ type Server struct {
 
 	pruningHistory  atomic.Bool
 	historyPrunedAt time.Time // only for the reaper
+	eventState                // events.go
+	pruningEvents   atomic.Bool
+	eventsPrunedAt  time.Time // only for the reaper
 
 	// HA (cluster.go)
 	ha            bool
@@ -221,6 +227,9 @@ func New(cfg Config) (*Server, error) {
 	if cfg.OwnerCheck <= 0 {
 		cfg.OwnerCheck = ownerCheck
 	}
+	if cfg.EventRetention <= 0 {
+		cfg.EventRetention = defaultEventRetention
+	}
 	if cfg.ReaperInterval == 0 {
 		cfg.ReaperInterval = 30 * time.Second
 	}
@@ -244,6 +253,7 @@ func New(cfg Config) (*Server, error) {
 		pendingPlain:  map[string]pendingPlainToken{},
 		heldChecks:    map[string]bool{},
 		heldUnknown:   map[string]map[string]bool{},
+		eventState:    eventState{missed: map[string]map[string]missedState{}},
 		ownerKick:     make(chan struct{}, 1),
 		stored:        map[string]storedNote{},
 	}
@@ -875,7 +885,7 @@ func (s *Server) proxyEdited(w http.ResponseWriter, r *http.Request, nc *nodeCon
 			pr.Out.URL = &url.URL{Scheme: base.Scheme, Host: base.Host, Path: path, RawQuery: pr.In.URL.RawQuery}
 			pr.Out.Header.Del("Authorization")
 			pr.Out.Header.Del("X-API-Key")
-			pr.Out.Header.Set(proto.HeaderNodeToken, nc.getToken())
+			nc.sign(pr.Out)
 			for k, vs := range extra {
 				pr.Out.Header[k] = vs
 			}
@@ -910,11 +920,11 @@ func (s *Server) proxyEdited(w http.ResponseWriter, r *http.Request, nc *nodeCon
 }
 
 // guestClient reaches a sandbox's guest-agent through its node (used by MCP).
-func (s *Server) guestClient(nc *nodeConn, id string) *guest.Client {
+func (s *Server) guestClient(ctx context.Context, nc *nodeConn, id string) *guest.Client {
 	return &guest.Client{
 		Base:   nc.base + "/internal/v1/sandboxes/" + id + "/guest",
 		HTTP:   nc.client,
-		Header: http.Header{proto.HeaderNodeToken: {nc.getToken()}},
+		Header: nc.headers(ctx),
 	}
 }
 

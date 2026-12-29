@@ -272,6 +272,7 @@ func (n *Node) heartbeatWithToken(ctx context.Context, jc JoinConfig, tok string
 		Features:        proto.NodeFeatures,
 		Stored:          n.storedBytes(),
 		Usage:           usage,
+		States:          n.states(),
 	}, &resp)
 	return resp, err
 }

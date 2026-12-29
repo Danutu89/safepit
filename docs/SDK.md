@@ -301,7 +301,7 @@ What is kept, and for how long, is in [API.md](API.md#exec-history).
 
 ### Webhooks
 
-`client.webhooks` manages [webhooks](API.md#webhooks). `create` and `rotate` return the `secret`, which can't be read again. In the server that receives the events, pass the body as it arrived, not parsed and written again, to `verifyWebhook` / `verify_webhook`. It checks the signature and that the timestamp is at most five minutes away, and returns the event, or raises `WebhookVerificationError`. The same event can arrive twice: skip an `id` you have seen.
+`client.webhooks` manages [webhooks](API.md#webhooks). `create` and `rotate` return the `secret`, which can't be read again. In the server that receives the events, pass the body as it arrived, not parsed and written again, to `verifyWebhook` / `verify_webhook`. It checks the signature and that the timestamp is at most five minutes away, and returns the event, or raises `WebhookVerificationError`. `snapshot.ready` and `snapshot.failed` have a `snapshot`. The same event can arrive twice: skip an `id` you have seen.
 
 ```ts
 import { verifyWebhook } from "@safepit/sdk";

@@ -273,6 +273,7 @@ func cmdServer(args []string) error {
 	hideEnv(fs, "preview-secret", "SAFEPIT_PREVIEW_SECRET")
 	reaperInterval := fs.Duration("reaper-interval", 30*time.Second, "how often the timeout_sec reaper destroys expired sandboxes (0 = the default)")
 	historyRetention := fs.Duration("history-retention", 0, "delete usage events and the records of destroyed sandboxes older than this, at least 24h (0 = keep everything)")
+	eventRetention := fs.Duration("event-retention", 30*24*time.Hour, "keep the events of the admin API this long, at least 24h")
 	rateLimit := fs.Float64("rate-limit", 0, "per-API-key request rate limit in req/s, from 0.001 to 1000000 (0 = off)")
 	rateBurst := fs.Int("rate-burst", 0, "per-API-key token bucket burst, up to 1000000 and to a day of --rate-limit, which it needs (0 = ceil(rate-limit), at least 1)")
 	maxPerOwner := fs.Int("max-sandboxes-per-owner", 0, "max live sandboxes per owner (0 = unlimited, 429 above it)")
@@ -365,6 +366,7 @@ func cmdServer(args []string) error {
 		PreviewSecret:        *previewSecret,
 		ReaperInterval:       *reaperInterval,
 		HistoryRetention:     *historyRetention,
+		EventRetention:       *eventRetention,
 		RateLimit:            *rateLimit,
 		RateBurst:            *rateBurst,
 		MaxSandboxesPerOwner: *maxPerOwner,

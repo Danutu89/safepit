@@ -37,6 +37,8 @@ func TestUpgradeKeepsSecrets(t *testing.T) {
 			"ALTER TABLE sandboxes DROP COLUMN stored_bytes",
 			"ALTER TABLE sandboxes DROP COLUMN from_snapshot",
 			"ALTER TABLE sandboxes DROP COLUMN suspended",
+			"ALTER TABLE sandboxes DROP COLUMN told_state",
+			"ALTER TABLE sandboxes DROP COLUMN told_at",
 			"ALTER TABLE nodes DROP COLUMN features",
 			"ALTER TABLE sandboxes DROP COLUMN state_reason",
 			"ALTER TABLE sandboxes DROP COLUMN agent_auth",

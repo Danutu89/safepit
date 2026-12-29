@@ -36,7 +36,8 @@ type (
 )
 
 // schemaNames are the names in the document of types that have another in Go.
-var schemaNames = map[string]string{"apiErrorBody": "Error", "health": "Health", "previewURL": "PreviewURL", "writtenFile": "WrittenFile"}
+var schemaNames = map[string]string{"apiErrorBody": "Error", "health": "Health", "previewURL": "PreviewURL", "writtenFile": "WrittenFile",
+	"AdminEventData": "EventData"}
 
 type pathParamDoc struct {
 	about string
@@ -544,11 +545,11 @@ var fieldDocs = map[string]object{
 	"AuthTokenRequest.setup_token":     about("What claude setup-token printed"),
 	"AuthCommitRequest.sandbox_id":     about("The sandbox from login-sandbox"),
 	"CreateWebhookRequest.url":         about("https:// at a public address"),
-	"CreateWebhookRequest.events":      about("Default: all of them", "items", object{"type": "string", "enum": proto.SandboxEvents}),
+	"CreateWebhookRequest.events":      about("Default: all of them", "items", object{"type": "string", "enum": proto.WebhookEvents}),
 	"CreateWebhookRequest.description": about("For you"),
 	"CreateWebhookRequest.disabled":    about("Sends nothing"),
 	"UpdateWebhookRequest.url":         about("https:// at a public address"),
-	"UpdateWebhookRequest.events":      about("Empty: all of them", "items", object{"type": "string", "enum": proto.SandboxEvents}),
+	"UpdateWebhookRequest.events":      about("Empty: all of them", "items", object{"type": "string", "enum": proto.WebhookEvents}),
 	"UpdateWebhookRequest.description": about("For you"),
 	"UpdateWebhookRequest.disabled":    about("Sends nothing; what was on its way waits"),
 	"Webhook.secret":                   about("To check signatures with. Only in the answers of create and rotate"),

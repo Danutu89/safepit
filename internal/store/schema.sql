@@ -74,6 +74,8 @@ CREATE TABLE IF NOT EXISTS sandboxes (
     stored_bytes  BIGINT      NOT NULL DEFAULT 0,  -- what it takes while it hibernates
     from_snapshot TEXT        NOT NULL DEFAULT '', -- the named snapshot it was made of
     suspended     TEXT        NOT NULL DEFAULT '', -- its node knows that the owner is suspended: node | paused | left
+    told_state    TEXT        NOT NULL DEFAULT '', -- after the last of its events
+    told_at       BIGINT      NOT NULL DEFAULT 0,  -- events.seq of that one
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     deleted_at    TIMESTAMPTZ
@@ -242,3 +244,24 @@ CREATE TABLE IF NOT EXISTS usage_hours (
 );
 CREATE INDEX IF NOT EXISTS usage_hours_hour ON usage_hours (hour);
 CREATE INDEX IF NOT EXISTS usage_hours_owner ON usage_hours (owner_id, hour);
+
+-- What happened, for the admin API to read in order: nothing comes behind an
+-- event that was read. The one row of event_stream has the last seq that was
+-- given out, and the last one whose event is deleted.
+CREATE TABLE IF NOT EXISTS event_stream (
+    id     INTEGER PRIMARY KEY CHECK (id = 1),
+    last   BIGINT NOT NULL,
+    pruned BIGINT NOT NULL
+);
+INSERT INTO event_stream (id, last, pruned) VALUES (1, 0, 0) ON CONFLICT (id) DO NOTHING;
+CREATE TABLE IF NOT EXISTS events (
+    seq        BIGINT PRIMARY KEY,
+    id         TEXT        NOT NULL UNIQUE,
+    type       TEXT        NOT NULL,
+    owner_id   TEXT        NOT NULL,
+    sandbox_id TEXT        NOT NULL,               -- '' when it isn't about the state of one
+    state      TEXT        NOT NULL,               -- of the sandbox after it
+    at         TIMESTAMPTZ NOT NULL,
+    data       TEXT        NOT NULL                -- JSON
+);
+CREATE INDEX IF NOT EXISTS events_owner ON events (owner_id, seq);

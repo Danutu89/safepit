@@ -358,7 +358,13 @@ The node keeps the [history of exec](API.md#exec-history) (`internal/node/exec_h
 
 ### Webhook events
 
-The gateway makes the events it knows first (created, deleted, lost, a create that failed); nodes send it the rest in batches (`internal/node/events.go`). Each event becomes one row per webhook in `webhook_deliveries`, written before the request that caused it is answered, and `internal/gateway/webhook_delivery.go` sends them. Any replica can: an attempt begins with a compare-and-set on the row, and one that a dead replica left behind is taken over after 30 seconds. Only the first pending row of each webhook and sandbox is due, which keeps their order. The dialer refuses addresses that are not public after the name is resolved, and no proxy or redirect is followed.
+The gateway makes the events it knows first (created, deleted, lost, a create that failed); nodes send it the rest in batches (`internal/node/events.go`), from a file that a restart doesn't lose. Each event becomes one row per webhook in `webhook_deliveries`, written before the request that caused it is answered, and `internal/gateway/webhook_delivery.go` sends them. Any replica can: an attempt begins with a compare-and-set on the row, and one that a dead replica left behind is taken over after 30 seconds. Only the first pending row of each webhook and sandbox is due, which keeps their order. The dialer refuses addresses that are not public after the name is resolved, and no proxy or redirect is followed.
+
+### Events of all owners
+
+With an admin token there is also one stream of everything that happens (`internal/store/events.go`, `GET /admin/v1/events`). The store writes an event in the transaction of its change. The last thing such a transaction does is take the next numbers from the one row of `event_stream`, which it then holds until its commit: whoever reads up to `last` can't miss an event that is committed later with a lower number. That makes these transactions wait for each other, for one insert and a commit.
+
+`sandboxes.told_state` and `told_at` are what the stream last said of a sandbox. With every heartbeat a node says what state its sandboxes are in, unless it still has events to send. If the two differ, the gateway asks the node again and adds an event marked `reconciled`, only if `told_at` is still the one it read before it asked.
 
 ### Node restarts
 
@@ -618,6 +624,7 @@ type Store interface {
     ListSandboxPage / ListNodeSandboxes / CountSandboxesByNode   // from an index
     AppendUsage / ListUsage
     AddUsage / SumUsage / UsageOfSandbox                         // what the nodes counted
+    AddNodeEvents / AddMissedEvent / ListEvents / PruneEvents    // the others are written with their change
     Close
 }
 

@@ -89,7 +89,7 @@ var adminOps = []apiOp{
 	{
 		route: "GET /admin/v1", id: "getAdminInfo", summary: "What this server implements",
 		answers: []apiAnswer{{status: http.StatusOK, about: "The server", body: proto.AdminInfo{},
-			example: `{"version":"0.2.0","features":["keys","secrets"],"event_retention_sec":0,"usage_grace_sec":86400}`}},
+			example: `{"version":"0.2.0","features":["keys","secrets"],"event_retention_sec":2592000,"usage_grace_sec":86400}`}},
 	},
 	{
 		route: "GET /admin/v1/usage", id: "getUsage", summary: "How long sandboxes ran, and their traffic",
@@ -101,6 +101,16 @@ var adminOps = []apiOp{
 		}, adminPaged...),
 		answers: []apiAnswer{{status: http.StatusOK, about: "Sorted by owner, sandbox and start; what has no usage is not there", body: proto.Usage{}, headers: nextPage,
 			example: `{"from":"2027-01-01T00:00:00Z","to":"2027-02-01T00:00:00Z","final":true,"final_before":"2027-02-03T08:00:00Z","items":[{"owner_id":"ws_7f3k","active_ms":7200000,"vcpu_ms":14400000,"memory_mib_sec":29491200,"egress_bytes_in":1048576,"egress_bytes_out":20480}],"unmetered_nodes":[]}`}},
+	},
+	{
+		route: "GET /admin/v1/events", id: "listEvents", summary: "What happened to the sandboxes of all owners",
+		params: []apiParam{
+			{name: "after", like: "", about: "Cursor of the last answer or event. Left out: from the oldest that is kept. now: from now on"},
+			limit, {name: "wait_sec", like: 0, about: "Wait so long for the first event, 0 to 60 (default 0)"},
+			{name: "owner", like: "", about: "Only this owner"}, {name: "type", like: []string(nil), about: "Only these types. Repeat it for more"},
+		},
+		answers: []apiAnswer{{status: http.StatusOK, about: "The events", body: proto.EventPage{},
+			example: `{"events":[{"id":"evt_5f0c","cursor":"41877","type":"sandbox.paused","owner_id":"ws_7f3k","timestamp":"2027-01-10T09:05:00Z","data":{"sandbox_id":"sbt3jxrsdak64o2nvl","template":"base","state":"paused","reason":"idle"}}],"cursor":"41877","more":false}`}},
 	},
 	{
 		route: "GET /admin/v1/owners", id: "listOwners", summary: "List owners, by id",

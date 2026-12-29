@@ -280,11 +280,11 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 		Auth: sessions, IdleLimits: idle,
 	}, &ns)
 	if err != nil {
-		s.discardSandbox(sb, err)
+		s.discardSandbox(ctx, sb, err)
 		return store.Sandbox{}, tooOld(nc, err, "create a sandbox from a snapshot")
 	}
 	if err := checkTookAuth(sb, ns); err != nil {
-		s.discardSandbox(sb, errNotRecorded)
+		s.discardSandbox(ctx, sb, errNotRecorded)
 		return store.Sandbox{}, err
 	}
 	sb.State, sb.Runtime = ns.State, ns.Runtime
@@ -334,7 +334,7 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 		}
 		var ns proto.NodeSandbox
 		if err := nc.do(ctx, http.MethodPost, "/internal/v1/sandboxes/"+sb.ID+"/fork", proto.NodeForkRequest{NewID: child.ID, Egress: egress, IdleLimits: idle}, &ns); err != nil {
-			s.discardSandbox(child, err)
+			s.discardSandbox(ctx, child, err)
 			return store.Sandbox{}, err
 		}
 		child.State = ns.State
@@ -392,7 +392,7 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 		IdleLimits:     idle,
 	}, &ns)
 	if err != nil {
-		s.discardSandbox(child, err)
+		s.discardSandbox(ctx, child, err)
 		prefix := snap.ManifestPrefix
 		if prefix == "" {
 			prefix = "sandboxes/" + child.ID + "/fork/"
@@ -415,15 +415,15 @@ var recordRetries = []time.Duration{50 * time.Millisecond, 250 * time.Millisecon
 // the given kind on billed, and returns the stored record. The node has
 // already acted, so a client that disconnects must not stop the bookkeeping.
 // On an error the record still has its old state and nothing is billed.
-func (s *Server) recordState(ctx context.Context, sb, billed store.Sandbox, kind string) (store.Sandbox, error) {
+func (s *Server) recordState(ctx context.Context, sb, billed store.Sandbox, kind string, evs ...store.Event) (store.Sandbox, error) {
 	ctx = context.WithoutCancel(ctx)
-	err := s.cfg.Store.UpdateSandbox(ctx, sb)
+	err := s.cfg.Store.UpdateSandbox(ctx, sb, evs...)
 	for _, pause := range recordRetries {
 		if err == nil || errors.Is(err, store.ErrNotFound) {
 			break
 		}
 		time.Sleep(pause)
-		err = s.cfg.Store.UpdateSandbox(ctx, sb)
+		err = s.cfg.Store.UpdateSandbox(ctx, sb, evs...)
 	}
 	if err != nil {
 		s.log.Error("store sandbox state", "sandbox", sb.ID, "state", sb.State, "err", err)
@@ -441,16 +441,17 @@ func (s *Server) recordState(ctx context.Context, sb, billed store.Sandbox, kind
 // be destroyed by the reaper, one deleted meanwhile would run for ever. So it
 // is taken down and the client told.
 func (s *Server) recordCreated(ctx context.Context, sb, billed store.Sandbox, kind string) (store.Sandbox, error) {
-	cur, err := s.recordState(ctx, sb, billed, kind)
+	created, started := newEvent(ctx, proto.EventSandboxCreated, kind), newEvent(ctx, proto.EventSandboxStarted, kind)
+	cur, err := s.recordState(ctx, sb, billed, kind, aboutSandbox(sb, created), aboutSandbox(sb, started))
 	if err != nil {
-		s.discardSandbox(sb, errNotRecorded)
+		s.discardSandbox(ctx, sb, errNotRecorded)
 		if errors.Is(err, store.ErrNotFound) {
 			err = &apiError{code: http.StatusConflict, msg: "sandbox " + sb.ID + " was deleted while it was starting"}
 		}
 		return store.Sandbox{}, err
 	}
-	s.emit(ctx, cur, proto.EventSandboxCreated, kind)
-	s.emit(ctx, cur, proto.EventSandboxStarted, kind)
+	s.emit(ctx, cur, created)
+	s.emit(ctx, cur, started)
 	return cur, nil
 }
 
@@ -480,19 +481,20 @@ const usageTimeout = 5 * time.Second
 // is. Otherwise (the client gave up, the connection broke) the node may be
 // running it: the record is expired first, so that the reaper keeps retrying,
 // and only goes away once the node has confirmed the removal.
-func (s *Server) discardSandbox(sb store.Sandbox, cause error) {
-	ctx, cancel := context.WithTimeout(context.Background(), discardTimeout)
+func (s *Server) discardSandbox(ctx context.Context, sb store.Sandbox, cause error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discardTimeout)
 	defer cancel()
-	defer s.ended(ctx, sb, proto.EventSandboxError, "it could not be started")
+	ne := newEvent(ctx, proto.EventSandboxError, "it could not be started")
+	defer s.ended(ctx, sb, ne)
 	if nodeDidNothing(cause) {
-		if err := s.cfg.Store.DeleteSandbox(ctx, sb.ID); err != nil {
+		if err := s.cfg.Store.DeleteSandbox(ctx, sb.ID, aboutSandbox(sb, ne)); err != nil {
 			s.log.Error("delete failed sandbox", "sandbox", sb.ID, "err", err)
 		}
 		return
 	}
 	now := time.Now().UTC()
 	sb.State = proto.StateError
-	if err := s.cfg.Store.UpdateSandbox(ctx, sb); err != nil {
+	if err := s.cfg.Store.UpdateSandbox(ctx, sb, aboutSandbox(sb, ne)); err != nil {
 		s.log.Error("expire failed sandbox", "sandbox", sb.ID, "err", err)
 	}
 	if err := s.cfg.Store.SetSandboxExpiry(ctx, sb.ID, &now); err != nil {

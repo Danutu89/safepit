@@ -204,30 +204,7 @@ type (
 	}
 )
 
-// ---- events ----
-
 type (
-	EventData struct {
-		proto.EventData
-		KeyID      string               `json:"key_id,omitempty" doc:"The API key that made the sandbox"`
-		Actor      string               `json:"actor,omitempty" doc:"X-Safepit-Actor of the request that did it, when it came through the admin address"`
-		Snapshot   *Snapshot            `json:"snapshot,omitempty" doc:"In snapshot.*"`
-		Access     *proto.AccessRequest `json:"access_request,omitempty" doc:"In access_request.*"`
-		Reconciled bool                 `json:"reconciled,omitempty" doc:"The node did it and could not tell: this is the state it has now, not all that it went through"`
-	}
-	AdminEvent struct {
-		ID        string    `json:"id" doc:"The same as webhook-id"`
-		Cursor    string    `json:"cursor" doc:"Ask for what comes after it"`
-		Type      string    `json:"type"`
-		OwnerID   string    `json:"owner_id"`
-		Timestamp time.Time `json:"timestamp" doc:"When it happened. The order is that of the cursors"`
-		Data      EventData `json:"data"`
-	}
-	EventPage struct {
-		Events []AdminEvent `json:"events" doc:"The oldest first"`
-		Cursor string       `json:"cursor" doc:"Send it as after with the next request, also when there are no events"`
-		More   bool         `json:"more" doc:"There are more already: ask again at once"`
-	}
 	Snapshot struct{ proto.Snapshot }
 )
 
@@ -454,7 +431,7 @@ var draftOps = []apiOp{
 			draftLimit, {name: "wait_sec", like: 0, about: "Wait so long for the first event, 0 to 60 (default 0)"},
 			{name: "owner", like: "", about: "Only this owner"}, {name: "type", like: []string(nil), about: "Only these types. Repeat it for more"},
 		},
-		answers: []apiAnswer{{status: http.StatusOK, about: "The events", body: EventPage{},
+		answers: []apiAnswer{{status: http.StatusOK, about: "The events", body: proto.EventPage{},
 			example: `{"events":[{"id":"evt_5f0c","cursor":"41877","type":"sandbox.paused","owner_id":"ws_7f3k","timestamp":"2027-01-10T09:05:00Z","data":{"sandbox_id":"sbt3jxrsdak64o2nvl","template":"base","state":"paused","reason":"idle"}}],"cursor":"41877","more":false}`}},
 	},
 

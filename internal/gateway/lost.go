@@ -60,10 +60,11 @@ func canBeLost(sb store.Sandbox) bool {
 }
 
 // nodeReported compares, in the background, the sandboxes a node says it holds
-// with the records. reported is nil when the node is too old to say, which
-// says nothing about its sandboxes. One check runs per node; a report that
+// with the records, and their states with what it told (checkTold). reported is
+// nil when the node is too old to say, which says nothing about its sandboxes.
+// One check runs per node; a report that
 // comes meanwhile is dropped, the next heartbeat brings another.
-func (s *Server) nodeReported(nodeID string, reported *[]string) {
+func (s *Server) nodeReported(nodeID string, reported *[]string, tells bool, states map[string]string) {
 	if reported == nil {
 		return
 	}
@@ -83,6 +84,10 @@ func (s *Server) nodeReported(nodeID string, reported *[]string) {
 		defer cancel()
 		if err := s.checkHeld(ctx, nodeID, *reported); err != nil && s.baseCtx.Err() == nil {
 			s.log.Warn("could not check which sandboxes the node still holds, will retry", "node", nodeID, "err", err)
+			return
+		}
+		if err := s.checkTold(ctx, nodeID, tells, states); err != nil && s.baseCtx.Err() == nil {
+			s.log.Warn("could not check whether the node told all that its sandboxes did, will retry", "node", nodeID, "err", err)
 		}
 	}()
 }
@@ -168,10 +173,11 @@ func (s *Server) markLost(ctx context.Context, sb store.Sandbox, reason string) 
 		}
 		defer leases.ReleaseLease(context.WithoutCancel(ctx), mark, markLost)
 	}
-	marked, err := s.cfg.Store.MarkSandboxLost(ctx, sb.ID, reason)
+	ne := newEvent(ctx, proto.EventSandboxLost, reason)
+	marked, err := s.cfg.Store.MarkSandboxLost(ctx, sb.ID, reason, aboutSandbox(sb, ne))
 	if marked {
 		s.usage(ctx, sb, "lost")
-		s.ended(ctx, sb, proto.EventSandboxLost, reason)
+		s.ended(ctx, sb, ne)
 	}
 	return marked, err
 }

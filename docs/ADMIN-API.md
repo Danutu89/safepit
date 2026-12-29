@@ -5,7 +5,7 @@
 
 | Part | |
 | --- | --- |
-| [Access](#access), [acting for an owner](#acting-for-an-owner), [owners and limits](#owners-and-limits), [suspension](#suspension), [default template](#default-template), [keys](#keys), [secrets](#secrets), [nodes](#nodes), [join tokens](#join-tokens), [usage](#usage) | Works. Marked where something is missing |
+| [Access](#access), [acting for an owner](#acting-for-an-owner), [owners and limits](#owners-and-limits), [suspension](#suspension), [default template](#default-template), [keys](#keys), [secrets](#secrets), [nodes](#nodes), [join tokens](#join-tokens), [usage](#usage), [events](#events) | Works. Marked where something is missing |
 | Everything else | **Not implemented yet** |
 
 For whoever runs one Safepit for many customers: a service of their own holds the people and the screens, and tells Safepit what each customer may do. Every customer is an **owner**, an id that the service picks. Whatever has to hold for a customer is enforced by Safepit itself, because API keys, `sp`, the SDKs and MCP talk to it without passing through that service.
@@ -57,7 +57,7 @@ Conventions are those of [API.md](API.md#errors-and-limits): JSON, [strict bodie
 {"version": "0.2.0", "features": ["keys", "secrets", "limits"], "event_retention_sec": 2592000, "usage_grace_sec": 86400}
 ```
 
-`event_retention_sec` is `0` in a server without events, which is every one now. The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events` and `agent_accounts`. One is there only when all of it works.
+The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events` and `agent_accounts`. One is there only when all of it works.
 
 ## Errors
 
@@ -334,7 +334,7 @@ POST /v1/sandboxes
 - `state` is `ready`, `offline` (no heartbeat for 30 seconds) or `revoked`. `cordoned` is apart from it and survives restarts of both sides.
 - A cordoned node gets no new sandboxes: no create, import, or wake of a sandbox from another node. What is on it goes on, wakes there, and can be resized and rebuilt. A fork that can only be made there is `409`.
 - `sandboxes` says when a node is empty. Moving running sandboxes away is not in this contract.
-- `features` is what the node can do of this contract. Now there are `suspend` (it keeps a sandbox asleep by itself, whoever asks) and `usage` (it counts). A node from before has `[]`.
+- `features` is what the node can do of this contract. Now there are `suspend` (it keeps a sandbox asleep by itself, whoever asks), `usage` (it counts) and `states` (it says with every heartbeat what state its sandboxes are in). A node from before has `[]`.
 - New commands on the server: `sp node cordon <id>` and `sp node uncordon <id>`.
 
 ## Join tokens
@@ -404,9 +404,12 @@ More types may come; skip those you don't know.
 - **Order.** Events of one sandbox come in the order in which they happened. Across sandboxes the order is that of the cursors, and `timestamp` can go back a little.
 - **Twice.** An event is in the stream once. After a crash of yours you may read it again; `id` tells, and is the same as the `webhook-id`.
 - **Kept** for 30 days (`--event-retention`, at least 24 hours). A cursor from before is `410 cursor_expired`: begin again without `after`, and read the state with `GET`.
-- **From when.** They are recorded once there is an admin token, for all replicas. Without one, nothing is stored.
-- **What a node does by itself** (pause when idle, hibernate, wake) is written to its disk before it is sent, so a restart doesn't lose it. If the disk couldn't be written, the gateway notices at the next heartbeat that the state is another one, and adds one event for it with `"reconciled": true`: the state is right, steps in between may be missing. The same goes for nodes from before this version.
-- Filters (`owner`, `type`) don't change what a cursor means.
+- **From when.** They are recorded once there is an admin token, for all replicas, also when it is revoked later. Without one, nothing is stored. A sandbox from before the first token comes into the stream at the next heartbeat, with its state then and `"reconciled": true`.
+- **What a node does by itself** (pause when idle, hibernate, wake) is in `events.jsonl` in its data directory until the gateway has it, so a restart doesn't lose it. If it is lost all the same (the disk couldn't be written, the machine lost its power, more than 5,000 waited), the gateway notices at the next heartbeat that the state is another one, and adds one event for it with `"reconciled": true`: the state is right, steps in between may be missing. The same goes for nodes from before this version, at the heartbeat after that: the gateway has to ask them, and an event may still be on its way. Webhooks don't get such an event.
+- **`actor`** is also that of a pause, a resume and a wake, when the node is of this version.
+- Filters (`owner`, `type`, which can be there more than once) don't change what a cursor means. An unknown `type` is `400`.
+- A cursor from after the last event, which a database put back from a backup may cause, is `410` too.
+- A server with `--store file` or `memory` keeps the last 10,000 events.
 
 `snapshot.ready` and `snapshot.failed` are new for webhooks too. One with an empty `events` list gets them, as API.md says. A restricted key's webhook gets those of the snapshots that key made. Access requests don't go to webhooks.
 

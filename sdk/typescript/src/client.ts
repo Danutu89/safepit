@@ -232,7 +232,7 @@ function resizeBody(options: ResizeOptions): Record<string, unknown> {
   return body;
 }
 
-function parseSnapshot(value: unknown): Snapshot {
+export function parseSnapshot(value: unknown): Snapshot {
   const obj = asRecord(value, "snapshot");
   const id = str(obj, "id");
   if (id === "") {

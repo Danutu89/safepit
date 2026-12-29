@@ -292,8 +292,8 @@ BODY = json.dumps(
 ).encode()
 
 
-def sign(at: int, key: bytes = RAW) -> str:
-    return "v1," + base64.b64encode(hmac.new(key, b"evt_1.%d." % at + BODY, hashlib.sha256).digest()).decode()
+def sign(at: int, key: bytes = RAW, body: bytes = BODY) -> str:
+    return "v1," + base64.b64encode(hmac.new(key, b"evt_1.%d." % at + body, hashlib.sha256).digest()).decode()
 
 
 def signed(signature: str, at: int) -> Dict[str, str]:
@@ -304,6 +304,19 @@ def test_verify_webhook() -> None:
     now = int(time.time())
     event = verify_webhook(BODY, signed(sign(now), now), SECRET)
     assert (event.type, event.sandbox_id, event.reason, event.parent_id) == ("sandbox.paused", "sb1", "idlé", "")
+    assert event.snapshot is None
+    snapshot = {
+        "id": "snap1",
+        "name": "ready",
+        "state": "error",
+        "error": "too large",
+        "created_at": AT,
+        "updated_at": AT,
+    }
+    about = {"id": "evt_1", "type": "snapshot.failed", "timestamp": AT, "data": {"snapshot": snapshot}}
+    body = json.dumps(about).encode()
+    failed = verify_webhook(body, signed(sign(now, body=body), now), SECRET).snapshot
+    assert failed is not None and (failed.id, failed.error) == ("snap1", "too large")
     verify_webhook(BODY.decode(), signed(sign(now), now), SECRET)
     # After a rotation there are two, and other versions may come.
     verify_webhook(BODY, signed(f"v1a,xx {sign(now, b'other')} {sign(now)}", now), SECRET)

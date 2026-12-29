@@ -494,11 +494,15 @@ A webhook is a URL of yours that Safepit calls when something happens to your sa
 | --- | --- | --- |
 | `sandbox.created` | A create or a fork is done | `create` or `fork` |
 | `sandbox.started` | It runs: just made, resumed, or woken by a call | `create`, `fork`, or empty |
-| `sandbox.paused` | It is paused, with its memory | `idle` or `user` |
+| `sandbox.paused` | It is paused, with its memory | `idle`, `user`, or `suspended` with its owner |
 | `sandbox.stopped` | A paused sandbox was hibernated: it is on disk and uses no memory | `idle` or `user`, as when it was paused |
 | `sandbox.error` | It could not be started, or its wake broke it | In words |
 | `sandbox.deleted` | It is gone for good | `user`, `timeout`, `idle`, `lost` or `error` |
 | `sandbox.lost` | Its node no longer has it | In words, when the node knows |
+| `snapshot.ready` | A snapshot or an import is done | |
+| `snapshot.failed` | It could not be made | |
+
+The `data` of the last two has a `snapshot`, as `GET /v1/snapshots/{id}` shows it, and nothing about a sandbox. A failed one says why in its `error`.
 
 An empty `events` means all of them, also those of later versions. A request looks like this:
 
@@ -515,11 +519,11 @@ webhook-signature: v1,<base64>
 - **Signature:** HMAC-SHA256 of `<webhook-id>.<webhook-timestamp>.<body>`, with the bytes that the secret holds in base64 after `whsec_`. In the 24 hours after a rotation the header has two signatures, separated by a space; one good one is enough. Refuse a timestamp that is more than a few minutes off.
 - **Answer** with any `2xx` within 10 seconds. Anything else, a redirect included, is a failure. It is tried again after 5 s, 30 s, 2 min, 10 min, 30 min, 1 h and 2 h, then given up; one older than 24 hours is given up at its next failure.
 - **More than once:** the same event can arrive again, with the same `webhook-id`. Skip those you have seen.
-- **Order:** the events of one sandbox arrive one after the other. While one is being tried again, the later ones of that sandbox wait. Other sandboxes don't.
+- **Order:** the events of one sandbox, or of one snapshot, arrive one after the other. While one is being tried again, the later ones of that sandbox wait. Other sandboxes don't.
 - **URL:** `https://` only, at a public address. Private, loopback and link-local addresses are refused when the request is made, whatever the name resolves to.
-- **Who gets what:** an owner can have 20. A [restricted key](#policies-of-api-keys) sees only the webhooks it made, and those get only the events of the sandboxes it made.
+- **Who gets what:** an owner can have 20. A [restricted key](#policies-of-api-keys) sees only the webhooks it made, and those get only the events of the sandboxes and snapshots it made.
 - **Disabled:** it gets nothing new. What was on its way waits and goes out when it is enabled again.
-- What a node does by itself (`paused`, `started`, `stopped`) needs a node of this version. Such events wait in the node's memory while the gateway can't be reached, and are lost if the node stops meanwhile; a node that hibernates its sandboxes because it stops tells nothing. Read `GET /v1/sandboxes/{id}` when you must be sure.
+- What a node does by itself (`paused`, `started`, `stopped`) needs a node of this version. Such events wait on the node's disk while the gateway can't be reached; the oldest are lost when there are more than 5,000. A node that hibernates its sandboxes because it stops tells nothing. Read `GET /v1/sandboxes/{id}` when you must be sure.
 
 ### Exec
 
@@ -865,15 +869,15 @@ call to a node. Requests travel over direct HTTP or over the node's outbound HTT
 | Method | Path | Auth | Request → response |
 | --- | --- | --- | --- |
 | `POST` | `/internal/v1/nodes/register` | `Bearer <join token>` (explicit `--join-token` / `SAFEPIT_JOIN_TOKEN` or a `join_tokens` row), or `X-Safepit-Node-Token` matching the node's current/pending token | `{"id", "url", "runtime", "capacity", "version", "cpu_template?", "snapshots_shared?", "sandbox_ids?", "features?", "stored?"}` → `{"node_token", "heartbeat_interval_s", "heartbeat_interval_ms?"}` |
-| `POST` | `/internal/v1/nodes/{id}/heartbeat` | `Bearer <node token>` (current or pending; validated by hash on any HA replica) | `{"sandboxes": N, "cpu_template?", "snapshots_shared?", "sandbox_ids?", "features?", "stored?", "usage?"}` → `204`, or `200 {"node_token"?, "usage_taken"?}`, with the token on rotation (`--node-token-ttl` or `sp node rotate`); `404` means re-register |
-| `POST` | `/internal/v1/nodes/{id}/events` | `Bearer <node token>` (current or pending) | `{"events": [{id, sandbox_id, type, reason?, at}]}`, at most 200 in order → `204`. For [webhooks](#webhooks); an event sent twice counts once |
+| `POST` | `/internal/v1/nodes/{id}/heartbeat` | `Bearer <node token>` (current or pending; validated by hash on any HA replica) | `{"sandboxes": N, "cpu_template?", "snapshots_shared?", "sandbox_ids?", "features?", "stored?", "usage?", "states?"}` → `204`, or `200 {"node_token"?, "usage_taken"?}`, with the token on rotation (`--node-token-ttl` or `sp node rotate`); `404` means re-register |
+| `POST` | `/internal/v1/nodes/{id}/events` | `Bearer <node token>` (current or pending) | `{"events": [{id, sandbox_id, type, reason?, actor?, at}]}`, at most 200 in order → `204`. For [webhooks](#webhooks) and the [admin API](ADMIN-API.md#events); an event sent twice counts once |
 | `GET` | `/internal/v1/nodes/{id}/tunnel` | `Bearer <node token>` (current or pending), `Connection: Upgrade`, `Upgrade: safepit-tunnel` | `101` parked tunnel. Gateway writes `0x01` when claiming a tunnel, then speaks HTTP/1.1 over it |
 
 Registration and heartbeat rules:
 
 - Empty `url` selects tunnel mode. `id` must be at most 253 bytes of UTF-8 without control characters or `/ ? # % \|`, and not `.` or `..` (invalid IDs, NUL bytes, or numbers over 32 bits return `400` before checking the join token).
 - Re-registering an online node (fresh heartbeat within the 30 s TTL, not revoked) also requires its current node token in `X-Safepit-Node-Token` (`409` otherwise). An offline or revoked node ID can re-register with just a join token and gets a fresh random token. A registered node can re-register with its own node token alone even after the join token expired.
-- `features` lists what the node can do that older ones can't, such as `suspend`. `stored` maps each hibernated sandbox to the bytes that it takes. `usage` is `{source, totals: [{sandbox_id, hour, vcpus, memory_mib, active_ms, egress_bytes_in, egress_bytes_out}]}`: totals that only grow, sent again until the gateway answers `usage_taken`. Without them the gateway treats the node as [one from before](ADMIN-API.md#upgrades-and-old-versions).
+- `features` lists what the node can do that older ones can't, such as `suspend`. `stored` maps each hibernated sandbox to the bytes that it takes. `usage` is `{source, totals: [{sandbox_id, hour, vcpus, memory_mib, active_ms, egress_bytes_in, egress_bytes_out}]}`: totals that only grow, sent again until the gateway answers `usage_taken`. `states` maps each sandbox to its state; it is left out while the node has events to send. Without them the gateway treats the node as [one from before](ADMIN-API.md#upgrades-and-old-versions).
 - Using a pending rotation token on heartbeat or tunnel promotes it to current. The old token stays valid until promotion.
 - `sandbox_ids` lists all sandboxes the node holds (`[]` means none; omitted by older nodes or when hibernated records cannot be read). If a live sandbox is missing from the list, the gateway double-checks `GET /internal/v1/held` (which also returns `ended`: `{"sandbox_ids": […], "ended": {"<id>": "<reason>"}}`) before marking it `lost`. Sandboxes being deleted are skipped (a failed delete is re-checked after 3 minutes). Unknown sandboxes are only logged.
 
@@ -882,7 +886,7 @@ Registration and heartbeat rules:
 | Method | Path | Request → response |
 | --- | --- | --- |
 | `GET` | `/internal/v1/info` | `{"id", "runtime", "capacity", "sandboxes", "version", "ready_vms?"}`; `ready_vms` only with `--ready-vms`: `{limit, vms, memory_bytes, max_memory_bytes, served, missed, sizes}` |
-| `GET` | `/internal/v1/held` | `{"sandbox_ids": [...], "ended?": {"<id>": "<reason>"}}` |
+| `GET` | `/internal/v1/held` | `{"sandbox_ids": [...], "ended?": {"<id>": "<reason>"}, "states?": {"<id>": "<state>"}}` |
 | `GET` | `/internal/v1/sandboxes` | `[NodeSandbox]` |
 | `POST` | `/internal/v1/sandboxes` | `proto.NodeCreateRequest {id, template, env, vcpus, memory_mib, disk_mib, egress, auth?, idle_pause_sec?, idle_delete_sec?}` → `proto.NodeSandbox {id, state, runtime, last_active, agent_auth?}` |
 | `GET` | `/internal/v1/sandboxes/{id}` | `NodeSandbox` including `egress_bytes_in?` (upstream→guest) and `egress_bytes_out?` (guest→upstream) when non-zero |

@@ -427,12 +427,14 @@ func (s *Server) directConnFor(n store.Node) (*nodeConn, error) {
 	s.relayMu.Lock()
 	defer s.relayMu.Unlock()
 	if nc := s.relayConns[key]; nc != nil && nc.getToken() == tok {
+		nc.keepsActor.Store(nodeCan(n, proto.NodeFeatureStates)) // it may be another version now
 		return nc, nil
 	}
 	if old := s.relayConns[key]; old != nil {
 		old.close()
 	}
 	nc := s.newNodeConn(n.ID, tok, n.URL)
+	nc.keepsActor.Store(nodeCan(n, proto.NodeFeatureStates))
 	s.relayConns[key] = nc
 	return nc, nil
 }
@@ -442,6 +444,7 @@ func (s *Server) directConnFor(n store.Node) (*nodeConn, error) {
 func newRelayNodeConn(nodeID, sockPath, secret string) *nodeConn {
 	base := unixTransport(sockPath)
 	nc := &nodeConn{id: nodeID, base: "http://relay"}
+	nc.keepsActor.Store(true) // the other replica knows the node
 	nc.client = &http.Client{CheckRedirect: noRedirect, Transport: &relayTransport{nodeID: nodeID, secret: secret, base: base}}
 	return nc
 }
@@ -519,6 +522,9 @@ func (s *Server) relayHandler() http.Handler {
 				pr.Out.Header.Del("X-API-Key")
 				pr.Out.Header.Del(headerClusterSecret)
 				pr.Out.Header.Set(proto.HeaderNodeToken, nc.getToken())
+				if !nc.keepsActor.Load() {
+					pr.Out.Header.Del(proto.HeaderActor)
+				}
 				pr.SetXForwarded()
 			},
 			Transport:     nc.client.Transport,

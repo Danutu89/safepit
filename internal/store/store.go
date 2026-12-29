@@ -152,9 +152,13 @@ type Sandbox struct {
 	// OwnerSuspendedAt is there while the owner is suspended. The store fills
 	// it in.
 	OwnerSuspendedAt *time.Time `json:"-"`
-	CreatedAt        time.Time  `json:"created_at"`
-	UpdatedAt        time.Time  `json:"updated_at"`
-	DeletedAt        *time.Time `json:"deleted_at,omitempty"`
+	// ToldState is the state after the last Event of this sandbox, and ToldAt
+	// the cursor of that one. Only what adds events changes them.
+	ToldState string     `json:"told_state,omitempty"`
+	ToldAt    int64      `json:"told_at,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+	UpdatedAt time.Time  `json:"updated_at"`
+	DeletedAt *time.Time `json:"deleted_at,omitempty"`
 }
 
 // SandboxPage asks for a part of an owner's sandboxes.
@@ -244,9 +248,10 @@ type Store interface {
 	// FinishSnapshot writes the state, the error, the sizes, the config and
 	// where it can be used (Shared, CPUTemplate) of one that is being created.
 	// ErrNotFound: it is not, any more. A *LimitError: with it the owner would be
-	// over a limit, so it is written down as failed, for that reason.
-	FinishSnapshot(ctx context.Context, sn Snapshot) error
-	DeleteSnapshot(ctx context.Context, id string) error
+	// over a limit, so it is written down as failed, for that reason. evs make
+	// the events of the snapshot as it was written.
+	FinishSnapshot(ctx context.Context, sn Snapshot, evs ...func(Snapshot) Event) error
+	DeleteSnapshot(ctx context.Context, id string, evs ...Event) error
 
 	UpsertNode(ctx context.Context, n Node) error
 	GetNode(ctx context.Context, id string) (Node, error)
@@ -262,7 +267,7 @@ type Store interface {
 	// EgressPolicy, the size and so on) or nothing does (APIKeyID, AgentAuth):
 	// callers write back a record they read earlier, which must not undo what was
 	// set meanwhile.
-	UpdateSandbox(ctx context.Context, s Sandbox) error
+	UpdateSandbox(ctx context.Context, s Sandbox, evs ...Event) error
 	// SetSandboxEgress replaces the stored egress policy of a live sandbox.
 	SetSandboxEgress(ctx context.Context, id, policy string) error
 	// RevokeDesktopLinks adds one to the DesktopLinkGen of a live sandbox.
@@ -281,11 +286,11 @@ type Store interface {
 	// any, without those in the state "lost".
 	CountSandboxesByNode(ctx context.Context) (map[string]int, error)
 	// DeleteSandbox marks a sandbox as gone, and drops the keys bound to it.
-	DeleteSandbox(ctx context.Context, id string) error
+	DeleteSandbox(ctx context.Context, id string, evs ...Event) error
 	// MarkSandboxLost moves a running, paused or hibernated sandbox to the
 	// state "lost" and reports whether it did. Any other sandbox, a missing
 	// one included, stays as it is. reason is why, "" when nobody knows.
-	MarkSandboxLost(ctx context.Context, id, reason string) (bool, error)
+	MarkSandboxLost(ctx context.Context, id, reason string, evs ...Event) (bool, error)
 
 	AppendUsage(ctx context.Context, e UsageEvent) error
 	ListUsage(ctx context.Context, sandboxID string) ([]UsageEvent, error)
@@ -296,6 +301,7 @@ type Store interface {
 	AdminStore
 	OwnerStore
 	UsageStore
+	EventStore
 
 	Close() error
 }

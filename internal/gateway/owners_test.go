@@ -20,13 +20,14 @@ type ownerNode struct {
 	*policyNode
 	old bool
 
-	mu    sync.Mutex
-	size  map[string]*proto.Size
-	next  map[string]*proto.Size
-	state map[string]string
-	why   map[string]string // pause_reason
-	asked []string          // what it was told about suspensions
-	saved proto.NodeSnapshot
+	mu     sync.Mutex
+	size   map[string]*proto.Size
+	next   map[string]*proto.Size
+	state  map[string]string
+	why    map[string]string // pause_reason
+	asked  []string          // what it was told about suspensions
+	saved  proto.NodeSnapshot
+	states map[string]string // see proto.HeldSandboxes
 }
 
 func (n *ownerNode) view(id string) proto.NodeSandbox {
@@ -48,6 +49,12 @@ func (n *ownerNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, n.view(id))
 	}
 	switch {
+	case r.URL.Path == "/internal/v1/held":
+		ids := []string{}
+		for id := range n.states {
+			ids = append(ids, id)
+		}
+		writeJSON(w, http.StatusOK, proto.HeldSandboxes{SandboxIDs: &ids, States: n.states})
 	case strings.HasSuffix(r.URL.Path, "/snapshots"), strings.HasSuffix(r.URL.Path, "/import"), op == "save":
 		if r.Method == http.MethodDelete {
 			n.asked = append(n.asked, "delete files")

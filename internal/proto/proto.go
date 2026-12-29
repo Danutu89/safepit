@@ -72,10 +72,13 @@ const (
 	NodeFeatureSuspend = "suspend"
 	// NodeFeatureUsage: HeartbeatRequest.Usage.
 	NodeFeatureUsage = "usage"
+	// NodeFeatureStates: HeartbeatRequest.States, HeldSandboxes.States, and
+	// HeaderActor, which an older node would pass on to the sandbox.
+	NodeFeatureStates = "states"
 )
 
 // NodeFeatures are those of this version.
-var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage}
+var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates}
 
 // ---- Public API ----
 
@@ -646,6 +649,9 @@ type HeartbeatRequest struct {
 	Stored map[string]int64 `json:"stored"`
 	// Usage is what changed since the gateway last answered with UsageTaken.
 	Usage *NodeUsage `json:"usage,omitempty"`
+	// States are those of its sandboxes. It leaves out those that are changing
+	// now, and all of them while the gateway doesn't have all of its events.
+	States map[string]string `json:"states,omitempty"`
 }
 
 // NodeUsage is how much the sandboxes of a node used.
@@ -672,6 +678,8 @@ type HeldSandboxes struct {
 	// Ended are sandboxes the node no longer holds because they ended by
 	// themselves, with the reason. An older node leaves it out.
 	Ended map[string]string `json:"ended,omitempty"`
+	// States: see HeartbeatRequest.
+	States map[string]string `json:"states,omitempty"`
 }
 
 // HeartbeatResponse is returned (200) when the heartbeat carries a new node

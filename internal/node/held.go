@@ -30,7 +30,7 @@ func (n *Node) held() *[]string {
 }
 
 func (n *Node) handleHeld(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, proto.HeldSandboxes{SandboxIDs: n.held(), Ended: n.endedReasons()})
+	writeJSON(w, http.StatusOK, proto.HeldSandboxes{SandboxIDs: n.held(), Ended: n.endedReasons(), States: n.states()})
 }
 
 // endedReasons tells why each sandbox that ended by itself did.

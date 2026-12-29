@@ -216,8 +216,8 @@ func (c *chaosStore) CreateSandboxWithQuota(ctx context.Context, sb store.Sandbo
 func (c *chaosStore) GetSandbox(ctx context.Context, id string) (store.Sandbox, error) {
 	return chaosDo(c, ctx, true, func(ctx context.Context) (store.Sandbox, error) { return c.fullStore.GetSandbox(ctx, id) })
 }
-func (c *chaosStore) UpdateSandbox(ctx context.Context, sb store.Sandbox) error {
-	return chaosErr(c, ctx, true, func(ctx context.Context) error { return c.fullStore.UpdateSandbox(ctx, sb) })
+func (c *chaosStore) UpdateSandbox(ctx context.Context, sb store.Sandbox, evs ...store.Event) error {
+	return chaosErr(c, ctx, true, func(ctx context.Context) error { return c.fullStore.UpdateSandbox(ctx, sb, evs...) })
 }
 func (c *chaosStore) ListSandboxes(ctx context.Context, owner string) ([]store.Sandbox, error) {
 	return chaosDo(c, ctx, true, func(ctx context.Context) ([]store.Sandbox, error) { return c.fullStore.ListSandboxes(ctx, owner) })
@@ -231,11 +231,11 @@ func (c *chaosStore) ListNodeSandboxes(ctx context.Context, node string) ([]stor
 func (c *chaosStore) CountSandboxesByNode(ctx context.Context) (map[string]int, error) {
 	return chaosDo(c, ctx, true, c.fullStore.CountSandboxesByNode)
 }
-func (c *chaosStore) DeleteSandbox(ctx context.Context, id string) error {
-	return chaosErr(c, ctx, true, func(ctx context.Context) error { return c.fullStore.DeleteSandbox(ctx, id) })
+func (c *chaosStore) DeleteSandbox(ctx context.Context, id string, evs ...store.Event) error {
+	return chaosErr(c, ctx, true, func(ctx context.Context) error { return c.fullStore.DeleteSandbox(ctx, id, evs...) })
 }
-func (c *chaosStore) MarkSandboxLost(ctx context.Context, id, reason string) (bool, error) {
-	return chaosDo(c, ctx, true, func(ctx context.Context) (bool, error) { return c.fullStore.MarkSandboxLost(ctx, id, reason) })
+func (c *chaosStore) MarkSandboxLost(ctx context.Context, id, reason string, evs ...store.Event) (bool, error) {
+	return chaosDo(c, ctx, true, func(ctx context.Context) (bool, error) { return c.fullStore.MarkSandboxLost(ctx, id, reason, evs...) })
 }
 func (c *chaosStore) AppendUsage(ctx context.Context, e store.UsageEvent) error {
 	return chaosErr(c, ctx, true, func(ctx context.Context) error { return c.fullStore.AppendUsage(ctx, e) })

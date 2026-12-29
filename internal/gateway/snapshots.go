@@ -171,7 +171,7 @@ func (s *Server) saveSnapshot(ctx context.Context, c caller, sb store.Sandbox, n
 	var got proto.NodeSnapshot
 	err := nc.do(ctx, http.MethodPost, "/internal/v1/sandboxes/"+sb.ID+"/save", proto.NodeSaveRequest{SnapshotID: sn.ID, RootOnly: req.RootOnly}, &got)
 	if err != nil {
-		s.discardSnapshot(sn, err)
+		s.discardSnapshot(ctx, sn, err)
 		return store.Snapshot{}, tooOld(nc, err, "save snapshots")
 	}
 	sn, err = s.finishSnapshot(ctx, sn, got, sb.TemplateID)
@@ -203,7 +203,7 @@ func (s *Server) finishSnapshot(ctx context.Context, sn store.Snapshot, got prot
 		s.dropFiles(sn) // the record stays, to say why
 		return store.Snapshot{}, ownerErr(err)
 	} else if err != nil {
-		s.discardSnapshot(sn, errNotRecorded)
+		s.discardSnapshot(ctx, sn, errNotRecorded)
 		if errors.Is(err, store.ErrNotFound) {
 			err = &apiError{code: http.StatusConflict, msg: "the snapshot " + sn.Name + " was deleted while it was made"}
 		}
@@ -215,15 +215,20 @@ func (s *Server) finishSnapshot(ctx context.Context, sn store.Snapshot, got prot
 	return sn, nil
 }
 
-// putSnapshotState is FinishSnapshot with a few more tries, as for sandboxes.
+// putSnapshotState is FinishSnapshot with a few more tries, as for sandboxes,
+// and tells the webhooks what became of sn.
 func (s *Server) putSnapshotState(ctx context.Context, sn store.Snapshot) error {
-	err := s.cfg.Store.FinishSnapshot(ctx, sn)
+	done := s.snapshotDone(ctx)
+	err := s.cfg.Store.FinishSnapshot(ctx, sn, done.make)
 	for _, pause := range recordRetries {
 		if err == nil || errors.Is(err, store.ErrNotFound) || errors.As(err, new(*store.LimitError)) {
 			break
 		}
 		time.Sleep(pause)
-		err = s.cfg.Store.FinishSnapshot(ctx, sn)
+		err = s.cfg.Store.FinishSnapshot(ctx, sn, done.make)
+	}
+	if err == nil || errors.As(err, new(*store.LimitError)) {
+		done.tell(ctx)
 	}
 	return err
 }
@@ -231,23 +236,30 @@ func (s *Server) putSnapshotState(ctx context.Context, sn store.Snapshot) error 
 // discardSnapshot drops the record of a snapshot that its node failed to make
 // with cause. While the node may have some of its files the record stays, as one
 // that failed or, at worst, for the reaper.
-func (s *Server) discardSnapshot(sn store.Snapshot, cause error) {
-	ctx, cancel := context.WithTimeout(context.Background(), discardTimeout)
+func (s *Server) discardSnapshot(ctx context.Context, sn store.Snapshot, cause error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discardTimeout)
 	defer cancel()
+	done := s.snapshotDone(ctx)
+	sn.State, sn.Error = proto.SnapshotError, "it could not be saved"
 	var err error
 	if nodeDidNothing(cause) { // or it cleaned up
-		err = s.cfg.Store.DeleteSnapshot(ctx, sn.ID)
-	} else {
-		err = s.removeSnapshot(ctx, sn)
+		err = s.cfg.Store.DeleteSnapshot(ctx, sn.ID, done.make(sn))
+	} else if err = s.removeFiles(ctx, sn); err == nil {
+		err = s.cfg.Store.DeleteSnapshot(ctx, sn.ID, done.make(sn))
+	}
+	if err == nil {
+		done.tell(ctx)
 	}
 	if err == nil || errors.Is(err, store.ErrNotFound) {
 		return
 	}
 	s.log.Warn("a snapshot that failed is still there", "snapshot", sn.ID, "node", sn.NodeID, "err", err)
-	sn.State, sn.Error = proto.SnapshotError, "it could not be saved; delete it"
-	if err := s.cfg.Store.FinishSnapshot(ctx, sn); err != nil {
+	sn.Error = "it could not be saved; delete it"
+	if err := s.cfg.Store.FinishSnapshot(ctx, sn, done.make); err != nil {
 		s.log.Error("store snapshot state", "snapshot", sn.ID, "err", err)
+		return
 	}
+	done.tell(ctx)
 }
 
 // dropFiles deletes the files of sn, whose record stays. What is left of them
@@ -292,12 +304,21 @@ func (s *Server) reapSnapshots(ctx context.Context, now time.Time) {
 			continue
 		}
 		dctx, cancel := context.WithTimeout(ctx, reaperDestroyTimeout)
-		err := s.removeSnapshot(dctx, sn)
+		done := s.snapshotDone(ctx)
+		sn.State, sn.Error = proto.SnapshotError, "the server stopped while it was made"
+		err := s.removeFiles(dctx, sn)
+		if err == nil {
+			err = s.cfg.Store.DeleteSnapshot(dctx, sn.ID, done.make(sn))
+		}
 		cancel()
+		if errors.Is(err, store.ErrNotFound) {
+			continue // another replica was faster
+		}
 		if err != nil {
 			s.log.Warn("reaper: delete abandoned snapshot failed, will retry", "snapshot", sn.ID, "err", err)
 			continue
 		}
+		done.tell(ctx)
 		s.log.Info("reaper: deleted abandoned snapshot", "snapshot", sn.ID)
 	}
 }

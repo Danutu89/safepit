@@ -113,7 +113,7 @@ func (m *Memory) ListSnapshots(ctx context.Context, ownerID string) ([]Snapshot,
 	return out, nil
 }
 
-func (m *Memory) FinishSnapshot(ctx context.Context, sn Snapshot) error {
+func (m *Memory) FinishSnapshot(ctx context.Context, sn Snapshot, evs ...func(Snapshot) Event) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	i := slices.IndexFunc(m.data.Snapshots, func(o Snapshot) bool { return o.ID == sn.ID })
@@ -132,10 +132,13 @@ func (m *Memory) FinishSnapshot(ctx context.Context, sn Snapshot) error {
 	o.VCPUs, o.MemoryMiB, o.DiskMiB = sn.VCPUs, sn.MemoryMiB, sn.DiskMiB
 	o.UpdatedAt = time.Now().UTC()
 	m.data.Snapshots[i] = o
+	for _, ev := range evs {
+		m.addEvents(ev(sn))
+	}
 	return cmp.Or(m.persist(), over)
 }
 
-func (m *Memory) DeleteSnapshot(ctx context.Context, id string) error {
+func (m *Memory) DeleteSnapshot(ctx context.Context, id string, evs ...Event) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	n := len(m.data.Snapshots)
@@ -143,6 +146,7 @@ func (m *Memory) DeleteSnapshot(ctx context.Context, id string) error {
 	if len(m.data.Snapshots) == n {
 		return ErrNotFound
 	}
+	m.addEvents(evs...)
 	return m.persist()
 }
 
@@ -285,7 +289,7 @@ func (s *SQL) snapshots(ctx context.Context, q string, args ...any) ([]Snapshot,
 	return out, rows.Err()
 }
 
-func (s *SQL) FinishSnapshot(ctx context.Context, sn Snapshot) error {
+func (s *SQL) FinishSnapshot(ctx context.Context, sn Snapshot, evs ...func(Snapshot) Event) error {
 	var over error
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
 		over = nil
@@ -310,13 +314,20 @@ func (s *SQL) FinishSnapshot(ctx context.Context, sn Snapshot) error {
 		if over != nil {
 			put = sn.failed(over)
 		}
-		return affected(tx.ExecContext(ctx, s.rebind(`UPDATE snapshots SET state = ?, error = ?, shared = ?, cpu_template = ?, config = ?, size_bytes = ?, vcpus = ?, memory_mib = ?, disk_mib = ?, updated_at = ?
+		if err := affected(tx.ExecContext(ctx, s.rebind(`UPDATE snapshots SET state = ?, error = ?, shared = ?, cpu_template = ?, config = ?, size_bytes = ?, vcpus = ?, memory_mib = ?, disk_mib = ?, updated_at = ?
 			WHERE id = ? AND state = 'creating'`),
-			put.State, put.Error, s.boolArg(put.Shared), put.CPUTemplate, put.Config, put.SizeBytes, put.VCPUs, put.MemoryMiB, put.DiskMiB, s.timeArg(time.Now().UTC()), put.ID))
+			put.State, put.Error, s.boolArg(put.Shared), put.CPUTemplate, put.Config, put.SizeBytes, put.VCPUs, put.MemoryMiB, put.DiskMiB, s.timeArg(time.Now().UTC()), put.ID)); err != nil {
+			return err
+		}
+		var add []Event
+		for _, ev := range evs {
+			add = append(add, ev(put))
+		}
+		return s.addEvents(ctx, tx, add...)
 	})
 	return cmp.Or(err, over)
 }
 
-func (s *SQL) DeleteSnapshot(ctx context.Context, id string) error {
-	return affected(s.exec(ctx, "DELETE FROM snapshots WHERE id = ?", id))
+func (s *SQL) DeleteSnapshot(ctx context.Context, id string, evs ...Event) error {
+	return s.changeWith(ctx, evs, "DELETE FROM snapshots WHERE id = ?", id)
 }
