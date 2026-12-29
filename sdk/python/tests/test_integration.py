@@ -461,7 +461,11 @@ def test_real_server_templates_me_and_tools(real_server: Tuple[str, str, Path]) 
         assert "late\n" in say("exec", command="sleep 1.5; cat late.txt")
         assert not sandbox.exec("exit 4", wait_ms=5000).running
         # A background process ends the way its answer says, with its children.
-        started = say("exec", command="sleep 62 & sleep 62", background=True)
+        # Both children are there before it is told to end: a shell holds signals
+        # back while it forks, so one sent just then misses the child.
+        started = say("exec", command="sleep 62 & sleep 62 & touch both-started; wait", background=True)
+        up = "for i in $(seq 50); do test -e both-started && exit 0; sleep 0.1; done; exit 1"
+        assert say("exec", command=up) == "exit_code: 0\n"
         stop = re.search(r"the command (kill -TERM -([0-9]+)) ends it", started)
         assert stop is not None
         assert say("exec", command=stop.group(1)) == "exit_code: 0\n"
