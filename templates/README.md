@@ -76,4 +76,9 @@ Every template must satisfy three rules:
 2. Keep loopback entries in `/etc/hosts` and leave `/etc/resolv.conf` without a `nameserver`. Sandboxes have no network interface, so external hostnames resolve on the host egress proxy (`CONNECT` by hostname) through `127.0.0.1:3128` → `vsock:10001` or `egress.sock`. On Firecracker the guest-agent adds its own `nameserver` at boot.
 3. Register the template in the gateway `templates` table. At startup, the gateway seeds `base`, `coding-agent`, `docker`, `desktop`, `navi`, and `t3os` and rejects unknown names. For custom templates (`playwright`, `android-apksim`, or your own), insert a row in `templates` and copy the rootfs to every node.
 
+Two directories of the rootfs may have executables, which run as root in the order of their names:
+
+- `/etc/safepit/start.d`: in every sandbox once it has its identity, in the background.
+- `/etc/safepit/template.d`: in the VM of the [template snapshot](../docs/ARCHITECTURE.md#template-snapshots), so that a service is up in every sandbox made from it. Only for services that keep no keys or ids of their own, and never the only way to start them: a sandbox that boots without a snapshot doesn't run these.
+
 If a registered template's files are missing on the chosen node, create fails with `template "<name>" is not installed on the node`.

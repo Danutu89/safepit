@@ -14,6 +14,9 @@ import (
 // included, and stays locked until the node gives it an identity of its own
 // (POST /v1/identity). That works once: nothing can give a sandbox in use
 // another identity.
+//
+// What a template hook started (template_hooks.go) is in every copy too, and goes
+// on from the moment that the VM is resumed.
 
 const (
 	// minIdentityEntropy is what the kernel's generator needs to be unlike that
@@ -40,6 +43,10 @@ func (s *Server) handleTemplatePrepare(w http.ResponseWriter, r *http.Request) {
 	defer s.identityMu.Unlock()
 	if !s.locked.Load() || s.identified {
 		writeErr(w, http.StatusConflict, "this is not a template")
+		return
+	}
+	if err := s.runTemplateHooks(r.Context()); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if s.cfg.System {
