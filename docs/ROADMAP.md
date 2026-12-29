@@ -8,15 +8,37 @@ This page shows what works today in Safepit v0.1, what has only been partly test
 
 **Partly proven (`🟡`).**
 
-- **gVisor:** tested with `runsc 20261221` on Linux arm64 in an unprivileged container (disk quota, pause, snapshot/restore, restart, egress CA, user exec/pty, `coding-agent`, `desktop`, SSH, agent probes).
-- **Firecracker:** tested with `1.19.0` on Linux arm64 nested KVM and QEMU emulation (with and without jailer), plus real `linux/amd64` Firecracker on Ubuntu 24.04 GitHub runners (`selfhost.sh` and `scripts/test-server-ssh.sh`).
+- **gVisor:** tested with `runsc 20261221` on Linux arm64 in an unprivileged container (disk quota, pause, snapshot/restore, restart, egress CA, user exec/pty, `coding-agent`, `desktop`, SSH, agent probes), and in part on amd64 inside a virtual machine (`t3os`, snapshots and forks).
+- **Firecracker:** tested with `1.19.0` on Linux arm64 nested KVM and QEMU emulation (with and without jailer), plus real `linux/amd64` Firecracker on Ubuntu 24.04 GitHub runners (`selfhost.sh` and `scripts/test-server-ssh.sh`) and, with the jailer, on [our own server](#where-we-use-it). All of these are virtual machines.
 - **Stores, HA, installers, and releases:** Postgres 17 in containers, S3 against an in-process fake, HA on SQLite (in-process) and Postgres 17 (one host), installers in containers and emulated Debian 13 VMs, and public prereleases up to `v0.1.0-rc10` on GitHub, `ghcr.io/danutu89/safepit`, npm (`@safepit/sdk`), and PyPI (`safepit-sdk`).
 
-**Never run or not built yet (`⬜`).** Bare-metal KVM hosts (arm64 or x86_64), gVisor on x86_64 hardware (it ran only under emulation), the jailer inside a k3s pod, applying k3s manifests to a cluster, real S3 or MinIO, a real ACME server, multi-host gateway replicas with tunnel nodes, pre-warmed S3 base snapshots, standalone release templates beyond `base` and `coding-agent`, a final `v0.1.0` release, and managed cloud private beta.
+**Never run or not built yet (`⬜`).** Bare-metal KVM hosts (arm64 or x86_64), gVisor on a physical x86_64 machine (it ran only in virtual machines and under emulation), the jailer inside a k3s pod, applying k3s manifests to a cluster, real S3 or MinIO, a real ACME server, multi-host gateway replicas with tunnel nodes, pre-warmed S3 base snapshots, standalone release templates beyond `base` and `coding-agent`, a final `v0.1.0` release, and managed cloud private beta.
 
 Real-runtime Go tests require `SAFEPIT_TEST_GVISOR_TEMPLATES` or `SAFEPIT_TEST_FIRECRACKER_DATA`; plain `go test ./...` skips them.
 
 Legend: ✅ done and run for real · 🟡 partial, or run only on fakes, emulation, or nested KVM · ⬜ to do
+
+Our own server is a virtual machine, so what runs there on Firecracker counts as nested KVM and stays 🟡.
+
+## Where we use it
+
+Since 26 December 2026 our own coding agents work in a Safepit sandbox, and some of Safepit was written in it.
+
+| | |
+| --- | --- |
+| Server | amd64, itself a virtual machine; Firecracker with its jailer |
+| Version | Built from `main` on 27 December, before `v0.1.0-rc10` |
+| Sandbox | [`navi`](../templates/navi/README.md) template, 4 vCPUs, 8 GiB of memory, 40 GiB of disk |
+| At work in it | Claude Code and others, logged in with real accounts inside the sandbox, up to seven at once |
+
+Using it led to these fixes:
+
+- **Temporary files filled the memory.** `/tmp` is on the disk now, and a sandbox still answers when its memory is full ([#31](https://github.com/Danutu89/safepit/pull/31)).
+- **Deleted files kept their space on the server.** It now comes back, about 20 seconds after a delete on our server ([#27](https://github.com/Danutu89/safepit/pull/27)).
+- **A short restart of the agents' runner paused the sandbox.** The idle time now counts from the end of the work, not from the last call ([#20](https://github.com/Danutu89/safepit/pull/20)).
+- **A restart or an upgrade of the server ended running sandboxes.** Since `v0.1.0-rc10` they keep running on Firecracker with the jailer ([#19](https://github.com/Danutu89/safepit/pull/19)). That has been seen only in tests: our last upgrade started from a version without the fix, so we moved the files to a new sandbox.
+
+Not seen on our server yet: a sandbox that moves to disk after a while and wakes from there (an older version tried and ran out of disk space), a running sandbox that survives an upgrade, and `v0.1.0-rc10` itself.
 
 ## Phase 0: Firecracker spike on Proxmox nested KVM
 
@@ -48,19 +70,21 @@ Goal: measure real nested-KVM behavior on Proxmox before optimizing further.
 | Status | Item | Where tested / limits |
 | --- | --- | --- |
 | ✅ | Node daemon lifecycle, internal API, guest and preview passthrough with auto-resume | Unit and e2e tests |
-| ✅ | Auto-pause (`in_flight == 0 && background == 0`), hibernate to `SnapshotStore`, transparent restore | Unit and e2e tests |
+| ✅ | Auto-pause (`in_flight == 0 && background == 0`), hibernate to `SnapshotStore`, transparent restore | Unit and e2e tests; pause when idle and wake on use also on our own server (🟡 hibernation on Firecracker only in tests) |
 | ✅ | Activity leases, and a pause by a client that only a resume ends | Unit and e2e tests on `local` and fakes; 🟡 not yet on Firecracker or gVisor |
 | ✅ | Exec history: the last 100 commands and the end of their output, also of a sleeping sandbox | Unit, fuzz and e2e tests on `local` and fakes; 🟡 not yet on Firecracker or gVisor |
 | ✅ | `oom_killed` in the answer of exec | Unit tests, and a real OOM kill in a container with cgroup v2 (`TestRealOOM`); 🟡 not yet in a Firecracker VM |
 | ✅ | Egress proxy: allowlist (`*.suffix`, `*`), credential injection, private-IP blocking with DNS pinning, live updates | Unit and e2e tests |
 | ✅ | `local` runtime with workdir snapshot, restore, and fork | macOS and Linux CI |
-| 🟡 | `firecracker` runtime (HTTP API, pause/resume, snapshot, restore with `vsock_override`, `PUT /v1/env`, `SAFEPIT_SANDBOX_ID`) | Firecracker 1.19.0 on arm64 and CI amd64 nested KVM; no bare metal |
-| 🟡 | Deleted files give their disk space back to the host on Firecracker 1.17+ (`discard`, trim every hour and before a pause) | Real Firecracker with the jailer on CI amd64 nested KVM; no bare metal, not with S3 |
+| 🟡 | `firecracker` runtime (HTTP API, pause/resume, snapshot, restore with `vsock_override`, `PUT /v1/env`, `SAFEPIT_SANDBOX_ID`) | Firecracker 1.19.0 on arm64 and CI amd64 nested KVM, and in use on our own amd64 server (a VM); no bare metal |
+| 🟡 | Deleted files give their disk space back to the host on Firecracker 1.17+ (`discard`, trim every hour and before a pause) | Real Firecracker with the jailer on CI amd64 nested KVM and on our own server; no bare metal, not with S3 |
 | 🟡 | Memory that a guest frees goes back to the host on Firecracker 1.17+ (free page reporting, `--no-free-page-reporting`) | Real Firecracker with the jailer on CI amd64 nested KVM; no bare metal, not on arm64 |
+| 🟡 | `/tmp` on the sandbox's disk, and a guest that answers when its memory is full | Real Firecracker on CI amd64 nested KVM (`scripts/test-server-memory.sh`); `/tmp` also on our own server; no bare metal |
+| 🟡 | `sp rebuild` (the current image of the template, with the same id, settings and files) | Real Firecracker on CI amd64 nested KVM (`scripts/test-server-ssh.sh`, twice in a row); not on our own server, gVisor, or with many gigabytes of files |
 | 🟡 | Resize (`sp resize`: disk grows while it runs; CPUs, memory and a smaller disk with a restart that keeps the files) | Fake VMM and runtime, `resize2fs` on a real ext4 image; `TestRealFirecrackerResize` runs on CI amd64 nested KVM; no bare metal, Firecracker only |
-| 🟡 | Firecracker jailer (chroot, per-VM uid/gid, cgroup v2; fails closed unless `--no-jailer`) | Arm64 and CI amd64 nested KVM; not bare metal or k3s pod |
+| 🟡 | Firecracker jailer (chroot, per-VM uid/gid, cgroup v2; fails closed unless `--no-jailer`) | Arm64 and CI amd64 nested KVM, and our own amd64 server (a VM); not bare metal or k3s pod |
 | 🟡 | Per-node CPU template (`T2`, `T2A`, or exact model) | Sample `/proc/cpuinfo` tests; no bare-metal x86_64 |
-| 🟡 | `gvisor` runtime (OCI bundle, `DiskMiB` overlay, `--network=none`, `--host-uds=all`, `/run/safepit`) | Real arm64 `runsc` with cgroups; not x86_64 |
+| 🟡 | `gvisor` runtime (OCI bundle, `DiskMiB` overlay, `--network=none`, `--host-uds=all`, `/run/safepit`) | Real arm64 `runsc` with cgroups; on amd64 only in a VM, and not everything |
 | 🟡 | Egress via `EgressBinder` (`<uds_path>_10001` on Firecracker, `egress.sock` on gVisor, `Spec.EgressAddr` = `unix:<path>`) | Real gVisor and emulated/nested-KVM Firecracker |
 | ✅ | `upgrade_https` and byte accounting (`Proxy.Bytes`, `egress_bytes_in`/`out`, `egress_bytes` usage event) | Unit and e2e tests |
 | 🟡 | TLS interception with per-sandbox CA (`/etc/safepit/ca.pem` and distro trust stores) | Curl on real gVisor (including after hibernation); CA installed on emulated Firecracker, no intercepted call yet |
@@ -74,15 +98,17 @@ Goal: measure real nested-KVM behavior on Proxmox before optimizing further.
 | --- | --- | --- |
 | ✅ | Public REST API (CRUD, JSON + SSE exec, files, procs, pause/resume/fork, egress, previews) | Full e2e suite |
 | ✅ | Wildcard preview routing (`<port>-<id>.safepit.<domain>`) | Full e2e suite |
-| ✅ | Stateless MCP (`/mcp`, `/mcp/{id}`, protocol `2026-07-28`, `POST /v1/sandboxes/{id}/mcp-token`) | Two HA replicas and official TS clients (v2.6.0, v1.32.3) on `local` |
+| ✅ | Stateless MCP (`/mcp`, `/mcp/{id}`, protocol `2026-07-28`, `POST /v1/sandboxes/{id}/mcp-token`) | Two HA replicas and official TS clients (v2.6.0, v1.32.3) on `local`; Claude Code with Haiku 5.5 on gVisor solved 11 tasks out of 11, three times each ([`bench/agent-dx`](../bench/agent-dx/README.md)) |
 | ✅ | `Idempotency-Key` on create, fork, pause, resume and delete; error codes and `retryable` | Unit tests, SQLite and Postgres 17 |
 | ✅ | Signed webhooks (`/v1/webhooks`, `sp webhook`): retries, order per sandbox, rotation, public addresses only | Unit and e2e tests on `local`, store on SQLite and Postgres 17; 🟡 not yet sent to a real endpoint on the internet |
 | ✅ | Hashed API keys (`sp key`), least-loaded scheduler, usage events | Full e2e suite |
 | ✅ | Per-key policies (`sp key create`/`set`, egress ceiling, caps, `sp firewall`) | `local`, SQLite, Postgres; 🟡 not yet on Firecracker or gVisor |
 | ✅ | Named secrets (`sp secret`, `--secret`, multi-host, `Bearer`/`Basic`, provider presets) | `local`, SQLite, Postgres; 🟡 not yet on Firecracker or gVisor |
 | 🟡 | Coding agents with proxy-injected keys (`scripts/agent-probe`: Claude Code, Codex, Gemini CLI, OpenCode) | Real arm64 gVisor with fake API |
+| 🟡 | Coding agents logged in with real accounts inside the sandbox | Claude Code and others in a `navi` sandbox on our own server (amd64 Firecracker in a VM); no bare metal |
 | 🟡 | Agent subscription logins ([`sp agent`](CLI.md#sp-agent), `sp create --agent-auth`) | `local` and real arm64 gVisor with synthetic sessions; no real account, Firecracker, or x86_64 |
 | 🟡 | [`coding-agent`](../templates/coding-agent/README.md) template (agents, Node, Python, Go, Postgres, Redis) | Real arm64 gVisor and CI amd64 nested-KVM Firecracker (`scripts/test-server-ssh.sh`) |
+| 🟡 | [`navi`](../templates/navi/README.md) template (Navi runner, agents, Chrome, Docker) | In use on our own server (amd64 Firecracker in a VM) and started in CI (`scripts/test-server-navi.sh`); not on gVisor, arm64, or bare metal |
 | 🟡 | [`desktop`](../templates/desktop/README.md) template and `sp desktop` (XFCE, Chrome, VS Code) | Real arm64 gVisor (`scripts/desktop-probe`) and emulated arm64 Firecracker; no KVM or x86_64 |
 | 🟡 | Desktop API (`/desktop/*`, `desktop_*` MCP tools, `sandbox.desktop`) and links to a desktop (`sp desktop --stream`) | `local` with a real Xvnc and Xvfb, two replicas on SQLite, noVNC 1.7 in Chrome; not yet with the image of a template, on gVisor or Firecracker |
 | 🟡 | [`t3os`](../templates/t3os/README.md) template (after pingdotgg/t3os: a screen for agents, Chrome, T3 Code server) | Real amd64 gVisor (`scripts/ssh-probe`) and CI amd64 nested-KVM Firecracker (`scripts/test-server-t3os.sh`); no arm64 |
@@ -100,7 +126,7 @@ Goal: measure real nested-KVM behavior on Proxmox before optimizing further.
 | 🟡 | Gateway HA on one VPS (`--ha --reuse-port`, `reaper` lease, shared quota/rate limit, `<data-dir>/replicas/<id>.sock`, `cluster-secret`) | In-process on SQLite; two replicas on Postgres 17 in containers on one host |
 | ⬜ | Multi-host gateway replicas with tunnel nodes | Relay is a local Unix socket; cannot span hosts |
 
-MCP tools on `/mcp/{id}` are `exec`, `read_file`, `write_file`, `list_files`, and `get_preview_url`. `/mcp` adds `create_sandbox`, `list_sandboxes`, `fork_sandbox`, and `stop_sandbox`.
+MCP tools on `/mcp/{id}` are `exec`, `job`, `read_file`, `write_file`, `edit_file`, `list_files`, `get_preview_url`, `request_access`, and the `desktop_*` tools. `/mcp` adds `create_sandbox`, `list_sandboxes`, `fork_sandbox`, and `stop_sandbox`.
 
 ## Phase 4: CLI, multi-VPS, installers, and releases
 
@@ -116,10 +142,10 @@ MCP tools on `/mcp/{id}` are `exec`, `read_file`, `write_file`, `list_files`, an
 | 🟡 | k3s manifests (`deploy/k3s/` gateway Deployment and tainted node DaemonSet) | Schema check + plain containers (Postgres 17, `local`); never applied to k3s; no Firecracker node image |
 | 🟡 | TLS (`--tls=auto`, `acme`, `files`, `off`) with hot reload | Cert files over real TLS; ACME never run against real ACME server; wildcard preview needs file (no DNS-01) |
 | ✅ | Join tokens (`sp token`) and node token rotation/revocation (`sp node`) | Full e2e suite |
-| 🟡 | Server installer (`scripts/install.sh`) and systemd units | Debian, Ubuntu, Alpine containers + real systemd in arm64 Debian container (`local`); no real VPS |
-| 🟡 | One-command personal server (`scripts/selfhost.sh`, SSH tunnel, Tailscale, `--preview-dns`) | Emulated Debian 13 VMs (arm64 gVisor/FC, amd64 gVisor, Headscale); CI Ubuntu 24.04 amd64 Firecracker (`sp connect`, `sp code`, `scripts/test-server-ssh.sh`). Untested: bare metal, real tailnet, `ts.net` previews from second device, T3 Code app, real accounts |
-| 🟡 | Client CLI installer (`scripts/install-cli.sh`) and `sp upgrade` | macOS arm64 (real binaries, mock server) and Linux CI; no native Windows build |
-| 🟡 | `sp doctor` host checks | Fake probes + real binaries in containers; "ready" verdict in emulated VMs, no bare-metal KVM |
+| 🟡 | Server installer (`scripts/install.sh`) and systemd units | Debian, Ubuntu, Alpine containers + real systemd in arm64 Debian container (`local`); run by `selfhost.sh` on our own amd64 server (a VM); no bare metal |
+| 🟡 | One-command personal server (`scripts/selfhost.sh`, SSH tunnel, Tailscale, `--preview-dns`) | Emulated Debian 13 VMs (arm64 gVisor/FC, amd64 gVisor, Headscale); CI Ubuntu 24.04 amd64 Firecracker (`sp connect`, `sp code`, `scripts/test-server-ssh.sh`). Installed and upgraded our own amd64 server (a VM), which our laptop reaches over a real tailnet. Untested: bare metal, previews over a real tailnet from a second device, T3 Code app |
+| 🟡 | Client CLI installer (`scripts/install-cli.sh`) and `sp upgrade` | macOS arm64 (real binaries, mock server) and Linux CI; we use the CLI on macOS with our own server, `sp upgrade` ran only in tests; no native Windows build |
+| 🟡 | `sp doctor` host checks | Fake probes + real binaries in containers; "ready" verdict in emulated VMs and on our own server (a VM), no bare-metal KVM |
 | 🟡 | GitHub releases (`.github/workflows/release.yml`, `base` + `coding-agent` since rc4, `ghcr.io/danutu89/safepit`, npm, PyPI, attestations) | First prerelease `v0.1.0-rc3`, latest `v0.1.0-rc10`; no final `v0.1.0` release yet |
 | ⬜ | Extra release templates without Docker (`docker` tarball or `sp template pull`) | Not built yet |
 | ✅ | Interactive terminals (`sp exec -it`, `sp shell`, `GET /v1/sandboxes/{id}/pty`) | Tunnel, direct, TLS, second replica on `local` and gVisor; 🟡 not yet on Firecracker |

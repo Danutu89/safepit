@@ -628,7 +628,7 @@ type SnapshotStore interface {
 
 | Interface | Dev / single VPS | Cloud | v0.1 status |
 | --- | --- | --- | --- |
-| `Runtime` | `local` (Unix sockets, no isolation) | `firecracker`, `gvisor` | `local` works; `gvisor` on arm64 `runsc`; `firecracker` on arm64 and CI amd64 nested KVM, not bare metal ([ROADMAP.md](ROADMAP.md)) |
+| `Runtime` | `local` (Unix sockets, no isolation) | `firecracker`, `gvisor` | `local` works; `gvisor` on arm64 `runsc`, and in part on amd64 in a VM; `firecracker` on arm64 and amd64 nested KVM, not bare metal ([ROADMAP.md](ROADMAP.md)) |
 | `Store` | memory / file (`state.json`), SQLite (default) | Postgres (`internal/store/schema.sql`) | SQLite tested always; Postgres runs in CI and with `SAFEPIT_TEST_POSTGRES_DSN`; `state.json` auto-imports once |
 | `SnapshotStore` | local disk (`Disk`, atomic writes) | S3 + node disk cache (`LocalPather`) | Disk works; S3 tested against an in-process fake, not yet real AWS or MinIO |
 

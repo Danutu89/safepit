@@ -87,7 +87,7 @@ A valid vulnerability crosses one of these seven boundaries:
 
 **S3 `UNSIGNED-PAYLOAD` and release checksums.** S3 uploads use `UNSIGNED-PAYLOAD`, so S3 endpoints must use `https://`. `SHA256SUMS` from `make release` is not cryptographically signed; it catches transfer corruption, not a compromised download server. Releases on GitHub also have build attestations (see [Verify a release](./docs/DEVELOPMENT.md#verify-a-release)).
 
-**Documented pre-production gaps.** Items marked `🟡` or `⬜` in [docs/ROADMAP.md](./docs/ROADMAP.md) (such as bare-metal KVM hosts, gVisor on x86_64 hardware, and k3s deployment) are known unverified gaps. Bugs found there are welcome, but the lack of prior testing is already documented.
+**Documented pre-production gaps.** Items marked `🟡` or `⬜` in [docs/ROADMAP.md](./docs/ROADMAP.md) (such as bare-metal KVM hosts, gVisor on a physical x86_64 machine, and k3s deployment) are known unverified gaps. Bugs found there are welcome, but the lack of prior testing is already documented.
 
 ## Where enforcement lives
 

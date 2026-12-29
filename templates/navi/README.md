@@ -104,11 +104,12 @@ Install it on each node as in [templates/README.md](../README.md#building-a-root
 - The runner paired with Navi and stayed online past the default idle limit.
 - Programs reached the internet without the proxy variables.
 - Several coding agents, Claude Code included, work through Navi, logged in with real accounts.
-- Docker containers reached the network after `socat` was added by hand; the image now includes it.
+- Docker runs containers.
+- Navi's browser tool works, on the virtual screen.
 
-That sandbox is older than the latest changes to the template: `socat`, the runner restarting by itself after an update, and the screen. Navi's browser tool does not work in it; it needs a sandbox made from a new image.
+The sandbox was made from an image built on 27 December 2026. The server is itself a virtual machine.
 
-CI builds the current image and starts it on `linux/amd64` Firecracker (`scripts/test-server-navi.sh`). With a stand-in for the runner, Chrome opens a page on the virtual screen with the runner's options, and gives a picture and a live view. The server of the login screen and Docker start too. The browser tool and the login card themselves, used from Navi, have not been tried on it yet.
+CI builds the current image and starts it on `linux/amd64` Firecracker (`scripts/test-server-navi.sh`). With a stand-in for the runner, Chrome opens a page on the virtual screen with the runner's options, and gives a picture and a live view. The server of the login screen and Docker start too. The login card itself, used from Navi, has not been tried yet.
 
 The Go tests cover the start hooks (`internal/guest`), `dev-navi` with a stub `navi-runner` (`templates/navi/dev_navi_test.go`), the gateway's `navi` defaults, and `sp tunnel --ssh`.
 
