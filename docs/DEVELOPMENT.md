@@ -113,9 +113,10 @@ docs/                Documentation (index in docs/README.md)
 | `sh scripts/test-postgres.sh` | Store suite on a temporary Postgres instance (needs Postgres server binaries) |
 | `scripts/test-install-docker.sh` | Installers, Go tests, and Postgres inside Linux containers (needs Docker) |
 | `scripts/agent-probe/probe.sh` | `coding-agent` template on real gVisor with fake API providers (needs Docker 28) |
-| `scripts/desktop-probe/probe.sh` | `desktop` template on real gVisor: browser UI, Chrome, VS Code, databases |
+| `scripts/desktop-probe/probe.sh` | `desktop` template on real gVisor: browser UI, desktop API, Chrome, VS Code, databases |
 | `scripts/fork-probe/probe.sh` | Terminals and streaming execs across a fork on real gVisor |
 | `scripts/node-probe/probe.sh` | Users, terminals, limits, secrets, hibernation on MinIO, a killed node, and forks to a second node, on emulated Firecracker or real gVisor (`RUNTIME=gvisor`) |
+| `scripts/k3s-probe/probe.sh` | `deploy/k3s` on a real k3s with Traefik, Postgres, MinIO, and Firecracker in the node pod, in an emulated machine (about 10 minutes, 6 GB of memory) |
 | `scripts/test-acme.sh` | Certificates for the API and for previews from Pebble, the ACME test server (needs Docker) |
 
 Check the SDKs directly:

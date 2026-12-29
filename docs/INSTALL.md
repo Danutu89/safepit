@@ -523,7 +523,7 @@ To build the image locally from a checkout as `safepit:dev`:
 make image ARCH=amd64
 ```
 
-This image is for the gateway control plane in [`deploy/k3s/gateway.yaml`](../deploy/k3s/gateway.yaml). Worker nodes need `/dev/kvm`, root, Firecracker, and `jailer`, which are not in the image ([`deploy/k3s/node.yaml`](../deploy/k3s/node.yaml)). 🟡 The k3s manifests have not been applied to a cluster yet. On plain Linux servers, use [`selfhost.sh`](#a-server-for-yourself) or [`install.sh`](#install-a-single-vps-server).
+This image is for the gateway control plane in [`deploy/k3s/gateway.yaml`](../deploy/k3s/gateway.yaml). Worker nodes need `/dev/kvm`, root, Firecracker, and `jailer`, which are not in the image ([`deploy/k3s/node.yaml`](../deploy/k3s/node.yaml)). 🟡 The manifests ran on a real k3s, in an emulated `arm64` machine (`scripts/k3s-probe`), not yet on a physical server or on several. On plain Linux servers, use [`selfhost.sh`](#a-server-for-yourself) or [`install.sh`](#install-a-single-vps-server).
 
 ## Testing the installer
 
@@ -552,5 +552,5 @@ This rebuilds `dist/` with `make release` and runs the installer tests in `debia
 - **Tailscale:** 🟡 Our laptop reaches our own server over a real tailnet. Previews were tested only with the real Tailscale client against Headscale, not Tailscale's own control server. Private-domain previews worked from a second machine across reboot. `ts.net` subdomain previews were only verified on the server itself. Funnel refusal, `--from https://…`, `--build` on the server, and Tailscale/restart prompts were tested with fakes.
 - **CLI installer (`install-cli.sh`):** 🟡 Verified with real binaries on macOS `arm64` (against a local GitHub-like server and release directories) and in Linux CI with `--server`.
 - **Server installer (`install.sh`) and systemd:** 🟡 Passed on macOS (`sh` and `dash`) and in Debian, Ubuntu, and Alpine containers with fake `systemctl`/`sudo`, plus `systemd-analyze verify`. Also ran under real systemd PID 1 in an unprivileged arm64 Debian container with `SAFEPIT_RUNTIME=local` (install, join, two gateway replicas, upgrade, uninstall).
-- **Not verified yet:** Physical bare-metal Linux servers, applying the k3s manifests to a cluster, and preview links over a real tailnet from a second device.
+- **Not verified yet:** Physical bare-metal Linux servers, the k3s manifests on a physical server or on several, and preview links over a real tailnet from a second device.
 - **Known arm64 gVisor issue:** On emulated arm64 CPUs with 52-bit addresses (LPA2), Go programs including `guest-agent` crashed at startup with `taggedPointerPack`. Without LPA2 they run normally.
