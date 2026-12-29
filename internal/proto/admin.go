@@ -75,8 +75,23 @@ type AdminSecret struct {
 	Placeholder string          `json:"placeholder,omitempty"`
 	Version     int64           `json:"version" doc:"Goes up with every write"`
 	Unreadable  bool            `json:"unreadable,omitempty" doc:"It was stored with another cluster secret: write it again"`
+	Rollout     *Rollout        `json:"rollout,omitempty" doc:"Only in the answers about one secret, not in the list"`
 	CreatedAt   time.Time       `json:"created_at"`
 	UpdatedAt   time.Time       `json:"updated_at"`
+}
+
+// Rollout is how far a value is on its way into the sandboxes that use it.
+type Rollout struct {
+	Version   int64           `json:"version" doc:"Of the value that is being given out"`
+	Sandboxes int             `json:"sandboxes" doc:"How many live ones use it"`
+	Applied   int             `json:"applied" doc:"How many of them have this version, asleep ones included"`
+	Pending   []string        `json:"pending" doc:"Those that wait for their node, at most 100"`
+	Failed    []RolloutFailed `json:"failed" doc:"Those that can't take it, at most 100"`
+}
+
+type RolloutFailed struct {
+	SandboxID string `json:"sandbox_id"`
+	Error     string `json:"error"`
 }
 
 // PutSecretRequest is the body of PUT /admin/v1/owners/{owner}/secrets/{secret}.

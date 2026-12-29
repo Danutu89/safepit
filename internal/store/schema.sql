@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS sandboxes (
     told_state    TEXT        NOT NULL DEFAULT '', -- after the last of its events
     told_at       BIGINT      NOT NULL DEFAULT 0,  -- events.seq of that one
     name          TEXT        NOT NULL DEFAULT '', -- for people
+    secret_state  INTEGER     NOT NULL DEFAULT 0,  -- 0 = secret_uses doesn't know it, 1 = it has its secrets as they are now, 2 = behind
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     deleted_at    TIMESTAMPTZ
@@ -268,3 +269,14 @@ CREATE TABLE IF NOT EXISTS events (
     data       TEXT        NOT NULL                -- JSON
 );
 CREATE INDEX IF NOT EXISTS events_owner ON events (owner_id, seq);
+
+-- The named secrets in the egress policy of a sandbox. Migration 28.
+CREATE TABLE IF NOT EXISTS secret_uses (
+    sandbox_id TEXT   NOT NULL,
+    name       TEXT   NOT NULL,
+    version    BIGINT NOT NULL,                    -- the one that its node has; 0 = it knows of none, -1 = not known
+    written_at TIMESTAMPTZ,                        -- secrets.updated_at of that version
+    error      TEXT   NOT NULL DEFAULT '',         -- why it can't have that version
+    PRIMARY KEY (sandbox_id, name)
+);
+CREATE INDEX IF NOT EXISTS sandboxes_secret_state ON sandboxes (secret_state) WHERE secret_state <> 1 AND deleted_at IS NULL;

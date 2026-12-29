@@ -357,7 +357,7 @@ func (d *differ) step(ctx context.Context, o *opBytes) string {
 	case 34:
 		return name("SetAPIKeyPolicy") + d.err(st.SetAPIKeyPolicy(ctx, d.id("k", o.n(4)), strconv.Itoa(o.n(3))))
 	case 35:
-		return name("SetSandboxEgress") + d.err(st.SetSandboxEgress(ctx, d.id("s", o.n(6)), strconv.Itoa(o.n(3))))
+		return name("SetSandboxEgress") + d.err(st.SetSandboxEgress(ctx, d.id("s", o.n(6)), strconv.Itoa(o.n(3)), d.uses(ctx, st, o)...))
 	case 36:
 		sec := store.Secret{OwnerID: d.id("o", o.n(2)), Name: []string{"a", "B", "c_1"}[o.n(3)], Domain: "x.org", Header: "H" + strconv.Itoa(o.n(2)), Config: []string{"", "{}"}[o.n(2)], Value: "v" + strconv.Itoa(o.n(3)), UpdatedAt: d.time(o)}
 		return name("PutSecret") + d.err(st.PutSecret(ctx, sec))
@@ -402,6 +402,14 @@ func (d *differ) state(ctx context.Context) string {
 	var b strings.Builder
 	keys, err := d.st.ListAPIKeys(ctx)
 	fmt.Fprintln(&b, "keys", d.err(err), mine(d, keys, func(k store.APIKey) string { return k.ID }, normKey))
+	for _, state := range []int{store.SecretsUnmatched, store.SecretsBehind} {
+		l, err := d.st.ListSecretState(ctx, state)
+		fmt.Fprintln(&b, "secret state", state, d.err(err), mine(d, l, func(s store.Sandbox) string { return s.ID }, func(s store.Sandbox) store.Sandbox { return store.Sandbox{ID: s.ID} }))
+	}
+	for _, name := range []string{"a", "B", "c_1"} {
+		ro, err := d.st.SecretRollout(ctx, d.id("o", 0), name, 100)
+		fmt.Fprintln(&b, "rollout", name, d.err(err), show(ro))
+	}
 	secrets, err := d.st.ListSecrets(ctx, "")
 	fmt.Fprintln(&b, "secrets", d.err(err), mine(d, secrets, func(s store.Secret) string { return s.OwnerID }, normSecret))
 	snaps, err := d.st.ListSnapshots(ctx, "")
@@ -525,7 +533,7 @@ func openDiffPostgres(t testing.TB) (fullStore, func()) {
 	}
 	t.Cleanup(func() { raw.Close() })
 	return s, func() {
-		if _, err := raw.Exec("TRUNCATE api_keys, nodes, templates, sandboxes, usage_events, replicas, leases, rate_windows, node_routes, settings, join_tokens, secrets, snapshots CASCADE"); err != nil {
+		if _, err := raw.Exec("TRUNCATE api_keys, nodes, templates, sandboxes, usage_events, replicas, leases, rate_windows, node_routes, settings, join_tokens, secrets, secret_uses, snapshots CASCADE"); err != nil {
 			panic(err)
 		}
 	}
@@ -600,4 +608,24 @@ func FuzzStoresAgree(f *testing.F) {
 			t.Fatalf("the file store changed when reopened\nbefore: %s\nafter: %s", before, after)
 		}
 	})
+}
+
+// uses are some that are true, and some that aren't.
+func (d *differ) uses(ctx context.Context, st store.Store, o *opBytes) (out []store.SecretUse) {
+	owner := d.id("o", o.n(2))
+	for i, name := range []string{"a", "B", "c_1"} {
+		if o.n(4) <= i {
+			continue
+		}
+		u := store.SecretUse{Name: name, Version: int64(o.n(3)) - 1, Error: []string{"", "no"}[o.n(2)]}
+		real := o.n(3) > 0
+		all, _ := st.ListSecrets(ctx, owner)
+		for _, sec := range all {
+			if sec.Name == name && real {
+				u.Version, u.WrittenAt = sec.Version, sec.UpdatedAt
+			}
+		}
+		out = append(out, u)
+	}
+	return out
 }

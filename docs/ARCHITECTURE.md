@@ -317,6 +317,8 @@ Named secrets live in the `secrets` table, sealed under a second key derived fro
 
 Presets from `sp secret set --provider` are resolved only when set, so future preset changes never move stored secrets. A multi-host secret expands into one credential per host. Key policies store secret names only; the gateway expands them when computing the ceiling so the node receives plain credentials plus placeholder variables. The gateway refuses requests that try to set those variables themselves. Older nodes ignore the placeholder field while still injecting credentials.
 
+**New values.** On the record of a sandbox, a credential also says which secret it is from; nodes don't get that name. `secret_uses` holds which version of each secret the node of the sandbox has, and `sandboxes.secret_state` whether that is the current one. Writing or deleting a secret marks its sandboxes as behind in the same transaction, under a lock that whoever records uses takes too, so neither can miss the other. Every 2 seconds the leader, and at once the replica that took an admin request, builds the policies of those sandboxes again and gives them to their nodes with `PUT …/egress`, which wakes nothing. A request that could wake such a sandbox does it first. The node is told before the record: until the record has the new version, the sandbox is behind and is told again. Once a minute the leader compares versions, for secrets written by a server of an older version during an upgrade, and matches sandboxes from before with secrets by value.
+
 ### Subscription logins of coding agents
 
 Subscription logins (`sp agent login`, `agent_auth`) have no static API key for the proxy to inject. The vendor CLI logs in and renews its own session, so the session enters the sandbox.

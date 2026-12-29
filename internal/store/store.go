@@ -160,6 +160,10 @@ type Sandbox struct {
 	// the cursor of that one. Only what adds events changes them.
 	ToldState string `json:"told_state,omitempty"`
 	ToldAt    int64  `json:"told_at,omitempty"`
+	// Uses, only for one that is being made, are the secrets in EgressPolicy, and
+	// SecretState says whether it has them as they are now (secret_uses.go).
+	Uses        []SecretUse `json:"-"`
+	SecretState int         `json:"secret_state,omitempty"`
 	// Name is what its owner calls it, "" = nothing.
 	Name      string     `json:"name,omitempty"`
 	CreatedAt time.Time  `json:"created_at"`
@@ -286,8 +290,10 @@ type Store interface {
 	// the state "error", and for a new end when the old one has passed: both
 	// are about to be deleted.
 	ChangeSandbox(ctx context.Context, id string, c SandboxChange) error
-	// SetSandboxEgress replaces the stored egress policy of a live sandbox.
-	SetSandboxEgress(ctx context.Context, id, policy string) error
+	// SetSandboxEgress replaces the stored egress policy of a live sandbox, and
+	// the secrets that it uses.
+	SetSandboxEgress(ctx context.Context, id, policy string, uses ...SecretUse) error
+	SecretUseStore
 	// RevokeDesktopLinks adds one to the DesktopLinkGen of a live sandbox.
 	RevokeDesktopLinks(ctx context.Context, id string) error
 	// ListSandboxes returns the live sandboxes of an owner ("" = of all), the

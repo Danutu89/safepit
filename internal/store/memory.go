@@ -66,6 +66,8 @@ type memData struct {
 	Events       []Event `json:"events,omitempty"`
 	EventLast    int64   `json:"event_last,omitempty"`
 	EventsPruned int64   `json:"events_pruned,omitempty"`
+	// SecretUses, by sandbox: secret_uses.go.
+	SecretUses map[string][]SecretUse `json:"secret_uses,omitempty"`
 	// AccessRequests: access_requests.go.
 	AccessRequests []AccessRequest `json:"access_requests,omitempty"`
 }
@@ -327,6 +329,7 @@ func (m *Memory) CreateSandbox(ctx context.Context, s Sandbox) error {
 	}
 	s.UpdatedAt = now
 	s.Metadata = maps.Clone(s.Metadata)
+	m.setUses(&s, s.Uses)
 	m.data.Sandboxes[s.ID] = s
 	return m.persist()
 }
@@ -354,6 +357,7 @@ func (m *Memory) UpdateSandbox(ctx context.Context, s Sandbox, evs ...Event) err
 	s.IdlePauseSec, s.IdleDeleteSec, s.DesktopLinkGen, s.ExpiresAt = old.IdlePauseSec, old.IdleDeleteSec, old.DesktopLinkGen, old.ExpiresAt
 	s.VCPUs, s.MemoryMiB, s.DiskMiB, s.StoredBytes, s.FromSnapshot = old.VCPUs, old.MemoryMiB, old.DiskMiB, old.StoredBytes, old.FromSnapshot
 	s.Suspended, s.ToldState, s.ToldAt, s.Name = old.Suspended, old.ToldState, old.ToldAt, old.Name
+	s.Uses, s.SecretState = nil, old.SecretState
 	if s.NodeID != old.NodeID {
 		s.Suspended = ""
 	}
@@ -382,7 +386,7 @@ func (m *Memory) ChangeSandbox(ctx context.Context, id string, c SandboxChange) 
 	return m.persist()
 }
 
-func (m *Memory) SetSandboxEgress(ctx context.Context, id, policy string) error {
+func (m *Memory) SetSandboxEgress(ctx context.Context, id, policy string, uses ...SecretUse) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s, ok := m.data.Sandboxes[id]
@@ -390,6 +394,7 @@ func (m *Memory) SetSandboxEgress(ctx context.Context, id, policy string) error 
 		return ErrNotFound
 	}
 	s.EgressPolicy = policy
+	m.setUses(&s, uses)
 	s.UpdatedAt = time.Now().UTC()
 	m.data.Sandboxes[id] = s
 	return m.persist()

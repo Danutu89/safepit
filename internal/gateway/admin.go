@@ -50,7 +50,7 @@ func NewAdminID() string { return newID(adminIDPrefix) }
 func isAdminID(id string) bool { return strings.HasPrefix(id, adminIDPrefix) }
 
 // adminFeatures are the parts of the contract that work.
-var adminFeatures = []string{"keys", "secrets", "nodes", "join_tokens", "on_behalf", "limits", "suspension", "defaults", "usage", "events"}
+var adminFeatures = []string{"keys", "secrets", "rollout", "nodes", "join_tokens", "on_behalf", "limits", "suspension", "defaults", "usage", "events"}
 
 // ownerID is what a new owner may be called. An older one with another name is
 // there already, see ownerIn.

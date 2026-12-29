@@ -279,27 +279,38 @@ func (s *Server) secrets(ctx context.Context, owner string, names []string) ([][
 	}
 	out := make([][]proto.Credential, 0, len(names))
 	for _, name := range names {
-		i := slices.IndexFunc(all, func(sec store.Secret) bool { return sec.OwnerID == owner && sec.Name == name })
-		if i < 0 {
+		sec, ok := secretIn(all, owner, name)
+		if !ok {
 			return nil, &apiError{code: http.StatusConflict, msg: fmt.Sprintf("the secret %q doesn't exist; who runs the server can add it with sp secret set", name)}
 		}
-		cfg, creds, err := openSecret(s.secretKey, all[i])
+		creds, err := s.credentials(sec)
 		if err != nil {
 			s.log.Error("a secret can't be read; was the cluster secret changed?", "owner", owner, "secret", name, "err", err)
 			return nil, &apiError{code: http.StatusConflict, msg: fmt.Sprintf("the secret %q can't be read; who runs the server can store it again with sp secret set", name)}
 		}
-		if len(cfg.Env) > 0 {
-			env := make(map[string]string, len(cfg.Env))
-			for _, v := range cfg.Env {
-				env[v] = cfg.Placeholder
-			}
-			for j := range creds {
-				creds[j].Env = env
-			}
-		}
 		out = append(out, creds)
 	}
 	return out, nil
+}
+
+// credentials are those of sec as the policy on the record of a sandbox has
+// them.
+func (s *Server) credentials(sec store.Secret) ([]proto.Credential, error) {
+	cfg, creds, err := openSecret(s.secretKey, sec)
+	if err != nil {
+		return nil, err
+	}
+	var env map[string]string
+	if len(cfg.Env) > 0 {
+		env = make(map[string]string, len(cfg.Env))
+		for _, v := range cfg.Env {
+			env[v] = cfg.Placeholder
+		}
+	}
+	for i := range creds {
+		creds[i].Secret, creds[i].Env = sec.Name, env
+	}
+	return creds, nil
 }
 
 // named returns creds with the values of the secrets they name. A key with a
@@ -312,6 +323,9 @@ func (s *Server) named(ctx context.Context, c caller, creds []proto.Credential) 
 		}
 		if cr.OnlySent {
 			return nil, &apiError{code: http.StatusBadRequest, msg: "credentials: only_sent can't be sent; it is stored with a secret"}
+		}
+		if cr.Gone {
+			return nil, &apiError{code: http.StatusBadRequest, msg: "credentials: gone can't be sent"}
 		}
 		if cr.Secret == "" {
 			if c.policy != nil {

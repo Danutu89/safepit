@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Danutu89/safepit/internal/app"
 	"github.com/Danutu89/safepit/internal/gateway"
@@ -77,6 +78,54 @@ func TestNamedSecret(t *testing.T) {
 	}
 	if strings.Contains(res.Stdout, value) {
 		t.Error("the sandbox can read it")
+	}
+
+	// A new value gets to both, also to the one that sleeps, and to the site with
+	// the next request.
+	renew := func(value string) {
+		t.Helper()
+		sec, err := gateway.SealSecret(strings.TrimSpace(string(cluster)), owner.OwnerID, "site", gateway.SecretConfig{
+			Bindings: []gateway.Binding{{Domain: "127.0.0.1", Header: "X-Key"}},
+		}, value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Store.PutSecret(context.Background(), sec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settled := func() bool {
+		ro, err := a.Store.SecretRollout(context.Background(), owner.OwnerID, "site", 10)
+		return err == nil && ro.Sandboxes == 2 && ro.Applied == 2
+	}
+	if code := agent.do("POST", "/v1/sandboxes/"+id+"/pause", nil, nil); code >= 300 {
+		t.Fatalf("pause: %d", code)
+	}
+	renew(value + "-2")
+	waitFor(t, 10*time.Second, "the new value in both sandboxes", settled)
+	var asleep proto.Sandbox
+	if code := agent.do("GET", "/v1/sandboxes/"+id, nil, &asleep); code != http.StatusOK || asleep.State != proto.StatePaused {
+		t.Errorf("the one that slept: %d %s", code, asleep.State)
+	}
+	if code := egressStatus(t, admin, sb.ID, up.URL); code != http.StatusOK {
+		t.Fatalf("egress: %d", code)
+	}
+	if h := <-got; h != value+"-2" {
+		t.Errorf("the site got %q", h)
+	}
+	// Written a moment before a request, it is there for that request.
+	renew(value + "-3")
+	if code := egressStatus(t, admin, sb.ID, up.URL); code != http.StatusOK {
+		t.Fatalf("egress: %d", code)
+	}
+	if h := <-got; h != value+"-3" {
+		t.Errorf("the site got %q", h)
+	}
+	if err := a.Store.DeleteSecret(context.Background(), owner.OwnerID, "site"); err != nil {
+		t.Fatal(err)
+	}
+	if code := egressStatus(t, admin, sb.ID, up.URL); code != http.StatusForbidden {
+		t.Errorf("after the secret was deleted: %d, want 403", code)
 	}
 
 	err = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {

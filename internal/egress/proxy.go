@@ -29,6 +29,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -467,6 +468,10 @@ func refuseTrace(w http.ResponseWriter, r *http.Request) bool {
 // the host, and copies the answer.
 func (p *Proxy) forward(w http.ResponseWriter, out *http.Request, host string) {
 	pol := p.Policy()
+	if slices.ContainsFunc(credentialsFor(&pol, out.URL.Hostname()), func(c proto.Credential) bool { return c.Gone }) {
+		p.refuse(w, host, "the secret that this sandbox used for "+host+" was deleted; have the owner of the sandbox store it again or change the sandbox's credentials")
+		return
+	}
 	used, ok := inject(&pol, out)
 	if !ok {
 		p.refuse(w, host, "the credential for "+host+" is sent only over https; use an https:// URL, or have the owner "+

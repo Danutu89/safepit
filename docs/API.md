@@ -451,7 +451,9 @@ How named secrets work in sandboxes:
 - Passing a secret's `env` variable in create's `env` returns `400` to stop real keys from entering the sandbox or its snapshots.
 - Two secrets setting the same header on the same host, or different placeholders for the same variable, clash (`400`). A key with clashing `secrets` must pick one explicitly on create.
 - A missing or unreadable secret returns `409` with its name and creates nothing.
-- Updating a secret applies to new sandboxes and forks made by restricted keys. Running sandboxes keep the old value until an unrestricted key re-applies the secret with `PATCH`. Deleting a secret does not affect running sandboxes.
+- A new value reaches the sandboxes that use the secret by itself, within 10 seconds, or when their node is back. Sandboxes that sleep get it without being woken. New bindings and variables go the same way; `env` reaches processes that start later. An open connection keeps the old value until its next request.
+- When a secret is deleted, requests of its sandboxes to where it went get `403` from the proxy until it is stored again or their `credentials` are changed. They don't go out without it.
+- A credential sent by value belongs to no secret and stays as it is. So does one from before sandboxes kept the name of their secrets, if its value was no longer that of a secret at the upgrade: name the secret again with `PATCH`.
 
 ### Agent logins
 

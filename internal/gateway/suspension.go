@@ -133,10 +133,12 @@ func (s *Server) kickOwners() {
 	}
 }
 
-// ownerLoop applies suspensions, and their ends.
+// ownerLoop applies suspensions and their ends, and gives sandboxes the new
+// values of secrets.
 func (s *Server) ownerLoop() {
 	t := time.NewTicker(s.cfg.OwnerCheck)
 	defer t.Stop()
+	var matched time.Time
 	for {
 		kicked := false
 		select {
@@ -159,6 +161,11 @@ func (s *Server) ownerLoop() {
 		}
 		if kicked || !s.ha || s.leader.Load() {
 			s.settle(s.baseCtx)
+			s.rollOut(s.baseCtx)
+			if time.Since(matched) >= matchEvery {
+				matched = time.Now()
+				s.matchLoop(s.baseCtx)
+			}
 		}
 	}
 }

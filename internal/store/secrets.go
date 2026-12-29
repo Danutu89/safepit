@@ -55,6 +55,7 @@ func (m *Memory) WriteSecret(ctx context.Context, sec Secret, want *int64) (Secr
 		sec.CreatedAt = m.data.Secrets[i].CreatedAt
 		m.data.Secrets[i] = sec
 	}
+	m.secretWritten(sec.OwnerID, sec.Name)
 	return sec, m.persist()
 }
 
@@ -80,6 +81,7 @@ func (m *Memory) DeleteSecret(ctx context.Context, ownerID, name string) error {
 	if len(m.data.Secrets) == n {
 		return ErrNotFound
 	}
+	m.secretWritten(ownerID, name)
 	return m.persist()
 }
 
@@ -121,7 +123,7 @@ func (s *SQL) WriteSecret(ctx context.Context, sec Secret, want *int64) (Secret,
 		sec.UpdatedAt = time.Now().UTC()
 	}
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		if err := s.txLock(ctx, tx, "secret/"+sec.OwnerID+"/"+sec.Name); err != nil {
+		if err := s.txLock(ctx, tx, secretLock(sec.OwnerID, sec.Name)); err != nil {
 			return err
 		}
 		var have int64
@@ -136,7 +138,10 @@ func (s *SQL) WriteSecret(ctx context.Context, sec Secret, want *int64) (Secret,
 		sec.Version, sec.CreatedAt = have+1, scanTime(created)
 		_, err = tx.ExecContext(ctx, s.rebind(insertSecret+` ON CONFLICT (owner_id, name) DO UPDATE SET
 			domain = excluded.domain, header = excluded.header, config = excluded.config, value = excluded.value, version = excluded.version, updated_at = excluded.updated_at`), s.secretArgs(sec)...)
-		return err
+		if err != nil {
+			return err
+		}
+		return s.secretWritten(ctx, tx, sec.OwnerID, sec.Name)
 	})
 	if err != nil {
 		return Secret{}, err
@@ -175,5 +180,13 @@ func (s *SQL) ListSecrets(ctx context.Context, ownerID string) ([]Secret, error)
 }
 
 func (s *SQL) DeleteSecret(ctx context.Context, ownerID, name string) error {
-	return affected(s.exec(ctx, "DELETE FROM secrets WHERE owner_id = ? AND name = ?", ownerID, name))
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		if err := s.txLock(ctx, tx, secretLock(ownerID, name)); err != nil {
+			return err
+		}
+		if err := affected(tx.ExecContext(ctx, s.rebind("DELETE FROM secrets WHERE owner_id = ? AND name = ?"), ownerID, name)); err != nil {
+			return err
+		}
+		return s.secretWritten(ctx, tx, ownerID, name)
+	})
 }

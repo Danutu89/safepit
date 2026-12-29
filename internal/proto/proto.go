@@ -269,8 +269,9 @@ type Credential struct {
 	// AllowHTTP lets the header travel in clear text. Without it a plain
 	// http:// request to the domain is refused.
 	AllowHTTP bool `json:"allow_http,omitempty"`
-	// Secret, only in a request, names a secret of the server to take the
-	// domain, the header and the value from, which stay empty here.
+	// Secret names a secret of the server. In a request the domain, the header
+	// and the value are taken from it and stay empty here; on the record of a
+	// sandbox it says where they are from. A node doesn't get it.
 	Secret string `json:"secret,omitempty"`
 	// Env, never in a request, is what the sandbox gets instead of the value: a
 	// placeholder in each variable of the secret.
@@ -279,6 +280,10 @@ type Credential struct {
 	// with it. The authentication of others is removed all the same. A node
 	// older than this field sets it always.
 	OnlySent bool `json:"only_sent,omitempty"`
+	// Gone, never in a request, is for a secret that was deleted: requests to the
+	// domain are refused. A node older than this field sends Value, which then
+	// says nothing.
+	Gone bool `json:"gone,omitempty"`
 }
 
 // EgressInfo is a sandbox's egress policy as the API shows it: a credential is

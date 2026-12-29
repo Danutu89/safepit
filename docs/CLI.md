@@ -1128,9 +1128,9 @@ Good to know:
 - Injected credentials are sent over HTTPS only. Plain `http://` requests needing a secret are refused unless the host is in `upgrade_https` or the credential has `"allow_http": true`.
 - Hosts can be exact (`api.example.com`) or wildcards (`*.example.com`). Bare `*` is refused.
 - `--env` sets which variables receive `--placeholder` (default `sp-proxy-managed`). `--owner` sets whose keys can use the secret (default `dev`).
-- Running `sp secret set <name>` with only a new value rotates it for newly created sandboxes while keeping bindings (running sandboxes keep their old value; see [API.md](API.md#named-secrets)).
+- Running `sp secret set <name>` with only a new value rotates it and keeps its bindings. The sandboxes that use it get the new value within 10 seconds, also those that sleep ([details](API.md#named-secrets)).
 - Storing a secret does not open its domain automatically, except when passed to `sp create --secret` or `sp run --secret`.
-- `sp secret ls` prints one line per host binding and never prints values. `sp secret rm <name>` refuses while an active key references it unless you pass `--force` (existing sandboxes keep their credentials).
+- `sp secret ls` prints one line per host binding and never prints values. `sp secret rm <name>` refuses while an active key or a sandbox uses it, unless you pass `--force`: then requests of those sandboxes to its hosts get `403`.
 - Encryption uses `<data-dir>/cluster-secret` (or `SAFEPIT_CLUSTER_SECRET`). Start the server once first so the secret exists; `sp secret set` never creates one and warns if existing rows cannot be decrypted. Secrets created with `--bind` cannot be read after downgrading to a pre-`--bind` version.
 
 ## Errors

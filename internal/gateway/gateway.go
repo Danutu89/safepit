@@ -191,6 +191,9 @@ type Server struct {
 	conns     openConns
 	ownerKick chan struct{}
 	settling  sync.Map
+	// rolling: the nodes that are getting new values of secrets, "" for
+	// matchLoop.
+	rolling sync.Map
 
 	// What each node last said that its hibernated sandboxes take (nodes.go).
 	storedMu sync.Mutex
@@ -1002,6 +1005,7 @@ func (s *Server) servePreview(w http.ResponseWriter, r *http.Request, id string,
 		return
 	}
 	s.returned(r.Context(), nc, sb)
+	s.current(r.Context(), nc, sb)
 	r, done := s.cuttable(r, sb.OwnerID)
 	defer done()
 	if sb.PreviewAuth == "token" {

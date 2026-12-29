@@ -182,7 +182,7 @@ func cmdSecretRemove(args []string) error {
 	dataDir := fs.String("data-dir", defaultDataDir(), "state directory")
 	dsn := fs.String("store", "", "store DSN (default sqlite:<data-dir>/safepit.db)")
 	owner := fs.String("owner", "dev", "whose secret it is")
-	force := fs.Bool("force", false, "also when API keys use it: they can't make sandboxes until their --secret is changed or the secret is stored again")
+	force := fs.Bool("force", false, "also when API keys or sandboxes use it: the keys can't make sandboxes and the sandboxes can't reach where it goes, until that is changed or the secret is stored again")
 	name, err := parseOneArg(fs, args)
 	if err != nil {
 		return err
@@ -215,6 +215,13 @@ func cmdSecretRemove(args []string) error {
 		}
 		if len(users) > 0 {
 			return fmt.Errorf("secret rm: %s is used by %s, which could make no sandbox without it: change their --secret with `sp key set` first, or use --force", name, strings.Join(users, ", "))
+		}
+		ro, err := st.SecretRollout(ctx, *owner, name, 5)
+		if err != nil {
+			return err
+		}
+		if ro.Sandboxes > 0 {
+			return fmt.Errorf("secret rm: %s is used by %d sandboxes, whose requests to where it goes would be refused; delete them first, or use --force", name, ro.Sandboxes)
 		}
 	}
 	if err := st.DeleteSecret(ctx, *owner, name); err != nil {

@@ -82,6 +82,16 @@ func (s *Server) ownSandbox(ctx context.Context, c caller, id string) (store.San
 // findSandbox is ownSandbox with the connection to its node. The record comes
 // with the error when only the node is missing or the sandbox was lost.
 func (s *Server) findSandbox(ctx context.Context, c caller, id string) (store.Sandbox, *nodeConn, error) {
+	sb, nc, err := s.findForEgress(ctx, c, id)
+	if err == nil {
+		s.current(ctx, nc, sb)
+	}
+	return sb, nc, err
+}
+
+// findForEgress is findSandbox for a caller that holds lockEgress(id), or that
+// brings the secrets up to date by itself.
+func (s *Server) findForEgress(ctx context.Context, c caller, id string) (store.Sandbox, *nodeConn, error) {
 	sb, err := s.ownSandbox(ctx, c, id)
 	if err != nil {
 		return store.Sandbox{}, nil, err
@@ -155,6 +165,10 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 		return store.Sandbox{}, err
 	}
 	sealed, err := s.sealPolicy(egress)
+	if err != nil {
+		return store.Sandbox{}, err
+	}
+	uses, err := s.usesOf(ctx, c.owner, egress)
 	if err != nil {
 		return store.Sandbox{}, err
 	}
@@ -258,6 +272,7 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 
 		APIKeyID:      c.keyID,
 		EgressPolicy:  sealed,
+		Uses:          uses,
 		IdlePauseSec:  idle.IdlePauseSec,
 		IdleDeleteSec: idle.IdleDeleteSec,
 		AgentAuth:     encodeAuths(auths),
@@ -283,7 +298,7 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 		path = "/internal/v1/snapshots/" + from.ID + "/sandboxes"
 	}
 	err = nc.do(ctx, http.MethodPost, path, proto.NodeCreateRequest{
-		ID: sb.ID, Template: req.Template, Env: req.Env, VCPUs: req.VCPUs, MemoryMiB: req.MemoryMiB, DiskMiB: req.DiskMiB, Egress: egress,
+		ID: sb.ID, Template: req.Template, Env: req.Env, VCPUs: req.VCPUs, MemoryMiB: req.MemoryMiB, DiskMiB: req.DiskMiB, Egress: forNode(egress),
 		Auth: sessions, IdleLimits: idle,
 	}, &ns)
 	if err != nil {
@@ -340,7 +355,7 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 			return store.Sandbox{}, err
 		}
 		var ns proto.NodeSandbox
-		if err := nc.do(ctx, http.MethodPost, "/internal/v1/sandboxes/"+sb.ID+"/fork", proto.NodeForkRequest{NewID: child.ID, Egress: egress, IdleLimits: idle}, &ns); err != nil {
+		if err := nc.do(ctx, http.MethodPost, "/internal/v1/sandboxes/"+sb.ID+"/fork", proto.NodeForkRequest{NewID: child.ID, Egress: forNode(egress), IdleLimits: idle}, &ns); err != nil {
 			s.discardSandbox(ctx, child, err)
 			return store.Sandbox{}, err
 		}
@@ -394,7 +409,7 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 		VCPUs:          snap.VCPUs,
 		MemoryMiB:      snap.MemoryMiB,
 		DiskMiB:        snap.DiskMiB,
-		Egress:         egress,
+		Egress:         forNode(egress),
 		ManifestPrefix: snap.ManifestPrefix,
 		IdleLimits:     idle,
 	}, &ns)

@@ -231,11 +231,11 @@ func (s *Server) egressFor(ctx context.Context, c caller, req *proto.EgressPolic
 // forkEgress is the policy of a copy of sb made by c, nil when the record of sb
 // doesn't know it. A key can't copy a sandbox that has more than the key
 // allows now: the policy may have been widened from outside, or the key's
-// narrowed since. A secret of the key gets the value it has now.
+// narrowed since. Its secrets are those of now.
 func (s *Server) forkEgress(ctx context.Context, c caller, sb store.Sandbox) (*proto.EgressPolicy, error) {
-	p := s.openPolicy(sb)
-	if c.policy == nil {
-		return p, nil
+	p, err := s.policyNow(ctx, sb)
+	if err != nil || c.policy == nil {
+		return p, err
 	}
 	if p == nil {
 		return nil, errPolicyUnknown(http.StatusForbidden)
@@ -405,11 +405,14 @@ func (s *Server) changeEgress(ctx context.Context, c caller, id string, change f
 
 // changeEgressLocked is changeEgress for a caller that holds lockEgress(id).
 func (s *Server) changeEgressLocked(ctx context.Context, c caller, id string, change func(cur *proto.EgressPolicy) (*proto.EgressPolicy, error)) (*proto.EgressPolicy, error) {
-	sb, nc, err := s.findSandbox(ctx, c, id) // as the change before this one left it
+	sb, nc, err := s.findForEgress(ctx, c, id) // as the change before this one left it
 	if err != nil {
 		return nil, err
 	}
-	cur := s.openPolicy(sb)
+	cur, err := s.policyNow(ctx, sb)
+	if err != nil {
+		return nil, err
+	}
 	next, err := change(cur)
 	if err != nil {
 		return nil, err
@@ -431,26 +434,30 @@ func (s *Server) changeEgressLocked(ctx context.Context, c caller, id string, ch
 	}
 
 	ctx = context.WithoutCancel(ctx) // a client that leaves doesn't stop it halfway
-	push := func(p *proto.EgressPolicy) error {
-		ctx, cancel := context.WithTimeout(ctx, egressPushTimeout)
-		defer cancel()
-		return nc.do(ctx, http.MethodPut, "/internal/v1/sandboxes/"+sb.ID+"/egress", p, nil)
-	}
-	if err := s.cfg.Store.SetSandboxEgress(ctx, sb.ID, sealed); err != nil {
+	// Until the node has it, rollOut is to give it the policy on record, should
+	// this end halfway.
+	if err := s.cfg.Store.SetSandboxEgress(ctx, sb.ID, sealed, notKnown(next)...); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, &apiError{code: http.StatusNotFound, msg: "sandbox not found"}
 		}
 		return nil, s.storeErr(err)
 	}
-	failed := push(next)
+	failed := s.pushEgress(ctx, nc, sb.ID, next)
 	if failed == nil {
+		uses, err := s.usesOf(ctx, sb.OwnerID, next)
+		if err == nil && uses != nil {
+			err = s.setEgress(ctx, sb.ID, sealed, uses)
+		}
+		if err != nil {
+			s.log.Warn("the secrets of a sandbox are not on record, and will be sent again", "sandbox", sb.ID, "err", err)
+		}
 		return next, nil
 	}
-	if err := s.cfg.Store.SetSandboxEgress(ctx, sb.ID, sb.EgressPolicy); err != nil && !errors.Is(err, store.ErrNotFound) {
+	if err := s.cfg.Store.SetSandboxEgress(ctx, sb.ID, sb.EgressPolicy, notKnown(cur)...); err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.log.Error("egress policy on record is not the one on the node", "sandbox", sb.ID, "err", err)
 	}
 	if !nodeDidNothing(failed) && cur != nil {
-		if err := push(cur); err != nil && !nodeDidNothing(err) {
+		if err := s.pushEgress(ctx, nc, sb.ID, cur); err != nil && !nodeDidNothing(err) {
 			s.log.Error("node may have an egress policy that was refused to the client", "sandbox", sb.ID, "node", sb.NodeID, "err", err)
 		}
 	}
@@ -522,7 +529,7 @@ func (s *Server) handlePatchEgress(w http.ResponseWriter, r *http.Request) {
 // egressRequest reads the request into body and then does changeEgress.
 func (s *Server) egressRequest(r *http.Request, body any, change func(cur *proto.EgressPolicy) (*proto.EgressPolicy, error)) (*proto.EgressPolicy, error) {
 	c, id := callerOf(r), r.PathValue("id")
-	if _, _, err := s.findSandbox(r.Context(), c, id); err != nil {
+	if _, _, err := s.findForEgress(r.Context(), c, id); err != nil {
 		return nil, err
 	}
 	if err := decodeBody(r, body); err != nil {

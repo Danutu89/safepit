@@ -55,6 +55,9 @@ func (s *Server) newFork(ctx context.Context, c caller, sb store.Sandbox, req pr
 		if child.EgressPolicy, err = s.sealPolicy(egress); err != nil {
 			return store.Sandbox{}, nil, err
 		}
+		if child.Uses, err = s.usesOf(ctx, sb.OwnerID, egress); err != nil {
+			return store.Sandbox{}, nil, err
+		}
 	}
 	return child, egress, nil
 }
@@ -216,7 +219,7 @@ func (s *Server) placeForks(ctx context.Context, sb store.Sandbox, children []st
 func (s *Server) forksOnNode(ctx context.Context, sb store.Sandbox, nc *nodeConn, children []store.Sandbox, egress *proto.EgressPolicy, errs []error) error {
 	var req proto.NodeForksRequest
 	for _, child := range children {
-		req.Forks = append(req.Forks, proto.NodeForkRequest{NewID: child.ID, Egress: egress, IdleLimits: idleLimits(child)})
+		req.Forks = append(req.Forks, proto.NodeForkRequest{NewID: child.ID, Egress: forNode(egress), IdleLimits: idleLimits(child)})
 	}
 	var got []proto.NodeSandbox
 	err := nc.do(ctx, http.MethodPost, "/internal/v1/sandboxes/"+sb.ID+"/forks", req, &got)
@@ -257,7 +260,7 @@ func (s *Server) forksThroughStore(ctx context.Context, sb store.Sandbox, conns 
 			var ns proto.NodeSandbox
 			errs[i] = conns[child.NodeID].do(ctx, http.MethodPost, "/internal/v1/sandboxes/restore", proto.NodeRestoreRequest{
 				ID: child.ID, Template: child.TemplateID, Env: snap.Env, VCPUs: snap.VCPUs, MemoryMiB: snap.MemoryMiB, DiskMiB: snap.DiskMiB,
-				Egress: egress, ManifestPrefix: snap.ManifestPrefix, KeepSnapshot: true, IdleLimits: idleLimits(child),
+				Egress: forNode(egress), ManifestPrefix: snap.ManifestPrefix, KeepSnapshot: true, IdleLimits: idleLimits(child),
 			}, &ns)
 			if errs[i] == nil {
 				children[i].State = ns.State

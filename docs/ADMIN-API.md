@@ -225,9 +225,6 @@ POST /admin/v1/owners/ws_7f3k/keys
 
 ## Secrets
 
-> [!NOTE]
-> **Not implemented yet:** all of [New values](#new-values): a sandbox keeps the value it was made with until its rules are changed, `rollout` isn't there, and only API keys whose policy names a secret make it `409 secret_in_use`.
-
 The [named secrets](API.md#named-secrets) of an owner. No answer, error, log or event has a value.
 
 | Method | Path | |
@@ -265,9 +262,11 @@ A sandbox remembers **which** secrets it uses, not only their values. After a wr
 "version": 4, "rollout": {"version": 4, "sandboxes": 12, "applied": 11, "pending": ["sbt3jxrsdak64o2nvl"], "failed": []}
 ```
 
-**Delete.** With `force=true` the sandboxes lose it: the host stays on their list of credentials without one, and requests to it get `403` from the proxy. They don't go out without the secret and don't keep the old value.
+**Delete.** With `force=true` the sandboxes lose it: the host stays on their list of credentials without one, and requests to it get `403` from the proxy. They don't go out without the secret and don't keep the old value. A node from before this version doesn't know that: it sends the text `deleted` in the place of the value.
 
 **Sandboxes from before.** They have values without names. At the upgrade each one is matched to the owner's secrets by binding and value, and follows the secret from then on. One whose secret had already changed can't be matched; it keeps its value until its rules are changed with `PATCH /v1/sandboxes/{id}/egress`. A credential given by value in a request belongs to no secret and is never touched.
+
+`failed` has the sandboxes that can't take the value, because it now goes to the same place as another credential of theirs or can't be read. They keep the one before.
 
 The same holds for `sp secret set` and `sp secret rm --force`.
 

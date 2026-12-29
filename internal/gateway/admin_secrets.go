@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -29,6 +30,14 @@ func (s *Server) adminSecret(sec store.Secret) proto.AdminSecret {
 	}
 	out.Env, out.Placeholder = append(out.Env, cfg.Env...), cfg.Placeholder
 	return out
+}
+
+// oneSecret is adminSecret with the rollout.
+func (s *Server) oneSecret(ctx context.Context, sec store.Secret) (proto.AdminSecret, error) {
+	out := s.adminSecret(sec)
+	var err error
+	out.Rollout, err = s.rollout(ctx, sec)
+	return out, err
 }
 
 func (s *Server) handleAdminSecrets(w http.ResponseWriter, r *http.Request, owner string) {
@@ -64,11 +73,15 @@ func (s *Server) handleAdminSecret(w http.ResponseWriter, r *http.Request, owner
 	if err == nil && !ok {
 		err = errNoSecret
 	}
+	var out proto.AdminSecret
+	if err == nil {
+		out, err = s.oneSecret(r.Context(), sec)
+	}
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.adminSecret(sec))
+	writeJSON(w, http.StatusOK, out)
 }
 
 // secretConfig is what a request says of a secret, apart from its value.
@@ -104,6 +117,10 @@ func (s *Server) handleAdminPutSecret(w http.ResponseWriter, r *http.Request, ow
 	if err == nil {
 		sec, err = s.writeSecret(r, owner, cfg, req.Value, req.IfVersion)
 	}
+	var out proto.AdminSecret
+	if err == nil {
+		out, err = s.oneSecret(r.Context(), sec)
+	}
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
@@ -112,7 +129,7 @@ func (s *Server) handleAdminPutSecret(w http.ResponseWriter, r *http.Request, ow
 	if sec.Version == 1 {
 		status = http.StatusCreated
 	}
-	writeJSON(w, status, s.adminSecret(sec))
+	writeJSON(w, status, out)
 }
 
 // writeSecret stores the secret of the path, over the version want.
@@ -124,6 +141,10 @@ func (s *Server) writeSecret(r *http.Request, owner string, cfg SecretConfig, va
 	if err != nil {
 		return sec, badBody("%v", err) // it doesn't have the value
 	}
+	// While the value before is there to match with.
+	if err := s.matchSecrets(r.Context(), owner); err != nil {
+		return sec, err
+	}
 	sec, err = s.cfg.Store.WriteSecret(r.Context(), sec, want)
 	if errors.Is(err, store.ErrConflict) {
 		return sec, &apiError{code: http.StatusConflict, kind: proto.CodeVersionConflict, msg: "the secret has another version than if_version; read it again"}
@@ -131,6 +152,7 @@ func (s *Server) writeSecret(r *http.Request, owner string, cfg SecretConfig, va
 	if err != nil {
 		return sec, s.storeErr(err)
 	}
+	s.kickOwners()
 	return sec, nil
 }
 
@@ -145,11 +167,15 @@ func (s *Server) handleAdminPutSecretValue(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	sec, err := s.newValue(r, owner, req)
+	var out proto.AdminSecret
+	if err == nil {
+		out, err = s.oneSecret(r.Context(), sec)
+	}
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.adminSecret(sec))
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) newValue(r *http.Request, owner string, req proto.PutSecretValueRequest) (store.Secret, error) {
@@ -186,6 +212,9 @@ func (s *Server) handleAdminDeleteSecret(w http.ResponseWriter, r *http.Request,
 		err = s.secretFree(r, owner)
 	}
 	if err == nil {
+		err = s.matchSecrets(r.Context(), owner)
+	}
+	if err == nil {
 		err = s.cfg.Store.DeleteSecret(r.Context(), owner, r.PathValue("secret"))
 		if errors.Is(err, store.ErrNotFound) {
 			err = errNoSecret
@@ -197,10 +226,12 @@ func (s *Server) handleAdminDeleteSecret(w http.ResponseWriter, r *http.Request,
 		s.writeErr(w, r, err)
 		return
 	}
+	s.kickOwners()
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// secretFree refuses a secret that an API key which works was given.
+// secretFree refuses a secret that an API key which works was given, or that a
+// sandbox uses.
 func (s *Server) secretFree(r *http.Request, owner string) error {
 	name := r.PathValue("secret")
 	if _, ok, err := s.ownerSecret(r, owner); err != nil {
@@ -217,6 +248,16 @@ func (s *Server) secretFree(r *http.Request, owner string) error {
 		if p, err := ParseKeyPolicy(k.Policy); k.RevokedAt == nil && (err != nil || p != nil && slices.Contains(p.Secrets, name)) {
 			return &apiError{code: http.StatusConflict, kind: proto.CodeSecretInUse, msg: fmt.Sprintf("the API key %s may use this secret; force=true deletes it anyway", k.ID)}
 		}
+	}
+	if err := s.matchSecrets(r.Context(), owner); err != nil {
+		return err
+	}
+	ro, err := s.cfg.Store.SecretRollout(r.Context(), owner, name, 1)
+	if err != nil {
+		return s.storeErr(err)
+	}
+	if ro.Sandboxes > 0 {
+		return &apiError{code: http.StatusConflict, kind: proto.CodeSecretInUse, msg: fmt.Sprintf("%d sandboxes use this secret, and would get 403 where it goes; force=true deletes it anyway", ro.Sandboxes)}
 	}
 	return nil
 }

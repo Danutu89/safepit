@@ -155,6 +155,7 @@ func (m *Memory) CreateSandboxesWithQuota(ctx context.Context, sbs []Sandbox, q 
 		}
 		s.UpdatedAt = now
 		s.Metadata = maps.Clone(s.Metadata)
+		m.setUses(&s, s.Uses)
 		m.data.Sandboxes[s.ID] = s
 	}
 	return m.persist()

@@ -112,7 +112,10 @@ func TestSecretCommand(t *testing.T) {
 	if err != nil || !row.MatchString(out) || strings.Contains(out, "find-me") {
 		t.Errorf("ls: %v\n%s", err, out)
 	}
-	if _, _, err := secretCmd(t, "", "rm", "site", owner, "--data-dir="+dir); err != nil {
+	if _, _, err := secretCmd(t, "", "rm", "site", owner, "--data-dir="+dir); err == nil || !strings.Contains(err.Error(), "used by 2 sandboxes") {
+		t.Errorf("rm of one in use: %v", err)
+	}
+	if _, _, err := secretCmd(t, "", "rm", "site", owner, "--force", "--data-dir="+dir); err != nil {
 		t.Fatal(err)
 	}
 	if out, _, err := secretCmd(t, "", "ls", "--data-dir="+dir); err != nil || strings.Count(out, "\n") != 1 {

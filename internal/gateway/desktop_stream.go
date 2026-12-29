@@ -207,6 +207,7 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request, id string) 
 		return
 	}
 	s.returned(r.Context(), nc, sb)
+	s.current(r.Context(), nc, sb)
 	r, done := s.cuttable(r, sb.OwnerID)
 	defer done()
 	switch {
