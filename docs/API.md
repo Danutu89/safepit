@@ -306,6 +306,8 @@ Sandbox IDs are `sb` followed by 16 characters from `[a-z2-7]` (DNS-safe, no hyp
 
 States are `creating`, `running`, `paused`, `hibernated`, `lost`, `error`, and `destroyed`. Clients should accept unknown state strings so new states do not break them.
 
+A list (`GET /v1/sandboxes`, `sp ls`) shows the state that the gateway saw last. A sandbox that its node paused or hibernated since may still be `running` or `paused` there; `GET /v1/sandboxes/{id}` asks the node.
+
 A `hibernated` sandbox survives a node restart when the node has a persistent data directory, and resumes on the next call.
 
 A `lost` sandbox is gone from its node and cannot come back. This happens when a node restarts (for running or paused sandboxes, or hibernated ones whose snapshot or record is missing) or when a sandbox exits on its own. In the second case, `state_reason` is `it ran out of memory (<size> MiB)`, `its node ran out of memory`, or `it stopped by itself`.
