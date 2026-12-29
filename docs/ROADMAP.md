@@ -104,7 +104,7 @@ Goal: measure real nested-KVM behavior on Proxmox before optimizing further.
 | ✅ | Hashed API keys (`sp key`), least-loaded scheduler, usage events | Full e2e suite |
 | ✅ | Per-key policies (`sp key create`/`set`, egress ceiling, caps, `sp firewall`) | `local`, SQLite, Postgres; hosts and number of sandboxes also on real gVisor and emulated Firecracker (`scripts/node-probe`) |
 | ✅ | Named secrets (`sp secret`, `--secret`, multi-host, `Bearer`/`Basic`, provider presets) | `local`, SQLite, Postgres; one of a provider also on real gVisor and emulated Firecracker (`scripts/node-probe`) |
-| 🟡 | Coding agents with proxy-injected keys (`scripts/agent-probe`: Claude Code, Codex, Gemini CLI, OpenCode) | Real arm64 gVisor with fake API |
+| 🟡 | Coding agents with proxy-injected keys (`scripts/agent-probe`: Claude Code, Codex, Gemini CLI, OpenCode) | Real arm64 gVisor and emulated Firecracker (`scripts/docker-probe`, `CASES=agents`), with fake APIs |
 | 🟡 | Coding agents logged in with real accounts inside the sandbox | Claude Code and others in a `navi` sandbox on our own server (amd64 Firecracker in a VM); no bare metal |
 | 🟡 | Agent subscription logins ([`sp agent`](CLI.md#sp-agent), `sp create --agent-auth`) | `local` and real arm64 gVisor with synthetic sessions; no real account, Firecracker, or x86_64 |
 | 🟡 | [`coding-agent`](../templates/coding-agent/README.md) template (agents, Node, Python, Go, Postgres, Redis) | Real arm64 gVisor and CI amd64 nested-KVM Firecracker (`scripts/test-server-ssh.sh`) |

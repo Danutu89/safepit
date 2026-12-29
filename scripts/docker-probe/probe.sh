@@ -7,6 +7,7 @@
 #   scripts/docker-probe/probe.sh                      # every case
 #   CASES="start run" scripts/docker-probe/probe.sh
 #   TEMPLATE=desktop CASES="disk user services desktop api" scripts/docker-probe/probe.sh
+#   TEMPLATE=coding-agent CASES=agents scripts/docker-probe/probe.sh  # the coding CLIs, with fake providers
 #   CASES=go scripts/docker-probe/probe.sh             # the Firecracker tests of internal/runtime
 #   CASES=go TESTS=TemplateIsolation scripts/docker-probe/probe.sh
 #   VMLINUX=/path/vmlinux scripts/docker-probe/probe.sh  # another guest kernel

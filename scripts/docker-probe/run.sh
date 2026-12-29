@@ -15,7 +15,7 @@ modprobe virtio_net; ip link set lo up
 nic="$(basename "$(ls -d /sys/class/net/e*)")"
 ip link set "$nic" up; ip addr add 10.0.2.15/24 dev "$nic"; ip route add default via 10.0.2.2
 echo nameserver 10.0.2.3 > /etc/resolv.conf
-printf '127.0.0.1 localhost\n10.0.2.2 api.anthropic.com\n' > /etc/hosts
+printf '127.0.0.1 localhost\n10.0.2.2 api.anthropic.com api.openai.com generativelanguage.googleapis.com\n' > /etc/hosts
 [ -c /dev/kvm ] || { echo "no /dev/kvm"; exit 1; }
 
 cat /etc/ssl/certs/ca-certificates.crt /probe/ca.pem > /tmp/roots.pem
@@ -113,6 +113,17 @@ EOF
     # shellcheck source=../desktop-probe/api.sh
     . /probe/api.sh
     DESKTOP_WAIT=300 desktop_api "$id" || failed=1 ;;
+  agents) # coding-agent or desktop: the CLIs with a placeholder, and the keys put on by the host
+    for p in openai gemini; do printf 'REAL-%s' $p | sp secret set $p --provider $p --data-dir=/var/lib/safepit > /dev/null; done
+    a="$(api "" -d "{\"template\":\"$TEMPLATE\",\"vcpus\":2,\"memory_mib\":2048,\"timeout_sec\":3600,\"egress\":{\"block_private\":false,
+      \"allow_domains\":[\"api.anthropic.com\",\"api.openai.com\",\"generativelanguage.googleapis.com\"],
+      \"credentials\":[{\"secret\":\"anthropic\"},{\"secret\":\"openai\"},{\"secret\":\"gemini\"}]}}" | jq -r '.id // .')"
+    user=dev ok "Claude Code gets an answer" 'PROBE-OK' 'cd /workspace && claude -p "say hi"' "$a"
+    user=dev ok "Codex gets an answer" 'PROBE-OK' 'cd /workspace && codex exec --skip-git-repo-check "say hi"' "$a"
+    user=dev ok "Gemini CLI gets an answer" 'PROBE-OK' 'cd /workspace && gemini --skip-trust --yolo -p "say hi"' "$a"
+    user=dev ok "OpenCode gets an answer" 'PROBE-OK' 'cd /workspace && opencode run -m anthropic/claude-sonnet-5 "say hi"' "$a"
+    ok "and no key is inside" '^none$' 'grep -rls "REAL"- /proc/[0-9]*/environ /etc /root /home /tmp /workspace 2>/dev/null || echo none' "$a"
+    sp rm "$a" >/dev/null 2>&1 ;;
   go) # the tests of internal/runtime that need Firecracker, with this template as base
     mkdir -p /var/tmp/go/templates; ln -s /var/lib/safepit/vmlinux /var/tmp/go/vmlinux
     ln -s "/var/lib/safepit/templates/$TEMPLATE" /var/tmp/go/templates/base

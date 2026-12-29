@@ -9,7 +9,7 @@ mkdir -p "$d/templates/$TEMPLATE" /vm/probe
 cp /probe/run.sh /probe/bin/* /vm/probe/
 printf 'CASES="%s"\nTEMPLATE="%s"\nTESTS="%s"\n' "$CASES" "$TEMPLATE" "$TESTS" > /vm/probe/settings
 
-/probe/bin/upstream -hosts api.anthropic.com -ca-out /vm/probe/ca.pem > /requests.log 2>&1 &
+/probe/bin/upstream -hosts api.anthropic.com,api.openai.com,generativelanguage.googleapis.com -ca-out /vm/probe/ca.pem > /requests.log 2>&1 &
 # The template as scripts/build-rootfs.sh makes it: no names but loopback's.
 truncate -s "${ROOTFS_SIZE:-12G}" "$image"
 mkfs.ext4 -q -F -d /template "$image"
