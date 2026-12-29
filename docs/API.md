@@ -609,11 +609,13 @@ Every answer of an exec that was accepted has the id of its record in the `X-Saf
 
 ```json
 [{"id": "ex_5f0c…", "shell": "npm test", "cwd": "/workspace", "state": "exited", "exit_code": 1,
-  "started_at": "2026-01-01T12:00:00Z", "duration_ms": 8120, "truncated": true}]
+  "started_at": "2026-01-01T12:00:00Z", "duration_ms": 8120, "truncated": true,
+  "by": {"key_id": "key_…", "client": {"kind": "mcp", "name": "claude-code", "version": "2.1.0"}}}]
 ```
 
 - `cmd`, `shell`, `cwd`, `user` and `background` are those of the request. The environment and the `stdin` are not kept, but the command and its output are: don't put a secret in either. A command above 4 KiB is cut (`cmd_truncated`).
 - `state` is `running`; `exited`, with `exit_code` and, as in the answer of exec, `oom_killed`, `timed_out` and `error`; `background`, with `pid` (`procs` says how the process goes on, and its output is in the sandbox); or `interrupted`, when the answer broke off because the caller or the sandbox went away. An interrupted command may have run, in part or in full.
+- `by` is the API key that ran it, or the token for one sandbox, and the program it came from. `kind` is `mcp`, `cli` (`sp`), `sdk`, or `other`, named by the `User-Agent`. Programs say their own names: only the key is checked. It isn't there for a command from before the server kept it, or on an older node.
 - `GET /v1/sandboxes/{id}/history/{exec_id}/output` returns the record with `stdout` and `stderr`: the last 32 KiB of each, or what there is so far of a command that runs. `404` when there is no such record.
 - A sandbox keeps its last 100 commands and 1 MiB of their output. Beyond that the oldest output goes first. `truncated` says that some of the output, or all of it, is not there.
 - Terminals, SSH, tunnels and file calls are not recorded. A fork starts with an empty history, and deleting the sandbox deletes it.
@@ -780,7 +782,9 @@ Pass the token in the same auth header as an API key. It is shown once; only its
 
 ### Stateless protocol
 
-There is no session state and no required handshake, so any gateway replica can handle any request. `Mcp-Session-Id` is ignored and never sent. `GET` and `DELETE` return `405`.
+There is no session state and no required handshake, so any gateway replica can handle any request. `GET` and `DELETE` return `405`.
+
+A client says its name in `params._meta["io.modelcontextprotocol/clientInfo"]`; the server only shows it, in the [exec history](#exec-history) and as the last use of the key. Older clients name themselves once, in `initialize`: its answer then has an `Mcp-Session-Id` that holds the name, signed, for the requests after it. The server keeps nothing of it, and an id that it doesn't know is no error.
 
 Supported methods are `server/discover`, `tools/list`, and `tools/call`. Each `2026-07-28` request puts its protocol version and client capabilities in `params._meta` and mirrors routing fields in headers:
 
@@ -940,7 +944,7 @@ Admin commands operate directly on the local store (`--data-dir`, default `$SAFE
 | Command | Description |
 | --- | --- |
 | `sp key create [--owner O] [--name N] [limits]` | Create an API key (default owner `dev`) with optional [limits](CLI.md#limits-of-an-api-key); prints plaintext once |
-| `sp key ls` | List API keys (id, owner, name, prefix, created, revoked, sandbox, policy) |
+| `sp key ls` | List API keys (id, owner, name, prefix, last use and its program, created, revoked, sandbox, policy) |
 | `sp key set <id> [limits]` | Update an API key's limits; `--no-policy` removes them |
 | `sp key revoke <id>` | Revoke an API key immediately; warns if it was the last active one |
 | `sp owner ls` | List owners (sandboxes, storage, limits, default, suspension) |

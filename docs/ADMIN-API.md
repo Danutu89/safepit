@@ -5,7 +5,7 @@
 
 | Part | |
 | --- | --- |
-| [Access](#access), [acting for an owner](#acting-for-an-owner), [owners and limits](#owners-and-limits), [suspension](#suspension), [default template](#default-template), [keys](#keys), [secrets](#secrets), [nodes](#nodes), [join tokens](#join-tokens), [usage](#usage), [events](#events), [name and end of a sandbox](#name-and-end-of-a-sandbox) | Works. Marked where something is missing |
+| [Access](#access), [acting for an owner](#acting-for-an-owner), [owners and limits](#owners-and-limits), [suspension](#suspension), [default template](#default-template), [keys](#keys), [secrets](#secrets), [nodes](#nodes), [join tokens](#join-tokens), [usage](#usage), [events](#events), [name and end of a sandbox](#name-and-end-of-a-sandbox), [who uses a key](#who-uses-a-key) | Works. Marked where something is missing |
 | Everything else | **Not implemented yet** |
 
 For whoever runs one Safepit for many customers: a service of their own holds the people and the screens, and tells Safepit what each customer may do. Every customer is an **owner**, an id that the service picks. Whatever has to hold for a customer is enforced by Safepit itself, because API keys, `sp`, the SDKs and MCP talk to it without passing through that service.
@@ -221,7 +221,7 @@ POST /admin/v1/owners/ws_7f3k/keys
 - A revoked key can't be changed (`409`).
 - `unreadable` means that a newer version stored the policy. Such a key opens nothing until it gets another policy.
 - A key is stored as a hash. No route shows it again.
-- `last_used` is **not implemented yet**.
+- `last_used` is up to a minute old, and names [the program](#who-uses-a-key) that used it then: `{"at": "2027-01-10T09:12:00Z", "client": {"kind": "cli", "name": "sp", "version": "0.2.0"}}`. It isn't there for a key that was not used since the server keeps it.
 
 ## Secrets
 
@@ -461,7 +461,9 @@ For the admin token acting for the owner, and for keys without a policy, a `Sand
 | `cli`, `sdk` | `User-Agent`, which `sp` and the SDKs begin to send: `sp/0.2.0`, `safepit-sdk-ts/0.2.0`, `safepit-sdk-py/0.2.0` |
 | `other` | Any other `User-Agent`: its first product name |
 
-A client says its own name and can lie; the key is checked. Names are cut to 100 printable characters. Nothing is decided by them.
+A client says its own name and can lie; the key is checked. Names are cut to 100 printable characters. Nothing is decided by them. An MCP client that doesn't name itself is `{"kind": "mcp"}`.
+
+`key_id` is the key that the request came with; for a token for one sandbox, that token, whose `parent_id` is the key that it was made with. A request through the admin API has no `key_id`, but `actor`, if the service sent `X-Safepit-Actor`. Nodes from before this version don't keep `by`.
 
 ### The owner in `GET /v1/me`
 

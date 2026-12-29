@@ -173,13 +173,13 @@ type failedReader struct{ err error }
 func (f failedReader) Read([]byte) (int, error) { return 0, f.err }
 
 // recordExec begins the record of an exec that goes to the guest now.
-func (n *Node) recordExec(e *entry, body []byte) *recorder {
+func (n *Node) recordExec(e *entry, body []byte, by *proto.ExecBy) *recorder {
 	var req proto.ExecRequest
 	if body == nil || json.Unmarshal(body, &req) != nil || len(req.Cmd) == 0 && req.Shell == "" {
 		return nil // the guest refuses it
 	}
 	now := time.Now()
-	rec := proto.ExecRecord{ID: newExecID(), Background: req.Background, State: proto.ExecRunning, StartedAt: now.UTC().Round(0)}
+	rec := proto.ExecRecord{ID: newExecID(), Background: req.Background, State: proto.ExecRunning, StartedAt: now.UTC().Round(0), By: by}
 	room := maxExecCmd
 	keep := func(s string) string {
 		if len(s) > room {

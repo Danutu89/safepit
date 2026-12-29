@@ -162,8 +162,8 @@ func (s *SQL) importState(ctx context.Context, d memData) error {
 		if k.CreatedAt.IsZero() {
 			k.CreatedAt = time.Now().UTC()
 		}
-		if err := exec("INSERT INTO api_keys (id, owner_id, name, hash, prefix, created_at, revoked_at, policy, sandbox_id, parent_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-			k.ID, k.OwnerID, k.Name, k.Hash, k.Prefix, s.timeArg(k.CreatedAt), s.timePtr(k.RevokedAt), k.Policy, k.SandboxID, k.ParentID); err != nil {
+		if err := exec("INSERT INTO api_keys (id, owner_id, name, hash, prefix, created_at, revoked_at, policy, sandbox_id, parent_id, last_used_at, last_client) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			k.ID, k.OwnerID, k.Name, k.Hash, k.Prefix, s.timeArg(k.CreatedAt), s.timePtr(k.RevokedAt), k.Policy, k.SandboxID, k.ParentID, s.timePtr(k.LastUsedAt), k.LastClient); err != nil {
 			return err
 		}
 	}

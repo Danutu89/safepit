@@ -56,6 +56,7 @@ import type {
   SecretInfo,
   Snapshot,
   ExecOutput,
+  ExecBy,
   ExecRecord,
   Lease,
   MutationOptions,
@@ -66,6 +67,7 @@ import type {
   KeyInfo,
   TemplateInfo,
 } from "./types.js";
+import { VERSION } from "./version.js";
 
 const DEFAULT_URL = "http://localhost:8080";
 const DEFAULT_TIMEOUT_MS = 60_000;
@@ -343,6 +345,20 @@ function parseExecRecord(value: unknown): ExecRecord {
     startedAt: parseDate(obj["started_at"], "exec started_at"),
     durationMs: num(obj, "duration_ms"),
     truncated: bool(obj, "truncated"),
+    by: parseExecBy(obj["by"]),
+  };
+}
+
+function parseExecBy(value: unknown): ExecBy | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  const obj = asRecord(value, "exec by");
+  const client = obj["client"] === undefined ? null : asRecord(obj["client"], "exec client");
+  return {
+    keyId: str(obj, "key_id"),
+    client: client && { kind: str(client, "kind"), name: str(client, "name"), version: str(client, "version") },
+    actor: str(obj, "actor"),
   };
 }
 
@@ -959,6 +975,7 @@ export class Transport {
     const headers = new Headers();
     headers.set("Authorization", `Bearer ${this.#apiKey}`);
     headers.set("Accept", "application/json");
+    headers.set("User-Agent", `safepit-sdk-ts/${VERSION}`);
     if (body.kind === "json") {
       headers.set("Content-Type", "application/json");
     } else if (body.kind === "bytes") {

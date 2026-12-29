@@ -298,7 +298,7 @@ for last in sandbox.history()[:1]:
     print(last.state, last.exit_code, sandbox.exec_output(last.id).stdout)
 ```
 
-What is kept, and for how long, is in [API.md](API.md#exec-history).
+`by` says which API key ran it and from which program; the SDKs name themselves `safepit-sdk-ts` and `safepit-sdk-py`. What is kept, and for how long, is in [API.md](API.md#exec-history).
 
 ### Webhooks
 

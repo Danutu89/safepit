@@ -56,6 +56,7 @@ type nodeConn struct {
 	done       chan struct{} // closed by close; tunnel mode only
 	waiting    atomic.Int32  // requests in take
 	keepsActor atomic.Bool   // see proto.NodeFeatureStates
+	keepsBy    atomic.Bool   // see proto.NodeFeatureAttribution
 	log        *slog.Logger  // where failures to reach the node are told in full; nil = default
 }
 
@@ -311,12 +312,21 @@ func (nc *nodeConn) close() {
 	}
 }
 
-// do calls the node's internal API.
+// learn notes what the node can do that older ones can't: these headers would
+// go on to the sandbox.
+func (nc *nodeConn) learn(features []string) {
+	nc.keepsActor.Store(slices.Contains(features, proto.NodeFeatureStates))
+	nc.keepsBy.Store(slices.Contains(features, proto.NodeFeatureAttribution))
+}
+
 // headers are those of a request to the node on behalf of who is behind ctx.
 func (nc *nodeConn) headers(ctx context.Context) http.Header {
 	h := http.Header{proto.HeaderNodeToken: {nc.getToken()}}
 	if a := actorIn(ctx); a != "" && nc.keepsActor.Load() {
 		h.Set(proto.HeaderActor, a)
+	}
+	if by := byIn(ctx); by != (proto.ExecBy{}) && nc.keepsBy.Load() {
+		h.Set(proto.HeaderBy, by.Header())
 	}
 	return h
 }
@@ -324,9 +334,11 @@ func (nc *nodeConn) headers(ctx context.Context) http.Header {
 // sign puts headers on req, whatever its client had there.
 func (nc *nodeConn) sign(req *http.Request) {
 	req.Header.Del(proto.HeaderActor)
+	req.Header.Del(proto.HeaderBy)
 	maps.Copy(req.Header, nc.headers(req.Context()))
 }
 
+// do calls the node's internal API.
 func (nc *nodeConn) do(ctx context.Context, method, path string, in, out any) error {
 	var body io.Reader
 	if in != nil {
@@ -549,7 +561,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	s.forgetPendingPlain(req.ID)
 	nc := s.newNodeConn(req.ID, tok, req.URL)
-	nc.keepsActor.Store(slices.Contains(req.Features, proto.NodeFeatureStates))
+	nc.learn(req.Features)
 	s.nodes.put(nc)
 	s.nodeReported(req.ID, req.SandboxIDs, slices.Contains(req.Features, proto.NodeFeatureStates), nil)
 	s.log.Info("node registered", "node", req.ID, "runtime", req.Runtime, "mode", map[bool]string{true: "tunnel", false: "direct"}[req.URL == ""])
@@ -835,7 +847,7 @@ func (s *Server) recordHeartbeat(ctx context.Context, n store.Node, presented st
 	}
 	tells := slices.Contains(hb.Features, proto.NodeFeatureStates)
 	if nc, ok := s.nodes.get(n.ID); ok {
-		nc.keepsActor.Store(tells)
+		nc.learn(hb.Features)
 	}
 	s.nodeReported(n.ID, hb.SandboxIDs, tells, hb.States)
 	s.noteStored(ctx, n.ID, hb.Stored)
@@ -926,7 +938,7 @@ func (s *Server) handleTunnel(w http.ResponseWriter, r *http.Request) {
 		}
 		// The node opens its tunnels at the same time: they must share a pool.
 		nc = s.newNodeConn(n.ID, tok, "")
-		nc.keepsActor.Store(nodeCan(n, proto.NodeFeatureStates))
+		nc.learn(nodeFeatures(n))
 		nc = s.nodes.getOrPut(nc)
 	}
 	if nc.pool == nil {

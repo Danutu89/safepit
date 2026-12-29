@@ -42,6 +42,10 @@ type APIKey struct {
 	// ParentID is the key a bound key was made with and acts for; it opens
 	// nothing once that one is revoked.
 	ParentID string `json:"parent_id,omitempty"`
+	// LastUsedAt is nil when that is not known. LastClient is the
+	// proto.ClientInfo of that request, as JSON, or empty.
+	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
+	LastClient string     `json:"last_client,omitempty"`
 	// Owner is what was decided about the owner, or nil. Only LookupAPIKey
 	// fills it in.
 	Owner *Owner `json:"-"`

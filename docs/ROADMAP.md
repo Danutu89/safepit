@@ -81,6 +81,7 @@ Goal: measure real nested-KVM behavior on Proxmox before optimizing further.
 | 🟡 | Memory that a guest frees goes back to the host on Firecracker 1.17+ (free page reporting, `--no-free-page-reporting`) | Real Firecracker with the jailer on CI amd64 nested KVM; no bare metal, not on arm64 |
 | 🟡 | `/tmp` on the sandbox's disk, and a guest that answers when its memory is full | Real Firecracker on CI amd64 nested KVM (`scripts/test-server-memory.sh`); `/tmp` also on our own server; no bare metal |
 | 🟡 | `sp rebuild` (the current image of the template, with the same id, settings and files) | Real Firecracker on CI amd64 nested KVM (`scripts/test-server-ssh.sh`, twice in a row); not on our own server, gVisor, or with many gigabytes of files |
+| ✅ | Who uses an API key: its last use and program, and who ran each command of the exec history | Unit and e2e tests; MCP clients by the protocol, not with a real one |
 | ✅ | Name of a sandbox, and a later or no end for one that runs (`sp set`, `PATCH /v1/sandboxes/{id}`) | Unit tests, both stores on Postgres and SQLite |
 | 🟡 | Resize (`sp resize`: disk grows while it runs; CPUs, memory and a smaller disk with a restart that keeps the files) | Fake VMM and runtime, `resize2fs` on a real ext4 image; `TestRealFirecrackerResize` runs on CI amd64 nested KVM; no bare metal, Firecracker only |
 | 🟡 | Firecracker jailer (chroot, per-VM uid/gid, cgroup v2; fails closed unless `--no-jailer`) | Arm64 and CI amd64 nested KVM, and our own amd64 server (a VM); not bare metal or k3s pod |

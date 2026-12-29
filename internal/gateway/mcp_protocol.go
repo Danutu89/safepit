@@ -20,7 +20,8 @@ import (
 //
 // Two kinds of clients use the same URL. Since 2026-07-28 every request says in
 // params._meta which protocol it speaks. Older clients open with "initialize"
-// instead; it is answered, but nothing depends on it.
+// instead; it is answered, but nothing depends on it. Its answer has a session
+// id, only to know the name of the client later (attribution.go).
 
 const (
 	mcpVersion       = "2026-07-28"
@@ -32,6 +33,7 @@ var mcpLegacyVersions = []string{mcpLegacyDefault, "2025-06-18", "2025-03-26", "
 const (
 	metaVersion      = "io.modelcontextprotocol/protocolVersion"
 	metaCapabilities = "io.modelcontextprotocol/clientCapabilities"
+	metaClientInfo   = "io.modelcontextprotocol/clientInfo"
 	metaServerInfo   = "io.modelcontextprotocol/serverInfo"
 )
 
@@ -123,11 +125,11 @@ func sameOrigin(origin, host string) bool {
 	return strings.EqualFold(strings.TrimSuffix(u.Host, port), strings.TrimSuffix(host, port))
 }
 
-// mcpNoStream answers GET and DELETE: there is no stream to open and no session
-// to end.
+// mcpNoStream answers GET and DELETE: there is no stream to open, and nothing
+// is kept of a session that could end.
 func (s *Server) mcpNoStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Allow", "POST")
-	s.writeErr(w, r, &apiError{code: http.StatusMethodNotAllowed, msg: "this MCP server takes only POST: it has no sessions and opens no streams"})
+	s.writeErr(w, r, &apiError{code: http.StatusMethodNotAllowed, msg: "this MCP server takes only POST: it keeps no sessions and opens no streams"})
 }
 
 func (s *Server) serveMCP(w http.ResponseWriter, r *http.Request, ep mcpEndpoint) {
@@ -165,6 +167,7 @@ func (s *Server) serveMCP(w http.ResponseWriter, r *http.Request, ep mcpEndpoint
 		fail(http.StatusBadRequest, rerr)
 		return
 	}
+	r = s.fromMCP(w, r, req, modern)
 
 	if ep.opened != nil && (req.Method == "initialize" && !modern || req.Method == "server/discover") {
 		ep.opened()

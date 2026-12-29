@@ -180,7 +180,7 @@ func cliResolveConn(flagURL string) (base, key string, err error) {
 }
 
 func cliNewClient(base, key string) (*client.Client, error) {
-	return client.New(client.Config{BaseURL: base, APIKey: key})
+	return client.New(client.Config{BaseURL: base, APIKey: key, UserAgent: "sp/" + version})
 }
 
 // cliConnect returns the gateway's URL and a client for it.

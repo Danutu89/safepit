@@ -165,13 +165,27 @@ func (n *Node) tell(ctx context.Context, e *entry, typ, reason string) {
 
 type actorKey struct{}
 
-// withActor notes who is behind a request, for the events of what it does.
+type byKey struct{}
+
+// withActor notes who is behind a request, for the events of what it does and
+// for the exec history. The sandbox doesn't get to know.
 func withActor(r *http.Request) *http.Request {
-	if a := r.Header.Get(proto.HeaderActor); a != "" {
-		r.Header.Del(proto.HeaderActor) // the sandbox doesn't get it
-		return r.WithContext(context.WithValue(r.Context(), actorKey{}, a))
+	actor, by := r.Header.Get(proto.HeaderActor), proto.ParseExecBy(r.Header.Get(proto.HeaderBy))
+	r.Header.Del(proto.HeaderActor)
+	r.Header.Del(proto.HeaderBy)
+	ctx := r.Context()
+	if actor != "" {
+		ctx = context.WithValue(ctx, actorKey{}, actor)
 	}
-	return r
+	if by != nil {
+		ctx = context.WithValue(ctx, byKey{}, by)
+	}
+	return r.WithContext(ctx)
+}
+
+func byIn(ctx context.Context) *proto.ExecBy {
+	by, _ := ctx.Value(byKey{}).(*proto.ExecBy)
+	return by
 }
 
 func actorIn(ctx context.Context) string {

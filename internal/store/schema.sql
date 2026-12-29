@@ -11,7 +11,9 @@ CREATE TABLE IF NOT EXISTS api_keys (
     revoked_at  TIMESTAMPTZ,
     policy      TEXT        NOT NULL DEFAULT '',  -- JSON limits (egress, quota, idle, TTL); '' = none
     sandbox_id  TEXT        NOT NULL DEFAULT '',  -- set: the key only opens /mcp/{sandbox_id}
-    parent_id   TEXT        NOT NULL DEFAULT ''   -- the key a bound key acts for
+    parent_id   TEXT        NOT NULL DEFAULT '',  -- the key a bound key acts for
+    last_used_at TIMESTAMPTZ,                     -- up to a minute old
+    last_client TEXT        NOT NULL DEFAULT ''   -- JSON: the program that used it then
 );
 CREATE INDEX IF NOT EXISTS api_keys_owner ON api_keys (owner_id);
 

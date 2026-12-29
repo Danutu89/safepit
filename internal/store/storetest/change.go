@@ -58,3 +58,37 @@ func testChangeSandbox(t *testing.T, st store.Store) {
 	wantNotFound(t, st.ChangeSandbox(ctx, "s1", store.SandboxChange{Name: &name}))
 	wantNotFound(t, st.ChangeSandbox(ctx, "none", store.SandboxChange{Name: &name}))
 }
+
+func testTouchAPIKey(t *testing.T, st store.Store) {
+	defer st.Close()
+	ctx, now := t.Context(), us(time.Now())
+	must(t, st.CreateAPIKey(ctx, store.APIKey{ID: "k1", OwnerID: "o1", Hash: "h1", CreatedAt: now}))
+	must(t, st.CreateAPIKey(ctx, store.APIKey{ID: "k2", OwnerID: "o1", Hash: "h2", CreatedAt: now}))
+	check := func(client string, at time.Time) {
+		t.Helper()
+		k, err := st.LookupAPIKey(ctx, "h1")
+		must(t, err)
+		if k.LastClient != client || k.LastUsedAt == nil || !k.LastUsedAt.Equal(at) {
+			t.Fatalf("%q at %v, want %q at %v", k.LastClient, k.LastUsedAt, client, at)
+		}
+	}
+	if k, err := st.LookupAPIKey(ctx, "h1"); err != nil || k.LastUsedAt != nil || k.LastClient != "" {
+		t.Fatalf("%+v %v", k, err)
+	}
+	must(t, st.TouchAPIKey(ctx, "k1", "one", now, now.Add(-time.Minute)))
+	check("one", now)
+	// Another replica read the key before that.
+	must(t, st.TouchAPIKey(ctx, "k1", "two", now.Add(time.Second), now.Add(-59*time.Second)))
+	check("one", now)
+	name := "renamed"
+	_, err := st.UpdateAPIKey(ctx, "k1", &name, nil)
+	must(t, err)
+	check("one", now)
+	later := now.Add(time.Minute)
+	must(t, st.TouchAPIKey(ctx, "k1", "three", later, now))
+	check("three", later)
+	if k, err := st.GetAPIKey(ctx, "k2"); err != nil || k.LastUsedAt != nil {
+		t.Fatalf("another key: %+v %v", k, err)
+	}
+	must(t, st.TouchAPIKey(ctx, "none", "x", later, now))
+}

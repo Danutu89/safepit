@@ -37,6 +37,7 @@ from .errors import (
     WebhookVerificationError,
 )
 from .models import (
+    ClientInfo,
     Credential,
     CredentialInfo,
     CredentialInput,
@@ -45,6 +46,7 @@ from .models import (
     EgressInfo,
     EgressPolicy,
     ErrorEvent,
+    ExecBy,
     ExecEvent,
     ExecRecord,
     ExecResult,
@@ -85,6 +87,7 @@ __all__ = [
     "AsyncWebhooks",
     "AuthError",
     "BlockedHost",
+    "ClientInfo",
     "Client",
     "ConflictError",
     "ConnectionError",
@@ -100,6 +103,7 @@ __all__ = [
     "ErrorLimit",
     "ExecError",
     "ExecEvent",
+    "ExecBy",
     "ExecRecord",
     "ExecResult",
     "ExitEvent",

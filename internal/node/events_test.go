@@ -150,13 +150,14 @@ func TestEventsSayWhoDidIt(t *testing.T) {
 	}
 	var seen string
 	h := n.auth(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		seen = r.Header.Get(proto.HeaderActor) + "/" + actorIn(r.Context())
+		seen = r.Header.Get(proto.HeaderActor) + r.Header.Get(proto.HeaderBy) + "/" + actorIn(r.Context()) + "/" + byIn(r.Context()).KeyID
 	}))
 	req := httptest.NewRequest("GET", "/", nil)
 	req.Header.Set(proto.HeaderNodeToken, "tok")
 	req.Header.Set(proto.HeaderActor, "user_1")
+	req.Header.Set(proto.HeaderBy, proto.ExecBy{KeyID: "key_1"}.Header())
 	h.ServeHTTP(httptest.NewRecorder(), req)
-	if seen != "/user_1" {
+	if seen != "/user_1/key_1" {
 		t.Errorf("header and context: %q", seen)
 	}
 }

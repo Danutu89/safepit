@@ -490,6 +490,7 @@ sp output sbogxun5daad4rcird ex_5f0c…    # or another one
 The server remembers the last 100 commands that ran through `sp exec`, the API, the SDKs and MCP, with the last 32 KiB that each printed to stdout and to stderr. Neither command wakes a paused sandbox.
 
 - `RESULT` is `exit N`, `out of memory`, `timed out`, `failed` (it did not start), `background, pid N`, `running`, or `interrupted` (its caller or the sandbox went away before the end).
+- `BY` is the program that ran it, as it calls itself: `sp`, `claude-code`, `safepit-sdk-py`. `-` when that is not known. `--json` has the API key too.
 - `sp output` writes stdout to stdout and stderr to stderr, and says on stderr when the output is not complete. It exits `0` whatever the command did.
 - `--json` prints the records as the API has them. What is kept and for how long is in [API.md](API.md#exec-history).
 
@@ -1067,7 +1068,7 @@ Good to know:
 - Passing any limit flag (even `0`) creates a restricted key that sees only sandboxes it created. Without `--allow` or `--preset`, its sandboxes follow the server's `--egress-allow` (`allow=server-default`). See [API.md](API.md#policies-of-api-keys) for exact rules.
 - `sp key set` changes only the flags you pass. Use `--allow-default` to return to the server's `--egress-allow`, or `--no-policy` to remove all limits (prints a warning).
 - `--max-concurrent` takes effect right away; other limits apply to newly created sandboxes. Revoked keys and single-sandbox MCP tokens cannot be edited.
-- `sp key ls` shows limits under `POLICY` (`none` if unrestricted; `unreadable` if written by a newer version, which the server refuses) and single-sandbox scope under `SANDBOX`.
+- `sp key ls` shows limits under `POLICY` (`none` if unrestricted; `unreadable` if written by a newer version, which the server refuses) and single-sandbox scope under `SANDBOX`. `LAST USED` is up to a minute old and names the program, as it calls itself; `-` for a key that was not used since the server keeps it.
 
 ### Limits of an owner
 

@@ -191,13 +191,15 @@ test("who paused a sandbox, and leases", async () => {
 });
 
 test("the exec history", async () => {
-  const record = { id: "ex_1", shell: "make", state: "exited", exit_code: 137, oom_killed: true, started_at: AT, duration_ms: 5, truncated: true };
+  const record = { id: "ex_1", shell: "make", state: "exited", exit_code: 137, oom_killed: true, started_at: AT, duration_ms: 5, truncated: true,
+    by: { key_id: "key_1", client: { kind: "mcp", name: "claude-code", version: "2.1.0" } } };
   const sb = await sandbox([[record, { id: "ex_0", cmd: ["a", "b"], state: "running", started_at: AT }]], [{ ...record, stdout: "o", stderr: "e" }]);
   const [first, second] = await sb.history();
   expect([first?.shell, first?.exitCode, first?.oomKilled, first?.truncated, first?.startedAt.toISOString()]).toEqual([
     "make", 137, true, true, "2026-01-02T03:04:05.000Z",
   ]);
   expect([second?.cmd, second?.state, second?.exitCode, second?.oomKilled]).toEqual([["a", "b"], "running", null, false]);
+  expect([first?.by, second?.by]).toEqual([{ keyId: "key_1", client: { kind: "mcp", name: "claude-code", version: "2.1.0" }, actor: "" }, null]);
   const out = await sb.execOutput("ex_1");
   expect([out.id, out.stdout, out.stderr]).toEqual(["ex_1", "o", "e"]);
   expect(requests.map((r) => r.path)).toEqual(["/v1/sandboxes/sb1/history", "/v1/sandboxes/sb1/history/ex_1/output"]);

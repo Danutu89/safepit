@@ -210,7 +210,7 @@ func TestImportStateFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	revokedAt := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Hour)
-	if err := m.CreateAPIKey(ctx, store.APIKey{ID: "k2", OwnerID: "o2", Name: "old", Hash: store.HashKey("sp_old"), Prefix: "sp_old", RevokedAt: &revokedAt, Policy: "{}", SandboxID: "s1", ParentID: "k1"}); err != nil {
+	if err := m.CreateAPIKey(ctx, store.APIKey{ID: "k2", OwnerID: "o2", Name: "old", Hash: store.HashKey("sp_old"), Prefix: "sp_old", RevokedAt: &revokedAt, Policy: "{}", SandboxID: "s1", ParentID: "k1", LastUsedAt: &revokedAt, LastClient: "{}"}); err != nil {
 		t.Fatal(err)
 	}
 	hb := time.Now().UTC().Truncate(time.Microsecond)
@@ -267,7 +267,8 @@ func TestImportStateFile(t *testing.T) {
 	if _, err := s.LookupAPIKey(ctx, store.HashKey("sp_old")); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("revoked imported key: %v", err)
 	}
-	if k, err := s.GetAPIKey(ctx, "k2"); err != nil || k.Policy != "{}" || k.SandboxID != "s1" || k.ParentID != "k1" {
+	if k, err := s.GetAPIKey(ctx, "k2"); err != nil || k.Policy != "{}" || k.SandboxID != "s1" || k.ParentID != "k1" ||
+		k.LastUsedAt == nil || !k.LastUsedAt.Equal(revokedAt) || k.LastClient != "{}" {
 		t.Fatalf("imported bound key: %+v %v", k, err)
 	}
 	secret.CreatedAt, secret.Version = hb, 1

@@ -751,6 +751,7 @@ describe("update", () => {
         : json(sandboxJson(requests.length === 2 ? { name: "Login", expires_at: end } : {}));
     const sandbox = await new Client({ url: baseUrl, apiKey: "k" }).create({ name: "Login page" });
     expect(sandbox.name).toBe("Login page");
+    expect(requests[0]?.headers.get("user-agent")).toBe("safepit-sdk-ts/0.0.0");
     expect(await sandbox.update({ name: "Login", timeoutSec: 86400 })).toBe(sandbox);
     expect(sandbox.name).toBe("Login");
     expect(sandbox.expiresAt).toEqual(new Date(end));

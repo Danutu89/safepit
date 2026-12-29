@@ -59,6 +59,9 @@ func (c *Client) OpenTunnel(ctx context.Context, id string, port int) (*Tunnel, 
 		rt = http.DefaultTransport
 	}
 	h := http.Header{}
+	if c.userAgent != "" {
+		h.Set("User-Agent", c.userAgent)
+	}
 	if c.apiKey != "" {
 		h.Set("Authorization", "Bearer "+c.apiKey)
 	}

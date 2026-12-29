@@ -32,6 +32,7 @@ from urllib.parse import quote, urlencode, urljoin, urlsplit
 
 import httpx
 
+from ._version import VERSION
 from .access import (
     AccessRequest,
     AccessRequests,
@@ -280,6 +281,7 @@ def _headers_for(
     extra: Optional[Mapping[str, str]] = None,
 ) -> dict[str, str]:
     headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
+    headers["User-Agent"] = f"safepit-sdk-py/{VERSION}"
     if json_body is not _UNSET:
         headers["Content-Type"] = "application/json"
     elif raw_body is not None:

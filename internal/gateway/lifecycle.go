@@ -29,6 +29,10 @@ type caller struct {
 	// actor who the service that has it says is behind the request. Such a
 	// request has no key.
 	admin, actor string
+	// client is the program that it says it is, and lastUsed when the key was
+	// used last, as far as that is on record.
+	client   *proto.ClientInfo
+	lastUsed *time.Time
 	// own is what was decided about the owner, nil when nothing was.
 	own *store.Owner
 }
@@ -44,7 +48,7 @@ func (c caller) suspension() *store.Suspension {
 // in one sandbox.
 func newCaller(k, parent store.APIKey) (caller, error) {
 	p, err := ParseKeyPolicy(parent.Policy)
-	return caller{owner: parent.OwnerID, keyID: parent.ID, policy: p, sandboxID: k.SandboxID, tokenID: k.ID, own: k.Owner}, err
+	return caller{owner: parent.OwnerID, keyID: parent.ID, policy: p, sandboxID: k.SandboxID, tokenID: k.ID, own: k.Owner, lastUsed: k.LastUsedAt}, err
 }
 
 // linkID is what a link or a token made by c depends on: it works as long as

@@ -209,6 +209,7 @@ def test_exec_history(both: Both) -> None:
         "oom_killed": True,
         "started_at": AT,
         "truncated": True,
+        "by": {"key_id": "key_1", "client": {"kind": "mcp", "name": "claude-code", "version": "2.1.0"}},
     }
     running = {"id": "ex_0", "cmd": ["a", "b"], "state": "running", "started_at": AT}
 
@@ -223,6 +224,8 @@ def test_exec_history(both: Both) -> None:
             None,
         )
         assert (second.cmd, second.state, second.exit_code) == (["a", "b"], "running", None)
+        named = safepit.ClientInfo(kind="mcp", name="claude-code", version="2.1.0")
+        assert (first.by, second.by) == (safepit.ExecBy(key_id="key_1", client=named), None)
         out = wait(sandbox.exec_output("ex_1"))
         assert (out.id, out.stdout, out.stderr) == ("ex_1", "o", "")
 

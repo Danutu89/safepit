@@ -142,7 +142,7 @@ func cmdKeyList(args []string) error {
 		return err
 	}
 	tw := tabwriter.NewWriter(cliOut, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tOWNER\tNAME\tKEY\tCREATED\tREVOKED\tSANDBOX\tPOLICY")
+	fmt.Fprintln(tw, "ID\tOWNER\tNAME\tKEY\tLAST USED\tCREATED\tREVOKED\tSANDBOX\tPOLICY")
 	for _, k := range list {
 		name, rev, sandbox := k.Name, "-", "-"
 		if name == "" {
@@ -154,7 +154,14 @@ func cmdKeyList(args []string) error {
 		if k.SandboxID != "" {
 			sandbox = k.SandboxID
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s…\t%s\t%s\t%s\t%s\n", sanitizeCell(k.ID), sanitizeCell(k.OwnerID), sanitizeCell(name), sanitizeCell(k.Prefix), k.CreatedAt.UTC().Format(time.RFC3339), rev, sanitizeCell(sandbox), storedPolicyText(k.Policy))
+		used := "-"
+		if k.LastUsedAt != nil {
+			used = k.LastUsedAt.UTC().Format(time.RFC3339)
+			if c := gateway.StoredClient(k); c != nil {
+				used += " " + clientName(c)
+			}
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s…\t%s\t%s\t%s\t%s\t%s\n", sanitizeCell(k.ID), sanitizeCell(k.OwnerID), sanitizeCell(name), sanitizeCell(k.Prefix), sanitizeCell(used), k.CreatedAt.UTC().Format(time.RFC3339), rev, sanitizeCell(sandbox), storedPolicyText(k.Policy))
 	}
 	return tw.Flush()
 }

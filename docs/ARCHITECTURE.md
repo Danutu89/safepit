@@ -354,7 +354,7 @@ Any call to a sandbox that the reaper paused, hibernated since or not, resumes o
 
 ### Exec history
 
-The node keeps the [history of exec](API.md#exec-history) (`internal/node/exec_history.go`): the proxy for guest calls reads along with the answer of `/v1/exec`, JSON or SSE, and keeps the end of each stream. The guest may be hostile, so the reader holds a bounded amount whatever it sends. The history moves to `<data-dir>/history/<id>.rec`, encrypted with the key of the hibernation records, when the sandbox hibernates or the node stops, and is deleted with the sandbox. Reading it takes neither the sandbox lock nor the idle clock, so it wakes nothing and waits for nothing.
+The node keeps the [history of exec](API.md#exec-history) (`internal/node/exec_history.go`): the proxy for guest calls reads along with the answer of `/v1/exec`, JSON or SSE, and keeps the end of each stream. The guest may be hostile, so the reader holds a bounded amount whatever it sends. Who ran a command comes from the gateway in `X-Safepit-By`, only to a node with the feature `attribution`, which keeps it from the sandbox. The history moves to `<data-dir>/history/<id>.rec`, encrypted with the key of the hibernation records, when the sandbox hibernates or the node stops, and is deleted with the sandbox. Reading it takes neither the sandbox lock nor the idle clock, so it wakes nothing and waits for nothing.
 
 ### Webhook events
 

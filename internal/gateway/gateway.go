@@ -116,8 +116,10 @@ type Server struct {
 	admin *http.ServeMux // the admin API (admin.go)
 
 	previewSecret string
-	streamKey     string  // signs the links to desktops (desktop_stream.go)
-	viewers       viewers // who has one open
+	mcpClientKey  string   // signs what an MCP client says of itself (attribution.go)
+	touching      sync.Map // the keys whose last use is being noted
+	streamKey     string   // signs the links to desktops (desktop_stream.go)
+	viewers       viewers  // who has one open
 	limiter       *rateLimiter
 	rateStore     store.RateLimitStore // shared fixed-window limiter (HA + SQL store)
 	rateWindow    int64                // length of its window, in seconds
@@ -263,6 +265,7 @@ func New(cfg Config) (*Server, error) {
 	s.authKey = derivedKey(cfg.PolicyKey, authKeyLabel)
 	s.policyKey, s.secretKey = derivedKey(cfg.PolicyKey, policyKeyLabel), derivedKey(cfg.PolicyKey, secretKeyLabel)
 	s.streamKey = derivedKey(s.previewSecret, streamKeyLabel)
+	s.mcpClientKey = derivedKey(s.previewSecret, mcpClientKeyLabel)
 	s.webhookKey = derivedKey(cfg.PolicyKey, webhookKeyLabel)
 	s.hookKick, s.hookClient = make(chan struct{}, 1), newWebhookClient(cfg.WebhooksAnywhere)
 	s.nodeTokenTTL = cfg.NodeTokenTTL
@@ -467,10 +470,15 @@ func (s *Server) CreateAPIKey(ctx context.Context, ownerID, name string) (string
 
 // authed lets in requests with an API key. A token bound to one sandbox opens
 // only the routes made with authedFor.
-func (s *Server) authed(h http.HandlerFunc) http.Handler { return s.authedFor(false, h) }
+func (s *Server) authed(h http.HandlerFunc) http.Handler {
+	return s.authedFor(false, func(w http.ResponseWriter, r *http.Request) {
+		s.used(r)
+		h(w, r)
+	})
+}
 
 // authedFor is authed; with bound, also for the tokens of one sandbox. The
-// handler has to go through mayUse.
+// handler has to go through mayUse, and to call used.
 func (s *Server) authedFor(bound bool, h http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if callerOf(r).admin != "" { // AdminHandler let it in
@@ -519,6 +527,7 @@ func (s *Server) authedFor(bound bool, h http.HandlerFunc) http.Handler {
 			s.writeErr(w, r, &apiError{code: http.StatusForbidden, msg: "the policy of this API key can't be read; whoever runs the server has to set it again"})
 			return
 		}
+		c.client = clientOf(r.UserAgent())
 		if c.sandboxID != "" && !bound {
 			s.writeErr(w, r, &apiError{code: http.StatusForbidden, msg: "this token works only on the MCP endpoint of its sandbox"})
 			return

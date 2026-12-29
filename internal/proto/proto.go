@@ -75,10 +75,12 @@ const (
 	// NodeFeatureStates: HeartbeatRequest.States, HeldSandboxes.States, and
 	// HeaderActor, which an older node would pass on to the sandbox.
 	NodeFeatureStates = "states"
+	// NodeFeatureAttribution: HeaderBy, likewise.
+	NodeFeatureAttribution = "attribution"
 )
 
 // NodeFeatures are those of this version.
-var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates}
+var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution}
 
 // ---- Public API ----
 

@@ -17,6 +17,8 @@ func dropPolicies(t *testing.T, db *sql.DB) {
 		"ALTER TABLE api_keys DROP COLUMN parent_id",
 		"ALTER TABLE api_keys DROP COLUMN policy",
 		"ALTER TABLE api_keys DROP COLUMN sandbox_id",
+		"ALTER TABLE api_keys DROP COLUMN last_used_at",
+		"ALTER TABLE api_keys DROP COLUMN last_client",
 		"ALTER TABLE sandboxes DROP COLUMN api_key_id",
 		"ALTER TABLE sandboxes DROP COLUMN egress_policy",
 		"ALTER TABLE sandboxes DROP COLUMN idle_pause_sec",

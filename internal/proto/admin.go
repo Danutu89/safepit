@@ -34,6 +34,7 @@ type AdminKey struct {
 	Unreadable bool       `json:"unreadable,omitempty" doc:"A newer version stored the policy: the key opens nothing until it gets another"`
 	SandboxID  string     `json:"sandbox_id,omitempty" doc:"The only sandbox that a token made with POST /v1/sandboxes/{id}/mcp-token opens"`
 	ParentID   string     `json:"parent_id,omitempty" doc:"The key that such a token was made with, or the admin token"`
+	LastUsed   *KeyUse    `json:"last_used,omitempty" doc:"Not there: never, or not since the server counts it"`
 	CreatedAt  time.Time  `json:"created_at"`
 	RevokedAt  *time.Time `json:"revoked_at,omitempty"`
 }

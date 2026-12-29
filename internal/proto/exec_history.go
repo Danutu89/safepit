@@ -44,7 +44,8 @@ type ExecRecord struct {
 	DurationMs int64     `json:"duration_ms"`
 	// Truncated: the history doesn't have all that the command printed, only
 	// the end of it, or nothing any more.
-	Truncated bool `json:"truncated,omitempty"`
+	Truncated bool    `json:"truncated,omitempty"`
+	By        *ExecBy `json:"by,omitempty" doc:"Not there: it ran before the server kept it, or its node is too old"`
 }
 
 // ExecOutput is an ExecRecord with the end of what the command printed.

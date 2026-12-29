@@ -454,6 +454,38 @@ class Lease:
 
 
 @dataclass(frozen=True)
+class ClientInfo:
+    """A program that uses the API, by its own words: nobody checks them."""
+
+    #: ``mcp``, ``cli``, ``sdk`` or ``other``.
+    kind: str
+    name: str = ""
+    version: str = ""
+
+
+@dataclass(frozen=True)
+class ExecBy:
+    """Who ran a command."""
+
+    #: The API key; empty for a request of the service that runs the server for others.
+    key_id: str = ""
+    client: Optional[ClientInfo] = None
+    #: The person behind it, as that service calls them.
+    actor: str = ""
+
+    @classmethod
+    def from_json(cls, data: object) -> "Optional[ExecBy]":
+        if data is None:
+            return None
+        obj = _object(data, "exec by")
+        client = None
+        if obj.get("client") is not None:
+            named = _object(obj["client"], "exec client")
+            client = ClientInfo(kind=_str(named, "kind"), name=_str(named, "name"), version=_str(named, "version"))
+        return cls(key_id=_str(obj, "key_id"), client=client, actor=_str(obj, "actor"))
+
+
+@dataclass(frozen=True)
 class ExecRecord:
     """One command that ran in a sandbox through exec."""
 
@@ -484,6 +516,8 @@ class ExecRecord:
     #: ``exec_output`` returns them; in ``history`` they are None.
     stdout: Optional[str] = None
     stderr: Optional[str] = None
+    #: Who ran it; None when it ran before the server kept that, or its node is too old.
+    by: Optional[ExecBy] = None
 
     @classmethod
     def from_json(cls, data: object) -> "ExecRecord":
@@ -507,6 +541,7 @@ class ExecRecord:
             truncated=_bool(obj, "truncated"),
             stdout=_opt_str(obj, "stdout"),
             stderr=_opt_str(obj, "stderr"),
+            by=ExecBy.from_json(obj.get("by")),
         )
 
 

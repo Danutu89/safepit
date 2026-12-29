@@ -50,6 +50,9 @@ type AdminStore interface {
 	// UpdateAPIKey changes the name and the policy of a key, each unless it is
 	// nil. ErrNotFound for one that isn't there, ErrConflict for a revoked one.
 	UpdateAPIKey(ctx context.Context, id string, name, policy *string) (APIKey, error)
+	// TouchAPIKey notes that a client used a key, unless a use after since is
+	// on record already.
+	TouchAPIKey(ctx context.Context, id, client string, at, since time.Time) error
 	// SetNodeCordoned is the only one that changes Cordoned: what else writes
 	// a node leaves it as it is.
 	SetNodeCordoned(ctx context.Context, id string, cordoned bool) error
@@ -163,6 +166,24 @@ func (m *Memory) UpdateAPIKey(ctx context.Context, id string, name, policy *stri
 	return APIKey{}, ErrNotFound
 }
 
+func (m *Memory) TouchAPIKey(ctx context.Context, id, client string, at, since time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for h, k := range m.data.APIKeys {
+		if k.ID != id {
+			continue
+		}
+		if k.LastUsedAt != nil && k.LastUsedAt.After(since) {
+			return nil
+		}
+		at = at.UTC()
+		k.LastUsedAt, k.LastClient = &at, client
+		m.data.APIKeys[h] = k
+		return m.persist()
+	}
+	return nil
+}
+
 func (m *Memory) SetNodeCordoned(ctx context.Context, id string, cordoned bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -197,6 +218,18 @@ CREATE TABLE IF NOT EXISTS admin_tokens (
 );
 ALTER TABLE nodes ` + column + ` cordoned ` + no + `;
 ALTER TABLE secrets ` + column + ` version BIGINT NOT NULL DEFAULT 1;
+`
+}
+
+// keyUseSchema is what LastUsedAt and LastClient are kept in.
+func keyUseSchema(pg bool) string {
+	column, at := "ADD COLUMN", "INTEGER"
+	if pg {
+		column, at = "ADD COLUMN IF NOT EXISTS", "TIMESTAMPTZ"
+	}
+	return `
+ALTER TABLE api_keys ` + column + ` last_used_at ` + at + `;
+ALTER TABLE api_keys ` + column + ` last_client TEXT NOT NULL DEFAULT '';
 `
 }
 
@@ -284,6 +317,12 @@ func (s *SQL) TouchAdminToken(ctx context.Context, id string, at time.Time) erro
 
 func (s *SQL) ListOwnerAPIKeys(ctx context.Context, ownerID string) ([]APIKey, error) {
 	return s.apiKeys(ctx, " WHERE owner_id = ?", ownerID)
+}
+
+func (s *SQL) TouchAPIKey(ctx context.Context, id, client string, at, since time.Time) error {
+	_, err := s.exec(ctx, "UPDATE api_keys SET last_used_at = ?, last_client = ? WHERE id = ? AND (last_used_at IS NULL OR last_used_at <= ?)",
+		s.timeArg(at), client, id, s.timeArg(since))
+	return err
 }
 
 func (s *SQL) UpdateAPIKey(ctx context.Context, id string, name, policy *string) (APIKey, error) {

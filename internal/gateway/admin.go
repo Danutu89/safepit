@@ -106,7 +106,7 @@ func (s *Server) AdminHandler() http.Handler {
 			s.writeErr(w, r, badBody("the path must be UTF-8 text without NUL"))
 			return
 		}
-		c := caller{admin: t.ID, tokenID: t.ID}
+		c := caller{admin: t.ID, tokenID: t.ID, client: clientOf(r.UserAgent())}
 		if c.actor, err = actorOf(r); err != nil {
 			s.writeErr(w, r, err)
 			return
@@ -290,7 +290,7 @@ func pageOfList[T any](w http.ResponseWriter, r *http.Request, all []T, id func(
 
 func (s *Server) adminKey(k store.APIKey) proto.AdminKey {
 	out := proto.AdminKey{ID: k.ID, OwnerID: k.OwnerID, Name: k.Name, Prefix: k.Prefix, SandboxID: k.SandboxID,
-		ParentID: k.ParentID, CreatedAt: k.CreatedAt.UTC(), RevokedAt: k.RevokedAt}
+		ParentID: k.ParentID, CreatedAt: k.CreatedAt.UTC(), RevokedAt: k.RevokedAt, LastUsed: keyUse(k)}
 	p, err := ParseKeyPolicy(k.Policy)
 	if err != nil {
 		s.log.Error("the policy of an API key can't be read", "key", k.ID, "err", err)

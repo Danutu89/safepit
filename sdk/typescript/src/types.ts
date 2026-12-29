@@ -575,6 +575,26 @@ export interface ExecRecord {
   durationMs: number;
   /** Some of the output, or all of it, isn't kept. */
   truncated: boolean;
+  /** Who ran it; null when it ran before the server kept that, or its node is too old. */
+  by: ExecBy | null;
+}
+
+/** Who ran a command. */
+export interface ExecBy {
+  /** The API key; empty for a request of the service that runs the server for others. */
+  keyId: string;
+  /** The program, by its own words: nobody checks them. */
+  client: ClientInfo | null;
+  /** The person behind it, as that service calls them. */
+  actor: string;
+}
+
+/** A program that uses the API. */
+export interface ClientInfo {
+  /** `mcp`, `cli`, `sdk` or `other`. */
+  kind: string;
+  name: string;
+  version: string;
 }
 
 /** A command with the end of what it printed, at most 32 KiB of each stream. */

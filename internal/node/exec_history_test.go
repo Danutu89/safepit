@@ -347,7 +347,7 @@ func TestExecHistoryIsBounded(t *testing.T) {
 	e, _ := n.get("sb1")
 	big := []byte(`{"exit_code":0,"stdout":"` + strings.Repeat("a", 2*maxExecOutput) + `","stderr":"` + strings.Repeat("b", maxExecOutput) + `"}`)
 	for i := range 3 * maxExecRuns {
-		r := n.recordExec(e, fmt.Appendf(nil, `{"shell":"n %d"}`, i))
+		r := n.recordExec(e, fmt.Appendf(nil, `{"shell":"n %d"}`, i), nil)
 		resp := &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(big))}
 		r.answer(resp)
 		if _, err := io.Copy(io.Discard, resp.Body); err != nil {

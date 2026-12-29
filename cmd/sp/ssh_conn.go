@@ -51,7 +51,7 @@ func cliNewSSHClient(base, key, dest string) (*client.Client, error) {
 			return c, nil
 		},
 	}
-	return client.New(client.Config{BaseURL: base, APIKey: key, HTTPClient: &http.Client{Transport: tr}})
+	return client.New(client.Config{BaseURL: base, APIKey: key, UserAgent: "sp/" + version, HTTPClient: &http.Client{Transport: tr}})
 }
 
 // sshError is a connection through ssh that failed, with what ssh said.

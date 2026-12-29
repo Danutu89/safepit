@@ -45,27 +45,18 @@ type (
 		proto.KeyPolicy
 		AgentAccounts []string `json:"agent_accounts,omitempty" doc:"Agent accounts that the key may use, as agent=name"`
 	}
-	ClientInfo struct {
-		Kind    string `json:"kind" enum:"mcp,cli,sdk,other"`
-		Name    string `json:"name,omitempty" doc:"As the client says: not checked"`
-		Version string `json:"version,omitempty"`
-	}
-	KeyUse struct {
-		At     time.Time   `json:"at" doc:"Up to a minute old"`
-		Client *ClientInfo `json:"client,omitempty"`
-	}
 	AdminKey struct {
-		ID         string     `json:"id"`
-		OwnerID    string     `json:"owner_id"`
-		Name       string     `json:"name"`
-		Prefix     string     `json:"prefix" doc:"The first 12 characters of the key"`
-		Policy     *KeyPolicy `json:"policy,omitempty" doc:"Not there: the key may do all that its owner may"`
-		Unreadable bool       `json:"unreadable,omitempty" doc:"A newer version stored the policy: the key opens nothing until it gets another"`
-		SandboxID  string     `json:"sandbox_id,omitempty" doc:"The only sandbox that a token made with POST /v1/sandboxes/{id}/mcp-token opens"`
-		ParentID   string     `json:"parent_id,omitempty" doc:"The key that such a token was made with, or the admin token"`
-		LastUsed   *KeyUse    `json:"last_used,omitempty" doc:"Not there: never, or not since the server counts it"`
-		CreatedAt  time.Time  `json:"created_at"`
-		RevokedAt  *time.Time `json:"revoked_at,omitempty"`
+		ID         string        `json:"id"`
+		OwnerID    string        `json:"owner_id"`
+		Name       string        `json:"name"`
+		Prefix     string        `json:"prefix" doc:"The first 12 characters of the key"`
+		Policy     *KeyPolicy    `json:"policy,omitempty" doc:"Not there: the key may do all that its owner may"`
+		Unreadable bool          `json:"unreadable,omitempty" doc:"A newer version stored the policy: the key opens nothing until it gets another"`
+		SandboxID  string        `json:"sandbox_id,omitempty" doc:"The only sandbox that a token made with POST /v1/sandboxes/{id}/mcp-token opens"`
+		ParentID   string        `json:"parent_id,omitempty" doc:"The key that such a token was made with, or the admin token"`
+		LastUsed   *proto.KeyUse `json:"last_used,omitempty" doc:"Not there: never, or not since the server counts it"`
+		CreatedAt  time.Time     `json:"created_at"`
+		RevokedAt  *time.Time    `json:"revoked_at,omitempty"`
 	}
 	CreateKeyRequest struct {
 		Name   string     `json:"name,omitempty" doc:"At most 200 bytes. For people; it need not be unique"`
@@ -230,15 +221,6 @@ type (
 		Owner     *proto.MeOwner `json:"owner,omitempty" doc:"What holds for all the keys of the owner"`
 		Sandboxes int            `json:"sandboxes"`
 		Version   string         `json:"version"`
-	}
-	ExecBy struct {
-		KeyID  string      `json:"key_id,omitempty" doc:"Not there for one that came through the admin API"`
-		Client *ClientInfo `json:"client,omitempty"`
-		Actor  string      `json:"actor,omitempty" doc:"X-Safepit-Actor of a request through the admin API"`
-	}
-	ExecRecord struct {
-		proto.ExecRecord
-		By *ExecBy `json:"by,omitempty" doc:"Not there: it ran before the server kept it, or its node is too old"`
 	}
 	Discovery struct {
 		Version string     `json:"version"`
@@ -455,7 +437,7 @@ var draftOps = []apiOp{
 	},
 	{
 		route: "GET /v1/sandboxes/{id}/history", id: "listExecHistory", summary: "List what ran through exec, the newest first",
-		answers: answer(http.StatusOK, "The last 100 commands", []ExecRecord{}),
+		answers: answer(http.StatusOK, "The last 100 commands", []proto.ExecRecord{}),
 	},
 	{
 		route: "GET /v1/agent-accounts", id: "listAgentAccounts", summary: "List the agent accounts that this key can use",

@@ -708,6 +708,7 @@ func migrationsFor(pg bool) []migration {
 			{version: 24, sql: usageSchema(pg)},
 			{version: 25, sql: eventsSchema(pg)},
 			{version: 26, sql: "ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS name TEXT NOT NULL DEFAULT ''"},
+			{version: 27, sql: keyUseSchema(pg)},
 		}
 	}
 	return []migration{
@@ -737,6 +738,7 @@ func migrationsFor(pg bool) []migration {
 		{version: 24, sql: usageSchema(pg)},
 		{version: 25, sql: eventsSchema(pg)},
 		{version: 26, sql: "ALTER TABLE sandboxes ADD COLUMN name TEXT NOT NULL DEFAULT ''"},
+		{version: 27, sql: keyUseSchema(pg)},
 	}
 }
 
@@ -857,21 +859,21 @@ func (s *SQL) CreateAPIKey(ctx context.Context, k APIKey) error {
 		k.CreatedAt = time.Now().UTC()
 	}
 	_, err = s.exec(ctx,
-		"INSERT INTO api_keys (id, owner_id, name, hash, prefix, created_at, revoked_at, policy, sandbox_id, parent_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		k.ID, k.OwnerID, k.Name, k.Hash, k.Prefix, s.timeArg(k.CreatedAt), s.timePtr(k.RevokedAt), k.Policy, k.SandboxID, k.ParentID)
+		"INSERT INTO api_keys (id, owner_id, name, hash, prefix, created_at, revoked_at, policy, sandbox_id, parent_id, last_used_at, last_client) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		k.ID, k.OwnerID, k.Name, k.Hash, k.Prefix, s.timeArg(k.CreatedAt), s.timePtr(k.RevokedAt), k.Policy, k.SandboxID, k.ParentID, s.timePtr(k.LastUsedAt), k.LastClient)
 	if isUniqueErr(err) {
 		return ErrConflict
 	}
 	return err
 }
 
-const selectAPIKeyCols = "id, owner_id, name, hash, prefix, created_at, revoked_at, policy, sandbox_id, parent_id"
+const selectAPIKeyCols = "id, owner_id, name, hash, prefix, created_at, revoked_at, policy, sandbox_id, parent_id, last_used_at, last_client"
 
 // scanAPIKey scans selectAPIKeyCols, and what follows them into more.
 func scanAPIKey(sc interface{ Scan(...any) error }, more ...any) (APIKey, error) {
 	var k APIKey
-	var created, revoked any
-	err := sc.Scan(append([]any{&k.ID, &k.OwnerID, &k.Name, &k.Hash, &k.Prefix, &created, &revoked, &k.Policy, &k.SandboxID, &k.ParentID}, more...)...)
+	var created, revoked, used any
+	err := sc.Scan(append([]any{&k.ID, &k.OwnerID, &k.Name, &k.Hash, &k.Prefix, &created, &revoked, &k.Policy, &k.SandboxID, &k.ParentID, &used, &k.LastClient}, more...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return APIKey{}, ErrNotFound
 	}
@@ -879,7 +881,7 @@ func scanAPIKey(sc interface{ Scan(...any) error }, more ...any) (APIKey, error)
 		return APIKey{}, err
 	}
 	k.CreatedAt = scanTime(created)
-	k.RevokedAt = scanTimePtr(revoked)
+	k.RevokedAt, k.LastUsedAt = scanTimePtr(revoked), scanTimePtr(used)
 	return k, nil
 }
 

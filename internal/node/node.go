@@ -1937,7 +1937,7 @@ func (n *Node) serveGuest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer done()
-	rec := n.recordExec(e, body)
+	rec := n.recordExec(e, body, byIn(r.Context()))
 	defer rec.finish()
 	path := "/" + r.PathValue("path")
 	rp := &httputil.ReverseProxy{
