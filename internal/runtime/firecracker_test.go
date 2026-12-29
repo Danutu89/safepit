@@ -185,7 +185,7 @@ func (v *fakeVMM) handleAPI(w http.ResponseWriter, r *http.Request) {
 func (v *fakeVMM) startMuxer(uds string) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.mux != nil || uds == "" {
+	if v.mux != nil || uds == "" || v.dead { // a request may outlive Kill, not a VMM
 		return
 	}
 	guest := v.ctl.guest
