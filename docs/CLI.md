@@ -196,6 +196,7 @@ sbogxun5daad4rcird
 | `--setup-file PATH` | — | Script to run in it first (at most 64 KiB): [Prepare a sandbox](#prepare-a-sandbox) |
 | `--devcontainer [PATH]` | — | Take the configuration of a `devcontainer.json`, of this folder or of `PATH`: [Dev containers](#dev-containers) |
 | `--upload` | off | With `--devcontainer`: copy the project into the sandbox first |
+| `--ingress PORT` | — | Give it a Unix socket on its server that leads to this port, for a reverse proxy there ([details](API.md#ingress)). stderr says where it is, and so does [`sp status`](#sp-status) |
 | `--json` | off | Print the full sandbox JSON instead of only its id |
 
 Allowed host patterns for `--allow`:

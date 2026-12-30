@@ -171,6 +171,9 @@ type Sandbox struct {
 	// there because the command has ended.
 	Run       string `json:"run,omitempty"`
 	EndReason string `json:"end_reason,omitempty"`
+	// Ingress is the JSON of its proto.Ingress, "" without one. SetSandboxIngress
+	// changes it.
+	Ingress string `json:"ingress,omitempty"`
 	// Queue is the place of one that waits to be started; it is not a sandbox of
 	// the store yet (QueuedSandbox).
 	Queue     *QueuePlace `json:"-"`
@@ -301,6 +304,8 @@ type Store interface {
 	// SetSandboxRun changes Run of a live sandbox. ErrNotFound also when it isn't
 	// c.From any more: somebody else was first.
 	SetSandboxRun(ctx context.Context, id string, c RunChange) error
+	// SetSandboxIngress changes Ingress of a live sandbox.
+	SetSandboxIngress(ctx context.Context, id, ingress string) error
 	// SetSandboxEgress replaces the stored egress policy of a live sandbox, and
 	// the secrets that it uses.
 	SetSandboxEgress(ctx context.Context, id, policy string, uses ...SecretUse) error

@@ -84,10 +84,12 @@ const (
 	NodeFeatureAgentAccounts = "agent_accounts"
 	// NodeFeatureRun: NodeCreateRequest.Run.
 	NodeFeatureRun = "run"
+	// NodeFeatureIngress: NodeCreateRequest.Ingress.
+	NodeFeatureIngress = "ingress"
 )
 
 // NodeFeatures are those of this version.
-var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun}
+var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun, NodeFeatureIngress}
 
 // ---- Public API ----
 
@@ -113,6 +115,8 @@ type CreateSandboxRequest struct {
 	Name     string `json:"name,omitempty" doc:"For people: 1 to 100 characters on one line. It need not be unique"`
 	// Run is started with the sandbox, as one operation.
 	Run *RunRequest `json:"run,omitempty" doc:"Start this command with the sandbox, as one operation"`
+	// Ingress gives it a Unix socket on its node.
+	Ingress *IngressRequest `json:"ingress,omitempty"`
 	// QueueSec is how long it may wait for a free place.
 	QueueSec int `json:"queue_sec,omitempty"`
 }
@@ -150,7 +154,8 @@ type Sandbox struct {
 	// AgentAccounts are the accounts for coding agents that it uses.
 	AgentAccounts []SandboxAccount `json:"agent_accounts,omitempty"`
 	// Run is the command that it was made to run.
-	Run *SandboxRun `json:"run,omitempty" doc:"The command that it was made to run"`
+	Run     *SandboxRun `json:"run,omitempty" doc:"The command that it was made to run"`
+	Ingress *Ingress    `json:"ingress,omitempty"`
 	// Queue is there in the state "queued".
 	Queue *SandboxQueue `json:"queue,omitempty" doc:"Its place, while its state is queued"`
 	// Rebuild is the last rebuild, as long as the node remembers it. Only
@@ -572,6 +577,7 @@ type NodeCreateRequest struct {
 	Egress    *EgressPolicy     `json:"egress,omitempty"`
 	Auth      []AuthBundle      `json:"auth,omitempty"`
 	Run       *RunRequest       `json:"run,omitempty"`
+	Ingress   *IngressRequest   `json:"ingress,omitempty"`
 	IdleLimits
 }
 
@@ -685,6 +691,7 @@ type NodeSandbox struct {
 	Size      *Size       `json:"size,omitempty"`
 	NextSize  *Size       `json:"next_size,omitempty"`
 	Run       *SandboxRun `json:"run,omitempty"`
+	Ingress   *Ingress    `json:"ingress,omitempty"`
 }
 
 // RegisterNodeRequest is sent by `sp join` (outbound) to the gateway.

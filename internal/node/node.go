@@ -100,7 +100,9 @@ type Config struct {
 	// EgressAllowPrivate opens private addresses, but not the node's own, to
 	// the sandboxes whose policy leaves block_private out.
 	EgressAllowPrivate bool
-	Logger             *slog.Logger
+	// Ingress is where the sockets of proto.IngressRequest go.
+	Ingress IngressConfig
+	Logger  *slog.Logger
 }
 
 // maxEgressConns bounds the open connections of one sandbox to its proxy.
@@ -139,6 +141,7 @@ type Node struct {
 
 	endedNow chan struct{} // wakes the heartbeat
 	events   events        // for the webhooks of the gateway
+	ingress  ingress
 	reaping  chan struct{} // a place for each sandbox the reaper works on
 	trimming chan struct{} // a place for each trim that startTrim started
 }
@@ -165,9 +168,10 @@ type entry struct {
 	leases        leases       // see leases.go
 	history       execHistory  // see exec_history.go
 	run           sandboxRun   // see run.go
-	meter         *meter       // see usage.go; nil for the stand-in of a rebuild
-	metered       metered      // under meter.mu
-	copying       bool         // SnapshotForFork has it run for a moment; under op
+	ingress       atomic.Pointer[ingressRoute]
+	meter         *meter  // see usage.go; nil for the stand-in of a rebuild
+	metered       metered // under meter.mu
+	copying       bool    // SnapshotForFork has it run for a moment; under op
 	silence       silence
 
 	// manifest is the snapshot of a hibernated sandbox, or of a paused one
@@ -264,6 +268,7 @@ func New(cfg Config) *Node {
 	n.loadRunning()
 	n.findHistories()
 	n.findRuns()
+	n.findIngress()
 	n.prepareWork()
 	return n
 }
@@ -540,6 +545,7 @@ func (n *Node) abandon(ctx context.Context, e *entry) {
 		return
 	}
 	n.dropRun(e)
+	n.dropIngress(e)
 	n.end(e)
 }
 
@@ -560,6 +566,10 @@ func (n *Node) Create(ctx context.Context, req proto.NodeCreateRequest) (*proto.
 		return nil, err
 	}
 	if err := n.startProxy(e); err != nil {
+		n.end(e)
+		return nil, err
+	}
+	if err := n.openIngress(e, req.Ingress); err != nil {
 		n.end(e)
 		return nil, err
 	}
@@ -804,6 +814,7 @@ func (n *Node) view(e *entry) *proto.NodeSandbox {
 		EgressBytesOut: e.egressOut + out,
 		Rebuild:        e.rebuilds.Load().view(),
 		Run:            e.run.shown.Load(),
+		Ingress:        e.ingress.Load().view(),
 	}
 	if _, ok := n.cfg.Runtime.(runtime.Resizer); ok {
 		if s := e.sizes.Load(); s != nil {
@@ -1430,6 +1441,7 @@ func (n *Node) destroyLocked(ctx context.Context, e *entry) error {
 	defer n.free(e)
 	n.dropHistory(e)
 	n.dropRun(e)
+	n.dropIngress(e)
 	if n.cfg.Snapshots != nil {
 		if err := n.DeleteSnapshotPrefix(ctx, "sandboxes/"+e.id+"/"); err != nil {
 			n.log.Error("snapshots of a destroyed sandbox are still in the store", "sandbox", e.id, "err", err)
@@ -1454,6 +1466,7 @@ func (n *Node) Close() error {
 		es = append(es, e)
 	}
 	n.mu.Unlock()
+	n.stopIngress()
 	var errs []error
 	for _, e := range es {
 		if err := n.closeOne(e); err != nil {
@@ -1961,7 +1974,17 @@ const openGrace = 10 * time.Minute
 // in between would make it fail. The caller calls done when it is over; until
 // then the sandbox is not paused for being idle, nor hibernated within openGrace.
 func (n *Node) acquireFor(r *http.Request) (e *entry, req *http.Request, done func(), err error) {
-	e, err = n.acquireLocked(r.Context(), r.PathValue("id"))
+	e, ctx, done, err := n.acquireCall(r.Context(), r.PathValue("id"))
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return e, r.WithContext(ctx), done, nil
+}
+
+// acquireCall is acquireFor for a request that is still to be made, with the
+// returned context.
+func (n *Node) acquireCall(ctx context.Context, id string) (e *entry, call context.Context, done func(), err error) {
+	e, err = n.acquireLocked(ctx, id)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -1970,7 +1993,7 @@ func (n *Node) acquireFor(r *http.Request) (e *entry, req *http.Request, done fu
 	unlock := sync.OnceFunc(e.op.Unlock)
 	t := time.AfterFunc(maxHandover, unlock)
 	trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { unlock() }}
-	return e, r.WithContext(httptrace.WithClientTrace(r.Context(), trace)), func() {
+	return e, httptrace.WithClientTrace(ctx, trace), func() {
 		t.Stop()
 		e.touch()
 		closed()

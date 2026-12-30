@@ -26,6 +26,7 @@ import (
 
 	"github.com/Danutu89/safepit/internal/app"
 	"github.com/Danutu89/safepit/internal/client"
+	"github.com/Danutu89/safepit/internal/node"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/runtime"
 	buildversion "github.com/Danutu89/safepit/internal/version"
@@ -193,6 +194,7 @@ type commonFlags struct {
 	verbose     *bool
 	egressAllow *string
 	egressPriv  *bool
+	ingress     node.IngressConfig
 	capacity    *int
 	nodeID      *string
 	joinToken   *string
@@ -221,6 +223,7 @@ func addNodeFlags(fs *flag.FlagSet, c *commonFlags) {
 	c.shareTrust = fs.String("template-snapshots-trust", "", "PEM file of public keys: take template snapshots that one of them signed from the S3 store of --snapshots (Firecracker)")
 	c.shareSign = fs.String("template-snapshots-sign", "", "PEM file of an Ed25519 private key: publish the template snapshots of this node to that store, signed with it; whoever has the key can run code in every sandbox of the nodes that trust it (Firecracker)")
 	c.egressPriv = fs.Bool("egress-allow-private", false, "let the sandboxes on this machine reach private addresses (10.0.0.0/8, 192.168.0.0/16...) when their egress policy doesn't say block_private")
+	ingressFlags(fs, &c.ingress)
 	c.dataDir = fs.String("data-dir", defaultDataDir(), "state, snapshots and sandboxes")
 	c.idle = fs.Duration("idle-timeout", 5*time.Minute, "auto-pause after this long idle (0 = never)")
 	c.hibernate = fs.Duration("hibernate-after", 30*time.Minute, "snapshot paused sandboxes to disk after (0 = never)")
@@ -384,6 +387,7 @@ func cmdServer(args []string) error {
 		MaxSandboxesPerOwner: *maxPerOwner,
 		DefaultEgress:        egressPolicy(*c.egressAllow, false),
 		EgressAllowPrivate:   *c.egressPriv,
+		Ingress:              c.ingress,
 		HA:                   *ha,
 		RelayListen:          *relayListen,
 		RelayAdvertise:       *relayAdvertise,
@@ -524,6 +528,7 @@ func cmdJoin(args []string) error {
 		ReadyVMs:            *c.readyVMs,
 		ReadyVMsMemory:      *c.readyMemory,
 		EgressAllowPrivate:  *c.egressPriv,
+		Ingress:             c.ingress,
 		GatewayURL:          url,
 		JoinToken:           *c.joinToken,
 		AdvertiseURL:        *c.advertise,

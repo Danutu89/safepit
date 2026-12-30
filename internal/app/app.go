@@ -134,7 +134,10 @@ type Config struct {
 	// EgressAllowPrivate opens private addresses to the sandboxes of this
 	// process's node whose policy leaves block_private out.
 	EgressAllowPrivate bool
-	JoinToken          string
+	// Ingress is about the sockets that sandboxes of this process's node have for
+	// a reverse proxy. Without a Dir they are in <DataDir>/ingress.
+	Ingress   node.IngressConfig
+	JoinToken string
 	// JoinTokenTTL is the expiry of auto-generated join tokens (0 = no expiry).
 	JoinTokenTTL time.Duration
 
@@ -784,6 +787,18 @@ func (a *App) startNode(ctx context.Context, cfg *Config) error {
 	if a.tmp != "" {
 		stateDir = ""
 	}
+	in := cfg.Ingress
+	asked := in != (node.IngressConfig{})
+	if in.Dir == "" {
+		in.Dir, in.OwnDir = filepath.Join(cfg.DataDir, "ingress"), true
+	}
+	if in.Dir, err = filepath.Abs(in.Dir); err == nil && asked {
+		err = in.Check()
+	}
+	if err != nil {
+		rt.Close()
+		return fmt.Errorf("ingress sockets: %w", err)
+	}
 	n := node.New(node.Config{
 		ID:             id,
 		Runtime:        rt,
@@ -797,6 +812,7 @@ func (a *App) startNode(ctx context.Context, cfg *Config) error {
 		// The default store is in the data directory.
 		SnapshotsPrivate:   cfg.Snapshots == "",
 		EgressAllowPrivate: cfg.EgressAllowPrivate,
+		Ingress:            in,
 		Logger:             cfg.Logger,
 	})
 	a.Node = n
