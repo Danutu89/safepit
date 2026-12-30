@@ -18,7 +18,7 @@ const apiAbout = `Isolated Linux sandboxes for AI agents. Create one (POST /v1/s
 - Outbound traffic is denied unless the key, the server or the egress policy allows the host.
 - /llms.txt is a shorter introduction. MCP clients use /mcp with the same key.`
 
-const codesAbout = `"code" is for programs: invalid_request (400), unauthorized (401), forbidden, owner_suspended, limit_exceeded (403), not_found (404), method_not_allowed (405), conflict, sandbox_paused, idempotency_key_reused, idempotency_in_progress, default_missing, snapshot_is_default, node_too_old (409), sandbox_lost (410), too_large (413), unprocessable, run_failed (422), rate_limited, quota_exceeded (429), internal (500), not_supported (501), unreachable (502), unavailable (503), timeout (504); others may come. With limit_exceeded and quota_exceeded, "limit" says which one and how far. "retryable" says that the same request may work later and that sending it again does nothing twice. With the header X-Safepit-Errors: structured, the fields come as {"error": {"code", "message", "retryable", "retry_after_sec", "limit"}}.`
+const codesAbout = `"code" is for programs: invalid_request (400), unauthorized (401), forbidden, owner_suspended, limit_exceeded, service_not_allowed (403), not_found (404), method_not_allowed (405), conflict, sandbox_paused, idempotency_key_reused, idempotency_in_progress, default_missing, snapshot_is_default, node_too_old (409), sandbox_lost (410), too_large (413), unprocessable, run_failed (422), rate_limited, quota_exceeded (429), internal (500), not_supported (501), unreachable (502), unavailable (503), timeout (504); others may come. With limit_exceeded and quota_exceeded, "limit" says which one and how far. "retryable" says that the same request may work later and that sending it again does nothing twice. With the header X-Safepit-Errors: structured, the fields come as {"error": {"code", "message", "retryable", "retry_after_sec", "limit"}}.`
 
 // Answers that have no type of their own in proto.
 type (
@@ -465,6 +465,10 @@ var fieldDocs = map[string]object{
 	"CreateSandboxRequest.name":         about("For people: 1 to 100 characters on one line. It need not be unique"),
 	"CreateSandboxRequest.snapshot":     about("Id or name of a snapshot to start from, instead of a template"),
 	"CreateSandboxRequest.queue_sec":    about("Wait so long for a free place when max_sandboxes or max_concurrent is reached, as a sandbox in the state queued. Left out: 429", "minimum", proto.MinQueueSec, "maximum", proto.MaxQueueSec),
+	"CreateSandboxRequest.services":     about("Unix sockets of the server that the sandbox may use, which its operator allows by name. Else 403 service_not_allowed"),
+	"SandboxService.path":               about("Where the socket is in the sandbox, such as /run/mysql.sock"),
+	"SandboxService.name":               about("Such as mysql"),
+	"SandboxService.tcp_port":           about("Also on this port of 127.0.0.1 there"),
 	"CreateSandboxRequest.run":          about("Start this command with the sandbox, as one operation: if it can't be started, there is no sandbox (422 run_failed). The sandbox doesn't sleep while it runs"),
 	"RunRequest.cmd":                    about("The program and its arguments, without a shell. Either this or shell. It is in the history: no secrets here"),
 	"RunRequest.shell":                  about("Run with /bin/sh -c, instead of cmd"),

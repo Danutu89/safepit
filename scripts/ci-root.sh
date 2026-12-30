@@ -33,7 +33,7 @@ sudo tar --numeric-owner -xpf "$ROOTFS" -C "$WORK/templates/base/rootfs"
 sudo chmod 755 "$WORK" "$WORK/templates"
 
 failed=""
-for p in guest x11 e2e runtime node; do
+for p in guest x11 e2e runtime node servicelink; do
   # shellcheck disable=SC2046 # no word, or two
   go test -c $([ -z "$COVER" ] || echo -cover -coverpkg=./...) -o "$WORK/$p.test" "./internal/$p"
   only=""
@@ -47,7 +47,7 @@ for p in guest x11 e2e runtime node; do
       failed="$failed $p"; }
   echo "$(grep -c '^--- PASS' "$WORK/$p.log" || true) tests passed"
   # Skipped tests would look like passed ones.
-  must='RealGVisor|Transparent|Pager|LoadMemory|Desktop'
+  must='RealGVisor|Transparent|Pager|LoadMemory|Desktop|IsNobody'
   [ "$p" != x11 ] || must=Test
   if grep -E -- "^ *--- SKIP: [^ ]*($must)" "$WORK/$p.log"; then
     failed="$failed $p(skipped)"

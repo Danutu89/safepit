@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS sandboxes (
     secret_state  INTEGER     NOT NULL DEFAULT 0,  -- 0 = secret_uses doesn't know it, 1 = it has its secrets as they are now, 2 = behind
     run           TEXT        NOT NULL DEFAULT '', -- JSON: how the command that it was made for goes
     end_reason    TEXT        NOT NULL DEFAULT '', -- exited: expires_at is there because the command has ended
+    services      TEXT        NOT NULL DEFAULT '', -- JSON: the host services it has
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     deleted_at    TIMESTAMPTZ
@@ -310,3 +311,15 @@ CREATE TABLE IF NOT EXISTS sandbox_queue (
 );
 CREATE INDEX IF NOT EXISTS sandbox_queue_owner ON sandbox_queue (owner_id, seq);
 CREATE INDEX IF NOT EXISTS sandboxes_secret_state ON sandboxes (secret_state) WHERE secret_state <> 1 AND deleted_at IS NULL;
+
+-- Unix sockets of the servers that sandboxes may use. The number of the last
+-- change is in settings (host_services_rev). Migration 35.
+CREATE TABLE IF NOT EXISTS host_services (
+    name       TEXT PRIMARY KEY,
+    socket     TEXT        NOT NULL,
+    owners     TEXT        NOT NULL,              -- JSON list; "*" = every owner
+    max_conns       INTEGER NOT NULL DEFAULT 0,   -- open connections on a node; 0 = no limit
+    max_owner_conns INTEGER NOT NULL DEFAULT 0,   -- of them, those of one owner
+    created_at TIMESTAMPTZ NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL
+);

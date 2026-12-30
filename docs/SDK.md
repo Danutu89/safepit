@@ -163,6 +163,7 @@ Redirects are followed only on the same origin so the API key is never sent else
 | [Tools for a model](#tools-for-a-model) | `sandbox.tools()` | `sandbox.tools()` |
 | Run a command | `sandbox.exec(cmd, options)` | `sandbox.exec(cmd, ...)` |
 | [Wait for a free place](#wait-for-a-free-place) | `client.create({ queueSec })`, `sandbox.queue` | `client.create(queue_sec=...)`, `sandbox.queue` |
+| Use a [service of the server](API.md#host-services) | `client.create({ services: [{ name: "mysql", path: "/run/mysql.sock", tcpPort: 3306 }] })`, `sandbox.info.services` | `client.create(services=[SandboxService("mysql", "/run/mysql.sock", 3306)])`, `sandbox.info.services` |
 | [Make a sandbox for one command](#a-sandbox-for-one-command) | `client.create({ run })`, `sandbox.run` | `client.create(run=RunCommand(...))`, `sandbox.run` |
 | Stream a command | `sandbox.execStream(cmd, options)` | `sandbox.exec_stream(cmd, ...)` |
 | Background processes | `sandbox.listProcesses()`, `sandbox.killProcess(pid)` | `sandbox.list_processes()`, `sandbox.kill_process(pid)` |

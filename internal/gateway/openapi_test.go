@@ -139,7 +139,7 @@ func TestOpenAPIHasEveryRoute(t *testing.T) {
 		}
 	}
 	// An agent reads all of it.
-	if len(text) > 72<<10 {
+	if len(text) > 76<<10 {
 		t.Errorf("the document has %d bytes", len(text))
 	}
 	for _, key := range s.keys {
@@ -468,7 +468,7 @@ func TestOpenAPIFieldsAreExplained(t *testing.T) {
 // The codes that a program can get are all named.
 func TestOpenAPINamesTheCodes(t *testing.T) {
 	codes := []string{proto.CodeSandboxPaused, proto.CodeQuotaExceeded, proto.CodeKeyReused, proto.CodeCallInProgress, "method_not_allowed",
-		proto.CodeOwnerSuspended, proto.CodeLimitExceeded, proto.CodeDefaultMissing, proto.CodeDefaultSnapshot, proto.CodeNodeTooOld}
+		proto.CodeOwnerSuspended, proto.CodeLimitExceeded, proto.CodeDefaultMissing, proto.CodeDefaultSnapshot, proto.CodeNodeTooOld, proto.CodeServiceNotAllowed}
 	for status := 400; status < 600; status++ {
 		if c := codeOf(status); c != "error" {
 			codes = append(codes, c)

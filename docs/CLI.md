@@ -193,6 +193,7 @@ sbogxun5daad4rcird
 | `--vcpus N` | template default | Virtual CPUs (ignored on `local`) |
 | `--memory SIZE` | template default | Memory such as `512M` or `2G` (minimum `128` MiB; ignored on `local`) |
 | `--disk SIZE` | `4G` or template default | Disk size such as `20G` (minimum `128` MiB; ignored on `local`) |
+| `--service NAME=PATH[:PORT]` | — | A [service of the server](API.md#host-services), by its name there, as a Unix socket at `PATH` in the sandbox and, with `PORT`, on that port of `127.0.0.1` there (repeatable): `--service mysql=/run/mysql.sock:3306` |
 | `--setup-file PATH` | — | Script to run in it first (at most 64 KiB): [Prepare a sandbox](#prepare-a-sandbox) |
 | `--devcontainer [PATH]` | — | Take the configuration of a `devcontainer.json`, of this folder or of `PATH`: [Dev containers](#dev-containers) |
 | `--upload` | off | With `--devcontainer`: copy the project into the sandbox first |
@@ -1043,6 +1044,7 @@ Extra or misplaced positional arguments fail without changing anything (the same
 | `sp key create \| ls \| set <id> \| revoke <id>` | Manage API keys and their [limits](#limits-of-an-api-key) | [TOKENS.md](TOKENS.md#api-keys) |
 | `sp secret set <name> \| ls \| rm <name>` | Manage host-side [secrets](#secrets) | [API.md](API.md#named-secrets) |
 | `sp owner ls \| set <owner> \| suspend <owner> \| resume <owner>` | [Limits](#limits-of-an-owner), default template and suspension of all that an owner has | [ADMIN-API.md](ADMIN-API.md#owners-and-limits) |
+| `sp host-service set <name> --socket PATH --owners OWNERS [--max-connections N] [--max-connections-per-owner N] \| ls \| rm <name>` | Name the Unix sockets of the servers that sandboxes may use, and say who may (`'*'` = every owner, `none` = nobody) | [ADMIN-API.md](ADMIN-API.md#host-services) |
 | `sp token create \| ls \| revoke <id>` | Manage worker join tokens | [TOKENS.md](TOKENS.md) |
 | `sp node ls \| rotate <id> \| revoke <id>` | View, rotate, or revoke worker node tokens | [TOKENS.md](TOKENS.md) |
 | `sp node cordon <id> \| uncordon <id>` | Stop giving a node new sandboxes, or start again; those it has go on | [ADMIN-API.md](ADMIN-API.md#nodes) |

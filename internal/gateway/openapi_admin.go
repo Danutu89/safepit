@@ -82,6 +82,8 @@ func init() {
 		"agent":  "claude, codex, agy, copilot or opencode-go",
 		"name":   "Name of the account: 1 to 64 letters, digits, '.', '_' and '-', beginning with a letter or a digit",
 		"token":  "Id of the join token, not the token",
+
+		"service": "Name of the service: 1 to 63 lowercase letters, digits, '.', '_' and '-'",
 	} {
 		pathParams["v1 "+name] = pathParamDoc{about: about, like: ""}
 	}
@@ -205,6 +207,24 @@ var adminOps = []apiOp{
 	{
 		route: "DELETE /admin/v1/owners/{owner}/agent-accounts/{agent}/{name}", id: "deleteAgentAccount", summary: "Delete an account, also from the sandboxes that use it",
 		params: []apiParam{adminForce}, answers: answer(http.StatusNoContent, "It is gone", nil),
+	},
+	{
+		route: "GET /admin/v1/host-services", id: "listHostServices", summary: "List the sockets of the servers that sandboxes may use, by name",
+		answers: answer(http.StatusOK, "The services", []proto.HostService{}),
+	},
+	{
+		route: "GET /admin/v1/host-services/{service}", id: "getHostService", summary: "Get a host service",
+		answers: answer(http.StatusOK, "The service", proto.HostService{}),
+	},
+	{
+		route: "PUT /admin/v1/host-services/{service}", id: "putHostService", summary: "Make a host service, or replace all of it",
+		about: "Sandboxes that have it use the new socket from their next connection on. Connections that are not allowed any more are closed.",
+		body:  proto.PutHostServiceRequest{}, example: `{"socket":"/run/mysqld/mysqld.sock","owners":["ws_7f3k"]}`,
+		answers: append(answer(http.StatusOK, "It was replaced", proto.HostService{}), answer(http.StatusCreated, "It is new", proto.HostService{})...),
+	},
+	{
+		route: "DELETE /admin/v1/host-services/{service}", id: "deleteHostService", summary: "Delete a host service, also from the sandboxes that use it",
+		answers: answer(http.StatusNoContent, "It is gone, and its connections are closed", nil),
 	},
 	{
 		route: "GET /admin/v1/nodes", id: "listNodes", summary: "List nodes, by id",

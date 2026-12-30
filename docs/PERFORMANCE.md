@@ -276,6 +276,17 @@ The table below shows six-run ranges (in ms) for every gVisor option tested on a
 
 No safe gVisor setting fixes this. Giving a 1-vCPU sandbox two cores would break its CPU limit. If a workload needs faster small-file I/O on gVisor, create the sandbox with 2 vCPUs.
 
+### Host services
+
+What a [host service](API.md#host-services) costs for each small query, 64 bytes there and 512 back, on one connection. `BenchmarkRoundTrip` in `internal/servicelink`, four runs of a second, on an AMD Ryzen 7 3700X in WSL 2:
+
+| | Time for a query and its answer | Allocations |
+| --- | --- | --- |
+| Straight to the service's Unix socket | 9.1 to 10.7 µs | 0 |
+| Through both ends of the relay | 29 to 36 µs | 0 |
+
+So the relay adds about 20 to 25 µs to each query there, 5 ms to a page with 200 of them. It has both ends in one process and a Unix socket in the place of the vsock. On Firecracker the vsock adds an exit of the VM and an interrupt each way, which nobody has measured with this relay yet.
+
 ## Baseline
 
 Taken on 2026-12-22 at commit `0640a7c` on an Apple M4 Pro (arm64). Each main column is the median of 5 rounds, plus or minus half the range across rounds. The *calm* columns come from one earlier run under lower load and are closer to quiet-machine speed, without a spread. A spread above 30% reflects machine load rather than instability in `sp`.
@@ -533,7 +544,7 @@ How reports and comparisons work:
 Run hot-path micro-benchmarks directly with `go test`:
 
 ```sh
-go test -run '^$' -bench . ./internal/{store,snapshot,runtime,guest,egress}
+go test -run '^$' -bench . ./internal/{store,snapshot,runtime,guest,egress,servicelink}
 ```
 
 ### Regression guard

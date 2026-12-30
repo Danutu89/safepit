@@ -80,6 +80,7 @@ from .models import (
     SandboxAccount,
     SandboxInfo,
     SandboxQueue,
+    SandboxService,
     SandboxRun,
     SecretInfo,
     SnapshotInfo,
@@ -429,6 +430,7 @@ def _create_body(
     egress: Optional[EgressPolicyInput],
     run: Optional[RunCommand],
     queue_sec: Optional[int],
+    services: Optional[Sequence[SandboxService]],
 ) -> dict[str, object]:
     body: dict[str, object] = {}
     if template is not None:
@@ -441,6 +443,8 @@ def _create_body(
         body["timeout_sec"] = timeout_sec
     if queue_sec is not None:
         body["queue_sec"] = queue_sec
+    if services is not None:
+        body["services"] = [s.to_wire() for s in services]
     if name is not None:
         body["name"] = name
     if vcpus is not None:
@@ -884,6 +888,7 @@ class Client:
         egress: Optional[EgressPolicyInput] = None,
         run: Optional[RunCommand] = None,
         queue_sec: Optional[int] = None,
+        services: Optional[Sequence[SandboxService]] = None,
         idempotency_key: Optional[str] = None,
         timeout: Optional[float] = None,
     ) -> Sandbox:
@@ -896,6 +901,10 @@ class Client:
         many seconds, 60 to 86400, for a free place, instead of failing. The sandbox
         is then ``queued`` and starts by itself: ``get`` tells when, and until then
         nothing works on it but ``kill``. Not together with the stdin of run.
+
+        services are Unix sockets of the server that the sandbox may use, by the
+        names that whoever runs the server gave them. For another one the error has
+        the code ``service_not_allowed``.
 
         idempotency_key names the request, so that sending it again changes
         nothing: for 24 hours the server answers with what it answered the first
@@ -918,6 +927,7 @@ class Client:
             egress=egress,
             run=run,
             queue_sec=queue_sec,
+            services=services,
         )
         if snapshot is not None:
             # A server from before snapshots would create a sandbox without it.
@@ -1220,6 +1230,7 @@ class AsyncClient:
         egress: Optional[EgressPolicyInput] = None,
         run: Optional[RunCommand] = None,
         queue_sec: Optional[int] = None,
+        services: Optional[Sequence[SandboxService]] = None,
         idempotency_key: Optional[str] = None,
         timeout: Optional[float] = None,
     ) -> AsyncSandbox:
@@ -1232,6 +1243,10 @@ class AsyncClient:
         many seconds, 60 to 86400, for a free place, instead of failing. The sandbox
         is then ``queued`` and starts by itself: ``get`` tells when, and until then
         nothing works on it but ``kill``. Not together with the stdin of run.
+
+        services are Unix sockets of the server that the sandbox may use, by the
+        names that whoever runs the server gave them. For another one the error has
+        the code ``service_not_allowed``.
 
         idempotency_key names the request, so that sending it again changes
         nothing: for 24 hours the server answers with what it answered the first
@@ -1254,6 +1269,7 @@ class AsyncClient:
             egress=egress,
             run=run,
             queue_sec=queue_sec,
+            services=services,
         )
         if snapshot is not None:
             # A server from before snapshots would create a sandbox without it.

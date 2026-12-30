@@ -11,6 +11,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/Danutu89/safepit/internal/proto"
 )
 
 // Memory is an in-memory Store. With Path set, every write is persisted to
@@ -74,6 +76,9 @@ type memData struct {
 	AgentDefaults map[string]string `json:"agent_defaults,omitempty"`
 	// AccessRequests: access_requests.go.
 	AccessRequests []AccessRequest `json:"access_requests,omitempty"`
+	// HostServices, by name: host_services.go.
+	HostServices    []proto.HostService `json:"host_services,omitempty"`
+	HostServicesRev int64               `json:"host_services_rev,omitempty"`
 }
 
 // memVersion is the version of the state files written now. Files from before
@@ -366,7 +371,7 @@ func (m *Memory) updateSandbox(s Sandbox, evs ...Event) error {
 	s.VCPUs, s.MemoryMiB, s.DiskMiB, s.StoredBytes, s.FromSnapshot = old.VCPUs, old.MemoryMiB, old.DiskMiB, old.StoredBytes, old.FromSnapshot
 	s.Suspended, s.ToldState, s.ToldAt, s.Name = old.Suspended, old.ToldState, old.ToldAt, old.Name
 	s.Uses, s.SecretState = nil, old.SecretState
-	s.Run, s.EndReason = old.Run, old.EndReason
+	s.Run, s.EndReason, s.Services = old.Run, old.EndReason, old.Services
 	if s.NodeID != old.NodeID {
 		s.Suspended = ""
 	}

@@ -171,6 +171,9 @@ type Sandbox struct {
 	// there because the command has ended.
 	Run       string `json:"run,omitempty"`
 	EndReason string `json:"end_reason,omitempty"`
+	// Services is the JSON of the host services that it has, "" without any. Set
+	// once.
+	Services string `json:"services,omitempty"`
 	// Queue is the place of one that waits to be started; it is not a sandbox of
 	// the store yet (QueuedSandbox).
 	Queue     *QueuePlace `json:"-"`
@@ -290,7 +293,7 @@ type Store interface {
 	CreateSandbox(ctx context.Context, s Sandbox) error
 	GetSandbox(ctx context.Context, id string) (Sandbox, error)
 	// UpdateSandbox writes s, except for what another method changes (ExpiresAt,
-	// EgressPolicy, the size and so on) or nothing does (APIKeyID, AgentAuth):
+	// EgressPolicy, the size and so on) or nothing does (APIKeyID, AgentAuth, Services):
 	// callers write back a record they read earlier, which must not undo what was
 	// set meanwhile.
 	UpdateSandbox(ctx context.Context, s Sandbox, evs ...Event) error
@@ -306,6 +309,7 @@ type Store interface {
 	SetSandboxEgress(ctx context.Context, id, policy string, uses ...SecretUse) error
 	SecretUseStore
 	AgentAccountStore
+	HostServiceStore
 	// RevokeDesktopLinks adds one to the DesktopLinkGen of a live sandbox.
 	RevokeDesktopLinks(ctx context.Context, id string) error
 	// ListSandboxes returns the live sandboxes of an owner ("" = of all), the

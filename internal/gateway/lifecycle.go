@@ -204,6 +204,10 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	if err := checkEnv(req.Env, egress); err != nil {
 		return store.Sandbox{}, err
 	}
+	services, err := s.servicesFor(ctx, c, req.Services)
+	if err != nil {
+		return store.Sandbox{}, err
+	}
 	sealed, err := s.sealPolicy(egress)
 	if err != nil {
 		return store.Sandbox{}, err
@@ -296,6 +300,9 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	if nodes, err = canRun(req.Run, nodes); err != nil {
 		return store.Sandbox{}, err
 	}
+	if nodes, err = canServe(services != nil, nodes); err != nil {
+		return store.Sandbox{}, err
+	}
 	idle := c.idle()
 	sb := store.Sandbox{
 		ID:          newID("sb"),
@@ -313,6 +320,7 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 		IdlePauseSec:  idle.IdlePauseSec,
 		IdleDeleteSec: idle.IdleDeleteSec,
 		AgentAuth:     encodeAuths(auths),
+		Services:      encodeServices(req.Services),
 
 		VCPUs:     req.VCPUs,
 		MemoryMiB: req.MemoryMiB,
@@ -373,7 +381,7 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	}
 	err = nc.do(ctx, http.MethodPost, path, proto.NodeCreateRequest{
 		ID: sb.ID, Template: req.Template, Env: req.Env, VCPUs: req.VCPUs, MemoryMiB: req.MemoryMiB, DiskMiB: req.DiskMiB, Egress: forNode(egress),
-		Auth: sessions, IdleLimits: idle, Run: req.Run,
+		Auth: sessions, IdleLimits: idle, Run: req.Run, Services: services,
 	}, &ns)
 	if err != nil {
 		discard(err)
@@ -472,6 +480,13 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 	if nodes, err = canHoldAccounts(egress, nodes); err != nil {
 		return store.Sandbox{}, err
 	}
+	if nodes, err = canServe(child.Services != "", nodes); err != nil {
+		return store.Sandbox{}, err
+	}
+	services, err := s.copiedServices(ctx, child)
+	if err != nil {
+		return store.Sandbox{}, err
+	}
 	dest, err := PickFork(nodes, active, func(id string) bool { return s.nodeConnected(ctx, id) }, sb.Runtime, srcNode.CPUTemplate, sb.NodeID, time.Now())
 	if err != nil {
 		if errors.Is(err, ErrNoCapacity) {
@@ -512,6 +527,7 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 		Egress:         forNode(egress),
 		ManifestPrefix: snap.ManifestPrefix,
 		IdleLimits:     idle,
+		Services:       services,
 	}, &ns)
 	if err != nil {
 		s.discardSandbox(ctx, child, err)

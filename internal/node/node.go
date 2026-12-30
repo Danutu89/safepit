@@ -139,6 +139,7 @@ type Node struct {
 
 	endedNow chan struct{} // wakes the heartbeat
 	events   events        // for the webhooks of the gateway
+	services serviceTable  // see host_services.go
 	reaping  chan struct{} // a place for each sandbox the reaper works on
 	trimming chan struct{} // a place for each trim that startTrim started
 }
@@ -207,6 +208,7 @@ type entry struct {
 
 	proxySrv *http.Server
 	proxyLn  net.Listener
+	services atomic.Pointer[serviceHost] // open, of the services in spec
 
 	// egressAddr is how Spec.EgressAddr tells the runtime where the proxy
 	// listens: "tcp:127.0.0.1:port" (local, gVisor) or
@@ -261,6 +263,7 @@ func New(cfg Config) *Node {
 			n.events.open(filepath.Join(cfg.StateDir, "events.jsonl"), n.log)
 		}
 	}
+	n.loadServices()
 	n.loadRunning()
 	n.findHistories()
 	n.findRuns()
@@ -559,7 +562,11 @@ func (n *Node) Create(ctx context.Context, req proto.NodeCreateRequest) (*proto.
 		n.end(e)
 		return nil, err
 	}
-	if err := n.startProxy(e); err != nil {
+	services, err := n.takeServices(req.Services)
+	if err == nil {
+		err = n.startProxy(e)
+	}
+	if err != nil {
 		n.end(e)
 		return nil, err
 	}
@@ -573,8 +580,10 @@ func (n *Node) Create(ctx context.Context, req proto.NodeCreateRequest) (*proto.
 		DiskMiB:    req.DiskMiB,
 		EgressAddr: e.egressAddr,
 		AgentAuth:  len(e.auth) > 0,
+		Services:   services,
 	})
 	spec := e.spec
+	spec.HoldStart = services != nil // they are there before the template's own start
 	if interceptEnabled(e.policy) {
 		spec.CACert = e.proxy.CACertPEM()
 	}
@@ -583,7 +592,11 @@ func (n *Node) Create(ctx context.Context, req proto.NodeCreateRequest) (*proto.
 		n.abandon(ctx, e)
 		return nil, err
 	}
-	if inst != nil && inst.GuestTold {
+	if err := n.giveServices(ctx, e, firstCallTimeout); err != nil {
+		n.abandon(ctx, e)
+		return nil, err
+	}
+	if inst != nil && inst.GuestTold && !spec.HoldStart {
 		n.guestTold(e, nil)
 	} else {
 		if err := n.pushGuestEnv(ctx, e, firstCallTimeout); err != nil {
@@ -644,10 +657,11 @@ func (n *Node) startProxy(e *entry) error {
 	return nil
 }
 
-// stopProxy stops serving the sandbox's proxy and closes idle upstream
-// connections. The Proxy object (and its counters and CA) is kept so a
+// stopProxy stops serving the sandbox's proxy and its host services, and closes
+// idle upstream connections. The Proxy object (and its counters and CA) is kept so a
 // hibernate/restore cycle can reopen the listener with the same identity.
 func (n *Node) stopProxy(e *entry) {
+	e.closeServices()
 	if e.proxySrv != nil {
 		e.proxySrv.Close()
 		e.proxySrv = nil
@@ -729,12 +743,12 @@ func (n *Node) pushGuestEnv(ctx context.Context, e *entry, limit time.Duration) 
 	return e.guestCli.SetEnv(wctx, guestEnvFor(e))
 }
 
-// tellGuest gives a running guest all that is its own: environment, clock,
-// random state, proxy CA and agent sessions. After a restore or a fork it has those of the
+// tellGuest gives a running guest all that is its own: services, environment,
+// clock, random state, proxy CA and agent sessions. After a restore or a fork it has those of the
 // sandbox in the snapshot. A failure doesn't fail the lifecycle operation; the
 // next request tries again. Caller holds e.op.
 func (n *Node) tellGuest(ctx context.Context, e *entry) {
-	err := errors.Join(n.pushGuestEnv(ctx, e, guestCallTimeout), n.syncGuest(ctx, e), n.writeCACert(ctx, e), n.writePlaceholders(ctx, e, guestCallTimeout))
+	err := errors.Join(n.giveServices(ctx, e, guestCallTimeout), n.pushGuestEnv(ctx, e, guestCallTimeout), n.syncGuest(ctx, e), n.writeCACert(ctx, e), n.writePlaceholders(ctx, e, guestCallTimeout))
 	actx, cancel := context.WithTimeout(ctx, guestCallTimeout)
 	defer cancel()
 	n.guestTold(e, errors.Join(err, n.pushAuth(actx, e)))
@@ -910,6 +924,7 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 				return err
 			}
 		}
+		e.closeServices() // those of the VM before
 		e.spec.EgressAddr = e.egressAddr
 		if _, err := n.wake(ctx, e); err != nil {
 			if errors.Is(err, runtime.ErrSnapshotUsed) {
@@ -1288,7 +1303,11 @@ func (n *Node) RestoreSnapshot(ctx context.Context, req proto.NodeRestoreRequest
 	e.idle = req.IdleLimits
 	defer e.op.Unlock()
 	defer n.free(e)
-	if err := n.startProxy(e); err != nil {
+	services, err := n.takeServices(req.Services)
+	if err == nil {
+		err = n.startProxy(e)
+	}
+	if err != nil {
 		n.end(e)
 		return fail(err)
 	}
@@ -1302,6 +1321,7 @@ func (n *Node) RestoreSnapshot(ctx context.Context, req proto.NodeRestoreRequest
 		DiskMiB:    req.DiskMiB,
 		EgressAddr: e.egressAddr,
 		NoTemplate: m.NoTemplate,
+		Services:   services,
 	}
 	e.setSpec(spec)
 	// It was made for this sandbox, and is under its prefix as long as it lives.
@@ -1622,6 +1642,7 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 		}
 		n.trimNowAndThen(ctx, e)
 		d := n.pauseAfter(e)
+		e.noteServices()
 		// Also when it isn't idle yet: it notes when the last one ended.
 		if e.leases.active(e, now) {
 			return
@@ -1709,6 +1730,7 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 			n.log.Warn("hibernate: destroy failed", "sandbox", e.id, "err", err)
 			return
 		}
+		e.closeServices()
 		e.state.set(proto.StateHibernated)
 		n.noteStored(ctx, e)
 		n.saveHistory(e)
@@ -1831,6 +1853,7 @@ func (n *Node) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /internal/v1/sandboxes/{id}/history", n.handleExecHistory)
 	mux.HandleFunc("GET /internal/v1/sandboxes/{id}/history/{exec}/output", n.handleExecOutput)
+	mux.HandleFunc("PUT /internal/v1/host-services", n.handlePutServices)
 	mux.HandleFunc("GET /internal/v1/sandboxes/{id}/egress/blocked", n.handleEgressBlocked)
 	mux.HandleFunc("PUT /internal/v1/sandboxes/{id}/leases/{lease}", n.handlePutLease)
 	mux.HandleFunc("DELETE /internal/v1/sandboxes/{id}/leases/{lease}", n.handleDeleteLease)
