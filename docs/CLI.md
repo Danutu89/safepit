@@ -481,7 +481,7 @@ Good to know:
 - The number of a job is its PID in the sandbox. A killed job exits `137`.
 - A log keeps the last 4 to 8 MiB, and only the last 16 jobs that ended keep theirs.
 - A sandbox with a job that runs is not paused for being idle. Its `--timeout` still applies.
-- When nothing comes from the server for 2 minutes, `sp logs -f` and `sp jobs wait` end with exit code `1`. The job goes on. They wait as long as it takes for a server that is there, such as for a sandbox that has to wake.
+- When nothing comes from the server for 2 minutes, `sp logs -f` and `sp jobs wait` end with exit code `1`. The job goes on. They wait as long as it takes for a server that is there, such as for a sandbox that has to wake. After a minute without an answer from such a server they ask once more, on another connection: they only read, so nothing is done twice.
 
 ## `sp preview`
 
@@ -1204,6 +1204,6 @@ Control characters in server messages, sandbox file names, and local admin table
 | Server unreachable | `cannot reach server at <url>: dial tcp ...` |
 | Server went silent under [`sp logs -f` or `sp jobs wait`](#sp-jobs) | `cannot reach server at <url>: nothing came from it for 2m0s` |
 
-For `410`, the reason is `its node restarted without it`, `it ran out of memory (2048 MiB)`, or `it stopped by itself`; create a new sandbox. For `429`, `sp` retries at most twice (waiting up to 30 seconds for `Retry-After`) and never retries `5xx` or transport errors. Only `sp logs` and `sp jobs wait`, which just read, ask once more on another connection after a minute without an answer.
+For `410`, the reason is `its node restarted without it`, `it ran out of memory (2048 MiB)`, or `it stopped by itself`; create a new sandbox. For `429`, `sp` retries at most twice (waiting up to 30 seconds for `Retry-After`) and never retries `5xx` or transport errors.
 
 For `sp server` and `sp join` flag validation (rate limits and negative values), see [CONFIGURATION.md](CONFIGURATION.md#flag-validation).
