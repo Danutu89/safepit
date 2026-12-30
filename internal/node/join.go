@@ -556,6 +556,8 @@ type notifyConn struct {
 	l *oneConnListener
 }
 
+func (c *notifyConn) NetConn() net.Conn { return c.Conn }
+
 func (c *notifyConn) Close() error {
 	err := c.Conn.Close()
 	c.l.Close()

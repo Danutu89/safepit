@@ -61,6 +61,9 @@ type Conn struct {
 	closed bool // a close frame was sent
 	once   sync.Once
 
+	// OnPong, if it is set before the first Read, gets what a pong carries.
+	OnPong func(p []byte)
+
 	seen chan struct{} // has a value after something arrived
 	done chan struct{}
 }
@@ -241,6 +244,10 @@ func (c *Conn) write(op byte, p []byte) error {
 // Write sends p as one binary message.
 func (c *Conn) Write(p []byte) error { return c.write(opBinary, p) }
 
+// Ping sends p, of at most 125 bytes, which the other side returns in a pong
+// once it has read all that was sent before.
+func (c *Conn) Ping(p []byte) error { return c.write(opPing, p) }
+
 // WriteText sends p as one text message.
 func (c *Conn) WriteText(p []byte) error { return c.write(opText, p) }
 
@@ -260,6 +267,9 @@ func (c *Conn) Read() (msg []byte, text bool, err error) {
 			}
 			continue
 		case opPong:
+			if c.OnPong != nil {
+				c.OnPong(p)
+			}
 			continue
 		case opClose:
 			e := &CloseError{Code: 1005}

@@ -572,6 +572,9 @@ func (s *Server) relayHandler() http.Handler {
 			},
 		}
 		transport.FullDuplex(w)
+		if strings.HasSuffix(internalPath, "/guest/v1/pty") {
+			w = transport.Unsent(w)
+		}
 		rp.ServeHTTP(w, r)
 	})
 }
