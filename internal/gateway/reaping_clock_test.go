@@ -62,9 +62,9 @@ func TestReaperTotal(t *testing.T) {
 // slowDeletes takes its time to delete a record.
 type slowDeletes struct{ *badStore }
 
-func (s slowDeletes) DeleteSandbox(ctx context.Context, id string, evs ...store.Event) error {
+func (s slowDeletes) EndSandbox(ctx context.Context, id string, end store.SandboxEnd, evs ...store.Event) error {
 	time.Sleep(3 * time.Second)
-	return s.badStore.DeleteSandbox(ctx, id, evs...)
+	return s.badStore.EndSandbox(ctx, id, end, evs...)
 }
 
 // A replica that is no longer the one to reap begins nothing more, also in the
