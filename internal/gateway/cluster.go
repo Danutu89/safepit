@@ -33,6 +33,7 @@ const (
 	reaperLeaseTTL           = 15 * time.Second
 	reaperLeaseRenew         = 5 * time.Second
 	leaseTickInterval        = 500 * time.Millisecond
+	ratePruneEvery           = 10 * time.Second
 )
 
 // ReplicaTTL is how long a replica counts as running after its last heartbeat.
@@ -128,6 +129,7 @@ func (s *Server) replicaKeeper() {
 	cancel()
 	t := time.NewTicker(replicaHeartbeatInterval)
 	defer t.Stop()
+	var ratesPruned time.Time
 	for {
 		select {
 		case <-s.baseCtx.Done():
@@ -143,6 +145,12 @@ func (s *Server) replicaKeeper() {
 				}
 			}
 			s.syncRoutes(ctx, now)
+			if s.rateStore != nil && now.Sub(ratesPruned) >= ratePruneEvery {
+				ratesPruned = now
+				if err := s.rateStore.PruneRates(ctx, now, s.rateWindow); err != nil && s.baseCtx.Err() == nil {
+					s.log.Warn("ha: old windows of the rate limit not deleted, will retry", "err", err)
+				}
+			}
 			cancel()
 			s.dropDeadPeers(s.baseCtx)
 		}

@@ -190,6 +190,18 @@ func (m *Memory) AllowRate(ctx context.Context, key string, now time.Time, windo
 	return false, int(window + windowSec - now.Unix()), nil
 }
 
+func (m *Memory) PruneRates(ctx context.Context, now time.Time, windowSec int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for key, windows := range m.rateWindows {
+		maps.DeleteFunc(windows, func(w int64, _ int) bool { return w < now.Unix()-max(60, windowSec) })
+		if len(windows) == 0 {
+			delete(m.rateWindows, key)
+		}
+	}
+	return nil
+}
+
 var (
 	_ ReplicaStore      = (*Memory)(nil)
 	_ LeaseStore        = (*Memory)(nil)

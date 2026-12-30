@@ -125,6 +125,9 @@ type RateLimitStore interface {
 	// long) containing now and reports whether count <= limit, plus
 	// Retry-After, the seconds left in the window, when refused.
 	AllowRate(ctx context.Context, key string, now time.Time, windowSec int64, limit int) (allowed bool, retryAfter int, err error)
+	// PruneRates deletes the windows that are over. It reads all of them, so it
+	// is not for every request.
+	PruneRates(ctx context.Context, now time.Time, windowSec int64) error
 }
 
 // NodeRouteStore records which gateway replica holds tunnel connections for
