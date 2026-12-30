@@ -171,8 +171,13 @@ func TestALongReadHardlyDelaysWrites(t *testing.T) {
 // busy database as long as ever.
 func TestEmptyingTheWALLeavesTheTimeout(t *testing.T) {
 	s, f, _ := openFaulty(t)
-	store.SetWALMax(s, 1)
+	store.SetWALMax(s, 4096)
 	for step := 1; ; step++ {
+		// A WAL of a few pages, for a wait that is far from the usual one.
+		store.LookAtWAL(t.Context(), s)
+		if err := s.SetSetting(t.Context(), "before", fmt.Sprint(step)); err != nil {
+			t.Fatal(err)
+		}
 		f.arm(step, step, errDisk, nil)
 		store.LookAtWAL(t.Context(), s)
 		steps := f.disarm()
