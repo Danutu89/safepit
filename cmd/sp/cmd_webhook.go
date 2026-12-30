@@ -160,7 +160,7 @@ func testWebhook(ctx context.Context, c *client.Client, id string) error {
 		return err
 	}
 	for end := time.Now().Add(webhookTestWait); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
-		list, err := c.ListDeliveries(ctx, id, 100)
+		list, err := soon(ctx, func(ctx context.Context) ([]proto.WebhookDelivery, error) { return c.ListDeliveries(ctx, id, 100) })
 		if err != nil {
 			return err
 		}

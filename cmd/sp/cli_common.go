@@ -274,6 +274,10 @@ func describeError(base string, err error) error {
 	if errors.As(err, &se) {
 		return se
 	}
+	var gone errGone
+	if errors.As(err, &gone) {
+		return fmt.Errorf("cannot reach server at %s: %v", base, gone)
+	}
 	var ue *url.Error
 	if errors.As(err, &ue) {
 		if errors.Is(ue.Err, context.DeadlineExceeded) {
