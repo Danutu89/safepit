@@ -378,6 +378,8 @@ func TestFirewallShowsItsRules(t *testing.T) {
 		{proto.EgressInfo{AllowDomains: []string{"a.test", "b.test"}, BlockPrivate: &no}, []string{"a.test, b.test", "allowed"}},
 		{proto.EgressInfo{BlockPrivate: &yes, Credentials: []proto.CredentialInfo{{Domain: "api.test", Header: "X-Key", AllowHTTP: true}}},
 			[]string{"nothing", "blocked", "api.test (X-Key, also over http)"}},
+		{proto.EgressInfo{Credentials: []proto.CredentialInfo{{Domain: "api.test", Header: "X-Key", Secret: "api"}, {Domain: "old.test", Header: "X-Key", Secret: "old", Gone: true}}},
+			[]string{"api.test (X-Key, from the secret api), old.test (X-Key, from the secret old, which was deleted: refused)"}},
 		{proto.EgressInfo{UpgradeHTTPS: []string{"c.test"}, InterceptTLS: true}, []string{"as its node is set", "c.test", "https intercepted"}},
 	} {
 		out, _, err := runCLI(t, "", func() error { return printEgress(tc.info, false) })

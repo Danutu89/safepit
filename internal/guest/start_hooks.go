@@ -66,19 +66,28 @@ func (s *Server) hookEnvironment(env map[string]string) []string {
 
 func (s *Server) runStartHooks(env map[string]string) {
 	dir := s.cfg.StartHooksDir
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return
-	}
+	names, err := s.hooksIn(dir)
 	if err != nil {
 		s.log.Warn("start hooks: read directory", "dir", dir, "err", err)
-		return
 	}
-	var names []string
+	for _, name := range names {
+		s.runStartHook(filepath.Join(dir, name), name, env)
+	}
+}
+
+// hooksIn returns the names of the hooks in dir, in the order they run in.
+func (s *Server) hooksIn(dir string) (names []string, err error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
 	for _, e := range entries {
 		info, err := e.Info()
 		if err != nil {
-			s.log.Warn("start hooks: stat", "hook", e.Name(), "err", err)
+			s.log.Warn("hooks: stat", "hook", e.Name(), "err", err)
 			continue
 		}
 		// Only regular executable files: no directories, no symlinks, and not
@@ -89,9 +98,7 @@ func (s *Server) runStartHooks(env map[string]string) {
 		names = append(names, e.Name())
 	}
 	sort.Strings(names)
-	for _, name := range names {
-		s.runStartHook(filepath.Join(dir, name), name, env)
-	}
+	return names, nil
 }
 
 func (s *Server) runStartHook(path, name string, env map[string]string) {

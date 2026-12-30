@@ -274,7 +274,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.server == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45 # it takes 24 to 30
     env:
       VENDOR_AGENTS: 0
       # Without the commit in it, a guest agent that did not change is the same file.

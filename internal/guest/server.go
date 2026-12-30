@@ -104,6 +104,8 @@ type Server struct {
 	identityMu sync.Mutex
 	identified bool // POST /v1/identity was used
 
+	templateHooksRan bool // under identityMu; a snapshot takes it along
+
 	inFlight     atomic.Int64
 	lastActivity atomic.Int64 // unix nanos
 

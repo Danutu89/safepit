@@ -348,7 +348,7 @@ You can still get, list, and delete a `lost` sandbox. Every other operation retu
 
 `PATCH /v1/sandboxes/{id}/egress` changes only the fields you send and returns the updated policy (`200`). Sending an empty object `{}` returns `400`. Passing a list replaces the old list.
 
-`GET /v1/sandboxes/{id}/egress` returns the current policy (`allow_domains`, `block_private`, `upgrade_https`, `intercept_tls`, and each credential's `domain`, `header`, and `allow_http`). Credential values are never returned.
+`GET /v1/sandboxes/{id}/egress` returns the current policy (`allow_domains`, `block_private`, `upgrade_https`, `intercept_tls`, and each credential's `domain`, `header`, and `allow_http`). Credential values are never returned. A credential from a [named secret](#named-secrets) also has its name in `secret`, and `"gone": true` once that secret was deleted and the sandbox has lost it. A restricted key gets the name only of the secrets that it may use. A credential sent by value has no `secret`; nor has one of an [agent account](#agent-accounts), which is in `agent_accounts` of the sandbox.
 
 | Field | What it does |
 | --- | --- |

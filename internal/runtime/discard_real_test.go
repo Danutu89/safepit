@@ -45,6 +45,7 @@ func realTrim(t *testing.T, name string, c *guest.Client) proto.TrimResponse {
 // that booted, in one from the template's snapshot and in one from a ready VM,
 // and nothing else does: all files are the same after it, and after a hibernation, a wake and a fork.
 func TestRealFirecrackerTrimGivesTheDiskBack(t *testing.T) {
+	t.Parallel() // small guests, next to those of besideOthers
 	f := realFirecracker(t, Options{})
 	waitWarm(t, f)
 	for name, c := range map[string]struct {

@@ -720,16 +720,17 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
 	sb, nc, err := s.loadSandbox(r)
-	if isQueued(err) && sb.ID != "" { // its node is making it
-		writeJSON(w, http.StatusOK, callerOf(r).show(sb))
-		return
-	}
-	if isQueued(err) {
-		if sb, qerr := s.findQueued(r.Context(), callerOf(r), r.PathValue("id")); qerr == nil {
-			writeJSON(w, http.StatusOK, callerOf(r).show(sb))
-			return
+	// Between two looks it may get its place, start, or go back into the queue.
+	for try := 0; isQueued(err) && try < 5; try++ {
+		if sb.ID == "" {
+			var qerr error
+			if sb, qerr = s.findQueued(r.Context(), callerOf(r), r.PathValue("id")); qerr != nil {
+				sb, nc, err = s.loadSandbox(r)
+				continue
+			}
 		}
-		sb, nc, err = s.loadSandbox(r) // it has started in between
+		writeJSON(w, http.StatusOK, callerOf(r).show(sb)) // it waits, or its node is making it
+		return
 	}
 	if err != nil {
 		if ae, ok := err.(*apiError); ok && sb.ID != "" && (ae.code == http.StatusServiceUnavailable || sb.State == proto.StateLost) {

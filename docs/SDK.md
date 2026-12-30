@@ -434,7 +434,7 @@ python = client.create(snapshot="python")
 
 Start background processes with `exec(..., { background: true })` / `exec(..., background=True)` and manage them with `listProcesses()` / `list_processes()` and `killProcess(pid)` / `kill_process(pid)`. A process that was killed for its `timeoutMs` / `timeout_ms` has `timedOut` / `timed_out`. Lifecycle helpers are `status()`, `pause()`, `resume()`, `wake()`, `fork({ metadata })` / `fork(metadata=...)`, and `previewUrl(port)` / `preview_url(port)`.
 
-`setEgress(...)` / `set_egress(...)` replaces the whole egress policy. `patchEgress(...)` / `patch_egress(...)` updates only the fields you pass and returns the resulting policy. Passing a list replaces the existing list, so an empty list clears it. `getEgress()` / `get_egress()` returns credential domains and headers without their values.
+`setEgress(...)` / `set_egress(...)` replaces the whole egress policy. `patchEgress(...)` / `patch_egress(...)` updates only the fields you pass and returns the resulting policy. Passing a list replaces the existing list, so an empty list clears it. `getEgress()` / `get_egress()` returns credential domains and headers without their values, with the name of the secret that one is from (`secret`) and whether that was deleted (`gone`).
 
 ```ts
 await sandbox.patchEgress({ allowDomains: ["api.github.com"] }); // credentials stay

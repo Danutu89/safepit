@@ -159,10 +159,17 @@ func printEgress(info proto.EgressInfo, jsonOut bool) error {
 	}
 	creds := make([]string, len(info.Credentials))
 	for i, c := range info.Credentials {
-		creds[i] = c.Domain + " (" + c.Header + ")"
-		if c.AllowHTTP {
-			creds[i] = c.Domain + " (" + c.Header + ", also over http)"
+		about := c.Header
+		if c.Secret != "" {
+			about += ", from the secret " + c.Secret
 		}
+		if c.Gone {
+			about += ", which was deleted: refused"
+		}
+		if c.AllowHTTP {
+			about += ", also over http"
+		}
+		creds[i] = c.Domain + " (" + about + ")"
 	}
 	tw := tabwriter.NewWriter(cliOut, 0, 4, 2, ' ', 0)
 	row := func(name string, list []string, none string) {
