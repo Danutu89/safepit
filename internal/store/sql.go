@@ -1175,6 +1175,22 @@ func (s *SQL) CreateSandbox(ctx context.Context, sb Sandbox) error {
 	})
 }
 
+// insertSandboxCols are in the order of the arguments of insertSandboxRow.
+const insertSandboxCols = "id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at, api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended, name, secret_state, run, end_reason, volumes"
+
+// insertSandbox is the INSERT of these columns. Each gets its placeholder here, so
+// that metaExpr can't end up at another column: SQLite would not notice.
+func (s *SQL) insertSandbox(cols string) string {
+	exprs := strings.Split(cols, ", ")
+	for i, c := range exprs {
+		exprs[i] = "?"
+		if c == "metadata" {
+			exprs[i] = s.metaExpr()
+		}
+	}
+	return "INSERT INTO sandboxes (" + cols + ") VALUES (" + strings.Join(exprs, ", ") + ")"
+}
+
 // insertSandboxRow inserts sb inside an open write transaction.
 func (s *SQL) insertSandboxRow(ctx context.Context, tx *sql.Tx, sb Sandbox) error {
 	now := time.Now().UTC()
@@ -1191,10 +1207,7 @@ func (s *SQL) insertSandboxRow(ctx context.Context, tx *sql.Tx, sb Sandbox) erro
 	if sb.SecretState, err = s.addUses(ctx, tx, sb.ID, sb.OwnerID, sb.Uses); err != nil {
 		return err
 	}
-	q := `INSERT INTO sandboxes
-		(id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at,
-		 api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended, name, secret_state, run, end_reason, volumes)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ` + s.metaExpr() + `, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	q := s.insertSandbox(insertSandboxCols)
 	_, err = tx.ExecContext(ctx, s.rebind(q),
 		sb.ID, sb.OwnerID, sb.TemplateID, nullStr(sb.NodeID), sb.Runtime, sb.State,
 		nullStr(sb.SnapshotKey), nullStr(sb.ParentID), meta, s.timePtr(sb.ExpiresAt), sb.PreviewAuth,

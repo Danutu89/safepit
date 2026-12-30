@@ -3,6 +3,7 @@
 package guest
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -113,6 +114,24 @@ func TestVolumeOnlyInAVM(t *testing.T) {
 		}
 		if code := call(what, `{"path":"/etc"}`); code != http.StatusBadRequest {
 			t.Errorf("%s /etc: %d", what, code)
+		}
+	}
+}
+
+// A node that gave up on a request may have given the volume to another VM since.
+func TestVolumeRequestNobodyWaitsFor(t *testing.T) {
+	s := &Server{cfg: Config{System: true}}
+	for _, gone := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		if gone {
+			cancel()
+		}
+		did := false
+		h := s.handleVolume(func(string) error { did = true; return nil })
+		h(httptest.NewRecorder(), httptest.NewRequest("POST", "/", strings.NewReader(`{"path":"/data"}`)).WithContext(ctx))
+		cancel()
+		if did == gone {
+			t.Errorf("gone %v: did it: %v", gone, did)
 		}
 	}
 }

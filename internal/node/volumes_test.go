@@ -332,7 +332,7 @@ func TestRebuildAndRestartKeepTheVolume(t *testing.T) {
 		if r := run(kind); r.State != proto.RebuildDone {
 			t.Fatalf("%s: %+v", kind, r)
 		}
-		want := []string{old + " unmount", vm + " mount", vm + " env", old + " destroyed"}
+		want := []string{old + " sync", old + " unmount", vm + " mount", vm + " env", old + " destroyed"}
 		if got := rt.taken(); !slices.Equal(got, want) {
 			t.Fatalf("%s: %v, want %v", kind, got, want)
 		}
@@ -393,7 +393,104 @@ func TestVolumeStaysWithAVMThatCantBeDestroyed(t *testing.T) {
 	if got := rt.taken(); slices.Contains(got, "sb1 mount") {
 		t.Fatalf("mounted twice: %v", got)
 	}
+	again := func() {
+		e, err := n.lock("sb1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e.unsettled == nil {
+			t.Fatal("nobody will try again")
+		}
+		e.unsettled.tried = time.Time{}
+		e.op.Unlock()
+		n.reap(t.Context())
+	}
+	again()
+	if got := rt.taken(); slices.Contains(got, "sb1 mount") {
+		t.Fatalf("mounted twice: %v", got)
+	}
+	// Once it is gone the reaper mounts the volume, as often as it takes, and
+	// then starts the services.
 	rt.onDestroy = nil
+	e, _ := n.get("sb1")
+	e.op.Lock()
+	next := e.unsettled.next
+	e.op.Unlock()
+	n.discard(next)
+	busy := true
+	rt.fail = func(_, what string) string {
+		if what == "mount" && busy {
+			busy = false
+			return "busy"
+		}
+		return ""
+	}
+	again()
+	if rt.mounted["vol1"] != "" {
+		t.Fatal("mounted")
+	}
+	again()
+	if rt.mounted["vol1"] != "sb1" || e.unsettled != nil {
+		t.Fatalf("not settled: %+v", e.unsettled)
+	}
+	rt.check(t)
+}
+
+// volKeeper leaves its VMs running when the node stops.
+type volKeeper struct{ *volRuntime }
+
+func (r *volKeeper) Keep(string) (*runtime.Kept, error) { return &runtime.Kept{}, nil }
+func (r *volKeeper) Adopt(context.Context, runtime.Spec, *runtime.Kept) (bool, error) {
+	return false, errors.New("no")
+}
+func (r *volKeeper) Release(id string)     { r.note(id + " released") }
+func (r *volKeeper) SweepLeftovers() error { return nil }
+
+// A node that stops has all volumes synced before it lets the VMs go, at once.
+func TestStopSyncsVolumes(t *testing.T) {
+	for _, keeps := range []bool{true, false} {
+		rt := newVolRuntime(t)
+		cfg := Config{Runtime: rt, StateDir: t.TempDir()}
+		if keeps {
+			cfg.Runtime = &volKeeper{rt}
+		}
+		n, _ := newRebuildNode(t, cfg)
+		const count = 3
+		for i := range count {
+			id := fmt.Sprint("vol", i)
+			if err := rt.CreateVolume(t.Context(), id, 64); err != nil {
+				t.Fatal(err)
+			}
+			req := withVol(fmt.Sprint("sb", i))
+			req.Volumes[0].Volume = id
+			if _, err := n.Create(t.Context(), req); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rt.taken()
+		var all sync.WaitGroup // each waits for the others: one by one would hang
+		all.Add(count)
+		rt.fail = func(_, what string) string {
+			if what == "sync" {
+				all.Done()
+				all.Wait()
+			}
+			return ""
+		}
+		if err := n.Close(); err != nil {
+			t.Fatal(err)
+		}
+		got := rt.taken()
+		if len(got) != 2*count {
+			t.Fatalf("keeps %v: %v", keeps, got)
+		}
+		end := map[bool]string{true: " released", false: " destroyed"}[keeps]
+		for i, s := range got {
+			if want := map[bool]string{true: " sync", false: end}[i < count]; !strings.HasSuffix(s, want) {
+				t.Fatalf("keeps %v: %v", keeps, got)
+			}
+		}
+	}
 }
 
 func TestWhatASandboxWithAVolumeCant(t *testing.T) {

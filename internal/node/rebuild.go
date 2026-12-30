@@ -274,6 +274,7 @@ func (n *Node) rebuild(ctx context.Context, e *entry, keep []string, r *rebuild)
 		return err
 	}
 	r.step("stopping the programs")
+	n.flushVolumes(ctx, e)
 	err = n.stopPrograms(ctx, e)
 	if err == nil {
 		err = n.unmountVolumes(ctx, e)
@@ -290,7 +291,8 @@ func (n *Node) rebuild(ctx context.Context, e *entry, keep []string, r *rebuild)
 		err = n.introduce(ctx, e, next)
 	}
 	if err != nil {
-		n.resettle(e, n.discard(next))
+		n.discard(next)
+		n.resettle(e, next)
 		return err
 	}
 	n.replaceBy(e, next)
@@ -382,22 +384,23 @@ func (n *Node) stage(ctx context.Context, e *entry, start func(context.Context, 
 }
 
 // discard destroys a sandbox that no entry of the node stands for. What fails
-// is tried again for a while; the next start of the node clears the rest. It
-// reports whether nothing is left.
-func (n *Node) discard(x *entry) bool {
+// is tried again for a while; the next start of the node clears the rest.
+// x.gone says that nothing is left.
+func (n *Node) discard(x *entry) {
 	try := func() error {
 		ctx, cancel := detach(context.Background())
 		defer cancel()
 		if err := n.cfg.Runtime.Destroy(ctx, x.vm()); err != nil && !errors.Is(err, runtime.ErrNotFound) {
 			return err
 		}
+		x.gone.Store(true)
 		return nil
 	}
 	x.guestRT.CloseIdleConnections()
 	n.stopProxy(x)
 	err := try()
 	if err == nil {
-		return true
+		return
 	}
 	n.log.Error("a rebuild or a restore left a sandbox in the runtime", "vm", x.vm(), "err", err)
 	go func() {
@@ -408,7 +411,6 @@ func (n *Node) discard(x *entry) bool {
 			}
 		}
 	}()
-	return false
 }
 
 // stopScript ends every program of a sandbox but its agent: files are copied
@@ -594,6 +596,7 @@ func (n *Node) replaceBy(e, next *entry) {
 	old.meter = nil
 	old.proxy, old.proxySrv, old.proxyLn = e.proxy, e.proxySrv, e.proxyLn
 	e.vmID.Store(next.vm())
+	e.unsettled = nil
 	e.guestRT.CloseIdleConnections() // they lead to the old one
 	e.proxySrv, e.proxyLn, e.egressAddr = next.proxySrv, next.proxyLn, next.egressAddr
 	spec := e.spec.Resized(next.spec.Size())

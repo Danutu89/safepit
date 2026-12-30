@@ -31,6 +31,11 @@ func (s *Server) handleVolume(do func(path string) error) http.HandlerFunc {
 		}
 		s.volumeMu.Lock()
 		defer s.volumeMu.Unlock()
+		// The node gave up while an earlier one took its time, and may have given
+		// the volume to another VM since.
+		if r.Context().Err() != nil {
+			return
+		}
 		if err := do(req.Path); err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return

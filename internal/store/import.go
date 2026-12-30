@@ -142,6 +142,9 @@ func (m *Memory) importState(ctx context.Context, d memData) error {
 	return nil
 }
 
+// importSandboxCols are in the order of the arguments in importState.
+const importSandboxCols = "id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at, api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended, told_state, told_at, name, secret_state, run, end_reason, volumes"
+
 // importState writes a decoded JSON state into the SQL store in one
 // transaction, keeping ids, timestamps and soft-deleted rows.
 func (s *SQL) importState(ctx context.Context, d memData) error {
@@ -271,10 +274,7 @@ func (s *SQL) importState(ctx context.Context, d memData) error {
 		if err != nil {
 			return err
 		}
-		q := `INSERT INTO sandboxes
-			(id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at,
-			 api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended, told_state, told_at, name, secret_state, run, end_reason, volumes)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ` + s.metaExpr() + `, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		q := s.insertSandbox(importSandboxCols)
 		if err := exec(q,
 			sb.ID, sb.OwnerID, sb.TemplateID, nullStr(sb.NodeID), sb.Runtime, sb.State,
 			nullStr(sb.SnapshotKey), nullStr(sb.ParentID), meta, s.timePtr(sb.ExpiresAt), sb.PreviewAuth,

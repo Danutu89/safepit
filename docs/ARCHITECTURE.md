@@ -513,11 +513,11 @@ A [volume](VOLUMES.md) is an ext4 image on one node, `<data-dir>/vms/.volumes/<i
 - The gateway gives a volume to a sandbox in one transaction, once the sandbox has its record and before its node hears of it. A volume whose sandbox is deleted or lost is free.
 - The node refuses an image with a second hard link. The link is there from before the VMM starts until the VMM is gone and its directory removed, also when the node crashes in between or runs [VMs of the one before](#running-firecracker-vms).
 
-**Rebuild and restart.** Both have two VMs for a while, and both VMs have the drive. Only one guest mounts it: once the programs of the old one are stopped it unmounts the volume, and makes sure with an exclusive open that nothing has it. Then the new one mounts it. After a failure the new VM is destroyed and the old one mounts it again. If the new VM can't be destroyed, the old one stays without the volume and its services stay stopped, so that they don't write beside it.
+**Rebuild and restart.** Both have two VMs for a while, and both VMs have the drive. Only one guest mounts it: once the programs of the old one are stopped it unmounts the volume, and makes sure with an exclusive open that nothing has it. Then the new one mounts it. After a failure the new VM is destroyed and the old one mounts it again. If the new VM can't be destroyed, or the old one can't mount the volume, its services stay stopped, so that they don't write beside it, and the reaper tries again every 10 seconds. The guest syncs before its programs are stopped, and has 5 minutes to unmount.
 
 **No copy of the memory.** It has the state of a mounted filesystem, which would be wrong as soon as anybody else writes to the volume. So there is no fork, full snapshot, restore in place or hibernation: an idle sandbox stays paused.
 
-**Before a VM goes or pauses** the node has the guest sync the volume, for at most 10 seconds.
+**Before a VM goes or pauses** the node has the guest sync the volume, for at most 10 seconds. A node that stops does it for all of them at once, in the same 10 seconds, also for the VMs that it leaves running.
 
 ### Several forks at once
 

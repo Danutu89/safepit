@@ -192,6 +192,10 @@ type entry struct {
 	guestStale bool
 	toldAt     time.Time
 
+	unsettled *unsettled  // see resettle; under op
+	volSynced bool        // closeOne: syncAllVolumes was here; under op
+	gone      atomic.Bool // discard left nothing of it
+
 	rebuilds atomic.Pointer[rebuild] // the last one, see rebuild.go
 	trim     trimState               // see trim.go
 
@@ -1471,6 +1475,7 @@ func (n *Node) Close() error {
 		es = append(es, e)
 	}
 	n.mu.Unlock()
+	n.syncAllVolumes(es)
 	var errs []error
 	for _, e := range es {
 		if err := n.closeOne(e); err != nil {
@@ -1493,6 +1498,7 @@ func (n *Node) closeOne(e *entry) error {
 	if e.state.get() == proto.StateDestroyed {
 		return nil
 	}
+	e.volSynced = true // or it had its time
 	if left, err := n.leave(context.Background(), e); left {
 		n.saveHistory(e)
 		return err
@@ -1632,6 +1638,10 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 		}
 		if e.pausedBy == proto.PausedByUser {
 			n.pauseAgain(ctx, e)
+			return
+		}
+		if e.unsettled != nil {
+			n.settleAgain(e, now)
 			return
 		}
 		if n.tendRun(ctx, e, now) {

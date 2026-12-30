@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/Danutu89/safepit/internal/guest"
@@ -37,6 +38,9 @@ var (
 const (
 	// volumeTimeout is for the guest: mounting may have to replay a journal.
 	volumeTimeout = time.Minute
+	// volumeUnmountTimeout is longer: all that the guest has in memory of the
+	// volume goes to the disk.
+	volumeUnmountTimeout = 5 * time.Minute
 	// volumeSyncTimeout bounds what a pause or a delete waits.
 	volumeSyncTimeout = 10 * time.Second
 	// makeVolumeTimeout is for mkfs.
@@ -196,7 +200,7 @@ func (n *Node) mountVolumes(ctx context.Context, e *entry) error {
 // unmountVolumes has the guest of e give up its volumes. Its programs have to be
 // stopped.
 func (n *Node) unmountVolumes(ctx context.Context, e *entry) error {
-	return e.eachVolume(ctx, volumeTimeout, "unmounted", e.guestCli.UnmountVolume)
+	return e.eachVolume(ctx, volumeUnmountTimeout, "unmounted", e.guestCli.UnmountVolume)
 }
 
 func (e *entry) eachVolume(ctx context.Context, limit time.Duration, done string, do func(context.Context, string) error) error {
@@ -222,7 +226,7 @@ func (e *entry) eachVolume(ctx context.Context, limit time.Duration, done string
 // a VM that is about to stand still or go. What a program did not sync could be
 // lost otherwise, as when a machine loses power. Caller holds e.op.
 func (n *Node) syncVolumes(ctx context.Context, e *entry) {
-	if len(e.spec.Volumes) == 0 || e.state.get() != proto.StateRunning {
+	if len(e.spec.Volumes) == 0 || e.volSynced || e.state.get() != proto.StateRunning {
 		return
 	}
 	if err := e.eachVolume(ctx, volumeSyncTimeout, "synced", e.guestCli.SyncVolume); err != nil {
@@ -230,22 +234,79 @@ func (n *Node) syncVolumes(ctx context.Context, e *entry) {
 	}
 }
 
+// flushVolumes is syncVolumes with all the time that it takes, while the programs of
+// e still run: what is left for the unmount is then little.
+func (n *Node) flushVolumes(ctx context.Context, e *entry) {
+	if err := e.eachVolume(ctx, volumeUnmountTimeout, "synced", e.guestCli.SyncVolume); err != nil {
+		n.log.Warn("a volume was not synced before the programs stop", "sandbox", e.id, "err", err)
+	}
+}
+
+// syncAllVolumes is syncVolumes for every sandbox of a node that stops, all at
+// once and within volumeSyncTimeout together: systemd gives the whole stop 45 s.
+// The VMs that stay running need it too, since the machine may be about to stop.
+func (n *Node) syncAllVolumes(es []*entry) {
+	ctx, cancel := context.WithTimeout(context.Background(), volumeSyncTimeout)
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, e := range es {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if e.stopRebuild(ctx) != nil {
+				return
+			}
+			e.op.Lock()
+			defer e.op.Unlock()
+			if ctx.Err() == nil {
+				n.syncVolumes(ctx, e)
+			}
+		}()
+	}
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-ctx.Done(): // some operation holds a sandbox
+	}
+}
+
+// unsettled is a sandbox whose programs were stopped, and that has not got its
+// volumes back yet.
+type unsettled struct {
+	next  *entry // had them after it, or nil
+	tried time.Time
+}
+
+// settlePause is between two tries of the reaper.
+const settlePause = 10 * time.Second
+
 // resettle puts e, whose programs were stopped for a new system that didn't take
-// its place, back to work: its volumes and then its services. free says that
-// nothing is left of the new system; else that may write to the volumes.
-func (n *Node) resettle(e *entry, free bool) {
+// its place, back to work: its volumes and then its services. While something is
+// left of next, which may write to the volumes, or the guest can't mount them, e
+// stays without both: its services would write to the root disk. The reaper tries
+// again. Caller holds e.op.
+func (n *Node) resettle(e, next *entry) {
 	if len(e.spec.Volumes) > 0 {
-		err := errors.New("the VM that has it by now can't be destroyed")
-		if free {
-			ctx, cancel := detach(context.Background())
+		err := errors.New("the VM that has it by now is not destroyed yet")
+		if next == nil || next.gone.Load() {
+			ctx, cancel := context.WithTimeout(context.Background(), volumeTimeout)
 			err = n.mountVolumes(ctx, e)
 			cancel()
 		}
 		if err != nil {
-			// Its services would write next to the volume, on the root disk.
-			n.log.Error("a sandbox is without its volume, and its services stay stopped: delete it and create another with the volume", "sandbox", e.id, "err", err)
+			e.unsettled = &unsettled{next: next, tried: time.Now()}
+			n.log.Error("a sandbox is without its volume, and its services stay stopped; will retry", "sandbox", e.id, "err", err)
 			return
 		}
+		e.unsettled = nil
 	}
 	n.startServices(e)
+}
+
+// settleAgain is resettle for the reaper, now and then. Caller holds e.op.
+func (n *Node) settleAgain(e *entry, now time.Time) {
+	if now.Sub(e.unsettled.tried) >= settlePause {
+		n.resettle(e, e.unsettled.next)
+	}
 }

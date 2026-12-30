@@ -41,7 +41,9 @@ The template needs a guest agent with volumes. An older one makes the create fai
 
 ## When something goes wrong
 
-What a program has synced (`fsync`, as databases do) is on the disk of the server, and outlives a crash or a power cut. The rest may be lost, as on any machine. Before a pause, a delete or a stop of the node, the node has the sandbox write what it still holds, for at most 10 seconds.
+What a program has synced (`fsync`, as databases do) is on the disk of the server, and outlives a crash or a power cut. The rest may be lost, as on any machine. Before a pause or a delete the node has the sandbox write what it still holds, for at most 10 seconds. When the node stops, it does that for all its sandboxes at once, within 10 seconds together. With the jailer they go on running after that, so what they write between that and a reboot is safe only once synced.
+
+If a rebuild or a restart fails, the old system mounts the volume again before its services start. While that doesn't work, they stay stopped, and the node tries again every 10 seconds.
 
 After a restart of the server its sandboxes are gone and the volumes are there. The next sandbox replays the journal when it mounts one. If the filesystem can't be mounted, the create fails and says why, and the volume stays as it was.
 
