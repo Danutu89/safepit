@@ -93,8 +93,10 @@ sp rm "$id" > /dev/null
 title "Tests that need KVM"
 for p in runtime node; do go test -c -o "$OUT/$p.test" "./internal/$p"; done
 sudo systemctl stop safepit-server
+# They take 5 to 8 minutes. The limit is for one that hangs: well above what a slow
+# machine needs, and below that of the job, which would end without saying where.
 for p in runtime node; do
-  (cd "internal/$p" && sudo env SAFEPIT_TEST_FIRECRACKER_DATA="$DATA" "$OUT/$p.test" -test.run 'RealFirecracker|LoadMemory' -test.v -test.timeout 10m) > "$OUT/$p.log" 2>&1 ||
+  (cd "internal/$p" && sudo env SAFEPIT_TEST_FIRECRACKER_DATA="$DATA" "$OUT/$p.test" -test.run 'RealFirecracker|LoadMemory' -test.v -test.timeout 15m) > "$OUT/$p.log" 2>&1 ||
     { cat "$OUT/$p.log"; echo "FAIL: internal/$p on Firecracker" >&2; exit 1; }
   grep -E '^(---|    [a-z_]+\.go:|ok|PASS)' "$OUT/$p.log"
   # Skipped tests would look like passed ones.
