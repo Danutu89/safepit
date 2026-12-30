@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -39,6 +38,9 @@ type cpCounter struct {
 }
 
 func (s *cpCounter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !strings.Contains(r.URL.Path, "/files") {
+		return // wakeAhead, which goes beside the copy
+	}
 	size := max(r.ContentLength, 0)
 	s.mu.Lock()
 	s.asked[r.Method+" "+r.URL.Query().Get("path")]++
@@ -47,13 +49,13 @@ func (s *cpCounter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.peak, s.maxBytes = max(s.peak, s.now), max(s.maxBytes, s.bytes)
 	s.changed.Broadcast()
 	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		s.now--
-		s.bytes -= size
-		s.mu.Unlock()
-	}()
-	if s.before == nil || s.before(w, r) {
+	answer := s.before == nil || s.before(w, r)
+	// Before the answer, after which sp may already send the next one.
+	s.mu.Lock()
+	s.now--
+	s.bytes -= size
+	s.mu.Unlock()
+	if answer {
 		s.files.ServeHTTP(w, r)
 	}
 }
@@ -315,50 +317,76 @@ func TestCpRequestAlone(t *testing.T) {
 }
 
 // The error is the one that ended the copy, not what it did to the others; and
-// nothing is asked for after it.
+// nothing is asked for after it. The last of the files that take all the places
+// gets it, whichever that is; the others stay in the middle until sp hangs up.
 func TestCpEndsWithTheFirstError(t *testing.T) {
-	breaks := func(s *cpCounter) (atError *int) {
-		atError = new(int)
+	const places = client.DefaultParallel
+	run := func(s *cpCounter, out string, args ...string) {
+		t.Helper()
+		var mu sync.Mutex
+		files, atError := 0, 0
+		late := make(chan struct{}) // closed when one comes after the error
 		s.before = func(w http.ResponseWriter, r *http.Request) bool {
 			if !isFile(r) {
 				return true
 			}
 			io.Copy(io.Discard, r.Body)
-			if !s.waitPeak(client.DefaultParallel) {
-				t.Error("the others didn't come")
+			mu.Lock()
+			files++
+			n := files
+			if n == places {
+				atError = s.requests()
 			}
-			if strings.HasSuffix(r.URL.Query().Get("path"), "d03/f") {
-				*atError = s.requests()
-				w.WriteHeader(http.StatusInternalServerError)
-				io.WriteString(w, `{"error":"the disk is gone"}`)
+			if n == places+1 {
+				close(late)
+			}
+			mu.Unlock()
+			switch {
+			case n > places:
+				return true
+			case n < places:
+				if out != "" { // half of a file, for a temporary one
+					w.Header().Set("Content-Length", "10")
+					io.WriteString(w, "half")
+					w.(http.Flusher).Flush()
+				}
+				select {
+				case <-r.Context().Done():
+				case <-late:
+				}
 				return false
 			}
-			<-r.Context().Done() // until sp hangs up
+			for end := time.Now().Add(20 * time.Second); out != "" && len(temporary(out)) < places-1; time.Sleep(time.Millisecond) {
+				if time.Now().After(end) {
+					t.Errorf("%d temporary files, want %d", len(temporary(out)), places-1)
+					break
+				}
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+			io.WriteString(w, `{"error":"the disk is gone"}`)
 			return false
 		}
-		return atError
-	}
-	check := func(s *cpCounter, atError *int, err error) {
-		t.Helper()
-		if err == nil || err.Error() != "server error (HTTP 500): the disk is gone" {
+		if err := cmdCp(args); err == nil || err.Error() != "server error (HTTP 500): the disk is gone" {
 			t.Errorf("the error is %v", err)
 		}
-		if n := s.requests(); n != *atError {
-			t.Errorf("%d requests after the error", n-*atError)
+		mu.Lock()
+		defer mu.Unlock()
+		if n := s.requests(); n != atError {
+			t.Errorf("%d requests after the error", n-atError)
+		}
+		if left := temporary(out); len(left) != 0 {
+			t.Errorf("left: %v", left)
 		}
 	}
-	s := countCp(t, manyDirs(40)...)
-	at := breaks(s)
 	out := filepath.Join(t.TempDir(), "out")
-	check(s, at, cmdCp([]string{"-r", "sb1:/src", out}))
-	for _, f := range leftIn(t, out) {
-		if strings.Contains(f, ".safepit-cp-") {
-			t.Errorf("%s is left", f)
-		}
-	}
-	s = countCp(t)
-	at = breaks(s)
-	check(s, at, cmdCp([]string{"-r", localDirs(t, 40), "sb1:/dst"}))
+	run(countCp(t, manyDirs(40)...), out, "-r", "sb1:/src", out)
+	run(countCp(t), "", "-r", localDirs(t, 40), "sb1:/dst")
+}
+
+// temporary are the files of a copy of manyDirs to out that are not in place yet.
+func temporary(out string) []string {
+	names, _ := filepath.Glob(filepath.Join(out, "*", ".safepit-cp-*"))
+	return names
 }
 
 // Which of two names that are one file here is kept, and what is said, doesn't
@@ -451,9 +479,11 @@ func TestCpTreeThatIsTooDeep(t *testing.T) {
 	}
 }
 
-// Ctrl-C ends a download at once, by the signal, and leaves no temporary file.
+// A signal ends a download at once, as itself, and leaves no temporary file. Not
+// Ctrl-C's: whoever runs the tests in the background may have it ignored.
 func TestCpInterrupted(t *testing.T) {
 	s := countCp(t, manyDirs(40)...)
+	s.mu.Lock() // sp is another process here
 	s.before = func(w http.ResponseWriter, r *http.Request) bool {
 		if isFile(r) { // half of a file
 			w.Header().Set("Content-Length", "10")
@@ -464,31 +494,27 @@ func TestCpInterrupted(t *testing.T) {
 		}
 		return true
 	}
+	s.mu.Unlock()
 	out := filepath.Join(t.TempDir(), "out")
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestSafepitHelper$")
 	cmd.Env = append(os.Environ(), "SAFEPIT_TEST_ARGS="+strings.Join([]string{"cp", "-r", "sb1:/src", out}, "\n"))
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	s.waitPeak(client.DefaultParallel)
-	for end := time.Now().Add(20 * time.Second); !slices.ContainsFunc(leftIn(t, out), func(f string) bool {
-		return strings.HasPrefix(path.Base(f), ".safepit-cp-")
-	}); time.Sleep(5 * time.Millisecond) {
+	for end := time.Now().Add(20 * time.Second); len(temporary(out)) == 0; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatal("no temporary file came")
 		}
 	}
-	if err := cmd.Process.Signal(os.Interrupt); err != nil {
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
 	err := cmd.Wait()
-	if ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); !ok || !ws.Signaled() || ws.Signal() != syscall.SIGINT {
+	if ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); !ok || !ws.Signaled() || ws.Signal() != syscall.SIGTERM {
 		t.Errorf("it ended with %v", err)
 	}
-	for _, f := range leftIn(t, out) {
-		if strings.Contains(f, ".safepit-cp-") {
-			t.Errorf("%s is left", f)
-		}
+	if left := temporary(out); len(left) != 0 {
+		t.Errorf("left: %v", left)
 	}
 }
 
