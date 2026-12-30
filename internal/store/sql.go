@@ -470,7 +470,7 @@ func openSQLite(driver, path string) (*SQL, error) {
 	}
 	s.rdb.SetMaxOpenConns(sqliteReaders)
 	s.rdb.SetMaxIdleConns(sqliteReaders)
-	s.writers = &writers{db: db, time: sharedTime, committed: func(n int) { s.boundWAL(context.Background(), n) }}
+	s.writers = &writers{db: db, time: sharedTime, turns: openTurns(path), committed: func(n int) { s.boundWAL(context.Background(), n) }}
 	return s, nil
 }
 
@@ -909,6 +909,19 @@ func (s *SQL) txLock(ctx context.Context, tx *sql.Tx, name string) error {
 }
 
 func (s *SQL) migrate(ctx context.Context) error {
+	if !s.pg {
+		// Every sp command that opens the file comes here, and beside a busy
+		// server the write lock can take seconds. Only a schema that is behind
+		// needs it, and migrateTx looks again once it has the lock.
+		var current int
+		err := s.db.QueryRowContext(ctx, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations").Scan(&current)
+		if all := migrationsFor(false); err == nil && current >= all[len(all)-1].version {
+			return nil
+		}
+		if err != nil && !isBusyErr(err) && !strings.Contains(err.Error(), "no such table") {
+			return err
+		}
+	}
 	return s.withTx(ctx, func(tx *sql.Tx) error { return s.migrateTx(ctx, tx) })
 }
 
@@ -1001,7 +1014,11 @@ func (s *SQL) Close() error {
 	if s.rdb != s.db {
 		err = s.rdb.Close()
 	}
-	return errors.Join(err, s.db.Close())
+	err = errors.Join(err, s.db.Close())
+	if s.writers != nil {
+		s.writers.turns.close()
+	}
+	return err
 }
 
 // ---- API keys ----

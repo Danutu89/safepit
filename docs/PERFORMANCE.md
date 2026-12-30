@@ -115,7 +115,20 @@ Each write was a commit with a flush of its own, one after the other. Those that
 | destroy | 201 / 659 | 52 / 84 |
 | all of it, per second | 47 | 103 |
 
-One caller is as fast as before. The two CPUs are then the limit, so a read of 4 KiB takes 16 ms instead of 1; at the same 30 rounds per second it takes 1.2 and 1.3 ms. Two processes on one file can still shut each other out for seconds, as before: SQLite looks for the lock only now and then.
+One caller is as fast as before. The two CPUs are then the limit, so a read of 4 KiB takes 16 ms instead of 1; at the same 30 rounds per second it takes 1.2 and 1.3 ms.
+
+### Processes that write to one SQLite file
+
+Two processes on one file used to shut each other out for seconds: SQLite looks for its write lock only now and then, and a busy process always has it back first. Now they [take turns](ARCHITECTURE.md#sql-store-sqlite-and-postgres), and opening a database whose schema is up to date only reads. Same container, before and after in turns, 5 rounds of 4 s:
+
+| | before | after |
+|---|---|---|
+| `sp token create` beside a server with 8 callers that never pause, p50 / slowest | 113 ms / 2.8 s | 9 / 18 ms |
+| `sp token ls` beside it | 44 ms / 2.0 s | 5 / 11 ms |
+| two gateways, 8 callers at one: `true` for the only caller at the other, p50 / slowest | 6 ms / 2.7 s | 9 / 17 ms |
+| two gateways, 32 callers at each: `true`, slowest | 4.0 s | 137 ms |
+
+The median of two busy gateways goes up, because each now gets its share: `true` from 5 to 10 ms with 4 callers at each. A gateway with 8 callers does a quarter less beside one with a single caller. One process alone is as fast as before.
 
 ### Creates at the same time
 

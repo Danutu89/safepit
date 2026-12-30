@@ -47,6 +47,7 @@ type writers struct {
 	db        *sql.DB
 	committed func(n int)   // called after a commit that n writes shared
 	time      time.Duration // sharedTime, or more in a test
+	turns     *turns        // with the other processes of this file; nil: none
 
 	mu      sync.Mutex
 	queue   []*write
@@ -86,6 +87,9 @@ func (w *writers) work() {
 			w.mu.Unlock()
 			return
 		}
+		w.mu.Unlock()
+		endTurn := w.turns.take()
+		w.mu.Lock()
 		n := 1
 		for !w.queue[0].long && n < min(len(w.queue), sharedMax) && !w.queue[n].long {
 			n++
@@ -97,9 +101,12 @@ func (w *writers) work() {
 			if next[0].begun.CompareAndSwap(false, true) {
 				next[0].byItself()
 			}
+			endTurn()
 			continue
 		}
-		if late := w.share(next); len(late) > 0 {
+		late := w.share(next)
+		endTurn()
+		if len(late) > 0 {
 			w.mu.Lock()
 			w.queue = append(late, w.queue...)
 			w.mu.Unlock()

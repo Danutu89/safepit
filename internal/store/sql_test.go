@@ -518,7 +518,7 @@ func TestSQLiteFilesArePrivate(t *testing.T) {
 	t.Run("new", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "safepit.db")
 		open(t, path)
-		check(t, path, path+"-wal", path+"-shm")
+		check(t, path, path+"-wal", path+"-shm", path+"-next", path+"-turn")
 	})
 	t.Run("existing", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "safepit.db")
@@ -530,7 +530,7 @@ func TestSQLiteFilesArePrivate(t *testing.T) {
 			}
 		}
 		s := open(t, path)
-		check(t, path, path+"-wal", path+"-shm")
+		check(t, path, path+"-wal", path+"-shm", path+"-next", path+"-turn")
 		if _, err := s.GetTemplate(ctx, "base"); err != nil {
 			t.Fatalf("data lost: %v", err)
 		}
@@ -548,7 +548,7 @@ func TestSQLiteFilesArePrivate(t *testing.T) {
 			t.Fatal(err)
 		}
 		open(t, link)
-		check(t, real, real+"-wal", real+"-shm")
+		check(t, real, real+"-wal", real+"-shm", real+"-next", real+"-turn")
 
 		// A link prepared before the first start, to a file still missing.
 		real, link = filepath.Join(dir, "later.db"), filepath.Join(dir, "later-link.db")
@@ -556,7 +556,7 @@ func TestSQLiteFilesArePrivate(t *testing.T) {
 			t.Fatal(err)
 		}
 		open(t, link)
-		check(t, real, real+"-wal", real+"-shm")
+		check(t, real, real+"-wal", real+"-shm", real+"-next", real+"-turn")
 	})
 }
 

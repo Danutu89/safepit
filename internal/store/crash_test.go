@@ -20,8 +20,16 @@ import (
 
 const crashDB = "SAFEPIT_TEST_CRASH_DB"
 
-// TestMain also is the process that TestKilledWhileWriting kills.
+// TestMain also is the process that TestKilledWhileWriting kills, and the other
+// one of turns_test.go.
 func TestMain(m *testing.M) {
+	if path := os.Getenv(otherDB); path != "" {
+		if err := otherProcess(path, os.Getenv(otherDoes)); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	if path := os.Getenv(crashDB); path != "" {
 		if err := writeUntilKilled(path); err != nil {
 			fmt.Fprintln(os.Stderr, err)
