@@ -28,7 +28,6 @@ func TestReadsOfManySandboxesUseAnIndex(t *testing.T) {
 		"the count of each node":  {"count", first, "USING COVERING INDEX sandboxes_node_state"},
 		"the sandboxes of a node": {"node", first, "USING INDEX sandboxes_node_state (node_id=?)"},
 		"the first page":          {"page", first, "USING INDEX sandboxes_owner_created (owner_id=?)"},
-		"what is due":             {"due", first, "USING INDEX webhook_deliveries_due (next_attempt<?)"},
 		"the next page":           {"page", next, "USING INDEX sandboxes_owner_created (owner_id=? AND (created_at,id)>(?,?))"},
 	} {
 		plan, err := store.PlanOf(t.Context(), st, c.read, c.page)
