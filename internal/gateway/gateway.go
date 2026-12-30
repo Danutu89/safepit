@@ -178,6 +178,9 @@ type Server struct {
 	leader        atomic.Bool
 	baseCtx       context.Context
 	baseCancel    context.CancelFunc
+	loopCtx       context.Context // of what the gateway starts by itself; Drain ends it
+	loopCancel    context.CancelFunc
+	underWay      underWay // stopping.go
 	wg            sync.WaitGroup
 
 	routesMu     sync.Mutex
@@ -308,6 +311,7 @@ func New(cfg Config) (*Server, error) {
 		}
 	}
 	s.baseCtx, s.baseCancel = context.WithCancel(context.Background())
+	s.loopCtx, s.loopCancel = context.WithCancel(s.baseCtx)
 	if cfg.RateLimit > 0 {
 		s.limiter = newRateLimiter(cfg.RateLimit, cfg.RateBurst)
 		if cfg.HA {
@@ -459,7 +463,13 @@ func (s *Server) routes() {
 // Handler is the gateway's HTTP handler: preview hosts first, then the API.
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if port, id, ok := s.parsePreviewHost(r.Host); ok {
+		port, id, preview := s.parsePreviewHost(r.Host)
+		done, ok := s.admit(w, r, preview)
+		if !ok {
+			return
+		}
+		defer done()
+		if preview {
 			if port == proto.DesktopPort && strings.HasPrefix(r.URL.EscapedPath(), streamPath) {
 				s.serveStream(w, r, id)
 				return
