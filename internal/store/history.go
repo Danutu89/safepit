@@ -84,7 +84,7 @@ func (s *SQL) PruneHistory(ctx context.Context, before time.Time) (Pruned, error
 }
 
 func (s *SQL) pruned(ctx context.Context, q string, args ...any) (int64, error) {
-	res, err := s.exec(ctx, q, args...)
+	res, err := s.execTurn(ctx, true, q, args...)
 	if err != nil {
 		return 0, err
 	}
