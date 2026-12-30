@@ -94,6 +94,7 @@ func (s *Server) execWait(w http.ResponseWriter, r *http.Request, req proto.Exec
 		p.oomKilled = !p.stopped && oom
 		p.groupGone()
 		p.mu.Unlock()
+		s.wakeLogs()
 		s.touch()
 	}()
 	stop()
