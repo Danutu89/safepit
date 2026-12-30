@@ -366,7 +366,7 @@ func (m *Memory) updateSandbox(s Sandbox, evs ...Event) error {
 	s.VCPUs, s.MemoryMiB, s.DiskMiB, s.StoredBytes, s.FromSnapshot = old.VCPUs, old.MemoryMiB, old.DiskMiB, old.StoredBytes, old.FromSnapshot
 	s.Suspended, s.ToldState, s.ToldAt, s.Name = old.Suspended, old.ToldState, old.ToldAt, old.Name
 	s.Uses, s.SecretState = nil, old.SecretState
-	s.Run, s.EndReason = old.Run, old.EndReason
+	s.Run, s.EndReason, s.Ingress = old.Run, old.EndReason, old.Ingress
 	if s.NodeID != old.NodeID {
 		s.Suspended = ""
 	}

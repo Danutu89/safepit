@@ -60,6 +60,8 @@ A valid vulnerability crosses one of these seven boundaries:
 
 **Links to a desktop.** A link from `POST /v1/sandboxes/{id}/desktop/stream` is a capability URL, and any site may show it in a frame: whoever has it watches the desktop, and controls it if it was made with `view_only: false`, until it expires or is revoked. A view-only viewer also receives the text copied on the desktop. Getting any input through a view-only link, or using a link after it was revoked, is a vulnerability.
 
+**Ingress sockets have no login of their own.** Whoever may connect to the [ingress socket](./docs/CONFIGURATION.md#ingress-sockets) of a sandbox (the node's user, and the group of `--ingress-group`) reaches its port without an API key, and wakes it. `preview_auth` does not apply. An owner sees the path of the socket on the node in the API. Another local user who can connect to one is a vulnerability, as is a sandbox that reaches the host through one.
+
 **`--tls-preview-acme` and Certificate Transparency logs.** This flag is off by default, logs a warning at startup, and applies only to live `preview_auth: "token"` sandboxes because CT logs publish hostnames containing sandbox IDs.
 
 **Owner-chosen permissive policies.** An API key grants full shell access inside that owner's sandboxes. Several keys of one owner share its sandboxes and quota on purpose, except keys with a policy. Setting `allow_domains: ["*"]`, `block_private: false`, or `allow_http: true` on your own sandbox is allowed, while loopback, link-local, cloud metadata, and node interface addresses remain blocked on Firecracker and gVisor.
@@ -109,6 +111,7 @@ A valid vulnerability crosses one of these seven boundaries:
 | Egress allowlist, injection, HTTPS enforcement, TLS interception, IP blocking, DNS pinning, masking | [`internal/egress/proxy.go`](./internal/egress/proxy.go), [`internal/egress/inject.go`](./internal/egress/inject.go), [`internal/egress/addr.go`](./internal/egress/addr.go), [`internal/egress/ca.go`](./internal/egress/ca.go), [`internal/egress/limit.go`](./internal/egress/limit.go), [`internal/egress/mask.go`](./internal/egress/mask.go) |
 | Runtime selection (`auto` fail-closed on Linux, jailer), Firecracker, gVisor | [`internal/runtime/detect.go`](./internal/runtime/detect.go), [`internal/runtime/firecracker.go`](./internal/runtime/firecracker.go), [`internal/runtime/gvisor.go`](./internal/runtime/gvisor.go) |
 | Hibernation record encryption (`AES-256-GCM`) | [`internal/node/hibernate_store.go`](./internal/node/hibernate_store.go) |
+| Ingress sockets: who can connect, and their limits | [`internal/node/ingress.go`](./internal/node/ingress.go) |
 | Guest file root confinement and body limits | [`internal/guest/server.go`](./internal/guest/server.go) |
 | CLI `sp cp` path validation (`os.Root`) and redirect credential stripping | [`cmd/sp/cmd_cp.go`](./cmd/sp/cmd_cp.go), [`internal/client/client.go`](./internal/client/client.go) |
 

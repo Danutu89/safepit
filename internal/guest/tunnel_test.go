@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -340,5 +341,69 @@ func TestTCPDeadClientIsDroppedWhileSending(t *testing.T) {
 			t.Fatalf("in flight: %d", s.Status().InFlight)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A port that takes its time to read says nothing about the client, whose pongs
+// wait behind the data.
+func TestTCPSlowPortKeepsItsClient(t *testing.T) {
+	s, base := tunnelServer(t)
+	s.tcpPing = 30 * time.Millisecond
+	read := make(chan struct{})
+	port := listen(t, func(c *net.TCPConn) {
+		<-read
+		n, _ := io.Copy(io.Discard, c)
+		io.WriteString(c, strconv.FormatInt(n, 10))
+	})
+	conn := dialTCP(t, base, strconv.Itoa(port))
+	const size = 32 << 20 // more than the sockets on the way hold
+	sent := make(chan error, 1)
+	stop := make(chan struct{})
+	var mu sync.Mutex // whole frames
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(10 * time.Millisecond):
+				mu.Lock()
+				ptywire.Write(conn, ptywire.Frame{Type: ptywire.TCPPong})
+				mu.Unlock()
+			}
+		}
+	}()
+	defer close(stop)
+	go func() {
+		data := make([]byte, ptywire.MaxData)
+		var err error
+		for n := 0; n < size && err == nil; n += len(data) {
+			mu.Lock()
+			err = ptywire.Write(conn, ptywire.Frame{Type: ptywire.TCPData, Data: data})
+			mu.Unlock()
+		}
+		if err == nil {
+			mu.Lock()
+			err = ptywire.Write(conn, ptywire.Frame{Type: ptywire.TCPEnd})
+			mu.Unlock()
+		}
+		sent <- err
+	}()
+	time.Sleep((tcpPingMiss + 5) * s.tcpPing)
+	close(read)
+	got := ""
+	for {
+		f, err := ptywire.Read(conn)
+		if err != nil {
+			t.Fatalf("after %q: %v", got, err)
+		}
+		if f.Type == ptywire.TCPData {
+			got += string(f.Data)
+		}
+		if f.Type == ptywire.TCPEnd {
+			break
+		}
+	}
+	if err := <-sent; err != nil || got != strconv.Itoa(size) {
+		t.Errorf("the port got %s bytes, %v", got, err)
 	}
 }

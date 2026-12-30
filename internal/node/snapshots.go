@@ -308,6 +308,10 @@ func (n *Node) CreateFromSnapshot(ctx context.Context, snap string, req proto.No
 	if err := n.startFrom(ctx, e, spec, n.cfg.Snapshots, m); err != nil {
 		return nil, err
 	}
+	if err := n.openIngress(e, req.Ingress); err != nil {
+		n.abandon(ctx, e)
+		return nil, err
+	}
 	if err := n.startRun(ctx, e, req.Run); err != nil {
 		n.abandon(ctx, e)
 		return nil, err

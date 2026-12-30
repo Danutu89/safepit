@@ -466,6 +466,8 @@ var fieldDocs = map[string]object{
 	"CreateSandboxRequest.snapshot":     about("Id or name of a snapshot to start from, instead of a template"),
 	"CreateSandboxRequest.queue_sec":    about("Wait so long for a free place when max_sandboxes or max_concurrent is reached, as a sandbox in the state queued. Left out: 429", "minimum", proto.MinQueueSec, "maximum", proto.MaxQueueSec),
 	"CreateSandboxRequest.run":          about("Start this command with the sandbox, as one operation: if it can't be started, there is no sandbox (422 run_failed). The sandbox doesn't sleep while it runs"),
+	"CreateSandboxRequest.ingress":      about("Give it a Unix socket on its node, for a reverse proxy there"),
+	"IngressRequest.port":               about("Where the socket leads", "minimum", 1, "maximum", 65535),
 	"RunRequest.cmd":                    about("The program and its arguments, without a shell. Either this or shell. It is in the history: no secrets here"),
 	"RunRequest.shell":                  about("Run with /bin/sh -c, instead of cmd"),
 	"RunRequest.cwd":                    about("Default: the working directory, or the home of user"),

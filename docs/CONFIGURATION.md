@@ -118,6 +118,10 @@ These flags apply to `sp server` (`--role=all` or `node`) and `sp join`:
 | `--ready-vms-memory` | `0` (`2048`) | MiB of host memory all the VMs of `--ready-vms` may take together |
 | `--egress-allow` | empty (deny all) | `sp server`: default comma-separated allowlist (`*` = all) |
 | `--egress-allow-private` | off | Allow sandboxes without `block_private` set to reach private IPs |
+| `--ingress-dir` | `<data-dir>/ingress` | Directory for the [ingress sockets](#ingress-sockets) of sandboxes |
+| `--ingress-group` | none | Group (name or number) that may connect to them |
+| `--ingress-mode` | `0660` with a group, else `0600` | Mode of the sockets, in octal; never for other users |
+| `--ingress-max-conns` | `0` (`1024`) | Open connections that each socket takes at most |
 | `--idle-timeout` | `5m` | Auto-pause idle sandboxes after this duration (`0` = never) |
 | `--hibernate-after` | `30m` | Snapshot paused sandboxes to disk after this duration (`0` = never) |
 | `--capacity` | `0` (unlimited) | Maximum sandboxes allowed on this node |
@@ -140,6 +144,38 @@ Good to know:
 - `--idle-timeout 0` does not override an API key's own `--idle-pause` limit.
 - Omit `--advertise-url` to use the default outbound tunnel mode. On `sp join`, the gateway URL is a positional argument or `SAFEPIT_GATEWAY_URL`.
 - Cross-node forks need a shared S3 snapshot store on both nodes and matching `runtime` and `cpu_template` (reported at registration and heartbeat).
+
+### Ingress sockets
+
+A sandbox made with `sp create --ingress 8080` ([API](API.md#ingress)) has a Unix socket on its node, for a reverse proxy on the same machine. By default only the user of the node (root) can connect. To let a proxy in, name its group and a directory that it can get to:
+
+```bash
+# in SAFEPIT_EXTRA_ARGS of /etc/safepit/server.env or node.env
+--ingress-dir=/run/safepit-ingress --ingress-group=www-data
+```
+
+```nginx
+upstream site {
+    server unix:/run/safepit-ingress/sb….sock;   # "ingress.socket" of the sandbox
+    keepalive 16;                                # much faster than a connection per request
+    keepalive_timeout 60s;                       # an open connection keeps the sandbox awake
+}
+server {
+    location / {
+        proxy_pass http://site;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+    }
+}
+```
+
+- **Why another directory.** The installers make the data directory `0700`, so no group can get to `<data-dir>/ingress`. The node warns when a directory above the sockets keeps the group out. Do not open the data directory for this: it holds keys and snapshots.
+- **The directory** is made at the start if it is missing, with mode `0750` and the group. One that exists has to belong to the node's user, have that group, and be closed to others; else the start stops with an error that says what to run. Nothing but the sockets belongs in it.
+- **Containers.** Mount the directory into the container of a proxy, not a single socket: a restart of the node makes a new socket at the same path.
+- **SELinux.** In enforcing mode the policy also has to let the proxy's domain connect to the socket. Safepit sets no labels, and this has not been tested.
+- The proxy decides who reaches the sandbox. `preview_auth` and API keys mean nothing here.
+- A new `--ingress-dir` moves the sockets of existing sandboxes at the next start. Their `ingress.socket` in `GET /v1/sandboxes/{id}` is right at once, in lists after that.
 
 ### Security, limits, HA, and TLS
 

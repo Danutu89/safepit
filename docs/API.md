@@ -228,6 +228,7 @@ Create request body (`proto.CreateSandboxRequest`). Every field is optional:
 | `egress` | Defaults to the API key's policy, then the server default (`--egress-allow`). With no default, **all outbound traffic is denied**. |
 | `queue_sec` | With as many sandboxes as allowed: wait up to this long, 60 to 86400, for a free place instead of `429`. The sandbox is then `queued` and starts by itself. See [waiting for a free place](ADMIN-API.md#waiting-for-a-free-place). |
 | `run` | A command that starts with the sandbox, for work that nobody waits for: `{"cmd" or "shell", "cwd", "user", "env", "stdin", "timeout_ms", "on_exit": {"delete_after_sec": 60}}`. See [a sandbox that runs one command](ADMIN-API.md#a-sandbox-that-runs-one-command). |
+| `ingress` | `{"port": 8080}`: a Unix socket on the node that leads to this port of the sandbox, for a reverse proxy there. See [ingress socket](#ingress). |
 | `agent_auth` | Coding agents that start signed in, such as `["claude=work", "codex"]`: with an [agent account](#agent-accounts), or else an [agent login](#agent-logins). |
 
 Disk quota notes: `disk_mib` is a limit (`Spec.DiskMiB`), not a reservation, so a node can overcommit disk. At Firecracker boot, the guest grows its root filesystem to match (`safepit.resize=1` on the kernel cmdline). On gVisor, the same quota limits writes. A node older than this field ignores it.
@@ -291,6 +292,16 @@ Disk quota notes: `disk_mib` is a limit (`Spec.DiskMiB`), not a reservation, so 
 - A wake that fails changes nothing: the next call wakes the sandbox as usual. A node older than the gateway ignores it.
 - On `/mcp/{id}`, opening a session also starts one, but only for a sandbox its node [paused for being idle](#mcp-mcp-and-mcpid).
 
+<a id="ingress"></a>Ingress socket:
+
+- `POST /v1/sandboxes` with `"ingress": {"port": 8080}` makes the node listen on `<data-dir>/ingress/<id>.sock`, or in its [`--ingress-dir`](CONFIGURATION.md#ingress-sockets). The sandbox then has `"ingress": {"port": 8080, "socket": "/…/<id>.sock"}`. The path is one on the machine of `node_id`; who may connect there is up to its operator.
+- The node passes bytes on to `127.0.0.1:{port}` in the sandbox as they are: kept connections, streams, WebSockets and a half-close work, and any other protocol over TCP. Nothing goes through the gateway, so it works while that is stopped.
+- The path stays the same through pause, hibernation, `rebuild`, resize and a restart of the node (unless its operator changes the directory), and is gone with the sandbox. A fork has no socket.
+- A connection is a call: it wakes a sandbox that was [paused for being idle](#pause), and **as long as it is open the sandbox is not idle**, also when nothing is sent. A proxy that keeps idle connections for ever keeps the sandbox awake for ever; give it a timeout.
+- The node closes a connection at once, without an answer, when nothing listens on the port, a client paused the sandbox, its owner is suspended, it is being rebuilt, or the socket has as many connections as `--ingress-max-conns` allows. A reverse proxy makes a `502` of that. A pause by a client, a suspension and a rebuild also end the connections that are open.
+- A client that closes its socket after it sent all leaves the port a minute to read that. Then the node ends the connection, so that the sandbox can sleep.
+- `400` is a bad port. `409` is a node that is too old (`node_too_old`), or one that can't open the socket; its log says why. In both cases there is no sandbox.
+
 Expiry, forks, and cleanup:
 
 - A fork inherits its parent's exact `expires_at` timestamp (not a fresh duration) and `preview_auth` setting.
@@ -324,6 +335,7 @@ Optional fields on `proto.Sandbox`:
 - `agent_auth`: lists the agents attached at create time with an [agent login](#agent-logins), if any.
 - `agent_accounts`: `[{"agent", "account"}]`, the [agent accounts](#agent-accounts) it uses now.
 - `run`: how the [command that it was made for](ADMIN-API.md#a-sandbox-that-runs-one-command) goes or went: `{state, pid, started_at, exited_at?, exit_code?, oom_killed?, timed_out?, error?, on_exit?}`. In lists too.
+- `ingress`: `{port, socket}`, its [socket on the node](#ingress). In lists too.
 - `size`: `{vcpus, memory_mib, disk_mib}`. In lists too, except for sandboxes from before it was kept there.
 - `usage`: `{active_ms, egress_bytes_in, egress_bytes_out, as_of}`, how long it [ran](ADMIN-API.md#usage) since it was made and its traffic, as of the last heartbeat that counted it. Only in `GET` of one, and not there if its node is too old to count.
 - `key_id`, `parent_id` and `snapshot`: the API key that made it, the sandbox that it is a fork of and the id of the snapshot that it started from. Only for keys without a policy.
@@ -932,7 +944,7 @@ Registration and heartbeat rules:
 | `GET` | `/internal/v1/info` | `{"id", "runtime", "capacity", "sandboxes", "version", "ready_vms?"}`; `ready_vms` only with `--ready-vms`: `{limit, vms, memory_bytes, max_memory_bytes, served, missed, sizes}` |
 | `GET` | `/internal/v1/held` | `{"sandbox_ids": [...], "ended?": {"<id>": "<reason>"}, "states?": {"<id>": "<state>"}}` |
 | `GET` | `/internal/v1/sandboxes` | `[NodeSandbox]` |
-| `POST` | `/internal/v1/sandboxes` | `proto.NodeCreateRequest {id, template, env, vcpus, memory_mib, disk_mib, egress, auth?, idle_pause_sec?, idle_delete_sec?, run?}` → `proto.NodeSandbox {id, state, runtime, last_active, agent_auth?, run?}`; `422 run_failed` when the command can't start |
+| `POST` | `/internal/v1/sandboxes` | `proto.NodeCreateRequest {id, template, env, vcpus, memory_mib, disk_mib, egress, auth?, idle_pause_sec?, idle_delete_sec?, run?, ingress?}` → `proto.NodeSandbox {id, state, runtime, last_active, agent_auth?, run?, ingress?}`; `422 run_failed` when the command can't start |
 | `GET` | `/internal/v1/sandboxes/{id}` | `NodeSandbox` including `egress_bytes_in?` (upstream→guest) and `egress_bytes_out?` (guest→upstream) when non-zero |
 | `DELETE` | `/internal/v1/sandboxes/{id}` | `204` (deletes snapshots too; gateway records `usage_events` row `kind: "egress_bytes"`, `quantity: in+out` when non-zero) |
 | `POST` | `/internal/v1/sandboxes/{id}/expire-idle` | `{"idle_sec"}` → `204` if paused/hibernated and idle that long by node clock; `409` otherwise |

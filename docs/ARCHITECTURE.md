@@ -407,6 +407,20 @@ The end goes to the gateway as the event `sandbox.exited`, which is on the node'
 
 `stdin` is only ever in memory: in the request, in the node's call to the guest, and in the pipe. The time limit of the command goes to the guest in a header, which it repeats in its answer; without that the node stops the process and refuses the run, because an older guest agent would ignore the limit.
 
+### Ingress sockets
+
+A sandbox made with `ingress` has a Unix socket on its node (`internal/node/ingress.go`), and no byte that goes through it sees the gateway, whose record only has the path.
+
+```text
+reverse proxy ─► <ingress-dir>/<name>.sock ─► node ─► guest-agent (POST /v1/tcp/{port}) ─► 127.0.0.1:{port}
+```
+
+- **Raw bytes.** The node uses the [TCP tunnel](API.md#tcp-tunnel) of the guest agent, one per connection, so it needs no new agent and parses nothing. Each direction ends on its own. The node sends its pongs by the clock instead of answering pings: a ping waits behind data that a slow client has not taken yet. For the same reason the agent does not count the time in which the port takes no data against its client.
+- **A call like any other.** A connection takes the way of a proxied request (`acquireCall`): it wakes the sandbox, holds off a pause until it is connected, and counts as open until it ends. On Linux the node tells a client that closed its socket from one that only ended its side, and ends the first after a minute: what the client sent may still be on its way to a port that reads slowly, which the node can't see.
+- **Who gets in.** The directory is `0700`, or `0750` with a group, before a socket is in it, so the moment between `bind` and `chmod` is open to nobody. The node refuses modes with rights for others, and a directory that others can enter.
+- **Restarts.** `<data-dir>/ingress-routes/<name>.json` has the path, the sandbox and the port. It is written before the socket is made. The next process opens the same paths for the sandboxes that it took back, before it registers with the gateway, and removes the sockets of the others. It is a file of its own for the same reason as that of [`run`](#a-sandbox-that-runs-one-command).
+- **Name and target.** A route has a name, which is the path, and a target: a sandbox and a port. Today the name is the id of the sandbox that it leads to. They are kept apart so that a socket can be made to lead to another sandbox: new connections read the target once, and open ones stay where they are.
+
 ### Creates that wait for a place
 
 A create with `queue_sec` that finds no place becomes a row of `sandbox_queue` (`internal/store/queue.go`), not of `sandboxes`. So nothing that counts, reaps, suspends or lists sandboxes needs to know of it. The row has the request as it came, encrypted like the secrets, because it is made again from that: every check of a create runs when it starts, with the key and the owner as they are then.
@@ -719,7 +733,7 @@ type SnapshotStore interface {
 
 ### SQL store (SQLite and Postgres)
 
-`internal/store/sql.go` shares one `database/sql` layer across two drivers: `modernc.org/sqlite` (pure Go, keeps `CGO_ENABLED=0`) and `github.com/jackc/pgx/v5/stdlib`. Fourteen embedded migrations tracked in `schema_migrations` run in a transaction on open. They start from `store.PostgresSchema` (`schema.sql`) and add `nodes.snapshots_shared`, `sandboxes.expires_at`, `sandboxes.preview_auth`, HA coordination, tokens, policies, secrets, `state_reason`, and `agent_auth`.
+`internal/store/sql.go` shares one `database/sql` layer across two drivers: `modernc.org/sqlite` (pure Go, keeps `CGO_ENABLED=0`) and `github.com/jackc/pgx/v5/stdlib`. Embedded migrations tracked in `schema_migrations` run in a transaction on open. They start from `store.PostgresSchema` (`schema.sql`) and add `nodes.snapshots_shared`, `sandboxes.expires_at`, `sandboxes.preview_auth`, HA coordination, tokens, policies, secrets, `state_reason`, and `agent_auth`.
 
 SQLite runs with WAL, `busy_timeout`, foreign keys on, and a single writer connection (`SetMaxOpenConns(1)`). Startup tightens permissions on the database and its `-wal`/`-shm` files to mode `0600`.
 
