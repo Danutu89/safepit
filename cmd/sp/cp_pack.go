@@ -130,6 +130,7 @@ func (t *treeUpload) put(f upFile) error {
 // putPack sends files as one tar and returns those that have to go alone.
 func (t *treeUpload) putPack(files []upFile) (left []upFile, err error) {
 	var buf bytes.Buffer
+	buf.Grow(cpPackBytes + 1<<10)
 	tw, n := tar.NewWriter(&buf), 0
 	for _, f := range files {
 		data, err := os.ReadFile(f.local)
