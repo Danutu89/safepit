@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -77,7 +78,11 @@ const (
 	// for one. They have places of their own: one that never boots holds up no
 	// other sandbox.
 	restartParallel = 8
-	// lastSyncTimeout is for the guest's last writes when the node stops.
+	// retryParallel is for those that failed the last time: however many they
+	// are, they hold up no healthy one.
+	retryParallel = 4
+	// lastSyncTimeout is for the guest's last writes before a pause, or when the
+	// node stops: then for all guests together.
 	lastSyncTimeout = 5 * time.Second
 )
 
@@ -108,7 +113,13 @@ type service struct {
 	// unsaved: the record is out of date, and is written again after retry.
 	unsaved bool
 	retry   time.Time
+	// trying: a boot is under way. In a record it says that the node, or the
+	// machine, went down with it.
+	trying bool
 }
+
+// errStartStopped ends a boot for a pause or a delete.
+const errStartStopped = publicError("the start of the sandbox was stopped by a pause or a delete")
 
 // serviceRecord is what starting a service again needs besides its disk. Like the
 // record that it has in it, it is read strictly.
@@ -121,6 +132,7 @@ type serviceRecord struct {
 	Failures      int       `json:"failures,omitempty"`
 	// Waiting: it was down already, for Reason.
 	Waiting bool `json:"waiting,omitempty"`
+	Trying  bool `json:"trying,omitempty"` // see service.trying
 }
 
 // bootID tells one run of the machine from the next, "" where it can't. A
@@ -138,6 +150,12 @@ func (s *hibernateStore) servicesDir() string {
 
 func (s *hibernateStore) servicePath(id string) string {
 	return filepath.Join(s.servicesDir(), id+recordSuffix)
+}
+
+// isService reports whether there is a restart record, whatever is in it.
+func (s *hibernateStore) isService(id string) bool {
+	_, err := os.Stat(s.servicePath(id))
+	return err == nil
 }
 
 // listServices lists the records, and removes half-written ones.
@@ -288,9 +306,11 @@ func checkRestartPolicy(p string) error {
 // e.op, as for the rest here.
 func (e *entry) noVM() error {
 	switch {
+	case e.service == nil:
+		return nil
 	case e.state.get() == proto.StateRestarting:
 		return &restartingError{e.service.reason}
-	case e.service != nil && e.service.down:
+	case e.service.down:
 		return errDown
 	}
 	return nil
@@ -400,7 +420,7 @@ func (n *Node) writeService(e *entry, policy *proto.EgressPolicy, spec runtime.S
 			PausedBy: e.recordedPause(), Leases: e.leases.until, IdleLimits: e.idle, Auth: e.auth,
 		},
 		Boot: bootID(), Restarts: s.restarts, Reason: s.reason, RestartedAt: s.at, Failures: s.failures,
-		Waiting: e.state.get() == proto.StateRestarting,
+		Waiting: e.state.get() == proto.StateRestarting, Trying: s.trying,
 	})
 }
 
@@ -517,24 +537,27 @@ func (e *entry) parkService() bool {
 // startRestart starts e again beside the rest of the reaper's work, if its time
 // has come and there is a place for it.
 func (n *Node) startRestart(ctx context.Context, wg *sync.WaitGroup, e *entry) {
-	select {
-	case n.restarting <- struct{}{}:
-	default:
-		return // a later tick
-	}
 	if !e.op.TryLock() {
-		<-n.restarting
 		return
 	}
-	if e.state.get() != proto.StateRestarting || time.Now().Before(e.service.next) || n.isClosing() {
+	if e.state.get() != proto.StateRestarting || e.service == nil || time.Now().Before(e.service.next) || n.isClosing() {
 		e.op.Unlock()
-		<-n.restarting
 		return
+	}
+	places := n.restarting
+	if e.service.failures > 0 {
+		places = n.retrying
+	}
+	select {
+	case places <- struct{}{}:
+	default:
+		e.op.Unlock()
+		return // a later tick
 	}
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		defer func() { <-n.restarting }()
+		defer func() { <-places }()
 		defer e.op.Unlock()
 		_ = n.startAgain(ctx, e) // it told, and says when it tries again
 	}()
@@ -547,13 +570,21 @@ func (n *Node) startAgain(ctx context.Context, e *entry) error {
 	s.restarts++
 	s.at = time.Now()
 	why := s.reason
+	sctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	e.stopStart.Store(&stop)
+	defer e.stopStart.Store(nil)
+	s.trying = true
 	n.keepService(e) // before: also a try that takes the node down counts
-	tctx, cancel := context.WithTimeout(ctx, restartTimeout)
+	tctx, cancel := context.WithTimeout(sctx, restartTimeout)
 	defer cancel()
-	if err := n.bootAgain(tctx, e); err != nil {
-		if ctx.Err() != nil {
+	err := n.bootAgain(tctx, e)
+	s.trying = false
+	if err != nil {
+		if sctx.Err() != nil {
 			s.restarts--
-			return ctx.Err()
+			n.keepService(e)
+			return context.Cause(sctx)
 		}
 		n.log.Error("sandbox did not start again", "sandbox", e.id, "err", err)
 		n.serviceDown(ctx, e, "it did not start again: "+publicReason(err))
@@ -567,6 +598,58 @@ func (n *Node) startAgain(ctx context.Context, e *entry) error {
 	n.tell(ctx, e, proto.EventSandboxRestarted, why)
 	n.log.Info("sandbox started again on its disk", "sandbox", e.id, "reason", why, "restarts", s.restarts)
 	return nil
+}
+
+// stopRestart ends a boot that is under way, for who can't wait for it: a pause
+// or a delete. The sandbox is then as it was before.
+func (e *entry) stopRestart() {
+	if stop := e.stopStart.Load(); stop != nil {
+		(*stop)(errStartStopped)
+	}
+}
+
+func (n *Node) stopRestartOf(id string) {
+	if e, ok := n.get(id); ok {
+		e.stopRestart()
+	}
+}
+
+// syncForPause has a service write to its disk before a pause: the machine may
+// restart before it runs again, and then the disk is all there is.
+func (n *Node) syncForPause(ctx context.Context, e *entry) {
+	if e.service == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, lastSyncTimeout)
+	defer cancel()
+	if err := syncGuestDisk(ctx, e); err != nil {
+		n.log.Warn("the last writes of a sandbox may be lost if its server restarts", "sandbox", e.id, "err", err)
+	}
+}
+
+// syncServices is that for all services when the node stops, also for those
+// whose VM goes on: the machine may be about to restart.
+func (n *Node) syncServices() {
+	ctx, cancel := context.WithTimeout(context.Background(), lastSyncTimeout)
+	defer cancel()
+	n.mu.Lock()
+	es := slices.Collect(maps.Values(n.sbx))
+	n.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, e := range es {
+		// Without its lock, as any call: an operation on it may take longer.
+		if e.shownRestart.Load() == nil || e.state.get() != proto.StateRunning {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := syncGuestDisk(ctx, e); err != nil {
+				n.log.Warn("the last writes of a sandbox may be lost if its server restarts", "sandbox", e.id, "err", err)
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 func (n *Node) bootAgain(ctx context.Context, e *entry) (err error) {
@@ -626,6 +709,10 @@ func (n *Node) bootAgain(ctx context.Context, e *entry) (err error) {
 // tendService is the reaper's part for a service that is not down.
 func (n *Node) tendService(ctx context.Context, e *entry, now time.Time) {
 	s := e.service
+	if s.failures > 0 && e.state.get() == proto.StateRunning && now.Sub(s.since) >= stableAfter {
+		s.failures = 0 // also in the record: a restart of the machine finds it healthy
+		n.keepService(e)
+	}
 	if s.unsaved && !now.Before(s.retry) {
 		n.keepService(e)
 	}
@@ -641,14 +728,12 @@ func (n *Node) tendService(ctx context.Context, e *entry, now time.Time) {
 }
 
 // leaveService ends the VM of a service that can't outlive this process, for the
-// next one to boot it again. Nothing here may delete the disk.
+// next one to boot it again. syncServices was before. Nothing here may delete the
+// disk.
 func (n *Node) leaveService(e *entry) error {
-	ctx, cancel := context.WithTimeout(context.Background(), lastSyncTimeout)
-	defer cancel()
 	if e.state.get() == proto.StateRunning {
-		err := errors.Join(syncGuestDisk(ctx, e), n.pullAuth(ctx, e, false))
-		if err != nil {
-			n.log.Warn("the last writes of a sandbox may be lost", "sandbox", e.id, "err", err)
+		if err := n.pullAuth(context.Background(), e, false); err != nil {
+			n.log.Warn("agent session not read before the end of a sandbox", "sandbox", e.id, "err", err)
 		}
 	}
 	err := n.saveService(e)
@@ -686,7 +771,7 @@ func (n *Node) loadServices() {
 		if e, here := n.get(id); here {
 			// Its VM or its snapshot has all the rest. That there is a record says
 			// that it is a service, whatever is in it.
-			e.service = &service{held: e.state.get() != proto.StateHibernated && rb != nil && rb.HasDisk(e.vm())}
+			e.service = &service{since: time.Now(), held: e.state.get() != proto.StateHibernated && rb != nil && rb.HasDisk(e.vm())}
 			if err == nil {
 				e.service.restarts, e.service.reason, e.service.at, e.service.failures = r.Restarts, r.Reason, r.RestartedAt, r.Failures
 			}
@@ -727,6 +812,10 @@ func (n *Node) loadService(id string, r *serviceRecord, boot string) error {
 	e.authOut = len(e.auth) > 0
 	e.takePause(r.PausedBy)
 	s := &service{restarts: r.Restarts, reason: r.Reason, at: r.RestartedAt, failures: r.Failures, held: true}
+	if r.Trying { // the node or the machine went down with that boot
+		s.failures++
+	}
+	s.next = time.Now().Add(restartDelay(s.failures))
 	e.service = s
 	paused := e.pausedBy == proto.PausedByUser || !e.suspendedAt.IsZero()
 	if !r.Waiting && !(paused && r.Boot == boot && r.Reason != "") {
@@ -777,7 +866,7 @@ func (n *Node) entryOf(id string, r *runningRecord) (*entry, error) {
 // notAdopted says in the log what becomes of a sandbox whose VM is not taken
 // back.
 func (n *Node) notAdopted(id, msg string, err error) {
-	if _, serr := os.Stat(n.records.servicePath(id)); serr == nil {
+	if n.records.isService(id) {
 		n.log.Warn("sandbox has to start again: "+msg, "sandbox", id, "err", err)
 		return
 	}

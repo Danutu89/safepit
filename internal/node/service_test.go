@@ -1,17 +1,21 @@
 package node
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -71,6 +75,40 @@ type serviceRuntime struct {
 	rebootErr error
 	reboots   []runtime.Spec
 	noKeep    bool // as without the jailer
+	listenErr error
+	onReboot  func(ctx context.Context, id string) error
+
+	mu    sync.Mutex
+	syncs int // how often a guest was told to write to its disk
+}
+
+func (r *serviceRuntime) EgressListen(id string) (net.Listener, error) {
+	if r.listenErr != nil {
+		return nil, r.listenErr
+	}
+	return r.keptRuntime.EgressListen(id)
+}
+
+// countSyncs is for bindRuntime.wrap.
+func (r *serviceRuntime) countSyncs(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		if q.URL.Path == "/v1/exec" {
+			b, _ := io.ReadAll(q.Body)
+			if strings.Contains(string(b), `"cmd":["sync"]`) {
+				r.mu.Lock()
+				r.syncs++
+				r.mu.Unlock()
+			}
+			q.Body = io.NopCloser(bytes.NewReader(b))
+		}
+		h.ServeHTTP(w, q)
+	})
+}
+
+func (r *serviceRuntime) synced() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.syncs
 }
 
 func (r *serviceRuntime) HasDisk(id string) bool { return r.sm.held[id] }
@@ -105,7 +143,14 @@ func (r *serviceRuntime) Halt(ctx context.Context, id string) error {
 }
 
 func (r *serviceRuntime) Reboot(ctx context.Context, spec runtime.Spec) (*runtime.Instance, error) {
+	r.mu.Lock()
 	r.reboots = append(r.reboots, spec)
+	r.mu.Unlock()
+	if r.onReboot != nil {
+		if err := r.onReboot(ctx, spec.ID); err != nil {
+			return nil, err
+		}
+	}
 	if r.rebootErr != nil {
 		return nil, r.rebootErr
 	}
@@ -346,6 +391,9 @@ func TestPowerCutAtEachStep(t *testing.T) {
 				t.Run(fmt.Sprintf("%d %s", i, c.step), func(t *testing.T) {
 					c.m.isHere(t)
 					n := startServices(t, c.d, c.m)
+					if s, err := n.Get("sb1"); err == nil && s.State == proto.StateRestarting {
+						n.due(t, "sb1") // one that had ended before waits
+					}
 					n.reap(t.Context())
 					if len(heldIDs(t, n.Node)) == 0 {
 						if !op.gone || name == "create" && c.step == "done" {
@@ -618,5 +666,178 @@ func TestNodeWithoutHeldDisksRefusesThePolicy(t *testing.T) {
 	}
 	if n.Count() != 1 {
 		t.Error("a refused create left a sandbox")
+	}
+}
+
+// A socket that can't be opened at the start of the node must not cost a service
+// its disk.
+func TestProxyThatFailsAtTheStartKeepsTheDisk(t *testing.T) {
+	d, m := newHostDisk(t), newServiceMachine(t)
+	first := startServices(t, d, m)
+	first.makeService(t, "sb1")
+	runIn(t, first.entry(t, "sb1"), "echo kept > note")
+	n := startServices(t, first.kill(t), m, func(r *serviceRuntime) { r.listenErr = errors.New("too many open files") })
+	if !m.held["sb1"] {
+		t.Fatal("its disk is gone")
+	}
+	n.srt.listenErr = nil
+	n.reap(t.Context())
+	n.is(t, "sb1", proto.StateRunning)
+	if got := runIn(t, n.entry(t, "sb1"), "cat note"); got != "kept\n" {
+		t.Errorf("its files: %q", got)
+	}
+}
+
+// Without its memory, what a service had not written to its disk is lost.
+func TestServiceSyncsBeforeItStops(t *testing.T) {
+	for name, stop := range map[string]func(n serviceNode) error{
+		"pause":   func(n serviceNode) error { return must(n.Pause(context.Background(), "sb1")) },
+		"suspend": func(n serviceNode) error { return must(n.Suspend(context.Background(), "sb1")) },
+		"close":   func(n serviceNode) error { return n.Close() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := startServices(t, newHostDisk(t), newServiceMachine(t), func(r *serviceRuntime) { r.bindRuntime.wrap = r.countSyncs })
+			n.makeService(t, "sb1")
+			if err := stop(n); err != nil {
+				t.Fatal(err)
+			}
+			if n.srt.synced() != 1 {
+				t.Errorf("the guest wrote to its disk %d times", n.srt.synced())
+			}
+		})
+	}
+}
+
+// However many services never boot, healthy ones find a place.
+func TestBrokenServicesHoldUpNoHealthyOne(t *testing.T) {
+	n := startServices(t, newHostDisk(t), newServiceMachine(t))
+	for i := range 12 {
+		id := fmt.Sprintf("bad%d", i)
+		n.makeService(t, id)
+		n.rt.end(id, "it stopped by itself")
+	}
+	n.makeService(t, "good")
+	n.reap(t.Context())
+	for i := range 12 {
+		n.due(t, fmt.Sprintf("bad%d", i))
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	n.srt.onReboot = func(ctx context.Context, id string) error {
+		if id == "good" {
+			return nil
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer cancel()
+	n.startReap(ctx, &wg)
+	e := n.entry(t, "good") // as after a restart of the machine
+	e.op.Lock()
+	e.state.set(proto.StateRestarting)
+	e.op.Unlock()
+	for end := time.Now().Add(5 * time.Second); e.state.get() != proto.StateRunning; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the healthy one waits for the broken ones")
+		}
+		n.startReap(ctx, &wg)
+	}
+}
+
+// A boot that takes the machine down is a failure too, though nobody saw it.
+func TestBootThatTakesTheMachineDownCounts(t *testing.T) {
+	d, m := newHostDisk(t), newServiceMachine(t)
+	n := startServices(t, d, m)
+	n.makeService(t, "sb1")
+	n.rt.end("sb1", "it stopped by itself")
+	n.reap(t.Context())
+	for want := 2; want < 5; want++ {
+		var next hostDisk
+		var m2 *serviceMachine
+		n.srt.onReboot = func(context.Context, string) error {
+			next, m2 = n.disk.crashed(t), n.srt.sm.afterPowerCut(t)
+			return errors.New("the machine is gone")
+		}
+		n.due(t, "sb1")
+		n.reap(t.Context())
+		m2.isHere(t)
+		n = startServices(t, next, m2)
+		s := n.entry(t, "sb1").service
+		if wait := time.Until(s.next); s.failures != want || wait < restartDelay(want)-time.Second {
+			t.Fatalf("%d failures, waits %s; want %d", s.failures, wait, want)
+		}
+	}
+}
+
+// Who pauses or deletes a sandbox doesn't wait for its boot.
+func TestPauseAndDeleteStopABoot(t *testing.T) {
+	for name, c := range map[string]struct {
+		do    func(n serviceNode) error
+		state string
+	}{
+		"pause":   {func(n serviceNode) error { return must(n.Pause(context.Background(), "sb1")) }, proto.StatePaused},
+		"suspend": {func(n serviceNode) error { return must(n.Suspend(context.Background(), "sb1")) }, proto.StatePaused},
+		"delete":  {func(n serviceNode) error { return n.Destroy(context.Background(), "sb1") }, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := startServices(t, newHostDisk(t), newServiceMachine(t))
+			n.makeService(t, "sb1")
+			n.rt.end("sb1", "it stopped by itself")
+			n.reap(t.Context())
+			n.due(t, "sb1")
+			booting := make(chan struct{})
+			n.srt.onReboot = func(ctx context.Context, _ string) error {
+				close(booting)
+				select {
+				case <-ctx.Done():
+				case <-time.After(3 * time.Second):
+				}
+				return errors.New("it does not answer")
+			}
+			var wg sync.WaitGroup
+			defer wg.Wait()
+			n.startReap(t.Context(), &wg)
+			<-booting
+			start := time.Now()
+			if err := c.do(n); err != nil {
+				t.Fatal(err)
+			}
+			if took := time.Since(start); took > 2*time.Second {
+				t.Errorf("it waited %s for the boot", took)
+			}
+			if c.state == "" {
+				if n.Count() != 0 {
+					t.Error("it is still there")
+				}
+				return
+			}
+			if s := n.is(t, "sb1", c.state); *s.Restarts != 0 {
+				t.Errorf("a stopped start counts: %d", *s.Restarts)
+			}
+		})
+	}
+}
+
+// A delete that fails half way is tried again, and nothing starts the sandbox.
+func TestDeleteOfAServiceThatIsDownIsTriedAgain(t *testing.T) {
+	n := startServices(t, newHostDisk(t), newServiceMachine(t))
+	n.makeService(t, "sb1")
+	n.rt.end("sb1", "it stopped by itself")
+	n.reap(t.Context())
+	inTheWay := n.records.runningPath("sb1")
+	if err := os.MkdirAll(filepath.Join(inTheWay, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.Destroy(t.Context(), "sb1"); err == nil {
+		t.Fatal("the delete did not fail")
+	}
+	n.reap(t.Context())
+	if err := os.RemoveAll(inTheWay); err != nil {
+		t.Fatal(err)
+	}
+	n.reap(t.Context())
+	if n.Count() != 0 || len(n.srt.reboots) != 0 {
+		t.Errorf("%d sandboxes, %d boots", n.Count(), len(n.srt.reboots))
 	}
 }

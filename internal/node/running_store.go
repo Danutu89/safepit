@@ -369,6 +369,10 @@ func (n *Node) adoptOne(ctx context.Context, k runtime.Keeper, id string, r *run
 	if err := n.startProxy(e); err != nil {
 		dctx, cancel := detach(ctx)
 		defer cancel()
+		if rb, ok := n.cfg.Runtime.(runtime.Rebooter); ok && n.records.isService(id) {
+			// Its disk is not this failure's to delete: loadServices starts it again.
+			return errors.Join(fmt.Errorf("egress proxy: %w", err), rb.Halt(dctx, e.vm()))
+		}
 		if derr := n.cfg.Runtime.Destroy(dctx, e.vm()); derr != nil {
 			err = errors.Join(err, derr)
 		}

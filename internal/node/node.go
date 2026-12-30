@@ -142,6 +142,7 @@ type Node struct {
 	reaping  chan struct{} // a place for each sandbox the reaper works on
 	// restarting has a place for each service that boots again, see service.go.
 	restarting chan struct{}
+	retrying   chan struct{} // likewise for those that failed the last time
 	trimming   chan struct{} // a place for each trim that startTrim started
 }
 
@@ -173,6 +174,7 @@ type entry struct {
 	silence       silence
 	service       *service // see service.go; nil without the policy; under op
 	shownRestart  atomic.Pointer[proto.RestartStatus]
+	stopStart     atomic.Pointer[context.CancelCauseFunc] // while startAgain boots it
 
 	// manifest is the snapshot of a hibernated sandbox, or of a paused one
 	// whose hibernation only has the runtime's Destroy left to do.
@@ -251,6 +253,7 @@ func New(cfg Config) *Node {
 		reaping:    make(chan struct{}, reapParallel),
 		trimming:   make(chan struct{}, trimParallel),
 		restarting: make(chan struct{}, restartParallel),
+		retrying:   make(chan struct{}, retryParallel),
 		stopScript: stopScript,
 		forks:      cfg.Snapshots, importing: make(chan struct{}, 1),
 	}
@@ -1018,6 +1021,7 @@ func (n *Node) clearLeftover(ctx context.Context, e *entry) error {
 // Pause pauses a running sandbox until a client resumes it: no call wakes it,
 // also when the reaper had paused or hibernated it before.
 func (n *Node) Pause(ctx context.Context, id string) (*proto.NodeSandbox, error) {
+	n.stopRestartOf(id)
 	e, err := n.lock(id)
 	if err != nil {
 		return nil, err
@@ -1043,6 +1047,7 @@ func (n *Node) pauseLocked(ctx context.Context, e *entry) error {
 	}
 	ctx, cancel := detach(ctx)
 	defer cancel()
+	n.syncForPause(ctx, e)
 	if err := n.pullAuth(ctx, e, n.hibernates()); err != nil {
 		if n.hibernates() {
 			n.putBack(ctx, e)
@@ -1404,6 +1409,7 @@ func (n *Node) Destroy(ctx context.Context, id string) error {
 		if err := e.stopRebuild(ctx); err != nil {
 			return err
 		}
+		e.stopRestart()
 	}
 	e, err := n.lockAny(id)
 	if errors.Is(err, runtime.ErrNotFound) && n.gone(id) != nil {
@@ -1454,8 +1460,12 @@ func (n *Node) destroyLocked(ctx context.Context, e *entry) error {
 	ctx, cancel := detach(ctx)
 	defer cancel()
 	// First, or the next start would bring the sandbox back.
+	noVM := e.noVM() != nil
 	if err := n.dropService(e); err != nil {
 		return err
+	}
+	if noVM { // whatever fails from here on, only this is tried again
+		n.stuck(e)
 	}
 	if _, err := n.aboutToRun(e); err != nil {
 		return err
@@ -1490,6 +1500,7 @@ func (n *Node) destroyLocked(ctx context.Context, e *entry) error {
 // Close destroys every sandbox, except those that the next process can resume
 // or adopt (see Config.StateDir).
 func (n *Node) Close() error {
+	n.syncServices()
 	n.mu.Lock()
 	n.closing = true
 	es := make([]*entry, 0, len(n.sbx))

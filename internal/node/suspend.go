@@ -47,6 +47,7 @@ func (e *entry) takePause(recorded string) {
 // Suspend pauses a sandbox so that nothing starts it but Unsuspend: no call, no
 // client's resume, no copy. It keeps who had paused it before.
 func (n *Node) Suspend(ctx context.Context, id string) (*proto.NodeSandbox, error) {
+	n.stopRestartOf(id)
 	e, err := n.lock(id)
 	if err != nil {
 		return nil, err
