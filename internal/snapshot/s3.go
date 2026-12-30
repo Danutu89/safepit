@@ -228,7 +228,7 @@ func (s *S3) sendChunks(ctx context.Context, method string, u *url.URL, body chu
 	}
 	wait := s.retryWait
 	for attempt := 1; ; attempt++ {
-		resp, err := s.sendOnce(ctx, method, u, body, headers)
+		resp, err := s.sendChunksOnce(ctx, method, u, body, headers)
 		if attempt == sendAttempts || !worthRetrying(ctx, resp, err) {
 			return resp, err
 		}
@@ -257,7 +257,12 @@ func worthRetrying(ctx context.Context, resp *http.Response, err error) bool {
 	return false
 }
 
-func (s *S3) sendOnce(ctx context.Context, method string, u *url.URL, body chunks, headers map[string]string) (*http.Response, error) {
+// sendOnce is send without another try.
+func (s *S3) sendOnce(ctx context.Context, method string, u *url.URL, body []byte, headers map[string]string) (*http.Response, error) {
+	return s.sendChunksOnce(ctx, method, u, chunks{body}, headers)
+}
+
+func (s *S3) sendChunksOnce(ctx context.Context, method string, u *url.URL, body chunks, headers map[string]string) (*http.Response, error) {
 	ctx, watch := newStallWatch(ctx, s.stall)
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), nil)
 	if err != nil {
