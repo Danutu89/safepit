@@ -12,7 +12,7 @@ func (s *SQL) ReplaceNodeRoutes(ctx context.Context, replicaID string, routes ma
 			return err
 		}
 		for nodeID, conns := range routes {
-			if conns <= 0 {
+			if conns < 0 {
 				continue
 			}
 			if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO node_routes (node_id, replica_id, conns, updated_at)
@@ -30,11 +30,11 @@ func (s *SQL) DeleteNodeRoutes(ctx context.Context, replicaID string) error {
 }
 
 func (s *SQL) ListNodeRoutes(ctx context.Context, nodeID, excludeReplicaID string, liveAfter, routeAfter time.Time) ([]Replica, error) {
-	rows, err := s.query(ctx, `SELECT rp.id, rp.internal_addr, rp.started_at, rp.heartbeat_at
+	rows, err := s.query(ctx, `SELECT rp.id, rp.internal_addr, rp.started_at, rp.heartbeat_at, CASE WHEN nr.conns > 0 THEN 0 ELSE 1 END AS busy
 		FROM node_routes nr JOIN replicas rp ON rp.id = nr.replica_id
-		WHERE nr.node_id = ? AND nr.replica_id <> ? AND nr.conns > 0
+		WHERE nr.node_id = ? AND nr.replica_id <> ?
 		  AND nr.updated_at >= ? AND rp.heartbeat_at >= ?
-		ORDER BY rp.id`,
+		ORDER BY busy, rp.id`,
 		nodeID, excludeReplicaID, s.timeArg(routeAfter), s.timeArg(liveAfter))
 	if err != nil {
 		return nil, err
@@ -44,9 +44,11 @@ func (s *SQL) ListNodeRoutes(ctx context.Context, nodeID, excludeReplicaID strin
 	for rows.Next() {
 		var r Replica
 		var started, hb any
-		if err := rows.Scan(&r.ID, &r.InternalAddr, &started, &hb); err != nil {
+		var busy int
+		if err := rows.Scan(&r.ID, &r.InternalAddr, &started, &hb, &busy); err != nil {
 			return nil, err
 		}
+		r.Busy = busy != 0
 		r.StartedAt = scanTime(started)
 		r.HeartbeatAt = scanTime(hb)
 		out = append(out, r)

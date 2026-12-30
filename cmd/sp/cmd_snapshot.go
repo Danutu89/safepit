@@ -264,7 +264,7 @@ func waitImport(ctx context.Context, c *client.Client, sn proto.Snapshot) (proto
 			return sn, fmt.Errorf("the import failed: %s", sanitizeCell(sn.Error))
 		}
 		time.Sleep(importPoll)
-		next, err := c.GetSnapshot(ctx, sn.ID)
+		next, err := soon(ctx, func(ctx context.Context) (proto.Snapshot, error) { return c.GetSnapshot(ctx, sn.ID) })
 		if err == nil {
 			sn, misses = next, 0
 			continue

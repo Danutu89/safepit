@@ -143,17 +143,17 @@ func (s *Server) ownerLoop() {
 	for {
 		kicked := false
 		select {
-		case <-s.baseCtx.Done():
+		case <-s.loopCtx.Done():
 			return
 		case <-t.C:
 		case <-s.ownerKick:
 			kicked = true
 		}
 		if s.conns.any() {
-			ctx, cancel := context.WithTimeout(s.baseCtx, s.cfg.OwnerCheck+5*time.Second)
+			ctx, cancel := context.WithTimeout(s.loopCtx, s.cfg.OwnerCheck+5*time.Second)
 			owners, err := s.cfg.Store.SuspendedOwners(ctx)
 			cancel()
-			if err != nil && s.baseCtx.Err() == nil {
+			if err != nil && s.loopCtx.Err() == nil {
 				s.log.Warn("suspended owners can't be listed", "err", err)
 			}
 			for _, o := range owners {
@@ -161,11 +161,11 @@ func (s *Server) ownerLoop() {
 			}
 		}
 		if kicked || !s.ha || s.leader.Load() {
-			s.settle(s.baseCtx)
-			s.rollOut(s.baseCtx)
+			s.settle(s.loopCtx)
+			s.rollOut(s.loopCtx)
 			if time.Since(matched) >= matchEvery {
 				matched = time.Now()
-				s.matchLoop(s.baseCtx)
+				s.matchLoop(s.loopCtx)
 			}
 		}
 	}

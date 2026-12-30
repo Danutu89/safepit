@@ -50,6 +50,13 @@ const HeaderReason = "X-Safepit-Egress-Reason"
 // ErrDenied is returned by Check for a destination outside the policy.
 var ErrDenied = errors.New("egress: destination not allowed")
 
+// idlePerHost is how many connections to one server stay open for the next
+// requests of a sandbox. The default of net/http is 2, and what runs in
+// parallel in a sandbox (an agent's calls to a model, the 15 downloads of npm)
+// then made the others again each time, TLS included. After a minute without
+// requests they are closed.
+const idlePerHost = 16
+
 // Proxy is an http.Handler implementing a forward proxy for one sandbox.
 type Proxy struct {
 	SandboxID string
@@ -116,6 +123,7 @@ func New(sandboxID string, p *proto.EgressPolicy) *Proxy {
 		DialContext:         px.dialTracked,
 		DialTLSContext:      px.dialTLS,
 		MaxIdleConns:        64,
+		MaxIdleConnsPerHost: idlePerHost,
 		IdleConnTimeout:     60 * time.Second,
 		TLSHandshakeTimeout: 10 * time.Second,
 		// A model's answer can take minutes to start; a sandbox that gives up

@@ -126,9 +126,9 @@ type Node struct {
 
 	// forks is where the snapshots for forks on this node go: cfg.Snapshots, or a
 	// directory of the node's own when that is a bucket.
-	forks     snapshot.SnapshotStore
-	workDir   string        // what the node writes while it imports an image
-	importing chan struct{} // a place for the one import at a time
+	forks   snapshot.SnapshotStore
+	workDir string // what the node writes while it imports an image
+	imports *imports
 
 	stopScript, packPrefix string // see rebuild.go; other ones in tests
 
@@ -138,9 +138,11 @@ type Node struct {
 	ended   map[string]endedSandbox
 
 	endedNow chan struct{} // wakes the heartbeat
+	rejoin   rejoin        // wakes it too
 	events   events        // for the webhooks of the gateway
 	reaping  chan struct{} // a place for each sandbox the reaper works on
 	trimming chan struct{} // a place for each trim that startTrim started
+	pages    pageGate
 }
 
 type entry struct {
@@ -243,11 +245,12 @@ func New(cfg Config) *Node {
 		meter: newMeter("", cfg.Logger),
 		cfg:   cfg, log: cfg.Logger, sbx: map[string]*entry{}, ended: map[string]endedSandbox{},
 		tokenGrace: cfg.TokenGrace, authTokens: map[string]time.Time{},
-		retellAfter: time.Second, openGrace: openGrace, endedNow: make(chan struct{}, 1), events: events{more: make(chan struct{}, 1)},
+		retellAfter: time.Second, openGrace: openGrace, endedNow: make(chan struct{}, 1), rejoin: newRejoin(), events: events{more: make(chan struct{}, 1)},
 		reaping:    make(chan struct{}, reapParallel),
 		trimming:   make(chan struct{}, trimParallel),
+		pages:      pageGate{wait: time.Second},
 		stopScript: stopScript,
-		forks:      cfg.Snapshots, importing: make(chan struct{}, 1),
+		forks:      cfg.Snapshots, imports: newImports(),
 	}
 	if n.tokenGrace <= 0 {
 		n.tokenGrace = 30 * time.Second
@@ -1041,19 +1044,28 @@ func (n *Node) Resume(ctx context.Context, id string) (*proto.NodeSandbox, error
 	return n.view(e), nil
 }
 
-// snapshotFor writes src's memory and disk to the store for a fork. The
-// caller deletes prefix when the fork no longer needs it; on failure nothing
-// is left there. Caller holds src.op.
-func (n *Node) snapshotFor(ctx context.Context, src *entry, prefix string) (*snapshot.Manifest, error) {
-	m, err := n.cfg.Runtime.Snapshot(ctx, src.vm(), n.cfg.Snapshots, prefix)
+// snapshotFor writes src's memory and disk to store for a fork. The caller
+// deletes prefix when the fork no longer needs it; on failure nothing is left
+// there. Caller holds src.op.
+func (n *Node) snapshotFor(ctx context.Context, src *entry, store snapshot.SnapshotStore, prefix string) (*snapshot.Manifest, error) {
+	m, err := n.cfg.Runtime.Snapshot(ctx, src.vm(), store, prefix)
 	// Firecracker resets the guest's vsock connections when it takes a
 	// snapshot: the next request needs a new one.
 	src.guestRT.CloseIdleConnections()
 	if err != nil {
-		n.cleanupSnapshotPrefix(prefix)
+		n.cleanupPrefix(store, prefix)
 		return nil, err
 	}
 	return m, nil
+}
+
+// forkStore is where the copy of a sandbox like spec goes for one fork on this
+// node: n.forks, unless the disk may be too small for it.
+func (n *Node) forkStore(spec runtime.Spec) snapshot.SnapshotStore {
+	if n.diskRoomFor("a fork", spec.MemoryBytes()) != nil {
+		return n.cfg.Snapshots
+	}
+	return n.forks
 }
 
 // Fork snapshots a sandbox and boots a copy under newID, with the same egress
@@ -1098,16 +1110,17 @@ func (n *Node) ForkAs(ctx context.Context, id string, req proto.NodeForkRequest)
 	defer n.free(e)
 	spec := src.spec
 	spec.Next = nil // the copy is as big as its source is
-	m := src.manifest
+	m, store := src.manifest, n.cfg.Snapshots
 	forker, direct := n.cfg.Runtime.(runtime.Forker)
 	direct = direct && m == nil
 	if m == nil && !direct {
 		prefix := "sandboxes/" + newID + "/fork/"
-		if m, err = n.snapshotFor(ctx, src, prefix); err != nil {
+		store = n.forkStore(spec)
+		if m, err = n.snapshotFor(ctx, src, store, prefix); err != nil {
 			n.end(e)
 			return nil, err
 		}
-		defer n.cleanupSnapshotPrefix(prefix)
+		defer n.cleanupPrefix(store, prefix)
 		release()
 	}
 	// Otherwise the source is hibernated and stays locked: its own snapshot
@@ -1127,7 +1140,7 @@ func (n *Node) ForkAs(ctx context.Context, id string, req proto.NodeForkRequest)
 			release()
 		})
 	} else {
-		_, err = n.cfg.Runtime.Restore(ctx, spec, n.cfg.Snapshots, m)
+		_, err = n.cfg.Runtime.Restore(ctx, spec, store, m)
 	}
 	if err != nil {
 		n.abandon(ctx, e)
@@ -1188,7 +1201,7 @@ func (n *Node) SnapshotForFork(ctx context.Context, id, newID string) (*proto.No
 			defer n.pauseAgain(ctx, e)
 		}
 		e.touch()
-		_, err = n.snapshotFor(ctx, e, prefix)
+		_, err = n.snapshotFor(ctx, e, n.cfg.Snapshots, prefix)
 	}
 	if err != nil {
 		return nil, err
@@ -1229,9 +1242,18 @@ func (n *Node) deletePrefix(ctx context.Context, store snapshot.SnapshotStore, p
 	if err != nil {
 		return err
 	}
+	remove := func(key string) error { return store.Delete(ctx, key) }
+	if b, ok := store.(snapshot.BulkDeleter); ok {
+		keys := make([]string, len(infos))
+		for i, in := range infos {
+			keys[i] = in.Key
+		}
+		failed := b.DeleteAll(ctx, keys)
+		remove = func(key string) error { return failed[key] }
+	}
 	var firstErr error
 	for _, in := range infos {
-		if err := store.Delete(ctx, in.Key); err != nil {
+		if err := remove(in.Key); err != nil {
 			n.log.Warn("snapshot cleanup: delete failed", "key", in.Key, "err", err)
 			if firstErr == nil {
 				firstErr = err
@@ -1444,8 +1466,12 @@ func (n *Node) destroyLocked(ctx context.Context, e *entry) error {
 	return nil
 }
 
+// closeParallel bounds the sandboxes that Close destroys or leaves at once. One
+// that Close only waits for, for an operation or for its memory, is not counted.
+const closeParallel = 16
+
 // Close destroys every sandbox, except those that the next process can resume
-// or adopt (see Config.StateDir).
+// or adopt (see Config.StateDir). It returns once it is done with all of them.
 func (n *Node) Close() error {
 	n.mu.Lock()
 	n.closing = true
@@ -1454,12 +1480,19 @@ func (n *Node) Close() error {
 		es = append(es, e)
 	}
 	n.mu.Unlock()
-	var errs []error
-	for _, e := range es {
-		if err := n.closeOne(e); err != nil {
-			errs = append(errs, fmt.Errorf("destroy %s: %w", e.id, err))
-		}
+	errs := make([]error, len(es))
+	places := make(chan struct{}, closeParallel)
+	var wg sync.WaitGroup
+	for i, e := range es {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := n.closeOne(e, places); err != nil {
+				errs[i] = fmt.Errorf("destroy %s: %w", e.id, err)
+			}
+		}()
 	}
+	wg.Wait()
 	n.meterAll()
 	errs = append(errs, n.cfg.Runtime.Close())
 	n.events.end()
@@ -1469,13 +1502,16 @@ func (n *Node) Close() error {
 	return errors.Join(errs...)
 }
 
-func (n *Node) closeOne(e *entry) error {
+func (n *Node) closeOne(e *entry, places chan struct{}) error {
 	_ = e.stopRebuild(context.Background())
 	e.op.Lock()
 	defer e.op.Unlock()
 	if e.state.get() == proto.StateDestroyed {
 		return nil
 	}
+	n.awaitMemory(e)
+	places <- struct{}{}
+	defer func() { <-places }()
 	if left, err := n.leave(context.Background(), e); left {
 		n.saveHistory(e)
 		return err
@@ -2012,6 +2048,9 @@ func (n *Node) serveGuest(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 	transport.FullDuplex(w)
+	if path == "/v1/pty" {
+		w = transport.Unsent(w)
+	}
 	defer n.noticeEnd(r, e.id, done)
 	rp.ServeHTTP(w, req)
 }
@@ -2021,6 +2060,15 @@ func (n *Node) servePreview(w http.ResponseWriter, r *http.Request) {
 	if err != nil || port <= 0 || port > 65535 {
 		writeErr(w, http.StatusBadRequest, errors.New("bad port"))
 		return
+	}
+	began := func() {}
+	if browser := r.Header.Get(proto.HeaderPreviewBrowser); browser != "" {
+		// Before the sandbox is acquired: until a request has its connection to the
+		// guest it holds the sandbox's lock, and everybody else up.
+		if began, err = n.pages.enter(r.Context(), r.PathValue("id")+" "+strconv.Itoa(port)+" "+browser); err != nil {
+			return // the client is gone
+		}
+		defer began()
 	}
 	e, req, done, err := n.acquireFor(r)
 	if err != nil {
@@ -2044,12 +2092,16 @@ func (n *Node) servePreview(w http.ResponseWriter, r *http.Request) {
 			pr.Out.URL = &url.URL{Scheme: "http", Host: "preview", Path: path, RawPath: rawPath, RawQuery: pr.In.URL.RawQuery}
 			pr.Out.Host = pr.In.Host
 			pr.Out.Header.Del(proto.HeaderPreviewPath)
+			pr.Out.Header.Del(proto.HeaderPreviewBrowser)
 			pr.Out.Header.Del(proto.HeaderNodeToken)
 			pr.Out.Header.Set(proto.HeaderPreviewPort, strconv.Itoa(port))
 		},
-		Transport:      rt,
-		FlushInterval:  -1,
-		ModifyResponse: transport.CheckStatus,
+		Transport:     rt,
+		FlushInterval: -1,
+		ModifyResponse: func(resp *http.Response) error {
+			began()
+			return transport.CheckStatus(resp)
+		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
 			n.unreachable(w, r, e.id, done, err)
 		},

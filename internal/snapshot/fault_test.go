@@ -374,8 +374,8 @@ func TestSweepFails(t *testing.T) {
 		before := len(f.keys(""))
 		net := faulty(s)
 		err := s.Sweep(ctx, prefix)
-		if net.first == net.last && net.hit() && err == nil {
-			t.Error("a refused request, and the sweep is said to be done")
+		if left := len(f.keys("")); err == nil && left != before-2 {
+			t.Errorf("the sweep is said to be done, and left %d objects of %d, want two less", left, before)
 		}
 		if p, err := newBlockS3(t, f).LocalPath(prefix + "rootfs" + BlocksSuffix); err != nil {
 			t.Errorf("the snapshot is lost: %v", err)

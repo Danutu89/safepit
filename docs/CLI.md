@@ -481,6 +481,7 @@ Good to know:
 - The number of a job is its PID in the sandbox. A killed job exits `137`.
 - A log keeps the last 4 to 8 MiB, and only the last 16 jobs that ended keep theirs.
 - A sandbox with a job that runs is not paused for being idle. Its `--timeout` still applies.
+- When nothing comes from the server for 2 minutes, `sp logs -f` and `sp jobs wait` end with exit code `1`. The job goes on. They wait as long as it takes for a server that is there, such as for a sandbox that has to wake. After a minute without an answer from such a server they ask once more, on another connection: they only read, so nothing is done twice.
 
 ## `sp preview`
 
@@ -662,6 +663,7 @@ Good to know:
 - **64 MiB (`67108864` bytes) per-file limit:** Checked locally before upload (`file is too large: N bytes; the server's per-file limit is 64 MiB (67108864 bytes)`). The server also rejects larger files with `413`.
 - Exactly one side must be `<id>:/path`. Put flags first; for paths starting with `-`, write `./-name` or put `--` before the paths.
 - An upload asks for the sandbox to [wake](API.md#wake) before it reads the local side, so a paused sandbox wakes while stdin or the files are read.
+- With `-r`, files of up to 256 KiB share requests of about 1 MiB, and larger ones go one by one. Up to 16 requests are on their way at once, and as uploads at most 64 MiB of files. With an older server or a sandbox started by one, each file has a request of its own. Over SSH ([`sp connect`](#sp-connect)) it is 8, or 4 when each connection logs in by itself. The first error ends the copy; files that were already copied stay.
 - Copying a directory without `-r` fails. A trailing `/` on the destination requires an existing directory. If the server cannot confirm whether a remote target is a directory (`429`, `5xx`, or network error), nothing is uploaded.
 - Downloading onto an existing pipe or device (`/dev/stdout`, `/dev/null`) writes into it rather than replacing it.
 - Empty directories, symlinks, and non-regular files are skipped on upload (`PUT /files` creates parent folders only for files). Symlinks in downloads are skipped.
@@ -671,7 +673,7 @@ Good to know:
 Details:
 
 - Downloads stay confined to the destination directory using Go's `os.Root`.
-- Uploads send permissions via `PUT /files?mode=...`. Downloads recover permissions from the parent directory listing (`FileMode.String()`, such as `-rwxr-xr-x`).
+- Uploads send permissions via `PUT /files?mode=...`, or in the headers of a tar of small files. What a download writes, and where, comes from the listings: a tar that has anything but the files asked for, in that order, ends the copy. Downloads recover permissions from the parent directory listing (`FileMode.String()`, such as `-rwxr-xr-x`).
 
 ## `sp firewall`
 
@@ -1201,7 +1203,8 @@ Control characters in server messages, sandbox file names, and local admin table
 | `410` | `server error (HTTP 410): sandbox <id> was lost: ...; start another with sp create` |
 | `429` | `rate limited (HTTP 429): <message>` (plus `(retry after Ns)` if sent) |
 | Server unreachable | `cannot reach server at <url>: dial tcp ...` |
+| Server went silent under [`sp logs -f` or `sp jobs wait`](#sp-jobs) | `cannot reach server at <url>: nothing came from it for 2m0s` |
 
-For `410`, the reason is `its node restarted without it`, `it ran out of memory (2048 MiB)`, or `it stopped by itself`; create a new sandbox. For `429`, `sp` retries at most twice (waiting up to 30 seconds for `Retry-After`) and never retries `5xx` or transport errors.
+For `410`, the reason is `its node restarted without it`, `it ran out of memory (2048 MiB)`, or `it stopped by itself`; create a new sandbox. For `429`, `sp` retries at most twice (waiting up to 30 seconds for `Retry-After`; `sp cp -r` goes on with one file at a time, and waits up to 5 minutes) and never retries `5xx` or transport errors.
 
 For `sp server` and `sp join` flag validation (rate limits and negative values), see [CONFIGURATION.md](CONFIGURATION.md#flag-validation).

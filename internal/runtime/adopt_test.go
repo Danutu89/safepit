@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Danutu89/safepit/internal/snapshot"
@@ -286,6 +287,46 @@ func TestFirecrackerAdoptsNothingElse(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Sandboxes are adopted several at a time: one VMM still backs only one.
+func TestFirecrackerAdoptsAVMOnce(t *testing.T) {
+	f, ctl, procs := jailedFake(t)
+	k := startKept(t, f, ctl)
+	g := nextLife(t, f, procs)
+	spec := Spec{ID: "sb1", DiskMiB: 1, MemoryMiB: 256}
+	asked, answer := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	procs.peerOf = func(_ string, pid int) int {
+		if calls.Add(1) == 1 {
+			close(asked)
+			<-answer
+		}
+		return pid
+	}
+	first := make(chan error, 1)
+	go func() {
+		_, err := g.Adopt(t.Context(), spec, k)
+		first <- err
+	}()
+	select {
+	case <-asked:
+	case err := <-first:
+		t.Fatalf("adopt: %v", err)
+	}
+	// The same VMM again, while the first adoption still looks at it.
+	_, err := g.Adopt(t.Context(), spec, k)
+	close(answer)
+	if err == nil || !strings.Contains(err.Error(), "no VMM of a previous process") {
+		t.Errorf("a second adoption of the same VMM: %v", err)
+	}
+	if err := <-first; err != nil {
+		t.Fatalf("adopt: %v", err)
+	}
+	if err := g.SweepLeftovers(); err != nil || ctl.vmmsCopy()[0].isDead() {
+		t.Fatalf("the sweep took the adopted VMM: %v", err)
+	}
+	guestAnswers(t, g, "sb1")
 }
 
 // Only the jails of the same Firecracker wait for their node; anything else a

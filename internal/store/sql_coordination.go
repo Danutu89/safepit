@@ -139,7 +139,7 @@ func (s *SQL) CreateSandboxesWithQuota(ctx context.Context, sbs []Sandbox, q Quo
 	if len(sbs) == 0 {
 		return nil
 	}
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.ownerTx(ctx, sbs[0].OwnerID, func(tx *sql.Tx) error {
 		if err := s.txLock(ctx, tx, ownerLock(sbs[0].OwnerID)); err != nil {
 			return err
 		}
@@ -187,29 +187,34 @@ func (s *SQL) addSandboxes(ctx context.Context, tx *sql.Tx, sbs []Sandbox, q Quo
 
 func (s *SQL) AllowRate(ctx context.Context, key string, now time.Time, windowSec int64, limit int) (bool, int, error) {
 	window := now.Unix() - now.Unix()%windowSec
-	var (
-		allowed bool
-		retry   int
-	)
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		// Only the current window matters; keep a minute of older ones. The
-		// key's own current window can start earlier than that.
-		if _, err := tx.ExecContext(ctx, s.rebind("DELETE FROM rate_windows WHERE window_sec < ?"), now.Unix()-max(60, windowSec)); err != nil {
-			return err
-		}
-		var count int
-		err := tx.QueryRowContext(ctx, s.rebind(`INSERT INTO rate_windows (key, window_sec, count) VALUES (?, ?, 1)
+	var count int
+	add := func(db interface {
+		QueryRowContext(ctx context.Context, q string, args ...any) *sql.Row
+	}) error {
+		return db.QueryRowContext(ctx, s.rebind(`INSERT INTO rate_windows (key, window_sec, count) VALUES (?, ?, 1)
 			ON CONFLICT (key, window_sec) DO UPDATE SET count = rate_windows.count + 1
 			RETURNING count`), key, window).Scan(&count)
-		if err != nil {
-			return err
-		}
-		if count <= limit {
-			allowed, retry = true, 0
-		} else {
-			allowed, retry = false, int(window+windowSec-now.Unix())
-		}
-		return nil
-	})
-	return allowed, retry, err
+	}
+	var err error
+	if s.pg {
+		// A transaction of its own: one round trip, and whoever has the same key
+		// waits for no other.
+		err = add(s.db)
+	} else {
+		err = s.withTx(ctx, func(tx *sql.Tx) error { return add(tx) }) // for its retries
+	}
+	if err != nil {
+		return false, 0, err
+	}
+	if count <= limit {
+		return true, 0, nil
+	}
+	return false, int(window + windowSec - now.Unix()), nil
+}
+
+func (s *SQL) PruneRates(ctx context.Context, now time.Time, windowSec int64) error {
+	// A minute of older ones stays, for clocks that differ. The current window
+	// of a key can start earlier than that.
+	_, err := s.exec(ctx, "DELETE FROM rate_windows WHERE window_sec < ?", now.Unix()-max(60, windowSec))
+	return err
 }

@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"log/slog"
 	"net"
@@ -148,11 +149,13 @@ type Server struct {
 	webhookKey    string // seals their secrets
 	hooks         hookCache
 	hookKick      chan struct{} // wakes webhookLoop
+	hookStore     chan struct{} // the attempts that use the store
 	queueKick     chan struct{} // wakes queueLoop
 	queueSeen     atomic.Bool   // somebody waited when it last looked
 	hookClient    *http.Client
 	hookLocks     keyedMutex // by webhook id
 	eventLocks    keyedMutex // by sandbox id
+	toldUpTo      sync.Map   // node id -> the last event of its unfinished request that is dealt with
 	hooksPrunedAt time.Time  // only for the reaper
 
 	authSavedAt time.Time // only for the reaper
@@ -178,6 +181,9 @@ type Server struct {
 	leader        atomic.Bool
 	baseCtx       context.Context
 	baseCancel    context.CancelFunc
+	loopCtx       context.Context // of what the gateway starts by itself; Drain ends it
+	loopCancel    context.CancelFunc
+	underWay      underWay // stopping.go
 	wg            sync.WaitGroup
 
 	routesMu     sync.Mutex
@@ -201,6 +207,7 @@ type Server struct {
 	heldChecks  map[string]bool            // nodes being checked
 	runChecks   sync.Map                   // node id -> when checkRuns last did its work
 	heldUnknown map[string]map[string]bool // sandboxes without a record already logged, by node
+	lostPlaces  chan struct{}              // see lostAtOnce
 
 	// The wakes ahead under way on this replica (wake.go), by node, sandbox
 	// and kind: clients that ask many times at once get one.
@@ -282,6 +289,7 @@ func New(cfg Config) (*Server, error) {
 		pendingPlain:  map[string]pendingPlainToken{},
 		heldChecks:    map[string]bool{},
 		heldUnknown:   map[string]map[string]bool{},
+		lostPlaces:    make(chan struct{}, lostPlacesOf(cfg.Store)),
 		eventState:    eventState{missed: map[string]map[string]missedState{}},
 		ownerKick:     make(chan struct{}, 1),
 		stored:        map[string]storedNote{},
@@ -297,6 +305,7 @@ func New(cfg Config) (*Server, error) {
 	s.webhookKey = derivedKey(cfg.PolicyKey, webhookKeyLabel)
 	s.queueKick = make(chan struct{}, 1)
 	s.hookKick, s.hookClient = make(chan struct{}, 1), newWebhookClient(cfg.WebhooksAnywhere)
+	s.hookStore = make(chan struct{}, webhookAtStore)
 	s.nodeTokenTTL = cfg.NodeTokenTTL
 	s.heartbeatInterval = cfg.HeartbeatInterval
 	if s.heartbeatInterval <= 0 {
@@ -308,6 +317,7 @@ func New(cfg Config) (*Server, error) {
 		}
 	}
 	s.baseCtx, s.baseCancel = context.WithCancel(context.Background())
+	s.loopCtx, s.loopCancel = context.WithCancel(s.baseCtx)
 	if cfg.RateLimit > 0 {
 		s.limiter = newRateLimiter(cfg.RateLimit, cfg.RateBurst)
 		if cfg.HA {
@@ -443,6 +453,8 @@ func (s *Server) routes() {
 	m.Handle("PUT /v1/sandboxes/{id}/files", s.authed(s.guest("/v1/files")))
 	m.Handle("DELETE /v1/sandboxes/{id}/files", s.authed(s.guest("/v1/files")))
 	m.Handle("GET /v1/sandboxes/{id}/files/list", s.authed(s.guest("/v1/files/list")))
+	m.Handle("POST /v1/sandboxes/{id}/files/archive", s.authed(s.guest("/v1/files/archive")))
+	m.Handle("PUT /v1/sandboxes/{id}/files/archive", s.authed(s.guest("/v1/files/archive")))
 	m.Handle("GET /v1/sandboxes/{id}/procs", s.authed(s.guest("/v1/procs")))
 	m.Handle("POST /v1/sandboxes/{id}/procs/{pid}/kill", s.authed(s.guestProc("/kill")))
 	m.Handle("GET /v1/sandboxes/{id}/procs/{pid}/log", s.authed(s.guestProc("/log")))
@@ -456,10 +468,24 @@ func (s *Server) routes() {
 	m.Handle("DELETE /mcp/{id}", s.mcpRoute(true, s.mcpNoStream))
 }
 
+// KeepAlive is how long a client may keep a connection it doesn't use, as the
+// gateway tells it. Without it fetch in Node closes one after 4 s, and an agent
+// thinks longer than that between two calls. It is below the 60 s after which
+// many load balancers close theirs: a request sent in that moment is lost.
+const KeepAlive = 50 * time.Second
+
+var keepAliveHeader = fmt.Sprintf("timeout=%d", int(KeepAlive.Seconds()))
+
 // Handler is the gateway's HTTP handler: preview hosts first, then the API.
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if port, id, ok := s.parsePreviewHost(r.Host); ok {
+		port, id, preview := s.parsePreviewHost(r.Host)
+		done, ok := s.admit(w, r, preview)
+		if !ok {
+			return
+		}
+		defer done()
+		if preview {
 			if port == proto.DesktopPort && strings.HasPrefix(r.URL.EscapedPath(), streamPath) {
 				s.serveStream(w, r, id)
 				return
@@ -467,8 +493,19 @@ func (s *Server) Handler() http.Handler {
 			s.servePreview(w, r, id, port)
 			return
 		}
+		if r.ProtoMajor == 1 { // HTTP/2 forbids the header
+			w.Header().Set("Keep-Alive", keepAliveHeader)
+		}
 		if !storableText(r.URL.Path) {
 			s.writeErr(w, r, &apiError{code: http.StatusBadRequest, msg: "the path must be UTF-8 text without NUL"})
+			return
+		}
+		if r.ProtoMajor != 1 {
+			// Only previews are offered HTTP/2, but a browser may use their connection
+			// for every host its certificate and address fit. The API is not for it:
+			// tunnels and WebSockets need HTTP/1.1. On 421 the browser asks again on a
+			// connection of its own.
+			s.writeErr(w, r, &apiError{code: http.StatusMisdirectedRequest, msg: "this HTTP/2 connection is only for previews; use another one, with HTTP/1.1"})
 			return
 		}
 		s.mux.ServeHTTP(w, r)
@@ -748,7 +785,10 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var ns proto.NodeSandbox
-	if err := nc.do(r.Context(), http.MethodGet, "/internal/v1/sandboxes/"+sb.ID, nil, &ns); err == nil {
+	nc.look()
+	if nc.gone() {
+		// What is on record is all there is, as after a wait for a tunnel.
+	} else if err := nc.do(r.Context(), http.MethodGet, "/internal/v1/sandboxes/"+sb.ID, nil, &ns); err == nil {
 		if ns.State != sb.State {
 			sb.State = ns.State // the node auto-pauses / hibernates on its own
 			s.cfg.Store.UpdateSandbox(r.Context(), sb)
@@ -917,7 +957,7 @@ func (s *Server) guest(guestPath string) http.HandlerFunc {
 		if guestPath == "/v1/exec" {
 			s.usage(r.Context(), sb, "exec")
 		}
-		if r.Method == http.MethodGet { // an exec isn't cut: that would kill the command
+		if r.Method == http.MethodGet || r.Pattern == "POST /v1/sandboxes/{id}/files/archive" { // an exec isn't cut: that would kill the command
 			var done func()
 			r, done = s.cuttable(r, sb.OwnerID)
 			defer done()
@@ -961,6 +1001,7 @@ func (s *Server) proxyEdited(w http.ResponseWriter, r *http.Request, nc *nodeCon
 			pr.Out.URL = &url.URL{Scheme: base.Scheme, Host: base.Host, Path: path, RawQuery: pr.In.URL.RawQuery}
 			pr.Out.Header.Del("Authorization")
 			pr.Out.Header.Del("X-API-Key")
+			pr.Out.Header.Del(proto.HeaderPreviewBrowser) // whatever a client sent
 			nc.sign(pr.Out)
 			for k, vs := range extra {
 				pr.Out.Header[k] = vs
@@ -1093,8 +1134,12 @@ func (s *Server) servePreview(w http.ResponseWriter, r *http.Request, id string,
 	if clean != "/" && strings.HasSuffix(r.URL.Path, "/") {
 		clean += "/"
 	}
-	s.proxyToNode(w, r, nc, previewPath(sb.ID, port, clean),
-		http.Header{proto.HeaderPreviewPath: {r.URL.EscapedPath()}})
+	extra := http.Header{proto.HeaderPreviewPath: {r.URL.EscapedPath()}}
+	if manyAtOnce(r) {
+		// Not the address: a node from before the header passes it on to the app.
+		extra[proto.HeaderPreviewBrowser] = []string{strconv.FormatUint(maphash.String(browserSeed, r.RemoteAddr), 36)}
+	}
+	s.proxyToNode(w, r, nc, previewPath(sb.ID, port, clean), extra)
 }
 
 // previewPath is where a node serves a port of a sandbox.

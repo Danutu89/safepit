@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -50,8 +51,11 @@ const (
 	recordHeader = "Safepit hibernated sandbox v1\n"
 
 	// loadTimeout bounds what a starting node asks of the SnapshotStore about
-	// its records. What it could not ask in that time it takes on trust.
+	// its records. What it could not ask in that time it takes on trust. Deleting
+	// what nobody may resume then has as long again.
 	loadTimeout = 10 * time.Second
+	// loadParallel is how many snapshots it asks about at once.
+	loadParallel = 64
 )
 
 // hibernateRecord is what resuming a sandbox needs besides its snapshot. The
@@ -392,23 +396,18 @@ func (n *Node) loadHibernated() {
 		n.log.Error("can't tell which hibernated sandboxes this node has: none will be resumed or hibernated until this is fixed and the node restarted", "dir", s.dir, "err", err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), loadTimeout)
-	defer cancel()
+	loaded := n.readRecords(key, records)
 
 	keep := map[string]bool{} // whose snapshots stay
-	for _, id := range records {
+	for i, id := range records {
 		keep[id] = true
-		var r *hibernateRecord
-		err := errors.New("no key")
-		if key != nil {
-			r, err = s.read(key, id)
-		}
+		r, err := loaded[i].r, loaded[i].err
 		if err != nil {
 			n.log.Error("hibernated sandbox lost: its record can't be read; the record and the snapshot are left in place",
 				"sandbox", id, "record", s.path(id, recordSuffix), "snapshot", hibernatePrefix(id), "err", err)
 			continue
 		}
-		if err := n.snapshotExists(ctx, id, r.Manifest); errors.Is(err, snapshot.ErrNotFound) {
+		if err := loaded[i].snapshotErr; errors.Is(err, snapshot.ErrNotFound) {
 			n.log.Error("hibernated sandbox lost: its snapshot is not in the store", "sandbox", id)
 			delete(keep, id)
 			if err := s.invalidate(id); err != nil {
@@ -422,10 +421,46 @@ func (n *Node) loadHibernated() {
 		}
 		n.adopt(id, r)
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), loadTimeout)
+	defer cancel()
 	n.clearLeftovers(ctx, stale, keep)
 	if c := n.Count(); c > 0 {
 		n.log.Info("hibernated sandboxes of the previous run are back", "count", c)
 	}
+}
+
+// loadedRecord is a record, or why it can't be read, and what snapshotExists
+// says about its snapshot.
+type loadedRecord struct {
+	r                *hibernateRecord
+	err, snapshotErr error
+}
+
+// readRecords reads the records of ids and looks for their snapshots, for at
+// most loadTimeout. The answers are in the order of ids.
+func (n *Node) readRecords(key []byte, ids []string) []loadedRecord {
+	ctx, cancel := context.WithTimeout(context.Background(), loadTimeout)
+	defer cancel()
+	loaded := make([]loadedRecord, len(ids))
+	var wg sync.WaitGroup
+	places := make(chan struct{}, loadParallel)
+	for i, id := range ids {
+		places <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer func() { <-places; wg.Done() }()
+			l := &loaded[i]
+			if key == nil {
+				l.err = errors.New("no key")
+				return
+			}
+			if l.r, l.err = n.records.read(key, id); l.err == nil {
+				l.snapshotErr = n.snapshotExists(ctx, id, l.r.Manifest)
+			}
+		}()
+	}
+	wg.Wait()
+	return loaded
 }
 
 // notHere is the answer about a sandbox that the node doesn't have. "Not found"

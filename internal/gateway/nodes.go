@@ -25,6 +25,7 @@ import (
 	"github.com/Danutu89/safepit/internal/cluster"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/store"
+	"github.com/Danutu89/safepit/internal/tcpalive"
 )
 
 // tunnelUpgrade must match node.TunnelUpgrade.
@@ -53,8 +54,12 @@ type nodeConn struct {
 	pool       chan net.Conn // tunnel mode only
 	parkMu     sync.Mutex    // orders park against close
 	closed     bool
+	emptySince time.Time     // since when none is parked, as far as look knows; zero = one is
+	cut        bool          // the last parked ones were ended by the other side
+	had        bool          // one was parked at some time
 	done       chan struct{} // closed by close; tunnel mode only
 	waiting    atomic.Int32  // requests in take
+	crowded    time.Time     // since when more than parkedKeep are parked; for trim
 	peer       *relayPeer    // the replica it goes through, if on the network
 	keepsActor atomic.Bool   // see proto.NodeFeatureStates
 	keepsBy    atomic.Bool   // see proto.NodeFeatureAttribution
@@ -232,18 +237,20 @@ func newNodeConn(id, token, directURL string) *nodeConn {
 	nc.client = &http.Client{CheckRedirect: noRedirect, Transport: &http.Transport{
 		Proxy:               nil,
 		DialContext:         func(ctx context.Context, _, _ string) (net.Conn, error) { return nc.take(ctx) },
-		MaxIdleConnsPerHost: 8,
+		MaxIdleConnsPerHost: 32, // as in direct mode: the next burst needs no new tunnels for these
 		IdleConnTimeout:     30 * time.Second,
 	}}
 	return nc
 }
 
 // take hands out a parked tunnel connection, signalling the node with one
-// byte so it opens a replacement. When none is parked it waits a little for the
+// byte so it opens a replacement, and tunnels for the requests that still wait.
+// When none is parked it waits a little for the
 // replacements, but not on a closed nodeConn, which gets no more tunnels.
 func (nc *nodeConn) take(ctx context.Context) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	nc.look()
 	nc.waiting.Add(1)
 	defer nc.waiting.Add(-1)
 	for {
@@ -251,11 +258,12 @@ func (nc *nodeConn) take(ctx context.Context) (net.Conn, error) {
 		case <-nc.done:
 			return nil, fmt.Errorf("%w %s: connection closed", errNoTunnel, nc.id)
 		case c := <-nc.pool:
+			c = nc.answering(c)
 			if nc.isClosed() { // both were ready
 				c.Close()
 				continue
 			}
-			if _, err := c.Write([]byte{1}); err != nil {
+			if _, err := c.Write([]byte{nc.missing()}); err != nil {
 				c.Close()
 				continue
 			}
@@ -265,6 +273,30 @@ func (nc *nodeConn) take(ctx context.Context) (net.Conn, error) {
 		}
 	}
 }
+
+// answering returns c, or another parked tunnel if the node doesn't answer on c
+// and may have opened new ones since. Without a better one a silent tunnel is
+// used all the same: if this is an outage, the request arrives after it.
+func (nc *nodeConn) answering(c net.Conn) net.Conn {
+	for range len(nc.pool) {
+		if !tunnelSilent(c) {
+			break
+		}
+		select {
+		case next := <-nc.pool:
+			if !nc.park(c) {
+				c.Close()
+			}
+			c = next
+		default:
+			return c
+		}
+	}
+	return c
+}
+
+// tunnelSilent is a variable for tests.
+var tunnelSilent = tcpalive.Silent
 
 // park adds a tunnel connection to the pool. It reports false when the pool
 // is full or the nodeConn was closed meanwhile (the node registered again):
@@ -278,6 +310,7 @@ func (nc *nodeConn) park(c net.Conn) bool {
 	}
 	select {
 	case nc.pool <- c:
+		nc.emptySince, nc.cut, nc.had = time.Time{}, false, true
 		return true
 	default:
 		return false
@@ -309,6 +342,45 @@ func (nc *nodeConn) close() {
 			default:
 				return
 			}
+		}
+	}
+}
+
+// missing is how many tunnels the node should open for the one that is being
+// taken: its replacement, and one for every other request that waits and finds
+// none parked. Older nodes open one, whatever it says.
+func (nc *nodeConn) missing() byte {
+	return byte(min(max(int(nc.waiting.Load())-len(nc.pool), 1), math.MaxUint8))
+}
+
+// A burst can leave more tunnels parked than a node keeps idle: its requests
+// gave up, or the tunnels came to another replica than the one that asked.
+const (
+	parkedKeep    = 8
+	parkedKeepFor = 30 * time.Second
+)
+
+// trim closes what a burst left parked, the oldest first. Only the gateway can:
+// the node can't know which of them is just being taken.
+func (nc *nodeConn) trim(now time.Time) {
+	nc.parkMu.Lock()
+	defer nc.parkMu.Unlock()
+	if len(nc.pool) <= parkedKeep {
+		nc.crowded = time.Time{}
+		return
+	}
+	if nc.crowded.IsZero() {
+		nc.crowded = now
+	}
+	if now.Sub(nc.crowded) < parkedKeepFor {
+		return
+	}
+	for len(nc.pool) > parkedKeep {
+		select {
+		case c := <-nc.pool:
+			c.Close()
+		default:
+			return
 		}
 	}
 }
@@ -960,6 +1032,7 @@ func (s *Server) handleTunnel(w http.ResponseWriter, r *http.Request) {
 		conn.Close()
 		return
 	}
+	tcpalive.Watch(conn)
 	var c net.Conn = conn
 	if buf.Reader.Buffered() > 0 {
 		c = &bufConn{Conn: conn, r: buf.Reader}
@@ -1004,6 +1077,9 @@ func (s *Server) syncNodes() {
 	// connection appears, so one that registers in between is left alone
 	// instead of being compared with rows read before it registered.
 	conns := s.nodes.all()
+	for _, nc := range conns {
+		nc.trim(time.Now())
+	}
 	rows, err := s.cfg.Store.ListNodes(ctx)
 	if err != nil {
 		return
@@ -1014,6 +1090,9 @@ func (s *Server) syncNodes() {
 	}
 	changedRoutes := false
 	for _, nc := range conns {
+		if nc.look() {
+			changedRoutes = true // the other replicas should not wait here for it
+		}
 		row, ok := byID[nc.id]
 		if !ok || row.State == "revoked" || row.TokenHash == "" {
 			if s.nodes.removeIfSame(nc.id, nc) {
@@ -1074,6 +1153,9 @@ type bufConn struct {
 }
 
 func (c *bufConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+// NetConn is for tcpalive.
+func (c *bufConn) NetConn() net.Conn { return c.Conn }
 
 func bearerEquals(r *http.Request, want string) bool {
 	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")

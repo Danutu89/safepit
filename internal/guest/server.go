@@ -130,8 +130,14 @@ type Server struct {
 	watchingLogs bool          // under mu
 	checkingLogs sync.Mutex    // held by checkLogs, before mu
 	logStarted   chan struct{} // there is another log to watch
+	logWoken     chan struct{} // a quiet log was written to, or its process ended
 	stopLogs     chan struct{} // closed by Close
 	closeOnce    sync.Once
+
+	newLogWatch func(wake func()) logWatch // returns nil if there is none; others in tests
+	logChecks   int                        // calls of checkLogs, under checkingLogs; for the tests
+
+	openElsewhere func([]*os.File) map[*os.File]bool // counted in tests
 
 	x11Dir       string        // where the screens have their sockets
 	desktopPort  int           // of the web page of the desktop
@@ -185,6 +191,8 @@ func New(cfg Config) (*Server, error) {
 	s.tcpPing = tcpPingEvery
 	s.x11Dir, s.desktopPort, s.desktopInput = x11.SocketDir, proto.DesktopPort, make(chan struct{}, 1)
 	s.logLimits, s.logStarted, s.stopLogs = defaultLogLimits, make(chan struct{}, 1), make(chan struct{})
+	s.logWoken, s.newLogWatch = make(chan struct{}, 1), newLogWatch
+	s.openElsewhere = openElsewhere
 	s.started.Store(time.Now())
 	s.locked.Store(cfg.Locked)
 	s.touch()
@@ -221,6 +229,8 @@ func (s *Server) ControlHandler() http.Handler {
 	mux.Handle("DELETE /v1/files", s.active(http.HandlerFunc(s.handleDeleteFile)))
 	mux.Handle("POST /v1/import", s.active(http.HandlerFunc(s.handleImport)))
 	mux.Handle("GET /v1/files/list", s.active(http.HandlerFunc(s.handleListFiles)))
+	mux.Handle("POST /v1/files/archive", s.active(http.HandlerFunc(s.handleReadArchive)))
+	mux.Handle("PUT /v1/files/archive", s.active(http.HandlerFunc(s.handleWriteArchive)))
 	mux.Handle("GET /v1/procs", s.active(http.HandlerFunc(s.handleListProcs)))
 	mux.Handle("GET /v1/procs/{pid}/log", s.active(http.HandlerFunc(s.handleProcLog)))
 	mux.Handle("POST /v1/procs/{pid}/kill", s.active(http.HandlerFunc(s.handleKillProc)))
@@ -247,7 +257,11 @@ func (s *Server) PreviewHandler() http.Handler {
 			FlushInterval:  -1,
 			ModifyResponse: transport.CheckStatus,
 			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-				writeErr(w, http.StatusBadGateway, "preview: nothing listening on port "+strconv.Itoa(port))
+				if errors.Is(err, syscall.ECONNREFUSED) {
+					writeErr(w, http.StatusBadGateway, "preview: nothing listening on port "+strconv.Itoa(port))
+					return
+				}
+				writeErr(w, http.StatusBadGateway, fmt.Sprintf("preview: the app on port %d gave no answer (%v); it may have stopped, or get more connections at once than it accepts", port, err))
 			},
 		}
 		transport.FullDuplex(w)
@@ -468,38 +482,55 @@ func notRegular(st os.FileInfo) string {
 	}
 }
 
-func (s *Server) handleReadFile(w http.ResponseWriter, r *http.Request) {
-	p, err := s.resolve(r.URL.Query().Get("path"))
+// openRegular opens the file that the API calls path. An error that isn't a
+// *badFile is one of the file system.
+func (s *Server) openRegular(path string) (*os.File, os.FileInfo, error) {
+	p, err := s.resolve(path)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
+		return nil, nil, &badFile{err.Error()}
 	}
 	// Checked before opening, which blocks on a FIFO and can act on a device.
 	if st, err := os.Stat(p); err != nil {
-		s.writeFSErr(w, r, err)
-		return
+		return nil, nil, err
 	} else if msg := notRegular(st); msg != "" {
-		writeErr(w, http.StatusBadRequest, msg)
-		return
+		return nil, nil, &badFile{msg}
 	}
 	// O_NONBLOCK and the second check are for a file swapped in between.
 	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		s.writeFSErr(w, r, err)
+		return nil, nil, err
+	}
+	st, err := f.Stat()
+	if err == nil {
+		if msg := notRegular(st); msg != "" {
+			err = &badFile{msg}
+		}
+	}
+	if err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	return f, st, nil
+}
+
+// badFile is why the file API can't use a path, for the caller as it is.
+type badFile struct{ msg string }
+
+func (e *badFile) Error() string { return e.msg }
+
+func (s *Server) handleReadFile(w http.ResponseWriter, r *http.Request) {
+	path := r.URL.Query().Get("path")
+	f, st, err := s.openRegular(path)
+	if err != nil {
+		writeFSErr(w, path, err)
 		return
 	}
 	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		s.writeFSErr(w, r, err)
-		return
-	}
-	if msg := notRegular(st); msg != "" {
-		writeErr(w, http.StatusBadRequest, msg)
-		return
-	}
 	if st.Size() > maxFileSize {
 		writeErr(w, http.StatusRequestEntityTooLarge, "file too large")
+		return
+	}
+	if sendWindow(w, r, f, st.Size()) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
@@ -521,41 +552,54 @@ func copyFile(w io.Writer, r io.Reader) (int64, error) {
 }
 
 func (s *Server) handleWriteFile(w http.ResponseWriter, r *http.Request) {
-	p, err := s.resolve(r.URL.Query().Get("path"))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	asked := p
-	p = s.behindLink(p)
-	mode := os.FileMode(0o644)
-	old, err := os.Stat(p)
-	if err == nil {
-		// The rename below would put a plain file in place of a device.
-		if msg := notRegular(old); msg != "" {
-			writeErr(w, http.StatusBadRequest, msg)
-			return
-		}
-		mode = old.Mode().Perm() // overwriting a script keeps its x bit
-	}
+	path := r.URL.Query().Get("path")
+	var mode *os.FileMode
 	if m := r.URL.Query().Get("mode"); m != "" {
 		v, err := strconv.ParseUint(m, 8, 32)
 		if err != nil || v > 0o777 {
 			writeErr(w, http.StatusBadRequest, "bad mode: want octal permissions, at most 0777")
 			return
 		}
-		mode = os.FileMode(v)
+		mode = new(os.FileMode)
+		*mode = os.FileMode(v)
+	}
+	p, n, err := s.writeFile(path, mode, http.MaxBytesReader(w, r.Body, maxFileSize))
+	if err != nil {
+		writeFSErr(w, path, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"path": s.apiPath(p), "size": n})
+}
+
+// writeFile makes data the file that the API calls path, wholly or not at all.
+// Without a mode it keeps that of the file that is there, or gets 0644. It
+// returns where that is and how much was written.
+func (s *Server) writeFile(path string, mode *os.FileMode, data io.Reader) (string, int64, error) {
+	asked, err := s.resolve(path)
+	if err != nil {
+		return "", 0, &badFile{err.Error()}
+	}
+	p := s.behindLink(asked)
+	perm := os.FileMode(0o644)
+	old, err := os.Stat(p)
+	if err == nil {
+		// The rename below would put a plain file in place of a device.
+		if msg := notRegular(old); msg != "" {
+			return "", 0, &badFile{msg}
+		}
+		perm = old.Mode().Perm() // overwriting a script keeps its x bit
+	}
+	if mode != nil {
+		perm = *mode
 	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		s.writeFSErr(w, r, err)
-		return
+		return "", 0, err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(p), ".safepit-write-*")
 	if err != nil {
-		s.writeFSErr(w, r, err)
-		return
+		return "", 0, err
 	}
-	n, err := copyFile(tmp, http.MaxBytesReader(w, r.Body, maxFileSize))
+	n, err := copyFile(tmp, data)
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
@@ -563,17 +607,16 @@ func (s *Server) handleWriteFile(w http.ResponseWriter, r *http.Request) {
 		keepOwner(tmp.Name(), old)
 	}
 	if err == nil {
-		err = os.Chmod(tmp.Name(), mode)
+		err = os.Chmod(tmp.Name(), perm)
 	}
 	if err == nil {
 		err = os.Rename(tmp.Name(), p)
 	}
 	if err != nil {
 		os.Remove(tmp.Name())
-		s.writeFSErr(w, r, err)
-		return
+		return "", 0, err
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"path": s.apiPath(asked), "size": n})
+	return asked, n, nil
 }
 
 func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
@@ -587,7 +630,7 @@ func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := os.RemoveAll(p); err != nil {
-		s.writeFSErr(w, r, err)
+		writeFSErr(w, r.URL.Query().Get("path"), err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -603,27 +646,38 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	entries, err := os.ReadDir(p)
+	out, err := s.list(p)
 	if err != nil {
-		s.writeFSErr(w, r, err)
+		writeFSErr(w, r.URL.Query().Get("path"), err)
 		return
 	}
-	out := make([]proto.FileEntry, 0, len(entries))
+	if r.URL.Query().Get("tree") == "1" {
+		s.listBelow(p, out)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) list(p string) ([]proto.TreeEntry, error) {
+	entries, err := os.ReadDir(p)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]proto.TreeEntry, 0, len(entries))
 	for _, e := range entries {
 		info, err := e.Info()
 		if err != nil {
 			continue
 		}
-		out = append(out, proto.FileEntry{
+		out = append(out, proto.TreeEntry{FileEntry: proto.FileEntry{
 			Name:    e.Name(),
 			Path:    s.apiPath(filepath.Join(p, e.Name())),
 			Size:    info.Size(),
 			Mode:    info.Mode().String(),
 			IsDir:   e.IsDir(),
 			ModTime: info.ModTime(),
-		})
+		}})
 	}
-	writeJSON(w, http.StatusOK, out)
+	return out, nil
 }
 
 // decodeJSON reads a request body into v, or answers why it can't.
@@ -653,7 +707,11 @@ func writeErr(w http.ResponseWriter, code int, msg string) {
 // writeFSErr answers a failed file operation. The reason names the path that
 // was asked for: the error's own may be a temporary file or, on the local
 // runtime, a path of the host.
-func (s *Server) writeFSErr(w http.ResponseWriter, r *http.Request, err error) {
+func writeFSErr(w http.ResponseWriter, path string, err error) {
+	if bad := (*badFile)(nil); errors.As(err, &bad) {
+		writeErr(w, http.StatusBadRequest, bad.msg)
+		return
+	}
 	if errors.As(err, new(*http.MaxBytesError)) {
 		writeErr(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("file is over the %d MiB limit", maxFileSize>>20))
 		return
@@ -683,7 +741,6 @@ func (s *Server) writeFSErr(w http.ResponseWriter, r *http.Request, err error) {
 			}
 		}
 	}
-	path := r.URL.Query().Get("path")
 	if len(path) > 256 {
 		path = path[:256] + "..."
 	}

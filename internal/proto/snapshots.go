@@ -85,7 +85,17 @@ type NodeImportRequest struct {
 	Image    string `json:"image"`
 	Template string `json:"template,omitempty"`
 	DiskMiB  int    `json:"disk_mib,omitempty"` // the disk that its files have to fit in
+	// Owner is the same for all the imports of an owner, and says nothing else.
+	// The node shares its places between owners; older ones don't know it.
+	Owner string `json:"owner,omitempty"`
 }
+
+// An import waits this long at most for its turn on a node, and then takes this
+// long at most.
+const (
+	ImportWait = 30 * time.Minute
+	ImportTime = 30 * time.Minute
+)
 
 // NodeSnapshot is a node's view of a named snapshot that it wrote.
 type NodeSnapshot struct {

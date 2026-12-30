@@ -33,6 +33,7 @@ const (
 	reaperLeaseTTL           = 15 * time.Second
 	reaperLeaseRenew         = 5 * time.Second
 	leaseTickInterval        = 500 * time.Millisecond
+	ratePruneEvery           = 10 * time.Second
 )
 
 // ReplicaTTL is how long a replica counts as running after its last heartbeat.
@@ -128,6 +129,7 @@ func (s *Server) replicaKeeper() {
 	cancel()
 	t := time.NewTicker(replicaHeartbeatInterval)
 	defer t.Stop()
+	var ratesPruned time.Time
 	for {
 		select {
 		case <-s.baseCtx.Done():
@@ -143,6 +145,12 @@ func (s *Server) replicaKeeper() {
 				}
 			}
 			s.syncRoutes(ctx, now)
+			if s.rateStore != nil && now.Sub(ratesPruned) >= ratePruneEvery {
+				ratesPruned = now
+				if err := s.rateStore.PruneRates(ctx, now, s.rateWindow); err != nil && s.baseCtx.Err() == nil {
+					s.log.Warn("ha: old windows of the rate limit not deleted, will retry", "err", err)
+				}
+			}
 			cancel()
 			s.dropDeadPeers(s.baseCtx)
 		}
@@ -225,13 +233,15 @@ func (s *Server) reaperLoopHA() {
 	}
 	t := time.NewTicker(interval)
 	defer t.Stop()
+	r := newReaping(s.leader.Load)
+	defer r.wg.Wait() // baseCtx has ended
 	for {
 		select {
 		case <-s.baseCtx.Done():
 			return
 		case now := <-t.C:
 			if s.leader.Load() {
-				s.reapExpired(now)
+				s.reapRound(r, now)
 			}
 		}
 	}
@@ -239,8 +249,8 @@ func (s *Server) reaperLoopHA() {
 
 // ---- node routes ----
 
-// localRoutes snapshots the tunnel-mode nodes this replica has parked
-// connections for (node id -> parked connection count).
+// localRoutes snapshots the tunnel-mode nodes this replica has tunnels of (node
+// id -> how many are parked, 0 = all are in use and a request waits for the next).
 func (s *Server) localRoutes() map[string]int {
 	s.nodes.mu.Lock()
 	defer s.nodes.mu.Unlock()
@@ -249,7 +259,7 @@ func (s *Server) localRoutes() map[string]int {
 		if nc.pool == nil {
 			continue // direct mode: reachable from every replica
 		}
-		if n := len(nc.pool); n > 0 {
+		if n := len(nc.pool); n > 0 || nc.busy() {
 			out[id] = n
 		}
 	}
@@ -328,7 +338,8 @@ func (s *Server) resolveNode(ctx context.Context, nodeID string) (*nodeConn, err
 		return local, nil
 	}
 	if s.ha {
-		if nc := s.relayConnFor(ctx, nodeID); nc != nil {
+		// Another replica that has none parked either is no better.
+		if nc := s.relayConnFor(ctx, nodeID, !hasLocal || !local.busy()); nc != nil {
 			return nc, nil
 		}
 		if n, err := s.cfg.Store.GetNode(ctx, nodeID); err == nil && n.URL != "" {
@@ -357,7 +368,7 @@ func (s *Server) nodeConnected(ctx context.Context, nodeID string) bool {
 	if !s.ha {
 		return false
 	}
-	if s.relayConnFor(ctx, nodeID) != nil {
+	if s.relayConnFor(ctx, nodeID, true) != nil {
 		return true
 	}
 	if n, err := s.cfg.Store.GetNode(ctx, nodeID); err == nil && n.URL != "" {
@@ -368,8 +379,9 @@ func (s *Server) nodeConnected(ctx context.Context, nodeID string) bool {
 }
 
 // relayConnFor picks a live replica holding tunnel connections for nodeID
-// and returns a cached relay nodeConn to it.
-func (s *Server) relayConnFor(ctx context.Context, nodeID string) *nodeConn {
+// and returns a cached relay nodeConn to it. With busy, one where they are all in
+// use will do if no other has any.
+func (s *Server) relayConnFor(ctx context.Context, nodeID string, busy bool) *nodeConn {
 	if s.routeStore == nil {
 		return nil
 	}
@@ -382,7 +394,7 @@ func (s *Server) relayConnFor(ctx context.Context, nodeID string) *nodeConn {
 		return nil
 	}
 	for _, rt := range routes {
-		if !s.replicaReachable(ctx, rt) {
+		if rt.Busy && !busy || !s.replicaReachable(ctx, rt) {
 			continue
 		}
 		if nc := s.cachedRelayConn(nodeID, rt); nc != nil {
@@ -572,6 +584,9 @@ func (s *Server) relayHandler() http.Handler {
 			},
 		}
 		transport.FullDuplex(w)
+		if strings.HasSuffix(internalPath, "/guest/v1/pty") {
+			w = transport.Unsent(w)
+		}
 		rp.ServeHTTP(w, r)
 	})
 }

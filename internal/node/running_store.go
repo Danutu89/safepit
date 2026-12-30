@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Danutu89/safepit/internal/egress"
@@ -35,6 +37,13 @@ import (
 const (
 	runningDirName = "running"
 	runningHeader  = "Safepit running sandbox v1\n"
+
+	// adoptTimeout bounds what one VMM may take to answer a starting node, and
+	// adoptParallel how many are asked at once. It is nearly all waiting. So VMMs
+	// that don't answer hold up the start by adoptTimeout for every
+	// adoptParallel of them, and cost no other sandbox its time.
+	adoptTimeout  = 10 * time.Second
+	adoptParallel = 64
 )
 
 // runningRecord is what adopting a sandbox needs besides its VM. It is read
@@ -236,6 +245,20 @@ func (n *Node) unkeep(e *entry) error {
 // sandbox that just woke. systemd gives it 45 s for everything.
 const leaveMemoryTimeout = 20 * time.Second
 
+// awaitMemory waits until e, if it just woke, has all of its memory: nobody
+// brings the rest once this process is gone. Caller holds e.op.
+func (n *Node) awaitMemory(e *entry) {
+	ml, ok := n.cfg.Runtime.(runtime.MemoryLoader)
+	if !ok || e.kept || !ml.MemoryPending(e.vm()) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), leaveMemoryTimeout)
+	defer cancel()
+	if err := ml.WaitMemory(ctx, e.vm()); err != nil {
+		n.log.Error("a sandbox that just woke can't be left running: it is destroyed", "sandbox", e.id, "err", err)
+	}
+}
+
 // leaveRunning ends this process's part in a sandbox whose VM the next one
 // adopts, and reports whether e is one. Caller holds e.op.
 func (n *Node) leaveRunning(e *entry) bool {
@@ -243,15 +266,9 @@ func (n *Node) leaveRunning(e *entry) bool {
 	if !ok {
 		return false
 	}
-	if ml, ok := n.cfg.Runtime.(runtime.MemoryLoader); ok && !e.kept && ml.MemoryPending(e.vm()) {
-		// Nobody brings the rest of its memory once this process is gone.
-		ctx, cancel := context.WithTimeout(context.Background(), leaveMemoryTimeout)
-		err := ml.WaitMemory(ctx, e.vm())
-		cancel()
-		if err != nil {
-			n.log.Error("a sandbox that just woke can't be left running: it is destroyed", "sandbox", e.id, "err", err)
-			return false
-		}
+	if ml, ok := n.cfg.Runtime.(runtime.MemoryLoader); !e.kept && !(ok && ml.MemoryPending(e.vm())) {
+		// Its memory may have come since the node began to stop: from then on
+		// keep leaves it to this.
 		n.keep(e)
 	}
 	if !e.kept {
@@ -308,10 +325,8 @@ func (n *Node) adoptRunning(k runtime.Keeper) {
 		return
 	}
 	key, keyErr := s.key(false)
-	ctx, cancel := context.WithTimeout(context.Background(), loadTimeout)
-	defer cancel()
-	adopted := 0
-	for _, id := range ids {
+	var adopted atomic.Int64
+	adopt := func(id string) {
 		lost := func(msg string, err error) {
 			n.log.Error("sandbox lost: "+msg, "sandbox", id, "err", err)
 			if err := s.dropRunning(id); err != nil {
@@ -326,25 +341,40 @@ func (n *Node) adoptRunning(k runtime.Keeper) {
 			if err := s.dropRunning(id); err != nil {
 				n.log.Warn("could not remove a record", "sandbox", id, "err", err)
 			}
-			continue
+			return
 		}
 		if keyErr != nil {
 			lost("its record can't be decrypted", keyErr)
-			continue
+			return
 		}
 		r, err := s.readRunning(key, id)
 		if err != nil {
 			lost("its record can't be read", err)
-			continue
+			return
 		}
+		ctx, cancel := context.WithTimeout(context.Background(), adoptTimeout)
+		defer cancel()
 		if err := n.adoptOne(ctx, k, id, r); err != nil {
 			lost("its VM can't be taken back", err)
-			continue
+			return
 		}
-		adopted++
+		adopted.Add(1)
 	}
-	if adopted > 0 {
-		n.log.Info("sandboxes left running by the previous run are back", "count", adopted)
+	// All of them end before this returns: what is not adopted by then is
+	// destroyed as a leftover.
+	var wg sync.WaitGroup
+	places := make(chan struct{}, adoptParallel)
+	for _, id := range ids {
+		places <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer func() { <-places; wg.Done() }()
+			adopt(id)
+		}()
+	}
+	wg.Wait()
+	if c := adopted.Load(); c > 0 {
+		n.log.Info("sandboxes left running by the previous run are back", "count", c)
 	}
 }
 

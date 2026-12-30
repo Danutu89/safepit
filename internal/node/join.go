@@ -13,12 +13,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/Danutu89/safepit/internal/proto"
+	"github.com/Danutu89/safepit/internal/tcpalive"
 	"github.com/Danutu89/safepit/internal/version"
 )
 
@@ -83,6 +85,7 @@ func (n *Node) Register(ctx context.Context, jc JoinConfig) (proto.RegisterNodeR
 		}
 	}
 	n.installTokens(resp.NodeToken, previous)
+	n.rejoin.done()
 	return resp, nil
 }
 
@@ -284,12 +287,21 @@ func isAuthStatus(err error) bool {
 
 func (n *Node) heartbeatLoop(ctx context.Context, jc JoinConfig, every time.Duration) {
 	backoff := reconnectBackoffInitial
-	t := time.NewTimer(every)
+	var early earlyBeat
+	t, due := time.NewTimer(every), time.Now().Add(every)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case tok := <-n.rejoin.refused:
+			if early.wanted(tok, n.currentToken(), every) {
+				if d := spread(); d < time.Until(due) {
+					early.turn, due = due, time.Now().Add(d)
+					t.Reset(d)
+				}
+			}
+			continue
 		case <-t.C:
 		case <-n.endedNow: // the gateway still shows it as running
 		}
@@ -312,7 +324,9 @@ func (n *Node) heartbeatLoop(ctx context.Context, jc JoinConfig, every time.Dura
 			backoff = nextBackoff(backoff, reconnectBackoffMax)
 		} else {
 			backoff = reconnectBackoffInitial
+			wait = early.succeeded(every)
 		}
+		due = time.Now().Add(wait)
 		t.Reset(wait)
 	}
 }
@@ -321,18 +335,28 @@ func (n *Node) heartbeatLoop(ctx context.Context, jc JoinConfig, every time.Dura
 // the gateway takes one (it writes one byte), the node starts a
 // replacement and serves HTTP on the taken connection. Failed dials and
 // parked connections dropped right away retry with a bounded backoff.
+//
+// A parked tunnel that the gateway no longer answers on becomes a spare: another
+// one is opened in its place, but it stays, because a request may be on its way
+// in it if this is only an outage.
 func (n *Node) tunnelPool(ctx context.Context, jc JoinConfig, idle int) {
 	slots := make(chan struct{}, idle)
+	spares := make(chan struct{}, maxSpareTunnels)
 	handler := n.Handler()
 	var failures atomic.Int32
+	unused := &unusedTunnels{open: make(chan struct{}, maxTunnels)}
 	for {
+		extra := false // beside the idle ones, for a burst
 		select {
 		case <-ctx.Done():
 			return
 		case slots <- struct{}{}:
+			unused.add(1, 0)
+		case <-unused.open: // want counted it
+			extra = true
 		}
 		go func() {
-			released := false
+			released := extra
 			release := func() {
 				if !released {
 					released = true
@@ -340,29 +364,82 @@ func (n *Node) tunnelPool(ctx context.Context, jc JoinConfig, idle int) {
 				}
 			}
 			defer release()
+			registered := n.rejoin.next()
 			dialAt := time.Now()
 			conn, err := n.dialTunnel(ctx, jc)
 			if err != nil {
-				if ctx.Err() == nil {
+				unused.add(-1, 0)
+				if !extra && ctx.Err() == nil {
 					n.log.Debug("tunnel dial failed", "err", err)
-					sleepCtx(ctx, backoffFor(failures.Add(1)))
+					pause(ctx, backoffFor(failures.Add(1)), registered)
 				}
 				return
 			}
+			unused.add(-1, 1)
 			failures.Store(0)
 			stop := context.AfterFunc(ctx, func() { conn.Close() })
 			defer stop()
 			var b [1]byte
-			if _, err := io.ReadFull(conn, b[:]); err != nil {
+			spare := false
+			err = awaitClaim(conn, b[:], func() {
+				if spare {
+					return
+				}
+				select {
+				case spares <- struct{}{}:
+					spare = true
+					release()
+				default:
+				}
+			})
+			if spare {
+				<-spares
+			}
+			if err != nil {
 				conn.Close()
-				if ctx.Err() == nil && time.Since(dialAt) < time.Second {
+				unused.add(0, -1)
+				if !extra && ctx.Err() == nil && time.Since(dialAt) < time.Second {
 					sleepCtx(ctx, backoffFor(failures.Add(1)))
 				}
 				return
 			}
+			unused.add(0, -1)
+			unused.want(int(b[0]) - 1)
 			release() // taken: let the pool open a replacement
 			serveConn(conn, handler)
 		}()
+	}
+}
+
+// maxSpareTunnels bounds the parked tunnels kept beside those that were opened
+// in their place: every outage that ends leaves a few, until they are taken. A
+// gateway parks at most 64 tunnels of a node.
+const maxSpareTunnels = 28
+
+// claimPoll is how often a parked tunnel is looked at.
+const claimPoll = time.Second
+
+// awaitClaim reads the byte with which the gateway takes a parked tunnel. It
+// calls silent, maybe more than once, while the gateway doesn't answer on it.
+func awaitClaim(conn net.Conn, b []byte, silent func()) error {
+	if !tcpalive.Watch(conn) {
+		_, err := io.ReadFull(conn, b)
+		return err
+	}
+	for {
+		if err := conn.SetReadDeadline(time.Now().Add(claimPoll)); err != nil {
+			return err
+		}
+		_, err := io.ReadFull(conn, b)
+		if err == nil {
+			return conn.SetReadDeadline(time.Time{})
+		}
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			return err
+		}
+		if tcpalive.Silent(conn) {
+			silent()
+		}
 	}
 }
 
@@ -410,14 +487,16 @@ func (n *Node) dialTunnel(ctx context.Context, jc JoinConfig) (net.Conn, error) 
 		conn.Close()
 		return nil, err
 	}
+	tok := n.currentToken()
 	fmt.Fprintf(conn, "GET %s/internal/v1/nodes/%s/tunnel HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nConnection: Upgrade\r\nUpgrade: %s\r\n\r\n",
-		u.EscapedPath(), n.cfg.ID, u.Host, n.token.Load().(string), TunnelUpgrade)
+		u.EscapedPath(), n.cfg.ID, u.Host, tok, TunnelUpgrade)
 	br := bufio.NewReader(conn)
 	resp, err := http.ReadResponse(br, nil)
 	if err != nil {
 		conn.Close()
 		return nil, err
 	}
+	n.rejoin.tunnelAnswered(resp.StatusCode, tok)
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		conn.Close()
 		return nil, fmt.Errorf("tunnel: gateway answered %s", resp.Status)
@@ -427,6 +506,39 @@ func (n *Node) dialTunnel(ctx context.Context, jc JoinConfig) (net.Conn, error) 
 		return nil, err
 	}
 	return &readConn{Conn: conn, r: br}, nil
+}
+
+// maxTunnels bounds the tunnels that are being opened or parked, those of a
+// burst with the idle ones.
+const maxTunnels = 128
+
+// unusedTunnels counts the tunnels that are being opened or parked, and asks for
+// those that a burst needs beside the idle ones. The byte that takes a tunnel is
+// one more than the number of requests that still wait for one. What they lack
+// is opened at once and without a second try: the next byte says what is still
+// missing.
+type unusedTunnels struct {
+	open    chan struct{} // one for each tunnel to open
+	mu      sync.Mutex
+	opening int // with those still in open
+	parked  int
+}
+
+// want asks for tunnels until n are being opened.
+func (u *unusedTunnels) want(n int) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for range min(n-u.opening, maxTunnels-u.opening-u.parked) {
+		u.opening++
+		u.open <- struct{}{} // never full
+	}
+}
+
+func (u *unusedTunnels) add(opening, parked int) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.opening += opening
+	u.parked += parked
 }
 
 // serveConn serves HTTP/1.1 (keep-alive) on one connection until it closes.
@@ -459,6 +571,8 @@ type notifyConn struct {
 	l *oneConnListener
 }
 
+func (c *notifyConn) NetConn() net.Conn { return c.Conn }
+
 func (c *notifyConn) Close() error {
 	err := c.Conn.Close()
 	c.l.Close()
@@ -471,6 +585,9 @@ type readConn struct {
 }
 
 func (c *readConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+// NetConn is for tcpalive.
+func (c *readConn) NetConn() net.Conn { return c.Conn }
 
 type statusErr struct {
 	code int

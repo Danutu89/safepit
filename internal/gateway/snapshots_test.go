@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -329,6 +330,44 @@ func TestAbandonedSnapshot(t *testing.T) {
 	l, err := st.ListSnapshots(t.Context(), "")
 	if n, _ := node.has(); err != nil || len(l) != 2 || n != 0 {
 		t.Errorf("%+v %v, on the node %d", l, err, n)
+	}
+
+	// An import may have waited for its turn first.
+	if err := st.CreateSnapshot(t.Context(), store.Snapshot{ID: "snapimage", OwnerID: "a", Name: "image", Image: "x", NodeID: "n1", State: proto.SnapshotCreating}, 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		late time.Duration
+		left int
+	}{{importTimeout(), 3}, {importTimeout() + createGrace + time.Minute, 2}} {
+		s.reapExpired(now.Add(tc.late))
+		if l, _ := st.ListSnapshots(t.Context(), ""); len(l) != tc.left {
+			t.Errorf("after %v: %d snapshots, want %d", tc.late, len(l), tc.left)
+		}
+	}
+}
+
+// The node learns which imports are of one owner, and not of which.
+func TestImportSaysWhichAreOfOneOwner(t *testing.T) {
+	s, node := snapServer(t, store.NewMemory())
+	marks := make(chan string, 3)
+	node.set(func(w http.ResponseWriter, r *http.Request) bool {
+		if !strings.HasSuffix(r.URL.Path, "/import") {
+			return false
+		}
+		var req proto.NodeImportRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		marks <- req.Owner
+		writeJSON(w, http.StatusOK, proto.NodeSnapshot{Runtime: "local", RootOnly: true, SizeBytes: 1})
+		return true
+	})
+	var got []string
+	for i, owner := range []string{"a", "a", "b"} {
+		s.want(http.StatusAccepted, owner, "POST", "/v1/snapshots/import", fmt.Sprintf(`{"image":"alpine","name":"i%d"}`, i))
+		got = append(got, <-marks)
+	}
+	if got[0] == "" || got[0] != got[1] || got[0] == got[2] || len(got[0]) != 32 {
+		t.Errorf("%q", got)
 	}
 }
 

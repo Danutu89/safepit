@@ -215,7 +215,7 @@ func TestIDIsFreeAfterTheCleanup(t *testing.T) {
 	}
 	var calls int
 	hook := &deleteHookStore{Disk: n.cfg.Snapshots.(ctxStore).SnapshotStore.(*snapshot.Disk)}
-	n.cfg.Snapshots = hook
+	n.cfg.Snapshots, n.forks = hook, hook // one store, as without a bucket
 	arm := func(when string) {
 		calls = 0
 		hook.onDelete = func(string) {

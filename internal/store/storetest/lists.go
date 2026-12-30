@@ -55,6 +55,27 @@ func testSandboxLists(t *testing.T, st store.Store) {
 		if !maps.Equal(got, want) {
 			t.Errorf("sandboxes by node: %v, want %v", got, want)
 		}
+		for _, owner := range []string{"o1", "o2", "nobody"} {
+			owned, keyed := 0, map[string]int{}
+			for _, sb := range all {
+				if sb.OwnerID == owner && sb.State != "lost" {
+					owned++
+					keyed[sb.APIKeyID]++
+				}
+			}
+			use, err := st.UseOfOwner(ctx, owner)
+			must(t, err)
+			if use.Sandboxes != owned {
+				t.Errorf("%s has %d sandboxes, want %d", owner, use.Sandboxes, owned)
+			}
+			for _, key := range []string{"k1", "k2", "k3", ""} {
+				n, err := st.CountKeySandboxes(ctx, owner, key)
+				must(t, err)
+				if n != keyed[key] {
+					t.Errorf("%s has %d sandboxes of key %q, want %d", owner, n, key, keyed[key])
+				}
+			}
+		}
 		for _, node := range []string{"n1", "n2", "n3", "n4", ""} {
 			var want []string
 			for _, sb := range all {

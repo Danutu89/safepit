@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -366,6 +367,12 @@ func testSandboxes(t *testing.T, st store.Store) {
 	defer st.Close()
 	ctx := context.Background()
 	wantNotFound(t, func() error { _, err := st.GetSandbox(ctx, "missing"); return err }())
+	if l, err := st.GetSandboxes(ctx, []string{"missing"}); err != nil || len(l) != 0 {
+		t.Fatalf("%+v %v", l, err)
+	}
+	if l, err := st.GetSandboxes(ctx, nil); err != nil || len(l) != 0 {
+		t.Fatalf("%+v %v", l, err)
+	}
 	wantNotFound(t, st.DeleteSandbox(ctx, "missing"))
 	wantNotFound(t, st.UpdateSandbox(ctx, store.Sandbox{ID: "missing"}))
 
@@ -398,8 +405,13 @@ func testSandboxes(t *testing.T, st store.Store) {
 		got.APIKeyID != "k1" || got.EgressPolicy != s1.EgressPolicy || got.IdlePauseSec != 60 || got.IdleDeleteSec != 600 {
 		t.Fatalf("get sandbox: %+v", got)
 	}
+	many, err := st.GetSandboxes(ctx, []string{"missing", "s1", "parent"}) // the last one is deleted
+	must(t, err)
+	if len(many) != 1 || !reflect.DeepEqual(many[0], got) {
+		t.Fatalf("get sandboxes: %+v, want %+v", many, got)
+	}
 	// Returned metadata is a copy.
-	got.Metadata["task"] = "mutated"
+	got.Metadata["task"], many[0].Metadata["task"] = "mutated", "mutated"
 	gotAgain, _ := st.GetSandbox(ctx, "s1")
 	if gotAgain.Metadata["task"] != "fix-1" {
 		t.Fatalf("metadata escaped: %+v", gotAgain.Metadata)

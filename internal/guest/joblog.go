@@ -28,7 +28,11 @@ func (s *Server) handleProcLog(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	part, from, end, err := s.readLog(pid, offset)
+	most := int64(maxLogChunk)
+	if n, err := strconv.ParseInt(r.Header.Get(proto.HeaderLogLimit), 10, 64); err == nil && n >= 0 {
+		most = min(n, most)
+	}
+	part, from, end, err := s.readLog(pid, offset, most)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -43,8 +47,8 @@ func (s *Server) handleProcLog(w http.ResponseWriter, r *http.Request) {
 	w.Write(part)
 }
 
-// readLog reads from the log of a process. end is -1 when there is none.
-func (s *Server) readLog(pid int, offset int64) (part []byte, from, end int64, err error) {
+// readLog reads at most most bytes from the log of a process. end is -1 when there is none.
+func (s *Server) readLog(pid int, offset, most int64) (part []byte, from, end int64, err error) {
 	// Nothing moves in the file, and it stays open, while this is held.
 	s.checkingLogs.Lock()
 	defer s.checkingLogs.Unlock()
@@ -68,7 +72,7 @@ func (s *Server) readLog(pid int, offset int64) (part []byte, from, end int64, e
 		at = 0 // with the mark, where something is missing
 	}
 	at = min(at, st.Size())
-	part = make([]byte, min(st.Size()-at, maxLogChunk))
+	part = make([]byte, min(st.Size()-at, most))
 	n, err := l.f.ReadAt(part, at)
 	if err != nil && err != io.EOF {
 		return nil, 0, 0, err

@@ -421,7 +421,9 @@ func TestFailedReadsAreErrors(t *testing.T) {
 			return second(s.ListAccessRequests(ctx, store.AccessRequestQuery{OwnerID: "o1"}))
 		}},
 		{"webhooks", func(ctx context.Context, s *store.SQL) error { return second(s.ListWebhooks(ctx, "o1")) }},
-		{"due deliveries", func(ctx context.Context, s *store.SQL) error { return second(s.DueDeliveries(ctx, seedAt, 10)) }},
+		{"due deliveries", func(ctx context.Context, s *store.SQL) error {
+			return second(s.DueDeliveries(ctx, seedAt, 10, store.DueSkip{Owners: []string{"x"}, Webhooks: []string{"x"}}))
+		}},
 		{"join tokens", func(ctx context.Context, s *store.SQL) error { return second(s.ListJoinTokens(ctx)) }},
 		{"replicas", func(ctx context.Context, s *store.SQL) error { return second(s.ListReplicas(ctx, time.Time{})) }},
 		{"routes", func(ctx context.Context, s *store.SQL) error {

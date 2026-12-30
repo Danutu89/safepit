@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -58,8 +60,18 @@ func NewSQLiteDSN(path string) string {
 // keeps the queries shared: placeholders are written with "?", converted to
 // $n on Postgres, and metadata is bound as JSON text / JSONB respectively.
 type SQL struct {
+	gate ownerGate
+
 	db *sql.DB
-	pg bool
+	// rdb is where a read outside a transaction goes: db, or for SQLite in WAL
+	// mode connections of their own, which don't wait for the one that writes.
+	// They refuse every write (query_only).
+	rdb *sql.DB
+	pg  bool
+	wal bool // SQLite, and its journal is a WAL
+
+	walMax int64        // walLimit, or less in a test
+	writes atomic.Int64 // counted for boundWAL
 }
 
 type dialect struct {
@@ -99,6 +111,9 @@ func (s *SQL) exec(ctx context.Context, q string, args ...any) (sql.Result, erro
 	for attempt := 0; ; attempt++ {
 		res, err = s.db.ExecContext(ctx, s.rebind(q), args...)
 		if s.pg || !isBusyErr(err) || attempt >= maxBusyRetries {
+			if err == nil {
+				s.boundWAL(ctx)
+			}
 			return res, err
 		}
 		if werr := busyBackoff(ctx, attempt); werr != nil {
@@ -169,6 +184,7 @@ func (s *SQL) withTx(ctx context.Context, fn func(*sql.Tx) error) error {
 		}
 		err = tx.Commit()
 		if err == nil {
+			s.boundWAL(ctx)
 			return nil
 		}
 		if !s.pg && isBusyErr(err) && attempt < maxBusyRetries {
@@ -181,12 +197,64 @@ func (s *SQL) withTx(ctx context.Context, fn func(*sql.Tx) error) error {
 	}
 }
 
+const (
+	walLook = 1000 // writes between two looks at the WAL
+	// walLimit is the size past which the WAL is emptied, in bytes.
+	walLimit = 64 << 20
+	// walWait is how long that may hold the writes back, for each walLimit that
+	// the WAL has: reads that are always longer than the first waits don't let
+	// it grow for ever.
+	walWait     = 100 * time.Millisecond
+	busyTimeout = 5 * time.Second // as in NewSQLiteDSN
+)
+
+// boundWAL is called after a write. SQLite copies the WAL into the database by
+// itself, but starts it again only at a moment when nobody reads from it, and
+// with several readers that moment may never come. Past the limit this waits a
+// little for the reads that run, and empties the WAL. What fails here is tried
+// again after the next walLook writes: the write itself is done.
+func (s *SQL) boundWAL(ctx context.Context) {
+	if !s.wal || s.writes.Add(1)%walLook != 0 {
+		return
+	}
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	var busy, frames, copied int64
+	err = conn.QueryRowContext(ctx, "PRAGMA wal_checkpoint(PASSIVE)").Scan(&busy, &frames, &copied)
+	size := frames * 4096 // the size of a page
+	if err != nil || size < s.walMax {
+		return
+	}
+	setWait := func(ctx context.Context, d time.Duration) error {
+		_, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA busy_timeout=%d", d.Milliseconds()))
+		return err
+	}
+	if setWait(ctx, min(walWait*time.Duration(size/s.walMax), busyTimeout)) == nil {
+		conn.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &frames, &copied)
+	}
+	if setWait(context.WithoutCancel(ctx), busyTimeout) != nil {
+		// The next write opens another connection, with the timeout of the DSN.
+		conn.Raw(func(any) error { return driver.ErrBadConn })
+	}
+}
+
+// queryRow and query only read, and see every write that returned before them.
+// A statement that writes and returns rows goes to writeRow, and a read that
+// decides about a write belongs in its transaction.
 func (s *SQL) queryRow(ctx context.Context, q string, args ...any) *sql.Row {
-	return s.db.QueryRowContext(ctx, s.rebind(q), args...)
+	return s.rdb.QueryRowContext(ctx, s.rebind(q), args...)
 }
 
 func (s *SQL) query(ctx context.Context, q string, args ...any) (*sql.Rows, error) {
-	return s.db.QueryContext(ctx, s.rebind(q), args...)
+	return s.rdb.QueryContext(ctx, s.rebind(q), args...)
+}
+
+// writeRow is queryRow for a statement that writes.
+func (s *SQL) writeRow(ctx context.Context, q string, args ...any) *sql.Row {
+	return s.db.QueryRowContext(ctx, s.rebind(q), args...)
 }
 
 // timeArg converts a time to the column representation of the dialect:
@@ -317,9 +385,14 @@ func isUniqueErr(err error) bool {
 	return errors.As(err, &pg) && pg.Code == "23505" // unique_violation
 }
 
+// sqliteReaders is how many reads run at the same time: the short ones of the
+// requests still have a connection while a few long lists or exports run. Each
+// has a page cache of its own, of up to 2 MB.
+const sqliteReaders = 4
+
 // OpenSQLite opens (creating if needed) a SQLite-backed store. WAL,
-// busy_timeout and foreign keys are enabled; a single connection avoids
-// SQLITE_BUSY between writers.
+// busy_timeout and foreign keys are enabled; a single connection for all that
+// writes avoids SQLITE_BUSY between writers.
 func OpenSQLite(path string) (*SQL, error) {
 	if path == "" {
 		return nil, errors.New("store: sqlite path is required")
@@ -330,17 +403,32 @@ func OpenSQLite(path string) (*SQL, error) {
 	if err := makeSQLitePrivate(path); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", NewSQLiteDSN(path))
+	return openSQLite("sqlite", path)
+}
+
+func openSQLite(driver, path string) (*SQL, error) {
+	db, err := sql.Open(driver, NewSQLiteDSN(path))
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
-	s := &SQL{db: db}
+	s := &SQL{db: db, rdb: db, walMax: walLimit}
 	if err := s.init(context.Background()); err != nil {
 		db.Close()
 		return nil, err
 	}
+	// Without WAL (:memory:, or a file system that can't share memory between
+	// connections) a reader and the writer would lock each other out.
+	if !s.wal {
+		return s, nil
+	}
+	if s.rdb, err = sql.Open(driver, NewSQLiteDSN(path)+"&_pragma=query_only(1)"); err != nil {
+		db.Close()
+		return nil, err
+	}
+	s.rdb.SetMaxOpenConns(sqliteReaders)
+	s.rdb.SetMaxIdleConns(sqliteReaders)
 	return s, nil
 }
 
@@ -414,7 +502,7 @@ func OpenPostgres(dsn string) (*SQL, error) {
 	db.SetMaxOpenConns(pgMaxConns)
 	db.SetMaxIdleConns(pgMaxConns)
 	db.SetConnMaxIdleTime(5 * time.Minute)
-	s := &SQL{db: db, pg: true}
+	s := &SQL{db: db, rdb: db, pg: true}
 	if err := s.init(context.Background()); err != nil {
 		db.Close()
 		return nil, err
@@ -441,7 +529,11 @@ func (s *SQL) init(ctx context.Context) error {
 		for _, p := range []string{"PRAGMA busy_timeout=5000", "PRAGMA journal_mode=WAL", "PRAGMA foreign_keys=ON"} {
 			var err error
 			for attempt := 0; attempt <= maxBusyRetries; attempt++ {
-				_, err = s.db.ExecContext(ctx, p)
+				var now string // what the pragma is after it, if it says
+				if err = s.db.QueryRowContext(ctx, p).Scan(&now); errors.Is(err, sql.ErrNoRows) {
+					err = nil
+				}
+				s.wal = s.wal || now == "wal"
 				if !isBusyErr(err) {
 					break
 				}
@@ -681,6 +773,12 @@ DROP INDEX IF EXISTS sandboxes_node`
 // does the foreign key on Postgres.
 const parentIndex = "CREATE INDEX IF NOT EXISTS sandboxes_parent ON sandboxes (parent_id) WHERE parent_id IS NOT NULL"
 
+// Migration 33: what an owner has is counted at each of their creates and at
+// each /me, from the index alone. The second column is one that no query asks
+// for, or SQLite, which has no statistics, would take this index for the
+// sandboxes of a key and sort them.
+const ownerUseIndex = "CREATE INDEX IF NOT EXISTS sandboxes_owner_use ON sandboxes (owner_id, stored_bytes, state, api_key_id, deleted_at) WHERE deleted_at IS NULL"
+
 func migrationsFor(pg bool) []migration {
 	if pg {
 		return []migration{
@@ -716,6 +814,7 @@ func migrationsFor(pg bool) []migration {
 			{version: 30, sql: runsSchema(pg)},
 			{version: 31, sql: defaultSizeSchema(pg)},
 			{version: 32, sql: queueSchema(pg)},
+			{version: 33, sql: ownerUseIndex},
 		}
 	}
 	return []migration{
@@ -751,6 +850,7 @@ func migrationsFor(pg bool) []migration {
 		{version: 30, sql: runsSchema(pg)},
 		{version: 31, sql: defaultSizeSchema(pg)},
 		{version: 32, sql: queueSchema(pg)},
+		{version: 33, sql: ownerUseIndex},
 	}
 }
 
@@ -854,7 +954,13 @@ func splitStatements(src string) []string {
 	return out
 }
 
-func (s *SQL) Close() error { return s.db.Close() }
+func (s *SQL) Close() error {
+	var err error
+	if s.rdb != s.db {
+		err = s.rdb.Close()
+	}
+	return errors.Join(err, s.db.Close())
+}
 
 // ---- API keys ----
 
@@ -1242,6 +1348,17 @@ func (s *SQL) GetSandbox(ctx context.Context, id string) (Sandbox, error) {
 	return sb, err
 }
 
+func (s *SQL) GetSandboxes(ctx context.Context, ids []string) ([]Sandbox, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var args []any
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	return s.sandboxes(ctx, "SELECT "+selectSandboxCols+" FROM sandboxes WHERE id IN ("+marks(len(ids))+") AND deleted_at IS NULL", args...)
+}
+
 func (s *SQL) UpdateSandbox(ctx context.Context, sb Sandbox, evs ...Event) error {
 	q, args, err := s.updateSandbox(sb)
 	if err != nil {
@@ -1427,9 +1544,13 @@ func (s *SQL) AppendUsage(ctx context.Context, e UsageEvent) error {
 	if e.Quantity == 0 {
 		e.Quantity = 1
 	}
-	return s.queryRow(ctx,
+	err := s.writeRow(ctx,
 		"INSERT INTO usage_events (sandbox_id, owner_id, kind, quantity, at) VALUES (?, ?, ?, ?, ?) RETURNING id",
 		e.SandboxID, e.OwnerID, e.Kind, e.Quantity, s.timeArg(e.At)).Scan(&e.ID)
+	if err == nil {
+		s.boundWAL(ctx)
+	}
+	return err
 }
 
 func (s *SQL) ListUsage(ctx context.Context, sandboxID string) ([]UsageEvent, error) {

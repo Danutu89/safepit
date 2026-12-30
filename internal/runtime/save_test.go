@@ -323,40 +323,46 @@ func TestTarFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := diskStore(t)
-	if _, err := d.Put(t.Context(), "s/a.tar", &b); err != nil {
+	if _, err := d.Put(t.Context(), "s/a.tar", bytes.NewReader(b.Bytes())); err != nil {
 		t.Fatal(err)
 	}
+	putList(t, d, "s/a.list", b.Bytes())
+	t.Run("archive", func(t *testing.T) { testTarFiles(t, d, below, "", "s/a.tar") })
+	t.Run("list", func(t *testing.T) { testTarFiles(t, d, below, "s/a.list", "none") })
+}
+
+func testTarFiles(t *testing.T, d snapshot.SnapshotStore, below, list, key string) {
 	for _, store := range []snapshot.SnapshotStore{d, distant{SnapshotStore: d}} {
 		for dir, want := range map[string]string{
 			"/": "bin both conf etc lnk loop plain usr", "": "bin both conf etc lnk loop plain usr", "etc": "apt hard passwd", "/etc/apt/": "new",
 			"/bin": "ls", "conf": "apt hard passwd", "/lnk": "new", "both": "above below", "../etc/../etc": "apt hard passwd", "usr/bin": "ls",
 		} {
-			got, err := tarFiles(t.Context(), store, "s/a.tar", below, dir, 100)
+			got, err := listedFiles(t.Context(), store, list, key, below, dir, 100)
 			if err != nil || names(got) != want {
 				t.Errorf("%q: %q, %v; want %q", dir, names(got), err, want)
 			}
 		}
 		for dir, want := range map[string]error{"none": fs.ErrNotExist, "/var": fs.ErrNotExist, "/var/log": fs.ErrNotExist, "etc/issue": fs.ErrNotExist,
 			"etc/passwd": ErrNotDir, "plain": ErrNotDir, "plain/f": ErrNotDir, "etc/apt/old": fs.ErrNotExist} {
-			if got, err := tarFiles(t.Context(), store, "s/a.tar", below, dir, 100); !errors.Is(err, want) {
+			if got, err := listedFiles(t.Context(), store, list, key, below, dir, 100); !errors.Is(err, want) {
 				t.Errorf("%q: %q, %v; want %v", dir, names(got), err, want)
 			}
 		}
-		if _, err := tarFiles(t.Context(), store, "s/a.tar", below, "loop", 100); err == nil {
+		if _, err := listedFiles(t.Context(), store, list, key, below, "loop", 100); err == nil {
 			t.Error("a loop has files")
 		}
 	}
-	got, err := tarFiles(t.Context(), d, "s/a.tar", below, "/lnk/../../lnk", 100)
+	got, err := listedFiles(t.Context(), d, list, key, below, "/lnk/../../lnk", 100)
 	if err != nil || len(got) != 1 || got[0].Path != "/lnk/new" || got[0].Size != 3 {
 		t.Errorf("files %+v, %v", got, err)
 	}
-	if got, err = tarFiles(t.Context(), d, "s/a.tar", below, "etc", 3); err != nil || got[1].Size != 3 {
+	if got, err = listedFiles(t.Context(), d, list, key, below, "etc", 3); err != nil || got[1].Size != 3 {
 		t.Errorf("a hard link: %+v, %v", got, err)
 	}
-	if _, err := tarFiles(t.Context(), d, "s/a.tar", below, "etc", 2); !errors.Is(err, ErrTooManyFiles) {
+	if _, err := listedFiles(t.Context(), d, list, key, below, "etc", 2); !errors.Is(err, ErrTooManyFiles) {
 		t.Errorf("over the limit: %v", err)
 	}
-	if got, err := tarFiles(t.Context(), d, "s/a.tar", "", "/", 100); err != nil || names(got) != "both etc lnk loop plain" {
+	if got, err := listedFiles(t.Context(), d, list, key, "", "/", 100); err != nil || names(got) != "both etc lnk loop plain" {
 		t.Errorf("over nothing: %q, %v", names(got), err)
 	}
 }

@@ -39,6 +39,8 @@ const (
 	DefaultMaxRetries = 2
 	// DefaultMaxRetryWait caps a single wait between retries.
 	DefaultMaxRetryWait = 30 * time.Second
+	// DefaultParallel is how many requests at once a client keeps connections for.
+	DefaultParallel = 16
 	// maxRedirects is the same bound net/http uses by default.
 	maxRedirects = 10
 	// maxEventBytes bounds one event of a stream, twice the longest line the
@@ -63,6 +65,9 @@ type Config struct {
 	// redirect policy is wrapped so the key is dropped on cross-host
 	// redirects.
 	HTTPClient *http.Client
+	// Parallel is how many requests at once HTTPClient is good for; Client.Parallel
+	// returns it. 0 uses DefaultParallel.
+	Parallel int
 	// MaxRetries is the number of retries after a 429 response. 0 uses
 	// DefaultMaxRetries; negative disables retries.
 	MaxRetries int
@@ -109,6 +114,7 @@ type Client struct {
 	apiKey       string
 	userAgent    string
 	hc           *http.Client
+	parallel     int
 	maxRetries   int
 	maxRetryWait time.Duration
 	// sleep waits between retries; tests replace it.
@@ -125,6 +131,12 @@ func New(cfg Config) (*Client, error) {
 	if cfg.HTTPClient != nil {
 		copied := *cfg.HTTPClient
 		hc = &copied
+	} else if tr, ok := http.DefaultTransport.(*http.Transport); ok {
+		// It keeps two idle connections to a server: of more requests at once, each
+		// would end by closing its own.
+		tr = tr.Clone()
+		tr.MaxIdleConnsPerHost = DefaultParallel
+		hc.Transport = tr
 	}
 	baseURL, err := url.Parse(base)
 	if err != nil {
@@ -170,12 +182,16 @@ func New(cfg Config) (*Client, error) {
 		apiKey:       cfg.APIKey,
 		userAgent:    cfg.UserAgent,
 		hc:           hc,
+		parallel:     cmp.Or(cfg.Parallel, DefaultParallel),
 		maxRetries:   maxRetries,
 		maxRetryWait: maxWait,
 	}
 	c.sleep = sleepCtx
 	return c, nil
 }
+
+// Parallel is how many requests at once the client's connections are good for.
+func (c *Client) Parallel() int { return c.parallel }
 
 // isSameGateway reports whether u is on the configured gateway. Moving from
 // http to https on the same host counts, a downgrade to http does not.
@@ -872,19 +888,38 @@ func decodeExecEvent(name string, data []byte) (proto.ExecEvent, error) {
 
 // ReadFile downloads a file's bytes.
 func (c *Client) ReadFile(ctx context.Context, id, path string) ([]byte, error) {
+	f, err := c.OpenFile(ctx, id, path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+// OpenFile downloads a file as it is read. Past MaxFileSize a read fails.
+func (c *Client) OpenFile(ctx context.Context, id, path string) (io.ReadCloser, error) {
 	resp, err := c.send(ctx, http.MethodGet, sandboxPath(id)+"/files", url.Values{"path": {path}}, nil, "", "")
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxFileSize+1))
-	if err != nil {
-		return nil, err
+	return &openFile{ReadCloser: resp.Body}, nil
+}
+
+type openFile struct {
+	io.ReadCloser
+	size int64
+}
+
+func (f *openFile) Read(p []byte) (int, error) {
+	n, err := f.ReadCloser.Read(p)
+	if f.size += int64(n); f.size > MaxFileSize {
+		return 0, &TooLargeError{What: "file", Size: MaxFileSize + 1, Limit: MaxFileSize}
 	}
-	if len(data) > MaxFileSize {
-		return nil, &TooLargeError{What: "file", Size: int64(len(data)), Limit: MaxFileSize}
-	}
-	return data, nil
+	return n, err
 }
 
 // WriteFile uploads a file. A zero mode lets the server use its default.
@@ -913,6 +948,47 @@ func (c *Client) ListFiles(ctx context.Context, id, path string) ([]proto.FileEn
 		out = []proto.FileEntry{}
 	}
 	return out, err
+}
+
+// ListTree is ListFiles that may also have, as Entries, what is in the
+// directories below. A server that doesn't know that answers like ListFiles.
+func (c *Client) ListTree(ctx context.Context, id, path string) ([]proto.TreeEntry, error) {
+	var out []proto.TreeEntry
+	err := c.doJSON(ctx, http.MethodGet, sandboxPath(id)+"/files/list", url.Values{"path": {path}, "tree": {"1"}}, nil, &out)
+	return out, err
+}
+
+// ReadArchive asks for small files in one answer: a tar with those of paths, in
+// that order, that ends before the first that can't be read or is larger than
+// proto.ArchiveFileSize. A server that has no archives answers 404.
+func (c *Client) ReadArchive(ctx context.Context, id string, paths []string) (io.ReadCloser, error) {
+	body, err := json.Marshal(proto.ArchiveRequest{Paths: paths})
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.send(ctx, http.MethodPost, sandboxPath(id)+"/files/archive", nil, body, "application/json", "")
+	if err != nil {
+		return nil, err
+	}
+	return resp.Body, nil
+}
+
+// WriteArchive writes the n files of a tar, each like WriteFile does, up to the
+// first error. A server that has no archives answers 404.
+func (c *Client) WriteArchive(ctx context.Context, id string, archive []byte, n int) error {
+	resp, err := c.send(ctx, http.MethodPut, sandboxPath(id)+"/files/archive", nil, archive, "application/x-tar", "")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var got proto.ArchiveWritten
+	if err := c.hideKey(decodeAnswer(resp.Body, &got)); err != nil {
+		return err
+	}
+	if got.Files != n {
+		return fmt.Errorf("the server wrote %d of %d files", got.Files, n)
+	}
+	return nil
 }
 
 // DeleteFile removes a file or directory tree inside a sandbox.

@@ -13,6 +13,7 @@ import (
 	"testing/iotest"
 	"unicode/utf8"
 
+	"github.com/Danutu89/safepit/internal/guest"
 	"github.com/Danutu89/safepit/internal/proto"
 )
 
@@ -131,31 +132,31 @@ func TestReadWindow(t *testing.T) {
 		"not UTF-8":          {file: "caf\xe9\n", from: 1, lines: 5, text: "caf\ufffd\n", note: "not all of it is UTF-8"},
 	} {
 		for how, r := range map[string]io.Reader{"at once": strings.NewReader(tc.file), "in halves": iotest.HalfReader(strings.NewReader(tc.file))} {
-			w, err := readWindow(r, tc.from, tc.lines, 1001)
+			w, err := guest.ReadWindow(r, tc.from, tc.lines, 1001)
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, failed := w.show("f", tc.from, tc.asked)
+			got, failed := showWindow(w, "f", tc.from, tc.asked)
 			rest, ok := strings.CutPrefix(got, tc.text)
 			if !ok || failed != tc.failed || !strings.Contains(rest, tc.note) || tc.whole != (rest == "") {
 				t.Errorf("%s, %s: %v %.200q ... %q", name, how, failed, got, rest)
 			}
 		}
 	}
-	if w, err := readWindow(bytes.NewReader([]byte("\x7fELF\x00\x01")), 1, 1, 100); err != nil || !w.binary {
+	if w, err := guest.ReadWindow(bytes.NewReader([]byte("\x7fELF\x00\x01")), 1, 1, 100); err != nil || !w.Binary {
 		t.Errorf("binary: %+v %v", w, err)
 	}
-	if _, err := readWindow(io.MultiReader(strings.NewReader("a\n"), iotest.ErrReader(io.ErrUnexpectedEOF)), 1, 1, 100); err == nil {
+	if _, err := guest.ReadWindow(io.MultiReader(strings.NewReader("a\n"), iotest.ErrReader(io.ErrUnexpectedEOF)), 1, 1, 100); err == nil {
 		t.Error("a file that was cut looks whole")
 	}
 	// Following the offsets reads every line once.
 	file, all := numbered(3000), ""
 	for from := 1; from <= 3000; {
-		w, err := readWindow(strings.NewReader(file), from, 2000, 1000)
-		if err != nil || w.last < from || len(w.text) > 1000 {
+		w, err := guest.ReadWindow(strings.NewReader(file), from, 2000, 1000)
+		if err != nil || w.Last < from || len(w.Text) > 1000 {
 			t.Fatalf("from %d: %+v, %v", from, w, err)
 		}
-		all, from = all+string(w.text), w.last+1
+		all, from = all+string(w.Text), w.Last+1
 	}
 	if all != file {
 		t.Error("the parts aren't the file")
@@ -287,11 +288,11 @@ func TestSharedToolCases(t *testing.T) {
 			if a.Limit != nil {
 				lines = *a.Limit
 			}
-			w, err := readWindow(strings.NewReader(answer.Text), from, lines, mcpMaxText)
+			w, err := guest.ReadWindow(strings.NewReader(answer.Text), from, lines, mcpMaxText)
 			if err != nil {
 				t.Fatal(tc.Name, err)
 			}
-			text, failed = w.show(a.Path, from, a.Limit != nil)
+			text, failed = showWindow(w, a.Path, from, a.Limit != nil)
 		case "list_files":
 			var list []proto.FileEntry
 			if err := json.Unmarshal(answer.JSON, &list); err != nil {

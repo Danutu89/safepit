@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
@@ -36,7 +37,7 @@ func (g *GVisor) templateRoot(spec Spec) string {
 }
 
 // Save implements Saver. A full one has the checkpoint, and the changed files
-// next to it for SnapshotFiles.
+// next to it for SnapshotFiles, with their list.
 func (g *GVisor) Save(ctx context.Context, id string, store snapshot.SnapshotStore, prefix string, opt SaveOptions) (_ *snapshot.Manifest, err error) {
 	if opt.Done != nil {
 		opt.Done = sync.OnceFunc(opt.Done)
@@ -96,7 +97,14 @@ func (g *GVisor) Save(ctx context.Context, id string, store snapshot.SnapshotSto
 	m.SandboxID, m.RootOnly = id, opt.RootOnly
 	m.StartedOnFiles = in.onFiles && !opt.RootOnly
 	m.Parts = map[string]string{}
+	var list *tarList
 	if withLayer {
+		st, err := layer.Stat()
+		if err != nil {
+			return nil, err
+		}
+		list = putTarList(ctx, store, prefix, func(w io.Writer) error { return writeTarList(w, io.NewSectionReader(layer, 0, st.Size())) })
+		defer list.stop()
 		if _, err := store.Put(ctx, prefix+gvUpperPart, layer); err != nil {
 			return nil, fmt.Errorf("runtime/gvisor: store the files: %w", err)
 		}
@@ -107,6 +115,9 @@ func (g *GVisor) Save(ctx context.Context, id string, store snapshot.SnapshotSto
 			return nil, err
 		}
 	}
+	if list != nil {
+		list.addTo(m)
+	}
 	return m, snapshot.PutManifest(ctx, store, prefix, m)
 }
 
@@ -116,16 +127,40 @@ func (g *GVisor) savedManifest(spec Spec) *snapshot.Manifest {
 }
 
 // capture writes the files of a running sandbox, and its checkpoint, of one and
-// the same moment.
+// the same moment, both in one directory. A sandbox that was paused stays so.
 func (g *GVisor) capture(ctx context.Context, in *gvInst, upper, ckpt string, opt SaveOptions) (err error) {
-	if err := g.run(ctx, in.args("pause", in.id)...); err != nil {
+	in.saving.mu.Lock()
+	defer in.saving.mu.Unlock()
+	if err := g.placeForRoom(ctx, in); err != nil {
 		return err
 	}
-	defer func() {
+	defer g.endRoom(in, filepath.Dir(ckpt))
+	paused, caller := in.saving.paused, ctx
+	// runsc only asks for the save. Without it the sentry would go on writing, with
+	// the room for that taken back: so a caller that went away is waited for.
+	ctx = context.WithoutCancel(ctx)
+	if !paused {
+		if err := g.pause(ctx, in); err != nil {
+			return err
+		}
+	}
+	if err = g.beginRoom(caller, in); err == nil {
+		err = g.writeSave(ctx, in, upper, ckpt, opt)
+	}
+	if lerr := g.lowerLimit(in, filepath.Dir(ckpt)); lerr != nil {
+		slog.Error("a sandbox was not resumed after a snapshot", "sandbox", in.id, "err", lerr)
+		return errors.Join(err, lerr)
+	}
+	if !paused {
 		ctx, cancel := cleanupContext(ctx)
 		defer cancel()
+		in.saving.paused = false // for the node it runs, also when this fails
 		err = errors.Join(err, g.run(ctx, in.args("resume", in.id)...))
-	}()
+	}
+	return err
+}
+
+func (g *GVisor) writeSave(ctx context.Context, in *gvInst, upper, ckpt string, opt SaveOptions) error {
 	if opt.RootOnly || !opt.ForFork {
 		if err := g.run(ctx, in.args("tar", "rootfs-upper", "--file", upper, in.id)...); err != nil {
 			return err
@@ -177,7 +212,21 @@ func (g *GVisor) SaveTree(ctx context.Context, dir string, spec Spec, store snap
 	}
 	m := g.savedManifest(spec)
 	m.RootOnly, m.NoTemplate = true, true
-	return m, putTar(ctx, store, m, prefix, gvUpperPart, func(w io.Writer) error { return tarSystem(w, dir) })
+	pr, pw := io.Pipe()
+	list := putTarList(ctx, store, prefix, func(w io.Writer) error {
+		defer pr.Close()
+		return writeTarList(w, pr)
+	})
+	defer list.stop()
+	if err := addTar(ctx, store, m, prefix, gvUpperPart, func(w io.Writer) error {
+		err := tarSystem(alsoTo{w, pw}, dir)
+		pw.CloseWithError(err)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	list.addTo(m)
+	return m, snapshot.PutManifest(ctx, store, prefix, m)
 }
 
 func (g *GVisor) SnapshotFiles(ctx context.Context, store snapshot.SnapshotStore, m *snapshot.Manifest, dir string, limit int) ([]proto.FileEntry, error) {
@@ -185,7 +234,7 @@ func (g *GVisor) SnapshotFiles(ctx context.Context, store snapshot.SnapshotStore
 	if !m.NoTemplate {
 		below = g.templateRoot(Spec{Template: m.Template})
 	}
-	return tarFiles(ctx, store, m.Part(gvUpperPart), below, dir, limit)
+	return listedFiles(ctx, store, m.Part(gvUpperList), m.Part(gvUpperPart), below, dir, limit)
 }
 
 // startFrom starts a sandbox with the files of a root-only snapshot.

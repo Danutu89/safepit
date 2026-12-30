@@ -81,16 +81,39 @@ func testDeliveries(t *testing.T, st store.Store) {
 	}
 	due := func(now time.Time, want ...string) []store.Delivery {
 		t.Helper()
-		ds, err := st.DueDeliveries(ctx, now, 100)
+		ds, err := st.DueDeliveries(ctx, now, 100, store.DueSkip{})
 		must(t, err)
 		if got := eventIDs(ds); !slices.Equal(got, append([]string{}, want...)) {
 			t.Fatalf("due: %v, want %v", got, want)
 		}
 		return ds
 	}
+	must(t, st.AddDeliveries(ctx, nil))
+	add("gone", "e1", "a", at)
+	// Many at once, more than one statement has: what is told twice, before or in
+	// the same call, and what is for a webhook that is gone stays out.
+	must(t, st.CreateWebhook(ctx, store.Webhook{ID: "wh0", OwnerID: "o", URL: "https://a.test", CreatedAt: at, UpdatedAt: at}, 9))
+	add("wh0", "m007", "a", at)
+	many, want := []store.Delivery{}, []string{"m007"}
+	for i := range 250 {
+		ev := fmt.Sprintf("m%03d", i)
+		for j, hook := range []string{"wh0", "gone", "wh0"} {
+			many = append(many, store.Delivery{ID: fmt.Sprint(ev, j), WebhookID: hook, EventID: ev, EventType: "t", OrderKey: "a", Payload: "{}", NextAttempt: at, CreatedAt: at})
+		}
+		if i != 7 {
+			want = append(want, ev)
+		}
+	}
+	must(t, st.AddDeliveries(ctx, many))
+	listed, err := st.ListDeliveries(ctx, "wh0", 0, 1000)
+	must(t, err)
+	slices.Reverse(listed)
+	if ids := eventIDs(listed); !slices.Equal(ids, want) {
+		t.Fatalf("many at once: %v, want %v", ids, want)
+	}
+	must(t, st.DeleteWebhook(ctx, "wh0"))
 	add("wh1", "e1", "a", at)
 	add("wh1", "e1", "a", at) // told twice
-	add("gone", "e1", "a", at)
 	add("wh1", "e2", "a", at)
 	add("wh1", "e3", "b", at.Add(time.Second))
 	add("wh2", "e2", "a", at.Add(2*time.Second))
@@ -99,6 +122,24 @@ func testDeliveries(t *testing.T, st store.Store) {
 	first := due(at.Add(time.Minute), "e1", "e3", "e2")[0]
 	if first.ID != "wh1e1" || first.State != store.DeliveryPending || first.Payload != "{}" || first.Attempts != 0 || first.DoneAt != nil || !first.CreatedAt.Equal(at) || first.SandboxID != "sb" {
 		t.Fatalf("delivery: %+v", first)
+	}
+
+	// Leaving out a webhook, or all of an owner, makes room for the others.
+	for _, c := range []struct {
+		skip store.DueSkip
+		want []string
+	}{
+		{store.DueSkip{Webhooks: []string{"wh1"}}, []string{"e2"}},
+		{store.DueSkip{Webhooks: []string{"none", "wh2"}}, []string{"e1"}},
+		{store.DueSkip{Webhooks: []string{"wh1", "wh2"}}, []string{}},
+		{store.DueSkip{Owners: []string{"o"}}, []string{}},
+		{store.DueSkip{Owners: []string{"none", "p"}, Webhooks: []string{"wh1"}}, []string{"e2"}},
+	} {
+		ds, err := st.DueDeliveries(ctx, at.Add(time.Minute), 1, c.skip)
+		must(t, err)
+		if got := eventIDs(ds); !slices.Equal(got, c.want) || len(ds) == 1 && ds[0].OwnerID != "o" {
+			t.Fatalf("due without %v: %+v, want %v", c.skip, ds, c.want)
+		}
 	}
 
 	// Only one gets it, and those behind it wait for its end.

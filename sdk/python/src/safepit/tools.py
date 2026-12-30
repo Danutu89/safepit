@@ -14,7 +14,20 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable, Generator, List, Mapping, Optional, Sequence, Tuple, Union, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Generator,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+    cast,
+)
 
 from .errors import ApiError, ConnectionError, SafepitError, TimeoutError
 from .models import ExecResult, FileEntry, no_constant
@@ -346,19 +359,22 @@ def _is_utf8(data: bytes) -> bool:
         return False
 
 
-def _file_window(path: str, data: bytes, first: int, limit: Optional[int]) -> str:
-    """Lines of a file, as many whole ones as fit.
+class _Window(NamedTuple):
+    """Lines of a file, as many whole ones as fit, or the beginning of one that doesn't."""
 
-    When that isn't the whole file, it also says what it is and how to go on.
-    limit is how many lines the caller asked for, if it did.
-    """
-    if not data:
-        return f"[{path} is empty]"
+    text: bytes
+    last: int  # the last line in text
+    lines: int  # of the whole file, as is size
+    size: int
+    full: bool  # there were more lines to show, but no room
+    cut: int  # how long the only line in text is, if it isn't there whole
+
+
+def _find_window(data: bytes, first: int, limit: Optional[int]) -> _Window:
+    """The lines of a whole file from first on. limit is how many the caller asked for, if it did."""
     # Not splitlines, which knows more line breaks than the other tools do.
     pieces = data.split(b"\n")
     lines = [piece + b"\n" for piece in pieces[:-1]] + ([pieces[-1]] if pieces[-1] else [])
-    if first > len(lines):
-        raise _Refusal(f"{path} has only {len(lines)} lines")
     last = first - 1
     most = min(len(lines), last + (_FILE_LINES if limit is None else limit))
     room = _MAX_TEXT
@@ -366,20 +382,55 @@ def _file_window(path: str, data: bytes, first: int, limit: Optional[int]) -> st
         room -= len(lines[last])
         last += 1
     full = last < most
-    part = b"".join(lines[first - 1 : last])
-    notes: List[str] = []
-    cut = last < first  # not even one line fits
-    if cut:
+    if full and last < first:  # not even one line fits
         line = lines[last]
-        part = line[: _cut_before(line, _MAX_TEXT)]
-        last += 1
+        return _Window(line[: _cut_before(line, _MAX_TEXT)], last + 1, len(lines), len(data), full, len(line))
+    return _Window(b"".join(lines[first - 1 : last]), last, len(lines), len(data), full, 0)
+
+
+def _sent_window(path: str, text: bytes, about: str) -> _Window:
+    """The same of a file that the server looked into, so that it didn't have to send all of it."""
+    try:
+        got = json.loads(about)
+        last, lines, size, cut = (int(got[name]) for name in ("last", "lines", "size", "cut"))
+        full, binary = bool(got["full"]), bool(got["binary"])
+    except (ValueError, KeyError, TypeError):
+        raise _Refusal("the server's answer for a part of a file is not valid") from None
+    if binary:
+        raise _binary(path, size)
+    return _Window(text[: _whole(text)] if cut else text, last, lines, size, full, cut)
+
+
+def _whole(data: bytes) -> int:
+    """How much of data is there without a character of UTF-8 that its end cuts."""
+    for i in range(len(data) - 1, max(len(data) - 4, -1), -1):
+        if data[i] & 0xC0 != 0x80:
+            size = 4 if data[i] >= 0xF0 else 3 if data[i] >= 0xE0 else 2 if data[i] >= 0xC0 else 1
+            return i if i + size > len(data) else len(data)
+    return len(data)
+
+
+def _binary(path: str, size: int) -> _Refusal:
+    return _Refusal(
+        f"{path} is a binary file ({_size(size)}), so its content isn't shown; "
+        "use exec to look into it, for example with file, strings or xxd"
+    )
+
+
+def _show_window(path: str, window: _Window, first: int, limit: Optional[int]) -> str:
+    """The lines, and when they aren't the whole file what it is and how to go on."""
+    part, last, lines, size, full, cut = window
+    if first > lines:
+        raise _Refusal(f"{path} has only {lines} lines")
+    notes: List[str] = []
+    if cut:
         notes.append(
-            f"line {last} of {len(lines)} is {len(line)} bytes long, and only its first {len(part)} are here; "
+            f"line {last} of {lines} is {cut} bytes long, and only its first {len(part)} are here; "
             f"read on with exec: sed -n {last}p {_shell_path(path)} | tail -c +{len(part) + 1} | head -c {_LINE_PART}"
         )
-    elif first > 1 or last < len(lines):
-        notes.append(f"lines {first}-{last} of {len(lines)}, {_size(len(data))} in all")
-    if last < len(lines):
+    elif first > 1 or last < lines:
+        notes.append(f"lines {first}-{last} of {lines}, {_size(size)} in all")
+    if last < lines:
         grep = ", or find a line with grep -n" if not cut and (full or limit is None) else ""
         notes.append(f"go on with offset={last + 1}{grep}")
     if not _is_utf8(part):
@@ -505,13 +556,16 @@ def _read_steps(path: str, args: Mapping[str, Any]) -> Generator[_Request, Any, 
         raise _Refusal("offset is a line number, from 1 on")
     if limit is not None and limit < 1:
         raise _Refusal("limit must be at least 1")
-    data: bytes = yield lambda sandbox: sandbox.files.read(path)
+    count = _FILE_LINES if limit is None else limit
+    data, about = yield lambda sandbox: sandbox.files._lines(path, first, count, _MAX_TEXT)
+    if about is not None:
+        return ToolResult(_show_window(path, _sent_window(path, data, about), first, limit))
+    # A file that fits as it is, or a server that sends all of it.
+    if not data:
+        return ToolResult(f"[{path} is empty]")
     if b"\0" in data[:8000]:  # like git: text has no NUL near its beginning
-        raise _Refusal(
-            f"{path} is a binary file ({_size(len(data))}), so its content isn't shown; "
-            "use exec to look into it, for example with file, strings or xxd"
-        )
-    return ToolResult(_file_window(path, data, first, limit))
+        raise _binary(path, len(data))
+    return ToolResult(_show_window(path, _find_window(data, first, limit), first, limit))
 
 
 def _edit_steps(path: str, args: Mapping[str, Any]) -> Generator[_Request, Any, ToolResult]:

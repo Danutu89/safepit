@@ -38,7 +38,7 @@ A `--domain` counts as a public domain when it has at least two labels of letter
 
 Good to know:
 
-- The server requires TLS 1.2 or newer and speaks HTTP/1.1 only. HTTP/2 is off because worker tunnels and WebSocket previews use HTTP/1.1 `Upgrade`.
+- The server requires TLS 1.2 or newer. Previews are offered [HTTP/2](#http2-for-previews) and HTTP/1.1; the API, the worker tunnels and the admin API speak HTTP/1.1 only.
 - `--reuse-port` works with TLS, and graceful shutdown drains both the HTTPS listener and the ACME port 80 listener.
 - In combined mode (`--role=all`), the local node talks to the gateway in process, so certificate reloads do not interrupt it.
 
@@ -74,6 +74,18 @@ Check current limits at <https://letsencrypt.org/docs/rate-limits/>. The main li
 
 Use `--acme-directory` with Let's Encrypt staging while testing. Use a wildcard preview certificate in production so previews do not burn through your ACME quota.
 
+## HTTP/2 for previews
+
+A dev server without bundling serves a page as hundreds of modules. Over HTTP/1.1 a browser asks for six at a time, so the page takes a round trip for every six modules. Over HTTP/2 it asks for up to 100 at a time.
+
+HTTP/2 is chosen while the TLS connection is set up, from the host name the client asks for: only `<port>-<id>.safepit.<domain>` is offered it. Why that is safe where the rest of the gateway needs `Upgrade`:
+
+- **WebSockets go on working.** The server tells HTTP/2 clients that it has no WebSockets there, so a browser opens another connection for them that offers HTTP/1.1 alone. A client that sends an `Upgrade` over HTTP/2 anyway gets a `400` that says so.
+- **One connection for several hosts.** With a wildcard certificate a browser may use the connection of one preview for another. Every request is checked by the host name it asks for, as over HTTP/1.1: token, cookie and `Origin` of one preview open no other. A request for the API or for any other host on such a connection gets `421 Misdirected Request`, and the browser repeats it on a new one.
+- **Small servers aren't flooded.** The node passes on six requests of a browser at a time until the app begins to answer them, as over HTTP/1.1, because Python's `http.server`, for example, has a queue of 5. If the app begins no answer for a second, as with long polls, all that wait go on. This holds for each browser and port on its own, and not for clients that aren't browsers.
+
+To turn it off, start the server with `GODEBUG=http2server=0` in its environment.
+
 ## Worker nodes over plain HTTP
 
 `sp join` (and `--role=node`) logs a warning if the gateway URL uses `http://` on a non-loopback host (`localhost`, `*.localhost`, or loopback IPs). Over plain HTTP, join and node tokens travel in clear text, so always use `https://` for remote gateways.
@@ -83,11 +95,11 @@ Use `--acme-directory` with Let's Encrypt staging while testing. Use a wildcard 
 ## Limitations
 
 - Automatic DNS-01 issuance for wildcard preview certificates is not built in. Use a certificate file with `--tls-preview-cert` and `--tls-preview-key`.
-- HTTP/2 is intentionally disabled on the gateway listener so HTTP/1.1 `Upgrade` works for node tunnels and WebSocket previews.
+- HTTP/2 is only for previews. The API stays on HTTP/1.1, whose `Upgrade` the node tunnels need. There are no WebSockets over HTTP/2 (RFC 8441), and behind a reverse proxy the proxy decides what browsers get.
 - 🟡 ACME has been tested against Pebble, the test server of Let's Encrypt (`scripts/test-acme.sh`), not yet against Let's Encrypt itself. Automated tests cover mode selection, host policy, port 80 redirects, file reloads, cache permissions, and TLS with a self-signed CA.
 
 ## Details
 
 - Mode selection is implemented in `app.ResolveTLSMode`.
-- ACME certificates are managed with `golang.org/x/crypto/acme/autocert`, advertising `http/1.1` and `acme-tls/1` (for TLS-ALPN-01).
+- ACME certificates are managed with `golang.org/x/crypto/acme/autocert`, advertising `http/1.1` and `acme-tls/1` (for TLS-ALPN-01), and `h2` too for preview hosts.
 - File reloads check file modification time and size before reading the PEM files again.

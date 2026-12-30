@@ -699,9 +699,13 @@ Between guest-agent and gateway (`POST /v1/tcp/{port}`), the guest sends `0x13` 
 | `GET` | `/v1/sandboxes/{id}/files?path=/a/b.txt` | Raw bytes (`application/octet-stream`); use `files/list` to read the mode |
 | `PUT` | `/v1/sandboxes/{id}/files?path=/a/b.txt[&mode=0755]` | Raw bytes in; `{"path", "size"}` out. Atomic write; creates parent dirs. `mode` is octal up to `0777` (no setuid/setgid; use `chmod` via exec). Invalid paths return `400` |
 | `DELETE` | `/v1/sandboxes/{id}/files?path=/a` | Deletes a file or directory tree (`204`) |
-| `GET` | `/v1/sandboxes/{id}/files/list?path=/a` | `[{"name", "path", "size", "mode", "is_dir", "mod_time"}]` |
+| `GET` | `/v1/sandboxes/{id}/files/list?path=/a[&tree=1]` | `[{"name", "path", "size", "mode", "is_dir", "mod_time"}]`. With `tree=1` directories also have `entries`, what is in them, up to 10,000 in all besides those of the directory asked for; list one without `entries` by itself |
+| `POST` | `/v1/sandboxes/{id}/files/archive` | `{"paths": ["/a/b.txt", …]}` in; a tar out, with the files in that order. It ends before the first that can't be read or is over 256 KiB: `GET` that one for the reason |
+| `PUT` | `/v1/sandboxes/{id}/files/archive` | A tar of regular files in, at most 64 MiB; `{"files": 3}` out. Each is written like `PUT …/files?path=<its name>&mode=<its mode>` (without `mode` if that is 0), one after the other. The first error ends it, with the answer that file would get alone; the files before it stay |
 
 Relative paths resolve from the sandbox workdir and cannot escape the sandbox root. Files are capped at 64 MiB (`413` above that). Only regular files can be read or written; directories, pipes, sockets, and devices return `400`.
+
+`files/archive` and `tree=1` are there for `sp cp -r`, which saves round trips with them. They are not in `/openapi.json` and may still change.
 
 ### Preview: `*.safepit.<domain>`
 
@@ -723,7 +727,7 @@ Access control:
 
 Port 22 has no preview (`400` on the preview host, on `GET /v1/sandboxes/{id}/preview/22`, and on `get_preview_url`, regardless of whether the sandbox exists). Use the [TCP tunnel](#tcp-tunnel) for SSH instead.
 
-If nothing listens on port `P`, preview returns `502` with `preview: nothing listening on port P`. If the sandbox is unreachable, it returns `502` with `sandbox unreachable` and a log reference.
+If nothing listens on port `P`, preview returns `502` with `preview: nothing listening on port P`. If the app there closes the connection or doesn't accept it, the `502` says that it gave no answer, and why. If the sandbox is unreachable, it returns `502` with `sandbox unreachable` and a log reference.
 
 DNS needs one wildcard record `*.safepit.<domain>` pointing at the gateway and one wildcard certificate. Locally, `*.safepit.localhost` resolves to `127.0.0.1` in most browsers (`http://3000-<id>.safepit.localhost:8080/`).
 
@@ -915,7 +919,7 @@ call to a node. Requests travel over direct HTTP or over the node's outbound HTT
 | `POST` | `/internal/v1/nodes/register` | `Bearer <join token>` (explicit `--join-token` / `SAFEPIT_JOIN_TOKEN` or a `join_tokens` row), or `X-Safepit-Node-Token` matching the node's current/pending token | `{"id", "url", "runtime", "capacity", "version", "cpu_template?", "snapshots_shared?", "sandbox_ids?", "features?", "stored?"}` → `{"node_token", "heartbeat_interval_s", "heartbeat_interval_ms?"}` |
 | `POST` | `/internal/v1/nodes/{id}/heartbeat` | `Bearer <node token>` (current or pending; validated by hash on any HA replica) | `{"sandboxes": N, "cpu_template?", "snapshots_shared?", "sandbox_ids?", "features?", "stored?", "usage?", "states?"}` → `204`, or `200 {"node_token"?, "usage_taken"?}`, with the token on rotation (`--node-token-ttl` or `sp node rotate`); `404` means re-register |
 | `POST` | `/internal/v1/nodes/{id}/events` | `Bearer <node token>` (current or pending) | `{"events": [{id, sandbox_id, type, reason?, actor?, run?, at}]}`, at most 200 in order → `204`, or `503` when the sandbox of a `sandbox.exited` is still being created: the node sends them again. For [webhooks](#webhooks) and the [admin API](ADMIN-API.md#events); an event sent twice counts once |
-| `GET` | `/internal/v1/nodes/{id}/tunnel` | `Bearer <node token>` (current or pending), `Connection: Upgrade`, `Upgrade: safepit-tunnel` | `101` parked tunnel. Gateway writes `0x01` when claiming a tunnel, then speaks HTTP/1.1 over it |
+| `GET` | `/internal/v1/nodes/{id}/tunnel` | `Bearer <node token>` (current or pending), `Connection: Upgrade`, `Upgrade: safepit-tunnel` | `101` parked tunnel. Gateway writes one byte when claiming a tunnel, then speaks HTTP/1.1 over it. The byte says how many tunnels to open in its place: `0x01`, or up to `0xff` when more requests wait for one. Older gateways always write `0x01`, older nodes always open one |
 
 Registration and heartbeat rules:
 
@@ -1007,6 +1011,7 @@ HTTP/1.1 over vsock (production) or a Unix socket (dev), with no auth because th
 | `POST` | `/v1/tcp/{port}` | `Upgrade: safepit-tcp`; dials `PreviewHost:{port}` before `101` (`502` closed, `400` bad port), then carries `/tunnel` frames plus `0x13`/`0x14` pings |
 | `GET` · `PUT` · `DELETE` | `/v1/files?path=` | Same as public files API |
 | `GET` | `/v1/files/list?path=` | Directory listing |
+| `POST` · `PUT` | `/v1/files/archive` | Many small files as a tar, same as in the public files API |
 | `GET` | `/v1/procs` | List background processes |
 | `POST` | `/v1/procs/{pid}/kill` | Kill a background process |
 | `GET` | `/v1/procs/{pid}/log?offset=` | Same as the public log route |
