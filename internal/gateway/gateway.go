@@ -456,6 +456,14 @@ func (s *Server) routes() {
 	m.Handle("DELETE /mcp/{id}", s.mcpRoute(true, s.mcpNoStream))
 }
 
+// KeepAlive is how long a client may keep a connection it doesn't use, as the
+// gateway tells it. Without it fetch in Node closes one after 4 s, and an agent
+// thinks longer than that between two calls. It is below the 60 s after which
+// many load balancers close theirs: a request sent in that moment is lost.
+const KeepAlive = 50 * time.Second
+
+var keepAliveHeader = fmt.Sprintf("timeout=%d", int(KeepAlive.Seconds()))
+
 // Handler is the gateway's HTTP handler: preview hosts first, then the API.
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -466,6 +474,9 @@ func (s *Server) Handler() http.Handler {
 			}
 			s.servePreview(w, r, id, port)
 			return
+		}
+		if r.ProtoMajor == 1 { // HTTP/2 forbids the header
+			w.Header().Set("Keep-Alive", keepAliveHeader)
 		}
 		if !storableText(r.URL.Path) {
 			s.writeErr(w, r, &apiError{code: http.StatusBadRequest, msg: "the path must be UTF-8 text without NUL"})
