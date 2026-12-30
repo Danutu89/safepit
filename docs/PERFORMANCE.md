@@ -90,6 +90,20 @@ A create, a fork and every heartbeat of a node used to read the sandboxes of all
 
 The row about blobs is `go test -bench Disk/List ./internal/snapshot`. A destroy, and a fork through the snapshot store, look for a sandbox's blobs. The disk store went through all of its files for that, and now starts at the directory of the sandbox.
 
+### Reads next to writes in SQLite
+
+One connection to the database did everything, so each read of a request, the API key first, waited for the flush of every write before it, and for any long list or export. Reads outside a transaction now have [connections of their own](ARCHITECTURE.md#sql-store-sqlite-and-postgres). Measured through the API on an Apple M1 shared with other work, `local` runtime, with a real flush (`fullfsync`), before and after in turns, median of 5 rounds of 3 or 4 s:
+
+| `GET /v1/sandboxes/{id}`, p50 / p99 in ms | before | after |
+|---|---|---|
+| nothing else runs | 0.90 / 1.58 | 1.00 / 1.48 |
+| 20 callers run `true` in a loop | 107 / 224 | 2.0 / 5.0 |
+| 100 callers | 527 / 796 | 3.4 / 13.8 |
+| one caller lists its 5000 sandboxes in a loop | 16.9 / 20.3 | 0.55 / 1.2 |
+| 4 callers run `true`, and usage is exported in a loop | 71.5 / 173 | 2.0 / 4.9 |
+
+Commands still wait for each other's commits. With 20 callers their p50 went from 85 to 66 ms and their p99 from 233 to 341 ms, at the same rate (234 and 244 per second). With an export running, 64 commands per second became 247. Up to four long lists are now in memory at once instead of one: 8 callers that list 5000 sandboxes took the process from 59 to 100 MB. Idle memory did not change.
+
 ### Creates at the same time
 
 A restore used to keep its turn from the load of the snapshot until the guest answered. When the node fills the guest's memory, the turn now ends with the load itself (see [ARCHITECTURE.md](ARCHITECTURE.md#proxmox-and-nested-kvm)). Measured with the `warm` group of `safepit-bench` in the server job of CI, on nested KVM with 4 CPUs (AMD EPYC 7763), so with one load at a time on both sides. The two builds took turns on one machine, 4 rounds each:
@@ -251,6 +265,7 @@ Limits on storage that used to grow for as long as a server ran. Nothing here de
 | S3 restore cache (`<data-dir>/snapshot-cache`) | A tenth of its disk, by occupied blocks; least recently used first | `cache_max_bytes=` in `--snapshots`, `0` = no limit |
 | Template images in an S3 store (`bases/`) | None by itself; an operator deletes the unused ones | [`sp snapshots prune-images`](CONFIGURATION.md#unused-template-images-on-s3) |
 | Usage events and records of destroyed sandboxes | None by default | [`--history-retention`](CONFIGURATION.md#security-limits-ha-and-tls) |
+| WAL of the SQLite database (`safepit.db-wal`) | Emptied once it is past 64 MiB, looked at every 1000 writes; a read of more than 100 ms puts it off to the next look, which waits longer the more there is (up to 5 s) | - |
 | Logs of background processes in a sandbox (guest memory in a VM) | 8 MiB each, then the last 4 MiB stay; the last 16 finished processes | Redirect the output to a file ([API.md](API.md#background-processes-and-cleanup)) |
 | Log of the Navi runner (`navi` template) | About 8 MiB, and as much of what came before it (`runner.log.1`) | - |
 | Old Navi homes in a fork (`~/.navi.old-*`, `navi` template) | None: they may have work that is nowhere else | [Delete them by hand](../templates/navi/README.md#fork-safety) |
@@ -543,6 +558,7 @@ Because wall-clock time is noisy on shared machines, `go test ./...` enforces de
 | where | what it counts |
 |---|---|
 | `internal/store/budget_test.go` | SQL statements, rows read and writes of each API call, and rows per *other* sandbox |
+| `internal/store/readers_test.go` | reads that wait for an open write transaction (none), and the size of the SQLite WAL while somebody always reads |
 | `internal/runtime/budget_test.go` | `runsc` commands, Firecracker API calls, blobs and bytes stored per operation |
 | `internal/node/budget_test.go` | blobs, bytes per byte of data, store listings, connections to the guest |
 | `internal/e2e/budget_test.go` | allocations per request, client to guest and back (not under `-race`) |
