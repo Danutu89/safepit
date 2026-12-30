@@ -141,6 +141,8 @@ type Server struct {
 
 	tcpPing time.Duration // how often a tunnel asks whether its client is there
 
+	services services // see services.go
+
 	starting sync.RWMutex // held for reading from the look at closed until the group is known
 	closed   bool
 }
@@ -215,6 +217,7 @@ func (s *Server) ControlHandler() http.Handler {
 	mux.Handle("PUT /v1/ca", s.active(http.HandlerFunc(s.handleSetCA)))
 	mux.Handle("PUT /v1/placeholders", s.active(http.HandlerFunc(s.handlePlaceholders)))
 	// Not activity: the gateway and the node ask for these by themselves.
+	mux.HandleFunc("PUT /v1/services", s.handlePutServices)
 	mux.HandleFunc("PUT /v1/auth-bundle", s.handlePutAuth)
 	mux.HandleFunc("GET /v1/auth-bundle", s.handleGetAuth)
 	mux.HandleFunc("DELETE /v1/auth-bundle", s.handleDeleteAuth)
@@ -282,6 +285,7 @@ func (s *Server) Status() proto.GuestStatus {
 // the commands left running.
 func (s *Server) Close() error {
 	s.closeOnce.Do(func() { close(s.stopLogs) })
+	s.services.close()
 	s.starting.Lock()
 	s.closed = true
 	s.starting.Unlock()

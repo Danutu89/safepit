@@ -380,6 +380,13 @@ func (n *Node) adoptOne(ctx context.Context, k runtime.Keeper, id string, r *run
 		return fmt.Errorf("egress proxy: %w", err)
 	}
 	e.spec.EgressAddr = e.egressAddr
+	if e.spec.Services != nil {
+		// Its guest has them, and tries again while nobody listens.
+		if _, err := n.openServices(e); err != nil {
+			n.log.Error("a sandbox has no host services until it is asked for something", "sandbox", id, "err", err)
+			e.guestStale = true
+		}
+	}
 	e.kept = true
 	e.state.set(proto.StateRunning)
 	if paused {

@@ -89,10 +89,12 @@ const (
 	// NodeFeatureVolumes: /internal/v1/volumes and NodeCreateRequest.Volumes. Only
 	// nodes whose runtime has them say so, so it isn't in NodeFeatures.
 	NodeFeatureVolumes = "volumes"
+	// NodeFeatureHostServices: NodeCreateRequest.Services.
+	NodeFeatureHostServices = "host_services"
 )
 
 // NodeFeatures are those of this version.
-var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun, NodeFeatureIngress}
+var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun, NodeFeatureIngress, NodeFeatureHostServices}
 
 // ---- Public API ----
 
@@ -120,6 +122,9 @@ type CreateSandboxRequest struct {
 	Run *RunRequest `json:"run,omitempty" doc:"Start this command with the sandbox, as one operation"`
 	// Ingress gives it a Unix socket on its node.
 	Ingress *IngressRequest `json:"ingress,omitempty"`
+	// Services are host services, by the names that whoever runs the server gave
+	// them.
+	Services []SandboxService `json:"services,omitempty"`
 	// QueueSec is how long it may wait for a free place.
 	QueueSec int `json:"queue_sec,omitempty"`
 	// Volumes are disks that outlive the sandbox.
@@ -159,8 +164,9 @@ type Sandbox struct {
 	// AgentAccounts are the accounts for coding agents that it uses.
 	AgentAccounts []SandboxAccount `json:"agent_accounts,omitempty"`
 	// Run is the command that it was made to run.
-	Run     *SandboxRun `json:"run,omitempty" doc:"The command that it was made to run"`
-	Ingress *Ingress    `json:"ingress,omitempty"`
+	Run      *SandboxRun      `json:"run,omitempty" doc:"The command that it was made to run"`
+	Ingress  *Ingress         `json:"ingress,omitempty"`
+	Services []SandboxService `json:"services,omitempty"`
 	// Queue is there in the state "queued".
 	Queue *SandboxQueue `json:"queue,omitempty" doc:"Its place, while its state is queued"`
 	// Rebuild is the last rebuild, as long as the node remembers it. Only
@@ -585,6 +591,7 @@ type NodeCreateRequest struct {
 	Run       *RunRequest       `json:"run,omitempty"`
 	Ingress   *IngressRequest   `json:"ingress,omitempty"`
 	Volumes   []VolumeMount     `json:"volumes,omitempty"`
+	Services  *NodeServices     `json:"services,omitempty"`
 	IdleLimits
 }
 
@@ -678,7 +685,8 @@ type NodeRestoreRequest struct {
 	ManifestPrefix string            `json:"manifest_prefix"`
 	// KeepSnapshot: others start from it too, so a node where the restore fails
 	// leaves it for who asked.
-	KeepSnapshot bool `json:"keep_snapshot,omitempty"`
+	KeepSnapshot bool          `json:"keep_snapshot,omitempty"`
+	Services     *NodeServices `json:"services,omitempty"`
 	IdleLimits
 }
 
@@ -722,6 +730,8 @@ type RegisterNodeResponse struct {
 	NodeToken           string `json:"node_token"`
 	HeartbeatIntervalS  int    `json:"heartbeat_interval_s"`
 	HeartbeatIntervalMs int    `json:"heartbeat_interval_ms,omitempty"`
+	// HostServices are all of them. An older gateway leaves it out.
+	HostServices *HostServiceTable `json:"host_services,omitempty"`
 }
 
 // HeartbeatRequest is POST /internal/v1/nodes/{id}/heartbeat.
@@ -740,6 +750,8 @@ type HeartbeatRequest struct {
 	// States are those of its sandboxes. It leaves out those that are changing
 	// now, and all of them while the gateway doesn't have all of its events.
 	States map[string]string `json:"states,omitempty"`
+	// HostServicesRev is that of the HostServiceTable it has.
+	HostServicesRev int64 `json:"host_services_rev,omitempty"`
 }
 
 // NodeUsage is how much the sandboxes of a node used.
@@ -771,12 +783,14 @@ type HeldSandboxes struct {
 }
 
 // HeartbeatResponse is returned (200) when the heartbeat carries a new node
-// token during rotation or took the usage; a plain heartbeat answers 204 with no
+// token during rotation, took the usage or brings other host services; a plain heartbeat answers 204 with no
 // body.
 type HeartbeatResponse struct {
 	NodeToken string `json:"node_token,omitempty"`
 	// UsageTaken: all of HeartbeatRequest.Usage is in the store.
 	UsageTaken bool `json:"usage_taken,omitempty"`
+	// HostServices is there when the node has another one.
+	HostServices *HostServiceTable `json:"host_services,omitempty"`
 }
 
 // Error is the JSON error body of nodes and guest-agents. The gateway adds to it,

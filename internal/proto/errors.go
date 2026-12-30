@@ -35,6 +35,9 @@ const (
 	CodeVolumeInUse = "volume_in_use"
 	// CodeNotSupported: what a sandbox with a volume can't do.
 	CodeNotSupported = "not_supported"
+	// CodeServiceNotAllowed: there is no such host service, or it isn't for this
+	// owner or key.
+	CodeServiceNotAllowed = "service_not_allowed"
 
 	// Of the admin API, and of requests through it.
 	CodeOwnerRequired   = "owner_required"

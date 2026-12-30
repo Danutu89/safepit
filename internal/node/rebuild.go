@@ -566,8 +566,8 @@ func (n *Node) moveFiles(ctx context.Context, e, next *entry, keep []string, r *
 	return cmp.Or(packed, err)
 }
 
-// introduce makes next e's sandbox, in all but the node's books: the CA, the
-// agent sessions and then the environment, with which its services start.
+// introduce makes next e's sandbox, in all but the node's books: the services of
+// the host, the CA, the agent sessions and then the environment, with which its services start.
 func (n *Node) introduce(ctx context.Context, e, next *entry) error {
 	if err := n.pullAuth(ctx, e, false); err != nil {
 		return err
@@ -579,7 +579,7 @@ func (n *Node) introduce(ctx context.Context, e, next *entry) error {
 // last asked.
 func (n *Node) introduceWith(ctx context.Context, e, next *entry) error {
 	next.auth, next.authOut = maps.Clone(e.auth), len(e.auth) > 0
-	if err := cmp.Or(n.writeCACert(ctx, next), n.writePlaceholders(ctx, next, firstCallTimeout)); err != nil {
+	if err := cmp.Or(n.giveServices(ctx, next, firstCallTimeout), n.writeCACert(ctx, next), n.writePlaceholders(ctx, next, firstCallTimeout)); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, firstCallTimeout)
@@ -595,6 +595,7 @@ func (n *Node) replaceBy(e, next *entry) {
 	old := n.newEntry(e.vm(), e.policy)
 	old.meter = nil
 	old.proxy, old.proxySrv, old.proxyLn = e.proxy, e.proxySrv, e.proxyLn
+	old.services.Store(e.services.Swap(next.services.Swap(nil)))
 	e.vmID.Store(next.vm())
 	e.unsettled = nil
 	e.guestRT.CloseIdleConnections() // they lead to the old one

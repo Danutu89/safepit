@@ -15,7 +15,7 @@ import (
 // agentTemplate has the coding agents.
 const agentTemplate = "coding-agent"
 
-const createUsage = "usage: sp create [--template NAME | --snapshot NAME] [--name N] [--timeout D] [--queue D] [-e K=V]... [--env-file PATH]... [--secret NAMES]... [--agent-auth NAMES]... [--preview-auth public|token] [--metadata K=V]... [--allow HOSTS] [--preset NAME] [--vcpus N] [--memory SIZE] [--disk SIZE] [--volume NAME:/PATH] [--setup-file PATH] [--devcontainer [PATH]] [--upload] [--ingress PORT] [--json] [--url URL]"
+const createUsage = "usage: sp create [--template NAME | --snapshot NAME] [--name N] [--timeout D] [--queue D] [-e K=V]... [--env-file PATH]... [--secret NAMES]... [--agent-auth NAMES]... [--preview-auth public|token] [--metadata K=V]... [--allow HOSTS] [--preset NAME] [--vcpus N] [--memory SIZE] [--disk SIZE] [--volume NAME:/PATH] [--service NAME=PATH[:PORT]]... [--setup-file PATH] [--devcontainer [PATH]] [--upload] [--ingress PORT] [--json] [--url URL]"
 
 const codeUsage = "usage: sp code [--timeout D] [--allow HOSTS] [flags of sp create]"
 
@@ -57,6 +57,12 @@ func createCommand(name string, args []string) error {
 	var agentAuth cliKVFlag
 	fs.Var(&agentAuth, "agent-auth", "coding agents to start logged in, each as AGENT or AGENT=ACCOUNT ("+strings.Join(authbundle.AllAgents(), ", ")+"; see sp agent ls), comma-separated, repeatable")
 	previewAuth := fs.String("preview-auth", "", "who can open its previews: public (whoever has the address) or token (only with a link of sp preview) (default: what the template says)")
+	var services []proto.SandboxService
+	fs.Func("service", "a service of the server, by the name it has there, as a Unix socket at PATH in the sandbox: NAME=PATH, or NAME=PATH:PORT for that port of 127.0.0.1 too (repeatable)", func(s string) error {
+		sv, err := parseService(s)
+		services = append(services, sv)
+		return err
+	})
 	setupFile := fs.String("setup-file", "", "script of at most 64 KiB to run in the new sandbox, as root; if it fails, the sandbox is deleted")
 	var devFlag optionalValue
 	fs.Var(&devFlag, "devcontainer", "configure the sandbox from a devcontainer.json: a `file`, a folder that has one, or nothing for the current folder")
@@ -211,6 +217,7 @@ func createCommand(name string, args []string) error {
 		DiskMiB:     more.disk,
 		QueueSec:    queueSec,
 		Volumes:     volumes,
+		Services:    services,
 	}
 	if given("ingress") {
 		if *ingress < 1 || *ingress > 65535 {

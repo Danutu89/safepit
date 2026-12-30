@@ -96,7 +96,7 @@ func (s *Server) enqueue(ctx context.Context, c caller, sb store.Sandbox, q *que
 	w := store.QueuedSandbox{Request: sealed, ExpiresAt: now.Add(time.Duration(q.asked.QueueSec) * time.Second), Sandbox: store.Sandbox{
 		ID: sb.ID, OwnerID: sb.OwnerID, APIKeyID: sb.APIKeyID, Name: sb.Name, TemplateID: sb.TemplateID, FromSnapshot: sb.FromSnapshot,
 		State: store.StateQueued, Metadata: sb.Metadata, PreviewAuth: sb.PreviewAuth, IdlePauseSec: sb.IdlePauseSec, IdleDeleteSec: sb.IdleDeleteSec,
-		VCPUs: sb.VCPUs, MemoryMiB: sb.MemoryMiB, DiskMiB: sb.DiskMiB, CreatedAt: now, UpdatedAt: now,
+		VCPUs: sb.VCPUs, MemoryMiB: sb.MemoryMiB, DiskMiB: sb.DiskMiB, Services: sb.Services, CreatedAt: now, UpdatedAt: now,
 	}}
 	ne := newEvent(ctx, proto.EventSandboxQueued, "")
 	queued, err := s.cfg.Store.EnqueueSandbox(ctx, w, s.quotaOf(c), aboutSandbox(w.Sandbox, ne))

@@ -54,6 +54,8 @@ func main() {
 		err = cmdAdmin(os.Args[2:])
 	case "owner":
 		err = cmdOwner(os.Args[2:])
+	case "host-service":
+		err = cmdHostService(os.Args[2:])
 	case "key":
 		err = cmdKey(os.Args[2:])
 	case "secret":

@@ -476,6 +476,31 @@ class SandboxQueue:
 
 
 @dataclass(frozen=True)
+class SandboxService:
+    """A Unix socket of the server that a sandbox may use, see ``services`` of ``create``."""
+
+    #: The name that whoever runs the server gave it, such as ``mysql``.
+    name: str
+    #: Where the socket is in the sandbox, such as ``/run/mysql.sock``.
+    path: str
+    #: Also on this port of 127.0.0.1 in the sandbox; 0 = only the socket.
+    tcp_port: int = 0
+
+    def to_wire(self) -> "dict[str, object]":
+        body: "dict[str, object]" = {"name": self.name, "path": self.path}
+        if self.tcp_port:
+            body["tcp_port"] = self.tcp_port
+        return body
+
+    @classmethod
+    def list_from_json(cls, data: object) -> "List[SandboxService]":
+        if not isinstance(data, list):
+            return []
+        rows = [_object(row, "service") for row in data]
+        return [cls(name=_str(row, "name"), path=_str(row, "path"), tcp_port=_int(row, "tcp_port")) for row in rows]
+
+
+@dataclass(frozen=True)
 class SandboxInfo:
     id: str
     template: str
@@ -528,6 +553,8 @@ class SandboxInfo:
     run: Optional[SandboxRun] = None
     #: Its place while its state is ``queued``, or else None.
     queue: Optional[SandboxQueue] = None
+    #: The sockets of its server that it may use.
+    services: List[SandboxService] = field(default_factory=list)
 
     @classmethod
     def from_json(cls, data: object) -> "SandboxInfo":
@@ -562,6 +589,7 @@ class SandboxInfo:
             agent_accounts=SandboxAccount.list_from_json(obj.get("agent_accounts")),
             run=SandboxRun.from_json(obj.get("run")),
             queue=SandboxQueue.from_json(obj.get("queue")),
+            services=SandboxService.list_from_json(obj.get("services")),
         )
 
 

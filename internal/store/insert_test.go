@@ -33,7 +33,7 @@ func TestSandboxInsertsMatchTheirColumns(t *testing.T) {
 				}
 				seen[c] = true
 			}
-			if !seen["metadata"] || !seen["ingress"] || !seen["volumes"] {
+			if !seen["metadata"] || !seen["ingress"] || !seen["volumes"] || !seen["services"] {
 				t.Errorf("columns are missing: %s", m[1])
 			}
 		}

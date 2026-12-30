@@ -88,6 +88,9 @@ type Spec struct {
 	// VolumesFrom is the VM that has the volumes now, whose place this one takes.
 	// Both have them for a while, and the node says which guest mounts them.
 	VolumesFrom string `json:"-"`
+	// Services are the host services of the sandbox. Like Next, they are here for
+	// the records and the copies of the sandbox; a runtime ignores them.
+	Services *proto.NodeServices `json:",omitempty"`
 	// Next is the size the node gives the sandbox when it next starts from its
 	// disk. It is only kept here, for the records; a runtime ignores it.
 	Next *proto.Size `json:",omitempty"`
@@ -218,6 +221,15 @@ func effectiveMemoryLimitBytes(spec Spec) int64 {
 // proxy through a host-side socket the runtime owns (Firecracker: <uds_path>_10001).
 type EgressBinder interface {
 	EgressListen(id string) (net.Listener, error)
+}
+
+// ServiceBinder is implemented by runtimes whose guests can reach services of the
+// host.
+type ServiceBinder interface {
+	// ServiceListen opens the host's end for the sandbox id, which exists, and
+	// returns how its guest reaches it (transport.Dial). What an earlier one left
+	// is replaced.
+	ServiceListen(id string) (ln net.Listener, upstream string, err error)
 }
 
 // cleanupTimeout bounds the cleanup of a sandbox.

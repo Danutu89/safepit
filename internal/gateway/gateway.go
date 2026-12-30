@@ -1250,6 +1250,7 @@ func toProto(sb store.Sandbox) proto.Sandbox {
 		Ingress:       ingressOf(sb),
 		Queue:         queueOf(sb),
 		Volumes:       volumesOf(sb),
+		Services:      servicesOf(sb),
 	}
 }
 

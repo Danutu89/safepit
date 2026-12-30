@@ -311,7 +311,12 @@ func (n *Node) CreateFromSnapshot(ctx context.Context, snap string, req proto.No
 	e.idle = req.IdleLimits
 	defer e.op.Unlock()
 	defer n.free(e)
-	spec := runtime.Spec{Template: m.Template, Env: req.Env, VCPUs: m.VCPUs, MemoryMiB: m.MemoryMiB, DiskMiB: m.DiskMiB}
+	services, err := n.takeServices(req.Services)
+	if err != nil {
+		n.end(e)
+		return nil, err
+	}
+	spec := runtime.Spec{Template: m.Template, Env: req.Env, VCPUs: m.VCPUs, MemoryMiB: m.MemoryMiB, DiskMiB: m.DiskMiB, Services: services}
 	if m.RootOnly {
 		spec.VCPUs, spec.MemoryMiB, spec.DiskMiB = req.VCPUs, req.MemoryMiB, max(req.DiskMiB, m.DiskMiB)
 	}
@@ -344,6 +349,7 @@ func (n *Node) startFrom(ctx context.Context, e *entry, spec runtime.Spec, store
 	if m.RootOnly && interceptEnabled(e.policy) {
 		spec.CACert = e.proxy.CACertPEM()
 	}
+	spec.HoldStart = m.RootOnly && spec.Services != nil // as in Create
 	inst, err := n.cfg.Runtime.Restore(ctx, spec, store, m)
 	if err == nil {
 		err = n.mountVolumes(ctx, e)
@@ -352,10 +358,17 @@ func (n *Node) startFrom(ctx context.Context, e *entry, spec runtime.Spec, store
 		n.abandon(ctx, e)
 		return volumeError(err)
 	}
+	if !m.RootOnly {
+		n.dropServices(ctx, e)
+	}
+	if err := n.giveServices(ctx, e, firstCallTimeout); err != nil {
+		n.abandon(ctx, e)
+		return err
+	}
 	switch {
 	case !m.RootOnly:
 		n.tellGuest(ctx, e)
-	case inst != nil && inst.GuestTold:
+	case inst != nil && inst.GuestTold && !spec.HoldStart:
 		n.guestTold(e, nil)
 	default: // it boots, as after Create
 		if err := n.pushGuestEnv(ctx, e, firstCallTimeout); err != nil {

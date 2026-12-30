@@ -143,7 +143,7 @@ func (m *Memory) importState(ctx context.Context, d memData) error {
 }
 
 // importSandboxCols are in the order of the arguments in importState.
-const importSandboxCols = "id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at, api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended, told_state, told_at, name, secret_state, run, end_reason, ingress, volumes"
+const importSandboxCols = "id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at, api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended, told_state, told_at, name, secret_state, run, end_reason, ingress, volumes, services"
 
 // importState writes a decoded JSON state into the SQL store in one
 // transaction, keeping ids, timestamps and soft-deleted rows.
@@ -194,6 +194,20 @@ func (s *SQL) importState(ctx context.Context, d memData) error {
 	// What was on its way to them stays behind.
 	for _, w := range d.Webhooks {
 		if err := exec(insertWebhook, s.webhookArgs(w)...); err != nil {
+			return err
+		}
+	}
+	for _, h := range d.HostServices {
+		args, err := s.hostServiceArgs(h)
+		if err != nil {
+			return err
+		}
+		if err := exec(upsertHostService, args...); err != nil {
+			return err
+		}
+	}
+	if d.HostServicesRev > 0 { // the nodes have a table with that number
+		if err := exec("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", hostServicesRev, strconv.FormatInt(d.HostServicesRev, 10)); err != nil {
 			return err
 		}
 	}
@@ -280,7 +294,7 @@ func (s *SQL) importState(ctx context.Context, d memData) error {
 			nullStr(sb.SnapshotKey), nullStr(sb.ParentID), meta, s.timePtr(sb.ExpiresAt), sb.PreviewAuth,
 			s.timeArg(sb.CreatedAt), s.timeArg(sb.UpdatedAt), s.timePtr(sb.DeletedAt),
 			sb.APIKeyID, sb.EgressPolicy, sb.IdlePauseSec, sb.IdleDeleteSec, sb.StateReason, sb.AgentAuth, sb.DesktopLinkGen,
-			sb.VCPUs, sb.MemoryMiB, sb.DiskMiB, sb.StoredBytes, sb.FromSnapshot, sb.Suspended, sb.ToldState, sb.ToldAt, sb.Name, sb.SecretState, sb.Run, sb.EndReason, sb.Ingress, sb.Volumes); err != nil {
+			sb.VCPUs, sb.MemoryMiB, sb.DiskMiB, sb.StoredBytes, sb.FromSnapshot, sb.Suspended, sb.ToldState, sb.ToldAt, sb.Name, sb.SecretState, sb.Run, sb.EndReason, sb.Ingress, sb.Volumes, sb.Services); err != nil {
 			return err
 		}
 	}

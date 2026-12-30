@@ -36,6 +36,7 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 	t.Run("SecretUses", func(t *testing.T) { testSecretUses(t, open(t)) })
 	t.Run("SecretUsesConcurrent", func(t *testing.T) { testSecretUsesConcurrent(t, open(t)) })
 	t.Run("AgentAccounts", func(t *testing.T) { testAgentAccounts(t, open(t)) })
+	t.Run("HostServices", func(t *testing.T) { testHostServices(t, open(t)) })
 	t.Run("ChangeSandbox", func(t *testing.T) { testChangeSandbox(t, open(t)) })
 	t.Run("SandboxRun", func(t *testing.T) { testSandboxRun(t, open(t)) })
 	t.Run("SandboxIngress", func(t *testing.T) { testSandboxIngress(t, open(t)) })

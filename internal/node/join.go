@@ -62,6 +62,8 @@ func (n *Node) Register(ctx context.Context, jc JoinConfig) (proto.RegisterNodeR
 		SandboxIDs:      n.held(),
 		Features:        n.features(),
 	}
+	// A change can come from the gateway before this answer does.
+	rev := n.services.rev()
 	var resp proto.RegisterNodeResponse
 	// Send the current node token when there is one (re-registration sends
 	// it as X-Safepit-Node-Token so an online node cannot be hijacked with just
@@ -83,6 +85,7 @@ func (n *Node) Register(ctx context.Context, jc JoinConfig) (proto.RegisterNodeR
 		}
 	}
 	n.installTokens(resp.NodeToken, previous)
+	n.setServices(resp.HostServices, rev)
 	return resp, nil
 }
 
@@ -264,6 +267,7 @@ func (n *Node) heartbeatOnce(ctx context.Context, jc JoinConfig) (proto.Heartbea
 
 func (n *Node) heartbeatWithToken(ctx context.Context, jc JoinConfig, tok string, usage *proto.NodeUsage) (proto.HeartbeatResponse, error) {
 	var resp proto.HeartbeatResponse
+	rev := n.services.rev()
 	err := postJSON(ctx, jc.client(), jc.GatewayURL+"/internal/v1/nodes/"+n.cfg.ID+"/heartbeat", tok, proto.HeartbeatRequest{
 		Sandboxes:       n.Count(),
 		CPUTemplate:     n.cpuTemplate(),
@@ -273,7 +277,11 @@ func (n *Node) heartbeatWithToken(ctx context.Context, jc JoinConfig, tok string
 		Stored:          n.storedBytes(),
 		Usage:           usage,
 		States:          n.states(),
+		HostServicesRev: rev,
 	}, &resp)
+	if err == nil {
+		n.setServices(resp.HostServices, rev)
+	}
 	return resp, err
 }
 

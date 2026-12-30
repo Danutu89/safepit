@@ -89,6 +89,7 @@ Goal: measure real nested-KVM behavior on Proxmox before optimizing further.
 | 🟡 | Per-node CPU template (`T2`, `T2A`, or exact model) | Sample `/proc/cpuinfo` tests; no bare-metal x86_64 |
 | 🟡 | `gvisor` runtime (OCI bundle, `DiskMiB` overlay, `--network=none`, `--host-uds=all`, `/run/safepit`) | Real arm64 `runsc` with cgroups; on amd64 only in a VM, and not everything |
 | 🟡 | Egress via `EgressBinder` (`<uds_path>_10001` on Firecracker, `egress.sock` on gVisor, `Spec.EgressAddr` = `unix:<path>`) | Real gVisor and emulated/nested-KVM Firecracker |
+| 🟡 | [Host services](API.md#host-services): Unix sockets of the server in a sandbox, with a loopback TCP port (`services`, `sp host-service`, `/admin/v1/host-services`) | e2e on `local`; restarts, hibernation, forks and rebuilds on fake runtimes; the sockets of Firecracker (jailer directory, ready VMs) and gVisor with a fake VMM and `runsc`. Never on real Firecracker or real gVisor, nor with a real database |
 | ✅ | `upgrade_https` and byte accounting (`Proxy.Bytes`, `egress_bytes_in`/`out`, `egress_bytes` usage event) | Unit and e2e tests |
 | 🟡 | TLS interception with per-sandbox CA (`/etc/safepit/ca.pem` and distro trust stores) | Curl on real gVisor (including after hibernation); emulated Firecracker, also after hibernation (`scripts/node-probe`); no real provider |
 | 🟡 | Credentialed host hardening (no bypass tunnel, stripped sandbox auth, response masking, audit log) | Unit, e2e, and real gVisor |

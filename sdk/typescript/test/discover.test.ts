@@ -309,3 +309,14 @@ test("a sandbox for one command", async () => {
   await expect(serve([row, 201], [{}]).create({ run: { cmd: "job" } })).rejects.toThrow("too old for run");
   expect(requests.map((r) => `${r.method} ${r.path}`)).toEqual(["POST /v1/sandboxes", "DELETE /v1/sandboxes/sb1"]);
 });
+
+test("services of the server", async () => {
+  const wire = [{ name: "mysql", path: "/run/mysql.sock", tcp_port: 3306 }, { name: "redis", path: "/run/redis.sock" }];
+  const services = [{ name: "mysql", path: "/run/mysql.sock", tcpPort: 3306 }, { name: "redis", path: "/run/redis.sock" }];
+  const row = { id: "sb1", state: "running", created_at: AT, updated_at: AT };
+  const client = serve([{ ...row, services: wire }, 201], [row]);
+  const sb = await client.create({ services });
+  expect(requests.map((r) => r.body)).toEqual([{ services: wire }]);
+  expect(sb.info.services).toEqual(services);
+  expect((await client.get("sb1")).info.services).toEqual([]);
+});
