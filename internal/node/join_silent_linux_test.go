@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -105,5 +106,42 @@ func mute(t *testing.T, c net.Conn, on bool) {
 	})
 	if err != nil || serr != nil {
 		t.Fatal(err, serr)
+	}
+}
+
+// Looking at a parked tunnel every second must not spoil its TLS session.
+func TestParkedTLSTunnelIsStillReadAfterPolls(t *testing.T) {
+	got := make(chan string, 1)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer c.Close()
+		io.WriteString(c, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "+TunnelUpgrade+"\r\n\r\n")
+		time.Sleep(2*claimPoll + claimPoll/2)
+		io.WriteString(c, "\x01GET /internal/v1/info HTTP/1.1\r\nHost: tunnel\r\n\r\n")
+		c.SetReadDeadline(time.Now().Add(10 * time.Second))
+		resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+		if err != nil {
+			got <- err.Error()
+			return
+		}
+		got <- resp.Status
+	}))
+	defer srv.Close()
+	n := joiningNode(t)
+	n.installTokens("t", "")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go n.tunnelPool(ctx, JoinConfig{GatewayURL: srv.URL, TLSConfig: srv.Client().Transport.(*http.Transport).TLSClientConfig}, 1)
+	select {
+	case status := <-got:
+		if status != "401 Unauthorized" { // it has no token
+			t.Errorf("answer of the tunnel: %s", status)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("no tunnel")
 	}
 }
