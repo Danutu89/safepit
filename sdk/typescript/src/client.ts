@@ -16,8 +16,8 @@ import type { ApiErrorDetails, ErrorLimit } from "./errors.js";
 import { SseParser } from "./sse.js";
 import { Webhooks } from "./webhooks.js";
 import { SandboxTools } from "./tools.js";
-import { ManyFiles, writeQuery } from "./write-many.js";
-import type { Job } from "./write-many.js";
+import { ManyFiles, writeQuery } from "./writemany.js";
+import type { Job } from "./writemany.js";
 import type {
   AgentAccount,
   SandboxAccount,

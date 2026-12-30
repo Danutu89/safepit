@@ -12,7 +12,7 @@ import {
   WriteManyError,
 } from "../src/index.js";
 import type { ClientOptions, FileWrite, RequestOptions, Sandbox } from "../src/index.js";
-import { ManyFiles } from "../src/write-many.js";
+import { ManyFiles } from "../src/writemany.js";
 import testdata from "../../testdata/write-many.json" with { type: "json" };
 
 // {{x*3}} in the file stands for xxx.
