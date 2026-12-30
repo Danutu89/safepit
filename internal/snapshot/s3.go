@@ -219,6 +219,10 @@ const sendAttempts = 5
 // send signs and sends a request, trying again when the endpoint is busy or
 // the connection fails.
 func (s *S3) send(ctx context.Context, method string, u *url.URL, body []byte, headers map[string]string) (*http.Response, error) {
+	return s.sendChunks(ctx, method, u, chunks{body}, headers)
+}
+
+func (s *S3) sendChunks(ctx context.Context, method string, u *url.URL, body chunks, headers map[string]string) (*http.Response, error) {
 	if u.Scheme == "invalid" {
 		return nil, errors.New("snapshot/s3: bad endpoint URL")
 	}
@@ -253,7 +257,7 @@ func worthRetrying(ctx context.Context, resp *http.Response, err error) bool {
 	return false
 }
 
-func (s *S3) sendOnce(ctx context.Context, method string, u *url.URL, body []byte, headers map[string]string) (*http.Response, error) {
+func (s *S3) sendOnce(ctx context.Context, method string, u *url.URL, body chunks, headers map[string]string) (*http.Response, error) {
 	ctx, watch := newStallWatch(ctx, s.stall)
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), nil)
 	if err != nil {
@@ -261,11 +265,11 @@ func (s *S3) sendOnce(ctx context.Context, method string, u *url.URL, body []byt
 		return nil, err
 	}
 	payloadHash := emptySHA256
-	if len(body) > 0 {
+	if size := body.size(); size > 0 {
 		payloadHash = unsignedPayload
-		req.ContentLength = int64(len(body))
+		req.ContentLength = size
 		req.GetBody = func() (io.ReadCloser, error) {
-			return io.NopCloser(&progressReader{r: bytes.NewReader(body), watch: watch}), nil
+			return io.NopCloser(&progressReader{r: body.reader(), watch: watch}), nil
 		}
 		req.Body, _ = req.GetBody()
 	}
@@ -310,8 +314,12 @@ func s3HTTPError(op string, resp *http.Response) error {
 // bodies use a multipart upload (Create/UploadPart/Complete, Abort on error).
 func (s *S3) Put(ctx context.Context, key string, r io.Reader) (int64, error) {
 	defer s.dropCached(key)
-	br := bufio.NewReaderSize(r, 64*1024)
-	first, complete, err := readUpTo(br, s.Config.PartSize)
+	size := 0
+	if l, ok := r.(interface{ Len() int }); ok { // bytes.Reader and the like
+		size = l.Len()
+	}
+	br := bufio.NewReader(r)
+	first, complete, err := readUpTo(br, s.Config.PartSize, size)
 	if err != nil {
 		return 0, err
 	}
@@ -320,7 +328,7 @@ func (s *S3) Put(ctx context.Context, key string, r io.Reader) (int64, error) {
 		if err != nil {
 			return 0, err
 		}
-		resp, err := s.send(ctx, http.MethodPut, u, first, nil)
+		resp, err := s.sendChunks(ctx, http.MethodPut, u, first, nil)
 		if err != nil {
 			return 0, err
 		}
@@ -329,36 +337,78 @@ func (s *S3) Put(ctx context.Context, key string, r io.Reader) (int64, error) {
 			return 0, s3HTTPError("put "+key, resp)
 		}
 		io.Copy(io.Discard, resp.Body)
-		return int64(len(first)), nil
+		return first.size(), nil
 	}
 	return s.multipartPut(ctx, key, first, br)
 }
 
-// readUpTo reads up to n bytes. complete is true when the reader ended at or
-// before n bytes (so the whole body fits in a single PUT).
-func readUpTo(br *bufio.Reader, n int64) (buf []byte, complete bool, err error) {
+// chunks is the body of a request, in pieces.
+type chunks [][]byte
+
+func (c chunks) size() (n int64) {
+	for _, b := range c {
+		n += int64(len(b))
+	}
+	return n
+}
+
+func (c chunks) reader() io.Reader {
+	if len(c) == 1 {
+		return bytes.NewReader(c[0])
+	}
+	rs := make([]io.Reader, len(c))
+	for i, b := range c {
+		rs[i] = bytes.NewReader(b)
+	}
+	return io.MultiReader(rs...)
+}
+
+// firstChunk is what readUpTo allocates for a body of unknown size.
+const firstChunk = 64 << 10
+
+// readUpTo reads up to n bytes, of which the caller expects size (0: it can't
+// tell). complete is true when the reader ended at or before n bytes (so the
+// whole body fits in a single PUT).
+//
+// Most bodies are a manifest or a list, far below n. So the memory follows what
+// was read: each chunk is as large as all before it, which are not copied, and
+// together they never take more than n.
+func readUpTo(br *bufio.Reader, n int64, size int) (body chunks, complete bool, err error) {
 	if n <= 0 {
 		n = 64 << 20
 	}
-	buf = make([]byte, n)
-	got, err := io.ReadFull(br, buf)
-	switch err {
-	case nil:
-		// Exactly n bytes read; watch for EOF to decide single vs multipart.
-		if _, perr := br.Peek(1); perr == io.EOF {
-			return buf[:got], true, nil
-		} else if perr != nil {
-			return nil, false, perr
+	next := int64(size)
+	if next <= 0 {
+		next = firstChunk
+	}
+	for total := int64(0); ; next = max(total, firstChunk) {
+		// Is there more? Only the end of the reader makes a body complete.
+		if _, err := br.Peek(1); err == io.EOF {
+			return body, true, nil
+		} else if err != nil {
+			return nil, false, err
 		}
-		return buf[:got], false, nil
-	case io.EOF, io.ErrUnexpectedEOF:
-		return buf[:got], true, nil
-	default:
-		return nil, false, err
+		if total == n {
+			return body, false, nil
+		}
+		buf := make([]byte, min(next, n-total))
+		got := 0
+		for got < len(buf) && err == nil {
+			var m int
+			m, err = br.Read(buf[got:])
+			got += m
+		}
+		body = append(body, buf[:got])
+		total += int64(got)
+		if err == io.EOF {
+			return body, true, nil
+		} else if err != nil {
+			return nil, false, err
+		}
 	}
 }
 
-func (s *S3) multipartPut(ctx context.Context, key string, first []byte, br *bufio.Reader) (int64, error) {
+func (s *S3) multipartPut(ctx context.Context, key string, first chunks, br *bufio.Reader) (int64, error) {
 	u, err := s.objectURL(key, url.Values{"uploads": {""}})
 	if err != nil {
 		return 0, err
@@ -414,7 +464,7 @@ func (s *S3) multipartPut(ctx context.Context, key string, first []byte, br *buf
 			abort()
 			return 0, err
 		}
-		presp, err := s.send(ctx, http.MethodPut, pu, data, nil)
+		presp, err := s.sendChunks(ctx, http.MethodPut, pu, data, nil)
 		if err != nil {
 			abort()
 			return 0, err
@@ -433,15 +483,15 @@ func (s *S3) multipartPut(ctx context.Context, key string, first []byte, br *buf
 			return 0, errors.New("snapshot/s3: upload part: missing ETag")
 		}
 		parts = append(parts, part{Number: num, ETag: etag})
-		total += int64(len(data))
+		total += data.size()
 		var complete bool
-		data, complete, err = readUpTo(br, s.Config.PartSize)
+		data, complete, err = readUpTo(br, s.Config.PartSize, 0)
 		if err != nil {
 			abort()
 			return 0, err
 		}
 		if complete {
-			if len(data) > 0 {
+			if data.size() > 0 {
 				continue
 			}
 			break

@@ -520,7 +520,7 @@ When the source node is full, the gateway picks another ready, connected node wi
 
 ### S3 snapshots and node disk cache
 
-`internal/snapshot/s3.go` implements `SnapshotStore` with a standard-library AWS SigV4 signer (`crypto/hmac`, `sha256`, `UNSIGNED-PAYLOAD` for streaming bodies). Bodies up to `PartSize` (default 64 MiB) use a single PUT. Larger bodies use multipart upload (`CreateMultipartUpload`, `UploadPart`, `CompleteMultipartUpload`, and `Abort` on failure). `Get`, `Stat` (HEAD), `Delete`, and `List` (ListObjectsV2 with continuation tokens) map 404 and `NoSuchKey` to `snapshot.ErrNotFound`.
+`internal/snapshot/s3.go` implements `SnapshotStore` with a standard-library AWS SigV4 signer (`crypto/hmac`, `sha256`, `UNSIGNED-PAYLOAD` for streaming bodies). Bodies up to `PartSize` (default 64 MiB) use a single PUT. Larger bodies use multipart upload (`CreateMultipartUpload`, `UploadPart`, `CompleteMultipartUpload`, and `Abort` on failure). A body is read into memory a part at a time, in chunks that grow with it, so a small one costs its own size and not a part. `Get`, `Stat` (HEAD), `Delete`, and `List` (ListObjectsV2 with continuation tokens) map 404 and `NoSuchKey` to `snapshot.ErrNotFound`.
 
 Unexpected responses always return errors rather than empty or partial data. Redirects are never followed because requests carry sandbox memory. Truncated downloads, bad XML, and listings outside the prefix all fail. `PathStyle` defaults to `true` for MinIO compatibility. Configure with `--snapshots=disk:<dir>` (default) or `--snapshots=s3://bucket/prefix?endpoint=https://…&region=…&path_style=true`. Credentials come only from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`.
 
