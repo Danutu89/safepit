@@ -650,11 +650,11 @@ class Client:
         self._timeout = DEFAULT_TIMEOUT if isinstance(timeout, _Default) else timeout
         self._max_retries = max(0, max_retries)
         self._max_retry_delay = max_retry_delay
-        # The server doesn't take several files in one request, which files.write_many found out.
-        self._no_archives = False
         self._http = httpx.Client(follow_redirects=False, trust_env=False, transport=transport)
         self.webhooks = Webhooks(self)
         self.access_requests = AccessRequests(self)
+        # The server doesn't take several files in one request, which files.write_many found out.
+        self._no_archives = False
 
     def __repr__(self) -> str:
         return f"Client(url={self._url!r}, api_key='***')"
@@ -994,11 +994,11 @@ class AsyncClient:
         self._timeout = DEFAULT_TIMEOUT if isinstance(timeout, _Default) else timeout
         self._max_retries = max(0, max_retries)
         self._max_retry_delay = max_retry_delay
-        # The server doesn't take several files in one request, which files.write_many found out.
-        self._no_archives = False
         self._http = httpx.AsyncClient(follow_redirects=False, trust_env=False, transport=transport)
         self.webhooks = AsyncWebhooks(self)
         self.access_requests = AsyncAccessRequests(self)
+        # The server doesn't take several files in one request, which files.write_many found out.
+        self._no_archives = False
 
     def __repr__(self) -> str:
         return f"AsyncClient(url={self._url!r}, api_key='***')"
