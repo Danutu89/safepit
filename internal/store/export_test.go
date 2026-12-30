@@ -48,10 +48,25 @@ func InWrite(ctx context.Context, s *SQL, fn func() error) error {
 	})
 }
 
-const (
-	WALLook = walLook
-	WALMax  = walMax
-)
+const WALLook = walLook
+
+// SetWALMax makes s empty its WAL past size bytes.
+func SetWALMax(s *SQL, size int64) { s.walMax = size }
+
+// WritesSeen is how many writes boundWAL was told of.
+func WritesSeen(s *SQL) int64 { return s.writes.Load() }
+
+// LookAtWAL is what every WALLook-th write does.
+func LookAtWAL(ctx context.Context, s *SQL) {
+	s.writes.Store(walLook - 1)
+	s.boundWAL(ctx)
+}
+
+// WriterWaits is the busy_timeout of the connection that writes.
+func WriterWaits(ctx context.Context, s *SQL) (ms int, err error) {
+	err = s.db.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&ms)
+	return ms, err
+}
 
 // AlwaysReading has a read open at every moment until ctx ends, and calls
 // started with the first.

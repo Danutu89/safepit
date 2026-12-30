@@ -251,7 +251,7 @@ Limits on storage that used to grow for as long as a server ran. Nothing here de
 | S3 restore cache (`<data-dir>/snapshot-cache`) | A tenth of its disk, by occupied blocks; least recently used first | `cache_max_bytes=` in `--snapshots`, `0` = no limit |
 | Template images in an S3 store (`bases/`) | None by itself; an operator deletes the unused ones | [`sp snapshots prune-images`](CONFIGURATION.md#unused-template-images-on-s3) |
 | Usage events and records of destroyed sandboxes | None by default | [`--history-retention`](CONFIGURATION.md#security-limits-ha-and-tls) |
-| WAL of the SQLite database (`safepit.db-wal`) | Emptied once it is past 64 MiB, looked at every 1000 writes; a read of more than 5 s puts it off to the next look | - |
+| WAL of the SQLite database (`safepit.db-wal`) | Emptied once it is past 64 MiB, looked at every 1000 writes; a read of more than 100 ms puts it off to the next look, which waits longer the more there is (up to 5 s) | - |
 | Logs of background processes in a sandbox (guest memory in a VM) | 8 MiB each, then the last 4 MiB stay; the last 16 finished processes | Redirect the output to a file ([API.md](API.md#background-processes-and-cleanup)) |
 | Log of the Navi runner (`navi` template) | About 8 MiB, and as much of what came before it (`runner.log.1`) | - |
 | Old Navi homes in a fork (`~/.navi.old-*`, `navi` template) | None: they may have work that is nowhere else | [Delete them by hand](../templates/navi/README.md#fork-safety) |

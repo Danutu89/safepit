@@ -99,26 +99,114 @@ func TestReadersDoNotLetTheWALGrow(t *testing.T) {
 		ended <- store.AlwaysReading(ctx, s, sync.OnceFunc(func() { close(started) }))
 	}()
 	<-started
-	row := store.UsageEvent{SandboxID: "s1", OwnerID: "o1", Kind: strings.Repeat("x", 80<<10)}
-	var most int64
-	for range 2 * store.WALLook {
-		if err := s.AppendUsage(ctx, row); err != nil {
-			t.Fatal(err)
-		}
-		fi, err := os.Stat(path + "-wal")
-		if err != nil {
-			t.Fatal(err)
-		}
-		most = max(most, fi.Size())
-	}
+	const limit = 4 << 20
+	store.SetWALMax(s, limit)
+	most := writeUsage(t, s, path, 3*store.WALLook)
 	stop()
 	if err := <-ended; err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("at most %d MB of WAL for %d MB written", most>>20, 2*store.WALLook*len(row.Kind)>>20)
-	// What is written between two looks goes on top.
-	if limit := int64(store.WALMax + store.WALLook*(100<<10)); most > limit {
-		t.Errorf("the WAL grew to %d MB, want at most %d", most>>20, limit>>20)
+	// What is written between two looks goes on top: 4 or 5 pages a write.
+	if top := int64(limit + store.WALLook*5*4200); most > top {
+		t.Errorf("the WAL grew to %d KB, want at most %d", most>>10, top>>10)
+	}
+}
+
+// writeUsage writes n rows, and returns the largest size of the WAL.
+func writeUsage(t *testing.T, s *store.SQL, path string, n int) (most int64) {
+	t.Helper()
+	for range n {
+		if err := s.AppendUsage(t.Context(), store.UsageEvent{SandboxID: "s1", OwnerID: "o1", Kind: "exec"}); err != nil {
+			t.Fatal(err)
+		}
+		most = max(most, walSize(t, path))
+	}
+	return most
+}
+
+func walSize(t *testing.T, path string) int64 {
+	t.Helper()
+	fi, err := os.Stat(path + "-wal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi.Size()
+}
+
+// A long read puts off the emptying of the WAL, and holds the writes back only
+// for a moment. Without the read, the next look empties it.
+func TestALongReadHardlyDelaysWrites(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.db")
+	s := openWithSandbox(t, path)
+	rows, err := store.Readers(s).QueryContext(t.Context(), "SELECT version FROM schema_migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		t.Fatal("nothing to read")
+	}
+	writeUsage(t, s, path, 300)
+	had := walSize(t, path)
+	store.SetWALMax(s, had*2/3) // past it, and less than twice
+	start := time.Now()
+	store.LookAtWAL(t.Context(), s)
+	if took := time.Since(start); took > 2*time.Second { // it is 0.1 s; all of busy_timeout is 5 s
+		t.Errorf("the writes waited %v for a read", took)
+	}
+	if now := walSize(t, path); now < had {
+		t.Fatalf("the WAL went from %d to %d bytes under a read", had, now)
+	}
+	if ms, err := store.WriterWaits(t.Context(), s); err != nil || ms != 5000 {
+		t.Errorf("busy_timeout = %d after it, %v", ms, err)
+	}
+	rows.Close()
+	store.LookAtWAL(t.Context(), s)
+	if now := walSize(t, path); now != 0 {
+		t.Errorf("the WAL has %d bytes with nobody in it", now)
+	}
+}
+
+// Whatever fails while the WAL is looked at, the writes after it wait for a
+// busy database as long as ever.
+func TestEmptyingTheWALLeavesTheTimeout(t *testing.T) {
+	s, f, _ := openFaulty(t)
+	store.SetWALMax(s, 1)
+	for step := 1; ; step++ {
+		f.arm(step, step, errDisk, nil)
+		store.LookAtWAL(t.Context(), s)
+		steps := f.disarm()
+		if ms, err := store.WriterWaits(t.Context(), s); err != nil || ms != 5000 {
+			t.Errorf("step %d failed: busy_timeout = %d, %v", step, ms, err)
+		}
+		if err := s.SetSetting(t.Context(), "after", fmt.Sprint(step)); err != nil {
+			t.Errorf("step %d failed, then a write: %v", step, err)
+		}
+		if steps < step {
+			if step != 7 {
+				t.Errorf("%d steps, want 6: the look and its row, the short timeout, the emptying and its row, the long timeout", steps)
+			}
+			return
+		}
+	}
+}
+
+// Every way to write counts for the next look: a statement alone, one that
+// returns a row, a transaction.
+func TestEveryWriteCountsForTheWAL(t *testing.T) {
+	s := openWithSandbox(t, filepath.Join(t.TempDir(), "s.db"))
+	for name, write := range map[string]func() error{
+		"statement":   func() error { return s.SetSetting(t.Context(), "a", "1") },
+		"returning":   func() error { return s.AppendUsage(t.Context(), store.UsageEvent{SandboxID: "s1"}) },
+		"transaction": func() error { return s.CreateSandbox(t.Context(), store.Sandbox{ID: "s2", OwnerID: "o1"}) },
+	} {
+		before := store.WritesSeen(s)
+		if err := write(); err != nil {
+			t.Fatal(err)
+		}
+		if n := store.WritesSeen(s) - before; n != 1 {
+			t.Errorf("%s: counted %d times", name, n)
+		}
 	}
 }
 

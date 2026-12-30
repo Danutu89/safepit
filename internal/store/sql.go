@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -67,7 +68,8 @@ type SQL struct {
 	pg  bool
 	wal bool // SQLite, and its journal is a WAL
 
-	writes atomic.Int64
+	walMax int64        // walLimit, or less in a test
+	writes atomic.Int64 // counted for boundWAL
 }
 
 type dialect struct {
@@ -194,25 +196,47 @@ func (s *SQL) withTx(ctx context.Context, fn func(*sql.Tx) error) error {
 }
 
 const (
-	walLook = 1000     // writes between two looks at the WAL
-	walMax  = 64 << 20 // bytes
+	walLook = 1000 // writes between two looks at the WAL
+	// walLimit is the size past which the WAL is emptied, in bytes.
+	walLimit = 64 << 20
+	// walWait is how long that may hold the writes back, for each walLimit that
+	// the WAL has: reads that are always longer than the first waits don't let
+	// it grow for ever.
+	walWait     = 100 * time.Millisecond
+	busyTimeout = 5 * time.Second // as in NewSQLiteDSN
 )
 
 // boundWAL is called after a write. SQLite copies the WAL into the database by
 // itself, but starts it again only at a moment when nobody reads from it, and
-// with several readers that moment may never come. Past walMax this waits for
-// the reads that run, for as long as a write waits for a lock, and empties the
-// WAL. What fails here is tried again later: the write itself is done.
+// with several readers that moment may never come. Past the limit this waits a
+// little for the reads that run, and empties the WAL. What fails here is tried
+// again after the next walLook writes: the write itself is done.
 func (s *SQL) boundWAL(ctx context.Context) {
 	if !s.wal || s.writes.Add(1)%walLook != 0 {
 		return
 	}
-	var busy, frames, copied int64
-	err := s.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(PASSIVE)").Scan(&busy, &frames, &copied)
-	if err != nil || frames*4096 < walMax { // the size of a page, unless somebody set another
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
 		return
 	}
-	s.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &frames, &copied)
+	defer conn.Close()
+	var busy, frames, copied int64
+	err = conn.QueryRowContext(ctx, "PRAGMA wal_checkpoint(PASSIVE)").Scan(&busy, &frames, &copied)
+	size := frames * 4096 // the size of a page
+	if err != nil || size < s.walMax {
+		return
+	}
+	setWait := func(ctx context.Context, d time.Duration) error {
+		_, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA busy_timeout=%d", d.Milliseconds()))
+		return err
+	}
+	if setWait(ctx, min(walWait*time.Duration(size/s.walMax), busyTimeout)) == nil {
+		conn.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &frames, &copied)
+	}
+	if setWait(context.WithoutCancel(ctx), busyTimeout) != nil {
+		// The next write opens another connection, with the timeout of the DSN.
+		conn.Raw(func(any) error { return driver.ErrBadConn })
+	}
 }
 
 // queryRow and query only read, and see every write that returned before them.
@@ -387,7 +411,7 @@ func openSQLite(driver, path string) (*SQL, error) {
 	}
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
-	s := &SQL{db: db, rdb: db}
+	s := &SQL{db: db, rdb: db, walMax: walLimit}
 	if err := s.init(context.Background()); err != nil {
 		db.Close()
 		return nil, err
