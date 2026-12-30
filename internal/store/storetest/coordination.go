@@ -366,6 +366,12 @@ func testNodeRoutes(t *testing.T, st store.Store) {
 	if len(got) != 1 || got[0].ID != "rep-a" {
 		t.Fatalf("node2 routes: %+v", got)
 	}
+	// A replica whose tunnels are all in use comes after those that have one.
+	must(t, nrs.ReplaceNodeRoutes(ctx, "rep-a", map[string]int{"node1": 0, "node2": 3}, now))
+	got, _ = nrs.ListNodeRoutes(ctx, "node1", "", liveAfter, routeAfter)
+	if len(got) != 2 || got[0].ID != "rep-b" || got[0].Busy || got[1].ID != "rep-a" || !got[1].Busy {
+		t.Fatalf("routes with a busy one: %+v", got)
+	}
 	must(t, nrs.DeleteNodeRoutes(ctx, "rep-a"))
 	got, _ = nrs.ListNodeRoutes(ctx, "node2", "", liveAfter, routeAfter)
 	if len(got) != 0 {

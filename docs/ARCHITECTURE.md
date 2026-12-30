@@ -630,7 +630,7 @@ Migration 4 adds four shared coordination tables:
 | `replicas` | Tracks `(id, internal_addr, started_at, heartbeat_at)` with 2 s heartbeats and 10 s liveness |
 | `leases` | Holds the `reaper` lease (15 s TTL, renewed every 5 s) so one replica runs the `timeout_sec` reaper |
 | `rate_windows` | Shared fixed-window per-key rate limits (`rate_windows(key, window_sec, count)`) |
-| `node_routes` | Parked tunnel counts per replica (`node_routes(node_id, replica_id, conns, updated_at)`) |
+| `node_routes` | Parked tunnel counts per replica, `0` = all in use (`node_routes(node_id, replica_id, conns, updated_at)`) |
 
 Per-owner quotas run in one write transaction (`CreateSandboxWithQuota`, returning `*store.QuotaError` / `429`), replacing the in-process mutex used by simpler stores. Without `--ha`, rate limiting uses an in-memory token bucket. With `--ha`, the shared window returns `Allow` and `Retry-After` over `ceil(burst / rate)` seconds (1 s by default). That is one statement, and with Postgres one round trip, on every request; each replica deletes the windows that are over every 10 s, beside its heartbeat, because that reads the whole table. `gateway.CheckRateLimit` validates windows between 1 s and 24 h; `app.Start` and `gateway.New` reject invalid values.
 
@@ -643,6 +643,8 @@ With `SO_REUSEPORT`, a node's register, heartbeat, and tunnel connections can la
 When another replica needs a plaintext token (calling a direct-mode node, printing the join command, or rotating pending tokens), HA encrypts it with AES-256-GCM under a key derived from the cluster secret (`sp token encryption v1`). Encrypted values live in `nodes.token_enc`, `nodes.pending_token_enc`, and `settings` row `join_token_enc`. Non-HA stores no encrypted copy. A sync loop on every replica promotes rotated tokens and closes tunnels of revoked or removed nodes.
 
 To reach node X, a replica tries four options in order: a local connection with capacity, a relay to a live replica holding X's tunnels, a direct-mode connection built from the node row, or `503`. By default the relay listens on `<data-dir>/replicas/<replica-id>.sock` (mode `0600`), checks `X-Safepit-Cluster-Secret`, and forwards `/<node-id>/internal/v1/...` (rewritten as `/relay/<node-id>/internal/v1/...`) for JSON, SSE, and WebSocket traffic. The cluster secret lives in `<data-dir>/cluster-secret` (`0600`) or `SAFEPIT_CLUSTER_SECRET` and is never logged.
+
+A replica whose tunnels of X are all in use keeps its route, marked with `0`. A relay goes there only when no other replica has a parked tunnel, and the request waits there for the next one, up to 10 s and then `503`, like a request at that replica itself. The route goes away when X ends its tunnels, or opens none for 5 s.
 
 #### Relay between hosts
 

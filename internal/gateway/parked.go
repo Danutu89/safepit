@@ -58,6 +58,15 @@ func (nc *nodeConn) away() bool {
 	return cut || nc.gone()
 }
 
+// busy reports whether the tunnels of the node are all in use, so that the next
+// one is worth a wait.
+func (nc *nodeConn) busy() bool {
+	nc.parkMu.Lock()
+	had := nc.had && len(nc.pool) == 0
+	nc.parkMu.Unlock()
+	return had && !nc.away()
+}
+
 // gone reports whether the node had no tunnel for goneAfter, by the last look.
 // It may still come back.
 func (nc *nodeConn) gone() bool {
@@ -117,5 +126,5 @@ func (s *Server) choose(ctx context.Context, pick func(connected func(id string)
 // replicas say.
 func (s *Server) nodeAway(ctx context.Context, id string) bool {
 	nc, ok := s.nodes.get(id)
-	return ok && nc.away() && (!s.ha || s.relayConnFor(ctx, id) == nil)
+	return ok && nc.away() && (!s.ha || s.relayConnFor(ctx, id, true) == nil)
 }
