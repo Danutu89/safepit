@@ -75,22 +75,29 @@
       "files": [{ "path": "a", "data": "x" }, { "path": "b", "data": "" }],
       "archive": [409, "the sandbox is paused"],
       "sent": [["a", "b"]],
-      "error": { "message": "0 of 2 files are written, 2 failed; \"a\": the sandbox is paused", "written": [], "failed": ["a", "b"], "unknown": [], "notSent": [] }
+      "error": { "message": "0 of 2 files are written, 2 failed; the sandbox is paused", "written": [], "failed": ["a", "b"], "unknown": [], "notSent": [] }
     },
     {
       "name": "nobody knows what a gateway did that lost the sandbox",
       "files": [{ "path": "a", "data": "x" }, { "path": "b", "data": "" }],
       "archive": [502, "node unreachable"],
       "sent": [["a", "b"]],
-      "error": { "message": "0 of 2 files are written, 2 may be written or not; \"a\": node unreachable", "written": [], "failed": [], "unknown": ["a", "b"], "notSent": [] }
+      "error": { "message": "0 of 2 files are written, 2 may be written or not; node unreachable", "written": [], "failed": [], "unknown": ["a", "b"], "notSent": [] }
     },
     {
       "name": "a full disk, after a tar may have written some",
       "files": [{ "path": "a", "data": "x" }, { "path": "b", "data": "" }],
       "archive": [500, "\"b\": no space left on device"],
-      "answers": { "a": [500, "\"a\": no space left on device"], "b": [500, "\"b\": no space left on device"] },
+      "sent": [["a", "b"]],
+      "error": { "message": "0 of 2 files are written, 2 may be written or not; \"b\": no space left on device", "written": [], "failed": [], "unknown": ["a", "b"], "notSent": [] }
+    },
+    {
+      "name": "a full disk, after a refused tar may have had the file",
+      "files": [{ "path": "a", "data": "x" }, { "path": "b", "data": "" }],
+      "archive": [400, "is a directory"],
+      "answers": { "b": [500, "\"b\": no space left on device"] },
       "sent": [["a", "b"], "a", "b"],
-      "error": { "written": [], "failed": [], "unknown": ["a", "b"], "notSent": [] }
+      "error": { "written": ["a"], "failed": [], "unknown": ["b"], "notSent": [] }
     },
     {
       "name": "a full disk, for a file that went alone",

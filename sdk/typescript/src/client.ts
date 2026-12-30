@@ -1491,6 +1491,9 @@ export class Files {
             throw err;
           }
           await this.transport.delay(wait, signal);
+          if (many.stopped) {
+            throw err;
+          }
         }
       }
     } catch (err) {

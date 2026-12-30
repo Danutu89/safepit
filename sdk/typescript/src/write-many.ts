@@ -277,7 +277,7 @@ export class ManyFiles {
       return;
     }
     const status = error instanceof ApiError ? error.status : 0;
-    if (job.pack && [400, 403, 404, 405, 413, 500, 501].includes(status)) {
+    if (job.pack && [400, 403, 404, 405, 413].includes(status)) {
       // Which file it was, and what about the others: that they say alone.
       if ((status === 404 || status === 405) && this.packs === 0) {
         this.archives = false;
@@ -290,11 +290,12 @@ export class ManyFiles {
     }
     if (this.firstError === undefined) {
       this.firstError = error;
-      this.firstPath = this.files[job.files[0]!]!.path;
+      // Of a tar only the server knows which file it was, and says so.
+      this.firstPath = job.pack ? undefined : this.files[job.files[0]!]!.path;
     }
     for (const index of job.files) {
-      // A 500 is the sandbox's own, such as a full disk: the file is as it was,
-      // unless a tar had it before.
+      // A 500 is the sandbox's own, such as a full disk: a file that never went
+      // in a tar is as it was.
       const refused = (status >= 400 && status < 500) || (status === 500 && !this.packed.has(index));
       this.unknown.delete(index);
       (refused ? this.failed : this.unknown).set(index, error);

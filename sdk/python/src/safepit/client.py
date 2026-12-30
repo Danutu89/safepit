@@ -1561,6 +1561,8 @@ class Files:
                 if delay is None:
                     return exc
                 time.sleep(delay)
+                if many.stopped:
+                    return exc
             except SafepitError as exc:
                 return exc
 
@@ -1673,6 +1675,8 @@ class AsyncFiles:
                 if delay is None:
                     return exc
                 await asyncio.sleep(delay)
+                if many.stopped:
+                    return exc
             except SafepitError as exc:
                 return exc
 

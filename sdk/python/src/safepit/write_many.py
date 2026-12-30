@@ -153,11 +153,8 @@ class ManyFiles:
         #: Files of a tar that was refused, to go alone.
         self.again: List[int] = []
         self.first_error: Optional[SafepitError] = None
-        self._first_path = ""
+        self._first_path: Optional[str] = None
         self._files: List[_File] = []
-        self._written: List[bool] = []
-        self._sent: List[bool] = []
-        self._packed: List[bool] = []
         self._failed: Dict[int, SafepitError] = {}
         self._unknown: Dict[int, SafepitError] = {}
         seen: Dict[str, str] = {}
@@ -200,9 +197,6 @@ class ManyFiles:
         ):
             head = tar_head(name, tar_mode, size)
         return _File(path, data, params, size, head)
-
-    def __len__(self) -> int:
-        return len(self._files)
 
     def jobs(self) -> Iterator[Job]:
         """All files."""
@@ -276,7 +270,7 @@ class ManyFiles:
                 self._unknown.pop(index, None)
             return
         status = error.status if isinstance(error, ApiError) else 0
-        if job.pack and status in (400, 403, 404, 405, 413, 500, 501):
+        if job.pack and status in (400, 403, 404, 405, 413):
             # Which file it was, and what about the others: that they say alone.
             if status in (404, 405) and self._packs == 0:
                 self._archives = False
@@ -284,10 +278,12 @@ class ManyFiles:
             self._unknown.update(dict.fromkeys(job.files, error))
             return
         if self.first_error is None:
-            self.first_error, self._first_path = error, self._files[job.files[0]].path
+            self.first_error = error
+            # Of a tar only the server knows which file it was, and says so.
+            self._first_path = None if job.pack else self._files[job.files[0]].path
         for index in job.files:
-            # A 500 is the sandbox's own, such as a full disk: the file is as it
-            # was, unless a tar had it before.
+            # A 500 is the sandbox's own, such as a full disk: a file that never
+            # went in a tar is as it was.
             refused = 400 <= status < 500 or (status == 500 and not self._packed[index])
             self._unknown.pop(index, None)
             (self._failed if refused else self._unknown)[index] = error

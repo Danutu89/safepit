@@ -130,7 +130,7 @@ class WriteManyError(SafepitError):
 
     def __init__(
         self,
-        path: str,
+        path: Optional[str],
         cause: SafepitError,
         *,
         written: List[str],
@@ -145,7 +145,8 @@ class WriteManyError(SafepitError):
             (len(not_sent), "not sent"),
         )
         what = ", ".join(f"{count} {name}" for count, name in counts if count)
-        super().__init__(f"{len(written)} of {total} files are written, {what}; {path[:256]!r}: {cause}")
+        where = "" if path is None else f"{path[:256]!r}: "
+        super().__init__(f"{len(written)} of {total} files are written, {what}; {where}{cause}")
         #: The first error.
         self.cause = cause
         #: These files are there.
