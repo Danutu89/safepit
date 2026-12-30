@@ -201,6 +201,7 @@ type Server struct {
 	heldChecks  map[string]bool            // nodes being checked
 	runChecks   sync.Map                   // node id -> when checkRuns last did its work
 	heldUnknown map[string]map[string]bool // sandboxes without a record already logged, by node
+	lostPlaces  chan struct{}              // see lostAtOnce
 
 	// The wakes ahead under way on this replica (wake.go), by node, sandbox
 	// and kind: clients that ask many times at once get one.
@@ -282,6 +283,7 @@ func New(cfg Config) (*Server, error) {
 		pendingPlain:  map[string]pendingPlainToken{},
 		heldChecks:    map[string]bool{},
 		heldUnknown:   map[string]map[string]bool{},
+		lostPlaces:    make(chan struct{}, lostAtOnce),
 		eventState:    eventState{missed: map[string]map[string]missedState{}},
 		ownerKick:     make(chan struct{}, 1),
 		stored:        map[string]storedNote{},
