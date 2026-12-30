@@ -161,6 +161,8 @@ CI runs these jobs when their paths change:
 | Vet and build | `gofmt`, `make vet`, `darwin/arm64` cross-vet, and Linux `arm64` server + guest builds |
 | Go tests (`cli`, `guest`, `runtime`) | `scripts/ci-test.sh` with `-race` across three shards (cached on `main`, `-count=1` on tags) |
 | Store tests on Postgres | `internal/store` conformance suite against a Postgres 17 service container |
+| Snapshots on MinIO | The `internal/snapshot` tests that need an S3 server |
+| Go tests as root, with gVisor | `scripts/ci-root.sh`: the tests that need root, an X server, `userfaultfd`, or the real gVisor. Fails if one is skipped |
 | Installer | `test-install.sh`, `test-install-cli.sh`, and `test-selfhost.sh` |
 | TypeScript / Python SDK | Typecheck, lint, and unit/e2e tests (`bun` and `uv`) |
 | SDK packages | `test_release.py`, `pack-sdks.sh`, and `test-packages.sh` |

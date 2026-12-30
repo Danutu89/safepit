@@ -52,12 +52,14 @@ jobs:
 
   # On a machine of each architecture: under QEMU this takes far longer.
   template:
-    name: Template coding-agent (${{ matrix.arch }})
+    name: Template ${{ matrix.template }} (${{ matrix.arch }})
     needs: version
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
       matrix:
+        template: [coding-agent, docker]
+        arch: [amd64, arm64]
         include:
           - { arch: amd64, runner: ubuntu-24.04 }
           - { arch: arm64, runner: ubuntu-24.04-arm }
@@ -65,6 +67,7 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       VENDOR_AGENTS: 0 # Claude Code and Antigravity CLI are not ours to distribute
       ARCH: ${{ matrix.arch }}
+      TEMPLATE: ${{ matrix.template }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -73,12 +76,12 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - run: scripts/build-rootfs.sh --template coding-agent --format tar --arch "$ARCH"
-      - run: gzip -nc "bin/coding-agent-rootfs-$ARCH.tar" > "coding-agent-rootfs-$ARCH.tar.gz"
+      - run: scripts/build-rootfs.sh --template "$TEMPLATE" --format tar --arch "$ARCH"
+      - run: gzip -nc "bin/$TEMPLATE-rootfs-$ARCH.tar" > "$TEMPLATE-rootfs-$ARCH.tar.gz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: template-${{ matrix.arch }}
-          path: coding-agent-rootfs-${{ matrix.arch }}.tar.gz
+          name: template-${{ matrix.template }}-${{ matrix.arch }}
+          path: ${{ matrix.template }}-rootfs-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
           compression-level: 0
 

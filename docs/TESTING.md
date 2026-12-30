@@ -13,9 +13,10 @@ This page explains how to run Safepit's test suites, fuzz targets, and randomize
 | Gateway HA over the network relay on Postgres | The same variable with `go test ./internal/e2e -run HANetwork` | The same; without it these tests use SQLite and gateways that did not go through `sp server`'s checks |
 | Desktop API and links on a real X server | `go test ./internal/x11` and `go test ./internal/guest ./internal/e2e -run Desktop` | `Xvnc` (`tigervnc-standalone-server`) and `Xvfb`; skipped without them, or if port 6080 is taken |
 | Real gVisor runtime and node tests | `SAFEPIT_TEST_GVISOR_TEMPLATES=/path/to/templates go test ./internal/runtime ./internal/node` | Linux with `runsc` and unpacked templates |
+| Snapshots on a real S3 server | `SBX_TEST_S3_ENDPOINT=http://127.0.0.1:9000 SBX_TEST_S3_BUCKET=test go test -run Endpoint ./internal/snapshot` | MinIO or another S3 server, its keys in `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` |
 | Real Firecracker runtime and node tests | `SAFEPIT_TEST_FIRECRACKER_DATA=/path/to/data go test ./internal/runtime ./internal/node` | Linux with KVM, Firecracker, kernel, and ext4 template |
 
-Plain `go test ./...` skips the Postgres, real gVisor, and real Firecracker tests when their environment variables are unset. The CI job "A server with coding-agent" runs the Firecracker ones on `linux/amd64` with KVM (`scripts/test-server-perf.sh`). In GitHub Actions, the Postgres job runs `internal/store` against a `postgres:17-alpine` service container; `scripts/test-postgres.sh` starts and cleans up a local Postgres instance for local runs and secondary CI.
+Plain `go test ./...` skips the Postgres, S3, real gVisor, and real Firecracker tests when their environment variables are unset, and as a normal user those that need root. The CI job "Go tests as root, with gVisor" (`scripts/ci-root.sh`) runs the gVisor, desktop, and root ones. The CI job "A server with coding-agent" runs the Firecracker ones on `linux/amd64` with KVM (`scripts/test-server-perf.sh`). In GitHub Actions, the Postgres job runs `internal/store` against a `postgres:17-alpine` service container; `scripts/test-postgres.sh` starts and cleans up a local Postgres instance for local runs and secondary CI.
 
 For installer, container image, SDK, and real-runtime probe scripts, see [DEVELOPMENT.md](DEVELOPMENT.md#script-and-sdk-checks).
 
