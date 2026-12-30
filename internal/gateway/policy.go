@@ -335,7 +335,9 @@ func (s *Server) sealedPolicy(sb store.Sandbox) *proto.EgressPolicy {
 	return p
 }
 
-func egressInfo(p *proto.EgressPolicy) proto.EgressInfo {
+// egressInfo is p as c sees it: of the secrets it has the names of those that c
+// may use.
+func egressInfo(c caller, p *proto.EgressPolicy) proto.EgressInfo {
 	info := proto.EgressInfo{
 		AllowDomains: append([]string{}, p.AllowDomains...),
 		Credentials:  []proto.CredentialInfo{},
@@ -343,8 +345,12 @@ func egressInfo(p *proto.EgressPolicy) proto.EgressInfo {
 		UpgradeHTTPS: p.UpgradeHTTPS,
 		InterceptTLS: p.Intercepts(),
 	}
-	for _, c := range p.Credentials {
-		info.Credentials = append(info.Credentials, proto.CredentialInfo{Domain: c.Domain, Header: c.Header, AllowHTTP: c.AllowHTTP})
+	for _, cr := range p.Credentials {
+		one := proto.CredentialInfo{Domain: cr.Domain, Header: cr.Header, AllowHTTP: cr.AllowHTTP, Gone: cr.Gone}
+		if !ofAccount(cr) && (c.policy == nil || slices.Contains(c.policy.Secrets, cr.Secret)) {
+			one.Secret = cr.Secret
+		}
+		info.Credentials = append(info.Credentials, one)
 	}
 	return info
 }
@@ -504,7 +510,8 @@ func nodeDidNothing(err error) bool {
 }
 
 func (s *Server) handleGetEgress(w http.ResponseWriter, r *http.Request) {
-	sb, err := s.ownSandbox(r.Context(), callerOf(r), r.PathValue("id"))
+	c := callerOf(r)
+	sb, err := s.ownSandbox(r.Context(), c, r.PathValue("id"))
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
@@ -514,7 +521,7 @@ func (s *Server) handleGetEgress(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, errPolicyUnknown(http.StatusConflict))
 		return
 	}
-	writeJSON(w, http.StatusOK, egressInfo(p))
+	writeJSON(w, http.StatusOK, egressInfo(c, p))
 }
 
 func (s *Server) handlePutEgress(w http.ResponseWriter, r *http.Request) {
@@ -552,7 +559,7 @@ func (s *Server) handlePatchEgress(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, egressInfo(p))
+	writeJSON(w, http.StatusOK, egressInfo(callerOf(r), p))
 }
 
 // egressRequest reads the request into body and then does changeEgress.

@@ -183,11 +183,24 @@ class CredentialInfo:
     domain: str
     header: str
     allow_http: bool = False
+    #: In the policy of a sandbox: the named secret that it is from, if the API key may use that.
+    secret: Optional[str] = None
+    #: In the policy of a sandbox: the secret was deleted, so requests to the domain are refused.
+    gone: bool = False
 
 
 def _credential_infos(value: object, what: str) -> List[CredentialInfo]:
     items = (_object(raw, what) for raw in (value if isinstance(value, list) else []))
-    return [CredentialInfo(_str(item, "domain"), _str(item, "header"), _bool(item, "allow_http")) for item in items]
+    return [
+        CredentialInfo(
+            _str(item, "domain"),
+            _str(item, "header"),
+            _bool(item, "allow_http"),
+            _str(item, "secret") or None,
+            _bool(item, "gone"),
+        )
+        for item in items
+    ]
 
 
 @dataclass(frozen=True)

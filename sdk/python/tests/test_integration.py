@@ -398,9 +398,10 @@ def test_real_server_mcp_token_and_named_secret(real_server: Tuple[str, str, Pat
     with Client(url=base_url, api_key=key) as client:
         policy = EgressPolicy(["api.example.com"], [SecretCredential("py-api")], intercept_tls=True)
         with client.create(egress=policy) as sandbox, client.create() as other:
-            named = [CredentialInfo("api.example.com", "Authorization")]
+            bindings = [CredentialInfo("api.example.com", "Authorization")]
+            named = [CredentialInfo("api.example.com", "Authorization", secret="py-api")]
             assert sandbox.get_egress().credentials == named
-            assert [(secret.name, secret.bindings) for secret in client.list_secrets()] == [("py-api", named)]
+            assert [(secret.name, secret.bindings) for secret in client.list_secrets()] == [("py-api", bindings)]
             assert other.patch_egress(credentials=[SecretCredential("py-api")]).credentials == named
             with pytest.raises(ConflictError, match="missing-one"):
                 other.patch_egress(credentials=[SecretCredential("missing-one")])

@@ -492,6 +492,8 @@ var fieldDocs = map[string]object{
 	"Credential.allow_http":            about("Also over plain http://"),
 	"Credential.secret":                about("Name of a secret of the server, instead of domain, header and value"),
 	"EgressInfo.block_private":         about("Not there: the default of the node, which is true unless its operator chose otherwise"),
+	"CredentialInfo.secret":            about("Its named secret, if this key may use it"),
+	"CredentialInfo.gone":              about("The secret was deleted: 403"),
 	"SecretInfo.env":                   about("Variables that hold a placeholder in the sandbox"),
 	"SecretInfo.bindings":              about("Where the value goes"),
 	"BlockedHost.count":                about("How many times"),

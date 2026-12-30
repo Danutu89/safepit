@@ -81,6 +81,20 @@ func (m memoryUser) free() {
 	m.sh("free it", "rm /dev/shm/b*")
 }
 
+// bigGuests has a place for each guest that fills gigabytes at the same time. A
+// machine of CI has 16 GiB, and a node that finds too little memory free fills
+// none at a wake.
+var bigGuests = make(chan struct{}, 2)
+
+// besideOthers lets a test that mostly waits for the memory of its guest to come
+// back run next to others, once those that measure or need the machine are done.
+func besideOthers(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+	bigGuests <- struct{}{}
+	t.Cleanup(func() { <-bigGuests })
+}
+
 const (
 	much = 3072 // MiB, more than the node fills at a wake
 	idle = 1024 // what the VMM may hold when that is free
@@ -131,6 +145,7 @@ func settles(t *testing.T, f *Firecracker, id string) {
 // woken with its memory filled by the node or mapped by the VMM, and forked. A
 // guest that waited for a page which nobody brings would hang here.
 func TestRealFirecrackerFreedMemoryGoesBack(t *testing.T) {
+	besideOthers(t)
 	f := realFirecracker(t, Options{})
 	waitWarm(t, f)
 	store, err := snapshot.NewDisk(f.DataDir + "/store")
@@ -241,6 +256,7 @@ func limitStays(t *testing.T, f *Firecracker, spec Spec) {
 // A ready VM waits with the balloon of its snapshot, and the sandbox made from it
 // gives memory back like any other.
 func TestRealFirecrackerReadyVMGivesMemoryBack(t *testing.T) {
+	besideOthers(t)
 	f := realFirecracker(t, Options{ReadyVMs: 1})
 	spec := Spec{ID: "ramready", VCPUs: 2, MemoryMiB: 8192}
 	realReady(t, f, spec, 1)
@@ -277,6 +293,7 @@ func TestRealFirecrackerReadyVMGivesMemoryBack(t *testing.T) {
 // Without reporting the VMM keeps all of it, which is what the other test is
 // compared with.
 func TestRealFirecrackerFreedMemoryStaysWithoutReporting(t *testing.T) {
+	besideOthers(t)
 	f := realFirecracker(t, Options{NoFreePageReporting: true, NoTemplateSnapshots: true})
 	spec := Spec{ID: "ramkept", VCPUs: 2, MemoryMiB: 8192}
 	if _, err := f.Create(t.Context(), spec); err != nil {

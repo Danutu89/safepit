@@ -707,7 +707,10 @@ describe("execStream and transport behaviour", () => {
 describe("Egress", () => {
   const answer = {
     allow_domains: ["a.test"],
-    credentials: [{ domain: "api.test", header: "Authorization", allow_http: true }],
+    credentials: [
+      { domain: "api.test", header: "Authorization", allow_http: true },
+      { domain: "api.test", header: "X-Key", secret: "old", gone: true },
+    ],
     block_private: true,
     upgrade_https: ["api.test"],
     intercept_tls: true,
@@ -723,7 +726,10 @@ describe("Egress", () => {
     const sandbox = await egressClient(answer).create();
     expect(await sandbox.getEgress()).toEqual({
       allowDomains: ["a.test"],
-      credentials: [{ domain: "api.test", header: "Authorization", allowHttp: true }],
+      credentials: [
+        { domain: "api.test", header: "Authorization", allowHttp: true },
+        { domain: "api.test", header: "X-Key", allowHttp: false, secret: "old", gone: true },
+      ],
       blockPrivate: true,
       upgradeHttps: ["api.test"],
       interceptTls: true,

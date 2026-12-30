@@ -688,11 +688,20 @@ def test_async_client_scenario(fake_server: FakeHTTPServer) -> None:
 
 EGRESS_JSON: Dict[str, Any] = {
     "allow_domains": ["a.test"],
-    "credentials": [{"domain": "api.test", "header": "Authorization", "allow_http": True}],
+    "credentials": [
+        {"domain": "api.test", "header": "Authorization", "allow_http": True},
+        {"domain": "api.test", "header": "X-Key", "secret": "old", "gone": True},
+    ],
     "block_private": True,
     "upgrade_https": ["api.test"],
     "intercept_tls": True,
 }
+
+
+EGRESS_CREDENTIALS = [
+    safepit.CredentialInfo("api.test", "Authorization", True),
+    safepit.CredentialInfo("api.test", "X-Key", secret="old", gone=True),
+]
 
 
 def egress_handler(answer: Dict[str, Any]) -> Handler:
@@ -711,7 +720,7 @@ def test_get_egress(fake_server: FakeHTTPServer) -> None:
         assert fake_server.requests[-1].method == "GET"
         assert info == safepit.EgressInfo(
             allow_domains=["a.test"],
-            credentials=[safepit.CredentialInfo("api.test", "Authorization", True)],
+            credentials=EGRESS_CREDENTIALS,
             block_private=True,
             upgrade_https=["api.test"],
             intercept_tls=True,
@@ -759,7 +768,7 @@ def test_async_egress(fake_server: FakeHTTPServer) -> None:
         async with AsyncClient(url=fake_server.url, api_key=KEY) as client:
             sandbox = await client.create()
             info = await sandbox.get_egress()
-            assert info.credentials == [safepit.CredentialInfo("api.test", "Authorization", True)]
+            assert info.credentials == EGRESS_CREDENTIALS
             assert await sandbox.patch_egress(allow_domains=["a.test"]) == info
 
     asyncio.run(run())

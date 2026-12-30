@@ -351,6 +351,11 @@ type CredentialInfo struct {
 	Domain    string `json:"domain"`
 	Header    string `json:"header"`
 	AllowHTTP bool   `json:"allow_http,omitempty"`
+	// Secret, in the policy of a sandbox, is the named secret that it is from.
+	// One sent by value has none, nor has one that the caller may not use.
+	Secret string `json:"secret,omitempty"`
+	// Gone says that the secret was deleted: requests to the domain are refused.
+	Gone bool `json:"gone,omitempty"`
 }
 
 // SecretInfo is a secret of the server without its value: where the value may

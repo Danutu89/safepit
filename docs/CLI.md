@@ -687,7 +687,7 @@ $ sp firewall set sbogxun5daad4rcird --add api.example.com --remove pypi.org
 
 | Command / flag | Meaning |
 | --- | --- |
-| `sp firewall get [--json] <id>` | Show allowed hosts, credential domains/headers (never values), and private-address setting |
+| `sp firewall get [--json] <id>` | Show allowed hosts, credential domains/headers and the secrets they are from (never values), and private-address setting |
 | `sp firewall set [--json] <id>` | Update the allowlist live |
 | `--allow HOSTS`, `--preset NAME` | Replace the entire allowlist (`--allow ""` blocks all hosts) |
 | `--add HOSTS`, `--remove HOSTS` | Add or remove specific entries without replacing the rest |
