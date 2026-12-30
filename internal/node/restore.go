@@ -53,7 +53,13 @@ func (n *Node) RestoreInPlace(ctx context.Context, id, snap string) (*proto.Node
 	next, err := n.stageFrom(ctx, e, m)
 	if err == nil {
 		// The record of its hibernation names what it no longer is.
-		if _, err = n.aboutToRun(e); err != nil {
+		var didNotRun func()
+		if didNotRun, err = n.aboutToRun(e); err == nil {
+			if err = n.handService(ctx, e, next); err != nil {
+				didNotRun()
+			}
+		}
+		if err != nil {
 			n.discard(next)
 		}
 	}

@@ -218,7 +218,14 @@ func (n *Node) startRebuild(e *entry, kind string, do func(context.Context, *reb
 // rebuildError is what the client may know of err; the log has all of it.
 func (n *Node) rebuildError(e *entry, err error) string {
 	n.log.Error("rebuild failed", "sandbox", e.id, "err", err)
+	return publicReason(err)
+}
+
+// publicReason is what the client may know of the failure of something that the
+// node does by itself.
+func publicReason(err error) string {
 	var pub publicError
+	var noService serviceError
 	var noTemplate *runtime.NoTemplateError
 	var slow *runtime.StartTimeoutError
 	var shrink *runtime.ShrinkError
@@ -229,6 +236,8 @@ func (n *Node) rebuildError(e *entry, err error) string {
 		return "it was stopped"
 	case errors.As(err, &pub):
 		return pub.Error()
+	case errors.As(err, &noService):
+		return noService.Error()
 	case errors.As(err, &noTemplate):
 		return noTemplate.Error()
 	case errors.As(err, &slow):
@@ -278,6 +287,9 @@ func (n *Node) rebuild(ctx context.Context, e *entry, keep []string, r *rebuild)
 	if err == nil {
 		r.step("starting the services")
 		err = n.introduce(ctx, e, next)
+	}
+	if err == nil {
+		err = n.handService(ctx, e, next)
 	}
 	if err != nil {
 		n.discard(next)
@@ -349,7 +361,7 @@ func (n *Node) stage(ctx context.Context, e *entry, start func(context.Context, 
 	}
 	spec := e.spec.Resized(nextSize(e))
 	spec.ID, spec.Name = next.id, e.id
-	spec.Env, spec.HoldStart = nil, true
+	spec.Env, spec.HoldStart, spec.Durable = nil, true, e.service != nil
 	spec.EgressAddr = next.egressAddr
 	if _, err := start(ctx, spec); err != nil {
 		n.discard(next)

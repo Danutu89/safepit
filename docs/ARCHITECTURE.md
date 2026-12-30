@@ -425,7 +425,7 @@ With an admin token there is also one stream of everything that happens (`intern
 
 ### Node restarts
 
-A node restart (clean stop, upgrade, crash, or `kill -9`) keeps hibernated sandboxes on every runtime: they wake on the next call when the node restarts with the same `--data-dir` (default `~/.safepit`). On Firecracker with its jailer, running and paused sandboxes survive too: their VMs keep running while no node does, and the next node takes them back (see [Running Firecracker VMs](#running-firecracker-vms)). On gVisor, the local runtime, and Firecracker with `--no-jailer`, a restart ends running and paused sandboxes, which the gateway marks `lost`. A reboot of the machine ends them on every runtime.
+A node restart (clean stop, upgrade, crash, or `kill -9`) keeps hibernated sandboxes on every runtime: they wake on the next call when the node restarts with the same `--data-dir` (default `~/.safepit`). On Firecracker with its jailer, running and paused sandboxes survive too: their VMs keep running while no node does, and the next node takes them back (see [Running Firecracker VMs](#running-firecracker-vms)). On gVisor, the local runtime, and Firecracker with `--no-jailer`, a restart ends running and paused sandboxes, which the gateway marks `lost`. A reboot of the machine ends them on every runtime. Those with the [restart policy](#restart-policy) `always` boot again on their disk instead.
 
 State not held in the VM snapshot (env, limits, egress policy, credentials) lives in `<data-dir>/hibernated/<id>.rec`, encrypted with AES-256-GCM authenticating the format version and sandbox ID. The key is `<data-dir>/hibernate-key`, separate from the rotating node token. Records are always local even when snapshots live in S3, so an empty data directory cannot recover hibernated sandboxes.
 
@@ -462,6 +462,34 @@ Each refused record costs only its sandbox and is logged with its reason (`sandb
 The gateway needs no change: adopted sandboxes are in the node's first register, so none is marked `lost`. While the node is away, calls to it fail with `503` and change nothing. In CI (`scripts/test-server-restart.sh`), a sandbox answers again within a few seconds of `systemctl restart` or `kill -9`, with its processes, files, egress, and policy.
 
 `sp node stop-sandboxes --data-dir <dir>` stops the VMs a stopped node left running and removes their records; their gateway then marks them `lost`. `install.sh --uninstall` (and `selfhost.sh --uninstall`) runs it.
+
+### Restart policy
+
+A sandbox with `restart_policy: always` (`internal/node/service.go`, `internal/runtime/helddisk.go`) boots again on its own disk when its VM is gone. Its memory is not kept. It needs two things that outlast the VM:
+
+- **The disk.** A running sandbox's disk is a file in its jail, which goes with the VM. The runtime gives that file a second name, `<data-dir>/vms/.disks/<vm>.ext4`, in a directory of the node's own. So removing the jail, by a destroy, a sweep, or a start that failed, never removes the disk, and a VMM that was broken into can't exchange the file that the node boots from. Links are not followed: the name must be that of the regular file that the node opened.
+- **The record**, `<data-dir>/restart/<id>.rec`: what a running record has, without the VM, and how often the sandbox was started again. It is encrypted and written like the running record (temp file, fsync, rename, fsync of the directory), so a power cut leaves the old one or the new one, never an empty one. One that can't be read costs only its own sandbox: record and disk stay for the operator.
+
+The order of the changes makes a power cut safe at each point:
+
+| Step | Order | After a cut in between |
+| --- | --- | --- |
+| Create, or the policy is set | give the disk its name, fsync it and its directories, write the record, answer | No record: the disk is swept, and there is no such sandbox |
+| Rebuild, resize, restore in place | sync the new guest, hold the new disk, replace the record, destroy the old VM and disk | The old system or the new one, whole |
+| New egress policy | replace the record, apply the policy | Never wider than what was asked for last |
+| Start again | count it in the record, end what is left of the VM, boot | It is started again |
+| Pause by a client | pause, write who did it, answer | Before the answer it may run |
+| Destroy, or the policy is taken away | remove the record, then the disk | The disk is swept |
+
+`TestPowerCutAtEachStep` goes through these on a fake runtime.
+
+The guest's disk has a write cache then (`cache_type: Writeback`): a flush in the guest is an fsync on the host. Without that Firecracker tells the guest nothing of a cache, and what a database there synced may be only in the memory of the machine. A template's snapshot has the other setting in it, so such a sandbox boots from the image instead, which makes its create slower, and it waits until its disk is synced.
+
+At start the node adopts running VMs, sweeps the rest, and only then takes the records of those that were not adopted. They are held as `restarting` from the first register on, so the gateway marks none `lost`. The reaper starts them, up to 8 at a time, in places apart from those of its other work. Those whose last start or run failed have 4 places of their own, so however many of them never boot, they hold up no healthy one. A pause, a suspension or a delete stops a boot that is under way. Before a boot the node ends what may be left of the last VM, and refuses while any jail still has the same file: two VMs on one disk would destroy it. The guest boots like the new one of a [resize](#resize): CA, agent sessions and environment first, then its services. The sizes that waited for a start apply, but for a smaller disk.
+
+When a VM ends by itself, or a start fails, the next try comes after 1 s, 2 s, 4 s and so on up to 5 minutes, from the start again after 10 minutes of running. The record says before each boot that one is tried, so one that takes the node or the machine down counts as a failure at the next start. A sandbox that is paused by a client or a suspension when the machine goes stays paused without a VM. A node that stops has the guests of all these sandboxes sync, for 5 s at most, since the machine may be about to restart. Then it leaves the VM running where it can; without the jailer it ends the VM and keeps the disk. A pause has the guest sync first too. A node that comes back with another runtime holds these sandboxes as `restarting` until the old one is back.
+
+gVisor keeps what a sandbox writes in a file that only its own process can read, and the `local` runtime in a temporary directory, so both refuse the policy (`runtime.Rebooter`). An older Safepit adopts a running one as an ordinary sandbox and ignores the record: after a reboot it is lost there.
 
 ### Rebuild
 

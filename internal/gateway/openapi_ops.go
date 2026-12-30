@@ -18,7 +18,7 @@ const apiAbout = `Isolated Linux sandboxes for AI agents. Create one (POST /v1/s
 - Outbound traffic is denied unless the key, the server or the egress policy allows the host.
 - /llms.txt is a shorter introduction. MCP clients use /mcp with the same key.`
 
-const codesAbout = `"code" is for programs: invalid_request (400), unauthorized (401), forbidden, owner_suspended, limit_exceeded (403), not_found (404), method_not_allowed (405), conflict, sandbox_paused, idempotency_key_reused, idempotency_in_progress, default_missing, snapshot_is_default, node_too_old (409), sandbox_lost (410), too_large (413), unprocessable, run_failed (422), rate_limited, quota_exceeded (429), internal (500), not_supported (501), unreachable (502), unavailable (503), timeout (504); others may come. With limit_exceeded and quota_exceeded, "limit" says which one and how far. "retryable" says that the same request may work later and that sending it again does nothing twice. With the header X-Safepit-Errors: structured, the fields come as {"error": {"code", "message", "retryable", "retry_after_sec", "limit"}}.`
+const codesAbout = `"code" is for programs: invalid_request (400), unauthorized (401), forbidden, owner_suspended, limit_exceeded (403), not_found (404), method_not_allowed (405), conflict, sandbox_paused, idempotency_key_reused, idempotency_in_progress, default_missing, snapshot_is_default, node_too_old (409), sandbox_lost (410), too_large (413), unprocessable, run_failed (422), rate_limited, quota_exceeded (429), internal (500), not_supported (501), unreachable (502), unavailable, sandbox_restarting (503), timeout (504); others may come. With limit_exceeded and quota_exceeded, "limit" says which one and how far. "retryable" says that the same request may work later and that sending it again does nothing twice. With the header X-Safepit-Errors: structured, the fields come as {"error": {"code", "message", "retryable", "retry_after_sec", "limit"}}.`
 
 // Answers that have no type of their own in proto.
 type (
@@ -167,7 +167,7 @@ var apiOps = []apiOp{
 	},
 	{
 		route: "PATCH /v1/sandboxes/{id}", id: "updateSandbox", summary: "Change the name, the end or the size of a sandbox",
-		about: "The size goes in a request of its own. More disk is there at once; the rest waits for a restart. The size is for Firecracker only.",
+		about: "The size goes in a request of its own, and so does restart_policy. More disk is there at once; the rest waits for a restart. The size is for Firecracker only.",
 		body:  proto.UpdateSandboxRequest{}, example: `{"name":"Login page","timeout_sec":86400}`,
 		answers: []apiAnswer{{status: http.StatusOK, about: "Done; next_size is what waits for a restart", body: proto.Sandbox{}},
 			{status: http.StatusAccepted, about: "It restarts: see rebuild in GET /v1/sandboxes/{id}", body: proto.Sandbox{}}},
@@ -542,7 +542,7 @@ var fieldDocs = map[string]object{
 	"ExecEvent.exit_code":    about("Of exit; left out for 0"),
 	"ExecRecord.state":       about("running, exited, background or interrupted"),
 
-	"Sandbox.state":                    about("queued, creating, running, paused, hibernated, lost, error or destroyed; others may come. A lost one can't come back"),
+	"Sandbox.state":                    about("queued, creating, running, paused, hibernated, restarting, lost, error or destroyed; others may come. A lost one can't come back"),
 	"Sandbox.expires_at":               about("Not there: never"),
 	"Sandbox.pause_reason":             about("idle: the next call wakes it. user: until resume"),
 	"IdleLimits.idle_pause_sec":        about("Pauses after so long without a call"),

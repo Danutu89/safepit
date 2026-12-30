@@ -53,7 +53,7 @@ func lostTooLong(sb store.Sandbox, now time.Time) bool {
 // create or fork still in progress may not have reached the node yet.
 func canBeLost(sb store.Sandbox) bool {
 	switch sb.State {
-	case proto.StateRunning, proto.StatePaused, proto.StateHibernated:
+	case proto.StateRunning, proto.StatePaused, proto.StateHibernated, proto.StateRestarting:
 		return true
 	}
 	return false

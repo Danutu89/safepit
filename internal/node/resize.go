@@ -78,6 +78,11 @@ func (n *Node) saveSpec(e *entry, s runtime.Spec) error {
 			return fmt.Errorf("node: hibernation record: %w", err)
 		}
 	}
+	if e.service != nil {
+		if err := n.saveServiceAs(e, e.policy, s); err != nil {
+			return fmt.Errorf("node: restart record: %w", err)
+		}
+	}
 	if e.kept {
 		if err := n.saveRunning(e, e.policy, s); err != nil {
 			return err
@@ -284,7 +289,11 @@ func (n *Node) restart(ctx context.Context, rt runtime.Resizer, e *entry, r *reb
 		return err
 	}
 	r.step("starting the services")
-	if err := n.introduceWith(ctx, e, next); err != nil {
+	err = n.introduceWith(ctx, e, next)
+	if err == nil {
+		err = n.handService(ctx, e, next)
+	}
+	if err != nil {
 		n.discard(next)
 		back()
 		return err

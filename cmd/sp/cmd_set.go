@@ -10,7 +10,7 @@ import (
 	"github.com/Danutu89/safepit/internal/proto"
 )
 
-const setUsage = "usage: sp set <id> [--name N] [--timeout D|never] [--json] [--url URL]"
+const setUsage = "usage: sp set <id> [--name N] [--timeout D|never] [--restart no|always] [--json] [--url URL]"
 
 func cmdSet(args []string) error {
 	fs := cliFlagSet("set")
@@ -33,9 +33,11 @@ func cmdSet(args []string) error {
 		req.TimeoutSec = &sec
 		return nil
 	})
+	restart := restartFlag(fs)
 	fs.Usage = func() {
 		fmt.Fprintln(cliErr, setUsage)
-		fmt.Fprintln(cliErr, "Changes the name of a sandbox, or when it is deleted. It may be paused, and stays so.")
+		fmt.Fprintln(cliErr, "Changes the name of a sandbox, when it is deleted, or whether it starts again by itself.")
+		fmt.Fprintln(cliErr, "It may be paused, and stays so; with --restart always one that sleeps for being idle wakes.")
 		cliPrintDefaults(fs)
 	}
 	id, err := parseOneArg(fs, args)
@@ -48,8 +50,15 @@ func cmdSet(args []string) error {
 	if id == "" {
 		return errors.New(setUsage)
 	}
-	if req == (proto.UpdateSandboxRequest{}) {
-		return errors.New("nothing to change: give --name, --timeout or both")
+	about := req != (proto.UpdateSandboxRequest{})
+	if !about && *restart == "" {
+		return errors.New("nothing to change: give --name, --timeout or --restart")
+	}
+	if about && *restart != "" {
+		return errors.New("--restart goes in a command of its own, without --name and --timeout")
+	}
+	if *restart != "" {
+		req.RestartPolicy = restart
 	}
 	base, c, err := cliConnect(*urlFlag)
 	if err != nil {
@@ -61,6 +70,14 @@ func cmdSet(args []string) error {
 	}
 	if *jsonOut {
 		return writeJSON(cliOut, sb)
+	}
+	if req.RestartPolicy != nil {
+		says := " does not start again when its machine ends"
+		if sb.RestartPolicy == proto.RestartAlways {
+			says = " starts again on its disk when its server restarts or its machine ends. What is in memory is lost then"
+		}
+		fmt.Fprintln(cliErr, sanitizeCell(sb.ID)+says)
+		return nil
 	}
 	says := sanitizeCell(sb.ID) + " has no name"
 	if sb.Name != "" {

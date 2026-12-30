@@ -17,7 +17,7 @@ import (
 // withNode is sb with what only its node knows.
 func withNode(c caller, sb store.Sandbox, ns proto.NodeSandbox) proto.Sandbox {
 	out := c.show(sb)
-	out.Rebuild, out.NextSize, out.PauseReason = ns.Rebuild, ns.NextSize, ns.PauseReason
+	out.Rebuild, out.NextSize, out.PauseReason, out.RestartStatus = ns.Rebuild, ns.NextSize, ns.PauseReason, ns.RestartStatus
 	if ns.Size != nil {
 		out.Size = ns.Size
 	}
@@ -47,6 +47,15 @@ func (s *Server) handleResize(w http.ResponseWriter, r *http.Request) {
 	}
 	if away != nil {
 		s.writeErr(w, r, away)
+		return
+	}
+	if upd.RestartPolicy != nil {
+		out, err := s.setRestartPolicy(r.Context(), callerOf(r), sb, nc, *upd.RestartPolicy)
+		if err != nil {
+			s.writeErr(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
 		return
 	}
 	req := upd.ResizeRequest
@@ -143,11 +152,13 @@ func updateRequest(r *http.Request) (proto.UpdateSandboxRequest, error) {
 		Restart    bool    `json:"restart"`
 		Name       *string `json:"name"`
 		TimeoutSec *int    `json:"timeout_sec"`
+
+		RestartPolicy *string `json:"restart_policy"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		return proto.UpdateSandboxRequest{}, err
 	}
-	req := proto.UpdateSandboxRequest{ResizeRequest: proto.ResizeRequest{Restart: body.Restart}, Name: body.Name, TimeoutSec: body.TimeoutSec}
+	req := proto.UpdateSandboxRequest{ResizeRequest: proto.ResizeRequest{Restart: body.Restart}, Name: body.Name, TimeoutSec: body.TimeoutSec, RestartPolicy: body.RestartPolicy}
 	if err := checkSize(body.VCPUs, body.MemoryMiB, body.DiskMiB); err != nil {
 		return proto.UpdateSandboxRequest{}, err
 	}
@@ -157,11 +168,20 @@ func updateRequest(r *http.Request) (proto.UpdateSandboxRequest, error) {
 		}
 	}
 	size, about := req.ResizeRequest != (proto.ResizeRequest{}), req.Name != nil || req.TimeoutSec != nil
+	if policy := req.RestartPolicy; policy != nil {
+		if size || about {
+			return bad("send restart_policy in a request of its own")
+		}
+		if *policy == "" {
+			return bad(`restart_policy must be "no" or "always"`)
+		}
+		return req, checkRestartPolicy(*policy)
+	}
 	if size && about {
 		return bad("send name and timeout_sec in one request, and vcpus, memory_mib, disk_mib and restart in another")
 	}
 	if !size && !about {
-		return bad("nothing to change: send name or timeout_sec, or at least one of vcpus, memory_mib, disk_mib, restart")
+		return bad("nothing to change: send name or timeout_sec, or restart_policy, or at least one of vcpus, memory_mib, disk_mib, restart")
 	}
 	return req, nil
 }

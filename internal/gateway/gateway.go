@@ -694,7 +694,11 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, callerOf(r).show(sb))
+	out := callerOf(r).show(sb)
+	if req.RestartPolicy == proto.RestartAlways { // else there would be no sandbox
+		out.RestartPolicy, out.Restarts = req.RestartPolicy, new(int)
+	}
+	writeJSON(w, http.StatusCreated, out)
 }
 
 func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
@@ -816,7 +820,7 @@ func (s *Server) lifecycle(op string) http.HandlerFunc {
 		sb.State = ns.State
 		s.recordState(r.Context(), sb, sb, op)
 		out := callerOf(r).show(sb)
-		out.PauseReason = ns.PauseReason
+		out.PauseReason, out.RestartStatus = ns.PauseReason, ns.RestartStatus
 		writeJSON(w, http.StatusOK, out)
 	}
 }

@@ -436,8 +436,10 @@ func (s *Server) toHooks(ctx context.Context, ev proto.Event, owner, keyID, orde
 
 func stateAfter(typ string) string {
 	switch typ {
-	case proto.EventSandboxCreated, proto.EventSandboxStarted:
+	case proto.EventSandboxCreated, proto.EventSandboxStarted, proto.EventSandboxRestarted:
 		return proto.StateRunning
+	case proto.EventSandboxRestarting:
+		return proto.StateRestarting
 	case proto.EventSandboxPaused:
 		return proto.StatePaused
 	case proto.EventSandboxStopped:
@@ -494,7 +496,8 @@ func (s *Server) handleNodeEvents(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) nodeEvent(ctx context.Context, nodeID string, ev proto.NodeEvent) error {
 	switch ev.Type {
-	case proto.EventSandboxStarted, proto.EventSandboxPaused, proto.EventSandboxStopped, proto.EventSandboxError:
+	case proto.EventSandboxStarted, proto.EventSandboxPaused, proto.EventSandboxStopped, proto.EventSandboxError,
+		proto.EventSandboxRestarting, proto.EventSandboxRestarted:
 	case proto.EventSandboxExited:
 		if ev.Run == nil {
 			return nil

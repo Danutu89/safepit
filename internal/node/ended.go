@@ -51,6 +51,9 @@ func (n *Node) checkEnded(e *entry) error {
 		if e.manifest != nil {
 			return nil // the snapshot has everything, see ensureRunning
 		}
+		if e.service != nil && e.service.down {
+			return nil // its disk has
+		}
 	default:
 		return nil
 	}
@@ -61,10 +64,12 @@ func (n *Node) checkEnded(e *entry) error {
 	if !ended {
 		return nil
 	}
-	n.mu.Lock()
-	n.rememberEnded(e.id, reason, time.Now())
-	n.mu.Unlock()
-	e.meter.moved(e, proto.StateDestroyed)
+	if e.service == nil {
+		n.mu.Lock()
+		n.rememberEnded(e.id, reason, time.Now())
+		n.mu.Unlock()
+		e.meter.moved(e, proto.StateDestroyed)
+	}
 	args := []any{"sandbox", e.id, "reason", reason}
 	if d, ok := n.cfg.Runtime.(runtime.ExitDetailer); ok {
 		if how := d.ExitDetails(e.vm()); how != "" {
@@ -72,6 +77,10 @@ func (n *Node) checkEnded(e *entry) error {
 		}
 	}
 	n.log.Warn("sandbox ended by itself", args...)
+	if e.service != nil {
+		n.serviceEnded(e, reason)
+		return nil // it is still this node's
+	}
 	select {
 	case n.endedNow <- struct{}{}:
 	default: // the heartbeat to come tells about this one too

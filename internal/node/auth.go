@@ -117,8 +117,13 @@ func (n *Node) Auth(ctx context.Context, id, agent string) (*proto.AuthBundle, e
 	if e.state.get() == proto.StateRunning && !e.authOut {
 		ctx, cancel := context.WithTimeout(ctx, guestCallTimeout)
 		defer cancel()
+		was := b
 		if b, err = e.guestCli.GetAuth(ctx, agent); err != nil {
 			return nil, err
+		}
+		if e.service != nil && authbundle.ModTime(b).After(authbundle.ModTime(was)) {
+			e.auth[agent] = b // its machine may end at any time, with the session
+			n.keepService(e)
 		}
 	}
 	return &b, nil
@@ -141,6 +146,9 @@ func (n *Node) WipeAuth(ctx context.Context, id, agent string) error {
 			return err
 		}
 		e.auth[agent] = proto.AuthBundle{Agent: agent}
+		if e.service != nil {
+			return n.saveService(e) // or it is back after a restart
+		}
 		return nil
 	}
 	e.auth[agent] = proto.AuthBundle{Agent: agent}
@@ -149,6 +157,9 @@ func (n *Node) WipeAuth(ctx context.Context, id, agent string) error {
 		if err := n.record(e, e.policy, e.spec); err != nil {
 			return fmt.Errorf("node: hibernation record: %w", err)
 		}
+	}
+	if e.service != nil {
+		return n.saveService(e)
 	}
 	return nil
 }

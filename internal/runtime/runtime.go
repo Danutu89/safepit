@@ -83,6 +83,10 @@ type Spec struct {
 	// The caller leaves it as it is until MemoryLoader says that the sandbox
 	// needs it no more, so the guest may run before all of it was read.
 	OwnSnapshot bool `json:"-"`
+	// Durable: what the guest syncs is on the machine's disk, for a sandbox that
+	// has to come back after a power cut. Only one that boots gets that, not one
+	// from a snapshot with a memory.
+	Durable bool `json:"-"`
 	// Next is the size the node gives the sandbox when it next starts from its
 	// disk. It is only kept here, for the records; a runtime ignores it.
 	Next *proto.Size `json:",omitempty"`

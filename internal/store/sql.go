@@ -1410,7 +1410,7 @@ func (s *SQL) DeleteSandbox(ctx context.Context, id string, evs ...Event) error 
 
 func (s *SQL) MarkSandboxLost(ctx context.Context, id, reason string, evs ...Event) (bool, error) {
 	err := s.changeWith(ctx, evs,
-		"UPDATE sandboxes SET state = 'lost', state_reason = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL AND state IN ('running', 'paused', 'hibernated')",
+		"UPDATE sandboxes SET state = 'lost', state_reason = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL AND state IN ('running', 'paused', 'hibernated', 'restarting')",
 		reason, s.timeArg(time.Now().UTC()), id)
 	if errors.Is(err, ErrNotFound) {
 		return false, nil

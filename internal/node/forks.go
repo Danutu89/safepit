@@ -39,6 +39,9 @@ func (n *Node) ForkMany(ctx context.Context, id string, forks []proto.NodeForkRe
 	if st := src.state.get(); st == proto.StateError {
 		return nil, publicError("sandbox is " + st) // it is being deleted
 	}
+	if err := src.noVM(); err != nil {
+		return nil, err
+	}
 	if len(src.auth) > 0 {
 		return nil, errForkWithAuth
 	}

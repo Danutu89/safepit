@@ -70,7 +70,7 @@ type EventStore interface {
 
 // toldState are the states in which a node may speak of a sandbox: before, it
 // isn't one yet, and after, nothing happens to it any more.
-var toldStates = []string{"running", "paused", "hibernated"}
+var toldStates = []string{"running", "paused", "hibernated", "restarting"}
 
 // ---- memory ----
 

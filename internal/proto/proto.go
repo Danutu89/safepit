@@ -87,7 +87,7 @@ const (
 )
 
 // NodeFeatures are those of this version.
-var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun}
+var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun, NodeFeatureRestart}
 
 // ---- Public API ----
 
@@ -115,6 +115,8 @@ type CreateSandboxRequest struct {
 	Run *RunRequest `json:"run,omitempty" doc:"Start this command with the sandbox, as one operation"`
 	// QueueSec is how long it may wait for a free place.
 	QueueSec int `json:"queue_sec,omitempty"`
+	// RestartPolicy is RestartNo or RestartAlways.
+	RestartPolicy string `json:"restart_policy,omitempty"`
 }
 
 // The bounds of CreateSandboxRequest.QueueSec.
@@ -168,6 +170,7 @@ type Sandbox struct {
 	ParentID string        `json:"parent_id,omitempty" doc:"The sandbox that it is a fork of. Not for keys with a policy"`
 	Snapshot string        `json:"snapshot,omitempty" doc:"Id of the snapshot that it started from. Not for keys with a policy"`
 	Usage    *SandboxUsage `json:"usage,omitempty" doc:"Only in GET /v1/sandboxes/{id}. Not there: its node is too old to count"`
+	RestartStatus
 	IdleLimits
 }
 
@@ -572,6 +575,8 @@ type NodeCreateRequest struct {
 	Egress    *EgressPolicy     `json:"egress,omitempty"`
 	Auth      []AuthBundle      `json:"auth,omitempty"`
 	Run       *RunRequest       `json:"run,omitempty"`
+	// RestartPolicy is only for a node with NodeFeatureRestart.
+	RestartPolicy string `json:"restart_policy,omitempty"`
 	IdleLimits
 }
 
@@ -685,6 +690,7 @@ type NodeSandbox struct {
 	Size      *Size       `json:"size,omitempty"`
 	NextSize  *Size       `json:"next_size,omitempty"`
 	Run       *SandboxRun `json:"run,omitempty"`
+	RestartStatus
 }
 
 // RegisterNodeRequest is sent by `sp join` (outbound) to the gateway.

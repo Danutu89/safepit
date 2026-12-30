@@ -15,7 +15,7 @@ import (
 // agentTemplate has the coding agents.
 const agentTemplate = "coding-agent"
 
-const createUsage = "usage: sp create [--template NAME | --snapshot NAME] [--name N] [--timeout D] [--queue D] [-e K=V]... [--env-file PATH]... [--secret NAMES]... [--agent-auth NAMES]... [--preview-auth public|token] [--metadata K=V]... [--allow HOSTS] [--preset NAME] [--vcpus N] [--memory SIZE] [--disk SIZE] [--setup-file PATH] [--devcontainer [PATH]] [--upload] [--json] [--url URL]"
+const createUsage = "usage: sp create [--template NAME | --snapshot NAME] [--name N] [--timeout D] [--queue D] [--restart no|always] [-e K=V]... [--env-file PATH]... [--secret NAMES]... [--agent-auth NAMES]... [--preview-auth public|token] [--metadata K=V]... [--allow HOSTS] [--preset NAME] [--vcpus N] [--memory SIZE] [--disk SIZE] [--setup-file PATH] [--devcontainer [PATH]] [--upload] [--json] [--url URL]"
 
 const codeUsage = "usage: sp code [--timeout D] [--allow HOSTS] [flags of sp create]"
 
@@ -58,6 +58,7 @@ func createCommand(name string, args []string) error {
 	var devFlag optionalValue
 	fs.Var(&devFlag, "devcontainer", "configure the sandbox from a devcontainer.json: a `file`, a folder that has one, or nothing for the current folder")
 	upload := fs.Bool("upload", false, "with --devcontainer: copy its project to the workspace folder before its commands run")
+	restart := restartFlag(fs)
 	jsonOut := fs.Bool("json", false, "print the full sandbox as JSON")
 	fs.Usage = func() {
 		fmt.Fprintln(cliErr, usage)
@@ -203,6 +204,8 @@ func createCommand(name string, args []string) error {
 		MemoryMiB:   more.memory,
 		DiskMiB:     more.disk,
 		QueueSec:    queueSec,
+
+		RestartPolicy: *restart,
 	}
 	if prepare.dev != nil {
 		prepare.dev.resize(&req)

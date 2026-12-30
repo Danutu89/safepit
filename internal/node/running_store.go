@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Danutu89/safepit/internal/egress"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/runtime"
 	"github.com/Danutu89/safepit/internal/version"
@@ -155,7 +154,14 @@ func (s *hibernateStore) readRunning(key []byte, id string) (*runningRecord, err
 // running. When it can't be written, no older record may stay. A VM whose memory
 // is still on its way is recorded once that is there. Caller holds e.op.
 func (n *Node) keep(e *entry) {
+	n.keepService(e)
 	if n.records == nil {
+		return
+	}
+	if e.noVM() != nil {
+		if err := n.unkeep(e); err != nil {
+			n.log.Error("a sandbox has an out-of-date record", "sandbox", e.id, "err", err)
+		}
 		return
 	}
 	if _, ok := n.cfg.Runtime.(runtime.Keeper); !ok {
@@ -313,7 +319,7 @@ func (n *Node) adoptRunning(k runtime.Keeper) {
 	adopted := 0
 	for _, id := range ids {
 		lost := func(msg string, err error) {
-			n.log.Error("sandbox lost: "+msg, "sandbox", id, "err", err)
+			n.notAdopted(id, msg, err)
 			if err := s.dropRunning(id); err != nil {
 				n.log.Warn("could not remove a record", "sandbox", id, "err", err)
 			}
@@ -352,21 +358,10 @@ func (n *Node) adoptRunning(k runtime.Keeper) {
 // and the CA of the record from before its proxy listens. It takes a place
 // even over the capacity: it was there first.
 func (n *Node) adoptOne(ctx context.Context, k runtime.Keeper, id string, r *runningRecord) error {
-	proxy := egress.New(id, r.Egress)
-	if len(r.CA) > 0 {
-		var err error
-		if proxy, err = egress.NewWithCA(id, r.Egress, r.CA); err != nil {
-			return err
-		}
+	e, err := n.entryOf(id, r) // the guest still has e.auth
+	if err != nil {
+		return err
 	}
-	e := n.newEntryWith(id, r.Egress, proxy)
-	e.setSpec(r.Spec)
-	e.vmID.Store(r.Spec.ID)
-	e.idle = r.IdleLimits
-	e.leases.restore(r.Leases)
-	e.auth = r.Auth // and the guest still has them
-	e.egressIn, e.egressOut = r.EgressIn, r.EgressOut
-	e.lastActive.Store(r.LastActive.UnixNano())
 	paused, err := k.Adopt(ctx, r.Spec, r.VM)
 	if err != nil {
 		return err
@@ -374,6 +369,10 @@ func (n *Node) adoptOne(ctx context.Context, k runtime.Keeper, id string, r *run
 	if err := n.startProxy(e); err != nil {
 		dctx, cancel := detach(ctx)
 		defer cancel()
+		if rb, ok := n.cfg.Runtime.(runtime.Rebooter); ok && n.records.isService(id) {
+			// Its disk is not this failure's to delete: loadServices starts it again.
+			return errors.Join(fmt.Errorf("egress proxy: %w", err), rb.Halt(dctx, e.vm()))
+		}
 		if derr := n.cfg.Runtime.Destroy(dctx, e.vm()); derr != nil {
 			err = errors.Join(err, derr)
 		}
@@ -409,6 +408,16 @@ func StopSandboxes(dataDir string) (stopped int, err error) {
 	ids, err := s.listRunning()
 	if err != nil {
 		return 0, err
+	}
+	// First: they name disks that go with the VMs.
+	services, err := s.listServices()
+	if err != nil {
+		return 0, err
+	}
+	for _, id := range services {
+		if err := s.dropService(id); err != nil {
+			return 0, err
+		}
 	}
 	n, err := runtime.StopLeftovers(dataDir)
 	if err != nil {

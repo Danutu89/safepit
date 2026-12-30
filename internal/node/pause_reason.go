@@ -45,6 +45,12 @@ func (n *Node) pausedByUser(e *entry) error {
 			return err
 		}
 	}
+	if e.service != nil { // a pause that a restart of the machine undoes is none
+		if err := n.saveService(e); err != nil {
+			e.setPausedBy(before)
+			return err
+		}
+	}
 	n.keep(e)
 	return nil
 }

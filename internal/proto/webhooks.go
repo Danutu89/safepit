@@ -33,6 +33,7 @@ const (
 var WebhookEvents = []string{
 	EventSandboxCreated, EventSandboxStarted, EventSandboxPaused, EventSandboxStopped,
 	EventSandboxError, EventSandboxDeleted, EventSandboxLost, EventSandboxExited, EventSandboxQueued, EventSandboxQueueEnded,
+	EventSandboxRestarting, EventSandboxRestarted,
 	EventSnapshotCreated, EventSnapshotReady, EventSnapshotFailed, EventSnapshotDeleted,
 }
 

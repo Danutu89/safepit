@@ -309,6 +309,8 @@ func eventOf(state string) string {
 		return proto.EventSandboxStopped
 	case proto.StateError:
 		return proto.EventSandboxError
+	case proto.StateRestarting:
+		return proto.EventSandboxRestarting
 	}
 	return ""
 }
