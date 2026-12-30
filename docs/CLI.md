@@ -481,6 +481,7 @@ Good to know:
 - The number of a job is its PID in the sandbox. A killed job exits `137`.
 - A log keeps the last 4 to 8 MiB, and only the last 16 jobs that ended keep theirs.
 - A sandbox with a job that runs is not paused for being idle. Its `--timeout` still applies.
+- When nothing comes from the server for 2 minutes, `sp logs -f` and `sp jobs wait` end with exit code `1`. The job goes on. They wait as long as it takes for a server that is there, such as for a sandbox that has to wake.
 
 ## `sp preview`
 

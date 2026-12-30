@@ -124,7 +124,7 @@ func waitRebuild(ctx context.Context, base string, c *client.Client, sb proto.Sa
 			}
 		}
 		time.Sleep(rebuildPoll)
-		next, err := c.GetSandbox(ctx, sb.ID)
+		next, err := soon(ctx, func(ctx context.Context) (proto.Sandbox, error) { return c.GetSandbox(ctx, sb.ID) })
 		var ae *client.APIError
 		if answered = err == nil; answered {
 			sb = next
