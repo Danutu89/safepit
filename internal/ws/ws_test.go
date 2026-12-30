@@ -135,3 +135,41 @@ func TestNotAnUpgrade(t *testing.T) {
 		t.Errorf("status %s", resp.Status)
 	}
 }
+
+// Pings don't keep Read from the messages while a write waits: what the other
+// side sends may have to be read before it takes that. Only the last is answered.
+func TestPingWhileAWriteWaits(t *testing.T) {
+	a, b := net.Pipe()
+	defer b.Close()
+	c := newConn(bufio.NewReader(a), a, false, 100)
+	defer a.Close()
+	wrote := make(chan error, 1)
+	go func() { wrote <- c.Write([]byte("typed")) }()
+	got := make([]byte, len("\x82\x05typed\x8a\x013"))
+	if _, err := io.ReadFull(b, got[:1]); err != nil { // the write goes on
+		t.Fatal(err)
+	}
+	go func() {
+		for _, p := range []string{"1", "2", "3"} {
+			_, _ = io.WriteString(b, "\x89\x81\x00\x00\x00\x00"+p)
+		}
+		_, _ = io.WriteString(b, "\x82\x81\x00\x00\x00\x00m")
+	}()
+	read := make(chan string, 1)
+	go func() { m, _, _ := c.Read(); read <- string(m) }()
+	select {
+	case m := <-read:
+		if m != "m" {
+			t.Errorf("read %q", m)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a ping holds up what comes after it")
+	}
+	_ = b.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if _, err := io.ReadFull(b, got[1:]); err != nil || string(got) != "\x82\x05typed\x8a\x013" {
+		t.Errorf("got %q, %v", got, err)
+	}
+	if err := <-wrote; err != nil {
+		t.Error(err)
+	}
+}

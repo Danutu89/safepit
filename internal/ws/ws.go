@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -38,6 +39,8 @@ const (
 	guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 	// closeWait is how long Close waits for the last write to go out.
 	closeWait = 2 * time.Second
+	// pongWait is how long a pong keeps Read from the next message.
+	pongWait = 100 * time.Millisecond
 )
 
 // CloseError is what Read returns after the other side closed properly.
@@ -58,8 +61,12 @@ type Conn struct {
 	max    int
 
 	wmu    sync.Mutex
-	closed bool // a close frame was sent
+	closed bool                   // a close frame was sent
+	ping   atomic.Pointer[[]byte] // the last one, until its pong has its turn
 	once   sync.Once
+
+	// OnPong, if it is set before the first Read, gets what a pong carries.
+	OnPong func(p []byte)
 
 	seen chan struct{} // has a value after something arrived
 	done chan struct{}
@@ -201,9 +208,36 @@ func (c *Conn) drop() {
 	})
 }
 
+// pong answers a ping, or only the last of those that came while another write
+// goes on. That one is not waited for: the other side may take what is written
+// only once what it sent is read.
+func (c *Conn) pong(p []byte) error {
+	if c.ping.Swap(&p) != nil {
+		return nil // one waits already
+	}
+	done := make(chan error, 1)
+	go func() {
+		c.wmu.Lock()
+		defer c.wmu.Unlock()
+		done <- c.writeLocked(opPong, *c.ping.Swap(nil))
+	}()
+	t := time.NewTimer(pongWait)
+	defer t.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-t.C:
+		return nil
+	}
+}
+
 func (c *Conn) write(op byte, p []byte) error {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
+	return c.writeLocked(op, p)
+}
+
+func (c *Conn) writeLocked(op byte, p []byte) error {
 	if c.closed {
 		return errors.New("websocket: closed")
 	}
@@ -241,6 +275,10 @@ func (c *Conn) write(op byte, p []byte) error {
 // Write sends p as one binary message.
 func (c *Conn) Write(p []byte) error { return c.write(opBinary, p) }
 
+// Ping sends p, of at most 125 bytes, which the other side returns in a pong
+// once it has read all that was sent before.
+func (c *Conn) Ping(p []byte) error { return c.write(opPing, p) }
+
 // WriteText sends p as one text message.
 func (c *Conn) WriteText(p []byte) error { return c.write(opText, p) }
 
@@ -255,11 +293,14 @@ func (c *Conn) Read() (msg []byte, text bool, err error) {
 		}
 		switch op {
 		case opPing:
-			if err := c.write(opPong, p); err != nil {
+			if err := c.pong(p); err != nil {
 				return nil, false, err
 			}
 			continue
 		case opPong:
+			if c.OnPong != nil {
+				c.OnPong(p)
+			}
 			continue
 		case opClose:
 			e := &CloseError{Code: 1005}

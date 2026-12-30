@@ -71,23 +71,31 @@ func (s *Server) handlePTY(w http.ResponseWriter, r *http.Request) {
 		guest.Close()
 	})()
 	go c.KeepAlive(ptyPing)
+	out := newPTYWindow(c)
 	go func() {
 		// Whatever ends the client's side ends the command.
 		defer guest.Close()
-		if msg := ptyFromClient(c, guest); msg != "" {
+		defer close(out.gone)
+		if msg := ptyFromClient(c, out.input(guest)); msg != "" {
 			c.Close(ws.CloseProtocol, msg)
 		}
 	}()
+	// Now, so that the answer comes before there is any output.
+	if err := out.ping(); err != nil {
+		return
+	}
 	for {
 		f, err := ptywire.Read(guest)
 		if err != nil {
+			out.settle()
 			c.Close(ws.CloseInternal, "the connection to the sandbox was lost")
 			return
 		}
-		if err := c.Write(ptywire.Append(nil, f)); err != nil {
+		if err := out.write(ptywire.Append(nil, f)); err != nil {
 			return
 		}
 		if f.Type == ptywire.Exit || f.Type == ptywire.Error {
+			out.settle()
 			return
 		}
 	}

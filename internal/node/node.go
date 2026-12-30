@@ -2012,6 +2012,9 @@ func (n *Node) serveGuest(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 	transport.FullDuplex(w)
+	if path == "/v1/pty" {
+		w = transport.Unsent(w)
+	}
 	defer n.noticeEnd(r, e.id, done)
 	rp.ServeHTTP(w, req)
 }

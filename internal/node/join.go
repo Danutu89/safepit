@@ -459,6 +459,8 @@ type notifyConn struct {
 	l *oneConnListener
 }
 
+func (c *notifyConn) NetConn() net.Conn { return c.Conn }
+
 func (c *notifyConn) Close() error {
 	err := c.Conn.Close()
 	c.l.Close()
@@ -469,6 +471,8 @@ type readConn struct {
 	net.Conn
 	r *bufio.Reader
 }
+
+func (c *readConn) NetConn() net.Conn { return c.Conn }
 
 func (c *readConn) Read(p []byte) (int, error) { return c.r.Read(p) }
 
