@@ -13,17 +13,22 @@ import (
 	"github.com/Danutu89/safepit/internal/store"
 )
 
-// updateFails refuses the next left calls of UpdateSandbox.
+// updateFails refuses the next left calls of RecordSandbox. With lost they are
+// done all the same: only the answer is missing.
 type updateFails struct {
 	*store.Memory
 	left atomic.Int32
+	lost bool
 }
 
-func (f *updateFails) UpdateSandbox(ctx context.Context, sb store.Sandbox, evs ...store.Event) error {
+func (f *updateFails) RecordSandbox(ctx context.Context, sb store.Sandbox, use store.UsageEvent, evs ...store.Event) error {
 	if f.left.Add(-1) >= 0 {
+		if f.lost {
+			f.Memory.RecordSandbox(ctx, sb, use, evs...)
+		}
 		return errDBDown
 	}
-	return f.Memory.UpdateSandbox(ctx, sb, evs...)
+	return f.Memory.RecordSandbox(ctx, sb, use, evs...)
 }
 
 // vmNode is a node that only remembers which sandboxes it runs. onStart, if
@@ -133,6 +138,23 @@ func TestCreateIsNotConfirmedBeforeItsStateIsStored(t *testing.T) {
 				t.Errorf("%d records, want 1", len(got))
 			}
 		})
+	}
+}
+
+// A write that was done although it failed is tried again, and counts once.
+func TestACreateIsCountedOnce(t *testing.T) {
+	st := &updateFails{Memory: store.NewMemory(), lost: true}
+	s := newTestServer(t, st, nil)
+	s.addNode(&vmNode{vms: map[string]bool{}})
+	if err := st.UpsertTemplate(t.Context(), store.Template{ID: "base"}); err != nil {
+		t.Fatal(err)
+	}
+	st.left.Store(2)
+	if rec := s.call(t.Context(), "a", "POST", "/v1/sandboxes", `{"template":"base"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if l, err := st.ListUsage(t.Context(), ""); err != nil || len(l) != 1 || l[0].Kind != "create" {
+		t.Errorf("usage %+v, %v; want one create", l, err)
 	}
 }
 

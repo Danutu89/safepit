@@ -100,6 +100,12 @@ func (b *badStore) GetSandbox(ctx context.Context, id string) (store.Sandbox, er
 func (b *badStore) UpdateSandbox(ctx context.Context, sb store.Sandbox, evs ...store.Event) error {
 	return cmpErr(b.hit("UpdateSandbox"), func() error { return b.Memory.UpdateSandbox(ctx, sb, evs...) })
 }
+func (b *badStore) RecordSandbox(ctx context.Context, sb store.Sandbox, use store.UsageEvent, evs ...store.Event) error {
+	return cmpErr(b.hit("UpdateSandbox"), func() error { return b.Memory.RecordSandbox(ctx, sb, use, evs...) })
+}
+func (b *badStore) EndSandbox(ctx context.Context, id string, end store.SandboxEnd, evs ...store.Event) error {
+	return cmpErr(b.hit("DeleteSandbox"), func() error { return b.Memory.EndSandbox(ctx, id, end, evs...) })
+}
 func (b *badStore) DeleteSandbox(ctx context.Context, id string, evs ...store.Event) error {
 	return cmpErr(b.hit("DeleteSandbox"), func() error { return b.Memory.DeleteSandbox(ctx, id, evs...) })
 }

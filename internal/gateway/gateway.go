@@ -923,6 +923,10 @@ func (s *Server) PreviewURL(id string, port int) string {
 	return fmt.Sprintf("%s://%d-%s.safepit.%s%s/", scheme, port, id, s.cfg.Domain, suffix)
 }
 
+func usageEvent(sb store.Sandbox, kind string, quantity int64) store.UsageEvent {
+	return store.UsageEvent{SandboxID: sb.ID, OwnerID: sb.OwnerID, Kind: kind, Quantity: quantity}
+}
+
 func (s *Server) usage(ctx context.Context, sb store.Sandbox, kind string) {
 	s.usageOf(ctx, sb, kind, 0)
 }
@@ -933,8 +937,7 @@ func (s *Server) usage(ctx context.Context, sb store.Sandbox, kind string) {
 func (s *Server) usageOf(ctx context.Context, sb store.Sandbox, kind string, quantity int64) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), usageTimeout)
 	defer cancel()
-	ev := store.UsageEvent{SandboxID: sb.ID, OwnerID: sb.OwnerID, Kind: kind, Quantity: quantity}
-	if err := s.cfg.Store.AppendUsage(ctx, ev); err != nil {
+	if err := s.cfg.Store.AppendUsage(ctx, usageEvent(sb, kind, quantity)); err != nil {
 		s.log.Error("usage event not recorded", "sandbox", sb.ID, "owner", sb.OwnerID, "kind", kind, "quantity", quantity, "err", err)
 	}
 }

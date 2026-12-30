@@ -115,9 +115,11 @@ func (s *SQL) RenewLease(ctx context.Context, name, holder string, ttl time.Dura
 }
 
 func (s *SQL) ReleaseLease(ctx context.Context, name, holder string) error {
-	_, err := s.exec(ctx, "DELETE FROM leases WHERE name = ? AND holder = ?", name, holder)
+	_, err := s.exec(ctx, releaseLease, name, holder)
 	return err
 }
+
+const releaseLease = "DELETE FROM leases WHERE name = ? AND holder = ?"
 
 // ---- quota ----
 

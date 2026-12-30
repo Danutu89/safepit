@@ -1367,6 +1367,22 @@ func (s *SQL) UpdateSandbox(ctx context.Context, sb Sandbox, evs ...Event) error
 	return s.changeWith(ctx, evs, q, args...)
 }
 
+func (s *SQL) RecordSandbox(ctx context.Context, sb Sandbox, use UsageEvent, evs ...Event) error {
+	q, args, err := s.updateSandbox(sb)
+	if err != nil {
+		return err
+	}
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		if err := affected(tx.ExecContext(ctx, s.rebind(q), args...)); err != nil {
+			return err
+		}
+		if err := s.addUsageEvent(ctx, tx, use); err != nil {
+			return err
+		}
+		return s.addEvents(ctx, tx, evs...)
+	})
+}
+
 // updateSandbox is the statement of UpdateSandbox.
 func (s *SQL) updateSandbox(sb Sandbox) (string, []any, error) {
 	now := time.Now().UTC()
@@ -1504,6 +1520,10 @@ func (s *SQL) sandboxes(ctx context.Context, q string, args ...any) ([]Sandbox, 
 }
 
 func (s *SQL) DeleteSandbox(ctx context.Context, id string, evs ...Event) error {
+	return s.EndSandbox(ctx, id, SandboxEnd{}, evs...)
+}
+
+func (s *SQL) EndSandbox(ctx context.Context, id string, end SandboxEnd, evs ...Event) error {
 	now := time.Now().UTC()
 	return s.withTx(ctx, func(tx *sql.Tx) error {
 		if err := affected(tx.ExecContext(ctx, s.rebind(
@@ -1520,6 +1540,16 @@ func (s *SQL) DeleteSandbox(ctx context.Context, id string, evs ...Event) error 
 		}
 		if _, err := tx.ExecContext(ctx, s.rebind("DELETE FROM sandbox_queue WHERE sandbox_id = ?"), id); err != nil {
 			return err
+		}
+		for _, e := range end.Usage {
+			if err := s.addUsageEvent(ctx, tx, e); err != nil {
+				return err
+			}
+		}
+		if end.Lease != "" {
+			if _, err := tx.ExecContext(ctx, s.rebind(releaseLease), end.Lease, end.Holder); err != nil {
+				return err
+			}
 		}
 		return s.addEvents(ctx, tx, evs...)
 	})

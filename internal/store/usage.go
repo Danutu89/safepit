@@ -352,6 +352,23 @@ func (s *SQL) writeUsageTx(ctx context.Context, tx *sql.Tx, rows []usageRow) err
 
 func marks(n int) string { return strings.TrimSuffix(strings.Repeat("?, ", n), ", ") }
 
+// addUsageEvent is AppendUsage inside an open write transaction. The same event
+// with the same At is stored once: a commit whose answer got lost is tried again.
+func (s *SQL) addUsageEvent(ctx context.Context, tx *sql.Tx, e UsageEvent) error {
+	if e.At.IsZero() {
+		e.At = time.Now().UTC()
+	}
+	number, at := "INTEGER", "INTEGER"
+	if s.pg {
+		number, at = "BIGINT", "TIMESTAMPTZ"
+	}
+	_, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO usage_events (sandbox_id, owner_id, kind, quantity, at)
+		SELECT CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS `+number+`), CAST(? AS `+at+`)
+		WHERE NOT EXISTS (SELECT 1 FROM usage_events WHERE owner_id = ? AND at = ? AND sandbox_id = ? AND kind = ?)`),
+		e.SandboxID, e.OwnerID, e.Kind, cmp.Or(e.Quantity, 1), s.timeArg(e.At), e.OwnerID, s.timeArg(e.At), e.SandboxID, e.Kind)
+	return err
+}
+
 func (s *SQL) AddUsage(ctx context.Context, source string, totals []UsageTotal, now time.Time) error {
 	if len(totals) == 0 {
 		return nil

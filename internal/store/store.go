@@ -215,6 +215,13 @@ type UsageEvent struct {
 	At        time.Time `json:"at"`
 }
 
+// SandboxEnd is what EndSandbox does besides DeleteSandbox.
+type SandboxEnd struct {
+	Usage  []UsageEvent
+	Lease  string // that Holder has on the sandbox, and gives back; "" for none
+	Holder string
+}
+
 // Store is the control-plane persistence interface.
 type Store interface {
 	CreateAPIKey(ctx context.Context, k APIKey) error
@@ -296,6 +303,10 @@ type Store interface {
 	// callers write back a record they read earlier, which must not undo what was
 	// set meanwhile.
 	UpdateSandbox(ctx context.Context, s Sandbox, evs ...Event) error
+	// RecordSandbox is UpdateSandbox and AppendUsage of use in one: both are
+	// stored, or neither. It can be tried again with the same use, which is
+	// told by its At and counts once.
+	RecordSandbox(ctx context.Context, s Sandbox, use UsageEvent, evs ...Event) error
 	// ChangeSandbox writes what c has of a live sandbox. ErrNotFound for one in
 	// the state "error", and for a new end when the old one has passed: both
 	// are about to be deleted.
@@ -328,6 +339,9 @@ type Store interface {
 	CountKeySandboxes(ctx context.Context, ownerID, keyID string) (int, error)
 	// DeleteSandbox marks a sandbox as gone, and drops the keys bound to it.
 	DeleteSandbox(ctx context.Context, id string, evs ...Event) error
+	// EndSandbox is DeleteSandbox with what ends along with the sandbox: all of
+	// it is stored, or nothing.
+	EndSandbox(ctx context.Context, id string, end SandboxEnd, evs ...Event) error
 	// MarkSandboxLost moves a running, paused or hibernated sandbox to the
 	// state "lost" and reports whether it did. Any other sandbox, a missing
 	// one included, stays as it is. reason is why, "" when nobody knows.
