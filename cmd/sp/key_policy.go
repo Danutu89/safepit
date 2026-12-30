@@ -25,6 +25,7 @@ type keyPolicyFlags struct {
 	idleDelete    *time.Duration
 	maxTTL        *time.Duration
 	secret        cliKVFlag
+	account       cliKVFlag
 }
 
 func (f *keyPolicyFlags) register(fs *flag.FlagSet) {
@@ -35,12 +36,15 @@ func (f *keyPolicyFlags) register(fs *flag.FlagSet) {
 	f.idleDelete = fs.Duration("idle-delete", 0, "delete its sandboxes for good after this long idle (0 = never)")
 	f.maxTTL = fs.Duration("max-ttl", 0, "longest lifetime of its sandboxes, and the one they get by default (0 = no limit)")
 	fs.Var(&f.secret, "secret", "the names of the secrets its sandboxes may use, and do by default, comma-separated, repeatable (see sp secret; \"\" = none)")
+	fs.Var(&f.account, "agent-account", "the agent accounts its sandboxes may use, as AGENT=NAME, comma-separated, repeatable (see docs/ADMIN-API.md; \"\" = none)")
 }
 
 // secrets returns the names in --secret.
-func (f *keyPolicyFlags) secrets() []string {
+func (f *keyPolicyFlags) secrets() []string { return namesIn(f.secret) }
+
+func namesIn(flag cliKVFlag) []string {
 	var out []string
-	for _, v := range f.secret {
+	for _, v := range flag {
 		for name := range strings.SplitSeq(v, ",") {
 			if name = strings.TrimSpace(name); name != "" && !slices.Contains(out, name) {
 				out = append(out, name)
@@ -55,7 +59,7 @@ func (f *keyPolicyFlags) set() []string {
 	var out []string
 	f.fs.Visit(func(fl *flag.Flag) {
 		switch fl.Name {
-		case "allow", "preset", "max-concurrent", "idle-pause", "idle-delete", "max-ttl", "secret":
+		case "allow", "preset", "max-concurrent", "idle-pause", "idle-delete", "max-ttl", "secret", "agent-account":
 			out = append(out, fl.Name)
 		}
 	})
@@ -80,6 +84,8 @@ func (f *keyPolicyFlags) apply(p *proto.KeyPolicy) error {
 			p.MaxTTLSec, err = wholeSeconds(name, *f.maxTTL)
 		case "secret":
 			p.Secrets = f.secrets()
+		case "agent-account":
+			p.AgentAccounts = namesIn(f.account)
 		}
 		if err != nil {
 			return err
@@ -137,6 +143,9 @@ func policyText(p *proto.KeyPolicy) string {
 	}
 	if len(p.Secrets) > 0 {
 		out += " secret=" + strings.Join(p.Secrets, ",")
+	}
+	if len(p.AgentAccounts) > 0 {
+		out += " agent-account=" + strings.Join(p.AgentAccounts, ",")
 	}
 	return sanitizeCell(out)
 }

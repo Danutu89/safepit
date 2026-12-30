@@ -114,6 +114,13 @@ databases() {
   is "Docker says that it needs Firecracker" "1 dev-docker: Docker needs a Firecracker sandbox" "$(as_dev 'out="$(dev-docker start 2>&1)"; echo "$? $out"' | cut -c1-48)"
 }
 
+api_actions() {
+  # shellcheck source=api.sh
+  . /probe/api.sh
+  desktop_api "$id" || fails=$((fails + 1))
+  open_desktop # it was stopped
+}
+
 fork() {
   local copy
   copy="$(api POST "$id/fork" | jq -r '.id // .sandboxes[0].id')"
@@ -143,7 +150,7 @@ idle() {
 }
 
 open_desktop || { tail -20 /tmp/server.log; exit 1; }
-cases="${CASES:-page chrome code agent databases fork idle}"
+cases="${CASES:-page api_actions chrome code agent databases fork idle}"
 for c in $cases; do s=$(date +%s); echo "=== $c"; "$c"; echo "      $(($(date +%s) - s)) s"; done
 if [ -n "${HOLD:-}" ]; then
   printf '%s' "$SAFEPIT_API_KEY" > /tmp/key; echo "$id" > /tmp/id

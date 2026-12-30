@@ -82,7 +82,7 @@ clean:
 ## release: dist/ with all that a server or a computer downloads, for amd64 and arm64: static Linux
 ##   binaries, the CLI for macOS, units, installers, the base template and SHA256SUMS (needs Docker,
 ##   or root on Linux; see scripts/build-rootfs.sh). AGENT_TEMPLATES=DIR adds the
-##   coding-agent-rootfs-{amd64,arm64}.tar.gz of that directory
+##   coding-agent-rootfs-{amd64,arm64}.tar.gz of that directory, and those of docker if it has them
 release:
 	rm -rf dist
 	mkdir -p dist
@@ -103,6 +103,7 @@ release:
 		rm -f "$(BIN)/base-rootfs-$$a.tar"; \
 	done
 	$(if $(AGENT_TEMPLATES),cp "$(AGENT_TEMPLATES)/coding-agent-rootfs-amd64.tar.gz" "$(AGENT_TEMPLATES)/coding-agent-rootfs-arm64.tar.gz" dist/)
+	$(if $(AGENT_TEMPLATES),if ls "$(AGENT_TEMPLATES)"/docker-rootfs-*.tar.gz >/dev/null 2>&1; then cp "$(AGENT_TEMPLATES)/docker-rootfs-amd64.tar.gz" "$(AGENT_TEMPLATES)/docker-rootfs-arm64.tar.gz" dist/; fi)
 	@if [ -d deploy/systemd ]; then for f in deploy/systemd/*.service; do [ -f "$$f" ] || continue; cp "$$f" dist/; done; fi
 	cd dist && set -- safepit-linux-amd64 safepit-linux-arm64 safepit-darwin-amd64 safepit-darwin-arm64 *-rootfs-*.tar.gz install.sh install-cli.sh selfhost.sh LICENSE THIRD_PARTY_NOTICES && for f in *.service; do [ -f "$$f" ] || continue; set -- "$$@" "$$f"; done && if command -v sha256sum >/dev/null 2>&1; then sha256sum "$$@" > SHA256SUMS; else shasum -a 256 "$$@" > SHA256SUMS; fi
 

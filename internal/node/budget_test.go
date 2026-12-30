@@ -97,8 +97,9 @@ func TestNodeBudget(t *testing.T) {
 		{"fork", 3, 1, 1, 1, func() error { _, err := n.Fork(ctx, "sb1", "sb2"); return err }},
 		{"second fork", 3, 1, 1, 1, func() error { _, err := n.Fork(ctx, "sb1", "sb3"); return err }},
 		// The runtime gives the store the sandbox's own files: the node
-		// writes the manifest.
-		{"hibernate", 1, 0, 0, 0, func() error {
+		// writes the manifest. The listing is for the size of what sleeps, which
+		// counts towards the storage of its owner.
+		{"hibernate", 1, 0, 1, 0, func() error {
 			rt.writeDisk(t, "sb1", strings.Repeat("x", data))
 			hibernate(t, n, "sb1")
 			return nil

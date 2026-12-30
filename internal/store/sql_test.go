@@ -210,7 +210,7 @@ func TestImportStateFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	revokedAt := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Hour)
-	if err := m.CreateAPIKey(ctx, store.APIKey{ID: "k2", OwnerID: "o2", Name: "old", Hash: store.HashKey("sp_old"), Prefix: "sp_old", RevokedAt: &revokedAt, Policy: "{}", SandboxID: "s1", ParentID: "k1"}); err != nil {
+	if err := m.CreateAPIKey(ctx, store.APIKey{ID: "k2", OwnerID: "o2", Name: "old", Hash: store.HashKey("sp_old"), Prefix: "sp_old", RevokedAt: &revokedAt, Policy: "{}", SandboxID: "s1", ParentID: "k1", LastUsedAt: &revokedAt, LastClient: "{}"}); err != nil {
 		t.Fatal(err)
 	}
 	hb := time.Now().UTC().Truncate(time.Microsecond)
@@ -220,7 +220,7 @@ func TestImportStateFile(t *testing.T) {
 	if err := m.UpsertTemplate(ctx, store.Template{ID: "base", Name: "Base", RootfsKey: "r", KernelKey: "k", VCPUs: 2, MemoryMiB: 1024}); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.CreateSandbox(ctx, store.Sandbox{ID: "s1", OwnerID: "o1", TemplateID: "base", NodeID: "n1", Runtime: "local", State: "paused", Metadata: map[string]string{"task": "migrate"}}); err != nil {
+	if err := m.CreateSandbox(ctx, store.Sandbox{ID: "s1", OwnerID: "o1", TemplateID: "base", NodeID: "n1", Runtime: "local", State: "paused", Name: "Login page", Metadata: map[string]string{"task": "migrate"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.CreateSandbox(ctx, store.Sandbox{ID: "s2", OwnerID: "o1", TemplateID: "base", NodeID: "n1", Runtime: "local", State: "running"}); err != nil {
@@ -267,10 +267,11 @@ func TestImportStateFile(t *testing.T) {
 	if _, err := s.LookupAPIKey(ctx, store.HashKey("sp_old")); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("revoked imported key: %v", err)
 	}
-	if k, err := s.GetAPIKey(ctx, "k2"); err != nil || k.Policy != "{}" || k.SandboxID != "s1" || k.ParentID != "k1" {
+	if k, err := s.GetAPIKey(ctx, "k2"); err != nil || k.Policy != "{}" || k.SandboxID != "s1" || k.ParentID != "k1" ||
+		k.LastUsedAt == nil || !k.LastUsedAt.Equal(revokedAt) || k.LastClient != "{}" {
 		t.Fatalf("imported bound key: %+v %v", k, err)
 	}
-	secret.CreatedAt = hb
+	secret.CreatedAt, secret.Version = hb, 1
 	if l, err := s.ListSecrets(ctx, ""); err != nil || len(l) != 1 || l[0] != secret {
 		t.Fatalf("imported secrets: %+v %v", l, err)
 	}
@@ -287,7 +288,7 @@ func TestImportStateFile(t *testing.T) {
 	}
 	sb, err := s.GetSandbox(ctx, "s1")
 	if err != nil || sb.State != "paused" || sb.Metadata["task"] != "migrate" ||
-		!sb.CreatedAt.Equal(before.CreatedAt) || !sb.UpdatedAt.Equal(before.UpdatedAt) {
+		!sb.CreatedAt.Equal(before.CreatedAt) || sb.Name != before.Name || !sb.UpdatedAt.Equal(before.UpdatedAt) {
 		t.Fatalf("imported sandbox: %+v want %+v err %v", sb, before, err)
 	}
 	if _, err := s.GetSandbox(ctx, "s2"); !errors.Is(err, store.ErrNotFound) {

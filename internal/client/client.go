@@ -57,6 +57,8 @@ type Config struct {
 	BaseURL string
 	// APIKey is sent as Authorization: Bearer on every request.
 	APIKey string
+	// UserAgent names the program, for whoever looks at who used the key.
+	UserAgent string
 	// HTTPClient is optional; when nil a default client is built. Its
 	// redirect policy is wrapped so the key is dropped on cross-host
 	// redirects.
@@ -105,6 +107,7 @@ func (e *TooLargeError) Error() string {
 type Client struct {
 	baseURL      string
 	apiKey       string
+	userAgent    string
 	hc           *http.Client
 	maxRetries   int
 	maxRetryWait time.Duration
@@ -165,6 +168,7 @@ func New(cfg Config) (*Client, error) {
 	c := &Client{
 		baseURL:      base,
 		apiKey:       cfg.APIKey,
+		userAgent:    cfg.UserAgent,
 		hc:           hc,
 		maxRetries:   maxRetries,
 		maxRetryWait: maxWait,
@@ -281,6 +285,9 @@ func (c *Client) newRequest(ctx context.Context, method, path string, q url.Valu
 	}
 	if c.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	}
+	if c.userAgent != "" {
+		req.Header.Set("User-Agent", c.userAgent)
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)

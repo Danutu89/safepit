@@ -14,3 +14,10 @@ func (c *Client) ResizeSandbox(ctx context.Context, id string, req proto.ResizeR
 	err := c.doJSON(ctx, http.MethodPatch, sandboxPath(id), nil, req, &sb)
 	return checkSandbox(sb, err)
 }
+
+// UpdateSandbox changes the name and the end of a sandbox.
+func (c *Client) UpdateSandbox(ctx context.Context, id string, req proto.UpdateSandboxRequest) (proto.Sandbox, error) {
+	var sb proto.Sandbox
+	err := c.doJSON(ctx, http.MethodPatch, sandboxPath(id), nil, req, &sb)
+	return checkSandbox(sb, err)
+}

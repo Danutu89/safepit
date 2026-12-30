@@ -15,7 +15,7 @@ Every remote command also accepts `--url URL` to target a different gateway for 
 | --- | --- |
 | `sp connect <user@server>` | Link this computer to a `selfhost.sh` server |
 | `sp code [flags]` | Start a `coding-agent` sandbox with SSH ready |
-| `sp login [--url URL]` | Verify and save an API key manually |
+| `sp login [--no-browser \| --paste] [--url URL]` | Log in with a browser, or save an API key, and check it |
 | `sp create [flags]` | Create a sandbox and print its id |
 | `sp ls [--meta K=V] [--json \| -q]` | List your sandboxes |
 | `sp status [--json] <id>` | Show one sandbox: state, template, size, expiry and running jobs |
@@ -34,6 +34,7 @@ Every remote command also accepts `--url URL` to target a different gateway for 
 | `sp firewall get \| set <id>` | View or change which sites a running sandbox can reach |
 | `sp access ls \| approve \| deny` | Decide what agents asked their sandboxes to reach |
 | `sp jobs ls \| logs \| wait \| kill <id>` | Follow and end what `sp exec --background` started |
+| `sp set <id> [--name N] [--timeout D]` | Change the name of a sandbox, or when it is deleted |
 | `sp resize [flags] <id>` | Change the CPUs, memory or disk of a sandbox, keeping its files |
 | `sp pause <id>` · `sp resume <id>` | Stop a sandbox until you resume it |
 | `sp webhook create \| ls \| …` | Be told over HTTPS what happens to your sandboxes |
@@ -133,11 +134,21 @@ Good to know:
 
 ## `sp login`
 
-Saves and verifies an API key for servers not installed with `selfhost.sh`.
+Gets, checks and saves an API key for a server that wasn't installed with `selfhost.sh`.
 
 ```sh
 $ sp login --url https://safepit.example.com
+To log in, open https://app.example.com/device?code=WDJB-MJHT
+and check that it shows this code: WDJB-MJHT
+Waiting for you to agree there...
 ```
+
+If the server has [a page to log in at](CONFIGURATION.md#server-flags), `sp` opens it in the browser, and gets the key when you agree there. Agree only if the page shows the code of your terminal. Otherwise `sp` asks for a key.
+
+| Flag | |
+| --- | --- |
+| `--no-browser` | Only print the address, to open it on another device. Also for a shell without a terminal |
+| `--paste` | Ask for a key, also when the server has a page |
 
 You can also pipe the key from stdin:
 
@@ -149,7 +160,9 @@ logged in to http://127.0.0.1:59464 (saved to /Users/me/Library/Application Supp
 Good to know:
 
 - Without `--url`, uses `$SAFEPIT_URL`, then the saved `url`, then `http://localhost:8080`.
-- Verifies the key with `GET /v1/sandboxes` before writing the `0600` config file (directory `0700`). If the check fails, nothing is saved.
+- Over SSH, or on Linux without a display, no browser is opened: the address is printed.
+- The key goes only to the server, never to the page. The page must be `https://`, except on this machine.
+- Checks the key before writing the `0600` config file (directory `0700`). If the check fails, nothing is saved.
 - Pressing Ctrl-C (or receiving `SIGTERM` or `SIGHUP`) at the prompt restores terminal echo and exits `1`.
 
 ## `sp create`
@@ -164,13 +177,16 @@ sbogxun5daad4rcird
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--template NAME` | `base` | Template to boot (`coding-agent` when `--agent-auth` is set) |
-| `--snapshot NAME` | — | Start from a [snapshot](#sp-snapshot), by name or id, in the place of a template (not with `--agent-auth`) |
-| `--timeout D` | none | Sandbox lifetime such as `30m` or `2h` (minimum `1s`) |
+| `--template NAME` | that of the server | Template to boot. Without it the server picks: the [default of the owner](ADMIN-API.md#default-template), else `base` (`coding-agent` when `--agent-auth` is set) |
+| `--snapshot NAME` | — | Start from a [snapshot](#sp-snapshot), by name or id, in the place of a template (not with an [agent login](#sp-agent)) |
+| `--name N` | — | What to call it, for people: 1 to 100 characters on one line. [`sp set`](#sp-set) changes it |
+| `--timeout D` | none | Sandbox lifetime such as `30m` or `2h` (minimum `1s`). [`sp set`](#sp-set) changes it |
+| `--queue D` | off | With as many sandboxes as allowed: [wait](ADMIN-API.md#waiting-for-a-free-place) up to this long (`1m` to `24h`) for a free place instead of failing. The id is printed at once, and stderr says that it waits; [`sp ls`](#sp-ls) shows when it runs. Not with `--setup-file`, `--devcontainer` or `sp code` |
 | `-e K=V` | — | Environment variable inside the sandbox (repeatable) |
 | `--env-file PATH` | — | Read `KEY=VALUE` lines from a file (repeatable) |
 | `--secret NAMES` | — | Named [secrets](#secrets) injected by the proxy (comma-separated, repeatable) |
-| `--agent-auth AGENTS` | — | Coding agents to start logged in via [`sp agent`](#sp-agent) (comma-separated, repeatable) |
+| `--agent-auth AGENTS` | — | Coding agents to start logged in: `claude=work` with that [agent account](API.md#agent-accounts), `claude` with the default one, or else with the login of [`sp agent`](#sp-agent) (comma-separated, repeatable) |
+| `--preview-auth public\|token` | that of the template | Who can open its [previews](#sp-preview): whoever has the address, or only with a link of `sp preview` |
 | `--metadata K=V` | — | Key-value metadata on the sandbox (repeatable) |
 | `--allow HOSTS` | key or server default | Allowed egress hosts (comma-separated, repeatable) |
 | `--preset NAME` | — | Named host list added to `--allow` (repeatable) |
@@ -297,12 +313,12 @@ Good to know:
 
 ## `sp ls`
 
-Lists your sandboxes with their state, template, node, age, and expiry.
+Lists your sandboxes with their state, template, node, age, expiry, and name.
 
 ```sh
 $ sp ls
-ID                  STATE    TEMPLATE  NODE                        AGE  EXPIRES
-sbogxun5daad4rcird  running  base      my-laptop                   0s   in 30m
+ID                  STATE    TEMPLATE  NODE       AGE  EXPIRES  NAME
+sbogxun5daad4rcird  running  base      my-laptop  0s   in 30m   Login page
 ```
 
 | Flag | Meaning |
@@ -488,6 +504,7 @@ sp output sbogxun5daad4rcird ex_5f0c…    # or another one
 The server remembers the last 100 commands that ran through `sp exec`, the API, the SDKs and MCP, with the last 32 KiB that each printed to stdout and to stderr. Neither command wakes a paused sandbox.
 
 - `RESULT` is `exit N`, `out of memory`, `timed out`, `failed` (it did not start), `background, pid N`, `running`, or `interrupted` (its caller or the sandbox went away before the end).
+- `BY` is the program that ran it, as it calls itself: `sp`, `claude-code`, `safepit-sdk-py`. `-` when that is not known. `--json` has the API key too.
 - `sp output` writes stdout to stdout and stderr to stderr, and says on stderr when the output is not complete. It exits `0` whatever the command did.
 - `--json` prints the records as the API has them. What is kept and for how long is in [API.md](API.md#exec-history).
 
@@ -609,17 +626,18 @@ Subcommands and flags:
 | `sp agent login <agent>` | Run the vendor's CLI login in a temporary sandbox (10-minute limit) |
 | `sp agent login claude --setup-token` | Read a token from `claude setup-token` without starting a sandbox |
 | `sp agent login codex --port-forward` | Forward `127.0.0.1:1455` to log in via your browser instead of a device code |
-| `sp agent ls [--json]` | List stored logins, their ages, and sandboxes using them |
+| `sp agent ls [--json]` | List stored logins, their ages, and sandboxes using them; then the [agent accounts](API.md#agent-accounts) you can use |
 | `sp agent logout <agent> [--force]` | Delete the login from the gateway and active sandboxes (`--force` required for `codex` while in use) |
 
 Good to know:
 
-- **Untrusted code warning:** Anything running inside a sandbox started with `--agent-auth <agent>` can read and use your subscription session. Use API keys with [`--secret`](#secrets) for untrusted code.
+- [Agent accounts](API.md#agent-accounts) are something else: whoever runs the server sets them up, the sandbox gets only a placeholder, and none of the limits below hold for them.
+- **Untrusted code warning:** Anything running inside a sandbox started with a login of `sp agent login` can read and use your subscription session. Use API keys with [`--secret`](#secrets) for untrusted code.
 - Safepit runs the vendor's unmodified login client, encrypts the session on the gateway, and never reads or renews it itself. Your vendor's terms apply, and `logout` does not revoke the session at the vendor.
 - The session is mounted in memory at `/run/safepit-auth`, removed before hibernation, and restored on wake. Do not print it with `sp exec`, because command output can end up in snapshots ([SECURITY.md](../SECURITY.md#intended-not-vulnerabilities)).
 - Works for `root` commands only; `--user` commands are not logged in.
 - Session renewals sync back about once a minute and on sandbox delete. If the node crashes in between, you may need to log in again.
-- Sandboxes with `--agent-auth` cannot be forked (`409`). They require an unrestricted API key (no [key limits](#limits-of-an-api-key)), cannot combine with `--secret` for the same agent's hosts, and are not supported by `sp run`. On `local`, non-session settings beside the login are lost on hibernation.
+- Sandboxes with such a login cannot be forked (`409`). They require an unrestricted API key (no [key limits](#limits-of-an-api-key)), cannot combine with `--secret` for the same agent's hosts, and are not supported by `sp run`. On `local`, non-session settings beside the login are lost on hibernation.
 
 ## `sp cp`
 
@@ -746,6 +764,30 @@ Good to know:
 - Ctrl-C stops the waiting, not the rebuild. Meanwhile other calls to the sandbox get `409`; `sp rm` works and ends it.
 - It needs Firecracker or gVisor, and an image whose guest agent is as new as this command.
 
+## `sp set`
+
+Changes the name of a sandbox, or when it is deleted.
+
+```sh
+$ sp set --name "Login page" --timeout 24h sbogxun5daad4rcird
+sbogxun5daad4rcird is "Login page" and is deleted in 24h
+$ sp set --timeout never sbogxun5daad4rcird
+sbogxun5daad4rcird is "Login page" and is not deleted by itself
+```
+
+| Flag | What it does |
+| --- | --- |
+| `--name N` | What to call it, for people: 1 to 100 characters on one line. `--name ""` removes the name |
+| `--timeout D` | Delete it this long **from now**, such as `30m` or `24h`, or `never` |
+| `--json` | Print the full sandbox JSON |
+
+Good to know:
+
+- A name need not be unique, and commands take only the id. It isn't visible inside the sandbox, and a fork has none.
+- A paused sandbox stays paused, and its server may be away.
+- A key with a longest time (`--max-ttl`) counts it from when the sandbox was created, so it can't keep one for longer by asking again: `403`.
+- Once its time has passed, a sandbox can't get more: `409`.
+
 ## `sp resize`
 
 Changes the size of a sandbox and keeps all of its files.
@@ -809,7 +851,7 @@ sbk7w2m4c5x3v6n2q4
 | `retry <id> <delivery-id>` | Send one again |
 | `rm <id>` | Delete it |
 | `sp snapshot save <id> --name NAME [--root-only] [--json]` | Save a sandbox, which goes on, and print the id of the snapshot |
-| `sp snapshot import <image> --name NAME [--template NAME] [--no-wait] [--json]` | Make a snapshot out of a public image |
+| `sp snapshot import <image> --name NAME [--template NAME] [--vcpus N] [--memory SIZE] [--disk SIZE] [--no-wait] [--json]` | Make a snapshot out of a public image, with the size of the sandboxes made of it |
 | `sp snapshot ls [--json \| -q]` | List your snapshots |
 | `sp snapshot files [--json] <name> [PATH]` | List a directory of a snapshot without starting a sandbox |
 | `sp snapshot rm <name>...` | Delete snapshots; the sandboxes made of them stay |
@@ -818,7 +860,7 @@ Good to know:
 
 - `--root-only` leaves out the memory. The snapshot is smaller, and `sp create` can give it another `--vcpus`, `--memory`, or a bigger `--disk`.
 - Ctrl-C stops the waiting of `import`, not the import. `sp snapshot ls` shows how it ended.
-- `sp snapshots prune-images`, with an `s`, is for the operator of an S3 store.
+- `sp snapshots prune-images` and `sp snapshots prune-templates`, with an `s`, are for the operator of an S3 store.
 
 ## `sp restore`
 
@@ -999,11 +1041,50 @@ Extra or misplaced positional arguments fail without changing anything (the same
 | --- | --- | --- |
 | `sp key create \| ls \| set <id> \| revoke <id>` | Manage API keys and their [limits](#limits-of-an-api-key) | [TOKENS.md](TOKENS.md#api-keys) |
 | `sp secret set <name> \| ls \| rm <name>` | Manage host-side [secrets](#secrets) | [API.md](API.md#named-secrets) |
+| `sp owner ls \| set <owner> \| suspend <owner> \| resume <owner>` | [Limits](#limits-of-an-owner), default template and suspension of all that an owner has | [ADMIN-API.md](ADMIN-API.md#owners-and-limits) |
 | `sp token create \| ls \| revoke <id>` | Manage worker join tokens | [TOKENS.md](TOKENS.md) |
 | `sp node ls \| rotate <id> \| revoke <id>` | View, rotate, or revoke worker node tokens | [TOKENS.md](TOKENS.md) |
+| `sp node cordon <id> \| uncordon <id>` | Stop giving a node new sandboxes, or start again; those it has go on | [ADMIN-API.md](ADMIN-API.md#nodes) |
+| `sp admin create \| ls \| rotate <id> \| revoke <id>` | Manage the tokens of the admin API (`--admin-listen`). After a rotation the old one works for 24 more hours | [ADMIN-API.md](ADMIN-API.md#access) |
 | `sp node stop-sandboxes [--data-dir …]` | Stop the Firecracker VMs a stopped node left running for its next start | [ARCHITECTURE.md](ARCHITECTURE.md#running-firecracker-vms) |
 | `sp snapshots prune-images --snapshots s3://… [--older-than 168h] [--delete]` | List template images that no snapshot in an S3 store uses, and delete them | [CONFIGURATION.md](CONFIGURATION.md#unused-template-images-on-s3) |
+| `sp snapshots prune-templates --snapshots s3://… [--older-than 168h] [--delete]` | List the [template snapshots that nodes share](CONFIGURATION.md#template-snapshots-from-s3) and that none needed lately, and delete them | [CONFIGURATION.md](CONFIGURATION.md#template-snapshots-from-s3) |
+| `sp template pull <name>` | Install another template on this server | [below](#sp-template-pull) |
 | `sp doctor [--json] [--runtime NAME]` | Read-only host check (`0` usable, `1` not usable, `2` usage) | [INSTALL.md](INSTALL.md#host-preparation-and-sp-doctor) |
+
+### `sp template pull`
+
+Installs a template on the server it runs on, such as [`docker`](../templates/docker/README.md), without Docker on it.
+
+```sh
+$ sudo sp template pull docker --data-dir /var/lib/safepit
+downloading docker-rootfs-amd64.tar.gz from release v0.2.0
+unpacking
+making the disk image
+installed template docker for firecracker in /var/lib/safepit/templates/docker
+No restart is needed: sp create --template docker
+```
+
+| Flag | Default | What it does |
+| --- | --- | --- |
+| `--data-dir DIR` | `$SAFEPIT_DATA_DIR` or `~/.safepit` | The data directory of the server: `/var/lib/safepit`, or `/var/lib/safepit-node` on a node that joined |
+| `--runtime R` | `auto` | `firecracker` or `gvisor`. `auto` is what this data directory was used with, or else what the server would choose |
+| `--replace` | off | Also replace a template that something else installed, or one of gVisor (below) |
+| `--from FILE\|URL`, `--sha256 SUM` | the release | Take a `.tar` or `.tar.gz` that you built, with its checksum, in the place of the release. The two go together |
+
+Good to know:
+
+- The template is that of the release and the architecture of this `sp`, checked against the `SHA256SUMS` of that release. `SAFEPIT_DOWNLOAD_URL` names a [release directory](INSTALL.md#release-directory) in the place of GitHub.
+- Run it again after an upgrade of the server. The same version is not downloaded twice. With several nodes, run it on each.
+- The server goes on, and so do the sandboxes that run. They keep what they have, and new ones start from the new template. [`sp rebuild`](#sp-rebuild) moves a sandbox to it.
+- **gVisor:** a sandbox that hibernates, or a snapshot with memory, may not start again once the files of its template are of another version. So a template that is there is only replaced with `--replace`. The files that running sandboxes use stay on the disk until the next `sp template pull` of that template after they end.
+- If anything fails (the download, the checksum, a full disk, Ctrl-C), the template that was there stays. 1 GiB of the disk always stays free.
+- `base` and `coding-agent` that `selfhost.sh` installed are upgraded by `selfhost.sh`, not by this command. From a release, `coding-agent` comes without Claude Code and Antigravity CLI.
+- No release has `desktop`, `navi` or `t3os`: they have Chrome or Claude Code, which only their makers may distribute. The command prints the steps to build one on another machine and install it with `--from`.
+- `docker` needs Firecracker.
+- `sp template ls` is [`sp templates`](#sp-templates-and-sp-whoami).
+
+🟡 No release has the `docker` template yet: up to `v0.1.0-rc10` they have `base` and `coding-agent`. What ran is in the [roadmap](ROADMAP.md).
 
 ### Limits of an API key
 
@@ -1022,6 +1103,7 @@ policy: allow=registry.npmjs.org,pypi.org,... max-concurrent=3 idle-pause=10m id
 | --- | --- | --- |
 | `--allow HOSTS`, `--preset NAME` | Max allowed hosts, and default when create omits egress | `--allow ""` = nothing |
 | `--max-concurrent N` | Live sandboxes at once (including paused and hibernated) | No limit |
+| `--agent-account AGENT=NAME` | [Agent accounts](API.md#agent-accounts) its sandboxes may use (comma-separated, repeatable) | None |
 | `--idle-pause D` | Pause idle sandboxes after `D` (overrides node's `--idle-timeout`) | Follow node |
 | `--idle-delete D` | Delete idle sandboxes permanently after `D` (must be ≥ `--idle-pause`) | Never |
 | `--max-ttl D` | Max and default sandbox lifetime | No limit |
@@ -1038,7 +1120,23 @@ Good to know:
 - Passing any limit flag (even `0`) creates a restricted key that sees only sandboxes it created. Without `--allow` or `--preset`, its sandboxes follow the server's `--egress-allow` (`allow=server-default`). See [API.md](API.md#policies-of-api-keys) for exact rules.
 - `sp key set` changes only the flags you pass. Use `--allow-default` to return to the server's `--egress-allow`, or `--no-policy` to remove all limits (prints a warning).
 - `--max-concurrent` takes effect right away; other limits apply to newly created sandboxes. Revoked keys and single-sandbox MCP tokens cannot be edited.
-- `sp key ls` shows limits under `POLICY` (`none` if unrestricted; `unreadable` if written by a newer version, which the server refuses) and single-sandbox scope under `SANDBOX`.
+- `sp key ls` shows limits under `POLICY` (`none` if unrestricted; `unreadable` if written by a newer version, which the server refuses) and single-sandbox scope under `SANDBOX`. `LAST USED` is up to a minute old and names the program, as it calls itself; `-` for a key that was not used since the server keeps it.
+
+### Limits of an owner
+
+What holds for all the keys of an owner together, and for its sandboxes whichever key makes them. The [admin API](ADMIN-API.md#owners-and-limits) sets the same over HTTP and has the rules.
+
+```sh
+$ sp owner set team-a --max-sandboxes 5 --max-vcpus 4 --max-memory 8G --max-disk 40G --max-storage 100G
+owner: team-a
+limits: max-sandboxes=5 max-vcpus=4 max-memory=8192 max-disk=40960 max-storage=102400
+default: -
+```
+
+- `--max-vcpus`, `--max-memory` and `--max-disk` are for one sandbox; `--max-storage` is for snapshots and hibernated sandboxes together. `none` is no limit, also over `--max-sandboxes-per-owner`; `unset` is that of the server. Limits that you don't name stay.
+- `--default T` is the template that sandboxes start from when a create names none, and `--default-snapshot S` a snapshot of the owner in its place. `--default ""` removes either. `--default-vcpus`, `--default-memory` and `--default-disk` are the size of such a sandbox; by themselves they change that of the default that is there.
+- `sp owner suspend team-a --reason "Contact support."` stops the owner's keys at once and puts its sandboxes to sleep within seconds. Nothing is deleted. Its clients see the reason. `sp owner resume team-a` ends it.
+- `sp owner ls` shows what each owner has, uses and may use.
 
 ### Secrets
 
@@ -1059,6 +1157,7 @@ Built-in `--provider` presets:
 | `gemini` | `generativelanguage.googleapis.com` | `GEMINI_API_KEY` |
 | `openrouter` | `openrouter.ai` | `OPENROUTER_API_KEY` |
 | `github` | `api.github.com`, `github.com` (git over HTTPS) | `GITHUB_TOKEN`, `GH_TOKEN` |
+| `claude` | `api.anthropic.com` (the token of a Claude subscription, from `claude setup-token`) | `CLAUDE_CODE_OAUTH_TOKEN` |
 
 For any other API, use `--bind HOST=HEADER[:FORMAT]` (repeatable; `--domain HOST --header NAME` is equivalent to one raw `--bind HOST=NAME`):
 
@@ -1081,9 +1180,9 @@ Good to know:
 - Injected credentials are sent over HTTPS only. Plain `http://` requests needing a secret are refused unless the host is in `upgrade_https` or the credential has `"allow_http": true`.
 - Hosts can be exact (`api.example.com`) or wildcards (`*.example.com`). Bare `*` is refused.
 - `--env` sets which variables receive `--placeholder` (default `sp-proxy-managed`). `--owner` sets whose keys can use the secret (default `dev`).
-- Running `sp secret set <name>` with only a new value rotates it for newly created sandboxes while keeping bindings (running sandboxes keep their old value; see [API.md](API.md#named-secrets)).
+- Running `sp secret set <name>` with only a new value rotates it and keeps its bindings. The sandboxes that use it get the new value within 10 seconds, also those that sleep ([details](API.md#named-secrets)).
 - Storing a secret does not open its domain automatically, except when passed to `sp create --secret` or `sp run --secret`.
-- `sp secret ls` prints one line per host binding and never prints values. `sp secret rm <name>` refuses while an active key references it unless you pass `--force` (existing sandboxes keep their credentials).
+- `sp secret ls` prints one line per host binding and never prints values. `sp secret rm <name>` refuses while an active key or a sandbox uses it, unless you pass `--force`: then requests of those sandboxes to its hosts get `403`.
 - Encryption uses `<data-dir>/cluster-secret` (or `SAFEPIT_CLUSTER_SECRET`). Start the server once first so the secret exists; `sp secret set` never creates one and warns if existing rows cannot be decrypted. Secrets created with `--bind` cannot be read after downgrading to a pre-`--bind` version.
 
 ## Errors

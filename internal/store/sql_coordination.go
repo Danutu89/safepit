@@ -129,40 +129,58 @@ func (s *SQL) CreateSandboxWithQuota(ctx context.Context, sb Sandbox, q Quota) e
 	return s.CreateSandboxesWithQuota(ctx, []Sandbox{sb}, q)
 }
 
+// countQuery counts what an owner has, and says what was decided about them.
+const countQuery = `SELECT c.owned, c.keyed, ` + ownerDecided + ` FROM
+	(SELECT COUNT(*) AS owned, COALESCE(SUM(CASE WHEN api_key_id = ? THEN 1 ELSE 0 END), 0) AS keyed
+		FROM sandboxes WHERE owner_id = ? AND deleted_at IS NULL AND state <> 'lost') c
+	LEFT JOIN owners o ON o.id = ?`
+
 func (s *SQL) CreateSandboxesWithQuota(ctx context.Context, sbs []Sandbox, q Quota) error {
 	if len(sbs) == 0 {
 		return nil
 	}
 	return s.withTx(ctx, func(tx *sql.Tx) error {
-		if q.Owner > 0 || q.Key > 0 {
-			if err := s.txLock(ctx, tx, "quota/"+sbs[0].OwnerID); err != nil {
-				return err
-			}
-			var owned, keyed int
-			if err := tx.QueryRowContext(ctx, s.rebind(
-				"SELECT COUNT(*), COALESCE(SUM(CASE WHEN api_key_id = ? THEN 1 ELSE 0 END), 0) FROM sandboxes WHERE owner_id = ? AND deleted_at IS NULL AND state <> 'lost'"),
-				sbs[0].APIKeyID, sbs[0].OwnerID).Scan(&owned, &keyed); err != nil {
-				return err
-			}
-			if err := q.CheckN(owned, keyed, len(sbs)); err != nil {
-				return err
-			}
+		if err := s.txLock(ctx, tx, ownerLock(sbs[0].OwnerID)); err != nil {
+			return err
 		}
-		for _, sb := range sbs {
-			var one int
-			err := tx.QueryRowContext(ctx, s.rebind("SELECT 1 FROM sandboxes WHERE id = ? LIMIT 1"), sb.ID).Scan(&one)
-			if err == nil {
-				return ErrConflict
-			}
-			if !errors.Is(err, sql.ErrNoRows) {
-				return err
-			}
-			if err := s.insertSandboxRow(ctx, tx, sb); err != nil {
-				return err
-			}
-		}
-		return nil
+		return s.addSandboxes(ctx, tx, sbs, q)
 	})
+}
+
+// addSandboxes is CreateSandboxesWithQuota under the lock of the owner.
+func (s *SQL) addSandboxes(ctx context.Context, tx *sql.Tx, sbs []Sandbox, q Quota) error {
+	owner := sbs[0].OwnerID
+	var owned, keyed int
+	var row ownerRow
+	if err := tx.QueryRowContext(ctx, s.rebind(countQuery), sbs[0].APIKeyID, owner, owner).Scan(append([]any{&owned, &keyed}, row.dest()...)...); err != nil {
+		return err
+	}
+	o, err := row.owner(owner)
+	if err != nil {
+		return err
+	}
+	if err := q.checkNew(o, owned, keyed, sbs); err != nil {
+		return err
+	}
+	if o != nil {
+		if err := s.checkStorageTx(ctx, tx, owner, o.Limits, OwnerLimits.checkStorage); err != nil {
+			return err
+		}
+	}
+	for _, sb := range sbs {
+		var one int
+		err := tx.QueryRowContext(ctx, s.rebind("SELECT 1 FROM sandboxes WHERE id = ? LIMIT 1"), sb.ID).Scan(&one)
+		if err == nil {
+			return ErrConflict
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err := s.insertSandboxRow(ctx, tx, sb); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ---- rate limit ----

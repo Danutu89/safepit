@@ -20,6 +20,7 @@ import (
 	"net/http/httptrace"
 	"net/http/httputil"
 	"net/url"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -116,6 +117,7 @@ type Node struct {
 	authTokens map[string]time.Time // accepted gateway->node tokens -> expiry (zero = current, never expires)
 
 	records *hibernateStore // nil without a StateDir
+	meter   *meter
 
 	// retellAfter is the pause between two tries to tell a running guest what
 	// it missed: each may take seconds, and requests wait for it.
@@ -157,9 +159,14 @@ type entry struct {
 	pausedAt      time.Time
 	pausedBy      string       // proto.PausedBy*, "" while it runs or when nobody knows; under op
 	shownPausedBy atomic.Value // string; pausedBy for readers without op
+	suspendedAt   time.Time    // zero unless its owner is suspended, see Suspend; under op
+	stored        atomic.Int64 // bytes in the store while it hibernates, 0 when not known yet
 	aheadAt       int64        // when WakeAhead woke it, 0 once it was called; under op
 	leases        leases       // see leases.go
 	history       execHistory  // see exec_history.go
+	run           sandboxRun   // see run.go
+	meter         *meter       // see usage.go; nil for the stand-in of a rebuild
+	metered       metered      // under meter.mu
 	copying       bool         // SnapshotForFork has it run for a moment; under op
 	silence       silence
 
@@ -209,9 +216,15 @@ type entry struct {
 
 // stateVar is a sandbox's state: written with entry.op held, read by anyone,
 // so that asking for the state never waits for a long hibernation or restore.
-type stateVar struct{ v atomic.Value }
+type stateVar struct {
+	v     atomic.Value
+	moved func(state string) // told of each set
+}
 
-func (s *stateVar) set(state string) { s.v.Store(state) }
+func (s *stateVar) set(state string) {
+	s.v.Store(state)
+	s.moved(state)
+}
 
 func (s *stateVar) get() string {
 	state, _ := s.v.Load().(string)
@@ -227,7 +240,8 @@ func New(cfg Config) *Node {
 		cfg.Logger = slog.Default()
 	}
 	n := &Node{
-		cfg: cfg, log: cfg.Logger, sbx: map[string]*entry{}, ended: map[string]endedSandbox{},
+		meter: newMeter("", cfg.Logger),
+		cfg:   cfg, log: cfg.Logger, sbx: map[string]*entry{}, ended: map[string]endedSandbox{},
 		tokenGrace: cfg.TokenGrace, authTokens: map[string]time.Time{},
 		retellAfter: time.Second, openGrace: openGrace, endedNow: make(chan struct{}, 1), events: events{more: make(chan struct{}, 1)},
 		reaping:    make(chan struct{}, reapParallel),
@@ -243,9 +257,13 @@ func New(cfg Config) *Node {
 	if cfg.StateDir != "" {
 		n.records = newHibernateStore(cfg.StateDir)
 		n.loadHibernated()
+		if n.records.err == nil {
+			n.events.open(filepath.Join(cfg.StateDir, "events.jsonl"), n.log)
+		}
 	}
 	n.loadRunning()
 	n.findHistories()
+	n.findRuns()
 	n.prepareWork()
 	return n
 }
@@ -469,7 +487,8 @@ func (n *Node) newEntry(id string, policy *proto.EgressPolicy) *entry {
 
 // newEntryWith is newEntry with the proxy given, which has policy.
 func (n *Node) newEntryWith(id string, policy *proto.EgressPolicy, proxy *egress.Proxy) *entry {
-	e := &entry{id: id, policy: policy, proxy: proxy}
+	e := &entry{id: id, policy: policy, proxy: proxy, meter: n.meter}
+	e.state.moved = func(state string) { e.meter.moved(e, state) }
 	e.vmID.Store(id)
 	e.trim.at.Store(time.Now().UnixNano())
 	e.proxy.Logger = n.log
@@ -520,6 +539,7 @@ func (n *Node) abandon(ctx context.Context, e *entry) {
 		n.stuck(e)
 		return
 	}
+	n.dropRun(e)
 	n.end(e)
 }
 
@@ -572,12 +592,20 @@ func (n *Node) Create(ctx context.Context, req proto.NodeCreateRequest) (*proto.
 		}
 		n.guestTold(e, n.writeCACert(ctx, e))
 	}
+	if err := n.writePlaceholders(ctx, e, firstCallTimeout); err != nil {
+		n.abandon(ctx, e)
+		return nil, err
+	}
 	n.measureDisk(e)
 	actx, cancel := context.WithTimeout(ctx, firstCallTimeout)
 	defer cancel()
 	if err := n.pushAuth(actx, e); err != nil {
 		n.abandon(ctx, e)
 		return nil, fmt.Errorf("node: %w", err)
+	}
+	if err := n.startRun(ctx, e, req.Run); err != nil {
+		n.abandon(ctx, e)
+		return nil, err
 	}
 	ns, err := n.started(ctx, e)
 	if err == nil {
@@ -649,6 +677,32 @@ func (n *Node) writeCACert(ctx context.Context, e *entry) error {
 	return nil
 }
 
+// writePlaceholders gives the guest the files in the policy of e. A guest that
+// is too old for them can't run a sandbox that was promised a login.
+func (n *Node) writePlaceholders(ctx context.Context, e *entry, limit time.Duration) error {
+	if e.policy == nil {
+		return nil
+	}
+	var files []proto.PlaceholderFile
+	for _, c := range e.policy.Credentials {
+		files = append(files, c.Files...)
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	err := e.guestCli.PutPlaceholders(ctx, files)
+	var se *guest.StatusError
+	if errors.As(err, &se) && se.Code == http.StatusNotFound {
+		return publicError("the template of this sandbox is too old for agent accounts: update it")
+	}
+	if err != nil {
+		return fmt.Errorf("node: login files: %w", err)
+	}
+	return nil
+}
+
 // guestEnvFor returns the environment pushed to the guest: the spec's env
 // plus the sandbox id. The node owns the id, so a fork gets its own.
 func guestEnvFor(e *entry) map[string]string {
@@ -680,7 +734,7 @@ func (n *Node) pushGuestEnv(ctx context.Context, e *entry, limit time.Duration) 
 // sandbox in the snapshot. A failure doesn't fail the lifecycle operation; the
 // next request tries again. Caller holds e.op.
 func (n *Node) tellGuest(ctx context.Context, e *entry) {
-	err := errors.Join(n.pushGuestEnv(ctx, e, guestCallTimeout), n.syncGuest(ctx, e), n.writeCACert(ctx, e))
+	err := errors.Join(n.pushGuestEnv(ctx, e, guestCallTimeout), n.syncGuest(ctx, e), n.writeCACert(ctx, e), n.writePlaceholders(ctx, e, guestCallTimeout))
 	actx, cancel := context.WithTimeout(ctx, guestCallTimeout)
 	defer cancel()
 	n.guestTold(e, errors.Join(err, n.pushAuth(actx, e)))
@@ -749,6 +803,7 @@ func (n *Node) view(e *entry) *proto.NodeSandbox {
 		EgressBytesIn:  e.egressIn + in,
 		EgressBytesOut: e.egressOut + out,
 		Rebuild:        e.rebuilds.Load().view(),
+		Run:            e.run.shown.Load(),
 	}
 	if _, ok := n.cfg.Runtime.(runtime.Resizer); ok {
 		if s := e.sizes.Load(); s != nil {
@@ -793,6 +848,9 @@ func (n *Node) List() []proto.NodeSandbox {
 // ensureRunning resumes a paused sandbox or restores a hibernated one.
 // Caller holds e.op.
 func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
+	if !e.suspendedAt.IsZero() {
+		return errSuspended
+	}
 	switch e.state.get() {
 	case proto.StateRunning:
 		if e.guestStale && time.Since(e.toldAt) >= n.retellAfter {
@@ -859,7 +917,7 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 				// newer disk, and nothing runs: the sandbox is lost.
 				n.log.Error("sandbox lost: its guest may have run before its wake failed", "sandbox", e.id, "err", err)
 				n.stuck(e)
-				n.tell(e, proto.EventSandboxError, "its guest may have run before its wake failed")
+				n.tell(ctx, e, proto.EventSandboxError, "its guest may have run before its wake failed")
 				return err
 			}
 			didNotRun()
@@ -885,7 +943,7 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 	e.setPausedBy("")
 	e.state.set(proto.StateRunning)
 	e.touch()
-	n.tell(e, proto.EventSandboxStarted, "")
+	n.tell(ctx, e, proto.EventSandboxStarted, "")
 	return nil
 }
 
@@ -939,7 +997,7 @@ func (n *Node) Pause(ctx context.Context, id string) (*proto.NodeSandbox, error)
 		return nil, err
 	}
 	if ran {
-		n.tell(e, proto.EventSandboxPaused, proto.PausedByUser)
+		n.tell(ctx, e, proto.EventSandboxPaused, proto.PausedByUser)
 	}
 	if err := n.pausedByUser(e); err != nil {
 		return nil, err
@@ -966,6 +1024,7 @@ func (n *Node) pauseLocked(ctx context.Context, e *entry) error {
 	}
 	e.state.set(proto.StatePaused)
 	e.pausedAt = time.Now()
+	n.pausedAfterRun(e)
 	return nil
 }
 
@@ -1015,8 +1074,14 @@ func (n *Node) ForkAs(ctx context.Context, id string, req proto.NodeForkRequest)
 	if st := src.state.get(); st == proto.StateError {
 		return nil, publicError("sandbox is " + st) // it is being deleted
 	}
+	if !src.suspendedAt.IsZero() {
+		return nil, errSuspended
+	}
 	if len(src.auth) > 0 {
 		return nil, errForkWithAuth
+	}
+	if err := n.refuseWhileRun(ctx, src); err != nil {
+		return nil, err
 	}
 	// The place first: there is no point in copying gigabytes for a fork that
 	// can't start here.
@@ -1087,8 +1152,14 @@ func (n *Node) SnapshotForFork(ctx context.Context, id, newID string) (*proto.No
 	}
 	release := onceUnlock(e)
 	defer release()
+	if !e.suspendedAt.IsZero() {
+		return nil, errSuspended
+	}
 	if len(e.auth) > 0 {
 		return nil, errForkWithAuth
+	}
+	if err := n.refuseWhileRun(ctx, e); err != nil {
+		return nil, err
 	}
 	prefix := "sandboxes/" + newID + "/fork/"
 	res := &proto.NodeSnapshotResponse{
@@ -1329,7 +1400,7 @@ func (n *Node) ExpireIdle(ctx context.Context, id string, idle time.Duration) er
 	default:
 		return errNotIdle
 	}
-	if e.leases.active(e, time.Now()) || idle <= 0 || time.Since(e.idleSince()) < idle {
+	if !e.suspendedAt.IsZero() || e.leases.active(e, time.Now()) || idle <= 0 || time.Since(e.idleSince()) < idle {
 		return errNotIdle
 	}
 	if err := n.destroyLocked(ctx, e); err != nil {
@@ -1358,6 +1429,7 @@ func (n *Node) destroyLocked(ctx context.Context, e *entry) error {
 	n.end(e)
 	defer n.free(e)
 	n.dropHistory(e)
+	n.dropRun(e)
 	if n.cfg.Snapshots != nil {
 		if err := n.DeleteSnapshotPrefix(ctx, "sandboxes/"+e.id+"/"); err != nil {
 			n.log.Error("snapshots of a destroyed sandbox are still in the store", "sandbox", e.id, "err", err)
@@ -1388,7 +1460,9 @@ func (n *Node) Close() error {
 			errs = append(errs, fmt.Errorf("destroy %s: %w", e.id, err))
 		}
 	}
+	n.meterAll()
 	errs = append(errs, n.cfg.Runtime.Close())
+	n.events.end()
 	if n.records != nil {
 		n.records.close()
 	}
@@ -1432,6 +1506,9 @@ func (n *Node) Run(ctx context.Context) {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
+					if n.meter.saveDue() {
+						n.meterAll()
+					}
 					n.startReap(ctx, &wg)
 					<-starting
 				}()
@@ -1528,8 +1605,19 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 	now := time.Now()
 	switch e.state.get() {
 	case proto.StateRunning:
+		if !e.suspendedAt.IsZero() { // its pause failed
+			if err := n.pauseSuspended(ctx, e); err != nil {
+				n.log.Error("a sandbox of a suspended owner still runs", "sandbox", e.id, "err", err)
+				return
+			}
+			n.keep(e)
+			return
+		}
 		if e.pausedBy == proto.PausedByUser {
 			n.pauseAgain(ctx, e)
+			return
+		}
+		if n.tendRun(ctx, e, now) {
 			return
 		}
 		n.trimNowAndThen(ctx, e)
@@ -1585,7 +1673,7 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 		}
 		e.setPausedBy(proto.PausedByIdle)
 		n.keep(e)
-		n.tell(e, proto.EventSandboxPaused, proto.PausedByIdle)
+		n.tell(ctx, e, proto.EventSandboxPaused, proto.PausedByIdle)
 		n.log.Info("auto-paused", "sandbox", e.id)
 	case proto.StatePaused:
 		if !n.hibernates() || now.Sub(e.pausedAt) < n.cfg.HibernateAfter {
@@ -1622,13 +1710,17 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 			return
 		}
 		e.state.set(proto.StateHibernated)
+		n.noteStored(ctx, e)
 		n.saveHistory(e)
-		n.tell(e, proto.EventSandboxStopped, e.pausedBy)
+		n.tell(ctx, e, proto.EventSandboxStopped, e.pauseReason())
 		if err := n.unkeep(e); err != nil {
 			n.log.Warn("hibernate: the running record is still there", "sandbox", e.id, "err", err)
 		}
 		n.log.Info("hibernated", "sandbox", e.id)
 	case proto.StateHibernated:
+		if e.stored.Load() == 0 {
+			n.noteStored(ctx, e)
+		}
 		if err := n.clearLeftover(ctx, e); err != nil {
 			n.log.Warn("sandbox that failed to resume is still in the runtime", "sandbox", e.id, "err", err)
 		}
@@ -1725,6 +1817,14 @@ func (n *Node) Handler() http.Handler {
 		s, err := n.Resume(r.Context(), r.PathValue("id"))
 		n.reply(w, r, s, err)
 	})
+	mux.HandleFunc("PUT /internal/v1/sandboxes/{id}/suspension", func(w http.ResponseWriter, r *http.Request) {
+		s, err := n.Suspend(r.Context(), r.PathValue("id"))
+		n.reply(w, r, s, err)
+	})
+	mux.HandleFunc("DELETE /internal/v1/sandboxes/{id}/suspension", func(w http.ResponseWriter, r *http.Request) {
+		s, err := n.Unsuspend(r.Context(), r.PathValue("id"))
+		n.reply(w, r, s, err)
+	})
 	mux.HandleFunc("POST /internal/v1/sandboxes/{id}/wake-ahead", func(w http.ResponseWriter, r *http.Request) {
 		s, err := n.WakeAhead(r.Context(), r.PathValue("id"), r.URL.Query().Get("asked") == "1")
 		n.reply(w, r, s, err)
@@ -1815,7 +1915,7 @@ func (n *Node) auth(h http.Handler) http.Handler {
 			writeErr(w, http.StatusUnauthorized, errors.New("bad node token"))
 			return
 		}
-		h.ServeHTTP(w, r)
+		h.ServeHTTP(w, withActor(r))
 	})
 }
 
@@ -1835,7 +1935,7 @@ func (n *Node) acquireLocked(ctx context.Context, id string) (*entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	if e.pausedBy == proto.PausedByUser {
+	if e.pausedBy == proto.PausedByUser && e.suspendedAt.IsZero() {
 		e.op.Unlock()
 		return nil, errPausedByUser
 	}
@@ -1886,7 +1986,7 @@ func (n *Node) serveGuest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer done()
-	rec := n.recordExec(e, body)
+	rec := n.recordExec(e, body, byIn(r.Context()))
 	defer rec.finish()
 	path := "/" + r.PathValue("path")
 	rp := &httputil.ReverseProxy{
@@ -1979,6 +2079,7 @@ func (n *Node) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
 	var badKeep *keepError
 	var badSize *sizeError
 	var conflict conflictError
+	var noRun runError
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, v)
@@ -1986,6 +2087,8 @@ func (n *Node) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
 		writeErr(w, http.StatusGone, gone)
 	case errors.Is(err, runtime.ErrNotFound):
 		writeErr(w, http.StatusNotFound, err)
+	case errors.Is(err, errSuspended):
+		writeJSON(w, http.StatusForbidden, proto.Error{Error: err.Error(), Code: proto.CodeOwnerSuspended})
 	case errors.Is(err, errPausedByUser):
 		writeJSON(w, http.StatusConflict, proto.Error{Error: err.Error(), Code: proto.CodeSandboxPaused})
 	case errors.Is(err, errRebuilding), errors.Is(err, errNoRebuild), errors.Is(err, errNoResize):
@@ -1994,6 +2097,8 @@ func (n *Node) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
 		writeErr(w, http.StatusBadRequest, badSize)
 	case errors.As(err, &conflict):
 		writeErr(w, http.StatusConflict, conflict)
+	case errors.As(err, &noRun):
+		writeJSON(w, http.StatusUnprocessableEntity, proto.Error{Error: noRun.Error(), Code: proto.CodeRunFailed})
 	case errors.As(err, &badKeep):
 		writeErr(w, http.StatusBadRequest, badKeep)
 	case errors.Is(err, runtime.ErrNotImplemented):

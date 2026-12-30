@@ -42,6 +42,13 @@ type APIKey struct {
 	// ParentID is the key a bound key was made with and acts for; it opens
 	// nothing once that one is revoked.
 	ParentID string `json:"parent_id,omitempty"`
+	// LastUsedAt is nil when that is not known. LastClient is the
+	// proto.ClientInfo of that request, as JSON, or empty.
+	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
+	LastClient string     `json:"last_client,omitempty"`
+	// Owner is what was decided about the owner, or nil. Only LookupAPIKey
+	// fills it in.
+	Owner *Owner `json:"-"`
 }
 
 // Node is a worker (safepitd) known to the gateway.
@@ -71,6 +78,11 @@ type Node struct {
 	Sandboxes   int    `json:"sandboxes"`
 	Version     string `json:"version"`
 	CPUTemplate string `json:"cpu_template,omitempty"` // snapshots restore only on equal templates
+	// Cordoned: it gets no new sandboxes. Only SetNodeCordoned changes it.
+	Cordoned bool `json:"cordoned,omitempty"`
+	// Features is what the node says it can do (proto.NodeFeature*), separated by
+	// commas. One from before they were asked for has none.
+	Features string `json:"features,omitempty"`
 	// SnapshotsShared reports a shared SnapshotStore (S3): cross-node
 	// forks/restores can read snapshots on any node using it.
 	SnapshotsShared bool      `json:"snapshots_shared,omitempty"`
@@ -126,10 +138,45 @@ type Sandbox struct {
 	IdleDeleteSec int `json:"idle_delete_sec,omitempty"`
 	// DesktopLinkGen is part of every link to the desktop: a link made before
 	// the last RevokeDesktopLinks opens nothing. Only that changes it.
-	DesktopLinkGen int64      `json:"desktop_link_gen,omitempty"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
-	DeletedAt      *time.Time `json:"deleted_at,omitempty"`
+	DesktopLinkGen int64 `json:"desktop_link_gen,omitempty"`
+	// The size it has, 0 in one from before sizes were kept. SetSandboxSize
+	// changes it.
+	VCPUs     int `json:"vcpus,omitempty"`
+	MemoryMiB int `json:"memory_mib,omitempty"`
+	DiskMiB   int `json:"disk_mib,omitempty"`
+	// StoredBytes is what it takes while it hibernates. SetStoredBytes changes it.
+	StoredBytes int64 `json:"stored_bytes,omitempty"`
+	// FromSnapshot is the id of the named snapshot that it was made of, which
+	// may be gone. Set once.
+	FromSnapshot string `json:"from_snapshot,omitempty"`
+	// Suspended says that its node was told of the suspension of the owner:
+	// one of the Suspended* marks. MarkSuspended changes it, and UpdateSandbox
+	// clears it when the sandbox moves to another node.
+	Suspended string `json:"suspended,omitempty"`
+	// OwnerSuspendedAt is there while the owner is suspended. The store fills
+	// it in.
+	OwnerSuspendedAt *time.Time `json:"-"`
+	// ToldState is the state after the last Event of this sandbox, and ToldAt
+	// the cursor of that one. Only what adds events changes them.
+	ToldState string `json:"told_state,omitempty"`
+	ToldAt    int64  `json:"told_at,omitempty"`
+	// Uses, only for one that is being made, are the secrets in EgressPolicy, and
+	// SecretState says whether it has them as they are now (secret_uses.go).
+	Uses        []SecretUse `json:"-"`
+	SecretState int         `json:"secret_state,omitempty"`
+	// Name is what its owner calls it, "" = nothing.
+	Name string `json:"name,omitempty"`
+	// Run is the JSON of how the command that it was made for goes, "" without
+	// one. SetSandboxRun changes it. EndReason is EndExited while ExpiresAt is
+	// there because the command has ended.
+	Run       string `json:"run,omitempty"`
+	EndReason string `json:"end_reason,omitempty"`
+	// Queue is the place of one that waits to be started; it is not a sandbox of
+	// the store yet (QueuedSandbox).
+	Queue     *QueuePlace `json:"-"`
+	CreatedAt time.Time   `json:"created_at"`
+	UpdatedAt time.Time   `json:"updated_at"`
+	DeletedAt *time.Time  `json:"deleted_at,omitempty"`
 }
 
 // SandboxPage asks for a part of an owner's sandboxes.
@@ -142,6 +189,14 @@ type SandboxPage struct {
 	// the beginning. That sandbox may be gone meanwhile.
 	After SandboxCursor
 	Limit int
+}
+
+// SandboxChange is what ChangeSandbox writes.
+type SandboxChange struct {
+	Name *string
+	// Expires: ExpiresAt is written, nil for never.
+	Expires   bool
+	ExpiresAt *time.Time
 }
 
 // SandboxCursor is the place of a sandbox in the order of ListSandboxes.
@@ -179,6 +234,10 @@ type Store interface {
 	// name. It is dated UpdatedAt (zero = now); a replaced one keeps the
 	// CreatedAt it had.
 	PutSecret(ctx context.Context, sec Secret) error
+	// WriteSecret is PutSecret, only over the version want (0 = only if there is
+	// none, nil = whatever it is). ErrConflict: it isn't that. It returns the
+	// secret as it was written, with its new Version.
+	WriteSecret(ctx context.Context, sec Secret, want *int64) (Secret, error)
 	// ListSecrets returns the secrets of an owner ("" = of all), by owner and
 	// name.
 	ListSecrets(ctx context.Context, ownerID string) ([]Secret, error)
@@ -204,17 +263,21 @@ type Store interface {
 	ReplaceAuthBlob(ctx context.Context, ownerID, agent, old, blob string, at time.Time) error
 
 	// CreateSnapshot returns ErrConflict when the owner has one of that name,
-	// and ErrTooManySnapshots when they have limit of them (0 = no limit).
-	CreateSnapshot(ctx context.Context, sn Snapshot, limit int) error
+	// ErrTooManySnapshots when they have limit of them (0 = no limit), a
+	// *LimitError when they are at the limit of their storage, and a
+	// *SuspendedError.
+	CreateSnapshot(ctx context.Context, sn Snapshot, limit int, evs ...Event) error
 	// GetSnapshot finds the owner's by its id or its name.
 	GetSnapshot(ctx context.Context, ownerID, ref string) (Snapshot, error)
 	// ListSnapshots returns an owner's ("" = of all), the oldest first.
 	ListSnapshots(ctx context.Context, ownerID string) ([]Snapshot, error)
 	// FinishSnapshot writes the state, the error, the sizes, the config and
 	// where it can be used (Shared, CPUTemplate) of one that is being created.
-	// ErrNotFound: it is not, any more.
-	FinishSnapshot(ctx context.Context, sn Snapshot) error
-	DeleteSnapshot(ctx context.Context, id string) error
+	// ErrNotFound: it is not, any more. A *LimitError: with it the owner would be
+	// over a limit, so it is written down as failed, for that reason. evs make
+	// the events of the snapshot as it was written.
+	FinishSnapshot(ctx context.Context, sn Snapshot, evs ...func(Snapshot) Event) error
+	DeleteSnapshot(ctx context.Context, id string, evs ...Event) error
 
 	UpsertNode(ctx context.Context, n Node) error
 	GetNode(ctx context.Context, id string) (Node, error)
@@ -226,12 +289,23 @@ type Store interface {
 
 	CreateSandbox(ctx context.Context, s Sandbox) error
 	GetSandbox(ctx context.Context, id string) (Sandbox, error)
-	// UpdateSandbox writes s, except for APIKeyID, EgressPolicy, AgentAuth, IdlePauseSec,
-	// IdleDeleteSec and DesktopLinkGen: callers write back a record they read earlier, which
-	// must not undo a policy set meanwhile.
-	UpdateSandbox(ctx context.Context, s Sandbox) error
-	// SetSandboxEgress replaces the stored egress policy of a live sandbox.
-	SetSandboxEgress(ctx context.Context, id, policy string) error
+	// UpdateSandbox writes s, except for what another method changes (ExpiresAt,
+	// EgressPolicy, the size and so on) or nothing does (APIKeyID, AgentAuth):
+	// callers write back a record they read earlier, which must not undo what was
+	// set meanwhile.
+	UpdateSandbox(ctx context.Context, s Sandbox, evs ...Event) error
+	// ChangeSandbox writes what c has of a live sandbox. ErrNotFound for one in
+	// the state "error", and for a new end when the old one has passed: both
+	// are about to be deleted.
+	ChangeSandbox(ctx context.Context, id string, c SandboxChange) error
+	// SetSandboxRun changes Run of a live sandbox. ErrNotFound also when it isn't
+	// c.From any more: somebody else was first.
+	SetSandboxRun(ctx context.Context, id string, c RunChange) error
+	// SetSandboxEgress replaces the stored egress policy of a live sandbox, and
+	// the secrets that it uses.
+	SetSandboxEgress(ctx context.Context, id, policy string, uses ...SecretUse) error
+	SecretUseStore
+	AgentAccountStore
 	// RevokeDesktopLinks adds one to the DesktopLinkGen of a live sandbox.
 	RevokeDesktopLinks(ctx context.Context, id string) error
 	// ListSandboxes returns the live sandboxes of an owner ("" = of all), the
@@ -248,11 +322,11 @@ type Store interface {
 	// any, without those in the state "lost".
 	CountSandboxesByNode(ctx context.Context) (map[string]int, error)
 	// DeleteSandbox marks a sandbox as gone, and drops the keys bound to it.
-	DeleteSandbox(ctx context.Context, id string) error
+	DeleteSandbox(ctx context.Context, id string, evs ...Event) error
 	// MarkSandboxLost moves a running, paused or hibernated sandbox to the
 	// state "lost" and reports whether it did. Any other sandbox, a missing
 	// one included, stays as it is. reason is why, "" when nobody knows.
-	MarkSandboxLost(ctx context.Context, id, reason string) (bool, error)
+	MarkSandboxLost(ctx context.Context, id, reason string, evs ...Event) (bool, error)
 
 	AppendUsage(ctx context.Context, e UsageEvent) error
 	ListUsage(ctx context.Context, sandboxID string) ([]UsageEvent, error)
@@ -260,6 +334,11 @@ type Store interface {
 	WebhookStore
 	IdempotencyStore
 	AccessRequestStore
+	AdminStore
+	OwnerStore
+	UsageStore
+	EventStore
+	QueueStore
 
 	Close() error
 }

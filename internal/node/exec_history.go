@@ -173,13 +173,13 @@ type failedReader struct{ err error }
 func (f failedReader) Read([]byte) (int, error) { return 0, f.err }
 
 // recordExec begins the record of an exec that goes to the guest now.
-func (n *Node) recordExec(e *entry, body []byte) *recorder {
+func (n *Node) recordExec(e *entry, body []byte, by *proto.ExecBy) *recorder {
 	var req proto.ExecRequest
 	if body == nil || json.Unmarshal(body, &req) != nil || len(req.Cmd) == 0 && req.Shell == "" {
 		return nil // the guest refuses it
 	}
 	now := time.Now()
-	rec := proto.ExecRecord{ID: newExecID(), Background: req.Background, State: proto.ExecRunning, StartedAt: now.UTC().Round(0)}
+	rec := proto.ExecRecord{ID: newExecID(), Background: req.Background, State: proto.ExecRunning, StartedAt: now.UTC().Round(0), By: by}
 	room := maxExecCmd
 	keep := func(s string) string {
 		if len(s) > room {
@@ -247,6 +247,17 @@ func (r *recorder) answer(resp *http.Response) {
 		r.scan = r.scanResult()
 	}
 	resp.Body = &recordedBody{ReadCloser: resp.Body, r: r}
+}
+
+// background ends the record of a command that the node itself started.
+func (r *recorder) background(pid int) {
+	if r == nil {
+		return
+	}
+	r.h.mu.Lock()
+	r.run.rec.PID, r.ended = pid, true
+	r.h.mu.Unlock()
+	r.finish()
 }
 
 func (r *recorder) forget() {

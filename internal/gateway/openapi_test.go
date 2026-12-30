@@ -69,10 +69,11 @@ func registeredRoutes(t *testing.T) []string {
 }
 
 // publicRoute reports whether the document should have a route. /mcp speaks
-// JSON-RPC and describes itself; /internal and /relay are for our own programs.
+// JSON-RPC and describes itself, /admin/v1 has a document of its own (adminOps), and
+// /internal and /relay are for our own programs.
 func publicRoute(route string) bool {
 	method, path, ok := strings.Cut(route, " ")
-	return ok && method != "" && !strings.HasPrefix(path, "/internal/") && !strings.HasPrefix(path, "/relay/") &&
+	return ok && method != "" && !strings.HasPrefix(path, "/internal/") && !strings.HasPrefix(path, "/relay/") && !strings.HasPrefix(path, "/admin/") &&
 		!strings.HasPrefix(path, "/viewers/") && path != "/mcp" && !strings.HasPrefix(path, "/mcp/")
 }
 
@@ -427,7 +428,7 @@ func TestOpenAPIFieldsAreExplained(t *testing.T) {
 			if sent && !neverSent[f.of] && fieldDocs[f.of]["description"] == nil {
 				t.Errorf("%s is not explained in fieldDocs", f.of)
 			}
-			walk(f.typ, sent)
+			walk(f.typ, sent && !neverSent[f.of])
 		}
 	}
 	walk(reflect.TypeFor[apiErrorBody](), false)
@@ -466,7 +467,8 @@ func TestOpenAPIFieldsAreExplained(t *testing.T) {
 
 // The codes that a program can get are all named.
 func TestOpenAPINamesTheCodes(t *testing.T) {
-	codes := []string{proto.CodeSandboxPaused, proto.CodeQuotaExceeded, proto.CodeKeyReused, proto.CodeCallInProgress, "method_not_allowed"}
+	codes := []string{proto.CodeSandboxPaused, proto.CodeQuotaExceeded, proto.CodeKeyReused, proto.CodeCallInProgress, "method_not_allowed",
+		proto.CodeOwnerSuspended, proto.CodeLimitExceeded, proto.CodeDefaultMissing, proto.CodeDefaultSnapshot, proto.CodeNodeTooOld}
 	for status := 400; status < 600; status++ {
 		if c := codeOf(status); c != "error" {
 			codes = append(codes, c)

@@ -11,11 +11,13 @@ import {
   parseRetryAfter,
 } from "./errors.js";
 import { AccessRequests, parseAccessRequest, parseBlockedHosts, parseMe, parseTemplates } from "./access.js";
-import type { ApiErrorDetails } from "./errors.js";
+import type { ApiErrorDetails, ErrorLimit } from "./errors.js";
 import { SseParser } from "./sse.js";
 import { Webhooks } from "./webhooks.js";
 import { SandboxTools } from "./tools.js";
 import type {
+  AgentAccount,
+  SandboxAccount,
   ClientOptions,
   CreateSandboxOptions,
   CredentialInfo,
@@ -47,13 +49,19 @@ import type {
   ProcessInfo,
   RebuildInfo,
   RequestOptions,
+  RunCommand,
+  SandboxQueue,
+  SandboxRun,
   ResizeOptions,
+  UpdateSandboxOptions,
   SandboxData,
   SandboxSize,
+  SandboxUsage,
   SaveSnapshotOptions,
   SecretInfo,
   Snapshot,
   ExecOutput,
+  ExecBy,
   ExecRecord,
   Lease,
   MutationOptions,
@@ -64,6 +72,7 @@ import type {
   KeyInfo,
   TemplateInfo,
 } from "./types.js";
+import { VERSION } from "./version.js";
 
 const DEFAULT_URL = "http://localhost:8080";
 const DEFAULT_TIMEOUT_MS = 60_000;
@@ -172,12 +181,74 @@ function parseSandboxData(value: unknown): SandboxData {
     expiresAt: parseOptDate(obj["expires_at"], "sandbox expires_at"),
     previewAuth: str(obj, "preview_auth", "public"),
     agentAuth: strings(obj["agent_auth"]),
+    agentAccounts: accountsOf(obj["agent_accounts"]),
+    run: parseRun(obj["run"]),
+    queue: parseQueue(obj["queue"]),
     metadata: stringMap(obj["metadata"]),
     idlePauseSec: num(obj, "idle_pause_sec"),
     idleDeleteSec: num(obj, "idle_delete_sec"),
     size: parseSize(obj["size"]),
     nextSize: parseSize(obj["next_size"]),
     rebuild: parseRebuild(obj["rebuild"]),
+    usage: parseUsage(obj["usage"]),
+    keyId: str(obj, "key_id"),
+    parentId: str(obj, "parent_id"),
+    fromSnapshot: str(obj, "snapshot"),
+    name: str(obj, "name"),
+  };
+}
+
+function parseQueue(value: unknown): SandboxQueue | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  const obj = asRecord(value, "queue");
+  return { position: num(obj, "position"), expiresAt: parseDate(obj["expires_at"], "queue expires_at") };
+}
+
+export function parseRun(value: unknown): SandboxRun | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  const obj = asRecord(value, "run");
+  const onExit = obj["on_exit"];
+  return {
+    state: str(obj, "state"),
+    pid: num(obj, "pid"),
+    startedAt: parseDate(obj["started_at"], "run started_at"),
+    exitedAt: parseOptDate(obj["exited_at"], "run exited_at"),
+    exitCode: optNum(obj, "exit_code"),
+    oomKilled: bool(obj, "oom_killed"),
+    timedOut: bool(obj, "timed_out"),
+    error: str(obj, "error"),
+    deleteAfterSec: isRecord(onExit) ? num(onExit, "delete_after_sec") : null,
+  };
+}
+
+function runBody(run: RunCommand): Record<string, unknown> {
+  const { cmd, deleteAfterSec, ...options } = run;
+  const body = execBody(cmd, options);
+  if (deleteAfterSec !== undefined) body["on_exit"] = { delete_after_sec: deleteAfterSec };
+  return body;
+}
+
+function accountsOf(value: unknown): SandboxAccount[] {
+  return (Array.isArray(value) ? value : []).map((raw) => {
+    const item = asRecord(raw, "agent account");
+    return { agent: str(item, "agent"), account: str(item, "account") };
+  });
+}
+
+function parseUsage(value: unknown): SandboxUsage | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  const obj = asRecord(value, "sandbox usage");
+  return {
+    activeMs: num(obj, "active_ms"),
+    egressBytesIn: num(obj, "egress_bytes_in"),
+    egressBytesOut: num(obj, "egress_bytes_out"),
+    asOf: parseDate(obj["as_of"], "sandbox usage as_of"),
   };
 }
 
@@ -214,7 +285,7 @@ function resizeBody(options: ResizeOptions): Record<string, unknown> {
   return body;
 }
 
-function parseSnapshot(value: unknown): Snapshot {
+export function parseSnapshot(value: unknown): Snapshot {
   const obj = asRecord(value, "snapshot");
   const id = str(obj, "id");
   if (id === "") {
@@ -323,6 +394,20 @@ function parseExecRecord(value: unknown): ExecRecord {
     startedAt: parseDate(obj["started_at"], "exec started_at"),
     durationMs: num(obj, "duration_ms"),
     truncated: bool(obj, "truncated"),
+    by: parseExecBy(obj["by"]),
+  };
+}
+
+function parseExecBy(value: unknown): ExecBy | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  const obj = asRecord(value, "exec by");
+  const client = obj["client"] === undefined ? null : asRecord(obj["client"], "exec client");
+  return {
+    keyId: str(obj, "key_id"),
+    client: client && { kind: str(client, "kind"), name: str(client, "name"), version: str(client, "version") },
+    actor: str(obj, "actor"),
   };
 }
 
@@ -560,6 +645,18 @@ async function readBody(response: Response, limit: number): Promise<{ bytes: Uin
   return { bytes, whole };
 }
 
+function errorLimit(value: unknown): ErrorLimit | undefined {
+  if (!isRecord(value) || typeof value["name"] !== "string") {
+    return undefined;
+  }
+  return {
+    name: value["name"],
+    max: num(value, "max"),
+    asked: optNum(value, "asked") ?? undefined,
+    used: optNum(value, "used") ?? undefined,
+  };
+}
+
 // errorFromText reads the body of an error: {"error": "message", …}, or all of
 // it inside "error".
 function errorFromText(text: string, status: number): { message: string; details: ApiErrorDetails } {
@@ -581,6 +678,7 @@ function errorFromText(text: string, status: number): { message: string; details
             code: str(fields, "code"),
             retryable: bool(fields, "retryable"),
             retryAfter: after !== null && after >= 0 ? after : undefined,
+            limit: errorLimit(fields["limit"]),
           },
         };
       }
@@ -725,6 +823,7 @@ export class Transport {
       code: this.hideKey(details.code ?? ""),
       retryable: details.retryable,
       retryAfter: parseRetryAfter(response.headers.get("retry-after")) ?? details.retryAfter,
+      limit: details.limit && { ...details.limit, name: this.hideKey(details.limit.name) },
     });
   }
 
@@ -925,6 +1024,7 @@ export class Transport {
     const headers = new Headers();
     headers.set("Authorization", `Bearer ${this.#apiKey}`);
     headers.set("Accept", "application/json");
+    headers.set("User-Agent", `safepit-sdk-ts/${VERSION}`);
     if (body.kind === "json") {
       headers.set("Content-Type", "application/json");
     } else if (body.kind === "bytes") {
@@ -1116,6 +1216,8 @@ export class Client {
     }
     if (options.env !== undefined) body["env"] = options.env;
     if (options.timeoutSec !== undefined) body["timeout_sec"] = options.timeoutSec;
+    if (options.queueSec !== undefined) body["queue_sec"] = options.queueSec;
+    if (options.name !== undefined) body["name"] = options.name;
     if (options.vcpus !== undefined) body["vcpus"] = options.vcpus;
     if (options.memoryMiB !== undefined) body["memory_mib"] = options.memoryMiB;
     if (options.diskMiB !== undefined) body["disk_mib"] = options.diskMiB;
@@ -1123,13 +1225,19 @@ export class Client {
     if (options.previewAuth !== undefined) body["preview_auth"] = options.previewAuth;
     if (options.agentAuth !== undefined) body["agent_auth"] = options.agentAuth;
     if (options.egress !== undefined) body["egress"] = serializeEgress(options.egress);
+    if (options.run !== undefined) body["run"] = runBody(options.run);
     const data = await this.transport.requestJson(
       "POST",
       "/v1/sandboxes",
       { kind: "json", value: body },
       mutation(options),
     );
-    return new Sandbox(this.transport, parseSandboxData(data));
+    const sandbox = new Sandbox(this.transport, parseSandboxData(data));
+    if (options.run !== undefined && sandbox.run === null && sandbox.queue === null) {
+      await sandbox.kill(); // the server is from before `run` and left it out
+      throw new SafepitError("this server is too old for run");
+    }
+    return sandbox;
   }
 
   async get(id: string, options: RequestOptions = {}): Promise<Sandbox> {
@@ -1163,6 +1271,25 @@ export class Client {
       throw new SafepitError("unexpected secret list response");
     }
     return data.map(parseSecretInfo);
+  }
+
+  /** The accounts for coding agents that this API key can name in `agentAuth`. Never their tokens. */
+  async agentAccounts(options: RequestOptions = {}): Promise<AgentAccount[]> {
+    const data = await this.transport.requestJson("GET", "/v1/agent-accounts", { kind: "none" }, {
+      signal: options.signal,
+    });
+    if (!Array.isArray(data)) {
+      throw new SafepitError("unexpected agent account list response");
+    }
+    return data.map((raw) => {
+      const item = asRecord(raw, "agent account");
+      return {
+        agent: str(item, "agent"),
+        name: str(item, "name"),
+        default: bool(item, "default"),
+        expiresAt: parseOptDate(item["expires_at"], "agent account expires_at"),
+      };
+    });
   }
 
   /** What a sandbox can be made from, with the size it gets by default. */
@@ -1231,6 +1358,9 @@ export class Snapshots {
   async importImage(image: string, options: ImportSnapshotOptions): Promise<Snapshot> {
     const body: Record<string, unknown> = { image, name: options.name };
     if (options.template !== undefined) body["template"] = options.template;
+    if (options.vcpus !== undefined) body["vcpus"] = options.vcpus;
+    if (options.memoryMiB !== undefined) body["memory_mib"] = options.memoryMiB;
+    if (options.diskMiB !== undefined) body["disk_mib"] = options.diskMiB;
     const data = await this.transport.requestJson("POST", "/v1/snapshots/import", { kind: "json", value: body }, {
       signal: options.signal,
     });
@@ -1543,12 +1673,51 @@ export class Sandbox {
     return this.data.agentAuth;
   }
 
+  get agentAccounts(): SandboxAccount[] {
+    return this.data.agentAccounts;
+  }
+
+  /** The command that it was made to run, as of when this was read; null without one. */
+  get run(): SandboxRun | null {
+    return this.data.run;
+  }
+
+  /** Its place while its state is `queued`, as of when this was read; or else null. */
+  get queue(): SandboxQueue | null {
+    return this.data.queue;
+  }
+
   get metadata(): Record<string, string> {
     return this.data.metadata;
   }
 
   get size(): SandboxSize | null {
     return this.data.size;
+  }
+
+  /** How long it ran and its traffic, as of when it was read; null when its node is too old to count. */
+  get usage(): SandboxUsage | null {
+    return this.data.usage;
+  }
+
+  /** The API key that made it; empty for a client with a restricted key. */
+  get keyId(): string {
+    return this.data.keyId;
+  }
+
+  /** The sandbox that it is a fork of; empty for a client with a restricted key. */
+  get parentId(): string {
+    return this.data.parentId;
+  }
+
+  /** Id of the snapshot that it started from; empty for a client with a restricted key. */
+  get fromSnapshot(): string {
+    return this.data.fromSnapshot;
+  }
+
+  /** What it is called, for people; empty when it has no name. */
+  get name(): string {
+    return this.data.name;
   }
 
   get nextSize(): SandboxSize | null {
@@ -1801,6 +1970,39 @@ export class Sandbox {
       mutation(options),
     );
     return new Sandbox(this.transport, parseSandboxData(data));
+  }
+
+  /**
+   * Replaces the agent accounts of the sandbox, each as in `agentAuth` of
+   * `create`; an empty list takes them all away. Files and hosts change at once,
+   * variables reach programs that start later.
+   */
+  async setAgentAuth(agentAuth: readonly string[], options: RequestOptions = {}): Promise<Sandbox> {
+    this.replaceData(
+      await this.transport.requestJson(
+        "PUT",
+        `/v1/sandboxes/${encodeId(this.id)}/agent-auth`,
+        { kind: "json", value: { agent_auth: agentAuth } },
+        { signal: options.signal },
+      ),
+    );
+    return this;
+  }
+
+  /** Changes the name of the sandbox and when it is deleted. It doesn't wake it. */
+  async update(options: UpdateSandboxOptions): Promise<Sandbox> {
+    const body: Record<string, unknown> = {};
+    if (options.name !== undefined) body["name"] = options.name;
+    if (options.timeoutSec !== undefined) body["timeout_sec"] = options.timeoutSec;
+    this.replaceData(
+      await this.transport.requestJson(
+        "PATCH",
+        `/v1/sandboxes/${encodeId(this.id)}`,
+        { kind: "json", value: body },
+        { signal: options.signal },
+      ),
+    );
+    return this;
   }
 
   /**

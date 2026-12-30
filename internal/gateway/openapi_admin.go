@@ -1,0 +1,242 @@
+package gateway
+
+import (
+	"encoding/json"
+	"net/http"
+	"reflect"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Danutu89/safepit/internal/proto"
+	"github.com/Danutu89/safepit/internal/version"
+)
+
+// GET /admin/v1/openapi.json describes the admin API, on its address and with
+// its token. The document of the public API doesn't have it.
+
+const adminAbout = `The admin API of this server; docs/ADMIN-API.md has the rules. Every request needs an admin token, made on the server with sp admin create. No API key opens these paths.
+
+The same address serves /v1 and /mcp, as /openapi.json of the main address has them, for the owner in the header X-Safepit-Owner.`
+
+func (s *Server) handleAdminOpenAPI() http.HandlerFunc {
+	doc := sync.OnceValues(newAdminOpenAPI)
+	return func(w http.ResponseWriter, r *http.Request) {
+		b, err := doc()
+		if err != nil {
+			s.writeErr(w, r, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(b)
+	}
+}
+
+func newAdminOpenAPI() ([]byte, error) {
+	g := schemas{made: object{}}
+	paths := map[string]pathItem{}
+	for _, op := range adminOps {
+		method, path, _ := strings.Cut(op.route, " ")
+		if paths[path] == nil {
+			paths[path] = pathItem{}
+		}
+		paths[path][strings.ToLower(method)] = g.operation(op, path)
+	}
+	errs := g.of(reflect.TypeFor[apiErrorBody](), false)
+	return json.Marshal(openAPI{
+		OpenAPI:  "3.1.0",
+		Info:     object{"title": "Safepit admin API", "version": version.Version, "description": adminAbout},
+		Servers:  []object{{"url": "/"}},
+		Security: []object{{"admin": []string{}}},
+		Paths:    paths,
+		Components: object{
+			"securitySchemes": object{"admin": object{"type": "http", "scheme": "bearer", "description": "An admin token, spa_…"}},
+			"responses": object{"Error": object{
+				"description": "Any status from 400 on. " + codesAbout + " " + adminCodesAbout,
+				"content":     object{"application/json": object{"schema": errs}},
+			}},
+			"schemas": g.made,
+		},
+	})
+}
+
+const adminCodesAbout = "Here there are also " + proto.CodeOwnerRequired + " (400), and " + proto.CodeVersionConflict + ", " +
+	proto.CodeSecretInUse + ", " + proto.CodeAccountInUse + " and " + proto.CodeNodeInUse + " (409)."
+
+var (
+	adminForce = apiParam{name: "force", like: false, about: "Also while something uses it"}
+	adminPaged = []apiParam{limit, cursor}
+)
+
+func adminList(about string, body any) []apiAnswer {
+	return []apiAnswer{{status: http.StatusOK, about: about, body: body, headers: nextPage}}
+}
+
+// The wildcards of the admin routes: the part after /admin is v1.
+func init() {
+	for name, about := range map[string]string{
+		"owner":  "Id of the owner. A new one: 1 to 128 letters, digits, '.', '_', ':', '@' and '-', beginning with a letter or a digit",
+		"key":    "Id of the key, not the key",
+		"secret": "Name of the secret",
+		"node":   "Id of the node",
+		"agent":  "claude, codex, agy, copilot or opencode-go",
+		"name":   "Name of the account: 1 to 64 letters, digits, '.', '_' and '-', beginning with a letter or a digit",
+		"token":  "Id of the join token, not the token",
+	} {
+		pathParams["v1 "+name] = pathParamDoc{about: about, like: ""}
+	}
+}
+
+var adminOps = []apiOp{
+	{
+		route: "GET /admin/v1", id: "getAdminInfo", summary: "What this server implements",
+		answers: []apiAnswer{{status: http.StatusOK, about: "The server", body: proto.AdminInfo{},
+			example: `{"version":"0.2.0","features":["keys","secrets"],"event_retention_sec":2592000,"usage_grace_sec":86400}`}},
+	},
+	{
+		route: "GET /admin/v1/usage", id: "getUsage", summary: "How long sandboxes ran, and their traffic",
+		params: append([]apiParam{
+			{name: "from", needed: true, like: time.Time{}, about: "A full hour, UTC"},
+			{name: "to", needed: true, like: time.Time{}, about: "A full hour, UTC; not part of the period. At most 366 days after from"},
+			{name: "owner", like: "", about: "Only this owner"}, {name: "sandbox", like: "", about: "Only this sandbox, also a deleted one"},
+			{name: "by", like: []string(nil), about: "sandbox, and hour or day. Default: one item for each owner. Repeat it for both"},
+		}, adminPaged...),
+		answers: []apiAnswer{{status: http.StatusOK, about: "Sorted by owner, sandbox and start; what has no usage is not there", body: proto.Usage{}, headers: nextPage,
+			example: `{"from":"2027-01-01T00:00:00Z","to":"2027-02-01T00:00:00Z","final":true,"final_before":"2027-02-03T08:00:00Z","items":[{"owner_id":"ws_7f3k","active_ms":7200000,"vcpu_ms":14400000,"memory_mib_sec":29491200,"egress_bytes_in":1048576,"egress_bytes_out":20480}],"unmetered_nodes":[]}`}},
+	},
+	{
+		route: "GET /admin/v1/events", id: "listEvents", summary: "What happened to the sandboxes of all owners",
+		params: []apiParam{
+			{name: "after", like: "", about: "Cursor of the last answer or event. Left out: from the oldest that is kept. now: from now on"},
+			limit, {name: "wait_sec", like: 0, about: "Wait so long for the first event, 0 to 60 (default 0)"},
+			{name: "owner", like: "", about: "Only this owner"}, {name: "type", like: []string(nil), about: "Only these types. Repeat it for more"},
+		},
+		answers: []apiAnswer{{status: http.StatusOK, about: "The events", body: proto.EventPage{},
+			example: `{"events":[{"id":"evt_5f0c","cursor":"41877","type":"sandbox.paused","owner_id":"ws_7f3k","timestamp":"2027-01-10T09:05:00Z","data":{"sandbox_id":"sbt3jxrsdak64o2nvl","template":"base","state":"paused","reason":"idle"}}],"cursor":"41877","more":false}`}},
+	},
+	{
+		route: "GET /admin/v1/owners", id: "listOwners", summary: "List owners, by id",
+		params:  append([]apiParam{{name: "suspended", like: false, about: "Only those that are, or are not"}}, adminPaged...),
+		answers: adminList("The owners", []proto.Owner{}),
+	},
+	{
+		route: "GET /admin/v1/owners/{owner}", id: "getOwner", summary: "Get an owner",
+		answers: []apiAnswer{{status: http.StatusOK, about: "The owner", body: proto.Owner{},
+			example: `{"id":"ws_7f3k","limits":{"max_sandboxes":5,"max_vcpus_per_sandbox":4,"max_memory_mib_per_sandbox":8192,"max_disk_mib_per_sandbox":40960,"max_storage_mib":102400},"default":{"template":"coding-agent"},"in_use":{"sandboxes":2,"queued":0,"snapshot_bytes":183500800,"asleep_bytes":0},"created_at":"2027-01-10T09:00:00Z","updated_at":"2027-01-10T09:00:00Z"}`}},
+	},
+	{
+		route: "PATCH /admin/v1/owners/{owner}", id: "updateOwner", summary: "Set the limits and the default of an owner",
+		about: "Makes the owner if there is none.", body: proto.UpdateOwnerRequest{},
+		example: `{"limits":{"max_sandboxes":5,"max_vcpus_per_sandbox":4,"max_storage_mib":102400}}`,
+		answers: answer(http.StatusOK, "The owner", proto.Owner{}),
+	},
+	{
+		route: "PUT /admin/v1/owners/{owner}/suspension", id: "suspendOwner", summary: "Suspend an owner",
+		about: "Again with another reason: changes only the reason.", body: proto.SuspendRequest{}, example: `{"reason":"Contact support to continue."}`,
+		answers: answer(http.StatusOK, "The owner. Its sandboxes go to sleep after the answer", proto.Owner{}),
+	},
+	{
+		route: "DELETE /admin/v1/owners/{owner}/suspension", id: "unsuspendOwner", summary: "End the suspension of an owner",
+		answers: answer(http.StatusOK, "The owner, also when it was not suspended", proto.Owner{}),
+	},
+	{
+		route: "GET /admin/v1/owners/{owner}/keys", id: "listOwnerKeys", summary: "List API keys, the oldest first",
+		params: append([]apiParam{{name: "state", like: "", about: "active (default), revoked or all"},
+			{name: "bound", like: false, about: "Also the tokens for one sandbox"}}, adminPaged...),
+		answers: adminList("The keys, without the keys themselves", []proto.AdminKey{}),
+	},
+	{
+		route: "POST /admin/v1/owners/{owner}/keys", id: "createKey", summary: "Make an API key",
+		body: proto.CreateKeyRequest{}, optional: true, example: `{"name":"ci","policy":{"egress":{"allow_domains":["github.com"]},"max_concurrent":3,"max_ttl_sec":7200}}`,
+		answers: answer(http.StatusCreated, "The key, shown once", proto.NewKey{}),
+	},
+	{
+		route: "GET /admin/v1/owners/{owner}/keys/{key}", id: "getKey", summary: "Get an API key, also a revoked one",
+		answers: answer(http.StatusOK, "The key", proto.AdminKey{}),
+	},
+	{
+		route: "PATCH /admin/v1/owners/{owner}/keys/{key}", id: "updateKey", summary: "Change the name or the policy of a key",
+		body: proto.UpdateKeyRequest{}, example: `{"policy":{"max_concurrent":5}}`, answers: answer(http.StatusOK, "The key", proto.AdminKey{}),
+	},
+	{
+		route: "DELETE /admin/v1/owners/{owner}/keys/{key}", id: "revokeKey", summary: "Revoke a key, with the tokens made with it",
+		answers: answer(http.StatusNoContent, "It opens nothing any more, also when it was revoked before", nil),
+	},
+	{
+		route: "GET /admin/v1/owners/{owner}/secrets", id: "listOwnerSecrets", summary: "List named secrets",
+		answers: answer(http.StatusOK, "The secrets, without their values", []proto.AdminSecret{}),
+	},
+	{
+		route: "GET /admin/v1/owners/{owner}/secrets/{secret}", id: "getSecret", summary: "Get a secret",
+		answers: answer(http.StatusOK, "The secret, without its value", proto.AdminSecret{}),
+	},
+	{
+		route: "PUT /admin/v1/owners/{owner}/secrets/{secret}", id: "putSecret", summary: "Make a secret, or replace all of it",
+		body: proto.PutSecretRequest{}, example: `{"bindings":[{"domain":"api.example.com","header":"Authorization","format":"bearer"}],"env":["EXAMPLE_API_KEY"],"value":"…"}`,
+		answers: append(answer(http.StatusOK, "It was replaced", proto.AdminSecret{}), answer(http.StatusCreated, "It is new", proto.AdminSecret{})...),
+	},
+	{
+		route: "PUT /admin/v1/owners/{owner}/secrets/{secret}/value", id: "putSecretValue", summary: "Give a secret a new value",
+		body: proto.PutSecretValueRequest{}, example: `{"value":"…","if_version":3}`,
+		answers: answer(http.StatusOK, "The secret, without its value", proto.AdminSecret{}),
+	},
+	{
+		route: "DELETE /admin/v1/owners/{owner}/secrets/{secret}", id: "deleteSecret", summary: "Delete a secret",
+		params: []apiParam{adminForce}, answers: answer(http.StatusNoContent, "It is gone", nil),
+	},
+	{
+		route: "GET /admin/v1/owners/{owner}/agent-accounts", id: "listOwnerAgentAccounts", summary: "List the accounts for coding agents",
+		answers: answer(http.StatusOK, "The accounts, without their tokens", []proto.AgentAccount{}),
+	},
+	{
+		route: "GET /admin/v1/owners/{owner}/agent-accounts/{agent}/{name}", id: "getAgentAccount", summary: "Get an account, and which sandboxes have its last token",
+		answers: answer(http.StatusOK, "The account, without its token", proto.AgentAccount{}),
+	},
+	{
+		route: "PUT /admin/v1/owners/{owner}/agent-accounts/{agent}/{name}", id: "putAgentAccount", summary: "Make an account, or replace all of it",
+		body: proto.PutAgentAccountRequest{}, example: `{"token":"…","account_id":"…","plan":"plus","expires_at":"2027-01-20T09:00:00Z"}`,
+		answers: append(answer(http.StatusOK, "It was replaced", proto.AgentAccount{}), answer(http.StatusCreated, "It is new", proto.AgentAccount{})...),
+	},
+	{
+		route: "PATCH /admin/v1/owners/{owner}/agent-accounts/{agent}/{name}", id: "updateAgentAccount", summary: "Renew the token of an account, or change it",
+		about: "What is left out stays.", body: proto.UpdateAgentAccountRequest{}, example: `{"token":"…","expires_at":"2027-01-30T09:00:00Z","if_version":3}`,
+		answers: answer(http.StatusOK, "The account, without its token", proto.AgentAccount{}),
+	},
+	{
+		route: "DELETE /admin/v1/owners/{owner}/agent-accounts/{agent}/{name}", id: "deleteAgentAccount", summary: "Delete an account, also from the sandboxes that use it",
+		params: []apiParam{adminForce}, answers: answer(http.StatusNoContent, "It is gone", nil),
+	},
+	{
+		route: "GET /admin/v1/nodes", id: "listNodes", summary: "List nodes, by id",
+		answers: answer(http.StatusOK, "The nodes, revoked ones too", []proto.AdminNode{}),
+	},
+	{
+		route: "GET /admin/v1/nodes/{node}", id: "getNode", summary: "Get a node", answers: answer(http.StatusOK, "The node", proto.AdminNode{}),
+	},
+	{
+		route: "PATCH /admin/v1/nodes/{node}", id: "updateNode", summary: "Stop giving a node new sandboxes, or start again",
+		body: proto.UpdateNodeRequest{}, example: `{"cordoned":true}`, answers: answer(http.StatusOK, "The node", proto.AdminNode{}),
+	},
+	{
+		route: "POST /admin/v1/nodes/{node}/rotate", id: "rotateNodeToken", summary: "Give a node a new token at its next heartbeat",
+		answers: answer(http.StatusAccepted, "The node", proto.AdminNode{}),
+	},
+	{
+		route: "POST /admin/v1/nodes/{node}/revoke", id: "revokeNode", summary: "Revoke the token of a node",
+		params:  []apiParam{{name: "force", like: false, about: "Also with sandboxes on it, which nobody can reach until it joins again"}},
+		answers: answer(http.StatusOK, "The node", proto.AdminNode{}),
+	},
+	{
+		route: "GET /admin/v1/join-tokens", id: "listJoinTokens", summary: "List join tokens",
+		answers: answer(http.StatusOK, "The tokens, without the tokens themselves", []proto.JoinToken{}),
+	},
+	{
+		route: "POST /admin/v1/join-tokens", id: "createJoinToken", summary: "Make a join token",
+		body: proto.CreateJoinTokenRequest{}, optional: true, example: `{"ttl_sec":3600,"max_uses":1}`,
+		answers: answer(http.StatusCreated, "The token, shown once", proto.NewJoinToken{}),
+	},
+	{
+		route: "DELETE /admin/v1/join-tokens/{token}", id: "revokeJoinToken", summary: "Revoke a join token",
+		answers: answer(http.StatusNoContent, "No node can join with it any more", nil),
+	},
+}

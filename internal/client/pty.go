@@ -44,6 +44,9 @@ func (c *Client) OpenPTY(ctx context.Context, id string, req proto.PTYStartReque
 		rt = http.DefaultTransport
 	}
 	h := http.Header{}
+	if c.userAgent != "" {
+		h.Set("User-Agent", c.userAgent)
+	}
 	if c.apiKey != "" {
 		h.Set("Authorization", "Bearer "+c.apiKey)
 	}

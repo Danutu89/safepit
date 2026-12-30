@@ -20,3 +20,6 @@ coverage.*
 /sdk/**/*.pyc
 /sdk/**/*.egg-info/
 /sdk/python/.hypothesis/
+
+# Binaries and logs of the probes
+/scripts/*-probe/bin/

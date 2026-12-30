@@ -122,6 +122,13 @@ func (m *Memory) CreateSandboxesWithQuota(ctx context.Context, sbs []Sandbox, q 
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := m.addSandboxes(sbs, q); err != nil {
+		return err
+	}
+	return m.persist()
+}
+
+func (m *Memory) addSandboxes(sbs []Sandbox, q Quota) error {
 	owned, keyed := 0, 0
 	for _, old := range m.data.Sandboxes {
 		if old.DeletedAt != nil || old.OwnerID != sbs[0].OwnerID || old.State == "lost" {
@@ -132,8 +139,14 @@ func (m *Memory) CreateSandboxesWithQuota(ctx context.Context, sbs []Sandbox, q 
 			keyed++
 		}
 	}
-	if err := q.CheckN(owned, keyed, len(sbs)); err != nil {
+	o := m.owner(sbs[0].OwnerID)
+	if err := q.checkNew(o, owned, keyed, sbs); err != nil {
 		return err
+	}
+	if o != nil {
+		if err := o.Limits.checkStorage(m.useOfOwner(o.ID).storage()); err != nil {
+			return err
+		}
 	}
 	ids := map[string]bool{}
 	for _, s := range sbs {
@@ -149,9 +162,10 @@ func (m *Memory) CreateSandboxesWithQuota(ctx context.Context, sbs []Sandbox, q 
 		}
 		s.UpdatedAt = now
 		s.Metadata = maps.Clone(s.Metadata)
+		m.setUses(&s, s.Uses)
 		m.data.Sandboxes[s.ID] = s
 	}
-	return m.persist()
+	return nil
 }
 
 func (m *Memory) AllowRate(ctx context.Context, key string, now time.Time, windowSec int64, limit int) (bool, int, error) {

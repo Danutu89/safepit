@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -59,10 +60,10 @@ func cmdHistory(args []string) error {
 	}
 	now := time.Now()
 	tw := tabwriter.NewWriter(cliOut, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tAGE\tTIME\tRESULT\tCOMMAND")
+	fmt.Fprintln(tw, "ID\tAGE\tTIME\tRESULT\tBY\tCOMMAND")
 	for _, r := range list {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", sanitizeCell(r.ID), humanDuration(now.Sub(r.StartedAt)),
-			(time.Duration(r.DurationMs) * time.Millisecond).String(), sanitizeCell(execOutcome(r)), sanitizeCell(execCommand(r, 80)))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", sanitizeCell(r.ID), humanDuration(now.Sub(r.StartedAt)),
+			(time.Duration(r.DurationMs) * time.Millisecond).String(), sanitizeCell(execOutcome(r)), sanitizeCell(execClient(r)), sanitizeCell(execCommand(r, 80)))
 	}
 	return tw.Flush()
 }
@@ -82,6 +83,21 @@ func execOutcome(r proto.ExecRecord) string {
 		return "failed"
 	}
 	return fmt.Sprintf("exit %d", *r.ExitCode)
+}
+
+// execClient names the program that ran a command.
+func execClient(r proto.ExecRecord) string {
+	if r.By == nil {
+		return "-"
+	}
+	return clientName(r.By.Client)
+}
+
+func clientName(c *proto.ClientInfo) string {
+	if c == nil {
+		return "-"
+	}
+	return cmp.Or(c.Name, c.Kind, "-")
 }
 
 // execCommand is a command on one line of at most limit characters.

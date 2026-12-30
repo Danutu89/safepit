@@ -23,6 +23,8 @@ func openCLIStore(dataDir, dsn string) (store.Store, error) {
 		dsn = "sqlite:" + filepath.Join(dataDir, "safepit.db")
 	}
 	switch dsn {
+	case "memory":
+		return nil, errors.New("--store=memory: that store only exists inside the server")
 	case "sqlite":
 		dsn = "sqlite:" + filepath.Join(dataDir, "safepit.db")
 	case "file":

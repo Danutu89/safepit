@@ -28,6 +28,9 @@ type fakeS3 struct {
 	rate  int64
 	// hold, when set, keeps the answers to GETs of keys that it picks.
 	hold func(key string)
+	// refuse, when set, picks the requests that get a 403, which nobody tries
+	// again.
+	refuse func(method, key string) bool
 }
 
 // newFakeS3 returns a bucket and a function that opens it as another node would.
@@ -59,6 +62,11 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	key := strings.TrimPrefix(r.URL.Path, "/b/")
 	body, _ := io.ReadAll(r.Body)
 	f.mu.Lock()
+	if f.refuse != nil && f.refuse(r.Method, key) {
+		f.mu.Unlock()
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
 	b, ok := f.objects[key]
 	hold, delay, rate := f.hold, f.delay, f.rate
 	switch {

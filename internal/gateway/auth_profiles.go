@@ -395,12 +395,12 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		// Nothing but the login is meant to be served from it.
 		PreviewAuth: "token",
 		Metadata:    map[string]string{"safepit-agent-login": agent},
-	}, []sandboxAuth{{agent: agent}})
+	}, []sandboxAuth{{agent: agent}}, nil, nil, nil)
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, toProto(sb))
+	writeJSON(w, http.StatusCreated, callerOf(r).show(sb))
 }
 
 // handleAuthCommit keeps the session made in a login sandbox.
@@ -507,6 +507,12 @@ func (s *Server) deleteAuthProfile(r *http.Request) (*proto.AuthLogout, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Before the login goes: without the list nobody would know where its session
+	// still is, and a second logout would find no login.
+	list, err := s.listSandboxes(r.Context(), c)
+	if err != nil {
+		return nil, err
+	}
 	switch err := s.cfg.Store.DeleteAuthProfile(r.Context(), c.owner, agent, r.URL.Query().Get("force") == "true"); {
 	case errors.Is(err, store.ErrNotFound):
 		return nil, &apiError{code: http.StatusNotFound, msg: "no login for " + agent}
@@ -518,9 +524,11 @@ func (s *Server) deleteAuthProfile(r *http.Request) (*proto.AuthLogout, error) {
 	// The login is gone: what is left is done even if the client leaves.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), deleteTimeout)
 	defer cancel()
-	list, err := s.listSandboxes(ctx, c)
-	if err != nil {
-		return nil, err
+	// Again, for a sandbox made in between.
+	if now, err := s.listSandboxes(ctx, c); err != nil {
+		s.log.Warn("a logout may have missed a sandbox made during it", "agent", agent, "err", err)
+	} else {
+		list = now
 	}
 	out := &proto.AuthLogout{Wiped: []string{}, Failed: []string{}}
 	for _, sb := range list {

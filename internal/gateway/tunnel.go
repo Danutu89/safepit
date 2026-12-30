@@ -10,7 +10,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/ptywire"
 	"github.com/Danutu89/safepit/internal/store"
 	"github.com/Danutu89/safepit/internal/ws"
@@ -43,7 +42,7 @@ func (s *Server) handleTCPTunnel(w http.ResponseWriter, r *http.Request) {
 	s.usage(r.Context(), sb, "tunnel")
 	guest, err := ptywire.Dial(r.Context(), nc.upgradeTransport(),
 		nc.base+"/internal/v1/sandboxes/"+sb.ID+"/guest/v1/tcp/"+strconv.Itoa(port),
-		http.Header{proto.HeaderNodeToken: {nc.getToken()}}, ptywire.TCPProtocol)
+		nc.headers(r.Context()), ptywire.TCPProtocol)
 	if err != nil {
 		s.writeErr(w, r, guestDialErr(nc, err, "this sandbox has no TCP tunnels: its template was built with an older guest-agent; rebuild the template"))
 		return
@@ -54,11 +53,15 @@ func (s *Server) handleTCPTunnel(w http.ResponseWriter, r *http.Request) {
 		return // answered
 	}
 	defer c.Close(ws.CloseNormal, "")
+	defer s.conns.add(sb.OwnerID, func() {
+		c.Close(ws.ClosePolicy, "the owner was suspended")
+		guest.Close()
+	})()
 	go c.KeepAlive(ptyPing)
 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	go s.watchTunnelKey(ctx, requestKey(r), func() {
+	go s.watchTunnelKey(ctx, callerOf(r), func() {
 		c.Close(ws.ClosePolicy, "the API key was revoked")
 		guest.Close()
 	})
@@ -142,10 +145,10 @@ func tcpFromClient(c *ws.Conn, guest io.Writer, ended *atomic.Bool) string {
 	}
 }
 
-// watchTunnelKey calls revoked once key no longer opens anything, checking
+// watchTunnelKey calls revoked once what c came with no longer opens anything, checking
 // every TunnelKeyCheck until ctx ends. A store that doesn't answer keeps the
 // tunnel: that is not a revocation.
-func (s *Server) watchTunnelKey(ctx context.Context, key string, revoked func()) {
+func (s *Server) watchTunnelKey(ctx context.Context, c caller, revoked func()) {
 	t := time.NewTicker(s.cfg.TunnelKeyCheck)
 	defer t.Stop()
 	for {
@@ -155,10 +158,7 @@ func (s *Server) watchTunnelKey(ctx context.Context, key string, revoked func())
 		case <-t.C:
 		}
 		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		k, err := s.cfg.Store.LookupAPIKey(cctx, store.HashKey(key))
-		if err == nil {
-			_, err = s.actsFor(cctx, k)
-		}
+		err := s.linkWorks(cctx, c.tokenID)
 		cancel()
 		if errors.Is(err, store.ErrNotFound) {
 			revoked()

@@ -10,7 +10,18 @@ type Size struct {
 	DiskMiB   int `json:"disk_mib"`
 }
 
-// ResizeRequest is the body of PATCH /v1/sandboxes/{id}. What is 0 or left out
+// UpdateSandboxRequest is the body of PATCH /v1/sandboxes/{id}: a new size, or
+// a new name and end. Not both.
+type UpdateSandboxRequest struct {
+	ResizeRequest
+	Name       *string `json:"name,omitempty" doc:"Empty: removes it"`
+	TimeoutSec *int    `json:"timeout_sec,omitempty" doc:"Delete it so many seconds from now. 0: never"`
+}
+
+// MaxSandboxName is the most characters that a name has.
+const MaxSandboxName = 100
+
+// ResizeRequest is a new size. What is 0 or left out
 // stays as it is. More disk is there at once; the rest waits for the next start
 // from the disk, which Restart does now.
 type ResizeRequest struct {

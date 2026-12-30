@@ -30,7 +30,7 @@ A restore changes the files, the memory, and the template of the sandbox. Its id
 - **Who sees them:** all the keys of an owner. A key with [limits](CLI.md#limits-of-an-api-key) sees only the snapshots it made itself.
 - **Where they are:** on the node that made them, or in the S3 store of `--snapshots`, where every node with that store can use them. Without S3, a new sandbox from a snapshot starts on that one node.
 - **Deleting** a sandbox leaves its snapshots, and deleting a snapshot leaves its sandboxes. A snapshot whose node is offline can't be deleted until the node is back.
-- **Agent logins:** a sandbox with `agent_auth` can't be saved, restored, or forked. Its session would be in the snapshot.
+- **Agent logins:** a sandbox with an [agent login](API.md#agent-logins) can't be saved, restored, or forked. Its session would be in the snapshot. [Agent accounts](API.md#agent-accounts) can: only a placeholder is.
 - **Disk:** a save needs the memory of the sandbox and 4 GiB more free on the server.
 - **gVisor:** a snapshot has only what changed since the template. Keep the template installed, unchanged, for as long as you use the snapshot. An imported image has everything and does not need it.
 - **Older nodes** answer `409` and say to upgrade them.
@@ -44,7 +44,8 @@ sp snapshot import python:3.13-slim --name py313
 sp create --snapshot py313
 ```
 
-- The server downloads it from the registry. Only public images work, for the CPU of the server, with up to 4 GiB of files. Layers compressed with zstd are refused.
+- The server downloads it from the registry. Only public images work, for the CPU of the server, with up to 4 GiB of files, or as much as fits on `--disk`. Layers compressed with zstd are refused.
+- `--vcpus`, `--memory` and `--disk` are the size of the sandboxes made of it that ask for none. If the files don't fit on the disk, the import fails and says so.
 - The variables of its `ENV` are set in the sandboxes. `-e` overrides them. `ENTRYPOINT`, `CMD`, `USER`, and `WORKDIR` are ignored: start programs with `sp exec`.
 - The guest agent of a template is added (`--template`, default `base`), so that template has to be installed. The image needs `/bin/sh` for `sp shell` and `--shell`.
 - `sp rebuild` refuses such a sandbox: it would put the template's system in the place of the image's.
@@ -65,7 +66,7 @@ sp create --snapshot py313
 | Call | Body or query | Answer |
 | --- | --- | --- |
 | `POST /v1/sandboxes/{id}/snapshots` | `{"name": "ready", "root_only": false}` | `201` and the snapshot, once it is saved |
-| `POST /v1/snapshots/import` | `{"image": "alpine", "name": "alpine", "template": "base"}` | `202` and the snapshot, as `creating` |
+| `POST /v1/snapshots/import` | `{"image": "alpine", "name": "alpine", "template": "base", "vcpus": 2, "memory_mib": 2048, "disk_mib": 8192}`; all but the first two can be left out | `202` and the snapshot, as `creating` |
 | `GET /v1/snapshots` | | A list, the oldest first |
 | `GET /v1/snapshots/{id or name}` | | The snapshot |
 | `GET /v1/snapshots/{id or name}/files` | `?path=/etc` (default `/`) | Name, size, mode, and time of each file there; up to 10,000 |
@@ -99,7 +100,7 @@ A snapshot is `creating`, `ready`, or `error` with the reason in `error`. The na
 
 | Status | Meaning |
 | --- | --- |
-| `400` | A bad name, image, or path; a size that the snapshot does not allow; `snapshot` together with `template` or `agent_auth` |
+| `400` | A bad name, image, or path; a size that the snapshot does not allow; `snapshot` together with `template` or an agent login in `agent_auth` |
 | `403` | An import with a key that has limits |
 | `404` | No such snapshot, or none that this key can see; no such directory in it |
 | `409` | The name is taken; the snapshot is not ready, or not on the node of the sandbox; no room for all the forks |

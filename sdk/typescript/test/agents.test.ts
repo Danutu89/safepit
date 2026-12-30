@@ -96,6 +96,20 @@ describe("errors", () => {
     const err = (await failure(client.list())) as RateLimitError;
     expect(err).toBeInstanceOf(RateLimitError);
     expect([err.retryAfter, err.code]).toEqual([80, "quota_exceeded"]);
+    expect(err.limit).toBeUndefined();
+  });
+
+  test("say which limit was met", async () => {
+    const limit = { name: "max_vcpus_per_sandbox", max: 2, asked: 4 };
+    for (const body of [{ error: "x", limit }, { error: { message: "x", limit } }]) {
+      const err = (await failure(serve([body, 403]).list())) as ApiError;
+      expect(err.limit).toEqual({ ...limit, used: undefined });
+    }
+    const echo = (await failure(serve([{ error: "x", limit: { name: "sp_test_key_123", max: 1 } }, 429]).list())) as ApiError;
+    expect(echo.limit?.name).toBe("[redacted]");
+    for (const odd of [7, {}, { name: 7 }, null]) {
+      expect(((await failure(serve([{ error: "x", limit: odd }, 429]).list())) as ApiError).limit).toBeUndefined();
+    }
   });
 });
 
@@ -177,13 +191,15 @@ test("who paused a sandbox, and leases", async () => {
 });
 
 test("the exec history", async () => {
-  const record = { id: "ex_1", shell: "make", state: "exited", exit_code: 137, oom_killed: true, started_at: AT, duration_ms: 5, truncated: true };
+  const record = { id: "ex_1", shell: "make", state: "exited", exit_code: 137, oom_killed: true, started_at: AT, duration_ms: 5, truncated: true,
+    by: { key_id: "key_1", client: { kind: "mcp", name: "claude-code", version: "2.1.0" } } };
   const sb = await sandbox([[record, { id: "ex_0", cmd: ["a", "b"], state: "running", started_at: AT }]], [{ ...record, stdout: "o", stderr: "e" }]);
   const [first, second] = await sb.history();
   expect([first?.shell, first?.exitCode, first?.oomKilled, first?.truncated, first?.startedAt.toISOString()]).toEqual([
     "make", 137, true, true, "2026-01-02T03:04:05.000Z",
   ]);
   expect([second?.cmd, second?.state, second?.exitCode, second?.oomKilled]).toEqual([["a", "b"], "running", null, false]);
+  expect([first?.by, second?.by]).toEqual([{ keyId: "key_1", client: { kind: "mcp", name: "claude-code", version: "2.1.0" }, actor: "" }, null]);
   const out = await sb.execOutput("ex_1");
   expect([out.id, out.stdout, out.stderr]).toEqual(["ex_1", "o", "e"]);
   expect(requests.map((r) => r.path)).toEqual(["/v1/sandboxes/sb1/history", "/v1/sandboxes/sb1/history/ex_1/output"]);
@@ -238,17 +254,25 @@ describe("verifyWebhook", () => {
   const secret = `whsec_${raw.toString("base64")}`;
   const body = JSON.stringify({ id: "evt_1", type: "sandbox.paused", timestamp: AT, data: { sandbox_id: "sb1", reason: "idlé" } });
   const now = Math.floor(Date.now() / 1000);
-  const sign = (at: number, key = raw): string =>
-    `v1,${new Bun.CryptoHasher("sha256", key).update(`evt_1.${at}.${body}`).digest("base64")}`;
+  const sign = (at: number, key = raw, text = body): string =>
+    `v1,${new Bun.CryptoHasher("sha256", key).update(`evt_1.${at}.${text}`).digest("base64")}`;
   const headers = (signature: string, at = now): Record<string, string> => ({
     "Webhook-Id": "evt_1",
     "webhook-timestamp": String(at),
     "webhook-signature": signature,
   });
 
+  test("has the snapshot of an event about one", async () => {
+    const snapshot = { id: "snap1", name: "ready", state: "error", error: "too large", root_only: true, template: "base", shared: false, size_bytes: 5, created_at: AT, updated_at: AT };
+    const text = JSON.stringify({ id: "evt_1", type: "snapshot.failed", timestamp: AT, data: { snapshot } });
+    const { data } = await verifyWebhook(text, headers(sign(now, raw, text)), secret);
+    expect([data.snapshot?.id, data.snapshot?.error, data.sandboxId]).toEqual(["snap1", "too large", ""]);
+  });
+
   test("returns the event", async () => {
     const event = await verifyWebhook(body, headers(sign(now)), secret);
     expect([event.type, event.data.sandboxId, event.data.reason, event.data.parentId]).toEqual(["sandbox.paused", "sb1", "idlé", ""]);
+    expect(event.data.snapshot).toBeNull();
     await verifyWebhook(new TextEncoder().encode(body), new Headers(headers(sign(now))), secret);
     // After a rotation there are two, and other versions may come.
     await verifyWebhook(body, headers(`v1a,xx ${sign(now, Buffer.from("other"))} ${sign(now)}`), secret);

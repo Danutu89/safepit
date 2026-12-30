@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -73,7 +75,7 @@ func (s *SQL) hasState(ctx context.Context, q interface {
 	err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM (
 		SELECT 1 FROM api_keys UNION ALL SELECT 1 FROM nodes UNION ALL SELECT 1 FROM templates
 		UNION ALL SELECT 1 FROM sandboxes UNION ALL SELECT 1 FROM usage_events UNION ALL SELECT 1 FROM secrets
-		UNION ALL SELECT 1 FROM webhooks UNION ALL SELECT 1 FROM snapshots LIMIT 1) t`).Scan(&n)
+		UNION ALL SELECT 1 FROM webhooks UNION ALL SELECT 1 FROM snapshots UNION ALL SELECT 1 FROM owners LIMIT 1) t`).Scan(&n)
 	return n > 0, err
 }
 
@@ -161,8 +163,23 @@ func (s *SQL) importState(ctx context.Context, d memData) error {
 		if k.CreatedAt.IsZero() {
 			k.CreatedAt = time.Now().UTC()
 		}
-		if err := exec("INSERT INTO api_keys (id, owner_id, name, hash, prefix, created_at, revoked_at, policy, sandbox_id, parent_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-			k.ID, k.OwnerID, k.Name, k.Hash, k.Prefix, s.timeArg(k.CreatedAt), s.timePtr(k.RevokedAt), k.Policy, k.SandboxID, k.ParentID); err != nil {
+		if err := exec("INSERT INTO api_keys (id, owner_id, name, hash, prefix, created_at, revoked_at, policy, sandbox_id, parent_id, last_used_at, last_client) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			k.ID, k.OwnerID, k.Name, k.Hash, k.Prefix, s.timeArg(k.CreatedAt), s.timePtr(k.RevokedAt), k.Policy, k.SandboxID, k.ParentID, s.timePtr(k.LastUsedAt), k.LastClient); err != nil {
+			return err
+		}
+	}
+	for _, o := range d.Owners {
+		args, err := s.ownerArgs(o)
+		if err != nil {
+			return err
+		}
+		if err := exec(insertOwner, args...); err != nil {
+			return err
+		}
+	}
+	for _, t := range d.AdminTokens {
+		// Made on this store before the first start, one may be there already.
+		if err := exec(insertAdminToken+" ON CONFLICT DO NOTHING", s.adminTokenArgs(t)...); err != nil {
 			return err
 		}
 	}
@@ -205,12 +222,12 @@ func (s *SQL) importState(ctx context.Context, d memData) error {
 		}
 		if err := exec(`INSERT INTO nodes
 			(id, url, runtime, capacity, token_hash, token_enc, state, sandboxes, version, cpu_template, snapshots_shared, last_heartbeat, created_at,
-			 pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, cordoned, features)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			n.ID, n.URL, n.Runtime, n.Capacity, n.TokenHash, nullStr(n.TokenEnc), n.State, n.Sandboxes, n.Version,
 			n.CPUTemplate, s.boolArg(n.SnapshotsShared), s.timeArg(n.LastHeartbeat), s.timeArg(n.CreatedAt),
 			n.PendingTokenHash, nullStr(n.PendingTokenEnc), s.timeArgOrNil(n.PendingTokenIssuedAt),
-			s.timeArgOrNil(n.TokenIssuedAt), s.boolArg(n.TokenRotate)); err != nil {
+			s.timeArgOrNil(n.TokenIssuedAt), s.boolArg(n.TokenRotate), s.boolArg(n.Cordoned), n.Features); err != nil {
 			return err
 		}
 	}
@@ -251,13 +268,23 @@ func (s *SQL) importState(ctx context.Context, d memData) error {
 		}
 		q := `INSERT INTO sandboxes
 			(id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at,
-			 api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ` + s.metaExpr() + `, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+			 api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended, told_state, told_at, name, secret_state, run, end_reason)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ` + s.metaExpr() + `, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 		if err := exec(q,
 			sb.ID, sb.OwnerID, sb.TemplateID, nullStr(sb.NodeID), sb.Runtime, sb.State,
 			nullStr(sb.SnapshotKey), nullStr(sb.ParentID), meta, s.timePtr(sb.ExpiresAt), sb.PreviewAuth,
 			s.timeArg(sb.CreatedAt), s.timeArg(sb.UpdatedAt), s.timePtr(sb.DeletedAt),
-			sb.APIKeyID, sb.EgressPolicy, sb.IdlePauseSec, sb.IdleDeleteSec, sb.StateReason, sb.AgentAuth, sb.DesktopLinkGen); err != nil {
+			sb.APIKeyID, sb.EgressPolicy, sb.IdlePauseSec, sb.IdleDeleteSec, sb.StateReason, sb.AgentAuth, sb.DesktopLinkGen,
+			sb.VCPUs, sb.MemoryMiB, sb.DiskMiB, sb.StoredBytes, sb.FromSnapshot, sb.Suspended, sb.ToldState, sb.ToldAt, sb.Name, sb.SecretState, sb.Run, sb.EndReason); err != nil {
+			return err
+		}
+	}
+	for _, w := range d.Queue {
+		args, err := s.queuedArgs(w)
+		if err != nil {
+			return err
+		}
+		if err := exec(insertQueued, args...); err != nil {
 			return err
 		}
 	}
@@ -279,6 +306,33 @@ func (s *SQL) importState(ctx context.Context, d memData) error {
 		if err != nil {
 			return err
 		}
+	}
+	if err := s.writeUsageTx(ctx, tx, d.UsageHours); err != nil {
+		return err
+	}
+	if d.UsageKeptFrom > 0 {
+		if _, err := tx.ExecContext(ctx, s.rebind("INSERT INTO settings (key, value) VALUES (?, ?)"), usageKeptFrom, strconv.FormatInt(d.UsageKeptFrom, 10)); err != nil {
+			return err
+		}
+	}
+	for key, name := range d.AgentDefaults {
+		agent, owner, _ := strings.Cut(key, "/")
+		if err := exec("INSERT INTO agent_defaults (owner_id, agent, name) VALUES (?, ?, ?)", owner, agent, name); err != nil {
+			return err
+		}
+	}
+	for id, uses := range d.SecretUses {
+		for _, u := range uses {
+			if err := exec(insertSecretUse, id, u.Name, u.Version, s.useTime(u), u.Error); err != nil {
+				return err
+			}
+		}
+	}
+	if err := s.writeEvents(ctx, tx, d.Events); err != nil {
+		return err
+	}
+	if err := exec("UPDATE event_stream SET last = ?, pruned = ?", d.EventLast, d.EventsPruned); err != nil {
+		return err
 	}
 	if s.pg {
 		if _, err := tx.ExecContext(ctx,

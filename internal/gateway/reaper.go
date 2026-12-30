@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -88,9 +89,21 @@ func (s *Server) reapExpired(now time.Time) {
 		s.saveAuthsSoon(ctx, list)
 	}
 	s.pruneHistorySoon(ctx, now)
+	s.pruneEventsSoon(ctx, now)
 	s.pruneSent(ctx, now)
 	for _, sb := range list {
 		stuck := abandoned(sb, now)
+		if stuck {
+			if _, err := s.cfg.Store.GetQueued(ctx, sb.ID); !errors.Is(err, store.ErrNotFound) {
+				continue // queueLoop puts it back
+			}
+		}
+		if sb.State == proto.StateLost {
+			s.runLost(ctx, sb) // if who marked it so did not get to that
+		}
+		if sb.OwnerSuspendedAt != nil && !stuck && sb.State != proto.StateError {
+			continue // its time stands still
+		}
 		if !stuck && !lostTooLong(sb, now) && (sb.ExpiresAt == nil || now.Before(*sb.ExpiresAt)) {
 			continue
 		}
@@ -102,7 +115,14 @@ func (s *Server) reapExpired(now time.Time) {
 		case sb.State == proto.StateError:
 			why = "error"
 		case sb.State == proto.StateLost:
-			why = "lost"
+			why = cmp.Or(sb.EndReason, "lost")
+		default: // the list is from before the ones that this loop has destroyed
+			if cur, err := s.cfg.Store.GetSandbox(dctx, sb.ID); err != nil || cur.ExpiresAt == nil || now.Before(*cur.ExpiresAt) {
+				cancel()
+				continue
+			} else {
+				why = cmp.Or(cur.EndReason, why)
+			}
 		}
 		err := s.destroySandbox(dctx, sb, why)
 		cancel()
@@ -127,7 +147,7 @@ func (s *Server) reapExpired(now time.Time) {
 func (s *Server) reapIdle(ctx context.Context, list []store.Sandbox, now time.Time) {
 	byNode := map[string][]store.Sandbox{}
 	for _, sb := range list {
-		if sb.IdleDeleteSec > 0 && sb.State != proto.StateCreating && sb.State != proto.StateLost {
+		if sb.IdleDeleteSec > 0 && sb.OwnerSuspendedAt == nil && sb.Suspended == "" && sb.State != proto.StateCreating && sb.State != proto.StateLost {
 			byNode[sb.NodeID] = append(byNode[sb.NodeID], sb)
 		}
 	}
@@ -176,7 +196,7 @@ func (s *Server) reapIdle(ctx context.Context, list []store.Sandbox, now time.Ti
 // is not connected it returns a 503 without touching the record (the node
 // may still be running the VM); the reaper retries on a later tick. A lost
 // sandbox has nothing on its node, so only its record goes. why is the reason
-// its webhooks get, "" to tell them nothing.
+// its event has, "" for none.
 func (s *Server) destroySandbox(ctx context.Context, sb store.Sandbox, why string) error {
 	return s.destroyWith(ctx, sb, why, func(nc *nodeConn) error {
 		err := nc.do(ctx, http.MethodDelete, "/internal/v1/sandboxes/"+sb.ID, nil, nil)
@@ -233,7 +253,23 @@ func (s *Server) destroyWith(ctx context.Context, sb store.Sandbox, why string, 
 
 // dropSandbox removes the record of a sandbox its node no longer has.
 func (s *Server) dropSandbox(ctx context.Context, sb store.Sandbox, why string, egress int64) error {
-	if err := s.cfg.Store.DeleteSandbox(ctx, sb.ID); err != nil {
+	ne := newEvent(ctx, proto.EventSandboxDeleted, why)
+	var evs []store.Event
+	var left *proto.NodeEvent
+	if why != "" {
+		if yes, _ := s.starting(ctx, sb); yes { // it had just got its place
+			how := queueError
+			if why == "user" {
+				how = queueUser
+			}
+			e := newEvent(ctx, proto.EventSandboxQueueEnded, how)
+			left, evs = &e, append(evs, aboutSandbox(sb, e))
+		}
+	}
+	if why != "" {
+		evs = append(evs, aboutSandbox(sb, ne))
+	}
+	if err := s.cfg.Store.DeleteSandbox(ctx, sb.ID, evs...); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return nil
 		}
@@ -244,9 +280,13 @@ func (s *Server) dropSandbox(ctx context.Context, sb store.Sandbox, why string, 
 	if egress > 0 {
 		s.usageOf(ctx, sb, "egress_bytes", egress)
 	}
-	if why != "" {
-		s.ended(ctx, sb, proto.EventSandboxDeleted, why)
+	if left != nil {
+		s.ended(ctx, sb, *left)
 	}
+	if why != "" {
+		s.ended(ctx, sb, ne)
+	}
+	s.kickQueue()
 	return nil
 }
 
@@ -271,7 +311,7 @@ func (s *Server) checkQuota(ctx context.Context, sb store.Sandbox, n int, q stor
 		}
 	}
 	if err := q.CheckN(owned, keyed, n); err != nil {
-		return quotaError(err.Error())
+		return ownerErr(err)
 	}
 	return nil
 }

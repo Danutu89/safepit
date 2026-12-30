@@ -10,7 +10,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Danutu89/safepit/internal/authbundle"
 	"github.com/Danutu89/safepit/internal/proto"
@@ -33,6 +35,8 @@ type Client struct {
 	// MaxResponse bounds the size of an answer (0 = no limit). The node sets
 	// it: the other end is the sandbox.
 	MaxResponse int64
+
+	answered func(http.Header) // gets those of a good answer
 }
 
 func (c *Client) url(path string, q url.Values) string {
@@ -70,6 +74,9 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, body
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		return decodeErr(resp)
+	}
+	if c.answered != nil {
+		c.answered(resp.Header)
 	}
 	if c.MaxResponse > 0 {
 		resp.Body = http.MaxBytesReader(nil, resp.Body, c.MaxResponse)
@@ -133,6 +140,32 @@ func (c *Client) Exec(ctx context.Context, req proto.ExecRequest) (proto.ExecRes
 	var res proto.ExecResult
 	b, _ := json.Marshal(req)
 	err := c.do(ctx, http.MethodPost, "/v1/exec", nil, bytes.NewReader(b), &res)
+	return res, err
+}
+
+// ErrNoTimeLimit is a guest agent too old for the limit of Start.
+var ErrNoTimeLimit = errors.New("the guest agent is too old to end a background process after a time")
+
+// Start starts a background process, which the guest ends after limit unless
+// that is 0. The error of a command that can't be started is in the result.
+func (c *Client) Start(ctx context.Context, req proto.ExecRequest, limit time.Duration) (proto.ExecResult, error) {
+	req.Background = true
+	if limit <= 0 {
+		return c.Exec(ctx, req)
+	}
+	var kept http.Header
+	cc := *c
+	cc.Header = c.Header.Clone()
+	if cc.Header == nil {
+		cc.Header = http.Header{}
+	}
+	cc.Header.Set(proto.HeaderStopAfter, strconv.FormatInt(max(limit.Milliseconds(), 1), 10))
+	cc.answered = func(h http.Header) { kept = h }
+	res, err := cc.Exec(ctx, req)
+	if err == nil && res.PID != 0 && kept.Get(proto.HeaderStopAfter) == "" {
+		_ = c.Kill(ctx, res.PID)
+		return proto.ExecResult{}, ErrNoTimeLimit
+	}
 	return res, err
 }
 
@@ -265,6 +298,15 @@ func (c *Client) SetEnv(ctx context.Context, env map[string]string) error {
 		Env map[string]string `json:"env"`
 	}{Env: env})
 	return c.do(ctx, http.MethodPut, "/v1/env", nil, bytes.NewReader(b), nil)
+}
+
+// PutPlaceholders writes files into the home directories (PUT /v1/placeholders).
+func (c *Client) PutPlaceholders(ctx context.Context, files []proto.PlaceholderFile) error {
+	b, err := json.Marshal(proto.PlaceholdersRequest{Files: files})
+	if err != nil {
+		return err
+	}
+	return c.do(ctx, http.MethodPut, "/v1/placeholders", nil, bytes.NewReader(b), nil)
 }
 
 // PutAuth puts the session of an agent in the guest's memory, in place of the

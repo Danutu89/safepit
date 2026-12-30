@@ -98,8 +98,11 @@ func Covers(ceiling, p *proto.EgressPolicy) error {
 		return nil // the rest only matters to credentials
 	}
 	for _, c := range p.Credentials {
+		if c.Gone { // it only refuses
+			continue
+		}
 		if !slices.ContainsFunc(ceiling.Credentials, func(o proto.Credential) bool {
-			return c.Domain == o.Domain && c.Header == o.Header && c.Value == o.Value && (o.AllowHTTP || !c.AllowHTTP)
+			return !o.Gone && c.Domain == o.Domain && c.Header == o.Header && c.Value == o.Value && (o.AllowHTTP || !c.AllowHTTP) && (!c.Allow || o.Allow && o.Secret == c.Secret)
 		}) {
 			return fmt.Errorf("credentials: %q for %q is not allowed", c.Header, c.Domain)
 		}

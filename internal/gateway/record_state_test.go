@@ -19,11 +19,11 @@ type updateFails struct {
 	left atomic.Int32
 }
 
-func (f *updateFails) UpdateSandbox(ctx context.Context, sb store.Sandbox) error {
+func (f *updateFails) UpdateSandbox(ctx context.Context, sb store.Sandbox, evs ...store.Event) error {
 	if f.left.Add(-1) >= 0 {
 		return errDBDown
 	}
-	return f.Memory.UpdateSandbox(ctx, sb)
+	return f.Memory.UpdateSandbox(ctx, sb, evs...)
 }
 
 // vmNode is a node that only remembers which sandboxes it runs. onStart, if

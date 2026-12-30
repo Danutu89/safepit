@@ -24,7 +24,7 @@ const (
 func (nc *nodeConn) upgradeTransport() http.RoundTripper {
 	t, ok := nc.client.Transport.(*http.Transport)
 	if !ok {
-		return nc.client.Transport // a relay, over a Unix socket: HTTP/1.1
+		return nc.client.Transport // a relay: always HTTP/1.1
 	}
 	t = t.Clone()
 	t.ForceAttemptHTTP2 = false
@@ -55,7 +55,7 @@ func (s *Server) handlePTY(w http.ResponseWriter, r *http.Request) {
 	}
 	s.usage(r.Context(), sb, "exec")
 	guest, err := ptywire.Dial(r.Context(), nc.upgradeTransport(), nc.base+"/internal/v1/sandboxes/"+sb.ID+"/guest/v1/pty",
-		http.Header{proto.HeaderNodeToken: {nc.getToken()}}, ptywire.Protocol)
+		nc.headers(r.Context()), ptywire.Protocol)
 	if err != nil {
 		s.writeErr(w, r, guestDialErr(nc, err, "this sandbox has no terminals: its template was built with an older guest-agent"))
 		return
@@ -66,6 +66,10 @@ func (s *Server) handlePTY(w http.ResponseWriter, r *http.Request) {
 		return // answered
 	}
 	defer c.Close(ws.CloseNormal, "")
+	defer s.conns.add(sb.OwnerID, func() {
+		c.Close(ws.ClosePolicy, "the owner was suspended")
+		guest.Close()
+	})()
 	go c.KeepAlive(ptyPing)
 	go func() {
 		// Whatever ends the client's side ends the command.
@@ -141,8 +145,8 @@ func guestDialErr(nc *nodeConn, err error, old string) error {
 	b, _ := io.ReadAll(io.LimitReader(se.Response.Body, 64<<10))
 	if json.Unmarshal(b, &e) != nil || e.Error == "" {
 		if code == http.StatusNotFound || code == http.StatusMethodNotAllowed {
-			// The mux of a guest-agent from before terminals.
-			return &apiError{code: http.StatusNotImplemented, msg: "this sandbox has no terminals: its template was built with an older guest-agent"}
+			// The mux of a guest-agent from before the endpoint.
+			return &apiError{code: http.StatusNotImplemented, msg: old}
 		}
 		return nc.unreachable(err)
 	}

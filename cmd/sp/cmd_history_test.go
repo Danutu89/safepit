@@ -16,8 +16,9 @@ func TestHistoryCommands(t *testing.T) {
 	exit := func(n int) *int { return &n }
 	at := time.Now().Add(-2 * time.Hour)
 	list := []proto.ExecRecord{
-		{ID: "ex_7", Shell: "make\n  all \x1b[31m", State: proto.ExecExited, ExitCode: exit(2), StartedAt: at, DurationMs: 1500, Truncated: true},
-		{ID: "ex_6", Cmd: []string{"npm", "ci"}, State: proto.ExecExited, ExitCode: exit(137), OOMKilled: true, StartedAt: at},
+		{ID: "ex_7", Shell: "make\n  all \x1b[31m", State: proto.ExecExited, ExitCode: exit(2), StartedAt: at, DurationMs: 1500, Truncated: true,
+			By: &proto.ExecBy{KeyID: "key_1", Client: &proto.ClientInfo{Kind: "mcp", Name: "claude-code"}}},
+		{ID: "ex_6", Cmd: []string{"npm", "ci"}, State: proto.ExecExited, ExitCode: exit(137), OOMKilled: true, StartedAt: at, By: &proto.ExecBy{Client: &proto.ClientInfo{Kind: "mcp"}}},
 		{ID: "ex_5", Shell: "x", State: proto.ExecExited, ExitCode: exit(-1), TimedOut: true, StartedAt: at},
 		{ID: "ex_4", Cmd: []string{"nope"}, State: proto.ExecExited, ExitCode: exit(-1), Error: "not found", StartedAt: at},
 		{ID: "ex_3", Shell: "serve", Background: true, State: proto.ExecBackground, PID: 41, StartedAt: at},
@@ -45,14 +46,14 @@ func TestHistoryCommands(t *testing.T) {
 	t.Setenv("SAFEPIT_API_KEY", "sp_k")
 
 	table := []string{
-		"ID    AGE  TIME  RESULT              COMMAND",
-		`ex_7  2h   1.5s  exit 2              make all \x1b[31m`,
-		"ex_6  2h   0s    out of memory       npm ci",
-		"ex_5  2h   0s    timed out           x",
-		"ex_4  2h   0s    failed              nope",
-		"ex_3  2h   0s    background, pid 41  serve",
-		"ex_2  2h   0s    interrupted         y",
-		"ex_1  2h   0s    running             " + strings.Repeat("é", 80) + "…",
+		"ID    AGE  TIME  RESULT              BY           COMMAND",
+		`ex_7  2h   1.5s  exit 2              claude-code  make all \x1b[31m`,
+		"ex_6  2h   0s    out of memory       mcp          npm ci",
+		"ex_5  2h   0s    timed out           -            x",
+		"ex_4  2h   0s    failed              -            nope",
+		"ex_3  2h   0s    background, pid 41  -            serve",
+		"ex_2  2h   0s    interrupted         -            y",
+		"ex_1  2h   0s    running             -            " + strings.Repeat("é", 80) + "…",
 	}
 	for _, c := range []struct {
 		cmd              func([]string) error

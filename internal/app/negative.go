@@ -20,6 +20,7 @@ func checkNotNegative(cfg *Config) error {
 		{"max-sandboxes-per-owner", cfg.MaxSandboxesPerOwner, cfg.MaxSandboxesPerOwner < 0, "unlimited"},
 		{"reaper-interval", cfg.ReaperInterval, cfg.ReaperInterval < 0, "the default, 30s"},
 		{"history-retention", cfg.HistoryRetention, cfg.HistoryRetention < 0, "keep everything"},
+		{"event-retention", cfg.EventRetention, cfg.EventRetention < 0, "the default, 30 days"},
 		{"node-token-ttl", cfg.NodeTokenTTL, cfg.NodeTokenTTL < 0, "no rotation"},
 		{"capacity", cfg.Capacity, cfg.Capacity < 0, "unlimited"},
 		{"idle-timeout", cfg.IdleTimeout, cfg.IdleTimeout < 0, "never"},
@@ -35,6 +36,9 @@ func checkNotNegative(cfg *Config) error {
 	}
 	if cfg.HistoryRetention > 0 && cfg.HistoryRetention < minHistoryRetention {
 		return fmt.Errorf("--history-retention %v: must be at least %v: what is older is deleted for good (0 = keep everything)", cfg.HistoryRetention, minHistoryRetention)
+	}
+	if cfg.EventRetention > 0 && cfg.EventRetention < minHistoryRetention {
+		return fmt.Errorf("--event-retention %v: must be at least %v: who follows the events may be away for a while (0 = 30 days)", cfg.EventRetention, minHistoryRetention)
 	}
 	return nil
 }

@@ -170,6 +170,7 @@ func (s *S3) putBlocks(ctx context.Context, key string, f *os.File, opt BlockOpt
 		return stats, err
 	}
 	stats.Sent += int64(len(b))
+	stats.List = blockHash(b)
 	stats.ZeroBlocks = stats.Blocks - len(entries)
 	return stats, nil
 }

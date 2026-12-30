@@ -57,6 +57,21 @@ type memData struct {
 	DeliverySeq  int64                     `json:"webhook_delivery_seq,omitempty"`
 	Calls        map[string]IdempotentCall `json:"idempotent_calls,omitempty"`
 	Snapshots    []Snapshot                `json:"snapshots,omitempty"`
+	AdminTokens  []AdminToken              `json:"admin_tokens,omitempty"`
+	Owners       map[string]Owner          `json:"owners,omitempty"`
+	UsageHours   []usageRow                `json:"usage_hours,omitempty"`
+	// UsageKeptFrom is the setting usageKeptFrom of the SQL stores.
+	UsageKeptFrom int64 `json:"usage_kept_from,omitempty"`
+	// Events and the row of event_stream: events.go.
+	Events       []Event `json:"events,omitempty"`
+	EventLast    int64   `json:"event_last,omitempty"`
+	EventsPruned int64   `json:"events_pruned,omitempty"`
+	// Queue: queue.go.
+	Queue map[string]QueuedSandbox `json:"queue,omitempty"`
+	// SecretUses, by sandbox: secret_uses.go.
+	SecretUses map[string][]SecretUse `json:"secret_uses,omitempty"`
+	// AgentDefaults: agent_accounts.go.
+	AgentDefaults map[string]string `json:"agent_defaults,omitempty"`
 	// AccessRequests: access_requests.go.
 	AccessRequests []AccessRequest `json:"access_requests,omitempty"`
 }
@@ -152,6 +167,7 @@ func (m *Memory) LookupAPIKey(ctx context.Context, hash string) (APIKey, error) 
 	if !ok || k.RevokedAt != nil {
 		return APIKey{}, ErrNotFound
 	}
+	k.Owner = m.owner(k.OwnerID)
 	return k, nil
 }
 
@@ -216,9 +232,11 @@ func (m *Memory) SetAPIKeyPolicy(ctx context.Context, id, policy string) error {
 func (m *Memory) UpsertNode(ctx context.Context, n Node) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if old, ok := m.data.Nodes[n.ID]; ok && n.CreatedAt.IsZero() {
+	old := m.data.Nodes[n.ID]
+	if n.CreatedAt.IsZero() {
 		n.CreatedAt = old.CreatedAt
 	}
+	n.Cordoned = old.Cordoned
 	if n.CreatedAt.IsZero() {
 		n.CreatedAt = time.Now().UTC()
 	}
@@ -315,6 +333,7 @@ func (m *Memory) CreateSandbox(ctx context.Context, s Sandbox) error {
 	}
 	s.UpdatedAt = now
 	s.Metadata = maps.Clone(s.Metadata)
+	m.setUses(&s, s.Uses)
 	m.data.Sandboxes[s.ID] = s
 	return m.persist()
 }
@@ -327,26 +346,56 @@ func (m *Memory) GetSandbox(ctx context.Context, id string) (Sandbox, error) {
 		return Sandbox{}, ErrNotFound
 	}
 	s.Metadata = maps.Clone(s.Metadata)
-	return s, nil
+	return m.withOwner(s), nil
 }
 
-func (m *Memory) UpdateSandbox(ctx context.Context, s Sandbox) error {
+func (m *Memory) UpdateSandbox(ctx context.Context, s Sandbox, evs ...Event) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.updateSandbox(s, evs...)
+}
+
+func (m *Memory) updateSandbox(s Sandbox, evs ...Event) error {
 	old, ok := m.data.Sandboxes[s.ID]
 	if !ok || old.DeletedAt != nil {
 		return ErrNotFound
 	}
 	s.CreatedAt = old.CreatedAt
 	s.APIKeyID, s.EgressPolicy, s.StateReason, s.AgentAuth = old.APIKeyID, old.EgressPolicy, old.StateReason, old.AgentAuth
-	s.IdlePauseSec, s.IdleDeleteSec, s.DesktopLinkGen = old.IdlePauseSec, old.IdleDeleteSec, old.DesktopLinkGen
+	s.IdlePauseSec, s.IdleDeleteSec, s.DesktopLinkGen, s.ExpiresAt = old.IdlePauseSec, old.IdleDeleteSec, old.DesktopLinkGen, old.ExpiresAt
+	s.VCPUs, s.MemoryMiB, s.DiskMiB, s.StoredBytes, s.FromSnapshot = old.VCPUs, old.MemoryMiB, old.DiskMiB, old.StoredBytes, old.FromSnapshot
+	s.Suspended, s.ToldState, s.ToldAt, s.Name = old.Suspended, old.ToldState, old.ToldAt, old.Name
+	s.Uses, s.SecretState = nil, old.SecretState
+	s.Run, s.EndReason = old.Run, old.EndReason
+	if s.NodeID != old.NodeID {
+		s.Suspended = ""
+	}
 	s.UpdatedAt = time.Now().UTC()
 	s.Metadata = maps.Clone(s.Metadata)
 	m.data.Sandboxes[s.ID] = s
+	m.addEvents(evs...)
 	return m.persist()
 }
 
-func (m *Memory) SetSandboxEgress(ctx context.Context, id, policy string) error {
+func (m *Memory) ChangeSandbox(ctx context.Context, id string, c SandboxChange) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.data.Sandboxes[id]
+	if !ok || s.DeletedAt != nil || s.State == "error" || c.Expires && s.ExpiresAt != nil && !s.ExpiresAt.After(time.Now()) {
+		return ErrNotFound
+	}
+	if c.Name != nil {
+		s.Name = *c.Name
+	}
+	if c.Expires {
+		s.ExpiresAt, s.EndReason = c.ExpiresAt, ""
+	}
+	s.UpdatedAt = time.Now().UTC()
+	m.data.Sandboxes[id] = s
+	return m.persist()
+}
+
+func (m *Memory) SetSandboxEgress(ctx context.Context, id, policy string, uses ...SecretUse) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s, ok := m.data.Sandboxes[id]
@@ -354,6 +403,7 @@ func (m *Memory) SetSandboxEgress(ctx context.Context, id, policy string) error 
 		return ErrNotFound
 	}
 	s.EgressPolicy = policy
+	m.setUses(&s, uses)
 	s.UpdatedAt = time.Now().UTC()
 	m.data.Sandboxes[id] = s
 	return m.persist()
@@ -431,14 +481,14 @@ func (m *Memory) sandboxes(want func(Sandbox) bool) []Sandbox {
 	for _, s := range m.data.Sandboxes {
 		if s.DeletedAt == nil && want(s) {
 			s.Metadata = maps.Clone(s.Metadata)
-			out = append(out, s)
+			out = append(out, m.withOwner(s))
 		}
 	}
 	return out
 }
 
 // DeleteSandbox soft-deletes (the row stays for usage history).
-func (m *Memory) DeleteSandbox(ctx context.Context, id string) error {
+func (m *Memory) DeleteSandbox(ctx context.Context, id string, evs ...Event) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s, ok := m.data.Sandboxes[id]
@@ -452,10 +502,12 @@ func (m *Memory) DeleteSandbox(ctx context.Context, id string) error {
 	m.data.Sandboxes[id] = s
 	maps.DeleteFunc(m.data.APIKeys, func(_ string, k APIKey) bool { return id != "" && k.SandboxID == id })
 	m.dropAccessRequests(id)
+	delete(m.data.Queue, id)
+	m.addEvents(evs...)
 	return m.persist()
 }
 
-func (m *Memory) MarkSandboxLost(ctx context.Context, id, reason string) (bool, error) {
+func (m *Memory) MarkSandboxLost(ctx context.Context, id, reason string, evs ...Event) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s, ok := m.data.Sandboxes[id]
@@ -470,6 +522,7 @@ func (m *Memory) MarkSandboxLost(ctx context.Context, id, reason string) (bool, 
 	s.State, s.StateReason = "lost", reason
 	s.UpdatedAt = time.Now().UTC()
 	m.data.Sandboxes[id] = s
+	m.addEvents(evs...)
 	return true, m.persist()
 }
 

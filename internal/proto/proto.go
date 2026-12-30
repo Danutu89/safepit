@@ -62,7 +62,32 @@ const (
 const (
 	PausedByIdle = "idle"
 	PausedByUser = "user"
+	// PausedBySuspension: nothing wakes it while its owner is suspended.
+	PausedBySuspension = "suspended"
+	// PausedByExit: its command ended (SandboxRun). A call wakes it, as after
+	// PausedByIdle.
+	PausedByExit = "exited"
 )
+
+// What a node can do that older ones can't (HeartbeatRequest.Features).
+const (
+	// NodeFeatureSuspend: PUT and DELETE /internal/v1/sandboxes/{id}/suspension.
+	NodeFeatureSuspend = "suspend"
+	// NodeFeatureUsage: HeartbeatRequest.Usage.
+	NodeFeatureUsage = "usage"
+	// NodeFeatureStates: HeartbeatRequest.States, HeldSandboxes.States, and
+	// HeaderActor, which an older node would pass on to the sandbox.
+	NodeFeatureStates = "states"
+	// NodeFeatureAttribution: HeaderBy, likewise.
+	NodeFeatureAttribution = "attribution"
+	// NodeFeatureAgentAccounts: Credential.Files, Allow and Gone.
+	NodeFeatureAgentAccounts = "agent_accounts"
+	// NodeFeatureRun: NodeCreateRequest.Run.
+	NodeFeatureRun = "run"
+)
+
+// NodeFeatures are those of this version.
+var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun}
 
 // ---- Public API ----
 
@@ -85,11 +110,29 @@ type CreateSandboxRequest struct {
 	// Snapshot is the id or the name of a snapshot to start from, in the place
 	// of a template.
 	Snapshot string `json:"snapshot,omitempty"`
+	Name     string `json:"name,omitempty" doc:"For people: 1 to 100 characters on one line. It need not be unique"`
+	// Run is started with the sandbox, as one operation.
+	Run *RunRequest `json:"run,omitempty" doc:"Start this command with the sandbox, as one operation"`
+	// QueueSec is how long it may wait for a free place.
+	QueueSec int `json:"queue_sec,omitempty"`
+}
+
+// The bounds of CreateSandboxRequest.QueueSec.
+const (
+	MinQueueSec = 60
+	MaxQueueSec = 86400
+)
+
+// SandboxQueue is the place of a sandbox that waits to be started.
+type SandboxQueue struct {
+	Position  int       `json:"position" doc:"1 for the next one of the owner. One that only its key holds back lets others pass"`
+	ExpiresAt time.Time `json:"expires_at" doc:"It is deleted then, if it still waits"`
 }
 
 // Sandbox is what the public API returns for a sandbox.
 type Sandbox struct {
 	ID          string `json:"id"`
+	Name        string `json:"name,omitempty"`
 	Template    string `json:"template"`
 	NodeID      string `json:"node_id"`
 	Runtime     string `json:"runtime"`
@@ -104,13 +147,27 @@ type Sandbox struct {
 	PreviewAuth string            `json:"preview_auth,omitempty"`
 	Metadata    map[string]string `json:"metadata,omitempty"`
 	AgentAuth   []string          `json:"agent_auth,omitempty"`
+	// AgentAccounts are the accounts for coding agents that it uses.
+	AgentAccounts []SandboxAccount `json:"agent_accounts,omitempty"`
+	// Run is the command that it was made to run.
+	Run *SandboxRun `json:"run,omitempty" doc:"The command that it was made to run"`
+	// Queue is there in the state "queued".
+	Queue *SandboxQueue `json:"queue,omitempty" doc:"Its place, while its state is queued"`
 	// Rebuild is the last rebuild, as long as the node remembers it. Only
 	// GET /v1/sandboxes/{id} and the call that starts one tell it.
 	Rebuild *Rebuild `json:"rebuild,omitempty"`
 	// Size is what it has, NextSize what it gets when it next starts from its
-	// disk. Told like Rebuild, by a node whose runtime can resize.
+	// disk. A node whose runtime can resize tells both, like Rebuild; without it
+	// Size is what the gateway last knew, nil for a sandbox from before that.
 	Size     *Size `json:"size,omitempty"`
 	NextSize *Size `json:"next_size,omitempty"`
+	// What it was made with, for keys without a policy: the key (that of the fork,
+	// for one), the sandbox it is a fork of, the snapshot it started from. The
+	// last two may be gone.
+	KeyID    string        `json:"key_id,omitempty" doc:"The API key that made it, for the admin token and keys without a policy. Not there: the admin token did"`
+	ParentID string        `json:"parent_id,omitempty" doc:"The sandbox that it is a fork of. Not for keys with a policy"`
+	Snapshot string        `json:"snapshot,omitempty" doc:"Id of the snapshot that it started from. Not for keys with a policy"`
+	Usage    *SandboxUsage `json:"usage,omitempty" doc:"Only in GET /v1/sandboxes/{id}. Not there: its node is too old to count"`
 	IdleLimits
 }
 
@@ -241,12 +298,42 @@ type Credential struct {
 	// AllowHTTP lets the header travel in clear text. Without it a plain
 	// http:// request to the domain is refused.
 	AllowHTTP bool `json:"allow_http,omitempty"`
-	// Secret, only in a request, names a secret of the server to take the
-	// domain, the header and the value from, which stay empty here.
+	// Secret names a secret of the server. In a request the domain, the header
+	// and the value are taken from it and stay empty here; on the record of a
+	// sandbox it says where they are from. A node doesn't get it.
 	Secret string `json:"secret,omitempty"`
 	// Env, never in a request, is what the sandbox gets instead of the value: a
 	// placeholder in each variable of the secret.
 	Env map[string]string `json:"env,omitempty"`
+	// OnlySent, never in a request, sets the header only in requests that came
+	// with it. The authentication of others is removed all the same. A node
+	// older than this field sets it always.
+	OnlySent bool `json:"only_sent,omitempty"`
+	// Gone, never in a request, is for a secret that was deleted: requests to the
+	// domain are refused. A node older than this field sends Value, which then
+	// says nothing.
+	Gone bool `json:"gone,omitempty"`
+	// Allow, never in a request, lets the sandbox reach Domain though
+	// AllowDomains doesn't have it.
+	Allow bool `json:"allow,omitempty"`
+	// Files, never in a request, are Env for programs that look for their login
+	// in a file. They hold a placeholder, not the value.
+	Files []PlaceholderFile `json:"files,omitempty"`
+}
+
+// PlaceholderFile is a file in the home directories of a sandbox, which only
+// their user can read.
+type PlaceholderFile struct {
+	Path string `json:"path"` // under the home directory
+	Data string `json:"data"`
+	// Merge: Data is a JSON object, whose keys are set in the one that the file
+	// has. Without it, or when the file has none, the file becomes Data.
+	Merge bool `json:"merge,omitempty"`
+}
+
+// PlaceholdersRequest is the body of the guest's PUT /v1/placeholders.
+type PlaceholdersRequest struct {
+	Files []PlaceholderFile `json:"files"`
 }
 
 // EgressInfo is a sandbox's egress policy as the API shows it: a credential is
@@ -302,6 +389,9 @@ type KeyPolicy struct {
 	// Secrets names the secrets of the key's owner that its sandboxes may use.
 	// One made without an egress policy uses them all.
 	Secrets []string `json:"secrets,omitempty"`
+	// AgentAccounts are the accounts for coding agents, as agent=name, that
+	// agent_auth may name.
+	AgentAccounts []string `json:"agent_accounts,omitempty"`
 	// MaxConcurrent caps the live sandboxes of the key, paused and hibernated
 	// ones included (0 = no limit).
 	MaxConcurrent int `json:"max_concurrent,omitempty"`
@@ -394,13 +484,14 @@ type FileEntry struct {
 
 // Process is a background process tracked by the guest-agent.
 type Process struct {
-	PID       int       `json:"pid"`
-	Cmd       []string  `json:"cmd"`
-	StartedAt time.Time `json:"started_at"`
-	Running   bool      `json:"running"`
-	ExitCode  int       `json:"exit_code"`
-	OOMKilled bool      `json:"oom_killed,omitempty"` // as in ExecResult
-	TimedOut  bool      `json:"timed_out,omitempty"`  // killed after the timeout_ms of its exec
+	PID       int        `json:"pid"`
+	Cmd       []string   `json:"cmd"`
+	StartedAt time.Time  `json:"started_at"`
+	Running   bool       `json:"running"`
+	EndedAt   *time.Time `json:"ended_at,omitempty"`
+	ExitCode  int        `json:"exit_code"`
+	OOMKilled bool       `json:"oom_killed,omitempty"` // as in ExecResult
+	TimedOut  bool       `json:"timed_out,omitempty"`  // killed after the timeout_ms of its exec
 }
 
 // GuestStatus drives auto-pause: a sandbox is idle only when nothing is in
@@ -475,6 +566,7 @@ type NodeCreateRequest struct {
 	DiskMiB   int               `json:"disk_mib,omitempty"`
 	Egress    *EgressPolicy     `json:"egress,omitempty"`
 	Auth      []AuthBundle      `json:"auth,omitempty"`
+	Run       *RunRequest       `json:"run,omitempty"`
 	IdleLimits
 }
 
@@ -583,10 +675,11 @@ type NodeSandbox struct {
 	EgressBytesOut int64     `json:"egress_bytes_out,omitempty"` // guest -> upstream
 	// AgentAuth are the agents of NodeCreateRequest.Auth. A node that is too
 	// old to know them says nothing.
-	AgentAuth []string `json:"agent_auth,omitempty"`
-	Rebuild   *Rebuild `json:"rebuild,omitempty"`
-	Size      *Size    `json:"size,omitempty"`
-	NextSize  *Size    `json:"next_size,omitempty"`
+	AgentAuth []string    `json:"agent_auth,omitempty"`
+	Rebuild   *Rebuild    `json:"rebuild,omitempty"`
+	Size      *Size       `json:"size,omitempty"`
+	NextSize  *Size       `json:"next_size,omitempty"`
+	Run       *SandboxRun `json:"run,omitempty"`
 }
 
 // RegisterNodeRequest is sent by `sp join` (outbound) to the gateway.
@@ -601,6 +694,8 @@ type RegisterNodeRequest struct {
 	// SandboxIDs lists every sandbox the node holds, in any state. An empty
 	// list means none; nil means the node is too old to say.
 	SandboxIDs *[]string `json:"sandbox_ids,omitempty"`
+	// Features is what the node can do, one of NodeFeature* each.
+	Features []string `json:"features,omitempty"`
 }
 
 // RegisterNodeResponse carries the token the gateway will present to the node.
@@ -615,8 +710,35 @@ type HeartbeatRequest struct {
 	Sandboxes       int    `json:"sandboxes"`
 	CPUTemplate     string `json:"cpu_template,omitempty"`
 	SnapshotsShared bool   `json:"snapshots_shared,omitempty"`
-	// SandboxIDs is the same list as in RegisterNodeRequest.
+	// SandboxIDs and Features are the same as in RegisterNodeRequest.
 	SandboxIDs *[]string `json:"sandbox_ids,omitempty"`
+	Features   []string  `json:"features,omitempty"`
+	// Stored is how many bytes each hibernated sandbox takes in the snapshot
+	// store. Nil means that the node is too old to say.
+	Stored map[string]int64 `json:"stored"`
+	// Usage is what changed since the gateway last answered with UsageTaken.
+	Usage *NodeUsage `json:"usage,omitempty"`
+	// States are those of its sandboxes. It leaves out those that are changing
+	// now, and all of them while the gateway doesn't have all of its events.
+	States map[string]string `json:"states,omitempty"`
+}
+
+// NodeUsage is how much the sandboxes of a node used.
+type NodeUsage struct {
+	// Source names the count: another one of the same node begins at zero.
+	Source string       `json:"source"`
+	Totals []UsageTotal `json:"totals"`
+}
+
+// UsageTotal is how much a sandbox used within an hour in one size, so far.
+type UsageTotal struct {
+	SandboxID      string    `json:"sandbox_id"`
+	Hour           time.Time `json:"hour"` // its beginning
+	VCPUs          int       `json:"vcpus"`
+	MemoryMiB      int       `json:"memory_mib"`
+	ActiveMs       int64     `json:"active_ms"`
+	EgressBytesIn  int64     `json:"egress_bytes_in"`
+	EgressBytesOut int64     `json:"egress_bytes_out"`
 }
 
 // HeldSandboxes is the node's answer to GET /internal/v1/held.
@@ -625,12 +747,17 @@ type HeldSandboxes struct {
 	// Ended are sandboxes the node no longer holds because they ended by
 	// themselves, with the reason. An older node leaves it out.
 	Ended map[string]string `json:"ended,omitempty"`
+	// States: see HeartbeatRequest.
+	States map[string]string `json:"states,omitempty"`
 }
 
 // HeartbeatResponse is returned (200) when the heartbeat carries a new node
-// token during rotation; a plain heartbeat answers 204 with no body.
+// token during rotation or took the usage; a plain heartbeat answers 204 with no
+// body.
 type HeartbeatResponse struct {
 	NodeToken string `json:"node_token,omitempty"`
+	// UsageTaken: all of HeartbeatRequest.Usage is in the store.
+	UsageTaken bool `json:"usage_taken,omitempty"`
 }
 
 // Error is the JSON error body of nodes and guest-agents. The gateway adds to it,

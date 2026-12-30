@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/md5"
 	"encoding/base64"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -20,7 +21,8 @@ import (
 // AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY. Each works under a prefix of
 // its own and removes it.
 
-func endpointStore(t *testing.T) (newStore func() *S3) {
+// packSize is S3Config.PackSize.
+func endpointStore(t *testing.T, packSize int64) (newStore func() *S3) {
 	t.Helper()
 	ep := os.Getenv("SBX_TEST_S3_ENDPOINT")
 	if ep == "" {
@@ -33,11 +35,12 @@ func endpointStore(t *testing.T) (newStore func() *S3) {
 		BlockSize: testBlock,
 		Parallel:  4,
 		PartSize:  5 << 20, // the smallest part S3 takes
+		PackSize:  packSize,
 	}
 	first := NewS3(cfg)
 	ensureBucket(t, first)
 	t.Cleanup(func() {
-		for _, p := range []string{"sandboxes/", "bases/", "old/"} {
+		for _, p := range []string{"sandboxes/", "bases/", "old/", "templates/"} {
 			deletePrefix(t, first, p)
 		}
 	})
@@ -64,7 +67,7 @@ func ensureBucket(t *testing.T, s *S3) {
 // blobs, one of them multipart, a manifest without a format) is read and
 // restored by this code.
 func TestEndpointOldFormat(t *testing.T) {
-	newStore := endpointStore(t)
+	newStore := endpointStore(t, 0)
 	ctx := context.Background()
 	s := newStore()
 	dir := t.TempDir()
@@ -110,11 +113,76 @@ func TestEndpointOldFormat(t *testing.T) {
 	}
 }
 
+// TestEndpointPacks: snapshots in packs, as they are by default, come back the
+// same whole and through ranges, a second one sends little, and a pack that is
+// cut or gone is an error.
+func TestEndpointPacks(t *testing.T) {
+	newStore := endpointStore(t, minPackSize)
+	ctx := context.Background()
+	s := newStore()
+	mem := packMem(t, 1, 16<<20, 4)
+	prefix := "sandboxes/sb/hibernate/"
+	snap := func() (*Manifest, BlockStats) {
+		m := newManifest()
+		st := putFile(t, s, m, prefix, "mem", mem, BlockOptions{})
+		if err := PutManifest(ctx, s, prefix, m); err != nil {
+			t.Fatal(err)
+		}
+		return m, st
+	}
+	_, first := snap()
+	writeBlock(t, mem, 3, 99)
+	m, second := snap()
+	if first.SentBlocks < 200 || second.SentBlocks != 1 {
+		t.Fatalf("sent %d blocks, then %d; want all and one", first.SentBlocks, second.SentBlocks)
+	}
+	if n := len(listKeys(t, s, "sandboxes/sb/blocks/")); n != 0 {
+		t.Errorf("%d blocks outside the packs", n)
+	}
+
+	key := m.Part("mem")
+	p, err := newStore().LocalPath(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameBytes(t, p, mem)
+	want, err := os.ReadFile(mem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := readAllGet(t, newStore(), key); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("Get differs: %v", err)
+	}
+
+	victim := listKeys(t, s, "sandboxes/sb/packs/")[0]
+	rc, err := s.Get(ctx, victim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := io.ReadAll(rc)
+	rc.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(ctx, victim, bytes.NewReader(b[:len(b)/2])); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newStore().LocalPath(key); err == nil {
+		t.Error("a cut pack was read")
+	}
+	if err := s.Delete(ctx, victim); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newStore().LocalPath(key); err == nil {
+		t.Error("a missing pack was not noticed")
+	}
+}
+
 // TestEndpointBlocks: block lists round trip with the image, the second
 // snapshot sends the change, the sweep keeps every block a list names, and a
 // missing or cut block is an error.
 func TestEndpointBlocks(t *testing.T) {
-	newStore := endpointStore(t)
+	newStore := endpointStore(t, -1) // a block is an object
 	ctx := context.Background()
 	s := newStore()
 	dir := t.TempDir()
@@ -217,7 +285,7 @@ func TestEndpointBlocks(t *testing.T) {
 // TestEndpointPruneBases: what a prune needs of the endpoint, its dates and
 // that a read sees the writes before it.
 func TestEndpointPruneBases(t *testing.T) {
-	newStore := endpointStore(t)
+	newStore := endpointStore(t, 0)
 	ctx := context.Background()
 	s := newStore()
 	dir := t.TempDir()
@@ -250,10 +318,55 @@ func TestEndpointPruneBases(t *testing.T) {
 	}
 }
 
+// TestEndpointTemplates: a template snapshot is published, taken by a node that
+// has nothing of it, and pruned by the dates of the endpoint.
+func TestEndpointTemplates(t *testing.T) {
+	newStore := endpointStore(t, 0)
+	x := newTemplateFixture(t)
+	s := newStore()
+	if err := x.take(t, s); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("an empty bucket: %v", err)
+	}
+	for i, want := range []bool{true, false} {
+		if ok, err := x.publish(t, newStore(), 1, madeOf); ok != want || err != nil {
+			t.Fatalf("publish %d: %t, %v", i, ok, err)
+		}
+	}
+	if err := x.take(t, newStore()); err != nil {
+		t.Fatal(err)
+	}
+	_, trusted := testKey(1)
+	tpl, err := s.FindTemplate(t.Context(), trusted, madeOf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tpl.MarkUsed(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		opt  PruneOptions
+		want string
+	}{
+		{PruneOptions{OlderThan: minBaseAge, Delete: true}, BaseRecent},
+		{PruneOptions{}, BaseUnused},
+		{PruneOptions{Delete: true}, BaseDeleted},
+	} {
+		// By the clock of the endpoint, which counts in seconds.
+		time.Sleep(1100 * time.Millisecond)
+		r, err := newStore().pruneTemplates(t.Context(), c.opt)
+		if err != nil || len(r) != 1 || r[0].State != c.want {
+			t.Fatalf("%+v: %+v, %v, want %s", c.opt, r, err, c.want)
+		}
+	}
+	if left := listKeys(t, s, "templates/"); len(left) != 0 {
+		t.Fatalf("left %v", left)
+	}
+}
+
 // TestEndpointContentMD5: the endpoint takes the Content-MD5 of block
 // uploads, and refuses a body that does not match it.
 func TestEndpointContentMD5(t *testing.T) {
-	s := endpointStore(t)()
+	s := endpointStore(t, 0)()
 	ctx := context.Background()
 	p := blockData(7, testBlock)
 	z, n, err := s.putBlock(ctx, "sandboxes/md5/", blockHash(p), p)

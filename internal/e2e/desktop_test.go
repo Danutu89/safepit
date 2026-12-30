@@ -284,7 +284,13 @@ func (v *vnc) wantGone() {
 // connected through the other.
 func TestDesktopLinksHA(t *testing.T) {
 	display := startDesktop(t)
-	env := startHA(t, haOpts{})
+	for name, opts := range map[string]haOpts{"one host": {}, "network": {network: true}} {
+		t.Run(name, func(t *testing.T) { testDesktopLinksHA(t, display, opts) })
+	}
+}
+
+func testDesktopLinksHA(t *testing.T, display int, opts haOpts) {
+	env := startHA(t, opts)
 	id := createDesktop(t, env.apiA, display)
 	link := env.apiA.desktopLink(id, true)
 	viaA, viaB := env.apiA.openVNC(link), env.apiB.openVNC(link)

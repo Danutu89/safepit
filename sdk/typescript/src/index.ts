@@ -13,7 +13,7 @@ export {
   TimeoutError,
   WebhookVerificationError,
 } from "./errors.js";
-export type { ApiErrorDetails } from "./errors.js";
+export type { ApiErrorDetails, ErrorLimit } from "./errors.js";
 export { AccessRequests } from "./access.js";
 export { SandboxTools } from "./tools.js";
 export type {
@@ -36,6 +36,7 @@ export type {
   BlockedHost,
   BlockedHostsOptions,
   ClientOptions,
+  ClientInfo,
   CreateSandboxOptions,
   CreateWebhookOptions,
   Credential,
@@ -54,6 +55,7 @@ export type {
   ExecInput,
   ExecOptions,
   ExecOutput,
+  ExecBy,
   ExecRecord,
   ExecResult,
   ExecStreamOptions,
@@ -73,18 +75,27 @@ export type {
   McpToken,
   MouseButton,
   MutationOptions,
+  OwnerInfo,
+  OwnerLimits,
   Point,
   ProcessInfo,
   RebuildInfo,
   RequestOptions,
   ResizeOptions,
+  RunCommand,
   SandboxData,
+  SandboxQueue,
+  SandboxRun,
   SandboxSize,
+  AgentAccount,
+  SandboxAccount,
+  SandboxUsage,
   SaveSnapshotOptions,
   SecretCredential,
   SecretInfo,
   Snapshot,
   TemplateInfo,
+  UpdateSandboxOptions,
   UpdateWebhookOptions,
   VerifyWebhookOptions,
   Webhook,

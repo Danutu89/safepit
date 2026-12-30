@@ -339,7 +339,7 @@ type forkStore struct {
 	running map[string]int
 }
 
-func (f *forkStore) UpdateSandbox(ctx context.Context, sb store.Sandbox) error {
+func (f *forkStore) UpdateSandbox(ctx context.Context, sb store.Sandbox, evs ...store.Event) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if sb.State == proto.StateRunning {
@@ -350,7 +350,7 @@ func (f *forkStore) UpdateSandbox(ctx context.Context, sb store.Sandbox) error {
 			return errors.New("the disk of the database is full")
 		}
 	}
-	return f.Memory.UpdateSandbox(ctx, sb)
+	return f.Memory.UpdateSandbox(ctx, sb, evs...)
 }
 
 // All of them or none, whatever it is that fails.

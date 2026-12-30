@@ -18,6 +18,12 @@ func (s *Server) actsFor(ctx context.Context, k store.APIKey) (store.APIKey, err
 	if k.SandboxID == "" {
 		return k, nil
 	}
+	if isAdminID(k.ParentID) {
+		if err := s.linkWorks(ctx, k.ParentID); err != nil {
+			return store.APIKey{}, err
+		}
+		return store.APIKey{OwnerID: k.OwnerID, Hash: k.Hash}, nil
+	}
 	parent, err := s.cfg.Store.GetAPIKey(ctx, k.ParentID)
 	if err == nil && (parent.RevokedAt != nil || parent.SandboxID != "" || parent.OwnerID != k.OwnerID) {
 		err = store.ErrNotFound
@@ -26,6 +32,26 @@ func (s *Server) actsFor(ctx context.Context, k store.APIKey) (store.APIKey, err
 		return store.APIKey{}, err
 	}
 	return parent, nil
+}
+
+// linkWorks returns ErrNotFound when the key or the token of the admin API that
+// a link was made with (caller.linkID) no longer opens anything.
+func (s *Server) linkWorks(ctx context.Context, id string) error {
+	if isAdminID(id) {
+		t, err := s.cfg.Store.GetAdminToken(ctx, id)
+		if err == nil && t.RevokedAt != nil {
+			err = store.ErrNotFound
+		}
+		return err
+	}
+	k, err := s.cfg.Store.GetAPIKey(ctx, id)
+	if err == nil && k.RevokedAt != nil {
+		err = store.ErrNotFound
+	}
+	if err == nil {
+		_, err = s.actsFor(ctx, k)
+	}
+	return err
 }
 
 func (s *Server) handleMCPToken(w http.ResponseWriter, r *http.Request) {
@@ -46,7 +72,7 @@ func (s *Server) handleMCPToken(w http.ResponseWriter, r *http.Request) {
 		Hash:      store.HashKey(token),
 		Prefix:    token[:12],
 		SandboxID: sb.ID,
-		ParentID:  c.keyID,
+		ParentID:  c.linkID(),
 	}
 	if err := s.cfg.Store.CreateAPIKey(r.Context(), k); err != nil {
 		s.writeErr(w, r, s.storeErr(err))

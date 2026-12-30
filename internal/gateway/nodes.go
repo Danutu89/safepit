@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -45,15 +47,18 @@ type nodeConn struct {
 	token   string
 	// promoteMu is held from the write that makes the pending token the current
 	// one in the node's row until token has it too: see promoteNode.
-	promoteMu sync.Mutex
-	base      string // "http://10.0.0.5:7070" (direct) or "http://tunnel" (tunnel)
-	client    *http.Client
-	pool      chan net.Conn // tunnel mode only
-	parkMu    sync.Mutex    // orders park against close
-	closed    bool
-	done      chan struct{} // closed by close; tunnel mode only
-	waiting   atomic.Int32  // requests in take
-	log       *slog.Logger  // where failures to reach the node are told in full; nil = default
+	promoteMu  sync.Mutex
+	base       string // "http://10.0.0.5:7070" (direct) or "http://tunnel" (tunnel)
+	client     *http.Client
+	pool       chan net.Conn // tunnel mode only
+	parkMu     sync.Mutex    // orders park against close
+	closed     bool
+	done       chan struct{} // closed by close; tunnel mode only
+	waiting    atomic.Int32  // requests in take
+	peer       *relayPeer    // the replica it goes through, if on the network
+	keepsActor atomic.Bool   // see proto.NodeFeatureStates
+	keepsBy    atomic.Bool   // see proto.NodeFeatureAttribution
+	log        *slog.Logger  // where failures to reach the node are told in full; nil = default
 }
 
 func (nc *nodeConn) getToken() string {
@@ -308,6 +313,32 @@ func (nc *nodeConn) close() {
 	}
 }
 
+// learn notes what the node can do that older ones can't: these headers would
+// go on to the sandbox.
+func (nc *nodeConn) learn(features []string) {
+	nc.keepsActor.Store(slices.Contains(features, proto.NodeFeatureStates))
+	nc.keepsBy.Store(slices.Contains(features, proto.NodeFeatureAttribution))
+}
+
+// headers are those of a request to the node on behalf of who is behind ctx.
+func (nc *nodeConn) headers(ctx context.Context) http.Header {
+	h := http.Header{proto.HeaderNodeToken: {nc.getToken()}}
+	if a := actorIn(ctx); a != "" && nc.keepsActor.Load() {
+		h.Set(proto.HeaderActor, a)
+	}
+	if by := byIn(ctx); by != (proto.ExecBy{}) && nc.keepsBy.Load() {
+		h.Set(proto.HeaderBy, by.Header())
+	}
+	return h
+}
+
+// sign puts headers on req, whatever its client had there.
+func (nc *nodeConn) sign(req *http.Request) {
+	req.Header.Del(proto.HeaderActor)
+	req.Header.Del(proto.HeaderBy)
+	maps.Copy(req.Header, nc.headers(req.Context()))
+}
+
 // do calls the node's internal API.
 func (nc *nodeConn) do(ctx context.Context, method, path string, in, out any) error {
 	var body io.Reader
@@ -322,7 +353,7 @@ func (nc *nodeConn) do(ctx context.Context, method, path string, in, out any) er
 	if err != nil {
 		return nc.unreachable(err)
 	}
-	req.Header.Set(proto.HeaderNodeToken, nc.getToken())
+	nc.sign(req)
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -498,6 +529,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		Version:         req.Version,
 		CPUTemplate:     req.CPUTemplate,
 		SnapshotsShared: req.SnapshotsShared,
+		Features:        storedFeatures(req.Features),
 		LastHeartbeat:   now,
 		TokenIssuedAt:   now,
 	}
@@ -529,8 +561,10 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.forgetPendingPlain(req.ID)
-	s.nodes.put(s.newNodeConn(req.ID, tok, req.URL))
-	s.nodeReported(req.ID, req.SandboxIDs)
+	nc := s.newNodeConn(req.ID, tok, req.URL)
+	nc.learn(req.Features)
+	s.nodes.put(nc)
+	s.nodeReported(req.ID, req.SandboxIDs, slices.Contains(req.Features, proto.NodeFeatureStates), nil)
 	s.log.Info("node registered", "node", req.ID, "runtime", req.Runtime, "mode", map[bool]string{true: "tunnel", false: "direct"}[req.URL == ""])
 	writeJSON(w, http.StatusOK, proto.RegisterNodeResponse{
 		NodeToken:           tok,
@@ -728,7 +762,7 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	var hb proto.HeartbeatRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&hb); err != nil {
-		hb.SandboxIDs = nil // maybe cut short: it proves nothing
+		hb.SandboxIDs, hb.Usage, hb.States = nil, nil, nil // maybe cut short: it proves nothing
 	}
 	if !storableText(hb.CPUTemplate) || !storableInt(hb.Sandboxes) {
 		s.writeErr(w, r, &apiError{code: http.StatusBadRequest, msg: "a field has a NUL or a number over 32 bits"})
@@ -740,10 +774,11 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		case err != nil:
 			s.writeErr(w, r, err)
 			return
-		case wrote && newToken != "":
-			writeJSON(w, http.StatusOK, proto.HeartbeatResponse{NodeToken: newToken})
-			return
 		case wrote:
+			if ans := (proto.HeartbeatResponse{NodeToken: newToken, UsageTaken: s.takeUsage(r.Context(), n.ID, hb.Usage)}); ans != (proto.HeartbeatResponse{}) {
+				writeJSON(w, http.StatusOK, ans)
+				return
+			}
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -768,6 +803,7 @@ func (s *Server) recordHeartbeat(ctx context.Context, n store.Node, presented st
 	n.State = "ready"
 	n.CPUTemplate = hb.CPUTemplate
 	n.SnapshotsShared = hb.SnapshotsShared
+	n.Features = storedFeatures(hb.Features)
 
 	issuedPending := false
 	if n.PendingTokenHash != "" {
@@ -810,8 +846,47 @@ func (s *Server) recordHeartbeat(ctx context.Context, n store.Node, presented st
 		s.rememberPendingPlain(n.ID, newToken)
 		s.clearNodeTokenRotate(ctx, n.ID)
 	}
-	s.nodeReported(n.ID, hb.SandboxIDs)
+	tells := slices.Contains(hb.Features, proto.NodeFeatureStates)
+	if nc, ok := s.nodes.get(n.ID); ok {
+		nc.learn(hb.Features)
+	}
+	s.nodeReported(n.ID, hb.SandboxIDs, tells, hb.States)
+	s.noteStored(ctx, n.ID, hb.Stored)
 	return newToken, true, nil
+}
+
+// storedNote is what a node last said that its hibernated sandboxes take.
+type storedNote struct {
+	bytes map[string]int64
+	at    time.Time
+}
+
+// storedAgain is how old a note may be before the store is compared with it
+// again: with several replicas another one may have heard something else since.
+const storedAgain = time.Minute
+
+// noteStored records what the hibernated sandboxes of a node take, when that
+// changed.
+func (s *Server) noteStored(ctx context.Context, nodeID string, bytes map[string]int64) {
+	if bytes == nil {
+		return // an older node
+	}
+	now := time.Now()
+	s.storedMu.Lock()
+	last, ok := s.stored[nodeID]
+	s.storedMu.Unlock()
+	if ok && now.Sub(last.at) < storedAgain && maps.Equal(last.bytes, bytes) {
+		return
+	}
+	bytes = maps.Clone(bytes)
+	maps.DeleteFunc(bytes, func(_ string, n int64) bool { return n < 0 })
+	if err := s.cfg.Store.SetStoredBytes(ctx, nodeID, bytes); err != nil {
+		s.log.Warn("what the hibernated sandboxes of a node take is not recorded", "node", nodeID, "err", err)
+		return
+	}
+	s.storedMu.Lock()
+	defer s.storedMu.Unlock()
+	s.stored[nodeID] = storedNote{bytes: bytes, at: now}
 }
 
 func (s *Server) handleTunnel(w http.ResponseWriter, r *http.Request) {
@@ -863,7 +938,9 @@ func (s *Server) handleTunnel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// The node opens its tunnels at the same time: they must share a pool.
-		nc = s.nodes.getOrPut(s.newNodeConn(n.ID, tok, ""))
+		nc = s.newNodeConn(n.ID, tok, "")
+		nc.learn(nodeFeatures(n))
+		nc = s.nodes.getOrPut(nc)
 	}
 	if nc.pool == nil {
 		s.writeErr(w, r, &apiError{code: http.StatusConflict, msg: "node registered in direct mode"})

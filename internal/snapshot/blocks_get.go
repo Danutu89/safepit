@@ -18,23 +18,32 @@ import (
 
 // readIndex reads and checks the block list under key.
 func (s *S3) readIndex(ctx context.Context, key string) (*blockIndex, string, error) {
-	rc, version, err := s.get(ctx, key)
+	b, version, err := s.getSmall(ctx, key, maxBlockIndex)
 	if err != nil {
 		return nil, "", err
-	}
-	defer rc.Close()
-	b, err := io.ReadAll(io.LimitReader(rc, maxBlockIndex+1))
-	if err != nil {
-		return nil, "", fmt.Errorf("snapshot/s3: %s: %w", key, err)
-	}
-	if len(b) > maxBlockIndex {
-		return nil, "", fmt.Errorf("snapshot/s3: %s is too big", key)
 	}
 	idx, err := parseBlockIndex(b)
 	if err != nil {
 		return nil, "", fmt.Errorf("snapshot/s3: %s: %w", key, err)
 	}
 	return idx, version, nil
+}
+
+// getSmall reads an object of at most limit bytes into memory, and its ETag.
+func (s *S3) getSmall(ctx context.Context, key string, limit int64) ([]byte, string, error) {
+	rc, version, err := s.get(ctx, key)
+	if err != nil {
+		return nil, "", err
+	}
+	defer rc.Close()
+	b, err := io.ReadAll(io.LimitReader(rc, limit+1))
+	if err != nil {
+		return nil, "", fmt.Errorf("snapshot/s3: %s: %w", key, err)
+	}
+	if int64(len(b)) > limit {
+		return nil, "", fmt.Errorf("snapshot/s3: %s is too big", key)
+	}
+	return b, version, nil
 }
 
 // blockReader fetches the blocks of one list: those of the image from a local

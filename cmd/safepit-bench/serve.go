@@ -18,6 +18,7 @@ import (
 	goruntime "runtime"
 	rpprof "runtime/pprof"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -166,14 +167,21 @@ func cmdServe(args []string) error {
 	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
 	// /debug/pprof/profile lasts a time chosen beforehand; these two bracket a
 	// phase of unknown length.
-	var cpu bytes.Buffer
+	var cpuMu sync.Mutex
+	cpu := new(bytes.Buffer) // of the profile that runs, or of the last one
 	mux.HandleFunc("GET /cpu/start", func(w http.ResponseWriter, _ *http.Request) {
-		cpu.Reset()
-		if err := rpprof.StartCPUProfile(&cpu); err != nil {
+		cpuMu.Lock()
+		defer cpuMu.Unlock()
+		next := new(bytes.Buffer)
+		if err := rpprof.StartCPUProfile(next); err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
+			return
 		}
+		cpu = next
 	})
 	mux.HandleFunc("GET /cpu/stop", func(w http.ResponseWriter, _ *http.Request) {
+		cpuMu.Lock()
+		defer cpuMu.Unlock()
 		rpprof.StopCPUProfile()
 		w.Write(cpu.Bytes())
 	})

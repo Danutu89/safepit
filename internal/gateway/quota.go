@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"sync"
 
@@ -16,7 +15,7 @@ import (
 // quota at once instead of holding the caller for retries that cannot help.
 const quotaRetryAfter = 60
 
-func quotaError(msg string) error {
+func quotaError(msg string) *apiError {
 	return &apiError{code: http.StatusTooManyRequests, msg: msg, kind: proto.CodeQuotaExceeded, retryAfter: quotaRetryAfter}
 }
 
@@ -64,6 +63,15 @@ func (k *keyedMutex) lock(key string) func() {
 	}
 }
 
+// quotaOf is how many sandboxes c may have.
+func (s *Server) quotaOf(c caller) store.Quota {
+	q := store.Quota{Owner: s.cfg.MaxSandboxesPerOwner}
+	if c.policy != nil {
+		q.Key = c.policy.MaxConcurrent
+	}
+	return q
+}
+
 // createSandbox is createSandboxes for one.
 func (s *Server) createSandbox(ctx context.Context, c caller, sb store.Sandbox) error {
 	return s.createSandboxes(ctx, c, []store.Sandbox{sb})
@@ -74,10 +82,7 @@ func (s *Server) createSandbox(ctx context.Context, c caller, sb store.Sandbox) 
 // (CreateSandboxWithQuota); other stores fall back to the in-process per-owner
 // mutex.
 func (s *Server) createSandboxes(ctx context.Context, c caller, sbs []store.Sandbox) error {
-	q := store.Quota{Owner: s.cfg.MaxSandboxesPerOwner}
-	if c.policy != nil {
-		q.Key = c.policy.MaxConcurrent
-	}
+	q := s.quotaOf(c)
 	if qs, ok := s.cfg.Store.(store.SandboxQuotaStore); ok {
 		var err error
 		if len(sbs) == 1 {
@@ -85,14 +90,7 @@ func (s *Server) createSandboxes(ctx context.Context, c caller, sbs []store.Sand
 		} else {
 			err = qs.CreateSandboxesWithQuota(ctx, sbs, q)
 		}
-		if errors.Is(err, store.ErrQuotaExceeded) {
-			var qe *store.QuotaError
-			if errors.As(err, &qe) {
-				err = qe
-			}
-			return quotaError(err.Error())
-		}
-		return err
+		return ownerErr(err)
 	}
 	defer s.lockOwner(sbs[0].OwnerID)()
 	if err := s.checkQuota(ctx, sbs[0], len(sbs), q); err != nil {

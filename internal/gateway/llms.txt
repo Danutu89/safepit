@@ -14,6 +14,7 @@ Every call but this page, `GET /openapi.json` and `GET /healthz` needs `Authoriz
 - `sp exec --background <id> -- <cmd...>` prints the number of a job, for `sp logs [-f] <id> [job]` and `sp jobs ls|wait|kill <id> [job]`. `sp preview <id> <port>` prints the URL of a server in it.
 - `sp status <id>` shows its state, size, expiry and jobs; `sp ls` lists all.
 - `sp cp [-r] <src> <dst>` copies files; `<id>:/path` is a path in a sandbox.
+- `sp set <id> [--name N] [--timeout 24h|never]` changes its name, or when it is deleted.
 - `sp resize <id> [--vcpus N] [--memory SIZE] [--disk SIZE] [--restart]` changes its size and keeps its files (Firecracker only).
 - `sp firewall set --add HOSTS <id>` lets it reach more hosts. `sp rm <id>` deletes it.
 - `sp skills install` teaches this to the coding agents on a computer, `sp mcp install claude|codex|cursor` gives one the MCP server below.
@@ -27,7 +28,7 @@ Every call but this page, `GET /openapi.json` and `GET /healthz` needs `Authoriz
 - `POST /v1/sandboxes/{id}/exec` with `{"cmd": ["ls", "-la"]}` or `{"shell": "a | b"}` answers `exit_code`, `stdout`, `stderr`. With `"background": true` it answers `pid`; then `GET /v1/sandboxes/{id}/procs` and `GET /v1/sandboxes/{id}/procs/{pid}/log`.
 - `PUT` and `GET /v1/sandboxes/{id}/files?path=/workspace/f` write and read a file.
 - `GET /v1/sandboxes/{id}/preview/{port}` answers the public `url` of a server in the sandbox.
-- `PATCH /v1/sandboxes/{id}` with `vcpus`, `memory_mib`, `disk_mib`, `restart` changes its size.
+- `PATCH /v1/sandboxes/{id}` with `vcpus`, `memory_mib`, `disk_mib`, `restart` changes its size, with `name` or `timeout_sec` its name or end.
 - `DELETE /v1/sandboxes/{id}` deletes it with its files.
 
 ## With MCP

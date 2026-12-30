@@ -9,6 +9,7 @@ import re
 import socket
 import threading
 import time
+from dataclasses import replace
 from datetime import datetime
 from enum import Enum
 from types import TracebackType
@@ -31,6 +32,7 @@ from urllib.parse import quote, urlencode, urljoin, urlsplit
 
 import httpx
 
+from ._version import VERSION
 from .access import (
     AccessRequest,
     AccessRequests,
@@ -47,6 +49,7 @@ from .errors import (
     MAX_RETRY_AFTER,
     ApiError,
     ConnectionError,
+    ErrorLimit,
     ExecError,
     NotFoundError,
     SafepitError,
@@ -56,6 +59,7 @@ from .errors import (
     parse_retry_after,
 )
 from .models import (
+    AgentAccount,
     CredentialInput,
     DesktopStatus,
     DesktopStream,
@@ -72,15 +76,23 @@ from .models import (
     MouseButton,
     Point,
     ProcessInfo,
+    RunCommand,
+    SandboxAccount,
     SandboxInfo,
+    SandboxQueue,
+    SandboxRun,
     SecretInfo,
     SnapshotInfo,
     WriteResult,
+    _int,
+    _opt_int,
+    _str,
     decode_exec_event,
     egress_patch_to_wire,
     egress_to_wire,
     no_constant,
     resize_to_wire,
+    update_to_wire,
     whole_text,
 )
 from .sse import SSEParser
@@ -160,6 +172,17 @@ class _ErrorText(NamedTuple):
     code: str = ""
     retryable: bool = False
     retry_after: Optional[float] = None
+    limit: Optional[ErrorLimit] = None
+
+
+def _error_limit(value: object) -> Optional[ErrorLimit]:
+    if not isinstance(value, Mapping):
+        return None
+    obj = cast(Mapping[str, object], value)
+    name = _str(obj, "name")
+    if name == "":
+        return None
+    return ErrorLimit(name, _int(obj, "max"), _opt_int(obj, "asked"), _opt_int(obj, "used"))
 
 
 def _error_text(content: bytes, status: int) -> _ErrorText:
@@ -186,6 +209,7 @@ def _error_text(content: bytes, status: int) -> _ErrorText:
                 float(min(after, MAX_RETRY_AFTER))
                 if isinstance(after, int) and not isinstance(after, bool) and after >= 0
                 else None,
+                _error_limit(fields.get("limit")),
             )
     return _ErrorText(text)
 
@@ -199,6 +223,7 @@ def _api_error_from_answer(answer: _Answer, redact: Callable[[str], str]) -> Api
         text.retry_after if after is None else after,
         redact(text.code),
         text.retryable,
+        text.limit and replace(text.limit, name=redact(text.limit.name)),
     )
 
 
@@ -261,6 +286,7 @@ def _headers_for(
     extra: Optional[Mapping[str, str]] = None,
 ) -> dict[str, str]:
     headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
+    headers["User-Agent"] = f"safepit-sdk-py/{VERSION}"
     if json_body is not _UNSET:
         headers["Content-Type"] = "application/json"
     elif raw_body is not None:
@@ -393,6 +419,7 @@ def _create_body(
     snapshot: Optional[str],
     env: Optional[Mapping[str, str]],
     timeout_sec: Optional[int],
+    name: Optional[str],
     vcpus: Optional[int],
     memory_mib: Optional[int],
     disk_mib: Optional[int],
@@ -400,6 +427,8 @@ def _create_body(
     preview_auth: Optional[Literal["public", "token"]],
     agent_auth: Optional[Sequence[str]],
     egress: Optional[EgressPolicyInput],
+    run: Optional[RunCommand],
+    queue_sec: Optional[int],
 ) -> dict[str, object]:
     body: dict[str, object] = {}
     if template is not None:
@@ -410,6 +439,10 @@ def _create_body(
         body["env"] = dict(env)
     if timeout_sec is not None:
         body["timeout_sec"] = timeout_sec
+    if queue_sec is not None:
+        body["queue_sec"] = queue_sec
+    if name is not None:
+        body["name"] = name
     if vcpus is not None:
         body["vcpus"] = vcpus
     if memory_mib is not None:
@@ -424,7 +457,17 @@ def _create_body(
         body["agent_auth"] = list(agent_auth)
     if egress is not None:
         body["egress"] = egress_to_wire(egress)
+    if run is not None:
+        command = _exec_body(
+            run.cmd, cwd=run.cwd, user=run.user, env=run.env, stdin=run.stdin, timeout_ms=run.timeout_ms
+        )
+        if run.delete_after_sec is not None:
+            command["on_exit"] = {"delete_after_sec": run.delete_after_sec}
+        body["run"] = command
     return body
+
+
+_TOO_OLD_FOR_RUN = "this server is too old for run"
 
 
 def _exec_body(
@@ -559,6 +602,12 @@ def _forks(payload: object, count: int) -> List[SandboxInfo]:
         ids = ", ".join(info.id for info in infos)
         raise SafepitError(f"the server made {len(infos)} forks, not {count} (is it older than this SDK?): {ids}")
     return infos
+
+
+def _agent_accounts(payload: object) -> List[AgentAccount]:
+    if not isinstance(payload, list):
+        raise SafepitError("unexpected agent account list response")
+    return [AgentAccount.from_json(item) for item in cast(List[object], payload)]
 
 
 def _secrets(payload: object) -> List[SecretInfo]:
@@ -825,6 +874,7 @@ class Client:
         snapshot: Optional[str] = None,
         env: Optional[Mapping[str, str]] = None,
         timeout_sec: Optional[int] = None,
+        name: Optional[str] = None,
         vcpus: Optional[int] = None,
         memory_mib: Optional[int] = None,
         disk_mib: Optional[int] = None,
@@ -832,10 +882,20 @@ class Client:
         preview_auth: Optional[Literal["public", "token"]] = None,
         agent_auth: Optional[Sequence[str]] = None,
         egress: Optional[EgressPolicyInput] = None,
+        run: Optional[RunCommand] = None,
+        queue_sec: Optional[int] = None,
         idempotency_key: Optional[str] = None,
         timeout: Optional[float] = None,
     ) -> Sandbox:
         """Create a sandbox.
+
+        run starts a command with it, as one operation: if that can't be started,
+        there is no sandbox and the error has the code ``run_failed``.
+
+        queue_sec is for when there are as many sandboxes as allowed: wait up to so
+        many seconds, 60 to 86400, for a free place, instead of failing. The sandbox
+        is then ``queued`` and starts by itself: ``get`` tells when, and until then
+        nothing works on it but ``kill``. Not together with the stdin of run.
 
         idempotency_key names the request, so that sending it again changes
         nothing: for 24 hours the server answers with what it answered the first
@@ -848,6 +908,7 @@ class Client:
             snapshot=snapshot,
             env=env,
             timeout_sec=timeout_sec,
+            name=name,
             vcpus=vcpus,
             memory_mib=memory_mib,
             disk_mib=disk_mib,
@@ -855,6 +916,8 @@ class Client:
             preview_auth=preview_auth,
             agent_auth=agent_auth,
             egress=egress,
+            run=run,
+            queue_sec=queue_sec,
         )
         if snapshot is not None:
             # A server from before snapshots would create a sandbox without it.
@@ -862,7 +925,11 @@ class Client:
         payload = self._request_json_sync(
             "POST", "/v1/sandboxes", json_body=body, headers=_key_headers(idempotency_key), timeout=timeout
         )
-        return Sandbox(self, SandboxInfo.from_json(payload))
+        sandbox = Sandbox(self, SandboxInfo.from_json(payload))
+        if run is not None and sandbox.run is None and sandbox.queue is None:
+            sandbox.kill()  # the server is from before run and left it out
+            raise SafepitError(_TOO_OLD_FOR_RUN)
+        return sandbox
 
     def get(self, sandbox_id: str, *, timeout: Optional[float] = None) -> Sandbox:
         payload = self._request_json_sync("GET", _sandbox_path(sandbox_id), timeout=timeout)
@@ -878,6 +945,10 @@ class Client:
     def list_secrets(self, *, timeout: Optional[float] = None) -> List[SecretInfo]:
         """The secrets a policy of this API key can name, without their values."""
         return _secrets(self._request_json_sync("GET", "/v1/secrets", timeout=timeout))
+
+    def agent_accounts(self, *, timeout: Optional[float] = None) -> List[AgentAccount]:
+        """The accounts for coding agents that this API key can name in ``agent_auth``. Never their tokens."""
+        return _agent_accounts(self._request_json_sync("GET", "/v1/agent-accounts", timeout=timeout))
 
     def templates(self, *, timeout: Optional[float] = None) -> List[TemplateInfo]:
         """What a sandbox can be made from, with the size it gets by default."""
@@ -1139,6 +1210,7 @@ class AsyncClient:
         snapshot: Optional[str] = None,
         env: Optional[Mapping[str, str]] = None,
         timeout_sec: Optional[int] = None,
+        name: Optional[str] = None,
         vcpus: Optional[int] = None,
         memory_mib: Optional[int] = None,
         disk_mib: Optional[int] = None,
@@ -1146,10 +1218,20 @@ class AsyncClient:
         preview_auth: Optional[Literal["public", "token"]] = None,
         agent_auth: Optional[Sequence[str]] = None,
         egress: Optional[EgressPolicyInput] = None,
+        run: Optional[RunCommand] = None,
+        queue_sec: Optional[int] = None,
         idempotency_key: Optional[str] = None,
         timeout: Optional[float] = None,
     ) -> AsyncSandbox:
         """Create a sandbox.
+
+        run starts a command with it, as one operation: if that can't be started,
+        there is no sandbox and the error has the code ``run_failed``.
+
+        queue_sec is for when there are as many sandboxes as allowed: wait up to so
+        many seconds, 60 to 86400, for a free place, instead of failing. The sandbox
+        is then ``queued`` and starts by itself: ``get`` tells when, and until then
+        nothing works on it but ``kill``. Not together with the stdin of run.
 
         idempotency_key names the request, so that sending it again changes
         nothing: for 24 hours the server answers with what it answered the first
@@ -1162,6 +1244,7 @@ class AsyncClient:
             snapshot=snapshot,
             env=env,
             timeout_sec=timeout_sec,
+            name=name,
             vcpus=vcpus,
             memory_mib=memory_mib,
             disk_mib=disk_mib,
@@ -1169,6 +1252,8 @@ class AsyncClient:
             preview_auth=preview_auth,
             agent_auth=agent_auth,
             egress=egress,
+            run=run,
+            queue_sec=queue_sec,
         )
         if snapshot is not None:
             # A server from before snapshots would create a sandbox without it.
@@ -1176,7 +1261,11 @@ class AsyncClient:
         payload = await self._request_json_async(
             "POST", "/v1/sandboxes", json_body=body, headers=_key_headers(idempotency_key), timeout=timeout
         )
-        return AsyncSandbox(self, SandboxInfo.from_json(payload))
+        sandbox = AsyncSandbox(self, SandboxInfo.from_json(payload))
+        if run is not None and sandbox.run is None and sandbox.queue is None:
+            await sandbox.kill()  # the server is from before run and left it out
+            raise SafepitError(_TOO_OLD_FOR_RUN)
+        return sandbox
 
     async def get(self, sandbox_id: str, *, timeout: Optional[float] = None) -> AsyncSandbox:
         payload = await self._request_json_async(
@@ -1195,6 +1284,10 @@ class AsyncClient:
         """The secrets a policy of this API key can name, without their values."""
         return _secrets(await self._request_json_async("GET", "/v1/secrets", timeout=timeout))
 
+    async def agent_accounts(self, *, timeout: Optional[float] = None) -> List[AgentAccount]:
+        """The accounts for coding agents that this API key can name in ``agent_auth``. Never their tokens."""
+        return _agent_accounts(await self._request_json_async("GET", "/v1/agent-accounts", timeout=timeout))
+
     async def templates(self, *, timeout: Optional[float] = None) -> List[TemplateInfo]:
         """What a sandbox can be made from, with the size it gets by default."""
         return _templates(await self._request_json_async("GET", "/v1/templates", timeout=timeout))
@@ -1202,6 +1295,20 @@ class AsyncClient:
     async def me(self, *, timeout: Optional[float] = None) -> KeyInfo:
         """The API key of this client and what it may do."""
         return KeyInfo.from_json(await self._request_json_async("GET", "/v1/me", timeout=timeout))
+
+
+def _import_body(
+    image: str,
+    name: str,
+    template: Optional[str],
+    vcpus: Optional[int],
+    memory_mib: Optional[int],
+    disk_mib: Optional[int],
+) -> dict[str, object]:
+    body: dict[str, object] = {"image": image, "name": name}
+    given = {"template": template, "vcpus": vcpus, "memory_mib": memory_mib, "disk_mib": disk_mib}
+    body.update({k: v for k, v in given.items() if v is not None})
+    return body
 
 
 class Snapshots:
@@ -1233,16 +1340,24 @@ class Snapshots:
         return [FileEntry.from_json(item) for item in cast(List[object], payload)]
 
     def import_image(
-        self, image: str, *, name: str, template: Optional[str] = None, timeout: Optional[float] = None
+        self,
+        image: str,
+        *,
+        name: str,
+        template: Optional[str] = None,
+        vcpus: Optional[int] = None,
+        memory_mib: Optional[int] = None,
+        disk_mib: Optional[int] = None,
+        timeout: Optional[float] = None,
     ) -> SnapshotInfo:
         """Start to make a snapshot out of a public Docker or OCI image.
 
         It returns while the snapshot is "creating"; wait_ready waits for the
-        end. template is the one whose guest agent goes in the snapshot.
+        end. template is the one whose guest agent goes in the snapshot. The
+        size is that of the sandboxes made of it that ask for none; the files
+        have to fit in disk_mib.
         """
-        body = {"image": image, "name": name}
-        if template is not None:
-            body["template"] = template
+        body = _import_body(image, name, template, vcpus, memory_mib, disk_mib)
         payload = self._client._request_json_sync(
             "POST", "/v1/snapshots/import", json_body=body, timeout=timeout
         )
@@ -1294,16 +1409,24 @@ class AsyncSnapshots:
         return [FileEntry.from_json(item) for item in cast(List[object], payload)]
 
     async def import_image(
-        self, image: str, *, name: str, template: Optional[str] = None, timeout: Optional[float] = None
+        self,
+        image: str,
+        *,
+        name: str,
+        template: Optional[str] = None,
+        vcpus: Optional[int] = None,
+        memory_mib: Optional[int] = None,
+        disk_mib: Optional[int] = None,
+        timeout: Optional[float] = None,
     ) -> SnapshotInfo:
         """Start to make a snapshot out of a public Docker or OCI image.
 
         It returns while the snapshot is "creating"; wait_ready waits for the
-        end. template is the one whose guest agent goes in the snapshot.
+        end. template is the one whose guest agent goes in the snapshot. The
+        size is that of the sandboxes made of it that ask for none; the files
+        have to fit in disk_mib.
         """
-        body = {"image": image, "name": name}
-        if template is not None:
-            body["template"] = template
+        body = _import_body(image, name, template, vcpus, memory_mib, disk_mib)
         payload = await self._client._request_json_async(
             "POST", "/v1/snapshots/import", json_body=body, timeout=timeout
         )
@@ -1730,7 +1853,7 @@ class Sandbox:
 
     @property
     def pause_reason(self) -> str:
-        """Who paused it: ``user``, ``idle``, or empty (see SandboxInfo)."""
+        """Who paused it: ``user``, ``idle``, ``exited``, or empty (see SandboxInfo)."""
         return self._info.pause_reason
 
     @property
@@ -1759,8 +1882,23 @@ class Sandbox:
 
     @property
     def agent_auth(self) -> List[str]:
-        """The coding agents it was started signed in to."""
+        """The coding agents it was started signed in to with a saved login."""
         return self._info.agent_auth
+
+    @property
+    def agent_accounts(self) -> List[SandboxAccount]:
+        """The agent accounts that it uses."""
+        return self._info.agent_accounts
+
+    @property
+    def run(self) -> Optional[SandboxRun]:
+        """The command that it was made to run, as of when this was read; None without one."""
+        return self._info.run
+
+    @property
+    def queue(self) -> Optional[SandboxQueue]:
+        """Its place while its state is ``queued``, as of when this was read; or else None."""
+        return self._info.queue
 
     @property
     def metadata(self) -> dict[str, str]:
@@ -1976,6 +2114,33 @@ class Sandbox:
             timeout=timeout,
         )
         return Sandbox(self._client, SandboxInfo.from_json(payload))
+
+    def set_agent_auth(self, agent_auth: Sequence[str], *, timeout: Optional[float] = None) -> "Sandbox":
+        """Replace the agent accounts of the sandbox, each as in ``agent_auth`` of ``create``.
+
+        An empty list takes them all away. Files and hosts change at once,
+        variables reach programs that start later.
+        """
+        body: dict[str, object] = {"agent_auth": list(agent_auth)}
+        path = _sandbox_path(self.id, "/agent-auth")
+        self._replace(self._client._request_json_sync("PUT", path, json_body=body, timeout=timeout))
+        return self
+
+    def update(
+        self,
+        *,
+        name: Optional[str] = None,
+        timeout_sec: Optional[int] = None,
+        timeout: Optional[float] = None,
+    ) -> "Sandbox":
+        """Change the name of the sandbox, or when it is deleted. It doesn't wake it.
+
+        ``name=""`` removes the name. ``timeout_sec`` counts from now, 0 means
+        never. What is left out stays.
+        """
+        body = update_to_wire(name, timeout_sec)
+        self._replace(self._client._request_json_sync("PATCH", _sandbox_path(self.id), json_body=body, timeout=timeout))
+        return self
 
     def resize(
         self,
@@ -2201,7 +2366,7 @@ class AsyncSandbox:
 
     @property
     def pause_reason(self) -> str:
-        """Who paused it: ``user``, ``idle``, or empty (see SandboxInfo)."""
+        """Who paused it: ``user``, ``idle``, ``exited``, or empty (see SandboxInfo)."""
         return self._info.pause_reason
 
     @property
@@ -2230,8 +2395,23 @@ class AsyncSandbox:
 
     @property
     def agent_auth(self) -> List[str]:
-        """The coding agents it was started signed in to."""
+        """The coding agents it was started signed in to with a saved login."""
         return self._info.agent_auth
+
+    @property
+    def agent_accounts(self) -> List[SandboxAccount]:
+        """The agent accounts that it uses."""
+        return self._info.agent_accounts
+
+    @property
+    def run(self) -> Optional[SandboxRun]:
+        """The command that it was made to run, as of when this was read; None without one."""
+        return self._info.run
+
+    @property
+    def queue(self) -> Optional[SandboxQueue]:
+        """Its place while its state is ``queued``, as of when this was read; or else None."""
+        return self._info.queue
 
     @property
     def metadata(self) -> dict[str, str]:
@@ -2449,6 +2629,35 @@ class AsyncSandbox:
             timeout=timeout,
         )
         return AsyncSandbox(self._client, SandboxInfo.from_json(payload))
+
+    async def set_agent_auth(self, agent_auth: Sequence[str], *, timeout: Optional[float] = None) -> "AsyncSandbox":
+        """Replace the agent accounts of the sandbox, each as in ``agent_auth`` of ``create``.
+
+        An empty list takes them all away. Files and hosts change at once,
+        variables reach programs that start later.
+        """
+        body: dict[str, object] = {"agent_auth": list(agent_auth)}
+        path = _sandbox_path(self.id, "/agent-auth")
+        self._replace(await self._client._request_json_async("PUT", path, json_body=body, timeout=timeout))
+        return self
+
+    async def update(
+        self,
+        *,
+        name: Optional[str] = None,
+        timeout_sec: Optional[int] = None,
+        timeout: Optional[float] = None,
+    ) -> "AsyncSandbox":
+        """Change the name of the sandbox, or when it is deleted. It doesn't wake it.
+
+        ``name=""`` removes the name. ``timeout_sec`` counts from now, 0 means
+        never. What is left out stays.
+        """
+        body = update_to_wire(name, timeout_sec)
+        self._replace(
+            await self._client._request_json_async("PATCH", _sandbox_path(self.id), json_body=body, timeout=timeout)
+        )
+        return self
 
     async def resize(
         self,

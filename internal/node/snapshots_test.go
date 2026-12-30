@@ -28,6 +28,7 @@ import (
 // saveRuntime is hookRuntime with snapshots that have the file "f" of the guest,
 // and that remember the size of their sandbox.
 type saveRuntime struct {
+	treeErr error // of SaveTree
 	*hookRuntime
 	mu     sync.Mutex
 	stores []snapshot.SnapshotStore // of every Save
@@ -83,6 +84,9 @@ func (r *saveRuntime) Restore(ctx context.Context, spec runtime.Spec, store snap
 }
 
 func (r *saveRuntime) SaveTree(ctx context.Context, dir string, spec runtime.Spec, store snapshot.SnapshotStore, prefix string) (*snapshot.Manifest, error) {
+	if r.treeErr != nil {
+		return nil, r.treeErr
+	}
 	b, err := os.ReadFile(filepath.Join(dir, "f"))
 	if err != nil {
 		return nil, err
@@ -632,6 +636,14 @@ func TestImportSnapshot(t *testing.T) {
 	}
 
 	var pub publicError
+	if got, err := n.ImportSnapshot(ctx, "sized", proto.NodeImportRequest{Image: ref, Template: "py", DiskMiB: 9000}); err != nil || got.DiskMiB != 9000 {
+		t.Errorf("with a disk of 9000 MiB: %+v, %v", got, err)
+	}
+	rt.treeErr = fmt.Errorf("mkfs: %w", runtime.ErrDiskTooSmall)
+	if _, err := n.ImportSnapshot(ctx, "bad", proto.NodeImportRequest{Image: ref, DiskMiB: 200}); !errors.As(err, &pub) || !strings.Contains(err.Error(), "don't fit in 200 MiB") {
+		t.Errorf("a disk that is too small: %v", err)
+	}
+	rt.treeErr = nil
 	for _, bad := range []string{"UPPER", strings.TrimSuffix(ref, ":1") + ":2"} {
 		if _, err := n.ImportSnapshot(ctx, "bad", proto.NodeImportRequest{Image: bad}); !errors.As(err, &pub) {
 			t.Errorf("import of %q: %v", bad, err)
