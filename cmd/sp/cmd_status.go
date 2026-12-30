@@ -80,6 +80,8 @@ func printStatus(st sandboxStatus, now time.Time) error {
 		} else {
 			state += ": the next command wakes it"
 		}
+	case st.State == proto.StateRestarting:
+		state += ": " + st.RestartReason
 	}
 	row("id", st.ID)
 	row("name", st.Name)
@@ -90,6 +92,19 @@ func printStatus(st sandboxStatus, now time.Time) error {
 	}
 	if st.NextSize != nil {
 		row("next size", sizeText(*st.NextSize)+", after a restart: sp resize "+st.ID+" --restart")
+	}
+	if st.RestartPolicy != "" {
+		policy := st.RestartPolicy
+		if st.Restarts != nil && *st.Restarts > 0 {
+			policy += fmt.Sprintf(", %d so far", *st.Restarts)
+			if st.RestartedAt != nil {
+				policy += ", last " + humanDuration(now.Sub(*st.RestartedAt)) + " ago"
+			}
+			if st.RestartReason != "" {
+				policy += ": " + st.RestartReason
+			}
+		}
+		row("restart", policy)
 	}
 	row("node", st.NodeID)
 	row("age", humanDuration(now.Sub(st.CreatedAt)))

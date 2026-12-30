@@ -11,11 +11,13 @@ type Size struct {
 }
 
 // UpdateSandboxRequest is the body of PATCH /v1/sandboxes/{id}: a new size, or
-// a new name and end. Not both.
+// a new name and end, or a restart policy. Only one of them.
 type UpdateSandboxRequest struct {
 	ResizeRequest
 	Name       *string `json:"name,omitempty" doc:"Empty: removes it"`
 	TimeoutSec *int    `json:"timeout_sec,omitempty" doc:"Delete it so many seconds from now. 0: never"`
+	// RestartPolicy is RestartNo or RestartAlways.
+	RestartPolicy *string `json:"restart_policy,omitempty"`
 }
 
 // MaxSandboxName is the most characters that a name has.

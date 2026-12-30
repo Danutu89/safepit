@@ -39,6 +39,9 @@ func TestSetCommand(t *testing.T) {
 		{[]string{"sb1", "--name", "Login page", "--timeout", "24h"}, proto.Sandbox{ID: "sb1", Name: "Login page", ExpiresAt: &tomorrow},
 			`{"name":"Login page","timeout_sec":86400}`, "sb1 is \"Login page\" and is deleted in 24h\n"},
 		{[]string{"--timeout", "never", "sb1"}, proto.Sandbox{ID: "sb1"}, `{"timeout_sec":0}`, "sb1 has no name and is not deleted by itself\n"},
+		{[]string{"sb1", "--restart", "always"}, proto.Sandbox{ID: "sb1", RestartStatus: proto.RestartStatus{RestartPolicy: "always"}},
+			`{"restart_policy":"always"}`, "sb1 starts again on its disk when its server restarts or its machine ends. What is in memory is lost then\n"},
+		{[]string{"sb1", "--restart=no"}, proto.Sandbox{ID: "sb1"}, `{"restart_policy":"no"}`, "sb1 does not start again when its machine ends\n"},
 		{[]string{"sb1", "--name="}, proto.Sandbox{ID: "sb1"}, `{"name":""}`, "sb1 has no name and is not deleted by itself\n"},
 	} {
 		sb = c.sb
@@ -55,7 +58,7 @@ func TestSetCommand(t *testing.T) {
 	}
 
 	got = ""
-	for _, args := range [][]string{{"sb1"}, {"--name", "x"}, {"sb1", "--timeout", "0"}, {"sb1", "--timeout", "-1h"}, {"sb1", "--timeout", "tomorrow"}} {
+	for _, args := range [][]string{{"sb1"}, {"sb1", "--restart", "maybe"}, {"sb1", "--restart", "no", "--name", "x"}, {"--name", "x"}, {"sb1", "--timeout", "0"}, {"sb1", "--timeout", "-1h"}, {"sb1", "--timeout", "tomorrow"}} {
 		if err := cmdSet(args); err == nil {
 			t.Errorf("%q was accepted", args)
 		}

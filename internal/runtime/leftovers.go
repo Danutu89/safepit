@@ -185,6 +185,9 @@ func StopLeftovers(dataDir string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if err := f.SweepDisks(nil); err != nil {
+		return 0, err
+	}
 	count := 0
 	for _, name := range names {
 		jails, _ := filepath.Glob(filepath.Join(vms, name, "*", "root"))

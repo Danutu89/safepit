@@ -235,7 +235,7 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	if err != nil {
 		return store.Sandbox{}, err
 	}
-	if err := cmp.Or(checkMetadata(req.Metadata), checkRun(req.Run)); err != nil {
+	if err := cmp.Or(checkMetadata(req.Metadata), checkRun(req.Run), checkRestart(c, req)); err != nil {
 		return store.Sandbox{}, err
 	}
 	if req.Name != "" {
@@ -294,6 +294,9 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 		return store.Sandbox{}, err
 	}
 	if nodes, err = canRun(req.Run, nodes); err != nil {
+		return store.Sandbox{}, err
+	}
+	if nodes, err = canRestart(req.RestartPolicy, nodes); err != nil {
 		return store.Sandbox{}, err
 	}
 	idle := c.idle()
@@ -373,7 +376,7 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	}
 	err = nc.do(ctx, http.MethodPost, path, proto.NodeCreateRequest{
 		ID: sb.ID, Template: req.Template, Env: req.Env, VCPUs: req.VCPUs, MemoryMiB: req.MemoryMiB, DiskMiB: req.DiskMiB, Egress: forNode(egress),
-		Auth: sessions, IdleLimits: idle, Run: req.Run,
+		Auth: sessions, IdleLimits: idle, Run: req.Run, RestartPolicy: req.RestartPolicy,
 	}, &ns)
 	if err != nil {
 		discard(err)

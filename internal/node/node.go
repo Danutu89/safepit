@@ -140,7 +140,9 @@ type Node struct {
 	endedNow chan struct{} // wakes the heartbeat
 	events   events        // for the webhooks of the gateway
 	reaping  chan struct{} // a place for each sandbox the reaper works on
-	trimming chan struct{} // a place for each trim that startTrim started
+	// restarting has a place for each service that boots again, see service.go.
+	restarting chan struct{}
+	trimming   chan struct{} // a place for each trim that startTrim started
 }
 
 type entry struct {
@@ -169,6 +171,8 @@ type entry struct {
 	metered       metered      // under meter.mu
 	copying       bool         // SnapshotForFork has it run for a moment; under op
 	silence       silence
+	service       *service // see service.go; nil without the policy; under op
+	shownRestart  atomic.Pointer[proto.RestartStatus]
 
 	// manifest is the snapshot of a hibernated sandbox, or of a paused one
 	// whose hibernation only has the runtime's Destroy left to do.
@@ -246,6 +250,7 @@ func New(cfg Config) *Node {
 		retellAfter: time.Second, openGrace: openGrace, endedNow: make(chan struct{}, 1), events: events{more: make(chan struct{}, 1)},
 		reaping:    make(chan struct{}, reapParallel),
 		trimming:   make(chan struct{}, trimParallel),
+		restarting: make(chan struct{}, restartParallel),
 		stopScript: stopScript,
 		forks:      cfg.Snapshots, importing: make(chan struct{}, 1),
 	}
@@ -262,6 +267,7 @@ func New(cfg Config) *Node {
 		}
 	}
 	n.loadRunning()
+	n.loadServices()
 	n.findHistories()
 	n.findRuns()
 	n.prepareWork()
@@ -523,6 +529,12 @@ func (n *Node) started(ctx context.Context, e *entry) (*proto.NodeSandbox, error
 		n.abandon(ctx, e)
 		return nil, err
 	}
+	if e.service != nil {
+		if err := n.saveService(e); err != nil {
+			n.abandon(ctx, e)
+			return nil, fmt.Errorf("node: restart record: %w", err)
+		}
+	}
 	e.state.set(proto.StateRunning)
 	e.touch()
 	n.keep(e)
@@ -534,6 +546,11 @@ func (n *Node) started(ctx context.Context, e *entry) (*proto.NodeSandbox, error
 func (n *Node) abandon(ctx context.Context, e *entry) {
 	dctx, cancel := detach(ctx)
 	defer cancel()
+	if err := n.dropService(e); err != nil {
+		n.log.Error("a sandbox that failed to start has a restart record", "sandbox", e.id, "err", err)
+		n.stuck(e)
+		return
+	}
 	if err := n.cfg.Runtime.Destroy(dctx, e.vm()); err != nil && !errors.Is(err, runtime.ErrNotFound) {
 		n.log.Error("sandbox that failed to start is still in the runtime", "sandbox", e.id, "err", err)
 		n.stuck(e)
@@ -559,6 +576,10 @@ func (n *Node) Create(ctx context.Context, req proto.NodeCreateRequest) (*proto.
 		n.end(e)
 		return nil, err
 	}
+	if err := n.newService(e, req); err != nil {
+		n.end(e)
+		return nil, err
+	}
 	if err := n.startProxy(e); err != nil {
 		n.end(e)
 		return nil, err
@@ -575,6 +596,7 @@ func (n *Node) Create(ctx context.Context, req proto.NodeCreateRequest) (*proto.
 		AgentAuth:  len(e.auth) > 0,
 	})
 	spec := e.spec
+	spec.Durable = e.service != nil
 	if interceptEnabled(e.policy) {
 		spec.CACert = e.proxy.CACertPEM()
 	}
@@ -805,6 +827,9 @@ func (n *Node) view(e *entry) *proto.NodeSandbox {
 		Rebuild:        e.rebuilds.Load().view(),
 		Run:            e.run.shown.Load(),
 	}
+	if s := e.shownRestart.Load(); s != nil {
+		v.RestartStatus = *s
+	}
 	if _, ok := n.cfg.Runtime.(runtime.Resizer); ok {
 		if s := e.sizes.Load(); s != nil {
 			v.Size, v.NextSize = &s.now, s.next
@@ -860,7 +885,13 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 		}
 		e.setPausedBy("") // see pauseAgain
 		return nil
+	case proto.StateRestarting:
+		return e.noVM()
 	case proto.StatePaused:
+		if e.service != nil && e.service.down {
+			// As long as it takes: a caller that left must not cost a boot.
+			return n.startAgain(context.WithoutCancel(ctx), e)
+		}
 		ctx, cancel := detach(ctx)
 		defer cancel()
 		didNotRun, err := n.aboutToRun(e)
@@ -943,6 +974,7 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 	e.setPausedBy("")
 	e.state.set(proto.StateRunning)
 	e.touch()
+	n.keepService(e) // it is not paused any more
 	n.tell(ctx, e, proto.EventSandboxStarted, "")
 	return nil
 }
@@ -992,7 +1024,7 @@ func (n *Node) Pause(ctx context.Context, id string) (*proto.NodeSandbox, error)
 	}
 	defer e.op.Unlock()
 	n.trimForPause(ctx, e)
-	ran := e.state.get() == proto.StateRunning
+	ran := e.state.get() == proto.StateRunning || e.parkService()
 	if err := n.pauseLocked(ctx, e); err != nil {
 		return nil, err
 	}
@@ -1076,6 +1108,9 @@ func (n *Node) ForkAs(ctx context.Context, id string, req proto.NodeForkRequest)
 	}
 	if !src.suspendedAt.IsZero() {
 		return nil, errSuspended
+	}
+	if err := src.noVM(); err != nil {
+		return nil, err
 	}
 	if len(src.auth) > 0 {
 		return nil, errForkWithAuth
@@ -1336,6 +1371,11 @@ func (n *Node) SetEgress(id string, p proto.EgressPolicy) error {
 			return fmt.Errorf("node: hibernation record: %w", err)
 		}
 	}
+	if e.service != nil {
+		if err := n.saveServiceAs(e, &p, spec); err != nil {
+			return fmt.Errorf("node: restart record: %w", err)
+		}
+	}
 	// The next process must not adopt the VM with the policy before.
 	if e.kept {
 		if err := n.saveRunning(e, &p, spec); err != nil {
@@ -1414,6 +1454,9 @@ func (n *Node) destroyLocked(ctx context.Context, e *entry) error {
 	ctx, cancel := detach(ctx)
 	defer cancel()
 	// First, or the next start would bring the sandbox back.
+	if err := n.dropService(e); err != nil {
+		return err
+	}
 	if _, err := n.aboutToRun(e); err != nil {
 		return err
 	}
@@ -1484,6 +1527,10 @@ func (n *Node) closeOne(e *entry) error {
 		n.saveHistory(e)
 		return nil
 	}
+	if e.service != nil {
+		n.saveHistory(e)
+		return n.leaveService(e)
+	}
 	return n.destroyLocked(context.Background(), e)
 }
 
@@ -1540,6 +1587,10 @@ func (n *Node) startReap(ctx context.Context, wg *sync.WaitGroup) {
 	}
 	n.mu.Unlock()
 	for _, e := range es {
+		if e.state.get() == proto.StateRestarting {
+			n.startRestart(ctx, wg, e)
+			continue
+		}
 		// The place first: a sandbox waiting for one stays free for requests.
 		select {
 		case n.reaping <- struct{}{}:
@@ -1621,6 +1672,10 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 			return
 		}
 		n.trimNowAndThen(ctx, e)
+		if e.service != nil {
+			n.tendService(ctx, e, now) // never idle
+			return
+		}
 		d := n.pauseAfter(e)
 		// Also when it isn't idle yet: it notes when the last one ended.
 		if e.leases.active(e, now) {
@@ -1676,6 +1731,10 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 		n.tell(ctx, e, proto.EventSandboxPaused, proto.PausedByIdle)
 		n.log.Info("auto-paused", "sandbox", e.id)
 	case proto.StatePaused:
+		if e.service != nil {
+			n.tendService(ctx, e, now)
+			return
+		}
 		if !n.hibernates() || now.Sub(e.pausedAt) < n.cfg.HibernateAfter {
 			return
 		}
@@ -1718,6 +1777,10 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 		}
 		n.log.Info("hibernated", "sandbox", e.id)
 	case proto.StateHibernated:
+		if e.service != nil && e.pausedBy != proto.PausedByUser && e.suspendedAt.IsZero() {
+			n.tendService(ctx, e, now)
+			return
+		}
 		if e.stored.Load() == 0 {
 			n.noteStored(ctx, e)
 		}
@@ -1844,6 +1907,7 @@ func (n *Node) Handler() http.Handler {
 		n.reply(w, r, s, err)
 	})
 	mux.HandleFunc("PATCH /internal/v1/sandboxes/{id}", n.handleResize)
+	mux.HandleFunc("PUT /internal/v1/sandboxes/{id}/restart-policy", n.handleRestartPolicy)
 	mux.HandleFunc("POST /internal/v1/sandboxes/restore", func(w http.ResponseWriter, r *http.Request) {
 		var req proto.NodeRestoreRequest
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
@@ -2080,6 +2144,8 @@ func (n *Node) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
 	var badSize *sizeError
 	var conflict conflictError
 	var noRun runError
+	var noService serviceError
+	var restarting *restartingError
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, v)
@@ -2091,6 +2157,10 @@ func (n *Node) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
 		writeJSON(w, http.StatusForbidden, proto.Error{Error: err.Error(), Code: proto.CodeOwnerSuspended})
 	case errors.Is(err, errPausedByUser):
 		writeJSON(w, http.StatusConflict, proto.Error{Error: err.Error(), Code: proto.CodeSandboxPaused})
+	case errors.As(err, &noService):
+		writeJSON(w, http.StatusNotImplemented, proto.Error{Error: noService.Error(), Code: proto.CodeNotSupported})
+	case errors.As(err, &restarting):
+		writeJSON(w, http.StatusServiceUnavailable, proto.Error{Error: restarting.Error(), Code: proto.CodeSandboxRestarting})
 	case errors.Is(err, errRebuilding), errors.Is(err, errNoRebuild), errors.Is(err, errNoResize):
 		writeErr(w, http.StatusConflict, err)
 	case errors.As(err, &badSize):

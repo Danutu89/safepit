@@ -305,6 +305,10 @@ func (n *Node) CreateFromSnapshot(ctx context.Context, snap string, req proto.No
 	if m.RootOnly {
 		spec.VCPUs, spec.MemoryMiB, spec.DiskMiB = req.VCPUs, req.MemoryMiB, max(req.DiskMiB, m.DiskMiB)
 	}
+	if err := n.newService(e, req); err != nil {
+		n.end(e)
+		return nil, err
+	}
 	if err := n.startFrom(ctx, e, spec, n.cfg.Snapshots, m); err != nil {
 		return nil, err
 	}
@@ -329,6 +333,7 @@ func (n *Node) startFrom(ctx context.Context, e *entry, spec runtime.Spec, store
 	if m.RootOnly && interceptEnabled(e.policy) {
 		spec.CACert = e.proxy.CACertPEM()
 	}
+	spec.Durable = e.service != nil
 	inst, err := n.cfg.Runtime.Restore(ctx, spec, store, m)
 	if err != nil {
 		n.abandon(ctx, e)

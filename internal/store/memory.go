@@ -515,7 +515,7 @@ func (m *Memory) MarkSandboxLost(ctx context.Context, id, reason string, evs ...
 		return false, nil
 	}
 	switch s.State {
-	case "running", "paused", "hibernated":
+	case "running", "paused", "hibernated", "restarting":
 	default:
 		return false, nil
 	}

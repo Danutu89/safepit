@@ -322,7 +322,7 @@ func testMarkSandboxLost(t *testing.T, st store.Store) {
 	old := us(time.Now().Add(-time.Hour))
 	exp := us(time.Now().Add(time.Hour))
 	for state, want := range map[string]bool{
-		"running": true, "paused": true, "hibernated": true,
+		"running": true, "paused": true, "hibernated": true, "restarting": true,
 		"creating": false, "error": false, "lost": false,
 	} {
 		sb := store.Sandbox{

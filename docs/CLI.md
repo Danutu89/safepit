@@ -34,7 +34,7 @@ Every remote command also accepts `--url URL` to target a different gateway for 
 | `sp firewall get \| set <id>` | View or change which sites a running sandbox can reach |
 | `sp access ls \| approve \| deny` | Decide what agents asked their sandboxes to reach |
 | `sp jobs ls \| logs \| wait \| kill <id>` | Follow and end what `sp exec --background` started |
-| `sp set <id> [--name N] [--timeout D]` | Change the name of a sandbox, or when it is deleted |
+| `sp set <id> [--name N] [--timeout D] [--restart no\|always]` | Change the name of a sandbox, when it is deleted, or whether it [starts again by itself](API.md#restart-policy) |
 | `sp resize [flags] <id>` | Change the CPUs, memory or disk of a sandbox, keeping its files |
 | `sp pause <id>` · `sp resume <id>` | Stop a sandbox until you resume it |
 | `sp webhook create \| ls \| …` | Be told over HTTPS what happens to your sandboxes |
@@ -181,6 +181,7 @@ sbogxun5daad4rcird
 | `--snapshot NAME` | — | Start from a [snapshot](#sp-snapshot), by name or id, in the place of a template (not with an [agent login](#sp-agent)) |
 | `--name N` | — | What to call it, for people: 1 to 100 characters on one line. [`sp set`](#sp-set) changes it |
 | `--timeout D` | none | Sandbox lifetime such as `30m` or `2h` (minimum `1s`). [`sp set`](#sp-set) changes it |
+| `--restart no\|always` | `no` | `always`: [boot it again](API.md#restart-policy) on its disk, without its memory, when its server restarts or its machine ends, and never pause it for being idle. Firecracker only. [`sp set`](#sp-set) changes it, and `sp status` shows how often it happened |
 | `--queue D` | off | With as many sandboxes as allowed: [wait](ADMIN-API.md#waiting-for-a-free-place) up to this long (`1m` to `24h`) for a free place instead of failing. The id is printed at once, and stderr says that it waits; [`sp ls`](#sp-ls) shows when it runs. Not with `--setup-file`, `--devcontainer` or `sp code` |
 | `-e K=V` | — | Environment variable inside the sandbox (repeatable) |
 | `--env-file PATH` | — | Read `KEY=VALUE` lines from a file (repeatable) |
@@ -767,7 +768,7 @@ Good to know:
 
 ## `sp set`
 
-Changes the name of a sandbox, or when it is deleted.
+Changes the name of a sandbox, when it is deleted, or whether it starts again by itself.
 
 ```sh
 $ sp set --name "Login page" --timeout 24h sbogxun5daad4rcird
@@ -780,12 +781,13 @@ sbogxun5daad4rcird is "Login page" and is not deleted by itself
 | --- | --- |
 | `--name N` | What to call it, for people: 1 to 100 characters on one line. `--name ""` removes the name |
 | `--timeout D` | Delete it this long **from now**, such as `30m` or `24h`, or `never` |
+| `--restart no\|always` | `always`: [boot it again](API.md#restart-policy) on its disk when its server restarts or its machine ends. Alone, without the other two |
 | `--json` | Print the full sandbox JSON |
 
 Good to know:
 
 - A name need not be unique, and commands take only the id. It isn't visible inside the sandbox, and a fork has none.
-- A paused sandbox stays paused, and its server may be away.
+- A paused sandbox stays paused, and its server may be away. For `--restart` the server has to be there, and a sandbox that sleeps for being idle wakes.
 - A key with a longest time (`--max-ttl`) counts it from when the sandbox was created, so it can't keep one for longer by asking again: `403`.
 - Once its time has passed, a sandbox can't get more: `409`.
 

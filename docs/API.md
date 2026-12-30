@@ -34,7 +34,7 @@ With the header `X-Safepit-Errors: structured` the same fields come inside `erro
 {"error": {"code": "rate_limited", "message": "rate limit exceeded for API key", "retryable": true, "retry_after_sec": 2}}
 ```
 
-- `code` follows from the status (`invalid_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `sandbox_lost`, `too_large`, `unprocessable`, `rate_limited`, `internal`, `not_supported`, `unreachable`, `unavailable`, `timeout`), except for `owner_suspended` and `limit_exceeded` (`403`), `sandbox_paused`, `idempotency_key_reused`, `idempotency_in_progress`, `default_missing`, `snapshot_is_default`, `node_too_old` and `account_ambiguous` (`409`), `run_failed` (`422`) and `quota_exceeded` (`429`). There may be more of them later.
+- `code` follows from the status (`invalid_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `sandbox_lost`, `too_large`, `unprocessable`, `rate_limited`, `internal`, `not_supported`, `unreachable`, `unavailable`, `timeout`), except for `owner_suspended` and `limit_exceeded` (`403`), `sandbox_paused`, `idempotency_key_reused`, `idempotency_in_progress`, `default_missing`, `snapshot_is_default`, `node_too_old` and `account_ambiguous` (`409`), `run_failed` (`422`), `sandbox_restarting` (`503`) and `quota_exceeded` (`429`). There may be more of them later.
 - `retryable` means that the same request may work later and that sending it again can't do anything twice. After a `502`, an `exec` may have run, so it is `false` there.
 - `limit` is there with `quota_exceeded` and `limit_exceeded`: `{"name", "max", "asked"?, "used"?}`, such as `{"name": "max_vcpus_per_sandbox", "max": 2, "asked": 4}`. The names are those of the [limits of an owner](ADMIN-API.md#owners-and-limits), `max_concurrent` for that of the API key, and `max_queued` for those that [wait](ADMIN-API.md#waiting-for-a-free-place).
 - `owner_suspended` means that whoever runs the server suspended the owner of the key. The message says why, and only `GET /v1/me` works until that ends.
@@ -227,6 +227,7 @@ Create request body (`proto.CreateSandboxRequest`). Every field is optional:
 | `preview_auth` | `"public"` (default) or `"token"`; other values return `400`. `desktop` defaults to `"token"` and rejects `"public"`. |
 | `egress` | Defaults to the API key's policy, then the server default (`--egress-allow`). With no default, **all outbound traffic is denied**. |
 | `queue_sec` | With as many sandboxes as allowed: wait up to this long, 60 to 86400, for a free place instead of `429`. The sandbox is then `queued` and starts by itself. See [waiting for a free place](ADMIN-API.md#waiting-for-a-free-place). |
+| `restart_policy` | `"no"` (default) or `"always"`: boot it again on its disk when its server restarts or its machine ends. Firecracker only. See [restart policy](#restart-policy). |
 | `run` | A command that starts with the sandbox, for work that nobody waits for: `{"cmd" or "shell", "cwd", "user", "env", "stdin", "timeout_ms", "on_exit": {"delete_after_sec": 60}}`. See [a sandbox that runs one command](ADMIN-API.md#a-sandbox-that-runs-one-command). |
 | `agent_auth` | Coding agents that start signed in, such as `["claude=work", "codex"]`: with an [agent account](#agent-accounts), or else an [agent login](#agent-logins). |
 
@@ -273,6 +274,20 @@ Disk quota notes: `disk_mib` is a limit (`Spec.DiskMiB`), not a reservation, so 
 - `pause_reason` is `exited` when the [command that the sandbox was made for](ADMIN-API.md#a-sandbox-that-runs-one-command) has ended. The next call wakes it, as after `idle`.
 - `pause_reason` is `suspended` while the [owner is suspended](ADMIN-API.md#suspension). After that, the next call wakes the sandbox, unless a client had paused it before.
 - You can fork and delete a sandbox that a client paused. A fork runs; its source stays paused.
+
+<a id="restart-policy"></a>Restart policy, for a sandbox that has to be up all the time, such as a web site:
+
+- With `"restart_policy": "always"` in a create, or alone in a `PATCH /v1/sandboxes/{id}`, the node boots the sandbox again whenever its machine is gone: after a reboot or a power cut of the server, a crash of the node that its VM did not outlive, or an end of the VM by itself, such as for lack of memory or a `poweroff` inside. It keeps its id, disk, environment, egress policy, size and limits. Without the policy it would be `lost`.
+- **What was in memory is lost**: the sandbox boots, no program goes on where it was, and `/tmp` on a tmpfs, `/run` and the like are empty. Each executable file in `/etc/safepit/start.d` runs at every boot, once the environment is there. That is where to start a server. Processes started with exec don't come back. A program that ends while the machine runs is not started again: have a supervisor do that.
+- What a program wrote and synced (`fsync`, as databases do) is on the disk of the server, also after a power cut; the rest of the last seconds may be missing. That holds from the first boot for a sandbox created with the policy from a template. One that got it with a `PATCH`, or comes from a snapshot with memory, has it from its next boot on (`{"restart": true}` makes one).
+- The sandbox is never paused for being idle, nor hibernated. One that sleeps when it gets the policy wakes within seconds.
+- A `pause` and a `DELETE` win. One that a client paused, or whose [owner is suspended](ADMIN-API.md#suspension), stays `paused` through a reboot. Its memory is lost then too: `resume` boots it, and until then a fork of it returns `409`.
+- While it is down its `state` is `restarting`, and calls to it return `503` with `"code": "sandbox_restarting"`. After a reboot it starts at once, up to 8 sandboxes of a node at a time. After an end by itself, or a start that failed, it waits 1 s, then twice as long each time, up to 5 minutes. The wait begins at 1 s again once the sandbox ran for 10 minutes. The node never gives up.
+- `GET /v1/sandboxes/{id}`, `PATCH`, `pause` and `resume` have `restart_policy`, `restarts` (failed starts count too), `restart_reason` and `restarted_at`. Lists don't. The [events](#webhooks) are `sandbox.restarting`, each time that it is down or a start failed, and `sandbox.restarted`.
+- `"no"` takes the policy away. `409`: the sandbox does not run at the moment, so it would be lost.
+- `501 not_supported`: on gVisor and the `local` runtime the disk ends with the sandbox, and a node older than the gateway doesn't know the policy. `403`: the API key has `idle_pause_sec` or `idle_delete_sec`. `400`: together with [`run`](ADMIN-API.md#a-sandbox-that-runs-one-command).
+- `timeout_sec` still deletes the sandbox. A fork, and a sandbox made from its snapshot, don't have the policy.
+- `restart` (`true` or `false`) is another field, of a [resize](#resize): restart once, now.
 
 <a id="leases"></a>Leases:
 
@@ -330,7 +345,7 @@ Optional fields on `proto.Sandbox`:
 
 Sandbox IDs are `sb` followed by 16 characters from `[a-z2-7]` (DNS-safe, no hyphens).
 
-States are `queued`, `creating`, `running`, `paused`, `hibernated`, `lost`, `error`, and `destroyed`. Clients should accept unknown state strings so new states do not break them.
+States are `queued`, `creating`, `running`, `paused`, `hibernated`, `restarting`, `lost`, `error`, and `destroyed`. Clients should accept unknown state strings so new states do not break them.
 
 A `queued` sandbox [waits for a free place](ADMIN-API.md#waiting-for-a-free-place), and `queue` has its `position` and the time when it gives up, `expires_at`. You can get, list and delete it; every other call returns `409` with `"code": "sandbox_queued"`. Only a create with `queue_sec` can make one.
 
@@ -533,6 +548,8 @@ A webhook is a URL of yours that Safepit calls when something happens to your sa
 | `sandbox.started` | It runs: just made, resumed, or woken by a call | `create`, `fork`, or empty |
 | `sandbox.paused` | It is paused, with its memory | `idle`, `user`, `exited` after its command, or `suspended` with its owner |
 | `sandbox.stopped` | A paused sandbox was hibernated: it is on disk and uses no memory | `idle`, `user` or `exited`, as when it was paused |
+| `sandbox.restarting` | One with the [restart policy](#restart-policy) `always` does not run, and its node starts it again. Once more for each start that fails | In words |
+| `sandbox.restarted` | It runs again, on its disk and without its memory | Why it had ended |
 | `sandbox.exited` | The [command that it was made for](ADMIN-API.md#a-sandbox-that-runs-one-command) has ended. `data.run` says how | |
 | `sandbox.error` | It could not be started, or its wake broke it | In words |
 | `sandbox.deleted` | It is gone for good | `user`, `timeout`, `idle`, `exited`, `lost`, `error` or `queue_timeout` |
@@ -932,11 +949,12 @@ Registration and heartbeat rules:
 | `GET` | `/internal/v1/info` | `{"id", "runtime", "capacity", "sandboxes", "version", "ready_vms?"}`; `ready_vms` only with `--ready-vms`: `{limit, vms, memory_bytes, max_memory_bytes, served, missed, sizes}` |
 | `GET` | `/internal/v1/held` | `{"sandbox_ids": [...], "ended?": {"<id>": "<reason>"}, "states?": {"<id>": "<state>"}}` |
 | `GET` | `/internal/v1/sandboxes` | `[NodeSandbox]` |
-| `POST` | `/internal/v1/sandboxes` | `proto.NodeCreateRequest {id, template, env, vcpus, memory_mib, disk_mib, egress, auth?, idle_pause_sec?, idle_delete_sec?, run?}` → `proto.NodeSandbox {id, state, runtime, last_active, agent_auth?, run?}`; `422 run_failed` when the command can't start |
+| `POST` | `/internal/v1/sandboxes` | `proto.NodeCreateRequest {id, template, env, vcpus, memory_mib, disk_mib, egress, auth?, idle_pause_sec?, idle_delete_sec?, run?, restart_policy?}` → `proto.NodeSandbox {id, state, runtime, last_active, agent_auth?, run?}`; `422 run_failed` when the command can't start |
 | `GET` | `/internal/v1/sandboxes/{id}` | `NodeSandbox` including `egress_bytes_in?` (upstream→guest) and `egress_bytes_out?` (guest→upstream) when non-zero |
 | `DELETE` | `/internal/v1/sandboxes/{id}` | `204` (deletes snapshots too; gateway records `usage_events` row `kind: "egress_bytes"`, `quantity: in+out` when non-zero) |
 | `POST` | `/internal/v1/sandboxes/{id}/expire-idle` | `{"idle_sec"}` → `204` if paused/hibernated and idle that long by node clock; `409` otherwise |
 | `POST` | `/internal/v1/sandboxes/{id}/pause` · `/resume` | `NodeSandbox`; `pause_reason?` is `idle`, `user`, `exited` or `suspended` |
+| `PUT` | `/internal/v1/sandboxes/{id}/restart-policy` | `{"restart_policy": "no" or "always"}` → `NodeSandbox` with `restart_policy?`, `restarts?`, `restart_reason?`, `restarted_at?`. Only a node with `restart_policy` in its `features` has it; `501 not_supported` when its runtime can't |
 | `PUT` `DELETE` | `/internal/v1/sandboxes/{id}/suspension` | `NodeSandbox`. Pauses the sandbox and refuses to wake it (`403 owner_suspended`) until the `DELETE`, which wakes nothing. Both can be repeated |
 | `GET` | `/internal/v1/sandboxes/{id}/history` · `/history/{exec_id}/output` | `[proto.ExecRecord]` · `proto.ExecOutput` |
 | `PUT` · `DELETE` | `/internal/v1/sandboxes/{id}/leases/{lease}` | `{"ttl_sec"}` → `{id, sandbox_id, ttl_sec, expires_at}` · `204` |

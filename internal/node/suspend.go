@@ -68,7 +68,8 @@ func (n *Node) Suspend(ctx context.Context, id string) (*proto.NodeSandbox, erro
 
 // pauseSuspended pauses e if it runs. Caller holds e.op.
 func (n *Node) pauseSuspended(ctx context.Context, e *entry) error {
-	if e.state.get() != proto.StateRunning {
+	parked := e.parkService()
+	if e.state.get() != proto.StateRunning && !parked {
 		return nil
 	}
 	if err := n.pauseLocked(ctx, e); err != nil {
@@ -113,6 +114,11 @@ func (n *Node) Unsuspend(ctx context.Context, id string) (*proto.NodeSandbox, er
 
 // recordPause writes down who paused e, for the next process. Caller holds e.op.
 func (n *Node) recordPause(e *entry) error {
+	if e.service != nil {
+		if err := n.saveService(e); err != nil {
+			return err
+		}
+	}
 	if e.recorded {
 		if err := n.record(e, e.policy, e.spec); err != nil {
 			return err

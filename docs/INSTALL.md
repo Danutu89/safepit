@@ -405,6 +405,8 @@ For `--join`, re-running keeps `node.env`, so you do not need a join token again
 
 `install.sh` never restarts running services on its own. Restarting `safepit-server` or `safepit-node` keeps hibernated sandboxes, which resume on next use. On Firecracker with its jailer it also keeps running and paused sandboxes. On gVisor or with `--no-jailer` it stops them, and they show as `lost` in `sp ls` for up to 24 hours. A stopped service leaves its Firecracker VMs running for its next start; `sudo sp node stop-sandboxes --data-dir /var/lib/safepit` stops them. After upgrading, the script prints the `systemctl restart` command to run when ready.
 
+A reboot of the machine ends all running and paused sandboxes. Those with the [restart policy](API.md#restart-policy) `always` boot again on their disk, without their memory.
+
 ### Uninstalling
 
 ```bash

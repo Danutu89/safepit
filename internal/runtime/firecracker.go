@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -546,6 +547,7 @@ type fcDrive struct {
 	IsReadOnly   bool   `json:"is_read_only"`
 	IOEngine     string `json:"io_engine,omitempty"`
 	Discard      bool   `json:"discard,omitempty"`
+	CacheType    string `json:"cache_type,omitempty"`
 }
 
 type fcVsock struct {
@@ -778,6 +780,9 @@ func (f *Firecracker) clearVMM(l fcLayout, id string, proc Process, files []os.D
 
 // Create makes a sandbox from a ready VM or its template's snapshot, or boots it.
 func (f *Firecracker) Create(ctx context.Context, spec Spec) (*Instance, error) {
+	if spec.Durable { // a snapshot has the drive that it was made with
+		return f.boot(ctx, spec, false)
+	}
 	if dir, release := f.useWarm(spec); release != nil {
 		if inst := f.createReady(ctx, spec, filepath.Base(dir)); inst != nil {
 			release(false)
@@ -861,7 +866,7 @@ func (f *Firecracker) bootDisk(ctx context.Context, spec Spec, template bool, di
 				HugePages:   f.hugePages(effectiveMemoryMiB(spec)),
 			}},
 			{"/boot-source", fcBootSource{KernelImagePath: f.kernelImagePath(l), BootArgs: f.bootArgs(spec.guestName(), template)}},
-			{"/drives/rootfs", f.rootDrive(l)},
+			{"/drives/rootfs", f.driveOf(l, spec)},
 			{"/vsock", fcVsock{GuestCID: fcGuestCID, UDSPath: l.vsockArg}},
 			{"/balloon", f.balloon()},
 			{"/actions", fcAction{ActionType: "InstanceStart"}},
@@ -947,6 +952,17 @@ func (f *Firecracker) rootDrive(l fcLayout) fcDrive {
 	d := fcDrive{DriveID: "rootfs", PathOnHost: l.vmmPath("rootfs.ext4"), IsRootDevice: true}
 	if f.Trims() {
 		d.IOEngine, d.Discard = "Sync", true
+	}
+	return d
+}
+
+// driveOf is rootDrive for spec. By default Firecracker doesn't tell the guest
+// that its disk has a cache, so what a program there synced may be only in the
+// memory of the machine. A Durable one has it, and its flushes reach the disk.
+func (f *Firecracker) driveOf(l fcLayout, spec Spec) fcDrive {
+	d := f.rootDrive(l)
+	if spec.Durable {
+		d.CacheType = "Writeback"
 	}
 	return d
 }
@@ -1739,27 +1755,36 @@ func (f *Firecracker) stageBlob(blob string, l fcLayout, id, name string) error 
 
 // Destroy forgets the sandbox only once it is really gone, so that a failed
 // Destroy can be called again.
-func (f *Firecracker) Destroy(_ context.Context, id string) error {
+func (f *Firecracker) Destroy(ctx context.Context, id string) error {
 	in, err := f.get(id)
 	if err != nil {
+		if !f.HasDisk(id) {
+			return err
+		}
+		if err := f.Halt(ctx, id); err != nil {
+			return err
+		}
+	} else if err := f.end(in); err != nil {
 		return err
 	}
+	return f.DropDisk(id)
+}
+
+// end stops a sandbox and deletes its directory. A disk that is held stays.
+func (f *Firecracker) end(in *fcInst) error {
 	in.paging.stop()
-	return f.remove(in.layout, id, in.proc)
+	return f.remove(in.layout, in.id, in.proc)
 }
 
 func (f *Firecracker) Close() error {
 	f.closeReady()
 	f.closeWarm()
 	f.mu.Lock()
-	ids := make([]string, 0, len(f.insts))
-	for id := range f.insts {
-		ids = append(ids, id)
-	}
+	insts := slices.Collect(maps.Values(f.insts))
 	f.mu.Unlock()
 	var firstErr error
-	for _, id := range ids {
-		if err := f.Destroy(context.Background(), id); err != nil && !errors.Is(err, ErrNotFound) && firstErr == nil {
+	for _, in := range insts {
+		if err := f.end(in); err != nil && firstErr == nil { // a held disk is for the next process
 			firstErr = err
 		}
 	}
