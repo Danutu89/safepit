@@ -64,6 +64,7 @@ func (n *Node) RestoreInPlace(ctx context.Context, id, snap string) (*proto.Node
 		return nil, err
 	}
 	e.spec.Template, e.spec.NoTemplate = next.spec.Template, next.spec.NoTemplate
+	next.logs.skip = !m.RootOnly // it has what the sandbox in the snapshot printed
 	n.replaceBy(e, next)
 	hibernated := e.manifest != nil
 	e.manifest, e.leftover = nil, false

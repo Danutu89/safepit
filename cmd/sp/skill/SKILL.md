@@ -39,6 +39,7 @@ sp create --devcontainer --upload             # from .devcontainer/devcontainer.
 ```bash
 job=$(sp exec --background --cwd /workspace/app "$id" npm run dev)
 sp logs "$id" "$job"          # what it wrote; -f follows until it ends
+sp logs --all "$id"           # what every service printed, also after the sandbox crashed
 sp preview "$id" 3000         # the URL of the server on port 3000
 sp jobs ls "$id"
 sp jobs wait "$id" "$job"     # exits with the job's exit code

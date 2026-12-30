@@ -576,6 +576,10 @@ func (n *Node) introduceWith(ctx context.Context, e, next *entry) error {
 
 // replaceBy puts next in the place of e's sandbox, which goes.
 func (n *Node) replaceBy(e, next *entry) {
+	n.lastLogs(context.Background(), e)
+	if next.logs.skip {
+		n.skipLogs(e)
+	}
 	old := n.newEntry(e.vm(), e.policy)
 	old.meter = nil
 	old.proxy, old.proxySrv, old.proxyLn = e.proxy, e.proxySrv, e.proxyLn
@@ -587,6 +591,7 @@ func (n *Node) replaceBy(e, next *entry) {
 	e.setSpec(spec)
 	e.auth, e.authOut = next.auth, next.authOut
 	n.guestTold(e, nil)
+	n.followLogs(e)
 	next.guestRT.CloseIdleConnections()
 	n.discard(old)
 	n.log.Info("rebuilt", "sandbox", e.id, "template", e.spec.Template, "vcpus", e.spec.VCPUs, "memory_mib", e.spec.MemoryMiB, "disk_mib", e.spec.DiskMiB)

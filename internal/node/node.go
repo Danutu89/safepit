@@ -100,7 +100,12 @@ type Config struct {
 	// EgressAllowPrivate opens private addresses, but not the node's own, to
 	// the sandboxes whose policy leaves block_private out.
 	EgressAllowPrivate bool
-	Logger             *slog.Logger
+	// LogSize is how many bytes of what its services print are kept of each
+	// sandbox, under StateDir; 0 keeps nothing. LogRetention is for how long
+	// after the sandbox is gone; 0 is not at all.
+	LogSize      int64
+	LogRetention time.Duration
+	Logger       *slog.Logger
 }
 
 // maxEgressConns bounds the open connections of one sandbox to its proxy.
@@ -118,6 +123,8 @@ type Node struct {
 
 	records *hibernateStore // nil without a StateDir
 	meter   *meter
+	logs    *logStore // nil when the node keeps no logs, see logs.go
+	logRate rate      // of all sandboxes together
 
 	// retellAfter is the pause between two tries to tell a running guest what
 	// it missed: each may take seconds, and requests wait for it.
@@ -165,6 +172,7 @@ type entry struct {
 	leases        leases       // see leases.go
 	history       execHistory  // see exec_history.go
 	run           sandboxRun   // see run.go
+	logs          logTail      // see logs.go
 	meter         *meter       // see usage.go; nil for the stand-in of a rebuild
 	metered       metered      // under meter.mu
 	copying       bool         // SnapshotForFork has it run for a moment; under op
@@ -261,7 +269,9 @@ func New(cfg Config) *Node {
 			n.events.open(filepath.Join(cfg.StateDir, "events.jsonl"), n.log)
 		}
 	}
+	n.openLogs()
 	n.loadRunning()
+	n.findLogs()
 	n.findHistories()
 	n.findRuns()
 	n.prepareWork()
@@ -488,7 +498,10 @@ func (n *Node) newEntry(id string, policy *proto.EgressPolicy) *entry {
 // newEntryWith is newEntry with the proxy given, which has policy.
 func (n *Node) newEntryWith(id string, policy *proto.EgressPolicy, proxy *egress.Proxy) *entry {
 	e := &entry{id: id, policy: policy, proxy: proxy, meter: n.meter}
-	e.state.moved = func(state string) { e.meter.moved(e, state) }
+	e.state.moved = func(state string) {
+		e.meter.moved(e, state)
+		n.logsMoved(e, state)
+	}
 	e.vmID.Store(id)
 	e.trim.at.Store(time.Now().UnixNano())
 	e.proxy.Logger = n.log
@@ -1018,8 +1031,10 @@ func (n *Node) pauseLocked(ctx context.Context, e *entry) error {
 		}
 		n.log.Warn("agent session not read before a pause", "sandbox", e.id, "err", err)
 	}
+	n.lastLogs(ctx, e)
 	if err := n.cfg.Runtime.Pause(ctx, e.vm()); err != nil {
 		n.putBack(ctx, e)
+		n.followLogs(e)
 		return err
 	}
 	e.state.set(proto.StatePaused)
@@ -1048,7 +1063,7 @@ func (n *Node) snapshotFor(ctx context.Context, src *entry, prefix string) (*sna
 	m, err := n.cfg.Runtime.Snapshot(ctx, src.vm(), n.cfg.Snapshots, prefix)
 	// Firecracker resets the guest's vsock connections when it takes a
 	// snapshot: the next request needs a new one.
-	src.guestRT.CloseIdleConnections()
+	n.newConns(src)
 	if err != nil {
 		n.cleanupSnapshotPrefix(prefix)
 		return nil, err
@@ -1123,7 +1138,7 @@ func (n *Node) ForkAs(ctx context.Context, id string, req proto.NodeForkRequest)
 	e.setSpec(spec)
 	if direct {
 		_, err = forker.Fork(ctx, src.vm(), spec, func() {
-			src.guestRT.CloseIdleConnections() // as in snapshotFor
+			n.newConns(src) // as in snapshotFor
 			release()
 		})
 	} else {
@@ -1420,6 +1435,7 @@ func (n *Node) destroyLocked(ctx context.Context, e *entry) error {
 	if err := n.unkeep(e); err != nil {
 		return err
 	}
+	n.lastLogs(ctx, e)
 	if e.state.get() != proto.StateHibernated || e.leftover {
 		if err := n.cfg.Runtime.Destroy(ctx, e.vm()); err != nil && !errors.Is(err, runtime.ErrNotFound) {
 			n.stuck(e)
@@ -1461,6 +1477,7 @@ func (n *Node) Close() error {
 		}
 	}
 	n.meterAll()
+	n.logs.closeAll()
 	errs = append(errs, n.cfg.Runtime.Close())
 	n.events.end()
 	if n.records != nil {
@@ -1473,6 +1490,7 @@ func (n *Node) closeOne(e *entry) error {
 	_ = e.stopRebuild(context.Background())
 	e.op.Lock()
 	defer e.op.Unlock()
+	defer e.logs.stop()
 	if e.state.get() == proto.StateDestroyed {
 		return nil
 	}
@@ -1506,6 +1524,7 @@ func (n *Node) Run(ctx context.Context) {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
+					n.pruneLogs()
 					if n.meter.saveDue() {
 						n.meterAll()
 					}
@@ -1831,6 +1850,8 @@ func (n *Node) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /internal/v1/sandboxes/{id}/history", n.handleExecHistory)
 	mux.HandleFunc("GET /internal/v1/sandboxes/{id}/history/{exec}/output", n.handleExecOutput)
+	mux.HandleFunc("GET /internal/v1/sandboxes/{id}/logs", n.handleLogs)
+	mux.HandleFunc("DELETE /internal/v1/sandboxes/{id}/logs", n.handleClearLogs)
 	mux.HandleFunc("GET /internal/v1/sandboxes/{id}/egress/blocked", n.handleEgressBlocked)
 	mux.HandleFunc("PUT /internal/v1/sandboxes/{id}/leases/{lease}", n.handlePutLease)
 	mux.HandleFunc("DELETE /internal/v1/sandboxes/{id}/leases/{lease}", n.handleDeleteLease)

@@ -19,7 +19,7 @@ import (
 // sp runs a command that talks to a gateway, in this process.
 func sp(t *testing.T, in string, args ...string) (code int, stdout, stderr string, err error) {
 	t.Helper()
-	codes := map[string]func([]string) (int, error){"exec": cmdExec, "jobs": cmdJobs, "shell": cmdShell, "run": cmdRun}
+	codes := map[string]func([]string) (int, error){"exec": cmdExec, "jobs": cmdJobs, "logs": cmdLogs, "shell": cmdShell, "run": cmdRun}
 	plain := map[string]func([]string) error{
 		"access": cmdAccess, "agent": cmdAgent, "cp": cmdCp, "create": cmdCreate, "desktop": cmdDesktop, "firewall": cmdFirewall, "fork": cmdFork,
 		"history": cmdHistory, "login": cmdLogin, "ls": cmdLs, "mcp": cmdMCP, "output": cmdOutput, "pause": cmdPause, "preview": cmdPreview, "rebuild": cmdRebuild,
@@ -64,7 +64,7 @@ func clientCommands(t *testing.T) map[string][]string {
 		"desktop": {"desktop", "sb1"}, "desktop stop": {"desktop", "--stop", "sb1"}, "desktop revoke": {"desktop", "--revoke", "sb1"},
 		"desktop screenshot": {"desktop", "screenshot", "sb1"}, "exec": {"exec", "sb1", "true"},
 		"firewall get": {"firewall", "get", "sb1"}, "firewall set": {"firewall", "set", "--allow=a.test", "sb1"}, "fork": {"fork", "sb1"},
-		"history": {"history", "sb1"}, "output": {"output", "sb1", "ex1"}, "jobs ls": {"jobs", "ls", "sb1"}, "jobs logs": {"jobs", "logs", "sb1", "4"},
+		"history": {"history", "sb1"}, "output": {"output", "sb1", "ex1"}, "logs": {"logs", "sb1", "4"}, "logs all": {"logs", "--all", "sb1"}, "jobs ls": {"jobs", "ls", "sb1"}, "jobs logs": {"jobs", "logs", "sb1", "4"},
 		"jobs kill": {"jobs", "kill", "sb1", "4"}, "jobs wait": {"jobs", "wait", "sb1"}, "ls": {"ls"}, "pause": {"pause", "sb1"}, "resume": {"resume", "sb1"},
 		"preview": {"preview", "sb1", "80"}, "rebuild": {"rebuild", "-y", "sb1"}, "resize": {"resize", "sb1", "--vcpus=2"},
 		"restore": {"restore", "sb1", "--snapshot=s", "-y"}, "rm": {"rm", "sb1"}, "snapshot save": {"snapshot", "save", "sb1", "--name=s"},
@@ -169,7 +169,7 @@ func TestCommandsHelp(t *testing.T) {
 	t.Setenv("SAFEPIT_URL", "http://127.0.0.1:1")
 	for _, name := range []string{
 		"access", "access ls", "agent", "agent ls", "agent login", "agent logout", "cp", "create", "desktop", "desktop screenshot", "exec", "firewall get", "firewall set",
-		"fork", "history", "jobs ls", "login", "ls", "mcp install", "output", "pause", "preview", "rebuild", "resize", "restore", "resume", "rm", "shell",
+		"fork", "history", "jobs ls", "login", "logs", "ls", "mcp install", "output", "pause", "preview", "rebuild", "resize", "restore", "resume", "rm", "shell",
 		"snapshot", "snapshot save", "snapshot ls", "snapshot rm", "snapshot files", "snapshot import", "ssh-config", "status", "templates", "tunnel", "webhook", "webhook ls", "whoami",
 	} {
 		code, out, usage, err := sp(t, "", append(strings.Fields(name), "-h")...)

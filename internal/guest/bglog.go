@@ -28,6 +28,7 @@ var defaultLogLimits = logLimits{size: 8 << 20, keep: 4 << 20, finished: 16, gra
 const (
 	logCheckFast = 50 * time.Millisecond
 	logCheckSlow = 250 * time.Millisecond
+	logCheckHeld = time.Second // only what ended processes left running can write
 	logCheckIdle = 10 * time.Second
 )
 
@@ -47,11 +48,22 @@ type bgLog struct {
 	dropped int64
 	// bounded: who writes to it keeps it in its limits (exec_detach.go).
 	bounded bool
+	// For the node's copy (sandboxlog.go): id and source are set by watchLog, and
+	// what is before base was printed in the sandbox that this one is a copy of.
+	id     uint64
+	source string
+	base   int64
+	// held: its process has ended, and at heldAt something else had it open, such
+	// as the service that a start hook left running.
+	held   bool
+	heldAt time.Time
 }
 
 // watchLog adds the log of a process that was just started.
 func (s *Server) watchLog(l *bgLog) {
 	s.mu.Lock()
+	s.logSeq++
+	l.id = s.logSeq
 	s.logs = append(s.logs, l)
 	start := !s.watchingLogs
 	s.watchingLogs = true
@@ -77,12 +89,14 @@ func (s *Server) watchLogs() {
 		case <-s.logStarted:
 			pause = logCheckFast
 		case <-t.C:
-			grew, running := s.checkLogs()
+			grew, running, held := s.checkLogs()
 			switch {
 			case grew:
 				pause = logCheckFast
 			case running:
 				pause = min(2*pause, logCheckSlow)
+			case held:
+				pause = min(2*pause, logCheckHeld)
 			default:
 				pause = min(2*pause, logCheckIdle)
 			}
@@ -92,8 +106,9 @@ func (s *Server) watchLogs() {
 }
 
 // checkLogs applies the limits. grew says whether a log got much longer since
-// the last time, running whether a background process still runs.
-func (s *Server) checkLogs() (grew, running bool) {
+// the last time, running whether a background process still runs, and held whether
+// something that one left behind may still write.
+func (s *Server) checkLogs() (grew, running, held bool) {
 	s.checkingLogs.Lock()
 	defer s.checkingLogs.Unlock()
 	s.mu.Lock()
@@ -104,6 +119,7 @@ func (s *Server) checkLogs() (grew, running bool) {
 		at time.Time
 	}
 	var finished []ended
+	changed := false
 	for _, l := range logs {
 		if fi, err := l.f.Stat(); err == nil {
 			size := fi.Size()
@@ -117,15 +133,25 @@ func (s *Server) checkLogs() (grew, running bool) {
 					l.dropped += dropped
 				}
 			}
+			changed = changed || size != l.seen
 			l.seen = size
 		}
 		l.p.mu.Lock()
-		if l.p.live() {
-			running = true
-		} else {
-			finished = append(finished, ended{l, l.p.endedAt})
-		}
+		live, endedAt := l.p.live(), l.p.endedAt
 		l.p.mu.Unlock()
+		if live {
+			running = true
+			continue
+		}
+		finished = append(finished, ended{l, endedAt})
+		// A file that nobody has open stays so: only who has it passes it on.
+		if first := l.heldAt.IsZero(); first || l.held && time.Since(l.heldAt) >= logCheckIdle {
+			l.held, l.heldAt = openElsewhere(l.f), time.Now()
+		}
+		held = held || l.held
+	}
+	if changed {
+		s.tellLogs()
 	}
 	slices.SortFunc(finished, func(a, b ended) int { return a.at.Compare(b.at) })
 	extra := len(finished) - s.logLimits.finished
@@ -137,7 +163,7 @@ func (s *Server) checkLogs() (grew, running bool) {
 			extra--
 		}
 	}
-	return grew, running
+	return grew, running, held
 }
 
 // removeLog deletes a log that nothing can write to any more. While something

@@ -49,7 +49,8 @@ func startError(c *exec.Cmd, err error) error {
 
 // ownLog gives f, the output of c, to the user of c.
 func ownLog(c *exec.Cmd, f *os.File) error {
-	if cred := c.SysProcAttr.Credential; cred != nil {
+	if a := c.SysProcAttr; a != nil && a.Credential != nil {
+		cred := a.Credential
 		return f.Chown(int(cred.Uid), int(cred.Gid))
 	}
 	return nil

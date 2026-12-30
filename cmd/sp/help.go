@@ -33,7 +33,7 @@ var helpGroups = []helpGroup{
 	}},
 	{"Servers and long commands", []helpLine{
 		{"preview <id> <port>", "print the URL of a server in a sandbox"},
-		{"logs [-f] <id> [job]", "print what a job wrote (the same as sp jobs logs)"},
+		{"logs [-f] <id> [job]", "print what a job wrote (--all: what all services printed, also when it sleeps or is gone)"},
 		{"jobs ls|logs|wait|kill <id>", "follow and end what sp exec --background started"},
 		{"history <id> [--json]", "list what ran in a sandbox through exec"},
 		{"output <id> [exec-id]", "show what a command of the history printed"},

@@ -59,6 +59,7 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 	t.Run("AccessRequestsConcurrent", func(t *testing.T) { testAccessRequestsConcurrent(t, open(t)) })
 	t.Run("Usage", func(t *testing.T) { testUsage(t, open(t)) })
 	t.Run("PruneHistory", func(t *testing.T) { testPruneHistory(t, open(t)) })
+	t.Run("DeletedSandbox", func(t *testing.T) { testDeletedSandbox(t, open(t)) })
 	t.Run("Webhooks", func(t *testing.T) { testWebhooks(t, open(t)) })
 	t.Run("Deliveries", func(t *testing.T) { testDeliveries(t, open(t)) })
 	t.Run("IdempotentCalls", func(t *testing.T) { testIdempotentCalls(t, open(t)) })

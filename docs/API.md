@@ -168,6 +168,8 @@ What an agent can ask before it starts:
 | `POST` | `/v1/sandboxes/{id}/resume` | Resume a paused or hibernated sandbox, whoever [paused it](#pause) |
 | `GET` | `/v1/sandboxes/{id}/history` | What ran through exec, see [Exec history](#exec-history). Wakes nothing |
 | `GET` | `/v1/sandboxes/{id}/history/{exec_id}/output` | The end of what one command printed. Wakes nothing |
+| `GET` | `/v1/sandboxes/{id}/logs?after=&limit=` | What services printed, also when it is gone, see [Logs](#logs). Wakes nothing |
+| `DELETE` | `/v1/sandboxes/{id}/logs` | Delete the logs kept so far, also when it is gone (`204`) |
 | `PUT` | `/v1/sandboxes/{id}/leases/{lease}` | Make or renew a [lease](#leases): the sandbox is not paused for being idle |
 | `DELETE` | `/v1/sandboxes/{id}/leases/{lease}` | End a lease (`204`, also when it has ended) |
 | `POST` | `/v1/sandboxes/{id}/wake` | [Start waking it](#wake) before its first call; answers at once (`202`) |
@@ -340,7 +342,7 @@ A `hibernated` sandbox survives a node restart when the node has a persistent da
 
 A `lost` sandbox is gone from its node and cannot come back. This happens when a node restarts (for running or paused sandboxes, or hibernated ones whose snapshot or record is missing) or when a sandbox exits on its own. In the second case, `state_reason` is `it ran out of memory (<size> MiB)`, `its node ran out of memory`, or `it stopped by itself`.
 
-You can still get, list, and delete a `lost` sandbox. Every other operation returns `410` with `sandbox <id> was lost: <state_reason>` (or `its node restarted without it` when no reason is known). A `lost` usage event is recorded when the loss is discovered, followed by `destroy` when the record is deleted. An offline node loses nothing: its sandboxes keep their state and return `503` until it reconnects. The gateway discovers losses on the node's next register or heartbeat; during the seconds before that, calls may return the node's `404`.
+You can still get, list, and delete a `lost` sandbox, and read its [logs](#logs). Every other operation returns `410` with `sandbox <id> was lost: <state_reason>` (or `its node restarted without it` when no reason is known). A `lost` usage event is recorded when the loss is discovered, followed by `destroy` when the record is deleted. An offline node loses nothing: its sandboxes keep their state and return `503` until it reconnects. The gateway discovers losses on the node's next register or heartbeat; during the seconds before that, calls may return the node's `404`.
 
 ### Egress policy
 
@@ -652,6 +654,29 @@ Every answer of an exec that was accepted has the id of its record in the `X-Saf
 - Terminals, SSH, tunnels and file calls are not recorded. A fork starts with an empty history, and deleting the sandbox deletes it.
 - The node keeps the history in memory while the sandbox runs, and in an encrypted file while it is hibernated or its node is stopped. A node that crashes loses what came after the last of these. `409` means a node too old to keep a history.
 
+#### Logs
+
+What the [start hooks](ARCHITECTURE.md#sandbox-logs) of a sandbox and its background processes print is copied out of it by its node, so the last output of an app that crashed can be read while the sandbox sleeps and for a while after it is gone. Asking for it wakes nothing and is not activity.
+
+`GET /v1/sandboxes/{id}/logs?after=<cursor>&limit=200`:
+
+```json
+{"entries": [{"cursor": "41", "time": "2027-01-10T09:12:20Z", "source": "start.d/10-app", "pid": 412, "text": "listening on 3000\n"},
+             {"cursor": "42", "time": "2027-01-10T09:12:24Z", "source": "start.d/10-app", "pid": 412, "text": "Error: connect ECONNREFUSED\n"}],
+ "cursor": "42", "more": false}
+```
+
+- Without `after` it is the newest entries. With it, those after that cursor, and `after=0` is from the oldest one on. `limit` is 1 to 1000. Go on with the `cursor` of the answer, at once when `more` is true. To follow a log, ask again every second or so.
+- An entry is what one process printed within a moment: stdout and stderr together, often several lines, sometimes a part of one. `source` is `start.d/<file>` for a start hook, with all that it left running, or `exec` for a background process, the command of a [`run`](ADMIN-API.md#a-sandbox-that-runs-one-command) included. `pid` is that of the hook or the process. `time` is when the node read it, usually less than a second after it was printed. Commands that somebody waits for are in the [history](#exec-history), and what a service writes to files of its own is only in the sandbox.
+- A node keeps the last 10 MiB of each sandbox (`--sandbox-log-size`), for 24 hours after it is gone (`--sandbox-log-retention`), and of all that are gone together at most 1 GiB: then the oldest go sooner. `missed` says that what came right after the cursor was deleted before this request.
+- `DELETE /v1/sandboxes/{id}/logs` deletes what is kept so far, of a sandbox that is there or gone. Deleting the sandbox does not: to leave nothing behind, delete its logs after it. An operator can keep nothing after a delete with `--sandbox-log-retention=0`, or nothing at all with `--sandbox-log-size=0`.
+- What counts for the speed is the room that entries take on the disk, and 512 bytes for each. A program that prints more than 256 KiB a second for long loses the oldest of it, and so do all together above 8 MiB a second on one node. `lost_bytes` is how much is missing before an entry.
+- `ended` says that the sandbox is gone and nothing more will come. When its logs are gone too it is `404`. `lost` and deleted sandboxes answer like the others, to the keys that could use them, for as long as the server has their record ([`--history-retention`](CONFIGURATION.md#security-limits-ha-and-tls)).
+- What is printed in the last moment before a machine or a VM dies may be missing. A pause, a delete and a rebuild wait up to half a second for the last output, unless the sandbox printed far too much before.
+- A fork, and a new sandbox from a snapshot, starts with an empty log. A rebuild, a restore and a resize go on with the same one.
+- The logs are encrypted on the disk of the node, but whoever may use the sandbox can read them: don't print a secret.
+- `409` means that the node keeps no logs or is too old. A sandbox whose template has a guest agent from before the logs has empty ones.
+
 ### Terminal
 
 `GET /v1/sandboxes/{id}/pty` opens a WebSocket connected to an interactive PTY. Authentication uses the normal API key header (single-sandbox MCP tokens are refused). Missing WebSocket headers return `426`, and an older guest-agent returns `501`.
@@ -939,6 +964,8 @@ Registration and heartbeat rules:
 | `POST` | `/internal/v1/sandboxes/{id}/pause` · `/resume` | `NodeSandbox`; `pause_reason?` is `idle`, `user`, `exited` or `suspended` |
 | `PUT` `DELETE` | `/internal/v1/sandboxes/{id}/suspension` | `NodeSandbox`. Pauses the sandbox and refuses to wake it (`403 owner_suspended`) until the `DELETE`, which wakes nothing. Both can be repeated |
 | `GET` | `/internal/v1/sandboxes/{id}/history` · `/history/{exec_id}/output` | `[proto.ExecRecord]` · `proto.ExecOutput` |
+| `GET` | `/internal/v1/sandboxes/{id}/logs?after=&limit=` | `proto.LogPage`, also for a sandbox that is gone |
+| `DELETE` | `/internal/v1/sandboxes/{id}/logs` | `204` |
 | `PUT` · `DELETE` | `/internal/v1/sandboxes/{id}/leases/{lease}` | `{"ttl_sec"}` → `{id, sandbox_id, ttl_sec, expires_at}` · `204` |
 | `POST` | `/internal/v1/sandboxes/{id}/wake-ahead` | `NodeSandbox`. Without `?asked=1`, only a sandbox the node paused for being idle; with it, also a hibernated one. Never one that a client paused. Not activity, and a no-op until a call after an earlier one |
 | `POST` | `/internal/v1/sandboxes/{id}/fork` | `{"new_id", egress?, idle_pause_sec?, idle_delete_sec?}` → child `NodeSandbox` |

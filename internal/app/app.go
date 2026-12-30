@@ -147,6 +147,10 @@ type Config struct {
 	IdleTimeout    time.Duration
 	HibernateAfter time.Duration
 	TickInterval   time.Duration
+	// SandboxLogMiB is how much of what its services print a node keeps of each
+	// sandbox (0 = nothing), and SandboxLogRetention for how long after it is gone.
+	SandboxLogMiB       int
+	SandboxLogRetention time.Duration
 
 	DefaultEgress *proto.EgressPolicy
 	Logger        *slog.Logger
@@ -792,6 +796,8 @@ func (a *App) startNode(ctx context.Context, cfg *Config) error {
 		IdleTimeout:    cfg.IdleTimeout,
 		HibernateAfter: cfg.HibernateAfter,
 		TickInterval:   cfg.TickInterval,
+		LogSize:        int64(cfg.SandboxLogMiB) << 20,
+		LogRetention:   cfg.SandboxLogRetention,
 		TokenPath:      filepath.Join(cfg.DataDir, "node-token"),
 		StateDir:       stateDir,
 		// The default store is in the data directory.
