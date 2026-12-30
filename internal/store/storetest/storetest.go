@@ -53,6 +53,7 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 	t.Run("Sandboxes", func(t *testing.T) { testSandboxes(t, open(t)) })
 	t.Run("SandboxLists", func(t *testing.T) { testSandboxLists(t, open(t)) })
 	t.Run("MarkSandboxLost", func(t *testing.T) { testMarkSandboxLost(t, open(t)) })
+	t.Run("SandboxWithItsUsage", func(t *testing.T) { testSandboxWithItsUsage(t, open(t)) })
 	t.Run("SandboxMetadataFilter", func(t *testing.T) { testSandboxMetadataFilter(t, open(t)) })
 	t.Run("Snapshots", func(t *testing.T) { testSnapshots(t, open(t)) })
 	t.Run("SnapshotLimitConcurrent", func(t *testing.T) { testSnapshotLimitConcurrent(t, open(t)) })
@@ -361,6 +362,75 @@ func testMarkSandboxLost(t *testing.T, st store.Store) {
 			t.Errorf("mark %s after delete: %v %v", id, ok, err)
 		}
 	}
+}
+
+// What a sandbox used is stored with the change that it is about, or not at all.
+func testSandboxWithItsUsage(t *testing.T, st store.Store) {
+	defer st.Close()
+	ctx := t.Context()
+	must(t, st.UpsertTemplate(ctx, store.Template{ID: "base", Name: "base", RootfsKey: "r", KernelKey: "k"}))
+	must(t, st.UpsertNode(ctx, store.Node{ID: "n1", Runtime: "local", State: "ready"}))
+	sb := store.Sandbox{ID: "s1", OwnerID: "o1", TemplateID: "base", NodeID: "n1", Runtime: "local", State: "creating"}
+	must(t, st.CreateSandbox(ctx, sb))
+	at := us(time.Now().Add(-time.Minute))
+	used := func(kind string, quantity int64) store.UsageEvent {
+		return store.UsageEvent{SandboxID: "s1", OwnerID: "o1", Kind: kind, Quantity: quantity, At: at}
+	}
+	want := func(want ...string) {
+		t.Helper()
+		l, err := st.ListUsage(ctx, "")
+		must(t, err)
+		got := []string{}
+		for _, e := range l {
+			if !e.At.Equal(at) || e.SandboxID != "s1" || e.OwnerID != "o1" {
+				t.Errorf("usage %+v", e)
+			}
+			got = append(got, fmt.Sprint(e.Kind, " ", e.Quantity))
+		}
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Errorf("usage %v, want %v", got, want)
+		}
+	}
+
+	none := sb
+	none.ID = "none"
+	wantNotFound(t, st.RecordSandbox(ctx, none, used("create", 0)))
+	want()
+	sb.State = "running"
+	for range 2 { // the answer to the first got lost
+		must(t, st.RecordSandbox(ctx, sb, used("create", 0)))
+	}
+	want("create 1")
+	if got, err := st.GetSandbox(ctx, "s1"); err != nil || got.State != "running" {
+		t.Errorf("%+v, %v", got, err)
+	}
+
+	leases, _ := st.(store.LeaseStore)
+	held := func(want bool) { // by somebody who destroys it
+		t.Helper()
+		if leases == nil {
+			return
+		}
+		if free, err := leases.AcquireLease(ctx, "sandbox/s1", "other", time.Nanosecond, time.Now()); err != nil || free == want {
+			t.Errorf("the lease is free: %v, %v", free, err)
+		}
+	}
+	if leases != nil {
+		if ok, err := leases.AcquireLease(ctx, "sandbox/s1", "me", time.Hour, time.Now()); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+	}
+	end := store.SandboxEnd{Lease: "sandbox/s1", Holder: "me", Usage: []store.UsageEvent{used("destroy", 0), used("egress_bytes", 7)}}
+	wantNotFound(t, st.EndSandbox(ctx, "none", end))
+	held(true)
+	want("create 1")
+	must(t, st.EndSandbox(ctx, "s1", end))
+	held(false)
+	want("create 1", "destroy 1", "egress_bytes 7")
+	wantNotFound(t, st.EndSandbox(ctx, "s1", end))
+	want("create 1", "destroy 1", "egress_bytes 7")
+	_, err := st.GetSandbox(ctx, "s1")
+	wantNotFound(t, err)
 }
 
 func testSandboxes(t *testing.T, st store.Store) {

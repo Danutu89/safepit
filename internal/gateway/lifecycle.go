@@ -552,12 +552,13 @@ func (s *Server) recorded(write func() error) error {
 // On an error the record still has its old state and nothing is billed.
 func (s *Server) recordState(ctx context.Context, sb, billed store.Sandbox, kind string, evs ...store.Event) (store.Sandbox, error) {
 	ctx = context.WithoutCancel(ctx)
-	err := s.recorded(func() error { return s.cfg.Store.UpdateSandbox(ctx, sb, evs...) })
+	use := usageEvent(billed, kind, 0)
+	use.At = time.Now().UTC() // of all the tries
+	err := s.recorded(func() error { return s.cfg.Store.RecordSandbox(ctx, sb, use, evs...) })
 	if err != nil {
 		s.log.Error("store sandbox state", "sandbox", sb.ID, "state", sb.State, "err", err)
 		return sb, err
 	}
-	s.usage(ctx, billed, kind)
 	if cur, err := s.cfg.Store.GetSandbox(ctx, sb.ID); err == nil {
 		return cur, nil
 	}

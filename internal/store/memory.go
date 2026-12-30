@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -387,6 +388,20 @@ func (m *Memory) updateSandbox(s Sandbox, evs ...Event) error {
 	return m.persist()
 }
 
+func (m *Memory) RecordSandbox(ctx context.Context, s Sandbox, use UsageEvent, evs ...Event) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if old, ok := m.data.Sandboxes[s.ID]; !ok || old.DeletedAt != nil {
+		return ErrNotFound
+	}
+	if use.At.IsZero() || !slices.ContainsFunc(m.data.Usage, func(e UsageEvent) bool {
+		return e.At.Equal(use.At) && e.SandboxID == use.SandboxID && e.Kind == use.Kind
+	}) {
+		m.addUsage(use)
+	}
+	return m.updateSandbox(s, evs...)
+}
+
 func (m *Memory) ChangeSandbox(ctx context.Context, id string, c SandboxChange) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -499,6 +514,10 @@ func (m *Memory) sandboxes(want func(Sandbox) bool) []Sandbox {
 
 // DeleteSandbox soft-deletes (the row stays for usage history).
 func (m *Memory) DeleteSandbox(ctx context.Context, id string, evs ...Event) error {
+	return m.EndSandbox(ctx, id, SandboxEnd{}, evs...)
+}
+
+func (m *Memory) EndSandbox(ctx context.Context, id string, end SandboxEnd, evs ...Event) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s, ok := m.data.Sandboxes[id]
@@ -513,6 +532,12 @@ func (m *Memory) DeleteSandbox(ctx context.Context, id string, evs ...Event) err
 	maps.DeleteFunc(m.data.APIKeys, func(_ string, k APIKey) bool { return id != "" && k.SandboxID == id })
 	m.dropAccessRequests(id)
 	delete(m.data.Queue, id)
+	for _, e := range end.Usage {
+		m.addUsage(e)
+	}
+	if end.Lease != "" {
+		m.releaseLease(end.Lease, end.Holder)
+	}
 	m.addEvents(evs...)
 	return m.persist()
 }
@@ -539,6 +564,12 @@ func (m *Memory) MarkSandboxLost(ctx context.Context, id, reason string, evs ...
 func (m *Memory) AppendUsage(ctx context.Context, e UsageEvent) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.addUsage(e)
+	return m.persist()
+}
+
+// addUsage adds e; the caller holds mu and persists.
+func (m *Memory) addUsage(e UsageEvent) {
 	m.nextUsage++
 	e.ID = m.nextUsage
 	if e.At.IsZero() {
@@ -548,7 +579,6 @@ func (m *Memory) AppendUsage(ctx context.Context, e UsageEvent) error {
 		e.Quantity = 1
 	}
 	m.data.Usage = append(m.data.Usage, e)
-	return m.persist()
 }
 
 func (m *Memory) ListUsage(ctx context.Context, sandboxID string) ([]UsageEvent, error) {

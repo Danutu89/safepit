@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/Danutu89/safepit/internal/proto"
+	"github.com/Danutu89/safepit/internal/store"
 )
 
 // A sandbox is on record for as long as its node may have it. Whatever fails on
@@ -31,13 +32,41 @@ func TestDeleteThatFails(t *testing.T) {
 			t.Errorf("without %s: %d sandboxes on the node after the second try", tc.method, n)
 		}
 	}
-	// The mark of a deletion that can't be taken away is nobody's problem.
+}
+
+// The record, the usage and the mark of a deletion end together: all of them
+// or none. When somebody else deletes the record meanwhile, the mark goes too,
+// and what is used counts once.
+func TestDeleteEndsTheMarkAndCountsOnce(t *testing.T) {
 	st := newBadStore()
 	s, _ := snapServer(t, st)
 	id := s.make("a", `{}`)
-	st.breaks("ReleaseLease", 1)
+	want := func(when string, marked bool, destroyed int) {
+		t.Helper()
+		free, err := st.AcquireLease(t.Context(), destroyMark(id), "test", time.Nanosecond, time.Now())
+		if err != nil || free == marked {
+			t.Errorf("%s: the mark is free: %v, %v", when, free, err)
+		}
+		l, err := st.ListUsage(t.Context(), id)
+		n := 0
+		for _, e := range l {
+			if e.Kind == "destroy" {
+				n++
+			}
+		}
+		if err != nil || n != destroyed {
+			t.Errorf("%s: %d destroys counted, want %d: %v", when, n, destroyed, err)
+		}
+	}
+	st.breaks("DeleteSandbox", 1)
+	s.wantFailure(500, "a", "DELETE", "/v1/sandboxes/"+id, "")
+	want("the record can't be deleted", true, 0)
+	st.on("DeleteSandbox", func(int) error { return store.ErrNotFound }) // another replica was first
 	s.want(204, "a", "DELETE", "/v1/sandboxes/"+id, "")
-	st.only(t, "deleted")
+	want("already deleted", false, 0)
+	st.mend()
+	s.want(204, "a", "DELETE", "/v1/sandboxes/"+id, "")
+	want("deleted", false, 1)
 }
 
 // The reaper finds later what it couldn't list now.

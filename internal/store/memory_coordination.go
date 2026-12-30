@@ -106,10 +106,14 @@ func (m *Memory) RenewLease(ctx context.Context, name, holder string, ttl time.D
 func (m *Memory) ReleaseLease(ctx context.Context, name, holder string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.releaseLease(name, holder)
+	return nil
+}
+
+func (m *Memory) releaseLease(name, holder string) {
 	if l, ok := m.leases[name]; ok && l.holder == holder {
 		delete(m.leases, name)
 	}
-	return nil
 }
 
 func (m *Memory) CreateSandboxWithQuota(ctx context.Context, s Sandbox, q Quota) error {

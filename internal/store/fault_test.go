@@ -314,6 +314,14 @@ var writes = []storeOp{
 	{"update sandbox", func(ctx context.Context, s *store.SQL) error {
 		return s.UpdateSandbox(ctx, store.Sandbox{ID: "s1", OwnerID: "o1", TemplateID: "base", State: "paused"})
 	}},
+	{"record sandbox", func(ctx context.Context, s *store.SQL) error {
+		return s.RecordSandbox(ctx, store.Sandbox{ID: "s1", OwnerID: "o1", TemplateID: "base", State: "paused"},
+			store.UsageEvent{SandboxID: "s1", OwnerID: "o1", Kind: "pause", At: seedAt})
+	}},
+	{"end sandbox", func(ctx context.Context, s *store.SQL) error {
+		return s.EndSandbox(ctx, "s1", store.SandboxEnd{Lease: "reaper", Holder: "r1",
+			Usage: []store.UsageEvent{{SandboxID: "s1", OwnerID: "o1", Kind: "destroy", At: seedAt}}})
+	}},
 	{"delete sandbox", func(ctx context.Context, s *store.SQL) error { return s.DeleteSandbox(ctx, "s1") }},
 	{"lose sandbox", func(ctx context.Context, s *store.SQL) error { return second(s.MarkSandboxLost(ctx, "s1", "gone")) }},
 	{"create snapshot", func(ctx context.Context, s *store.SQL) error {

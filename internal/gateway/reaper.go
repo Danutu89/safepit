@@ -212,7 +212,7 @@ func (s *Server) destroySandbox(ctx context.Context, sb store.Sandbox, why strin
 // once onNode says that the node no longer has the sandbox.
 func (s *Server) destroyWith(ctx context.Context, sb store.Sandbox, why string, onNode func(*nodeConn) error) error {
 	if sb.State == proto.StateLost {
-		return s.dropSandbox(ctx, sb, why, 0)
+		return s.dropSandbox(ctx, sb, why, 0, false)
 	}
 	nc, err := s.resolveNode(ctx, sb.NodeID)
 	if err != nil {
@@ -238,21 +238,14 @@ func (s *Server) destroyWith(ctx context.Context, sb store.Sandbox, why string, 
 	if err := onNode(nc); err != nil {
 		return err
 	}
-	if err := s.dropSandbox(ctx, sb, why, ns.EgressBytesIn+ns.EgressBytesOut); err != nil {
-		return err
-	}
 	// After a failure the mark stays until it expires: the node may still be
 	// at it.
-	if leases != nil {
-		if err := leases.ReleaseLease(ctx, destroyMark(sb.ID), markDestroy); err != nil {
-			s.log.Warn("the mark of a destroyed sandbox is still in the store", "sandbox", sb.ID, "err", err)
-		}
-	}
-	return nil
+	return s.dropSandbox(ctx, sb, why, ns.EgressBytesIn+ns.EgressBytesOut, leases != nil)
 }
 
-// dropSandbox removes the record of a sandbox its node no longer has.
-func (s *Server) dropSandbox(ctx context.Context, sb store.Sandbox, why string, egress int64) error {
+// dropSandbox removes the record of a sandbox its node no longer has, and
+// with it the mark of the destroy, if there is one.
+func (s *Server) dropSandbox(ctx context.Context, sb store.Sandbox, why string, egress int64, marked bool) error {
 	ne := newEvent(ctx, proto.EventSandboxDeleted, why)
 	var evs []store.Event
 	var left *proto.NodeEvent
@@ -269,17 +262,25 @@ func (s *Server) dropSandbox(ctx context.Context, sb store.Sandbox, why string, 
 	if why != "" {
 		evs = append(evs, aboutSandbox(sb, ne))
 	}
-	if err := s.cfg.Store.DeleteSandbox(ctx, sb.ID, evs...); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return nil
+	end := store.SandboxEnd{Usage: []store.UsageEvent{usageEvent(sb, "destroy", 0)}}
+	if egress > 0 {
+		end.Usage = append(end.Usage, usageEvent(sb, "egress_bytes", egress))
+	}
+	if marked {
+		end.Lease, end.Holder = destroyMark(sb.ID), markDestroy
+	}
+	if err := s.cfg.Store.EndSandbox(ctx, sb.ID, end, evs...); err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			return err
 		}
-		return err
+		if marked { // somebody else removed the record
+			if err := s.cfg.Store.(store.LeaseStore).ReleaseLease(ctx, end.Lease, end.Holder); err != nil {
+				s.log.Warn("the mark of a destroyed sandbox is still in the store", "sandbox", sb.ID, "err", err)
+			}
+		}
+		return nil
 	}
 	s.viewers.close(sb.ID) // on another replica they end with the node's side
-	s.usage(ctx, sb, "destroy")
-	if egress > 0 {
-		s.usageOf(ctx, sb, "egress_bytes", egress)
-	}
 	if left != nil {
 		s.ended(ctx, sb, *left)
 	}
