@@ -138,7 +138,7 @@ jobs:
           docker run -d --name minio -p 127.0.0.1:9000:9000
           -e MINIO_ROOT_USER="$AWS_ACCESS_KEY_ID" -e MINIO_ROOT_PASSWORD="$AWS_SECRET_ACCESS_KEY"
           cgr.dev/chainguard/minio@sha256:e234321fd3abff7fb968b0674056e883b702aa1ad93a0d4d795cb6c21fa46407 server /tmp/data
-      - run: curl -fsS --retry 30 --retry-connrefused --retry-delay 1 "$SBX_TEST_S3_ENDPOINT/minio/health/live"
+      - run: curl -fsS --retry 30 --retry-all-errors --retry-delay 1 "$SBX_TEST_S3_ENDPOINT/minio/health/live"
       - run: go test -count=1 -run Endpoint -v ./internal/snapshot
       - if: failure()
         run: docker logs minio
