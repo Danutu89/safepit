@@ -491,6 +491,28 @@ type FileEntry struct {
 	ModTime time.Time `json:"mod_time"`
 }
 
+// TreeEntry is a FileEntry of a listing with ?tree=1.
+type TreeEntry struct {
+	FileEntry
+	// Entries is what is in this directory. Without it the directory has to be
+	// listed by itself.
+	Entries []TreeEntry `json:"entries,omitzero"`
+}
+
+// ArchiveRequest asks for several small files in one answer, as a tar.
+type ArchiveRequest struct {
+	Paths []string `json:"paths"`
+}
+
+// ArchiveWritten is how many files of an archive were written: all of them.
+type ArchiveWritten struct {
+	Files int `json:"files"`
+}
+
+// ArchiveFileSize is the largest file that an archive of POST …/files/archive
+// has.
+const ArchiveFileSize = 256 << 10
+
 // Process is a background process tracked by the guest-agent.
 type Process struct {
 	PID       int        `json:"pid"`

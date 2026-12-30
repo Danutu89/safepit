@@ -61,6 +61,10 @@ func TestCpStopsWhenDestinationIsUnclear(t *testing.T) {
 				var mu sync.Mutex
 				var uploads []string
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if isArchive(r) { // an old server
+						http.NotFound(w, r)
+						return
+					}
 					if r.Method == http.MethodPut {
 						mu.Lock()
 						uploads = append(uploads, r.URL.Query().Get("path"))
