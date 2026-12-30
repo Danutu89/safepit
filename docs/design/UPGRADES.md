@@ -8,13 +8,14 @@ sudo sp server upgrade v0.2.0     # this one
 sudo systemctl reload safepit-server   # the same binary with a changed env file
 ```
 
-⬜ **None of this is built.** What Safepit does today is in [ARCHITECTURE.md](../ARCHITECTURE.md#node-restarts). Facts about today's code are from `f670bc7`; what was tried for this design is under [What was tried](#what-was-tried).
+⬜ **None of this is built.** What Safepit does today is in [ARCHITECTURE.md](../ARCHITECTURE.md#node-restarts). Facts about today's code are from `05d9730`, after [the pull requests up to #129](#what-main-already-has); what was tried for this design is under [What was tried](#what-was-tried).
 
 - [What "no downtime" means](#what-no-downtime-means) · [Today](#today) · [The idea](#the-idea)
 - [The handover](#the-handover) · [After the commit](#after-the-commit) · [When something fails](#when-something-fails)
 - [The gateway](#the-gateway) · [Nodes behind a gateway](#nodes-behind-a-gateway) · [systemd](#systemd) · [Runtimes](#runtimes)
 - [Compatibility between versions](#compatibility-between-versions) · [What stays old inside a sandbox](#what-stays-old-inside-a-sandbox)
-- [`sp server upgrade`](#sp-server-upgrade) · [Security](#security) · [Tests](#tests) · [Order of work](#order-of-work) · [Decisions](#decisions)
+- [`sp server upgrade`](#sp-server-upgrade) · [Security](#security) · [Tests](#tests)
+- [What `main` already has](#what-main-already-has) · [Open pull requests](#open-pull-requests) · [Order of work](#order-of-work) · [Decisions](#decisions)
 
 ## What "no downtime" means
 
@@ -40,9 +41,10 @@ On Firecracker with its jailer, VMs outlive the node and the next one adopts the
 
 | What | Why |
 | --- | --- |
-| Every open `exec`, terminal and tunnel ends at `SIGTERM`, before the drain | The context of the signal is the parent of `node.Join`, so the tunnels are cut first. The guest ends a command whose connection is gone (`internal/guest/exec.go`) |
-| The port is closed for about 40 ms, and for 10 s in 6 of 12 restarts under load | Requests that are left without a tunnel wait 10 s for another one (`nodeConn.take`), and the exit waits for them |
-| Replacing two HA replicas fails 6 or 7 of about 12,200 requests with `502` | `stopCluster` closes the relay between replicas without a drain |
+| The port is closed for as long as a command runs, 10 s at most with our unit. Then the command is cut | A stop refuses everything new and waits for the requests that do something (`gateway.Drain`). With only short ones it is closed for about 0.1 s |
+| Terminals, SSH, tunnels, previews and downloads are cut | A stop doesn't wait for them |
+| `sp join` and `--role=all --ha` cut commands at once | There the context of the signal is still the parent of `node.Join`, so the tunnels go first. The guest ends a command whose connection is gone (`internal/guest/exec.go`) |
+| Replacing two HA replicas fails 6 or 7 of about 12,800 requests with `502` | `stopCluster` closes the relay between replicas without a drain |
 | Going back to an older version can destroy running sandboxes | `readRunning` refuses a record with a field it doesn't know, and `SweepLeftovers` then removes the VM |
 | gVisor loses what runs | Only Firecracker implements `runtime.Keeper` |
 | `selfhost.sh` stops the service before it installs the files | It was written when a restart ended every sandbox |
@@ -95,13 +97,14 @@ The protocol has a number of its own, `1`. Two processes that share none don't h
 | | How | Why like this |
 | --- | --- | --- |
 | Listeners: `--listen`, `:80`, admin, preview DNS, the relay, a direct node's port | File descriptor | The queue of waiting connections is in the kernel, so nothing is refused or reset. `SO_REUSEPORT` has a queue for each process and resets what waits in the one that closes |
-| The locks on `hibernated/`, `vms/` or `containers/`, and `templates/` | File descriptor | `flock` belongs to the open file. It is never free in between, so no third process can take the data directory |
+| The locks on `hibernated/` and on `vms/` or `containers/` | File descriptor | `flock` belongs to the open file. It is never free in between, so no third process can take the data directory |
 | Running and paused sandboxes | The record of `running/<id>.rec`, over the link | The same content as on disk, so there is one format to keep compatible |
 | What the records don't have: last activity, byte counters, exec history, open requests, `ended`, hosts that were blocked | Over the link | Today a restart writes or loses it |
 | Hibernated sandboxes | Read from disk by the new process. The old one names those it has | They need no check against S3, which can take 10 s and more |
 | Node tokens, current and previous | Over the link | Both processes must accept the calls that are under way |
 | Nodes that a gateway without `--ha` knows, with their tokens | Over the link | Otherwise each is unknown until its next heartbeat, up to 10 s |
 | `events.jsonl`, `usage.json` | The old process flushes and closes them; the new one opens them | One writer at a time |
+| Imports of images that run or wait | Not at all: the old process finishes them, see [step 4](#step-by-step) | They touch no sandbox, and may take an hour |
 | Ready VMs, template snapshots that are being made | Not at all: the old process ends them while it settles | They are a cache |
 
 ### Step by step
@@ -116,17 +119,28 @@ The protocol has a number of its own, `1`. Two processes that share none don't h
 - open the database and migrate it (only additions, see [below](#compatibility-between-versions));
 - decode every record it was shown.
 
-Startup code that cleans up (`holdLeftovers`, `sweepNames`, `clearLeftovers`, `SweepLeftovers`) **must not run before the commit**. That is the largest change to the existing code: opening the runtime and the node splits into *open* and *own*.
+Startup code that deletes, or starts something, **must not run before the commit**. That is the largest change to the existing code: opening the runtime and the node splits into *open* and *own*. *Own* gets:
 
-**4. Settle.** The old process holds new lifecycle operations: create, fork, snapshot, import, rebuild, resize, and the wake of a hibernated sandbox. It stops the reaper and the loops, ends its ready VMs, and waits for the operations that run and for memory that is still on its way (`MemoryLoader`). `exec`, files, terminals and previews of running sandboxes go on as usual.
+- the leftovers of VMs and containers: `holdLeftovers`, `sweepNames`, `SweepLeftovers`;
+- hibernated sandboxes: `clearLeftovers`;
+- `prepareWork`, which empties `<data-dir>/work`: the old process has imports and the snapshots for forks there;
+- `openWarm`, which deletes template snapshots that are half-written: the old process may be writing one.
 
-After 30 s (`--settle-timeout`) the handover is given up: the held operations go on in the old process, and the command names what was in the way, such as the import of a large image.
+A test keeps the list complete: a node that is only *open* leaves every file of a full data directory as it was.
+
+**4. Settle.** The old process holds new lifecycle operations: create, fork, snapshot, rebuild, resize, and the wake of a hibernated sandbox. It stops the reaper and the loops, ends its ready VMs, and waits for the operations that run and for memory that is still on its way (`MemoryLoader`). `exec`, files, terminals and previews of running sandboxes go on as usual.
+
+This is not `gateway.Drain`, which a stop uses: that one refuses with `503` and ends the loops for good. Here requests wait, and the loops can start again.
+
+**Imports don't hold it up.** One may wait 30 minutes for its turn and then take 30 more, and four run at once. So the old process finishes those it has, and the new one takes new ones. Each process writes in a directory of its own, `<data-dir>/work/<n>`, and the new one deletes the other when the old process is gone. The result goes to the database and the snapshot store, which both can use.
+
+After 30 s (`--settle-timeout`) the handover is given up: the held operations go on in the old process, and the command names what was in the way, such as the snapshot of a large sandbox.
 
 **5. Switch.** The clock of goal 2 starts here. The old process holds *every* new request at its door, takes each sandbox's lock, and sends the file descriptors and the state. Requests under way are not touched. The lock is held only until a request has its connection to the guest, at most 2 s (`maxHandover`).
 
 The records on disk stay valid through all of this. Whatever dies, a plain start finds them.
 
-**6. Adopt.** For each sandbox, 64 at a time (as in [#79](https://github.com/Danutu89/safepit/pull/79)), the new process does what `Adopt` does after a restart: open a pidfd, compare the VMM with the record, check the owners of its sockets, ask for its state. Then it takes over the egress socket:
+**6. Adopt.** For each sandbox, 64 at a time, as after a restart, the new process does what `Adopt` does after a restart: open a pidfd, compare the VMM with the record, check the owners of its sockets, ask for its state. Then it takes over the egress socket:
 
 1. Bind `v.sock_10001.<n>` in the jail, give it to the VMM's user.
 2. `rename` it over `v.sock_10001`. A guest that connects reaches one of the two, never nothing. Today's `EgressListen` removes the path first, which leaves a gap.
@@ -145,7 +159,7 @@ If one is missing, there is no commit. An upgrade that costs one sandbox is a fa
 The old process serves only what it had. For everything else it is a proxy:
 
 - **A new request that still reaches it** goes to the new process, over a second Unix socket. That covers keep-alive connections of clients, tunnels that a gateway has parked, and what was held during the switch. In a process that is gateway and node, both doors forward: a call that the old gateway still makes to its own node reaches the new one. Because of this no request falls between the two. The client's address and TLS state go along in headers that are read only from this socket.
-- **Keep-alive connections** get `Connection: close` with their next answer, and are closed after 2 minutes without one.
+- **Keep-alive connections** get `Connection: close` with their next answer, and are closed after 2 minutes without one. SDKs hold them for 50 s. For previews over HTTP/2 the same header makes Go send `GOAWAY`: the streams of that connection end by themselves, and the browser opens a new one.
 - **It never changes a sandbox.** No pause, no destroy, no records, no heartbeats. If a VM ends, its connections end with it.
 
 The link stays open and carries what the other side has to know:
@@ -160,7 +174,7 @@ The link stays open and carries what the other side has to know:
 
 **This link is a security boundary.** An operator who narrows a policy must not leave a hole open in a process that nobody thinks of. So it fails closed: no answer to `policy` or `cut` within 2 s, and the new process kills the old one through its pidfd; if the link breaks, the old one exits by itself.
 
-**The end.** The old process exits with its last connection, or after `--drain-timeout` (default 12 h). What is open then ends as it does today at a restart. `sp server status` shows it:
+**The end.** The old process exits with its last connection and its last import, or after `--drain-timeout` (default 12 h). What is open then ends as it does today at a restart. `sp server status` shows it:
 
 ```
 safepit-server  v0.2.0, since 14:02:11
@@ -189,12 +203,12 @@ That the old process goes on after a failed switch is not an automatic rollback:
 
 The steps are the same; a gateway settles and switches together with the node in its process. What is special:
 
-- **Database.** Both processes have it open for a while. On SQLite and Postgres, quotas are already counted under a lock in the database (`txLock`), as `--ha` needs. The loops (reaper, webhooks, queue, events) stop in the old one before they start in the new one.
+- **Database.** Both processes have it open for a while. On SQLite and Postgres, quotas are already counted under a lock in the database (`txLock`), as `--ha` needs. The loops (reaper, webhooks, queue, events) stop in the old one before they start in the new one. On SQLite one busy process can keep another from writing for seconds; [#133](https://github.com/Danutu89/safepit/pull/133) makes them take turns. Goal 2 needs that, or a switch in which the new process writes nothing.
 - **State in memory.** Rate limits without `--ha` start with full buckets. MCP is stateless. Links to desktops are signed with a stored key.
-- **Outbound tunnels of other nodes.** They end at the old process. At the commit it closes the parked ones, and each node dials again and reaches the new process on the same port. Requests wait for that in `nodeConn.take`, which has 10 s of patience; a new tunnel takes a few round trips. Tunnels in use go on in the old process.
+- **Outbound tunnels of other nodes.** They end at the old process. At the commit it closes the parked ones, and each node dials again and reaches the new process on the same port. It must know the node by then, or it refuses the tunnel and the node registers again first, up to 1 s later. Requests wait for that in `nodeConn.take`, which has 10 s of patience; a new tunnel takes a few round trips. Tunnels in use go on in the old process.
 - **With `--ha`.** The new process is a new replica. The old one removes its row and gives up the lease at the commit, but its relay keeps serving what is under way. Hosts are upgraded one after another.
 
-**A plain stop has to be right too**, for Kubernetes and for `systemctl stop`: stop accepting, let requests finish, and only then cut tunnels and the relay. This is the first piece of work, since it is wrong today and needs nothing else from this page.
+**A plain stop has to be right too**, for Kubernetes and for `systemctl stop`: stop accepting, let requests finish, and only then cut tunnels and the relay. A server on its own does that since [#120](https://github.com/Danutu89/safepit/pull/120). Left are the relay between replicas, a server with `--ha` that is also a node, and `sp join`. This is the first piece of work, since it needs nothing else from this page.
 
 ## Nodes behind a gateway
 
@@ -236,6 +250,8 @@ The first upgrade to a version with this is one more plain restart, since the ru
 
 **gVisor.** `runsc` sandboxes live in the unit's cgroup and end when the unit stops. During a reload the unit doesn't stop, so they can stay. The new process would find them by their bundle and `runsc state`, and reach them over the same sockets in `<data-dir>/containers/<id>/sock`. Crashes and restarts still end them. Not tried yet with a real `runsc`.
 
+A save now lifts the memory limit of its sandbox for a while (`save_room.go`), and what has to be undone is known only in memory. The settle waits for saves. A sandbox that one left standing still, over its limit, is part of the state: whether it is paused, whether its limit is raised, and its `oom_score_adj`.
+
 **Firecracker without the jailer, `local`.** Not handed over. The inventory says so.
 
 **Kubernetes.** A new image is a new pod, and the VMs are in the old one. Run nodes as a systemd service on the host, with the gateway in the cluster. For the gateway: `maxUnavailable: 0`, a `preStop` pause so that the endpoints change first, and a grace period longer than `--shutdown-timeout`.
@@ -255,7 +271,7 @@ The first upgrade to a version with this is one more plain restart, since the ru
 | Node and guest agent | A `404` means an old agent | Stays, see below |
 | The link | — | A number of its own. Both sides speak the last two |
 
-The first release with the rule for records can't help the ones before it. Until then, a new field in a running record has to be left out when it isn't used.
+The first release with the rule for records can't help the ones before it, `v0.1.0-rc11` among them. Until then, a new field in a running record has to be left out when it isn't used. **So this rule should be in a release before the [open pull requests](#open-pull-requests) that add fields.**
 
 ## What stays old inside a sandbox
 
@@ -305,14 +321,39 @@ It passes with **zero** failed requests, the same VMM PIDs, and nothing `lost`. 
 
 **By name:** a policy that is narrowed cuts a connection of the old process before the call returns. An old process that doesn't answer is killed. A third process never gets the locks. A record with an unknown field in `requires` leaves the VM running without a network.
 
+## What `main` already has
+
+| | What it gives this design |
+| --- | --- |
+| [#79](https://github.com/Danutu89/safepit/pull/79), [#80](https://github.com/Danutu89/safepit/pull/80), [#78](https://github.com/Danutu89/safepit/pull/78) | Adoption, stop and start in parallel. A VMM that hangs costs only its own sandbox |
+| [#120](https://github.com/Danutu89/safepit/pull/120) | A stop of a server on its own lets commands finish. Which requests count (`admit`) is what the settle needs too |
+| [#115](https://github.com/Danutu89/safepit/pull/115), [#116](https://github.com/Danutu89/safepit/pull/116) | A gateway sees at once that a node ended its tunnels, and a node registers within 1 s with a gateway that restarted |
+| [#117](https://github.com/Danutu89/safepit/pull/117) | A replica keeps the route to a node whose tunnels are all in use |
+
+None of it replaces the handover: a restart still closes the port and cuts what is open.
+
+## Open pull requests
+
+Each of these gives a node something more that only one process may have. Whichever comes second, the pull request or the handover, has to add it.
+
+| | What the handover has to do |
+| --- | --- |
+| [#113](https://github.com/Danutu89/safepit/pull/113) ingress sockets | Hand over the listeners, with `SetUnlinkOnClose(false)`. `findIngress`, which removes sockets, belongs to *own*. `cut` closes open connections |
+| [#110](https://github.com/Danutu89/safepit/pull/110) host services | A second socket in each jail (`v.sock_10003`), replaced like the egress one. The table of what is allowed goes to the old process like a policy, and fails closed in the same way. New field in the running record |
+| [#118](https://github.com/Danutu89/safepit/pull/118) restart policy | Nothing may boot before the commit: the new process would start a second VM on a disk that is in use. `loadServices` belongs to *own*. It has a record of its own, for which `requires` holds as well |
+| [#111](https://github.com/Danutu89/safepit/pull/111) volumes | Creates and rebuilds are held, so no volume changes hands during the switch. The sync before a stop isn't needed. New field in the running record |
+| [#112](https://github.com/Danutu89/safepit/pull/112) sandbox logs | One process copies them. The old one stops at the commit and says how far it was |
+| [#130](https://github.com/Danutu89/safepit/pull/130), [#131](https://github.com/Danutu89/safepit/pull/131), [#133](https://github.com/Danutu89/safepit/pull/133) SQLite | Nothing. #133 helps, see [the gateway](#the-gateway) |
+
 ## Order of work
 
 Each phase is of use by itself.
 
 | | What | Then |
 | --- | --- | --- |
-| 0 | Merge [#79](https://github.com/Danutu89/safepit/pull/79), [#80](https://github.com/Danutu89/safepit/pull/80) and [#78](https://github.com/Danutu89/safepit/pull/78): faster and safer adoption, stop and start | One hung VMM costs only itself |
-| 1 | A plain stop that drains first. The relay drains. `requires` in records, and a VM that isn't understood stays | Replacing HA replicas fails nothing. Going back is safe **from the next release on** |
+| 0 | ✅ Faster and safer adoption, stop and start | In `main` |
+| 1a | `requires` in records, and a VM that isn't understood stays. Before #110, #111 and #118 | Going back is safe **from the next release on** |
+| 1b | A plain stop that drains first, where it doesn't yet: the relay, `--role=all --ha`, `sp join` | Replacing HA replicas fails nothing |
 | 2 | Split *open* from *own*. The link, the handover of a node and of `--role=all`, the forwarding, the units | `systemctl reload` upgrades a server |
 | 3 | `sp server upgrade` and `status`, `selfhost.sh`, the upgrade test in CI | One command |
 | 4 | Gateways with remote nodes, `--ha`, generations | Fleets |
@@ -321,7 +362,7 @@ Each phase is of use by itself.
 
 Phase 1 should be in a release before phase 2 is, so that there is a version to go back to.
 
-Issues that touch this: [#100](https://github.com/Danutu89/safepit/issues/100) (an ingress socket for each sandbox: another listener to hand over), [#101](https://github.com/Danutu89/safepit/issues/101) (start again after a reboot: what is missing beside phase 6), [#102](https://github.com/Danutu89/safepit/issues/102) (replacing a sandbox by a healthy one: for the apps inside, not for Safepit).
+Issues that touch this: [#100](https://github.com/Danutu89/safepit/issues/100) (an ingress socket for each sandbox: another listener to hand over; #113), [#101](https://github.com/Danutu89/safepit/issues/101) (start again after a reboot: what is missing beside phase 6; #118), [#102](https://github.com/Danutu89/safepit/issues/102) (replacing a sandbox by a healthy one: for the apps inside, not for Safepit).
 
 ## What was tried
 
@@ -330,9 +371,9 @@ On 30 December 2026, in unprivileged Linux arm64 containers on one Mac, with sma
 - **Passing the port, the lock and the egress socket.** 12 handovers, one every 1.8 s, under constant load: 16 HTTP clients (half with new connections), 4 that connect to the Unix socket, one that tries to take the lock every 50 µs. In the run that was counted in full (6 handovers): about 38,700 HTTP requests and 539,000 socket connections, no error, and the lock was never free. The other run had no error either. Streams from before the first handover ended whole after six of them.
 - **systemd 252** (Debian 12): a changed `MAINPID` with both ways to start the new process, a changed `EnvironmentFile`, and `kill -9` of the new process while the old one drains. The results are under [systemd](#systemd).
 
-The numbers under [Today](#today) are from Safepit itself, built from `f670bc7`, with the `local` runtime.
+The numbers under [Today](#today) are from Safepit itself, built from `05d9730`, with the `local` runtime, in the same kind of containers on 31 December. Before #120, 6 of 12 restarts under load kept the port closed for 10 s; now 12 of 12 were over in less than 0.1 s, with commands of 50 ms. With a command that takes longer, the port was closed for 10 s and the command was cut.
 
-**Not tried:** any of this with Firecracker or gVisor, with TLS, or on amd64. How long 100 real VMMs take to adopt is not known; [#79](https://github.com/Danutu89/safepit/pull/79) measured 0.12 s with fakes that answer in 50 ms. That is the first number to get in phase 2, since goal 2 depends on it.
+**Not tried:** any of this with Firecracker or gVisor, with TLS, or on amd64. How long 100 real VMMs take to adopt is not known; #79 measured 0.12 s with fakes that answer in 50 ms. That is the first number to get in phase 2, since goal 2 depends on it.
 
 ## Decisions
 
