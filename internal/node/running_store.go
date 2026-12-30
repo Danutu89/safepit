@@ -247,9 +247,7 @@ func (n *Node) awaitMemory(e *entry) {
 	defer cancel()
 	if err := ml.WaitMemory(ctx, e.vm()); err != nil {
 		n.log.Error("a sandbox that just woke can't be left running: it is destroyed", "sandbox", e.id, "err", err)
-		return
 	}
-	n.keep(e)
 }
 
 // leaveRunning ends this process's part in a sandbox whose VM the next one
@@ -258,6 +256,11 @@ func (n *Node) leaveRunning(e *entry) bool {
 	k, ok := n.cfg.Runtime.(runtime.Keeper)
 	if !ok {
 		return false
+	}
+	if ml, ok := n.cfg.Runtime.(runtime.MemoryLoader); !e.kept && !(ok && ml.MemoryPending(e.vm())) {
+		// Its memory may have come since the node began to stop: from then on
+		// keep leaves it to this.
+		n.keep(e)
 	}
 	if !e.kept {
 		return false

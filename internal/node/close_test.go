@@ -163,3 +163,30 @@ func TestCloseWithNoneAndOneSandbox(t *testing.T) {
 		}
 	}
 }
+
+// Memory that comes once the node stops, before Close gets to its sandbox: the
+// goroutine that waits to record the sandbox leaves that to Close.
+func TestCloseKeepsASandboxWhoseMemoryJustCame(t *testing.T) {
+	d, m := newHostDisk(t), newKeptMachine(t)
+	n := startKept(t, d, m)
+	mustCreate(t, n.Node, "sb1")
+	hibernate(t, n.Node, "sb1")
+	n.rt.memory = make(chan struct{})
+	if _, err := n.Resume(t.Context(), "sb1"); err != nil {
+		t.Fatal(err)
+	}
+	e := n.entry(t, "sb1")
+	e.op.Lock() // an operation that Close waits for
+	closed := make(chan error, 1)
+	go func() { closed <- n.Close() }()
+	eventually(t, "the node does not stop", n.isClosing)
+	close(n.rt.memory)
+	e.op.Unlock()
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
+	next := startKept(t, n.disk, m)
+	if got := next.held(); got == nil || strings.Join(*got, ",") != "sb1" {
+		t.Errorf("the next node holds %v, want sb1; log: %s", got, next.log)
+	}
+}
