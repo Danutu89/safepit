@@ -421,6 +421,48 @@ def test_real_server_mcp_token_and_named_secret(real_server: Tuple[str, str, Pat
         assert mcp_tools(f"{base_url}/mcp/{token.sandbox_id}", token.token).status_code == 401
 
 
+class Counting(httpx.HTTPTransport):
+    """Knows the size of the last answer, and with hide asks for whole files as SDKs once did."""
+
+    def __init__(self, hide: bool) -> None:
+        super().__init__()
+        self.hide, self.size = hide, 0
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        if self.hide:
+            request.headers.pop("X-Safepit-Window", None)
+        response = super().handle_request(request)
+        self.size = int(response.headers.get("Content-Length", "0"))
+        return response
+
+
+def test_real_server_read_file_takes_only_what_it_shows(real_server: Tuple[str, str, Path]) -> None:
+    base_url, key, _ = real_server
+    new, old = Counting(False), Counting(True)
+    files = {
+        "lines": b"".join(b"line %d\n" % i for i in range(20_000)),
+        "short lines": b"\n" * 30_000,
+        "no end": b"0123456789" * 1500 + b"\nlast",
+        "wide": b"ab\na" + "\U0001f600".encode() * 5000,
+        "latin": b"caf\xe9 \xf0\n" * 5000,
+        "binary": b"\x7fELF\0" * 5000,
+        "fits": b"x" * 9999 + b"\n",
+        "one more": b"x" * 10_000 + b"\n",
+        "small": b"a\nb\n",
+        "empty": b"",
+    }
+    with Client(base_url, key, transport=new) as client, Client(base_url, key, transport=old) as before:
+        with client.create() as sandbox:
+            whole = before.get(sandbox.id).tools()
+            for name, data in files.items():
+                sandbox.files.write(name, data)
+                for more in ({}, {"offset": 2}, {"offset": 1999, "limit": 3}, {"offset": 20_000}, {"offset": 99_999}):
+                    ask = {"path": name, **more}
+                    assert sandbox.tools().run("read_file", ask) == whole.run("read_file", ask), ask
+                    assert old.size == len(data)
+                    assert new.size <= 10_000
+
+
 def test_real_server_templates_me_and_tools(real_server: Tuple[str, str, Path]) -> None:
     base_url, key, _ = real_server
     with Client(url=base_url, api_key=key) as client, client.create() as sandbox:

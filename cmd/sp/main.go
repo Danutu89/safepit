@@ -344,7 +344,7 @@ func cmdServer(args []string) error {
 			public = defaultPublicURL(scheme, *c.listen)
 		}
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, now, stop := stopSignals()
 	defer stop()
 	a, err := app.Start(ctx, app.Config{
 		Role:                 *c.role,
@@ -410,9 +410,23 @@ func cmdServer(args []string) error {
 	printServerInfo(os.Stderr, a, keyCreateCommand(*c.dataDir, *c.storeKind))
 	<-ctx.Done()
 	fmt.Fprintln(os.Stderr, "sp: shutting down")
-	sctx, cancel := context.WithTimeout(context.Background(), *shutdownTimeout)
+	if a.Gateway != nil && *shutdownTimeout > 0 {
+		if n := a.Gateway.UnderWay(); n > 0 {
+			fmt.Fprintf(os.Stderr, "sp: letting what runs finish for up to %v (requests: %d); Ctrl-C or SIGTERM again cuts it\n", *shutdownTimeout, n)
+		}
+	}
+	sctx, cancel := context.WithTimeout(now, *shutdownTimeout)
 	defer cancel()
-	if err := a.Shutdown(sctx); err != nil {
+	err = a.Shutdown(sctx)
+	if now.Err() != nil {
+		return nil // whoever stops it knows
+	}
+	if errors.Is(err, context.DeadlineExceeded) && a.Node != nil && a.Gateway != nil && !*ha {
+		// A server on its own did what it was told: systemd would call the unit failed.
+		fmt.Fprintf(os.Stderr, "sp: cut what had not finished after %v\n", *shutdownTimeout)
+		return nil
+	}
+	if err != nil {
 		return fmt.Errorf("shutdown: %w", err)
 	}
 	return nil

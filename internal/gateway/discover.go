@@ -75,10 +75,6 @@ func (s *Server) me(ctx context.Context, c caller) (proto.Me, error) {
 	if errors.Is(err, store.ErrNotFound) {
 		return proto.Me{}, &apiError{code: http.StatusUnauthorized, msg: "invalid API key"}
 	}
-	var list []store.Sandbox
-	if err == nil {
-		list, err = s.listSandboxes(ctx, c)
-	}
 	if err != nil {
 		return proto.Me{}, s.storeErr(err)
 	}
@@ -87,10 +83,12 @@ func (s *Server) me(ctx context.Context, c caller) (proto.Me, error) {
 		return proto.Me{}, s.storeErr(err)
 	}
 	me := proto.Me{Owner: own, OwnerID: c.owner, KeyID: c.keyID, KeyName: k.Name, Version: version.Version}
-	for _, sb := range list {
-		if sb.State != proto.StateLost { // as the quotas count
-			me.Sandboxes++
-		}
+	// Those that listSandboxes has, without lost ones, as the quotas count. (A
+	// token for one sandbox doesn't get here.)
+	if own.InUse != nil {
+		me.Sandboxes = own.InUse.Sandboxes
+	} else if me.Sandboxes, err = s.cfg.Store.CountKeySandboxes(ctx, c.owner, c.keyID); err != nil {
+		return proto.Me{}, s.storeErr(err)
 	}
 	if c.policy != nil {
 		limits := *c.policy

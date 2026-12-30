@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 import httpx
@@ -179,3 +182,60 @@ def test_repr_hides_the_injected_credential() -> None:
 def test_a_credential_goes_over_http_only_when_told() -> None:
     assert "allow_http" not in Credential("api.example.com", "X-Token", "v").to_wire()
     assert Credential("api.example.com", "X-Token", "v", allow_http=True).to_wire()["allow_http"] is True
+
+
+class CountingServer(ThreadingHTTPServer):
+    connections = 0
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        self.connections += 1
+        super().process_request(request, client_address)
+
+
+class KeepAliveHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_GET(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"[]")
+
+    def log_message(self, format: str, *args: Any) -> None:
+        pass
+
+
+@pytest.mark.parametrize("method", ["sync", "async"])
+def test_an_idle_connection_is_kept_while_an_agent_thinks(
+    method: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = CountingServer(("127.0.0.1", 0), KeepAliveHandler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}"
+    real, passed = time.monotonic, 0.0
+    monkeypatch.setattr(time, "monotonic", lambda: real() + passed)
+    seen: List[int] = []
+
+    async def calls() -> None:
+        nonlocal passed
+        async with AsyncClient(url, "safepit_test") as client:
+            for pause in (0, 45, 55):
+                passed += pause
+                await client.list()
+                seen.append(server.connections)
+
+    try:
+        if method == "async":
+            asyncio.run(calls())
+        else:
+            with Client(url, "safepit_test") as client:
+                for pause in (0, 45, 55):
+                    passed += pause
+                    client.list()
+                    seen.append(server.connections)
+    finally:
+        server.shutdown()
+        server.server_close()
+    # Kept over 45 s. After 55 s a load balancer may be about to close it.
+    assert seen == [1, 1, 2]

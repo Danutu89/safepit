@@ -46,6 +46,7 @@ func (s *Server) execWait(w http.ResponseWriter, r *http.Request, req proto.Exec
 		res.DurationMs = time.Since(p.startedAt).Milliseconds()
 		res.ExitCode, res.TimedOut, res.Error = exitInfo(runErr)
 		res.OOMKilled = oomKilled(ctx, runErr)
+		keepEnds(r, &res)
 		end()
 		out.removeLog()
 		stop()

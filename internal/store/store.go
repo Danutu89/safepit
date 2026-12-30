@@ -323,7 +323,7 @@ type Store interface {
 	RevokeDesktopLinks(ctx context.Context, id string) error
 	// ListSandboxes returns the live sandboxes of an owner ("" = of all), the
 	// oldest first. It reads them whole: what runs for every request or
-	// heartbeat uses one of the three below.
+	// heartbeat uses one of the four below.
 	ListSandboxes(ctx context.Context, ownerID string) ([]Sandbox, error)
 	// ListSandboxPage returns the first q.Limit of the live sandboxes that q
 	// asks for, in the order of ListSandboxes.
@@ -334,6 +334,9 @@ type Store interface {
 	// CountSandboxesByNode counts the live sandboxes of each node that has
 	// any, without those in the state "lost".
 	CountSandboxesByNode(ctx context.Context) (map[string]int, error)
+	// CountKeySandboxes counts the live sandboxes of an owner that were made
+	// with one key, without those in the state "lost".
+	CountKeySandboxes(ctx context.Context, ownerID, keyID string) (int, error)
 	// DeleteSandbox marks a sandbox as gone, and drops the keys bound to it.
 	DeleteSandbox(ctx context.Context, id string, evs ...Event) error
 	// EndSandbox is DeleteSandbox with what ends along with the sandbox: all of

@@ -15,8 +15,11 @@ Type=simple
 # Default for env files without it; the env file overrides it.
 Environment=SAFEPIT_EXTRA_ARGS=
 EnvironmentFile=/etc/safepit/server.env
-ExecStart=/usr/local/bin/sp server --data-dir=${SAFEPIT_DATA_DIR} --listen=${SAFEPIT_LISTEN} --public-url=${SAFEPIT_PUBLIC_URL} --domain=${SAFEPIT_DOMAIN} --runtime=${SAFEPIT_RUNTIME} --store=${SAFEPIT_STORE} --snapshots=${SAFEPIT_SNAPSHOTS} --egress-allow=${SAFEPIT_EGRESS_ALLOW} --shutdown-timeout=30s $SAFEPIT_EXTRA_ARGS
-# --shutdown-timeout=30s drains in-flight requests; leave headroom before SIGKILL.
+ExecStart=/usr/local/bin/sp server --data-dir=${SAFEPIT_DATA_DIR} --listen=${SAFEPIT_LISTEN} --public-url=${SAFEPIT_PUBLIC_URL} --domain=${SAFEPIT_DOMAIN} --runtime=${SAFEPIT_RUNTIME} --store=${SAFEPIT_STORE} --snapshots=${SAFEPIT_SNAPSHOTS} --egress-allow=${SAFEPIT_EGRESS_ALLOW} --shutdown-timeout=10s $SAFEPIT_EXTRA_ARGS
+# Commands that somebody waits for get --shutdown-timeout=10s to finish, and no
+# client reaches the server meanwhile. With none the stop goes on at once. Then the
+# sandboxes stop: leave time for that before SIGKILL. In SAFEPIT_EXTRA_ARGS another
+# --shutdown-timeout wins.
 TimeoutStopSec=45s
 Restart=on-failure
 RestartSec=2s

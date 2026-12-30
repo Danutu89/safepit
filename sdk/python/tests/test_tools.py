@@ -32,7 +32,8 @@ def reply(status: int = 200, **what: Any) -> FakeResponse:
     if "json" in what:
         return json_response(json.dumps(what["json"]), status)
     body = base64.b64decode(what["base64"]) if "base64" in what else what["text"].encode("utf-8")
-    return FakeResponse(status=status, body=body)
+    headers = {"X-Safepit-Window": what["window"]} if "window" in what else {}
+    return FakeResponse(status=status, headers=headers, body=body)
 
 
 def ran(stdout: str, **more: object) -> FakeResponse:
@@ -75,6 +76,8 @@ def test_shared_cases(both: Both, case: Dict[str, Any]) -> None:  # noqa: F811
             assert json.loads(request.body) == want["json"]
         if "text" in want:
             assert request.body.decode("utf-8") == want["text"]
+        if "window" in want:
+            assert {k.lower(): v for k, v in request.headers.items()}["x-safepit-window"] == want["window"]
         if "base64" in want:
             assert request.body == base64.b64decode(want["base64"])
 

@@ -30,6 +30,10 @@ const HeaderPreviewPort = "X-Safepit-Port"
 // ("//", "..", %2F).
 const HeaderPreviewPath = "X-Safepit-Preview-Path"
 
+// HeaderPreviewBrowser names the connection of a browser that asks for a preview
+// over HTTP/2: the node lets a few of its requests at a time wait for the app.
+const HeaderPreviewBrowser = "X-Safepit-Preview-Browser"
+
 // HeaderNodeToken authenticates gateway -> node calls.
 const HeaderNodeToken = "X-Safepit-Node-Token"
 
@@ -486,6 +490,28 @@ type FileEntry struct {
 	IsDir   bool      `json:"is_dir"`
 	ModTime time.Time `json:"mod_time"`
 }
+
+// TreeEntry is a FileEntry of a listing with ?tree=1.
+type TreeEntry struct {
+	FileEntry
+	// Entries is what is in this directory. Without it the directory has to be
+	// listed by itself.
+	Entries []TreeEntry `json:"entries,omitzero"`
+}
+
+// ArchiveRequest asks for several small files in one answer, as a tar.
+type ArchiveRequest struct {
+	Paths []string `json:"paths"`
+}
+
+// ArchiveWritten is how many files of an archive were written: all of them.
+type ArchiveWritten struct {
+	Files int `json:"files"`
+}
+
+// ArchiveFileSize is the largest file that an archive of POST …/files/archive
+// has.
+const ArchiveFileSize = 256 << 10
 
 // Process is a background process tracked by the guest-agent.
 type Process struct {
