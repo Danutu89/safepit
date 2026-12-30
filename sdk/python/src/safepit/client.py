@@ -99,6 +99,7 @@ from .sse import SSEParser
 from .tools import AsyncSandboxTools, SandboxTools
 from .webhooks import AsyncWebhooks, Webhooks, _segment
 
+_WINDOW = "X-Safepit-Window"
 DEFAULT_URL = "http://localhost:8080"
 DEFAULT_TIMEOUT = 60.0
 DEFAULT_MAX_RETRIES = 2
@@ -113,7 +114,6 @@ SERVER_DESKTOP_TIMEOUT_MS = 60_000
 MAX_ERROR_BODY = 64 << 10
 MAX_JSON_BODY = 128 << 20
 _UNSET: object = object()
-_WINDOW = "X-Safepit-Window"
 
 
 class _Default(Enum):
