@@ -1041,19 +1041,28 @@ func (n *Node) Resume(ctx context.Context, id string) (*proto.NodeSandbox, error
 	return n.view(e), nil
 }
 
-// snapshotFor writes src's memory and disk to the store for a fork. The
-// caller deletes prefix when the fork no longer needs it; on failure nothing
-// is left there. Caller holds src.op.
-func (n *Node) snapshotFor(ctx context.Context, src *entry, prefix string) (*snapshot.Manifest, error) {
-	m, err := n.cfg.Runtime.Snapshot(ctx, src.vm(), n.cfg.Snapshots, prefix)
+// snapshotFor writes src's memory and disk to store for a fork. The caller
+// deletes prefix when the fork no longer needs it; on failure nothing is left
+// there. Caller holds src.op.
+func (n *Node) snapshotFor(ctx context.Context, src *entry, store snapshot.SnapshotStore, prefix string) (*snapshot.Manifest, error) {
+	m, err := n.cfg.Runtime.Snapshot(ctx, src.vm(), store, prefix)
 	// Firecracker resets the guest's vsock connections when it takes a
 	// snapshot: the next request needs a new one.
 	src.guestRT.CloseIdleConnections()
 	if err != nil {
-		n.cleanupSnapshotPrefix(prefix)
+		n.cleanupPrefix(store, prefix)
 		return nil, err
 	}
 	return m, nil
+}
+
+// forkStore is where the copy of a sandbox like spec goes for one fork on this
+// node: n.forks, unless the disk may be too small for it.
+func (n *Node) forkStore(spec runtime.Spec) snapshot.SnapshotStore {
+	if n.diskRoomFor("a fork", spec.MemoryBytes()) != nil {
+		return n.cfg.Snapshots
+	}
+	return n.forks
 }
 
 // Fork snapshots a sandbox and boots a copy under newID, with the same egress
@@ -1098,16 +1107,17 @@ func (n *Node) ForkAs(ctx context.Context, id string, req proto.NodeForkRequest)
 	defer n.free(e)
 	spec := src.spec
 	spec.Next = nil // the copy is as big as its source is
-	m := src.manifest
+	m, store := src.manifest, n.cfg.Snapshots
 	forker, direct := n.cfg.Runtime.(runtime.Forker)
 	direct = direct && m == nil
 	if m == nil && !direct {
 		prefix := "sandboxes/" + newID + "/fork/"
-		if m, err = n.snapshotFor(ctx, src, prefix); err != nil {
+		store = n.forkStore(spec)
+		if m, err = n.snapshotFor(ctx, src, store, prefix); err != nil {
 			n.end(e)
 			return nil, err
 		}
-		defer n.cleanupSnapshotPrefix(prefix)
+		defer n.cleanupPrefix(store, prefix)
 		release()
 	}
 	// Otherwise the source is hibernated and stays locked: its own snapshot
@@ -1127,7 +1137,7 @@ func (n *Node) ForkAs(ctx context.Context, id string, req proto.NodeForkRequest)
 			release()
 		})
 	} else {
-		_, err = n.cfg.Runtime.Restore(ctx, spec, n.cfg.Snapshots, m)
+		_, err = n.cfg.Runtime.Restore(ctx, spec, store, m)
 	}
 	if err != nil {
 		n.abandon(ctx, e)
@@ -1188,7 +1198,7 @@ func (n *Node) SnapshotForFork(ctx context.Context, id, newID string) (*proto.No
 			defer n.pauseAgain(ctx, e)
 		}
 		e.touch()
-		_, err = n.snapshotFor(ctx, e, prefix)
+		_, err = n.snapshotFor(ctx, e, n.cfg.Snapshots, prefix)
 	}
 	if err != nil {
 		return nil, err

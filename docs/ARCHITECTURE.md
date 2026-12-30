@@ -510,7 +510,7 @@ With `"elsewhere": "allow"`, the copies that don't fit are placed as for a [cros
 
 Nodes report `cpu_template` (Firecracker template or exact CPU model; empty for other runtimes) and `snapshots_shared` (`true` for S3) on register and every heartbeat (`store.Node`).
 
-`POST /v1/sandboxes/{id}/fork` stays on the source node while it has capacity (`capacity == 0` or active < capacity). On Firecracker, a same-node fork skips the snapshot store. The source pauses while its VMM writes memory and the node copies changed disk blocks, while the child VMM starts and loads memory in parallel. Other runtimes and hibernated sources use a snapshot.
+`POST /v1/sandboxes/{id}/fork` stays on the source node while it has capacity (`capacity == 0` or active < capacity). On Firecracker, a same-node fork skips the snapshot store. The source pauses while its VMM writes memory and the node copies changed disk blocks, while the child VMM starts and loads memory in parallel. Other runtimes and hibernated sources use a snapshot. On a node with an S3 store, the one of a running or paused source stays on the node's own disk, under `<data-dir>/work`, which every start of the node empties; it goes through S3 only when the disk has less free than the sandbox's memory and 4 GiB.
 
 When the source node is full, the gateway picks another ready, connected node with free capacity and the same runtime and `cpu_template` (`PickFork`). Both nodes must report shared snapshot storage, or the gateway returns `409`.
 
