@@ -27,7 +27,7 @@ const (
 var (
 	// ptyDeaf is how long a client that answered before is waited for. Then it
 	// gets output without a limit, until it answers again.
-	ptyDeaf = 10 * time.Second
+	ptyDeaf = 3 * time.Second
 	// ptyLast is the same for the answers to the last pings.
 	ptyLast = 3 * ptyPing
 )
@@ -47,7 +47,7 @@ type ptyWindow struct {
 	pings      []ptyPinged   // without an answer yet
 	limit      int64         // of sent-read; 0: none
 	trip       time.Duration // the shortest between a ping and its answer; 0: no answer yet
-	heard      time.Time     // the last answer
+	held       time.Time     // when output first had to wait since the last answer
 	busy       bool          // the guest is being given input
 	pasted     time.Time     // the last ptyPaste
 }
@@ -90,7 +90,7 @@ func (w *ptyWindow) pong(p []byte) {
 	if w.trip == 0 || took < w.trip {
 		w.trip = took
 	}
-	w.read, w.heard = was.sent, time.Now()
+	w.read, w.held = was.sent, time.Time{}
 	// The client read that much in the time the answer took. The shortest one is
 	// the link alone, with nothing waiting.
 	speed := float64(was.sent-was.read) / float64(took)
@@ -108,36 +108,39 @@ func (w *ptyWindow) ping() error {
 	return w.c.Ping(p)
 }
 
-// wait returns once ok, which is called with mu held, or the client is gone, or
-// it did not answer for so long; only then it is false.
+// wait returns once ok, which is called with mu held, or the client is gone. It
+// is false if output was held for so long without any answer, in this call and
+// those before it.
 func (w *ptyWindow) wait(long time.Duration, ok func() bool) bool {
 	var t *time.Timer
 	for {
 		w.mu.Lock()
-		done, ask := ok(), len(w.pings) == 0
-		w.mu.Unlock()
-		if done {
+		if ok() {
+			w.mu.Unlock()
 			return true
+		}
+		if w.held.IsZero() {
+			w.held = time.Now()
+		}
+		left, ask := long-time.Since(w.held), len(w.pings) == 0
+		w.mu.Unlock()
+		if left <= 0 {
+			return false
 		}
 		if ask && w.ping() != nil {
 			return true
 		}
 		if t == nil {
-			t = time.NewTimer(long)
+			t = time.NewTimer(left)
 			defer t.Stop()
+		} else {
+			t.Reset(left)
 		}
 		select {
 		case <-w.wake:
 		case <-w.gone:
 			return true
 		case <-t.C:
-			w.mu.Lock()
-			left := long - time.Since(w.heard)
-			w.mu.Unlock()
-			if left <= 0 {
-				return false
-			}
-			t.Reset(left)
 		}
 	}
 }

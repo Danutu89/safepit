@@ -230,6 +230,29 @@ func TestPTYClientStopsAnswering(t *testing.T) {
 	c.wantEnd()
 }
 
+// What somebody types lets some output through, and must not put off the end of
+// the limit each time.
+func TestPTYTypingDoesNotRenewTheLimit(t *testing.T) {
+	const deaf = 200 * time.Millisecond
+	w := newPTYWindow(&ws.Conn{})
+	w.sent, w.limit, w.trip = 2*ptyLeast, ptyLeast, time.Millisecond
+	w.pings = []ptyPinged{{at: time.Now(), sent: w.sent}}
+	start := time.Now()
+	for {
+		w.typing(false, 1)
+		time.AfterFunc(10*time.Millisecond, func() { w.typing(true, 1) }) // until wait has seen it
+		if !w.wait(deaf, w.open) {
+			break
+		}
+		if time.Since(start) > 20*deaf {
+			t.Fatal("the client doesn't answer, and is still waited for")
+		}
+	}
+	if d := time.Since(start); d < deaf {
+		t.Errorf("waited only %v", d)
+	}
+}
+
 // The end of the output arrives although the client still answers pings when
 // the program is over.
 func TestPTYLastOutputIsRead(t *testing.T) {
