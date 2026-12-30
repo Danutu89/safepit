@@ -1202,7 +1202,8 @@ Control characters in server messages, sandbox file names, and local admin table
 | `410` | `server error (HTTP 410): sandbox <id> was lost: ...; start another with sp create` |
 | `429` | `rate limited (HTTP 429): <message>` (plus `(retry after Ns)` if sent) |
 | Server unreachable | `cannot reach server at <url>: dial tcp ...` |
+| Server went silent under [`sp logs -f` or `sp jobs wait`](#sp-jobs) | `cannot reach server at <url>: nothing came from it for 2m0s` |
 
-For `410`, the reason is `its node restarted without it`, `it ran out of memory (2048 MiB)`, or `it stopped by itself`; create a new sandbox. For `429`, `sp` retries at most twice (waiting up to 30 seconds for `Retry-After`) and never retries `5xx` or transport errors.
+For `410`, the reason is `its node restarted without it`, `it ran out of memory (2048 MiB)`, or `it stopped by itself`; create a new sandbox. For `429`, `sp` retries at most twice (waiting up to 30 seconds for `Retry-After`) and never retries `5xx` or transport errors. Only `sp logs` and `sp jobs wait`, which just read, ask once more on another connection after a minute without an answer.
 
 For `sp server` and `sp join` flag validation (rate limits and negative values), see [CONFIGURATION.md](CONFIGURATION.md#flag-validation).
