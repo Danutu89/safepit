@@ -298,7 +298,8 @@ Disk quota notes: `disk_mib` is a limit (`Spec.DiskMiB`), not a reservation, so 
 - The node passes bytes on to `127.0.0.1:{port}` in the sandbox as they are: kept connections, streams, WebSockets and a half-close work, and any other protocol over TCP. Nothing goes through the gateway, so it works while that is stopped.
 - The path stays the same through pause, hibernation, `rebuild`, resize and a restart of the node (unless its operator changes the directory), and is gone with the sandbox. A fork has no socket.
 - A connection is a call: it wakes a sandbox that was [paused for being idle](#pause), and **as long as it is open the sandbox is not idle**, also when nothing is sent. A proxy that keeps idle connections for ever keeps the sandbox awake for ever; give it a timeout.
-- The node closes a connection at once, without an answer, when nothing listens on the port, a client paused the sandbox, its owner is suspended, it is being rebuilt, or the socket has as many connections as `--ingress-max-conns` allows. A reverse proxy makes a `502` of that.
+- The node closes a connection at once, without an answer, when nothing listens on the port, a client paused the sandbox, its owner is suspended, it is being rebuilt, or the socket has as many connections as `--ingress-max-conns` allows. A reverse proxy makes a `502` of that. A pause by a client, a suspension and a rebuild also end the connections that are open.
+- A client that closes its socket after it sent all leaves the port a minute to read that. Then the node ends the connection, so that the sandbox can sleep.
 - `400` is a bad port. `409` is a node that is too old (`node_too_old`), or one that can't open the socket; its log says why. In both cases there is no sandbox.
 
 Expiry, forks, and cleanup:

@@ -251,6 +251,7 @@ func New(cfg Config) *Node {
 		reaping:    make(chan struct{}, reapParallel),
 		trimming:   make(chan struct{}, trimParallel),
 		stopScript: stopScript,
+		ingress:    ingress{grace: ingressGrace},
 		forks:      cfg.Snapshots, importing: make(chan struct{}, 1),
 	}
 	if n.tokenGrace <= 0 {
@@ -1007,6 +1008,9 @@ func (n *Node) Pause(ctx context.Context, id string) (*proto.NodeSandbox, error)
 	if err := n.pauseLocked(ctx, e); err != nil {
 		return nil, err
 	}
+	// Nobody knows when it goes on: a proxy that keeps a connection had better
+	// hear at once that it leads nowhere.
+	e.ingress.Load().cut()
 	if ran {
 		n.tell(ctx, e, proto.EventSandboxPaused, proto.PausedByUser)
 	}

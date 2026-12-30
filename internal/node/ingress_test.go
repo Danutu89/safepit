@@ -314,9 +314,14 @@ func TestIngressAndSleep(t *testing.T) {
 	n.cfg.HibernateAfter = time.Hour
 	wantEcho(t, path)
 
+	c = dialSocket(t, path)
+	if err := echoes(c); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := n.Pause(t.Context(), "sb1"); err != nil {
 		t.Fatal(err)
 	}
+	wantClosed(t, c) // one that the proxy kept
 	wantClosed(t, dialSocket(t, path))
 	if s := state(); s != proto.StatePaused {
 		t.Fatalf("a connection made it %s though a client had paused it", s)
@@ -401,6 +406,7 @@ func TestIngressClientThatLeft(t *testing.T) {
 		t.Skip("only Linux tells it from a half-close")
 	}
 	n, _ := newHookNode(t, Config{Ingress: IngressConfig{Dir: shortDir(t)}})
+	n.ingress.grace = 0
 	got := make(chan string, 2)
 	path := withIngress(t, n, "sb1", tcpServer(t, func(c *net.TCPConn) {
 		b, _ := io.ReadAll(c)
@@ -425,6 +431,34 @@ func TestIngressClientThatLeft(t *testing.T) {
 	}
 }
 
+// What a client sent before it left still gets to a port that reads slowly.
+func TestIngressUploadOfAClientThatLeft(t *testing.T) {
+	n, _ := newHookNode(t, Config{Ingress: IngressConfig{Dir: shortDir(t)}})
+	read, got := make(chan struct{}), make(chan int64, 1)
+	path := withIngress(t, n, "sb1", tcpServer(t, func(c *net.TCPConn) {
+		c.SetReadBuffer(4 << 10)
+		<-read
+		k, _ := io.Copy(io.Discard, c)
+		got <- k
+	}))
+	c := dialSocket(t, path)
+	k, err := c.Write(make([]byte, 128<<10))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	time.Sleep(2*ingressGone + 500*time.Millisecond)
+	e, _ := n.get("sb1")
+	if e.open.Load() != 1 {
+		t.Error("the connection was given up while the port had not read")
+	}
+	close(read)
+	if g := <-got; g != int64(k) {
+		t.Errorf("the port got %d bytes of %d", g, k)
+	}
+	await(t, "no open connection", func() bool { return e.open.Load() == 0 })
+}
+
 // The guest must hear from the node also while its data waits for a slow client.
 func TestIngressPongsBehindASlowClient(t *testing.T) {
 	dir := shortDir(t)
@@ -440,7 +474,7 @@ func TestIngressPongsBehindASlowClient(t *testing.T) {
 	}
 	guest, g := net.Pipe()
 	done := make(chan struct{})
-	go func() { pumpIngress(served, g, 5*time.Millisecond); close(done) }()
+	go func() { pumpIngress(served, g, 5*time.Millisecond, 0); close(done) }()
 	go func() {
 		data := make([]byte, ptywire.MaxData)
 		for ptywire.Write(guest, ptywire.Frame{Type: ptywire.TCPData, Data: data}) == nil {

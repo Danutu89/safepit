@@ -54,8 +54,10 @@ const (
 	// up after 60 seconds without.
 	ingressPong = 15 * time.Second
 	// ingressGone is how often a client that has sent all is checked for having
-	// left.
-	ingressGone = time.Second
+	// left, and ingressGrace how long the port then still has to read what it
+	// sent: how far it got can't be seen from here.
+	ingressGone  = time.Second
+	ingressGrace = time.Minute
 )
 
 // IngressConfig says where the sockets of the sandboxes are and who gets in.
@@ -208,6 +210,7 @@ func blockedDir(dir string, gid int) string {
 
 // ingress is all of a node's.
 type ingress struct {
+	grace   time.Duration // ingressGrace; shorter in tests
 	warnDir sync.Once
 	mu      sync.Mutex
 	routes  map[*ingressRoute]struct{}
@@ -584,7 +587,7 @@ func (n *Node) relayIngress(r *ingressRoute, c *net.UnixConn) {
 		r.warn(n.log, "a connection to an ingress socket did not get to its port", "port", to.Port, "err", err)
 		return
 	}
-	pumpIngress(c, g, ingressPong)
+	pumpIngress(c, g, ingressPong, n.ingress.grace)
 }
 
 // lockedFrames lets the client's data and the pongs share a connection.
@@ -601,7 +604,7 @@ func (l *lockedFrames) Write(p []byte) (int, error) {
 
 // pumpIngress passes on what c and the guest's port send, each direction until
 // its own end, and returns once both have ended or one side is gone.
-func pumpIngress(c *net.UnixConn, g io.ReadWriteCloser, pong time.Duration) {
+func pumpIngress(c *net.UnixConn, g io.ReadWriteCloser, pong, grace time.Duration) {
 	w := &lockedFrames{w: g}
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
@@ -632,12 +635,19 @@ func pumpIngress(c *net.UnixConn, g io.ReadWriteCloser, pong time.Duration) {
 		}
 		t := time.NewTicker(ingressGone)
 		defer t.Stop()
+		var left time.Time
 		for {
 			select {
 			case <-stop:
 				return
 			case <-t.C:
-				if hungUp(c) { // nobody waits for the answer
+				if left.IsZero() {
+					if !hungUp(c) {
+						continue
+					}
+					left = time.Now()
+				}
+				if time.Since(left) >= grace { // nobody waits for the answer
 					g.Close()
 					return
 				}
