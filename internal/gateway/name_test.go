@@ -2,8 +2,12 @@ package gateway
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"path"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -159,30 +163,48 @@ func TestLaterEndWithinKeyPolicy(t *testing.T) {
 }
 
 // The reaper takes its time over what it found: who got more time meanwhile
-// keeps their sandbox.
+// keeps their sandbox. It looks again right before each destroy, so also when
+// the time was moved while the destroys before that one ran.
 func TestReaperSeesALaterEnd(t *testing.T) {
 	st := store.NewMemory()
 	s := newTestServer(t, st, nil)
+	var mu sync.Mutex
 	var deleted []string
+	last, moved := "", make(chan struct{})
 	s.addNode(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodDelete {
-			deleted = append(deleted, r.URL.Path)
-			s.patched("a", "sb2", `{"timeout_sec":86400}`)
+			mu.Lock()
+			deleted = append(deleted, path.Base(r.URL.Path))
+			full := len(deleted) == reapPerNode
+			if full { // all places are taken: the one that is left gets more time
+				for i := range reapPerNode + 1 {
+					if id := fmt.Sprint("sb", i); !slices.Contains(deleted, id) {
+						last = id
+					}
+				}
+			}
+			mu.Unlock()
+			if full {
+				s.patched("a", last, `{"timeout_sec":86400}`)
+				close(moved)
+			}
+			<-moved
 		}
 		writeJSON(w, http.StatusOK, proto.NodeSandbox{State: proto.StateRunning})
 	}))
 	soon := time.Now().Add(time.Hour)
-	for _, id := range []string{"sb1", "sb2"} {
+	for i := range reapPerNode + 1 {
+		id := fmt.Sprint("sb", i)
 		s.addSandbox(id, "a")
 		if err := st.SetSandboxExpiry(t.Context(), id, &soon); err != nil {
 			t.Fatal(err)
 		}
 	}
 	s.reapExpired(time.Now().Add(2 * time.Hour))
-	if len(deleted) != 1 || deleted[0] != "/internal/v1/sandboxes/sb1" {
-		t.Errorf("deleted %v", deleted)
+	if len(deleted) != reapPerNode || slices.Contains(deleted, last) {
+		t.Errorf("deleted %v, want all but %q", deleted, last)
 	}
-	s.want(http.StatusOK, "a", "GET", "/v1/sandboxes/sb2", "")
+	s.want(http.StatusOK, "a", "GET", "/v1/sandboxes/"+last, "")
 }
 
 func TestMCPNamesASandbox(t *testing.T) {
