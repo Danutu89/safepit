@@ -648,7 +648,7 @@ func scanOwner(sc interface{ Scan(...any) error }) (Owner, error) {
 }
 
 func (s *SQL) GetOwner(ctx context.Context, id string) (Owner, error) {
-	return s.getOwner(ctx, s.db, id)
+	return s.getOwner(ctx, s.rdb, id)
 }
 
 func (s *SQL) getOwner(ctx context.Context, q interface {

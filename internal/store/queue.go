@@ -461,13 +461,13 @@ func (s *SQL) EnqueueSandbox(ctx context.Context, w QueuedSandbox, q Quota, evs 
 
 func (s *SQL) ListQueued(ctx context.Context, ownerID string) ([]QueuedSandbox, error) {
 	if ownerID == "" {
-		return s.queue(ctx, s.db, "")
+		return s.queue(ctx, s.rdb, "")
 	}
-	return s.queue(ctx, s.db, " WHERE owner_id = ?", ownerID)
+	return s.queue(ctx, s.rdb, " WHERE owner_id = ?", ownerID)
 }
 
 func (s *SQL) GetQueued(ctx context.Context, id string) (QueuedSandbox, error) {
-	return s.queuedOne(ctx, s.db, id)
+	return s.queuedOne(ctx, s.rdb, id)
 }
 
 func (s *SQL) queuedOne(ctx context.Context, db querier, id string) (QueuedSandbox, error) {
@@ -482,7 +482,7 @@ func (s *SQL) queuedOne(ctx context.Context, db querier, id string) (QueuedSandb
 }
 
 func (s *SQL) LiveSandboxes(ctx context.Context, ownerID string) (map[string]int, error) {
-	return s.liveBy(ctx, s.db, ownerID)
+	return s.liveBy(ctx, s.rdb, ownerID)
 }
 
 // withQueued runs do with the one named id, under the lock of its owner.

@@ -3,23 +3,13 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 )
 
 // OpenSQLiteWith is OpenSQLite through another database/sql driver, one that
 // counts what the store does.
 func OpenSQLiteWith(driver, path string) (*SQL, error) {
-	db, err := sql.Open(driver, NewSQLiteDSN(path))
-	if err != nil {
-		return nil, err
-	}
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	s := &SQL{db: db}
-	if err := s.init(context.Background()); err != nil {
-		db.Close()
-		return nil, err
-	}
-	return s, nil
+	return openSQLite(driver, path)
 }
 
 // PlanOf is how SQLite runs the reads that must not grow with the sandboxes of
@@ -46,4 +36,50 @@ func PlanOf(ctx context.Context, s *SQL, read string, page SandboxPage) (plan st
 		plan += detail + "\n"
 	}
 	return plan, rows.Err()
+}
+
+// InWrite runs fn while a transaction that wrote is open.
+func InWrite(ctx context.Context, s *SQL, fn func() error) error {
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "UPDATE sandboxes SET name = 'not yet'"); err != nil {
+			return err
+		}
+		return fn()
+	})
+}
+
+const (
+	WALLook = walLook
+	WALMax  = walMax
+)
+
+// AlwaysReading has a read open at every moment until ctx ends, and calls
+// started with the first.
+func AlwaysReading(ctx context.Context, s *SQL, started func()) error {
+	var last *sql.Rows
+	for {
+		rows, err := s.query(context.Background(), "SELECT version FROM schema_migrations")
+		if err != nil {
+			return err
+		}
+		if !rows.Next() {
+			return errors.New("nothing to read")
+		}
+		if last != nil {
+			last.Close()
+		}
+		last = rows
+		started()
+		if ctx.Err() != nil {
+			return last.Close()
+		}
+	}
+}
+
+// Readers are the connections for reads, or nil when s has none of their own.
+func Readers(s *SQL) *sql.DB {
+	if s.rdb == s.db {
+		return nil
+	}
+	return s.rdb
 }
