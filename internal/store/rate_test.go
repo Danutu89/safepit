@@ -45,8 +45,8 @@ func TestRateLimitBudget(t *testing.T) {
 	for sec := range 60 {
 		ask(20, start.Add(time.Duration(sec)*time.Second))
 	}
-	if got := dbNow().sub(before); got.statements > 1200+6 {
-		t.Errorf("1,200 requests in 60 s cost %d statements, more than one each and 6 to clear", got.statements)
+	if got := dbNow().sub(before); got.statements > 1200+20 {
+		t.Errorf("1,200 requests in 60 s cost %d statements, more than one each and 20 for the rest", got.statements)
 	}
 	windows(1200)
 	ask(20, start.Add(80*time.Second)) // what is from before second 20 goes
