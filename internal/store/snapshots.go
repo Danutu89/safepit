@@ -207,7 +207,7 @@ func (s *SQL) CreateSnapshot(ctx context.Context, sn Snapshot, limit int, evs ..
 	if sn.CreatedAt.IsZero() {
 		sn.CreatedAt = sn.UpdatedAt
 	}
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.ownerTx(ctx, sn.OwnerID, func(tx *sql.Tx) error {
 		if err := s.txLock(ctx, tx, "snapshots/"+sn.OwnerID); err != nil {
 			return err
 		}
@@ -295,7 +295,7 @@ func (s *SQL) snapshots(ctx context.Context, q string, args ...any) ([]Snapshot,
 
 func (s *SQL) FinishSnapshot(ctx context.Context, sn Snapshot, evs ...func(Snapshot) Event) error {
 	var over error
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
+	err := s.ownerTx(ctx, sn.OwnerID, func(tx *sql.Tx) error {
 		over = nil
 		if sn.State == "ready" {
 			if err := s.txLock(ctx, tx, ownerLock(sn.OwnerID)); err != nil {
