@@ -283,10 +283,10 @@ OCI `linux.resources` sets CPU quota `vcpus*100000` per `100000` period and memo
 
 - **Enough room:** `memory.high` is 32 MiB under the limit and `memory.max` stays.
 - **Not enough:** both go up, so that the sentry has 64 MiB for itself and the disk's backlog. `memory.max` is never more than 96 MiB over the sandbox's limit, and at most 4 sandboxes of a node are over it at once. The next one waits, with its guest running.
-- **After it:** the files go to the disk, and the limits are back before the guest goes on (a guest with half its memory free does not wait for the disk). If the memory does not fit within 2 seconds, the guest goes on with `memory.high` 2 MiB under its limit, and `memory.max` is back as soon as it fits, or after 10 seconds even if that ends the sandbox. A new save does not extend that time.
+- **After it:** a raised `memory.max` is back before the guest goes on, also when the save failed. The guest stands still until its files are on the disk and its memory fits, for up to 5 seconds; then the limit is back even if that ends the sandbox. If the limit cannot be written, the sandbox stays paused with everything it has, and a pause and a resume try again. A guest whose limit was not raised goes on at once, with `memory.high` until the files are on the disk.
 - **Interrupted saves:** saves of one sandbox take turns, and one whose caller went away is finished first, because the sentry goes on writing without `runsc`. After a node crash the next start removes the sandbox with its cgroup, as any that ran on gVisor.
 
-A sandbox on a slow disk therefore stands still for as long as the disk needs. On cgroup v1, nothing is changed, and a save can still end a sandbox that has little memory free. A guest's own file writes also count toward the limit, during a save or not, and are not covered by this.
+During the save itself the guest stands still for as long as the disk needs. On cgroup v1, nothing is changed, and a save can still end a sandbox that has little memory free. A guest's own file writes also count toward the limit, during a save or not, and are not covered by this.
 
 ### Local runtime and node lock
 

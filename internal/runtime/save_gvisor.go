@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
@@ -123,6 +124,7 @@ func (g *GVisor) capture(ctx context.Context, in *gvInst, upper, ckpt string, op
 	if err := g.placeForRoom(ctx, in); err != nil {
 		return err
 	}
+	defer g.endRoom(in, filepath.Dir(ckpt))
 	g.mu.Lock()
 	paused := in.paused
 	g.mu.Unlock()
@@ -130,19 +132,25 @@ func (g *GVisor) capture(ctx context.Context, in *gvInst, upper, ckpt string, op
 	// the room for that taken back: so a caller that went away is waited for.
 	ctx = context.WithoutCancel(ctx)
 	if !paused {
-		if err := g.run(ctx, in.args("pause", in.id)...); err != nil {
-			g.endRoom(in, "")
+		if err := g.Pause(ctx, in.id); err != nil {
 			return err
 		}
-		defer func() {
-			ctx, cancel := cleanupContext(ctx)
-			defer cancel()
-			err = errors.Join(err, g.run(ctx, in.args("resume", in.id)...))
-		}()
 	}
-	if g.beginRoom(in) {
-		defer g.endRoom(in, filepath.Dir(ckpt))
+	g.beginRoom(in)
+	err = g.writeSave(ctx, in, upper, ckpt, opt)
+	if lerr := g.lowerLimit(in, filepath.Dir(ckpt)); lerr != nil {
+		slog.Error("a sandbox was not resumed after a snapshot", "sandbox", in.id, "err", lerr)
+		return errors.Join(err, lerr)
 	}
+	if !paused {
+		ctx, cancel := cleanupContext(ctx)
+		defer cancel()
+		err = errors.Join(err, g.setPaused(in, false, g.run(ctx, in.args("resume", in.id)...)))
+	}
+	return err
+}
+
+func (g *GVisor) writeSave(ctx context.Context, in *gvInst, upper, ckpt string, opt SaveOptions) error {
 	if opt.RootOnly || !opt.ForFork {
 		if err := g.run(ctx, in.args("tar", "rootfs-upper", "--file", upper, in.id)...); err != nil {
 			return err

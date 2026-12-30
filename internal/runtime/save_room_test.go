@@ -133,10 +133,10 @@ func (r *roomTest) ops() map[string]func(ctx context.Context, id string) error {
 	}
 }
 
-func shortRoomTimes(t *testing.T, wait, grace time.Duration) {
-	w, g := roomWait, roomGrace
-	roomWait, roomGrace = wait, grace
-	t.Cleanup(func() { roomWait, roomGrace = w, g })
+func shortRoomWait(t *testing.T, wait time.Duration) {
+	w := roomWait
+	roomWait = wait
+	t.Cleanup(func() { roomWait = w })
 }
 
 // The sentry waits for the disk before it reaches the limit that kills, and the
@@ -169,15 +169,15 @@ func TestSaveRoomLimits(t *testing.T) {
 						t.Errorf("%s: limits %s before the guest stood still", name, got)
 					}
 				case "resume":
-					resumed = r.limits(id)
+					_, resumed, _ = strings.Cut(r.limits(id), " ")
 				}
 				return nil
 			}
 			if err := op(t.Context(), in.id); err != nil {
 				t.Fatalf("%s: %v", name, err)
 			}
-			if wrote != tc.want || resumed != normalRoom {
-				t.Errorf("%s, guest holds %d MiB: limits %s during the save, want %s; then %s when it went on, want %s", name, tc.held, wrote, tc.want, resumed, normalRoom)
+			if wrote != tc.want || resumed != "320" {
+				t.Errorf("%s, guest holds %d MiB: limits %s during the save, want %s; memory.max %s when it went on, want 320", name, tc.held, wrote, tc.want, resumed)
 			}
 			r.wantNormal(in.id)
 		}
@@ -213,92 +213,148 @@ func TestSaveRoomOfAPausedSandbox(t *testing.T) {
 	}
 }
 
-// What doesn't fit yet when the guest goes on gets its limit back by itself: as
-// soon as it fits, and after roomGrace in any case.
-func TestSaveRoomEndsByItself(t *testing.T) {
+// The guest stands still until its memory fits in its limit, and no longer than
+// roomWait: then the limit is back even if that ends the sandbox.
+func TestSaveRoomWaitsForTheLimit(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		fits bool
-	}{{"once it fits", true}, {"after the grace", false}} {
+	}{{"until it fits", true}, {"no longer than that", false}} {
 		t.Run(tc.name, func(t *testing.T) {
-			grace := time.Minute
+			shortRoomWait(t, time.Minute)
 			if !tc.fits {
-				grace = 300 * time.Millisecond
+				shortRoomWait(t, 50*time.Millisecond)
 			}
-			shortRoomTimes(t, 20*time.Millisecond, grace)
 			r := newRoomTest(t)
 			r.sandbox("sb1", 285)
+			waited := false
 			r.on = func(_ context.Context, cmd, id string) error {
-				if cmd == "checkpoint" {
+				switch cmd {
+				case "checkpoint":
 					r.uses(id, 285, 370)
+					if tc.fits {
+						go func() {
+							time.Sleep(30 * time.Millisecond)
+							// It waits at its size, and nothing kills it there.
+							waited = r.limits(id) == "318 381"
+							r.uses(id, 285, 300)
+						}()
+					}
+				case "resume":
+					if got := r.limits(id); got != "318 320" {
+						t.Errorf("limits %s when the guest goes on, want 318 320", got)
+					}
 				}
 				return nil
 			}
 			if err := r.ops()["fork"](t.Context(), "sb1"); err != nil {
 				t.Fatal(err)
 			}
-			if tc.fits {
-				// It waits at its size meanwhile, and is not killed there.
-				if got := r.limits("sb1"); got != "318 381" {
-					t.Errorf("limits %s of a guest that runs with room, want 318 381", got)
-				}
-				r.uses("sb1", 285, 300)
+			if tc.fits && !waited {
+				t.Error("it did not wait with the room it had")
 			}
-			for end := time.Now().Add(10 * time.Second); r.limits("sb1") != normalRoom || len(r.room) > 0; time.Sleep(10 * time.Millisecond) {
-				if time.Now().After(end) {
-					t.Fatalf("the limits stay %s", r.limits("sb1"))
-				}
-			}
+			r.wantNormal("sb1")
 		})
 	}
 }
 
-// Snapshots in a loop are no way to more memory: a new one neither adds to the
-// room nor puts off its end.
+// Snapshots in a loop are no way to more memory: the guest never runs over its
+// limit, and what it is over during a save has a ceiling.
 func TestSaveRoomIsNotForKeeping(t *testing.T) {
-	shortRoomTimes(t, time.Millisecond, time.Hour)
+	shortRoomWait(t, time.Millisecond)
 	r := newRoomTest(t)
-	in := r.sandbox("sb1", 285)
-	atResume := ""
+	r.sandbox("sb1", 285)
 	r.on = func(_ context.Context, cmd, id string) error {
-		switch cmd {
-		case "checkpoint": // the guest took all that it was given
-			_, top, _ := strings.Cut(r.limits(id), " ")
-			n, err := strconv.Atoi(top)
-			if err != nil || n > roomTestLimit+saveRoomMiB+saveReserveMiB {
-				t.Errorf("memory.max is %s MiB", top)
-			}
-			r.uses(id, n, n)
-		case "resume":
-			atResume = r.limits(id)
+		_, top, _ := strings.Cut(r.limits(id), " ")
+		n, err := strconv.Atoi(top)
+		switch {
+		case err != nil || n > roomTestLimit+saveRoomMiB+saveReserveMiB:
+			t.Errorf("memory.max is %s MiB during runsc %s", top, cmd)
+		case cmd == "checkpoint" || cmd == "tar":
+			r.uses(id, n, n) // all that it was given
+		case n != roomTestLimit:
+			t.Errorf("memory.max is %d MiB at runsc %s", n, cmd)
 		}
 		return nil
 	}
-	fork := r.ops()["fork"]
-	if err := fork(t.Context(), "sb1"); err != nil {
-		t.Fatal(err)
-	}
-	in.saving.mu.Lock()
-	until := in.saving.until
-	in.saving.mu.Unlock()
-	for range 5 {
-		if err := fork(t.Context(), "sb1"); err != nil {
-			t.Fatal(err)
+	for range 6 {
+		for name, op := range r.ops() {
+			if err := op(t.Context(), "sb1"); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			r.wantNormal("sb1")
 		}
 	}
-	in.saving.mu.Lock()
-	if until.IsZero() || !in.saving.until.Equal(until) {
-		t.Errorf("the room ends at %v after more snapshots, at %v before", in.saving.until, until)
+}
+
+// A guest whose limit can't be put back doesn't go on: it stands still with all it
+// has, until a resume that can. Destroy ends that too.
+func TestSaveRoomThatStaysRaised(t *testing.T) {
+	shortRoomWait(t, 20*time.Millisecond)
+	for _, end := range []string{"once more in time", "resume", "destroy"} {
+		r := newRoomTest(t)
+		r.sandbox("sb1", 285)
+		limit := r.path("sb1", "memory.max")
+		var cmds []string
+		r.on = func(_ context.Context, cmd, id string) error {
+			if cmd == "" {
+				return nil // Destroy's
+			}
+			cmds = append(cmds, cmd)
+			if cmd == "checkpoint" { // nobody can write a directory, root neither
+				if err := errors.Join(os.Rename(limit, limit+".old"), os.Mkdir(limit, 0o755)); err != nil {
+					t.Error(err)
+				}
+				if end == "once more in time" {
+					go func() {
+						time.Sleep(5 * time.Millisecond)
+						_ = os.Remove(limit)
+						_ = os.Rename(limit+".old", limit)
+					}()
+				}
+			}
+			return nil
+		}
+		if end == "once more in time" {
+			roomWait = 10 * time.Second
+			if err := r.ops()["fork"](t.Context(), "sb1"); err != nil {
+				t.Errorf("%s: %v", end, err)
+			}
+			r.wantNormal("sb1")
+			roomWait = 20 * time.Millisecond
+			continue
+		}
+		err := r.ops()["fork"](t.Context(), "sb1")
+		if err == nil || !strings.Contains(err.Error(), "stands still") {
+			t.Errorf("the limit can't be put back: %v", err)
+		}
+		if want := []string{"pause", "checkpoint"}; !slices.Equal(cmds, want) {
+			t.Errorf("commands %q, want %q", cmds, want)
+		}
+		if err := r.Resume(t.Context(), "sb1"); err == nil || len(cmds) != 2 {
+			t.Errorf("resumed with a raised limit: %v, %q", err, cmds)
+		}
+		if len(r.room) != 1 {
+			t.Errorf("%d places taken by one sandbox over its limit", len(r.room))
+		}
+		if end == "destroy" {
+			if err := r.Destroy(t.Context(), "sb1"); err != nil || len(r.room) != 0 {
+				t.Errorf("destroy: %v, %d places taken", err, len(r.room))
+			}
+			continue
+		}
+		if err := errors.Join(os.Remove(limit), os.Rename(limit+".old", limit)); err != nil {
+			t.Fatal(err)
+		}
+		// As a client gets it going: the node thinks that it runs.
+		if err := errors.Join(r.Pause(t.Context(), "sb1"), r.Resume(t.Context(), "sb1")); err != nil {
+			t.Error(err)
+		}
+		if want := []string{"pause", "checkpoint", "resume"}; !slices.Equal(cmds, want) {
+			t.Errorf("commands %q, want %q", cmds, want)
+		}
+		r.wantNormal("sb1")
 	}
-	in.saving.until = time.Now() // its time has come, with a save under way
-	in.saving.mu.Unlock()
-	if err := fork(t.Context(), "sb1"); err != nil {
-		t.Fatal(err)
-	}
-	if atResume != normalRoom {
-		t.Errorf("limits %s when the guest went on after its time, want %s", atResume, normalRoom)
-	}
-	r.wantNormal("sb1")
 }
 
 // Saves of one sandbox at once take turns, so none ends the room of another.
@@ -364,30 +420,32 @@ func TestSaveRoomOfACancelledSave(t *testing.T) {
 	}
 }
 
-// The files of a save are on the disk before a guest with little memory left goes
-// on, or what it takes next would get it killed. The others don't wait for that.
+// While the files of a save are not on the disk, a guest with little memory left
+// runs with memory.high: what it takes next would get it killed otherwise. It
+// stands still for them only if its limit was raised.
 func TestSaveRoomWaitsForTheDisk(t *testing.T) {
 	drop := dropFiles
 	t.Cleanup(func() { dropFiles = drop })
 	r := newRoomTest(t)
 	for _, tc := range []struct {
-		current int // after the save
-		want    []string
+		held, current int // after the save
+		want          []string
 	}{
-		{160, []string{"pause", "checkpoint", "resume"}},
-		{161, []string{"pause", "checkpoint", "drop", "resume"}},
+		{60, 160, []string{"pause", "checkpoint", "resume"}},
+		{60, 161, []string{"pause", "checkpoint", "resume", "drop 288 320"}},
+		{285, 300, []string{"pause", "checkpoint", "drop 349 381", "resume", "drop 318 320"}},
 	} {
-		in := r.sandbox("sb1", 60)
+		in := r.sandbox("sb1", tc.held)
 		var did []string
 		dropFiles = func(dir string) {
 			if filepath.Dir(dir) != in.dir {
 				t.Errorf("drops the files of %s", dir)
 			}
-			did = append(did, "drop")
+			did = append(did, "drop "+r.limits("sb1"))
 		}
 		r.on = func(_ context.Context, cmd, id string) error {
 			if did = append(did, cmd); cmd == "checkpoint" {
-				r.uses(id, 60, tc.current)
+				r.uses(id, tc.held, tc.current)
 			}
 			return nil
 		}

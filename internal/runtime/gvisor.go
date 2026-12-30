@@ -93,7 +93,7 @@ type gvInst struct {
 	// checkpoint of one that was, see gvUpperNote.
 	onFiles bool
 	started time.Time
-	paused  bool // under GVisor.mu: by Pause, not for the time of a save
+	paused  bool // under GVisor.mu
 	saving  saveRoom
 	console console
 	output  chan struct{} // closed when nothing can write to console any more
@@ -607,6 +607,12 @@ func (g *GVisor) Pause(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	g.mu.Lock()
+	paused := in.paused
+	g.mu.Unlock()
+	if paused {
+		return nil
+	}
 	return g.setPaused(in, true, g.run(ctx, in.args("pause", id)...))
 }
 
@@ -623,6 +629,14 @@ func (g *GVisor) Resume(ctx context.Context, id string) error {
 	in, err := g.get(id)
 	if err != nil {
 		return err
+	}
+	in.saving.mu.Lock()
+	defer in.saving.mu.Unlock()
+	if in.saving.raised { // a save left it standing still for this
+		if err := g.lowerLimit(in, ""); err != nil {
+			return err
+		}
+		g.endRoom(in, "")
 	}
 	return g.setPaused(in, false, g.run(ctx, in.args("resume", id)...))
 }
@@ -728,6 +742,10 @@ func (g *GVisor) discard(ctx context.Context, in *gvInst) error {
 	if err := g.removeDir(in); err != nil {
 		return err
 	}
+	in.saving.mu.Lock()
+	in.saving.raised = false // its cgroup is gone
+	g.endRoom(in, "")
+	in.saving.mu.Unlock()
 	g.forget(in.id)
 	return nil
 }

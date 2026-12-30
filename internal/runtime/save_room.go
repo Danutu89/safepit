@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"math"
@@ -20,7 +21,7 @@ import (
 // memory.max the kernel doesn't wait for the disk: it kills the sandbox. Over
 // memory.high it makes the sentry wait. A guest that left no room for that gets
 // a higher memory.max, by saveRoomMiB+saveReserveMiB at most and only for the
-// save: it stands still meanwhile, and the limit is back before it goes on.
+// save: it stands still meanwhile, and doesn't go on before the limit is back.
 const (
 	saveRoomMiB    = 64 // for the sentry and for what waits for the disk
 	saveReserveMiB = 32 // between memory.high and memory.max
@@ -29,19 +30,15 @@ const (
 	saveRooms = 4
 )
 
-var (
-	// roomWait is how long a guest stands still for its limit to fit again.
-	roomWait = 2 * time.Second
-	// roomGrace is how long it may then run before the limit is back in any case,
-	// also if that kills it: more memory than its size is not for keeping.
-	roomGrace = 10 * time.Second
-)
+// roomWait bounds how long a guest stands still for its memory to fit in its
+// limit again. After that the limit is back in any case, also if that ends the
+// sandbox: it holds more than its size.
+var roomWait = 5 * time.Second
 
 type saveRoom struct {
 	mu     sync.Mutex // held for a save: they take turns
 	place  bool       // it has one of the saveRooms
 	raised bool       // memory.max is over the limit
-	until  time.Time  // when that ends, if the guest runs with it
 }
 
 func (g *GVisor) memoryFile(in *gvInst, name string) string {
@@ -104,77 +101,69 @@ func (g *GVisor) placeForRoom(ctx context.Context, in *gvInst) error {
 	}
 }
 
-// beginRoom sets the limits for the save of a guest that stands still, and
-// reports whether endRoom has to follow. Without them the save may still succeed.
-// Caller holds in.saving.mu.
-func (g *GVisor) beginRoom(in *gvInst) bool {
+// beginRoom sets the limits for the save of a guest that stands still. Without
+// them the save may still succeed. Caller holds in.saving.mu.
+func (g *GVisor) beginRoom(in *gvInst) {
 	high, top, ok := g.saveLimits(in)
 	if !ok {
-		return in.saving.place
+		return
 	}
 	if top > effectiveMemoryLimitBytes(in.spec) {
 		_ = g.placeForRoom(context.Background(), in) // it grew since the last look
 		if err := g.setMemory(in, "memory.max", top); err != nil {
 			slog.Warn("no room for a snapshot in the memory limit of a sandbox", "sandbox", in.id, "err", err)
-			return true
+			return
 		}
 		in.saving.raised = true
 	}
 	_ = g.setMemory(in, "memory.high", high)
-	return true
 }
 
-// endRoom takes the room back before the guest goes on. The files in dir go to
-// the disk first: until then their memory can't be freed, and a guest that takes
-// more in the next moment would be killed for it. One that has half its memory
-// free doesn't wait for that. Caller holds in.saving.mu.
-func (g *GVisor) endRoom(in *gvInst, dir string) {
-	r := &in.saving
-	if r.raised || g.usedMemory(in) > effectiveMemoryLimitBytes(in.spec)/2 {
-		dropFiles(dir)
+// lowerLimit takes a raised limit back. The guest must not go on when it fails.
+// The files in dir go to the disk first: until then their memory can't be freed.
+// Caller holds in.saving.mu.
+func (g *GVisor) lowerLimit(in *gvInst, dir string) error {
+	if !in.saving.raised {
+		return nil
 	}
-	if !r.raised {
-		g.normalLimits(in)
-		return
-	}
+	dropFiles(dir)
+	limit := effectiveMemoryLimitBytes(in.spec)
+	under := limit - limitSlackMiB<<20
 	for end := time.Now().Add(roomWait); ; time.Sleep(5 * time.Millisecond) {
-		if g.fitsLimit(in) || !r.until.IsZero() && !time.Now().Before(r.until) {
-			g.normalLimits(in)
-			return
+		// Has the kernel free what it can. Over memory.high nothing is killed.
+		_ = g.setMemory(in, "memory.high", under)
+		late := time.Now().After(end)
+		if !late && g.usedMemory(in) > under+limitSlackMiB<<19 {
+			continue
 		}
-		if time.Now().After(end) {
+		err := g.setMemory(in, "memory.max", limit)
+		if err == nil || errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENODEV) { // or it is gone
 			break
 		}
-	}
-	if r.until.IsZero() { // else one waits already, and a new save gives no more time
-		r.until = time.Now().Add(roomGrace)
-		go g.awaitLimit(in)
-	}
-}
-
-// awaitLimit ends the room of a guest that runs with it.
-func (g *GVisor) awaitLimit(in *gvInst) {
-	r := &in.saving
-	for {
-		time.Sleep(50 * time.Millisecond)
-		r.mu.Lock()
-		if r.raised && (g.fitsLimit(in) || !time.Now().Before(r.until)) {
-			g.normalLimits(in)
-		}
-		done := !r.raised
-		r.mu.Unlock()
-		if done {
-			return
+		if late {
+			return fmt.Errorf("runtime/gvisor: sandbox %s stands still, its memory limit can't be put back: %w", in.id, err)
 		}
 	}
+	in.saving.raised = false
+	return nil
 }
 
-// fitsLimit has the kernel free what it can and reports whether the limit would
-// hold. Under it nothing is killed: over memory.high a guest waits.
-func (g *GVisor) fitsLimit(in *gvInst) bool {
-	under := effectiveMemoryLimitBytes(in.spec) - limitSlackMiB<<20
-	_ = g.setMemory(in, "memory.high", under)
-	return g.usedMemory(in) <= under+limitSlackMiB<<19 // 0 if it is gone, with its limits
+// endRoom ends what beginRoom set, once the guest goes on under its own limit.
+// Until the files in dir are on the disk, one that takes much more memory waits
+// at memory.high: at its limit it would be killed for them. One with half its
+// memory free has room for both. Caller holds in.saving.mu.
+func (g *GVisor) endRoom(in *gvInst, dir string) {
+	if in.saving.raised {
+		return // it stands still, see lowerLimit
+	}
+	if g.usedMemory(in) > effectiveMemoryLimitBytes(in.spec)/2 {
+		dropFiles(dir)
+	}
+	_ = g.setMemory(in, "memory.high", 0)
+	if in.saving.place {
+		in.saving.place = false
+		<-g.room
+	}
 }
 
 // usedMemory is all that counts in the sandbox's limit.
@@ -188,23 +177,6 @@ func (g *GVisor) usedMemory(in *gvInst) int64 {
 		return math.MaxInt64
 	}
 	return n
-}
-
-// normalLimits gives the sandbox the limits of its size. Caller holds
-// in.saving.mu.
-func (g *GVisor) normalLimits(in *gvInst) {
-	r := &in.saving
-	if r.raised {
-		err := g.setMemory(in, "memory.max", effectiveMemoryLimitBytes(in.spec))
-		if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENODEV) {
-			slog.Error("the memory limit of a sandbox is still raised", "sandbox", in.id, "err", err)
-		}
-	}
-	_ = g.setMemory(in, "memory.high", 0)
-	if r.place {
-		<-g.room
-	}
-	r.place, r.raised, r.until = false, false, time.Time{}
 }
 
 // dropFiles writes the files in dir to the disk and frees their memory. Tests
