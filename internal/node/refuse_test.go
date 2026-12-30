@@ -188,14 +188,23 @@ func TestNamedSnapshotRefusals(t *testing.T) {
 			t.Errorf("an image of %d MiB: %v", mib, err)
 		}
 	}
-	// One import at a time; who waits for its turn may give up.
-	n.importing <- struct{}{}
+	// Who waits for its turn to import may give up.
+	var turns []*importTurn
+	for range importPlaces {
+		turn, err := n.imports.enter(ctx, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		turns = append(turns, turn)
+	}
 	gaveUp, cancel := context.WithCancel(ctx)
 	cancel()
 	if _, err := n.ImportSnapshot(gaveUp, "img", proto.NodeImportRequest{Image: "a.test/b"}); !errors.Is(err, context.Canceled) {
 		t.Errorf("an import that gave up: %v", err)
 	}
-	<-n.importing
+	for _, turn := range turns {
+		n.imports.leave(turn)
+	}
 
 	n.cfg.Snapshots = nil
 	if _, err := n.CreateFromSnapshot(ctx, "mine", proto.NodeCreateRequest{ID: "sb2"}); !errors.Is(err, errNoStore) {

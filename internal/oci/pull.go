@@ -2,12 +2,14 @@ package oci
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"net"
 	"net/http"
@@ -15,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -24,7 +27,14 @@ const (
 	maxLayers   = 256
 	parallel    = 3 // layers downloaded at once
 	tries       = 3
+	enough      = 1 << 20 // what a try has to bring not to count as one of them
 )
+
+// stallAfter is how long a registry may send nothing before its connection
+// counts as broken.
+var stallAfter = time.Minute
+
+var errStalled = errors.New("it stopped sending")
 
 // Error is a failure whose text says what is wrong with the image or its
 // registry, and nothing about this machine.
@@ -45,6 +55,7 @@ type Image struct {
 	Digest       string // of the manifest that was used
 	Architecture string
 	Env          []string
+	Bytes        int64 // of the files that were unpacked
 }
 
 type descriptor struct {
@@ -78,6 +89,13 @@ type Puller struct {
 	// Room, when it is set, is asked before a layer is downloaded or unpacked
 	// and now and then in between; its error ends the pull.
 	Room func() error
+	// Take, when it is set, waits until size more bytes may come to the disk; its
+	// error ends the pull. Came is told how many of them did, or won't any more;
+	// less than 0 when they have to come again.
+	Take func(ctx context.Context, size int64) (came func(int64), err error)
+	// Turn, when it is set, waits for a turn to write the files of a layer. No
+	// download holds it, however slow its registry is.
+	Turn func(ctx context.Context) (done func(), err error)
 }
 
 // NewClient returns a client for a Puller whose connections are made by dial. It
@@ -151,7 +169,8 @@ func (p *Puller) Pull(ctx context.Context, ref Ref, dir, work string) (*Image, e
 		return nil, err
 	}
 	img.Digest = got
-	return img, s.layers(ctx, m.Layers, dir, work)
+	img.Bytes, err = s.layers(ctx, m.Layers, dir, work)
+	return img, err
 }
 
 func (s *session) choose(l []descriptor) (descriptor, error) {
@@ -207,7 +226,7 @@ func (s *session) config(ctx context.Context, d descriptor) (*Image, error) {
 func (s *session) document(ctx context.Context, path, accept, want string) ([]byte, error) {
 	var b []byte
 	err := s.retry(ctx, func() error {
-		res, err := s.get(ctx, path, accept)
+		res, err := s.get(ctx, path, accept, 0)
 		if err != nil {
 			return err
 		}
@@ -229,8 +248,17 @@ func (s *session) document(ctx context.Context, path, accept, want string) ([]by
 
 // retry tries again what failed on the way, not what the registry refused.
 func (s *session) retry(ctx context.Context, f func() error) error {
+	return s.retryOn(ctx, func() (bool, error) { return false, f() })
+}
+
+// retryOn is retry for what goes on where the last try ended: one that got
+// further is not counted.
+func (s *session) retryOn(ctx context.Context, f func() (further bool, err error)) error {
 	for try := 1; ; try++ {
-		err := f()
+		further, err := f()
+		if further {
+			try = 1
+		}
 		var final *Error
 		var full *roomError
 		if errors.As(err, &full) {
@@ -260,8 +288,47 @@ func (s *session) unreachable(err error) error {
 	return errorf("%s: could not reach the registry: %v", s.ref, err)
 }
 
-// get asks the registry, with a token when it wants one.
-func (s *session) get(ctx context.Context, path, accept string) (*http.Response, error) {
+// do is Client.Do with a body whose reads fail when nothing comes for a while.
+func (s *session) do(req *http.Request) (*http.Response, error) {
+	ctx, cancel := context.WithCancelCause(req.Context())
+	res, err := s.Client.Do(req.WithContext(ctx))
+	if err != nil {
+		cancel(nil)
+		return nil, err
+	}
+	t := time.AfterFunc(stallAfter, func() { cancel(errStalled) })
+	t.Stop()
+	res.Body = &patient{ReadCloser: res.Body, ctx: ctx, cancel: cancel, t: t}
+	return res, nil
+}
+
+type patient struct {
+	io.ReadCloser
+	ctx    context.Context
+	cancel context.CancelCauseFunc
+	t      *time.Timer // runs while a read waits
+}
+
+func (p *patient) Read(b []byte) (int, error) {
+	p.t.Reset(stallAfter)
+	n, err := p.ReadCloser.Read(b)
+	p.t.Stop()
+	if err != nil && context.Cause(p.ctx) == errStalled {
+		err = errStalled
+	}
+	return n, err
+}
+
+func (p *patient) Close() error {
+	p.t.Stop()
+	err := p.ReadCloser.Close()
+	p.cancel(nil)
+	return err
+}
+
+// get asks the registry, with a token when it wants one. From is where the
+// answer should begin: it is a 206 then, or a 200 with all of it.
+func (s *session) get(ctx context.Context, path, accept string, from int64) (*http.Response, error) {
 	for attempt := 0; ; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.ref.base()+s.ref.Repo+"/"+path, nil)
 		if err != nil {
@@ -270,14 +337,17 @@ func (s *session) get(ctx context.Context, path, accept string) (*http.Response,
 		if accept != "" {
 			req.Header.Set("Accept", accept)
 		}
+		if from > 0 {
+			req.Header.Set("Range", fmt.Sprintf("bytes=%d-", from))
+		}
 		if s.token != "" {
 			req.Header.Set("Authorization", "Bearer "+s.token)
 		}
-		res, err := s.Client.Do(req)
+		res, err := s.do(req)
 		if err != nil {
 			return nil, err
 		}
-		if res.StatusCode == http.StatusOK {
+		if res.StatusCode == http.StatusOK || from > 0 && res.StatusCode == http.StatusPartialContent {
 			return res, nil
 		}
 		challenge := res.Header.Get("WWW-Authenticate")
@@ -326,7 +396,7 @@ func (s *session) authorize(ctx context.Context, challenge string) error {
 	if err != nil {
 		return err
 	}
-	res, err := s.Client.Do(req)
+	res, err := s.do(req)
 	if err != nil {
 		return err
 	}
@@ -352,8 +422,9 @@ type fetched struct {
 	err  error
 }
 
-// layers downloads a few layers at a time and unpacks them in their order.
-func (s *session) layers(ctx context.Context, l []descriptor, dir, work string) error {
+// layers downloads a few layers at a time and unpacks them in their order. It
+// returns the size of their files.
+func (s *session) layers(ctx context.Context, l []descriptor, dir, work string) (int64, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	results := make([]chan fetched, len(l))
 	for i := range l {
@@ -393,7 +464,7 @@ func (s *session) layers(ctx context.Context, l []descriptor, dir, work string) 
 	}()
 	t, err := NewTree(dir)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer t.Close()
 	left := s.Limits
@@ -402,19 +473,30 @@ func (s *session) layers(ctx context.Context, l []descriptor, dir, work string) 
 		select {
 		case f = <-results[i]:
 		case <-ctx.Done():
-			return ctx.Err()
+			return 0, ctx.Err()
 		}
 		if f.err != nil {
-			return f.err
+			return 0, f.err
 		}
-		if err := s.unpack(ctx, t, f.path, &left); err != nil {
-			return err
+		if err := s.unpackInTurn(ctx, t, f.path, &left); err != nil {
+			return 0, err
 		}
 		if err := os.Remove(f.path); err != nil {
-			return err
+			return 0, err
 		}
 	}
-	return nil
+	return s.Limits.Bytes - left.Bytes, nil
+}
+
+func (s *session) unpackInTurn(ctx context.Context, t *Tree, layer string, left *Limits) error {
+	if s.Turn != nil {
+		done, err := s.Turn(ctx)
+		if err != nil {
+			return err
+		}
+		defer done()
+	}
+	return s.unpack(ctx, t, layer, left)
 }
 
 func (s *session) room() error {
@@ -432,34 +514,127 @@ type roomError struct{ error }
 
 func (e *roomError) Unwrap() error { return e.error }
 
-// download puts a layer in the file path, once it is what its digest says.
+// download puts a layer in the file path, once it is what its digest says. A
+// connection that breaks costs only what it did not bring: the next one goes on
+// from there.
 func (s *session) download(ctx context.Context, d descriptor, path string) error {
-	return s.retry(ctx, func() error {
-		if err := s.room(); err != nil {
+	came := func(int64) {}
+	if s.Take != nil {
+		var err error
+		if came, err = s.Take(ctx, d.Size); err != nil {
 			return err
 		}
-		res, err := s.get(ctx, "blobs/"+d.Digest, "")
-		if err != nil {
-			return err
+	}
+	out, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		came(d.Size)
+		return err
+	}
+	p := &part{d: d, f: out, h: sha256.New(), came: came}
+	defer func() { came(p.left()) }() // won't come any more
+	return errors.Join(s.retryOn(ctx, func() (bool, error) { return s.more(ctx, p) }), out.Close())
+}
+
+// part is a layer as far as it was downloaded.
+type part struct {
+	d     descriptor
+	f     *os.File
+	h     hash.Hash // of the first have bytes
+	have  int64
+	most  int64 // that have ever was
+	whole bool  // its registry gets ranges wrong: ask for all of it
+	came  func(int64)
+}
+
+func (p *part) Write(b []byte) (int, error) {
+	if n, err := p.f.WriteAt(b, p.have); err != nil {
+		return n, err
+	}
+	p.h.Write(b)
+	was := p.left()
+	p.have += int64(len(b))
+	p.most = max(p.most, p.have)
+	p.came(was - p.left())
+	return len(b), nil
+}
+
+func (p *part) left() int64 { return max(p.d.Size-p.have, 0) }
+
+func (p *part) restart() error {
+	was := p.left()
+	p.h, p.have = sha256.New(), 0
+	p.came(was - p.left())
+	return p.f.Truncate(0)
+}
+
+func (p *part) done() bool {
+	return p.have == p.d.Size && p.d.Digest == "sha256:"+hex.EncodeToString(p.h.Sum(nil))
+}
+
+// more is one try to download the rest of p. It got further when it brought
+// enough that no try before it had.
+func (s *session) more(ctx context.Context, p *part) (further bool, err error) {
+	if err := s.room(); err != nil {
+		return false, err
+	}
+	if p.whole && p.have > 0 {
+		if err := p.restart(); err != nil {
+			return false, err
 		}
-		defer res.Body.Close()
-		out, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
-		if err != nil {
-			return err
+	}
+	from := p.have
+	// What went wrong with a range is tried once without one, as if the
+	// connection had never brought anything.
+	again := func(err error) (bool, error) {
+		if from == 0 {
+			return false, err
 		}
-		h := sha256.New()
-		n, err := io.Copy(io.MultiWriter(out, h), io.LimitReader(&asking{r: res.Body, ask: s.room}, d.Size+1))
-		if err := errors.Join(err, out.Close()); err != nil {
-			return err
+		p.whole = true
+		return true, cmp.Or(p.restart(), errRange)
+	}
+	res, err := s.get(ctx, "blobs/"+p.d.Digest, "", from)
+	if err != nil {
+		if final := (*Error)(nil); errors.As(err, &final) {
+			return again(err)
 		}
-		if n < d.Size {
-			return io.ErrUnexpectedEOF
+		return false, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode == http.StatusPartialContent {
+		if !startsAt(res.Header.Get("Content-Range"), from, p.d.Size) {
+			return again(errRange)
 		}
-		if n > d.Size || d.Digest != "sha256:"+hex.EncodeToString(h.Sum(nil)) {
-			return errorf("%s: a layer is not what its digest says", s.ref)
+	} else if from > 0 {
+		if err := p.restart(); err != nil {
+			return false, err
 		}
-		return nil
-	})
+		from = 0
+	}
+	most := p.most
+	_, err = io.Copy(p, io.LimitReader(&asking{r: res.Body, ask: s.room}, p.d.Size+1-p.have))
+	further = p.have-most >= enough
+	if full := (*roomError)(nil); errors.As(err, &full) {
+		return false, err
+	}
+	switch {
+	case p.done():
+		return false, nil
+	case p.have >= p.d.Size:
+		return again(errorf("%s: a layer is not what its digest says", s.ref))
+	case err == nil:
+		err = io.ErrUnexpectedEOF
+	}
+	return further, err
+}
+
+var errRange = errors.New("it answered with another part of a layer")
+
+// startsAt reports whether a Content-Range is of a file of this size, from
+// there on.
+func startsAt(header string, from, size int64) bool {
+	rest, ok := strings.CutPrefix(header, fmt.Sprintf("bytes %d-", from))
+	_, total, slash := strings.Cut(rest, "/")
+	return ok && slash && (total == "*" || total == strconv.FormatInt(size, 10))
 }
 
 // asking asks again every so many bytes whether to go on.

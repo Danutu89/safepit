@@ -126,9 +126,9 @@ type Node struct {
 
 	// forks is where the snapshots for forks on this node go: cfg.Snapshots, or a
 	// directory of the node's own when that is a bucket.
-	forks     snapshot.SnapshotStore
-	workDir   string        // what the node writes while it imports an image
-	importing chan struct{} // a place for the one import at a time
+	forks   snapshot.SnapshotStore
+	workDir string // what the node writes while it imports an image
+	imports *imports
 
 	stopScript, packPrefix string // see rebuild.go; other ones in tests
 
@@ -247,7 +247,7 @@ func New(cfg Config) *Node {
 		reaping:    make(chan struct{}, reapParallel),
 		trimming:   make(chan struct{}, trimParallel),
 		stopScript: stopScript,
-		forks:      cfg.Snapshots, importing: make(chan struct{}, 1),
+		forks:      cfg.Snapshots, imports: newImports(),
 	}
 	if n.tokenGrace <= 0 {
 		n.tokenGrace = 30 * time.Second

@@ -14,6 +14,7 @@ import (
 	"github.com/Danutu89/safepit/internal/oci"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/runtime"
+	"github.com/Danutu89/safepit/internal/snapshot"
 )
 
 const errImageSize = publicError("bad size for the files of an image")
@@ -21,10 +22,15 @@ const errImageSize = publicError("bad size for the files of an image")
 // maxImageFiles is far more than a big image has.
 const maxImageFiles = 1_000_000
 
-// ImportSnapshot makes a named snapshot out of a public image. One at a time:
-// each writes the image twice, and the disk is that of the sandboxes. The
-// registry is somebody's word: it is reached under the rules of a sandbox that
-// may go anywhere, so not on the node itself nor, by default, on its network.
+const (
+	errImportsBusy = publicError("the server is busy with other imports: try again later")
+	errImportSlow  = publicError("it took too long")
+)
+
+// ImportSnapshot makes a named snapshot out of a public image, when it is its
+// turn (see imports). The registry is somebody's word: it is reached under the
+// rules of a sandbox that may go anywhere, so not on the node itself nor, by
+// default, on its network.
 func (n *Node) ImportSnapshot(ctx context.Context, id string, req proto.NodeImportRequest) (*proto.NodeSnapshot, error) {
 	s, err := n.saver()
 	if err != nil {
@@ -42,13 +48,23 @@ func (n *Node) ImportSnapshot(ctx context.Context, id string, req proto.NodeImpo
 	if limit < 0 || limit > proto.MaxDiskMiB {
 		return nil, errImageSize
 	}
-	select {
-	case n.importing <- struct{}{}:
-		defer func() { <-n.importing }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	wait, cancel := context.WithTimeout(ctx, importWait)
+	turn, err := n.imports.enter(wait, req.Owner)
+	cancel()
+	if err != nil {
+		return nil, cmp.Or(ctx.Err(), error(errImportsBusy))
 	}
+	defer n.imports.leave(turn)
+	own, cancel := context.WithTimeout(ctx, importTime)
+	defer cancel()
+	res, err := n.importImage(own, turn, s, id, prefix, ref, limit, req)
+	if err != nil && ctx.Err() == nil && own.Err() != nil {
+		err = errImportSlow
+	}
+	return res, err
+}
 
+func (n *Node) importImage(ctx context.Context, turn *importTurn, s runtime.Saver, id, prefix string, ref oci.Ref, limit int, req proto.NodeImportRequest) (*proto.NodeSnapshot, error) {
 	if n.workDir != "" {
 		if err := os.MkdirAll(n.workDir, 0o700); err != nil {
 			return nil, err
@@ -77,13 +93,17 @@ func (n *Node) ImportSnapshot(ctx context.Context, id string, req proto.NodeImpo
 		Client: client, Arch: goruntime.GOARCH,
 		Limits: oci.Limits{Bytes: int64(limit) << 20, Files: maxImageFiles},
 		Room:   func() error { return n.diskRoomFor("an import", 0) },
+		Take: func(ctx context.Context, size int64) (func(int64), error) {
+			return n.imports.take(ctx, turn, size, func(all int64) error { return n.diskRoomFor("an import", all) })
+		},
+		Turn: n.imports.write,
 	}
 	img, err := puller.Pull(ctx, ref, root, layers)
 	if err != nil {
 		return nil, importError(err)
 	}
 	spec := runtime.Spec{ID: id, Template: req.Template, DiskMiB: req.DiskMiB}
-	m, err := s.SaveTree(ctx, root, spec, n.cfg.Snapshots, prefix)
+	m, err := n.saveTree(ctx, s, root, spec, prefix, img.Bytes)
 	if err != nil {
 		n.cleanupPrefix(n.cfg.Snapshots, prefix)
 		if errors.Is(err, runtime.ErrDiskTooSmall) {
@@ -103,6 +123,17 @@ func (n *Node) ImportSnapshot(ctx context.Context, id string, req proto.NodeImpo
 	}
 	n.log.Info("image imported", "snapshot", id, "image", ref.String(), "digest", img.Digest, "bytes", res.SizeBytes)
 	return res, nil
+}
+
+// saveTree writes the second copy of an image, whose files have size bytes.
+func (n *Node) saveTree(ctx context.Context, s runtime.Saver, root string, spec runtime.Spec, prefix string, size int64) (*snapshot.Manifest, error) {
+	done, err := n.imports.write(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	defer n.imports.hold(size)(size)
+	return s.SaveTree(ctx, root, spec, n.cfg.Snapshots, prefix)
 }
 
 // importError lets the client see what is wrong with an image.
