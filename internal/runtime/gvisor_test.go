@@ -278,16 +278,17 @@ func TestGVisorLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := runner.take()
-	if len(got) != 1 {
+	if len(got) != 3 || got[0][3] != "pause" || got[2][3] != "resume" {
 		t.Fatalf("snapshot calls = %q", got)
 	}
+	got = got[1:2]
 	if len(got[0]) != 8 || !reflect.DeepEqual(got[0][:3], globals) ||
 		!reflect.DeepEqual(got[0][3:6], []string{"checkpoint", "--leave-running", "--image-path"}) ||
 		got[0][7] != "sb1" {
 		t.Fatalf("checkpoint argv = %q", got[0])
 	}
 	ckptDir := got[0][6]
-	if filepath.Dir(ckptDir) != dir1 || !strings.HasPrefix(filepath.Base(ckptDir), "checkpoint-") {
+	if made := filepath.Dir(ckptDir); filepath.Dir(made) != dir1 || !strings.HasPrefix(filepath.Base(made), "checkpoint-") {
 		t.Fatalf("checkpoint image path = %q", ckptDir)
 	}
 	if m.Runtime != "gvisor" || m.Template != "base" || m.Parts["checkpoint.tar"] != "snap/1/checkpoint.tar" {

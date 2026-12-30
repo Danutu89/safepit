@@ -277,7 +277,16 @@ Root inside the container gets only `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID`,
 
 Each container gets a private network namespace and runs with `--network=none --host-uds=all`. Only `/proc` and `/run/safepit` are mounted. The host socket directory is a 64 KiB tmpfs (requiring `CAP_SYS_ADMIN` on the node) so the guest cannot fill host disk through it.
 
-OCI `linux.resources` sets CPU quota `vcpus*100000` per `100000` period and memory limit `(MemoryMiB+64) MiB`. Lifecycle operations map to `runsc create --bundle <bundle> <id>` plus `start`, `pause`/`resume`, `checkpoint --leave-running --image-path <dir>` (tarred as `checkpoint.tar` plus manifest), `restore --detach --image-path <dir> --bundle <bundle> <id>`, and `kill --all <id> SIGKILL` followed by `delete --force <id>`. `Dial` maps ports `10000` and `10002` to `agent.sock` and `preview.sock`; `EgressListen` listens on `egress.sock`.
+OCI `linux.resources` sets CPU quota `vcpus*100000` per `100000` period and memory limit `(MemoryMiB+64) MiB`. Lifecycle operations map to `runsc create --bundle <bundle> <id>` plus `start`, `pause`/`resume`, `checkpoint --leave-running --image-path <dir>` (between a pause and a resume unless it was paused, then tarred as `checkpoint.tar` plus manifest), `restore --detach --image-path <dir> --bundle <bundle> <id>`, and `kill --all <id> SIGKILL` followed by `delete --force <id>`. `Dial` maps ports `10000` and `10002` to `agent.sock` and `preview.sock`; `EgressListen` listens on `egress.sock`.
+
+**Memory during a save** (`internal/runtime/save_room.go`). For a named snapshot, a fork, or a hibernation, the sentry writes the files itself, so what the disk does not have yet counts toward the sandbox's own `memory.max`, next to the guest's memory. At that limit the kernel kills the sandbox instead of waiting for the disk. So while the guest stands still, the node sets `memory.high`, where the sentry waits instead:
+
+- **Enough room:** `memory.high` is 32 MiB under the limit and `memory.max` stays.
+- **Not enough:** both go up, so that the sentry has 64 MiB for itself and the disk's backlog. `memory.max` is never more than 96 MiB over the sandbox's limit, and at most 4 sandboxes of a node are over it at once. The next one waits, with its guest running.
+- **After it:** the files go to the disk, and the limits are back before the guest goes on (a guest with half its memory free does not wait for the disk). If the memory does not fit within 2 seconds, the guest goes on with `memory.high` 2 MiB under its limit, and `memory.max` is back as soon as it fits, or after 10 seconds even if that ends the sandbox. A new save does not extend that time.
+- **Interrupted saves:** saves of one sandbox take turns, and one whose caller went away is finished first, because the sentry goes on writing without `runsc`. After a node crash the next start removes the sandbox with its cgroup, as any that ran on gVisor.
+
+A sandbox on a slow disk therefore stands still for as long as the disk needs. On cgroup v1, nothing is changed, and a save can still end a sandbox that has little memory free. A guest's own file writes also count toward the limit, during a save or not, and are not covered by this.
 
 ### Local runtime and node lock
 

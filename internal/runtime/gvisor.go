@@ -77,6 +77,9 @@ type GVisor struct {
 	// until nothing of the sandbox is left.
 	claimed map[string]bool
 	lock    *os.File
+
+	roomOnce sync.Once
+	room     chan struct{} // see saveRoom
 }
 
 type gvInst struct {
@@ -90,6 +93,8 @@ type gvInst struct {
 	// checkpoint of one that was, see gvUpperNote.
 	onFiles bool
 	started time.Time
+	paused  bool // under GVisor.mu: by Pause, not for the time of a save
+	saving  saveRoom
 	console console
 	output  chan struct{} // closed when nothing can write to console any more
 }
@@ -602,7 +607,16 @@ func (g *GVisor) Pause(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	return g.run(ctx, in.args("pause", id)...)
+	return g.setPaused(in, true, g.run(ctx, in.args("pause", id)...))
+}
+
+func (g *GVisor) setPaused(in *gvInst, paused bool, err error) error {
+	if err == nil {
+		g.mu.Lock()
+		in.paused = paused
+		g.mu.Unlock()
+	}
+	return err
 }
 
 func (g *GVisor) Resume(ctx context.Context, id string) error {
@@ -610,7 +624,7 @@ func (g *GVisor) Resume(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	return g.run(ctx, in.args("resume", id)...)
+	return g.setPaused(in, false, g.run(ctx, in.args("resume", id)...))
 }
 
 func (g *GVisor) Snapshot(ctx context.Context, id string, store snapshot.SnapshotStore, prefix string) (*snapshot.Manifest, error) {
@@ -618,13 +632,13 @@ func (g *GVisor) Snapshot(ctx context.Context, id string, store snapshot.Snapsho
 	if err != nil {
 		return nil, err
 	}
-	ckptDir, err := os.MkdirTemp(in.dir, "checkpoint-")
+	dir, err := os.MkdirTemp(in.dir, "checkpoint-")
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(ckptDir)
-	// --leave-running keeps a fork's source alive after the checkpoint.
-	if err := g.run(ctx, in.args("checkpoint", "--leave-running", "--image-path", ckptDir, id)...); err != nil {
+	defer os.RemoveAll(dir)
+	ckptDir := filepath.Join(dir, "checkpoint")
+	if err := g.capture(ctx, in, "", ckptDir, SaveOptions{ForFork: true}); err != nil {
 		return nil, err
 	}
 	pr, pw := io.Pipe()

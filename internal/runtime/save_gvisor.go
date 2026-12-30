@@ -116,16 +116,33 @@ func (g *GVisor) savedManifest(spec Spec) *snapshot.Manifest {
 }
 
 // capture writes the files of a running sandbox, and its checkpoint, of one and
-// the same moment.
+// the same moment, both in one directory. A sandbox that was paused stays so.
 func (g *GVisor) capture(ctx context.Context, in *gvInst, upper, ckpt string, opt SaveOptions) (err error) {
-	if err := g.run(ctx, in.args("pause", in.id)...); err != nil {
+	in.saving.mu.Lock()
+	defer in.saving.mu.Unlock()
+	if err := g.placeForRoom(ctx, in); err != nil {
 		return err
 	}
-	defer func() {
-		ctx, cancel := cleanupContext(ctx)
-		defer cancel()
-		err = errors.Join(err, g.run(ctx, in.args("resume", in.id)...))
-	}()
+	g.mu.Lock()
+	paused := in.paused
+	g.mu.Unlock()
+	// runsc only asks for the save. Without it the sentry would go on writing, with
+	// the room for that taken back: so a caller that went away is waited for.
+	ctx = context.WithoutCancel(ctx)
+	if !paused {
+		if err := g.run(ctx, in.args("pause", in.id)...); err != nil {
+			g.endRoom(in, "")
+			return err
+		}
+		defer func() {
+			ctx, cancel := cleanupContext(ctx)
+			defer cancel()
+			err = errors.Join(err, g.run(ctx, in.args("resume", in.id)...))
+		}()
+	}
+	if g.beginRoom(in) {
+		defer g.endRoom(in, filepath.Dir(ckpt))
+	}
 	if opt.RootOnly || !opt.ForFork {
 		if err := g.run(ctx, in.args("tar", "rootfs-upper", "--file", upper, in.id)...); err != nil {
 			return err
