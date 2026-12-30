@@ -120,6 +120,7 @@ func newLine(t *testing.T) *line {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { l.other.Close(); l.s.Close(); watches.Delete(path) })
+	store.ShareFor(l.s, time.Minute) // the tests count transactions, on a busy machine too
 	if err := l.write(t.Context(), "CREATE TABLE t (id TEXT PRIMARY KEY, n INTEGER)"); err != nil {
 		t.Fatal(err)
 	}
@@ -463,6 +464,7 @@ func TestLongWritesDoNotTakeOthersAlong(t *testing.T) {
 	if err := errors.Join(errs...); err != nil || n != 2 || l.w.plain.Load() != before+1 { // the long one is a statement by itself
 		t.Errorf("%d transactions and %d statements alone, want 2 and 1: %v", n, l.w.plain.Load()-before, err)
 	}
+	store.ShareFor(l.s, 0)
 	slow := func() error {
 		return store.Write(t.Context(), l.s, func(*sql.Tx) error { time.Sleep(30 * time.Millisecond); return nil })
 	}

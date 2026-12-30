@@ -45,7 +45,8 @@ type write struct {
 // writers is who waits to write.
 type writers struct {
 	db        *sql.DB
-	committed func(n int) // called after a commit that n writes shared
+	committed func(n int)   // called after a commit that n writes shared
+	time      time.Duration // sharedTime, or more in a test
 
 	mu      sync.Mutex
 	queue   []*write
@@ -120,7 +121,7 @@ func (w *writers) share(next []*write) (late []*write) {
 	}
 	var in []*write
 	good := true
-	for start := time.Now(); len(next) > 0 && good && (len(in) == 0 || time.Since(start) < sharedTime); next = next[1:] {
+	for start := time.Now(); len(next) > 0 && good && (len(in) == 0 || time.Since(start) < w.time); next = next[1:] {
 		if j := next[0]; j.begun.CompareAndSwap(false, true) {
 			in = append(in, j)
 			good = j.within(tx)

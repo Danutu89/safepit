@@ -470,7 +470,7 @@ func openSQLite(driver, path string) (*SQL, error) {
 	}
 	s.rdb.SetMaxOpenConns(sqliteReaders)
 	s.rdb.SetMaxIdleConns(sqliteReaders)
-	s.writers = &writers{db: db, committed: func(n int) { s.boundWAL(context.Background(), n) }}
+	s.writers = &writers{db: db, time: sharedTime, committed: func(n int) { s.boundWAL(context.Background(), n) }}
 	return s, nil
 }
 

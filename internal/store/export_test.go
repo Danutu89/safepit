@@ -1,9 +1,11 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 )
 
 // OpenSQLiteWith is OpenSQLite through another database/sql driver, one that
@@ -100,6 +102,14 @@ func Readers(s *SQL) *sql.DB {
 }
 
 const SharedMax = sharedMax
+
+// ShareFor lets a transaction take in more writes for d instead of sharedTime,
+// 0 for sharedTime again.
+func ShareFor(s *SQL, d time.Duration) {
+	s.writers.mu.Lock()
+	defer s.writers.mu.Unlock()
+	s.writers.time = cmp.Or(d, sharedTime)
+}
 
 // Waiting is how many writes stand in line, without those that are being done.
 func Waiting(s *SQL) int {
