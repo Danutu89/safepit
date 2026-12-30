@@ -21,6 +21,7 @@ Every remote command also accepts `--url URL` to target a different gateway for 
 | `sp status [--json] <id>` | Show one sandbox: state, template, size, expiry and running jobs |
 | `sp exec [flags] <id> <cmd...>` | Run a command in a sandbox |
 | `sp logs [-f] <id> [job]` | Print what a background command wrote (the same as `sp jobs logs`) |
+| `sp logs --all [-f] <id>` | Print what [all services of a sandbox](#sp-logs---all) printed, also when it sleeps or is gone |
 | `sp preview [--json] <id> <port>` | Print the URL of a server in a sandbox |
 | `sp history <id> [--json]` | List what ran in a sandbox through exec |
 | `sp output <id> [exec-id]` | Show what a command of the history printed |
@@ -472,7 +473,7 @@ $ sp logs -f sbogxun5daad4rcird "$JOB"
 | Command | What it does |
 | --- | --- |
 | `sp jobs ls [--json] <id>` | List the jobs, also those that ended, with their exit codes |
-| `sp jobs logs [-f] <id> [job]` | Print what a job wrote, or the job that was started last; `-f` goes on until it ends. `sp logs` is the same |
+| `sp jobs logs [-f] <id> [job]` | Print what a job wrote, or the job that was started last; `-f` goes on until it ends. `sp logs` without `--all` is the same |
 | `sp jobs wait <id> [job]` | Wait until a job ends and exit with its exit code. Without a job: all that run, and the first exit code that isn't `0` |
 | `sp jobs kill <id> <job>` | Kill a job with all that it started |
 
@@ -481,6 +482,20 @@ Good to know:
 - The number of a job is its PID in the sandbox. A killed job exits `137`.
 - A log keeps the last 4 to 8 MiB, and only the last 16 jobs that ended keep theirs.
 - A sandbox with a job that runs is not paused for being idle. Its `--timeout` still applies.
+
+## `sp logs --all`
+
+Prints what the start hooks and all background processes of a sandbox printed, as the server keeps it. It wakes nothing, and works for a while after the sandbox crashed or was deleted.
+
+```sh
+sp logs --all sbogxun5daad4rcird             # all that is kept
+sp logs --all -t --tail=50 sbogxun5daad4rcird  # the newest entries, with times and sources
+sp logs --all -f sbogxun5daad4rcird          # and what comes, until the sandbox is gone
+```
+
+- `-t` begins each line with its time and its source: `start.d/<file>[pid]` or `exec[pid]`.
+- `--tail` counts entries: what one process printed within a moment, often several lines.
+- `--json` prints one entry per line. What is kept and for how long is in [API.md](API.md#logs).
 
 ## `sp preview`
 

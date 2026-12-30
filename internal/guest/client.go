@@ -380,6 +380,18 @@ func (c *Client) Identify(ctx context.Context, req proto.IdentityRequest) error 
 	return c.do(ctx, http.MethodPost, "/v1/identity", nil, bytes.NewReader(b), nil)
 }
 
+// ReadLogs returns what start hooks and background processes printed. An agent
+// that doesn't copy it answers 404.
+func (c *Client) ReadLogs(ctx context.Context, req proto.GuestLogsRequest) (proto.GuestLogs, error) {
+	var res proto.GuestLogs
+	b, err := json.Marshal(req)
+	if err != nil {
+		return res, err
+	}
+	err = c.do(ctx, http.MethodPost, "/v1/logs/read", nil, bytes.NewReader(b), &res)
+	return res, err
+}
+
 // Procs lists background processes.
 func (c *Client) Procs(ctx context.Context) ([]proto.Process, error) {
 	var out []proto.Process

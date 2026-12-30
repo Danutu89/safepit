@@ -198,7 +198,7 @@ Re-running with different flags does not overwrite existing config; the script p
 
 **Backup:**
 
-Back up `/var/lib/safepit` and `/etc/safepit`. On a [data volume](#data-volume), back up the files in the mounted directory rather than the image, which holds free space too. Treat the backup as a secret, because it holds your API keys, encrypted credentials, and `<data-dir>/hibernate-key` (which encrypts `<data-dir>/hibernated/` and `<data-dir>/history/`).
+Back up `/var/lib/safepit` and `/etc/safepit`. On a [data volume](#data-volume), back up the files in the mounted directory rather than the image, which holds free space too. Treat the backup as a secret, because it holds your API keys, encrypted credentials, and `<data-dir>/hibernate-key` (which encrypts `<data-dir>/hibernated/`, `<data-dir>/history/` and `<data-dir>/logs/`).
 
 **Remove:**
 

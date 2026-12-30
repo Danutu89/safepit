@@ -80,7 +80,7 @@ func main() {
 	case "status":
 		err = cmdStatus(os.Args[2:])
 	case "logs":
-		code, err = cmdJobs(append([]string{"logs"}, os.Args[2:]...))
+		code, err = cmdLogs(os.Args[2:])
 	case "preview":
 		err = cmdPreview(os.Args[2:])
 	case "templates":
@@ -203,6 +203,8 @@ type commonFlags struct {
 	storeKind   *string
 	role        *string
 	gatewayURL  *string
+	logSize     *int
+	logKeep     *time.Duration
 	snapshots   *string
 }
 
@@ -224,6 +226,8 @@ func addNodeFlags(fs *flag.FlagSet, c *commonFlags) {
 	c.dataDir = fs.String("data-dir", defaultDataDir(), "state, snapshots and sandboxes")
 	c.idle = fs.Duration("idle-timeout", 5*time.Minute, "auto-pause after this long idle (0 = never)")
 	c.hibernate = fs.Duration("hibernate-after", 30*time.Minute, "snapshot paused sandboxes to disk after (0 = never)")
+	c.logSize = fs.Int("sandbox-log-size", 10, "MiB of what start hooks and background processes print to keep of each sandbox, for sp logs (0 = keep nothing)")
+	c.logKeep = fs.Duration("sandbox-log-retention", 24*time.Hour, "keep the logs of a sandbox this long after it is gone (0 = delete them with it)")
 	c.capacity = fs.Int("capacity", 0, "max sandboxes on this node (0 = unlimited)")
 	c.nodeID = fs.String("id", "", "node id (default: hostname)")
 	c.snapshots = fs.String("snapshots", "", "snapshot store: disk:<dir> (default <data-dir>/snapshots) or s3://bucket/prefix?endpoint=…&region=…")
@@ -374,6 +378,8 @@ func cmdServer(args []string) error {
 		Capacity:             *c.capacity,
 		IdleTimeout:          *c.idle,
 		HibernateAfter:       *c.hibernate,
+		SandboxLogMiB:        *c.logSize,
+		SandboxLogRetention:  *c.logKeep,
 		Snapshots:            *c.snapshots,
 		PreviewSecret:        *previewSecret,
 		ReaperInterval:       *reaperInterval,
@@ -532,6 +538,8 @@ func cmdJoin(args []string) error {
 		Capacity:            *c.capacity,
 		IdleTimeout:         *c.idle,
 		HibernateAfter:      *c.hibernate,
+		SandboxLogMiB:       *c.logSize,
+		SandboxLogRetention: *c.logKeep,
 		Snapshots:           *c.snapshots,
 		Logger:              logger(*c.verbose),
 

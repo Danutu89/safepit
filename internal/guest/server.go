@@ -6,6 +6,7 @@ package guest
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -131,6 +132,9 @@ type Server struct {
 	checkingLogs sync.Mutex    // held by checkLogs, before mu
 	logStarted   chan struct{} // there is another log to watch
 	stopLogs     chan struct{} // closed by Close
+	logsGrew     chan struct{} // under mu; closed when a log did (sandboxlog.go)
+	logSeq       uint64        // under mu; the id of the last log
+	logRun       string        // under mu; see logCursor
 	closeOnce    sync.Once
 
 	x11Dir       string        // where the screens have their sockets
@@ -185,6 +189,7 @@ func New(cfg Config) (*Server, error) {
 	s.tcpPing = tcpPingEvery
 	s.x11Dir, s.desktopPort, s.desktopInput = x11.SocketDir, proto.DesktopPort, make(chan struct{}, 1)
 	s.logLimits, s.logStarted, s.stopLogs = defaultLogLimits, make(chan struct{}, 1), make(chan struct{})
+	s.logsGrew, s.logRun = make(chan struct{}), rand.Text()
 	s.started.Store(time.Now())
 	s.locked.Store(cfg.Locked)
 	s.touch()
@@ -224,6 +229,7 @@ func (s *Server) ControlHandler() http.Handler {
 	mux.Handle("GET /v1/procs", s.active(http.HandlerFunc(s.handleListProcs)))
 	mux.Handle("GET /v1/procs/{pid}/log", s.active(http.HandlerFunc(s.handleProcLog)))
 	mux.Handle("POST /v1/procs/{pid}/kill", s.active(http.HandlerFunc(s.handleKillProc)))
+	mux.HandleFunc("POST /v1/logs/read", s.handleReadLogs)
 	s.desktopRoutes(mux)
 	return outer
 }

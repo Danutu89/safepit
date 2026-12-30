@@ -234,6 +234,13 @@ var apiOps = []apiOp{
 		about: "Also after the answer of the exec was lost.", answers: answer(http.StatusOK, "The command with its output", proto.ExecOutput{}),
 	},
 	{
+		route: "GET /v1/sandboxes/{id}/logs", id: "readLogs", summary: "Read what start hooks and background processes printed",
+		about: "Wakes nothing, and works for a while after the sandbox is gone. Without after: the newest entries.",
+		params: []apiParam{{name: "after", like: "", about: "A cursor: only what came after it. 0 is all there is"},
+			{name: "limit", like: 0, about: "1 to 1000 (default 200)"}},
+		answers: answer(http.StatusOK, "The entries, the oldest first", proto.LogPage{}),
+	},
+	{
 		route: "GET /v1/sandboxes/{id}/status", id: "getGuestStatus", summary: "Whether something runs in the sandbox",
 		answers: answer(http.StatusOK, "The status", proto.GuestStatus{}),
 	},

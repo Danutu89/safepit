@@ -227,7 +227,7 @@ func (n *Node) save(ctx context.Context, e *entry, store snapshot.SnapshotStore,
 	opt.Done = sync.OnceFunc(func() {
 		// Firecracker resets the guest's vsock connections when it takes a
 		// snapshot: the next request needs a new one.
-		e.guestRT.CloseIdleConnections()
+		n.newConns(e)
 		if byUser {
 			n.pauseAgain(ctx, e)
 			e.copying = false

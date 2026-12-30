@@ -72,6 +72,7 @@ Goal: measure real nested-KVM behavior on Proxmox before optimizing further.
 | ✅ | Node daemon lifecycle, internal API, guest and preview passthrough with auto-resume | Unit and e2e tests |
 | ✅ | Auto-pause (`in_flight == 0 && background == 0`), hibernate to `SnapshotStore`, transparent restore | Unit and e2e tests; pause when idle and wake on use also on our own server (🟡 hibernation on Firecracker only in tests) |
 | ✅ | Activity leases, and a pause by a client that only a resume ends | Unit and e2e tests; on real gVisor and emulated Firecracker (`scripts/node-probe`) |
+| 🟡 | [Sandbox logs](API.md#logs): what start hooks and background processes print, kept outside the sandbox (`sp logs --all`) | Unit and e2e tests on `local` and fake runtimes (Linux amd64); not on Firecracker or gVisor. No metrics of CPU, memory and disk yet, and no event for a kill for memory outside exec |
 | ✅ | Exec history: the last 100 commands and the end of their output, also of a sleeping sandbox | Unit, fuzz and e2e tests; on real gVisor and emulated Firecracker (`scripts/node-probe`) |
 | ✅ | `oom_killed` in the answer of exec | Unit tests, and a real OOM kill in a container with cgroup v2 (`TestRealOOM`), and in an emulated Firecracker VM; on gVisor the whole sandbox ends, and says why |
 | ✅ | Egress proxy: allowlist (`*.suffix`, `*`), credential injection, private-IP blocking with DNS pinning, live updates | Unit and e2e tests |

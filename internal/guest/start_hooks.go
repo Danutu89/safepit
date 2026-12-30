@@ -7,6 +7,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"time"
+
+	"github.com/Danutu89/safepit/internal/proto"
 )
 
 // Start hooks are executable files in Config.StartHooksDir that run once, in
@@ -38,8 +41,12 @@ func (s *Server) startHooks(env map[string]string) {
 			return
 		}
 	}
+	copied := s.hooksRan
 	s.hooksRan, s.hooksID = true, id
 	s.hooksMu.Unlock()
+	if copied {
+		s.ownLogs()
+	}
 	go s.runStartHooks(snapshotMap(env))
 }
 
@@ -106,17 +113,36 @@ func (s *Server) runStartHook(path, name string, env map[string]string) {
 	c.Dir = s.cfg.Root
 	c.Env = s.hookEnvironment(env)
 	// Hook output is not echoed into the agent's log: a hook may print whatever
-	// it handles, and the log must never carry environment values.
-	c.Stdout, c.Stderr = nil, nil
-	g := &cmdGroup{}
+	// it handles, and the log must never carry environment values. It goes into
+	// the logs of the sandbox, which are its owner's.
+	whole, out, err := s.newLogFile(c)
+	if err != nil { // as on a full disk
+		s.log.Warn("start hook: its output is not kept", "hook", name, "err", err)
+	} else {
+		defer out.Close()
+		// A service that has given up root may open /dev/stdout by its name.
+		_ = out.Chmod(0o622)
+		c.Stdout, c.Stderr = out, out
+	}
+	p := &bgProc{cmd: []string{path}, startedAt: time.Now(), c: c}
+	g := &p.cmdGroup
 	if err := s.start(c, g); err != nil {
+		if whole != nil {
+			whole.Close()
+			os.Remove(whole.Name())
+		}
 		s.log.Error("start hook failed to start", "hook", name, "err", err)
 		return
 	}
 	s.log.Info("start hook", "hook", name)
-	err := c.Wait()
+	if whole != nil {
+		s.watchLog(&bgLog{p: p, f: whole, path: whole.Name(), source: proto.LogHook + name})
+	}
+	err = c.Wait()
 	g.mu.Lock()
 	g.running = false
+	p.endedAt = time.Now()
+	g.groupGone()
 	g.mu.Unlock()
 	if s.cfg.SharedHost {
 		s.leaderExited()

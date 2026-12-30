@@ -346,25 +346,8 @@ func (s *Server) execBackground(w http.ResponseWriter, req proto.ExecRequest, li
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	logf, err := os.CreateTemp(s.cfg.StateDir, "proc-*.log")
+	whole, logf, err := s.newLogFile(c)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	// Appending, or a script that opens /dev/stdout itself would write over the
-	// output before it.
-	whole := logf // for the limits: reads, and writes anywhere
-	logf, err = os.OpenFile(whole.Name(), os.O_WRONLY|os.O_APPEND, 0)
-	if err != nil {
-		whole.Close()
-		os.Remove(whole.Name())
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if err := ownLog(c, logf); err != nil {
-		logf.Close()
-		whole.Close()
-		os.Remove(logf.Name())
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -383,7 +366,7 @@ func (s *Server) execBackground(w http.ResponseWriter, req proto.ExecRequest, li
 	s.mu.Lock()
 	s.procs[p.pid] = p
 	s.mu.Unlock()
-	s.watchLog(&bgLog{p: p, f: whole, path: final})
+	s.watchLog(&bgLog{p: p, f: whole, path: final, source: proto.LogExec})
 	var late atomic.Bool
 	deadline := time.NewTimer(limit)
 	if limit == 0 {

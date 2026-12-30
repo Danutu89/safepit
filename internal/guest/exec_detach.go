@@ -118,7 +118,7 @@ func (s *Server) newWaitOutput(p *bgProc) *waitOutput {
 		s.log.Warn("exec: no log for a command that may go on in the background", "err", err)
 		return o
 	}
-	o.log = &bgLog{p: p, f: f, path: f.Name(), bounded: true}
+	o.log = &bgLog{p: p, f: f, path: f.Name(), bounded: true, source: proto.LogExec}
 	return o
 }
 

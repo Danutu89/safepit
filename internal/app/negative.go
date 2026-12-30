@@ -25,6 +25,8 @@ func checkNotNegative(cfg *Config) error {
 		{"capacity", cfg.Capacity, cfg.Capacity < 0, "unlimited"},
 		{"idle-timeout", cfg.IdleTimeout, cfg.IdleTimeout < 0, "never"},
 		{"hibernate-after", cfg.HibernateAfter, cfg.HibernateAfter < 0, "never"},
+		{"sandbox-log-size", cfg.SandboxLogMiB, cfg.SandboxLogMiB < 0, "keep no logs"},
+		{"sandbox-log-retention", cfg.SandboxLogRetention, cfg.SandboxLogRetention < 0, "delete them with the sandbox"},
 		{"boot-timeout", cfg.BootTimeout, cfg.BootTimeout < 0, "the default, " + runtime.DefaultBootTimeout.String()},
 		{"restore-concurrency", cfg.RestoreConcurrency, cfg.RestoreConcurrency < 0, "what is safe on this machine"},
 		{"ready-vms", cfg.ReadyVMs, cfg.ReadyVMs < 0, "none"},
