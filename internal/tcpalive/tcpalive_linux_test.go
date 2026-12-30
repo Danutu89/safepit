@@ -90,6 +90,25 @@ func TestSilentConnectionSurvivesAnOutage(t *testing.T) {
 	}
 }
 
+// A connection that the kernel gave up is not silent but dead, or a gateway
+// would keep it parked for good instead of dropping it at its first use.
+func TestDeadConnectionIsNotSilent(t *testing.T) {
+	was := keepAlive
+	keepAlive.Idle, keepAlive.Interval, keepAlive.Count = time.Second, time.Second, 4
+	t.Cleanup(func() { keepAlive = was })
+
+	a, b := pair(t)
+	if !Watch(a) {
+		t.Fatal("can't watch a TCP connection")
+	}
+	mute(t, b)
+	waitSilent(t, a, true)
+	waitSilent(t, a, false)
+	if _, err := a.Write([]byte("x")); err == nil {
+		t.Error("written into a dead connection")
+	}
+}
+
 // Asking more often must not end a connection sooner than Go's defaults do
 // (15 s idle, 9 questions 15 s apart): commands run on these connections.
 func TestWatchGivesUpNoSoonerThanBefore(t *testing.T) {
