@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -35,7 +37,7 @@ var testPolicy = proto.EgressPolicy{
 // hostDisk is what a node's process leaves to the next one.
 type hostDisk struct{ state, snaps string }
 
-func newHostDisk(t *testing.T) hostDisk { return hostDisk{t.TempDir(), t.TempDir()} }
+func newHostDisk(t testing.TB) hostDisk { return hostDisk{t.TempDir(), t.TempDir()} }
 
 // crashed is the disk as the next process would find it if this one were
 // killed now.
@@ -600,6 +602,209 @@ func TestRecordWithoutSnapshot(t *testing.T) {
 			t.Fatalf("held %v: an outage of the store must not lose sandboxes", got)
 		}
 	})
+}
+
+// hibernated leaves count records of hibernated sandboxes on d, sb0000 and so on,
+// and has put make each object of their snapshots.
+func (d hostDisk) hibernated(t testing.TB, count, parts int, put func(key string)) {
+	t.Helper()
+	s := newHibernateStore(d.state)
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for i := range count {
+		id := fmt.Sprintf("sb%04d", i)
+		m := &snapshot.Manifest{SandboxID: id, Runtime: "bindfake", Parts: map[string]string{}}
+		for p := range parts {
+			name := fmt.Sprintf("part%d", p)
+			m.Parts[name] = hibernatePrefix(id) + name
+		}
+		for _, key := range snapshotKeys(id, m) {
+			put(key)
+		}
+		if err := s.save(id, &hibernateRecord{Spec: runtime.Spec{ID: id, Template: "base"}, Egress: &proto.EgressPolicy{}, Manifest: m, LastActive: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// askedStore calls onStat before each Stat, and onList before each List. It is
+// no TreeStore, like S3.
+type askedStore struct {
+	snapshot.SnapshotStore
+	onStat func(ctx context.Context, key string) error
+	onList func(ctx context.Context)
+}
+
+func (s askedStore) Stat(ctx context.Context, key string) (snapshot.Info, error) {
+	if s.onStat != nil {
+		if err := s.onStat(ctx, key); err != nil {
+			return snapshot.Info{}, err
+		}
+	}
+	return s.SnapshotStore.Stat(ctx, key)
+}
+
+func (s askedStore) List(ctx context.Context, prefix string) ([]snapshot.Info, error) {
+	if s.onList != nil {
+		s.onList(ctx)
+	}
+	return s.SnapshotStore.List(ctx, prefix)
+}
+
+// A starting node asks about many snapshots at once, but not about all of them,
+// and each answer counts for its own sandbox.
+func TestStartAsksAboutManySnapshotsAtOnce(t *testing.T) {
+	d := newHostDisk(t)
+	disk, err := snapshot.NewDisk(d.snaps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const count = loadParallel + 6
+	const missing, unknown, unreadable = "sb0003", "sb0005", "sb0007"
+	d.hibernated(t, count, 1, func(key string) {
+		if key == hibernatePrefix(missing)+"part0" {
+			return
+		}
+		if _, err := disk.Put(t.Context(), key, strings.NewReader("x")); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err := os.WriteFile(d.record(unreadable), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		mu               sync.Mutex
+		now, most, asked int
+		full             = make(chan struct{})
+	)
+	n, _, log := d.start(t, Config{Snapshots: askedStore{SnapshotStore: disk, onStat: func(ctx context.Context, key string) error {
+		mu.Lock()
+		now++
+		most = max(most, now)
+		if asked++; asked == loadParallel-1 { // one of the first can't be read, and is not asked about
+			close(full)
+		}
+		mu.Unlock()
+		defer func() { mu.Lock(); now--; mu.Unlock() }()
+		select {
+		case <-full: // the first ones wait for each other
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		if strings.HasPrefix(key, hibernatePrefix(unknown)) {
+			return errors.New("connection refused")
+		}
+		return nil
+	}}})
+	if most < loadParallel-1 || most > loadParallel {
+		t.Errorf("at most %d snapshots asked about at once, want %d", most, loadParallel)
+	}
+	held := heldIDs(t, n)
+	if len(held) != count-2 || slices.Contains(held, missing) || slices.Contains(held, unreadable) || !slices.Contains(held, unknown) {
+		t.Errorf("held %d of %d: %v", len(held), count, held)
+	}
+	for _, id := range held {
+		if e, _ := n.get(id); e.manifest.SandboxID != id || e.vm() != id {
+			t.Errorf("%s has the record of %s", id, e.manifest.SandboxID)
+		}
+	}
+	files := d.files(t)
+	if !slices.Contains(files, "/hibernated/"+unreadable+recordSuffix) || !slices.Contains(files, "/"+hibernatePrefix(unreadable)+"part0") {
+		t.Error("the record that can't be read, or its snapshot, is gone")
+	}
+	if slices.ContainsFunc(files, func(f string) bool { return strings.Contains(f, missing) }) {
+		t.Errorf("something of %s is left: %v", missing, files)
+	}
+	for _, want := range []string{"its snapshot is not in the store\" sandbox=" + missing, "could not check the snapshot of a hibernated sandbox\" sandbox=" + unknown} {
+		if strings.Count(log, want) != 1 {
+			t.Errorf("the log does not say once: %s", want)
+		}
+	}
+}
+
+// Checks that used up their time leave the clean-up its own: otherwise what is
+// marked for it stays in the bucket for good.
+func TestStartCleansUpInItsOwnTime(t *testing.T) {
+	d := newHostDisk(t)
+	disk, err := snapshot.NewDisk(d.snaps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := func(key string) {
+		if _, err := disk.Put(t.Context(), key, strings.NewReader("x")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.hibernated(t, 1, 1, put)
+	put(hibernatePrefix("dead") + "mem.bin")
+	if err := os.WriteFile(filepath.Join(d.state, "hibernated", "dead"+staleSuffix), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var checks context.Context
+	var mu sync.Mutex
+	listed := false
+	d.start(t, Config{Snapshots: ctxStore{askedStore{SnapshotStore: disk,
+		onStat: func(ctx context.Context, _ string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			checks = ctx
+			return nil
+		},
+		onList: func(ctx context.Context) {
+			mu.Lock()
+			defer mu.Unlock()
+			if listed = true; checks == nil || checks.Err() == nil {
+				t.Error("the clean-up runs in the time of the checks")
+			}
+			if _, ok := ctx.Deadline(); !ok || ctx.Err() != nil {
+				t.Errorf("the time of the clean-up: bounded %v, %v", ok, ctx.Err())
+			}
+		},
+	}}})
+	if !listed {
+		t.Error("nothing was cleaned up")
+	}
+	if files := d.files(t); slices.ContainsFunc(files, func(f string) bool { return strings.Contains(f, "dead") }) {
+		t.Errorf("left: %v", files)
+	}
+}
+
+// The start of a node with 100 hibernated sandboxes, whose snapshots have 4
+// objects each, on a bucket that takes 30 ms to answer.
+func BenchmarkStartHibernated(b *testing.B) {
+	d := newHostDisk(b)
+	disk, err := snapshot.NewDisk(d.snaps)
+	if err != nil {
+		b.Fatal(err)
+	}
+	const count = 100
+	d.hibernated(b, count, 3, func(key string) {
+		if _, err := disk.Put(b.Context(), key, strings.NewReader("x")); err != nil {
+			b.Fatal(err)
+		}
+	})
+	store := askedStore{SnapshotStore: disk, onStat: func(ctx context.Context, _ string) error {
+		select {
+		case <-time.After(30 * time.Millisecond):
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}}
+	for b.Loop() {
+		n := New(Config{ID: "n1", Runtime: &hookRuntime{bindRuntime: newBindRuntime(b), live: map[string]bool{}}, Snapshots: store,
+			StateDir: d.state, HibernateAfter: time.Hour, Logger: slog.New(slog.DiscardHandler)})
+		b.StopTimer()
+		if n.Count() != count {
+			b.Fatalf("%d of %d sandboxes are back", n.Count(), count)
+		}
+		if err := n.Close(); err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
+	}
 }
 
 // Snapshots without a record: gone from the node's own store, untouched in one
