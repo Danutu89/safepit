@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -95,14 +96,23 @@ func (f *Firecracker) sweepNames(proc string, names []string) error {
 }
 
 func (g *GVisor) sweep() error {
+	// First: a runsc create of the previous node may still run, and would make
+	// its container after the rest of the sweep.
+	ran := g.killStrays("")
 	names, err := leftovers(g.DataDir)
 	if err != nil {
 		return err
+	}
+	for _, id := range ran {
+		if !slices.Contains(names, id) {
+			names = append(names, id)
+		}
 	}
 	for _, id := range names {
 		if err := g.discard(context.Background(), g.newInst(Spec{ID: id})); err != nil {
 			return fmt.Errorf("runtime/gvisor: sandbox %s of a previous node: %w", id, err)
 		}
+		g.removeEmptyCgroup(id)
 	}
 	return nil
 }

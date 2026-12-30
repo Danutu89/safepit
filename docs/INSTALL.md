@@ -446,6 +446,7 @@ Run worker nodes separately with `safepit-node.service` (`sp join`). Never run `
 - Process limits and shutdown: `Restart=on-failure`, `RestartSec=2s`, `LimitNOFILE=1048576`, `TasksMax=infinity`, `KillMode=mixed`, and `TimeoutStopSec=45s` (longer than `--shutdown-timeout=30s`). `KillMode=mixed` sends `SIGTERM` to `sp` alone, then `SIGKILL` to what is left in the unit's cgroup. Jailed Firecracker VMMs live in cgroups of their own, so they keep running for the next start; `runsc` and VMMs without the jailer are in the unit's cgroup and end with it.
 - Secrets stay in the `0600` env files and never appear in `ExecStart`. `SAFEPIT_EXTRA_ARGS` is visible in `ps`.
 - Server and node units must run as root (do not add `User=`). `jailer` needs root for per-VM chroots, users, and cgroups, and `runsc` mounts a tmpfs per sandbox. Comments in each unit explain why `NoNewPrivileges`, `PrivateDevices`/`DevicePolicy`, `ProtectSystem`/`ProtectHome`, `ProtectControlGroups`/`ProtectKernelTunables`, and `SystemCallFilter`/`RestrictNamespaces`/`RestrictAddressFamilies` are left off. `safepit-gateway@.service` starts no sandboxes and could be confined, but that has not been tested yet.
+- gVisor sandboxes are not in the unit's cgroup: `runsc` puts each one in `/sys/fs/cgroup/<sandbox id>`, so `KillMode=mixed` does not reach them. `sp` ends them itself when it stops. After a crash or a `kill -9` they run until the next start of `sp` with the same `--data-dir`, which removes them.
 
 ## Host preparation and `sp doctor`
 

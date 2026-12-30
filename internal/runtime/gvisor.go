@@ -116,7 +116,7 @@ func (in *gvInst) args(cmd ...string) []string {
 		"--host-uds=all", // allow creating/connecting the agent and egress sockets in /run/safepit
 		// Not root:self: that keeps the written data in a file inside the
 		// template directory, which every other sandbox of the template can read.
-		fmt.Sprintf("--overlay2=root:dir=%s,size=%dm", in.overlay, effectiveDiskMiB(in.spec)),
+		fmt.Sprintf(gvOverlayFlag+"%s,size=%dm", in.overlay, effectiveDiskMiB(in.spec)),
 	}
 	if in.onFiles {
 		flags = append(flags, "--allow-rootfs-tar-annotation")
@@ -488,10 +488,12 @@ func (g *GVisor) launch(ctx context.Context, spec Spec, prepare, start func(*gvI
 		err = g.waitGuest(ctx, in)
 	}
 	if err != nil {
+		g.killStrays(in.id)
 		if rmErr := g.discard(ctx, in); rmErr != nil {
 			g.register(in)
 			return nil, errors.Join(err, rmErr)
 		}
+		g.removeEmptyCgroup(in.id)
 		return nil, err
 	}
 	g.register(in)
