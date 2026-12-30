@@ -99,6 +99,7 @@ from .sse import SSEParser
 from .tools import AsyncSandboxTools, SandboxTools
 from .webhooks import AsyncWebhooks, Webhooks, _segment
 
+_WINDOW = "X-Safepit-Window"
 DEFAULT_URL = "http://localhost:8080"
 DEFAULT_TIMEOUT = 60.0
 DEFAULT_MAX_RETRIES = 2
@@ -770,6 +771,7 @@ class Client:
         timeout: Optional[float] = None,
         limit: Optional[int] = None,
         whole: bool = False,
+        seen: Optional[Callable[[httpx.Headers], None]] = None,
     ) -> bytes:
         url = _build_url(self._url, path, params)
         content = _body_bytes(json_body, raw_body)
@@ -792,6 +794,8 @@ class Client:
             if not answer.response.is_success:
                 self._retry_sync(answer, attempt)
                 continue
+            if seen is not None:
+                seen(answer.headers)
             return answer.content
         raise ConnectionError("request failed")
 
@@ -1106,6 +1110,7 @@ class AsyncClient:
         timeout: Optional[float] = None,
         limit: Optional[int] = None,
         whole: bool = False,
+        seen: Optional[Callable[[httpx.Headers], None]] = None,
     ) -> bytes:
         url = _build_url(self._url, path, params)
         content = _body_bytes(json_body, raw_body)
@@ -1128,6 +1133,8 @@ class AsyncClient:
             if not answer.response.is_success:
                 await self._retry_async(answer, attempt)
                 continue
+            if seen is not None:
+                seen(answer.headers)
             return answer.content
         raise ConnectionError("request failed")
 
@@ -1467,6 +1474,19 @@ class Files:
             "GET", self._base(), params={"path": path}, timeout=timeout
         )
 
+    def _lines(self, path: str, first: int, count: int, limit: int) -> Tuple[bytes, Optional[str]]:
+        """What the server knows as a window: see tools.py."""
+        about: List[Optional[str]] = []
+        data = self._sandbox._client._request_sync(
+            "GET",
+            self._base(),
+            params={"path": path},
+            headers={_WINDOW: f"{first},{count},{limit}"},
+            accept="application/octet-stream",
+            seen=lambda headers: about.append(headers.get(_WINDOW)),
+        )
+        return data, about[-1]
+
     def read_text(
         self, path: str, *, encoding: str = "utf-8", timeout: Optional[float] = None
     ) -> str:
@@ -1520,6 +1540,19 @@ class AsyncFiles:
         return await self._sandbox._client._request_bytes_async(
             "GET", self._base(), params={"path": path}, timeout=timeout
         )
+
+    async def _lines(self, path: str, first: int, count: int, limit: int) -> Tuple[bytes, Optional[str]]:
+        """What the server knows as a window: see tools.py."""
+        about: List[Optional[str]] = []
+        data = await self._sandbox._client._request_async(
+            "GET",
+            self._base(),
+            params={"path": path},
+            headers={_WINDOW: f"{first},{count},{limit}"},
+            accept="application/octet-stream",
+            seen=lambda headers: about.append(headers.get(_WINDOW)),
+        )
+        return data, about[-1]
 
     async def read_text(
         self, path: str, *, encoding: str = "utf-8", timeout: Optional[float] = None

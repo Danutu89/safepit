@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math"
 	"os/exec"
-	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -25,6 +24,10 @@ const (
 	// they do. Some clients give up on a call after 60 s.
 	mcpWaitMs    = 45_000
 	mcpMaxWaitMs = 50_000
+	// What the guest sends of each of the two outputs of a command: more than
+	// clip shows of it, and the end that the node keeps for its history.
+	mcpKeepHead = 4 << 10
+	mcpKeepTail = 32 << 10
 )
 
 // waitMs is the wait_ms that a tool was called with, or the default.
@@ -56,7 +59,7 @@ func (s *Server) execTool(ctx context.Context, sb store.Sandbox, nc *nodeConn, g
 		req.WaitMs = max(wait, 1) // 0 would be to wait for its end. A guest too old to know it does that anyway
 	}
 	defer s.usage(ctx, sb, "exec")
-	res, err := gc.Exec(ctx, req)
+	res, err := gc.ExecEnds(ctx, req, mcpKeepHead, mcpKeepTail)
 	if err != nil {
 		msg := guestErr(ctx, nc, err)
 		if msg == answerCut {
@@ -140,7 +143,7 @@ func seconds(ms int64) string {
 }
 
 // guestCut is the line that the guest puts where it left something out.
-var guestCut = regexp.MustCompile(`\n\[safepit: (\d+) bytes of output left out here\]\n`)
+var guestCut = guest.LeftOut
 
 // clipBoth makes two streams fit in one answer: the shorter one leaves the room
 // that it doesn't need to the other.
