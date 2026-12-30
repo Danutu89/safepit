@@ -44,4 +44,4 @@ area packages "sdk/.*|scripts/(pack-sdks|test-packages)\.sh|scripts/(test_)?rele
 area image "deploy/docker/.*|scripts/test-image\.sh|Makefile"
 area t3os "templates/t3os/.*|templates/coding-agent/(dev-ssh|dev-sshd_config|codex\.toml|claude-settings\.json)|templates/desktop/rootfs/.*|scripts/(build-rootfs|test-server-t3os)\.sh|scripts/ssh-probe/mcp\.py"
 area navi "templates/(navi|coding-agent|docker)/.*|templates/desktop/rootfs/etc/.*|scripts/(build-rootfs|test-server-navi)\.sh|scripts/navi-probe/.*"
-area server "$go|Makefile|LICENSE|deploy/systemd/.*|templates/(base|coding-agent)/.*|scripts/(install|install-cli|selfhost|build-rootfs|test-server-ssh|test-server-memory|test-server-perf)\.sh"
+area server "$go|Makefile|LICENSE|deploy/systemd/.*|templates/(base|coding-agent)/.*|scripts/(install|install-cli|selfhost|build-rootfs|test-server-ssh|test-server-restart|test-server-memory|test-server-admin|test-server-perf)\.sh|scripts/admin-probe/.*"
