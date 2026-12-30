@@ -1111,11 +1111,12 @@ removed template php-8.3
 | `--store DSN` | the SQLite file in the data directory | The store of the gateway, as for `sp key` |
 | `--data-dir`, `--runtime`, `--replace` | | As for [`sp template pull`](#sp-template-pull) |
 
-- `add` installs the files as `sp template pull --from` does: the checksum is compared before anything is unpacked, no path or link leads out of the new directory, device files are left out, `/sbin/guest-agent` has to be there for this architecture, and one rename puts it in place. A template is at most 64 GiB and 2 million files. The server gets to know the template last. If the command is interrupted, run it again.
+- `add` installs the files as `sp template pull --from` does: the checksum is compared before anything is unpacked, no path or link leads out of the new directory, device files are left out, `/sbin/guest-agent` has to be there for this architecture, and one rename puts it in place. A template is at most 64 GiB and 2 million files. The server gets to know the template last. If the command is interrupted, run it again. Files of another archive under the same name are replaced only with `--replace`.
 - **Several nodes:** run `add` once, where the gateway is, and `sp template pull <name> --from … --sha256 …` on each other node.
 - **New files for the same template:** `sp template pull <name> --from … --sha256 …`. New sandboxes start from them, and [`sp rebuild`](#sp-rebuild) moves an old one. For a sandbox to stay on a version, give each version its own name, like `php-8.3-v2`.
 - **Another size:** `rm`, then `add`.
-- `rm` refuses while a sandbox (also a paused, lost or queued one), a snapshot or the default of an owner needs the template. It deletes the files of this machine; other nodes keep theirs, in `<data-dir>/templates/<name>`.
+- `rm` refuses while a sandbox (also a paused, lost or queued one), a snapshot or the default of an owner needs the template. It deletes the files of this machine. On each other node, run `sp template rm <name> --files-only`, with its `--data-dir`.
+- `--files-only` deletes files without looking at a store, also after a removal over the API. Without it, `rm` leaves files alone when the store it read has no such template: the gateway may use another one, to be named with `--store`.
 - The names of the templates of Safepit, such as `base`, are refused by both.
 - A service does the same, without the files, with the [admin API](ADMIN-API.md#templates).
 

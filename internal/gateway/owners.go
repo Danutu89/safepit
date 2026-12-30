@@ -428,6 +428,9 @@ func ChangeOwner(ctx context.Context, st store.Store, owner string, req proto.Up
 	if errors.Is(err, store.ErrConflict) { // it went away meanwhile
 		return o, notReady(ch.Default.Snapshot)
 	}
+	if errors.Is(err, store.ErrTemplateGone) {
+		return o, badBody("default: unknown template %q", ch.Default.Template)
+	}
 	return o, err
 }
 

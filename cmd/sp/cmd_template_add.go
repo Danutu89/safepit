@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/Danutu89/safepit/internal/gateway"
 	"github.com/Danutu89/safepit/internal/proto"
@@ -22,7 +23,7 @@ import (
 
 const (
 	addUsage = "usage: sp template add <name> --from FILE|URL --sha256 SUM [--vcpus N] [--memory SIZE] [--disk SIZE] [--description TEXT] [--runtime R] [--replace] [--data-dir DIR] [--store DSN]"
-	rmUsage  = "usage: sp template rm <name> [--data-dir DIR] [--store DSN]"
+	rmUsage  = "usage: sp template rm <name> [--data-dir DIR] [--store DSN | --files-only]"
 )
 
 func cmdTemplateAdd(args []string) error {
@@ -120,6 +121,7 @@ func cmdTemplateRemove(args []string) error {
 	fs := cliFlagSet("template rm")
 	dataDir := fs.String("data-dir", defaultDataDir(), "the data directory of the server")
 	dsn := fs.String("store", "", "store DSN (default sqlite:<data-dir>/safepit.db)")
+	filesOnly := fs.Bool("files-only", false, "only delete the files of this machine, without looking at the store: for a node that joined, or after a removal over the API")
 	fs.Usage = func() {
 		fmt.Fprintln(cliErr, rmUsage)
 		fmt.Fprintln(cliErr, "Removes a template that sp template add gave this server, with its files, unless a")
@@ -138,6 +140,12 @@ func cmdTemplateRemove(args []string) error {
 	}
 	if !templates.ValidName(name) {
 		return fmt.Errorf("template rm: %q is not a name of a template: %s", name, templates.NameRule)
+	}
+	if *filesOnly {
+		if *dsn != "" {
+			return errors.New("template rm: --files-only looks at no store, so it goes without --store")
+		}
+		return removeFilesOnly(*dataDir, name)
 	}
 	st, err := templateStore("template rm", *dataDir, *dsn)
 	if err != nil {
@@ -159,21 +167,59 @@ func cmdTemplateRemove(args []string) error {
 		if dir == nil {
 			return fmt.Errorf("template rm: there is no template %q (sp template ls lists them)", name)
 		}
-		err = nil // it was removed over the API, which leaves the files
+		// The gateway may use another store, where the template is in use.
+		return fmt.Errorf("template rm: %s has no template %s, but its files are in %s; nothing was changed. If the gateway has another store, name it with --store. "+
+			"If the template was removed already, --files-only deletes the files", storeName(*dataDir, *dsn), name, filepath.Join(*dataDir, "templates", name))
 	}
 	if err != nil {
 		return fmt.Errorf("template rm: %w; nothing was changed", err)
 	}
 	if dir != nil {
 		if err := dir.Remove(name); err != nil {
-			return fmt.Errorf("template rm: the server does not have the template any more, but its files are still there; run the same command again: %w", err)
+			return fmt.Errorf("template rm: the server does not have the template any more, but its files are still there; run it again with --files-only: %w", err)
 		}
 	}
 	fmt.Fprintf(cliOut, "removed template %s\n", name)
 	if nodes, err := st.ListNodes(ctx); err == nil && len(nodes) > 1 {
-		fmt.Fprintf(cliErr, "Other nodes still have its files, in templates/%s of their data directories.\n", name)
+		fmt.Fprintf(cliErr, "Other nodes still have its files: run sp template rm %s --files-only on each.\n", name)
 	}
 	return nil
+}
+
+func removeFilesOnly(dataDir, name string) error {
+	if err := gateway.CheckOwnTemplate(name); err != nil {
+		return fmt.Errorf("template rm: %w", err)
+	}
+	dir, err := installedFiles(dataDir, name)
+	if err != nil {
+		return fmt.Errorf("template rm: %w; nothing was changed", err)
+	}
+	if dir == nil {
+		return fmt.Errorf("template rm: there are no files of a template %s in %s", name, dataDir)
+	}
+	defer dir.Close()
+	if err := dir.Remove(name); err != nil {
+		return fmt.Errorf("template rm: %w", err)
+	}
+	fmt.Fprintf(cliOut, "removed the files of template %s\n", name)
+	return nil
+}
+
+// storeName is the store that openCLIStore opens, for a message: a DSN can have a
+// password.
+func storeName(dataDir, dsn string) string {
+	switch {
+	case dsn == "" || dsn == "sqlite":
+		return filepath.Join(dataDir, "safepit.db")
+	case dsn == "file":
+		return filepath.Join(dataDir, "state.json")
+	case strings.HasPrefix(dsn, "sqlite:"), strings.HasPrefix(dsn, "file:"):
+		_, path, _ := strings.Cut(dsn, ":")
+		return path
+	case strings.HasPrefix(dsn, "postgres"):
+		return "the Postgres store"
+	}
+	return "the store of --store"
 }
 
 // installedFiles opens the templates of a data directory if that one has files

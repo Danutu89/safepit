@@ -1,8 +1,10 @@
 package gateway
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/store"
@@ -59,4 +61,30 @@ func TestAdminTemplates(t *testing.T) {
 	}
 	// Nothing of it is open to an API key.
 	s.want(405, "a", "POST", "/v1/templates", `{"id":"x"}`)
+}
+
+// staleTemplates still has the template that was removed since.
+type staleTemplates struct{ *store.Memory }
+
+func (staleTemplates) GetTemplate(_ context.Context, id string) (store.Template, error) {
+	return store.Template{ID: id, Name: id}, nil
+}
+
+// The template goes away between the look at it and the write.
+func TestTemplateRemovedMeanwhile(t *testing.T) {
+	st := staleTemplates{store.NewMemory()}
+	s := newTestServer(t, st, nil)
+	s.addAdmin()
+	s.addNode(nil)
+	if got := s.adm("PATCH", "/admin/v1/owners/a", `{"default":{"template":"gone"}}`); got.Code != 400 || !strings.Contains(got.Body.String(), "unknown template") {
+		t.Errorf("the default: %d %s", got.Code, got.Body)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if got := s.call(ctx, "a", "POST", "/v1/snapshots/import", `{"name":"x","image":"alpine","template":"gone"}`); got.Code != 400 || !strings.Contains(got.Body.String(), "unknown template") {
+		t.Errorf("the import: %d %s", got.Code, got.Body)
+	}
+	if l, err := st.ListSnapshots(t.Context(), ""); err != nil || len(l) != 0 {
+		t.Errorf("snapshots: %+v, %v", l, err)
+	}
 }

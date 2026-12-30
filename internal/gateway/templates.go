@@ -34,6 +34,14 @@ func isBuiltIn(id string) bool {
 	return id == "base" || slices.ContainsFunc(builtInTemplates, func(t store.Template) bool { return t.ID == id })
 }
 
+// CheckOwnTemplate refuses the name of a template of Safepit itself.
+func CheckOwnTemplate(id string) error {
+	if isBuiltIn(id) {
+		return builtInErr(id)
+	}
+	return nil
+}
+
 func builtInErr(id string) error {
 	return &apiError{code: http.StatusConflict, kind: proto.CodeTemplateBuiltIn,
 		msg: fmt.Sprintf("%s is a template of Safepit itself: it can't be added or removed, and sp template pull installs its files", id)}

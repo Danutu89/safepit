@@ -193,6 +193,9 @@ func pullTemplate(ctx context.Context, req pullRequest) error {
 		case have.Sum == "":
 			return fmt.Errorf("the %s template that is here was not installed by sp template pull, and may have what the new one does not. "+
 				"Nothing was changed; to replace it, add --replace", req.name)
+		case req.add:
+			return fmt.Errorf("the files of another archive are installed for the template %s here (sha256 %s). "+
+				"Nothing was changed; to replace them, add --replace", req.name, have.Sum)
 		}
 	}
 

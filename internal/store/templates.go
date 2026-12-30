@@ -11,8 +11,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// ErrTemplateGone is the error of a sandbox whose template isn't there.
-var ErrTemplateGone = errors.New("store: the template of the sandbox does not exist")
+// ErrTemplateGone is the error of a sandbox, an imported image or the default of
+// an owner whose template isn't there.
+var ErrTemplateGone = errors.New("store: the template does not exist")
 
 // TemplateInUseError says what needs a template that was to be deleted.
 type TemplateInUseError struct {
@@ -141,6 +142,21 @@ func affectedOr(none error) func(sql.Result, error) error {
 		}
 		return none
 	}
+}
+
+// needTemplate returns ErrTemplateGone when there is no such template. On Postgres
+// it keeps DeleteTemplate out until the transaction ends, like templateExpr.
+func (s *SQL) needTemplate(ctx context.Context, tx *sql.Tx, id string) error {
+	q := "SELECT 1 FROM templates WHERE id = ?"
+	if s.pg {
+		q += " FOR KEY SHARE"
+	}
+	var one int
+	err := tx.QueryRowContext(ctx, s.rebind(q), id).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrTemplateGone
+	}
+	return err
 }
 
 // templateExpr is the template_id of a new sandbox: NULL, which the column

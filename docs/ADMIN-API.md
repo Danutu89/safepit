@@ -361,7 +361,7 @@ POST /v1/sandboxes
 - An id is 1 to 63 lowercase letters, digits, dots and dashes, beginning with a letter or a digit. Several versions of one template are several templates, such as `php-8.3-v1` and `php-8.3-v2`.
 - The size is what a sandbox gets that asks for none: 1 vCPU, 512 MiB and 4096 MiB of disk where it isn't given. To change it, remove the template and add it again. The description is one line of at most 200 characters, which every API key can read.
 - `template_in_use` counts live sandboxes (paused, lost and queued ones too), snapshots that did not fail, and owners whose default it is. There is no `force`. A sandbox that ended doesn't count.
-- `DELETE` leaves the files on the nodes; `sp template rm` deletes those of its machine.
+- `DELETE` leaves the files on the nodes; `sp template rm <name> --files-only` deletes those of its machine.
 - `base` and the other templates of Safepit are `409 template_built_in`.
 
 ## Usage

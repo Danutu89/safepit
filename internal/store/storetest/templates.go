@@ -82,8 +82,19 @@ func testOwnTemplates(t *testing.T, st store.Store) {
 			t.Fatalf("within a quota: %v", err)
 		}
 	}
+	if _, err := st.SetOwner(ctx, "a", store.OwnerChange{Default: &store.OwnerDefault{Template: "php-8.3"}}); !errors.Is(err, store.ErrTemplateGone) {
+		t.Fatalf("a default that is gone: %v", err)
+	}
+	if o, err := st.GetOwner(ctx, "a"); err != nil || o.DefaultTemplate != "" {
+		t.Fatalf("the default is %q, %v", o.DefaultTemplate, err)
+	}
+	image := store.Snapshot{ID: "sn2", OwnerID: "o", Name: "b", Runtime: "local", TemplateID: "php-8.3", Image: "alpine", State: "creating"}
+	if err := st.CreateSnapshot(ctx, image, 0); !errors.Is(err, store.ErrTemplateGone) {
+		t.Fatalf("an image with the agent of a template that is gone: %v", err)
+	}
 	must(t, st.CreateTemplate(ctx, own))
 	must(t, st.CreateSandbox(ctx, sb))
+	must(t, st.CreateSnapshot(ctx, image, 0))
 }
 
 // Creates race with the removal: the template goes, or it has sandboxes.

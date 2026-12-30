@@ -67,6 +67,25 @@ func TestTemplateAddAndRemove(t *testing.T) {
 	if got := installedVersion(data, templates.Firecracker, name); got != "php" || strings.Count(msg, "No restart is needed") != 1 {
 		t.Fatalf("installed %q: %s", got, msg)
 	}
+	// Other files are not a matter of the size.
+	other := templateTar(t, "0.2.0", "other", 183)
+	otherFile := filepath.Join(t.TempDir(), "other.tar.gz")
+	if err := os.WriteFile(otherFile, []byte(other), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	swap := append([]string{}, add...)
+	swap[3], swap[5] = otherFile, hexSum(other)
+	_, _, err = runTemplate(t, swap...)
+	wantErr(t, err, "add --replace")
+	if got := installedVersion(data, templates.Firecracker, name); got != "php" {
+		t.Fatalf("add replaced the files with %q", got)
+	}
+	if _, _, err = runTemplate(t, append(swap, "--replace")...); err != nil || installedVersion(data, templates.Firecracker, name) != "other" {
+		t.Fatalf("with --replace: %v", err)
+	}
+	if _, _, err = runTemplate(t, append(add, "--replace")...); err != nil {
+		t.Fatal(err)
+	}
 	// Again, as after a lost connection: nothing changes. Another size is refused.
 	out, _, err = runTemplate(t, add...)
 	wantOut(t, out, err, "has the template "+name+" already")
@@ -100,8 +119,8 @@ func TestTemplateAddAndRemove(t *testing.T) {
 	wantErr(t, err, "template of Safepit")
 }
 
-// One whose row went over the API leaves files, which rm still takes; one with a
-// row and no files needs no root.
+// Files without a row go only when asked for by a flag; one with a row and no
+// files needs no root.
 func TestTemplateRemoveHalves(t *testing.T) {
 	data := templateServer(t, templates.GVisor)
 	st, err := store.OpenSQLite(filepath.Join(data, "safepit.db"))
@@ -118,12 +137,32 @@ func TestTemplateRemoveHalves(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pullIsRoot = func() bool { return false }
+	// The store may not be that of the gateway, which may need the files.
 	_, _, err = runTemplate(t, "rm", "bun")
+	wantErr(t, err, filepath.Join(data, "safepit.db"))
+	wantErr(t, err, "--files-only")
+	if installedVersion(data, templates.GVisor, "bun") != "bun" {
+		t.Fatal("the files are gone")
+	}
+	pullIsRoot = func() bool { return false }
+	_, _, err = runTemplate(t, "rm", "bun", "--files-only")
 	wantErr(t, err, "as root")
 	pullIsRoot = func() bool { return true }
-	out, _, err := runTemplate(t, "rm", "bun")
-	wantOut(t, out, err, "removed template bun")
+	_, _, err = runTemplate(t, "rm", "bun", "--files-only", "--store", "sqlite")
+	wantErr(t, err, "--store")
+	_, _, err = runTemplate(t, "rm", "base", "--files-only")
+	wantErr(t, err, "template of Safepit")
+	// As on a node that joined, which has no store.
+	if err := os.Rename(filepath.Join(data, "safepit.db"), filepath.Join(data, "elsewhere.db")); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := runTemplate(t, "rm", "bun", "--files-only")
+	wantOut(t, out, err, "removed the files of template bun")
+	_, _, err = runTemplate(t, "rm", "bun", "--files-only")
+	wantErr(t, err, "no files")
+	if err := os.Rename(filepath.Join(data, "elsewhere.db"), filepath.Join(data, "safepit.db")); err != nil {
+		t.Fatal(err)
+	}
 
 	pullIsRoot = func() bool { return false }
 	out, msg, err := runTemplate(t, "add", "bun")
@@ -133,4 +172,13 @@ func TestTemplateRemoveHalves(t *testing.T) {
 	}
 	out, _, err = runTemplate(t, "rm", "bun")
 	wantOut(t, out, err, "removed template bun")
+}
+
+func TestStoreNameHasNoPassword(t *testing.T) {
+	for dsn, want := range map[string]string{"": "/d/safepit.db", "sqlite": "/d/safepit.db", "sqlite:/x.db": "/x.db", "file": "/d/state.json",
+		"postgres://u:hush@h/db": "Postgres", "host=h password=hush": "--store"} {
+		if got := storeName("/d", dsn); !strings.Contains(got, want) || strings.Contains(got, "hush") {
+			t.Errorf("%q: %q", dsn, got)
+		}
+	}
 }
