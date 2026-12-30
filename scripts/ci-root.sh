@@ -6,7 +6,7 @@
 # It installs packages, mounts, and starts containers as root, so it is for a machine
 # made for the test (CI).
 #
-# Usage: sh scripts/ci-root.sh <base-rootfs.tar> [<directory for the coverage>]
+# Usage: sh scripts/ci-root.sh <base-rootfs.tar> [<directory for the coverage and the logs>]
 #   The template: make rootfs FORMAT=tar
 
 set -eu
@@ -41,7 +41,10 @@ for p in guest x11 e2e runtime node; do
   echo "== internal/$p"
   (cd "internal/$p" && sudo env "PATH=$WORK/gvisor:$PATH" "HOME=$HOME" SAFEPIT_TEST_GVISOR_TEMPLATES="$WORK/templates" \
     "$WORK/$p.test" -test.v -test.timeout 10m -test.run "$only" ${COVER:+-test.coverprofile="$WORK/$p.out"}) > "$WORK/$p.log" 2>&1 ||
-    { grep -vE '^=== |^ *--- (PASS|SKIP)' "$WORK/$p.log" | tail -n 200; failed="$failed $p"; }
+    { # What the tests themselves say, without the log of the code: that is in the whole log.
+      grep -vE '^=== (RUN|PAUSE|CONT)|^ *--- (PASS|SKIP)|^[0-9]{4}/[0-9/]+ [0-9:]+ ' "$WORK/$p.log" | tail -n 200
+      grep -E '^ *--- FAIL|^panic' "$WORK/$p.log" || true
+      failed="$failed $p"; }
   echo "$(grep -c '^--- PASS' "$WORK/$p.log" || true) tests passed"
   # Skipped tests would look like passed ones.
   must='RealGVisor|Transparent|Pager|LoadMemory|Desktop'
@@ -52,6 +55,6 @@ for p in guest x11 e2e runtime node; do
 done
 if [ -n "$COVER" ]; then
   mkdir -p "$COVER"
-  for f in "$WORK"/*.out; do [ ! -f "$f" ] || cp "$f" "$COVER/"; done
+  for f in "$WORK"/*.out "$WORK"/*.log; do [ ! -f "$f" ] || cp "$f" "$COVER/"; done
 fi
 [ -z "$failed" ] || { echo "FAIL:$failed" >&2; exit 1; }
