@@ -454,7 +454,7 @@ Startup order:
 
 1. The runtime opens and holds the jails of the current Firecracker binary, with their slots reserved. Everything else in `vms/` is removed as before.
 2. Hibernation records load. A hibernation record wins over a running record for the same sandbox: its VM had only its destroy left.
-3. Running records are adopted.
+3. Running records are adopted, up to 64 at a time. Each VMM has 10 s of its own to answer, so one that hangs costs only its own sandbox.
 4. Everything not adopted is removed (`SweepLeftovers`): template-snapshot VMs, VMs of a create, fork, or rebuild that a crash cut short, and VMs whose records are missing, unreadable, or do not match.
 
 Each refused record costs only its sandbox and is logged with its reason (`sandbox lost: …`). The node refuses records written by a newer Safepit with fields it does not know (one could narrow the policy), records of a VM of another Firecracker binary name, and any record when it runs without the jailer or with another runtime. An adopted VMM keeps running its own Firecracker version, and snapshots it takes carry that version. The guest-agent inside stays the one it started with, as for a hibernated sandbox woken after an upgrade.
