@@ -401,6 +401,11 @@ func TestAPageOverHTTP2ComesInTurns(t *testing.T) {
 			<-release
 			return
 		}
+		if r.URL.Path == "/stream" {
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			return
+		}
 		time.Sleep(5 * time.Millisecond)
 	})
 	host := port + "-" + s.sandbox(t, "public") + h2Previews
@@ -443,12 +448,12 @@ func TestAPageOverHTTP2ComesInTurns(t *testing.T) {
 	all.Store(0)
 	polls := load(s.h2(t, host), 30, "/wait", "Sec-Fetch-Mode", "cors")
 	reach(6)
-	start := time.Now()
+	began := time.Now()
 	id, _, _ := strings.Cut(strings.TrimPrefix(host, port+"-"), ".")
 	if b, code := s.api(t, "POST", "/v1/sandboxes/"+id+"/exec", `{"shell":"true"}`); code != 200 {
 		t.Errorf("exec: %d %s", code, b)
 	}
-	if took := time.Since(start); took > 900*time.Millisecond {
+	if took := time.Since(began); took > 900*time.Millisecond {
 		t.Errorf("a command waited %v for the page", took)
 	}
 	if took := reach(30); all.Load() < 30 || took > 2500*time.Millisecond {
@@ -458,6 +463,20 @@ func TestAPageOverHTTP2ComesInTurns(t *testing.T) {
 		release <- struct{}{}
 	}
 	polls.Wait()
+	// A stream has begun once its header is there: the next one needs no end of it.
+	cc, start := s.h2(t, host), time.Now()
+	for range 13 {
+		req, _ := http.NewRequestWithContext(t.Context(), "GET", "https://"+host+"/stream", nil)
+		req.Header.Set("Sec-Fetch-Mode", "cors")
+		resp, err := cc.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+	}
+	if took := time.Since(start); took > 900*time.Millisecond {
+		t.Errorf("13 streams began after %v", took)
+	}
 	// Each for itself: all 30 have to be there before one is answered.
 	for name, header := range map[string][]string{"a program": {proto.HeaderPreviewBrowser, "mine"}, "a proxy": {"Sec-Fetch-Mode", "cors", "X-Forwarded-For", "192.0.2.1"}} {
 		all.Store(0)
