@@ -283,7 +283,7 @@ func New(cfg Config) (*Server, error) {
 		pendingPlain:  map[string]pendingPlainToken{},
 		heldChecks:    map[string]bool{},
 		heldUnknown:   map[string]map[string]bool{},
-		lostPlaces:    make(chan struct{}, lostAtOnce),
+		lostPlaces:    make(chan struct{}, lostPlacesOf(cfg.Store)),
 		eventState:    eventState{missed: map[string]map[string]missedState{}},
 		ownerKick:     make(chan struct{}, 1),
 		stored:        map[string]storedNote{},

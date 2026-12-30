@@ -161,6 +161,15 @@ func (s *Server) checkHeld(ctx context.Context, nodeID string, reported []string
 // and leaves most of the connections (store.pgMaxConns) to requests.
 const lostAtOnce = 8
 
+// lostPlacesOf is lostAtOnce, or 1 for a store where more would only make
+// requests wait.
+func lostPlacesOf(st store.Store) int {
+	if one, ok := st.(interface{ SingleConn() bool }); ok && one.SingleConn() {
+		return 1
+	}
+	return lostAtOnce
+}
+
 // markAllLost marks those of gone as lost, with the reasons that their node has.
 // After an error it begins no more, and ends what it began.
 func (s *Server) markAllLost(ctx context.Context, nodeID string, gone []store.Sandbox, reasons map[string]string) error {

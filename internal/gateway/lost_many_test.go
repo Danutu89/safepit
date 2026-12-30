@@ -161,6 +161,9 @@ func TestManyLostWithTwoReplicas(t *testing.T) {
 	}
 	defer st.Close()
 	s, other := newTestServer(t, st, nil), newTestServer(t, st, nil)
+	if n := cap(s.lostPlaces); n != 1 {
+		t.Errorf("%d are marked at a time with SQLite, which has one connection", n)
+	}
 	s.addAdmin() // so that events are recorded
 	node := s.addNode(heldNode(holds()))
 	other.nodes.put(newNodeConn("n1", "node-token-1", node.URL))

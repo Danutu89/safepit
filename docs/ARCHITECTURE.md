@@ -579,7 +579,7 @@ If the gateway restarts and heartbeats return `404`, the node re-registers autom
 
 Registration and heartbeats list the sandboxes the node holds, including hibernated ones from the first register. A sandbox recorded on that node but missing from its list and from a follow-up check after reading the store becomes `lost`. Records stay in `creating` until the node owns the sandbox, and destroys acquire the store lease `sandbox/<id>` before calling the node, so in-flight operations are never marked lost. Offline nodes, unreadable hibernation directories, or older nodes that omit the list lose nothing.
 
-A gateway marks up to 8 sandboxes as `lost` at a time, of all nodes together (`internal/gateway/lost.go`), so that a node that comes back without hundreds of them doesn't take the connections to the database from everybody else. What a check doesn't manage within 30 seconds waits for the node's next heartbeat.
+A gateway marks up to 8 sandboxes as `lost` at a time, of all nodes together (`internal/gateway/lost.go`), so that a node that comes back without hundreds of them doesn't take the connections to the database from everybody else. SQLite has one connection, so there it is one at a time. What a check doesn't manage within 30 seconds waits for the node's next heartbeat.
 
 A sandbox can also exit on a healthy node, such as an OOM kill on gVisor or a guest shutdown. The node checks every second and around calls, reads the reason from cgroup `memory.events`, stops listing the sandbox, sends an immediate heartbeat, and cleans up. It keeps the last 1000 exit reasons for 24 hours so calls get `410` even before the gateway marks the sandbox `lost`.
 
