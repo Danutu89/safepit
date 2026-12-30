@@ -50,6 +50,9 @@ type GuestLogsRequest struct {
 	WaitMs int `json:"wait_ms,omitempty"`
 }
 
+// MaxGuestLogParts is how many parts a GuestLogs may have.
+const MaxGuestLogParts = 256
+
 // GuestLogs is its answer.
 type GuestLogs struct {
 	Cursor string         `json:"cursor"`

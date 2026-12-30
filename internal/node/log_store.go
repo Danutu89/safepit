@@ -65,6 +65,7 @@ type logStore struct {
 	dir  string
 	size int64         // of the logs of one sandbox
 	keep time.Duration // after the sandbox is gone
+	off  bool          // nothing is added or read: it only forgets
 	log  *slog.Logger
 
 	readKey func(create bool) ([]byte, error)
@@ -99,6 +100,9 @@ type logState struct {
 	Cursor string `json:"cursor,omitempty"`
 	// Skip: the guest has output from before that isn't wanted.
 	Skip bool `json:"skip,omitempty"`
+	// Next is the number of the next entry, for when no file tells: the owner had
+	// the log deleted.
+	Next uint64 `json:"next,omitempty"`
 	// Gone is when the sandbox was.
 	Gone time.Time `json:"gone,omitzero"`
 }
@@ -133,6 +137,76 @@ func (s *logStore) find(here func(id string) bool) {
 			s.gone(id, time.Now())
 		}
 	}
+}
+
+// findGone is find when nobody can say which sandboxes there are: it lists only the
+// logs that are marked.
+func (s *logStore) findGone() {
+	dirs, _ := os.ReadDir(s.dir)
+	for _, d := range dirs {
+		l := s.of(d.Name(), false)
+		if l == nil {
+			continue
+		}
+		l.mu.Lock()
+		if err := l.open(); err != nil {
+			s.log.Warn("the log of a sandbox can't be read", "sandbox", l.id, "err", err)
+		}
+		l.mu.Unlock()
+	}
+}
+
+// forget deletes all logs.
+func (s *logStore) forget() {
+	dirs, _ := os.ReadDir(s.dir)
+	for _, d := range dirs {
+		if !validRecordID(d.Name()) {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(s.dir, d.Name())); err != nil {
+			s.log.Warn("the log of a sandbox can't be deleted", "sandbox", d.Name(), "err", err)
+		}
+	}
+}
+
+// clear deletes what is kept of a sandbox. One that is still there goes on with
+// what it prints from now on, and with the next number.
+func (s *logStore) clear(id string) error {
+	l := s.of(id, false)
+	if l == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if err := l.open(); err != nil {
+		return err
+	}
+	l.close()
+	if !l.state.Gone.IsZero() {
+		if err := os.RemoveAll(l.path("")); err != nil {
+			return err
+		}
+		l.files = nil
+		delete(s.logs, id)
+		return nil
+	}
+	if len(l.files) == 0 {
+		return nil
+	}
+	// First, or a node that is killed in between would copy it again.
+	l.state.Next = l.next
+	if err := l.saveState(); err != nil {
+		return err
+	}
+	for len(l.files) > 0 {
+		if err := os.Remove(l.filePath(l.files[0].first)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		l.files = l.files[1:]
+	}
+	return nil
 }
 
 // of returns the log of a sandbox. Without create it is nil when there is none.
@@ -208,6 +282,9 @@ func (l *sandboxLog) open() error {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
+	if len(l.files) == 0 {
+		l.next = max(l.next, l.state.Next)
+	}
 	l.ready = true
 	return nil
 }
@@ -249,43 +326,73 @@ func eachFrame(r io.Reader, first uint64, f func(num uint64, body []byte) bool) 
 func (l *sandboxLog) about(num uint64) string { return l.id + "/" + strconv.FormatUint(num, 10) }
 
 // append writes entries, and then that the guest goes on from cursor. After an
-// error all of it is to be written again.
-func (l *sandboxLog) append(entries []proto.LogEntry, cursor string) error {
+// error all of it is to be written again, and none of it is there. It returns how
+// many bytes went to the disk.
+func (l *sandboxLog) append(entries []proto.LogEntry, cursor string) (size int64, err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if err := l.open(); err != nil {
-		return err
+		return 0, err
 	}
 	if !l.state.Gone.IsZero() {
-		return nil // it went while they were read
+		return 0, nil // it went while they were read
 	}
-	if len(entries) > 0 {
-		if err := l.write(entries); err != nil {
-			return err
-		}
-	} else if len(l.files) == 0 && !l.state.Skip {
+	if len(entries) == 0 && len(l.files) == 0 && l.state.Next == 0 {
 		// No directory for a sandbox that prints nothing.
-		l.state.Cursor = cursor
-		return nil
+		l.state.Cursor, l.state.Skip = cursor, false
+		return 0, nil
+	}
+	state, undo := l.state, l.undo()
+	if len(entries) > 0 {
+		if size, err = l.write(entries); err != nil {
+			undo()
+			return size, err
+		}
 	}
 	if l.state.Cursor == cursor && !l.state.Skip {
-		return nil
+		return size, nil
 	}
 	l.state.Cursor, l.state.Skip = cursor, false
-	return l.saveState()
+	if err := l.saveState(); err != nil {
+		l.state = state
+		undo()
+		return size, err
+	}
+	return size + int64(len(cursor)), nil
 }
 
-func (l *sandboxLog) write(entries []proto.LogEntry) error {
+// undo returns what takes away the entries that are written from now on. Older ones
+// that were deleted to make room for them stay gone.
+func (l *sandboxLog) undo() func() {
+	next, size := l.next, int64(0)
+	if n := len(l.files); n > 0 {
+		size = l.files[n-1].size
+	}
+	return func() {
+		l.close()
+		for n := len(l.files); n > 0 && l.files[n-1].first >= next; n-- {
+			_ = os.Remove(l.filePath(l.files[n-1].first))
+			l.files = l.files[:n-1]
+		}
+		if n := len(l.files); n > 0 {
+			_ = os.Truncate(l.filePath(l.files[n-1].first), size)
+			l.files[n-1].size = size
+		}
+		l.next = next
+	}
+}
+
+func (l *sandboxLog) write(entries []proto.LogEntry) (size int64, err error) {
 	key, err := l.s.key()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if err := os.MkdirAll(l.path(""), 0o700); err != nil {
-		return err
+		return 0, err
 	}
 	for len(entries) > 0 {
 		if err := l.room(); err != nil {
-			return err
+			return size, err
 		}
 		// As many as go in the file, in one write.
 		last := &l.files[len(l.files)-1]
@@ -294,29 +401,29 @@ func (l *sandboxLog) write(entries []proto.LogEntry) error {
 		for len(entries) > 0 && (len(buf) == 0 || last.size+int64(len(buf)) < l.s.size/logFiles) {
 			plain, err := json.Marshal(entries[0])
 			if err != nil {
-				return err
+				return size, err
 			}
 			body, err := sealWith(key, logHeader, l.about(num), plain)
 			if err != nil {
-				return err
+				return size, err
 			}
 			body = body[len(logHeader):] // the same in all of them
 			if len(body) > maxLogFrame {
-				return errors.New("an entry is too long")
+				return size, errors.New("an entry is too long")
 			}
 			buf = binary.BigEndian.AppendUint32(buf, uint32(len(body)))
 			buf = binary.BigEndian.AppendUint64(buf, num)
 			buf = append(buf, body...)
 			entries, num = entries[1:], num+1
 		}
+		size += int64(len(buf))
 		if _, err := l.f.WriteAt(buf, last.size); err != nil {
-			_ = l.f.Truncate(last.size)
-			return err
+			return size, err
 		}
 		last.size += int64(len(buf))
 		l.next = num
 	}
-	return nil
+	return size, nil
 }
 
 // room leaves l.f open on a file with room, and deletes the oldest ones for it.

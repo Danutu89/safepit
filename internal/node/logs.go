@@ -34,6 +34,12 @@ const (
 	// and lastLogBytes how much of each process that is.
 	lastLogTime  = 500 * time.Millisecond
 	lastLogBytes = 256 << 10
+	// A sandbox that still owes this much time for what was copied before has to
+	// go without, and lastLogMost bounds all that is copied then.
+	lastLogDebt = 4 * time.Second
+	lastLogMost = 1 << 20
+	// logEntryCost is what an entry counts for beside its bytes on the disk.
+	logEntryCost = 512
 	// maxLogCursor is more than a guest with thousands of processes needs.
 	maxLogCursor = 128 << 10
 	// maxLogSource bounds the name of what printed.
@@ -104,14 +110,26 @@ func (t *logTail) stop() {
 }
 
 func (n *Node) openLogs() {
-	if n.records == nil || n.records.err != nil || n.cfg.LogSize <= 0 {
+	if n.records == nil || n.records.lock == nil { // or another node's
 		return
 	}
 	n.logs = newLogStore(n.cfg.StateDir, max(n.cfg.LogSize, MinLogSize), n.cfg.LogRetention, n.records.key, n.log)
+	n.logs.off = n.records.err != nil || n.cfg.LogSize <= 0
 }
 
+// copiesLogs: otherwise the node only deletes the logs that it has.
+func (n *Node) copiesLogs() bool { return n.logs != nil && !n.logs.off }
+
 func (n *Node) findLogs() {
-	if n.logs == nil {
+	switch {
+	case n.logs == nil:
+		return
+	case n.cfg.LogSize <= 0:
+		n.logs.forget()
+		return
+	case n.logs.off:
+		n.logs.findGone()
+		n.logs.prune(time.Now())
 		return
 	}
 	n.logs.find(func(id string) bool {
@@ -162,7 +180,7 @@ func (n *Node) logsMoved(e *entry, state string) {
 
 // followLogs copies what e prints from now on, if it runs.
 func (n *Node) followLogs(e *entry) {
-	if n.logs == nil || e.state.get() != proto.StateRunning {
+	if !n.copiesLogs() || e.state.get() != proto.StateRunning {
 		return
 	}
 	e.logs.start(func(ctx context.Context) { n.copyLogs(ctx, e) })
@@ -173,7 +191,7 @@ func (n *Node) followLogs(e *entry) {
 // waits for output would wait in vain. Caller holds e.op.
 func (n *Node) newConns(e *entry) {
 	e.guestRT.CloseIdleConnections()
-	if n.logs != nil && e.state.get() == proto.StateRunning {
+	if n.copiesLogs() && e.state.get() == proto.StateRunning {
 		e.logs.stop()
 		n.followLogs(e)
 	}
@@ -187,13 +205,20 @@ func (n *Node) copyLogs(ctx context.Context, e *entry) {
 	if err := l.restart(false); err != nil {
 		n.log.Warn("the log of a sandbox can't be read", "sandbox", e.id, "err", err)
 	}
+	// What was copied before a pause is still to be paid for.
+	wait := func(charge int) time.Duration {
+		now := time.Now()
+		return max(e.logs.rate.take(charge, logPerSandbox, logBurst, now), n.logRate.take(charge, logPerNode, logNodeBurst, now))
+	}
+	sleepCtx(ctx, wait(0))
 	const least, most = time.Second, time.Minute
 	pause, failed := least, 0
 	for ctx.Err() == nil {
-		size, more, err := n.copyOnce(ctx, e, l, proto.GuestLogsRequest{WaitMs: int(logWait.Milliseconds())})
+		charge, more, err := n.copyOnce(ctx, e, l, proto.GuestLogsRequest{WaitMs: int(logWait.Milliseconds())})
 		var se *guest.StatusError
 		switch {
 		case ctx.Err() != nil:
+			wait(charge)
 			return
 		case errors.As(err, &se) && se.Code == http.StatusNotFound:
 			return // its agent is from before the logs
@@ -203,24 +228,23 @@ func (n *Node) copyLogs(ctx context.Context, e *entry) {
 			if failed++; failed == 3 {
 				n.log.Warn("the output of a sandbox is not copied, will retry", "sandbox", e.id, "err", err)
 			}
-			sleepCtx(ctx, pause)
+			sleepCtx(ctx, max(pause, wait(charge)))
 			pause = min(2*pause, most)
 			continue
 		}
 		pause, failed = least, 0
-		if size == 0 && !more {
+		if charge == 0 && !more {
 			// Also when the guest answers at once although it was to wait.
 			sleepCtx(ctx, logPause)
 			continue
 		}
-		now := time.Now()
-		sleepCtx(ctx, max(logPause,
-			e.logs.rate.take(size, logPerSandbox, logBurst, now), n.logRate.take(size, logPerNode, logNodeBurst, now)))
+		sleepCtx(ctx, max(logPause, wait(charge)))
 	}
 }
 
-// copyOnce copies one answer of the guest, and returns how much that was.
-func (n *Node) copyOnce(ctx context.Context, e *entry, l *sandboxLog, req proto.GuestLogsRequest) (size int, more bool, err error) {
+// copyOnce copies one answer of the guest, and returns what it counts for: the bytes
+// that came or, if that is more, those that went to the disk, and each entry.
+func (n *Node) copyOnce(ctx context.Context, e *entry, l *sandboxLog, req proto.GuestLogsRequest) (charge int, more bool, err error) {
 	if req.After, req.Skip, err = l.from(); err != nil {
 		return 0, false, err
 	}
@@ -230,16 +254,17 @@ func (n *Node) copyOnce(ctx context.Context, e *entry, l *sandboxLog, req proto.
 	if err != nil {
 		return 0, false, err
 	}
-	if len(res.Cursor) > maxLogCursor {
+	if len(res.Cursor) > maxLogCursor || len(res.Parts) > proto.MaxGuestLogParts {
 		return 0, false, errors.New("the guest's answer makes no sense")
 	}
 	var entries []proto.LogEntry
 	now := time.Now().UTC()
 	for _, p := range res.Parts {
-		size += len(p.Data)
+		charge += len(p.Data)
 		entries = append(entries, logEntries(p, now)...)
 	}
-	return size, res.More, l.append(entries, res.Cursor)
+	size, err := l.append(entries, res.Cursor)
+	return max(charge, int(size)) + len(entries)*logEntryCost, res.More, err
 }
 
 // logEntries is what the log gets of a part. The text is as the program printed
@@ -274,10 +299,11 @@ func cleanSource(s string) string {
 }
 
 // lastLogs copies what e printed until now, before it is paused or goes, and
-// stops following it. A guest that doesn't answer holds that up for a moment only.
+// stops following it. That is bounded in bytes too, or a client that pauses and
+// resumes all the time would get around the limit. A guest that doesn't answer holds that up for a moment only.
 // If e runs on after all, the caller has to call followLogs. Caller holds e.op.
 func (n *Node) lastLogs(ctx context.Context, e *entry) {
-	if n.logs == nil {
+	if !n.copiesLogs() {
 		return
 	}
 	e.logs.stop() // with its request, which a snapshot would find open
@@ -287,28 +313,34 @@ func (n *Node) lastLogs(ctx context.Context, e *entry) {
 	if _, ended := n.exited(e.vm()); ended {
 		return
 	}
+	if e.logs.rate.take(0, logPerSandbox, logBurst, time.Now()) > lastLogDebt {
+		return
+	}
 	l := n.logs.of(e.id, true)
 	if l == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, lastLogTime)
 	defer cancel()
-	for more := true; more; {
+	total := 0
+	for more := true; more && total < lastLogMost; {
 		var err error
-		var size int
-		if size, more, err = n.copyOnce(ctx, e, l, proto.GuestLogsRequest{Behind: lastLogBytes}); err != nil {
+		var charge int
+		charge, more, err = n.copyOnce(ctx, e, l, proto.GuestLogsRequest{Behind: lastLogBytes})
+		now := time.Now()
+		e.logs.rate.take(charge, logPerSandbox, logBurst, now)
+		n.logRate.take(charge, logPerNode, logNodeBurst, now)
+		if err != nil {
 			n.log.Debug("the last output of a sandbox is not copied", "sandbox", e.id, "err", err)
 			return
 		}
-		now := time.Now()
-		e.logs.rate.take(size, logPerSandbox, logBurst, now)
-		n.logRate.take(size, logPerNode, logNodeBurst, now)
+		total += charge
 	}
 }
 
 // skipLogs leaves out what the guest that comes next in e has printed already.
 func (n *Node) skipLogs(e *entry) {
-	if n.logs == nil {
+	if !n.copiesLogs() {
 		return
 	}
 	if l := n.logs.of(e.id, true); l != nil {
@@ -323,7 +355,7 @@ const errLogsOff = conflictError("the node of this sandbox keeps no logs: it run
 // Logs returns at most limit entries of the log of a sandbox: those after a
 // cursor, or the newest ones. The sandbox may be asleep, or gone.
 func (n *Node) Logs(id string, after uint64, limit int) (*proto.LogPage, error) {
-	if n.logs == nil {
+	if !n.copiesLogs() {
 		return nil, errLogsOff
 	}
 	if l := n.logs.of(id, false); l != nil {
@@ -333,6 +365,26 @@ func (n *Node) Logs(id string, after uint64, limit int) (*proto.LogPage, error) 
 		return nil, runtime.ErrNotFound
 	}
 	return &proto.LogPage{Entries: []proto.LogEntry{}, Cursor: "0"}, nil // it printed nothing yet
+}
+
+// ClearLogs deletes what is kept of the log of a sandbox, which may be gone.
+func (n *Node) ClearLogs(id string) error {
+	_, here := n.get(id)
+	if n.logs == nil {
+		return nil
+	}
+	if !here && n.logs.of(id, false) == nil {
+		return runtime.ErrNotFound
+	}
+	return n.logs.clear(id)
+}
+
+func (n *Node) handleClearLogs(w http.ResponseWriter, r *http.Request) {
+	if err := n.ClearLogs(r.PathValue("id")); err != nil {
+		n.reply(w, r, nil, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (n *Node) handleLogs(w http.ResponseWriter, r *http.Request) {

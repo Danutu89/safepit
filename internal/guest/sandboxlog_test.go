@@ -222,3 +222,26 @@ func TestLogsOfServicesAreWatched(t *testing.T) {
 		return !running && !held
 	})
 }
+
+// The node refuses an answer with too many parts, so there never is one.
+func TestReadLogsOfVeryManyProcesses(t *testing.T) {
+	x := newLogFixture(t, logLimits{size: 1 << 20, keep: 1 << 19, finished: 1000, grace: time.Minute})
+	const many = proto.MaxGuestLogParts + 20
+	for range many {
+		f, err := os.CreateTemp(x.state, "x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString("x\n"); err != nil {
+			t.Fatal(err)
+		}
+		x.s.watchLog(&bgLog{p: &bgProc{endedAt: time.Now()}, f: f, path: f.Name(), source: proto.LogExec})
+	}
+	r := newLogReader(t, x.c)
+	if res := r.read(proto.GuestLogsRequest{}); len(res.Parts) != proto.MaxGuestLogParts || !res.More {
+		t.Errorf("%d parts, more %v", len(res.Parts), res.More)
+	}
+	if res := r.read(proto.GuestLogsRequest{}); len(res.Parts) != 20 || res.More {
+		t.Errorf("then %d parts, more %v", len(res.Parts), res.More)
+	}
+}

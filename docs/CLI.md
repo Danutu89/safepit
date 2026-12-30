@@ -495,6 +495,7 @@ sp logs --all -f sbogxun5daad4rcird          # and what comes, until the sandbox
 
 - `-t` begins each line with its time and its source: `start.d/<file>[pid]` or `exec[pid]`.
 - `--tail` counts entries: what one process printed within a moment, often several lines.
+- On a terminal and with `-t`, control characters are escaped, colors too. Into a file or a pipe the text goes as it was printed.
 - `--json` prints one entry per line. What is kept and for how long is in [API.md](API.md#logs).
 
 ## `sp preview`

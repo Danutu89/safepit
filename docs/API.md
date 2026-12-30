@@ -169,6 +169,7 @@ What an agent can ask before it starts:
 | `GET` | `/v1/sandboxes/{id}/history` | What ran through exec, see [Exec history](#exec-history). Wakes nothing |
 | `GET` | `/v1/sandboxes/{id}/history/{exec_id}/output` | The end of what one command printed. Wakes nothing |
 | `GET` | `/v1/sandboxes/{id}/logs?after=&limit=` | What services printed, also when it is gone, see [Logs](#logs). Wakes nothing |
+| `DELETE` | `/v1/sandboxes/{id}/logs` | Delete the logs kept so far, also when it is gone (`204`) |
 | `PUT` | `/v1/sandboxes/{id}/leases/{lease}` | Make or renew a [lease](#leases): the sandbox is not paused for being idle |
 | `DELETE` | `/v1/sandboxes/{id}/leases/{lease}` | End a lease (`204`, also when it has ended) |
 | `POST` | `/v1/sandboxes/{id}/wake` | [Start waking it](#wake) before its first call; answers at once (`202`) |
@@ -668,9 +669,10 @@ What the [start hooks](ARCHITECTURE.md#sandbox-logs) of a sandbox and its backgr
 - Without `after` it is the newest entries. With it, those after that cursor, and `after=0` is from the oldest one on. `limit` is 1 to 1000. Go on with the `cursor` of the answer, at once when `more` is true. To follow a log, ask again every second or so.
 - An entry is what one process printed within a moment: stdout and stderr together, often several lines, sometimes a part of one. `source` is `start.d/<file>` for a start hook, with all that it left running, or `exec` for a background process, the command of a [`run`](ADMIN-API.md#a-sandbox-that-runs-one-command) included. `pid` is that of the hook or the process. `time` is when the node read it, usually less than a second after it was printed. Commands that somebody waits for are in the [history](#exec-history), and what a service writes to files of its own is only in the sandbox.
 - A node keeps the last 10 MiB of each sandbox (`--sandbox-log-size`), for 24 hours after it is gone (`--sandbox-log-retention`), and of all that are gone together at most 1 GiB: then the oldest go sooner. `missed` says that what came right after the cursor was deleted before this request.
-- A program that prints more than 256 KiB a second for long loses the oldest of it, and so do all together above 8 MiB a second on one node. `lost_bytes` is how much is missing before an entry.
+- `DELETE /v1/sandboxes/{id}/logs` deletes what is kept so far, of a sandbox that is there or gone. Deleting the sandbox does not: to leave nothing behind, delete its logs after it. An operator can keep nothing after a delete with `--sandbox-log-retention=0`, or nothing at all with `--sandbox-log-size=0`.
+- What counts for the speed is the room that entries take on the disk, and 512 bytes for each. A program that prints more than 256 KiB a second for long loses the oldest of it, and so do all together above 8 MiB a second on one node. `lost_bytes` is how much is missing before an entry.
 - `ended` says that the sandbox is gone and nothing more will come. When its logs are gone too it is `404`. `lost` and deleted sandboxes answer like the others, to the keys that could use them, for as long as the server has their record ([`--history-retention`](CONFIGURATION.md#security-limits-ha-and-tls)).
-- What is printed in the last moment before a machine or a VM dies may be missing. A pause, a delete and a rebuild wait up to half a second for the last output.
+- What is printed in the last moment before a machine or a VM dies may be missing. A pause, a delete and a rebuild wait up to half a second for the last output, unless the sandbox printed far too much before.
 - A fork, and a new sandbox from a snapshot, starts with an empty log. A rebuild, a restore and a resize go on with the same one.
 - The logs are encrypted on the disk of the node, but whoever may use the sandbox can read them: don't print a secret.
 - `409` means that the node keeps no logs or is too old. A sandbox whose template has a guest agent from before the logs has empty ones.
@@ -963,6 +965,7 @@ Registration and heartbeat rules:
 | `PUT` `DELETE` | `/internal/v1/sandboxes/{id}/suspension` | `NodeSandbox`. Pauses the sandbox and refuses to wake it (`403 owner_suspended`) until the `DELETE`, which wakes nothing. Both can be repeated |
 | `GET` | `/internal/v1/sandboxes/{id}/history` · `/history/{exec_id}/output` | `[proto.ExecRecord]` · `proto.ExecOutput` |
 | `GET` | `/internal/v1/sandboxes/{id}/logs?after=&limit=` | `proto.LogPage`, also for a sandbox that is gone |
+| `DELETE` | `/internal/v1/sandboxes/{id}/logs` | `204` |
 | `PUT` · `DELETE` | `/internal/v1/sandboxes/{id}/leases/{lease}` | `{"ttl_sec"}` → `{id, sandbox_id, ttl_sec, expires_at}` · `204` |
 | `POST` | `/internal/v1/sandboxes/{id}/wake-ahead` | `NodeSandbox`. Without `?asked=1`, only a sandbox the node paused for being idle; with it, also a hibernated one. Never one that a client paused. Not activity, and a no-op until a call after an earlier one |
 | `POST` | `/internal/v1/sandboxes/{id}/fork` | `{"new_id", egress?, idle_pause_sec?, idle_delete_sec?}` → child `NodeSandbox` |

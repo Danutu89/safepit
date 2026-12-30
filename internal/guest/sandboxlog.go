@@ -158,7 +158,7 @@ func (s *Server) readLogs(after logCursor, skip bool, behind int64) proto.GuestL
 		// Not always the same first: with very many, the last ones get nothing.
 		first := int(time.Now().UnixNano() % int64(len(all)))
 		for _, x := range append(all[first:], all[:first]...) {
-			if room < minLogPart {
+			if room < minLogPart || len(res.Parts) == proto.MaxGuestLogParts {
 				res.More = true
 				break
 			}

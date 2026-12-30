@@ -400,6 +400,7 @@ func (s *Server) routes() {
 	m.Handle("GET /v1/sandboxes/{id}/history", s.authed(s.handleExecHistory))
 	m.Handle("GET /v1/sandboxes/{id}/history/{exec}/output", s.authed(s.handleExecOutput))
 	m.Handle("GET /v1/sandboxes/{id}/logs", s.authed(s.handleLogs))
+	m.Handle("DELETE /v1/sandboxes/{id}/logs", s.authed(s.handleClearLogs))
 	m.Handle("PUT /v1/sandboxes/{id}/leases/{lease}", s.authed(s.handlePutLease))
 	m.Handle("DELETE /v1/sandboxes/{id}/leases/{lease}", s.authed(s.handleDeleteLease))
 	m.Handle("POST /v1/sandboxes/{id}/fork", s.authed(s.idempotent(s.handleFork)))

@@ -241,6 +241,10 @@ var apiOps = []apiOp{
 		answers: answer(http.StatusOK, "The entries, the oldest first", proto.LogPage{}),
 	},
 	{
+		route: "DELETE /v1/sandboxes/{id}/logs", id: "deleteLogs", summary: "Delete the logs kept so far, also of a sandbox that is gone",
+		answers: answer(http.StatusNoContent, "They are gone", nil),
+	},
+	{
 		route: "GET /v1/sandboxes/{id}/status", id: "getGuestStatus", summary: "Whether something runs in the sandbox",
 		answers: answer(http.StatusOK, "The status", proto.GuestStatus{}),
 	},

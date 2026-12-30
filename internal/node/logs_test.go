@@ -36,7 +36,7 @@ func mustAppend(t *testing.T, l *sandboxLog, cursor string, texts ...string) {
 	for _, x := range texts {
 		es = append(es, logEntry(x))
 	}
-	if err := l.append(es, cursor); err != nil {
+	if _, err := l.append(es, cursor); err != nil {
 		t.Fatal(err)
 	}
 }

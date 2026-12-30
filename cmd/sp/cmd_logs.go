@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/signal"
 	"strconv"
 	"strings"
@@ -61,7 +62,10 @@ func cmdLogs(args []string) (int, error) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	p := &logPrinter{names: *names, json: *jsonOut}
+	p := &logPrinter{names: *names, json: *jsonOut, clean: *names}
+	if f, ok := cliOut.(*os.File); ok && isTerminal(f.Fd()) {
+		p.clean = true
+	}
 	if err := p.run(ctx, c, pos[0], *tail, *follow); err != nil && ctx.Err() == nil {
 		return 1, cliError(base, err)
 	}
@@ -70,6 +74,7 @@ func cmdLogs(args []string) (int, error) {
 
 type logPrinter struct {
 	names, json bool
+	clean       bool   // control characters are escaped
 	last        string // what printed the line that has no end yet
 }
 
@@ -118,6 +123,9 @@ func (p *logPrinter) print(e proto.LogEntry) error {
 		fmt.Fprintf(cliErr, "sp: %d bytes of %s are missing here: it printed too fast\n", e.Lost, sanitizeCell(who))
 	}
 	text := e.Text
+	if p.clean {
+		text = cleanLines(text)
+	}
 	if p.names {
 		head := e.Time.Local().Format("2006-01-02 15:04:05 ") + sanitizeCell(who) + ": "
 		var b strings.Builder
@@ -136,6 +144,28 @@ func (p *logPrinter) print(e proto.LogEntry) error {
 	}
 	_, err := io.WriteString(cliOut, text)
 	return err
+}
+
+// cleanLines escapes what could act on a terminal: whoever controls the sandbox
+// chose the text.
+func cleanLines(text string) string {
+	var b strings.Builder
+	for line := range strings.Lines(text) {
+		line, ended := strings.CutSuffix(line, "\n")
+		if ended {
+			line = strings.TrimSuffix(line, "\r")
+		}
+		for i, part := range strings.Split(line, "\t") {
+			if i > 0 {
+				b.WriteByte('\t')
+			}
+			b.WriteString(sanitizeCell(part))
+		}
+		if ended {
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
 }
 
 // endLine ends a line that its process has not ended.

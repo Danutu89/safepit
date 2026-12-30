@@ -1851,6 +1851,7 @@ func (n *Node) Handler() http.Handler {
 	mux.HandleFunc("GET /internal/v1/sandboxes/{id}/history", n.handleExecHistory)
 	mux.HandleFunc("GET /internal/v1/sandboxes/{id}/history/{exec}/output", n.handleExecOutput)
 	mux.HandleFunc("GET /internal/v1/sandboxes/{id}/logs", n.handleLogs)
+	mux.HandleFunc("DELETE /internal/v1/sandboxes/{id}/logs", n.handleClearLogs)
 	mux.HandleFunc("GET /internal/v1/sandboxes/{id}/egress/blocked", n.handleEgressBlocked)
 	mux.HandleFunc("PUT /internal/v1/sandboxes/{id}/leases/{lease}", n.handlePutLease)
 	mux.HandleFunc("DELETE /internal/v1/sandboxes/{id}/leases/{lease}", n.handleDeleteLease)

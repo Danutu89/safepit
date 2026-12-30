@@ -41,6 +41,11 @@ func TestLogsComeFromTheNode(t *testing.T) {
 			t.Errorf("the node got %s", got)
 		}
 		s.want(http.StatusNotFound, "b", "GET", path, "")
+		s.want(http.StatusNotFound, "b", "DELETE", path, "")
+		s.want(http.StatusNoContent, "a", "DELETE", path, "")
+		if got := <-calls; got != "DELETE /internal/v1/sandboxes/"+id+"/logs" {
+			t.Errorf("the node got %s", got)
+		}
 		for _, q := range []string{"after=x", "after=-1", "after=", "limit=0", "limit=1001", "limit=x"} {
 			s.want(http.StatusBadRequest, "a", "GET", path+"?"+q, "")
 		}

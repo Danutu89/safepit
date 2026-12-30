@@ -120,7 +120,7 @@ These flags apply to `sp server` (`--role=all` or `node`) and `sp join`:
 | `--egress-allow-private` | off | Allow sandboxes without `block_private` set to reach private IPs |
 | `--idle-timeout` | `5m` | Auto-pause idle sandboxes after this duration (`0` = never) |
 | `--hibernate-after` | `30m` | Snapshot paused sandboxes to disk after this duration (`0` = never) |
-| `--sandbox-log-size` | `10` | MiB of what start hooks and background processes print to keep of each sandbox for its [logs](API.md#logs), at least 1 (`0` = keep nothing). The disk needs room for that many times the number of sandboxes, and 1 GiB |
+| `--sandbox-log-size` | `10` | MiB of what start hooks and background processes print to keep of each sandbox for its [logs](API.md#logs), at least 1 (`0` = keep nothing, and delete at the start what is there). The disk needs room for that many times the number of sandboxes, and 1 GiB |
 | `--sandbox-log-retention` | `24h` | Keep the logs of a sandbox this long after it is gone (`0` = delete them with it) |
 | `--capacity` | `0` (unlimited) | Maximum sandboxes allowed on this node |
 | `--id` | hostname | Node identifier |

@@ -62,3 +62,18 @@ func TestLogsAll(t *testing.T) {
 		t.Errorf("%s (%v, %v)", out, err, jerr)
 	}
 }
+
+// What a sandbox prints can't act on the terminal of who reads it.
+func TestLogsEscapesControlCharacters(t *testing.T) {
+	setupTestHome(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(proto.LogPage{Entries: []proto.LogEntry{{Cursor: "1", Source: "exec", PID: 1, Text: "a\tb\x1b]52;c;x\x07\r\n\u202eé\n"}}, Cursor: "1"})
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("SAFEPIT_URL", srv.URL)
+	t.Setenv("SAFEPIT_API_KEY", "sp_k")
+	out, _, err := runCLI(t, "", func() error { _, err := cmdLogs([]string{"--all", "-t", "sb1"}); return err })
+	if err != nil || strings.ContainsAny(out, "\x1b\x07\r\u202e") || !strings.Contains(out, "a\tb\\x1b]52;c;x\\x07\n") || !strings.Contains(out, "\\u202eé\n") {
+		t.Errorf("%q, %v", out, err)
+	}
+}

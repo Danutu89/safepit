@@ -25,3 +25,8 @@ func (c *Client) Logs(ctx context.Context, id, after string, limit int) (proto.L
 	err := c.doJSON(ctx, http.MethodGet, sandboxPath(id)+"/logs", q, nil, &page)
 	return page, err
 }
+
+// DeleteLogs deletes the logs that are kept of a sandbox, which may be gone.
+func (c *Client) DeleteLogs(ctx context.Context, id string) error {
+	return c.doJSON(ctx, http.MethodDelete, sandboxPath(id)+"/logs", nil, nil, nil)
+}
