@@ -85,6 +85,7 @@ export type {
   RunCommand,
   SandboxData,
   SandboxQueue,
+  SandboxService,
   SandboxRun,
   SandboxSize,
   AgentAccount,

@@ -51,6 +51,7 @@ import type {
   RequestOptions,
   RunCommand,
   SandboxQueue,
+  SandboxService,
   SandboxRun,
   ResizeOptions,
   UpdateSandboxOptions,
@@ -162,6 +163,17 @@ export function parseOptDate(value: unknown, what: string): Date | null {
   return parseDate(value, what);
 }
 
+function parseServices(value: unknown): SandboxService[] {
+  if (!Array.isArray(value)) return [];
+  return value.map((row) => {
+    const obj = asRecord(row, "service");
+    const service: SandboxService = { name: str(obj, "name"), path: str(obj, "path") };
+    const tcpPort = num(obj, "tcp_port");
+    if (tcpPort !== 0) service.tcpPort = tcpPort;
+    return service;
+  });
+}
+
 function parseSandboxData(value: unknown): SandboxData {
   const obj = asRecord(value, "sandbox");
   const id = str(obj, "id");
@@ -184,6 +196,7 @@ function parseSandboxData(value: unknown): SandboxData {
     agentAccounts: accountsOf(obj["agent_accounts"]),
     run: parseRun(obj["run"]),
     queue: parseQueue(obj["queue"]),
+    services: parseServices(obj["services"]),
     metadata: stringMap(obj["metadata"]),
     idlePauseSec: num(obj, "idle_pause_sec"),
     idleDeleteSec: num(obj, "idle_delete_sec"),
@@ -1232,6 +1245,9 @@ export class Client {
     if (options.agentAuth !== undefined) body["agent_auth"] = options.agentAuth;
     if (options.egress !== undefined) body["egress"] = serializeEgress(options.egress);
     if (options.run !== undefined) body["run"] = runBody(options.run);
+    if (options.services !== undefined) {
+      body["services"] = options.services.map((s) => ({ name: s.name, path: s.path, tcp_port: s.tcpPort }));
+    }
     const data = await this.transport.requestJson(
       "POST",
       "/v1/sandboxes",

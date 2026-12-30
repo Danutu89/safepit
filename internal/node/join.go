@@ -83,6 +83,7 @@ func (n *Node) Register(ctx context.Context, jc JoinConfig) (proto.RegisterNodeR
 		}
 	}
 	n.installTokens(resp.NodeToken, previous)
+	n.setServices(resp.HostServices, anyRev)
 	return resp, nil
 }
 
@@ -264,6 +265,7 @@ func (n *Node) heartbeatOnce(ctx context.Context, jc JoinConfig) (proto.Heartbea
 
 func (n *Node) heartbeatWithToken(ctx context.Context, jc JoinConfig, tok string, usage *proto.NodeUsage) (proto.HeartbeatResponse, error) {
 	var resp proto.HeartbeatResponse
+	rev := n.services.rev()
 	err := postJSON(ctx, jc.client(), jc.GatewayURL+"/internal/v1/nodes/"+n.cfg.ID+"/heartbeat", tok, proto.HeartbeatRequest{
 		Sandboxes:       n.Count(),
 		CPUTemplate:     n.cpuTemplate(),
@@ -273,7 +275,11 @@ func (n *Node) heartbeatWithToken(ctx context.Context, jc JoinConfig, tok string
 		Stored:          n.storedBytes(),
 		Usage:           usage,
 		States:          n.states(),
+		HostServicesRev: rev,
 	}, &resp)
+	if err == nil {
+		n.setServices(resp.HostServices, rev)
+	}
 	return resp, err
 }
 

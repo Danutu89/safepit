@@ -60,6 +60,7 @@ The body is the one of [API.md](API.md#errors-and-limits). These codes are new, 
 | `400` | `owner_required` | `X-Safepit-Owner` is missing or isn't an owner id | no |
 | `403` | `owner_suspended` | The owner is suspended; the message has the reason | no |
 | `403` | `limit_exceeded` | One sandbox would be larger than the owner's sandboxes may be | no |
+| `403` | `service_not_allowed` | There is no such [host service](#host-services), or it is not for this owner or key | no |
 | `409` | `version_conflict` | `if_version` isn't the version it has now | no |
 | `409` | `secret_in_use`, `account_in_use` | Sandboxes or key policies use it; `force=true` deletes it anyway | no |
 | `409` | `node_in_use` | The node has sandboxes; `force=true` revokes it anyway | no |
@@ -318,6 +319,32 @@ POST /v1/sandboxes
 
 **Not known until somebody tries it with real accounts:** that each vendor takes the token through the proxy; that `plan` alone is enough for Codex to offer the right models; the headers of OpenCode Go; how long each token lives. The format of the `agy` file isn't documented by its vendor, so that row may change. Tests use fake vendors, so the [roadmap](ROADMAP.md) says 🟡.
 
+## Host services
+
+A host service is a Unix socket on the servers, such as that of a database, which sandboxes may use though they have no network. Here it gets a name; `POST /v1/sandboxes` [asks for it by that name](API.md#host-services) and never says where it is.
+
+| Method | Path | |
+| --- | --- | --- |
+| `GET` | `/admin/v1/host-services` | List, by name |
+| `GET` | `/admin/v1/host-services/{service}` | One |
+| `PUT` | `/admin/v1/host-services/{service}` | All of it: `{"socket", "owners"}` → `201` new, `200` replaced |
+| `DELETE` | `/admin/v1/host-services/{service}` | `204` |
+
+```json
+PUT /admin/v1/host-services/mysql
+{"socket": "/run/mysqld/mysqld.sock", "owners": ["ws_7f3k"]}
+```
+
+- `owners` has to be there: `["*"]` is every owner, `[]` nobody. An API key with a policy gets no host service, whatever its owner may use. The admin token acting for an owner does.
+- `socket` is an absolute path of at most 100 bytes, the same on every node. Nobody checks that it is there: a sandbox on a node without it gets a connection that is closed at once, and the log of the node says why.
+- **A change holds for sandboxes that run.** Every node that can be reached has it when the answer comes, and the others within a heartbeat (10 seconds). New connections go to the new socket. Those to the old one, or of an owner who lost the service, are closed. A sandbox keeps the name of a service that was deleted, and gets it back when there is one of that name again.
+- **The node connects as the user `nobody`** (65534) when it runs as root, without groups. A socket has to let every local user connect, as those of MySQL, MariaDB and Postgres do. For one that doesn't, such as that of Redis on some systems, change its mode. This is on purpose: MariaDB, MySQL and Postgres can let a local user in without a password by who connects, so a sandbox must not look like root; and an admin token must not reach sockets that only root may use, such as Docker's.
+- So a database sees all sandboxes as the same local user. Give each owner a login of its own, with a password, and no account that is let in by `unix_socket`, `auth_socket`, `peer` or `trust` for `nobody` or for everybody.
+- A sandbox can have 128 connections open to its services. Databases often allow fewer for everybody together, such as the 151 of MySQL, so limit those of each login too (`MAX_USER_CONNECTIONS`, `CONNECTION LIMIT`): else one sandbox can keep the others out.
+- `GET /admin/v1` has `host_services` in `features`, and so does a node that can do this. One without it isn't chosen; with no other, `409 node_too_old`.
+- With the server in a container, the socket has to be in there: mount its directory.
+- On the server: `sp host-service set mysql --socket /run/mysqld/mysqld.sock --owners ws_7f3k`, `ls` and `rm`. The nodes know it with their next heartbeat.
+
 ## Nodes
 
 | Method | Path | |
@@ -331,7 +358,7 @@ POST /v1/sandboxes
 - `state` is `ready`, `offline` (no heartbeat for 30 seconds) or `revoked`. `cordoned` is apart from it and survives restarts of both sides.
 - A cordoned node gets no new sandboxes: no create, import, or wake of a sandbox from another node. What is on it goes on, wakes there, and can be resized and rebuilt. A fork that can only be made there is `409`.
 - `sandboxes` says when a node is empty. Moving running sandboxes away is not in this contract.
-- `features` is what the node can do of this contract. Now there are `suspend` (it keeps a sandbox asleep by itself, whoever asks), `usage` (it counts), `states` (it says with every heartbeat what state its sandboxes are in), `attribution` (it keeps who ran a command), `agent_accounts` (it can give a sandbox the files for them) and `run` (it can make one that [runs one command](#a-sandbox-that-runs-one-command)). A node from before has `[]`.
+- `features` is what the node can do of this contract. Now there are `suspend` (it keeps a sandbox asleep by itself, whoever asks), `usage` (it counts), `states` (it says with every heartbeat what state its sandboxes are in), `attribution` (it keeps who ran a command), `agent_accounts` (it can give a sandbox the files for them), `run` (it can make one that [runs one command](#a-sandbox-that-runs-one-command)) and `host_services` (its sandboxes can use [them](#host-services)). A node from before has `[]`.
 - New commands on the server: `sp node cordon <id>` and `sp node uncordon <id>`.
 
 ## Join tokens

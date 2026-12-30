@@ -116,6 +116,9 @@ func (n *Node) stageFrom(ctx context.Context, e *entry, m *snapshot.Manifest) (*
 	next.spec = spec
 	_, err := n.cfg.Runtime.Restore(ctx, spec, n.cfg.Snapshots, m)
 	if err == nil {
+		if !m.RootOnly {
+			n.dropServices(ctx, next)
+		}
 		err = n.introduce(ctx, e, next)
 	}
 	if err == nil && !m.RootOnly {

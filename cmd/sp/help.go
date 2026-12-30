@@ -83,6 +83,7 @@ var helpGroups = []helpGroup{
 		{"node cordon|uncordon <id>", "stop giving a node new sandboxes, or start again"},
 		{"admin create|ls|rotate|revoke", "manage the tokens of the admin API"},
 		{"owner ls|set|suspend|resume", "limits, default template and suspension of an owner"},
+		{"host-service set|ls|rm", "name the Unix sockets of this server that sandboxes may use"},
 		{"node stop-sandboxes", "stop the VMs a stopped node left running"},
 		{"snapshots prune-images", "remove unused template images from an S3 snapshot store"},
 		{"snapshots prune-templates", "remove unused template snapshots from an S3 snapshot store"},

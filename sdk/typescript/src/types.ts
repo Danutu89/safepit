@@ -256,6 +256,21 @@ export interface CreateSandboxOptions extends MutationOptions {
    * started, there is no sandbox and the error has the code `run_failed`.
    */
   run?: RunCommand;
+  /**
+   * Unix sockets of the server that the sandbox may use, by the names that
+   * whoever runs the server gave them. For another one the error has the code
+   * `service_not_allowed`.
+   */
+  services?: readonly SandboxService[];
+}
+
+/** A Unix socket of the server that a sandbox may use. */
+export interface SandboxService {
+  name: string;
+  /** Where the socket is in the sandbox, such as `/run/mysql.sock`. */
+  path: string;
+  /** Also on this port of 127.0.0.1 in the sandbox. */
+  tcpPort?: number;
 }
 
 /** The command that a sandbox is made for. */
@@ -596,6 +611,8 @@ export interface SandboxData {
   run: SandboxRun | null;
   /** Its place while its state is `queued`, or else null. */
   queue: SandboxQueue | null;
+  /** The sockets of its server that it may use. */
+  services: SandboxService[];
   metadata: Record<string, string>;
   /** Paused after this many seconds without a call; 0 = as its node does. */
   idlePauseSec: number;

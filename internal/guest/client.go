@@ -309,6 +309,15 @@ func (c *Client) PutPlaceholders(ctx context.Context, files []proto.PlaceholderF
 	return c.do(ctx, http.MethodPut, "/v1/placeholders", nil, bytes.NewReader(b), nil)
 }
 
+// PutServices tells the guest which services of the host it has (PUT /v1/services).
+func (c *Client) PutServices(ctx context.Context, req proto.GuestServicesRequest) error {
+	b, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	return c.do(ctx, http.MethodPut, "/v1/services", nil, bytes.NewReader(b), nil)
+}
+
 // PutAuth puts the session of an agent in the guest's memory, in place of the
 // one it has.
 func (c *Client) PutAuth(ctx context.Context, b proto.AuthBundle) error {

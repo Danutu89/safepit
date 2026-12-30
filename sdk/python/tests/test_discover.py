@@ -18,6 +18,7 @@ from safepit import (
     SafepitError,
     SandboxAccount,
     SandboxQueue,
+    SandboxService,
     SandboxRun,
     SandboxUsage,
 )
@@ -270,6 +271,17 @@ def test_a_sandbox_that_waits_for_a_free_place(both: Both) -> None:  # noqa: F81
     assert sandbox.queue == SandboxQueue(2, WHEN)
     assert [json.loads(r.body) for r in both.server.requests] == [{"queue_sec": 60, "run": {"shell": "job"}}]
     assert both.run(lambda client, wait: wait(client.get("sb1")), answer(SANDBOX)).queue is None
+
+
+def test_services_of_the_server(both: Both) -> None:  # noqa: F811
+    wire = [{"name": "mysql", "path": "/run/mysql.sock", "tcp_port": 3306}, {"name": "redis", "path": "/run/redis.sock"}]
+    services = [SandboxService("mysql", "/run/mysql.sock", 3306), SandboxService("redis", "/run/redis.sock")]
+    sandbox = both.run(
+        lambda client, wait: wait(client.create(services=services)), answer({**SANDBOX, "services": wire})
+    )
+    assert [json.loads(r.body) for r in both.server.requests] == [{"services": wire}]
+    assert sandbox.info.services == services
+    assert both.run(lambda client, wait: wait(client.get("sb1")), answer(SANDBOX)).info.services == []
 
 
 def test_a_sandbox_for_one_command(both: Both) -> None:  # noqa: F811

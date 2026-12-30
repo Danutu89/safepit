@@ -6,7 +6,7 @@ This document defines Safepit's trust model, principals, security boundaries, an
 
 ## Trust model
 
-Safepit runs untrusted code inside isolated, NIC-less sandboxes (Firecracker microVMs in a jailer, or gVisor containers). A node daemon (`safepitd`) manages sandboxes on each host behind a control plane (`gateway`). Sandboxed code has no network card and cannot reach host or cluster networks. Its only way out is a host-side egress proxy that enforces a domain allowlist, blocks host, link-local, cloud metadata, and private addresses, and injects credentials outside the guest.
+Safepit runs untrusted code inside isolated, NIC-less sandboxes (Firecracker microVMs in a jailer, or gVisor containers). A node daemon (`safepitd`) manages sandboxes on each host behind a control plane (`gateway`). Sandboxed code has no network card and cannot reach host or cluster networks. Its only way out is a host-side egress proxy that enforces a domain allowlist, blocks host, link-local, cloud metadata, and private addresses, and injects credentials outside the guest. The operator can also [name single Unix sockets](#network-previews-and-egress) of a host that some owners' sandboxes may use; by default there are none.
 
 Security rests on four guarantees. Sandboxed code stays inside its isolation boundary. Credentials and internal networks stay unreachable from the guest. API key owners stay isolated from one another. Authentication and revocation hold across gateway, node, preview, and HA relay paths.
 
@@ -64,6 +64,8 @@ A valid vulnerability crosses one of these seven boundaries:
 
 **Owner-chosen permissive policies.** An API key grants full shell access inside that owner's sandboxes. Several keys of one owner share its sandboxes and quota on purpose, except keys with a policy. Setting `allow_domains: ["*"]`, `block_private: false`, or `allow_http: true` on your own sandbox is allowed, while loopback, link-local, cloud metadata, and node interface addresses remain blocked on Firecracker and gVisor.
 
+**Services of the host.** Whoever runs the server can [name a Unix socket](./docs/ADMIN-API.md#host-services) that sandboxes of some owners may use. Code in such a sandbox then talks to that program directly, past the egress proxy and its log: how safe that is depends on the program. The node connects as the user `nobody` and not as root, so it can reach only what any local user can. Reaching a socket that wasn't named, a service that the sandbox wasn't given, or one that was taken away, is a vulnerability; so is a service that sees the node as root.
+
 **Exfiltration to an allowed host.** `allow_domains` controls where a sandbox connects, not what it uploads. Allowing `github.com` or `api.github.com` lets code in the sandbox push readable data to any repository its token can access. Allow only needed hosts and keep sensitive data out of untrusted sandboxes.
 
 **Cloud-NAT public IP of a node.** The egress proxy checks local network interfaces on each connection. A public IP mapped externally by cloud NAT does not appear on any local interface and must be blocked in the cloud firewall if sandboxes must not reach it.
@@ -108,6 +110,7 @@ A valid vulnerability crosses one of these seven boundaries:
 | TLS mode selection, ACME host policy, cert hot-reload | [`internal/app/tls.go`](./internal/app/tls.go) |
 | Egress allowlist, injection, HTTPS enforcement, TLS interception, IP blocking, DNS pinning, masking | [`internal/egress/proxy.go`](./internal/egress/proxy.go), [`internal/egress/inject.go`](./internal/egress/inject.go), [`internal/egress/addr.go`](./internal/egress/addr.go), [`internal/egress/ca.go`](./internal/egress/ca.go), [`internal/egress/limit.go`](./internal/egress/limit.go), [`internal/egress/mask.go`](./internal/egress/mask.go) |
 | Runtime selection (`auto` fail-closed on Linux, jailer), Firecracker, gVisor | [`internal/runtime/detect.go`](./internal/runtime/detect.go), [`internal/runtime/firecracker.go`](./internal/runtime/firecracker.go), [`internal/runtime/gvisor.go`](./internal/runtime/gvisor.go) |
+| Host services: who may use which, and the connection as `nobody` | [`internal/gateway/host_services.go`](./internal/gateway/host_services.go), [`internal/node/host_services.go`](./internal/node/host_services.go), [`internal/servicelink`](./internal/servicelink) |
 | Hibernation record encryption (`AES-256-GCM`) | [`internal/node/hibernate_store.go`](./internal/node/hibernate_store.go) |
 | Guest file root confinement and body limits | [`internal/guest/server.go`](./internal/guest/server.go) |
 | CLI `sp cp` path validation (`os.Root`) and redirect credential stripping | [`cmd/sp/cmd_cp.go`](./cmd/sp/cmd_cp.go), [`internal/client/client.go`](./internal/client/client.go) |

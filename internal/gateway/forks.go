@@ -53,6 +53,7 @@ func (s *Server) newFork(ctx context.Context, c caller, sb store.Sandbox, req pr
 		APIKeyID:      c.keyID,
 		IdlePauseSec:  idle.IdlePauseSec,
 		IdleDeleteSec: idle.IdleDeleteSec,
+		Services:      sb.Services,
 	}
 	if egress != nil {
 		if child.EgressPolicy, err = s.sealPolicy(egress); err != nil {
@@ -210,6 +211,9 @@ func (s *Server) placeForks(ctx context.Context, sb store.Sandbox, children []st
 	if nodes, err = canHoldAccounts(egress, nodes); err != nil {
 		return false, err
 	}
+	if nodes, err = canServe(sb.Services != "", nodes); err != nil {
+		return false, err
+	}
 	for i := range children[room:] {
 		dest, err := PickFork(nodes, active, func(id string) bool { return s.nodeConnected(ctx, id) }, sb.Runtime, src.CPUTemplate, src.ID, time.Now())
 		if errors.Is(err, ErrNoCapacity) {
@@ -248,6 +252,10 @@ func (s *Server) forksOnNode(ctx context.Context, sb store.Sandbox, nc *nodeConn
 // every one of the children from there, those on its own node too: they are
 // copies of the same moment.
 func (s *Server) forksThroughStore(ctx context.Context, sb store.Sandbox, conns map[string]*nodeConn, children []store.Sandbox, egress *proto.EgressPolicy, errs []error) error {
+	services, err := s.copiedServices(ctx, sb)
+	if err != nil {
+		return err
+	}
 	src := conns[sb.NodeID]
 	prefix := "sandboxes/" + children[0].ID + "/fork/"
 	defer s.cleanupForkSnapshots(src, prefix)
@@ -269,7 +277,7 @@ func (s *Server) forksThroughStore(ctx context.Context, sb store.Sandbox, conns 
 			var ns proto.NodeSandbox
 			errs[i] = conns[child.NodeID].do(ctx, http.MethodPost, "/internal/v1/sandboxes/restore", proto.NodeRestoreRequest{
 				ID: child.ID, Template: child.TemplateID, Env: snap.Env, VCPUs: snap.VCPUs, MemoryMiB: snap.MemoryMiB, DiskMiB: snap.DiskMiB,
-				Egress: forNode(egress), ManifestPrefix: snap.ManifestPrefix, KeepSnapshot: true, IdleLimits: idleLimits(child),
+				Egress: forNode(egress), ManifestPrefix: snap.ManifestPrefix, KeepSnapshot: true, IdleLimits: idleLimits(child), Services: services,
 			}, &ns)
 			if errs[i] == nil {
 				children[i].State = ns.State

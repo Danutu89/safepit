@@ -570,6 +570,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		NodeToken:           tok,
 		HeartbeatIntervalS:  int((s.heartbeatInterval + time.Second - 1) / time.Second),
 		HeartbeatIntervalMs: int(s.heartbeatInterval / time.Millisecond),
+		HostServices:        s.newServices(r.Context(), -1),
 	})
 }
 
@@ -775,7 +776,7 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 			s.writeErr(w, r, err)
 			return
 		case wrote:
-			if ans := (proto.HeartbeatResponse{NodeToken: newToken, UsageTaken: s.takeUsage(r.Context(), n.ID, hb.Usage)}); ans != (proto.HeartbeatResponse{}) {
+			if ans := (proto.HeartbeatResponse{NodeToken: newToken, UsageTaken: s.takeUsage(r.Context(), n.ID, hb.Usage), HostServices: s.servicesForNode(r.Context(), hb)}); ans != (proto.HeartbeatResponse{}) {
 				writeJSON(w, http.StatusOK, ans)
 				return
 			}

@@ -1246,6 +1246,7 @@ func toProto(sb store.Sandbox) proto.Sandbox {
 		IdleLimits:    idleLimits(sb),
 		Run:           runOf(sb),
 		Queue:         queueOf(sb),
+		Services:      servicesOf(sb),
 	}
 }
 

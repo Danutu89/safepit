@@ -50,7 +50,7 @@ func NewAdminID() string { return newID(adminIDPrefix) }
 func isAdminID(id string) bool { return strings.HasPrefix(id, adminIDPrefix) }
 
 // adminFeatures are the parts of the contract that work.
-var adminFeatures = []string{"keys", "secrets", "rollout", "nodes", "join_tokens", "on_behalf", "limits", "suspension", "defaults", "usage", "events", "agent_accounts", "run", "sizes", "snapshot_events", "queue"}
+var adminFeatures = []string{"keys", "secrets", "rollout", "nodes", "join_tokens", "on_behalf", "limits", "suspension", "defaults", "usage", "events", "agent_accounts", "run", "sizes", "snapshot_events", "queue", "host_services"}
 
 // ownerID is what a new owner may be called. An older one with another name is
 // there already, see ownerIn.
@@ -61,6 +61,7 @@ func (s *Server) adminRoutes() {
 	m.HandleFunc("GET /admin/v1", s.handleAdminInfo)
 	m.HandleFunc("GET /admin/v1/openapi.json", s.handleAdminOpenAPI())
 
+	s.hostServiceRoutes()                                           // host_services.go
 	s.ownerRoutes()                                                 // owners.go
 	s.admin.HandleFunc("GET /admin/v1/usage", s.handleAdminUsage)   // usage.go
 	s.admin.HandleFunc("GET /admin/v1/events", s.handleAdminEvents) // events.go

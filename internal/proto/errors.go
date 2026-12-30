@@ -31,6 +31,9 @@ const (
 	CodeRunFailed = "run_failed"
 	// CodeAccountAmbiguous: agent_auth names an agent with several accounts.
 	CodeAccountAmbiguous = "account_ambiguous"
+	// CodeServiceNotAllowed: there is no such host service, or it isn't for this
+	// owner or key.
+	CodeServiceNotAllowed = "service_not_allowed"
 
 	// Of the admin API, and of requests through it.
 	CodeOwnerRequired   = "owner_required"

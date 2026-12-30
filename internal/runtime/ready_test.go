@@ -140,6 +140,15 @@ func TestCreateTakesAReadyVM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Its services are in the jail that it really has.
+	if ln, _, err := f.ServiceListen("sb-one"); err != nil {
+		t.Error(err)
+	} else {
+		if _, err := os.Lstat(f.layout("sb-one").hostPath("v.sock_10003")); err != nil {
+			t.Error(err)
+		}
+		ln.Close()
+	}
 	if calls := ctl.takeCalls(); len(calls) != 1 || calls[0].Path != "/vm" {
 		t.Errorf("the create asked its VMM for %v, want only to resume", calls)
 	}
