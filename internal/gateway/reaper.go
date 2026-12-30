@@ -93,6 +93,11 @@ func (s *Server) reapExpired(now time.Time) {
 	s.pruneSent(ctx, now)
 	for _, sb := range list {
 		stuck := abandoned(sb, now)
+		if stuck {
+			if _, err := s.cfg.Store.GetQueued(ctx, sb.ID); !errors.Is(err, store.ErrNotFound) {
+				continue // queueLoop puts it back
+			}
+		}
 		if sb.State == proto.StateLost {
 			s.runLost(ctx, sb) // if who marked it so did not get to that
 		}
@@ -250,6 +255,17 @@ func (s *Server) destroyWith(ctx context.Context, sb store.Sandbox, why string, 
 func (s *Server) dropSandbox(ctx context.Context, sb store.Sandbox, why string, egress int64) error {
 	ne := newEvent(ctx, proto.EventSandboxDeleted, why)
 	var evs []store.Event
+	var left *proto.NodeEvent
+	if why != "" {
+		if yes, _ := s.starting(ctx, sb); yes { // it had just got its place
+			how := queueError
+			if why == "user" {
+				how = queueUser
+			}
+			e := newEvent(ctx, proto.EventSandboxQueueEnded, how)
+			left, evs = &e, append(evs, aboutSandbox(sb, e))
+		}
+	}
 	if why != "" {
 		evs = append(evs, aboutSandbox(sb, ne))
 	}
@@ -264,9 +280,13 @@ func (s *Server) dropSandbox(ctx context.Context, sb store.Sandbox, why string, 
 	if egress > 0 {
 		s.usageOf(ctx, sb, "egress_bytes", egress)
 	}
+	if left != nil {
+		s.ended(ctx, sb, *left)
+	}
 	if why != "" {
 		s.ended(ctx, sb, ne)
 	}
+	s.kickQueue()
 	return nil
 }
 

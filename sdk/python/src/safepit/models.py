@@ -444,14 +444,34 @@ class SandboxRun:
 
 
 @dataclass(frozen=True)
+class SandboxQueue:
+    """The place of a sandbox that waits to be started, see ``queue_sec`` of ``create``."""
+
+    #: 1 for the next one.
+    position: int
+    #: When it is deleted if it hasn't started.
+    expires_at: datetime
+
+    @classmethod
+    def from_json(cls, data: object) -> "Optional[SandboxQueue]":
+        if data is None:
+            return None
+        obj = _object(data, "queue")
+        return cls(
+            position=_int(obj, "position"), expires_at=_parse_datetime(obj.get("expires_at"), "queue expires_at")
+        )
+
+
+@dataclass(frozen=True)
 class SandboxInfo:
     id: str
     template: str
     node_id: str
     runtime: str
-    #: ``creating``, ``running``, ``paused``, ``hibernated``, ``lost`` (its node
-    #: restarted without it, or it ended by itself; every use answers 410),
-    #: ``error`` or ``destroyed``. A newer server may send others.
+    #: ``queued`` (see ``queue_sec`` of ``create``), ``creating``, ``running``,
+    #: ``paused``, ``hibernated``, ``lost`` (its node restarted without it, or it
+    #: ended by itself; every use answers 410), ``error`` or ``destroyed``. A
+    #: newer server may send others.
     state: str
     created_at: datetime
     updated_at: datetime
@@ -493,6 +513,8 @@ class SandboxInfo:
     agent_accounts: List[SandboxAccount] = field(default_factory=list)
     #: The command that it was made to run, or None.
     run: Optional[SandboxRun] = None
+    #: Its place while its state is ``queued``, or else None.
+    queue: Optional[SandboxQueue] = None
 
     @classmethod
     def from_json(cls, data: object) -> "SandboxInfo":
@@ -526,6 +548,7 @@ class SandboxInfo:
             name=_str(obj, "name"),
             agent_accounts=SandboxAccount.list_from_json(obj.get("agent_accounts")),
             run=SandboxRun.from_json(obj.get("run")),
+            queue=SandboxQueue.from_json(obj.get("queue")),
         )
 
 

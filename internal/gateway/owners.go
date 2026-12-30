@@ -25,6 +25,8 @@ const (
 	maxSuspendReason = 500
 	// maxPending is how many sandboxes a suspension names.
 	maxPending = 100
+	// limitConcurrent is the limit of a key among those of its owner.
+	limitConcurrent = "max_concurrent"
 )
 
 // limits are those of the owner c acts for.
@@ -47,14 +49,14 @@ func ownerErr(err error) error {
 	case errors.As(err, &qe):
 		name := store.LimitSandboxes
 		if qe.Key {
-			name = "max_concurrent"
+			name = limitConcurrent
 		}
 		out := quotaError(qe.Error())
 		out.limit = &proto.ErrorLimit{Name: name, Max: int64(qe.Max), Used: int64(qe.Used)}
 		return out
 	case errors.As(err, &le):
 		out := &apiError{code: http.StatusForbidden, kind: proto.CodeLimitExceeded, msg: le.Error()}
-		if le.Name == store.LimitStorage {
+		if le.Name == store.LimitStorage || le.Name == store.LimitQueued {
 			out = quotaError(le.Error())
 		}
 		out.limit = &proto.ErrorLimit{Name: le.Name, Max: le.Max, Asked: le.Asked, Used: le.Used}
@@ -204,7 +206,7 @@ func protoDefault(o store.Owner) *proto.OwnerDefault {
 
 func (s *Server) inUse(ctx context.Context, owner string) (*proto.OwnerInUse, error) {
 	u, err := s.cfg.Store.UseOfOwner(ctx, owner)
-	return &proto.OwnerInUse{Sandboxes: u.Sandboxes, SnapshotBytes: u.SnapshotBytes, AsleepBytes: u.AsleepBytes}, err
+	return &proto.OwnerInUse{Sandboxes: u.Sandboxes, Queued: u.Queued, SnapshotBytes: u.SnapshotBytes, AsleepBytes: u.AsleepBytes}, err
 }
 
 func (s *Server) protoOwner(ctx context.Context, o store.Owner) (proto.Owner, error) {

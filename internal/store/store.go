@@ -169,11 +169,14 @@ type Sandbox struct {
 	// Run is the JSON of how the command that it was made for goes, "" without
 	// one. SetSandboxRun changes it. EndReason is EndExited while ExpiresAt is
 	// there because the command has ended.
-	Run       string     `json:"run,omitempty"`
-	EndReason string     `json:"end_reason,omitempty"`
-	CreatedAt time.Time  `json:"created_at"`
-	UpdatedAt time.Time  `json:"updated_at"`
-	DeletedAt *time.Time `json:"deleted_at,omitempty"`
+	Run       string `json:"run,omitempty"`
+	EndReason string `json:"end_reason,omitempty"`
+	// Queue is the place of one that waits to be started; it is not a sandbox of
+	// the store yet (QueuedSandbox).
+	Queue     *QueuePlace `json:"-"`
+	CreatedAt time.Time   `json:"created_at"`
+	UpdatedAt time.Time   `json:"updated_at"`
+	DeletedAt *time.Time  `json:"deleted_at,omitempty"`
 }
 
 // SandboxPage asks for a part of an owner's sandboxes.
@@ -335,6 +338,7 @@ type Store interface {
 	OwnerStore
 	UsageStore
 	EventStore
+	QueueStore
 
 	Close() error
 }

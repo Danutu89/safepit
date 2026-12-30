@@ -145,6 +145,9 @@ func (e *LimitError) Error() string {
 	case LimitDisk:
 		return fmt.Sprintf("a disk of %d MiB is more than the %d that a sandbox of this owner may have", e.Asked, e.Max)
 	}
+	if e.Name == LimitQueued {
+		return fmt.Sprintf("%d sandboxes of this owner wait for a free place already, which is the most there can be", e.Used)
+	}
 	if e.Asked > 0 {
 		return fmt.Sprintf("this takes %d MiB, and with the %d MiB of other snapshots and hibernated sandboxes that is more than the %d that this owner may have", e.Asked, e.Used, e.Max)
 	}
@@ -187,6 +190,7 @@ type Size struct {
 // OwnerUse is what an owner has.
 type OwnerUse struct {
 	Sandboxes     int // without lost ones
+	Queued        int // waiting for a place
 	SnapshotBytes int64
 	AsleepBytes   int64 // hibernated sandboxes, as their nodes last said
 }
@@ -409,6 +413,12 @@ func (m *Memory) ResumeOwner(ctx context.Context, id string, at time.Time) (Owne
 				m.data.Sandboxes[sid] = s
 			}
 		}
+		for wid, w := range m.data.Queue {
+			if w.Sandbox.OwnerID == id {
+				w.ExpiresAt = w.ExpiresAt.Add(took)
+				m.data.Queue[wid] = w
+			}
+		}
 		o.Suspension = nil
 		return nil
 	})
@@ -421,6 +431,11 @@ func (m *Memory) UseOfOwner(ctx context.Context, id string) (OwnerUse, error) {
 }
 
 func (m *Memory) useOfOwner(id string) (u OwnerUse) {
+	for _, w := range m.data.Queue {
+		if w.Sandbox.OwnerID == id && !w.Placed {
+			u.Queued++
+		}
+	}
 	for _, s := range m.data.Sandboxes {
 		if s.OwnerID != id || s.DeletedAt != nil {
 			continue
@@ -757,6 +772,10 @@ func (s *SQL) ResumeOwner(ctx context.Context, id string, at time.Time) (Owner, 
 			later, arg = "expires_at + ? * INTERVAL '1 microsecond'", took.Microseconds()
 		}
 		_, err := tx.ExecContext(ctx, s.rebind("UPDATE sandboxes SET expires_at = "+later+" WHERE owner_id = ? AND deleted_at IS NULL AND expires_at IS NOT NULL AND state <> 'error'"), arg, id)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, s.rebind("UPDATE sandbox_queue SET expires_at = "+later+" WHERE owner_id = ?"), arg, id)
 		return err
 	})
 	if errors.Is(err, errUnchanged) {
@@ -768,8 +787,8 @@ func (s *SQL) ResumeOwner(ctx context.Context, id string, at time.Time) (Owner, 
 const ownerStorage = "COALESCE((SELECT SUM(size_bytes) FROM snapshots WHERE owner_id = ?), 0), COALESCE((SELECT SUM(stored_bytes) FROM sandboxes WHERE owner_id = ? AND deleted_at IS NULL), 0)"
 
 func (s *SQL) UseOfOwner(ctx context.Context, id string) (u OwnerUse, err error) {
-	err = s.queryRow(ctx, "SELECT (SELECT COUNT(*) FROM sandboxes WHERE owner_id = ? AND deleted_at IS NULL AND state <> 'lost'), "+ownerStorage, id, id, id).
-		Scan(&u.Sandboxes, &u.SnapshotBytes, &u.AsleepBytes)
+	err = s.queryRow(ctx, "SELECT (SELECT COUNT(*) FROM sandboxes WHERE owner_id = ? AND deleted_at IS NULL AND state <> 'lost'), (SELECT COUNT(*) FROM sandbox_queue WHERE owner_id = ? AND placed = ?), "+ownerStorage, id, id, s.boolArg(false), id, id).
+		Scan(&u.Sandboxes, &u.Queued, &u.SnapshotBytes, &u.AsleepBytes)
 	return u, err
 }
 

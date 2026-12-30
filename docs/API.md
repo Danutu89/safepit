@@ -36,7 +36,7 @@ With the header `X-Safepit-Errors: structured` the same fields come inside `erro
 
 - `code` follows from the status (`invalid_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `sandbox_lost`, `too_large`, `unprocessable`, `rate_limited`, `internal`, `not_supported`, `unreachable`, `unavailable`, `timeout`), except for `owner_suspended` and `limit_exceeded` (`403`), `sandbox_paused`, `idempotency_key_reused`, `idempotency_in_progress`, `default_missing`, `snapshot_is_default`, `node_too_old` and `account_ambiguous` (`409`), `run_failed` (`422`) and `quota_exceeded` (`429`). There may be more of them later.
 - `retryable` means that the same request may work later and that sending it again can't do anything twice. After a `502`, an `exec` may have run, so it is `false` there.
-- `limit` is there with `quota_exceeded` and `limit_exceeded`: `{"name", "max", "asked"?, "used"?}`, such as `{"name": "max_vcpus_per_sandbox", "max": 2, "asked": 4}`. The names are those of the [limits of an owner](ADMIN-API.md#owners-and-limits), and `max_concurrent` for that of the API key.
+- `limit` is there with `quota_exceeded` and `limit_exceeded`: `{"name", "max", "asked"?, "used"?}`, such as `{"name": "max_vcpus_per_sandbox", "max": 2, "asked": 4}`. The names are those of the [limits of an owner](ADMIN-API.md#owners-and-limits), `max_concurrent` for that of the API key, and `max_queued` for those that [wait](ADMIN-API.md#waiting-for-a-free-place).
 - `owner_suspended` means that whoever runs the server suspended the owner of the key. The message says why, and only `GET /v1/me` works until that ends.
 - `retry_after_sec` is there when the server knows how long to wait; the `Retry-After` header says the same.
 - Previews answer only `{"error": "message"}`, or whatever the app behind them does. An answer that isn't JSON, such as `404 page not found` for an unknown path outside `/v1`, has no code.
@@ -226,6 +226,7 @@ Create request body (`proto.CreateSandboxRequest`). Every field is optional:
 | `metadata` | String key-value labels. A NUL byte in any key or value returns `400`. |
 | `preview_auth` | `"public"` (default) or `"token"`; other values return `400`. `desktop` defaults to `"token"` and rejects `"public"`. |
 | `egress` | Defaults to the API key's policy, then the server default (`--egress-allow`). With no default, **all outbound traffic is denied**. |
+| `queue_sec` | With as many sandboxes as allowed: wait up to this long, 60 to 86400, for a free place instead of `429`. The sandbox is then `queued` and starts by itself. See [waiting for a free place](ADMIN-API.md#waiting-for-a-free-place). |
 | `run` | A command that starts with the sandbox, for work that nobody waits for: `{"cmd" or "shell", "cwd", "user", "env", "stdin", "timeout_ms", "on_exit": {"delete_after_sec": 60}}`. See [a sandbox that runs one command](ADMIN-API.md#a-sandbox-that-runs-one-command). |
 | `agent_auth` | Coding agents that start signed in, such as `["claude=work", "codex"]`: with an [agent account](#agent-accounts), or else an [agent login](#agent-logins). |
 
@@ -233,7 +234,7 @@ Disk quota notes: `disk_mib` is a limit (`Spec.DiskMiB`), not a reservation, so 
 
 <a id="pages"></a>Pages:
 
-- `GET /v1/sandboxes` returns every sandbox, the oldest first. With thousands of them, ask for pages: `GET /v1/sandboxes?limit=100`, with `limit` from 1 to 1000.
+- `GET /v1/sandboxes` returns every sandbox, the oldest first, and then those that [wait for a place](ADMIN-API.md#waiting-for-a-free-place). With thousands of them, ask for pages: `GET /v1/sandboxes?limit=100`, with `limit` from 1 to 1000.
 - The body is the same JSON array. While there are more, the answer has the header `X-Safepit-Next-Cursor`; send its value as `cursor` with the next request: `GET /v1/sandboxes?limit=100&cursor=<value>`. The last page has no such header.
 - A sandbox created meanwhile comes at the end; one deleted meanwhile is left out. No other one is repeated or skipped.
 - `cursor` without `limit` gives pages of 100. A wrong `limit` or `cursor` returns `400`.
@@ -329,7 +330,9 @@ Optional fields on `proto.Sandbox`:
 
 Sandbox IDs are `sb` followed by 16 characters from `[a-z2-7]` (DNS-safe, no hyphens).
 
-States are `creating`, `running`, `paused`, `hibernated`, `lost`, `error`, and `destroyed`. Clients should accept unknown state strings so new states do not break them.
+States are `queued`, `creating`, `running`, `paused`, `hibernated`, `lost`, `error`, and `destroyed`. Clients should accept unknown state strings so new states do not break them.
+
+A `queued` sandbox [waits for a free place](ADMIN-API.md#waiting-for-a-free-place), and `queue` has its `position` and the time when it gives up, `expires_at`. You can get, list and delete it; every other call returns `409` with `"code": "sandbox_queued"`. Only a create with `queue_sec` can make one.
 
 A list (`GET /v1/sandboxes`, `sp ls`) shows the state that the gateway saw last. A sandbox that its node paused or hibernated since may still be `running` or `paused` there; `GET /v1/sandboxes/{id}` asks the node.
 
@@ -524,13 +527,15 @@ A webhook is a URL of yours that Safepit calls when something happens to your sa
 
 | Event | When | `reason` |
 | --- | --- | --- |
+| `sandbox.queued` | A create has to [wait for a free place](ADMIN-API.md#waiting-for-a-free-place) | |
+| `sandbox.queue_ended` | It doesn't wait any more. After `started` come `sandbox.created` and `sandbox.started`, else `sandbox.deleted` | `started`, `timeout`, `user` or `error` |
 | `sandbox.created` | A create or a fork is done | `create` or `fork` |
 | `sandbox.started` | It runs: just made, resumed, or woken by a call | `create`, `fork`, or empty |
 | `sandbox.paused` | It is paused, with its memory | `idle`, `user`, `exited` after its command, or `suspended` with its owner |
 | `sandbox.stopped` | A paused sandbox was hibernated: it is on disk and uses no memory | `idle`, `user` or `exited`, as when it was paused |
 | `sandbox.exited` | The [command that it was made for](ADMIN-API.md#a-sandbox-that-runs-one-command) has ended. `data.run` says how | |
 | `sandbox.error` | It could not be started, or its wake broke it | In words |
-| `sandbox.deleted` | It is gone for good | `user`, `timeout`, `idle`, `exited`, `lost` or `error` |
+| `sandbox.deleted` | It is gone for good | `user`, `timeout`, `idle`, `exited`, `lost`, `error` or `queue_timeout` |
 | `sandbox.lost` | Its node no longer has it | In words, when the node knows |
 | `snapshot.created` | A save or an import has begun | |
 | `snapshot.ready` | It is done and can be used | |
@@ -838,7 +843,7 @@ Older clients (`2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`) use the s
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `create_sandbox` | Optional `template`, `name`, `timeout_sec`, `metadata` | Sandbox JSON |
+| `create_sandbox` | Optional `template`, `name`, `timeout_sec`, `metadata`, `queue_sec` | Sandbox JSON. With `queue_sec` and no free place it is `queued`, and `note` says what that means |
 | `list_sandboxes` | None | `{"sandboxes": [...]}` visible to the key |
 | `fork_sandbox` | `sandbox_id` (required), optional `metadata` | Copied sandbox JSON |
 | `stop_sandbox` | `sandbox_id` (required) | `sandbox … deleted` (permanent) |

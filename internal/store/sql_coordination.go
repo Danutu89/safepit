@@ -140,42 +140,47 @@ func (s *SQL) CreateSandboxesWithQuota(ctx context.Context, sbs []Sandbox, q Quo
 		return nil
 	}
 	return s.withTx(ctx, func(tx *sql.Tx) error {
-		owner := sbs[0].OwnerID
-		if err := s.txLock(ctx, tx, ownerLock(owner)); err != nil {
+		if err := s.txLock(ctx, tx, ownerLock(sbs[0].OwnerID)); err != nil {
 			return err
 		}
-		var owned, keyed int
-		var row ownerRow
-		if err := tx.QueryRowContext(ctx, s.rebind(countQuery), sbs[0].APIKeyID, owner, owner).Scan(append([]any{&owned, &keyed}, row.dest()...)...); err != nil {
-			return err
-		}
-		o, err := row.owner(owner)
-		if err != nil {
-			return err
-		}
-		if err := q.checkNew(o, owned, keyed, sbs); err != nil {
-			return err
-		}
-		if o != nil {
-			if err := s.checkStorageTx(ctx, tx, owner, o.Limits, OwnerLimits.checkStorage); err != nil {
-				return err
-			}
-		}
-		for _, sb := range sbs {
-			var one int
-			err := tx.QueryRowContext(ctx, s.rebind("SELECT 1 FROM sandboxes WHERE id = ? LIMIT 1"), sb.ID).Scan(&one)
-			if err == nil {
-				return ErrConflict
-			}
-			if !errors.Is(err, sql.ErrNoRows) {
-				return err
-			}
-			if err := s.insertSandboxRow(ctx, tx, sb); err != nil {
-				return err
-			}
-		}
-		return nil
+		return s.addSandboxes(ctx, tx, sbs, q)
 	})
+}
+
+// addSandboxes is CreateSandboxesWithQuota under the lock of the owner.
+func (s *SQL) addSandboxes(ctx context.Context, tx *sql.Tx, sbs []Sandbox, q Quota) error {
+	owner := sbs[0].OwnerID
+	var owned, keyed int
+	var row ownerRow
+	if err := tx.QueryRowContext(ctx, s.rebind(countQuery), sbs[0].APIKeyID, owner, owner).Scan(append([]any{&owned, &keyed}, row.dest()...)...); err != nil {
+		return err
+	}
+	o, err := row.owner(owner)
+	if err != nil {
+		return err
+	}
+	if err := q.checkNew(o, owned, keyed, sbs); err != nil {
+		return err
+	}
+	if o != nil {
+		if err := s.checkStorageTx(ctx, tx, owner, o.Limits, OwnerLimits.checkStorage); err != nil {
+			return err
+		}
+	}
+	for _, sb := range sbs {
+		var one int
+		err := tx.QueryRowContext(ctx, s.rebind("SELECT 1 FROM sandboxes WHERE id = ? LIMIT 1"), sb.ID).Scan(&one)
+		if err == nil {
+			return ErrConflict
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err := s.insertSandboxRow(ctx, tx, sb); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ---- rate limit ----

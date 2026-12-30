@@ -50,6 +50,7 @@ import type {
   RebuildInfo,
   RequestOptions,
   RunCommand,
+  SandboxQueue,
   SandboxRun,
   ResizeOptions,
   UpdateSandboxOptions,
@@ -182,6 +183,7 @@ function parseSandboxData(value: unknown): SandboxData {
     agentAuth: strings(obj["agent_auth"]),
     agentAccounts: accountsOf(obj["agent_accounts"]),
     run: parseRun(obj["run"]),
+    queue: parseQueue(obj["queue"]),
     metadata: stringMap(obj["metadata"]),
     idlePauseSec: num(obj, "idle_pause_sec"),
     idleDeleteSec: num(obj, "idle_delete_sec"),
@@ -194,6 +196,14 @@ function parseSandboxData(value: unknown): SandboxData {
     fromSnapshot: str(obj, "snapshot"),
     name: str(obj, "name"),
   };
+}
+
+function parseQueue(value: unknown): SandboxQueue | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  const obj = asRecord(value, "queue");
+  return { position: num(obj, "position"), expiresAt: parseDate(obj["expires_at"], "queue expires_at") };
 }
 
 export function parseRun(value: unknown): SandboxRun | null {
@@ -1206,6 +1216,7 @@ export class Client {
     }
     if (options.env !== undefined) body["env"] = options.env;
     if (options.timeoutSec !== undefined) body["timeout_sec"] = options.timeoutSec;
+    if (options.queueSec !== undefined) body["queue_sec"] = options.queueSec;
     if (options.name !== undefined) body["name"] = options.name;
     if (options.vcpus !== undefined) body["vcpus"] = options.vcpus;
     if (options.memoryMiB !== undefined) body["memory_mib"] = options.memoryMiB;
@@ -1222,7 +1233,7 @@ export class Client {
       mutation(options),
     );
     const sandbox = new Sandbox(this.transport, parseSandboxData(data));
-    if (options.run !== undefined && sandbox.run === null) {
+    if (options.run !== undefined && sandbox.run === null && sandbox.queue === null) {
       await sandbox.kill(); // the server is from before `run` and left it out
       throw new SafepitError("this server is too old for run");
     }
@@ -1669,6 +1680,11 @@ export class Sandbox {
   /** The command that it was made to run, as of when this was read; null without one. */
   get run(): SandboxRun | null {
     return this.data.run;
+  }
+
+  /** Its place while its state is `queued`, as of when this was read; or else null. */
+  get queue(): SandboxQueue | null {
+    return this.data.queue;
   }
 
   get metadata(): Record<string, string> {

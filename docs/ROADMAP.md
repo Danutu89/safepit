@@ -163,6 +163,7 @@ MCP tools on `/mcp/{id}` are `exec`, `job`, `read_file`, `write_file`, `edit_fil
 | 🟡 | [`sp login` with a browser](ADMIN-API.md#login-with-a-browser), at a service named by `--login-url` | Go tests against a fake service and a `local` server. No real service has it yet, and that a browser really opens was not tested |
 | 🟡 | [A sandbox that runs one command](ADMIN-API.md#a-sandbox-that-runs-one-command) and is deleted after it, with how it ended in `GET` and in an event | Go tests with a `local` node: crashes and restarts of the node, two replicas, late and repeated reports; the stores also on Postgres. Not yet on Firecracker or gVisor, nor with a node of an older version |
 | 🟡 | A size for [imported images](ADMIN-API.md#the-size-of-an-imported-image) and for the [default of an owner](ADMIN-API.md#default-template) | Go tests with a `local` node and a fake one, `mkfs.ext4` in CI; the stores also on Postgres. No import on Firecracker or gVisor with a size yet |
+| 🟡 | [Waiting for a free place](ADMIN-API.md#waiting-for-a-free-place) with `queue_sec`, in place of `429` | Go tests with a `local` node and fake ones: order, two replicas with other creates in between, a gateway that goes away in the middle, nodes that fail; the stores also on Postgres. Not yet on Firecracker or gVisor |
 | ⬜ | Managed cloud private beta | Not started |
 
 ## Known limits

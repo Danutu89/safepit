@@ -279,6 +279,15 @@ func (s *SQL) importState(ctx context.Context, d memData) error {
 			return err
 		}
 	}
+	for _, w := range d.Queue {
+		args, err := s.queuedArgs(w)
+		if err != nil {
+			return err
+		}
+		if err := exec(insertQueued, args...); err != nil {
+			return err
+		}
+	}
 	for _, e := range d.Usage {
 		if e.At.IsZero() {
 			e.At = time.Now().UTC()
