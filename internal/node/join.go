@@ -13,12 +13,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/Danutu89/safepit/internal/proto"
+	"github.com/Danutu89/safepit/internal/tcpalive"
 	"github.com/Danutu89/safepit/internal/version"
 )
 
@@ -321,8 +323,13 @@ func (n *Node) heartbeatLoop(ctx context.Context, jc JoinConfig, every time.Dura
 // the gateway takes one (it writes one byte), the node starts a
 // replacement and serves HTTP on the taken connection. Failed dials and
 // parked connections dropped right away retry with a bounded backoff.
+//
+// A parked tunnel that the gateway no longer answers on becomes a spare: another
+// one is opened in its place, but it stays, because a request may be on its way
+// in it if this is only an outage.
 func (n *Node) tunnelPool(ctx context.Context, jc JoinConfig, idle int) {
 	slots := make(chan struct{}, idle)
+	spares := make(chan struct{}, maxSpareTunnels)
 	handler := n.Handler()
 	var failures atomic.Int32
 	for {
@@ -353,7 +360,22 @@ func (n *Node) tunnelPool(ctx context.Context, jc JoinConfig, idle int) {
 			stop := context.AfterFunc(ctx, func() { conn.Close() })
 			defer stop()
 			var b [1]byte
-			if _, err := io.ReadFull(conn, b[:]); err != nil {
+			spare := false
+			err = awaitClaim(conn, b[:], func() {
+				if spare {
+					return
+				}
+				select {
+				case spares <- struct{}{}:
+					spare = true
+					release()
+				default:
+				}
+			})
+			if spare {
+				<-spares
+			}
+			if err != nil {
 				conn.Close()
 				if ctx.Err() == nil && time.Since(dialAt) < time.Second {
 					sleepCtx(ctx, backoffFor(failures.Add(1)))
@@ -363,6 +385,38 @@ func (n *Node) tunnelPool(ctx context.Context, jc JoinConfig, idle int) {
 			release() // taken: let the pool open a replacement
 			serveConn(conn, handler)
 		}()
+	}
+}
+
+// maxSpareTunnels bounds the parked tunnels kept beside those that were opened
+// in their place: every outage that ends leaves a few, until they are taken. A
+// gateway parks at most 64 tunnels of a node.
+const maxSpareTunnels = 28
+
+// claimPoll is how often a parked tunnel is looked at.
+const claimPoll = time.Second
+
+// awaitClaim reads the byte with which the gateway takes a parked tunnel. It
+// calls silent, maybe more than once, while the gateway doesn't answer on it.
+func awaitClaim(conn net.Conn, b []byte, silent func()) error {
+	if !tcpalive.Watch(conn) {
+		_, err := io.ReadFull(conn, b)
+		return err
+	}
+	for {
+		if err := conn.SetReadDeadline(time.Now().Add(claimPoll)); err != nil {
+			return err
+		}
+		_, err := io.ReadFull(conn, b)
+		if err == nil {
+			return conn.SetReadDeadline(time.Time{})
+		}
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			return err
+		}
+		if tcpalive.Silent(conn) {
+			silent()
+		}
 	}
 }
 
@@ -471,6 +525,9 @@ type readConn struct {
 }
 
 func (c *readConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+// NetConn is for tcpalive.
+func (c *readConn) NetConn() net.Conn { return c.Conn }
 
 type statusErr struct {
 	code int
