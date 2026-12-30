@@ -4,12 +4,14 @@
 package ext4
 
 import (
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"path"
+	"slices"
 	"strings"
 	"time"
 )
@@ -524,7 +526,7 @@ func (f *FS) ReadDir(name string, limit int) ([]Info, error) {
 		return nil, &fs.PathError{Op: "readdir", Path: name, Err: ErrNotDir}
 	}
 	base := path.Clean("/" + name)
-	out := []Info{}
+	var l []dirent
 	err = f.readDir(dir, func(d dirent) error {
 		if d.name == "." || d.name == ".." {
 			return nil
@@ -532,16 +534,40 @@ func (f *FS) ReadDir(name string, limit int) ([]Info, error) {
 		if strings.ContainsAny(d.name, "/\x00") || d.name == "" {
 			return fmt.Errorf("ext4: inode %d has a broken directory", dir.num)
 		}
-		if len(out) == limit {
+		if len(l) == limit {
 			return ErrTooMany
 		}
-		i, err := f.inode(d.inode)
-		if err != nil {
-			return err
-		}
-		out = append(out, i.info(path.Join(base, d.name)))
+		l = append(l, d)
 		return nil
 	})
+	// A hash index leaves the names in no order of their inodes. Those are read
+	// in theirs: each block of a table once, however far the disk is.
+	out := make([]Info, len(l))
+	read := func(at int) error {
+		i, err := f.inode(l[at].inode)
+		if err == nil {
+			out[at] = i.info(path.Join(base, l[at].name))
+		}
+		return err
+	}
+	order := make([]int, len(l))
+	for at := range order {
+		order[at] = at
+	}
+	slices.SortFunc(order, func(a, b int) int { return cmp.Compare(l[a].inode, l[b].inode) })
+	for _, at := range order {
+		if bad := read(at); bad != nil {
+			// The error is that of the first bad name in the directory.
+			for n := range at {
+				if out[n].Path == "" {
+					if err := read(n); err != nil {
+						return out[:n], err
+					}
+				}
+			}
+			return out[:at], bad
+		}
+	}
 	return out, err
 }
 
