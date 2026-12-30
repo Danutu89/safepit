@@ -268,45 +268,6 @@ func (nc *nodeConn) take(ctx context.Context) (net.Conn, error) {
 	}
 }
 
-// missing is how many tunnels the node should open for the one that is being
-// taken: its replacement, and one for every other request that waits and finds
-// none parked. Older nodes open one, whatever it says.
-func (nc *nodeConn) missing() byte {
-	return byte(min(max(int(nc.waiting.Load())-len(nc.pool), 1), math.MaxUint8))
-}
-
-// A burst can leave more tunnels parked than a node keeps idle: its requests
-// gave up, or the tunnels came to another replica than the one that asked.
-const (
-	parkedKeep    = 8
-	parkedKeepFor = 30 * time.Second
-)
-
-// trim closes what a burst left parked, the oldest first. Only the gateway can:
-// the node can't know which of them is just being taken.
-func (nc *nodeConn) trim(now time.Time) {
-	nc.parkMu.Lock()
-	defer nc.parkMu.Unlock()
-	if len(nc.pool) <= parkedKeep {
-		nc.crowded = time.Time{}
-		return
-	}
-	if nc.crowded.IsZero() {
-		nc.crowded = now
-	}
-	if now.Sub(nc.crowded) < parkedKeepFor {
-		return
-	}
-	for len(nc.pool) > parkedKeep {
-		select {
-		case c := <-nc.pool:
-			c.Close()
-		default:
-			return
-		}
-	}
-}
-
 // park adds a tunnel connection to the pool. It reports false when the pool
 // is full or the nodeConn was closed meanwhile (the node registered again):
 // nobody would take the connection, so the caller drops it and the node dials
@@ -350,6 +311,45 @@ func (nc *nodeConn) close() {
 			default:
 				return
 			}
+		}
+	}
+}
+
+// missing is how many tunnels the node should open for the one that is being
+// taken: its replacement, and one for every other request that waits and finds
+// none parked. Older nodes open one, whatever it says.
+func (nc *nodeConn) missing() byte {
+	return byte(min(max(int(nc.waiting.Load())-len(nc.pool), 1), math.MaxUint8))
+}
+
+// A burst can leave more tunnels parked than a node keeps idle: its requests
+// gave up, or the tunnels came to another replica than the one that asked.
+const (
+	parkedKeep    = 8
+	parkedKeepFor = 30 * time.Second
+)
+
+// trim closes what a burst left parked, the oldest first. Only the gateway can:
+// the node can't know which of them is just being taken.
+func (nc *nodeConn) trim(now time.Time) {
+	nc.parkMu.Lock()
+	defer nc.parkMu.Unlock()
+	if len(nc.pool) <= parkedKeep {
+		nc.crowded = time.Time{}
+		return
+	}
+	if nc.crowded.IsZero() {
+		nc.crowded = now
+	}
+	if now.Sub(nc.crowded) < parkedKeepFor {
+		return
+	}
+	for len(nc.pool) > parkedKeep {
+		select {
+		case c := <-nc.pool:
+			c.Close()
+		default:
+			return
 		}
 	}
 }
