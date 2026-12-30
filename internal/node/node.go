@@ -1229,9 +1229,18 @@ func (n *Node) deletePrefix(ctx context.Context, store snapshot.SnapshotStore, p
 	if err != nil {
 		return err
 	}
+	remove := func(key string) error { return store.Delete(ctx, key) }
+	if b, ok := store.(snapshot.BulkDeleter); ok {
+		keys := make([]string, len(infos))
+		for i, in := range infos {
+			keys[i] = in.Key
+		}
+		failed := b.DeleteAll(ctx, keys)
+		remove = func(key string) error { return failed[key] }
+	}
 	var firstErr error
 	for _, in := range infos {
-		if err := store.Delete(ctx, in.Key); err != nil {
+		if err := remove(in.Key); err != nil {
 			n.log.Warn("snapshot cleanup: delete failed", "key", in.Key, "err", err)
 			if firstErr == nil {
 				firstErr = err

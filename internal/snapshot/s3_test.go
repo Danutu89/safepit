@@ -110,6 +110,10 @@ type fakeS3 struct {
 	discard bool
 	// hook runs before each request is served.
 	hook func(method, key string)
+	// bulk, when set, answers a DeleteObjects in place of the bucket.
+	// keep has the keys that no request deletes.
+	bulk func(w http.ResponseWriter, r *http.Request, keys []string)
+	keep map[string]bool
 }
 
 func fakeETag(data []byte) string { return fmt.Sprintf(`"%x"`, sha256.Sum256(data)) }
@@ -204,6 +208,8 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 		fmt.Fprintf(w, `<InitiateMultipartUploadResult><Bucket>%s</Bucket><Key>%s</Key><UploadId>%s</UploadId></InitiateMultipartUploadResult>`,
 			f.bucket, key, id)
+	case r.Method == http.MethodPost && q.Has("delete"):
+		f.deleteObjects(w, r)
 	case r.Method == http.MethodPut && q.Get("uploadId") != "":
 		f.uploadPart(w, r, q.Get("uploadId"))
 	case r.Method == http.MethodPost && q.Get("uploadId") != "":
@@ -288,12 +294,67 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Write(obj.data)
 	case r.Method == http.MethodDelete:
 		f.mu.Lock()
-		delete(f.objects, key)
+		kept := f.keep[key]
+		if !kept {
+			delete(f.objects, key)
+		}
 		f.mu.Unlock()
+		if kept {
+			w.WriteHeader(http.StatusForbidden)
+			io.WriteString(w, `<Error><Code>AccessDenied</Code><Message>kept</Message></Error>`)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		w.WriteHeader(http.StatusBadRequest)
 	}
+}
+
+func (f *fakeS3) deleteObjects(w http.ResponseWriter, r *http.Request) {
+	b, _ := io.ReadAll(r.Body)
+	var req struct {
+		XMLName xml.Name `xml:"http://s3.amazonaws.com/doc/2006-03-01/ Delete"`
+		Objects []struct {
+			Key string `xml:"Key"`
+		} `xml:"Object"`
+	}
+	sum := md5.Sum(b)
+	if err := xml.Unmarshal(b, &req); err != nil || len(req.Objects) == 0 || len(req.Objects) > 1000 ||
+		r.Header.Get("Content-Md5") != base64.StdEncoding.EncodeToString(sum[:]) {
+		w.WriteHeader(http.StatusBadRequest)
+		io.WriteString(w, `<Error><Code>MalformedXML</Code><Message>bad delete</Message></Error>`)
+		return
+	}
+	keys := make([]string, len(req.Objects))
+	for i, o := range req.Objects {
+		keys[i] = o.Key
+	}
+	f.mu.Lock()
+	bulk := f.bulk
+	f.mu.Unlock()
+	if bulk != nil {
+		bulk(w, r, keys)
+		return
+	}
+	f.answerDelete(w, keys)
+}
+
+// answerDelete deletes the keys, but for those of keep, as S3 does.
+func (f *fakeS3) answerDelete(w io.Writer, keys []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">`)
+	for _, k := range keys {
+		var esc strings.Builder
+		xml.EscapeText(&esc, []byte(k))
+		if f.keep[k] {
+			fmt.Fprintf(w, `<Error><Key>%s</Key><Code>AccessDenied</Code><Message>kept</Message></Error>`, esc.String())
+			continue
+		}
+		delete(f.objects, k)
+		fmt.Fprintf(w, `<Deleted><Key>%s</Key></Deleted>`, esc.String())
+	}
+	io.WriteString(w, `</DeleteResult>`)
 }
 
 func (f *fakeS3) uploadPart(w http.ResponseWriter, r *http.Request, id string) {
