@@ -252,11 +252,11 @@ func (nc *nodeConn) take(ctx context.Context) (net.Conn, error) {
 		case <-nc.done:
 			return nil, fmt.Errorf("%w %s: connection closed", errNoTunnel, nc.id)
 		case c := <-nc.pool:
+			c = nc.answering(c)
 			if nc.isClosed() { // both were ready
 				c.Close()
 				continue
 			}
-			c = nc.answering(c)
 			if _, err := c.Write([]byte{1}); err != nil {
 				c.Close()
 				continue
