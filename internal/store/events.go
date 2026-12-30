@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -260,8 +261,13 @@ func (s *SQL) addEvents(ctx context.Context, tx *sql.Tx, evs ...Event) error {
 	if err := s.writeEvents(ctx, tx, evs); err != nil {
 		return err
 	}
-	for id, ev := range told {
-		if _, err := tx.ExecContext(ctx, s.rebind("UPDATE sandboxes SET told_state = ?, told_at = ? WHERE id = ?"), ev.State, ev.Cursor, id); err != nil {
+	for ids := range slices.Chunk(slices.Sorted(maps.Keys(told)), 100) {
+		var args []any
+		for _, id := range ids {
+			args = append(args, id, told[id].State, told[id].Cursor)
+		}
+		if _, err := tx.ExecContext(ctx, s.rebind("WITH told (id, state, cursor) AS (VALUES (CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS BIGINT))"+strings.Repeat(", (?, ?, ?)", len(ids)-1)+
+			") UPDATE sandboxes SET told_state = told.state, told_at = told.cursor FROM told WHERE sandboxes.id = told.id"), args...); err != nil {
 			return err
 		}
 	}
@@ -313,7 +319,11 @@ func (s *SQL) AddNodeEvents(ctx context.Context, nodeID string, evs []Event) err
 			return err
 		}
 		return s.addEvents(ctx, tx, slices.DeleteFunc(slices.Clone(evs), func(ev Event) bool {
-			return !slices.Contains(live, ev.SandboxID) || slices.Contains(before, ev.ID)
+			if !slices.Contains(live, ev.SandboxID) || slices.Contains(before, ev.ID) {
+				return true
+			}
+			before = append(before, ev.ID) // it may be in evs twice
+			return false
 		})...)
 	})
 }
@@ -328,6 +338,16 @@ func (s *SQL) forUpdate() string {
 		return " FOR UPDATE"
 	}
 	return ""
+}
+
+// byID is the condition where of an UPDATE of many sandboxes, for one that takes
+// their rows in the order of their ids. Whoever holds several must take them so:
+// AddNodeEvents holds those of a whole request.
+func (s *SQL) byID(where string) string {
+	if !s.pg {
+		return where
+	}
+	return "id IN (SELECT id FROM sandboxes WHERE " + where + " ORDER BY id FOR UPDATE)"
 }
 
 func (s *SQL) stringsTx(ctx context.Context, tx *sql.Tx, q string, args ...any) ([]string, error) {

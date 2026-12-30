@@ -771,7 +771,7 @@ func (s *SQL) ResumeOwner(ctx context.Context, id string, at time.Time) (Owner, 
 		if s.pg {
 			later, arg = "expires_at + ? * INTERVAL '1 microsecond'", took.Microseconds()
 		}
-		_, err := tx.ExecContext(ctx, s.rebind("UPDATE sandboxes SET expires_at = "+later+" WHERE owner_id = ? AND deleted_at IS NULL AND expires_at IS NOT NULL AND state <> 'error'"), arg, id)
+		_, err := tx.ExecContext(ctx, s.rebind("UPDATE sandboxes SET expires_at = "+later+" WHERE "+s.byID("owner_id = ? AND deleted_at IS NULL AND expires_at IS NOT NULL AND state <> 'error'")), arg, id)
 		if err != nil {
 			return err
 		}
