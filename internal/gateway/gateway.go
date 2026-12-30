@@ -468,16 +468,16 @@ func (s *Server) Handler() http.Handler {
 			s.servePreview(w, r, id, port)
 			return
 		}
+		if !storableText(r.URL.Path) {
+			s.writeErr(w, r, &apiError{code: http.StatusBadRequest, msg: "the path must be UTF-8 text without NUL"})
+			return
+		}
 		if r.ProtoMajor != 1 {
 			// Only previews are offered HTTP/2, but a browser may use their connection
 			// for every host its certificate and address fit. The API is not for it:
 			// tunnels and WebSockets need HTTP/1.1. On 421 the browser asks again on a
 			// connection of its own.
 			s.writeErr(w, r, &apiError{code: http.StatusMisdirectedRequest, msg: "this HTTP/2 connection is only for previews; use another one, with HTTP/1.1"})
-			return
-		}
-		if !storableText(r.URL.Path) {
-			s.writeErr(w, r, &apiError{code: http.StatusBadRequest, msg: "the path must be UTF-8 text without NUL"})
 			return
 		}
 		s.mux.ServeHTTP(w, r)
