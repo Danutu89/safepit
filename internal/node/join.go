@@ -472,9 +472,10 @@ type readConn struct {
 	r *bufio.Reader
 }
 
-func (c *readConn) NetConn() net.Conn { return c.Conn }
-
 func (c *readConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+// NetConn is for tcpalive.
+func (c *readConn) NetConn() net.Conn { return c.Conn }
 
 type statusErr struct {
 	code int

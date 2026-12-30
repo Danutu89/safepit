@@ -87,6 +87,7 @@ func (s *Server) handlePTY(w http.ResponseWriter, r *http.Request) {
 	for {
 		f, err := ptywire.Read(guest)
 		if err != nil {
+			guest.Close()
 			out.settle()
 			c.Close(ws.CloseInternal, "the connection to the sandbox was lost")
 			return
@@ -95,6 +96,7 @@ func (s *Server) handlePTY(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if f.Type == ptywire.Exit || f.Type == ptywire.Error {
+			guest.Close() // it is over for the sandbox, whatever the client does
 			out.settle()
 			return
 		}

@@ -117,6 +117,9 @@ const (
 // aProgram writes testFrames and exits with 3.
 func aProgram(c io.ReadWriteCloser) {
 	_, _ = ptywire.Read(c)
+	gone := make(chan struct{})
+	go func() { _, _ = io.Copy(io.Discard, c); close(gone) }()
+	defer func() { <-gone }() // to close with input unread would reset the connection
 	for range testFrames {
 		if ptywire.Write(c, ptywire.Frame{Type: ptywire.Stdout, Data: make([]byte, testFrame)}) != nil {
 			return
@@ -194,7 +197,7 @@ func TestPTYClientWithoutPongs(t *testing.T) {
 	}
 }
 
-// One that stops answering is held up once.
+// One that stops answering is held up once, also while somebody types.
 func TestPTYClientStopsAnswering(t *testing.T) {
 	setPTYDeaf(t, 200*time.Millisecond)
 	s := newStreamServer(t)
@@ -204,6 +207,26 @@ func TestPTYClientStopsAnswering(t *testing.T) {
 		c.next(10 * time.Second)
 	}
 	c.pong()
+	stop, typed := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(typed)
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(20 * time.Millisecond):
+				c.send(0x2, ptywire.Append(nil, ptywire.Frame{Type: ptywire.Stdin, Data: []byte("x")}))
+			}
+		}
+	}()
+	for start := time.Now(); c.output < testOutput/2; {
+		if !c.next(10*time.Second) || time.Since(start) > 5*time.Second {
+			t.Errorf("held up after %d bytes", c.output)
+			break
+		}
+	}
+	close(stop)
+	<-typed
 	c.wantEnd()
 }
 
@@ -232,6 +255,41 @@ func TestPTYLastOutputIsRead(t *testing.T) {
 	}
 	if answered < 10 {
 		t.Errorf("only %d pings", answered)
+	}
+}
+
+// A client that doesn't answer any more keeps its connection for a while after
+// the end, and nothing of the sandbox.
+func TestPTYEndLetsGoOfTheSandbox(t *testing.T) {
+	s := newStreamServer(t)
+	gone := make(chan []byte, 1)
+	s.guest = func(c io.ReadWriteCloser) {
+		_, _ = ptywire.Read(c)
+		for range 40 {
+			_ = ptywire.Write(c, ptywire.Frame{Type: ptywire.Stdout, Data: make([]byte, testFrame)})
+		}
+		_ = ptywire.Write(c, ptywire.ExitFrame(3))
+		drain(c, gone)
+	}
+	c := s.rawTerminal()
+	for c.ping == nil {
+		c.next(10 * time.Second)
+	}
+	c.pong()
+	for !c.last {
+		if !c.next(10 * time.Second) {
+			t.Fatal("no end")
+		}
+	}
+	wantGone(t, gone)
+	for !c.bye && c.next(300*time.Millisecond) {
+	}
+	if c.ping == nil || c.bye {
+		t.Fatal("the connection doesn't wait for the last pong")
+	}
+	c.pong()
+	if !c.next(10*time.Second) || !c.bye {
+		t.Fatal("no goodbye after the last pong")
 	}
 }
 

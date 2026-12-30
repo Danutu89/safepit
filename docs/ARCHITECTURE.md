@@ -59,6 +59,15 @@ client ─► gateway (auth, policy, quota, pick node)
 6. The node sends the sandbox its hostname, environment (including `SAFEPIT_SANDBOX_ID`), CA certificate if needed, clock, and fresh entropy.
 7. Once the guest-agent answers `GET /healthz`, the record leaves `creating` and the client gets the sandbox ID.
 
+### A terminal's output
+
+A program can write faster than a client's link carries it. What the sockets take in the meantime, up to 4 MiB each, is shown before anything that comes after a Ctrl-C, so little of it may wait (`internal/gateway/pty_window.go`):
+
+- **Gateway to client:** the gateway sends a WebSocket ping after every 32 KiB of output, and the pong says that the client read all before it, through any proxy. From the time this took and the shortest time so far, it lets as much be on its way as the client reads in one round trip and 100 ms more, and at least 128 KiB. A client that never answers a ping has no limit. For one that stops answering, the limit ends after 10 seconds, until it answers again.
+- **Node to gateway,** and between replicas: the connection of a terminal takes 64 KiB that the other side has no room for yet (`TCP_NOTSENT_LOWAT`). What is on its way isn't limited.
+- **While input is pasted,** or the sandbox doesn't take it, there is no limit and no ping. The pongs would wait behind that input, and the program may read on only once its output has left.
+- **At the end,** the gateway closes the connection once the last pings are answered. A pong that finds it closed would reset it, and the client would lose what it hasn't read. The sandbox and the node are let go of before that.
+
 ### Running a command (`exec`)
 
 ```text
@@ -74,15 +83,6 @@ client ─► gateway (auth, owner check, usage row)
 5. The guest-agent runs the command and returns the exit code and output as JSON, an SSE stream, or a detached background process.
 
 A background process writes straight to its log file, so it needs neither the agent nor a client to go on. The agent looks at the logs every 50–250 ms while a background process runs and cuts one above 8 MiB down to its last 4 MiB, in place: the process appends and does not notice. What it writes in the instant of the cut can be lost. The agent holds each log open and never cuts or deletes by path, because the sandbox can replace the path. It deletes the logs of all but the last 16 finished processes, but not one that ended less than a minute ago, whose process group has members, or that another process has open: a deleted file that a daemon still writes to would grow unseen.
-
-### A terminal's output
-
-A program can write faster than a client's link carries it. What the sockets take in the meantime, up to 4 MiB each, is shown before anything that comes after a Ctrl-C, so little of it may wait (`internal/gateway/pty_window.go`):
-
-- **Gateway to client:** the gateway sends a WebSocket ping after every 32 KiB of output, and the pong says that the client read all before it, through any proxy. From the time this took and the shortest time so far, it lets as much be on its way as the client reads in one round trip and 100 ms more, and at least 128 KiB. A client that never answers a ping has no limit. For one that stops answering, the limit ends after 10 seconds, until it answers again.
-- **Node to gateway,** and between replicas: the connection of a terminal takes 64 KiB that the other side has no room for yet (`TCP_NOTSENT_LOWAT`). What is on its way isn't limited.
-- **While the sandbox doesn't take input,** there is no limit, because the pongs wait behind that input.
-- **At the end,** the gateway closes the connection once the last pings are answered. A pong that finds it closed would reset it, and the client would lose what it hasn't read.
 
 ## Isolation
 

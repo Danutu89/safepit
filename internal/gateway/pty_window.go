@@ -18,6 +18,10 @@ const (
 	ptyLeast = 128 << 10
 	// ptyMark is after how much output a client is asked how far it is.
 	ptyMark = 32 << 10
+	// ptyPaste is an input that nobody types, and ptyPasting for how long after
+	// one more of it may come.
+	ptyPaste   = 256
+	ptyPasting = time.Second
 )
 
 var (
@@ -43,7 +47,9 @@ type ptyWindow struct {
 	pings      []ptyPinged   // without an answer yet
 	limit      int64         // of sent-read; 0: none
 	trip       time.Duration // the shortest between a ping and its answer; 0: no answer yet
-	busy       bool          // the guest takes its time with input, and answers wait behind it
+	heard      time.Time     // the last answer
+	busy       bool          // the guest is being given input
+	pasted     time.Time     // the last ptyPaste
 }
 
 type ptyPinged struct {
@@ -84,7 +90,7 @@ func (w *ptyWindow) pong(p []byte) {
 	if w.trip == 0 || took < w.trip {
 		w.trip = took
 	}
-	w.read = was.sent
+	w.read, w.heard = was.sent, time.Now()
 	// The client read that much in the time the answer took. The shortest one is
 	// the link alone, with nothing waiting.
 	speed := float64(was.sent-was.read) / float64(took)
@@ -122,25 +128,39 @@ func (w *ptyWindow) wait(long time.Duration, ok func() bool) bool {
 		}
 		select {
 		case <-w.wake:
-			t.Reset(long)
 		case <-w.gone:
 			return true
 		case <-t.C:
-			return false
+			w.mu.Lock()
+			left := long - time.Since(w.heard)
+			w.mu.Unlock()
+			if left <= 0 {
+				return false
+			}
+			t.Reset(left)
 		}
 	}
 }
 
+// open says that output must not wait, with mu held. Answers come behind the
+// client's input. While the guest doesn't take that, nobody reads them, and the
+// command may be waiting for its output to leave. sp answers a ping before it
+// reads on, and only once its own write is through: with a large input it could
+// not, so then there are no pings either.
+func (w *ptyWindow) open() bool {
+	return w.busy || time.Since(w.pasted) < ptyPasting
+}
+
 // write sends one message, when the client is near enough. One goroutine calls it.
 func (w *ptyWindow) write(b []byte) error {
-	if !w.wait(ptyDeaf, func() bool { return w.limit == 0 || w.busy || w.sent-w.read < w.limit }) {
+	if !w.wait(ptyDeaf, func() bool { return w.limit == 0 || w.sent-w.read < w.limit || w.open() }) {
 		w.mu.Lock()
 		w.limit = 0
 		w.mu.Unlock()
 	}
 	w.mu.Lock()
 	w.sent += int64(len(b))
-	ask := w.sent-w.asked >= ptyMark && (w.limit > 0 || len(w.pings) == 0)
+	ask := w.sent-w.asked >= ptyMark && (w.limit > 0 || len(w.pings) == 0) && !w.open()
 	w.mu.Unlock()
 	if err := w.c.Write(b); err != nil || !ask {
 		return err
@@ -154,9 +174,7 @@ func (w *ptyWindow) settle() {
 	w.wait(ptyLast, func() bool { return w.trip == 0 || len(w.pings) == 0 })
 }
 
-// input is guest for what the client types. While the guest does not take it,
-// nobody reads the client's answers: a limit then would end the output, for
-// which the command may be waiting before it reads on.
+// input is guest for what the client types.
 func (w *ptyWindow) input(guest io.Writer) io.Writer { return ptyInput{w, guest} }
 
 type ptyInput struct {
@@ -165,14 +183,17 @@ type ptyInput struct {
 }
 
 func (i ptyInput) Write(b []byte) (int, error) {
-	i.w.setBusy(true)
-	defer i.w.setBusy(false)
+	i.w.typing(true, len(b))
+	defer i.w.typing(false, len(b))
 	return i.guest.Write(b)
 }
 
-func (w *ptyWindow) setBusy(busy bool) {
+func (w *ptyWindow) typing(busy bool, n int) {
 	w.mu.Lock()
 	w.busy = busy
+	if n >= ptyPaste {
+		w.pasted = time.Now()
+	}
 	w.mu.Unlock()
 	w.changed()
 }
