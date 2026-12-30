@@ -48,12 +48,12 @@ for i in $(seq 200); do [ ! -e /run/full ] || exit 0; sleep 0.1; done; exit 1`);
 	for i := range 3 {
 		step(t, "named snapshot", func() error {
 			_, err := g.Save(t.Context(), spec.ID, store, "snapshots/a/", SaveOptions{})
-			return err
+			return saveError(g, spec.ID, err)
 		})
 		alive(fmt.Sprintf("after named snapshot %d", i))
 		step(t, "fork", func() error {
 			_, err := g.Snapshot(t.Context(), spec.ID, store, "sandboxes/b/fork/")
-			return err
+			return saveError(g, spec.ID, err)
 		})
 		alive(fmt.Sprintf("after fork %d", i))
 	}
@@ -64,7 +64,7 @@ for i in $(seq 200); do [ ! -e /run/full ] || exit 0; sleep 0.1; done; exit 1`);
 	var m *snapshot.Manifest
 	step(t, "hibernate", func() (err error) {
 		m, err = g.Snapshot(t.Context(), spec.ID, store, "sandboxes/gvfull/hibernate/")
-		return err
+		return saveError(g, spec.ID, err)
 	})
 	limits("hibernating")
 	if err := g.Destroy(t.Context(), spec.ID); err != nil {
