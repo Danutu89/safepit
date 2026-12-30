@@ -162,3 +162,15 @@ type CreateJoinTokenRequest struct {
 	TTLSec  *int `json:"ttl_sec,omitempty" doc:"Default: 86400. 0: it never expires"`
 	MaxUses int  `json:"max_uses,omitempty" doc:"Default: 0, no limit"`
 }
+
+// MaxTemplateDescription is how many characters the description of a template has.
+const MaxTemplateDescription = 200
+
+// CreateTemplateRequest is the body of POST /admin/v1/templates.
+type CreateTemplateRequest struct {
+	ID          string `json:"id" doc:"1 to 63 lowercase letters, digits, dots and dashes, beginning with a letter or a digit"`
+	Description string `json:"description,omitempty" doc:"At most 200 characters on one line. Every API key can read it"`
+	VCPUs       int    `json:"vcpus,omitempty" doc:"What a sandbox gets that asks for no size. Default: 1"`
+	MemoryMiB   int    `json:"memory_mib,omitempty" doc:"Default: 512"`
+	DiskMiB     int    `json:"disk_mib,omitempty" doc:"Default: 4096"`
+}

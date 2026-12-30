@@ -150,6 +150,9 @@ func (s *Server) newSnapshot(ctx context.Context, c caller, sn store.Snapshot) e
 	if err == nil {
 		made.tell(ctx)
 	}
+	if errors.Is(err, store.ErrTemplateGone) { // of an image; it was there a moment ago
+		return badBody("unknown template %q", sn.TemplateID)
+	}
 	switch err = ownerErr(err); {
 	case errors.Is(err, store.ErrConflict):
 		return &apiError{code: http.StatusConflict, msg: "there is a snapshot named " + sn.Name + " already"}

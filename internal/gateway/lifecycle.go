@@ -273,7 +273,7 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 		// Whole, so that the record has it and the limits hold on any node.
 		req.VCPUs = cmp.Or(req.VCPUs, tmpl.VCPUs, proto.DefaultVCPUs)
 		req.MemoryMiB = cmp.Or(req.MemoryMiB, tmpl.MemoryMiB, proto.DefaultMemoryMiB)
-		req.DiskMiB = cmp.Or(req.DiskMiB, templateDiskMiB[req.Template], proto.DefaultDiskMiB)
+		req.DiskMiB = cmp.Or(req.DiskMiB, templateDisk(tmpl))
 	}
 	if from == nil || from.RootOnly { // with a memory, the size is that of the memory
 		l := c.limits()

@@ -56,6 +56,8 @@ func TestUpgradeKeepsSecrets(t *testing.T) {
 			"ALTER TABLE sandboxes DROP COLUMN agent_auth",
 			"ALTER TABLE sandboxes DROP COLUMN desktop_link_gen",
 			"DROP TABLE auth_profiles",
+			"ALTER TABLE templates DROP COLUMN disk_mib",
+			"ALTER TABLE templates DROP COLUMN description",
 			"DELETE FROM schema_migrations WHERE version >= 12",
 		} {
 			if _, err := db.Exec(q); err != nil {

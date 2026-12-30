@@ -76,7 +76,7 @@ Every template must satisfy three rules:
 
 1. Include a static `/sbin/guest-agent` built with `make build-guest ARCH=amd64|arm64`. Firecracker boots `init=/sbin/guest-agent`, and gVisor runs it as its entrypoint.
 2. Keep loopback entries in `/etc/hosts` and leave `/etc/resolv.conf` without a `nameserver`. Sandboxes have no network interface, so external hostnames resolve on the host egress proxy (`CONNECT` by hostname) through `127.0.0.1:3128` → `vsock:10001` or `egress.sock`. On Firecracker the guest-agent adds its own `nameserver` at boot.
-3. Register the template in the gateway `templates` table. At startup, the gateway seeds `base`, `coding-agent`, `docker`, `desktop`, `github-runner`, `navi`, and `t3os` and rejects unknown names. For custom templates (`playwright`, `android-apksim`, or your own), insert a row in `templates` and copy the rootfs to every node.
+3. Be known to the gateway. At startup, the gateway seeds `base`, `coding-agent`, `docker`, `desktop`, `github-runner`, `navi`, and `t3os` and rejects unknown names. For custom templates (`playwright`, `android-apksim`, or your own), [`sp template add`](../docs/CLI.md#sp-template-add-and-sp-template-rm) does that and installs the files, without a restart. On every other node, install them with `sp template pull --from`.
 
 Two directories of the rootfs may have executables, which run as root in the order of their names:
 

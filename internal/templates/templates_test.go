@@ -388,7 +388,7 @@ func TestAfterACrash(t *testing.T) {
 	if _, err := d.try(t, t.Context(), template(t, "one"), onGVisor); err != nil {
 		t.Fatal(err)
 	}
-	if other, err := Open(data); err == nil || !strings.Contains(err.Error(), "another sp template pull") {
+	if other, err := Open(data); err == nil || !strings.Contains(err.Error(), "another sp template command") {
 		t.Fatalf("two at once: %v, %v", other, err)
 	}
 	d.Close()
@@ -590,5 +590,56 @@ func TestOwners(t *testing.T) {
 	}
 	if s := st.Sys().(*syscall.Stat_t); s.Uid != 1000 || s.Gid != 1001 || st.Mode().Perm() != 0o640 {
 		t.Errorf("%d:%d %v", s.Uid, s.Gid, st.Mode())
+	}
+}
+
+func TestValidName(t *testing.T) {
+	for name, want := range map[string]bool{
+		"base": true, "php-8.3": true, "8": true, "a..b": true, strings.Repeat("a", 63): true,
+		"": false, ".": false, "..": false, ".lock": false, ".pull-1": false, "-a": false, "a/b": false, "../a": false, "a\\b": false,
+		"A": false, "a b": false, "a\n": false, "a\x00": false, "é": false, strings.Repeat("a", 64): false,
+	} {
+		if ValidName(name) != want {
+			t.Errorf("%q: %v, want %v", name, !want, want)
+		}
+	}
+}
+
+func TestRemove(t *testing.T) {
+	data, outside := t.TempDir(), t.TempDir()
+	d := open(t, data)
+	for _, rt := range []string{Firecracker, GVisor} {
+		if _, err := d.try(t, t.Context(), template(t, "one"), func(tp *Template) { tp.Runtime = rt }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sb := bundle(t, data, "sb1", d.root("docker", GVisor))
+	if err := d.Remove("docker"); err == nil || !strings.Contains(err.Error(), "runs on the files") || versionIn(d, GVisor) != "one" {
+		t.Fatalf("under a sandbox: %v, %q", err, versionIn(d, GVisor))
+	}
+	if err := os.RemoveAll(sb); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Remove("docker"); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(t, d.path); !slices.Equal(got, []string{".lock"}) {
+		t.Errorf("left: %v", got)
+	}
+	if err := d.Remove("docker"); err != nil {
+		t.Errorf("again: %v", err)
+	}
+	// Neither a name nor a link leads out of the directory.
+	mine := filepath.Join(outside, "mine")
+	if err := errors.Join(os.WriteFile(mine, nil, 0o644), os.Symlink(outside, filepath.Join(d.path, "docker"))); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"docker", "..", "../containers", ""} {
+		if err := d.Remove(name); err == nil {
+			t.Errorf("%q was removed", name)
+		}
+	}
+	if _, err := os.Stat(mine); err != nil {
+		t.Errorf("behind the link: %v", err)
 	}
 }

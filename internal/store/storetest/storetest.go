@@ -51,6 +51,8 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 	t.Run("AuthProfiles", func(t *testing.T) { testAuthProfiles(t, open(t)) })
 	t.Run("Nodes", func(t *testing.T) { testNodes(t, open(t)) })
 	t.Run("Templates", func(t *testing.T) { testTemplates(t, open(t)) })
+	t.Run("OwnTemplates", func(t *testing.T) { testOwnTemplates(t, open(t)) })
+	t.Run("OwnTemplatesConcurrent", func(t *testing.T) { testOwnTemplatesConcurrent(t, open(t)) })
 	t.Run("Sandboxes", func(t *testing.T) { testSandboxes(t, open(t)) })
 	t.Run("SandboxLists", func(t *testing.T) { testSandboxLists(t, open(t)) })
 	t.Run("MarkSandboxLost", func(t *testing.T) { testMarkSandboxLost(t, open(t)) })

@@ -153,6 +153,9 @@ func (m *Memory) addSandboxes(sbs []Sandbox, q Quota) error {
 		if _, ok := m.data.Sandboxes[s.ID]; ok || ids[s.ID] {
 			return ErrConflict
 		}
+		if _, ok := m.data.Templates[s.TemplateID]; !ok {
+			return ErrTemplateGone
+		}
 		ids[s.ID] = true
 	}
 	now := time.Now().UTC()

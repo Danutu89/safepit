@@ -13,7 +13,7 @@ import (
 func TestSandboxInsertsMatchTheirColumns(t *testing.T) {
 	parts := regexp.MustCompile(`^INSERT INTO sandboxes \((.*)\) VALUES \((.*)\)$`)
 	for _, pg := range []bool{true, false} {
-		for _, q := range store.SandboxInserts(pg) {
+		for n, q := range store.SandboxInserts(pg) {
 			m := parts.FindStringSubmatch(q)
 			if m == nil {
 				t.Fatal(q)
@@ -25,8 +25,14 @@ func TestSandboxInsertsMatchTheirColumns(t *testing.T) {
 			seen := map[string]bool{}
 			for i, c := range cols {
 				want := "?"
-				if pg && c == "metadata" {
+				switch {
+				case pg && c == "metadata":
 					want = "CAST(? AS jsonb)"
+				case n == 0 && c == "template_id": // CreateSandbox refuses a template that is gone
+					want = "(SELECT id FROM templates WHERE id = ?)"
+					if pg {
+						want = "(SELECT id FROM templates WHERE id = ? FOR KEY SHARE)"
+					}
 				}
 				if exprs[i] != want || seen[c] {
 					t.Errorf("postgres %v: %s gets %s, want %s once", pg, c, exprs[i], want)

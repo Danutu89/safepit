@@ -1077,6 +1077,7 @@ Extra or misplaced positional arguments fail without changing anything (the same
 | `sp snapshots prune-images --snapshots s3://… [--older-than 168h] [--delete]` | List template images that no snapshot in an S3 store uses, and delete them | [CONFIGURATION.md](CONFIGURATION.md#unused-template-images-on-s3) |
 | `sp snapshots prune-templates --snapshots s3://… [--older-than 168h] [--delete]` | List the [template snapshots that nodes share](CONFIGURATION.md#template-snapshots-from-s3) and that none needed lately, and delete them | [CONFIGURATION.md](CONFIGURATION.md#template-snapshots-from-s3) |
 | `sp template pull <name>` | Install another template on this server | [below](#sp-template-pull) |
+| `sp template add \| rm <name>` | Add a template of your own, or remove it | [below](#sp-template-add-and-sp-template-rm) |
 | `sp doctor [--json] [--runtime NAME]` | Read-only host check (`0` usable, `1` not usable, `2` usage) | [INSTALL.md](INSTALL.md#host-preparation-and-sp-doctor) |
 
 ### `sp template pull`
@@ -1112,6 +1113,40 @@ Good to know:
 - `sp template ls` is [`sp templates`](#sp-templates-and-sp-whoami).
 
 🟡 No release has the `docker` or `github-runner` template yet: up to `v0.1.0-rc10` they have `base` and `coding-agent`. What ran is in the [roadmap](ROADMAP.md).
+
+### `sp template add` and `sp template rm`
+
+Gives the server a template of your own, built as in [templates/README.md](../templates/README.md#building-a-rootfs), without a restart:
+
+```sh
+$ sudo sp template add php-8.3 --data-dir /var/lib/safepit --from php-rootfs-amd64.tar --sha256 SUM --vcpus 1 --memory 512M --disk 4G --description "PHP 8.3 with FPM."
+unpacking
+making the disk image
+installed template php-8.3 for firecracker in /var/lib/safepit/templates/php-8.3
+added template php-8.3
+No restart is needed: sp create --template php-8.3
+$ sudo sp template rm php-8.3 --data-dir /var/lib/safepit
+removed template php-8.3
+```
+
+| Flag | Default | What it does |
+| --- | --- | --- |
+| `--from FILE\|URL`, `--sha256 SUM` | none | The `.tar` or `.tar.gz` with the files, and its checksum. Without them the template is added and no files are installed |
+| `--vcpus N`, `--memory SIZE`, `--disk SIZE` | 1, 512 MiB, 4096 MiB | The size of a sandbox that asks for none |
+| `--description TEXT` | none | One line, which every API key can read |
+| `--store DSN` | the SQLite file in the data directory | The store of the gateway, as for `sp key` |
+| `--data-dir`, `--runtime`, `--replace` | | As for [`sp template pull`](#sp-template-pull) |
+
+- `add` installs the files as `sp template pull --from` does: the checksum is compared before anything is unpacked, no path or link leads out of the new directory, device files are left out, `/sbin/guest-agent` has to be there for this architecture, and one rename puts it in place. A template is at most 64 GiB and 2 million files. The server gets to know the template last. If the command is interrupted, run it again. Files of another archive under the same name are replaced only with `--replace`.
+- **Several nodes:** run `add` once, where the gateway is, and `sp template pull <name> --from … --sha256 …` on each other node.
+- **New files for the same template:** `sp template pull <name> --from … --sha256 …`. New sandboxes start from them, and [`sp rebuild`](#sp-rebuild) moves an old one. For a sandbox to stay on a version, give each version its own name, like `php-8.3-v2`.
+- **Another size:** `rm`, then `add`.
+- `rm` refuses while a sandbox (also a paused, lost or queued one), a snapshot or the default of an owner needs the template. It deletes the files of this machine. On each other node, run `sp template rm <name> --files-only`, with its `--data-dir`.
+- `--files-only` deletes files without looking at a store, also after a removal over the API. Without it, `rm` leaves files alone when the store it read has no such template: the gateway may use another one, to be named with `--store`.
+- The names of the templates of Safepit, such as `base`, are refused by both.
+- A service does the same, without the files, with the [admin API](ADMIN-API.md#templates).
+
+🟡 Not run on real Firecracker or gVisor yet, see the [roadmap](ROADMAP.md).
 
 ### Limits of an API key
 

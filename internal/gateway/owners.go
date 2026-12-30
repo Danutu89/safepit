@@ -61,6 +61,8 @@ func ownerErr(err error) error {
 		}
 		out.limit = &proto.ErrorLimit{Name: le.Name, Max: le.Max, Asked: le.Asked, Used: le.Used}
 		return out
+	case errors.Is(err, store.ErrTemplateGone):
+		return &apiError{code: http.StatusConflict, msg: "the template of this sandbox was removed"}
 	}
 	return err
 }
@@ -425,6 +427,9 @@ func ChangeOwner(ctx context.Context, st store.Store, owner string, req proto.Up
 	o, err := st.SetOwner(ctx, owner, ch)
 	if errors.Is(err, store.ErrConflict) { // it went away meanwhile
 		return o, notReady(ch.Default.Snapshot)
+	}
+	if errors.Is(err, store.ErrTemplateGone) {
+		return o, badBody("default: unknown template %q", ch.Default.Template)
 	}
 	return o, err
 }

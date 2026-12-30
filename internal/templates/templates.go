@@ -51,7 +51,11 @@ const (
 	recordName  = "pulled.json"
 )
 
-var namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+// The name is a directory: it has no slash, and what begins with a dot is ours.
+var namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,62}$`)
+
+// NameRule says what ValidName takes.
+const NameRule = "1 to 63 lowercase letters, digits, dots and dashes, beginning with a letter or a digit"
 
 // ValidName reports whether a template can have that name.
 func ValidName(name string) bool { return namePattern.MatchString(name) }
@@ -91,7 +95,7 @@ func Open(dataDir string) (*Dir, error) {
 	if err := syscall.Flock(int(d.lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		d.lock.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, fmt.Errorf("another sp template pull works in %s: wait for it to end", d.path)
+			return nil, fmt.Errorf("another sp template command works in %s: wait for it to end", d.path)
 		}
 		return nil, fmt.Errorf("lock %s: %w", d.path, err)
 	}
@@ -507,6 +511,50 @@ func (d *Dir) Prune(name string) (inUse bool, err error) {
 		err = errors.Join(err, os.RemoveAll(filepath.Join(dir, e.Name())))
 	}
 	return inUse, err
+}
+
+// Has reports whether something is there under the name of a template.
+func (d *Dir) Has(name string) (bool, error) {
+	if !ValidName(name) {
+		return false, fmt.Errorf("%q is not a name of a template: %s", name, NameRule)
+	}
+	_, err := os.Lstat(filepath.Join(d.path, name))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// CheckUnused fails while a gVisor sandbox of this machine runs on the files of a
+// template. With Firecracker each has its own disk.
+func (d *Dir) CheckUnused(name string) error {
+	used, err := d.startedBefore(name, time.Now())
+	if err == nil && used {
+		err = fmt.Errorf("a sandbox of this machine runs on the files of the template %s", name)
+	}
+	return err
+}
+
+// Remove deletes the files of a template for all runtimes. They go in one step,
+// and Open deletes what is left of them when the process ends in the middle.
+func (d *Dir) Remove(name string) error {
+	if has, err := d.Has(name); err != nil || !has {
+		return err
+	}
+	if err := d.CheckUnused(name); err != nil {
+		return err
+	}
+	dir := filepath.Join(d.path, name)
+	if st, err := os.Lstat(dir); err != nil {
+		return err
+	} else if !st.IsDir() {
+		return fmt.Errorf("%s is not a directory (a link?): remove it by hand", dir)
+	}
+	stage, err := os.MkdirTemp(d.path, stagePrefix)
+	if err != nil {
+		return err
+	}
+	return errors.Join(os.Rename(dir, filepath.Join(stage, "gone")), os.RemoveAll(stage))
 }
 
 // startedBefore reports whether a gVisor sandbox is there that started from the

@@ -14,6 +14,7 @@ import (
 
 func testSnapshots(t *testing.T, st store.Store) {
 	defer st.Close()
+	must(t, st.UpsertTemplate(t.Context(), store.Template{ID: "base", Name: "base"}))
 	ctx := context.Background()
 	at := us(time.Now().Add(-time.Hour))
 	snap := func(id, owner, name string, after time.Duration) store.Snapshot {

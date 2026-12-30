@@ -50,6 +50,8 @@ func dropPolicies(t *testing.T, db *sql.DB) {
 		"DROP TABLE auth_profiles",
 		"DROP TABLE secrets",
 		"DROP TABLE snapshots",
+		"ALTER TABLE templates DROP COLUMN disk_mib",
+		"ALTER TABLE templates DROP COLUMN description",
 		"DELETE FROM schema_migrations WHERE version >= 9",
 	} {
 		if _, err := db.Exec(q); err != nil {

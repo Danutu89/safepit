@@ -134,7 +134,7 @@ What an agent can ask before it starts:
 | `GET` | `/v1/templates` | The templates of the server |
 | `GET` | `/v1/me` | The calling key and its [limits](#policies-of-api-keys) |
 
-`GET /v1/templates` returns a list, sorted by `id`. The sizes are what a sandbox gets when the request names none, and `default` marks the template of a request without one. Custom templates have no `description`:
+`GET /v1/templates` returns a list, sorted by `id`. The sizes are what a sandbox gets when the request names none, and `default` marks the template of a request without one. A [template of the operator](ADMIN-API.md#templates) has the `description` it was added with, if any:
 
 ```json
 [{"id": "base", "description": "Minimal Debian 12 with curl, git and bash.", "vcpus": 1, "memory_mib": 512, "disk_mib": 4096, "default": true, "installed": true}]

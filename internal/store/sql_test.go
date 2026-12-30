@@ -78,6 +78,9 @@ func TestSQLiteStorePersistsAcrossReopen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := s.UpsertTemplate(ctx, store.Template{ID: "base", Name: "base"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.CreateSandbox(ctx, store.Sandbox{ID: "s1", OwnerID: "o1", TemplateID: "base", Runtime: "local", State: "running", Metadata: map[string]string{"a": "b"}}); err != nil {
 		t.Fatal(err)
 	}

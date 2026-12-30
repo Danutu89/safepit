@@ -22,10 +22,11 @@ func OpenSQLiteWith(driver, path string) (*SQL, error) {
 	return s, nil
 }
 
-// SandboxInserts are the statements that write a sandbox, on Postgres or SQLite.
+// SandboxInserts are the statements that write a sandbox, on Postgres or SQLite:
+// that of CreateSandbox, then that of the import.
 func SandboxInserts(pg bool) []string {
 	s := &SQL{pg: pg}
-	return []string{s.insertSandbox(insertSandboxCols), s.insertSandbox(importSandboxCols)}
+	return []string{s.insertSandbox(insertSandboxCols, true), s.insertSandbox(importSandboxCols, false)}
 }
 
 // PlanOf is how SQLite runs the reads that must not grow with the sandboxes of

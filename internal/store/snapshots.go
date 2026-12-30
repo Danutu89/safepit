@@ -73,6 +73,10 @@ func (m *Memory) CreateSnapshot(ctx context.Context, sn Snapshot, limit int, evs
 			return err
 		}
 	}
+	// A snapshot of a sandbox has the template of that one, which keeps it.
+	if _, ok := m.data.Templates[sn.TemplateID]; !ok && sn.Image != "" {
+		return ErrTemplateGone
+	}
 	sn.UpdatedAt = time.Now().UTC()
 	if sn.CreatedAt.IsZero() {
 		sn.CreatedAt = sn.UpdatedAt
@@ -234,6 +238,11 @@ func (s *SQL) CreateSnapshot(ctx context.Context, sn Snapshot, limit int, evs ..
 		}
 		if o != nil {
 			if err := s.checkStorageTx(ctx, tx, o.ID, o.Limits, OwnerLimits.checkNewSnapshot); err != nil {
+				return err
+			}
+		}
+		if sn.Image != "" { // one of a sandbox has the template of that one, which keeps it
+			if err := s.needTemplate(ctx, tx, sn.TemplateID); err != nil {
 				return err
 			}
 		}

@@ -719,6 +719,7 @@ func migrationsFor(pg bool) []migration {
 			{version: 33, sql: ingressSchema(pg)},
 			{version: 34, sql: volumesSchema(pg)},
 			{version: 35, sql: hostServicesSchema(pg)},
+			{version: 38, sql: templatesSchema(pg)},
 		}
 	}
 	return []migration{
@@ -757,6 +758,7 @@ func migrationsFor(pg bool) []migration {
 		{version: 33, sql: ingressSchema(pg)},
 		{version: 34, sql: volumesSchema(pg)},
 		{version: 35, sql: hostServicesSchema(pg)},
+		{version: 38, sql: templatesSchema(pg)},
 	}
 }
 
@@ -1086,17 +1088,11 @@ func (s *SQL) ListNodes(ctx context.Context) ([]Node, error) {
 // ---- templates ----
 
 func (s *SQL) UpsertTemplate(ctx context.Context, t Template) error {
-	if t.CreatedAt.IsZero() {
-		t.CreatedAt = time.Now().UTC()
-	}
-	_, err := s.exec(ctx, `INSERT INTO templates
-		(id, name, rootfs_key, kernel_key, snapshot_key, vcpus, memory_mib, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	_, err := s.exec(ctx, insertTemplate+`
 		ON CONFLICT (id) DO UPDATE SET
 			name = excluded.name, rootfs_key = excluded.rootfs_key, kernel_key = excluded.kernel_key,
 			snapshot_key = excluded.snapshot_key, vcpus = excluded.vcpus, memory_mib = excluded.memory_mib,
-			created_at = excluded.created_at`,
-		t.ID, t.Name, t.RootfsKey, t.KernelKey, nullStr(t.SnapshotKey), t.VCPUs, t.MemoryMiB, s.timeArg(t.CreatedAt))
+			disk_mib = excluded.disk_mib, description = excluded.description, created_at = excluded.created_at`, s.templateArgs(t)...)
 	if isUniqueErr(err) {
 		return ErrConflict
 	}
@@ -1114,7 +1110,7 @@ func scanTemplate(sc interface{ Scan(...any) error }) (Template, error) {
 	var t Template
 	var snap sql.NullString
 	var created any
-	err := sc.Scan(&t.ID, &t.Name, &t.RootfsKey, &t.KernelKey, &snap, &t.VCPUs, &t.MemoryMiB, &created)
+	err := sc.Scan(&t.ID, &t.Name, &t.RootfsKey, &t.KernelKey, &snap, &t.VCPUs, &t.MemoryMiB, &t.DiskMiB, &t.Description, &created)
 	if err != nil {
 		return Template{}, err
 	}
@@ -1126,20 +1122,15 @@ func scanTemplate(sc interface{ Scan(...any) error }) (Template, error) {
 // CreateTemplateIfAbsent inserts t unless a template with the same id or
 // name exists (ON CONFLICT DO NOTHING); existing rows are never overwritten.
 func (s *SQL) CreateTemplateIfAbsent(ctx context.Context, t Template) error {
-	if t.CreatedAt.IsZero() {
-		t.CreatedAt = time.Now().UTC()
+	if err := s.CreateTemplate(ctx, t); !errors.Is(err, ErrConflict) {
+		return err
 	}
-	_, err := s.exec(ctx, `INSERT INTO templates
-		(id, name, rootfs_key, kernel_key, snapshot_key, vcpus, memory_mib, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT DO NOTHING`,
-		t.ID, t.Name, t.RootfsKey, t.KernelKey, nullStr(t.SnapshotKey), t.VCPUs, t.MemoryMiB, s.timeArg(t.CreatedAt))
-	return err
+	return nil
 }
 
 func (s *SQL) GetTemplate(ctx context.Context, id string) (Template, error) {
 	t, err := scanTemplate(s.queryRow(ctx,
-		"SELECT id, name, rootfs_key, kernel_key, snapshot_key, vcpus, memory_mib, created_at FROM templates WHERE id = ?", id))
+		"SELECT "+templateCols+" FROM templates WHERE id = ?", id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Template{}, ErrNotFound
 	}
@@ -1147,7 +1138,7 @@ func (s *SQL) GetTemplate(ctx context.Context, id string) (Template, error) {
 }
 
 func (s *SQL) ListTemplates(ctx context.Context) ([]Template, error) {
-	rows, err := s.query(ctx, "SELECT id, name, rootfs_key, kernel_key, snapshot_key, vcpus, memory_mib, created_at FROM templates ORDER BY id")
+	rows, err := s.query(ctx, "SELECT "+templateCols+" FROM templates ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
@@ -1183,13 +1174,18 @@ func (s *SQL) CreateSandbox(ctx context.Context, sb Sandbox) error {
 const insertSandboxCols = "id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at, api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended, name, secret_state, run, end_reason, ingress, volumes, services"
 
 // insertSandbox is the INSERT of these columns. Each gets its placeholder here, so
-// that metaExpr can't end up at another column: SQLite would not notice.
-func (s *SQL) insertSandbox(cols string) string {
+// that metaExpr can't end up at another column: SQLite would not notice. With
+// checkTemplate, template_id is templateExpr: a sandbox whose template is gone
+// is refused (ErrTemplateGone).
+func (s *SQL) insertSandbox(cols string, checkTemplate bool) string {
 	exprs := strings.Split(cols, ", ")
 	for i, c := range exprs {
 		exprs[i] = "?"
-		if c == "metadata" {
+		switch {
+		case c == "metadata":
 			exprs[i] = s.metaExpr()
+		case c == "template_id" && checkTemplate:
+			exprs[i] = s.templateExpr()
 		}
 	}
 	return "INSERT INTO sandboxes (" + cols + ") VALUES (" + strings.Join(exprs, ", ") + ")"
@@ -1211,7 +1207,7 @@ func (s *SQL) insertSandboxRow(ctx context.Context, tx *sql.Tx, sb Sandbox) erro
 	if sb.SecretState, err = s.addUses(ctx, tx, sb.ID, sb.OwnerID, sb.Uses); err != nil {
 		return err
 	}
-	q := s.insertSandbox(insertSandboxCols)
+	q := s.insertSandbox(insertSandboxCols, true)
 	_, err = tx.ExecContext(ctx, s.rebind(q),
 		sb.ID, sb.OwnerID, sb.TemplateID, nullStr(sb.NodeID), sb.Runtime, sb.State,
 		nullStr(sb.SnapshotKey), nullStr(sb.ParentID), meta, s.timePtr(sb.ExpiresAt), sb.PreviewAuth,
@@ -1220,6 +1216,9 @@ func (s *SQL) insertSandboxRow(ctx context.Context, tx *sql.Tx, sb Sandbox) erro
 		sb.VCPUs, sb.MemoryMiB, sb.DiskMiB, sb.StoredBytes, sb.FromSnapshot, sb.Suspended, sb.Name, sb.SecretState, sb.Run, sb.EndReason, sb.Ingress, sb.Volumes, sb.Services)
 	if isUniqueErr(err) {
 		return ErrConflict
+	}
+	if isNoTemplateErr(err) {
+		return ErrTemplateGone
 	}
 	return err
 }

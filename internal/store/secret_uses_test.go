@@ -50,6 +50,8 @@ func TestUpgradeFindsWhoMayUseSecrets(t *testing.T) {
 			"ALTER TABLE owners DROP COLUMN default_vcpus",
 			"ALTER TABLE owners DROP COLUMN default_memory_mib",
 			"ALTER TABLE owners DROP COLUMN default_disk_mib",
+			"ALTER TABLE templates DROP COLUMN disk_mib",
+			"ALTER TABLE templates DROP COLUMN description",
 			"DELETE FROM schema_migrations WHERE version >= 28",
 		} {
 			if _, err := db.Exec(q); err != nil {

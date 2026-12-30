@@ -654,12 +654,11 @@ func (s *Server) seedTemplates() {
 	if s.cfg.Store == nil {
 		return
 	}
-	named := []store.Template{codingAgentTemplate, desktopTemplate, dockerTemplate, naviTemplate, runnerTemplate, t3osTemplate}
 	id := s.cfg.DefaultTemplate
-	if !slices.ContainsFunc(named, func(t store.Template) bool { return t.ID == id }) {
+	if !slices.ContainsFunc(builtInTemplates, func(t store.Template) bool { return t.ID == id }) {
 		s.seedTemplate(store.Template{ID: id, Name: id, VCPUs: proto.DefaultVCPUs, MemoryMiB: proto.DefaultMemoryMiB})
 	}
-	for _, t := range named {
+	for _, t := range builtInTemplates {
 		s.seedTemplate(t)
 	}
 }

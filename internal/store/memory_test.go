@@ -45,7 +45,10 @@ func TestMemoryCRUD(t *testing.T) {
 	if err := m.UpsertNode(ctx, store.Node{ID: "n1", Runtime: "local", State: "ready"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.CreateSandbox(ctx, store.Sandbox{ID: "s1", OwnerID: "o1", State: "running", Metadata: map[string]string{"a": "b"}}); err != nil {
+	if err := m.UpsertTemplate(ctx, store.Template{ID: "t", Name: "t"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.CreateSandbox(ctx, store.Sandbox{ID: "s1", OwnerID: "o1", TemplateID: "t", State: "running", Metadata: map[string]string{"a": "b"}}); err != nil {
 		t.Fatal(err)
 	}
 	s, _ := m.GetSandbox(ctx, "s1")
