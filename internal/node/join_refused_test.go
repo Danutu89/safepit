@@ -219,3 +219,27 @@ func TestEarlyBeats(t *testing.T) {
 		}
 	}
 }
+
+// A registration ends the pause of the tunnels that were refused before it.
+func TestRegistrationEndsThePauseOfTheTunnels(t *testing.T) {
+	g := newRestartingGateway(t, time.Hour)
+	n := joiningNode(t)
+	registered, paused := n.rejoin.next(), make(chan struct{})
+	go func() {
+		pause(t.Context(), time.Hour, registered)
+		close(paused)
+	}()
+	if _, err := n.Register(t.Context(), JoinConfig{GatewayURL: g.URL, JoinToken: "join"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-paused:
+	case <-time.After(10 * time.Second):
+		t.Fatal("still paused")
+	}
+	select {
+	case <-n.rejoin.next():
+		t.Error("the next registration has come already")
+	default:
+	}
+}
