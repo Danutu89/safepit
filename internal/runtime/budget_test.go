@@ -65,7 +65,9 @@ func TestGVisorProcessBudget(t *testing.T) {
 		{"create", 2, func() error { _, err := g.Create(ctx, Spec{ID: "sb1", Template: "base"}); return err }},
 		{"pause", 1, func() error { return g.Pause(ctx, "sb1") }},
 		{"resume", 1, func() error { return g.Resume(ctx, "sb1") }},
-		{"snapshot", 1, func() (err error) { m, err = g.Snapshot(ctx, "sb1", st, "snap/1"); return err }},
+		// The guest stands still around the checkpoint: runsc lets it go on before
+		// its memory limit is back, see saveRoom.
+		{"snapshot", 3, func() (err error) { m, err = g.Snapshot(ctx, "sb1", st, "snap/1"); return err }},
 		{"restore", 1, func() error { _, err := g.Restore(ctx, Spec{ID: "sb2", Template: "base"}, st, m); return err }},
 		{"destroy", 2, func() error { return g.Destroy(ctx, "sb1") }},
 	} {
@@ -78,6 +80,17 @@ func TestGVisorProcessBudget(t *testing.T) {
 		if len(calls) > op.budget {
 			t.Errorf("%s runs runsc %d times, more than its budget of %d: %q", op.name, len(calls), op.budget, calls)
 		}
+	}
+	// A hibernation finds it paused.
+	if err := g.Pause(ctx, "sb2"); err != nil {
+		t.Fatal(err)
+	}
+	runner.take()
+	if _, err := g.Snapshot(ctx, "sb2", newPutCounter(t, filepath.Join(base, "hibernated")), "snap/2"); err != nil {
+		t.Fatal(err)
+	}
+	if calls := runner.take(); len(calls) > 1 {
+		t.Errorf("the snapshot of a paused sandbox runs runsc %d times, more than its budget of 1: %q", len(calls), calls)
 	}
 	if n := st.puts.Load(); n > 2 { // the checkpoint and the manifest
 		t.Errorf("a snapshot is %d blobs, more than its budget of 2", n)

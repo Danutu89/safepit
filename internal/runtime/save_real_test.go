@@ -4,6 +4,7 @@ package runtime
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Danutu89/safepit/internal/guest"
 	"github.com/Danutu89/safepit/internal/proto"
@@ -23,6 +25,32 @@ type remote struct{ snapshot.SnapshotStore }
 
 func (r remote) LocalPath(key string) (string, error) {
 	return r.SnapshotStore.(*snapshot.Disk).LocalPath(key)
+}
+
+// saveError adds to the error of a failed save, or of a call after it, why the
+// sandbox ended, if it did: runsc only says that nobody answers any more.
+func saveError(rt Runtime, id string, err error) error {
+	c, ok := rt.(ExitChecker)
+	if err == nil || !ok {
+		return err
+	}
+	why, ended := c.Exited(id)
+	for end := time.Now().Add(time.Second); !ended && time.Now().Before(end); why, ended = c.Exited(id) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !ended {
+		return fmt.Errorf("%w (the sandbox still runs)", err)
+	}
+	if g, ok := rt.(*GVisor); ok {
+		for _, name := range []string{"memory.events", "memory.current", "memory.stat"} {
+			b, err := os.ReadFile(filepath.Join(filepath.Dir(g.memoryEvents(id)), name))
+			why += fmt.Sprintf("; %s: %q", name, b)
+			if err != nil {
+				why += " " + err.Error()
+			}
+		}
+	}
+	return fmt.Errorf("%w (the sandbox ended: %s)", err, why)
 }
 
 // testRealSaves: what Saver promises, on a real guest. It is the same for every
@@ -50,7 +78,7 @@ func testRealSaves(t *testing.T, rt interface {
 				if err == nil {
 					saved = append(saved, m)
 				}
-				return err
+				return saveError(rt, spec.ID, err)
 			})
 			if calls != 1 {
 				t.Errorf("Done was called %d times", calls)
@@ -124,7 +152,7 @@ func testRealSaves(t *testing.T, rt interface {
 		if i == 0 {
 			again, err := rt.Save(t.Context(), "savea", disk, "snapshots/again/", SaveOptions{})
 			if err != nil {
-				t.Fatal(err)
+				t.Fatal(saveError(rt, "savea", err))
 			}
 			if err := rt.Destroy(t.Context(), "savea"); err != nil {
 				t.Fatal(err)
@@ -190,7 +218,7 @@ func testRealTree(t *testing.T, rt interface {
 		}
 		again, err := rt.Save(t.Context(), spec.ID, disk, "snapshots/"+string(rune('a'+i))+"/", SaveOptions{RootOnly: rootOnly})
 		if err != nil || !again.NoTemplate {
-			t.Fatalf("%+v, %v", again, err)
+			t.Fatalf("%+v, %v", again, saveError(rt, spec.ID, err))
 		}
 		copied := spec
 		copied.ID = "treeb"
@@ -207,7 +235,7 @@ func testRealTree(t *testing.T, rt interface {
 	// As the node hibernates it.
 	h, err := rt.Snapshot(t.Context(), spec.ID, disk, "sandboxes/treea/hibernate/")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal(saveError(rt, spec.ID, err))
 	}
 	if err := rt.Destroy(t.Context(), spec.ID); err != nil {
 		t.Fatal(err)

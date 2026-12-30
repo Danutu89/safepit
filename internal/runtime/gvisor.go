@@ -77,6 +77,9 @@ type GVisor struct {
 	// until nothing of the sandbox is left.
 	claimed map[string]bool
 	lock    *os.File
+
+	roomOnce sync.Once
+	room     chan struct{} // see saveRoom
 }
 
 type gvInst struct {
@@ -90,6 +93,7 @@ type gvInst struct {
 	// checkpoint of one that was, see gvUpperNote.
 	onFiles bool
 	started time.Time
+	saving  saveRoom
 	console console
 	output  chan struct{} // closed when nothing can write to console any more
 }
@@ -602,7 +606,21 @@ func (g *GVisor) Pause(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	return g.run(ctx, in.args("pause", id)...)
+	in.saving.mu.Lock()
+	defer in.saving.mu.Unlock()
+	if in.saving.raised {
+		return nil // a save left it standing still, see lowerLimit
+	}
+	return g.pause(ctx, in)
+}
+
+// pause is Pause for who holds in.saving.mu.
+func (g *GVisor) pause(ctx context.Context, in *gvInst) error {
+	if err := g.run(ctx, in.args("pause", in.id)...); err != nil {
+		return err
+	}
+	in.saving.paused = true
+	return nil
 }
 
 func (g *GVisor) Resume(ctx context.Context, id string) error {
@@ -610,7 +628,19 @@ func (g *GVisor) Resume(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	return g.run(ctx, in.args("resume", id)...)
+	in.saving.mu.Lock()
+	defer in.saving.mu.Unlock()
+	if in.saving.raised { // a save left it standing still for this
+		if err := g.lowerLimit(in, ""); err != nil {
+			return err
+		}
+		g.endRoom(in, "")
+	}
+	if err := g.run(ctx, in.args("resume", id)...); err != nil {
+		return err
+	}
+	in.saving.paused = false
+	return nil
 }
 
 func (g *GVisor) Snapshot(ctx context.Context, id string, store snapshot.SnapshotStore, prefix string) (*snapshot.Manifest, error) {
@@ -618,13 +648,13 @@ func (g *GVisor) Snapshot(ctx context.Context, id string, store snapshot.Snapsho
 	if err != nil {
 		return nil, err
 	}
-	ckptDir, err := os.MkdirTemp(in.dir, "checkpoint-")
+	dir, err := os.MkdirTemp(in.dir, "checkpoint-")
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(ckptDir)
-	// --leave-running keeps a fork's source alive after the checkpoint.
-	if err := g.run(ctx, in.args("checkpoint", "--leave-running", "--image-path", ckptDir, id)...); err != nil {
+	defer os.RemoveAll(dir)
+	ckptDir := filepath.Join(dir, "checkpoint")
+	if err := g.capture(ctx, in, "", ckptDir, SaveOptions{ForFork: true}); err != nil {
 		return nil, err
 	}
 	pr, pw := io.Pipe()
@@ -714,6 +744,10 @@ func (g *GVisor) discard(ctx context.Context, in *gvInst) error {
 	if err := g.removeDir(in); err != nil {
 		return err
 	}
+	in.saving.mu.Lock()
+	in.saving.raised = false // its cgroup is gone
+	g.endRoom(in, "")
+	in.saving.mu.Unlock()
 	g.forget(in.id)
 	return nil
 }

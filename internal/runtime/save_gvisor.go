@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
@@ -126,16 +127,40 @@ func (g *GVisor) savedManifest(spec Spec) *snapshot.Manifest {
 }
 
 // capture writes the files of a running sandbox, and its checkpoint, of one and
-// the same moment.
+// the same moment, both in one directory. A sandbox that was paused stays so.
 func (g *GVisor) capture(ctx context.Context, in *gvInst, upper, ckpt string, opt SaveOptions) (err error) {
-	if err := g.run(ctx, in.args("pause", in.id)...); err != nil {
+	in.saving.mu.Lock()
+	defer in.saving.mu.Unlock()
+	if err := g.placeForRoom(ctx, in); err != nil {
 		return err
 	}
-	defer func() {
+	defer g.endRoom(in, filepath.Dir(ckpt))
+	paused, caller := in.saving.paused, ctx
+	// runsc only asks for the save. Without it the sentry would go on writing, with
+	// the room for that taken back: so a caller that went away is waited for.
+	ctx = context.WithoutCancel(ctx)
+	if !paused {
+		if err := g.pause(ctx, in); err != nil {
+			return err
+		}
+	}
+	if err = g.beginRoom(caller, in); err == nil {
+		err = g.writeSave(ctx, in, upper, ckpt, opt)
+	}
+	if lerr := g.lowerLimit(in, filepath.Dir(ckpt)); lerr != nil {
+		slog.Error("a sandbox was not resumed after a snapshot", "sandbox", in.id, "err", lerr)
+		return errors.Join(err, lerr)
+	}
+	if !paused {
 		ctx, cancel := cleanupContext(ctx)
 		defer cancel()
+		in.saving.paused = false // for the node it runs, also when this fails
 		err = errors.Join(err, g.run(ctx, in.args("resume", in.id)...))
-	}()
+	}
+	return err
+}
+
+func (g *GVisor) writeSave(ctx context.Context, in *gvInst, upper, ckpt string, opt SaveOptions) error {
 	if opt.RootOnly || !opt.ForFork {
 		if err := g.run(ctx, in.args("tar", "rootfs-upper", "--file", upper, in.id)...); err != nil {
 			return err
