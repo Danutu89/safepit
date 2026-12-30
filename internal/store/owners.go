@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -897,8 +899,52 @@ func (s *SQL) SetStoredBytes(ctx context.Context, nodeID string, bytes map[strin
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	for id, now := range changed {
-		if _, err := s.exec(ctx, "UPDATE sandboxes SET stored_bytes = ? WHERE id = ? AND node_id = ?", now, id, nodeID); err != nil {
+	for ids := range slices.Chunk(slices.Sorted(maps.Keys(changed)), usageStep) {
+		if err := s.storeBytes(ctx, nodeID, ids, changed); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// storeBytes writes what the sandboxes ids of a node take, with one statement
+// for all of them.
+func (s *SQL) storeBytes(ctx context.Context, nodeID string, ids []string, bytes map[string]int64) error {
+	var args []any
+	for _, id := range ids {
+		args = append(args, id, bytes[id])
+	}
+	args = append(args, nodeID)
+	with := "WITH v (id, bytes) AS (VALUES (CAST(? AS TEXT), CAST(? AS BIGINT))" + strings.Repeat(", (?, ?)", len(ids)-1) + ") UPDATE sandboxes SET stored_bytes = v.bytes FROM "
+	if !s.pg {
+		_, err := s.exec(ctx, with+"v WHERE sandboxes.id = v.id AND node_id = ?", args...)
+		return err
+	}
+	// While it holds many rows it must not wait for one: whoever has that one may
+	// wait for one of these. What somebody else holds is left out, and written
+	// alone after that.
+	rows, err := s.db.QueryContext(ctx, s.rebind(with+`(SELECT b.id, v.bytes FROM sandboxes b JOIN v ON b.id = v.id WHERE b.node_id = ? FOR UPDATE OF b SKIP LOCKED) v
+		WHERE sandboxes.id = v.id RETURNING sandboxes.id`), args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	wrote := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		wrote[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if wrote[id] {
+			continue
+		}
+		if _, err := s.exec(ctx, "UPDATE sandboxes SET stored_bytes = ? WHERE id = ? AND node_id = ?", bytes[id], id, nodeID); err != nil {
 			return err
 		}
 	}
