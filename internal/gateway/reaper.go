@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/Danutu89/safepit/internal/proto"
@@ -18,18 +19,19 @@ func (s *Server) reapLoop() {
 	}
 	t := time.NewTicker(interval)
 	defer t.Stop()
+	r := newReaping(func() bool { return true })
 	for {
 		select {
 		case <-s.stop:
 			return
 		case now := <-t.C:
-			s.reapExpired(now)
+			s.reapRound(r, now)
 		}
 	}
 }
 
-// reaperDestroyTimeout bounds one expired-sandbox destroy so a hung node
-// cannot block the reaper loop.
+// reaperDestroyTimeout bounds one destroy of the reaper, so that one that hangs
+// gives its place on the node to another.
 const reaperDestroyTimeout = 30 * time.Second
 
 // deleteTimeout bounds the destroy a client asked for. It goes on without the
@@ -69,12 +71,20 @@ func abandoned(sb store.Sandbox, now time.Time) bool {
 	return sb.State == proto.StateCreating && now.Sub(sb.CreatedAt) > createTimeout+createGrace
 }
 
-// reapExpired destroys abandoned creates, sandboxes past ExpiresAt and those
-// lost more than lostRetention ago through the normal delete path (node destroy
-// + store soft delete + usage events). Each destroy has its own timeout; a
-// disconnected node leaves the record untouched so the next tick retries (no
-// orphaned VMs).
+// reapExpired is one round of the reaper from its beginning to its end.
 func (s *Server) reapExpired(now time.Time) {
+	r := newReaping(func() bool { return true })
+	s.reapRound(r, now)
+	r.wg.Wait()
+}
+
+// reapRound destroys abandoned creates, sandboxes past ExpiresAt and those
+// lost more than lostRetention ago through the normal delete path (node destroy
+// + store soft delete + usage events), and then those that were idle for too
+// long: each node by itself, in the background. Each destroy has its own
+// timeout; a disconnected node leaves the record untouched so the next tick
+// retries (no orphaned VMs).
+func (s *Server) reapRound(r *reaping, now time.Time) {
 	ctx := s.baseCtx
 	if ctx == nil {
 		ctx = context.Background()
@@ -91,13 +101,14 @@ func (s *Server) reapExpired(now time.Time) {
 	s.pruneHistorySoon(ctx, now)
 	s.pruneEventsSoon(ctx, now)
 	s.pruneSent(ctx, now)
+	over, idle := map[string][]store.Sandbox{}, map[string][]store.Sandbox{} // by node
+	nodes := map[string]bool{}
 	for _, sb := range list {
-		stuck := abandoned(sb, now)
-		if stuck {
-			if _, err := s.cfg.Store.GetQueued(ctx, sb.ID); !errors.Is(err, store.ErrNotFound) {
-				continue // queueLoop puts it back
-			}
+		if sb.IdleDeleteSec > 0 && sb.OwnerSuspendedAt == nil && sb.Suspended == "" && sb.State != proto.StateCreating && sb.State != proto.StateLost {
+			idle[sb.NodeID] = append(idle[sb.NodeID], sb)
+			nodes[sb.NodeID] = true
 		}
+		stuck := abandoned(sb, now)
 		if sb.State == proto.StateLost {
 			s.runLost(ctx, sb) // if who marked it so did not get to that
 		}
@@ -107,88 +118,98 @@ func (s *Server) reapExpired(now time.Time) {
 		if !stuck && !lostTooLong(sb, now) && (sb.ExpiresAt == nil || now.Before(*sb.ExpiresAt)) {
 			continue
 		}
-		dctx, cancel := context.WithTimeout(ctx, reaperDestroyTimeout)
-		why := "timeout"
-		switch {
-		case stuck:
-			why = "" // it never was a sandbox
-		case sb.State == proto.StateError:
-			why = "error"
-		case sb.State == proto.StateLost:
-			why = cmp.Or(sb.EndReason, "lost")
-		default: // the list is from before the ones that this loop has destroyed
-			if cur, err := s.cfg.Store.GetSandbox(dctx, sb.ID); err != nil || cur.ExpiresAt == nil || now.Before(*cur.ExpiresAt) {
-				cancel()
-				continue
-			} else {
-				why = cmp.Or(cur.EndReason, why)
-			}
-		}
-		err := s.destroySandbox(dctx, sb, why)
-		cancel()
-		if err != nil {
-			s.log.Warn("reaper: destroy expired sandbox failed, will retry", "sandbox", sb.ID, "err", err)
-			continue
-		}
-		if stuck && sb.ParentID != "" {
-			// A cross-node fork may have left its copy in the shared store.
-			if nc, err := s.resolveNode(ctx, sb.NodeID); err == nil {
-				s.cleanupForkSnapshots(nc, "sandboxes/"+sb.ID+"/fork/")
-			}
-		}
-		s.log.Info("reaper: destroyed sandbox", "sandbox", sb.ID, "abandoned_create", stuck)
+		over[sb.NodeID] = append(over[sb.NodeID], sb)
+		nodes[sb.NodeID] = true
 	}
-	s.reapSnapshots(ctx, now)
-	s.reapIdle(ctx, list, now)
+	for node := range nodes {
+		r.start("node "+node, func() {
+			r.each(ctx, over[node], func(sb store.Sandbox) { s.reapOver(ctx, sb, now) })
+			s.reapIdle(ctx, r, node, idle[node], now)
+		})
+	}
+	r.start("snapshots", func() { s.reapSnapshots(ctx, now) })
 }
 
-// reapIdle deletes the sandboxes that nobody called for their IdleDeleteSec.
-// The nodes know when that was, and have the last word.
-func (s *Server) reapIdle(ctx context.Context, list []store.Sandbox, now time.Time) {
-	byNode := map[string][]store.Sandbox{}
-	for _, sb := range list {
-		if sb.IdleDeleteSec > 0 && sb.OwnerSuspendedAt == nil && sb.Suspended == "" && sb.State != proto.StateCreating && sb.State != proto.StateLost {
-			byNode[sb.NodeID] = append(byNode[sb.NodeID], sb)
+// reapOver destroys sb, whose time was over when the round began.
+func (s *Server) reapOver(ctx context.Context, sb store.Sandbox, now time.Time) {
+	stuck := abandoned(sb, now)
+	if stuck {
+		if _, err := s.cfg.Store.GetQueued(ctx, sb.ID); !errors.Is(err, store.ErrNotFound) {
+			return // queueLoop puts it back
 		}
 	}
-	for node, list := range byNode {
-		nc, err := s.resolveNode(ctx, node)
-		if err != nil {
-			continue // the ones on it wait until it is back
+	dctx, cancel := context.WithTimeout(ctx, reaperDestroyTimeout)
+	defer cancel()
+	why := "timeout"
+	switch {
+	case stuck:
+		why = "" // it never was a sandbox
+	case sb.State == proto.StateError:
+		why = "error"
+	case sb.State == proto.StateLost:
+		why = cmp.Or(sb.EndReason, "lost")
+	default: // the list is from before the ones that this round has destroyed
+		cur, err := s.cfg.Store.GetSandbox(dctx, sb.ID)
+		if err != nil || cur.ExpiresAt == nil || now.Before(*cur.ExpiresAt) {
+			return
 		}
-		var held []proto.NodeSandbox
-		lctx, cancel := context.WithTimeout(ctx, reaperDestroyTimeout)
-		err = nc.do(lctx, http.MethodGet, "/internal/v1/sandboxes", nil, &held)
-		cancel()
-		if err != nil {
-			s.log.Warn("reaper: list the sandboxes of a node failed", "node", node, "err", err)
-			continue
-		}
-		seen := make(map[string]proto.NodeSandbox, len(held))
-		for _, ns := range held {
-			seen[ns.ID] = ns
-		}
-		for _, sb := range list {
-			ns := seen[sb.ID]
-			if ns.State != proto.StatePaused && ns.State != proto.StateHibernated ||
-				now.Sub(ns.LastActive) < time.Duration(sb.IdleDeleteSec)*time.Second {
-				continue
-			}
-			dctx, cancel := context.WithTimeout(ctx, reaperDestroyTimeout)
-			err := s.destroyWith(dctx, sb, "idle", func(nc *nodeConn) error {
-				return nc.do(dctx, http.MethodPost, "/internal/v1/sandboxes/"+sb.ID+"/expire-idle", proto.NodeExpireIdleRequest{IdleSec: sb.IdleDeleteSec}, nil)
-			})
-			cancel()
-			var ae *apiError
-			switch {
-			case err == nil:
-				s.log.Info("reaper: deleted idle sandbox", "sandbox", sb.ID)
-			case errors.As(err, &ae) && ae.code == http.StatusConflict: // called meanwhile
-			default: // 404: the node is older than this gateway
-				s.log.Warn("reaper: delete idle sandbox failed, will retry", "sandbox", sb.ID, "node", node, "err", err)
-			}
+		why = cmp.Or(cur.EndReason, why)
+	}
+	if err := s.destroySandbox(dctx, sb, why); err != nil {
+		s.log.Warn("reaper: destroy expired sandbox failed, will retry", "sandbox", sb.ID, "err", err)
+		return
+	}
+	if stuck && sb.ParentID != "" {
+		// A cross-node fork may have left its copy in the shared store.
+		if nc, err := s.resolveNode(ctx, sb.NodeID); err == nil {
+			s.cleanupForkSnapshots(nc, "sandboxes/"+sb.ID+"/fork/")
 		}
 	}
+	s.log.Info("reaper: destroyed sandbox", "sandbox", sb.ID, "abandoned_create", stuck)
+}
+
+// reapIdle deletes those of list, all on node, that nobody called for their
+// IdleDeleteSec. The node knows when that was, and has the last word.
+func (s *Server) reapIdle(ctx context.Context, r *reaping, node string, list []store.Sandbox, now time.Time) {
+	if len(list) == 0 {
+		return
+	}
+	nc, err := s.resolveNode(ctx, node)
+	if err != nil {
+		return // they wait until it is back
+	}
+	var held []proto.NodeSandbox
+	lctx, cancel := context.WithTimeout(ctx, reaperDestroyTimeout)
+	err = nc.do(lctx, http.MethodGet, "/internal/v1/sandboxes", nil, &held)
+	cancel()
+	if err != nil {
+		s.log.Warn("reaper: list the sandboxes of a node failed", "node", node, "err", err)
+		return
+	}
+	seen := make(map[string]proto.NodeSandbox, len(held))
+	for _, ns := range held {
+		seen[ns.ID] = ns
+	}
+	list = slices.DeleteFunc(list, func(sb store.Sandbox) bool {
+		ns := seen[sb.ID]
+		return ns.State != proto.StatePaused && ns.State != proto.StateHibernated ||
+			now.Sub(ns.LastActive) < time.Duration(sb.IdleDeleteSec)*time.Second
+	})
+	r.each(ctx, list, func(sb store.Sandbox) {
+		dctx, cancel := context.WithTimeout(ctx, reaperDestroyTimeout)
+		defer cancel()
+		err := s.destroyWith(dctx, sb, "idle", func(nc *nodeConn) error {
+			return nc.do(dctx, http.MethodPost, "/internal/v1/sandboxes/"+sb.ID+"/expire-idle", proto.NodeExpireIdleRequest{IdleSec: sb.IdleDeleteSec}, nil)
+		})
+		var ae *apiError
+		switch {
+		case err == nil:
+			s.log.Info("reaper: deleted idle sandbox", "sandbox", sb.ID)
+		case errors.As(err, &ae) && ae.code == http.StatusConflict: // called meanwhile
+		default: // 404: the node is older than this gateway
+			s.log.Warn("reaper: delete idle sandbox failed, will retry", "sandbox", sb.ID, "node", node, "err", err)
+		}
+	})
 }
 
 // destroySandbox removes a sandbox's node resources and store record and

@@ -225,13 +225,15 @@ func (s *Server) reaperLoopHA() {
 	}
 	t := time.NewTicker(interval)
 	defer t.Stop()
+	r := newReaping(s.leader.Load)
+	defer r.wg.Wait() // baseCtx has ended
 	for {
 		select {
 		case <-s.baseCtx.Done():
 			return
 		case now := <-t.C:
 			if s.leader.Load() {
-				s.reapExpired(now)
+				s.reapRound(r, now)
 			}
 		}
 	}
