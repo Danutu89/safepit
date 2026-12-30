@@ -144,7 +144,7 @@ func (m *Memory) addSandboxes(sbs []Sandbox, q Quota) error {
 		return err
 	}
 	if o != nil {
-		if err := o.Limits.checkStorage(m.useOfOwner(o.ID).storage()); err != nil {
+		if err := o.Limits.checkStorage(m.useOfOwner(o.ID)); err != nil {
 			return err
 		}
 	}

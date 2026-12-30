@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 
@@ -15,7 +16,7 @@ func (s *Server) restoreSandbox(ctx context.Context, c caller, sb store.Sandbox,
 	if ref == "" {
 		return store.Sandbox{}, &apiError{code: http.StatusBadRequest, msg: "snapshot is required: the id or the name of one"}
 	}
-	if err := refuseWhileRun(sb); err != nil {
+	if err := cmp.Or(refuseWhileRun(sb), refuseVolumes(sb, "a snapshot can't be restored in the place of a sandbox with a volume: delete the sandbox, and create one from the snapshot with the volume")); err != nil {
 		return store.Sandbox{}, err
 	}
 	conflict := func(msg string) (store.Sandbox, error) {

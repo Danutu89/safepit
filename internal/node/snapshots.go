@@ -189,6 +189,9 @@ func (n *Node) SaveSnapshot(ctx context.Context, id string, req proto.NodeSaveRe
 	if len(e.auth) > 0 {
 		return nil, errSaveWithAuth
 	}
+	if len(e.spec.Volumes) > 0 && !req.RootOnly {
+		return nil, errVolumeSnapshot
+	}
 	if err := n.refuseWhileRun(ctx, e); err != nil {
 		return nil, err
 	}
@@ -294,6 +297,13 @@ func (n *Node) CreateFromSnapshot(ctx context.Context, snap string, req proto.No
 	if err != nil {
 		return nil, err
 	}
+	volumes, err := n.takeVolumes(req.Volumes)
+	if err != nil {
+		return nil, err
+	}
+	if len(volumes) > 0 && !m.RootOnly {
+		return nil, errVolumeMemory
+	}
 	e, err := n.reserve(req.ID, req.Egress)
 	if err != nil {
 		return nil, err
@@ -305,6 +315,7 @@ func (n *Node) CreateFromSnapshot(ctx context.Context, snap string, req proto.No
 	if m.RootOnly {
 		spec.VCPUs, spec.MemoryMiB, spec.DiskMiB = req.VCPUs, req.MemoryMiB, max(req.DiskMiB, m.DiskMiB)
 	}
+	spec.Volumes = volumes
 	if err := n.startFrom(ctx, e, spec, n.cfg.Snapshots, m); err != nil {
 		return nil, err
 	}
@@ -330,9 +341,12 @@ func (n *Node) startFrom(ctx context.Context, e *entry, spec runtime.Spec, store
 		spec.CACert = e.proxy.CACertPEM()
 	}
 	inst, err := n.cfg.Runtime.Restore(ctx, spec, store, m)
+	if err == nil {
+		err = n.mountVolumes(ctx, e)
+	}
 	if err != nil {
 		n.abandon(ctx, e)
-		return err
+		return volumeError(err)
 	}
 	switch {
 	case !m.RootOnly:

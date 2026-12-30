@@ -168,6 +168,11 @@ func (s *Server) saveSnapshot(ctx context.Context, c caller, sb store.Sandbox, n
 	if err := refuseWhileRun(sb); err != nil {
 		return store.Snapshot{}, err
 	}
+	if !req.RootOnly {
+		if err := refuseVolumes(sb, "a sandbox with a volume can be saved only with root_only, without its memory; the files of the volume are not in the snapshot"); err != nil {
+			return store.Snapshot{}, err
+		}
+	}
 	sn := store.Snapshot{
 		ID: newID("snap"), OwnerID: c.owner, Name: req.Name, APIKeyID: c.keyID, NodeID: sb.NodeID, Runtime: sb.Runtime,
 		TemplateID: sb.TemplateID, RootOnly: req.RootOnly, SourceID: sb.ID, State: proto.SnapshotCreating,

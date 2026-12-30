@@ -8,6 +8,7 @@ New here? Start with [Get started](../README.md#get-started). It takes three com
 | --- | --- |
 | [CLI](CLI.md) | Every `sp` command, with an example and its options |
 | [Snapshots and forks](SNAPSHOTS.md) | Keep a sandbox under a name, go back to it, copy it, or start from a Docker image |
+| [Volumes](VOLUMES.md) | Disks that outlive sandboxes, for data that must stay |
 | [Examples](../examples/README.md) | Editors over SSH, agents over MCP, and other setups to copy |
 | [Templates](../templates/README.md) | What a sandbox can start from, and how to build your own |
 | [SDKs](SDK.md) | Create and use sandboxes from TypeScript or Python |

@@ -61,6 +61,8 @@ func main() {
 		err = cmdNode(os.Args[2:])
 	case "snapshot":
 		err = cmdSnapshot(os.Args[2:])
+	case "volume":
+		err = cmdVolume(os.Args[2:])
 	case "snapshots":
 		err = cmdSnapshots(os.Args[2:])
 	case "doctor":

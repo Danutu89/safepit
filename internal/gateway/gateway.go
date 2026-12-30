@@ -404,6 +404,7 @@ func (s *Server) routes() {
 	m.Handle("POST /v1/sandboxes/{id}/fork", s.authed(s.idempotent(s.handleFork)))
 	m.Handle("POST /v1/sandboxes/{id}/rebuild", s.authed(s.handleRebuild))
 	s.snapshotRoutes()
+	s.volumeRoutes()
 	m.Handle("GET /v1/sandboxes/{id}/egress", s.authed(s.handleGetEgress))
 	m.Handle("PUT /v1/sandboxes/{id}/egress", s.authed(s.handlePutEgress))
 	m.Handle("PATCH /v1/sandboxes/{id}/egress", s.authed(s.handlePatchEgress))
@@ -1246,6 +1247,7 @@ func toProto(sb store.Sandbox) proto.Sandbox {
 		IdleLimits:    idleLimits(sb),
 		Run:           runOf(sb),
 		Queue:         queueOf(sb),
+		Volumes:       volumesOf(sb),
 	}
 }
 

@@ -193,6 +193,7 @@ func openFaulty(t *testing.T) (*store.SQL, *faults, func() string) {
 		s.CreateSandbox(ctx, store.Sandbox{ID: "s1", OwnerID: "o1", TemplateID: "base", NodeID: "n1", State: "running", CreatedAt: seedAt}),
 		s.PutSecret(ctx, store.Secret{OwnerID: "o1", Name: "gh", Domain: "github.com", CreatedAt: seedAt, UpdatedAt: seedAt}),
 		s.PutAuthProfile(ctx, store.AuthProfile{OwnerID: "o1", Agent: "claude", Blob: "b1", CreatedAt: seedAt, UpdatedAt: seedAt}),
+		s.CreateVolume(ctx, store.Volume{ID: "v1", OwnerID: "o1", Name: "v", NodeID: "n1", SizeMiB: 64, State: "ready"}, 0),
 		s.CreateSnapshot(ctx, store.Snapshot{ID: "sn1", OwnerID: "o1", Name: "ready", NodeID: "n1", State: "creating"}, 0),
 		s.AppendUsage(ctx, store.UsageEvent{SandboxID: "s1", OwnerID: "o1", Kind: "create", Quantity: 1, At: seedAt}),
 		s.CreateWebhook(ctx, store.Webhook{ID: "w1", OwnerID: "o1", URL: "https://example.com", Secret: "s", CreatedAt: seedAt, UpdatedAt: seedAt}, 10),
@@ -319,6 +320,12 @@ var writes = []storeOp{
 	{"create snapshot", func(ctx context.Context, s *store.SQL) error {
 		return s.CreateSnapshot(ctx, store.Snapshot{ID: "sn2", OwnerID: "o1", Name: "next", NodeID: "n1", State: "creating"}, 5)
 	}},
+	{"create volume", func(ctx context.Context, s *store.SQL) error {
+		return s.CreateVolume(ctx, store.Volume{ID: "v2", OwnerID: "o1", Name: "next", NodeID: "n1", SizeMiB: 64, State: "creating"}, 5)
+	}},
+	{"acquire volume", func(ctx context.Context, s *store.SQL) error { return s.AcquireVolume(ctx, "v1", "s1") }},
+	{"resize volume", func(ctx context.Context, s *store.SQL) error { return s.ResizeVolume(ctx, "v1", 128) }},
+	{"mark volume", func(ctx context.Context, s *store.SQL) error { return s.SetVolumeState(ctx, "v1", "ready", "deleting") }},
 	{"lease auth profile", func(ctx context.Context, s *store.SQL) error { return s.AcquireAuthLease(ctx, "o1", "claude", "s1") }},
 	{"create access request", func(ctx context.Context, s *store.SQL) error {
 		_, _, err := s.CreateAccessRequest(ctx, store.AccessRequest{ID: "a2", OwnerID: "o1", SandboxID: "s1", Hosts: []string{"b.com"}, CreatedAt: seedAt}, 5)
@@ -416,6 +423,8 @@ func TestFailedReadsAreErrors(t *testing.T) {
 		{"auth profiles", func(ctx context.Context, s *store.SQL) error { return second(s.ListAuthProfiles(ctx, "o1")) }},
 		{"snapshot", func(ctx context.Context, s *store.SQL) error { return second(s.GetSnapshot(ctx, "o1", "ready")) }},
 		{"snapshots", func(ctx context.Context, s *store.SQL) error { return second(s.ListSnapshots(ctx, "o1")) }},
+		{"volume", func(ctx context.Context, s *store.SQL) error { return second(s.GetVolume(ctx, "o1", "v")) }},
+		{"volumes", func(ctx context.Context, s *store.SQL) error { return second(s.ListVolumes(ctx, "o1")) }},
 		{"access request", func(ctx context.Context, s *store.SQL) error { return second(s.GetAccessRequest(ctx, "a1")) }},
 		{"access requests", func(ctx context.Context, s *store.SQL) error {
 			return second(s.ListAccessRequests(ctx, store.AccessRequestQuery{OwnerID: "o1"}))
@@ -489,7 +498,7 @@ func TestBusyWritesAreDoneOnce(t *testing.T) {
 func withoutClock(dump string) string {
 	var out []string
 	for part := range strings.SplitSeq(dump, "\n") {
-		if strings.HasPrefix(part, "  s1 ") || strings.HasPrefix(part, "  sn1 ") {
+		if strings.HasPrefix(part, "  s1 ") || strings.HasPrefix(part, "  sn1 ") || strings.HasPrefix(part, "  v1 ") {
 			continue
 		}
 		out = append(out, part)

@@ -69,7 +69,7 @@ func (m *Memory) CreateSnapshot(ctx context.Context, sn Snapshot, limit int, evs
 		return ErrConflict
 	}
 	if o := m.owner(sn.OwnerID); o != nil {
-		if err := cmp.Or(o.checkSuspended(), o.Limits.checkNewSnapshot(m.useOfOwner(o.ID).storage())); err != nil {
+		if err := cmp.Or(o.checkSuspended(), o.Limits.checkNewSnapshot(m.useOfOwner(o.ID))); err != nil {
 			return err
 		}
 	}
@@ -306,8 +306,8 @@ func (s *SQL) FinishSnapshot(ctx context.Context, sn Snapshot, evs ...func(Snaps
 				return err
 			}
 			if o != nil {
-				check := func(l OwnerLimits, used int64) error { return l.checkSnapshot(sn, used) }
-				if over = cmp.Or(check(OwnerLimits{MaxDiskMiBPerSandbox: o.Limits.MaxDiskMiBPerSandbox}, 0), s.checkStorageTx(ctx, tx, o.ID, o.Limits, check)); over != nil {
+				check := func(l OwnerLimits, u OwnerUse) error { return l.checkSnapshot(sn, u.storage()) }
+				if over = cmp.Or(check(OwnerLimits{MaxDiskMiBPerSandbox: o.Limits.MaxDiskMiBPerSandbox}, OwnerUse{}), s.checkStorageTx(ctx, tx, o.ID, o.Limits, check)); over != nil {
 					if !errors.As(over, new(*LimitError)) {
 						return over
 					}

@@ -124,9 +124,9 @@ PATCH /admin/v1/owners/ws_7f3k
 | `max_vcpus_per_sandbox` | vCPUs of one | no limit | `403 limit_exceeded` |
 | `max_memory_mib_per_sandbox` | Memory of one | no limit | `403 limit_exceeded` |
 | `max_disk_mib_per_sandbox` | Disk of one | no limit | `403 limit_exceeded` |
-| `max_storage_mib` | Snapshots and hibernated sandboxes together, as stored (compressed) | no limit | `429 quota_exceeded` |
+| `max_storage_mib` | Snapshots and hibernated sandboxes, as stored (compressed), and [volumes](VOLUMES.md) at their full size, together | no limit | `429 quota_exceeded` |
 
-`-1` is no limit, also over the flag of the server. `0` is allowed for `max_sandboxes` (none more) and `max_storage_mib` (no snapshots).
+`-1` is no limit, also over the flag of the server. `0` is allowed for `max_sandboxes` (none more) and `max_storage_mib` (no snapshots or volumes).
 
 **Where they hold.** On whatever makes or grows something, whichever way it came:
 
@@ -139,11 +139,13 @@ PATCH /admin/v1/owners/ws_7f3k
 | Restore in place | | yes | |
 | Snapshot | | | yes |
 | Import of an image | | yes | yes |
+| Create or resize of a volume | | | yes |
 
 - The check and the reservation are one transaction under a lock of the owner, so replicas can't exceed a limit together.
 - What a request **asks** for is never lowered in silence: it is refused. A size that it **leaves out** is the default, or the owner's limit if that is smaller. A snapshot with memory has the size it was made with; if that is over a limit, a create from it is refused.
 - Lowering a limit stops and deletes nothing. A larger sandbox keeps running, pauses and wakes. It can't be forked, rebuilt or restored until it is resized to fit.
 - **Storage** is known only when it is written. While an owner is at or over the limit, what the table says is refused. A snapshot that turns out not to fit fails, with the reason in its `error`, and its files are deleted. A sandbox that goes to sleep is never refused, because the other choice is to lose its work: it may take the owner over the limit. Sleeping, waking and deleting always work.
+- **Volumes** alone don't keep an owner from having sandboxes: a create counts only snapshots and hibernated sandboxes.
 - A key's own `max_concurrent` holds as well; the smaller one wins.
 - `GET /v1/me` shows the owner's clients their limits.
 
@@ -331,7 +333,7 @@ POST /v1/sandboxes
 - `state` is `ready`, `offline` (no heartbeat for 30 seconds) or `revoked`. `cordoned` is apart from it and survives restarts of both sides.
 - A cordoned node gets no new sandboxes: no create, import, or wake of a sandbox from another node. What is on it goes on, wakes there, and can be resized and rebuilt. A fork that can only be made there is `409`.
 - `sandboxes` says when a node is empty. Moving running sandboxes away is not in this contract.
-- `features` is what the node can do of this contract. Now there are `suspend` (it keeps a sandbox asleep by itself, whoever asks), `usage` (it counts), `states` (it says with every heartbeat what state its sandboxes are in), `attribution` (it keeps who ran a command), `agent_accounts` (it can give a sandbox the files for them) and `run` (it can make one that [runs one command](#a-sandbox-that-runs-one-command)). A node from before has `[]`.
+- `features` is what the node can do of this contract. Now there are `suspend` (it keeps a sandbox asleep by itself, whoever asks), `usage` (it counts), `states` (it says with every heartbeat what state its sandboxes are in), `attribution` (it keeps who ran a command), `agent_accounts` (it can give a sandbox the files for them) , `run` (it can make one that [runs one command](#a-sandbox-that-runs-one-command)) and `volumes` (its runtime has [volumes](VOLUMES.md)). A node from before has `[]`.
 - New commands on the server: `sp node cordon <id>` and `sp node uncordon <id>`.
 
 ## Join tokens
@@ -550,7 +552,7 @@ A client says its own name and can lie; the key is checked. Names are cut to 100
 
 ```json
 {"owner_id": "ws_7f3k", "key_id": "key_…", "sandboxes": 2, "version": "0.2.0",
- "owner": {"limits": {"max_sandboxes": 5}, "in_use": {"sandboxes": 2, "snapshot_bytes": 183500800, "asleep_bytes": 0, "queued": 0},
+ "owner": {"limits": {"max_sandboxes": 5}, "in_use": {"sandboxes": 2, "snapshot_bytes": 183500800, "asleep_bytes": 0, "volume_bytes": 0, "queued": 0},
            "suspended": {"reason": "Contact support to continue.", "since": "2027-01-10T09:00:00Z"}}}
 ```
 
