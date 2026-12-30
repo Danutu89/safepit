@@ -269,6 +269,26 @@ func httpsRedirectHandler() http.Handler {
 	})
 }
 
+// previewHTTP2 returns cfg with HTTP/2 offered to preview hosts, and to nobody
+// else. A page of a dev server loads hundreds of modules, and over HTTP/1.1 a
+// browser asks for six at a time. WebSockets go on working: HTTP/2 can't carry
+// one here and says so, and browsers open a connection for it that offers
+// HTTP/1.1 alone. The API with the tunnels of the nodes stays on HTTP/1.1.
+func previewHTTP2(cfg *tls.Config, domain string) *tls.Config {
+	h1, h2 := cfg.Clone(), cfg.Clone()
+	// The config of the server has to be the one with h2: http.Server.Serve looks
+	// there whether to set HTTP/2 up, and it runs without TLS first, for the node
+	// in this process. A client would agree on h2 and get no answer.
+	h2.NextProtos = append([]string{"h2"}, cfg.NextProtos...)
+	h2.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		if _, _, ok := gateway.ParsePreviewHost(normalizeTLSHost(hello.ServerName), domain); ok {
+			return nil, nil
+		}
+		return h1, nil
+	}
+	return h2
+}
+
 // tlsBundle is the TLS setup of the gateway listener.
 type tlsBundle struct {
 	config      *tls.Config
@@ -303,8 +323,8 @@ func buildTLSBundle(cfg *Config, st store.Store, log *slog.Logger) (*tlsBundle, 
 			config: &tls.Config{
 				GetCertificate: src.getCertificate,
 				MinVersion:     tls.VersionTLS12,
-				// HTTP/1.1 only: the node tunnel and WebSocket previews use
-				// HTTP/1.1 Upgrade, which an h2 connection would not carry.
+				// HTTP/1.1 only: the node tunnel uses its Upgrade, which HTTP/2
+				// doesn't have. For previews see previewHTTP2.
 				NextProtos: []string{"http/1.1"},
 			},
 		}, nil
@@ -340,8 +360,7 @@ func buildTLSBundle(cfg *Config, st store.Store, log *slog.Logger) (*tlsBundle, 
 			config: &tls.Config{
 				GetCertificate: src.getCertificate,
 				MinVersion:     tls.VersionTLS12,
-				// Keep acme-tls/1 for TLS-ALPN-01 challenges; http/1.1 first
-				// so Upgrade (WebSocket, tunnel) never lands on h2.
+				// Keep acme-tls/1 for TLS-ALPN-01 challenges; http/1.1 as above.
 				NextProtos: []string{"http/1.1", acme.ALPNProto},
 			},
 			httpHandler: httpHandler,

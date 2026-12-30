@@ -255,7 +255,11 @@ func (s *Server) PreviewHandler() http.Handler {
 			FlushInterval:  -1,
 			ModifyResponse: transport.CheckStatus,
 			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-				writeErr(w, http.StatusBadGateway, "preview: nothing listening on port "+strconv.Itoa(port))
+				if errors.Is(err, syscall.ECONNREFUSED) {
+					writeErr(w, http.StatusBadGateway, "preview: nothing listening on port "+strconv.Itoa(port))
+					return
+				}
+				writeErr(w, http.StatusBadGateway, fmt.Sprintf("preview: the app on port %d gave no answer (%v); it may have stopped, or get more connections at once than it accepts", port, err))
 			},
 		}
 		transport.FullDuplex(w)

@@ -142,6 +142,7 @@ type Node struct {
 	events   events        // for the webhooks of the gateway
 	reaping  chan struct{} // a place for each sandbox the reaper works on
 	trimming chan struct{} // a place for each trim that startTrim started
+	pages    pageGate
 }
 
 type entry struct {
@@ -247,6 +248,7 @@ func New(cfg Config) *Node {
 		retellAfter: time.Second, openGrace: openGrace, endedNow: make(chan struct{}, 1), rejoin: newRejoin(), events: events{more: make(chan struct{}, 1)},
 		reaping:    make(chan struct{}, reapParallel),
 		trimming:   make(chan struct{}, trimParallel),
+		pages:      pageGate{wait: time.Second},
 		stopScript: stopScript,
 		forks:      cfg.Snapshots, imports: newImports(),
 	}
@@ -2059,6 +2061,15 @@ func (n *Node) servePreview(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("bad port"))
 		return
 	}
+	began := func() {}
+	if browser := r.Header.Get(proto.HeaderPreviewBrowser); browser != "" {
+		// Before the sandbox is acquired: until a request has its connection to the
+		// guest it holds the sandbox's lock, and everybody else up.
+		if began, err = n.pages.enter(r.Context(), r.PathValue("id")+" "+strconv.Itoa(port)+" "+browser); err != nil {
+			return // the client is gone
+		}
+		defer began()
+	}
 	e, req, done, err := n.acquireFor(r)
 	if err != nil {
 		n.reply(w, r, nil, err)
@@ -2081,12 +2092,16 @@ func (n *Node) servePreview(w http.ResponseWriter, r *http.Request) {
 			pr.Out.URL = &url.URL{Scheme: "http", Host: "preview", Path: path, RawPath: rawPath, RawQuery: pr.In.URL.RawQuery}
 			pr.Out.Host = pr.In.Host
 			pr.Out.Header.Del(proto.HeaderPreviewPath)
+			pr.Out.Header.Del(proto.HeaderPreviewBrowser)
 			pr.Out.Header.Del(proto.HeaderNodeToken)
 			pr.Out.Header.Set(proto.HeaderPreviewPort, strconv.Itoa(port))
 		},
-		Transport:      rt,
-		FlushInterval:  -1,
-		ModifyResponse: transport.CheckStatus,
+		Transport:     rt,
+		FlushInterval: -1,
+		ModifyResponse: func(resp *http.Response) error {
+			began()
+			return transport.CheckStatus(resp)
+		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
 			n.unreachable(w, r, e.id, done, err)
 		},
