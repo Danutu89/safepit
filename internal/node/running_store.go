@@ -236,23 +236,28 @@ func (n *Node) unkeep(e *entry) error {
 // sandbox that just woke. systemd gives it 45 s for everything.
 const leaveMemoryTimeout = 20 * time.Second
 
+// awaitMemory waits until e, if it just woke, has all of its memory: nobody
+// brings the rest once this process is gone. Caller holds e.op.
+func (n *Node) awaitMemory(e *entry) {
+	ml, ok := n.cfg.Runtime.(runtime.MemoryLoader)
+	if !ok || e.kept || !ml.MemoryPending(e.vm()) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), leaveMemoryTimeout)
+	defer cancel()
+	if err := ml.WaitMemory(ctx, e.vm()); err != nil {
+		n.log.Error("a sandbox that just woke can't be left running: it is destroyed", "sandbox", e.id, "err", err)
+		return
+	}
+	n.keep(e)
+}
+
 // leaveRunning ends this process's part in a sandbox whose VM the next one
 // adopts, and reports whether e is one. Caller holds e.op.
 func (n *Node) leaveRunning(e *entry) bool {
 	k, ok := n.cfg.Runtime.(runtime.Keeper)
 	if !ok {
 		return false
-	}
-	if ml, ok := n.cfg.Runtime.(runtime.MemoryLoader); ok && !e.kept && ml.MemoryPending(e.vm()) {
-		// Nobody brings the rest of its memory once this process is gone.
-		ctx, cancel := context.WithTimeout(context.Background(), leaveMemoryTimeout)
-		err := ml.WaitMemory(ctx, e.vm())
-		cancel()
-		if err != nil {
-			n.log.Error("a sandbox that just woke can't be left running: it is destroyed", "sandbox", e.id, "err", err)
-			return false
-		}
-		n.keep(e)
 	}
 	if !e.kept {
 		return false
