@@ -545,6 +545,6 @@ Because wall-clock time is noisy on shared machines, `go test ./...` enforces de
 | `internal/store/budget_test.go` | SQL statements, rows read and writes of each API call, and rows per *other* sandbox |
 | `internal/runtime/budget_test.go` | `runsc` commands, Firecracker API calls, blobs and bytes stored per operation |
 | `internal/node/budget_test.go` | blobs, bytes per byte of data, store listings, connections to the guest |
-| `internal/e2e/budget_test.go` | allocations per request, client to guest and back (not under `-race`) |
 | `internal/runtime/tarlist_test.go` | bytes and requests of a bucket that listing a gVisor snapshot takes |
+| `internal/e2e/budget_test.go` | allocations per request, client to guest and back (not under `-race`) |
 
