@@ -138,6 +138,7 @@ type Node struct {
 	ended   map[string]endedSandbox
 
 	endedNow chan struct{} // wakes the heartbeat
+	rejoin   rejoin        // wakes it too
 	events   events        // for the webhooks of the gateway
 	reaping  chan struct{} // a place for each sandbox the reaper works on
 	trimming chan struct{} // a place for each trim that startTrim started
@@ -243,7 +244,7 @@ func New(cfg Config) *Node {
 		meter: newMeter("", cfg.Logger),
 		cfg:   cfg, log: cfg.Logger, sbx: map[string]*entry{}, ended: map[string]endedSandbox{},
 		tokenGrace: cfg.TokenGrace, authTokens: map[string]time.Time{},
-		retellAfter: time.Second, openGrace: openGrace, endedNow: make(chan struct{}, 1), events: events{more: make(chan struct{}, 1)},
+		retellAfter: time.Second, openGrace: openGrace, endedNow: make(chan struct{}, 1), rejoin: newRejoin(), events: events{more: make(chan struct{}, 1)},
 		reaping:    make(chan struct{}, reapParallel),
 		trimming:   make(chan struct{}, trimParallel),
 		stopScript: stopScript,

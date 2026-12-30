@@ -85,6 +85,7 @@ func (n *Node) Register(ctx context.Context, jc JoinConfig) (proto.RegisterNodeR
 		}
 	}
 	n.installTokens(resp.NodeToken, previous)
+	n.rejoin.done()
 	return resp, nil
 }
 
@@ -286,12 +287,21 @@ func isAuthStatus(err error) bool {
 
 func (n *Node) heartbeatLoop(ctx context.Context, jc JoinConfig, every time.Duration) {
 	backoff := reconnectBackoffInitial
-	t := time.NewTimer(every)
+	var early earlyBeat
+	t, due := time.NewTimer(every), time.Now().Add(every)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case tok := <-n.rejoin.refused:
+			if early.wanted(tok, n.currentToken(), every) {
+				if d := spread(); d < time.Until(due) {
+					early.turn, due = due, time.Now().Add(d)
+					t.Reset(d)
+				}
+			}
+			continue
 		case <-t.C:
 		case <-n.endedNow: // the gateway still shows it as running
 		}
@@ -314,7 +324,9 @@ func (n *Node) heartbeatLoop(ctx context.Context, jc JoinConfig, every time.Dura
 			backoff = nextBackoff(backoff, reconnectBackoffMax)
 		} else {
 			backoff = reconnectBackoffInitial
+			wait = early.succeeded(every)
 		}
+		due = time.Now().Add(wait)
 		t.Reset(wait)
 	}
 }
@@ -352,13 +364,14 @@ func (n *Node) tunnelPool(ctx context.Context, jc JoinConfig, idle int) {
 				}
 			}
 			defer release()
+			registered := n.rejoin.next()
 			dialAt := time.Now()
 			conn, err := n.dialTunnel(ctx, jc)
 			if err != nil {
 				unused.add(-1, 0)
 				if !extra && ctx.Err() == nil {
 					n.log.Debug("tunnel dial failed", "err", err)
-					sleepCtx(ctx, backoffFor(failures.Add(1)))
+					pause(ctx, backoffFor(failures.Add(1)), registered)
 				}
 				return
 			}
@@ -474,14 +487,16 @@ func (n *Node) dialTunnel(ctx context.Context, jc JoinConfig) (net.Conn, error) 
 		conn.Close()
 		return nil, err
 	}
+	tok := n.currentToken()
 	fmt.Fprintf(conn, "GET %s/internal/v1/nodes/%s/tunnel HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nConnection: Upgrade\r\nUpgrade: %s\r\n\r\n",
-		u.EscapedPath(), n.cfg.ID, u.Host, n.token.Load().(string), TunnelUpgrade)
+		u.EscapedPath(), n.cfg.ID, u.Host, tok, TunnelUpgrade)
 	br := bufio.NewReader(conn)
 	resp, err := http.ReadResponse(br, nil)
 	if err != nil {
 		conn.Close()
 		return nil, err
 	}
+	n.rejoin.tunnelAnswered(resp.StatusCode, tok)
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		conn.Close()
 		return nil, fmt.Errorf("tunnel: gateway answered %s", resp.Status)
