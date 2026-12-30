@@ -315,8 +315,10 @@ func (t *treeDownload) fetchPack(files []*wanted) {
 // durable takes a while, and those that wait at the same time share it.
 func (t *treeDownload) write(f *wanted, data []byte) {
 	t.writers <- struct{}{}
+	c := t.flush.expect()
 	go func() {
-		tmp, err := stageRootFile(t.root, f.rel, bytes.NewReader(data), f.mode, t.flush)
+		tmp, err := stageRootFile(t.root, f.rel, bytes.NewReader(data), f.mode, t.flush, c)
+		c.done()
 		<-t.writers
 		t.stop(err)
 		f.done <- fetched{tmp, err}

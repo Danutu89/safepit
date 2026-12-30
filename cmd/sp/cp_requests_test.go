@@ -542,11 +542,11 @@ func TestDiskFlush(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			if err := d.sync(f); err != nil {
+			if err := d.sync(f, nil); err != nil {
 				t.Error(err)
 			}
 			f.Close()
-			if d.sync(f) == nil {
+			if d.sync(f, nil) == nil {
 				t.Error("no error for a closed file")
 			}
 		}()

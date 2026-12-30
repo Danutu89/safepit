@@ -19,6 +19,40 @@ type diskFlush struct {
 	dev          int64 // of the files that share
 	running      bool
 	begun, ended int // how many of them; ended leaves out those that failed
+	coming       int // files that a flush waits for
+}
+
+// comingFile is a file that is being written from memory, which takes no time.
+// A flush waits for it: begun at once, it would hold up what is written beside
+// it, and so do little more than one file, and the next one too.
+type comingFile struct {
+	d    *diskFlush
+	here bool
+}
+
+func (d *diskFlush) expect() *comingFile {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.coming++
+	return &comingFile{d: d}
+}
+
+// arrive is called with the lock held.
+func (c *comingFile) arrive() {
+	if c == nil || c.here {
+		return
+	}
+	c.here = true
+	if c.d.coming--; c.d.coming == 0 {
+		c.d.changed.Broadcast()
+	}
+}
+
+// done is for a file that may have failed on its way.
+func (c *comingFile) done() {
+	c.d.mu.Lock()
+	defer c.d.mu.Unlock()
+	c.arrive()
 }
 
 func newDiskFlush(dir os.FileInfo) *diskFlush {
@@ -34,8 +68,9 @@ func device(info os.FileInfo) int64 {
 	return -1
 }
 
-// sync returns when what was written to f outlasts a power cut, like f.Sync.
-func (d *diskFlush) sync(f *os.File) error {
+// sync returns when what was written to f outlasts a power cut, like f.Sync. c
+// is f, if that was expected.
+func (d *diskFlush) sync(f *os.File, c *comingFile) error {
 	if runtime.GOOS != "darwin" {
 		return f.Sync()
 	}
@@ -48,8 +83,9 @@ func (d *diskFlush) sync(f *os.File) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	next := d.begun + 1 // the one under way began too early
+	c.arrive()
 	for d.ended < next {
-		if d.running {
+		if d.running || d.coming > 0 {
 			d.changed.Wait()
 			continue
 		}

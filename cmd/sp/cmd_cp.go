@@ -246,8 +246,8 @@ func writeLocalFileAtomic(target string, data []byte, mode os.FileMode) error {
 }
 
 // stageRootFile writes what is to become rel into a temporary file next to it,
-// has flush make it durable, and returns its name.
-func stageRootFile(root *os.Root, rel string, data io.Reader, mode os.FileMode, flush *diskFlush) (string, error) {
+// has flush make it durable, and returns its name. c is nil, or this file.
+func stageRootFile(root *os.Root, rel string, data io.Reader, mode os.FileMode, flush *diskFlush, c *comingFile) (string, error) {
 	parent := filepath.Dir(rel)
 	if parent != "." {
 		if err := rootMkdirAll(root, parent, 0o755); err != nil {
@@ -291,7 +291,7 @@ func stageRootFile(root *os.Root, rel string, data io.Reader, mode os.FileMode, 
 		f.Close()
 		return "", err
 	}
-	if err := flush.sync(f); err != nil {
+	if err := flush.sync(f, c); err != nil {
 		f.Close()
 		return "", err
 	}
@@ -608,7 +608,7 @@ func (t *treeDownload) fetch(remote, rel string, mode os.FileMode) (tmp string, 
 			return err
 		}
 		defer data.Close()
-		tmp, err = stageRootFile(t.root, rel, data, mode, t.flush)
+		tmp, err = stageRootFile(t.root, rel, data, mode, t.flush, nil)
 		return err
 	})
 	if isDirAPIError(err) {

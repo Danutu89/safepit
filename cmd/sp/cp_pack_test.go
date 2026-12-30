@@ -15,8 +15,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -580,5 +582,44 @@ func TestCpArchiveThatIsCut(t *testing.T) {
 		if err := cmdCp([]string{"-r", src + "/", "sb1:/dst"}); err == nil {
 			t.Errorf("%s: no error", name)
 		}
+	}
+}
+
+// A flush waits for the files that are being written from memory, also for one
+// that fails, and so all of them share it.
+func TestDiskFlushIsForAllThatAreComing(t *testing.T) {
+	dir := t.TempDir()
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := newDiskFlush(info)
+	coming := make([]*comingFile, 40)
+	for i := range coming {
+		coming[i] = d.expect()
+	}
+	var wg sync.WaitGroup
+	for i, c := range coming {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer c.done()
+			if i == 7 {
+				return
+			}
+			f, err := os.Create(filepath.Join(dir, fmt.Sprint(i)))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer f.Close()
+			if err := d.sync(f, c); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if d.coming != 0 || runtime.GOOS == "darwin" && (d.begun != 1 || d.ended != 1) {
+		t.Errorf("%d flushes, and %d files still to come", d.begun, d.coming)
 	}
 }
