@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"hash/maphash"
 	"net/http"
 	"net/url"
 	"slices"
@@ -137,6 +138,8 @@ func (s *Server) fromOwnPage(r *http.Request, id string) bool {
 	_, from, ok := s.parsePreviewHost(u.Host)
 	return ok && strings.EqualFold(from, id)
 }
+
+var browserSeed = maphash.MakeSeed()
 
 // manyAtOnce reports whether a browser made r over HTTP/2. It asks for a hundred
 // files of a page at once then, instead of six. Other clients choose how many

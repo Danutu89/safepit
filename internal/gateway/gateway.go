@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"log/slog"
 	"net"
@@ -1104,7 +1105,8 @@ func (s *Server) servePreview(w http.ResponseWriter, r *http.Request, id string,
 	}
 	extra := http.Header{proto.HeaderPreviewPath: {r.URL.EscapedPath()}}
 	if manyAtOnce(r) {
-		extra[proto.HeaderPreviewBrowser] = []string{r.RemoteAddr}
+		// Not the address: a node from before the header passes it on to the app.
+		extra[proto.HeaderPreviewBrowser] = []string{strconv.FormatUint(maphash.String(browserSeed, r.RemoteAddr), 36)}
 	}
 	s.proxyToNode(w, r, nc, previewPath(sb.ID, port, clean), extra)
 }
