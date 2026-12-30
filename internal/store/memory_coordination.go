@@ -202,7 +202,7 @@ func (m *Memory) ReplaceNodeRoutes(ctx context.Context, replicaID string, routes
 	defer m.mu.Unlock()
 	m.dropRoutes(replicaID)
 	for nodeID, conns := range routes {
-		if conns <= 0 {
+		if conns < 0 {
 			continue
 		}
 		if m.nodeRoutes[nodeID] == nil {
@@ -223,19 +223,24 @@ func (m *Memory) DeleteNodeRoutes(ctx context.Context, replicaID string) error {
 func (m *Memory) ListNodeRoutes(ctx context.Context, nodeID, excludeReplicaID string, liveAfter, routeAfter time.Time) ([]Replica, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	out := []Replica{}
+	out, busy := []Replica{}, []Replica{}
 	for replicaID, rt := range m.nodeRoutes[nodeID] {
-		if replicaID == excludeReplicaID || rt.conns <= 0 || rt.updatedAt.Before(routeAfter) {
+		if replicaID == excludeReplicaID || rt.updatedAt.Before(routeAfter) {
 			continue
 		}
 		rp, ok := m.replicas[replicaID]
 		if !ok || rp.HeartbeatAt.Before(liveAfter) {
 			continue
 		}
-		out = append(out, rp)
+		if rp.Busy = rt.conns == 0; rp.Busy {
+			busy = append(busy, rp)
+		} else {
+			out = append(out, rp)
+		}
 	}
 	sortReplicas(out)
-	return out, nil
+	sortReplicas(busy)
+	return append(out, busy...), nil
 }
 
 var _ NodeRouteStore = (*Memory)(nil)

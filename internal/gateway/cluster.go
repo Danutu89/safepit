@@ -239,8 +239,8 @@ func (s *Server) reaperLoopHA() {
 
 // ---- node routes ----
 
-// localRoutes snapshots the tunnel-mode nodes this replica has parked
-// connections for (node id -> parked connection count).
+// localRoutes snapshots the tunnel-mode nodes this replica has tunnels of (node
+// id -> how many are parked, 0 = all are in use and a request waits for the next).
 func (s *Server) localRoutes() map[string]int {
 	s.nodes.mu.Lock()
 	defer s.nodes.mu.Unlock()
@@ -249,7 +249,7 @@ func (s *Server) localRoutes() map[string]int {
 		if nc.pool == nil {
 			continue // direct mode: reachable from every replica
 		}
-		if n := len(nc.pool); n > 0 {
+		if n := len(nc.pool); n > 0 || nc.busy() {
 			out[id] = n
 		}
 	}
@@ -328,7 +328,8 @@ func (s *Server) resolveNode(ctx context.Context, nodeID string) (*nodeConn, err
 		return local, nil
 	}
 	if s.ha {
-		if nc := s.relayConnFor(ctx, nodeID); nc != nil {
+		// Another replica that has none parked either is no better.
+		if nc := s.relayConnFor(ctx, nodeID, !hasLocal || !local.busy()); nc != nil {
 			return nc, nil
 		}
 		if n, err := s.cfg.Store.GetNode(ctx, nodeID); err == nil && n.URL != "" {
@@ -357,7 +358,7 @@ func (s *Server) nodeConnected(ctx context.Context, nodeID string) bool {
 	if !s.ha {
 		return false
 	}
-	if s.relayConnFor(ctx, nodeID) != nil {
+	if s.relayConnFor(ctx, nodeID, true) != nil {
 		return true
 	}
 	if n, err := s.cfg.Store.GetNode(ctx, nodeID); err == nil && n.URL != "" {
@@ -368,8 +369,9 @@ func (s *Server) nodeConnected(ctx context.Context, nodeID string) bool {
 }
 
 // relayConnFor picks a live replica holding tunnel connections for nodeID
-// and returns a cached relay nodeConn to it.
-func (s *Server) relayConnFor(ctx context.Context, nodeID string) *nodeConn {
+// and returns a cached relay nodeConn to it. With busy, one where they are all in
+// use will do if no other has any.
+func (s *Server) relayConnFor(ctx context.Context, nodeID string, busy bool) *nodeConn {
 	if s.routeStore == nil {
 		return nil
 	}
@@ -382,7 +384,7 @@ func (s *Server) relayConnFor(ctx context.Context, nodeID string) *nodeConn {
 		return nil
 	}
 	for _, rt := range routes {
-		if !s.replicaReachable(ctx, rt) {
+		if rt.Busy && !busy || !s.replicaReachable(ctx, rt) {
 			continue
 		}
 		if nc := s.cachedRelayConn(nodeID, rt); nc != nil {

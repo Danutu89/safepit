@@ -55,6 +55,7 @@ type nodeConn struct {
 	closed     bool
 	emptySince time.Time     // since when none is parked, as far as look knows; zero = one is
 	cut        bool          // the last parked ones were ended by the other side
+	had        bool          // one was parked at some time
 	done       chan struct{} // closed by close; tunnel mode only
 	waiting    atomic.Int32  // requests in take
 	peer       *relayPeer    // the replica it goes through, if on the network
@@ -281,7 +282,7 @@ func (nc *nodeConn) park(c net.Conn) bool {
 	}
 	select {
 	case nc.pool <- c:
-		nc.emptySince, nc.cut = time.Time{}, false
+		nc.emptySince, nc.cut, nc.had = time.Time{}, false, true
 		return true
 	default:
 		return false
