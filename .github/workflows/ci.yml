@@ -26,6 +26,8 @@ jobs:
     outputs:
       go: ${{ steps.areas.outputs.go }}
       store: ${{ steps.areas.outputs.store }}
+      snapshots: ${{ steps.areas.outputs.snapshots }}
+      root: ${{ steps.areas.outputs.root }}
       installer: ${{ steps.areas.outputs.installer }}
       typescript: ${{ steps.areas.outputs.typescript }}
       python: ${{ steps.areas.outputs.python }}
@@ -112,6 +114,58 @@ jobs:
       - run: go test -count=1 ./internal/store
         env:
           SAFEPIT_TEST_POSTGRES_DSN: postgres://postgres@127.0.0.1:5432/safepit?sslmode=disable
+
+  s3:
+    name: Snapshots on MinIO
+    needs: changes
+    if: needs.changes.outputs.snapshots == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      SBX_TEST_S3_ENDPOINT: http://127.0.0.1:9000
+      SBX_TEST_S3_BUCKET: safepit-test
+      AWS_ACCESS_KEY_ID: minio-test
+      # Of a server that lives as long as this job, on its own machine.
+      AWS_SECRET_ACCESS_KEY: ${{ github.run_id }}-only-here
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/go
+        with: { name: snapshots }
+      # Not in "services": those can't be given the arguments that MinIO needs.
+      - run: >
+          docker run -d --name minio -p 127.0.0.1:9000:9000
+          -e MINIO_ROOT_USER="$AWS_ACCESS_KEY_ID" -e MINIO_ROOT_PASSWORD="$AWS_SECRET_ACCESS_KEY"
+          cgr.dev/chainguard/minio@sha256:e234321fd3abff7fb968b0674056e883b702aa1ad93a0d4d795cb6c21fa46407 server /tmp/data
+      - run: curl -fsS --retry 30 --retry-all-errors --retry-delay 1 "$SBX_TEST_S3_ENDPOINT/minio/health/live"
+      - run: go test -count=1 -run Endpoint -v ./internal/snapshot
+      - if: failure()
+        run: docker logs minio
+
+  root:
+    name: Go tests as root, with gVisor
+    needs: changes
+    if: needs.changes.outputs.root == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GOFLAGS: -buildvcs=false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/go
+        with: { name: root }
+      - run: make build-guest rootfs ARCH=amd64 FORMAT=tar
+      - run: sh scripts/ci-root.sh bin/base-rootfs-amd64.tar coverage
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: coverage-root
+          path: coverage
+          retention-days: 7
+          if-no-files-found: ignore
 
   installer:
     name: Installer
