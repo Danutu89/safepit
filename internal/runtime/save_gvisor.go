@@ -36,7 +36,7 @@ func (g *GVisor) templateRoot(spec Spec) string {
 }
 
 // Save implements Saver. A full one has the checkpoint, and the changed files
-// next to it for SnapshotFiles.
+// next to it for SnapshotFiles, with their list.
 func (g *GVisor) Save(ctx context.Context, id string, store snapshot.SnapshotStore, prefix string, opt SaveOptions) (_ *snapshot.Manifest, err error) {
 	if opt.Done != nil {
 		opt.Done = sync.OnceFunc(opt.Done)
@@ -96,7 +96,14 @@ func (g *GVisor) Save(ctx context.Context, id string, store snapshot.SnapshotSto
 	m.SandboxID, m.RootOnly = id, opt.RootOnly
 	m.StartedOnFiles = in.onFiles && !opt.RootOnly
 	m.Parts = map[string]string{}
+	var list *tarList
 	if withLayer {
+		st, err := layer.Stat()
+		if err != nil {
+			return nil, err
+		}
+		list = putTarList(ctx, store, prefix, func(w io.Writer) error { return writeTarList(w, io.NewSectionReader(layer, 0, st.Size())) })
+		defer list.stop()
 		if _, err := store.Put(ctx, prefix+gvUpperPart, layer); err != nil {
 			return nil, fmt.Errorf("runtime/gvisor: store the files: %w", err)
 		}
@@ -106,6 +113,9 @@ func (g *GVisor) Save(ctx context.Context, id string, store snapshot.SnapshotSto
 		if err := addTar(ctx, store, m, prefix, gvCheckpointPart, func(w io.Writer) error { return tarOpenFiles(w, parts) }); err != nil {
 			return nil, err
 		}
+	}
+	if list != nil {
+		list.addTo(m)
 	}
 	return m, snapshot.PutManifest(ctx, store, prefix, m)
 }
@@ -177,7 +187,21 @@ func (g *GVisor) SaveTree(ctx context.Context, dir string, spec Spec, store snap
 	}
 	m := g.savedManifest(spec)
 	m.RootOnly, m.NoTemplate = true, true
-	return m, putTar(ctx, store, m, prefix, gvUpperPart, func(w io.Writer) error { return tarSystem(w, dir) })
+	pr, pw := io.Pipe()
+	list := putTarList(ctx, store, prefix, func(w io.Writer) error {
+		defer pr.Close()
+		return writeTarList(w, pr)
+	})
+	defer list.stop()
+	if err := addTar(ctx, store, m, prefix, gvUpperPart, func(w io.Writer) error {
+		err := tarSystem(alsoTo{w, pw}, dir)
+		pw.CloseWithError(err)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	list.addTo(m)
+	return m, snapshot.PutManifest(ctx, store, prefix, m)
 }
 
 func (g *GVisor) SnapshotFiles(ctx context.Context, store snapshot.SnapshotStore, m *snapshot.Manifest, dir string, limit int) ([]proto.FileEntry, error) {
@@ -185,7 +209,7 @@ func (g *GVisor) SnapshotFiles(ctx context.Context, store snapshot.SnapshotStore
 	if !m.NoTemplate {
 		below = g.templateRoot(Spec{Template: m.Template})
 	}
-	return tarFiles(ctx, store, m.Part(gvUpperPart), below, dir, limit)
+	return listedFiles(ctx, store, m.Part(gvUpperList), m.Part(gvUpperPart), below, dir, limit)
 }
 
 // startFrom starts a sandbox with the files of a root-only snapshot.

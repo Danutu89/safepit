@@ -10,6 +10,7 @@ import (
 
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/runtime"
+	"github.com/Danutu89/safepit/internal/snapshot"
 )
 
 func TestRealGVisorNamedSnapshots(t *testing.T) {
@@ -151,5 +152,13 @@ func namedSnapshots(t *testing.T, n *Node) {
 	check("named", "after the forks changed their files", "runs", "v")
 	if got := run("fork2", "cat /workspace/f"); got != "fork2" {
 		t.Errorf("fork2 has the file of another: %q", got)
+	}
+	for _, id := range []string{"whole", "files"} {
+		if err := n.DeleteSnapshotPrefix(ctx, snapshot.NamedPrefix(id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if left, err := n.cfg.Snapshots.List(ctx, "snapshots/"); err != nil || len(left) > 0 {
+		t.Errorf("the deleted snapshots left %+v, %v", left, err)
 	}
 }

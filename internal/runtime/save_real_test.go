@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -75,6 +76,16 @@ func testRealSaves(t *testing.T, rt interface {
 			l, err := rt.SnapshotFiles(t.Context(), disk, m, dir, 10000)
 			if err != nil {
 				t.Fatalf("snapshot %d: %s: %v", i, dir, err)
+			}
+			if rt.Name() == "gvisor" { // the list of the names says what the archive does
+				if m.Part(gvUpperList) == "" {
+					t.Fatalf("snapshot %d has no list: %+v", i, m)
+				}
+				old := *m
+				old.Parts = map[string]string{gvUpperPart: m.Part(gvUpperPart)}
+				if want, err := rt.SnapshotFiles(t.Context(), disk, &old, dir, 10000); err != nil || !reflect.DeepEqual(l, want) {
+					t.Errorf("snapshot %d: %s: the list has %+v, the archive %+v, %v", i, dir, l, want, err)
+				}
 			}
 			return " " + names(l) + " "
 		}
