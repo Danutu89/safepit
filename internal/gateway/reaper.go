@@ -86,6 +86,9 @@ func (s *Server) reapExpired(now time.Time) {
 		s.log.Warn("reaper: list sandboxes failed", "err", err)
 		return
 	}
+	if s.loopCtx.Err() != nil {
+		return // the server is stopping (Drain)
+	}
 	if now.Sub(s.authSavedAt) >= authSaveEvery {
 		s.authSavedAt = now
 		s.saveAuthsSoon(ctx, list)
@@ -94,9 +97,6 @@ func (s *Server) reapExpired(now time.Time) {
 	s.pruneEventsSoon(ctx, now)
 	s.pruneSent(ctx, now)
 	for _, sb := range list {
-		if s.loopCtx.Err() != nil {
-			return
-		}
 		stuck := abandoned(sb, now)
 		if stuck {
 			if _, err := s.cfg.Store.GetQueued(ctx, sb.ID); !errors.Is(err, store.ErrNotFound) {
