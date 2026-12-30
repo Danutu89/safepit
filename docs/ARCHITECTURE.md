@@ -626,6 +626,8 @@ Migration 4 adds four shared coordination tables:
 
 Per-owner quotas run in one write transaction (`CreateSandboxWithQuota`, returning `*store.QuotaError` / `429`), replacing the in-process mutex used by simpler stores. Without `--ha`, rate limiting uses an in-memory token bucket. With `--ha`, the shared window returns `Allow` and `Retry-After` over `ceil(burst / rate)` seconds (1 s by default). `gateway.CheckRateLimit` validates windows between 1 s and 24 h; `app.Start` and `gateway.New` reject invalid values.
 
+On Postgres the transaction that checks a quota holds a lock of the owner, which every replica takes. A replica has 20 connections, and a burst of creates by one owner could take all of them just to wait for that lock, so in each replica at most two transactions of one owner that need it have a connection (`internal/store/owner_gate.go`); the rest wait before they take one, first come, first served. Many owners with bursts at the same time can still use all 20.
+
 #### Node routing, encrypted tokens, and relay
 
 With `SO_REUSEPORT`, a node's register, heartbeat, and tunnel connections can land on any replica. Any replica validates the node token hash and builds a `nodeConn` from the store when needed.

@@ -60,6 +60,8 @@ func NewSQLiteDSN(path string) string {
 // keeps the queries shared: placeholders are written with "?", converted to
 // $n on Postgres, and metadata is bound as JSON text / JSONB respectively.
 type SQL struct {
+	gate ownerGate
+
 	db *sql.DB
 	// rdb is where a read outside a transaction goes: db, or for SQLite in WAL
 	// mode connections of their own, which don't wait for the one that writes.

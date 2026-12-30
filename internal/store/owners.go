@@ -733,7 +733,7 @@ func ownerLock(id string) string { return "quota/" + id }
 // changeOwner writes what change makes of the owner id.
 func (s *SQL) changeOwner(ctx context.Context, id string, at time.Time, change func(*sql.Tx, *Owner) error) (Owner, error) {
 	var o Owner
-	err := s.withTx(ctx, func(tx *sql.Tx) (err error) {
+	err := s.ownerTx(ctx, id, func(tx *sql.Tx) (err error) {
 		if err := s.txLock(ctx, tx, ownerLock(id)); err != nil {
 			return err
 		}

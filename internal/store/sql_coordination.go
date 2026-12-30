@@ -139,7 +139,7 @@ func (s *SQL) CreateSandboxesWithQuota(ctx context.Context, sbs []Sandbox, q Quo
 	if len(sbs) == 0 {
 		return nil
 	}
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.ownerTx(ctx, sbs[0].OwnerID, func(tx *sql.Tx) error {
 		if err := s.txLock(ctx, tx, ownerLock(sbs[0].OwnerID)); err != nil {
 			return err
 		}
