@@ -420,7 +420,7 @@ func cpFromSandbox(ctx context.Context, base string, c *client.Client, src, dst 
 	}
 
 	// Recursive mode: a directory is listed; anything else is copied as a file.
-	_, lerr := c.ListFiles(ctx, id, rpath)
+	entries, lerr := c.ListTree(ctx, id, rpath)
 	if lerr != nil {
 		data, ferr := c.ReadFile(ctx, id, rpath)
 		if ferr != nil {
@@ -448,8 +448,8 @@ func cpFromSandbox(ctx context.Context, base string, c *client.Client, src, dst 
 		return err
 	}
 	return stoppable(ctx, func(ctx context.Context) error {
-		t := &treeDownload{cpRequests: newCpRequests(ctx, c), base: base, c: c, id: id, root: root, flush: newDiskFlush(info), spare: make(chan struct{}, cpAhead)}
-		t.stop(t.dir(rpath, "", 0))
+		t := newTreeDownload(newCpRequests(ctx, c), base, c, id, root, newDiskFlush(info))
+		t.stop(t.dir(rpath, "", entries, 0))
 		return t.wait()
 	})
 }
@@ -501,12 +501,29 @@ type treeDownload struct {
 	root  *os.Root
 	flush *diskFlush
 	spare chan struct{} // what directories copied beside their parent take
+
+	// See cp_pack.go.
+	queue        sync.Mutex // for what follows
+	small, alone []*wanted  // to be fetched together, and each by itself
+	workers      int        // that look for more in the queue
+	packs        int        // requests under way for small files
+	noPacks      bool
+
+	writers chan struct{}
 }
 
-// cpAhead is how many files of one directory may be on their way or wait for
-// their turn, and how many directories are copied beside their parent. More of
-// either would only be more temporary files and listings to keep.
-const cpAhead = 32
+func newTreeDownload(r *cpRequests, base string, c *client.Client, id string, root *os.Root, flush *diskFlush) *treeDownload {
+	return &treeDownload{cpRequests: r, base: base, c: c, id: id, root: root, flush: flush,
+		spare: make(chan struct{}, cpAheadDirs), writers: make(chan struct{}, cpWriters)}
+}
+
+// How many files of one directory may be on their way or wait for their turn,
+// and how many directories are copied beside their parent. More of either would
+// only be more temporary files and listings to keep.
+const (
+	cpAhead     = 1024
+	cpAheadDirs = 128
+)
 
 // fetched is a file that waits for its turn in the temporary file tmp. Without
 // one there is nothing to put.
@@ -515,25 +532,27 @@ type fetched struct {
 	err error
 }
 
-// dir copies remoteDir into rel, which exists. It returns when all below is done.
-func (t *treeDownload) dir(remoteDir, rel string, depth int) error {
+// dir copies remoteDir, which has entries, or is to be listed if that is nil,
+// into rel, which exists. It returns when all below is done.
+func (t *treeDownload) dir(remoteDir, rel string, entries []proto.TreeEntry, depth int) error {
 	if depth > 512 {
 		return errors.New("directory tree is too deep")
 	}
-	var entries []proto.FileEntry
-	t.take(0)
-	err := t.request(func(ctx context.Context) (err error) {
-		entries, err = t.c.ListFiles(ctx, t.id, remoteDir)
-		return err
-	})
-	t.give(0)
-	if err != nil {
-		return cliError(t.base, err)
+	if entries == nil {
+		t.take(0)
+		err := t.request(func(ctx context.Context) (err error) {
+			entries, err = t.c.ListTree(ctx, t.id, remoteDir)
+			return err
+		})
+		t.give(0)
+		if err != nil {
+			return cliError(t.base, err)
+		}
 	}
 	files := make(chan chan fetched, cpAhead)
 	go t.fetchAll(remoteDir, rel, entries, files)
 	var below sync.WaitGroup
-	err = t.place(remoteDir, rel, entries, files, &below, depth)
+	err := t.place(remoteDir, rel, entries, files, &below, depth)
 	t.stop(err)
 	for f := range files { // left after an error
 		if got := <-f; got.tmp != "" {
@@ -555,28 +574,30 @@ func skipEntry(e proto.FileEntry) bool {
 
 // fetchAll starts to fetch the files among entries, and sends in their order
 // where each arrives.
-func (t *treeDownload) fetchAll(remoteDir, rel string, entries []proto.FileEntry, files chan<- chan fetched) {
+func (t *treeDownload) fetchAll(remoteDir, rel string, entries []proto.TreeEntry, files chan<- chan fetched) {
 	defer close(files)
+	var more []*wanted
+	defer func() { t.want(more...) }()
 	for _, e := range entries {
 		if validateEntryName(e.Name) != nil {
 			return // place says so
 		}
-		if e.IsDir || skipEntry(e) {
+		if e.IsDir || skipEntry(e.FileEntry) {
 			continue
 		}
-		f := make(chan fetched, 1)
+		f := &wanted{path.Join(remoteDir, e.Name), filepath.Join(rel, e.Name), modeOr(e.Mode, 0o644), e.Size, make(chan fetched, 1)}
 		select {
-		case files <- f:
-		case <-t.ctx.Done():
-			return
+		case files <- f.done:
+		default: // no room until some of these arrive
+			t.want(more...)
+			more = nil
+			select {
+			case files <- f.done:
+			case <-t.ctx.Done():
+				return
+			}
 		}
-		t.take(0)
-		go func() {
-			defer t.give(0)
-			tmp, err := t.fetch(path.Join(remoteDir, e.Name), filepath.Join(rel, e.Name), modeOr(e.Mode, 0o644))
-			t.stop(err)
-			f <- fetched{tmp, err}
-		}()
+		more = append(more, f)
 	}
 }
 
@@ -597,7 +618,7 @@ func (t *treeDownload) fetch(remote, rel string, mode os.FileMode) (tmp string, 
 }
 
 // place puts the entries of one listing where they belong, one after the other.
-func (t *treeDownload) place(remoteDir, rel string, entries []proto.FileEntry, files <-chan chan fetched, below *sync.WaitGroup, depth int) error {
+func (t *treeDownload) place(remoteDir, rel string, entries []proto.TreeEntry, files <-chan chan fetched, below *sync.WaitGroup, depth int) error {
 	var done writtenFiles
 	for _, e := range entries {
 		if t.ctx.Err() != nil {
@@ -606,7 +627,7 @@ func (t *treeDownload) place(remoteDir, rel string, entries []proto.FileEntry, f
 		if err := validateEntryName(e.Name); err != nil {
 			return fmt.Errorf("refusing unsafe file name %q from sandbox: %v", sanitizeCell(e.Name), err)
 		}
-		if skipEntry(e) {
+		if skipEntry(e.FileEntry) {
 			continue
 		}
 		childRel := filepath.Join(rel, e.Name)
@@ -621,7 +642,7 @@ func (t *treeDownload) place(remoteDir, rel string, entries []proto.FileEntry, f
 			}
 			done.add(t.root, childRel)
 			copyBelow := func() error {
-				if err := t.dir(remoteChild, childRel, depth+1); err != nil {
+				if err := t.dir(remoteChild, childRel, e.Entries, depth+1); err != nil {
 					return err
 				}
 				return rootChmod(t.root, childRel, mode)
@@ -762,6 +783,9 @@ func uploadDir(ctx context.Context, base string, c *client.Client, id, srcDir, r
 	clean := filepath.Clean(srcDir)
 	contents := strings.HasSuffix(srcDir, string(os.PathSeparator)) || filepath.Base(clean) == string(os.PathSeparator) || filepath.Base(clean) == "."
 	target := remoteDest
+	up := &treeUpload{cpRequests: newCpRequests(ctx, c), base: base, c: c, id: id}
+	probed := make(chan struct{})
+	go func() { defer close(probed); up.probe(ctx) }()
 	if isDir, err := remoteIsDir(ctx, base, c, id, remoteDest); err != nil {
 		return err
 	} else if isDir {
@@ -778,7 +802,7 @@ func uploadDir(ctx context.Context, base string, c *client.Client, id, srcDir, r
 			target = "/"
 		}
 	}
-	up := newCpRequests(ctx, c)
+	<-probed
 	up.stop(filepath.WalkDir(walkRoot, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -810,22 +834,9 @@ func uploadDir(ctx context.Context, base string, c *client.Client, id, srcDir, r
 			return cliError(base, &client.TooLargeError{What: "file", Size: info.Size(), Limit: client.MaxFileSize})
 		}
 		remotePath := path.Join(target, filepath.ToSlash(rel))
-		up.take(info.Size())
-		if up.ctx.Err() != nil {
-			up.give(info.Size())
-			return context.Cause(up.ctx)
-		}
-		go func() {
-			defer up.give(info.Size())
-			data, err := os.ReadFile(p)
-			if err == nil {
-				err = cliError(base, up.request(func(ctx context.Context) error {
-					return c.WriteFile(ctx, id, remotePath, data, info.Mode().Perm())
-				}))
-			}
-			up.stop(err)
-		}()
-		return nil
+		up.add(upFile{p, remotePath, info.Size(), info.Mode().Perm()})
+		return context.Cause(up.ctx)
 	}))
+	up.flush()
 	return up.wait()
 }

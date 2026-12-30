@@ -41,6 +41,10 @@ func (s *cpCounter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !strings.Contains(r.URL.Path, "/files") {
 		return // wakeAhead, which goes beside the copy
 	}
+	if isArchive(r) && !s.files.archives {
+		http.NotFound(w, r)
+		return
+	}
 	size := max(r.ContentLength, 0)
 	s.mu.Lock()
 	s.asked[r.Method+" "+r.URL.Query().Get("path")]++
@@ -99,7 +103,8 @@ func countCp(t *testing.T, entries ...*cpNode) *cpCounter {
 	return s
 }
 
-func isFile(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/files") }
+func isFile(r *http.Request) bool    { return strings.HasSuffix(r.URL.Path, "/files") }
+func isArchive(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/files/archive") }
 
 // manyDirs is a tree of n directories with one file each.
 func manyDirs(n int) (entries []*cpNode) {
@@ -469,8 +474,8 @@ func TestCpTreeThatIsTooDeep(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	d := &treeDownload{cpRequests: newCpRequests(t.Context(), c), c: c, id: "sb1", root: root, spare: make(chan struct{}, 2)}
-	d.stop(d.dir("/src", "", 500))
+	d := newTreeDownload(newCpRequests(t.Context(), c), "", c, "sb1", root, nil)
+	d.stop(d.dir("/src", "", nil, 500))
 	if err := d.wait(); err == nil || err.Error() != "directory tree is too deep" {
 		t.Error(err)
 	}

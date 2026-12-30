@@ -443,6 +443,8 @@ func (s *Server) routes() {
 	m.Handle("PUT /v1/sandboxes/{id}/files", s.authed(s.guest("/v1/files")))
 	m.Handle("DELETE /v1/sandboxes/{id}/files", s.authed(s.guest("/v1/files")))
 	m.Handle("GET /v1/sandboxes/{id}/files/list", s.authed(s.guest("/v1/files/list")))
+	m.Handle("POST /v1/sandboxes/{id}/files/archive", s.authed(s.guest("/v1/files/archive")))
+	m.Handle("PUT /v1/sandboxes/{id}/files/archive", s.authed(s.guest("/v1/files/archive")))
 	m.Handle("GET /v1/sandboxes/{id}/procs", s.authed(s.guest("/v1/procs")))
 	m.Handle("POST /v1/sandboxes/{id}/procs/{pid}/kill", s.authed(s.guestProc("/kill")))
 	m.Handle("GET /v1/sandboxes/{id}/procs/{pid}/log", s.authed(s.guestProc("/log")))
@@ -917,7 +919,7 @@ func (s *Server) guest(guestPath string) http.HandlerFunc {
 		if guestPath == "/v1/exec" {
 			s.usage(r.Context(), sb, "exec")
 		}
-		if r.Method == http.MethodGet { // an exec isn't cut: that would kill the command
+		if r.Method == http.MethodGet || r.Pattern == "POST /v1/sandboxes/{id}/files/archive" { // an exec isn't cut: that would kill the command
 			var done func()
 			r, done = s.cuttable(r, sb.OwnerID)
 			defer done()

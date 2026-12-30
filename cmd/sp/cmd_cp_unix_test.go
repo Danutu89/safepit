@@ -35,6 +35,10 @@ func fakeFiles(t *testing.T, files map[string]fakeFile) (uploads map[string]stri
 			w.WriteHeader(code)
 			json.NewEncoder(w).Encode(map[string]string{"error": msg})
 		}
+		if isArchive(r) { // an old server
+			http.NotFound(w, r)
+			return
+		}
 		if r.Method == http.MethodPut {
 			b, _ := io.ReadAll(r.Body)
 			mu.Lock()

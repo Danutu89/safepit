@@ -741,4 +741,4 @@ Full guarantees and boundaries live in [SECURITY.md](../SECURITY.md). Key invari
 
 **Snapshots vs. hibernation records.** Hibernation records are encrypted (`AES-256-GCM`), but their key lives in the same `0600` data directory. VM and container snapshots are **not encrypted** and hold guest memory and disk (never proxy-injected credentials). Protect `--data-dir` (`0700`/`0600`), backups, and S3 buckets as secrets.
 
-**Guest file confinement.** The guest file API resolves every path inside the sandbox root so `..` cannot escape.
+**Guest file confinement.** The guest file API resolves every path inside the sandbox root so `..` cannot escape. The archives of `sp cp -r` (`internal/guest/archive.go`) are read and written file by file with the same functions, and have only regular files. On the other side `sp` takes no name from an archive: each file in it has to be the next of those it asked for.
