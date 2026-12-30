@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -70,10 +71,23 @@ func (s *jobServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // never holds a request until its client goes away.
 func never(r *http.Request) bool { <-r.Context().Done(); return false }
 
-func (s *jobServer) start(t *testing.T) {
+func (s *jobServer) start(t *testing.T) { s.startWith(t, false) }
+
+// startWith is start, with h2 as an HTTPS server that speaks HTTP/2.
+func (s *jobServer) startWith(t *testing.T, h2 bool) {
 	setupTestHome(t)
 	srv := httptest.NewUnstartedServer(s)
-	srv.Start()
+	if h2 {
+		srv.EnableHTTP2 = true
+		srv.StartTLS()
+		was := http.DefaultTransport
+		t.Cleanup(func() { http.DefaultTransport = was })
+		trusts := was.(*http.Transport).Clone()
+		trusts.TLSClientConfig = &tls.Config{RootCAs: srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs}
+		http.DefaultTransport = trusts
+	} else {
+		srv.Start()
+	}
 	t.Cleanup(func() { srv.CloseClientConnections(); srv.Close() })
 	t.Setenv("SAFEPIT_URL", srv.URL)
 	t.Setenv("SAFEPIT_API_KEY", testKey)
@@ -154,12 +168,16 @@ func TestFollowersWaitForAWake(t *testing.T) {
 // is printed once.
 func TestFollowersOfALostConnection(t *testing.T) {
 	scaled(t, 300)
-	for _, at := range []string{"/procs", "/log", "half a log"} {
+	for _, at := range []string{"/procs", "/log", "half a log", "/procs with HTTP/2", "/log with HTTP/2", "half a log with HTTP/2"} {
 		t.Run(at, func(t *testing.T) {
+			at, h2 := strings.CutSuffix(at, " with HTTP/2")
 			var dead sync.Map // by the address of the client
 			var n atomic.Int32
 			s := &jobServer{log: bytes.Repeat([]byte("0123456789abcde\n"), 200_000)} // four parts
 			s.before = func(w http.ResponseWriter, r *http.Request) bool {
+				if (r.ProtoMajor == 2) != h2 {
+					t.Errorf("%s speaks %s", r.URL, r.Proto)
+				}
 				if _, ok := dead.Load(r.RemoteAddr); ok {
 					return never(r)
 				}
@@ -180,7 +198,7 @@ func TestFollowersOfALostConnection(t *testing.T) {
 				return true
 			}
 			s.ended.Store(at != "/procs")
-			s.start(t)
+			s.startWith(t, h2)
 			code, out, _, err := jobsCLI(t, "logs", "-f", "sb1")
 			if code != 0 || err != nil || out != string(s.log) {
 				t.Fatalf("exit %d, %d bytes of %d, %v", code, len(out), len(s.log), err)
