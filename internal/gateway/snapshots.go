@@ -337,7 +337,11 @@ func (s *Server) reapSnapshots(ctx context.Context, now time.Time) {
 		return
 	}
 	for _, sn := range list {
-		if sn.State != proto.SnapshotCreating || now.Sub(sn.CreatedAt) <= createTimeout+createGrace {
+		limit := createTimeout
+		if sn.Image != "" {
+			limit = importTimeout()
+		}
+		if sn.State != proto.SnapshotCreating || now.Sub(sn.CreatedAt) <= limit+createGrace {
 			continue
 		}
 		dctx, cancel := context.WithTimeout(ctx, reaperDestroyTimeout)

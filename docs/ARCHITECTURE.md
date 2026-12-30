@@ -497,8 +497,10 @@ The gateway keeps the record of a named snapshot (`snapshots` table: owner, name
 - **Start from one:** with memory it is a restore. A root-only one boots: Firecracker from a copy of `rootfs`, gVisor with the tar as the upper layer over the template.
 - **Restore in place** (`internal/node/restore.go`): like a [rebuild](#rebuild), a second VM starts from the snapshot under the other runtime ID, gets the environment and the CA, and then takes the place of the first.
 - **List files:** read from the store, with nothing started. `internal/ext4` reads Firecracker's disk image, journal included, without mounting it, and on S3 only the blocks that it needs. gVisor's tar is laid over the template.
-- **Import** (`internal/oci`): the node downloads an image through the same checks as a sandbox's egress, verifies every digest, and unpacks the layers in a directory that nothing in them can leave. One import runs at a time per node. The gateway answers at once and records the end.
-- **Clean-up:** a snapshot that stays `creating` after its gateway stopped is deleted by the reaper 35 minutes after it was begun.
+- **Import** (`internal/oci`): the node downloads an image through the same checks as a sandbox's egress, verifies every digest, and unpacks the layers in a directory that nothing in them can leave. The gateway answers at once and records the end.
+  - *Turns* (`internal/node/import_queue.go`): four imports download at a time on a node, at most two of them of one owner, so a slow registry doesn't hold up the others. Layers are unpacked, and images written, one at a time: the disk is that of the sandboxes. A layer starts when the disk has room for it beside what is on its way already. An import waits up to 30 minutes for its turn, then takes up to 30 minutes.
+  - *Connections that break*: the next one goes on where the last one ended, with a `Range`, and the digest is checked over the whole layer. One that brings nothing for 60 seconds counts as broken. Three tries in a row that bring less than 1 MiB end the import. A registry that gets ranges wrong is asked for the whole layer.
+- **Clean-up:** a snapshot that stays `creating` after its gateway stopped is deleted by the reaper 35 minutes after it was begun, an import after 65.
 
 ### Several forks at once
 
