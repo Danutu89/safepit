@@ -33,16 +33,28 @@ func sshArgs(dest string, options []string, command ...string) []string {
 	return append(append(args, "--", dest), command...)
 }
 
+// sshParallel is how many requests at once go through ssh to dest. Each connection
+// is an ssh of its own. Where they can't share a login it is a login too, and with
+// ten of those under way, anybody's, sshd begins to refuse some (MaxStartups).
+func sshParallel(dest string) int {
+	if share, _ := newSSHShare(dest); share == nil {
+		return 4
+	}
+	return 8 // the user's own configuration may still not share
+}
+
 // cliNewSSHClient is cliNewClient for a gateway that listens on the loopback of
 // the SSH server dest; an empty dest is a gateway that is reached directly.
 func cliNewSSHClient(base, key, dest string) (*client.Client, error) {
 	if dest == "" {
 		return cliNewClient(base, key)
 	}
+	parallel := sshParallel(dest)
 	// No proxy: the address is the server's own.
 	tr := &http.Transport{
-		MaxIdleConns:    4,
-		IdleConnTimeout: 90 * time.Second,
+		MaxIdleConns:        parallel,
+		MaxIdleConnsPerHost: parallel,
+		IdleConnTimeout:     90 * time.Second,
 		DialContext: func(_ context.Context, _, addr string) (net.Conn, error) {
 			c, err := dialSSH(dest, addr)
 			if err != nil {
@@ -51,7 +63,7 @@ func cliNewSSHClient(base, key, dest string) (*client.Client, error) {
 			return c, nil
 		},
 	}
-	return client.New(client.Config{BaseURL: base, APIKey: key, UserAgent: "sp/" + version, HTTPClient: &http.Client{Transport: tr}})
+	return client.New(client.Config{BaseURL: base, APIKey: key, UserAgent: "sp/" + version, HTTPClient: &http.Client{Transport: tr}, Parallel: parallel})
 }
 
 // sshError is a connection through ssh that failed, with what ssh said.

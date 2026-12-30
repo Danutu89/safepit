@@ -14,8 +14,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
+	"syscall"
 
 	"github.com/Danutu89/safepit/internal/client"
+	"github.com/Danutu89/safepit/internal/proto"
 )
 
 var cpRemoteIDPattern = regexp.MustCompile(`^sb[a-z0-9_-]+$`)
@@ -242,11 +245,13 @@ func writeLocalFileAtomic(target string, data []byte, mode os.FileMode) error {
 	return nil
 }
 
-func writeRootFileAtomic(root *os.Root, rel string, data []byte, mode os.FileMode) error {
+// stageRootFile writes what is to become rel into a temporary file next to it,
+// has flush make it durable, and returns its name.
+func stageRootFile(root *os.Root, rel string, data io.Reader, mode os.FileMode, flush *diskFlush) (string, error) {
 	parent := filepath.Dir(rel)
 	if parent != "." {
 		if err := rootMkdirAll(root, parent, 0o755); err != nil {
-			return err
+			return "", err
 		}
 	}
 	var (
@@ -257,7 +262,7 @@ func writeRootFileAtomic(root *os.Root, rel string, data []byte, mode os.FileMod
 	for i := 0; i < 10; i++ {
 		var rnd [8]byte
 		if _, err := rand.Read(rnd[:]); err != nil {
-			return err
+			return "", err
 		}
 		tmp = filepath.Join(parent, ".safepit-cp-"+hex.EncodeToString(rnd[:]))
 		f, last = root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
@@ -265,12 +270,12 @@ func writeRootFileAtomic(root *os.Root, rel string, data []byte, mode os.FileMod
 			break
 		}
 		if !errors.Is(last, fs.ErrExist) {
-			return last
+			return "", last
 		}
 		f = nil
 	}
 	if f == nil {
-		return fmt.Errorf("could not create a temporary file next to %s: %v", rel, last)
+		return "", fmt.Errorf("could not create a temporary file next to %s: %v", rel, last)
 	}
 	cleanup := true
 	defer func() {
@@ -278,26 +283,23 @@ func writeRootFileAtomic(root *os.Root, rel string, data []byte, mode os.FileMod
 			root.Remove(tmp)
 		}
 	}()
-	if _, err := f.Write(data); err != nil {
+	if _, err := io.Copy(f, data); err != nil {
 		f.Close()
-		return err
+		return "", err
 	}
 	if err := f.Chmod(mode.Perm()); err != nil {
 		f.Close()
-		return err
+		return "", err
 	}
-	if err := f.Sync(); err != nil {
+	if err := flush.sync(f); err != nil {
 		f.Close()
-		return err
+		return "", err
 	}
 	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := rootRename(root, tmp, rel); err != nil {
-		return err
+		return "", err
 	}
 	cleanup = false
-	return nil
+	return tmp, nil
 }
 
 // rootMkdirAll creates rel under root one component at a time and refuses to
@@ -441,7 +443,15 @@ func cpFromSandbox(ctx context.Context, base string, c *client.Client, src, dst 
 		return err
 	}
 	defer root.Close()
-	return downloadTree(ctx, base, c, id, rpath, "", root, 0)
+	info, err := root.Stat(".")
+	if err != nil {
+		return err
+	}
+	return stoppable(ctx, func(ctx context.Context) error {
+		t := &treeDownload{cpRequests: newCpRequests(ctx, c), base: base, c: c, id: id, root: root, flush: newDiskFlush(info), spare: make(chan struct{}, cpAhead)}
+		t.stop(t.dir(rpath, "", 0))
+		return t.wait()
+	})
 }
 
 // localTreeTarget picks where a remote directory tree is written locally.
@@ -480,67 +490,189 @@ func localTreeTarget(dstLocal, rpath string) (string, error) {
 	}
 }
 
-func downloadTree(ctx context.Context, base string, c *client.Client, id, remoteDir, rel string, root *os.Root, depth int) error {
+// treeDownload copies a directory of the sandbox under root. Files are fetched
+// side by side, and put in their place in the order of the listing: which of two
+// names that are one file here comes first doesn't depend on the network.
+type treeDownload struct {
+	*cpRequests
+	base  string
+	c     *client.Client
+	id    string
+	root  *os.Root
+	flush *diskFlush
+	spare chan struct{} // what directories copied beside their parent take
+}
+
+// cpAhead is how many files of one directory may be on their way or wait for
+// their turn, and how many directories are copied beside their parent. More of
+// either would only be more temporary files and listings to keep.
+const cpAhead = 32
+
+// fetched is a file that waits for its turn in the temporary file tmp. Without
+// one there is nothing to put.
+type fetched struct {
+	tmp string
+	err error
+}
+
+// dir copies remoteDir into rel, which exists. It returns when all below is done.
+func (t *treeDownload) dir(remoteDir, rel string, depth int) error {
 	if depth > 512 {
 		return errors.New("directory tree is too deep")
 	}
-	entries, err := c.ListFiles(ctx, id, remoteDir)
+	var entries []proto.FileEntry
+	t.take(0)
+	err := t.request(func(ctx context.Context) (err error) {
+		entries, err = t.c.ListFiles(ctx, t.id, remoteDir)
+		return err
+	})
+	t.give(0)
 	if err != nil {
-		return cliError(base, err)
+		return cliError(t.base, err)
 	}
+	files := make(chan chan fetched, cpAhead)
+	go t.fetchAll(remoteDir, rel, entries, files)
+	var below sync.WaitGroup
+	err = t.place(remoteDir, rel, entries, files, &below, depth)
+	t.stop(err)
+	for f := range files { // left after an error
+		if got := <-f; got.tmp != "" {
+			t.root.Remove(got.tmp)
+		}
+	}
+	below.Wait()
+	if err == nil {
+		err = context.Cause(t.ctx)
+	}
+	return err
+}
+
+// skipEntry: links are never created from an untrusted listing, and sockets,
+// devices and other special files are left out.
+func skipEntry(e proto.FileEntry) bool {
+	return isSymlinkMode(e.Mode) || !e.IsDir && e.Mode != "" && !strings.HasPrefix(e.Mode, "-")
+}
+
+// fetchAll starts to fetch the files among entries, and sends in their order
+// where each arrives.
+func (t *treeDownload) fetchAll(remoteDir, rel string, entries []proto.FileEntry, files chan<- chan fetched) {
+	defer close(files)
+	for _, e := range entries {
+		if validateEntryName(e.Name) != nil {
+			return // place says so
+		}
+		if e.IsDir || skipEntry(e) {
+			continue
+		}
+		f := make(chan fetched, 1)
+		select {
+		case files <- f:
+		case <-t.ctx.Done():
+			return
+		}
+		t.take(0)
+		go func() {
+			defer t.give(0)
+			tmp, err := t.fetch(path.Join(remoteDir, e.Name), filepath.Join(rel, e.Name), modeOr(e.Mode, 0o644))
+			t.stop(err)
+			f <- fetched{tmp, err}
+		}()
+	}
+}
+
+func (t *treeDownload) fetch(remote, rel string, mode os.FileMode) (tmp string, err error) {
+	err = t.request(func(ctx context.Context) error {
+		data, err := t.c.OpenFile(ctx, t.id, remote)
+		if err != nil {
+			return err
+		}
+		defer data.Close()
+		tmp, err = stageRootFile(t.root, rel, data, mode, t.flush)
+		return err
+	})
+	if isDirAPIError(err) {
+		return "", nil // e.g. a symlink to a directory was not marked as one
+	}
+	return tmp, cliError(t.base, err)
+}
+
+// place puts the entries of one listing where they belong, one after the other.
+func (t *treeDownload) place(remoteDir, rel string, entries []proto.FileEntry, files <-chan chan fetched, below *sync.WaitGroup, depth int) error {
 	var done writtenFiles
 	for _, e := range entries {
+		if t.ctx.Err() != nil {
+			return context.Cause(t.ctx)
+		}
 		if err := validateEntryName(e.Name); err != nil {
 			return fmt.Errorf("refusing unsafe file name %q from sandbox: %v", sanitizeCell(e.Name), err)
 		}
-		if isSymlinkMode(e.Mode) {
-			continue // never create links from untrusted listings
+		if skipEntry(e) {
+			continue
 		}
-		if !e.IsDir && e.Mode != "" && !strings.HasPrefix(e.Mode, "-") {
-			continue // sockets, devices and other special files are skipped
-		}
-		childRel := e.Name
-		if rel != "" {
-			childRel = filepath.Join(rel, e.Name)
-		}
+		childRel := filepath.Join(rel, e.Name)
 		remoteChild := path.Join(remoteDir, e.Name)
-		if other, ok := done.find(root, childRel); ok {
+		if other, ok := done.find(t.root, childRel); ok {
 			return fmt.Errorf("%s and %s are one file on this disk; not overwriting the first with the second", sanitizeCell(path.Join(remoteDir, other)), sanitizeCell(remoteChild))
 		}
 		if e.IsDir {
 			mode := modeOr(e.Mode, 0o755)
-			if err := rootMkdirAll(root, childRel, mode|0o700); err != nil {
+			if err := rootMkdirAll(t.root, childRel, mode|0o700); err != nil {
 				return err
 			}
-			if err := downloadTree(ctx, base, c, id, remoteChild, childRel, root, depth+1); err != nil {
-				return err
+			done.add(t.root, childRel)
+			copyBelow := func() error {
+				if err := t.dir(remoteChild, childRel, depth+1); err != nil {
+					return err
+				}
+				return rootChmod(t.root, childRel, mode)
 			}
-			if err := rootChmod(root, childRel, mode); err != nil {
-				return err
+			select {
+			case t.spare <- struct{}{}:
+				below.Add(1)
+				go func() {
+					defer below.Done()
+					t.stop(copyBelow())
+					<-t.spare
+				}()
+			default: // enough of them: this one goes first
+				if err := copyBelow(); err != nil {
+					return err
+				}
 			}
-			done.add(root, childRel)
 			continue
 		}
-		data, err := c.ReadFile(ctx, id, remoteChild)
-		if err != nil {
-			if isDirAPIError(err) {
-				continue // e.g. a symlink to a directory was not marked as one
-			}
-			return cliError(base, err)
+		f, ok := <-files
+		if !ok {
+			return context.Cause(t.ctx)
 		}
-		if err := writeRootFileAtomic(root, childRel, data, modeOr(e.Mode, 0o644)); err != nil {
+		got := <-f
+		if got.err != nil {
+			return got.err
+		}
+		if got.tmp == "" {
+			continue
+		}
+		if err := rootRename(t.root, got.tmp, childRel); err != nil {
+			t.root.Remove(got.tmp)
 			return err
 		}
-		done.add(root, childRel)
+		done.add(t.root, childRel)
 	}
 	return nil
 }
 
 // writtenFiles are the entries of one listing already written. Names that
 // differ in the sandbox may be one file here: the disks of a Mac ignore the
-// case and the Unicode form of names. Grouped by modification time, so that
-// a big directory isn't compared entry by entry.
-type writtenFiles map[int64][]os.FileInfo
+// case and the Unicode form of names. Grouped by inode, so that a big directory
+// isn't compared entry by entry.
+type writtenFiles map[uint64][]os.FileInfo
+
+func inode(info os.FileInfo) uint64 {
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		return st.Ino
+	}
+	return 0
+}
 
 func (w *writtenFiles) add(root *os.Root, rel string) {
 	info, err := root.Lstat(rel)
@@ -550,8 +682,7 @@ func (w *writtenFiles) add(root *os.Root, rel string) {
 	if *w == nil {
 		*w = writtenFiles{}
 	}
-	t := info.ModTime().UnixNano()
-	(*w)[t] = append((*w)[t], info)
+	(*w)[inode(info)] = append((*w)[inode(info)], info)
 }
 
 // find returns the entry that writing rel would overwrite.
@@ -560,7 +691,7 @@ func (w writtenFiles) find(root *os.Root, rel string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	for _, other := range w[info.ModTime().UnixNano()] {
+	for _, other := range w[inode(info)] {
 		if os.SameFile(info, other) {
 			return other.Name(), true
 		}
@@ -647,7 +778,8 @@ func uploadDir(ctx context.Context, base string, c *client.Client, id, srcDir, r
 			target = "/"
 		}
 	}
-	return filepath.WalkDir(walkRoot, func(p string, d fs.DirEntry, err error) error {
+	up := newCpRequests(ctx, c)
+	up.stop(filepath.WalkDir(walkRoot, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -677,14 +809,23 @@ func uploadDir(ctx context.Context, base string, c *client.Client, id, srcDir, r
 		if info.Size() > client.MaxFileSize {
 			return cliError(base, &client.TooLargeError{What: "file", Size: info.Size(), Limit: client.MaxFileSize})
 		}
-		data, err := os.ReadFile(p)
-		if err != nil {
-			return err
-		}
 		remotePath := path.Join(target, filepath.ToSlash(rel))
-		if err := c.WriteFile(ctx, id, remotePath, data, info.Mode().Perm()); err != nil {
-			return cliError(base, err)
+		up.take(info.Size())
+		if up.ctx.Err() != nil {
+			up.give(info.Size())
+			return context.Cause(up.ctx)
 		}
+		go func() {
+			defer up.give(info.Size())
+			data, err := os.ReadFile(p)
+			if err == nil {
+				err = cliError(base, up.request(func(ctx context.Context) error {
+					return c.WriteFile(ctx, id, remotePath, data, info.Mode().Perm())
+				}))
+			}
+			up.stop(err)
+		}()
 		return nil
-	})
+	}))
+	return up.wait()
 }
