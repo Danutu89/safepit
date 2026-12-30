@@ -72,7 +72,12 @@ func reapRig(t *testing.T, stuck ...func(string) bool) (*testServer, []*slowNode
 		ts := httptest.NewServer(n)
 		t.Cleanup(ts.Close)
 		t.Cleanup(n.release) // before that, also when the test fails
-		s.nodes.put(newNodeConn(fmt.Sprint("n", i), "tok", ts.URL))
+		id, now := fmt.Sprint("n", i), time.Now().UTC()
+		if err := s.cfg.Store.UpsertNode(t.Context(), store.Node{ID: id, URL: ts.URL, Runtime: "local", State: "ready", Capacity: 100,
+			TokenHash: store.HashKey("tok"), LastHeartbeat: now, TokenIssuedAt: now, CreatedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+		s.nodes.put(newNodeConn(id, "tok", ts.URL))
 		nodes = append(nodes, n)
 	}
 	return s, nodes
@@ -149,26 +154,37 @@ func TestReaperBesideAStuckDestroy(t *testing.T) {
 	}
 }
 
-// A node on which all destroys hang has its own places, and no more.
+// A node on which all destroys hang has its own places, and no more. The files
+// of an abandoned snapshot that it doesn't delete hold up no round either.
 func TestReaperBesideAStuckNode(t *testing.T) {
 	s, nodes := reapRig(t, func(string) bool { return true }, func(string) bool { return false })
 	s.expired(0, numbered("bad", 30)...)
 	s.expired(1, numbered("good", 30)...)
+	if err := s.cfg.Store.CreateSnapshot(t.Context(), store.Snapshot{ID: "snap", OwnerID: "a", Name: "x", NodeID: "n0", State: proto.SnapshotCreating,
+		CreatedAt: time.Now().Add(-24 * time.Hour)}, 0); err != nil {
+		t.Fatal(err)
+	}
 	r := newReaping(always)
 	for range 3 {
 		s.reapRound(r, time.Now())
 	}
 	eventually(t, "the other node is done", func() bool { return s.left("good") == 0 })
+	// In the path of the snapshot's files the last part is always this.
+	files := func() int { nodes[0].mu.Lock(); defer nodes[0].mu.Unlock(); return nodes[0].asked["snapshots"] }
+	eventually(t, "the files are being deleted", func() bool { return files() == 1 })
 	nodes[0].mu.Lock()
-	asked := len(nodes[0].asked)
+	asked := len(nodes[0].asked) - 1
 	nodes[0].mu.Unlock()
 	if asked > reapPerNode || s.left("bad") != 30 {
 		t.Errorf("%d were begun and %d are left", asked, s.left("bad"))
 	}
 	nodes[0].release()
 	r.wg.Wait()
-	if n := s.left(""); n != 0 || nodes[0].most > reapPerNode {
+	if n := s.left(""); n != 0 || nodes[0].most > reapPerNode+1 {
 		t.Errorf("%d left, %d at once", n, nodes[0].most)
+	}
+	if l, err := s.cfg.Store.ListSnapshots(t.Context(), ""); err != nil || len(l) != 0 || files() != 1 {
+		t.Errorf("snapshots left: %v %v; asked %d times", l, err, files())
 	}
 }
 
