@@ -437,7 +437,7 @@ func TestNodeEvents(t *testing.T) {
 	node := s.addNode(http.NotFoundHandler())
 	_ = node
 	s.addSandbox("sb1", "a")
-	if err := s.cfg.Store.CreateSandbox(t.Context(), store.Sandbox{ID: "sb2", OwnerID: "a", NodeID: "n2", State: proto.StateRunning}); err != nil {
+	if err := s.cfg.Store.CreateSandbox(t.Context(), store.Sandbox{ID: "sb2", OwnerID: "a", TemplateID: "base", NodeID: "n2", State: proto.StateRunning}); err != nil {
 		t.Fatal(err)
 	}
 	r := newReceiver(t, nil)

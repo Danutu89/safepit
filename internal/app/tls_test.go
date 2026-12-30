@@ -77,6 +77,9 @@ func TestResolveTLSMode(t *testing.T) {
 func TestACMEHostPolicy(t *testing.T) {
 	ctx := context.Background()
 	st := store.NewMemory()
+	if err := st.UpsertTemplate(ctx, store.Template{ID: "base", Name: "base"}); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now().UTC()
 	mk := func(id, state, previewAuth string) {
 		t.Helper()

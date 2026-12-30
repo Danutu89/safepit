@@ -27,7 +27,7 @@ import (
 // the business of cmd_upgrade.go; how files are replaced, of internal/templates.
 
 const (
-	templateUsage = "usage: sp template pull <name> [flags] | ls"
+	templateUsage = "usage: sp template pull <name> [flags] | add <name> [flags] | ls | rm <name>"
 	pullUsage     = "usage: sp template pull <name> [--data-dir DIR] [--runtime R] [--replace] [--from FILE|URL --sha256 SUM]"
 	// GitHub takes no file of 2 GiB or more.
 	maxReleaseTemplate = 2 << 30
@@ -59,11 +59,15 @@ func cmdTemplate(args []string) error {
 	switch args[0] {
 	case "pull":
 		return cmdTemplatePull(args[1:])
+	case "add":
+		return cmdTemplateAdd(args[1:]) // cmd_template_add.go
 	case "ls":
 		return cmdTemplates(args[1:])
+	case "rm":
+		return cmdTemplateRemove(args[1:])
 	case "help", "-h", "-help", "--help":
 		fmt.Fprintln(cliErr, templateUsage)
-		fmt.Fprintln(cliErr, "pull installs a template on this server (sp template pull -h); ls is sp templates.")
+		fmt.Fprintln(cliErr, "pull installs a template on this server (sp template pull -h); add gives the server one of your own, and rm removes it; ls is sp templates.")
 		return nil
 	}
 	return fmt.Errorf("template: unknown command %q; %s", args[0], templateUsage)
@@ -94,29 +98,41 @@ func cmdTemplatePull(args []string) error {
 		return errors.New(pullUsage)
 	}
 	if !templates.ValidName(name) {
-		return fmt.Errorf("template pull: %q is not a name of a template: lowercase letters, digits and dashes", name)
+		return fmt.Errorf("template pull: %q is not a name of a template: %s", name, templates.NameRule)
 	}
-	if (*from == "") != (*sum == "") {
-		return errors.New("template pull: --from and --sha256 go together: sha256sum prints the checksum of a file")
+	if *sum, err = checkFrom(*from, *sum); err != nil {
+		return fmt.Errorf("template pull: %w", err)
 	}
-	if *sum != "" {
-		*sum = strings.ToLower(*sum)
-		if b, err := hex.DecodeString(*sum); err != nil || len(b) != 32 {
-			return errors.New("template pull: --sha256 takes the 64 hexadecimal digits that sha256sum prints")
-		}
-	}
-	// A signal ends it, and removes what was written so far.
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	ctx, stop := pullContext()
 	defer stop()
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Hour)
-	defer cancel()
 	return pullTemplate(ctx, pullRequest{name: name, dataDir: *dataDir, runtime: *rt, replace: *replace, from: *from, sum: *sum})
+}
+
+// checkFrom checks --from and --sha256, and returns the checksum as Install
+// wants it.
+func checkFrom(from, sum string) (string, error) {
+	if (from == "") != (sum == "") {
+		return "", errors.New("--from and --sha256 go together: sha256sum prints the checksum of a file")
+	}
+	sum = strings.ToLower(sum)
+	if b, err := hex.DecodeString(sum); sum != "" && (err != nil || len(b) != 32) {
+		return "", errors.New("--sha256 takes the 64 hexadecimal digits that sha256sum prints")
+	}
+	return sum, nil
+}
+
+// pullContext ends with a signal, which removes what was written so far.
+func pullContext() (context.Context, context.CancelFunc) {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Hour)
+	return ctx, func() { cancel(); stop() }
 }
 
 type pullRequest struct {
 	name, dataDir, runtime string
 	replace                bool
 	from, sum              string
+	add                    bool // of sp template add, which says itself how to go on
 }
 
 // templateSource is where the archive of a template comes from.
@@ -133,7 +149,7 @@ func pullTemplate(ctx context.Context, req pullRequest) error {
 		return fmt.Errorf("%s %s, which only their makers may distribute, so no release has it. %s", req.name, why, howToBuild(req.name))
 	}
 	if !pullIsRoot() {
-		return errors.New("template pull: run it as root on the server (sudo sp template pull …): the files of a template keep their owners")
+		return errors.New("template: run it as root on the server (sudo sp template …): the files of a template keep their owners")
 	}
 	dir, err := templates.Open(req.dataDir)
 	if err != nil {
@@ -208,7 +224,7 @@ func pullTemplate(ctx context.Context, req pullRequest) error {
 	fmt.Fprintf(cliOut, "installed template %s for %s in %s\n", req.name, rt, filepath.Join(req.dataDir, "templates", req.name))
 	if have.Installed {
 		fmt.Fprintln(cliErr, "New sandboxes start from it. Those that exist keep what they have; sp rebuild <id> gives one the new files.")
-	} else {
+	} else if !req.add {
 		fmt.Fprintf(cliErr, "No restart is needed: sp create --template %s\n", req.name)
 	}
 	if inUse {

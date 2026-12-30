@@ -46,6 +46,8 @@ const (
 	CodeNodeInUse       = "node_in_use"
 	CodeAccountInUse    = "account_in_use"
 	CodeCursorExpired   = "cursor_expired"
+	CodeTemplateInUse   = "template_in_use"
+	CodeTemplateBuiltIn = "template_built_in"
 )
 
 // ErrorDetail is all there is to say about an error.

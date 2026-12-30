@@ -53,7 +53,7 @@ internal/
   ptywire/           PTY stream framing
   runtime/           Runtime interface: local, firecracker, gvisor
   snapshot/          SnapshotStore interface: local disk and S3 (SigV4, multipart, LRU cache)
-  templates/         Installs a template's files while the server runs (sp template pull)
+  templates/         Installs a template's files while the server runs (sp template pull, add, rm)
   store/             Store interface: memory/file, SQLite, Postgres (migrations, state.json import)
   transport/         Unix, TCP, and vsock listeners; Firecracker vsock dialer
   version/           Build version string

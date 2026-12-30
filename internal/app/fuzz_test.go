@@ -84,6 +84,9 @@ var previewName = regexp.MustCompile(`^[1-9][0-9]{0,4}-([^.]+)\.safepit\.example
 // preview host of a live sandbox that needs a token.
 func FuzzACMEPolicy(f *testing.F) {
 	st := store.NewMemory()
+	if err := st.UpsertTemplate(context.Background(), store.Template{ID: "base", Name: "base"}); err != nil {
+		f.Fatal(err)
+	}
 	for id, s := range map[string][2]string{
 		"tokrun":  {proto.StateRunning, "token"},
 		"pubrun":  {proto.StateRunning, "public"},

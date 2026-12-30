@@ -76,6 +76,7 @@ var helpGroups = []helpGroup{
 		{"join <gateway-url>", "add this machine as a node (join token in SAFEPIT_JOIN_TOKEN)"},
 		{"doctor [flags]", "check this host for a production runtime"},
 		{"template pull <name>", "install another template, like docker, without Docker"},
+		{"template add|rm <name>", "add a template of your own, or remove one"},
 		{"key create|ls|set|revoke", "manage API keys and their limits in the local store"},
 		{"secret set|ls|rm", "manage the secrets that sandboxes use without seeing them"},
 		{"token create|ls|revoke", "manage join tokens in the local store"},

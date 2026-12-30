@@ -61,6 +61,8 @@ func ownerErr(err error) error {
 		}
 		out.limit = &proto.ErrorLimit{Name: le.Name, Max: le.Max, Asked: le.Asked, Used: le.Used}
 		return out
+	case errors.Is(err, store.ErrTemplateGone):
+		return &apiError{code: http.StatusConflict, msg: "the template of this sandbox was removed"}
 	}
 	return err
 }

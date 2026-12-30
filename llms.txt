@@ -25,6 +25,7 @@ Remote commands read `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPI
 - `sp token create [--ttl 24h] [--max-uses N] | ls | revoke <id>`
 - `sp node ls | rotate <id> | revoke <id> | cordon <id> | uncordon <id> | stop-sandboxes`
 - `sp admin create [--name N] | ls | rotate <id> | revoke <id>` — tokens of the admin API, which `sp server --admin-listen ADDR` serves (docs/ADMIN-API.md).
+- `sp template add <name> --from FILE|URL --sha256 SUM [--vcpus N] [--memory SIZE] [--disk SIZE] [--description TEXT] | rm <name>` — add a template of your own to a running server, or remove one that nothing needs.
 - `sp snapshots prune-images --snapshots s3://… [--older-than 168h] [--delete]` — remove template images that no snapshot in the store uses.
 - `sp snapshots prune-templates --snapshots s3://… [--older-than 168h] [--delete]` — remove shared template snapshots that no node needed for that long.
 

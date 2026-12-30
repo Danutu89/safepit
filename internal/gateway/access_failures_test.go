@@ -218,7 +218,7 @@ func TestPreviewTokenWithoutTheStore(t *testing.T) {
 	s := newTestServer(t, st, nil)
 	seen := 0
 	s.addNode(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { seen++; w.WriteHeader(204) }))
-	if err := st.CreateSandbox(t.Context(), store.Sandbox{ID: "sbt", OwnerID: "a", NodeID: "n1", State: proto.StateRunning, PreviewAuth: "token"}); err != nil {
+	if err := st.CreateSandbox(t.Context(), store.Sandbox{ID: "sbt", OwnerID: "a", TemplateID: "base", NodeID: "n1", State: proto.StateRunning, PreviewAuth: "token"}); err != nil {
 		t.Fatal(err)
 	}
 	tok := s.previewToken("sbt", 8080, s.keyID("a"))
