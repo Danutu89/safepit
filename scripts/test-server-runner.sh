@@ -71,8 +71,9 @@ note "from the request to a runner that listens, the first of its size: $took ms
 sp rm "$id" > /dev/null
 
 # The snapshot is made in the background after the first one.
-for _ in $(seq 60); do sudo ls /var/lib/safepit/vms/.templates 2>/dev/null | grep -v tmp | grep -q . && break; sleep 1; done
-sleep 5
+made() { sudo journalctl -u safepit-server --no-pager | grep 'template snapshot .*template=github-runner' | tail -n 1; }
+for _ in $(seq 120); do [ -z "$(made)" ] || break; sleep 1; done
+case "$(made)" in *"snapshot ready"*) note "$(made | sed 's/.*INFO //')" ;; *) fail "no snapshot of the template after 2 minutes: $(made)" ;; esac
 times=
 for _ in 1 2 3 4 5; do
   start '{}'
