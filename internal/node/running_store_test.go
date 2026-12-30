@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -11,8 +12,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,7 +40,7 @@ type keptVM struct {
 	owner  *keptRuntime // the process that has it
 }
 
-func newKeptMachine(t *testing.T) *keptMachine {
+func newKeptMachine(t testing.TB) *keptMachine {
 	m := &keptMachine{boot: "boot-1", vms: map[int]*keptVM{}}
 	t.Cleanup(func() {
 		m.mu.Lock()
@@ -68,6 +71,8 @@ type keptRuntime struct {
 	// every Keep.
 	refuse  map[string]bool
 	keepErr error
+	// onAdopt, when set, is called at the start of each adoption.
+	onAdopt func(ctx context.Context, id string) error
 	// Called once the runtime did it, before the node knows.
 	afterPause, afterRestore, afterHibernate func(id string)
 
@@ -233,6 +238,11 @@ func (r *keptRuntime) Adopt(ctx context.Context, spec runtime.Spec, k *runtime.K
 	if r.refuse[spec.ID] {
 		return false, errors.New("refused by the test")
 	}
+	if r.onAdopt != nil {
+		if err := r.onAdopt(ctx, spec.ID); err != nil {
+			return false, err
+		}
+	}
 	r.m.mu.Lock()
 	vm := r.m.vms[k.PID]
 	if k.BootID != r.m.boot || vm == nil || vm.id != spec.ID || vm.owner == r {
@@ -303,7 +313,7 @@ func (k keptNode) Close() error {
 	return k.Node.Close()
 }
 
-func startKept(t *testing.T, d hostDisk, m *keptMachine, change ...func(*keptRuntime)) keptNode {
+func startKept(t testing.TB, d hostDisk, m *keptMachine, change ...func(*keptRuntime)) keptNode {
 	t.Helper()
 	rt := &keptRuntime{hookRuntime: &hookRuntime{bindRuntime: newBindRuntime(t), live: map[string]bool{}}, m: m}
 	for _, c := range change {
@@ -473,6 +483,136 @@ func TestRunningSandboxesOutliveTheirNode(t *testing.T) {
 				t.Errorf("VMs after the destroy: %v", got)
 			}
 		})
+	}
+}
+
+// A VMM that does not answer costs its own sandbox, not the ones after it.
+func TestHungVMCostsOnlyItsOwnSandbox(t *testing.T) {
+	d, m := newHostDisk(t), newKeptMachine(t)
+	first := startKept(t, d, m)
+	const healthy = 10
+	mustCreate(t, first.Node, "sb00") // the first one that the next node asks
+	for i := range healthy {
+		mustCreate(t, first.Node, fmt.Sprintf("sb%02d", i+1))
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var answered atomic.Int32
+	others := make(chan struct{})
+	second := startKept(t, d, m, func(r *keptRuntime) {
+		r.onAdopt = func(ctx context.Context, id string) error {
+			if id != "sb00" {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if answered.Add(1) == healthy {
+					close(others)
+				}
+				return nil
+			}
+			// Hangs until the others had their turn, or until its time is over.
+			select {
+			case <-others:
+				return errors.New("no answer")
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	})
+	if got := second.held(); got == nil || len(*got) != healthy || slices.Contains(*got, "sb00") {
+		t.Errorf("of %d healthy sandboxes the restarted node holds %v; log: %s", healthy, got, second.log)
+	}
+	if got := len(m.alive()); got != healthy {
+		t.Errorf("%d VMs still run, want %d", got, healthy)
+	}
+	if log := second.log.String(); strings.Count(log, "sandbox lost") != 1 || !strings.Contains(log, "sandbox=sb00") {
+		t.Errorf("log: %s", log)
+	}
+	if ids, err := second.records.listRunning(); err != nil || len(ids) != healthy {
+		t.Errorf("records left: %v %v", ids, err)
+	}
+	runIn(t, second.entry(t, "sb10"), "true")
+}
+
+// Adoptions run a bounded number at a time, and each one has its own time: one
+// that waited for its turn has not used any of it.
+func TestAdoptionsAreBoundedAndTimedOneByOne(t *testing.T) {
+	d, m := newHostDisk(t), newKeptMachine(t)
+	first := startKept(t, d, m)
+	const count = adoptParallel + 3
+	for i := range count {
+		mustCreate(t, first.Node, fmt.Sprintf("sb%03d", i))
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		mu        sync.Mutex
+		now, most int
+		ctxs      []context.Context
+		full      = make(chan struct{})
+	)
+	second := startKept(t, d, m, func(r *keptRuntime) {
+		r.onAdopt = func(ctx context.Context, id string) error {
+			mu.Lock()
+			now++
+			most = max(most, now)
+			if len(ctxs) >= adoptParallel && !slices.ContainsFunc(ctxs, func(c context.Context) bool { return c.Err() != nil }) {
+				t.Errorf("%s began while the time of every adoption before it still ran", id)
+			}
+			ctxs = append(ctxs, ctx)
+			if len(ctxs) == adoptParallel {
+				close(full)
+			}
+			mu.Unlock()
+			defer func() { mu.Lock(); now--; mu.Unlock() }()
+			select {
+			case <-full: // the first ones wait for each other
+				return ctx.Err()
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	})
+	if second.Count() != count {
+		t.Errorf("%d of %d sandboxes are back; log: %s", second.Count(), count, second.log)
+	}
+	if most != adoptParallel {
+		t.Errorf("at most %d adoptions at once, want %d", most, adoptParallel)
+	}
+}
+
+// The start of a node after one that left 100 sandboxes running, each of which
+// takes 50 ms to answer.
+func BenchmarkAdoptRunning(b *testing.B) {
+	d, m := newHostDisk(b), newKeptMachine(b)
+	n := startKept(b, d, m)
+	const count = 100
+	for i := range count {
+		mustCreate(b, n.Node, fmt.Sprintf("sb%03d", i))
+	}
+	for b.Loop() {
+		b.StopTimer()
+		if err := n.Close(); err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
+		n = startKept(b, d, m, func(r *keptRuntime) {
+			r.onAdopt = func(ctx context.Context, id string) error {
+				select {
+				case <-time.After(50 * time.Millisecond):
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+		})
+		if n.Count() != count {
+			b.Fatalf("%d of %d sandboxes are back", n.Count(), count)
+		}
 	}
 }
 

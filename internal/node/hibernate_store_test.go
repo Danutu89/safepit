@@ -35,7 +35,7 @@ var testPolicy = proto.EgressPolicy{
 // hostDisk is what a node's process leaves to the next one.
 type hostDisk struct{ state, snaps string }
 
-func newHostDisk(t *testing.T) hostDisk { return hostDisk{t.TempDir(), t.TempDir()} }
+func newHostDisk(t testing.TB) hostDisk { return hostDisk{t.TempDir(), t.TempDir()} }
 
 // crashed is the disk as the next process would find it if this one were
 // killed now.
