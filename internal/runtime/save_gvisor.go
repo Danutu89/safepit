@@ -125,19 +125,18 @@ func (g *GVisor) capture(ctx context.Context, in *gvInst, upper, ckpt string, op
 		return err
 	}
 	defer g.endRoom(in, filepath.Dir(ckpt))
-	g.mu.Lock()
-	paused := in.paused
-	g.mu.Unlock()
+	paused, caller := in.saving.paused, ctx
 	// runsc only asks for the save. Without it the sentry would go on writing, with
 	// the room for that taken back: so a caller that went away is waited for.
 	ctx = context.WithoutCancel(ctx)
 	if !paused {
-		if err := g.Pause(ctx, in.id); err != nil {
+		if err := g.pause(ctx, in); err != nil {
 			return err
 		}
 	}
-	g.beginRoom(in)
-	err = g.writeSave(ctx, in, upper, ckpt, opt)
+	if err = g.beginRoom(caller, in); err == nil {
+		err = g.writeSave(ctx, in, upper, ckpt, opt)
+	}
 	if lerr := g.lowerLimit(in, filepath.Dir(ckpt)); lerr != nil {
 		slog.Error("a sandbox was not resumed after a snapshot", "sandbox", in.id, "err", lerr)
 		return errors.Join(err, lerr)
@@ -145,7 +144,8 @@ func (g *GVisor) capture(ctx context.Context, in *gvInst, upper, ckpt string, op
 	if !paused {
 		ctx, cancel := cleanupContext(ctx)
 		defer cancel()
-		err = errors.Join(err, g.setPaused(in, false, g.run(ctx, in.args("resume", in.id)...)))
+		in.saving.paused = false // for the node it runs, also when this fails
+		err = errors.Join(err, g.run(ctx, in.args("resume", in.id)...))
 	}
 	return err
 }

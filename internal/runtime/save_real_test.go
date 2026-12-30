@@ -26,8 +26,8 @@ func (r remote) LocalPath(key string) (string, error) {
 	return r.SnapshotStore.(*snapshot.Disk).LocalPath(key)
 }
 
-// saveError adds to the error of a failed save why its sandbox ended, if it did:
-// runsc only says that nobody answers any more.
+// saveError adds to the error of a failed save, or of a call after it, why the
+// sandbox ended, if it did: runsc only says that nobody answers any more.
 func saveError(rt Runtime, id string, err error) error {
 	c, ok := rt.(ExitChecker)
 	if err == nil || !ok {
@@ -41,10 +41,12 @@ func saveError(rt Runtime, id string, err error) error {
 		return fmt.Errorf("%w (the sandbox still runs)", err)
 	}
 	if g, ok := rt.(*GVisor); ok {
-		b, rerr := os.ReadFile(g.memoryEvents(id))
-		why += fmt.Sprintf("; its memory events: %q", b)
-		if rerr != nil {
-			why += " " + rerr.Error()
+		for _, name := range []string{"memory.events", "memory.current", "memory.stat"} {
+			b, err := os.ReadFile(filepath.Join(filepath.Dir(g.memoryEvents(id)), name))
+			why += fmt.Sprintf("; %s: %q", name, b)
+			if err != nil {
+				why += " " + err.Error()
+			}
 		}
 	}
 	return fmt.Errorf("%w (the sandbox ended: %s)", err, why)

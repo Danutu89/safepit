@@ -31,14 +31,15 @@ const (
 )
 
 // roomWait bounds how long a guest stands still for its memory to fit in its
-// limit again. After that the limit is back in any case, also if that ends the
-// sandbox: it holds more than its size.
+// limit again, once its files are on the disk. After that the limit is back in
+// any case, also if that ends the sandbox: it holds more than its size.
 var roomWait = 5 * time.Second
 
 type saveRoom struct {
 	mu     sync.Mutex // held for a save: they take turns
 	place  bool       // it has one of the saveRooms
 	raised bool       // memory.max is over the limit
+	paused bool       // by Pause, or for the time of a save
 }
 
 func (g *GVisor) memoryFile(in *gvInst, name string) string {
@@ -102,21 +103,27 @@ func (g *GVisor) placeForRoom(ctx context.Context, in *gvInst) error {
 }
 
 // beginRoom sets the limits for the save of a guest that stands still. Without
-// them the save may still succeed. Caller holds in.saving.mu.
-func (g *GVisor) beginRoom(in *gvInst) {
+// them the save may still succeed: an error is only of ctx. Caller holds
+// in.saving.mu.
+func (g *GVisor) beginRoom(ctx context.Context, in *gvInst) error {
 	high, top, ok := g.saveLimits(in)
 	if !ok {
-		return
+		return nil
 	}
 	if top > effectiveMemoryLimitBytes(in.spec) {
-		_ = g.placeForRoom(context.Background(), in) // it grew since the last look
+		if !in.saving.place { // it grew since the last look
+			if err := g.placeForRoom(ctx, in); err != nil {
+				return err
+			}
+		}
 		if err := g.setMemory(in, "memory.max", top); err != nil {
 			slog.Warn("no room for a snapshot in the memory limit of a sandbox", "sandbox", in.id, "err", err)
-			return
+			return nil
 		}
 		in.saving.raised = true
 	}
 	_ = g.setMemory(in, "memory.high", high)
+	return nil
 }
 
 // lowerLimit takes a raised limit back. The guest must not go on when it fails.

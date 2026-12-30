@@ -288,10 +288,10 @@ func TestSaveRoomIsNotForKeeping(t *testing.T) {
 }
 
 // A guest whose limit can't be put back doesn't go on: it stands still with all it
-// has, until a resume that can. Destroy ends that too.
+// has, until a resume or a hibernation that can. Destroy ends that too.
 func TestSaveRoomThatStaysRaised(t *testing.T) {
 	shortRoomWait(t, 20*time.Millisecond)
-	for _, end := range []string{"once more in time", "resume", "destroy"} {
+	for _, end := range []string{"once more in time", "resume", "hibernate", "destroy"} {
 		r := newRoomTest(t)
 		r.sandbox("sb1", 285)
 		limit := r.path("sb1", "memory.max")
@@ -301,15 +301,14 @@ func TestSaveRoomThatStaysRaised(t *testing.T) {
 				return nil // Destroy's
 			}
 			cmds = append(cmds, cmd)
-			if cmd == "checkpoint" { // nobody can write a directory, root neither
-				if err := errors.Join(os.Rename(limit, limit+".old"), os.Mkdir(limit, 0o755)); err != nil {
+			if cmd == "checkpoint" && len(cmds) == 2 { // nobody can write a directory, root neither
+				if err := errors.Join(os.Rename(limit, limit+".old"), os.Symlink(t.TempDir(), limit)); err != nil {
 					t.Error(err)
 				}
 				if end == "once more in time" {
 					go func() {
 						time.Sleep(5 * time.Millisecond)
-						_ = os.Remove(limit)
-						_ = os.Rename(limit+".old", limit)
+						_ = os.Rename(limit+".old", limit) // in one step: without the file the sandbox is gone
 					}()
 				}
 			}
@@ -343,8 +342,18 @@ func TestSaveRoomThatStaysRaised(t *testing.T) {
 			}
 			continue
 		}
-		if err := errors.Join(os.Remove(limit), os.Rename(limit+".old", limit)); err != nil {
+		if err := os.Rename(limit+".old", limit); err != nil {
 			t.Fatal(err)
+		}
+		if end == "hibernate" { // it has its place already
+			if err := errors.Join(r.Pause(t.Context(), "sb1"), r.ops()["fork"](t.Context(), "sb1")); err != nil {
+				t.Error(err)
+			}
+			if want := []string{"pause", "checkpoint", "checkpoint"}; !slices.Equal(cmds, want) {
+				t.Errorf("commands %q, want %q", cmds, want)
+			}
+			r.wantNormal("sb1")
+			continue
 		}
 		// As a client gets it going: the node thinks that it runs.
 		if err := errors.Join(r.Pause(t.Context(), "sb1"), r.Resume(t.Context(), "sb1")); err != nil {
@@ -474,8 +483,25 @@ func TestSaveRoomAfterAFailure(t *testing.T) {
 		}
 		r.wantNormal("sb1")
 	}
-	// The sandbox ends during its save, with its cgroup.
+	// What didn't resume is paused and resumed anew by the next save: for the node
+	// it runs.
 	r := newRoomTest(t)
+	r.sandbox("sb1", 285)
+	var cmds []string
+	r.on = func(_ context.Context, cmd, id string) error {
+		if cmds = append(cmds, cmd); len(cmds) == 3 {
+			return broken
+		}
+		return nil
+	}
+	if err := r.ops()["fork"](t.Context(), "sb1"); !errors.Is(err, broken) {
+		t.Error(err)
+	}
+	if err := r.ops()["fork"](t.Context(), "sb1"); err != nil || len(cmds) != 6 || cmds[3] != "pause" {
+		t.Errorf("after a failed resume: %q, %v", cmds, err)
+	}
+	// The sandbox ends during its save, with its cgroup.
+	r = newRoomTest(t)
 	r.sandbox("sb1", 285)
 	r.on = func(_ context.Context, cmd, id string) error {
 		if cmd != "checkpoint" {
@@ -595,4 +621,143 @@ func TestSaveRoomWithoutCgroupV2(t *testing.T) {
 			t.Errorf("without a cgroup one was made: %v", err)
 		}
 	}
+}
+
+// takeRooms has other sandboxes take every place, and returns what gives one back.
+func (r *roomTest) takeRooms() (giveBack func()) {
+	r.roomOnce.Do(func() { r.room = make(chan struct{}, saveRooms) })
+	for range saveRooms {
+		r.room <- struct{}{}
+	}
+	return func() { <-r.room }
+}
+
+// A guest that took memory between the look at it and its pause waits for a place
+// standing still, but not for longer than its caller does.
+func TestSaveRoomOfAGuestThatGrew(t *testing.T) {
+	for _, free := range []bool{true, false} {
+		r := newRoomTest(t)
+		r.sandbox("sb1", 60)
+		giveBack := r.takeRooms()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var did []string
+		r.on = func(_ context.Context, cmd, id string) error {
+			if did = append(did, cmd+" "+r.limits(id)); cmd == "pause" {
+				r.uses(id, 285, 285)
+				time.AfterFunc(20*time.Millisecond, func() {
+					if free {
+						giveBack()
+					} else {
+						cancel()
+					}
+				})
+			}
+			return nil
+		}
+		err := r.ops()["fork"](ctx, "sb1")
+		want := []string{"pause max 320", "checkpoint 349 381", "resume 318 320"}
+		if !free {
+			want = []string{"pause max 320", "resume max 320"}
+		}
+		if free == (err != nil) || !free && !errors.Is(err, context.Canceled) || !slices.Equal(did, want) {
+			t.Errorf("a place gets free %v: %q, want %q; %v", free, did, want, err)
+		}
+		if n := len(r.room); r.limits("sb1") != normalRoom || free && n != saveRooms-1 || !free && n != saveRooms {
+			t.Errorf("a place gets free %v: limits %s, %d places taken", free, r.limits("sb1"), n)
+		}
+	}
+}
+
+// A pause or a resume during a save comes after it: the guest is left as the last
+// one wants it.
+func TestSaveRoomOfAPauseDuringASave(t *testing.T) {
+	r := newRoomTest(t)
+	r.sandbox("sb1", 285)
+	var mu sync.Mutex
+	var did []string
+	writing := make(chan struct{})
+	r.on = func(_ context.Context, cmd, id string) error {
+		if cmd == "checkpoint" {
+			close(writing)
+			time.Sleep(20 * time.Millisecond)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		did = append(did, cmd)
+		return nil
+	}
+	saved := make(chan error, 1)
+	go func() { saved <- r.ops()["fork"](t.Context(), "sb1") }()
+	<-writing
+	if err := errors.Join(r.Pause(t.Context(), "sb1"), <-saved); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"pause", "checkpoint", "resume", "pause"}; !slices.Equal(did, want) {
+		t.Errorf("%q, want %q", did, want)
+	}
+	r.wantNormal("sb1")
+}
+
+// A sandbox that is deleted during its save, or while that waits for a place,
+// leaves no place taken, and nothing waits for ever.
+func TestSaveRoomOfADestroyedSandbox(t *testing.T) {
+	r := newRoomTest(t)
+	in := r.sandbox("sb1", 285)
+	writing, killed := make(chan struct{}), make(chan struct{})
+	r.Run = func(_ context.Context, args ...string) error {
+		switch {
+		case slices.Contains(args, "checkpoint"):
+			close(writing)
+			<-killed
+			return errors.New("urpc method failed: EOF")
+		case slices.Contains(args, "resume"):
+			return errors.New("connection refused")
+		case slices.Contains(args, "kill"):
+			close(killed)
+		case slices.Contains(args, "delete"):
+			return os.RemoveAll(filepath.Dir(r.path("sb1", "x")))
+		}
+		return nil
+	}
+	saved := make(chan error, 1)
+	go func() { saved <- r.ops()["fork"](t.Context(), "sb1") }()
+	<-writing
+	if err := r.Destroy(t.Context(), "sb1"); err != nil {
+		t.Error(err)
+	}
+	if err := <-saved; err == nil {
+		t.Error("the save of a deleted sandbox worked")
+	}
+	if _, err := os.Stat(in.dir); !errors.Is(err, os.ErrNotExist) || len(r.room) != 0 {
+		t.Errorf("left: %s (%v), %d places taken", in.dir, err, len(r.room))
+	}
+
+	r = newRoomTest(t)
+	r.sandbox("sb1", 285)
+	giveBack := r.takeRooms()
+	go func() { saved <- r.ops()["fork"](t.Context(), "sb1") }()
+	for r.sandboxFree("sb1") {
+		time.Sleep(time.Millisecond)
+	}
+	gone := make(chan error, 1)
+	go func() { gone <- r.Destroy(t.Context(), "sb1") }()
+	time.AfterFunc(20*time.Millisecond, giveBack)
+	if err := <-gone; err != nil {
+		t.Error(err)
+	}
+	<-saved
+	if len(r.room) != saveRooms-1 {
+		t.Errorf("%d places taken, want the %d of others", len(r.room), saveRooms-1)
+	}
+}
+
+// sandboxFree reports whether no save holds the sandbox.
+func (r *roomTest) sandboxFree(id string) bool {
+	in, err := r.get(id)
+	if err != nil || !in.saving.mu.TryLock() {
+		return false
+	}
+	in.saving.mu.Unlock()
+	return true
 }

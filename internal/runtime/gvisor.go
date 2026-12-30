@@ -93,7 +93,6 @@ type gvInst struct {
 	// checkpoint of one that was, see gvUpperNote.
 	onFiles bool
 	started time.Time
-	paused  bool // under GVisor.mu
 	saving  saveRoom
 	console console
 	output  chan struct{} // closed when nothing can write to console any more
@@ -607,22 +606,21 @@ func (g *GVisor) Pause(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	g.mu.Lock()
-	paused := in.paused
-	g.mu.Unlock()
-	if paused {
-		return nil
+	in.saving.mu.Lock()
+	defer in.saving.mu.Unlock()
+	if in.saving.raised {
+		return nil // a save left it standing still, see lowerLimit
 	}
-	return g.setPaused(in, true, g.run(ctx, in.args("pause", id)...))
+	return g.pause(ctx, in)
 }
 
-func (g *GVisor) setPaused(in *gvInst, paused bool, err error) error {
-	if err == nil {
-		g.mu.Lock()
-		in.paused = paused
-		g.mu.Unlock()
+// pause is Pause for who holds in.saving.mu.
+func (g *GVisor) pause(ctx context.Context, in *gvInst) error {
+	if err := g.run(ctx, in.args("pause", in.id)...); err != nil {
+		return err
 	}
-	return err
+	in.saving.paused = true
+	return nil
 }
 
 func (g *GVisor) Resume(ctx context.Context, id string) error {
@@ -638,7 +636,11 @@ func (g *GVisor) Resume(ctx context.Context, id string) error {
 		}
 		g.endRoom(in, "")
 	}
-	return g.setPaused(in, false, g.run(ctx, in.args("resume", id)...))
+	if err := g.run(ctx, in.args("resume", id)...); err != nil {
+		return err
+	}
+	in.saving.paused = false
+	return nil
 }
 
 func (g *GVisor) Snapshot(ctx context.Context, id string, store snapshot.SnapshotStore, prefix string) (*snapshot.Manifest, error) {
