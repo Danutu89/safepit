@@ -26,6 +26,9 @@ const (
 	// and a proxy may refuse a larger body (nginx: 1 MiB, unless told otherwise).
 	// Its end takes 1 KiB.
 	cpPackBytes = 1<<20 - 1<<10
+	// cpPartPacks is how many tars have to be on their way for one that isn't
+	// full to wait.
+	cpPartPacks = 4
 	// cpWriters is how many files of tars are in memory, being written.
 	cpWriters = 128
 )
@@ -215,7 +218,8 @@ func (t *treeDownload) work() {
 }
 
 // next takes from the queue what one request asks for. Small files that don't
-// fill a tar wait while another one is on its way, which may bring them company.
+// fill a tar wait while a few others are on their way: until one of those is
+// here, more has come together.
 func (t *treeDownload) next() (files []*wanted) {
 	t.queue.Lock()
 	defer t.queue.Unlock()
@@ -229,7 +233,7 @@ func (t *treeDownload) next() (files []*wanted) {
 		n--
 	}
 	switch {
-	case n > 0 && (full || t.packs == 0):
+	case n > 0 && (full || t.packs < cpPartPacks):
 		files, t.small = t.small[:n:n], t.small[n:]
 		if n > 1 {
 			t.packs++

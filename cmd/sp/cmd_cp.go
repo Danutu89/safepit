@@ -522,7 +522,7 @@ func newTreeDownload(r *cpRequests, base string, c *client.Client, id string, ro
 // only be more temporary files and listings to keep.
 const (
 	cpAhead     = 1024
-	cpAheadDirs = 128
+	cpAheadDirs = 1024
 )
 
 // fetched is a file that waits for its turn in the temporary file tmp. Without
@@ -549,7 +549,7 @@ func (t *treeDownload) dir(remoteDir, rel string, entries []proto.TreeEntry, dep
 			return cliError(t.base, err)
 		}
 	}
-	files := make(chan chan fetched, cpAhead)
+	files := make(chan chan fetched, min(cpAhead, len(entries)))
 	go t.fetchAll(remoteDir, rel, entries, files)
 	var below sync.WaitGroup
 	err := t.place(remoteDir, rel, entries, files, &below, depth)
