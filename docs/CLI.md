@@ -1032,7 +1032,7 @@ Good to know:
 - Never downgrades automatically when your `sp` is newer than the latest release, and never checks for updates in the background.
 - Refuses to replace an `sp` binary run by a `safepit-*.service` systemd unit, because restarting a server ends sandboxes. Upgrade servers with `selfhost.sh` or `install.sh` ([INSTALL.md](INSTALL.md)).
 
-🟡 Prereleases (`v0.1.0-rc10`) are public on GitHub, but no final release exists yet, so `sp upgrade` without a version says there is no final release. Tested with real binaries on macOS `arm64`; not yet run on Linux.
+🟡 Prereleases (`v0.1.0-rc11`) are public on GitHub, but no final release exists yet, so `sp upgrade` without a version says there is no final release. Tested with real binaries on macOS `arm64`; not yet run on Linux.
 
 ## Local administration commands
 
@@ -1087,7 +1087,7 @@ Good to know:
 - `docker` and `github-runner` need Firecracker.
 - `sp template ls` is [`sp templates`](#sp-templates-and-sp-whoami).
 
-🟡 No release has the `docker` or `github-runner` template yet: up to `v0.1.0-rc10` they have `base` and `coding-agent`. What ran is in the [roadmap](ROADMAP.md).
+🟡 Releases have `base` and `coding-agent`, and `docker` since `v0.1.0-rc11`. No release has `github-runner` yet. What ran is in the [roadmap](ROADMAP.md).
 
 ### Limits of an API key
 

@@ -194,7 +194,7 @@ Pushing a tag `vX.Y.Z` or `vX.Y.Z-rcN` to GitHub triggers `.github/workflows/rel
 | --- | --- |
 | `version` | Computes version, image tags, and npm tag from the git tag; verifies it is not already released |
 | `check` | Runs all of `ci.yml` uncached (without macOS tests) |
-| `template` | Builds `coding-agent` tarballs for `amd64` and `arm64` on native runners (`VENDOR_AGENTS=0`) |
+| `template` | Builds `coding-agent` and `docker` tarballs for `amd64` and `arm64` on native runners (`VENDOR_AGENTS=0`) |
 | `build` | Runs `make release` and `scripts/check-release.sh` |
 | `sdks` | Packs both SDKs, tests installing them against a local server, and checks npm and PyPI |
 | `image` | Builds and tests `ghcr.io/danutu89/safepit:X.Y.Z` (`amd64` and `arm64`) with SBOM, provenance, and attestations (when the repo is public) |
@@ -244,7 +244,7 @@ gh attestation verify oci://ghcr.io/danutu89/safepit:0.2.0 --repo Danutu89/safep
 
 #### Not published
 
-**Template container images.** Nodes read templates from their local data directory and never pull them from a registry. Releases ship `base` and `coding-agent` tarballs as files, which `sp template pull` installs. `make release` and `scripts/check-release.sh` also take the `docker` tarballs, but `release.yml` does not build them yet.
+**Template container images.** Nodes read templates from their local data directory and never pull them from a registry. Releases ship `base`, `coding-agent` and, since `v0.1.0-rc11`, `docker` tarballs as files, which `sp template pull` installs.
 
 **Claude Code and Antigravity CLI.** Their terms do not allow redistribution. Release `coding-agent` images are built with `VENDOR_AGENTS=0` and include `templates/coding-agent/vendor-agents`, which `selfhost.sh` runs on the server. `scripts/check-release.sh` rejects any release containing those binaries.
 

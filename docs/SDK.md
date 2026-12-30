@@ -7,7 +7,7 @@ Official TypeScript and Python clients for the Safepit REST API ([docs/API.md](A
 
 ## Install
 
-Current releases (such as `v0.1.0-rc10`) are public prereleases on npm and PyPI. Package versions match the server release they ship with.
+Current releases (such as `v0.1.0-rc11`) are public prereleases on npm and PyPI. Package versions match the server release they ship with.
 
 ```sh
 # TypeScript (npm dist-tag "next" for prereleases; omit @next for stable releases)
