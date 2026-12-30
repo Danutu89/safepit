@@ -106,8 +106,7 @@ if sudo grep -rqFf "$OUT/key" --exclude-dir=vms --exclude-dir=templates /var/lib
 if sudo journalctl -u safepit-server --no-pager | grep -qFf "$OUT/key"; then fail "the server logs the key"; fi
 
 sp cp "$HERE/runner-probe/probe.sh" "$a:/tmp/probe.sh"
-sp exec --user runner --timeout 20m "$a" -- bash /tmp/probe.sh | tee "$OUT/probe" || fail "the probe"
-grep -q '^PROBE OK' "$OUT/probe" || fail "the probe"
+sp exec --user runner --timeout 20m "$a" -- bash /tmp/probe.sh | tee "$OUT/probe" || true # said at the end, with what comes next
 [ "$(docker logs fake-github 2>/dev/null | grep -c 'GET /message')" -gt 8 ] || fail "no long poll came to its end"
 
 sp rm "$b" > /dev/null
@@ -136,7 +135,9 @@ sp rm "$id" > /dev/null
 note "exit codes: 2 without a configuration, 0 when the runner is done"
 
 # With delete_after_sec 0 the sandbox ends with the runner.
-sp exec "$a" -- pkill -INT -x Runner.Listener
+sp exec "$a" -- pkill -INT -x Runner.Listener || true # it may be gone before it answers
 for _ in $(seq 120); do [ "$(api GET "/$a" -o /dev/null -w '%{http_code}')" = 404 ] && break; sleep 0.5; done
 [ "$(api GET "/$a" -o /dev/null -w '%{http_code}')" = 404 ] || fail "the sandbox outlives its runner: $(api GET "/$a")"
+grep -q '^PROBE OK' "$OUT/probe" || fail "the probe: $(grep '^FAIL' "$OUT/probe")"
+note "what jobs need: $(grep -c '^ok' "$OUT/probe") checks passed"
 echo "github-runner: OK"
