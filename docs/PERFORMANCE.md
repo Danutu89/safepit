@@ -90,6 +90,20 @@ A create, a fork and every heartbeat of a node used to read the sandboxes of all
 
 The row about blobs is `go test -bench Disk/List ./internal/snapshot`. A destroy, and a fork through the snapshot store, look for a sandbox's blobs. The disk store went through all of its files for that, and now starts at the directory of the sandbox.
 
+### Reads next to writes in SQLite
+
+One connection to the database did everything, so each read of a request, the API key first, waited for the flush of every write before it, and for any long list or export. Reads outside a transaction now have [connections of their own](ARCHITECTURE.md#sql-store-sqlite-and-postgres). Measured through the API on an Apple M1 shared with other work, `local` runtime, with a real flush (`fullfsync`), before and after in turns, median of 5 rounds of 3 or 4 s:
+
+| `GET /v1/sandboxes/{id}`, p50 / p99 in ms | before | after |
+|---|---|---|
+| nothing else runs | 0.90 / 1.58 | 1.00 / 1.48 |
+| 20 callers run `true` in a loop | 107 / 224 | 2.0 / 5.0 |
+| 100 callers | 527 / 796 | 3.4 / 13.8 |
+| one caller lists its 5000 sandboxes in a loop | 16.9 / 20.3 | 0.55 / 1.2 |
+| 4 callers run `true`, and usage is exported in a loop | 71.5 / 173 | 2.0 / 4.9 |
+
+Commands still wait for each other's commits. With 20 callers their p50 went from 85 to 66 ms and their p99 from 233 to 341 ms, at the same rate (234 and 244 per second). With an export running, 64 commands per second became 247. Up to four long lists are now in memory at once instead of one: 8 callers that list 5000 sandboxes took the process from 59 to 100 MB. Idle memory did not change.
+
 ### Creates at the same time
 
 A restore used to keep its turn from the load of the snapshot until the guest answered. When the node fills the guest's memory, the turn now ends with the load itself (see [ARCHITECTURE.md](ARCHITECTURE.md#proxmox-and-nested-kvm)). Measured with the `warm` group of `safepit-bench` in the server job of CI, on nested KVM with 4 CPUs (AMD EPYC 7763), so with one load at a time on both sides. The two builds took turns on one machine, 4 rounds each:
