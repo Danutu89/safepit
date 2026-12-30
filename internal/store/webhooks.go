@@ -61,7 +61,13 @@ type Delivery struct {
 	Error       string     `json:"error,omitempty"`
 	CreatedAt   time.Time  `json:"created_at"`
 	DoneAt      *time.Time `json:"done_at,omitempty"`
+
+	OwnerID string `json:"-"` // of the webhook, only from DueDeliveries
 }
+
+// DueSkip is what DueDeliveries leaves out: the webhooks of these owners, and
+// these webhooks.
+type DueSkip struct{ Owners, Webhooks []string }
 
 // WebhookStore keeps webhooks and what is on its way to them.
 type WebhookStore interface {
@@ -83,8 +89,8 @@ type WebhookStore interface {
 	AddDeliveries(ctx context.Context, ds []Delivery) error
 	// DueDeliveries returns up to limit pending deliveries that are due, the
 	// longest due first: only the first pending one of each webhook and
-	// OrderKey, and none of a disabled webhook.
-	DueDeliveries(ctx context.Context, now time.Time, limit int) ([]Delivery, error)
+	// OrderKey, and none of a disabled webhook or one in skip.
+	DueDeliveries(ctx context.Context, now time.Time, limit int, skip DueSkip) ([]Delivery, error)
 	// ClaimDelivery begins the next attempt of d, as it was read, and reports
 	// false if somebody else did. Until then nobody else can claim it.
 	ClaimDelivery(ctx context.Context, d Delivery, until time.Time) (bool, error)
@@ -208,7 +214,7 @@ func (m *Memory) AddDeliveries(ctx context.Context, ds []Delivery) error {
 	return m.persist()
 }
 
-func (m *Memory) DueDeliveries(ctx context.Context, now time.Time, limit int) ([]Delivery, error) {
+func (m *Memory) DueDeliveries(ctx context.Context, now time.Time, limit int, skip DueSkip) ([]Delivery, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	out, seen := []Delivery{}, map[[2]string]bool{}
@@ -218,7 +224,9 @@ func (m *Memory) DueDeliveries(ctx context.Context, now time.Time, limit int) ([
 			continue
 		}
 		seen[k] = true
-		if h := m.hook(d.WebhookID); !d.NextAttempt.After(now) && h != nil && !h.Disabled {
+		if h := m.hook(d.WebhookID); !d.NextAttempt.After(now) && h != nil && !h.Disabled &&
+			!slices.Contains(skip.Owners, h.OwnerID) && !slices.Contains(skip.Webhooks, h.ID) {
+			d.OwnerID = h.OwnerID
 			out = append(out, d)
 		}
 	}
@@ -490,17 +498,50 @@ func (s *SQL) AddDeliveries(ctx context.Context, ds []Delivery) error {
 	})
 }
 
-const dueDeliveries = `FROM webhook_deliveries d
-	WHERE d.state = 'pending' AND d.next_attempt <= ?
+func (s *SQL) DueDeliveries(ctx context.Context, now time.Time, limit int, skip DueSkip) ([]Delivery, error) {
+	q, args := s.dueQuery(now, limit, skip)
+	return scanAll(func(sc interface{ Scan(...any) error }) (Delivery, error) {
+		var owner string
+		d, err := scanDelivery(scanMore{sc, &owner})
+		d.OwnerID = owner
+		return d, err
+	})(s.query(ctx, q, args...))
+}
+
+func (s *SQL) dueQuery(now time.Time, limit int, skip DueSkip) (string, []any) {
+	args := []any{s.timeArg(now)}
+	// Both lists are compared before the look for an earlier delivery, which
+	// costs more: what is left out may be most of the table.
+	in := func(ids []string) string {
+		for _, id := range ids {
+			args = append(args, id)
+		}
+		return " IN (" + marks(len(ids)) + ")"
+	}
+	not := ""
+	if len(skip.Webhooks) > 0 {
+		not += " AND d.webhook_id NOT" + in(skip.Webhooks)
+	}
+	if len(skip.Owners) > 0 {
+		not += " AND d.webhook_id NOT IN (SELECT id FROM webhooks WHERE owner_id" + in(skip.Owners) + ")"
+	}
+	q := "SELECT d." + strings.ReplaceAll(deliveryCols, ", ", ", d.") + `, (SELECT owner_id FROM webhooks WHERE id = d.webhook_id)
+	FROM webhook_deliveries d
+	WHERE d.state = 'pending' AND d.next_attempt <= ?` + not + `
 	AND NOT EXISTS (SELECT 1 FROM webhook_deliveries e
 		WHERE e.state = 'pending' AND e.webhook_id = d.webhook_id AND e.order_key = d.order_key AND e.seq < d.seq)
-	AND EXISTS (SELECT 1 FROM webhooks w WHERE w.id = d.webhook_id AND w.disabled = `
-
-func (s *SQL) DueDeliveries(ctx context.Context, now time.Time, limit int) ([]Delivery, error) {
-	cols := "d." + strings.ReplaceAll(deliveryCols, ", ", ", d.")
-	return scanAll(scanDelivery)(s.query(ctx, "SELECT "+cols+" "+dueDeliveries+"?) ORDER BY d.next_attempt, d.seq LIMIT ?",
-		s.timeArg(now), s.boolArg(false), limit))
+	AND EXISTS (SELECT 1 FROM webhooks w WHERE w.id = d.webhook_id AND w.disabled = ?)
+	ORDER BY d.next_attempt, d.seq LIMIT ?`
+	return q, append(args, s.boolArg(false), limit)
 }
+
+// scanMore scans one more column, the last.
+type scanMore struct {
+	row  interface{ Scan(...any) error }
+	last any
+}
+
+func (s scanMore) Scan(dest ...any) error { return s.row.Scan(append(dest, s.last)...) }
 
 func (s *SQL) ClaimDelivery(ctx context.Context, d Delivery, until time.Time) (bool, error) {
 	err := affected(s.exec(ctx, "UPDATE webhook_deliveries SET attempts = attempts + 1, next_attempt = ? WHERE id = ? AND state = 'pending' AND attempts = ? AND next_attempt = ?",

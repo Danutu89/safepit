@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"time"
 )
 
 // OpenSQLiteWith is OpenSQLite through another database/sql driver, one that
@@ -31,6 +32,8 @@ func PlanOf(ctx context.Context, s *SQL, read string, page SandboxPage) (plan st
 		q, args = countByNodeQuery, nil
 	case "node":
 		q, args = nodeSandboxesQuery, []any{"n1"}
+	case "due":
+		q, args = s.dueQuery(time.Now(), 500, DueSkip{Owners: []string{"o"}, Webhooks: []string{"w1", "w2"}})
 	}
 	rows, err := s.db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+q, args...)
 	if err != nil {

@@ -148,6 +148,7 @@ type Server struct {
 	webhookKey    string // seals their secrets
 	hooks         hookCache
 	hookKick      chan struct{} // wakes webhookLoop
+	hookStore     chan struct{} // the attempts that use the store
 	queueKick     chan struct{} // wakes queueLoop
 	queueSeen     atomic.Bool   // somebody waited when it last looked
 	hookClient    *http.Client
@@ -297,6 +298,7 @@ func New(cfg Config) (*Server, error) {
 	s.webhookKey = derivedKey(cfg.PolicyKey, webhookKeyLabel)
 	s.queueKick = make(chan struct{}, 1)
 	s.hookKick, s.hookClient = make(chan struct{}, 1), newWebhookClient(cfg.WebhooksAnywhere)
+	s.hookStore = make(chan struct{}, webhookAtStore)
 	s.nodeTokenTTL = cfg.NodeTokenTTL
 	s.heartbeatInterval = cfg.HeartbeatInterval
 	if s.heartbeatInterval <= 0 {

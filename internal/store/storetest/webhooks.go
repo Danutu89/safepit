@@ -81,7 +81,7 @@ func testDeliveries(t *testing.T, st store.Store) {
 	}
 	due := func(now time.Time, want ...string) []store.Delivery {
 		t.Helper()
-		ds, err := st.DueDeliveries(ctx, now, 100)
+		ds, err := st.DueDeliveries(ctx, now, 100, store.DueSkip{})
 		must(t, err)
 		if got := eventIDs(ds); !slices.Equal(got, append([]string{}, want...)) {
 			t.Fatalf("due: %v, want %v", got, want)
@@ -99,6 +99,24 @@ func testDeliveries(t *testing.T, st store.Store) {
 	first := due(at.Add(time.Minute), "e1", "e3", "e2")[0]
 	if first.ID != "wh1e1" || first.State != store.DeliveryPending || first.Payload != "{}" || first.Attempts != 0 || first.DoneAt != nil || !first.CreatedAt.Equal(at) || first.SandboxID != "sb" {
 		t.Fatalf("delivery: %+v", first)
+	}
+
+	// Leaving out a webhook, or all of an owner, makes room for the others.
+	for _, c := range []struct {
+		skip store.DueSkip
+		want []string
+	}{
+		{store.DueSkip{Webhooks: []string{"wh1"}}, []string{"e2"}},
+		{store.DueSkip{Webhooks: []string{"none", "wh2"}}, []string{"e1"}},
+		{store.DueSkip{Webhooks: []string{"wh1", "wh2"}}, []string{}},
+		{store.DueSkip{Owners: []string{"o"}}, []string{}},
+		{store.DueSkip{Owners: []string{"none", "p"}, Webhooks: []string{"wh1"}}, []string{"e2"}},
+	} {
+		ds, err := st.DueDeliveries(ctx, at.Add(time.Minute), 1, c.skip)
+		must(t, err)
+		if got := eventIDs(ds); !slices.Equal(got, c.want) || len(ds) == 1 && ds[0].OwnerID != "o" {
+			t.Fatalf("due without %v: %+v, want %v", c.skip, ds, c.want)
+		}
 	}
 
 	// Only one gets it, and those behind it wait for its end.
