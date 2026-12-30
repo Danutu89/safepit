@@ -196,7 +196,7 @@ func (r *writingRuntime) SaveTree(ctx context.Context, dir string, spec runtime.
 	return r.saveRuntime.SaveTree(ctx, dir, spec, store, prefix)
 }
 
-func eventually(t *testing.T, what string, ok func() bool) {
+func soon(t *testing.T, what string, ok func() bool) {
 	t.Helper()
 	for end := time.Now().Add(20 * time.Second); !ok(); time.Sleep(2 * time.Millisecond) {
 		if time.Now().After(end) {
@@ -221,13 +221,13 @@ func TestImportBesideStuckOnes(t *testing.T) {
 		}()
 	}
 	begin(t.Context(), "s0", "a", stuck)
-	eventually(t, "the first asks for its layer", func() bool { return asked.Load() == 1 })
+	soon(t, "the first asks for its layer", func() bool { return asked.Load() == 1 })
 	if _, err := n.ImportSnapshot(t.Context(), "q0", proto.NodeImportRequest{Image: quick, Owner: "a"}); err != nil {
 		t.Fatalf("beside one that is stuck, of the same owner: %v", err)
 	}
 	gone, cancel := context.WithCancel(t.Context())
 	begin(gone, "s1", "a", stuck)
-	eventually(t, "the second asks for its layer", func() bool { return asked.Load() == 2 })
+	soon(t, "the second asks for its layer", func() bool { return asked.Load() == 2 })
 	begin(t.Context(), "s2", "a", stuck)
 	for i := range 6 {
 		if _, err := n.ImportSnapshot(t.Context(), fmt.Sprint("q1", i), proto.NodeImportRequest{Image: quick, Owner: "b"}); err != nil {
@@ -241,7 +241,7 @@ func TestImportBesideStuckOnes(t *testing.T) {
 	if err := <-ended; !errors.Is(err, context.Canceled) {
 		t.Errorf("the one that was given up: %v", err)
 	}
-	eventually(t, "the third has its place", func() bool { return asked.Load() == 3 })
+	soon(t, "the third has its place", func() bool { return asked.Load() == 3 })
 	// All that can finish at once do, and write one after another.
 	for i := range 4 {
 		begin(t.Context(), fmt.Sprint("s3", i), fmt.Sprint("c", i), stuck)
