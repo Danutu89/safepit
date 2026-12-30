@@ -36,9 +36,8 @@ type countedAnswer struct {
 }
 
 func (c countedAnswer) Write(p []byte) (int, error) {
-	n, err := c.ResponseWriter.Write(p)
-	c.n.Add(int64(n))
-	return n, err
+	c.n.Add(int64(len(p))) // before the client can have them, and look at n
+	return c.ResponseWriter.Write(p)
 }
 
 func (c countedAnswer) Unwrap() http.ResponseWriter { return c.ResponseWriter }
