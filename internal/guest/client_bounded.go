@@ -40,6 +40,16 @@ func (c *Client) open(ctx context.Context, path string, q url.Values) (*http.Res
 	return resp, nil
 }
 
+// with is c with one more header.
+func (c *Client) with(header, value string) *Client {
+	cc := *c
+	if cc.Header = c.Header.Clone(); cc.Header == nil {
+		cc.Header = http.Header{}
+	}
+	cc.Header.Set(header, value)
+	return &cc
+}
+
 // OpenFile is ReadFile in pieces. size is -1 for a file that doesn't know its
 // own. A read that fails gives a CutAnswerError.
 func (c *Client) OpenFile(ctx context.Context, path string) (f io.ReadCloser, size int64, err error) {
@@ -88,7 +98,8 @@ func (c *Client) ListFirst(ctx context.Context, path string, keep int) (list []p
 // offset on. from is where they begin: later than offset when what was there is
 // gone. end is how much the process has written so far.
 func (c *Client) ProcLog(ctx context.Context, pid int, offset int64, limit int) (part []byte, from, end int64, err error) {
-	resp, err := c.open(ctx, fmt.Sprintf("/v1/procs/%d/log", pid), url.Values{"offset": {strconv.FormatInt(offset, 10)}})
+	// An older guest sends more than limit, which is cut off below.
+	resp, err := c.with(proto.HeaderLogLimit, strconv.Itoa(limit)).open(ctx, fmt.Sprintf("/v1/procs/%d/log", pid), url.Values{"offset": {strconv.FormatInt(offset, 10)}})
 	if err != nil {
 		return nil, 0, 0, err
 	}

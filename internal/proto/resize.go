@@ -54,3 +54,14 @@ const (
 	HeaderLogOffset = "X-Safepit-Log-Offset" // of the first byte of the answer
 	HeaderLogEnd    = "X-Safepit-Log-End"    // of the end of the log
 )
+
+// These go from the gateway to the guest, for a tool of an agent that shows only
+// a part of what it asks for. An older guest doesn't know them and sends it all.
+const (
+	// HeaderWindow, on GET /v1/files, asks for lines of a file: "from,lines,limit",
+	// the first one, how many, and the most bytes that they may have. An answer
+	// that has them, and not the file, has the header too: a guest.Window.
+	HeaderWindow = "X-Safepit-Window"
+	// HeaderLogLimit is the most bytes that GET /v1/procs/{pid}/log answers with.
+	HeaderLogLimit = "X-Safepit-Log-Limit"
+)

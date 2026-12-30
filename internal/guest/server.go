@@ -502,6 +502,9 @@ func (s *Server) handleReadFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusRequestEntityTooLarge, "file too large")
 		return
 	}
+	if sendWindow(w, r, f, st.Size()) {
+		return
+	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	if st.Size() > 0 {
 		w.Header().Set("Content-Length", strconv.FormatInt(st.Size(), 10))
