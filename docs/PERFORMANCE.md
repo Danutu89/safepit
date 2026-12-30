@@ -102,7 +102,33 @@ One connection to the database did everything, so each read of a request, the AP
 | one caller lists its 5000 sandboxes in a loop | 16.9 / 20.3 | 0.55 / 1.2 |
 | 4 callers run `true`, and usage is exported in a loop | 71.5 / 173 | 2.0 / 4.9 |
 
-Commands still wait for each other's commits. With 20 callers their p50 went from 85 to 66 ms and their p99 from 233 to 341 ms, at the same rate (234 and 244 per second). With an export running, 64 commands per second became 247. Up to four long lists are now in memory at once instead of one: 8 callers that list 5000 sandboxes took the process from 59 to 100 MB. Idle memory did not change.
+Writes still waited for each other's commits then; [now they share them](#writers-of-sqlite-share-a-commit). With 20 callers their p50 went from 85 to 66 ms and their p99 from 233 to 341 ms, at the same rate (234 and 244 per second). With an export running, 64 commands per second became 247. Up to four long lists are now in memory at once instead of one: 8 callers that list 5000 sandboxes took the process from 59 to 100 MB. Idle memory did not change.
+
+### Writers of SQLite share a commit
+
+Each write was a commit with a flush of its own, one after the other. Those that wait at the same moment now [share a transaction](ARCHITECTURE.md#sql-store-sqlite-and-postgres). 32 callers that create, run, read and destroy, Linux container with 2 CPUs, `local` runtime, before and after in turns, median of 3 rounds of 3 s:
+
+| p50 / p99 in ms | before | after |
+|---|---|---|
+| create | 166 / 569 | 43 / 79 |
+| `true` | 42 / 245 | 29 / 68 |
+| destroy | 201 / 659 | 52 / 84 |
+| all of it, per second | 47 | 103 |
+
+One caller is as fast as before. The two CPUs are then the limit, so a read of 4 KiB takes 16 ms instead of 1; at the same 30 rounds per second it takes 1.2 and 1.3 ms.
+
+### Processes that write to one SQLite file
+
+Two processes on one file used to shut each other out for seconds: SQLite looks for its write lock only now and then, and a busy process always has it back first. Now they [take turns](ARCHITECTURE.md#sql-store-sqlite-and-postgres), and opening a database whose schema is up to date only reads. Same container, before and after in turns, 5 rounds of 4 s:
+
+| | before | after |
+|---|---|---|
+| `sp token create` beside a server with 8 callers that never pause, p50 / slowest | 113 ms / 2.8 s | 9 / 18 ms |
+| `sp token ls` beside it | 44 ms / 2.0 s | 5 / 11 ms |
+| two gateways, 8 callers at one: `true` for the only caller at the other, p50 / slowest | 6 ms / 2.7 s | 9 / 17 ms |
+| two gateways, 32 callers at each: `true`, slowest | 4.0 s | 137 ms |
+
+The median of two busy gateways goes up, because each now gets its share: `true` from 5 to 10 ms with 4 callers at each. A gateway with 8 callers does a quarter less beside one with a single caller. One process alone is as fast as before.
 
 ### Creates at the same time
 
@@ -462,7 +488,7 @@ Ordered by user impact relative to risk. "Expected" is an estimate from the base
 | 6 | Not made: a create is about 50 ms without it. Pool of ready gVisor sandboxes | create 64 ms → 3–6 ms, ≥ 10x | medium; costs memory |
 | 7 | **First half done**, by leaving out the pages not in use; on S3, memory blocks that did not change are not sent again. Memory: skip zero pages, then differential snapshots | several times fewer memory bytes for an idle Firecracker sandbox | medium |
 | 8 | Hot path: buffer pool, stream copies, `PATH` cache, prepared statements, kept preview connections | commands 1.1–1.3x, previews in gVisor 2–3x, ~2x fewer bytes allocated per command | high, but far from 10x |
-| 9 | Usage rows in group commits | nothing for one caller; up to 2–3x more commands per second at 100 on SQLite with a real `fsync`, as Postgres shows | medium |
+| 9 | **Done, for all writes of SQLite.** Usage rows in group commits | measured [above](#writers-of-sqlite-share-a-commit) | medium |
 | 10 | **`quiet` done.** `quiet` kernel, readiness by event | cold boot up to 2x (emulated), gVisor create −5 ms on average | medium |
 
 Still open, with the most to gain: gVisor checkpoint copies (4).
@@ -486,7 +512,7 @@ Still open, with the most to gain: gVisor checkpoint copies (4).
    *Isolation*: unchanged. *Durability*: losing a base breaks every dependent snapshot, so bases must be ref-counted, synced, and pinned. *Risk*: low for zero pages, high for chains (build only if needed after steps 1–3).
 8. **Hot-path allocations and connections.** Local edits in `gateway`, `node`, and `guest`.
    *Isolation*: pooled buffers must never leak prior tenant bytes (write only bytes read); kept preview connections belong to one sandbox and close on pause, hibernate, or exit; revoked API keys must stop working immediately (no TTL-only cache). *Durability*: unchanged. *Risk*: low.
-9. **Group-committed usage rows.** Usage rows are written before commands run so crashes cannot hide usage. Group commit batches concurrent callers into one transaction while each still waits for commit (starting the command concurrently with the commit would save one `fsync` for a single caller but risks an unrecorded command on crash, which is a product decision outside this step).
+9. **Group-committed usage rows (done, with all other writes).** Usage rows are written before commands run so crashes cannot hide usage. Group commit batches concurrent callers into one transaction while each still waits for commit (starting the command concurrently with the commit would save one `fsync` for a single caller but risks an unrecorded command on crash, which is a product decision outside this step).
    *Durability*: preserved by group commit. *Risk*: medium.
 10. **Boot (`quiet` and the x86 keyboard wait done; event readiness pending).** Keep kernel errors visible when boot fails. Less impactful after step 1 since only the first create cold-boots.
     *Isolation and durability*: unchanged. *Risk*: low.

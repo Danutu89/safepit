@@ -1,9 +1,11 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 )
 
 // OpenSQLiteWith is OpenSQLite through another database/sql driver, one that
@@ -59,7 +61,7 @@ func WritesSeen(s *SQL) int64 { return s.writes.Load() }
 // LookAtWAL is what every WALLook-th write does.
 func LookAtWAL(ctx context.Context, s *SQL) {
 	s.writes.Store(walLook - 1)
-	s.boundWAL(ctx)
+	s.boundWAL(ctx, 1)
 }
 
 // WriterWaits is the busy_timeout of the connection that writes.
@@ -97,4 +99,42 @@ func Readers(s *SQL) *sql.DB {
 		return nil
 	}
 	return s.rdb
+}
+
+const SharedMax = sharedMax
+
+// ShareFor lets a transaction take in more writes for d instead of sharedTime,
+// 0 for sharedTime again.
+func ShareFor(s *SQL, d time.Duration) {
+	s.writers.mu.Lock()
+	defer s.writers.mu.Unlock()
+	s.writers.time = cmp.Or(d, sharedTime)
+}
+
+// Waiting is how many writes stand in line, without those that are being done.
+func Waiting(s *SQL) int {
+	s.writers.mu.Lock()
+	defer s.writers.mu.Unlock()
+	return len(s.writers.queue)
+}
+
+// Working is whether a write is being done and nobody is in line.
+func Working(s *SQL) bool {
+	s.writers.mu.Lock()
+	defer s.writers.mu.Unlock()
+	return s.writers.running && len(s.writers.queue) == 0
+}
+
+// Write is withTx, and WriteLong a write that shares with nobody.
+func Write(ctx context.Context, s *SQL, fn func(*sql.Tx) error) error { return s.withTx(ctx, fn) }
+
+func WriteLong(ctx context.Context, s *SQL, q string) error {
+	_, err := s.execTurn(ctx, true, q)
+	return err
+}
+
+// WriterSynchronous is the synchronous setting of the connection that writes.
+func WriterSynchronous(ctx context.Context, s *SQL) (n int, err error) {
+	err = s.db.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&n)
+	return n, err
 }
