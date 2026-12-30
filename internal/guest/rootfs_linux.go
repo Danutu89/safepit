@@ -65,22 +65,25 @@ func growRootfs() error { return growRootfsTo(context.Background(), 0) }
 
 // growRootfsTo is growRootfs once the device has at least want bytes: the kernel
 // hears a moment later that its disk was made bigger.
-func growRootfsTo(ctx context.Context, want int64) error {
-	root, err := os.Open("/")
+func growRootfsTo(ctx context.Context, want int64) error { return growFSTo(ctx, "/", want) }
+
+// growFSTo is growRootfsTo for the filesystem mounted at dir.
+func growFSTo(ctx context.Context, dir string, want int64) error {
+	root, err := os.Open(dir)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
 	var fs unix.Statfs_t
 	if err := unix.Fstatfs(int(root.Fd()), &fs); err != nil {
-		return fmt.Errorf("statfs /: %w", err)
+		return fmt.Errorf("statfs %s: %w", dir, err)
 	}
 	if fs.Type != unix.EXT4_SUPER_MAGIC {
-		return fmt.Errorf("the root filesystem is not ext4 (type %#x)", fs.Type)
+		return fmt.Errorf("the filesystem of %s is not ext4 (type %#x)", dir, fs.Type)
 	}
 	var st unix.Stat_t
 	if err := unix.Fstat(int(root.Fd()), &st); err != nil {
-		return fmt.Errorf("stat /: %w", err)
+		return fmt.Errorf("stat %s: %w", dir, err)
 	}
 	sectors, err := awaitSectors(ctx, "/sys/dev/block", uint64(st.Dev), uint64(want)/512)
 	if err != nil {

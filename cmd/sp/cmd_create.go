@@ -15,7 +15,7 @@ import (
 // agentTemplate has the coding agents.
 const agentTemplate = "coding-agent"
 
-const createUsage = "usage: sp create [--template NAME | --snapshot NAME] [--name N] [--timeout D] [--queue D] [-e K=V]... [--env-file PATH]... [--secret NAMES]... [--agent-auth NAMES]... [--preview-auth public|token] [--metadata K=V]... [--allow HOSTS] [--preset NAME] [--vcpus N] [--memory SIZE] [--disk SIZE] [--setup-file PATH] [--devcontainer [PATH]] [--upload] [--ingress PORT] [--json] [--url URL]"
+const createUsage = "usage: sp create [--template NAME | --snapshot NAME] [--name N] [--timeout D] [--queue D] [-e K=V]... [--env-file PATH]... [--secret NAMES]... [--agent-auth NAMES]... [--preview-auth public|token] [--metadata K=V]... [--allow HOSTS] [--preset NAME] [--vcpus N] [--memory SIZE] [--disk SIZE] [--volume NAME:/PATH] [--setup-file PATH] [--devcontainer [PATH]] [--upload] [--ingress PORT] [--json] [--url URL]"
 
 const codeUsage = "usage: sp code [--timeout D] [--allow HOSTS] [flags of sp create]"
 
@@ -52,6 +52,8 @@ func createCommand(name string, args []string) error {
 	allow.register(fs, allowAbout)
 	var more sandboxFlags
 	more.register(fs)
+	var volumeFlags cliKVFlag
+	fs.Var(&volumeFlags, "volume", "mount this volume of sp volume, as `NAME:/PATH`: its files stay when the sandbox goes")
 	var agentAuth cliKVFlag
 	fs.Var(&agentAuth, "agent-auth", "coding agents to start logged in, each as AGENT or AGENT=ACCOUNT ("+strings.Join(authbundle.AllAgents(), ", ")+"; see sp agent ls), comma-separated, repeatable")
 	previewAuth := fs.String("preview-auth", "", "who can open its previews: public (whoever has the address) or token (only with a link of sp preview) (default: what the template says)")
@@ -167,6 +169,10 @@ func createCommand(name string, args []string) error {
 		}
 		egress = &proto.EgressPolicy{AllowDomains: hosts}
 	}
+	volumes, err := parseVolumes(volumeFlags)
+	if err != nil {
+		return err
+	}
 	base, c, err := cliConnect(*urlFlag)
 	if err != nil {
 		return err
@@ -204,6 +210,7 @@ func createCommand(name string, args []string) error {
 		MemoryMiB:   more.memory,
 		DiskMiB:     more.disk,
 		QueueSec:    queueSec,
+		Volumes:     volumes,
 	}
 	if given("ingress") {
 		if *ingress < 1 || *ingress > 65535 {

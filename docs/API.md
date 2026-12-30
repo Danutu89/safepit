@@ -34,7 +34,7 @@ With the header `X-Safepit-Errors: structured` the same fields come inside `erro
 {"error": {"code": "rate_limited", "message": "rate limit exceeded for API key", "retryable": true, "retry_after_sec": 2}}
 ```
 
-- `code` follows from the status (`invalid_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `sandbox_lost`, `too_large`, `unprocessable`, `rate_limited`, `internal`, `not_supported`, `unreachable`, `unavailable`, `timeout`), except for `owner_suspended` and `limit_exceeded` (`403`), `sandbox_paused`, `idempotency_key_reused`, `idempotency_in_progress`, `default_missing`, `snapshot_is_default`, `node_too_old` and `account_ambiguous` (`409`), `run_failed` (`422`) and `quota_exceeded` (`429`). There may be more of them later.
+- `code` follows from the status (`invalid_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `sandbox_lost`, `too_large`, `unprocessable`, `rate_limited`, `internal`, `not_supported`, `unreachable`, `unavailable`, `timeout`), except for `owner_suspended` and `limit_exceeded` (`403`), `sandbox_paused`, `idempotency_key_reused`, `idempotency_in_progress`, `default_missing`, `snapshot_is_default`, `node_too_old`, `volume_in_use` and `account_ambiguous` (`409`), `not_supported` (also `409`, for what a sandbox with a [volume](#volumes) can't do), `run_failed` (`422`) and `quota_exceeded` (`429`). There may be more of them later.
 - `retryable` means that the same request may work later and that sending it again can't do anything twice. After a `502`, an `exec` may have run, so it is `false` there.
 - `limit` is there with `quota_exceeded` and `limit_exceeded`: `{"name", "max", "asked"?, "used"?}`, such as `{"name": "max_vcpus_per_sandbox", "max": 2, "asked": 4}`. The names are those of the [limits of an owner](ADMIN-API.md#owners-and-limits), `max_concurrent` for that of the API key, and `max_queued` for those that [wait](ADMIN-API.md#waiting-for-a-free-place).
 - `owner_suspended` means that whoever runs the server suspended the owner of the key. The message says why, and only `GET /v1/me` works until that ends.
@@ -353,6 +353,22 @@ A `hibernated` sandbox survives a node restart when the node has a persistent da
 A `lost` sandbox is gone from its node and cannot come back. This happens when a node restarts (for running or paused sandboxes, or hibernated ones whose snapshot or record is missing) or when a sandbox exits on its own. In the second case, `state_reason` is `it ran out of memory (<size> MiB)`, `its node ran out of memory`, or `it stopped by itself`.
 
 You can still get, list, and delete a `lost` sandbox. Every other operation returns `410` with `sandbox <id> was lost: <state_reason>` (or `its node restarted without it` when no reason is known). A `lost` usage event is recorded when the loss is discovered, followed by `destroy` when the record is deleted. An offline node loses nothing: its sandboxes keep their state and return `503` until it reconnects. The gateway discovers losses on the node's next register or heartbeat; during the seconds before that, calls may return the node's `404`.
+
+### Volumes
+
+Disks that outlive sandboxes; [VOLUMES.md](VOLUMES.md) has the rules. Only nodes with the Firecracker runtime have them: with none, `POST` answers `501 not_supported`. `{id}` is the id or the name.
+
+| Method | Path | Body → answer |
+| --- | --- | --- |
+| `POST` | `/v1/volumes` | `{"name", "size_mib"}` → `201` with the volume, once it is there. `size_mib` is from 64 to 1048576. `409` when the name is taken. Takes an `Idempotency-Key` |
+| `GET` | `/v1/volumes` | The volumes of this key, the oldest first |
+| `GET` | `/v1/volumes/{id}` | `{"id", "name", "state", "size_mib", "node_id", "sandbox_id"?, "created_at", "updated_at"}` |
+| `PATCH` | `/v1/volumes/{id}` | `{"size_mib"}` → `200`. Not less than it has (`400`). `409 volume_in_use` while a sandbox has it |
+| `DELETE` | `/v1/volumes/{id}` | `204`: it is gone with its files. `409 volume_in_use` while a sandbox has it |
+
+- `state` is `ready`, `creating`, or `deleting` after a delete that did not get through to the node: send it again.
+- `POST /v1/sandboxes` takes `"volumes": [{"volume": "site-1", "path": "/data"}]`, with one at most. The sandbox starts on the node of the volume, and answers `409 volume_in_use` when another has it. A sandbox shows its `volumes`, with their ids. One that [waits for a place](ADMIN-API.md#waiting-for-a-free-place) doesn't hold its volume yet; if another has it when its turn comes, it ends with that error.
+- Such a sandbox answers `409 not_supported` to `fork`, `restore`, and `snapshots` without `root_only`.
 
 ### Egress policy
 
@@ -958,6 +974,8 @@ Registration and heartbeat rules:
 | `PATCH` | `/internal/v1/sandboxes/{id}` | `proto.ResizeRequest {vcpus?, memory_mib?, disk_mib?, restart?}` → `NodeSandbox` with `size`, `next_size?`; a restart goes on after the answer |
 | `POST` | `/internal/v1/sandboxes/{id}/snapshot` | `{"new_id"}` → `NodeSnapshotResponse {manifest_prefix, env?, vcpus?, memory_mib?, disk_mib?, egress?}` under `sandboxes/<new_id>/fork/` |
 | `POST` | `/internal/v1/sandboxes/restore` | `NodeRestoreRequest {id, template, env?, vcpus?, memory_mib?, disk_mib?, egress?, manifest_prefix, idle_pause_sec?, idle_delete_sec?}` → `NodeSandbox` |
+| `POST` | `/internal/v1/volumes` | `proto.NodeVolumeRequest {id, size_mib}` → `204`. `409 not_supported` when the runtime has no volumes |
+| `PATCH`, `DELETE` | `/internal/v1/volumes/{id}` | `{size_mib}`, only bigger, or no body → `204`, also for a delete of one that is gone. `409 volume_in_use` while a VM has it |
 | `DELETE` | `/internal/v1/snapshots?prefix=…` | `204` (cleans up snapshot blobs after a failed cross-node fork) |
 | `PUT` | `/internal/v1/sandboxes/{id}/egress` | `EgressPolicy` → `204` |
 | `GET` | `/internal/v1/sandboxes/{id}/egress/blocked` | `[]BlockedHost {host, port?, count, last_at}`, latest first; `?within_ms=N`. Wakes nothing |
@@ -1032,6 +1050,7 @@ HTTP/1.1 over vsock (production) or a Unix socket (dev), with no auth because th
 | `POST` | `/v1/system/sync` | Syncs guest wall clock and entropy after resume, restore, or fork (`proto.SyncRequest {unix_nano, entropy}` → `proto.SyncResponse {clock_set, reseeded}`) |
 | `POST` | `/v1/system/trim` | Tells the disk which blocks of `/` are free (`proto.TrimRequest {limit_ms}` → `proto.TrimResponse {supported, done, bytes}`; `409` while one runs); does **not** count as activity. Outside init mode it does nothing and `supported` is `false` |
 | `POST` | `/v1/system/grow` | Makes `/` fill a disk that was made bigger while the VM runs (`proto.GrowRequest {disk_bytes}`; `204`). `409` outside init mode, where the disk is not the sandbox's |
+| `POST` | `/v1/system/volume/mount`, `…/unmount`, `…/sync` | `proto.GuestVolumeRequest {path}` → `204`. Mounts the VM's second disk at `path` and lets its ext4 fill it; takes it from wherever it is mounted, and fails while something uses it; writes what is in memory of it. `409` outside init mode |
 | `POST` | `/v1/template/prepare` · `/v1/identity` | Template snapshot preparation and per-sandbox identity injection (`proto.IdentityRequest`) |
 
 Notes on guest-agent routes:

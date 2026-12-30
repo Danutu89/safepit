@@ -56,6 +56,7 @@ var helpGroups = []helpGroup{
 		{"fork [--count N] <id>", "copy a sandbox, with its memory, one or more times"},
 		{"snapshot save|ls|rm|files", "keep a sandbox under a name, to start others from"},
 		{"snapshot import <image>", "make a snapshot out of a Docker image"},
+		{"volume create|ls|resize|rm", "disks that outlive sandboxes (sp create --volume NAME:/data)"},
 		{"restore <id> --snapshot N", "put a snapshot in the place of what a sandbox has"},
 		{"rebuild [flags] <id>", "give it the current image of its template, keeping its files"},
 	}},

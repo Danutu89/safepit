@@ -1,53 +1,41 @@
-package store
+package store_test
 
 import (
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/Danutu89/safepit/internal/store"
 )
 
-// The metadata has an expression of its own in an INSERT (metaExpr). On Postgres
-// that is a cast to jsonb, which breaks the value of another column when it is
-// not in the place of metadata; SQLite would not notice.
-func TestMetadataHasItsPlaceInInserts(t *testing.T) {
-	files, err := filepath.Glob("*.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	insert := regexp.MustCompile(`INSERT INTO (\w+)\s*\(([^)]*)\)\s*VALUES \(([^)]*metaExpr\(\)[^)]*)\)`)
-	split := func(s string) []string {
-		list := strings.Split(s, ",")
-		for i := range list {
-			list[i] = strings.TrimSpace(list[i])
-		}
-		return list
-	}
-	found := 0
-	for _, f := range files {
-		if strings.HasSuffix(f, "_test.go") {
-			continue
-		}
-		src, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, m := range insert.FindAllStringSubmatch(string(src), -1) {
-			found++
-			cols, vals := split(m[2]), split(m[3])
-			if len(cols) != len(vals) {
-				t.Errorf("%s: INSERT INTO %s has %d columns and %d values", f, m[1], len(cols), len(vals))
-				continue
+// The JSON of a sandbox goes in the column for it. SQLite takes anything in any
+// column, so only Postgres would say that it doesn't.
+func TestSandboxInsertsMatchTheirColumns(t *testing.T) {
+	parts := regexp.MustCompile(`^INSERT INTO sandboxes \((.*)\) VALUES \((.*)\)$`)
+	for _, pg := range []bool{true, false} {
+		for _, q := range store.SandboxInserts(pg) {
+			m := parts.FindStringSubmatch(q)
+			if m == nil {
+				t.Fatal(q)
 			}
+			cols, exprs := strings.Split(m[1], ", "), strings.Split(m[2], ", ")
+			if len(cols) != len(exprs) {
+				t.Fatalf("%d columns and %d values: %s", len(cols), len(exprs), q)
+			}
+			seen := map[string]bool{}
 			for i, c := range cols {
-				if (c == "metadata") != strings.Contains(vals[i], "metaExpr()") {
-					t.Errorf("%s: INSERT INTO %s: %s gets %s", f, m[1], c, vals[i])
+				want := "?"
+				if pg && c == "metadata" {
+					want = "CAST(? AS jsonb)"
 				}
+				if exprs[i] != want || seen[c] {
+					t.Errorf("postgres %v: %s gets %s, want %s once", pg, c, exprs[i], want)
+				}
+				seen[c] = true
+			}
+			if !seen["metadata"] || !seen["ingress"] || !seen["volumes"] {
+				t.Errorf("columns are missing: %s", m[1])
 			}
 		}
-	}
-	if found < 2 { // CreateSandbox and the import
-		t.Errorf("found %d inserts with metadata: does the pattern still fit?", found)
 	}
 }

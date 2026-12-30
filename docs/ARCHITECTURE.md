@@ -514,6 +514,25 @@ The gateway keeps the record of a named snapshot (`snapshots` table: owner, name
 - **Import** (`internal/oci`): the node downloads an image through the same checks as a sandbox's egress, verifies every digest, and unpacks the layers in a directory that nothing in them can leave. One import runs at a time per node. The gateway answers at once and records the end.
 - **Clean-up:** a snapshot that stays `creating` after its gateway stopped is deleted by the reaper 35 minutes after it was begun.
 
+### Volumes
+
+A [volume](VOLUMES.md) is an ext4 image on one node, `<data-dir>/vms/.volumes/<id>.ext4`. The gateway keeps its record (`volumes` table: owner, name, node, size, state, sandbox).
+
+**Drive.** A sandbox with a volume boots (`internal/runtime/volumes.go`), because a template snapshot has the drives it was made with. The node hard-links the image into the VM's directory or jail, gives it to the jail's user, and attaches it with `PUT /drives/volume0`. `cache_type` is `Writeback`: only then does Firecracker sync the file when the guest does. The root disk keeps the default, since it has no crash of the host to outlive.
+
+**Mount.** The guest agent mounts the disk that isn't its root (`internal/guest/volumes_linux.go`) when the node asks, before the environment comes and the template's services start. It grows the filesystem if the image was made bigger. The node itself never mounts or checks an image: whoever had the sandbox wrote it.
+
+**One writer.** Two checks, each enough for its own kind of mistake:
+
+- The gateway gives a volume to a sandbox in one transaction, once the sandbox has its record and before its node hears of it. A volume whose sandbox is deleted or lost is free.
+- The node refuses an image with a second hard link. The link is there from before the VMM starts until the VMM is gone and its directory removed, also when the node crashes in between or runs [VMs of the one before](#running-firecracker-vms).
+
+**Rebuild and restart.** Both have two VMs for a while, and both VMs have the drive. Only one guest mounts it: once the programs of the old one are stopped it unmounts the volume, and makes sure with an exclusive open that nothing has it. Then the new one mounts it. After a failure the new VM is destroyed and the old one mounts it again. If the new VM can't be destroyed, or the old one can't mount the volume, its services stay stopped, so that they don't write beside it, and the reaper tries again every 10 seconds. The guest syncs before its programs are stopped, and has 5 minutes to unmount.
+
+**No copy of the memory.** It has the state of a mounted filesystem, which would be wrong as soon as anybody else writes to the volume. So there is no fork, full snapshot, restore in place or hibernation: an idle sandbox stays paused.
+
+**Before a VM goes or pauses** the node has the guest sync the volume, for at most 10 seconds. A node that stops does it for all of them at once, in the same 10 seconds, also for the VMs that it leaves running.
+
 ### Several forks at once
 
 With `count`, the gateway checks the quota for all copies in one transaction, then asks the node of the source for all of them in one call (`internal/node/forks.go`). The node takes the places, saves the source once, and starts the copies in parallel, four at a time. One failure undoes the rest. A node with an S3 store keeps this one save on its own disk, under `<data-dir>/work`.

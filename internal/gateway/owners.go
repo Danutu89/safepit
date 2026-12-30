@@ -206,7 +206,7 @@ func protoDefault(o store.Owner) *proto.OwnerDefault {
 
 func (s *Server) inUse(ctx context.Context, owner string) (*proto.OwnerInUse, error) {
 	u, err := s.cfg.Store.UseOfOwner(ctx, owner)
-	return &proto.OwnerInUse{Sandboxes: u.Sandboxes, Queued: u.Queued, SnapshotBytes: u.SnapshotBytes, AsleepBytes: u.AsleepBytes}, err
+	return &proto.OwnerInUse{Sandboxes: u.Sandboxes, Queued: u.Queued, SnapshotBytes: u.SnapshotBytes, AsleepBytes: u.AsleepBytes, VolumeBytes: u.VolumeBytes}, err
 }
 
 func (s *Server) protoOwner(ctx context.Context, o store.Owner) (proto.Owner, error) {

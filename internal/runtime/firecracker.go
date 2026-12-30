@@ -122,6 +122,9 @@ type Firecracker struct {
 	pageMemory func(ctx context.Context, ln *net.UnixListener, mem pagedMemory, pid int) (guestPager, error)
 	noPaging   atomic.Bool
 
+	// volMu is held from the look at whether a volume is free until it is not.
+	volMu sync.Mutex
+
 	mu    sync.Mutex
 	insts map[string]*fcInst
 	// slots holds every id in use, from before its VMM starts until nothing
@@ -546,6 +549,7 @@ type fcDrive struct {
 	IsReadOnly   bool   `json:"is_read_only"`
 	IOEngine     string `json:"io_engine,omitempty"`
 	Discard      bool   `json:"discard,omitempty"`
+	CacheType    string `json:"cache_type,omitempty"` // Unsafe when empty
 }
 
 type fcVsock struct {
@@ -778,6 +782,9 @@ func (f *Firecracker) clearVMM(l fcLayout, id string, proc Process, files []os.D
 
 // Create makes a sandbox from a ready VM or its template's snapshot, or boots it.
 func (f *Firecracker) Create(ctx context.Context, spec Spec) (*Instance, error) {
+	if len(spec.Volumes) > 0 {
+		return f.boot(ctx, spec, false) // a snapshot has the drives it was made with
+	}
 	if dir, release := f.useWarm(spec); release != nil {
 		if inst := f.createReady(ctx, spec, filepath.Base(dir)); inst != nil {
 			release(false)
@@ -845,15 +852,16 @@ func (f *Firecracker) bootDisk(ctx context.Context, spec Spec, template bool, di
 		if err := f.giveToVMM(l, spec.ID, "rootfs.ext4"); err != nil {
 			return fmt.Errorf("runtime/firecracker: chown rootfs: %w", err)
 		}
-		return nil
+		return f.attachVolumes(l, spec)
 	}
 	configure := func(ctx context.Context, in *fcInst, api *fcClient) error {
 		l := in.layout
 		in.ownMemory = true
-		for _, c := range []struct {
+		type call struct {
 			path string
 			body any
-		}{
+		}
+		calls := []call{
 			{"/machine-config", fcMachineConfig{
 				VCPUCount:   effectiveVCPUs(spec),
 				MemSizeMiB:  effectiveMemoryMiB(spec),
@@ -862,10 +870,16 @@ func (f *Firecracker) bootDisk(ctx context.Context, spec Spec, template bool, di
 			}},
 			{"/boot-source", fcBootSource{KernelImagePath: f.kernelImagePath(l), BootArgs: f.bootArgs(spec.guestName(), template)}},
 			{"/drives/rootfs", f.rootDrive(l)},
+		}
+		for i := range spec.Volumes {
+			d := f.volumeDrive(l, i)
+			calls = append(calls, call{"/drives/" + d.DriveID, d})
+		}
+		for _, c := range append(calls, []call{
 			{"/vsock", fcVsock{GuestCID: fcGuestCID, UDSPath: l.vsockArg}},
 			{"/balloon", f.balloon()},
 			{"/actions", fcAction{ActionType: "InstanceStart"}},
-		} {
+		}...) {
 			if c.body == nil {
 				continue
 			}
@@ -1067,6 +1081,9 @@ func (f *Firecracker) roomForMemoryFile(in *fcInst) (restore func()) {
 // directory. thaw lets the VM run again, unless it was paused before; it is to
 // be called even after an error.
 func (f *Firecracker) freeze(ctx context.Context, in *fcInst, api *fcClient) (thaw func() error, err error) {
+	if len(in.spec.Volumes) > 0 {
+		return func() error { return nil }, ErrHasVolume
+	}
 	if thaw, err = f.stop(ctx, in, api); err != nil {
 		return thaw, err
 	}
@@ -1380,6 +1397,9 @@ func (f *Firecracker) Wake(ctx context.Context, spec Spec, store snapshot.Snapsh
 
 // restore is Restore, and Wake when wake is set.
 func (f *Firecracker) restore(ctx context.Context, spec Spec, store snapshot.SnapshotStore, m *snapshot.Manifest, wake bool) (*Instance, error) {
+	if len(spec.Volumes) > 0 {
+		return nil, ErrHasVolume
+	}
 	_, takes := store.(snapshot.Linker)
 	takes = takes && wake
 	taken := "" // the blob that is the sandbox's disk

@@ -253,22 +253,30 @@ func (n *Node) restart(ctx context.Context, rt runtime.Resizer, e *entry, r *reb
 		return err
 	}
 	defer n.keep(e)
-	back := func() { // to the old one
+	back := func(next *entry) { // to the old one, from next if that got as far as the volumes
 		ctx, cancel := detach(context.Background())
 		defer cancel()
 		if err := n.ensureRunning(ctx, e); err != nil {
+			if len(e.spec.Volumes) > 0 {
+				e.unsettled = &unsettled{next: next} // for when it does
+			}
 			n.log.Error("a sandbox does not run again after a failed restart", "sandbox", e.id, "err", err)
 			return
 		}
-		n.startServices(e)
+		n.resettle(e, next)
 	}
 	r.step("stopping the programs")
+	n.flushVolumes(ctx, e)
 	if err := n.stopPrograms(ctx, e); err != nil {
-		back()
+		back(nil)
+		return err
+	}
+	if err := n.unmountVolumes(ctx, e); err != nil {
+		back(nil)
 		return err
 	}
 	if err := n.settle(ctx, e); err != nil {
-		back()
+		back(nil)
 		return err
 	}
 	r.step("starting on the same disk")
@@ -280,13 +288,17 @@ func (n *Node) restart(ctx context.Context, rt runtime.Resizer, e *entry, r *reb
 		if errors.As(err, &se) {
 			n.keepDisk(e)
 		}
-		back()
+		back(nil) // it did not get as far as the volumes
 		return err
 	}
 	r.step("starting the services")
-	if err := n.introduceWith(ctx, e, next); err != nil {
+	err = n.mountVolumes(ctx, next)
+	if err == nil {
+		err = n.introduceWith(ctx, e, next)
+	}
+	if err != nil {
 		n.discard(next)
-		back()
+		back(next)
 		return err
 	}
 	n.replaceBy(e, next)

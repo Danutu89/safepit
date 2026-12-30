@@ -54,6 +54,8 @@ A valid vulnerability crosses one of these seven boundaries:
 
 **Host, data directory, and log access.** `--data-dir` holds `cluster-secret`, `preview-secret`, `hibernate-key`, SQLite, encrypted hibernation records (`hibernated/*.rec`), encrypted exec histories (`history/*.rec`: commands and the end of their output) and records of running Firecracker sandboxes (`running/*.rec`, which also hold each sandbox's egress CA private key), and **unencrypted** VM/container snapshots (which hold guest memory and disk, never injected egress credentials). They rely on filesystem permissions (`0600`/`0700`) or on S3 bucket access rules and encryption. The first `sp server` start logs an API key and every start logs the join command to stdout or journald. Anyone who can read `--data-dir`, `/etc/safepit/*.env`, the database, or service logs is outside the threat model.
 
+**Volumes.** A [volume](./docs/VOLUMES.md) is an **unencrypted** ext4 image in `<data-dir>/vms/.volumes` (`0700`), written by whoever has the sandbox. The node never mounts, checks or repairs it, and neither should you on a machine you care about: a hostile image can attack the kernel or `e2fsck`. A sandbox that gets the volume of another owner, or a second VM that gets one in use, is a vulnerability.
+
 ### Network, previews, and egress
 
 **Public preview URLs (`preview_auth: "public"`).** The default mode treats the 80-bit random sandbox ID as a capability URL. Anyone with the URL can access that port. Use `preview_auth: "token"` when URL secrecy is not enough.
@@ -109,6 +111,7 @@ A valid vulnerability crosses one of these seven boundaries:
 | HA replica relay auth and encrypted token storage | [`internal/gateway/cluster.go`](./internal/gateway/cluster.go), [`internal/gateway/relay.go`](./internal/gateway/relay.go), [`internal/cluster/relay.go`](./internal/cluster/relay.go), [`internal/cluster/codec.go`](./internal/cluster/codec.go) |
 | TLS mode selection, ACME host policy, cert hot-reload | [`internal/app/tls.go`](./internal/app/tls.go) |
 | Egress allowlist, injection, HTTPS enforcement, TLS interception, IP blocking, DNS pinning, masking | [`internal/egress/proxy.go`](./internal/egress/proxy.go), [`internal/egress/inject.go`](./internal/egress/inject.go), [`internal/egress/addr.go`](./internal/egress/addr.go), [`internal/egress/ca.go`](./internal/egress/ca.go), [`internal/egress/limit.go`](./internal/egress/limit.go), [`internal/egress/mask.go`](./internal/egress/mask.go) |
+| Volumes: owners, one writer at a time, and the image in the jail | [`internal/gateway/volumes.go`](./internal/gateway/volumes.go), [`internal/store/volumes.go`](./internal/store/volumes.go), [`internal/node/volumes.go`](./internal/node/volumes.go), [`internal/runtime/volumes.go`](./internal/runtime/volumes.go) |
 | Runtime selection (`auto` fail-closed on Linux, jailer), Firecracker, gVisor | [`internal/runtime/detect.go`](./internal/runtime/detect.go), [`internal/runtime/firecracker.go`](./internal/runtime/firecracker.go), [`internal/runtime/gvisor.go`](./internal/runtime/gvisor.go) |
 | Hibernation record encryption (`AES-256-GCM`) | [`internal/node/hibernate_store.go`](./internal/node/hibernate_store.go) |
 | Ingress sockets: who can connect, and their limits | [`internal/node/ingress.go`](./internal/node/ingress.go) |

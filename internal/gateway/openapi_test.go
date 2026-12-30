@@ -139,7 +139,7 @@ func TestOpenAPIHasEveryRoute(t *testing.T) {
 		}
 	}
 	// An agent reads all of it.
-	if len(text) > 76<<10 {
+	if len(text) > 78<<10 {
 		t.Errorf("the document has %d bytes", len(text))
 	}
 	for _, key := range s.keys {

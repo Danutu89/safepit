@@ -24,7 +24,7 @@ func sp(t *testing.T, in string, args ...string) (code int, stdout, stderr strin
 		"access": cmdAccess, "agent": cmdAgent, "cp": cmdCp, "create": cmdCreate, "desktop": cmdDesktop, "firewall": cmdFirewall, "fork": cmdFork,
 		"history": cmdHistory, "login": cmdLogin, "ls": cmdLs, "mcp": cmdMCP, "output": cmdOutput, "pause": cmdPause, "preview": cmdPreview, "rebuild": cmdRebuild,
 		"resize": cmdResize, "restore": cmdRestore, "resume": cmdResume, "rm": cmdRm, "snapshot": cmdSnapshot, "ssh-config": cmdSSHConfig,
-		"status": cmdStatus, "templates": cmdTemplates, "tunnel": cmdTunnel, "webhook": cmdWebhook, "whoami": cmdWhoami,
+		"status": cmdStatus, "templates": cmdTemplates, "tunnel": cmdTunnel, "volume": cmdVolume, "webhook": cmdWebhook, "whoami": cmdWhoami,
 	}
 	stdout, stderr, err = runCLI(t, in, func() (err error) {
 		if f := codes[args[0]]; f != nil {
@@ -70,6 +70,7 @@ func clientCommands(t *testing.T) map[string][]string {
 		"restore": {"restore", "sb1", "--snapshot=s", "-y"}, "rm": {"rm", "sb1"}, "snapshot save": {"snapshot", "save", "sb1", "--name=s"},
 		"snapshot ls": {"snapshot", "ls"}, "snapshot rm": {"snapshot", "rm", "s"}, "snapshot files": {"snapshot", "files", "s"},
 		"snapshot import": {"snapshot", "import", "alpine", "--name=s"}, "status": {"status", "sb1"}, "templates": {"templates"}, "tunnel": {"tunnel", "sb1", "80"},
+		"volume create": {"volume", "create", "v", "--size=1G"}, "volume ls": {"volume", "ls"}, "volume resize": {"volume", "resize", "v", "--size=2G"}, "volume rm": {"volume", "rm", "v"},
 		"webhook create": {"webhook", "create", "https://a.test"}, "webhook ls": {"webhook", "ls"}, "webhook set": {"webhook", "set", "--disable", "wh1"},
 		"webhook rotate": {"webhook", "rotate", "wh1"}, "webhook test": {"webhook", "test", "wh1"}, "webhook rm": {"webhook", "rm", "wh1"},
 		"webhook deliveries": {"webhook", "deliveries", "wh1"}, "webhook retry": {"webhook", "retry", "wh1", "wd1"}, "whoami": {"whoami"},
@@ -153,6 +154,10 @@ func TestCommandsUsedWrong(t *testing.T) {
 		{"snapshot ls x", "usage: sp snapshot ls"}, {"snapshot ls -q --json", "choose one of"}, {"snapshot rm", "usage: sp snapshot rm"},
 		{"snapshot files", "usage: sp snapshot files"}, {"snapshot files a b c", "usage: sp snapshot files"}, {"snapshot import alpine", "--name is required"}, {"snapshot import", "usage: sp snapshot import"},
 		{"status", "usage: sp status"}, {"templates x", `unexpected argument "x"`},
+		{"volume", "usage: sp volume"}, {"volume make", `unknown volume command "make"`}, {"volume create", "usage: sp volume create"}, {"volume create v", "--size is required"},
+		{"volume create v --size=1", "want MiB"}, {"volume resize v", "--size is required"}, {"volume ls x", "usage: sp volume ls"}, {"volume ls -q --json", "choose one of"}, {"volume rm", "usage: sp volume rm"},
+		{"create --volume=v", "want NAME:/PATH"}, {"create --volume=:/data", "want NAME:/PATH"}, {"create --volume=v:data", "absolute path"}, {"create --volume=v:/etc/x", "belongs to the system"},
+		{"create --volume=a:/a --volume=b:/b", "a sandbox can have 1"},
 		{"tunnel sb1", "usage: sp tunnel"}, {"tunnel sb1 0", "port"},
 		{"webhook", "usage: sp webhook"}, {"webhook rm", "usage: sp webhook"}, {"webhook set wh1", "nothing to change"}, {"webhook set --enable --disable wh1", "exclude each other"},
 		{"whoami x", `unexpected argument "x"`},
@@ -170,7 +175,7 @@ func TestCommandsHelp(t *testing.T) {
 	for _, name := range []string{
 		"access", "access ls", "agent", "agent ls", "agent login", "agent logout", "cp", "create", "desktop", "desktop screenshot", "exec", "firewall get", "firewall set",
 		"fork", "history", "jobs ls", "login", "ls", "mcp install", "output", "pause", "preview", "rebuild", "resize", "restore", "resume", "rm", "shell",
-		"snapshot", "snapshot save", "snapshot ls", "snapshot rm", "snapshot files", "snapshot import", "ssh-config", "status", "templates", "tunnel", "webhook", "webhook ls", "whoami",
+		"snapshot", "snapshot save", "snapshot ls", "snapshot rm", "snapshot files", "snapshot import", "ssh-config", "status", "templates", "tunnel", "volume", "volume create", "volume ls", "volume resize", "volume rm", "webhook", "webhook ls", "whoami",
 	} {
 		code, out, usage, err := sp(t, "", append(strings.Fields(name), "-h")...)
 		if code != 0 || err != nil || out != "" || !strings.Contains(usage, "usage: sp "+strings.Fields(name)[0]) {
@@ -317,6 +322,34 @@ func TestAgentLogoutOutput(t *testing.T) {
 	}
 	if a.asked("PUT /v1/auth-profiles/claude") {
 		t.Error("sent an empty token")
+	}
+}
+
+func TestVolumeOutput(t *testing.T) {
+	v := `{"id":"vol1","name":"site","state":"ready","size_mib":10240,"node_id":"n1","sandbox_id":"sb1","created_at":"2026-01-01T00:00:00Z"}`
+	a := useServer(t, map[string]string{
+		"POST /v1/volumes": "201 " + v, "GET /v1/volumes": "200 [" + v + `,{"id":"vol2","name":"free","state":"ready","size_mib":64,"node_id":"n1"}]`,
+		"PATCH /v1/volumes/site": "200 " + v, "DELETE /v1/volumes/free": "204 ",
+		"DELETE /v1/volumes/site": `409 {"error":"the volume site is in use","code":"volume_in_use"}`, "POST /v1/sandboxes": `201 {"id":"sb1","state":"running"}`,
+	})
+	_, out, _, err := sp(t, "", "volume", "ls")
+	if r := rows(out); err != nil || len(r) != 2 || strings.Join(r[0][:5], "|") != "site|ready|10240 MiB|sb1|n1" || r[1][3] != "-" {
+		t.Errorf("ls: %v\n%s", err, out)
+	}
+	if _, out, _, err := sp(t, "", "volume", "ls", "-q"); err != nil || out != "site\nfree\n" {
+		t.Errorf("ls -q: %q, %v", out, err)
+	}
+	if _, out, _, err := sp(t, "", "volume", "create", "site", "--size", "10G"); err != nil || out != "vol1\n" || a.body("POST /v1/volumes") != `{"name":"site","size_mib":10240}` {
+		t.Errorf("create: %q, %v, sent %s", out, err, a.body("POST /v1/volumes"))
+	}
+	if _, out, _, err := sp(t, "", "volume", "resize", "site", "--size=20G"); err != nil || out != "vol1\n" || a.body("PATCH /v1/volumes/site") != `{"size_mib":20480}` {
+		t.Errorf("resize: %q, %v", out, err)
+	}
+	if _, out, _, err := sp(t, "", "volume", "rm", "site", "free"); out != "free\n" || err == nil || !strings.Contains(err.Error(), "in use") {
+		t.Errorf("rm: %q, %v", out, err)
+	}
+	if _, _, _, err := sp(t, "", "create", "--volume", "site:/data"); err != nil || !strings.Contains(a.body("POST /v1/sandboxes"), `"volumes":[{"volume":"site","path":"/data"}]`) {
+		t.Errorf("create sent %s, %v", a.body("POST /v1/sandboxes"), err)
 	}
 }
 

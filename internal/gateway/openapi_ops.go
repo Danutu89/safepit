@@ -18,7 +18,7 @@ const apiAbout = `Isolated Linux sandboxes for AI agents. Create one (POST /v1/s
 - Outbound traffic is denied unless the key, the server or the egress policy allows the host.
 - /llms.txt is a shorter introduction. MCP clients use /mcp with the same key.`
 
-const codesAbout = `"code" is for programs: invalid_request (400), unauthorized (401), forbidden, owner_suspended, limit_exceeded (403), not_found (404), method_not_allowed (405), conflict, sandbox_paused, idempotency_key_reused, idempotency_in_progress, default_missing, snapshot_is_default, node_too_old (409), sandbox_lost (410), too_large (413), unprocessable, run_failed (422), rate_limited, quota_exceeded (429), internal (500), not_supported (501), unreachable (502), unavailable (503), timeout (504); others may come. With limit_exceeded and quota_exceeded, "limit" says which one and how far. "retryable" says that the same request may work later and that sending it again does nothing twice. With the header X-Safepit-Errors: structured, the fields come as {"error": {"code", "message", "retryable", "retry_after_sec", "limit"}}.`
+const codesAbout = `"code" is for programs: invalid_request (400), unauthorized (401), forbidden, owner_suspended, limit_exceeded (403), not_found (404), method_not_allowed (405), conflict, sandbox_paused, idempotency_key_reused, idempotency_in_progress, default_missing, snapshot_is_default, node_too_old, volume_in_use (409), sandbox_lost (410), too_large (413), unprocessable, run_failed (422), rate_limited, quota_exceeded (429), internal (500), not_supported (501, or 409 for what a sandbox with a volume can't do), unreachable (502), unavailable (503), timeout (504); others may come. With limit_exceeded and quota_exceeded, "limit" says which one and how far. "retryable" says that the same request may work later and that sending it again does nothing twice. With the header X-Safepit-Errors: structured, the fields come as {"error": {"code", "message", "retryable", "retry_after_sec", "limit"}}.`
 
 // Answers that have no type of their own in proto.
 type (
@@ -50,6 +50,7 @@ type pathParamDoc struct {
 var pathParams = map[string]pathParamDoc{
 	"id":                 {about: "Id of the sandbox", like: ""},
 	"snapshots id":       {about: "Id or name of the snapshot", like: ""},
+	"volumes id":         {about: "Id or name of the volume", like: ""},
 	"webhooks id":        {about: "Id of the webhook", like: ""},
 	"access-requests id": {about: "Id of the access request", like: ""},
 	"port":               {about: "Port that a program in the sandbox listens on", like: 0, more: object{"minimum": 1, "maximum": 65535}},
@@ -337,6 +338,31 @@ var apiOps = []apiOp{
 		answers: answer(http.StatusOK, "What is in it", []proto.FileEntry{}),
 	},
 
+	// ---- volumes ----
+	{
+		route: "POST /v1/volumes", id: "createVolume", summary: "Make a disk that outlives sandboxes",
+		about:  "For data that must stay when a sandbox is replaced: name it in volumes of POST /v1/sandboxes. It is empty, and on one node. Only with the Firecracker runtime; else 501 not_supported.",
+		params: []apiParam{idempotencyKey}, body: proto.CreateVolumeRequest{}, example: `{"name":"site-1","size_mib":10240}`,
+		answers: []apiAnswer{{status: http.StatusCreated, about: "The volume", body: proto.Volume{}, headers: replayed}},
+	},
+	{
+		route: "GET /v1/volumes", id: "listVolumes", summary: "List volumes, the oldest first",
+		answers: answer(http.StatusOK, "The volumes", []proto.Volume{}),
+	},
+	{
+		route: "GET /v1/volumes/{id}", id: "getVolume", summary: "Get a volume",
+		answers: answer(http.StatusOK, "The volume", proto.Volume{}),
+	},
+	{
+		route: "PATCH /v1/volumes/{id}", id: "resizeVolume", summary: "Make a volume bigger",
+		about: "409 volume_in_use while a sandbox has it. The next one that gets it has the new size.",
+		body:  proto.UpdateVolumeRequest{}, example: `{"size_mib":20480}`, answers: answer(http.StatusOK, "The volume", proto.Volume{}),
+	},
+	{
+		route: "DELETE /v1/volumes/{id}", id: "deleteVolume", summary: "Delete a volume with all its files",
+		about: "409 volume_in_use while a sandbox has it.", params: []apiParam{idempotencyKey}, answers: answer(http.StatusNoContent, "It is gone", nil),
+	},
+
 	// ---- desktop ----
 	{
 		route: "GET /v1/sandboxes/{id}/desktop/status", id: "getDesktop", summary: "Whether the desktop runs",
@@ -468,6 +494,12 @@ var fieldDocs = map[string]object{
 	"CreateSandboxRequest.run":          about("Start this command with the sandbox, as one operation: if it can't be started, there is no sandbox (422 run_failed). The sandbox doesn't sleep while it runs"),
 	"CreateSandboxRequest.ingress":      about("Give it a Unix socket on its node, for a reverse proxy there"),
 	"IngressRequest.port":               about("Where the socket leads", "minimum", 1, "maximum", 65535),
+	"CreateSandboxRequest.volumes":      about("Volumes to mount, one at most. The sandbox starts on the node of the volume and has it until it is deleted; another gets 409 volume_in_use. It can't be forked, and pauses without hibernating"),
+	"VolumeMount.volume":                about("Id or name of a volume"),
+	"VolumeMount.path":                  about("Directory where it is mounted, such as /data. Made if missing; not one of the system"),
+	"CreateVolumeRequest.name":          about("1 to 63 lower case letters, digits, '.', '_' or '-'"),
+	"CreateVolumeRequest.size_mib":      about("Counts whole for the storage limit of the owner", "minimum", proto.MinVolumeMiB, "maximum", proto.MaxVolumeMiB),
+	"UpdateVolumeRequest.size_mib":      about("Not less than it has", "minimum", proto.MinVolumeMiB, "maximum", proto.MaxVolumeMiB),
 	"RunRequest.cmd":                    about("The program and its arguments, without a shell. Either this or shell. It is in the history: no secrets here"),
 	"RunRequest.shell":                  about("Run with /bin/sh -c, instead of cmd"),
 	"RunRequest.cwd":                    about("Default: the working directory, or the home of user"),

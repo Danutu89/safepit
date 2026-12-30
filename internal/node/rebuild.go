@@ -245,6 +245,10 @@ func (n *Node) rebuild(ctx context.Context, e *entry, keep []string, r *rebuild)
 	if err := n.ensureRunning(ctx, e); err != nil {
 		return err
 	}
+	// What is in a volume goes along with the volume.
+	keep = slices.DeleteFunc(slices.Clone(keep), func(p string) bool {
+		return slices.ContainsFunc(e.spec.Volumes, func(v runtime.Volume) bool { return within(p, v.Path) })
+	})
 	r.step("measuring the files")
 	size, err := n.measure(ctx, e, keep)
 	if err != nil {
@@ -270,10 +274,17 @@ func (n *Node) rebuild(ctx context.Context, e *entry, keep []string, r *rebuild)
 		return err
 	}
 	r.step("stopping the programs")
+	n.flushVolumes(ctx, e)
 	err = n.stopPrograms(ctx, e)
+	if err == nil {
+		err = n.unmountVolumes(ctx, e)
+	}
 	if err == nil {
 		r.step("copying the files")
 		err = n.moveFiles(ctx, e, next, keep, r)
+	}
+	if err == nil {
+		err = n.mountVolumes(ctx, next)
 	}
 	if err == nil {
 		r.step("starting the services")
@@ -281,7 +292,7 @@ func (n *Node) rebuild(ctx context.Context, e *entry, keep []string, r *rebuild)
 	}
 	if err != nil {
 		n.discard(next)
-		n.startServices(e)
+		n.resettle(e, next)
 		return err
 	}
 	n.replaceBy(e, next)
@@ -351,6 +362,9 @@ func (n *Node) stage(ctx context.Context, e *entry, start func(context.Context, 
 	spec.ID, spec.Name = next.id, e.id
 	spec.Env, spec.HoldStart = nil, true
 	spec.EgressAddr = next.egressAddr
+	if len(spec.Volumes) > 0 {
+		spec.VolumesFrom = e.vm()
+	}
 	if _, err := start(ctx, spec); err != nil {
 		n.discard(next)
 		return nil, err
@@ -371,6 +385,7 @@ func (n *Node) stage(ctx context.Context, e *entry, start func(context.Context, 
 
 // discard destroys a sandbox that no entry of the node stands for. What fails
 // is tried again for a while; the next start of the node clears the rest.
+// x.gone says that nothing is left.
 func (n *Node) discard(x *entry) {
 	try := func() error {
 		ctx, cancel := detach(context.Background())
@@ -378,6 +393,7 @@ func (n *Node) discard(x *entry) {
 		if err := n.cfg.Runtime.Destroy(ctx, x.vm()); err != nil && !errors.Is(err, runtime.ErrNotFound) {
 			return err
 		}
+		x.gone.Store(true)
 		return nil
 	}
 	x.guestRT.CloseIdleConnections()
@@ -580,6 +596,7 @@ func (n *Node) replaceBy(e, next *entry) {
 	old.meter = nil
 	old.proxy, old.proxySrv, old.proxyLn = e.proxy, e.proxySrv, e.proxyLn
 	e.vmID.Store(next.vm())
+	e.unsettled = nil
 	e.guestRT.CloseIdleConnections() // they lead to the old one
 	e.proxySrv, e.proxyLn, e.egressAddr = next.proxySrv, next.proxyLn, next.egressAddr
 	spec := e.spec.Resized(next.spec.Size())

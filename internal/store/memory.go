@@ -57,6 +57,7 @@ type memData struct {
 	DeliverySeq  int64                     `json:"webhook_delivery_seq,omitempty"`
 	Calls        map[string]IdempotentCall `json:"idempotent_calls,omitempty"`
 	Snapshots    []Snapshot                `json:"snapshots,omitempty"`
+	Volumes      []Volume                  `json:"volumes,omitempty"`
 	AdminTokens  []AdminToken              `json:"admin_tokens,omitempty"`
 	Owners       map[string]Owner          `json:"owners,omitempty"`
 	UsageHours   []usageRow                `json:"usage_hours,omitempty"`
@@ -366,7 +367,7 @@ func (m *Memory) updateSandbox(s Sandbox, evs ...Event) error {
 	s.VCPUs, s.MemoryMiB, s.DiskMiB, s.StoredBytes, s.FromSnapshot = old.VCPUs, old.MemoryMiB, old.DiskMiB, old.StoredBytes, old.FromSnapshot
 	s.Suspended, s.ToldState, s.ToldAt, s.Name = old.Suspended, old.ToldState, old.ToldAt, old.Name
 	s.Uses, s.SecretState = nil, old.SecretState
-	s.Run, s.EndReason, s.Ingress = old.Run, old.EndReason, old.Ingress
+	s.Run, s.EndReason, s.Ingress, s.Volumes = old.Run, old.EndReason, old.Ingress, old.Volumes
 	if s.NodeID != old.NodeID {
 		s.Suspended = ""
 	}
