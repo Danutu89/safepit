@@ -681,6 +681,12 @@ DROP INDEX IF EXISTS sandboxes_node`
 // does the foreign key on Postgres.
 const parentIndex = "CREATE INDEX IF NOT EXISTS sandboxes_parent ON sandboxes (parent_id) WHERE parent_id IS NOT NULL"
 
+// Migration 33: what an owner has is counted at each of their creates and at
+// each /me, from the index alone. The second column is one that no query asks
+// for, or SQLite, which has no statistics, would take this index for the
+// sandboxes of a key and sort them.
+const ownerUseIndex = "CREATE INDEX IF NOT EXISTS sandboxes_owner_use ON sandboxes (owner_id, stored_bytes, state, api_key_id, deleted_at) WHERE deleted_at IS NULL"
+
 func migrationsFor(pg bool) []migration {
 	if pg {
 		return []migration{
@@ -716,6 +722,7 @@ func migrationsFor(pg bool) []migration {
 			{version: 30, sql: runsSchema(pg)},
 			{version: 31, sql: defaultSizeSchema(pg)},
 			{version: 32, sql: queueSchema(pg)},
+			{version: 33, sql: ownerUseIndex},
 		}
 	}
 	return []migration{
@@ -751,6 +758,7 @@ func migrationsFor(pg bool) []migration {
 		{version: 30, sql: runsSchema(pg)},
 		{version: 31, sql: defaultSizeSchema(pg)},
 		{version: 32, sql: queueSchema(pg)},
+		{version: 33, sql: ownerUseIndex},
 	}
 }
 

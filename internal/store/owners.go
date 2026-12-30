@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -661,12 +662,39 @@ func (s *SQL) getOwner(ctx context.Context, q interface {
 	return o, err
 }
 
-func (s *SQL) ListOwners(ctx context.Context, p OwnerPage) ([]Owner, error) {
+// nextOwners is allOwners without those that are not on the page p. It reads the
+// indexes from there on, and only as far as the page goes. (Those of Postgres
+// are in the order of its locale, and the page is not.)
+func nextOwners(p OwnerPage) (q string, args []any) {
+	parts := []string{
+		"SELECT id FROM owners WHERE id > ? ORDER BY id LIMIT ?",
+		"SELECT DISTINCT owner_id FROM api_keys WHERE owner_id > ? ORDER BY owner_id LIMIT ?",
+		"SELECT DISTINCT owner_id FROM sandboxes WHERE deleted_at IS NULL AND owner_id > ? ORDER BY owner_id LIMIT ?",
+	}
+	if p.Suspended != nil && *p.Suspended {
+		parts = []string{"SELECT id FROM owners WHERE suspended_at IS NOT NULL AND id > ? ORDER BY id LIMIT ?"}
+	} else if p.Suspended != nil {
+		for i, id := range []string{"id", "owner_id", "owner_id"} {
+			parts[i] = strings.Replace(parts[i], " WHERE ", " WHERE "+id+" NOT IN (SELECT id FROM owners WHERE suspended_at IS NOT NULL) AND ", 1)
+		}
+	}
+	for i, part := range parts {
+		parts[i] = "SELECT * FROM (" + part + ")"
+		args = append(args, p.After, p.Limit)
+	}
+	return strings.Join(parts, " UNION "), args
+}
+
+func (s *SQL) ownersQuery(p OwnerPage) (string, []any) {
 	id := "ids.id"
 	if s.pg {
 		id += ` COLLATE "C"` // the order of Go, and of SQLite
 	}
-	q, args := fmt.Sprintf(ownerQuery, allOwners)+" WHERE "+id+" > ?", []any{p.After}
+	ids, args := allOwners, []any(nil)
+	if !s.pg {
+		ids, args = nextOwners(p)
+	}
+	q, args := fmt.Sprintf(ownerQuery, ids)+" WHERE "+id+" > ?", append(args, p.After)
 	if p.Suspended != nil {
 		q += " AND o.suspended_at IS "
 		if *p.Suspended {
@@ -674,7 +702,12 @@ func (s *SQL) ListOwners(ctx context.Context, p OwnerPage) ([]Owner, error) {
 		}
 		q += "NULL"
 	}
-	rows, err := s.query(ctx, q+" ORDER BY "+id+" LIMIT ?", append(args, p.Limit)...)
+	return q + " ORDER BY " + id + " LIMIT ?", append(args, p.Limit)
+}
+
+func (s *SQL) ListOwners(ctx context.Context, p OwnerPage) ([]Owner, error) {
+	q, args := s.ownersQuery(p)
+	rows, err := s.query(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -786,8 +819,10 @@ func (s *SQL) ResumeOwner(ctx context.Context, id string, at time.Time) (Owner, 
 
 const ownerStorage = "COALESCE((SELECT SUM(size_bytes) FROM snapshots WHERE owner_id = ?), 0), COALESCE((SELECT SUM(stored_bytes) FROM sandboxes WHERE owner_id = ? AND deleted_at IS NULL), 0)"
 
+const useQuery = "SELECT (SELECT COUNT(*) FROM sandboxes WHERE owner_id = ? AND deleted_at IS NULL AND state <> 'lost'), (SELECT COUNT(*) FROM sandbox_queue WHERE owner_id = ? AND placed = ?), " + ownerStorage
+
 func (s *SQL) UseOfOwner(ctx context.Context, id string) (u OwnerUse, err error) {
-	err = s.queryRow(ctx, "SELECT (SELECT COUNT(*) FROM sandboxes WHERE owner_id = ? AND deleted_at IS NULL AND state <> 'lost'), (SELECT COUNT(*) FROM sandbox_queue WHERE owner_id = ? AND placed = ?), "+ownerStorage, id, id, s.boolArg(false), id, id).
+	err = s.queryRow(ctx, useQuery, id, id, s.boolArg(false), id, id).
 		Scan(&u.Sandboxes, &u.Queued, &u.SnapshotBytes, &u.AsleepBytes)
 	return u, err
 }

@@ -413,7 +413,23 @@ func (s *SQL) AddUsage(ctx context.Context, source string, totals []UsageTotal, 
 	})
 }
 
-func (s *SQL) SumUsage(ctx context.Context, q UsageQuery) ([]UsageItem, error) {
+// ownersFirst is the period from which on SumUsage looks for the owners of the
+// page before it adds up anything. A shorter one has few hours to go through,
+// maybe fewer than there are owners.
+const ownersFirst = 24 * time.Hour
+
+// usersQuery is the owners from one on, in order, until enough of them (n) used
+// something in a period. It goes from owner to owner in the index, not through
+// their hours. Each that did has at least one item, so those of a page are
+// within as many. (The recursion counts, because SQLite runs it to its end
+// before it looks at a LIMIT outside.)
+const usersQuery = `WITH RECURSIVE w(o, n) AS (SELECT MIN(owner_id), 0 FROM usage_hours WHERE owner_id >= ?
+		UNION ALL SELECT (SELECT MIN(owner_id) FROM usage_hours WHERE owner_id > w.o),
+			n + EXISTS (SELECT 1 FROM usage_hours u WHERE u.owner_id = w.o AND u.hour >= ? AND u.hour < ? AND (u.active_ms > 0 OR u.bytes_in > 0 OR u.bytes_out > 0))
+		FROM w WHERE w.o IS NOT NULL AND n < ?)
+	SELECT o FROM w`
+
+func (s *SQL) sumQuery(q UsageQuery) (string, []any) {
 	owner, sandbox := "owner_id", "sandbox_id"
 	if s.pg {
 		owner += ` COLLATE "C"` // the order of Go, and of SQLite
@@ -440,10 +456,23 @@ func (s *SQL) SumUsage(ctx context.Context, q UsageQuery) ([]UsageItem, error) {
 		}
 		where, args = where+" AND ("+owner+", "+sandbox+", "+start+") > (?, ?, ?)", append(args, a.OwnerID, a.SandboxID, at)
 	}
-	rows, err := s.query(ctx, `SELECT o, sb, st, CAST(SUM(active_ms) AS BIGINT), CAST(SUM(bytes_in) AS BIGINT), CAST(SUM(bytes_out) AS BIGINT),
+	if !s.pg && q.Owner == "" && q.SandboxID == "" && q.To.Sub(q.From) >= ownersFirst {
+		after := ""
+		if q.After != nil {
+			after = q.After.OwnerID
+		}
+		// One more: the owner of the cursor may have nothing left.
+		where, args = where+" AND owner_id IN ("+usersQuery+")", append(args, after, hourOf(q.From), hourOf(q.To), q.Limit+1)
+	}
+	return `SELECT o, sb, st, CAST(SUM(active_ms) AS BIGINT), CAST(SUM(bytes_in) AS BIGINT), CAST(SUM(bytes_out) AS BIGINT),
 		CAST(SUM(active_ms * vcpus) AS BIGINT), CAST(SUM(active_ms * memory_mib / 1000) AS BIGINT)
-		FROM (SELECT `+owner+" AS o, "+sandbox+" AS sb, "+start+` AS st, active_ms, bytes_in, bytes_out, vcpus, memory_mib FROM usage_hours WHERE `+where+`) t
-		GROUP BY o, sb, st ORDER BY o, sb, st LIMIT ?`, append(args, q.Limit)...)
+		FROM (SELECT ` + owner + " AS o, " + sandbox + " AS sb, " + start + ` AS st, active_ms, bytes_in, bytes_out, vcpus, memory_mib FROM usage_hours WHERE ` + where + `) t
+		GROUP BY o, sb, st ORDER BY o, sb, st LIMIT ?`, append(args, q.Limit)
+}
+
+func (s *SQL) SumUsage(ctx context.Context, q UsageQuery) ([]UsageItem, error) {
+	sum, args := s.sumQuery(q)
+	rows, err := s.query(ctx, sum, args...)
 	if err != nil {
 		return nil, err
 	}
