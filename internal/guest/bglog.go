@@ -202,27 +202,44 @@ func (s *Server) checkLogs() (grew, written, running bool) {
 		l.p.mu.Unlock()
 	}
 	slices.SortFunc(finished, func(a, b ended) int { return a.at.Compare(b.at) })
-	extra := len(finished) - s.logLimits.finished
-	for _, e := range finished {
-		if extra <= 0 {
-			break
+	if extra := len(finished) - s.logLimits.finished; extra > 0 {
+		var over []*bgLog
+		for _, e := range finished {
+			if time.Since(e.at) >= s.logLimits.grace {
+				over = append(over, e.l)
+			}
 		}
-		if time.Since(e.at) >= s.logLimits.grace && s.removeLog(e.l) {
-			extra--
+		for _, l := range s.unwritten(over) {
+			if extra--; extra < 0 {
+				break
+			}
+			s.removeLog(l)
 		}
 	}
 	return grew, written, running
 }
 
-// removeLog deletes a log that nothing can write to any more. While something
-// can, the file would go on taking space, where nobody sees or bounds it.
-func (s *Server) removeLog(l *bgLog) bool {
-	l.p.mu.Lock()
-	gone := l.p.groupGone()
-	l.p.mu.Unlock()
-	if !gone || openElsewhere(l.f) {
-		return false
+// unwritten returns those of logs that nothing can write to any more. While
+// something can, a deleted file would go on taking space, where nobody sees or
+// bounds it.
+func (s *Server) unwritten(logs []*bgLog) []*bgLog {
+	logs = slices.DeleteFunc(logs, func(l *bgLog) bool {
+		l.p.mu.Lock()
+		defer l.p.mu.Unlock()
+		return !l.p.groupGone()
+	})
+	if len(logs) == 0 {
+		return nil
 	}
+	files := make([]*os.File, len(logs))
+	for i, l := range logs {
+		files[i] = l.f
+	}
+	open := s.openElsewhere(files)
+	return slices.DeleteFunc(logs, func(l *bgLog) bool { return open[l.f] })
+}
+
+func (s *Server) removeLog(l *bgLog) {
 	// Its name may belong to a newer process with the same PID by now.
 	if own, err := l.f.Stat(); err == nil {
 		if at, err := os.Lstat(l.path); err == nil && os.SameFile(own, at) {
@@ -233,7 +250,6 @@ func (s *Server) removeLog(l *bgLog) bool {
 	s.mu.Lock()
 	s.logs = slices.DeleteFunc(s.logs, func(o *bgLog) bool { return o == l })
 	s.mu.Unlock()
-	return true
 }
 
 // dropHead leaves the last keep bytes of the file, from the start of a line,

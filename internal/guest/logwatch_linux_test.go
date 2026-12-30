@@ -3,6 +3,7 @@ package guest
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -190,4 +191,35 @@ func TestLogWatchIsClosed(t *testing.T) {
 	}
 	x.s.Close()
 	x.until("the inotify instance is closed", func() bool { return inotify() == before })
+}
+
+func TestOpenElsewhere(t *testing.T) {
+	var files []*os.File
+	for i := range 5 {
+		f, err := os.Create(filepath.Join(t.TempDir(), "log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		files = append(files, f)
+		if i%2 == 0 {
+			continue
+		}
+		c := exec.Command("sleep", "60")
+		c.Stdout = f
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer c.Wait()
+		defer c.Process.Kill()
+	}
+	open := openElsewhere(files)
+	for i, f := range files {
+		if open[f] != (i%2 == 1) {
+			t.Errorf("file %d open in another process: %v", i, open[f])
+		}
+	}
+	if len(openElsewhere(nil)) > 0 {
+		t.Error("something of nothing is open")
+	}
 }

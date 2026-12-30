@@ -137,6 +137,8 @@ type Server struct {
 	newLogWatch func(wake func()) logWatch // returns nil if there is none; others in tests
 	logChecks   int                        // calls of checkLogs, under checkingLogs; for the tests
 
+	openElsewhere func([]*os.File) map[*os.File]bool // counted in tests
+
 	x11Dir       string        // where the screens have their sockets
 	desktopPort  int           // of the web page of the desktop
 	desktopInput chan struct{} // held by the action on the desktop
@@ -190,6 +192,7 @@ func New(cfg Config) (*Server, error) {
 	s.x11Dir, s.desktopPort, s.desktopInput = x11.SocketDir, proto.DesktopPort, make(chan struct{}, 1)
 	s.logLimits, s.logStarted, s.stopLogs = defaultLogLimits, make(chan struct{}, 1), make(chan struct{})
 	s.logWoken, s.newLogWatch = make(chan struct{}, 1), newLogWatch
+	s.openElsewhere = openElsewhere
 	s.started.Store(time.Now())
 	s.locked.Store(cfg.Locked)
 	s.touch()
