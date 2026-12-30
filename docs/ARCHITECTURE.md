@@ -568,12 +568,12 @@ VPS-2 (worker, no inbound port)                 VPS-1 (gateway)
     2. GET  /internal/v1/nodes/{id}/tunnel ───►  101 Switching Protocols (safepit-tunnel)
        (×4 parked connections)                   conn parked in the node's pool
     3.                                     ◄───  gateway needs the node: takes a conn,
-                                                 writes 1 byte
-    4. node opens a replacement, serves HTTP/1.1 on the taken conn
+                                                 writes 1 byte: how many are missing
+    4. node opens that many, serves HTTP/1.1 on the taken conn
     5. POST /internal/v1/nodes/{id}/heartbeat every 10 s
 ```
 
-Worker nodes make only outbound connections, so they run behind NAT and firewalls with no open inbound ports. The tunnel pool is elastic: each claimed connection opens a replacement right away and serves keep-alive HTTP/1.1 requests until dropped. `sp server` (`--role=all`) uses the same tunnel path for its in-process node, so every end-to-end test exercises it. In-cluster nodes can use direct mode (`--advertise-url`) instead so the gateway dials pod IPs directly.
+Worker nodes make only outbound connections, so they run behind NAT and firewalls with no open inbound ports. The tunnel pool is elastic: each claimed connection opens a replacement right away and serves keep-alive HTTP/1.1 requests until dropped. When more requests wait than tunnels are parked, the byte says so and the node opens all the missing ones at once, up to 128 that are opening or parked. The gateway keeps 32 connections open for 30 s after their last request, and closes tunnels that stay parked beyond 8 for 30 s. `sp server` (`--role=all`) uses the same tunnel path for its in-process node, so every end-to-end test exercises it. In-cluster nodes can use direct mode (`--advertise-url`) instead so the gateway dials pod IPs directly.
 
 When a node's address changes, or a NAT on the way forgets its connections, the parked tunnels are dead and nobody says so. On Linux, both ends let the kernel ask on a tunnel after 4 s without traffic and then every 2 s. After two questions without an answer the node opens another tunnel in its place, and the gateway prefers parked tunnels that answer. Neither closes the silent one: in an outage, a command that runs on it or a request that was just sent into it goes on when the network is back. The kernel gives a tunnel up after 154 s without an answer.
 

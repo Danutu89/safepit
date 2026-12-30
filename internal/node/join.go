@@ -332,14 +332,19 @@ func (n *Node) tunnelPool(ctx context.Context, jc JoinConfig, idle int) {
 	spares := make(chan struct{}, maxSpareTunnels)
 	handler := n.Handler()
 	var failures atomic.Int32
+	unused := &unusedTunnels{open: make(chan struct{}, maxTunnels)}
 	for {
+		extra := false // beside the idle ones, for a burst
 		select {
 		case <-ctx.Done():
 			return
 		case slots <- struct{}{}:
+			unused.add(1, 0)
+		case <-unused.open: // want counted it
+			extra = true
 		}
 		go func() {
-			released := false
+			released := extra
 			release := func() {
 				if !released {
 					released = true
@@ -350,12 +355,14 @@ func (n *Node) tunnelPool(ctx context.Context, jc JoinConfig, idle int) {
 			dialAt := time.Now()
 			conn, err := n.dialTunnel(ctx, jc)
 			if err != nil {
-				if ctx.Err() == nil {
+				unused.add(-1, 0)
+				if !extra && ctx.Err() == nil {
 					n.log.Debug("tunnel dial failed", "err", err)
 					sleepCtx(ctx, backoffFor(failures.Add(1)))
 				}
 				return
 			}
+			unused.add(-1, 1)
 			failures.Store(0)
 			stop := context.AfterFunc(ctx, func() { conn.Close() })
 			defer stop()
@@ -377,11 +384,14 @@ func (n *Node) tunnelPool(ctx context.Context, jc JoinConfig, idle int) {
 			}
 			if err != nil {
 				conn.Close()
-				if ctx.Err() == nil && time.Since(dialAt) < time.Second {
+				unused.add(0, -1)
+				if !extra && ctx.Err() == nil && time.Since(dialAt) < time.Second {
 					sleepCtx(ctx, backoffFor(failures.Add(1)))
 				}
 				return
 			}
+			unused.add(0, -1)
+			unused.want(int(b[0]) - 1)
 			release() // taken: let the pool open a replacement
 			serveConn(conn, handler)
 		}()
@@ -481,6 +491,39 @@ func (n *Node) dialTunnel(ctx context.Context, jc JoinConfig) (net.Conn, error) 
 		return nil, err
 	}
 	return &readConn{Conn: conn, r: br}, nil
+}
+
+// maxTunnels bounds the tunnels that are being opened or parked, those of a
+// burst with the idle ones.
+const maxTunnels = 128
+
+// unusedTunnels counts the tunnels that are being opened or parked, and asks for
+// those that a burst needs beside the idle ones. The byte that takes a tunnel is
+// one more than the number of requests that still wait for one. What they lack
+// is opened at once and without a second try: the next byte says what is still
+// missing.
+type unusedTunnels struct {
+	open    chan struct{} // one for each tunnel to open
+	mu      sync.Mutex
+	opening int // with those still in open
+	parked  int
+}
+
+// want asks for tunnels until n are being opened.
+func (u *unusedTunnels) want(n int) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for range min(n-u.opening, maxTunnels-u.opening-u.parked) {
+		u.opening++
+		u.open <- struct{}{} // never full
+	}
+}
+
+func (u *unusedTunnels) add(opening, parked int) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.opening += opening
+	u.parked += parked
 }
 
 // serveConn serves HTTP/1.1 (keep-alive) on one connection until it closes.

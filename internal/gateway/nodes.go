@@ -56,6 +56,7 @@ type nodeConn struct {
 	closed     bool
 	done       chan struct{} // closed by close; tunnel mode only
 	waiting    atomic.Int32  // requests in take
+	crowded    time.Time     // since when more than parkedKeep are parked; for trim
 	peer       *relayPeer    // the replica it goes through, if on the network
 	keepsActor atomic.Bool   // see proto.NodeFeatureStates
 	keepsBy    atomic.Bool   // see proto.NodeFeatureAttribution
@@ -233,14 +234,15 @@ func newNodeConn(id, token, directURL string) *nodeConn {
 	nc.client = &http.Client{CheckRedirect: noRedirect, Transport: &http.Transport{
 		Proxy:               nil,
 		DialContext:         func(ctx context.Context, _, _ string) (net.Conn, error) { return nc.take(ctx) },
-		MaxIdleConnsPerHost: 8,
+		MaxIdleConnsPerHost: 32, // as in direct mode: the next burst needs no new tunnels for these
 		IdleConnTimeout:     30 * time.Second,
 	}}
 	return nc
 }
 
 // take hands out a parked tunnel connection, signalling the node with one
-// byte so it opens a replacement. When none is parked it waits a little for the
+// byte so it opens a replacement, and tunnels for the requests that still wait.
+// When none is parked it waits a little for the
 // replacements, but not on a closed nodeConn, which gets no more tunnels.
 func (nc *nodeConn) take(ctx context.Context) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -257,7 +259,7 @@ func (nc *nodeConn) take(ctx context.Context) (net.Conn, error) {
 				c.Close()
 				continue
 			}
-			if _, err := c.Write([]byte{1}); err != nil {
+			if _, err := c.Write([]byte{nc.missing()}); err != nil {
 				c.Close()
 				continue
 			}
@@ -335,6 +337,45 @@ func (nc *nodeConn) close() {
 			default:
 				return
 			}
+		}
+	}
+}
+
+// missing is how many tunnels the node should open for the one that is being
+// taken: its replacement, and one for every other request that waits and finds
+// none parked. Older nodes open one, whatever it says.
+func (nc *nodeConn) missing() byte {
+	return byte(min(max(int(nc.waiting.Load())-len(nc.pool), 1), math.MaxUint8))
+}
+
+// A burst can leave more tunnels parked than a node keeps idle: its requests
+// gave up, or the tunnels came to another replica than the one that asked.
+const (
+	parkedKeep    = 8
+	parkedKeepFor = 30 * time.Second
+)
+
+// trim closes what a burst left parked, the oldest first. Only the gateway can:
+// the node can't know which of them is just being taken.
+func (nc *nodeConn) trim(now time.Time) {
+	nc.parkMu.Lock()
+	defer nc.parkMu.Unlock()
+	if len(nc.pool) <= parkedKeep {
+		nc.crowded = time.Time{}
+		return
+	}
+	if nc.crowded.IsZero() {
+		nc.crowded = now
+	}
+	if now.Sub(nc.crowded) < parkedKeepFor {
+		return
+	}
+	for len(nc.pool) > parkedKeep {
+		select {
+		case c := <-nc.pool:
+			c.Close()
+		default:
+			return
 		}
 	}
 }
@@ -1031,6 +1072,9 @@ func (s *Server) syncNodes() {
 	// connection appears, so one that registers in between is left alone
 	// instead of being compared with rows read before it registered.
 	conns := s.nodes.all()
+	for _, nc := range conns {
+		nc.trim(time.Now())
+	}
 	rows, err := s.cfg.Store.ListNodes(ctx)
 	if err != nil {
 		return
