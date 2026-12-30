@@ -84,6 +84,8 @@ client ─► gateway (auth, owner check, usage row)
 
 A background process writes straight to its log file, so it needs neither the agent nor a client to go on. The agent looks at the logs every 50–250 ms while a background process writes and cuts one above 8 MiB down to its last 4 MiB, in place: the process appends and does not notice. What it writes in the instant of the cut can be lost. After a second in which nothing was written, the agent asks inotify to tell about the next write and looks at least every 10 s; where there is no inotify, it goes on looking every 250 ms. The agent holds each log open and never cuts or deletes by path, because the sandbox can replace the path. It deletes the logs of all but the last 16 finished processes, but not one that ended less than a minute ago, whose process group has members, or that another process has open: a deleted file that a daemon still writes to would grow unseen.
 
+The MCP tools show an agent at most 10,000 bytes of a file or an output, so the guest-agent sends little more than that (`internal/guest/window.go`, `shorten` in `internal/guest/headtail.go`). Headers of the gateway's request ask for it: the lines of a file, the part of a log, or the two ends of what a finished command printed. The end is 32 KiB, which the node keeps for the [history](API.md#exec-history). An agent from before that, as in a sandbox that was hibernated since, doesn't know the headers and sends everything, and the gateway cuts it down to the same answer. So it is with a file that doesn't know its size, as in `/proc`, and with the output of a command that is still running.
+
 ## Isolation
 
 ### The NIC-less model
@@ -286,7 +288,16 @@ Root inside the container gets only `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID`,
 
 Each container gets a private network namespace and runs with `--network=none --host-uds=all`. Only `/proc` and `/run/safepit` are mounted. The host socket directory is a 64 KiB tmpfs (requiring `CAP_SYS_ADMIN` on the node) so the guest cannot fill host disk through it.
 
-OCI `linux.resources` sets CPU quota `vcpus*100000` per `100000` period and memory limit `(MemoryMiB+64) MiB`. Lifecycle operations map to `runsc create --bundle <bundle> <id>` plus `start`, `pause`/`resume`, `checkpoint --leave-running --image-path <dir>` (tarred as `checkpoint.tar` plus manifest), `restore --detach --image-path <dir> --bundle <bundle> <id>`, and `kill --all <id> SIGKILL` followed by `delete --force <id>`. `Dial` maps ports `10000` and `10002` to `agent.sock` and `preview.sock`; `EgressListen` listens on `egress.sock`.
+OCI `linux.resources` sets CPU quota `vcpus*100000` per `100000` period and memory limit `(MemoryMiB+64) MiB`. Lifecycle operations map to `runsc create --bundle <bundle> <id>` plus `start`, `pause`/`resume`, `checkpoint --leave-running --image-path <dir>` (between a pause and a resume unless it was paused, then tarred as `checkpoint.tar` plus manifest), `restore --detach --image-path <dir> --bundle <bundle> <id>`, and `kill --all <id> SIGKILL` followed by `delete --force <id>`. `Dial` maps ports `10000` and `10002` to `agent.sock` and `preview.sock`; `EgressListen` listens on `egress.sock`.
+
+**Memory during a save** (`internal/runtime/save_room.go`). For a named snapshot, a fork, or a hibernation, the sentry writes the files itself, so what the disk does not have yet counts toward the sandbox's own `memory.max`, next to the guest's memory. At that limit the kernel kills the sandbox instead of waiting for the disk. So while the guest stands still, the node sets `memory.high`, where the sentry waits instead:
+
+- **Enough room:** `memory.high` is 32 MiB under the limit and `memory.max` stays.
+- **Not enough:** both go up, so that the sentry has 64 MiB for itself and the disk's backlog. `memory.max` is never more than 96 MiB over the sandbox's limit, and at most 4 sandboxes of a node are over it at once. The next one waits, with its guest running, though calls to it wait for the save. If the node itself has no memory left for this, the kernel ends the sandbox that is being saved and not a neighbour: its `oom_score_adj` is 1000 meanwhile.
+- **After it:** a raised `memory.max` is back before the guest goes on, also when the save failed. The guest stands still until its files are on the disk, and then for up to 5 seconds until its memory fits; after that the limit is back even if that ends the sandbox. If the limit cannot be written, the sandbox stays paused with everything it has, the node logs `a sandbox was not resumed after a snapshot`, and the API still says `running`, though calls into the guest hang. A pause and a resume try again. A guest whose limit was not raised goes on at once, with `memory.high` until the files are on the disk.
+- **Interrupted saves:** saves of one sandbox take turns, and one whose caller went away is finished first, because the sentry goes on writing without `runsc`. After a node crash the next start removes the sandbox with its cgroup, as any that ran on gVisor.
+
+During the save itself the guest stands still for as long as the disk needs. The sentry itself grows by a few MiB with each of the first saves, and sometimes by 8 MiB at once: a sandbox with less than about 10 MiB of its limit free can still end after several saves, or when it wakes from hibernation, which gets no higher limit. On cgroup v1, nothing is changed, and a save can still end a sandbox that has little memory free. A guest's own file writes also count toward the limit, during a save or not, and are not covered by this.
 
 ### Local runtime and node lock
 
@@ -399,6 +410,8 @@ Idle sandboxes tie up host RAM. The node reaper (`node.Run`) moves them through 
 The reaper works on up to 4 sandboxes at once. A sandbox that takes long to hibernate holds up neither the others nor the next tick, which skips sandboxes still being worked on. A request for a sandbox that is being hibernated waits for the hibernation to finish.
 
 Sandboxes created with a [restricted key](API.md#policies-of-api-keys) can carry per-sandbox limits that persist across hibernation and restarts. `idle_pause_sec` overrides `--idle-timeout` even when idle pausing is off on the node. `idle_delete_sec` deletes a sandbox that stays paused or hibernated that long.
+
+The gateway reaper deletes sandboxes whose `timeout_sec` is over. Each node has its own round (`internal/gateway/reaping.go`): at most 8 of its sandboxes are destroyed at a time, and at most 16 of all nodes together, not counting those that have taken longer than 5 seconds, which wait for their node and not for the database. A destroy that hangs is given up after 30 seconds and tried again in a later round. Until then it holds up neither the other nodes nor the next tick, which skips a node whose round still runs. Right before each destroy the reaper reads `expires_at` again. With `--ha`, a replica that loses the lease begins no more destroys.
 
 For `idle_delete_sec`, the gateway reaper asks nodes which sandboxes qualify and sends deletes. Each node rechecks under the sandbox lock so a concurrent request wins. Nothing is deleted while a node is unreachable, time with background processes is not idle, and an `idle_delete_sec` shorter than `--idle-timeout` pulls pausing forward too.
 
@@ -590,13 +603,19 @@ When a node's address changes, or a NAT on the way forgets its connections, the 
 
 If the gateway restarts and heartbeats return `404`, the node re-registers automatically. Join tokens live hash-only in `join_tokens` with expiry, `max_uses`, and revocation (auto-generated tokens use `--join-token-ttl`; explicit `--join-token` never expires). Each node stores its random token atomically in `<data-dir>/node-token` (mode `0600`, bound to gateway URL and node ID) and sends `X-Safepit-Node-Token` to re-register even if the join token expired. An online node ID (heartbeat within 30 s) cannot be hijacked with a join token alone (`409`). Node tokens rotate through a pending token returned in heartbeats and can be revoked with `sp node revoke` (see [TOKENS.md](TOKENS.md)).
 
+The node doesn't wait for its next heartbeat to find that out. A tunnel that is refused with `401` or `404` has the heartbeat sent within a second, at a random moment, so that the nodes of a large fleet don't all come at once (`internal/node/rejoin.go`). It does so once for each token and three times in a row at most. A node that was revoked, or whose join token is no longer valid, goes on trying every 2 s, as after any failed heartbeat.
+
 #### Tracking lost sandboxes and scheduling
 
 Registration and heartbeats list the sandboxes the node holds, including hibernated ones from the first register. A sandbox recorded on that node but missing from its list and from a follow-up check after reading the store becomes `lost`. Records stay in `creating` until the node owns the sandbox, and destroys acquire the store lease `sandbox/<id>` before calling the node, so in-flight operations are never marked lost. Offline nodes, unreadable hibernation directories, or older nodes that omit the list lose nothing.
 
+A gateway marks up to 8 sandboxes as `lost` at a time, of all nodes together (`internal/gateway/lost.go`), so that a node that comes back without hundreds of them doesn't take the connections to the database from everybody else. SQLite has one connection, so there it is one at a time. What a check doesn't manage within 30 seconds waits for the node's next heartbeat.
+
 A sandbox can also exit on a healthy node, such as an OOM kill on gVisor or a guest shutdown. The node checks every second and around calls, reads the reason from cgroup `memory.events`, stops listing the sandbox, sends an immediate heartbeat, and cleans up. It keeps the last 1000 exit reasons for 24 hours so calls get `410` even before the gateway marks the sandbox `lost`.
 
 `gateway.Pick` schedules new sandboxes onto ready, connected nodes with a heartbeat younger than 30 s and free capacity. It picks the node with the fewest active sandboxes, breaking ties by node ID.
+
+A node that left keeps a fresh heartbeat for up to 30 s, and as the emptiest it would attract every create. So the gateway looks at the TCP state of the parked tunnels, every second and before it uses a node (`internal/gateway/parked.go`). A node that ended all of them and has not opened another, or that had none for 5 s, comes last: it gets a sandbox only if no other node fits. With several replicas, one that has a route to the node counts too. A `GET` of a sandbox whose node had no tunnel for 5 s answers from the record at once instead of after 10 s. Nothing else follows from it: such a node is not marked offline, and its sandboxes are not lost.
 
 ### Gateway HA (same-VPS replicas)
 
@@ -622,9 +641,9 @@ Migration 4 adds four shared coordination tables:
 | `replicas` | Tracks `(id, internal_addr, started_at, heartbeat_at)` with 2 s heartbeats and 10 s liveness |
 | `leases` | Holds the `reaper` lease (15 s TTL, renewed every 5 s) so one replica runs the `timeout_sec` reaper |
 | `rate_windows` | Shared fixed-window per-key rate limits (`rate_windows(key, window_sec, count)`) |
-| `node_routes` | Parked tunnel counts per replica (`node_routes(node_id, replica_id, conns, updated_at)`) |
+| `node_routes` | Parked tunnel counts per replica, `0` = all in use (`node_routes(node_id, replica_id, conns, updated_at)`) |
 
-Per-owner quotas run in one write transaction (`CreateSandboxWithQuota`, returning `*store.QuotaError` / `429`), replacing the in-process mutex used by simpler stores. Without `--ha`, rate limiting uses an in-memory token bucket. With `--ha`, the shared window returns `Allow` and `Retry-After` over `ceil(burst / rate)` seconds (1 s by default). `gateway.CheckRateLimit` validates windows between 1 s and 24 h; `app.Start` and `gateway.New` reject invalid values.
+Per-owner quotas run in one write transaction (`CreateSandboxWithQuota`, returning `*store.QuotaError` / `429`), replacing the in-process mutex used by simpler stores. Without `--ha`, rate limiting uses an in-memory token bucket. With `--ha`, the shared window returns `Allow` and `Retry-After` over `ceil(burst / rate)` seconds (1 s by default). That is one statement, and with Postgres one round trip, on every request; each replica deletes the windows that are over every 10 s, beside its heartbeat, because that reads the whole table. `gateway.CheckRateLimit` validates windows between 1 s and 24 h; `app.Start` and `gateway.New` reject invalid values.
 
 On Postgres the transaction that checks a quota holds a lock of the owner, which every replica takes. A replica has 20 connections, and a burst of creates by one owner could take all of them just to wait for that lock, so in each replica at most two transactions of one owner that need it have a connection (`internal/store/owner_gate.go`); the rest wait before they take one, first come, first served. Many owners with bursts at the same time can still use all 20.
 
@@ -635,6 +654,8 @@ With `SO_REUSEPORT`, a node's register, heartbeat, and tunnel connections can la
 When another replica needs a plaintext token (calling a direct-mode node, printing the join command, or rotating pending tokens), HA encrypts it with AES-256-GCM under a key derived from the cluster secret (`sp token encryption v1`). Encrypted values live in `nodes.token_enc`, `nodes.pending_token_enc`, and `settings` row `join_token_enc`. Non-HA stores no encrypted copy. A sync loop on every replica promotes rotated tokens and closes tunnels of revoked or removed nodes.
 
 To reach node X, a replica tries four options in order: a local connection with capacity, a relay to a live replica holding X's tunnels, a direct-mode connection built from the node row, or `503`. By default the relay listens on `<data-dir>/replicas/<replica-id>.sock` (mode `0600`), checks `X-Safepit-Cluster-Secret`, and forwards `/<node-id>/internal/v1/...` (rewritten as `/relay/<node-id>/internal/v1/...`) for JSON, SSE, and WebSocket traffic. The cluster secret lives in `<data-dir>/cluster-secret` (`0600`) or `SAFEPIT_CLUSTER_SECRET` and is never logged.
+
+A replica whose tunnels of X are all in use keeps its route, marked with `0`. A relay goes there only when no other replica has a parked tunnel, and the request waits there for the next one, up to 10 s and then `503`, like a request at that replica itself. The route goes away when X ends its tunnels, or opens none for 5 s.
 
 #### Relay between hosts
 
@@ -654,6 +675,8 @@ Before it relays a request, a replica asks the other one for `/ping`, for at mos
 #### Shutdown and roles
 
 On `SIGTERM` or `SIGINT`, a replica stops accepting connections, drains in-flight requests (`--shutdown-timeout`, default 30 s), stops background loops, releases its lease, deletes its replica and route rows, removes its relay socket, and closes tunnels so nodes reconnect elsewhere. A node then destroys its sandboxes, or leaves them to the next process, 16 at a time, so one that hangs does not hold up the others. Nodes retry heartbeats and tunnels with backoff from 150 ms to 2 s; a tunnel unanswered for 15 s fails.
+
+A server that is also the node (`--role=all` without `--ha`) stops in two steps. First the gateway refuses new requests (`503`), and neither the queue nor a reaper starts anything, while the node still serves what is under way: the requests of clients that are neither `GET` nor previews. Once those have ended, or `--shutdown-timeout` is over, the node goes, which cuts what is left, and the sandboxes are stopped or kept ([INSTALL.md](INSTALL.md#what-a-stop-waits-for)).
 
 Run workers as separate `--role=node` or `sp join` processes in HA, because `--role=all` defaults the node ID to the hostname and two replicas would collide. Two replicas sharing Postgres 17 have been run in containers on one host, with a direct-mode node, and with a tunnel node and the network relay, not yet on separate machines.
 
@@ -756,10 +779,10 @@ Full guarantees and boundaries live in [SECURITY.md](../SECURITY.md). Key invari
 
 **Links to a desktop.** The token of a link is in its path, because browsers don't send cookies to a frame on another site. It is an HMAC over the sandbox, the API key, the expiry, whether it controls, and a counter in `sandboxes.desktop_link_gen` that a revocation raises. The gateway ends both WebSockets of a viewer itself instead of passing them through: that lets it drop the input of a view-only viewer from the VNC protocol, closing the connection at any message it doesn't know, and close open viewers when links are revoked, through the relay sockets on the other replicas.
 
-**TLS.** `--tls=auto` picks `files` (hot-reloaded cert/key plus optional wildcard preview cert) or `acme` (autocert on `:443`, HTTP-01 + redirect on `:80`, shared `<data-dir>/acme` cache). It stays `off` when `--listen` or `--public-url` is explicit or the domain is `localhost`. Minimum TLS is 1.2, HTTP/1.1 only for Upgrade tunnels and WebSockets. Per-host ACME preview certs (`--tls-preview-acme`) are opt-in and limited to live `preview_auth: "token"` sandboxes because CT logs publish hostnames (see [TLS.md](TLS.md)).
+**TLS.** `--tls=auto` picks `files` (hot-reloaded cert/key plus optional wildcard preview cert) or `acme` (autocert on `:443`, HTTP-01 + redirect on `:80`, shared `<data-dir>/acme` cache). It stays `off` when `--listen` or `--public-url` is explicit or the domain is `localhost`. Minimum TLS is 1.2. Preview hosts are offered HTTP/2, by SNI; everything else speaks HTTP/1.1 only, for the Upgrade of tunnels and WebSockets, and gets `421` on the HTTP/2 connection of a preview. Per-host ACME preview certs (`--tls-preview-acme`) are opt-in and limited to live `preview_auth: "token"` sandboxes because CT logs publish hostnames (see [TLS.md](TLS.md)).
 
 **Tokens and secrets at rest.** API keys and node tokens are stored as SHA-256 hashes. Auto-generated join tokens expire after `--join-token-ttl` (default `24h`, `0` = never) and rotate via compare-and-swap in HA. Node tokens rotate after `--node-token-ttl` (default `168h`, `0` = off). `sp node rotate` and `revoke` act on the local store, and replicas drop revoked tunnels during sync (see [TOKENS.md](TOKENS.md)). Plaintext tokens are never logged or placed in URLs.
 
 **Snapshots vs. hibernation records.** Hibernation records are encrypted (`AES-256-GCM`), but their key lives in the same `0600` data directory. VM and container snapshots are **not encrypted** and hold guest memory and disk (never proxy-injected credentials). Protect `--data-dir` (`0700`/`0600`), backups, and S3 buckets as secrets.
 
-**Guest file confinement.** The guest file API resolves every path inside the sandbox root so `..` cannot escape.
+**Guest file confinement.** The guest file API resolves every path inside the sandbox root so `..` cannot escape. The archives of `sp cp -r` (`internal/guest/archive.go`) are read and written file by file with the same functions, and have only regular files. On the other side `sp` takes no name from an archive: each file in it has to be the next of those it asked for.

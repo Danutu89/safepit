@@ -330,7 +330,9 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	if err != nil {
 		return store.Sandbox{}, err
 	}
-	n, err := Pick(nodes, active, func(id string) bool { return s.nodeConnected(ctx, id) }, "", time.Now())
+	n, err := s.choose(ctx, func(connected func(string) bool) (store.Node, error) {
+		return Pick(nodes, active, connected, "", time.Now())
+	})
 	if from != nil && errors.Is(err, ErrNoCapacity) {
 		err = &apiError{code: http.StatusServiceUnavailable, msg: "no node that has the snapshot " + from.Name + " is connected with room for a sandbox; it was made on " + from.NodeID}
 	}
@@ -472,7 +474,9 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 	if nodes, err = canHoldAccounts(egress, nodes); err != nil {
 		return store.Sandbox{}, err
 	}
-	dest, err := PickFork(nodes, active, func(id string) bool { return s.nodeConnected(ctx, id) }, sb.Runtime, srcNode.CPUTemplate, sb.NodeID, time.Now())
+	dest, err := s.choose(ctx, func(connected func(string) bool) (store.Node, error) {
+		return PickFork(nodes, active, connected, sb.Runtime, srcNode.CPUTemplate, sb.NodeID, time.Now())
+	})
 	if err != nil {
 		if errors.Is(err, ErrNoCapacity) {
 			return store.Sandbox{}, &apiError{code: http.StatusConflict, msg: "no other node with runtime " + sb.Runtime + " and cpu_template " + strconv.Quote(srcNode.CPUTemplate) + " has free capacity for a cross-node fork"}

@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"context"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -36,4 +38,22 @@ func TestSharedRateLimitKeepsSustainedRate(t *testing.T) {
 			t.Errorf("rate %v burst %d: %d requests allowed in %d s, want about %.0f", tc.rate, tc.burst, allowed, seconds, want)
 		}
 	}
+}
+
+// A replica deletes the windows that are over by itself.
+func TestReplicaPrunesTheRateLimit(t *testing.T) {
+	st, err := store.OpenSQLite(filepath.Join(t.TempDir(), "s.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	long := time.Now().Add(-time.Hour)
+	if ok, _, err := st.AllowRate(t.Context(), "k", long, 1, 1); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	newTestServer(t, st, func(c *Config) { c.HA, c.RateLimit, c.ClusterSecret = true, 5, strings.Repeat("s", 40) })
+	eventually(t, "the window of an hour ago is deleted", func() bool {
+		ok, _, err := st.AllowRate(t.Context(), "k", long, 1, 1)
+		return err == nil && ok
+	})
 }

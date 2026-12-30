@@ -52,10 +52,7 @@ func start(t *testing.T, program, vncSocket string) int {
 		t.Fatal(err)
 	}
 	w.Close()
-	t.Cleanup(func() {
-		_ = cmd.Process.Signal(os.Interrupt)
-		_ = cmd.Wait()
-	})
+	t.Cleanup(func() { stop(t, cmd) })
 	_ = r.SetReadDeadline(time.Now().Add(20 * time.Second))
 	// The number and the line break come apart, and a server that can't write
 	// the second one gives up.
@@ -68,4 +65,28 @@ func start(t *testing.T, program, vncSocket string) int {
 		t.Fatal(err)
 	}
 	return n
+}
+
+// stop ends an X server and fails the test when that takes a kill. SIGINT only
+// sets a flag in the server. One that comes between its last look at the flag
+// and its wait for events is seen at the next event, which may never come (the
+// comment "minimize race" in its os/WaitFor.c): so it is sent again.
+func stop(t *testing.T, cmd *exec.Cmd) {
+	t.Helper()
+	ended := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(ended)
+	}()
+	for range 10 {
+		_ = cmd.Process.Signal(os.Interrupt)
+		select {
+		case <-ended:
+			return
+		case <-time.After(time.Second):
+		}
+	}
+	_ = cmd.Process.Kill()
+	<-ended
+	t.Errorf("%s did not end 10 s after SIGINT", filepath.Base(cmd.Path))
 }

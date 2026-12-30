@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -150,20 +152,55 @@ func (s *Server) checkHeld(ctx context.Context, nodeID string, reported []string
 	}
 	s.logUnknown(nodeID, orphans)
 
-	for _, sb := range missing {
-		if held[sb.ID] {
-			continue
-		}
-		reason := cleanReason(answer.Ended[sb.ID])
-		marked, err := s.markLost(ctx, sb, reason)
-		if err != nil {
-			return err
-		}
-		if marked {
-			s.log.Warn("sandbox lost: its node no longer has it", "sandbox", sb.ID, "node", nodeID, "state", sb.State, "reason", reason)
-		}
+	gone := slices.DeleteFunc(missing, func(sb store.Sandbox) bool { return held[sb.ID] })
+	return s.markAllLost(ctx, nodeID, gone, answer.Ended)
+}
+
+// lostAtOnce is how many sandboxes a gateway marks as lost at a time, of all
+// nodes together. Each takes several trips to the store, one after the other,
+// and leaves most of the connections (store.pgMaxConns) to requests.
+const lostAtOnce = 8
+
+// lostPlacesOf is lostAtOnce, or 1 for a store where more would only make
+// requests wait.
+func lostPlacesOf(st store.Store) int {
+	if one, ok := st.(interface{ SingleConn() bool }); ok && one.SingleConn() {
+		return 1
 	}
-	return nil
+	return lostAtOnce
+}
+
+// markAllLost marks those of gone as lost, with the reasons that their node has.
+// After an error it begins no more, and ends what it began.
+func (s *Server) markAllLost(ctx context.Context, nodeID string, gone []store.Sandbox, reasons map[string]string) error {
+	var wg sync.WaitGroup
+	errs := make(chan error, len(gone))
+	for _, sb := range gone {
+		s.lostPlaces <- struct{}{} // whoever has one leaves it: ctx ends its calls
+		if len(errs) > 0 {
+			<-s.lostPlaces
+			break
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-s.lostPlaces }()
+			reason := cleanReason(reasons[sb.ID])
+			marked, err := s.markLost(ctx, sb, reason)
+			if err != nil {
+				errs <- err
+			} else if marked {
+				s.log.Warn("sandbox lost: its node no longer has it", "sandbox", sb.ID, "node", nodeID, "state", sb.State, "reason", reason)
+			}
+		}()
+	}
+	wg.Wait()
+	select {
+	case err := <-errs:
+		return err
+	default:
+		return nil
+	}
 }
 
 // markLost marks sb as lost, unless some replica is destroying it.

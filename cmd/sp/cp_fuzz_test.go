@@ -3,6 +3,7 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Danutu89/safepit/internal/proto"
 )
@@ -36,9 +38,10 @@ type cpNode struct {
 // cpFake serves the file API from a tree. The listings say what the tree
 // says, twice the same name included; reads by path find the first match.
 type cpFake struct {
-	mu      sync.Mutex
-	root    *cpNode
-	faulted bool // a broken answer was sent
+	mu       sync.Mutex
+	root     *cpNode
+	faulted  bool // a broken answer was sent
+	archives bool // knows them, and trees; else it is an old server
 }
 
 func (s *cpFake) find(p string) *cpNode {
@@ -65,6 +68,17 @@ func (s *cpFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	fail := func(code int, msg string) {
 		w.WriteHeader(code)
 		json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	}
+	if isArchive(r) {
+		switch {
+		case !s.archives:
+			http.NotFound(w, r)
+		case r.Method == http.MethodPut:
+			s.putArchive(w, r)
+		default:
+			s.readArchive(w, r)
+		}
+		return
 	}
 	p := r.URL.Query().Get("path")
 	if r.Method == http.MethodPut {
@@ -93,11 +107,7 @@ func (s *cpFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	body := []byte(n.data)
 	if list {
-		out := []proto.FileEntry{}
-		for _, e := range n.entries {
-			out = append(out, proto.FileEntry{Name: e.name, Mode: e.mode, IsDir: e.dir, Size: int64(len(e.data))})
-		}
-		body, _ = json.Marshal(out)
+		body, _ = json.Marshal(s.list(p, n, s.archives && r.URL.Query().Get("tree") == "1"))
 	}
 	if n.fault != 0 {
 		s.faulted = true
@@ -115,6 +125,54 @@ func (s *cpFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 		w.Write(body)
+	}
+}
+
+func (s *cpFake) list(p string, n *cpNode, tree bool) []proto.TreeEntry {
+	out := []proto.TreeEntry{}
+	for _, e := range n.entries {
+		l := proto.TreeEntry{FileEntry: proto.FileEntry{Name: e.name, Mode: e.mode, IsDir: e.dir, Size: int64(len(e.data))}}
+		if below := s.find(path.Join(p, e.name)); tree && e.dir && utf8.ValidString(e.name) && below != nil && below.dir && below.fault == 0 {
+			if below != n && !strings.HasPrefix(p, path.Join(p, e.name)) { // not "." or ".."
+				l.Entries = s.list(path.Join(p, e.name), below, true)
+			}
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
+func (s *cpFake) readArchive(w http.ResponseWriter, r *http.Request) {
+	var req proto.ArchiveRequest
+	json.NewDecoder(r.Body).Decode(&req)
+	tw := tar.NewWriter(w)
+	for _, p := range req.Paths {
+		n := s.find(p)
+		if n == nil || n.dir || n.fault == 1 {
+			break
+		}
+		tw.WriteHeader(&tar.Header{Name: p, Mode: 0o644, Size: int64(len(n.data))})
+		if n.fault != 0 { // cut before the contents, or in the middle of them
+			s.faulted = true
+			io.WriteString(tw, n.data[:len(n.data)/2])
+			w.(http.Flusher).Flush()
+			panic(http.ErrAbortHandler)
+		}
+		io.WriteString(tw, n.data)
+	}
+	tw.Close()
+}
+
+func (s *cpFake) putArchive(w http.ResponseWriter, r *http.Request) {
+	tr := tar.NewReader(r.Body)
+	for n := 0; ; n++ {
+		h, err := tr.Next()
+		if err != nil {
+			json.NewEncoder(w).Encode(proto.ArchiveWritten{Files: n})
+			return
+		}
+		b, _ := io.ReadAll(tr)
+		s.put(path.Clean("/"+h.Name), string(b), os.FileMode(h.Mode))
 	}
 }
 
@@ -315,10 +373,10 @@ func FuzzCpTreeDownload(f *testing.F) {
 		f.Add(s, false)
 	}
 	f.Add([]byte("0{000{000{000{"), false) // beyond the longest path of macOS
-	f.Fuzz(func(t *testing.T, in []byte, existing bool) {
+	check := func(t *testing.T, in []byte, existing, archives bool) error {
 		count := 0
 		r := &fuzzInput{in}
-		fake := &cpFake{root: &cpNode{dir: true, entries: []*cpNode{{name: "src", dir: true, mode: "drwxr-xr-x", entries: r.tree(0, &count)}}}}
+		fake := &cpFake{archives: archives, root: &cpNode{dir: true, entries: []*cpNode{{name: "src", dir: true, mode: "drwxr-xr-x", entries: r.tree(0, &count)}}}}
 		use(fake)
 
 		base := t.TempDir()
@@ -359,7 +417,7 @@ func FuzzCpTreeDownload(f *testing.F) {
 			if cpErr == nil {
 				t.Fatal("exit 0 without the destination")
 			}
-			return
+			return cpErr
 		}
 		dirModes := openTree(t, out)
 
@@ -412,6 +470,13 @@ func FuzzCpTreeDownload(f *testing.F) {
 			}
 			return nil
 		}))
+		return cpErr
+	}
+	f.Fuzz(func(t *testing.T, in []byte, existing bool) {
+		old := check(t, in, existing, false)
+		if packed := check(t, in, existing, true); (packed == nil) != (old == nil) {
+			t.Fatalf("with archives: %v; file by file: %v", packed, old)
+		}
 	})
 }
 
@@ -473,7 +538,7 @@ func FuzzCpRoundTrip(f *testing.F) {
 	f.Add([]byte{4, 24, 0, 1, 0, 25, 3, 1, 0, 15, 4, 1, 0, 30, 1, 1, 0}, []byte("\xef\xbb\xbfbom"))
 	f.Add([]byte{2, 12, 0, 1, 0, 28, 0, 1, 0}, bytes.Repeat([]byte("x"), 70000))
 	f.Fuzz(func(t *testing.T, in, data []byte) {
-		fake := &cpFake{root: &cpNode{dir: true}}
+		fake := &cpFake{root: &cpNode{dir: true}, archives: len(data)%2 == 0} // or an old server
 		use(fake)
 		base := t.TempDir()
 		src := filepath.Join(base, "src")

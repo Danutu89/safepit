@@ -96,7 +96,7 @@ func cmdJobs(args []string) (int, error) {
 	}
 	ctx, cancel := execSignalContext()
 	defer cancel()
-	j := jobs{c: c, id: rest[0]}
+	j := jobs{c: c, id: rest[0], again: newAsker(c)}
 	code := 0
 	switch what {
 	case "ls":
@@ -133,12 +133,33 @@ func parseJobFlags(fs *flag.FlagSet, args []string) ([]string, error) {
 }
 
 type jobs struct {
-	c  *client.Client
-	id string
+	c     *client.Client
+	id    string
+	again *asker // for what is asked more than once
+}
+
+func (j jobs) list(ctx context.Context) ([]proto.Process, error) {
+	return ask(ctx, j.again, func(ctx context.Context, c *client.Client) ([]proto.Process, error) {
+		return c.ListProcesses(ctx, j.id)
+	})
+}
+
+// logPart is what ProcessLog returns.
+type logPart struct {
+	b    []byte
+	next int64
+	more bool
+}
+
+func (j jobs) log(ctx context.Context, pid int, offset int64) (logPart, error) {
+	return ask(ctx, j.again, func(ctx context.Context, c *client.Client) (l logPart, err error) {
+		l.b, l.next, l.more, err = c.ProcessLog(ctx, j.id, pid, offset)
+		return l, err
+	})
 }
 
 func (j jobs) ls(ctx context.Context, asJSON bool) error {
-	list, err := j.c.ListProcesses(ctx, j.id)
+	list, err := j.list(ctx)
 	if err != nil {
 		return err
 	}
@@ -181,7 +202,7 @@ func jobCommand(p proto.Process) string {
 
 // find returns the job pid, or with 0 the one that was started last.
 func (j jobs) find(ctx context.Context, pid int) (proto.Process, error) {
-	list, err := j.c.ListProcesses(ctx, j.id)
+	list, err := j.list(ctx)
 	if err != nil {
 		return proto.Process{}, err
 	}
@@ -210,14 +231,14 @@ func (j jobs) logs(ctx context.Context, pid int, follow bool) error {
 	}
 	for offset := int64(0); ; {
 		for more := true; more; {
-			var part []byte
-			part, offset, more, err = j.c.ProcessLog(ctx, j.id, p.PID, offset)
+			part, err := j.log(ctx, p.PID, offset)
 			if err != nil {
 				return logError(err)
 			}
-			if _, err := cliOut.Write(part); err != nil {
+			if _, err := cliOut.Write(part.b); err != nil {
 				return err
 			}
+			offset, more = part.next, part.more
 		}
 		// It had ended before the log was read: that was all of it.
 		if !follow || !p.Running {
@@ -259,7 +280,7 @@ func (j jobs) wait(ctx context.Context, pid int) (int, error) {
 	if pid != 0 {
 		pids = []int{pid}
 	} else {
-		list, err := j.c.ListProcesses(ctx, j.id)
+		list, err := j.list(ctx)
 		if err != nil {
 			return 1, err
 		}

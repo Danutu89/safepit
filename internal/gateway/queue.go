@@ -214,12 +214,12 @@ func (s *Server) queueLoop() {
 	defer t.Stop()
 	for {
 		select {
-		case <-s.baseCtx.Done():
+		case <-s.loopCtx.Done():
 			return
 		case <-s.queueKick:
 		case <-t.C:
 		}
-		s.runQueue(s.baseCtx)
+		s.runQueue(s.loopCtx)
 	}
 }
 
@@ -294,6 +294,9 @@ func (s *Server) runQueueOf(ctx context.Context, owner string) error {
 		q := store.Quota{Owner: s.cfg.MaxSandboxesPerOwner, Key: s.keyMax(ctx, key)}
 		if !q.Fits(own.Limits, owned, live[key]) {
 			continue // for another key there may be a place
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 		switch started, err := s.startQueued(ctx, w); {
 		case started:

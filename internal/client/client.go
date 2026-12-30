@@ -950,6 +950,47 @@ func (c *Client) ListFiles(ctx context.Context, id, path string) ([]proto.FileEn
 	return out, err
 }
 
+// ListTree is ListFiles that may also have, as Entries, what is in the
+// directories below. A server that doesn't know that answers like ListFiles.
+func (c *Client) ListTree(ctx context.Context, id, path string) ([]proto.TreeEntry, error) {
+	var out []proto.TreeEntry
+	err := c.doJSON(ctx, http.MethodGet, sandboxPath(id)+"/files/list", url.Values{"path": {path}, "tree": {"1"}}, nil, &out)
+	return out, err
+}
+
+// ReadArchive asks for small files in one answer: a tar with those of paths, in
+// that order, that ends before the first that can't be read or is larger than
+// proto.ArchiveFileSize. A server that has no archives answers 404.
+func (c *Client) ReadArchive(ctx context.Context, id string, paths []string) (io.ReadCloser, error) {
+	body, err := json.Marshal(proto.ArchiveRequest{Paths: paths})
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.send(ctx, http.MethodPost, sandboxPath(id)+"/files/archive", nil, body, "application/json", "")
+	if err != nil {
+		return nil, err
+	}
+	return resp.Body, nil
+}
+
+// WriteArchive writes the n files of a tar, each like WriteFile does, up to the
+// first error. A server that has no archives answers 404.
+func (c *Client) WriteArchive(ctx context.Context, id string, archive []byte, n int) error {
+	resp, err := c.send(ctx, http.MethodPut, sandboxPath(id)+"/files/archive", nil, archive, "application/x-tar", "")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var got proto.ArchiveWritten
+	if err := c.hideKey(decodeAnswer(resp.Body, &got)); err != nil {
+		return err
+	}
+	if got.Files != n {
+		return fmt.Errorf("the server wrote %d of %d files", got.Files, n)
+	}
+	return nil
+}
+
 // DeleteFile removes a file or directory tree inside a sandbox.
 func (c *Client) DeleteFile(ctx context.Context, id, path string) error {
 	return c.doJSON(ctx, http.MethodDelete, sandboxPath(id)+"/files", url.Values{"path": {path}}, nil, nil)

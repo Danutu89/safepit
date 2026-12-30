@@ -14,9 +14,11 @@ interface Reply {
   json?: unknown;
   text?: string;
   base64?: string;
+  window?: string;
 }
 interface Call {
   call: string;
+  window: string | null;
   body: Uint8Array;
 }
 
@@ -32,12 +34,14 @@ beforeAll(() => {
       const url = new URL(req.url);
       calls.push({
         call: `${req.method} ${url.pathname}${decodeURIComponent(url.search)}`,
+        window: req.headers.get("x-safepit-window"),
         body: new Uint8Array(await req.arrayBuffer()),
       });
       const reply = replies.shift() ?? { status: 500, text: "no reply left" };
       const body =
         reply.base64 !== undefined ? Buffer.from(reply.base64, "base64") : (reply.text ?? JSON.stringify(reply.json));
-      return new Response(body, { status: reply.status });
+      const headers = reply.window === undefined ? {} : { "X-Safepit-Window": reply.window };
+      return new Response(body, { status: reply.status, headers });
     },
   });
 });
@@ -71,9 +75,10 @@ for (const item of shared.cases) {
     const kit = await tools(...(item.answers as Reply[]));
     const got = await kit.run(item.tool, item.input);
     expect(got).toEqual({ text: item.text, isError: item.is_error });
-    const want = item.requests as { call: string; json?: unknown; text?: string; base64?: string }[];
+    const want = item.requests as { call: string; window?: string; json?: unknown; text?: string; base64?: string }[];
     expect(calls.map((c) => c.call)).toEqual(want.map((w) => w.call));
-    for (const [i, { json, text, base64 }] of want.entries()) {
+    for (const [i, { window, json, text, base64 }] of want.entries()) {
+      if (window !== undefined) expect(calls[i]?.window).toBe(window);
       const body = Buffer.from(calls[i]?.body ?? []);
       if (json !== undefined) expect(JSON.parse(body.toString())).toEqual(json as never);
       if (text !== undefined) expect(body.toString()).toBe(text);

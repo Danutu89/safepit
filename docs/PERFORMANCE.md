@@ -577,4 +577,5 @@ Because wall-clock time is noisy on shared machines, `go test ./...` enforces de
 | `internal/node/budget_test.go` | blobs, bytes per byte of data, store listings, connections to the guest |
 | `internal/runtime/tarlist_test.go` | bytes and requests of a bucket that listing a gVisor snapshot takes |
 | `internal/e2e/budget_test.go` | allocations per request, client to guest and back (not under `-race`) |
+| `internal/gateway/mcp_window_test.go` | bytes and requests that `read_file`, `exec` and `job` take of the guest |
 

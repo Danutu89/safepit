@@ -159,7 +159,7 @@ Good to know:
 | `--relay-listen` | off (Unix socket in `--data-dir`) | With `--ha` and Postgres: `host:port` on which replicas on other hosts reach this one, over TLS ([below](#gateway-ha-on-several-hosts-postgres)) |
 | `--relay-advertise` | the `--relay-listen` address | `host:port` that the other replicas dial |
 | `--reuse-port` | off | Allow multiple gateway processes to share `--listen` (`SO_REUSEPORT`) |
-| `--shutdown-timeout` | `30s` | How long to drain in-flight requests on shutdown (`0` = do not wait) |
+| `--shutdown-timeout` | `30s` (`10s` in `safepit-server.service`) | How long to drain in-flight requests on shutdown (`0` = do not wait). It ends sooner when they do, and a second `SIGTERM` or Ctrl-C ends it at once. [What a stop waits for](INSTALL.md#what-a-stop-waits-for) |
 | `--tls` | `auto` | `auto`, `acme`, `files`, or `off` ([TLS.md](TLS.md)) |
 | `--tls-cert`, `--tls-key` | empty | Hot-reloaded API certificate and key PEM files |
 | `--tls-preview-cert`, `--tls-preview-key` | empty | Hot-reloaded wildcard certificate and key for preview hosts |

@@ -211,7 +211,9 @@ func (s *Server) placeForks(ctx context.Context, sb store.Sandbox, children []st
 		return false, err
 	}
 	for i := range children[room:] {
-		dest, err := PickFork(nodes, active, func(id string) bool { return s.nodeConnected(ctx, id) }, sb.Runtime, src.CPUTemplate, src.ID, time.Now())
+		dest, err := s.choose(ctx, func(connected func(string) bool) (store.Node, error) {
+			return PickFork(nodes, active, connected, sb.Runtime, src.CPUTemplate, src.ID, time.Now())
+		})
 		if errors.Is(err, ErrNoCapacity) {
 			return refuse(fmt.Sprintf(", and the other nodes that can run them for %d more", i))
 		}

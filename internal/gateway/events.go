@@ -213,7 +213,7 @@ func (s *Server) adminEvents(r *http.Request) (store.EventPage, error) {
 		select {
 		case <-end.C:
 			return page, nil
-		case <-s.baseCtx.Done():
+		case <-s.loopCtx.Done():
 			return page, nil
 		case <-ctx.Done():
 			return page, ctx.Err()

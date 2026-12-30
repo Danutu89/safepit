@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -64,5 +65,34 @@ func TestExecHistoryOfASleepingSandbox(t *testing.T) {
 	}
 	if code := c.do("GET", path+"/history", nil, nil); code != http.StatusNotFound {
 		t.Errorf("after a delete: %d", code)
+	}
+}
+
+// The tools of an agent get only the ends of a long output from the guest. The
+// history has the end of it as if it had been all.
+func TestExecHistoryOfALongOutput(t *testing.T) {
+	_, c := start(t, app.Config{})
+	var sb proto.Sandbox
+	if code := c.do("POST", "/v1/sandboxes", proto.CreateSandboxRequest{}, &sb); code != http.StatusCreated {
+		t.Fatalf("create: %d", code)
+	}
+	path := "/v1/sandboxes/" + sb.ID + "/history"
+	for _, size := range []int{100, 30_000, 32 << 10, 36 << 10, 40_000, 1_000_000, 9_000_000} {
+		command := fmt.Sprintf(`yes 'é and more' | head -c %d; yes "$(printf 'a\377b')" | head -c %d >&2`, size, size/3)
+		if _, err := c.sandbox(sb.ID).Exec(t.Context(), proto.ExecRequest{Shell: command, WaitMs: 30_000}); err != nil {
+			t.Fatal(err)
+		}
+		c.mcp(sb.ID, "tools/call", map[string]any{"name": "exec", "arguments": map[string]any{"command": command}})
+		var list []proto.ExecRecord
+		if code := c.do("GET", path, nil, &list); code != http.StatusOK || len(list) < 2 {
+			t.Fatalf("%d %+v", code, list)
+		}
+		var mcp, rest proto.ExecOutput
+		c.do("GET", path+"/"+list[0].ID+"/output", nil, &mcp)
+		c.do("GET", path+"/"+list[1].ID+"/output", nil, &rest)
+		if rest.Stdout == "" || mcp.Stdout != rest.Stdout || mcp.Stderr != rest.Stderr || mcp.Truncated != rest.Truncated {
+			t.Errorf("%d bytes: the history has %d and %d bytes, truncated %v; want %d and %d, %v", size,
+				len(mcp.Stdout), len(mcp.Stderr), mcp.Truncated, len(rest.Stdout), len(rest.Stderr), rest.Truncated)
+		}
 	}
 }
