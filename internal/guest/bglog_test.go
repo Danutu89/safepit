@@ -217,6 +217,42 @@ func TestALogStillWrittenToStays(t *testing.T) {
 	x.until("the log goes after the daemon", func() bool { x.s.checkLogs(); return !x.exists(daemon) })
 }
 
+// Which logs still have a writer is asked once for all, and those stay: the next
+// ones go in their place.
+func TestManyLogsAreRemovedWithOneLook(t *testing.T) {
+	x := newLogFixture(t, logLimits{size: 1 << 20, keep: 1 << 19, finished: 5, grace: time.Minute})
+	const n, busy = 20, 2
+	var logs []*bgLog
+	for i := range n {
+		path := x.path(i)
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := &bgProc{cmdGroup: cmdGroup{gone: true}, endedAt: time.Now().Add(time.Duration(i-n)*time.Second - time.Minute)}
+		logs = append(logs, &bgLog{p: p, f: f, path: path})
+	}
+	x.s.logs = logs
+	looks := 0
+	x.s.openElsewhere = func(files []*os.File) map[*os.File]bool {
+		looks++
+		return map[*os.File]bool{logs[0].f: true, logs[1].f: true}
+	}
+	x.s.checkLogs()
+	if looks != 1 {
+		t.Errorf("%d looks at every open file for %d logs, want 1", looks, n)
+	}
+	for i := range n {
+		if want := i < busy || i >= n-5+busy; x.exists(i) != want {
+			t.Errorf("log %d of %d exists: %v", i, n, !want)
+		}
+	}
+	x.s.checkLogs()
+	if looks != 1 {
+		t.Error("a look at every open file with no log too many")
+	}
+}
+
 // Whoever can write to the state directory must not get the agent, which may
 // be root, to cut or delete another file.
 func TestLogLimitsFollowNoPath(t *testing.T) {

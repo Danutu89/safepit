@@ -30,6 +30,10 @@ const HeaderPreviewPort = "X-Safepit-Port"
 // ("//", "..", %2F).
 const HeaderPreviewPath = "X-Safepit-Preview-Path"
 
+// HeaderPreviewBrowser names the connection of a browser that asks for a preview
+// over HTTP/2: the node lets a few of its requests at a time wait for the app.
+const HeaderPreviewBrowser = "X-Safepit-Preview-Browser"
+
 // HeaderNodeToken authenticates gateway -> node calls.
 const HeaderNodeToken = "X-Safepit-Node-Token"
 

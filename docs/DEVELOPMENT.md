@@ -53,6 +53,7 @@ internal/
   ptywire/           PTY stream framing
   runtime/           Runtime interface: local, firecracker, gvisor
   snapshot/          SnapshotStore interface: local disk and S3 (SigV4, multipart, LRU cache)
+  tcpalive/          Tells early that the other end of a parked tunnel stopped answering
   templates/         Installs a template's files while the server runs (sp template pull)
   store/             Store interface: memory/file, SQLite, Postgres (migrations, state.json import)
   transport/         Unix, TCP, and vsock listeners; Firecracker vsock dialer

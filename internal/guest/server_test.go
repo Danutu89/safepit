@@ -292,3 +292,42 @@ func TestPreviewOfABadStatus(t *testing.T) {
 		t.Fatalf("status %d, want 502", w.Code)
 	}
 }
+
+// What a preview says when the app is there but doesn't answer, as when more
+// connections come at once than it accepts.
+func TestPreviewTellsNoAppFromNoAnswer(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.(*net.TCPConn).SetLinger(0) // a reset, as from a full queue
+			c.Close()
+		}
+	}()
+	s, _ := newTestGuest(t)
+	ask := func() string {
+		r := httptest.NewRequest("GET", "http://guest/", nil)
+		_, port, _ := net.SplitHostPort(ln.Addr().String())
+		r.Header.Set(proto.HeaderPreviewPort, port)
+		w := httptest.NewRecorder()
+		s.PreviewHandler().ServeHTTP(w, r)
+		if w.Code != http.StatusBadGateway {
+			t.Errorf("status %d, want 502", w.Code)
+		}
+		return w.Body.String()
+	}
+	if got := ask(); !strings.Contains(got, "gave no answer") || strings.Contains(got, "nothing listening") {
+		t.Errorf("an app that hangs up: %s", got)
+	}
+	ln.Close()
+	if got := ask(); !strings.Contains(got, "nothing listening on port") {
+		t.Errorf("no app: %s", got)
+	}
+}

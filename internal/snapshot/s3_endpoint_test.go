@@ -402,3 +402,29 @@ func listKeys(t *testing.T, s *S3, prefix string) []string {
 	}
 	return out
 }
+
+// A real server takes the DeleteObjects as it is signed and written here, and
+// names each key as it got it.
+func TestEndpointDeleteObjects(t *testing.T) {
+	s := endpointStore(t, 0)()
+	keys := []string{`sandboxes/a/<b>&"c'`, "sandboxes/a/ü ß", "sandboxes/a/x+y%20z", "sandboxes/a/never there"}
+	for i := range 20 {
+		keys = append(keys, "sandboxes/a/packs/"+strconv.Itoa(i))
+	}
+	for _, k := range append([]string{"sandboxes/b/manifest.json"}, keys...) {
+		if k == "sandboxes/a/never there" {
+			continue
+		}
+		if err := putBytes(s, k, []byte("x")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gone, err := s.deleteObjects(t.Context(), keys)
+	if err != nil || len(gone) != len(keys) {
+		t.Errorf("%d of %d keys are said to be gone: %v", len(gone), len(keys), err)
+	}
+	left, err := s.List(t.Context(), "sandboxes/")
+	if err != nil || len(left) != 1 || left[0].Key != "sandboxes/b/manifest.json" {
+		t.Errorf("left: %+v, %v", left, err)
+	}
+}

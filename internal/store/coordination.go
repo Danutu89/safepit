@@ -78,6 +78,8 @@ type Replica struct {
 	InternalAddr string    `json:"internal_addr"` // relay Unix socket path
 	StartedAt    time.Time `json:"started_at"`
 	HeartbeatAt  time.Time `json:"heartbeat_at"`
+
+	Busy bool `json:"-"` // only of ListNodeRoutes: all tunnels of the node are in use there
 }
 
 // ReplicaStore keeps the gateway replicas sharing the store (optional; the
@@ -125,18 +127,23 @@ type RateLimitStore interface {
 	// long) containing now and reports whether count <= limit, plus
 	// Retry-After, the seconds left in the window, when refused.
 	AllowRate(ctx context.Context, key string, now time.Time, windowSec int64, limit int) (allowed bool, retryAfter int, err error)
+	// PruneRates deletes the windows that are over. It reads all of them, so it
+	// is not for every request.
+	PruneRates(ctx context.Context, now time.Time, windowSec int64) error
 }
 
 // NodeRouteStore records which gateway replica holds tunnel connections for
 // a node, so other replicas can relay requests to it.
 type NodeRouteStore interface {
 	// ReplaceNodeRoutes sets the replica's complete route map (node id ->
-	// parked tunnel connections) and drops rows that are no longer present.
+	// parked tunnel connections, 0 = all are in use) and drops rows that are no
+	// longer present.
 	ReplaceNodeRoutes(ctx context.Context, replicaID string, routes map[string]int, now time.Time) error
 	// DeleteNodeRoutes removes every route of replicaID.
 	DeleteNodeRoutes(ctx context.Context, replicaID string) error
 	// ListNodeRoutes returns live replicas (other than excludeReplicaID) that
-	// hold fresh routes with conns > 0 for nodeID, ordered by replica id.
+	// hold fresh routes for nodeID, those with parked tunnels first, then by
+	// replica id. Versions before Busy skip the others.
 	ListNodeRoutes(ctx context.Context, nodeID, excludeReplicaID string, liveAfter, routeAfter time.Time) ([]Replica, error)
 }
 

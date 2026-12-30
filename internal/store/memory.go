@@ -349,6 +349,16 @@ func (m *Memory) GetSandbox(ctx context.Context, id string) (Sandbox, error) {
 	return m.withOwner(s), nil
 }
 
+func (m *Memory) GetSandboxes(ctx context.Context, ids []string) ([]Sandbox, error) {
+	out := []Sandbox{}
+	for _, id := range ids {
+		if sb, err := m.GetSandbox(ctx, id); err == nil {
+			out = append(out, sb)
+		}
+	}
+	return out, nil
+}
+
 func (m *Memory) UpdateSandbox(ctx context.Context, s Sandbox, evs ...Event) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

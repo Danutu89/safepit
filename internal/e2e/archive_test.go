@@ -122,7 +122,18 @@ func TestSuspendedOwnerReadsNoArchive(t *testing.T) {
 	if _, err := h.a.Store.(store.OwnerStore).SuspendOwner(h.ctx, "o1", "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := io.Copy(io.Discard, r); err == nil {
+	// The gateway looks for suspended owners every second or two, and a fast
+	// machine sends all of it before that: read it slowly.
+	n, buf := 0, make([]byte, 32<<10)
+	for end := time.Now().Add(20 * time.Second); err == nil; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("it still comes, after %d bytes", n)
+		}
+		var got int
+		got, err = r.Read(buf)
+		n += got
+	}
+	if err == io.EOF {
 		t.Errorf("all %d bytes came", n)
 	}
 }

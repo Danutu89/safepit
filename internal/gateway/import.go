@@ -3,6 +3,8 @@ package gateway
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -50,7 +52,9 @@ func (s *Server) importSnapshot(ctx context.Context, c caller, req proto.ImportS
 	if err != nil {
 		return store.Snapshot{}, err
 	}
-	n, err := Pick(nodes, active, func(id string) bool { return s.nodeConnected(ctx, id) }, "", time.Now())
+	n, err := s.choose(ctx, func(connected func(string) bool) (store.Node, error) {
+		return Pick(nodes, active, connected, "", time.Now())
+	})
 	if err != nil {
 		return store.Snapshot{}, err
 	}
@@ -69,14 +73,23 @@ func (s *Server) importSnapshot(ctx context.Context, c caller, req proto.ImportS
 	if cur, err := s.cfg.Store.GetSnapshot(ctx, c.owner, sn.ID); err == nil {
 		sn = cur
 	}
-	go s.runImport(nc, sn, proto.NodeImportRequest{Image: ref.String(), Template: template, DiskMiB: req.DiskMiB})
+	go s.runImport(nc, sn, proto.NodeImportRequest{Image: ref.String(), Template: template, DiskMiB: req.DiskMiB, Owner: ownerMark(c.owner)})
 	return sn, nil
 }
+
+// ownerMark tells an owner from the others without its name.
+func ownerMark(owner string) string {
+	h := sha256.Sum256([]byte("import " + owner))
+	return hex.EncodeToString(h[:16])
+}
+
+// importTimeout is createTimeout after the wait for a turn on the node.
+func importTimeout() time.Duration { return createTimeout + proto.ImportWait }
 
 // runImport waits for the node to make sn. A gateway that stops meanwhile leaves
 // the record to the reaper of the next one.
 func (s *Server) runImport(nc *nodeConn, sn store.Snapshot, req proto.NodeImportRequest) {
-	ctx, cancel := context.WithTimeout(s.baseCtx, createTimeout)
+	ctx, cancel := context.WithTimeout(s.baseCtx, importTimeout())
 	defer cancel()
 	var got proto.NodeSnapshot
 	err := nc.do(ctx, http.MethodPost, "/internal/v1/snapshots/"+sn.ID+"/import", req, &got)

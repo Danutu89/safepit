@@ -9,17 +9,20 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// openElsewhere reports whether another process has the file open, as a daemon
-// that left the process group of its command may.
-func openElsewhere(f *os.File) bool {
-	fi, err := f.Stat()
-	if err != nil {
-		return false
+// openElsewhere returns those of the files that another process has open, as a
+// daemon that left the process group of its command may. It looks at every open
+// file of every process, once for all of them.
+func openElsewhere(files []*os.File) map[*os.File]bool {
+	type inode struct{ dev, ino uint64 }
+	want := map[inode]*os.File{}
+	for _, f := range files {
+		if fi, err := f.Stat(); err == nil {
+			if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+				want[inode{uint64(st.Dev), st.Ino}] = f
+			}
+		}
 	}
-	want, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok {
-		return false
-	}
+	open := map[*os.File]bool{}
 	self := os.Getpid()
 	for _, p := range listProcs() {
 		if p.pid == self {
@@ -32,10 +35,12 @@ func openElsewhere(f *os.File) bool {
 		}
 		for _, fd := range fds {
 			var st unix.Stat_t
-			if unix.Stat(filepath.Join(dir, fd.Name()), &st) == nil && st.Ino == want.Ino && uint64(st.Dev) == uint64(want.Dev) {
-				return true
+			if unix.Stat(filepath.Join(dir, fd.Name()), &st) == nil {
+				if f := want[inode{uint64(st.Dev), st.Ino}]; f != nil {
+					open[f] = true
+				}
 			}
 		}
 	}
-	return false
+	return open
 }

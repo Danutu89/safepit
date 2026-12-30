@@ -447,11 +447,16 @@ func TestForkMany(t *testing.T) {
 			defer mu.Unlock()
 			starting--
 		}()
-		// The source is free again, and the copies start beside each other.
-		if e := n.sbx["sb1"]; !e.op.TryLock() {
+		// The source is free again, and the copies start beside each other. One at
+		// a time looks, or they would find the source held by another that looks.
+		mu.Lock()
+		free := n.sbx["sb1"].op.TryLock()
+		if free {
+			n.sbx["sb1"].op.Unlock()
+		}
+		mu.Unlock()
+		if !free {
 			return errors.New("the source is held")
-		} else {
-			e.op.Unlock()
 		}
 		select {
 		case <-two:

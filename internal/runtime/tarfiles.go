@@ -31,6 +31,7 @@ const maxTarPasses = 45
 // have a million files.
 type layer struct {
 	open  func() (io.ReadCloser, error)
+	names []byte // when not nil, its list (tarlist.go), read instead of it
 	below string
 	known map[string]*tar.Header // of the names that were looked for; nil = not there
 	reads int
@@ -61,6 +62,9 @@ func cleanTarName(name string) string { return strings.TrimPrefix(path.Clean("/"
 func (l *layer) read(ctx context.Context, each func(name string, h *tar.Header) error) error {
 	if l.reads++; l.reads > maxTarPasses {
 		return errors.New("too many symlinks")
+	}
+	if l.names != nil {
+		return readTarList(ctx, l.names, func(h *tar.Header) error { return each(cleanTarName(h.Name), h) })
 	}
 	rc, err := l.open()
 	if err != nil {

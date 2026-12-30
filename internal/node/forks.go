@@ -88,7 +88,7 @@ func (n *Node) ForkMany(ctx context.Context, id string, forks []proto.NodeForkRe
 			store = n.forks
 			m, err = n.save(ctx, src, store, prefix, runtime.SaveOptions{ForFork: true}, release)
 		} else {
-			m, err = n.snapshotFor(ctx, src, prefix)
+			m, err = n.snapshotFor(ctx, src, store, prefix)
 			release()
 		}
 		if err != nil {

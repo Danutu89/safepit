@@ -419,6 +419,7 @@ func (s *Server) execBackground(w http.ResponseWriter, req proto.ExecRequest, li
 		p.oomKilled = !p.stopped && !p.timedOut && oomKilled(nil, err)
 		p.groupGone()
 		p.mu.Unlock()
+		s.wakeLogs()
 		s.leaderExited()
 		s.touch()
 	}()

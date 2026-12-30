@@ -55,7 +55,8 @@ type Keeper interface {
 	Keep(id string) (*Kept, error)
 	// Adopt takes back a sandbox that a previous process kept, as spec, and
 	// reports whether its VM is paused. When it fails the sandbox is a
-	// leftover that SweepLeftovers removes.
+	// leftover that SweepLeftovers removes. Several may be adopted at once, each
+	// call for another sandbox, and all calls end before SweepLeftovers.
 	Adopt(ctx context.Context, spec Spec, k *Kept) (paused bool, err error)
 	// Release forgets a sandbox without stopping it, for the next process.
 	Release(id string)
@@ -200,10 +201,21 @@ func (f *Firecracker) Adopt(ctx context.Context, spec Spec, k *Kept) (paused boo
 	if _, taken := f.slots[spec.ID]; taken && name != spec.ID {
 		ok = false
 	}
+	if ok {
+		// From here on it is this call's, so no VM ever backs two sandboxes.
+		delete(f.leftovers, name)
+	}
 	f.mu.Unlock()
 	if !ok {
 		return false, errors.New("runtime/firecracker: no VMM of a previous process is left for it")
 	}
+	defer func() {
+		if err != nil {
+			f.mu.Lock()
+			f.leftovers[name] = left
+			f.mu.Unlock()
+		}
+	}()
 
 	// The handle first: once it is there the PID can't go to another process.
 	proc, err := ps.attach(k.PID)
@@ -276,7 +288,6 @@ func (f *Firecracker) Adopt(ctx context.Context, spec Spec, k *Kept) (paused boo
 		return fail(fmt.Errorf("memory limit: %w", err))
 	}
 	f.mu.Lock()
-	delete(f.leftovers, name)
 	if name != spec.ID {
 		f.slots[spec.ID] = f.slots[name]
 		delete(f.slots, name)

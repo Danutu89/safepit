@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -648,7 +650,7 @@ func scanOwner(sc interface{ Scan(...any) error }) (Owner, error) {
 }
 
 func (s *SQL) GetOwner(ctx context.Context, id string) (Owner, error) {
-	return s.getOwner(ctx, s.db, id)
+	return s.getOwner(ctx, s.rdb, id)
 }
 
 func (s *SQL) getOwner(ctx context.Context, q interface {
@@ -661,12 +663,39 @@ func (s *SQL) getOwner(ctx context.Context, q interface {
 	return o, err
 }
 
-func (s *SQL) ListOwners(ctx context.Context, p OwnerPage) ([]Owner, error) {
+// nextOwners is allOwners without those that are not on the page p. It reads the
+// indexes from there on, and only as far as the page goes. (Those of Postgres
+// are in the order of its locale, and the page is not.)
+func nextOwners(p OwnerPage) (q string, args []any) {
+	parts := []string{
+		"SELECT id FROM owners WHERE id > ? ORDER BY id LIMIT ?",
+		"SELECT DISTINCT owner_id FROM api_keys WHERE owner_id > ? ORDER BY owner_id LIMIT ?",
+		"SELECT DISTINCT owner_id FROM sandboxes WHERE deleted_at IS NULL AND owner_id > ? ORDER BY owner_id LIMIT ?",
+	}
+	if p.Suspended != nil && *p.Suspended {
+		parts = []string{"SELECT id FROM owners WHERE suspended_at IS NOT NULL AND id > ? ORDER BY id LIMIT ?"}
+	} else if p.Suspended != nil {
+		for i, id := range []string{"id", "owner_id", "owner_id"} {
+			parts[i] = strings.Replace(parts[i], " WHERE ", " WHERE "+id+" NOT IN (SELECT id FROM owners WHERE suspended_at IS NOT NULL) AND ", 1)
+		}
+	}
+	for i, part := range parts {
+		parts[i] = "SELECT * FROM (" + part + ")"
+		args = append(args, p.After, p.Limit)
+	}
+	return strings.Join(parts, " UNION "), args
+}
+
+func (s *SQL) ownersQuery(p OwnerPage) (string, []any) {
 	id := "ids.id"
 	if s.pg {
 		id += ` COLLATE "C"` // the order of Go, and of SQLite
 	}
-	q, args := fmt.Sprintf(ownerQuery, allOwners)+" WHERE "+id+" > ?", []any{p.After}
+	ids, args := allOwners, []any(nil)
+	if !s.pg {
+		ids, args = nextOwners(p)
+	}
+	q, args := fmt.Sprintf(ownerQuery, ids)+" WHERE "+id+" > ?", append(args, p.After)
 	if p.Suspended != nil {
 		q += " AND o.suspended_at IS "
 		if *p.Suspended {
@@ -674,7 +703,12 @@ func (s *SQL) ListOwners(ctx context.Context, p OwnerPage) ([]Owner, error) {
 		}
 		q += "NULL"
 	}
-	rows, err := s.query(ctx, q+" ORDER BY "+id+" LIMIT ?", append(args, p.Limit)...)
+	return q + " ORDER BY " + id + " LIMIT ?", append(args, p.Limit)
+}
+
+func (s *SQL) ListOwners(ctx context.Context, p OwnerPage) ([]Owner, error) {
+	q, args := s.ownersQuery(p)
+	rows, err := s.query(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -700,7 +734,7 @@ func ownerLock(id string) string { return "quota/" + id }
 // changeOwner writes what change makes of the owner id.
 func (s *SQL) changeOwner(ctx context.Context, id string, at time.Time, change func(*sql.Tx, *Owner) error) (Owner, error) {
 	var o Owner
-	err := s.withTx(ctx, func(tx *sql.Tx) (err error) {
+	err := s.ownerTx(ctx, id, func(tx *sql.Tx) (err error) {
 		if err := s.txLock(ctx, tx, ownerLock(id)); err != nil {
 			return err
 		}
@@ -771,7 +805,7 @@ func (s *SQL) ResumeOwner(ctx context.Context, id string, at time.Time) (Owner, 
 		if s.pg {
 			later, arg = "expires_at + ? * INTERVAL '1 microsecond'", took.Microseconds()
 		}
-		_, err := tx.ExecContext(ctx, s.rebind("UPDATE sandboxes SET expires_at = "+later+" WHERE owner_id = ? AND deleted_at IS NULL AND expires_at IS NOT NULL AND state <> 'error'"), arg, id)
+		_, err := tx.ExecContext(ctx, s.rebind("UPDATE sandboxes SET expires_at = "+later+" WHERE "+s.byID("owner_id = ? AND deleted_at IS NULL AND expires_at IS NOT NULL AND state <> 'error'")), arg, id)
 		if err != nil {
 			return err
 		}
@@ -786,8 +820,10 @@ func (s *SQL) ResumeOwner(ctx context.Context, id string, at time.Time) (Owner, 
 
 const ownerStorage = "COALESCE((SELECT SUM(size_bytes) FROM snapshots WHERE owner_id = ?), 0), COALESCE((SELECT SUM(stored_bytes) FROM sandboxes WHERE owner_id = ? AND deleted_at IS NULL), 0)"
 
+const useQuery = "SELECT (SELECT COUNT(*) FROM sandboxes WHERE owner_id = ? AND deleted_at IS NULL AND state <> 'lost'), (SELECT COUNT(*) FROM sandbox_queue WHERE owner_id = ? AND placed = ?), " + ownerStorage
+
 func (s *SQL) UseOfOwner(ctx context.Context, id string) (u OwnerUse, err error) {
-	err = s.queryRow(ctx, "SELECT (SELECT COUNT(*) FROM sandboxes WHERE owner_id = ? AND deleted_at IS NULL AND state <> 'lost'), (SELECT COUNT(*) FROM sandbox_queue WHERE owner_id = ? AND placed = ?), "+ownerStorage, id, id, s.boolArg(false), id, id).
+	err = s.queryRow(ctx, useQuery, id, id, s.boolArg(false), id, id).
 		Scan(&u.Sandboxes, &u.Queued, &u.SnapshotBytes, &u.AsleepBytes)
 	return u, err
 }
@@ -897,8 +933,52 @@ func (s *SQL) SetStoredBytes(ctx context.Context, nodeID string, bytes map[strin
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	for id, now := range changed {
-		if _, err := s.exec(ctx, "UPDATE sandboxes SET stored_bytes = ? WHERE id = ? AND node_id = ?", now, id, nodeID); err != nil {
+	for ids := range slices.Chunk(slices.Sorted(maps.Keys(changed)), usageStep) {
+		if err := s.storeBytes(ctx, nodeID, ids, changed); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// storeBytes writes what the sandboxes ids of a node take, with one statement
+// for all of them.
+func (s *SQL) storeBytes(ctx context.Context, nodeID string, ids []string, bytes map[string]int64) error {
+	var args []any
+	for _, id := range ids {
+		args = append(args, id, bytes[id])
+	}
+	args = append(args, nodeID)
+	with := "WITH v (id, bytes) AS (VALUES (CAST(? AS TEXT), CAST(? AS BIGINT))" + strings.Repeat(", (?, ?)", len(ids)-1) + ") UPDATE sandboxes SET stored_bytes = v.bytes FROM "
+	if !s.pg {
+		_, err := s.exec(ctx, with+"v WHERE sandboxes.id = v.id AND node_id = ?", args...)
+		return err
+	}
+	// While it holds many rows it must not wait for one: whoever has that one may
+	// wait for one of these. What somebody else holds is left out, and written
+	// alone after that.
+	rows, err := s.db.QueryContext(ctx, s.rebind(with+`(SELECT b.id, v.bytes FROM sandboxes b JOIN v ON b.id = v.id WHERE b.node_id = ? FOR UPDATE OF b SKIP LOCKED) v
+		WHERE sandboxes.id = v.id RETURNING sandboxes.id`), args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	wrote := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		wrote[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if wrote[id] {
+			continue
+		}
+		if _, err := s.exec(ctx, "UPDATE sandboxes SET stored_bytes = ? WHERE id = ? AND node_id = ?", bytes[id], id, nodeID); err != nil {
 			return err
 		}
 	}

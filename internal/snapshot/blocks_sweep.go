@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -57,14 +58,12 @@ func (s *S3) Sweep(ctx context.Context, prefix string) error {
 			}
 		}
 	}
-	var firstErr error
-	for _, k := range blocks {
-		if named[k] {
-			continue
-		}
-		if err := s.Delete(ctx, k); err != nil && firstErr == nil {
-			firstErr = err
+	unnamed := slices.DeleteFunc(blocks, func(k string) bool { return named[k] })
+	failed := s.DeleteAll(ctx, unnamed)
+	for _, k := range unnamed {
+		if err := failed[k]; err != nil {
+			return err
 		}
 	}
-	return firstErr
+	return nil
 }

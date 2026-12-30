@@ -374,6 +374,9 @@ func (n *Node) SnapshotFiles(ctx context.Context, snap, dir string) ([]proto.Fil
 
 // cleanupPrefix is cleanupSnapshotPrefix for a store that may be another one.
 func (n *Node) cleanupPrefix(store snapshot.SnapshotStore, prefix string) {
+	if store == nil {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := n.deletePrefix(ctx, store, prefix); err != nil {

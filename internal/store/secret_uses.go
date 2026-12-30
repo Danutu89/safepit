@@ -290,7 +290,7 @@ func (s *SQL) SetSandboxEgress(ctx context.Context, id, policy string, uses ...S
 
 // secretWritten marks who uses a secret, in the transaction that wrote it.
 func (s *SQL) secretWritten(ctx context.Context, tx *sql.Tx, ownerID, name string) error {
-	_, err := tx.ExecContext(ctx, s.rebind("UPDATE sandboxes SET secret_state = 2 WHERE owner_id = ? AND deleted_at IS NULL AND EXISTS (SELECT 1 FROM secret_uses u WHERE u.sandbox_id = sandboxes.id AND u.name = ?)"), ownerID, name)
+	_, err := tx.ExecContext(ctx, s.rebind("UPDATE sandboxes SET secret_state = 2 WHERE "+s.byID("owner_id = ? AND deleted_at IS NULL AND EXISTS (SELECT 1 FROM secret_uses u WHERE u.sandbox_id = sandboxes.id AND u.name = ?)")), ownerID, name)
 	return err
 }
 
@@ -331,8 +331,8 @@ func (s *SQL) ReconcileSecretUses(ctx context.Context) error {
 	if _, err := s.exec(ctx, "DELETE FROM secret_uses WHERE NOT EXISTS (SELECT 1 FROM sandboxes b WHERE b.id = secret_uses.sandbox_id AND b.deleted_at IS NULL)"); err != nil {
 		return err
 	}
-	_, err := s.exec(ctx, `UPDATE sandboxes SET secret_state = 2 WHERE secret_state = 1 AND deleted_at IS NULL AND EXISTS (
+	_, err := s.exec(ctx, "UPDATE sandboxes SET secret_state = 2 WHERE "+s.byID(`secret_state = 1 AND deleted_at IS NULL AND EXISTS (
 		SELECT 1 FROM secret_uses u LEFT JOIN secrets c ON c.owner_id = sandboxes.owner_id AND c.name = u.name
-		WHERE u.sandbox_id = sandboxes.id AND (u.version <> COALESCE(c.version, 0) OR c.version IS NOT NULL AND (u.written_at IS NULL OR u.written_at <> c.updated_at)))`)
+		WHERE u.sandbox_id = sandboxes.id AND (u.version <> COALESCE(c.version, 0) OR c.version IS NOT NULL AND (u.written_at IS NULL OR u.written_at <> c.updated_at)))`))
 	return err
 }

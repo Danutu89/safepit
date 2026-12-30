@@ -172,6 +172,7 @@ func testNodeEvents(t *testing.T, st store.Store) {
 	add("n1", "e1 e2", e1, e2, event("x1", "none", "paused"), event("x2", "s3", "paused"))
 	add("n1", "e1 e2 e3", e1, e2, event("e3", "s2", "paused")) // the answer got lost
 	add("n1", "e1 e2 e3", e1)
+	add("n1", "e1 e2 e3") // nothing
 	if sb, _ := st.GetSandbox(ctx, "s1"); sb.ToldState != "running" {
 		t.Fatalf("an event that came again counts again: told %q", sb.ToldState)
 	}
@@ -197,6 +198,31 @@ func testNodeEvents(t *testing.T, st store.Store) {
 		t.Fatal(ok, err)
 	}
 	add("n1", "e1 e2 e3 m1 e4 e5", event("x6", "s1", "running"), event("x7", "s2", "running")) // nothing comes after the end
+
+	// Many at once, some of them twice: each sandbox has the state of its last one.
+	var many []store.Event
+	want := "e1 e2 e3 m1 e4 e5"
+	for i := range 120 {
+		id := fmt.Sprintf("many%03d", i)
+		must(t, st.CreateSandbox(ctx, ownedSandbox(id, "o1")))
+		many = append(many, event("a"+id, id, "paused"), event("a"+id, id, "hibernated"), event("b"+id, id, "running"))
+		want += " a" + id + " b" + id
+	}
+	must(t, st.AddNodeEvents(ctx, "n1", many))
+	must(t, st.AddNodeEvents(ctx, "n1", many))
+	p, err := st.ListEvents(ctx, store.EventQuery{After: -1, Limit: 1000})
+	must(t, err)
+	if got := pageIDs(p); got != want {
+		t.Fatalf("events %q, want %q", got, want)
+	}
+	for i, ev := range p.Events[6:] {
+		if ev.Cursor != p.Events[5].Cursor+int64(i)+1 {
+			t.Fatalf("%s has the cursor %d", ev.ID, ev.Cursor)
+		}
+		if sb, err := st.GetSandbox(ctx, ev.SandboxID); err != nil || sb.ToldState != "running" || sb.ToldAt != p.Events[6+i|1].Cursor {
+			t.Fatalf("%s: told %q at %d, %v", sb.ID, sb.ToldState, sb.ToldAt, err)
+		}
+	}
 }
 
 func testEventsPruned(t *testing.T, st store.Store) {

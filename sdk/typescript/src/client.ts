@@ -78,6 +78,7 @@ import type {
 } from "./types.js";
 import { VERSION } from "./version.js";
 
+const WINDOW = "X-Safepit-Window";
 const DEFAULT_URL = "http://localhost:8080";
 const DEFAULT_TIMEOUT_MS = 60_000;
 // The server ends a command after 10 minutes when the request names no timeout.
@@ -710,6 +711,8 @@ interface RequestSpec {
   signal?: AbortSignal | undefined;
   timeoutMs?: number | undefined;
   maxBytes?: number | undefined;
+  /** Gets the headers of the answer. */
+  seen?: ((headers: Headers) => void) | undefined;
 }
 
 interface StreamResponse {
@@ -1099,6 +1102,7 @@ export class Transport {
         if (!whole) {
           throw new SafepitError(`the answer is larger than ${MAX_JSON_BODY >> 20} MiB`);
         }
+        spec.seen?.(response.headers);
         return bytes;
       } catch (err) {
         abort.dispose();
@@ -1408,6 +1412,35 @@ export class Files {
       { kind: "none" },
       { query: { path }, signal: options.signal, headers: { Accept: "application/octet-stream" } },
     );
+  }
+
+  /**
+   * What the server knows as a window: see tools.ts.
+   * @internal
+   */
+  async lines(
+    path: string,
+    window: { from: number; count: number; limit: number },
+    options: RequestOptions,
+  ): Promise<{ data: Uint8Array; about: string | null }> {
+    let about: string | null = null;
+    const data = await this.transport.requestBytes(
+      "GET",
+      `/v1/sandboxes/${encodeId(this.sandboxId)}/files`,
+      { kind: "none" },
+      {
+        query: { path },
+        signal: options.signal,
+        headers: {
+          Accept: "application/octet-stream",
+          [WINDOW]: `${window.from},${window.count},${window.limit}`,
+        },
+        seen: (headers) => {
+          about = headers.get(WINDOW);
+        },
+      },
+    );
+    return { data, about };
   }
 
   async readText(path: string, options: RequestOptions = {}): Promise<string> {

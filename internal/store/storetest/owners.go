@@ -250,6 +250,26 @@ func testOwnerStorage(t *testing.T, st store.Store) {
 	use(store.OwnerUse{Sandboxes: 2, SnapshotBytes: 4 << 20, AsleepBytes: 1})
 	must(t, st.DeleteSandbox(ctx, "b"))
 	use(store.OwnerUse{Sandboxes: 1, SnapshotBytes: 4 << 20})
+
+	// Many at once, some deleted, one on another node.
+	many := map[string]int64{}
+	for i := range 250 {
+		sb := ownedSandbox(fmt.Sprintf("many%03d", i), "many")
+		if i == 3 {
+			sb.NodeID = "n2"
+		}
+		must(t, st.CreateSandbox(ctx, sb))
+		many[sb.ID] = 1 << 33
+	}
+	for _, id := range []string{"many001", "many120"} {
+		must(t, st.DeleteSandbox(ctx, id))
+	}
+	must(t, st.SetStoredBytes(ctx, "n1", many))
+	u, err := st.UseOfOwner(ctx, "many")
+	must(t, err)
+	if want := (store.OwnerUse{Sandboxes: 248, AsleepBytes: 247 << 33}); u != want {
+		t.Fatalf("many at once: %+v, want %+v", u, want)
+	}
 }
 
 // Whatever comes together, no limit is exceeded, and nothing starts after a

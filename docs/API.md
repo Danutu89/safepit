@@ -727,7 +727,7 @@ Access control:
 
 Port 22 has no preview (`400` on the preview host, on `GET /v1/sandboxes/{id}/preview/22`, and on `get_preview_url`, regardless of whether the sandbox exists). Use the [TCP tunnel](#tcp-tunnel) for SSH instead.
 
-If nothing listens on port `P`, preview returns `502` with `preview: nothing listening on port P`. If the sandbox is unreachable, it returns `502` with `sandbox unreachable` and a log reference.
+If nothing listens on port `P`, preview returns `502` with `preview: nothing listening on port P`. If the app there closes the connection or doesn't accept it, the `502` says that it gave no answer, and why. If the sandbox is unreachable, it returns `502` with `sandbox unreachable` and a log reference.
 
 DNS needs one wildcard record `*.safepit.<domain>` pointing at the gateway and one wildcard certificate. Locally, `*.safepit.localhost` resolves to `127.0.0.1` in most browsers (`http://3000-<id>.safepit.localhost:8080/`).
 
@@ -919,7 +919,7 @@ call to a node. Requests travel over direct HTTP or over the node's outbound HTT
 | `POST` | `/internal/v1/nodes/register` | `Bearer <join token>` (explicit `--join-token` / `SAFEPIT_JOIN_TOKEN` or a `join_tokens` row), or `X-Safepit-Node-Token` matching the node's current/pending token | `{"id", "url", "runtime", "capacity", "version", "cpu_template?", "snapshots_shared?", "sandbox_ids?", "features?", "stored?"}` → `{"node_token", "heartbeat_interval_s", "heartbeat_interval_ms?"}` |
 | `POST` | `/internal/v1/nodes/{id}/heartbeat` | `Bearer <node token>` (current or pending; validated by hash on any HA replica) | `{"sandboxes": N, "cpu_template?", "snapshots_shared?", "sandbox_ids?", "features?", "stored?", "usage?", "states?"}` → `204`, or `200 {"node_token"?, "usage_taken"?}`, with the token on rotation (`--node-token-ttl` or `sp node rotate`); `404` means re-register |
 | `POST` | `/internal/v1/nodes/{id}/events` | `Bearer <node token>` (current or pending) | `{"events": [{id, sandbox_id, type, reason?, actor?, run?, at}]}`, at most 200 in order → `204`, or `503` when the sandbox of a `sandbox.exited` is still being created: the node sends them again. For [webhooks](#webhooks) and the [admin API](ADMIN-API.md#events); an event sent twice counts once |
-| `GET` | `/internal/v1/nodes/{id}/tunnel` | `Bearer <node token>` (current or pending), `Connection: Upgrade`, `Upgrade: safepit-tunnel` | `101` parked tunnel. Gateway writes `0x01` when claiming a tunnel, then speaks HTTP/1.1 over it |
+| `GET` | `/internal/v1/nodes/{id}/tunnel` | `Bearer <node token>` (current or pending), `Connection: Upgrade`, `Upgrade: safepit-tunnel` | `101` parked tunnel. Gateway writes one byte when claiming a tunnel, then speaks HTTP/1.1 over it. The byte says how many tunnels to open in its place: `0x01`, or up to `0xff` when more requests wait for one. Older gateways always write `0x01`, older nodes always open one |
 
 Registration and heartbeat rules:
 

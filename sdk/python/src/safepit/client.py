@@ -104,6 +104,7 @@ from .webhooks import AsyncWebhooks, Webhooks, _segment
 from .write_many import MAX_REQUESTS, FileWrite, Job, ManyFiles, write_params
 from .write_many import utf8 as _utf8
 
+_WINDOW = "X-Safepit-Window"
 DEFAULT_URL = "http://localhost:8080"
 DEFAULT_TIMEOUT = 60.0
 DEFAULT_MAX_RETRIES = 2
@@ -118,6 +119,10 @@ SERVER_DESKTOP_TIMEOUT_MS = 60_000
 MAX_ERROR_BODY = 64 << 10
 MAX_JSON_BODY = 128 << 20
 _UNSET: object = object()
+# The defaults of httpx, except that it closes an idle connection after 5 s and an
+# agent thinks longer than that between two calls. The same as the Keep-Alive that
+# the gateway sends.
+_LIMITS = httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=50.0)
 
 
 class _Default(Enum):
@@ -650,7 +655,7 @@ class Client:
         self._timeout = DEFAULT_TIMEOUT if isinstance(timeout, _Default) else timeout
         self._max_retries = max(0, max_retries)
         self._max_retry_delay = max_retry_delay
-        self._http = httpx.Client(follow_redirects=False, trust_env=False, transport=transport)
+        self._http = httpx.Client(follow_redirects=False, trust_env=False, transport=transport, limits=_LIMITS)
         self.webhooks = Webhooks(self)
         self.access_requests = AccessRequests(self)
         # The server doesn't take several files in one request, which files.write_many found out.
@@ -765,6 +770,7 @@ class Client:
         timeout: Optional[float] = None,
         limit: Optional[int] = None,
         whole: bool = False,
+        seen: Optional[Callable[[httpx.Headers], None]] = None,
     ) -> bytes:
         url = _build_url(self._url, path, params)
         content = _body_bytes(json_body, raw_body)
@@ -787,6 +793,8 @@ class Client:
             if not answer.response.is_success:
                 self._retry_sync(answer, attempt)
                 continue
+            if seen is not None:
+                seen(answer.headers)
             return answer.content
         raise ConnectionError("request failed")
 
@@ -994,7 +1002,7 @@ class AsyncClient:
         self._timeout = DEFAULT_TIMEOUT if isinstance(timeout, _Default) else timeout
         self._max_retries = max(0, max_retries)
         self._max_retry_delay = max_retry_delay
-        self._http = httpx.AsyncClient(follow_redirects=False, trust_env=False, transport=transport)
+        self._http = httpx.AsyncClient(follow_redirects=False, trust_env=False, transport=transport, limits=_LIMITS)
         self.webhooks = AsyncWebhooks(self)
         self.access_requests = AsyncAccessRequests(self)
         # The server doesn't take several files in one request, which files.write_many found out.
@@ -1103,6 +1111,7 @@ class AsyncClient:
         timeout: Optional[float] = None,
         limit: Optional[int] = None,
         whole: bool = False,
+        seen: Optional[Callable[[httpx.Headers], None]] = None,
     ) -> bytes:
         url = _build_url(self._url, path, params)
         content = _body_bytes(json_body, raw_body)
@@ -1125,6 +1134,8 @@ class AsyncClient:
             if not answer.response.is_success:
                 await self._retry_async(answer, attempt)
                 continue
+            if seen is not None:
+                seen(answer.headers)
             return answer.content
         raise ConnectionError("request failed")
 
@@ -1480,6 +1491,19 @@ class Files:
             "GET", self._base(), params={"path": path}, timeout=timeout
         )
 
+    def _lines(self, path: str, first: int, count: int, limit: int) -> Tuple[bytes, Optional[str]]:
+        """What the server knows as a window: see tools.py."""
+        about: List[Optional[str]] = []
+        data = self._sandbox._client._request_sync(
+            "GET",
+            self._base(),
+            params={"path": path},
+            headers={_WINDOW: f"{first},{count},{limit}"},
+            accept="application/octet-stream",
+            seen=lambda headers: about.append(headers.get(_WINDOW)),
+        )
+        return data, about[-1]
+
     def read_text(
         self, path: str, *, encoding: str = "utf-8", timeout: Optional[float] = None
     ) -> str:
@@ -1593,6 +1617,19 @@ class AsyncFiles:
         return await self._sandbox._client._request_bytes_async(
             "GET", self._base(), params={"path": path}, timeout=timeout
         )
+
+    async def _lines(self, path: str, first: int, count: int, limit: int) -> Tuple[bytes, Optional[str]]:
+        """What the server knows as a window: see tools.py."""
+        about: List[Optional[str]] = []
+        data = await self._sandbox._client._request_async(
+            "GET",
+            self._base(),
+            params={"path": path},
+            headers={_WINDOW: f"{first},{count},{limit}"},
+            accept="application/octet-stream",
+            seen=lambda headers: about.append(headers.get(_WINDOW)),
+        )
+        return data, about[-1]
 
     async def read_text(
         self, path: str, *, encoding: str = "utf-8", timeout: Optional[float] = None

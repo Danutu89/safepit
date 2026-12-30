@@ -425,7 +425,7 @@ func (s *SQL) liveBy(ctx context.Context, db querier, owner string) (map[string]
 
 func (s *SQL) EnqueueSandbox(ctx context.Context, w QueuedSandbox, q Quota, evs ...Event) (queued bool, err error) {
 	owner, first := w.Sandbox.OwnerID, w
-	err = s.withTx(ctx, func(tx *sql.Tx) error {
+	err = s.ownerTx(ctx, owner, func(tx *sql.Tx) error {
 		w, queued = first, false
 		if err := s.txLock(ctx, tx, ownerLock(owner)); err != nil {
 			return err
@@ -461,13 +461,13 @@ func (s *SQL) EnqueueSandbox(ctx context.Context, w QueuedSandbox, q Quota, evs 
 
 func (s *SQL) ListQueued(ctx context.Context, ownerID string) ([]QueuedSandbox, error) {
 	if ownerID == "" {
-		return s.queue(ctx, s.db, "")
+		return s.queue(ctx, s.rdb, "")
 	}
-	return s.queue(ctx, s.db, " WHERE owner_id = ?", ownerID)
+	return s.queue(ctx, s.rdb, " WHERE owner_id = ?", ownerID)
 }
 
 func (s *SQL) GetQueued(ctx context.Context, id string) (QueuedSandbox, error) {
-	return s.queuedOne(ctx, s.db, id)
+	return s.queuedOne(ctx, s.rdb, id)
 }
 
 func (s *SQL) queuedOne(ctx context.Context, db querier, id string) (QueuedSandbox, error) {
@@ -482,20 +482,22 @@ func (s *SQL) queuedOne(ctx context.Context, db querier, id string) (QueuedSandb
 }
 
 func (s *SQL) LiveSandboxes(ctx context.Context, ownerID string) (map[string]int, error) {
-	return s.liveBy(ctx, s.db, ownerID)
+	return s.liveBy(ctx, s.rdb, ownerID)
 }
 
 // withQueued runs do with the one named id, under the lock of its owner.
 func (s *SQL) withQueued(ctx context.Context, id string, do func(*sql.Tx, QueuedSandbox) error) error {
-	return s.withTx(ctx, func(tx *sql.Tx) error {
-		w, err := s.queuedOne(ctx, tx, id)
+	w, err := s.queuedOne(ctx, s.db, id) // for its owner, who stays the same
+	if err != nil {
+		return err
+	}
+	owner := w.Sandbox.OwnerID
+	return s.ownerTx(ctx, owner, func(tx *sql.Tx) error {
+		if err := s.txLock(ctx, tx, ownerLock(owner)); err != nil {
+			return err
+		}
+		w, err := s.queuedOne(ctx, tx, id) // as it is with the lock
 		if err != nil {
-			return err
-		}
-		if err := s.txLock(ctx, tx, ownerLock(w.Sandbox.OwnerID)); err != nil {
-			return err
-		}
-		if w, err = s.queuedOne(ctx, tx, id); err != nil { // as it is with the lock
 			return err
 		}
 		return do(tx, w)
@@ -573,7 +575,7 @@ func (s *SQL) RequeueSandbox(ctx context.Context, id, claim string, retryAt *tim
 }
 
 func (s *SQL) StartedQueued(ctx context.Context, claim string, sb Sandbox, evs ...Event) error {
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.ownerTx(ctx, sb.OwnerID, func(tx *sql.Tx) error {
 		if err := s.txLock(ctx, tx, ownerLock(sb.OwnerID)); err != nil {
 			return err
 		}

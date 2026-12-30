@@ -99,6 +99,11 @@ func (s *Server) adminRoutes() {
 // nothing of it.
 func (s *Server) AdminHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		done, ok := s.admit(w, r, false)
+		if !ok {
+			return
+		}
+		defer done()
 		if len(r.Header.Values("Origin")) > 0 {
 			s.writeErr(w, r, &apiError{code: http.StatusForbidden, msg: "the admin API is not for browsers"})
 			return

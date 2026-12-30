@@ -130,8 +130,14 @@ type Server struct {
 	watchingLogs bool          // under mu
 	checkingLogs sync.Mutex    // held by checkLogs, before mu
 	logStarted   chan struct{} // there is another log to watch
+	logWoken     chan struct{} // a quiet log was written to, or its process ended
 	stopLogs     chan struct{} // closed by Close
 	closeOnce    sync.Once
+
+	newLogWatch func(wake func()) logWatch // returns nil if there is none; others in tests
+	logChecks   int                        // calls of checkLogs, under checkingLogs; for the tests
+
+	openElsewhere func([]*os.File) map[*os.File]bool // counted in tests
 
 	x11Dir       string        // where the screens have their sockets
 	desktopPort  int           // of the web page of the desktop
@@ -185,6 +191,8 @@ func New(cfg Config) (*Server, error) {
 	s.tcpPing = tcpPingEvery
 	s.x11Dir, s.desktopPort, s.desktopInput = x11.SocketDir, proto.DesktopPort, make(chan struct{}, 1)
 	s.logLimits, s.logStarted, s.stopLogs = defaultLogLimits, make(chan struct{}, 1), make(chan struct{})
+	s.logWoken, s.newLogWatch = make(chan struct{}, 1), newLogWatch
+	s.openElsewhere = openElsewhere
 	s.started.Store(time.Now())
 	s.locked.Store(cfg.Locked)
 	s.touch()
@@ -249,7 +257,11 @@ func (s *Server) PreviewHandler() http.Handler {
 			FlushInterval:  -1,
 			ModifyResponse: transport.CheckStatus,
 			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-				writeErr(w, http.StatusBadGateway, "preview: nothing listening on port "+strconv.Itoa(port))
+				if errors.Is(err, syscall.ECONNREFUSED) {
+					writeErr(w, http.StatusBadGateway, "preview: nothing listening on port "+strconv.Itoa(port))
+					return
+				}
+				writeErr(w, http.StatusBadGateway, fmt.Sprintf("preview: the app on port %d gave no answer (%v); it may have stopped, or get more connections at once than it accepts", port, err))
 			},
 		}
 		transport.FullDuplex(w)
@@ -516,6 +528,9 @@ func (s *Server) handleReadFile(w http.ResponseWriter, r *http.Request) {
 	defer f.Close()
 	if st.Size() > maxFileSize {
 		writeErr(w, http.StatusRequestEntityTooLarge, "file too large")
+		return
+	}
+	if sendWindow(w, r, f, st.Size()) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
