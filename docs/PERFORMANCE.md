@@ -562,5 +562,6 @@ Because wall-clock time is noisy on shared machines, `go test ./...` enforces de
 | `internal/runtime/budget_test.go` | `runsc` commands, Firecracker API calls, blobs and bytes stored per operation |
 | `internal/guest/logwatch_clock_test.go`, `bglog_test.go` | looks at the logs of background processes, quiet or not, and at every open file when old logs are removed |
 | `internal/node/budget_test.go` | blobs, bytes per byte of data, store listings, connections to the guest |
+| `internal/runtime/tarlist_test.go` | bytes and requests of a bucket that listing a gVisor snapshot takes |
 | `internal/e2e/budget_test.go` | allocations per request, client to guest and back (not under `-race`) |
 
