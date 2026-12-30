@@ -25,11 +25,11 @@ func TestTemplatesSayWhetherTheyAreInstalled(t *testing.T) {
 		"one node":                    {nodes: []string{has(`"base","docker"`)}, want: "yes no yes", listed: "base (default), docker"},
 		"two nodes":                   {nodes: []string{has(`"base"`), has(`"docker"`)}, want: "yes no yes", listed: "base (default), docker"},
 		"nothing installed":           {nodes: []string{has(``)}, want: "no no no", listed: ""},
-		"a node that doesn't say":     {nodes: []string{old}, want: "? ? ?", listed: "base (default), coding-agent, desktop, docker, navi, t3os"},
-		"one that doesn't say, too":   {nodes: []string{old, has(`"base"`)}, want: "yes ? ?", listed: "base (default), coding-agent, desktop, docker, navi, t3os"},
-		"a node that doesn't answer":  {nodes: []string{"", has(`"base"`)}, want: "yes ? ?", listed: "base (default), coding-agent, desktop, docker, navi, t3os"},
-		"no node":                     {want: "? ? ?", listed: "base (default), coding-agent, desktop, docker, navi, t3os"},
-		"a node that takes no more":   {nodes: []string{has(`"base"`)}, state: "draining", want: "? ? ?", listed: "base (default), coding-agent, desktop, docker, navi, t3os"},
+		"a node that doesn't say":     {nodes: []string{old}, want: "? ? ?", listed: "base (default), coding-agent, desktop, docker, github-runner, navi, t3os"},
+		"one that doesn't say, too":   {nodes: []string{old, has(`"base"`)}, want: "yes ? ?", listed: "base (default), coding-agent, desktop, docker, github-runner, navi, t3os"},
+		"a node that doesn't answer":  {nodes: []string{"", has(`"base"`)}, want: "yes ? ?", listed: "base (default), coding-agent, desktop, docker, github-runner, navi, t3os"},
+		"no node":                     {want: "? ? ?", listed: "base (default), coding-agent, desktop, docker, github-runner, navi, t3os"},
+		"a node that takes no more":   {nodes: []string{has(`"base"`)}, state: "draining", want: "? ? ?", listed: "base (default), coding-agent, desktop, docker, github-runner, navi, t3os"},
 		"names nobody asked for, too": {nodes: []string{has(`"base","../x","mine"`)}, want: "yes no no", listed: "base (default)"},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -1,0 +1,61 @@
+# GitHub gives no jobs to a runner that is more than 63 days behind, and the one in
+# templates/github-runner doesn't update itself. Once a week this opens a pull
+# request with the newest version, or brings the open one up to date.
+#
+# Without "Allow GitHub Actions to create and approve pull requests" in the settings
+# of the repository it pushes the branch, and the summary of the run has the link
+# that opens the pull request. GitHub starts no checks for one that the workflow
+# opens itself: close it and open it again, which starts them.
+name: Runner version
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runner-version
+  cancel-in-progress: false
+
+jobs:
+  update:
+    name: Newest version of actions/runner
+    # Not in forks.
+    if: github.repository == 'Danutu89/safepit'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: runner-version
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Look for one, and open a pull request
+        run: |
+          version=$(gh api repos/actions/runner/releases/latest | sh scripts/update-runner.sh)
+          if [ -z "$version" ]; then echo "the template has the newest version"; exit 0; fi
+          title="Template github-runner: actions/runner $version"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git commit -m "$title" -- templates/github-runner/Dockerfile
+          git push --force origin "$BRANCH"
+          printf '%s\n' \
+            "The [release]($GITHUB_SERVER_URL/actions/runner/releases/tag/v$version), with the checksums that GitHub has for its files." "" \
+            "**To start the checks, close this pull request and open it again.** GitHub starts none for one that a workflow opened or pushed to." "" \
+            "Nothing merges it by itself. A server has the new runner once the template is built and installed there." > body.md
+          if [ "$(gh pr list --head "$BRANCH" --state open --json number --jq length)" != 0 ]; then
+            gh pr edit "$BRANCH" --title "$title" --body-file body.md
+          elif ! gh pr create --base main --head "$BRANCH" --title "$title" --body-file body.md 2> error; then
+            cat error >&2
+            # Only the setting of the repository is no failure.
+            grep -q "not permitted to create" error
+            link="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$BRANCH?expand=1"
+            echo "::notice::$title is on the branch $BRANCH. Open its pull request: $link"
+            printf '%s\n' "$title is on the branch \`$BRANCH\`: [open its pull request]($link)." >> "$GITHUB_STEP_SUMMARY"
+          fi

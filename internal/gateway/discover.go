@@ -31,6 +31,7 @@ var templateDescriptions = map[string]string{
 	codingAgentTemplate.ID: "claude, codex, gemini, opencode, agy, Node 24, Python 3.13, Go 1.27, Postgres 17, Redis, SSH.",
 	desktopTemplate.ID:     "Ubuntu 24.04 with a desktop to see and use: Chrome, VS Code, Docker, Postgres, Redis, coding agents.",
 	dockerTemplate.ID:      "Docker Engine, Buildx and Compose. Firecracker only.",
+	runnerTemplate.ID:      "One job of GitHub Actions: its runner on Ubuntu 24.04 with Docker, Node 24 and Python 3. Firecracker only.",
 	naviTemplate.ID:        "A Navi runner with coding agents, Docker, Chrome, Node, Python, Go, Bun, Postgres, Redis.",
 	t3osTemplate.ID:        "Ubuntu 26.04 with a desktop to see and use: Chrome, claude, codex, opencode, Node, Python, Go, Rust.",
 }

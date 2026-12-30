@@ -270,6 +270,8 @@ func TestTemplatePullRefuses(t *testing.T) {
 		{"navi", []string{"Claude Code", "TEMPLATE=navi"}},
 		// As every release so far.
 		{"docker", []string{"release v0.2.0 has no template docker for arm64 (it has base, coding-agent)", "TEMPLATE=docker"}},
+		{"github-runner", []string{"release v0.2.0 has no template github-runner", "TEMPLATE=github-runner"}},
+		{"github-runner --runtime gvisor", []string{"only with Firecracker"}},
 		{"playwright", []string{"has no template playwright", "templates/README.md"}},
 		{"docker --runtime gvisor", []string{"only with Firecracker"}},
 		{"docker --runtime local", []string{"unknown runtime"}},

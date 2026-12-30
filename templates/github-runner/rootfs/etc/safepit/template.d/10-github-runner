@@ -1,0 +1,9 @@
+#!/bin/sh
+# Docker and what jobs expect of the kernel. Safepit runs this once in the VM of
+# the template snapshot, so a sandbox made from it finds Docker running. In one
+# that booted without a snapshot, github-runner runs it.
+set -eu
+# As on GitHub's image: Elasticsearch, and programs that watch many files.
+sysctl -q -w vm.max_map_count=262144 fs.inotify.max_user_watches=655360 fs.inotify.max_user_instances=1280 ||
+  echo "github-runner: some limits of the kernel stay as they are" >&2
+exec dev-docker start

@@ -63,6 +63,7 @@ templates/
   coding-agent/      Coding agents, toolchains, Postgres, and Redis
   desktop/           Browser desktop: XFCE, Chrome, VS Code, and databases
   docker/            Docker-in-sandbox template (Firecracker)
+  github-runner/     One job of GitHub Actions, with Docker (Firecracker)
   t3os/              Tools of pingdotgg/t3os, a screen for agents, and T3 Code
   android-apksim/    Starter Android simulator template
   playwright/        Starter Playwright browser template
@@ -90,7 +91,7 @@ docs/                Documentation (index in docs/README.md)
 | `make build` | Build `bin/sp` and `bin/guest-agent` for the host OS |
 | `make build-linux` | Build static Linux `bin/safepit-linux-$(ARCH)` (`ARCH=amd64\|arm64`) |
 | `make build-guest` | Build static Linux `bin/guest-agent-linux-$(ARCH)` (`ARCH=amd64\|arm64`) |
-| `make rootfs` | Build template rootfs (`TEMPLATE=base\|coding-agent\|desktop\|docker\|navi\|t3os`, `FORMAT=ext4\|tar`, `ARCH=amd64\|arm64`) |
+| `make rootfs` | Build template rootfs (`TEMPLATE=base\|coding-agent\|desktop\|docker\|github-runner\|navi\|t3os`, `FORMAT=ext4\|tar`, `ARCH=amd64\|arm64`) |
 | `make image` | Build server container image (`ARCH=amd64\|arm64`, needs Docker) |
 | `make selfhost` | Bundle everything `scripts/selfhost.sh` installs for one server (needs Docker) |
 | `make release` | Build `dist/`: Linux/macOS binaries, installers, systemd units, `base` template, `SHA256SUMS` (needs Docker or root on Linux). `AGENT_TEMPLATES=DIR` adds the `coding-agent` tarballs of `DIR`, and those of `docker` if it has them |
@@ -170,6 +171,9 @@ CI runs these jobs when their paths change:
 | A server with coding-agent | Installs a live Ubuntu 24.04 `amd64` Firecracker server via `selfhost.sh` and runs `scripts/test-server-ssh.sh` |
 | Template t3os | Builds `templates/t3os` when it changes, never for a release, and runs `scripts/test-server-t3os.sh` on `amd64` Firecracker |
 | Template navi | Builds `templates/navi` when it changes, never for a release, and runs `scripts/test-server-navi.sh` on `amd64` Firecracker (a stand-in for the runner, the screen, Chrome, Docker) |
+| Template github-runner | Builds `templates/github-runner` when it changes, never for a release, and runs `scripts/test-server-runner.sh` on `amd64` Firecracker (the real runner against a stand-in for GitHub, Docker, services, network, `actions/setup-*`). It never registers a runner |
+
+`.github/workflows/runner-version.yml` looks once a week whether `actions/runner` has a newer version than the template, and opens a pull request or gives the link for it ([why](../templates/github-runner/README.md#new-versions-of-the-runner)).
 
 The live server job caches `base` and `coding-agent` rootfs images on branches and rebuilds them on release tags. `scripts/test-server-ssh.sh` verifies `install-cli.sh --server`, `sp code`, SSH as `dev`, coding agents, the T3 Code server, and egress allowlist checks. `scripts/test-server-admin.sh` then goes through the [admin API](ADMIN-API.md) as a service would: a command that ends with its sandbox, one that waits for a free place, a suspension, what is counted, and the events of all that. The job ends with `scripts/test-server-perf.sh`, which times creates on real Firecracker, runs the tests that need KVM, and runs `safepit-bench` for the pull request and its base in turns on the same machine. Slow numbers never fail the job; the summary of the run shows them.
 

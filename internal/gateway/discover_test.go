@@ -34,7 +34,7 @@ func TestTemplatesAreListed(t *testing.T) {
 			t.Errorf("%s: a description of %d bytes", x.ID, len(x.Description))
 		}
 	}
-	if len(list) != 7 {
+	if len(list) != 8 {
 		t.Errorf("%d templates: %+v", len(list), list)
 	}
 	for id, want := range map[string][3]int{"base": {1, 512, 4096}, "docker": {2, 4096, 20480}, "navi": {4, 8192, 40960}, "mine": {3, 512, 4096}} {

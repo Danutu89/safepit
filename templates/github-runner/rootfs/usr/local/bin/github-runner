@@ -1,0 +1,72 @@
+#!/bin/sh
+# Runs one job of GitHub Actions: `github-runner < config`, where config is the
+# encoded_jit_config that GitHub gave for a runner. It ends with the job.
+#
+# The configuration opens the runner's account at GitHub. It is only ever read
+# from stdin and written to the files that the runner itself keeps it in: never
+# an argument or a variable, which every program here could see.
+#
+# Exit status: 0 when the runner is done, 2 for a configuration that is none, 7
+# when GitHub takes no runner as old as this one.
+set -eu
+runner_dir="${GITHUB_RUNNER_DIR:-/home/runner/actions-runner}"
+prepare="${GITHUB_RUNNER_PREPARE:-/etc/safepit/template.d/10-github-runner}"
+resolv="${GITHUB_RUNNER_RESOLV:-/etc/resolv.conf}"
+machine_id="${GITHUB_RUNNER_MACHINE_ID:-/etc/machine-id}"
+
+if [ $# != 0 ]; then
+  echo "usage: github-runner < config   (the encoded_jit_config of GitHub, on stdin and nowhere else)" >&2
+  exit 2
+fi
+# The runner refuses to run as root, and its jobs expect to be this user.
+if [ "$(id -u)" = 0 ]; then
+  exec setpriv --reuid runner --regid runner --init-groups \
+    env HOME=/home/runner USER=runner LOGNAME=runner SHELL=/bin/bash "$0"
+fi
+
+config=$(cat)
+umask 077
+if [ -w /dev/shm ]; then TMPDIR=/dev/shm; else TMPDIR=/tmp; fi # in memory
+new=$(TMPDIR=$TMPDIR mktemp -d)
+trap 'rm -rf "$new"' EXIT
+# What the runner does with --jitconfig: an object with the files, each in base64.
+# printf is part of the shell, so nothing shows in the list of processes.
+if ! printf %s "$config" | base64 -d 2>/dev/null >"$new/all" ||
+  ! jq -e 'type == "object" and has(".runner") and has(".credentials") and all(keys[]; test("^\\.[a-z_]+$")) and all(.[]; type == "string")' "$new/all" >/dev/null 2>&1; then
+  echo "github-runner: stdin has no JIT configuration of a runner" >&2
+  exit 2
+fi
+config=
+for name in $(jq -r 'keys[]' "$new/all"); do
+  jq -r --arg name "$name" '.[$name]' "$new/all" | base64 -d >"$new/$name"
+done
+# An update at the start would make each job wait for a download of 200 MB. The
+# template gets a new version instead (scripts/update-runner.sh).
+if ! jq '.DisableUpdate = true' "$new/.runner" >"$new/settings" 2>/dev/null; then
+  echo "github-runner: the JIT configuration can't be read" >&2
+  exit 2
+fi
+mv "$new/settings" "$new/.runner"
+rm "$new/all"
+mv "$new"/.[a-z]* "$runner_dir/"
+rm -rf "$new"
+trap - EXIT
+umask 022
+
+# Two sandboxes never have the same one: the image has none.
+if ! [ -s "$machine_id" ]; then
+  echo "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" | sudo -n tee "$machine_id" >/dev/null || true
+fi
+# It is up already in a sandbox made from the template snapshot.
+sudo -n "$prepare" </dev/null || echo "github-runner: Docker does not start; jobs without it still run" >&2
+
+# Everything here reaches the outside directly, containers too, as on a machine of
+# GitHub's. With a proxy in the environment, the runner would hand containers an
+# address that is not theirs.
+if grep -q '^nameserver 198\.18\.0\.1$' "$resolv"; then
+  unset HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy
+fi
+PATH="$HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH ACTIONS_RUNNER_RETURN_VERSION_DEPRECATED_EXIT_CODE=1
+cd "$runner_dir"
+exec ./run.sh </dev/null

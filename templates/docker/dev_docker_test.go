@@ -32,7 +32,7 @@ func TestImagesWithDevDockerHaveSocat(t *testing.T) {
 			t.Errorf("%s has dev-docker, but doesn't install socat", f)
 		}
 	}
-	if checked < 3 { // docker, desktop and navi
+	if checked < 4 { // docker, desktop, github-runner and navi
 		t.Errorf("only %d images with dev-docker found", checked)
 	}
 }
@@ -41,7 +41,7 @@ func TestImagesWithDevDockerHaveSocat(t *testing.T) {
 // directory copied to / closes /usr and /etc to everyone but root.
 func TestImagesSetModes(t *testing.T) {
 	copies := regexp.MustCompile(`(?m)^COPY (.*)templates/.*$`)
-	for _, name := range []string{"coding-agent", "docker", "desktop", "navi"} {
+	for _, name := range []string{"coding-agent", "docker", "desktop", "github-runner", "navi"} {
 		b, err := os.ReadFile("../" + name + "/Dockerfile")
 		if err != nil {
 			t.Fatal(err)

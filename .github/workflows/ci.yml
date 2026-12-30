@@ -36,6 +36,7 @@ jobs:
       server: ${{ steps.areas.outputs.server }}
       t3os: ${{ steps.areas.outputs.t3os }}
       navi: ${{ steps.areas.outputs.navi }}
+      runner: ${{ steps.areas.outputs.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -350,5 +351,30 @@ jobs:
       - run: make selfhost ARCH=amd64 TEMPLATES=base COMPRESS='pigz -1nc'
       - run: sudo sh bin/safepit-selfhost-amd64/selfhost.sh --from "$PWD/bin/safepit-selfhost-amd64" < /dev/null
       - run: sh scripts/test-server-navi.sh bin/navi-rootfs-amd64.ext4
+      - if: failure()
+        run: sudo journalctl -u safepit-server -n 100 --no-pager
+
+  # As t3os, for github-runner: the real runner until it waits for a job, against a
+  # stand-in for GitHub, and what jobs need. It never registers a runner.
+  runner:
+    name: Template github-runner
+    needs: changes
+    if: needs.changes.outputs.runner == 'true' && github.ref_type != 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GOFLAGS: -buildvcs=false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/go
+        with: { name: selfhost }
+      # The image is there four times: in Docker, as a tar, unpacked and as ext4.
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+      - run: make rootfs ARCH=amd64 TEMPLATE=github-runner
+      - run: make selfhost ARCH=amd64 TEMPLATES=base COMPRESS='pigz -1nc'
+      - run: sudo sh bin/safepit-selfhost-amd64/selfhost.sh --from "$PWD/bin/safepit-selfhost-amd64" < /dev/null
+      - run: bash scripts/test-server-runner.sh bin/github-runner-rootfs-amd64.ext4
       - if: failure()
         run: sudo journalctl -u safepit-server -n 100 --no-pager
