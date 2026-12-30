@@ -472,25 +472,33 @@ func (s *SQL) AddDeliveries(ctx context.Context, ds []Delivery) error {
 	if len(ds) == 0 {
 		return nil
 	}
+	var hooks []any
+	for _, d := range ds {
+		if !slices.Contains(hooks, any(d.WebhookID)) {
+			hooks = append(hooks, d.WebhookID)
+		}
+	}
 	return s.withTx(ctx, func(tx *sql.Tx) error {
-		for _, d := range ds {
-			// The row lock keeps a delete of the webhook from leaving this behind.
-			q := "SELECT id FROM webhooks WHERE id = ?"
-			if s.pg {
-				q += " FOR KEY SHARE"
+		// The row locks keep a delete of a webhook from leaving these behind.
+		q := "SELECT id FROM webhooks WHERE id IN (" + marks(len(hooks)) + ") ORDER BY id"
+		if s.pg {
+			q += " FOR KEY SHARE"
+		}
+		there, err := s.stringsTx(ctx, tx, q, hooks...)
+		if err != nil {
+			return err
+		}
+		ds := slices.DeleteFunc(slices.Clone(ds), func(d Delivery) bool { return !slices.Contains(there, d.WebhookID) })
+		for part := range slices.Chunk(ds, 100) {
+			var args []any
+			for _, d := range part {
+				args = append(args, d.ID, d.WebhookID, d.EventID, d.EventType, d.SandboxID, d.OrderKey, d.Payload, s.timeArg(d.NextAttempt), s.timeArg(d.CreatedAt))
 			}
-			var id string
-			err := tx.QueryRowContext(ctx, s.rebind(q), d.WebhookID).Scan(&id)
-			if errors.Is(err, sql.ErrNoRows) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
+			rows := strings.TrimSuffix(strings.Repeat("(?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?), ", len(part)), ", ")
+			// They get their seq in the order of the rows.
 			if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO webhook_deliveries
 				(id, webhook_id, event_id, event_type, sandbox_id, order_key, payload, state, next_attempt, created_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?) ON CONFLICT (webhook_id, event_id) DO NOTHING`),
-				d.ID, d.WebhookID, d.EventID, d.EventType, d.SandboxID, d.OrderKey, d.Payload, s.timeArg(d.NextAttempt), s.timeArg(d.CreatedAt)); err != nil {
+				VALUES `+rows+` ON CONFLICT (webhook_id, event_id) DO NOTHING`), args...); err != nil {
 				return err
 			}
 		}

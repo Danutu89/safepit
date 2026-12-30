@@ -426,9 +426,11 @@ Every replica looks at the queue every 2 seconds, and at once when a sandbox of 
 
 The gateway makes the events it knows first (created, deleted, lost, a create that failed); nodes send it the rest in batches (`internal/node/events.go`), from a file that a restart doesn't lose. Each event becomes one row per webhook in `webhook_deliveries`, written before the request that caused it is answered, and `internal/gateway/webhook_delivery.go` sends them. Any replica can: an attempt begins with a compare-and-set on the row, and one that a dead replica left behind is taken over after 30 seconds. Only the first pending row of each webhook and sandbox is due, which keeps their order. A gateway makes at most 256 attempts at once: 4 per webhook, and 32 per owner. The share of an owner shrinks as the slots fill, down to one, so that an owner who has none finds a free one until 256 owners have endpoints that hang. Webhooks and owners that are at their limit are left out of the query, so what waits for them hides nobody else's. The dialer refuses addresses that are not public after the name is resolved, and no proxy or redirect is followed.
 
+The gateway stores a batch of a node together (`nodeTold`): it reads the sandboxes once, writes the events in one transaction, and their deliveries 500 at a time. So a database that is far away takes a few round trips, not several per event. Only the `sandbox.exited` in a batch go one by one, in their place in the order. If something can't be stored, what came before it is, and the node sends the batch again; the gateway that has begun it goes on from where it was.
+
 ### Events of all owners
 
-With an admin token there is also one stream of everything that happens (`internal/store/events.go`, `GET /admin/v1/events`). The store writes an event in the transaction of its change. The last thing such a transaction does is take the next numbers from the one row of `event_stream`, which it then holds until its commit: whoever reads up to `last` can't miss an event that is committed later with a lower number. That makes these transactions wait for each other, for one insert and a commit.
+With an admin token there is also one stream of everything that happens (`internal/store/events.go`, `GET /admin/v1/events`). The store writes an event in the transaction of its change. The last thing such a transaction does is take the next numbers from the one row of `event_stream`, which it then holds until its commit: whoever reads up to `last` can't miss an event that is committed later with a lower number. That makes these transactions wait for each other, for one insert, an update of `told_state` and a commit. The events of a node also hold the rows of their sandboxes until then. On Postgres, whatever changes several sandboxes in one transaction must take their rows in the order of their ids (`byID`), or the two can end in a deadlock.
 
 `sandboxes.told_state` and `told_at` are what the stream last said of a sandbox. With every heartbeat a node says what state its sandboxes are in, unless it still has events to send. If the two differ, the gateway asks the node again and adds an event marked `reconciled`, only if `told_at` is still the one it read before it asked.
 
@@ -708,7 +710,7 @@ type Store interface {
     CreateAPIKey / LookupAPIKey
     UpsertNode / GetNode / ListNodes
     UpsertTemplate / GetTemplate / ListTemplates
-    CreateSandbox / GetSandbox / UpdateSandbox / ListSandboxes / DeleteSandbox
+    CreateSandbox / GetSandbox / GetSandboxes / UpdateSandbox / ListSandboxes / DeleteSandbox
     ListSandboxPage / ListNodeSandboxes / CountSandboxesByNode   // from an index
     AppendUsage / ListUsage
     AddUsage / SumUsage / UsageOfSandbox                         // what the nodes counted

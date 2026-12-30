@@ -1346,6 +1346,17 @@ func (s *SQL) GetSandbox(ctx context.Context, id string) (Sandbox, error) {
 	return sb, err
 }
 
+func (s *SQL) GetSandboxes(ctx context.Context, ids []string) ([]Sandbox, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var args []any
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	return s.sandboxes(ctx, "SELECT "+selectSandboxCols+" FROM sandboxes WHERE id IN ("+marks(len(ids))+") AND deleted_at IS NULL", args...)
+}
+
 func (s *SQL) UpdateSandbox(ctx context.Context, sb Sandbox, evs ...Event) error {
 	q, args, err := s.updateSandbox(sb)
 	if err != nil {

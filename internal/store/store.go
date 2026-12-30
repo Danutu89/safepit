@@ -289,6 +289,8 @@ type Store interface {
 
 	CreateSandbox(ctx context.Context, s Sandbox) error
 	GetSandbox(ctx context.Context, id string) (Sandbox, error)
+	// GetSandboxes is GetSandbox for many: those that are not found are left out.
+	GetSandboxes(ctx context.Context, ids []string) ([]Sandbox, error)
 	// UpdateSandbox writes s, except for what another method changes (ExpiresAt,
 	// EgressPolicy, the size and so on) or nothing does (APIKeyID, AgentAuth):
 	// callers write back a record they read earlier, which must not undo what was

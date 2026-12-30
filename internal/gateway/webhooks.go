@@ -396,38 +396,58 @@ func newDelivery(h store.Webhook, ev proto.Event, order string) (store.Delivery,
 		OrderKey: order, Payload: string(b), State: store.DeliveryPending, NextAttempt: now, CreatedAt: now}, err
 }
 
-// eventTimeout bounds the write of one event.
+// eventTimeout bounds the write of the deliveries of an event, or of several.
 const eventTimeout = 5 * time.Second
 
 // emit tells the webhooks of sb's owner about sb. Like a usage event it is
 // written even if the client has left, and one that can't be written goes to
 // the log.
 func (s *Server) emit(ctx context.Context, sb store.Sandbox, ne proto.NodeEvent) error {
-	return s.toHooks(ctx, proto.Event{ID: ne.ID, Type: ne.Type, Timestamp: ne.At, Data: sandboxData(sb, ne)}, sb.OwnerID, sb.APIKeyID, "sandbox/"+sb.ID)
+	return s.toHooks(ctx, hookEvent(sb, ne), sb.OwnerID, sb.APIKeyID, orderOf(sb))
 }
+
+func hookEvent(sb store.Sandbox, ne proto.NodeEvent) proto.Event {
+	return proto.Event{ID: ne.ID, Type: ne.Type, Timestamp: ne.At, Data: sandboxData(sb, ne)}
+}
+
+func orderOf(sb store.Sandbox) string { return "sandbox/" + sb.ID }
 
 // toHooks sends ev, about something that the key keyID of owner made, after the
 // earlier ones with the same order.
 func (s *Server) toHooks(ctx context.Context, ev proto.Event, owner, keyID, order string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), eventTimeout)
 	defer cancel()
+	ds, err := deliveriesOf(s.allHooks(ctx, hooksFor), ev, owner, keyID, order)
+	if err == nil {
+		err = s.addDeliveries(ctx, ds)
+	}
+	return err
+}
+
+// deliveriesOf are those that toHooks makes, to the webhooks out of hooks that
+// want ev.
+func deliveriesOf(hooks []store.Webhook, ev proto.Event, owner, keyID, order string) ([]store.Delivery, error) {
 	var ds []store.Delivery
-	for _, h := range s.allHooks(ctx, hooksFor) {
+	for _, h := range hooks {
 		if h.OwnerID != owner || h.Disabled || h.KeyID != "" && h.KeyID != keyID ||
 			h.Events != "" && !slices.Contains(strings.Split(h.Events, ","), ev.Type) {
 			continue
 		}
 		d, err := newDelivery(h, ev, order)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		ds = append(ds, d)
 	}
+	return ds, nil
+}
+
+func (s *Server) addDeliveries(ctx context.Context, ds []store.Delivery) error {
 	if len(ds) == 0 {
 		return nil
 	}
 	if err := s.cfg.Store.AddDeliveries(ctx, ds); err != nil {
-		s.log.Error("event not recorded for its webhooks", "about", order, "type", ev.Type, "event", ev.ID, "err", err)
+		s.log.Error("events not recorded for their webhooks", "about", ds[0].OrderKey, "type", ds[0].EventType, "event", ds[0].EventID, "deliveries", len(ds), "err", err)
 		return err
 	}
 	s.kickWebhooks()
@@ -480,33 +500,58 @@ func (s *Server) handleNodeEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	heard := s.eventsOn(r.Context()) || len(s.allHooks(r.Context(), hooksFor)) > 0
-	for _, ev := range req.Events {
-		if !heard && ev.Type != proto.EventSandboxExited { // that one also decides when the sandbox is deleted
-			continue
+	// The node sends the same again when it gave up waiting: go on from there.
+	done := 0
+	if last, ok := s.toldUpTo.Load(nodeID); ok {
+		done = 1 + slices.IndexFunc(req.Events, func(ev proto.NodeEvent) bool { return ev.ID == last })
+	}
+	for done < len(req.Events) {
+		evs := req.Events[done:]
+		// What comes before the next sandbox.exited goes together.
+		n := slices.IndexFunc(evs, func(ev proto.NodeEvent) bool { return ev.Type == proto.EventSandboxExited })
+		if n < 0 {
+			n = len(evs)
 		}
-		if err := s.nodeEvent(r.Context(), nodeID, ev); err != nil {
+		var err error
+		if n == 0 { // that one also decides when the sandbox is deleted
+			n, err = 1, s.nodeExited(r.Context(), nodeID, evs[0])
+		} else if heard {
+			err = s.nodeTold(r.Context(), nodeID, evs[:n])
+		}
+		if err != nil {
+			if done > 0 {
+				s.toldUpTo.Store(nodeID, req.Events[done-1].ID)
+			}
 			s.writeErr(w, r, s.storeErr(err)) // the node sends them again; what is recorded stays so once
 			return
 		}
+		done += n
 	}
+	s.toldUpTo.Delete(nodeID)
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) nodeEvent(ctx context.Context, nodeID string, ev proto.NodeEvent) error {
-	switch ev.Type {
-	case proto.EventSandboxStarted, proto.EventSandboxPaused, proto.EventSandboxStopped, proto.EventSandboxError:
-	case proto.EventSandboxExited:
-		if ev.Run == nil {
-			return nil
-		}
-	default:
-		return nil
-	}
+// checked is ev with what the gateway makes sure of, and false if a node can't
+// have told it.
+func checked(ev proto.NodeEvent) (proto.NodeEvent, bool) {
 	if !validEventID(ev.ID) || !storableText(ev.SandboxID) {
-		return nil
+		return ev, false
 	}
 	if !validActor(ev.Actor) {
 		ev.Actor = ""
+	}
+	ev.Reason, ev.At = cleanReason(ev.Reason), ev.At.UTC()
+	if off := time.Since(ev.At); off < 0 || off > 24*time.Hour { // the node's clock is wrong
+		ev.At = time.Now().UTC()
+	}
+	return ev, true
+}
+
+// nodeExited records a sandbox.exited.
+func (s *Server) nodeExited(ctx context.Context, nodeID string, told proto.NodeEvent) error {
+	ev, ok := checked(told)
+	if !ok || ev.Run == nil {
+		return nil
 	}
 	defer s.eventLocks.lock(ev.SandboxID)() // nothing comes after its end, see ended
 	sb, err := s.cfg.Store.GetSandbox(ctx, ev.SandboxID)
@@ -516,27 +561,116 @@ func (s *Server) nodeEvent(ctx context.Context, nodeID string, ev proto.NodeEven
 	if err != nil {
 		return err
 	}
-	exited := ev.Type == proto.EventSandboxExited
-	if exited && sb.NodeID == nodeID && sb.State == proto.StateCreating && time.Since(ev.At) < runLateFor {
+	if sb.NodeID == nodeID && sb.State == proto.StateCreating && time.Since(told.At) < runLateFor {
 		return &apiError{code: http.StatusServiceUnavailable, msg: "sandbox " + sb.ID + " is still being created"}
 	}
-	if sb.NodeID != nodeID || sb.State == proto.StateCreating || sb.State == proto.StateLost {
+	if !maySpeakOf(nodeID, sb) {
 		return nil
 	}
-	ev.Reason, ev.At = cleanReason(ev.Reason), ev.At.UTC()
-	if off := time.Since(ev.At); off < 0 || off > 24*time.Hour { // the node's clock is wrong
-		ev.At = time.Now().UTC()
+	return s.runEnded(ctx, sb, *ev.Run, ev)
+}
+
+// maySpeakOf reports whether the node nodeID may tell of sb: it has it, the
+// create is done, and the gateway hasn't said that it is lost.
+func maySpeakOf(nodeID string, sb store.Sandbox) bool {
+	return sb.NodeID == nodeID && sb.State != proto.StateCreating && sb.State != proto.StateLost
+}
+
+// nodeTold records events of a node, none of them sandbox.exited, in their
+// order. If that fails, those before the one it fails for are recorded: the
+// node sends all of them again, and gets further each time.
+func (s *Server) nodeTold(ctx context.Context, nodeID string, evs []proto.NodeEvent) error {
+	err := s.nodeToldAtOnce(ctx, nodeID, evs)
+	if err == nil || len(evs) == 1 || ctx.Err() != nil {
+		return err
 	}
-	if exited {
-		return s.runEnded(ctx, sb, *ev.Run, ev)
+	if err := s.nodeTold(ctx, nodeID, evs[:len(evs)/2]); err != nil {
+		return err
 	}
-	ev.Run = nil
+	return s.nodeTold(ctx, nodeID, evs[len(evs)/2:])
+}
+
+// deliveriesAtOnce is how many deliveries one write has at most: with SQLite
+// everybody else waits for it.
+const deliveriesAtOnce = 500
+
+func (s *Server) nodeToldAtOnce(ctx context.Context, nodeID string, told []proto.NodeEvent) error {
+	var evs []proto.NodeEvent
+	var ids []string
+	for _, ev := range told {
+		switch ev.Type {
+		case proto.EventSandboxStarted, proto.EventSandboxPaused, proto.EventSandboxStopped, proto.EventSandboxError:
+			if ev, ok := checked(ev); ok {
+				ev.Run = nil
+				evs, ids = append(evs, ev), append(ids, ev.SandboxID)
+			}
+		}
+	}
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	// Nothing comes after the end of a sandbox, see ended. Who holds several of
+	// these locks took them in this order, so nobody waits in a circle.
+	for _, id := range ids {
+		defer s.eventLocks.lock(id)()
+	}
+	list, err := s.sandboxesOf(ctx, ids)
+	if err != nil {
+		return err
+	}
+	byID := map[string]store.Sandbox{}
+	for _, sb := range list {
+		if maySpeakOf(nodeID, sb) {
+			byID[sb.ID] = sb
+		}
+	}
+	evs = slices.DeleteFunc(evs, func(ev proto.NodeEvent) bool { _, ok := byID[ev.SandboxID]; return !ok })
+	if len(evs) == 0 {
+		return nil
+	}
 	if s.eventsOn(ctx) {
-		if err := s.cfg.Store.AddNodeEvents(ctx, nodeID, []store.Event{aboutSandbox(sb, ev)}); err != nil {
+		var stream []store.Event
+		for _, ev := range evs {
+			stream = append(stream, aboutSandbox(byID[ev.SandboxID], ev))
+		}
+		if err := s.cfg.Store.AddNodeEvents(ctx, nodeID, stream); err != nil {
 			return err
 		}
 	}
-	return s.emit(ctx, sb, ev)
+	hooks := s.allHooks(ctx, hooksFor)
+	var ds []store.Delivery
+	for _, ev := range evs {
+		sb := byID[ev.SandboxID]
+		more, err := deliveriesOf(hooks, hookEvent(sb, ev), sb.OwnerID, sb.APIKeyID, orderOf(sb))
+		if err != nil {
+			return err
+		}
+		ds = append(ds, more...)
+	}
+	for len(ds) > 0 {
+		n := min(len(ds), deliveriesAtOnce)
+		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), eventTimeout) // as in toHooks
+		err := s.addDeliveries(wctx, ds[:n])
+		cancel()
+		if err != nil {
+			return err
+		}
+		if ds = ds[n:]; len(ds) > 0 && ctx.Err() != nil {
+			return ctx.Err() // the node has left, and sends them again
+		}
+	}
+	return nil
+}
+
+// sandboxesOf reads the sandboxes ids, without those that are gone.
+func (s *Server) sandboxesOf(ctx context.Context, ids []string) ([]store.Sandbox, error) {
+	if len(ids) != 1 {
+		return s.cfg.Store.GetSandboxes(ctx, ids)
+	}
+	sb, err := s.cfg.Store.GetSandbox(ctx, ids[0])
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	return []store.Sandbox{sb}, err
 }
 
 // ended emits the last event of a sandbox, once its record is gone or lost.
