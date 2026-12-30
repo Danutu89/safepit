@@ -83,7 +83,28 @@ func (r *roomTest) sandbox(id string, held int) *gvInst {
 	r.file(id, "memory.max", strconv.Itoa(roomTestLimit<<20))
 	r.file(id, "memory.high", "max")
 	r.uses(id, held, held)
+	r.file(id, "cgroup.procs", "7"+id[len(id)-1:]+"\n9999\n") // the second one ended
+	score := r.score(id)
+	if err := errors.Join(os.MkdirAll(filepath.Dir(score), 0o755), os.WriteFile(score, []byte("-10\n"), 0o644)); err != nil {
+		r.t.Fatal(err)
+	}
 	return in
+}
+
+// score is the oom_score_adj of the sandbox's process.
+func (r *roomTest) score(id string) string {
+	return filepath.Join(r.hostRoot, "proc", "7"+id[len(id)-1:], "oom_score_adj")
+}
+
+// diesFirst reports whether the kernel would end the sandbox before any other.
+func (r *roomTest) diesFirst(id string) bool {
+	r.t.Helper()
+	b, err := os.ReadFile(r.score(id))
+	s, _, _ := strings.Cut(string(b), "\n")
+	if err != nil || s != "1000" && s != "-10" {
+		r.t.Errorf("%s: oom_score_adj is %q, %v", id, s, err)
+	}
+	return s == "1000"
 }
 
 // limits returns memory.high and memory.max in MiB.
@@ -109,6 +130,9 @@ func (r *roomTest) wantNormal(id string) {
 	r.t.Helper()
 	if got := r.limits(id); got != normalRoom {
 		r.t.Errorf("%s: memory.high and memory.max are %s, want %s", id, got, normalRoom)
+	}
+	if r.diesFirst(id) {
+		r.t.Errorf("%s: the kernel still ends it first", id)
 	}
 	if len(r.room) != 0 {
 		r.t.Errorf("%d of the places for a save are still taken", len(r.room))
@@ -164,6 +188,9 @@ func TestSaveRoomLimits(t *testing.T) {
 				switch cmd {
 				case "tar", "checkpoint":
 					wrote = r.limits(id)
+					if over := !strings.HasSuffix(wrote, " 320"); r.diesFirst(id) != over {
+						t.Errorf("%s, guest holds %d MiB: over its limit %v, but the kernel ends it first: %v", name, tc.held, over, !over)
+					}
 				case "pause":
 					if got := r.limits(id); got != normalRoom {
 						t.Errorf("%s: limits %s before the guest stood still", name, got)
@@ -333,8 +360,8 @@ func TestSaveRoomThatStaysRaised(t *testing.T) {
 		if err := r.Resume(t.Context(), "sb1"); err == nil || len(cmds) != 2 {
 			t.Errorf("resumed with a raised limit: %v, %q", err, cmds)
 		}
-		if len(r.room) != 1 {
-			t.Errorf("%d places taken by one sandbox over its limit", len(r.room))
+		if len(r.room) != 1 || !r.diesFirst("sb1") {
+			t.Errorf("one sandbox over its limit: %d places taken, the kernel ends it first: %v", len(r.room), r.diesFirst("sb1"))
 		}
 		if end == "destroy" {
 			if err := r.Destroy(t.Context(), "sb1"); err != nil || len(r.room) != 0 {
@@ -620,6 +647,28 @@ func TestSaveRoomWithoutCgroupV2(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(r.hostRoot, "sys")); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("without a cgroup one was made: %v", err)
 		}
+	}
+}
+
+// Where the kernel can't be told to end the sandbox before its neighbours, it gets
+// no higher limit.
+func TestSaveRoomNotAtTheCostOfOthers(t *testing.T) {
+	r := newRoomTest(t)
+	r.sandbox("sb1", 285)
+	if err := errors.Join(os.Remove(r.score("sb1")), os.Mkdir(r.score("sb1"), 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	r.on = func(_ context.Context, cmd, id string) error {
+		if got := r.limits(id); got != normalRoom {
+			t.Errorf("limits %s during runsc %s, want %s", got, cmd, normalRoom)
+		}
+		return nil
+	}
+	if err := r.ops()["fork"](t.Context(), "sb1"); err != nil {
+		t.Error(err)
+	}
+	if len(r.room) != 0 {
+		t.Errorf("%d places taken", len(r.room))
 	}
 }
 

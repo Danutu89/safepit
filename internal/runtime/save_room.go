@@ -21,7 +21,8 @@ import (
 // memory.max the kernel doesn't wait for the disk: it kills the sandbox. Over
 // memory.high it makes the sentry wait. A guest that left no room for that gets
 // a higher memory.max, by saveRoomMiB+saveReserveMiB at most and only for the
-// save: it stands still meanwhile, and doesn't go on before the limit is back.
+// save: it stands still meanwhile, and doesn't go on before the limit is back. If
+// the node has no memory left for that, the kernel ends this sandbox (dieFirst).
 const (
 	saveRoomMiB    = 64 // for the sentry and for what waits for the disk
 	saveReserveMiB = 32 // between memory.high and memory.max
@@ -40,6 +41,7 @@ type saveRoom struct {
 	place  bool       // it has one of the saveRooms
 	raised bool       // memory.max is over the limit
 	paused bool       // by Pause, or for the time of a save
+	score  string     // the oom_score_adj it had before it was raised
 }
 
 func (g *GVisor) memoryFile(in *gvInst, name string) string {
@@ -116,8 +118,15 @@ func (g *GVisor) beginRoom(ctx context.Context, in *gvInst) error {
 				return err
 			}
 		}
-		if err := g.setMemory(in, "memory.max", top); err != nil {
+		err := g.dieFirst(in)
+		if err == nil {
+			err = g.setMemory(in, "memory.max", top)
+		}
+		if err != nil {
 			slog.Warn("no room for a snapshot in the memory limit of a sandbox", "sandbox", in.id, "err", err)
+			if !in.saving.raised {
+				g.normalScore(in)
+			}
 			return nil
 		}
 		in.saving.raised = true
@@ -144,7 +153,7 @@ func (g *GVisor) lowerLimit(in *gvInst, dir string) error {
 			continue
 		}
 		err := g.setMemory(in, "memory.max", limit)
-		if err == nil || errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENODEV) { // or it is gone
+		if err == nil || gone(err) {
 			break
 		}
 		if late {
@@ -152,7 +161,70 @@ func (g *GVisor) lowerLimit(in *gvInst, dir string) error {
 		}
 	}
 	in.saving.raised = false
+	g.normalScore(in)
 	return nil
+}
+
+// dieFirst has the kernel end this sandbox, and not a bigger one next to it, when
+// what it takes over its limit is the last memory of the node.
+func (g *GVisor) dieFirst(in *gvInst) error {
+	if in.saving.score != "" {
+		return nil
+	}
+	score := ""
+	err := g.eachProcess(in, func(file string) error {
+		b, err := os.ReadFile(file)
+		if err == nil && score == "" {
+			score = strings.TrimSpace(string(b))
+		}
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	in.saving.score = score
+	return g.setScore(in, "1000")
+}
+
+func (g *GVisor) normalScore(in *gvInst) {
+	if in.saving.score == "" {
+		return
+	}
+	if err := g.setScore(in, in.saving.score); err != nil {
+		slog.Warn("a sandbox is still the first to end when the node has no memory left", "sandbox", in.id, "err", err)
+	}
+	in.saving.score = ""
+}
+
+func (g *GVisor) setScore(in *gvInst, score string) error {
+	return g.eachProcess(in, func(file string) error {
+		fh, err := os.OpenFile(file, os.O_WRONLY, 0)
+		if err != nil {
+			return err
+		}
+		_, err = fh.WriteString(score + "\n")
+		return errors.Join(err, fh.Close())
+	})
+}
+
+// eachProcess calls do with the oom_score_adj of each process of the sandbox. It
+// stands still, so no new ones come. One that ended is no error.
+func (g *GVisor) eachProcess(in *gvInst, do func(file string) error) error {
+	b, err := os.ReadFile(g.memoryFile(in, "cgroup.procs"))
+	if err != nil && !gone(err) {
+		return err
+	}
+	for _, pid := range strings.Fields(string(b)) {
+		if err := do(filepath.Join("/", g.hostRoot, "proc", pid, "oom_score_adj")); err != nil && !gone(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+// gone reports whether a file of a cgroup or of a process went away with it.
+func gone(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENODEV) || errors.Is(err, syscall.ESRCH)
 }
 
 // endRoom ends what beginRoom set, once the guest goes on under its own limit.

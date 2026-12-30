@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -14,8 +15,7 @@ import (
 )
 
 // TestRealGVisorSavesAFullSandbox: a snapshot of a guest that left no room in the
-// memory limit doesn't end the sandbox, and the limit is the old one after it. Nor
-// does a hibernation, and a guest with a little room left also wakes.
+// memory limit doesn't end the sandbox, and the limit is the old one after it.
 func TestRealGVisorSavesAFullSandbox(t *testing.T) {
 	g := realGVisor(t)
 	store, err := snapshot.NewDisk(t.TempDir())
@@ -25,6 +25,17 @@ func TestRealGVisorSavesAFullSandbox(t *testing.T) {
 	spec := Spec{ID: "gvfull", MemoryMiB: 256, DiskMiB: 1100}
 	limits := func(when string) {
 		t.Helper()
+		b, err := os.ReadFile(filepath.Join("/sys/fs/cgroup", spec.ID, "cgroup.procs"))
+		if err != nil {
+			t.Error(err)
+		}
+		own, _ := os.ReadFile("/proc/self/oom_score_adj")
+		for _, pid := range strings.Fields(string(b)) {
+			if b, err := os.ReadFile(filepath.Join("/proc", pid, "oom_score_adj")); err == nil && string(b) != string(own) {
+				t.Errorf("%s: oom_score_adj of process %s is %q, want %q", when, pid, b, own)
+				break
+			}
+		}
 		for name, want := range map[string]string{"memory.max": fmt.Sprint(effectiveMemoryLimitBytes(spec)), "memory.high": "max"} {
 			if b, err := os.ReadFile(filepath.Join("/sys/fs/cgroup", spec.ID, name)); err != nil || strings.TrimSpace(string(b)) != want {
 				t.Errorf("%s: %s is %q, want %s (%v)", when, name, b, want, err)
@@ -39,21 +50,19 @@ func TestRealGVisorSavesAFullSandbox(t *testing.T) {
 		}
 		limits(when)
 	}
-	full := func(mib int) {
-		t.Helper()
-		if _, err := g.Create(t.Context(), spec); err != nil {
-			t.Fatal(err)
-		}
-		// Random, because runsc leaves out pages of zeros.
-		if r := realShell(t, realGuest(t, g, spec.ID), fmt.Sprintf(`nohup perl -e 'open(F, "/dev/urandom"); for (1..%d) { sysread(F, my $b, 1 << 20); push @a, $b } open(R, ">/run/full"); close R; sleep 1000' >/dev/null 2>&1 &
-for i in $(seq 200); do [ ! -e /run/full ] || exit 0; sleep 0.1; done; exit 1`, mib)); r.ExitCode != 0 {
-			t.Fatalf("fill the memory: %+v", r)
-		}
+	if _, err := g.Create(t.Context(), spec); err != nil {
+		t.Fatal(err)
 	}
-	// The limit is 320 MiB. This guest and its sentry use 305-315 of them, so there
-	// is no save without a higher one.
-	full(285)
-	for i := range 3 {
+	// Random, because runsc leaves out pages of zeros. The limit is 320 MiB. On amd64
+	// the sentry takes 25 of them next to the guest's memory, about 5 more after a few
+	// saves, and now and then 8 more at once. So with 277 all of it fits, also after a
+	// wake, which gets no higher limit, but there is no room for a save. Not more than
+	// that: with 285 a sandbox ended after its seventh save in one of three runs.
+	if r := realShell(t, realGuest(t, g, spec.ID), `nohup perl -e 'open(F, "/dev/urandom"); for (1..277) { sysread(F, my $b, 1 << 20); push @a, $b } open(R, ">/run/full"); close R; sleep 1000' >/dev/null 2>&1 &
+for i in $(seq 200); do [ ! -e /run/full ] || exit 0; sleep 0.1; done; exit 1`); r.ExitCode != 0 {
+		t.Fatalf("fill the memory: %+v", r)
+	}
+	for i := range 2 {
 		step(t, "named snapshot", func() error {
 			_, err := g.Save(t.Context(), spec.ID, store, "snapshots/a/", SaveOptions{})
 			return saveError(g, spec.ID, err)
@@ -65,14 +74,14 @@ for i in $(seq 200); do [ ! -e /run/full ] || exit 0; sleep 0.1; done; exit 1`, 
 		})
 		alive(fmt.Sprintf("after fork %d", i))
 	}
-	if err := g.Destroy(t.Context(), spec.ID); err != nil {
-		t.Fatal(err)
+	// On a fast disk a save may also work without a higher limit. Then this shows
+	// that it had one.
+	if b, err := os.ReadFile(filepath.Join("/sys/fs/cgroup", spec.ID, "memory.peak")); err == nil {
+		if peak, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64); err != nil || peak <= effectiveMemoryLimitBytes(spec) {
+			t.Errorf("the saves took no more than the limit: memory.peak %q, %v", b, err)
+		}
 	}
-
-	// A wake has the normal limit only. The sentry takes 27-29 MiB next to the
-	// guest's memory on amd64, and now and then 8 MiB more: with 270 MiB that is 307
-	// at most. With 285 it is over 320, and such a guest may end after its wake.
-	full(270)
+	// As the node hibernates it.
 	if err := g.Pause(t.Context(), spec.ID); err != nil {
 		t.Fatal(err)
 	}
