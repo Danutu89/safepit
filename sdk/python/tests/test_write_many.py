@@ -179,19 +179,21 @@ def test_a_few_requests_at_a_time(both: Both, size: int) -> None:  # noqa: F811
 
 
 def test_a_rate_limit_is_waited_for(both: Both) -> None:  # noqa: F811
-    """Of the requests that come at once most are refused, more often than one alone would be retried."""
+    """4 a second: of the 16 that come at once some are refused more often than one alone would be retried."""
     lock = threading.Lock()
-    count = taken = 0
+    second = 0.0
+    left = 0
 
     def handler(request: RecordedRequest) -> FakeResponse:
-        nonlocal count, taken
+        nonlocal second, left
         with lock:
-            count += 1
-            refused = count % 8 != 0 and taken < 32
-            taken += not refused
-        return error(429, "slow down", retry_after_sec=0) if refused else takes_all(request)
+            if time.monotonic() - second >= 1:
+                second, left = time.monotonic(), 4
+            left -= 1
+            refused = left < 0
+        return error(429, "slow down", retry_after_sec=1) if refused else takes_all(request)
 
-    assert write(both, handler, [{"path": f"f{i}", "data": bytes(70_000)} for i in range(40)]) == [None]
+    assert write(both, handler, [{"path": f"f{i}", "data": bytes(70_000)} for i in range(17)]) == [None]
 
 
 @pytest.mark.parametrize("after, requests", [({}, 1), ({"retry_after_sec": 0}, 3), ({"retry_after_sec": 3600}, 1)])
