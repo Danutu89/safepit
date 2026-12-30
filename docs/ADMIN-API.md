@@ -257,7 +257,7 @@ A sandbox remembers **which** secrets it uses, not only their values. After a wr
 "version": 4, "rollout": {"version": 4, "sandboxes": 12, "applied": 11, "pending": ["sbt3jxrsdak64o2nvl"], "failed": []}
 ```
 
-**Delete.** With `force=true` the sandboxes lose it: the host stays on their list of credentials without one, and requests to it get `403` from the proxy. They don't go out without the secret and don't keep the old value. A node from before this version doesn't know that: it sends the text `deleted` in the place of the value.
+**Delete.** With `force=true` the sandboxes lose it: the host stays on their list of credentials without one, and requests to it get `403` from the proxy. They don't go out without the secret and don't keep the old value. `GET /v1/sandboxes/{id}/egress` shows such a credential with its `secret` and `"gone": true`. A node from before this version doesn't know that: it sends the text `deleted` in the place of the value.
 
 **Sandboxes from before.** They have values without names. At the upgrade each one is matched to the owner's secrets by binding and value, and follows the secret from then on. One whose secret had already changed can't be matched; it keeps its value until its rules are changed with `PATCH /v1/sandboxes/{id}/egress`. A credential given by value in a request belongs to no secret and is never touched.
 

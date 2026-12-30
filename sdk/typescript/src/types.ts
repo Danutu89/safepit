@@ -51,6 +51,10 @@ export interface CredentialInfo {
   domain: string;
   header: string;
   allowHttp: boolean;
+  /** In the policy of a sandbox: the named secret that it is from, if the API key may use that. */
+  secret?: string;
+  /** In the policy of a sandbox: the secret was deleted, so requests to the domain are refused. */
+  gone?: boolean;
 }
 
 /** A secret the server keeps, without its value: `{ secret: name }` uses it. */

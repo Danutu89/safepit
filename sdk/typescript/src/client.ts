@@ -510,7 +510,13 @@ function parseCredentials(value: unknown, what: string): CredentialInfo[] {
   const list: unknown[] = Array.isArray(value) ? value : [];
   return list.map((raw) => {
     const item = asRecord(raw, what);
-    return { domain: str(item, "domain"), header: str(item, "header"), allowHttp: bool(item, "allow_http") };
+    return {
+      domain: str(item, "domain"),
+      header: str(item, "header"),
+      allowHttp: bool(item, "allow_http"),
+      ...(str(item, "secret") !== "" && { secret: str(item, "secret") }),
+      ...(bool(item, "gone") && { gone: true }),
+    };
   });
 }
 

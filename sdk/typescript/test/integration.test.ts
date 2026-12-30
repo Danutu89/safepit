@@ -292,7 +292,7 @@ integrationTest(
         );
         expect(stored.stderr.toString()).toBe("");
         expect(stored.exitCode).toBe(0);
-        const named = [{ domain: "api.example.com", header: "Authorization", allowHttp: false }];
+        const named = [{ domain: "api.example.com", header: "Authorization", allowHttp: false, secret: "ts-api" }];
         const patched = await sandbox.patchEgress({ credentials: [{ secret: "ts-api" }] });
         expect(patched.credentials).toEqual(named);
         await expect(
