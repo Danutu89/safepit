@@ -467,6 +467,14 @@ func (s *Server) Handler() http.Handler {
 			s.servePreview(w, r, id, port)
 			return
 		}
+		if r.ProtoMajor != 1 {
+			// Only previews are offered HTTP/2, but a browser may use their connection
+			// for every host its certificate and address fit. The API is not for it:
+			// tunnels and WebSockets need HTTP/1.1. On 421 the browser asks again on a
+			// connection of its own.
+			s.writeErr(w, r, &apiError{code: http.StatusMisdirectedRequest, msg: "this HTTP/2 connection is only for previews; use another one, with HTTP/1.1"})
+			return
+		}
 		if !storableText(r.URL.Path) {
 			s.writeErr(w, r, &apiError{code: http.StatusBadRequest, msg: "the path must be UTF-8 text without NUL"})
 			return
@@ -961,6 +969,7 @@ func (s *Server) proxyEdited(w http.ResponseWriter, r *http.Request, nc *nodeCon
 			pr.Out.URL = &url.URL{Scheme: base.Scheme, Host: base.Host, Path: path, RawQuery: pr.In.URL.RawQuery}
 			pr.Out.Header.Del("Authorization")
 			pr.Out.Header.Del("X-API-Key")
+			pr.Out.Header.Del(proto.HeaderPreviewBrowser) // whatever a client sent
 			nc.sign(pr.Out)
 			for k, vs := range extra {
 				pr.Out.Header[k] = vs
@@ -1093,8 +1102,11 @@ func (s *Server) servePreview(w http.ResponseWriter, r *http.Request, id string,
 	if clean != "/" && strings.HasSuffix(r.URL.Path, "/") {
 		clean += "/"
 	}
-	s.proxyToNode(w, r, nc, previewPath(sb.ID, port, clean),
-		http.Header{proto.HeaderPreviewPath: {r.URL.EscapedPath()}})
+	extra := http.Header{proto.HeaderPreviewPath: {r.URL.EscapedPath()}}
+	if manyAtOnce(r) {
+		extra[proto.HeaderPreviewBrowser] = []string{r.RemoteAddr}
+	}
+	s.proxyToNode(w, r, nc, previewPath(sb.ID, port, clean), extra)
 }
 
 // previewPath is where a node serves a port of a sandbox.

@@ -710,7 +710,9 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 	a.Gateway = gw
 	a.srv = &http.Server{Handler: a.Gateway.Handler(), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: idleTimeout}
 	if bundle != nil {
-		a.srv.TLSConfig = bundle.config
+		a.srv.TLSConfig = previewHTTP2(bundle.config, cfg.Domain)
+		// What browsers expect. A page with more waits for an answer to end.
+		a.srv.HTTP2 = &http.HTTP2Config{MaxConcurrentStreams: 100}
 	}
 	if ln80 != nil {
 		a.srv80 = &http.Server{Handler: bundle.httpHandler, ReadHeaderTimeout: 15 * time.Second, IdleTimeout: idleTimeout}

@@ -138,6 +138,13 @@ func (s *Server) fromOwnPage(r *http.Request, id string) bool {
 	return ok && strings.EqualFold(from, id)
 }
 
+// manyAtOnce reports whether a browser made r over HTTP/2. It asks for a hundred
+// files of a page at once then, instead of six. Other clients choose how many
+// they send, as over HTTP/1.1, and a proxy in front speaks for many browsers.
+func manyAtOnce(r *http.Request) bool {
+	return r.ProtoMajor != 1 && r.Header.Get("Sec-Fetch-Mode") != "" && r.Header.Get("X-Forwarded-For") == ""
+}
+
 // withoutPreviewAuth returns r without the preview token (cookie and query):
 // whoever holds it can open the preview, so the app must not see it.
 // Everything else is left as the client sent it.

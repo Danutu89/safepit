@@ -723,7 +723,7 @@ Access control:
 
 Port 22 has no preview (`400` on the preview host, on `GET /v1/sandboxes/{id}/preview/22`, and on `get_preview_url`, regardless of whether the sandbox exists). Use the [TCP tunnel](#tcp-tunnel) for SSH instead.
 
-If nothing listens on port `P`, preview returns `502` with `preview: nothing listening on port P`. If the sandbox is unreachable, it returns `502` with `sandbox unreachable` and a log reference.
+If nothing listens on port `P`, preview returns `502` with `preview: nothing listening on port P`. If the app there closes the connection or doesn't accept it, the `502` says that it gave no answer, and why. If the sandbox is unreachable, it returns `502` with `sandbox unreachable` and a log reference.
 
 DNS needs one wildcard record `*.safepit.<domain>` pointing at the gateway and one wildcard certificate. Locally, `*.safepit.localhost` resolves to `127.0.0.1` in most browsers (`http://3000-<id>.safepit.localhost:8080/`).
 
