@@ -140,7 +140,9 @@ def test_the_tar(tmp_path: Path) -> None:
     if program is None:
         pytest.skip("no tar")
     (tmp_path / "t.tar").write_bytes(body)
-    out = subprocess.run([program, "-xOf", str(tmp_path / "t.tar")], capture_output=True, check=True)
+    # P: GNU tar refuses a name with ".." otherwise. O: nothing is written.
+    out = subprocess.run([program, "-xOPf", str(tmp_path / "t.tar")], capture_output=True)
+    assert (out.returncode, out.stderr) == (0, b"")
     assert out.stdout == b"".join(data for _, data in want)
 
 
