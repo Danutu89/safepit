@@ -24,12 +24,21 @@ type logLimits struct {
 var defaultLogLimits = logLimits{size: 8 << 20, keep: 4 << 20, finished: 16, grace: time.Minute}
 
 // The pauses between two looks at the logs: short while one grows fast, long
-// when no background process runs.
+// when no background process runs, or when the system tells about the next write.
 const (
 	logCheckFast = 50 * time.Millisecond
 	logCheckSlow = 250 * time.Millisecond
 	logCheckIdle = 10 * time.Second
+	// logQuiet is how long nothing is written before the system is asked to tell:
+	// a process that writes every moment would only make it tell every moment.
+	logQuiet = time.Second
 )
+
+// logWatch tells, once for each arm, that a log was written to or cut.
+type logWatch interface {
+	arm(*os.File) bool // false: it can't
+	close()
+}
 
 // droppedMark starts a log whose older output is gone.
 const droppedMark = "[safepit: older output of this process was dropped]\n"
@@ -66,21 +75,61 @@ func (s *Server) watchLog(l *bgLog) {
 	}
 }
 
+// wakeLogs ends a wait for the next write.
+func (s *Server) wakeLogs() {
+	select {
+	case s.logWoken <- struct{}{}:
+	default: // it was told already
+	}
+}
+
 func (s *Server) watchLogs() {
 	pause := logCheckFast
 	t := time.NewTimer(pause)
 	defer t.Stop()
+	var watch logWatch
+	defer func() {
+		if watch != nil {
+			watch.close()
+		}
+	}()
+	waits := false                      // for a write that watch tells about
+	quietAt := time.Now().Add(logQuiet) // when it may, if nothing is written until then
+	var looked time.Time
 	for {
 		select {
 		case <-s.stopLogs:
 			return
 		case <-s.logStarted:
-			pause = logCheckFast
+			pause, waits, quietAt = logCheckFast, false, time.Now().Add(logQuiet)
+		case <-s.logWoken:
+			if !waits {
+				continue // the timer comes soon enough
+			}
+			pause, waits, quietAt = logCheckSlow, false, time.Now().Add(logQuiet)
+			// Not sooner after the last look than if there were no watch.
+			t.Reset(max(logCheckFast, logCheckSlow-time.Since(looked)))
+			continue
 		case <-t.C:
-			grew, running := s.checkLogs()
+			grew, written, running := s.checkLogs()
+			looked, waits = time.Now(), false
+			if written {
+				quietAt = looked.Add(logQuiet)
+			}
+			if running && !grew && !looked.Before(quietAt) {
+				if watch == nil {
+					watch = s.newLogWatch(s.wakeLogs)
+				}
+				if waits = watch != nil && s.armLogs(watch); !waits {
+					quietAt = looked.Add(logCheckIdle) // not at every look
+				}
+			}
 			switch {
 			case grew:
 				pause = logCheckFast
+			case waits:
+				// Also in case the watch is lost, as it may be in a restored sandbox.
+				pause = logCheckIdle
 			case running:
 				pause = min(2*pause, logCheckSlow)
 			default:
@@ -91,11 +140,35 @@ func (s *Server) watchLogs() {
 	}
 }
 
-// checkLogs applies the limits. grew says whether a log got much longer since
-// the last time, running whether a background process still runs.
-func (s *Server) checkLogs() (grew, running bool) {
+// armLogs has watch tell about the next write to any log, and reports whether
+// it will and nothing was written since the last look.
+func (s *Server) armLogs(watch logWatch) bool {
 	s.checkingLogs.Lock()
 	defer s.checkingLogs.Unlock()
+	s.mu.Lock()
+	logs := slices.Clone(s.logs)
+	s.mu.Unlock()
+	for _, l := range logs {
+		if l.bounded {
+			continue
+		}
+		if !watch.arm(l.f) {
+			return false
+		}
+		if fi, err := l.f.Stat(); err != nil || fi.Size() != l.seen {
+			return false // written before the watch was there: it won't tell
+		}
+	}
+	return true
+}
+
+// checkLogs applies the limits. grew says whether a log got much longer since
+// the last time, written whether one that it bounds changed at all, running
+// whether a background process still runs.
+func (s *Server) checkLogs() (grew, written, running bool) {
+	s.checkingLogs.Lock()
+	defer s.checkingLogs.Unlock()
+	s.logChecks++
 	s.mu.Lock()
 	logs := slices.Clone(s.logs)
 	s.mu.Unlock()
@@ -108,6 +181,7 @@ func (s *Server) checkLogs() (grew, running bool) {
 		if fi, err := l.f.Stat(); err == nil {
 			size := fi.Size()
 			grew = grew || size-l.seen > s.logLimits.size/16
+			written = written || !l.bounded && size != l.seen
 			if !l.bounded && fileUsage(fi) > s.logLimits.size {
 				grew = true
 				if n, dropped, err := dropHead(l.f, size, s.logLimits.keep); err != nil {
@@ -137,7 +211,7 @@ func (s *Server) checkLogs() (grew, running bool) {
 			extra--
 		}
 	}
-	return grew, running
+	return grew, written, running
 }
 
 // removeLog deletes a log that nothing can write to any more. While something

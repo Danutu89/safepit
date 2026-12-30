@@ -130,8 +130,12 @@ type Server struct {
 	watchingLogs bool          // under mu
 	checkingLogs sync.Mutex    // held by checkLogs, before mu
 	logStarted   chan struct{} // there is another log to watch
+	logWoken     chan struct{} // a quiet log was written to, or its process ended
 	stopLogs     chan struct{} // closed by Close
 	closeOnce    sync.Once
+
+	newLogWatch func(wake func()) logWatch // returns nil if there is none; others in tests
+	logChecks   int                        // calls of checkLogs, under checkingLogs; for the tests
 
 	x11Dir       string        // where the screens have their sockets
 	desktopPort  int           // of the web page of the desktop
@@ -185,6 +189,7 @@ func New(cfg Config) (*Server, error) {
 	s.tcpPing = tcpPingEvery
 	s.x11Dir, s.desktopPort, s.desktopInput = x11.SocketDir, proto.DesktopPort, make(chan struct{}, 1)
 	s.logLimits, s.logStarted, s.stopLogs = defaultLogLimits, make(chan struct{}, 1), make(chan struct{})
+	s.logWoken, s.newLogWatch = make(chan struct{}, 1), newLogWatch
 	s.started.Store(time.Now())
 	s.locked.Store(cfg.Locked)
 	s.touch()
