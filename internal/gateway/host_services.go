@@ -36,6 +36,11 @@ func CheckHostService(name string, req proto.PutHostServiceRequest) error {
 	if len(req.Owners) > maxServiceOwners {
 		return fmt.Errorf("owners: at most %d", maxServiceOwners)
 	}
+	for name, n := range map[string]*int{"max_connections": req.MaxConnections, "max_connections_per_owner": req.MaxConnectionsPerOwner} {
+		if n != nil && (*n < 0 || *n > proto.MaxServiceConnLimit) {
+			return fmt.Errorf("%s must be from 0 (no limit) to %d", name, proto.MaxServiceConnLimit)
+		}
+	}
 	for _, o := range req.Owners {
 		if !okOwner(o) {
 			return errors.New("owners has a bad owner id")
@@ -47,7 +52,15 @@ func CheckHostService(name string, req proto.PutHostServiceRequest) error {
 func hostService(name string, req proto.PutHostServiceRequest) proto.HostService {
 	owners := slices.Clone(req.Owners)
 	slices.Sort(owners)
-	return proto.HostService{Name: name, Socket: req.Socket, Owners: slices.Compact(owners)}
+	h := proto.HostService{Name: name, Socket: req.Socket, Owners: slices.Compact(owners),
+		MaxConnections: proto.DefaultServiceConns, MaxConnectionsPerOwner: proto.DefaultServiceOwnerConns}
+	if req.MaxConnections != nil {
+		h.MaxConnections = *req.MaxConnections
+	}
+	if req.MaxConnectionsPerOwner != nil {
+		h.MaxConnectionsPerOwner = *req.MaxConnectionsPerOwner
+	}
+	return h
 }
 
 // PutHostService makes a service, or replaces the one of that name.
@@ -131,7 +144,8 @@ func (s *Server) servicesTable(ctx context.Context) (*proto.HostServiceTable, er
 	}
 	t := &proto.HostServiceTable{Rev: rev, Services: make([]proto.HostSocket, len(list))}
 	for i, h := range list {
-		t.Services[i] = proto.HostSocket{Name: h.Name, Socket: h.Socket, Owners: h.Owners}
+		t.Services[i] = proto.HostSocket{Name: h.Name, Socket: h.Socket, Owners: h.Owners,
+			MaxConnections: h.MaxConnections, MaxConnectionsPerOwner: h.MaxConnectionsPerOwner}
 	}
 	return t, nil
 }

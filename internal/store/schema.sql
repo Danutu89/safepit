@@ -318,6 +318,8 @@ CREATE TABLE IF NOT EXISTS host_services (
     name       TEXT PRIMARY KEY,
     socket     TEXT        NOT NULL,
     owners     TEXT        NOT NULL,              -- JSON list; "*" = every owner
+    max_conns       INTEGER NOT NULL DEFAULT 0,   -- open connections on a node; 0 = no limit
+    max_owner_conns INTEGER NOT NULL DEFAULT 0,   -- of them, those of one owner
     created_at TIMESTAMPTZ NOT NULL,
     updated_at TIMESTAMPTZ NOT NULL
 );

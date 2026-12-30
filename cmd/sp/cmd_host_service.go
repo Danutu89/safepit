@@ -58,13 +58,13 @@ func cmdHostServiceList(args []string) error {
 		return err
 	}
 	tw := tabwriter.NewWriter(cliOut, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "NAME\tSOCKET\tOWNERS")
+	fmt.Fprintln(tw, "NAME\tSOCKET\tCONNECTIONS\tPER OWNER\tOWNERS")
 	for _, h := range list {
 		owners := strings.Join(h.Owners, ",")
 		if owners == "" {
 			owners = "-"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\n", sanitizeCell(h.Name), sanitizeCell(h.Socket), sanitizeCell(owners))
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%s\n", sanitizeCell(h.Name), sanitizeCell(h.Socket), h.MaxConnections, h.MaxConnectionsPerOwner, sanitizeCell(owners))
 	}
 	return tw.Flush()
 }
@@ -74,12 +74,14 @@ func cmdHostServiceSet(args []string) error {
 	socket := fs.String("socket", "", "absolute path of the Unix socket on the servers; the node connects as the user nobody")
 	var owners cliKVFlag
 	fs.Var(&owners, "owners", "who may use it: owner ids, comma-separated, repeatable; '*' = every owner, none = nobody")
+	conns := fs.Int("max-connections", proto.DefaultServiceConns, "open connections at once on each server, of all sandboxes together; 0 = no limit")
+	perOwner := fs.Int("max-connections-per-owner", proto.DefaultServiceOwnerConns, "the same for the sandboxes of one owner; 0 = no limit")
 	name, err := parseOneArg(fs, args)
 	if err != nil {
 		return err
 	}
 	if name == "" || *socket == "" || len(owners) == 0 {
-		return errors.New("usage: sp host-service set <name> --socket PATH --owners OWNERS [--data-dir …] [--store …]")
+		return errors.New("usage: sp host-service set <name> --socket PATH --owners OWNERS [--max-connections N] [--max-connections-per-owner N] [--data-dir …] [--store …]")
 	}
 	ids, err := listFlag("--owners", owners)
 	if err != nil {
@@ -93,7 +95,7 @@ func cmdHostServiceSet(args []string) error {
 		return err
 	}
 	defer st.Close()
-	h, _, err := gateway.PutHostService(context.Background(), st, name, proto.PutHostServiceRequest{Socket: *socket, Owners: ids})
+	h, _, err := gateway.PutHostService(context.Background(), st, name, proto.PutHostServiceRequest{Socket: *socket, Owners: ids, MaxConnections: conns, MaxConnectionsPerOwner: perOwner})
 	if err != nil {
 		return fmt.Errorf("host-service set: %w", err)
 	}

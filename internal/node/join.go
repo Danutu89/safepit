@@ -62,6 +62,8 @@ func (n *Node) Register(ctx context.Context, jc JoinConfig) (proto.RegisterNodeR
 		SandboxIDs:      n.held(),
 		Features:        proto.NodeFeatures,
 	}
+	// A change can come from the gateway before this answer does.
+	rev := n.services.rev()
 	var resp proto.RegisterNodeResponse
 	// Send the current node token when there is one (re-registration sends
 	// it as X-Safepit-Node-Token so an online node cannot be hijacked with just
@@ -83,7 +85,7 @@ func (n *Node) Register(ctx context.Context, jc JoinConfig) (proto.RegisterNodeR
 		}
 	}
 	n.installTokens(resp.NodeToken, previous)
-	n.setServices(resp.HostServices, anyRev)
+	n.setServices(resp.HostServices, rev)
 	return resp, nil
 }
 

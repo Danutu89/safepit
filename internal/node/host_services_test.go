@@ -303,7 +303,7 @@ func TestDamagedServiceTable(t *testing.T) {
 	if n.services.rev() != 0 || !strings.Contains(log, "services of the host are unknown") {
 		t.Errorf("%s", log)
 	}
-	n.setServices(table(1), anyRev)
+	n.setServices(table(1), 0)
 	st, err := os.Stat(filepath.Join(d.state, servicesFile))
 	if err != nil || st.Mode().Perm() != 0o600 {
 		t.Error(fmt.Sprint(st, err))

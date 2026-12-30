@@ -27,7 +27,7 @@ func testHostServices(t *testing.T, st store.Store) {
 	}
 	is(false)
 	at := us(time.Now().Add(-time.Hour))
-	my := proto.HostService{Name: "mysql", Socket: "/run/my.sock", Owners: []string{"o1", "o2"}, UpdatedAt: at}
+	my := proto.HostService{Name: "mysql", Socket: "/run/my.sock", Owners: []string{"o1", "o2"}, MaxConnections: 9, MaxConnectionsPerOwner: 3, UpdatedAt: at}
 	got, isNew, err := st.PutHostService(ctx, my)
 	must(t, err)
 	my.CreatedAt = at
@@ -39,7 +39,7 @@ func testHostServices(t *testing.T, st store.Store) {
 	_, _, err = st.PutHostService(ctx, cache)
 	must(t, err)
 	is(true, cache, my)
-	my.Socket, my.Owners, my.UpdatedAt = "/run/2.sock", []string{"*"}, at.Add(time.Minute)
+	my.Socket, my.Owners, my.MaxConnections, my.UpdatedAt = "/run/2.sock", []string{"*"}, 8, at.Add(time.Minute)
 	got, isNew, err = st.PutHostService(ctx, my)
 	must(t, err)
 	if isNew || !reflect.DeepEqual(got, my) {

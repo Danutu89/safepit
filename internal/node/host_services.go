@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Danutu89/safepit/internal/guest"
@@ -48,6 +49,42 @@ type serviceTable struct {
 	mu   sync.RWMutex
 	t    proto.HostServiceTable
 	path string // "" keeps nothing
+
+	// The open connections of all sandboxes, by service and by its users.
+	openMu sync.Mutex
+	open   map[serviceUser]int
+}
+
+// serviceUser is an owner who uses a service; "" stands for all of them.
+type serviceUser struct{ service, owner string }
+
+// take counts a connection of owner to s, unless that is one too many. The
+// caller calls release when it ends. A login of the service can't do this: what
+// fills up its connections needs none.
+func (t *serviceTable) take(s proto.HostSocket, owner string) (release func(), full string) {
+	all, own := serviceUser{service: s.Name}, serviceUser{s.Name, owner}
+	t.openMu.Lock()
+	defer t.openMu.Unlock()
+	switch {
+	case s.MaxConnections > 0 && t.open[all] >= s.MaxConnections:
+		return nil, "the service has as many connections as it may on this node"
+	case s.MaxConnectionsPerOwner > 0 && t.open[own] >= s.MaxConnectionsPerOwner:
+		return nil, "the owner has as many connections to the service as they may on this node"
+	}
+	if t.open == nil {
+		t.open = map[serviceUser]int{}
+	}
+	t.open[all]++
+	t.open[own]++
+	return func() {
+		t.openMu.Lock()
+		defer t.openMu.Unlock()
+		for _, u := range []serviceUser{all, own} {
+			if t.open[u]--; t.open[u] == 0 {
+				delete(t.open, u)
+			}
+		}
+	}, ""
 }
 
 func (t *serviceTable) rev() int64 {
@@ -56,11 +93,13 @@ func (t *serviceTable) rev() int64 {
 	return t.t.Rev
 }
 
-func (t *serviceTable) socket(owner, name string) string {
+func (t *serviceTable) find(owner, name string) proto.HostSocket {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	return t.t.Socket(owner, name)
+	return t.t.For(owner, name)
 }
+
+func (t *serviceTable) socket(owner, name string) string { return t.find(owner, name).Socket }
 
 func (n *Node) loadServices() {
 	if n.cfg.StateDir == "" || n.records.err != nil {
@@ -82,9 +121,6 @@ func (n *Node) loadServices() {
 	n.services.t = t
 }
 
-// anyRev, for setServices, takes a table whatever it has now.
-const anyRev = -1
-
 // setServices takes a table of the gateway and closes the connections that it
 // doesn't allow. One that is older than what the node has comes late, unless the
 // gateway knew that: asked is the Rev it was told, and then its store went back
@@ -95,7 +131,7 @@ func (n *Node) setServices(t *proto.HostServiceTable, asked int64) {
 	}
 	s := &n.services
 	s.mu.Lock()
-	if asked != anyRev && t.Rev <= s.t.Rev && t.Rev >= asked {
+	if t.Rev <= s.t.Rev && t.Rev >= asked {
 		s.mu.Unlock()
 		return
 	}
@@ -162,6 +198,7 @@ type serviceHost struct {
 	log      *slog.Logger
 
 	places chan struct{}
+	active atomic.Int64 // when data last went through, in unix nanoseconds
 
 	mu      sync.Mutex
 	conns   map[*serviceConn]struct{} // nil once it is closed
@@ -279,14 +316,21 @@ func (h *serviceHost) link(link net.Conn) {
 	if err != nil {
 		return
 	}
-	socket := ""
+	var service proto.HostSocket
 	if h.names[name] {
-		socket = h.table.socket(h.owner, name)
+		service = h.table.find(h.owner, name)
 	}
+	socket := service.Socket
 	if socket == "" {
 		h.refuse("not one of its services", "service", clip(name))
 		return
 	}
+	release, full := h.table.take(service, h.owner)
+	if full != "" {
+		h.refuse(full, "service", name, "owner", h.owner)
+		return
+	}
+	defer release()
 	ctx, cancel := context.WithTimeout(context.Background(), serviceDial)
 	host, err := servicelink.DialHost(ctx, socket)
 	cancel()
@@ -303,7 +347,47 @@ func (h *serviceHost) link(link net.Conn) {
 	if gone || h.table.socket(h.owner, name) != socket {
 		return
 	}
-	_ = servicelink.Join(host, link)
+	_ = servicelink.Join(&activeConn{host, &h.active}, link)
+}
+
+// activeConn notes when something last went through it.
+type activeConn struct {
+	net.Conn
+	at *atomic.Int64
+}
+
+func (c *activeConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if n > 0 {
+		c.at.Store(time.Now().UnixNano())
+	}
+	return n, err
+}
+
+func (c *activeConn) Write(b []byte) (int, error) {
+	n, err := c.Conn.Write(b)
+	if n > 0 {
+		c.at.Store(time.Now().UnixNano())
+	}
+	return n, err
+}
+
+func (c *activeConn) CloseWrite() error {
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return nil
+}
+
+// noteServices counts what e said to its services, or they to it, as work: one
+// that is paused in the middle of a transaction holds its locks. Caller holds
+// e.op.
+func (e *entry) noteServices() {
+	if h := e.services.Load(); h != nil {
+		if at := h.active.Load(); at > e.busyAt.Load() {
+			e.busyAt.Store(at)
+		}
+	}
 }
 
 func (h *serviceHost) track(c *serviceConn) bool {

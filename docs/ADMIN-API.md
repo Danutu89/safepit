@@ -327,7 +327,7 @@ A host service is a Unix socket on the servers, such as that of a database, whic
 | --- | --- | --- |
 | `GET` | `/admin/v1/host-services` | List, by name |
 | `GET` | `/admin/v1/host-services/{service}` | One |
-| `PUT` | `/admin/v1/host-services/{service}` | All of it: `{"socket", "owners"}` → `201` new, `200` replaced |
+| `PUT` | `/admin/v1/host-services/{service}` | All of it: `{"socket", "owners", "max_connections"?, "max_connections_per_owner"?}` → `201` new, `200` replaced |
 | `DELETE` | `/admin/v1/host-services/{service}` | `204` |
 
 ```json
@@ -340,7 +340,9 @@ PUT /admin/v1/host-services/mysql
 - **A change holds for sandboxes that run.** Every node that can be reached has it when the answer comes, and the others within a heartbeat (10 seconds). New connections go to the new socket. Those to the old one, or of an owner who lost the service, are closed. A sandbox keeps the name of a service that was deleted, and gets it back when there is one of that name again.
 - **The node connects as the user `nobody`** (65534) when it runs as root, without groups. A socket has to let every local user connect, as those of MySQL, MariaDB and Postgres do. For one that doesn't, such as that of Redis on some systems, change its mode. This is on purpose: MariaDB, MySQL and Postgres can let a local user in without a password by who connects, so a sandbox must not look like root; and an admin token must not reach sockets that only root may use, such as Docker's.
 - So a database sees all sandboxes as the same local user. Give each owner a login of its own, with a password, and no account that is let in by `unix_socket`, `auth_socket`, `peer` or `trust` for `nobody` or for everybody.
-- A sandbox can have 128 connections open to its services. Databases often allow fewer for everybody together, such as the 151 of MySQL, so limit those of each login too (`MAX_USER_CONNECTIONS`, `CONNECTION LIMIT`): else one sandbox can keep the others out.
+- **Limits of connections**, on each node: `max_connections` for all sandboxes together (default 100) and `max_connections_per_owner` for those of one owner (default 50). `0` is no limit, and a `PUT` without them sets the defaults. One sandbox has at most 128, all its services together. A connection over a limit is closed at once, and the log of the node says which one; those that are open stay when a limit gets lower.
+- Keep `max_connections`, times the number of nodes that share a database, under what the database takes, such as the 151 of MySQL. Limits in the database itself, such as `MAX_USER_CONNECTIONS` of MySQL or `CONNECTION LIMIT` of Postgres, count only after a login: they don't stop a sandbox that opens connections and never logs in.
+- **Not for every program.** The node is `nobody` when it connects. A service that asks the kernel who sent each message (`SO_PASSCRED`, `SCM_CREDENTIALS`), as some system daemons do, sees the node itself there, which is root. Don't offer such a service. MySQL, MariaDB, Postgres and Redis look at the connection, if at all.
 - `GET /admin/v1` has `host_services` in `features`, and so does a node that can do this. One without it isn't chosen; with no other, `409 node_too_old`.
 - With the server in a container, the socket has to be in there: mount its directory.
 - On the server: `sp host-service set mysql --socket /run/mysqld/mysqld.sock --owners ws_7f3k`, `ls` and `rm`. The nodes know it with their next heartbeat.

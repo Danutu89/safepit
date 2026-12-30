@@ -427,8 +427,8 @@ A sandbox has no network card, and its egress doesn't reach private addresses. T
 - The answer and `GET /v1/sandboxes/{id}` have the same `services`. They can't be changed later.
 - They are there before the services of the template start. A fork, a rebuild, a resize and a restore in place keep them. A [named snapshot](SNAPSHOTS.md) has none: name them again for a sandbox that starts from one.
 - **Connections** break when the sandbox hibernates, is saved or forked on Firecracker, and when its node restarts. New ones work as soon as it runs again; one opened meanwhile waits for the node for up to 5 seconds. So a program has to be able to connect again, as with any database.
-- At most 128 connections at once for all services of a sandbox. The next one is closed at once.
-- An open connection doesn't keep a sandbox awake.
+- At most 128 connections at once for all services of a sandbox, and fewer if whoever runs the server [says so](ADMIN-API.md#host-services) for a service or an owner. The next one is closed at once.
+- Data to or from a service counts as activity, so a sandbox isn't paused in the middle of a transaction that goes on. An open connection without data doesn't: a query that says nothing for longer than the sandbox may be idle needs a [lease](#leases).
 - No service (`409 node_too_old`) on nodes from before this. A template whose guest agent is older has to be built and installed again; the create says so.
 
 ### Policies of API keys
@@ -942,7 +942,7 @@ Registration and heartbeat rules:
 - Empty `url` selects tunnel mode. `id` must be at most 253 bytes of UTF-8 without control characters or `/ ? # % \|`, and not `.` or `..` (invalid IDs, NUL bytes, or numbers over 32 bits return `400` before checking the join token).
 - Re-registering an online node (fresh heartbeat within the 30 s TTL, not revoked) also requires its current node token in `X-Safepit-Node-Token` (`409` otherwise). An offline or revoked node ID can re-register with just a join token and gets a fresh random token. A registered node can re-register with its own node token alone even after the join token expired.
 - `features` lists what the node can do that older ones can't, such as `suspend`. `stored` maps each hibernated sandbox to the bytes that it takes. `usage` is `{source, totals: [{sandbox_id, hour, vcpus, memory_mib, active_ms, egress_bytes_in, egress_bytes_out}]}`: totals that only grow, sent again until the gateway answers `usage_taken`. `states` maps each sandbox to its state; it is left out while the node has events to send. Without them the gateway treats the node as [one from before](ADMIN-API.md#upgrades-and-old-versions).
-- `host_services` is `proto.HostServiceTable {rev, services: [{name, socket, owners}]}`, all [host services](#host-services) of the server. It is in the answer to a heartbeat when the node said another `host_services_rev`.
+- `host_services` is `proto.HostServiceTable {rev, services: [{name, socket, owners, max_connections?, max_connections_per_owner?}]}`, all [host services](#host-services) of the server. It is in the answer to a heartbeat when the node said another `host_services_rev`.
 - Using a pending rotation token on heartbeat or tunnel promotes it to current. The old token stays valid until promotion.
 - `sandbox_ids` lists all sandboxes the node holds (`[]` means none; omitted by older nodes or when hibernated records cannot be read). If a live sandbox is missing from the list, the gateway double-checks `GET /internal/v1/held` (which also returns `ended`: `{"sandbox_ids": […], "ended": {"<id>": "<reason>"}}`) before marking it `lost`. Sandboxes being deleted are skipped (a failed delete is re-checked after 3 minutes). Unknown sandboxes are only logged.
 

@@ -114,12 +114,12 @@ program ─► Unix socket or 127.0.0.1:port ─► guest-agent ─► vsock 100
 ```
 
 - **Who decides.** The gateway checks the names of a create against the owner. It gives the nodes a table with all services, their sockets and owners, and a number that grows with each change: when a node registers, in the answer to a heartbeat when the node has another number, and at once after a change through the admin API. The node looks at the table for every connection, and closes the open ones that a new table doesn't allow. The record of a sandbox has only names (`Spec.Services`), so copies and records need nothing of their own when a service moves or goes.
-- **What the guest can do.** It says which service a connection is for, and the node checks that the sandbox was given that one. More than 128 connections, a wrong name, or 10 seconds without one end the connection.
+- **What the guest can do.** It says which service a connection is for, and the node checks that the sandbox was given that one. More than 128 connections, more than the service or the owner may have on the node, a wrong name, or 10 seconds without one end the connection.
 - **Frames.** Data goes over the link with its length in front, 4 bytes, and an empty frame says that a side has ended. Without it a half-closed connection would hang: Firecracker's vsock tells the host nothing when the guest shuts down its writing, and closes both directions when the host does. A link that ends without that frame is passed on as a broken connection, not as an end.
 - **Latency.** Each side reads and writes at once: no timer, no waiting for a full buffer, one write for each read. [Numbers](PERFORMANCE.md#host-services).
 - **Sockets.** On Firecracker the node listens on `v.sock_10003` in the jail, on gVisor on `services.sock` in the directory that the sandbox has at `/run/safepit`. It opens it once the VM exists. A guest that finds nobody there, after a wake or while the node starts again, tries again for 5 seconds.
 - **Restarts.** The table is in `<data-dir>/host-services.json` and the names in the record of the sandbox, so connections work again before the gateway is back. The listeners in the guest are in its agent, so they come back with its memory.
-- **As nobody.** A node that is root connects with the effective user and group 65534 and no groups, in a thread of its own (`internal/servicelink/dial_linux.go`). To the service, `SO_PEERCRED` says nobody, not root.
+- **As nobody.** A node that is root connects with the effective user and group 65534 and no groups, in a thread of its own (`internal/servicelink/dial_linux.go`). To the service, `SO_PEERCRED` says nobody, not root. Only for the connection: `SCM_CREDENTIALS` on a message has the real user of the node.
 - **Before the template's services.** The node holds them back (`HoldStart`) until the sockets are there, so that they can connect when they start.
 
 ### Firecracker runtime

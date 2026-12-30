@@ -924,6 +924,7 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 				return err
 			}
 		}
+		e.closeServices() // those of the VM before
 		e.spec.EgressAddr = e.egressAddr
 		if _, err := n.wake(ctx, e); err != nil {
 			if errors.Is(err, runtime.ErrSnapshotUsed) {
@@ -1641,6 +1642,7 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 		}
 		n.trimNowAndThen(ctx, e)
 		d := n.pauseAfter(e)
+		e.noteServices()
 		// Also when it isn't idle yet: it notes when the last one ended.
 		if e.leases.active(e, now) {
 			return
@@ -1728,6 +1730,7 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 			n.log.Warn("hibernate: destroy failed", "sandbox", e.id, "err", err)
 			return
 		}
+		e.closeServices()
 		e.state.set(proto.StateHibernated)
 		n.noteStored(ctx, e)
 		n.saveHistory(e)

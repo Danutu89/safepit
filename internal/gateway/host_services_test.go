@@ -76,7 +76,8 @@ func TestAdminHostServices(t *testing.T) {
 	}
 	const path = "/admin/v1/host-services/mysql"
 	h := admIn[proto.HostService](s, 201, "PUT", path, `{"socket":"/run/my.sock","owners":["b","a","b"]}`)
-	if h.Name != "mysql" || h.Socket != "/run/my.sock" || !reflect.DeepEqual(h.Owners, []string{"a", "b"}) || h.CreatedAt.IsZero() {
+	if h.Name != "mysql" || h.Socket != "/run/my.sock" || !reflect.DeepEqual(h.Owners, []string{"a", "b"}) || h.CreatedAt.IsZero() ||
+		h.MaxConnections != proto.DefaultServiceConns || h.MaxConnectionsPerOwner != proto.DefaultServiceOwnerConns {
 		t.Errorf("%+v", h)
 	}
 	// The node has it when the answer is there.
@@ -84,7 +85,10 @@ func TestAdminHostServices(t *testing.T) {
 	if first.Socket("a", "mysql") != "/run/my.sock" || first.Socket("c", "mysql") != "" {
 		t.Errorf("%+v", first)
 	}
-	h2 := admIn[proto.HostService](s, 200, "PUT", path, `{"socket":"/run/2.sock","owners":["*"]}`)
+	h2 := admIn[proto.HostService](s, 200, "PUT", path, `{"socket":"/run/2.sock","owners":["*"],"max_connections":0,"max_connections_per_owner":7}`)
+	if got := n.last(t).For("c", "mysql"); got.MaxConnections != 0 || got.MaxConnectionsPerOwner != 7 {
+		t.Errorf("the node got %+v", got)
+	}
 	if !h2.CreatedAt.Equal(h.CreatedAt) || n.last(t).Rev <= first.Rev || n.last(t).Socket("c", "mysql") != "/run/2.sock" {
 		t.Errorf("%+v, %+v", h2, n.last(t))
 	}
@@ -92,7 +96,8 @@ func TestAdminHostServices(t *testing.T) {
 		t.Errorf("%+v, want %+v", got, h2)
 	}
 	for _, bad := range []string{`{}`, `{"socket":"/run/a"}`, `{"socket":"run/a","owners":[]}`, `{"socket":"/run/../a","owners":[]}`, `{"socket":"@a","owners":[]}`,
-		`{"socket":"/run/a","owners":[""]}`, `{"socket":"/run/a","owners":[],"path":"/a"}`} {
+		`{"socket":"/run/a","owners":[""]}`, `{"socket":"/run/a","owners":[],"path":"/a"}`,
+		`{"socket":"/run/a","owners":[],"max_connections":-1}`, `{"socket":"/run/a","owners":[],"max_connections_per_owner":100001}`} {
 		s.admCode(400, "invalid_request", "PUT", path, bad)
 	}
 	s.admCode(400, "invalid_request", "PUT", "/admin/v1/host-services/My%2Fsql", `{"socket":"/run/a","owners":[]}`)

@@ -85,6 +85,8 @@ CREATE TABLE IF NOT EXISTS host_services (
     name       TEXT PRIMARY KEY,
     socket     TEXT NOT NULL,
     owners     TEXT NOT NULL,
+    max_conns       INTEGER NOT NULL DEFAULT 0,
+    max_owner_conns INTEGER NOT NULL DEFAULT 0,
     created_at ` + at + ` NOT NULL,
     updated_at ` + at + ` NOT NULL
 );
@@ -103,12 +105,12 @@ func (s *SQL) raiseServicesRev(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
-const upsertHostService = `INSERT INTO host_services (name, socket, owners, created_at, updated_at) VALUES (?, ?, ?, ?, ?)
-	ON CONFLICT (name) DO UPDATE SET socket = excluded.socket, owners = excluded.owners, updated_at = excluded.updated_at`
+const upsertHostService = `INSERT INTO host_services (name, socket, owners, max_conns, max_owner_conns, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+	ON CONFLICT (name) DO UPDATE SET socket = excluded.socket, owners = excluded.owners, max_conns = excluded.max_conns, max_owner_conns = excluded.max_owner_conns, updated_at = excluded.updated_at`
 
 func (s *SQL) hostServiceArgs(h proto.HostService) ([]any, error) {
 	owners, err := json.Marshal(append([]string{}, h.Owners...))
-	return []any{h.Name, h.Socket, string(owners), s.timeArg(h.CreatedAt), s.timeArg(h.UpdatedAt)}, err
+	return []any{h.Name, h.Socket, string(owners), h.MaxConnections, h.MaxConnectionsPerOwner, s.timeArg(h.CreatedAt), s.timeArg(h.UpdatedAt)}, err
 }
 
 func (s *SQL) PutHostService(ctx context.Context, h proto.HostService) (proto.HostService, bool, error) {
@@ -162,7 +164,7 @@ func (s *SQL) ListHostServices(ctx context.Context) ([]proto.HostService, int64,
 		return nil, 0, err
 	}
 	// Read after the number, so they are at least as new.
-	rows, err := s.query(ctx, "SELECT name, socket, owners, created_at, updated_at FROM host_services")
+	rows, err := s.query(ctx, "SELECT name, socket, owners, max_conns, max_owner_conns, created_at, updated_at FROM host_services")
 	if err != nil {
 		return nil, 0, err
 	}
@@ -172,7 +174,7 @@ func (s *SQL) ListHostServices(ctx context.Context) ([]proto.HostService, int64,
 		var h proto.HostService
 		var owners string
 		var created, updated any
-		if err := rows.Scan(&h.Name, &h.Socket, &owners, &created, &updated); err != nil {
+		if err := rows.Scan(&h.Name, &h.Socket, &owners, &h.MaxConnections, &h.MaxConnectionsPerOwner, &created, &updated); err != nil {
 			return nil, 0, err
 		}
 		if err := json.Unmarshal([]byte(owners), &h.Owners); err != nil {

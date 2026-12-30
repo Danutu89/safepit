@@ -32,18 +32,32 @@ const AllOwners = "*"
 
 // HostService is a Unix socket of the servers that sandboxes may use.
 type HostService struct {
-	Name      string    `json:"name"`
-	Socket    string    `json:"socket" doc:"On the server that a sandbox runs on"`
-	Owners    []string  `json:"owners" doc:"Who may use it. *: every owner"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Name   string   `json:"name"`
+	Socket string   `json:"socket" doc:"On the server that a sandbox runs on"`
+	Owners []string `json:"owners" doc:"Who may use it. *: every owner"`
+	// 0: no limit.
+	MaxConnections         int       `json:"max_connections" doc:"Open ones at once on each server, of all sandboxes together. 0: no limit"`
+	MaxConnectionsPerOwner int       `json:"max_connections_per_owner" doc:"The same for the sandboxes of one owner. 0: no limit"`
+	CreatedAt              time.Time `json:"created_at"`
+	UpdatedAt              time.Time `json:"updated_at"`
 }
 
 // PutHostServiceRequest is the body of PUT /admin/v1/host-services/{service}.
 type PutHostServiceRequest struct {
 	Socket string   `json:"socket" doc:"Absolute path of the socket on each server. The node connects as the user nobody"`
 	Owners []string `json:"owners" doc:"Ids of the owners who may use it. *: every owner. Empty: nobody"`
+	// Nil: the defaults.
+	MaxConnections         *int `json:"max_connections,omitempty" doc:"Open ones at once on each server, of all sandboxes together. Default: 100. 0: no limit"`
+	MaxConnectionsPerOwner *int `json:"max_connections_per_owner,omitempty" doc:"The same for the sandboxes of one owner. Default: 50. 0: no limit"`
 }
+
+// What a service gets whose request names no limits: less than the 151
+// connections that MySQL has for everybody, and room for a second owner.
+const (
+	DefaultServiceConns      = 100
+	DefaultServiceOwnerConns = 50
+	MaxServiceConnLimit      = 100_000
+)
 
 // NodeServices are the services of a sandbox, for its node.
 type NodeServices struct {
@@ -65,21 +79,29 @@ type HostSocket struct {
 	Name   string   `json:"name"`
 	Socket string   `json:"socket"`
 	Owners []string `json:"owners"`
+	// As in HostService.
+	MaxConnections         int `json:"max_connections,omitempty"`
+	MaxConnectionsPerOwner int `json:"max_connections_per_owner,omitempty"`
 }
 
 // Socket returns where the service name is for owner, "" when they may not use it.
 func (t HostServiceTable) Socket(owner, name string) string {
+	return t.For(owner, name).Socket
+}
+
+// For returns the service name if owner may use it, else the zero value.
+func (t HostServiceTable) For(owner, name string) HostSocket {
 	for _, s := range t.Services {
 		if s.Name != name {
 			continue
 		}
 		for _, o := range s.Owners {
 			if o == owner || o == AllOwners {
-				return s.Socket
+				return s
 			}
 		}
 	}
-	return ""
+	return HostSocket{}
 }
 
 // GuestServicesRequest is the body of the guest's PUT /v1/services: all of the

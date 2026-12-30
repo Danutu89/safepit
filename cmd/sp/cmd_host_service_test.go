@@ -41,9 +41,9 @@ func TestHostServiceCommand(t *testing.T) {
 			t.Errorf("%v: no error", bad)
 		}
 	}
-	must("set", "db", "--socket=/run/db.sock", "--owners=team-a,dev")
+	must("set", "db", "--socket=/run/db.sock", "--owners=team-a,dev", "--max-connections=12", "--max-connections-per-owner=4")
 	must("set", "off", "--socket=/run/off.sock", "--owners=none")
-	if out := must("ls"); !strings.Contains(out, "dev,team-a") || !strings.Contains(out, "/run/off.sock") {
+	if out := must("ls"); !strings.Contains(out, "dev,team-a") || !strings.Contains(out, "/run/off.sock") || !strings.Contains(strings.Join(strings.Fields(out), " "), "/run/db.sock 12 4 dev") {
 		t.Errorf("%s", out)
 	}
 	t.Setenv("SAFEPIT_API_KEY", a.APIKey)
