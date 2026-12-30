@@ -336,7 +336,7 @@ The proxy counts bytes upstream-to-guest (`in`) and guest-to-upstream (`out`) ac
 
 The node also counts, by the hour, how long each sandbox ran and its traffic (`internal/node/usage.go`), and sends totals with its heartbeats. The gateway adds what is new to the hour, or to the oldest hour that isn't final yet (`internal/store/usage.go`). [ADMIN-API.md](ADMIN-API.md#usage) has the guarantees.
 
-Live policy updates (`PUT` or `PATCH /v1/sandboxes/{id}/egress`) close any active tunnel or in-flight response that the new policy disallows.
+Live policy updates (`PUT` or `PATCH /v1/sandboxes/{id}/egress`) close any active tunnel or in-flight response that the new policy disallows. Connections to servers that wait for a next request (up to 16 per host and 64 per sandbox, for a minute) are closed at every update.
 
 ### Who decides the policy
 
