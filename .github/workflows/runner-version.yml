@@ -47,7 +47,8 @@ jobs:
           git push --force origin "$BRANCH"
           printf '%s\n' \
             "The [release]($GITHUB_SERVER_URL/actions/runner/releases/tag/v$version), with the checksums that GitHub has for its files." "" \
-            "If this has no checks, close it and open it again. A server has the new runner once the template is built and installed there." > body.md
+            "**To start the checks, close this pull request and open it again.** GitHub starts none for one that a workflow opened or pushed to." "" \
+            "Nothing merges it by itself. A server has the new runner once the template is built and installed there." > body.md
           if [ "$(gh pr list --head "$BRANCH" --state open --json number --jq length)" != 0 ]; then
             gh pr edit "$BRANCH" --title "$title" --body-file body.md
           elif ! gh pr create --base main --head "$BRANCH" --title "$title" --body-file body.md 2> error; then
