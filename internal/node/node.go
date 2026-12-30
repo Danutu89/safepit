@@ -1444,8 +1444,12 @@ func (n *Node) destroyLocked(ctx context.Context, e *entry) error {
 	return nil
 }
 
+// closeParallel bounds the sandboxes that Close destroys or leaves at once. One
+// that Close only waits for, for an operation or for its memory, is not counted.
+const closeParallel = 16
+
 // Close destroys every sandbox, except those that the next process can resume
-// or adopt (see Config.StateDir).
+// or adopt (see Config.StateDir). It returns once it is done with all of them.
 func (n *Node) Close() error {
 	n.mu.Lock()
 	n.closing = true
@@ -1454,12 +1458,19 @@ func (n *Node) Close() error {
 		es = append(es, e)
 	}
 	n.mu.Unlock()
-	var errs []error
-	for _, e := range es {
-		if err := n.closeOne(e); err != nil {
-			errs = append(errs, fmt.Errorf("destroy %s: %w", e.id, err))
-		}
+	errs := make([]error, len(es))
+	places := make(chan struct{}, closeParallel)
+	var wg sync.WaitGroup
+	for i, e := range es {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := n.closeOne(e, places); err != nil {
+				errs[i] = fmt.Errorf("destroy %s: %w", e.id, err)
+			}
+		}()
 	}
+	wg.Wait()
 	n.meterAll()
 	errs = append(errs, n.cfg.Runtime.Close())
 	n.events.end()
@@ -1469,13 +1480,16 @@ func (n *Node) Close() error {
 	return errors.Join(errs...)
 }
 
-func (n *Node) closeOne(e *entry) error {
+func (n *Node) closeOne(e *entry, places chan struct{}) error {
 	_ = e.stopRebuild(context.Background())
 	e.op.Lock()
 	defer e.op.Unlock()
 	if e.state.get() == proto.StateDestroyed {
 		return nil
 	}
+	n.awaitMemory(e)
+	places <- struct{}{}
+	defer func() { <-places }()
 	if left, err := n.leave(context.Background(), e); left {
 		n.saveHistory(e)
 		return err

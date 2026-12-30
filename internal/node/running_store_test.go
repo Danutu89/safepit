@@ -80,6 +80,7 @@ type keptRuntime struct {
 	// there. restored has the specs of all of them.
 	memory   chan struct{}
 	restored []runtime.Spec
+	onWait   func(ctx context.Context) // when somebody starts to wait for memory
 
 	stateMu        sync.Mutex
 	killed, closed bool
@@ -100,6 +101,9 @@ func (r *keptRuntime) MemoryPending(id string) bool {
 func (r *keptRuntime) WaitMemory(ctx context.Context, id string) error {
 	if r.memory == nil {
 		return nil
+	}
+	if r.onWait != nil {
+		r.onWait(ctx)
 	}
 	select {
 	case <-r.memory:

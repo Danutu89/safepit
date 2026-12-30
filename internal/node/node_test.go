@@ -393,6 +393,7 @@ func TestTCPFallbackKeepsTCP(t *testing.T) {
 // plainRuntime does not implement EgressBinder.
 type plainRuntime struct {
 	specs map[string]runtime.Spec
+	mu    sync.Mutex // Close of the node destroys several at once
 	guest *fakeGuest
 }
 
@@ -406,15 +407,20 @@ func (r *plainRuntime) Create(ctx context.Context, spec runtime.Spec) (*runtime.
 		r.specs = map[string]runtime.Spec{}
 	}
 	r.specs[spec.ID] = spec
+	r.mu.Lock()
 	r.guest = g
+	r.mu.Unlock()
 	return &runtime.Instance{ID: spec.ID, Runtime: r.Name()}, nil
 }
 func (r *plainRuntime) spec(id string) runtime.Spec { return r.specs[id] }
 func (r *plainRuntime) Dial(ctx context.Context, id string, port uint32) (net.Conn, error) {
-	if r.guest == nil {
+	r.mu.Lock()
+	g := r.guest
+	r.mu.Unlock()
+	if g == nil {
 		return nil, errors.New("no guest")
 	}
-	return r.guest.dial(ctx)
+	return g.dial(ctx)
 }
 func (r *plainRuntime) Pause(ctx context.Context, id string) error  { return nil }
 func (r *plainRuntime) Resume(ctx context.Context, id string) error { return nil }
@@ -424,14 +430,10 @@ func (r *plainRuntime) Snapshot(ctx context.Context, id string, store snapshot.S
 func (r *plainRuntime) Restore(ctx context.Context, spec runtime.Spec, store snapshot.SnapshotStore, m *snapshot.Manifest) (*runtime.Instance, error) {
 	return nil, errors.New("not implemented")
 }
-func (r *plainRuntime) Destroy(ctx context.Context, id string) error {
-	if r.guest != nil {
-		r.guest.Close()
-		r.guest = nil
-	}
-	return nil
-}
+func (r *plainRuntime) Destroy(ctx context.Context, id string) error { return r.Close() }
 func (r *plainRuntime) Close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.guest != nil {
 		r.guest.Close()
 		r.guest = nil
