@@ -123,6 +123,7 @@ func TestMCPBytesFromTheGuest(t *testing.T) {
 		{"read_file of 10 MB", "read_file", map[string]any{"path": big}, 10_000, 1},
 		{"read_file of its end", "read_file", map[string]any{"path": big, "offset": 99_991}, 1_000, 1},
 		{"read_file of 1 KiB", "read_file", map[string]any{"path": small}, 1 << 10, 1},
+		{"exec that prints 16 MB", "exec", map[string]any{"command": "yes " + line[:99] + " | head -c 16000000"}, 38_000, 1},
 		{"job logs of 2 MB", "job", map[string]any{"action": "logs", "job": job}, 17_500, 3},
 	} {
 		b, c := g.bytes.Load(), g.calls.Load()
@@ -145,6 +146,7 @@ func (g *realGuest) older(yes bool) {
 		g.before = func(r *http.Request) {
 			r.Header.Del("X-Safepit-Window")
 			r.Header.Del("X-Safepit-Log-Limit")
+			r.Header.Del("X-Safepit-Keep-Output")
 		}
 	}
 }
@@ -276,5 +278,83 @@ func TestMCPJobLogsAsWithAnOlderGuest(t *testing.T) {
 		if t.Failed() {
 			t.FailNow()
 		}
+	}
+}
+
+func TestMCPExecAsWithAnOlderGuest(t *testing.T) {
+	s, g := newRealGuest(t)
+	r := rand.New(rand.NewPCG(5, 6))
+	// What the guest and the tools look for in an output, where they don't
+	// expect it.
+	marks := []string{
+		"\n[safepit: 123 bytes of output left out here]\n", "\n[safepit: 99999999999999999999 bytes of output left out here]\n",
+		"\n[safepit: 9223372036854775807 bytes of output left out here]\n", "\n[safepit: ", "\n[... 5 bytes left out here ...]\n", "\ufffd",
+	}
+	output := func(size int) []byte {
+		b := anyText(r, size)
+		for range r.IntN(4) - 1 {
+			at, m := r.IntN(len(b)+1), marks[r.IntN(len(marks))]
+			switch r.IntN(4) {
+			case 0: // at the edge of what the guest keeps
+				at = max(0, min(len(b), mcpKeepHead-r.IntN(60)))
+			case 1:
+				at = max(0, len(b)-mcpKeepTail-r.IntN(60))
+			}
+			b = append(b[:at:at], append([]byte(m), b[at:]...)...)
+		}
+		return b
+	}
+	run := func(stdout, stderr []byte) {
+		t.Helper()
+		g.write(t, "out", stdout)
+		g.write(t, "err", stderr)
+		command := "cat out"
+		if len(stderr) > 0 {
+			command = "cat out; cat err >&2"
+		}
+		got := g.same(s, "exec", map[string]any{"command": command})
+		if len(stdout) > mcpMaxText && !strings.Contains(got, "bytes left out here") {
+			t.Errorf("%d bytes: nothing is left out", len(stdout))
+		}
+		if t.Failed() {
+			t.FailNow()
+		}
+	}
+	for range 60 {
+		run(output(anySize(r)), output(anySize(r)))
+		run(output(anySize(r)), nil)
+	}
+	edge := mcpKeepHead + mcpKeepTail
+	for size := edge - 3; size < edge+1200; size += 100 {
+		run(output(size), output(300))
+	}
+	// Such a line in what the guest keeps, before and after what it leaves out.
+	for _, at := range []int{mcpKeepHead - 500, 60_000 - 500} {
+		x := strings.Repeat("x", 60_000)
+		run([]byte(x[:at]+marks[0]+x[at:]), nil)
+	}
+	// So much that the guest leaves out some of it anyway.
+	const most = 8 << 20
+	run(output(most+5), output(300))
+	run([]byte(strings.Repeat("\xff\xfe", most*3/4)), nil)
+}
+
+// The answer about a command that goes on says where its log does, which is
+// after all that it printed so far.
+func TestMCPExecThatGoesOnSaysWhere(t *testing.T) {
+	s, g := newRealGuest(t)
+	g.write(t, "out", []byte(strings.Repeat("x", 100_000)))
+	for wait := 500; ; wait *= 2 {
+		got, _ := s.tool("a", "/mcp/sb1", "exec", args(t, map[string]any{"command": "cat out; touch printed; sleep 60", "wait_ms": wait}))
+		_, job, _ := strings.Cut(got, " with job=")
+		job, _, _ = strings.Cut(job, " ")
+		s.tool("a", "/mcp/sb1", "job", `{"action":"kill","job":`+job+`}`)
+		if _, err := os.Stat(filepath.Join(g.work, "printed")); err != nil && wait < 20_000 {
+			continue // a slow machine
+		}
+		if !strings.Contains(got, " and offset=100000 for its end") {
+			t.Errorf("%.400s", got)
+		}
+		return
 	}
 }

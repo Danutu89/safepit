@@ -64,4 +64,7 @@ const (
 	HeaderWindow = "X-Safepit-Window"
 	// HeaderLogLimit is the most bytes that GET /v1/procs/{pid}/log answers with.
 	HeaderLogLimit = "X-Safepit-Log-Limit"
+	// HeaderKeepOutput, on an exec with WaitMs, is how much of the two ends of
+	// stdout, and of stderr, the answer needs: "head,tail", in bytes.
+	HeaderKeepOutput = "X-Safepit-Keep-Output"
 )

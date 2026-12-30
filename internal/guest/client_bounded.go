@@ -50,6 +50,13 @@ func (c *Client) with(header, value string) *Client {
 	return &cc
 }
 
+// ExecEnds is Exec for who needs no more of an output than about head bytes of
+// its beginning and tail bytes of its end. It gets more of a command that is
+// still running, and all that an older guest has.
+func (c *Client) ExecEnds(ctx context.Context, req proto.ExecRequest, head, tail int) (proto.ExecResult, error) {
+	return c.with(proto.HeaderKeepOutput, fmt.Sprintf("%d,%d", head, tail)).Exec(ctx, req)
+}
+
 // OpenFile is ReadFile in pieces. size is -1 for a file that doesn't know its
 // own. A read that fails gives a CutAnswerError.
 func (c *Client) OpenFile(ctx context.Context, path string) (f io.ReadCloser, size int64, err error) {
