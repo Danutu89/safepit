@@ -92,6 +92,9 @@ func printStatus(st sandboxStatus, now time.Time) error {
 		row("next size", sizeText(*st.NextSize)+", after a restart: sp resize "+st.ID+" --restart")
 	}
 	row("node", st.NodeID)
+	if st.Ingress != nil {
+		row("ingress", fmt.Sprintf("port %d at %s on %s", st.Ingress.Port, st.Ingress.Socket, st.NodeID))
+	}
 	row("age", humanDuration(now.Sub(st.CreatedAt)))
 	expires := "never"
 	if st.ExpiresAt != nil {

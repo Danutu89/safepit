@@ -754,6 +754,7 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
 			s.cfg.Store.UpdateSandbox(r.Context(), sb)
 		}
 		s.noteSize(r.Context(), &sb, ns.Size)
+		s.noteIngress(r.Context(), &sb, ns.Ingress)
 	}
 	out := withNode(callerOf(r), sb, ns)
 	out.Usage = s.usageOfSandbox(r.Context(), sb)
@@ -1245,6 +1246,7 @@ func toProto(sb store.Sandbox) proto.Sandbox {
 		AgentAccounts: accountsOf(sb),
 		IdleLimits:    idleLimits(sb),
 		Run:           runOf(sb),
+		Ingress:       ingressOf(sb),
 		Queue:         queueOf(sb),
 	}
 }

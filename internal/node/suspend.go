@@ -57,6 +57,7 @@ func (n *Node) Suspend(ctx context.Context, id string) (*proto.NodeSandbox, erro
 		e.suspendedAt = time.Now()
 	}
 	e.setPausedBy(e.pausedBy) // shows it
+	e.ingress.Load().cut()
 	if err := n.pauseSuspended(ctx, e); err != nil {
 		return nil, err
 	}

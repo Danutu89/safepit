@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"strconv"
@@ -183,7 +184,12 @@ func (s *Server) tcpFromClient(conn io.Reader, target net.Conn, ended chan<- str
 			pong.Store(time.Now().UnixNano())
 		case f.Type == ptywire.TCPData && !done:
 			s.touch()
-			if _, err := target.Write(f.Data); err != nil {
+			// The pongs come after this data. While the port doesn't take it,
+			// they can't be read, which says nothing about the client.
+			pong.Store(math.MaxInt64)
+			_, err := target.Write(f.Data)
+			pong.Store(time.Now().UnixNano())
+			if err != nil {
 				return err
 			}
 		case f.Type == ptywire.TCPEnd && !done:
