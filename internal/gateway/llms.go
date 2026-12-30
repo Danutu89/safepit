@@ -60,7 +60,7 @@ func (s *Server) llmsFor(list []proto.TemplateInfo) string {
 	var lines []string
 	for _, t := range list {
 		line := fmt.Sprintf("- `%s`: %d vCPU, %d MiB of memory", oneLine(t.ID), t.VCPUs, t.MemoryMiB)
-		if d := templateDiskMiB[t.ID]; d > 0 {
+		if d := t.DiskMiB; d > 0 && d != proto.DefaultDiskMiB {
 			line += fmt.Sprintf(", %d MiB of disk", d)
 		}
 		if t.Default {

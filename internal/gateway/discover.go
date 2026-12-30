@@ -45,15 +45,24 @@ func (s *Server) templateList(ctx context.Context) ([]proto.TemplateInfo, error)
 	}
 	out := make([]proto.TemplateInfo, 0, len(list))
 	for _, t := range list {
-		out = append(out, proto.TemplateInfo{
-			ID: t.ID, Description: templateDescriptions[t.ID], Default: t.ID == s.cfg.DefaultTemplate,
-			VCPUs: cmp.Or(t.VCPUs, proto.DefaultVCPUs), MemoryMiB: cmp.Or(t.MemoryMiB, proto.DefaultMemoryMiB),
-			DiskMiB: cmp.Or(templateDiskMiB[t.ID], proto.DefaultDiskMiB),
-		})
+		out = append(out, s.templateInfo(t))
 	}
 	slices.SortFunc(out, func(a, b proto.TemplateInfo) int { return cmp.Compare(a.ID, b.ID) })
 	s.markInstalled(ctx, out)
 	return out, nil
+}
+
+func (s *Server) templateInfo(t store.Template) proto.TemplateInfo {
+	return proto.TemplateInfo{
+		ID: t.ID, Description: cmp.Or(t.Description, templateDescriptions[t.ID]), Default: t.ID == s.cfg.DefaultTemplate,
+		VCPUs: cmp.Or(t.VCPUs, proto.DefaultVCPUs), MemoryMiB: cmp.Or(t.MemoryMiB, proto.DefaultMemoryMiB),
+		DiskMiB: templateDisk(t),
+	}
+}
+
+// templateDisk is the disk of a sandbox of t that asks for none.
+func templateDisk(t store.Template) int {
+	return cmp.Or(t.DiskMiB, templateDiskMiB[t.ID], proto.DefaultDiskMiB)
 }
 
 func (s *Server) handleListTemplates(w http.ResponseWriter, r *http.Request) {

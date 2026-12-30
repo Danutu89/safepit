@@ -48,13 +48,15 @@ CREATE TABLE IF NOT EXISTS templates (
     snapshot_key  TEXT,                            -- pre-warmed snapshot prefix
     vcpus         INTEGER     NOT NULL DEFAULT 1,
     memory_mib    INTEGER     NOT NULL DEFAULT 512,
+    disk_mib      INTEGER     NOT NULL DEFAULT 0,  -- 0 = the default
+    description   TEXT        NOT NULL DEFAULT '',
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS sandboxes (
     id            TEXT PRIMARY KEY,
     owner_id      TEXT        NOT NULL,
-    template_id   TEXT        NOT NULL REFERENCES templates (id),
+    template_id   TEXT        NOT NULL,            -- no reference: a template can go before the history of its sandboxes
     node_id       TEXT        REFERENCES nodes (id),
     runtime       TEXT        NOT NULL,
     state         TEXT        NOT NULL,            -- creating | running | paused | hibernated | destroyed | error | lost

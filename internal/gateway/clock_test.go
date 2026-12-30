@@ -104,7 +104,7 @@ func TestOnlyTheLeaderReaps(t *testing.T) {
 		gone := time.Now().Add(-time.Minute)
 		expired := func(id string) {
 			t.Helper()
-			if err := st.CreateSandbox(t.Context(), store.Sandbox{ID: id, OwnerID: "a", State: "lost", ExpiresAt: &gone, UpdatedAt: gone}); err != nil {
+			if err := st.CreateSandbox(t.Context(), store.Sandbox{ID: id, OwnerID: "a", TemplateID: "base", State: "lost", ExpiresAt: &gone, UpdatedAt: gone}); err != nil {
 				t.Fatal(err)
 			}
 		}

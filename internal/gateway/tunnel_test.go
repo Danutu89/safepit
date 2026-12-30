@@ -24,7 +24,7 @@ func TestTunnelAnswersPings(t *testing.T) {
 	if err := st.UpsertNode(ctx, store.Node{ID: "n1", Runtime: "local", State: "ready", Capacity: 10, LastHeartbeat: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.CreateSandbox(ctx, store.Sandbox{ID: "sbtunnel", OwnerID: "a", NodeID: "n1", Runtime: "local", State: proto.StateRunning, APIKeyID: s.keyID("a")}); err != nil {
+	if err := st.CreateSandbox(ctx, store.Sandbox{ID: "sbtunnel", OwnerID: "a", TemplateID: "base", NodeID: "n1", Runtime: "local", State: proto.StateRunning, APIKeyID: s.keyID("a")}); err != nil {
 		t.Fatal(err)
 	}
 	pongs := make(chan int, 1)

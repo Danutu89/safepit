@@ -61,7 +61,8 @@ func newAdminOpenAPI() ([]byte, error) {
 }
 
 const adminCodesAbout = "Here there are also " + proto.CodeOwnerRequired + " (400), and " + proto.CodeVersionConflict + ", " +
-	proto.CodeSecretInUse + ", " + proto.CodeAccountInUse + " and " + proto.CodeNodeInUse + " (409)."
+	proto.CodeSecretInUse + ", " + proto.CodeAccountInUse + ", " + proto.CodeNodeInUse + ", " +
+	proto.CodeTemplateInUse + " and " + proto.CodeTemplateBuiltIn + " (409)."
 
 var (
 	adminForce = apiParam{name: "force", like: false, about: "Also while something uses it"}
@@ -75,13 +76,14 @@ func adminList(about string, body any) []apiAnswer {
 // The wildcards of the admin routes: the part after /admin is v1.
 func init() {
 	for name, about := range map[string]string{
-		"owner":  "Id of the owner. A new one: 1 to 128 letters, digits, '.', '_', ':', '@' and '-', beginning with a letter or a digit",
-		"key":    "Id of the key, not the key",
-		"secret": "Name of the secret",
-		"node":   "Id of the node",
-		"agent":  "claude, codex, agy, copilot or opencode-go",
-		"name":   "Name of the account: 1 to 64 letters, digits, '.', '_' and '-', beginning with a letter or a digit",
-		"token":  "Id of the join token, not the token",
+		"owner":    "Id of the owner. A new one: 1 to 128 letters, digits, '.', '_', ':', '@' and '-', beginning with a letter or a digit",
+		"key":      "Id of the key, not the key",
+		"secret":   "Name of the secret",
+		"node":     "Id of the node",
+		"agent":    "claude, codex, agy, copilot or opencode-go",
+		"name":     "Name of the account: 1 to 64 letters, digits, '.', '_' and '-', beginning with a letter or a digit",
+		"token":    "Id of the join token, not the token",
+		"template": "Id of the template",
 	} {
 		pathParams["v1 "+name] = pathParamDoc{about: about, like: ""}
 	}
@@ -238,5 +240,20 @@ var adminOps = []apiOp{
 	{
 		route: "DELETE /admin/v1/join-tokens/{token}", id: "revokeJoinToken", summary: "Revoke a join token",
 		answers: answer(http.StatusNoContent, "No node can join with it any more", nil),
+	},
+	{
+		route: "GET /admin/v1/templates", id: "listAllTemplates", summary: "List what a sandbox can start from",
+		answers: answer(http.StatusOK, "The templates, as GET /v1/templates has them", []proto.TemplateInfo{}),
+	},
+	{
+		route: "POST /admin/v1/templates", id: "addTemplate", summary: "Add a template",
+		about: "Its name and size. Its files get to each node with sp template add or sp template pull, before or after this.",
+		body:  proto.CreateTemplateRequest{}, example: `{"id":"php-8.3","description":"PHP 8.3 with FPM.","vcpus":1,"memory_mib":512,"disk_mib":4096}`,
+		answers: answer(http.StatusCreated, "The template; installed says whether a node has its files", proto.TemplateInfo{}),
+	},
+	{
+		route: "DELETE /admin/v1/templates/{template}", id: "removeTemplate", summary: "Remove a template that nothing needs",
+		about:   "409 template_in_use while a sandbox, a snapshot or the default of an owner or the server needs it. Its files stay on the nodes.",
+		answers: answer(http.StatusNoContent, "No sandbox can start from it any more", nil),
 	},
 }

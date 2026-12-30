@@ -7,7 +7,7 @@ A server describes its routes and types in `GET /admin/v1/openapi.json`, and `fe
 - [Access](#access) · [Errors](#errors) · [Acting for an owner](#acting-for-an-owner)
 - [Owners and limits](#owners-and-limits) · [Suspension](#suspension) · [Default template](#default-template)
 - [Keys](#keys) · [Secrets](#secrets) · [Agent accounts](#agent-accounts)
-- [Nodes](#nodes) · [Join tokens](#join-tokens)
+- [Nodes](#nodes) · [Join tokens](#join-tokens) · [Templates](#templates)
 - [Usage](#usage) · [Events](#events)
 - [Changes to the public API](#changes-to-the-public-api) · [Login with a browser](#login-with-a-browser)
 - [Upgrades and old versions](#upgrades-and-old-versions) · [Not in this contract](#not-in-this-contract)
@@ -49,7 +49,7 @@ Conventions are those of [API.md](API.md#errors-and-limits): JSON, [strict bodie
 {"version": "0.2.0", "features": ["keys", "secrets", "limits"], "event_retention_sec": 2592000, "usage_grace_sec": 86400}
 ```
 
-The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events`, `agent_accounts` and `queue`. One is there only when all of it works.
+The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events`, `agent_accounts`, `queue` and `templates`. One is there only when all of it works.
 
 ## Errors
 
@@ -63,6 +63,8 @@ The body is the one of [API.md](API.md#errors-and-limits). These codes are new, 
 | `409` | `version_conflict` | `if_version` isn't the version it has now | no |
 | `409` | `secret_in_use`, `account_in_use` | Sandboxes or key policies use it; `force=true` deletes it anyway | no |
 | `409` | `node_in_use` | The node has sandboxes; `force=true` revokes it anyway | no |
+| `409` | `template_in_use` | A sandbox, a snapshot or a default needs the [template](#templates) | no |
+| `409` | `template_built_in` | The template is one of Safepit itself, which can't be added or removed | no |
 | `422` | `run_failed` | The command of a [`run`](#a-sandbox-that-runs-one-command) can't be started; there is no sandbox | no |
 | `409` | `sandbox_queued` | It [waits for a free place](#waiting-for-a-free-place) and can't be used yet | no |
 | `409` | `account_ambiguous` | Several accounts of that agent, none named and none the default | no |
@@ -341,6 +343,26 @@ POST /v1/sandboxes
 | `GET` | `/admin/v1/join-tokens` | List |
 | `POST` | `/admin/v1/join-tokens` | `{"ttl_sec"?, "max_uses"?}` → `201` with `token`, shown only here |
 | `DELETE` | `/admin/v1/join-tokens/{token}` | Revoke it, by its id → `204`. Nodes that joined with it stay |
+
+## Templates
+
+| Method | Path | |
+| --- | --- | --- |
+| `GET` | `/admin/v1/templates` | The list of [`GET /v1/templates`](API.md#discovery), without an owner |
+| `POST` | `/admin/v1/templates` | `{"id", "description"?, "vcpus"?, "memory_mib"?, "disk_mib"?}` → `201` with an entry of that list. `409` if there is one with that id |
+| `DELETE` | `/admin/v1/templates/{template}` | `204`, or `409 template_in_use` |
+
+```json
+{"id": "php-8.3", "description": "PHP 8.3 with FPM.", "vcpus": 1, "memory_mib": 512, "disk_mib": 4096}
+```
+
+- These requests are about the name and the size, not the files. The files get to each node with [`sp template add`](CLI.md#sp-template-add-and-sp-template-rm) or [`sp template pull --from`](CLI.md#sp-template-pull), before or after. `installed` in the answer says whether a node has them.
+- It works at once, on every replica, without a restart.
+- An id is 1 to 63 lowercase letters, digits, dots and dashes, beginning with a letter or a digit. Several versions of one template are several templates, such as `php-8.3-v1` and `php-8.3-v2`.
+- The size is what a sandbox gets that asks for none: 1 vCPU, 512 MiB and 4096 MiB of disk where it isn't given. To change it, remove the template and add it again. The description is one line of at most 200 characters, which every API key can read.
+- `template_in_use` counts live sandboxes (paused, lost and queued ones too), snapshots that did not fail, and owners whose default it is. There is no `force`. A sandbox that ended doesn't count.
+- `DELETE` leaves the files on the nodes; `sp template rm <name> --files-only` deletes those of its machine.
+- `base` and the other templates of Safepit are `409 template_built_in`.
 
 ## Usage
 

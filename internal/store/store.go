@@ -93,13 +93,17 @@ type Node struct {
 // Template is a base image a sandbox boots from (rootfs + kernel + optional
 // pre-warmed snapshot).
 type Template struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	RootfsKey   string    `json:"rootfs_key"`
-	KernelKey   string    `json:"kernel_key"`
-	SnapshotKey string    `json:"snapshot_key,omitempty"`
-	VCPUs       int       `json:"vcpus"`
-	MemoryMiB   int       `json:"memory_mib"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	RootfsKey   string `json:"rootfs_key"`
+	KernelKey   string `json:"kernel_key"`
+	SnapshotKey string `json:"snapshot_key,omitempty"`
+	VCPUs       int    `json:"vcpus"`
+	MemoryMiB   int    `json:"memory_mib"`
+	// DiskMiB is 0 for the default one, and Description empty for one that the
+	// gateway describes itself or that nobody described.
+	DiskMiB     int       `json:"disk_mib,omitempty"`
+	Description string    `json:"description,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 }
 
@@ -266,6 +270,7 @@ type Store interface {
 	// ErrTooManySnapshots when they have limit of them (0 = no limit), a
 	// *LimitError when they are at the limit of their storage, and a
 	// *SuspendedError.
+	// ErrTemplateGone: it is of an image, and its template isn't there.
 	CreateSnapshot(ctx context.Context, sn Snapshot, limit int, evs ...Event) error
 	// GetSnapshot finds the owner's by its id or its name.
 	GetSnapshot(ctx context.Context, ownerID, ref string) (Snapshot, error)
@@ -284,9 +289,17 @@ type Store interface {
 	ListNodes(ctx context.Context) ([]Node, error)
 
 	UpsertTemplate(ctx context.Context, t Template) error
+	// CreateTemplate returns ErrConflict when there is one with that id or name.
+	CreateTemplate(ctx context.Context, t Template) error
+	// DeleteTemplate returns a *TemplateInUseError while a sandbox, a snapshot or
+	// the default of an owner needs it, also when it isn't there any more, and
+	// else ErrNotFound for one that isn't there.
+	DeleteTemplate(ctx context.Context, id string) error
 	GetTemplate(ctx context.Context, id string) (Template, error)
 	ListTemplates(ctx context.Context) ([]Template, error)
 
+	// CreateSandbox, like every other way to make one, returns ErrTemplateGone
+	// when its template isn't there.
 	CreateSandbox(ctx context.Context, s Sandbox) error
 	GetSandbox(ctx context.Context, id string) (Sandbox, error)
 	// UpdateSandbox writes s, except for what another method changes (ExpiresAt,

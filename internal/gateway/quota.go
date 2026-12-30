@@ -97,7 +97,7 @@ func (s *Server) createSandboxes(ctx context.Context, c caller, sbs []store.Sand
 		return err
 	}
 	for i, sb := range sbs {
-		if err := s.cfg.Store.CreateSandbox(ctx, sb); err != nil {
+		if err := ownerErr(s.cfg.Store.CreateSandbox(ctx, sb)); err != nil {
 			for _, made := range sbs[:i] {
 				s.dropCreate(ctx, made)
 			}

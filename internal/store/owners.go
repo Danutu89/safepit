@@ -220,7 +220,8 @@ type OwnerStore interface {
 	GetOwner(ctx context.Context, id string) (Owner, error)
 	ListOwners(ctx context.Context, p OwnerPage) ([]Owner, error)
 	// SetOwner makes the owner if there is none. ErrConflict: the snapshot of
-	// the default isn't there, or isn't ready.
+	// the default isn't there, or isn't ready. ErrTemplateGone: its template
+	// isn't there.
 	SetOwner(ctx context.Context, id string, ch OwnerChange) (Owner, error)
 	// SuspendOwner makes the owner if there is none. One that is suspended
 	// keeps its Since.
@@ -373,6 +374,11 @@ func (m *Memory) SetOwner(ctx context.Context, id string, ch OwnerChange) (Owner
 			return sn.OwnerID == id && sn.ID == ch.Default.Snapshot && sn.State == "ready"
 		}) {
 			return ErrConflict
+		}
+		if ch.Default != nil && ch.Default.Template != "" {
+			if _, ok := m.data.Templates[ch.Default.Template]; !ok {
+				return ErrTemplateGone
+			}
 		}
 		o.apply(ch)
 		return nil
@@ -738,6 +744,11 @@ func (s *SQL) SetOwner(ctx context.Context, id string, ch OwnerChange) (Owner, e
 				return ErrConflict
 			}
 			if err != nil {
+				return err
+			}
+		}
+		if ch.Default != nil && ch.Default.Template != "" {
+			if err := s.needTemplate(ctx, tx, ch.Default.Template); err != nil {
 				return err
 			}
 		}

@@ -244,13 +244,7 @@ func (s *SQL) importState(ctx context.Context, d memData) error {
 		}
 	}
 	for _, t := range d.Templates {
-		if t.CreatedAt.IsZero() {
-			t.CreatedAt = time.Now().UTC()
-		}
-		if err := exec(`INSERT INTO templates
-			(id, name, rootfs_key, kernel_key, snapshot_key, vcpus, memory_mib, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			t.ID, t.Name, t.RootfsKey, t.KernelKey, nullStr(t.SnapshotKey), t.VCPUs, t.MemoryMiB, s.timeArg(t.CreatedAt)); err != nil {
+		if err := exec(insertTemplate, s.templateArgs(t)...); err != nil {
 			return err
 		}
 	}

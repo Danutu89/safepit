@@ -327,6 +327,9 @@ func (m *Memory) CreateSandbox(ctx context.Context, s Sandbox) error {
 	if _, ok := m.data.Sandboxes[s.ID]; ok {
 		return ErrConflict
 	}
+	if _, ok := m.data.Templates[s.TemplateID]; !ok {
+		return ErrTemplateGone
+	}
 	now := time.Now().UTC()
 	if s.CreatedAt.IsZero() {
 		s.CreatedAt = now
