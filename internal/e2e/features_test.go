@@ -277,7 +277,8 @@ func TestUnknownTemplateRejected(t *testing.T) {
 }
 
 func TestRateLimit(t *testing.T) {
-	a, c := start(t, app.Config{RateLimit: 10, RateBurst: 1})
+	const refill = time.Second
+	a, c := start(t, app.Config{RateLimit: 1, RateBurst: 1})
 	ctx := context.Background()
 
 	do := func(key string) (*http.Response, []byte) {
@@ -292,11 +293,18 @@ func TestRateLimit(t *testing.T) {
 		b, _ := io.ReadAll(resp.Body)
 		return resp, b
 	}
+	sent := time.Now()
 	resp, _ := do(c.key)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("first request: %d", resp.StatusCode)
 	}
 	resp, b := do(c.key)
+	// A machine so slow that the token was back by then shows nothing: again.
+	for try := 0; resp.StatusCode == http.StatusOK && time.Since(sent) >= refill && try < 10; try++ {
+		sent = time.Now()
+		do(c.key)
+		resp, b = do(c.key)
+	}
 	if resp.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("second request: %d, want 429", resp.StatusCode)
 	}
@@ -316,7 +324,7 @@ func TestRateLimit(t *testing.T) {
 		t.Fatalf("other key: %d", resp.StatusCode)
 	}
 	// The first key recovers after a token refills (bounded wait).
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * refill)
 	for {
 		if resp, _ := do(c.key); resp.StatusCode == http.StatusOK {
 			break
