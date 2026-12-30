@@ -500,7 +500,13 @@ func (s *Server) handleNodeEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	heard := s.eventsOn(r.Context()) || len(s.allHooks(r.Context(), hooksFor)) > 0
-	for evs := req.Events; len(evs) > 0; {
+	// The node sends the same again when it gave up waiting: go on from there.
+	done := 0
+	if last, ok := s.toldUpTo.Load(nodeID); ok {
+		done = 1 + slices.IndexFunc(req.Events, func(ev proto.NodeEvent) bool { return ev.ID == last })
+	}
+	for done < len(req.Events) {
+		evs := req.Events[done:]
 		// What comes before the next sandbox.exited goes together.
 		n := slices.IndexFunc(evs, func(ev proto.NodeEvent) bool { return ev.Type == proto.EventSandboxExited })
 		if n < 0 {
@@ -513,11 +519,15 @@ func (s *Server) handleNodeEvents(w http.ResponseWriter, r *http.Request) {
 			err = s.nodeTold(r.Context(), nodeID, evs[:n])
 		}
 		if err != nil {
+			if done > 0 {
+				s.toldUpTo.Store(nodeID, req.Events[done-1].ID)
+			}
 			s.writeErr(w, r, s.storeErr(err)) // the node sends them again; what is recorded stays so once
 			return
 		}
-		evs = evs[n:]
+		done += n
 	}
+	s.toldUpTo.Delete(nodeID)
 	w.WriteHeader(http.StatusNoContent)
 }
 

@@ -244,6 +244,50 @@ func TestNodeEventThatFailsAmongOthers(t *testing.T) {
 	}
 }
 
+// The ends of commands go one by one, so a request with many may take longer
+// than the node waits. When it comes again what is dealt with costs nothing, or
+// it might never end.
+func TestNodeEventsGoOn(t *testing.T) {
+	st := &pickyEvents{Memory: store.NewMemory(), bad: "evt_60"}
+	s := toldServer(t, st)
+	run := encodeRun(proto.SandboxRun{State: proto.RunRunning, StartedAt: time.Now().Add(-time.Minute)})
+	var evs []proto.NodeEvent
+	for i := range 100 {
+		id := fmt.Sprintf("sb%d", i)
+		s.addSandbox(id, "a")
+		ev := proto.NodeEvent{ID: fmt.Sprintf("evt_%d", i), SandboxID: id, Type: proto.EventSandboxPaused, At: time.Now()}
+		if i%2 == 1 {
+			ev.Type, ev.Run = proto.EventSandboxExited, &proto.SandboxRun{State: proto.RunExited}
+			if err := st.SetSandboxRun(t.Context(), id, store.RunChange{To: run}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		evs = append(evs, ev)
+	}
+	for range 2 {
+		st.reads = 0
+		s.nodeTells(http.StatusServiceUnavailable, evs...)
+	}
+	if st.reads != 1 {
+		t.Errorf("60 events that were dealt with cost %d reads", st.reads-1)
+	}
+	st.bad = ""
+	s.nodeTells(http.StatusNoContent, evs[50:]...) // the oldest are gone, there were too many
+	s.nodeTells(http.StatusNoContent, evs...)      // finished: nothing is left out unseen
+	page, err := st.ListEvents(t.Context(), store.EventQuery{After: -1, Limit: 200})
+	if err != nil || len(page.Events) != 100 {
+		t.Fatalf("%d events, %v", len(page.Events), err)
+	}
+	for i, ev := range page.Events {
+		if ev.ID != fmt.Sprintf("evt_%d", i) {
+			t.Fatalf("event %d is %s", i, ev.ID)
+		}
+	}
+	if _, ok := s.toldUpTo.Load("n1"); ok {
+		t.Error("a finished request is still noted")
+	}
+}
+
 // The end of the command of a sandbox that is still being created comes back
 // later; what the node told before it is recorded, and what comes after it waits.
 func TestNodeEventsAroundACreate(t *testing.T) {

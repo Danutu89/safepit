@@ -153,6 +153,7 @@ type Server struct {
 	hookClient    *http.Client
 	hookLocks     keyedMutex // by webhook id
 	eventLocks    keyedMutex // by sandbox id
+	toldUpTo      sync.Map   // node id -> the last event of its unfinished request that is dealt with
 	hooksPrunedAt time.Time  // only for the reaper
 
 	authSavedAt time.Time // only for the reaper
