@@ -37,7 +37,7 @@ sp code
 1. Detects your CPU architecture (`amd64` or `arm64`) and checks whether `/dev/kvm` works.
 2. Installs missing system tools with `apt-get`, or prints which tools to install on other distributions.
 3. Downloads `sp`, systemd units, `install.sh`, and templates from [GitHub Releases](https://github.com/Danutu89/safepit/releases).
-4. Checks every downloaded file against `SHA256SUMS` before changing anything on your server.
+4. Checks every downloaded file against `SHA256SUMS` before changing anything on your server. A download that breaks, or that is silent for 30 seconds, goes on where it stopped, at most five times.
 5. Installs a pinned version of Firecracker with its `jailer` if `/dev/kvm` works, or gVisor (`runsc`) if it does not. Every archive is checked against a checksum in the script, and it never falls back to an unisolated runtime.
 6. On a first install with Firecracker, if the disk under `/var/lib` cannot clone files (ext4, the Ubuntu default), puts `/var/lib/safepit` on an XFS [data volume](#data-volume) with reflink.
 7. Configures `safepit-server.service` to listen only on `127.0.0.1:8080` and starts it.
@@ -235,7 +235,7 @@ export SAFEPIT_DOWNLOAD_URL=https://downloads.example.com/safepit
 curl -fsSL "$SAFEPIT_DOWNLOAD_URL/install-cli.sh" | sh
 ```
 
-The installer checks `SHA256SUMS`, verifies `sp version`, and replaces the binary in one atomic step. Any failure or Ctrl-C leaves your previous `sp` untouched. As on a server, checksums catch damaged downloads, not a compromised download host.
+The installer checks `SHA256SUMS`, verifies `sp version`, and replaces the binary in one atomic step. A download that breaks goes on where it stopped, as on a server. Any failure or Ctrl-C leaves your previous `sp` untouched. Checksums catch damaged downloads, not a compromised download host.
 
 | Option or variable | Meaning |
 | --- | --- |

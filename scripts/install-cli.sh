@@ -384,7 +384,7 @@ EOF
     url="$REPO/releases/latest"
     hops=0
     while :; do
-      answer=$(curl -sS --proto '=https' --retry 3 --connect-timeout 20 \
+      answer=$(curl -sS --proto '=https' --retry 3 --connect-timeout 20 --max-time 30 \
         -w '%{http_code} %{redirect_url}' -o /dev/null "$url") ||
         die "cannot reach GitHub to find the latest release; run the script again to retry"
       url=${answer#* }
@@ -412,7 +412,62 @@ EOF
     die "cannot find the latest release: its tag is not a version like v1.2.3"
   }
 
-  # fetch <name>: a file of the release, into $TMP. Not checked yet.
+  # get <url> <out> [resume] sets CODE to the HTTP status, and fails when there is
+  # no answer to rely on. https to the end, also after a redirect from a loopback
+  # test URL. A connection that breaks, or that is silent for 30 seconds, is tried
+  # again. With "resume" the next try goes on with what is there, and RESUMED says
+  # so: only for a file with a checksum, because the rest may be that of another
+  # version. Not curl's --retry: it does not try again after a break, and it
+  # throws away what it had. selfhost.sh has the same function.
+  TRIES=6
+  get() {
+    # GitHub keeps the files on another host.
+    case "$1" in
+      https://*) proto='=https' ;;
+      *) proto='=http,https' ;;
+    esac
+    try=1
+    RESUMED=""
+    rm -f "$2"
+    while :; do
+      rc=0
+      CODE=$(curl -fsSL --proto "$proto" --proto-redir '=https' --max-redirs 5 --connect-timeout 20 \
+        --speed-limit 1024 --speed-time 30 -C - -w '%{http_code}' -o "$2" "$1") || rc=$?
+      case "$rc:$CODE" in
+        0:200|0:206)
+          CODE=200
+          [ -f "$2" ] || return 1
+          return 0
+          ;;
+        *:416)
+          # Nothing is left to send: it broke at the very end.
+          [ -z "$RESUMED" ] || CODE=200
+          return 0
+          ;;
+        *:408|*:429|*:5??) [ "$try" -lt "$TRIES" ] || return 0 ;;
+        *:4??) return 0 ;;
+        33:*) set -- "$1" "$2" ;; # the server only sends whole files
+        # No connection, or one that broke or was silent.
+        5:*|6:*|7:*|16:*|18:*|28:*|35:*|52:*|55:*|56:*|92:*) ;;
+        *) return 1 ;;
+      esac
+      [ "$try" -lt "$TRIES" ] || return 1
+      [ "${3:-}" = resume ] || rm -f "$2"
+      sleep "$try"
+      try=$((try + 1))
+      if [ -s "$2" ]; then
+        RESUMED=1
+        log "the download stopped; going on after $(($(wc -c < "$2") / 1000000)) MB (try $try of $TRIES)"
+      else
+        RESUMED=""
+        log "the download stopped; starting again (try $try of $TRIES)"
+      fi
+    done
+  }
+
+  # fetch <name> [<checksum>]: a file of the release, into $TMP. Not checked yet:
+  # the checksum is for a download in parts. When they do not make the right file,
+  # all of it is downloaded again, once.
   fetch() {
     case "$BASE" in
       file://*)
@@ -420,17 +475,12 @@ EOF
         cp "${BASE#file://}/$1" "$TMP/$1" || die "cannot read $SHOWN/$1"
         ;;
       *)
-        # GitHub keeps the files on another host. https to the end, also after a
-        # redirect from a loopback test URL.
-        case "$BASE" in
-          https://*) proto='=https' ;;
-          *) proto='=http,https' ;;
-        esac
-        # curl 8.14.1, which macOS has, exits with 0 after a 404 when it was told
-        # to retry: the status counts too.
         got=0
-        CODE=$(curl -fsSL --proto "$proto" --proto-redir '=https' --max-redirs 5 --retry 3 --connect-timeout 20 \
-          -w '%{http_code}' -o "$TMP/$1" "$BASE/$1") || got=1
+        get "$BASE/$1" "$TMP/$1" ${2:+resume} || got=1
+        if [ "$got$CODE" = 0200 ] && [ -n "$RESUMED" ] && [ "$(sha256_of "$TMP/$1")" != "$2" ]; then
+          log "the parts of the download do not fit together; downloading all of it again"
+          get "$BASE/$1" "$TMP/$1" || got=1
+        fi
         if [ "$got" -ne 0 ] || [ "$CODE" != 200 ]; then
           [ "$CODE$1" != 404SHA256SUMS ] || [ -z "$FROM_GITHUB" ] ||
             die "there is no release $WANT with a SHA256SUMS at $REPO, or that is not public; nothing was changed"
@@ -490,7 +540,7 @@ EOF
     log "$BIN is already $got"
   else
     log "downloading $NAME"
-    fetch "$NAME"
+    fetch "$NAME" "$want"
     got=$(sha256_of "$TMP/$NAME")
     [ "$got" = "$want" ] || die "checksum mismatch for $NAME: expected $want, got $got; nothing was changed"
 

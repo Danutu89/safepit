@@ -141,11 +141,10 @@ cat > "$FAKEBIN/curl" <<'EOF'
 all="$*"
 out=/dev/null
 url=""
-code=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -o) out=$2; shift ;;
-    -w) code=1; shift ;;
+    -w) shift ;;
     http://*|https://*) url=$1 ;;
   esac
   shift
@@ -162,27 +161,33 @@ case "$all" in
   *"--proto =https --proto-redir =https"*) ;;
   *) echo "fake curl: download that is not limited to https" >&2; exit 1 ;;
 esac
+case "$all" in
+  *"--speed-limit 1024 --speed-time 30 -C - "*) ;;
+  *) echo "fake curl: a download that can hang, or that starts over" >&2; exit 1 ;;
+esac
 if [ -n "${FAKE_KILL_AT_URL:-}" ]; then
   case "$url" in *"$FAKE_KILL_AT_URL"*) kill -TERM "$(cat "$RUN_PID")"; exit 0 ;; esac
 fi
 f="$FAKE_WEB/$(printf '%s' "$url" | tr '/:' '__')"
-# GitHub: with -w the status is printed, and an HTTP error is no failure of curl.
-if [ -n "$code" ]; then
-  [ -z "${FAKE_GITHUB_DOWN:-}" ] || { echo "curl: (7) no connection" >&2; exit 7; }
-  if [ -n "${FAKE_GITHUB_LIMIT:-}" ]; then
-    echo '{"message":"API rate limit exceeded"}' > "$out"
-    printf 403
-  elif [ -f "$f" ]; then
-    cat "$f" > "$out"
+[ -z "${FAKE_GITHUB_DOWN:-}" ] || { printf 000; echo "curl: (7) no connection" >&2; exit 7; }
+[ -z "${FAKE_GITHUB_LIMIT:-}" ] || { printf 403; echo "curl: (22) 403" >&2; exit 22; }
+[ -f "$f" ] || { printf 404; echo "curl: (22) 404" >&2; exit 22; }
+# It goes on with what is in $out. $FAKE_STOP is a part of the URL whose first
+# download stops after 4 bytes; with $FAKE_CHANGED those are of another file.
+at=0
+[ ! -f "$out" ] || at=$(($(wc -c < "$out")))
+[ "$at" = 0 ] || printf 'curl goes on after %s\n' "$at" >> "$FAKE_LOG"
+if [ -n "${FAKE_STOP:-}" ] && [ "$at" = 0 ] && [ ! -e "$FAKE_LOG.stopped" ]; then
+  case "$url" in *"$FAKE_STOP"*)
+    : > "$FAKE_LOG.stopped"
+    if [ -n "${FAKE_CHANGED:-}" ]; then printf 'old!' > "$out"; else head -c 4 "$f" > "$out"; fi
     printf 200
-  else
-    echo '{"message":"Not Found"}' > "$out"
-    printf 404
-  fi
-  exit 0
+    echo "curl: (18) transfer closed" >&2
+    exit 18 ;;
+  esac
 fi
-[ -f "$f" ] || { echo "curl: (22) 404" >&2; exit 22; }
-cat "$f" > "$out"
+tail -c "+$((at + 1))" "$f" >> "$out"
+if [ "$at" = 0 ]; then printf 200; else printf 206; fi
 EOF
 cat > "$TSBIN/tailscale" <<'EOF'
 #!/bin/sh
@@ -748,6 +753,21 @@ untouched
 run_ok "$WORK/v1"
 has "$RUN_OUT" "exists but does not open"
 ok "forced runtime, and /dev/kvm that does not work"
+
+# --- a download that stops ----------------------------------------------
+
+for what in firecracker vmlinux gvisor; do
+  if [ "$what" = gvisor ]; then new_server; else new_server kvm; fi
+  rm -f "$FAKE_LOG.stopped"
+  with FAKE_STOP=$what run_ok "$WORK/v1"
+  has "$FAKE_LOG" "curl goes on after 4"
+  has "$RUN_OUT" "going on after 0 MB (try 2 of 6)"
+  if [ "$what" = gvisor ]; then new_server; else new_server kvm; fi
+  rm -f "$FAKE_LOG.stopped"
+  with FAKE_STOP=$what FAKE_CHANGED=1 run_ok "$WORK/v1"
+  has "$RUN_OUT" "do not fit together"
+done
+ok "a download that stops goes on, and the checksum decides"
 
 # --- 5. checksums of the runtimes ---------------------------------------
 

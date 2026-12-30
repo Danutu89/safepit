@@ -326,19 +326,78 @@ EOF
     fi
   }
 
-  # download <what> <url> <out>. https to the end, also after a redirect.
+  # get <url> <out> [resume] sets CODE to the HTTP status, and fails when there is
+  # no answer to rely on. https to the end, also after a redirect. A connection
+  # that breaks, or that is silent for 30 seconds, is tried again. With "resume"
+  # the next try goes on with what is there, and RESUMED says so: only for a file
+  # with a checksum, because the rest may be that of another version. Not curl's
+  # --retry: it does not try again after a break, and it throws away what it had.
+  TRIES=6
+  get() {
+    try=1
+    RESUMED=""
+    rm -f "$2"
+    while :; do
+      rc=0
+      CODE=$(curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 20 \
+        --speed-limit 1024 --speed-time 30 -C - -w '%{http_code}' -o "$2" "$1") || rc=$?
+      case "$rc:$CODE" in
+        0:200|0:206)
+          CODE=200
+          [ -f "$2" ] || return 1
+          return 0
+          ;;
+        *:416)
+          # Nothing is left to send: it broke at the very end.
+          [ -z "$RESUMED" ] || CODE=200
+          return 0
+          ;;
+        *:408|*:429|*:5??) [ "$try" -lt "$TRIES" ] || return 0 ;;
+        *:4??) return 0 ;;
+        33:*) set -- "$1" "$2" ;; # the server only sends whole files
+        # No connection, or one that broke or was silent.
+        5:*|6:*|7:*|16:*|18:*|28:*|35:*|52:*|55:*|56:*|92:*) ;;
+        *) return 1 ;;
+      esac
+      [ "$try" -lt "$TRIES" ] || return 1
+      [ "${3:-}" = resume ] || rm -f "$2"
+      sleep "$try"
+      try=$((try + 1))
+      if [ -s "$2" ]; then
+        RESUMED=1
+        log "the download stopped; going on after $(($(wc -c < "$2") / 1000000)) MB (try $try of $TRIES)"
+      else
+        RESUMED=""
+        log "the download stopped; starting again (try $try of $TRIES)"
+      fi
+    done
+  }
+
+  # get_sum <url> <out> <256|512> <checksum>: get, with resume. When the parts do
+  # not make the right file, all of it is downloaded again, once. The caller
+  # still checks what comes out.
+  get_sum() {
+    if [ -z "$4" ]; then
+      get "$1" "$2"
+      return
+    fi
+    get "$1" "$2" resume || return 1
+    if [ -n "$RESUMED" ] && [ "$CODE" = 200 ] && [ "$(digest "$3" "$2")" != "$4" ]; then
+      log "the parts of the download do not fit together; downloading all of it again"
+      get "$1" "$2"
+    fi
+  }
+
+  # download <what> <url> <out> [<256|512> <checksum>]
   download() {
     log "downloading $1"
-    # curl 8.14.1 exits with 0 after a 404 when it was told to retry; there is no
-    # file then.
-    { curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 20 -o "$3" "$2" && [ -f "$3" ]; } ||
+    { get_sum "$2" "$3" "${4:-}" "${5:-}" && [ "$CODE" = 200 ]; } ||
       die "failed to download $1; nothing on this machine was changed by it. Run the script again to retry"
   }
 
-  # github <url> <out> sets CODE to the HTTP status.
+  # github <url> <out> [<checksum>] sets CODE to the HTTP status.
   github() {
-    CODE=$(curl -sSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 20 \
-      -w '%{http_code}' -o "$2" "$1") ||
+    get_sum "$1" "$2" 256 "${3:-}" ||
       die "failed to download from GitHub; run the script again to retry"
   }
 
@@ -382,12 +441,14 @@ EOF
 
   # fetch <name>: a file of the artifacts, into $BUNDLE. Not checked yet.
   fetch() {
+    known=""
+    [ "$1" = SHA256SUMS ] || known=$(sum_of "$1")
     if [ -n "$FROM" ]; then
-      download "$1" "${FROM%/}/$1" "$BUNDLE/$1"
+      download "$1" "${FROM%/}/$1" "$BUNDLE/$1" 256 "$known"
       return 0
     fi
     log "downloading $1"
-    github "$REPO/releases/download/$TAG/$1" "$BUNDLE/$1"
+    github "$REPO/releases/download/$TAG/$1" "$BUNDLE/$1" "$known"
     if [ "$CODE" = 404 ]; then
       [ "$1" != SHA256SUMS ] || die "GitHub has no release $TAG of Safepit"
       die "release $TAG has no $1; choose another with --release, or use --build in a checkout"
@@ -1308,7 +1369,7 @@ EOF
     mkdir "$STAGE/runtime"
     if [ "$RUNTIME" = firecracker ]; then
       dir="release-$FC_VERSION-$MACHINE"
-      download "Firecracker $FC_VERSION" "$FC_URL/$FC_VERSION/firecracker-$FC_VERSION-$MACHINE.tgz" "$STAGE/runtime.tgz"
+      download "Firecracker $FC_VERSION" "$FC_URL/$FC_VERSION/firecracker-$FC_VERSION-$MACHINE.tgz" "$STAGE/runtime.tgz" 256 "$FC_SHA256"
       check_digest 256 "Firecracker $FC_VERSION" "$STAGE/runtime.tgz" "$FC_SHA256"
       tar -xzf "$STAGE/runtime.tgz" -C "$STAGE/runtime" "$dir/firecracker-$FC_VERSION-$MACHINE" "$dir/jailer-$FC_VERSION-$MACHINE"
       for b in firecracker jailer; do
@@ -1320,7 +1381,7 @@ EOF
       if command -v zstd >/dev/null 2>&1; then
         pack=zstd unpack=zstd sum=$GV_SHA512_zstd
       fi
-      download "gVisor $GV_VERSION" "$GV_URL/$GV_VERSION/$MACHINE/gvisor.tar.$pack" "$STAGE/runtime.pack"
+      download "gVisor $GV_VERSION" "$GV_URL/$GV_VERSION/$MACHINE/gvisor.tar.$pack" "$STAGE/runtime.pack" 512 "$sum"
       check_digest 512 "gVisor $GV_VERSION" "$STAGE/runtime.pack" "$sum"
       "$unpack" -dc < "$STAGE/runtime.pack" | tar -xf - -C "$STAGE/runtime"
       [ -d "$STAGE/runtime/gvisor-bin" ] || die "the gVisor archive has no gvisor-bin directory"
@@ -1340,7 +1401,7 @@ EOF
 
   prepare_kernel() {
     [ "$NEW_KERNEL" -eq 1 ] || return 0
-    download "the guest kernel $KERNEL_VERSION" "$KERNEL_URL/$MACHINE/vmlinux-$KERNEL_VERSION" "$STAGE/vmlinux"
+    download "the guest kernel $KERNEL_VERSION" "$KERNEL_URL/$MACHINE/vmlinux-$KERNEL_VERSION" "$STAGE/vmlinux" 256 "$KERNEL_SHA256"
     check_digest 256 "the guest kernel $KERNEL_VERSION" "$STAGE/vmlinux" "$KERNEL_SHA256"
     chmod 0644 "$STAGE/vmlinux"
   }
