@@ -24,6 +24,8 @@ func (s *Server) reapLoop() {
 		select {
 		case <-s.stop:
 			return
+		case <-s.loopCtx.Done():
+			return
 		case now := <-t.C:
 			s.reapRound(r, now)
 		}
@@ -93,6 +95,9 @@ func (s *Server) reapRound(r *reaping, now time.Time) {
 	if err != nil {
 		s.log.Warn("reaper: list sandboxes failed", "err", err)
 		return
+	}
+	if s.loopCtx.Err() != nil {
+		return // the server is stopping (Drain)
 	}
 	if now.Sub(s.authSavedAt) >= authSaveEvery {
 		s.authSavedAt = now

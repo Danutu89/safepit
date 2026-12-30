@@ -177,9 +177,12 @@ type App struct {
 	Store   store.Store
 
 	srv         *http.Server
+	srvLocal    *http.Server // for the in-process node, which needs it until Close
 	srvAdmin    *http.Server // --admin-listen
 	srv80       *http.Server // acme mode: HTTP-01 + redirect to https
 	cancel      context.CancelFunc
+	stopNode    context.CancelFunc // set when Shutdown lets the node finish first
+	stopReaper  context.CancelFunc // node.Run
 	tmp         string
 	listenURL   string
 	localURL    string         // listenURL as the in-process node uses it
@@ -188,7 +191,10 @@ type App struct {
 	closeOnce   sync.Once
 }
 
-// Start starts the process and returns once it serves requests.
+// Start starts the process and returns once it serves requests. When ctx ends, so
+// does a start that is still under way, and afterwards the node, with every
+// command in its sandboxes. Only the node of role all without HA goes on until
+// Shutdown or Close: Shutdown lets its commands finish.
 func Start(ctx context.Context, cfg Config) (*App, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
@@ -245,7 +251,12 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 			cfg.AdvertiseURL = "" // in-process node uses the tunnel, like any joined VPS
 			cfg.gatewayDial = a.local.Dial
 			cfg.JoinToken = a.JoinToken
-			err = a.startNode(ctx, &cfg)
+			nodeCtx := ctx
+			if !cfg.HA {
+				nodeCtx, a.stopNode = context.WithCancel(context.WithoutCancel(ctx))
+				defer context.AfterFunc(ctx, a.stopNode)()
+			}
+			err = a.startNode(nodeCtx, &cfg)
 		}
 	case "gateway":
 		err = a.startGateway(ctx, &cfg)
@@ -732,7 +743,8 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 		}
 	}
 	a.local = newLocalListener()
-	go a.srv.Serve(a.local)
+	a.srvLocal = &http.Server{Handler: a.Gateway.Handler(), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: idleTimeout}
+	go a.srvLocal.Serve(a.local)
 	if bundle != nil {
 		go a.srv.ServeTLS(ln, "", "")
 	} else {
@@ -811,7 +823,9 @@ func (a *App) startNode(ctx context.Context, cfg *Config) error {
 		a.srv = &http.Server{Handler: n.Handler(), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: idleTimeout}
 		go a.srv.Serve(ln)
 	}
-	go n.Run(ctx)
+	runCtx, stopReaper := context.WithCancel(ctx)
+	a.stopReaper = stopReaper
+	go n.Run(runCtx)
 	return n.Join(ctx, node.JoinConfig{
 		GatewayURL:   strings.TrimRight(cfg.GatewayURL, "/"),
 		JoinToken:    cfg.JoinToken,
@@ -820,12 +834,33 @@ func (a *App) startNode(ctx context.Context, cfg *Config) error {
 	})
 }
 
+// cutGrace is how long the requests whose command is cut have to say so.
+const cutGrace = 500 * time.Millisecond
+
 // Shutdown stops accepting new connections, drains in-flight requests until
 // ctx is done, then releases HA leases/replica state and closes everything.
+//
+// The node of role all without HA stays until the requests that do something
+// have ended (gateway.Drain), or ctx has. Then it goes, and cuts what is left:
+// terminals, tunnels, previews, logs that are followed.
 func (a *App) Shutdown(ctx context.Context) error {
+	if a.stopNode != nil {
+		a.stopReaper()
+		go func() {
+			a.Gateway.Drain(ctx)
+			a.stopNode()
+		}()
+	}
 	var err error
 	if a.srv != nil {
 		err = a.srv.Shutdown(ctx)
+	}
+	if err != nil && a.stopNode != nil {
+		// The commands are cut now. Whoever has no answer yet still gets the error.
+		a.stopNode()
+		grace, cancel := context.WithTimeout(context.WithoutCancel(ctx), cutGrace)
+		a.srv.Shutdown(grace)
+		cancel()
 	}
 	for _, srv := range []*http.Server{a.srv80, a.srvAdmin} {
 		if srv == nil {
@@ -847,8 +882,14 @@ func (a *App) Close() error {
 		if a.cancel != nil {
 			a.cancel()
 		}
+		if a.stopNode != nil {
+			a.stopNode()
+		}
 		if a.srv != nil {
 			a.srv.Close()
+		}
+		if a.srvLocal != nil {
+			a.srvLocal.Close()
 		}
 		if a.srv80 != nil {
 			a.srv80.Close()

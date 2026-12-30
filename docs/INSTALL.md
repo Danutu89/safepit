@@ -444,9 +444,28 @@ Run worker nodes separately with `safepit-node.service` (`sp join`). Never run `
 ### Details
 
 - Process limits and shutdown: `Restart=on-failure`, `RestartSec=2s`, `LimitNOFILE=1048576`, `TasksMax=infinity`, `KillMode=mixed`, and `TimeoutStopSec=45s` (longer than `--shutdown-timeout`, `10s` in `safepit-server.service` and `30s` in `safepit-gateway@.service`). `KillMode=mixed` sends `SIGTERM` to `sp` alone, then `SIGKILL` to what is left in the unit's cgroup. Jailed Firecracker VMMs live in cgroups of their own, so they keep running for the next start; `runsc` and VMMs without the jailer are in the unit's cgroup and end with it.
-- **A stop or restart of `safepit-server` cuts commands.** For a sandbox on a node that joined this server (`sp join`), a command that still needs more than 10 seconds is cut, and one that needs less finishes. No new request is taken meanwhile. For a sandbox on the server itself, a command is cut at once. A command that was cut is not started again: `sp exec` exits with `125` and `sp: unexpected EOF`, and an API client gets an error or an answer that ends early. To wait longer, set `SAFEPIT_EXTRA_ARGS=--shutdown-timeout=30s` in `server.env`. Gateway replicas wait 30 seconds, because the others take new requests meanwhile.
+- A stop or restart of `safepit-server` lets running commands finish for up to 10 seconds, then cuts them: [What a stop waits for](#what-a-stop-waits-for).
 - Secrets stay in the `0600` env files and never appear in `ExecStart`. `SAFEPIT_EXTRA_ARGS` is visible in `ps`.
 - Server and node units must run as root (do not add `User=`). `jailer` needs root for per-VM chroots, users, and cgroups, and `runsc` mounts a tmpfs per sandbox. Comments in each unit explain why `NoNewPrivileges`, `PrivateDevices`/`DevicePolicy`, `ProtectSystem`/`ProtectHome`, `ProtectControlGroups`/`ProtectKernelTunables`, and `SystemCallFilter`/`RestrictNamespaces`/`RestrictAddressFamilies` are left off. `safepit-gateway@.service` starts no sandboxes and could be confined, but that has not been tested yet.
+
+### What a stop waits for
+
+When `sp server` gets `SIGTERM` or Ctrl-C, commands that a client waits for may finish, for up to `--shutdown-timeout`: 10 seconds in `safepit-server.service`, 30 seconds by default. When nothing runs, or as soon as the last one has ended, the stop goes on at once. **Meanwhile the server takes no new request.**
+
+| Under way on the server's own sandboxes | At a stop |
+| --- | --- |
+| `sp exec`, `POST …/exec` (with or without a stream), a call of an MCP tool | May finish |
+| Any other request that changes something: a create, a fork, a file being written | May finish |
+| Terminals (`sp exec -t`, `sp connect`), SSH, `sp tunnel`, desktops, previews | Not waited for. They stay open while a command finishes, then they are cut |
+| Downloads, `sp jobs logs -f`, the event stream of the admin API | Not waited for |
+| Background jobs (`sp exec --background`, MCP jobs) and the command of a sandbox made with `run` | Not waited for. They end or stay with their sandbox |
+
+- **A command that needs longer is cut, and nothing starts it again.** Its client never gets an exit code: `sp exec` exits with `125` and `sp: unexpected EOF`, and an API client gets an error or an answer that ends early.
+- To wait longer, set `SAFEPIT_EXTRA_ARGS=--shutdown-timeout=30s` in `server.env`. The sandboxes stop after the wait, so keep it well below `TimeoutStopSec` (`45s`), or raise both.
+- In a terminal, press Ctrl-C again to cut the commands without waiting. A third Ctrl-C ends a process that hangs, without any cleanup.
+- For sandboxes on nodes that joined the server (`sp join`), and with `--role=gateway`, every request under way may finish, also a download or a preview.
+- A server with `--ha` that is also a node cuts the commands in its own sandboxes at once, and so does a stop of `sp join`.
+- Gateway replicas wait 30 seconds, because the others take new requests meanwhile.
 
 ## Host preparation and `sp doctor`
 

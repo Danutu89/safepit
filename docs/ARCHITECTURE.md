@@ -676,6 +676,8 @@ Before it relays a request, a replica asks the other one for `/ping`, for at mos
 
 On `SIGTERM` or `SIGINT`, a replica stops accepting connections, drains in-flight requests (`--shutdown-timeout`, default 30 s), stops background loops, releases its lease, deletes its replica and route rows, removes its relay socket, and closes tunnels so nodes reconnect elsewhere. A node then destroys its sandboxes, or leaves them to the next process, 16 at a time, so one that hangs does not hold up the others. Nodes retry heartbeats and tunnels with backoff from 150 ms to 2 s; a tunnel unanswered for 15 s fails.
 
+A server that is also the node (`--role=all` without `--ha`) stops in two steps. First the gateway refuses new requests (`503`), and neither the queue nor a reaper starts anything, while the node still serves what is under way: the requests of clients that are neither `GET` nor previews. Once those have ended, or `--shutdown-timeout` is over, the node goes, which cuts what is left, and the sandboxes are stopped or kept ([INSTALL.md](INSTALL.md#what-a-stop-waits-for)).
+
 Run workers as separate `--role=node` or `sp join` processes in HA, because `--role=all` defaults the node ID to the hostname and two replicas would collide. Two replicas sharing Postgres 17 have been run in containers on one host, with a direct-mode node, and with a tunnel node and the network relay, not yet on separate machines.
 
 ### k3s
