@@ -63,6 +63,16 @@ This needs a guest kernel that the direct way out works with, such as the one `s
 
 Docker starts once, in the VM of the [template snapshot](../../docs/ARCHITECTURE.md#template-snapshots) (`/etc/safepit/template.d/10-github-runner`), and is up in every sandbox made from it. What must differ does: the random generator is reseeded, the clock set and the host name given before anything runs, and `machine-id` is made at the start. Docker's own engine id is the same in all of them. A size that has no snapshot yet boots, and starts Docker then.
 
+From `POST /v1/sandboxes` until the runner waits for a job, in CI on `amd64` Firecracker (nested KVM, 4 CPUs, three machines), against a stand-in for GitHub on the same machine:
+
+| | |
+| --- | --- |
+| From the snapshot | 0.9 to 1.5 s; the first one after it was made up to 2.1 s |
+| Boot, without a snapshot | 2.1 to 4.5 s |
+| Making the snapshot, once for each node and size, in the background | 12 to 22 s |
+
+With GitHub itself, add the time of its answers to the sign-in of the runner.
+
 ## New versions of the runner
 
 GitHub gives no jobs to a runner that is more than 63 days behind a newer version, and may ask for an urgent update sooner. The runner of the template doesn't update itself: that would make each job wait for a download of about 140 MB. So:
@@ -82,4 +92,4 @@ make rootfs ARCH=amd64 TEMPLATE=github-runner FORMAT=tar    # for sp template pu
 
 ## Status
 
-🟡 The launcher has tests, and the real runner (on macOS) signed in and waited for jobs at a stand-in for GitHub. ⬜ The image was not built yet. `scripts/test-server-runner.sh` is written for `amd64` Firecracker, and has not run: the real runner until it waits for a job, then Docker, services, the network, the tools and `actions/setup-*`. ⬜ No real job of GitHub has run in it.
+🟡 CI builds the image and tries it on `amd64` Firecracker (`scripts/test-server-runner.sh`): the real runner until it waits for a job, against a stand-in for GitHub, and by hand what jobs need: Docker, a build, Compose, services by port and by name, the network, the tools, and `setup-node`, `setup-python` and `setup-go` without their caches. ⬜ No real job of GitHub has run in it, so live logs, artifacts, `actions/cache` and `container:` as the runner itself does them are not tried. `arm64` was not built.

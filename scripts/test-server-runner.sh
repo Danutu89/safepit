@@ -124,7 +124,7 @@ id=$(api POST "" -d '{"template":"github-runner","timeout_sec":600,"run":{"cmd":
 code=$(ended "$id")
 [ "$code" = 2 ] || fail "a wrong configuration ends with ${code:-nothing}, not 2"
 sp rm "$id" > /dev/null
-start '{run: {on_exit: {delete_after_sec: 300}}}'
+start '{"run":{"on_exit":{"delete_after_sec":300}}}'
 pid=$(api GET "/$id" | jq -r .run.pid)
 curl -sS -H @"$OUT/auth" "http://127.0.0.1:8080/v1/sandboxes/$id/procs/$pid/log" > "$OUT/runner.log"
 grep -q 'Listening for Jobs' "$OUT/runner.log" || fail "the runner does not say that it listens"
