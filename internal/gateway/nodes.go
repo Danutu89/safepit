@@ -25,6 +25,7 @@ import (
 	"github.com/Danutu89/safepit/internal/cluster"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/store"
+	"github.com/Danutu89/safepit/internal/tcpalive"
 )
 
 // tunnelUpgrade must match node.TunnelUpgrade.
@@ -251,6 +252,7 @@ func (nc *nodeConn) take(ctx context.Context) (net.Conn, error) {
 		case <-nc.done:
 			return nil, fmt.Errorf("%w %s: connection closed", errNoTunnel, nc.id)
 		case c := <-nc.pool:
+			c = nc.answering(c)
 			if nc.isClosed() { // both were ready
 				c.Close()
 				continue
@@ -265,6 +267,30 @@ func (nc *nodeConn) take(ctx context.Context) (net.Conn, error) {
 		}
 	}
 }
+
+// answering returns c, or another parked tunnel if the node doesn't answer on c
+// and may have opened new ones since. Without a better one a silent tunnel is
+// used all the same: if this is an outage, the request arrives after it.
+func (nc *nodeConn) answering(c net.Conn) net.Conn {
+	for range len(nc.pool) {
+		if !tunnelSilent(c) {
+			break
+		}
+		select {
+		case next := <-nc.pool:
+			if !nc.park(c) {
+				c.Close()
+			}
+			c = next
+		default:
+			return c
+		}
+	}
+	return c
+}
+
+// tunnelSilent is a variable for tests.
+var tunnelSilent = tcpalive.Silent
 
 // park adds a tunnel connection to the pool. It reports false when the pool
 // is full or the nodeConn was closed meanwhile (the node registered again):
@@ -960,6 +986,7 @@ func (s *Server) handleTunnel(w http.ResponseWriter, r *http.Request) {
 		conn.Close()
 		return
 	}
+	tcpalive.Watch(conn)
 	var c net.Conn = conn
 	if buf.Reader.Buffered() > 0 {
 		c = &bufConn{Conn: conn, r: buf.Reader}
@@ -1074,6 +1101,9 @@ type bufConn struct {
 }
 
 func (c *bufConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+// NetConn is for tcpalive.
+func (c *bufConn) NetConn() net.Conn { return c.Conn }
 
 func bearerEquals(r *http.Request, want string) bool {
 	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
