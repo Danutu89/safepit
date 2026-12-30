@@ -310,6 +310,15 @@ func testRateLimit(t *testing.T, st store.Store) {
 	if retry != 100 {
 		t.Fatalf("5-minute window: retry=%d, want 100", retry)
 	}
+	// To delete the old windows leaves the current one alone.
+	must(t, rl.PruneRates(ctx, base.Add(299*time.Second), 300))
+	if allowed, _, err = rl.AllowRate(ctx, "key3", base.Add(299*time.Second), 300, 2); err != nil || allowed {
+		t.Fatalf("a full window after the old ones were deleted: allowed=%v, %v", allowed, err)
+	}
+	must(t, rl.PruneRates(ctx, base.Add(time.Hour), 300))
+	if allowed, _, err = rl.AllowRate(ctx, "key3", base, 300, 1); err != nil || !allowed {
+		t.Fatalf("the old window is still there: allowed=%v, %v", allowed, err)
+	}
 }
 
 func testNodeRoutes(t *testing.T, st store.Store) {

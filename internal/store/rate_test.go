@@ -10,9 +10,8 @@ import (
 	"github.com/Danutu89/safepit/internal/store"
 )
 
-// The shared rate limit is asked with every request. To clear the windows that
-// are over goes through all of them, so that is not done each time; but it is
-// done.
+// The shared rate limit is asked with every request: one statement, and none
+// that goes through the windows of all keys.
 func TestRateLimitBudget(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "s.db")
 	st, err := store.OpenSQLiteWith("sqlite-counting", path)
@@ -42,18 +41,22 @@ func TestRateLimitBudget(t *testing.T) {
 	}
 	start := time.Unix(1700000000, 0)
 	before := dbNow()
-	for sec := range 60 {
+	for sec := range 100 {
 		ask(20, start.Add(time.Duration(sec)*time.Second))
 	}
-	if got := dbNow().sub(before); got.statements > 1200+20 {
-		t.Errorf("1,200 requests in 60 s cost %d statements, more than one each and 20 for the rest", got.statements)
+	if got := dbNow().sub(before); got.statements > 2000+20 {
+		t.Errorf("2,000 requests cost %d statements, more than one each and 20 for the rest", got.statements)
 	}
-	windows(1200)
-	ask(20, start.Add(80*time.Second)) // what is from before second 20 goes
-	windows(820)
-	ask(20, start.Add(85*time.Second)) // not yet again
-	windows(840)
-	ask(20, start.Add(-time.Second)) // the clock was set back
-	ask(20, start.Add(time.Hour))
-	windows(20)
+	windows(2000)
+	prune := func(sec, window int64, want int) {
+		t.Helper()
+		if err := st.PruneRates(t.Context(), start.Add(time.Duration(sec)*time.Second), window); err != nil {
+			t.Fatal(err)
+		}
+		windows(want)
+	}
+	prune(80, 1, 1600)   // what is from before second 20
+	prune(100, 90, 1600) // a long window may have begun at second 10
+	prune(100, 1, 1200)
+	prune(1000, 1, 0)
 }

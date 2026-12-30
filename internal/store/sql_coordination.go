@@ -185,14 +185,7 @@ func (s *SQL) addSandboxes(ctx context.Context, tx *sql.Tx, sbs []Sandbox, q Quo
 
 // ---- rate limit ----
 
-// ratePruneEvery is how often, in seconds, a gateway deletes the windows that
-// are over. That goes through the whole table.
-const ratePruneEvery = 10
-
 func (s *SQL) AllowRate(ctx context.Context, key string, now time.Time, windowSec int64, limit int) (bool, int, error) {
-	if err := s.pruneRates(ctx, now.Unix(), windowSec); err != nil {
-		return false, 0, err
-	}
 	window := now.Unix() - now.Unix()%windowSec
 	var count int
 	add := func(db interface {
@@ -219,17 +212,9 @@ func (s *SQL) AllowRate(ctx context.Context, key string, now time.Time, windowSe
 	return false, int(window + windowSec - now.Unix()), nil
 }
 
-// pruneRates deletes the windows that are over, if this gateway hasn't for a
-// while. Only the current window matters; a minute of older ones stays, for
-// clocks that differ. The current window of a key can start earlier than that.
-func (s *SQL) pruneRates(ctx context.Context, now, windowSec int64) error {
-	last := s.ratePruned.Load()
-	if ago := now - last; ago >= 0 && ago < ratePruneEvery || !s.ratePruned.CompareAndSwap(last, now) {
-		return nil
-	}
-	_, err := s.exec(ctx, "DELETE FROM rate_windows WHERE window_sec < ?", now-max(60, windowSec))
-	if err != nil {
-		s.ratePruned.CompareAndSwap(now, last) // the next request tries again
-	}
+func (s *SQL) PruneRates(ctx context.Context, now time.Time, windowSec int64) error {
+	// A minute of older ones stays, for clocks that differ. The current window
+	// of a key can start earlier than that.
+	_, err := s.exec(ctx, "DELETE FROM rate_windows WHERE window_sec < ?", now.Unix()-max(60, windowSec))
 	return err
 }

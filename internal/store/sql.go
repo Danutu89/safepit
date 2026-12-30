@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -59,8 +58,6 @@ func NewSQLiteDSN(path string) string {
 // keeps the queries shared: placeholders are written with "?", converted to
 // $n on Postgres, and metadata is bound as JSON text / JSONB respectively.
 type SQL struct {
-	ratePruned atomic.Int64 // when pruneRates last did it, in Unix seconds
-
 	db *sql.DB
 	pg bool
 }
