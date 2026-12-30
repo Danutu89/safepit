@@ -65,7 +65,7 @@ func launch(t *testing.T, stdin, resolv, prepare string, args ...string) result 
 	}
 	for path, body := range map[string]string{
 		filepath.Join(r.dir, "run.sh"): `echo "args:$*" > args; env > env; umask > umask; cat > stdin; echo runs`,
-		filepath.Join(bin, "sudo"):     `case "$*" in *tee*) cat > /dev/null ;; *) shift; exec "$@" ;; esac`,
+		filepath.Join(bin, "sudo"):     `shift; exec "$@"`,
 		filepath.Join(tmp, "prepare"):  prepare,
 	} {
 		if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
@@ -78,7 +78,8 @@ func launch(t *testing.T, stdin, resolv, prepare string, args ...string) result 
 	c := exec.Command("sh", append([]string{"rootfs/usr/local/bin/github-runner"}, args...)...)
 	c.Stdin = strings.NewReader(stdin)
 	c.Env = []string{"HOME=" + tmp, "PATH=" + bin + ":" + os.Getenv("PATH"), "HTTPS_PROXY=http://127.0.0.1:3128", "https_proxy=http://127.0.0.1:3128",
-		"GITHUB_RUNNER_DIR=" + r.dir, "GITHUB_RUNNER_PREPARE=" + filepath.Join(tmp, "prepare"), "GITHUB_RUNNER_RESOLV=" + filepath.Join(tmp, "resolv.conf")}
+		"GITHUB_RUNNER_DIR=" + r.dir, "GITHUB_RUNNER_PREPARE=" + filepath.Join(tmp, "prepare"), "GITHUB_RUNNER_RESOLV=" + filepath.Join(tmp, "resolv.conf"),
+		"GITHUB_RUNNER_MACHINE_ID=" + filepath.Join(r.dir, "machine-id")}
 	out, _ := c.CombinedOutput()
 	r.out, r.code = string(out), c.ProcessState.ExitCode()
 	return r
@@ -103,6 +104,9 @@ func TestLauncher(t *testing.T) {
 		if st, err := os.Stat(filepath.Join(r.dir, name)); err != nil || st.Mode().Perm() != 0o600 {
 			t.Errorf("%s: %v %v", name, st.Mode(), err)
 		}
+	}
+	if id := r.read(t, "machine-id"); !regexp.MustCompile(`^[0-9a-f]{32}\n$`).MatchString(id) {
+		t.Errorf("machine-id %q", id)
 	}
 	env := r.read(t, "env")
 	if strings.Contains(env, secret) || strings.Contains(env, base64.StdEncoding.EncodeToString([]byte(secret))) || regexp.MustCompile(`(?mi)^https?_proxy=`).MatchString(env) {

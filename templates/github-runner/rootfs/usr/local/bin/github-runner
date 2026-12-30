@@ -12,6 +12,7 @@ set -eu
 runner_dir="${GITHUB_RUNNER_DIR:-/home/runner/actions-runner}"
 prepare="${GITHUB_RUNNER_PREPARE:-/etc/safepit/template.d/10-github-runner}"
 resolv="${GITHUB_RUNNER_RESOLV:-/etc/resolv.conf}"
+machine_id="${GITHUB_RUNNER_MACHINE_ID:-/etc/machine-id}"
 
 if [ $# != 0 ]; then
   echo "usage: github-runner < config   (the encoded_jit_config of GitHub, on stdin and nowhere else)" >&2
@@ -53,8 +54,8 @@ trap - EXIT
 umask 022
 
 # Two sandboxes never have the same one: the image has none.
-if ! [ -s /etc/machine-id ]; then
-  od -An -N16 -tx1 /dev/urandom | tr -d ' \n' | sudo -n tee /etc/machine-id >/dev/null || true
+if ! [ -s "$machine_id" ]; then
+  echo "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" | sudo -n tee "$machine_id" >/dev/null || true
 fi
 # It is up already in a sandbox made from the template snapshot.
 sudo -n "$prepare" </dev/null || echo "github-runner: Docker does not start; jobs without it still run" >&2
