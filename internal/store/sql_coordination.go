@@ -185,31 +185,51 @@ func (s *SQL) addSandboxes(ctx context.Context, tx *sql.Tx, sbs []Sandbox, q Quo
 
 // ---- rate limit ----
 
+// ratePruneEvery is how often, in seconds, a gateway deletes the windows that
+// are over. That goes through the whole table.
+const ratePruneEvery = 10
+
 func (s *SQL) AllowRate(ctx context.Context, key string, now time.Time, windowSec int64, limit int) (bool, int, error) {
+	if err := s.pruneRates(ctx, now.Unix(), windowSec); err != nil {
+		return false, 0, err
+	}
 	window := now.Unix() - now.Unix()%windowSec
-	var (
-		allowed bool
-		retry   int
-	)
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		// Only the current window matters; keep a minute of older ones. The
-		// key's own current window can start earlier than that.
-		if _, err := tx.ExecContext(ctx, s.rebind("DELETE FROM rate_windows WHERE window_sec < ?"), now.Unix()-max(60, windowSec)); err != nil {
-			return err
-		}
-		var count int
-		err := tx.QueryRowContext(ctx, s.rebind(`INSERT INTO rate_windows (key, window_sec, count) VALUES (?, ?, 1)
+	var count int
+	add := func(db interface {
+		QueryRowContext(ctx context.Context, q string, args ...any) *sql.Row
+	}) error {
+		return db.QueryRowContext(ctx, s.rebind(`INSERT INTO rate_windows (key, window_sec, count) VALUES (?, ?, 1)
 			ON CONFLICT (key, window_sec) DO UPDATE SET count = rate_windows.count + 1
 			RETURNING count`), key, window).Scan(&count)
-		if err != nil {
-			return err
-		}
-		if count <= limit {
-			allowed, retry = true, 0
-		} else {
-			allowed, retry = false, int(window+windowSec-now.Unix())
-		}
+	}
+	var err error
+	if s.pg {
+		// A transaction of its own: one round trip, and whoever has the same key
+		// waits for no other.
+		err = add(s.db)
+	} else {
+		err = s.withTx(ctx, func(tx *sql.Tx) error { return add(tx) }) // for its retries
+	}
+	if err != nil {
+		return false, 0, err
+	}
+	if count <= limit {
+		return true, 0, nil
+	}
+	return false, int(window + windowSec - now.Unix()), nil
+}
+
+// pruneRates deletes the windows that are over, if this gateway hasn't for a
+// while. Only the current window matters; a minute of older ones stays, for
+// clocks that differ. The current window of a key can start earlier than that.
+func (s *SQL) pruneRates(ctx context.Context, now, windowSec int64) error {
+	last := s.ratePruned.Load()
+	if ago := now - last; ago >= 0 && ago < ratePruneEvery || !s.ratePruned.CompareAndSwap(last, now) {
 		return nil
-	})
-	return allowed, retry, err
+	}
+	_, err := s.exec(ctx, "DELETE FROM rate_windows WHERE window_sec < ?", now-max(60, windowSec))
+	if err != nil {
+		s.ratePruned.CompareAndSwap(now, last) // the next request tries again
+	}
+	return err
 }

@@ -609,7 +609,7 @@ Migration 4 adds four shared coordination tables:
 | `rate_windows` | Shared fixed-window per-key rate limits (`rate_windows(key, window_sec, count)`) |
 | `node_routes` | Parked tunnel counts per replica (`node_routes(node_id, replica_id, conns, updated_at)`) |
 
-Per-owner quotas run in one write transaction (`CreateSandboxWithQuota`, returning `*store.QuotaError` / `429`), replacing the in-process mutex used by simpler stores. Without `--ha`, rate limiting uses an in-memory token bucket. With `--ha`, the shared window returns `Allow` and `Retry-After` over `ceil(burst / rate)` seconds (1 s by default). `gateway.CheckRateLimit` validates windows between 1 s and 24 h; `app.Start` and `gateway.New` reject invalid values.
+Per-owner quotas run in one write transaction (`CreateSandboxWithQuota`, returning `*store.QuotaError` / `429`), replacing the in-process mutex used by simpler stores. Without `--ha`, rate limiting uses an in-memory token bucket. With `--ha`, the shared window returns `Allow` and `Retry-After` over `ceil(burst / rate)` seconds (1 s by default). That is one statement, and with Postgres one round trip, on every request; each replica deletes the windows that are over every 10 s, because that reads the whole table. `gateway.CheckRateLimit` validates windows between 1 s and 24 h; `app.Start` and `gateway.New` reject invalid values.
 
 #### Node routing, encrypted tokens, and relay
 
