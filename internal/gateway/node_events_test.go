@@ -37,7 +37,7 @@ func toldServer(t *testing.T, st store.Store) *testServer {
 	return s
 }
 
-func (s *testServer) tell(want int, evs ...proto.NodeEvent) {
+func (s *testServer) nodeTells(want int, evs ...proto.NodeEvent) {
 	s.t.Helper()
 	b, err := json.Marshal(proto.NodeEvents{Events: evs})
 	if err != nil {
@@ -146,10 +146,10 @@ func TestNodeEventsTogether(t *testing.T) {
 				}
 				return s.told()
 			}
-			together := after(func(s *testServer, evs []proto.NodeEvent) { s.tell(http.StatusNoContent, evs...) })
+			together := after(func(s *testServer, evs []proto.NodeEvent) { s.nodeTells(http.StatusNoContent, evs...) })
 			apart := after(func(s *testServer, evs []proto.NodeEvent) {
 				for _, ev := range evs {
-					s.tell(http.StatusNoContent, ev)
+					s.nodeTells(http.StatusNoContent, ev)
 				}
 			})
 			if len(apart) < 40 || !slices.Equal(together, apart) {
@@ -196,7 +196,7 @@ func TestNodeEventsAreFewWrites(t *testing.T) {
 		s.addSandbox(fmt.Sprintf("sb%d", i), "a")
 		evs = append(evs, proto.NodeEvent{ID: fmt.Sprintf("evt_%d", i), SandboxID: fmt.Sprintf("sb%d", i), Type: proto.EventSandboxPaused, At: time.Now()})
 	}
-	s.tell(http.StatusNoContent, evs...)
+	s.nodeTells(http.StatusNoContent, evs...)
 	if n := len(s.told()); n != 3*proto.MaxNodeEvents || st.reads != 0 || st.stream != 1 || st.hooks != 1 {
 		t.Errorf("%d recorded with %d reads of one sandbox, %d writes to the stream and %d for the webhooks", n, st.reads, st.stream, st.hooks)
 	}
@@ -229,13 +229,13 @@ func TestNodeEventThatFailsAmongOthers(t *testing.T) {
 				want = append(want, ev.ID)
 			}
 			for range 2 {
-				s.tell(http.StatusServiceUnavailable, evs...)
+				s.nodeTells(http.StatusServiceUnavailable, evs...)
 				if got := deliveries(); !slices.Equal(got, want) {
 					t.Fatalf("recorded %v, want %v", got, want)
 				}
 			}
 			st.bad, st.hookBad = "", ""
-			s.tell(http.StatusNoContent, evs...)
+			s.nodeTells(http.StatusNoContent, evs...)
 			page, err := st.ListEvents(t.Context(), store.EventQuery{After: -1, Limit: 100})
 			if err != nil || len(page.Events) != 10 || len(deliveries()) != 10 || !slices.IsSorted(deliveries()) {
 				t.Fatalf("%d events, %v; deliveries %v", len(page.Events), err, deliveries())
@@ -274,7 +274,7 @@ func TestNodeEventsAroundACreate(t *testing.T) {
 		}
 		return strings.Join(out, " ")
 	}
-	s.tell(http.StatusServiceUnavailable, evs...)
+	s.nodeTells(http.StatusServiceUnavailable, evs...)
 	if got := ids(); got != "evt_1" {
 		t.Fatalf("recorded %q", got)
 	}
@@ -283,7 +283,7 @@ func TestNodeEventsAroundACreate(t *testing.T) {
 	if err := st.UpdateSandbox(t.Context(), sb); err != nil {
 		t.Fatal(err)
 	}
-	s.tell(http.StatusNoContent, evs...)
+	s.nodeTells(http.StatusNoContent, evs...)
 	if got := ids(); got != "evt_1 evt_2 evt_3 evt_4" {
 		t.Fatalf("recorded %q", got)
 	}
@@ -319,8 +319,8 @@ func TestNodeEventsBesideDeletes(t *testing.T) {
 						}
 						evs = append(evs, ev)
 					}
-					s.tell(http.StatusNoContent, evs...)
-					s.tell(http.StatusNoContent, evs...) // the answer was lost
+					s.nodeTells(http.StatusNoContent, evs...)
+					s.nodeTells(http.StatusNoContent, evs...) // the answer was lost
 				}
 			}()
 		}
