@@ -325,22 +325,26 @@ function isUtf8(data: Uint8Array): boolean {
   }
 }
 
-// fileWindow shows lines of a file, as many whole ones as fit, and when that
-// isn't the whole file what it is and how to go on. limit is how many lines the
-// caller asked for, if it did.
-function fileWindow(path: string, data: Uint8Array, from: number, limit?: number): string {
-  if (data.length === 0) {
-    return `[${path} is empty]`;
-  }
+// Window is lines of a file, as many whole ones as fit, or the beginning of one
+// that doesn't.
+interface Window {
+  text: Uint8Array;
+  last: number; // the last line in text
+  lines: number; // of the whole file, as is size
+  size: number;
+  full: boolean; // there were more lines to show, but no room
+  cut: number; // how long the only line in text is, if it isn't there whole
+}
+
+// findWindow is the lines of a whole file. limit is how many the caller asked
+// for, if it did.
+function findWindow(data: Uint8Array, from: number, limit?: number): Window {
   const ends: number[] = []; // where each line ends
   for (let at = data.indexOf(10); at >= 0; at = data.indexOf(10, at + 1)) {
     ends.push(at + 1);
   }
   if (ends.at(-1) !== data.length) {
     ends.push(data.length); // the last line has no line break
-  }
-  if (from > ends.length) {
-    throw new Refusal(`${path} has only ${ends.length} lines`);
   }
   const start = ends[from - 2] ?? 0;
   const most = Math.min(ends.length, from - 1 + (limit ?? FILE_LINES));
@@ -349,27 +353,77 @@ function fileWindow(path: string, data: Uint8Array, from: number, limit?: number
     last += 1;
   }
   const full = last < most;
-  let end = ends[last - 1] ?? 0;
-  const notes: string[] = [];
-  const cut = last < from; // not even one line fits
-  if (cut) {
-    const size = (ends[last] ?? 0) - start;
-    end = cutBefore(data, start + MAX_TEXT);
-    last += 1;
-    notes.push(
-      `line ${last} of ${ends.length} is ${size} bytes long, and only its first ${end - start} are here; ` +
-        `read on with exec: sed -n ${last}p ${shellPath(path)} | tail -c +${end - start + 1} | head -c ${LINE_PART}`,
-    );
-  } else if (from > 1 || last < ends.length) {
-    notes.push(`lines ${from}-${last} of ${ends.length}, ${sizeText(data.length)} in all`);
+  const about = { lines: ends.length, size: data.length, full };
+  if (full && last < from) { // not even one line fits
+    const text = data.subarray(start, cutBefore(data, start + MAX_TEXT));
+    return { ...about, text, last: last + 1, cut: (ends[last] ?? 0) - start };
   }
-  if (last < ends.length) {
-    const grep = !cut && (full || limit === undefined) ? ", or find a line with grep -n" : "";
+  return { ...about, text: data.subarray(start, ends[last - 1] ?? 0), last, cut: 0 };
+}
+
+// sentWindow is the same of a file that the server looked into, so that it
+// didn't have to send all of it.
+function sentWindow(path: string, text: Uint8Array, about: string): Window {
+  let got: Partial<Record<string, unknown>> = {};
+  try {
+    got = Object(JSON.parse(about));
+  } catch {
+    // refused below
+  }
+  const [last, lines, size, cut] = [got["last"], got["lines"], got["size"], got["cut"]].map(Number) as [
+    number,
+    number,
+    number,
+    number,
+  ];
+  if (![last, lines, size, cut].every(Number.isSafeInteger)) {
+    throw new Refusal("the server's answer for a part of a file is not valid");
+  }
+  if (got["binary"] === true) {
+    throw binary(path, size);
+  }
+  return { text: cut > 0 ? text.subarray(0, whole(text)) : text, last, lines, size, full: got["full"] === true, cut };
+}
+
+// whole is how much of data is there without a character of UTF-8 that its end
+// cuts.
+function whole(data: Uint8Array): number {
+  for (let i = data.length - 1; i >= 0 && i > data.length - 5; i--) {
+    const byte = data[i] ?? 0;
+    if ((byte & 0xc0) !== 0x80) {
+      const size = byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : byte >= 0xc0 ? 2 : 1;
+      return i + size > data.length ? i : data.length;
+    }
+  }
+  return data.length;
+}
+
+const binary = (path: string, size: number): Refusal =>
+  new Refusal(
+    `${path} is a binary file (${sizeText(size)}), so its content isn't shown; use exec to look into it, for example with file, strings or xxd`,
+  );
+
+// showWindow is the lines, and when they aren't the whole file what it is and
+// how to go on.
+function showWindow(path: string, { text, last, lines, size, full, cut }: Window, from: number, limit?: number): string {
+  if (from > lines) {
+    throw new Refusal(`${path} has only ${lines} lines`);
+  }
+  const notes: string[] = [];
+  if (cut > 0) {
+    notes.push(
+      `line ${last} of ${lines} is ${cut} bytes long, and only its first ${text.length} are here; ` +
+        `read on with exec: sed -n ${last}p ${shellPath(path)} | tail -c +${text.length + 1} | head -c ${LINE_PART}`,
+    );
+  } else if (from > 1 || last < lines) {
+    notes.push(`lines ${from}-${last} of ${lines}, ${sizeText(size)} in all`);
+  }
+  if (last < lines) {
+    const grep = cut === 0 && (full || limit === undefined) ? ", or find a line with grep -n" : "";
     notes.push(`go on with offset=${last + 1}${grep}`);
   }
-  const part = data.subarray(start, end);
-  const shown = decode(part);
-  if (!isUtf8(part)) {
+  const shown = decode(text);
+  if (!isUtf8(text)) {
     notes.push("not all of it is UTF-8: \ufffd stands for the other bytes");
   }
   if (notes.length === 0) {
@@ -604,13 +658,19 @@ export class SandboxTools {
       if (limit !== undefined && limit < 1) {
         throw new Refusal("limit must be at least 1");
       }
-      const data = await files.read(path, request);
-      if (isBinary(data)) {
-        throw new Refusal(
-          `${path} is a binary file (${sizeText(data.length)}), so its content isn't shown; use exec to look into it, for example with file, strings or xxd`,
-        );
+      const window = { from, count: limit ?? FILE_LINES, limit: MAX_TEXT };
+      const { data, about } = await files.lines(path, window, request);
+      if (about !== null) {
+        return ok(showWindow(path, sentWindow(path, data, about), from, limit));
       }
-      return ok(fileWindow(path, data, from, limit));
+      // A file that fits as it is, or a server that sends all of it.
+      if (data.length === 0) {
+        return ok(`[${path} is empty]`);
+      }
+      if (isBinary(data)) {
+        throw binary(path, data.length);
+      }
+      return ok(showWindow(path, findWindow(data, from, limit), from, limit));
     }
     if (name === "write_file") {
       const content = encode(String(args["content"]));

@@ -570,7 +570,7 @@ What to know about the answers:
 - A mistake of the model never throws. Unknown arguments, a missing file or invalid JSON come back as text that says what to do instead, marked as an error. OpenAI's APIs have no such mark, so there the text starts with `Error: `.
 - A command that ran is a normal result, whatever its exit code. It is an error only when it could not start or ran out of time.
 - `input` is an object or a JSON string, and an argument that is `null` counts as left out.
-- One answer holds at most 10,000 bytes of output or file, counted in UTF-8, because the model pays for it again with every step after it. A longer output keeps its beginning (30%) and its end (70%), and says how many bytes are missing between them and how to get them. `read_file` stops at a whole line and says which `offset` to go on with.
+- One answer holds at most 10,000 bytes of output or file, counted in UTF-8, because the model pays for it again with every step after it. A longer output keeps its beginning (30%) and its end (70%), and says how many bytes are missing between them and how to get them. `read_file` stops at a whole line and says which `offset` to go on with. Of a larger file, only that part leaves the sandbox; a server from before that sends all of it, and the answer is the same.
 - `read_file` refuses binary files. `edit_file` needs `old_string` to be in the file exactly once, unless `replace_all` is set, and leaves every other byte as it was. It takes files up to 8 MiB.
 - What a model can do nothing about does throw: a refused API key (`AuthError` with status 401), no connection (`ConnectionError`), and in TypeScript an aborted `signal`.
 

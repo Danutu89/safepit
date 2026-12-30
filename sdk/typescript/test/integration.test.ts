@@ -372,6 +372,38 @@ integrationTest(
           const { text, isError } = await tools.run(name, input);
           return isError ? `ERROR ${text}` : text;
         };
+        // read_file takes only what it shows, and says the same as of the whole file.
+        let size = 0;
+        const counting = (hide: boolean): Client =>
+          new Client({
+            url: baseUrl,
+            apiKey: key,
+            fetch: (async (url: string, init: RequestInit) => {
+              const headers = new Headers(init.headers);
+              if (hide) headers.delete("X-Safepit-Window");
+              const response = await fetch(url, { ...init, headers });
+              size = Number(response.headers.get("content-length"));
+              return response;
+            }) as typeof fetch,
+          });
+        const now = (await counting(false).get(sandbox.id)).tools();
+        const before = (await counting(true).get(sandbox.id)).tools();
+        for (const [name, data] of Object.entries({
+          lines: Array.from({ length: 20_000 }, (_, i) => `line ${i}\n`).join(""),
+          wide: `ab\na${"\u{1f600}".repeat(5000)}`,
+          latin: Uint8Array.from({ length: 30_000 }, (_, i) => [99, 0xe9, 0xf0, 10][i % 4] ?? 0),
+          binary: new Uint8Array(20_000),
+          fits: `${"x".repeat(9999)}\n`,
+          small: "a\nb\n",
+        })) {
+          await sandbox.files.write(name, data);
+          for (const more of [{}, { offset: 2 }, { offset: 1999, limit: 3 }, { offset: 99_999 }]) {
+            const whole = await before.run("read_file", { path: name, ...more });
+            expect(size).toBe(typeof data === "string" ? new TextEncoder().encode(data).length : data.length);
+            expect(await now.run("read_file", { path: name, ...more })).toEqual(whole);
+            expect(size).toBeLessThanOrEqual(10_000);
+          }
+        }
         const file = { path: "agent/a.sh" };
         expect(await say("write_file", { ...file, content: "echo one\necho one\necho two\n" })).toBe(
           "wrote 27 bytes to agent/a.sh",
