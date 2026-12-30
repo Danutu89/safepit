@@ -76,6 +76,7 @@ const earlyBeats = 3
 type earlyBeat struct {
 	token string    // "" once a heartbeat or a registration succeeded
 	paid  time.Time // each early one moves it on by an interval
+	turn  time.Time // when the last early one was due
 }
 
 func (e *earlyBeat) wanted(refused, current string, every time.Duration) bool {
@@ -88,6 +89,17 @@ func (e *earlyBeat) wanted(refused, current string, every time.Duration) bool {
 	}
 	e.token, e.paid = refused, e.paid.Add(every)
 	return true
+}
+
+// succeeded returns the wait after a heartbeat that the gateway took. After an
+// early one the next comes when that was due: otherwise the nodes of a gateway
+// that restarted would go on sending theirs together.
+func (e *earlyBeat) succeeded(every time.Duration) time.Duration {
+	e.token = ""
+	if left := time.Until(e.turn); left > 0 {
+		return min(left, every)
+	}
+	return every
 }
 
 // spread is a random part of rejoinSpread.

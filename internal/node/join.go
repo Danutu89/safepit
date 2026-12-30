@@ -295,7 +295,7 @@ func (n *Node) heartbeatLoop(ctx context.Context, jc JoinConfig, every time.Dura
 		case tok := <-n.rejoin.refused:
 			if early.wanted(tok, n.currentToken(), every) {
 				if d := spread(); d < time.Until(due) {
-					due = time.Now().Add(d)
+					early.turn, due = due, time.Now().Add(d)
 					t.Reset(d)
 				}
 			}
@@ -322,7 +322,7 @@ func (n *Node) heartbeatLoop(ctx context.Context, jc JoinConfig, every time.Dura
 			backoff = nextBackoff(backoff, reconnectBackoffMax)
 		} else {
 			backoff = reconnectBackoffInitial
-			early.token = ""
+			wait = early.succeeded(every)
 		}
 		due = time.Now().Add(wait)
 		t.Reset(wait)

@@ -198,7 +198,14 @@ func TestEarlyBeats(t *testing.T) {
 			t.Fatalf("not for the new token %d", i)
 		}
 	}
-	e.token = "" // as after a heartbeat
+	e.turn = time.Now().Add(every / 2)
+	if d := e.succeeded(every); d <= 0 || d > every/2 {
+		t.Errorf("after an early one the next comes in %s, not when it was due", d)
+	}
+	e.turn = time.Now()
+	if d := e.succeeded(every); d != every {
+		t.Errorf("then the next comes in %s", d)
+	}
 	if e.wanted("c", "c", every) {
 		t.Error("more than earlyBeats in a row")
 	}
