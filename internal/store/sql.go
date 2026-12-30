@@ -58,9 +58,10 @@ func NewSQLiteDSN(path string) string {
 // keeps the queries shared: placeholders are written with "?", converted to
 // $n on Postgres, and metadata is bound as JSON text / JSONB respectively.
 type SQL struct {
-	db   *sql.DB
-	pg   bool
 	gate ownerGate
+
+	db *sql.DB
+	pg bool
 }
 
 type dialect struct {
