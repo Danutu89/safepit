@@ -75,7 +75,7 @@ while [ "$#" -gt 1 ]; do
     --proto) limited=$2; shift ;;
     --proto-redir) limited_to=$2; shift ;;
     --max-redirs) max=$2; shift ;;
-    --retry|--connect-timeout) shift ;;
+    --retry|--connect-timeout|--max-time|--speed-limit|--speed-time|-C) shift ;;
     -o) out=$2; shift ;;
     -w) format=$2; shift ;;
     *) echo "fake curl: unexpected $1" >&2; exit 2 ;;
@@ -117,6 +117,7 @@ import os, signal, sys
 signal.signal(signal.SIGINT, signal.SIG_DFL)
 os.execvp(sys.argv[1], sys.argv[1:])
 EOF
+printf '#!/bin/sh\nexit 0\n' > "$FAKEBIN/sleep"
 chmod +x "$FAKEBIN"/*
 export REAL_CURL="$CURL" FAKE_LOG="$WORK/log" FAKE_WEB="$WORK/web"
 mkdir "$FAKE_WEB"
@@ -154,11 +155,53 @@ rm "$WORK/srv/old/safepit-linux-amd64"
 seal "$WORK/srv/old"
 
 cat > "$WORK/server.py" <<'EOF'
-import functools, http.server, sys
+import functools, http.server, sys, time
+asked = {}
 class Handler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass
+    # /flaky/<how>/<file> is a file of /a from a server with a problem. <port>.log
+    # gets the range of each request for it, the status and the bytes sent.
+    def bad(self, how, name):
+        with open("%s/a/%s" % (self.directory, name), "rb") as f:
+            whole = f.read()
+        n = asked[how] = asked.get(how, 0) + 1
+        size, half = len(whole), len(whole) // 2
+        wants = self.headers.get("Range")
+        at = int(wants[6:-1]) if wants and how != "no-ranges" else 0
+        end, told, status = size, size, 206 if at else 200
+        if how == "busy" and n < 3:
+            at, end, status = 0, 0, 503
+        elif at >= size:
+            at, end, status = 0, 0, 416
+        elif how == "stops-3" and n < 4:
+            end = size * n // 4
+        elif how == "stops-always" or n == 1 and how in ("stops", "no-ranges", "changed", "wrong", "silent"):
+            end = half
+        elif how == "at-the-end" and n == 1:
+            told = size + 1
+        if how == "wrong" or how == "changed" and n == 1:
+            whole = whole.replace(b"a", b"b")
+        with open(sys.argv[2] + ".log", "a") as f:
+            f.write("%s %d %d\n" % (wants or "-", status, 0 if how == "mute" else end - at))
+        if how == "mute":
+            time.sleep(30)
+            return
+        self.send_response(status)
+        if status == 206:
+            self.send_header("Content-Range", "bytes %d-%d/%d" % (at, size - 1, size))
+        self.send_header("Content-Length", str(told - at if status < 400 else 0))
+        self.end_headers()
+        self.wfile.write(whole[at:end])
+        if how == "silent" and n == 1:
+            time.sleep(30)
     def do_GET(self):
+        if self.path.startswith("/flaky/"):
+            how, name = self.path.split("/")[2:]
+            if name != "SHA256SUMS":
+                self.bad(how, name)
+                return
+            self.path = "/a/" + name
         if self.path.startswith("/redirect/"):
             self.send_response(302)
             self.send_header("Location", "http://127.0.0.1:%d/a/%s" % (self.server.server_port, self.path.split("/")[-1]))
@@ -640,5 +683,62 @@ run_bad
 eq "$(asked safepit-linux-amd64)" 6 "requests in a redirect loop"
 installed 0.2.0
 ok "GitHub: bad files, tags and redirects keep the installed sp"
+
+# --- downloads that break -----------------------------------------------
+
+# bad <how> <request>...: installs from a server with that problem, which must
+# get these requests for the binary: "<range> <status> <bytes sent>".
+SIZE=$(($(wc -c < "$WORK/srv/a/safepit-linux-amd64")))
+HALF=$((SIZE / 2))
+bad() {
+  how=$1
+  shift
+  new_home
+  FROM="$URL/flaky/$how"
+  : > "$WORK/port.log"
+  run
+  printf '%s\n' "$@" > "$WORK/wants"
+  cmp -s "$WORK/wants" "$WORK/port.log" || fail "$how: the requests were
+$(cat "$WORK/port.log")
+and not
+$(cat "$WORK/wants")"
+}
+good() { bad "$@"; eq "$RC" 0 "exit code"; installed 0.1.0; }
+useless() { bad "$@"; [ "$RC" -ne 0 ] || fail "expected a failure"; is_gone "$SP"; }
+rest="bytes=$HALF- 206 $((SIZE - HALF))"
+
+good stops "- 200 $HALF" "$rest"
+has "$RUN_OUT" "going on after 0 MB (try 2 of 6)"
+a=$((SIZE / 4)) b=$((SIZE * 2 / 4)) c=$((SIZE * 3 / 4))
+good stops-3 "- 200 $a" "bytes=$a- 206 $((b - a))" "bytes=$b- 206 $((c - b))" "bytes=$c- 206 $((SIZE - c))"
+good at-the-end "- 200 $SIZE" "bytes=$SIZE- 416 0"
+good no-ranges "- 200 $HALF" "bytes=$HALF- 200 $SIZE" "- 200 $SIZE"
+good busy "- 503 0" "- 503 0" "- 200 $SIZE"
+none="bytes=$HALF- 206 0"
+useless stops-always "- 200 $HALF" "$none" "$none" "$none" "$none" "$none"
+has "$RUN_OUT" "failed to download $URL/flaky/stops-always/safepit-linux-amd64"
+ok "a download that stops goes on where it was, 5 times at most"
+
+# The parts are of two files: all of it is downloaded again, once.
+good changed "- 200 $HALF" "$rest" "- 200 $SIZE"
+has "$RUN_OUT" "do not fit together"
+useless wrong "- 200 $HALF" "$rest" "- 200 $SIZE"
+has "$RUN_OUT" "checksum mismatch"
+ok "the checksum decides about a download in parts"
+
+# The 30 seconds of the script are 1 here.
+REAL_INSTALL=$INSTALL
+INSTALL="$WORK/install-cli.sh"
+sed 's/--speed-time 30/--speed-time 1/' "$REAL_INSTALL" > "$INSTALL"
+good silent "- 200 $HALF" "$rest"
+useless mute "- 200 0" "- 200 0" "- 200 0" "- 200 0" "- 200 0" "- 200 0"
+INSTALL=$REAL_INSTALL
+ok "a silent server is given up"
+
+# selfhost.sh downloads in the same way; its own test has no real curl.
+body() { sed -n '/^  get() {/,/^  }/p' "$1" | sed -n '/case "$rc:$CODE"/,$p'; }
+[ -n "$(body "$INSTALL")" ] || fail "no get() in install-cli.sh"
+eq "$(body "$ROOT/scripts/selfhost.sh")" "$(body "$INSTALL")" "get() of selfhost.sh"
+ok "both installers try again in the same way"
 
 echo "all install-cli.sh tests passed"
