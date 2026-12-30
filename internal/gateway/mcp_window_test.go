@@ -250,8 +250,8 @@ func TestMCPReadFileOfWhatIsNoFile(t *testing.T) {
 		"link": "lines 1-1428 of 5000", "dangling": "no such file", "nothing": "no such file", "huge": "is too large",
 		"dir": "is a directory", "fifo": "not a regular file", "big/x": "not a directory", "/dev/null": "not a regular file",
 		"secret": "permission denied", // unless root asks
-		// They don't know their size, on Linux.
-		"/proc/cpuinfo": "", "/proc/self/cmdline": "", "/proc/kallsyms": "", "/proc/self/mem": "",
+		// They don't know their size, on Linux. Each stays the same between two reads.
+		"/proc/version": "", "/proc/self/cmdline": "", "/proc/kallsyms": "", "/proc/self/mem": "",
 	} {
 		got := g.same(s, "read_file", map[string]any{"path": path})
 		if !strings.Contains(got, want) && !(path == "secret" && os.Getuid() == 0) {
