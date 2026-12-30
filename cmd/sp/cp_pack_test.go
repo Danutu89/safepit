@@ -361,6 +361,35 @@ func TestCpWithoutArchivesAfterAll(t *testing.T) {
 	sameTree(t, "upload", treeIn(t, filepath.Join(b.root, "t")), treeIn(t, src))
 }
 
+// No tar is larger than what a proxy takes that nobody told otherwise.
+func TestCpArchiveFitsAProxy(t *testing.T) {
+	src := t.TempDir()
+	for i := range 700 {
+		writeFile(t, filepath.Join(src, fmt.Sprintf("é%d%s", i, strings.Repeat("n", i%150))), strings.Repeat("x", i%2), 0o644)
+	}
+	for i := range 9 {
+		writeFile(t, filepath.Join(src, fmt.Sprint(i)), strings.Repeat("x", proto.ArchiveFileSize-1023), 0o644)
+	}
+	s := countCp(t)
+	s.files.archives = true
+	var archives atomic.Int64
+	s.before = func(_ http.ResponseWriter, r *http.Request) bool {
+		if isArchive(r) {
+			archives.Add(1)
+			if r.ContentLength > 1<<20 {
+				t.Errorf("%d bytes", r.ContentLength)
+			}
+		}
+		return true
+	}
+	if err := cmdCp([]string{"-r", src + "/", "sb1:/dst"}); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(s.files.find("/dst").entries); n != 709 || archives.Load() < 4 {
+		t.Errorf("%d files, %d archives", n, archives.Load())
+	}
+}
+
 // A file that grew after it was looked at goes by itself.
 func TestCpFileThatGrows(t *testing.T) {
 	b := startGuestBox(t, false)
@@ -513,8 +542,8 @@ func TestCpArchiveThatIsCut(t *testing.T) {
 			panic(http.ErrAbortHandler)
 		}
 		out := filepath.Join(t.TempDir(), "out")
-		if err := cmdCp([]string{"-r", "sb1:/src", out}); err == nil {
-			t.Errorf("cut after %d bytes: no error", at)
+		if err := cmdCp([]string{"-r", "sb1:/src", out}); err == nil || !strings.HasPrefix(err.Error(), "cannot reach server at ") {
+			t.Errorf("cut after %d bytes: %v", at, err)
 		}
 		if left := temporary(out); len(left) != 0 {
 			t.Errorf("cut after %d bytes: left %v", at, left)

@@ -5,10 +5,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"sync/atomic"
 
 	"github.com/Danutu89/safepit/internal/client"
@@ -22,15 +24,20 @@ import (
 const (
 	// cpPackBytes is the most that goes into one tar: more would save no time,
 	// and a proxy may refuse a larger body (nginx: 1 MiB, unless told otherwise).
-	cpPackBytes = 1 << 20
+	// Its end takes 1 KiB.
+	cpPackBytes = 1<<20 - 1<<10
 	// cpWriters is how many files of tars are in memory, being written.
 	cpWriters = 128
 )
 
-// packCost is about what a file takes in a tar, and its name in a list of them
-// (where JSON makes up to six bytes of one). Never less.
+// packCost is the most that a file takes in a tar, and its name in a list of
+// them, where JSON makes up to six bytes of one.
 func packCost(name string, size int64) int64 {
-	return max(size, 0) + 1024 + 6*int64(len(name))
+	cost := max(size, 0) + 1024 + 6*int64(len(name)) // a header, and what fills the last block
+	if len(name) > 100 || strings.ContainsFunc(name, func(r rune) bool { return r >= 0x80 }) {
+		cost += 1024 + 512 // the name has a header and blocks of its own
+	}
+	return cost
 }
 
 // noArchives says whether err may come from a server without archives. It may
@@ -283,6 +290,9 @@ func (t *treeDownload) fetchPack(files []*wanted) {
 		t.queue.Unlock()
 		t.want(left...)
 	case err != nil:
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			err = fmt.Errorf("cannot reach server at %s: its answer was cut", t.base)
+		}
 		err = cliError(t.base, err)
 		t.stop(err)
 		for _, f := range left {
