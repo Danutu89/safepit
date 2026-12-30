@@ -705,7 +705,7 @@ Between guest-agent and gateway (`POST /v1/tcp/{port}`), the guest sends `0x13` 
 
 Relative paths resolve from the sandbox workdir and cannot escape the sandbox root. Files are capped at 64 MiB (`413` above that). Only regular files can be read or written; directories, pipes, sockets, and devices return `400`.
 
-`files/archive` and `tree=1` are there for `sp cp -r`, which saves round trips with them. They are not in `/openapi.json` and may still change.
+`files/archive` and `tree=1` are there for `sp cp -r`, and the `PUT` also for `files.writeMany` / `files.write_many` of the SDKs, which save round trips with them. They are not in `/openapi.json` and may still change.
 
 ### Preview: `*.safepit.<domain>`
 

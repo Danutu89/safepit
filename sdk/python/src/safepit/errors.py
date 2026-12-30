@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, List, NamedTuple, Optional
 
 if TYPE_CHECKING:
     from .models import ExecResult
@@ -115,6 +115,47 @@ class ExecError(SafepitError):
         self.result = result
         #: The sandbox ran out of memory and its kernel killed the command.
         self.oom_killed = oom_killed
+
+
+class FileFailure(NamedTuple):
+    """A file of ``files.write_many`` that is not known to be written, and why."""
+
+    path: str
+    #: What ``files.write`` would have raised for it.
+    error: SafepitError
+
+
+class WriteManyError(SafepitError):
+    """``files.write_many`` did not write every file. Each one is in exactly one of the lists."""
+
+    def __init__(
+        self,
+        path: str,
+        cause: SafepitError,
+        *,
+        written: List[str],
+        failed: List[FileFailure],
+        unknown: List[FileFailure],
+        not_sent: List[str],
+    ) -> None:
+        total = len(written) + len(failed) + len(unknown) + len(not_sent)
+        counts = (
+            (len(failed), "failed"),
+            (len(unknown), "may be written or not"),
+            (len(not_sent), "not sent"),
+        )
+        what = ", ".join(f"{count} {name}" for count, name in counts if count)
+        super().__init__(f"{len(written)} of {total} files are written, {what}; {path[:256]!r}: {cause}")
+        #: The first error.
+        self.cause = cause
+        #: These files are there.
+        self.written = written
+        #: The server refused these: they are as they were before.
+        self.failed = failed
+        #: These were sent, and no answer says what became of them.
+        self.unknown = unknown
+        #: These were not sent: they are as they were before.
+        self.not_sent = not_sent
 
 
 # Longest wait a Retry-After header may ask for; what is above it means this.

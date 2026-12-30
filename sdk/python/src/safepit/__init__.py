@@ -29,12 +29,14 @@ from .errors import (
     ConnectionError,
     ErrorLimit,
     ExecError,
+    FileFailure,
     NotFoundError,
     RateLimitError,
     SafepitError,
     StreamError,
     TimeoutError,
     WebhookVerificationError,
+    WriteManyError,
 )
 from .models import (
     AgentAccount,
@@ -77,6 +79,7 @@ from .models import (
 from .sse import SSEEvent, SSEParser, parse_sse, parse_sse_async
 from .tools import AsyncSandboxTools, SandboxTools, ToolDefinition, ToolResult
 from .webhooks import AsyncWebhooks, Webhook, WebhookDelivery, WebhookEvent, Webhooks, verify_webhook
+from .write_many import FileWrite
 
 __all__ = [
     "AgentAccount",
@@ -114,6 +117,8 @@ __all__ = [
     "ExecResult",
     "ExitEvent",
     "FileEntry",
+    "FileFailure",
+    "FileWrite",
     "Files",
     "GuestStatus",
     "KeyInfo",
@@ -155,6 +160,7 @@ __all__ = [
     "WebhookEvent",
     "WebhookVerificationError",
     "Webhooks",
+    "WriteManyError",
     "WriteResult",
     "parse_sse",
     "parse_sse_async",

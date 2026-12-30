@@ -49,6 +49,7 @@ def json_response(data: str, status: int = 200, headers: Optional[Dict[str, str]
 class FakeHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 64  # several requests come at once
 
     def __init__(self) -> None:
         super().__init__(("127.0.0.1", 0), _Handler)
