@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -582,5 +583,43 @@ func TestQueueOverMCP(t *testing.T) {
 	}
 	if got := s.listed("a"); !slices.Equal(got, []string{first.SandboxID}) {
 		t.Errorf("%v", got)
+	}
+}
+
+// listQueued lets a test do something between two looks of one request.
+type listQueued struct {
+	store.Store
+	before func(look int)
+	looks  int
+}
+
+type lookedAt struct{}
+
+func (l *listQueued) ListQueued(ctx context.Context, owner string) ([]store.QueuedSandbox, error) {
+	if ctx.Value(lookedAt{}) != nil {
+		l.looks++
+		l.before(l.looks)
+	}
+	return l.Store.ListQueued(ctx, owner)
+}
+
+// GET always has an answer, also when the sandbox gets its place while it looks.
+func TestQueueGetWhileItStarts(t *testing.T) {
+	st := &listQueued{Store: store.NewMemory()}
+	s, n := queueServer(t, st, nil)
+	s.most("a", 0)
+	w := s.queued("a", "")
+	at, on := make(chan struct{}), make(chan struct{})
+	defer close(on)
+	n.refuse(func(proto.NodeCreateRequest) int { close(at); <-on; return 0 })
+	st.before = func(look int) {
+		if look == 2 {
+			s.most("a", 1)
+			<-at // its node is making it
+		}
+	}
+	rec := s.call(context.WithValue(t.Context(), lookedAt{}, true), "a", "GET", "/v1/sandboxes/"+w.ID, "")
+	if rec.Code != 200 || decode[proto.Sandbox](t, rec.Body.String()).State != "creating" || st.looks < 2 {
+		t.Errorf("after %d looks: %d %s", st.looks, rec.Code, rec.Body)
 	}
 }
