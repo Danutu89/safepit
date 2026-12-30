@@ -127,6 +127,12 @@ if result.running:
     print(f"still running as {result.pid}")
 ```
 
+### Idle connections
+
+A client keeps its connection open between calls, so a call after a pause costs one round trip and not three. The gateway sends `Keep-Alive: timeout=50` on its HTTP/1.1 answers: Node's `fetch` follows it (without it, it closes a connection after 4 seconds), also in MCP clients. The Python SDK keeps idle connections for 50 seconds by itself. Behind a reverse proxy, the proxy decides how long they last.
+
+If the network drops a connection without telling either side, such as when a laptop changes networks during a pause, the next call waits until its timeout: 60 seconds, or for `exec` the time limit of the command and 30 seconds more (10.5 minutes if you set none). Set a shorter command timeout where that matters.
+
 ### Input validation and exit codes
 
 The gateway URL must be `http://` or `https://` with a host and no credentials, query, or fragment. Whitespace around the API key is stripped, and characters invalid in HTTP headers are rejected in the constructor. Unpaired UTF-16 surrogates and invalid sandbox IDs (`""`, `.`, `..`) are rejected before sending a request.

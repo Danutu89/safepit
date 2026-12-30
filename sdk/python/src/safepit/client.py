@@ -113,6 +113,10 @@ SERVER_DESKTOP_TIMEOUT_MS = 60_000
 MAX_ERROR_BODY = 64 << 10
 MAX_JSON_BODY = 128 << 20
 _UNSET: object = object()
+# The defaults of httpx, except that it closes an idle connection after 5 s and an
+# agent thinks longer than that between two calls. The same as the Keep-Alive that
+# the gateway sends.
+_LIMITS = httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=50.0)
 
 
 class _Default(Enum):
@@ -653,7 +657,7 @@ class Client:
         self._timeout = DEFAULT_TIMEOUT if isinstance(timeout, _Default) else timeout
         self._max_retries = max(0, max_retries)
         self._max_retry_delay = max_retry_delay
-        self._http = httpx.Client(follow_redirects=False, trust_env=False, transport=transport)
+        self._http = httpx.Client(follow_redirects=False, trust_env=False, transport=transport, limits=_LIMITS)
         self.webhooks = Webhooks(self)
         self.access_requests = AccessRequests(self)
 
@@ -995,7 +999,7 @@ class AsyncClient:
         self._timeout = DEFAULT_TIMEOUT if isinstance(timeout, _Default) else timeout
         self._max_retries = max(0, max_retries)
         self._max_retry_delay = max_retry_delay
-        self._http = httpx.AsyncClient(follow_redirects=False, trust_env=False, transport=transport)
+        self._http = httpx.AsyncClient(follow_redirects=False, trust_env=False, transport=transport, limits=_LIMITS)
         self.webhooks = AsyncWebhooks(self)
         self.access_requests = AsyncAccessRequests(self)
 
