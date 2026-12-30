@@ -566,12 +566,12 @@ VPS-2 (worker, no inbound port)                 VPS-1 (gateway)
     2. GET  /internal/v1/nodes/{id}/tunnel ───►  101 Switching Protocols (safepit-tunnel)
        (×4 parked connections)                   conn parked in the node's pool
     3.                                     ◄───  gateway needs the node: takes a conn,
-                                                 writes 1 byte
-    4. node opens a replacement, serves HTTP/1.1 on the taken conn
+                                                 writes 1 byte: how many are missing
+    4. node opens that many, serves HTTP/1.1 on the taken conn
     5. POST /internal/v1/nodes/{id}/heartbeat every 10 s
 ```
 
-Worker nodes make only outbound connections, so they run behind NAT and firewalls with no open inbound ports. The tunnel pool is elastic: each claimed connection opens a replacement right away and serves keep-alive HTTP/1.1 requests until dropped. `sp server` (`--role=all`) uses the same tunnel path for its in-process node, so every end-to-end test exercises it. In-cluster nodes can use direct mode (`--advertise-url`) instead so the gateway dials pod IPs directly.
+Worker nodes make only outbound connections, so they run behind NAT and firewalls with no open inbound ports. The tunnel pool is elastic: each claimed connection opens a replacement right away and serves keep-alive HTTP/1.1 requests until dropped. When more requests wait than tunnels are parked, the byte says so and the node opens all the missing ones at once, up to 128 that are opening or parked. The gateway keeps 32 connections open for 30 s after their last request, and closes tunnels that stay parked beyond 8 for 30 s. `sp server` (`--role=all`) uses the same tunnel path for its in-process node, so every end-to-end test exercises it. In-cluster nodes can use direct mode (`--advertise-url`) instead so the gateway dials pod IPs directly.
 
 If the gateway restarts and heartbeats return `404`, the node re-registers automatically. Join tokens live hash-only in `join_tokens` with expiry, `max_uses`, and revocation (auto-generated tokens use `--join-token-ttl`; explicit `--join-token` never expires). Each node stores its random token atomically in `<data-dir>/node-token` (mode `0600`, bound to gateway URL and node ID) and sends `X-Safepit-Node-Token` to re-register even if the join token expired. An online node ID (heartbeat within 30 s) cannot be hijacked with a join token alone (`409`). Node tokens rotate through a pending token returned in heartbeats and can be revoked with `sp node revoke` (see [TOKENS.md](TOKENS.md)).
 
