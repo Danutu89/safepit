@@ -109,7 +109,32 @@ sp exec --user runner --timeout 20m "$a" -- bash /tmp/probe.sh | tee "$OUT/probe
 grep -q '^PROBE OK' "$OUT/probe" || fail "the probe"
 [ "$(docker logs fake-github 2>/dev/null | grep -c 'GET /message')" -gt 8 ] || fail "no long poll came to its end"
 
-# When the runner ends, so does the sandbox.
+sp rm "$b" > /dev/null
+
+# How it ends: 2 without a configuration, 0 when the runner is done.
+ended() { # <id>: the exit code of its command, once that has ended
+  for _ in $(seq 120); do
+    code=$(api GET "/$1" | jq -r '.run | select(.state != "running") | .exit_code')
+    [ -z "$code" ] || { echo "$code"; return; }
+    sleep 0.5
+  done
+}
+id=$(api POST "" -d '{"template":"github-runner","timeout_sec":600,"run":{"cmd":["github-runner"],"stdin":"nothing","on_exit":{"delete_after_sec":300}}}' | jq -r '.id // empty')
+[ -n "$id" ] || fail "no sandbox for a wrong configuration"
+code=$(ended "$id")
+[ "$code" = 2 ] || fail "a wrong configuration ends with ${code:-nothing}, not 2"
+sp rm "$id" > /dev/null
+start '{run: {on_exit: {delete_after_sec: 300}}}'
+pid=$(api GET "/$id" | jq -r .run.pid)
+curl -sS -H @"$OUT/auth" "http://127.0.0.1:8080/v1/sandboxes/$id/procs/$pid/log" > "$OUT/runner.log"
+grep -q 'Listening for Jobs' "$OUT/runner.log" || fail "the runner does not say that it listens"
+sp exec "$id" -- pkill -INT -x Runner.Listener
+code=$(ended "$id")
+[ "$code" = 0 ] || fail "a runner that is done ends with ${code:-nothing}, not 0"
+sp rm "$id" > /dev/null
+note "exit codes: 2 without a configuration, 0 when the runner is done"
+
+# With delete_after_sec 0 the sandbox ends with the runner.
 sp exec "$a" -- pkill -INT -x Runner.Listener
 for _ in $(seq 120); do [ "$(api GET "/$a" -o /dev/null -w '%{http_code}')" = 404 ] && break; sleep 0.5; done
 [ "$(api GET "/$a" -o /dev/null -w '%{http_code}')" = 404 ] || fail "the sandbox outlives its runner: $(api GET "/$a")"

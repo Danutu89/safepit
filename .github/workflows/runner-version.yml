@@ -2,9 +2,10 @@
 # templates/github-runner doesn't update itself. Once a week this opens a pull
 # request with the newest version, or brings the open one up to date.
 #
-# It needs "Allow GitHub Actions to create and approve pull requests" in the
-# settings of the repository. GitHub starts no checks for a pull request made this
-# way: close it and open it again, which starts them.
+# Without "Allow GitHub Actions to create and approve pull requests" in the settings
+# of the repository it pushes the branch, and the summary of the run has the link
+# that opens the pull request. GitHub starts no checks for one that the workflow
+# opens itself: close it and open it again, which starts them.
 name: Runner version
 
 on:
@@ -46,9 +47,14 @@ jobs:
           git push --force origin "$BRANCH"
           printf '%s\n' \
             "The [release]($GITHUB_SERVER_URL/actions/runner/releases/tag/v$version), with the checksums that GitHub has for its files." "" \
-            "GitHub starts no checks for this by itself: close it and open it again. A server has the new runner once the template is built and installed there." > body.md
-          if [ "$(gh pr list --head "$BRANCH" --state open --json number --jq length)" = 0 ]; then
-            gh pr create --base main --head "$BRANCH" --title "$title" --body-file body.md
-          else
+            "If this has no checks, close it and open it again. A server has the new runner once the template is built and installed there." > body.md
+          if [ "$(gh pr list --head "$BRANCH" --state open --json number --jq length)" != 0 ]; then
             gh pr edit "$BRANCH" --title "$title" --body-file body.md
+          elif ! gh pr create --base main --head "$BRANCH" --title "$title" --body-file body.md 2> error; then
+            cat error >&2
+            # Only the setting of the repository is no failure.
+            grep -q "not permitted to create" error
+            link="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$BRANCH?expand=1"
+            echo "::notice::$title is on the branch $BRANCH. Open its pull request: $link"
+            printf '%s\n' "$title is on the branch \`$BRANCH\`: [open its pull request]($link)." >> "$GITHUB_STEP_SUMMARY"
           fi
