@@ -748,7 +748,10 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var ns proto.NodeSandbox
-	if err := nc.do(r.Context(), http.MethodGet, "/internal/v1/sandboxes/"+sb.ID, nil, &ns); err == nil {
+	nc.look()
+	if nc.gone() {
+		// What is on record is all there is, as after a wait for a tunnel.
+	} else if err := nc.do(r.Context(), http.MethodGet, "/internal/v1/sandboxes/"+sb.ID, nil, &ns); err == nil {
 		if ns.State != sb.State {
 			sb.State = ns.State // the node auto-pauses / hibernates on its own
 			s.cfg.Store.UpdateSandbox(r.Context(), sb)

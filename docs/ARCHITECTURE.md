@@ -583,6 +583,8 @@ A sandbox can also exit on a healthy node, such as an OOM kill on gVisor or a gu
 
 `gateway.Pick` schedules new sandboxes onto ready, connected nodes with a heartbeat younger than 30 s and free capacity. It picks the node with the fewest active sandboxes, breaking ties by node ID.
 
+A node that left keeps a fresh heartbeat for up to 30 s, and as the emptiest it would attract every create. So the gateway looks at the TCP state of the parked tunnels, every second and before it uses a node (`internal/gateway/parked.go`). A node that ended all of them and has not opened another, or that had none for 5 s, comes last: it gets a sandbox only if no other node fits. With several replicas, one that has a route to the node counts too. A `GET` of a sandbox whose node had no tunnel for 5 s answers from the record at once instead of after 10 s. Nothing else follows from it: such a node is not marked offline, and its sandboxes are not lost.
+
 ### Gateway HA (same-VPS replicas)
 
 Gateway HA runs two or more `--role=gateway --ha --reuse-port` processes on one VPS sharing one SQLite database (`WAL`, `BEGIN IMMEDIATE`, busy retry) and one `--data-dir`. This survives a gateway crash and supports rolling restarts on that host. Surviving a full host outage requires Postgres and replicas on several hosts, which relay to each other [over the network](#relay-between-hosts).

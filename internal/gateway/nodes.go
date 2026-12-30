@@ -53,6 +53,8 @@ type nodeConn struct {
 	pool       chan net.Conn // tunnel mode only
 	parkMu     sync.Mutex    // orders park against close
 	closed     bool
+	emptySince time.Time     // since when none is parked, as far as look knows; zero = one is
+	cut        bool          // the last parked ones were ended by the other side
 	done       chan struct{} // closed by close; tunnel mode only
 	waiting    atomic.Int32  // requests in take
 	peer       *relayPeer    // the replica it goes through, if on the network
@@ -244,6 +246,7 @@ func newNodeConn(id, token, directURL string) *nodeConn {
 func (nc *nodeConn) take(ctx context.Context) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	nc.look()
 	nc.waiting.Add(1)
 	defer nc.waiting.Add(-1)
 	for {
@@ -278,6 +281,7 @@ func (nc *nodeConn) park(c net.Conn) bool {
 	}
 	select {
 	case nc.pool <- c:
+		nc.emptySince, nc.cut = time.Time{}, false
 		return true
 	default:
 		return false
@@ -1014,6 +1018,9 @@ func (s *Server) syncNodes() {
 	}
 	changedRoutes := false
 	for _, nc := range conns {
+		if nc.look() {
+			changedRoutes = true // the other replicas should not wait here for it
+		}
 		row, ok := byID[nc.id]
 		if !ok || row.State == "revoked" || row.TokenHash == "" {
 			if s.nodes.removeIfSame(nc.id, nc) {
