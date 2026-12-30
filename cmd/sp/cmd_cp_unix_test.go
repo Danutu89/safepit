@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -27,6 +28,7 @@ func fakeFiles(t *testing.T, files map[string]fakeFile) (uploads map[string]stri
 	t.Helper()
 	setupTestHome(t)
 	uploads = map[string]string{}
+	var mu sync.Mutex
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Query().Get("path")
 		fail := func(code int, msg string) {
@@ -35,7 +37,9 @@ func fakeFiles(t *testing.T, files map[string]fakeFile) (uploads map[string]stri
 		}
 		if r.Method == http.MethodPut {
 			b, _ := io.ReadAll(r.Body)
+			mu.Lock()
 			uploads[p] = string(b)
+			mu.Unlock()
 			io.WriteString(w, "{}")
 			return
 		}

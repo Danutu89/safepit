@@ -1,8 +1,12 @@
 package client
 
 import (
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -121,5 +125,60 @@ func TestCheckMCP(t *testing.T) {
 		if _, p, _ := last(); p != "/mcp/s%2Fb" {
 			t.Errorf("asked for %s", p)
 		}
+	}
+}
+
+// Requests side by side use their connections again, and a client that was given
+// is used as it is.
+func TestConnectionsAreKept(t *testing.T) {
+	var conns atomic.Int32
+	var mu sync.Mutex
+	all := sync.NewCond(&mu)
+	here := 0
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		here++
+		round := (here - 1) / DefaultParallel
+		all.Broadcast()
+		for here < (round+1)*DefaultParallel {
+			all.Wait()
+		}
+	}))
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+	c, err := New(Config{BaseURL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 5 {
+		var wg sync.WaitGroup
+		for range DefaultParallel {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if err := c.WriteFile(t.Context(), "sb1", "/f", nil, 0); err != nil {
+					t.Error(err)
+				}
+			}()
+		}
+		wg.Wait()
+	}
+	// One may still be on its way back when the next round begins.
+	if n := conns.Load(); n > 2*DefaultParallel {
+		t.Errorf("%d connections for rounds of %d requests", n, DefaultParallel)
+	}
+
+	tr := &http.Transport{}
+	if c, err = New(Config{HTTPClient: &http.Client{Transport: tr}, Parallel: 3}); err != nil {
+		t.Fatal(err)
+	}
+	if c.hc.Transport != tr || tr.MaxIdleConnsPerHost != 0 || c.Parallel() != 3 {
+		t.Errorf("another transport, or one that was changed; %d requests at once", c.Parallel())
 	}
 }
