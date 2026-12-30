@@ -236,6 +236,9 @@ func TestImportStateFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	secret := store.Secret{OwnerID: "o1", Name: "gh", Domain: "github.com", Header: "Authorization", Config: "{}", Value: "sealed", UpdatedAt: hb}
+	if err := m.CreateVolume(ctx, store.Volume{ID: "vol-1", OwnerID: "o1", Name: "data", NodeID: "n1", SizeMiB: 64, State: "ready"}, 0); err != nil {
+		t.Fatal(err)
+	}
 	if err := m.CreateSnapshot(ctx, store.Snapshot{ID: "snap-1", OwnerID: "o1", Name: "ready", NodeID: "n1", Runtime: "local", TemplateID: "base", RootOnly: true, State: "ready"}, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -277,6 +280,9 @@ func TestImportStateFile(t *testing.T) {
 	}
 	if l, err := s.ListSnapshots(ctx, ""); err != nil || len(l) != 1 || l[0].Name != "ready" || !l[0].RootOnly {
 		t.Fatalf("imported snapshots: %+v %v", l, err)
+	}
+	if l, err := s.ListVolumes(ctx, ""); err != nil || len(l) != 1 || l[0].Name != "data" || l[0].SizeMiB != 64 {
+		t.Fatalf("imported volumes: %+v %v", l, err)
 	}
 	n, err := s.GetNode(ctx, "n1")
 	if err != nil || n.Capacity != 3 || n.Sandboxes != 1 || !n.LastHeartbeat.Equal(hb) {

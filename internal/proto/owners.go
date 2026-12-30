@@ -22,7 +22,7 @@ type OwnerLimits struct {
 	MaxVCPUsPerSandbox     *int `json:"max_vcpus_per_sandbox,omitempty" doc:"Left out or -1: only the limits of the server"`
 	MaxMemoryMiBPerSandbox *int `json:"max_memory_mib_per_sandbox,omitempty" doc:"Left out or -1: only the limits of the server"`
 	MaxDiskMiBPerSandbox   *int `json:"max_disk_mib_per_sandbox,omitempty" doc:"Left out or -1: only the limits of the server"`
-	MaxStorageMiB          *int `json:"max_storage_mib,omitempty" doc:"Snapshots and hibernated sandboxes together, as stored. Left out or -1: no limit. 0: no snapshots"`
+	MaxStorageMiB          *int `json:"max_storage_mib,omitempty" doc:"Snapshots and hibernated sandboxes as stored, and volumes at their full size, together. Left out or -1: no limit. 0: no snapshots"`
 }
 
 // OwnerDefault is a template or a snapshot, and maybe a size.
@@ -42,6 +42,7 @@ type OwnerInUse struct {
 	Queued        int   `json:"queued" doc:"Sandboxes that wait for a free place"`
 	SnapshotBytes int64 `json:"snapshot_bytes"`
 	AsleepBytes   int64 `json:"asleep_bytes" doc:"What hibernated sandboxes take, as their nodes last said"`
+	VolumeBytes   int64 `json:"volume_bytes" doc:"The volumes, at their full size"`
 }
 
 // The states of a Suspension.

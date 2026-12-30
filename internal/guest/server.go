@@ -118,7 +118,9 @@ type Server struct {
 
 	trimMu sync.Mutex // held by the trim that runs
 	caMu   sync.Mutex // serializes PUT /v1/ca
-	authMu sync.Mutex // serializes /v1/auth-bundle
+	// volumeMu serializes what happens to the volume.
+	volumeMu sync.Mutex
+	authMu   sync.Mutex // serializes /v1/auth-bundle
 
 	mu     sync.Mutex
 	procs  map[int]*bgProc
@@ -206,6 +208,9 @@ func (s *Server) ControlHandler() http.Handler {
 	mux.HandleFunc("POST /v1/system/sync", s.handleSystemSync)
 	mux.HandleFunc("POST /v1/system/trim", s.handleSystemTrim) // not activity: the node asks by itself
 	mux.HandleFunc("POST /v1/system/grow", s.handleSystemGrow)
+	mux.HandleFunc("POST /v1/system/volume/mount", s.handleVolume(mountVolume))
+	mux.HandleFunc("POST /v1/system/volume/unmount", s.handleVolume(unmountVolume))
+	mux.HandleFunc("POST /v1/system/volume/sync", s.handleVolume(syncVolume))
 	mux.Handle("PUT /v1/env", s.active(http.HandlerFunc(s.handleSetEnv)))
 	mux.Handle("PUT /v1/ca", s.active(http.HandlerFunc(s.handleSetCA)))
 	mux.Handle("PUT /v1/placeholders", s.active(http.HandlerFunc(s.handlePlaceholders)))

@@ -84,6 +84,9 @@ const (
 	NodeFeatureAgentAccounts = "agent_accounts"
 	// NodeFeatureRun: NodeCreateRequest.Run.
 	NodeFeatureRun = "run"
+	// NodeFeatureVolumes: /internal/v1/volumes and NodeCreateRequest.Volumes. Only
+	// nodes whose runtime has them say so, so it isn't in NodeFeatures.
+	NodeFeatureVolumes = "volumes"
 )
 
 // NodeFeatures are those of this version.
@@ -115,6 +118,8 @@ type CreateSandboxRequest struct {
 	Run *RunRequest `json:"run,omitempty" doc:"Start this command with the sandbox, as one operation"`
 	// QueueSec is how long it may wait for a free place.
 	QueueSec int `json:"queue_sec,omitempty"`
+	// Volumes are disks that outlive the sandbox.
+	Volumes []VolumeMount `json:"volumes,omitempty"`
 }
 
 // The bounds of CreateSandboxRequest.QueueSec.
@@ -168,6 +173,7 @@ type Sandbox struct {
 	ParentID string        `json:"parent_id,omitempty" doc:"The sandbox that it is a fork of. Not for keys with a policy"`
 	Snapshot string        `json:"snapshot,omitempty" doc:"Id of the snapshot that it started from. Not for keys with a policy"`
 	Usage    *SandboxUsage `json:"usage,omitempty" doc:"Only in GET /v1/sandboxes/{id}. Not there: its node is too old to count"`
+	Volumes  []VolumeMount `json:"volumes,omitempty" doc:"The volumes it was made with"`
 	IdleLimits
 }
 
@@ -572,6 +578,7 @@ type NodeCreateRequest struct {
 	Egress    *EgressPolicy     `json:"egress,omitempty"`
 	Auth      []AuthBundle      `json:"auth,omitempty"`
 	Run       *RunRequest       `json:"run,omitempty"`
+	Volumes   []VolumeMount     `json:"volumes,omitempty"`
 	IdleLimits
 }
 

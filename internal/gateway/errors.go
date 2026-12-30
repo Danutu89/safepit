@@ -57,7 +57,7 @@ func repeatable(r *http.Request) bool {
 	case http.MethodPost:
 		// What failed to start is cleaned up, see discardSandbox.
 		p := r.URL.Path
-		if p == "/v1/sandboxes" {
+		if p == "/v1/sandboxes" || p == "/v1/volumes" {
 			return true
 		}
 		for _, op := range []string{"/pause", "/resume", "/wake", "/fork"} {

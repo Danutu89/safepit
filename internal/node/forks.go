@@ -42,6 +42,9 @@ func (n *Node) ForkMany(ctx context.Context, id string, forks []proto.NodeForkRe
 	if len(src.auth) > 0 {
 		return nil, errForkWithAuth
 	}
+	if len(src.spec.Volumes) > 0 {
+		return nil, errVolumeFork
+	}
 	if err := n.refuseWhileRun(ctx, src); err != nil {
 		return nil, err
 	}

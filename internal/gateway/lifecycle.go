@@ -246,6 +246,13 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	if !storableText(req.Template) {
 		return store.Sandbox{}, &apiError{code: http.StatusBadRequest, msg: fmt.Sprintf("unknown template %q", req.Template)}
 	}
+	vols, mounts, err := s.volumesFor(ctx, c, req.Volumes)
+	if err != nil {
+		return store.Sandbox{}, err
+	}
+	if from != nil && !from.RootOnly && len(vols) > 0 {
+		return store.Sandbox{}, &apiError{code: http.StatusConflict, kind: proto.CodeNotSupported, msg: "the snapshot " + from.Name + " has the memory of a running sandbox, which knows no volume: use one saved with root_only"}
+	}
 	asked := req
 	if from != nil {
 		if req, err = fromSnapshot(req, *from, egress); err != nil {
@@ -296,6 +303,9 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	if nodes, err = canRun(req.Run, nodes); err != nil {
 		return store.Sandbox{}, err
 	}
+	if nodes, err = withVolumes(vols, nodes); err != nil {
+		return store.Sandbox{}, err
+	}
 	idle := c.idle()
 	sb := store.Sandbox{
 		ID:          newID("sb"),
@@ -317,6 +327,7 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 		VCPUs:     req.VCPUs,
 		MemoryMiB: req.MemoryMiB,
 		DiskMiB:   req.DiskMiB,
+		Volumes:   encodeVolumes(mounts),
 	}
 	if from != nil {
 		sb.FromSnapshot = from.ID
@@ -333,6 +344,9 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	n, err := Pick(nodes, active, func(id string) bool { return s.nodeConnected(ctx, id) }, "", time.Now())
 	if from != nil && errors.Is(err, ErrNoCapacity) {
 		err = &apiError{code: http.StatusServiceUnavailable, msg: "no node that has the snapshot " + from.Name + " is connected with room for a sandbox; it was made on " + from.NodeID}
+	}
+	if len(vols) > 0 && errors.Is(err, ErrNoCapacity) {
+		err = &apiError{code: http.StatusServiceUnavailable, msg: "the node " + vols[0].NodeID + ", which has the volume " + vols[0].Name + ", is not connected or has no room for a sandbox"}
 	}
 	if err != nil {
 		return store.Sandbox{}, err
@@ -359,7 +373,10 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	if err != nil {
 		return store.Sandbox{}, err
 	}
-	sessions, err := s.lendAuth(ctx, sb)
+	var sessions []proto.AuthBundle
+	if err = s.takeVolumes(ctx, sb, vols); err == nil {
+		sessions, err = s.lendAuth(ctx, sb)
+	}
 	if err != nil {
 		if !q.claimed() {
 			s.dropCreate(ctx, sb)
@@ -373,7 +390,7 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	}
 	err = nc.do(ctx, http.MethodPost, path, proto.NodeCreateRequest{
 		ID: sb.ID, Template: req.Template, Env: req.Env, VCPUs: req.VCPUs, MemoryMiB: req.MemoryMiB, DiskMiB: req.DiskMiB, Egress: forNode(egress),
-		Auth: sessions, IdleLimits: idle, Run: req.Run,
+		Auth: sessions, IdleLimits: idle, Run: req.Run, Volumes: mounts,
 	}, &ns)
 	if err != nil {
 		discard(err)

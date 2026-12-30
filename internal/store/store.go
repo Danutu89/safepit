@@ -171,6 +171,9 @@ type Sandbox struct {
 	// there because the command has ended.
 	Run       string `json:"run,omitempty"`
 	EndReason string `json:"end_reason,omitempty"`
+	// Volumes is the JSON of the volumes that it was made with, "" without any.
+	// Set once.
+	Volumes string `json:"volumes,omitempty"`
 	// Queue is the place of one that waits to be started; it is not a sandbox of
 	// the store yet (QueuedSandbox).
 	Queue     *QueuePlace `json:"-"`
@@ -336,6 +339,7 @@ type Store interface {
 	AccessRequestStore
 	AdminStore
 	OwnerStore
+	VolumeStore
 	UsageStore
 	EventStore
 	QueueStore

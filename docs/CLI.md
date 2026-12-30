@@ -40,6 +40,7 @@ Every remote command also accepts `--url URL` to target a different gateway for 
 | `sp webhook create \| ls \| …` | Be told over HTTPS what happens to your sandboxes |
 | `sp fork [--count N] <id>` | Copy a sandbox one or more times |
 | `sp snapshot save \| ls \| rm \| files \| import` | Keep sandboxes and images under a name, to start others from |
+| `sp volume create \| ls \| resize \| rm` | Disks that outlive sandboxes |
 | `sp restore <id> --snapshot NAME` | Put a snapshot in the place of what a sandbox has |
 | `sp rm <id>...` | Delete one or more sandboxes |
 | `sp templates [--json]` | List what a sandbox can start from |
@@ -193,6 +194,7 @@ sbogxun5daad4rcird
 | `--vcpus N` | template default | Virtual CPUs (ignored on `local`) |
 | `--memory SIZE` | template default | Memory such as `512M` or `2G` (minimum `128` MiB; ignored on `local`) |
 | `--disk SIZE` | `4G` or template default | Disk size such as `20G` (minimum `128` MiB; ignored on `local`) |
+| `--volume NAME:/PATH` | — | Mount this [volume](#sp-volume): its files stay when the sandbox goes. One at most, only on Firecracker |
 | `--setup-file PATH` | — | Script to run in it first (at most 64 KiB): [Prepare a sandbox](#prepare-a-sandbox) |
 | `--devcontainer [PATH]` | — | Take the configuration of a `devcontainer.json`, of this folder or of `PATH`: [Dev containers](#dev-containers) |
 | `--upload` | off | With `--devcontainer`: copy the project into the sandbox first |
@@ -862,6 +864,27 @@ Good to know:
 - `--root-only` leaves out the memory. The snapshot is smaller, and `sp create` can give it another `--vcpus`, `--memory`, or a bigger `--disk`.
 - Ctrl-C stops the waiting of `import`, not the import. `sp snapshot ls` shows how it ended.
 - `sp snapshots prune-images` and `sp snapshots prune-templates`, with an `s`, are for the operator of an S3 store.
+
+## `sp volume`
+
+Makes disks that outlive sandboxes. [VOLUMES.md](VOLUMES.md) says how they work and what a sandbox with one can't do.
+
+```sh
+$ sp volume create site-1 --size 10G
+volq3v7k2m5x4b6n7t2
+$ sp create --volume site-1:/data
+sbogxun5daad4rcird
+$ sp volume ls
+NAME    STATE  SIZE       SANDBOX             NODE      AGE
+site-1  ready  10240 MiB  sbogxun5daad4rcird  server-1  2m
+```
+
+| Command | What it does |
+| --- | --- |
+| `sp volume create <name> --size SIZE [--json]` | Make an empty volume, of at least `128M`, and print its id |
+| `sp volume ls [--json \| -q]` | List your volumes and the sandbox that has each |
+| `sp volume resize <name> --size SIZE [--json]` | Make one bigger. No sandbox may have it |
+| `sp volume rm <name>...` | Delete volumes with all their files, for good. No sandbox may have them |
 
 ## `sp restore`
 

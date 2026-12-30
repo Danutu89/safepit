@@ -30,6 +30,9 @@ func (n *Node) RestoreInPlace(ctx context.Context, id, snap string) (*proto.Node
 	if len(e.auth) > 0 {
 		return nil, errSaveWithAuth
 	}
+	if len(e.spec.Volumes) > 0 {
+		return nil, errVolumeRestore
+	}
 	if err := n.refuseWhileRun(ctx, e); err != nil {
 		return nil, err
 	}

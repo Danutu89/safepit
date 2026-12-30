@@ -31,6 +31,10 @@ const (
 	CodeRunFailed = "run_failed"
 	// CodeAccountAmbiguous: agent_auth names an agent with several accounts.
 	CodeAccountAmbiguous = "account_ambiguous"
+	// CodeVolumeInUse: another sandbox has the volume, or one still does.
+	CodeVolumeInUse = "volume_in_use"
+	// CodeNotSupported: what a sandbox with a volume can't do.
+	CodeNotSupported = "not_supported"
 
 	// Of the admin API, and of requests through it.
 	CodeOwnerRequired   = "owner_required"

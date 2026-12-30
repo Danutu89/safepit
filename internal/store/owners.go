@@ -89,7 +89,8 @@ func (l OwnerLimits) CheckSize(vcpus, memoryMiB, diskMiB int) error {
 }
 
 // checkStorage is for a sandbox, which may need storage some day.
-func (l OwnerLimits) checkStorage(used int64) error {
+func (l OwnerLimits) checkStorage(u OwnerUse) error {
+	used := u.asleep()
 	most, ok := Limited(l.MaxStorageMiB)
 	if !ok || used == 0 || used < int64(most)<<20 {
 		return nil
@@ -98,7 +99,8 @@ func (l OwnerLimits) checkStorage(used int64) error {
 }
 
 // checkNewSnapshot is for a snapshot, whose size nobody knows yet.
-func (l OwnerLimits) checkNewSnapshot(used int64) error {
+func (l OwnerLimits) checkNewSnapshot(u OwnerUse) error {
+	used := u.storage()
 	most, ok := Limited(l.MaxStorageMiB)
 	if !ok || used < int64(most)<<20 {
 		return nil
@@ -149,9 +151,9 @@ func (e *LimitError) Error() string {
 		return fmt.Sprintf("%d sandboxes of this owner wait for a free place already, which is the most there can be", e.Used)
 	}
 	if e.Asked > 0 {
-		return fmt.Sprintf("this takes %d MiB, and with the %d MiB of other snapshots and hibernated sandboxes that is more than the %d that this owner may have", e.Asked, e.Used, e.Max)
+		return fmt.Sprintf("this takes %d MiB, and with the %d MiB of other snapshots, volumes and hibernated sandboxes that is more than the %d that this owner may have", e.Asked, e.Used, e.Max)
 	}
-	return fmt.Sprintf("snapshots and hibernated sandboxes take %d MiB of the %d that this owner may have: delete some", e.Used, e.Max)
+	return fmt.Sprintf("snapshots, volumes and hibernated sandboxes take %d MiB of the %d that this owner may have: delete some", e.Used, e.Max)
 }
 
 // SuspendedError is returned for what a suspended owner may not do.
@@ -193,9 +195,14 @@ type OwnerUse struct {
 	Queued        int // waiting for a place
 	SnapshotBytes int64
 	AsleepBytes   int64 // hibernated sandboxes, as their nodes last said
+	VolumeBytes   int64 // at their full size
 }
 
-func (u OwnerUse) storage() int64 { return u.SnapshotBytes + u.AsleepBytes }
+func (u OwnerUse) storage() int64 { return u.asleep() + u.VolumeBytes }
+
+// asleep leaves out the volumes: they are what they will ever be, so they don't
+// keep an owner from having sandboxes.
+func (u OwnerUse) asleep() int64 { return u.SnapshotBytes + u.AsleepBytes }
 
 // OwnerPage asks for owners by id, those after After.
 type OwnerPage struct {
@@ -448,6 +455,11 @@ func (m *Memory) useOfOwner(id string) (u OwnerUse) {
 	for _, sn := range m.data.Snapshots {
 		if sn.OwnerID == id {
 			u.SnapshotBytes += sn.SizeBytes
+		}
+	}
+	for _, v := range m.data.Volumes {
+		if v.OwnerID == id {
+			u.VolumeBytes += int64(v.SizeMiB) << 20
 		}
 	}
 	return u
@@ -784,11 +796,12 @@ func (s *SQL) ResumeOwner(ctx context.Context, id string, at time.Time) (Owner, 
 	return o, err
 }
 
-const ownerStorage = "COALESCE((SELECT SUM(size_bytes) FROM snapshots WHERE owner_id = ?), 0), COALESCE((SELECT SUM(stored_bytes) FROM sandboxes WHERE owner_id = ? AND deleted_at IS NULL), 0)"
+const ownerStorage = "COALESCE((SELECT SUM(size_bytes) FROM snapshots WHERE owner_id = ?), 0), COALESCE((SELECT SUM(stored_bytes) FROM sandboxes WHERE owner_id = ? AND deleted_at IS NULL), 0), COALESCE((SELECT SUM(size_mib) FROM volumes WHERE owner_id = ?), 0)"
 
 func (s *SQL) UseOfOwner(ctx context.Context, id string) (u OwnerUse, err error) {
-	err = s.queryRow(ctx, "SELECT (SELECT COUNT(*) FROM sandboxes WHERE owner_id = ? AND deleted_at IS NULL AND state <> 'lost'), (SELECT COUNT(*) FROM sandbox_queue WHERE owner_id = ? AND placed = ?), "+ownerStorage, id, id, s.boolArg(false), id, id).
-		Scan(&u.Sandboxes, &u.Queued, &u.SnapshotBytes, &u.AsleepBytes)
+	err = s.queryRow(ctx, "SELECT (SELECT COUNT(*) FROM sandboxes WHERE owner_id = ? AND deleted_at IS NULL AND state <> 'lost'), (SELECT COUNT(*) FROM sandbox_queue WHERE owner_id = ? AND placed = ?), "+ownerStorage, id, id, s.boolArg(false), id, id, id).
+		Scan(&u.Sandboxes, &u.Queued, &u.SnapshotBytes, &u.AsleepBytes, &u.VolumeBytes)
+	u.VolumeBytes <<= 20
 	return u, err
 }
 
@@ -807,15 +820,16 @@ func (s *SQL) decided(ctx context.Context, tx *sql.Tx, id string) (*Owner, error
 
 // checkStorageTx is checkStorage with what the owner has now. The caller holds
 // the lock of the owner.
-func (s *SQL) checkStorageTx(ctx context.Context, tx *sql.Tx, id string, l OwnerLimits, check func(OwnerLimits, int64) error) error {
+func (s *SQL) checkStorageTx(ctx context.Context, tx *sql.Tx, id string, l OwnerLimits, check func(OwnerLimits, OwnerUse) error) error {
 	if _, ok := Limited(l.MaxStorageMiB); !ok {
 		return nil
 	}
-	var snapshots, asleep int64
-	if err := tx.QueryRowContext(ctx, s.rebind("SELECT "+ownerStorage), id, id).Scan(&snapshots, &asleep); err != nil {
+	var u OwnerUse
+	if err := tx.QueryRowContext(ctx, s.rebind("SELECT "+ownerStorage), id, id, id).Scan(&u.SnapshotBytes, &u.AsleepBytes, &u.VolumeBytes); err != nil {
 		return err
 	}
-	return check(l, snapshots+asleep)
+	u.VolumeBytes <<= 20
+	return check(l, u)
 }
 
 func (s *SQL) SuspendedOwners(ctx context.Context) ([]string, error) {

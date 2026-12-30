@@ -555,6 +555,11 @@ func (n *Node) Create(ctx context.Context, req proto.NodeCreateRequest) (*proto.
 	e.idle = req.IdleLimits
 	defer e.op.Unlock()
 	defer n.free(e)
+	volumes, err := n.takeVolumes(req.Volumes)
+	if err != nil {
+		n.end(e)
+		return nil, err
+	}
 	if err := e.takeAuth(req.Auth); err != nil {
 		n.end(e)
 		return nil, err
@@ -573,15 +578,19 @@ func (n *Node) Create(ctx context.Context, req proto.NodeCreateRequest) (*proto.
 		DiskMiB:    req.DiskMiB,
 		EgressAddr: e.egressAddr,
 		AgentAuth:  len(e.auth) > 0,
+		Volumes:    volumes,
 	})
 	spec := e.spec
 	if interceptEnabled(e.policy) {
 		spec.CACert = e.proxy.CACertPEM()
 	}
 	inst, err := n.cfg.Runtime.Create(ctx, spec)
+	if err == nil { // before the environment, with which the services start
+		err = n.mountVolumes(ctx, e)
+	}
 	if err != nil {
 		n.abandon(ctx, e)
-		return nil, err
+		return nil, volumeError(err)
 	}
 	if inst != nil && inst.GuestTold {
 		n.guestTold(e, nil)
@@ -1018,6 +1027,7 @@ func (n *Node) pauseLocked(ctx context.Context, e *entry) error {
 		}
 		n.log.Warn("agent session not read before a pause", "sandbox", e.id, "err", err)
 	}
+	n.syncVolumes(ctx, e)
 	if err := n.cfg.Runtime.Pause(ctx, e.vm()); err != nil {
 		n.putBack(ctx, e)
 		return err
@@ -1079,6 +1089,9 @@ func (n *Node) ForkAs(ctx context.Context, id string, req proto.NodeForkRequest)
 	}
 	if len(src.auth) > 0 {
 		return nil, errForkWithAuth
+	}
+	if len(src.spec.Volumes) > 0 {
+		return nil, errVolumeFork
 	}
 	if err := n.refuseWhileRun(ctx, src); err != nil {
 		return nil, err
@@ -1157,6 +1170,9 @@ func (n *Node) SnapshotForFork(ctx context.Context, id, newID string) (*proto.No
 	}
 	if len(e.auth) > 0 {
 		return nil, errForkWithAuth
+	}
+	if len(e.spec.Volumes) > 0 {
+		return nil, errVolumeFork
 	}
 	if err := n.refuseWhileRun(ctx, e); err != nil {
 		return nil, err
@@ -1420,6 +1436,7 @@ func (n *Node) destroyLocked(ctx context.Context, e *entry) error {
 	if err := n.unkeep(e); err != nil {
 		return err
 	}
+	n.syncVolumes(ctx, e)
 	if e.state.get() != proto.StateHibernated || e.leftover {
 		if err := n.cfg.Runtime.Destroy(ctx, e.vm()); err != nil && !errors.Is(err, runtime.ErrNotFound) {
 			n.stuck(e)
@@ -1679,6 +1696,9 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 		if !n.hibernates() || now.Sub(e.pausedAt) < n.cfg.HibernateAfter {
 			return
 		}
+		if len(e.spec.Volumes) > 0 {
+			return // it stays paused: its memory has the state of the volume
+		}
 		// Destroy breaks the connections of open requests, while a resume lets
 		// them finish. Not for ever: a forgotten one would keep the memory.
 		if e.open.Load() > 0 && now.Sub(e.pausedAt) < n.openGrace {
@@ -1770,6 +1790,7 @@ func (n *Node) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /internal/v1/held", n.handleHeld)
 	n.snapshotRoutes(mux)
+	n.volumeRoutes(mux)
 	mux.HandleFunc("GET /internal/v1/sandboxes", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, n.List())
 	})
@@ -2079,6 +2100,7 @@ func (n *Node) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
 	var badKeep *keepError
 	var badSize *sizeError
 	var conflict conflictError
+	var coded *codedError
 	var noRun runError
 	switch {
 	case err == nil:
@@ -2095,6 +2117,8 @@ func (n *Node) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
 		writeErr(w, http.StatusConflict, err)
 	case errors.As(err, &badSize):
 		writeErr(w, http.StatusBadRequest, badSize)
+	case errors.As(err, &coded):
+		writeJSON(w, http.StatusConflict, proto.Error{Error: coded.msg, Code: coded.code})
 	case errors.As(err, &conflict):
 		writeErr(w, http.StatusConflict, conflict)
 	case errors.As(err, &noRun):

@@ -83,6 +83,11 @@ type Spec struct {
 	// The caller leaves it as it is until MemoryLoader says that the sandbox
 	// needs it no more, so the guest may run before all of it was read.
 	OwnSnapshot bool `json:"-"`
+	// Volumes are the disks that outlive it (VolumeKeeper).
+	Volumes []Volume `json:",omitempty"`
+	// VolumesFrom is the VM that has the volumes now, whose place this one takes.
+	// Both have them for a while, and the node says which guest mounts them.
+	VolumesFrom string `json:"-"`
 	// Next is the size the node gives the sandbox when it next starts from its
 	// disk. It is only kept here, for the records; a runtime ignores it.
 	Next *proto.Size `json:",omitempty"`
