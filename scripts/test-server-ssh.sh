@@ -144,4 +144,6 @@ sudo systemctl start safepit-server
 for _ in $(seq 1 30); do sp rm "$left" >/dev/null 2>&1 && break; sleep 1; done
 echo "stopping the sandboxes: OK"
 
+sh "$(dirname "$0")/test-server-admin.sh"
+
 sh "$(dirname "$0")/test-server-perf.sh"
