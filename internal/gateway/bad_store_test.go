@@ -191,8 +191,8 @@ func (b *badStore) ListWebhooks(ctx context.Context, owner string) ([]store.Webh
 func (b *badStore) AddDeliveries(ctx context.Context, ds []store.Delivery) error {
 	return cmpErr(b.hit("AddDeliveries"), func() error { return b.Memory.AddDeliveries(ctx, ds) })
 }
-func (b *badStore) DueDeliveries(ctx context.Context, now time.Time, limit int) ([]store.Delivery, error) {
-	return badDo(b, "DueDeliveries", func() ([]store.Delivery, error) { return b.Memory.DueDeliveries(ctx, now, limit) })
+func (b *badStore) DueDeliveries(ctx context.Context, now time.Time, limit int, skip store.DueSkip) ([]store.Delivery, error) {
+	return badDo(b, "DueDeliveries", func() ([]store.Delivery, error) { return b.Memory.DueDeliveries(ctx, now, limit, skip) })
 }
 func (b *badStore) ClaimDelivery(ctx context.Context, d store.Delivery, until time.Time) (bool, error) {
 	return badDo(b, "ClaimDelivery", func() (bool, error) { return b.Memory.ClaimDelivery(ctx, d, until) })

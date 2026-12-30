@@ -39,10 +39,17 @@ const (
 	// webhookKept is how long deliveries can be listed and retried.
 	webhookKept = 7 * 24 * time.Hour
 
-	webhookPoll      = time.Second
-	webhookParallel  = 32
-	webhookPerHook   = 4
-	webhookDueAtOnce = 500
+	webhookPoll = time.Second
+	// An endpoint that hangs holds each of its attempts for webhookTimeout.
+	// webhookParallel bounds the sockets and goroutines of that, and hookSlots
+	// how much of it one owner gets.
+	webhookParallel = 256
+	webhookPerOwner = 32
+	webhookPerHook  = 4
+	// webhookAtStore is how many attempts use the store at the same time. More
+	// would only queue for its connections, in front of requests.
+	webhookAtStore   = 8
+	webhookDueAtOnce = 500 // more than webhookParallel: a full page always has one to begin
 )
 
 // webhookPauses are those between attempts. After the last one it is given up.
@@ -120,13 +127,77 @@ func (s *Server) kickWebhooks() {
 	}
 }
 
+// hookSlots has the attempts that run in this gateway.
+type hookSlots struct {
+	mu            sync.Mutex
+	running       map[string]bool // by delivery
+	owners, hooks map[string]int
+}
+
+func newHookSlots() *hookSlots {
+	return &hookSlots{running: map[string]bool{}, owners: map[string]int{}, hooks: map[string]int{}}
+}
+
+// perOwner is how many attempts one owner may have now. It shrinks as the slots
+// fill, so that some stay free for an owner who has none: 8 owners whose
+// endpoints all hang get 22 at most and leave 87, 64 get 4 and leave 15.
+func (h *hookSlots) perOwner() int {
+	return max(1, min(webhookPerOwner, (webhookParallel-len(h.running))/4))
+}
+
+// take reports whether d may begin, and counts it until give.
+func (h *hookSlots) take(d store.Delivery) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.running) >= webhookParallel || h.running[d.ID] || h.hooks[d.WebhookID] >= webhookPerHook || h.owners[d.OwnerID] >= h.perOwner() {
+		return false
+	}
+	h.running[d.ID] = true
+	h.hooks[d.WebhookID]++
+	h.owners[d.OwnerID]++
+	return true
+}
+
+func (h *hookSlots) give(d store.Delivery) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.running, d.ID)
+	if h.hooks[d.WebhookID]--; h.hooks[d.WebhookID] == 0 {
+		delete(h.hooks, d.WebhookID)
+	}
+	if h.owners[d.OwnerID]--; h.owners[d.OwnerID] == 0 {
+		delete(h.owners, d.OwnerID)
+	}
+}
+
+// full returns those that may begin nothing now: fewer than webhookParallel
+// owners, and at most webhookParallel/webhookPerHook webhooks. ok is false if
+// nobody may.
+func (h *hookSlots) full() (skip store.DueSkip, ok bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.running) >= webhookParallel {
+		return skip, false
+	}
+	for id, n := range h.owners {
+		if n >= h.perOwner() {
+			skip.Owners = append(skip.Owners, id)
+		}
+	}
+	for id, n := range h.hooks {
+		if n >= webhookPerHook {
+			skip.Webhooks = append(skip.Webhooks, id)
+		}
+	}
+	return skip, true
+}
+
 func (s *Server) webhookLoop() {
 	t := time.NewTicker(webhookPoll)
 	defer t.Stop()
 	var wg sync.WaitGroup
 	defer wg.Wait()
-	var mu sync.Mutex
-	busy, all := map[string]int{}, 0
+	slots := newHookSlots()
 	for {
 		maxAge := time.Duration(0)
 		select {
@@ -140,36 +211,33 @@ func (s *Server) webhookLoop() {
 		if len(s.allHooks(s.baseCtx, maxAge)) == 0 {
 			continue
 		}
-		due, err := s.cfg.Store.DueDeliveries(s.baseCtx, time.Now().UTC(), webhookDueAtOnce)
+		skip, ok := slots.full()
+		if !ok {
+			continue // whoever ends first looks again
+		}
+		due, err := s.cfg.Store.DueDeliveries(s.baseCtx, time.Now().UTC(), webhookDueAtOnce, skip)
 		if err != nil {
 			if s.baseCtx.Err() == nil {
 				s.log.Warn("webhooks: could not read what is due, will retry", "err", err)
 			}
 			continue
 		}
+		began := false
 		for _, d := range due {
-			mu.Lock()
-			full := all >= webhookParallel || busy[d.WebhookID] >= webhookPerHook
-			if !full {
-				all++
-				busy[d.WebhookID]++
-			}
-			mu.Unlock()
-			if full {
+			if !slots.take(d) {
 				continue // whoever ends first looks again
 			}
+			began = true
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
 				s.attempt(d)
-				mu.Lock()
-				all--
-				if busy[d.WebhookID]--; busy[d.WebhookID] == 0 {
-					delete(busy, d.WebhookID)
-				}
-				mu.Unlock()
+				slots.give(d)
 				s.kickWebhooks()
 			}()
+		}
+		if began && len(due) == webhookDueAtOnce {
+			s.kickWebhooks() // others may be due behind this page: some of it is full now
 		}
 	}
 }
@@ -177,6 +245,8 @@ func (s *Server) webhookLoop() {
 // attempt sends d once, unless another replica does, and records how it went.
 func (s *Server) attempt(d store.Delivery) {
 	ctx := s.baseCtx
+	s.hookStore <- struct{}{}
+	defer func() { <-s.hookStore }()
 	ok, err := s.cfg.Store.ClaimDelivery(ctx, d, time.Now().UTC().Add(webhookClaim))
 	if err != nil || !ok {
 		if err != nil && ctx.Err() == nil {
@@ -191,7 +261,9 @@ func (s *Server) attempt(d store.Delivery) {
 	}
 	status := 0
 	if err == nil {
+		<-s.hookStore // the endpoint may take its time
 		status, err = s.send(ctx, h, d)
+		s.hookStore <- struct{}{}
 	}
 	if ctx.Err() != nil {
 		return // this gateway stops: the claim runs out and somebody sends it again

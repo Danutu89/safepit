@@ -246,7 +246,7 @@ func TestWebhookOrder(t *testing.T) {
 	}
 	wg.Wait()
 	for end := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		due, _ := s.cfg.Store.DueDeliveries(t.Context(), time.Now().Add(time.Hour), 100)
+		due, _ := s.cfg.Store.DueDeliveries(t.Context(), time.Now().Add(time.Hour), 100, store.DueSkip{})
 		if len(due) == 0 {
 			break
 		}
