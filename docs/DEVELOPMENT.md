@@ -108,6 +108,8 @@ docs/                Documentation (index in docs/README.md)
 | `sh scripts/test-install.sh` | Server installer without root or system changes |
 | `sh scripts/test-install-cli.sh` | CLI installer in a temporary `HOME` |
 | `sh scripts/test-selfhost.sh` | Personal server script in a temporary environment |
+| `sh scripts/test-node-install.sh` | Script that adds a node, in a temporary environment. Not in the CI yet |
+| `sh scripts/test-server-node.sh DIR` | The same for real, on a machine with systemd, KVM and Docker made for the test; `DIR` is from `make selfhost`. Not in the CI yet |
 | `sh scripts/check-release.sh` | `dist/` files, checksums, architectures, and a Linux install test |
 | `sh scripts/test-image.sh safepit:dev dev` | Container image version, health, and k3s-like startup (needs Docker) |
 | `sh scripts/pack-sdks.sh 0.2.0-rc1 /tmp/packages` | Pack npm and PyPI artifacts (needs `bun`, `npm`, `uv`) |

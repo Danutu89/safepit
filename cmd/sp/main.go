@@ -547,13 +547,7 @@ func cmdJoin(args []string) error {
 		return cmdHandover("join", args[1:])
 	}
 	fs := flag.NewFlagSet("join", flag.ExitOnError)
-	var c commonFlags
-	addNodeFlags(fs, &c)
-	c.joinToken = fs.String("token", os.Getenv("SAFEPIT_JOIN_TOKEN"), "join token printed by `sp server`")
-	hideEnv(fs, "token", "SAFEPIT_JOIN_TOKEN")
-	c.advertise = fs.String("advertise-url", "", "direct mode: URL the gateway dials (default: outbound tunnel)")
-	c.listen = fs.String("listen", ":7070", "direct mode listen address")
-	shutdownTimeout := fs.Duration("shutdown-timeout", 30*time.Second, "how long running commands may take to finish at a stop (0 = don't wait)")
+	c := addJoinFlags(fs)
 	url, err := parseOneArg(fs, args)
 	if err != nil {
 		// Not repeated: it may be the join token.
@@ -568,8 +562,8 @@ func cmdJoin(args []string) error {
 	if err := checkGatewayURL(url); err != nil {
 		return err
 	}
-	if *shutdownTimeout < 0 {
-		return fmt.Errorf("--shutdown-timeout %v: must not be negative (0 = don't wait)", *shutdownTimeout)
+	if *c.shutdownTimeout < 0 {
+		return fmt.Errorf("--shutdown-timeout %v: must not be negative (0 = don't wait)", *c.shutdownTimeout)
 	}
 	return serve(app.Config{
 		Role:                "node",
@@ -594,6 +588,7 @@ func cmdJoin(args []string) error {
 		HibernateAfter:      *c.hibernate,
 		SharedCPU:           c.sharedCPU,
 		Resources:           c.resources,
+		EntryCheck:          *c.entryCheck,
 		NodeLabels:          c.labels,
 		Snapshots:           *c.snapshots,
 		MetricsListen:       *c.metrics,
@@ -603,7 +598,7 @@ func cmdJoin(args []string) error {
 		TemplateSnapshotsSign:  *c.shareSign,
 		Instance:               *c.instance,
 		HandedOverFor:          *c.handedFor,
-	}, stopLimit{commands: *shutdownTimeout}, func(a *app.App) {
+	}, stopLimit{commands: *c.shutdownTimeout}, func(a *app.App) {
 		fmt.Fprintf(os.Stderr, "sp: node %s joined %s\n", a.Node.ID(), url)
 	})
 }

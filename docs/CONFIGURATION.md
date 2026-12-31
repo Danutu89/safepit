@@ -155,7 +155,8 @@ These flags apply to `sp server` (`--role=all` or `node`) and `sp join`:
 | `--keep-disk` | `0` (a twentieth, up to 20480) | With less than this many MiB of disk free, the node takes no new sandboxes |
 | `--memory-overcommit` | `1` | How many times the node gives out the rest of its memory (`0` = don't count it) |
 | `--cpu-overcommit` | `4` | How many times the node gives out the rest of its CPUs (`0` = don't count them) |
-| `--port-speed` | `0` (not known) | Speed of the machine's network port in Mbit/s, for choosing a node and for the [metrics](METRICS.md) |
+| `--port-speed` | `0` (what [`sp node check`](CLI.md#sp-node-check) measured, else not known) | Speed of the machine's network port in Mbit/s, for choosing a node and for the [metrics](METRICS.md) |
+| `--entry-check` | `off` | `sp join` only. `short` or `full`: the node takes sandboxes only while the last [`sp node check`](CLI.md#sp-node-check) of that level on this machine passed. Until then it joins, and is `closed`. Refuses the `local` runtime |
 | `--label` | none | `NAME=VALUE` of this machine for the [pools of nodes](#pools-of-nodes): `provider`, `zone`, `kind` or `pool`. Repeat it for more |
 | `--id` | hostname | Node identifier |
 | `--gateway-url` | `$SAFEPIT_GATEWAY_URL` | `--role=node`: gateway URL to register with |
@@ -267,7 +268,7 @@ Use `0` explicitly to disable a timer or limit. Any negative value exits `1` (fo
 | `--capacity` (also `sp join`) | No limit to the number of sandboxes on this node |
 | `--keep-memory`, `--keep-disk` (also `sp join`) | A share of what the machine has |
 | `--memory-overcommit`, `--cpu-overcommit` (also `sp join`) | Not counted: no limit |
-| `--port-speed` (also `sp join`) | Not known |
+| `--port-speed` (also `sp join`) | Measured by `sp node check`, else not known |
 | `--idle-timeout` (also `sp join`) | Never auto-pause idle sandboxes (except keys with `--idle-pause`) |
 | `--hibernate-after` (also `sp join`) | Never hibernate paused sandboxes to disk |
 | `--boot-timeout` (also `sp join`) | Default (`1m0s`) |

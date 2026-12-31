@@ -218,7 +218,7 @@ func (s *Server) placeForks(ctx context.Context, c caller, sb store.Sandbox, chi
 		load[id] = l
 	}
 	room := 0
-	if !full[src.ID] && !src.Cordoned && src.State != proto.NodeDraining && w.pools.Allows(src.Labels) {
+	if !full[src.ID] && takesNew(src) && w.pools.Allows(src.Labels) {
 		for room < len(children) {
 			if yes, _ := roomOn(src, load[src.ID], w.room); !yes {
 				break

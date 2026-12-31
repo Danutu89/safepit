@@ -514,7 +514,10 @@ assert_file "$PREFIX/etc/safepit/server.env"
 assert_file "$PREFIX/var/lib/safepit/data.marker"
 assert_contains "$RUN_OUT" "kept data"
 assert_contains "$RUN_OUT" "$PREFIX/var/lib/safepit"
-assert_contains "$FAKE_SYSTEMCTL_LOG" "systemctl disable --now safepit-server.service safepit-node.service"
+# Together they fail on a machine that has only one, and both go on running.
+for unit in safepit-server.service safepit-node.service; do
+  grep -qx "systemctl disable --now $unit" "$FAKE_SYSTEMCTL_LOG" || fail "uninstall does not stop $unit by itself"
+done
 assert_contains "$FAKE_SYSTEMCTL_LOG" "systemctl daemon-reload"
 # The VMs the stopped node left running for its next start go too.
 assert_contains "$FAKE_SAFEPIT_LOG" "Safepit node stop-sandboxes --data-dir $PREFIX/var/lib/safepit"

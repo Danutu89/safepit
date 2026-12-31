@@ -794,6 +794,9 @@ type RegisterNodeRequest struct {
 	Features []string `json:"features,omitempty"`
 	// Resources is nil when the node doesn't know what it has.
 	Resources *NodeResources `json:"resources,omitempty"`
+	// Closed: the node takes no new sandboxes until it passed its entry test. A
+	// gateway that doesn't know it finds out when the node refuses one.
+	Closed bool `json:"closed,omitempty"`
 	// Labels count until somebody sets others at the gateway. nil: the node was
 	// told none.
 	Labels NodeLabels `json:"labels,omitempty"`
@@ -829,6 +832,8 @@ type HeartbeatRequest struct {
 	// Draining: the node stops soon and takes no new sandboxes. A gateway that
 	// doesn't know it finds out when the node refuses one.
 	Draining bool `json:"draining,omitempty"`
+	// Closed is the same as in RegisterNodeRequest.
+	Closed bool `json:"closed,omitempty"`
 	// Moves are the moves that the node is in, out or in, by sandbox: the id of
 	// each. Whichever is over gets a MoveSettle. SandboxIDs has those as well.
 	Moves map[string]string `json:"moves,omitempty"`

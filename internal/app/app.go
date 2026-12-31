@@ -175,6 +175,9 @@ type Config struct {
 	// Resources counts nothing when it is zero: node.DefaultResources is what
 	// the command line begins with.
 	Resources node.ResourceSettings
+	// EntryCheck is the entry test that a node has to pass before it takes
+	// sandboxes (entrycheck.Short or Full); "" and entrycheck.Off = none.
+	EntryCheck string
 	// NodeLabels are what the node says of itself when it joins, see
 	// proto.RegisterNodeRequest.
 	NodeLabels proto.NodeLabels
@@ -1014,6 +1017,10 @@ func (a *App) startNode(ctx context.Context, cfg *Config) error {
 	if a.tmp != "" {
 		stateDir = ""
 	}
+	entry, err := nodeEntry(cfg, rt.Name())
+	if err != nil {
+		return err
+	}
 	n := node.New(node.Config{
 		ID:             cfg.NodeID,
 		From:           from,
@@ -1025,6 +1032,7 @@ func (a *App) startNode(ctx context.Context, cfg *Config) error {
 		TickInterval:   cfg.TickInterval,
 		SharedCPU:      cfg.SharedCPU,
 		Resources:      cfg.Resources,
+		Entry:          entry,
 		Labels:         cfg.NodeLabels,
 		TokenPath:      filepath.Join(cfg.DataDir, "node-token"),
 		StateDir:       stateDir,

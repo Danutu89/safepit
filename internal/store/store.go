@@ -83,7 +83,7 @@ type Node struct {
 	PendingTokenIssuedAt time.Time `json:"pending_token_issued_at,omitempty"`
 	// TokenRotate forces a rotation at the node's next heartbeat (`sp node rotate`).
 	TokenRotate bool   `json:"token_rotate,omitempty"`
-	State       string `json:"state"` // ready | draining | offline | revoked
+	State       string `json:"state"` // ready | draining | closed | offline | revoked
 	Sandboxes   int    `json:"sandboxes"`
 	Version     string `json:"version"`
 	CPUTemplate string `json:"cpu_template,omitempty"` // snapshots restore only on equal templates

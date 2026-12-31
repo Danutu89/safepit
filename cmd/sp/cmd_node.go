@@ -15,7 +15,7 @@ import (
 )
 
 func cmdNode(args []string) error {
-	const use = "usage: sp node ls | rotate <id> | revoke <id> | cordon <id> | uncordon <id> | label <id> NAME=VALUE… | drain <id> | move <sandbox> | lost <id> [--data-dir …] [--store …] | stop-sandboxes [--data-dir …]"
+	const use = "usage: sp node ls | rotate <id> | revoke <id> | cordon <id> | uncordon <id> | label <id> NAME=VALUE… | drain <id> | move <sandbox> | lost <id> [--data-dir …] [--store …] | check [<gateway-url>] | stop-sandboxes [--data-dir …]"
 	if len(args) == 0 {
 		return errors.New(use)
 	}
@@ -42,10 +42,12 @@ func cmdNode(args []string) error {
 		return cmdNodeMove(args[1:])
 	case "lost":
 		return cmdNodeLost(args[1:])
+	case "check":
+		return cmdNodeCheck(args[1:])
 	case "stop-sandboxes":
 		return cmdNodeStopSandboxes(args[1:])
 	default:
-		return fmt.Errorf("unknown node command %q (want ls, rotate, revoke, cordon, uncordon, label, drain, move, lost or stop-sandboxes)", args[0])
+		return fmt.Errorf("unknown node command %q (want ls, rotate, revoke, cordon, uncordon, label, drain, move, lost, check or stop-sandboxes)", args[0])
 	}
 }
 

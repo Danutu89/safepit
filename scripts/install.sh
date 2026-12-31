@@ -562,7 +562,11 @@ EOF
       log "note: using sudo to $NEED_ROOT"
     fi
     if [ "$have_sd" -eq 1 ]; then
-      privileged systemctl disable --now safepit-server.service safepit-node.service >/dev/null 2>&1 || true
+      # One at a time: with a unit that is not installed among them, systemctl
+      # leaves the others running.
+      for unit in safepit-server.service safepit-node.service; do
+        privileged systemctl disable --now "$unit" >/dev/null 2>&1 || true
+      done
       # "disable" takes no globs: stop the replicas by pattern, then disable
       # the template, which drops the links of all its instances.
       privileged systemctl stop 'safepit-gateway@*.service' >/dev/null 2>&1 || true

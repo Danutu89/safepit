@@ -479,7 +479,7 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 	}
 	w := wantFor(c, child, side(srcNode.OwnerID))
 	_, sameNode := roomOn(srcNode, load[sb.NodeID], w.room)
-	if srcNode.Cordoned || srcNode.State == proto.NodeDraining || !w.pools.Allows(srcNode.Labels) {
+	if !takesNew(srcNode) || !w.pools.Allows(srcNode.Labels) {
 		sameNode = false
 	}
 	// refused is why the last node that was asked didn't take the child, which is

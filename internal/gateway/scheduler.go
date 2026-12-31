@@ -81,6 +81,12 @@ func (w placing) may(n store.Node, connected func(id string) bool, now time.Time
 		(w.copyOf == nil || n.Runtime == w.copyOf.Runtime && n.CPUTemplate == w.copyOf.CPUTemplate)
 }
 
+// takesNew reports whether n, which has the source of a fork and may be offline,
+// may get new sandboxes at all.
+func takesNew(n store.Node) bool {
+	return !n.Cordoned && n.State != proto.NodeDraining && n.State != proto.NodeClosed
+}
+
 // roomOn reports whether another sandbox that takes room fits on n by the
 // records. perhaps: it does without those that are only starting, which the node
 // may refuse yet; so it is worth asking a node that answers at once.
