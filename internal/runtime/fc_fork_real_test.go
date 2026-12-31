@@ -115,11 +115,13 @@ func TestRealFirecrackerMemoryIsReadFromTheVMM(t *testing.T) {
 			return nil, err
 		}
 		t.Logf("%d of %d MiB read in %s", used>>20, size>>20, time.Since(from).Round(time.Millisecond))
+		if reads > 1 {
+			// The VMM has read all of it for the file below, so the kernel lists pages
+			// of zeros too, up to every one.
+			return mem, nil
+		}
 		if used >= size {
 			t.Error("all of the memory counts as used")
-		}
-		if reads > 1 {
-			return mem, nil
 		}
 		// The same moment, as the VMM sees it.
 		_, api, err := f.apiFor(spec.ID)

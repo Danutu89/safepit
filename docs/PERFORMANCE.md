@@ -322,9 +322,9 @@ The rest are single tests, two runs each, against a bucket in the test itself:
 |---|---|---|
 | read the memory in use from the VMM (530 MiB of 1024) | 272 ms | 196 ms |
 | the VMM writes all 1024 MiB to a file, for comparison | 3376 ms | 5298 ms |
-| the whole snapshot to a store elsewhere, 902 MiB in use | 489 ms | 376 ms |
+| the whole snapshot to a store elsewhere, after that | 489 ms | 376 ms |
 
-The node used to have the VMM write only the pages in use, so the second row is more than it saved. `TestRealFirecrackerDiskComesLater` woke a sandbox in 590 ms while the bucket kept back 30 downloads of its memory and disk; it read and wrote files in that time, and had the rest 229 ms after the bucket let go. From a fast bucket and with a small disk nothing is gained: `TestRealFirecrackerMemoryComesLater` ran after 585 to 701 ms in two runs, against 598 to 788 ms in three runs of main on other machines. What a slow bucket or a big disk gains is not measured.
+The node used to have the VMM write only the pages in use, so the second row is more than it saved. For the last row the node read 902 and 904 MiB: once the VMM has read all of its memory, pages of zeros count too. `TestRealFirecrackerDiskComesLater` woke a sandbox in 590 ms while the bucket kept back 30 downloads of its memory and disk; it read and wrote files in that time, and had the rest 229 ms after the bucket let go. From a fast bucket and with a small disk nothing is gained: `TestRealFirecrackerMemoryComesLater` ran after 585 to 701 ms in two runs, against 598 to 788 ms in three runs of main on other machines. What a slow bucket or a big disk gains is not measured.
 
 `--firecracker-direct-io` works, but it is not measured: its test runs each setting once, always in the same order, with other work beside the first.
 
