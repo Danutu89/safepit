@@ -114,7 +114,9 @@ echo "a node that failed its test: closed"
 
 # Again, and without a token: the one there was can't be used twice.
 : > "$dir/join-token"
-install_node --check-args "${FULL_ARGS:-}" || fail "the entry test"
+# node-install.sh takes --check-args only with a value.
+if [ -n "${FULL_ARGS:-}" ]; then set -- --check-args "$FULL_ARGS"; else set --; fi
+install_node "$@" || fail "the entry test"
 is_state ready "after the test"
 as_root grep -q -- '--entry-check=full' /etc/safepit/node.env || fail "it was not the full test"
 [ "$(as_root sed -n 's/^SAFEPIT_RUNTIME=//p' /etc/safepit/node.env)" = firecracker ] || fail "not Firecracker"
