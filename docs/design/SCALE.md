@@ -82,4 +82,16 @@ While this is built, each part has its own branch, and nobody else changes its f
 | M5 | `navi/cloud-m5-metrics` | `internal/metrics` (new); one line where something is counted | |
 | M6, M8 | `navi/cloud-m6-m8-store-region` | `internal/store/events.go`, `sql.go`; where keys are made | 46, 47 |
 
-They come together on `navi/cloud-stage1`.
+They came together on `navi/cloud-stage1`, merged in #149.
+
+### Stage 2
+
+The same rules: a branch each, no pull request and no CI run until they come together on `navi/cloud-stage1` again, for one pull request. Changes to a file of another part are small, additive, and said in the report.
+
+| | Branch | Files | Migrations |
+| --- | --- | --- | --- |
+| M2 | `navi/cloud-m2-pools` | labels and pools of nodes: `internal/gateway/scheduler.go`, `internal/store/nodes*.go`, `cmd/sp/cmd_node*.go`; which pools an owner may use, in `owners.go` | 46, 47 |
+| M7 | `navi/cloud-m7-browser-token` | a short token for one sandbox and one terminal or file: `internal/gateway/browser_token*.go` (new), the checks of origin where a terminal or file is opened | 48 |
+| B1, I2 | `navi/cloud-b1-node-install` | a node from one command, as a service, and its entry test: `scripts/node-install.sh` (new), `cmd/sp/cmd_join*.go`, `cmd/sp/cmd_node_check*.go` (new). Not `scripts/selfhost.sh` or `install-cli.sh`, which #134 changes | |
+| B3, B4 | `navi/cloud-b3-b4-own-nodes` | the gateway limits the traffic of an owner by itself; versions of nodes and sleeping all of a node before a reboot; a limit of their own for sandboxes on the nodes of an owner: `internal/gateway/ratelimit*.go` (new), `owners.go` (limits), `internal/gateway/nodes_version*.go` (new) | 49 |
+| Leftovers | `navi/cloud-m3-m4-sleep` | the last snapshot of a sandbox lost with its node, which nobody deletes: `internal/gateway/reaper.go`, `internal/snapshot` | |
