@@ -209,6 +209,9 @@ func (n *Node) saveRunning(e *entry, policy *proto.EgressPolicy, spec runtime.Sp
 	}
 	vm, err := k.Keep(e.vm())
 	if errors.Is(err, runtime.ErrNotKept) {
+		if !e.kept {
+			return nil
+		}
 		return n.unkeep(e) // nothing to keep, and nothing kept
 	}
 	if err != nil {
@@ -430,6 +433,9 @@ func (n *Node) adoptOne(ctx context.Context, k runtime.Keeper, id string, r *run
 	e.auth = r.Auth // and the guest still has them
 	e.egressIn, e.egressOut = r.EgressIn, r.EgressOut
 	e.lastActive.Store(r.LastActive.UnixNano())
+	if n.cfg.From != nil && r.VM != nil {
+		r.VM.Output = n.cfg.From.Outputs[id]
+	}
 	paused, err := k.Adopt(ctx, r.Spec, r.VM)
 	if err != nil {
 		return err

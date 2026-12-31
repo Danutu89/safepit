@@ -118,10 +118,13 @@ func open(pref, dataDir string, opts Options, m machine) (Runtime, error) {
 			}
 		}
 	case *GVisor:
-		if rt.lock, err = lockDir(rt.DataDir); err != nil {
+		if rt.lock, err = takeLock(rt.DataDir, opts.Lock); err != nil {
 			return nil, err
 		}
-		if err := rt.sweep(); err != nil {
+		if rt.waits = opts.Lock != nil; rt.waits {
+			break // SweepLeftovers does it, once the containers are adopted
+		}
+		if err := rt.SweepLeftovers(); err != nil {
 			rt.lock.Close()
 			return nil, err
 		}

@@ -4,6 +4,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -225,7 +226,7 @@ func TestRealGVisorRestartedNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := &GVisor{Runsc: old.Runsc, TemplatesDir: old.TemplatesDir, DataDir: old.DataDir}
-	if err := next.sweep(); err != nil {
+	if err := next.SweepLeftovers(); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := exec.Command(old.Runsc, "list", "-quiet").CombinedOutput(); err != nil || strings.Contains(string(out), "gvold") {
@@ -417,5 +418,84 @@ apt-get install -y /tmp/x.deb`)
 	c = realGuest(t, g, "gvpkg2")
 	if r := realShell(t, c, caps+"; chown 33 /tmp/x && stat -c %u /tmp/x"); !strings.HasPrefix(r.Stdout, wantCaps) || !strings.HasSuffix(r.Stdout, "\n33\n") {
 		t.Fatalf("restored: %+v", r)
+	}
+}
+
+// A new process takes over containers that work: their processes go on, a pause
+// and its end work, and what a container writes is still read.
+func TestRealGVisorHandsOver(t *testing.T) {
+	old := realGVisor(t)
+	var err error
+	if old.lock, err = lockDir(old.DataDir); err != nil {
+		t.Fatal(err)
+	}
+	spec := Spec{ID: "gvmoves", MemoryMiB: 256, DiskMiB: 100}
+	ln, err := old.EgressListen(spec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if _, err := old.Create(t.Context(), spec); err != nil {
+		t.Fatal(err)
+	}
+	c := realGuest(t, old, spec.ID)
+	r := realShell(t, c, "nohup sleep 4343 >/dev/null 2>&1 & echo $!")
+	pid := strings.TrimSpace(r.Stdout)
+
+	old.Settle()
+	k, err := old.Keep(spec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k.Output, err = old.Output(spec.ID); err != nil || k.Output == nil {
+		t.Fatalf("no output: %v", err)
+	}
+	lock, err := old.LockFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := &GVisor{Runsc: old.Runsc, DataDir: old.DataDir, TemplatesDir: old.TemplatesDir, waits: true}
+	if next.lock, err = takeLock(next.DataDir, lock); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { next.Close() })
+	if paused, err := next.Adopt(t.Context(), spec, k); err != nil || paused {
+		t.Fatalf("paused %v: %v", paused, err)
+	}
+	old.Retire()
+	if err := errors.Join(next.Own(), next.SweepLeftovers()); err != nil {
+		t.Fatal(err)
+	}
+	// One request of before goes on in the old process.
+	if r := realShell(t, c, "kill -0 "+pid); r.ExitCode != 0 {
+		t.Errorf("the process is gone: %+v", r)
+	}
+	if err := next.Pause(t.Context(), spec.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := next.Resume(t.Context(), spec.ID); err != nil {
+		t.Fatal(err)
+	}
+	c = realGuest(t, next, spec.ID)
+	if r := realShell(t, c, "kill -0 "+pid); r.ExitCode != 0 {
+		t.Errorf("the process is gone after a pause: %+v", r)
+	}
+	if reason, gone := next.Exited(spec.ID); gone {
+		t.Errorf("it counts as ended: %s", reason)
+	}
+	// The new process hears when it ends.
+	if out, err := exec.Command(next.Runsc, "kill", "--all", spec.ID, "SIGKILL").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if _, gone := next.Exited(spec.ID); gone {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("nobody noticed that the container ended")
+		}
+	}
+	if err := next.Destroy(t.Context(), spec.ID); err != nil {
+		t.Fatal(err)
 	}
 }

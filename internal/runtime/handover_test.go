@@ -1,6 +1,8 @@
 package runtime
 
 import (
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -140,5 +142,134 @@ func TestSettledRuntimeGoesOn(t *testing.T) {
 	waitReady(t, f, 2)
 	if err := f.Destroy(t.Context(), "sb1"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A new process adopts a container that runs, with what it writes, and one that
+// is paused. What nobody adopts goes when it owns the directory.
+func TestGVisorHandsOver(t *testing.T) {
+	base := shortTempDir(t, "spgv-")
+	if err := os.MkdirAll(filepath.Join(base, "templates", "base", "rootfs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runsc := &fakeRunsc{}
+	runsc.onRun = func(args ...string) error { startFakeAgent(t, args); return nil }
+	open := func(lock *os.File) *GVisor {
+		g := &GVisor{DataDir: filepath.Join(base, "containers"), TemplatesDir: filepath.Join(base, "templates"), Run: runsc.run, noMount: true}
+		if err := os.MkdirAll(g.DataDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		if g.lock, err = takeLock(g.DataDir, lock); err != nil {
+			t.Fatal(err)
+		}
+		g.waits = lock != nil
+		return g
+	}
+	old := open(nil)
+	for _, id := range []string{"runs", "stands", "lost"} {
+		if _, err := old.Create(t.Context(), Spec{ID: id, MemoryMiB: 256}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := old.Pause(t.Context(), "stands"); err != nil {
+		t.Fatal(err)
+	}
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pw.Close()
+	in, _ := old.get("runs")
+	in.readOutput(pr)
+	if _, err := old.Keep("runs"); !errors.Is(err, ErrNotKept) {
+		t.Fatalf("a container outlives a node that just stops: %v", err)
+	}
+
+	old.Settle()
+	kept := map[string]*Kept{}
+	for _, id := range []string{"runs", "stands"} {
+		if err := old.Movable(id); err != nil {
+			t.Fatal(err)
+		}
+		if kept[id], err = old.Keep(id); err != nil {
+			t.Fatal(err)
+		}
+		b, err := json.Marshal(kept[id]) // as the record has it
+		if err != nil {
+			t.Fatal(err)
+		}
+		kept[id] = &Kept{}
+		if err := json.Unmarshal(b, kept[id]); err != nil {
+			t.Fatal(err)
+		}
+		if kept[id].Output, err = old.Output(id); err != nil || (kept[id].Output != nil) != (id == "runs") {
+			t.Fatalf("output of %s: %v, %v", id, kept[id].Output, err)
+		}
+	}
+	lock, err := old.LockFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := open(lock)
+	defer next.Close()
+	runsc.take()
+	for id, want := range map[string]bool{"runs": false, "stands": true} {
+		if paused, err := next.Adopt(t.Context(), Spec{ID: id, MemoryMiB: 256}, kept[id]); err != nil || paused != want {
+			t.Fatalf("%s: paused %v, %v", id, paused, err)
+		}
+	}
+	for _, args := range runsc.take() {
+		if args[3] != "state" {
+			t.Errorf("before it owns them: runsc %v", args)
+		}
+	}
+	old.Retire()
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(next.Own(), next.SweepLeftovers()); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := filepath.Glob(filepath.Join(next.DataDir, "*")); err != nil || len(entries) != 3 { // with the lock
+		t.Errorf("left: %v, %v", entries, err)
+	}
+	if _, err := pw.WriteString("after the handover\n"); err != nil {
+		t.Fatal(err)
+	}
+	in, _ = next.get("runs")
+	eventuallyTrue(t, func() bool { return strings.Contains(in.console.String(), "after the handover") })
+	if in.output == nil || closed(in.output) {
+		t.Error("the container counts as ended")
+	}
+	pw.Close()
+	eventuallyTrue(t, func() bool { return closed(in.output) })
+	if err := next.Resume(t.Context(), "stands"); err != nil {
+		t.Fatal(err)
+	}
+	// Nobody can take them once their process is gone.
+	third := open(lockOf(t, next))
+	third.waits = false
+	if _, err := third.Adopt(t.Context(), Spec{ID: "stands"}, kept["stands"]); err == nil {
+		t.Error("adopted without a handover")
+	}
+	third.lock.Close()
+}
+
+func lockOf(t *testing.T, g *GVisor) *os.File {
+	t.Helper()
+	f, err := g.LockFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func eventuallyTrue(t *testing.T, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("it did not happen")
+		}
 	}
 }

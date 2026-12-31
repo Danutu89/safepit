@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -91,19 +90,6 @@ func (f *Firecracker) sweepNames(proc string, names []string) error {
 		}
 		if err := os.RemoveAll(dir); err != nil {
 			return fmt.Errorf("runtime/firecracker: sandbox %s of a previous node: %w", name, err)
-		}
-	}
-	return nil
-}
-
-func (g *GVisor) sweep() error {
-	names, err := leftovers(g.DataDir)
-	if err != nil {
-		return err
-	}
-	for _, id := range names {
-		if err := g.discard(context.Background(), g.newInst(Spec{ID: id})); err != nil {
-			return fmt.Errorf("runtime/gvisor: sandbox %s of a previous node: %w", id, err)
 		}
 	}
 	return nil

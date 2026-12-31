@@ -384,6 +384,9 @@ func (s *Server) resolveNode(ctx context.Context, nodeID string) (*nodeConn, err
 	if hasLocal {
 		return local, nil
 	}
+	if s.moved.Load() != nil {
+		return s.newNodeConn(nodeID, "", ""), nil // the next process knows the way
+	}
 	return nil, &apiError{code: http.StatusServiceUnavailable, msg: "node " + nodeID + " is not connected"}
 }
 

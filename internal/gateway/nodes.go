@@ -1103,6 +1103,9 @@ func (s *Server) syncNodes() {
 	}
 	changedRoutes := false
 	for _, nc := range conns {
+		if s.replaced.Load() && !s.ha {
+			return // the rows are the next process's
+		}
 		if nc.look() {
 			changedRoutes = true // the other replicas should not wait here for it
 		}

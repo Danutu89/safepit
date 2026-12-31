@@ -88,6 +88,7 @@ func (b *boxed) Adopt(ctx context.Context, spec runtime.Spec, k *runtime.Kept) (
 	return b.paused[spec.ID], nil
 }
 
+func (b *boxed) Movable(string) error                        { return nil }
 func (b *boxed) Spare(string, *runtime.Kept, ...string) bool { return false }
 func (b *boxed) Release(string)                              {}
 func (b *boxed) SweepLeftovers() error                       { return nil }
@@ -191,11 +192,15 @@ func (s *server) call(ctx context.Context, hc *http.Client, url, method string, 
 	return nil
 }
 
+// hcOnce is a client that keeps no connection.
+func hcOnce() *http.Client {
+	return &http.Client{Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+}
+
 func (s *server) create(url string) string {
 	s.t.Helper()
 	var sb proto.Sandbox
-	hc := &http.Client{Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
-	if err := s.call(s.t.Context(), hc, url+"/v1/sandboxes", "POST", map[string]any{}, &sb); err != nil {
+	if err := s.call(s.t.Context(), hcOnce(), url+"/v1/sandboxes", "POST", map[string]any{}, &sb); err != nil {
 		s.t.Fatal(err)
 	}
 	return sb.ID

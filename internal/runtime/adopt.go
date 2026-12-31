@@ -49,6 +49,11 @@ type Kept struct {
 	// VM names its jail and its cgroup when the sandbox was made from a ready
 	// VM; empty when that is the sandbox's own id.
 	VM string `json:"vm,omitempty"`
+
+	// Container is set for gVisor, in place of the above. Output is the pipe that
+	// it writes to; it comes from the process that hands over.
+	Container *KeptContainer `json:"container,omitempty"`
+	Output    *os.File       `json:"-"`
 }
 
 // Keeper is implemented by runtimes whose sandboxes can outlive the node.

@@ -33,11 +33,12 @@ sudo tar --numeric-owner -xpf "$ROOTFS" -C "$WORK/templates/base/rootfs"
 sudo chmod 755 "$WORK" "$WORK/templates"
 
 failed=""
-for p in guest x11 e2e runtime node; do
+for p in guest x11 e2e runtime node app; do
   # shellcheck disable=SC2046 # no word, or two
   go test -c $([ -z "$COVER" ] || echo -cover -coverpkg=./...) -o "$WORK/$p.test" "./internal/$p"
   only=""
   [ "$p" != e2e ] || only=Desktop
+  [ "$p" != app ] || only=RealGVisor
   echo "== internal/$p"
   (cd "internal/$p" && sudo env "PATH=$WORK/gvisor:$PATH" "HOME=$HOME" SAFEPIT_TEST_GVISOR_TEMPLATES="$WORK/templates" \
     "$WORK/$p.test" -test.v -test.timeout 10m -test.run "$only" ${COVER:+-test.coverprofile="$WORK/$p.out"}) > "$WORK/$p.log" 2>&1 ||

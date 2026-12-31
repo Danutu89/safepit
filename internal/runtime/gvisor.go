@@ -77,6 +77,9 @@ type GVisor struct {
 	// until nothing of the sandbox is left.
 	claimed map[string]bool
 	lock    *os.File
+	// See Successor: waits until this process owns what it opened, settled for
+	// the process that takes over, retired once that one has it all.
+	waits, settled, retired bool
 
 	roomOnce sync.Once
 	room     chan struct{} // see saveRoom
@@ -96,6 +99,7 @@ type gvInst struct {
 	saving  saveRoom
 	console console
 	output  chan struct{} // closed when nothing can write to console any more
+	pipe    *os.File      // where console comes from
 }
 
 // NewGVisor returns the runtime if runsc is installed (Linux only).
@@ -160,13 +164,7 @@ func (g *GVisor) runSandbox(ctx context.Context, in *gvInst, args ...string) err
 	cmd.Stdout, cmd.Stderr = pw, pw // an *os.File: Run waits only for the process
 	err = cmd.Run()
 	pw.Close()
-	drained := make(chan struct{})
-	in.output = drained
-	go func() {
-		defer close(drained)
-		defer pr.Close()
-		_, _ = io.Copy(&in.console, pr)
-	}()
+	drained := in.readOutput(pr)
 	if err != nil {
 		select {
 		case <-drained:
@@ -771,6 +769,10 @@ func (g *GVisor) Destroy(ctx context.Context, id string) error {
 
 func (g *GVisor) Close() error {
 	g.mu.Lock()
+	if g.retired {
+		g.mu.Unlock()
+		return nil
+	}
 	ids := make([]string, 0, len(g.insts))
 	for id := range g.insts {
 		ids = append(ids, id)

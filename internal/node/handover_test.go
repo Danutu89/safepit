@@ -26,9 +26,14 @@ import (
 )
 
 func (r *keptRuntime) LockFile() (*os.File, error) { return nil, nil }
-func (r *keptRuntime) Settle()                     { r.settled.Add(1) }
-func (r *keptRuntime) Unsettle()                   { r.settled.Add(-1) }
-func (r *keptRuntime) Own() error                  { r.owns.Store(true); return nil }
+func (r *keptRuntime) Movable(id string) error {
+	_, err := r.Keep(id)
+	return err
+}
+func (r *keptRuntime) Output(string) (*os.File, error) { return nil, nil }
+func (r *keptRuntime) Settle()                         { r.settled.Add(1) }
+func (r *keptRuntime) Unsettle()                       { r.settled.Add(-1) }
+func (r *keptRuntime) Own() error                      { r.owns.Store(true); return nil }
 func (r *keptRuntime) Retire() {
 	r.stateMu.Lock()
 	defer r.stateMu.Unlock()

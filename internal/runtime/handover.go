@@ -16,6 +16,11 @@ import (
 type Successor interface {
 	// LockFile returns a copy of the lock on the runtime's directory.
 	LockFile() (*os.File, error)
+	// Movable says why a sandbox can't be handed over, nil when it can.
+	Movable(id string) error
+	// Output returns a copy of what the next process needs to read what a
+	// sandbox writes (Kept.Output), nil when it finds that itself.
+	Output(id string) (*os.File, error)
 	// Settle ends what is only there for later sandboxes. The caller has seen
 	// to it that no sandbox starts, ends or is copied until Unsettle.
 	Settle()
@@ -51,9 +56,18 @@ func copyFile(f *os.File) (*os.File, error) {
 	if f == nil {
 		return nil, errors.New("runtime: it has no lock")
 	}
-	fd, err := syscall.Dup(int(f.Fd()))
+	// Not f.Fd: a read under way would then keep f from being closed.
+	c, err := f.SyscallConn()
 	if err != nil {
-		return nil, os.NewSyscallError("dup", err)
+		return nil, err
+	}
+	fd := -1
+	var dupErr error
+	if err := c.Control(func(of uintptr) { fd, dupErr = syscall.Dup(int(of)) }); err != nil {
+		return nil, err
+	}
+	if dupErr != nil {
+		return nil, os.NewSyscallError("dup", dupErr)
 	}
 	syscall.CloseOnExec(fd)
 	return os.NewFile(uintptr(fd), f.Name()), nil
@@ -63,6 +77,18 @@ func copyFile(f *os.File) (*os.File, error) {
 
 // LockFile implements Successor.
 func (f *Firecracker) LockFile() (*os.File, error) { return copyFile(f.lock) }
+
+// Movable implements Successor.
+func (f *Firecracker) Movable(id string) error {
+	_, err := f.Keep(id)
+	if errors.Is(err, ErrNotKept) {
+		return errors.New("it runs without the jailer, and ends with its node")
+	}
+	return err
+}
+
+// Output implements Successor: the console is found through the VMM's process.
+func (f *Firecracker) Output(string) (*os.File, error) { return nil, nil }
 
 // Settle implements Successor: the ready VMs go, and no template snapshot or
 // disk is being made any more.
@@ -129,6 +155,14 @@ func (f *Firecracker) Retire() {
 
 // LockFile implements Successor: there is none.
 func (l *Local) LockFile() (*os.File, error) { return nil, nil }
+
+// Movable implements Successor.
+func (l *Local) Movable(string) error {
+	return errors.New("a sandbox of the runtime local ends with its node")
+}
+
+// Output implements Successor.
+func (l *Local) Output(string) (*os.File, error) { return nil, nil }
 
 // Settle implements Successor.
 func (l *Local) Settle() {}

@@ -67,17 +67,20 @@ type Takeover struct {
 	Lock *os.File
 	// Listeners are those of the egress proxies, by sandbox.
 	Listeners map[string]net.Listener
+	// Outputs are those of the runtime (runtime.Successor), by sandbox.
+	Outputs map[string]*os.File
 }
 
 // Names of the files that Switch returns.
 const (
 	fileRecordsLock = "lock:records"
 	fileEgress      = "egress:"
+	fileOutput      = "output:"
 )
 
 // TakeoverFrom puts together what came over the link.
 func TakeoverFrom(st HandoverState, m *handover.Message) (t *Takeover, err error) {
-	t = &Takeover{State: st, Lock: m.File(fileRecordsLock), Listeners: map[string]net.Listener{}}
+	t = &Takeover{State: st, Lock: m.File(fileRecordsLock), Listeners: map[string]net.Listener{}, Outputs: map[string]*os.File{}}
 	for id := range st.Sandboxes {
 		f := m.File(fileEgress + id)
 		if f == nil {
@@ -86,6 +89,7 @@ func TakeoverFrom(st HandoverState, m *handover.Message) (t *Takeover, err error
 		if t.Listeners[id], err = handover.Listener(f); err != nil {
 			return nil, err
 		}
+		t.Outputs[id] = m.File(fileOutput + id)
 	}
 	return t, nil
 }
@@ -99,19 +103,17 @@ type Blocker struct {
 // Blockers lists what would be lost if this node handed over now.
 func (n *Node) Blockers() []Blocker {
 	out := []Blocker{}
-	_, can := n.successor()
-	k, keeps := n.cfg.Runtime.(runtime.Keeper)
+	rt, can := n.successor()
+	ml, loads := n.cfg.Runtime.(runtime.MemoryLoader)
 	for _, e := range n.entries() {
 		reason := ""
 		switch e.state.get() {
 		case proto.StateRunning, proto.StatePaused:
-			if !can || !keeps {
+			if !can {
 				reason = "a sandbox of the runtime " + n.cfg.Runtime.Name() + " ends with its node"
-			} else if ml, ok := k.(runtime.MemoryLoader); ok && ml.MemoryPending(e.vm()) {
+			} else if loads && ml.MemoryPending(e.vm()) {
 				break // it is waited for
-			} else if _, err := k.Keep(e.vm()); errors.Is(err, runtime.ErrNotKept) {
-				reason = "it runs without the jailer, and ends with its node"
-			} else if err != nil && !errors.Is(err, runtime.ErrNotFound) {
+			} else if err := rt.Movable(e.vm()); err != nil && !errors.Is(err, runtime.ErrNotFound) {
 				reason = err.Error()
 			}
 			if reason == "" && n.records == nil {
@@ -360,11 +362,19 @@ func (n *Node) switchOne(e *entry, st *HandoverState, files *handover.Files, mu 
 	if !ok {
 		return fmt.Errorf("sandbox %s has no egress listener", e.id)
 	}
+	rt, _ := n.successor()
+	out, err := rt.Output(e.vm())
+	if err != nil {
+		return fmt.Errorf("sandbox %s: %w", e.id, err)
+	}
 	p.Pause()
 	f, err := handover.ListenerFile(p.Listener)
 	mu.Lock()
 	defer mu.Unlock()
 	n.leavingFor.paused = append(n.leavingFor.paused, p)
+	if out != nil {
+		files.Add(fileOutput+e.id, out)
+	}
 	if err != nil {
 		return fmt.Errorf("sandbox %s: %w", e.id, err)
 	}
@@ -394,16 +404,33 @@ func (n *Node) Unsettle() {
 		}
 		n.beat.Unlock()
 	}
-	for _, e := range h.locked {
-		e.op.Unlock()
-	}
 	if h.places != nil {
 		rt, _ := n.successor()
 		rt.Unsettle()
+	}
+	for _, e := range h.locked {
+		n.unkeepOnlyMoved(e)
+		e.op.Unlock()
+	}
+	if h.places != nil {
 		h.places()
 	}
 	*h = handingOver{}
 	n.gate.set(gateOpen)
+}
+
+// unkeepOnlyMoved removes the record of a sandbox that a process can only take
+// from one that still runs. Caller holds e.op.
+func (n *Node) unkeepOnlyMoved(e *entry) {
+	k, ok := n.cfg.Runtime.(runtime.Keeper)
+	if !ok || !e.kept {
+		return
+	}
+	if _, err := k.Keep(e.vm()); errors.Is(err, runtime.ErrNotKept) {
+		if err := n.unkeep(e); err != nil {
+			n.log.Warn("could not remove a record", "sandbox", e.id, "err", err)
+		}
+	}
 }
 
 // EndedNow says for those that the new process did not get which of them ended
@@ -625,6 +652,11 @@ func (n *Node) Own(ended map[string]string) error {
 	}
 	rt, _ := n.successor()
 	errs := []error{rt.Own()}
+	for _, e := range n.entries() {
+		e.op.Lock()
+		n.unkeepOnlyMoved(e)
+		e.op.Unlock()
+	}
 	for _, do := range n.later {
 		do()
 	}
