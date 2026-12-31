@@ -30,6 +30,7 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 	t.Run("OwnerStorage", func(t *testing.T) { testOwnerStorage(t, open(t)) })
 	t.Run("OwnerLimitsConcurrent", func(t *testing.T) { testOwnerLimitsConcurrent(t, open(t)) })
 	t.Run("Suspension", func(t *testing.T) { testSuspension(t, open(t)) })
+	t.Run("Totals", func(t *testing.T) { testTotals(t, open(t)) })
 	t.Run("UsageHours", func(t *testing.T) { testUsageHours(t, open(t)) })
 	t.Run("DiskUsage", func(t *testing.T) { testDiskUsage(t, open(t)) })
 	t.Run("OwnNodes", func(t *testing.T) { testOwnNodes(t, open(t)) })

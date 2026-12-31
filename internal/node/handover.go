@@ -728,6 +728,7 @@ func (n *Node) Own(ended map[string]string) error {
 	n.mu.Lock()
 	for id, reason := range ended {
 		n.rememberEnded(id, reason, time.Now())
+		n.cfg.Metrics.Lost(reason)
 	}
 	n.mu.Unlock()
 	for id := range ended {

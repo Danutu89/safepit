@@ -213,6 +213,7 @@ type commonFlags struct {
 	role        *string
 	gatewayURL  *string
 	snapshots   *string
+	metrics     *string
 	sharedCPU   node.CPUSettings
 }
 
@@ -240,6 +241,7 @@ func addNodeFlags(fs *flag.FlagSet, c *commonFlags) {
 	c.nodeID = fs.String("id", "", "node id (default: hostname)")
 	c.snapshots = fs.String("snapshots", "", "snapshot store: disk:<dir> (default <data-dir>/snapshots) or s3://bucket/prefix?endpoint=…&region=…")
 	c.verbose = fs.Bool("v", false, "debug logs")
+	c.metrics = fs.String("metrics-listen", "", "private IP:port for metrics in the format of Prometheus, without a key; never the public address, e.g. 127.0.0.1:9464 (default: no metrics)")
 	c.instance = fs.String("instance", "", "name of this server among those on the same --data-dir, for sp server handover and status (default: the role)")
 	c.handedFor = fs.Duration("handover-timeout", app.DefaultDrainTimeout, "after sp server handover: how long the old process keeps the connections that are still open")
 }
@@ -293,6 +295,7 @@ func cmdServer(args []string) error {
 	c.role = fs.String("role", "all", "all | gateway | node")
 	c.listen = fs.String("listen", ":8080", "listen address (gateway; node in direct mode)")
 	adminListen := fs.String("admin-listen", "", "address for the admin API, with the TLS of the gateway; keep it private, e.g. 127.0.0.1:8081 (default: no admin API)")
+	backupStamp := fs.String("backup-stamp", "", "`FILE` that your backup of the database touches each time it ends well, for the metric of its age (default: none)")
 	loginURL := fs.String("login-url", "", "`URL` of a service where people log in to get an API key with sp login (default: none, sp login asks for a key)")
 	c.publicURL = fs.String("public-url", "", "public URL of the gateway (default http://localhost:<port>, or the --listen address if localhost does not reach it)")
 	c.domain = fs.String("domain", "localhost", "preview domain: <port>-<id>.safepit.<domain>")
@@ -383,6 +386,8 @@ func cmdServer(args []string) error {
 		Role:                 *c.role,
 		Listen:               *c.listen,
 		AdminListen:          *adminListen,
+		MetricsListen:        *c.metrics,
+		BackupStamp:          *backupStamp,
 		LoginURL:             *loginURL,
 		PublicURL:            public,
 		DataDir:              *c.dataDir,
@@ -489,6 +494,9 @@ func printServerInfo(w io.Writer, a *app.App, keyCreate string) {
 	if a.AdminURL != "" {
 		fmt.Fprintf(w, "  admin API: %s (tokens: sp admin create)\n", a.AdminURL)
 	}
+	if a.MetricsURL != "" {
+		fmt.Fprintf(w, "  metrics:   %s\n", a.MetricsURL)
+	}
 	if a.Node != nil {
 		fmt.Fprintf(w, "  node:      %s\n", a.Node.ID())
 	}
@@ -566,6 +574,7 @@ func cmdJoin(args []string) error {
 		HibernateAfter:      *c.hibernate,
 		SharedCPU:           c.sharedCPU,
 		Snapshots:           *c.snapshots,
+		MetricsListen:       *c.metrics,
 		Logger:              logger(*c.verbose),
 
 		TemplateSnapshotsTrust: *c.shareTrust,
