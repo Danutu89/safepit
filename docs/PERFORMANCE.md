@@ -302,6 +302,32 @@ On real Firecracker, `TestRealFirecrackerMemoryComesLater` wakes a VM of 2 GiB, 
 
 In these runs the disk still came before the VM ran; [Safepit's build of Firecracker](ARCHITECTURE.md#a-disk-that-arrives-while-the-guest-runs) no longer waits for it. The last row had 476 MiB to fetch instead of 535, so it says little about the order alone. In the second run `safepit-bench` compared the change with main on the same machine, with the disk store: 193 metrics the same or within the noise, one better, none worse. Nothing here ran against real S3.
 
+### Safepit's build of Firecracker
+
+What the node does with [its own build of Firecracker](ARCHITECTURE.md#safepits-build-of-firecracker), in the server job of CI (x86_64, 4 CPUs, nested KVM).
+
+`safepit-bench` ran main and the change in turn, four rounds each, on one machine and with the disk store. Both used the new binary, so this is what the node's use of it changes, not the build against the official one:
+
+| p50, ms | main | the change |
+|---|---|---|
+| create with a boot (`life/create`) | 286 | 210 |
+| the first command after it (`life/first-exec`) | 21.3 | 14.5 |
+| create and a command (`life/create-exec`) | 312 | 236 |
+
+176 other metrics are the same or within the noise, and none is worse. Creates from a template snapshot, forks and hibernation to the disk store are among those.
+
+The rest are single tests, two runs each, against a bucket in the test itself:
+
+| | first run | second run |
+|---|---|---|
+| read the memory in use from the VMM (530 MiB of 1024) | 272 ms | 196 ms |
+| the VMM writes all 1024 MiB to a file, for comparison | 3376 ms | 5298 ms |
+| the whole snapshot to a store elsewhere, 902 MiB in use | 489 ms | 376 ms |
+
+The node used to have the VMM write only the pages in use, so the second row is more than it saved. `TestRealFirecrackerDiskComesLater` woke a sandbox in 590 ms while the bucket kept back 30 downloads of its memory and disk; it read and wrote files in that time, and had the rest 229 ms after the bucket let go. From a fast bucket and with a small disk nothing is gained: `TestRealFirecrackerMemoryComesLater` ran after 585 to 701 ms in two runs, against 598 to 788 ms in three runs of main on other machines. What a slow bucket or a big disk gains is not measured.
+
+`--firecracker-direct-io` works, but it is not measured: its test runs each setting once, always in the same order, with other work beside the first.
+
 ### Encrypted snapshots
 
 Snapshots in S3 are [encrypted](CONFIGURATION.md#encrypted-snapshots). `TestMeasureSealed` (`SBX_MEASURE_S3=1 go test -run TestMeasureSealed -v ./internal/snapshot/`) stores and reads the memory of a VM of 512 MiB with a quarter in use, plain and encrypted in turn, on an Apple M1 (macOS), from a bucket in the process. Medians:
