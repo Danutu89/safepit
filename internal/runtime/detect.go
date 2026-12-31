@@ -51,6 +51,9 @@ type Options struct {
 	// the node to adopt (Keeper) and then sweep what is left. Without it,
 	// Open removes them all.
 	KeepRunning bool
+	// Lock is the lock on the runtime's directory from the process that has it
+	// until now. Then Open deletes and starts nothing before Successor.Own.
+	Lock *os.File
 }
 
 // Open returns the runtime named by pref: "firecracker", "gvisor", "local"
@@ -87,9 +90,10 @@ func open(pref, dataDir string, opts Options, m machine) (Runtime, error) {
 	}
 	switch rt := rt.(type) {
 	case *Firecracker:
-		if rt.lock, err = lockDir(rt.DataDir); err != nil {
+		if rt.lock, err = takeLock(rt.DataDir, opts.Lock); err != nil {
 			return nil, err
 		}
+		rt.waits = opts.Lock != nil
 		sweep := rt.sweep
 		if opts.KeepRunning && rt.Jailer != "" {
 			sweep = rt.holdLeftovers
@@ -103,8 +107,14 @@ func open(pref, dataDir string, opts Options, m machine) (Runtime, error) {
 				rt.lock.Close()
 				return nil, err
 			}
-			if opts.ReadyVMs > 0 {
-				rt.openReady(opts.ReadyVMs, opts.ReadyMemoryMiB)
+			if err := rt.sweepLater(func() error {
+				rt.startWarm()
+				if opts.ReadyVMs > 0 {
+					rt.openReady(opts.ReadyVMs, opts.ReadyMemoryMiB)
+				}
+				return nil
+			}); err != nil {
+				return nil, err
 			}
 		}
 	case *GVisor:

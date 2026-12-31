@@ -109,7 +109,7 @@ func (s *Server) reapRound(r *reaping, now time.Time) {
 	over, idle := map[string][]store.Sandbox{}, map[string][]store.Sandbox{} // by node
 	nodes := map[string]bool{}
 	for _, sb := range list {
-		if sb.IdleDeleteSec > 0 && sb.OwnerSuspendedAt == nil && sb.Suspended == "" && sb.State != proto.StateCreating && sb.State != proto.StateLost {
+		if sb.IdleDeleteSec > 0 && sb.OwnerSuspendedAt == nil && sb.Suspended == "" && canBeIdle(sb) {
 			idle[sb.NodeID] = append(idle[sb.NodeID], sb)
 			nodes[sb.NodeID] = true
 		}
@@ -133,6 +133,17 @@ func (s *Server) reapRound(r *reaping, now time.Time) {
 		})
 	}
 	r.start("snapshots", func() { s.reapSnapshots(ctx, now) })
+}
+
+// canBeIdle reports whether sb is in a state in which its node may find that
+// nobody calls it. A state that isn't named here is left alone: it may be one of
+// a newer gateway.
+func canBeIdle(sb store.Sandbox) bool {
+	switch sb.State {
+	case proto.StateRunning, proto.StatePaused, proto.StateHibernated, proto.StateError:
+		return true
+	}
+	return false
 }
 
 // reapOver destroys sb, whose time was over when the round began.

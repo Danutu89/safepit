@@ -503,6 +503,19 @@ func TestAdoptASandboxMadeFromAReadyVM(t *testing.T) {
 	}
 	f.Release("sb1")
 
+	// Its name says nothing about whose it is; the jail does, for a node that
+	// can't read the record.
+	other := nextLife(t, f, procs)
+	if other.Spare("sb2", nil, "sb2", "sb2-b") {
+		t.Error("spared for another sandbox")
+	}
+	if !other.Spare("sb1", nil, "sb1", "sb1-b") {
+		t.Error("not found without its record")
+	}
+	if err := other.SweepLeftovers(); err != nil || other.slots[vm] != k.Slot {
+		t.Errorf("not spared: %v, slots %v", err, other.slots)
+	}
+
 	g := nextLife(t, f, procs)
 	wrong := *k
 	wrong.VM = "../" + vm
