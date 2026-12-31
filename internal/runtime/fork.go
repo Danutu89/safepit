@@ -20,7 +20,6 @@ func (f *Firecracker) Fork(ctx context.Context, id string, spec Spec, done func(
 	if err != nil {
 		return nil, err
 	}
-	defer api.close()
 	// Until the copy has its memory: the file counts for the source.
 	defer f.roomForMemoryFile(in)()
 
@@ -96,7 +95,10 @@ func (f *Firecracker) Fork(ctx context.Context, id string, spec Spec, done func(
 	}
 	configure, loaded := f.restoring(func() *os.File { return mem }, func() error { return <-copied })
 	defer loaded()
-	return f.launch(ctx, spec, prepare, configure, func(ctx context.Context) error { return f.waitGuest(ctx, spec.ID) })
+	return f.launch(ctx, spec, prepare, func(ctx context.Context, fork *fcInst, api *fcClient) error {
+		fork.cpu = in.cpu
+		return configure(ctx, fork, api)
+	}, func(ctx context.Context) error { return f.waitGuest(ctx, spec.ID) })
 }
 
 // takeSnapshot gives a new sandbox the snapshot of src. The VMM of src may still

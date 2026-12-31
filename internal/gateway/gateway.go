@@ -1088,6 +1088,7 @@ func (s *Server) proxyEdited(w http.ResponseWriter, r *http.Request, nc *nodeCon
 		},
 		Transport:     nc.client.Transport,
 		FlushInterval: -1,
+		BufferPool:    &transport.Buffers,
 		ModifyResponse: func(resp *http.Response) error {
 			// The guest-agent never answers 401; the app behind a preview may.
 			if resp.StatusCode == http.StatusUnauthorized && extra == nil {

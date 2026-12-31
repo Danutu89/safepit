@@ -46,6 +46,9 @@ type Kept struct {
 	ExecName           string `json:"exec_name"`
 	FirecrackerVersion string `json:"firecracker_version,omitempty"`
 	OwnMemory          bool   `json:"own_memory,omitempty"`
+	// CPU is the profile that its guest was started with (cpu_config.go), empty
+	// without one.
+	CPU string `json:"cpu,omitempty"`
 	// VM names its jail and its cgroup when the sandbox was made from a ready
 	// VM; empty when that is the sandbox's own id.
 	VM string `json:"vm,omitempty"`
@@ -165,6 +168,9 @@ func (f *Firecracker) Keep(id string) (*Kept, error) {
 	if name != id {
 		k.VM = name
 	}
+	if in.cpu != f.CPUTemplate && in.cpu != f.HostCPU {
+		k.CPU = in.cpu
+	}
 	if err := f.isVMM(name, k, info); err != nil {
 		return nil, fmt.Errorf("runtime/firecracker: %w", err)
 	}
@@ -269,7 +275,11 @@ func (f *Firecracker) Adopt(ctx context.Context, spec Spec, k *Kept) (paused boo
 		return fail(fmt.Errorf("console: %w", err))
 	}
 	api := newFCClient(l.apiSock)
-	defer api.close()
+	defer func() {
+		if err != nil {
+			api.close()
+		}
+	}()
 	actx, cancel := context.WithTimeout(ctx, fcAPITimeout)
 	defer cancel()
 	var vm fcInstanceInfo
@@ -287,7 +297,7 @@ func (f *Firecracker) Adopt(ctx context.Context, spec Spec, k *Kept) (paused boo
 	}
 
 	in := &fcInst{id: spec.ID, spec: spec, layout: l, proc: proc, started: time.Now(), paused: paused,
-		ownMemory: k.OwnMemory, console: k.Console}
+		ownMemory: k.OwnMemory, console: k.Console, api: api, cpu: cmp.Or(k.CPU, f.CPUTemplate, f.HostCPU)}
 	in.vmmVersion = cmp.Or(k.FirecrackerVersion, f.FirecrackerVersion)
 	if vm.VMMVersion != "" {
 		in.vmmVersion = "Firecracker v" + strings.TrimPrefix(vm.VMMVersion, "v")
@@ -425,6 +435,9 @@ func (f *Firecracker) destroySpared(id string) error {
 func (f *Firecracker) Release(id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if in := f.insts[id]; in != nil {
+		in.api.close()
+	}
 	delete(f.insts, id)
 	delete(f.slots, id)
 	f.names.Delete(id)

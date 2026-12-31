@@ -87,12 +87,6 @@ func (s *Server) buildCmd(ctx context.Context, req proto.ExecRequest) (*exec.Cmd
 	if len(argv) == 0 {
 		return nil, nil, errors.New("cmd or shell is required")
 	}
-	var c *exec.Cmd
-	if ctx != nil {
-		c = exec.CommandContext(ctx, argv[0], argv[1:]...)
-	} else {
-		c = exec.Command(argv[0], argv[1:]...)
-	}
 	cwd := s.cfg.Workdir
 	var as *user.User
 	if req.User != "" {
@@ -111,7 +105,6 @@ func (s *Server) buildCmd(ctx context.Context, req proto.ExecRequest) (*exec.Cmd
 		}
 		cwd = p
 	}
-	c.Dir = cwd
 	env := slices.Clone(s.cfg.BaseEnv)
 	if s.cfg.BaseEnv == nil {
 		env = os.Environ()
@@ -126,8 +119,8 @@ func (s *Server) buildCmd(ctx context.Context, req proto.ExecRequest) (*exec.Cmd
 	for _, kv := range sortedEnv(req.Env) {
 		env = append(env, kv)
 	}
-	c.Env = env
-	lookPath(c, argv[0])
+	c := command(ctx, argv, env)
+	c.Dir, c.Env = cwd, env
 	// Otherwise the start fails naming the command, not the directory.
 	if st, err := os.Stat(cwd); err != nil {
 		c.Err = &os.PathError{Op: "chdir", Path: s.apiPath(cwd), Err: errors.Unwrap(err)}
@@ -163,21 +156,42 @@ func (s *Server) lookupUser(name string) (*user.User, error) {
 	return u, nil
 }
 
-// lookPath finds a command given without a path in the PATH of the command's
-// own environment, where the user may have put a virtualenv first. exec.Command
-// has already looked in the agent's PATH, which is the wrong one then.
-func lookPath(c *exec.Cmd, name string) {
+// command is exec.CommandContext, or exec.Command without ctx, that looks for a
+// command given without a path in the PATH of its own environment, where the user
+// may have put a virtualenv first, and not in the agent's. It looks each time: to
+// know that an answer from before still holds takes a stat of every directory up
+// to that one, which is all that looking takes.
+func command(ctx context.Context, argv, env []string) *exec.Cmd {
+	file, found := lookPath(argv[0], env)
+	if !found {
+		file = "/" // exec would look for the name again
+	}
+	var c *exec.Cmd
+	if ctx != nil {
+		c = exec.CommandContext(ctx, file)
+	} else {
+		c = exec.Command(file)
+	}
+	if c.Args = argv; !found {
+		c.Path, c.Err = argv[0], &exec.Error{Name: argv[0], Err: exec.ErrNotFound}
+	}
+	return c
+}
+
+// lookPath returns the file of a command in the PATH of env. A name that exec
+// itself treats right comes back as it is.
+func lookPath(name string, env []string) (file string, found bool) {
 	if strings.ContainsRune(name, '/') {
-		return
+		return name, true
 	}
 	path, set := "", false
-	for _, kv := range c.Env {
+	for _, kv := range env {
 		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
 			path, set = v, true // the last one wins, as in exec.Cmd
 		}
 	}
 	if !set || path == os.Getenv("PATH") {
-		return
+		return name, true
 	}
 	for _, dir := range filepath.SplitList(path) {
 		if !filepath.IsAbs(dir) {
@@ -185,11 +199,10 @@ func lookPath(c *exec.Cmd, name string) {
 		}
 		p := filepath.Join(dir, name)
 		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 {
-			c.Path, c.Err = p, nil
-			return
+			return p, true
 		}
 	}
-	c.Err = &exec.Error{Name: name, Err: exec.ErrNotFound}
+	return "", false
 }
 
 func sortedEnv(m map[string]string) []string {
@@ -462,20 +475,108 @@ func (s *Server) handleKillProc(w http.ResponseWriter, r *http.Request) {
 
 // sseWriter serializes events from stdout and stderr onto one response.
 type sseWriter struct {
-	mu sync.Mutex
-	w  io.Writer
-	fl http.Flusher
+	mu  sync.Mutex
+	w   io.Writer
+	fl  http.Flusher
+	buf []byte // of the last event, for the next one
 }
 
 func (s *sseWriter) send(ev proto.ExecEvent) {
 	b, _ := json.Marshal(ev)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	fmt.Fprintf(s.w, "event: %s\ndata: %s\n\n", ev.Type, b)
+	s.event(ev.Type, func(buf []byte) []byte { return append(buf, b...) })
+}
+
+// output is send of an ExecEvent{Type: kind} whose Data is text, without a copy of
+// it for each step: all the output of a command comes by here. A character has to
+// be whole within one of the parts.
+func (s *sseWriter) output(kind string, text ...[]byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.event(kind, func(buf []byte) []byte {
+		buf = append(append(append(buf, `{"type":"`...), kind...), `","data":"`...)
+		for _, t := range text {
+			buf = appendJSONText(buf, t)
+		}
+		return append(buf, `"}`...)
+	})
+}
+
+// event writes one event, whose data write appends. Caller holds s.mu.
+func (s *sseWriter) event(kind string, write func([]byte) []byte) {
+	buf := append(append(append(s.buf[:0], "event: "...), kind...), "\ndata: "...)
+	buf = append(write(buf), "\n\n"...)
+	s.w.Write(buf)
 	if s.fl != nil {
 		s.fl.Flush()
 	}
+	if s.buf = buf; cap(buf) > maxKeptEvent {
+		s.buf = nil
+	}
 }
+
+// maxKeptEvent is what one stream keeps between two events: what 32 KiB of text,
+// the most that os/exec copies at once, usually take.
+const maxKeptEvent = 128 << 10
+
+const hexDigits = "0123456789abcdef"
+
+// appendJSONText appends b as encoding/json writes it inside a string: also <, >,
+// & and U+2028, which are safe that way wherever the text ends up.
+func appendJSONText(dst, b []byte) []byte {
+	start := 0
+	for i := 0; i < len(b); {
+		c := b[i]
+		if c < utf8.RuneSelf {
+			if jsonPlain[c] {
+				i++
+				continue
+			}
+			dst = append(dst, b[start:i]...)
+			switch c {
+			case '\\', '"':
+				dst = append(dst, '\\', c)
+			case '\b':
+				dst = append(dst, '\\', 'b')
+			case '\f':
+				dst = append(dst, '\\', 'f')
+			case '\n':
+				dst = append(dst, '\\', 'n')
+			case '\r':
+				dst = append(dst, '\\', 'r')
+			case '\t':
+				dst = append(dst, '\\', 't')
+			default:
+				dst = append(dst, '\\', 'u', '0', '0', hexDigits[c>>4], hexDigits[c&0xf])
+			}
+			i++
+			start = i
+			continue
+		}
+		r, size := utf8.DecodeRune(b[i:])
+		switch {
+		case r == utf8.RuneError && size == 1:
+			dst = append(append(dst, b[start:i]...), "\ufffd"...)
+		case r == '\u2028' || r == '\u2029':
+			dst = append(append(dst, b[start:i]...), '\\', 'u', '2', '0', '2', hexDigits[r&0xf])
+		default:
+			i += size
+			continue
+		}
+		i += size
+		start = i
+	}
+	return append(dst, b[start:]...)
+}
+
+// jsonPlain are the ASCII characters that stay as they are.
+var jsonPlain = func() (plain [utf8.RuneSelf]bool) {
+	for c := ' '; c < utf8.RuneSelf; c++ {
+		plain[c] = !strings.ContainsRune(`"\<>&`, c)
+	}
+	return plain
+}()
 
 // ping sends a comment, which readers of SSE skip.
 func (s *sseWriter) ping() error {
@@ -499,19 +600,28 @@ type sseStream struct {
 	sse  *sseWriter
 	kind string
 
-	mu   sync.Mutex
-	held []byte // incomplete UTF-8 sequence, at most utf8.UTFMax-1 bytes
+	mu    sync.Mutex
+	held  []byte                // incomplete UTF-8 sequence, at most utf8.UTFMax-1 bytes
+	space [2 * utf8.UTFMax]byte // for held
 }
 
 func (s *sseStream) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	data := append(s.held, p...)
-	cut := len(data) - incompleteTail(data)
-	s.held = append([]byte(nil), data[cut:]...)
-	if cut > 0 {
-		s.sse.send(proto.ExecEvent{Type: s.kind, Data: string(data[:cut])})
+	n := 0 // bytes of p that belong to the character in held
+	for len(s.held) > 0 && n < min(len(p), utf8.UTFMax-1) && !utf8.RuneStart(p[n]) {
+		n++
 	}
+	s.held = append(s.held, p[:n]...)
+	if n == len(p) && incompleteTail(s.held) > 0 {
+		return n, nil
+	}
+	rest := p[n:]
+	cut := len(rest) - incompleteTail(rest)
+	if len(s.held)+cut > 0 {
+		s.sse.output(s.kind, s.held, rest[:cut])
+	}
+	s.held = append(s.space[:0], rest[cut:]...)
 	return len(p), nil
 }
 
@@ -520,7 +630,7 @@ func (s *sseStream) flush() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.held) > 0 {
-		s.sse.send(proto.ExecEvent{Type: s.kind, Data: string(s.held)})
+		s.sse.output(s.kind, s.held)
 		s.held = nil
 	}
 }

@@ -134,6 +134,9 @@ func (f *Firecracker) warmKey(spec Spec) (string, error) {
 	if b := f.balloon(); b != nil {
 		from += fmt.Sprintf(" %+v", b)
 	}
+	if p := f.cpuProfile(); p != nil {
+		from += " " + p.name + " " + shortHash(string(p.config))
+	}
 	return shortHash(asked) + "-" + shortHash(from), nil
 }
 
@@ -459,10 +462,12 @@ func (f *Firecracker) makeWarm(ctx context.Context, dir string, spec Spec, seal 
 	if err != nil {
 		return err
 	}
-	defer func() {
-		api.close()
-		err = errors.Join(err, f.remove(in.layout, spec.ID, in.proc))
-	}()
+	defer func() { err = errors.Join(err, f.remove(in.layout, spec.ID, in.proc)) }()
+	// The key says which CPU the guest finds. When the profile was refused since,
+	// that is another one, and the next snapshot has another key.
+	if now, err := f.warmKey(spec); f.PortableCPU != nil && (err != nil || filepath.Base(dir) != now) {
+		return cmp.Or(err, errCPUProfile)
+	}
 	agent, done := f.agent(spec.ID)
 	defer done()
 	if err := agent.PrepareTemplate(ctx); err != nil {
