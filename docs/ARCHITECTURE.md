@@ -682,7 +682,7 @@ Run workers as separate `--role=node` or `sp join` processes in HA, because `--r
 
 ### k3s
 
-`deploy/k3s/gateway.yaml` defines a gateway Deployment (`--role=gateway`) backed by Postgres from a Secret, with Traefik Ingress for `api.<domain>` and `*.safepit.<domain>`. Passing `--listen` and `--public-url` leaves `--tls=auto` off behind Traefik. The first start on an empty database prints an API key once in pod logs; create more with `kubectl exec … -- sp key create --store=postgres`.
+`deploy/k3s/gateway.yaml` defines a gateway Deployment (`--role=gateway`) backed by Postgres from a Secret, with Traefik Ingress for `api.<domain>` and `*.safepit.<domain>`. An init container runs `sp migrate --store=postgres`, so the first new pod of a rollout brings the database up to date while the old ones serve. Passing `--listen` and `--public-url` leaves `--tls=auto` off behind Traefik. The first start on an empty database prints an API key once in pod logs; create more with `kubectl exec … -- sp key create --store=postgres`.
 
 `deploy/k3s/node.yaml` defines a node DaemonSet (`--role=node --runtime=firecracker`) placed on nodes labeled `safepit=true` and tainted `safepit=true:NoSchedule`. It mounts `/dev/kvm` and `/var/lib/safepit`. Only nodes talk to S3 (`--snapshots=s3://…`); gateways never access S3.
 
@@ -759,13 +759,28 @@ type SnapshotStore interface {
 
 ### SQL store (SQLite and Postgres)
 
-`internal/store/sql.go` shares one `database/sql` layer across two drivers: `modernc.org/sqlite` (pure Go, keeps `CGO_ENABLED=0`) and `github.com/jackc/pgx/v5/stdlib`. Fourteen embedded migrations tracked in `schema_migrations` run in a transaction on open. They start from `store.PostgresSchema` (`schema.sql`) and add `nodes.snapshots_shared`, `sandboxes.expires_at`, `sandboxes.preview_auth`, HA coordination, tokens, policies, secrets, `state_reason`, and `agent_auth`.
+`internal/store/sql.go` shares one `database/sql` layer across two drivers: `modernc.org/sqlite` (pure Go, keeps `CGO_ENABLED=0`) and `github.com/jackc/pgx/v5/stdlib`. Embedded migrations, tracked in `schema_migrations`, [bring the schema up to date](#migrations). They start from `store.PostgresSchema` (`schema.sql`) and add `nodes.snapshots_shared`, `sandboxes.expires_at`, `sandboxes.preview_auth`, HA coordination, tokens, policies, secrets, `state_reason`, and `agent_auth`.
 
 SQLite runs with WAL, `busy_timeout`, foreign keys on, and a single connection for everything that writes (`SetMaxOpenConns(1)`). Reads outside a transaction have four connections of their own, so an API key lookup does not wait for the flush of somebody else's write, nor for a long list. They see every write that returned before them, so a revoked key stops working at once, and they refuse to write (`query_only`). A check that decides about a write runs in the transaction of that write. Without WAL (`:memory:`, or a file system that cannot share memory between connections) one connection does everything.
 
 The WAL starts again from its beginning only when nobody reads from it. Every 1000 writes the store looks at its size, and past 64 MiB it waits for the running reads and empties it. That holds writes back for up to 100 ms per 64 MiB in the WAL, and never longer than `busy_timeout` (5 s); a longer read puts it off to the next look. Startup tightens permissions on the database and its `-wal`/`-shm` files to mode `0600`.
 
 `store.Open(dsn)` accepts `memory`, `file:<path>`, `sqlite:<path>`, and `postgres://…` or `postgresql://…`. `sp server --store` defaults to `sqlite:<data-dir>/safepit.db`. If that database is empty and `<data-dir>/state.json` exists, Safepit imports the legacy JSON state in one transaction and renames it to `state.json.imported`. A failed import aborts startup so the next start retries cleanly. Memory and file stores remain for tests and `sp run`.
+
+#### Migrations
+
+Opening a database whose schema is up to date only reads (`internal/store/migrate.go`). One that is behind is migrated by whoever opens it: a server, `sp migrate`, and on SQLite any `sp` command that opens the store. On Postgres, a server with `--ha` and the other commands refuse it instead and name `sp migrate`. An empty database gets its schema from the first who opens it, in one transaction.
+
+**SQLite.** Everything that is missing runs in one transaction. It holds the write lock, and before its first change it copies the database with `VACUUM INTO` to `safepit.db.schema-<version>.<time>.bak` beside it (`0600`). So the copy is of exactly the state before, and only one process makes it, but the writes of another process on the same file wait that long. The last two copies stay. If the disk is too full or the copy fails, nothing is migrated.
+
+**Postgres.** Replicas go on serving meanwhile, so each migration has a transaction of its own:
+
+- It waits for its locks 2 s at most (`--lock-timeout`), for all its statements together. An `ALTER TABLE` that waits behind a long read holds up every query after it. So it gives up, lets the others through for as long, and tries again, up to 60 times.
+- Migrations that only make or drop indexes (15, 16, 33) run without a transaction, with `CONCURRENTLY`, and stop neither reads nor writes. They wait for the transactions that run, up to 150 times the lock timeout. One that was interrupted leaves an index that is not valid; the next run drops it and makes it again.
+- Older migrations that add columns and an index together (9, 10, 23, 28) stay in one transaction, which holds up that table for as long as it takes to read it once.
+- One process at a time migrates. It holds an advisory lock on its connection, and the others look again every 100 ms, for up to 10 minutes. They don't wait inside the database: an index that is made `CONCURRENTLY` would wait for them in turn. For this the connection must not go through a pooler in transaction mode.
+
+**Versions.** Migrations only add, so an older version can work with a newer database. For the day when one doesn't, the setting `min_schema` names the migration that a program has to know at least, and an older one refuses to start. Nothing sets it yet, and versions from before this check don't look at it.
 
 ## Security notes
 
