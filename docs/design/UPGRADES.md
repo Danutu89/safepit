@@ -422,7 +422,7 @@ Each phase is of use by itself.
 | 1c | `sp migrate`, `lock_timeout`, a backup | A migration doesn't stop the replicas that serve |
 | 2 | Split *open* from *own*. The link, the handover of a node and of `--role=all`, generations, the forwarding, the units | `systemctl reload` upgrades a server or a node |
 | 3 | `sp server upgrade`, signatures, `status --all`, the port and the relay for two replicas on one host, `selfhost.sh`, the upgrade tests in CI | **The [runbook](#runbook) works: production with HA** |
-| 4 | Move a sandbox to another node (hibernate to S3, wake there), `sp node drain`. Its record goes through the gateway, sealed with the cluster secret; today it stays on the node | A reboot of a host, for a new kernel. Sandboxes stand still for seconds and lose their TCP connections. Also the way for gVisor nodes, if there is a second one |
+| 4 | ⬜ [Move a sandbox to another node](MOVING.md) (hibernate to S3, wake there), `sp node drain`. Designed, not built. Its record goes through the gateway, sealed with the cluster secret; today it stays on the node | A reboot of a host, for a new kernel. Sandboxes stand still for seconds and lose their TCP connections. Also the way for gVisor nodes, if there is a second one |
 | 5 | The handover for gVisor | A single server without KVM |
 
 Phase 1 should be in a release before phase 2 is, so that there is a version to go back to.
