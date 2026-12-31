@@ -31,3 +31,24 @@ func TestInitDecision(t *testing.T) {
 		})
 	}
 }
+
+func TestGCPercent(t *testing.T) {
+	for name, tc := range map[string]struct {
+		inVM    bool
+		env     map[string]string
+		percent int
+		ok      bool
+	}{
+		"in a VM":                 {true, nil, 25, true},
+		"in a VM with GOGC":       {true, map[string]string{"GOGC": "off"}, 0, false},
+		"in a VM with GOGC empty": {true, map[string]string{"GOGC": ""}, 25, true},
+		"elsewhere":               {false, nil, 0, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			percent, ok := gcPercent(tc.inVM, func(k string) (string, bool) { v, ok := tc.env[k]; return v, ok })
+			if percent != tc.percent || ok != tc.ok {
+				t.Errorf("%d, %v", percent, ok)
+			}
+		})
+	}
+}
