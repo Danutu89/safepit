@@ -43,6 +43,6 @@ Install the output on each node as shown in [templates/README.md](../README.md#b
 
 ## Status
 
-🟡 Runs with Firecracker on arm64 (nested KVM) and on `linux/amd64` in CI, where every install starts a `base` sandbox as a check. It also runs with gVisor on arm64. It has not been tried on a physical machine.
+✅ Runs with Firecracker on arm64 (nested KVM) and on `linux/amd64`, on servers that are virtual machines and in CI, where every install starts a `base` sandbox as a check. It also runs with gVisor on arm64. It has not been tried on a physical machine.
 
 ⬜ A variant with Node, Python and Go does not exist yet.

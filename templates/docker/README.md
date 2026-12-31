@@ -56,7 +56,7 @@ On each Firecracker server, from the release that it runs ([details](../../docs/
 sudo sp template pull docker --data-dir /var/lib/safepit
 ```
 
-🟡 No release has it yet; until one does, build it.
+It is in releases since `v0.1.0-rc11`, and was installed from there on a server. A server on an older release needs it built.
 
 ## Build it
 
@@ -70,4 +70,4 @@ Use Firecracker's 6.1 guest kernel or a kernel built from [`../base/kernel.confi
 
 ## Status
 
-🟡 Tested on emulated arm64 Firecracker 1.19 with jailer ([scripts/docker-probe](../../scripts/docker-probe): Docker Hub pulls, package builds, Compose, preview URL, memory limit, egress policy, credential injection, and fork with a running container, on both Firecracker's 6.1 kernel and `kernel.config`). ⬜ KVM hardware and x86_64 have not run yet (x86_64 kernel options were checked with Docker's `check-config.sh`).
+✅ Tested on emulated arm64 Firecracker 1.19 with jailer ([scripts/docker-probe](../../scripts/docker-probe): Docker Hub pulls, package builds, Compose, preview URL, memory limit, egress policy, credential injection, and fork with a running container, on both Firecracker's 6.1 kernel and `kernel.config`). On x86_64 it ran with Firecracker on [a server](../../docs/ROADMAP.md#a-test-run-on-another-server), a virtual machine with KVM: containers from Docker Hub, and a build of the `desktop` image. ⬜ Not run on a physical server.
