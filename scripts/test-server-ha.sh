@@ -91,7 +91,8 @@ EOF
 on_store() { as_root sh -c 'set -a; . /etc/safepit/gateway.env; exec "$@"' sh "$@"; }
 
 as_root ln -sfn "$new" /usr/local/bin/sp
-as_root cp "$one/safepit-gateway@.service" "$one/safepit-node.service" /etc/systemd/system/
+units=$(dirname "$0")/../deploy/systemd # make selfhost leaves out that of the node
+as_root cp "$units/safepit-gateway@.service" "$units/safepit-node.service" /etc/systemd/system/
 as_root systemctl daemon-reload
 on_store "$new" migrate --store postgres > /dev/null
 as_root systemctl enable --now safepit-gateway@1 safepit-gateway@2 2> /dev/null || fail "the replicas don't start"

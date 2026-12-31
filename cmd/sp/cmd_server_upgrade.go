@@ -822,11 +822,19 @@ func (u *serverUpgrade) download(ctx context.Context, src *releaseSource, dir st
 }
 
 // keepInstalled puts a /usr/local/bin/sp that is not a link into a version
-// directory yet, as install.sh leaves it, in its directory: --to-previous goes
-// back to it.
+// directory yet, as install.sh leaves it, in its directory, and the unit that it
+// runs with: --to-previous goes back to both. An older sp doesn't know what the
+// unit of a newer one gives it.
 func (u *serverUpgrade) keepInstalled(ctx context.Context, v string) error {
 	dir := u.lib("versions", v)
+	unit, unitErr := os.ReadFile(u.path("/etc/systemd/system/" + u.svc.unitFile))
+	if unitErr != nil && !errors.Is(unitErr, os.ErrNotExist) {
+		return unitErr
+	}
 	if hasFile(filepath.Join(dir, "sp")) {
+		if to := filepath.Join(dir, u.svc.unitFile); unitErr == nil && !hasFile(to) {
+			return writeFileAtomic(to, unit, 0o644)
+		}
 		return nil
 	}
 	b, err := os.ReadFile(u.binSP())
@@ -837,7 +845,11 @@ func (u *serverUpgrade) keepInstalled(ctx context.Context, v string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(tmp, "sp"), b, 0o755); err != nil {
+	err = os.WriteFile(filepath.Join(tmp, "sp"), b, 0o755)
+	if err == nil && unitErr == nil {
+		err = os.WriteFile(filepath.Join(tmp, u.svc.unitFile), unit, 0o644)
+	}
+	if err != nil {
 		os.RemoveAll(tmp)
 		return err
 	}
@@ -1180,12 +1192,20 @@ func (u *serverUpgrade) prove(ctx context.Context, target, way string, before *s
 			}
 		}
 	} else {
-		deadline := time.Now().Add(u.wait)
+		deadline, up := time.Now().Add(u.wait), false
 		for {
 			st, err := u.host.Status(ctx, u.svc.unit, u.svc.dataDir)
 			if err == nil {
 				after = st
 				break
+			}
+			// A version from before handovers never answers that: once it serves,
+			// there is little to wait for.
+			if way == "restart" && u.svc.kind == "server" && !up && u.versionAt(ctx, u.at(nil)) == target {
+				up = true
+				if soon := time.Now().Add(statusSoon); soon.Before(deadline) {
+					deadline = soon
+				}
 			}
 			if time.Now().After(deadline) {
 				break
@@ -1237,14 +1257,26 @@ func (u *serverUpgrade) prove(ctx context.Context, target, way string, before *s
 	return after, nil
 }
 
+// statusSoon is how long after it serves a server may take to answer sp server
+// status.
+const statusSoon = 5 * time.Second
+
+// versionAt is the version on /healthz, "" without an answer.
+func (u *serverUpgrade) versionAt(ctx context.Context, at endpoint) string {
+	code, body, err := u.host.Get(ctx, at, "/healthz")
+	var h struct{ Version string }
+	if err != nil || code != 200 || json.Unmarshal(body, &h) != nil {
+		return ""
+	}
+	return h.Version
+}
+
 func (u *serverUpgrade) proveVersion(ctx context.Context, at endpoint, target string) error {
 	var seen string
 	deadline := time.Now().Add(u.wait)
 	for {
-		code, body, err := u.host.Get(ctx, at, "/healthz")
-		var h struct{ Version string }
-		if err == nil && code == 200 && json.Unmarshal(body, &h) == nil {
-			if seen = h.Version; seen == target {
+		if v := u.versionAt(ctx, at); v != "" {
+			if seen = v; seen == target {
 				return nil
 			}
 		}

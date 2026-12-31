@@ -465,6 +465,10 @@ func TestServerUpgradeHandover(t *testing.T) {
 	if w.running() != "0.1.0" {
 		t.Errorf("running %s after --to-previous", w.running())
 	}
+	// With the unit that it had: it may not know what is in the newer one.
+	if b, _ := os.ReadFile(filepath.Join(w.root, "etc/systemd/system/safepit-server.service")); string(b) != serverUnitText {
+		t.Errorf("the unit after --to-previous: %q", b)
+	}
 	if b, _ := os.ReadFile(w.lib("previous")); strings.TrimSpace(string(b)) != "0.2.0" {
 		t.Errorf("previous: %q", b)
 	}
