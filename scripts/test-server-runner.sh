@@ -33,7 +33,7 @@ echo "$(docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' fake-
 # Two sandboxes of 8 GiB run at once below, on a runner with 16 GiB: a node gives out
 # only what it has unless told otherwise, and these touch a fraction of their memory.
 sudo sed -i 's|^SAFEPIT_EXTRA_ARGS=\(.*\)$|SAFEPIT_EXTRA_ARGS=\1 --memory-overcommit=2|' /etc/safepit/server.env
-grep -q -- '--memory-overcommit=2' /etc/safepit/server.env || fail "server.env has no SAFEPIT_EXTRA_ARGS"
+sudo grep -q -- '--memory-overcommit=2' /etc/safepit/server.env || fail "server.env has no SAFEPIT_EXTRA_ARGS"
 sudo systemctl restart safepit-server
 for _ in $(seq 100); do curl -fsS http://127.0.0.1:8080/healthz > /dev/null 2>&1 && break; sleep 0.3; done
 sudo cat /etc/safepit/api-key | sp login --url http://127.0.0.1:8080
