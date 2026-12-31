@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -44,6 +45,9 @@ type HandoverState struct {
 	Ended map[string]HandoverEnd `json:"ended,omitempty"`
 	// Moves is what isn't on disk of the moves to and from other nodes.
 	Moves HandoverMoves `json:"moves,omitzero"`
+	// Tokens are those that gateways may still call the node with, and until
+	// when (zero: the current one).
+	Tokens map[string]time.Time `json:"tokens,omitempty"`
 }
 
 // HandoverEnd is why a sandbox ended by itself, and when.
@@ -356,6 +360,9 @@ func (n *Node) Switch(ctx context.Context) (st *HandoverState, files *handover.F
 	}
 	n.mu.Unlock()
 	st.Moves = n.moves.handOver()
+	n.authMu.RLock()
+	st.Tokens = maps.Clone(n.authTokens)
+	n.authMu.RUnlock()
 	n.meterAll()
 	n.events.end()
 

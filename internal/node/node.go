@@ -320,6 +320,9 @@ func New(cfg Config) *Node {
 	n.findGuards()
 	n.prepareWork()
 	n.checkTakeover()
+	if cfg.From != nil && len(cfg.From.State.Tokens) > 0 {
+		n.authTokens = maps.Clone(cfg.From.State.Tokens)
+	}
 	return n
 }
 
@@ -370,19 +373,29 @@ func (n *Node) previousToken() string {
 }
 
 // installTokens sets the current outgoing token and accepts it plus an
-// optional previous token for gateway->node calls during a transition.
+// optional previous token for gateway->node calls during a transition. What was
+// accepted before stays so until its time is over: another replica may not have
+// heard of the previous one either, when the node changed its process twice
+// within a second.
 func (n *Node) installTokens(current, previous string) {
 	n.token.Store(current)
 	n.prevToken.Store(previous)
+	now := time.Now()
 	n.authMu.Lock()
-	n.authTokens = map[string]time.Time{}
+	defer n.authMu.Unlock()
+	for t, exp := range n.authTokens {
+		if exp.IsZero() {
+			n.authTokens[t] = now.Add(n.tokenGrace)
+		} else if !now.Before(exp) {
+			delete(n.authTokens, t)
+		}
+	}
+	if previous != "" {
+		n.authTokens[previous] = now.Add(n.tokenGrace)
+	}
 	if current != "" {
 		n.authTokens[current] = time.Time{}
 	}
-	if previous != "" && previous != current {
-		n.authTokens[previous] = time.Now().Add(n.tokenGrace)
-	}
-	n.authMu.Unlock()
 }
 
 // rotateToken switches outgoing calls to newTok after it was persisted; the
