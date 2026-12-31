@@ -137,6 +137,33 @@ With `--ready-vms=N` a create takes a VM that is already restored ([ARCHITECTURE
 
 These are from one run. 🟡 Not measured: bare metal, Proxmox, arm64, and data on ext4, where ready VMs come back more slowly because each needs a copy of the disk. How long it takes to make a new ready VM was not timed either.
 
+### The hot path of a request
+
+Plan step 8. Measured on 2026-12-31 on an Apple M1 (`local` runtime, SQLite) that other work kept busy (load average 15 to 24), `780826dd` against this change. Trust the CPU time and the allocations; the wall times say only the direction. Nothing here ran on gVisor or Firecracker before and after.
+
+| `safepit-bench`, 5 rounds each, medians | before | after |
+|---|---|---|
+| preview, 1 caller: p50 | 2.09 ms | 0.80 ms |
+| preview, 1 caller: CPU, memory allocated | 1.35 ms, 146 KB | 0.69 ms, 34 KB |
+| preview, 10 callers: CPU, memory allocated | 0.97 ms, 155 KB | 0.50 ms, 43 KB |
+| 8 MiB of output streamed: memory allocated | 28.9 MB | 1.0 MB |
+| 8 MiB of output streamed: CPU | 187 ms | 145 ms |
+| `true`, 1 caller: memory allocated | 591 KB | 549 KB |
+
+| `GET /v1/sandboxes/{id}`, 12 rounds each, old and new in turn, medians | before | after |
+|---|---|---|
+| 1 caller: p50, CPU | 1.50 ms, 1.03 ms | 0.85 ms, 0.65 ms |
+| 10 callers: p50, CPU | 7.8 ms, 0.87 ms | 3.3 ms, 0.52 ms |
+| 100 callers: p50, CPU | 176 ms, 0.80 ms | 84 ms, 0.57 ms |
+
+- **Previews** share connections to their sandbox ([how](ARCHITECTURE.md#running-a-command-exec)) instead of making one for each request.
+- **Buffers.** Every `ReverseProxy` takes its copy buffer from one pool (`transport.Buffers`) instead of 32 KiB of its own.
+- **Streams.** The guest-agent writes each piece of output as JSON into one buffer for the whole stream, where it used to make four copies of it.
+- **Prepared statements.** The two reads that every request makes, the API key and the sandbox, are prepared once per SQLite connection (`internal/store/prepared.go`). Alone, a lookup went from about 65 to 25 µs, a sandbox from about 90 to 30 µs. Postgres gains nothing: its driver already did this.
+- **No cache for `PATH`.** The agent has to run a program that was installed a moment ago, so a kept answer must be checked, with a `stat` of every directory up to the one that has it. That is what looking takes: on Linux 2.3 µs for a lookup in 4 directories, 1.9 µs for the check. What went away is a second lookup, in the agent's own `PATH`, when the command has another one.
+
+Two waits on Firecracker look more often at first: for the API socket of a new VMM, and for the guest to answer. The pauses go from 0.2 ms up to the 2 ms that they always were. The calls to a VMM also share one connection. Neither was measured: that needs KVM.
+
 ### Data volume on ext4
 
 Each Firecracker sandbox gets its own copy of its template's disk. On ext4, the Ubuntu default, that copy moves every byte. Copying an image with 4.2 GB of data took 9.4–10.4 s on ext4. On XFS with `reflink=1`, loop-mounted with direct I/O from a file on the same ext4, the clone took 20–28 ms. Both were measured with `snapshot.CopyFile`. The template copies made ahead of time hide part of that cost, but only while the pool lasts.
@@ -168,7 +195,26 @@ The trim after the delete took 18 to 52 ms in six of eight cases, with a 4 or a 
 
 What a trim cannot give back: a sandbox that boots, instead of starting from a template snapshot, fills the inode tables of its disk with zeros in the first seconds or minutes. They take space on the host, more with a larger `--disk`: 608 MiB with 40 GiB.
 
+Those are the tables of the part that was added when the disk grew at boot, not of the image. `mkfs.ext4` marks all groups of a new sparse file as ready by itself, and `-E lazy_itable_init=0,lazy_journal_init=0`, which `scripts/build-rootfs.sh` and `SaveTree` pass, only makes sure of it. On Linux 6.12, with e2fsprogs 1.47 and an image of 2 GiB grown to 40 GiB, 16 of 16 groups were ready before and 16 of 320 after, with the options and without them. Mounted with `noinit_itable`, 320 of 320 were. ⬜ Growing the disk that way is not done yet.
+
 The first fork in this test takes 4 to 15 s with or without a trim before it; why was not looked into. A trim of tens of GB that a sandbox deleted over a day has not been timed; it is limited to 30 seconds, and the next one goes on from there.
+
+### PID 1 and the agent in a VM
+
+PID 1 of a VM was a second copy of the guest-agent, which only waits. It is a small C program now ([how](ARCHITECTURE.md#guest-init-mode-and-post-restore-sync)). `TestRealFirecrackerInit` boots both. In the server job of CI (x86_64, nested KVM), one time each, with a VM of 256 MiB:
+
+| PID 1 | before | now |
+|---|---|---|
+| resident memory | 5588 KiB | 68 KiB |
+| of it its own (`RssAnon`) | 688 KiB | 16 KiB |
+| threads | 7 | 1 |
+| `MemFree` right after the boot | 198.8 MiB | 200.0 MiB |
+| create, with a boot | 178 ms | 181 ms |
+| size of the program | the agent's, 8 to 9 MB | 54 to 67 KB |
+
+Most of the 5588 KiB was the code that it shares with the agent, so a sandbox saves about 1 MiB, not 5. A boot is not faster beyond the noise.
+
+🟡 The agent in a VM also collects its heap at 25% growth instead of 100% (unless `GOGC` is set), and before a template snapshot it trims the disk and gives its free memory back. What that saves in a snapshot has not been measured.
 
 ### Freed memory and the host
 
@@ -420,7 +466,7 @@ The table below splits a single `true` command between the user's program and Sa
 
 `fork+exec` of the guest program dominates single-command latency on both runtimes.
 
-Within Safepit's share, CPU time goes to `PATH` lookup in the guest-agent (17%), the usage `INSERT` before each command (8–13%), API key lookup (9%), and HTTP hops. The hops allocate 200 KB per command (57% copy buffers because `ReverseProxy` has no `BufferPool`), and `sseStream.Write` allocates 27–40 MB to stream 8 MiB of output.
+Within Safepit's share, in the baseline ([since then](#the-hot-path-of-a-request) less), CPU time goes to `PATH` lookup in the guest-agent (17%), the usage `INSERT` before each command (8–13%), API key lookup (9%), and HTTP hops. The hops allocate 200 KB per command (57% copy buffers because `ReverseProxy` has no `BufferPool`), and `sseStream.Write` allocates 27–40 MB to stream 8 MiB of output.
 
 At high concurrency, disk commits become the bottleneck. On macOS, callers serialize on Go's fork lock. On Linux with real `fsync`, callers wait on the usage-row commit: at 100 callers, SQLite reached 259 ± 41% commands/s while Postgres reached 739 ± 10%.
 
@@ -457,9 +503,9 @@ With a wake ahead, both come down to the floor: the wake had ended before the co
 
 ### Requests that do not touch the sandbox
 
-`GET /v1/sandboxes/{id}` takes 0.2 ms, half spent preparing two SQL statements per call. Listing everything is linear (52 ms and 460,000 allocations for 10,000 sandboxes); a client can ask for [pages](API.md#pages). The `sp join` tunnel adds no measurable latency over `--advertise-url`.
+`GET /v1/sandboxes/{id}` took 0.2 ms, half spent preparing two SQL statements per call, which are [kept now](#the-hot-path-of-a-request). Listing everything is linear (52 ms and 460,000 allocations for 10,000 sandboxes); a client can ask for [pages](API.md#pages). The `sp join` tunnel adds no measurable latency over `--advertise-url`.
 
-Preview requests open a new connection to the sandbox every time (12% of local CPU). In gVisor, a preview takes 1.8 ms while a small file read over a kept connection takes 0.6 ms.
+Preview requests opened a new connection to the sandbox every time (12% of local CPU). In gVisor, a preview took 1.8 ms while a small file read over a kept connection took 0.6 ms. They [keep it now](#the-hot-path-of-a-request).
 
 ### Suspects
 
@@ -472,7 +518,7 @@ What the baseline confirmed or refuted:
 | checksums over whole files | refuted for the disk store (none); S3 hashes every part |
 | fixed polling intervals | small: up to 10 ms of a gVisor create; matters once the rest is gone |
 | new `runsc` process per operation | confirmed, 5–8 ms: most of pause and resume |
-| new HTTP connection per request | only for previews and for each Firecracker API client |
+| new HTTP connection per request | was so for previews and for each Firecracker API client |
 | SQLite work per request | confirmed, 10–25 % of a small request; was linear in `activeByNode` and the heartbeat; with a real `fsync` it limits concurrent commands |
 | JSON and proxy hops | small in time, most of the allocations |
 | restores serialized per node | confirmed, Firecracker only; now only the load |
@@ -490,9 +536,9 @@ Ordered by user impact relative to risk. "Expected" is an estimate from the base
 | 5 | **Done.** Remove the linear work: count in SQL, find blobs by directory, pages in lists | measured [above](#many-sandboxes-in-one-database): create with 10,000 18x, finding blobs among 1000 850x, a page of 100 85x faster than the list of 10,000 | high |
 | 6 | Not made: a create is about 50 ms without it. Pool of ready gVisor sandboxes | create 64 ms → 3–6 ms, ≥ 10x | medium; costs memory |
 | 7 | **First half done**, by leaving out the pages not in use; on S3, memory blocks that did not change are not sent again. Memory: skip zero pages, then differential snapshots | several times fewer memory bytes for an idle Firecracker sandbox | medium |
-| 8 | Hot path: buffer pool, stream copies, `PATH` cache, prepared statements, kept preview connections | commands 1.1–1.3x, previews in gVisor 2–3x, ~2x fewer bytes allocated per command | high, but far from 10x |
+| 8 | **Done**, without a `PATH` cache. Hot path: buffer pool, stream copies, prepared statements, kept preview connections | measured [above](#the-hot-path-of-a-request) on `local`: previews 2x less CPU, streams 29x fewer bytes allocated, lookups 1.4–1.7x less CPU, a single command 1.08x fewer bytes allocated | high, but far from 10x |
 | 9 | Usage rows in group commits | nothing for one caller; up to 2–3x more commands per second at 100 on SQLite with a real `fsync`, as Postgres shows | medium |
-| 10 | **`quiet` done.** `quiet` kernel, readiness by event | cold boot up to 2x (emulated), gVisor create −5 ms on average | medium |
+| 10 | **`quiet` and short first pauses done.** `quiet` kernel, readiness by event | cold boot up to 2x (emulated), gVisor create −5 ms on average | medium |
 
 Still open, with the most to gain: gVisor checkpoint copies (4).
 
@@ -513,7 +559,7 @@ Still open, with the most to gain: gVisor checkpoint copies (4).
    *Isolation*: single-use, never returned to the pool; same rules as step 1 plus limits and egress proxy active before first command. *Durability*: not involved. *Risk*: medium because gVisor fixes hostname, mounts, and limits at creation.
 7. **Memory snapshots (zero pages done; chains pending).** Skipping zero pages requires no Firecracker changes. Differential snapshot chains store only changed pages on top of a base snapshot.
    *Isolation*: unchanged. *Durability*: losing a base breaks every dependent snapshot, so bases must be ref-counted, synced, and pinned. *Risk*: low for zero pages, high for chains (build only if needed after steps 1–3).
-8. **Hot-path allocations and connections.** Local edits in `gateway`, `node`, and `guest`.
+8. **Hot-path allocations and connections (done).** Local edits in `gateway`, `node`, and `guest`.
    *Isolation*: pooled buffers must never leak prior tenant bytes (write only bytes read); kept preview connections belong to one sandbox and close on pause, hibernate, or exit; revoked API keys must stop working immediately (no TTL-only cache). *Durability*: unchanged. *Risk*: low.
 9. **Group-committed usage rows.** Usage rows are written before commands run so crashes cannot hide usage. Group commit batches concurrent callers into one transaction while each still waits for commit (starting the command concurrently with the commit would save one `fsync` for a single caller but risks an unrecorded command on crash, which is a product decision outside this step).
    *Durability*: preserved by group commit. *Risk*: medium.

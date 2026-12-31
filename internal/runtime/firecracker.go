@@ -88,6 +88,7 @@ type Firecracker struct {
 	DataDir            string
 	CPUTemplate        string        // sent to Firecracker; empty where it has none for this CPU
 	HostCPU            string        // names the CPU snapshots are bound to when there is no template
+	PortableCPU        *cpuProfile   // for a CPU without a template, when asked for (see cpu_config.go)
 	FirecrackerVersion string        // set by NewFirecracker when `--version` works
 	BootTimeout        time.Duration // for a guest to answer once its VMM is configured; 0 is DefaultBootTimeout
 	TemplateSnapshots  bool          // Create restores the template's snapshot when there is one (see warm.go)
@@ -107,10 +108,14 @@ type Firecracker struct {
 	// set). nil uses the real firecracker/jailer.
 	StartVMM func(ctx context.Context, apiSock, dir string, args []string) (Process, error)
 
+	// noProfile: PortableCPU does not work here.
+	noProfile atomic.Bool
+
 	warm     fcWarm
 	restores restoreGate
 	pins     vmmPins
 	ready    fcReady
+	inits    fcInits
 	// names has the VM of each sandbox that was made from a ready one (vmName).
 	names sync.Map
 	// launching counts the VMs that are starting.
@@ -150,7 +155,8 @@ type fcInst struct {
 	layout  fcLayout
 	proc    Process
 	started time.Time
-	paused  bool // guarded by Firecracker.mu
+	paused  bool      // guarded by Firecracker.mu
+	api     *fcClient // of its VMM; it stays the same once the sandbox is known
 
 	// ownMemory says that all of the guest's memory is the VMM's own: a page
 	// that it does not have is zero, not still in a file. See ownsMemory.
@@ -161,6 +167,10 @@ type fcInst struct {
 
 	roomMu   sync.Mutex
 	memFiles int // memory files that its limit has room for
+
+	// cpu names what its guest found as its CPU, for its snapshots: that of the
+	// node, unless it started before the node got another one.
+	cpu string
 
 	// console is the inode of the pipe on the VMM's stdout, and vmmVersion
 	// its Firecracker when not the node's: an adopted one may be older.
@@ -343,12 +353,15 @@ func KVMAvailable() error {
 
 func (f *Firecracker) Name() string { return "firecracker" }
 
-// CPUTemplateName reports the CPU template snapshots are bound to, or the host
-// CPU model without one (nodes report it so the gateway can schedule
+// CPUTemplateName reports the CPU template or profile snapshots are bound to, or
+// the host CPU model without one (nodes report it so the gateway can schedule
 // cross-node restores/fork).
 func (f *Firecracker) CPUTemplateName() string {
 	if f.CPUTemplate != "" {
 		return f.CPUTemplate
+	}
+	if p := f.cpuProfile(); p != nil {
+		return p.name
 	}
 	return f.HostCPU
 }
@@ -453,14 +466,15 @@ func templateName(spec Spec) string {
 }
 
 // bootArgs is the kernel command line. A template's VM has no name of its own:
-// all the sandboxes made from it can read what it says.
-func (f *Firecracker) bootArgs(name string, template bool) string {
+// all the sandboxes made from it can read what it says. init is the program of
+// the disk that becomes PID 1 (see imageInit).
+func (f *Firecracker) bootArgs(name, init string, template bool) string {
 	if template {
 		name = "template"
 	}
 	// Every character on the serial port is an exit of the VM, so the guest
 	// kernel writes only its errors there (quiet), and a panic.
-	args := "console=ttyS0 quiet reboot=k panic=1 init=/sbin/guest-agent safepit.hostname=" + name + " safepit.resize=1"
+	args := "console=ttyS0 quiet reboot=k panic=1 init=" + init + " safepit.hostname=" + name + " safepit.resize=1"
 	if template {
 		args += " safepit.template=1"
 	}
@@ -665,10 +679,14 @@ func (f *Firecracker) remove(l fcLayout, id string, proc Process) error {
 		return fmt.Errorf("runtime/firecracker: remove sandbox %s: %w", id, err)
 	}
 	f.mu.Lock()
+	in := f.insts[id]
 	delete(f.insts, id)
 	delete(f.slots, id)
 	f.mu.Unlock()
 	f.names.Delete(id)
+	if in != nil {
+		in.api.close()
+	}
 	return nil
 }
 
@@ -685,7 +703,7 @@ func (f *Firecracker) launch(ctx context.Context, spec Spec, prepare func(fcLayo
 	}
 	l := f.layout(spec.ID)
 	var proc Process
-	inst := &fcInst{id: spec.ID, spec: spec, layout: l}
+	inst := &fcInst{id: spec.ID, spec: spec, layout: l, cpu: f.CPUTemplateName()}
 	register := func() *fcInst {
 		inst.proc, inst.started = proc, time.Now()
 		f.mu.Lock()
@@ -698,6 +716,7 @@ func (f *Firecracker) launch(ctx context.Context, spec Spec, prepare func(fcLayo
 	}
 	fail := func(err error) (*Instance, error) {
 		inst.paging.stop()
+		inst.api.close()
 		rmErr := f.remove(l, spec.ID, proc)
 		if rmErr != nil {
 			register()
@@ -759,18 +778,27 @@ func (f *Firecracker) launch(ctx context.Context, spec Spec, prepare func(fcLayo
 			return fail(err)
 		}
 		f.pinVMM(spec.ID, proc) // before it has vCPUs
-		api := newFCClient(l.apiSock)
-		inst.proc = proc
+		inst.api, inst.proc = newFCClient(l.apiSock), proc
 		if p, ok := proc.(interface{ consoleIno() uint64 }); ok {
 			inst.console = p.consoleIno()
 		}
-		err = configure(ctx, inst, api)
-		api.close()
+		err = configure(ctx, inst, inst.api)
 		if errors.Is(err, errForeignPage) && try < maxRestores && !inst.mayRun && inst.paging == nil && ctx.Err() == nil {
+			inst.api.close()
 			if cerr := f.clearVMM(l, spec.ID, proc, files); cerr != nil {
 				return fail(errors.Join(err, cerr))
 			}
 			slog.Info("a VM is restored again: something else on this machine read its memory too early", "sandbox", spec.ID, "try", try, "err", err)
+			proc = nil
+			return nil, nil
+		}
+		if errors.Is(err, errCPUProfile) && ctx.Err() == nil {
+			// The VMM keeps the profile it was given: another one starts without.
+			inst.api.close()
+			if cerr := f.clearVMM(l, spec.ID, proc, files); cerr != nil {
+				return fail(errors.Join(err, cerr))
+			}
+			f.dropProfile(err)
 			proc = nil
 			return nil, nil
 		}
@@ -857,6 +885,7 @@ func (f *Firecracker) bootOn(ctx context.Context, spec Spec, template bool, disk
 // bootDisk is boot with another root disk: disk makes rootfs.ext4 in the
 // directory of the VM.
 func (f *Firecracker) bootDisk(ctx context.Context, spec Spec, template bool, disk func(fcLayout) error) (*Instance, error) {
+	var init string
 	prepare := func(l fcLayout) error {
 		if f.KernelPath == "" {
 			return errors.New("runtime/firecracker: KernelPath is not configured")
@@ -868,6 +897,9 @@ func (f *Firecracker) bootDisk(ctx context.Context, spec Spec, template bool, di
 		// Never cut the image: that would destroy its filesystem.
 		st, err := os.Stat(rootfsDst)
 		if err != nil {
+			return fmt.Errorf("runtime/firecracker: rootfs: %w", err)
+		}
+		if init, err = diskInit(rootfsDst); err != nil {
 			return fmt.Errorf("runtime/firecracker: rootfs: %w", err)
 		}
 		if size := int64(effectiveDiskMiB(spec)) << 20; size > st.Size() {
@@ -891,6 +923,12 @@ func (f *Firecracker) bootDisk(ctx context.Context, spec Spec, template bool, di
 	configure := func(ctx context.Context, in *fcInst, api *fcClient) error {
 		l := in.layout
 		in.ownMemory = true
+		var cpu any
+		profile := f.cpuProfile()
+		in.cpu = f.CPUTemplateName()
+		if profile != nil {
+			in.cpu, cpu = profile.name, profile.config
+		}
 		for _, c := range []struct {
 			path string
 			body any
@@ -901,7 +939,8 @@ func (f *Firecracker) bootDisk(ctx context.Context, spec Spec, template bool, di
 				CPUTemplate: f.CPUTemplate,
 				HugePages:   f.hugePages(effectiveMemoryMiB(spec)),
 			}},
-			{"/boot-source", fcBootSource{KernelImagePath: f.kernelImagePath(l), BootArgs: f.bootArgs(spec.guestName(), template)}},
+			{"/cpu-config", cpu},
+			{"/boot-source", fcBootSource{KernelImagePath: f.kernelImagePath(l), BootArgs: f.bootArgs(spec.guestName(), init, template)}},
 			{"/drives/rootfs", f.rootDrive(l)},
 			{"/vsock", fcVsock{GuestCID: fcGuestCID, UDSPath: l.vsockArg}},
 			{"/balloon", f.balloon()},
@@ -911,6 +950,9 @@ func (f *Firecracker) bootDisk(ctx context.Context, spec Spec, template bool, di
 				continue
 			}
 			if err := api.put(ctx, c.path, c.body); err != nil {
+				if profile != nil && profileRefused(c.path, err) {
+					return fmt.Errorf("%w: %w", errCPUProfile, err)
+				}
 				return err
 			}
 		}
@@ -1030,12 +1072,14 @@ func (f *Firecracker) Dial(ctx context.Context, id string, port uint32) (net.Con
 	return transport.FirecrackerHandshake(ctx, c, port)
 }
 
+// apiFor returns a sandbox and the client of its VMM, which stays the sandbox's:
+// remove closes it.
 func (f *Firecracker) apiFor(id string) (*fcInst, *fcClient, error) {
 	in, err := f.get(id)
 	if err != nil {
 		return nil, nil, err
 	}
-	return in, newFCClient(in.layout.apiSock), nil
+	return in, in.api, nil
 }
 
 func (f *Firecracker) setVMState(ctx context.Context, api *fcClient, state string) error {
@@ -1055,7 +1099,6 @@ func (f *Firecracker) setPaused(ctx context.Context, id string, paused bool) err
 	if err != nil {
 		return err
 	}
-	defer api.close()
 	f.mu.Lock()
 	stopped := in.stopped
 	f.mu.Unlock()
@@ -1202,7 +1245,6 @@ func (f *Firecracker) Snapshot(ctx context.Context, id string, store snapshot.Sn
 	if err != nil {
 		return nil, err
 	}
-	defer api.close()
 	l := in.layout
 	defer f.roomForMemoryFile(in)()
 	defer removeSnapshot(l)
@@ -1241,7 +1283,7 @@ func (f *Firecracker) manifest(in *fcInst, prefix string) *snapshot.Manifest {
 			"vmstate": prefix + "vmstate",
 			"rootfs":  prefix + "rootfs",
 		},
-		CPUTemplate:        f.CPUTemplateName(),
+		CPUTemplate:        cmp.Or(in.cpu, f.CPUTemplateName()),
 		FirecrackerVersion: in.version(f),
 		VCPUs:              in.spec.VCPUs,
 		MemoryMiB:          in.spec.MemoryMiB,
@@ -1273,7 +1315,6 @@ func (f *Firecracker) Hibernate(ctx context.Context, id string, store snapshot.S
 	if err != nil {
 		return nil, err
 	}
-	defer api.close()
 	l := in.layout
 	defer f.roomForMemoryFile(in)()
 	defer removeSnapshot(l)
@@ -1557,7 +1598,7 @@ func (f *Firecracker) restore(ctx context.Context, spec Spec, store snapshot.Sna
 	mayRun := false
 	var pg *paging
 	inst, err := f.launch(ctx, spec, prepare, func(ctx context.Context, in *fcInst, api *fcClient) (err error) {
-		in.wake = taken != ""
+		in.wake, in.cpu = taken != "", m.CPUTemplate
 		if paged != nil {
 			leave() // the turn of a VMM that is gone (see maxRestores)
 			err = f.loadPaged(ctx, in, api, paged, diskThere, func(l func()) { leave = l })

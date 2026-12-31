@@ -269,7 +269,10 @@ type entry struct {
 	authOut bool
 
 	// Set once in newEntry, usable without the lock.
-	proxy    *egress.Proxy
+	proxy *egress.Proxy
+	// guestRT keeps connections to this sandbox's guest alone: to its agent, and
+	// under previewHost to the port for previews. CloseIdleConnections, when the VM
+	// pauses, moves, sleeps or ends, closes both kinds.
 	guestRT  *http.Transport
 	out      *outgoing // see outgoing.go
 	guestCli *guest.Client
@@ -629,9 +632,14 @@ func (n *Node) newEntryWith(id string, policy *proto.EgressPolicy, proxy *egress
 	e.trim.at.Store(time.Now().UnixNano())
 	e.proxy.Logger = n.log
 	n.limitProxy(e.proxy)
-	e.guestRT = transport.RoundTripper(func(ctx context.Context) (net.Conn, error) {
-		return e.out.dialed(n.cfg.Runtime.Dial(ctx, e.vm(), proto.VsockControlPort))
-	})
+	e.guestRT = transport.RoundTripper(nil)
+	e.guestRT.DialContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
+		port := uint32(proto.VsockControlPort)
+		if addr == previewHost+":80" {
+			port = proto.VsockPreviewPort
+		}
+		return e.out.dialed(n.cfg.Runtime.Dial(ctx, e.vm(), port))
+	}
 	e.guestCli = &guest.Client{Base: "http://guest", HTTP: &http.Client{Transport: staysHere{e.guestRT}}, MaxResponse: 1 << 20}
 	return e
 }
@@ -1201,6 +1209,7 @@ func (n *Node) pauseWiping(ctx context.Context, e *entry, wipe bool) error {
 // pauseVM is what pauseLocked does once the sessions are read.
 func (n *Node) pauseVM(ctx context.Context, e *entry) (err error) {
 	defer n.cfg.Metrics.Time("pause")(&err)
+	e.guestRT.CloseIdleConnections() // the guest still sees that they end
 	if err := n.cfg.Runtime.Pause(ctx, e.vm()); err != nil {
 		n.putBack(ctx, e)
 		return err
@@ -2352,6 +2361,7 @@ func (n *Node) serveGuest(w http.ResponseWriter, r *http.Request) {
 		},
 		Transport:     e.guestRT,
 		FlushInterval: -1,
+		BufferPool:    &transport.Buffers,
 		ModifyResponse: func(resp *http.Response) error {
 			if err := transport.CheckStatus(resp); err != nil {
 				return err
@@ -2371,6 +2381,9 @@ func (n *Node) serveGuest(w http.ResponseWriter, r *http.Request) {
 	defer n.noticeEnd(r, e.id, done)
 	rp.ServeHTTP(w, req)
 }
+
+// previewHost is the host of guestRT for previews.
+const previewHost = "preview"
 
 func (n *Node) servePreview(w http.ResponseWriter, r *http.Request) {
 	port, err := strconv.Atoi(r.PathValue("port"))
@@ -2401,11 +2414,6 @@ func (n *Node) servePreview(w http.ResponseWriter, r *http.Request) {
 	req, closed := e.whileOpen(req, true)
 	defer closed()
 	req = leaves(req, true)
-	id := e.vm()
-	rt := transport.RoundTripper(func(ctx context.Context) (net.Conn, error) {
-		return e.out.dialed(n.cfg.Runtime.Dial(ctx, id, proto.VsockPreviewPort))
-	})
-	defer rt.CloseIdleConnections()
 	path, rawPath := "/"+r.PathValue("path"), ""
 	if h := r.Header.Get(proto.HeaderPreviewPath); strings.HasPrefix(h, "/") {
 		if p, err := url.PathUnescape(h); err == nil {
@@ -2414,13 +2422,14 @@ func (n *Node) servePreview(w http.ResponseWriter, r *http.Request) {
 	}
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.Out.URL = &url.URL{Scheme: "http", Host: "preview", Path: path, RawPath: rawPath, RawQuery: pr.In.URL.RawQuery}
+			pr.Out.URL = &url.URL{Scheme: "http", Host: previewHost, Path: path, RawPath: rawPath, RawQuery: pr.In.URL.RawQuery}
 			pr.Out.Host = pr.In.Host
 			stripOwnHeaders(pr.Out.Header)
 			pr.Out.Header.Set(proto.HeaderPreviewPort, strconv.Itoa(port))
 		},
-		Transport:     rt,
+		Transport:     e.guestRT,
 		FlushInterval: -1,
+		BufferPool:    &transport.Buffers,
 		ModifyResponse: func(resp *http.Response) error {
 			began()
 			nodeOnly(resp.Header)

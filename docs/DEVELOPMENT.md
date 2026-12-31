@@ -37,6 +37,7 @@ cmd/
                      login, connect, code, agent, create, ls, exec, shell, desktop,
                      tunnel, ssh-config, cp, firewall, rm, run, upgrade, version
   guest-agent/       Static Linux binary inside every sandbox (CGO_ENABLED=0)
+  guest-init/        PID 1 of a Firecracker VM, in C (static, musl; scripts/build-init.sh)
   safepit-bench/     HTTP benchmark runner (not shipped in releases)
 internal/
   app/               Wires roles (all, gateway, node), TLS, and preview DNS
@@ -91,7 +92,7 @@ docs/                Documentation (index in docs/README.md)
 | `make fmt` | Format Go files with `gofmt -w .` |
 | `make build` | Build `bin/sp` and `bin/guest-agent` for the host OS |
 | `make build-linux` | Build static Linux `bin/safepit-linux-$(ARCH)` (`ARCH=amd64\|arm64`) |
-| `make build-guest` | Build static Linux `bin/guest-agent-linux-$(ARCH)` (`ARCH=amd64\|arm64`) |
+| `make build-guest` | Build static Linux `bin/guest-agent-linux-$(ARCH)` and `bin/safepit-init-linux-$(ARCH)` (`ARCH=amd64\|arm64`). The second is C: needs Docker, or on Debian a cross compiler and `musl-dev` (`scripts/build-init.sh`) |
 | `make rootfs` | Build template rootfs (`TEMPLATE=base\|coding-agent\|desktop\|docker\|github-runner\|navi\|t3os`, `FORMAT=ext4\|tar`, `ARCH=amd64\|arm64`) |
 | `make image` | Build server container image (`ARCH=amd64\|arm64`, needs Docker) |
 | `make selfhost` | Bundle everything `scripts/selfhost.sh` installs for one server (needs Docker) |
@@ -133,9 +134,9 @@ Check the SDKs directly:
 
 ### Rootfs builds without Docker
 
-`scripts/build-rootfs.sh` can build the `base` template in a chroot on Linux as root (`BUILDER=chroot`): it exports the base image with `crane` and runs the Dockerfile steps directly, using QEMU for a non-host architecture. It supports only the instructions used in `templates/base/Dockerfile` and stops on anything else. Larger templates (`coding-agent`, `desktop`, `docker`) require Docker.
+`scripts/build-rootfs.sh` can build the `base` template in a chroot on Linux as root (`BUILDER=chroot`): it exports the base image with `crane` and runs the Dockerfile steps directly, using QEMU for a non-host architecture. It supports only the instructions used in `templates/base/Dockerfile` and stops on anything else. Larger templates (`coding-agent`, `desktop`, `docker`) require Docker. Install the compiler that `scripts/build-init.sh` names first.
 
-The `base` rootfs boots in Firecracker with kernel arguments `console=ttyS0 reboot=k panic=1 init=/sbin/guest-agent` (plus optional `safepit.hostname=<name>`).
+The `base` rootfs boots in Firecracker with kernel arguments `console=ttyS0 reboot=k panic=1 init=/sbin/safepit-init` (plus optional `safepit.hostname=<name>`).
 
 ## Dependencies
 

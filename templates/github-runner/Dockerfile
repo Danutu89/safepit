@@ -2,7 +2,8 @@
 # Build context is the repository root; scripts/build-rootfs.sh runs:
 #   docker build --platform linux/$ARCH --build-arg GUEST_ARCH=$ARCH \
 #     -f templates/github-runner/Dockerfile -t safepit-github-runner:$ARCH .
-# bin/guest-agent-linux-$ARCH is produced first by `make build-guest ARCH=$ARCH`.
+# `make build-guest ARCH=$ARCH` first makes bin/guest-agent-linux-$ARCH, and
+# bin/safepit-init-linux-$ARCH, which is PID 1 on Firecracker.
 FROM node:24-bookworm-slim AS node
 
 FROM ubuntu:24.04
@@ -134,7 +135,8 @@ RUN chmod 0440 /etc/sudoers.d/runner \
       /home/runner/actions-runner/bin/Runner.Listener --version | grep -qx "$RUNNER_VERSION"
 
 COPY bin/guest-agent-linux-${GUEST_ARCH} /sbin/guest-agent
-RUN chmod 0755 /sbin/guest-agent
+COPY bin/safepit-init-linux-${GUEST_ARCH} /sbin/safepit-init
+RUN chmod 0755 /sbin/guest-agent /sbin/safepit-init
 
 WORKDIR /home/runner
 USER root

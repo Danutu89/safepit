@@ -104,7 +104,7 @@ check_agent() {
 # check_rootfs <template> <arch> <e_machine>
 check_rootfs() {
   tar -tzf "$1-rootfs-$2.tar.gz" > "$target/files"
-  for name in guest-agent ip; do
+  for name in guest-agent safepit-init ip; do
     path=$(grep -E "^(usr/)?s?bin/$name\$" "$target/files" | head -n 1)
     [ -n "$path" ] || fail "$1-rootfs-$2.tar.gz has no $name"
     tar -xzOf "$1-rootfs-$2.tar.gz" "$path" > "$target/program"

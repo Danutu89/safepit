@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Danutu89/safepit/internal/guest"
@@ -43,6 +45,7 @@ type fakeVMMCtl struct {
 	newGuest func(*fakeVMM) http.Handler
 	// refuse, when set, picks the API calls that fail, by path.
 	refuse  func(path string) bool
+	refusal string // what they answer, or a default
 	onLoad  func() // during every /snapshot/load
 	lastPID int
 }
@@ -57,7 +60,14 @@ func (c *fakeVMMCtl) start(ctx context.Context, apiSock, dir string, args []stri
 		return nil, err
 	}
 	v := &fakeVMM{ctl: c, apiSock: apiSock, dir: dir, args: append([]string(nil), args...), apiLn: ln}
-	v.srv = &http.Server{Handler: http.HandlerFunc(v.handleAPI)}
+	v.srv = &http.Server{Handler: http.HandlerFunc(v.handleAPI), ConnState: func(c net.Conn, s http.ConnState) {
+		if s == http.StateClosed {
+			v.apiPeers.Delete(c)
+		}
+	}, ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+		v.apiConns.Add(1)
+		return context.WithValue(ctx, apiConnKey{}, c)
+	}}
 	go v.srv.Serve(ln)
 	c.mu.Lock()
 	c.lastPID++
@@ -81,12 +91,22 @@ func (c *fakeVMMCtl) vmmsCopy() []*fakeVMM {
 	return append([]*fakeVMM(nil), c.vmms...)
 }
 
+type apiConnKey struct{}
+
+// peers is how many connections with calls are open.
+func (v *fakeVMM) peers() (n int) {
+	v.apiPeers.Range(func(any, any) bool { n++; return true })
+	return n
+}
+
 type fakeVMM struct {
 	ctl       *fakeVMMCtl
 	apiSock   string
 	dir       string
 	args      []string
 	apiLn     net.Listener
+	apiConns  atomic.Int32 // connections to it, with those that only looked if it is there
+	apiPeers  sync.Map     // open ones that a call came on
 	srv       *http.Server
 	vsockPath string
 	locked    bool // it runs a template, or a copy of one
@@ -115,6 +135,7 @@ func (v *fakeVMM) hostPath(p string) string {
 
 func (v *fakeVMM) handleAPI(w http.ResponseWriter, r *http.Request) {
 	b, _ := io.ReadAll(r.Body)
+	v.apiPeers.Store(r.Context().Value(apiConnKey{}), true)
 	v.ctl.mu.Lock()
 	v.ctl.calls = append(v.ctl.calls, apiCall{Method: r.Method, Path: r.URL.Path, Body: string(b)})
 	v.ctl.mu.Unlock()
@@ -123,7 +144,7 @@ func (v *fakeVMM) handleAPI(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(b, &body)
 	}
 	if v.ctl.refuse != nil && v.ctl.refuse(r.URL.Path) {
-		http.Error(w, `{"fault_message":"refused by the test"}`, http.StatusBadRequest)
+		http.Error(w, cmp.Or(v.ctl.refusal, `{"fault_message":"refused by the test"}`), http.StatusBadRequest)
 		return
 	}
 	switch {
@@ -697,7 +718,7 @@ func TestFirecrackerResourceLimits(t *testing.T) {
 	if !found["cpu"] || !found["mem"] {
 		t.Fatalf("jailer args missing cgroup limits %q / %q: %q", wantCPU, wantMem, args)
 	}
-	if got := f.bootArgs(spec.ID, false); !strings.Contains(got, "safepit.resize=1") {
+	if got := f.bootArgs(spec.ID, guestAgentPath, false); !strings.Contains(got, "safepit.resize=1") {
 		t.Fatalf("boot args missing safepit.resize=1: %q", got)
 	}
 	if got := effectiveDiskMiB(spec); got != 4 {

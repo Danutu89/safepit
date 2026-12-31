@@ -188,6 +188,7 @@ type commonFlags struct {
 	noJailer    *bool
 	noSnapshots *bool
 	noReporting *bool
+	portableCPU *bool
 	oneCPU      *bool
 	bootTimeout *time.Duration
 	restores    *int
@@ -227,6 +228,7 @@ func addNodeFlags(fs *flag.FlagSet, c *commonFlags) {
 	hideEnv(fs, "no-jailer", "SAFEPIT_NO_JAILER")
 	c.noSnapshots = fs.Bool("no-template-snapshots", false, "boot every microVM instead of restoring a snapshot of its template (Firecracker)")
 	c.noReporting = fs.Bool("no-free-page-reporting", false, "keep the memory that a sandbox frees with its microVM until that ends, instead of giving it back to this machine (Firecracker)")
+	c.portableCPU = fs.Bool("portable-cpu", false, "on Intel Sapphire, Emerald and Granite Rapids and AMD Zen 4 and 5, show microVMs only the CPU features of an older generation, so that their snapshots also run on the other steppings and models with the same profile (Firecracker; no AVX-512 or AMX). Snapshots and hibernated sandboxes from before need the node without it")
 	c.oneCPU = fs.Bool("one-cpu-per-vm", false, "keep each microVM on one CPU of this machine, however many vCPUs it has: on EC2 with nested virtualization fewer are lost, and all are much slower (Firecracker)")
 	c.bootTimeout = fs.Duration("boot-timeout", runtime.DefaultBootTimeout, "how long a starting microVM may take to answer; raise it on a machine that starts many at once")
 	c.restores = fs.Int("restore-concurrency", 0, "snapshots Firecracker loads at once (0 = 1 where the machine is or may be a VM, else a few)")
@@ -417,6 +419,7 @@ func cmdServer(args []string) error {
 		NoJailer:             *c.noJailer,
 		NoTemplateSnapshots:  *c.noSnapshots,
 		NoFreePageReporting:  *c.noReporting,
+		PortableCPU:          *c.portableCPU,
 		OneCPUPerVM:          *c.oneCPU,
 		BootTimeout:          *c.bootTimeout,
 		RestoreConcurrency:   *c.restores,
@@ -572,6 +575,7 @@ func cmdJoin(args []string) error {
 		NoJailer:            *c.noJailer,
 		NoTemplateSnapshots: *c.noSnapshots,
 		NoFreePageReporting: *c.noReporting,
+		PortableCPU:         *c.portableCPU,
 		OneCPUPerVM:         *c.oneCPU,
 		BootTimeout:         *c.bootTimeout,
 		RestoreConcurrency:  *c.restores,

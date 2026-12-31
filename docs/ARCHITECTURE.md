@@ -83,6 +83,10 @@ client ─► gateway (auth, owner check, usage row)
 4. The node dials guest port `10000` (`Runtime.Dial`) and forwards the request.
 5. The guest-agent runs the command and returns the exit code and output as JSON, an SSE stream, or a detached background process.
 
+The node keeps the connections to a guest for the next request, up to 30 s without one: those to the agent (port `10000`) and, apart from them, those for previews (port `10002`). They belong to one sandbox (`entry.guestRT` in `internal/node/node.go`), so no request can end up in another. The node closes the idle ones when the sandbox pauses, hibernates, wakes, forks, moves, is rebuilt, or ends.
+
+The proxies of the gateway, the relay, the node and the agent copy answers through buffers that they share between sandboxes (`internal/transport/buffers.go`). A buffer is not wiped in between: only the bytes that a read just put there are ever written out.
+
 A background process writes straight to its log file, so it needs neither the agent nor a client to go on. The agent looks at the logs every 50–250 ms while a background process writes and cuts one above 8 MiB down to its last 4 MiB, in place: the process appends and does not notice. What it writes in the instant of the cut can be lost. After a second in which nothing was written, the agent asks inotify to tell about the next write and looks at least every 10 s; where there is no inotify, it goes on looking every 250 ms. The agent holds each log open and never cuts or deletes by path, because the sandbox can replace the path. It deletes the logs of all but the last 16 finished processes, but not one that ended less than a minute ago, whose process group has members, or that another process has open: a deleted file that a daemon still writes to would grow unseen.
 
 The MCP tools show an agent at most 10,000 bytes of a file or an output, so the guest-agent sends little more than that (`internal/guest/window.go`, `shorten` in `internal/guest/headtail.go`). Headers of the gateway's request ask for it: the lines of a file, the part of a log, or the two ends of what a finished command printed. The end is 32 KiB, which the node keeps for the [history](API.md#exec-history). An agent from before that, as in a sandbox that was hibernated since, doesn't know the headers and sends everything, and the gateway cuts it down to the same answer. So it is with a file that doesn't know its size, as in `/proc`, and with the output of a command that is still running.
@@ -119,16 +123,17 @@ Guest connections to port `P` arrive on `<uds_path>_P`. Runtimes implementing `r
 
 ### Firecracker runtime
 
-Each Firecracker sandbox is its own VMM process with no `network-interfaces`. A small standard-library client talks to Firecracker's HTTP API over `<dir>/api.sock`.
+Each Firecracker sandbox is its own VMM process with no `network-interfaces`. A small standard-library client talks to Firecracker's HTTP API over `<dir>/api.sock`. Each sandbox has one client for as long as it is on the node; its connection closes after 30 s without a call.
 
 A cold boot configures these endpoints in order:
 
 1. `PUT /machine-config` sets `vcpu_count`, `mem_size_mib`, `cpu_template`, and `huge_pages: Transparent` on Firecracker 1.17+. Huge pages reduce guest page faults from 4 KiB to 2 MiB.
-2. `PUT /boot-source` configures the kernel and command line: `console=ttyS0 quiet reboot=k panic=1 init=/sbin/guest-agent safepit.hostname=<id> safepit.resize=1`, plus `pci=off i8042.noaux i8042.nomux i8042.dumbkbd swiotlb=noforce` on amd64. These replace Firecracker's default command line, so the node takes back what it needs from it: without the `i8042` flags an x86 guest waits half a second for a keyboard that never answers, and without `swiotlb=noforce` a VM over 4 GiB reserves 64 MiB of bounce buffers that its virtio devices never use. Firecracker's `8250.nr_uarts=0` stays out, because the serial port carries kernel errors.
-3. `PUT /drives/rootfs` attaches a per-sandbox copy of `<TemplatesDir>/<template>/rootfs.ext4`, truncated to `DiskMiB` (default 4096). On Firecracker 1.17+ it also sets `discard: true` with `io_engine: "Sync"`, so the guest can [give disk space back](#giving-disk-space-back). An older Firecracker refuses the field, so it is left out there.
-4. `PUT /vsock` sets `guest_cid: 3` and `uds_path`.
-5. `PUT /balloon` turns on `free_page_reporting`, on Firecracker 1.17+, so the guest can [give memory back](#giving-memory-back). The balloon stays empty (`amount_mib: 0`).
-6. `PUT /actions` (`InstanceStart`) boots the VM, and `Create` waits for `GET /healthz` on port `10000`.
+2. `PUT /cpu-config` gives the [portable CPU profile](#portable-cpu-profiles), only with `--portable-cpu`.
+3. `PUT /boot-source` configures the kernel and command line: `console=ttyS0 quiet reboot=k panic=1 init=/sbin/safepit-init safepit.hostname=<id> safepit.resize=1` ([`init=/sbin/guest-agent`](#guest-init-mode-and-post-restore-sync) for a disk without that file), plus `pci=off i8042.noaux i8042.nomux i8042.dumbkbd swiotlb=noforce` on amd64. These replace Firecracker's default command line, so the node takes back what it needs from it: without the `i8042` flags an x86 guest waits half a second for a keyboard that never answers, and without `swiotlb=noforce` a VM over 4 GiB reserves 64 MiB of bounce buffers that its virtio devices never use. Firecracker's `8250.nr_uarts=0` stays out, because the serial port carries kernel errors.
+4. `PUT /drives/rootfs` attaches a per-sandbox copy of `<TemplatesDir>/<template>/rootfs.ext4`, truncated to `DiskMiB` (default 4096). On Firecracker 1.17+ it also sets `discard: true` with `io_engine: "Sync"`, so the guest can [give disk space back](#giving-disk-space-back). An older Firecracker refuses the field, so it is left out there.
+5. `PUT /vsock` sets `guest_cid: 3` and `uds_path`.
+6. `PUT /balloon` turns on `free_page_reporting`, on Firecracker 1.17+, so the guest can [give memory back](#giving-memory-back). The balloon stays empty (`amount_mib: 0`).
+7. `PUT /actions` (`InstanceStart`) boots the VM, and `Create` waits for `GET /healthz` on port `10000`.
 
 A VM has no swap. When its memory is full, the kernel drops the code of the running programs and reads it back, over and over, and may kill nothing, or nothing that helps. The guest-agent locks its own code in memory (`LockProgram` in `internal/guest/lock_linux.go`), so the sandbox still answers, slowly, and a command can end the program that filled it.
 
@@ -161,6 +166,8 @@ A Firecracker cold boot takes about 270 ms, while restoring a snapshot takes abo
 The cached VM belongs to no tenant. The node starts it inside a jail with no environment, token, CA, or sandbox ID. Its kernel command line sets `safepit.template=1`, locking the guest-agent to `/healthz`, `POST /v1/template/prepare`, and `POST /v1/identity`.
 
 A restored VM cannot run anything until it gets an identity. The node calls `POST /v1/identity` once with the hostname, environment (`SAFEPIT_SANDBOX_ID`), egress CA, wall clock, and 64 bytes of fresh entropy to reseed the kernel CRNG. Only then does the agent accept commands, files, or previews. If any step fails, the agent stays locked and `Create` falls back to a cold boot.
+
+Before the snapshot, `POST /v1/template/prepare` makes the VM small (`prepareTemplate` in `internal/guest/template_linux.go`): it drops the page cache, waits until the kernel has initialized the inode tables, trims the disk, gives the free memory of the agent back to the guest's kernel, and compacts what is left.
 
 A template can have programs running in its snapshot, such as Docker: executables in `/etc/safepit/template.d` run in the cached VM, in the order of their names, before the snapshot (`internal/guest/template_hooks.go`). They get no environment of a sandbox. Every copy goes on with the same state of theirs, from the moment that it is resumed until the identity comes and after it. So they may only start what asks the kernel for random numbers when it needs them and keeps no key, token or id that has to be unique; a clock that jumps must not matter to it either. If one fails there is no snapshot, and sandboxes boot. In a sandbox that booted nobody ran them, so whoever needs such a program starts it if it isn't there. Their memory counts: it is part of what every restore loads, and of the 1 GiB below.
 
@@ -279,6 +286,29 @@ The disk always arrives before the guest runs. It is written straight into the s
 
 `vsock_override` on `/snapshot/load` assigns a new `uds_path` so forks never collide on sockets. `virtio-pmem` with DAX is reserved for shared read-only toolchains mapped once in the host page cache.
 
+#### Portable CPU profiles
+
+A guest looks at its CPU once, when it boots, so its snapshot only runs where the CPU has all that it found. Firecracker's static templates (`T2`, `T2A`) hide the differences between some older models. On any other CPU the snapshot is bound to the exact model and stepping, which a cloud provider may not give you twice.
+
+With `--portable-cpu` (off by default) the node uses a custom CPU template there (`internal/runtime/cpu_config.go`), and its name is the `cpu_template` that the node reports:
+
+| Host CPU | `cpu_template` | What the guest finds |
+| --- | --- | --- |
+| Intel Sapphire Rapids, Emerald Rapids | `SPR_TO_T2_6.1`, or `SPR_TO_T2_5.10` on a host kernel before 5.17 | the features of `T2` |
+| Intel Granite Rapids | `GNR_TO_T2_6.1`, `GNR_TO_T2_5.10` | the features of `T2` |
+| AMD EPYC Zen 4 (Genoa, Bergamo, Siena) and Zen 5 (Turin) | `AMD_TO_ZEN3` | the features and the signature of Milan (Zen 3) |
+| Everything else, and all ARM | as without the flag | |
+
+- The Intel templates are Firecracker's own, unchanged. Firecracker tests them on Sapphire and Granite Rapids, not on Emerald Rapids.
+- `AMD_TO_ZEN3` is ours: Firecracker has none for these CPUs. It takes away every feature that Firecracker's published fingerprint of Milan does not have, and never adds one. Applied to the fingerprints of Genoa, what differs from Milan is the sizes of caches and TLBs and the physical address size, and on a 6.18 host one speculation control bit.
+- Guests lose AVX-512 and AMX.
+- KVM may refuse a template, for example in a VM whose hypervisor hides a part of the CPU. The first VM then starts again without it, the node logs a warning, and goes on as without the flag.
+- Running VMs that a restart keeps have the CPU that they found, and their snapshots say so.
+- Snapshots and hibernated sandboxes from before the change of the flag are refused until it is changed back, as after any change of `cpu_template`. So set it on a new node, or on one without sandboxes that sleep.
+- ARM has no profile. The guest reads the model of the core itself (`MIDR_EL1`) and picks its errata workarounds by it, and KVM can't show another before Linux 6.15.
+
+🟡 Moving a snapshot between two CPU models with the same profile has not run on real machines: the profiles rest on Firecracker's tests and fingerprints, and `TestRealFirecrackerPortableCPU` boots and restores a guest on the one CPU that CI happens to get.
+
 ### gVisor runtime
 
 Each gVisor sandbox is an OCI bundle in `<DataDir>/<id>/bundle` with host sockets in `<DataDir>/<id>/sock`.
@@ -310,13 +340,15 @@ One `--data-dir` belongs to one node process. Starting a node locks that directo
 
 ### Guest init mode and post-restore sync
 
-In a Firecracker VM, the kernel boots straight into `init=/sbin/guest-agent` (or `--init`). Init mode activates automatically only on a bare kernel boot where PID is 1 and `/proc` is not mounted, so gVisor and Docker containers stay out of init mode.
+In a Firecracker VM, PID 1 is `/sbin/safepit-init`, a static C program of about 60 KB (`cmd/guest-init/init.c`). It lives as long as the sandbox and does almost nothing, so it has no Go runtime. It runs `/sbin/guest-agent --init-child`, which is the agent.
 
-As PID 1, the binary mounts `/proc`, `/sys`, `/dev`, `/dev/pts`, `/dev/shm`, `/run` (ignoring `EBUSY`), and cgroup v2 on `/sys/fs/cgroup` where available (for Docker-in-sandbox). It sets the hostname from kernel arg `safepit.hostname=` (or `--hostname`, default `sandbox`), brings up `lo`, and re-execs itself with `--init-child` minus `--init`. PID 1 forwards `SIGTERM` and `SIGINT`, reaps orphans via `wait4(-1, …)`, and powers off (`LINUX_REBOOT_CMD_POWER_OFF`) when the child exits.
+The node reads the disk that a VM boots from (`internal/runtime/fcinit.go`). One without `/sbin/safepit-init`, from a template or a snapshot made before it, boots with `init=/sbin/guest-agent`: the agent is then also its own init (`RunInit` in `internal/guest/initd_linux.go`), as it was before. That mode activates automatically only on a bare kernel boot where PID is 1 and `/proc` is not mounted, or with `--init`, so gVisor and Docker containers stay out of it. `TestPID1` runs both inits and compares what the agent finds. A template that gets the new init gets a new [snapshot](#template-snapshots), as the init is in the boot arguments. `/proc/1/comm` is `guest-agent` with both.
 
-In init mode, the egress forwarder starts automatically (`tcp:127.0.0.1:3128` → `vsock:2:10001`). Exec processes receive `HTTP(S)_PROXY` (upper and lower case) and `NO_PROXY=localhost,127.0.0.1` unless already set. Control and preview stay on vsock `10000` and `10002`.
+As PID 1, either program mounts `/proc`, `/sys`, `/dev`, `/dev/pts`, `/dev/shm`, `/run` (ignoring `EBUSY`), and cgroup v2 on `/sys/fs/cgroup` where available (for Docker-in-sandbox). It empties `/tmp`, sets the hostname from kernel arg `safepit.hostname=` (default `sandbox`), brings up `lo`, grows the root filesystem to its disk with `safepit.resize=1`, and starts the agent with `--init-child` minus `--init`. PID 1 forwards `SIGTERM` and `SIGINT`, reaps orphans via `wait4(-1, …)`, and powers off (`LINUX_REBOOT_CMD_POWER_OFF`) when the child exits.
 
-After every resume, restore, or fork, the node calls `POST /v1/system/sync` (best effort) with `time.Now().UnixNano()` and 32 bytes from `crypto/rand`. Forks start from identical RNG state, so reseeding matters on every restore. Only init mode applies the sync (`settimeofday`, `RNDADDENTROPY`, `RNDRESEEDCRNG`); the local runtime returns `false/false` and never changes the host clock.
+In a VM, the egress forwarder starts automatically (`tcp:127.0.0.1:3128` → `vsock:2:10001`). Exec processes receive `HTTP(S)_PROXY` (upper and lower case) and `NO_PROXY=localhost,127.0.0.1` unless already set. Control and preview stay on vsock `10000` and `10002`.
+
+After every resume, restore, or fork, the node calls `POST /v1/system/sync` (best effort) with `time.Now().UnixNano()` and 32 bytes from `crypto/rand`. Forks start from identical RNG state, so reseeding matters on every restore. Only an agent in a VM applies the sync (`settimeofday`, `RNDADDENTROPY`, `RNDRESEEDCRNG`); the local runtime returns `false/false` and never changes the host clock.
 
 ## Egress proxy and credentials
 
@@ -576,7 +608,7 @@ With `"elsewhere": "allow"`, the copies that don't fit are placed as for a [cros
 
 ### Cross-node fork
 
-Nodes report `cpu_template` (Firecracker template or exact CPU model; empty for other runtimes) and `snapshots_shared` (`true` for S3) on register and every heartbeat (`store.Node`).
+Nodes report `cpu_template` (Firecracker template, [portable profile](#portable-cpu-profiles), or exact CPU model; empty for other runtimes) and `snapshots_shared` (`true` for S3) on register and every heartbeat (`store.Node`).
 
 `POST /v1/sandboxes/{id}/fork` stays on the source node while it has [room](#choosing-a-node) for the copy. On Firecracker, a same-node fork skips the snapshot store. The source pauses while its VMM writes memory and the node copies changed disk blocks, while the child VMM starts and loads memory in parallel. Other runtimes and hibernated sources use a snapshot. On a node with an S3 store, the one of a running or paused source stays on the node's own disk, under `<data-dir>/work`, which every start of the node empties; it goes through S3 only when the disk has less free than the sandbox's memory and 4 GiB.
 
@@ -809,7 +841,7 @@ Run workers as separate `--role=node` or `sp join` processes in HA, because `--r
 
 Safepit's initial cluster target is k3s inside Proxmox VMs, running Firecracker nested (L2 inside L1). Two constraints shape the design:
 
-- **Fixed `cpu_template`.** Snapshots restore only on matching CPUs. Nodes pick `T2` (Intel Skylake, Cascade Lake, Ice Lake), `T2A` (AMD Milan), or no template (exact CPU model). Set Proxmox VMs to a fixed CPU model instead of `host` so nodes match for cross-node forks.
+- **Fixed `cpu_template`.** Snapshots restore only on matching CPUs. Nodes pick `T2` (Intel Skylake, Cascade Lake, Ice Lake), `T2A` (AMD Milan), a [portable profile](#portable-cpu-profiles) with `--portable-cpu`, or no template (exact CPU model). Set Proxmox VMs to a fixed CPU model instead of `host` so nodes match for cross-node forks.
 - **Snapshot loads take turns.** Parallel restores stall L1 hypervisors due to nested EPT faults, so a node that is a VM, or can't tell, runs one `/snapshot/load` at a time (`internal/runtime/restores.go`). When the node fills the guest's memory, the turn ends with the load: the rest of the fill, the disk copy and the start of the guest, which finds its memory in place, hold up nobody. When the VMM maps the memory file itself, the guest faults its memory in while it starts, so the turn lasts until it answers. At most two memories fill at once on up to 8 CPUs, and up to 8 on larger machines. On bare metal 4 snapshots load at once; `--restore-concurrency` overrides the choice. 🟡 The shorter turn ran on the nested KVM of GitHub's runners and of a cloud server, not on Proxmox, and several loads at once never ran on bare metal.
 
 Enable nested virtualization on the Proxmox host (`kvm_intel nested=1` or `kvm_amd nested=1`) and expose `vmx` or `svm` to the k3s VMs.
@@ -880,7 +912,7 @@ type SnapshotStore interface {
 
 `internal/store/sql.go` shares one `database/sql` layer across two drivers: `modernc.org/sqlite` (pure Go, keeps `CGO_ENABLED=0`) and `github.com/jackc/pgx/v5/stdlib`. Embedded migrations, tracked in `schema_migrations`, [bring the schema up to date](#migrations). They start from `store.PostgresSchema` (`schema.sql`) and add `nodes.snapshots_shared`, `sandboxes.expires_at`, `sandboxes.preview_auth`, HA coordination, tokens, policies, secrets, `state_reason`, and `agent_auth`.
 
-SQLite runs with WAL, `busy_timeout`, foreign keys on, and a single connection for everything that writes (`SetMaxOpenConns(1)`). Reads outside a transaction have four connections of their own, so an API key lookup does not wait for the flush of somebody else's write, nor for a long list. They see every write that returned before them, so a revoked key stops working at once, and they refuse to write (`query_only`). A check that decides about a write runs in the transaction of that write. Without WAL (`:memory:`, or a file system that cannot share memory between connections) one connection does everything.
+SQLite runs with WAL, `busy_timeout`, foreign keys on, and a single connection for everything that writes (`SetMaxOpenConns(1)`). Reads outside a transaction have four connections of their own, so an API key lookup does not wait for the flush of somebody else's write, nor for a long list. They see every write that returned before them, so a revoked key stops working at once, and they refuse to write (`query_only`). The two that every request makes, the API key and the sandbox, are prepared once for each of these connections (`internal/store/prepared.go`); only the statement is kept, never an answer. On Postgres the driver prepares statements by itself, unless the DSN says otherwise for a pooler. A check that decides about a write runs in the transaction of that write. Without WAL (`:memory:`, or a file system that cannot share memory between connections) one connection does everything.
 
 The WAL starts again from its beginning only when nobody reads from it. Every 1000 writes the store looks at its size, and past 64 MiB it waits for the running reads and empties it. That holds writes back for up to 100 ms per 64 MiB in the WAL, and never longer than `busy_timeout` (5 s); a longer read puts it off to the next look. Startup tightens permissions on the database and its `-wal`/`-shm` files to mode `0600`.
 

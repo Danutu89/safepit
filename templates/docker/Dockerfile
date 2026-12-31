@@ -2,7 +2,8 @@
 # Build context is the repository root; scripts/build-rootfs.sh runs:
 #   docker build --platform linux/$ARCH --build-arg GUEST_ARCH=$ARCH \
 #     -f templates/docker/Dockerfile -t safepit-docker:$ARCH .
-# bin/guest-agent-linux-$ARCH is produced first by `make build-guest ARCH=$ARCH`.
+# `make build-guest ARCH=$ARCH` first makes bin/guest-agent-linux-$ARCH, and
+# bin/safepit-init-linux-$ARCH, which is PID 1 on Firecracker.
 FROM debian:bookworm-slim
 
 ARG GUEST_ARCH=amd64
@@ -42,7 +43,8 @@ COPY --chmod=go+rX,go-w templates/docker/rootfs/ /
 COPY --chmod=go+rX,go-w templates/docker/config.json /root/.docker/config.json
 
 COPY bin/guest-agent-linux-${GUEST_ARCH} /sbin/guest-agent
-RUN chmod 0755 /sbin/guest-agent
+COPY bin/safepit-init-linux-${GUEST_ARCH} /sbin/safepit-init
+RUN chmod 0755 /sbin/guest-agent /sbin/safepit-init
 
 WORKDIR /workspace
 USER root

@@ -44,7 +44,7 @@ make rootfs ARCH=amd64 TEMPLATE=github-runner             # 8G sparse; Firecrack
 make rootfs ARCH=amd64 TEMPLATE=navi                      # 16G sparse (override with ROOTFS_SIZE)
 ```
 
-`scripts/build-rootfs.sh` compiles the static `/sbin/guest-agent`, builds `templates/<name>/Dockerfile`, and exports the filesystem. It also writes `/etc/hosts`, `/etc/hostname`, and an empty `/etc/resolv.conf`, then packs a `.tar` archive or ext4 image (`mkfs.ext4 -d`).
+`scripts/build-rootfs.sh` compiles the static `/sbin/guest-agent` and `/sbin/safepit-init`, builds `templates/<name>/Dockerfile`, and exports the filesystem. It also writes `/etc/hosts`, `/etc/hostname`, and an empty `/etc/resolv.conf`, then packs a `.tar` archive or ext4 image (`mkfs.ext4 -d`).
 
 Install the built image on each node as root. `sp template pull` takes a `.tar` for both runtimes, and replaces a template while the server runs:
 
@@ -74,7 +74,7 @@ Each node reads template files from `--data-dir`:
 
 Every template must satisfy three rules:
 
-1. Include a static `/sbin/guest-agent` built with `make build-guest ARCH=amd64|arm64`. Firecracker boots `init=/sbin/guest-agent`, and gVisor runs it as its entrypoint.
+1. Include a static `/sbin/guest-agent` built with `make build-guest ARCH=amd64|arm64`. gVisor runs it as its entrypoint. Add `/sbin/safepit-init` from the same command: Firecracker boots it as PID 1. Without it the agent is PID 1 too, which works and takes a little more memory.
 2. Keep loopback entries in `/etc/hosts` and leave `/etc/resolv.conf` without a `nameserver`. Sandboxes have no network interface, so external hostnames resolve on the host egress proxy (`CONNECT` by hostname) through `127.0.0.1:3128` → `vsock:10001` or `egress.sock`. On Firecracker the guest-agent adds its own `nameserver` at boot.
 3. Register the template in the gateway `templates` table. At startup, the gateway seeds `base`, `coding-agent`, `docker`, `desktop`, `github-runner`, `navi`, and `t3os` and rejects unknown names. For custom templates (`playwright`, `android-apksim`, or your own), insert a row in `templates` and copy the rootfs to every node.
 

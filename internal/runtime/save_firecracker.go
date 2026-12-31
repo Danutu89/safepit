@@ -158,7 +158,7 @@ func (f *Firecracker) SaveTree(ctx context.Context, dir string, spec Spec, store
 	if err != nil {
 		return nil, ErrNoMkfs
 	}
-	if err := f.withAgent(spec, func(agent io.Reader) error { return completeSystem(dir, agent) }); err != nil {
+	if err := f.withAgent(spec, func(agent, init io.Reader) error { return completeSystem(dir, agent, init) }); err != nil {
 		return nil, err
 	}
 	used, files, err := treeSize(dir)
@@ -186,7 +186,8 @@ func (f *Firecracker) SaveTree(ctx context.Context, dir string, spec Spec, store
 	}
 	// An inode for every 16 KiB is the default, too few for many small files.
 	inodes := max(int64(files)*5/4+1024, size>>14)
-	cmd := exec.CommandContext(ctx, mkfs, "-q", "-F", "-L", "safepit", "-b", "4096", "-N", fmt.Sprint(inodes), "-d", dir, img.Name())
+	cmd := exec.CommandContext(ctx, mkfs, "-q", "-F", "-L", "safepit", "-b", "4096", "-N", fmt.Sprint(inodes),
+		"-E", "lazy_itable_init=0,lazy_journal_init=0", "-d", dir, img.Name())
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Run(); err != nil {
@@ -204,8 +205,9 @@ func (f *Firecracker) SaveTree(ctx context.Context, dir string, spec Spec, store
 	return m, snapshot.PutManifest(ctx, store, prefix, m)
 }
 
-// withAgent reads the guest-agent in the image of the template.
-func (f *Firecracker) withAgent(spec Spec, use func(io.Reader) error) error {
+// withAgent reads the guest-agent in the image of the template, and its init, which
+// is nil in one made before there was any.
+func (f *Firecracker) withAgent(spec Spec, use func(agent, init io.Reader) error) error {
 	fh, err := os.Open(f.templateRootfs(spec))
 	if errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("runtime/firecracker: %w: %w", &NoTemplateError{templateName(spec)}, err)
@@ -226,7 +228,14 @@ func (f *Firecracker) withAgent(spec Spec, use func(io.Reader) error) error {
 	if err != nil {
 		return fmt.Errorf("runtime/firecracker: the guest-agent of the template: %w", err)
 	}
-	return use(agent)
+	init, err := img.Open(guestInitPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return use(agent, nil)
+	}
+	if err != nil {
+		return fmt.Errorf("runtime/firecracker: the init of the template: %w", err)
+	}
+	return use(agent, init)
 }
 
 // ErrNoMkfs is a node that can't make the disk of an image.

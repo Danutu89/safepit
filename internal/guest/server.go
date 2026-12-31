@@ -255,6 +255,7 @@ func (s *Server) PreviewHandler() http.Handler {
 				pr.Out.Header.Del(proto.HeaderPreviewPort)
 			},
 			FlushInterval:  -1,
+			BufferPool:     &transport.Buffers,
 			ModifyResponse: transport.CheckStatus,
 			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 				if errors.Is(err, syscall.ECONNREFUSED) {

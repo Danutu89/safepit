@@ -20,7 +20,7 @@ Pair it with `--preset coding` (`registry.npmjs.org`, `pypi.org`, `files.pythonh
 | --- | --- |
 | Base image | `debian:bookworm-slim` ([`Dockerfile`](./Dockerfile)) |
 | Packages | `ca-certificates`, `bash`, `coreutils`, `curl`, `git`, `procps`, `iproute2` |
-| Guest agent | Static `/sbin/guest-agent` |
+| Guest agent | Static `/sbin/guest-agent`, and `/sbin/safepit-init`, PID 1 on Firecracker |
 | Kernel fragment | [`kernel.config`](./kernel.config) for NIC-less Firecracker microVMs |
 | Default size | 1 vCPU, 512 MiB RAM, 4 GiB disk quota (2G ext4 build image) |
 

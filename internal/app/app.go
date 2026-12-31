@@ -144,6 +144,8 @@ type Config struct {
 	// NoFreePageReporting keeps the memory that a guest frees with its microVM
 	// instead of giving it back to the machine.
 	NoFreePageReporting bool
+	// PortableCPU has microVMs see the features that several CPU models have.
+	PortableCPU bool
 	// OneCPUPerVM keeps each microVM on one CPU, whatever its size.
 	OneCPUPerVM bool
 	// ReadyVMs is how many microVMs a node keeps restored ahead of time, for the
@@ -986,7 +988,7 @@ func (a *App) startNode(ctx context.Context, cfg *Config) error {
 	}
 	rt, err := open(cfg.Runtime, cfg.DataDir, runtime.Options{NoJailer: cfg.NoJailer, BootTimeout: cfg.BootTimeout,
 		NoTemplateSnapshots: cfg.NoTemplateSnapshots, NoFreePageReporting: cfg.NoFreePageReporting,
-		OneCPUPerVM: cfg.OneCPUPerVM, Restores: cfg.RestoreConcurrency, KeepRunning: a.tmp == "",
+		PortableCPU: cfg.PortableCPU, OneCPUPerVM: cfg.OneCPUPerVM, Restores: cfg.RestoreConcurrency, KeepRunning: a.tmp == "",
 		ReadyVMs: cfg.ReadyVMs, ReadyMemoryMiB: cfg.ReadyVMsMemory, Share: cfg.templateShare, Lock: lock})
 	if err != nil {
 		return err

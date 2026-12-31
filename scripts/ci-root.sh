@@ -48,7 +48,7 @@ for p in guest x11 e2e runtime node app; do
       failed="$failed $p"; }
   echo "$(grep -c '^--- PASS' "$WORK/$p.log" || true) tests passed"
   # Skipped tests would look like passed ones.
-  must='RealGVisor|Transparent|Pager|LoadMemory|Desktop'
+  must='RealGVisor|Transparent|Pager|LoadMemory|Desktop|PID1'
   [ "$p" != x11 ] || must=Test
   if grep -E -- "^ *--- SKIP: [^ ]*($must)" "$WORK/$p.log"; then
     failed="$failed $p(skipped)"
