@@ -43,6 +43,8 @@ type Config struct {
 	AdminListen string
 	// LoginURL is where people log in to get an API key (gateway.Config).
 	LoginURL string
+	// Region is the region of this installation ("" = none): gateway.Config.
+	Region string
 	// PublicURL is how clients reach the gateway; defaults to the listen address.
 	PublicURL string
 	// DataDir holds state.json, snapshots and sandboxes. "" = temp, nothing kept.
@@ -281,6 +283,12 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 	}
 	if cfg.HandedOverFor < 0 {
 		return nil, fmt.Errorf("--handover-timeout %v: must not be negative", cfg.HandedOverFor)
+	}
+	if cfg.Region != "" && cfg.Role == "node" {
+		return nil, errors.New("--region applies to the gateway role (gateway or all), not node")
+	}
+	if err := gateway.CheckRegion(cfg.Region); err != nil {
+		return nil, err
 	}
 	if err := gateway.CheckLoginURL(cfg.LoginURL); err != nil {
 		return nil, err
@@ -710,6 +718,11 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 		st.Close()
 		return err
 	}
+	if err := claimRegion(ctx, st, cfg.Region); err != nil {
+		closeLn()
+		st.Close()
+		return err
+	}
 	gcfg := gateway.Config{
 		Store:                st,
 		Domain:               cfg.Domain,
@@ -721,6 +734,7 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 		HistoryRetention:     cfg.HistoryRetention,
 		EventRetention:       cfg.EventRetention,
 		LoginURL:             cfg.LoginURL,
+		Region:               cfg.Region,
 		TunnelKeyCheck:       cfg.TunnelKeyCheck,
 		RateLimit:            cfg.RateLimit,
 		RateBurst:            cfg.RateBurst,
@@ -768,7 +782,7 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 				return err
 			}
 		}
-		jt, err := resolveHAJoinToken(ctx, st, settings, csec, cfg.JoinToken, cfg.JoinTokenTTL)
+		jt, err := resolveHAJoinToken(ctx, st, settings, csec, cfg.JoinToken, cfg.Region, cfg.JoinTokenTTL)
 		if err != nil {
 			closeLn()
 			st.Close()

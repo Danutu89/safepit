@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"text/tabwriter"
 
 	"github.com/Danutu89/safepit/internal/proto"
@@ -58,14 +59,18 @@ func cmdWhoami(args []string) error {
 		limits = policyText(me.Limits)
 	}
 	tw := tabwriter.NewWriter(cliOut, 0, 0, 2, ' ', 0)
-	for _, r := range [][2]string{
+	rows := [][2]string{
 		{"server", server},
 		{"version", me.Version},
 		{"owner", me.OwnerID},
 		{"key", cmp.Or(me.KeyName, "(no name)") + " (" + me.KeyID + ")"},
 		{"limits", limits},
 		{"sandboxes", fmt.Sprint(me.Sandboxes)},
-	} {
+	}
+	if me.Region != "" {
+		rows = slices.Insert(rows, 1, [2]string{"region", me.Region})
+	}
+	for _, r := range rows {
 		fmt.Fprintf(tw, "%s\t%s\n", r[0], sanitizeCell(r[1]))
 	}
 	return tw.Flush()

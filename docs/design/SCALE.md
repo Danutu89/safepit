@@ -58,6 +58,10 @@ Today the snapshot is in the bucket, and the record that it wakes with is only o
 
 - `--region eu` makes keys `sp_eu_…`. Without it they stay as they are.
 - Keys from before go on working.
+- The database keeps the region, and a gateway of another one doesn't start on it.
+- A key of another region gets `401 wrong_region`, which names it. Later the request is sent there.
+
+How it works: [CONFIGURATION.md](../CONFIGURATION.md#regions).
 
 ## Who changes what
 

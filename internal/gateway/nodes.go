@@ -612,7 +612,8 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	var grant *joinGrant
 	if !nodeTokenOK {
 		if grant, err = s.joinGrantOf(r); err == nil && grant == nil {
-			err = errJoinToken
+			tok, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			err = s.notHere(tok, "join token", errJoinToken)
 		}
 		if err != nil {
 			s.writeErr(w, r, err)

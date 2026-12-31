@@ -435,7 +435,7 @@ func TestJoinTokenStoreErrors(t *testing.T) {
 	broken := errors.New("the store is broken")
 	const key = "cluster-secret-test"
 	resolve := func(t *testing.T, b *brokenStore, explicit string) (joinTokenResolution, error) {
-		return resolveHAJoinToken(t.Context(), b, b, key, explicit, time.Hour)
+		return resolveHAJoinToken(t.Context(), b, b, key, explicit, "", time.Hour)
 	}
 	for name, c := range map[string]struct {
 		b        *brokenStore
@@ -513,12 +513,12 @@ func TestJoinTokenStoreErrors(t *testing.T) {
 	})
 	t.Run("without ha", func(t *testing.T) {
 		b := &brokenStore{Memory: store.NewMemory(), create: broken}
-		if _, err := resolveNonHAJoinToken(t.Context(), b, "", 0); !errors.Is(err, broken) {
+		if _, err := resolveNonHAJoinToken(t.Context(), b, "", "", 0); !errors.Is(err, broken) {
 			t.Errorf("err = %v", err)
 		}
 		// The old tokens can't be listed: they end at their expiry, the start goes on.
 		b.create, b.list = nil, broken
-		got, err := resolveNonHAJoinToken(t.Context(), b, "", 0)
+		got, err := resolveNonHAJoinToken(t.Context(), b, "", "", 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -530,10 +530,10 @@ func TestJoinTokenStoreErrors(t *testing.T) {
 	t.Run("a store without join tokens", func(t *testing.T) {
 		m := store.NewMemory()
 		plain := struct{ store.Store }{m}
-		if _, err := resolveNonHAJoinToken(t.Context(), plain, "", 0); err == nil {
+		if _, err := resolveNonHAJoinToken(t.Context(), plain, "", "", 0); err == nil {
 			t.Error("without ha: made a token nobody can check")
 		}
-		if _, err := resolveHAJoinToken(t.Context(), plain, m, key, "", 0); err == nil {
+		if _, err := resolveHAJoinToken(t.Context(), plain, m, key, "", "", 0); err == nil {
 			t.Error("with ha: made a token nobody can check")
 		}
 	})

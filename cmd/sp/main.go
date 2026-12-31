@@ -294,6 +294,8 @@ func cmdServer(args []string) error {
 	c.listen = fs.String("listen", ":8080", "listen address (gateway; node in direct mode)")
 	adminListen := fs.String("admin-listen", "", "address for the admin API, with the TLS of the gateway; keep it private, e.g. 127.0.0.1:8081 (default: no admin API)")
 	loginURL := fs.String("login-url", "", "`URL` of a service where people log in to get an API key with sp login (default: none, sp login asks for a key)")
+	region := fs.String("region", os.Getenv("SAFEPIT_REGION"), "`name` of the region that this installation is, such as eu, for the API keys and join tokens it makes; the same on every gateway of a database, which keeps it (default: none)")
+	hideEnv(fs, "region", "SAFEPIT_REGION")
 	c.publicURL = fs.String("public-url", "", "public URL of the gateway (default http://localhost:<port>, or the --listen address if localhost does not reach it)")
 	c.domain = fs.String("domain", "localhost", "preview domain: <port>-<id>.safepit.<domain>")
 	previewDNS := fs.String("preview-dns", "", "private IP:port on which to answer DNS queries for the preview hosts with that IP, for split DNS in a VPN (UDP; needs --domain; default off)")
@@ -384,6 +386,7 @@ func cmdServer(args []string) error {
 		Listen:               *c.listen,
 		AdminListen:          *adminListen,
 		LoginURL:             *loginURL,
+		Region:               *region,
 		PublicURL:            public,
 		DataDir:              *c.dataDir,
 		Store:                *c.storeKind,

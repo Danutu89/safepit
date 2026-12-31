@@ -210,7 +210,7 @@ for c in ${CASES:-user pty jobs oom setup history lease policy secret lost rebui
   fork | snapshot) # n1 gets full, and the copies go to n2
     if [ -z "${n2:-}" ]; then
       while [ "$(sp ls -q | wc -l)" -lt 3 ]; do create > /dev/null || break; done
-      SAFEPIT_JOIN_TOKEN="$(sp token create --data-dir=$D1 | grep -o 'spj_[A-Za-z0-9]*')" \
+      SAFEPIT_JOIN_TOKEN="$(sp token create --data-dir=$D1 | grep -o 'spj_[A-Za-z0-9_]*')" \
         sp join "${common[@]}" --id=n2 --data-dir=$D2 "$SAFEPIT_URL" > /tmp/n2.log 2>&1 &
       n2=$!
       sleep 5

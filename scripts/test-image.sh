@@ -15,7 +15,7 @@ NAME="sp-f4d-image-$$"
 
 fail() {
   echo "test-image: $*" >&2
-  docker logs "$NAME" 2>&1 | sed 's/sp_[A-Za-z0-9]*/sp_…/g' | tail -n 20 >&2 || true
+  docker logs "$NAME" 2>&1 | sed 's/sp_[A-Za-z0-9_]*/sp_…/g' | tail -n 20 >&2 || true
   exit 1
 }
 trap 'docker rm -f "$NAME" >/dev/null 2>&1 || true' EXIT

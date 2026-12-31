@@ -19,6 +19,7 @@ const (
 // AdminInfo answers GET /admin/v1.
 type AdminInfo struct {
 	Version           string   `json:"version"`
+	Region            string   `json:"region,omitempty" doc:"The region of the server, when it has one"`
 	Features          []string `json:"features" doc:"What this server implements, by the names in docs/ADMIN-API.md"`
 	EventRetentionSec int      `json:"event_retention_sec" doc:"How long events are kept"`
 	UsageGraceSec     int      `json:"usage_grace_sec" doc:"How long after its end an hour of usage still changes"`
@@ -29,7 +30,7 @@ type AdminKey struct {
 	ID         string     `json:"id"`
 	OwnerID    string     `json:"owner_id"`
 	Name       string     `json:"name"`
-	Prefix     string     `json:"prefix" doc:"The first 12 characters of the key"`
+	Prefix     string     `json:"prefix" doc:"The beginning of the key, with its region and 9 characters after it"`
 	Policy     *KeyPolicy `json:"policy,omitempty" doc:"Not there: the key may do all that its owner may, unless it is unreadable"`
 	Unreadable bool       `json:"unreadable,omitempty" doc:"A newer version stored the policy: the key opens nothing until it gets another"`
 	SandboxID  string     `json:"sandbox_id,omitempty" doc:"The only sandbox that a token made with POST /v1/sandboxes/{id}/mcp-token opens"`

@@ -94,7 +94,7 @@ func errorBody(r *http.Request, d proto.ErrorDetail) any {
 			Error proto.ErrorDetail `json:"error"`
 		}{d}
 	}
-	return apiErrorBody{d.Message, d.Code, d.Retryable, d.RetryAfterSec, d.Limit, d.URL}
+	return apiErrorBody{d.Message, d.Code, d.Retryable, d.RetryAfterSec, d.Limit, d.URL, d.Region}
 }
 
 // apiErrorBody is an error as clients get it that don't ask for another form.
@@ -105,6 +105,7 @@ type apiErrorBody struct {
 	RetryAfterSec int               `json:"retry_after_sec,omitempty"`
 	Limit         *proto.ErrorLimit `json:"limit,omitempty"`
 	URL           string            `json:"url,omitempty"`
+	Region        string            `json:"region,omitempty"`
 }
 
 // maxProxiedError bounds the error of a node or a guest that is rewritten. A

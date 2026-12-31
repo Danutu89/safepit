@@ -24,6 +24,7 @@ Run `sp server -h` or `sp join -h` to print the current flags for your binary.
 | `--listen` | `:8080` (`:7070` on `sp join`) | Address to listen on for the gateway, or for a direct-mode node |
 | `--admin-listen` | off | Address for the [admin API](ADMIN-API.md), with the TLS of the gateway. Whoever has an admin token can do everything there: keep it on loopback or a private network |
 | `--login-url` | off | `https://` address of a service where people log in, for `sp login`. The service makes the API key; [what it has to do](ADMIN-API.md#login-with-a-browser) |
+| `--region` | `$SAFEPIT_REGION`, else none | Name of the [region](#regions) that this installation is, such as `eu`. It is in the API keys and join tokens made here |
 | `--public-url` | `http://localhost:<port>` | Public URL of the gateway, used for startup messages and preview links |
 | `--domain` | `localhost` | Base domain for preview links (`<port>-<id>.safepit.<domain>`) |
 | `--preview-dns` | off | Private `IP:port` (UDP) answering DNS queries for preview hosts |
@@ -327,6 +328,29 @@ Give `sp migrate` a direct connection to Postgres, not one through a pooler in t
 How it works: [ARCHITECTURE.md](ARCHITECTURE.md#relay-between-hosts).
 
 🟡 Two replicas with their own data directories, a tunnel node, and Postgres 17 were tested in containers on one machine, not on separate machines.
+
+## Regions
+
+A region is an installation of its own: gateways, a database, a bucket for snapshots, and nodes. Regions share nothing. `--region` only gives an installation its name, so that a key says where it belongs. Leave it out if you have one installation: nothing changes then.
+
+```bash
+sp server --region=eu …     # or SAFEPIT_REGION=eu
+```
+
+| | Without `--region` | With `--region=eu` |
+| --- | --- | --- |
+| API keys, also those for one sandbox | `sp_` and 48 hex digits | `sp_eu_` and 48 hex digits |
+| Join tokens | `spj_` and 48 hex digits | `spj_eu_` and 48 hex digits |
+| Join tokens for [nodes of an owner](ADMIN-API.md#nodes-of-an-owner) | `spjo_` and 48 hex digits | `spjo_eu_` and 48 hex digits |
+
+- **The name** has 2 to 12 lowercase letters and digits and begins with a letter.
+- **Reading it from a key:** `^sp_([a-z][a-z0-9]{1,11})_[0-9a-f]{48}$`. A key that doesn't match has no region. The secret has no `_`, so the two forms can't be confused. In Go, `gateway.RegionOf` does it.
+- **Keys from before** go on working, and so do join tokens. Only new ones have the region.
+- **A key of another region** gets `401` with the code `wrong_region`, and `region` names its region. The server doesn't pass the request on. A server without a region answers `invalid API key`, as before.
+- **The database keeps the name**, for `sp key create` and `sp token create` too. A gateway with another region, or with none, doesn't start on it. It needs SQLite or Postgres.
+- **Turning it on:** first upgrade every gateway, then restart them one at a time with the flag. Those that don't have it yet still make keys without a region, which work.
+- **A wrong name:** stop every gateway, run `DELETE FROM settings WHERE key = 'region'` on the database, and start them with the right one. Keys that have the wrong name still work here.
+- `GET /v1/me`, `sp whoami` and `GET /admin/v1` show the region.
 
 ## Details of gateway HA
 

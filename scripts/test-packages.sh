@@ -36,7 +36,7 @@ while [ -z "$SAFEPIT_API_KEY" ]; do
   [ "$tries" -le 300 ] || fail "the server printed no key"
   kill -0 "$SERVER" 2>/dev/null || fail "the server stopped"
   sleep 0.1
-  SAFEPIT_API_KEY=$(sed -n 's/.*API key:[[:space:]]*\(sp_[A-Za-z0-9]*\).*/\1/p' "$TMP/log" | head -n 1)
+  SAFEPIT_API_KEY=$(sed -n 's/.*API key:[[:space:]]*\(sp_[A-Za-z0-9_]*\).*/\1/p' "$TMP/log" | head -n 1)
 done
 export SAFEPIT_URL SAFEPIT_API_KEY
 until curl -fsS --noproxy '*' -o /dev/null "$SAFEPIT_URL/healthz" 2>/dev/null; do
