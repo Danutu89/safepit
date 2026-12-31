@@ -181,3 +181,31 @@ func TestReapIdleWithoutTheNode(t *testing.T) {
 		t.Fatalf("record after the node came back: %v", err)
 	}
 }
+
+// The states in which the reaper deletes idle sandboxes are named: one of a
+// newer version is left alone, whatever its node says.
+func TestIdleReaperKnowsItsStates(t *testing.T) {
+	for state, goes := range map[string]bool{
+		proto.StateRunning: true, proto.StatePaused: true, proto.StateHibernated: true, proto.StateError: true,
+		proto.StateCreating: false, proto.StateLost: false, "migrating": false,
+	} {
+		st := store.NewMemory()
+		s, node := policyServer(t, st, func(c *Config) { c.ReaperInterval = -1 })
+		s.addKey("k", &proto.KeyPolicy{IdleDeleteSec: 60}, "")
+		id := s.make("k", `{}`)
+		sb, err := st.GetSandbox(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sb.State = state
+		if err := st.UpdateSandbox(t.Context(), sb); err != nil {
+			t.Fatal(err)
+		}
+		node.held = []proto.NodeSandbox{{ID: id, State: proto.StatePaused, LastActive: time.Now().Add(-time.Hour)}}
+		s.reapExpired(time.Now())
+		_, err = st.GetSandbox(t.Context(), id)
+		if gone := errors.Is(err, store.ErrNotFound); gone != goes || len(node.expired) > 0 != goes {
+			t.Errorf("%s: gone %v, node asked %q; want %v", state, gone, node.expired, goes)
+		}
+	}
+}

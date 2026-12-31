@@ -18,6 +18,9 @@ import (
 func withNode(c caller, sb store.Sandbox, ns proto.NodeSandbox) proto.Sandbox {
 	out := c.show(sb)
 	out.Rebuild, out.NextSize, out.PauseReason = ns.Rebuild, ns.NextSize, ns.PauseReason
+	if ns.StateReason != "" {
+		out.StateReason = cleanReason(ns.StateReason)
+	}
 	if ns.Size != nil {
 		out.Size = ns.Size
 	}

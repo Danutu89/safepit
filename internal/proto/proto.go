@@ -141,7 +141,7 @@ type Sandbox struct {
 	NodeID      string `json:"node_id"`
 	Runtime     string `json:"runtime"`
 	State       string `json:"state"`
-	StateReason string `json:"state_reason,omitempty"` // why it is lost, when its node knows
+	StateReason string `json:"state_reason,omitempty"` // why it is lost or can't be used, when its node knows
 	// PauseReason is one of PausedBy*, for a paused or hibernated sandbox. Only
 	// GET /v1/sandboxes/{id}, pause and resume tell it.
 	PauseReason string            `json:"pause_reason,omitempty"`
@@ -711,6 +711,11 @@ type NodeSandbox struct {
 	Size      *Size       `json:"size,omitempty"`
 	NextSize  *Size       `json:"next_size,omitempty"`
 	Run       *SandboxRun `json:"run,omitempty"`
+	// StateReason, with StateError, is why nobody can use the sandbox although
+	// its VM runs: the node can't use its record. The state on the gateway's
+	// record stays the one from before: another version of the node may take the
+	// sandbox back.
+	StateReason string `json:"state_reason,omitempty"`
 }
 
 // RegisterNodeRequest is sent by `sp join` (outbound) to the gateway.

@@ -202,6 +202,21 @@ Re-running with different flags does not overwrite existing config; the script p
 
 Back up `/var/lib/safepit` and `/etc/safepit`. On a [data volume](#data-volume), back up the files in the mounted directory rather than the image, which holds free space too. Treat the backup as a secret, because it holds your API keys, encrypted credentials, and `<data-dir>/hibernate-key` (which encrypts `<data-dir>/hibernated/` and `<data-dir>/history/`).
 
+#### Going back to the version before
+
+A version that needs a newer database changes it at its first start. It only adds, so the version before still works with it: install that one, and there is nothing to restore.
+
+Before the change, the server copies the database to `/var/lib/safepit/safepit.db.schema-<version>.<time>.bak`, and keeps the last two of these. If something is wrong with the database itself, stop the server and put the copy back. What happened after it is lost, and sandboxes made since are unknown to the server:
+
+```bash
+sudo systemctl stop safepit-server
+cd /var/lib/safepit   # as root
+rm -f safepit.db-wal safepit.db-shm
+cp -p safepit.db.schema-33.20261231T120000Z.bak safepit.db
+```
+
+If the disk has no room for the copy, the server doesn't start and says so. Free some, or run `sp migrate --no-backup`.
+
 **Remove:**
 
 ```bash

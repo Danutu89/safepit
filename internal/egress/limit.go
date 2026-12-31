@@ -3,23 +3,30 @@ package egress
 import (
 	"net"
 	"sync"
+	"sync/atomic"
 )
 
 // LimitListener returns ln with at most n accepted connections open at a
 // time; the next ones wait to be accepted. Every connection of a sandbox
 // costs the node two descriptors and memory shared with the other sandboxes.
-func LimitListener(ln net.Listener, n int) net.Listener {
-	return &limitListener{Listener: ln, slots: make(chan struct{}, n), done: make(chan struct{})}
+func LimitListener(ln net.Listener, n int) *Limited {
+	return &Limited{Listener: ln, slots: make(chan struct{}, n), done: make(chan struct{})}
 }
 
-type limitListener struct {
+// Limited is a listener with a limit.
+type Limited struct {
 	net.Listener
 	slots chan struct{}
 	done  chan struct{}
 	once  sync.Once
+	open  atomic.Int64
 }
 
-func (l *limitListener) Accept() (net.Conn, error) {
+// Open is how many of the accepted connections are open.
+func (l *Limited) Open() int { return int(l.open.Load()) }
+
+// Accept implements net.Listener.
+func (l *Limited) Accept() (net.Conn, error) {
 	select {
 	case l.slots <- struct{}{}:
 	case <-l.done:
@@ -30,10 +37,12 @@ func (l *limitListener) Accept() (net.Conn, error) {
 		<-l.slots
 		return nil, err
 	}
-	return &limitConn{Conn: c, release: sync.OnceFunc(func() { <-l.slots })}, nil
+	l.open.Add(1)
+	return &limitConn{Conn: c, release: sync.OnceFunc(func() { l.open.Add(-1); <-l.slots })}, nil
 }
 
-func (l *limitListener) Close() error {
+// Close implements net.Listener.
+func (l *Limited) Close() error {
 	l.once.Do(func() { close(l.done) })
 	return l.Listener.Close()
 }

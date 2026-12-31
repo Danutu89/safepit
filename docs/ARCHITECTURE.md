@@ -100,6 +100,8 @@ All traffic between host and sandbox crosses `virtio-vsock` on three fixed ports
 | `10001` | guest → host | Outbound traffic to the host egress proxy |
 | `10002` | host → guest | Preview HTTP and WebSockets forwarded to `127.0.0.1:<X-Safepit-Port>` |
 
+The node takes every `X-Safepit-*` header out of what it forwards to ports 10000 and 10002, except those that the guest-agent reads. So a header that only a newer gateway knows doesn't reach a program in the sandbox either.
+
 Inside a VM, the guest-agent listens on `127.0.0.1:3128` and sets `HTTP_PROXY` and `HTTPS_PROXY` to that address. It relays every outbound connection to host CID 2 on vsock port `10001`. On the `local` runtime, `HTTP_PROXY` points straight to the host proxy instead.
 
 On Firecracker, programs that ignore those variables, or lost them (`sudo`, `su -`, Node's `fetch`, `git` over SSH), take the same way out (`internal/guest/transparent.go`):
@@ -460,7 +462,7 @@ Each lifecycle transition writes state in crash-safe order:
 - **Destroy:** invalidate the record first, then delete the snapshot. Half-failed destroys, creates, forks, or restores enter state `error` (unusable, ID reserved, capacity held) and are retried by the reaper. Updating egress while hibernated rewrites the record.
 - **Startup:** read hibernation records before registering or listening, delete stale snapshots, and remove orphan snapshots from the private default store (`<data-dir>/snapshots`). The node looks for up to 64 snapshots at a time, for 10 s at most, and keeps a sandbox when the store gave no answer about it. The deletes in a bucket then have 10 s of their own; what is not deleted by then keeps its mark for the next start. Shared `--snapshots` stores remove only marked stale blobs. Runtime crash sweeps touch `vms/` and `containers/`, never snapshots or records.
 
-A single corrupt record or mismatched key costs only that sandbox (logged and left on disk). A missing or corrupt key file disables hibernation until fixed, and a corrupt key is never overwritten. If the hibernation directory itself cannot be read, the node tells the gateway it cannot list sandboxes so nothing is marked `lost`.
+A single corrupt record or mismatched key costs only that sandbox (logged and left on disk). So does a record that [requires a field this version doesn't know](#records-and-versions). A missing or corrupt key file disables hibernation until fixed, and a corrupt key is never overwritten. If the hibernation directory itself cannot be read, the node tells the gateway it cannot list sandboxes so nothing is marked `lost`.
 
 If a node restarts with a different runtime, `cpu_template`, or incompatible Firecracker version, hibernated sandboxes remain hibernated and return the mismatch reason until the old configuration returns.
 
@@ -479,9 +481,25 @@ Startup order:
 1. The runtime opens and holds the jails of the current Firecracker binary, with their slots reserved. Everything else in `vms/` is removed as before.
 2. Hibernation records load. A hibernation record wins over a running record for the same sandbox: its VM had only its destroy left.
 3. Running records are adopted, up to 64 at a time. Each VMM has 10 s of its own to answer, so one that hangs costs only its own sandbox.
-4. Everything not adopted is removed (`SweepLeftovers`): template-snapshot VMs, VMs of a create, fork, or rebuild that a crash cut short, and VMs whose records are missing, unreadable, or do not match.
+4. Everything not adopted is removed (`SweepLeftovers`): template-snapshot VMs, VMs of a create, fork, or rebuild that a crash cut short, VMs without a record, and those that are not the VM of their record. A VM [whose record can't be used](#records-and-versions) stays. If the directory of the records can't be read, nothing is removed, and the node tells the gateway that it can't list its sandboxes.
 
-Each refused record costs only its sandbox and is logged with its reason (`sandbox lost: …`). The node refuses records written by a newer Safepit with fields it does not know (one could narrow the policy), records of a VM of another Firecracker binary name, and any record when it runs without the jailer or with another runtime. An adopted VMM keeps running its own Firecracker version, and snapshots it takes carry that version. The guest-agent inside stays the one it started with, as for a hibernated sandbox woken after an upgrade.
+Each refused VM costs only its sandbox and is logged with its reason (`sandbox lost: …`). The node refuses VMs of another Firecracker binary name, and any when it runs without the jailer or with another runtime. An adopted VMM keeps running its own Firecracker version, and snapshots it takes carry that version. The guest-agent inside stays the one it started with, as for a hibernated sandbox woken after an upgrade.
+
+#### Records and versions
+
+A record may be read by another version of Safepit than the one that wrote it, an older one too, after an upgrade that was taken back (`internal/node/requires.go`). Fields that the reader doesn't know are ignored, unless the record names them in `requires`: those limit what the sandbox may do, and without them it could do more. A record that needs nothing new has no `requires`, so `v0.1.0-rc11` and older, which refuse a running record with any field they don't know, can still read it. Whoever adds a field to a record decides which kind it is: `TestRecordFields` fails until it is in one of the two lists. `requiredFields` is the only place in the code for those that are required.
+
+A running VM whose record can't be used is not destroyed (`internal/node/unusable.go`). That is so when the record requires an unknown field, makes no sense to this version, is damaged, or can't be decrypted because the key is missing:
+
+- The sandbox is in the state `error`, with the reason in `state_reason`. Every call to it is refused with that reason, but for a delete. The node sends a `sandbox.error` event each time it starts and still can't use the record.
+- No egress proxy listens for it, so it has no network. Its programs go on.
+- It keeps its place in the capacity of the node, its name, slot, user and cgroup. The reaper of the node doesn't touch it, nor does the gateway's for being idle. The gateway doesn't mark it `lost`. A sandbox with an `expires_at` still goes when that has passed.
+- The node changes neither the VM nor the record. The next node process that can read the record adopts the sandbox. The gateway keeps the state from before on its own record, and `GET /v1/sandboxes/{id}` asks the node.
+- A delete ends the VM and removes the record.
+
+A record that can't be read doesn't say which VM is its own. The node then looks for one named `<id>` or `<id>-b`, or for a [ready VM](#ready-vms) with the sandbox's id in the file `sandbox` beside its jail, which the VMM can't see. If none of them has a process, the VM is gone and the sandbox is lost.
+
+#### After the restart
 
 The gateway needs no change: adopted sandboxes are in the node's first register, so none is marked `lost`. While the node is away, calls to it fail with `503` and change nothing. In CI (`scripts/test-server-restart.sh`), a sandbox answers again within a few seconds of `systemctl restart` or `kill -9`, with its processes, files, egress, and policy.
 
@@ -682,7 +700,7 @@ Run workers as separate `--role=node` or `sp join` processes in HA, because `--r
 
 ### k3s
 
-`deploy/k3s/gateway.yaml` defines a gateway Deployment (`--role=gateway`) backed by Postgres from a Secret, with Traefik Ingress for `api.<domain>` and `*.safepit.<domain>`. Passing `--listen` and `--public-url` leaves `--tls=auto` off behind Traefik. The first start on an empty database prints an API key once in pod logs; create more with `kubectl exec … -- sp key create --store=postgres`.
+`deploy/k3s/gateway.yaml` defines a gateway Deployment (`--role=gateway`) backed by Postgres from a Secret, with Traefik Ingress for `api.<domain>` and `*.safepit.<domain>`. An init container runs `sp migrate --store=postgres`, so the first new pod of a rollout brings the database up to date while the old ones serve. Passing `--listen` and `--public-url` leaves `--tls=auto` off behind Traefik. The first start on an empty database prints an API key once in pod logs; create more with `kubectl exec … -- sp key create --store=postgres`.
 
 `deploy/k3s/node.yaml` defines a node DaemonSet (`--role=node --runtime=firecracker`) placed on nodes labeled `safepit=true` and tainted `safepit=true:NoSchedule`. It mounts `/dev/kvm` and `/var/lib/safepit`. Only nodes talk to S3 (`--snapshots=s3://…`); gateways never access S3.
 
@@ -759,13 +777,28 @@ type SnapshotStore interface {
 
 ### SQL store (SQLite and Postgres)
 
-`internal/store/sql.go` shares one `database/sql` layer across two drivers: `modernc.org/sqlite` (pure Go, keeps `CGO_ENABLED=0`) and `github.com/jackc/pgx/v5/stdlib`. Fourteen embedded migrations tracked in `schema_migrations` run in a transaction on open. They start from `store.PostgresSchema` (`schema.sql`) and add `nodes.snapshots_shared`, `sandboxes.expires_at`, `sandboxes.preview_auth`, HA coordination, tokens, policies, secrets, `state_reason`, and `agent_auth`.
+`internal/store/sql.go` shares one `database/sql` layer across two drivers: `modernc.org/sqlite` (pure Go, keeps `CGO_ENABLED=0`) and `github.com/jackc/pgx/v5/stdlib`. Embedded migrations, tracked in `schema_migrations`, [bring the schema up to date](#migrations). They start from `store.PostgresSchema` (`schema.sql`) and add `nodes.snapshots_shared`, `sandboxes.expires_at`, `sandboxes.preview_auth`, HA coordination, tokens, policies, secrets, `state_reason`, and `agent_auth`.
 
 SQLite runs with WAL, `busy_timeout`, foreign keys on, and a single connection for everything that writes (`SetMaxOpenConns(1)`). Reads outside a transaction have four connections of their own, so an API key lookup does not wait for the flush of somebody else's write, nor for a long list. They see every write that returned before them, so a revoked key stops working at once, and they refuse to write (`query_only`). A check that decides about a write runs in the transaction of that write. Without WAL (`:memory:`, or a file system that cannot share memory between connections) one connection does everything.
 
 The WAL starts again from its beginning only when nobody reads from it. Every 1000 writes the store looks at its size, and past 64 MiB it waits for the running reads and empties it. That holds writes back for up to 100 ms per 64 MiB in the WAL, and never longer than `busy_timeout` (5 s); a longer read puts it off to the next look. Startup tightens permissions on the database and its `-wal`/`-shm` files to mode `0600`.
 
 `store.Open(dsn)` accepts `memory`, `file:<path>`, `sqlite:<path>`, and `postgres://…` or `postgresql://…`. `sp server --store` defaults to `sqlite:<data-dir>/safepit.db`. If that database is empty and `<data-dir>/state.json` exists, Safepit imports the legacy JSON state in one transaction and renames it to `state.json.imported`. A failed import aborts startup so the next start retries cleanly. Memory and file stores remain for tests and `sp run`.
+
+#### Migrations
+
+Opening a database whose schema is up to date only reads (`internal/store/migrate.go`). One that is behind is migrated by whoever opens it: a server, `sp migrate`, and on SQLite any `sp` command that opens the store. On Postgres, a server with `--ha` and the other commands refuse it instead and name `sp migrate`. An empty database gets its schema from the first who opens it, in one transaction.
+
+**SQLite.** Everything that is missing runs in one transaction. It holds the write lock, and before its first change it copies the database with `VACUUM INTO` to `safepit.db.schema-<version>.<time>.bak` beside it (`0600`). So the copy is of exactly the state before, and only one process makes it, but the writes of another process on the same file wait that long. The last two copies stay. If the disk is too full or the copy fails, nothing is migrated.
+
+**Postgres.** Replicas go on serving meanwhile, so each migration has a transaction of its own:
+
+- It waits for its locks 2 s at most (`--lock-timeout`), for all its statements together. An `ALTER TABLE` that waits behind a long read holds up every query after it. So it gives up, lets the others through for as long, and tries again, up to 60 times.
+- Migrations that only make or drop indexes (15, 16, 33) run without a transaction, with `CONCURRENTLY`, and stop neither reads nor writes. They wait for the transactions that run, up to 150 times the lock timeout. One that was interrupted leaves an index that is not valid; the next run drops it and makes it again.
+- Older migrations that add columns and an index together (9, 10, 23, 28) stay in one transaction, which holds up that table for as long as it takes to read it once.
+- One process at a time migrates. It holds an advisory lock on its connection, and the others look again every 100 ms, for up to 10 minutes. They don't wait inside the database: an index that is made `CONCURRENTLY` would wait for them in turn. For this the connection must not go through a pooler in transaction mode.
+
+**Versions.** Migrations only add, so an older version can work with a newer database. For the day when one doesn't, the setting `min_schema` names the migration that a program has to know at least, and an older one refuses to start. Nothing sets it yet, and versions from before this check don't look at it.
 
 ## Security notes
 

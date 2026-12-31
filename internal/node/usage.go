@@ -156,7 +156,7 @@ func (m *meter) count(e *entry, now time.Time) {
 		size = s.now
 	}
 	k := usageKey{sandbox: e.id, hour: now.Unix() / 3600, vcpus: size.VCPUs, memoryMiB: size.MemoryMiB}
-	if in, out := e.proxy.Bytes(); in != e.metered.in || out != e.metered.out {
+	if in, out := e.bytes(); in != e.metered.in || out != e.metered.out {
 		r := m.row(k)
 		r.In += in - e.metered.in
 		r.Out += out - e.metered.out
@@ -282,6 +282,15 @@ func (m *meter) save() {
 		}
 	}
 	m.failed = err != nil
+}
+
+// retire has it count and save nothing more: another process does.
+func (m *meter) retire() {
+	m.saving.Lock()
+	defer m.saving.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.path = ""
 }
 
 func (m *meter) saveDue() bool {

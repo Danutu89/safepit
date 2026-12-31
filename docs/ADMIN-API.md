@@ -640,7 +640,7 @@ What the service must do:
 
 ## Upgrades and old versions
 
-**Database.** Migrations only add tables and columns, on SQLite and Postgres. A database that has been used by this version can still be opened by the one before, which knows nothing of what follows.
+**Database.** Migrations only add tables and columns, on SQLite and Postgres. A database that has been used by this version can still be opened by the one before, which knows nothing of what follows. [How they run](ARCHITECTURE.md#migrations) beside replicas that serve.
 
 **Gateways.** Replicas of different versions can run together during an upgrade, but the old ones apply neither limits nor suspensions. Upgrade all of them before you set the first. A key whose policy has `agent_accounts` is refused by an old gateway, and an old one deletes a sandbox whose command has ended with the reason `timeout`.
 

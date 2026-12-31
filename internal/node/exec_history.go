@@ -55,6 +55,10 @@ type execHistory struct {
 	runs []*execRun // the oldest first
 	// saved: they are only in the file.
 	saved bool
+	// elsewhere are the commands that go on in the process that handed over, and
+	// ended is told of each that ends, once this one has (handover.go).
+	elsewhere []string
+	ended     func(proto.ExecOutput)
 }
 
 // execRun is one command. Guarded by the lock of its history.
@@ -320,6 +324,9 @@ func (r *recorder) finish() {
 	}
 	r.run.stdout.pack()
 	r.run.stderr.pack()
+	if r.h.ended != nil {
+		r.h.ended(r.run.output())
+	}
 	r.h.trim()
 }
 
@@ -726,12 +733,16 @@ func (n *Node) readHistory(id string) ([]*execRun, error) {
 	}
 	runs := make([]*execRun, 0, len(outs))
 	for _, o := range outs {
-		r := &execRun{rec: o.ExecRecord, stdout: tail{max: maxExecOutput}, stderr: tail{max: maxExecOutput}}
-		r.stdout.Write([]byte(o.Stdout))
-		r.stderr.Write([]byte(o.Stderr))
-		runs = append(runs, r)
+		runs = append(runs, newRun(o))
 	}
 	return runs, nil
+}
+
+func newRun(o proto.ExecOutput) *execRun {
+	r := &execRun{rec: o.ExecRecord, stdout: tail{max: maxExecOutput}, stderr: tail{max: maxExecOutput}}
+	r.stdout.Write([]byte(o.Stdout))
+	r.stderr.Write([]byte(o.Stderr))
+	return r
 }
 
 // saveHistory moves the history of a sandbox that sleeps, or whose node stops,
@@ -775,7 +786,7 @@ func (n *Node) saveHistory(e *entry) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			return err
 		}
-		return writeDurable(path, b, os.Rename)
+		return n.records.write(path, b)
 	}()
 	if err != nil {
 		n.log.Warn("the exec history of a sandbox can't be saved", "sandbox", e.id, "err", err)
@@ -820,7 +831,7 @@ func (n *Node) findHistories() {
 		id, ok := strings.CutSuffix(f.Name(), recordSuffix)
 		if ok {
 			if e, here := n.get(id); here {
-				e.history.saved = true
+				e.history.saved = e.history.runs == nil // else it was read already, see takeRunning
 				continue
 			}
 			if _, err := os.Stat(n.records.path(id, recordSuffix)); err == nil {
@@ -829,8 +840,10 @@ func (n *Node) findHistories() {
 		} else if !strings.HasPrefix(f.Name(), recordTmp) {
 			continue
 		}
-		if err := os.Remove(filepath.Join(dir, f.Name())); err != nil {
-			n.log.Warn("could not remove the exec history of a lost sandbox", "file", f.Name(), "err", err)
-		}
+		n.ownLater(func() {
+			if err := os.Remove(filepath.Join(dir, f.Name())); err != nil {
+				n.log.Warn("could not remove the exec history of a lost sandbox", "file", f.Name(), "err", err)
+			}
+		})
 	}
 }

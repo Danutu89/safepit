@@ -4,7 +4,7 @@
 #
 # Status: ran on a real k3s with one node, in an emulated arm64 machine
 # (scripts/k3s-probe), not yet on physical servers. The image comes with a release on GitHub (docs/INSTALL.md); set
-# its version below. There is no release yet: until then, and for your own
+# its version below, in both places. There is no release yet: until then, and for your own
 # build, `make image` and push it to a registry of yours. While the image is
 # private, the pods also need an imagePullSecrets for ghcr.io.
 #
@@ -57,6 +57,25 @@ spec:
         runAsGroup: 65532
         fsGroup: 65532
         seccompProfile: { type: RuntimeDefault }
+      # Brings the database up to date before the first gateway of a new version
+      # starts; those of the old one go on serving. It says nothing to do for the
+      # pods after it. If it fails, the rollout stops there: kubectl -n safepit
+      # logs <pod> -c migrate. A gateway doesn't migrate by itself with --ha.
+      # It needs a session of its own: not a pooler in transaction mode.
+      initContainers:
+        - name: migrate
+          image: ghcr.io/danutu89/safepit:0.1.0
+          args: [migrate, --store=postgres] # DSN from SAFEPIT_DATABASE_URL
+          env:
+            - name: SAFEPIT_DATABASE_URL
+              valueFrom: { secretKeyRef: { name: safepit, key: database-url } }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 100m, memory: 64Mi }
+            limits: { memory: 256Mi }
       containers:
         - name: gateway
           image: ghcr.io/danutu89/safepit:0.1.0

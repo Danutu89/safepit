@@ -61,6 +61,7 @@ func openWarm(t *testing.T, f *Firecracker) {
 	if err := f.openWarm(); err != nil {
 		t.Fatal(err)
 	}
+	f.startWarm()
 	t.Cleanup(f.closeWarm)
 }
 
