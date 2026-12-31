@@ -374,6 +374,11 @@ func (s *Server) resolveNode(ctx context.Context, nodeID string) (*nodeConn, err
 		if hasLocal {
 			return local, nil // tunnel pool temporarily empty: wait for a replacement
 		}
+		// A replica that drains gives a node up once another one has it, which may
+		// be this one since the first look.
+		if nc, ok := s.nodes.get(nodeID); ok {
+			return nc, nil
+		}
 		return nil, &apiError{code: http.StatusServiceUnavailable, msg: "node " + nodeID + " is not connected"}
 	}
 	if hasLocal {

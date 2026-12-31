@@ -814,7 +814,7 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 	if gcfg.Standby {
 		a.release(cfg, gw.Start)
 	}
-	api := a.door("public", gw.Handler())
+	api := gw.NoTunnels(a.door(gateway.PublicDoor, gw.Handler()))
 	a.door(gateway.NodesDoor, gw.NodesHandler())
 	for _, l := range []net.Listener{ln, ln80, lnAdmin} {
 		if l != nil {

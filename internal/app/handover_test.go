@@ -3,7 +3,9 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -188,52 +190,56 @@ func (s *server) call(ctx context.Context, hc *http.Client, url, method string, 
 	return nil
 }
 
-func (s *server) create(a *App) string {
+func (s *server) create(url string) string {
 	s.t.Helper()
 	var sb proto.Sandbox
-	hc := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
-	if err := s.call(s.t.Context(), hc, a.URL+"/v1/sandboxes", "POST", map[string]any{}, &sb); err != nil {
+	hc := &http.Client{Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+	if err := s.call(s.t.Context(), hc, url+"/v1/sandboxes", "POST", map[string]any{}, &sb); err != nil {
 		s.t.Fatal(err)
 	}
 	return sb.ID
 }
 
-func (s *server) guest(a *App, id string, hc *http.Client) *guest.Client {
-	return &guest.Client{Base: a.URL + "/v1/sandboxes/" + id, Public: true, HTTP: hc, Header: http.Header{"Authorization": {"Bearer " + s.key}}}
+func (s *server) guest(url, id string, hc *http.Client) *guest.Client {
+	return &guest.Client{Base: url + "/v1/sandboxes/" + id, Public: true, HTTP: hc, Header: http.Header{"Authorization": {"Bearer " + s.key}}}
 }
 
-// Clients of a server that is replaced notice nothing: not those that call it,
-// create sandboxes or change them, nor one whose command runs meanwhile.
-func TestServerIsReplacedWhileItWorks(t *testing.T) {
-	s, old := newServer(t, nil)
-	id := s.create(old)
+// load is clients that call a server all the time. Each error fails the test.
+type load struct {
+	t     *testing.T
+	calls atomic.Int64
+	stop  func()
+}
 
-	ctx, stop := context.WithCancel(t.Context())
-	defer stop()
-	var calls atomic.Int64
+func (s *server) load(url, id string) *load {
+	l := &load{t: s.t}
+	ctx, cancel := context.WithCancel(s.t.Context())
 	var wg sync.WaitGroup
+	l.stop = func() { cancel(); wg.Wait() }
+	s.t.Cleanup(l.stop)
 	clients := func(name string, do func(hc *http.Client) error) {
 		for range 3 {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				tr := &http.Transport{}
+				tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
 				defer tr.CloseIdleConnections()
 				for ctx.Err() == nil {
 					if err := do(&http.Client{Transport: tr, Timeout: 20 * time.Second}); err != nil {
-						t.Errorf("%s: %v", name, err)
+						s.t.Errorf("%s: %v", name, err)
 						return
 					}
-					calls.Add(1)
+					l.calls.Add(1)
 				}
 			}()
 		}
 	}
+	all := context.WithoutCancel(ctx)
 	clients("list", func(hc *http.Client) error {
-		return s.call(t.Context(), hc, old.URL+"/v1/sandboxes", "GET", nil, nil)
+		return s.call(all, hc, url+"/v1/sandboxes", "GET", nil, nil)
 	})
 	clients("exec", func(hc *http.Client) error {
-		r, err := s.guest(old, id, hc).Exec(t.Context(), proto.ExecRequest{Cmd: []string{"echo", "hi"}})
+		r, err := s.guest(url, id, hc).Exec(all, proto.ExecRequest{Cmd: []string{"echo", "hi"}})
 		if err == nil && r.Stdout != "hi\n" {
 			err = fmt.Errorf("answered %+v", r)
 		}
@@ -241,11 +247,27 @@ func TestServerIsReplacedWhileItWorks(t *testing.T) {
 	})
 	clients("create", func(hc *http.Client) error {
 		var sb proto.Sandbox
-		if err := s.call(t.Context(), hc, old.URL+"/v1/sandboxes", "POST", map[string]any{}, &sb); err != nil {
+		if err := s.call(all, hc, url+"/v1/sandboxes", "POST", map[string]any{}, &sb); err != nil {
 			return err
 		}
-		return s.call(t.Context(), hc, old.URL+"/v1/sandboxes/"+sb.ID, "DELETE", nil, nil)
+		return s.call(all, hc, url+"/v1/sandboxes/"+sb.ID, "DELETE", nil, nil)
 	})
+	return l
+}
+
+func (l *load) goesOn() {
+	l.t.Helper()
+	before := l.calls.Load()
+	waitUntil(l.t, "clients go on", func() bool { return l.calls.Load() > before+50 || l.t.Failed() })
+}
+
+// Clients of a server that is replaced notice nothing: not those that call it,
+// create sandboxes or change them, nor one whose command runs meanwhile.
+func TestServerIsReplacedWhileItWorks(t *testing.T) {
+	s, old := newServer(t, nil)
+	id := s.create(old.URL)
+
+	l := s.load(old.URL, id)
 
 	type ended struct {
 		out string
@@ -256,7 +278,7 @@ func TestServerIsReplacedWhileItWorks(t *testing.T) {
 		go func() {
 			tr := &http.Transport{}
 			defer tr.CloseIdleConnections()
-			r, err := s.guest(old, id, &http.Client{Transport: tr}).Exec(t.Context(),
+			r, err := s.guest(old.URL, id, &http.Client{Transport: tr}).Exec(t.Context(),
 				proto.ExecRequest{Cmd: []string{"sh", "-c", "echo start; while [ ! -e " + gate + " ]; do sleep 0.02; done; echo end"}})
 			if err != nil {
 				done <- ended{err: err}
@@ -303,8 +325,7 @@ func TestServerIsReplacedWhileItWorks(t *testing.T) {
 		}
 		go last.Retire(context.WithoutCancel(t.Context()))
 		servers = append(servers, a)
-		before := calls.Load()
-		waitUntil(t, "clients go on", func() bool { return calls.Load() > before+50 || t.Failed() })
+		l.goesOn()
 	}
 	for i := range 3 {
 		if err := os.WriteFile(filepath.Join(dir, fmt.Sprint(i)), nil, 0o600); err != nil {
@@ -317,11 +338,7 @@ func TestServerIsReplacedWhileItWorks(t *testing.T) {
 		}
 	}
 	waitUntil(t, "the old processes end", func() bool { return len(servers[3].olders()) == 0 })
-	stop()
-	wg.Wait()
-	if n := calls.Load(); n < 100 {
-		t.Errorf("only %d calls", n)
-	}
+	l.stop()
 	nodes, err := servers[3].Store.ListNodes(t.Context())
 	if err != nil || len(nodes) != 1 {
 		t.Errorf("nodes: %v, %v", nodes, err)
@@ -334,5 +351,131 @@ func waitUntil(t *testing.T, what string, ok func() bool) {
 		if time.Now().After(end) {
 			t.Fatalf("not so after 20 s: %s", what)
 		}
+	}
+}
+
+// replace is next for a server that has to go well.
+func (s *server) replace(old *App) *App {
+	s.t.Helper()
+	a, err := s.next(TakeOptions{})
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	select {
+	case <-old.HandedOver():
+	case <-time.After(5 * time.Second):
+		s.t.Fatal("the old process doesn't know that it handed over")
+	}
+	go old.Retire(context.WithoutCancel(s.t.Context()))
+	return a
+}
+
+// A gateway and the node of another machine are replaced one by one.
+func TestGatewayAndNodeAreReplaced(t *testing.T) {
+	for name, change := range map[string]func(gw, node *Config){
+		"tunnel": func(*Config, *Config) {},
+		"direct": func(_, node *Config) {
+			node.Listen = freePort(t)
+			node.AdvertiseURL = "http://" + node.Listen
+		},
+		"ha":                 func(gw, _ *Config) { gw.HA = true },
+		"tokens that change": func(gw, _ *Config) { gw.NodeTokenTTL, gw.HeartbeatInterval = time.Millisecond, 50*time.Millisecond },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var nodeCfg Config
+			gw, g := newServer(t, func(c *Config) {
+				c.Role, c.openRuntime = "gateway", nil
+				change(c, &nodeCfg)
+			})
+			n, m := newServer(t, func(c *Config) {
+				c.Role, c.Listen, c.AdvertiseURL, c.Store = "node", nodeCfg.Listen, nodeCfg.AdvertiseURL, ""
+				c.GatewayURL, c.JoinToken = g.URL, g.JoinToken
+			})
+			id := gw.create(g.URL)
+			l := gw.load(g.URL, id)
+			l.goesOn()
+			m = n.replace(m)
+			l.goesOn()
+			g = gw.replace(g)
+			l.goesOn()
+			m = n.replace(m)
+			l.goesOn()
+			gw.replace(g)
+			l.goesOn()
+			l.stop()
+			if st := m.Status(); st.Sandboxes[proto.StateRunning] != 1 {
+				t.Errorf("the node has %v", st.Sandboxes)
+			}
+		})
+	}
+}
+
+// Over TLS too.
+func TestTLSServerIsReplaced(t *testing.T) {
+	s, a := newServer(t, func(c *Config) {
+		c.TLS = TLSModeFiles
+		c.TLSCert, c.TLSKey, _ = selfSignedCert(t, c.DataDir, "cert", 1, "127.0.0.1")
+	})
+	id := s.create(a.URL)
+	h2 := &http.Client{Transport: &http.Transport{ForceAttemptHTTP2: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+	defer h2.CloseIdleConnections()
+	hello := func() {
+		t.Helper()
+		req, _ := http.NewRequest("GET", a.URL+"/v1/sandboxes/"+id, nil)
+		req.Header.Set("Authorization", "Bearer "+s.key)
+		resp, err := h2.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if _, err := io.Copy(io.Discard, resp.Body); err != nil || resp.StatusCode != 200 {
+			t.Fatalf("%s over %s: %v", resp.Status, resp.Proto, err)
+		}
+	}
+	hello()
+	l := s.load(a.URL, id)
+	for range 2 {
+		l.goesOn()
+		a = s.replace(a)
+		hello()
+	}
+	l.goesOn()
+	l.stop()
+}
+
+// What goes wrong in the new process leaves the server as it was.
+func TestServerGoesOnWhenItsSuccessorFails(t *testing.T) {
+	s, a := newServer(t, nil)
+	id := s.create(a.URL)
+	l := s.load(a.URL, id)
+	good := s.cfg
+	for name, change := range map[string]func(*Config){
+		"no runtime": func(c *Config) {
+			c.openRuntime = func(string, string, runtime.Options) (runtime.Runtime, error) {
+				return nil, errors.New("no runtime here")
+			}
+		},
+		"no sandboxes":   func(c *Config) { c.openRuntime = newBox(t).open }, // another machine
+		"no snapshots":   func(c *Config) { c.Snapshots = "nonsense:" },
+		"another node":   func(c *Config) { c.NodeID = "other" },
+		"another role":   func(c *Config) { c.Role, c.Instance = "gateway", "all" },
+		"no certificate": func(c *Config) { c.TLS, c.TLSCert, c.TLSKey = TLSModeFiles, "/nowhere", "/nowhere" },
+	} {
+		s.cfg = good
+		change(&s.cfg)
+		if _, err := s.next(TakeOptions{SettleTimeout: 5 * time.Second}); err == nil {
+			t.Fatalf("%s: taken over", name)
+		} else {
+			t.Logf("%s: %v", name, err)
+		}
+		l.goesOn()
+	}
+	s.cfg = good
+	b := s.replace(a)
+	l.goesOn()
+	l.stop()
+	if st := b.Status(); st.Sandboxes[proto.StateRunning] != 1 {
+		t.Errorf("sandboxes: %v", st.Sandboxes)
 	}
 }

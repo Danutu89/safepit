@@ -191,9 +191,12 @@ type Server struct {
 	underWay      underWay                         // stopping.go
 	open          openset.Set                      // open.go
 	moved         atomic.Pointer[takeover.Forward] // handover.go
-	movedOn       chan struct{}                    // closed once moved is set
-	handover      handover                         // draining.go
-	keepCtx       context.Context                  // of replicaKeeper, which LeaveCluster ends
+	nodeCalls     sync.RWMutex                     // held for writing between GiveNodes and Moved
+	nodesGiven    bool
+	replaced      atomic.Bool     // Moved was called
+	movedOn       chan struct{}   // closed once moved is set
+	handover      handover        // draining.go
+	keepCtx       context.Context // of replicaKeeper, which LeaveCluster ends
 	keepCancel    context.CancelFunc
 	keeperGone    chan struct{} // closed once it has ended
 	leaseGone     chan struct{} // closed once the lease is given up and nothing reaps
@@ -506,6 +509,7 @@ var keepAliveHeader = fmt.Sprintf("timeout=%d", int(KeepAlive.Seconds()))
 
 // Handler is the gateway's HTTP handler: preview hosts first, then the API.
 func (s *Server) Handler() http.Handler {
+	api := s.nodeCall(s.mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		port, id, preview := s.parsePreviewHost(r.Host)
 		done, ok := s.admit(w, r, preview)
@@ -538,7 +542,7 @@ func (s *Server) Handler() http.Handler {
 			s.writeErr(w, r, &apiError{code: http.StatusMisdirectedRequest, msg: "this HTTP/2 connection is only for previews; use another one, with HTTP/1.1"})
 			return
 		}
-		s.mux.ServeHTTP(w, r)
+		api.ServeHTTP(w, r)
 	})
 }
 

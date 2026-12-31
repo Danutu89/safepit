@@ -1,9 +1,12 @@
 package gateway
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	takeover "github.com/Danutu89/safepit/internal/handover"
 	"github.com/Danutu89/safepit/internal/proto"
@@ -23,11 +26,20 @@ type NodeLink struct {
 	Pending  string   `json:"pending,omitempty"` // the token that it gets next
 }
 
-// GiveNodes lists the nodes for the process that takes over.
-func (s *Server) GiveNodes() []NodeLink {
+// GiveNodes lists the nodes for the process that takes over. From then on what
+// the nodes ask for waits, for Moved or KeepNodes: it could change their tokens.
+func (s *Server) GiveNodes(ctx context.Context) ([]NodeLink, error) {
 	if s.ha {
-		return nil // the rows in the store have it all
+		return nil, nil // the rows in the store have it all
 	}
+	for !s.nodeCalls.TryLock() {
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("a node is still registering: %w", ctx.Err())
+		case <-time.After(time.Millisecond):
+		}
+	}
+	s.nodesGiven = true
 	var out []NodeLink
 	for _, nc := range s.nodes.all() {
 		if nc.isClosed() {
@@ -42,8 +54,56 @@ func (s *Server) GiveNodes() []NodeLink {
 		}
 		out = append(out, n)
 	}
-	return out
+	return out, nil
 }
+
+// KeepNodes takes GiveNodes back.
+func (s *Server) KeepNodes() {
+	if s.nodesGiven {
+		s.nodesGiven = false
+		s.nodeCalls.Unlock()
+	}
+}
+
+// nodeCall serves what a node asks for, here or, once this process is replaced,
+// in the next one.
+func (s *Server) nodeCall(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.ha || !strings.HasPrefix(r.URL.Path, "/internal/v1/nodes/") {
+			h.ServeHTTP(w, r)
+			return
+		}
+		s.nodeCalls.RLock()
+		if f := s.moved.Load(); f != nil {
+			s.nodeCalls.RUnlock()
+			if strings.HasSuffix(r.URL.Path, "/tunnel") {
+				s.writeErr(w, r, errStopping) // see NoTunnels
+				return
+			}
+			f.Door(PublicDoor).ServeHTTP(w, r)
+			return
+		}
+		defer s.nodeCalls.RUnlock()
+		h.ServeHTTP(w, r)
+	})
+}
+
+// NoTunnels refuses the tunnels of nodes once this process is replaced: they
+// would lead to the next one through this one for as long as the node lives. The
+// node dials again, and gets there by itself.
+func (s *Server) NoTunnels(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.replaced.Load() && strings.HasPrefix(r.URL.Path, "/internal/v1/nodes/") && strings.HasSuffix(r.URL.Path, "/tunnel") {
+			w.Header().Set("Connection", "close")
+			s.writeErr(w, r, errStopping)
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+// PublicDoor is the door to Handler.
+const PublicDoor = "public"
 
 func (s *Server) pendingPlainOf(id string) string {
 	s.pendingMu.Lock()
@@ -67,6 +127,7 @@ func (s *Server) TakeNodes(nodes []NodeLink) {
 // Moved says that another process has the place of this one, and how to reach
 // it. What is under way here goes on; what the gateway does by itself ends.
 func (s *Server) Moved(f *takeover.Forward) {
+	s.replaced.Store(true)
 	if s.ha {
 		return // see app.Retire
 	}
@@ -78,6 +139,7 @@ func (s *Server) Moved(f *takeover.Forward) {
 			nc.close() // the parked tunnels: the node opens others, to the new process
 		}
 	}
+	s.KeepNodes() // what waited goes on to that one
 }
 
 // NodesDoor is the door (package handover) through which the process before this

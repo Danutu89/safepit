@@ -601,6 +601,9 @@ func (a *App) handOver(l *handover.Link, pid int, h helloMsg) (err error) {
 				a.log.Error("the process that failed to take over is still there", "pid", pid, "err", kerr)
 			}
 		}
+		if a.Gateway != nil {
+			a.Gateway.KeepNodes()
+		}
 		if a.Node != nil {
 			a.Node.Unsettle()
 		}
@@ -704,7 +707,9 @@ func (a *App) handOver(l *handover.Link, pid int, h helloMsg) (err error) {
 		}
 	}
 	if a.Gateway != nil {
-		st.Nodes = a.Gateway.GiveNodes()
+		if st.Nodes, err = a.Gateway.GiveNodes(ctx); err != nil {
+			return err
+		}
 	}
 	_ = l.SetDeadline(time.Now().Add(left()))
 	err = l.Send(msgSwitch, st, files)
