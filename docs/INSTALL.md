@@ -38,7 +38,7 @@ sp code
 2. Installs missing system tools with `apt-get`, or prints which tools to install on other distributions.
 3. Downloads `sp`, systemd units, `install.sh`, and templates from [GitHub Releases](https://github.com/Danutu89/safepit/releases).
 4. Checks every downloaded file against `SHA256SUMS` before changing anything on your server.
-5. Installs a pinned version of Firecracker with its `jailer` if `/dev/kvm` works, or gVisor (`runsc`) if it does not. Every archive is checked against a checksum in the script, and it never falls back to an unisolated runtime.
+5. Installs a pinned version of Firecracker with its `jailer` if `/dev/kvm` works, or gVisor (`runsc`) if it does not. Every archive is checked against a checksum in the script, and it never falls back to an unisolated runtime. Each version gets a directory of its own, `/usr/local/lib/safepit/firecracker-v1.19.0/` or `/usr/local/lib/safepit/gvisor-20261221/`, and `/usr/local/bin` has links to the current one. A server that runs keeps using the files of its own version, and the one before stays. A runtime that an earlier run put in `/usr/local/bin` itself is moved there on the next run, without a restart.
 6. On a first install with Firecracker, if the disk under `/var/lib` cannot clone files (ext4, the Ubuntu default), puts `/var/lib/safepit` on an XFS [data volume](#data-volume) with reflink.
 7. Configures `safepit-server.service` to listen only on `127.0.0.1:8080` and starts it.
 8. Creates and runs a real sandbox to prove the server works.

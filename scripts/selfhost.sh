@@ -63,6 +63,9 @@ main() {
     *) ROOT="${ROOT%/}" ;;
   esac
   BINDIR="$ROOT/usr/local/bin"
+  # A directory for each version of a runtime, and links to the current one in
+  # $BINDIR: a server that runs keeps the files of its own version.
+  LIBDIR="$ROOT/usr/local/lib/safepit"
   UNITDIR="$ROOT/etc/systemd/system"
   ETCDIR="$ROOT/etc/safepit"
   ENVFILE="$ETCDIR/server.env"
@@ -754,7 +757,11 @@ or run this script again with --install-tailscale, which does the same"
     esac
     ours=""
     [ -z "$(stamp runtime-firecracker)" ] || ours="$ours $BINDIR/firecracker $BINDIR/jailer"
-    [ -z "$(stamp runtime-gvisor)" ] || ours="$ours $BINDIR/runsc $BINDIR/gvisor-bin"
+    [ -z "$(stamp runtime-gvisor)" ] || ours="$ours $BINDIR/runsc"
+    [ -z "$(stamp runtime-gvisor)" ] || [ ! -d "$BINDIR/gvisor-bin" ] || ours="$ours $BINDIR/gvisor-bin"
+    for d in "$LIBDIR"/firecracker-v* "$LIBDIR"/gvisor-*; do
+      [ ! -d "$d" ] || ours="$ours $d"
+    done
     [ -z "$ours" ] ||
       log "to remove the runtime this script installed, if nothing else uses it:
   rm -rf$ours"
@@ -949,13 +956,38 @@ Nothing becomes public, and they still need the API key."; then
     check_tools "$RUNTIME"
   }
 
-  # plan_runtime sets NEW_RUNTIME=1 when the pinned version must be installed.
+  # runtime_complete: the directory of the pinned version has all its files.
+  runtime_complete() {
+    for f in $RUNTIME_FILES; do
+      [ -e "$RUNTIME_DIR/$f" ] || return 1
+    done
+  }
+
+  # runtime_linked: $BINDIR has links to the directory of the pinned version.
+  runtime_linked() {
+    for b in $RUNTIME_LINKS; do
+      [ -L "$BINDIR/$b" ] && [ "$(readlink "$BINDIR/$b")" = "$RUNTIME_DIR/$b" ] || return 1
+    done
+  }
+
+  # plan_runtime sets NEW_RUNTIME=1 when the pinned version must be downloaded,
+  # LINK_RUNTIME=1 when only the links in $BINDIR must point to it, and
+  # TAKE_OVER=1 when it is in $BINDIR itself, as an earlier version of this
+  # script put it there.
   plan_runtime() {
     NEW_RUNTIME=0
+    LINK_RUNTIME=0
+    TAKE_OVER=0
     if [ "$RUNTIME" = firecracker ]; then
       name=Firecracker want=$FC_VERSION main_bin=firecracker
+      RUNTIME_DIR="$LIBDIR/firecracker-$FC_VERSION"
+      RUNTIME_FILES="firecracker jailer"
+      RUNTIME_LINKS="firecracker jailer"
     else
       name=gVisor want=$GV_VERSION main_bin=runsc
+      RUNTIME_DIR="$LIBDIR/gvisor-$GV_VERSION"
+      RUNTIME_FILES="runsc gvisor-bin"
+      RUNTIME_LINKS="runsc"
     fi
     have=$(stamp "runtime-$RUNTIME")
     if path=$(find_bin "$main_bin"); then
@@ -966,13 +998,24 @@ Nothing becomes public, and they still need the API key."; then
         fi
         return 0
       fi
-      if [ "$have" = "$want" ] && { [ "$RUNTIME" = gvisor ] || find_bin jailer >/dev/null; } &&
-        { [ "$RUNTIME" = firecracker ] || [ -d "$BINDIR/gvisor-bin" ]; }; then
+      if runtime_complete && runtime_linked; then
+        [ "$have" = "$want" ] || LINK_RUNTIME=1
         return 0
       fi
+      if [ "$have" = "$want" ] && [ ! -L "$BINDIR/$main_bin" ] && ! runtime_complete; then
+        TAKE_OVER=1
+        for f in $RUNTIME_FILES; do
+          [ -e "$BINDIR/$f" ] || TAKE_OVER=0
+        done
+        [ "$TAKE_OVER" -eq 0 ] || return 0
+      fi
     fi
-    NEW_RUNTIME=1
-    add_change "$name $want in $BINDIR"
+    if runtime_complete; then
+      LINK_RUNTIME=1
+    else
+      NEW_RUNTIME=1
+    fi
+    add_change "$name $want in $RUNTIME_DIR"
   }
 
   plan_kernel() {
@@ -1326,16 +1369,45 @@ EOF
       [ -d "$STAGE/runtime/gvisor-bin" ] || die "the gVisor archive has no gvisor-bin directory"
       new="gvisor-bin runsc"
     fi
-    # Copied into $BINDIR now, renamed later: a rename within one disk cannot
-    # stop half way.
-    mkdir -p "$BINDIR"
+    # Copied beside its final place now, renamed later: a rename within one disk
+    # cannot stop half way.
+    staged="$LIBDIR/.${RUNTIME_DIR##*/}.selfhost"
+    rm -rf "$staged"
+    mkdir -p "$staged"
     for b in $new; do
-      rm -rf "$BINDIR/.$b.selfhost"
-      cp -R "$STAGE/runtime/$b" "$BINDIR/.$b.selfhost"
-      chmod -R u+rwX,go+rX,go-w "$BINDIR/.$b.selfhost"
-      [ "$(id -u)" -ne 0 ] || chown -R 0:0 "$BINDIR/.$b.selfhost"
+      cp -R "$STAGE/runtime/$b" "$staged/$b"
     done
+    chmod -R u+rwX,go+rX,go-w "$staged"
+    [ "$(id -u)" -ne 0 ] || chown -R 0:0 "$staged"
     rm -rf "$STAGE/runtime" "$STAGE/runtime.tgz" "$STAGE/runtime.pack"
+  }
+
+  # link_runtime points the links in $BINDIR to $RUNTIME_DIR, each with a
+  # rename: there is no moment without the file.
+  link_runtime() {
+    mkdir -p "$BINDIR"
+    for b in $RUNTIME_LINKS; do
+      rm -f "$BINDIR/.$b.selfhost"
+      ln -s "$RUNTIME_DIR/$b" "$BINDIR/.$b.selfhost"
+      mv -f "$BINDIR/.$b.selfhost" "$BINDIR/$b"
+    done
+  }
+
+  # take_over_runtime copies the runtime that an earlier run put in $BINDIR to a
+  # directory of its version, and puts links in its place. A server that runs
+  # finds the same files under the same names, and its VMs stay adoptable: the
+  # VMM keeps the name firecracker.
+  take_over_runtime() {
+    [ "$TAKE_OVER" -eq 1 ] || return 0
+    staged="$LIBDIR/.${RUNTIME_DIR##*/}.selfhost"
+    rm -rf "$staged"
+    mkdir -p "$staged"
+    for f in $RUNTIME_FILES; do
+      cp -Rp "$BINDIR/$f" "$staged/$f"
+    done
+    mv "$staged" "$RUNTIME_DIR"
+    link_runtime
+    log "moved $name $want to $RUNTIME_DIR; $BINDIR has links to it"
   }
 
   prepare_kernel() {
@@ -1392,18 +1464,21 @@ EOF
 
   # --- apply -----------------------------------------------------------
 
+  # The directory of the version before stays: the server that runs may still
+  # start VMMs from it until it is replaced.
   apply_runtime() {
-    [ "$NEW_RUNTIME" -eq 1 ] || return 0
+    [ "$NEW_RUNTIME" -eq 1 ] || [ "$LINK_RUNTIME" -eq 1 ] || return 0
     # A run that stops here installs it again. Without any stamp the binary
     # would be taken for one that the user installed.
     set_stamp "runtime-$RUNTIME" partial
-    for b in $new; do
-      # A directory cannot be renamed over another.
-      [ ! -d "$BINDIR/$b" ] || rm -rf "${BINDIR:?}/$b"
-      mv -f "$BINDIR/.$b.selfhost" "$BINDIR/$b"
-    done
+    if [ "$NEW_RUNTIME" -eq 1 ]; then
+      # Incomplete: a directory cannot be renamed over another.
+      [ ! -d "$RUNTIME_DIR" ] || rm -rf "${RUNTIME_DIR:?}"
+      mv "$LIBDIR/.${RUNTIME_DIR##*/}.selfhost" "$RUNTIME_DIR"
+    fi
+    link_runtime
     set_stamp "runtime-$RUNTIME" "$want_runtime"
-    log "installed $RUNTIME $want_runtime"
+    log "installed $RUNTIME $want_runtime in $RUNTIME_DIR"
   }
 
   apply_assets() {
@@ -1766,7 +1841,7 @@ EOF
   STAGE="$STATE/staging"
   # What a run that was killed left behind.
   rm -rf "$STAGE" "$BINDIR/.firecracker.selfhost" "$BINDIR/.jailer.selfhost" \
-    "$BINDIR/.runsc.selfhost" "$BINDIR/.gvisor-bin.selfhost"
+    "$BINDIR/.runsc.selfhost" "$BINDIR/.gvisor-bin.selfhost" "$LIBDIR"/.*.selfhost
   mkdir -m 0700 "$STAGE"
 
   stage_bundle
@@ -1801,6 +1876,7 @@ EOF
     EXTRA=$WANT_DNS
   fi
 
+  take_over_runtime
   if [ -n "$CHANGES" ] || [ "$NEW_ENV" -eq 1 ] || ! is_active; then
     step "Preparing"
     for f in "safepit-linux-$ARCH" install.sh "$UNIT" 'safepit-gateway@.service'; do

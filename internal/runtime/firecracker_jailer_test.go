@@ -191,3 +191,82 @@ func TestFirecrackerDoesNotFollowLinksInTheJail(t *testing.T) {
 		t.Error("Snapshot uploaded a host file through a symlink")
 	}
 }
+
+// Each version of Firecracker is in a directory of its own, and /usr/local/bin
+// has links to the current one. A node takes the jailer beside the VMM it
+// resolved when it started: an upgrade that moves the links meanwhile must not
+// give it the jailer of another version.
+func TestFirecrackerTakesTheJailerOfItsVersion(t *testing.T) {
+	cg := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cg, "cgroup.controllers"), []byte("cpu memory\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mounts := "cgroup2 " + cg + " cgroup2 rw 0 0\n"
+	lib, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	for _, v := range []string{"v1", "v2"} {
+		for _, b := range []string{"firecracker", "jailer"} {
+			p := filepath.Join(lib, "firecracker-"+v, b)
+			os.MkdirAll(filepath.Dir(p), 0o755)
+			if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	link := func(v string) {
+		t.Helper()
+		for _, b := range []string{"firecracker", "jailer"} {
+			os.Remove(filepath.Join(bin, b))
+			if err := os.Symlink(filepath.Join(lib, "firecracker-"+v, b), filepath.Join(bin, b)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	link("v1")
+	t.Setenv("PATH", bin)
+	f, _ := fakeFirecracker(t)
+	f.Binary = filepath.Join(lib, "firecracker-v1", "firecracker")
+	link("v2")
+	if err := f.useJailer(0, mounts); err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(lib, "firecracker-v1", "jailer"); f.Jailer != want {
+		t.Errorf("jailer %s, want %s", f.Jailer, want)
+	}
+
+	// A VMM without a jailer beside it takes the one in PATH, by its real path.
+	f, _ = fakeFirecracker(t)
+	f.Binary = filepath.Join(t.TempDir(), "firecracker")
+	if err := f.useJailer(0, mounts); err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(lib, "firecracker-v2", "jailer"); f.Jailer != want {
+		t.Errorf("jailer %s, want %s", f.Jailer, want)
+	}
+}
+
+// runsc is taken by its real path too: its gvisor-bin directory is beside the
+// file, and an upgrade moves the link in PATH to another version.
+func TestRuntimeBinariesByTheirRealPath(t *testing.T) {
+	lib, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	real := filepath.Join(lib, "gvisor-20261221", "runsc")
+	os.MkdirAll(filepath.Dir(real), 0o755)
+	os.WriteFile(real, []byte("#!/bin/sh\n"), 0o755)
+	if err := os.Symlink(real, filepath.Join(bin, "runsc")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	if got, err := resolveBinary("runsc"); err != nil || got != real {
+		t.Errorf("runsc: %q, %v; want %s", got, err, real)
+	}
+	if _, err := resolveBinary("firecracker"); err == nil {
+		t.Error("a binary that is not in PATH was found")
+	}
+}
