@@ -81,8 +81,8 @@ func FreeDisk(bytes uint64) (undo func()) {
 func PlanOf(ctx context.Context, s *SQL, read string, page SandboxPage) (plan string, err error) {
 	q, args := s.pageQuery(page)
 	switch read {
-	case "count":
-		q, args = countByNodeQuery, nil
+	case "load":
+		q, args = loadByNodeQuery, nil
 	case "node":
 		q, args = nodeSandboxesQuery, []any{"n1"}
 	}

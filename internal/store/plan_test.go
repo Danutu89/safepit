@@ -25,8 +25,8 @@ func TestReadsOfManySandboxesUseAnIndex(t *testing.T) {
 		page store.SandboxPage
 		want string
 	}{
-		"the count of each node":  {"count", first, "USING COVERING INDEX sandboxes_node_state"},
-		"the sandboxes of a node": {"node", first, "USING INDEX sandboxes_node_state (node_id=?)"},
+		"what is on each node":    {"load", first, "USING COVERING INDEX sandboxes_node_load"},
+		"the sandboxes of a node": {"node", first, "USING INDEX sandboxes_node_load (node_id=?)"},
 		"the first page":          {"page", first, "USING INDEX sandboxes_owner_created (owner_id=?)"},
 		"the next page":           {"page", next, "USING INDEX sandboxes_owner_created (owner_id=? AND (created_at,id)>(?,?))"},
 	} {

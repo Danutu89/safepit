@@ -124,7 +124,13 @@ These flags apply to `sp server` (`--role=all` or `node`) and `sp join`:
 | `--idle-timeout` | `5m` | Auto-pause idle sandboxes after this duration (`0` = never) |
 | `--hibernate-after` | `30m` | Snapshot paused sandboxes to disk after this duration (`0` = never) |
 | `--shared-cpu` | see [below](#shared-cpus) | When sandboxes of owners with [`cpu: "shared"`](ADMIN-API.md#shared-cpus) get fewer vCPUs |
-| `--capacity` | `0` (unlimited) | Maximum sandboxes allowed on this node |
+| `--capacity` | `0` (unlimited) | Maximum sandboxes allowed on this node, in addition to [what its resources allow](#what-a-node-gives-out) |
+| `--keep-memory` | `0` (a sixteenth, from 256 to 4096) | MiB of memory that the node keeps for itself |
+| `--keep-cpus` | `0` | CPUs that the node keeps for itself |
+| `--keep-disk` | `0` (a twentieth, up to 20480) | With less than this many MiB of disk free, the node takes no new sandboxes |
+| `--memory-overcommit` | `1` | How many times the node gives out the rest of its memory (`0` = don't count it) |
+| `--cpu-overcommit` | `4` | How many times the node gives out the rest of its CPUs (`0` = don't count them) |
+| `--port-speed` | `0` (not known) | Speed of the machine's network port in Mbit/s |
 | `--id` | hostname | Node identifier |
 | `--gateway-url` | `$SAFEPIT_GATEWAY_URL` | `--role=node`: gateway URL to register with |
 | `--advertise-url` | `$SAFEPIT_ADVERTISE_URL` | Direct-mode node URL dialed by the gateway |
@@ -232,13 +238,31 @@ Use `0` explicitly to disable a timer or limit. Any negative value exits `1` (fo
 | `--shutdown-timeout` (also `sp join`) | Do not wait for in-flight requests |
 | `--drain-delay` | Close the port at once |
 | `--drain-timeout` | As long as `--shutdown-timeout` |
-| `--capacity` (also `sp join`) | Unlimited on this node |
+| `--capacity` (also `sp join`) | No limit to the number of sandboxes on this node |
+| `--keep-memory`, `--keep-disk` (also `sp join`) | A share of what the machine has |
+| `--memory-overcommit`, `--cpu-overcommit` (also `sp join`) | Not counted: no limit |
+| `--port-speed` (also `sp join`) | Not known |
 | `--idle-timeout` (also `sp join`) | Never auto-pause idle sandboxes (except keys with `--idle-pause`) |
 | `--hibernate-after` (also `sp join`) | Never hibernate paused sandboxes to disk |
 | `--boot-timeout` (also `sp join`) | Default (`1m0s`) |
 | `--restore-concurrency` (also `sp join`) | What is safe on this machine |
 | `--ready-vms` (also `sp join`) | No ready VMs |
 | `--ready-vms-memory` (also `sp join`) | Default (`2048`) |
+
+## What a node gives out
+
+A sandbox takes its memory and its vCPUs from its node while it runs, and while it is paused with its memory there. One that hibernates takes neither. A node takes a sandbox only if both fit:
+
+- **Memory:** what the machine has, less `--keep-memory`, times `--memory-overcommit`. A machine with 16 GiB gives out 15.
+- **CPUs:** what the machine has, less `--keep-cpus`, times `--cpu-overcommit`. One with 8 CPUs gives out 32 vCPUs.
+- **Disk:** at least `--keep-disk` has to be free for a new sandbox. The disk that a sandbox may fill isn't reserved for it, and one that is there already wakes also on a full disk, so that somebody can clean up in it.
+- **Network:** `--port-speed` refuses nothing. With it, sandboxes of owners with an [`egress_rate`](ADMIN-API.md#owners-and-limits) are spread over the nodes by what is left of each port.
+
+New sandboxes go to the node that has the largest share left of what it has least of ([ARCHITECTURE.md](ARCHITECTURE.md#choosing-a-node)). `sp node ls` shows what is free. A sandbox that has to wake where there is no room moves to another node, if both use the same S3 store; else its client gets a `503` with the code `node_full`, and may try again.
+
+This is for the runtimes `firecracker` and `gvisor`. `local` counts nothing.
+
+> **Upgrade:** a node of an older version counted only `--capacity`. One that has given out more memory than it has keeps what runs, but takes no new sandboxes and wakes none until enough of them stop or hibernate. To go on as before, start it with `--memory-overcommit=0 --cpu-overcommit=0`, or with a factor such as `--memory-overcommit=1.5` if its sandboxes use less than they ask for. Gateways and nodes can be upgraded in any order. While one of the nodes to choose from is of an older version, a sandbox goes to the node with the fewest, as before, among those with room.
 
 ## Gateway HA on one VPS (shared SQLite)
 

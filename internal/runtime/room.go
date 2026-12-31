@@ -3,6 +3,7 @@ package runtime
 import (
 	"fmt"
 	"os"
+	goruntime "runtime"
 	"strconv"
 	"strings"
 
@@ -18,6 +19,7 @@ type Room struct {
 
 	// What the machine has in all; 0 when not known.
 	TotalDisk, TotalMemory int64
+	CPUs                   int
 }
 
 // Roomer is implemented by runtimes whose sandboxes share the machine's disk
@@ -47,6 +49,7 @@ func roomIn(dir string) (Room, error) {
 	return Room{
 		DiskBytes: int64(st.Bavail) * int64(st.Bsize), MemoryBytes: availableMemory("/proc/meminfo"),
 		TotalDisk: int64(st.Blocks) * int64(st.Bsize), TotalMemory: max(meminfoBytes("/proc/meminfo", "MemTotal:"), 0),
+		CPUs: goruntime.NumCPU(),
 	}, nil
 }
 

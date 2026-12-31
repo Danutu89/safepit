@@ -161,8 +161,8 @@ func (b *badStore) RenewCall(ctx context.Context, id, token string, until time.T
 	return cmpErr(b.hit("RenewCall"), func() error { return b.Memory.RenewCall(ctx, id, token, until) })
 }
 
-func (b *badStore) CountSandboxesByNode(ctx context.Context) (map[string]int, error) {
-	return badDo(b, "CountSandboxesByNode", func() (map[string]int, error) { return b.Memory.CountSandboxesByNode(ctx) })
+func (b *badStore) LoadByNode(ctx context.Context) (map[string]store.NodeLoad, error) {
+	return badDo(b, "LoadByNode", func() (map[string]store.NodeLoad, error) { return b.Memory.LoadByNode(ctx) })
 }
 func (b *badStore) ListSandboxes(ctx context.Context, owner string) ([]store.Sandbox, error) {
 	return badDo(b, "ListSandboxes", func() ([]store.Sandbox, error) { return b.Memory.ListSandboxes(ctx, owner) })

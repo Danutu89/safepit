@@ -535,13 +535,13 @@ func (d *differ) lists(ctx context.Context, all []store.Sandbox) string {
 			owned[sb.OwnerID] = append(owned[sb.OwnerID], sb.ID)
 		}
 	}
-	counts, err := d.st.CountSandboxesByNode(ctx)
+	counts, err := d.st.LoadByNode(ctx)
 	if err != nil {
 		return d.err(err)
 	}
 	for id, n := range nodes {
-		if counts[id] != perNode[id] {
-			return fmt.Sprintf("FAILED node counts %d, not %d", counts[id], perNode[id])
+		if counts[id].Sandboxes != perNode[id] {
+			return fmt.Sprintf("FAILED node counts %d, not %d", counts[id].Sandboxes, perNode[id])
 		}
 		if on, err := d.st.ListNodeSandboxes(ctx, id); err != nil || len(on) != n {
 			return fmt.Sprintf("FAILED node holds %d, not %d: %v", len(on), n, err)

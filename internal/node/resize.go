@@ -138,6 +138,13 @@ func (n *Node) Resize(ctx context.Context, id string, req proto.ResizeRequest) (
 	if err := n.checkSize(now, next); err != nil {
 		return nil, err
 	}
+	if req.Restart { // and again, but then nobody waits for the answer
+		done, err := n.roomToGrow(e, next)
+		if err != nil {
+			return nil, err
+		}
+		done()
+	}
 	if req.DiskMiB != 0 && next.DiskMiB < now.DiskMiB { // and again once it starts from it
 		used, err := n.usedDisk(ctx, e)
 		if err == nil {
@@ -186,18 +193,21 @@ func (n *Node) checkSize(now, next proto.Size) error {
 	if cpus := goruntime.NumCPU(); next.VCPUs > now.VCPUs && next.VCPUs > cpus {
 		return &sizeError{fmt.Sprintf("the server of this sandbox has %d CPUs: it can't give it %d", cpus, next.VCPUs)}
 	}
-	rm, ok := n.cfg.Runtime.(runtime.Roomer)
-	if !ok {
+	res := n.resources()
+	if res == nil {
 		return nil
 	}
-	room, err := rm.Room()
-	if err != nil {
-		return err
-	}
-	if all := room.TotalMemory >> 20; all > 0 && next.MemoryMiB > now.MemoryMiB && int64(next.MemoryMiB) > all {
+	if all := res.MemoryMiB; all > 0 && next.MemoryMiB > now.MemoryMiB && int64(next.MemoryMiB) > all {
 		return &sizeError{fmt.Sprintf("the server of this sandbox has %d MiB of memory: it can't give it %d", all, next.MemoryMiB)}
 	}
-	if all := room.TotalDisk >> 20; all > 0 && next.DiskMiB > now.DiskMiB && int64(next.DiskMiB) > all {
+	all := res.ForSandboxes()
+	if all.MemoryMiB != proto.NotCounted && next.MemoryMiB > now.MemoryMiB && int64(next.MemoryMiB) > all.MemoryMiB {
+		return &sizeError{fmt.Sprintf("the server of this sandbox gives its sandboxes %d MiB of memory in all: it can't give this one %d", all.MemoryMiB, next.MemoryMiB)}
+	}
+	if all.VCPUs != proto.NotCounted && next.VCPUs > now.VCPUs && int64(next.VCPUs) > all.VCPUs {
+		return &sizeError{fmt.Sprintf("the server of this sandbox gives its sandboxes %d vCPUs in all: it can't give this one %d", all.VCPUs, next.VCPUs)}
+	}
+	if all := res.DiskMiB; all > 0 && next.DiskMiB > now.DiskMiB && int64(next.DiskMiB) > all {
 		return &sizeError{fmt.Sprintf("the disk of the server of this sandbox has %d MiB: it can't give it %d", all, next.DiskMiB)}
 	}
 	return nil
@@ -248,6 +258,11 @@ func (n *Node) restart(ctx context.Context, rt runtime.Resizer, e *entry, r *reb
 	if err := n.roomForAnother("a resize", e, used); err != nil {
 		return err
 	}
+	grown, err := n.roomToGrow(e, nextSize(e))
+	if err != nil {
+		return err
+	}
+	defer grown()
 	// As in rebuild: no other process may adopt a VM in the middle of this.
 	if err := n.unkeep(e); err != nil {
 		return err

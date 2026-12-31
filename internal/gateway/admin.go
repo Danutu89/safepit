@@ -507,7 +507,7 @@ func (s *Server) handleAdminRevokeKey(w http.ResponseWriter, r *http.Request, ow
 
 // ---- nodes ----
 
-func adminNode(n store.Node, sandboxes int, now time.Time) proto.AdminNode {
+func adminNode(n store.Node, l store.NodeLoad, now time.Time) proto.AdminNode {
 	state := proto.NodeReady
 	switch {
 	case n.State == "revoked":
@@ -517,9 +517,13 @@ func adminNode(n store.Node, sandboxes int, now time.Time) proto.AdminNode {
 	case n.State == proto.NodeDraining:
 		state = proto.NodeDraining
 	}
-	return proto.AdminNode{ID: n.ID, OwnerID: n.OwnerID, State: state, Cordoned: n.Cordoned, Runtime: n.Runtime, Version: n.Version, URL: n.URL,
-		Capacity: n.Capacity, Sandboxes: sandboxes, CPUTemplate: n.CPUTemplate, SnapshotsShared: n.SnapshotsShared,
+	out := proto.AdminNode{ID: n.ID, OwnerID: n.OwnerID, State: state, Cordoned: n.Cordoned, Runtime: n.Runtime, Version: n.Version, URL: n.URL,
+		Capacity: n.Capacity, Sandboxes: l.Sandboxes, Taken: l.Taken, CPUTemplate: n.CPUTemplate, SnapshotsShared: n.SnapshotsShared,
 		Features: nodeFeatures(n), LastHeartbeat: n.LastHeartbeat.UTC(), TokenIssuedAt: n.TokenIssuedAt.UTC(), CreatedAt: n.CreatedAt.UTC()}
+	if res, says := n.Has(); says {
+		out.Resources, out.Free = &res, proto.FreeOn(res, l.Taken)
+	}
+	return out
 }
 
 // forOwner reports whether the route of r is about what belongs to owner: that
@@ -544,14 +548,14 @@ func (s *Server) nodeOf(r *http.Request) (proto.AdminNode, error) {
 	if errors.Is(err, store.ErrNotFound) || err == nil && !forOwner(r, n.OwnerID) {
 		return proto.AdminNode{}, &apiError{code: http.StatusNotFound, msg: "no such node"}
 	}
-	var active map[string]int
+	var load map[string]store.NodeLoad
 	if err == nil {
-		active, err = s.cfg.Store.CountSandboxesByNode(r.Context())
+		load, err = s.cfg.Store.LoadByNode(r.Context())
 	}
 	if err != nil {
 		return proto.AdminNode{}, s.storeErr(err)
 	}
-	return adminNode(n, active[n.ID], time.Now()), nil
+	return adminNode(n, load[n.ID], time.Now()), nil
 }
 
 func (s *Server) handleAdminNode(w http.ResponseWriter, r *http.Request) {

@@ -410,7 +410,11 @@ func TestFailedReadsAreErrors(t *testing.T) {
 		{"templates", func(ctx context.Context, s *store.SQL) error { return second(s.ListTemplates(ctx)) }},
 		{"sandbox", func(ctx context.Context, s *store.SQL) error { return second(s.GetSandbox(ctx, "s1")) }},
 		{"sandboxes", func(ctx context.Context, s *store.SQL) error { return second(s.ListSandboxes(ctx, "o1")) }},
-		{"sandboxes by node", func(ctx context.Context, s *store.SQL) error { return second(s.CountSandboxesByNode(ctx)) }},
+		{"sandboxes by node", func(ctx context.Context, s *store.SQL) error { return second(s.LoadByNode(ctx)) }},
+		{"states of a node", func(ctx context.Context, s *store.SQL) error {
+			return s.NoteStates(ctx, "n1", map[string]string{"s1": "running"})
+		}},
+		{"egress by node", func(ctx context.Context, s *store.SQL) error { return second(s.EgressByNode(ctx)) }},
 		{"usage", func(ctx context.Context, s *store.SQL) error { return second(s.ListUsage(ctx, "s1")) }},
 		{"secrets", func(ctx context.Context, s *store.SQL) error { return second(s.ListSecrets(ctx, "o1")) }},
 		{"auth profile", func(ctx context.Context, s *store.SQL) error { return second(s.GetAuthProfile(ctx, "o1", "claude")) }},

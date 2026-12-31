@@ -94,9 +94,26 @@ func (s *Server) forks(ctx context.Context, c caller, sb store.Sandbox, nc *node
 	if err != nil {
 		return nil, err
 	}
+	// A node that had no room after all is left out of the next try. All or none
+	// are made, so that begins with new ones.
+	full := map[string]bool{}
+	for {
+		out, refused, err := s.tryForks(ctx, c, sb, nc, req, full)
+		if len(refused) == 0 || ctx.Err() != nil {
+			return out, err
+		}
+		for _, id := range refused {
+			full[id] = true
+		}
+	}
+}
+
+// tryForks is forks without the nodes in full. refused are those that had no room
+// for theirs.
+func (s *Server) tryForks(ctx context.Context, c caller, sb store.Sandbox, nc *nodeConn, req proto.ForkRequest, full map[string]bool) (_ []store.Sandbox, refused []string, err error) {
 	first, egress, err := s.newFork(ctx, c, sb, req)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	children := make([]store.Sandbox, req.Count)
 	for i := range children {
@@ -106,20 +123,20 @@ func (s *Server) forks(ctx context.Context, c caller, sb store.Sandbox, nc *node
 			children[i].ID = newID("sb")
 		}
 	}
-	elsewhere, err := s.placeForks(ctx, c, sb, children, egress, req.Elsewhere == proto.ForkElsewhere)
+	elsewhere, err := s.placeForks(ctx, c, sb, children, egress, req.Elsewhere == proto.ForkElsewhere, full)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	conns := map[string]*nodeConn{sb.NodeID: nc}
 	for _, child := range children {
 		if conns[child.NodeID] == nil {
 			if conns[child.NodeID], err = s.resolveNode(ctx, child.NodeID); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 	}
 	if err := s.createSandboxes(ctx, c, children); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// errs is how each one went on its node: errNotAsked until it is asked.
@@ -131,17 +148,25 @@ func (s *Server) forks(ctx context.Context, c caller, sb store.Sandbox, nc *node
 	}
 	if err != nil {
 		s.discardForks(ctx, children, errs)
-		return nil, err
+		for i, e := range errs {
+			if isNodeFull(e) && !slices.Contains(refused, children[i].NodeID) {
+				refused = append(refused, children[i].NodeID)
+			}
+		}
+		if slices.ContainsFunc(errs, func(e error) bool { return e != nil && !isNodeFull(e) && e != errNotAsked }) {
+			refused = nil // something else is wrong as well
+		}
+		return nil, refused, err
 	}
 	out := make([]store.Sandbox, len(children))
 	for i, child := range children {
 		if out[i], err = s.recordCreated(ctx, child, sb, "fork"); err != nil {
 			errs[i] = errNotAsked // it is gone
 			s.discardForks(ctx, slices.Delete(slices.Clone(children), i, i+1), slices.Delete(slices.Clone(errs), i, i+1))
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return out, nil
+	return out, nil, nil
 }
 
 // errNotAsked is for a sandbox that no node was asked for, or that is gone: only
@@ -167,8 +192,9 @@ func (s *Server) discardForks(ctx context.Context, children []store.Sandbox, err
 }
 
 // placeForks sets the node of each of the children of sb: its own as far as
-// there is room, and then the least busy of the others that can run a copy.
-func (s *Server) placeForks(ctx context.Context, c caller, sb store.Sandbox, children []store.Sandbox, egress *proto.EgressPolicy, elsewhere bool) (some bool, err error) {
+// there is room, and then what Pick chooses of the others that can run a copy.
+// The nodes in full have none.
+func (s *Server) placeForks(ctx context.Context, c caller, sb store.Sandbox, children []store.Sandbox, egress *proto.EgressPolicy, elsewhere bool, full map[string]bool) (some bool, err error) {
 	src, err := s.cfg.Store.GetNode(ctx, sb.NodeID)
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil // the node itself knows how much it takes
@@ -176,16 +202,30 @@ func (s *Server) placeForks(ctx context.Context, c caller, sb store.Sandbox, chi
 	if err != nil {
 		return false, s.storeErr(err)
 	}
-	active, err := s.activeByNode(ctx)
+	nodes, err := s.cfg.Store.ListNodes(ctx)
+	if err != nil {
+		return false, s.storeErr(err)
+	}
+	load, err := s.loads(ctx, nodes)
 	if err != nil {
 		return false, err
 	}
-	room := len(children)
-	if src.Capacity > 0 {
-		room = min(room, max(src.Capacity-active[src.ID], 0))
+	w := wantFor(c, children[0], side(src.OwnerID))
+	placed := func(id string) {
+		l := load[id]
+		l.Sandboxes++
+		l.Taken, l.Egress = l.Taken.Plus(w.room), l.Egress+w.egress
+		load[id] = l
 	}
-	if src.Cordoned || src.State == proto.NodeDraining {
-		room = 0
+	room := 0
+	if !full[src.ID] && !src.Cordoned && src.State != proto.NodeDraining {
+		for room < len(children) {
+			if yes, _ := roomOn(src, load[src.ID], w.room); !yes {
+				break
+			}
+			room++
+			placed(src.ID)
+		}
 	}
 	if elsewhere && src.State != "ready" {
 		room = 0 // it takes nothing new, and the client doesn't mind where
@@ -207,10 +247,6 @@ func (s *Server) placeForks(ctx context.Context, c caller, sb store.Sandbox, chi
 	if !sharesSnapshots(src) {
 		return refuse(", and its snapshot store is not shared with other nodes")
 	}
-	nodes, err := s.cfg.Store.ListNodes(ctx)
-	if err != nil {
-		return false, s.storeErr(err)
-	}
 	nodes = slices.DeleteFunc(nodes, func(n store.Node) bool { return !sharesSnapshots(n) })
 	if nodes, err = canHoldAccounts(egress, nodes); err != nil {
 		return false, err
@@ -218,9 +254,11 @@ func (s *Server) placeForks(ctx context.Context, c caller, sb store.Sandbox, chi
 	if nodes, err = canGuard(c.own, children[0], nodes); err != nil {
 		return false, err
 	}
+	w.copyOf, w.not = &src, maps.Clone(full)
+	w.not[src.ID] = true // it has had its share
 	for i := range children[room:] {
 		dest, err := s.choose(ctx, func(connected func(string) bool) (store.Node, error) {
-			return PickFork(nodes, side(src.OwnerID), active, connected, sb.Runtime, src.CPUTemplate, src.ID, time.Now())
+			return Pick(nodes, w, load, connected, time.Now())
 		})
 		if errors.Is(err, ErrNoCapacity) {
 			return refuse(fmt.Sprintf(", and the other nodes that can run them for %d more", i))
@@ -228,7 +266,7 @@ func (s *Server) placeForks(ctx context.Context, c caller, sb store.Sandbox, chi
 		if err != nil {
 			return false, err
 		}
-		active[dest.ID]++
+		placed(dest.ID)
 		children[room+i].NodeID, children[room+i].Runtime = dest.ID, dest.Runtime
 	}
 	return true, nil

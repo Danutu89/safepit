@@ -555,6 +555,9 @@ func (n *Node) adopt(id string, r *hibernateRecord) {
 		n.log.Error("the CA of a sandbox that was moving is lost: programs that run in it may not trust the new one", "sandbox", id, "err", err)
 	}
 	e.recorded = true
+	if k := n.moves.of(id); k != nil && k.State == proto.StateRunning {
+		e.hold()
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.sbx[id] = e

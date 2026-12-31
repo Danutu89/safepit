@@ -56,17 +56,8 @@ func (s *Server) importSnapshot(ctx context.Context, c caller, req proto.ImportS
 	if err != nil {
 		return store.Snapshot{}, err
 	}
-	active, err := s.activeByNode(ctx)
-	if err != nil {
-		return store.Snapshot{}, err
-	}
-	n, err := s.choose(ctx, func(connected func(string) bool) (store.Node, error) {
-		return Pick(nodes, on, active, connected, "", time.Now())
-	})
-	if err != nil {
-		return store.Snapshot{}, err
-	}
-	nc, err := s.resolveNode(ctx, n.ID)
+	// Nothing of it runs: it needs no memory, only a disk that isn't full.
+	n, nc, err := s.pickNode(ctx, nodes, placing{on: on})
 	if err != nil {
 		return store.Snapshot{}, err
 	}

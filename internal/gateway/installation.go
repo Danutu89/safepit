@@ -16,13 +16,13 @@ func (s *Server) Nodes(ctx context.Context) ([]proto.AdminNode, error) {
 	if err != nil {
 		return nil, err
 	}
-	active, err := s.cfg.Store.CountSandboxesByNode(ctx)
+	load, err := s.cfg.Store.LoadByNode(ctx)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]proto.AdminNode, len(nodes))
 	for i, n := range nodes {
-		out[i] = adminNode(n, active[n.ID], time.Now())
+		out[i] = adminNode(n, load[n.ID], time.Now())
 	}
 	slices.SortFunc(out, func(a, b proto.AdminNode) int { return cmp.Compare(a.ID, b.ID) })
 	return out, nil

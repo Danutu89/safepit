@@ -71,6 +71,7 @@ The body is the one of [API.md](API.md#errors-and-limits). These codes are new, 
 | `409` | `default_missing` | The default of the owner is gone or not ready | no |
 | `409` | `snapshot_is_default` | The snapshot is the default of its owner | no |
 | `409` | `node_too_old` | No node that could take it knows how | no |
+| `503` | `node_full` | The node of the sandbox has no room to wake it, or for its new size, and it couldn't move to another | yes |
 | `403` | as in [`starts_blocked`](#no-starts) | The owner may not start sandboxes now. The answer also has a `url` when one was set | no |
 | `410` | `cursor_expired` | The events after this cursor are not all kept any more | no |
 
@@ -472,7 +473,8 @@ POST /v1/sandboxes
 - `state` is `ready`, `draining` (it is about to stop and gets no new sandboxes), `offline` (no heartbeat for 30 seconds) or `revoked`. `cordoned` is apart from it and survives restarts of both sides.
 - A cordoned node gets no new sandboxes: no create, import, or wake of a sandbox from another node. What is on it goes on, wakes there, and can be resized and rebuilt. A fork that can only be made there is `409`.
 - `sandboxes` says how many live ones a node has. To empty it, [move them away](#moving-sandboxes).
-- `features` is what the node can do of this contract. Now there are `suspend` (it keeps a sandbox asleep by itself, whoever asks), `usage` (it counts), `states` (it says with every heartbeat what state its sandboxes are in), `attribution` (it keeps who ran a command), `agent_accounts` (it can give a sandbox the files for them), `run` (it can make one that [runs one command](#a-sandbox-that-runs-one-command)) and `move` (its sandboxes [can move](#moving-sandboxes)). A node from before has `[]`.
+- `resources` is what the node says that it has: `memory_mib`, `cpus`, `disk_mib`, `disk_free_mib`, what it keeps of each (`keep_memory_mib`, `keep_cpus`, `keep_disk_mib`), `memory_overcommit`, `cpu_overcommit` and `port_mbps`. `taken` is the `memory_mib` and `vcpus` of its sandboxes that run or are paused, and `free` what is left of `memory_mib`, `vcpus` and `disk_mib`. What a node doesn't count isn't in `free`; one that is older, or runs `local`, has neither `resources` nor `free`. How they decide where a sandbox goes: [CONFIGURATION.md](CONFIGURATION.md#what-a-node-gives-out).
+- `features` is what the node can do of this contract. Now there are `suspend` (it keeps a sandbox asleep by itself, whoever asks), `usage` (it counts), `states` (it says with every heartbeat what state its sandboxes are in), `attribution` (it keeps who ran a command), `agent_accounts` (it can give a sandbox the files for them), `run` (it can make one that [runs one command](#a-sandbox-that-runs-one-command)) `move` (its sandboxes [can move](#moving-sandboxes)) and `resources` (it says what it has, and refuses what doesn't fit). A node from before has `[]`.
 - New commands on the server: `sp node cordon <id>`, `sp node uncordon <id>`, `sp node drain <id>` and `sp node move <sandbox>`.
 
 ### Moving sandboxes

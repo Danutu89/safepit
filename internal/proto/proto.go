@@ -102,10 +102,13 @@ const (
 	NodeFeatureGuardCPU = "guard_cpu"
 	// NodeFeatureGuardEgress: NodeGuard.Egress, and usage that has all that leaves.
 	NodeFeatureGuardEgress = "guard_egress"
+	// NodeFeatureResources: the node says what it has (NodeResources), where its
+	// runtime knows, and refuses with CodeNodeFull what doesn't fit.
+	NodeFeatureResources = "resources"
 )
 
 // NodeFeatures are those of this version.
-var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun, NodeFeatureGuard, NodeFeatureGuardTimes, NodeFeatureGuardCPU, NodeFeatureGuardEgress, NodeFeatureMove}
+var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun, NodeFeatureGuard, NodeFeatureGuardTimes, NodeFeatureGuardCPU, NodeFeatureGuardEgress, NodeFeatureMove, NodeFeatureResources}
 
 // ---- Public API ----
 
@@ -774,6 +777,8 @@ type RegisterNodeRequest struct {
 	SandboxIDs *[]string `json:"sandbox_ids,omitempty"`
 	// Features is what the node can do, one of NodeFeature* each.
 	Features []string `json:"features,omitempty"`
+	// Resources is nil when the node doesn't know what it has.
+	Resources *NodeResources `json:"resources,omitempty"`
 }
 
 // RegisterNodeResponse carries the token the gateway will present to the node.
@@ -788,9 +793,10 @@ type HeartbeatRequest struct {
 	Sandboxes       int    `json:"sandboxes"`
 	CPUTemplate     string `json:"cpu_template,omitempty"`
 	SnapshotsShared bool   `json:"snapshots_shared,omitempty"`
-	// SandboxIDs and Features are the same as in RegisterNodeRequest.
-	SandboxIDs *[]string `json:"sandbox_ids,omitempty"`
-	Features   []string  `json:"features,omitempty"`
+	// SandboxIDs, Features and Resources are the same as in RegisterNodeRequest.
+	SandboxIDs *[]string      `json:"sandbox_ids,omitempty"`
+	Features   []string       `json:"features,omitempty"`
+	Resources  *NodeResources `json:"resources,omitempty"`
 	// Stored is how many bytes each hibernated sandbox takes in the snapshot
 	// store. Nil means that the node is too old to say.
 	Stored map[string]int64 `json:"stored"`

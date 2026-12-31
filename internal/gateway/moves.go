@@ -52,6 +52,7 @@ var errMoving = &apiError{code: http.StatusServiceUnavailable, kind: proto.CodeM
 
 // moves is what this gateway is at.
 type moves struct {
+	wakes   wakeMoves // moves_wake.go
 	mu      sync.Mutex
 	now     map[string]string    // sandbox -> the node that it leaves
 	again   map[string]time.Time // sandbox -> not before
@@ -142,7 +143,7 @@ func (s *Server) runMoves(ctx context.Context, wg *sync.WaitGroup, now time.Time
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			to, err := s.move(ctx, r)
+			to, err := s.move(ctx, r, false)
 			s.moves.end(r.SandboxID)
 			if ctx.Err() != nil {
 				return // the next gateway goes on
@@ -245,8 +246,10 @@ func moveCode(err error) string {
 	return ""
 }
 
-// move does r, or says why not, and returns the node that it chose.
-func (s *Server) move(ctx context.Context, r store.MoveRequest) (to string, err error) {
+// move does r, or says why not, and returns the node that it chose. toWake is for
+// a sandbox that sleeps and has no room to wake where it is: one that is awake by
+// now stays.
+func (s *Server) move(ctx context.Context, r store.MoveRequest, toWake bool) (to string, err error) {
 	id := r.SandboxID
 	m := newID("move")
 	ctx, release, err := s.holdSandbox(ctx, id, m)
@@ -299,7 +302,10 @@ func (s *Server) move(ctx context.Context, r store.MoveRequest) (to string, err 
 	if err := moveCall(ctx, a, moveAskLimit, id, "ask", proto.MoveAsk{MoveID: m}, &offer); err != nil {
 		return "", refusedFor(err)
 	}
-	if b, err = s.reserveMove(ctx, sb, from, r.To, m, offer); err != nil {
+	if toWake && offer.State != proto.StateHibernated {
+		return r.From, nil
+	}
+	if b, err = s.reserveMove(ctx, sb, from, r.To, m, offer, toWake); err != nil {
 		return "", err
 	}
 	// A short command may be over in a moment, and out waits for one itself.
@@ -381,40 +387,44 @@ func openKinds(open map[string]int) string {
 }
 
 // reserveMove returns a node that takes sb and holds a place for it: want, or
-// the one with the fewest sandboxes.
-func (s *Server) reserveMove(ctx context.Context, sb store.Sandbox, from store.Node, want, m string, offer proto.MoveOffer) (*nodeConn, error) {
+// the one that Pick chooses. The place is one to run in if sb runs, or toWake.
+func (s *Server) reserveMove(ctx context.Context, sb store.Sandbox, from store.Node, to, m string, offer proto.MoveOffer, toWake bool) (*nodeConn, error) {
 	nodes, err := s.cfg.Store.ListNodes(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var can []store.Node
 	for _, n := range nodes {
-		if n.ID != from.ID && side(from.OwnerID).has(n) && (want == "" || n.ID == want) && n.Runtime == from.Runtime && nodeCan(n, proto.NodeFeatureMove) && n.State != "revoked" {
+		if n.ID != from.ID && side(from.OwnerID).has(n) && (to == "" || n.ID == to) && n.Runtime == from.Runtime && nodeCan(n, proto.NodeFeatureMove) && n.State != "revoked" {
 			can = append(can, n)
 		}
 	}
 	if len(can) == 0 {
-		if want != "" {
-			return nil, moveRefused{errors.New("there is no other node " + want + " with the runtime " + from.Runtime + " that can take sandboxes from others")}
+		if to != "" {
+			return nil, moveRefused{errors.New("there is no other node " + to + " with the runtime " + from.Runtime + " that can take sandboxes from others")}
 		}
 		return nil, moveRefused{errors.New("no other node has the runtime " + from.Runtime + " and can take sandboxes from others")}
 	}
-	active, err := s.cfg.Store.CountSandboxesByNode(ctx)
+	load, err := s.loads(ctx, can)
 	if err != nil {
 		return nil, err
 	}
+	w := placing{on: side(from.OwnerID), runtime: from.Runtime, not: map[string]bool{}}
+	if toWake || offer.State == proto.StateRunning {
+		w.room = proto.RoomOf(sb.VCPUs, sb.MemoryMiB)
+	}
 	var why []string
 	unable := 0
-	for len(can) > 0 {
-		n, err := Pick(can, side(from.OwnerID), active, func(id string) bool { return s.nodeConnected(ctx, id) }, from.Runtime, time.Now())
+	for len(w.not) < len(can) {
+		n, err := Pick(can, w, load, func(id string) bool { return s.nodeConnected(ctx, id) }, time.Now())
 		if err != nil {
 			why = append(why, "no other node is ready and has room")
 			break
 		}
-		can = slices.DeleteFunc(can, func(c store.Node) bool { return c.ID == n.ID })
+		w.not[n.ID] = true
 		b, err := s.resolveNode(ctx, n.ID)
 		if err == nil {
-			if err = moveCall(ctx, b, moveAskLimit, sb.ID, "reserve", proto.MoveReserve{MoveID: m, Needs: offer.Needs}, nil); err == nil {
+			if err = moveCall(ctx, b, moveAskLimit, sb.ID, "reserve", proto.MoveReserve{MoveID: m, Needs: offer.Needs, Wake: toWake}, nil); err == nil {
 				return b, nil
 			}
 			s.settleMove(ctx, b, sb.ID, m, false) // it may hold a place all the same

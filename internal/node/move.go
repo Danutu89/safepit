@@ -100,7 +100,8 @@ type moves struct {
 type moveReservation struct {
 	Move   string    `json:"move"`
 	Until  time.Time `json:"until"`
-	Memory int64     `json:"memory"`
+	Memory int64     `json:"memory"` // 0 for one that stays asleep
+	VCPUs  int       `json:"vcpus,omitempty"`
 	Disk   int64     `json:"disk"`
 }
 
@@ -584,12 +585,16 @@ func (n *Node) MoveReserve(ctx context.Context, id string, req proto.MoveReserve
 	if n.isLeaving() || n.isClosing() {
 		return unable("node %s is stopping", n.cfg.ID)
 	}
+	if req.Wake {
+		need.Memory = proto.RoomOf(0, need.Size.MemoryMiB).MemoryMiB << 20
+	}
 	if err := n.checkNeeds(ctx, id, &need); err != nil {
 		return err
 	}
 	if err := n.checkProbe(ctx, id, &need); err != nil {
 		return err
 	}
+	res := n.resources()
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if _, here := n.sbx[id]; here {
@@ -598,12 +603,15 @@ func (n *Node) MoveReserve(ctx context.Context, id string, req proto.MoveReserve
 	if n.cfg.Capacity > 0 && len(n.sbx)+n.moves.places(id) >= n.cfg.Capacity {
 		return &moveError{proto.CodeMoveFull, "node " + n.cfg.ID + " is full"}
 	}
+	if need.Memory > 0 && !n.fits(res, id, proto.RoomOf(need.Size.VCPUs, need.Size.MemoryMiB)) {
+		return &moveError{proto.CodeMoveFull, "node " + n.cfg.ID + " has no room for a sandbox of this size"}
+	}
 	n.moves.mu.Lock()
 	defer n.moves.mu.Unlock()
 	if n.moves.reserved == nil {
 		n.moves.reserved = map[string]moveReservation{}
 	}
-	n.moves.reserved[id] = moveReservation{Move: req.MoveID, Until: time.Now().Add(reserveFor), Memory: need.Memory, Disk: need.Disk}
+	n.moves.reserved[id] = moveReservation{Move: req.MoveID, Until: time.Now().Add(reserveFor), Memory: need.Memory, VCPUs: need.Size.VCPUs, Disk: need.Disk}
 	return nil
 }
 
@@ -726,6 +734,9 @@ func (n *Node) awaitQuiet(ctx context.Context, id string, force bool) error {
 func (n *Node) sleepToMove(ctx context.Context, e *entry, k *moveMark) (err error) {
 	state, last, runPause := e.state.get(), e.lastActive.Load(), e.run.pause
 	k.State = state
+	if state == proto.StateRunning {
+		e.hold() // it may have to come back
+	}
 	// A client doesn't get to know: no events of this pause and of its end.
 	copying := e.copying
 	e.copying = true
@@ -739,6 +750,7 @@ func (n *Node) sleepToMove(ctx context.Context, e *entry, k *moveMark) (err erro
 			if werr := n.goOn(ctx, e); werr != nil {
 				n.log.Error("a sandbox that did not move is asleep", "sandbox", e.id, "err", werr)
 			}
+			e.heldUntil.Store(0)
 			e.lastActive.Store(last)
 		} else if state == proto.StateHibernated && !e.recorded {
 			if rerr := n.record(e, e.policy, e.spec); rerr != nil {
@@ -945,9 +957,12 @@ func (n *Node) MoveIn(ctx context.Context, id string, req proto.MoveIn) (err err
 	e.history.trim()
 	e.op.Lock()
 	defer e.op.Unlock()
+	if req.State == proto.StateRunning || n.moves.awake(id) {
+		e.hold()
+	}
 	switch err := n.place(e); err {
 	case nil:
-	case errFull:
+	case errFull, errNoRoom:
 		return &moveError{proto.CodeMoveFull, "node " + n.cfg.ID + " is full"}
 	case errExists:
 		return unable("node %s has a sandbox with this id", n.cfg.ID)
@@ -1079,6 +1094,7 @@ func (n *Node) MoveSettle(ctx context.Context, id string, req proto.MoveSettle) 
 			n.log.Error("a sandbox does not wake after its move", "sandbox", id, "err", err)
 			out.Error = shownError(err)
 		}
+		e.heldUntil.Store(0)
 	} else {
 		n.noteStored(context.WithoutCancel(ctx), e)
 	}

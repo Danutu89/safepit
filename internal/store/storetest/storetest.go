@@ -66,6 +66,8 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 	t.Run("Templates", func(t *testing.T) { testTemplates(t, open(t)) })
 	t.Run("Sandboxes", func(t *testing.T) { testSandboxes(t, open(t)) })
 	t.Run("SandboxLists", func(t *testing.T) { testSandboxLists(t, open(t)) })
+	t.Run("NoteStates", func(t *testing.T) { testNoteStates(t, open(t)) })
+	t.Run("EgressByNode", func(t *testing.T) { testEgressByNode(t, open(t)) })
 	t.Run("MarkSandboxLost", func(t *testing.T) { testMarkSandboxLost(t, open(t)) })
 	t.Run("SandboxMetadataFilter", func(t *testing.T) { testSandboxMetadataFilter(t, open(t)) })
 	t.Run("Snapshots", func(t *testing.T) { testSnapshots(t, open(t)) })
@@ -248,7 +250,7 @@ func testNodes(t *testing.T, st store.Store) {
 		CPUTemplate: "T2", SnapshotsShared: true,
 		TokenIssuedAt: t0, PendingTokenHash: store.HashKey("pending-tok"), PendingTokenEnc: "enc-pending",
 		PendingTokenIssuedAt: t0, TokenRotate: true,
-		LastHeartbeat: t0, CreatedAt: t0,
+		LastHeartbeat: t0, CreatedAt: t0, Features: "resources", Resources: `{"memory_mib":16000,"cpus":8}`,
 	}
 	must(t, st.UpsertNode(ctx, n))
 	n1 := store.Node{ID: "n1", URL: "", Runtime: "local", Capacity: 0, TokenHash: store.HashKey("tok2"), State: "ready", CreatedAt: t0}
@@ -261,6 +263,7 @@ func testNodes(t *testing.T, st store.Store) {
 		got.Version != n.Version || got.CPUTemplate != "T2" || !got.SnapshotsShared ||
 		got.PendingTokenHash != n.PendingTokenHash || got.PendingTokenEnc != n.PendingTokenEnc ||
 		!got.TokenIssuedAt.Equal(n.TokenIssuedAt) || !got.PendingTokenIssuedAt.Equal(n.PendingTokenIssuedAt) || !got.TokenRotate ||
+		got.Features != n.Features || got.Resources != n.Resources ||
 		!got.LastHeartbeat.Equal(n.LastHeartbeat) || !got.CreatedAt.Equal(n.CreatedAt) {
 		t.Fatalf("get node: got %+v want %+v", got, n)
 	}
@@ -274,12 +277,13 @@ func testNodes(t *testing.T, st store.Store) {
 	n2.LastHeartbeat = hb
 	n2.CPUTemplate = "T2S"
 	n2.SnapshotsShared = false
+	n2.Resources = ""
 	n2.CreatedAt = time.Time{}
 	must(t, st.UpsertNode(ctx, n2))
 	got2, err := st.GetNode(ctx, "n2")
 	must(t, err)
 	if got2.Capacity != 8 || got2.State != "draining" || got2.Sandboxes != 3 || !got2.LastHeartbeat.Equal(hb) ||
-		got2.CPUTemplate != "T2S" || got2.SnapshotsShared {
+		got2.CPUTemplate != "T2S" || got2.SnapshotsShared || got2.Resources != "" {
 		t.Fatalf("updated node: %+v", got2)
 	}
 	if !got2.CreatedAt.Equal(t0) {

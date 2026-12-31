@@ -690,16 +690,6 @@ func (s *Server) loadSandbox(r *http.Request) (store.Sandbox, *nodeConn, error) 
 
 // ---- sandboxes ----
 
-// activeByNode is how many sandboxes take room on each node. Without the count
-// a full node would look empty, so nothing is placed.
-func (s *Server) activeByNode(ctx context.Context) (map[string]int, error) {
-	active, err := s.cfg.Store.CountSandboxesByNode(ctx)
-	if err != nil {
-		return nil, s.storeErr(err)
-	}
-	return active, nil
-}
-
 // codingAgentTemplate is templates/coding-agent. An agent with a build or a
 // database beside it doesn't fit in the size of base.
 var codingAgentTemplate = store.Template{ID: "coding-agent", Name: "coding-agent", VCPUs: 2, MemoryMiB: 2048}

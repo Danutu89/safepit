@@ -158,6 +158,9 @@ type Config struct {
 	HibernateAfter time.Duration
 	TickInterval   time.Duration
 	SharedCPU      node.CPUSettings
+	// Resources counts nothing when it is zero: node.DefaultResources is what
+	// the command line begins with.
+	Resources node.ResourceSettings
 
 	DefaultEgress *proto.EgressPolicy
 	Logger        *slog.Logger
@@ -941,6 +944,7 @@ func (a *App) startNode(ctx context.Context, cfg *Config) error {
 		HibernateAfter: cfg.HibernateAfter,
 		TickInterval:   cfg.TickInterval,
 		SharedCPU:      cfg.SharedCPU,
+		Resources:      cfg.Resources,
 		TokenPath:      filepath.Join(cfg.DataDir, "node-token"),
 		StateDir:       stateDir,
 		// The default store is in the data directory.
