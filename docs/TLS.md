@@ -96,7 +96,7 @@ To turn it off, start the server with `GODEBUG=http2server=0` in its environment
 
 - Automatic DNS-01 issuance for wildcard preview certificates is not built in. Use a certificate file with `--tls-preview-cert` and `--tls-preview-key`.
 - HTTP/2 is only for previews. The API stays on HTTP/1.1, whose `Upgrade` the node tunnels need. There are no WebSockets over HTTP/2 (RFC 8441), and behind a reverse proxy the proxy decides what browsers get.
-- 🟡 ACME has been tested against Pebble, the test server of Let's Encrypt (`scripts/test-acme.sh`), not yet against Let's Encrypt itself. Automated tests cover mode selection, host policy, port 80 redirects, file reloads, cache permissions, and TLS with a self-signed CA.
+- ACME has been tested against Pebble, the test server of Let's Encrypt (`scripts/test-acme.sh`), and [on a server](ROADMAP.md#a-test-run-on-another-server) against Let's Encrypt itself, for the API and for previews. 🟡 A renewal has not been seen there yet. Automated tests cover mode selection, host policy, port 80 redirects, file reloads, cache permissions, and TLS with a self-signed CA.
 
 ## Details
 

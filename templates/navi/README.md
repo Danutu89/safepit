@@ -99,7 +99,7 @@ Install it on each node as in [templates/README.md](../README.md#building-a-root
 
 ## Status
 
-🟡 Built with `make rootfs` and running on a self-hosted `linux/amd64` server with Firecracker. In that sandbox:
+✅ Built with `make rootfs` and running on a self-hosted `linux/amd64` server with Firecracker. In that sandbox:
 
 - The runner paired with Navi and stayed online past the default idle limit.
 - Programs reached the internet without the proxy variables.

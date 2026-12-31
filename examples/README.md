@@ -350,11 +350,11 @@ When you need more scale, add same-VPS gateway HA (`--role=gateway --ha --reuse-
 
 ## Status
 
-🟡 Most examples above ran in CI, on arm64 `runsc`, or on emulated arm64 Firecracker, not yet on bare-metal KVM.
+Most examples above ran in CI, on arm64 `runsc`, on emulated arm64 Firecracker, or on [a server](../docs/ROADMAP.md#a-test-run-on-another-server) with Firecracker (`linux/amd64`, a virtual machine). None ran on a physical server yet.
 
-- MCP (`/mcp`, `/mcp/{id}`, single-sandbox tokens) passed Go end-to-end tests across HA replicas and manual runs with official TypeScript MCP clients (`v2.6.0`, `v1.32.3`) on `local`. Claude Code, Cursor, and Codex have not been tested against a bare-metal KVM host.
-- API key policies, named secrets (`sp secret`), and `sp firewall` ran end to end on `local` with SQLite and Postgres 17, not yet on Firecracker or gVisor.
-- `sp code`, `coding-agent`, and SSH (`sp tunnel`, `sp ssh-config`) ran on `linux/amd64` Firecracker in CI (`.github/workflows/ci.yml`, `scripts/test-server-ssh.sh`, including all five agent binaries and T3 Code's server) and on arm64 `runsc` ([scripts/ssh-probe](../scripts/ssh-probe)). Real provider accounts, editor GUI apps, and bare-metal KVM were not tried.
-- `desktop` (`sp desktop`) and `docker` (`dev-docker`, `docker compose`) ran on arm64 `runsc` and emulated arm64 Firecracker, not yet on KVM hardware or x86_64.
-- Multi-VPS `sp server` + `sp join` ran across processes on one host and under systemd in a Debian arm64 container (`local`), not yet across separate VPS hosts or `linux/amd64`.
+- MCP (`/mcp`, `/mcp/{id}`, single-sandbox tokens) passed Go end-to-end tests across HA replicas and manual runs with official TypeScript MCP clients (`v2.6.0`, `v1.32.3`) on `local`. Cursor has not been tried.
+- API key policies, named secrets (`sp secret`), and `sp firewall` ran end to end on `local` with SQLite and Postgres 17. A named secret and the hosts of a key also ran on gVisor and Firecracker.
+- `sp code`, `coding-agent`, and SSH (`sp tunnel`, `sp ssh-config`) ran on `linux/amd64` Firecracker in CI (`.github/workflows/ci.yml`, `scripts/test-server-ssh.sh`, including all five agent binaries and T3 Code's server) and on arm64 `runsc` ([scripts/ssh-probe](../scripts/ssh-probe)). Editor GUI apps were not tried.
+- `desktop` (`sp desktop`) and `docker` (`dev-docker`, `docker compose`) ran on Firecracker, on `linux/amd64` with KVM and on emulated arm64; `desktop` also on arm64 `runsc`.
+- Multi-VPS `sp server` + `sp join` ran across processes on one host and under systemd in a Debian arm64 container (`local`), and as two Firecracker nodes on one `linux/amd64` server, not yet across separate VPS hosts.
 - ⬜ `playwright` and `android-apksim` are starter specs and have not been built or verified.
