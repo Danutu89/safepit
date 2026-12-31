@@ -195,8 +195,8 @@ func testRealFirecracker(t *testing.T, f *Firecracker) {
 		}
 		for _, cg := range []string{srcCgroup, dstCgroup} {
 			dir := filepath.Join("/sys/fs/cgroup", cg)
-			if b, err := os.ReadFile(filepath.Join(dir, "memory.max")); err != nil || strings.TrimSpace(string(b)) != "201326592" {
-				t.Fatalf("memory.max in %s: %q %v, want 192 MiB", dir, b, err)
+			if b, err := os.ReadFile(filepath.Join(dir, "memory.max")); err != nil || strings.TrimSpace(string(b)) != "268435456" {
+				t.Fatalf("memory.max in %s: %q %v, want 256 MiB", dir, b, err)
 			}
 			cgroups = append(cgroups, dir)
 		}
@@ -234,7 +234,7 @@ func testRealFirecracker(t *testing.T, f *Firecracker) {
 	}
 	if f.Jailer != "" {
 		_, cg := vmmProcess(t, f.vmName("fcsrc"))
-		if b, err := os.ReadFile(filepath.Join("/sys/fs/cgroup", cg, "memory.max")); err != nil || strings.TrimSpace(string(b)) != "201326592" {
+		if b, err := os.ReadFile(filepath.Join("/sys/fs/cgroup", cg, "memory.max")); err != nil || strings.TrimSpace(string(b)) != "268435456" {
 			t.Errorf("memory.max of the source after its forks: %q %v", b, err)
 		}
 	}
