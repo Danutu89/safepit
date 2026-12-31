@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -325,5 +326,89 @@ func TestLimitListener(t *testing.T) {
 	case <-ended:
 	case <-time.After(2 * time.Second):
 		t.Fatal("Accept still waits after Close")
+	}
+}
+
+// countedListener knows how many of its connections were ever open at once.
+type countedListener struct {
+	net.Listener
+	open, most atomic.Int64
+}
+
+func (l *countedListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	l.most.Store(max(l.most.Load(), l.open.Add(1))) // one Accept at a time
+	return &countedConn{Conn: c, l: l}, nil
+}
+
+type countedConn struct {
+	net.Conn
+	l    *countedListener
+	once sync.Once
+}
+
+func (c *countedConn) Close() error {
+	defer c.once.Do(func() { c.l.open.Add(-1) })
+	return c.Conn.Close()
+}
+
+// A program in a sandbox that opens connections to the proxy without end gets as many
+// as the limit and no more, however many come at once, and the proxy answers again
+// as soon as the first of them close.
+func TestLimitListenerUnderAFlood(t *testing.T) {
+	const limit, flood = 32, 400
+	inner, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	counted := &countedListener{Listener: inner}
+	ln := LimitListener(counted, limit)
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "ok") }),
+	}
+	go srv.Serve(ln)
+	defer srv.Close()
+	// None of them says anything, so the server can only wait for them.
+	conns := make(chan net.Conn, flood)
+	var dials sync.WaitGroup
+	for range 8 {
+		dials.Add(1)
+		go func() {
+			defer dials.Done()
+			for range flood / 8 {
+				// What is over the backlog of the system may not get through.
+				if c, err := net.DialTimeout("tcp", inner.Addr().String(), 200*time.Millisecond); err == nil {
+					conns <- c
+				}
+			}
+		}()
+	}
+	for end := time.Now().Add(5 * time.Second); ln.Open() < limit; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("%d connections, want %d", ln.Open(), limit)
+		}
+	}
+	dials.Wait()
+	close(conns)
+	if len(conns) <= limit {
+		t.Fatalf("only %d connections came", len(conns))
+	}
+	if n := counted.most.Load(); n != limit {
+		t.Errorf("%d connections were open at once, want %d", n, limit)
+	}
+	for c := range conns {
+		c.Close()
+	}
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 5 * time.Second}
+	res, err := client.Get("http://" + inner.Addr().String())
+	if err != nil {
+		t.Fatalf("after the flood: %v", err)
+	}
+	res.Body.Close()
+	if n := counted.most.Load(); n != limit {
+		t.Errorf("%d connections were open at once, want %d", n, limit)
 	}
 }
