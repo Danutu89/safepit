@@ -236,4 +236,26 @@ func testOwnNode(t *testing.T, env *haEnv) {
 			t.Error("the customer's machine got a key of the API, or the join token of the server")
 		}
 	}
+
+	// Under own_nodes_rate all of it still works, as fast as that lets it.
+	const rate = 8_000_000
+	if _, err := ownerStore.SetOwner(ctx, "cust", store.OwnerChange{Limits: &store.OwnerLimits{OwnNodesRate: &proto.EgressRate{BytesPerSec: rate}}}); err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Repeat("0123456789abcdef", 250_000) // 4 MB, there and back
+	for _, c := range []*api{custA, custB} {
+		id := mine[0].ID
+		waitFor(t, 30*time.Second, "the limit", func() bool {
+			began := time.Now()
+			c.write(id, "big.txt", text)
+			if c.read(id, "big.txt") != text {
+				t.Error("another file came back")
+			}
+			return time.Since(began) > time.Duration(2*len(text)-rate/4)*time.Second/rate
+		})
+		ptyRoundTrip(t, c, id)
+		if got := c.shell(id, "wc -c < big.txt"); strings.TrimSpace(got) != "4000000" {
+			t.Errorf("%q", got)
+		}
+	}
 }

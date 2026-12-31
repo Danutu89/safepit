@@ -34,6 +34,7 @@ type OwnerLimits struct {
 	MaxRun                 *MaxRun      `json:"max_run,omitempty" doc:"How long a sandbox runs until it is paused. Left out: no limit"`
 	CPU                    string       `json:"cpu,omitempty" doc:"shared: a sandbox that takes too much gets fewer vCPUs for a while. Left out: each keeps its own"`
 	EgressRate             *EgressRate  `json:"egress_rate,omitempty" doc:"How fast data leaves a sandbox. Left out: no limit"`
+	OwnNodesRate           *EgressRate  `json:"own_nodes_rate,omitempty" doc:"How fast data passes through the server to and from the nodes of the owner, all of them and both ways together. Left out: no limit"`
 }
 
 // The least and the most of an EgressRate.
@@ -42,7 +43,8 @@ const (
 	MaxEgressBytes = 1 << 50
 )
 
-// EgressRate is a bucket for all that leaves one sandbox.
+// EgressRate is a bucket: for all that leaves one sandbox (egress_rate), or for
+// all that the server carries for the nodes of an owner (own_nodes_rate).
 type EgressRate struct {
 	BytesPerSec int64 `json:"bytes_per_sec" doc:"Once burst_bytes are used up, which come back as fast. At least 1024"`
 	BurstBytes  int64 `json:"burst_bytes" doc:"At full speed"`

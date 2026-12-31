@@ -250,6 +250,7 @@ type Server struct {
 	ownerKick chan struct{}
 	settling  sync.Map
 	openReqs  openRequests // guards.go
+	traffic   traffic      // ratelimit_traffic.go
 	// rolling: the nodes that are getting new values of secrets, "" for
 	// matchLoop.
 	rolling sync.Map
@@ -381,6 +382,7 @@ func New(cfg Config) (*Server, error) {
 			s.log.Error("ha: store does not support replicas/leases/routes; HA disabled")
 		}
 	}
+	s.traffic.base, s.traffic.st, s.traffic.log = func() context.Context { return s.baseCtx }, cfg.Store, s.log
 	s.openReqs.base, s.openReqs.warn = func() context.Context { return s.baseCtx }, s.log.Warn
 	if s.ha {
 		s.openReqs.tell = func(ctx context.Context, owner string, n, most int) (bool, error) {
@@ -401,6 +403,7 @@ func (s *Server) Start() {
 	cfg := s.cfg
 	go s.nodeSyncLoop()
 	if cfg.Store != nil {
+		go s.trafficLoop()
 		s.wg.Add(4)
 		go func() {
 			defer s.wg.Done()

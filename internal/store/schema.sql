@@ -327,5 +327,11 @@ CREATE TABLE IF NOT EXISTS sandbox_queue (
     placed      BOOLEAN     NOT NULL DEFAULT false,
     placement   TEXT        NOT NULL DEFAULT ''    -- own | shared; '' = decided when it starts. Migration 49
 );
+-- What is left of own_nodes_rate, for all gateways together. Migration 49.
+CREATE TABLE IF NOT EXISTS owner_traffic (
+    owner_id   TEXT PRIMARY KEY,
+    bytes_left DOUBLE PRECISION NOT NULL,          -- below 0: taken in advance
+    at_us      BIGINT           NOT NULL           -- as of then, in microseconds since 1970
+);
 CREATE INDEX IF NOT EXISTS sandbox_queue_owner ON sandbox_queue (owner_id, seq);
 CREATE INDEX IF NOT EXISTS sandboxes_secret_state ON sandboxes (secret_state) WHERE secret_state <> 1 AND deleted_at IS NULL;

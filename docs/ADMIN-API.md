@@ -169,7 +169,8 @@ More limits for `PATCH /admin/v1/owners/{owner}`, for accounts that whoever runs
    "idle_pause": {"min_sec": 1800, "max_sec": 1800, "can_disable": false},
    "max_run": {"start_sec": 7200, "most_sec": 28800},
    "cpu": "shared",
-   "egress_rate": {"bytes_per_sec": 6250000, "burst_bytes": 536870912}},
+   "egress_rate": {"bytes_per_sec": 6250000, "burst_bytes": 536870912},
+   "own_nodes_rate": {"bytes_per_sec": 6250000, "burst_bytes": 536870912}},
  "starts_blocked": {"code": "card_required", "message": "Add a card to start your first sandbox.", "url": "https://app.example.com/billing"}}
 ```
 
@@ -185,6 +186,7 @@ More limits for `PATCH /admin/v1/owners/{owner}`, for accounts that whoever runs
 | `max_run` | How long a sandbox runs until it is paused, see [below](#the-end-of-a-run) | It is paused |
 | `cpu` | `"shared"`: a sandbox that takes too much gets less, see [below](#shared-cpus) | It gets fewer vCPUs |
 | `egress_rate` | What leaves a sandbox, see [below](#outgoing-traffic) | It leaves more slowly |
+| `own_nodes_rate` | What goes through the server to and from the [nodes of the owner](#traffic-of-the-nodes-of-an-owner) | It passes more slowly |
 
 `GET` of the owner shows them, `in_use` also has `snapshots` and `starts` (`{"minute", "hour", "day"}`, only with `max_starts`), and `GET /v1/me` shows all of it to the owner's clients, `starts_blocked` too.
 
@@ -550,7 +552,22 @@ A customer joins machines of its own. Such a node gets only sandboxes of its own
   - `limit.name` of the `429` says which one it was. One that is reached is no reason to go to the other side, and neither is a node that is full or cordoned (`503`).
   - With it, `in_use` has `own_sandboxes`, and `sandboxes` is without them. In the [queue](#waiting-for-a-free-place), a sandbox that waits for one side doesn't hold up those for the other.
   - `max_starts`, `max_storage_mib`, the `max_concurrent` of a key and the other limits count both sides together.
-- [Guards](#guards) that protect the machines of the server, `cpu` and `egress_rate`, don't hold on the owner's own nodes. The others do. An older node of the owner that doesn't know those two is used all the same.
+- [Guards](#guards) that protect the machines of the server, `cpu` and `egress_rate`, don't hold on the owner's own nodes, or only as long as the owner lets them. The others do, and so does [`own_nodes_rate`](#traffic-of-the-nodes-of-an-owner). An older node of the owner that doesn't know those two is used all the same.
+
+### Traffic of the nodes of an owner
+
+With `own_limits` in `features`. Previews, files, terminals and commands on a customer's machine still go through the server. `own_nodes_rate` in `limits` is how fast: `burst_bytes` at full speed, which come back at `bytes_per_sec`, and that rate once they are used up. The gateway counts it by itself, so it holds whatever the machine does.
+
+- It is **one bucket for the owner**: all its nodes, all their sandboxes, both directions and all replicas of the gateway together.
+- Everything between the server and the node counts, with headers: also SSH and other tunnels, the desktop, and what the server asks the node.
+- What a sandbox there sends to the internet doesn't count: that leaves on the customer's own connection.
+- Nothing is lost or refused: whoever sends has to wait. Connections that send at the same time take turns.
+- `bytes_per_sec` is at least 1024, and `burst_bytes` can be 0. With a rate that is very low, calls to the node can take too long and fail.
+- Another rate holds within seconds, also for connections that are open. A restart doesn't fill the bucket.
+- `egress_rate` is another limit, for each sandbox and only for what leaves it. The two don't change each other.
+- `sp owner set --own-nodes-rate 6.25,512` sets it from the command line, in MB a second and MiB.
+
+How replicas share it, what it costs and what was tried: [design/OWN-NODES-RATE.md](design/OWN-NODES-RATE.md).
 
 ### What such a node can do
 
@@ -562,7 +579,7 @@ Whoever has the machine can read and change all that is on it, so treat what run
 | The values of secrets that those sandboxes use, and the sessions of agents in them. On a node of the server the guest never sees these; here the machine does | Secrets of its owner that no sandbox there uses |
 | Its own node token | API keys, the join token of the server, the keys of the snapshot store, the cluster secret |
 
-It may also ignore what it is told: not pause a sandbox, not delete it, or say something else about it. So the server believes it only about sandboxes of its owner that are recorded on it, and what it counts is bounded by what an hour can have. `limits` that the server checks by itself hold anyway: `max_sandboxes`, `max_own_sandboxes`, `max_starts`, `max_requests`, `starts_blocked`.
+It may also ignore what it is told: not pause a sandbox, not delete it, or say something else about it. So the server believes it only about sandboxes of its owner that are recorded on it, and what it counts is bounded by what an hour can have. `limits` that the server checks by itself hold anyway: `max_sandboxes`, `max_own_sandboxes`, `max_starts`, `max_requests`, `own_nodes_rate`, `starts_blocked`.
 
 The server decides where a sandbox goes, and the database refuses one on the node of another owner, before that node is told anything.
 
@@ -898,7 +915,7 @@ What the service must do:
 | Who ran a command | `by` isn't there |
 | [Guards](#guards). Also `idle_pause_sec` of `-1`, whoever asks for it | `max_snapshots`, `max_requests` and `max_starts` hold, since the gateway checks them. An owner with any of the others gets no sandbox there: `409 node_too_old`. For one that is there already they don't hold until the node is upgraded, except that the gateway refuses to wake it while starts are blocked |
 
-**Nodes of an owner.** Give out join tokens for them only when every replica is of this version. The same holds for `max_own_sandboxes`: an older replica counts both sides in `max_sandboxes`. An older replica doesn't know whose a node is. It can't put a sandbox on the node of another owner, since the database refuses that, but the create fails with `500`. It doesn't know their join tokens either (`401`). Nodes of an older version can be nodes of an owner.
+**Nodes of an owner.** Give out join tokens for them only when every replica is of this version. The same holds for `max_own_sandboxes`: an older replica counts both sides in `max_sandboxes`. For `own_nodes_rate` too: what passes through an older replica isn't counted. An older replica doesn't know whose a node is. It can't put a sandbox on the node of another owner, since the database refuses that, but the create fails with `500`. It doesn't know their join tokens either (`401`). Nodes of an older version can be nodes of an owner.
 
 **Going back.** An older gateway ignores [guards](#guards) that are set and applies none; its own `PATCH` of `limits` removes them. A node keeps what it knows of them in files of their own, not in the records of its sandboxes, so an older node can still take those back. It then applies none of them either.
 

@@ -1077,6 +1077,16 @@ func (s *Server) handleTunnel(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, &apiError{code: http.StatusConflict, msg: "node registered in direct mode"})
 		return
 	}
+	counted := func(c net.Conn) net.Conn { return c }
+	if n.OwnerID != "" {
+		o, err := s.traffic.join(r.Context(), n.OwnerID)
+		if err != nil {
+			s.writeErr(w, r, s.storeErr(err))
+			return
+		}
+		defer s.traffic.leave(o)
+		counted = o.paid
+	}
 	hj, ok := w.(http.Hijacker)
 	if !ok {
 		s.writeErr(w, r, &apiError{code: http.StatusInternalServerError, msg: "hijack unsupported"})
@@ -1096,7 +1106,7 @@ func (s *Server) handleTunnel(w http.ResponseWriter, r *http.Request) {
 	if buf.Reader.Buffered() > 0 {
 		c = &bufConn{Conn: conn, r: buf.Reader}
 	}
-	if !nc.park(c) {
+	if c = counted(c); !nc.park(c) {
 		c.Close()
 		return
 	}

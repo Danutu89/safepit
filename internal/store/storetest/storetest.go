@@ -35,6 +35,7 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 	t.Run("DiskUsage", func(t *testing.T) { testDiskUsage(t, open(t)) })
 	t.Run("OwnNodes", func(t *testing.T) { testOwnNodes(t, open(t)) })
 	t.Run("OwnSandboxLimit", func(t *testing.T) { testOwnSandboxLimit(t, open(t)) })
+	t.Run("Traffic", func(t *testing.T) { testTraffic(t, open(t)) })
 	t.Run("JoinOwnNode", func(t *testing.T) { testJoinOwnNode(t, open(t)) })
 	t.Run("OwnNodeUsage", func(t *testing.T) { testOwnNodeUsage(t, open(t)) })
 	t.Run("DiskUsagePruned", func(t *testing.T) { testDiskUsagePruned(t, open(t)) })

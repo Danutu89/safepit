@@ -212,5 +212,5 @@ func ownLimitsSchema(pg bool) string {
 	if pg {
 		add = "ADD COLUMN IF NOT EXISTS"
 	}
-	return "ALTER TABLE sandbox_queue " + add + " placement TEXT NOT NULL DEFAULT ''"
+	return "ALTER TABLE sandbox_queue " + add + " placement TEXT NOT NULL DEFAULT '';" + trafficSchema
 }

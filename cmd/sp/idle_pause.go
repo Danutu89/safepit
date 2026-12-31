@@ -102,22 +102,27 @@ func ownerCPUFlag(fs *flag.FlagSet, changes *[]func(*store.OwnerLimits)) {
 	})
 }
 
-// ownerEgressFlag adds --egress-rate of sp owner set, as ownerTimeFlags does.
+// ownerEgressFlag adds --egress-rate and --own-nodes-rate of sp owner set, as
+// ownerTimeFlags does.
 func ownerEgressFlag(fs *flag.FlagSet, changes *[]func(*store.OwnerLimits)) {
-	fs.Func("egress-rate", "how fast data leaves a sandbox, in MB a second, and after a comma how many MiB leave at full speed before that, like 6.25,512; unset = no limit", func(s string) error {
-		var r *proto.EgressRate
-		if s != "unset" {
-			rate, burst, _ := strings.Cut(s, ",")
-			mb, err := strconv.ParseFloat(rate, 64)
-			mib, err2 := strconv.ParseInt(cmp.Or(burst, "0"), 10, 32)
-			if err != nil || err2 != nil || !(mb*1e6 >= proto.MinEgressRate && mb*1e6 <= proto.MaxEgressBytes) || mib < 0 {
-				return errors.New("want MB a second and MiB, like 6.25,512, or unset")
+	rate := func(name, about string, field func(*store.OwnerLimits) **proto.EgressRate) {
+		fs.Func(name, about+", in MB a second, and after a comma how many MiB pass at full speed before that, like 6.25,512; unset = no limit", func(s string) error {
+			var r *proto.EgressRate
+			if s != "unset" {
+				rate, burst, _ := strings.Cut(s, ",")
+				mb, err := strconv.ParseFloat(rate, 64)
+				mib, err2 := strconv.ParseInt(cmp.Or(burst, "0"), 10, 32)
+				if err != nil || err2 != nil || !(mb*1e6 >= proto.MinEgressRate && mb*1e6 <= proto.MaxEgressBytes) || mib < 0 {
+					return errors.New("want MB a second and MiB, like 6.25,512, or unset")
+				}
+				r = &proto.EgressRate{BytesPerSec: int64(math.Round(mb * 1e6)), BurstBytes: mib << 20}
 			}
-			r = &proto.EgressRate{BytesPerSec: int64(math.Round(mb * 1e6)), BurstBytes: mib << 20}
-		}
-		*changes = append(*changes, func(l *store.OwnerLimits) { l.EgressRate = r })
-		return nil
-	})
+			*changes = append(*changes, func(l *store.OwnerLimits) { *field(l) = r })
+			return nil
+		})
+	}
+	rate("egress-rate", "how fast data leaves a sandbox", func(l *store.OwnerLimits) **proto.EgressRate { return &l.EgressRate })
+	rate("own-nodes-rate", "how fast data passes through this server to and from the owner's own nodes, all together", func(l *store.OwnerLimits) **proto.EgressRate { return &l.OwnNodesRate })
 }
 
 func ownerTimes(l store.OwnerLimits) (out []string) {
@@ -144,9 +149,14 @@ func ownerTimes(l store.OwnerLimits) (out []string) {
 	if l.CPU != "" {
 		out = append(out, "cpu="+l.CPU)
 	}
-	if r := l.EgressRate; r != nil {
-		f := func(n float64) string { return strconv.FormatFloat(n, 'f', -1, 64) }
-		out = append(out, "egress-rate="+f(float64(r.BytesPerSec)/1e6)+","+f(float64(r.BurstBytes)/(1<<20)))
+	for _, r := range []struct {
+		flag string
+		rate *proto.EgressRate
+	}{{"egress-rate", l.EgressRate}, {"own-nodes-rate", l.OwnNodesRate}} {
+		if r.rate != nil {
+			f := func(n float64) string { return strconv.FormatFloat(n, 'f', -1, 64) }
+			out = append(out, r.flag+"="+f(float64(r.rate.BytesPerSec)/1e6)+","+f(float64(r.rate.BurstBytes)/(1<<20)))
+		}
 	}
 	return out
 }

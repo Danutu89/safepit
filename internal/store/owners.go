@@ -59,6 +59,7 @@ type OwnerLimits struct {
 	MaxRun                 *proto.MaxRun      `json:"max_run,omitempty"`
 	CPU                    string             `json:"cpu,omitempty"`
 	EgressRate             *proto.EgressRate  `json:"egress_rate,omitempty"`
+	OwnNodesRate           *proto.EgressRate  `json:"own_nodes_rate,omitempty"`
 }
 
 // The names of the limits, as in the JSON of OwnerLimits.
@@ -274,6 +275,12 @@ type OwnerStore interface {
 	UseOfOwner(ctx context.Context, id string) (OwnerUse, error)
 	// OwnSandboxes is how many of OwnerUse.Sandboxes are on nodes of the owner.
 	OwnSandboxes(ctx context.Context, id string) (int, error)
+	// TrafficRates returns the OwnNodesRate of those of owners that have one.
+	TrafficRates(ctx context.Context, owners []string) (map[string]proto.EgressRate, error)
+	// TakeTraffic takes n bytes, or gives back -n, from the bucket that an owner
+	// with the rate r has for the traffic of its own nodes, and returns what is
+	// left in it at now: less than nothing is what has to come back first.
+	TakeTraffic(ctx context.Context, owner string, n int64, r proto.EgressRate, now time.Time) (left int64, err error)
 	// SuspendedOwners are the ids of all.
 	SuspendedOwners(ctx context.Context) ([]string, error)
 	// ListUnsettled returns the live sandboxes whose Suspended doesn't say what
