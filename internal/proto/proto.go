@@ -111,10 +111,14 @@ const (
 	// NodeFeatureSleeps: the node says how its sandboxes sleep (SleepsRequest), and
 	// the steps take and forget of a move.
 	NodeFeatureSleeps = "sleeps"
+	// NodeFeatureSleepAll: HeartbeatResponse.SleepAll.
+	NodeFeatureSleepAll = "sleep_all"
+	// NodeFeatureSpaces: the calls of spaces.go.
+	NodeFeatureSpaces = "spaces"
 )
 
 // NodeFeatures are those of this version.
-var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun, NodeFeatureGuard, NodeFeatureGuardTimes, NodeFeatureGuardCPU, NodeFeatureGuardEgress, NodeFeatureMove, NodeFeatureResources, NodeFeatureSealed, NodeFeatureSleeps}
+var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun, NodeFeatureGuard, NodeFeatureGuardTimes, NodeFeatureGuardCPU, NodeFeatureGuardEgress, NodeFeatureMove, NodeFeatureResources, NodeFeatureSealed, NodeFeatureSleeps, NodeFeatureSpaces, NodeFeatureSleepAll}
 
 // ---- Public API ----
 
@@ -792,6 +796,25 @@ type RegisterNodeRequest struct {
 	Features []string `json:"features,omitempty"`
 	// Resources is nil when the node doesn't know what it has.
 	Resources *NodeResources `json:"resources,omitempty"`
+	// Built is version.Built in RFC 3339, "" when the node doesn't know.
+	Built string `json:"built,omitempty"`
+	// Closed: the node takes no new sandboxes until it passed its entry test. A
+	// gateway that doesn't know it finds out when the node refuses one.
+	Closed bool `json:"closed,omitempty"`
+	// Labels count until somebody sets others at the gateway. nil: the node was
+	// told none.
+	Labels NodeLabels `json:"labels,omitempty"`
+}
+
+// NodeSleepAll is how far a node is with the HeartbeatResponse.SleepAll that it
+// was told: it puts all of its sandboxes to sleep and lets none wake.
+type NodeSleepAll struct {
+	ID string `json:"id"`
+	// Left is how many don't sleep yet, and Waiting are some of them.
+	Left    int      `json:"left"`
+	Waiting []string `json:"waiting,omitempty"`
+	// Error is why the node doesn't do it at all.
+	Error string `json:"error,omitempty"`
 }
 
 // RegisterNodeResponse carries the token the gateway will present to the node.
@@ -799,6 +822,9 @@ type RegisterNodeResponse struct {
 	NodeToken           string `json:"node_token"`
 	HeartbeatIntervalS  int    `json:"heartbeat_interval_s"`
 	HeartbeatIntervalMs int    `json:"heartbeat_interval_ms,omitempty"`
+	// Labels are those that the node has at the gateway. A gateway from before
+	// labels says none.
+	Labels NodeLabels `json:"labels,omitempty"`
 }
 
 // HeartbeatRequest is POST /internal/v1/nodes/{id}/heartbeat.
@@ -806,10 +832,14 @@ type HeartbeatRequest struct {
 	Sandboxes       int    `json:"sandboxes"`
 	CPUTemplate     string `json:"cpu_template,omitempty"`
 	SnapshotsShared bool   `json:"snapshots_shared,omitempty"`
-	// SandboxIDs, Features and Resources are the same as in RegisterNodeRequest.
+	// SandboxIDs, Features, Resources and Built are the same as in
+	// RegisterNodeRequest.
 	SandboxIDs *[]string      `json:"sandbox_ids,omitempty"`
 	Features   []string       `json:"features,omitempty"`
 	Resources  *NodeResources `json:"resources,omitempty"`
+	Built      string         `json:"built,omitempty"`
+	// SleepAll is nil when the node wasn't told to.
+	SleepAll *NodeSleepAll `json:"sleep_all,omitempty"`
 	// Stored is how many bytes each hibernated sandbox takes in the snapshot
 	// store. Nil means that the node is too old to say.
 	Stored map[string]int64 `json:"stored"`
@@ -821,6 +851,8 @@ type HeartbeatRequest struct {
 	// Draining: the node stops soon and takes no new sandboxes. A gateway that
 	// doesn't know it finds out when the node refuses one.
 	Draining bool `json:"draining,omitempty"`
+	// Closed is the same as in RegisterNodeRequest.
+	Closed bool `json:"closed,omitempty"`
 	// Moves are the moves that the node is in, out or in, by sandbox: the id of
 	// each. Whichever is over gets a MoveSettle. SandboxIDs has those as well.
 	Moves map[string]string `json:"moves,omitempty"`
@@ -861,6 +893,9 @@ type HeartbeatResponse struct {
 	NodeToken string `json:"node_token,omitempty"`
 	// UsageTaken: all of HeartbeatRequest.Usage is in the store.
 	UsageTaken bool `json:"usage_taken,omitempty"`
+	// SleepAll is the id of the wish that all sandboxes of the node sleep, for a
+	// reboot of its machine. "" ends it. Nil: this gateway doesn't know.
+	SleepAll *string `json:"sleep_all,omitempty"`
 }
 
 // Error is the JSON error body of nodes and guest-agents. The gateway adds to it,

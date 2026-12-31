@@ -337,7 +337,7 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 		return store.Sandbox{}, err
 	}
 	if q.mayWait() {
-		if w, waits, err := s.enqueue(ctx, c, sb, q); waits || err != nil {
+		if w, waits, err := s.enqueue(ctx, c, sb, on, q); waits || err != nil {
 			return w, err
 		}
 	}
@@ -349,7 +349,9 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 		case from != nil:
 			return &apiError{code: http.StatusServiceUnavailable, msg: "no node that has the snapshot " + from.Name + " is connected with room for a sandbox; it was made on " + from.NodeID}
 		case on != "":
-			return &apiError{code: http.StatusServiceUnavailable, msg: "none of the own nodes of this owner is connected with room for a sandbox"}
+			return &apiError{code: http.StatusServiceUnavailable, msg: "none of the own nodes of this owner is connected with room for a sandbox" + w.whyNone(nodes)}
+		case w.limited():
+			return &apiError{code: http.StatusServiceUnavailable, msg: "no node" + w.whose() + " is connected with room for a sandbox" + w.whyNone(nodes)}
 		}
 		return err
 	}
@@ -367,7 +369,7 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	} else {
 		err = s.createSandbox(ctx, c, sb)
 		if q.mayWait() && limitOf(err) != "" { // somebody was faster
-			if w, waits, qerr := s.enqueue(ctx, c, sb, q); waits || qerr != nil {
+			if w, waits, qerr := s.enqueue(ctx, c, sb, on, q); waits || qerr != nil {
 				return w, qerr
 			}
 		}
@@ -392,12 +394,15 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 		Auth: sessions, IdleLimits: idle, Run: req.Run, Key: keyOf(from),
 	}
 	for {
-		if err = nc.do(ctx, http.MethodPost, path, start, &ns); !isNodeFull(err) {
+		if err = nc.do(ctx, http.MethodPost, path, start, &ns); !notTaken(err) || ctx.Err() != nil {
 			break
 		}
 		refused := err
 		if nc, err = s.nextNode(ctx, &sb, nodes, w); err != nil {
 			discard(refused)
+			if errors.Is(err, ErrNoCapacity) && !isNodeFull(refused) {
+				return store.Sandbox{}, refused // the only node that would do can't be reached
+			}
 			return store.Sandbox{}, noRoom(err)
 		}
 		if q.claimed() {
@@ -474,7 +479,7 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 	}
 	w := wantFor(c, child, side(srcNode.OwnerID))
 	_, sameNode := roomOn(srcNode, load[sb.NodeID], w.room)
-	if srcNode.Cordoned || srcNode.State == proto.NodeDraining {
+	if !takesNew(srcNode) || !w.pools.Allows(srcNode.Labels) {
 		sameNode = false
 	}
 	// refused is why the last node that was asked didn't take the child, which is
@@ -509,7 +514,11 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 	// Cross-node fork: both nodes must share a snapshot store and the
 	// destination must have the same runtime and cpu_template.
 	if !sharesSnapshots(srcNode) {
-		return store.Sandbox{}, &apiError{code: http.StatusConflict, msg: "node " + srcNode.ID + " takes no new sandboxes now, and a cross-node fork requires a shared snapshot store on both nodes; that one uses a node-local store"}
+		now := " now"
+		if !w.pools.Allows(srcNode.Labels) {
+			now = " of this owner"
+		}
+		return store.Sandbox{}, &apiError{code: http.StatusConflict, msg: "node " + srcNode.ID + " takes no new sandboxes" + now + ", and a cross-node fork requires a shared snapshot store on both nodes; that one uses a node-local store"}
 	}
 	nodes, err := s.cfg.Store.ListNodes(ctx)
 	if err != nil {
@@ -532,7 +541,7 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 			case errors.Is(err, ErrNoCapacity) && private != "":
 				err = &apiError{code: http.StatusConflict, msg: "cross-node fork requires a shared snapshot store on both nodes; destination node " + private + " uses a node-local store"}
 			case errors.Is(err, ErrNoCapacity):
-				err = &apiError{code: http.StatusConflict, msg: "no other node with runtime " + sb.Runtime + " and cpu_template " + strconv.Quote(srcNode.CPUTemplate) + " has free capacity for a cross-node fork"}
+				err = &apiError{code: http.StatusConflict, msg: "no other node with runtime " + sb.Runtime + " and cpu_template " + strconv.Quote(srcNode.CPUTemplate) + w.whose() + " has free capacity for a cross-node fork"}
 			case err == nil && !sharesSnapshots(dest):
 				private, w.not[dest.ID] = dest.ID, true
 				continue
@@ -579,13 +588,15 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 		IdleLimits:     idle,
 	}
 	for {
-		if err = destNC.do(ctx, http.MethodPost, "/internal/v1/sandboxes/restore", restore, &ns); !isNodeFull(err) {
+		if err = destNC.do(ctx, http.MethodPost, "/internal/v1/sandboxes/restore", restore, &ns); !notTaken(err) || ctx.Err() != nil {
 			refused = err
 			break
 		}
 		refused, w.not[child.NodeID] = err, true
 		if dest, destNC, err = pick(); err == nil {
 			err = s.putOn(ctx, &child, dest)
+		} else if !isNodeFull(refused) {
+			err = refused
 		}
 		if err != nil {
 			break

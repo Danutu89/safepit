@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"github.com/Danutu89/safepit/internal/proto"
 )
 
 // Sandboxes that wait for a free place. One is not in the table of sandboxes,
@@ -54,6 +56,9 @@ type QueuedSandbox struct {
 	RetryAt    *time.Time `json:"retry_at,omitempty"`
 	Claim      string     `json:"claim,omitempty"`
 	ClaimUntil *time.Time `json:"claim_until,omitempty"`
+	// Placement is the side it can only start on, one of proto.Placement*, "" when
+	// that is decided then.
+	Placement string `json:"placement,omitempty"`
 	// Placed: it has its place, as a sandbox in the state "creating".
 	Placed bool `json:"placed,omitempty"`
 }
@@ -67,7 +72,9 @@ func (w QueuedSandbox) Claimed(now time.Time) bool {
 type QueueStore interface {
 	// EnqueueSandbox adds w to the queue of its owner and reports whether it did:
 	// not when there is a place within q and nobody waits for it. One whose key
-	// has no place left waits for none that another one could have. It returns a
+	// has no place left waits for none that another one could have, and neither do
+	// those for the nodes of the owner (OnOwn of q) and for others wait for each
+	// other when they have a limit each. It returns a
 	// *LimitError for more than MaxQueued or for a size over a limit, and a
 	// *SuspendedError.
 	EnqueueSandbox(ctx context.Context, w QueuedSandbox, q Quota, evs ...Event) (bool, error)
@@ -97,26 +104,30 @@ type QueueStore interface {
 }
 
 // Fits reports whether one more sandbox is within q and the limits of its owner.
-func (q Quota) Fits(l OwnerLimits, owned, keyed int) bool { return q.check(l, owned, keyed, 1) == nil }
+func (q Quota) Fits(l OwnerLimits, have Live) bool { return q.check(l, have, 1) == nil }
 
 // waits reports whether one more sandbox with the key keyID has to wait, behind
 // the others of its owner or for a place.
-func (q Quota) waits(l OwnerLimits, keyID string, live map[string]int, queue []QueuedSandbox) bool {
-	owned := 0
+func (q Quota) waits(l OwnerLimits, keyID string, live map[string]int, own int, queue []QueuedSandbox) bool {
+	have := Live{Keyed: live[keyID], Own: own}
 	for _, n := range live {
-		owned += n
+		have.Owned += n
 	}
-	if q.check(l, owned, live[keyID], 1) != nil {
+	if q.check(l, have, 1) != nil {
 		return true
 	}
+	other := proto.PlacementOwn
+	if q.OnOwn {
+		other = proto.PlacementShared
+	}
 	return slices.ContainsFunc(queue, func(w QueuedSandbox) bool {
-		return !w.Placed && (w.KeyMax <= 0 || live[w.Sandbox.APIKeyID] < w.KeyMax)
+		return !w.Placed && (w.KeyMax <= 0 || live[w.Sandbox.APIKeyID] < w.KeyMax) && (l.MaxOwnSandboxes == nil || w.Placement != other)
 	})
 }
 
 // enqueue checks w against what its owner o has, and gives it its place. noStart
 // is why it can't start now, of the limits of starts.
-func (w *QueuedSandbox) enqueue(o *Owner, q Quota, live map[string]int, queue []QueuedSandbox, noStart error) (bool, error) {
+func (w *QueuedSandbox) enqueue(o *Owner, q Quota, live map[string]int, own int, queue []QueuedSandbox, noStart error) (bool, error) {
 	if err := cmp.Or(o.checkSuspended(), o.checkStarts()); err != nil {
 		return false, err
 	}
@@ -130,7 +141,7 @@ func (w *QueuedSandbox) enqueue(o *Owner, q Quota, live map[string]int, queue []
 	if le := (*LimitError)(nil); errors.As(noStart, &le) && le.RetryAfter == 0 {
 		return false, noStart // for that, waiting is in vain
 	}
-	if noStart == nil && !q.waits(l, w.Sandbox.APIKeyID, live, queue) {
+	if noStart == nil && !q.waits(l, w.Sandbox.APIKeyID, live, own, queue) {
 		return false, nil
 	}
 	waiting := 0
@@ -200,7 +211,7 @@ func (m *Memory) EnqueueSandbox(ctx context.Context, w QueuedSandbox, q Quota, e
 	defer m.mu.Unlock()
 	owner := w.Sandbox.OwnerID
 	o := m.owner(owner)
-	if yes, err := w.enqueue(o, q, m.live(owner), m.queueOf(owner), m.startsLeft(o, 1, q.now())); !yes {
+	if yes, err := w.enqueue(o, q, m.live(owner), m.ownSandboxes(owner), m.queueOf(owner), m.startsLeft(o, 1, q.now())); !yes {
 		return false, err
 	}
 	if _, ok := m.data.Queue[w.Sandbox.ID]; ok {
@@ -369,8 +380,8 @@ CREATE INDEX IF NOT EXISTS sandbox_queue_owner ON sandbox_queue (owner_id, seq);
 }
 
 const (
-	queueCols    = "sandbox_id, owner_id, seq, sandbox, key_max, expires_at, attempts, retry_at, claim, claim_until, placed"
-	insertQueued = "INSERT INTO sandbox_queue (" + queueCols + ", request) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+	queueCols    = "sandbox_id, owner_id, seq, sandbox, key_max, expires_at, attempts, retry_at, claim, claim_until, placed, placement"
+	insertQueued = "INSERT INTO sandbox_queue (" + queueCols + ", request) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 	liveQuery    = "SELECT api_key_id, COUNT(*) FROM sandboxes WHERE owner_id = ? AND deleted_at IS NULL AND state <> 'lost' GROUP BY api_key_id"
 )
 
@@ -380,7 +391,7 @@ func (s *SQL) queuedArgs(w QueuedSandbox) ([]any, error) {
 		return nil, err
 	}
 	return []any{w.Sandbox.ID, w.Sandbox.OwnerID, w.Seq, string(shown), w.KeyMax, s.timeArg(w.ExpiresAt), w.Attempts, s.timePtr(w.RetryAt),
-		w.Claim, s.timePtr(w.ClaimUntil), s.boolArg(w.Placed), w.Request}, nil
+		w.Claim, s.timePtr(w.ClaimUntil), s.boolArg(w.Placed), w.Placement, w.Request}, nil
 }
 
 // querier is a transaction or the database.
@@ -401,7 +412,7 @@ func (s *SQL) queue(ctx context.Context, db querier, where string, args ...any) 
 		var w QueuedSandbox
 		var id, owner, shown string
 		var expires, retry, until, placed any
-		if err := rows.Scan(&id, &owner, &w.Seq, &shown, &w.KeyMax, &expires, &w.Attempts, &retry, &w.Claim, &until, &placed); err != nil {
+		if err := rows.Scan(&id, &owner, &w.Seq, &shown, &w.KeyMax, &expires, &w.Attempts, &retry, &w.Claim, &until, &placed, &w.Placement); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(shown), &w.Sandbox); err != nil {
@@ -447,6 +458,12 @@ func (s *SQL) EnqueueSandbox(ctx context.Context, w QueuedSandbox, q Quota, evs 
 		if err != nil {
 			return err
 		}
+		own := 0
+		if o != nil && o.Limits.MaxOwnSandboxes != nil {
+			if own, _, err = s.onOwnNodes(ctx, tx, owner, ""); err != nil {
+				return err
+			}
+		}
 		queue, err := s.queue(ctx, tx, " WHERE owner_id = ?", owner)
 		if err != nil {
 			return err
@@ -455,7 +472,7 @@ func (s *SQL) EnqueueSandbox(ctx context.Context, w QueuedSandbox, q Quota, evs 
 		if noStart != nil && !errors.As(noStart, new(*LimitError)) {
 			return noStart
 		}
-		if queued, err = w.enqueue(o, q, live, queue, noStart); !queued {
+		if queued, err = w.enqueue(o, q, live, own, queue, noStart); !queued {
 			return err
 		}
 		args, err := s.queuedArgs(w)

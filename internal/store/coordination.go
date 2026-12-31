@@ -18,6 +18,18 @@ type Quota struct {
 	Key   int // created with the sandbox's API key
 	// Now is when they start, for the limits of starts; zero is now.
 	Now time.Time
+	// OnOwn: they go to a node of their owner. Only for one that has no node yet,
+	// see EnqueueSandbox.
+	OnOwn bool
+}
+
+// Live counts the live sandboxes that a Quota is about.
+type Live struct {
+	Owned int // of the owner
+	Keyed int // of those, made with the key
+	// Own are those of Owned on nodes of the owner. It is only counted for
+	// OwnerLimits.MaxOwnSandboxes.
+	Own int
 }
 
 func (q Quota) now() time.Time {
@@ -33,23 +45,32 @@ func (q Quota) Check(owned, keyed int) error { return q.CheckN(owned, keyed, 1) 
 
 // CheckN is Check for n new sandboxes, of which all have to fit.
 func (q Quota) CheckN(owned, keyed, n int) error {
-	return q.check(OwnerLimits{}, owned, keyed, n)
+	return q.check(OwnerLimits{}, Live{Owned: owned, Keyed: keyed}, n)
 }
 
-// check is CheckN with the limits of the owner, which win over q.Owner.
-func (q Quota) check(l OwnerLimits, owned, keyed, n int) error {
-	if most, ok := l.sandboxes(q.Owner); ok && owned+n > most {
-		return &QuotaError{Max: most, Used: owned}
+// check is CheckN with the limits of the owner, which win over q.Owner. Those on
+// the owner's own nodes have a limit apart if it was set.
+func (q Quota) check(l OwnerLimits, have Live, n int) error {
+	most, ok := l.sandboxes(q.Owner)
+	used, own := have.Owned, false
+	if l.MaxOwnSandboxes != nil {
+		if used, own = have.Owned-have.Own, q.OnOwn; own {
+			most, ok = Limited(l.MaxOwnSandboxes)
+			used = have.Own
+		}
 	}
-	if q.Key > 0 && keyed+n > q.Key {
-		return &QuotaError{Max: q.Key, Used: keyed, Key: true}
+	if ok && used+n > most {
+		return &QuotaError{Max: most, Used: used, Own: own}
+	}
+	if q.Key > 0 && have.Keyed+n > q.Key {
+		return &QuotaError{Max: q.Key, Used: have.Keyed, Key: true}
 	}
 	return nil
 }
 
 // checkNew returns why the owner o, nil when nothing was decided about them, may
 // not have sbs too. Their storage is checked apart: it takes a query.
-func (q Quota) checkNew(o *Owner, owned, keyed int, sbs []Sandbox) error {
+func (q Quota) checkNew(o *Owner, have Live, sbs []Sandbox) error {
 	if err := cmp.Or(o.checkSuspended(), o.checkStarts()); err != nil {
 		return err
 	}
@@ -62,7 +83,7 @@ func (q Quota) checkNew(o *Owner, owned, keyed int, sbs []Sandbox) error {
 			return err
 		}
 	}
-	return q.check(l, owned, keyed, len(sbs))
+	return q.check(l, have, len(sbs))
 }
 
 // QuotaError is returned by CreateSandboxWithQuota when the owner, or the API
@@ -70,11 +91,15 @@ func (q Quota) checkNew(o *Owner, owned, keyed int, sbs []Sandbox) error {
 type QuotaError struct {
 	Max, Used int
 	Key       bool // the limit is the API key's
+	Own       bool // it is OwnerLimits.MaxOwnSandboxes
 }
 
 func (e *QuotaError) Error() string {
 	if e.Key {
 		return fmt.Sprintf("sandbox quota exceeded for this API key (max %d)", e.Max)
+	}
+	if e.Own {
+		return fmt.Sprintf("sandbox quota exceeded for the own nodes of this owner (max %d)", e.Max)
 	}
 	return fmt.Sprintf("sandbox quota exceeded for owner (max %d)", e.Max)
 }

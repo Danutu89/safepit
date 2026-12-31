@@ -51,6 +51,19 @@ func keepMemory(total int64) int64 { return min(max(total/16, 256), 4<<10) }
 // keepDisk is the same for the disk: a sandbox that can't write breaks.
 func keepDisk(total int64) int64 { return min(total/20, 20<<10) }
 
+// Entry is what the entry test of the machine found (sp node check).
+type Entry struct {
+	Closed   bool // the node takes no new sandboxes; those it has go on, and wake
+	PortMbps int  // measured; 0: not known
+}
+
+func (n *Node) entry() Entry {
+	if n.cfg.Entry == nil {
+		return Entry{}
+	}
+	return n.cfg.Entry(n.cpuTemplate())
+}
+
 // resources is what the node has now, nil when its runtime doesn't know.
 func (n *Node) resources() *proto.NodeResources {
 	rt, ok := n.cfg.Runtime.(runtime.Roomer)
@@ -67,6 +80,9 @@ func (n *Node) resources() *proto.NodeResources {
 		MemoryMiB: room.TotalMemory >> 20, CPUs: int64(room.CPUs), DiskMiB: room.TotalDisk >> 20, DiskFreeMiB: max(room.DiskBytes, 0) >> 20,
 		KeepMemoryMiB: int64(set.KeepMemoryMiB), KeepCPUs: int64(set.KeepCPUs), KeepDiskMiB: int64(set.KeepDiskMiB),
 		MemoryOvercommit: set.MemoryOvercommit, CPUOvercommit: set.CPUOvercommit, PortMbps: int64(set.PortMbps),
+	}
+	if res.PortMbps == 0 {
+		res.PortMbps = int64(n.entry().PortMbps)
 	}
 	if res.KeepMemoryMiB == 0 {
 		res.KeepMemoryMiB = keepMemory(res.MemoryMiB)

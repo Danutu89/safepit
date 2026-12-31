@@ -181,6 +181,7 @@ jobs:
       - run: sh scripts/test-install.sh
       - run: sh scripts/test-install-cli.sh
       - run: sh scripts/test-selfhost.sh
+      - run: sh scripts/test-node-install.sh
 
   sdk-typescript:
     name: TypeScript SDK
@@ -302,6 +303,11 @@ jobs:
       - name: Run it again
         shell: bash # with pipefail
         run: sudo sh bin/safepit-selfhost-amd64/selfhost.sh | grep "everything is up to date"
+      # Fewer sandboxes than the 50 of a real entry test: this one runs after all of
+      # the above, on a runner with nested virtualization.
+      - run: sh scripts/test-server-node.sh bin/safepit-selfhost-amd64
+        env:
+          FULL_ARGS: --sandboxes=10
       - if: failure()
         run: sudo journalctl -u safepit-server -n 100 --no-pager
 

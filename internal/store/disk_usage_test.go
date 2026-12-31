@@ -20,6 +20,8 @@ func dropOwnNodes(t *testing.T, db *sql.DB) {
 	if db.QueryRow("SELECT sqlite_version()").Scan(new(string)) == nil {
 		drops = []string{"DROP TRIGGER own_node_insert_sandboxes", "DROP TRIGGER own_node_update_sandboxes", "DROP TRIGGER own_node_insert_snapshots", "DROP TRIGGER own_node_update_snapshots"}
 	}
+	// Migration 49, own_nodes.go.
+	drops = append(drops, "ALTER TABLE sandbox_queue DROP COLUMN placement", "ALTER TABLE nodes DROP COLUMN built", "ALTER TABLE nodes DROP COLUMN sleep", "DROP TABLE owner_traffic")
 	for _, q := range append(drops, "ALTER TABLE nodes DROP COLUMN owner_id", "ALTER TABLE join_tokens DROP COLUMN owner_id", "ALTER TABLE usage_hours DROP COLUMN own_node") {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatalf("%s: %v", q, err)
@@ -63,7 +65,7 @@ func TestUpgradeCountsDisks(t *testing.T) {
 		for _, q := range []string{
 			"DROP INDEX IF EXISTS sandboxes_moving",
 			"DROP INDEX IF EXISTS sandboxes_node_load",
-			"ALTER TABLE nodes DROP COLUMN resources",
+			"ALTER TABLE nodes DROP COLUMN resources", "ALTER TABLE nodes DROP COLUMN labels", "ALTER TABLE owners DROP COLUMN pools",
 			"ALTER TABLE sandboxes DROP COLUMN sleep", "ALTER TABLE sandboxes DROP COLUMN sleep_n",
 			"ALTER TABLE sandboxes DROP COLUMN move_id",
 			"ALTER TABLE sandboxes DROP COLUMN move_to",

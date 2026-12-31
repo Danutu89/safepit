@@ -52,6 +52,8 @@ func ownerErr(err error) error {
 		name := store.LimitSandboxes
 		if qe.Key {
 			name = limitConcurrent
+		} else if qe.Own {
+			name = store.LimitOwnSandboxes
 		}
 		out := quotaError(qe.Error())
 		out.limit = &proto.ErrorLimit{Name: name, Max: int64(qe.Max), Used: int64(qe.Used)}
@@ -214,6 +216,11 @@ func protoDefault(o store.Owner) *proto.OwnerDefault {
 func (s *Server) inUse(ctx context.Context, owner string, l store.OwnerLimits) (*proto.OwnerInUse, error) {
 	u, err := s.cfg.Store.UseOfOwner(ctx, owner)
 	out := &proto.OwnerInUse{Sandboxes: u.Sandboxes, Queued: u.Queued, Snapshots: u.Snapshots, SnapshotBytes: u.SnapshotBytes, AsleepBytes: u.AsleepBytes}
+	if err == nil && l.MaxOwnSandboxes != nil {
+		var own int
+		own, err = s.cfg.Store.OwnSandboxes(ctx, owner)
+		out.OwnSandboxes, out.Sandboxes = &own, max(u.Sandboxes-own, 0) // read one after the other
+	}
 	if err == nil && l.MaxStarts != nil {
 		var starts proto.StartsInUse
 		starts, err = s.cfg.Store.StartsOfOwner(ctx, owner, time.Now())
@@ -223,7 +230,7 @@ func (s *Server) inUse(ctx context.Context, owner string, l store.OwnerLimits) (
 }
 
 func (s *Server) protoOwner(ctx context.Context, o store.Owner) (proto.Owner, error) {
-	out := proto.Owner{ID: o.ID, Limits: proto.OwnerLimits(o.Limits), Default: protoDefault(o), StartsBlocked: o.StartsBlocked, CPULimited: o.CPULimited(time.Now()), CreatedAt: o.CreatedAt.UTC(), UpdatedAt: o.UpdatedAt.UTC()}
+	out := proto.Owner{ID: o.ID, Limits: proto.OwnerLimits(o.Limits), Default: protoDefault(o), Pools: o.Pools, StartsBlocked: o.StartsBlocked, CPULimited: o.CPULimited(time.Now()), CreatedAt: o.CreatedAt.UTC(), UpdatedAt: o.UpdatedAt.UTC()}
 	if o.Suspension == nil {
 		return out, nil
 	}
@@ -363,6 +370,7 @@ func CheckOwnerLimits(l proto.OwnerLimits) error {
 		{"max_starts.hour", starts.Hour, 0},
 		{"max_starts.day", starts.Day, 0},
 		{store.LimitSandboxes, l.MaxSandboxes, 0},
+		{store.LimitOwnSandboxes, l.MaxOwnSandboxes, 0},
 		{store.LimitVCPUs, l.MaxVCPUsPerSandbox, 1},
 		{store.LimitMemory, l.MaxMemoryMiBPerSandbox, proto.MinMemoryMiB},
 		{store.LimitDisk, l.MaxDiskMiBPerSandbox, minDiskMiB},
@@ -388,8 +396,10 @@ func CheckOwnerLimits(l proto.OwnerLimits) error {
 	if l.CPU != "" && l.CPU != proto.CPUShared {
 		return badBody("limits.cpu must be %q, or left out", proto.CPUShared)
 	}
-	if r := l.EgressRate; r != nil && (r.BytesPerSec < proto.MinEgressRate || r.BytesPerSec > proto.MaxEgressBytes || r.BurstBytes < 0 || r.BurstBytes > proto.MaxEgressBytes) {
-		return badBody("limits.egress_rate: bytes_per_sec must be at least %d, and burst_bytes at least 0", proto.MinEgressRate)
+	for name, r := range map[string]*proto.EgressRate{"egress_rate": l.EgressRate, "own_nodes_rate": l.OwnNodesRate} {
+		if r != nil && (r.BytesPerSec < proto.MinEgressRate || r.BytesPerSec > proto.MaxEgressBytes || r.BurstBytes < 0 || r.BurstBytes > proto.MaxEgressBytes) {
+			return badBody("limits.%s: bytes_per_sec must be at least %d, and burst_bytes at least 0", name, proto.MinEgressRate)
+		}
 	}
 	return nil
 }
@@ -442,11 +452,11 @@ func notReady(snapshot string) error {
 	return &apiError{code: http.StatusConflict, msg: "the snapshot " + snapshot + " is not ready"}
 }
 
-// ChangeOwner sets the limits and the default of an owner, for the admin API and
+// ChangeOwner sets the limits, the default and the pools of an owner, for the admin API and
 // for sp owner set.
 func ChangeOwner(ctx context.Context, st store.Store, owner string, req proto.UpdateOwnerRequest) (store.Owner, error) {
-	if req.Limits == nil && req.Default == nil && req.StartsBlocked == nil {
-		return store.Owner{}, badBody("nothing to change: send limits, default or starts_blocked")
+	if req.Limits == nil && req.Default == nil && req.StartsBlocked == nil && req.Pools == nil {
+		return store.Owner{}, badBody("nothing to change: send limits, default, pools or starts_blocked")
 	}
 	if err := CheckNewOwner(ctx, st, owner); err != nil {
 		return store.Owner{}, err
@@ -470,6 +480,12 @@ func ChangeOwner(ctx context.Context, st store.Store, owner string, req proto.Up
 			return store.Owner{}, err
 		}
 		ch.StartsBlocked = req.StartsBlocked
+	}
+	if req.Pools != nil {
+		if err := req.Pools.Check(); err != nil {
+			return store.Owner{}, badBody("pools.%s", err)
+		}
+		ch.Pools = req.Pools
 	}
 	o, err := st.SetOwner(ctx, owner, ch)
 	if errors.Is(err, store.ErrConflict) { // it went away meanwhile

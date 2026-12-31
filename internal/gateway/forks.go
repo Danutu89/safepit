@@ -218,7 +218,7 @@ func (s *Server) placeForks(ctx context.Context, c caller, sb store.Sandbox, chi
 		load[id] = l
 	}
 	room := 0
-	if !full[src.ID] && !src.Cordoned && src.State != proto.NodeDraining {
+	if !full[src.ID] && takesNew(src) && w.pools.Allows(src.Labels) {
 		for room < len(children) {
 			if yes, _ := roomOn(src, load[src.ID], w.room); !yes {
 				break
@@ -239,6 +239,9 @@ func (s *Server) placeForks(ctx context.Context, c caller, sb store.Sandbox, chi
 		return false, nil
 	}
 	refuse := func(why string) (bool, error) {
+		if !w.pools.Allows(src.Labels) {
+			return false, &apiError{code: http.StatusConflict, msg: fmt.Sprintf("the node %s takes no new sandboxes of this owner%s; none was made", src.ID, why)}
+		}
 		return false, &apiError{code: http.StatusConflict, msg: fmt.Sprintf("the node %s has room for %d of the %d forks%s; none was made", src.ID, room, len(children), why)}
 	}
 	if !elsewhere {
@@ -261,7 +264,7 @@ func (s *Server) placeForks(ctx context.Context, c caller, sb store.Sandbox, chi
 			return Pick(nodes, w, load, connected, time.Now())
 		})
 		if errors.Is(err, ErrNoCapacity) {
-			return refuse(fmt.Sprintf(", and the other nodes that can run them for %d more", i))
+			return refuse(fmt.Sprintf(", and the other nodes%s that can run them for %d more", w.whose(), i))
 		}
 		if err != nil {
 			return false, err

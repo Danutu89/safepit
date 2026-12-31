@@ -98,10 +98,10 @@ release:
 	cp LICENSE THIRD_PARTY_NOTICES dist/
 	cp scripts/install.sh dist/install.sh
 	# The installers of a release install that release.
-	for f in selfhost.sh install-cli.sh; do \
+	for f in selfhost.sh node-install.sh install-cli.sh; do \
 		sed 's/^  RELEASE=""$$/  RELEASE="$(if $(VERSION),v$(VERSION))"/' "scripts/$$f" > "dist/$$f" || exit 1; \
 	done
-	chmod 0755 dist/install.sh dist/install-cli.sh dist/selfhost.sh
+	chmod 0755 dist/install.sh dist/install-cli.sh dist/selfhost.sh dist/node-install.sh
 	set -e; for a in amd64 arm64; do \
 		scripts/build-rootfs.sh --template base --format tar --arch $$a; \
 		gzip -nc "$(BIN)/base-rootfs-$$a.tar" > "dist/base-rootfs-$$a.tar.gz"; \
@@ -110,7 +110,7 @@ release:
 	$(if $(AGENT_TEMPLATES),cp "$(AGENT_TEMPLATES)/coding-agent-rootfs-amd64.tar.gz" "$(AGENT_TEMPLATES)/coding-agent-rootfs-arm64.tar.gz" dist/)
 	$(if $(AGENT_TEMPLATES),if ls "$(AGENT_TEMPLATES)"/docker-rootfs-*.tar.gz >/dev/null 2>&1; then cp "$(AGENT_TEMPLATES)/docker-rootfs-amd64.tar.gz" "$(AGENT_TEMPLATES)/docker-rootfs-arm64.tar.gz" dist/; fi)
 	@if [ -d deploy/systemd ]; then for f in deploy/systemd/*.service; do [ -f "$$f" ] || continue; cp "$$f" dist/; done; fi
-	cd dist && set -- safepit-linux-amd64 safepit-linux-arm64 safepit-darwin-amd64 safepit-darwin-arm64 *-rootfs-*.tar.gz install.sh install-cli.sh selfhost.sh LICENSE THIRD_PARTY_NOTICES && for f in *.service; do [ -f "$$f" ] || continue; set -- "$$@" "$$f"; done && if command -v sha256sum >/dev/null 2>&1; then sha256sum "$$@" > SHA256SUMS; else shasum -a 256 "$$@" > SHA256SUMS; fi
+	cd dist && set -- safepit-linux-amd64 safepit-linux-arm64 safepit-darwin-amd64 safepit-darwin-arm64 *-rootfs-*.tar.gz install.sh install-cli.sh selfhost.sh node-install.sh LICENSE THIRD_PARTY_NOTICES && for f in *.service; do [ -f "$$f" ] || continue; set -- "$$@" "$$f"; done && if command -v sha256sum >/dev/null 2>&1; then sha256sum "$$@" > SHA256SUMS; else shasum -a 256 "$$@" > SHA256SUMS; fi
 
 .PHONY: selfhost
 
@@ -121,13 +121,13 @@ COMPRESS ?= gzip -nc
 ROOTFS_CACHE ?=
 SELFHOST = $(BIN)/safepit-selfhost-$(ARCH)
 
-## selfhost: all that scripts/selfhost.sh installs on one server, in one directory (needs Docker)
+## selfhost: all that scripts/selfhost.sh, or node-install.sh, installs on one server, in one directory (needs Docker)
 ##   make selfhost ARCH=amd64|arm64 TEMPLATES='base coding-agent'
 selfhost:
 	rm -rf $(SELFHOST)
 	mkdir -p $(SELFHOST)
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(SELFHOST)/safepit-linux-$(ARCH) ./cmd/sp
-	cp LICENSE scripts/install.sh scripts/selfhost.sh deploy/systemd/safepit-server.service deploy/systemd/safepit-gateway@.service $(SELFHOST)/
+	cp LICENSE scripts/install.sh scripts/selfhost.sh scripts/node-install.sh deploy/systemd/safepit-server.service deploy/systemd/safepit-node.service deploy/systemd/safepit-gateway@.service $(SELFHOST)/
 	set -e; for t in $(TEMPLATES); do \
 		f="$$t-rootfs-$(ARCH).tar"; \
 		if [ -n "$(ROOTFS_CACHE)" ] && [ -f "$(ROOTFS_CACHE)/$$f.gz" ]; then cp "$(ROOTFS_CACHE)/$$f.gz" $(SELFHOST)/; continue; fi; \

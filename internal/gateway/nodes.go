@@ -590,6 +590,10 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, &apiError{code: http.StatusBadRequest, msg: "a field has a NUL or a number over 32 bits"})
 		return
 	}
+	if err := req.Labels.Check(); err != nil {
+		s.writeErr(w, r, &apiError{code: http.StatusBadRequest, msg: err.Error()})
+		return
+	}
 	existing, err := s.cfg.Store.GetNode(r.Context(), req.ID)
 	exists := err == nil
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -631,6 +635,10 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, &apiError{code: http.StatusBadRequest, msg: "a node of an owner connects by a tunnel: join without a url"})
 		return
 	}
+	if owner != "" && len(req.Labels) > 0 {
+		s.writeErr(w, r, &apiError{code: http.StatusBadRequest, msg: errOwnLabels.Error() + ": join without --label"})
+		return
+	}
 	if conflict {
 		s.writeErr(w, r, &apiError{code: http.StatusConflict, msg: "node " + req.ID + " is already registered and online; re-register with its current node token"})
 		return
@@ -651,8 +659,13 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		SnapshotsShared: req.SnapshotsShared && owner == "",
 		Features:        storedFeatures(req.Features),
 		Resources:       storedResources(req.Resources),
+		Built:           storedBuilt(req.Built),
+		Labels:          req.Labels,
 		LastHeartbeat:   now,
 		TokenIssuedAt:   now,
+	}
+	if req.Closed {
+		n.State = proto.NodeClosed
 	}
 	if existing.CreatedAt.IsZero() {
 		n.CreatedAt = now
@@ -686,11 +699,19 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	nc.learn(req.Features)
 	s.nodes.put(nc)
 	s.nodeReported(req.ID, req.SandboxIDs, slices.Contains(req.Features, proto.NodeFeatureStates), nil, nil)
+	labels := existing.Labels // which the row keeps
+	if labels == nil {
+		labels = req.Labels
+	}
 	s.log.Info("node registered", "node", req.ID, "owner", owner, "runtime", req.Runtime, "mode", map[bool]string{true: "tunnel", false: "direct"}[req.URL == ""])
+	if TooOld(n) {
+		s.log.Warn("the version of this node is too old: it gets no new sandboxes, and those it has go on", "node", n.ID, "owner", owner, "version", n.Version, "built", n.Built)
+	}
 	writeJSON(w, http.StatusOK, proto.RegisterNodeResponse{
 		NodeToken:           tok,
 		HeartbeatIntervalS:  int((s.heartbeatInterval + time.Second - 1) / time.Second),
 		HeartbeatIntervalMs: int(s.heartbeatInterval / time.Millisecond),
+		Labels:              labels,
 	})
 }
 
@@ -896,7 +917,7 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 			s.writeErr(w, r, err)
 			return
 		case wrote:
-			if ans := (proto.HeartbeatResponse{NodeToken: newToken, UsageTaken: s.takeUsage(r.Context(), n, hb.Usage)}); ans != (proto.HeartbeatResponse{}) {
+			if ans := (proto.HeartbeatResponse{NodeToken: newToken, UsageTaken: s.takeUsage(r.Context(), n, hb.Usage), SleepAll: s.nodeSleeps(r.Context(), n, hb)}); ans != (proto.HeartbeatResponse{}) {
 				writeJSON(w, http.StatusOK, ans)
 				return
 			}
@@ -922,12 +943,15 @@ func (s *Server) recordHeartbeat(ctx context.Context, n store.Node, presented st
 	n.LastHeartbeat = now
 	n.Sandboxes = hb.Sandboxes
 	n.State = "ready"
+	if hb.Closed {
+		n.State = proto.NodeClosed
+	}
 	if hb.Draining {
 		n.State = proto.NodeDraining // until it registers again
 	}
 	n.CPUTemplate = hb.CPUTemplate
 	n.SnapshotsShared = hb.SnapshotsShared && n.OwnerID == ""
-	n.Features, n.Resources = storedFeatures(hb.Features), storedResources(hb.Resources)
+	n.Features, n.Resources, n.Built = storedFeatures(hb.Features), storedResources(hb.Resources), storedBuilt(hb.Built)
 
 	issuedPending := false
 	if n.PendingTokenHash != "" {
@@ -1077,6 +1101,16 @@ func (s *Server) handleTunnel(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, &apiError{code: http.StatusConflict, msg: "node registered in direct mode"})
 		return
 	}
+	counted := func(c net.Conn) net.Conn { return c }
+	if n.OwnerID != "" {
+		o, err := s.traffic.join(r.Context(), n.OwnerID)
+		if err != nil {
+			s.writeErr(w, r, s.storeErr(err))
+			return
+		}
+		defer s.traffic.leave(o)
+		counted = o.paid
+	}
 	hj, ok := w.(http.Hijacker)
 	if !ok {
 		s.writeErr(w, r, &apiError{code: http.StatusInternalServerError, msg: "hijack unsupported"})
@@ -1096,7 +1130,7 @@ func (s *Server) handleTunnel(w http.ResponseWriter, r *http.Request) {
 	if buf.Reader.Buffered() > 0 {
 		c = &bufConn{Conn: conn, r: buf.Reader}
 	}
-	if !nc.park(c) {
+	if c = counted(c); !nc.park(c) {
 		c.Close()
 		return
 	}

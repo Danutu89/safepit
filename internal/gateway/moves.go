@@ -325,7 +325,7 @@ func (s *Server) move(ctx context.Context, r store.MoveRequest, toWake bool) (to
 	if toWake && offer.State != proto.StateHibernated {
 		return r.From, nil
 	}
-	if b, err = s.reserveMove(ctx, sb, from, r.To, m, offer, toWake); err != nil {
+	if b, err = s.reserveMove(ctx, sb, from, r, m, offer, toWake); err != nil {
 		return "", err
 	}
 	// A short command may be over in a moment, and out waits for one itself.
@@ -406,16 +406,28 @@ func openKinds(open map[string]int) string {
 	return strings.Join(parts, ", ")
 }
 
-// reserveMove returns a node that takes sb and holds a place for it: want, or
+// reserveMove returns a node that takes sb and holds a place for it: r.To, or
 // the one that Pick chooses. The place is one to run in if sb runs, or toWake.
-func (s *Server) reserveMove(ctx context.Context, sb store.Sandbox, from store.Node, to, m string, offer proto.MoveOffer, toWake bool) (*nodeConn, error) {
+func (s *Server) reserveMove(ctx context.Context, sb store.Sandbox, from store.Node, r store.MoveRequest, m string, offer proto.MoveOffer, toWake bool) (*nodeConn, error) {
+	to, on := r.To, side(from.OwnerID)
+	w := placing{on: on, runtime: from.Runtime, like: &from, not: map[string]bool{}}
+	if r.Avoid != "" {
+		if err := w.avoid.Set(r.Avoid); err != nil {
+			return nil, moveRefused{fmt.Errorf("which nodes it must not go to: %w", err)}
+		}
+	}
+	own, err := s.ownerOf(ctx, sb.OwnerID)
+	if err != nil {
+		return nil, err
+	}
+	w.pools = poolsOf(own, on)
 	nodes, err := s.cfg.Store.ListNodes(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var can []store.Node
 	for _, n := range nodes {
-		if n.ID != from.ID && side(from.OwnerID).has(n) && (to == "" || n.ID == to) && n.Runtime == from.Runtime && nodeCan(n, proto.NodeFeatureMove) && n.State != "revoked" {
+		if n.ID != from.ID && on.has(n) && (to == "" || n.ID == to) && n.Runtime == from.Runtime && nodeCan(n, proto.NodeFeatureMove) && n.State != "revoked" {
 			can = append(can, n)
 		}
 	}
@@ -425,11 +437,19 @@ func (s *Server) reserveMove(ctx context.Context, sb store.Sandbox, from store.N
 		}
 		return nil, moveRefused{errors.New("no other node has the runtime " + from.Runtime + " and can take sandboxes from others")}
 	}
+	can = slices.DeleteFunc(can, func(n store.Node) bool { return n.Labels.Match(w.avoid) })
+	if len(can) == 0 {
+		return nil, moveRefused{errors.New("every other node with the runtime " + from.Runtime + " that can take sandboxes has the labels " + r.Avoid + " too")}
+	}
+	some := len(can)
+	can = slices.DeleteFunc(can, func(n store.Node) bool { return !w.pools.Allows(n.Labels) })
+	if len(can) == 0 {
+		return nil, moveRefused{fmt.Errorf("its owner may use none of the %d nodes that could take it: see the pools of the owner", some)}
+	}
 	load, err := s.loads(ctx, can)
 	if err != nil {
 		return nil, err
 	}
-	w := placing{on: side(from.OwnerID), runtime: from.Runtime, not: map[string]bool{}}
 	if toWake || offer.State == proto.StateRunning {
 		w.room = proto.RoomOf(sb.VCPUs, sb.MemoryMiB)
 	}
@@ -438,7 +458,7 @@ func (s *Server) reserveMove(ctx context.Context, sb store.Sandbox, from store.N
 	for len(w.not) < len(can) {
 		n, err := Pick(can, w, load, func(id string) bool { return s.nodeConnected(ctx, id) }, time.Now())
 		if err != nil {
-			why = append(why, "no other node is ready and has room")
+			why = append(why, "no other node"+w.whose()+" is ready and has room")
 			break
 		}
 		w.not[n.ID] = true

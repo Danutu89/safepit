@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -68,6 +69,9 @@ func (n *Node) Register(ctx context.Context, jc JoinConfig) (proto.RegisterNodeR
 		SandboxIDs:      n.held(),
 		Features:        proto.NodeFeatures,
 		Resources:       n.resources(),
+		Built:           built(),
+		Closed:          n.entry().Closed,
+		Labels:          n.cfg.Labels,
 	}
 	var resp proto.RegisterNodeResponse
 	// Send the current node token when there is one (re-registration sends
@@ -90,9 +94,22 @@ func (n *Node) Register(ctx context.Context, jc JoinConfig) (proto.RegisterNodeR
 		}
 	}
 	n.installTokens(resp.NodeToken, previous)
+	n.compareLabels(resp.Labels)
 	n.rejoin.done()
 	n.tellAllAgain()
 	return resp, nil
+}
+
+// compareLabels warns when the gateway doesn't have the labels that this node was
+// started with: an owner may then use it who should not, or can't who should.
+func (n *Node) compareLabels(at proto.NodeLabels) {
+	switch {
+	case len(n.cfg.Labels) == 0 || maps.Equal(n.cfg.Labels, at):
+	case len(at) == 0:
+		n.log.Warn("the gateway has no labels for this node: they were taken away with sp node label, or it is of a version without them", "here", n.cfg.Labels.String())
+	default:
+		n.log.Warn("the gateway has other labels for this node, and those count: change them with sp node label", "here", n.cfg.Labels.String(), "gateway", at.String())
+	}
 }
 
 // isLoopbackHost reports whether host is a loopback name or address.
@@ -278,6 +295,7 @@ func (n *Node) heartbeatOnce(ctx context.Context, jc JoinConfig) (proto.Heartbea
 	if resp.UsageTaken || usage == nil {
 		n.meter.taken(usage)
 	}
+	n.sleepAsked(ctx, resp.SleepAll)
 	if resp.NodeToken != "" && resp.NodeToken != cur {
 		if old := cur; old != "" {
 			if n.cfg.TokenPath != "" {
@@ -313,7 +331,10 @@ func (n *Node) heartbeatWithToken(ctx context.Context, jc JoinConfig, tok string
 		Usage:           usage,
 		States:          n.states(),
 		Draining:        leaving,
+		Closed:          n.entry().Closed,
 		Moves:           n.moves.list(),
+		Built:           built(),
+		SleepAll:        n.sleepReport(),
 	}, &resp)
 	if err == nil && leaving {
 		n.gatewayKnows()

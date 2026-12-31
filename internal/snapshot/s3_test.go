@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -199,7 +200,7 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	switch {
 	case r.Method == http.MethodGet && q.Get("list-type") == "2":
-		f.list(w, r, q.Get("prefix"), q.Get("continuation-token"))
+		f.list(w, r, q.Get("prefix"), q.Get("continuation-token"), q.Get("delimiter"))
 	case r.Method == http.MethodPost && q.Has("uploads"):
 		f.mu.Lock()
 		f.nextUpload++
@@ -437,11 +438,16 @@ func (f *fakeS3) completeNow(w http.ResponseWriter, r *http.Request, id, key str
 	fmt.Fprintf(w, `<CompleteMultipartUploadResult><Key>%s</Key><ETag>"etag-final"</ETag></CompleteMultipartUploadResult>`, key)
 }
 
-func (f *fakeS3) list(w http.ResponseWriter, r *http.Request, prefix, token string) {
+func (f *fakeS3) list(w http.ResponseWriter, r *http.Request, prefix, token, delimiter string) {
 	f.mu.Lock()
 	var keys []string
 	for k := range f.objects {
 		if strings.HasPrefix(k, prefix) {
+			if dir, _, ok := strings.Cut(k[len(prefix):], delimiter); delimiter != "" && ok {
+				if k = prefix + dir + delimiter; slices.Contains(keys, k) {
+					continue
+				}
+			}
 			keys = append(keys, k)
 		}
 	}
@@ -468,6 +474,9 @@ func (f *fakeS3) list(w http.ResponseWriter, r *http.Request, prefix, token stri
 		Size         int64  `xml:"Size"`
 		LastModified string `xml:"LastModified"`
 	}
+	type common struct {
+		Prefix string `xml:"Prefix"`
+	}
 	var out struct {
 		XMLName               xml.Name  `xml:"ListBucketResult"`
 		Name                  string    `xml:"Name"`
@@ -475,9 +484,14 @@ func (f *fakeS3) list(w http.ResponseWriter, r *http.Request, prefix, token stri
 		IsTruncated           bool      `xml:"IsTruncated"`
 		NextContinuationToken string    `xml:"NextContinuationToken,omitempty"`
 		Contents              []content `xml:"Contents"`
+		CommonPrefixes        []common  `xml:"CommonPrefixes"`
 	}
 	out.Name, out.Prefix, out.IsTruncated, out.NextContinuationToken = f.bucket, prefix, truncated, next
 	for _, k := range keys[start:end] {
+		if delimiter != "" && strings.HasSuffix(k, delimiter) {
+			out.CommonPrefixes = append(out.CommonPrefixes, common{k})
+			continue
+		}
 		f.mu.Lock()
 		obj := f.objects[k]
 		f.mu.Unlock()

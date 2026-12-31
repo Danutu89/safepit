@@ -685,6 +685,40 @@ func (s *S3) List(ctx context.Context, prefix string) ([]Info, error) {
 	return out, nil
 }
 
+// s3Page is one answer of ListObjectsV2.
+type s3Page struct {
+	XMLName               xml.Name `xml:"ListBucketResult"`
+	IsTruncated           bool     `xml:"IsTruncated"`
+	NextContinuationToken string   `xml:"NextContinuationToken"`
+	Contents              []struct {
+		Key          string `xml:"Key"`
+		Size         int64  `xml:"Size"`
+		LastModified string `xml:"LastModified"`
+	} `xml:"Contents"`
+	CommonPrefixes []struct {
+		Prefix string `xml:"Prefix"`
+	} `xml:"CommonPrefixes"`
+}
+
+func (s *S3) listPage(ctx context.Context, q url.Values) (*s3Page, error) {
+	resp, err := s.send(ctx, http.MethodGet, s.bucketURL(q), nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, ErrNotFound
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, s3HTTPError("list", resp)
+	}
+	var res s3Page
+	if err := xml.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&res); err != nil {
+		return nil, fmt.Errorf("snapshot/s3: list: %w", err)
+	}
+	return &res, nil
+}
+
 // walk calls fn for each object under prefix, a page at a time: a bucket may
 // have millions.
 func (s *S3) walk(ctx context.Context, prefix string, fn func(Info)) error {
@@ -701,34 +735,9 @@ func (s *S3) walk(ctx context.Context, prefix string, fn func(Info)) error {
 		if token != "" {
 			q.Set("continuation-token", token)
 		}
-		u := s.bucketURL(q)
-		resp, err := s.send(ctx, http.MethodGet, u, nil, nil)
+		res, err := s.listPage(ctx, q)
 		if err != nil {
 			return err
-		}
-		if resp.StatusCode == http.StatusNotFound {
-			resp.Body.Close()
-			return ErrNotFound
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			err := s3HTTPError("list", resp)
-			resp.Body.Close()
-			return err
-		}
-		var res struct {
-			XMLName               xml.Name `xml:"ListBucketResult"`
-			IsTruncated           bool     `xml:"IsTruncated"`
-			NextContinuationToken string   `xml:"NextContinuationToken"`
-			Contents              []struct {
-				Key          string `xml:"Key"`
-				Size         int64  `xml:"Size"`
-				LastModified string `xml:"LastModified"`
-			} `xml:"Contents"`
-		}
-		derr := xml.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&res)
-		resp.Body.Close()
-		if derr != nil {
-			return fmt.Errorf("snapshot/s3: list: %w", derr)
 		}
 		for _, c := range res.Contents {
 			k := c.Key

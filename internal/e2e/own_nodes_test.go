@@ -7,12 +7,14 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/Danutu89/safepit/internal/gateway"
 	"github.com/Danutu89/safepit/internal/node"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/runtime"
@@ -236,4 +238,106 @@ func testOwnNode(t *testing.T, env *haEnv) {
 			t.Error("the customer's machine got a key of the API, or the join token of the server")
 		}
 	}
+
+	// Under own_nodes_rate all of it still works, as fast as that lets it.
+	const rate = 8_000_000
+	if _, err := ownerStore.SetOwner(ctx, "cust", store.OwnerChange{Limits: &store.OwnerLimits{OwnNodesRate: &proto.EgressRate{BytesPerSec: rate}}}); err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Repeat("0123456789abcdef", 250_000) // 4 MB, there and back
+	for _, c := range []*api{custA, custB} {
+		id := mine[0].ID
+		waitFor(t, 30*time.Second, "the limit", func() bool {
+			began := time.Now()
+			c.write(id, "big.txt", text)
+			if c.read(id, "big.txt") != text {
+				t.Error("another file came back")
+			}
+			return time.Since(began) > time.Duration(2*len(text)-rate/4)*time.Second/rate
+		})
+		ptyRoundTrip(t, c, id)
+		if got := c.shell(id, "wc -c < big.txt"); strings.TrimSpace(got) != "4000000" {
+			t.Errorf("%q", got)
+		}
+	}
+}
+
+// The machine of a customer is rebooted: all sandboxes on it sleep on its own
+// disk before, and wake after it, with what ran in them.
+func TestOwnNodeSleepsForAReboot(t *testing.T) {
+	env := startHA(t, haOpts{})
+	ctx, st := env.ctx, env.a.Store
+	const joinToken = store.OwnJoinTokenPrefix + "customer"
+	if err := st.(store.JoinTokenStore).CreateJoinToken(ctx, store.JoinToken{ID: "jt_own", OwnerID: "cust", TokenHash: store.HashJoinToken(joinToken), CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	snaps, err := snapshot.NewDisk(filepath.Join(env.dir, "own-snapshots"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	boot := func() (off func()) {
+		t.Helper()
+		rt, err := runtime.NewLocal(filepath.Join(env.dir, "own-runtime"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := node.New(node.Config{ID: "own1", Runtime: rt, Snapshots: snaps, StateDir: filepath.Join(env.dir, "own-state"), TokenPath: filepath.Join(env.dir, "own-token"),
+			HibernateAfter: time.Hour, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		nodeCtx, stop := context.WithCancel(ctx)
+		var once sync.Once
+		off = func() { once.Do(func() { stop(); n.Close() }) }
+		t.Cleanup(off)
+		if err := n.Join(nodeCtx, node.JoinConfig{GatewayURL: env.a.URL, JoinToken: joinToken}); err != nil {
+			t.Fatal(err)
+		}
+		return off
+	}
+	sleep := func() *proto.NodeSleep {
+		n, err := st.GetNode(ctx, "own1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return gateway.SleepOf(n)
+	}
+	off := boot()
+	key, err := env.a.Gateway.CreateAPIKey(ctx, "cust", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &api{t: t, base: env.apiB.base, key: key, hc: env.apiB.hc}
+	var ids []string
+	waitFor(t, 10*time.Second, "the node", func() bool {
+		var sb proto.Sandbox
+		if c.do("POST", "/v1/sandboxes", proto.CreateSandboxRequest{Placement: proto.PlacementOwn}, &sb) != http.StatusCreated {
+			return false
+		}
+		c.write(sb.ID, "f.txt", sb.ID)
+		ids = append(ids, sb.ID)
+		return len(ids) == 3
+	})
+
+	if err := gateway.SleepAll(ctx, st, "own1", false); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 30*time.Second, "all to sleep", func() bool { z := sleep(); return z != nil && z.State == proto.NodeSleepAsleep })
+	c.want(http.StatusServiceUnavailable, "POST", "/v1/sandboxes/"+ids[0]+"/exec", proto.ExecRequest{Shell: "true"}, nil)
+	c.want(http.StatusServiceUnavailable, "POST", "/v1/sandboxes", proto.CreateSandboxRequest{}, nil)
+	for _, id := range ids {
+		if sb, err := st.GetSandbox(ctx, id); err != nil || sb.State != proto.StateHibernated || sb.NodeID != "own1" {
+			t.Errorf("%+v %v", sb, err)
+		}
+		if _, err := os.Stat(filepath.Join(env.dir, "own-snapshots", "sandboxes", id)); err != nil {
+			t.Errorf("it doesn't sleep on the customer's own disk: %v", err)
+		}
+	}
+
+	off()
+	boot()
+	waitFor(t, 30*time.Second, "the node again", func() bool { return sleep() == nil })
+	for _, id := range ids {
+		if got := c.read(id, "f.txt"); got != id {
+			t.Errorf("%s has %q", id, got)
+		}
+	}
+	c.want(http.StatusCreated, "POST", "/v1/sandboxes", proto.CreateSandboxRequest{}, nil)
 }

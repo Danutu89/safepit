@@ -58,7 +58,7 @@ func sideFor(owner, placement string, from *store.Snapshot, nodes []store.Node) 
 		return "", nil
 	case placement == proto.PlacementOwn && !own(func(store.Node) bool { return true }):
 		return "", &apiError{code: http.StatusConflict, msg: "placement: this owner has no node of its own"}
-	case placement == proto.PlacementOwn, own(func(n store.Node) bool { return time.Since(n.LastHeartbeat) <= NodeTTL }):
+	case placement == proto.PlacementOwn, own(func(n store.Node) bool { return n.State != proto.NodeClosed && time.Since(n.LastHeartbeat) <= NodeTTL }):
 		return side(owner), nil
 	}
 	return "", nil

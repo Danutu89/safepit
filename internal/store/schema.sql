@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS nodes (
     cordoned        BOOLEAN     NOT NULL DEFAULT false, -- takes no new sandboxes
     features        TEXT        NOT NULL DEFAULT '', -- what it can do, comma separated
     resources       TEXT        NOT NULL DEFAULT '', -- what it has for sandboxes, JSON (proto.NodeResources)
+    built           TEXT        NOT NULL DEFAULT '', -- the date of its version, RFC 3339
+    sleep           TEXT        NOT NULL DEFAULT '', -- while all of its sandboxes are to sleep, JSON (gateway.nodeSleep)
     sandboxes       INTEGER     NOT NULL DEFAULT 0,
     version         TEXT        NOT NULL DEFAULT '',
     cpu_template    TEXT        NOT NULL DEFAULT '', -- snapshots restore only on equal templates
@@ -324,7 +326,14 @@ CREATE TABLE IF NOT EXISTS sandbox_queue (
     retry_at    TIMESTAMPTZ,
     claim       TEXT        NOT NULL DEFAULT '',   -- of the gateway that works on it, until claim_until
     claim_until TIMESTAMPTZ,
-    placed      BOOLEAN     NOT NULL DEFAULT false
+    placed      BOOLEAN     NOT NULL DEFAULT false,
+    placement   TEXT        NOT NULL DEFAULT ''    -- own | shared; '' = decided when it starts. Migration 49
+);
+-- What is left of own_nodes_rate, for all gateways together. Migration 49.
+CREATE TABLE IF NOT EXISTS owner_traffic (
+    owner_id   TEXT PRIMARY KEY,
+    bytes_left DOUBLE PRECISION NOT NULL,          -- below 0: taken in advance
+    at_us      BIGINT           NOT NULL           -- as of then, in microseconds since 1970
 );
 CREATE INDEX IF NOT EXISTS sandbox_queue_owner ON sandbox_queue (owner_id, seq);
 CREATE INDEX IF NOT EXISTS sandboxes_secret_state ON sandboxes (secret_state) WHERE secret_state <> 1 AND deleted_at IS NULL;

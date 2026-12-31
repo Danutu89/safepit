@@ -62,6 +62,7 @@ Before step 6 the sandbox is A's, after it B's. Nodes report the moves that they
 They write to `sandbox_moves`. The leader's loop does the work, at most 4 at a time per source node, and tries busy sandboxes again until the timeout. A check answers at its first try.
 
 - `sp node drain <id> [--timeout 10m] [--force] [--check]`: cordons, moves everything, lists what stays and why, exits non-zero if something is left. It can be run again.
+- `sp node drain --label provider=X`: the same for every node with the label. All are cordoned first, and each request says what to avoid (`sandbox_moves.avoid`), so that nothing goes to another one of them. That also makes `--check` right, which cordons nothing.
 - `sp node move <sandbox> [--to <node>] [--timeout 10m] [--force] [--check]`
 - Admin API: `POST` and `GET` on `/admin/v1/nodes/{node}/drain` and `/admin/v1/sandboxes/{id}/move`.
 

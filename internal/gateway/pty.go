@@ -82,6 +82,10 @@ func (s *Server) handlePTY(w http.ResponseWriter, r *http.Request) {
 		c.Close(ws.ClosePolicy, "the owner was suspended")
 		guest.Close()
 	})()
+	browserOf(r).atEnd(func(why string) {
+		c.Close(ws.ClosePolicy, why)
+		guest.Close()
+	})
 	go c.KeepAlive(ptyPing)
 	out := newPTYWindow(c)
 	go func() {

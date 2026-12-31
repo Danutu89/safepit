@@ -91,7 +91,13 @@ func TestOwnerCommand(t *testing.T) {
 	if o, err := a.Store.GetOwner(t.Context(), id); err != nil || o.Limits.EgressRate == nil || *o.Limits.EgressRate != (proto.EgressRate{BytesPerSec: 6250000, BurstBytes: 536870912}) {
 		t.Errorf("the limits of the account: %+v %v", o.Limits, err)
 	}
-	if out := must("set", id, "--idle-pause=unset", "--max-run=unset", "--cpu=unset", "--egress-rate=unset"); strings.Contains(out, "egress-rate") || strings.Contains(out, "idle-pause") || strings.Contains(out, "max-run") || strings.Contains(out, "cpu=") {
+	if out := must("set", id, "--own-nodes-rate=12.5,2048"); !strings.Contains(out, " egress-rate=6.25,512") || !strings.Contains(out, " own-nodes-rate=12.5,2048") {
+		t.Errorf("%s", out)
+	}
+	if o, err := a.Store.GetOwner(t.Context(), id); err != nil || o.Limits.OwnNodesRate == nil || *o.Limits.OwnNodesRate != (proto.EgressRate{BytesPerSec: 12500000, BurstBytes: 2 << 30}) {
+		t.Errorf("the limits of the account: %+v %v", o.Limits, err)
+	}
+	if out := must("set", id, "--idle-pause=unset", "--max-run=unset", "--cpu=unset", "--egress-rate=unset", "--own-nodes-rate=unset"); strings.Contains(out, "own-nodes-rate") || strings.Contains(out, "egress-rate") || strings.Contains(out, "idle-pause") || strings.Contains(out, "max-run") || strings.Contains(out, "cpu=") {
 		t.Errorf("%s", out)
 	}
 	_, err = c.CreateSandbox(t.Context(), proto.CreateSandboxRequest{MemoryMiB: 2048})
@@ -116,7 +122,7 @@ func TestOwnerCommand(t *testing.T) {
 	ownerTimeFlags(fs, new([]func(*store.OwnerLimits)))
 	ownerCPUFlag(fs, new([]func(*store.OwnerLimits)))
 	ownerEgressFlag(fs, new([]func(*store.OwnerLimits)))
-	for _, bad := range []string{"--idle-pause=never", "--idle-pause=30", "--idle-pause=..", "--max-run=2h..never", "--max-run=0", "--cpu=mine", "--egress-rate=0", "--egress-rate=x", "--egress-rate=NaN", "--egress-rate=6,-1", "--egress-rate=1e300", "--max-run=1.5s", "--max-run=-1h"} {
+	for _, bad := range []string{"--idle-pause=never", "--idle-pause=30", "--idle-pause=..", "--max-run=2h..never", "--max-run=0", "--cpu=mine", "--egress-rate=0", "--own-nodes-rate=0", "--egress-rate=x", "--egress-rate=NaN", "--egress-rate=6,-1", "--egress-rate=1e300", "--max-run=1.5s", "--max-run=-1h"} {
 		if fs.Parse([]string{bad}) == nil {
 			t.Errorf("%s is fine", bad)
 		}
