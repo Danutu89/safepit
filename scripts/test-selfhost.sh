@@ -314,6 +314,7 @@ case "\$1 \${2:-}" in
     ;;
   "server status")
     [ -n "\${FAKE_HANDOVER:-}" ] || { echo "sp: unknown command" >&2; exit 1; }
+    [ "\$FAKE_HANDOVER" != restart ] || { echo '{"version":"$v","restart":"--store=file"}'; exit 0; }
     echo '{"version":"$v","sandboxes":{"running":1}}'
     exit 0
     ;;
@@ -926,12 +927,8 @@ ok "an existing configuration decides, and an unsafe one is refused"
 
 # A server whose unit has ExecReload and whose process answers sp server status
 # hands its sandboxes over: no question, no stop.
-handover_unit() {
-  printf 'ExecReload=/usr/local/bin/sp server handover\n' >> "$P/etc/systemd/system/safepit-server.service"
-}
 new_server
 run_ok "$WORK/v1"
-handover_unit
 with FAKE_HANDOVER=1 FAKE_LS=running run_ok "$WORK/v2"
 has "$RUN_OUT" "hands its sandboxes over to the new version"
 has "$FAKE_LOG" "sp server upgrade --from $WORK/v2 --unit safepit-server.service"
@@ -943,7 +940,6 @@ is_file "$ACTIVE"
 # A handover that fails leaves the binary and the templates as they were.
 new_server
 run_ok "$WORK/v1"
-handover_unit
 with FAKE_HANDOVER=1 FAKE_UPGRADE_RC=3 run_bad "$WORK/v2"
 has "$RUN_OUT" "the handover failed"
 has "$RUN_OUT" "did not finish"
@@ -954,7 +950,14 @@ is_file "$ACTIVE"
 # Without ExecReload it is the restart of before, with its question.
 new_server
 run_ok "$WORK/v1"
+unit="$P/etc/systemd/system/safepit-server.service"
+sed '/^ExecReload=/d' "$unit" > "$unit.old" && mv "$unit.old" "$unit"
 with FAKE_HANDOVER=1 FAKE_LS=running run_bad "$WORK/v2"
+has "$RUN_OUT" "run again with --restart"
+# Nor for a process that says it can only be restarted.
+new_server
+run_ok "$WORK/v1"
+with FAKE_HANDOVER=restart FAKE_LS=running run_bad "$WORK/v2"
 has "$RUN_OUT" "run again with --restart"
 ok "a server that can hand over is upgraded without a restart; a failed handover changes nothing"
 

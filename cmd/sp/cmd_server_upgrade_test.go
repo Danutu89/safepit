@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Danutu89/safepit/internal/handover"
 	sprelease "github.com/Danutu89/safepit/internal/release"
 )
 
@@ -45,8 +46,10 @@ type fakeHost struct {
 	calls   []string
 	// handover, if set, fails the handover with it.
 	handover error
+	failsAt  string // only for this unit
 	// handed is the content of next-version during the handover.
 	handed string
+	flags  string // its other lines
 	// lose is how many sandboxes the new process does not have.
 	lose    int
 	proofs  int
@@ -56,6 +59,8 @@ type fakeHost struct {
 	// processes still drain.
 	blockers []blocker
 	old      int
+	idle     bool   // clients only keep idle connections to the old ones
+	restart  string // why it can only be restarted
 }
 
 func (h *fakeHost) log(format string, a ...any) {
@@ -98,9 +103,13 @@ func (h *fakeHost) Status(_ context.Context, unit, dataDir string) (*serverStatu
 		h.t.Errorf("status of %s in %s, want %s", unit, dataDir, h.dataDir)
 	}
 	st := &serverStatus{Version: h.versionOf(u.program), PID: 42,
-		Sandboxes: map[string]int{"running": u.sandboxes}, Blockers: h.blockers}
+		Sandboxes: map[string]int{"running": u.sandboxes}, Blockers: h.blockers, Restart: h.restart}
+	open := map[string]int{"exec": 1}
+	if h.idle {
+		open = nil
+	}
 	for i := range h.old {
-		st.Old = append(st.Old, oldProcess{Version: "0.0.9", PID: 10 + i, Until: "02:02", Open: map[string]int{"exec": 1}})
+		st.Old = append(st.Old, oldProcess{Version: "0.0.9", PID: 10 + i, Until: "02:02", Open: open})
 	}
 	return st, nil
 }
@@ -116,8 +125,8 @@ func (h *fakeHost) Handover(_ context.Context, unit string) error {
 	if st, err := os.Stat(filepath.Join(h.dataDir, "next-version")); err == nil && st.Mode().Perm() != 0o600 {
 		h.t.Errorf("mode of next-version: %v", st.Mode())
 	}
-	h.handed = strings.TrimSpace(string(b))
-	if h.handover != nil {
+	h.handed, h.flags, _ = strings.Cut(strings.TrimSpace(string(b)), "\n")
+	if h.handover != nil && (h.failsAt == "" || h.failsAt == unit) {
 		return h.handover
 	}
 	u := h.unit(unit)
@@ -242,6 +251,7 @@ var serverAsset = "safepit-linux-" + goruntime.GOARCH
 func fakeServerSP(v, pins string) string {
 	s := "#!/bin/sh\ndir=$(dirname \"$0\")\ncase \"$1 ${2:-}\" in\n" +
 		"  'version ') echo safepit " + v + " ;;\n" +
+		"  'release handover') [ ! -f \"$SAFEPIT_TEST_MIGRATE.old\" ] || exit 2; echo " + fmt.Sprint(handover.Protocol) + " ;;\n" +
 		"  'migrate --check') [ ! -f \"$SAFEPIT_TEST_MIGRATE\" ] || exit \"$(cat \"$SAFEPIT_TEST_MIGRATE\")\" ;;\n" +
 		"  'migrate ') echo migrated >> \"$SAFEPIT_TEST_MIGRATE.log\" ;;\n"
 	if pins != "" {
@@ -842,27 +852,85 @@ func TestServerUpgradeGatewayReplicas(t *testing.T) {
 	if !slices.Equal(w.host.calls, want) {
 		t.Errorf("calls:\n%v\nwant\n%v", w.host.calls, want)
 	}
-	// The numbers take turns: the next upgrade goes back to 1 and 2.
+	// These can hand over: the next upgrade reloads them, one after the other.
 	version = "0.2.0"
 	w.host.calls = nil
-	code, out, err = w.run("--from", w.release("0.3.0"))
+	rel = w.release("0.3.0")
+	w.host.handover, w.host.failsAt = errors.New("no memory"), "safepit-gateway@102.service"
+	code, out, err = w.run("--from", rel)
+	wantCode(t, code, upgradeHandoverFailed, out, err)
+	wantErr(t, err, "1 other replicas run 0.3.0")
+	w.has("0.2.0")
+	w.host.handover, w.host.failsAt = nil, ""
+	code, out, err = w.run("--from", rel)
 	wantCode(t, code, 0, out, err)
-	if n, _ := w.host.Instances(context.Background()); !slices.Equal(n, []int{1, 2}) {
+	w.has("0.3.0")
+	if want := []string{"reload safepit-gateway@101.service", "reload safepit-gateway@102.service", "reload safepit-gateway@102.service"}; !slices.Equal(w.host.calls, want) {
+		t.Errorf("calls: %v, want %v", w.host.calls, want)
+	}
+	if n, _ := w.host.Instances(context.Background()); !slices.Equal(n, []int{101, 102}) {
 		t.Errorf("instances: %v", n)
 	}
 
 	// Interrupted with both of a pair running: the one of the new version stays.
 	version = "0.3.0"
-	w.host.units["safepit-gateway@1.service"].program = w.lib("versions", "0.2.0", "sp")
-	w.host.units["safepit-gateway@101.service"] = &fakeUnit{active: true, program: w.lib("versions", "0.3.0", "sp")}
+	*w.host.units["safepit-gateway@2.service"] = *w.host.units["safepit-gateway@102.service"]
+	delete(w.host.units, "safepit-gateway@102.service")
+	w.host.units["safepit-gateway@1.service"] = &fakeUnit{active: true, program: w.lib("versions", "0.2.0", "sp")}
 	w.host.calls = nil
-	code, out, err = w.run("--from", w.release("0.3.0"))
+	code, out, err = w.run("--from", rel)
 	wantCode(t, code, 0, out, err)
 	if n, _ := w.host.Instances(context.Background()); !slices.Equal(n, []int{2, 101}) {
 		t.Errorf("instances: %v", n)
 	}
 	if !slices.Contains(w.host.calls, "stop safepit-gateway@1.service") || slices.Contains(w.host.calls, "start safepit-gateway@101.service") {
 		t.Errorf("calls: %v", w.host.calls)
+	}
+}
+
+// What a handover would end or cut is agreed to with a flag, which reaches the
+// process that takes over.
+func TestServerUpgradeHandoverOptions(t *testing.T) {
+	w := newServerWorld(t, "0.1.0")
+	w.host.blockers, w.host.old, w.host.lose = []blocker{{Sandbox: "sb9", Reason: "no jailer"}}, 2, 1
+	rel := w.release("0.2.0")
+	code, out, err := w.run("--from", rel, "--allow-loss")
+	wantCode(t, code, 1, out, err)
+	wantErr(t, err, "--end-old")
+	code, out, err = w.run("--from", rel, "--end-old")
+	wantCode(t, code, 1, out, err)
+	wantErr(t, err, "--allow-loss")
+	code, out, err = w.run("--from", rel, "--end-old", "--allow-loss")
+	wantCode(t, code, 0, out, err)
+	if w.host.flags != "--allow-loss\n--end-old" {
+		t.Errorf("flags: %q", w.host.flags)
+	}
+
+	// One that only has idle connections goes without a question.
+	w = newServerWorld(t, "0.1.0")
+	w.host.old, w.host.idle = 2, true
+	code, out, err = w.run("--from", w.release("0.2.0"))
+	wantCode(t, code, 0, out, err)
+	if w.host.flags != "" {
+		t.Errorf("flags: %q", w.host.flags)
+	}
+}
+
+// Without a handover, on either side, it is a restart, after a question.
+func TestServerUpgradeRestartWhenOneSideCannotHandOver(t *testing.T) {
+	for name, set := range map[string]func(*serverWorld){
+		"--store=file": func(w *serverWorld) { w.host.restart = "--store=file" },
+		"is a version from before that": func(w *serverWorld) {
+			w.write("migrate-check.old", "", 0o600)
+		},
+	} {
+		w := newServerWorld(t, "0.1.0")
+		set(w)
+		code, out, err := w.run("--from", w.release("0.2.0"))
+		wantCode(t, code, 1, out, err)
+		if !strings.Contains(out, name) || len(w.host.calls) != 0 {
+			t.Errorf("%s: %v\n%s", name, w.host.calls, out)
+		}
 	}
 }
 

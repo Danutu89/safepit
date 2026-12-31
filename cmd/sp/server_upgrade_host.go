@@ -78,7 +78,11 @@ func (systemdHost) Status(ctx context.Context, unit, dataDir string) (*serverSta
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, exe, "server", "status", "--json", "--data-dir", dataDir).Output()
+	args := []string{"server", "status", "--json", "--data-dir", dataDir}
+	if n, ok := strings.CutPrefix(strings.TrimSuffix(unit, ".service"), "safepit-gateway@"); ok {
+		args = append(args, "--instance", "gateway-"+n) // as in its unit
+	}
+	out, err := exec.CommandContext(ctx, exe, args...).Output()
 	if err != nil {
 		return nil, errNoLink
 	}

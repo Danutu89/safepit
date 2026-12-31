@@ -853,10 +853,12 @@ Nothing becomes public, and they still need the API key."; then
   }
 
   # can_hand_over: the server that runs takes a new version without a restart.
-  # Its unit has ExecReload, and its process answers sp server status.
+  # Its unit has ExecReload, and its process answers sp server status, without a
+  # reason why it can only be restarted.
   can_hand_over() {
-    is_active && [ -x "$BINDIR/sp" ] && grep -q '^ExecReload=' "$UNITDIR/$UNIT" 2>/dev/null &&
-      "$BINDIR/sp" server status --json --data-dir "$DATADIR" >/dev/null 2>&1
+    is_active && [ -x "$BINDIR/sp" ] && grep -q '^ExecReload=' "$UNITDIR/$UNIT" 2>/dev/null || return 1
+    st=$("$BINDIR/sp" server status --json --data-dir "$DATADIR" 2>/dev/null) || return 1
+    case "$st" in *'"restart":'*) return 1 ;; esac
   }
 
   # allow_restart: a server that runs is stopped only with --restart, with a yes,

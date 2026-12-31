@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/Danutu89/safepit/internal/app"
+	"github.com/Danutu89/safepit/internal/handover"
 	"github.com/Danutu89/safepit/internal/proto"
 )
 
@@ -246,6 +248,100 @@ func TestServerHandoverLosesASandboxOnlyWhenAllowed(t *testing.T) {
 	})
 	if err := s.call(hc, "POST", "/v1/sandboxes", map[string]any{}, &sb); err != nil {
 		t.Errorf("a create afterwards: %v", err)
+	}
+}
+
+// sp server upgrade names the binary to start and the flags in next-version,
+// since a reload takes no arguments.
+func TestHandoverStartsTheNextVersion(t *testing.T) {
+	s := startRealServer(t)
+	first := s.status()
+	next := filepath.Join(s.dir, "next-sp")
+	script := `#!/bin/sh
+[ "$1 $2" != "release handover" ] || { echo ` + fmt.Sprint(handover.Protocol) + `; exit; }
+echo "$@" >> '` + s.dir + `/next-started'
+SAFEPIT_TEST_ARGS=$(printf '%s\n' "$@") exec '` + testBinary + `' '-test.run=^TestSafepitHelper$'
+`
+	if err := os.WriteFile(next, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeNextVersion(s.dir, next, app.TakeOptions{AllowLoss: true}); err != nil {
+		t.Fatal(err)
+	}
+	hc := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	if err := s.call(hc, "POST", "/v1/sandboxes", map[string]any{}, nil); err != nil { // of the local runtime: it ends
+		t.Fatal(err)
+	}
+	if out, err := s.sp(append([]string{"server", "handover"}, s.flags()...)...); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if s.status().PID == first.PID {
+		t.Error("the same process still has the server")
+	}
+	if b, _ := os.ReadFile(filepath.Join(s.dir, "next-started")); !strings.HasPrefix(string(b), "server --data-dir "+s.dir) {
+		t.Errorf("the next version was started with %q", b)
+	}
+
+	// A version from before handovers would be a second server on the same data.
+	second := s.status()
+	if err := os.WriteFile(next, []byte("#!/bin/sh\n[ \"$1\" != release ] || exit 2\ntouch '"+s.dir+"/old-started'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := s.sp(append([]string{"server", "handover"}, s.flags()...)...); err == nil {
+		t.Errorf("handed over to a version that can't: %s", out)
+	}
+	if _, err := os.Stat(filepath.Join(s.dir, "old-started")); err == nil {
+		t.Error("it was started")
+	}
+	if now := s.status(); now.PID != second.PID {
+		t.Errorf("pid %d has the server, not %d", now.PID, second.PID)
+	}
+}
+
+func TestReadNextVersion(t *testing.T) {
+	dir := t.TempDir()
+	if p, _, err := readNextVersion(dir, app.TakeOptions{}); p != "" || err != nil {
+		t.Errorf("without the file: %q, %v", p, err)
+	}
+	sp, open := filepath.Join(dir, "sp"), filepath.Join(dir, "open")
+	for p, mode := range map[string]os.FileMode{sp: 0o755, open: 0o777} {
+		if err := errors.Join(os.WriteFile(p, nil, 0o600), os.Chmod(p, mode)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := filepath.Join(dir, nextVersionFile)
+	if err := writeNextVersion(dir, sp, app.TakeOptions{EndOld: true}); err != nil {
+		t.Fatal(err)
+	}
+	if p, opt, err := readNextVersion(dir, app.TakeOptions{AllowLoss: true}); p != sp || !opt.EndOld || !opt.AllowLoss || err != nil {
+		t.Errorf("%q %+v %v", p, opt, err)
+	}
+	if err := os.Chmod(file, 0o622); err != nil {
+		t.Fatal(err)
+	}
+	if p, _, err := readNextVersion(dir, app.TakeOptions{}); err == nil {
+		t.Errorf("others can write the file: %q", p)
+	}
+	for _, bad := range []string{"", "sp\n", open + "\n", dir + "\n", dir + "/none\n", sp + "\n--data-dir=/x\n"} {
+		os.Remove(file)
+		if err := os.WriteFile(file, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if p, _, err := readNextVersion(dir, app.TakeOptions{}); err == nil {
+			t.Errorf("%q: %q", bad, p)
+		}
+	}
+	os.Remove(file)
+	if err := os.Symlink(sp, file); err != nil {
+		t.Fatal(err)
+	}
+	if p, _, err := readNextVersion(dir, app.TakeOptions{}); err == nil {
+		t.Errorf("a link: %q", p)
+	}
+	for _, args := range [][]string{{"--data-dir=/d", "--x"}, {"-data-dir", "/d"}, {"--id", "a", "--data-dir", "/c", "--data-dir=/d"}} {
+		if d := dataDirOf(args); d != "/d" {
+			t.Errorf("%v: %s", args, d)
+		}
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -73,16 +74,108 @@ func cmdHandover(command string, args []string) error {
 	if err != nil {
 		return err
 	}
-	return startSuccessor(append([]string{command}, rest...), opt)
+	program := ""
+	if program, opt, err = readNextVersion(dataDirOf(rest), opt); err != nil {
+		return err
+	}
+	return startSuccessor(program, append([]string{command}, rest...), opt)
 }
 
-// spCommand is this program with other arguments. Tests replace it.
-var spCommand = func(args []string) (*exec.Cmd, error) {
-	exe, err := os.Executable()
-	if err != nil {
-		return nil, err
+// nextVersionFile is in the data directory while sp server upgrade has systemd
+// reload the unit: the absolute path of the sp to start, and then the flags of
+// the handover, each on a line of its own, since a reload takes none.
+const nextVersionFile = "next-version"
+
+func writeNextVersion(dataDir, program string, opt app.TakeOptions) error {
+	lines := []string{program}
+	if opt.AllowLoss {
+		lines = append(lines, "--allow-loss")
 	}
-	c := exec.Command(exe, args...)
+	if opt.EndOld {
+		lines = append(lines, "--end-old")
+	}
+	return writeFileAtomic(filepath.Join(dataDir, nextVersionFile), []byte(strings.Join(lines, "\n")+"\n"), 0o600)
+}
+
+// readNextVersion returns "" without that file: the new server is this program
+// then. What it names runs as this user, so nobody else may have written it.
+func readNextVersion(dataDir string, opt app.TakeOptions) (string, app.TakeOptions, error) {
+	f, err := os.OpenFile(filepath.Join(dataDir, nextVersionFile), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", opt, nil
+	}
+	if err != nil {
+		return "", opt, err
+	}
+	defer f.Close()
+	if err := onlyMine(f.Stat()); err != nil {
+		return "", opt, fmt.Errorf("%s: %w", f.Name(), err)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, 8<<10))
+	if err != nil {
+		return "", opt, err
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	program := lines[0]
+	if !filepath.IsAbs(program) {
+		return "", opt, fmt.Errorf("%s: %q is not the absolute path of an sp", f.Name(), program)
+	}
+	if err := onlyMine(os.Stat(program)); err != nil {
+		return "", opt, fmt.Errorf("%s: %s: %w", f.Name(), program, err)
+	}
+	more, rest, _, err := handoverFlags(lines[1:])
+	if err != nil || len(rest) > 0 {
+		return "", opt, fmt.Errorf("%s: flags that are not of a handover: %s", f.Name(), strings.Join(lines[1:], " "))
+	}
+	opt.AllowLoss = opt.AllowLoss || more.AllowLoss
+	opt.EndOld = opt.EndOld || more.EndOld
+	return program, opt, nil
+}
+
+// onlyMine wants a regular file that only this user, or root, can write.
+func onlyMine(st os.FileInfo, err error) error {
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() {
+		return errors.New("not a regular file")
+	}
+	owner := st.Sys().(*syscall.Stat_t).Uid
+	if owner != 0 && int(owner) != os.Geteuid() || st.Mode().Perm()&0o022 != 0 {
+		return errors.New("other users can write it")
+	}
+	return nil
+}
+
+// dataDirOf is --data-dir among the flags of a server.
+func dataDirOf(args []string) string {
+	dir := defaultDataDir()
+	for i, a := range args {
+		if a == "--" {
+			break
+		}
+		name, value, given := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(a, "-"), "-"), "=")
+		if !strings.HasPrefix(a, "-") || name != "data-dir" {
+			continue
+		}
+		if !given && i+1 < len(args) {
+			value = args[i+1]
+		}
+		dir = value
+	}
+	return dir
+}
+
+// spCommand is program, or this one for "", with other arguments. Tests replace
+// it.
+var spCommand = func(program string, args []string) (*exec.Cmd, error) {
+	if program == "" {
+		var err error
+		if program, err = os.Executable(); err != nil {
+			return nil, err
+		}
+	}
+	c := exec.Command(program, args...)
 	c.Env = os.Environ()
 	return c, nil
 }
@@ -130,9 +223,16 @@ func handoverFlags(args []string) (opt app.TakeOptions, rest []string, help bool
 	return opt, rest, false, nil
 }
 
-// startSuccessor runs sp with args as the successor of the server that runs, and
-// returns once that is so.
-func startSuccessor(args []string, opt app.TakeOptions) error {
+// startSuccessor runs program with args as the successor of the server that runs,
+// and returns once that is so.
+func startSuccessor(program string, args []string, opt app.TakeOptions) error {
+	if program != "" {
+		// A version from before handovers would start as another server beside the
+		// one that runs, on the same data.
+		if err := knowsHandover(context.Background(), program); err != nil {
+			return err
+		}
+	}
 	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
 	if err != nil {
 		return os.NewSyscallError("socketpair", err)
@@ -146,7 +246,7 @@ func startSuccessor(args []string, opt app.TakeOptions) error {
 	if err != nil {
 		return err
 	}
-	between, err := spCommand(args)
+	between, err := spCommand(program, args)
 	if err != nil {
 		return err
 	}
@@ -166,6 +266,20 @@ func startSuccessor(args []string, opt app.TakeOptions) error {
 		return errors.New(a.Error)
 	}
 	fmt.Fprintf(cliOut, "Safepit %s took over from %s (pid %d)\n", a.Version, a.From, a.PID)
+	return nil
+}
+
+// knowsHandover asks another sp whether it can take over from this version.
+func knowsHandover(ctx context.Context, program string) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, program, "release", "handover").Output()
+	if err != nil {
+		return fmt.Errorf("%s can't take over from a server that runs: it is a version from before that", program)
+	}
+	if got := strings.TrimSpace(string(out)); got != strconv.Itoa(handover.Protocol) {
+		return fmt.Errorf("%s has handover protocol %q, this version has %d", program, got, handover.Protocol)
+	}
 	return nil
 }
 
@@ -194,7 +308,7 @@ func asSuccessor() (*successor, error) {
 		if err != nil {
 			return nil, err
 		}
-		next, err := spCommand(os.Args[1:])
+		next, err := spCommand("", os.Args[1:])
 		if err != nil {
 			return nil, err
 		}

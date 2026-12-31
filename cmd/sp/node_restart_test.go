@@ -40,7 +40,12 @@ func TestSafepitHelper(t *testing.T) {
 		t.Skip("helper process of startNodeProcess")
 	}
 	os.Args = append([]string{"safepit"}, strings.Split(raw, "\n")...)
-	spCommand = helperCommand
+	spCommand = func(program string, args []string) (*exec.Cmd, error) {
+		if program != "" {
+			return exec.Command(program, args...), nil
+		}
+		return helperCommand(args)
+	}
 	main()
 	os.Exit(0)
 }

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Danutu89/safepit/internal/handover"
 	sprelease "github.com/Danutu89/safepit/internal/release"
 )
 
@@ -19,7 +20,7 @@ import (
 // The private key comes from SAFEPIT_RELEASE_KEY or a file, never from the
 // arguments, and is never printed.
 
-const releaseUsage = "usage: sp release keygen --out FILE | public-key | sign SHA256SUMS | verify DIR | pins [--json]"
+const releaseUsage = "usage: sp release keygen --out FILE | public-key | sign SHA256SUMS | verify DIR | pins [--json] | handover"
 
 // noReleaseKey is said wherever a signature would be checked.
 const noReleaseKey = "this build knows no release key, only checksums are checked"
@@ -42,6 +43,10 @@ func cmdRelease(args []string) error {
 		return releaseVerify(args[1:])
 	case "pins":
 		return releasePins(args[1:])
+	case "handover":
+		// For the version that hands over to this one.
+		fmt.Fprintln(cliOut, handover.Protocol)
+		return nil
 	case "help", "-h", "-help", "--help":
 		fmt.Fprintln(cliErr, releaseUsage)
 		fmt.Fprintln(cliErr, "Signs and checks the SHA256SUMS of a release (docs/DEVELOPMENT.md, \"Signing releases\").")

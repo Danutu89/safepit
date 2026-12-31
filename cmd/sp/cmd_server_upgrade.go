@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Danutu89/safepit/internal/app"
 	sprelease "github.com/Danutu89/safepit/internal/release"
 	"github.com/Danutu89/safepit/internal/templates"
 )
@@ -66,6 +67,7 @@ type serverStatus struct {
 	Old       []oldProcess   `json:"old"`
 	Sandboxes map[string]int `json:"sandboxes"`
 	Blockers  []blocker      `json:"blockers"`
+	Restart   string         `json:"restart"` // why it can only be restarted
 }
 
 type oldProcess struct {
@@ -128,6 +130,7 @@ type serverHost interface {
 type serverUpgrade struct {
 	want                   string
 	toPrevious, check, yes bool
+	allowLoss, endOld      bool
 	from, unitName         string
 
 	host     serverHost
@@ -159,7 +162,7 @@ type service struct {
 
 func isServerUpgrade(args []string) bool { return len(args) > 0 && args[0] == "upgrade" }
 
-const serverUpgradeUsage = "usage: sp server upgrade [vX.Y.Z] [--to-previous] [--check] [--yes] [--from DIR|URL] [--unit NAME]"
+const serverUpgradeUsage = "usage: sp server upgrade [vX.Y.Z] [--to-previous] [--check] [--yes] [--allow-loss] [--end-old] [--from DIR|URL] [--unit NAME]"
 
 func parseServerUpgrade(args []string) (*serverUpgrade, error) {
 	fs := cliFlagSet("server upgrade")
@@ -167,6 +170,8 @@ func parseServerUpgrade(args []string) (*serverUpgrade, error) {
 	fs.BoolVar(&u.toPrevious, "to-previous", false, "go back to the version that ran before the last upgrade")
 	fs.BoolVar(&u.check, "check", false, "only check and say what an upgrade would do, change nothing")
 	fs.BoolVar(&u.yes, "yes", false, "agree to what a terminal would be asked: a restart that ends sandboxes, a database without a backup")
+	fs.BoolVar(&u.allowLoss, "allow-loss", false, "go on when some sandboxes can't be handed over: they end")
+	fs.BoolVar(&u.endOld, "end-old", false, "when two older processes still have connections open, end the oldest and cut them")
 	fs.StringVar(&u.from, "from", "", "take the release from this `directory` or https URL, made by make release, instead of GitHub")
 	fs.StringVar(&u.unitName, "unit", "", "the unit to upgrade: safepit-server, safepit-node or safepit-gateway (default: the one that runs)")
 	fs.Usage = func() {
@@ -271,7 +276,7 @@ func (u *serverUpgrade) run(ctx context.Context) (int, error) {
 	if u.svc, err = u.findService(ctx); err != nil {
 		return 1, err
 	}
-	next := filepath.Join(u.svc.dataDir, "next-version")
+	next := filepath.Join(u.svc.dataDir, nextVersionFile)
 	if _, err := os.Lstat(next); err == nil && !u.check {
 		os.Remove(next)
 		u.note("removed %s, which a run that stopped left", next)
@@ -281,12 +286,13 @@ func (u *serverUpgrade) run(ctx context.Context) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	var st *serverStatus
-	var linkErr error
-	if u.svc.kind != "gateway" {
-		st, linkErr = u.host.Status(ctx, u.svc.unit, u.svc.dataDir)
+	units := u.svc.units()
+	statuses := make([]*serverStatus, len(units))
+	for i, unit := range units {
+		// None from a version from before handovers.
+		statuses[i], _ = u.host.Status(ctx, unit, u.svc.dataDir)
 	}
-	running, err := u.runningVersions(ctx, st)
+	running, err := u.runningVersions(ctx, statuses)
 	if err != nil {
 		return 1, err
 	}
@@ -316,32 +322,42 @@ func (u *serverUpgrade) run(ctx context.Context) (int, error) {
 		}
 	}
 	from := installed
-	if len(running) > 0 {
-		from = running[0]
-	}
-	finishing := u.svc.kind != "gateway" && len(running) == 1 && running[0] == target
-
-	way, why := "handover", ""
-	switch {
-	case u.svc.kind == "gateway":
-		way = "replicas"
-	case finishing:
-		way = "install"
-	case !u.host.CanReload(ctx, u.svc.unit):
-		way, why = "restart", u.svc.unit+" has no ExecReload: it was installed before handovers"
-	case errors.Is(linkErr, errNoLink) || linkErr != nil:
-		way, why = "restart", "the process that runs is a version without the handover"
-	}
-	if st != nil && way == "handover" {
-		if len(st.Old) >= 2 {
-			return 1, fmt.Errorf("server upgrade: two old processes still drain (%s); a third handover would cut what they have. Wait until they end", describeOld(st.Old))
+	way, why := "install", "" // all run the target already
+	for i, unit := range units {
+		if running[i] == target {
+			continue
 		}
-		if len(st.Blockers) > 0 {
-			var b []string
-			for _, x := range st.Blockers {
-				b = append(b, x.Sandbox+": "+x.Reason)
+		if way == "install" {
+			way, from = "handover", running[i]
+		}
+		if why == "" {
+			why = u.whyNoHandover(ctx, unit, statuses[i], filepath.Join(cmpOr(staged, dir), "sp"))
+		}
+	}
+	if why != "" {
+		if way = "restart"; u.svc.kind == "gateway" {
+			way = "replicas"
+		}
+	}
+	var st *serverStatus
+	if u.svc.kind != "gateway" {
+		st = statuses[0]
+	}
+	if way == "handover" {
+		for i, st := range statuses {
+			if running[i] == target {
+				continue
 			}
-			return 1, fmt.Errorf("server upgrade: the running process can't hand over %s. Nothing was changed", strings.Join(b, "; "))
+			if n := len(st.Old); n >= 2 && len(st.Old[n-1].Open) > 0 && !u.endOld {
+				return 1, fmt.Errorf("server upgrade: two old processes still have connections open (%s). Wait until they end, or end the oldest and cut what it has with --end-old", describeOld(st.Old))
+			}
+			if len(st.Blockers) > 0 && !u.allowLoss {
+				var b []string
+				for _, x := range st.Blockers {
+					b = append(b, x.Sandbox+": "+x.Reason)
+				}
+				return 1, fmt.Errorf("server upgrade: the running process can't hand over %s. Nothing was changed; --allow-loss goes on, and they end", strings.Join(b, "; "))
+			}
 		}
 	}
 
@@ -396,9 +412,19 @@ func (u *serverUpgrade) run(ctx context.Context) (int, error) {
 			return code, err
 		}
 	case "handover":
-		if err := u.handover(ctx, next, newSP); err != nil {
-			rt.undo()
-			return upgradeHandoverFailed, fmt.Errorf("server upgrade: the handover to %s failed: %w. Nothing was installed and the old process serves", target, err)
+		moved := 0
+		for i, unit := range units {
+			if running[i] == target {
+				continue
+			}
+			if err := u.handover(ctx, unit, newSP); err != nil {
+				if moved > 0 {
+					return upgradeHandoverFailed, fmt.Errorf("server upgrade: the handover of %s to %s failed: %w. It serves on as before; %d other replicas run %s already. Nothing was installed: run this again", unit, target, err, moved, target)
+				}
+				rt.undo()
+				return upgradeHandoverFailed, fmt.Errorf("server upgrade: the handover to %s failed: %w. Nothing was installed and the old process serves", target, err)
+			}
+			moved++
 		}
 		if u.afterHandover != nil {
 			u.afterHandover()
@@ -435,6 +461,35 @@ func (s *service) name() string {
 		return "safepit-gateway"
 	}
 	return strings.TrimSuffix(s.unit, ".service")
+}
+
+// units are the units that run.
+func (s *service) units() []string {
+	if s.kind != "gateway" {
+		return []string{s.unit}
+	}
+	var units []string
+	for _, n := range s.instances {
+		units = append(units, gatewayUnit(n))
+	}
+	return units
+}
+
+// whyNoHandover says why what runs in unit can't hand over to newSP, "" when it
+// can.
+func (u *serverUpgrade) whyNoHandover(ctx context.Context, unit string, st *serverStatus, newSP string) string {
+	switch {
+	case !u.host.CanReload(ctx, unit):
+		return unit + " has no ExecReload: it was installed before handovers"
+	case st == nil:
+		return "the process that runs is a version without the handover"
+	case st.Restart != "":
+		return st.Restart
+	}
+	if err := knowsHandover(ctx, newSP); err != nil {
+		return err.Error()
+	}
+	return ""
 }
 
 func (s *service) unitPattern() string {
@@ -580,19 +635,13 @@ func (u *serverUpgrade) installedVersion(ctx context.Context) (string, error) {
 }
 
 // runningVersions are the versions of the processes of the service.
-func (u *serverUpgrade) runningVersions(ctx context.Context, st *serverStatus) ([]string, error) {
-	if st != nil && st.Version != "" {
-		return []string{st.Version}, nil
-	}
-	units := []string{u.svc.unit}
-	if u.svc.kind == "gateway" {
-		units = nil
-		for _, n := range u.svc.instances {
-			units = append(units, gatewayUnit(n))
-		}
-	}
+func (u *serverUpgrade) runningVersions(ctx context.Context, statuses []*serverStatus) ([]string, error) {
 	var vs []string
-	for _, unit := range units {
+	for i, unit := range u.svc.units() {
+		if st := statuses[i]; st != nil && st.Version != "" {
+			vs = append(vs, st.Version)
+			continue
+		}
 		v, err := u.unitVersion(ctx, unit)
 		if err != nil {
 			return nil, fmt.Errorf("server upgrade: which version %s runs: %w", unit, err)
@@ -766,13 +815,13 @@ func (u *serverUpgrade) keepInstalled(ctx context.Context, v string) error {
 
 // --- the switch -------------------------------------------------------------------
 
-func (u *serverUpgrade) handover(ctx context.Context, next, newSP string) error {
-	if err := writeFileAtomic(next, []byte(newSP+"\n"), 0o600); err != nil {
+func (u *serverUpgrade) handover(ctx context.Context, unit, newSP string) error {
+	if err := writeNextVersion(u.svc.dataDir, newSP, app.TakeOptions{AllowLoss: u.allowLoss, EndOld: u.endOld}); err != nil {
 		return err
 	}
-	defer os.Remove(next)
-	u.note("handing %s over to %s", u.svc.unit, newSP)
-	return u.host.Handover(ctx, u.svc.unit)
+	defer os.Remove(filepath.Join(u.svc.dataDir, nextVersionFile))
+	u.note("handing %s over to %s", unit, newSP)
+	return u.host.Handover(ctx, unit)
 }
 
 // install points /usr/local/bin/sp at version v, keeps the one before as the
@@ -838,8 +887,9 @@ func writeFileAtomic(path string, b []byte, mode os.FileMode) error {
 	return os.Rename(tmp, path)
 }
 
-// replaceReplicas starts a new replica beside each old one and stops the old one
-// once the new one is ready. Each replica has two numbers that take turns, N
+// replaceReplicas is for gateways that can't hand over, of a version from before
+// that. It starts a new replica beside each old one and stops the old one once
+// the new one is ready. Each replica has two numbers that take turns, N
 // and N+100: safepit-gateway@1 becomes @101, and @101 becomes @1 again. A run
 // that was interrupted finds both of a pair running, and keeps the one of the
 // new version.
@@ -1081,7 +1131,7 @@ func (u *serverUpgrade) prove(ctx context.Context, target, way string, before *s
 			if after == nil {
 				return nil, errors.New("it does not answer sp server status")
 			}
-			if after.kept() < before.kept() {
+			if after.kept() < before.kept() && !u.allowLoss {
 				return after, fmt.Errorf("it has %d sandboxes, there were %d", after.kept(), before.kept())
 			}
 		}
@@ -1134,7 +1184,7 @@ func (u *serverUpgrade) report(w interface{ Write([]byte) (int, error) }, from, 
 	case "restart":
 		fmt.Fprintf(w, "  way:        restart (%s), after a question\n", why)
 	case "replicas":
-		fmt.Fprintf(w, "  way:        a new replica beside each one, which drains: %v\n", u.svc.instances)
+		fmt.Fprintf(w, "  way:        a new replica beside each one, which drains: %v (%s)\n", u.svc.instances, why)
 	}
 	if st != nil {
 		fmt.Fprintf(w, "  sandboxes:  %d sandboxes\n", st.kept())
