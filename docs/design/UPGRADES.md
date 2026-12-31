@@ -446,7 +446,7 @@ On 31 December, in the same kind of containers:
 
 The numbers under [Today](#today) are from Safepit itself, built from `05d9730`, with the `local` runtime, in the same kind of containers on 31 December. Before #120, 6 of 12 restarts under load kept the port closed for 10 s; now 12 of 12 were over in less than 0.1 s, with commands of 50 ms. With a command that takes longer, the port was closed for 10 s and the command was cut.
 
-**Not tried:** any of this with Firecracker or gVisor, with TLS, on amd64, with Postgres, or on several hosts. What a migration does to busy replicas is from reading the code. How long 100 real VMMs take to adopt is not known; #79 measured 0.12 s with fakes that answer in 50 ms. That is the first number to get in phase 2, since goal 2 depends on it.
+**Not tried:** any of this with Firecracker or gVisor, with TLS, on amd64, with Postgres, or on several hosts. What a migration does to busy replicas is from reading the code. How long 100 real VMMs take to adopt is not known; #79 measured 0.12 s with fakes that answer in 50 ms. Since then `TestHandoverOfAHundredSandboxes` holds requests for 30 to 40 ms with 100 sandboxes of the `local` runtime on a Mac: the steps themselves cost little, and what a real VMM adds is still to be measured.
 
 ## Decisions
 

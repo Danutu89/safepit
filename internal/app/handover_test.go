@@ -561,3 +561,45 @@ func TestServerGoesOnWhenItsSuccessorFails(t *testing.T) {
 		t.Errorf("sandboxes: %v", st.Sandboxes)
 	}
 }
+
+// How long requests wait must not grow much with the sandboxes: the goal is less
+// than 500 ms for 100 running ones. The bound here leaves room for a machine that
+// is busy with other tests.
+func TestHandoverOfAHundredSandboxes(t *testing.T) {
+	s, old := newServer(t, nil)
+	var wg sync.WaitGroup
+	for range 10 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 10 {
+				if err := s.call(t.Context(), hcOnce(), old.URL+"/v1/sandboxes", "POST", map[string]any{}, nil); err != nil {
+					t.Error(err)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	last := old
+	for range 3 {
+		before := len(s.log.String())
+		a, err := s.next(TakeOptions{EndOld: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		go last.Retire(t.Context())
+		last = a
+		if n := a.Status().Sandboxes[proto.StateRunning]; n != 100 {
+			t.Errorf("%d sandboxes run, not 100", n)
+		}
+		var held int
+		waitUntil(t, "the old process says how long requests waited", func() bool {
+			_, after, ok := strings.Cut(s.log.String()[before:], "held_ms=")
+			return ok && strings.Contains(after, "\n") && func() bool { _, err := fmt.Sscan(after, &held); return err == nil }()
+		})
+		t.Logf("requests waited %d ms", held)
+		if held > 2000 {
+			t.Errorf("requests waited %d ms", held)
+		}
+	}
+}
