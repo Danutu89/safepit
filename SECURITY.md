@@ -88,7 +88,13 @@ A valid vulnerability crosses one of these seven boundaries:
 
 **In-flight streams after key revocation.** Revoking an API key immediately blocks new REST, MCP, and token-preview requests across all replicas. Already-open exec streams and WebSocket previews run until they close. Open TCP tunnels (`sp tunnel`, SSH) and viewers of a [desktop link](./docs/API.md#links-to-a-desktop) are the exception: they recheck the key every 30 s and close once revoked.
 
-**S3 `UNSIGNED-PAYLOAD` and release checksums.** S3 uploads use `UNSIGNED-PAYLOAD`, so S3 endpoints must use `https://`. `SHA256SUMS` from `make release` is not cryptographically signed; it catches transfer corruption, not a compromised download server. Releases on GitHub also have build attestations (see [Verify a release](./docs/DEVELOPMENT.md#verify-a-release)).
+**S3 `UNSIGNED-PAYLOAD` and release checksums.** S3 uploads use `UNSIGNED-PAYLOAD`, so S3 endpoints must use `https://`. `SHA256SUMS` catches transfer corruption, not a compromised download server. Releases on GitHub also have build attestations (see [Verify a release](./docs/DEVELOPMENT.md#verify-a-release)).
+
+**Signed releases.** The release workflow signs `SHA256SUMS` with an Ed25519 key, in `SHA256SUMS.sig` ([Signing releases](./docs/DEVELOPMENT.md#signing-releases)). `sp upgrade` and `sp server upgrade` know the public keys of their build (`internal/release/keys.go`). A build with keys refuses a release that is not signed, or that none of its keys signed. A build without keys checks only the checksums, and says so: ⬜ no key exists yet, so every build so far is one of those. Exceptions, on purpose:
+
+- A release directory on this machine (`file://`, or `sp server upgrade --from DIR`) without `SHA256SUMS.sig` is taken as the operator's own build, with a note. A wrong signature is refused there too. Whoever can write such a directory and make root use it can replace `sp` itself.
+- `install.sh`, `install-cli.sh` and `selfhost.sh` check checksums only. The first `sp` with a key on a machine is trusted as before; the upgrades after it are checked.
+- `make release` and `make selfhost` don't sign: the key is only in the release workflow.
 
 **Documented pre-production gaps.** Items marked `🟡` or `⬜` in [docs/ROADMAP.md](./docs/ROADMAP.md) (such as bare-metal KVM hosts, gVisor on a physical x86_64 machine, and k3s deployment) are known unverified gaps. Bugs found there are welcome, but the lack of prior testing is already documented.
 

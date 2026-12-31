@@ -137,6 +137,8 @@ func main() {
 		code, err = cmdRun(os.Args[2:])
 	case "upgrade", "update":
 		err = cmdUpgrade(os.Args[2:])
+	case "release":
+		err = cmdRelease(os.Args[2:])
 	case "version", "--version", "-v":
 		fmt.Println("safepit", version)
 	case "help", "-h", "-help", "--help":

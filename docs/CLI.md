@@ -1028,7 +1028,8 @@ sp upgrade v0.2.0      # install a specific version, prerelease, or downgrade
 Good to know:
 
 - Downloads from [GitHub Releases](https://github.com/Danutu89/safepit/releases) (`latest` skips prereleases; pass a version such as `sp upgrade v0.2.0-rc1` for prereleases), or from a [release directory](INSTALL.md#release-directory) set in `SAFEPIT_DOWNLOAD_URL`.
-- Downloads stay on HTTPS. `sp` checks `SHA256SUMS`, runs the new binary's `version` command, and renames it atomically over the resolved binary path (follows symlinks; never runs `sudo`).
+- Downloads stay on HTTPS. `sp` checks `SHA256SUMS` and its signature, runs the new binary's `version` command, and renames it atomically over the resolved binary path (follows symlinks; never runs `sudo`).
+- A build that knows a release key refuses a release that isn't signed with one, or is signed wrongly. A build without keys says `this build knows no release key, only checksums are checked` ([SECURITY.md](../SECURITY.md#intended-not-vulnerabilities)).
 - Never downgrades automatically when your `sp` is newer than the latest release, and never checks for updates in the background.
 - Refuses to replace an `sp` binary run by a `safepit-*.service` systemd unit, because restarting a server ends sandboxes. Upgrade servers with `selfhost.sh` or `install.sh` ([INSTALL.md](INSTALL.md)).
 

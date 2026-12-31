@@ -289,7 +289,7 @@ dist/
   safepit-gateway@.service
 ```
 
-`SHA256SUMS` covers every other file in `dist/`. `base-rootfs-*.tar.gz` is the `base` template (`make release AGENT_TEMPLATES=DIR` adds `coding-agent`, and `docker` if `DIR` has it), `safepit-darwin-*` is the macOS CLI, and `safepit-linux-<arch>` is the Linux binary.
+`SHA256SUMS` covers every other file in `dist/`. A release on GitHub also has `SHA256SUMS.sig`, its signature, once the key exists ([Signing releases](DEVELOPMENT.md#signing-releases)). `base-rootfs-*.tar.gz` is the `base` template (`make release AGENT_TEMPLATES=DIR` adds `coding-agent`, and `docker` if `DIR` has it), `safepit-darwin-*` is the macOS CLI, and `safepit-linux-<arch>` is the Linux binary.
 
 Host `dist/` over HTTPS and point `SAFEPIT_DOWNLOAD_URL` to it. Plain `http://` is refused except for loopback addresses (`127.0.0.1`, `localhost`, `[::1]`) used in tests, and `http://localhost:x@other.example` is rejected. Passwords in `https://user:password@host/…` are never printed.
 
