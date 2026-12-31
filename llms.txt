@@ -27,7 +27,7 @@ Remote commands read `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPI
 - `sp secret set <name> --provider NAME | --bind HOST=HEADER[:FORMAT] [--env NAMES] [--placeholder TEXT]` — reads value from stdin; encrypted at rest.
 - `sp secret ls | rm <name> [--force]`
 - `sp token create [--ttl 24h] [--max-uses N] | ls | revoke <id>`
-- `sp node ls | rotate <id> | revoke <id> | cordon <id> | uncordon <id> | stop-sandboxes`
+- `sp node ls | rotate <id> | revoke <id> | cordon <id> | uncordon <id> | drain <id> | move <sandbox> | stop-sandboxes`
 - `sp admin create [--name N] | ls | rotate <id> | revoke <id>` — tokens of the admin API, which `sp server --admin-listen ADDR` serves (docs/ADMIN-API.md).
 - `sp snapshots prune-images --snapshots s3://… [--older-than 168h] [--delete]` — remove template images that no snapshot in the store uses.
 - `sp snapshots prune-templates --snapshots s3://… [--older-than 168h] [--delete]` — remove shared template snapshots that no node needed for that long.

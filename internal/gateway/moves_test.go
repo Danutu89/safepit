@@ -604,8 +604,8 @@ func TestAdminMoves(t *testing.T) {
 	s.admCode(404, "not_found", "POST", "/admin/v1/nodes/nope/drain", "")
 	s.admCode(404, "not_found", "POST", "/admin/v1/sandboxes/nope/move", "")
 	s.admCode(404, "not_found", "GET", "/admin/v1/sandboxes/nope/move", "")
-	s.admCode(400, "bad_request", "POST", "/admin/v1/nodes/a/drain", `{"timeout_sec":-1}`)
-	s.admCode(400, "bad_request", "POST", "/admin/v1/nodes/a/drain", `{"nope":1}`)
+	s.admCode(400, "invalid_request", "POST", "/admin/v1/nodes/a/drain", `{"timeout_sec":-1}`)
+	s.admCode(400, "invalid_request", "POST", "/admin/v1/nodes/a/drain", `{"nope":1}`)
 
 	// A check doesn't take the place of a move that waits.
 	w.nodes["b"].mu.Lock()

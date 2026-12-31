@@ -998,6 +998,7 @@ Admin commands operate directly on the local store (`--data-dir`, default `$SAFE
 | `sp token revoke <id>` | Revoke a join token immediately |
 | `sp node ls` | List nodes (state, runtime, mode/url, last heartbeat, token age, pending, rotate, cordoned) |
 | `sp node cordon <id>` · `sp node uncordon <id>` | Stop giving a node new sandboxes, or start again |
+| `sp node drain <id>` · `sp node move <sandbox>` | Move everything off a node, or one sandbox to another node ([how](CLI.md#sp-node-drain-and-sp-node-move)) |
 | `sp admin create [--name N]` · `ls` · `rotate <id>` · `revoke <id>` | Manage the tokens of the [admin API](ADMIN-API.md#access) |
 | `sp node rotate <id>` | Trigger node token rotation on the next heartbeat |
 | `sp node revoke <id>` | Invalidate the node's tokens and drop its tunnels across replicas within one heartbeat |

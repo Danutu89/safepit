@@ -1134,12 +1134,45 @@ Extra or misplaced positional arguments fail without changing anything (the same
 | `sp token create \| ls \| revoke <id>` | Manage worker join tokens | [TOKENS.md](TOKENS.md) |
 | `sp node ls \| rotate <id> \| revoke <id>` | View, rotate, or revoke worker node tokens | [TOKENS.md](TOKENS.md) |
 | `sp node cordon <id> \| uncordon <id>` | Stop giving a node new sandboxes, or start again; those it has go on | [ADMIN-API.md](ADMIN-API.md#nodes) |
+| `sp node drain <id>` | Move everything off a node, for a reboot of its host | [below](#sp-node-drain-and-sp-node-move) |
+| `sp node move <sandbox> [--to <node>]` | Move one sandbox to another node | [below](#sp-node-drain-and-sp-node-move) |
 | `sp admin create \| ls \| rotate <id> \| revoke <id>` | Manage the tokens of the admin API (`--admin-listen`). After a rotation the old one works for 24 more hours | [ADMIN-API.md](ADMIN-API.md#access) |
 | `sp node stop-sandboxes [--data-dir …]` | Stop the Firecracker VMs a stopped node left running for its next start | [ARCHITECTURE.md](ARCHITECTURE.md#running-firecracker-vms) |
 | `sp snapshots prune-images --snapshots s3://… [--older-than 168h] [--delete]` | List template images that no snapshot in an S3 store uses, and delete them | [CONFIGURATION.md](CONFIGURATION.md#unused-template-images-on-s3) |
 | `sp snapshots prune-templates --snapshots s3://… [--older-than 168h] [--delete]` | List the [template snapshots that nodes share](CONFIGURATION.md#template-snapshots-from-s3) and that none needed lately, and delete them | [CONFIGURATION.md](CONFIGURATION.md#template-snapshots-from-s3) |
 | `sp template pull <name>` | Install another template on this server | [below](#sp-template-pull) |
 | `sp doctor [--json] [--runtime NAME]` | Read-only host check (`0` usable, `1` not usable, `2` usage) | [INSTALL.md](INSTALL.md#host-preparation-and-sp-doctor) |
+
+### `sp node drain` and `sp node move`
+
+```bash
+sp node drain node-1 --check          # what could move now, and what couldn't
+sp node drain node-1                  # cordon it and move everything away
+sudo reboot                           # on node-1
+sp node uncordon node-1               # it gets new sandboxes again
+```
+
+A sandbox moves with its memory, its processes and its files. It keeps its id, name, owner, policy, timeouts and preview URLs. It is hibernated on its node and woken on the other one, so it stands still for as long as both take, which grows with its memory. Requests that come meanwhile wait and are then served by the other node. **Its open TCP connections end**, inside it too.
+
+An [upgrade of Safepit](INSTALL.md) doesn't need this: sandboxes run on through it. A drain is for what ends them: a reboot, a new host kernel, a machine that goes away.
+
+It needs:
+
+- another node with the same runtime (Firecracker or gVisor), the same CPU template, the same images, a version of Firecracker or runsc that can read the snapshot, and room. The `local` runtime can't move sandboxes;
+- a snapshot store that both nodes read: S3, or the same directory on a shared file system. The nodes try that out before anything stops;
+- gateways and nodes that all have this version or a later one, and a gateway that runs.
+
+| Flag | |
+| --- | --- |
+| `--timeout` | How long to try a sandbox that is in use, or that finds no room. Default: `10m` |
+| `--force` | Also one with commands, terminals, tunnels or desktops open: they are cut |
+| `--check` | Move nothing, and say for each whether it could move now. Doesn't cordon |
+| `--to` | `sp node move` only. Default: the node with the most room |
+| `--data-dir`, `--store` | The store of the gateway, as for `sp node ls` |
+
+`sp node drain` prints a line for each sandbox and why one stays. It exits with an error if something is left, also with `--check`. The node then stays cordoned: run it again, or uncordon it. Ctrl-C ends only the command, not what it asked for.
+
+A move that is cut anywhere, by a crash of a node or of the gateway, leaves the sandbox whole on one of the two nodes ([how](design/MOVING.md)).
 
 ### `sp migrate`
 

@@ -59,8 +59,8 @@ type MoveReserve struct {
 type MoveOut struct {
 	MoveID string `json:"move_id"`
 	To     string `json:"to"` // the id of B
-	// Key seals the bundle. It is made from the cluster secret, the sandbox, B
-	// and the move, and is neither stored nor logged.
+	// Key seals the bundle: random, for this one try, and neither stored nor
+	// logged.
 	Key   []byte `json:"key"`
 	Force bool   `json:"force,omitempty"`
 }

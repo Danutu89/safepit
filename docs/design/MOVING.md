@@ -1,28 +1,31 @@
 # Moving a sandbox to another node
 
-⬜ **Not built.** This is the protocol for [phase 4](UPGRADES.md#order-of-work): `sp node move` moves one sandbox, `sp node drain` empties a node so its host can reboot. No code exists yet.
+🟡 **Built.** This is the protocol of [phase 4](UPGRADES.md#order-of-work): `sp node move` moves one sandbox, `sp node drain` empties a node so its host can reboot. How to use them: [CLI.md](../CLI.md#sp-node-drain-and-sp-node-move). The code: `internal/gateway/moves.go`, `internal/node/move.go`, `internal/store/moves.go`, and the calls in `internal/proto/move.go`. No production server has moved a sandbox yet.
 
 A move hibernates a sandbox into the shared snapshot store on node A and wakes it on node B. It keeps its id, owner, name, tokens, preview URLs, policy, timeouts and state.
 
-## What the code does today
+## What the code did before
 
-- The hibernate record stays on the node, in `<data-dir>/hibernated/<id>.rec`. It has neither the CA of the egress proxy nor the leases. The running record has both.
-- `UpdateSandbox` writes `node_id` and `state` from an older read, so a late write could undo a move.
-- The reaper takes a `404` from the node as "deleted" and removes the row, and `destroyWith` ignores whether it got the lease. With a stale node id, that deletes a sandbox that moved.
-- `clearLeftovers` deletes `sandboxes/<id>/` from the store for a stale id. After a move, that is B's snapshot.
+What moves had to change:
+
+- The hibernate record stayed on the node, in `<data-dir>/hibernated/<id>.rec`. It had neither the CA of the egress proxy nor the leases. The running record had both.
+- `UpdateSandbox` wrote `node_id` and `state` from an older read, so a late write could undo a move.
+- The reaper took a `404` from the node as "deleted" and removed the row, and `destroyWith` ignored whether it got the lease. With a stale node id, that would delete a sandbox that moved.
+- `clearLeftovers` deleted `sandboxes/<id>/` from the store for a stale id. After a move, that is B's snapshot.
 - Only S3 says that it is shared (`SnapshotsShared`). `disk:<dir>` doesn't, even on a shared file system.
 - gVisor can hibernate and wake (`runsc` checkpoint). The local runtime saves only the work directory, so it is refused.
 
 ## The row decides
 
-Migration 35, additive:
+Migrations 35 and 37, additive:
 
 | Table | Column | For |
 |---|---|---|
 | `sandboxes` | `move_id`, `move_to` | The move under way. Empty: none |
 | `sandboxes` | `moves` | Counts moves. `UpdateSandbox` leaves `node_id` and `state` alone when it differs from what the caller read |
-| `replicas` | `moves` | This replica knows about moves. No move starts while a live one doesn't |
 | `sandbox_moves` (new) | sandbox, from, to, force, check, until, state, note | What was asked for, and how it ended |
+
+No move starts while a gateway from before moves is live: it would look for the sandbox where it was. Its row in `replicas` has no `version`, which came in the same release.
 
 `BeginMove`, `FinishMove` and `CancelMove` each are one compare-and-swap on `move_id` and `node_id`. `FinishMove` is the switch: whoever `node_id` names owns the sandbox. `CountSandboxesByNode` counts `move_to` as well.
 
@@ -39,7 +42,7 @@ The gateway drives it, holding the lease `sandbox/<id>` that deletes and `markLo
 7. **settle** (B, yours): removes the marker, and wakes the sandbox if it ran.
 8. **settle** (A, not yours): forgets it locally, the marker last. It never deletes from the store.
 
-The bundle holds the record, the CA, the leases, the exec history and the run file. Its key is an HMAC of the cluster secret over the sandbox id, the target node and the move id. The gateway passes only ciphertext on, and neither stores nor logs the bundle or the key.
+The bundle holds the record, the CA, the leases, the exec history and the run file. Its key is random, 32 bytes for each try. The gateway makes it, gives it to both nodes with the calls, and keeps neither the key nor the bundle, in the store or in a log. The bundle names the sandbox, the target node and the move, so it opens nowhere else.
 
 ## After a crash
 
@@ -48,7 +51,7 @@ Before step 6 the sandbox is A's, after it B's. Nodes report the moves that they
 - A failure before step 6: `CancelMove`, then A gets it back and B forgets it.
 - An unknown answer from the database: read the row again before anything else.
 - A marker without a record at start: drop it, leave the store alone. Ids with a marker are never leftovers.
-- B can't wake it: one move back to A, and a report.
+- B can't wake it: it stays hibernated on B, and the next use tries again. Moving it back on its own was in the first design. It is left out: what fails to wake on B has already left A, and a second move could fail the same way.
 
 ## Requests during a move
 
@@ -56,7 +59,7 @@ Before step 6 the sandbox is A's, after it B's. Nodes report the moves that they
 
 ## Commands
 
-They write to `sandbox_moves`. The leader's loop does the work, at most 4 at a time per source node, and tries busy sandboxes again until the timeout.
+They write to `sandbox_moves`. The leader's loop does the work, at most 4 at a time per source node, and tries busy sandboxes again until the timeout. A check answers at its first try.
 
 - `sp node drain <id> [--timeout 10m] [--force] [--check]`: cordons, moves everything, lists what stays and why, exits non-zero if something is left. It can be run again.
 - `sp node move <sandbox> [--to <node>] [--timeout 10m] [--force] [--check]`
@@ -70,8 +73,11 @@ A reboot is then: drain, reboot, `sp node uncordon`.
 - **A handover to a new process** ([UPGRADES.md](UPGRADES.md)) treats these calls like any other that changes a sandbox: they are held while it switches, and go to the new process. The markers and the arriving sandboxes are read from disk or go over with the rest.
 - The calls between gateway and node are in `internal/proto/move.go`.
 
-## Tests it needs
+## Tests
 
-- A cut after every step, of the gateway, A and B: exactly one copy lives, and it works.
-- Two gateway replicas, and real `sp` processes.
-- Real Firecracker, two nodes on one machine: named `TestRealFirecracker…` in `internal/node`, so that `scripts/test-server-perf.sh` runs it in CI.
+- `internal/gateway/moves_test.go`: every call lost, before and after the node did it; requests during a move; a gateway that died; a gateway from before moves.
+- `internal/node/move_test.go`: a cut after every step on both nodes, repeated calls, a handover during a move, and what is open.
+- `internal/e2e/drain_test.go`: two gateways and two nodes, one of them drained while clients use its sandboxes.
+- `TestRealFirecrackerMove…` and its gVisor sibling in `internal/node`: two nodes on one machine, in CI.
+
+Not tested: two machines, and a bucket on S3 itself.

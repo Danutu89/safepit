@@ -163,3 +163,70 @@ func TestDrainUnderLoad(t *testing.T) {
 		t.Errorf("delete: %d", code)
 	}
 }
+
+// The gateway that moves the sandboxes stops half way: the other one goes on,
+// and every sandbox is whole on one node all along.
+func TestDrainGoesOnAtTheNextGateway(t *testing.T) {
+	env := startHA(t, haOpts{})
+	waitFor(t, 5*time.Second, "replica A to lead", func() bool { return env.a.Gateway.IsLeader() })
+	env.addMovable("m1")
+	env.addMovable("m2")
+	st := env.b.Store
+	for id, yes := range map[string]bool{"node1": true, "m2": true} {
+		if err := st.SetNodeCordoned(t.Context(), id, yes); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids := make([]string, 8)
+	for i := range ids {
+		ids[i] = createSandbox(t, env.apiA)
+		if res, err := env.apiA.sandbox(ids[i]).Exec(t.Context(), proto.ExecRequest{Shell: fmt.Sprintf("echo %d > note", i)}); err != nil || res.ExitCode != 0 {
+			t.Fatal(res, err)
+		}
+	}
+	if err := st.SetNodeCordoned(t.Context(), "m2", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gateway.AskDrain(t.Context(), st, "m1", proto.DrainNodeRequest{TimeoutSec: 120}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 20*time.Second, "a move to begin", func() bool {
+		moving, err := st.ListMoving(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(moving) > 0
+	})
+	env.front.SetTarget(env.b.URL)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_ = env.a.Shutdown(ctx) // the moves may outlast it
+	cancel()
+
+	var rs []store.MoveRequest
+	waitFor(t, 100*time.Second, "the other gateway to end the drain", func() bool {
+		var err error
+		if rs, err = st.ListMoves(t.Context(), "m1", ""); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rs {
+			if r.State == store.MoveWaiting {
+				return false
+			}
+		}
+		return true
+	})
+	for _, r := range rs {
+		if r.State != store.MoveDone {
+			t.Errorf("%+v", r)
+		}
+	}
+	for i, id := range ids {
+		if sb, err := st.GetSandbox(t.Context(), id); err != nil || sb.NodeID != "m2" || sb.MoveID != "" {
+			t.Errorf("%s: %+v %v", id, sb, err)
+		}
+		waitFor(t, 10*time.Second, "a command in "+id, func() bool {
+			res, err := env.apiB.sandbox(id).Exec(t.Context(), proto.ExecRequest{Shell: "cat note"})
+			return err == nil && res.Stdout == fmt.Sprintln(i)
+		})
+	}
+}
