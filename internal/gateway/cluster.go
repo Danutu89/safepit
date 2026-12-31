@@ -636,6 +636,7 @@ func (s *Server) relayTo(w http.ResponseWriter, r *http.Request, nodeID, interna
 		},
 		Transport:     nc.client.Transport,
 		FlushInterval: -1,
+		BufferPool:    &transport.Buffers,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			s.writeErr(w, r, nc.unreachable(err))
 		},

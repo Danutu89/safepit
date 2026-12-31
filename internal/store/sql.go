@@ -92,6 +92,7 @@ type SQL struct {
 	walMax int64        // walLimit, or less in a test
 	writes atomic.Int64 // counted for boundWAL
 	timer  Timer        // see Observe
+	hot    hotReads     // see prepared.go
 }
 
 type dialect struct {
@@ -1011,9 +1012,9 @@ func splitStatements(src string) []string {
 }
 
 func (s *SQL) Close() error {
-	var err error
+	err := s.closeHot()
 	if s.rdb != s.db {
-		err = s.rdb.Close()
+		err = errors.Join(err, s.rdb.Close())
 	}
 	return errors.Join(err, s.db.Close())
 }
@@ -1064,7 +1065,7 @@ var lookupKeyQuery = "SELECT k." + strings.ReplaceAll(selectAPIKeyCols, ", ", ",
 
 func (s *SQL) LookupAPIKey(ctx context.Context, hash string) (APIKey, error) {
 	var row ownerRow
-	k, err := scanAPIKey(s.queryRow(ctx, lookupKeyQuery, hash), row.dest()...)
+	k, err := scanAPIKey(s.hotRow(ctx, lookupKeyQuery, hash), row.dest()...)
 	if err != nil {
 		return APIKey{}, err
 	}
@@ -1401,8 +1402,10 @@ func scanSandbox(sc interface{ Scan(...any) error }) (Sandbox, error) {
 	return sb, nil
 }
 
+const getSandboxQuery = "SELECT " + selectSandboxCols + " FROM sandboxes WHERE id = ? AND deleted_at IS NULL"
+
 func (s *SQL) GetSandbox(ctx context.Context, id string) (Sandbox, error) {
-	sb, err := scanSandbox(s.queryRow(ctx, "SELECT "+selectSandboxCols+" FROM sandboxes WHERE id = ? AND deleted_at IS NULL", id))
+	sb, err := scanSandbox(s.hotRow(ctx, getSandboxQuery, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Sandbox{}, ErrNotFound
 	}
