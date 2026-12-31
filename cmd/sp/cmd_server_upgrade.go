@@ -378,7 +378,10 @@ func (u *serverUpgrade) run(ctx context.Context) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	pending, store := u.migrationsPending(ctx, newSP)
+	pending, store, err := u.migrationsPending(ctx, newSP)
+	if err != nil {
+		return 1, err
+	}
 	newSP = filepath.Join(dir, "sp")
 
 	if u.check {
@@ -1293,9 +1296,9 @@ func (u *serverUpgrade) done(from, target, way string, after *serverStatus) {
 
 // migrationsPending asks the new sp. A version without sp migrate migrates when
 // it starts: then SQLite is backed up all the same.
-func (u *serverUpgrade) migrationsPending(ctx context.Context, newSP string) (pending bool, store string) {
+func (u *serverUpgrade) migrationsPending(ctx context.Context, newSP string) (pending bool, store string, err error) {
 	if u.svc.kind == "node" {
-		return false, ""
+		return false, "", nil
 	}
 	s := u.svc.env["SAFEPIT_STORE"]
 	switch {
@@ -1304,28 +1307,39 @@ func (u *serverUpgrade) migrationsPending(ctx context.Context, newSP string) (pe
 	case s == "postgres" || strings.HasPrefix(s, "postgres://") || strings.HasPrefix(s, "postgresql://"):
 		store = "postgres"
 	default:
-		return false, ""
+		return false, "", nil
 	}
-	err := u.migrateCmd(ctx, newSP, "--check").Run()
+	out, err := u.migrateCmd(ctx, newSP, store, "--check").CombinedOutput()
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
-		return false, store
+		return false, store, nil
 	case errors.As(err, &exit) && exit.ExitCode() == migrationsPending:
-		return true, store
+		return true, store, nil
+	case store == "postgres" && !strings.Contains(string(out), "unknown command"):
+		return false, store, fmt.Errorf("server upgrade: whether the database needs migrations is not known: sp migrate --check says: %s. Nothing was changed", strings.TrimSpace(lastLines(string(out), 3)))
 	}
 	// No sp migrate: it migrates when it starts.
-	return store == "sqlite" && hasFile(u.sqlitePath()), store
+	return store == "sqlite" && hasFile(u.sqlitePath()), store, nil
 }
 
-func (u *serverUpgrade) migrateCmd(ctx context.Context, newSP string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, newSP, append([]string{"migrate"}, args...)...)
+// migrateCmd is sp migrate on the store of the service, which it has to be told:
+// it doesn't read SAFEPIT_STORE.
+func (u *serverUpgrade) migrateCmd(ctx context.Context, newSP, store string, args ...string) *exec.Cmd {
+	dsn := "--store=postgres"
+	if store == "sqlite" {
+		dsn = "--store=sqlite:" + u.sqlitePath()
+	}
+	cmd := exec.CommandContext(ctx, newSP, append(append([]string{"migrate"}, args...), dsn)...)
 	// The secrets of the store stay out of the arguments.
 	cmd.Env = os.Environ()
 	for k, v := range u.svc.env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
 	cmd.Env = append(cmd.Env, "SAFEPIT_DATA_DIR="+u.svc.dataDir)
+	if s := u.svc.env["SAFEPIT_STORE"]; store == "postgres" && s != "postgres" {
+		cmd.Env = append(cmd.Env, "SAFEPIT_DATABASE_URL="+s)
+	}
 	return cmd
 }
 
@@ -1357,7 +1371,7 @@ func (u *serverUpgrade) migrate(ctx context.Context, newSP, store, from string) 
 		// A server on its own migrates when it starts.
 		return nil
 	}
-	out, err := u.migrateCmd(ctx, newSP).CombinedOutput()
+	out, err := u.migrateCmd(ctx, newSP, store).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("server upgrade: the migrations failed: %w: %s. Nothing else was changed", err, strings.TrimSpace(lastLines(string(out), 5)))
 	}

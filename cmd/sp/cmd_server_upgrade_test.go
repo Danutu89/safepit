@@ -254,11 +254,11 @@ var serverAsset = "safepit-linux-" + goruntime.GOARCH
 // pins (when pins is not empty) and migrate. migrate --check exits with the
 // number in the file migrate-check beside it, if there is one.
 func fakeServerSP(v, pins string) string {
-	s := "#!/bin/sh\ndir=$(dirname \"$0\")\ncase \"$1 ${2:-}\" in\n" +
+	s := "#!/bin/sh\ndir=$(dirname \"$0\")\n[ \"$1\" != migrate ] || echo \"$* url=${SAFEPIT_DATABASE_URL:-}\" >> \"$SAFEPIT_TEST_MIGRATE.log\"\ncase \"$1 ${2:-}\" in\n" +
 		"  'version ') echo safepit " + v + " ;;\n" +
 		"  'release handover') [ ! -f \"$SAFEPIT_TEST_MIGRATE.old\" ] || exit 2; echo " + fmt.Sprint(handover.Protocol) + " ;;\n" +
 		"  'migrate --check') [ ! -f \"$SAFEPIT_TEST_MIGRATE\" ] || exit \"$(cat \"$SAFEPIT_TEST_MIGRATE\")\" ;;\n" +
-		"  'migrate ') echo migrated >> \"$SAFEPIT_TEST_MIGRATE.log\" ;;\n"
+		"  'migrate '*) ;;\n"
 	if pins != "" {
 		s += "  'release pins') cat <<'EOF'\n" + pins + "\nEOF\n ;;\n"
 	}
@@ -297,6 +297,7 @@ func newServerWorld(t *testing.T, v string) *serverWorld {
 	os.MkdirAll(w.data, 0o700)
 	t.Setenv("SAFEPIT_TEST_MIGRATE", filepath.Join(root, "migrate-check"))
 	t.Setenv("SAFEPIT_API_KEY", "")
+	t.Setenv("SAFEPIT_DATABASE_URL", "")
 	t.Setenv("SAFEPIT_DOWNLOAD_URL", "")
 	w.host = &fakeHost{t: t, root: root, dataDir: w.data, units: map[string]*fakeUnit{
 		w.unit: {active: true, program: filepath.Join(root, "usr/local/bin/sp"), canReload: true, link: true, sandboxes: 3},
@@ -722,7 +723,8 @@ func TestServerUpgradeMigrations(t *testing.T) {
 
 	// Postgres: the operator confirms there is a backup, and the new sp migrates.
 	w = newServerWorld(t, "0.1.0")
-	w.write("etc/safepit/server.env", "SAFEPIT_DATA_DIR=/var/lib/safepit\nSAFEPIT_STORE=postgres\nSAFEPIT_DATABASE_URL=postgres://u:hush@db/safepit\n", 0o600)
+	const dsn = "postgres://u:hush@db/safepit"
+	w.write("etc/safepit/server.env", "SAFEPIT_DATA_DIR=/var/lib/safepit\nSAFEPIT_STORE=postgres\nSAFEPIT_DATABASE_URL="+dsn+"\n", 0o600)
 	os.WriteFile(filepath.Join(w.root, "migrate-check"), []byte("3"), 0o644)
 	rel := w.release("0.2.0")
 	code, out, err := w.run("--from", rel)
@@ -730,9 +732,38 @@ func TestServerUpgradeMigrations(t *testing.T) {
 	wantErr(t, err, "backup")
 	code, out, err = w.run("--from", rel, "--yes")
 	wantCode(t, code, 0, out, err)
-	if b, _ := os.ReadFile(filepath.Join(w.root, "migrate-check.log")); string(b) != "migrated\n" {
+	// Both times it is told which database: without --store it takes SQLite.
+	b, _ := os.ReadFile(filepath.Join(w.root, "migrate-check.log"))
+	calls := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if calls[0] != "migrate --check --store=postgres url="+dsn || calls[len(calls)-1] != "migrate --store=postgres url="+dsn {
+		t.Errorf("migrate ran: %q", calls)
+	}
+
+	// A DSN in the unit's --store is not repeated in the arguments.
+	w = newServerWorld(t, "0.1.0")
+	w.write("etc/safepit/server.env", "SAFEPIT_DATA_DIR=/var/lib/safepit\nSAFEPIT_STORE="+dsn+"\n", 0o600)
+	code, out, err = w.run("--from", w.release("0.2.0"))
+	wantCode(t, code, 0, out, err)
+	if b, _ := os.ReadFile(filepath.Join(w.root, "migrate-check.log")); string(b) != "migrate --check --store=postgres url="+dsn+"\n" {
 		t.Errorf("migrate ran: %q", b)
 	}
+
+	// SQLite somewhere else.
+	w = newServerWorld(t, "0.1.0")
+	w.write("etc/safepit/server.env", "SAFEPIT_DATA_DIR=/var/lib/safepit\nSAFEPIT_STORE=sqlite:/srv/sp.db\n", 0o600)
+	code, out, err = w.run("--from", w.release("0.2.0"))
+	wantCode(t, code, 0, out, err)
+	if b, _ := os.ReadFile(filepath.Join(w.root, "migrate-check.log")); string(b) != "migrate --check --store=sqlite:"+w.root+"/srv/sp.db url=\n" {
+		t.Errorf("migrate ran: %q", b)
+	}
+
+	// Without an answer from Postgres nobody knows, and that is said.
+	w = newServerWorld(t, "0.1.0")
+	w.write("etc/safepit/server.env", "SAFEPIT_DATA_DIR=/var/lib/safepit\nSAFEPIT_STORE=postgres\nSAFEPIT_DATABASE_URL="+dsn+"\n", 0o600)
+	os.WriteFile(filepath.Join(w.root, "migrate-check"), []byte("1"), 0o644)
+	code, out, err = w.run("--from", w.release("0.2.0"))
+	wantCode(t, code, 1, out, err)
+	wantErr(t, err, "sp migrate --check")
 	if strings.Contains(out, "hush") {
 		t.Error("the password of the database was printed")
 	}
@@ -994,6 +1025,31 @@ func TestServerUpgradeProvesTheProcessHere(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// systemd says only that a reload failed. Why is in the journal, among what the
+// server logs.
+func TestHandoverSaysWhyItFailed(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir+":/usr/bin:/bin")
+	write("systemctl", "echo Job for $2 failed.; exit 1\n")
+	write("journalctl", "echo 'level=INFO msg=before'; echo 'sp: no port is free'; echo 'level=INFO msg=after'\n")
+	if err := (systemdHost{}).Handover(t.Context(), "u.service"); err == nil || err.Error() != "no port is free" {
+		t.Errorf("%v", err)
+	}
+	write("journalctl", "exit 1\n")
+	if err := (systemdHost{}).Handover(t.Context(), "u.service"); err == nil || !strings.Contains(err.Error(), "Job for u.service failed") {
+		t.Errorf("without a journal: %v", err)
+	}
+	write("systemctl", "exit 0\n")
+	if err := (systemdHost{}).Handover(t.Context(), "u.service"); err != nil {
+		t.Error(err)
 	}
 }
 

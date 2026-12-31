@@ -97,7 +97,19 @@ func (systemdHost) Status(ctx context.Context, unit, dataDir string) (*serverSta
 }
 
 func (systemdHost) Handover(ctx context.Context, unit string) error {
+	since := time.Now()
 	_, err := systemctl(ctx, "reload", unit)
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	// systemd only says that the job failed; the command said why.
+	out, _ := exec.CommandContext(ctx, "journalctl", "-u", unit, "-o", "cat", "--no-pager", "--since", fmt.Sprintf("@%d", since.Unix())).Output()
+	lines := strings.Split(string(out), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if why, ok := strings.CutPrefix(lines[i], "sp: "); ok {
+			return errors.New(strings.TrimSuffix(why, "."))
+		}
+	}
 	return err
 }
 
