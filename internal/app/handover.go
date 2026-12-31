@@ -147,6 +147,17 @@ func expect(l *handover.Link, kind string, limit time.Duration) (*handover.Messa
 	return m, nil
 }
 
+// say sends one of the steps. step is for tests: it may cut the link, or wait.
+func say(step func(string, *handover.Link), l *handover.Link, kind string, v any, files *handover.Files) error {
+	if step == nil {
+		return l.Send(kind, v, files)
+	}
+	step(kind, l)
+	err := l.Send(kind, v, files)
+	step("after "+kind, l)
+	return err
+}
+
 // refusedError is why the other side gave the handover up.
 type refusedError struct{ why string }
 
@@ -176,7 +187,8 @@ type Predecessor struct {
 	at   string            // the socket of door
 
 	limit             time.Duration // for the old process to settle
-	unwatch           func() bool   // has the end of Precede's ctx change nothing more
+	step              func(string, *handover.Link)
+	unwatch           func() bool // has the end of Precede's ctx change nothing more
 	settled, switched bool
 	lock              *handover.Message
 	state             switchMsg
@@ -197,7 +209,7 @@ func Precede(ctx context.Context, cfg Config, opt TakeOptions) (*Predecessor, er
 	if opt.SettleTimeout <= 0 {
 		opt.SettleTimeout = DefaultSettleTimeout
 	}
-	p := &Predecessor{link: handover.NewLink(c), path: path, limit: opt.SettleTimeout}
+	p := &Predecessor{link: handover.NewLink(c), path: path, limit: opt.SettleTimeout, step: cfg.onStep}
 	p.unwatch = context.AfterFunc(ctx, func() { p.link.Close() })
 	fail := func(err error) (*Predecessor, error) {
 		p.Close()
@@ -215,7 +227,7 @@ func Precede(ctx context.Context, cfg Config, opt TakeOptions) (*Predecessor, er
 		return fail(err)
 	}
 	p.at = doorPath
-	if err := p.link.Send(msgHello, helloMsg{Protocol: handover.Protocol, Version: version.Version, PID: os.Getpid(), Role: roleOf(&cfg), HA: cfg.HA, Node: nodeOf(&cfg),
+	if err := say(p.step, p.link, msgHello, helloMsg{Protocol: handover.Protocol, Version: version.Version, PID: os.Getpid(), Role: roleOf(&cfg), HA: cfg.HA, Node: nodeOf(&cfg),
 		Door: doorPath, AllowLoss: opt.AllowLoss, EndOld: opt.EndOld, Settle: opt.SettleTimeout}, nil); err != nil {
 		return fail(err)
 	}
@@ -275,7 +287,7 @@ func (p *Predecessor) port(name, addr string) (net.Listener, error) {
 // that takes long or can fail.
 func (p *Predecessor) settle() (*os.File, error) {
 	if !p.settled {
-		if err := p.link.Send(msgPrepared, nil, nil); err != nil {
+		if err := say(p.step, p.link, msgPrepared, nil, nil); err != nil {
 			return nil, err
 		}
 		m, err := expect(p.link, msgSettled, p.limit+endLimit)
@@ -292,7 +304,7 @@ func (p *Predecessor) takeState() error {
 	if p.switched {
 		return nil
 	}
-	if err := p.link.Send(msgOpened, nil, nil); err != nil {
+	if err := say(p.step, p.link, msgOpened, nil, nil); err != nil {
 		return err
 	}
 	m, err := expect(p.link, msgSwitch, switchLimit)
@@ -330,7 +342,7 @@ func (a *App) takePlace(cfg *Config) error {
 	if a.Gateway != nil {
 		a.Gateway.TakeNodes(p.state.Nodes)
 	}
-	if err := p.link.Send(msgReady, ready, nil); err != nil {
+	if err := say(p.step, p.link, msgReady, ready, nil); err != nil {
 		return err
 	}
 	m, err := expect(p.link, msgCommit, switchLimit)
@@ -344,7 +356,7 @@ func (a *App) takePlace(cfg *Config) error {
 	if !p.unwatch() {
 		return context.Canceled
 	}
-	if err := p.link.Send(msgAck, nil, nil); err != nil {
+	if err := say(p.step, p.link, msgAck, nil, nil); err != nil {
 		return err
 	}
 	// From here on nothing may fail: there is no other owner.
@@ -659,7 +671,7 @@ func (a *App) handOver(l *handover.Link, pid int, h helloMsg) (err error) {
 		inv.Ports[p.name] = p.addr
 		ports.Add(portPrefix+p.name, f)
 	}
-	if err := l.Send(msgInventory, inv, &ports); err != nil {
+	if err := say(a.cfg.onStep, l, msgInventory, inv, &ports); err != nil {
 		return err
 	}
 	if _, err := expect(l, msgPrepared, prepareLimit); err != nil {
@@ -687,7 +699,7 @@ func (a *App) handOver(l *handover.Link, pid int, h helloMsg) (err error) {
 			lock.Add(runtimeLock, f)
 		}
 	}
-	if err := l.Send(msgSettled, nil, &lock); err != nil {
+	if err := say(a.cfg.onStep, l, msgSettled, nil, &lock); err != nil {
 		return err
 	}
 	if _, err := expect(l, msgOpened, openLimit); err != nil {
@@ -712,7 +724,7 @@ func (a *App) handOver(l *handover.Link, pid int, h helloMsg) (err error) {
 		}
 	}
 	_ = l.SetDeadline(time.Now().Add(left()))
-	err = l.Send(msgSwitch, st, files)
+	err = say(a.cfg.onStep, l, msgSwitch, st, files)
 	files.Close()
 	_ = l.SetDeadline(time.Time{})
 	if err != nil {
@@ -740,7 +752,7 @@ func (a *App) handOver(l *handover.Link, pid int, h helloMsg) (err error) {
 		}
 		commit.Ended = ended
 	}
-	if err := l.Send(msgCommit, commit, nil); err != nil {
+	if err := say(a.cfg.onStep, l, msgCommit, commit, nil); err != nil {
 		return err
 	}
 	if _, err := expect(l, msgAck, ackLimit); err != nil {

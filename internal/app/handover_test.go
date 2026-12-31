@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Danutu89/safepit/internal/guest"
+	"github.com/Danutu89/safepit/internal/handover"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/runtime"
 )
@@ -441,6 +442,82 @@ func TestTLSServerIsReplaced(t *testing.T) {
 		hello()
 	}
 	l.goesOn()
+	l.stop()
+}
+
+// The link ends, or the new process hangs, at each step: one process has the
+// server then, and no client notices.
+func TestHandoverCutAtEachStep(t *testing.T) {
+	was := switchLimit
+	switchLimit = 2 * time.Second
+	t.Cleanup(func() { switchLimit = was })
+	var at atomic.Pointer[string]
+	var hang atomic.Bool
+	s, a := newServer(t, func(c *Config) {
+		c.onStep = func(kind string, l *handover.Link) {
+			if p := at.Load(); p == nil || *p != kind || !at.CompareAndSwap(p, nil) {
+				return
+			}
+			if hang.Load() {
+				time.Sleep(switchLimit + 500*time.Millisecond)
+				return
+			}
+			l.Close()
+		}
+	})
+	id := s.create(a.URL)
+	l := s.load(a.URL, id)
+	owners := func() (n int) {
+		var all []proto.Sandbox
+		if err := s.call(t.Context(), http.DefaultClient, a.URL+"/v1/sandboxes", "GET", nil, &all); err != nil {
+			t.Error(err)
+		}
+		for _, sb := range all {
+			if sb.ID == id && sb.State == proto.StateRunning {
+				n++
+			}
+		}
+		return n
+	}
+	try := func(kind string, hangs bool) {
+		hang.Store(hangs)
+		at.Store(&kind)
+		next, err := s.next(TakeOptions{SettleTimeout: 5 * time.Second})
+		if at.Load() != nil {
+			t.Fatalf("%q did not come", kind)
+		}
+		moved := false
+		select {
+		case <-a.HandedOver():
+			moved = true
+		case <-time.After(300 * time.Millisecond):
+		}
+		if moved != (err == nil) {
+			t.Fatalf("cut at %q: the old process says it moved: %v, the new one: %v", kind, moved, err)
+		}
+		if moved {
+			go a.Retire(context.WithoutCancel(t.Context()))
+			a = next
+		}
+		l.goesOn()
+		if n := owners(); n != 1 {
+			t.Errorf("cut at %q: the sandbox is there %d times", kind, n)
+		}
+		if st := a.Status(); st.Sandboxes[proto.StateRunning] < 1 {
+			t.Errorf("cut at %q: the node has %v", kind, st.Sandboxes)
+		}
+	}
+	for _, kind := range []string{msgHello, msgInventory, msgPrepared, msgSettled, msgOpened, msgSwitch, msgReady, msgCommit, msgAck} {
+		try(kind, false)
+		if kind != msgAck { // a cut after it is one after the handover, which cuts what is open
+			try("after "+kind, false)
+		}
+		if t.Failed() {
+			return
+		}
+	}
+	try(msgReady, true)
+	try(msgOpened, true) // longer than the limit of the switch, which did not begin
 	l.stop()
 }
 

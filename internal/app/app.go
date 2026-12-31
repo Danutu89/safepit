@@ -176,6 +176,7 @@ type Config struct {
 	gatewayDial   func(context.Context) (net.Conn, error)
 	templateShare *runtime.TemplateShare
 	openRuntime   func(pref, dataDir string, opts runtime.Options) (runtime.Runtime, error) // tests; nil = runtime.Open
+	onStep        func(kind string, l *handover.Link)                                       // tests, see say
 }
 
 // App is a running process.
