@@ -5,7 +5,8 @@
 # README.md. Build context is the repository root; scripts/build-rootfs.sh runs:
 #   docker build --platform linux/$ARCH --build-arg GUEST_ARCH=$ARCH \
 #     -f templates/t3os/Dockerfile -t safepit-t3os:$ARCH .
-# bin/guest-agent-linux-$ARCH is produced first by `make build-guest ARCH=$ARCH`.
+# `make build-guest ARCH=$ARCH` first makes bin/guest-agent-linux-$ARCH, and
+# bin/safepit-init-linux-$ARCH, which is PID 1 on Firecracker.
 #
 # ENV has no effect here: only the filesystem reaches the sandbox. What a
 # command needs has to be on the default PATH.
@@ -247,7 +248,8 @@ RUN setpriv --reuid dev --regid dev --init-groups env -i HOME=/home/dev USER=dev
  && ! ls /etc/ssh/ssh_host_* /etc/ssh/dev-ssh 2>/dev/null
 
 COPY bin/guest-agent-linux-${GUEST_ARCH} /sbin/guest-agent
-RUN chmod 0755 /sbin/guest-agent
+COPY bin/safepit-init-linux-${GUEST_ARCH} /sbin/safepit-init
+RUN chmod 0755 /sbin/guest-agent /sbin/safepit-init
 
 WORKDIR /workspace
 USER root

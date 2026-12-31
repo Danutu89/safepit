@@ -34,7 +34,7 @@
           "prepare": ["go mod download"]
         },
         "steps": [
-          { "name": "tools", "run": "apt-get update && apt-get install -y --no-install-recommends qemu-user" },
+          { "name": "tools", "run": "dpkg --add-architecture arm64 && apt-get update && apt-get install -y --no-install-recommends qemu-user gcc-aarch64-linux-gnu musl-dev:amd64 musl-dev:arm64" },
           { "name": "release", "run": "make release" },
           { "name": "verify", "run": "sh scripts/check-release.sh dist" },
           { "name": "guest-agent", "run": "make build-guest ARCH=amd64 && make build-guest ARCH=arm64" }
@@ -122,7 +122,7 @@
         "steps": [
           { "name": "tag", "run": "printf '%s\\n' \"$CI_TAG\" | grep -Eq '^v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$' || { echo \"$CI_TAG is not a version like v1.2.3 or v1.2.3-rc1\"; exit 1; }" },
           { "name": "test", "run": "make test" },
-          { "name": "tools", "run": "apt-get update && apt-get install -y --no-install-recommends qemu-user" },
+          { "name": "tools", "run": "dpkg --add-architecture arm64 && apt-get update && apt-get install -y --no-install-recommends qemu-user gcc-aarch64-linux-gnu musl-dev:amd64 musl-dev:arm64" },
           { "name": "build", "run": "make release VERSION=\"${CI_TAG#v}\"" },
           { "name": "verify", "run": "sh scripts/check-release.sh dist \"${CI_TAG#v}\"" }
         ],

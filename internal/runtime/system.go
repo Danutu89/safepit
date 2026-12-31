@@ -12,9 +12,9 @@ import (
 const guestAgentPath = "/sbin/guest-agent"
 
 // completeSystem adds to the files of an image, in dir, what a sandbox needs to
-// start: the agent, from the node's template, and the places that the system
-// expects.
-func completeSystem(dir string, agent io.Reader) error {
+// start: the agent, from the node's template, the init of a VM if that is not nil,
+// and the places that the system expects.
+func completeSystem(dir string, agent, init io.Reader) error {
 	t, err := oci.NewTree(dir)
 	if err != nil {
 		return err
@@ -48,6 +48,12 @@ func completeSystem(dir string, agent io.Reader) error {
 	}
 	if err := t.WriteFile(guestAgentPath, agent, 0o755); err != nil {
 		return fmt.Errorf("runtime: the guest-agent: %w", err)
+	}
+	if init == nil {
+		return nil
+	}
+	if err := t.WriteFile(guestInitPath, init, 0o755); err != nil {
+		return fmt.Errorf("runtime: the init: %w", err)
 	}
 	return nil
 }

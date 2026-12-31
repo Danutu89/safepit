@@ -385,7 +385,7 @@ func (f *Firecracker) sharedKey(ctx context.Context, spec Spec) (string, error) 
 		Format: sharedFormat, Arch: goruntime.GOARCH, Firecracker: f.FirecrackerVersion, HostKernel: w.hostBuild,
 		CPUTemplate: f.CPUTemplate, HostCPU: f.HostCPU, HostCPUFeatures: w.hostCPU,
 		VCPUs: effectiveVCPUs(spec), MemoryMiB: effectiveMemoryMiB(spec), DiskMiB: effectiveDiskMiB(spec),
-		BootArgs: f.bootArgs("", true), HugePages: f.hugePages(effectiveMemoryMiB(spec)),
+		BootArgs: f.bootArgs("", f.inits.of(f.templateRootfs(spec)), true), HugePages: f.hugePages(effectiveMemoryMiB(spec)),
 		Drive: f.rootDrive(f.layout("template")), Balloon: f.balloon(), Jailer: f.Jailer != "",
 	}
 	for _, x := range []struct {
