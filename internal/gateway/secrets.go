@@ -327,8 +327,8 @@ func (s *Server) named(ctx context.Context, c caller, creds []proto.Credential) 
 		if cr.OnlySent {
 			return nil, &apiError{code: http.StatusBadRequest, msg: "credentials: only_sent can't be sent; it is stored with a secret"}
 		}
-		if cr.Gone || cr.Allow || cr.Files != nil {
-			return nil, &apiError{code: http.StatusBadRequest, msg: "credentials: gone, allow and files can't be sent"}
+		if cr.Gone || cr.Allow || cr.Shown || cr.Files != nil {
+			return nil, &apiError{code: http.StatusBadRequest, msg: "credentials: gone, allow, shown and files can't be sent"}
 		}
 		if cr.Secret == "" {
 			if c.policy != nil {

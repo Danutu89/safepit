@@ -102,7 +102,7 @@ func (s *Server) usesOf(ctx context.Context, owner string, p *proto.EgressPolicy
 }
 
 func sameCredential(a, b proto.Credential) bool {
-	return a.Domain == b.Domain && a.Header == b.Header && a.Value == b.Value && a.OnlySent == b.OnlySent && a.Gone == b.Gone && a.Allow == b.Allow
+	return a.Domain == b.Domain && a.Header == b.Header && a.Value == b.Value && a.OnlySent == b.OnlySent && a.Gone == b.Gone && a.Allow == b.Allow && a.Shown == b.Shown
 }
 
 func secretIn(all []store.Secret, owner, name string) (store.Secret, bool) {

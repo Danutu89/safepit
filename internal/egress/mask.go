@@ -26,6 +26,9 @@ type masker struct{ needles [][]byte }
 func newMasker(creds []proto.Credential) *masker {
 	m := &masker{}
 	for _, c := range creds {
+		if c.Shown {
+			continue
+		}
 		token := strings.TrimSpace(c.Value)
 		scheme, rest, ok := strings.Cut(token, " ")
 		if ok {
