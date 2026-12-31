@@ -369,6 +369,7 @@ type madeFrom struct {
 	Drive           fcDrive
 	Balloon         any
 	Jailer          bool
+	Volumes         int `json:",omitempty"`
 }
 
 // sharedFormat changes when snapshots of before must not be taken any more.
@@ -388,6 +389,7 @@ func (f *Firecracker) sharedKey(ctx context.Context, spec Spec) (string, error) 
 		VCPUs: effectiveVCPUs(spec), MemoryMiB: effectiveMemoryMiB(spec), DiskMiB: effectiveDiskMiB(spec),
 		BootArgs: f.bootArgs("", f.inits.of(f.templateRootfs(spec)), true), HugePages: f.hugePages(effectiveMemoryMiB(spec)),
 		Drive: f.rootDrive(f.layout("template")), Balloon: f.balloon(), Jailer: f.Jailer != "",
+		Volumes: f.volumeSlots(),
 	}
 	if p := f.cpuProfile(); p != nil {
 		m.CPUProfile = p.name + " " + shortHash(string(p.config))

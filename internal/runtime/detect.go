@@ -36,6 +36,9 @@ type Options struct {
 	// NoFreePageReporting keeps the memory that a guest frees with its microVM
 	// instead of giving it back to the machine.
 	NoFreePageReporting bool
+	// DirectIO keeps the disks of Firecracker's guests out of the page cache of the
+	// machine. Only Safepit's build of Firecracker can (see fc_fork.go).
+	DirectIO bool
 	// PortableCPU has the guests of Firecracker see the features that several
 	// CPU models have, so that their snapshots run on all of them (see
 	// cpu_config.go).
@@ -148,6 +151,12 @@ func choose(pref, dataDir string, opts Options, m machine) (Runtime, error) {
 		fc.TemplatesDir = DefaultTemplatesDir(dataDir)
 		fc.BootTimeout = opts.BootTimeout
 		fc.NoFreePageReporting = opts.NoFreePageReporting
+		if fc.DirectIO = opts.DirectIO; fc.DirectIO && !fc.fork() {
+			slog.Warn("--firecracker-direct-io does nothing on this machine: it needs Safepit's build of Firecracker", "version", fc.versionName())
+		}
+		if fc.fork() && fc.syncDisks {
+			slog.Info("the disks of sandboxes don't use io_uring: this machine does not have it for the VMMs, or its kernel is older than 5.12")
+		}
 		if opts.PortableCPU && fc.CPUTemplate == "" {
 			if fc.PortableCPU = hostCPUProfile(); fc.PortableCPU == nil {
 				slog.Warn("--portable-cpu does nothing on this machine: there is no profile for its CPU", "cpu", fc.HostCPU)

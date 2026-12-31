@@ -28,6 +28,8 @@ type fakeS3 struct {
 	rate  int64
 	// hold, when set, keeps the answers to GETs of keys that it picks.
 	hold func(key string)
+	// holdBig, when set, is called before each answer to a GET, with its size.
+	holdBig func(n int)
 	// refuse, when set, picks the requests that get a 403, which nobody tries
 	// again.
 	refuse func(method, key string) bool
@@ -68,7 +70,7 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b, ok := f.objects[key]
-	hold, delay, rate := f.hold, f.delay, f.rate
+	hold, holdBig, delay, rate := f.hold, f.holdBig, f.delay, f.rate
 	switch {
 	case r.Method == http.MethodPut:
 		f.objects[key] = body
@@ -118,6 +120,9 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.gets++
 		f.sent += int64(len(b))
 		f.mu.Unlock()
+		if holdBig != nil {
+			holdBig(len(b))
+		}
 		if rate > 0 {
 			time.Sleep(time.Duration(int64(len(b)) * int64(time.Second) / rate))
 		}

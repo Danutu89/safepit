@@ -134,6 +134,9 @@ func (f *Firecracker) warmKey(spec Spec) (string, error) {
 	if b := f.balloon(); b != nil {
 		from += fmt.Sprintf(" %+v", b)
 	}
+	if f.volumeSlots() > 0 {
+		from += fmt.Sprintf(" %d volumes", f.volumeSlots())
+	}
 	if p := f.cpuProfile(); p != nil {
 		from += " " + p.name + " " + shortHash(string(p.config))
 	}
@@ -478,7 +481,7 @@ func (f *Firecracker) makeWarm(ctx context.Context, dir string, spec Spec, seal 
 	}
 	l := in.layout
 	f.roomForMemoryFile(in)
-	if err := f.writeSnapshot(ctx, in, api); err != nil {
+	if err := f.writeSnapshot(ctx, in, api, false); err != nil {
 		return err
 	}
 	var mem unix.Stat_t

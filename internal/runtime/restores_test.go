@@ -34,8 +34,8 @@ func TestSafeRestores(t *testing.T) {
 		files map[string]string
 		want  int
 	}{
-		"a server":                              {"amd64", dell, bareMetalRestores},
-		"a metal instance of a cloud":           {"amd64", with("sys/class/dmi/id/sys_vendor", "Amazon EC2", "sys/class/dmi/id/product_name", "m5.metal"), bareMetalRestores},
+		"a server":                              {"amd64", dell, 12},
+		"a metal instance of a cloud":           {"amd64", with("sys/class/dmi/id/sys_vendor", "Amazon EC2", "sys/class/dmi/id/product_name", "m5.metal"), 12},
 		"a VM":                                  {"amd64", with("proc/cpuinfo", vm), 1},
 		"a VM that hides the flag":              {"amd64", with("sys/class/dmi/id/sys_vendor", "QEMU", "sys/class/dmi/id/product_name", "Standard PC (Q35 + ICH9, 2009)"), 1},
 		"a VM with the name of a real computer": {"amd64", with("sys/class/dmi/id/bios_vendor", "Proxmox distribution of EDK II"), 1},
@@ -54,7 +54,7 @@ func TestSafeRestores(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if got, why := safeRestores(c.arch, root); got != c.want || why == "" {
+		if got, why := safeRestores(c.arch, root, 24); got != c.want || why == "" {
 			t.Errorf("%s: %d loads at once (%s), want %d", name, got, why, c.want)
 		}
 	}
@@ -207,6 +207,14 @@ func TestFailedRestoresGiveTheirTurnBack(t *testing.T) {
 		t.Error("leaving twice gave two turns back")
 	}
 	leave()
+}
+
+func TestBareMetalRestores(t *testing.T) {
+	for cpus, want := range map[int]int{1: 4, 8: 4, 12: 6, 32: 16, 128: 16} {
+		if got := bareMetalRestores(cpus); got != want {
+			t.Errorf("%d CPUs: %d, want %d", cpus, got, want)
+		}
+	}
 }
 
 func TestMemoryFills(t *testing.T) {

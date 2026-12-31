@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/Danutu89/safepit/internal/proto"
@@ -95,12 +96,15 @@ func TestFirecrackerSave(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			d := diskStore(t)
 			var store snapshot.SnapshotStore = d
+			var mu sync.Mutex // the parts are sent at once
 			done, puts := 0, 0
 			ctl.takeCalls()
 			if c.far {
 				store = distant{d, func(string) {
 					// Nobody waits for the sending: the VM runs, and may be saved
 					// again or deleted.
+					mu.Lock()
+					defer mu.Unlock()
 					puts++
 					if calls := ctl.takeCalls(); puts == 1 && states(calls) != c.states {
 						t.Errorf("sending while the VMM was told %q", states(calls))

@@ -28,6 +28,8 @@ import (
 const (
 	fakeVMState = "VMSTATE-BYTES"
 	fakeMem     = "MEMORY-BYTES"
+	// Of a VM with 512 MiB.
+	fakeMemMap = `[{"base_host_virt_addr":65536,"size":268435456,"offset":0,"page_size":4096},{"base_host_virt_addr":805306368,"size":268435456,"offset":268435456,"page_size":4096}]`
 )
 
 type apiCall struct {
@@ -48,6 +50,8 @@ type fakeVMMCtl struct {
 	refusal string // what they answer, or a default
 	onLoad  func() // during every /snapshot/load
 	lastPID int
+	// oldDrives: the VMs say that their disks have no thread of their own.
+	oldDrives bool
 }
 
 func (c *fakeVMMCtl) start(ctx context.Context, apiSock, dir string, args []string) (Process, error) {
@@ -158,6 +162,13 @@ func (v *fakeVMM) handleAPI(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{"id":"x","state":%q,"vmm_version":"1.15.0","app_name":"Firecracker"}`, state)
 		return
+	case r.Method == "GET" && r.URL.Path == "/vm/config":
+		queues := `,"num_queues":1`
+		if v.ctl.oldDrives {
+			queues = ""
+		}
+		fmt.Fprintf(w, `{"drives":[{"drive_id":"rootfs","path_on_host":"rootfs.ext4"%s}],"machine-config":{}}`, queues)
+		return
 	case r.Method == "PATCH" && r.URL.Path == "/vm":
 		v.mu.Lock()
 		v.paused = body["state"] == "Paused"
@@ -198,7 +209,11 @@ func (v *fakeVMM) handleAPI(w http.ResponseWriter, r *http.Request) {
 		sp, _ := body["snapshot_path"].(string)
 		mp, _ := body["mem_file_path"].(string)
 		_ = os.WriteFile(v.hostPath(sp), []byte(fakeVMState), 0o644)
-		_ = os.WriteFile(v.hostPath(mp), []byte(fakeMem), 0o644)
+		if mapPath, ok := body["mem_map_path"].(string); ok {
+			_ = os.WriteFile(v.hostPath(mapPath), []byte(fakeMemMap), 0o644)
+		} else {
+			_ = os.WriteFile(v.hostPath(mp), []byte(fakeMem), 0o644)
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
