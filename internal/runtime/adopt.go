@@ -6,8 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -58,10 +61,17 @@ type Keeper interface {
 	// leftover that SweepLeftovers removes. Several may be adopted at once, each
 	// call for another sandbox, and all calls end before SweepLeftovers.
 	Adopt(ctx context.Context, spec Spec, k *Kept) (paused bool, err error)
+	// Spare leaves alone, also in SweepLeftovers, the VM of a sandbox that can't
+	// be adopted because the node can't use its record. k is what the record
+	// says about the VMM, nil when it can't be read at all; names are the ids
+	// that the sandbox may have here. It returns false when no such VM runs. The
+	// VM keeps all it has, for a later process to adopt. Here Destroy(id) ends it,
+	// and nothing else knows it. It is called like Adopt.
+	Spare(id string, k *Kept, names ...string) bool
 	// Release forgets a sandbox without stopping it, for the next process.
 	Release(id string)
-	// SweepLeftovers removes what previous processes left that was not
-	// adopted. Runtimes opened with Options.KeepRunning wait for it.
+	// SweepLeftovers removes what previous processes left that was neither
+	// adopted nor spared. Runtimes opened with Options.KeepRunning wait for it.
 	SweepLeftovers() error
 }
 
@@ -85,6 +95,8 @@ type procSource interface {
 	openConsole(pid int, ino uint64) (*os.File, error)
 	// peer is the process that listens on a Unix socket.
 	peer(path string) (int, error)
+	// inCgroup lists the processes in a cgroup.
+	inCgroup(dir string) []int
 }
 
 func (f *Firecracker) procSrc() procSource {
@@ -298,6 +310,9 @@ func (f *Firecracker) Adopt(ctx context.Context, spec Spec, k *Kept) (paused boo
 	}
 	f.insts[spec.ID] = in
 	f.mu.Unlock()
+	if name != spec.ID {
+		noteSandbox(l, spec.ID) // the version before may not have done it
+	}
 	f.pinVMM(spec.ID, proc) // the node before may not have done it
 	return paused, nil
 }
@@ -310,6 +325,93 @@ func writeLimit(path string, v int64) error {
 	}
 	_, err = fh.WriteString(strconv.FormatInt(v, 10))
 	return errors.Join(err, fh.Close())
+}
+
+// sandboxNote is a file in the directory of a jail, outside what its VMM sees:
+// the sandbox that a ready VM became. The name of such a VM says nothing, and
+// the node's record of the sandbox may be unreadable.
+const sandboxNote = "sandbox"
+
+func noteSandbox(l fcLayout, id string) {
+	if !l.jailed {
+		return
+	}
+	if err := os.WriteFile(filepath.Join(l.sandboxDir, sandboxNote), []byte(id), 0o600); err != nil {
+		slog.Warn("if the record of a sandbox can't be read after a restart of its node, its VM will not be found", "sandbox", id, "err", err)
+	}
+}
+
+// Spare implements Keeper.
+func (f *Firecracker) Spare(id string, k *Kept, names ...string) bool {
+	if k != nil && k.VM != "" {
+		names = []string{k.VM}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.spared[id]; ok {
+		return false
+	}
+	var vms []string
+	for name, left := range f.leftovers {
+		mine := slices.Contains(names, name)
+		if k == nil && !mine {
+			note, err := os.ReadFile(filepath.Join(left.dir, sandboxNote))
+			mine = err == nil && slices.Contains(names, string(note))
+		}
+		if mine && f.stillRuns(name, left, k) {
+			vms = append(vms, name)
+		}
+	}
+	if len(vms) == 0 {
+		return false
+	}
+	if f.spared == nil {
+		f.spared = map[string]map[string]leftover{}
+	}
+	f.spared[id] = map[string]leftover{}
+	for _, name := range vms {
+		f.spared[id][name] = f.leftovers[name]
+		delete(f.leftovers, name) // its slot stays taken
+	}
+	return true
+}
+
+// stillRuns reports whether the VMM of k runs as the VM name, or without k
+// whether anything runs there. Caller holds f.mu.
+func (f *Firecracker) stillRuns(name string, left leftover, k *Kept) bool {
+	ps := f.procSrc()
+	if k == nil {
+		return len(ps.inCgroup(left.cgroup)) > 0
+	}
+	if boot, err := ps.bootID(); err != nil || boot != k.BootID || f.slots[name] != k.Slot {
+		return false
+	}
+	info, err := ps.inspect(k.PID)
+	return err == nil && f.isVMM(name, k, info) == nil
+}
+
+// destroySpared is Destroy for a sandbox that was spared. What fails can be
+// called again.
+func (f *Firecracker) destroySpared(id string) error {
+	f.mu.Lock()
+	vms, ok := maps.Clone(f.spared[id]), f.spared[id] != nil
+	f.mu.Unlock()
+	if !ok {
+		return ErrNotFound
+	}
+	for name, left := range vms {
+		if err := removeJail(left); err != nil {
+			return fmt.Errorf("runtime/firecracker: sandbox %s of a previous node: %w", id, err)
+		}
+		f.mu.Lock()
+		delete(f.slots, name)
+		delete(f.spared[id], name)
+		f.mu.Unlock()
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.spared, id)
+	return nil
 }
 
 // Release implements Keeper.

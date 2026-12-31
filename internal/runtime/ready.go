@@ -634,6 +634,7 @@ func (f *Firecracker) giveReady(ctx context.Context, spec Spec, vm *readyVM) err
 	f.slots[spec.ID] = f.slots[vm.id]
 	delete(f.slots, vm.id)
 	f.mu.Unlock()
+	noteSandbox(l, spec.ID)
 	if err := os.RemoveAll(own.sandboxDir); err != nil {
 		slog.Warn("an empty sandbox directory is still there", "dir", own.sandboxDir, "err", err)
 	}

@@ -60,8 +60,10 @@ const (
 
 // hibernateRecord is what resuming a sandbox needs besides its snapshot. The
 // policy is the whole API type, so that a field added to it is kept too, and
-// one that an older record does not have gets its default.
+// one that an older record does not have gets its default. A new field that
+// limits what the sandbox may do belongs in requiredFields.
 type hibernateRecord struct {
+	Requires   []string            `json:"requires,omitempty"` // set by marshalRecord
 	Spec       runtime.Spec        `json:"spec"`
 	Egress     *proto.EgressPolicy `json:"egress"`
 	Manifest   *snapshot.Manifest  `json:"manifest"`
@@ -249,7 +251,11 @@ func (s *hibernateStore) read(key []byte, id string) (*hibernateRecord, error) {
 		return nil, err
 	}
 	var r hibernateRecord
-	if json.Unmarshal(plain, &r) != nil || r.Manifest == nil || r.Spec.ID != id && r.Spec.ID != otherVM(id, id) {
+	err = json.Unmarshal(plain, &r)
+	if missing := unknownFields(r.Requires); missing != "" {
+		return nil, errors.New("the record " + missing)
+	}
+	if err != nil || r.Manifest == nil || !isVMOf(r.Spec.ID, id) {
 		return nil, errors.New("the record makes no sense")
 	}
 	return &r, nil
@@ -283,7 +289,7 @@ func (s *hibernateStore) save(id string, r *hibernateRecord) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", s.keyPath, err)
 	}
-	plain, err := json.Marshal(r)
+	plain, err := marshalRecord(r, &r.Requires)
 	if err != nil {
 		return err
 	}

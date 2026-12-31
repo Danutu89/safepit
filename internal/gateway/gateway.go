@@ -790,8 +790,11 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
 		// What is on record is all there is, as after a wait for a tunnel.
 	} else if err := nc.do(r.Context(), http.MethodGet, "/internal/v1/sandboxes/"+sb.ID, nil, &ns); err == nil {
 		if ns.State != sb.State {
-			sb.State = ns.State // the node auto-pauses / hibernates on its own
-			s.cfg.Store.UpdateSandbox(r.Context(), sb)
+			// The node auto-pauses / hibernates on its own. A sandbox that it can't
+			// use keeps its state on record, see NodeSandbox.StateReason.
+			if sb.State = ns.State; ns.StateReason == "" {
+				s.cfg.Store.UpdateSandbox(r.Context(), sb)
+			}
 		}
 		s.noteSize(r.Context(), &sb, ns.Size)
 	}

@@ -141,6 +141,8 @@ func (realProcs) peer(path string) (int, error) {
 	return int(cred.Pid), nil
 }
 
+func (realProcs) inCgroup(dir string) []int { return cgroupPIDs(dir) }
+
 // pidfdProcess is a VMM that a previous node started: not a child of this
 // process, so it is watched, signalled and waited for through a pidfd.
 type pidfdProcess struct {

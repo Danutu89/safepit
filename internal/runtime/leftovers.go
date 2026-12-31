@@ -119,14 +119,22 @@ func untilGone(step func() (done bool, err error)) error {
 	}
 }
 
+// cgroupPIDs lists the processes in a cgroup.
+func cgroupPIDs(dir string) (pids []int) {
+	procs, _ := os.ReadFile(filepath.Join(dir, "cgroup.procs"))
+	for _, s := range strings.Fields(string(procs)) {
+		if pid, err := strconv.Atoi(s); err == nil && pid > 1 {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
+
 // removeCgroup kills what still runs in a cgroup and removes it.
 func removeCgroup(dir string) error {
 	return untilGone(func() (bool, error) {
-		procs, _ := os.ReadFile(filepath.Join(dir, "cgroup.procs"))
-		for _, s := range strings.Fields(string(procs)) {
-			if pid, err := strconv.Atoi(s); err == nil && pid > 1 {
-				_ = syscall.Kill(pid, syscall.SIGKILL)
-			}
+		for _, pid := range cgroupPIDs(dir) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
 		}
 		err := syscall.Rmdir(dir)
 		if err == nil || errors.Is(err, os.ErrNotExist) {

@@ -186,6 +186,8 @@ type entry struct {
 	// kept: a record says what another process needs to adopt its running or
 	// paused VM (see running_store.go).
 	kept bool
+	// badRecord is why nobody can use it, while its VM runs (see unusable.go).
+	badRecord atomic.Pointer[string]
 
 	// Egress bytes counted by the processes before this one.
 	egressIn, egressOut int64
@@ -422,7 +424,8 @@ func (n *Node) isClosing() bool {
 }
 
 // lock finds a sandbox and locks it for one lifecycle operation; the caller
-// unlocks e.op. One that ended by itself is a goneError.
+// unlocks e.op. One that ended by itself is a goneError, and one whose record
+// can't be used a conflictError.
 func (n *Node) lock(id string) (*entry, error) {
 	if err := n.gone(id); err != nil {
 		return nil, err
@@ -431,7 +434,11 @@ func (n *Node) lock(id string) (*entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := n.checkEnded(e); err != nil {
+	err = e.refuseUnusable()
+	if err == nil {
+		err = n.checkEnded(e)
+	}
+	if err != nil {
 		e.op.Unlock()
 		return nil, err
 	}
@@ -439,7 +446,7 @@ func (n *Node) lock(id string) (*entry, error) {
 }
 
 // lockAny is lock that also finds what is left of a sandbox that ended by
-// itself. A sandbox that went away while waiting is not found.
+// itself, or that nobody can use. A sandbox that went away while waiting is not found.
 func (n *Node) lockAny(id string) (*entry, error) {
 	e, ok := n.get(id)
 	if !ok {
@@ -801,6 +808,7 @@ func (n *Node) view(e *entry) *proto.NodeSandbox {
 	v := &proto.NodeSandbox{
 		ID:             e.id,
 		State:          e.state.get(),
+		StateReason:    e.unusable(),
 		Runtime:        n.cfg.Runtime.Name(),
 		PauseReason:    e.pauseReason(),
 		LastActive:     e.idleSince(),
@@ -1443,6 +1451,7 @@ func (n *Node) destroyLocked(ctx context.Context, e *entry) error {
 	if err := n.unkeep(e); err != nil {
 		return err
 	}
+	e.badRecord.Store(nil) // without its record the VM is only a leftover
 	if e.state.get() != proto.StateHibernated || e.leftover {
 		if err := n.cfg.Runtime.Destroy(ctx, e.vm()); err != nil && !errors.Is(err, runtime.ErrNotFound) {
 			n.stuck(e)
@@ -1507,7 +1516,7 @@ func (n *Node) closeOne(e *entry, places chan struct{}) error {
 	_ = e.stopRebuild(context.Background())
 	e.op.Lock()
 	defer e.op.Unlock()
-	if e.state.get() == proto.StateDestroyed {
+	if e.state.get() == proto.StateDestroyed || e.unusable() != "" {
 		return nil
 	}
 	n.awaitMemory(e)
@@ -1767,6 +1776,9 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 		}
 		n.saveHistory(e)
 	case proto.StateError: // see stuck
+		if e.unusable() != "" {
+			return
+		}
 		if err := n.destroyLocked(ctx, e); err != nil {
 			n.log.Warn("sandbox still in the runtime", "sandbox", e.id, "err", err)
 		}

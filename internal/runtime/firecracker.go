@@ -132,7 +132,10 @@ type Firecracker struct {
 	// leftovers are the jails of a previous process, held for Adopt (see
 	// adopt.go); procs looks at processes, replaced in tests.
 	leftovers map[string]leftover
-	procs     procSource
+	// spared are those that Spare leaves alone: by sandbox, then by the name of
+	// the VM.
+	spared map[string]map[string]leftover
+	procs  procSource
 }
 
 type fcInst struct {
@@ -1742,7 +1745,7 @@ func (f *Firecracker) stageBlob(blob string, l fcLayout, id, name string) error 
 func (f *Firecracker) Destroy(_ context.Context, id string) error {
 	in, err := f.get(id)
 	if err != nil {
-		return err
+		return f.destroySpared(id)
 	}
 	in.paging.stop()
 	return f.remove(in.layout, id, in.proc)

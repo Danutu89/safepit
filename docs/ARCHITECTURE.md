@@ -462,7 +462,7 @@ Each lifecycle transition writes state in crash-safe order:
 - **Destroy:** invalidate the record first, then delete the snapshot. Half-failed destroys, creates, forks, or restores enter state `error` (unusable, ID reserved, capacity held) and are retried by the reaper. Updating egress while hibernated rewrites the record.
 - **Startup:** read hibernation records before registering or listening, delete stale snapshots, and remove orphan snapshots from the private default store (`<data-dir>/snapshots`). The node looks for up to 64 snapshots at a time, for 10 s at most, and keeps a sandbox when the store gave no answer about it. The deletes in a bucket then have 10 s of their own; what is not deleted by then keeps its mark for the next start. Shared `--snapshots` stores remove only marked stale blobs. Runtime crash sweeps touch `vms/` and `containers/`, never snapshots or records.
 
-A single corrupt record or mismatched key costs only that sandbox (logged and left on disk). A missing or corrupt key file disables hibernation until fixed, and a corrupt key is never overwritten. If the hibernation directory itself cannot be read, the node tells the gateway it cannot list sandboxes so nothing is marked `lost`.
+A single corrupt record or mismatched key costs only that sandbox (logged and left on disk). So does a record that [requires a field this version doesn't know](#records-and-versions). A missing or corrupt key file disables hibernation until fixed, and a corrupt key is never overwritten. If the hibernation directory itself cannot be read, the node tells the gateway it cannot list sandboxes so nothing is marked `lost`.
 
 If a node restarts with a different runtime, `cpu_template`, or incompatible Firecracker version, hibernated sandboxes remain hibernated and return the mismatch reason until the old configuration returns.
 
@@ -481,9 +481,25 @@ Startup order:
 1. The runtime opens and holds the jails of the current Firecracker binary, with their slots reserved. Everything else in `vms/` is removed as before.
 2. Hibernation records load. A hibernation record wins over a running record for the same sandbox: its VM had only its destroy left.
 3. Running records are adopted, up to 64 at a time. Each VMM has 10 s of its own to answer, so one that hangs costs only its own sandbox.
-4. Everything not adopted is removed (`SweepLeftovers`): template-snapshot VMs, VMs of a create, fork, or rebuild that a crash cut short, and VMs whose records are missing, unreadable, or do not match.
+4. Everything not adopted is removed (`SweepLeftovers`): template-snapshot VMs, VMs of a create, fork, or rebuild that a crash cut short, VMs without a record, and those that are not the VM of their record. A VM [whose record can't be used](#records-and-versions) stays. If the directory of the records can't be read, nothing is removed, and the node tells the gateway that it can't list its sandboxes.
 
-Each refused record costs only its sandbox and is logged with its reason (`sandbox lost: …`). The node refuses records written by a newer Safepit with fields it does not know (one could narrow the policy), records of a VM of another Firecracker binary name, and any record when it runs without the jailer or with another runtime. An adopted VMM keeps running its own Firecracker version, and snapshots it takes carry that version. The guest-agent inside stays the one it started with, as for a hibernated sandbox woken after an upgrade.
+Each refused VM costs only its sandbox and is logged with its reason (`sandbox lost: …`). The node refuses VMs of another Firecracker binary name, and any when it runs without the jailer or with another runtime. An adopted VMM keeps running its own Firecracker version, and snapshots it takes carry that version. The guest-agent inside stays the one it started with, as for a hibernated sandbox woken after an upgrade.
+
+#### Records and versions
+
+A record may be read by another version of Safepit than the one that wrote it, an older one too, after an upgrade that was taken back (`internal/node/requires.go`). Fields that the reader doesn't know are ignored, unless the record names them in `requires`: those limit what the sandbox may do, and without them it could do more. A record that needs nothing new has no `requires`, so `v0.1.0-rc11` and older, which refuse a running record with any field they don't know, can still read it. Whoever adds a field to a record decides which kind it is: `TestRecordFields` fails until it is in one of the two lists. `requiredFields` is the only place in the code for those that are required.
+
+A running VM whose record can't be used is not destroyed (`internal/node/unusable.go`). That is so when the record requires an unknown field, makes no sense to this version, is damaged, or can't be decrypted because the key is missing:
+
+- The sandbox is in the state `error`, with the reason in `state_reason`. Every call to it is refused with that reason, but for a delete. The node sends a `sandbox.error` event each time it starts and still can't use the record.
+- No egress proxy listens for it, so it has no network. Its programs go on.
+- It keeps its place in the capacity of the node, its name, slot, user and cgroup. The reaper of the node doesn't touch it, nor does the gateway's for being idle. The gateway doesn't mark it `lost`. A sandbox with an `expires_at` still goes when that has passed.
+- The node changes neither the VM nor the record. The next node process that can read the record adopts the sandbox. The gateway keeps the state from before on its own record, and `GET /v1/sandboxes/{id}` asks the node.
+- A delete ends the VM and removes the record.
+
+A record that can't be read doesn't say which VM is its own. The node then looks for one named `<id>` or `<id>-b`, or for a [ready VM](#ready-vms) with the sandbox's id in the file `sandbox` beside its jail, which the VMM can't see. If none of them has a process, the VM is gone and the sandbox is lost.
+
+#### After the restart
 
 The gateway needs no change: adopted sandboxes are in the node's first register, so none is marked `lost`. While the node is away, calls to it fail with `503` and change nothing. In CI (`scripts/test-server-restart.sh`), a sandbox answers again within a few seconds of `systemctl restart` or `kill -9`, with its processes, files, egress, and policy.
 
