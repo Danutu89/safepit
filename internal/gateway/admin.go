@@ -104,6 +104,8 @@ func (s *Server) AdminHandler() http.Handler {
 			return
 		}
 		defer done()
+		defer s.opened(r, false, 0)()
+		s.lastAnswer(w, r)
 		if len(r.Header.Values("Origin")) > 0 {
 			s.writeErr(w, r, &apiError{code: http.StatusForbidden, msg: "the admin API is not for browsers"})
 			return
@@ -493,6 +495,8 @@ func adminNode(n store.Node, sandboxes int, now time.Time) proto.AdminNode {
 		state = proto.NodeRevoked
 	case now.Sub(n.LastHeartbeat) > NodeTTL:
 		state = proto.NodeOffline
+	case n.State == proto.NodeDraining:
+		state = proto.NodeDraining
 	}
 	return proto.AdminNode{ID: n.ID, State: state, Cordoned: n.Cordoned, Runtime: n.Runtime, Version: n.Version, URL: n.URL,
 		Capacity: n.Capacity, Sandboxes: sandboxes, CPUTemplate: n.CPUTemplate, SnapshotsShared: n.SnapshotsShared,

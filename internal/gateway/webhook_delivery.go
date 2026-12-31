@@ -203,6 +203,8 @@ func (s *Server) webhookLoop() {
 		select {
 		case <-s.baseCtx.Done():
 			return
+		case <-s.handover.leaving:
+			return // the other replicas go on
 		case <-s.hookKick:
 			maxAge = hooksFor
 		case <-t.C:

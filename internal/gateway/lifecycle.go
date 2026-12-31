@@ -446,7 +446,7 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 		return store.Sandbox{}, err
 	}
 	sameNode := nodeErr != nil || srcNode.Capacity == 0 || active[sb.NodeID] < srcNode.Capacity
-	if srcNode.Cordoned {
+	if srcNode.Cordoned || srcNode.State == proto.NodeDraining {
 		sameNode = false
 	}
 	if sameNode {

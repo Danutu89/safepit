@@ -159,7 +159,9 @@ Good to know:
 | `--relay-listen` | off (Unix socket in `--data-dir`) | With `--ha` and Postgres: `host:port` on which replicas on other hosts reach this one, over TLS ([below](#gateway-ha-on-several-hosts-postgres)) |
 | `--relay-advertise` | the `--relay-listen` address | `host:port` that the other replicas dial |
 | `--reuse-port` | off | Allow multiple gateway processes to share `--listen` (`SO_REUSEPORT`) |
-| `--shutdown-timeout` | `30s` (`10s` in `safepit-server.service`) | How long to drain in-flight requests on shutdown (`0` = do not wait). It ends sooner when they do, and a second `SIGTERM` or Ctrl-C ends it at once. [What a stop waits for](INSTALL.md#what-a-stop-waits-for) |
+| `--drain-delay` | `15s` | With `--ha`: how long a replica that stops goes on serving after `/readyz` says `503`, until the load balancer has noticed (`0` = do not wait). Skipped when no other replica is there |
+| `--drain-timeout` | `0` (as `--shutdown-timeout`; `10m` in `safepit-gateway@.service`) | With `--ha` and `--role=gateway`: how long it then waits for all that is open, also terminals, tunnels, and previews. [What a replica waits for](INSTALL.md#what-a-replica-waits-for) |
+| `--shutdown-timeout` (also `sp join`) | `30s` (`10s` in `safepit-server.service` and `safepit-node.service`) | How long to drain in-flight requests on shutdown (`0` = do not wait). It ends sooner when they do, and a second `SIGTERM` or Ctrl-C ends it at once. [What a stop waits for](INSTALL.md#what-a-stop-waits-for) |
 | `--tls` | `auto` | `auto`, `acme`, `files`, or `off` ([TLS.md](TLS.md)) |
 | `--tls-cert`, `--tls-key` | empty | Hot-reloaded API certificate and key PEM files |
 | `--tls-preview-cert`, `--tls-preview-key` | empty | Hot-reloaded wildcard certificate and key for preview hosts |
@@ -205,7 +207,9 @@ Use `0` explicitly to disable a timer or limit. Any negative value exits `1` (fo
 | `--max-sandboxes-per-owner` | Unlimited |
 | `--reaper-interval` | Default (`30s`); the reaper cannot be turned off |
 | `--history-retention` | Keep the history of usage and destroyed sandboxes for ever |
-| `--shutdown-timeout` | Do not wait for in-flight requests |
+| `--shutdown-timeout` (also `sp join`) | Do not wait for in-flight requests |
+| `--drain-delay` | Close the port at once |
+| `--drain-timeout` | As long as `--shutdown-timeout` |
 | `--capacity` (also `sp join`) | Unlimited on this node |
 | `--idle-timeout` (also `sp join`) | Never auto-pause idle sandboxes (except keys with `--idle-pause`) |
 | `--hibernate-after` (also `sp join`) | Never hibernate paused sandboxes to disk |
@@ -234,10 +238,10 @@ sp join http://127.0.0.1:8080 --data-dir=/var/lib/safepit-node
 ### Rolling restart
 
 1. Start a new gateway replica on the same `--listen` and `--data-dir`.
-2. Wait until `GET /healthz` succeeds on the new replica.
+2. Wait until the new replica serves: `GET /readyz` answers `200`, or, on a port that they share, its log says so.
 3. Send `SIGTERM` or `SIGINT` to the old replica.
 
-The old replica stops accepting new connections, drains active requests for up to `--shutdown-timeout` (30 s), releases the reaper lease, and closes its node tunnels. Nodes reconnect to a remaining replica within 150 ms to 2 s, and another replica takes over the reaper lease.
+The old replica answers `503` on `/readyz` and goes on serving for `--drain-delay`. Then it gives up the reaper lease, hands its nodes over to the other replicas, closes its port, and waits for all that is open, for up to `--drain-timeout`. `/healthz` answers `200` all the time: it says that the process lives, `/readyz` whether to send it requests. The steps are in [ARCHITECTURE.md](ARCHITECTURE.md#shutdown-and-roles).
 
 ### Good to know
 
@@ -266,7 +270,7 @@ sp server --role=gateway --ha --store=postgres --listen=:8080 --data-dir=/var/li
   --relay-listen=10.0.0.2:7443 --public-url https://safepit.example.com --domain example.com
 ```
 
-Put a load balancer in front of `--listen`, for clients and nodes. Every replica must reach the relay port of every other one. Nobody else needs to, so close it to the rest in your firewall, although it lets in only replicas with the same cluster secret.
+Put a load balancer in front of `--listen`, for clients and nodes, with `GET /readyz` as its health check. It has to notice a `503` there within `--drain-delay`. Every replica must reach the relay port of every other one. Nobody else needs to, so close it to the rest in your firewall, although it lets in only replicas with the same cluster secret.
 
 - With `--relay-listen=:7443` or behind NAT, say with `--relay-advertise=host:port` what the others dial.
 - The clocks of the hosts must agree to within a few seconds: replicas judge each other by the time of the last heartbeat.

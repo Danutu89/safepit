@@ -752,6 +752,9 @@ type HeartbeatRequest struct {
 	// States are those of its sandboxes. It leaves out those that are changing
 	// now, and all of them while the gateway doesn't have all of its events.
 	States map[string]string `json:"states,omitempty"`
+	// Draining: the node stops soon and takes no new sandboxes. A gateway that
+	// doesn't know it finds out when the node refuses one.
+	Draining bool `json:"draining,omitempty"`
 }
 
 // NodeUsage is how much the sandboxes of a node used.

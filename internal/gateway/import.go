@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Danutu89/safepit/internal/oci"
+	"github.com/Danutu89/safepit/internal/openset"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/store"
 )
@@ -73,7 +74,11 @@ func (s *Server) importSnapshot(ctx context.Context, c caller, req proto.ImportS
 	if cur, err := s.cfg.Store.GetSnapshot(ctx, c.owner, sn.ID); err == nil {
 		sn = cur
 	}
-	go s.runImport(nc, sn, proto.NodeImportRequest{Image: ref.String(), Template: template, DiskMiB: req.DiskMiB, Owner: ownerMark(c.owner)})
+	done := s.open.Begin(openset.Other, true) // nobody else ends it
+	go func() {
+		defer done()
+		s.runImport(nc, sn, proto.NodeImportRequest{Image: ref.String(), Template: template, DiskMiB: req.DiskMiB, Owner: ownerMark(c.owner)})
+	}()
 	return sn, nil
 }
 

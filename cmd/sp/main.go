@@ -16,12 +16,10 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/Danutu89/safepit/internal/app"
@@ -291,6 +289,8 @@ func cmdServer(args []string) error {
 	relayAdvertise := fs.String("relay-advertise", "", "host:port at which the other replicas reach --relay-listen (default: the same)")
 	reusePort := fs.Bool("reuse-port", false, "SO_REUSEPORT on the gateway listener: several gateway processes bind the same --listen port (linux/darwin)")
 	shutdownTimeout := fs.Duration("shutdown-timeout", 30*time.Second, "graceful shutdown: how long to drain in-flight requests (0 = don't wait)")
+	drainDelay := fs.Duration("drain-delay", 15*time.Second, "with --ha: how long a replica that stops goes on serving after /readyz says no, until the load balancer has noticed; skipped when no other replica is there")
+	drainTimeout := fs.Duration("drain-timeout", 0, "with --ha and --role=gateway: how long a replica that stops then waits for all it has, also terminals, tunnels and previews (0 = as long as --shutdown-timeout)")
 	tlsMode := fs.String("tls", "auto", "TLS mode: auto | acme | files | off (auto: files if --tls-cert/--tls-key; acme if a real --domain without explicit --listen/--public-url; else off)")
 	tlsCert := fs.String("tls-cert", "", "files mode: certificate PEM (hot-reloaded)")
 	tlsKey := fs.String("tls-key", "", "files mode: private key PEM (hot-reloaded)")
@@ -312,6 +312,9 @@ func cmdServer(args []string) error {
 	}
 	if *shutdownTimeout < 0 {
 		return fmt.Errorf("--shutdown-timeout %v: must not be negative (0 = don't wait)", *shutdownTimeout)
+	}
+	if err := checkDrain(fs, *ha, *drainDelay, *drainTimeout); err != nil {
+		return err
 	}
 	if *c.storeKind == "" {
 		*c.storeKind = "sqlite:" + filepath.Join(*c.dataDir, "safepit.db")
@@ -385,6 +388,7 @@ func cmdServer(args []string) error {
 		DefaultEgress:        egressPolicy(*c.egressAllow, false),
 		EgressAllowPrivate:   *c.egressPriv,
 		HA:                   *ha,
+		DrainDelay:           *drainDelay,
 		RelayListen:          *relayListen,
 		RelayAdvertise:       *relayAdvertise,
 		ReusePort:            *reusePort,
@@ -409,27 +413,14 @@ func cmdServer(args []string) error {
 	defer a.Close()
 	printServerInfo(os.Stderr, a, keyCreateCommand(*c.dataDir, *c.storeKind))
 	<-ctx.Done()
-	fmt.Fprintln(os.Stderr, "sp: shutting down")
-	if a.Gateway != nil && *shutdownTimeout > 0 {
-		if n := a.Gateway.UnderWay(); n > 0 {
-			fmt.Fprintf(os.Stderr, "sp: letting what runs finish for up to %v (requests: %d); Ctrl-C or SIGTERM again cuts it\n", *shutdownTimeout, n)
+	limit := stopLimit{commands: *shutdownTimeout}
+	if *ha {
+		limit.delay = *drainDelay
+		if *c.role == "gateway" && *drainTimeout > 0 {
+			limit.commands = *drainTimeout
 		}
 	}
-	sctx, cancel := context.WithTimeout(now, *shutdownTimeout)
-	defer cancel()
-	err = a.Shutdown(sctx)
-	if now.Err() != nil {
-		return nil // whoever stops it knows
-	}
-	if errors.Is(err, context.DeadlineExceeded) && a.Node != nil && a.Gateway != nil && !*ha {
-		// A server on its own did what it was told: systemd would call the unit failed.
-		fmt.Fprintf(os.Stderr, "sp: cut what had not finished after %v\n", *shutdownTimeout)
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("shutdown: %w", err)
-	}
-	return nil
+	return stopApp(a, now, limit)
 }
 
 // defaultPublicURL is http://localhost:<port> for a gateway that localhost
@@ -509,6 +500,7 @@ func cmdJoin(args []string) error {
 	hideEnv(fs, "token", "SAFEPIT_JOIN_TOKEN")
 	c.advertise = fs.String("advertise-url", "", "direct mode: URL the gateway dials (default: outbound tunnel)")
 	c.listen = fs.String("listen", ":7070", "direct mode listen address")
+	shutdownTimeout := fs.Duration("shutdown-timeout", 30*time.Second, "how long running commands may take to finish at a stop (0 = don't wait)")
 	url, err := parseOneArg(fs, args)
 	if err != nil {
 		// Not repeated: it may be the join token.
@@ -523,7 +515,10 @@ func cmdJoin(args []string) error {
 	if err := checkGatewayURL(url); err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	if *shutdownTimeout < 0 {
+		return fmt.Errorf("--shutdown-timeout %v: must not be negative (0 = don't wait)", *shutdownTimeout)
+	}
+	ctx, now, stop := stopSignals()
 	defer stop()
 	a, err := app.Start(ctx, app.Config{
 		Role:                "node",
@@ -558,5 +553,5 @@ func cmdJoin(args []string) error {
 	defer a.Close()
 	fmt.Fprintf(os.Stderr, "sp: node %s joined %s\n", a.Node.ID(), url)
 	<-ctx.Done()
-	return nil
+	return stopApp(a, now, stopLimit{commands: *shutdownTimeout})
 }

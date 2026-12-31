@@ -31,6 +31,7 @@ import (
 
 	"github.com/Danutu89/safepit/internal/cluster"
 	"github.com/Danutu89/safepit/internal/guest"
+	"github.com/Danutu89/safepit/internal/openset"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/store"
 	"github.com/Danutu89/safepit/internal/transport"
@@ -183,7 +184,13 @@ type Server struct {
 	baseCancel    context.CancelFunc
 	loopCtx       context.Context // of what the gateway starts by itself; Drain ends it
 	loopCancel    context.CancelFunc
-	underWay      underWay // stopping.go
+	underWay      underWay        // stopping.go
+	open          openset.Set     // open.go
+	handover      handover        // draining.go
+	keepCtx       context.Context // of replicaKeeper, which LeaveCluster ends
+	keepCancel    context.CancelFunc
+	keeperGone    chan struct{} // closed once it has ended
+	leaseGone     chan struct{} // closed once the lease is given up and nothing reaps
 	wg            sync.WaitGroup
 
 	routesMu     sync.Mutex
@@ -293,7 +300,10 @@ func New(cfg Config) (*Server, error) {
 		eventState:    eventState{missed: map[string]map[string]missedState{}},
 		ownerKick:     make(chan struct{}, 1),
 		stored:        map[string]storedNote{},
+		keeperGone:    make(chan struct{}),
+		leaseGone:     make(chan struct{}),
 	}
+	s.handover.leaving = make(chan struct{})
 	if cfg.PolicyKey == "" {
 		cfg.PolicyKey = randomToken("")
 	}
@@ -318,6 +328,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	s.baseCtx, s.baseCancel = context.WithCancel(context.Background())
 	s.loopCtx, s.loopCancel = context.WithCancel(s.baseCtx)
+	s.keepCtx, s.keepCancel = context.WithCancel(s.baseCtx)
 	if cfg.RateLimit > 0 {
 		s.limiter = newRateLimiter(cfg.RateLimit, cfg.RateBurst)
 		if cfg.HA {
@@ -390,6 +401,7 @@ func (s *Server) routes() {
 	})
 
 	// Like /healthz, without a key.
+	m.HandleFunc("GET /readyz", s.handleReady)
 	m.HandleFunc("GET /llms.txt", s.handleLLMs)
 	m.HandleFunc("GET /.well-known/safepit", s.handleDiscovery)
 
@@ -485,6 +497,8 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		defer done()
+		defer s.opened(r, preview, port)()
+		s.lastAnswer(w, r)
 		if preview {
 			if port == proto.DesktopPort && strings.HasPrefix(r.URL.EscapedPath(), streamPath) {
 				s.serveStream(w, r, id)

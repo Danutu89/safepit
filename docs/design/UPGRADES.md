@@ -8,7 +8,7 @@ sudo sp server upgrade v0.2.0     # this one
 sudo systemctl reload safepit-server   # the same binary with a changed env file
 ```
 
-⬜ **None of this is built.** What Safepit does today is in [ARCHITECTURE.md](../ARCHITECTURE.md#node-restarts). Facts about today's code are from `05d9730`, after [the pull requests up to #129](#what-main-already-has); what was tried for this design is under [What was tried](#what-was-tried).
+🟡 **Phase 1b is built** ([Order of work](#order-of-work)), the rest is not. What Safepit does today is in [ARCHITECTURE.md](../ARCHITECTURE.md#node-restarts). Facts about today's code are from `05d9730`, after [the pull requests up to #129](#what-main-already-has); what was tried for this design is under [What was tried](#what-was-tried).
 
 - [What "no downtime" means](#what-no-downtime-means) · [Today](#today) · [The idea](#the-idea)
 - [The handover](#the-handover) · [After the commit](#after-the-commit) · [When something fails](#when-something-fails)
@@ -418,7 +418,7 @@ Each phase is of use by itself.
 | --- | --- | --- |
 | 0 | ✅ Faster and safer adoption, stop and start | In `main` |
 | 1a | `requires` in records, and a VM that isn't understood stays. Before #110, #111 and #118 | Going back is safe **from the next release on** |
-| 1b | Replicas that drain: `/readyz`, `--drain-delay`, the state `draining`, terminals and the relay waited for. `sp join` and `--role=all --ha` too | Replacing HA gateways behind a load balancer cuts nothing |
+| 1b | 🟡 Replicas that drain: `/readyz`, `--drain-delay`, the state `draining`, terminals and the relay waited for. `sp join` and `--role=all --ha` too | Replacing HA gateways behind a load balancer cuts nothing. Built and tested with processes on one machine (`TestReplacingReplicasCutsNothing`), not on k3s or several hosts |
 | 1c | `sp migrate`, `lock_timeout`, a backup | A migration doesn't stop the replicas that serve |
 | 2 | Split *open* from *own*. The link, the handover of a node and of `--role=all`, generations, the forwarding, the units | `systemctl reload` upgrades a server or a node |
 | 3 | `sp server upgrade`, signatures, `status --all`, the port and the relay for two replicas on one host, `selfhost.sh`, the upgrade tests in CI | **The [runbook](#runbook) works: production with HA** |

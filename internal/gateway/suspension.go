@@ -135,7 +135,7 @@ func (s *Server) kickOwners() {
 }
 
 // ownerLoop applies suspensions and their ends, and gives sandboxes the new
-// values of secrets.
+// values of secrets. A gateway that drains still cuts what is open on it.
 func (s *Server) ownerLoop() {
 	t := time.NewTicker(s.cfg.OwnerCheck)
 	defer t.Stop()
@@ -143,22 +143,25 @@ func (s *Server) ownerLoop() {
 	for {
 		kicked := false
 		select {
-		case <-s.loopCtx.Done():
+		case <-s.baseCtx.Done():
 			return
 		case <-t.C:
 		case <-s.ownerKick:
 			kicked = true
 		}
 		if s.conns.any() {
-			ctx, cancel := context.WithTimeout(s.loopCtx, s.cfg.OwnerCheck+5*time.Second)
+			ctx, cancel := context.WithTimeout(s.baseCtx, s.cfg.OwnerCheck+5*time.Second)
 			owners, err := s.cfg.Store.SuspendedOwners(ctx)
 			cancel()
-			if err != nil && s.loopCtx.Err() == nil {
+			if err != nil && s.baseCtx.Err() == nil {
 				s.log.Warn("suspended owners can't be listed", "err", err)
 			}
 			for _, o := range owners {
 				s.conns.cut(o)
 			}
+		}
+		if s.loopCtx.Err() != nil {
+			continue // only the connections that are left are still this one's
 		}
 		if kicked || !s.ha || s.leader.Load() {
 			s.settle(s.loopCtx)

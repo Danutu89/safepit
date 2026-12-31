@@ -638,7 +638,7 @@ Migration 4 adds four shared coordination tables:
 
 | Table | Purpose |
 | --- | --- |
-| `replicas` | Tracks `(id, internal_addr, started_at, heartbeat_at)` with 2 s heartbeats and 10 s liveness |
+| `replicas` | Tracks `(id, internal_addr, started_at, heartbeat_at, draining)` with 2 s heartbeats and 10 s liveness |
 | `leases` | Holds the `reaper` lease (15 s TTL, renewed every 5 s) so one replica runs the `timeout_sec` reaper |
 | `rate_windows` | Shared fixed-window per-key rate limits (`rate_windows(key, window_sec, count)`) |
 | `node_routes` | Parked tunnel counts per replica, `0` = all in use (`node_routes(node_id, replica_id, conns, updated_at)`) |
@@ -670,11 +670,25 @@ Every replica derives the same Ed25519 certificate authority from the cluster se
 
 There is no TLS 1.2, no session resumption, and no redirect is followed. The public API listener does not serve the relay's paths. Whoever has the cluster secret is a replica: the relay does not protect against a compromised gateway host, which also has the database.
 
-Before it relays a request, a replica asks the other one for `/ping`, for at most 2 s, on a connection that is already open if there is one. A replica whose process died is skipped at once. One whose whole host disappeared costs up to 2 s per request until its row is 10 s old, and then it is skipped as well. A host that disappears does not close its connections, so every 2 s each replica looks for peers without a live row, asks them once more, and closes the connections of those that do not answer. A stream in progress then ends with an error. The row alone is not enough: a replica that shuts down deletes its row before its last requests end.
+Before it relays a request, a replica asks the other one for `/ping`, for at most 2 s, on a connection that is already open if there is one. A replica whose process died is skipped at once. One whose whole host disappeared costs up to 2 s per request until its row is 10 s old, and then it is skipped as well. A host that disappears does not close its connections, so every 2 s each replica looks for peers without a live row, asks them once more, and closes the connections of those that do not answer. A stream in progress then ends with an error. The row alone is not enough: it can be old because the database was busy, and a version from before [drains](#shutdown-and-roles) deletes it before its last requests end.
 
 #### Shutdown and roles
 
-On `SIGTERM` or `SIGINT`, a replica stops accepting connections, drains in-flight requests (`--shutdown-timeout`, default 30 s), stops background loops, releases its lease, deletes its replica and route rows, removes its relay socket, and closes tunnels so nodes reconnect elsewhere. A node then destroys its sandboxes, or leaves them to the next process, 16 at a time, so one that hangs does not hold up the others. Nodes retry heartbeats and tunnels with backoff from 150 ms to 2 s; a tunnel unanswered for 15 s fails.
+On `SIGTERM` or `SIGINT`, a replica (`--role=gateway --ha`) drains, so that a new one can take its place without cutting anything (`internal/app/drain.go`, `internal/gateway/draining.go`):
+
+1. `GET /readyz` answers `503`, for the load balancer, and every answer has `Connection: close`. `GET /healthz` stays `200`, so nothing kills the process. The replica's row says `draining` (migration 34).
+2. It goes on serving everything for `--drain-delay` (15 s), until the load balancer has noticed. Without another live replica that doesn't drain there is nobody to wait for, and it skips this.
+3. It gives up its lease and stops its loops, so another replica has them at once. It closes the parked tunnels of the nodes, which dial again and reach another replica. The last tunnel of each node stays until another replica has that node. Tunnels in use stay. Then the port closes.
+4. It waits for all it has: requests, terminals, SSH, `sp tunnel`, desktops, previews with WebSockets, and what other replicas sent through its relay (`GET` or not). A request for a node that has moved goes through the relay of the replica that has it.
+5. It closes the relay, deletes its replica and route rows, and exits. `--drain-timeout`, which comes on top of the delay and is as long as `--shutdown-timeout` (30 s) by default, limits all of it. What is left then is cut, and a second signal cuts it at once.
+
+The other replicas send a draining one nothing new, except for a node that only it can reach, and don't take it for dead while it renews its row. A replica from before migration 34 doesn't know the mark: it still relays to a draining one, which works until step 5.
+
+**A node on its own** (`sp join`, `--role=node`) says in a heartbeat that it drains. The gateways then place nothing on it, as on a cordoned node, and show the state `draining`. It answers new requests with `503`, lets the commands that a client waits for finish within `--shutdown-timeout`, and only then closes its tunnels.
+
+**A replica that is also a node** (`--role=all --ha`) does both. After the delay it waits only for commands, within `--shutdown-timeout`: until this process ends, no other can have its sandboxes, so a terminal must not hold them up.
+
+A node then destroys its sandboxes, or leaves them to the next process, 16 at a time, so one that hangs does not hold up the others. Nodes retry heartbeats and tunnels with backoff from 150 ms to 2 s; a tunnel unanswered for 15 s fails.
 
 A server that is also the node (`--role=all` without `--ha`) stops in two steps. First the gateway refuses new requests (`503`), and neither the queue nor a reaper starts anything, while the node still serves what is under way: the requests of clients that are neither `GET` nor previews. Once those have ended, or `--shutdown-timeout` is over, the node goes, which cuts what is left, and the sandboxes are stopped or kept ([INSTALL.md](INSTALL.md#what-a-stop-waits-for)).
 
@@ -682,7 +696,7 @@ Run workers as separate `--role=node` or `sp join` processes in HA, because `--r
 
 ### k3s
 
-`deploy/k3s/gateway.yaml` defines a gateway Deployment (`--role=gateway`) backed by Postgres from a Secret, with Traefik Ingress for `api.<domain>` and `*.safepit.<domain>`. Passing `--listen` and `--public-url` leaves `--tls=auto` off behind Traefik. The first start on an empty database prints an API key once in pod logs; create more with `kubectl exec … -- sp key create --store=postgres`.
+`deploy/k3s/gateway.yaml` defines a gateway Deployment (`--role=gateway`) backed by Postgres from a Secret, with Traefik Ingress for `api.<domain>` and `*.safepit.<domain>`. A pod goes only when a new one is ready (`maxUnavailable: 0`, `/readyz`), and it [drains](#shutdown-and-roles) for up to an hour. The replicas relay to each other over TLS, so nodes from outside the cluster can join too. Passing `--listen` and `--public-url` leaves `--tls=auto` off behind Traefik. The first start on an empty database prints an API key once in pod logs; create more with `kubectl exec … -- sp key create --store=postgres`.
 
 `deploy/k3s/node.yaml` defines a node DaemonSet (`--role=node --runtime=firecracker`) placed on nodes labeled `safepit=true` and tainted `safepit=true:NoSchedule`. It mounts `/dev/kvm` and `/var/lib/safepit`. Only nodes talk to S3 (`--snapshots=s3://…`); gateways never access S3.
 

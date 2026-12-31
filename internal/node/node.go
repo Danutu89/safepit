@@ -30,6 +30,7 @@ import (
 
 	"github.com/Danutu89/safepit/internal/egress"
 	"github.com/Danutu89/safepit/internal/guest"
+	"github.com/Danutu89/safepit/internal/openset"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/runtime"
 	"github.com/Danutu89/safepit/internal/snapshot"
@@ -137,6 +138,8 @@ type Node struct {
 	closing bool // no new sandboxes, and none is resumed
 	ended   map[string]endedSandbox
 
+	open     openset.Set   // drain.go
+	leaving  leaving       // drain.go
 	endedNow chan struct{} // wakes the heartbeat
 	rejoin   rejoin        // wakes it too
 	events   events        // for the webhooks of the gateway
@@ -1942,7 +1945,7 @@ func (n *Node) Handler() http.Handler {
 	})
 	mux.HandleFunc("/internal/v1/sandboxes/{id}/guest/{path...}", n.serveGuest)
 	mux.HandleFunc("/internal/v1/sandboxes/{id}/preview/{port}/{path...}", n.servePreview)
-	return n.auth(mux)
+	return n.auth(n.tracked(mux))
 }
 
 func (n *Node) auth(h http.Handler) http.Handler {

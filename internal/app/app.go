@@ -7,6 +7,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -74,6 +75,9 @@ type Config struct {
 	// HA runs the gateway as one of several replicas sharing the SQL store
 	// (shared leases, rate limits, quotas and node routing via relay sockets).
 	HA bool
+	// DrainDelay is how long a replica that stops goes on serving everything, so
+	// that the load balancer sees /readyz first (0 = not at all).
+	DrainDelay time.Duration
 	// RelayListen is the host:port on which this replica takes the requests of
 	// replicas on other hosts, over TLS, instead of on a Unix socket in DataDir
 	// ("" = the socket). RelayAdvertise is where they reach it, if elsewhere.
@@ -181,7 +185,7 @@ type App struct {
 	srvAdmin    *http.Server // --admin-listen
 	srv80       *http.Server // acme mode: HTTP-01 + redirect to https
 	cancel      context.CancelFunc
-	stopNode    context.CancelFunc // set when Shutdown lets the node finish first
+	stopNode    context.CancelFunc // of a node, which Shutdown lets finish first
 	stopReaper  context.CancelFunc // node.Run
 	tmp         string
 	listenURL   string
@@ -189,12 +193,17 @@ type App struct {
 	local       *localListener // its private way in
 	relaySocket string
 	closeOnce   sync.Once
+
+	// drain.go
+	ports      []net.Listener // the gateway's
+	stopDNS    context.CancelFunc
+	conns      connStates
+	drainDelay time.Duration
 }
 
 // Start starts the process and returns once it serves requests. When ctx ends, so
-// does a start that is still under way, and afterwards the node, with every
-// command in its sandboxes. Only the node of role all without HA goes on until
-// Shutdown or Close: Shutdown lets its commands finish.
+// does a start that is still under way. Afterwards everything goes on until
+// Shutdown, which lets commands finish, or Close.
 func Start(ctx context.Context, cfg Config) (*App, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
@@ -234,7 +243,7 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 		return nil, err
 	}
 	cfg.templateShare = share
-	a := &App{}
+	a := &App{drainDelay: cfg.DrainDelay}
 	ctx, a.cancel = context.WithCancel(ctx)
 	if cfg.DataDir == "" {
 		d, err := os.MkdirTemp("", "sp-data-")
@@ -251,12 +260,7 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 			cfg.AdvertiseURL = "" // in-process node uses the tunnel, like any joined VPS
 			cfg.gatewayDial = a.local.Dial
 			cfg.JoinToken = a.JoinToken
-			nodeCtx := ctx
-			if !cfg.HA {
-				nodeCtx, a.stopNode = context.WithCancel(context.WithoutCancel(ctx))
-				defer context.AfterFunc(ctx, a.stopNode)()
-			}
-			err = a.startNode(nodeCtx, &cfg)
+			err = a.startNode(ctx, &cfg)
 		}
 	case "gateway":
 		err = a.startGateway(ctx, &cfg)
@@ -719,7 +723,12 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 		return err
 	}
 	a.Gateway = gw
-	a.srv = &http.Server{Handler: a.Gateway.Handler(), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: idleTimeout}
+	for _, l := range []net.Listener{ln, ln80, lnAdmin} {
+		if l != nil {
+			a.ports = append(a.ports, l)
+		}
+	}
+	a.srv = &http.Server{Handler: a.Gateway.Handler(), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: idleTimeout, ConnState: a.conns.note}
 	if bundle != nil {
 		a.srv.TLSConfig = previewHTTP2(bundle.config, cfg.Domain)
 		// What browsers expect. A page with more waits for an answer to end.
@@ -731,7 +740,7 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 	}
 	if lnAdmin != nil {
 		a.AdminURL = scheme + "://" + loopbackAddr(lnAdmin.Addr().String())
-		a.srvAdmin = &http.Server{Handler: a.Gateway.AdminHandler(), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: idleTimeout}
+		a.srvAdmin = &http.Server{Handler: a.Gateway.AdminHandler(), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: idleTimeout, ConnState: a.conns.note}
 		if bundle != nil {
 			a.srvAdmin.TLSConfig = bundle.config.Clone()
 			go a.srvAdmin.ServeTLS(lnAdmin, "", "")
@@ -751,12 +760,17 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 		go a.srv.Serve(ln)
 	}
 	if dns != nil {
-		go dns.run(ctx)
+		dnsCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
+		a.stopDNS = stop
+		go dns.run(dnsCtx)
 	}
 	return nil
 }
 
 func (a *App) startNode(ctx context.Context, cfg *Config) error {
+	starting := ctx
+	ctx, a.stopNode = context.WithCancel(context.WithoutCancel(starting))
+	defer context.AfterFunc(starting, a.stopNode)()
 	if cfg.GatewayURL == "" {
 		return errors.New("node: gateway URL is required")
 	}
@@ -838,22 +852,31 @@ func (a *App) startNode(ctx context.Context, cfg *Config) error {
 const cutGrace = 500 * time.Millisecond
 
 // Shutdown stops accepting new connections, drains in-flight requests until
-// ctx is done, then releases HA leases/replica state and closes everything.
+// ctx is done, then releases HA leases/replica state and closes everything. A
+// replica first lets the others take over, and waits for all it has
+// (drainReplica).
 //
-// The node of role all without HA stays until the requests that do something
-// have ended (gateway.Drain), or ctx has. Then it goes, and cuts what is left:
-// terminals, tunnels, previews, logs that are followed.
+// A node stays until the requests that do something have ended (gateway.Drain,
+// node.Drain), or ctx has. Then it goes, and cuts what is left: terminals,
+// tunnels, previews, logs that are followed.
 func (a *App) Shutdown(ctx context.Context) error {
-	if a.stopNode != nil {
+	var drained error
+	switch {
+	case a.Gateway != nil && a.Gateway.ReplicaID() != "":
+		drained = a.drainReplica(ctx)
+	case a.Gateway == nil && a.Node != nil:
+		drained = a.drainNode(ctx)
+	case a.stopNode != nil:
 		a.stopReaper()
 		go func() {
 			a.Gateway.Drain(ctx)
 			a.stopNode()
 		}()
 	}
+	a.stopPreviewDNS()
 	var err error
 	if a.srv != nil {
-		err = a.srv.Shutdown(ctx)
+		err = shutdown(ctx, a.srv)
 	}
 	if err != nil && a.stopNode != nil {
 		// The commands are cut now. Whoever has no answer yet still gets the error.
@@ -866,12 +889,12 @@ func (a *App) Shutdown(ctx context.Context) error {
 		if srv == nil {
 			continue
 		}
-		if e := srv.Shutdown(ctx); err == nil {
+		if e := shutdown(ctx, srv); err == nil {
 			err = e
 		}
 	}
 	a.Close()
-	return err
+	return cmp.Or(drained, err)
 }
 
 // Close stops everything and destroys the local sandboxes, except, in a
@@ -885,6 +908,7 @@ func (a *App) Close() error {
 		if a.stopNode != nil {
 			a.stopNode()
 		}
+		a.stopPreviewDNS()
 		if a.srv != nil {
 			a.srv.Close()
 		}

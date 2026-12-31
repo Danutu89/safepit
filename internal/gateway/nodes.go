@@ -215,6 +215,9 @@ var directConnectTimeout = 10 * time.Second
 func (s *Server) newNodeConn(id, token, directURL string) *nodeConn {
 	nc := newNodeConn(id, token, directURL)
 	nc.log = s.log
+	if t, ok := nc.client.Transport.(*http.Transport); ok && s.ha && nc.pool != nil {
+		nc.client.Transport = &movingTransport{Transport: t, s: s, nodeID: id}
+	}
 	return nc
 }
 
@@ -873,6 +876,9 @@ func (s *Server) recordHeartbeat(ctx context.Context, n store.Node, presented st
 	n.LastHeartbeat = now
 	n.Sandboxes = hb.Sandboxes
 	n.State = "ready"
+	if hb.Draining {
+		n.State = proto.NodeDraining // until it registers again
+	}
 	n.CPUTemplate = hb.CPUTemplate
 	n.SnapshotsShared = hb.SnapshotsShared
 	n.Features = storedFeatures(hb.Features)
@@ -1000,6 +1006,10 @@ func (s *Server) handleTunnel(w http.ResponseWriter, r *http.Request) {
 		if n, tok, usedPending, ok = auth(); !ok {
 			return
 		}
+	}
+	if s.refusesTunnel(n.ID) {
+		s.writeErr(w, r, errStopping)
+		return
 	}
 	nc, ok := s.nodes.get(n.ID)
 	if !ok {

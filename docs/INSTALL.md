@@ -439,11 +439,11 @@ systemctl disable --now safepit-server
 systemctl enable --now safepit-gateway@1 safepit-gateway@2
 ```
 
-Run worker nodes separately with `safepit-node.service` (`sp join`). Never run `safepit-server.service` and `safepit-gateway@*` on the same data directory or port. For a rolling restart, start a new replica, wait for `GET /healthz`, then stop the old one. It drains active requests for up to 30 seconds, and tunneled nodes reconnect automatically. See [CONFIGURATION.md](CONFIGURATION.md#gateway-ha-on-one-vps-shared-sqlite).
+Run worker nodes separately with `safepit-node.service` (`sp join`). Never run `safepit-server.service` and `safepit-gateway@*` on the same data directory or port. For a rolling restart, start a new replica, wait until it serves (`journalctl -u safepit-gateway@2`: on a port they share, `GET /readyz` may be answered by any of them), then stop the old one. It lets go of its nodes, which reconnect to the others, and [waits for what is open](#what-a-replica-waits-for). See [CONFIGURATION.md](CONFIGURATION.md#gateway-ha-on-one-vps-shared-sqlite).
 
 ### Details
 
-- Process limits and shutdown: `Restart=on-failure`, `RestartSec=2s`, `LimitNOFILE=1048576`, `TasksMax=infinity`, `KillMode=mixed`, and `TimeoutStopSec=45s` (longer than `--shutdown-timeout`, `10s` in `safepit-server.service` and `30s` in `safepit-gateway@.service`). `KillMode=mixed` sends `SIGTERM` to `sp` alone, then `SIGKILL` to what is left in the unit's cgroup. Jailed Firecracker VMMs live in cgroups of their own, so they keep running for the next start; `runsc` and VMMs without the jailer are in the unit's cgroup and end with it.
+- Process limits and shutdown: `Restart=on-failure`, `RestartSec=2s`, `LimitNOFILE=1048576`, `TasksMax=infinity`, `KillMode=mixed`, and `TimeoutStopSec=45s` (longer than `--shutdown-timeout=10s`). In `safepit-gateway@.service` it is `11min` (longer than `--drain-delay` and `--drain-timeout=10m` together). `KillMode=mixed` sends `SIGTERM` to `sp` alone, then `SIGKILL` to what is left in the unit's cgroup. Jailed Firecracker VMMs live in cgroups of their own, so they keep running for the next start; `runsc` and VMMs without the jailer are in the unit's cgroup and end with it.
 - A stop or restart of `safepit-server` lets running commands finish for up to 10 seconds, then cuts them: [What a stop waits for](#what-a-stop-waits-for).
 - Secrets stay in the `0600` env files and never appear in `ExecStart`. `SAFEPIT_EXTRA_ARGS` is visible in `ps`.
 - Server and node units must run as root (do not add `User=`). `jailer` needs root for per-VM chroots, users, and cgroups, and `runsc` mounts a tmpfs per sandbox. Comments in each unit explain why `NoNewPrivileges`, `PrivateDevices`/`DevicePolicy`, `ProtectSystem`/`ProtectHome`, `ProtectControlGroups`/`ProtectKernelTunables`, and `SystemCallFilter`/`RestrictNamespaces`/`RestrictAddressFamilies` are left off. `safepit-gateway@.service` starts no sandboxes and could be confined, but that has not been tested yet.
@@ -464,8 +464,20 @@ When `sp server` gets `SIGTERM` or Ctrl-C, commands that a client waits for may 
 - To wait longer, set `SAFEPIT_EXTRA_ARGS=--shutdown-timeout=30s` in `server.env`. The sandboxes stop after the wait, so keep it well below `TimeoutStopSec` (`45s`), or raise both.
 - In a terminal, press Ctrl-C again to cut the commands without waiting. A third Ctrl-C ends a process that hangs, without any cleanup.
 - For sandboxes on nodes that joined the server (`sp join`), and with `--role=gateway`, every request under way may finish, also a download or a preview.
-- A server with `--ha` that is also a node cuts the commands in its own sandboxes at once, and so does a stop of `sp join`.
-- Gateway replicas wait 30 seconds, because the others take new requests meanwhile.
+- A stop of `sp join` waits for commands in the same way: up to 10 seconds in `safepit-node.service`, 30 seconds by default. Meanwhile new sandboxes go to other nodes.
+- A server with `--ha` that is also a node does too, after `--drain-delay`.
+
+### What a replica waits for
+
+A stop of `sp server --role=gateway --ha` cuts nothing, as long as it is over in time:
+
+1. `GET /readyz` says `503`, and the replica goes on serving for `--drain-delay` (15 seconds). Your load balancer has to ask `/readyz`, not `/healthz`, and notice within that time. If no other replica is there, this step is left out.
+2. The replica lets go of its nodes, closes its port, and waits for all that is open: requests, terminals, SSH, `sp tunnel`, desktops, previews, downloads, and event streams.
+3. It exits when the last one has ended, or cuts the rest after `--drain-timeout`: 10 minutes in `safepit-gateway@.service`, an hour in `deploy/k3s/gateway.yaml`, else as long as `--shutdown-timeout`.
+
+- **A terminal that somebody left open holds up `systemctl stop`, `systemctl restart`, and a reboot** for these 10 minutes. `systemctl kill safepit-gateway@1` sends the signal again, which cuts the rest at once.
+- To wait longer, set `SAFEPIT_EXTRA_ARGS=--drain-timeout=2h` in `gateway.env` and raise `TimeoutStopSec` in a drop-in (`systemctl edit safepit-gateway@`).
+- With `--reuse-port`, a connection that is opened just as the port of the old replica closes can still be refused: the kernel had given it to that replica. A load balancer in front of two ports doesn't have this.
 
 ## Host preparation and `sp doctor`
 
@@ -561,7 +573,7 @@ To build the image locally from a checkout as `safepit:dev`:
 make image ARCH=amd64
 ```
 
-This image is for the gateway control plane in [`deploy/k3s/gateway.yaml`](../deploy/k3s/gateway.yaml). Worker nodes need `/dev/kvm`, root, Firecracker, and `jailer`, which are not in the image ([`deploy/k3s/node.yaml`](../deploy/k3s/node.yaml)). 🟡 The manifests ran on a real k3s, in an emulated `arm64` machine (`scripts/k3s-probe`), not yet on a physical server or on several. On plain Linux servers, use [`selfhost.sh`](#a-server-for-yourself) or [`install.sh`](#install-a-single-vps-server).
+This image is for the gateway control plane in [`deploy/k3s/gateway.yaml`](../deploy/k3s/gateway.yaml). Worker nodes need `/dev/kvm`, root, Firecracker, and `jailer`, which are not in the image ([`deploy/k3s/node.yaml`](../deploy/k3s/node.yaml)). 🟡 The manifests ran on a real k3s, in an emulated `arm64` machine (`scripts/k3s-probe`), not yet on a physical server or on several, and before the gateway's had the relay and the long drain. On plain Linux servers, use [`selfhost.sh`](#a-server-for-yourself) or [`install.sh`](#install-a-single-vps-server).
 
 ## Testing the installer
 

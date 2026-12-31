@@ -267,6 +267,7 @@ func (n *Node) heartbeatOnce(ctx context.Context, jc JoinConfig) (proto.Heartbea
 
 func (n *Node) heartbeatWithToken(ctx context.Context, jc JoinConfig, tok string, usage *proto.NodeUsage) (proto.HeartbeatResponse, error) {
 	var resp proto.HeartbeatResponse
+	leaving := n.isLeaving()
 	err := postJSON(ctx, jc.client(), jc.GatewayURL+"/internal/v1/nodes/"+n.cfg.ID+"/heartbeat", tok, proto.HeartbeatRequest{
 		Sandboxes:       n.Count(),
 		CPUTemplate:     n.cpuTemplate(),
@@ -276,7 +277,11 @@ func (n *Node) heartbeatWithToken(ctx context.Context, jc JoinConfig, tok string
 		Stored:          n.storedBytes(),
 		Usage:           usage,
 		States:          n.states(),
+		Draining:        leaving,
 	}, &resp)
+	if err == nil && leaving {
+		n.gatewayKnows()
+	}
 	return resp, err
 }
 
@@ -406,7 +411,7 @@ func (n *Node) tunnelPool(ctx context.Context, jc JoinConfig, idle int) {
 			unused.add(0, -1)
 			unused.want(int(b[0]) - 1)
 			release() // taken: let the pool open a replacement
-			serveConn(conn, handler)
+			n.serveTunnel(conn, handler)
 		}()
 	}
 }
@@ -541,10 +546,10 @@ func (u *unusedTunnels) add(opening, parked int) {
 	u.parked += parked
 }
 
-// serveConn serves HTTP/1.1 (keep-alive) on one connection until it closes.
-func serveConn(c net.Conn, h http.Handler) {
+// serveConn has srv serve HTTP/1.1 (keep-alive) on one connection until it
+// closes.
+func serveConn(c net.Conn, srv *http.Server) {
 	ln := &oneConnListener{conn: c, done: make(chan struct{})}
-	srv := &http.Server{Handler: h, ReadHeaderTimeout: 30 * time.Second}
 	srv.Serve(ln)
 }
 

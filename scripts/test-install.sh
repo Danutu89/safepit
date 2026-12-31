@@ -1012,6 +1012,10 @@ for m in "$ROOT"/deploy/k3s/*.yaml; do
 done
 # Without --ha replicas do not share quota, rate limits or node tokens.
 assert_contains "$ROOT/deploy/k3s/gateway.yaml" "- --ha"
+# Traefik asks whether a replica takes requests, the kubelet whether it lives.
+assert_contains "$ROOT/deploy/k3s/gateway.yaml" "path: /readyz"
+assert_contains "$ROOT/deploy/k3s/gateway.yaml" "path: /healthz"
+assert_contains "$ROOT/deploy/k3s/gateway.yaml" "maxUnavailable: 0"
 # The default id is the hostname, which in a DaemonSet is a new pod name each time.
 assert_contains "$ROOT/deploy/k3s/node.yaml" "- --id=\$(NODE_NAME)"
 ok "k3s manifests use only flags and variables Safepit reads"

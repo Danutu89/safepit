@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Danutu89/safepit/internal/cluster"
+	"github.com/Danutu89/safepit/internal/openset"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/store"
 )
@@ -389,6 +390,7 @@ func (s *Server) startQueued(ctx context.Context, w store.QueuedSandbox) (starte
 
 // makeQueued is the create that w asked for, with its claim kept alive.
 func (s *Server) makeQueued(w store.QueuedSandbox, q *queueing) error {
+	defer s.open.Begin(openset.Other, true)()
 	ctx, cancel := context.WithTimeout(s.baseCtx, createTimeout)
 	defer cancel()
 	ctx, lost := context.WithCancelCause(ctx)
