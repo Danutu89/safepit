@@ -39,11 +39,13 @@ groups:
           summary: "{{ $value | humanizePercentage }} of the memory of {{ $labels.instance }} is in use"
 
       - alert: SafepitNodeMemoryReserved
-        expr: safepit_node_memory_reserved_bytes / safepit_node_memory_total_bytes > 0.70
+        # Of what the node gives out: a full node takes no more sandboxes. One with
+        # --memory-overcommit=0 doesn't count it, and is never full.
+        expr: safepit_node_memory_reserved_bytes / safepit_node_memory_reservable_bytes > 0.70
         for: 15m
         labels: { severity: warning }
         annotations:
-          summary: "The sandboxes on {{ $labels.instance }} may take {{ $value | humanizePercentage }} of its memory"
+          summary: "{{ $labels.instance }} has given out {{ $value | humanizePercentage }} of the memory that it has for sandboxes"
 
       - alert: SafepitNodeCPUUsed
         expr: rate(safepit_node_cpu_seconds_total{mode="busy"}[10m]) / ignoring(mode) safepit_node_cpus > 0.70

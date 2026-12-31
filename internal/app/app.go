@@ -980,7 +980,7 @@ func (a *App) startNode(ctx context.Context, cfg *Config) error {
 	})
 	a.Node = n
 	n.ShowMetrics(cfg.metrics)
-	metrics.AddHost(cfg.metrics, cfg.DataDir)
+	metrics.AddHost(cfg.metrics, cfg.DataDir, cfg.Resources.PortMbps)
 	if a.handlers == nil {
 		a.handlers = map[string]http.Handler{}
 	}

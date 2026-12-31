@@ -134,7 +134,7 @@ These flags apply to `sp server` (`--role=all` or `node`) and `sp join`:
 | `--keep-disk` | `0` (a twentieth, up to 20480) | With less than this many MiB of disk free, the node takes no new sandboxes |
 | `--memory-overcommit` | `1` | How many times the node gives out the rest of its memory (`0` = don't count it) |
 | `--cpu-overcommit` | `4` | How many times the node gives out the rest of its CPUs (`0` = don't count them) |
-| `--port-speed` | `0` (not known) | Speed of the machine's network port in Mbit/s |
+| `--port-speed` | `0` (not known) | Speed of the machine's network port in Mbit/s, for choosing a node and for the [metrics](METRICS.md) |
 | `--id` | hostname | Node identifier |
 | `--gateway-url` | `$SAFEPIT_GATEWAY_URL` | `--role=node`: gateway URL to register with |
 | `--advertise-url` | `$SAFEPIT_ADVERTISE_URL` | Direct-mode node URL dialed by the gateway |

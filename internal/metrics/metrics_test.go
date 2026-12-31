@@ -95,7 +95,7 @@ func TestNil(t *testing.T) {
 	r.Histogram("a", "", nil).With().Observe(1)
 	r.CounterFunc("a", "", nil)
 	AddProcess(r, "v", time.Now())
-	AddHost(r, "")
+	AddHost(r, "", 0)
 	AddBackup(r, "x")
 	OpenConnections(r).SetAll(nil)
 	g, n := NewGateway(r), NewNode(r)
@@ -310,7 +310,7 @@ func TestHost(t *testing.T) {
 		}
 	}
 	r := New()
-	addHost(r, root, root)
+	addHost(r, root, 0, root)
 	got := text(r)
 	for _, l := range []string{"safepit_node_memory_total_bytes 1024000", "safepit_node_memory_available_bytes 409600",
 		`safepit_node_cpu_seconds_total{mode="busy"} 2`, `safepit_node_cpu_seconds_total{mode="idle"} 8`,
@@ -329,6 +329,19 @@ func TestHost(t *testing.T) {
 	}
 	if strings.Contains(text(r), "speed_bytes_per_second ") {
 		t.Error("a speed that nobody knows")
+	}
+	// Its operator does, and knows better than a machine that says 1000.
+	for _, says := range []string{"-1\n", "1000\n"} {
+		if err := os.WriteFile(filepath.Join(root, "sys/class/net/eth0/speed"), []byte(says), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		r := New()
+		addHost(r, root, 20_000, root)
+		for range 2 {
+			if got := text(r); !strings.Contains(got, "safepit_node_network_speed_bytes_per_second 2500000000\n") || !strings.Contains(got, `safepit_node_network_bytes_total{direction="in"} 5000`) {
+				t.Errorf("--port-speed 20000 on a machine that says %q:\n%s", says, got)
+			}
+		}
 	}
 }
 

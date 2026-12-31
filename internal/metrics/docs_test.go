@@ -20,7 +20,7 @@ func everything() *Registry {
 	OpenConnections(r)
 	AddProcess(r, "v", time.Now())
 	AddBackup(r, "stamp")
-	AddHost(r, os.TempDir())
+	AddHost(r, os.TempDir(), 0)
 	return r
 }
 
