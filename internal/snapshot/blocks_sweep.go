@@ -43,19 +43,18 @@ func (s *S3) Sweep(ctx context.Context, prefix string) error {
 		if !isBlocksKey(in.Key) {
 			continue
 		}
-		idx, _, err := s.readIndex(ctx, in.Key)
+		names, err := s.readNames(ctx, in.Key)
 		if errors.Is(err, ErrNotFound) {
 			continue // deleted since the listing: it names nothing
 		}
 		if err != nil {
 			return fmt.Errorf("snapshot/s3: sweep %s: %w", space, err)
 		}
-		for _, e := range idx.Blocks {
-			if e.P > 0 {
-				named[packKey(space, idx.Packs[e.P-1])] = true
-			} else if !e.Base {
-				named[blockKey(space, e.Hash, e.Z)] = true
-			}
+		for _, id := range names.packs {
+			named[packKey(space, id)] = true
+		}
+		for _, k := range names.blocks {
+			named[space+"blocks/"+k] = true
 		}
 	}
 	unnamed := slices.DeleteFunc(blocks, func(k string) bool { return named[k] })
@@ -66,4 +65,44 @@ func (s *S3) Sweep(ctx context.Context, prefix string) error {
 		}
 	}
 	return nil
+}
+
+// namesOf is what a list depends on, for who only cleans up. That needs no key.
+type namesOf struct {
+	base   string
+	packs  []string
+	blocks []string // the names of those that are objects of their own
+}
+
+func (s *S3) readNames(ctx context.Context, key string) (n namesOf, err error) {
+	b, _, err := s.getSmall(ctx, key, maxBlockIndex)
+	if err != nil {
+		return n, err
+	}
+	names, _, _, sealed, err := parseListNames(b)
+	if err != nil {
+		return n, fmt.Errorf("snapshot/s3: %s: %w", key, err)
+	}
+	if sealed {
+		return namesOf{base: names.Base, packs: names.Packs}, nil
+	}
+	idx, err := parseIndex(b, false)
+	if err != nil {
+		return n, fmt.Errorf("snapshot/s3: %s: %w", key, err)
+	}
+	n.base = idx.Base
+	used := make([]bool, len(idx.Packs))
+	for _, e := range idx.Blocks {
+		if e.P > 0 {
+			used[e.P-1] = true
+		} else if !e.Base {
+			n.blocks = append(n.blocks, path.Base(blockKey("", e.Hash, e.Z)))
+		}
+	}
+	for i, id := range idx.Packs {
+		if used[i] {
+			n.packs = append(n.packs, id)
+		}
+	}
+	return n, nil
 }

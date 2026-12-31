@@ -45,8 +45,13 @@ type File interface {
 // OpenPart opens a part to read a little of it. On a store with blocks only
 // those that are read are fetched; the others need a local copy of the part.
 func OpenPart(ctx context.Context, s SnapshotStore, key string) (File, error) {
-	if s3, ok := s.(*S3); ok && isBlocksKey(key) {
-		return s3.openBlocks(ctx, key)
+	if isBlocksKey(key) {
+		switch s := s.(type) {
+		case *S3:
+			return s.openBlocks(ctx, key, nil)
+		case *Sealed:
+			return s.openBlocks(ctx, key)
+		}
 	}
 	lp, ok := s.(LocalPather)
 	if !ok {
@@ -89,12 +94,12 @@ type blockFile struct {
 	order []int64 // the least recently read first
 }
 
-func (s *S3) openBlocks(ctx context.Context, key string) (File, error) {
-	idx, _, err := s.readIndex(ctx, key)
+func (s *S3) openBlocks(ctx context.Context, key string, sl *seals) (File, error) {
+	idx, _, err := s.readIndex(ctx, key, sl)
 	if err != nil {
 		return nil, err
 	}
-	r, err := s.newBlockReader(key, idx)
+	r, err := s.newBlockReader(key, idx, sl)
 	if err != nil {
 		return nil, err
 	}

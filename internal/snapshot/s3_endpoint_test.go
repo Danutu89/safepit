@@ -178,6 +178,48 @@ func TestEndpointPacks(t *testing.T) {
 	}
 }
 
+// TestEndpointSealed: a sealed snapshot goes through a real bucket and back, with a
+// blob in parts, and the next one sends only what changed.
+func TestEndpointSealed(t *testing.T) {
+	newStore := endpointStore(t, minPackSize)
+	ctx := context.Background()
+	mem := packMem(t, 1, 16<<20, 4)
+	state := blockData(7, 12<<20)
+	snap := func() BlockStats {
+		v := sealed(t, newStore(), 1, sbSpace).New()
+		m := newManifest()
+		st := putFile(t, v, m, sbPrefix, "mem", mem, BlockOptions{})
+		m.Parts = map[string]string{"vmstate": sbPrefix + "vmstate"}
+		if _, err := v.Put(ctx, sbPrefix+"vmstate", bytes.NewReader(state)); err != nil {
+			t.Fatal(err)
+		}
+		if err := PutManifest(ctx, v, sbPrefix, m); err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	snap()
+	writeBlock(t, mem, 3, 99)
+	if st := snap(); st.SentBlocks != 1 {
+		t.Errorf("the second one sent %d blocks", st.SentBlocks)
+	}
+	want, err := os.ReadFile(mem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newStore()
+	got, gotState, err := openSealed(t, s, sealed(t, s, 1, sbSpace), sbPrefix)
+	if err != nil || !bytes.Equal(got, want) || !bytes.Equal(gotState, state) {
+		t.Fatalf("read again: %v", err)
+	}
+	if _, _, err := openSealed(t, s, sealed(t, s, 2, sbSpace), sbPrefix); !errors.Is(err, ErrNotSealed) {
+		t.Fatalf("with another key: %v", err)
+	}
+	if _, err := GetManifest(ctx, s, sbPrefix); !errors.Is(err, ErrNeedsKey) {
+		t.Fatalf("without a key: %v", err)
+	}
+}
+
 // TestEndpointBlocks: block lists round trip with the image, the second
 // snapshot sends the change, the sweep keeps every block a list names, and a
 // missing or cut block is an error.
@@ -216,7 +258,7 @@ func TestEndpointBlocks(t *testing.T) {
 	// Every block a list names is there, and only those.
 	named := map[string]bool{}
 	for _, k := range []string{prefix + "mem.blocks", prefix + "rootfs.blocks"} {
-		idx, _, err := s.readIndex(ctx, k)
+		idx, _, err := s.readIndex(ctx, k, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

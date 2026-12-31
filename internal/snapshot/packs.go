@@ -252,8 +252,8 @@ type storedBlock struct {
 
 // readSpace returns the blocks stored in a sandbox's space, by hash. Blocks in
 // packs are found through the lists that name them. Those of packs that are
-// mostly unused are left out.
-func (s *S3) readSpace(ctx context.Context, space string) (map[string]storedBlock, error) {
+// mostly unused are left out. With sl only those that are sealed with it count.
+func (s *S3) readSpace(ctx context.Context, space string, sl *seals) (map[string]storedBlock, error) {
 	infos, err := s.List(ctx, space)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return nil, err
@@ -263,6 +263,9 @@ func (s *S3) readSpace(ctx context.Context, space string) (map[string]storedBloc
 	for _, in := range infos {
 		name := path.Base(in.Key)
 		if h, z, ok := blockName(name); ok && in.Key == blockKey(space, h, z) {
+			if sl != nil {
+				continue
+			}
 			have[h] = storedBlock{z: have[h].z || z}
 		} else if isHash(name) && in.Key == packKey(space, name) {
 			sizes[name] = in.Size
@@ -275,7 +278,7 @@ func (s *S3) readSpace(ctx context.Context, space string) (map[string]storedBloc
 	}
 	packed, used := map[string]storedBlock{}, map[string]int64{}
 	for _, key := range lists {
-		idx, _, err := s.readIndex(ctx, key)
+		idx, err := s.anyList(ctx, key, sl)
 		if err != nil {
 			// It is only a saving: what it names is sent again.
 			if ctx.Err() != nil {
@@ -301,6 +304,19 @@ func (s *S3) readSpace(ctx context.Context, space string) (map[string]storedBloc
 		}
 	}
 	return have, nil
+}
+
+// anyList reads a list of whatever snapshot of the space.
+func (s *S3) anyList(ctx context.Context, key string, sl *seals) (*blockIndex, error) {
+	if sl == nil {
+		idx, _, err := s.readIndex(ctx, key, nil)
+		return idx, err
+	}
+	b, _, err := s.getSmall(ctx, key, maxBlockIndex)
+	if err != nil {
+		return nil, err
+	}
+	return sl.openList(key, b, true)
 }
 
 // packName reports whether key is a pack of the space.

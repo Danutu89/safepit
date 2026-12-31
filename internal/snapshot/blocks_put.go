@@ -21,17 +21,21 @@ import (
 // list is written last, so a list never names a block that is not there; what an
 // upload that stopped half way left behind goes with the next sweep of the space.
 func (s *S3) PutBlocks(ctx context.Context, key string, f *os.File, opt BlockOptions) (BlockStats, error) {
-	stats, err := s.putBlocks(ctx, key, f, opt)
+	return s.putBlocksOf(ctx, key, f, opt, nil)
+}
+
+func (s *S3) putBlocksOf(ctx context.Context, key string, f *os.File, opt BlockOptions, sl *seals) (BlockStats, error) {
+	stats, err := s.putBlocks(ctx, key, f, opt, sl)
 	if errors.Is(err, errBaseGone) && ctx.Err() == nil {
 		// The blocks go with the sandbox, as if there were no image.
 		sent := stats.Sent
-		stats, err = s.putBlocks(ctx, key, f, BlockOptions{})
+		stats, err = s.putBlocks(ctx, key, f, BlockOptions{}, sl)
 		stats.Sent += sent
 	}
 	return stats, err
 }
 
-func (s *S3) putBlocks(ctx context.Context, key string, f *os.File, opt BlockOptions) (BlockStats, error) {
+func (s *S3) putBlocks(ctx context.Context, key string, f *os.File, opt BlockOptions, sl *seals) (BlockStats, error) {
 	if clean, err := cleanObjectKey(key); err != nil || clean != key || !isBlocksKey(key) {
 		return BlockStats{}, fmt.Errorf("snapshot/s3: bad block list key %q", key)
 	}
@@ -64,13 +68,17 @@ func (s *S3) putBlocks(ctx context.Context, key string, f *os.File, opt BlockOpt
 
 	release := s.useSpace(space, false)
 	defer release()
-	have, err := s.readSpace(ctx, space)
+	have, err := s.readSpace(ctx, space, sl)
 	if err != nil {
 		return stats, err
 	}
 	var packs *packWriter
 	if s.packSize() > 0 {
 		packs = s.newPackWriter(space)
+	} else if sl != nil {
+		// The name of a block that is an object of its own is its hash.
+		packs = s.newPackWriter(space)
+		packs.size = DefaultPackSize
 	}
 
 	var (
@@ -114,6 +122,10 @@ func (s *S3) putBlocks(ctx context.Context, key string, f *os.File, opt BlockOpt
 			d := deflaters.Get().(*deflater)
 			defer deflaters.Put(d)
 			frame, z := d.frame(p)
+			if sl != nil {
+				d.sealed = sl.sealFrame(d.sealed[:0], e.Hash, frame)
+				frame = d.sealed
+			}
 			var err error
 			if e.P, e.O, e.N, err = packs.add(ctx, frame); err != nil {
 				return err
@@ -162,7 +174,12 @@ func (s *S3) putBlocks(ctx context.Context, key string, f *os.File, opt BlockOpt
 			return stats, err
 		}
 	}
-	b, err := idx.encode()
+	var b []byte
+	if sl != nil {
+		b, err = sl.encodeList(key, idx)
+	} else {
+		b, err = idx.encode()
+	}
 	if err != nil {
 		return stats, err
 	}
@@ -194,6 +211,8 @@ type deflater struct {
 	buf bytes.Buffer
 	w   *flate.Writer
 	raw []byte // see frame
+
+	sealed []byte
 }
 
 var deflaters = sync.Pool{New: func() any {
@@ -426,7 +445,7 @@ func (s *S3) readBase(ctx context.Context, fh *os.File, size int64) (*baseImage,
 // readStoredBase returns the blocks of the image as stored, nil when it is
 // not stored. A stored list that does not match the image is an error.
 func (s *S3) readStoredBase(ctx context.Context, b *baseImage) (map[string]bool, error) {
-	idx, _, err := s.readIndex(ctx, baseIndexKey(b.id))
+	idx, _, err := s.readIndex(ctx, baseIndexKey(b.id), nil)
 	if errors.Is(err, ErrNotFound) {
 		return nil, nil
 	}

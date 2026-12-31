@@ -2,6 +2,7 @@ package snapshot
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"compress/flate"
 	"context"
@@ -16,13 +17,18 @@ import (
 	"time"
 )
 
-// readIndex reads and checks the block list under key.
-func (s *S3) readIndex(ctx context.Context, key string) (*blockIndex, string, error) {
+// readIndex reads and checks the block list under key, sealed unless sl is nil.
+func (s *S3) readIndex(ctx context.Context, key string, sl *seals) (*blockIndex, string, error) {
 	b, version, err := s.getSmall(ctx, key, maxBlockIndex)
 	if err != nil {
 		return nil, "", err
 	}
-	idx, err := parseBlockIndex(b)
+	var idx *blockIndex
+	if sl != nil {
+		idx, err = sl.openList(key, b, false)
+	} else {
+		idx, err = parseBlockIndex(b)
+	}
 	if err != nil {
 		return nil, "", fmt.Errorf("snapshot/s3: %s: %w", key, err)
 	}
@@ -55,16 +61,17 @@ type blockReader struct {
 	space string
 	local []*os.File
 	user  *fetchUser
+	sl    *seals // nil: the frames are not sealed
 	// patience is how long a download that fails is tried again.
 	patience time.Duration
 }
 
-func (s *S3) newBlockReader(key string, idx *blockIndex) (*blockReader, error) {
+func (s *S3) newBlockReader(key string, idx *blockIndex, sl *seals) (*blockReader, error) {
 	space := spaceOf(key)
 	if space == "" {
 		return nil, fmt.Errorf("snapshot/s3: %q has no block space", key)
 	}
-	r := &blockReader{s: s, idx: idx, space: space, user: s.pool.user()}
+	r := &blockReader{s: s, idx: idx, space: space, sl: sl, user: s.pool.user()}
 	if idx.Base != "" {
 		for _, p := range s.hints() {
 			if fh, err := os.Open(p); err == nil {
@@ -85,7 +92,9 @@ func (r *blockReader) close() {
 type fetchBuffer struct {
 	block []byte
 	body  *bufio.Reader
-	in    io.LimitedReader // of body
+	in    io.LimitedReader // of body, or of plain
+	seal  []byte           // a sealed frame
+	plain bytes.Reader     // and what was in it
 	zr    io.ReadCloser
 }
 
@@ -108,7 +117,28 @@ func (s *S3) putBuffer(b *fetchBuffer) {
 
 // inflate returns a reader of what n bytes of b.body hold, deflated or not.
 func (b *fetchBuffer) inflate(n int64, z bool) io.Reader {
-	b.in = io.LimitedReader{R: b.body, N: n}
+	return b.inflateFrom(b.body, n, z)
+}
+
+// unsealed is inflate for the frame of a block that is sealed.
+func (b *fetchBuffer) unsealed(sl *seals, e blockEntry) (io.Reader, error) {
+	if int64(cap(b.seal)) < e.N {
+		b.seal = make([]byte, e.N)
+	}
+	sealed := b.seal[:e.N]
+	if _, err := io.ReadFull(b.body, sealed); err != nil {
+		return nil, noEOF(err)
+	}
+	plain, err := unseal(sl.blocks, sealed, blockWith(e.Hash))
+	if err != nil {
+		return nil, err
+	}
+	b.plain.Reset(plain)
+	return b.inflateFrom(&b.plain, int64(len(plain)), e.Z), nil
+}
+
+func (b *fetchBuffer) inflateFrom(r io.Reader, n int64, z bool) io.Reader {
+	b.in = io.LimitedReader{R: r, N: n}
 	if !z {
 		return &b.in
 	}
@@ -249,7 +279,12 @@ func (r *blockReader) try(ctx context.Context, job fetchJob, b *fetchBuffer, put
 				return fail(noEOF(err))
 			}
 			p = b.block[:r.idx.length(e.I)]
-			fr := b.inflate(e.N, e.Z)
+			var fr io.Reader
+			if r.sl == nil {
+				fr = b.inflate(e.N, e.Z)
+			} else if fr, err = b.unsealed(r.sl, e); err != nil {
+				return fail(err)
+			}
 			if err := readFrame(fr, p); err != nil {
 				return fail(b.damaged(err))
 			}
@@ -379,7 +414,7 @@ func (r *blockReader) inTurn(ctx context.Context, job fetchJob, before func(fetc
 // assemble writes the file a list describes to dst (temp file, rename), with
 // holes for the blocks it does not list. It returns the list's ETag and the
 // file's size.
-func (s *S3) assemble(ctx context.Context, key, dst string) (string, int64, error) {
+func (s *S3) assemble(ctx context.Context, key, dst string, sl *seals) (string, int64, error) {
 	tmp, err := createTempIn(filepath.Dir(dst), ".dl-*")
 	if err != nil {
 		return "", 0, err
@@ -391,7 +426,7 @@ func (s *S3) assemble(ctx context.Context, key, dst string) (string, int64, erro
 			os.Remove(tmp.Name())
 		}
 	}()
-	version, size, err := s.assembleTo(ctx, key, tmp)
+	version, size, err := s.assembleTo(ctx, key, tmp, sl)
 	if err != nil {
 		return "", 0, err
 	}
@@ -405,12 +440,12 @@ func (s *S3) assemble(ctx context.Context, key, dst string) (string, int64, erro
 	return version, size, nil
 }
 
-func (s *S3) assembleTo(ctx context.Context, key string, f *os.File) (version string, size int64, err error) {
-	idx, version, err := s.readIndex(ctx, key)
+func (s *S3) assembleTo(ctx context.Context, key string, f *os.File, sl *seals) (version string, size int64, err error) {
+	idx, version, err := s.readIndex(ctx, key, sl)
 	if err != nil {
 		return "", 0, err
 	}
-	r, err := s.newBlockReader(key, idx)
+	r, err := s.newBlockReader(key, idx, sl)
 	if err != nil {
 		return "", 0, err
 	}
@@ -431,12 +466,12 @@ func (r *blockReader) copyTo(ctx context.Context, f *os.File) error {
 
 // getBlocks streams the file a list describes, in order, with Parallel
 // blocks fetched ahead.
-func (s *S3) getBlocks(ctx context.Context, key string) (io.ReadCloser, error) {
-	idx, _, err := s.readIndex(ctx, key)
+func (s *S3) getBlocks(ctx context.Context, key string, sl *seals) (io.ReadCloser, error) {
+	idx, _, err := s.readIndex(ctx, key, sl)
 	if err != nil {
 		return nil, err
 	}
-	r, err := s.newBlockReader(key, idx)
+	r, err := s.newBlockReader(key, idx, sl)
 	if err != nil {
 		return nil, err
 	}

@@ -312,7 +312,7 @@ func (s *S3) surveyBases(ctx context.Context) (map[string]*storedImage, error) {
 	}
 	var mu sync.Mutex
 	err = s.eachKey(ctx, lists, func(ctx context.Context, key string) error {
-		idx, _, err := s.readIndex(ctx, key)
+		names, err := s.readNames(ctx, key)
 		if errors.Is(err, ErrNotFound) {
 			return nil // deleted since the listing: it names nothing
 		}
@@ -321,7 +321,7 @@ func (s *S3) surveyBases(ctx context.Context) (map[string]*storedImage, error) {
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		if b := bases[idx.Base]; b != nil {
+		if b := bases[names.base]; b != nil {
 			b.named = true
 		}
 		return nil

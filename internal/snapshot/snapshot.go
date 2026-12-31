@@ -56,7 +56,8 @@ type Manifest struct {
 	Template  string    `json:"template"`
 	CreatedAt time.Time `json:"created_at"`
 	// Format is 0 for manifests with whole blobs only, FormatBlocks or
-	// FormatPacks when Blocks names parts. A node refuses a format above its own.
+	// FormatPacks when Blocks names parts, FormatSealed for one that is sealed. A
+	// node refuses a format above its own.
 	Format int `json:"format,omitempty"`
 	// Parts maps a part name (mem, vmstate, rootfs, workdir.tar) to its key.
 	Parts map[string]string `json:"parts"`
@@ -79,17 +80,25 @@ type Manifest struct {
 	// StartedOnFiles (gVisor): the sandbox of the checkpoint, or one that it
 	// comes from, was started from a root-only snapshot. Restoring depends on it.
 	StartedOnFiles bool `json:"started_on_files,omitempty"`
+	// Run is there when the snapshot is sealed: all of its parts have it.
+	Run string `json:"run,omitempty"`
 }
 
 // PutManifest writes m under prefix + "manifest.json". With block lists,
 // the blocks that the lists it replaced named and no list names now are
 // then deleted; a failure there leaves them for the next sweep.
 func PutManifest(ctx context.Context, s SnapshotStore, prefix string, m *Manifest) error {
-	b, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		return err
+	key := prefix + "manifest.json"
+	var b []byte
+	var err error
+	if v, ok := s.(*Sealed); ok {
+		if b, err = v.encodeManifest(key, m); err == nil {
+			_, err = v.s.Put(ctx, key, bytesReader(b))
+		}
+	} else if b, err = json.MarshalIndent(m, "", "  "); err == nil {
+		_, err = s.Put(ctx, key, bytesReader(b))
 	}
-	if _, err = s.Put(ctx, prefix+"manifest.json", bytesReader(b)); err != nil {
+	if err != nil {
 		return err
 	}
 	if sw, ok := s.(Sweeper); ok && len(m.Blocks) > 0 {
@@ -104,8 +113,16 @@ const maxManifest = 1 << 20
 
 // GetManifest reads prefix + "manifest.json". Every node with access to a
 // shared store can write there, so a manifest may name only the blobs of its
-// own snapshot, those under prefix.
+// own snapshot, those under prefix. A sealed one needs a Sealed, which takes no
+// other.
 func GetManifest(ctx context.Context, s SnapshotStore, prefix string) (*Manifest, error) {
+	v, sealed := s.(*Sealed)
+	if sealed {
+		if err := v.under(prefix + "manifest.json"); err != nil {
+			return nil, err
+		}
+		s = v.s
+	}
 	rc, err := s.Get(ctx, prefix+"manifest.json")
 	if err != nil {
 		return nil, err
@@ -119,8 +136,16 @@ func GetManifest(ctx context.Context, s SnapshotStore, prefix string) (*Manifest
 		return nil, fmt.Errorf("snapshot: %smanifest.json is too big", prefix)
 	}
 	var m Manifest
-	if err := json.Unmarshal(b, &m); err != nil {
+	if sealed {
+		opened, err := v.decodeManifest(prefix+"manifest.json", b)
+		if err != nil {
+			return nil, fmt.Errorf("snapshot: %smanifest.json: %w", prefix, err)
+		}
+		m = *opened
+	} else if err := json.Unmarshal(b, &m); err != nil {
 		return nil, fmt.Errorf("snapshot: %smanifest.json: %w", prefix, err)
+	} else if m.Format == FormatSealed {
+		return nil, fmt.Errorf("snapshot: %smanifest.json: %w", prefix, ErrNeedsKey)
 	}
 	if m.Runtime == "" || len(m.Parts)+len(m.Blocks) == 0 {
 		return nil, fmt.Errorf("snapshot: %smanifest.json is not a manifest", prefix)

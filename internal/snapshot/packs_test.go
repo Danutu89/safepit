@@ -199,7 +199,7 @@ func TestPacksAndFormat2(t *testing.T) {
 	if k := f.keys("sandboxes/sb/packs/"); len(k) != 0 {
 		t.Fatalf("packs %v", k)
 	}
-	idx, _, err := old.readIndex(ctx, m.Part("rootfs"))
+	idx, _, err := old.readIndex(ctx, m.Part("rootfs"), nil)
 	if err != nil || idx.Format != blockIndexFormat {
 		t.Fatalf("list %+v, %v", idx, err)
 	}
