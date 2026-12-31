@@ -93,7 +93,7 @@ func takeOver(t *testing.T, old keptNode, change ...func(*keptRuntime)) keptNode
 	if err := m.Into(&got); err != nil {
 		t.Fatal(err)
 	}
-	from, _, err := TakeoverFrom(got, m)
+	from, err := TakeoverFrom(got, m)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func takeOver(t *testing.T, old keptNode, change ...func(*keptRuntime)) keptNode
 	n := New(Config{ID: "n1", Runtime: rt, Snapshots: disk, StateDir: old.disk.state, SnapshotsPrivate: true, EgressHostAccess: true,
 		HibernateAfter: time.Nanosecond, From: from, Logger: slog.New(slog.NewTextHandler(&lockedWriter{w: &log}, nil))})
 	t.Cleanup(func() {
-		if rt.owns.Load() && !n.moved() {
+		if !n.moved() {
 			n.Close()
 		}
 	})
@@ -523,5 +523,32 @@ func TestSettlingHoldsOnlyWhatChangesSandboxes(t *testing.T) {
 	close(first.rt.memory)
 	if code, body := callNode(t, h, "POST", "/internal/v1/sandboxes", proto.NodeCreateRequest{ID: "sb4"}); code != 200 {
 		t.Errorf("a create after it gave up: %d %s", code, body)
+	}
+}
+
+// So does one that gives up.
+func TestNextProcessThatGivesUpLeavesTheSandboxes(t *testing.T) {
+	d, m := newHostDisk(t), newKeptMachine(t)
+	first := startKept(t, d, m)
+	mustCreate(t, first.Node, "sb1")
+	record := filepath.Join(d.state, "running", "sb1.rec")
+	next := takeOver(t, first)
+	before, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := next.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := os.ReadFile(record); err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("the record changed (%v)", err)
+	}
+	first.Unsettle()
+	if _, err := first.Pause(t.Context(), "sb1"); err != nil {
+		t.Fatal(err)
+	}
+	// Its sandboxes end as if nobody had asked.
+	if err := first.Destroy(t.Context(), "sb1"); err != nil {
+		t.Fatal(err)
 	}
 }

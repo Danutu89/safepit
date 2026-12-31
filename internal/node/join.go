@@ -45,6 +45,10 @@ type JoinConfig struct {
 	// role all).
 	Dial func(ctx context.Context) (net.Conn, error)
 
+	// KeepTrying lets the first registration fail: the node has a token and
+	// sandboxes, and nobody else would take its place.
+	KeepTrying bool
+
 	handshake time.Duration // for the gateway to answer a tunnel (0 = tunnelHandshake)
 }
 
@@ -150,20 +154,18 @@ func (n *Node) Join(ctx context.Context, jc JoinConfig) error {
 			n.installTokens(f.Token, f.Previous)
 		}
 	}
+	n.dialing, n.stopDials = context.WithCancel(ctx)
 	resp, err := n.Register(ctx, jc)
-	if err != nil {
+	switch {
+	case err == nil:
+		n.joined(jc, resp)
+	case jc.KeepTrying:
+		n.log.Warn("the gateway can't be reached now", "err", err)
+		go n.keepRegistering(jc)
+	default:
+		n.stopDials()
 		return err
 	}
-	interval := time.Duration(resp.HeartbeatIntervalS) * time.Second
-	if resp.HeartbeatIntervalMs > 0 {
-		interval = time.Duration(resp.HeartbeatIntervalMs) * time.Millisecond
-	}
-	if interval <= 0 {
-		interval = 10 * time.Second
-	}
-	n.dialing, n.stopDials = context.WithCancel(ctx)
-	go n.heartbeatLoop(n.dialing, jc, interval)
-	go n.eventLoop(n.dialing, jc)
 	if jc.AdvertiseURL == "" {
 		idle := jc.IdleTunnels
 		if idle <= 0 {
@@ -172,6 +174,28 @@ func (n *Node) Join(ctx context.Context, jc JoinConfig) error {
 		go n.tunnelPool(ctx, jc, idle)
 	}
 	return nil
+}
+
+func (n *Node) keepRegistering(jc JoinConfig) {
+	for backoff := reconnectBackoffInitial; sleepCtx(n.dialing, backoff); backoff = nextBackoff(backoff, reconnectBackoffMax) {
+		if resp, err := n.Register(n.dialing, jc); err == nil {
+			n.joined(jc, resp)
+			return
+		}
+	}
+}
+
+// joined starts the heartbeats, once the node is registered.
+func (n *Node) joined(jc JoinConfig, resp proto.RegisterNodeResponse) {
+	interval := time.Duration(resp.HeartbeatIntervalS) * time.Second
+	if resp.HeartbeatIntervalMs > 0 {
+		interval = time.Duration(resp.HeartbeatIntervalMs) * time.Millisecond
+	}
+	if interval <= 0 {
+		interval = 10 * time.Second
+	}
+	go n.heartbeatLoop(n.dialing, jc, interval)
+	go n.eventLoop(n.dialing, jc)
 }
 
 // Reconnect backoff: start fast (≤500 ms), double up to a bound.
@@ -356,6 +380,7 @@ func (n *Node) tunnelPool(ctx context.Context, jc JoinConfig, idle int) {
 	handler := n.Handler()
 	var failures atomic.Int32
 	unused := &unusedTunnels{open: make(chan struct{}, maxTunnels)}
+	n.unused.Store(unused)
 	// A node that handed over opens no more, and keeps those it has: what the
 	// gateway still sends through them goes on to the next process.
 	var moved <-chan struct{}

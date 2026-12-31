@@ -159,7 +159,9 @@ type Node struct {
 	dialing    context.Context                                // for tunnels, heartbeats and events; nil before Join
 	stopDials  context.CancelFunc
 	// After it took over:
-	later  []func()          // for Own
+	later  []func()    // for Own
+	owned  atomic.Bool // Own was called
+	unused atomic.Pointer[unusedTunnels]
 	failed map[string]string // see Failed
 	older  atomic.Pointer[func(kind string, v any)]
 }
@@ -1520,6 +1522,10 @@ const closeParallel = 16
 func (n *Node) Close() error {
 	if n.moved() {
 		n.closeMoved()
+		return nil
+	}
+	if n.cfg.From != nil && !n.owned.Load() {
+		n.giveBack()
 		return nil
 	}
 	n.mu.Lock()

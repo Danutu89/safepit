@@ -23,9 +23,9 @@ const (
 // protocol, which HTTP/2 has no room for.
 func (nc *nodeConn) upgradeTransport() http.RoundTripper {
 	t, ok := nc.client.Transport.(*http.Transport)
-	moving, tunnel := nc.client.Transport.(*movingTransport)
-	if tunnel {
-		t = moving.Transport
+	way, own := nc.client.Transport.(*nodeTransport)
+	if own {
+		t = way.Transport
 	} else if !ok {
 		return nc.client.Transport // a relay: always HTTP/1.1
 	}
@@ -38,8 +38,8 @@ func (nc *nodeConn) upgradeTransport() http.RoundTripper {
 	t.Protocols = new(http.Protocols)
 	t.Protocols.SetHTTP1(true)
 	t.DisableKeepAlives = true // the connection is this session's only
-	if tunnel {
-		return &movingTransport{Transport: t, s: moving.s, nodeID: moving.nodeID}
+	if own {
+		return &nodeTransport{Transport: t, s: way.s, nc: way.nc}
 	}
 	return t
 }

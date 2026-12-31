@@ -19,6 +19,7 @@ type connStates struct {
 	mu     sync.Mutex
 	opened map[net.Conn]time.Time // without a request yet
 	active map[net.Conn]struct{}
+	idle   map[net.Conn]struct{} // kept by the client for its next request
 }
 
 // note is an http.Server.ConnState.
@@ -26,16 +27,26 @@ func (c *connStates) note(conn net.Conn, st http.ConnState) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.opened == nil {
-		c.opened, c.active = map[net.Conn]time.Time{}, map[net.Conn]struct{}{}
+		c.opened, c.active, c.idle = map[net.Conn]time.Time{}, map[net.Conn]struct{}{}, map[net.Conn]struct{}{}
 	}
 	delete(c.opened, conn)
 	delete(c.active, conn)
+	delete(c.idle, conn)
 	switch st {
 	case http.StateNew:
 		c.opened[conn] = time.Now()
 	case http.StateActive:
 		c.active[conn] = struct{}{}
+	case http.StateIdle:
+		c.idle[conn] = struct{}{}
 	}
+}
+
+// any reports whether a client has a connection at all, which may bring a request.
+func (c *connStates) any() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.opened)+len(c.active)+len(c.idle) > 0
 }
 
 // expecting reports whether a new connection may still bring its first request.

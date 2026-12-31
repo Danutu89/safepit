@@ -31,6 +31,7 @@ import (
 
 	"github.com/Danutu89/safepit/internal/cluster"
 	"github.com/Danutu89/safepit/internal/guest"
+	takeover "github.com/Danutu89/safepit/internal/handover"
 	"github.com/Danutu89/safepit/internal/openset"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/store"
@@ -102,6 +103,9 @@ type Config struct {
 	// HA enables multi-replica coordination: shared rate-limit windows,
 	// leader leases, replica heartbeats and node relay. Requires a SQL store.
 	HA bool
+	// Standby leaves what the gateway does by itself to Start: another process
+	// still does it.
+	Standby bool
 	// ReplicaID identifies this gateway process in the shared store (empty =
 	// generated). RelaySocket is the Unix socket path served for other
 	// replicas (RelayListener is the already-bound listener); ClusterSecret
@@ -184,10 +188,12 @@ type Server struct {
 	baseCancel    context.CancelFunc
 	loopCtx       context.Context // of what the gateway starts by itself; Drain ends it
 	loopCancel    context.CancelFunc
-	underWay      underWay        // stopping.go
-	open          openset.Set     // open.go
-	handover      handover        // draining.go
-	keepCtx       context.Context // of replicaKeeper, which LeaveCluster ends
+	underWay      underWay                         // stopping.go
+	open          openset.Set                      // open.go
+	moved         atomic.Pointer[takeover.Forward] // handover.go
+	movedOn       chan struct{}                    // closed once moved is set
+	handover      handover                         // draining.go
+	keepCtx       context.Context                  // of replicaKeeper, which LeaveCluster ends
 	keepCancel    context.CancelFunc
 	keeperGone    chan struct{} // closed once it has ended
 	leaseGone     chan struct{} // closed once the lease is given up and nothing reaps
@@ -302,6 +308,7 @@ func New(cfg Config) (*Server, error) {
 		stored:        map[string]storedNote{},
 		keeperGone:    make(chan struct{}),
 		leaseGone:     make(chan struct{}),
+		movedOn:       make(chan struct{}),
 	}
 	s.handover.leaving = make(chan struct{})
 	if cfg.PolicyKey == "" {
@@ -351,6 +358,16 @@ func New(cfg Config) (*Server, error) {
 	}
 	s.seedTemplates()
 	s.routes()
+	if !cfg.Standby {
+		s.Start()
+	}
+	return s, nil
+}
+
+// Start starts what the gateway does by itself. New does it, except with
+// Config.Standby.
+func (s *Server) Start() {
+	cfg := s.cfg
 	go s.nodeSyncLoop()
 	if cfg.Store != nil {
 		s.wg.Add(3)
@@ -372,7 +389,6 @@ func New(cfg Config) (*Server, error) {
 	} else if cfg.ReaperInterval > 0 {
 		go s.reapLoop()
 	}
-	return s, nil
 }
 
 // Close stops the background loops, releases HA leases and replica state,

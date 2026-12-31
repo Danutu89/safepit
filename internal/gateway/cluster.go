@@ -579,44 +579,48 @@ func (s *Server) relayHandler() http.Handler {
 			s.writeErr(w, r, &apiError{code: http.StatusNotFound, msg: "not found"})
 			return
 		}
-		nodeID, internalPath := rest[:i], rest[i:]
-		nc, ok := s.nodes.get(nodeID)
-		if !ok {
-			s.writeErr(w, r, &apiError{code: http.StatusServiceUnavailable, msg: "node " + nodeID + " is not connected"})
-			return
-		}
-		defer s.open.Begin(openset.Relay, r.Method != http.MethodGet && r.Method != http.MethodHead)()
-		s.lastAnswer(w, r)
-		target, err := url.Parse(nc.base)
-		if err != nil {
-			s.writeErr(w, r, nc.unreachable(err))
-			return
-		}
-		rp := &httputil.ReverseProxy{
-			Rewrite: func(pr *httputil.ProxyRequest) {
-				pr.Out.URL = &url.URL{Scheme: target.Scheme, Host: target.Host, Path: internalPath, RawQuery: pr.In.URL.RawQuery}
-				pr.Out.Header.Del("Authorization")
-				pr.Out.Header.Del("X-API-Key")
-				pr.Out.Header.Del(headerClusterSecret)
-				pr.Out.Header.Set(proto.HeaderNodeToken, nc.getToken())
-				if !nc.keepsActor.Load() {
-					pr.Out.Header.Del(proto.HeaderActor)
-				}
-				if !nc.keepsBy.Load() {
-					pr.Out.Header.Del(proto.HeaderBy)
-				}
-				pr.SetXForwarded()
-			},
-			Transport:     nc.client.Transport,
-			FlushInterval: -1,
-			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-				s.writeErr(w, r, nc.unreachable(err))
-			},
-		}
-		transport.FullDuplex(w)
-		if strings.HasSuffix(internalPath, "/guest/v1/pty") {
-			w = transport.Unsent(w)
-		}
-		rp.ServeHTTP(w, r)
+		s.relayTo(w, r, rest[:i], rest[i:])
 	})
+}
+
+// relayTo sends the call of another gateway process on to a node of this one.
+func (s *Server) relayTo(w http.ResponseWriter, r *http.Request, nodeID, internalPath string) {
+	nc, ok := s.nodes.get(nodeID)
+	if !ok {
+		s.writeErr(w, r, &apiError{code: http.StatusServiceUnavailable, msg: "node " + nodeID + " is not connected"})
+		return
+	}
+	defer s.open.Begin(openset.Relay, r.Method != http.MethodGet && r.Method != http.MethodHead)()
+	s.lastAnswer(w, r)
+	target, err := url.Parse(nc.base)
+	if err != nil {
+		s.writeErr(w, r, nc.unreachable(err))
+		return
+	}
+	rp := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.Out.URL = &url.URL{Scheme: target.Scheme, Host: target.Host, Path: internalPath, RawQuery: pr.In.URL.RawQuery}
+			pr.Out.Header.Del("Authorization")
+			pr.Out.Header.Del("X-API-Key")
+			pr.Out.Header.Del(headerClusterSecret)
+			pr.Out.Header.Set(proto.HeaderNodeToken, nc.getToken())
+			if !nc.keepsActor.Load() {
+				pr.Out.Header.Del(proto.HeaderActor)
+			}
+			if !nc.keepsBy.Load() {
+				pr.Out.Header.Del(proto.HeaderBy)
+			}
+			pr.SetXForwarded()
+		},
+		Transport:     nc.client.Transport,
+		FlushInterval: -1,
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			s.writeErr(w, r, nc.unreachable(err))
+		},
+	}
+	transport.FullDuplex(w)
+	if strings.HasSuffix(internalPath, "/guest/v1/pty") {
+		w = transport.Unsent(w)
+	}
+	rp.ServeHTTP(w, r)
 }

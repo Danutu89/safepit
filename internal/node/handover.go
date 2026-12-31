@@ -72,25 +72,22 @@ type Takeover struct {
 // Names of the files that Switch returns.
 const (
 	fileRecordsLock = "lock:records"
-	fileRuntimeLock = "lock:runtime"
 	fileEgress      = "egress:"
 )
 
-// TakeoverFrom puts together what came over the link. The lock of the runtime
-// is for runtime.Options, and nil when it has none.
-func TakeoverFrom(st HandoverState, m *handover.Message) (t *Takeover, runtimeLock *os.File, err error) {
+// TakeoverFrom puts together what came over the link.
+func TakeoverFrom(st HandoverState, m *handover.Message) (t *Takeover, err error) {
 	t = &Takeover{State: st, Lock: m.File(fileRecordsLock), Listeners: map[string]net.Listener{}}
-	runtimeLock = m.File(fileRuntimeLock)
 	for id := range st.Sandboxes {
 		f := m.File(fileEgress + id)
 		if f == nil {
-			return nil, nil, fmt.Errorf("node: the egress listener of sandbox %s did not come", id)
+			return nil, fmt.Errorf("node: the egress listener of sandbox %s did not come", id)
 		}
 		if t.Listeners[id], err = handover.Listener(f); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
-	return t, runtimeLock, nil
+	return t, nil
 }
 
 // Blocker is a sandbox that can't be handed over, and why.
@@ -322,13 +319,6 @@ func (n *Node) Switch(ctx context.Context) (st *HandoverState, files *handover.F
 		return nil, nil, err
 	}
 	files.Add(fileRecordsLock, lock)
-	rt, _ := n.successor()
-	if lock, err = rt.LockFile(); err != nil {
-		return nil, nil, err
-	}
-	if lock != nil {
-		files.Add(fileRuntimeLock, lock)
-	}
 	return st, files, nil
 }
 
@@ -639,7 +629,28 @@ func (n *Node) Own(ended map[string]string) error {
 		do()
 	}
 	n.later = nil
+	n.owned.Store(true)
 	return errors.Join(errs...)
+}
+
+// giveBack is Close for a process that did not get to Own: the one before it has
+// the sandboxes still.
+func (n *Node) giveBack() {
+	for _, e := range n.entries() {
+		if e.proxySrv != nil {
+			e.proxySrv.Close()
+		}
+		e.proxy.Close()
+		if e.guestRT != nil {
+			e.guestRT.CloseIdleConnections()
+		}
+	}
+	if rt, ok := n.successor(); ok {
+		rt.Retire()
+	}
+	if n.records != nil {
+		n.records.close()
+	}
 }
 
 // ownLater does it, or leaves it to Own while the process before this one still

@@ -162,6 +162,20 @@ func (n *Node) serveTunnel(c net.Conn, h http.Handler) {
 	serveConn(c, srv)
 }
 
+// Tunnels is how many tunnels to a gateway there are, with those that no request
+// uses.
+func (n *Node) Tunnels() int {
+	n.leaving.mu.Lock()
+	count := len(n.leaving.tunnels)
+	n.leaving.mu.Unlock()
+	if u := n.unused.Load(); u != nil {
+		u.mu.Lock()
+		count += u.parked
+		u.mu.Unlock()
+	}
+	return count
+}
+
 // CloseTunnels ends the tunnels in use, each once its last answer is out, or
 // when ctx ends.
 func (n *Node) CloseTunnels(ctx context.Context) {

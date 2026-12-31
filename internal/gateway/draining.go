@@ -209,6 +209,23 @@ func (s *Server) stayingRelay(ctx context.Context, nodeID string) *nodeConn {
 	return s.relayConn(ctx, nodeID, func(rt store.Replica) bool { return !rt.Draining })
 }
 
+// dropParked closes the tunnels that nobody uses: the node opens others.
+func (nc *nodeConn) dropParked() {
+	if t, ok := nc.client.Transport.(interface{ CloseIdleConnections() }); ok {
+		t.CloseIdleConnections()
+	}
+	nc.parkMu.Lock()
+	defer nc.parkMu.Unlock()
+	for {
+		select {
+		case c := <-nc.pool:
+			c.Close()
+		default:
+			return
+		}
+	}
+}
+
 // keepOne closes all parked tunnels but one.
 func (nc *nodeConn) keepOne() {
 	nc.parkMu.Lock()
@@ -221,36 +238,6 @@ func (nc *nodeConn) keepOne() {
 			return
 		}
 	}
-}
-
-// movingTransport is the way to a node through its tunnels. A request that finds
-// none because this replica gave them up goes through another one: nothing of it
-// was sent yet.
-type movingTransport struct {
-	*http.Transport
-	s      *Server
-	nodeID string
-}
-
-func (t *movingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	first, body := req, (*keptBody)(nil)
-	if req.Body != nil && req.Body != http.NoBody {
-		body = &keptBody{ReadCloser: req.Body, kept: true}
-		c := *req
-		c.Body = body
-		first = &c
-	}
-	resp, err := t.Transport.RoundTrip(first)
-	if err == nil || !errors.Is(err, errNoTunnel) || !t.s.isLeaving() {
-		body.release()
-		return resp, err
-	}
-	nc := t.s.awaitRelay(req.Context(), t.nodeID)
-	if nc == nil {
-		body.release()
-		return nil, err
-	}
-	return nc.client.Transport.RoundTrip(req)
 }
 
 // awaitRelay is stayingRelay that waits until there is one, nil when there is

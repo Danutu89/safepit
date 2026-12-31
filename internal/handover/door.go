@@ -63,6 +63,16 @@ func NewForward(path string) *Forward {
 // Close closes the connections that nothing uses.
 func (f *Forward) Close() { f.transport.CloseIdleConnections() }
 
+// RoundTrip sends a request of this process itself to a door. Its URL needs only
+// a path.
+func (f *Forward) RoundTrip(door string, req *http.Request) (*http.Response, error) {
+	r := req.Clone(req.Context())
+	r.URL.Scheme, r.URL.Host = "http", "handover"
+	dropHeaders(r.Header)
+	r.Header.Set(headerDoor, door)
+	return f.transport.RoundTrip(r)
+}
+
 // Door returns the handler that sends requests to the door of that name.
 func (f *Forward) Door(name string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -211,6 +221,7 @@ type Door struct {
 	name string
 	h    http.Handler
 	to   atomic.Pointer[Forward]
+	open atomic.Int64
 }
 
 // NewDoor returns the door of that name to h.
@@ -219,8 +230,13 @@ func NewDoor(name string, h http.Handler) *Door { return &Door{name: name, h: h}
 // Move has every request from now on sent to f.
 func (d *Door) Move(f *Forward) { d.to.Store(f) }
 
+// Open is how many requests that were sent on have not ended.
+func (d *Door) Open() int { return int(d.open.Load()) }
+
 func (d *Door) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if f := d.to.Load(); f != nil {
+		d.open.Add(1)
+		defer d.open.Add(-1)
 		f.Door(d.name).ServeHTTP(w, r)
 		return
 	}

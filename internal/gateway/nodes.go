@@ -49,6 +49,7 @@ type nodeConn struct {
 	// promoteMu is held from the write that makes the pending token the current
 	// one in the node's row until token has it too: see promoteNode.
 	promoteMu  sync.Mutex
+	directURL  string // as the node gave it, "" = tunnel mode
 	base       string // "http://10.0.0.5:7070" (direct) or "http://tunnel" (tunnel)
 	client     *http.Client
 	pool       chan net.Conn // tunnel mode only
@@ -215,14 +216,14 @@ var directConnectTimeout = 10 * time.Second
 func (s *Server) newNodeConn(id, token, directURL string) *nodeConn {
 	nc := newNodeConn(id, token, directURL)
 	nc.log = s.log
-	if t, ok := nc.client.Transport.(*http.Transport); ok && s.ha && nc.pool != nil {
-		nc.client.Transport = &movingTransport{Transport: t, s: s, nodeID: id}
+	if t, ok := nc.client.Transport.(*http.Transport); ok {
+		nc.client.Transport = &nodeTransport{Transport: t, s: s, nc: nc}
 	}
 	return nc
 }
 
 func newNodeConn(id, token, directURL string) *nodeConn {
-	nc := &nodeConn{id: id, token: token}
+	nc := &nodeConn{id: id, token: token, directURL: directURL}
 	if directURL != "" {
 		nc.base = strings.TrimRight(directURL, "/")
 		nc.client = &http.Client{CheckRedirect: noRedirect, Transport: &http.Transport{
@@ -1074,6 +1075,8 @@ func (s *Server) nodeSyncLoop() {
 		select {
 		case <-s.baseCtx.Done():
 			return
+		case <-s.movedOn:
+			return // the tokens change without this process now
 		case <-t.C:
 			s.syncNodes()
 		}
@@ -1123,6 +1126,9 @@ func (s *Server) syncNodes() {
 		if s.ha && row.TokenEnc != "" {
 			if newTok, derr := cluster.Decrypt(s.clusterSecret, row.TokenEnc); derr == nil {
 				nc.setToken(newTok)
+				// It registered through another replica, maybe as a new process:
+				// the tunnels that are parked here may lead to the one before.
+				nc.dropParked()
 				s.dropRelayConnsForNode(nc.id)
 				continue
 			}
