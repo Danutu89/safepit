@@ -102,7 +102,7 @@ var adminOps = []apiOp{
 			{name: "by", like: []string(nil), about: "sandbox, and hour or day. Default: one item for each owner. Repeat it for both"},
 		}, adminPaged...),
 		answers: []apiAnswer{{status: http.StatusOK, about: "Sorted by owner, sandbox and start; what has no usage is not there", body: proto.Usage{}, headers: nextPage,
-			example: `{"from":"2027-01-01T00:00:00Z","to":"2027-02-01T00:00:00Z","final":true,"final_before":"2027-02-03T08:00:00Z","items":[{"owner_id":"ws_7f3k","active_ms":7200000,"vcpu_ms":14400000,"memory_mib_sec":29491200,"egress_bytes_in":1048576,"egress_bytes_out":20480}],"unmetered_nodes":[]}`}},
+			example: `{"from":"2027-01-01T00:00:00Z","to":"2027-02-01T00:00:00Z","final":true,"final_before":"2027-02-03T08:00:00Z","items":[{"owner_id":"ws_7f3k","active_ms":7200000,"vcpu_ms":14400000,"memory_mib_sec":29491200,"disk_mib_sec":117964800,"egress_bytes_in":1048576,"egress_bytes_out":20480}],"unmetered_nodes":[]}`}},
 	},
 	{
 		route: "GET /admin/v1/events", id: "listEvents", summary: "What happened to the sandboxes of all owners",

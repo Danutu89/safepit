@@ -49,9 +49,9 @@ Conventions are those of [API.md](API.md#errors-and-limits): JSON, [strict bodie
 {"version": "0.2.0", "features": ["keys", "secrets", "limits"], "event_retention_sec": 2592000, "usage_grace_sec": 86400}
 ```
 
-The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events`, `agent_accounts`, `queue` and `owner_guard`. One is there only when all of it works.
+The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events`, `agent_accounts`, `queue`, `owner_guard` and `disk_usage`. One is there only when all of it works.
 
-⬜ Agreed but not built yet, so no server has these names: `disk_usage` ([disks in the usage](#disks-and-all-traffic)) and `owner_nodes` ([nodes of an owner](#nodes-of-an-owner)). A server without the name refuses the fields that belong to it with `400`, so send them only when it is there.
+⬜ Agreed but not built yet, so no server has this name: `owner_nodes` ([nodes of an owner](#nodes-of-an-owner)). A server without a name refuses the fields that belong to it with `400`, so send them only when it is there.
 
 ## Errors
 
@@ -512,7 +512,7 @@ A node counts how long each of its sandboxes **ran**: from the moment it runs un
 
 ```json
 {"from": "2027-01-01T00:00:00Z", "to": "2027-02-01T00:00:00Z", "final": true, "final_before": "2027-02-03T08:00:00Z",
- "items": [{"owner_id": "ws_7f3k", "active_ms": 7200000, "vcpu_ms": 14400000, "memory_mib_sec": 29491200,
+ "items": [{"owner_id": "ws_7f3k", "active_ms": 7200000, "vcpu_ms": 14400000, "memory_mib_sec": 29491200, "disk_mib_sec": 117964800,
             "egress_bytes_in": 1048576, "egress_bytes_out": 20480}],
  "unmetered_nodes": []}
 ```
@@ -528,10 +528,12 @@ A node counts how long each of its sandboxes **ran**: from the moment it runs un
 
 ### Disks and all traffic
 
-⬜ **Not built yet.** With `disk_usage` in `features`:
+With `disk_usage` in `features`:
 
 - Each item has `disk_mib_sec`: the size chosen for the disk, in MiB, times the seconds that the sandbox existed. That is from its create to its delete, also while it is paused, hibernated, or its node is away. Waiting for a place and being `lost` don't count. A resize counts from when it is done. It doesn't say how full the disk is.
-- Final hours are as above. Counting begins with the upgrade of the server.
+- Final hours are as above. Counting begins with the upgrade of the server, also for sandboxes from before; for one of an older node whose size isn't known, once it is.
+- The server counts it by itself, without the nodes, so it is right up to the moment of the question, and `unmetered_nodes` doesn't matter for it. A replica of an older version beside this one can't make it wrong.
+- An owner whose sandboxes only sleep has items too, with `active_ms` of 0. A sandbox that failed to start counts until that was known.
 
 With `owner_guard`, `egress_bytes_out` has all that leaves a sandbox, as [`egress_rate`](#outgoing-traffic) counts it, and not only what goes through the egress proxy. This holds for all owners, on nodes with `guard_egress` in their `features`; an older one counts only the proxy. `egress_bytes_in` stays that of the proxy.
 
@@ -809,7 +811,7 @@ What the service must do:
 
 ## Upgrades and old versions
 
-**Database.** Migrations only add tables and columns, on SQLite and Postgres. A database that has been used by this version can still be opened by the one before, which knows nothing of what follows.
+**Database.** Migrations only add tables, columns and triggers, on SQLite and Postgres. A database that has been used by this version can still be opened by the one before, which knows nothing of what follows.
 
 **Gateways.** Replicas of different versions can run together during an upgrade, but the old ones apply neither limits nor suspensions. Upgrade all of them before you set the first. A key whose policy has `agent_accounts` is refused by an old gateway, and an old one deletes a sandbox whose command has ended with the reason `timeout`.
 

@@ -26,6 +26,7 @@ func TestUpgradeKeepsSecrets(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer db.Close()
+		dropDisks(t, db)
 		for _, q := range []string{
 			"DROP INDEX sandboxes_owner_use",
 			"ALTER TABLE secrets DROP COLUMN config",

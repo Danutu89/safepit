@@ -11,6 +11,7 @@ import (
 // dropPolicies takes a database back to the schema before migration 9.
 func dropPolicies(t *testing.T, db *sql.DB) {
 	t.Helper()
+	dropDisks(t, db)
 	for _, q := range []string{
 		"DROP INDEX sandboxes_owner_use",
 		"DROP INDEX sandboxes_api_key",

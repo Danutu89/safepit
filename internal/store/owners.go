@@ -554,6 +554,7 @@ func (m *Memory) changeSandbox(id string, change func(*Sandbox) error) error {
 	}
 	s.UpdatedAt = time.Now().UTC()
 	m.data.Sandboxes[id] = s
+	m.noteDisk(id, s.UpdatedAt)
 	return m.persist()
 }
 

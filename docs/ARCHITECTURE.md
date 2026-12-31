@@ -356,6 +356,8 @@ The proxy counts bytes upstream-to-guest (`in`) across plain HTTP, intercepted H
 
 The node also counts, by the hour, how long each sandbox ran and its traffic (`internal/node/usage.go`), and sends totals with its heartbeats. The gateway adds what is new to the hour, or to the oldest hour that isn't final yet (`internal/store/usage.go`). [ADMIN-API.md](ADMIN-API.md#usage) has the guarantees.
 
+Disks need no counting: `disk_spans` has from when to when each sandbox had a disk of which size, and a question adds up what of that is in its period (`internal/store/disk_usage.go`). Triggers on `sandboxes` write the spans, so that every way to make, resize, lose or delete one does, also that of an older replica during an upgrade. A span only begins and ends now, so what has passed stays as it is.
+
 Live policy updates (`PUT` or `PATCH /v1/sandboxes/{id}/egress`) close any active tunnel or in-flight response that the new policy disallows. Connections to servers that wait for a next request (up to 16 per host and 64 per sandbox, for a minute) are closed at every update.
 
 ### Who decides the policy

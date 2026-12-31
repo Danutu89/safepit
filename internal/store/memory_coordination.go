@@ -176,6 +176,7 @@ func (m *Memory) addSandboxes(sbs []Sandbox, q Quota) error {
 		s.Metadata = maps.Clone(s.Metadata)
 		m.setUses(&s, s.Uses)
 		m.data.Sandboxes[s.ID] = s
+		m.noteDisk(s.ID, now)
 	}
 	return nil
 }

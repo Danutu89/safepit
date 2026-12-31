@@ -176,7 +176,7 @@ func (s *Server) adminUsage(r *http.Request) (out proto.Usage, next string, err 
 		next = base64.RawURLEncoding.EncodeToString(b)
 	}
 	for _, it := range items {
-		p := proto.UsageItem{OwnerID: it.OwnerID, SandboxID: it.SandboxID, ActiveMs: it.ActiveMs, VCPUMs: it.VCPUMs, MemoryMiBSec: it.MemoryMiBSec,
+		p := proto.UsageItem{OwnerID: it.OwnerID, SandboxID: it.SandboxID, ActiveMs: it.ActiveMs, VCPUMs: it.VCPUMs, MemoryMiBSec: it.MemoryMiBSec, DiskMiBSec: it.DiskMiBSec,
 			EgressBytesIn: it.BytesIn, EgressBytesOut: it.BytesOut}
 		if q.Per > 0 {
 			p.Start = &it.Start

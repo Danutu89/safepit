@@ -552,6 +552,7 @@ func (s *SQL) init(ctx context.Context) error {
 type migration struct {
 	version int
 	sql     string
+	then    []string // statements that have a ; of their own
 }
 
 // sqliteSchema is migration 1 for SQLite: the equivalent of schema.sql with
@@ -817,6 +818,7 @@ func migrationsFor(pg bool) []migration {
 			{version: 33, sql: ownerUseIndex},
 			{version: 34, sql: guardsSchema(pg)},
 			{version: 35, sql: ownerCPUSchema(pg)},
+			{version: 36, sql: diskSchema(pg), then: diskTriggers(pg)},
 		}
 	}
 	return []migration{
@@ -855,6 +857,7 @@ func migrationsFor(pg bool) []migration {
 		{version: 33, sql: ownerUseIndex},
 		{version: 34, sql: guardsSchema(pg)},
 		{version: 35, sql: ownerCPUSchema(pg)},
+		{version: 36, sql: diskSchema(pg), then: diskTriggers(pg)},
 	}
 }
 
@@ -897,7 +900,7 @@ func (s *SQL) migrateTx(ctx context.Context, tx *sql.Tx) error {
 		if m.version <= current {
 			continue
 		}
-		for _, stmt := range splitStatements(m.sql) {
+		for _, stmt := range append(splitStatements(m.sql), m.then...) {
 			if _, err := tx.ExecContext(ctx, s.rebind(stmt)); err != nil {
 				return fmt.Errorf("store: migration %d: %w", m.version, err)
 			}
