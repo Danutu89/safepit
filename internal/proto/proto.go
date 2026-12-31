@@ -96,10 +96,12 @@ const (
 	// NodeFeatureGuardTimes: NodeGuard.IdlePauseSec, IdlePause and MaxRun, and an
 	// IdlePauseSec of -1.
 	NodeFeatureGuardTimes = "guard_times"
+	// NodeFeatureGuardCPU: NodeGuard.CPU.
+	NodeFeatureGuardCPU = "guard_cpu"
 )
 
 // NodeFeatures are those of this version.
-var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun, NodeFeatureGuard, NodeFeatureGuardTimes}
+var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun, NodeFeatureGuard, NodeFeatureGuardTimes, NodeFeatureGuardCPU}
 
 // ---- Public API ----
 
@@ -184,6 +186,8 @@ type Sandbox struct {
 	Usage    *SandboxUsage `json:"usage,omitempty" doc:"Only in GET /v1/sandboxes/{id}. Not there: its node is too old to count"`
 	// RunEndsAt is there while it runs, for an owner with max_run.
 	RunEndsAt *time.Time `json:"run_ends_at,omitempty" doc:"When it is paused, unless it is called before that. Only in GET /v1/sandboxes/{id}, while it runs, and with max_run"`
+	// CPULimit is there for an owner with cpu: shared.
+	CPULimit *CPULimit `json:"cpu_limit,omitempty" doc:"Only in GET /v1/sandboxes/{id}, and while it has fewer vCPUs than its size says"`
 	IdleLimits
 }
 
@@ -728,6 +732,7 @@ type NodeSandbox struct {
 	Run       *SandboxRun `json:"run,omitempty"`
 	// RunEndsAt, with NodeGuard.MaxRun: when it is paused, as things are now.
 	RunEndsAt *time.Time `json:"run_ends_at,omitempty"`
+	CPULimit  *CPULimit  `json:"cpu_limit,omitempty"`
 	// IdlePauseSec is what holds, NeverPause for never; nil when nobody set
 	// anything.
 	IdlePauseSec *int `json:"idle_pause_sec,omitempty"`

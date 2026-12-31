@@ -100,6 +100,9 @@ func (n *Node) beginRun(e *entry) {
 	if was || e.guard.MaxRun != nil {
 		n.saveClock(e)
 	}
+	if e.guard.CPU != nil {
+		_ = n.limitVM(e, time.Now()) // a VM that booted has all of its vCPUs; watchCPUs tries again
+	}
 }
 
 func (n *Node) saveClock(e *entry) {

@@ -48,6 +48,7 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 	t.Run("SnapshotsOfOwner", func(t *testing.T) { testSnapshotsOfOwner(t, open(t)) })
 	t.Run("Requests", func(t *testing.T) { testRequests(t, open(t)) })
 	t.Run("GuardDue", func(t *testing.T) { testGuardDue(t, open(t)) })
+	t.Run("OwnerCPU", func(t *testing.T) { testOwnerCPU(t, open(t)) })
 	t.Run("Events", func(t *testing.T) { testEvents(t, open(t)) })
 	t.Run("NodeEvents", func(t *testing.T) { testNodeEvents(t, open(t)) })
 	t.Run("EventsPruned", func(t *testing.T) { testEventsPruned(t, open(t)) })

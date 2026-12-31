@@ -463,6 +463,33 @@ class SandboxRun:
 
 
 @dataclass(frozen=True)
+class CPULimit:
+    """Why a sandbox has fewer vCPUs than its size says, and how many."""
+
+    #: Can be a fraction, such as 1.5.
+    vcpus: float
+    #: ``busy_server`` (its node had no CPU to spare) or ``constant_use`` (a
+    #: sandbox of the owner used all it had for an hour).
+    reason: str
+    since: datetime
+    #: At the latest.
+    until: datetime
+
+    @classmethod
+    def from_json(cls, data: object) -> "Optional[CPULimit]":
+        if data is None:
+            return None
+        obj = _object(data, "cpu_limit")
+        vcpus = obj.get("vcpus")
+        return cls(
+            vcpus=float(vcpus) if isinstance(vcpus, (int, float)) else 0.0,
+            reason=_str(obj, "reason"),
+            since=_parse_datetime(obj.get("since"), "cpu_limit since"),
+            until=_parse_datetime(obj.get("until"), "cpu_limit until"),
+        )
+
+
+@dataclass(frozen=True)
 class SandboxQueue:
     """The place of a sandbox that waits to be started, see ``queue_sec`` of ``create``."""
 
@@ -538,6 +565,8 @@ class SandboxInfo:
     #: When it is paused unless it is called before that, for an owner with a
     #: longest run. None while it sleeps, and in the answers of ``list``.
     run_ends_at: Optional[datetime] = None
+    #: None while it has all of its vCPUs, and in the answers of ``list``.
+    cpu_limit: Optional[CPULimit] = None
 
     @classmethod
     def from_json(cls, data: object) -> "SandboxInfo":
@@ -573,6 +602,7 @@ class SandboxInfo:
             run=SandboxRun.from_json(obj.get("run")),
             queue=SandboxQueue.from_json(obj.get("queue")),
             run_ends_at=_parse_opt_datetime(obj.get("run_ends_at"), "sandbox run_ends_at"),
+            cpu_limit=CPULimit.from_json(obj.get("cpu_limit")),
         )
 
 

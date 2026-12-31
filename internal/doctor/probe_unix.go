@@ -160,6 +160,14 @@ func (unixProbe) User() UserState {
 	return u
 }
 
+func (unixProbe) CPUPressure() error {
+	b, err := os.ReadFile("/proc/pressure/cpu") // it can be there and fail, with psi=0
+	if err == nil && !strings.Contains(string(b), "avg60=") {
+		err = errors.New("/proc/pressure/cpu has no avg60")
+	}
+	return err
+}
+
 func (unixProbe) SelectRuntime(pref string) (string, error) { return selectRuntime(pref) }
 
 func nearestExisting(path string) string {

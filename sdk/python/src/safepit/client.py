@@ -60,6 +60,7 @@ from .errors import (
 )
 from .models import (
     AgentAccount,
+    CPULimit,
     CredentialInput,
     DesktopStatus,
     DesktopStream,
@@ -1926,6 +1927,10 @@ class Sandbox:
         return self._info.run_ends_at
 
     @property
+    def cpu_limit(self) -> Optional[CPULimit]:
+        return self._info.cpu_limit
+
+    @property
     def idle_pause_sec(self) -> int:
         return self._info.idle_pause_sec
 
@@ -2444,6 +2449,10 @@ class AsyncSandbox:
     @property
     def run_ends_at(self) -> Optional[datetime]:
         return self._info.run_ends_at
+
+    @property
+    def cpu_limit(self) -> Optional[CPULimit]:
+        return self._info.cpu_limit
 
     @property
     def idle_pause_sec(self) -> int:

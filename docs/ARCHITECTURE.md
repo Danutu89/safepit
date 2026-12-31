@@ -419,7 +419,12 @@ Any call to a sandbox that the reaper paused, hibernated since or not, resumes o
 
 **The end of a run** (`internal/node/max_run.go`). For an owner with [`max_run`](ADMIN-API.md#the-end-of-a-run), the node keeps since when a sandbox runs and when it was last called from outside, which is another clock than that of being idle: background processes, leases and output don't move it. It counts what a client sends through a terminal or a tunnel by the frames, so the gateway's own answers to the guest's pings aren't calls. The reaper of the node ends the run: it stops the command of a sandbox made for one, cuts the open streams, terminals and tunnels, and pauses. Before a pause the node takes the agent sessions out of the memory; a guest that doesn't give them can't hold its sandbox awake: after a minute it is paused anyway, stays in the memory of its node and is not hibernated, so that they don't reach a snapshot.
 
-What holds for a sandbox because of its owner is a file of its own on the node (`guards/<id>.json`, with the clock), not part of its record, so a node of an older version still reads the records.
+**Shared CPUs** (`internal/node/shared_cpu.go`). For an owner with [`cpu: "shared"`](ADMIN-API.md#shared-cpus), the node reads `cpu.stat` of the sandbox's cgroup every 5 seconds and keeps two windows of its use, in 15 parts each and only of time that it ran. A limit is `cpu.max` of that cgroup, so the guest goes on seeing its vCPUs. A new cgroup has all of them: the node writes the limit again when it wakes a sandbox, and compares it at each look.
+
+- *A busy node* decides alone. It takes itself for busy by the pressure of `/proc/pressure/cpu`, which is that of the whole machine, but only if `/proc/stat` shows hardly any idle time as well: the kernel counts a sandbox that reached its `cpu.max` as waiting, so limited sandboxes alone would keep the pressure up. vCPUs go back one sandbox at a time, when the idle time has room for them, or half of the machine is idle.
+- *Constant use* is the owner's. The node that sees it limits its own sandbox at once and tells the gateway with the event `sandbox.cpu_limited`, which waits on its disk until it is taken. The gateway takes it only for a sandbox that is on that node, keeps the end in `owners.cpu`, and tells the nodes of all of the owner's sandboxes, as with every limit. `DELETE …/cpu-limit` leaves the time of it there: what a node says of before then doesn't count.
+
+What holds for a sandbox because of its owner is a file of its own on the node (`guards/<id>.json`, with the clock and what it used), not part of its record, so a node of an older version still reads the records.
 
 ### Exec history
 

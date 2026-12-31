@@ -85,6 +85,21 @@ func ownerTimeFlags(fs *flag.FlagSet, changes *[]func(*store.OwnerLimits)) {
 	})
 }
 
+// ownerCPUFlag adds --cpu of sp owner set, as ownerTimeFlags does.
+func ownerCPUFlag(fs *flag.FlagSet, changes *[]func(*store.OwnerLimits)) {
+	fs.Func("cpu", "shared = a sandbox that uses too much gets fewer vCPUs for a while; unset = each keeps its own, also one that has fewer now", func(s string) error {
+		switch s {
+		case "unset":
+			s = ""
+		case proto.CPUShared:
+		default:
+			return errors.New("want shared or unset")
+		}
+		*changes = append(*changes, func(l *store.OwnerLimits) { l.CPU = s })
+		return nil
+	})
+}
+
 func ownerTimes(l store.OwnerLimits) (out []string) {
 	span := func(sec int) string {
 		s := (time.Duration(sec) * time.Second).String()
@@ -105,6 +120,9 @@ func ownerTimes(l store.OwnerLimits) (out []string) {
 	}
 	if m := l.MaxRun; m != nil {
 		out = append(out, fmt.Sprintf("max-run=%s..%s", span(m.StartSec), span(m.MostSec)))
+	}
+	if l.CPU != "" {
+		out = append(out, "cpu="+l.CPU)
 	}
 	return out
 }

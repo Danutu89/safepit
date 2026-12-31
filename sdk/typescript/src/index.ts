@@ -79,6 +79,7 @@ export type {
   OwnerLimits,
   Point,
   ProcessInfo,
+  CPULimit,
   RebuildInfo,
   RequestOptions,
   ResizeOptions,

@@ -816,6 +816,7 @@ func migrationsFor(pg bool) []migration {
 			{version: 32, sql: queueSchema(pg)},
 			{version: 33, sql: ownerUseIndex},
 			{version: 34, sql: guardsSchema(pg)},
+			{version: 35, sql: ownerCPUSchema(pg)},
 		}
 	}
 	return []migration{
@@ -853,6 +854,7 @@ func migrationsFor(pg bool) []migration {
 		{version: 32, sql: queueSchema(pg)},
 		{version: 33, sql: ownerUseIndex},
 		{version: 34, sql: guardsSchema(pg)},
+		{version: 35, sql: ownerCPUSchema(pg)},
 	}
 }
 

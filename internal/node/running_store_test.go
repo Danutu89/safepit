@@ -211,6 +211,7 @@ func (r *keptRuntime) Destroy(ctx context.Context, id string) error {
 		return nil // a killed process does nothing more
 	}
 	r.set(id, false)
+	r.cpus.ended(id)
 	if err := r.bindRuntime.Destroy(ctx, id); err != nil {
 		return err
 	}

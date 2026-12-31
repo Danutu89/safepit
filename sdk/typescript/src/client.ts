@@ -51,6 +51,7 @@ import type {
   RequestOptions,
   RunCommand,
   SandboxQueue,
+  CPULimit,
   SandboxRun,
   ResizeOptions,
   UpdateSandboxOptions,
@@ -189,6 +190,7 @@ function parseSandboxData(value: unknown): SandboxData {
     idlePauseSec: num(obj, "idle_pause_sec"),
     idleDeleteSec: num(obj, "idle_delete_sec"),
     runEndsAt: parseOptDate(obj["run_ends_at"], "sandbox run_ends_at"),
+    cpuLimit: parseCPULimit(obj["cpu_limit"]),
     size: parseSize(obj["size"]),
     nextSize: parseSize(obj["next_size"]),
     rebuild: parseRebuild(obj["rebuild"]),
@@ -206,6 +208,19 @@ function parseQueue(value: unknown): SandboxQueue | null {
   }
   const obj = asRecord(value, "queue");
   return { position: num(obj, "position"), expiresAt: parseDate(obj["expires_at"], "queue expires_at") };
+}
+
+export function parseCPULimit(value: unknown): CPULimit | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  const obj = asRecord(value, "cpu_limit");
+  return {
+    vcpus: num(obj, "vcpus"),
+    reason: str(obj, "reason"),
+    since: parseDate(obj["since"], "cpu_limit since"),
+    until: parseDate(obj["until"], "cpu_limit until"),
+  };
 }
 
 export function parseRun(value: unknown): SandboxRun | null {
@@ -1703,6 +1718,10 @@ export class Sandbox {
 
   get runEndsAt(): Date | null {
     return this.data.runEndsAt;
+  }
+
+  get cpuLimit(): CPULimit | null {
+    return this.data.cpuLimit;
   }
 
   get idlePauseSec(): number {

@@ -78,6 +78,9 @@ func guardNeeds(g proto.NodeGuard) []string {
 	if g.IdlePause != nil || g.MaxRun != nil || g.IdlePauseSec != nil && *g.IdlePauseSec < 0 {
 		out = append(out, proto.NodeFeatureGuardTimes)
 	}
+	if g.CPU != nil {
+		out = append(out, proto.NodeFeatureGuardCPU)
+	}
 	return out
 }
 

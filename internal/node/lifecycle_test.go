@@ -31,6 +31,8 @@ type hookRuntime struct {
 	liveMu sync.Mutex
 	live   map[string]bool // what the runtime really has running
 	ended  map[string]string
+
+	cpus *cpuMachine // nil: it can't limit CPUs
 }
 
 func (r *hookRuntime) set(id string, on bool) {
@@ -113,6 +115,7 @@ func (r *hookRuntime) Destroy(ctx context.Context, id string) error {
 		}
 	}
 	r.set(id, false)
+	r.cpus.ended(id)
 	return r.bindRuntime.Destroy(ctx, id)
 }
 

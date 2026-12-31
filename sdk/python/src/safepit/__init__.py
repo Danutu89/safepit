@@ -39,6 +39,7 @@ from .errors import (
 from .models import (
     AgentAccount,
     ClientInfo,
+    CPULimit,
     Credential,
     CredentialInfo,
     CredentialInput,
@@ -133,6 +134,7 @@ __all__ = [
     "Sandbox",
     "SandboxInfo",
     "SandboxQueue",
+    "CPULimit",
     "SandboxRun",
     "SandboxSize",
     "SandboxAccount",
