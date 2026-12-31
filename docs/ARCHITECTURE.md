@@ -100,6 +100,8 @@ All traffic between host and sandbox crosses `virtio-vsock` on three fixed ports
 | `10001` | guest → host | Outbound traffic to the host egress proxy |
 | `10002` | host → guest | Preview HTTP and WebSockets forwarded to `127.0.0.1:<X-Safepit-Port>` |
 
+The node takes every `X-Safepit-*` header out of what it forwards to ports 10000 and 10002, except those that the guest-agent reads. So a header that only a newer gateway knows doesn't reach a program in the sandbox either.
+
 Inside a VM, the guest-agent listens on `127.0.0.1:3128` and sets `HTTP_PROXY` and `HTTPS_PROXY` to that address. It relays every outbound connection to host CID 2 on vsock port `10001`. On the `local` runtime, `HTTP_PROXY` points straight to the host proxy instead.
 
 On Firecracker, programs that ignore those variables, or lost them (`sudo`, `su -`, Node's `fetch`, `git` over SSH), take the same way out (`internal/guest/transparent.go`):

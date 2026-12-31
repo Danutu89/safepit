@@ -722,7 +722,7 @@ Access control:
 - With `preview_auth: "public"` (the default), anyone with the unguessable URL can open it.
 - With `preview_auth: "token"`, `GET /v1/sandboxes/{id}/preview/{port}` and the MCP `get_preview_url` tool return `{"url": "https://…/?safepit_token=…"}`. The token is `<key id>.<signature>`, where `<signature>` is base64url `HMAC-SHA256(gateway secret, id + ":" + port + ":" + key id)`.
 - Visiting the URL sets an `HttpOnly`, `SameSite=Lax` cookie scoped to that preview host (`Secure` on HTTPS) and redirects to strip the query parameter. Later requests and WebSockets require that cookie (`401` if missing, invalid, or minted by a revoked key or expired single-sandbox token).
-- With the cookie, requests carrying an `Origin` from another sandbox or site return `403` (browsers treat all previews as one site, and WebSockets have no CORS). The sandbox app never sees the cookie or `safepit_token`.
+- With the cookie, requests carrying an `Origin` from another sandbox or site return `403` (browsers treat all previews as one site, and WebSockets have no CORS). The sandbox app never sees the cookie or `safepit_token`, nor any header of a request whose name begins with `X-Safepit-`.
 - The gateway signing secret comes from `--preview-secret` / `SAFEPIT_PREVIEW_SECRET`, or is generated once in `<data-dir>/preview-secret` (`0600`) and never logged.
 
 Port 22 has no preview (`400` on the preview host, on `GET /v1/sandboxes/{id}/preview/22`, and on `get_preview_url`, regardless of whether the sandbox exists). Use the [TCP tunnel](#tcp-tunnel) for SSH instead.
@@ -956,6 +956,8 @@ Registration and heartbeat rules:
 | `GET` · `DELETE` | `/internal/v1/sandboxes/{id}/auth/{agent}` | Read current agent session (`proto.AuthBundle`, does not wake or count as activity) or wipe it (`204`) |
 | any | `/internal/v1/sandboxes/{id}/guest/{path…}` | Passthrough to guest-agent control API (`/v1/exec`, `/v1/files`, …); auto-resumes |
 | any | `/internal/v1/sandboxes/{id}/preview/{port}/{path…}` | Passthrough to guest preview with `X-Safepit-Port: port` and `X-Safepit-Preview-Path` (raw escaped path); auto-resumes |
+
+Of the `X-Safepit-*` headers in a request, the node passes on only those that the guest agent reads (`guestHeaders` in `internal/node/node.go`), and to a preview none but `X-Safepit-Port`.
 
 The gateway generates sandbox IDs and passes them to nodes, so retries after a timeout are detected (`sandbox already exists`).
 

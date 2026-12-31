@@ -21,6 +21,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -2014,6 +2015,23 @@ func (n *Node) acquireFor(r *http.Request) (e *entry, req *http.Request, done fu
 	}, nil
 }
 
+// guestHeaders are the headers of Safepit in a request that the guest's agent
+// reads, beside HeaderPreviewPort, which only the node sets.
+var guestHeaders = []string{proto.HeaderStopAfter, proto.HeaderWindow, proto.HeaderLogLimit, proto.HeaderKeepOutput}
+
+// stripOwnHeaders takes every header of Safepit but those in keep out of a
+// request for a sandbox, also those of a gateway that is newer than this node:
+// they are not for the programs there.
+func stripOwnHeaders(h http.Header, keep ...string) {
+	for name := range h {
+		if len(name) >= len(ownHeaders) && strings.EqualFold(name[:len(ownHeaders)], ownHeaders) && !slices.Contains(keep, http.CanonicalHeaderKey(name)) {
+			delete(h, name)
+		}
+	}
+}
+
+const ownHeaders = "X-Safepit-"
+
 func (n *Node) serveGuest(w http.ResponseWriter, r *http.Request) {
 	body := execBody(r)
 	e, req, done, err := n.acquireFor(r)
@@ -2032,7 +2050,7 @@ func (n *Node) serveGuest(w http.ResponseWriter, r *http.Request) {
 			pr.Out.URL.Path = path
 			pr.Out.URL.RawPath = ""
 			pr.Out.Host = "guest"
-			pr.Out.Header.Del(proto.HeaderNodeToken)
+			stripOwnHeaders(pr.Out.Header, guestHeaders...)
 		},
 		Transport:     e.guestRT,
 		FlushInterval: -1,
@@ -2091,9 +2109,7 @@ func (n *Node) servePreview(w http.ResponseWriter, r *http.Request) {
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL = &url.URL{Scheme: "http", Host: "preview", Path: path, RawPath: rawPath, RawQuery: pr.In.URL.RawQuery}
 			pr.Out.Host = pr.In.Host
-			pr.Out.Header.Del(proto.HeaderPreviewPath)
-			pr.Out.Header.Del(proto.HeaderPreviewBrowser)
-			pr.Out.Header.Del(proto.HeaderNodeToken)
+			stripOwnHeaders(pr.Out.Header)
 			pr.Out.Header.Set(proto.HeaderPreviewPort, strconv.Itoa(port))
 		},
 		Transport:     rt,
