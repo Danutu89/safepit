@@ -159,17 +159,18 @@ type entry struct {
 	busyAt        atomic.Int64 // when the reaper last saw it work without a call
 	open          atomic.Int64 // proxied requests not over yet; raised with op held
 	pausedAt      time.Time
-	pausedBy      string       // proto.PausedBy*, "" while it runs or when nobody knows; under op
-	shownPausedBy atomic.Value // string; pausedBy for readers without op
-	suspendedAt   time.Time    // zero unless its owner is suspended, see Suspend; under op
-	stored        atomic.Int64 // bytes in the store while it hibernates, 0 when not known yet
-	aheadAt       int64        // when WakeAhead woke it, 0 once it was called; under op
-	leases        leases       // see leases.go
-	history       execHistory  // see exec_history.go
-	run           sandboxRun   // see run.go
-	meter         *meter       // see usage.go; nil for the stand-in of a rebuild
-	metered       metered      // under meter.mu
-	copying       bool         // SnapshotForFork has it run for a moment; under op
+	pausedBy      string          // proto.PausedBy*, "" while it runs or when nobody knows; under op
+	shownPausedBy atomic.Value    // string; pausedBy for readers without op
+	suspendedAt   time.Time       // zero unless its owner is suspended, see Suspend; under op
+	stored        atomic.Int64    // bytes in the store while it hibernates, 0 when not known yet
+	aheadAt       int64           // when WakeAhead woke it, 0 once it was called; under op
+	leases        leases          // see leases.go
+	history       execHistory     // see exec_history.go
+	run           sandboxRun      // see run.go
+	guard         proto.NodeGuard // see guard.go; under op
+	meter         *meter          // see usage.go; nil for the stand-in of a rebuild
+	metered       metered         // under meter.mu
+	copying       bool            // SnapshotForFork has it run for a moment; under op
 	silence       silence
 
 	// manifest is the snapshot of a hibernated sandbox, or of a paused one
@@ -267,6 +268,7 @@ func New(cfg Config) *Node {
 	n.loadRunning()
 	n.findHistories()
 	n.findRuns()
+	n.findGuards()
 	n.prepareWork()
 	return n
 }
@@ -853,6 +855,9 @@ func (n *Node) List() []proto.NodeSandbox {
 func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 	if !e.suspendedAt.IsZero() {
 		return errSuspended
+	}
+	if err := e.mayStart(); err != nil {
+		return err
 	}
 	switch e.state.get() {
 	case proto.StateRunning:
@@ -1452,6 +1457,7 @@ func (n *Node) destroyLocked(ctx context.Context, e *entry) error {
 	defer n.free(e)
 	n.dropHistory(e)
 	n.dropRun(e)
+	n.dropGuard(e)
 	if n.cfg.Snapshots != nil {
 		if err := n.DeleteSnapshotPrefix(ctx, "sandboxes/"+e.id+"/"); err != nil {
 			n.log.Error("snapshots of a destroyed sandbox are still in the store", "sandbox", e.id, "err", err)
@@ -1861,6 +1867,7 @@ func (n *Node) Handler() http.Handler {
 		s, err := n.Unsuspend(r.Context(), r.PathValue("id"))
 		n.reply(w, r, s, err)
 	})
+	mux.HandleFunc("PUT /internal/v1/sandboxes/{id}/guard", n.handleGuard)
 	mux.HandleFunc("POST /internal/v1/sandboxes/{id}/wake-ahead", func(w http.ResponseWriter, r *http.Request) {
 		s, err := n.WakeAhead(r.Context(), r.PathValue("id"), r.URL.Query().Get("asked") == "1")
 		n.reply(w, r, s, err)
@@ -1971,7 +1978,7 @@ func (n *Node) acquireLocked(ctx context.Context, id string) (*entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	if e.pausedBy == proto.PausedByUser && e.suspendedAt.IsZero() {
+	if e.pausedBy == proto.PausedByUser && e.suspendedAt.IsZero() && e.mayStart() == nil {
 		e.op.Unlock()
 		return nil, errPausedByUser
 	}
@@ -2071,6 +2078,11 @@ func (n *Node) servePreview(w http.ResponseWriter, r *http.Request) {
 		defer began()
 	}
 	e, req, done, err := n.acquireFor(r)
+	if errors.As(err, new(*noStartError)) {
+		// Why is for the owner, and this may be anybody.
+		writeErr(w, http.StatusForbidden, errors.New("this sandbox sleeps and can't be started now"))
+		return
+	}
 	if err != nil {
 		n.reply(w, r, nil, err)
 		return
@@ -2132,6 +2144,7 @@ func (n *Node) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
 	var badSize *sizeError
 	var conflict conflictError
 	var noRun runError
+	var noStart *noStartError
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, v)
@@ -2141,6 +2154,8 @@ func (n *Node) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
 		writeErr(w, http.StatusNotFound, err)
 	case errors.Is(err, errSuspended):
 		writeJSON(w, http.StatusForbidden, proto.Error{Error: err.Error(), Code: proto.CodeOwnerSuspended})
+	case errors.As(err, &noStart):
+		writeJSON(w, http.StatusForbidden, proto.Error{Error: noStart.why.Message, Code: noStart.why.Code, URL: noStart.why.URL, Blocked: true})
 	case errors.Is(err, errPausedByUser):
 		writeJSON(w, http.StatusConflict, proto.Error{Error: err.Error(), Code: proto.CodeSandboxPaused})
 	case errors.Is(err, errRebuilding), errors.Is(err, errNoRebuild), errors.Is(err, errNoResize):

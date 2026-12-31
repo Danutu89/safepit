@@ -75,7 +75,7 @@ func cmdOwnerList(args []string) error {
 				suspended = sus.Since.UTC().Format(time.RFC3339) + ": " + sus.Reason
 			}
 			fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\t%s\n", sanitizeCell(o.ID), u.Sandboxes, mebibytes(u.SnapshotBytes+u.AsleepBytes),
-				ownerLimits(o.Limits), sanitizeCell(ownerDefaultText(o)), sanitizeCell(suspended))
+				ownerLimits(o.Limits)+startsBlockedText(o), sanitizeCell(ownerDefaultText(o)), sanitizeCell(suspended))
 		}
 		if len(list) < p.Limit {
 			return tw.Flush()
@@ -112,6 +112,24 @@ var ownerLimitFlags = []ownerLimit{
 	{"max-memory", "memory of one sandbox, in MiB or like 8G", func(l *store.OwnerLimits) **int { return &l.MaxMemoryMiBPerSandbox }, parseMiB},
 	{"max-disk", "disk of one sandbox, in MiB or like 40G", func(l *store.OwnerLimits) **int { return &l.MaxDiskMiBPerSandbox }, parseMiB},
 	{"max-storage", "snapshots and hibernated sandboxes together, in MiB or like 100G", func(l *store.OwnerLimits) **int { return &l.MaxStorageMiB }, storageLimit},
+	{"max-snapshots", "snapshots", func(l *store.OwnerLimits) **int { return &l.MaxSnapshots }, countLimit},
+	{"max-requests", "requests to the sandboxes at the same moment", func(l *store.OwnerLimits) **int { return &l.MaxRequests }, countLimit},
+	{"max-starts-minute", "creates and forks in a minute", startLimit(func(l *proto.StartLimits) **int { return &l.Minute }), countLimit},
+	{"max-starts-hour", "creates and forks in an hour", startLimit(func(l *proto.StartLimits) **int { return &l.Hour }), countLimit},
+	{"max-starts-day", "creates and forks in a day (UTC)", startLimit(func(l *proto.StartLimits) **int { return &l.Day }), countLimit},
+}
+
+// startLimit is a field of MaxStarts, which it gives limits that have none. It
+// changes no copy of them.
+func startLimit(field func(*proto.StartLimits) **int) func(*store.OwnerLimits) **int {
+	return func(l *store.OwnerLimits) **int {
+		var starts proto.StartLimits
+		if l.MaxStarts != nil {
+			starts = *l.MaxStarts
+		}
+		l.MaxStarts = &starts
+		return field(&starts)
+	}
 }
 
 func ownerLimits(l store.OwnerLimits) string {
@@ -126,6 +144,15 @@ func ownerLimits(l store.OwnerLimits) string {
 		}
 	}
 	return cmp.Or(strings.Join(out, " "), "-")
+}
+
+// startsBlockedText is for the owners that may start nothing, which only the
+// admin API decides.
+func startsBlockedText(o store.Owner) string {
+	if o.StartsBlocked == nil {
+		return ""
+	}
+	return " starts-blocked=" + o.StartsBlocked.Code
 }
 
 // defaultSizeFlags adds the size of the default to fs.
@@ -199,7 +226,7 @@ func cmdOwnerSet(args []string) error {
 		req.Default = &size
 	}
 	if id == "" || len(changes) == 0 && req.Default == nil {
-		return errors.New("usage: sp owner set <owner> [--max-sandboxes N] [--max-vcpus N] [--max-memory SIZE] [--max-disk SIZE] [--max-storage SIZE] [--default T | --default-snapshot S] [--default-vcpus N] [--default-memory SIZE] [--default-disk SIZE] [--data-dir …] [--store …]")
+		return errors.New("usage: sp owner set <owner> [--max-sandboxes N] [--max-vcpus N] [--max-memory SIZE] [--max-disk SIZE] [--max-storage SIZE] [--max-snapshots N] [--max-requests N] [--max-starts-minute N] [--max-starts-hour N] [--max-starts-day N] [--default T | --default-snapshot S] [--default-vcpus N] [--default-memory SIZE] [--default-disk SIZE] [--data-dir …] [--store …]")
 	}
 	st, err := open()
 	if err != nil {
@@ -217,6 +244,9 @@ func cmdOwnerSet(args []string) error {
 			if v, ok := changes[f.flag]; ok {
 				*f.field(&o.Limits) = v
 			}
+		}
+		if s := o.Limits.MaxStarts; s != nil && *s == (proto.StartLimits{}) {
+			o.Limits.MaxStarts = nil
 		}
 		l := proto.OwnerLimits(o.Limits)
 		req.Limits = &l

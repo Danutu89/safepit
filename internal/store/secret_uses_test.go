@@ -43,6 +43,8 @@ func TestUpgradeFindsWhoMayUseSecrets(t *testing.T) {
 			"ALTER TABLE sandboxes DROP COLUMN secret_state",
 			"ALTER TABLE sandboxes DROP COLUMN run",
 			"ALTER TABLE sandboxes DROP COLUMN end_reason",
+			"DROP INDEX sandboxes_guard_due", "ALTER TABLE sandboxes DROP COLUMN guard_due",
+			"ALTER TABLE owners DROP COLUMN starts_blocked",
 			"ALTER TABLE owners DROP COLUMN default_vcpus",
 			"ALTER TABLE owners DROP COLUMN default_memory_mib",
 			"ALTER TABLE owners DROP COLUMN default_disk_mib",

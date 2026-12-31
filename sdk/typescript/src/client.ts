@@ -686,6 +686,7 @@ function errorFromText(text: string, status: number): { message: string; details
             retryable: bool(fields, "retryable"),
             retryAfter: after !== null && after >= 0 ? after : undefined,
             limit: errorLimit(fields["limit"]),
+            url: str(fields, "url"),
           },
         };
       }
@@ -833,6 +834,7 @@ export class Transport {
       retryable: details.retryable,
       retryAfter: parseRetryAfter(response.headers.get("retry-after")) ?? details.retryAfter,
       limit: details.limit && { ...details.limit, name: this.hideKey(details.limit.name) },
+      url: this.hideKey(details.url ?? ""),
     });
   }
 

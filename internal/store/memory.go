@@ -30,6 +30,7 @@ type Memory struct {
 	rateWindows map[string]map[int64]int
 	nodeRoutes  map[string]map[string]memRoute // node id -> replica id -> route
 	settings    map[string]string
+	requests    map[string]map[string]int // open requests: owner id -> replica id -> how many
 }
 
 type memRoute struct {
@@ -74,6 +75,8 @@ type memData struct {
 	AgentDefaults map[string]string `json:"agent_defaults,omitempty"`
 	// AccessRequests: access_requests.go.
 	AccessRequests []AccessRequest `json:"access_requests,omitempty"`
+	// Starts: guards.go.
+	Starts []Start `json:"starts,omitempty"`
 }
 
 // memVersion is the version of the state files written now. Files from before
@@ -377,8 +380,8 @@ func (m *Memory) updateSandbox(s Sandbox, evs ...Event) error {
 	s.Suspended, s.ToldState, s.ToldAt, s.Name = old.Suspended, old.ToldState, old.ToldAt, old.Name
 	s.Uses, s.SecretState = nil, old.SecretState
 	s.Run, s.EndReason = old.Run, old.EndReason
-	if s.NodeID != old.NodeID {
-		s.Suspended = ""
+	if s.GuardDue = old.GuardDue; s.NodeID != old.NodeID {
+		s.Suspended, s.GuardDue = "", true
 	}
 	s.UpdatedAt = time.Now().UTC()
 	s.Metadata = maps.Clone(s.Metadata)

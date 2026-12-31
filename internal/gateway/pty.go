@@ -53,6 +53,12 @@ func (s *Server) handlePTY(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, &apiError{code: http.StatusUpgradeRequired, msg: "this endpoint is a WebSocket"})
 		return
 	}
+	done, err := s.use(r.Context(), callerOf(r).own, nc, sb)
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	defer done()
 	s.usage(r.Context(), sb, "exec")
 	guest, err := ptywire.Dial(r.Context(), nc.upgradeTransport(), nc.base+"/internal/v1/sandboxes/"+sb.ID+"/guest/v1/pty",
 		nc.headers(r.Context()), ptywire.Protocol)
@@ -149,9 +155,7 @@ func guestDialErr(nc *nodeConn, err error, old string) error {
 	if code == http.StatusUnauthorized {
 		return nc.unreachable(errNodeRefused)
 	}
-	var e struct {
-		Error string `json:"error"`
-	}
+	var e proto.Error
 	b, _ := io.ReadAll(io.LimitReader(se.Response.Body, 64<<10))
 	if json.Unmarshal(b, &e) != nil || e.Error == "" {
 		if code == http.StatusNotFound || code == http.StatusMethodNotAllowed {
@@ -159,6 +163,9 @@ func guestDialErr(nc *nodeConn, err error, old string) error {
 			return &apiError{code: http.StatusNotImplemented, msg: old}
 		}
 		return nc.unreachable(err)
+	}
+	if e.Blocked {
+		return blockedErr(proto.StartsBlocked{Code: e.Code, Message: e.Error, URL: e.URL})
 	}
 	return &apiError{code: code, msg: e.Error}
 }

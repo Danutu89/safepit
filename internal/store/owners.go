@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/Danutu89/safepit/internal/proto"
 )
 
 // Owner is what whoever runs the server decided about one owner. An owner with
@@ -20,12 +22,14 @@ type Owner struct {
 	Limits OwnerLimits `json:"limits"`
 	// DefaultTemplate or DefaultSnapshot, an id, is what a sandbox starts from
 	// when its request doesn't say.
-	DefaultTemplate string      `json:"default_template,omitempty"`
-	DefaultSnapshot string      `json:"default_snapshot,omitempty"`
-	DefaultSize     Size        `json:"default_size,omitzero"`
-	Suspension      *Suspension `json:"suspension,omitempty"`
-	CreatedAt       time.Time   `json:"created_at"`
-	UpdatedAt       time.Time   `json:"updated_at"`
+	DefaultTemplate string `json:"default_template,omitempty"`
+	DefaultSnapshot string `json:"default_snapshot,omitempty"`
+	DefaultSize     Size   `json:"default_size,omitzero"`
+	// StartsBlocked is why the owner may start no sandbox.
+	StartsBlocked *proto.StartsBlocked `json:"starts_blocked,omitempty"`
+	Suspension    *Suspension          `json:"suspension,omitempty"`
+	CreatedAt     time.Time            `json:"created_at"`
+	UpdatedAt     time.Time            `json:"updated_at"`
 }
 
 // Suspension is why and since when an owner is suspended.
@@ -39,11 +43,14 @@ const NoLimit = -1
 
 // OwnerLimits are the limits of one owner; nil is one that was not set.
 type OwnerLimits struct {
-	MaxSandboxes           *int `json:"max_sandboxes,omitempty"`
-	MaxVCPUsPerSandbox     *int `json:"max_vcpus_per_sandbox,omitempty"`
-	MaxMemoryMiBPerSandbox *int `json:"max_memory_mib_per_sandbox,omitempty"`
-	MaxDiskMiBPerSandbox   *int `json:"max_disk_mib_per_sandbox,omitempty"`
-	MaxStorageMiB          *int `json:"max_storage_mib,omitempty"`
+	MaxSandboxes           *int               `json:"max_sandboxes,omitempty"`
+	MaxVCPUsPerSandbox     *int               `json:"max_vcpus_per_sandbox,omitempty"`
+	MaxMemoryMiBPerSandbox *int               `json:"max_memory_mib_per_sandbox,omitempty"`
+	MaxDiskMiBPerSandbox   *int               `json:"max_disk_mib_per_sandbox,omitempty"`
+	MaxStorageMiB          *int               `json:"max_storage_mib,omitempty"`
+	MaxSnapshots           *int               `json:"max_snapshots,omitempty"`
+	MaxRequests            *int               `json:"max_requests,omitempty"`
+	MaxStarts              *proto.StartLimits `json:"max_starts,omitempty"`
 }
 
 // The names of the limits, as in the JSON of OwnerLimits.
@@ -132,10 +139,12 @@ func (sn Snapshot) failed(over error) Snapshot {
 func mib(n int64) int64 { return (n + 1<<20 - 1) >> 20 }
 
 // LimitError says which limit of the owner is reached. Those of one sandbox have
-// Asked. The storage has Used, and Asked for a snapshot that doesn't fit.
+// Asked. The storage has Used, and Asked for a snapshot that doesn't fit. Those
+// of starts have both, and RetryAfter, which is 0 when waiting doesn't help.
 type LimitError struct {
 	Name             string
 	Max, Asked, Used int64
+	RetryAfter       time.Duration
 }
 
 func (e *LimitError) Error() string {
@@ -146,6 +155,14 @@ func (e *LimitError) Error() string {
 		return fmt.Sprintf("%d MiB of memory is more than the %d that a sandbox of this owner may have", e.Asked, e.Max)
 	case LimitDisk:
 		return fmt.Sprintf("a disk of %d MiB is more than the %d that a sandbox of this owner may have", e.Asked, e.Max)
+	}
+	switch e.Name {
+	case LimitSnapshots:
+		return fmt.Sprintf("there are %d snapshots, and this owner may have %d: delete some", e.Used, e.Max)
+	case LimitStartsMinute, LimitStartsHour, LimitStartsDay:
+		return startsText(e)
+	case LimitRequests:
+		return fmt.Sprintf("%d requests of this owner are open at this moment, which is the most there can be: try again when one has ended", e.Max)
 	}
 	if e.Name == LimitQueued {
 		return fmt.Sprintf("%d sandboxes of this owner wait for a free place already, which is the most there can be", e.Used)
@@ -168,11 +185,18 @@ func (o *Owner) checkSuspended() error {
 	return nil
 }
 
+// Is has errors.Is find ErrTooManySnapshots.
+func (e *LimitError) Is(target error) bool {
+	return target == ErrTooManySnapshots && e.Name == LimitSnapshots
+}
+
 // OwnerChange is what SetOwner changes; nil leaves it.
 type OwnerChange struct {
 	Limits *OwnerLimits
 	// Default replaces both. Its snapshot must be a ready one of the owner.
 	Default *OwnerDefault
+	// StartsBlocked with nothing in it ends that.
+	StartsBlocked *proto.StartsBlocked
 }
 
 // OwnerDefault is Owner.DefaultTemplate or Owner.DefaultSnapshot, with
@@ -193,6 +217,7 @@ type Size struct {
 type OwnerUse struct {
 	Sandboxes     int // without lost ones
 	Queued        int // waiting for a place
+	Snapshots     int
 	SnapshotBytes int64
 	AsleepBytes   int64 // hibernated sandboxes, as their nodes last said
 }
@@ -350,6 +375,14 @@ func (m *Memory) changeOwner(id string, at time.Time, change func(*Owner) error)
 	if err := change(o); err != nil {
 		return Owner{}, err
 	}
+	if before := m.owner(id); guardText(before.Guard()) != guardText(o.Guard()) {
+		for sid, s := range m.data.Sandboxes {
+			if s.OwnerID == id && s.DeletedAt == nil {
+				s.GuardDue = true
+				m.data.Sandboxes[sid] = s
+			}
+		}
+	}
 	o.UpdatedAt = at
 	if m.data.Owners == nil {
 		m.data.Owners = map[string]Owner{}
@@ -364,6 +397,9 @@ func (o *Owner) apply(ch OwnerChange) {
 	}
 	if ch.Default != nil {
 		o.DefaultTemplate, o.DefaultSnapshot, o.DefaultSize = ch.Default.Template, ch.Default.Snapshot, ch.Default.Size
+	}
+	if ch.StartsBlocked != nil {
+		o.StartsBlocked = blockedOr(*ch.StartsBlocked)
 	}
 }
 
@@ -449,6 +485,7 @@ func (m *Memory) useOfOwner(id string) (u OwnerUse) {
 	}
 	for _, sn := range m.data.Snapshots {
 		if sn.OwnerID == id {
+			u.Snapshots++
 			u.SnapshotBytes += sn.SizeBytes
 		}
 	}
@@ -573,17 +610,17 @@ ALTER TABLE nodes ` + add + ` features TEXT NOT NULL DEFAULT ''
 
 // ownerDecided are the columns of owners about which GetOwner's caller may have
 // no row: all of them can be NULL.
-const ownerDecided = "o.limits, o.default_template, o.default_snapshot, o.default_vcpus, o.default_memory_mib, o.default_disk_mib, o.suspended_reason, o.suspended_at, o.created_at, o.updated_at"
+const ownerDecided = "o.limits, o.default_template, o.default_snapshot, o.default_vcpus, o.default_memory_mib, o.default_disk_mib, o.starts_blocked, o.suspended_reason, o.suspended_at, o.created_at, o.updated_at"
 
 // ownerRow scans ownerDecided.
 type ownerRow struct {
-	limits, template, snapshot, reason sql.NullString
-	vcpus, memory, disk                sql.NullInt64
-	since, created, updated            any
+	limits, template, snapshot, blocked, reason sql.NullString
+	vcpus, memory, disk                         sql.NullInt64
+	since, created, updated                     any
 }
 
 func (r *ownerRow) dest() []any {
-	return []any{&r.limits, &r.template, &r.snapshot, &r.vcpus, &r.memory, &r.disk, &r.reason, &r.since, &r.created, &r.updated}
+	return []any{&r.limits, &r.template, &r.snapshot, &r.vcpus, &r.memory, &r.disk, &r.blocked, &r.reason, &r.since, &r.created, &r.updated}
 }
 
 // owner is nil without a row.
@@ -597,6 +634,10 @@ func (r *ownerRow) owner(id string) (*Owner, error) {
 	if err := json.Unmarshal([]byte(r.limits.String), &o.Limits); err != nil {
 		return nil, fmt.Errorf("store: the limits of the owner %s: %w", id, err)
 	}
+	var err error
+	if o.StartsBlocked, err = parseBlocked(r.blocked.String); err != nil {
+		return nil, fmt.Errorf("store: why the owner %s may start nothing: %w", id, err)
+	}
 	if at := scanTimePtr(r.since); at != nil {
 		o.Suspension = &Suspension{Reason: r.reason.String, Since: *at}
 	}
@@ -604,7 +645,7 @@ func (r *ownerRow) owner(id string) (*Owner, error) {
 }
 
 const (
-	insertOwner = "INSERT INTO owners (id, limits, default_template, default_snapshot, default_vcpus, default_memory_mib, default_disk_mib, suspended_reason, suspended_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+	insertOwner = "INSERT INTO owners (id, limits, default_template, default_snapshot, default_vcpus, default_memory_mib, default_disk_mib, starts_blocked, suspended_reason, suspended_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 	allOwners   = "SELECT id FROM owners UNION SELECT owner_id FROM api_keys UNION SELECT owner_id FROM sandboxes WHERE deleted_at IS NULL"
 	ownerQuery  = "SELECT ids.id, " + ownerDecided + `,
 		(SELECT MIN(created_at) FROM api_keys k WHERE k.owner_id = ids.id),
@@ -622,7 +663,11 @@ func (s *SQL) ownerArgs(o Owner) ([]any, error) {
 	if o.Suspension != nil {
 		reason, since = o.Suspension.Reason, &o.Suspension.Since
 	}
-	return []any{o.ID, string(limits), o.DefaultTemplate, o.DefaultSnapshot, o.DefaultSize.VCPUs, o.DefaultSize.MemoryMiB, o.DefaultSize.DiskMiB, reason, s.timePtr(since), s.timeArg(o.CreatedAt), s.timeArg(o.UpdatedAt)}, nil
+	blocked, err := blockedText(o.StartsBlocked)
+	if err != nil {
+		return nil, err
+	}
+	return []any{o.ID, string(limits), o.DefaultTemplate, o.DefaultSnapshot, o.DefaultSize.VCPUs, o.DefaultSize.MemoryMiB, o.DefaultSize.DiskMiB, blocked, reason, s.timePtr(since), s.timeArg(o.CreatedAt), s.timeArg(o.UpdatedAt)}, nil
 }
 
 func scanOwner(sc interface{ Scan(...any) error }) (Owner, error) {
@@ -744,8 +789,14 @@ func (s *SQL) changeOwner(ctx context.Context, id string, at time.Time, change f
 		if err != nil {
 			return err
 		}
+		before := o.Guard()
 		if err := change(tx, &o); err != nil {
 			return err
+		}
+		if guardText(before) != guardText(o.Guard()) {
+			if err := s.guardChanged(ctx, tx, id); err != nil {
+				return err
+			}
 		}
 		o.UpdatedAt = at
 		args, err := s.ownerArgs(o)
@@ -754,7 +805,7 @@ func (s *SQL) changeOwner(ctx context.Context, id string, at time.Time, change f
 		}
 		_, err = tx.ExecContext(ctx, s.rebind(insertOwner+` ON CONFLICT (id) DO UPDATE SET limits = excluded.limits, default_template = excluded.default_template,
 			default_snapshot = excluded.default_snapshot,
-			default_vcpus = excluded.default_vcpus, default_memory_mib = excluded.default_memory_mib, default_disk_mib = excluded.default_disk_mib, suspended_reason = excluded.suspended_reason, suspended_at = excluded.suspended_at, updated_at = excluded.updated_at`), args...)
+			default_vcpus = excluded.default_vcpus, default_memory_mib = excluded.default_memory_mib, default_disk_mib = excluded.default_disk_mib, starts_blocked = excluded.starts_blocked, suspended_reason = excluded.suspended_reason, suspended_at = excluded.suspended_at, updated_at = excluded.updated_at`), args...)
 		return err
 	})
 	if err != nil {
@@ -820,11 +871,11 @@ func (s *SQL) ResumeOwner(ctx context.Context, id string, at time.Time) (Owner, 
 
 const ownerStorage = "COALESCE((SELECT SUM(size_bytes) FROM snapshots WHERE owner_id = ?), 0), COALESCE((SELECT SUM(stored_bytes) FROM sandboxes WHERE owner_id = ? AND deleted_at IS NULL), 0)"
 
-const useQuery = "SELECT (SELECT COUNT(*) FROM sandboxes WHERE owner_id = ? AND deleted_at IS NULL AND state <> 'lost'), (SELECT COUNT(*) FROM sandbox_queue WHERE owner_id = ? AND placed = ?), " + ownerStorage
+const useQuery = "SELECT (SELECT COUNT(*) FROM sandboxes WHERE owner_id = ? AND deleted_at IS NULL AND state <> 'lost'), (SELECT COUNT(*) FROM sandbox_queue WHERE owner_id = ? AND placed = ?), (SELECT COUNT(*) FROM snapshots WHERE owner_id = ?), " + ownerStorage
 
 func (s *SQL) UseOfOwner(ctx context.Context, id string) (u OwnerUse, err error) {
-	err = s.queryRow(ctx, useQuery, id, id, s.boolArg(false), id, id).
-		Scan(&u.Sandboxes, &u.Queued, &u.SnapshotBytes, &u.AsleepBytes)
+	err = s.queryRow(ctx, useQuery, id, id, s.boolArg(false), id, id, id).
+		Scan(&u.Sandboxes, &u.Queued, &u.Snapshots, &u.SnapshotBytes, &u.AsleepBytes)
 	return u, err
 }
 

@@ -25,6 +25,10 @@ func (s *Server) handleWake(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
+	if err := s.awake(r.Context(), callerOf(r).own, nc, sb); err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
 	s.wakeAhead(sb, nc, true)
 	w.WriteHeader(http.StatusAccepted)
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"slices"
@@ -106,7 +107,16 @@ func (s *Server) handleGlobalMCP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) toolErr(r *http.Request, err error) string {
 	code, shown := s.errorAnswer(r, err)
 	if code == http.StatusTooManyRequests { // a quota: rates are limited before any tool
+		switch limitOf(err) {
+		case store.LimitRequests, store.LimitSnapshots:
+			return shown.Error()
+		case store.LimitStartsMinute, store.LimitStartsHour, store.LimitStartsDay:
+			return shown.Error() + "; stop_sandbox doesn't change that, but one from list_sandboxes can be used"
+		}
 		return shown.Error() + "; stop_sandbox one that is no longer needed, or use one from list_sandboxes"
+	}
+	if ae := (*apiError)(nil); errors.As(err, &ae) && ae.url != "" {
+		return shown.Error() + " (" + ae.url + ")"
 	}
 	return s.hinted(r.Context(), shown.Error())
 }

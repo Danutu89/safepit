@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/Danutu89/safepit/internal/proto"
@@ -43,7 +42,10 @@ func ownerErr(err error) error {
 	var le *store.LimitError
 	var qe *store.QuotaError
 	var se *store.SuspendedError
+	var be *store.StartsBlockedError
 	switch {
+	case errors.As(err, &be):
+		return blockedErr(be.Why)
 	case errors.As(err, &se):
 		return &apiError{code: http.StatusForbidden, kind: proto.CodeOwnerSuspended, msg: se.Error()}
 	case errors.As(err, &qe):
@@ -56,8 +58,12 @@ func ownerErr(err error) error {
 		return out
 	case errors.As(err, &le):
 		out := &apiError{code: http.StatusForbidden, kind: proto.CodeLimitExceeded, msg: le.Error()}
-		if le.Name == store.LimitStorage || le.Name == store.LimitQueued {
+		switch le.Name {
+		case store.LimitStorage, store.LimitQueued, store.LimitSnapshots:
 			out = quotaError(le.Error())
+		case store.LimitRequests, store.LimitStartsMinute, store.LimitStartsHour, store.LimitStartsDay:
+			out = quotaError(le.Error())
+			out.retryAfter = int(math.Ceil(le.RetryAfter.Seconds())) // none when waiting doesn't help
 		}
 		out.limit = &proto.ErrorLimit{Name: le.Name, Max: le.Max, Asked: le.Asked, Used: le.Used}
 		return out
@@ -204,13 +210,20 @@ func protoDefault(o store.Owner) *proto.OwnerDefault {
 		VCPUs: o.DefaultSize.VCPUs, MemoryMiB: o.DefaultSize.MemoryMiB, DiskMiB: o.DefaultSize.DiskMiB}
 }
 
-func (s *Server) inUse(ctx context.Context, owner string) (*proto.OwnerInUse, error) {
+// inUse is what the owner has of what l, their limits, count.
+func (s *Server) inUse(ctx context.Context, owner string, l store.OwnerLimits) (*proto.OwnerInUse, error) {
 	u, err := s.cfg.Store.UseOfOwner(ctx, owner)
-	return &proto.OwnerInUse{Sandboxes: u.Sandboxes, Queued: u.Queued, SnapshotBytes: u.SnapshotBytes, AsleepBytes: u.AsleepBytes}, err
+	out := &proto.OwnerInUse{Sandboxes: u.Sandboxes, Queued: u.Queued, Snapshots: u.Snapshots, SnapshotBytes: u.SnapshotBytes, AsleepBytes: u.AsleepBytes}
+	if err == nil && l.MaxStarts != nil {
+		var starts proto.StartsInUse
+		starts, err = s.cfg.Store.StartsOfOwner(ctx, owner, time.Now())
+		out.Starts = &starts
+	}
+	return out, err
 }
 
 func (s *Server) protoOwner(ctx context.Context, o store.Owner) (proto.Owner, error) {
-	out := proto.Owner{ID: o.ID, Limits: proto.OwnerLimits(o.Limits), Default: protoDefault(o), CreatedAt: o.CreatedAt.UTC(), UpdatedAt: o.UpdatedAt.UTC()}
+	out := proto.Owner{ID: o.ID, Limits: proto.OwnerLimits(o.Limits), Default: protoDefault(o), StartsBlocked: o.StartsBlocked, CreatedAt: o.CreatedAt.UTC(), UpdatedAt: o.UpdatedAt.UTC()}
 	if o.Suspension == nil {
 		return out, nil
 	}
@@ -229,7 +242,7 @@ func (s *Server) protoOwner(ctx context.Context, o store.Owner) (proto.Owner, er
 func (s *Server) meOwner(ctx context.Context, c caller) (*proto.MeOwner, error) {
 	out := &proto.MeOwner{Limits: proto.OwnerLimits(c.limits())}
 	if c.own != nil {
-		out.Default = protoDefault(*c.own)
+		out.Default, out.StartsBlocked = protoDefault(*c.own), c.own.StartsBlocked
 		if sus := c.own.Suspension; sus != nil {
 			out.Suspended = &proto.MeSuspended{Reason: sus.Reason, Since: sus.Since.UTC()}
 		}
@@ -238,7 +251,7 @@ func (s *Server) meOwner(ctx context.Context, c caller) (*proto.MeOwner, error) 
 		return out, nil
 	}
 	var err error
-	out.InUse, err = s.inUse(ctx, c.owner)
+	out.InUse, err = s.inUse(ctx, c.owner, c.limits())
 	return out, err
 }
 
@@ -305,7 +318,7 @@ func (s *Server) handleAdminOwners(w http.ResponseWriter, r *http.Request) {
 func (s *Server) answerOwner(w http.ResponseWriter, r *http.Request, o store.Owner) {
 	out, err := s.protoOwner(r.Context(), o)
 	if err == nil {
-		out.InUse, err = s.inUse(r.Context(), o.ID)
+		out.InUse, err = s.inUse(r.Context(), o.ID, o.Limits)
 	}
 	if err != nil {
 		s.writeErr(w, r, s.storeErr(err))
@@ -333,11 +346,20 @@ func (s *Server) handleAdminOwner(w http.ResponseWriter, r *http.Request, owner 
 
 // CheckOwnerLimits refuses limits that nothing could be under.
 func CheckOwnerLimits(l proto.OwnerLimits) error {
+	starts := l.MaxStarts
+	if starts == nil {
+		starts = &proto.StartLimits{}
+	}
 	for _, f := range []struct {
 		name  string
 		value *int
 		least int
 	}{
+		{store.LimitSnapshots, l.MaxSnapshots, 0},
+		{store.LimitRequests, l.MaxRequests, 1},
+		{"max_starts.minute", starts.Minute, 0},
+		{"max_starts.hour", starts.Hour, 0},
+		{"max_starts.day", starts.Day, 0},
 		{store.LimitSandboxes, l.MaxSandboxes, 0},
 		{store.LimitVCPUs, l.MaxVCPUsPerSandbox, 1},
 		{store.LimitMemory, l.MaxMemoryMiBPerSandbox, proto.MinMemoryMiB},
@@ -402,8 +424,8 @@ func notReady(snapshot string) error {
 // ChangeOwner sets the limits and the default of an owner, for the admin API and
 // for sp owner set.
 func ChangeOwner(ctx context.Context, st store.Store, owner string, req proto.UpdateOwnerRequest) (store.Owner, error) {
-	if req.Limits == nil && req.Default == nil {
-		return store.Owner{}, badBody("nothing to change: send limits or default")
+	if req.Limits == nil && req.Default == nil && req.StartsBlocked == nil {
+		return store.Owner{}, badBody("nothing to change: send limits, default or starts_blocked")
 	}
 	if err := checkNewOwner(ctx, st, owner); err != nil {
 		return store.Owner{}, err
@@ -421,6 +443,12 @@ func ChangeOwner(ctx context.Context, st store.Store, owner string, req proto.Up
 		if ch.Default, err = ownerDefault(ctx, st, owner, *req.Default); err != nil {
 			return store.Owner{}, err
 		}
+	}
+	if req.StartsBlocked != nil {
+		if err := CheckStartsBlocked(*req.StartsBlocked); err != nil {
+			return store.Owner{}, err
+		}
+		ch.StartsBlocked = req.StartsBlocked
 	}
 	o, err := st.SetOwner(ctx, owner, ch)
 	if errors.Is(err, store.ErrConflict) { // it went away meanwhile
@@ -441,13 +469,13 @@ func (s *Server) handleAdminUpdateOwner(w http.ResponseWriter, r *http.Request, 
 		s.writeErr(w, r, err)
 		return
 	}
+	s.kickOwners() // for the nodes
 	s.answerOwner(w, r, o)
 }
 
 // CheckSuspendReason refuses a reason that clients couldn't be shown.
 func CheckSuspendReason(reason string) error {
-	if strings.TrimSpace(reason) == "" || len(reason) > maxSuspendReason || !storableText(reason) ||
-		strings.ContainsFunc(reason, func(r rune) bool { return r < ' ' || r == 0x7f }) {
+	if !shownLine(reason, maxSuspendReason) {
 		return badBody("reason must be 1 to %d bytes of text on one line: the owner's clients see it", maxSuspendReason)
 	}
 	return nil

@@ -88,10 +88,12 @@ const (
 	NodeFeatureAgentAccounts = "agent_accounts"
 	// NodeFeatureRun: NodeCreateRequest.Run.
 	NodeFeatureRun = "run"
+	// NodeFeatureGuard: PUT /internal/v1/sandboxes/{id}/guard.
+	NodeFeatureGuard = "guard"
 )
 
 // NodeFeatures are those of this version.
-var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun}
+var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun, NodeFeatureGuard}
 
 // ---- Public API ----
 
@@ -797,4 +799,8 @@ type Error struct {
 	Error string `json:"error"`
 	// Code tells apart failures that share a status, for programs.
 	Code string `json:"code,omitempty"`
+	// URL is that of a StartsBlocked, whose code and message are above then.
+	URL string `json:"url,omitempty"`
+	// Blocked: the error is a StartsBlocked. Only from a node to the gateway.
+	Blocked bool `json:"starts_blocked,omitempty"`
 }

@@ -62,8 +62,12 @@ func (m *Memory) CreateSnapshot(ctx context.Context, sn Snapshot, limit int, evs
 		}
 		owned++
 	}
-	if limit > 0 && owned >= limit {
-		return ErrTooManySnapshots
+	var limits OwnerLimits
+	if o := m.owner(sn.OwnerID); o != nil {
+		limits = o.Limits
+	}
+	if err := limits.checkSnapshots(owned, limit); err != nil {
+		return err
 	}
 	if sameID {
 		return ErrConflict
@@ -222,11 +226,15 @@ func (s *SQL) CreateSnapshot(ctx context.Context, sn Snapshot, limit int, evs ..
 		if same > 0 {
 			return ErrConflict
 		}
-		if limit > 0 && owned >= limit {
-			return ErrTooManySnapshots
-		}
 		o, err := s.decided(ctx, tx, sn.OwnerID)
 		if err != nil {
+			return err
+		}
+		var limits OwnerLimits
+		if o != nil {
+			limits = o.Limits
+		}
+		if err := limits.checkSnapshots(owned, limit); err != nil {
 			return err
 		}
 		if err := o.checkSuspended(); err != nil {

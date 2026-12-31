@@ -41,6 +41,7 @@ class ApiError(SafepitError):
         retryable: bool = False,
         retry_after: Optional[float] = None,
         limit: Optional[ErrorLimit] = None,
+        url: str = "",
     ) -> None:
         super().__init__(message)
         self.status = status
@@ -53,6 +54,8 @@ class ApiError(SafepitError):
         self.retry_after = retry_after
         #: With ``quota_exceeded`` and ``limit_exceeded``: which limit, and how far; None from an older server.
         self.limit = limit
+        #: Where to do something about it, if whoever runs the server says so; else empty.
+        self.url = url
 
 
 class AuthError(ApiError):
@@ -79,8 +82,11 @@ class RateLimitError(ApiError):
         code: str = "",
         retryable: bool = False,
         limit: Optional[ErrorLimit] = None,
+        url: str = "",
     ) -> None:
-        super().__init__(status, message, code=code, retryable=retryable, retry_after=retry_after, limit=limit)
+        super().__init__(
+            status, message, code=code, retryable=retryable, retry_after=retry_after, limit=limit, url=url
+        )
 
 
 class TimeoutError(SafepitError):
@@ -152,6 +158,7 @@ def api_error_from_status(
     code: str = "",
     retryable: bool = False,
     limit: Optional[ErrorLimit] = None,
+    url: str = "",
 ) -> ApiError:
     kinds: dict[int, type[ApiError]] = {
         401: AuthError,
@@ -161,4 +168,4 @@ def api_error_from_status(
         429: RateLimitError,
     }
     kind = kinds.get(status, ApiError)
-    return kind(status, message, retry_after=retry_after, code=code, retryable=retryable, limit=limit)
+    return kind(status, message, retry_after=retry_after, code=code, retryable=retryable, limit=limit, url=url)

@@ -172,6 +172,10 @@ func (n *Node) Rebuild(id string, req proto.RebuildRequest) (*proto.NodeSandbox,
 		e.op.Unlock()
 		return nil, errSuspended
 	}
+	if err := e.mayStart(); err != nil {
+		e.op.Unlock()
+		return nil, err
+	}
 	if e.pausedBy == proto.PausedByUser { // it has to run for that
 		e.op.Unlock()
 		return nil, errPausedByUser

@@ -54,6 +54,12 @@ func (s *Server) handleResize(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
+	if req.DiskMiB != 0 || req.Restart { // the node has to wake it for that
+		if err := s.awake(r.Context(), callerOf(r).own, nc, sb); err != nil {
+			s.writeErr(w, r, err)
+			return
+		}
+	}
 	var ns proto.NodeSandbox
 	err = nc.do(r.Context(), http.MethodPatch, "/internal/v1/sandboxes/"+sb.ID, req, &ns)
 	// The route of an older node has other methods, or its mux knows no such path.

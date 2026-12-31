@@ -114,9 +114,10 @@ func (q Quota) waits(l OwnerLimits, keyID string, live map[string]int, queue []Q
 	})
 }
 
-// enqueue checks w against what its owner o has, and gives it its place.
-func (w *QueuedSandbox) enqueue(o *Owner, q Quota, live map[string]int, queue []QueuedSandbox) (bool, error) {
-	if err := o.checkSuspended(); err != nil {
+// enqueue checks w against what its owner o has, and gives it its place. noStart
+// is why it can't start now, of the limits of starts.
+func (w *QueuedSandbox) enqueue(o *Owner, q Quota, live map[string]int, queue []QueuedSandbox, noStart error) (bool, error) {
+	if err := cmp.Or(o.checkSuspended(), o.checkStarts()); err != nil {
 		return false, err
 	}
 	var l OwnerLimits
@@ -126,7 +127,10 @@ func (w *QueuedSandbox) enqueue(o *Owner, q Quota, live map[string]int, queue []
 	if err := l.CheckSize(w.Sandbox.VCPUs, w.Sandbox.MemoryMiB, w.Sandbox.DiskMiB); err != nil {
 		return false, err
 	}
-	if !q.waits(l, w.Sandbox.APIKeyID, live, queue) {
+	if le := (*LimitError)(nil); errors.As(noStart, &le) && le.RetryAfter == 0 {
+		return false, noStart // for that, waiting is in vain
+	}
+	if noStart == nil && !q.waits(l, w.Sandbox.APIKeyID, live, queue) {
 		return false, nil
 	}
 	waiting := 0
@@ -195,7 +199,8 @@ func (m *Memory) EnqueueSandbox(ctx context.Context, w QueuedSandbox, q Quota, e
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	owner := w.Sandbox.OwnerID
-	if yes, err := w.enqueue(m.owner(owner), q, m.live(owner), m.queueOf(owner)); !yes {
+	o := m.owner(owner)
+	if yes, err := w.enqueue(o, q, m.live(owner), m.queueOf(owner), m.startsLeft(o, 1, q.now())); !yes {
 		return false, err
 	}
 	if _, ok := m.data.Queue[w.Sandbox.ID]; ok {
@@ -279,6 +284,7 @@ func (m *Memory) unplace(id string) {
 	if sb, ok := m.data.Sandboxes[id]; ok && sb.DeletedAt == nil {
 		delete(m.data.Sandboxes, id)
 		delete(m.data.SecretUses, id)
+		m.forgetStarts(id)
 	}
 }
 
@@ -442,7 +448,11 @@ func (s *SQL) EnqueueSandbox(ctx context.Context, w QueuedSandbox, q Quota, evs 
 		if err != nil {
 			return err
 		}
-		if queued, err = w.enqueue(o, q, live, queue); !queued {
+		noStart := s.startsLeft(ctx, tx, o, 1, q.now())
+		if noStart != nil && !errors.As(noStart, new(*LimitError)) {
+			return noStart
+		}
+		if queued, err = w.enqueue(o, q, live, queue, noStart); !queued {
 			return err
 		}
 		args, err := s.queuedArgs(w)
@@ -547,7 +557,7 @@ func (s *SQL) PlaceQueued(ctx context.Context, claim string, sb Sandbox, q Quota
 
 // unplace forgets the sandbox that a queued one was becoming.
 func (s *SQL) unplace(ctx context.Context, tx *sql.Tx, id string) error {
-	for _, q := range []string{"DELETE FROM secret_uses WHERE sandbox_id = ?", "DELETE FROM sandboxes WHERE id = ? AND deleted_at IS NULL"} {
+	for _, q := range []string{forgetStart, "DELETE FROM secret_uses WHERE sandbox_id = ?", "DELETE FROM sandboxes WHERE id = ? AND deleted_at IS NULL"} {
 		if _, err := tx.ExecContext(ctx, s.rebind(q), id); err != nil {
 			return err
 		}

@@ -34,6 +34,12 @@ func (s *Server) guestDesktop(op string) http.HandlerFunc {
 				return
 			}
 		}
+		done, err := s.use(r.Context(), callerOf(r).own, nc, sb)
+		if err != nil {
+			s.writeErr(w, r, err)
+			return
+		}
+		defer done()
 		s.proxyEdited(w, r, nc, "/internal/v1/sandboxes/"+sb.ID+"/guest/v1/desktop/"+op, nil, func(resp *http.Response) error {
 			// The guest-agent says why in JSON; this is the mux of an older one.
 			if resp.StatusCode == http.StatusNotFound && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/plain") {
@@ -124,6 +130,13 @@ func textContent(text string) []mcpContent { return []mcpContent{{Type: "text", 
 
 // toolOf runs one of mcpTools in sb.
 func (s *Server) toolOf(r *http.Request, sb store.Sandbox, nc *nodeConn, name string, raw json.RawMessage) ([]mcpContent, bool) {
+	if name != "request_access" && name != "get_preview_url" { // these two don't reach it
+		done, err := s.use(r.Context(), callerOf(r).own, nc, sb)
+		if err != nil {
+			return textContent(s.toolErr(r, err)), true
+		}
+		defer done()
+	}
 	if strings.HasPrefix(name, "desktop_") {
 		return s.desktopTool(r, sb, nc, name, raw)
 	}
