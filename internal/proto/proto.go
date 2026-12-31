@@ -88,13 +88,12 @@ const (
 	NodeFeatureAgentAccounts = "agent_accounts"
 	// NodeFeatureRun: NodeCreateRequest.Run.
 	NodeFeatureRun = "run"
-	// NodeFeatureMove: the calls of move.go, and HeartbeatRequest.Moves. It is in
-	// NodeFeatures once a node answers them.
+	// NodeFeatureMove: the calls of move.go, and HeartbeatRequest.Moves.
 	NodeFeatureMove = "move"
 )
 
 // NodeFeatures are those of this version.
-var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun}
+var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun, NodeFeatureMove}
 
 // ---- Public API ----
 

@@ -157,6 +157,7 @@ func newMoveWorld(t *testing.T) *moveWorld {
 	fast(&moveEvery, 5*time.Millisecond)
 	fast(&moveRetry, 10*time.Millisecond)
 	fast(&movePoll, 5*time.Millisecond)
+	fast(&moveAskAgain, time.Millisecond)
 	st := store.NewMemory()
 	log := &strings.Builder{}
 	var mu sync.Mutex
@@ -194,7 +195,7 @@ func (w *moveWorld) node(id string, capacity int) *moveNode {
 	w.t.Cleanup(srv.Close)
 	now := time.Now().UTC()
 	if err := w.st.UpsertNode(w.t.Context(), store.Node{ID: id, URL: srv.URL, Runtime: "local", State: "ready", Capacity: capacity, LastHeartbeat: now, CreatedAt: now,
-		Features: storedFeatures(proto.NodeFeatures) + "," + proto.NodeFeatureMove}); err != nil {
+		Features: storedFeatures(proto.NodeFeatures)}); err != nil {
 		w.t.Fatal(err)
 	}
 	w.Server.nodes.put(w.newNodeConn(id, "tok", srv.URL))
@@ -574,4 +575,45 @@ func TestReplayBody(t *testing.T) {
 	if b.again() != nil {
 		t.Error("a body that was not kept is sent again")
 	}
+}
+
+func TestAdminMoves(t *testing.T) {
+	w := newMoveWorld(t)
+	for _, id := range []string{"s1", "s2", "s3"} {
+		w.sandbox(id, "a", proto.StateRunning)
+	}
+	s := w.testServer
+	s.addAdmin()
+	if m := admIn[proto.SandboxMove](s, 202, "POST", "/admin/v1/sandboxes/s1/move", `{"to":"b"}`); m.State != store.MoveWaiting || m.From != "a" || m.To != "b" {
+		t.Errorf("%+v", m)
+	}
+	w.until("s1 moved", func() bool {
+		return admIn[proto.SandboxMove](s, 200, "GET", "/admin/v1/sandboxes/s1/move", "").State == store.MoveDone
+	})
+	if d := admIn[proto.NodeDrain](s, 200, "GET", "/admin/v1/nodes/a/drain", ""); d.Empty || d.Node.Cordoned || len(d.Moves) != 0 {
+		t.Errorf("before the drain: %+v", d)
+	}
+	if d := admIn[proto.NodeDrain](s, 202, "POST", "/admin/v1/nodes/a/drain", `{"timeout_sec":30}`); !d.Node.Cordoned || len(d.Moves) != 2 {
+		t.Errorf("the drain: %+v", d)
+	}
+	w.until("a is empty", func() bool {
+		d := admIn[proto.NodeDrain](s, 200, "GET", "/admin/v1/nodes/a/drain", "")
+		return d.Empty && len(d.Moves) == 2 && d.Moves[0].State == store.MoveDone && d.Moves[1].State == store.MoveDone
+	})
+
+	s.admCode(404, "not_found", "POST", "/admin/v1/nodes/nope/drain", "")
+	s.admCode(404, "not_found", "POST", "/admin/v1/sandboxes/nope/move", "")
+	s.admCode(404, "not_found", "GET", "/admin/v1/sandboxes/nope/move", "")
+	s.admCode(400, "bad_request", "POST", "/admin/v1/nodes/a/drain", `{"timeout_sec":-1}`)
+	s.admCode(400, "bad_request", "POST", "/admin/v1/nodes/a/drain", `{"nope":1}`)
+
+	// A check doesn't take the place of a move that waits.
+	w.nodes["b"].mu.Lock()
+	w.nodes["b"].open = map[string]int{"terminal": 1}
+	w.nodes["b"].mu.Unlock()
+	if m := admIn[proto.SandboxMove](s, 202, "POST", "/admin/v1/sandboxes/s1/move", ""); m.From != "b" {
+		t.Errorf("%+v", m)
+	}
+	s.admCode(409, "conflict", "POST", "/admin/v1/sandboxes/s1/move", `{"check":true}`)
+	s.admCode(409, "conflict", "POST", "/admin/v1/nodes/b/drain", `{"check":true}`)
 }

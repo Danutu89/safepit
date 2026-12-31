@@ -28,6 +28,7 @@ const (
 	movesPerNode     = 4 // at a time, off one node
 	moveMarkTTL      = time.Minute
 	moveAskLimit     = 30 * time.Second
+	moveAsks         = 8                // times that a sandbox in use is asked for again in one try
 	moveCopyLimit    = 15 * time.Minute // out and in: they save and read the memory
 	moveSettleLimit  = 2 * time.Minute  // it may wake the sandbox
 	moveCancelLimit  = 30 * time.Second
@@ -41,9 +42,10 @@ const (
 // moveEvery is how often the requests are looked at, and moveRetry how long one
 // waits after a try. Variables for tests.
 var (
-	moveEvery = time.Second
-	moveRetry = 3 * time.Second
-	movePoll  = 100 * time.Millisecond
+	moveEvery    = time.Second
+	moveRetry    = 3 * time.Second
+	movePoll     = 100 * time.Millisecond
+	moveAskAgain = 150 * time.Millisecond
 )
 
 var errMoving = &apiError{code: http.StatusServiceUnavailable, kind: proto.CodeMoving, msg: "the sandbox is moving to another node, try again", retryAfter: 5}
@@ -296,6 +298,18 @@ func (s *Server) move(ctx context.Context, r store.MoveRequest) (to string, err 
 	}
 	if b, err = s.reserveMove(ctx, sb, from, r.To, m, offer); err != nil {
 		return "", err
+	}
+	// A short command may be over in a moment, and out waits for one itself.
+	for i := 0; len(offer.Open) > 0 && !r.Force && i < moveAsks; i++ {
+		select {
+		case <-time.After(moveAskAgain):
+		case <-ctx.Done():
+			return b.id, ctx.Err()
+		}
+		offer.Open = nil // json would add to it
+		if err := moveCall(ctx, a, moveAskLimit, id, "ask", proto.MoveAsk{MoveID: m}, &offer); err != nil {
+			return b.id, refusedFor(err)
+		}
 	}
 	if len(offer.Open) > 0 && !r.Force {
 		return b.id, fmt.Errorf("in use: %s", openKinds(offer.Open))
