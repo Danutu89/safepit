@@ -76,6 +76,9 @@ type Config struct {
 	// "file" (DataDir/state.json), "memory", "postgres://…" or "postgres"
 	// (SAFEPIT_DATABASE_URL). "" keeps the legacy file store for tests.
 	Store string
+	// DBMaxConns is how many connections to Postgres this gateway opens at most
+	// (0 = store.DefaultMaxConns).
+	DBMaxConns int
 	// Migrate is whether a SQL store whose schema is behind is brought up to
 	// date at the start: "auto", or "off" to refuse it, but for an empty one.
 	// "" is off with HA on Postgres, where other replicas may serve, else auto.
@@ -264,6 +267,9 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 	if cfg.Migrate != "" && cfg.Role == "node" {
 		return nil, errors.New("--migrate applies to the gateway role (gateway or all), not node")
 	}
+	if err := checkDBMaxConns(&cfg); err != nil {
+		return nil, err
+	}
 	if err := checkRelay(&cfg); err != nil {
 		return nil, err
 	}
@@ -443,12 +449,29 @@ func openStore(ctx context.Context, cfg *Config) (store.Store, error) {
 		return st, nil
 	}
 	if strings.HasPrefix(kind, "postgres://") || strings.HasPrefix(kind, "postgresql://") {
-		return store.OpenWith(ctx, kind, migrateOptions(cfg, cfg.Migrate == "off" || cfg.Migrate == "" && cfg.HA))
+		st, err := store.OpenWith(ctx, kind, migrateOptions(cfg, cfg.Migrate == "off" || cfg.Migrate == "" && cfg.HA))
+		if pg, ok := st.(*store.SQL); ok && cfg.DBMaxConns > 0 {
+			pg.SetMaxConns(cfg.DBMaxConns)
+		}
+		return st, err
 	}
 	if strings.HasPrefix(kind, "file:") || kind == "memory" {
 		return store.Open(kind)
 	}
 	return nil, fmt.Errorf("unknown store %q", store.DSNKind(cfg.Store))
+}
+
+func checkDBMaxConns(cfg *Config) error {
+	switch n := cfg.DBMaxConns; {
+	case n == 0:
+	case cfg.Role == "node":
+		return errors.New("--db-max-conns applies to the gateway role (gateway or all), not node")
+	case !isPostgres(cfg.Store):
+		return errors.New("--db-max-conns is for a Postgres store: other stores have no connections to a server")
+	case n < store.MinMaxConns || n > store.MaxMaxConns:
+		return fmt.Errorf("--db-max-conns %d: must be from %d to %d (0 = the default, %d)", n, store.MinMaxConns, store.MaxMaxConns, store.DefaultMaxConns)
+	}
+	return nil
 }
 
 func migrateOptions(cfg *Config, off bool) store.MigrateOptions {

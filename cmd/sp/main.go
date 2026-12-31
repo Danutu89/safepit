@@ -27,6 +27,7 @@ import (
 	"github.com/Danutu89/safepit/internal/node"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/runtime"
+	"github.com/Danutu89/safepit/internal/store"
 	buildversion "github.com/Danutu89/safepit/internal/version"
 )
 
@@ -302,6 +303,7 @@ func cmdServer(args []string) error {
 	c.joinToken = fs.String("join-token", os.Getenv("SAFEPIT_JOIN_TOKEN"), "token nodes join with (default: random)")
 	hideEnv(fs, "join-token", "SAFEPIT_JOIN_TOKEN")
 	c.storeKind = fs.String("store", "", "store DSN: sqlite:<path> (default <data-dir>/safepit.db) | file | memory | postgres://…")
+	dbMaxConns := fs.Int("db-max-conns", 0, fmt.Sprintf("connections to Postgres that this gateway opens at most, from %d to %d; all gateways together must stay below max_connections of the server (0 = the default, %d)", store.MinMaxConns, store.MaxMaxConns, store.DefaultMaxConns))
 	migrate := fs.String("migrate", "", "auto | off: whether to bring the schema of an older database up to date at the start; with off, sp migrate does it before (default: off with --ha on Postgres, else auto)")
 	previewSecret := fs.String("preview-secret", os.Getenv("SAFEPIT_PREVIEW_SECRET"), "HMAC secret for preview tokens (default: generated and persisted in <data-dir>/preview-secret)")
 	hideEnv(fs, "preview-secret", "SAFEPIT_PREVIEW_SECRET")
@@ -390,6 +392,7 @@ func cmdServer(args []string) error {
 		PublicURL:            public,
 		DataDir:              *c.dataDir,
 		Store:                *c.storeKind,
+		DBMaxConns:           *dbMaxConns,
 		Migrate:              *migrate,
 		Domain:               *c.domain,
 		PreviewDNS:           *previewDNS,

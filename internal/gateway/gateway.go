@@ -999,14 +999,15 @@ func (s *Server) usage(ctx context.Context, sb store.Sandbox, kind string) {
 }
 
 // usageOf writes a usage event. What it counts has already happened, so it is
-// written even if the client has left, and an event that cannot be written
-// goes to the log and does not fail the request.
+// written even if the client has left, and an event that cannot be written now
+// is written later and does not fail the request.
 func (s *Server) usageOf(ctx context.Context, sb store.Sandbox, kind string, quantity int64) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), usageTimeout)
 	defer cancel()
-	ev := store.UsageEvent{SandboxID: sb.ID, OwnerID: sb.OwnerID, Kind: kind, Quantity: quantity}
+	ev := store.UsageEvent{SandboxID: sb.ID, OwnerID: sb.OwnerID, Kind: kind, Quantity: quantity, At: time.Now().UTC()}
 	if err := s.cfg.Store.AppendUsage(ctx, ev); err != nil {
-		s.log.Error("usage event not recorded", "sandbox", sb.ID, "owner", sb.OwnerID, "kind", kind, "quantity", quantity, "err", err)
+		s.log.Error("usage event not recorded, will retry", "sandbox", sb.ID, "owner", sb.OwnerID, "kind", kind, "quantity", quantity, "err", err)
+		s.later("a usage event", sb.ID, func(ctx context.Context) error { return s.cfg.Store.AppendUsageAgain(ctx, ev) })
 	}
 }
 

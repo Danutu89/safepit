@@ -42,7 +42,7 @@ func (s *SQL) SetSandboxRun(ctx context.Context, id string, c RunChange) error {
 			expires_at = CASE WHEN expires_at IS NULL OR expires_at > ? THEN ? ELSE expires_at END`
 		args = append(args, end, end, end)
 	}
-	return s.changeWith(ctx, c.Events, "UPDATE sandboxes SET "+set+" WHERE id = ? AND deleted_at IS NULL AND run = ?", append(args, id, c.From)...)
+	return s.changeSandbox(ctx, sandboxUpdate{id: id, set: set, setArgs: args, and: "run = ?", andArgs: []any{c.From}}, c.Events)
 }
 
 func runsSchema(pg bool) string {

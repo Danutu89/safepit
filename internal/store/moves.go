@@ -177,9 +177,11 @@ func (s *SQL) BeginMove(ctx context.Context, id, moveID, from, to string) error 
 }
 
 func (s *SQL) FinishMove(ctx context.Context, id, moveID string, evs ...Event) error {
-	return s.changeWith(ctx, evs, `UPDATE sandboxes SET node_id = move_to, move_id = '', move_to = '', moves = moves + 1, suspended = '', guard_due = ?, updated_at = ?
-		WHERE id = ? AND deleted_at IS NULL AND move_id = ? AND move_id <> ''`,
-		s.boolArg(true), s.timeArg(time.Now().UTC()), id, moveID)
+	return s.changeSandbox(ctx, sandboxUpdate{
+		id: id, set: "node_id = move_to, move_id = '', move_to = '', moves = moves + 1, suspended = '', guard_due = ?, updated_at = ?",
+		setArgs: []any{s.boolArg(true), s.timeArg(time.Now().UTC())},
+		and:     "move_id = ? AND move_id <> ''", andArgs: []any{moveID},
+	}, evs)
 }
 
 func (s *SQL) CancelMove(ctx context.Context, id, moveID string) error {

@@ -90,7 +90,12 @@ func (s *Server) createSandboxes(ctx context.Context, c caller, sbs []store.Sand
 		} else {
 			err = qs.CreateSandboxesWithQuota(ctx, sbs, q)
 		}
-		return ownerErr(err)
+		if err = ownerErr(err); maybeStored(err) {
+			for _, sb := range sbs {
+				s.dropCreate(ctx, sb)
+			}
+		}
+		return err
 	}
 	defer s.lockOwner(sbs[0].OwnerID)()
 	if err := s.checkQuota(ctx, sbs[0], len(sbs), q); err != nil {

@@ -344,5 +344,14 @@ func (s *SQL) FinishSnapshot(ctx context.Context, sn Snapshot, evs ...func(Snaps
 }
 
 func (s *SQL) DeleteSnapshot(ctx context.Context, id string, evs ...Event) error {
-	return s.changeWith(ctx, evs, "DELETE FROM snapshots WHERE id = ?", id)
+	const q = "DELETE FROM snapshots WHERE id = ?"
+	if len(evs) == 0 {
+		return affected(s.exec(ctx, q, id))
+	}
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		if err := affected(tx.ExecContext(ctx, s.rebind(q), id)); err != nil {
+			return err
+		}
+		return s.addEvents(ctx, tx, evs...)
+	})
 }

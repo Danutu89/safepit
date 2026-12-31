@@ -30,6 +30,7 @@ Run `sp server -h` or `sp join -h` to print the current flags for your binary.
 | `--preview-dns` | off | Private `IP:port` (UDP) answering DNS queries for preview hosts |
 | `--data-dir` | `$SAFEPIT_DATA_DIR` or `~/.safepit` | Folder for state, database, snapshots, kernel, templates, and secrets |
 | `--store` | `sqlite:<data-dir>/safepit.db` | Metadata database: `sqlite:<path>`, `file`, `memory`, or Postgres |
+| `--db-max-conns` | `20` | Postgres only: the most connections this gateway opens to the database, from 5 to 1000 ([how many fit](#connections-to-postgres)) |
 | `--migrate` | `off` with `--ha` on Postgres, else `auto` | Whether a start brings an older database up to date: `auto` or `off` |
 | `--snapshots` | `disk:<data-dir>/snapshots` | Snapshot store (also `sp join`): `disk:<dir>` or `s3://…` |
 | `-v` | off | Enable debug logs (also `sp join`) |
@@ -328,6 +329,50 @@ Give `sp migrate` a direct connection to Postgres, not one through a pooler in t
 How it works: [ARCHITECTURE.md](ARCHITECTURE.md#relay-between-hosts).
 
 🟡 Two replicas with their own data directories, a tunnel node, and Postgres 17 were tested in containers on one machine, not on separate machines.
+
+### Connections to Postgres
+
+A gateway opens connections as it needs them, up to `--db-max-conns`, and closes those that nothing used for 5 minutes. A request that finds all of them taken waits for one. More of them don't make a database faster: with 100 starts at once and 1 ms to the database, 20 were enough for over 500 starts a second.
+
+Everything that connects has to fit in `max_connections` of Postgres:
+
+```text
+(gateways + 1) × --db-max-conns + 10  ≤  max_connections - superuser_reserved_connections
+```
+
+The one more gateway is the one that starts while an old one still finishes its requests; for a rollout that replaces several at once, count them all. The 10 are for `sp` commands, `sp migrate` and whoever looks into the database.
+
+| `max_connections` | Gateways with 20 each | With 10 each |
+| --- | --- | --- |
+| 100 (the default of Postgres) | 3 | 7 |
+| 200 | 8 | 17 |
+| 500 | 23 | 47 |
+
+**With a pooler** such as PgBouncer, the sum is for the pooler's `max_client_conn`, and Postgres sees only the pooler's own connections:
+
+- **Session mode** needs nothing, and saves nothing: the gateway keeps its connections.
+- **Transaction mode** works, because a gateway keeps nothing on a session: its locks end with their transaction. Only `sp migrate` needs a [direct connection](#upgrading-replicas-on-postgres).
+- **Prepared statements** are what goes wrong in transaction mode. Set `max_prepared_statements` of PgBouncer (1.21 or later) to `500`, or add `default_query_exec_mode=exec` to the address of the database, which does without them. With neither, requests fail with `prepared statement … does not exist`.
+- Parameters in the address, such as `search_path`, may be refused by the pooler or not reach Postgres. Set them for the database role instead.
+
+The store suite passed on Postgres 17 behind PgBouncer 1.26 in transaction mode, both ways. 🟡 No gateway has run behind one for longer.
+
+### When the database fails over
+
+A gateway gets over it by itself, without a restart. Meanwhile requests get an error, `503 unavailable` for most, and those under way may get `500`.
+
+- **What a client was told is so.** A create that answered `201` is there, and so is its event, once.
+- **A request whose answer got lost** may have been done. With an [`Idempotency-Key`](API.md#idempotency) it can be sent again without being done twice.
+- **What had already happened** when the database went away, such as the end of a create that failed or a usage event, is stored once the database is back. If the gateway stops before that, the reaper removes what is left of a create after 35 minutes, and the usage event is lost. The usage event of a delete can also be lost when the answer to that delete is.
+- **A database whose machine is gone** closes no connection. On Linux a gateway gives up a connection after 20 seconds of silence, and an attempt to connect after 10. A query that takes long is not silence.
+
+With several addresses for the database, add `target_session_attrs=read-write` so that the gateway connects to the one that takes writes:
+
+```text
+postgres://safepit@db1:5432,db2:5432/safepit?target_session_attrs=read-write
+```
+
+🟡 Tested with cut and refused connections, and with a Postgres 17 container taken off its network. Not tested with a real failover to a standby: one that is behind loses what was not copied to it yet, and no gateway can know that.
 
 ## Regions
 

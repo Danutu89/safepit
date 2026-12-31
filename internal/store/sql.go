@@ -18,7 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/jackc/pgx/v5/stdlib"
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 )
@@ -502,10 +502,28 @@ func dirOf(path string) string {
 	return path[:i]
 }
 
-// pgMaxConns bounds the connections of one gateway. Postgres accepts 100 by
-// default, for all replicas together: past that it refuses connections, while
-// a query waiting for a free one only takes longer.
+// pgMaxConns bounds the connections of one gateway, unless SetMaxConns says
+// something else. Postgres accepts 100 by default, for all replicas together:
+// past that it refuses connections, while a query waiting for a free one only
+// takes longer.
 const pgMaxConns = 20
+
+// What --db-max-conns may be. With fewer than MinMaxConns the creates of a few
+// owners (ownerConns each) would leave none for anything else.
+const (
+	DefaultMaxConns = pgMaxConns
+	MinMaxConns     = 5
+	MaxMaxConns     = 1000
+)
+
+// SetMaxConns has s open at most n connections to Postgres. It changes nothing
+// for SQLite.
+func (s *SQL) SetMaxConns(n int) {
+	if s.pg {
+		s.db.SetMaxOpenConns(n)
+		s.db.SetMaxIdleConns(n)
+	}
+}
 
 // OpenPostgres opens a Postgres-backed store.
 func OpenPostgres(dsn string) (*SQL, error) {
@@ -527,16 +545,15 @@ func openPostgres(ctx context.Context, dsn string, o MigrateOptions, all []migra
 
 func openPgx(dsn string) (*sql.DB, error) {
 	// The driver's own parse errors quote the DSN and may show its password.
-	if _, err := pgx.ParseConfig(dsn); err != nil {
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
 		if _, err := url.Parse(dsn); err != nil {
 			return nil, errors.New("store: the postgres DSN is not a valid URL (percent-encode special characters in the user and the password)")
 		}
 		return nil, errors.New("store: the postgres DSN has a wrong port, sslmode or other option")
 	}
-	db, err := sql.Open("pgx", dsn)
-	if err != nil {
-		return nil, err
-	}
+	cfg.DialFunc = dialPostgres
+	db := stdlib.OpenDB(*cfg)
 	db.SetMaxOpenConns(pgMaxConns)
 	db.SetMaxIdleConns(pgMaxConns)
 	db.SetConnMaxIdleTime(5 * time.Minute)
@@ -1382,45 +1399,30 @@ func (s *SQL) GetSandboxes(ctx context.Context, ids []string) ([]Sandbox, error)
 }
 
 func (s *SQL) UpdateSandbox(ctx context.Context, sb Sandbox, evs ...Event) error {
-	q, args, err := s.updateSandbox(sb)
+	u, err := s.updateSandbox(sb)
 	if err != nil {
 		return err
 	}
-	return s.changeWith(ctx, evs, q, args...)
+	return s.changeSandbox(ctx, u, evs)
 }
 
-// updateSandbox is the statement of UpdateSandbox.
-func (s *SQL) updateSandbox(sb Sandbox) (string, []any, error) {
+// updateSandbox is what UpdateSandbox does.
+func (s *SQL) updateSandbox(sb Sandbox) (sandboxUpdate, error) {
 	now := time.Now().UTC()
 	meta, err := encodeMeta(sb.Metadata)
 	if err != nil {
-		return "", nil, err
+		return sandboxUpdate{}, err
 	}
-	q := `UPDATE sandboxes SET
-		owner_id = ?, template_id = ?, runtime = ?, snapshot_key = ?,
+	set := `owner_id = ?, template_id = ?, runtime = ?, snapshot_key = ?,
 		node_id = CASE WHEN moves = ? THEN ? ELSE node_id END, state = CASE WHEN moves = ? THEN ? ELSE state END,
 		suspended = CASE WHEN moves <> ? OR node_id = ? THEN suspended ELSE '' END,
 		guard_due = CASE WHEN moves <> ? OR COALESCE(node_id, '') = ? THEN guard_due ELSE ? END,
-		parent_id = ?, metadata = ` + s.metaExpr() + `, preview_auth = ?, updated_at = ?, deleted_at = ?
-		WHERE id = ? AND deleted_at IS NULL`
-	return q, []any{
+		parent_id = ?, metadata = ` + s.metaExpr() + `, preview_auth = ?, updated_at = ?, deleted_at = ?`
+	return sandboxUpdate{id: sb.ID, set: set, setArgs: []any{
 		sb.OwnerID, sb.TemplateID, sb.Runtime, nullStr(sb.SnapshotKey),
 		sb.Moves, nullStr(sb.NodeID), sb.Moves, sb.State, sb.Moves, sb.NodeID,
 		sb.Moves, sb.NodeID, s.boolArg(true),
-		nullStr(sb.ParentID), meta, sb.PreviewAuth, s.timeArg(now), s.timePtr(sb.DeletedAt), sb.ID}, nil
-}
-
-// changeWith runs q and adds evs, or answers ErrNotFound when q changed nothing.
-func (s *SQL) changeWith(ctx context.Context, evs []Event, q string, args ...any) error {
-	if len(evs) == 0 {
-		return affected(s.exec(ctx, q, args...))
-	}
-	return s.withTx(ctx, func(tx *sql.Tx) error {
-		if err := affected(tx.ExecContext(ctx, s.rebind(q), args...)); err != nil {
-			return err
-		}
-		return s.addEvents(ctx, tx, evs...)
-	})
+		nullStr(sb.ParentID), meta, sb.PreviewAuth, s.timeArg(now), s.timePtr(sb.DeletedAt)}}, nil
 }
 
 func (s *SQL) ChangeSandbox(ctx context.Context, id string, c SandboxChange) error {
@@ -1557,9 +1559,10 @@ func (s *SQL) DeleteSandbox(ctx context.Context, id string, evs ...Event) error 
 }
 
 func (s *SQL) MarkSandboxLost(ctx context.Context, id, reason string, evs ...Event) (bool, error) {
-	err := s.changeWith(ctx, evs,
-		"UPDATE sandboxes SET state = 'lost', state_reason = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL AND state IN ('running', 'paused', 'hibernated')",
-		reason, s.timeArg(time.Now().UTC()), id)
+	err := s.changeSandbox(ctx, sandboxUpdate{
+		id: id, set: "state = 'lost', state_reason = ?, updated_at = ?", setArgs: []any{reason, s.timeArg(time.Now().UTC())},
+		and: "state IN ('running', 'paused', 'hibernated')",
+	}, evs)
 	if errors.Is(err, ErrNotFound) {
 		return false, nil
 	}
@@ -1580,6 +1583,16 @@ func (s *SQL) AppendUsage(ctx context.Context, e UsageEvent) error {
 		e.SandboxID, e.OwnerID, e.Kind, e.Quantity, s.timeArg(e.At)).Scan(&e.ID)
 	if err == nil {
 		s.boundWAL(ctx)
+	}
+	return err
+}
+
+func (s *SQL) AppendUsageAgain(ctx context.Context, e UsageEvent) error {
+	var one int
+	err := s.queryRow(ctx, "SELECT 1 FROM usage_events WHERE owner_id = ? AND at = ? AND sandbox_id = ? AND kind = ? LIMIT 1",
+		e.OwnerID, s.timeArg(e.At), e.SandboxID, e.Kind).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return s.AppendUsage(ctx, e)
 	}
 	return err
 }

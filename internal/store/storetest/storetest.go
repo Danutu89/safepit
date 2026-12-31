@@ -527,9 +527,15 @@ func testUsage(t *testing.T, st store.Store) {
 	must(t, st.AppendUsage(ctx, store.UsageEvent{SandboxID: "s2", OwnerID: "o2", Kind: "exec", Quantity: 5, At: at2}))
 	must(t, st.AppendUsage(ctx, store.UsageEvent{SandboxID: "s1", OwnerID: "o1", Kind: "destroy", Quantity: 2}))
 
+	// After an error nobody knows whether it was stored.
+	at3 := time.Now().UTC().Add(time.Second)
+	must(t, st.AppendUsageAgain(ctx, store.UsageEvent{SandboxID: "s1", OwnerID: "o1", Kind: "pause", At: at3}))
+	must(t, st.AppendUsageAgain(ctx, store.UsageEvent{SandboxID: "s1", OwnerID: "o1", Kind: "pause", At: at3}))
+	must(t, st.AppendUsageAgain(ctx, store.UsageEvent{SandboxID: "s2", OwnerID: "o2", Kind: "exec", Quantity: 5, At: at2}))
+
 	all, err := st.ListUsage(ctx, "")
 	must(t, err)
-	if len(all) != 3 {
+	if len(all) != 4 || all[3].Kind != "pause" || all[3].Quantity != 1 {
 		t.Fatalf("list usage: %+v", all)
 	}
 	if all[0].ID <= 0 || all[1].ID <= all[0].ID || all[2].ID <= all[1].ID {
@@ -547,7 +553,7 @@ func testUsage(t *testing.T, st store.Store) {
 
 	s1, err := st.ListUsage(ctx, "s1")
 	must(t, err)
-	if len(s1) != 2 || s1[0].Kind != "create" || s1[1].Kind != "destroy" {
+	if len(s1) != 3 || s1[0].Kind != "create" || s1[1].Kind != "destroy" {
 		t.Fatalf("usage s1: %+v", s1)
 	}
 	none, err := st.ListUsage(ctx, "s3")

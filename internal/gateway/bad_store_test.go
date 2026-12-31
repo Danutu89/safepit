@@ -103,6 +103,9 @@ func (b *badStore) UpdateSandbox(ctx context.Context, sb store.Sandbox, evs ...s
 func (b *badStore) DeleteSandbox(ctx context.Context, id string, evs ...store.Event) error {
 	return cmpErr(b.hit("DeleteSandbox"), func() error { return b.Memory.DeleteSandbox(ctx, id, evs...) })
 }
+func (b *badStore) AppendUsage(ctx context.Context, e store.UsageEvent) error {
+	return cmpErr(b.hit("AppendUsage"), func() error { return b.Memory.AppendUsage(ctx, e) })
+}
 func (b *badStore) CreateSandboxWithQuota(ctx context.Context, sb store.Sandbox, q store.Quota) error {
 	return cmpErr(b.hit("CreateSandbox"), func() error { return b.Memory.CreateSandboxWithQuota(ctx, sb, q) })
 }
