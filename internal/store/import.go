@@ -220,14 +220,18 @@ func (s *SQL) importState(ctx context.Context, d memData) error {
 		if n.LastHeartbeat.IsZero() {
 			n.LastHeartbeat = n.CreatedAt
 		}
+		labels, err := labelsText(n.Labels)
+		if err != nil {
+			return err
+		}
 		if err := exec(`INSERT INTO nodes
 			(id, url, runtime, capacity, token_hash, token_enc, state, sandboxes, version, cpu_template, snapshots_shared, last_heartbeat, created_at,
-			 pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, cordoned, features, owner_id, resources, built)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, cordoned, features, owner_id, resources, labels, built)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			n.ID, n.URL, n.Runtime, n.Capacity, n.TokenHash, nullStr(n.TokenEnc), n.State, n.Sandboxes, n.Version,
 			n.CPUTemplate, s.boolArg(n.SnapshotsShared), s.timeArg(n.LastHeartbeat), s.timeArg(n.CreatedAt),
 			n.PendingTokenHash, nullStr(n.PendingTokenEnc), s.timeArgOrNil(n.PendingTokenIssuedAt),
-			s.timeArgOrNil(n.TokenIssuedAt), s.boolArg(n.TokenRotate), s.boolArg(n.Cordoned), n.Features, n.OwnerID, n.Resources, n.Built); err != nil {
+			s.timeArgOrNil(n.TokenIssuedAt), s.boolArg(n.TokenRotate), s.boolArg(n.Cordoned), n.Features, n.OwnerID, n.Resources, labels, n.Built); err != nil {
 			return err
 		}
 	}

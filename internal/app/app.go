@@ -52,6 +52,8 @@ type Config struct {
 	LoginURL string
 	// Region is the region of this installation ("" = none): gateway.Config.
 	Region string
+	// BrowserOrigins is gateway.Config.BrowserOrigins, separated by commas.
+	BrowserOrigins string
 	// PublicURL is how clients reach the gateway; defaults to the listen address.
 	PublicURL string
 	// DataDir holds state.json, snapshots and sandboxes. "" = temp, nothing kept.
@@ -173,6 +175,9 @@ type Config struct {
 	// Resources counts nothing when it is zero: node.DefaultResources is what
 	// the command line begins with.
 	Resources node.ResourceSettings
+	// NodeLabels are what the node says of itself when it joins, see
+	// proto.RegisterNodeRequest.
+	NodeLabels proto.NodeLabels
 
 	DefaultEgress *proto.EgressPolicy
 	Logger        *slog.Logger
@@ -310,6 +315,12 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 		return nil, errors.New("--region applies to the gateway role (gateway or all), not node")
 	}
 	if err := gateway.CheckRegion(cfg.Region); err != nil {
+		return nil, err
+	}
+	if cfg.BrowserOrigins != "" && cfg.Role == "node" {
+		return nil, errors.New("--browser-origins applies to the gateway role (gateway or all), not node")
+	}
+	if _, err := gateway.ParseBrowserOrigins(cfg.BrowserOrigins); err != nil {
 		return nil, err
 	}
 	if err := gateway.CheckLoginURL(cfg.LoginURL); err != nil {
@@ -771,7 +782,14 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 		st.Close()
 		return err
 	}
+	origins, err := gateway.ParseBrowserOrigins(cfg.BrowserOrigins) // checked by Start
+	if err != nil {
+		closeLn()
+		st.Close()
+		return err
+	}
 	gcfg := gateway.Config{
+		BrowserOrigins:       origins,
 		Store:                st,
 		Domain:               cfg.Domain,
 		PublicURL:            a.URL,
@@ -1007,6 +1025,7 @@ func (a *App) startNode(ctx context.Context, cfg *Config) error {
 		TickInterval:   cfg.TickInterval,
 		SharedCPU:      cfg.SharedCPU,
 		Resources:      cfg.Resources,
+		Labels:         cfg.NodeLabels,
 		TokenPath:      filepath.Join(cfg.DataDir, "node-token"),
 		StateDir:       stateDir,
 		// The default store is in the data directory.

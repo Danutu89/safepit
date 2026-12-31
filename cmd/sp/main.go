@@ -217,6 +217,7 @@ type commonFlags struct {
 	metrics     *string
 	sharedCPU   node.CPUSettings
 	resources   node.ResourceSettings
+	labels      proto.NodeLabels
 }
 
 func addNodeFlags(fs *flag.FlagSet, c *commonFlags) {
@@ -247,6 +248,7 @@ func addNodeFlags(fs *flag.FlagSet, c *commonFlags) {
 	fs.Float64Var(&c.resources.MemoryOvercommit, "memory-overcommit", c.resources.MemoryOvercommit, "how many times this node gives out its memory (0 = don't count it)")
 	fs.Float64Var(&c.resources.CPUOvercommit, "cpu-overcommit", c.resources.CPUOvercommit, "how many times this node gives out its CPUs (0 = don't count them)")
 	fs.IntVar(&c.resources.PortMbps, "port-speed", 0, "speed of this machine's network port in `Mbit/s`: sandboxes with an egress_rate are spread by it (0 = not known)")
+	fs.Var(&c.labels, "label", "`NAME=VALUE` of this machine, for the pools of nodes: provider, zone, kind (metal or vm) or pool; repeat it for more. It counts when the node joins for the first time, then sp node label changes it")
 	c.nodeID = fs.String("id", "", "node id (default: hostname)")
 	c.snapshots = fs.String("snapshots", "", "snapshot store: disk:<dir> (default <data-dir>/snapshots) or s3://bucket/prefix?endpoint=…&region=…")
 	c.verbose = fs.Bool("v", false, "debug logs")
@@ -306,6 +308,7 @@ func cmdServer(args []string) error {
 	adminListen := fs.String("admin-listen", "", "address for the admin API, with the TLS of the gateway; keep it private, e.g. 127.0.0.1:8081 (default: no admin API)")
 	backupStamp := fs.String("backup-stamp", "", "`FILE` that your backup of the database touches each time it ends well, for the metric of its age (default: none)")
 	loginURL := fs.String("login-url", "", "`URL` of a service where people log in to get an API key with sp login (default: none, sp login asks for a key)")
+	browserOrigins := fs.String("browser-origins", "", "`origins` of the web pages that may open terminals and files with the browser tokens of the admin API, comma-separated, such as https://app.example.com (default: none)")
 	region := fs.String("region", os.Getenv("SAFEPIT_REGION"), "`name` of the region that this installation is, such as eu, for the API keys and join tokens it makes; the same on every gateway of a database, which keeps it (default: none)")
 	hideEnv(fs, "region", "SAFEPIT_REGION")
 	c.publicURL = fs.String("public-url", "", "public URL of the gateway (default http://localhost:<port>, or the --listen address if localhost does not reach it)")
@@ -402,6 +405,7 @@ func cmdServer(args []string) error {
 		BackupStamp:          *backupStamp,
 		LoginURL:             *loginURL,
 		Region:               *region,
+		BrowserOrigins:       *browserOrigins,
 		PublicURL:            public,
 		DataDir:              *c.dataDir,
 		Store:                *c.storeKind,
@@ -429,6 +433,7 @@ func cmdServer(args []string) error {
 		HibernateAfter:       *c.hibernate,
 		SharedCPU:            c.sharedCPU,
 		Resources:            c.resources,
+		NodeLabels:           c.labels,
 		Snapshots:            *c.snapshots,
 		PreviewSecret:        *previewSecret,
 		ReaperInterval:       *reaperInterval,
@@ -589,6 +594,7 @@ func cmdJoin(args []string) error {
 		HibernateAfter:      *c.hibernate,
 		SharedCPU:           c.sharedCPU,
 		Resources:           c.resources,
+		NodeLabels:          c.labels,
 		Snapshots:           *c.snapshots,
 		MetricsListen:       *c.metrics,
 		Logger:              logger(*c.verbose),

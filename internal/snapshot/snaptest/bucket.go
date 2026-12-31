@@ -153,11 +153,22 @@ func (b *Bucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Key  string `xml:"Key"`
 			Size int    `xml:"Size"`
 		}
+		type common struct {
+			Prefix string `xml:"Prefix"`
+		}
 		var out struct {
 			XMLName  xml.Name `xml:"ListBucketResult"`
 			Contents []entry  `xml:"Contents"`
+			Common   []common `xml:"CommonPrefixes"`
 		}
+		delimiter := r.URL.Query().Get("delimiter")
 		for _, k := range b.Keys(key) {
+			if dir, _, ok := strings.Cut(k[len(key):], delimiter); delimiter != "" && ok {
+				if at := (common{key + dir + delimiter}); !slices.Contains(out.Common, at) {
+					out.Common = append(out.Common, at)
+				}
+				continue
+			}
 			out.Contents = append(out.Contents, entry{k, len(b.Get(k))})
 		}
 		xml.NewEncoder(w).Encode(out)

@@ -3,6 +3,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -346,4 +347,76 @@ func TestLostNode(t *testing.T) {
 	}
 	// What ran on n1 had nothing in the bucket.
 	waitFor(t, 5*time.Second, "the bucket to be empty", func() bool { return len(b.Keys("")) == 0 })
+}
+
+// A node is gone for good while the bucket still has the last snapshot of a sandbox
+// that ran on it. Once that one is deleted, nobody can read it, and whoever leads the
+// gateways has another node delete it. What others have in the bucket stays.
+func TestLeftoversOfALostNode(t *testing.T) {
+	env := startHA(t, haOpts{})
+	env.cordon("node1", true)
+	b := snaptest.New(t)
+	n1 := env.addSealed("n1", filepath.Join(env.dir, "n1"), b, 0)
+	waitFor(t, 5*time.Second, "replica A to lead", func() bool { return env.a.Gateway.IsLeader() })
+	c := env.apiA
+	ran, sleeps := createSandbox(t, c), createSandbox(t, c)
+	c.write(sleeps, "/note", "kept")
+	for _, id := range []string{ran, sleeps} {
+		env.asleep(id)
+		env.told(id)
+	}
+	c.want(http.StatusOK, "POST", "/v1/sandboxes/"+ran+"/resume", nil, nil)
+	n2 := env.addSealed("n2", filepath.Join(env.dir, "n2"), b, 0)
+	had := b.Copy()
+	env.dies(n1)
+	// Here it ended in order, and deleted that. One that dies doesn't.
+	for k, data := range had {
+		if strings.HasPrefix(k, "sandboxes/"+ran+"/") {
+			b.Put(k, data)
+		}
+	}
+	if len(b.Keys("sandboxes/"+ran+"/")) == 0 {
+		t.Fatal("a sandbox that runs has nothing in the bucket, so this tests nothing")
+	}
+	got := env.loses("n1", false)
+	if got[ran].State != store.MoveLost || got[sleeps].State != store.MoveDone {
+		t.Fatalf("%+v", got)
+	}
+	gone := createSandbox(t, c)
+	c.want(http.StatusNoContent, "DELETE", "/v1/sandboxes/"+gone, nil, nil)
+	c.want(http.StatusNoContent, "DELETE", "/v1/sandboxes/"+ran, nil, nil)
+	b.Put("sandboxes/"+gone+"/hibernate/manifest.json", []byte("{}")) // deleted only now
+	b.Put("sandboxes/unknown/hibernate/manifest.json", []byte("{}"))  // of nobody here
+	b.Put("templates/"+ran+"/manifest.json", []byte("{}"))            // no sandbox
+	db, err := sql.Open("sqlite", store.NewSQLiteDSN(filepath.Join(env.dir, "safepit.db")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("UPDATE sandboxes SET deleted_at = ? WHERE id = ?", time.Now().Add(-7*time.Hour).UnixNano(), ran); err != nil {
+		t.Fatal(err)
+	}
+	was := b.Copy()
+
+	// A looked at the bucket when it began to lead, and does so again in an hour. B
+	// leads now, and looks at once.
+	env.front.SetTarget(env.b.URL)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := env.a.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 30*time.Second, "what is left of the lost sandbox to go", func() bool { return len(b.Keys("sandboxes/"+ran+"/")) == 0 })
+	for k := range was {
+		if !strings.HasPrefix(k, "sandboxes/"+ran+"/") && b.Get(k) == nil {
+			t.Errorf("%s is gone too", k)
+		}
+	}
+	c = env.apiB
+	waitFor(t, 15*time.Second, "the other one to wake", func() bool {
+		return c.do("POST", "/v1/sandboxes/"+sleeps+"/resume", nil, nil) == http.StatusOK
+	})
+	if got := c.read(sleeps, "/note"); got != "kept" {
+		t.Errorf("%q\n%s", got, n2.log)
+	}
 }

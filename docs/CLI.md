@@ -1137,8 +1137,9 @@ Extra or misplaced positional arguments fail without changing anything (the same
 | `sp migrate [--check]` | Bring the database up to date before a new version starts | [below](#sp-migrate) |
 | `sp token create \| ls \| revoke <id>` | Manage worker join tokens. With `create --owner O` the nodes that join are [for that owner only](ADMIN-API.md#nodes-of-an-owner) | [TOKENS.md](TOKENS.md) |
 | `sp node ls \| rotate <id> \| revoke <id>` | View worker nodes, with what is [free](CONFIGURATION.md#what-a-node-gives-out) on each; rotate or revoke their tokens | [TOKENS.md](TOKENS.md) |
-| `sp node cordon <id> \| uncordon <id>` | Stop giving a node new sandboxes, or start again; those it has go on | [ADMIN-API.md](ADMIN-API.md#nodes) |
-| `sp node drain <id>` | Move everything off a node, for a reboot of its host | [below](#sp-node-drain-and-sp-node-move) |
+| `sp node cordon <id> \| uncordon <id>` | Stop giving a node new sandboxes, or start again; those it has go on. With `--label NAME=VALUE` every node that has it | [ADMIN-API.md](ADMIN-API.md#nodes) |
+| `sp node label <id> NAME=VALUE…` | Say of a node its `provider`, `zone`, `kind` (`metal` or `vm`) and `pool`. `NAME=` takes one away, and what isn't named stays | [CONFIGURATION.md](CONFIGURATION.md#pools-of-nodes) |
+| `sp node drain <id> \| --label NAME=VALUE` | Move everything off a node, for a reboot of its host, or off every node with a label | [below](#sp-node-drain-and-sp-node-move) |
 | `sp node sleep-all <id>` | Put all sandboxes of a node to sleep on it, for a reboot of its host | [below](#sp-node-sleep-all) |
 | `sp node move <sandbox> [--to <node>]` | Move one sandbox to another node | [below](#sp-node-drain-and-sp-node-move) |
 | `sp node lost <id>` | Give the sleeping sandboxes of a node that is gone to other nodes | [below](#sp-node-lost) |
@@ -1173,10 +1174,21 @@ It needs:
 | `--timeout` | How long to try a sandbox that is in use, or that finds no room. Default: `10m` |
 | `--force` | Also one with commands, terminals, tunnels or desktops open: they are cut |
 | `--check` | Move nothing, and say for each whether it could move now. Doesn't cordon |
+| `--label` | `sp node drain` only: every node with this label, instead of one. Repeat it for those that have all of them |
 | `--to` | `sp node move` only. Default: the node with the most room |
 | `--data-dir`, `--store` | The store of the gateway, as for `sp node ls` |
 
 `sp node drain` prints a line for each sandbox and why one stays. It exits with an error if something is left, also with `--check`. The node then stays cordoned: run it again, or uncordon it. Ctrl-C ends only the command, not what it asked for.
+
+**A whole provider:**
+
+```bash
+sp node drain --label provider=hetzner --check
+sp node drain --label provider=hetzner
+sp node uncordon --label provider=hetzner   # if they come back
+```
+
+All nodes with the label are cordoned before the first sandbox moves, so new ones go elsewhere at once, and nothing goes from one of these nodes to another. A sandbox whose owner may use [no other node](ADMIN-API.md#pools-of-an-owner) stays. If the machines are gone already, nothing can move: use [`sp node lost`](#sp-node-lost) for each.
 
 A move that is cut anywhere, by a crash of a node or of the gateway, leaves the sandbox whole on one of the two nodes ([how](design/MOVING.md)).
 

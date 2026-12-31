@@ -66,25 +66,36 @@ func takesNew(n store.Node) bool {
 	return !n.Cordoned && n.State != proto.NodeDraining && !allSleep(n) && !TooOld(n)
 }
 
-// whyNone adds to an error that no node on that side took a sandbox what the
-// owner of the nodes can do about it.
-func whyNone(nodes []store.Node, on side) string {
+// whyNone adds to an error that no node takes a sandbox what else there is to
+// know: about the nodes that w may use, and no others. Only for those of the
+// owner it has their names: nobody else can do anything about them.
+func (w placing) whyNone(nodes []store.Node) string {
 	var old, asleep []string
 	for _, n := range nodes {
 		switch {
-		case !on.has(n) || n.State == "revoked" || time.Since(n.LastHeartbeat) > NodeTTL:
+		case !w.on.has(n) || !w.pools.Allows(n.Labels) || n.State == "revoked" || time.Since(n.LastHeartbeat) > NodeTTL:
 		case TooOld(n):
 			old = append(old, n.ID)
 		case allSleep(n):
 			asleep = append(asleep, n.ID)
 		}
 	}
-	why := ""
-	if slices.Sort(old); len(old) > 0 {
-		why += "; the version of Safepit on " + strings.Join(old, ", ") + " is too old for new sandboxes: upgrade it"
+	which := func(ids []string) string {
+		if w.on == "" {
+			return "some of them"
+		}
+		slices.Sort(ids)
+		return strings.Join(ids, ", ")
 	}
-	if slices.Sort(asleep); len(asleep) > 0 {
-		why += "; all sandboxes sleep for a restart of " + strings.Join(asleep, ", ")
+	why := ""
+	if len(old) > 0 {
+		why += "; the version of Safepit on " + which(old) + " is too old for new sandboxes"
+		if w.on != "" {
+			why += ": upgrade it"
+		}
+	}
+	if len(asleep) > 0 {
+		why += "; all sandboxes sleep for a restart of " + which(asleep)
 	}
 	return why
 }

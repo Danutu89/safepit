@@ -130,7 +130,12 @@ func (s *Server) takeOver(ctx context.Context, r store.MoveRequest) (to string, 
 	})
 	// It stays asleep, so it needs no room yet. When it wakes, its node looks for that
 	// as for any other (moves_wake.go).
-	w := placing{on: side(from.OwnerID), runtime: from.Runtime, not: map[string]bool{}}
+	own, err := s.ownerOf(ctx, sb.OwnerID)
+	if err != nil {
+		return "", err
+	}
+	on := side(from.OwnerID)
+	w := placing{on: on, runtime: from.Runtime, like: &from, pools: poolsOf(own, on), not: map[string]bool{}}
 	var why []error
 	for missing := 0; ; {
 		n, _, err := s.pickNode(ctx, nodes, w)
@@ -138,7 +143,7 @@ func (s *Server) takeOver(ctx context.Context, r store.MoveRequest) (to string, 
 			return "", err
 		}
 		if n.ID == "" {
-			why = append(why, errors.New("no other node with this snapshot store and the runtime "+from.Runtime+" is ready and has room"))
+			why = append(why, errors.New("no other node with this snapshot store and the runtime "+from.Runtime+w.whose()+" is ready and has room"))
 			return "", errors.Join(why...)
 		}
 		w.not[n.ID] = true

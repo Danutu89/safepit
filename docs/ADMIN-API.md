@@ -6,7 +6,7 @@ A server describes its routes and types in `GET /admin/v1/openapi.json`, and `fe
 
 - [Access](#access) · [Errors](#errors) · [Acting for an owner](#acting-for-an-owner)
 - [Owners and limits](#owners-and-limits) · [Guards](#guards) · [Suspension](#suspension) · [Default template](#default-template)
-- [Keys](#keys) · [Secrets](#secrets) · [Agent accounts](#agent-accounts)
+- [Keys](#keys) · [Browser tokens](#browser-tokens) · [Secrets](#secrets) · [Agent accounts](#agent-accounts)
 - [Nodes](#nodes) · [Join tokens](#join-tokens) · [Nodes of an owner](#nodes-of-an-owner)
 - [Usage](#usage) · [Events](#events)
 - [Changes to the public API](#changes-to-the-public-api) · [Login with a browser](#login-with-a-browser)
@@ -36,7 +36,7 @@ No HTTP route makes, lists or changes admin tokens.
 | Admin address, `/v1` and `/mcp` | `401` | [for an owner](#acting-for-an-owner) | `401` |
 
 - API keys and admin tokens are in different tables and are looked up by different code: no policy and no lack of one makes a key an admin token.
-- The admin address serves no previews, no desktop links, no `/internal` and no relay between replicas. Browsers are refused: a request with an `Origin` header gets `403`.
+- The admin address serves no previews, no desktop links, no `/internal` and no relay between replicas. Browsers are refused: a request with an `Origin` header gets `403`. A page gets a [token of its own](#browser-tokens) for the main address.
 - An admin token can do everything on this page, for all owners. Keep the address on a private network.
 - Every request that changes something is logged with the id of the token, the route, the owner and `X-Safepit-Actor`, never with its body.
 - With several replicas, each one that has `--admin-listen` serves all of it.
@@ -49,7 +49,7 @@ Conventions are those of [API.md](API.md#errors-and-limits): JSON, [strict bodie
 {"version": "0.2.0", "features": ["keys", "secrets", "limits"], "event_retention_sec": 2592000, "usage_grace_sec": 86400}
 ```
 
-The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events`, `agent_accounts`, `queue`, `owner_guard`, `disk_usage`, `owner_nodes`, `moves`, `lost_nodes`, `own_limits` (limits that are only for [nodes of an owner](#nodes-of-an-owner)), `node_versions` ([`built` and `too_old`](#the-version-of-a-node)) and `node_sleep` ([all of a node sleep](#before-a-machine-reboots)). One is there only when all of it works.
+The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events`, `agent_accounts`, `queue`, `owner_guard`, `disk_usage`, `owner_nodes`, `moves`, `lost_nodes`, `browser_tokens`, `node_labels`, `owner_pools`, `own_limits` (limits that are only for [nodes of an owner](#nodes-of-an-owner)), `node_versions` ([`built` and `too_old`](#the-version-of-a-node)) and `node_sleep` ([all of a node sleep](#before-a-machine-reboots)). One is there only when all of it works.
 
 With [`--region`](CONFIGURATION.md#regions) there is also `"region": "eu"`.
 
@@ -114,7 +114,7 @@ An owner is there from its first key or sandbox, or from the first `PATCH` or su
 | --- | --- | --- |
 | `GET` | `/admin/v1/owners` | List, by id, in pages. `suspended=true` or `false` |
 | `GET` | `/admin/v1/owners/{owner}` | One, with what it uses (`in_use`) |
-| `PATCH` | `/admin/v1/owners/{owner}` | `{"limits"?, "default"?, "starts_blocked"?}`. Makes it if there is none |
+| `PATCH` | `/admin/v1/owners/{owner}` | `{"limits"?, "default"?, "pools"?, "starts_blocked"?}`. Makes it if there is none |
 
 ```http
 PATCH /admin/v1/owners/ws_7f3k
@@ -154,6 +154,29 @@ PATCH /admin/v1/owners/ws_7f3k
 - **Storage** is known only when it is written. While an owner is at or over the limit, what the table says is refused. A snapshot that turns out not to fit fails, with the reason in its `error`, and its files are deleted. A sandbox that goes to sleep is never refused, because the other choice is to lose its work: it may take the owner over the limit. Sleeping, waking and deleting always work.
 - A key's own `max_concurrent` holds as well; the smaller one wins.
 - `GET /v1/me` shows the owner's clients their limits.
+
+## Pools of an owner
+
+With `owner_pools` in `features`. Which nodes the sandboxes of an owner go to, by the [labels](CONFIGURATION.md#pools-of-nodes) of the nodes. `PATCH /admin/v1/owners/{owner}`:
+
+```json
+{"pools": {"prefer": [{"kind": "vm"}]}}
+```
+
+| | | Left out |
+| --- | --- | --- |
+| `allow` | Only nodes that have all the labels of one of these. Never another one: without room there, a create is `503`, and one in the queue waits | Every node |
+| `prefer` | Nodes with the labels of the first of these come first, then those of the second. The others get a sandbox only when none of these has room | No difference |
+
+So the example is a plan that runs on virtual machines and goes to bare metal only when those are full. `{"pools": {"allow": [{"kind": "vm"}]}}` never goes there. Both can be used together.
+
+- Each list has up to 16 entries. `allow` can't be empty (`400`), and a node without labels is in none. `pools` is replaced whole, and `{}` removes it.
+- **It holds for whatever puts a sandbox on a node:** create, also from a snapshot, the queue, import, fork, a wake that needs another node, a drain, `sp node move --to`, and `sp node lost`.
+- **It moves nothing.** A sandbox stays where it is after a change, runs and wakes there. If `allow` doesn't have its node any more, its forks have to go to another node or are `409`.
+- A fork stays on the node of its source while there is room, also on one that isn't preferred: it is much faster there.
+- Sandboxes with a memory go to a node with the same processor first, and then by `prefer`.
+- The [nodes of the owner](#nodes-of-an-owner) are in no pool: the rule says nothing about them, and never sends anything from there to other nodes.
+- Clients don't see it, but for the text of the `503`.
 
 ## Guards
 
@@ -362,6 +385,59 @@ POST /admin/v1/owners/ws_7f3k/keys
 - A key is stored as a hash. No route shows it again. `prefix` is its beginning, with the [region](CONFIGURATION.md#regions) if there is one and 9 characters after it.
 - `last_used` is up to a minute old, and names [the program](#who-uses-a-key) that used it then: `{"at": "2027-01-10T09:12:00Z", "client": {"kind": "cli", "name": "sp", "version": "0.2.0"}}`. It isn't there for a key that was not used since the server keeps it.
 
+## Browser tokens
+
+So that a terminal or a file goes from the page to the gateway of its region without passing through your service. A token opens **one** terminal, or reads or writes **one** file, **once**, within 30 seconds. [Why it is made like this](design/BROWSER-TOKEN.md).
+
+Start every gateway with the origins of your pages, `--browser-origins https://app.example.com`. Without it there is no `browser_tokens` in `features`, and a request for a token is `501`.
+
+| Method | Path | |
+| --- | --- | --- |
+| `POST` | `/admin/v1/owners/{owner}/browser-tokens` | `{"sandbox_id", "person", "action", "path"?}` → `201` with `token`, shown only here |
+| `DELETE` | `/admin/v1/owners/{owner}/people/{person}/browser-tokens` | Take back all that a person has of this owner → `204`, also when that is nothing |
+
+```http
+POST /admin/v1/owners/ws_7f3k/browser-tokens
+
+{"sandbox_id": "sbt3jxrsdak64o2nvl", "person": "user_19", "action": "terminal"}
+```
+
+```json
+{"token": "spb_eu_…", "url": "wss://eu.example.com/v1/sandboxes/sbt3jxrsdak64o2nvl/pty", "expires_at": "2027-01-10T09:00:30Z"}
+```
+
+- `action` is `terminal`, `read_file` or `write_file`. The last two need `path`.
+- `person` is an id that you pick, by the rules of an owner id. Safepit only compares it. Don't put a name or an address in it.
+- `url` is `--public-url` with the path. Use it as it is: a token for one path doesn't open another.
+
+**In the page:**
+
+```js
+// A terminal. The messages are those of the API: JSON first, then binary frames.
+const ws = new WebSocket(url, ["safepit.terminal", token]);
+ws.binaryType = "arraybuffer";
+
+// A file, at most 64 MiB
+const file = await (await fetch(url, {headers: {Authorization: `Bearer ${token}`}})).blob();
+await fetch(url, {method: "PUT", headers: {Authorization: `Bearer ${token}`}, body: file});
+```
+
+- Never put the token in a URL, a log or the storage of the page. Ask for a new one for each terminal and file, also to connect again.
+- The page's `Content-Security-Policy` needs the gateway in `connect-src`, with `https:` and `wss:`.
+- A token is spent by the first request that shows it, also when that fails: for another sandbox, action or path (`401`), or because the node is away (`502`, `503`). A request from an origin that isn't listed is `403` and spends nothing.
+- A page isn't told why a WebSocket was refused. Ask for the sandbox to find out.
+- Lists of files, deleting and everything else still go [through you](#acting-for-an-owner).
+
+**When a person leaves:**
+
+1. Remove the person on your side, so that nobody asks for a token for them any more.
+2. Send the `DELETE`, again until it is `204`. From then on none of their tokens works. Terminals close within 5 seconds on every gateway, with code `1008`, and files on their way are cut.
+
+When you make a token, check the person **after** you have it and before you give it to the page. Otherwise one asked for just before the removal may be made just after it.
+
+- A terminal also ends with its sandbox, the [suspension](#suspension) of the owner, and the revocation of the admin token, and after 7 days. While the database doesn't answer, what is open stays open.
+- **Several replicas:** a token works on all of them. During an upgrade, wait with the first token until every gateway is of this version and has the flag.
+
 ## Secrets
 
 The [named secrets](API.md#named-secrets) of an owner. No answer, error, log or event has a value.
@@ -470,7 +546,7 @@ POST /v1/sandboxes
 | --- | --- | --- |
 | `GET` | `/admin/v1/nodes` | List, revoked ones too |
 | `GET` | `/admin/v1/nodes/{node}` | One |
-| `PATCH` | `/admin/v1/nodes/{node}` | `{"cordoned": true}`: no more sandboxes for it; `false`: again |
+| `PATCH` | `/admin/v1/nodes/{node}` | `{"cordoned"?, "labels"?}`. `cordoned: true`: no more sandboxes for it; `false`: again. `labels` replaces all of them, `{}` removes them |
 | `POST` | `/admin/v1/nodes/{node}/rotate` | A new token at its next heartbeat → `202` |
 | `POST` | `/admin/v1/nodes/{node}/revoke` | Its tokens stop, its tunnels are cut within one heartbeat. `409 node_in_use` without `force=true` |
 | `POST` | `/admin/v1/nodes/{node}/sleep` | [All of its sandboxes sleep](#before-a-machine-reboots), for a reboot → `202` |
@@ -482,10 +558,11 @@ POST /v1/sandboxes
 
 - `state` is `ready`, `draining` (it is about to stop and gets no new sandboxes), `offline` (no heartbeat for 30 seconds) or `revoked`. `cordoned` is apart from it and survives restarts of both sides.
 - A cordoned node gets no new sandboxes: no create, import, or wake of a sandbox from another node. What is on it goes on, wakes there, and can be resized and rebuilt. A fork that can only be made there is `409`.
+- `labels` are `provider`, `zone`, `kind` (`metal` or `vm`) and `pool`, as far as they are set ([what they are](CONFIGURATION.md#pools-of-nodes)). With `node_labels` in `features` of the server. `409` for the node of an owner, which has none.
 - `sandboxes` says how many live ones a node has. To empty it, [move them away](#moving-sandboxes).
 - `resources` is what the node says that it has: `memory_mib`, `cpus`, `disk_mib`, `disk_free_mib`, what it keeps of each (`keep_memory_mib`, `keep_cpus`, `keep_disk_mib`), `memory_overcommit`, `cpu_overcommit` and `port_mbps`. `taken` is the `memory_mib` and `vcpus` of its sandboxes that run or are paused, and `free` what is left of `memory_mib`, `vcpus` and `disk_mib`. What a node doesn't count isn't in `free`; one that is older, or runs `local`, has neither `resources` nor `free`. How they decide where a sandbox goes: [CONFIGURATION.md](CONFIGURATION.md#what-a-node-gives-out).
-- `features` is what the node can do of this contract. Now there are `suspend` (it keeps a sandbox asleep by itself, whoever asks), `usage` (it counts), `states` (it says with every heartbeat what state its sandboxes are in), `attribution` (it keeps who ran a command), `agent_accounts` (it can give a sandbox the files for them), `run` (it can make one that [runs one command](#a-sandbox-that-runs-one-command)) `move` (its sandboxes [can move](#moving-sandboxes)), `resources` (it says what it has, and refuses what doesn't fit), `sealed` (it reads and writes [encrypted snapshots](CONFIGURATION.md#encrypted-snapshots)), `sleeps` (what sleeps on it [outlives it](#lost-nodes)) and `sleep_all` ([all of it can sleep](#before-a-machine-reboots)). A node from before has `[]`.
-- New commands on the server: `sp node cordon <id>`, `sp node uncordon <id>`, `sp node drain <id>`, `sp node move <sandbox>`, `sp node lost <id>` and `sp node sleep-all <id>`.
+- `features` is what the node can do of this contract. Now there are `suspend` (it keeps a sandbox asleep by itself, whoever asks), `usage` (it counts), `states` (it says with every heartbeat what state its sandboxes are in), `attribution` (it keeps who ran a command), `agent_accounts` (it can give a sandbox the files for them), `run` (it can make one that [runs one command](#a-sandbox-that-runs-one-command)) `move` (its sandboxes [can move](#moving-sandboxes)), `resources` (it says what it has, and refuses what doesn't fit), `sealed` (it reads and writes [encrypted snapshots](CONFIGURATION.md#encrypted-snapshots)), `sleeps` (what sleeps on it [outlives it](#lost-nodes)), `sleep_all` ([all of it can sleep](#before-a-machine-reboots)) and `spaces` (it clears [what deleted sandboxes left](ARCHITECTURE.md#what-deleted-sandboxes-leave-in-the-bucket) in its bucket). A node from before has `[]`.
+- New commands on the server: `sp node cordon <id>`, `sp node uncordon <id>`, `sp node label <id>`, `sp node drain <id>`, `sp node move <sandbox>`, `sp node lost <id>` and `sp node sleep-all <id>`.
 
 ### The version of a node
 
@@ -498,6 +575,7 @@ POST /v1/sandboxes
 - A node that doesn't say its date counts as of 31 December 2026: until then none did. That is a node from before, or one that was built outside of the git repository; `-ldflags "-X github.com/Danutu89/safepit/internal/version.BuiltAt=2027-01-31T00:00:00Z"` gives such a build a date. A server that doesn't know its own date refuses no node.
 - A node of an owner can say any date. It only gets sandboxes of that owner anyway.
 - For an owner with only such nodes a create is `503`, as with full ones: it doesn't go to a node of the server. The error names the nodes to upgrade.
+- It comes on top of the [pools of an owner](#pools-of-an-owner): a node has to be new enough and in a pool that the owner may use. If an old one is why there is none, the `503` says so, without its name.
 
 ### Before a machine reboots
 

@@ -941,7 +941,7 @@ call to a node. Requests travel over direct HTTP or over the node's outbound HTT
 
 | Method | Path | Auth | Request → response |
 | --- | --- | --- | --- |
-| `POST` | `/internal/v1/nodes/register` | `Bearer <join token>` (explicit `--join-token` / `SAFEPIT_JOIN_TOKEN` or a `join_tokens` row), or `X-Safepit-Node-Token` matching the node's current/pending token | `{"id", "url", "runtime", "capacity", "version", "cpu_template?", "snapshots_shared?", "sandbox_ids?", "features?", "stored?", "resources?"}` → `{"node_token", "heartbeat_interval_s", "heartbeat_interval_ms?"}` |
+| `POST` | `/internal/v1/nodes/register` | `Bearer <join token>` (explicit `--join-token` / `SAFEPIT_JOIN_TOKEN` or a `join_tokens` row), or `X-Safepit-Node-Token` matching the node's current/pending token | `{"id", "url", "runtime", "capacity", "version", "cpu_template?", "snapshots_shared?", "sandbox_ids?", "features?", "stored?", "resources?", "labels?"}` → `{"node_token", "heartbeat_interval_s", "heartbeat_interval_ms?", "labels?"}` |
 | `POST` | `/internal/v1/nodes/{id}/heartbeat` | `Bearer <node token>` (current or pending; validated by hash on any HA replica) | `{"sandboxes": N, "cpu_template?", "snapshots_shared?", "sandbox_ids?", "features?", "stored?", "usage?", "states?", "resources?"}` → `204`, or `200 {"node_token"?, "usage_taken"?}`, with the token on rotation (`--node-token-ttl` or `sp node rotate`); `404` means re-register |
 | `POST` | `/internal/v1/nodes/{id}/events` | `Bearer <node token>` (current or pending) | `{"events": [{id, sandbox_id, type, reason?, actor?, run?, at}]}`, at most 200 in order → `204`, or `503` when the sandbox of a `sandbox.exited` is still being created: the node sends them again. For [webhooks](#webhooks) and the [admin API](ADMIN-API.md#events); an event sent twice counts once |
 | `POST` | `/internal/v1/nodes/{id}/snapshot-keys` | `Bearer <node token>` (current or pending) | `{"sandboxes": [id]}`, at most 100 → `{"keys": {id: key}}`, the keys of [sealed snapshots](ARCHITECTURE.md#keys-of-sealed-snapshots). Only for sandboxes on this node or moving to it now; the others are left out. A key is made the first time it is asked for |
@@ -955,6 +955,7 @@ Registration and heartbeat rules:
 - A join token of an owner makes a [node of that owner](ADMIN-API.md#nodes-of-an-owner). It can't take the ID of any other node, nor can any other token take the ID of such a node (`409`). `url` is refused (`400`), and `snapshots_shared` is ignored.
 - `features` lists what the node can do that older ones can't, such as `suspend`. `stored` maps each hibernated sandbox to the bytes that it takes. `usage` is `{source, totals: [{sandbox_id, hour, vcpus, memory_mib, active_ms, egress_bytes_in, egress_bytes_out}]}`: totals that only grow, sent again until the gateway answers `usage_taken`. `states` maps each sandbox to its state; it is left out while the node has events to send. Without them the gateway treats the node as [one from before](ADMIN-API.md#upgrades-and-old-versions).
 - `resources` is what the node has and how much of it it gives out: `{memory_mib, cpus, disk_mib, disk_free_mib, keep_memory_mib, keep_cpus, keep_disk_mib, memory_overcommit, cpu_overcommit, port_mbps?}`, where a total of `0` isn't known and an overcommit of `0` isn't counted. Without it, or with numbers that no machine has, only `capacity` counts ([ARCHITECTURE.md](ARCHITECTURE.md#choosing-a-node)).
+- `labels` is what `sp join --label` said, and counts only while the gateway has none for the node. The answer has those that count ([CONFIGURATION.md](CONFIGURATION.md#pools-of-nodes)). `400` for unknown names or values, and for a node of an owner.
 - Using a pending rotation token on heartbeat or tunnel promotes it to current. The old token stays valid until promotion.
 - `sandbox_ids` lists all sandboxes the node holds (`[]` means none; omitted by older nodes or when hibernated records cannot be read). If a live sandbox is missing from the list, the gateway double-checks `GET /internal/v1/held` (which also returns `ended`: `{"sandbox_ids": […], "ended": {"<id>": "<reason>"}}`) before marking it `lost`. Sandboxes being deleted are skipped (a failed delete is re-checked after 3 minutes). Unknown sandboxes are only logged.
 
@@ -981,6 +982,8 @@ Registration and heartbeat rules:
 | `POST` | `/internal/v1/sandboxes/{id}/snapshot` | `{"new_id", key?}` → `NodeSnapshotResponse {manifest_prefix, env?, vcpus?, memory_mib?, disk_mib?, egress?}` under `sandboxes/<new_id>/fork/` |
 | `POST` | `/internal/v1/sandboxes/restore` | `NodeRestoreRequest {id, template, env?, vcpus?, memory_mib?, disk_mib?, egress?, manifest_prefix, key?, idle_pause_sec?, idle_delete_sec?}` → `NodeSandbox` |
 | `DELETE` | `/internal/v1/snapshots?prefix=…` | `204` (cleans up snapshot blobs after a failed cross-node fork) |
+| `GET` | `/internal/v1/spaces` | `proto.Spaces {sandbox_ids, next?}`: the sandboxes that have something in the node's bucket, whoever they belong to; `?after=` is the `next` of the page before. Empty for a `disk:` store. Feature `spaces` |
+| `DELETE` | `/internal/v1/spaces/{id}` | `204`: deletes all that a sandbox has in the bucket (`sandboxes/<id>/`); `409` if the node has the sandbox or a move of it |
 | `PUT` | `/internal/v1/sandboxes/{id}/egress` | `EgressPolicy` → `204` |
 | `GET` | `/internal/v1/sandboxes/{id}/egress/blocked` | `[]BlockedHost {host, port?, count, last_at}`, latest first; `?within_ms=N`. Wakes nothing |
 | `GET` · `DELETE` | `/internal/v1/sandboxes/{id}/auth/{agent}` | Read current agent session (`proto.AuthBundle`, does not wake or count as activity) or wipe it (`204`) |
@@ -1024,8 +1027,9 @@ Admin commands operate directly on the local store (`--data-dir`, default `$SAFE
 | `sp token create [--ttl 24h] [--max-uses N]` | Create a join token; prints plaintext once |
 | `sp token ls` | List join tokens (id, created, expires, uses, max, revoked) |
 | `sp token revoke <id>` | Revoke a join token immediately |
-| `sp node ls` | List nodes (state, runtime, mode/url, last heartbeat, token age, pending, rotate, cordoned, owner, sandboxes and what is free: memory, vCPUs, disk) |
+| `sp node ls` | List nodes (state, runtime, mode/url, last heartbeat, token age, pending, rotate, cordoned, CPU template, labels, owner, sandboxes and what is free: memory, vCPUs, disk) |
 | `sp node cordon <id>` · `sp node uncordon <id>` | Stop giving a node new sandboxes, or start again |
+| `sp node label <id> NAME=VALUE…` | Set the [labels](CONFIGURATION.md#pools-of-nodes) of a node |
 | `sp node drain <id>` · `sp node move <sandbox>` | Move everything off a node, or one sandbox to another node ([how](CLI.md#sp-node-drain-and-sp-node-move)) |
 | `sp node lost <id>` | Give the sleeping sandboxes of a node that is gone to other nodes ([how](CLI.md#sp-node-lost)) |
 | `sp admin create [--name N]` · `ls` · `rotate <id>` · `revoke <id>` | Manage the tokens of the [admin API](ADMIN-API.md#access) |

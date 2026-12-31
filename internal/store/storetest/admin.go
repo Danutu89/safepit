@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/store"
 )
 
@@ -167,10 +168,12 @@ func testCordon(t *testing.T, st store.Store) {
 	swap("none", "", "a", false)
 	n, err := st.GetNode(ctx, "n")
 	must(t, err)
+	must(t, st.SetNodeLabels(ctx, "n", proto.NodeLabels{"kind": "vm"}))
+	n.Labels = proto.NodeLabels{"kind": "metal"} // each of them by its own rule
 	n.Sleep, n.Built = "of an old read", "2027-02-01T00:00:00Z"
 	must(t, st.UpsertNode(ctx, n))
-	if n, err = st.GetNode(ctx, "n"); err != nil || n.Sleep != "a" || n.Built != "2027-02-01T00:00:00Z" {
-		t.Fatalf("%q %q %v", n.Sleep, n.Built, err)
+	if n, err = st.GetNode(ctx, "n"); err != nil || n.Sleep != "a" || n.Built != "2027-02-01T00:00:00Z" || n.Labels["kind"] != "vm" {
+		t.Fatalf("%q %q %v %v", n.Sleep, n.Built, n.Labels, err)
 	}
 	swap("n", "a", "", true)
 	check(false)

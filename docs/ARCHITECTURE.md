@@ -629,7 +629,7 @@ The gateway makes one key per sandbox and one per named snapshot (`internal/gate
 - **For a named snapshot and for a fork**, the key comes with the call that needs it. That of a fork is made for that one fork and nobody stores it. `fork/` is deleted once its memory has all arrived.
 - **Never plain again.** A node writes plain snapshots only as long as no gateway has ever given it a key. After that, without a key, a sandbox stays paused. Whether a snapshot is sealed is what the node's record, the row or the call say, never what the bucket says.
 - **Older nodes** don't have the feature `sealed`. The gateway doesn't give them sealed snapshots, and a fork that includes one goes plain, as before.
-- **Deleted** with the sandbox or the snapshot. What a failed delete leaves in the bucket can't be read any more.
+- **Deleted** with the sandbox or the snapshot. What a failed delete leaves in the bucket can't be read any more, and [is cleared later](#what-deleted-sandboxes-leave-in-the-bucket).
 - A gateway with no cluster secret gives no keys: with a random one they would be lost at its next start.
 
 ##### A sleeping sandbox outlives its node
@@ -641,6 +641,19 @@ With S3, `internal/node/hibernate_shared.go` keeps the record of a sleeping sand
 - **A later record in the bucket than in the row** means that the sandbox fell asleep, or changed, while no gateway answered, or that the database is from a backup. It is taken only with `--accept-unreported`. An older one is never taken.
 - **A node that comes back** hears which sandboxes aren't its own any more, and drops them without touching the bucket. One that came back empty doesn't have its sleeping sandboxes marked `lost`.
 - **While gateways of two versions run**, takeovers wait: an older one can't clear a sleep.
+
+##### What deleted sandboxes leave in the bucket
+
+A node deletes the files of a sandbox together with the sandbox. A node that is gone can't, and one that is cut off may write after the sandbox was deleted. The gateway that runs the reaper has these files cleared (`internal/gateway/leftovers.go`), every hour:
+
+1. A node with the shared bucket lists the sandboxes that have something under `sandboxes/`, a page at a time. Each round asks another node, chosen at random.
+2. The database says which of those were deleted more than 6 hours ago.
+3. The node deletes `sandboxes/<id>/` of each, the manifests first. It refuses for a sandbox that it has, or that is moving from or to it.
+
+- **Only a deleted row counts.** A sandbox that sleeps, moves, is taken over or is marked `lost` has a row that is not deleted. A `lost` one keeps its files until its row goes, 24 hours later. An id that the database doesn't know is left alone: it may be of another installation, or newer than the backup that the database is from.
+- **Six hours** are more than anything can still read them: copies made together all read the `fork/` of the first one, for up to 35 minutes. They are less than the shortest `--history-retention`, after which the row is gone and nobody would know.
+- **It can be cut anywhere.** A deleted sandbox never comes back, so a call that arrives late, two gateways at once, or a node that dies halfway only repeat a deletion. The next round finds what is left, and also what a node wrote late.
+- **`snapshots/`, `bases/` and `templates/`** are never listed or deleted here. Nodes of owners, `disk:` stores and nodes without the feature `spaces` are not asked.
 
 The format is ready for snapshots taken more often and for moving a sandbox between servers: a new snapshot over the old one sends only changed blocks, and a reader with any local file it has a list for (today the template's image) fetches only the blocks it lacks.
 
@@ -684,7 +697,9 @@ A node says at registration and with each heartbeat what it has: memory, CPUs, d
 
 `gateway.Pick` looks at the ready, connected nodes with a heartbeat younger than 30 s (`internal/gateway/scheduler.go`). What is taken on each is the sum over the sandboxes on record that run or are paused, plus those on their way there (`store.LoadByNode`, from the index `sandboxes_node_load` alone). Of the nodes where the sandbox fits, it takes the one with the largest share left of what it has least of. `--capacity` counts sandboxes, hibernated ones too, and applies in addition. If one of the nodes doesn't say what it has, the one with the fewest sandboxes is taken, as before nodes said so. Ties go to the fewest sandboxes, then to the ID.
 
-**The node has the last word.** The records may be late, and two gateways may choose the same node at the same moment. So a node takes the room under its own lock before it starts anything (`internal/node/room.go`), by the same rule (`NodeResources.Fits`), and else answers `503` with the code `node_full`, having done nothing. The gateway then tries the next node, and never one of another [side](#nodes-of-an-owner). A node that is full only because of sandboxes that are just being created is asked anyway, after all others: some of those may end up elsewhere.
+**Pools.** Nodes have labels (`nodes.labels`, migration 46), and an owner may have a rule about them (`owners.pools`, migration 47; [what it says](ADMIN-API.md#pools-of-an-owner)). `Pick` leaves out the nodes that the rule doesn't allow. Of those with room it keeps only the ones that come first by the rule, and what is left on each decides among these. A sandbox that leaves its node with a memory looks at nodes with the same CPU template before that. Every way to a node goes through `Pick` with the rule (`placing.pools`), but a fork, which first asks whether the node of its source is allowed. A node writes its labels only while the row has none; `SetNodeLabels` alone changes them after that, as `SetNodeCordoned` does with `cordoned`.
+
+**The node has the last word.** The records may be late, and two gateways may choose the same node at the same moment. So a node takes the room under its own lock before it starts anything (`internal/node/room.go`), by the same rule (`NodeResources.Fits`), and else answers `503` with the code `node_full`, having done nothing. The gateway then tries the next node, and never one of another [side](#nodes-of-an-owner). A node that is full only because of sandboxes that are just being created is asked anyway, after all others: some of those may end up elsewhere. A create, and a fork onto another node, also go on to the next node when the one that was chosen can't be reached, as long as nothing was sent to it: its port refuses, or it has no tunnel for 10 s. After that nobody knows what the node did, and the client gets the `502`.
 
 - **Hibernating and waking** happen on the node. A hibernation is on record at once, with its event; a wake with the next heartbeat (`store.NoteStates`). In between, the gateway may ask a node that has no room any more, and gets its refusal.
 - **A wake** needs room on the node. Without it, the node refuses with the header `X-Safepit-Node-Full` before it reads the body. The gateway [moves](design/MOVING.md) the sandbox to a node with room, where that is held for it for up to 15 minutes, and sends the request there (`internal/gateway/moves_wake.go`). All requests that need the sandbox wait for the same move. When it can't move, because no other node has room, the snapshots aren't in a shared store, or the node is an owner's, the client gets the `503`.

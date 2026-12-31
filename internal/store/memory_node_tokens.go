@@ -61,7 +61,7 @@ func (m *Memory) UpsertNodeIfNotRevoked(ctx context.Context, n, read Node) (bool
 		if old.TokenRotate {
 			n.TokenRotate = true
 		}
-		n.Cordoned, n.Sleep = old.Cordoned, old.Sleep
+		n.Cordoned, n.Sleep, n.Labels = old.Cordoned, old.Sleep, keepLabels(old.Labels, n.Labels)
 	} else if n.CreatedAt.IsZero() {
 		n.CreatedAt = time.Now().UTC()
 	}

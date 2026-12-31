@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -194,4 +195,68 @@ func TestNodeSleepAll(t *testing.T) {
 		t.Fatal(err)
 	}
 	admIn[apiErrorBody](s, 409, "POST", path+"/sleep", "")
+}
+
+// The rule about versions comes on top of the one about pools, and neither
+// stands in for the other.
+func TestOldNodesAndPools(t *testing.T) {
+	builtOn(t, "2027-12-01")
+	dated := func(day string) func(*store.Node, *proto.NodeResources) {
+		return func(n *store.Node, _ *proto.NodeResources) { n.Built = day + "T00:00:00Z" }
+	}
+	vm, vmOld := sized("vm", 16, 8, labeled("kind=vm"), dated("2027-11-01")), sized("vmOld", 256, 64, labeled("kind=vm"), dated("2027-01-01"))
+	metal, metalOld := sized("metal", 256, 64, labeled("kind=metal"), dated("2027-11-01")), sized("metalOld", 256, 64, labeled("kind=metal"), dated("2027-01-01"))
+	asleep := vm
+	asleep.ID, asleep.Sleep = "asleep", nodeSleep{ID: "zz_1", AskedAt: time.Now()}.String()
+	kind := []proto.NodeLabels{{"kind": "vm"}}
+	only, first := placing{pools: &proto.OwnerPools{Allow: kind}}, placing{pools: &proto.OwnerPools{Prefer: kind}}
+	for name, c := range map[string]struct {
+		nodes []store.Node
+		w     placing
+		want  string // "" = no node
+	}{
+		"the one that is neither":           {nodes: []store.Node{vmOld, metal, metalOld, asleep, vm}, w: only, want: "vm"},
+		"too old, or in another pool":       {nodes: []store.Node{vmOld, metal}, w: only},
+		"both at once":                      {nodes: []store.Node{metalOld}, w: only},
+		"asleep, or in another pool":        {nodes: []store.Node{asleep, metal}, w: only},
+		"a preferred pool that is too old":  {nodes: []store.Node{vmOld, metal}, w: first, want: "metal"},
+		"no rule: only the version counts":  {nodes: []store.Node{vmOld, metal, metalOld}, want: "metal"},
+		"too old, or what is being emptied": {nodes: []store.Node{vmOld, metal}, w: placing{avoid: proto.NodeLabels{"kind": "metal"}}},
+		"neither old nor what gets emptied": {nodes: []store.Node{vmOld, metal, vm}, w: placing{avoid: proto.NodeLabels{"kind": "metal"}}, want: "vm"},
+		"a refusal leaves only an old one":  {nodes: []store.Node{vmOld, vm}, w: placing{pools: only.pools, not: map[string]bool{"vm": true}}},
+	} {
+		c.w.room = proto.Room{MemoryMiB: 1 << 10, VCPUs: 1}
+		n, err := Pick(c.nodes, c.w, nil, nil, time.Now())
+		if n.ID != c.want || (c.want == "") != errors.Is(err, ErrNoCapacity) {
+			t.Errorf("%s: %q %v, want %q", name, n.ID, err, c.want)
+		}
+	}
+
+	// All ways to a new sandbox, and what the client reads.
+	s, _, _ := poolServer(t)
+	age := func(id, day string) { s.changeNode(id, func(n *store.Node) { n.Built = day + "T00:00:00Z" }) }
+	age("vm", "2027-11-01")
+	age("metal", "2027-11-01")
+	s.setOwner("a", `{"pools":{"allow":[{"kind":"vm"}]}}`)
+	id := s.make("a", `{}`)
+	if got := s.nodeOfSandbox(id); got != "vm" {
+		t.Fatalf("on %s", got)
+	}
+	age("vm", "2027-01-01")
+	e := s.refused(503, "unavailable", "a", "POST", "/v1/sandboxes", `{}`)
+	if !strings.Contains(e.Error, "that this owner may use") || !strings.Contains(e.Error, "too old") || containsAny(e.Error, "vm", "metal") {
+		t.Errorf("%+v", e)
+	}
+	s.want(409, "a", "POST", "/v1/sandboxes/"+id+"/fork", `{}`)
+	s.want(409, "a", "POST", "/v1/sandboxes/"+id+"/fork", `{"count":2,"elsewhere":"allow"}`)
+	if got := s.nodeOfSandbox(s.make("b", `{}`)); got != "metal" { // without a rule
+		t.Errorf("that of b is on %s", got)
+	}
+	// An old one that a may not use anyway isn't why.
+	age("vm", "2027-11-01")
+	age("metal", "2027-01-01")
+	s.changeNode("vm", func(n *store.Node) { n.Capacity = 1 })
+	if e := s.refused(503, "unavailable", "a", "POST", "/v1/sandboxes", `{}`); strings.Contains(e.Error, "too old") {
+		t.Errorf("%+v", e)
+	}
 }

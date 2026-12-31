@@ -50,7 +50,7 @@ func NewAdminID() string { return newID(adminIDPrefix) }
 func isAdminID(id string) bool { return strings.HasPrefix(id, adminIDPrefix) }
 
 // adminFeatures are the parts of the contract that work.
-var adminFeatures = []string{"keys", "secrets", "rollout", "nodes", "join_tokens", "on_behalf", "limits", "suspension", "defaults", "usage", "events", "agent_accounts", "run", "sizes", "snapshot_events", "queue", "owner_guard", "disk_usage", "owner_nodes", "moves", "lost_nodes", "own_limits", "node_versions", "node_sleep"}
+var adminFeatures = []string{"keys", "secrets", "rollout", "nodes", "join_tokens", "on_behalf", "limits", "suspension", "defaults", "usage", "events", "agent_accounts", "run", "sizes", "snapshot_events", "queue", "owner_guard", "disk_usage", "owner_nodes", "moves", "lost_nodes", "node_labels", "owner_pools", "own_limits", "node_versions", "node_sleep"}
 
 // ownerID is what a new owner may be called. An older one with another name is
 // there already, see ownerIn.
@@ -82,6 +82,9 @@ func (s *Server) adminRoutes() {
 	m.HandleFunc("PUT /admin/v1/owners/{owner}/agent-accounts/{agent}/{name}", s.ofOwner(s.handleAdminPutAccount))
 	m.HandleFunc("PATCH /admin/v1/owners/{owner}/agent-accounts/{agent}/{name}", s.ofOwner(s.handleAdminUpdateAccount))
 	m.HandleFunc("DELETE /admin/v1/owners/{owner}/agent-accounts/{agent}/{name}", s.ofOwner(s.handleAdminDeleteAccount))
+
+	m.HandleFunc("POST /admin/v1/owners/{owner}/browser-tokens", s.ofOwner(s.handleAdminBrowserToken)) // browser_token.go
+	m.HandleFunc("DELETE /admin/v1/owners/{owner}/people/{person}/browser-tokens", s.ofOwner(s.handleAdminEndBrowser))
 
 	m.HandleFunc("GET /admin/v1/nodes", s.handleAdminNodes)
 	m.HandleFunc("GET /admin/v1/nodes/{node}", s.handleAdminNode)
@@ -277,7 +280,11 @@ func (s *Server) ofOwner(h func(w http.ResponseWriter, r *http.Request, owner st
 }
 
 func (s *Server) handleAdminInfo(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, proto.AdminInfo{Version: version.Version, Region: s.cfg.Region, Features: adminFeatures,
+	features := adminFeatures
+	if len(s.cfg.BrowserOrigins) > 0 {
+		features = append(slices.Clone(features), "browser_tokens")
+	}
+	writeJSON(w, http.StatusOK, proto.AdminInfo{Version: version.Version, Region: s.cfg.Region, Features: features,
 		EventRetentionSec: int(s.cfg.EventRetention.Seconds()), UsageGraceSec: int(store.UsageGrace.Seconds())})
 }
 
@@ -524,7 +531,7 @@ func adminNode(n store.Node, l store.NodeLoad, now time.Time) proto.AdminNode {
 		state = proto.NodeDraining
 	}
 	out := proto.AdminNode{ID: n.ID, OwnerID: n.OwnerID, State: state, Cordoned: n.Cordoned, Runtime: n.Runtime, Version: n.Version, Built: builtAt(n), TooOld: TooOld(n), URL: n.URL, Sleep: SleepOf(n),
-		Capacity: n.Capacity, Sandboxes: l.Sandboxes, Taken: l.Taken, CPUTemplate: n.CPUTemplate, SnapshotsShared: n.SnapshotsShared,
+		Capacity: n.Capacity, Sandboxes: l.Sandboxes, Taken: l.Taken, CPUTemplate: n.CPUTemplate, SnapshotsShared: n.SnapshotsShared, Labels: n.Labels,
 		Features: nodeFeatures(n), LastHeartbeat: n.LastHeartbeat.UTC(), TokenIssuedAt: n.TokenIssuedAt.UTC(), CreatedAt: n.CreatedAt.UTC()}
 	if res, says := n.Has(); says {
 		out.Resources, out.Free = &res, proto.FreeOn(res, l.Taken)
@@ -593,6 +600,11 @@ func (s *Server) handleAdminUpdateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.answerNode(w, r, http.StatusOK, func(n proto.AdminNode) error {
+		if req.Labels != nil {
+			if err := SetNodeLabels(r.Context(), s.cfg.Store, n.ID, *req.Labels); err != nil {
+				return err
+			}
+		}
 		if req.Cordoned == nil {
 			return nil
 		}

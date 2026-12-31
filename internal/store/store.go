@@ -95,6 +95,8 @@ type Node struct {
 	// Resources is the JSON of the proto.NodeResources that it said last, "" when
 	// it doesn't say.
 	Resources string `json:"resources,omitempty"`
+	// Labels are those that the node joined with, until SetNodeLabels.
+	Labels proto.NodeLabels `json:"labels"`
 	// Built is the date of its version in RFC 3339, "" when it doesn't say.
 	Built string `json:"built,omitempty"`
 	// Sleep is there while all of its sandboxes are to sleep: what the gateway
@@ -427,7 +429,9 @@ type Store interface {
 	QueueStore
 	MoveStore
 	SnapshotKeyStore
+	LeftoverStore
 	SleepStore
+	BrowserTokenStore
 	GuardStore
 
 	Close() error

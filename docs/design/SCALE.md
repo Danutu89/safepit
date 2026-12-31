@@ -9,12 +9,12 @@ A region is an installation of its own: gateways, a Postgres, a bucket and nodes
 | | What | Needs |
 | --- | --- | --- |
 | M1 | [A node is chosen by what is free on it](#m1-a-node-is-chosen-by-what-is-free-on-it) | |
-| M2 | Labels and pools of nodes, and which an owner may use | M1 |
+| M2 | [Labels and pools of nodes, and which an owner may use](#m2-labels-and-pools) | M1 |
 | M3 | [A sleeping sandbox outlives its node](#m3-a-sleeping-sandbox-outlives-its-node) | M4 |
 | M4 | [Snapshots are encrypted](#m4-snapshots-are-encrypted) | |
 | M5 | [Metrics](#m5-metrics) | |
 | M6 | [Postgres under load](#m6-postgres-under-load) | |
-| M7 | A short token for a browser: one sandbox, one terminal or file | |
+| M7 | [A short token for a browser](#m7-a-token-for-a-browser): one sandbox, one terminal or file | |
 | M8 | [The region in API keys](#m8-the-region-in-api-keys), later also sending a request to the region of its key | |
 
 ### M1: a node is chosen by what is free on it
@@ -30,6 +30,19 @@ Today `Pick` takes the node with the fewest sandboxes, and `--capacity` counts s
 - A node that says nothing of this is used as before.
 
 **Built.** How it works now: [ARCHITECTURE.md](../ARCHITECTURE.md#choosing-a-node). Tested with simulated nodes, two gateways and Postgres; not yet with Firecracker on several machines.
+
+### M2: labels and pools
+
+🟡 Built. How to use it: [CONFIGURATION.md](../CONFIGURATION.md#pools-of-nodes), and for owners [ADMIN-API.md](../ADMIN-API.md#pools-of-an-owner).
+
+- An operator says of each node its `provider`, `zone`, `kind` (`metal` or `vm`) and `pool`, when it joins or later.
+- An owner has a rule: which nodes it may use, and which come first. A free plan has virtual machines first and bare metal when they are full; that is a rule and nothing in the code.
+- It narrows what `Pick` chooses from, and what is free decides among the rest. The node still has the last word.
+- The nodes of an owner have no labels and are in no pool.
+- Forks, wakes and moves look for the same processor first, and `sp node ls` warns about a node that is the only one of its kind.
+- `sp node drain --label provider=X` empties all of a provider.
+
+Tested with simulated nodes, two gateways and Postgres 17: owners that fill virtual machines before metal, a provider that is switched off, and one that is drained while sandboxes are made. Not with Firecracker, nor with nodes of two kinds of processor.
 
 ### M3: a sleeping sandbox outlives its node
 
@@ -61,6 +74,14 @@ Today `Pick` takes the node with the fewest sandboxes, and `--capacity` counts s
 How many gateways fit, poolers and failover: [CONFIGURATION.md](../CONFIGURATION.md#connections-to-postgres).
 
 100 starts at once, 1 ms to the database, Postgres 17 with 2 CPUs, old and new in turns (`BenchmarkPostgresStarts`), on a machine that had other work too: 111 to 144 starts a second before, 469 to 615 after, 550 in the middle.
+
+### M7: a token for a browser
+
+🟡 Built, and not used by a service yet. How: [BROWSER-TOKEN.md](BROWSER-TOKEN.md), and for the service [ADMIN-API.md](../ADMIN-API.md#browser-tokens).
+
+- It opens one terminal or one file of one sandbox, once, within 30 seconds, from the pages of `--browser-origins`.
+- The service says whose it is, and when that person is out. Then their terminals close on every gateway.
+- It is never in a URL.
 
 ### M8: the region in API keys
 

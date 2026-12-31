@@ -113,10 +113,12 @@ const (
 	NodeFeatureSleeps = "sleeps"
 	// NodeFeatureSleepAll: HeartbeatResponse.SleepAll.
 	NodeFeatureSleepAll = "sleep_all"
+	// NodeFeatureSpaces: the calls of spaces.go.
+	NodeFeatureSpaces = "spaces"
 )
 
 // NodeFeatures are those of this version.
-var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun, NodeFeatureGuard, NodeFeatureGuardTimes, NodeFeatureGuardCPU, NodeFeatureGuardEgress, NodeFeatureMove, NodeFeatureResources, NodeFeatureSealed, NodeFeatureSleeps, NodeFeatureSleepAll}
+var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun, NodeFeatureGuard, NodeFeatureGuardTimes, NodeFeatureGuardCPU, NodeFeatureGuardEgress, NodeFeatureMove, NodeFeatureResources, NodeFeatureSealed, NodeFeatureSleeps, NodeFeatureSpaces, NodeFeatureSleepAll}
 
 // ---- Public API ----
 
@@ -796,6 +798,9 @@ type RegisterNodeRequest struct {
 	Resources *NodeResources `json:"resources,omitempty"`
 	// Built is version.Built in RFC 3339, "" when the node doesn't know.
 	Built string `json:"built,omitempty"`
+	// Labels count until somebody sets others at the gateway. nil: the node was
+	// told none.
+	Labels NodeLabels `json:"labels,omitempty"`
 }
 
 // NodeSleepAll is how far a node is with the HeartbeatResponse.SleepAll that it
@@ -814,6 +819,9 @@ type RegisterNodeResponse struct {
 	NodeToken           string `json:"node_token"`
 	HeartbeatIntervalS  int    `json:"heartbeat_interval_s"`
 	HeartbeatIntervalMs int    `json:"heartbeat_interval_ms,omitempty"`
+	// Labels are those that the node has at the gateway. A gateway from before
+	// labels says none.
+	Labels NodeLabels `json:"labels,omitempty"`
 }
 
 // HeartbeatRequest is POST /internal/v1/nodes/{id}/heartbeat.

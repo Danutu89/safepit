@@ -72,6 +72,9 @@ type Config struct {
 	// Resources is what the operator says about memory, CPUs, disk and network.
 	// The zero value counts nothing: see DefaultResources.
 	Resources ResourceSettings
+	// Labels are for the first time that the node joins, see
+	// proto.RegisterNodeRequest.
+	Labels proto.NodeLabels
 	// IdleTimeout pauses a sandbox with nothing in flight and no background
 	// process after this long without either or a call. 0 disables auto-pause.
 	IdleTimeout time.Duration
@@ -2155,6 +2158,8 @@ func (n *Node) Handler() http.Handler {
 		s, err := n.RestoreSnapshot(r.Context(), req)
 		n.reply(w, r, s, err)
 	})
+	mux.HandleFunc("GET /internal/v1/spaces", n.handleSpaces)
+	mux.HandleFunc("DELETE /internal/v1/spaces/{id}", n.handleDeleteSpace)
 	mux.HandleFunc("DELETE /internal/v1/snapshots", func(w http.ResponseWriter, r *http.Request) {
 		prefix := r.URL.Query().Get("prefix")
 		if prefix == "" {

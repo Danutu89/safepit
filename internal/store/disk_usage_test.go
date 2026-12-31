@@ -65,7 +65,7 @@ func TestUpgradeCountsDisks(t *testing.T) {
 		for _, q := range []string{
 			"DROP INDEX IF EXISTS sandboxes_moving",
 			"DROP INDEX IF EXISTS sandboxes_node_load",
-			"ALTER TABLE nodes DROP COLUMN resources",
+			"ALTER TABLE nodes DROP COLUMN resources", "ALTER TABLE nodes DROP COLUMN labels", "ALTER TABLE owners DROP COLUMN pools",
 			"ALTER TABLE sandboxes DROP COLUMN sleep", "ALTER TABLE sandboxes DROP COLUMN sleep_n",
 			"ALTER TABLE sandboxes DROP COLUMN move_id",
 			"ALTER TABLE sandboxes DROP COLUMN move_to",

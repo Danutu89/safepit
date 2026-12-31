@@ -6,6 +6,8 @@ import (
 	"errors"
 	"slices"
 	"time"
+
+	"github.com/Danutu89/safepit/internal/proto"
 )
 
 // AdminToken opens the admin API, which is for whoever runs the server. It is
@@ -57,6 +59,9 @@ type AdminStore interface {
 	// SetNodeCordoned is the only one that changes Cordoned: what else writes
 	// a node leaves it as it is.
 	SetNodeCordoned(ctx context.Context, id string, cordoned bool) error
+	// SetNodeLabels replaces the labels of a node. ErrNodeOfAnother: it is one of
+	// an owner, which has none.
+	SetNodeLabels(ctx context.Context, id string, l proto.NodeLabels) error
 	// SwapNodeSleep is the only one that changes Sleep, and only from old: false
 	// when it is another one by now, or there is no such node.
 	SwapNodeSleep(ctx context.Context, id, old, sleep string) (bool, error)

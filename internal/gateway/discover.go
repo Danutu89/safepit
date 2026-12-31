@@ -121,6 +121,9 @@ const noRoute = "/v1/"
 // handleNoRoute answers a wrong path or method below /v1 as the API answers,
 // where the mux would do it in plain text.
 func (s *Server) handleNoRoute(w http.ResponseWriter, r *http.Request) {
+	if s.preflight(w, r) {
+		return
+	}
 	s.noRouteIn(s.mux, w, r)
 }
 
