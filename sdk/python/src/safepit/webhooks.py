@@ -16,6 +16,7 @@ from urllib.parse import quote
 
 from .errors import SafepitError, WebhookVerificationError
 from .models import (
+    CPULimit,
     SandboxRun,
     SnapshotInfo,
     _bool,
@@ -133,6 +134,8 @@ class WebhookEvent:
     snapshot: Optional[SnapshotInfo] = None
     #: Of ``sandbox.exited``: how the command ended.
     run: Optional[SandboxRun] = None
+    #: Of ``sandbox.cpu_limited``: what holds. Of ``sandbox.cpu_restored``: what has ended.
+    cpu_limit: Optional[CPULimit] = None
 
     @classmethod
     def from_json(cls, payload: object) -> "WebhookEvent":
@@ -151,6 +154,7 @@ class WebhookEvent:
             webhook_id=_str(data, "webhook_id"),
             snapshot=None if data.get("snapshot") is None else SnapshotInfo.from_json(data["snapshot"]),
             run=SandboxRun.from_json(data.get("run")),
+            cpu_limit=CPULimit.from_json(data.get("cpu_limit")),
         )
 
 

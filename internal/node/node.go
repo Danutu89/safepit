@@ -100,7 +100,9 @@ type Config struct {
 	// EgressAllowPrivate opens private addresses, but not the node's own, to
 	// the sandboxes whose policy leaves block_private out.
 	EgressAllowPrivate bool
-	Logger             *slog.Logger
+	// SharedCPU is for owners with proto.CPUShared; zero is DefaultCPUSettings.
+	SharedCPU CPUSettings
+	Logger    *slog.Logger
 }
 
 // maxEgressConns bounds the open connections of one sandbox to its proxy.
@@ -143,6 +145,7 @@ type Node struct {
 	reaping  chan struct{} // a place for each sandbox the reaper works on
 	trimming chan struct{} // a place for each trim that startTrim started
 	pages    pageGate
+	cpus     cpuWatch
 }
 
 type entry struct {
@@ -162,18 +165,21 @@ type entry struct {
 	pausedBy      string              // proto.PausedBy*, "" while it runs or when nobody knows; under op
 	shownPausedBy atomic.Value        // string; pausedBy for readers without op
 	shownIdle     atomic.Pointer[int] // for proto.NodeSandbox.IdlePauseSec
-	suspendedAt   time.Time           // zero unless its owner is suspended, see Suspend; under op
-	stored        atomic.Int64        // bytes in the store while it hibernates, 0 when not known yet
-	aheadAt       int64               // when WakeAhead woke it, 0 once it was called; under op
-	leases        leases              // see leases.go
-	history       execHistory         // see exec_history.go
-	run           sandboxRun          // see run.go
-	guard         proto.NodeGuard     // see guard.go; under op
-	clock         runClock            // see max_run.go
-	conns         openConns           // see max_run.go
-	meter         *meter              // see usage.go; nil for the stand-in of a rebuild
-	metered       metered             // under meter.mu
-	copying       bool                // SnapshotForFork has it run for a moment; under op
+	cpu           savedCPU            // see shared_cpu.go; under op, as is counted
+	counted       cpuCount
+	shownCPU      atomic.Pointer[proto.CPULimit]
+	suspendedAt   time.Time       // zero unless its owner is suspended, see Suspend; under op
+	stored        atomic.Int64    // bytes in the store while it hibernates, 0 when not known yet
+	aheadAt       int64           // when WakeAhead woke it, 0 once it was called; under op
+	leases        leases          // see leases.go
+	history       execHistory     // see exec_history.go
+	run           sandboxRun      // see run.go
+	guard         proto.NodeGuard // see guard.go; under op
+	clock         runClock        // see max_run.go
+	conns         openConns       // see max_run.go
+	meter         *meter          // see usage.go; nil for the stand-in of a rebuild
+	metered       metered         // under meter.mu
+	copying       bool            // SnapshotForFork has it run for a moment; under op
 	silence       silence
 
 	// manifest is the snapshot of a hibernated sandbox, or of a paused one
@@ -245,7 +251,11 @@ func New(cfg Config) *Node {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
+	if cfg.SharedCPU == (CPUSettings{}) {
+		cfg.SharedCPU = DefaultCPUSettings
+	}
 	n := &Node{
+		cpus:  cpuWatch{load: newProcLoad().look},
 		meter: newMeter("", cfg.Logger),
 		cfg:   cfg, log: cfg.Logger, sbx: map[string]*entry{}, ended: map[string]endedSandbox{},
 		tokenGrace: cfg.TokenGrace, authTokens: map[string]time.Time{},
@@ -805,6 +815,7 @@ func (n *Node) view(e *entry) *proto.NodeSandbox {
 	v := &proto.NodeSandbox{
 		IdlePauseSec:   e.shownIdle.Load(),
 		RunEndsAt:      e.runEndsAt(),
+		CPULimit:       e.shownCPU.Load(),
 		ID:             e.id,
 		State:          e.state.get(),
 		Runtime:        n.cfg.Runtime.Name(),
@@ -1528,8 +1539,8 @@ func (n *Node) closeOne(e *entry, places chan struct{}) error {
 		return nil
 	}
 	n.awaitMemory(e)
-	if e.guard.MaxRun != nil {
-		n.saveClock(e) // with the last call
+	if e.guard.MaxRun != nil || e.guard.CPU != nil {
+		n.saveClock(e) // with the last call, and what it used
 	}
 	places <- struct{}{}
 	defer func() { <-places }()
@@ -1566,6 +1577,7 @@ func (n *Node) Run(ctx context.Context) {
 					if n.meter.saveDue() {
 						n.meterAll()
 					}
+					n.watchCPUs(ctx, time.Now())
 					n.startReap(ctx, &wg)
 					<-starting
 				}()

@@ -140,7 +140,7 @@ func TestOpenAPIHasEveryRoute(t *testing.T) {
 		}
 	}
 	// An agent reads all of it.
-	if len(text) > 76<<10 {
+	if len(text) > 78<<10 {
 		t.Errorf("the document has %d bytes", len(text))
 	}
 	for _, key := range s.keys {
@@ -199,6 +199,10 @@ func (d apiDoc) check(schema map[string]any, v any, at string) error {
 		}
 	case "boolean":
 		if _, ok := v.(bool); !ok {
+			return wrong
+		}
+	case "number":
+		if _, ok := v.(float64); !ok {
 			return wrong
 		}
 	case "integer":
@@ -308,6 +312,8 @@ func filled(t reflect.Type) reflect.Value {
 		v.SetBool(true)
 	case reflect.Uint16:
 		v.SetUint(1)
+	case reflect.Float64:
+		v.SetFloat(1.5)
 	default:
 		v.SetInt(1)
 	}

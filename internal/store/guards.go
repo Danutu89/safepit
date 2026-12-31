@@ -47,7 +47,52 @@ func (o *Owner) Guard() proto.NodeGuard {
 	if o == nil {
 		return proto.NodeGuard{}
 	}
-	return proto.NodeGuard{NoStart: o.StartsBlocked, IdlePause: o.Limits.IdlePause, MaxRun: o.Limits.MaxRun}
+	g := proto.NodeGuard{NoStart: o.StartsBlocked, IdlePause: o.Limits.IdlePause, MaxRun: o.Limits.MaxRun}
+	if o.Limits.CPU == proto.CPUShared {
+		if g.CPU = o.CPU; g.CPU == nil {
+			g.CPU = &proto.CPUGuard{}
+		}
+	}
+	return g
+}
+
+// CPULimited is until when each sandbox of o has 1 vCPU, nil when it is over.
+func (o *Owner) CPULimited(now time.Time) *proto.CPULimited {
+	if o == nil || o.CPU == nil || o.CPU.Limited == nil || !now.Before(o.CPU.Limited.Until) {
+		return nil
+	}
+	return o.CPU.Limited
+}
+
+// limitCPU has the sandboxes of o have 1 vCPU until then, because of what one of
+// them had used at the time at. It reports whether that is news.
+func (o *Owner) limitCPU(at, until time.Time) bool {
+	if o.Limits.CPU != proto.CPUShared || !until.After(at) {
+		return false
+	}
+	next := proto.CPUGuard{Limited: &proto.CPULimited{Since: at.UTC(), Until: until.UTC()}}
+	if o.CPU != nil {
+		if next.Lifted = o.CPU.Lifted; next.Lifted != nil && !at.After(*next.Lifted) {
+			return false // it was used before that
+		}
+		if was := o.CPU.Limited; was != nil && at.Before(was.Until) {
+			if !until.After(was.Until) {
+				return false
+			}
+			next.Limited.Since = was.Since
+		}
+	}
+	o.CPU = &next
+	return true
+}
+
+func (o *Owner) liftCPU(at time.Time) bool {
+	if o.Limits.CPU != proto.CPUShared {
+		return false
+	}
+	at = at.UTC()
+	o.CPU = &proto.CPUGuard{Lifted: &at}
+	return true
 }
 
 // GuardOf is what its node has to know of s, whose owner is o.
@@ -222,6 +267,13 @@ type GuardStore interface {
 	// of GuardOf. ErrConflict:
 	// that isn't what holds any more, or the sandbox is on another node.
 	MarkGuarded(ctx context.Context, id, nodeID string, g proto.NodeGuard) error
+
+	// LimitCPU has each sandbox of an owner have 1 vCPU until then, for what one
+	// of them had used at the time at. The same again changes nothing, nor does it
+	// without proto.CPUShared or when LiftCPU came after at.
+	LimitCPU(ctx context.Context, ownerID string, at, until time.Time) error
+	// LiftCPU ends that, and has the counting begin again.
+	LiftCPU(ctx context.Context, ownerID string, at time.Time) (Owner, error)
 }
 
 // guardDue reports whether a node may have to be told of s.
@@ -335,6 +387,36 @@ func (m *Memory) MarkGuarded(ctx context.Context, id, nodeID string, g proto.Nod
 			return ErrConflict
 		}
 		s.GuardDue = false
+		return nil
+	})
+}
+
+func (m *Memory) LimitCPU(ctx context.Context, ownerID string, at, until time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	o := m.owner(ownerID)
+	if o == nil || !o.limitCPU(at, until) {
+		return nil
+	}
+	_, err := m.changeOwner(ownerID, time.Now().UTC(), func(now *Owner) error {
+		now.CPU = o.CPU
+		return nil
+	})
+	return err
+}
+
+func (m *Memory) LiftCPU(ctx context.Context, ownerID string, at time.Time) (Owner, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	o := m.anyOwner(ownerID)
+	if o == nil {
+		return Owner{}, ErrNotFound
+	}
+	if !o.liftCPU(at) {
+		return *o, nil
+	}
+	return m.changeOwner(ownerID, at.UTC(), func(now *Owner) error {
+		now.CPU = o.CPU
 		return nil
 	})
 }
@@ -501,22 +583,60 @@ func (s *SQL) MarkGuarded(ctx context.Context, id, nodeID string, g proto.NodeGu
 	})
 }
 
-// blockedText is how owners.starts_blocked has b.
-func blockedText(b *proto.StartsBlocked) (string, error) {
-	if b == nil {
+// ownerCPUSchema is migration 35.
+func ownerCPUSchema(pg bool) string {
+	add := "ADD COLUMN"
+	if pg {
+		add = "ADD COLUMN IF NOT EXISTS"
+	}
+	return "ALTER TABLE owners " + add + " cpu TEXT NOT NULL DEFAULT ''"
+}
+
+func (s *SQL) LimitCPU(ctx context.Context, ownerID string, at, until time.Time) error {
+	_, err := s.changeOwner(ctx, ownerID, time.Now().UTC(), func(_ *sql.Tx, o *Owner) error {
+		if !o.limitCPU(at, until) {
+			return errUnchanged
+		}
+		return nil
+	})
+	if errors.Is(err, errUnchanged) {
+		return nil
+	}
+	return err
+}
+
+func (s *SQL) LiftCPU(ctx context.Context, ownerID string, at time.Time) (Owner, error) {
+	if _, err := s.GetOwner(ctx, ownerID); err != nil {
+		return Owner{}, err
+	}
+	o, err := s.changeOwner(ctx, ownerID, at.UTC(), func(_ *sql.Tx, o *Owner) error {
+		if !o.liftCPU(at) {
+			return errUnchanged
+		}
+		return nil
+	})
+	if errors.Is(err, errUnchanged) {
+		return s.GetOwner(ctx, ownerID)
+	}
+	return o, err
+}
+
+// textOr is how a column of owners has v, "" for nil.
+func textOr[T any](v *T) (string, error) {
+	if v == nil {
 		return "", nil
 	}
-	t, err := json.Marshal(b)
+	t, err := json.Marshal(v)
 	return string(t), err
 }
 
-func parseBlocked(t string) (*proto.StartsBlocked, error) {
+func parseOr[T any](t string) (*T, error) {
 	if t == "" {
 		return nil, nil
 	}
-	var b proto.StartsBlocked
-	err := json.Unmarshal([]byte(t), &b)
-	return &b, err
+	var v T
+	err := json.Unmarshal([]byte(t), &v)
+	return &v, err
 }
 
 // blockedOr is b, or nil when it says nothing.

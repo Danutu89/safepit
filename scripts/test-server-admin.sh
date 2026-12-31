@@ -1,8 +1,9 @@
 #!/bin/sh
 # The admin API on real Firecracker: a command that ends with its sandbox, one
 # that waits for a free place, a suspension, what is counted, and the events of
-# it all (admin-probe/scenario.py), and the guards of an owner
-# (admin-probe/guards.py), on the machine that selfhost.sh installed.
+# it all (admin-probe/scenario.py), the guards of an owner
+# (admin-probe/guards.py) and the CPUs that owners share (admin-probe/cpu.py),
+# on the machine that selfhost.sh installed.
 # scripts/test-server-ssh.sh runs it.
 #
 # It restarts safepit-server with an admin address and back, so it is for a
@@ -41,10 +42,23 @@ back() {
 }
 trap back EXIT
 
-sudo sed "s|^SAFEPIT_EXTRA_ARGS=\(.*\)\$|SAFEPIT_EXTRA_ARGS=\1 --admin-listen=$ADMIN|" "$OUT/server.env" | sudo tee "$ENVFILE" > /dev/null
-sudo grep -q "^SAFEPIT_EXTRA_ARGS=.*--admin-listen=$ADMIN\$" "$ENVFILE" || { echo "FAIL: $ENVFILE has no SAFEPIT_EXTRA_ARGS" >&2; exit 1; }
+serve() { # with these flags too
+  sudo sed "s|^SAFEPIT_EXTRA_ARGS=\(.*\)\$|SAFEPIT_EXTRA_ARGS=\1 --admin-listen=$ADMIN${1:+ $1}|" "$OUT/server.env" | sudo tee "$ENVFILE" > /dev/null
+  sudo grep -q "^SAFEPIT_EXTRA_ARGS=.*--admin-listen=$ADMIN${1:+ $1}\$" "$ENVFILE" || { echo "FAIL: $ENVFILE has no SAFEPIT_EXTRA_ARGS" >&2; exit 1; }
+  restart
+}
+probe() {
+  name=$1; shift
+  SAFEPIT_ADMIN_TOKEN=$(sed -n 's/^token: //p' "$OUT/token") python3 "$(dirname "$0")/admin-probe/$name.py" "http://$ADMIN" "$@"
+}
+
 (umask 077 && admin create --name probe > "$OUT/token" 2> /dev/null)
-restart
-for probe in scenario guards; do
-  SAFEPIT_ADMIN_TOKEN=$(sed -n 's/^token: //p' "$OUT/token") python3 "$(dirname "$0")/admin-probe/$probe.py" "http://$ADMIN"
-done
+serve
+probe scenario
+probe guards
+serve --shared-cpu=busy=100,very-busy=100,constant-after=20s,constant-for=30m
+probe cpu constant
+serve
+probe cpu upgraded
+serve --shared-cpu=busy=0,spare=100,busy-after=15s,busy-for=40s
+probe cpu busy

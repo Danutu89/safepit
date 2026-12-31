@@ -127,7 +127,7 @@ var adminOps = []apiOp{
 	{
 		route: "PATCH /admin/v1/owners/{owner}", id: "updateOwner", summary: "Set the limits and the default of an owner, or why it may start nothing",
 		about: "Makes the owner if there is none.", body: proto.UpdateOwnerRequest{},
-		example: `{"limits":{"max_sandboxes":5,"max_vcpus_per_sandbox":4,"max_storage_mib":102400,"max_requests":32,"max_starts":{"minute":3,"hour":50,"day":100},"idle_pause":{"min_sec":1800,"max_sec":1800,"can_disable":false},"max_run":{"start_sec":7200,"most_sec":28800}}}`,
+		example: `{"limits":{"max_sandboxes":5,"max_vcpus_per_sandbox":4,"max_storage_mib":102400,"max_requests":32,"max_starts":{"minute":3,"hour":50,"day":100},"idle_pause":{"min_sec":1800,"max_sec":1800,"can_disable":false},"max_run":{"start_sec":7200,"most_sec":28800},"cpu":"shared"}}`,
 		answers: answer(http.StatusOK, "The owner", proto.Owner{}),
 	},
 	{
@@ -138,6 +138,10 @@ var adminOps = []apiOp{
 	{
 		route: "DELETE /admin/v1/owners/{owner}/suspension", id: "unsuspendOwner", summary: "End the suspension of an owner",
 		answers: answer(http.StatusOK, "The owner, also when it was not suspended", proto.Owner{}),
+	},
+	{
+		route: "DELETE /admin/v1/owners/{owner}/cpu-limit", id: "liftOwnerCPULimit", summary: "Give the sandboxes of an owner all of their vCPUs again",
+		about: "Ends cpu_limited. What was used before doesn't count any more.", answers: answer(http.StatusOK, "The owner, also when there was no limit", proto.Owner{}),
 	},
 	{
 		route: "GET /admin/v1/owners/{owner}/keys", id: "listOwnerKeys", summary: "List API keys, the oldest first",

@@ -17,7 +17,7 @@ import (
 // withNode is sb with what only its node knows.
 func withNode(c caller, sb store.Sandbox, ns proto.NodeSandbox) proto.Sandbox {
 	out := c.show(sb)
-	out.Rebuild, out.NextSize, out.PauseReason, out.RunEndsAt = ns.Rebuild, ns.NextSize, ns.PauseReason, ns.RunEndsAt
+	out.Rebuild, out.NextSize, out.PauseReason, out.RunEndsAt, out.CPULimit = ns.Rebuild, ns.NextSize, ns.PauseReason, ns.RunEndsAt, ns.CPULimit
 	if ns.IdlePauseSec != nil {
 		out.IdlePauseSec = *ns.IdlePauseSec
 	}

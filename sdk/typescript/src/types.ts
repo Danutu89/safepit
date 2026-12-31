@@ -307,6 +307,20 @@ export interface SandboxRun {
   deleteAfterSec: number | null;
 }
 
+/** Why a sandbox has fewer vCPUs than its size says, and how many. */
+export interface CPULimit {
+  /** Can be a fraction, such as 1.5. */
+  vcpus: number;
+  /**
+   * `busy_server` (its node had no CPU to spare) or `constant_use` (a sandbox of
+   * the owner used all it had for an hour).
+   */
+  reason: string;
+  since: Date;
+  /** At the latest. */
+  until: Date;
+}
+
 /** For `update`. What is left out stays. */
 export interface UpdateSandboxOptions extends RequestOptions {
   /** `""` removes the name. */
@@ -611,6 +625,8 @@ export interface SandboxData {
    * run. null while it sleeps, and in the answers of `list`.
    */
   runEndsAt: Date | null;
+  /** null while it has all of its vCPUs, and in the answers of `list`. */
+  cpuLimit: CPULimit | null;
   /** Deleted for good after this many seconds without a call; 0 = never. */
   idleDeleteSec: number;
   /** null when the server doesn't know it, as in a list for older sandboxes. */
@@ -785,5 +801,7 @@ export interface WebhookEvent {
     snapshot: Snapshot | null;
     /** Of `sandbox.exited`: how the command ended, else null. */
     run: SandboxRun | null;
+    /** Of `sandbox.cpu_limited`: what holds. Of `sandbox.cpu_restored`: what has ended. Else null. */
+    cpuLimit: CPULimit | null;
   };
 }

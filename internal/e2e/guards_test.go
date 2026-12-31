@@ -50,13 +50,26 @@ func TestRequestsOfAnOwnerAtOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go p.Run(func([]byte) error { return nil })
+	ended := make(chan error, 1)
+	go func() {
+		_, err := p.Run(func([]byte) error { return nil })
+		ended <- err
+	}()
 	tun, err := h.apiB.openTunnel(id, hashServer(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if code := exec(h.apiA, "true"); code != http.StatusTooManyRequests {
-		t.Errorf("beside a terminal and a tunnel: %d", code)
+		var all []int // to tell a count that is wrong from a terminal that is gone
+		select {
+		case err := <-ended:
+			t.Errorf("the terminal has ended: %v", err)
+		default:
+		}
+		for range 3 {
+			all = append(all, exec(h.apiA, "true"), exec(h.apiB, "true"))
+		}
+		t.Errorf("beside a terminal and a tunnel: %d, and then %v", code, all)
 	}
 	if text, failed := h.apiB.tool("/mcp/"+id, "exec", map[string]any{"command": "true"}); !failed || !strings.Contains(text, "at this moment") {
 		t.Errorf("a tool: %v %s", failed, text)

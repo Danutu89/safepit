@@ -312,11 +312,13 @@ test("a sandbox for one command", async () => {
 
 test("how long a sandbox runs and stays idle", async () => {
   const run = { state: "interrupted", started_at: AT, error: "too long", reason: "max_run" };
-  const row = { id: "sb1", state: "running", created_at: AT, updated_at: AT, idle_pause_sec: 1800, run_ends_at: AT, run };
-  const client = serve([row, 201], [{ ...row, idle_pause_sec: -1, run_ends_at: undefined, run: undefined }]);
+  const row = { id: "sb1", state: "running", created_at: AT, updated_at: AT, idle_pause_sec: 1800, run_ends_at: AT, run,
+    cpu_limit: { vcpus: 1.5, reason: "busy_server", since: AT, until: AT } };
+  const client = serve([row, 201], [{ ...row, idle_pause_sec: -1, run_ends_at: undefined, run: undefined, cpu_limit: undefined }]);
   const sb = await client.create({ idlePauseSec: 1800 });
   expect([sb.idlePauseSec, sb.runEndsAt, sb.run?.reason]).toEqual([1800, new Date(AT), "max_run"]);
+  expect(sb.cpuLimit).toEqual({ vcpus: 1.5, reason: "busy_server", since: new Date(AT), until: new Date(AT) });
   await sb.update({ idlePauseSec: -1 });
-  expect([sb.idlePauseSec, sb.runEndsAt, sb.run]).toEqual([-1, null, null]);
+  expect([sb.idlePauseSec, sb.runEndsAt, sb.run, sb.cpuLimit]).toEqual([-1, null, null, null]);
   expect(requests.map((r) => r.body)).toEqual([{ idle_pause_sec: 1800 }, { idle_pause_sec: -1 }]);
 });

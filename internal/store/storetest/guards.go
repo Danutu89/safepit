@@ -316,3 +316,99 @@ func testGuardDue(t *testing.T, st store.Store) {
 	must(t, qs.CreateSandboxWithQuota(ctx, ownedSandbox("e", "o"), store.Quota{}))
 	due("e")
 }
+
+// testOwnerCPU: what one sandbox used too much of holds for the owner, whatever
+// becomes of the sandbox.
+func testOwnerCPU(t *testing.T, st store.Store) {
+	ctx := t.Context()
+	qs := ownersReady(t, st)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	at := func(h int) time.Time { return now.Add(time.Duration(h) * time.Hour) }
+	is := func(what string, from, to int) {
+		t.Helper()
+		o, err := st.GetOwner(ctx, "o")
+		must(t, err)
+		l := (*proto.CPULimited)(nil)
+		if o.CPU != nil {
+			l = o.CPU.Limited
+		}
+		if to == 0 {
+			if l != nil {
+				t.Fatalf("%s: %+v", what, l)
+			}
+			return
+		}
+		if l == nil || !l.Since.Equal(at(from)) || !l.Until.Equal(at(to)) {
+			t.Fatalf("%s: %+v, want %d to %d", what, l, from, to)
+		}
+		if o.CPULimited(at(to)) != nil || o.CPULimited(at(to).Add(-1)) == nil {
+			t.Fatalf("%s: it doesn't end at its end", what)
+		}
+	}
+	due := func() bool {
+		t.Helper()
+		l, err := st.ListGuardDue(ctx)
+		must(t, err)
+		for _, s := range l {
+			o, err := st.GetOwner(ctx, s.OwnerID)
+			must(t, err)
+			must(t, st.MarkGuarded(ctx, s.ID, s.NodeID, store.GuardOf(&o, s)))
+		}
+		return len(l) > 0
+	}
+	set := func(l store.OwnerLimits) {
+		t.Helper()
+		_, err := st.SetOwner(ctx, "o", store.OwnerChange{Limits: &l})
+		must(t, err)
+	}
+	must(t, st.LimitCPU(ctx, "nobody", at(0), at(24)))
+	_, err := st.GetOwner(ctx, "nobody")
+	wantNotFound(t, err)
+	_, err = st.LiftCPU(ctx, "nobody", at(0))
+	wantNotFound(t, err)
+
+	must(t, qs.CreateSandboxWithQuota(ctx, ownedSandbox("a", "o"), store.Quota{}))
+	must(t, st.LimitCPU(ctx, "o", at(0), at(24)))
+	is("without the limit", 0, 0)
+	shared := store.OwnerLimits{CPU: proto.CPUShared}
+	set(shared)
+	if !due() {
+		t.Fatal("the node doesn't have to know")
+	}
+	must(t, st.LimitCPU(ctx, "o", at(0), at(24)))
+	is("the first", 0, 24)
+	if !due() {
+		t.Fatal("the node doesn't hear of the limit")
+	}
+	must(t, st.LimitCPU(ctx, "o", at(0), at(24)))
+	must(t, st.LimitCPU(ctx, "o", at(1), at(23)))
+	is("nothing new", 0, 24)
+	if due() {
+		t.Fatal("the node is told what it knows")
+	}
+	must(t, st.LimitCPU(ctx, "o", at(5), at(29)))
+	is("it goes on", 0, 29)
+	must(t, st.DeleteSandbox(ctx, "a"))
+	set(store.OwnerLimits{CPU: proto.CPUShared, MaxSandboxes: limit(3)})
+	is("without the sandbox, with other limits", 0, 29)
+	must(t, st.LimitCPU(ctx, "o", at(30), at(54)))
+	is("another one", 30, 54)
+
+	o, err := st.LiftCPU(ctx, "o", at(31))
+	must(t, err)
+	if o.CPU.Limited != nil || !o.CPU.Lifted.Equal(at(31)) {
+		t.Fatalf("%+v", o.CPU)
+	}
+	is("lifted", 0, 0)
+	must(t, st.LimitCPU(ctx, "o", at(30), at(54))) // late
+	is("for what was before that", 0, 0)
+	must(t, st.LimitCPU(ctx, "o", at(32), at(56)))
+	is("after that", 32, 56)
+	set(store.OwnerLimits{})
+	is("not shared any more", 0, 0)
+	if o, err = st.LiftCPU(ctx, "o", at(33)); err != nil || o.CPU != nil {
+		t.Fatalf("%+v %v", o.CPU, err)
+	}
+	set(shared)
+	is("shared again", 0, 0)
+}

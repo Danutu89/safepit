@@ -75,7 +75,7 @@ func cmdOwnerList(args []string) error {
 				suspended = sus.Since.UTC().Format(time.RFC3339) + ": " + sus.Reason
 			}
 			fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\t%s\n", sanitizeCell(o.ID), u.Sandboxes, mebibytes(u.SnapshotBytes+u.AsleepBytes),
-				ownerLimits(o.Limits)+startsBlockedText(o), sanitizeCell(ownerDefaultText(o)), sanitizeCell(suspended))
+				ownerLimits(o.Limits)+startsBlockedText(o)+cpuLimitedText(o), sanitizeCell(ownerDefaultText(o)), sanitizeCell(suspended))
 		}
 		if len(list) < p.Limit {
 			return tw.Flush()
@@ -156,6 +156,14 @@ func startsBlockedText(o store.Owner) string {
 	return " starts-blocked=" + o.StartsBlocked.Code
 }
 
+func cpuLimitedText(o store.Owner) string {
+	l := o.CPULimited(time.Now())
+	if l == nil {
+		return ""
+	}
+	return " cpu-limited-until=" + l.Until.Local().Format("2006-01-02T15:04")
+}
+
 // defaultSizeFlags adds the size of the default to fs.
 func defaultSizeFlags(fs *flag.FlagSet, d *proto.OwnerDefault) {
 	fs.Func("default-vcpus", "virtual CPUs of a sandbox that starts from the default and asks for no size", func(s string) (err error) {
@@ -211,6 +219,7 @@ func cmdOwnerSet(args []string) error {
 	}
 	var times []func(*store.OwnerLimits)
 	ownerTimeFlags(fs, &times)
+	ownerCPUFlag(fs, &times)
 	template := fs.String("default", "", "template that sandboxes start from when a create names none; empty = that of the server")
 	snapshot := fs.String("default-snapshot", "", "or a snapshot of the owner, by name or id")
 	var size proto.OwnerDefault
@@ -229,7 +238,7 @@ func cmdOwnerSet(args []string) error {
 		req.Default = &size
 	}
 	if id == "" || len(changes)+len(times) == 0 && req.Default == nil {
-		return errors.New("usage: sp owner set <owner> [--max-sandboxes N] [--max-vcpus N] [--max-memory SIZE] [--max-disk SIZE] [--max-storage SIZE] [--max-snapshots N] [--max-requests N] [--max-starts-minute N] [--max-starts-hour N] [--max-starts-day N] [--idle-pause LEAST..MOST] [--max-run START..MOST] [--default T | --default-snapshot S] [--default-vcpus N] [--default-memory SIZE] [--default-disk SIZE] [--data-dir …] [--store …]")
+		return errors.New("usage: sp owner set <owner> [--max-sandboxes N] [--max-vcpus N] [--max-memory SIZE] [--max-disk SIZE] [--max-storage SIZE] [--max-snapshots N] [--max-requests N] [--max-starts-minute N] [--max-starts-hour N] [--max-starts-day N] [--idle-pause LEAST..MOST] [--max-run START..MOST] [--cpu shared] [--default T | --default-snapshot S] [--default-vcpus N] [--default-memory SIZE] [--default-disk SIZE] [--data-dir …] [--store …]")
 	}
 	st, err := open()
 	if err != nil {

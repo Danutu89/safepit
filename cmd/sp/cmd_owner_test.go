@@ -72,7 +72,16 @@ func TestOwnerCommand(t *testing.T) {
 			t.Errorf("%s: %s", args, out)
 		}
 	}
-	if out := must("set", id, "--idle-pause=unset", "--max-run=unset"); strings.Contains(out, "idle-pause") || strings.Contains(out, "max-run") {
+	if out := must("set", id, "--cpu=shared"); !strings.Contains(out, " cpu=shared") {
+		t.Errorf("%s", out)
+	}
+	if err := a.Store.LimitCPU(t.Context(), id, time.Now(), time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if out := must("ls"); !strings.Contains(out, " cpu-limited-until=") {
+		t.Errorf("%s", out)
+	}
+	if out := must("set", id, "--idle-pause=unset", "--max-run=unset", "--cpu=unset"); strings.Contains(out, "idle-pause") || strings.Contains(out, "max-run") || strings.Contains(out, "cpu=") {
 		t.Errorf("%s", out)
 	}
 	_, err = c.CreateSandbox(t.Context(), proto.CreateSandboxRequest{MemoryMiB: 2048})
@@ -95,7 +104,8 @@ func TestOwnerCommand(t *testing.T) {
 	fs := flag.NewFlagSet("owner set", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	ownerTimeFlags(fs, new([]func(*store.OwnerLimits)))
-	for _, bad := range []string{"--idle-pause=never", "--idle-pause=30", "--idle-pause=..", "--max-run=2h..never", "--max-run=0", "--max-run=1.5s", "--max-run=-1h"} {
+	ownerCPUFlag(fs, new([]func(*store.OwnerLimits)))
+	for _, bad := range []string{"--idle-pause=never", "--idle-pause=30", "--idle-pause=..", "--max-run=2h..never", "--max-run=0", "--cpu=mine", "--max-run=1.5s", "--max-run=-1h"} {
 		if fs.Parse([]string{bad}) == nil {
 			t.Errorf("%s is fine", bad)
 		}

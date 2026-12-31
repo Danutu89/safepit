@@ -353,7 +353,7 @@ job 4242  npm run dev
 
 - It wakes nothing: the jobs of a paused sandbox are not listed. The state says whether the next command wakes it or `sp resume` has to.
 - The size is there only on servers with Firecracker.
-- `pauses` says when its [longest time](ADMIN-API.md#the-end-of-a-run) is over, for an owner that has one.
+- `pauses` says when its [longest time](ADMIN-API.md#the-end-of-a-run) is over, for an owner that has one. `vCPUs now` is there while it has [fewer than its size says](ADMIN-API.md#shared-cpus).
 - `--json` prints the sandbox as the [API](API.md) has it, with the running jobs in `jobs` (`null` when they were not asked for).
 
 ## `sp exec`
@@ -1142,6 +1142,7 @@ default: -
 - `--max-vcpus`, `--max-memory` and `--max-disk` are for one sandbox; `--max-storage` is for snapshots and hibernated sandboxes together. `none` is no limit, also over `--max-sandboxes-per-owner`; `unset` is that of the server. Limits that you don't name stay.
 - `--max-snapshots`, `--max-requests` (to the sandboxes at the same moment) and `--max-starts-minute`, `--max-starts-hour` and `--max-starts-day` (creates and forks) are for owners that you don't know well yet: see [guards](ADMIN-API.md#guards). That an owner may start nothing at all, with a message of yours, only the admin API can set; `sp owner ls` shows it as `starts-blocked`.
 - `--idle-pause LEAST..MOST`, such as `30m..2h`, is what a sandbox may have as the time without a call after which it is paused; with `never` as the most it may also stay awake. `--max-run START..MOST`, such as `2h..8h`, pauses one that long after it woke or was last called, and at the latest after the most. See [guards](ADMIN-API.md#idle-pause).
+- `--cpu shared` takes vCPUs from sandboxes that [use too much](ADMIN-API.md#shared-cpus), for a while; `unset` gives them back at once. `sp owner ls` shows `cpu-limited-until` while all sandboxes of the owner have 1.
 - `--default T` is the template that sandboxes start from when a create names none, and `--default-snapshot S` a snapshot of the owner in its place. `--default ""` removes either. `--default-vcpus`, `--default-memory` and `--default-disk` are the size of such a sandbox; by themselves they change that of the default that is there.
 - `sp owner suspend team-a --reason "Contact support."` stops the owner's keys at once and puts its sandboxes to sleep within seconds. Nothing is deleted. Its clients see the reason. `sp owner resume team-a` ends it.
 - `sp owner ls` shows what each owner has, uses and may use.

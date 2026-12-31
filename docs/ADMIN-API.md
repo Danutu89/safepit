@@ -152,7 +152,7 @@ PATCH /admin/v1/owners/ws_7f3k
 
 ## Guards
 
-🟡 **Partly built.** `max_snapshots`, `max_requests`, `max_starts`, `starts_blocked`, `idle_pause` and `max_run` work. `cpu` and `egress_rate` are ⬜ not built yet, and a server refuses them with `400`. `owner_guard` is in `features` once all of this section works.
+🟡 **Partly built.** `max_snapshots`, `max_requests`, `max_starts`, `starts_blocked`, `idle_pause`, `max_run` and `cpu` work. `egress_rate` is ⬜ not built yet, and a server refuses it with `400`. `owner_guard` is in `features` once all of this section works.
 
 More limits for `PATCH /admin/v1/owners/{owner}`, for accounts that whoever runs the server can't trust yet, such as those of a free plan. Every one is optional. Left out, nothing changes for the owner, so a server that sets none works as before.
 
@@ -247,8 +247,6 @@ A **run** begins when a sandbox is made, wakes or is resumed. With `max_run` it 
 
 ### Shared CPUs
 
-⬜ Not built yet.
-
 With `"cpu": "shared"` a sandbox can lose vCPUs for a while, for one of two reasons. It never gets less than 1, so one with 1 vCPU keeps it.
 
 | `reason` | When | vCPUs | Until |
@@ -265,10 +263,13 @@ With `"cpu": "shared"` a sandbox can lose vCPUs for a while, for one of two reas
 - **`constant_use` belongs to the owner**, not to the sandbox: all its sandboxes have 1 vCPU until then, new ones and forks too, on every node, whatever is paused, moved, restarted or deleted meanwhile. The owner then has `"cpu_limited": {"since", "until"}`.
 - `DELETE /admin/v1/owners/{owner}/cpu-limit` ends it at once and answers with the owner. It can be repeated. The 60 minutes begin again.
 - Limits without `cpu` end both at once.
-- With both, the smaller number of vCPUs holds, and its reason is shown.
+- With both, the smaller number of vCPUs holds, and its reason is shown. A sandbox that has 1 vCPU anyway shows none; it can still be the one whose `constant_use` limits the others.
+- Time with a `busy_server` limit doesn't count towards `constant_use`: using up the little that is left says nothing. Time asleep counts for neither.
+- **What was used is counted for each sandbox.** One that is deleted within the 60 minutes takes its count with it, and so does one that wakes on another node.
 - `size` stays what it was, and the programs in the sandbox see all of its vCPUs. [Usage](#usage) counts them all as well.
-- **How busy a node is** comes from the pressure that Linux measures (PSI). From where on it is busy is a setting of the node. One whose kernel doesn't measure it never has `busy_server`; `sp doctor` says so.
-- Firecracker with its jailer, and gVisor with cgroup v2. The `local` runtime can't limit a CPU.
+- **How busy a node is** comes from the pressure that Linux measures (PSI). Limited sandboxes wait as well, so it is busy only while it has hardly any CPU time to spare too, and it gives vCPUs back one sandbox at a time, once there is room for them. From where on it is busy, and all the times above, are settings of the node ([`--shared-cpu`](CONFIGURATION.md#shared-cpus)). One whose kernel doesn't measure it never has `busy_server`; `sp doctor` says so.
+- Firecracker with its jailer, and gVisor with cgroup v2. The `local` runtime can't limit a CPU, nor can Firecracker with `--no-jailer`: there `cpu` changes nothing, and the node logs it.
+- `sp owner set --cpu shared` sets it from the command line.
 
 ### Outgoing traffic
 
@@ -554,7 +555,7 @@ With `owner_nodes`, what ran on [nodes of the owner](#nodes-of-an-owner) is in i
 
 | Type | When | In `data` |
 | --- | --- | --- |
-| `sandbox.cpu_limited`, `sandbox.cpu_restored` | ⬜ A sandbox has [fewer vCPUs](#shared-cpus), or its own again. The one whose use led to `constant_use` has the first also when it keeps its vCPUs | The sandbox, with `cpu_limit`: the one that holds, or that has ended |
+| `sandbox.cpu_limited`, `sandbox.cpu_restored` | A sandbox has [fewer vCPUs](#shared-cpus), or its own again. The one whose use led to `constant_use` has the first also when it keeps its vCPUs | The sandbox, with `cpu_limit`: the one that holds, or that has ended |
 | `sandbox.*` | As for [webhooks](API.md#webhooks) | The sandbox, as there, with the `key_id` that made it, and `actor` when the change came through the admin address with `X-Safepit-Actor` |
 | `snapshot.created` | A save or an import has begun | `snapshot`, with the state `creating` |
 | `snapshot.ready`, `snapshot.failed` | It is done, and can be used or not | `snapshot`; on failure with its `error` |
@@ -822,7 +823,7 @@ What the service must do:
 | Usage | Not counted; the node is in `unmetered_nodes` |
 | Events | Those of the gateway; what the node does by itself is `reconciled` |
 | Who ran a command | `by` isn't there |
-| [Guards](#guards), of which ⬜ `cpu` and `egress_rate`. Also `idle_pause_sec` of `-1`, whoever asks for it | `max_snapshots`, `max_requests` and `max_starts` hold, since the gateway checks them. An owner with any of the others gets no sandbox there: `409 node_too_old`. For one that is there already they don't hold until the node is upgraded, except that the gateway refuses to wake it while starts are blocked |
+| [Guards](#guards), of which ⬜ `egress_rate`. Also `idle_pause_sec` of `-1`, whoever asks for it | `max_snapshots`, `max_requests` and `max_starts` hold, since the gateway checks them. An owner with any of the others gets no sandbox there: `409 node_too_old`. For one that is there already they don't hold until the node is upgraded, except that the gateway refuses to wake it while starts are blocked |
 
 **Going back.** An older gateway ignores [guards](#guards) that are set and applies none; its own `PATCH` of `limits` removes them. A node keeps what it knows of them in files of their own, not in the records of its sandboxes, so an older node can still take those back. It then applies none of them either.
 

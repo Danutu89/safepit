@@ -223,7 +223,7 @@ func (s *Server) inUse(ctx context.Context, owner string, l store.OwnerLimits) (
 }
 
 func (s *Server) protoOwner(ctx context.Context, o store.Owner) (proto.Owner, error) {
-	out := proto.Owner{ID: o.ID, Limits: proto.OwnerLimits(o.Limits), Default: protoDefault(o), StartsBlocked: o.StartsBlocked, CreatedAt: o.CreatedAt.UTC(), UpdatedAt: o.UpdatedAt.UTC()}
+	out := proto.Owner{ID: o.ID, Limits: proto.OwnerLimits(o.Limits), Default: protoDefault(o), StartsBlocked: o.StartsBlocked, CPULimited: o.CPULimited(time.Now()), CreatedAt: o.CreatedAt.UTC(), UpdatedAt: o.UpdatedAt.UTC()}
 	if o.Suspension == nil {
 		return out, nil
 	}
@@ -242,7 +242,7 @@ func (s *Server) protoOwner(ctx context.Context, o store.Owner) (proto.Owner, er
 func (s *Server) meOwner(ctx context.Context, c caller) (*proto.MeOwner, error) {
 	out := &proto.MeOwner{Limits: proto.OwnerLimits(c.limits())}
 	if c.own != nil {
-		out.Default, out.StartsBlocked = protoDefault(*c.own), c.own.StartsBlocked
+		out.Default, out.StartsBlocked, out.CPULimited = protoDefault(*c.own), c.own.StartsBlocked, c.own.CPULimited(time.Now())
 		if sus := c.own.Suspension; sus != nil {
 			out.Suspended = &proto.MeSuspended{Reason: sus.Reason, Since: sus.Since.UTC()}
 		}
@@ -264,6 +264,7 @@ func (s *Server) ownerRoutes() {
 	m.HandleFunc("PATCH /admin/v1/owners/{owner}", s.ofOwner(s.handleAdminUpdateOwner))
 	m.HandleFunc("PUT /admin/v1/owners/{owner}/suspension", s.ofOwner(s.handleAdminSuspend))
 	m.HandleFunc("DELETE /admin/v1/owners/{owner}/suspension", s.ofOwner(s.handleAdminUnsuspend))
+	m.HandleFunc("DELETE /admin/v1/owners/{owner}/cpu-limit", s.ofOwner(s.handleAdminLiftCPU))
 }
 
 func (s *Server) handleAdminOwners(w http.ResponseWriter, r *http.Request) {
@@ -382,6 +383,9 @@ func CheckOwnerLimits(l proto.OwnerLimits) error {
 	}
 	if m := l.MaxRun; m != nil && (m.StartSec < 1 || m.MostSec < m.StartSec || m.MostSec > maxTimeoutSec) {
 		return badBody("limits.max_run: start_sec must be at least 1, and most_sec from that to %d", maxTimeoutSec)
+	}
+	if l.CPU != "" && l.CPU != proto.CPUShared {
+		return badBody("limits.cpu must be %q, or left out", proto.CPUShared)
 	}
 	return nil
 }

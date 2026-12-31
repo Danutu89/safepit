@@ -27,9 +27,11 @@ type Owner struct {
 	DefaultSize     Size   `json:"default_size,omitzero"`
 	// StartsBlocked is why the owner may start no sandbox.
 	StartsBlocked *proto.StartsBlocked `json:"starts_blocked,omitempty"`
-	Suspension    *Suspension          `json:"suspension,omitempty"`
-	CreatedAt     time.Time            `json:"created_at"`
-	UpdatedAt     time.Time            `json:"updated_at"`
+	// CPU is nil unless Limits.CPU is proto.CPUShared and something happened.
+	CPU        *proto.CPUGuard `json:"cpu,omitempty"`
+	Suspension *Suspension     `json:"suspension,omitempty"`
+	CreatedAt  time.Time       `json:"created_at"`
+	UpdatedAt  time.Time       `json:"updated_at"`
 }
 
 // Suspension is why and since when an owner is suspended.
@@ -53,6 +55,7 @@ type OwnerLimits struct {
 	MaxStarts              *proto.StartLimits `json:"max_starts,omitempty"`
 	IdlePause              *proto.IdlePause   `json:"idle_pause,omitempty"`
 	MaxRun                 *proto.MaxRun      `json:"max_run,omitempty"`
+	CPU                    string             `json:"cpu,omitempty"`
 }
 
 // The names of the limits, as in the JSON of OwnerLimits.
@@ -399,7 +402,9 @@ func (m *Memory) changeOwner(id string, at time.Time, change func(*Owner) error)
 
 func (o *Owner) apply(ch OwnerChange) {
 	if ch.Limits != nil {
-		o.Limits = *ch.Limits
+		if o.Limits = *ch.Limits; o.Limits.CPU == "" {
+			o.CPU = nil
+		}
 	}
 	if ch.Default != nil {
 		o.DefaultTemplate, o.DefaultSnapshot, o.DefaultSize = ch.Default.Template, ch.Default.Snapshot, ch.Default.Size
@@ -616,17 +621,17 @@ ALTER TABLE nodes ` + add + ` features TEXT NOT NULL DEFAULT ''
 
 // ownerDecided are the columns of owners about which GetOwner's caller may have
 // no row: all of them can be NULL.
-const ownerDecided = "o.limits, o.default_template, o.default_snapshot, o.default_vcpus, o.default_memory_mib, o.default_disk_mib, o.starts_blocked, o.suspended_reason, o.suspended_at, o.created_at, o.updated_at"
+const ownerDecided = "o.limits, o.default_template, o.default_snapshot, o.default_vcpus, o.default_memory_mib, o.default_disk_mib, o.starts_blocked, o.cpu, o.suspended_reason, o.suspended_at, o.created_at, o.updated_at"
 
 // ownerRow scans ownerDecided.
 type ownerRow struct {
-	limits, template, snapshot, blocked, reason sql.NullString
-	vcpus, memory, disk                         sql.NullInt64
-	since, created, updated                     any
+	limits, template, snapshot, blocked, cpu, reason sql.NullString
+	vcpus, memory, disk                              sql.NullInt64
+	since, created, updated                          any
 }
 
 func (r *ownerRow) dest() []any {
-	return []any{&r.limits, &r.template, &r.snapshot, &r.vcpus, &r.memory, &r.disk, &r.blocked, &r.reason, &r.since, &r.created, &r.updated}
+	return []any{&r.limits, &r.template, &r.snapshot, &r.vcpus, &r.memory, &r.disk, &r.blocked, &r.cpu, &r.reason, &r.since, &r.created, &r.updated}
 }
 
 // owner is nil without a row.
@@ -641,8 +646,11 @@ func (r *ownerRow) owner(id string) (*Owner, error) {
 		return nil, fmt.Errorf("store: the limits of the owner %s: %w", id, err)
 	}
 	var err error
-	if o.StartsBlocked, err = parseBlocked(r.blocked.String); err != nil {
+	if o.StartsBlocked, err = parseOr[proto.StartsBlocked](r.blocked.String); err != nil {
 		return nil, fmt.Errorf("store: why the owner %s may start nothing: %w", id, err)
+	}
+	if o.CPU, err = parseOr[proto.CPUGuard](r.cpu.String); err != nil {
+		return nil, fmt.Errorf("store: the CPU limit of the owner %s: %w", id, err)
 	}
 	if at := scanTimePtr(r.since); at != nil {
 		o.Suspension = &Suspension{Reason: r.reason.String, Since: *at}
@@ -651,7 +659,7 @@ func (r *ownerRow) owner(id string) (*Owner, error) {
 }
 
 const (
-	insertOwner = "INSERT INTO owners (id, limits, default_template, default_snapshot, default_vcpus, default_memory_mib, default_disk_mib, starts_blocked, suspended_reason, suspended_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+	insertOwner = "INSERT INTO owners (id, limits, default_template, default_snapshot, default_vcpus, default_memory_mib, default_disk_mib, starts_blocked, cpu, suspended_reason, suspended_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 	allOwners   = "SELECT id FROM owners UNION SELECT owner_id FROM api_keys UNION SELECT owner_id FROM sandboxes WHERE deleted_at IS NULL"
 	ownerQuery  = "SELECT ids.id, " + ownerDecided + `,
 		(SELECT MIN(created_at) FROM api_keys k WHERE k.owner_id = ids.id),
@@ -669,11 +677,15 @@ func (s *SQL) ownerArgs(o Owner) ([]any, error) {
 	if o.Suspension != nil {
 		reason, since = o.Suspension.Reason, &o.Suspension.Since
 	}
-	blocked, err := blockedText(o.StartsBlocked)
+	blocked, err := textOr(o.StartsBlocked)
 	if err != nil {
 		return nil, err
 	}
-	return []any{o.ID, string(limits), o.DefaultTemplate, o.DefaultSnapshot, o.DefaultSize.VCPUs, o.DefaultSize.MemoryMiB, o.DefaultSize.DiskMiB, blocked, reason, s.timePtr(since), s.timeArg(o.CreatedAt), s.timeArg(o.UpdatedAt)}, nil
+	cpu, err := textOr(o.CPU)
+	if err != nil {
+		return nil, err
+	}
+	return []any{o.ID, string(limits), o.DefaultTemplate, o.DefaultSnapshot, o.DefaultSize.VCPUs, o.DefaultSize.MemoryMiB, o.DefaultSize.DiskMiB, blocked, cpu, reason, s.timePtr(since), s.timeArg(o.CreatedAt), s.timeArg(o.UpdatedAt)}, nil
 }
 
 func scanOwner(sc interface{ Scan(...any) error }) (Owner, error) {
@@ -811,7 +823,7 @@ func (s *SQL) changeOwner(ctx context.Context, id string, at time.Time, change f
 		}
 		_, err = tx.ExecContext(ctx, s.rebind(insertOwner+` ON CONFLICT (id) DO UPDATE SET limits = excluded.limits, default_template = excluded.default_template,
 			default_snapshot = excluded.default_snapshot,
-			default_vcpus = excluded.default_vcpus, default_memory_mib = excluded.default_memory_mib, default_disk_mib = excluded.default_disk_mib, starts_blocked = excluded.starts_blocked, suspended_reason = excluded.suspended_reason, suspended_at = excluded.suspended_at, updated_at = excluded.updated_at`), args...)
+			default_vcpus = excluded.default_vcpus, default_memory_mib = excluded.default_memory_mib, default_disk_mib = excluded.default_disk_mib, starts_blocked = excluded.starts_blocked, cpu = excluded.cpu, suspended_reason = excluded.suspended_reason, suspended_at = excluded.suspended_at, updated_at = excluded.updated_at`), args...)
 		return err
 	})
 	if err != nil {

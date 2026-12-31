@@ -242,7 +242,15 @@ func (d *differ) guard(ctx context.Context, o *opBytes) string {
 		}
 		return nil
 	}
-	switch o.n(6) {
+	switch o.n(8) {
+	case 6:
+		at := d.time(o)
+		err := st.LimitCPU(ctx, owner, at, d.time(o))
+		own, err2 := st.GetOwner(ctx, owner)
+		return "LimitCPU: " + d.err(err) + d.err(err2) + show(own.CPU)
+	case 7:
+		own, err := st.LiftCPU(ctx, owner, d.time(o))
+		return "LiftCPU: " + d.err(err) + show(own.CPU)
 	case 0:
 		return "ForgetStarts: " + d.err(st.ForgetStarts(ctx, d.id("s", o.n(6))))
 	case 1:
@@ -271,6 +279,9 @@ func (d *differ) guard(ctx context.Context, o *opBytes) string {
 	}
 	if o.n(2) == 1 {
 		ch.StartsBlocked = &why[o.n(3)]
+	}
+	if o.n(2) == 1 {
+		ch.Limits.CPU = proto.CPUShared
 	}
 	own, err := st.SetOwner(ctx, owner, ch)
 	return "SetOwner: " + d.err(err) + show(own.Limits) + show(own.Guard())

@@ -120,6 +120,7 @@ These flags apply to `sp server` (`--role=all` or `node`) and `sp join`:
 | `--egress-allow-private` | off | Allow sandboxes without `block_private` set to reach private IPs |
 | `--idle-timeout` | `5m` | Auto-pause idle sandboxes after this duration (`0` = never) |
 | `--hibernate-after` | `30m` | Snapshot paused sandboxes to disk after this duration (`0` = never) |
+| `--shared-cpu` | see [below](#shared-cpus) | When sandboxes of owners with [`cpu: "shared"`](ADMIN-API.md#shared-cpus) get fewer vCPUs |
 | `--capacity` | `0` (unlimited) | Maximum sandboxes allowed on this node |
 | `--id` | hostname | Node identifier |
 | `--gateway-url` | `$SAFEPIT_GATEWAY_URL` | `--role=node`: gateway URL to register with |
@@ -140,6 +141,22 @@ Good to know:
 - `--idle-timeout 0` does not override an API key's own `--idle-pause` limit.
 - Omit `--advertise-url` to use the default outbound tunnel mode. On `sp join`, the gateway URL is a positional argument or `SAFEPIT_GATEWAY_URL`.
 - Cross-node forks need a shared S3 snapshot store on both nodes and matching `runtime` and `cpu_template` (reported at registration and heartbeat).
+
+### Shared CPUs
+
+`--shared-cpu`, on `sp server` and `sp join`, is when a node takes vCPUs from sandboxes whose owner has the limit [`cpu: "shared"`](ADMIN-API.md#shared-cpus). Without such an owner it does nothing. It takes `NAME=VALUE` pairs, such as `--shared-cpu=busy=60,busy-for=2h`; what is left out stays as here:
+
+| Name | Default | Meaning |
+| --- | --- | --- |
+| `busy` | `40` | The machine is busy when some program has to wait for a CPU during this share of the last minute, in percent (`avg60` in `/proc/pressure/cpu`) |
+| `very-busy` | `70` | From here on a limited sandbox has 1 vCPU, not half of its own. Not under `busy` |
+| `spare` | `10` | And only while no more than this share of its CPU time is free, in percent |
+| `busy-after` | `15m` | Over how long a sandbox must use more than 1 vCPU on average |
+| `busy-for` | `6h` | How long it has fewer at most |
+| `constant-after` | `1h` | Over how long a sandbox must use 90% of the vCPUs it may have |
+| `constant-for` | `24h` | For how long each sandbox of its owner has 1 vCPU then |
+
+Times are from `1s` to `168h`. The defaults for `busy` and `very-busy` are a first guess, not measured on a machine with many customers. Give all nodes of a server the same values.
 
 ### Security, limits, HA, and TLS
 

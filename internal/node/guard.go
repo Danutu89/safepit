@@ -51,9 +51,9 @@ func (n *Node) SetGuard(ctx context.Context, id string, g proto.NodeGuard) (*pro
 		return nil, err
 	}
 	defer e.op.Unlock()
-	old, idle, clock := e.guard, e.idle.IdlePauseSec, e.clock.saved()
+	old, idle, clock, cpu := e.guard, e.idle.IdlePauseSec, e.clock.saved(), e.cpu
 	undo := func(err error) error { // the gateway tries again
-		e.guard, e.idle.IdlePauseSec = old, idle
+		e.guard, e.idle.IdlePauseSec, e.cpu = old, idle, cpu
 		e.clock.take(clock, old.MaxRun)
 		return err
 	}
@@ -68,10 +68,14 @@ func (n *Node) SetGuard(ctx context.Context, id string, g proto.NodeGuard) (*pro
 		e.clock.begin(time.Now(), g.MaxRun)
 	}
 	e.guard = g
+	e.cpuGuard(old.CPU, g.CPU)
 	if err := n.saveGuard(e); err != nil {
 		return nil, undo(err)
 	}
 	n.showIdle(e)
+	if old.CPU != nil || g.CPU != nil {
+		n.holdCPU(ctx, e, time.Now())
+	}
 	return n.view(e), nil
 }
 
@@ -110,12 +114,17 @@ func (n *Node) guardPath(id string) string {
 type savedGuard struct {
 	proto.NodeGuard
 	savedClock
+	CPUUse *savedCPU `json:"cpu_use,omitempty"`
 }
 
 // saveGuard writes down what holds for e, or removes what is there when that is
 // nothing. Caller holds e.op.
 func (n *Node) saveGuard(e *entry) error {
-	return n.writeGuard(e.id, savedGuard{e.guard, e.clock.saved()})
+	g := savedGuard{NodeGuard: e.guard, savedClock: e.clock.saved()}
+	if e.guard.CPU != nil || e.cpu.Shown != nil {
+		g.CPUUse = &e.cpu
+	}
+	return n.writeGuard(e.id, g)
 }
 
 func (n *Node) writeGuard(id string, g savedGuard) error {
@@ -173,6 +182,10 @@ func (n *Node) findGuards() {
 					e.guard = g.NodeGuard
 					e.clock.take(g.savedClock, g.MaxRun)
 					n.showIdle(e)
+					if g.CPUUse != nil {
+						e.cpu = *g.CPUUse
+						e.shownCPU.Store(e.cpu.Shown)
+					}
 				} else {
 					n.log.Warn("what holds for a sandbox can't be read", "sandbox", id, "err", err)
 				}

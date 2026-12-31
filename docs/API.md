@@ -449,12 +449,7 @@ Whoever runs the server can limit an owner whom they don't know well yet ([ADMIN
 
 - With `idle_pause`, an [`idle_pause_sec`](#pause) outside of it is `403 limit_exceeded`, and all sandboxes are held to it.
 - With `max_run`, a sandbox is paused at its `run_ends_at`, also in the middle of something. The next call wakes it.
-
-⬜ Not built yet, and agreed there:
-
-| | |
-| --- | --- |
-| `cpu_limit` in `GET` of a sandbox, the events `sandbox.cpu_limited` and `sandbox.cpu_restored` | [Fewer vCPUs for a while](ADMIN-API.md#shared-cpus) |
+- With `cpu: "shared"`, a sandbox that uses too much has [fewer vCPUs for a while](ADMIN-API.md#shared-cpus). `cpu_limit` in `GET` of a sandbox says how many (`vcpus`, which can be a fraction), why (`busy_server` or `constant_use`), `since` when and `until` when at the latest. `size` stays what it was, and so does what programs in the sandbox see.
 
 ### Named secrets
 
@@ -553,6 +548,8 @@ A webhook is a URL of yours that Safepit calls when something happens to your sa
 | `sandbox.paused` | It is paused, with its memory | `idle`, `user`, `exited` after its command, `max_run` after its longest time, or `suspended` with its owner |
 | `sandbox.stopped` | A paused sandbox was hibernated: it is on disk and uses no memory | `idle`, `user` or `exited`, as when it was paused |
 | `sandbox.exited` | The [command that it was made for](ADMIN-API.md#a-sandbox-that-runs-one-command) has ended. `data.run` says how | |
+| `sandbox.cpu_limited` | It has [fewer vCPUs](ADMIN-API.md#shared-cpus) for a while, or is the one because of which its owner's sandboxes do. `data.cpu_limit` says how many and until when | `busy_server` or `constant_use` |
+| `sandbox.cpu_restored` | It has all of its vCPUs again. `data.cpu_limit` is the limit that ended | As above |
 | `sandbox.error` | It could not be started, or its wake broke it | In words |
 | `sandbox.deleted` | It is gone for good | `user`, `timeout`, `idle`, `exited`, `lost`, `error` or `queue_timeout` |
 | `sandbox.lost` | Its node no longer has it | In words, when the node knows |
@@ -956,12 +953,12 @@ Registration and heartbeat rules:
 | `GET` | `/internal/v1/held` | `{"sandbox_ids": [...], "ended?": {"<id>": "<reason>"}, "states?": {"<id>": "<state>"}}` |
 | `GET` | `/internal/v1/sandboxes` | `[NodeSandbox]` |
 | `POST` | `/internal/v1/sandboxes` | `proto.NodeCreateRequest {id, template, env, vcpus, memory_mib, disk_mib, egress, auth?, idle_pause_sec?, idle_delete_sec?, run?}` → `proto.NodeSandbox {id, state, runtime, last_active, agent_auth?, run?}`; `422 run_failed` when the command can't start |
-| `GET` | `/internal/v1/sandboxes/{id}` | `NodeSandbox` including `run_ends_at?`, `egress_bytes_in?` (upstream→guest) and `egress_bytes_out?` (guest→upstream) when non-zero |
+| `GET` | `/internal/v1/sandboxes/{id}` | `NodeSandbox` including `run_ends_at?`, `cpu_limit?`, `egress_bytes_in?` (upstream→guest) and `egress_bytes_out?` (guest→upstream) when non-zero |
 | `DELETE` | `/internal/v1/sandboxes/{id}` | `204` (deletes snapshots too; gateway records `usage_events` row `kind: "egress_bytes"`, `quantity: in+out` when non-zero) |
 | `POST` | `/internal/v1/sandboxes/{id}/expire-idle` | `{"idle_sec"}` → `204` if paused/hibernated and idle that long by node clock; `409` otherwise |
 | `POST` | `/internal/v1/sandboxes/{id}/pause` · `/resume` | `NodeSandbox`; `pause_reason?` is `idle`, `user`, `exited`, `max_run` or `suspended` |
 | `PUT` `DELETE` | `/internal/v1/sandboxes/{id}/suspension` | `NodeSandbox`. Pauses the sandbox and refuses to wake it (`403 owner_suspended`) until the `DELETE`, which wakes nothing. Both can be repeated |
-| `PUT` | `/internal/v1/sandboxes/{id}/guard` | `proto.NodeGuard {no_start?, idle_pause_sec?, idle_pause?, max_run?}` → `204`. What [holds for the sandbox](ADMIN-API.md#guards); what is left out doesn't hold any more. Can be repeated |
+| `PUT` | `/internal/v1/sandboxes/{id}/guard` | `proto.NodeGuard {no_start?, idle_pause_sec?, idle_pause?, max_run?, cpu?: {limited?: {since, until}, lifted?}}` → `204`. What [holds for the sandbox](ADMIN-API.md#guards); what is left out doesn't hold any more. Can be repeated |
 | `GET` | `/internal/v1/sandboxes/{id}/history` · `/history/{exec_id}/output` | `[proto.ExecRecord]` · `proto.ExecOutput` |
 | `PUT` · `DELETE` | `/internal/v1/sandboxes/{id}/leases/{lease}` | `{"ttl_sec"}` → `{id, sandbox_id, ttl_sec, expires_at}` · `204` |
 | `POST` | `/internal/v1/sandboxes/{id}/wake-ahead` | `NodeSandbox`. Without `?asked=1`, only a sandbox the node paused for being idle; with it, also a hibernated one. Never one that a client paused. Not activity, and a no-op until a call after an earlier one |

@@ -512,8 +512,10 @@ func (s *Server) handleNodeEvents(w http.ResponseWriter, r *http.Request) {
 		if n < 0 {
 			n = len(evs)
 		}
-		var err error
-		if n == 0 { // that one also decides when the sandbox is deleted
+		err := s.usedConstantly(r.Context(), nodeID, evs[:n])
+		if err != nil {
+			// all of them again
+		} else if n == 0 { // that one also decides when the sandbox is deleted
 			n, err = 1, s.nodeExited(r.Context(), nodeID, evs[0])
 		} else if heard {
 			err = s.nodeTold(r.Context(), nodeID, evs[:n])
@@ -599,9 +601,10 @@ func (s *Server) nodeToldAtOnce(ctx context.Context, nodeID string, told []proto
 	var ids []string
 	for _, ev := range told {
 		switch ev.Type {
-		case proto.EventSandboxStarted, proto.EventSandboxPaused, proto.EventSandboxStopped, proto.EventSandboxError:
+		case proto.EventSandboxStarted, proto.EventSandboxPaused, proto.EventSandboxStopped, proto.EventSandboxError,
+			proto.EventSandboxCPULimited, proto.EventSandboxCPURestored:
 			if ev, ok := checked(ev); ok {
-				ev.Run = nil
+				ev.Run, ev.CPULimit = nil, toldCPULimit(ev)
 				evs, ids = append(evs, ev), append(ids, ev.SandboxID)
 			}
 		}

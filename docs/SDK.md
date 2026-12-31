@@ -324,7 +324,7 @@ More disk is there at once. Without `restart`, the rest waits in `nextSize` / `i
 
 `pause()` lasts until `resume()`: any other call raises `ConflictError` with code `sandbox_paused`. A sandbox that was paused for being idle wakes on its next call instead. `pauseReason` / `pause_reason` says which one it is (`user` or `idle`; `exited` after the command that the sandbox was [made for](#a-sandbox-for-one-command), which a call wakes too; `max_run` after the longest time that its owner may have it run, which a call wakes too; `suspended` while the server's operator has suspended the owner) after `get`, `pause` and `resume`.
 
-`idlePauseSec` / `idle_pause_sec` in `create` and `update` is after how many seconds without a call a sandbox is paused. Where the server gives an owner a [longest time](ADMIN-API.md#the-end-of-a-run), `sandbox.info.runEndsAt` / `sandbox.info.run_ends_at` is when the sandbox is paused whatever goes on in it.
+`idlePauseSec` / `idle_pause_sec` in `create` and `update` is after how many seconds without a call a sandbox is paused. Where the server gives an owner a [longest time](ADMIN-API.md#the-end-of-a-run), `sandbox.info.runEndsAt` / `sandbox.info.run_ends_at` is when the sandbox is paused whatever goes on in it. `cpuLimit` / `cpu_limit` is there while it has [fewer vCPUs](ADMIN-API.md#shared-cpus) than its size says.
 
 `sandbox.usage` / `sandbox.info.usage` has how long the sandbox ran since it was made and its traffic, as of its last `get`. It is null / `None` in a list and when its node is too old to count.
 

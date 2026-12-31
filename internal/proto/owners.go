@@ -11,6 +11,7 @@ type Owner struct {
 	Limits        OwnerLimits    `json:"limits" doc:"What was set for this owner; a limit that was not is left out"`
 	Default       *OwnerDefault  `json:"default,omitempty" doc:"What a sandbox starts from when its request doesn't say. Not there: the default template of the server"`
 	StartsBlocked *StartsBlocked `json:"starts_blocked,omitempty" doc:"Not there: the owner may start sandboxes"`
+	CPULimited    *CPULimited    `json:"cpu_limited,omitempty" doc:"Since when and until when every sandbox has 1 vCPU, after one used too much for too long"`
 	Suspension    *Suspension    `json:"suspension,omitempty" doc:"Not there: the owner is not suspended"`
 	InUse         *OwnerInUse    `json:"in_use,omitempty" doc:"Only in the answers about one owner, not in the list"`
 	CreatedAt     time.Time      `json:"created_at"`
@@ -29,6 +30,7 @@ type OwnerLimits struct {
 	MaxStarts              *StartLimits `json:"max_starts,omitempty" doc:"Creates and forks. Left out: no limit"`
 	IdlePause              *IdlePause   `json:"idle_pause,omitempty" doc:"After how long an idle sandbox is paused. Left out: whatever it asks for, or its node does"`
 	MaxRun                 *MaxRun      `json:"max_run,omitempty" doc:"How long a sandbox runs until it is paused. Left out: no limit"`
+	CPU                    string       `json:"cpu,omitempty" doc:"shared: a sandbox that takes too much gets fewer vCPUs for a while. Left out: each keeps its own"`
 }
 
 // StartLimits is how many sandboxes an owner may start in a time.
@@ -84,6 +86,41 @@ type StartsBlocked struct {
 	URL     string `json:"url,omitempty" doc:"Where the owner can change it; https"`
 }
 
+// CPUShared is OwnerLimits.CPU of an owner whose sandboxes can lose vCPUs.
+const CPUShared = "shared"
+
+// Why a sandbox has fewer vCPUs (CPULimit.Reason).
+const (
+	CPUBusyServer  = "busy_server"
+	CPUConstantUse = "constant_use"
+)
+
+// MaxCPULimited is as long as a node may have a CPULimited be.
+const MaxCPULimited = 7 * 24 * time.Hour
+
+// CPULimited is while the sandboxes of an owner have 1 vCPU each.
+type CPULimited struct {
+	Since time.Time `json:"since"`
+	Until time.Time `json:"until"`
+}
+
+// CPULimit is why a sandbox has fewer vCPUs than its size says, and how many.
+type CPULimit struct {
+	VCPUs  float64   `json:"vcpus"`
+	Reason string    `json:"reason" enum:"busy_server,constant_use" doc:"busy_server: its node had no CPU to spare. constant_use: a sandbox of the owner used all it had for an hour"`
+	Since  time.Time `json:"since"`
+	Until  time.Time `json:"until" doc:"At the latest"`
+}
+
+// CPUGuard is there for an owner with CPUShared.
+type CPUGuard struct {
+	// Limited is the CPULimited of the owner, also when it is over.
+	Limited *CPULimited `json:"limited,omitempty"`
+	// Lifted is when somebody ended one by hand. What was used before doesn't
+	// count any more.
+	Lifted *time.Time `json:"lifted,omitempty"`
+}
+
 // NodeGuard is what a node has to know of a sandbox and its owner. It is the
 // body of PUT /internal/v1/sandboxes/{id}/guard, and says all there is: what is
 // left out doesn't hold any more.
@@ -95,6 +132,7 @@ type NodeGuard struct {
 	IdlePauseSec *int       `json:"idle_pause_sec,omitempty"`
 	IdlePause    *IdlePause `json:"idle_pause,omitempty"`
 	MaxRun       *MaxRun    `json:"max_run,omitempty"`
+	CPU          *CPUGuard  `json:"cpu,omitempty"`
 }
 
 // OwnerDefault is a template or a snapshot, and maybe a size.
@@ -151,6 +189,7 @@ type MeOwner struct {
 	InUse         *OwnerInUse    `json:"in_use,omitempty" doc:"Not there for a key with a policy"`
 	Suspended     *MeSuspended   `json:"suspended,omitempty"`
 	StartsBlocked *StartsBlocked `json:"starts_blocked,omitempty" doc:"Why no sandbox can be started now"`
+	CPULimited    *CPULimited    `json:"cpu_limited,omitempty" doc:"While every sandbox has 1 vCPU"`
 }
 
 // MeSuspended is why nothing works.
