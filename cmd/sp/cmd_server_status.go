@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"strings"
@@ -15,6 +16,28 @@ import (
 	"github.com/Danutu89/safepit/internal/handover"
 	"github.com/Danutu89/safepit/internal/proto"
 )
+
+// unitDataDirs are those of the systemd units. Tests replace them.
+var unitDataDirs = []string{"/var/lib/safepit", "/var/lib/safepit-node"}
+
+// runningDataDir is dir, or that of a unit when only there a server runs: root's
+// own ~/.safepit is hardly ever what sudo sp server status is about.
+func runningDataDir(dir string) string {
+	if names, _ := handover.Instances(dir); len(names) > 0 {
+		return dir
+	}
+	for _, d := range unitDataDirs {
+		if names, _ := handover.Instances(d); len(names) > 0 {
+			return d
+		}
+	}
+	return dir
+}
+
+func flagGiven(fs *flag.FlagSet, name string) (given bool) {
+	fs.Visit(func(f *flag.Flag) { given = given || f.Name == name })
+	return given
+}
 
 // printInstallation is sp server status --all. Any gateway on dataDir can
 // answer; names are what runs there.

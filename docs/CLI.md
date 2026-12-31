@@ -1098,7 +1098,7 @@ Safepit 0.2.0 (all), pid 4242, since 2026-12-31 14:02:11
   before it: 0.1.4, pid 3911, still has open: 2 exec, 1 terminal (at most until 2027-01-01 02:02:11)
 ```
 
-It asks the process itself, on this machine, and names the sandboxes that a handover would end. `--instance` picks one of several servers on the same `--data-dir`, such as `gateway-1`; `--json` is for programs.
+It asks the process itself, on this machine, and names the sandboxes that a handover would end. `--instance` picks one of several servers on the same `--data-dir`, such as `gateway-1`; `--json` is for programs. Without `--data-dir`, and when nothing runs on the default one, it looks where the systemd units have theirs.
 
 `sudo sp server status --all` works on any host with a gateway, and shows all that share its database:
 
