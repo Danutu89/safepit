@@ -34,7 +34,7 @@ With the header `X-Safepit-Errors: structured` the same fields come inside `erro
 {"error": {"code": "rate_limited", "message": "rate limit exceeded for API key", "retryable": true, "retry_after_sec": 2}}
 ```
 
-- `code` follows from the status (`invalid_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `sandbox_lost`, `too_large`, `unprocessable`, `rate_limited`, `internal`, `not_supported`, `unreachable`, `unavailable`, `timeout`), except for `owner_suspended` and `limit_exceeded` (`403`), `sandbox_paused`, `idempotency_key_reused`, `idempotency_in_progress`, `default_missing`, `snapshot_is_default`, `node_too_old` and `account_ambiguous` (`409`), `run_failed` (`422`) and `quota_exceeded` (`429`). There may be more of them later.
+- `code` follows from the status (`invalid_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `sandbox_lost`, `too_large`, `unprocessable`, `rate_limited`, `internal`, `not_supported`, `unreachable`, `unavailable`, `timeout`), except for `owner_suspended` and `limit_exceeded` (`403`), `sandbox_paused`, `idempotency_key_reused`, `idempotency_in_progress`, `default_missing`, `snapshot_is_default`, `node_too_old` and `account_ambiguous` (`409`), `run_failed` (`422`) and `quota_exceeded` (`429`). There may be more of them later, also ones that whoever runs the server chose ([no starts](ADMIN-API.md#no-starts) ⬜, `403`).
 - `retryable` means that the same request may work later and that sending it again can't do anything twice. After a `502`, an `exec` may have run, so it is `false` there.
 - `limit` is there with `quota_exceeded` and `limit_exceeded`: `{"name", "max", "asked"?, "used"?}`, such as `{"name": "max_vcpus_per_sandbox", "max": 2, "asked": 4}`. The names are those of the [limits of an owner](ADMIN-API.md#owners-and-limits), `max_concurrent` for that of the API key, and `max_queued` for those that [wait](ADMIN-API.md#waiting-for-a-free-place).
 - `owner_suspended` means that whoever runs the server suspended the owner of the key. The message says why, and only `GET /v1/me` works until that ends.
@@ -436,6 +436,17 @@ Rules for restricted keys:
 - Forks made with a restricted key inherit that key's idle limits; forks made with an unrestricted key keep the source's limits.
 - Updating `max_concurrent` applies right away (`429` with `Retry-After: 60` when exceeded). Other policy changes apply to new sandboxes.
 - If a stored policy cannot be parsed (for example, written by a newer server version), the key returns `403` to every request.
+
+### Guards of an owner
+
+⬜ **Not built yet**; agreed in [ADMIN-API.md](ADMIN-API.md#guards). For clients it will add:
+
+| | |
+| --- | --- |
+| `idle_pause_sec` in `POST /v1/sandboxes` and `PATCH /v1/sandboxes/{id}` | [Seconds until an idle sandbox is paused](ADMIN-API.md#idle-pause); `0` as its node, `-1` never |
+| `run_ends_at` in `GET` of a sandbox, `pause_reason` `max_run` | [The end of a run](ADMIN-API.md#the-end-of-a-run) |
+| `cpu_limit` in `GET` of a sandbox, the events `sandbox.cpu_limited` and `sandbox.cpu_restored` | [Fewer vCPUs for a while](ADMIN-API.md#shared-cpus) |
+| `429 quota_exceeded` for too many requests, starts or snapshots | [Limits](ADMIN-API.md#guards) of the owner |
 
 ### Named secrets
 
