@@ -249,14 +249,14 @@ It only helps when the guest runs on for some seconds, so that the memory is rep
 
 ### Shared toolchains and a resize without a restart
 
-Neither is measured for speed yet. What is known from the design and from the tests on emulated arm64, where times mean little:
+The times are of one run of the server job of CI (x86_64, nested KVM, guest kernel 6.1). What a real toolchain saves is not measured yet.
 
 - **A shared toolchain** ([how](ARCHITECTURE.md#shared-toolchains)) is in the host's page cache once, and programs in it run from there: a guest makes no copy. Without it, each VM that reads 1 GiB of compilers has up to 1 GiB of its own for them. A read of a page that the host has costs a mapping fault and no request to a virtual disk.
-- **A resize without a restart** ([how](ARCHITECTURE.md#cpus-and-memory-without-a-restart)) copies no disk and boots no VM. From 256 MiB and 1 vCPU to 1 GiB and 2 took 0.2 to 0.6 s there, and back 0.3 to 0.9 s with the 6.12 kernel (up to 5.4 s with 6.1, on a machine that was busy).
+- **A resize without a restart** ([how](ARCHITECTURE.md#cpus-and-memory-without-a-restart)) copies no disk and boots no VM. From 256 MiB and 1 vCPU to 1 GiB and 2 took 41 ms, both in a VM that booted and in one from a template snapshot. Back, after 400 MB in the new memory were freed, took 80 to 97 ms, and from there to 512 MiB and 2 vCPUs 31 to 38 ms.
 - **Off, they cost nothing:** a VM without them has the same devices and the same command line as before. On, a VM has an idle thread per spare vCPU and an empty device.
 - **Guest kernel 6.12** ([`kernel.config`](../templates/base/kernel.config)) turns on MGLRU, for guests whose memory is full. No comparison with 6.1 was made.
 
-`TestRealFirecrackerLiveResize` prints how long each step took, in the server job of CI too.
+`TestRealFirecrackerLiveResize` prints how long each step took.
 
 ### S3 snapshots as block lists
 
