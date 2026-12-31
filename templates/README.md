@@ -26,7 +26,7 @@ sudo sp template pull docker --data-dir /var/lib/safepit
 
 [`sp template pull`](../docs/CLI.md#sp-template-pull) installs a template of the server's own release, without Docker and without a restart. A release may have `base`, `coding-agent` (without Claude Code and Antigravity CLI) and `docker`. The other templates have programs that only their makers may distribute, so you build them.
 
-🟡 No release has `docker` yet: up to `v0.1.0-rc10` they have `base` and `coding-agent`.
+🟡 `docker` is in releases since `v0.1.0-rc11`; installing it from GitHub has not been tried yet.
 
 ## Building a rootfs
 
