@@ -32,8 +32,10 @@ if [ -n "${GITHUB_ACTIONS:-}" ] && [ -z "$fresh" ]; then
   done
 fi
 
+# internal/store alone takes 7 to 11 minutes with the race detector, by the runner:
+# more than the 10 that go test gives a package.
 # shellcheck disable=SC2086 # one package per word
-go test -race $fresh $packages
+go test -race -timeout 20m $fresh $packages
 
 # What the run above skipped or did on SQLite: gateways on several hosts share a
 # Postgres. The runners have its programs.
