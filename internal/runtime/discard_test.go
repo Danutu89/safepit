@@ -77,7 +77,7 @@ func TestTemplateSnapshotKeyHasTheRootDisk(t *testing.T) {
 		}
 		from += fmt.Sprintf(" %d %d %d", st.Size(), st.ModTime().UnixNano(), inode(st))
 	}
-	from += " " + f.bootArgs("", true)
+	from += " " + f.bootArgs("", guestAgentPath, true)
 	if old := shortHash(asked) + "-" + shortHash(from); key == old {
 		t.Error("a snapshot without discards would still be used")
 	} else if a, _, _ := strings.Cut(old, "-"); !strings.HasPrefix(key, a+"-") {

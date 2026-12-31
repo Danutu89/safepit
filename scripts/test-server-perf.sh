@@ -55,7 +55,7 @@ for memory in 512 6144; do
     id=$(sp create --memory "$memory")
     to=$(ms)
     # When its kernel started init: a restored one says when its template's did.
-    init=$(sp exec "$id" -- dmesg | sed -n 's/^\[ *\([0-9.]*\)\] Run \/sbin\/guest-agent.*/\1/p')
+    init=$(sp exec "$id" -- dmesg | sed -n 's/^\[ *\([0-9.]*\)\] Run \/sbin\/[a-z-]*.*/\1/p')
     kind=boot
     if sp exec "$id" -- cat /proc/cmdline | grep -q 'safepit\.template=1'; then kind=snapshot; fi
     sp rm "$id" > /dev/null

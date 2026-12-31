@@ -12,6 +12,7 @@ This page explains how to run Safepit's test suites, fuzz targets, and randomize
 | Store conformance on temporary Postgres | `sh scripts/test-postgres.sh` | Local Postgres server binaries (`initdb`, `postgres`) |
 | Gateway HA over the network relay on Postgres | The same variable with `go test ./internal/e2e ./internal/app -run 'HANetwork\|NetworkRelay\|ReplacingReplicas'`, or `sh scripts/test-postgres.sh -- go test …` | The same; without it these tests use SQLite and gateways that did not go through `sp server`'s checks |
 | Desktop API and links on a real X server | `go test ./internal/x11` and `go test ./internal/guest ./internal/e2e -run Desktop` | `Xvnc` (`tigervnc-standalone-server`) and `Xvfb`; skipped without them, or if port 6080 is taken |
+| PID 1 of a VM, in C and in Go | `make build-guest ARCH=arm64` (or `amd64`, as the machine), then as root `go test -run PID1 ./internal/guest` | Linux, root, loop devices, `mkfs.ext4`; it mounts and makes namespaces, so use a machine made for tests |
 | Alerts for Prometheus | `scripts/test-alerts.sh` | `promtool`, or Docker |
 | Real gVisor runtime and node tests | `SAFEPIT_TEST_GVISOR_TEMPLATES=/path/to/templates go test ./internal/runtime ./internal/node` | Linux with `runsc` and unpacked templates |
 | Snapshots on a real S3 server | `SBX_TEST_S3_ENDPOINT=http://127.0.0.1:9000 SBX_TEST_S3_BUCKET=test go test -run Endpoint ./internal/snapshot` | MinIO or another S3 server, its keys in `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` |

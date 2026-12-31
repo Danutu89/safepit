@@ -718,7 +718,7 @@ func TestFirecrackerResourceLimits(t *testing.T) {
 	if !found["cpu"] || !found["mem"] {
 		t.Fatalf("jailer args missing cgroup limits %q / %q: %q", wantCPU, wantMem, args)
 	}
-	if got := f.bootArgs(spec.ID, false); !strings.Contains(got, "safepit.resize=1") {
+	if got := f.bootArgs(spec.ID, guestAgentPath, false); !strings.Contains(got, "safepit.resize=1") {
 		t.Fatalf("boot args missing safepit.resize=1: %q", got)
 	}
 	if got := effectiveDiskMiB(spec); got != 4 {

@@ -2,13 +2,15 @@
 //
 //	CGO_ENABLED=0 GOOS=linux go build -o guest-agent ./cmd/guest-agent
 //
-// In a Firecracker VM it runs as PID 1's companion (init=/sbin/guest-agent):
-// PID 1 mounts /proc, /sys, /dev, /dev/pts, /tmp and /run, sets the hostname,
-// brings up loopback, then re-execs the agent itself with --init-child, which
-// listens on vsock (control 10000, preview 10002) and runs the egress
-// forwarder on 127.0.0.1:3128 -> vsock 2:10001, which connections made without
-// the proxy variables go through too. In dev it listens on Unix
-// sockets. The HTTP/JSON protocol is the same.
+// In a Firecracker VM /sbin/safepit-init (cmd/guest-init) is PID 1 and runs it with
+// --init-child. In an image without that, the agent is also PID 1
+// (init=/sbin/guest-agent): it mounts /proc, /sys, /dev, /dev/pts, /dev/shm and
+// /run, sets the hostname, brings up loopback, then runs itself with --init-child.
+//
+// That child listens on vsock (control 10000, preview 10002) and runs the egress
+// forwarder on 127.0.0.1:3128 -> vsock 2:10001, which connections made without the
+// proxy variables go through too. In dev it listens on Unix sockets. The HTTP/JSON
+// protocol is the same.
 package main
 
 import (
@@ -20,6 +22,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -69,6 +72,9 @@ func main() {
 			log.Error("init", "err", err)
 		}
 		os.Exit(code)
+	}
+	if percent, ok := gcPercent(inVM, os.LookupEnv); ok {
+		debug.SetGCPercent(percent)
 	}
 	if inVM && !flagWasSet("egress-listen") {
 		*egressListen = "tcp:127.0.0.1:3128"
@@ -150,6 +156,16 @@ func main() {
 		hs.Shutdown(shutdown)
 	}
 	srv.Close()
+}
+
+// gcPercent is how much the heap of the agent in a VM may grow before it is
+// collected. That heap is small, so collecting it is cheap, and what it leaves
+// behind is in every snapshot of the VM. GOGC in the environment wins.
+func gcPercent(inVM bool, lookup func(string) (string, bool)) (percent int, ok bool) {
+	if v, _ := lookup("GOGC"); v != "" || !inVM {
+		return 0, false
+	}
+	return 25, true
 }
 
 // initDecision decides how the agent starts: runInit (PID 1 companion) and

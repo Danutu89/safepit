@@ -115,6 +115,7 @@ type Firecracker struct {
 	restores restoreGate
 	pins     vmmPins
 	ready    fcReady
+	inits    fcInits
 	// names has the VM of each sandbox that was made from a ready one (vmName).
 	names sync.Map
 	// launching counts the VMs that are starting.
@@ -465,14 +466,15 @@ func templateName(spec Spec) string {
 }
 
 // bootArgs is the kernel command line. A template's VM has no name of its own:
-// all the sandboxes made from it can read what it says.
-func (f *Firecracker) bootArgs(name string, template bool) string {
+// all the sandboxes made from it can read what it says. init is the program of
+// the disk that becomes PID 1 (see imageInit).
+func (f *Firecracker) bootArgs(name, init string, template bool) string {
 	if template {
 		name = "template"
 	}
 	// Every character on the serial port is an exit of the VM, so the guest
 	// kernel writes only its errors there (quiet), and a panic.
-	args := "console=ttyS0 quiet reboot=k panic=1 init=/sbin/guest-agent safepit.hostname=" + name + " safepit.resize=1"
+	args := "console=ttyS0 quiet reboot=k panic=1 init=" + init + " safepit.hostname=" + name + " safepit.resize=1"
 	if template {
 		args += " safepit.template=1"
 	}
@@ -883,6 +885,7 @@ func (f *Firecracker) bootOn(ctx context.Context, spec Spec, template bool, disk
 // bootDisk is boot with another root disk: disk makes rootfs.ext4 in the
 // directory of the VM.
 func (f *Firecracker) bootDisk(ctx context.Context, spec Spec, template bool, disk func(fcLayout) error) (*Instance, error) {
+	var init string
 	prepare := func(l fcLayout) error {
 		if f.KernelPath == "" {
 			return errors.New("runtime/firecracker: KernelPath is not configured")
@@ -894,6 +897,9 @@ func (f *Firecracker) bootDisk(ctx context.Context, spec Spec, template bool, di
 		// Never cut the image: that would destroy its filesystem.
 		st, err := os.Stat(rootfsDst)
 		if err != nil {
+			return fmt.Errorf("runtime/firecracker: rootfs: %w", err)
+		}
+		if init, err = diskInit(rootfsDst); err != nil {
 			return fmt.Errorf("runtime/firecracker: rootfs: %w", err)
 		}
 		if size := int64(effectiveDiskMiB(spec)) << 20; size > st.Size() {
@@ -934,7 +940,7 @@ func (f *Firecracker) bootDisk(ctx context.Context, spec Spec, template bool, di
 				HugePages:   f.hugePages(effectiveMemoryMiB(spec)),
 			}},
 			{"/cpu-config", cpu},
-			{"/boot-source", fcBootSource{KernelImagePath: f.kernelImagePath(l), BootArgs: f.bootArgs(spec.guestName(), template)}},
+			{"/boot-source", fcBootSource{KernelImagePath: f.kernelImagePath(l), BootArgs: f.bootArgs(spec.guestName(), init, template)}},
 			{"/drives/rootfs", f.rootDrive(l)},
 			{"/vsock", fcVsock{GuestCID: fcGuestCID, UDSPath: l.vsockArg}},
 			{"/balloon", f.balloon()},

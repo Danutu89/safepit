@@ -23,6 +23,9 @@ import (
 // every child with wait4(-1, ...), so orphaned grandchildren are collected
 // here without racing the agent's own exec.Cmd.Wait. When the agent exits it
 // syncs and powers the VM off (Firecracker treats that as VM exit).
+//
+// Only images without /sbin/safepit-init boot with it. That program does the same
+// in C (cmd/guest-init/init.c): change both together.
 func RunInit(cfg InitConfig) error {
 	log := cfg.Logger
 	if log == nil {

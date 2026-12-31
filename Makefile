@@ -57,9 +57,14 @@ build:
 build-linux:
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN)/safepit-linux-$(ARCH) ./cmd/sp
 
-## build-guest: static guest-agent baked into the rootfs of every template
-build-guest:
+## build-guest: static guest-agent and init baked into the rootfs of every template
+build-guest: $(BIN)/safepit-init-linux-$(ARCH)
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN)/guest-agent-linux-$(ARCH) ./cmd/guest-agent
+
+# PID 1 of the VMs, in C. Not made again until its source changes.
+$(BIN)/safepit-init-linux-%: cmd/guest-init/init.c scripts/build-init.sh
+	mkdir -p $(BIN)
+	sh scripts/build-init.sh $* $@
 
 ## image: the server's container image, as safepit:$(VERSION) or safepit:dev (needs Docker; ARCH=amd64|arm64)
 .PHONY: image

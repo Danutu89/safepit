@@ -2,7 +2,8 @@
 # Build the rootfs of a template: ext4 for Firecracker, tar for gVisor.
 #
 # Pipeline:
-#   1. make build-guest ARCH=$ARCH  -> bin/guest-agent-linux-$ARCH (static)
+#   1. make build-guest ARCH=$ARCH  -> bin/guest-agent-linux-$ARCH and
+#      bin/safepit-init-linux-$ARCH (static)
 #   2. docker build templates/$TEMPLATE/Dockerfile (context: repository root)
 #   3. docker create + docker export -> rootfs tar
 #   4. ext4: unpack + truncate + mkfs.ext4 -d -> bin/$TEMPLATE-rootfs-$ARCH.ext4
@@ -15,16 +16,17 @@
 # in a chroot. Only a Dockerfile as simple as the one of base works, and anything
 # else in it is an error. A non-host ARCH needs qemu-user, and binfmt_misc or an
 # amd64 host (proot is downloaded there). A RUN has RUN_TIMEOUT seconds (default
-# 600): arm64 on amd64 takes about 2 minutes.
+# 600): arm64 on amd64 takes about 2 minutes. The init is C, which then needs the
+# compiler of scripts/build-init.sh on the machine.
 #
 # Requirements: Go, Docker (buildx/qemu for a non-host ARCH) and, for ext4,
 # e2fsprogs (mkfs.ext4), truncate, and fakeroot when running as a non-root user
 # (root is handled directly).
 #
 # Kernel boot args for the Firecracker VM:
-#   console=ttyS0 reboot=k panic=1 init=/sbin/guest-agent
+#   console=ttyS0 reboot=k panic=1 init=/sbin/safepit-init
 # Optional kernel arg: safepit.hostname=<name> (read from /proc/cmdline by the
-# agent's init companion; defaults to "sandbox").
+# init; defaults to "sandbox").
 #
 # Usage:
 #   scripts/build-rootfs.sh [--template base] [--format ext4|tar]
@@ -35,7 +37,7 @@
 set -euo pipefail
 
 usage() {
-  sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 ARCH="${ARCH:-amd64}"
@@ -123,6 +125,7 @@ fi
 
 IMAGE="${IMAGE:-safepit-${TEMPLATE}:${ARCH}}"
 AGENT="${ROOT}/bin/guest-agent-linux-${ARCH}"
+INIT="${ROOT}/bin/safepit-init-linux-${ARCH}"
 OUT="${ROOT}/bin/${TEMPLATE}-rootfs-${ARCH}.${FORMAT}"
 
 for tool in $tools; do
@@ -139,12 +142,14 @@ fi
 
 mkdir -p "${ROOT}/bin"
 
-echo "==> building static guest-agent for linux/${ARCH}"
+echo "==> building static guest-agent and init for linux/${ARCH}"
 make -C "${ROOT}" build-guest ARCH="${ARCH}"
-if [[ ! -f "$AGENT" ]]; then
-  echo "error: missing guest-agent binary: $AGENT" >&2
-  exit 1
-fi
+for program in "$AGENT" "$INIT"; do
+  if [[ ! -f "$program" ]]; then
+    echo "error: missing binary: $program" >&2
+    exit 1
+  fi
+done
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/safepit-rootfs.XXXXXX")"
 CID=""
@@ -344,7 +349,7 @@ unpack_and_create() {
   echo "==> creating ext4 image ${OUT} (${SIZE})"
   rm -f "$OUT"
   truncate -s "$SIZE" "$OUT"
-  mkfs.ext4 -q -F -L "$LABEL" -d "$ROOT_DIR" "$OUT"
+  mkfs.ext4 -q -F -L "$LABEL" -E lazy_itable_init=0,lazy_journal_init=0 -d "$ROOT_DIR" "$OUT"
 }
 
 export ROOT_DIR ROOTFS_TAR OUT SIZE LABEL
@@ -358,5 +363,5 @@ fi
 
 echo "rootfs: ${OUT}"
 echo "copy it to <data-dir>/templates/${TEMPLATE}/rootfs.ext4 on each Firecracker node"
-echo "kernel boot args: console=ttyS0 reboot=k panic=1 init=/sbin/guest-agent"
+echo "kernel boot args: console=ttyS0 reboot=k panic=1 init=/sbin/safepit-init"
 echo "optional kernel arg: safepit.hostname=<name>"

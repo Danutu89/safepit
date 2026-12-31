@@ -195,7 +195,26 @@ The trim after the delete took 18 to 52 ms in six of eight cases, with a 4 or a 
 
 What a trim cannot give back: a sandbox that boots, instead of starting from a template snapshot, fills the inode tables of its disk with zeros in the first seconds or minutes. They take space on the host, more with a larger `--disk`: 608 MiB with 40 GiB.
 
+Those are the tables of the part that was added when the disk grew at boot, not of the image. `mkfs.ext4` marks all groups of a new sparse file as ready by itself, and `-E lazy_itable_init=0,lazy_journal_init=0`, which `scripts/build-rootfs.sh` and `SaveTree` pass, only makes sure of it. On Linux 6.12, with e2fsprogs 1.47 and an image of 2 GiB grown to 40 GiB, 16 of 16 groups were ready before and 16 of 320 after, with the options and without them. Mounted with `noinit_itable`, 320 of 320 were. ⬜ Growing the disk that way is not done yet.
+
 The first fork in this test takes 4 to 15 s with or without a trim before it; why was not looked into. A trim of tens of GB that a sandbox deleted over a day has not been timed; it is limited to 30 seconds, and the next one goes on from there.
+
+### PID 1 and the agent in a VM
+
+PID 1 of a VM was a second copy of the guest-agent, which only waits. It is a small C program now ([how](ARCHITECTURE.md#guest-init-mode-and-post-restore-sync)). `TestRealFirecrackerInit` boots both. In the server job of CI (x86_64, nested KVM), one time each, with a VM of 256 MiB:
+
+| PID 1 | before | now |
+|---|---|---|
+| resident memory | 5588 KiB | 68 KiB |
+| of it its own (`RssAnon`) | 688 KiB | 16 KiB |
+| threads | 7 | 1 |
+| `MemFree` right after the boot | 198.8 MiB | 200.0 MiB |
+| create, with a boot | 178 ms | 181 ms |
+| size of the program | the agent's, 8 to 9 MB | 54 to 67 KB |
+
+Most of the 5588 KiB was the code that it shares with the agent, so a sandbox saves about 1 MiB, not 5. A boot is not faster beyond the noise.
+
+🟡 The agent in a VM also collects its heap at 25% growth instead of 100% (unless `GOGC` is set), and before a template snapshot it trims the disk and gives its free memory back. What that saves in a snapshot has not been measured.
 
 ### Freed memory and the host
 

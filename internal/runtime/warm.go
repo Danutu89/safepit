@@ -130,7 +130,7 @@ func (f *Firecracker) warmKey(spec Spec) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	from += " " + f.bootArgs("", true) + " " + string(drive)
+	from += " " + f.bootArgs("", f.inits.of(f.templateRootfs(spec)), true) + " " + string(drive)
 	if b := f.balloon(); b != nil {
 		from += fmt.Sprintf(" %+v", b)
 	}

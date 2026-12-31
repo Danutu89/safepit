@@ -143,6 +143,13 @@ func notices(t *testing.T) string {
 	}
 	users[goText] = append(users[goText], "The Go standard library and runtime")
 
+	// Not a module: scripts/build-init.sh links it into the init of the VMs.
+	musl, err := os.ReadFile("../cmd/guest-init/COPYRIGHT.musl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	users[tidy(musl)+"\n"] = []string{"musl (in safepit-init)"}
+
 	groups := map[string]string{}
 	for text, names := range users {
 		slices.Sort(names)
@@ -151,8 +158,8 @@ func notices(t *testing.T) string {
 	var out strings.Builder
 	out.WriteString(`Third-party software in Safepit
 
-The programs sp and guest-agent contain the software below, each part under its
-own licence. Safepit itself is under the Apache License 2.0, in LICENSE.
+The programs sp, guest-agent and safepit-init contain the software below, each
+part under its own licence. Safepit itself is under the Apache License 2.0, in LICENSE.
 
 Written by "make notices"; a test compares it with what is linked.
 `)

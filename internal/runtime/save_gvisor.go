@@ -207,7 +207,7 @@ func (g *GVisor) SaveTree(ctx context.Context, dir string, spec Spec, store snap
 		return nil, fmt.Errorf("runtime/gvisor: %w", err)
 	}
 	defer agent.Close()
-	if err := completeSystem(dir, agent); err != nil {
+	if err := completeSystem(dir, agent, nil); err != nil {
 		return nil, err
 	}
 	m := g.savedManifest(spec)
