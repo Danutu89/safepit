@@ -120,4 +120,4 @@ Release tarballs are built with `VENDOR_AGENTS=0` (omitting Claude Code and `agy
 
 ## Status
 
-🟡 Tested on arm64 `runsc` ([scripts/agent-probe](../../scripts/agent-probe), [scripts/ssh-probe](../../scripts/ssh-probe)), on emulated arm64 Firecracker ([scripts/docker-probe](../../scripts/docker-probe), `CASES=ssh`), and on `linux/amd64` Firecracker in CI (`.github/workflows/ci.yml`, `scripts/test-server-ssh.sh`: `e2fsck`, `selfhost.sh`, `sp code`, SSH as `dev`, all five agents, T3 Code server download and start, blocked host check). Not run with real provider accounts, `agy` signed in, editor GUI apps, or bare-metal KVM.
+✅ Tested on arm64 `runsc` ([scripts/agent-probe](../../scripts/agent-probe), [scripts/ssh-probe](../../scripts/ssh-probe)), on emulated arm64 Firecracker ([scripts/docker-probe](../../scripts/docker-probe), `CASES=ssh`), and on `linux/amd64` Firecracker in CI (`.github/workflows/ci.yml`, `scripts/test-server-ssh.sh`: `e2fsck`, `selfhost.sh`, `sp code`, SSH as `dev`, all five agents, T3 Code server download and start, blocked host check). Not run with real provider accounts, `agy` signed in, editor GUI apps, or bare-metal KVM.

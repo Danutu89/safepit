@@ -6,17 +6,17 @@ Templates define the Linux root filesystem that a sandbox boots from. Pass `--te
 
 | Template | Default size | What is inside | Runtime | Status |
 | --- | --- | --- | --- | --- |
-| [`base`](./base/README.md) | 1 vCPU, 512 MiB RAM, 4 GiB disk | Minimal Debian 12 (`curl`, `git`, `bash`, `iproute2`, `/sbin/guest-agent`) and `kernel.config` | Firecracker, gVisor | 🟡 |
-| [`coding-agent`](./coding-agent/README.md) | 2 vCPUs, 2 GiB RAM, 4 GiB disk | `claude`, `codex`, `gemini`, `opencode`, `agy`, Node 24, Python 3.13, Go 1.27, Postgres 17, Redis, SSH as `dev` | Firecracker, gVisor | 🟡 |
-| [`desktop`](./desktop/README.md) | 4 vCPUs, 8 GiB RAM, 20 GiB disk | Ubuntu 24.04, XFCE in browser (`sp desktop <id>`, noVNC, CPU-rendered), Chrome, VS Code, Docker, Postgres 16, Redis, all coding agents, SSH as `dev` | Firecracker, gVisor | 🟡 |
-| [`docker`](./docker/README.md) | 2 vCPUs, 4 GiB RAM, 20 GiB disk | Docker Engine 29.10, Buildx, Compose with `NO_PROXY` wrapper | Firecracker only | 🟡 |
-| [`github-runner`](./github-runner/README.md) | 2 vCPUs, 8 GiB RAM, 40 GiB disk | One job of GitHub Actions: `actions/runner` on Ubuntu 24.04 with Docker, Buildx, Compose, Node 24, Python 3 | Firecracker only | 🟡 |
-| [`navi`](./navi/README.md) | 4 vCPUs, 8 GiB RAM, 40 GiB disk | Navi runner, coding agents, Node 24, Python 3.13, Go 1.27, Postgres 17, Redis, Docker, Chrome, Bun, GitHub CLI, SSH as `dev` | Firecracker | 🟡 |
-| [`t3os`](./t3os/README.md) | 4 vCPUs, 8 GiB RAM, 20 GiB disk | After [t3os](https://github.com/pingdotgg/t3os): Ubuntu 26.04, a screen that agents drive (`sp desktop <id>`), Chrome, `claude`, `codex`, `opencode`, T3 Code server, Node 24, Python 3.14, Go 1.27, Rust, SSH as `dev` | Firecracker, gVisor | 🟡 |
+| [`base`](./base/README.md) | 1 vCPU, 512 MiB RAM, 4 GiB disk | Minimal Debian 12 (`curl`, `git`, `bash`, `iproute2`, `/sbin/guest-agent`) and `kernel.config` | Firecracker, gVisor | ✅ |
+| [`coding-agent`](./coding-agent/README.md) | 2 vCPUs, 2 GiB RAM, 4 GiB disk | `claude`, `codex`, `gemini`, `opencode`, `agy`, Node 24, Python 3.13, Go 1.27, Postgres 17, Redis, SSH as `dev` | Firecracker, gVisor | ✅ |
+| [`desktop`](./desktop/README.md) | 4 vCPUs, 8 GiB RAM, 20 GiB disk | Ubuntu 24.04, XFCE in browser (`sp desktop <id>`, noVNC, CPU-rendered), Chrome, VS Code, Docker, Postgres 16, Redis, all coding agents, SSH as `dev` | Firecracker, gVisor | ✅ |
+| [`docker`](./docker/README.md) | 2 vCPUs, 4 GiB RAM, 20 GiB disk | Docker Engine 29.10, Buildx, Compose with `NO_PROXY` wrapper | Firecracker only | ✅ |
+| [`github-runner`](./github-runner/README.md) | 2 vCPUs, 8 GiB RAM, 40 GiB disk | One job of GitHub Actions: `actions/runner` on Ubuntu 24.04 with Docker, Buildx, Compose, Node 24, Python 3 | Firecracker only | ✅ |
+| [`navi`](./navi/README.md) | 4 vCPUs, 8 GiB RAM, 40 GiB disk | Navi runner, coding agents, Node 24, Python 3.13, Go 1.27, Postgres 17, Redis, Docker, Chrome, Bun, GitHub CLI, SSH as `dev` | Firecracker | ✅ |
+| [`t3os`](./t3os/README.md) | 4 vCPUs, 8 GiB RAM, 20 GiB disk | After [t3os](https://github.com/pingdotgg/t3os): Ubuntu 26.04, a screen that agents drive (`sp desktop <id>`), Chrome, `claude`, `codex`, `opencode`, T3 Code server, Node 24, Python 3.14, Go 1.27, Rust, SSH as `dev` | Firecracker, gVisor | ✅ |
 | [`playwright`](./playwright/README.md) | Custom | Headless Chromium and Playwright for QA and screenshots | Firecracker, gVisor | ⬜ |
 | [`android-apksim`](./android-apksim/README.md) | Custom | Headless Android APKs via [`aglose/apksim`](https://github.com/aglose/apksim) (Apache 2.0), `adb`, and `apksim serve` (~130–250 MB RAM, no emulator or GPU) | Firecracker, gVisor | ⬜ |
 
-🟡 works in CI (`coding-agent` on `linux/amd64` Firecracker), arm64 `runsc`, nested KVM, or emulation, but has not run on bare-metal KVM; each template page has its exact status. ⬜ starter spec, not built or verified yet (no Google Play Services in `android-apksim`). Status marks match [docs/ROADMAP.md](../docs/ROADMAP.md).
+✅ works on `linux/amd64` with Firecracker, so far always on a virtual machine with KVM, not on a physical server; each template page has its exact status. ⬜ starter spec, not built or verified yet (no Google Play Services in `android-apksim`). Status marks match [docs/ROADMAP.md](../docs/ROADMAP.md).
 
 ## Installing one from a release
 
@@ -26,7 +26,7 @@ sudo sp template pull docker --data-dir /var/lib/safepit
 
 [`sp template pull`](../docs/CLI.md#sp-template-pull) installs a template of the server's own release, without Docker and without a restart. A release may have `base`, `coding-agent` (without Claude Code and Antigravity CLI) and `docker`. The other templates have programs that only their makers may distribute, so you build them.
 
-🟡 `docker` is in releases since `v0.1.0-rc11`; installing it from GitHub has not been tried yet.
+`docker` is in releases since `v0.1.0-rc11`, and was installed from there on a server.
 
 ## Building a rootfs
 

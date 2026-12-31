@@ -225,7 +225,7 @@ curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc11/sel
 
 This removes the service and `/usr/local/bin/sp`. Your data, configuration, and runtime stay on disk, and the script prints how to remove the runtime. A [data volume](#data-volume) is unmounted and its unit removed. The image stays in `/var/lib/safepit.xfs`, and the next install mounts it again. Deleting the image deletes the data on it.
 
-🟡 `selfhost.sh` runs in CI on Ubuntu 24.04 (`amd64`, Firecracker), but has not been tried on physical bare-metal hardware yet. See [What has been tested](#what-has-been-tested).
+`selfhost.sh` runs in CI on Ubuntu 24.04 (`amd64`, Firecracker) and has set up two servers, both virtual machines. 🟡 It has not been tried on physical bare-metal hardware yet. See [What has been tested](#what-has-been-tested).
 
 ## The CLI on your computer
 
@@ -618,9 +618,9 @@ This rebuilds `dist/` with `make release` and runs the installer tests in `debia
 
 ## What has been tested
 
-- **Personal server (`selfhost.sh`):** 🟡 Tested end to end in emulated Debian 13 VMs under real systemd (arm64 with gVisor and Firecracker; amd64 with gVisor), including reboot, upgrade, interrupted runs, and uninstall. CI also runs `selfhost.sh` with `coding-agent` on Ubuntu 24.04 (`linux/amd64`, Firecracker) and connects with `sp code` over SSH. It also installed and upgraded our own `amd64` server, a virtual machine with Firecracker.
+- **Personal server (`selfhost.sh`):** 🟡 Tested end to end in emulated Debian 13 VMs under real systemd (arm64 with gVisor and Firecracker; amd64 with gVisor), including reboot, upgrade, interrupted runs, and uninstall. CI also runs `selfhost.sh` with `coding-agent` on Ubuntu 24.04 (`linux/amd64`, Firecracker) and connects with `sp code` over SSH. It also installed and upgraded our own `amd64` server, and installed [another](ROADMAP.md#a-test-run-on-another-server), both virtual machines with Firecracker.
 - **Tailscale:** 🟡 Our laptop reaches our own server over a real tailnet. Previews were tested only with the real Tailscale client against Headscale, not Tailscale's own control server. Private-domain previews worked from a second machine across reboot. `ts.net` subdomain previews were only verified on the server itself. Funnel refusal, `--from https://…`, `--build` on the server, and Tailscale/restart prompts were tested with fakes.
 - **CLI installer (`install-cli.sh`):** 🟡 Verified with real binaries on macOS `arm64` (against a local GitHub-like server and release directories) and in Linux CI with `--server`.
-- **Server installer (`install.sh`) and systemd:** 🟡 Passed on macOS (`sh` and `dash`) and in Debian, Ubuntu, and Alpine containers with fake `systemctl`/`sudo`, plus `systemd-analyze verify`. Also ran under real systemd PID 1 in an unprivileged arm64 Debian container with `SAFEPIT_RUNTIME=local` (install, join, two gateway replicas, upgrade, uninstall).
+- **Server installer (`install.sh`) and systemd:** ✅ Passed on macOS (`sh` and `dash`) and in Debian, Ubuntu, and Alpine containers with fake `systemctl`/`sudo`, plus `systemd-analyze verify`. Also ran under real systemd PID 1 in an unprivileged arm64 Debian container with `SAFEPIT_RUNTIME=local` (install, join, two gateway replicas, upgrade, uninstall), and as a part of `selfhost.sh` on two `amd64` servers.
 - **Not verified yet:** Physical bare-metal Linux servers, the k3s manifests on a physical server or on several, and preview links over a real tailnet from a second device.
 - **Known arm64 gVisor issue:** On emulated arm64 CPUs with 52-bit addresses (LPA2), Go programs including `guest-agent` crashed at startup with `taggedPointerPack`. Without LPA2 they run normally.

@@ -453,7 +453,9 @@ POST /v1/sandboxes
 
 **Old agent logins stay** as they are: `/v1/auth-profiles`, `sp agent login`, the session in the sandbox, with their limits. They are the way for whoever has no service that renews logins.
 
-**Not known until somebody tries it with real accounts:** that each vendor takes the token through the proxy; that `plan` alone is enough for Codex to offer the right models; the headers of OpenCode Go; how long each token lives. The format of the `agy` file isn't documented by its vendor, so that row may change. Tests use fake vendors, so the [roadmap](ROADMAP.md) says 🟡.
+**With a real account** only Codex was tried: 0.180 answered from a sandbox. It needs a server newer than `v0.1.0-rc11`, where the gateway hid the id of the account from Codex.
+
+**Not known until somebody tries it with real accounts:** that each of the other vendors takes the token through the proxy; that `plan` alone is enough for Codex to offer the right models; the headers of OpenCode Go; how long each token lives. The format of the `agy` file isn't documented by its vendor, so that row may change. The other tests use fake vendors, so the [roadmap](ROADMAP.md) says 🟡.
 
 ## Nodes
 

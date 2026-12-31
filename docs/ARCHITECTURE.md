@@ -226,7 +226,7 @@ With `--ready-vms=N` (off by default), the node restores up to N VMs from templa
 - **Sandboxes first.** One VM is made at a time, only when no sandbox is starting and 100 ms after the last create, through the same queue as all snapshot loads. A create that arrives meanwhile waits for one load at most. Where disks are copied (ext4), each VM takes a ready disk, or has one made slowly, and only after a second without creates: under a steady stream of creates the ready VMs run out there and don't come back until it pauses.
 - **Memory.** Their total stays under `--ready-vms-memory`, measured per VMM (`Pss`). The node drops them, largest first, when the machine has less than 1 GiB available, and the kernel's OOM killer picks them before any sandbox (`oom_score_adj` 1000, undone when taken).
 - **Stop and restart.** They end with the node, also when it leaves its sandboxes running. After a crash the next node removes them with the other leftovers. A sandbox made from one is adopted like any other; its running record has the VM's name, so an older Safepit refuses that record.
-- **What has run.** 🟡 Real Firecracker only in CI, on nested KVM (x86_64), with and without the jailer; not on bare metal, Proxmox, or arm64. The numbers are in [PERFORMANCE.md](PERFORMANCE.md#ready-vms).
+- **What has run.** Real Firecracker on nested KVM (x86_64), in CI with and without the jailer, and on [a server](ROADMAP.md#a-test-run-on-another-server), where there was one ready VM more than the limit for up to two seconds; not on bare metal, Proxmox, or arm64. The numbers are in [PERFORMANCE.md](PERFORMANCE.md#ready-vms).
 
 #### Giving disk space back
 
@@ -754,7 +754,7 @@ Run workers as separate `--role=node` or `sp join` processes in HA, because `--r
 Safepit's initial cluster target is k3s inside Proxmox VMs, running Firecracker nested (L2 inside L1). Two constraints shape the design:
 
 - **Fixed `cpu_template`.** Snapshots restore only on matching CPUs. Nodes pick `T2` (Intel Skylake, Cascade Lake, Ice Lake), `T2A` (AMD Milan), or no template (exact CPU model). Set Proxmox VMs to a fixed CPU model instead of `host` so nodes match for cross-node forks.
-- **Snapshot loads take turns.** Parallel restores stall L1 hypervisors due to nested EPT faults, so a node that is a VM, or can't tell, runs one `/snapshot/load` at a time (`internal/runtime/restores.go`). When the node fills the guest's memory, the turn ends with the load: the rest of the fill, the disk copy and the start of the guest, which finds its memory in place, hold up nobody. When the VMM maps the memory file itself, the guest faults its memory in while it starts, so the turn lasts until it answers. At most two memories fill at once on up to 8 CPUs, and up to 8 on larger machines. On bare metal 4 snapshots load at once; `--restore-concurrency` overrides the choice. 🟡 The shorter turn ran on the nested KVM of GitHub's runners, not on Proxmox, and several loads at once never ran on bare metal.
+- **Snapshot loads take turns.** Parallel restores stall L1 hypervisors due to nested EPT faults, so a node that is a VM, or can't tell, runs one `/snapshot/load` at a time (`internal/runtime/restores.go`). When the node fills the guest's memory, the turn ends with the load: the rest of the fill, the disk copy and the start of the guest, which finds its memory in place, hold up nobody. When the VMM maps the memory file itself, the guest faults its memory in while it starts, so the turn lasts until it answers. At most two memories fill at once on up to 8 CPUs, and up to 8 on larger machines. On bare metal 4 snapshots load at once; `--restore-concurrency` overrides the choice. 🟡 The shorter turn ran on the nested KVM of GitHub's runners and of a cloud server, not on Proxmox, and several loads at once never ran on bare metal.
 
 Enable nested virtualization on the Proxmox host (`kvm_intel nested=1` or `kvm_amd nested=1`) and expose `vmx` or `svm` to the k3s VMs.
 
@@ -818,7 +818,7 @@ type SnapshotStore interface {
 | --- | --- | --- | --- |
 | `Runtime` | `local` (Unix sockets, no isolation) | `firecracker`, `gvisor` | `local` works; `gvisor` on arm64 `runsc`, and in part on amd64 in a VM; `firecracker` on arm64 and amd64 nested KVM, not bare metal ([ROADMAP.md](ROADMAP.md)) |
 | `Store` | memory / file (`state.json`), SQLite (default) | Postgres (`internal/store/schema.sql`) | SQLite tested always; Postgres runs in CI and with `SAFEPIT_TEST_POSTGRES_DSN`; `state.json` auto-imports once |
-| `SnapshotStore` | local disk (`Disk`, atomic writes) | S3 + node disk cache (`LocalPather`) | Disk works; S3 tested against an in-process fake and a real MinIO, not yet AWS |
+| `SnapshotStore` | local disk (`Disk`, atomic writes) | S3 + node disk cache (`LocalPather`) | Disk works; S3 tested against an in-process fake, a real MinIO and a hosted service that isn't AWS, not yet AWS |
 
 ### SQL store (SQLite and Postgres)
 

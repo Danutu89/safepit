@@ -109,17 +109,18 @@ A template is what a sandbox starts from. `sp code` uses `coding-agent`; for the
 
 | Template | What is in it | Default size | Status |
 | --- | --- | --- | --- |
-| [`base`](./templates/base/README.md) | A minimal Debian | 1 vCPU, 512 MiB | 🟡 |
-| [`coding-agent`](./templates/coding-agent/README.md) | Claude Code, Codex, Gemini CLI, OpenCode, Antigravity, Node, Python, Go, Postgres, Redis, SSH | 2 vCPUs, 2 GiB | 🟡 |
-| [`desktop`](./templates/desktop/README.md) | Ubuntu with a desktop in the browser, Chrome, VS Code, the same agents | 4 vCPUs, 8 GiB | 🟡 |
-| [`docker`](./templates/docker/README.md) | Docker Engine and Compose; needs Firecracker | 2 vCPUs, 4 GiB | 🟡 |
-| [`github-runner`](./templates/github-runner/README.md) | One job of GitHub Actions: its runner on Ubuntu 24.04 with Docker; needs Firecracker | 2 vCPUs, 8 GiB | 🟡 |
-| [`navi`](./templates/navi/README.md) | Navi runner, coding agents, Chrome, Docker, Bun, GitHub CLI, SSH | 4 vCPUs, 8 GiB | 🟡 |
-| [`t3os`](./templates/t3os/README.md) | The tools of [t3os](https://github.com/pingdotgg/t3os): Ubuntu, a screen that agents drive, Chrome, Claude Code, Codex, OpenCode, T3 Code server, SSH | 4 vCPUs, 8 GiB | 🟡 |
+| [`base`](./templates/base/README.md) | A minimal Debian | 1 vCPU, 512 MiB | ✅ |
+| [`coding-agent`](./templates/coding-agent/README.md) | Claude Code, Codex, Gemini CLI, OpenCode, Antigravity, Node, Python, Go, Postgres, Redis, SSH | 2 vCPUs, 2 GiB | ✅ |
+| [`desktop`](./templates/desktop/README.md) | Ubuntu with a desktop in the browser, Chrome, VS Code, the same agents | 4 vCPUs, 8 GiB | ✅ |
+| [`docker`](./templates/docker/README.md) | Docker Engine and Compose; needs Firecracker | 2 vCPUs, 4 GiB | ✅ |
+| [`github-runner`](./templates/github-runner/README.md) | One job of GitHub Actions: its runner on Ubuntu 24.04 with Docker; needs Firecracker | 2 vCPUs, 8 GiB | ✅ |
+| [`navi`](./templates/navi/README.md) | Navi runner, coding agents, Chrome, Docker, Bun, GitHub CLI, SSH | 4 vCPUs, 8 GiB | ✅ |
+| [`t3os`](./templates/t3os/README.md) | The tools of [t3os](https://github.com/pingdotgg/t3os): Ubuntu, a screen that agents drive, Chrome, Claude Code, Codex, OpenCode, T3 Code server, SSH | 4 vCPUs, 8 GiB | ✅ |
 | [`playwright`](./templates/playwright/README.md) | Headless Chromium and Playwright | — | ⬜ |
 | [`android-apksim`](./templates/android-apksim/README.md) | Runs Android apps without an emulator | — | ⬜ |
 
-🟡 works, but not tried on every kind of server; the template's page says where it ran.
+✅ works on a real server with Firecracker, so far always a virtual machine with KVM; the template's page says
+where it ran.
 ⬜ a first draft that nobody has built yet.
 
 ## MCP
