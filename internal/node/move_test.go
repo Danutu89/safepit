@@ -462,6 +462,46 @@ func TestCutMoveLeavesOneSandbox(t *testing.T) {
 	}
 }
 
+// Whatever a cut move left on disk, a start deletes no snapshot for it: that may be
+// the other node's.
+func TestMarkOfAMoveKeepsItsSnapshot(t *testing.T) {
+	d := newHostDisk(t)
+	private := func(c *Config, _ *keptRuntime) { c.SnapshotsPrivate = true }
+	n := startMover(t, "n1", d, newKeptMachine(t), private)
+	ids := []string{"mark", "both"}
+	for _, id := range ids {
+		if _, err := n.cfg.Snapshots.Put(t.Context(), "sandboxes/"+id+"/hibernate/mem.bin", strings.NewReader("of the other node")); err != nil {
+			t.Fatal(err)
+		}
+		if err := n.records.saveMark(id, &moveMark{Move: moveID, To: "n1", In: true, State: proto.StateRunning}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(n.records.path("both", staleSuffix), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.Close(); err != nil {
+		t.Fatal(err)
+	}
+	n = startMover(t, "n1", d, newKeptMachine(t), private)
+	for _, id := range ids {
+		if left := blobs(t, n.Node, "sandboxes/"+id+"/"); len(left) != 1 {
+			t.Errorf("%s: its snapshot has %v", id, left)
+		}
+	}
+	if m := n.moves.list(); len(m) != 0 {
+		t.Errorf("in moves without a record: %v", m)
+	}
+	// On a store that others use too, what has no mark any more is let alone.
+	if err := n.Close(); err != nil {
+		t.Fatal(err)
+	}
+	n = startMover(t, "n1", d, newKeptMachine(t))
+	if left := blobs(t, n.Node, "sandboxes/both/"); len(left) != 1 {
+		t.Errorf("at the next start: its snapshot has %v", left)
+	}
+}
+
 func TestMoveCallsMayBeRepeated(t *testing.T) {
 	p := newMovePair(t)
 	createNoted(t, p.a, "sb1")
@@ -559,6 +599,9 @@ func TestNobodyUsesASandboxThatMoves(t *testing.T) {
 			t.Errorf("%s made another one with its id", n.ID())
 		}
 	}
+	if b := p.b.storedBytes(); len(b) != 0 {
+		t.Errorf("the reaper of B counts what is not its own yet: %v", b)
+	}
 	// Neither does a node that stops.
 	for _, n := range []*keptNode{&p.a, &p.b} {
 		if err := n.Close(); err != nil {
@@ -584,6 +627,7 @@ func TestMoveWaitsForWhatIsOpen(t *testing.T) {
 	createNoted(t, p.a, "sb1")
 	srv := httptest.NewServer(p.a.Handler())
 	defer srv.Close()
+	defer srv.CloseClientConnections() // first: Close waits for a command that still runs
 	start := func(shell string) chan int {
 		ended := make(chan int, 1)
 		b, _ := json.Marshal(proto.ExecRequest{Shell: shell})
@@ -702,6 +746,10 @@ func TestNodeThatCantTakeASandboxSaysWhy(t *testing.T) {
 		{"no store", proto.CodeMoveUnable, "no snapshot store", func(c *Config, _ *keptRuntime) { c.Snapshots = nil }},
 		{"another store", proto.CodeMoveUnable, "not the same", func(c *Config, _ *keptRuntime) {
 			c.Snapshots = must(snapshot.NewDisk(t.TempDir()))
+		}},
+		{"an old copy of the store", proto.CodeMoveUnable, "not the same", func(c *Config, _ *keptRuntime) {
+			c.Snapshots = must(snapshot.NewDisk(t.TempDir()))
+			must(c.Snapshots.Put(t.Context(), "sandboxes/sb1/move-probe", strings.NewReader("of a move before")))
 		}},
 		{"no memory", proto.CodeMoveFull, "memory", func(_ *Config, rt *keptRuntime) {
 			rt.room = func() runtime.Room { return runtime.Room{DiskBytes: 1 << 50, MemoryBytes: 1 << 20} }
