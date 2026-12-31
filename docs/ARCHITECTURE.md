@@ -39,6 +39,7 @@ On a single server or in development, the gateway and node run in one process. A
 | guest-agent | `internal/guest`, `cmd/guest-agent` | Exec, files, processes, preview forwarding, egress forwarder, VM init |
 | egress proxy | `internal/egress` | Domain allowlist, private-IP blocking, credential injection |
 | transport | `internal/transport` | `unix:`, `tcp:`, and `vsock:` listeners; Firecracker vsock dialer |
+| metrics | `internal/metrics` | What is counted, and the text that Prometheus reads |
 | app | `internal/app` | Wires the `all`, `gateway`, and `node` roles together |
 
 ## Path of a request
@@ -855,6 +856,16 @@ Opening a database whose schema is up to date only reads (`internal/store/migrat
 - One process at a time migrates. It holds an advisory lock on its connection, and the others look again every 100 ms, for up to 10 minutes. They don't wait inside the database: an index that is made `CONCURRENTLY` would wait for them in turn. For this the connection must not go through a pooler in transaction mode.
 
 **Versions.** Migrations only add, so an older version can work with a newer database. For the day when one doesn't, the setting `min_schema` names the migration that a program has to know at least, and an older one refuses to start. Nothing sets it yet, and versions from before this check don't look at it.
+
+## Metrics
+
+With `--metrics-listen` a process shows what it counts on a port of its own ([METRICS.md](METRICS.md)). `internal/metrics` writes the text format of Prometheus itself, so there is no dependency; everything that is counted is listed there, and the other packages have one line where it happens.
+
+- **Off means off.** Without the flag there is no registry, no port and no wrapper around the handlers, the store or S3. The methods of `internal/metrics` take a nil receiver and do nothing.
+- **Labels.** Each label has a closed list of values, and what isn't in it becomes `other`. Only `route` and `version` are open: a route is the pattern of the mux, never the path, and there are 300 at most. A test makes requests with ids, keys and hosts in all places and looks for them in the output.
+- **Counted or asked.** Requests, bytes, operations and queries are counted as they happen. How many there are of something (nodes, sandboxes, the queue, connections) is looked up when somebody collects, in the database every 10 seconds at most and for 3 seconds at most. If that fails, those values are left out and `safepit_gateway_store_up` is `0`.
+- **Handover.** The port goes to the new process, like the others. While the old one still has connections open, the new one asks it over the handover link what it has counted each time somebody collects, and adds that to its own. Before it ends, the old one tells it for the last time. What it says is only ever taken as an increase, so no counter goes back; if the old one is killed, what it counted since the last time is missing. What the machine counts (CPU, network) isn't added up. An older version without metrics answers nothing, and the counters begin at 0.
+- **Errors.** `writeErr` marks an answer of Safepit itself. A `5xx` from behind a preview that it didn't write is the program in the sandbox and has the code `app`.
 
 ## Security notes
 

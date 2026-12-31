@@ -19,6 +19,7 @@ New here? Start with [Get started](../README.md#get-started). It takes three com
 | --- | --- |
 | [Install](INSTALL.md) | Your own server, the CLI on your computer, Tailscale, upgrades, more servers |
 | [Server configuration](CONFIGURATION.md) | Every `sp server` and `sp join` flag, and several gateways on one server |
+| [Metrics and alerts](METRICS.md) | What Safepit counts for Prometheus, ready alerts, and what to do about each |
 | [TLS](TLS.md) | HTTPS with your own certificate or Let's Encrypt |
 | [Admin API](ADMIN-API.md) | Limits, usage, events, keys, secrets and nodes of many customers over HTTP |
 | [Tokens](TOKENS.md) | API keys, join tokens and node tokens: how to make, limit and revoke them |

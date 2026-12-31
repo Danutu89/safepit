@@ -91,6 +91,7 @@ type SQL struct {
 
 	walMax int64        // walLimit, or less in a test
 	writes atomic.Int64 // counted for boundWAL
+	timer  Timer        // see Observe
 }
 
 type dialect struct {
@@ -123,6 +124,7 @@ func (s *SQL) metaExpr() string {
 }
 
 func (s *SQL) exec(ctx context.Context, q string, args ...any) (sql.Result, error) {
+	defer s.timed("write")()
 	var (
 		res sql.Result
 		err error
@@ -177,6 +179,7 @@ func busyBackoff(ctx context.Context, attempt int) error {
 // with BEGIN IMMEDIATE (see NewSQLiteDSN). On SQLITE_BUSY/LOCKED the whole
 // transaction is retried a bounded number of times with a small backoff.
 func (s *SQL) withTx(ctx context.Context, fn func(*sql.Tx) error) error {
+	defer s.timed("transaction")()
 	var err error
 	for attempt := 0; ; attempt++ {
 		var tx *sql.Tx
@@ -264,15 +267,18 @@ func (s *SQL) boundWAL(ctx context.Context) {
 // A statement that writes and returns rows goes to writeRow, and a read that
 // decides about a write belongs in its transaction.
 func (s *SQL) queryRow(ctx context.Context, q string, args ...any) *sql.Row {
+	defer s.timed("read")()
 	return s.rdb.QueryRowContext(ctx, s.rebind(q), args...)
 }
 
 func (s *SQL) query(ctx context.Context, q string, args ...any) (*sql.Rows, error) {
+	defer s.timed("read")()
 	return s.rdb.QueryContext(ctx, s.rebind(q), args...)
 }
 
 // writeRow is queryRow for a statement that writes.
 func (s *SQL) writeRow(ctx context.Context, q string, args ...any) *sql.Row {
+	defer s.timed("write")()
 	return s.db.QueryRowContext(ctx, s.rebind(q), args...)
 }
 

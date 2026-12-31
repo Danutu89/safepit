@@ -27,6 +27,7 @@ import (
 
 	"github.com/Danutu89/safepit/internal/gateway"
 	"github.com/Danutu89/safepit/internal/handover"
+	"github.com/Danutu89/safepit/internal/metrics"
 	"github.com/Danutu89/safepit/internal/node"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/runtime"
@@ -41,6 +42,12 @@ type Config struct {
 	// AdminListen is where the admin API is served, with the TLS of the
 	// gateway; "" = nowhere.
 	AdminListen string
+	// MetricsListen is where the metrics are served, without TLS and without a
+	// key: an address of this machine or of a private network (metrics.go); "" =
+	// nowhere, and nothing is counted.
+	MetricsListen string
+	// BackupStamp is a file that the backup changes each time it ended well.
+	BackupStamp string
 	// LoginURL is where people log in to get an API key (gateway.Config).
 	LoginURL string
 	// PublicURL is how clients reach the gateway; defaults to the listen address.
@@ -176,6 +183,8 @@ type Config struct {
 	// From is the running server whose place this one takes, see Precede.
 	From *Predecessor
 
+	metrics *metrics.Registry // nil without MetricsListen
+
 	// gatewayDial connects the in-process node to its gateway (role all).
 	gatewayDial   func(context.Context) (net.Conn, error)
 	templateShare *runtime.TemplateShare
@@ -198,6 +207,8 @@ type App struct {
 	JoinToken string
 	// AdminURL is where the admin API is, "" without one.
 	AdminURL string
+	// MetricsURL is where the metrics are, "" without any.
+	MetricsURL string
 
 	Gateway *gateway.Server
 	Node    *node.Node
@@ -207,6 +218,8 @@ type App struct {
 	srvLocal    *http.Server // for the in-process node, which needs it until Close
 	srvAdmin    *http.Server // --admin-listen
 	srv80       *http.Server // acme mode: HTTP-01 + redirect to https
+	srvMetrics  *http.Server // --metrics-listen
+	lnMetrics   net.Listener
 	cancel      context.CancelFunc
 	stopNode    context.CancelFunc // of a node, which Shutdown lets finish first
 	stopReaper  context.CancelFunc // node.Run
@@ -317,6 +330,13 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 		}
 		a.tmp, cfg.DataDir = d, d
 	}
+	if err = a.openMetrics(&cfg); err != nil {
+		if cfg.From != nil {
+			cfg.From.abort(err)
+		}
+		a.Close()
+		return nil, err
+	}
 	switch cfg.Role {
 	case "all":
 		err = a.startGateway(ctx, &cfg)
@@ -350,6 +370,7 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 		a.Close()
 		return nil, err
 	}
+	a.serveMetrics()
 	a.openHandover(&cfg)
 	return a, nil
 }
@@ -636,6 +657,7 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 		return err
 	}
 	a.Store = st
+	observeStore(cfg.metrics, st)
 	tlsCfg := *cfg
 	tlsCfg.TLS = mode
 	bundle, err := buildTLSBundle(&tlsCfg, st, cfg.Logger)
@@ -732,6 +754,7 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 		Standby:              cfg.From != nil && !cfg.HA, // with it they take turns
 		NodeTokenTTL:         cfg.NodeTokenTTL,
 		HeartbeatInterval:    cfg.HeartbeatInterval,
+		Metrics:              metrics.NewGateway(cfg.metrics),
 		Logger:               cfg.Logger,
 	}
 	var joinTokenStatic string
@@ -818,6 +841,7 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 		return err
 	}
 	a.Gateway = gw
+	gw.ShowMetrics(cfg.metrics)
 	if gcfg.Standby {
 		a.release(cfg, gw.Start)
 	}
@@ -881,6 +905,7 @@ func (a *App) startNode(ctx context.Context, cfg *Config) error {
 	if err != nil {
 		return err
 	}
+	observeSnapshots(cfg.metrics, snaps)
 	var lnNode net.Listener
 	if cfg.AdvertiseURL != "" && cfg.Role == "node" {
 		// Direct mode: the gateway dials us (k3s pod network).
@@ -950,9 +975,12 @@ func (a *App) startNode(ctx context.Context, cfg *Config) error {
 		// The default store is in the data directory.
 		SnapshotsPrivate:   cfg.Snapshots == "",
 		EgressAllowPrivate: cfg.EgressAllowPrivate,
+		Metrics:            metrics.NewNode(cfg.metrics),
 		Logger:             cfg.Logger,
 	})
 	a.Node = n
+	n.ShowMetrics(cfg.metrics)
+	metrics.AddHost(cfg.metrics, cfg.DataDir)
 	if a.handlers == nil {
 		a.handlers = map[string]http.Handler{}
 	}
@@ -1055,6 +1083,9 @@ func (a *App) Close() error {
 		}
 		if a.srvAdmin != nil {
 			a.srvAdmin.Close()
+		}
+		if a.srvMetrics != nil {
+			a.srvMetrics.Close()
 		}
 		for _, p := range a.named {
 			p.ln.Close() // those that were never served

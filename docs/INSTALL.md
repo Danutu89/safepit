@@ -467,6 +467,33 @@ Run worker nodes separately with `safepit-node.service` (`sp join`). Never run `
 - Secrets stay in the `0600` env files and never appear in `ExecStart`. `SAFEPIT_EXTRA_ARGS` is visible in `ps`.
 - Server and node units must run as root (do not add `User=`). `jailer` needs root for per-VM chroots, users, and cgroups, and `runsc` mounts a tmpfs per sandbox. Comments in each unit explain why `NoNewPrivileges`, `PrivateDevices`/`DevicePolicy`, `ProtectSystem`/`ProtectHome`, `ProtectControlGroups`/`ProtectKernelTunables`, and `SystemCallFilter`/`RestrictNamespaces`/`RestrictAddressFamilies` are left off. `safepit-gateway@.service` starts no sandboxes and could be confined, but that has not been tested yet.
 
+### Metrics and alerts
+
+[Metrics](METRICS.md) for Prometheus are off. To turn them on, choose a port on a private address and reload; nothing is cut:
+
+```bash
+# /etc/safepit/server.env (or node.env)
+SAFEPIT_EXTRA_ARGS=--metrics-listen=10.0.0.1:9464 --backup-stamp=/var/lib/safepit/last-backup
+
+sudo systemctl reload safepit-server      # or safepit-node, without --backup-stamp
+curl http://10.0.0.1:9464/metrics
+```
+
+The start and the reload both read `SAFEPIT_EXTRA_ARGS`, so the port stays after an upgrade. The port has no key and no TLS: let only your Prometheus reach it.
+
+Two gateway replicas on one host share `gateway.env` but can't share this port. Give each a file of its own, which comes after `gateway.env` and wins. For replica 1, with another port for each of the others:
+
+```bash
+# /etc/safepit/gateway-1.env, with all that SAFEPIT_EXTRA_ARGS has in gateway.env
+SAFEPIT_EXTRA_ARGS=--metrics-listen=10.0.0.1:9471
+
+# sudo systemctl edit safepit-gateway@1
+[Service]
+EnvironmentFile=/etc/safepit/gateway-1.env
+```
+
+Then copy [`deploy/prometheus`](../deploy/prometheus) to your Prometheus, put your addresses into `prometheus.yml`, and have your [backup](#upgrade-backup-and-removal) touch the file of `--backup-stamp` when it ended well. [What each alert means](METRICS.md#alerts).
+
 ### What a stop waits for
 
 When `sp server` gets `SIGTERM` or Ctrl-C, commands that a client waits for may finish, for up to `--shutdown-timeout`: 10 seconds in `safepit-server.service`, 30 seconds by default. When nothing runs, or as soon as the last one has ended, the stop goes on at once. **Meanwhile the server takes no new request.**

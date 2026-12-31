@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Danutu89/safepit/internal/metrics"
 	"github.com/Danutu89/safepit/internal/proto"
 )
 
@@ -22,9 +23,10 @@ import (
 // of them, so a node that starts again goes on from there, and stay until the
 // gateway has them and the hour is over.
 type meter struct {
-	log  *slog.Logger
-	path string // "" without a StateDir: the count ends with the node
-	now  func() time.Time
+	log     *slog.Logger
+	path    string // "" without a StateDir: the count ends with the node
+	now     func() time.Time
+	metrics *metrics.Node // hears of the traffic of all together
 
 	saving sync.Mutex // one writer of the file at a time
 
@@ -86,6 +88,8 @@ const (
 type metered struct {
 	since   time.Time // counted up to here; zero while it doesn't run
 	in, out int64     // of the proxy, counted already
+
+	allowed, denied int64 // of the proxy, that the metrics know
 }
 
 func newMeter(path string, log *slog.Logger) *meter {
@@ -160,7 +164,13 @@ func (m *meter) count(e *entry, now time.Time) {
 		r := m.row(k)
 		r.In += in - e.metered.in
 		r.Out += out - e.metered.out
+		m.metrics.Traffic(in-e.metered.in, out-e.metered.out)
 		e.metered.in, e.metered.out = in, out
+	}
+	if m.metrics != nil {
+		allowed, denied := e.proxy.Stats()
+		m.metrics.Egress(allowed-e.metered.allowed, denied-e.metered.denied)
+		e.metered.allowed, e.metered.denied = allowed, denied
 	}
 	if e.metered.since.IsZero() {
 		return

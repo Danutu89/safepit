@@ -23,6 +23,8 @@ Run `sp server -h` or `sp join -h` to print the current flags for your binary.
 | `--role` | `all` | Process role: `all` (gateway and node), `gateway`, or `node` |
 | `--listen` | `:8080` (`:7070` on `sp join`) | Address to listen on for the gateway, or for a direct-mode node |
 | `--admin-listen` | off | Address for the [admin API](ADMIN-API.md), with the TLS of the gateway. Whoever has an admin token can do everything there: keep it on loopback or a private network |
+| `--metrics-listen` | off | Private `IP:port` for [metrics](METRICS.md) in the format of Prometheus (also `sp join`). It needs no key, so a public address, `0.0.0.0` and names are refused |
+| `--backup-stamp` | off | File that your backup touches each time it ends well, for the [alert on an old one](METRICS.md#age-of-the-backup). Needs `--metrics-listen` |
 | `--login-url` | off | `https://` address of a service where people log in, for `sp login`. The service makes the API key; [what it has to do](ADMIN-API.md#login-with-a-browser) |
 | `--public-url` | `http://localhost:<port>` | Public URL of the gateway, used for startup messages and preview links |
 | `--domain` | `localhost` | Base domain for preview links (`<port>-<id>.safepit.<domain>`) |
@@ -34,6 +36,8 @@ Run `sp server -h` or `sp join -h` to print the current flags for your binary.
 | `-v` | off | Enable debug logs (also `sp join`) |
 
 **`--public-url`:** When `localhost` cannot reach `--listen` (for example, a specific bind IP or port `0`), the default becomes the bound `--listen` address.
+
+**`--metrics-listen`:** Takes an IP address of loopback, a private network, a link, or `100.64.0.0/10`. Each process needs its own port: with several replicas on one server, `--reuse-port` shares `--listen` and never this one. After `sp server handover` the new process has the port and goes on counting where the old one was.
 
 **`--preview-dns`:** Answers UDP DNS queries for `<port>-<id>.safepit.<domain>` with the bound IP and refuses all other names. Requires `--domain`. Used for VPN split DNS ([INSTALL.md](INSTALL.md#with-tailscale)). If the IP is not assigned to the host yet, the server waits for it.
 
