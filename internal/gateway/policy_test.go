@@ -97,7 +97,8 @@ func policyServer(t *testing.T, st store.Store, mod func(*Config)) (*testServer,
 	t.Helper()
 	ctx := t.Context()
 	s := newTestServer(t, st, mod)
-	if err := st.UpsertNode(ctx, store.Node{ID: "n1", Runtime: "local", State: "ready", Capacity: 100, LastHeartbeat: time.Now()}); err != nil {
+	// Without its token the gateway drops the connection within a second (syncNodes).
+	if err := st.UpsertNode(ctx, store.Node{ID: "n1", Runtime: "local", State: "ready", Capacity: 100, TokenHash: store.HashKey("tok"), LastHeartbeat: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	node := &policyNode{egress: map[string]*proto.EgressPolicy{}, idle: map[string]proto.IdleLimits{}}
