@@ -476,7 +476,7 @@ Firecracker sandboxes with the jailer and gVisor sandboxes go along. Those of Fi
 
 A node restart (clean stop, upgrade, crash, or `kill -9`) keeps hibernated sandboxes on every runtime: they wake on the next call when the node restarts with the same `--data-dir` (default `~/.safepit`). On Firecracker with its jailer, running and paused sandboxes survive too: their VMs keep running while no node does, and the next node takes them back (see [Running Firecracker VMs](#running-firecracker-vms)). On gVisor, the local runtime, and Firecracker with `--no-jailer`, a restart ends running and paused sandboxes, which the gateway marks `lost`. A reboot of the machine ends them on every runtime, unless [`sp node drain`](CLI.md#sp-node-drain-and-sp-node-move) moved them to another node first ([the protocol](design/MOVING.md)).
 
-State not held in the VM snapshot (env, limits, egress policy, credentials) lives in `<data-dir>/hibernated/<id>.rec`, encrypted with AES-256-GCM authenticating the format version and sandbox ID. The key is `<data-dir>/hibernate-key`, separate from the rotating node token. Records are always local even when snapshots live in S3, so an empty data directory cannot recover hibernated sandboxes.
+State not held in the VM snapshot (env, limits, egress policy, credentials) lives in `<data-dir>/hibernated/<id>.rec`, encrypted with AES-256-GCM authenticating the format version and sandbox ID. The key is `<data-dir>/hibernate-key`, separate from the rotating node token. The same key encrypts the keys of sealed snapshots, in `<data-dir>/snapshot-keys/<id>.key`. Records are always local even when snapshots live in S3, so an empty data directory cannot recover hibernated sandboxes.
 
 Each lifecycle transition writes state in crash-safe order:
 
@@ -581,8 +581,8 @@ Nodes report `cpu_template` (Firecracker template or exact CPU model; empty for 
 
 When the source node is full, the gateway picks another ready, connected node with free capacity and the same runtime and `cpu_template` (`PickFork`). Both nodes must report shared snapshot storage, or the gateway returns `409`.
 
-1. The gateway calls `POST /internal/v1/sandboxes/{id}/snapshot` on the source node with `{"new_id"}`. The node uploads to `sandboxes/<new_id>/fork/`, with the source held only until its files are read, and returns `manifest_prefix` plus the source spec (`env`, `vcpus`, `memory_mib`, `disk_mib`, `egress`).
-2. The gateway calls `POST /internal/v1/sandboxes/restore` on the destination node with `{id, template, env, vcpus, memory_mib, disk_mib, egress, manifest_prefix}`. The node restores the child, sets `SAFEPIT_SANDBOX_ID`, and syncs clock and entropy.
+1. The gateway calls `POST /internal/v1/sandboxes/{id}/snapshot` on the source node with `{"new_id"}`. The node uploads to `sandboxes/<new_id>/fork/`, sealed with a key made for this fork that comes with the call, with the source held only until its files are read, and returns `manifest_prefix` plus the source spec (`env`, `vcpus`, `memory_mib`, `disk_mib`, `egress`).
+2. The gateway calls `POST /internal/v1/sandboxes/restore` on the destination node with `{id, template, env, vcpus, memory_mib, disk_mib, egress, manifest_prefix, key}`. The node restores the child, sets `SAFEPIT_SANDBOX_ID`, and syncs clock and entropy.
 3. The gateway moves the child's record to the destination node and records a `fork` usage event.
 
 ### S3 snapshots and node disk cache
@@ -619,6 +619,17 @@ templates/<id>/                          a shared template snapshot (see above)
 - **Unused images.** `sp snapshots prune-images --delete` removes the images that no list of any sandbox names. The nodes and the command share only the bucket, so they announce themselves there. A node writes `bases/<id>/used` and then looks for `bases/<id>/retired/`. The command writes `bases/<id>/retired/<run>` and then reads `used` and every list again. Whoever comes second sees the other and gives way: the node sends whole blocks with the sandbox, the command keeps the image. A mark lets a node name the image for an hour, checked again right before it writes a list, and the command takes only images unmarked for at least 24 hours. It deletes the list first and its own mark last. A mark left by a command that died is removed by a run a day later.
 
 - **Sealed snapshots** (`internal/snapshot/sealed.go`; [design](design/SEALED-SNAPSHOTS.md)). `S3.Seal(key, space)` gives the view of a space for who has its key. What it writes is encrypted with AES-256-GCM: frames in packs, lists (format 3: one readable line with the run, the image and the packs, then the sealed list), other blobs in pieces of 1 MiB, and the manifest. All parts of a snapshot have its random run, so parts of two snapshots don't mix. The view refuses everything that was not sealed with its key, plain snapshots too, and a store without the key answers `ErrNeedsKey`. Sweeps and `prune-images` read only the visible line. Images under `bases/` and templates stay plain.
+
+##### Keys of sealed snapshots
+
+The gateway makes one key per sandbox and one per named snapshot (`internal/gateway/snapshot_keys.go`), encrypts it under a key derived from the cluster secret, and keeps it in `snapshot_keys`. The ciphertext has the id inside, so a row can't be given to another one. A key that can't be decrypted is an error, never replaced.
+
+- **For a sandbox**, the node asks with `POST /internal/v1/nodes/{id}/snapshot-keys`, when it first needs one. The gateway answers for sandboxes whose row names that node, or that are moving to it right now. The node keeps the key (`internal/node/snapshot_keys.go`), so it can put a sandbox to sleep and wake it while no gateway answers.
+- **For a named snapshot and for a fork**, the key comes with the call that needs it. That of a fork is made for that one fork and nobody stores it. `fork/` is deleted once its memory has all arrived.
+- **Never plain again.** A node writes plain snapshots only as long as no gateway has ever given it a key. After that, without a key, a sandbox stays paused. Whether a snapshot is sealed is what the node's record, the row or the call say, never what the bucket says.
+- **Older nodes** don't have the feature `sealed`. The gateway doesn't give them sealed snapshots, and a fork that includes one goes plain, as before.
+- **Deleted** with the sandbox or the snapshot. What a failed delete leaves in the bucket can't be read any more.
+- A gateway with no cluster secret gives no keys: with a random one they would be lost at its next start.
 
 The format is ready for snapshots taken more often and for moving a sandbox between servers: a new snapshot over the old one sends only changed blocks, and a reader with any local file it has a list for (today the template's image) fetches only the blocks it lacks.
 
@@ -861,6 +872,6 @@ Full guarantees and boundaries live in [SECURITY.md](../SECURITY.md). Key invari
 
 **Tokens and secrets at rest.** API keys and node tokens are stored as SHA-256 hashes. Auto-generated join tokens expire after `--join-token-ttl` (default `24h`, `0` = never) and rotate via compare-and-swap in HA. Node tokens rotate after `--node-token-ttl` (default `168h`, `0` = off). `sp node rotate` and `revoke` act on the local store, and replicas drop revoked tunnels during sync (see [TOKENS.md](TOKENS.md)). Plaintext tokens are never logged or placed in URLs.
 
-**Snapshots vs. hibernation records.** Hibernation records are encrypted (`AES-256-GCM`), but their key lives in the same `0600` data directory. VM and container snapshots are **not encrypted** and hold guest memory and disk (never proxy-injected credentials). Protect `--data-dir` (`0700`/`0600`), backups, and S3 buckets as secrets.
+**Snapshots vs. hibernation records.** Hibernation records are encrypted (`AES-256-GCM`), but their key lives in the same `0600` data directory. VM and container snapshots hold guest memory and disk (never proxy-injected credentials). In S3 they are [sealed](#keys-of-sealed-snapshots); on a node's disk they are **not encrypted**, nor are those that were in S3 before. Protect `--data-dir` (`0700`/`0600`), backups, and S3 buckets as secrets.
 
 **Guest file confinement.** The guest file API resolves every path inside the sandbox root so `..` cannot escape. The archives of `sp cp -r` (`internal/guest/archive.go`) are read and written file by file with the same functions, and have only regular files. On the other side `sp` takes no name from an archive: each file in it has to be the next of those it asked for.

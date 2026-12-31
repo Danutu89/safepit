@@ -318,6 +318,11 @@ func (s *SQL) importState(ctx context.Context, d memData) error {
 			return err
 		}
 	}
+	for _, k := range d.SnapshotKeys {
+		if err := exec(insertSnapshotKey, k.Kind, k.ID, k.Value, s.timeArg(k.CreatedAt)); err != nil {
+			return err
+		}
+	}
 	for key, name := range d.AgentDefaults {
 		agent, owner, _ := strings.Cut(key, "/")
 		if err := exec("INSERT INTO agent_defaults (owner_id, agent, name) VALUES (?, ?, ?)", owner, agent, name); err != nil {

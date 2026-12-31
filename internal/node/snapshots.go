@@ -53,7 +53,7 @@ func (n *Node) snapshotRoutes(mux *http.ServeMux) {
 		if !readBody(w, r, 1<<10, &req) {
 			return
 		}
-		s, err := n.RestoreInPlace(r.Context(), r.PathValue("id"), req.SnapshotID)
+		s, err := n.RestoreInPlaceAs(r.Context(), r.PathValue("id"), req)
 		n.reply(w, r, s, err)
 	})
 	mux.HandleFunc("POST /internal/v1/sandboxes/{id}/forks", func(w http.ResponseWriter, r *http.Request) {
@@ -80,8 +80,8 @@ func (n *Node) snapshotRoutes(mux *http.ServeMux) {
 		res, err := n.ImportSnapshot(r.Context(), r.PathValue("id"), req)
 		n.reply(w, r, res, err)
 	})
-	mux.HandleFunc("GET /internal/v1/snapshots/{id}/files", func(w http.ResponseWriter, r *http.Request) {
-		l, err := n.SnapshotFiles(r.Context(), r.PathValue("id"), r.URL.Query().Get("path"))
+	files := func(w http.ResponseWriter, r *http.Request, dir string, key proto.SnapshotKey) {
+		l, err := n.SnapshotFilesAs(r.Context(), r.PathValue("id"), dir, key)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			writeErr(w, http.StatusNotFound, errors.New("no such directory in the snapshot"))
@@ -92,6 +92,16 @@ func (n *Node) snapshotRoutes(mux *http.ServeMux) {
 		default:
 			n.reply(w, r, l, err)
 		}
+	}
+	mux.HandleFunc("GET /internal/v1/snapshots/{id}/files", func(w http.ResponseWriter, r *http.Request) {
+		files(w, r, r.URL.Query().Get("path"), nil)
+	})
+	mux.HandleFunc("POST /internal/v1/snapshots/{id}/files", func(w http.ResponseWriter, r *http.Request) {
+		var req proto.SnapshotFilesRequest
+		if !readBody(w, r, 64<<10, &req) {
+			return
+		}
+		files(w, r, req.Path, req.Key)
 	})
 }
 
@@ -158,29 +168,30 @@ func namedPrefix(id string) (string, error) {
 	return snapshot.NamedPrefix(id), nil
 }
 
-// named reads the manifest of a named snapshot that this node can use.
-func (n *Node) named(ctx context.Context, id string) (*snapshot.Manifest, error) {
+// named reads the manifest of a named snapshot that this node can use, and says
+// where the rest of it is.
+func (n *Node) named(ctx context.Context, id string, key proto.SnapshotKey) (snapshot.SnapshotStore, *snapshot.Manifest, error) {
 	if n.cfg.Snapshots == nil {
-		return nil, errNoStore
+		return nil, nil, errNoStore
 	}
 	prefix, err := namedPrefix(id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	m, err := snapshot.GetManifest(ctx, n.cfg.Snapshots, prefix)
+	store, m, err := n.readManifest(ctx, key, prefix)
 	if errors.Is(err, snapshot.ErrNotFound) {
-		return nil, conflictError("the files of the snapshot are not in the store of this node")
+		return nil, nil, conflictError("the files of the snapshot are not in the store of this node")
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if name := n.cfg.Runtime.Name(); m.Runtime != name {
-		return nil, conflictError(fmt.Sprintf("the snapshot was made with the runtime %q and this node has %q", m.Runtime, name))
+		return nil, nil, conflictError(fmt.Sprintf("the snapshot was made with the runtime %q and this node has %q", m.Runtime, name))
 	}
 	if t := n.cpuTemplate(); !m.RootOnly && m.CPUTemplate != t {
-		return nil, conflictError(fmt.Sprintf("the snapshot was made with the cpu_template %q and this node has %q", m.CPUTemplate, t))
+		return nil, nil, conflictError(fmt.Sprintf("the snapshot was made with the cpu_template %q and this node has %q", m.CPUTemplate, t))
 	}
-	return m, nil
+	return store, m, nil
 }
 
 // SaveSnapshot writes a named snapshot of a sandbox, which goes on as it was. It
@@ -212,8 +223,12 @@ func (n *Node) SaveSnapshot(ctx context.Context, id string, req proto.NodeSaveRe
 	if err := n.diskRoomFor("a snapshot", need); err != nil {
 		return nil, err
 	}
+	store, err := n.storeToWrite(req.Key, prefix)
+	if err != nil {
+		return nil, err
+	}
 	spec := e.spec
-	m, err := n.save(ctx, e, n.cfg.Snapshots, prefix, runtime.SaveOptions{RootOnly: req.RootOnly}, release)
+	m, err := n.save(ctx, e, store, prefix, runtime.SaveOptions{RootOnly: req.RootOnly}, release)
 	if err != nil {
 		return nil, err
 	}
@@ -303,7 +318,7 @@ func (n *Node) CreateFromSnapshot(ctx context.Context, snap string, req proto.No
 	if len(req.Auth) > 0 {
 		return nil, errSaveWithAuth
 	}
-	m, err := n.named(ctx, snap)
+	store, m, err := n.named(ctx, snap, req.Key)
 	if err != nil {
 		return nil, err
 	}
@@ -318,7 +333,7 @@ func (n *Node) CreateFromSnapshot(ctx context.Context, snap string, req proto.No
 	if m.RootOnly {
 		spec.VCPUs, spec.MemoryMiB, spec.DiskMiB = req.VCPUs, req.MemoryMiB, max(req.DiskMiB, m.DiskMiB)
 	}
-	if err := n.startFrom(ctx, e, spec, n.cfg.Snapshots, m); err != nil {
+	if err := n.startFrom(ctx, e, spec, store, m); err != nil {
 		return nil, err
 	}
 	if err := n.startRun(ctx, e, req.Run); err != nil {
@@ -370,15 +385,20 @@ func (n *Node) startFrom(ctx context.Context, e *entry, spec runtime.Spec, store
 
 // SnapshotFiles lists a directory of a named snapshot.
 func (n *Node) SnapshotFiles(ctx context.Context, snap, dir string) ([]proto.FileEntry, error) {
+	return n.SnapshotFilesAs(ctx, snap, dir, nil)
+}
+
+// SnapshotFilesAs is SnapshotFiles for a snapshot that may be sealed.
+func (n *Node) SnapshotFilesAs(ctx context.Context, snap, dir string, key proto.SnapshotKey) ([]proto.FileEntry, error) {
 	s, err := n.saver()
 	if err != nil {
 		return nil, err
 	}
-	m, err := n.named(ctx, snap)
+	store, m, err := n.named(ctx, snap, key)
 	if err != nil {
 		return nil, err
 	}
-	l, err := s.SnapshotFiles(ctx, n.cfg.Snapshots, m, path.Clean("/"+dir), maxSnapshotFiles)
+	l, err := s.SnapshotFiles(ctx, store, m, path.Clean("/"+dir), maxSnapshotFiles)
 	if l == nil {
 		l = []proto.FileEntry{}
 	}

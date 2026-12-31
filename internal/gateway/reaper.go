@@ -106,6 +106,7 @@ func (s *Server) reapRound(r *reaping, now time.Time) {
 	s.pruneHistorySoon(ctx, now)
 	s.pruneEventsSoon(ctx, now)
 	s.pruneSent(ctx, now)
+	s.pruneSnapshotKeys(ctx, now)
 	over, idle := map[string][]store.Sandbox{}, map[string][]store.Sandbox{} // by node
 	nodes := map[string]bool{}
 	for _, sb := range list {

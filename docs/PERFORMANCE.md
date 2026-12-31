@@ -256,6 +256,22 @@ On real Firecracker, `TestRealFirecrackerMemoryComesLater` wakes a VM of 2 GiB, 
 
 The disk still comes before the VM runs. The last row had 476 MiB to fetch instead of 535, so it says little about the order alone. In the second run `safepit-bench` compared the change with main on the same machine, with the disk store: 193 metrics the same or within the noise, one better, none worse. Nothing here ran against real S3.
 
+### Encrypted snapshots
+
+Snapshots in S3 are [encrypted](CONFIGURATION.md#encrypted-snapshots). `TestMeasureSealed` (`SBX_MEASURE_S3=1 go test -run TestMeasureSealed -v ./internal/snapshot/`) stores and reads the memory of a VM of 512 MiB with a quarter in use, plain and encrypted in turn, on an Apple M1 (macOS), from a bucket in the process. Medians:
+
+| step, ms | 30 ms, 90 MB/s per request | | 5 ms, 1 GB/s per request | |
+|---|---|---|---|---|
+| | plain | encrypted | plain | encrypted |
+| first sleep, 129 MiB sent | 831 | 840 | 230 | 244 |
+| sleep after 5% changed, 8 MiB sent | 435 | 435 | 124 | 124 |
+| wake, all of the memory | 3198 | 3387 | 3094 | 3020 |
+| wake, the first block is there | 99 | 100 | 20 | 20 |
+
+So encryption costs up to 14 ms of a sleep that sends everything, and 1 ms or less until the guest runs. The time for all of the memory is that of writing it to this Mac's disk: single runs took from 3005 to 5325 ms plain and from 3095 to 3490 ms encrypted, so the difference says nothing. There is no VM in these numbers, and nothing here ran against real S3.
+
+The first sleep of a sandbox after the upgrade sends all of it once, because nothing from before can be reused.
+
 ### What may grow, and how far
 
 Limits on storage that used to grow for as long as a server ran. Nothing here deletes user data by default.

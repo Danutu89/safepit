@@ -152,9 +152,12 @@ type Server struct {
 	ownerLocks    keyedMutex           // by owner id (quota check + create, non-SQL fallback)
 	egressLocks   keyedMutex           // by sandbox id (lockEgress)
 	policyKey     string               // seals credentials (policy.go)
-	secretKey     string               // seals named secrets (secrets.go)
-	authKey       string               // seals the sessions of agents (auth_profiles.go)
-	savingAuth    atomic.Bool
+	// snapshotKeyKey seals the keys of snapshots, "" without a cluster secret
+	// (snapshot_keys.go).
+	snapshotKeyKey string
+	secretKey      string // seals named secrets (secrets.go)
+	authKey        string // seals the sessions of agents (auth_profiles.go)
+	savingAuth     atomic.Bool
 
 	// webhooks.go
 	webhookKey    string // seals their secrets
@@ -327,6 +330,8 @@ func New(cfg Config) (*Server, error) {
 	s.handover.leaving = make(chan struct{})
 	if cfg.PolicyKey == "" {
 		cfg.PolicyKey = randomToken("")
+	} else {
+		s.snapshotKeyKey = derivedKey(cfg.PolicyKey, snapshotKeyLabel)
 	}
 	s.authKey = derivedKey(cfg.PolicyKey, authKeyLabel)
 	s.policyKey, s.secretKey = derivedKey(cfg.PolicyKey, policyKeyLabel), derivedKey(cfg.PolicyKey, secretKeyLabel)
@@ -449,6 +454,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /internal/v1/nodes/register", s.handleRegister)
 	m.HandleFunc("POST /internal/v1/nodes/{id}/heartbeat", s.handleHeartbeat)
 	m.HandleFunc("GET /internal/v1/nodes/{id}/tunnel", s.handleTunnel)
+	m.HandleFunc("POST /internal/v1/nodes/{id}/snapshot-keys", s.handleSnapshotKeys)
 
 	// Public API (API key).
 	m.Handle("POST /v1/sandboxes", s.authed(s.idempotent(s.handleCreate)))

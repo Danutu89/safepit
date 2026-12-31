@@ -1,6 +1,6 @@
 # Sealed snapshots
 
-🟡 **Being built.** This is M4 of [SCALE.md](SCALE.md#m4-snapshots-are-encrypted): with all of the bucket but without a key, nobody reads a snapshot, and one that was changed is refused.
+🟡 **M4 is built, M3 is being built.** M4 ran on `local` nodes with an in-process fake S3 and on a real MinIO, not on real Firecracker and not with AWS S3. This is M4 of [SCALE.md](SCALE.md#m4-snapshots-are-encrypted): with all of the bucket but without a key, nobody reads a snapshot, and one that was changed is refused.
 
 ## Keys
 
@@ -60,7 +60,7 @@ A node keeps the keys that it was given. After a break-in, withdrawing its S3 ke
 
 ## Cost
 
-AES-256-GCM on one core of an Apple M1, 1 MiB blocks: sealing 5.0 GB/s, opening 2.8 GB/s. Every block already takes a SHA-256 (2.4 GB/s) and deflate (2.1 GB/s). Sleeping and waking are measured before and after with the same test, and the numbers go to [PERFORMANCE.md](../PERFORMANCE.md).
+AES-256-GCM on one core of an Apple M1, 1 MiB blocks: sealing 5.0 GB/s, opening 2.8 GB/s. Every block already takes a SHA-256 (2.4 GB/s) and deflate (2.1 GB/s). A sleep that sends 129 MiB takes 9 to 14 ms more, and a guest gets its first block as fast as before ([numbers](../PERFORMANCE.md#encrypted-snapshots)).
 
 ## What M3 adds
 

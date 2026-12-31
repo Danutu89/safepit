@@ -361,6 +361,7 @@ type Store interface {
 	EventStore
 	QueueStore
 	MoveStore
+	SnapshotKeyStore
 	GuardStore
 
 	Close() error

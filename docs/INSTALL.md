@@ -200,7 +200,9 @@ Re-running with different flags does not overwrite existing config; the script p
 
 **Backup:**
 
-Back up `/var/lib/safepit` and `/etc/safepit`. On a [data volume](#data-volume), back up the files in the mounted directory rather than the image, which holds free space too. Treat the backup as a secret, because it holds your API keys, encrypted credentials, and `<data-dir>/hibernate-key` (which encrypts `<data-dir>/hibernated/` and `<data-dir>/history/`).
+Back up `/var/lib/safepit` and `/etc/safepit`. On a [data volume](#data-volume), back up the files in the mounted directory rather than the image, which holds free space too. **Without `/var/lib/safepit/cluster-secret` nobody can read the encrypted snapshots any more**, not even you with the whole bucket: named snapshots, and sandboxes that sleep in S3. The same if you lose the database, which has their keys. Keep both.
+
+Treat the backup as a secret, because it holds your API keys, encrypted credentials, and `<data-dir>/hibernate-key` (which encrypts `<data-dir>/hibernated/` and `<data-dir>/history/`).
 
 #### Going back to the version before
 

@@ -155,6 +155,7 @@ func (n *Node) Join(ctx context.Context, jc JoinConfig) error {
 		}
 	}
 	n.dialing, n.stopDials = context.WithCancel(ctx)
+	n.keys.link.Store(&jc)
 	resp, err := n.Register(ctx, jc)
 	switch {
 	case err == nil:

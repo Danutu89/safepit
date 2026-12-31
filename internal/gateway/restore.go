@@ -48,7 +48,7 @@ func (s *Server) restoreSandbox(ctx context.Context, c caller, sb store.Sandbox,
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), createTimeout)
 	defer cancel()
 	var ns proto.NodeSandbox
-	if err := nc.do(ctx, http.MethodPost, "/internal/v1/sandboxes/"+sb.ID+"/restore", proto.NodeInPlaceRequest{SnapshotID: sn.ID}, &ns); err != nil {
+	if err := nc.do(ctx, http.MethodPost, "/internal/v1/sandboxes/"+sb.ID+"/restore", proto.NodeInPlaceRequest{SnapshotID: sn.ID, Key: keyOf(&sn)}, &ns); err != nil {
 		return store.Sandbox{}, tooOld(nc, err, "restore a sandbox")
 	}
 	sb.State, sb.TemplateID = ns.State, sn.TemplateID

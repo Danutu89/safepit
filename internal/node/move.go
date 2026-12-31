@@ -360,6 +360,11 @@ func (n *Node) needsOf(ctx context.Context, e *entry, mover runtime.Mover, state
 		Template: e.spec.Template, NoTemplate: e.spec.NoTemplate, Size: e.spec.Size(), Requires: r.Requires,
 		Format: snapshot.FormatPacks,
 	}
+	if key, err := n.sandboxKey(ctx, e.id); err != nil {
+		return nil, err
+	} else if key != nil {
+		need.Format = snapshot.FormatSealed // that it will have
+	}
 	if state == proto.StateRunning { // else it stays asleep
 		need.Memory = e.spec.MemoryBytes()
 	}
@@ -389,7 +394,7 @@ func (n *Node) checkNeeds(ctx context.Context, id string, need *moveNeeds) error
 		return unable("%s is %s, and the sandbox comes from %s", me, goruntime.GOARCH, need.Arch)
 	case need.CPUTemplate != n.cpuTemplate():
 		return unable("%s has the CPU template %q, and the sandbox comes from %q", me, n.cpuTemplate(), need.CPUTemplate)
-	case need.Format > snapshot.FormatPacks:
+	case need.Format > snapshot.FormatSealed:
 		return unable("%s is too old to read the snapshot of the sandbox", me)
 	}
 	if missing := unknownFields(need.Requires); missing != "" {
@@ -766,12 +771,16 @@ func (n *Node) sleepToMove(ctx context.Context, e *entry, k *moveMark) (err erro
 			return err
 		}
 		e.clock.unread = false // they are out now
+		store, err := n.storeToSleep(ctx, e)
+		if err != nil {
+			return err
+		}
 		if err := n.beginHibernation(e); err != nil {
 			return fmt.Errorf("node: hibernation record: %w", err)
 		}
 		// Not the runtime's Hibernate, which may end the VM before the record is
 		// there: a node that is killed now still has it.
-		m, err := n.cfg.Runtime.Snapshot(ctx, e.vm(), n.cfg.Snapshots, hibernatePrefix(e.id))
+		m, err := n.cfg.Runtime.Snapshot(ctx, e.vm(), store, hibernatePrefix(e.id))
 		if err != nil {
 			return err
 		}
@@ -889,6 +898,9 @@ func (n *Node) MoveIn(ctx context.Context, id string, req proto.MoveIn) (err err
 	defer func() {
 		if err != nil && !placed {
 			n.moves.unmark(id, k)
+			if _, here := n.get(id); !here {
+				n.dropKey(id)
+			}
 		}
 	}()
 	if len(req.Key) != 32 {
@@ -922,6 +934,15 @@ func (n *Node) MoveIn(ctx context.Context, id string, req proto.MoveIn) (err err
 		return unable(notShared)
 	} else if err != nil {
 		return fmt.Errorf("node: move: snapshot store: %w", err)
+	}
+	if r.Manifest.Run != "" {
+		// While the row has the move with this node in it: later nobody may be there
+		// to ask, and the sandbox could not wake.
+		if key, err := n.sandboxKey(ctx, id); err != nil {
+			return err
+		} else if key == nil {
+			return unable("node %s has no key for the snapshot of the sandbox", n.cfg.ID)
+		}
 	}
 
 	e, err := n.recordedEntry(id, r)
@@ -995,6 +1016,7 @@ func (n *Node) forgetMoved(e *entry, k *moveMark) error {
 	n.dropHistory(e)
 	n.dropRun(e)
 	n.dropGuard(e)
+	n.dropKey(e.id)
 	n.records.step("moved away, but for the mark")
 	if err := n.records.dropMark(e.id); err != nil {
 		return err

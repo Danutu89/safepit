@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"github.com/Danutu89/safepit/internal/proto"
 )
 
 // Snapshot is the control-plane record of a named snapshot: where its data is
@@ -40,9 +42,12 @@ type Snapshot struct {
 	DiskMiB   int   `json:"disk_mib,omitempty"`
 	SizeBytes int64 `json:"size_bytes,omitempty"`
 	// Config is JSON that who calls the store writes and reads.
-	Config    string    `json:"config,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Config string `json:"config,omitempty"`
+	// Key is for the files in a shared store. The gateway fills it in: the store
+	// has it in a table of its own, encrypted (SnapshotKeyStore).
+	Key       *proto.SnapshotKey `json:"-"`
+	CreatedAt time.Time          `json:"created_at"`
+	UpdatedAt time.Time          `json:"updated_at"`
 }
 
 // ErrTooManySnapshots is returned by CreateSnapshot at the owner's limit.

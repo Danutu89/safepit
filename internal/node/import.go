@@ -103,7 +103,11 @@ func (n *Node) importImage(ctx context.Context, turn *importTurn, s runtime.Save
 		return nil, importError(err)
 	}
 	spec := runtime.Spec{ID: id, Template: req.Template, DiskMiB: req.DiskMiB}
-	m, err := n.saveTree(ctx, s, root, spec, prefix, img.Bytes)
+	store, err := n.storeToWrite(req.Key, prefix)
+	if err != nil {
+		return nil, err
+	}
+	m, err := n.saveTree(ctx, s, root, spec, store, prefix, img.Bytes)
 	if err != nil {
 		n.cleanupPrefix(n.cfg.Snapshots, prefix)
 		if errors.Is(err, runtime.ErrDiskTooSmall) {
@@ -126,14 +130,14 @@ func (n *Node) importImage(ctx context.Context, turn *importTurn, s runtime.Save
 }
 
 // saveTree writes the second copy of an image, whose files have size bytes.
-func (n *Node) saveTree(ctx context.Context, s runtime.Saver, root string, spec runtime.Spec, prefix string, size int64) (*snapshot.Manifest, error) {
+func (n *Node) saveTree(ctx context.Context, s runtime.Saver, root string, spec runtime.Spec, store snapshot.SnapshotStore, prefix string, size int64) (*snapshot.Manifest, error) {
 	done, err := n.imports.write(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer done()
 	defer n.imports.hold(size)(size)
-	return s.SaveTree(ctx, root, spec, n.cfg.Snapshots, prefix)
+	return s.SaveTree(ctx, root, spec, store, prefix)
 }
 
 // importError lets the client see what is wrong with an image.

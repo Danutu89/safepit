@@ -73,6 +73,8 @@ type memData struct {
 	Queue map[string]QueuedSandbox `json:"queue,omitempty"`
 	// Moves, by sandbox: moves.go.
 	Moves map[string]MoveRequest `json:"moves,omitempty"`
+	// SnapshotKeys, by kind and id: snapshot_keys.go.
+	SnapshotKeys map[string]snapshotKey `json:"snapshot_keys,omitempty"`
 	// SecretUses, by sandbox: secret_uses.go.
 	SecretUses map[string][]SecretUse `json:"secret_uses,omitempty"`
 	// AgentDefaults: agent_accounts.go.

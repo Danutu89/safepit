@@ -71,6 +71,11 @@ func (s *Server) readySnapshot(ctx context.Context, c caller, ref string) (store
 		err = &apiError{code: http.StatusConflict, msg: "the snapshot " + sn.Name + " is still being made", retryAfter: 5}
 	case sn.State != proto.SnapshotReady:
 		err = &apiError{code: http.StatusConflict, msg: "the snapshot " + sn.Name + " could not be made: " + sn.Error}
+	case sn.Shared:
+		var key proto.SnapshotKey
+		if key, err = s.findSnapshotKey(ctx, store.KeyOfSnapshot, sn.ID); key != nil {
+			sn.Key = &key
+		}
 	}
 	return sn, err
 }
@@ -79,6 +84,9 @@ func (s *Server) readySnapshot(ctx context.Context, c caller, ref string) (store
 // is in it.
 func snapshotOn(sn store.Snapshot, n store.Node) bool {
 	if n.ID != sn.NodeID && !(sn.Shared && sharesSnapshots(n)) {
+		return false
+	}
+	if sn.Key != nil && !nodeCan(n, proto.NodeFeatureSealed) {
 		return false
 	}
 	return n.Runtime == sn.Runtime && (sn.RootOnly || n.CPUTemplate == sn.CPUTemplate)
@@ -97,7 +105,7 @@ func (s *Server) snapshotNode(ctx context.Context, sn store.Snapshot) (*nodeConn
 		return cmp.Or(-cmp.Compare(btoi(a.ID == sn.NodeID), btoi(b.ID == sn.NodeID)), cmp.Compare(a.ID, b.ID))
 	})
 	for _, n := range nodes {
-		if n.ID != sn.NodeID && !(sn.Shared && sharesSnapshots(n)) {
+		if n.ID != sn.NodeID && !(sn.Shared && sharesSnapshots(n)) || sn.Key != nil && !nodeCan(n, proto.NodeFeatureSealed) {
 			continue
 		}
 		known = true
@@ -177,8 +185,13 @@ func (s *Server) saveSnapshot(ctx context.Context, c caller, sb store.Sandbox, n
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), createTimeout)
 	defer cancel()
+	key, err := s.keyToSave(ctx, sn)
+	if err != nil {
+		s.discardSnapshot(ctx, sn, errNotAsked)
+		return store.Snapshot{}, err
+	}
 	var got proto.NodeSnapshot
-	err := nc.do(ctx, http.MethodPost, "/internal/v1/sandboxes/"+sb.ID+"/save", proto.NodeSaveRequest{SnapshotID: sn.ID, RootOnly: req.RootOnly}, &got)
+	err = nc.do(ctx, http.MethodPost, "/internal/v1/sandboxes/"+sb.ID+"/save", proto.NodeSaveRequest{SnapshotID: sn.ID, RootOnly: req.RootOnly, Key: key}, &got)
 	if err != nil {
 		s.discardSnapshot(ctx, sn, err)
 		return store.Snapshot{}, tooOld(nc, err, "save snapshots")
@@ -516,7 +529,7 @@ func (s *Server) handleSnapshotFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	files := []proto.FileEntry{}
 	path := cmp.Or(r.URL.Query().Get("path"), "/")
-	if err := nc.do(r.Context(), http.MethodGet, "/internal/v1/snapshots/"+sn.ID+"/files?path="+url.QueryEscape(path), nil, &files); err != nil {
+	if err := listFiles(r.Context(), nc, sn, path, &files); err != nil {
 		s.writeErr(w, r, tooOld(nc, err, "list the files of a snapshot"))
 		return
 	}

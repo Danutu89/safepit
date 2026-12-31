@@ -864,6 +864,7 @@ func migrationsFor(pg bool) []migration {
 			{version: 39, sql: movesSchema(pg)},
 			{version: 40, sql: replicaNamesSchema(pg)},
 			{version: 41, sql: movingIndex, concurrently: true},
+			{version: 44, sql: snapshotKeysSchema(pg)},
 		}
 	}
 	return []migration{
@@ -908,6 +909,7 @@ func migrationsFor(pg bool) []migration {
 		{version: 39, sql: movesSchema(pg)},
 		{version: 40, sql: replicaNamesSchema(pg)},
 		{version: 41, sql: movingIndex},
+		{version: 44, sql: snapshotKeysSchema(pg)},
 	}
 }
 

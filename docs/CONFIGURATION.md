@@ -52,6 +52,22 @@ More options in the S3 URL, for Firecracker snapshots ([how they work](ARCHITECT
 | `lazy_memory=` | `true` | Lets a sandbox run [while its memory still arrives](ARCHITECTURE.md#memory-that-arrives-while-the-guest-runs), where the kernel and Firecracker can. `false` waits for all of it |
 | `parallel=` | `8` | Blocks of one file that are prepared at once for the upload (1 to 64) |
 
+#### Encrypted snapshots
+
+In an S3 store, the snapshots of sandboxes are encrypted: those of sleeping sandboxes, named ones, and what a fork sends to another node. Whoever has the whole bucket can't read them, and a node refuses one that was changed. There is nothing to turn on.
+
+> [!WARNING]
+> **Back up the cluster secret and the database, together.** The keys are in the database, encrypted with the cluster secret (`<data-dir>/cluster-secret` or `SAFEPIT_CLUSTER_SECRET`). If you lose either, every encrypted snapshot is lost, and with it every sandbox that sleeps in S3. Nothing brings them back.
+
+- **From before:** a sandbox that sleeps unencrypted wakes, and is encrypted the next time it sleeps. That first time sends all of it. Named snapshots stay as they are until you save them again.
+- **Upgrade the gateways first, then all nodes that share the bucket.** An older node can't read an encrypted snapshot and says so. An older gateway has no keys to give, so new nodes write unencrypted until it is upgraded.
+- **Not encrypted:** snapshots in a `disk:` store, on the node's disk or shared over a network, and what is in S3 of templates, which hold nothing of a user. For the disk of a node, encrypt the disk.
+- **What the bucket still shows:** ids, sizes, times, the runtime, and which template a sandbox is from.
+
+**Give each node an S3 key of its own**, so that you can withdraw one without touching the others. Every node needs to read, write, list and delete in the whole prefix, because forks and moves cross nodes. If a node was broken into, withdraw its S3 key and its node token (`sp node revoke`): the keys of the snapshots that it had already are of no use without the bucket. [Nodes of an owner](ADMIN-API.md#nodes-of-an-owner) must never get a key to your bucket: they keep their snapshots on their own disk, or in a bucket of their owner's.
+
+How it works: [design/SEALED-SNAPSHOTS.md](design/SEALED-SNAPSHOTS.md).
+
 #### Unused template images on S3
 
 The nodes keep one copy of each template image under `bases/` in the bucket, and every new version of a template adds one. List them, and delete those that no snapshot uses:
@@ -274,7 +290,7 @@ The old replica answers `503` on `/readyz` and goes on serving for `--drain-dela
 - `--ha` requires SQLite or Postgres. It turns on shared reaper leases, shared owner quotas, shared rate limits, replica heartbeats, and node request relaying.
 - `--reuse-port` works on Linux and macOS and returns an error on other operating systems.
 - All replicas share API keys (`sp key create` and `sp key revoke` apply everywhere right away). They also share one auto-generated join token, unless overridden by `--join-token` or `SAFEPIT_JOIN_TOKEN`.
-- Back up `<data-dir>/cluster-secret` alongside your database. It encrypts stored secrets, egress credentials, and tokens; without it they cannot be read (this also applies without `--ha`).
+- Back up `<data-dir>/cluster-secret` alongside your database. It encrypts stored secrets, egress credentials, tokens, and the keys of [snapshots in S3](#encrypted-snapshots). Without it none of them can be read, and **every encrypted snapshot is lost for good** (this also applies without `--ha`).
 - Re-registering a node ID that is already online requires its current node token (`sp join` sends it automatically); using only the join token returns `409`. An offline node ID can re-register with a valid join token and gets a fresh node token.
 - Any replica on the same host can reach tunneled nodes by relaying requests to the replica holding the tunnel. Replicas on several hosts need `--relay-listen` for that; without it, only direct-mode nodes are reachable from every replica.
 
@@ -321,7 +337,7 @@ Give `sp migrate` a direct connection to Postgres, not one through a pooler in t
 - `--relay-listen` stops the start with an error without `--ha`, with any store but Postgres, without an address that others can dial, without a cluster secret in `SAFEPIT_CLUSTER_SECRET` or `<data-dir>/cluster-secret`, with one shorter than 32 bytes, and when the replicas that run on the database have another one.
 - Replicas on one host don't need it. They keep the Unix socket.
 - To turn it on, first upgrade every replica, then restart them one at a time with the flag. A version from before the flag can't call a replica that has it: it answers `503` (`node … is not connected`) for the nodes whose tunnels end there.
-- To change the cluster secret, stop all the replicas. It also encrypts what is stored (see above).
+- To change the cluster secret, all the replicas have to be stopped, and what it encrypts is lost (see above), all encrypted snapshots with it.
 - If a replica can't reach another one, its log says why: `ha: relay to another replica failed`.
 
 How it works: [ARCHITECTURE.md](ARCHITECTURE.md#relay-between-hosts).
@@ -330,7 +346,7 @@ How it works: [ARCHITECTURE.md](ARCHITECTURE.md#relay-between-hosts).
 
 ## Details of gateway HA
 
-- `<data-dir>/cluster-secret` (`0600`, never logged) authenticates internal relay sockets at `<data-dir>/replicas/<replica-id>.sock` (`0600`). It also derives the AES-256-GCM key for `settings.join_token_enc`, `nodes.token_enc`, named secrets, and egress credentials. Replicas that share a database without sharing `--data-dir` must share `SAFEPIT_CLUSTER_SECRET`.
+- `<data-dir>/cluster-secret` (`0600`, never logged) authenticates internal relay sockets at `<data-dir>/replicas/<replica-id>.sock` (`0600`). It also derives the AES-256-GCM key for `settings.join_token_enc`, `nodes.token_enc`, named secrets, egress credentials, and the keys of [encrypted snapshots](#encrypted-snapshots). Replicas that share a database without sharing `--data-dir` must share `SAFEPIT_CLUSTER_SECRET`.
 - Unix socket paths are limited to 107 bytes on Linux and 103 bytes on macOS. Under `--ha` without `--relay-listen`, `--data-dir` can therefore be at most 79 bytes on Linux or 75 bytes on macOS.
 - Nodes prove their identity on re-registration with the `X-Safepit-Node-Token` header.
 - The relay carries JSON, SSE, WebSocket previews, terminals, and TCP tunnels between replicas.

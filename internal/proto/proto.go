@@ -102,10 +102,13 @@ const (
 	NodeFeatureGuardCPU = "guard_cpu"
 	// NodeFeatureGuardEgress: NodeGuard.Egress, and usage that has all that leaves.
 	NodeFeatureGuardEgress = "guard_egress"
+	// NodeFeatureSealed: the SnapshotKey in calls about snapshots, and
+	// snapshots that are sealed with one.
+	NodeFeatureSealed = "sealed"
 )
 
 // NodeFeatures are those of this version.
-var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun, NodeFeatureGuard, NodeFeatureGuardTimes, NodeFeatureGuardCPU, NodeFeatureGuardEgress, NodeFeatureMove}
+var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun, NodeFeatureGuard, NodeFeatureGuardTimes, NodeFeatureGuardCPU, NodeFeatureGuardEgress, NodeFeatureMove, NodeFeatureSealed}
 
 // ---- Public API ----
 
@@ -634,6 +637,9 @@ type NodeCreateRequest struct {
 	Egress    *EgressPolicy     `json:"egress,omitempty"`
 	Auth      []AuthBundle      `json:"auth,omitempty"`
 	Run       *RunRequest       `json:"run,omitempty"`
+	// Key opens the named snapshot that it starts from, which must be sealed
+	// with it.
+	Key SnapshotKey `json:"key,omitempty"`
 	IdleLimits
 }
 
@@ -700,6 +706,8 @@ type NodeExpireIdleRequest struct {
 // sandboxes/<new_id>/fork/ for a cross-node fork.
 type NodeSnapshotRequest struct {
 	NewID string `json:"new_id"`
+	// Key seals it. It is for this fork only.
+	Key SnapshotKey `json:"key,omitempty"`
 }
 
 // NodeSnapshotResponse is the result of the node snapshot endpoint. The spec
@@ -728,6 +736,8 @@ type NodeRestoreRequest struct {
 	// KeepSnapshot: others start from it too, so a node where the restore fails
 	// leaves it for who asked.
 	KeepSnapshot bool `json:"keep_snapshot,omitempty"`
+	// Key opens the snapshot, which must be sealed with it.
+	Key SnapshotKey `json:"key,omitempty"`
 	IdleLimits
 }
 

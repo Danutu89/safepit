@@ -41,7 +41,7 @@ Today the snapshot is in the bucket, and the record that it wakes with is only o
 ### M4: snapshots are encrypted
 
 - A key for each sandbox, which the gateway keeps sealed and gives only to the node that needs it.
-- Blocks are encrypted and authenticated. Those from before are still read.
+- Blocks are encrypted and authenticated. Those from before are still read. How: [SEALED-SNAPSHOTS.md](SEALED-SNAPSHOTS.md).
 - Snapshots of templates stay signed and not encrypted: they hold nothing of an owner.
 
 ### M5: metrics

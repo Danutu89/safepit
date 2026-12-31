@@ -104,7 +104,11 @@ func (s *Server) runImport(nc *nodeConn, sn store.Snapshot, req proto.NodeImport
 	ctx, cancel := context.WithTimeout(s.baseCtx, importTimeout())
 	defer cancel()
 	var got proto.NodeSnapshot
-	err := nc.do(ctx, http.MethodPost, "/internal/v1/snapshots/"+sn.ID+"/import", req, &got)
+	key, err := s.keyToSave(ctx, sn)
+	if err == nil {
+		req.Key = key
+		err = nc.do(ctx, http.MethodPost, "/internal/v1/snapshots/"+sn.ID+"/import", req, &got)
+	}
 	if err == nil && sn.DiskMiB != 0 && got.DiskMiB > sn.DiskMiB { // an older node looks only at the bytes
 		s.dropFiles(sn)
 		err = &apiError{code: http.StatusBadRequest, msg: fmt.Sprintf("disk_mib: the files of the image need a disk of %d MiB, not %d", got.DiskMiB, sn.DiskMiB)}
