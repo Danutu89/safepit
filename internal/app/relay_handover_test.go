@@ -3,14 +3,58 @@ package app
 import (
 	"context"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/store"
 )
+
+// balancer is clients behind a load balancer: before each request it asks both
+// gateways for /readyz, in turn over one connection that it keeps and over a new
+// one, and takes the next that is ready. During a handover neither may say no.
+func (s *server) balancer(urls ...string) (calls *atomic.Int64, stop func()) {
+	calls = new(atomic.Int64)
+	ctx, cancel := context.WithCancel(s.t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		kept := &http.Client{Transport: &http.Transport{}, Timeout: 20 * time.Second}
+		defer kept.CloseIdleConnections()
+		for n := 0; ctx.Err() == nil; n++ {
+			hc := kept
+			if n%2 == 1 {
+				hc = hcOnce()
+			}
+			for _, u := range urls {
+				resp, err := hc.Get(u + "/readyz")
+				if err != nil {
+					s.t.Errorf("readyz: %v", err)
+					return
+				}
+				io.Copy(io.Discard, resp.Body)
+				resp.Body.Close()
+				if resp.StatusCode != http.StatusOK {
+					s.t.Errorf("readyz: %s", resp.Status)
+					return
+				}
+			}
+			if err := s.call(context.WithoutCancel(ctx), hc, urls[n/2%len(urls)]+"/v1/sandboxes", "GET", nil, nil); err != nil {
+				s.t.Errorf("through the balancer: %v", err)
+				return
+			}
+			calls.Add(1)
+		}
+	}()
+	stop = func() { cancel(); <-done }
+	s.t.Cleanup(stop)
+	return calls, stop
+}
 
 // Two gateways as on two hosts: their own data directories, one Postgres, and a
 // relay over TLS. The node's tunnels are on the first, so that the clients of the
@@ -72,6 +116,7 @@ func TestNetworkRelayGoesOnOverAHandover(t *testing.T) {
 
 	direct, relayed := long(a.URL, filepath.Join(dir, "direct")), long(b.URL, filepath.Join(dir, "relayed"))
 	l := two.load(b.URL, id)
+	balanced, stopBalancer := two.balancer(a.URL, b.URL)
 	l.goesOn()
 	a = one.replace(a)
 	l.goesOn()
@@ -94,6 +139,10 @@ func TestNetworkRelayGoesOnOverAHandover(t *testing.T) {
 	waitUntil(t, "the old processes end", func() bool { return len(a.olders()) == 0 && len(b.olders()) == 0 })
 	l.goesOn()
 	l.stop()
+	stopBalancer()
+	if balanced.Load() < 20 {
+		t.Errorf("only %d calls through the balancer", balanced.Load())
+	}
 	if at := replicas(); len(at) != 2 {
 		t.Errorf("in the end the replicas are at %v", at)
 	}
