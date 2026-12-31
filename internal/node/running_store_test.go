@@ -92,6 +92,7 @@ type keptRuntime struct {
 	cpu  string
 
 	settled atomic.Int32 // handover_test.go
+	movable func(id string) error
 	owns    atomic.Bool
 }
 

@@ -27,6 +27,9 @@ import (
 
 func (r *keptRuntime) LockFile() (*os.File, error) { return nil, nil }
 func (r *keptRuntime) Movable(id string) error {
+	if r.movable != nil {
+		return r.movable(id)
+	}
 	_, err := r.Keep(id)
 	return err
 }
@@ -364,6 +367,78 @@ func TestNextProcessChangesNothingBeforeItOwnsTheNode(t *testing.T) {
 		if code, body := callNode(t, next.Handler(), "POST", "/internal/v1/sandboxes/"+id+"/guest/v1/exec", proto.ExecRequest{Shell: "echo ok", Cwd: "/"}); code != 200 {
 			t.Errorf("%s: %d %s", id, code, body)
 		}
+	}
+}
+
+// A sandbox whose VM is going, as a client or by itself, is none that the
+// handover would end.
+func TestSandboxesThatEndDontBlockAHandover(t *testing.T) {
+	d, m := newHostDisk(t), newKeptMachine(t)
+	n := startKept(t, d, m)
+	for _, id := range []string{"sb1", "sb2", "sb3"} {
+		mustCreate(t, n.Node, id)
+	}
+	var gone sync.Map
+	n.rt.movable = func(id string) error {
+		if _, ok := gone.Load(id); ok {
+			return errors.New("the VMM of " + id + ": no such file or directory")
+		}
+		return nil
+	}
+	began, goOn := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(goOn) })
+	t.Cleanup(release)
+	n.rt.onDestroy = func(_ context.Context, id string) error {
+		if id == "sb1" {
+			gone.Store(id, true)
+			close(began)
+			<-goOn
+		}
+		return nil
+	}
+	destroyed := make(chan int, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		n.Handler().ServeHTTP(w, httptest.NewRequest("DELETE", "/internal/v1/sandboxes/sb1", nil))
+		destroyed <- w.Code
+	}()
+	<-began
+	gone.Store("sb2", true)
+	time.AfterFunc(20*time.Millisecond, func() { n.rt.end("sb2", outOfMemory) }) // who waits for it hears a moment later
+	if b := n.Blockers(); len(b) != 0 {
+		t.Errorf("blockers: %v", b)
+	}
+	settled := make(chan error, 1)
+	go func() { settled <- n.Settle(t.Context(), false) }()
+	select {
+	case err := <-settled:
+		t.Fatalf("it did not wait for the delete: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	release()
+	if err := <-settled; err != nil {
+		t.Fatal(err)
+	}
+	if code := <-destroyed; code/100 != 2 {
+		t.Errorf("the delete: %d", code)
+	}
+	st, files, err := n.Switch(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	files.Close()
+	if _, ok := st.Sandboxes["sb3"]; !ok || len(st.Sandboxes) != 1 {
+		t.Errorf("handed over: %v", st.Sandboxes)
+	}
+	n.Unsettle()
+
+	// One that runs and can't go still says no.
+	gone.Store("sb3", true)
+	if b := n.Blockers(); len(b) != 1 || b[0].Sandbox != "sb3" {
+		t.Errorf("blockers: %v", b)
+	}
+	if err := n.Settle(t.Context(), false); err == nil || !strings.Contains(err.Error(), "sb3 can't be handed over") {
+		t.Errorf("settled: %v", err)
 	}
 }
 

@@ -102,35 +102,70 @@ type Blocker struct {
 	Reason  string `json:"reason"`
 }
 
-// Blockers lists what would be lost if this node handed over now.
+// Blockers lists what would be lost if this node handed over now. It leaves out
+// a sandbox that something is being done to, a delete for example: Settle waits
+// for that and then looks for itself.
 func (n *Node) Blockers() []Blocker {
 	out := []Blocker{}
-	rt, can := n.successor()
-	ml, loads := n.cfg.Runtime.(runtime.MemoryLoader)
+	soon := time.Now().Add(endedSoon)
 	for _, e := range n.entries() {
-		reason := ""
-		switch e.state.get() {
-		case proto.StateRunning, proto.StatePaused:
-			if !can {
-				reason = "a sandbox of the runtime " + n.cfg.Runtime.Name() + " ends with its node"
-			} else if loads && ml.MemoryPending(e.vm()) {
-				break // it is waited for
-			} else if err := rt.Movable(e.vm()); err != nil && !errors.Is(err, runtime.ErrNotFound) {
-				reason = err.Error()
-			}
-			if reason == "" && n.records == nil {
-				reason = "the node has no data directory of its own"
-			}
+		if !e.op.TryLock() {
+			continue
 		}
-		if reason == "" && n.records != nil && n.records.err != nil {
-			reason = "the node could not read its records when it started; its log says why"
-		}
+		reason := n.blocks(e, soon)
+		e.op.Unlock()
 		if reason != "" {
 			out = append(out, Blocker{e.id, reason})
 		}
 	}
 	slices.SortFunc(out, func(a, b Blocker) int { return strings.Compare(a.Sandbox, b.Sandbox) })
 	return out
+}
+
+// blocks says why e can't be handed over, or "". Caller holds e.op. For soon see
+// justEnded.
+func (n *Node) blocks(e *entry, soon time.Time) string {
+	state := e.state.get()
+	if state == proto.StateDestroyed {
+		return ""
+	}
+	if n.records != nil && n.records.err != nil {
+		return "the node could not read its records when it started; its log says why"
+	}
+	if state != proto.StateRunning && state != proto.StatePaused {
+		return ""
+	}
+	rt, can := n.successor()
+	if !can {
+		return "a sandbox of the runtime " + n.cfg.Runtime.Name() + " ends with its node"
+	}
+	if ml, ok := n.cfg.Runtime.(runtime.MemoryLoader); !ok || !ml.MemoryPending(e.vm()) { // else it is waited for
+		if err := rt.Movable(e.vm()); err != nil && !errors.Is(err, runtime.ErrNotFound) && !n.justEnded(e, soon) {
+			return err.Error()
+		}
+	}
+	if n.records == nil {
+		return "the node has no data directory of its own"
+	}
+	return ""
+}
+
+// endedSoon is long enough for the runtime to hear that a process ended.
+const endedSoon = 100 * time.Millisecond
+
+// justEnded reports whether the VM of e ended by itself. Its process is gone a
+// moment before the runtime hears of it, so it looks again until soon, which is
+// one time for all sandboxes.
+func (n *Node) justEnded(e *entry, soon time.Time) bool {
+	for {
+		if _, ended := n.exited(e.vm()); ended {
+			return true
+		}
+		if !time.Now().Before(soon) {
+			return false
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
 }
 
 func (n *Node) entries() []*entry {
@@ -182,12 +217,9 @@ func (n *Node) Settle(ctx context.Context, allowLoss bool) (err error) {
 	if n.records == nil || n.records.err != nil {
 		return errors.New("node: it has no records to hand over")
 	}
-	blocked := map[string]bool{}
-	for _, b := range n.Blockers() {
-		if !allowLoss {
-			return fmt.Errorf("sandbox %s can't be handed over: %s", b.Sandbox, b.Reason)
-		}
-		blocked[b.Sandbox] = true
+	cant := func(id, reason string) error { return fmt.Errorf("sandbox %s can't be handed over: %s", id, reason) }
+	if b := n.Blockers(); len(b) > 0 && !allowLoss { // before anybody has to wait
+		return cant(b[0].Sandbox, b[0].Reason)
 	}
 	h := &n.leavingFor
 	h.settled = true
@@ -216,6 +248,7 @@ func (n *Node) Settle(ctx context.Context, allowLoss bool) (err error) {
 	}
 	h.places = free
 	ml, loads := n.cfg.Runtime.(runtime.MemoryLoader)
+	var soon time.Time
 	for _, e := range n.entries() {
 		if loads && ml.MemoryPending(e.vm()) {
 			if err := ml.WaitMemory(ctx, e.vm()); ctx.Err() != nil {
@@ -228,8 +261,15 @@ func (n *Node) Settle(ctx context.Context, allowLoss bool) (err error) {
 		if e.lockSoon(ctx) != nil {
 			return late("sandbox " + e.id + " is still being woken")
 		}
+		if !allowLoss || soon.IsZero() { // without allowLoss the first one ends it
+			soon = time.Now().Add(endedSoon)
+		}
+		reason := n.blocks(e, soon)
 		e.op.Unlock()
-		if blocked[e.id] {
+		if reason != "" && !allowLoss {
+			return cant(e.id, reason)
+		}
+		if reason != "" {
 			h.lost = append(h.lost, e)
 		}
 	}
@@ -354,7 +394,12 @@ func (n *Node) switchOne(e *entry, st *HandoverState, files *handover.Files, mu 
 	if state != proto.StateRunning && state != proto.StatePaused {
 		return nil // stuck: what is left of it goes with the next sweep
 	}
-	if err := n.saveRunning(e, e.policy, e.spec); err != nil {
+	err := n.saveRunning(e, e.policy, e.spec)
+	if (err != nil || !e.kept) && n.justEnded(e, time.Now().Add(endedSoon)) {
+		_ = n.checkEnded(e)
+		return nil
+	}
+	if err != nil {
 		return fmt.Errorf("sandbox %s: %w", e.id, err)
 	}
 	if !e.kept {
