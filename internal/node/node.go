@@ -161,11 +161,12 @@ type Node struct {
 	dialing    context.Context                                // for tunnels, heartbeats and events; nil before Join
 	stopDials  context.CancelFunc
 	// After it took over:
-	later  []func()    // for Own
-	owned  atomic.Bool // Own was called
-	unused atomic.Pointer[unusedTunnels]
-	failed map[string]string // see Failed
-	older  atomic.Pointer[func(kind string, v any)]
+	later   []func()    // for Own
+	owned   atomic.Bool // Own was called
+	accepts atomic.Bool // Own began: the sandboxes' connections are this process's
+	unused  atomic.Pointer[unusedTunnels]
+	failed  map[string]string // see Failed
+	older   atomic.Pointer[func(kind string, v any)]
 }
 
 type entry struct {
@@ -711,6 +712,11 @@ func (n *Node) startProxy(e *entry) error {
 func (n *Node) serveProxy(e *entry, ln net.Listener) {
 	e.egressAddr = ln.Addr().Network() + ":" + ln.Addr().String()
 	p := handover.NewPausable(ln)
+	if n.cfg.From != nil && !n.accepts.Load() {
+		// The process before this one goes on with it if the handover fails, and
+		// what this one took by then would be cut. Own has it accept.
+		p.Pause()
+	}
 	limited := egress.LimitListener(p, maxEgressConns)
 	e.proxyLn, e.proxyConns = p, limited
 	e.proxySrv = &http.Server{Handler: e.proxy, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}

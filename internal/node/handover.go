@@ -688,6 +688,12 @@ func (n *Node) Failed() map[string]string { return n.failed }
 // Own makes this process the owner of what it opened: what New left out for the
 // old one's sake is done now. ended are those of Failed that ended meanwhile.
 func (n *Node) Own(ended map[string]string) error {
+	n.accepts.Store(true)
+	for _, e := range n.entries() { // first: what sandboxes open waits for it
+		if p, ok := e.proxyLn.(*handover.Pausable); ok {
+			p.Resume()
+		}
+	}
 	n.mu.Lock()
 	for id, reason := range ended {
 		n.rememberEnded(id, reason, time.Now())

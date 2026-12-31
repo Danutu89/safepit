@@ -469,9 +469,21 @@ func TestFailedHandoverLeavesTheOldProcessAsItWas(t *testing.T) {
 			answered <- w.Code
 		}()
 	}
+	// So does what a sandbox opens: whose it is, is not decided yet.
+	opened := make(chan error, 1)
+	fromInside := unixProxyClient(t, strings.TrimPrefix(first.entry(t, "sb1").egressAddr, "unix:"))
+	go func() {
+		resp, err := fromInside.Get("http://198.51.100.1/") // which the policy refuses
+		if err == nil {
+			resp.Body.Close()
+		}
+		opened <- err
+	}()
 	select {
 	case code := <-answered:
 		t.Fatalf("a request was answered during the switch: %d", code)
+	case err := <-opened:
+		t.Fatalf("egress was answered during the switch: %v", err)
 	case <-time.After(50 * time.Millisecond):
 	}
 	m.mu.Lock() // the process that failed is killed
@@ -480,6 +492,9 @@ func TestFailedHandoverLeavesTheOldProcessAsItWas(t *testing.T) {
 	}
 	m.mu.Unlock()
 	first.Unsettle()
+	if err := <-opened; err != nil {
+		t.Errorf("egress that waited: %v", err)
+	}
 	for range 2 {
 		if code := <-answered; code != http.StatusOK {
 			t.Errorf("a request that waited got %d", code)
