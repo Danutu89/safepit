@@ -283,6 +283,7 @@ func (m *Memory) PlaceQueued(ctx context.Context, claim string, sb Sandbox, q Qu
 func (m *Memory) unplace(id string) {
 	if sb, ok := m.data.Sandboxes[id]; ok && sb.DeletedAt == nil {
 		delete(m.data.Sandboxes, id)
+		m.noteDisk(id, time.Now())
 		delete(m.data.SecretUses, id)
 		m.forgetStarts(id)
 	}

@@ -185,7 +185,7 @@ Times are from `1s` to `168h`. The defaults for `busy` and `very-busy` are a fir
 
 If `--preview-secret` is unset, the gateway generates one once in `<data-dir>/preview-secret` (`0600`) and never logs it.
 
-**`--history-retention`:** The database keeps every usage event (`usage_events`), how long each sandbox ran ([`usage_hours`](ADMIN-API.md#usage)) and the record of every destroyed sandbox until you set this. They may be somebody's billing record, and deleting them cannot be undone: export what you need first. The value is a duration such as `2160h` (90 days), at least `24h`.
+**`--history-retention`:** The database keeps every usage event (`usage_events`), how long each sandbox ran ([`usage_hours`](ADMIN-API.md#usage)), from when to when it had a disk of which size (`disk_spans`) and the record of every destroyed sandbox until you set this. They may be somebody's billing record, and deleting them cannot be undone: export what you need first. The value is a duration such as `2160h` (90 days), at least `24h`.
 
 - The gateway deletes once an hour, 500 rows at a time, and leaves the database to other requests between steps. With `--ha`, only the leader does it.
 - It covers the usage events of sandboxes that still run. The record of a destroyed sandbox stays while a fork of it has one.

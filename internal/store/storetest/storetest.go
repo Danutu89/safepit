@@ -31,6 +31,8 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 	t.Run("OwnerLimitsConcurrent", func(t *testing.T) { testOwnerLimitsConcurrent(t, open(t)) })
 	t.Run("Suspension", func(t *testing.T) { testSuspension(t, open(t)) })
 	t.Run("UsageHours", func(t *testing.T) { testUsageHours(t, open(t)) })
+	t.Run("DiskUsage", func(t *testing.T) { testDiskUsage(t, open(t)) })
+	t.Run("DiskUsagePruned", func(t *testing.T) { testDiskUsagePruned(t, open(t)) })
 	t.Run("UsagePruned", func(t *testing.T) { testUsagePruned(t, open(t)) })
 	t.Run("UsageConcurrent", func(t *testing.T) { testUsageConcurrent(t, open(t)) })
 	t.Run("TouchAPIKey", func(t *testing.T) { testTouchAPIKey(t, open(t)) })

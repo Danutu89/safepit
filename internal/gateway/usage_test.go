@@ -68,7 +68,14 @@ func TestUsage(t *testing.T) {
 		t.Helper()
 		return admIn[proto.Usage](s, 200, "GET", "/admin/v1/usage?from="+at(-30)+"&to="+at(1)+query, "")
 	}
+	time.Sleep(5 * time.Millisecond) // for the disks to count at all
 	all := ask("")
+	for i := range all.Items {
+		if n := all.Items[i].DiskMiBSec; n < 1 || n > 4096*3*60 {
+			t.Errorf("the disks of a minute at most: %+v", all.Items[i])
+		}
+		all.Items[i].DiskMiBSec = 0
+	}
 	if want := []proto.UsageItem{
 		{OwnerID: "a", ActiveMs: 3500, VCPUMs: 7000, MemoryMiBSec: 3584, EgressBytesIn: 30, EgressBytesOut: 60},
 		{OwnerID: "b", ActiveMs: 70, VCPUMs: 140, MemoryMiBSec: 71, EgressBytesIn: 10, EgressBytesOut: 20},

@@ -61,6 +61,8 @@ type memData struct {
 	AdminTokens  []AdminToken              `json:"admin_tokens,omitempty"`
 	Owners       map[string]Owner          `json:"owners,omitempty"`
 	UsageHours   []usageRow                `json:"usage_hours,omitempty"`
+	// DiskSpans, by sandbox: disk_usage.go.
+	DiskSpans map[string][]diskSpan `json:"disk_spans,omitempty"`
 	// UsageKeptFrom is the setting usageKeptFrom of the SQL stores.
 	UsageKeptFrom int64 `json:"usage_kept_from,omitempty"`
 	// Events and the row of event_stream: events.go.
@@ -122,6 +124,9 @@ func OpenFile(path string) (*Memory, error) {
 		if e.ID > m.nextUsage {
 			m.nextUsage = e.ID
 		}
+	}
+	for id := range m.data.Sandboxes { // one from before there were spans
+		m.noteDisk(id, time.Now())
 	}
 	return m, nil
 }
@@ -338,6 +343,7 @@ func (m *Memory) CreateSandbox(ctx context.Context, s Sandbox) error {
 	s.Metadata = maps.Clone(s.Metadata)
 	m.setUses(&s, s.Uses)
 	m.data.Sandboxes[s.ID] = s
+	m.noteDisk(s.ID, now)
 	return m.persist()
 }
 
@@ -386,6 +392,7 @@ func (m *Memory) updateSandbox(s Sandbox, evs ...Event) error {
 	s.UpdatedAt = time.Now().UTC()
 	s.Metadata = maps.Clone(s.Metadata)
 	m.data.Sandboxes[s.ID] = s
+	m.noteDisk(s.ID, s.UpdatedAt)
 	m.addEvents(evs...)
 	return m.persist()
 }
@@ -516,6 +523,7 @@ func (m *Memory) DeleteSandbox(ctx context.Context, id string, evs ...Event) err
 	s.State = "destroyed"
 	s.UpdatedAt = now
 	m.data.Sandboxes[id] = s
+	m.noteDisk(id, now)
 	maps.DeleteFunc(m.data.APIKeys, func(_ string, k APIKey) bool { return id != "" && k.SandboxID == id })
 	m.dropAccessRequests(id)
 	delete(m.data.Queue, id)
@@ -538,6 +546,7 @@ func (m *Memory) MarkSandboxLost(ctx context.Context, id, reason string, evs ...
 	s.State, s.StateReason = "lost", reason
 	s.UpdatedAt = time.Now().UTC()
 	m.data.Sandboxes[id] = s
+	m.noteDisk(id, s.UpdatedAt)
 	m.addEvents(evs...)
 	return true, m.persist()
 }

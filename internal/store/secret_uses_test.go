@@ -37,6 +37,7 @@ func TestUpgradeFindsWhoMayUseSecrets(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer db.Close()
+		dropDisks(t, db)
 		for _, q := range []string{
 			"DROP TABLE secret_uses",
 			"DROP INDEX sandboxes_secret_state",

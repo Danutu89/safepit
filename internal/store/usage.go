@@ -67,6 +67,9 @@ type UsageQuery struct {
 	Limit            int
 	// After is the last item of the page before.
 	After *UsageItem
+	// Now is until when the disks count that are still there, zero for the time
+	// of the question.
+	Now time.Time
 }
 
 // UsageItem is the sum of what UsageQuery didn't split.
@@ -77,6 +80,14 @@ type UsageItem struct {
 	Used
 	VCPUMs       int64
 	MemoryMiBSec int64
+	DiskMiBSec   int64 // see disk_usage.go
+}
+
+func (q UsageQuery) now() time.Time {
+	if q.Now.IsZero() {
+		return time.Now()
+	}
+	return q.Now
 }
 
 // UsagePrunedError answers a question about hours that were deleted.
@@ -246,17 +257,14 @@ func (m *Memory) SumUsage(ctx context.Context, q UsageQuery) ([]UsageItem, error
 		s.VCPUMs += r.Counted.ActiveMs * int64(r.VCPUs)
 		s.MemoryMiBSec += r.Counted.ActiveMs * int64(r.MemoryMiB) / 1000
 	}
-	order := func(a, b UsageItem) int {
-		return cmp.Or(cmp.Compare(a.OwnerID, b.OwnerID), cmp.Compare(a.SandboxID, b.SandboxID), a.Start.Compare(b.Start))
-	}
 	out := []UsageItem{}
 	for _, it := range sums {
-		if q.After == nil || order(*it, *q.After) > 0 {
+		if q.After == nil || it.compare(*q.After) > 0 {
 			out = append(out, *it)
 		}
 	}
-	slices.SortFunc(out, order)
-	return out[:min(len(out), q.Limit)], nil
+	slices.SortFunc(out, UsageItem.compare)
+	return withDisks(out, m.diskItems(q, q.now()), q.Limit), nil
 }
 
 func (m *Memory) UsageOfSandbox(ctx context.Context, id string) (SandboxUsed, error) {
@@ -281,7 +289,7 @@ func (m *Memory) pruneUsage(before, now time.Time) int64 {
 	n := len(m.data.UsageHours)
 	m.data.UsageHours = slices.DeleteFunc(m.data.UsageHours, func(r usageRow) bool { return r.Hour < hour && r.At.Before(before) })
 	gone := int64(n - len(m.data.UsageHours))
-	if gone > 0 {
+	if m.pruneDisks(hour) || gone > 0 {
 		m.data.UsageKeptFrom = max(m.data.UsageKeptFrom, hour)
 	}
 	return gone
@@ -492,6 +500,11 @@ func (s *SQL) SumUsage(ctx context.Context, q UsageQuery) ([]UsageItem, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	rows.Close()
+	disks, err := s.diskItems(ctx, q, q.now())
+	if err != nil {
+		return nil, err
+	}
 	// After the rows: PruneHistory writes this before it deletes any.
 	from, err := s.usageKeptFrom(ctx)
 	if err != nil {
@@ -500,7 +513,7 @@ func (s *SQL) SumUsage(ctx context.Context, q UsageQuery) ([]UsageItem, error) {
 	if hourOf(q.From) < from {
 		return nil, &UsagePrunedError{hourTime(from)}
 	}
-	return out, nil
+	return withDisks(out, disks, q.Limit), nil
 }
 
 func (s *SQL) usageKeptFrom(ctx context.Context) (int64, error) {
@@ -530,7 +543,7 @@ func (s *SQL) pruneUsage(ctx context.Context, before, now time.Time) (int64, err
 	hour := usagePruneHour(before, now)
 	const old = "FROM usage_hours WHERE hour < ? AND at < ?"
 	var any int
-	err := s.queryRow(ctx, "SELECT 1 "+old+" LIMIT 1", hour, s.timeArg(before)).Scan(&any)
+	err := s.queryRow(ctx, "SELECT 1 "+old+" UNION ALL SELECT 1 FROM disk_spans WHERE "+oldSpans+" LIMIT 1", hour, s.timeArg(before), hour*3600e3).Scan(&any)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -543,6 +556,9 @@ func (s *SQL) pruneUsage(ctx context.Context, before, now time.Time) (int64, err
 		if err := s.SetSetting(ctx, usageKeptFrom, strconv.FormatInt(hour, 10)); err != nil {
 			return 0, err
 		}
+	}
+	if err := s.pruneDisks(ctx, hour); err != nil {
+		return 0, err
 	}
 	var gone int64
 	for { // an hour at a time

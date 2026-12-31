@@ -33,7 +33,9 @@ func usageReady(t *testing.T, st store.Store) store.UsageStore {
 	t.Helper()
 	ownersReady(t, st)
 	for id, owner := range map[string]string{"s1": "a", "s2": "a", "s3": "B"} {
-		must(t, st.CreateSandbox(t.Context(), ownedSandbox(id, owner)))
+		sb := ownedSandbox(id, owner)
+		sb.DiskMiB = 0 // see testDiskUsage
+		must(t, st.CreateSandbox(t.Context(), sb))
 	}
 	return st.(store.UsageStore)
 }
