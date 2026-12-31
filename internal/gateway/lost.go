@@ -224,6 +224,7 @@ func (s *Server) markLost(ctx context.Context, sb store.Sandbox, reason string) 
 	ne := newEvent(ctx, proto.EventSandboxLost, reason)
 	marked, err := s.cfg.Store.MarkSandboxLost(ctx, sb.ID, reason, aboutSandbox(sb, ne))
 	if marked {
+		s.cfg.Metrics.Lost(reason)
 		s.usage(ctx, sb, "lost")
 		s.ended(ctx, sb, ne)
 		sb.State, sb.StateReason = proto.StateLost, reason

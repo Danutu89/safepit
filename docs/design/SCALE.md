@@ -48,6 +48,7 @@ Today the snapshot is in the bucket, and the record that it wakes with is only o
 
 - A listener of its own for gateways and nodes, off by default, never on the public address.
 - No ids of sandboxes, owners or keys in labels.
+- 🟡 Built, with alerts: [METRICS.md](../METRICS.md). Not collected yet from a server with Firecracker.
 
 ### M6: Postgres under load
 

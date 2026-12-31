@@ -116,6 +116,7 @@ const (
 	msgReleased = "released" // to the new one: the loops of the old one have ended
 	msgOlder    = "older"    // to the old one: what is open?
 	msgEnd      = "end"      // to the old one: end now, or have the one before you end
+	msgMetrics  = "metrics"  // to the old one: what did you count? To the new one: that, for the last time
 
 	portPrefix  = "port:"
 	runtimeLock = "lock:runtime"
@@ -480,6 +481,9 @@ func (a *App) fromOlder(o *older, m *handover.Message) error {
 		o.once.Do(func() { close(o.released) })
 		return nil
 	}
+	if m.Kind == msgMetrics {
+		return a.olderCounted(m)
+	}
 	if a.Node == nil {
 		return nil
 	}
@@ -815,6 +819,9 @@ func (a *App) handedOver(l *handover.Link, h helloMsg, began, started time.Time)
 	}
 	held := time.Since(began)
 	a.closePorts()
+	if a.lnMetrics != nil {
+		a.lnMetrics.Close()
+	}
 	if a.nodePort != nil {
 		a.nodePort.Close()
 	}
@@ -838,6 +845,9 @@ type next struct {
 // fromNext answers the process that took over.
 func (a *App) fromNext(m *handover.Message) (any, error) {
 	switch m.Kind {
+	case msgMetrics:
+		a.askCounted(context.Background())
+		return a.cfg.metrics.Snapshot(), nil
 	case msgOlder:
 		self := OlderStatus{Version: version.Version, PID: os.Getpid(), Open: a.open()}
 		if n := a.next.Load(); n != nil {
@@ -909,6 +919,11 @@ func (a *App) busy() bool {
 func (a *App) Retire(ctx context.Context) {
 	defer a.Close()
 	n := a.next.Load()
+	defer func() {
+		if a.cfg.metrics != nil {
+			_ = n.peer.Tell(msgMetrics, a.cfg.metrics.Snapshot())
+		}
+	}()
 	ctx, cancel := context.WithDeadline(ctx, n.until)
 	defer cancel()
 	go func() {

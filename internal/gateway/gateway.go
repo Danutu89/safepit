@@ -32,6 +32,7 @@ import (
 	"github.com/Danutu89/safepit/internal/cluster"
 	"github.com/Danutu89/safepit/internal/guest"
 	takeover "github.com/Danutu89/safepit/internal/handover"
+	"github.com/Danutu89/safepit/internal/metrics"
 	"github.com/Danutu89/safepit/internal/openset"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/store"
@@ -128,7 +129,9 @@ type Config struct {
 	// WebhooksAnywhere lets webhooks go to http URLs and private addresses. It
 	// is for tests: whoever has an API key could reach what the gateway does.
 	WebhooksAnywhere bool
-	Logger           *slog.Logger
+	// Metrics counts what the gateway does; nil doesn't.
+	Metrics *metrics.Gateway
+	Logger  *slog.Logger
 }
 
 // Server is the gateway.
@@ -530,8 +533,8 @@ var keepAliveHeader = fmt.Sprintf("timeout=%d", int(KeepAlive.Seconds()))
 
 // Handler is the gateway's HTTP handler: preview hosts first, then the API.
 func (s *Server) Handler() http.Handler {
-	api := s.nodeCall(s.mux)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	api := s.nodeCall(s.routed(s.mux))
+	return s.counted(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		port, id, preview := s.parsePreviewHost(r.Host)
 		done, ok := s.admit(w, r, preview)
 		if !ok {
@@ -564,7 +567,7 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		api.ServeHTTP(w, r)
-	})
+	}))
 }
 
 // storableText reports whether every store can keep the strings: Postgres
@@ -1275,6 +1278,7 @@ func (s *Server) internalError(r *http.Request, err error) error {
 
 // writeErr answers with err's status and message.
 func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
+	ownAnswer(w)
 	var ae *apiError
 	if errors.As(err, &ae) && ae.retryAfter > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(ae.retryAfter))

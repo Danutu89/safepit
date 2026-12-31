@@ -116,7 +116,7 @@ func (s *Server) adminRoutes() {
 // /mcp for the owner that the request names. The gateway's own Handler serves
 // nothing of it.
 func (s *Server) AdminHandler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return s.counted(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		done, ok := s.admit(w, r, false)
 		if !ok {
 			return
@@ -175,8 +175,8 @@ func (s *Server) AdminHandler() http.Handler {
 		for _, h := range []string{"Authorization", "X-API-Key", proto.HeaderOwner, proto.HeaderActor} {
 			r.Header.Del(h)
 		}
-		next.ServeHTTP(w, r)
-	})
+		s.routed(next).ServeHTTP(w, r)
+	}))
 }
 
 // adminToken finds the admin token of a request. There is one answer for all

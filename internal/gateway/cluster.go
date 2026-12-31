@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Danutu89/safepit/internal/cluster"
+	"github.com/Danutu89/safepit/internal/metrics"
 	"github.com/Danutu89/safepit/internal/openset"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/store"
@@ -474,6 +475,7 @@ func (s *Server) cachedRelayConn(nodeID string, rt store.Replica) *nodeConn {
 	} else {
 		nc = newRelayNodeConn(nodeID, unixTransport(rt.InternalAddr), s.clusterSecret)
 	}
+	nc.client.Transport.(*relayTransport).metrics = s.cfg.Metrics
 	nc.log = s.log
 	s.relayConns[key] = nc
 	return nc
@@ -535,9 +537,10 @@ func unixTransport(sockPath string) *http.Transport {
 }
 
 type relayTransport struct {
-	nodeID string
-	secret string
-	base   *http.Transport
+	nodeID  string
+	secret  string
+	base    *http.Transport
+	metrics *metrics.Gateway
 }
 
 func (t *relayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -548,7 +551,12 @@ func (t *relayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if t.secret != "" {
 		out.Header.Set(headerClusterSecret, t.secret)
 	}
-	return t.base.RoundTrip(out)
+	began := time.Now()
+	resp, err := t.base.RoundTrip(out)
+	if err == nil || req.Context().Err() == nil {
+		t.metrics.RelayedOut(began, err)
+	}
+	return resp, err
 }
 
 func (t *relayTransport) CloseIdleConnections() { t.base.CloseIdleConnections() }
@@ -603,6 +611,7 @@ func (s *Server) relayTo(w http.ResponseWriter, r *http.Request, nodeID, interna
 		s.writeErr(w, r, &apiError{code: http.StatusServiceUnavailable, msg: "node " + nodeID + " is not connected"})
 		return
 	}
+	s.cfg.Metrics.RelayedIn()
 	defer s.open.Begin(openset.Relay, r.Method != http.MethodGet && r.Method != http.MethodHead)()
 	s.lastAnswer(w, r)
 	target, err := url.Parse(nc.base)

@@ -31,6 +31,7 @@ import (
 	"github.com/Danutu89/safepit/internal/egress"
 	"github.com/Danutu89/safepit/internal/guest"
 	"github.com/Danutu89/safepit/internal/handover"
+	"github.com/Danutu89/safepit/internal/metrics"
 	"github.com/Danutu89/safepit/internal/openset"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/runtime"
@@ -107,7 +108,9 @@ type Config struct {
 	From *Takeover
 	// SharedCPU is for owners with proto.CPUShared; zero is DefaultCPUSettings.
 	SharedCPU CPUSettings
-	Logger    *slog.Logger
+	// Metrics counts what the node does; nil doesn't.
+	Metrics *metrics.Node
+	Logger  *slog.Logger
 }
 
 // maxEgressConns bounds the open connections of one sandbox to its proxy.
@@ -314,6 +317,7 @@ func New(cfg Config) *Node {
 			n.events.open(n.eventsPath(), n.log)
 		}
 	}
+	n.meter.metrics = cfg.Metrics
 	n.loadRunning()
 	n.findHistories()
 	n.findRuns()
@@ -645,7 +649,8 @@ func (n *Node) abandon(ctx context.Context, e *entry) {
 }
 
 // Create boots a sandbox with its own egress proxy.
-func (n *Node) Create(ctx context.Context, req proto.NodeCreateRequest) (*proto.NodeSandbox, error) {
+func (n *Node) Create(ctx context.Context, req proto.NodeCreateRequest) (_ *proto.NodeSandbox, err error) {
+	defer n.cfg.Metrics.Time("create")(&err)
 	if req.ID == "" {
 		return nil, publicError("id is required")
 	}
@@ -984,7 +989,7 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 		if err != nil {
 			return err
 		}
-		if err := n.cfg.Runtime.Resume(ctx, e.vm()); err != nil {
+		if err := n.resume(ctx, e); err != nil {
 			didNotRun()
 			if e.manifest == nil {
 				return err
@@ -1034,6 +1039,7 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 				// newer disk, and nothing runs: the sandbox is lost.
 				n.log.Error("sandbox lost: its guest may have run before its wake failed", "sandbox", e.id, "err", err)
 				n.stuck(e)
+				n.cfg.Metrics.Lost("its guest may have run before its wake failed")
 				n.tell(ctx, e, proto.EventSandboxError, "its guest may have run before its wake failed")
 				return err
 			}
@@ -1069,7 +1075,8 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 
 // hibernateSnapshot writes e's snapshot for its hibernation: the runtime gives
 // the store the sandbox's own files where it can (runtime.Hibernator).
-func (n *Node) hibernateSnapshot(ctx context.Context, e *entry) (*snapshot.Manifest, error) {
+func (n *Node) hibernateSnapshot(ctx context.Context, e *entry) (_ *snapshot.Manifest, err error) {
+	defer n.cfg.Metrics.Time("hibernate")(&err)
 	if h, ok := n.cfg.Runtime.(runtime.Hibernator); ok {
 		return h.Hibernate(ctx, e.vm(), n.cfg.Snapshots, hibernatePrefix(e.id))
 	}
@@ -1078,7 +1085,8 @@ func (n *Node) hibernateSnapshot(ctx context.Context, e *entry) (*snapshot.Manif
 
 // wake restores e from the snapshot of its hibernation, which the runtime may
 // take back instead of copying it.
-func (n *Node) wake(ctx context.Context, e *entry) (*runtime.Instance, error) {
+func (n *Node) wake(ctx context.Context, e *entry) (_ *runtime.Instance, err error) {
+	defer n.cfg.Metrics.Time("wake")(&err)
 	spec := e.spec
 	// Only the next hibernation, which waits for the memory, and Destroy touch it.
 	spec.OwnSnapshot = true
@@ -1148,7 +1156,8 @@ func (n *Node) pauseWiping(ctx context.Context, e *entry, wipe bool) error {
 }
 
 // pauseVM is what pauseLocked does once the sessions are read.
-func (n *Node) pauseVM(ctx context.Context, e *entry) error {
+func (n *Node) pauseVM(ctx context.Context, e *entry) (err error) {
+	defer n.cfg.Metrics.Time("pause")(&err)
 	if err := n.cfg.Runtime.Pause(ctx, e.vm()); err != nil {
 		n.putBack(ctx, e)
 		return err
@@ -1203,7 +1212,8 @@ func (n *Node) Fork(ctx context.Context, id, newID string) (*proto.NodeSandbox, 
 }
 
 // ForkAs is Fork for a copy that may differ from its source.
-func (n *Node) ForkAs(ctx context.Context, id string, req proto.NodeForkRequest) (*proto.NodeSandbox, error) {
+func (n *Node) ForkAs(ctx context.Context, id string, req proto.NodeForkRequest) (_ *proto.NodeSandbox, err error) {
+	defer n.cfg.Metrics.Time("fork")(&err)
 	newID := req.NewID
 	src, err := n.lock(id)
 	if err != nil {
@@ -1414,7 +1424,8 @@ func (n *Node) cleanupSnapshotPrefix(prefix string) {
 // restore fails, the blobs under manifest_prefix are deleted (best effort)
 // so a failed fork does not leak objects in the shared store, unless others
 // start from them too.
-func (n *Node) RestoreSnapshot(ctx context.Context, req proto.NodeRestoreRequest) (*proto.NodeSandbox, error) {
+func (n *Node) RestoreSnapshot(ctx context.Context, req proto.NodeRestoreRequest) (_ *proto.NodeSandbox, err error) {
+	defer n.cfg.Metrics.Time("restore")(&err)
 	if req.ID == "" || req.ManifestPrefix == "" {
 		return nil, publicError("id and manifest_prefix are required")
 	}
@@ -1564,7 +1575,8 @@ func (n *Node) ExpireIdle(ctx context.Context, id string, idle time.Duration) er
 	return nil
 }
 
-func (n *Node) destroyLocked(ctx context.Context, e *entry) error {
+func (n *Node) destroyLocked(ctx context.Context, e *entry) (err error) {
+	defer n.cfg.Metrics.Time("destroy")(&err)
 	ctx, cancel := detach(ctx)
 	defer cancel()
 	// First, or the next start would bring the sandbox back.
