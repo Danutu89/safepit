@@ -764,7 +764,7 @@ type HeartbeatRequest struct {
 	// doesn't know it finds out when the node refuses one.
 	Draining bool `json:"draining,omitempty"`
 	// Moves are the moves that the node is in, out or in, by sandbox: the id of
-	// each. Whichever is over gets a MoveSettle.
+	// each. Whichever is over gets a MoveSettle. SandboxIDs has those as well.
 	Moves map[string]string `json:"moves,omitempty"`
 }
 

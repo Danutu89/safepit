@@ -171,6 +171,11 @@ type Sandbox struct {
 	// there because the command has ended.
 	Run       string `json:"run,omitempty"`
 	EndReason string `json:"end_reason,omitempty"`
+	// MoveID is the move to the node MoveTo that is under way, "" when there is
+	// none, and Moves how often it has moved. Only MoveStore changes them.
+	MoveID string `json:"move_id,omitempty"`
+	MoveTo string `json:"move_to,omitempty"`
+	Moves  int    `json:"moves,omitempty"`
 	// Queue is the place of one that waits to be started; it is not a sandbox of
 	// the store yet (QueuedSandbox).
 	Queue     *QueuePlace `json:"-"`
@@ -294,7 +299,8 @@ type Store interface {
 	// UpdateSandbox writes s, except for what another method changes (ExpiresAt,
 	// EgressPolicy, the size and so on) or nothing does (APIKeyID, AgentAuth):
 	// callers write back a record they read earlier, which must not undo what was
-	// set meanwhile.
+	// set meanwhile. After a move, also NodeID and State of an earlier record are
+	// not written.
 	UpdateSandbox(ctx context.Context, s Sandbox, evs ...Event) error
 	// ChangeSandbox writes what c has of a live sandbox. ErrNotFound for one in
 	// the state "error", and for a new end when the old one has passed: both
@@ -321,7 +327,7 @@ type Store interface {
 	// order.
 	ListNodeSandboxes(ctx context.Context, nodeID string) ([]Sandbox, error)
 	// CountSandboxesByNode counts the live sandboxes of each node that has
-	// any, without those in the state "lost".
+	// any, without those in the state "lost". One that moves counts on both.
 	CountSandboxesByNode(ctx context.Context) (map[string]int, error)
 	// CountKeySandboxes counts the live sandboxes of an owner that were made
 	// with one key, without those in the state "lost".
@@ -344,6 +350,7 @@ type Store interface {
 	UsageStore
 	EventStore
 	QueueStore
+	MoveStore
 
 	Close() error
 }
