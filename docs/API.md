@@ -14,6 +14,8 @@ Authorization: Bearer sp_…        (or X-API-Key: sp_…)
 
 The gateway prints an initial API key on its first start with a new store. Run `sp key create` on the gateway host to make more. Keys that belong to the same owner see the same sandboxes and share one quota.
 
+A server with a [region](CONFIGURATION.md#regions) has it in its keys, after `sp_`.
+
 A missing, unknown, or revoked key returns `401`. Revoking a key with `sp key revoke` takes effect on the next request across all replicas for REST, MCP, and token previews. Open responses, exec calls, and WebSockets continue until they finish.
 
 A key can also mint a [token for one sandbox](#a-token-for-one-sandbox). That token opens only that sandbox's `/mcp/{id}` endpoint and returns `403` everywhere else.
@@ -34,10 +36,11 @@ With the header `X-Safepit-Errors: structured` the same fields come inside `erro
 {"error": {"code": "rate_limited", "message": "rate limit exceeded for API key", "retryable": true, "retry_after_sec": 2}}
 ```
 
-- `code` follows from the status (`invalid_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `sandbox_lost`, `too_large`, `unprocessable`, `rate_limited`, `internal`, `not_supported`, `unreachable`, `unavailable`, `timeout`), except for `owner_suspended` and `limit_exceeded` (`403`), `sandbox_paused`, `idempotency_key_reused`, `idempotency_in_progress`, `default_missing`, `snapshot_is_default`, `node_too_old` and `account_ambiguous` (`409`), `run_failed` (`422`) and `quota_exceeded` (`429`). There may be more of them later, also ones that whoever runs the server chose ([no starts](ADMIN-API.md#no-starts), `403`), whose answers may have a `url` where to do something about it.
+- `code` follows from the status (`invalid_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `sandbox_lost`, `too_large`, `unprocessable`, `rate_limited`, `internal`, `not_supported`, `unreachable`, `unavailable`, `timeout`), except for `wrong_region` (`401`), `owner_suspended` and `limit_exceeded` (`403`), `sandbox_paused`, `idempotency_key_reused`, `idempotency_in_progress`, `default_missing`, `snapshot_is_default`, `node_too_old` and `account_ambiguous` (`409`), `run_failed` (`422`) and `quota_exceeded` (`429`). There may be more of them later, also ones that whoever runs the server chose ([no starts](ADMIN-API.md#no-starts), `403`), whose answers may have a `url` where to do something about it.
 - `retryable` means that the same request may work later and that sending it again can't do anything twice. After a `502`, an `exec` may have run, so it is `false` there.
 - `limit` is there with `quota_exceeded` and `limit_exceeded`: `{"name", "max", "asked"?, "used"?}`, such as `{"name": "max_vcpus_per_sandbox", "max": 2, "asked": 4}`. The names are those of the [limits of an owner](ADMIN-API.md#owners-and-limits), `max_concurrent` for that of the API key, and `max_queued` for those that [wait](ADMIN-API.md#waiting-for-a-free-place).
 - `owner_suspended` means that whoever runs the server suspended the owner of the key. The message says why, and only `GET /v1/me` works until that ends.
+- `wrong_region` means that the key is of another region than this server. `region` names it, and the key works only at the address of that region.
 - `retry_after_sec` is there when the server knows how long to wait; the `Retry-After` header says the same.
 - Previews answer only `{"error": "message"}`, or whatever the app behind them does. An answer that isn't JSON, such as `404 page not found` for an unknown path outside `/v1`, has no code.
 - An unknown path below `/v1` returns `404`, and a method that a path doesn't take returns `405` with the `Allow` header. Both point to `/openapi.json`.
@@ -153,7 +156,7 @@ What an agent can ask before it starts:
 }
 ```
 
-`limits` is missing for a key without a policy. `sandboxes` counts those that the key sees, without `lost` ones. `owner` is what holds for all its keys: [limits](ADMIN-API.md#owners-and-limits) that were set, the [default](ADMIN-API.md#default-template) if it has one, `suspended` with `reason` and `since`, and `in_use` for a key without a policy. The answer never has the key, its hash, or the value of a secret. A [token for one sandbox](#a-token-for-one-sandbox) gets `403` on both `/v1` routes.
+`limits` is missing for a key without a policy. `sandboxes` counts those that the key sees, without `lost` ones. `owner` is what holds for all its keys: [limits](ADMIN-API.md#owners-and-limits) that were set, the [default](ADMIN-API.md#default-template) if it has one, `suspended` with `reason` and `since`, and `in_use` for a key without a policy. `region` is there when the server has [one](CONFIGURATION.md#regions). The answer never has the key, its hash, or the value of a secret. A [token for one sandbox](#a-token-for-one-sandbox) gets `403` on both `/v1` routes.
 
 ### Sandboxes
 

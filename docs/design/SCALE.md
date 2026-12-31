@@ -52,13 +52,22 @@ Today the snapshot is in the bucket, and the record that it wakes with is only o
 
 ### M6: Postgres under load
 
-- A change and its event in one statement.
-- The number of connections of a gateway is a setting.
+- A change and its event in one statement. Whoever adds an event waits for the one row that numbers them, so how long it is held bounds the starts per second. It is now held for that statement and its commit, not for round trips.
+- The number of connections of a gateway is a setting, `--db-max-conns`.
+- A gateway gets over a failover of the database by itself. What could not be stored about something that had already happened is stored when the database is back.
+
+How many gateways fit, poolers and failover: [CONFIGURATION.md](../CONFIGURATION.md#connections-to-postgres).
+
+100 starts at once, 1 ms to the database, Postgres 17 with 2 CPUs, old and new in turns (`BenchmarkPostgresStarts`), on a machine that had other work too: 111 to 144 starts a second before, 469 to 615 after, 550 in the middle.
 
 ### M8: the region in API keys
 
 - `--region eu` makes keys `sp_eu_…`. Without it they stay as they are.
 - Keys from before go on working.
+- The database keeps the region, and a gateway of another one doesn't start on it.
+- A key of another region gets `401 wrong_region`, which names it. Later the request is sent there.
+
+How it works: [CONFIGURATION.md](../CONFIGURATION.md#regions).
 
 ## Who changes what
 

@@ -97,7 +97,7 @@ is "two gateway replicas are ready" 'successfully rolled out' "$(k rollout statu
 is "the node pod is ready" 'successfully rolled out' "$(k rollout status ds/safepit-node --timeout=400s 2>&1)"
 [ $failed = 0 ] || report
 
-SAFEPIT_API_KEY="$(k logs -l app=safepit-gateway --tail=-1 | grep -o 'sp_[A-Za-z0-9]*' | sort -u)"
+SAFEPIT_API_KEY="$(k logs -l app=safepit-gateway --tail=-1 | grep -o 'sp_[A-Za-z0-9_]*' | sort -u)"
 is "one replica printed one API key" '^1$' "$(wc -w <<< "$SAFEPIT_API_KEY")"
 export SAFEPIT_API_KEY SAFEPIT_URL=https://api.safepit.example.com SSL_CERT_FILE=/tmp/tls.crt
 echo '127.0.0.1 api.safepit.example.com' >> /etc/hosts

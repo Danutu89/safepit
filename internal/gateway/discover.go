@@ -83,7 +83,7 @@ func (s *Server) me(ctx context.Context, c caller) (proto.Me, error) {
 	if err != nil {
 		return proto.Me{}, s.storeErr(err)
 	}
-	me := proto.Me{Owner: own, OwnerID: c.owner, KeyID: c.keyID, KeyName: k.Name, Version: version.Version}
+	me := proto.Me{Owner: own, OwnerID: c.owner, KeyID: c.keyID, KeyName: k.Name, Version: version.Version, Region: s.cfg.Region}
 	// Those that listSandboxes has, without lost ones, as the quotas count. (A
 	// token for one sandbox doesn't get here.)
 	if own.InUse != nil {

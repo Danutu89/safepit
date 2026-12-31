@@ -616,8 +616,10 @@ func (s *Server) recordCreated(ctx context.Context, sb, billed store.Sandbox, ki
 func (s *Server) dropCreate(ctx context.Context, sb store.Sandbox) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discardTimeout)
 	defer cancel()
-	if err := s.cfg.Store.DeleteSandbox(ctx, sb.ID); err != nil {
+	drop := func(ctx context.Context) error { return s.cfg.Store.DeleteSandbox(ctx, sb.ID) }
+	if err := drop(ctx); err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.log.Error("delete failed sandbox", "sandbox", sb.ID, "err", err)
+		s.later("the end of a create", sb.ID, drop)
 	}
 	s.neverStarted(ctx, sb)
 }
@@ -653,19 +655,25 @@ func (s *Server) discardSandbox(ctx context.Context, sb store.Sandbox, cause err
 	defer s.ended(ctx, sb, ne)
 	s.neverStarted(ctx, sb)
 	if nodeDidNothing(cause) {
-		if err := s.cfg.Store.DeleteSandbox(ctx, sb.ID, aboutSandbox(sb, ne)); err != nil {
+		drop := func(ctx context.Context) error {
+			return s.cfg.Store.DeleteSandbox(ctx, sb.ID, aboutSandbox(sb, ne))
+		}
+		if err := drop(ctx); err != nil {
 			s.log.Error("delete failed sandbox", "sandbox", sb.ID, "err", err)
+			if !errors.Is(err, store.ErrNotFound) {
+				s.later("the end of a create", sb.ID, drop)
+			}
 		}
 		return
 	}
-	now := time.Now().UTC()
+	if err := s.failed(ctx, sb, ne); err != nil {
+		s.log.Error("expire failed sandbox", "sandbox", sb.ID, "err", err)
+		if !errors.Is(err, store.ErrNotFound) {
+			// Its record may say that it runs: only the answer got lost.
+			s.later("the end of a create", sb.ID, func(ctx context.Context) error { return s.failed(ctx, sb, ne) })
+		}
+	}
 	sb.State = proto.StateError
-	if err := s.cfg.Store.UpdateSandbox(ctx, sb, aboutSandbox(sb, ne)); err != nil {
-		s.log.Error("expire failed sandbox", "sandbox", sb.ID, "err", err)
-	}
-	if err := s.cfg.Store.SetSandboxExpiry(ctx, sb.ID, &now); err != nil {
-		s.log.Error("expire failed sandbox", "sandbox", sb.ID, "err", err)
-	}
 	if err := s.destroySandbox(ctx, sb, ""); err != nil {
 		s.log.Warn("failed sandbox left to the reaper", "sandbox", sb.ID, "node", sb.NodeID, "err", err)
 	}

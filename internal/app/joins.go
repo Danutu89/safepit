@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Danutu89/safepit/internal/cluster"
+	"github.com/Danutu89/safepit/internal/gateway"
 	"github.com/Danutu89/safepit/internal/store"
 )
 
@@ -18,6 +19,18 @@ const joinTokenSettingKey = "join_token_enc"
 // tokens from `sp token create` use the "jt_" prefix.
 const autoJoinTokenPrefix = "jta_"
 
+// claimRegion is gateway.ClaimRegion, for any store.
+func claimRegion(ctx context.Context, st store.Store, region string) error {
+	settings, ok := st.(store.SettingsStore)
+	if !ok || !storeShared(st) { // its settings end with this process
+		if region != "" {
+			return errors.New("--region needs a SQL store (sqlite:<path> or postgres://…), which keeps it for every process that makes keys")
+		}
+		return nil
+	}
+	return gateway.ClaimRegion(ctx, settings, region)
+}
+
 // joinTokenResolution separates the plaintext shown to the operator from the
 // static token the gateway accepts without expiry: explicit --join-token /
 // SAFEPIT_JOIN_TOKEN tokens are static, auto-generated tokens are validated
@@ -27,8 +40,8 @@ type joinTokenResolution struct {
 	GatewayToken string
 }
 
-func createAutoJoinToken(ctx context.Context, js store.JoinTokenStore, ttl time.Duration) (tok, id string, err error) {
-	tok = randomHex("spj_", 24)
+func createAutoJoinToken(ctx context.Context, js store.JoinTokenStore, region string, ttl time.Duration) (tok, id string, err error) {
+	tok = gateway.NewToken(gateway.JoinTokenPrefix, region)
 	id = randomHex(autoJoinTokenPrefix, 8)
 	now := time.Now().UTC()
 	var expires *time.Time
@@ -73,7 +86,7 @@ func revokeJoinTokens(ctx context.Context, js store.JoinTokenStore, ids []string
 
 // resolveNonHAJoinToken: explicit token wins without expiry; otherwise a
 // random token row is created with JoinTokenTTL (0 = no expiry).
-func resolveNonHAJoinToken(ctx context.Context, st store.Store, explicit string, ttl time.Duration) (joinTokenResolution, error) {
+func resolveNonHAJoinToken(ctx context.Context, st store.Store, explicit, region string, ttl time.Duration) (joinTokenResolution, error) {
 	if explicit != "" {
 		return joinTokenResolution{AppToken: explicit, GatewayToken: explicit}, nil
 	}
@@ -82,7 +95,7 @@ func resolveNonHAJoinToken(ctx context.Context, st store.Store, explicit string,
 		return joinTokenResolution{}, errors.New("join token: store does not support join tokens")
 	}
 	older := liveAutoJoinTokens(ctx, js)
-	tok, _, err := createAutoJoinToken(ctx, js, ttl)
+	tok, _, err := createAutoJoinToken(ctx, js, region, ttl)
 	if err != nil {
 		return joinTokenResolution{}, err
 	}
@@ -96,7 +109,7 @@ func resolveNonHAJoinToken(ctx context.Context, st store.Store, explicit string,
 // read from the store; if it is missing, expired, revoked or unknown, a new
 // one is created and installed with compare-and-swap so replicas starting
 // together agree on a single token.
-func resolveHAJoinToken(ctx context.Context, st store.Store, settings store.SettingsStore, clusterKey, explicit string, ttl time.Duration) (joinTokenResolution, error) {
+func resolveHAJoinToken(ctx context.Context, st store.Store, settings store.SettingsStore, clusterKey, explicit, region string, ttl time.Duration) (joinTokenResolution, error) {
 	if explicit != "" {
 		enc, err := cluster.Encrypt(clusterKey, explicit)
 		if err != nil {
@@ -134,7 +147,7 @@ func resolveHAJoinToken(ctx context.Context, st store.Store, settings store.Sett
 			}
 		}
 		older := liveAutoJoinTokens(ctx, js)
-		tok, id, err := createAutoJoinToken(ctx, js, ttl)
+		tok, id, err := createAutoJoinToken(ctx, js, region, ttl)
 		if err != nil {
 			return joinTokenResolution{}, err
 		}

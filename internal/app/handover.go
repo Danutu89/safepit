@@ -1108,7 +1108,7 @@ func (a *App) nonHAJoinToken(ctx context.Context, st store.Store, cfg *Config) (
 			return joinTokenResolution{AppToken: tok}, nil
 		}
 	}
-	return resolveNonHAJoinToken(ctx, st, cfg.JoinToken, cfg.JoinTokenTTL)
+	return resolveNonHAJoinToken(ctx, st, cfg.JoinToken, cfg.Region, cfg.JoinTokenTTL)
 }
 
 func storeShared(st store.Store) bool {

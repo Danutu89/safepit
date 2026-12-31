@@ -51,6 +51,8 @@ Conventions are those of [API.md](API.md#errors-and-limits): JSON, [strict bodie
 
 The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events`, `agent_accounts`, `queue`, `owner_guard`, `disk_usage`, `owner_nodes` and `moves`. One is there only when all of it works.
 
+With [`--region`](CONFIGURATION.md#regions) there is also `"region": "eu"`.
+
 A server without a name refuses the fields that belong to it with `400`, so send them only when it is there.
 
 ## Errors
@@ -60,6 +62,7 @@ The body is the one of [API.md](API.md#errors-and-limits). These codes are new, 
 | Status | `code` | Meaning | `retryable` |
 | --- | --- | --- | --- |
 | `400` | `owner_required` | `X-Safepit-Owner` is missing or isn't an owner id | no |
+| `401` | `wrong_region` | The API key or join token is of [another region](CONFIGURATION.md#regions), which `region` names | no |
 | `403` | `owner_suspended` | The owner is suspended; the message has the reason | no |
 | `403` | `limit_exceeded` | One sandbox would be larger than the owner's sandboxes may be | no |
 | `409` | `version_conflict` | `if_version` isn't the version it has now | no |
@@ -352,7 +355,7 @@ POST /admin/v1/owners/ws_7f3k/keys
 - A change holds from the next request, on all replicas. Sandboxes that are there keep the network rules and idle times they were made with, as with `sp key set`.
 - A revoked key can't be changed (`409`).
 - `unreadable` means that a newer version stored the policy. Such a key opens nothing until it gets another policy.
-- A key is stored as a hash. No route shows it again.
+- A key is stored as a hash. No route shows it again. `prefix` is its beginning, with the [region](CONFIGURATION.md#regions) if there is one and 9 characters after it.
 - `last_used` is up to a minute old, and names [the program](#who-uses-a-key) that used it then: `{"at": "2027-01-10T09:12:00Z", "client": {"kind": "cli", "name": "sp", "version": "0.2.0"}}`. It isn't there for a key that was not used since the server keeps it.
 
 ## Secrets

@@ -271,7 +271,7 @@ func (s *Server) ofOwner(h func(w http.ResponseWriter, r *http.Request, owner st
 }
 
 func (s *Server) handleAdminInfo(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, proto.AdminInfo{Version: version.Version, Features: adminFeatures,
+	writeJSON(w, http.StatusOK, proto.AdminInfo{Version: version.Version, Region: s.cfg.Region, Features: adminFeatures,
 		EventRetentionSec: int(s.cfg.EventRetention.Seconds()), UsageGraceSec: int(store.UsageGrace.Seconds())})
 }
 
@@ -432,8 +432,8 @@ func (s *Server) handleAdminCreateKey(w http.ResponseWriter, r *http.Request, ow
 		s.writeErr(w, r, err)
 		return
 	}
-	key := randomToken("sp_")
-	k := store.APIKey{ID: newID("key_"), OwnerID: owner, Name: req.Name, Hash: store.HashKey(key), Prefix: key[:12],
+	key, shown := NewAPIKey(s.cfg.Region)
+	k := store.APIKey{ID: newID("key_"), OwnerID: owner, Name: req.Name, Hash: store.HashKey(key), Prefix: shown,
 		CreatedAt: time.Now().UTC().Truncate(time.Microsecond), Policy: policy}
 	if err := s.cfg.Store.CreateAPIKey(r.Context(), k); err != nil {
 		s.writeErr(w, r, s.storeErr(err))
@@ -688,11 +688,11 @@ func (s *Server) handleAdminCreateJoinToken(w http.ResponseWriter, r *http.Reque
 		s.writeErr(w, r, err)
 		return
 	}
-	prefix := "spj_"
+	prefix := JoinTokenPrefix
 	if owner != "" {
 		prefix = store.OwnJoinTokenPrefix
 	}
-	token := randomToken(prefix)
+	token := NewToken(prefix, s.cfg.Region)
 	t := store.JoinToken{ID: newID("jt_"), OwnerID: owner, TokenHash: store.HashJoinToken(token), CreatedAt: time.Now().UTC().Truncate(time.Microsecond), MaxUses: req.MaxUses}
 	if ttl > 0 {
 		end := t.CreatedAt.Add(time.Duration(ttl) * time.Second)

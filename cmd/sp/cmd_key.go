@@ -91,10 +91,14 @@ func cmdKeyCreate(args []string) error {
 	if err := checkSecretNames(ctx, st, *owner, limits.secrets()); err != nil {
 		return fmt.Errorf("key create: --secret: %w", err)
 	}
-	key := randomHexCLI("sp_", 24)
+	region, err := gateway.StoredRegion(ctx, st)
+	if err != nil {
+		return err
+	}
+	key, shown := gateway.NewAPIKey(region)
 	k := store.APIKey{
 		ID: randomHexCLI("key_", 8), OwnerID: *owner, Name: *name,
-		Hash: store.HashKey(key), Prefix: key[:12], CreatedAt: time.Now().UTC(), Policy: stored,
+		Hash: store.HashKey(key), Prefix: shown, CreatedAt: time.Now().UTC(), Policy: stored,
 	}
 	if err := st.CreateAPIKey(ctx, k); err != nil {
 		return err

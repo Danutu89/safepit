@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -590,6 +591,18 @@ func (m *Memory) AppendUsage(ctx context.Context, e UsageEvent) error {
 	}
 	m.data.Usage = append(m.data.Usage, e)
 	return m.persist()
+}
+
+func (m *Memory) AppendUsageAgain(ctx context.Context, e UsageEvent) error {
+	m.mu.RLock()
+	there := slices.ContainsFunc(m.data.Usage, func(old UsageEvent) bool {
+		return old.SandboxID == e.SandboxID && old.OwnerID == e.OwnerID && old.Kind == e.Kind && old.At.Equal(e.At)
+	})
+	m.mu.RUnlock()
+	if there {
+		return nil
+	}
+	return m.AppendUsage(ctx, e)
 }
 
 func (m *Memory) ListUsage(ctx context.Context, sandboxID string) ([]UsageEvent, error) {

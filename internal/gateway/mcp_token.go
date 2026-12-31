@@ -64,13 +64,13 @@ func (s *Server) handleMCPToken(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	token := randomToken("sp_")
+	token, shown := NewAPIKey(s.cfg.Region)
 	k := store.APIKey{
 		ID:        newID("key"),
 		OwnerID:   c.owner,
 		Name:      "mcp " + sb.ID,
 		Hash:      store.HashKey(token),
-		Prefix:    token[:12],
+		Prefix:    shown,
 		SandboxID: sb.ID,
 		ParentID:  c.linkID(),
 	}

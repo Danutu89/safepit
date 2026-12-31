@@ -85,6 +85,9 @@ type Config struct {
 	// LoginURL is the issuer (RFC 8414) that `sp login` gets API keys from, ""
 	// for none.
 	LoginURL string
+	// Region is in the API keys and join tokens that this gateway makes, "" for
+	// none (region.go). Whoever starts it has called ClaimRegion.
+	Region string
 	// TunnelKeyCheck is how often an open TCP tunnel checks that its API key
 	// was not revoked (0 = 30s).
 	TunnelKeyCheck time.Duration
@@ -594,13 +597,13 @@ func checkMetadata(m map[string]string) error {
 
 // CreateAPIKey mints a key for owner and returns it (shown once).
 func (s *Server) CreateAPIKey(ctx context.Context, ownerID, name string) (string, error) {
-	key := randomToken("sp_")
+	key, shown := NewAPIKey(s.cfg.Region)
 	err := s.cfg.Store.CreateAPIKey(ctx, store.APIKey{
 		ID:      newID("key"),
 		OwnerID: ownerID,
 		Name:    name,
 		Hash:    store.HashKey(key),
-		Prefix:  key[:12],
+		Prefix:  shown,
 	})
 	return key, err
 }
@@ -633,7 +636,7 @@ func (s *Server) authedFor(bound bool, h http.HandlerFunc) http.Handler {
 			parent, err = s.actsFor(r.Context(), k)
 		}
 		if errors.Is(err, store.ErrNotFound) {
-			s.writeErr(w, r, &apiError{code: http.StatusUnauthorized, msg: "invalid API key"})
+			s.writeErr(w, r, s.notHere(key, "API key", &apiError{code: http.StatusUnauthorized, msg: "invalid API key"}))
 			return
 		}
 		if err != nil {
@@ -999,14 +1002,15 @@ func (s *Server) usage(ctx context.Context, sb store.Sandbox, kind string) {
 }
 
 // usageOf writes a usage event. What it counts has already happened, so it is
-// written even if the client has left, and an event that cannot be written
-// goes to the log and does not fail the request.
+// written even if the client has left, and an event that cannot be written now
+// is written later and does not fail the request.
 func (s *Server) usageOf(ctx context.Context, sb store.Sandbox, kind string, quantity int64) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), usageTimeout)
 	defer cancel()
-	ev := store.UsageEvent{SandboxID: sb.ID, OwnerID: sb.OwnerID, Kind: kind, Quantity: quantity}
+	ev := store.UsageEvent{SandboxID: sb.ID, OwnerID: sb.OwnerID, Kind: kind, Quantity: quantity, At: time.Now().UTC()}
 	if err := s.cfg.Store.AppendUsage(ctx, ev); err != nil {
-		s.log.Error("usage event not recorded", "sandbox", sb.ID, "owner", sb.OwnerID, "kind", kind, "quantity", quantity, "err", err)
+		s.log.Error("usage event not recorded, will retry", "sandbox", sb.ID, "owner", sb.OwnerID, "kind", kind, "quantity", quantity, "err", err)
+		s.later("a usage event", sb.ID, func(ctx context.Context) error { return s.cfg.Store.AppendUsageAgain(ctx, ev) })
 	}
 }
 
@@ -1244,6 +1248,7 @@ type apiError struct {
 	limit      *proto.ErrorLimit
 	retry      bool   // sending it again may work; for 429, 502 and 503 it is known
 	url        string // where to do something about it
+	region     string // of the key, with proto.CodeWrongRegion
 }
 
 func (e *apiError) Error() string { return e.msg }
@@ -1286,7 +1291,7 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 	code, err := s.errorAnswer(r, err)
 	d := proto.ErrorDetail{Message: err.Error()}
 	if ae != nil {
-		d.Code, d.Retryable, d.Limit, d.URL = ae.kind, ae.retry, ae.limit, ae.url
+		d.Code, d.Retryable, d.Limit, d.URL, d.Region = ae.kind, ae.retry, ae.limit, ae.url, ae.region
 	}
 	if errors.Is(err, store.ErrQuotaExceeded) {
 		d.Code = proto.CodeQuotaExceeded
@@ -1400,8 +1405,4 @@ func newID(prefix string) string {
 	return prefix + idEnc.EncodeToString(b)
 }
 
-func randomToken(prefix string) string {
-	b := make([]byte, 24)
-	rand.Read(b)
-	return prefix + hex.EncodeToString(b)
-}
+func randomToken(prefix string) string { return NewToken(prefix, "") }

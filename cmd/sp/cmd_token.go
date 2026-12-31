@@ -107,14 +107,18 @@ func cmdTokenCreate(args []string) error {
 	if !ok {
 		return errors.New("token create: store does not support join tokens")
 	}
-	prefix := "spj_"
+	prefix := gateway.JoinTokenPrefix
 	if *owner != "" {
 		if err := gateway.CheckNewOwner(context.Background(), st, *owner); err != nil {
 			return err
 		}
 		prefix = store.OwnJoinTokenPrefix
 	}
-	token := randomHexCLI(prefix, 24)
+	region, err := gateway.StoredRegion(context.Background(), st)
+	if err != nil {
+		return err
+	}
+	token := gateway.NewToken(prefix, region)
 	id := randomHexCLI("jt_", 8)
 	now := time.Now().UTC()
 	var expires *time.Time

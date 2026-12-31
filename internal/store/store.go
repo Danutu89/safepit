@@ -350,6 +350,9 @@ type Store interface {
 	MarkSandboxLost(ctx context.Context, id, reason string, evs ...Event) (bool, error)
 
 	AppendUsage(ctx context.Context, e UsageEvent) error
+	// AppendUsageAgain is AppendUsage of an event whose first time failed, which
+	// may still have stored it. It is told by its At.
+	AppendUsageAgain(ctx context.Context, e UsageEvent) error
 	ListUsage(ctx context.Context, sandboxID string) ([]UsageEvent, error)
 
 	WebhookStore

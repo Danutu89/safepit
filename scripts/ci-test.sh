@@ -38,7 +38,7 @@ go test -race $fresh $packages
 # What the run above skipped or did on SQLite: gateways on several hosts share a
 # Postgres. The runners have its programs.
 case "$1" in
-  cli) packages="./internal/app ./cmd/sp" tests='Migrat|NetworkRelay' ;;
+  cli) packages="./internal/app ./internal/gateway ./cmd/sp" tests='Migrat|NetworkRelay|DBMaxConns|ADatabaseFailover' ;;
   runtime) packages=./internal/e2e tests='HANetwork|Relay|ReplacingReplicas' ;;
   *) exit 0 ;;
 esac

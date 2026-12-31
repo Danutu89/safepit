@@ -27,6 +27,7 @@ import (
 	"github.com/Danutu89/safepit/internal/node"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/runtime"
+	"github.com/Danutu89/safepit/internal/store"
 	buildversion "github.com/Danutu89/safepit/internal/version"
 )
 
@@ -297,12 +298,15 @@ func cmdServer(args []string) error {
 	adminListen := fs.String("admin-listen", "", "address for the admin API, with the TLS of the gateway; keep it private, e.g. 127.0.0.1:8081 (default: no admin API)")
 	backupStamp := fs.String("backup-stamp", "", "`FILE` that your backup of the database touches each time it ends well, for the metric of its age (default: none)")
 	loginURL := fs.String("login-url", "", "`URL` of a service where people log in to get an API key with sp login (default: none, sp login asks for a key)")
+	region := fs.String("region", os.Getenv("SAFEPIT_REGION"), "`name` of the region that this installation is, such as eu, for the API keys and join tokens it makes; the same on every gateway of a database, which keeps it (default: none)")
+	hideEnv(fs, "region", "SAFEPIT_REGION")
 	c.publicURL = fs.String("public-url", "", "public URL of the gateway (default http://localhost:<port>, or the --listen address if localhost does not reach it)")
 	c.domain = fs.String("domain", "localhost", "preview domain: <port>-<id>.safepit.<domain>")
 	previewDNS := fs.String("preview-dns", "", "private IP:port on which to answer DNS queries for the preview hosts with that IP, for split DNS in a VPN (UDP; needs --domain; default off)")
 	c.joinToken = fs.String("join-token", os.Getenv("SAFEPIT_JOIN_TOKEN"), "token nodes join with (default: random)")
 	hideEnv(fs, "join-token", "SAFEPIT_JOIN_TOKEN")
 	c.storeKind = fs.String("store", "", "store DSN: sqlite:<path> (default <data-dir>/safepit.db) | file | memory | postgres://…")
+	dbMaxConns := fs.Int("db-max-conns", 0, fmt.Sprintf("connections to Postgres that this gateway opens at most, from %d to %d; all gateways together must stay below max_connections of the server (0 = the default, %d)", store.MinMaxConns, store.MaxMaxConns, store.DefaultMaxConns))
 	migrate := fs.String("migrate", "", "auto | off: whether to bring the schema of an older database up to date at the start; with off, sp migrate does it before (default: off with --ha on Postgres, else auto)")
 	previewSecret := fs.String("preview-secret", os.Getenv("SAFEPIT_PREVIEW_SECRET"), "HMAC secret for preview tokens (default: generated and persisted in <data-dir>/preview-secret)")
 	hideEnv(fs, "preview-secret", "SAFEPIT_PREVIEW_SECRET")
@@ -389,9 +393,11 @@ func cmdServer(args []string) error {
 		MetricsListen:        *c.metrics,
 		BackupStamp:          *backupStamp,
 		LoginURL:             *loginURL,
+		Region:               *region,
 		PublicURL:            public,
 		DataDir:              *c.dataDir,
 		Store:                *c.storeKind,
+		DBMaxConns:           *dbMaxConns,
 		Migrate:              *migrate,
 		Domain:               *c.domain,
 		PreviewDNS:           *previewDNS,
