@@ -860,6 +860,39 @@ func TestSandboxThatDoesNotWakeAfterItsMoveStaysAsleep(t *testing.T) {
 	usableOn(t, "sb1", p.b, p.a)
 }
 
+// No session of an agent is in the snapshot, also when the node hibernates nothing
+// by itself, and it is there again afterwards.
+func TestMovedSandboxHasItsSessions(t *testing.T) {
+	for _, after := range []time.Duration{time.Hour, 0} {
+		for _, state := range []string{proto.StateRunning, proto.StatePaused} {
+			t.Run(fmt.Sprintf("%s, hibernates after %v", state, after), func(t *testing.T) {
+				p := newMovePair(t)
+				p.a.cfg.HibernateAfter, p.b.cfg.HibernateAfter = after, after
+				createWithAuth(t, p.a.Node, "sb1")
+				if state == proto.StatePaused {
+					if _, err := p.a.Pause(t.Context(), "sb1"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				p.a.rt.onSnapshot = func(context.Context, string, string) error {
+					if got := guestAuth(p.a.rt.hookRuntime, "sb1"); got != "" {
+						t.Errorf("at the snapshot the guest has %q", got)
+					}
+					return nil
+				}
+				p.b.rt.afterRestore = nil
+				p.move(t, "sb1")
+				if _, err := p.b.Resume(t.Context(), "sb1"); err != nil {
+					t.Fatal(err)
+				}
+				if got := guestAuth(p.b.rt.hookRuntime, "sb1"); got != `{"t":"one"}` {
+					t.Errorf("after the move it has %q", got)
+				}
+			})
+		}
+	}
+}
+
 // A failure on the way out leaves the sandbox as it was.
 func TestMoveThatFailsOnTheWayOut(t *testing.T) {
 	for _, state := range []string{proto.StateRunning, proto.StatePaused} {
