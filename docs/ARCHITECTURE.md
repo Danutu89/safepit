@@ -147,9 +147,9 @@ Destroy kills the VMM, deletes the sandbox directory, and removes the jailer cgr
 
 Every Firecracker VMM runs inside Firecracker's `jailer` with its own UID, GID, chroot, and cgroup v2 limits. If a Linux node has KVM and `firecracker` but cannot run the jailer (missing binary in `PATH`, not root, or no writable `cpu` and `memory` controllers), it refuses to start. Even `--runtime=auto` refuses to start rather than silently falling back to gVisor. Pass `--no-jailer` or `SAFEPIT_NO_JAILER=1` on `sp server` or `sp join` to opt out (logged as a startup warning).
 
-The jailer receives `--id`, `--exec-file`, `--uid`, `--gid`, `--chroot-base-dir`, `--cgroup-version 2`, `--cgroup cpu.max=<vcpus*100000> 100000`, and `--cgroup memory.max=<MemoryMiB+64>MiB`. VM files live under `<data-dir>/vms/firecracker/<id>/root`, and API paths are rooted at `/`. While a paused VM writes its memory snapshot, `memory.max` is temporarily increased by the VM memory size because file page cache counts toward the cgroup.
+The jailer receives `--id`, `--exec-file`, `--uid`, `--gid`, `--chroot-base-dir`, `--cgroup-version 2`, `--cgroup cpu.max=<vcpus*100000> 100000`, `--cgroup memory.high=<MemoryMiB+64>MiB`, and `--cgroup memory.max=<MemoryMiB+128>MiB`. VM files live under `<data-dir>/vms/firecracker/<id>/root`, and API paths are rooted at `/`. While a paused VM writes its memory snapshot, both memory limits are temporarily increased by the VM memory size because file page cache counts toward the cgroup.
 
-Disk page cache counts toward `memory.max` too. A sandbox writing hundreds of MiB faster than the host disk can drain them is throttled for a second or two instead of starving other sandboxes. That trade-off is intentional.
+Disk page cache counts toward these limits too. A sandbox that writes faster than the disk of the host reaches `memory.high` first, where the kernel makes the VMM wait for the disk: the write takes as long as the disk needs, and calls to the sandbox may take up to a second meanwhile. At `memory.max` the kernel does not wait, it kills the VMM, so that limit is 64 MiB higher.
 
 #### Template snapshots
 

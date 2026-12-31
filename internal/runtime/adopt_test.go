@@ -189,7 +189,7 @@ func TestFirecrackerAdoptsTheVMOfThePreviousNode(t *testing.T) {
 	if err != nil || !paused {
 		t.Fatalf("adopt: paused %v, %v", paused, err)
 	}
-	if b, _ := os.ReadFile(limit); string(b) != strconv.FormatInt(effectiveMemoryLimitBytes(Spec{MemoryMiB: 256}), 10) {
+	if b, _ := os.ReadFile(limit); string(b) != strconv.FormatInt(fcMemoryMaxBytes(Spec{MemoryMiB: 256}), 10) {
 		t.Errorf("memory.max is %s", b)
 	}
 	for _, name := range []string{"snap.state", "snap.mem"} {

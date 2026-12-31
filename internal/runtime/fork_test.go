@@ -192,26 +192,32 @@ func TestMemoryLimitCoversEveryForkInProgress(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(limit), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	const normal, two = "171966464", "381681664" // 164 and 364 MiB
-	if err := os.WriteFile(limit, []byte(normal), 0o644); err != nil {
-		t.Fatal(err)
+	high := filepath.Join(f.cgroup("a"), "memory.high")
+	const normal, two = "171966464", "381681664"       // 164 and 364 MiB
+	const normalMax, twoMax = "239075328", "448790528" // 64 more
+	for _, name := range []string{limit, high} {
+		if err := os.WriteFile(name, []byte("1"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	want := func(want string) {
+	want := func(wantHigh, wantMax string) {
 		t.Helper()
-		if got, err := os.ReadFile(limit); err != nil || string(got) != want {
-			t.Errorf("memory.max %q, want %q (%v)", got, want, err)
+		for name, want := range map[string]string{high: wantHigh, limit: wantMax} {
+			if got, err := os.ReadFile(name); err != nil || string(got) != want {
+				t.Errorf("%s %q, want %q (%v)", filepath.Base(name), got, want, err)
+			}
 		}
 	}
 	first := f.roomForMemoryFile(in)
 	second := f.roomForMemoryFile(in)
-	want(two)
+	want(two, twoMax)
 	var wg sync.WaitGroup
 	for _, done := range []func(){first, first, second} {
 		wg.Add(1)
 		go func() { defer wg.Done(); done() }()
 	}
 	wg.Wait()
-	want(normal)
+	want(normal, normalMax)
 }
 
 func TestForkNeedsNoStore(t *testing.T) {

@@ -248,7 +248,7 @@ func limitStays(t *testing.T, f *Firecracker, spec Spec) {
 	t.Helper()
 	_, cg := vmmProcess(t, f.vmName(spec.ID))
 	b, err := os.ReadFile("/sys/fs/cgroup" + cg + "/memory.max")
-	if err != nil || strings.TrimSpace(string(b)) != strconv.Itoa((spec.MemoryMiB+64)<<20) {
+	if err != nil || strings.TrimSpace(string(b)) != strconv.Itoa((spec.MemoryMiB+64+fcWriteRoomMiB)<<20) {
 		t.Errorf("%s: memory.max %q %v", spec.ID, b, err)
 	}
 }
