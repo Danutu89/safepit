@@ -16,7 +16,8 @@ func TestClosedNode(t *testing.T) {
 	features, _ := json.Marshal(proto.NodeFeatures)
 	beat := func(more string) {
 		t.Helper()
-		if rec := s.nodeCall("POST", "mine/heartbeat", token, `{"features":`+string(features)+more+`}`, ""); rec.Code != 204 {
+		// 200: a node that can put all to sleep is told each time whether to.
+		if rec := s.nodeCall("POST", "mine/heartbeat", token, `{"features":`+string(features)+more+`}`, ""); rec.Code != 200 && rec.Code != 204 {
 			t.Fatalf("heartbeat: %d %s", rec.Code, rec.Body)
 		}
 	}
