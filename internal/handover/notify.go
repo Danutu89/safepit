@@ -53,9 +53,19 @@ func NotifyBarrier(limit time.Duration) error {
 		w.Close()
 		return err
 	}
+	// Go's WriteMsgUnix is not for a datagram socket that is connected.
+	sc, err := c.SyscallConn()
+	if err != nil {
+		w.Close()
+		return err
+	}
 	var sent error
 	err = rc.Control(func(fd uintptr) {
-		_, _, sent = c.WriteMsgUnix([]byte("BARRIER=1"), syscall.UnixRights(int(fd)), nil)
+		err := sc.Write(func(sock uintptr) bool {
+			sent = syscall.Sendmsg(int(sock), []byte("BARRIER=1"), syscall.UnixRights(int(fd)), nil, 0)
+			return sent != syscall.EAGAIN
+		})
+		sent = errors.Join(sent, err)
 	})
 	w.Close()
 	if err := errors.Join(err, sent); err != nil {

@@ -40,7 +40,7 @@ func TestRealGVisorServerIsReplaced(t *testing.T) {
 	}
 	exec(a, id, "nohup sleep 4343 >/dev/null 2>&1 & echo $! > /pid")
 	exec(a, idle, "echo kept > /note")
-	waitUntil(t, "the idle sandbox is paused", func() bool { return a.Status().Sandboxes[proto.StatePaused] == 1 })
+	waitUntil(t, "both are paused", func() bool { return a.Status().Sandboxes[proto.StatePaused] == 2 })
 	l := s.load(a.URL, id)
 	for range 2 {
 		l.goesOn()

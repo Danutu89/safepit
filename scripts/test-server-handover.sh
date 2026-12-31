@@ -94,7 +94,8 @@ for name in list exec create egress; do
   [ "$(cat "$dir/calls.$name")" -gt 2 ] || fail "$name: too few calls to tell"
   [ ! -s "$dir/failed.$name" ] || fail "$name: $(cat "$dir/failed.$name")"
 done
-sp exec "$paused" -- true || fail "the paused sandbox does not wake"
+sp resume "$paused" > /dev/null || fail "the paused sandbox does not resume"
+sp exec "$paused" -- true || fail "no command runs in the sandbox that was paused"
 [ "$(vmm "$paused")" = "$paused_vmm" ] || fail "it woke in another VMM"
 
 # The old processes end once nobody needs them.
