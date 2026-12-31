@@ -1,6 +1,6 @@
 # A token for a browser
 
-🟡 **Being built** (M7 of [SCALE.md](SCALE.md)).
+🟡 **Built** (M7 of [SCALE.md](SCALE.md)), and not used by a service yet. How to use it: [ADMIN-API.md](../ADMIN-API.md#browser-tokens).
 
 The service in front of Safepit has the people and the screens; its workspaces are in several regions. A terminal or a file that a person opens there passes through that service today: browser, service, gateway, node. With this the browser goes to the gateway of the region by itself, with a token that the service asked for.
 
@@ -28,7 +28,7 @@ sequenceDiagram
 | --- | --- |
 | owner, sandbox | The one sandbox |
 | action, path | `terminal`, or `read_file` or `write_file` with the path of the one file |
-| person | An id that the service picks, opaque to Safepit |
+| person | An id that the service picks, opaque to Safepit. By the rules of an owner id, so that it fits in the path that takes the token back |
 | admin token | The one it was made with. When that is revoked, so is this |
 | used, expires | Good for 30 seconds, once |
 
@@ -59,11 +59,11 @@ That deletes the rows of the person for this owner, used or not. The row is also
 
 The service has to **check the person after it has the token** and before it gives it to the browser. Otherwise a token asked for just before the removal could arrive just after it.
 
-Beside that a terminal ends as others do: with its sandbox, the suspension of the owner, or the admin token. The row goes when the terminal closes. The gateway that crashed can't delete it, so a row lives for 7 days at most, and a terminal of a browser with it.
+Beside that a terminal ends as others do: with its sandbox, the suspension of the owner, or the admin token. The row goes when the terminal closes. A gateway that crashed can't delete it, so a row lives for 7 days at most, and a terminal of a browser with it.
 
 ## What a sandbox can do to the page
 
-The answer with a file comes from the guest agent, and the code in the sandbox may have replaced that. API clients don't care for `Set-Cookie`, a redirect or `Access-Control-Allow-Origin`; a browser does, on the origin of the gateway. So only `Content-Type`, `Content-Length` and the like get through, with `nosniff` and `no-store`.
+The answer with a file comes from the guest agent, and the code in the sandbox may have replaced that. API clients don't care for `Set-Cookie`, a redirect or `Access-Control-Allow-Origin`; a browser does, on the origin of the gateway. So only `Content-Type`, `Content-Length` and `Content-Range` get through, with `nosniff` and `no-store`.
 
 ## What it doesn't do
 

@@ -81,6 +81,7 @@ func init() {
 		"node":   "Id of the node",
 		"agent":  "claude, codex, agy, copilot or opencode-go",
 		"name":   "Name of the account: 1 to 64 letters, digits, '.', '_' and '-', beginning with a letter or a digit",
+		"person": "Id of the person, as in the request for the token",
 		"token":  "Id of the join token, not the token",
 	} {
 		pathParams["v1 "+name] = pathParamDoc{about: about, like: ""}
@@ -138,6 +139,18 @@ var adminOps = []apiOp{
 	{
 		route: "DELETE /admin/v1/owners/{owner}/suspension", id: "unsuspendOwner", summary: "End the suspension of an owner",
 		answers: answer(http.StatusOK, "The owner, also when it was not suspended", proto.Owner{}),
+	},
+	{
+		route: "POST /admin/v1/owners/{owner}/browser-tokens", id: "createBrowserToken", summary: "Make a token that a page opens one terminal or one file with",
+		about: "It works once, within 30 seconds, from the origins in --browser-origins. 501 on a server without that.", body: proto.BrowserTokenRequest{},
+		example: `{"sandbox_id":"sbt3jxrsdak64o2nvl","person":"user_19","action":"terminal"}`,
+		answers: []apiAnswer{{status: http.StatusCreated, about: "The token, shown only here", body: proto.BrowserToken{},
+			example: `{"token":"spb_…","url":"wss://eu.example.com/v1/sandboxes/sbt3jxrsdak64o2nvl/pty","expires_at":"2027-01-10T09:00:30Z"}`}},
+	},
+	{
+		route: "DELETE /admin/v1/owners/{owner}/people/{person}/browser-tokens", id: "endBrowserAccess", summary: "Take back the browser tokens of a person",
+		about:   "Also closes the terminals that they opened, within 5 seconds on every gateway.",
+		answers: answer(http.StatusNoContent, "Done, also when there were none", nil),
 	},
 	{
 		route: "DELETE /admin/v1/owners/{owner}/cpu-limit", id: "liftOwnerCPULimit", summary: "Give the sandboxes of an owner all of their vCPUs again",

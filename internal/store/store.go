@@ -423,6 +423,7 @@ type Store interface {
 	MoveStore
 	SnapshotKeyStore
 	SleepStore
+	BrowserTokenStore
 	GuardStore
 
 	Close() error

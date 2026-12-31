@@ -83,6 +83,9 @@ func (s *Server) adminRoutes() {
 	m.HandleFunc("PATCH /admin/v1/owners/{owner}/agent-accounts/{agent}/{name}", s.ofOwner(s.handleAdminUpdateAccount))
 	m.HandleFunc("DELETE /admin/v1/owners/{owner}/agent-accounts/{agent}/{name}", s.ofOwner(s.handleAdminDeleteAccount))
 
+	m.HandleFunc("POST /admin/v1/owners/{owner}/browser-tokens", s.ofOwner(s.handleAdminBrowserToken)) // browser_token.go
+	m.HandleFunc("DELETE /admin/v1/owners/{owner}/people/{person}/browser-tokens", s.ofOwner(s.handleAdminEndBrowser))
+
 	m.HandleFunc("GET /admin/v1/nodes", s.handleAdminNodes)
 	m.HandleFunc("GET /admin/v1/nodes/{node}", s.handleAdminNode)
 	m.HandleFunc("PATCH /admin/v1/nodes/{node}", s.handleAdminUpdateNode)
@@ -273,7 +276,11 @@ func (s *Server) ofOwner(h func(w http.ResponseWriter, r *http.Request, owner st
 }
 
 func (s *Server) handleAdminInfo(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, proto.AdminInfo{Version: version.Version, Region: s.cfg.Region, Features: adminFeatures,
+	features := adminFeatures
+	if len(s.cfg.BrowserOrigins) > 0 {
+		features = append(slices.Clone(features), "browser_tokens")
+	}
+	writeJSON(w, http.StatusOK, proto.AdminInfo{Version: version.Version, Region: s.cfg.Region, Features: features,
 		EventRetentionSec: int(s.cfg.EventRetention.Seconds()), UsageGraceSec: int(store.UsageGrace.Seconds())})
 }
 

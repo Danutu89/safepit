@@ -14,7 +14,7 @@ A region is an installation of its own: gateways, a Postgres, a bucket and nodes
 | M4 | [Snapshots are encrypted](#m4-snapshots-are-encrypted) | |
 | M5 | [Metrics](#m5-metrics) | |
 | M6 | [Postgres under load](#m6-postgres-under-load) | |
-| M7 | A short token for a browser: one sandbox, one terminal or file | |
+| M7 | [A short token for a browser](#m7-a-token-for-a-browser): one sandbox, one terminal or file | |
 | M8 | [The region in API keys](#m8-the-region-in-api-keys), later also sending a request to the region of its key | |
 
 ### M1: a node is chosen by what is free on it
@@ -61,6 +61,14 @@ Today `Pick` takes the node with the fewest sandboxes, and `--capacity` counts s
 How many gateways fit, poolers and failover: [CONFIGURATION.md](../CONFIGURATION.md#connections-to-postgres).
 
 100 starts at once, 1 ms to the database, Postgres 17 with 2 CPUs, old and new in turns (`BenchmarkPostgresStarts`), on a machine that had other work too: 111 to 144 starts a second before, 469 to 615 after, 550 in the middle.
+
+### M7: a token for a browser
+
+🟡 Built, and not used by a service yet. How: [BROWSER-TOKEN.md](BROWSER-TOKEN.md), and for the service [ADMIN-API.md](../ADMIN-API.md#browser-tokens).
+
+- It opens one terminal or one file of one sandbox, once, within 30 seconds, from the pages of `--browser-origins`.
+- The service says whose it is, and when that person is out. Then their terminals close on every gateway.
+- It is never in a URL.
 
 ### M8: the region in API keys
 

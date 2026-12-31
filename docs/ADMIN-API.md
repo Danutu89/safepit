@@ -6,7 +6,7 @@ A server describes its routes and types in `GET /admin/v1/openapi.json`, and `fe
 
 - [Access](#access) · [Errors](#errors) · [Acting for an owner](#acting-for-an-owner)
 - [Owners and limits](#owners-and-limits) · [Guards](#guards) · [Suspension](#suspension) · [Default template](#default-template)
-- [Keys](#keys) · [Secrets](#secrets) · [Agent accounts](#agent-accounts)
+- [Keys](#keys) · [Browser tokens](#browser-tokens) · [Secrets](#secrets) · [Agent accounts](#agent-accounts)
 - [Nodes](#nodes) · [Join tokens](#join-tokens) · [Nodes of an owner](#nodes-of-an-owner)
 - [Usage](#usage) · [Events](#events)
 - [Changes to the public API](#changes-to-the-public-api) · [Login with a browser](#login-with-a-browser)
@@ -36,7 +36,7 @@ No HTTP route makes, lists or changes admin tokens.
 | Admin address, `/v1` and `/mcp` | `401` | [for an owner](#acting-for-an-owner) | `401` |
 
 - API keys and admin tokens are in different tables and are looked up by different code: no policy and no lack of one makes a key an admin token.
-- The admin address serves no previews, no desktop links, no `/internal` and no relay between replicas. Browsers are refused: a request with an `Origin` header gets `403`.
+- The admin address serves no previews, no desktop links, no `/internal` and no relay between replicas. Browsers are refused: a request with an `Origin` header gets `403`. A page gets a [token of its own](#browser-tokens) for the main address.
 - An admin token can do everything on this page, for all owners. Keep the address on a private network.
 - Every request that changes something is logged with the id of the token, the route, the owner and `X-Safepit-Actor`, never with its body.
 - With several replicas, each one that has `--admin-listen` serves all of it.
@@ -49,7 +49,7 @@ Conventions are those of [API.md](API.md#errors-and-limits): JSON, [strict bodie
 {"version": "0.2.0", "features": ["keys", "secrets", "limits"], "event_retention_sec": 2592000, "usage_grace_sec": 86400}
 ```
 
-The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events`, `agent_accounts`, `queue`, `owner_guard`, `disk_usage`, `owner_nodes` and `moves`. One is there only when all of it works.
+The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events`, `agent_accounts`, `queue`, `owner_guard`, `disk_usage`, `owner_nodes`, `moves` and `browser_tokens`. One is there only when all of it works.
 
 With [`--region`](CONFIGURATION.md#regions) there is also `"region": "eu"`.
 
@@ -358,6 +358,59 @@ POST /admin/v1/owners/ws_7f3k/keys
 - `unreadable` means that a newer version stored the policy. Such a key opens nothing until it gets another policy.
 - A key is stored as a hash. No route shows it again. `prefix` is its beginning, with the [region](CONFIGURATION.md#regions) if there is one and 9 characters after it.
 - `last_used` is up to a minute old, and names [the program](#who-uses-a-key) that used it then: `{"at": "2027-01-10T09:12:00Z", "client": {"kind": "cli", "name": "sp", "version": "0.2.0"}}`. It isn't there for a key that was not used since the server keeps it.
+
+## Browser tokens
+
+So that a terminal or a file goes from the page to the gateway of its region without passing through your service. A token opens **one** terminal, or reads or writes **one** file, **once**, within 30 seconds. [Why it is made like this](design/BROWSER-TOKEN.md).
+
+Start every gateway with the origins of your pages, `--browser-origins https://app.example.com`. Without it there is no `browser_tokens` in `features`, and a request for a token is `501`.
+
+| Method | Path | |
+| --- | --- | --- |
+| `POST` | `/admin/v1/owners/{owner}/browser-tokens` | `{"sandbox_id", "person", "action", "path"?}` → `201` with `token`, shown only here |
+| `DELETE` | `/admin/v1/owners/{owner}/people/{person}/browser-tokens` | Take back all that a person has of this owner → `204`, also when that is nothing |
+
+```http
+POST /admin/v1/owners/ws_7f3k/browser-tokens
+
+{"sandbox_id": "sbt3jxrsdak64o2nvl", "person": "user_19", "action": "terminal"}
+```
+
+```json
+{"token": "spb_eu_…", "url": "wss://eu.example.com/v1/sandboxes/sbt3jxrsdak64o2nvl/pty", "expires_at": "2027-01-10T09:00:30Z"}
+```
+
+- `action` is `terminal`, `read_file` or `write_file`. The last two need `path`.
+- `person` is an id that you pick, by the rules of an owner id. Safepit only compares it. Don't put a name or an address in it.
+- `url` is `--public-url` with the path. Use it as it is: a token for one path doesn't open another.
+
+**In the page:**
+
+```js
+// A terminal. The messages are those of the API: JSON first, then binary frames.
+const ws = new WebSocket(url, ["safepit.terminal", token]);
+ws.binaryType = "arraybuffer";
+
+// A file, at most 64 MiB
+const file = await (await fetch(url, {headers: {Authorization: `Bearer ${token}`}})).blob();
+await fetch(url, {method: "PUT", headers: {Authorization: `Bearer ${token}`}, body: file});
+```
+
+- Never put the token in a URL, a log or the storage of the page. Ask for a new one for each terminal and file, also to connect again.
+- The page's `Content-Security-Policy` needs the gateway in `connect-src`, with `https:` and `wss:`.
+- A token is spent by the first request that shows it, also when that fails: for another sandbox, action or path (`401`), or because the node is away (`502`, `503`). A request from an origin that isn't listed is `403` and spends nothing.
+- A page isn't told why a WebSocket was refused. Ask for the sandbox to find out.
+- Lists of files, deleting and everything else still go [through you](#acting-for-an-owner).
+
+**When a person leaves:**
+
+1. Remove the person on your side, so that nobody asks for a token for them any more.
+2. Send the `DELETE`, again until it is `204`. From then on none of their tokens works. Terminals close within 5 seconds on every gateway, with code `1008`, and files on their way are cut.
+
+When you make a token, check the person **after** you have it and before you give it to the page. Otherwise one asked for just before the removal may be made just after it.
+
+- A terminal also ends with its sandbox, the [suspension](#suspension) of the owner, and the revocation of the admin token, and after 7 days. While the database doesn't answer, what is open stays open.
+- **Several replicas:** a token works on all of them. During an upgrade, wait with the first token until every gateway is of this version and has the flag.
 
 ## Secrets
 

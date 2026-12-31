@@ -48,6 +48,8 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 	t.Run("Moves", func(t *testing.T) { testMoves(t, open(t)) })
 	t.Run("SnapshotKeys", func(t *testing.T) { testSnapshotKeys(t, open(t)) })
 	t.Run("Sleeps", func(t *testing.T) { testSleeps(t, open(t)) })
+	t.Run("BrowserTokens", func(t *testing.T) { testBrowserTokens(t, open(t)) })
+	t.Run("BrowserTokensConcurrent", func(t *testing.T) { testBrowserTokensConcurrent(t, open(t)) })
 	t.Run("MoveRequests", func(t *testing.T) { testMoveRequests(t, open(t)) })
 	t.Run("Queue", func(t *testing.T) { testQueue(t, open(t)) })
 	t.Run("QueueOfASuspendedOwner", func(t *testing.T) { testQueueOfASuspendedOwner(t, open(t)) })

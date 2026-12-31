@@ -899,6 +899,7 @@ func migrationsFor(pg bool) []migration {
 			{version: 43, sql: nodeLoadIndex, concurrently: true},
 			{version: 44, sql: snapshotKeysSchema(pg)},
 			{version: 45, sql: sleepsSchema(pg)},
+			{version: 48, sql: browserTokensSchema(pg)}, // 46 and 47: SCALE.md
 		}
 	}
 	return []migration{
@@ -947,6 +948,7 @@ func migrationsFor(pg bool) []migration {
 		{version: 43, sql: nodeLoadIndex},
 		{version: 44, sql: snapshotKeysSchema(pg)},
 		{version: 45, sql: sleepsSchema(pg)},
+		{version: 48, sql: browserTokensSchema(pg)},
 	}
 }
 
