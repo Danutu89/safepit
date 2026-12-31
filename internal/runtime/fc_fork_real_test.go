@@ -220,7 +220,7 @@ func TestRealFirecrackerDiskComesLater(t *testing.T) {
 	bucket.mu.Lock()
 	bucket.delay = 5 * time.Millisecond
 	bucket.holdBig = func(n int) {
-		if n <= 1<<20 { // a block that somebody waits for, or a small pack
+		if n <= 2<<20 { // a block that somebody waits for (1 MiB and its frame), or a small pack
 			single.Add(1)
 			return
 		}
@@ -314,7 +314,7 @@ func TestRealFirecrackerVolumes(t *testing.T) {
 		}
 		step(t, "attach to "+id, func() error { return f.AttachDrive(t.Context(), id, drive, image) })
 		sh("use it", "set -e; for i in $(seq 100); do [ $(cat /sys/block/"+dev+"/size) = 131072 ] && break; sleep 0.02; done; mkdir -p /vol; mount /dev/"+dev+" /vol; "+script+"; umount /vol")
-		if _, err := f.Fork(t.Context(), id, Spec{ID: "volfork", MemoryMiB: 128, DiskMiB: 100}, func() {}); !errors.Is(err, errInUse) {
+		if _, err := f.Fork(t.Context(), id, Spec{ID: "volrefused", MemoryMiB: 128, DiskMiB: 100}, func() {}); !errors.Is(err, errInUse) {
 			t.Errorf("a fork with a volume: %v", err)
 		}
 		step(t, "detach from "+id, func() error { return f.DetachDrive(t.Context(), id, drive) })
