@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,6 +36,7 @@ type fakeUnit struct {
 	link      bool // the running process answers sp server status
 	sandboxes int
 	enabled   bool
+	url       string // of its gateway on this machine, as sp server status says
 }
 
 type fakeHost struct {
@@ -61,6 +63,7 @@ type fakeHost struct {
 	old      int
 	idle     bool   // clients only keep idle connections to the old ones
 	restart  string // why it can only be restarted
+	asked    []endpoint
 }
 
 func (h *fakeHost) log(format string, a ...any) {
@@ -103,7 +106,7 @@ func (h *fakeHost) Status(_ context.Context, unit, dataDir string) (*serverStatu
 		h.t.Errorf("status of %s in %s, want %s", unit, dataDir, h.dataDir)
 	}
 	st := &serverStatus{Version: h.versionOf(u.program), PID: 42,
-		Sandboxes: map[string]int{"running": u.sandboxes}, Blockers: h.blockers, Restart: h.restart}
+		Sandboxes: map[string]int{"running": u.sandboxes}, Blockers: h.blockers, Restart: h.restart, URL: u.url}
 	open := map[string]int{"exec": 1}
 	if h.idle {
 		open = nil
@@ -211,10 +214,11 @@ func (h *fakeHost) Program(_ context.Context, unit string) (string, error) {
 	return u.program, nil
 }
 
-func (h *fakeHost) Get(_ context.Context, url string) (int, []byte, error) {
+func (h *fakeHost) Get(_ context.Context, at endpoint, path string) (int, []byte, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if strings.HasSuffix(url, "/readyz") {
+	h.asked = append(h.asked, at)
+	if path == "/readyz" {
 		for name, u := range h.units {
 			if strings.HasPrefix(name, "safepit-gateway@") && u.active && h.ready != nil && !h.ready[name] {
 				return http.StatusServiceUnavailable, nil, nil
@@ -231,9 +235,10 @@ func (h *fakeHost) Get(_ context.Context, url string) (int, []byte, error) {
 	return http.StatusOK, []byte(`{"status":"ok","version":"` + v + `"}`), nil
 }
 
-func (h *fakeHost) Proof(_ context.Context, url, key string) error {
+func (h *fakeHost) Proof(_ context.Context, at endpoint, key string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.asked = append(h.asked, at)
 	if key != "sp_proof_key" {
 		h.t.Errorf("proof with key %q", key)
 	}
@@ -249,11 +254,11 @@ var serverAsset = "safepit-linux-" + goruntime.GOARCH
 // pins (when pins is not empty) and migrate. migrate --check exits with the
 // number in the file migrate-check beside it, if there is one.
 func fakeServerSP(v, pins string) string {
-	s := "#!/bin/sh\ndir=$(dirname \"$0\")\ncase \"$1 ${2:-}\" in\n" +
+	s := "#!/bin/sh\ndir=$(dirname \"$0\")\n[ \"$1\" != migrate ] || echo \"$* url=${SAFEPIT_DATABASE_URL:-}\" >> \"$SAFEPIT_TEST_MIGRATE.log\"\ncase \"$1 ${2:-}\" in\n" +
 		"  'version ') echo safepit " + v + " ;;\n" +
 		"  'release handover') [ ! -f \"$SAFEPIT_TEST_MIGRATE.old\" ] || exit 2; echo " + fmt.Sprint(handover.Protocol) + " ;;\n" +
 		"  'migrate --check') [ ! -f \"$SAFEPIT_TEST_MIGRATE\" ] || exit \"$(cat \"$SAFEPIT_TEST_MIGRATE\")\" ;;\n" +
-		"  'migrate ') echo migrated >> \"$SAFEPIT_TEST_MIGRATE.log\" ;;\n"
+		"  'migrate '*) ;;\n"
 	if pins != "" {
 		s += "  'release pins') cat <<'EOF'\n" + pins + "\nEOF\n ;;\n"
 	}
@@ -292,6 +297,7 @@ func newServerWorld(t *testing.T, v string) *serverWorld {
 	os.MkdirAll(w.data, 0o700)
 	t.Setenv("SAFEPIT_TEST_MIGRATE", filepath.Join(root, "migrate-check"))
 	t.Setenv("SAFEPIT_API_KEY", "")
+	t.Setenv("SAFEPIT_DATABASE_URL", "")
 	t.Setenv("SAFEPIT_DOWNLOAD_URL", "")
 	w.host = &fakeHost{t: t, root: root, dataDir: w.data, units: map[string]*fakeUnit{
 		w.unit: {active: true, program: filepath.Join(root, "usr/local/bin/sp"), canReload: true, link: true, sandboxes: 3},
@@ -717,7 +723,8 @@ func TestServerUpgradeMigrations(t *testing.T) {
 
 	// Postgres: the operator confirms there is a backup, and the new sp migrates.
 	w = newServerWorld(t, "0.1.0")
-	w.write("etc/safepit/server.env", "SAFEPIT_DATA_DIR=/var/lib/safepit\nSAFEPIT_STORE=postgres\nSAFEPIT_DATABASE_URL=postgres://u:hush@db/safepit\n", 0o600)
+	const dsn = "postgres://u:hush@db/safepit"
+	w.write("etc/safepit/server.env", "SAFEPIT_DATA_DIR=/var/lib/safepit\nSAFEPIT_STORE=postgres\nSAFEPIT_DATABASE_URL="+dsn+"\n", 0o600)
 	os.WriteFile(filepath.Join(w.root, "migrate-check"), []byte("3"), 0o644)
 	rel := w.release("0.2.0")
 	code, out, err := w.run("--from", rel)
@@ -725,9 +732,38 @@ func TestServerUpgradeMigrations(t *testing.T) {
 	wantErr(t, err, "backup")
 	code, out, err = w.run("--from", rel, "--yes")
 	wantCode(t, code, 0, out, err)
-	if b, _ := os.ReadFile(filepath.Join(w.root, "migrate-check.log")); string(b) != "migrated\n" {
+	// Both times it is told which database: without --store it takes SQLite.
+	b, _ := os.ReadFile(filepath.Join(w.root, "migrate-check.log"))
+	calls := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if calls[0] != "migrate --check --store=postgres url="+dsn || calls[len(calls)-1] != "migrate --store=postgres url="+dsn {
+		t.Errorf("migrate ran: %q", calls)
+	}
+
+	// A DSN in the unit's --store is not repeated in the arguments.
+	w = newServerWorld(t, "0.1.0")
+	w.write("etc/safepit/server.env", "SAFEPIT_DATA_DIR=/var/lib/safepit\nSAFEPIT_STORE="+dsn+"\n", 0o600)
+	code, out, err = w.run("--from", w.release("0.2.0"))
+	wantCode(t, code, 0, out, err)
+	if b, _ := os.ReadFile(filepath.Join(w.root, "migrate-check.log")); string(b) != "migrate --check --store=postgres url="+dsn+"\n" {
 		t.Errorf("migrate ran: %q", b)
 	}
+
+	// SQLite somewhere else.
+	w = newServerWorld(t, "0.1.0")
+	w.write("etc/safepit/server.env", "SAFEPIT_DATA_DIR=/var/lib/safepit\nSAFEPIT_STORE=sqlite:/srv/sp.db\n", 0o600)
+	code, out, err = w.run("--from", w.release("0.2.0"))
+	wantCode(t, code, 0, out, err)
+	if b, _ := os.ReadFile(filepath.Join(w.root, "migrate-check.log")); string(b) != "migrate --check --store=sqlite:"+w.root+"/srv/sp.db url=\n" {
+		t.Errorf("migrate ran: %q", b)
+	}
+
+	// Without an answer from Postgres nobody knows, and that is said.
+	w = newServerWorld(t, "0.1.0")
+	w.write("etc/safepit/server.env", "SAFEPIT_DATA_DIR=/var/lib/safepit\nSAFEPIT_STORE=postgres\nSAFEPIT_DATABASE_URL="+dsn+"\n", 0o600)
+	os.WriteFile(filepath.Join(w.root, "migrate-check"), []byte("1"), 0o644)
+	code, out, err = w.run("--from", w.release("0.2.0"))
+	wantCode(t, code, 1, out, err)
+	wantErr(t, err, "sp migrate --check")
 	if strings.Contains(out, "hush") {
 		t.Error("the password of the database was printed")
 	}
@@ -931,6 +967,109 @@ func TestServerUpgradeRestartWhenOneSideCannotHandOver(t *testing.T) {
 		if !strings.Contains(out, name) || len(w.host.calls) != 0 {
 			t.Errorf("%s: %v\n%s", name, w.host.calls, out)
 		}
+	}
+}
+
+// /usr/local/bin/sp leads into the directory of a version: everybody on the
+// machine runs it, also the one that is kept to go back to.
+func TestServerUpgradeLeavesSpForEverybody(t *testing.T) {
+	w := newServerWorld(t, "0.1.0")
+	code, out, err := w.run("--from", w.release("0.2.0"))
+	wantCode(t, code, 0, out, err)
+	for _, v := range []string{"0.1.0", "0.2.0"} {
+		for _, p := range []string{w.lib("versions", v), w.lib("versions", v, "sp")} {
+			if st, err := os.Stat(p); err != nil || st.Mode().Perm() != 0o755 {
+				t.Errorf("%s: %v %v, want 0755", p, st.Mode(), err)
+			}
+		}
+	}
+}
+
+// What still drains is said in a line that can be read.
+func TestDescribeOld(t *testing.T) {
+	until := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
+	got := describeOld([]oldProcess{{Version: "0.1.4", Until: until, Open: map[string]int{"exec": 2, "ssh": 1}}, {Version: "0.1.3", Until: until}})
+	at := time.Now().Add(time.Hour).Local().Format("2006-01-02 15:04")
+	if want := "0.1.4 has 1 ssh, 2 exec open, until " + at + " at most; 0.1.3 has only idle connections"; got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
+}
+
+// Behind a load balancer the public URL may lead to another host, which has the
+// version before: the process here is asked, at its own address.
+func TestServerUpgradeProvesTheProcessHere(t *testing.T) {
+	const listen = "https://127.0.0.1:8080"
+	for name, c := range map[string]struct {
+		public, own string
+		want        endpoint
+	}{
+		"plain":                        {"http://safepit.example.com", "http://127.0.0.1:8080", endpoint{URL: "http://127.0.0.1:8080"}},
+		"TLS at the load balancer":     {"https://safepit.example.com", "http://127.0.0.1:8080", endpoint{URL: "http://127.0.0.1:8080"}},
+		"TLS here":                     {"https://safepit.example.com", listen, endpoint{URL: "https://safepit.example.com", Dial: "127.0.0.1:8080"}},
+		"TLS here, on another port":    {"https://safepit.example.com:8443", listen, endpoint{URL: "https://safepit.example.com:8443", Dial: "127.0.0.1:8080"}},
+		"TLS here, no name to compare": {"", listen, endpoint{URL: listen}},
+		"a version that doesn't say":   {"http://localhost:8080", "", endpoint{URL: "http://localhost:8080"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newServerWorld(t, "0.1.0")
+			w.write("etc/safepit/server.env", "SAFEPIT_DATA_DIR=/var/lib/safepit\nSAFEPIT_LISTEN=:8080\nSAFEPIT_PUBLIC_URL="+c.public+"\nSAFEPIT_RUNTIME=gvisor\n", 0o600)
+			w.host.units[w.unit].url = c.own
+			code, out, err := w.run("--from", w.release("0.2.0"))
+			wantCode(t, code, 0, out, err)
+			if len(w.host.asked) < 2 || w.host.proofs != 1 {
+				t.Fatalf("asked %v, %d proofs", w.host.asked, w.host.proofs)
+			}
+			for _, at := range w.host.asked {
+				if at != c.want {
+					t.Errorf("asked %+v, want %+v", at, c.want)
+				}
+			}
+		})
+	}
+}
+
+// systemd says only that a reload failed. Why is in the journal, among what the
+// server logs.
+func TestHandoverSaysWhyItFailed(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir+":/usr/bin:/bin")
+	write("systemctl", "echo Job for $2 failed.; exit 1\n")
+	write("journalctl", "echo 'level=INFO msg=before'; echo 'sp: no port is free'; echo 'level=INFO msg=after'\n")
+	if err := (systemdHost{}).Handover(t.Context(), "u.service"); err == nil || err.Error() != "no port is free" {
+		t.Errorf("%v", err)
+	}
+	write("journalctl", "exit 1\n")
+	if err := (systemdHost{}).Handover(t.Context(), "u.service"); err == nil || !strings.Contains(err.Error(), "Job for u.service failed") {
+		t.Errorf("without a journal: %v", err)
+	}
+	write("systemctl", "exit 0\n")
+	if err := (systemdHost{}).Handover(t.Context(), "u.service"); err != nil {
+		t.Error(err)
+	}
+}
+
+// Its certificate is compared with the public name, though it is called at its
+// own address.
+func TestProbeKeepsTheNameOfTheCertificate(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, r.Host+r.URL.Path)
+	}))
+	defer srv.Close()
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	replace(t, &probeRoots, pool)
+	at := srv.Listener.Addr().String()
+	code, body, err := systemdHost{}.Get(t.Context(), endpoint{URL: "https://example.com", Dial: at}, "/healthz")
+	if err != nil || code != 200 || string(body) != "example.com/healthz" {
+		t.Errorf("%d %q %v", code, body, err)
+	}
+	if _, _, err := (systemdHost{}).Get(t.Context(), endpoint{URL: "https://another.example.org", Dial: at}, "/healthz"); err == nil {
+		t.Error("a certificate for another name was taken")
 	}
 }
 

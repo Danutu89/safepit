@@ -128,6 +128,7 @@ type Node struct {
 	// it missed: each may take seconds, and requests wait for it.
 	retellAfter time.Duration
 	openGrace   time.Duration // the constant, but in tests
+	moveGrace   time.Duration // likewise
 
 	// forks is where the snapshots for forks on this node go: cfg.Snapshots, or a
 	// directory of the node's own when that is a bucket.
@@ -146,6 +147,7 @@ type Node struct {
 	leaving  leaving       // drain.go
 	endedNow chan struct{} // wakes the heartbeat
 	rejoin   rejoin        // wakes it too
+	moves    moves         // move.go
 	events   events        // for the webhooks of the gateway
 	reaping  chan struct{} // a place for each sandbox the reaper works on
 	trimming chan struct{} // a place for each trim that startTrim started
@@ -203,6 +205,9 @@ type entry struct {
 	// recorded: the hibernation record on disk says all of the above, and
 	// another process can resume the sandbox.
 	recorded bool
+	// carried: it sleeps only because it moves, so its record also has what a
+	// running one has: its leases and the CA of its proxy.
+	carried bool
 	// kept: a record says what another process needs to adopt its running or
 	// paused VM (see running_store.go).
 	kept bool
@@ -270,7 +275,7 @@ func New(cfg Config) *Node {
 		meter: newMeter("", cfg.Logger),
 		cfg:   cfg, log: cfg.Logger, sbx: map[string]*entry{}, ended: map[string]endedSandbox{},
 		tokenGrace: cfg.TokenGrace, authTokens: map[string]time.Time{},
-		retellAfter: time.Second, openGrace: openGrace, endedNow: make(chan struct{}, 1), rejoin: newRejoin(), events: events{more: make(chan struct{}, 1)},
+		retellAfter: time.Second, openGrace: openGrace, moveGrace: moveGrace, endedNow: make(chan struct{}, 1), rejoin: newRejoin(), events: events{more: make(chan struct{}, 1)},
 		reaping:    make(chan struct{}, reapParallel),
 		trimming:   make(chan struct{}, trimParallel),
 		pages:      pageGate{wait: time.Second},
@@ -477,6 +482,9 @@ func (n *Node) lock(id string) (*entry, error) {
 // lockAny is lock that also finds what is left of a sandbox that ended by
 // itself, or that nobody can use. A sandbox that went away while waiting is not found.
 func (n *Node) lockAny(id string) (*entry, error) {
+	if n.moves.of(id) != nil {
+		return nil, errMoving
+	}
 	e, ok := n.get(id)
 	if !ok {
 		return nil, n.notHere()
@@ -497,6 +505,10 @@ func (n *Node) lockAny(id string) (*entry, error) {
 		e.op.Unlock()
 		return nil, errClosing
 	}
+	if n.moves.of(id) != nil { // since a moment ago
+		e.op.Unlock()
+		return nil, errMoving
+	}
 	return e, nil
 }
 
@@ -507,20 +519,34 @@ func (n *Node) reserve(id string, policy *proto.EgressPolicy) (*entry, error) {
 	e := n.newEntry(id, policy)
 	e.state.set(proto.StateCreating)
 	e.op.Lock()
+	if err := n.place(e); err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+
+var (
+	errExists = publicError("sandbox already exists")
+	errFull   = publicError("node is full")
+)
+
+// place gives e a place on the node, which may be the one that is held for it.
+func (n *Node) place(e *entry) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.closing {
-		return nil, errClosing
+		return errClosing
 	}
-	if _, ok := n.sbx[id]; ok {
-		return nil, publicError("sandbox already exists")
+	if _, ok := n.sbx[e.id]; ok {
+		return errExists
 	}
-	if n.cfg.Capacity > 0 && len(n.sbx) >= n.cfg.Capacity {
-		return nil, publicError("node is full")
+	if n.cfg.Capacity > 0 && len(n.sbx)+n.moves.places(e.id) >= n.cfg.Capacity {
+		return errFull
 	}
-	n.sbx[id] = e
-	delete(n.ended, id)
-	return e, nil
+	n.sbx[e.id] = e
+	delete(n.ended, e.id)
+	n.moves.arrived(e.id)
+	return nil
 }
 
 const errClosing = publicError("node is shutting down")
@@ -875,10 +901,11 @@ func (n *Node) Get(id string) (*proto.NodeSandbox, error) {
 
 // List returns every sandbox on the node.
 func (n *Node) List() []proto.NodeSandbox {
+	arriving := n.moves.arriving()
 	n.mu.Lock()
 	es := make([]*entry, 0, len(n.sbx))
 	for id, e := range n.sbx {
-		if _, ended := n.ended[id]; !ended {
+		if _, ended := n.ended[id]; !ended && !arriving[id] {
 			es = append(es, e)
 		}
 	}
@@ -988,6 +1015,7 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 	default:
 		return publicError("sandbox is " + e.state.get())
 	}
+	e.carried = false
 	e.setPausedBy("")
 	e.state.set(proto.StateRunning)
 	e.touch()
@@ -1054,13 +1082,19 @@ func (n *Node) Pause(ctx context.Context, id string) (*proto.NodeSandbox, error)
 }
 
 func (n *Node) pauseLocked(ctx context.Context, e *entry) error {
+	return n.pauseWiping(ctx, e, n.hibernates())
+}
+
+// pauseWiping is pauseLocked that says whether a snapshot may follow: then no
+// agent session may stay in the guest.
+func (n *Node) pauseWiping(ctx context.Context, e *entry, wipe bool) error {
 	if e.state.get() != proto.StateRunning {
 		return nil
 	}
 	ctx, cancel := detach(ctx)
 	defer cancel()
-	if err := n.pullAuth(ctx, e, n.hibernates()); err != nil {
-		if n.hibernates() {
+	if err := n.pullAuth(ctx, e, wipe); err != nil {
+		if wipe {
 			n.putBack(ctx, e)
 			return fmt.Errorf("node: not paused, its snapshot could have an agent session: %w", err)
 		}
@@ -1461,6 +1495,9 @@ func (n *Node) ExpireIdle(ctx context.Context, id string, idle time.Duration) er
 	if n.isClosing() {
 		return errClosing
 	}
+	if n.moves.of(id) != nil {
+		return errMoving
+	}
 	switch e.state.get() {
 	case proto.StateDestroyed:
 		return runtime.ErrNotFound
@@ -1640,6 +1677,11 @@ func (n *Node) startReap(ctx context.Context, wg *sync.WaitGroup) {
 		if !e.op.TryLock() {
 			<-n.reaping
 			continue // a lifecycle operation is running: not idle
+		}
+		if n.moves.of(e.id) != nil {
+			e.op.Unlock()
+			<-n.reaping
+			continue
 		}
 		wg.Add(1)
 		go func() {
@@ -1953,6 +1995,12 @@ func (n *Node) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, errors.New("prefix is required"))
 			return
 		}
+		if rest, ok := strings.CutPrefix(prefix, "sandboxes/"); ok {
+			if id, _, _ := strings.Cut(rest, "/"); n.moves.of(id) != nil {
+				n.reply(w, r, nil, errMoving)
+				return
+			}
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
 		if err := n.DeleteSnapshotPrefix(ctx, prefix); err != nil {
@@ -1998,9 +2046,10 @@ func (n *Node) Handler() http.Handler {
 	mux.HandleFunc("DELETE /internal/v1/sandboxes/{id}/auth/{agent}", func(w http.ResponseWriter, r *http.Request) {
 		n.replyAuth(w, r, nil, n.WipeAuth(r.Context(), r.PathValue("id"), r.PathValue("agent")))
 	})
+	n.moveRoutes(mux)
 	mux.HandleFunc("/internal/v1/sandboxes/{id}/guest/{path...}", n.serveGuest)
 	mux.HandleFunc("/internal/v1/sandboxes/{id}/preview/{port}/{path...}", n.servePreview)
-	return n.auth(n.tracked(n.gated(mux)))
+	return n.auth(n.tracked(n.gated(n.unlessMoving(mux))))
 }
 
 func (n *Node) auth(h http.Handler) http.Handler {
@@ -2119,6 +2168,7 @@ func (n *Node) serveGuest(w http.ResponseWriter, r *http.Request) {
 			if err := transport.CheckStatus(resp); err != nil {
 				return err
 			}
+			resp.Header.Del(proto.HeaderMoving) // only the node says that
 			rec.answer(resp)
 			return nil
 		},
@@ -2177,6 +2227,7 @@ func (n *Node) servePreview(w http.ResponseWriter, r *http.Request) {
 		FlushInterval: -1,
 		ModifyResponse: func(resp *http.Response) error {
 			began()
+			resp.Header.Del(proto.HeaderMoving)
 			return transport.CheckStatus(resp)
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
@@ -2209,11 +2260,18 @@ func (n *Node) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
 	var badSize *sizeError
 	var conflict conflictError
 	var noRun runError
+	var move *moveError
 	switch {
 	case errors.Is(err, errMoved):
 		n.gate.next.ServeHTTP(w, handover.Vouch(r))
 	case err == nil:
 		writeJSON(w, http.StatusOK, v)
+	case errors.Is(err, errMoving):
+		w.Header().Set(proto.HeaderMoving, "1")
+		w.Header().Set("Retry-After", "1")
+		writeJSON(w, http.StatusServiceUnavailable, proto.Error{Error: err.Error(), Code: proto.CodeMoving})
+	case errors.As(err, &move):
+		writeJSON(w, http.StatusConflict, proto.Error{Error: move.Error(), Code: move.code})
 	case errors.As(err, &gone):
 		writeErr(w, http.StatusGone, gone)
 	case errors.Is(err, runtime.ErrNotFound):

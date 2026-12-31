@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -68,6 +69,7 @@ type serverStatus struct {
 	Sandboxes map[string]int `json:"sandboxes"`
 	Blockers  []blocker      `json:"blockers"`
 	Restart   string         `json:"restart"` // why it can only be restarted
+	URL       string         `json:"url"`     // of its gateway on this machine
 }
 
 type oldProcess struct {
@@ -116,9 +118,17 @@ type unitManager interface {
 
 // serverProbe asks the server itself.
 type serverProbe interface {
-	Get(ctx context.Context, url string) (status int, body []byte, err error)
+	Get(ctx context.Context, at endpoint, path string) (status int, body []byte, err error)
 	// Proof creates a sandbox, runs one command in it, and removes it.
-	Proof(ctx context.Context, url, key string) error
+	Proof(ctx context.Context, at endpoint, key string) error
+}
+
+// endpoint is a gateway as one process serves it.
+type endpoint struct {
+	URL string
+	// Dial is the host:port to connect to, when that isn't the one of URL: the
+	// name in URL is that of the certificate.
+	Dial string
 }
 
 type serverHost interface {
@@ -205,6 +215,7 @@ func cmdServerUpgrade(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
+	syscall.Umask(0o022) // others run what is installed; what they may not read says so
 	u.host = systemdHost{}
 	u.isRoot = func() bool { return os.Geteuid() == 0 }
 	u.free = freeBytesAt
@@ -367,7 +378,10 @@ func (u *serverUpgrade) run(ctx context.Context) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	pending, store := u.migrationsPending(ctx, newSP)
+	pending, store, err := u.migrationsPending(ctx, newSP)
+	if err != nil {
+		return 1, err
+	}
 	newSP = filepath.Join(dir, "sp")
 
 	if u.check {
@@ -516,9 +530,18 @@ func countOf(st *serverStatus) string {
 func describeOld(old []oldProcess) string {
 	var s []string
 	for _, o := range old {
-		s = append(s, fmt.Sprintf("%s until %s", o.Version, o.Until))
+		open := counts(o.Open)
+		if open == "" {
+			s = append(s, o.Version+" has only idle connections")
+			continue
+		}
+		line := o.Version + " has " + open + " open"
+		if t, err := time.Parse(time.RFC3339Nano, o.Until); err == nil && !t.IsZero() {
+			line += ", until " + t.Local().Format("2006-01-02 15:04") + " at most"
+		}
+		s = append(s, line)
 	}
-	return strings.Join(s, ", ")
+	return strings.Join(s, "; ")
 }
 
 // checkStep refuses an upgrade that skips a minor version, up or down.
@@ -693,7 +716,7 @@ func (u *serverUpgrade) release(ctx context.Context) (target, dir, staged string
 			return src.version, dir, "", nil
 		}
 	}
-	staged, err = os.MkdirTemp(u.lib("versions"), "."+cmpOr(u.want, "new")+".partial-")
+	staged, err = newVersionDir(u.lib("versions"), cmpOr(u.want, "new"))
 	if err != nil {
 		return "", "", "", err
 	}
@@ -708,6 +731,16 @@ func (u *serverUpgrade) release(ctx context.Context) (target, dir, staged string
 		return v, dir, "", nil
 	}
 	return v, dir, staged, nil
+}
+
+// newVersionDir is where the files of a version are put before it has its name.
+// Everybody may read it: /usr/local/bin/sp leads there.
+func newVersionDir(versions, v string) (string, error) {
+	dir, err := os.MkdirTemp(versions, "."+v+".partial-")
+	if err != nil {
+		return "", err
+	}
+	return dir, os.Chmod(dir, 0o755)
 }
 
 func cmpOr(a, b string) string {
@@ -798,7 +831,7 @@ func (u *serverUpgrade) keepInstalled(ctx context.Context, v string) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.MkdirTemp(u.lib("versions"), "."+v+".partial-")
+	tmp, err := newVersionDir(u.lib("versions"), v)
 	if err != nil {
 		return err
 	}
@@ -928,7 +961,7 @@ func (u *serverUpgrade) replaceReplicas(ctx context.Context, target, before, dir
 			}
 			return upgradeHandoverFailed, fmt.Errorf("server upgrade: %s did not start: %w; %s serves on", newUnit, err, unit)
 		}
-		if err := u.waitReady(ctx, newUnit); err != nil {
+		if err := u.waitReady(ctx, newUnit, target); err != nil {
 			u.host.Stop(ctx, newUnit)
 			if replaced == 0 {
 				undo()
@@ -959,12 +992,17 @@ func partner(n int) int {
 	return n + 100
 }
 
-func (u *serverUpgrade) waitReady(ctx context.Context, unit string) error {
+func (u *serverUpgrade) waitReady(ctx context.Context, unit, target string) error {
 	deadline := time.Now().Add(u.wait)
 	for {
 		if u.host.Active(ctx, unit) {
-			if code, _, err := u.host.Get(ctx, u.baseURL()+"/readyz"); err == nil && code == 200 {
-				return nil
+			// Its own word for the version, where it can say it: others may share the
+			// port and answer in its place.
+			st, _ := u.host.Status(ctx, unit, u.svc.dataDir)
+			if st == nil || st.Version == target {
+				if code, _, err := u.host.Get(ctx, u.at(st), "/readyz"); err == nil && code == 200 {
+					return nil
+				}
 			}
 		}
 		if time.Now().After(deadline) {
@@ -990,7 +1028,22 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// baseURL is where this machine reaches its gateway.
+// at is where to reach the gateway of the process that st is of. The public URL
+// may lead to a load balancer, and from there to another host.
+func (u *serverUpgrade) at(st *serverStatus) endpoint {
+	if st == nil || st.URL == "" {
+		return endpoint{URL: u.baseURL()}
+	}
+	own, err := url.Parse(st.URL)
+	public := strings.TrimRight(u.svc.env["SAFEPIT_PUBLIC_URL"], "/")
+	if err != nil || own.Scheme != "https" || !strings.HasPrefix(public, "https://") {
+		return endpoint{URL: st.URL}
+	}
+	return endpoint{URL: public, Dial: own.Host}
+}
+
+// baseURL is where this machine reaches its gateway, as far as the
+// configuration says.
 func (u *serverUpgrade) baseURL() string {
 	if p := strings.TrimRight(u.svc.env["SAFEPIT_PUBLIC_URL"], "/"); p != "" {
 		return p
@@ -1112,7 +1165,19 @@ func (u *serverUpgrade) templateURL(file string) string {
 // sandboxes as before, and a new sandbox that runs one command.
 func (u *serverUpgrade) prove(ctx context.Context, target, way string, before *serverStatus) (*serverStatus, error) {
 	var after *serverStatus
-	if u.svc.kind != "gateway" {
+	gateways := []endpoint{}
+	if u.svc.kind == "gateway" {
+		u.svc.instances, _ = u.host.Instances(ctx)
+		for _, unit := range u.svc.units() {
+			st, _ := u.host.Status(ctx, unit, u.svc.dataDir)
+			if st != nil && st.Version != target {
+				return nil, fmt.Errorf("%s runs %s, not %s", unit, st.Version, target)
+			}
+			if at := u.at(st); !slices.Contains(gateways, at) {
+				gateways = append(gateways, at)
+			}
+		}
+	} else {
 		deadline := time.Now().Add(u.wait)
 		for {
 			st, err := u.host.Status(ctx, u.svc.unit, u.svc.dataDir)
@@ -1136,27 +1201,15 @@ func (u *serverUpgrade) prove(ctx context.Context, target, way string, before *s
 			}
 		}
 	}
-	if u.svc.kind == "node" {
+	switch u.svc.kind {
+	case "node":
 		return after, nil
+	case "server":
+		gateways = append(gateways, u.at(after))
 	}
-	var seen string
-	deadline := time.Now().Add(u.wait)
-	for {
-		code, body, err := u.host.Get(ctx, u.baseURL()+"/healthz")
-		var h struct{ Version string }
-		if err == nil && code == 200 && json.Unmarshal(body, &h) == nil {
-			if seen = h.Version; seen == target {
-				break
-			}
-		}
-		if time.Now().After(deadline) {
-			if seen != "" {
-				return after, fmt.Errorf("/healthz says %s, not %s", seen, target)
-			}
-			return after, errors.New("/healthz does not answer")
-		}
-		if err := sleepCtx(ctx, u.poll); err != nil {
-			return nil, err
+	for _, at := range gateways {
+		if err := u.proveVersion(ctx, at, target); err != nil {
+			return after, err
 		}
 	}
 	key := os.Getenv("SAFEPIT_API_KEY")
@@ -1168,10 +1221,35 @@ func (u *serverUpgrade) prove(ctx context.Context, target, way string, before *s
 		u.note("no API key in SAFEPIT_API_KEY or /etc/safepit/api-key: no test sandbox was started")
 		return after, nil
 	}
-	if err := u.host.Proof(ctx, u.baseURL(), key); err != nil {
-		return after, fmt.Errorf("a test sandbox failed: %w", err)
+	for _, at := range gateways {
+		if err := u.host.Proof(ctx, at, key); err != nil {
+			return after, fmt.Errorf("a test sandbox failed: %w", err)
+		}
 	}
 	return after, nil
+}
+
+func (u *serverUpgrade) proveVersion(ctx context.Context, at endpoint, target string) error {
+	var seen string
+	deadline := time.Now().Add(u.wait)
+	for {
+		code, body, err := u.host.Get(ctx, at, "/healthz")
+		var h struct{ Version string }
+		if err == nil && code == 200 && json.Unmarshal(body, &h) == nil {
+			if seen = h.Version; seen == target {
+				return nil
+			}
+		}
+		if time.Now().After(deadline) {
+			if seen != "" {
+				return fmt.Errorf("/healthz says %s, not %s", seen, target)
+			}
+			return errors.New("/healthz does not answer")
+		}
+		if err := sleepCtx(ctx, u.poll); err != nil {
+			return err
+		}
+	}
 }
 
 func (u *serverUpgrade) report(w interface{ Write([]byte) (int, error) }, from, target, way, why string, st *serverStatus, rt *runtimePlan, pending bool) {
@@ -1205,8 +1283,9 @@ func (u *serverUpgrade) done(from, target, way string, after *serverStatus) {
 	line := fmt.Sprintf("upgraded %s: %s -> %s, %s", u.svc.name(), from, target, how)
 	if after != nil {
 		line += fmt.Sprintf("; %d sandboxes", after.kept())
-		if len(after.Old) > 0 {
-			line += "; draining: " + describeOld(after.Old)
+		busy := slices.DeleteFunc(slices.Clone(after.Old), func(o oldProcess) bool { return len(o.Open) == 0 })
+		if len(busy) > 0 {
+			line += "; still draining: " + describeOld(busy)
 		}
 	}
 	fmt.Fprintln(cliOut, line)
@@ -1217,9 +1296,9 @@ func (u *serverUpgrade) done(from, target, way string, after *serverStatus) {
 
 // migrationsPending asks the new sp. A version without sp migrate migrates when
 // it starts: then SQLite is backed up all the same.
-func (u *serverUpgrade) migrationsPending(ctx context.Context, newSP string) (pending bool, store string) {
+func (u *serverUpgrade) migrationsPending(ctx context.Context, newSP string) (pending bool, store string, err error) {
 	if u.svc.kind == "node" {
-		return false, ""
+		return false, "", nil
 	}
 	s := u.svc.env["SAFEPIT_STORE"]
 	switch {
@@ -1228,28 +1307,39 @@ func (u *serverUpgrade) migrationsPending(ctx context.Context, newSP string) (pe
 	case s == "postgres" || strings.HasPrefix(s, "postgres://") || strings.HasPrefix(s, "postgresql://"):
 		store = "postgres"
 	default:
-		return false, ""
+		return false, "", nil
 	}
-	err := u.migrateCmd(ctx, newSP, "--check").Run()
+	out, err := u.migrateCmd(ctx, newSP, store, "--check").CombinedOutput()
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
-		return false, store
+		return false, store, nil
 	case errors.As(err, &exit) && exit.ExitCode() == migrationsPending:
-		return true, store
+		return true, store, nil
+	case store == "postgres" && !strings.Contains(string(out), "unknown command"):
+		return false, store, fmt.Errorf("server upgrade: whether the database needs migrations is not known: sp migrate --check says: %s. Nothing was changed", strings.TrimSpace(lastLines(string(out), 3)))
 	}
 	// No sp migrate: it migrates when it starts.
-	return store == "sqlite" && hasFile(u.sqlitePath()), store
+	return store == "sqlite" && hasFile(u.sqlitePath()), store, nil
 }
 
-func (u *serverUpgrade) migrateCmd(ctx context.Context, newSP string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, newSP, append([]string{"migrate"}, args...)...)
+// migrateCmd is sp migrate on the store of the service, which it has to be told:
+// it doesn't read SAFEPIT_STORE.
+func (u *serverUpgrade) migrateCmd(ctx context.Context, newSP, store string, args ...string) *exec.Cmd {
+	dsn := "--store=postgres"
+	if store == "sqlite" {
+		dsn = "--store=sqlite:" + u.sqlitePath()
+	}
+	cmd := exec.CommandContext(ctx, newSP, append(append([]string{"migrate"}, args...), dsn)...)
 	// The secrets of the store stay out of the arguments.
 	cmd.Env = os.Environ()
 	for k, v := range u.svc.env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
 	cmd.Env = append(cmd.Env, "SAFEPIT_DATA_DIR="+u.svc.dataDir)
+	if s := u.svc.env["SAFEPIT_STORE"]; store == "postgres" && s != "postgres" {
+		cmd.Env = append(cmd.Env, "SAFEPIT_DATABASE_URL="+s)
+	}
 	return cmd
 }
 
@@ -1281,7 +1371,7 @@ func (u *serverUpgrade) migrate(ctx context.Context, newSP, store, from string) 
 		// A server on its own migrates when it starts.
 		return nil
 	}
-	out, err := u.migrateCmd(ctx, newSP).CombinedOutput()
+	out, err := u.migrateCmd(ctx, newSP, store).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("server upgrade: the migrations failed: %w: %s. Nothing else was changed", err, strings.TrimSpace(lastLines(string(out), 5)))
 	}

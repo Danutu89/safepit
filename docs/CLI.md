@@ -1064,11 +1064,11 @@ What it does:
 3. **Backs up** a SQLite database into `<data-dir>/backups/` when the new version has migrations to run (`sp migrate --check`). For Postgres it asks whether there is a backup, then runs `sp migrate` of the new version.
 4. **Hands over:** writes the path of the new binary to `<data-dir>/next-version` and runs `systemctl reload`. A unit without `ExecReload`, or a process of a version from before handovers, gets a restart instead: it says what ends (sandboxes with gVisor or without the jailer) and what stays (jailed Firecracker VMs, hibernated sandboxes), and asks first, or needs `--yes`. Gateway replicas are reloaded one after the other. Only from a version that can't hand over, a new unit starts beside each and the old one drains: [CONFIGURATION.md](CONFIGURATION.md#upgrades).
 5. **Installs** `/usr/local/bin/sp` as a link to the new version, with a rename, and its unit. The last three versions stay, and every one that a process still runs.
-6. **Proves** it: the version on `/healthz`, as many sandboxes as before, and a test sandbox that runs one command (with `SAFEPIT_API_KEY` or `/etc/safepit/api-key`; without a key it says it left that out).
+6. **Proves** it, asking the process on this machine and not whoever answers at the public URL: the version on `/healthz`, as many sandboxes as before, and a test sandbox that runs one command (with `SAFEPIT_API_KEY` or `/etc/safepit/api-key`; without a key it says it left that out).
 
 Exit codes: `0` done; `1` nothing was changed; `3` the handover failed, nothing was installed and the old process serves; `4` the new version serves but didn't prove that it works. It never goes back by itself: `--to-previous` does, when you type it. A run that was interrupted leaves what the next run goes on from.
 
-🟡 Tested with fakes of systemd and of the running process, not yet on a server: the handover itself (`systemctl reload`, `sp server status`) comes with phase 2 of [the design](design/UPGRADES.md). Until then every upgrade is the restart of step 4.
+🟡 Not yet used on a real server. Run with real systemd: a server that restarts from `v0.1.0-rc11`, one that hands over and goes back, and two gateway replicas on Postgres upgraded under load (`scripts/test-server-ha.sh`). `scripts/test-server-upgrade.sh` does the same in CI on Firecracker, where the VMs have to stay.
 
 ## `sp server handover`
 
@@ -1098,7 +1098,7 @@ Safepit 0.2.0 (all), pid 4242, since 2026-12-31 14:02:11
   before it: 0.1.4, pid 3911, still has open: 2 exec, 1 terminal (at most until 2027-01-01 02:02:11)
 ```
 
-It asks the process itself, on this machine, and names the sandboxes that a handover would end. `--instance` picks one of several servers on the same `--data-dir`, such as `gateway-1`; `--json` is for programs.
+It asks the process itself, on this machine, and names the sandboxes that a handover would end. `--instance` picks one of several servers on the same `--data-dir`, such as `gateway-1`; `--json` is for programs. Without `--data-dir`, and when nothing runs on the default one, it looks where the systemd units have theirs.
 
 `sudo sp server status --all` works on any host with a gateway, and shows all that share its database:
 

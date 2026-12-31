@@ -33,4 +33,18 @@ if [ -n "${GITHUB_ACTIONS:-}" ] && [ -z "$fresh" ]; then
 fi
 
 # shellcheck disable=SC2086 # one package per word
-exec go test -race $fresh $packages
+go test -race $fresh $packages
+
+# What the run above skipped or did on SQLite: gateways on several hosts share a
+# Postgres. The runners have its programs.
+case "$1" in
+  cli) packages="./internal/app ./cmd/sp" tests='Migrat|NetworkRelay' ;;
+  runtime) packages=./internal/e2e tests='HANetwork|Relay|ReplacingReplicas' ;;
+  *) exit 0 ;;
+esac
+if [ -z "${GITHUB_ACTIONS:-}" ] && ! ls /usr/lib/postgresql/*/bin/initdb > /dev/null 2>&1 && ! command -v initdb > /dev/null; then
+  echo "ci-test: no Postgres server programs here: its tests are left out" >&2
+  exit 0
+fi
+# shellcheck disable=SC2086
+sh scripts/test-postgres.sh -- go test -race -count=1 -run "$tests" $packages

@@ -132,6 +132,8 @@ echo "the short way: OK"
 sp rm "$id" >/dev/null
 trap - EXIT
 
+sh "$(dirname "$0")/test-server-upgrade.sh" "$DIR"
+
 # Stopped, the server leaves the VMs for its next start; sp node stop-sandboxes,
 # which an uninstall runs, stops them.
 left=$(sp create --template base --timeout 20m) || fail "sp create"

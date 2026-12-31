@@ -218,7 +218,9 @@ func (n *Node) states() map[string]string {
 	states := map[string]string{}
 	for _, e := range es {
 		if e.op.TryLock() { // state and tell go together under it
-			states[e.id] = e.state.get()
+			if n.moves.of(e.id) == nil {
+				states[e.id] = e.state.get()
+			}
 			e.op.Unlock()
 		}
 	}

@@ -42,6 +42,8 @@ type HandoverState struct {
 	Unusable []string `json:"unusable,omitempty"`
 	// Ended are those that ended by themselves, and why.
 	Ended map[string]HandoverEnd `json:"ended,omitempty"`
+	// Moves is what isn't on disk of the moves to and from other nodes.
+	Moves HandoverMoves `json:"moves,omitzero"`
 }
 
 // HandoverEnd is why a sandbox ended by itself, and when.
@@ -313,6 +315,7 @@ func (n *Node) Switch(ctx context.Context) (st *HandoverState, files *handover.F
 		st.Ended[id] = HandoverEnd{s.reason, s.at}
 	}
 	n.mu.Unlock()
+	st.Moves = n.moves.handOver()
 	n.meterAll()
 	n.events.end()
 

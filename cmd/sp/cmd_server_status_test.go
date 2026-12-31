@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -49,6 +51,35 @@ func TestWriteInstallation(t *testing.T) {
 	writeInstallation(&b, &app.Installation{Gateways: in.Gateways[:2], Nodes: in.Nodes[:1]})
 	if !strings.Contains(b.String(), "everything runs 0.2.0; 1 gateway still drains") {
 		t.Errorf("%s", b.String())
+	}
+
+	// After a way back it is the newer version that drains.
+	b.Reset()
+	writeInstallation(&b, &app.Installation{Gateways: []app.GatewayStatus{{ID: "r1", Version: "0.1.4"}, {ID: "r2", Version: "0.2.0", Draining: true}}})
+	if !strings.Contains(b.String(), "everything runs 0.1.4; 1 gateway still drains") {
+		t.Errorf("%s", b.String())
+	}
+}
+
+func TestRunningDataDir(t *testing.T) {
+	home, server, node := t.TempDir(), t.TempDir(), t.TempDir()
+	replace(t, &unitDataDirs, []string{server, node})
+	runs := func(dir string) {
+		if err := os.MkdirAll(filepath.Join(dir, "handover"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "handover", "all.sock"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := runningDataDir(home); got != home {
+		t.Errorf("nothing runs: %s, want %s", got, home)
+	}
+	for _, want := range []string{node, server, home} {
+		runs(want)
+		if got := runningDataDir(home); got != want {
+			t.Errorf("%s, want %s", got, want)
+		}
 	}
 }
 
