@@ -1,6 +1,8 @@
 package runtime
 
 import (
+	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +17,8 @@ func toolchainFake(t *testing.T) (f *Firecracker, ctl *fakeVMMCtl, image string)
 	t.Helper()
 	f, ctl = fakeFirecracker(t)
 	f.FirecrackerVersion = "Firecracker v1.19.0"
+	// As root on Linux the node fills the memory of a VM, which the fake one can't take.
+	f.fillMemory = func(context.Context, *net.UnixListener, *os.File, int) error { return nil }
 	image = filepath.Join(f.TemplatesDir, "base", toolchainFile)
 	writeToolchain(t, image, "TOOLS")
 	return f, ctl, image
