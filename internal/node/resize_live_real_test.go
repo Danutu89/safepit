@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/runtime"
@@ -34,6 +35,7 @@ func TestRealFirecrackerResizeWithoutRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	n := realNode(t, dir, rt)
+	n.cfg.HibernateAfter = time.Nanosecond // the pause may take less than the millisecond of realNode
 	defer n.Close()
 	ctx := t.Context()
 	if _, err := n.Create(ctx, proto.NodeCreateRequest{ID: "grow", VCPUs: 1, MemoryMiB: 256, DiskMiB: 2048}); err != nil {
