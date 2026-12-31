@@ -452,13 +452,28 @@ func (f *Firecracker) holdLeftovers(proc string) error {
 				slot = int(sys.Uid) - f.JailerUID
 			}
 			if !f.holdSlot(id, slot, left) {
-				if err := removeJail(left); err != nil {
-					return fmt.Errorf("runtime/firecracker: sandbox %s of a previous node: %w", id, err)
+				if err := f.sweepLater(func() error {
+					if err := removeJail(left); err != nil {
+						return fmt.Errorf("runtime/firecracker: sandbox %s of a previous node: %w", id, err)
+					}
+					return nil
+				}); err != nil {
+					return err
 				}
 			}
 		}
 	}
-	return f.sweepNames(proc, sweep)
+	return f.sweepLater(func() error { return f.sweepNames(proc, sweep) })
+}
+
+// sweepLater does it, or leaves it to Own while the process before this one
+// still has the sandboxes.
+func (f *Firecracker) sweepLater(do func() error) error {
+	if f.waits {
+		f.later = append(f.later, do)
+		return nil
+	}
+	return do()
 }
 
 // holdSlot reserves id and its slot for a leftover; false when either is

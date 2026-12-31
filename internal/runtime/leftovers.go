@@ -20,13 +20,15 @@ import (
 
 const lockName = ".lock"
 
+func lockPath(dir string) string { return filepath.Join(dir, lockName) }
+
 // lockDir takes the directory of a runtime for this process, until the
 // returned file is closed.
 func lockDir(dir string) (*os.File, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("runtime: %w", err)
 	}
-	f, err := os.OpenFile(filepath.Join(dir, lockName), os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := os.OpenFile(lockPath(dir), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("runtime: %w", err)
 	}

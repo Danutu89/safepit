@@ -142,8 +142,8 @@ func shortHash(s string) string {
 	return hex.EncodeToString(h[:10])
 }
 
-// openWarm takes over the snapshots of the previous node and makes the default
-// one if it is missing.
+// openWarm takes over the snapshots of the previous node. A process that hands
+// over makes none any more by then.
 func (f *Firecracker) openWarm() error {
 	f.warm.kernel, f.warm.boot, f.warm.opened = hostKernel(), hostBoot(), time.Now()
 	f.warm.templates = map[string]*fcTemplate{}
@@ -181,12 +181,16 @@ func (f *Firecracker) openWarm() error {
 		f.warm.templates[e.Name()] = t
 	}
 	f.TemplateSnapshots = true
+	return nil
+}
+
+// startWarm makes disks and snapshots for the sandboxes to come.
+func (f *Firecracker) startWarm() {
 	f.openShare()
 	f.openDisks()
 	if key, err := f.warmKey(Spec{}); err == nil { // else there is no base template
 		f.buildWarm(key, Spec{})
 	}
-	return nil
 }
 
 // closeWarm ends the build that runs, and there will be no other.

@@ -128,6 +128,12 @@ type Firecracker struct {
 	// of it is left, with a small number no other id has meanwhile.
 	slots map[string]int
 	lock  *os.File
+	// While another process still has the sandboxes, this one waits with what
+	// it deletes and starts: later is that, for Own. retired says that the next
+	// process has them (see handover.go).
+	waits   bool
+	later   []func() error
+	retired bool
 
 	// leftovers are the jails of a previous process, held for Adopt (see
 	// adopt.go); procs looks at processes, replaced in tests.
@@ -1755,6 +1761,10 @@ func (f *Firecracker) Close() error {
 	f.closeReady()
 	f.closeWarm()
 	f.mu.Lock()
+	if f.retired {
+		f.mu.Unlock()
+		return nil
+	}
 	ids := make([]string, 0, len(f.insts))
 	for id := range f.insts {
 		ids = append(ids, id)
@@ -1797,8 +1807,13 @@ func (p *execProcess) readConsole(r *os.File) {
 
 func readConsole(c *console, r *os.File) {
 	defer r.Close()
+	c.mu.Lock()
+	c.from = r
+	c.mu.Unlock()
 	_, _ = io.Copy(c, r)
 }
+
+func (p *execProcess) stopConsole() { p.console.stop() }
 
 func (p *execProcess) Kill() error {
 	err := p.cmd.Process.Kill()
