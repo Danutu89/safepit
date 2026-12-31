@@ -45,6 +45,7 @@ func createCommand(name string, args []string) error {
 	timeout := fs.Duration("timeout", 0, "sandbox lifetime, e.g. 30m or 2h (0 = no expiry)")
 	idlePause := 0
 	idlePauseFlag(fs, func(sec int) { idlePause = sec })
+	placement := fs.String("placement", "", "own (a node of yours) or shared (default: own when you have one that is ready)")
 	queue := fs.Duration("queue", 0, "with as many sandboxes as allowed: wait up to this long for a free place, 1m to 24h (0 = fail)")
 	var envFlags, metaFlags cliKVFlag
 	fs.Var(&envFlags, "e", "environment variable KEY=VALUE (repeatable)")
@@ -205,6 +206,7 @@ func createCommand(name string, args []string) error {
 		MemoryMiB:   more.memory,
 		DiskMiB:     more.disk,
 		QueueSec:    queueSec,
+		Placement:   *placement,
 
 		IdlePauseSec: idlePause,
 	}

@@ -3,7 +3,8 @@
 # that waits for a free place, a suspension, what is counted, and the events of
 # it all (admin-probe/scenario.py), the guards of an owner
 # (admin-probe/guards.py), how fast data leaves a sandbox
-# (admin-probe/traffic.py) and the CPUs that owners share (admin-probe/cpu.py),
+# (admin-probe/traffic.py), a second node that belongs to one owner
+# (admin-probe/own_node.py) and the CPUs that owners share (admin-probe/cpu.py),
 # on the machine that selfhost.sh installed.
 # scripts/test-server-ssh.sh runs it.
 #
@@ -30,10 +31,17 @@ restart() {
     sleep 0.5
   done
 }
+OWN=${data:-/var/lib/safepit}/own-node # on its disk, so that the copies cost nothing
+own_node_gone() { # with the status of the test so far
+  if [ "$1" != 0 ]; then sudo journalctl -u safepit-own-node -n 60 --no-pager >&2 || true; fi
+  sudo systemctl stop safepit-own-node 2>/dev/null || true
+  sudo rm -rf "$OWN"
+}
 back() {
   code=$?
   trap - EXIT
   if [ "$code" != 0 ]; then sudo journalctl -u safepit-server -n 60 --no-pager >&2 || true; fi
+  own_node_gone "$code"
   id=$(sed -n 's/^id: //p' "$OUT/token" 2>/dev/null || true)
   if [ -n "$id" ]; then admin revoke "$id" > /dev/null || code=1; fi
   sudo ip netns pids sp-sink 2>/dev/null | xargs -r sudo kill || true
@@ -70,6 +78,29 @@ sudo ip netns exec sp-sink ip link set sp-sink1 up
 sudo ip netns exec sp-sink python3 "$(dirname "$0")/admin-probe/traffic.py" sink 10.213.77.2:8000 &
 curl -fsS --retry 20 --retry-connrefused --retry-delay 1 -o /dev/null http://10.213.77.2:8000/1
 probe traffic 10.213.77.2:8000
+
+# A customer's machine: a node with nothing of the server but its address and the
+# token. Whatever got there is on its disk.
+owner="byon-$(date +%s)"
+sudo mkdir -p "$OWN/templates"
+sudo cp -a --reflink=auto "${data:-/var/lib/safepit}/vmlinux" "$OWN/"
+sudo cp -a --reflink=auto "${data:-/var/lib/safepit}/templates/." "$OWN/templates/"
+(umask 077 && printf 'SAFEPIT_JOIN_TOKEN=%s\n' "$(probe own_node token "$owner")" > "$OUT/own.env")
+sudo systemd-run --quiet --unit=safepit-own-node -p Delegate=yes -p EnvironmentFile="$OUT/own.env" -E "PATH=$PATH:/usr/local/bin" \
+  /usr/local/bin/sp join --runtime=firecracker --no-template-snapshots --id=own1 --data-dir="$OWN" "http://$listen"
+probe own_node check "$owner" own1 | tee "$OUT/own"
+grep -q '^others ' "$OUT/own"
+for id in $(sed -n 's/^own //p' "$OUT/own"); do
+  sudo find "$OWN" -name "*$id*" | grep -q . || { echo "FAIL: $id is not on the disk of its owner's node" >&2; exit 1; }
+done
+for id in $(sed -n 's/^others //p' "$OUT/own"); do
+  if sudo find "$OWN" -name "*$id*" | grep . || sudo journalctl -u safepit-own-node --no-pager | grep -F "$id"; then
+    echo "FAIL: $id got to the node of another owner" >&2; exit 1
+  fi
+done
+probe own_node clean "$owner"
+echo "the node of an owner: OK"
+own_node_gone 0
 
 serve --shared-cpu=busy=100,very-busy=100,constant-after=20s,constant-for=30m
 probe cpu constant

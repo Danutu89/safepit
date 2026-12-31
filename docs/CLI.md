@@ -183,6 +183,7 @@ sbogxun5daad4rcird
 | `--timeout D` | none | Sandbox lifetime such as `30m` or `2h` (minimum `1s`). [`sp set`](#sp-set) changes it |
 | `--idle-pause D` | that of the server | Pause it after this long without a call, such as `30m`, or `never` |
 | `--queue D` | off | With as many sandboxes as allowed: [wait](ADMIN-API.md#waiting-for-a-free-place) up to this long (`1m` to `24h`) for a free place instead of failing. The id is printed at once, and stderr says that it waits; [`sp ls`](#sp-ls) shows when it runs. Not with `--setup-file`, `--devcontainer` or `sp code` |
+| `--placement own\|shared` | `own` when you have one that is ready | Run it on a [node of yours](ADMIN-API.md#nodes-of-an-owner), or on one of the server |
 | `-e K=V` | — | Environment variable inside the sandbox (repeatable) |
 | `--env-file PATH` | — | Read `KEY=VALUE` lines from a file (repeatable) |
 | `--secret NAMES` | — | Named [secrets](#secrets) injected by the proxy (comma-separated, repeatable) |
@@ -1048,7 +1049,7 @@ Extra or misplaced positional arguments fail without changing anything (the same
 | `sp key create \| ls \| set <id> \| revoke <id>` | Manage API keys and their [limits](#limits-of-an-api-key) | [TOKENS.md](TOKENS.md#api-keys) |
 | `sp secret set <name> \| ls \| rm <name>` | Manage host-side [secrets](#secrets) | [API.md](API.md#named-secrets) |
 | `sp owner ls \| set <owner> \| suspend <owner> \| resume <owner>` | [Limits](#limits-of-an-owner), default template and suspension of all that an owner has | [ADMIN-API.md](ADMIN-API.md#owners-and-limits) |
-| `sp token create \| ls \| revoke <id>` | Manage worker join tokens | [TOKENS.md](TOKENS.md) |
+| `sp token create \| ls \| revoke <id>` | Manage worker join tokens. With `create --owner O` the nodes that join are [for that owner only](ADMIN-API.md#nodes-of-an-owner) | [TOKENS.md](TOKENS.md) |
 | `sp node ls \| rotate <id> \| revoke <id>` | View, rotate, or revoke worker node tokens | [TOKENS.md](TOKENS.md) |
 | `sp node cordon <id> \| uncordon <id>` | Stop giving a node new sandboxes, or start again; those it has go on | [ADMIN-API.md](ADMIN-API.md#nodes) |
 | `sp admin create \| ls \| rotate <id> \| revoke <id>` | Manage the tokens of the admin API (`--admin-listen`). After a rotation the old one works for 24 more hours | [ADMIN-API.md](ADMIN-API.md#access) |
@@ -1141,6 +1142,7 @@ default: -
 
 - `--max-vcpus`, `--max-memory` and `--max-disk` are for one sandbox; `--max-storage` is for snapshots and hibernated sandboxes together. `none` is no limit, also over `--max-sandboxes-per-owner`; `unset` is that of the server. Limits that you don't name stay.
 - `--max-snapshots`, `--max-requests` (to the sandboxes at the same moment) and `--max-starts-minute`, `--max-starts-hour` and `--max-starts-day` (creates and forks) are for owners that you don't know well yet: see [guards](ADMIN-API.md#guards). That an owner may start nothing at all, with a message of yours, only the admin API can set; `sp owner ls` shows it as `starts-blocked`.
+- `--max-nodes` is how many [nodes of its own](ADMIN-API.md#nodes-of-an-owner) the owner may join; `0` is none.
 - `--idle-pause LEAST..MOST`, such as `30m..2h`, is what a sandbox may have as the time without a call after which it is paused; with `never` as the most it may also stay awake. `--max-run START..MOST`, such as `2h..8h`, pauses one that long after it woke or was last called, and at the latest after the most. See [guards](ADMIN-API.md#idle-pause).
 - `--cpu shared` takes vCPUs from sandboxes that [use too much](ADMIN-API.md#shared-cpus), for a while; `unset` gives them back at once. `sp owner ls` shows `cpu-limited-until` while all sandboxes of the owner have 1.
 - `--egress-rate RATE,BURST`, such as `6.25,512`, is how fast data [leaves a sandbox](ADMIN-API.md#outgoing-traffic): 512 MiB at full speed, then 6.25 MB a second.

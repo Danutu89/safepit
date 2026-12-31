@@ -97,6 +97,18 @@ func (m *Memory) RevokeJoinToken(ctx context.Context, id string, at time.Time) e
 func (m *Memory) ConsumeJoinToken(ctx context.Context, hash string, now time.Time) (JoinToken, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	t, err := m.consumeJoinToken(hash, now)
+	if err != nil {
+		return JoinToken{}, err
+	}
+	if err := m.persist(); err != nil {
+		return JoinToken{}, err
+	}
+	return t, nil
+}
+
+// consumeJoinToken is for who holds m.mu, and persists.
+func (m *Memory) consumeJoinToken(hash string, now time.Time) (JoinToken, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
@@ -115,9 +127,6 @@ func (m *Memory) ConsumeJoinToken(ctx context.Context, hash string, now time.Tim
 		}
 		t.Uses++
 		m.data.JoinTokens[id] = t
-		if err := m.persist(); err != nil {
-			return JoinToken{}, err
-		}
 		return t, nil
 	}
 	return JoinToken{}, ErrJoinTokenInvalid

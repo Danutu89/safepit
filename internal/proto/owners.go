@@ -27,6 +27,7 @@ type OwnerLimits struct {
 	MaxStorageMiB          *int         `json:"max_storage_mib,omitempty" doc:"Snapshots and hibernated sandboxes together, as stored. Left out or -1: no limit. 0: no snapshots"`
 	MaxSnapshots           *int         `json:"max_snapshots,omitempty" doc:"Snapshots, also those being made. Left out: 100. -1: no limit"`
 	MaxRequests            *int         `json:"max_requests,omitempty" doc:"Requests to the sandboxes at the same moment. Left out or -1: no limit"`
+	MaxNodes               *int         `json:"max_nodes,omitempty" doc:"Nodes of its own, revoked ones left out. 0: none. Left out or -1: no limit"`
 	MaxStarts              *StartLimits `json:"max_starts,omitempty" doc:"Creates and forks. Left out: no limit"`
 	IdlePause              *IdlePause   `json:"idle_pause,omitempty" doc:"After how long an idle sandbox is paused. Left out: whatever it asks for, or its node does"`
 	MaxRun                 *MaxRun      `json:"max_run,omitempty" doc:"How long a sandbox runs until it is paused. Left out: no limit"`

@@ -19,6 +19,7 @@ type Usage struct {
 type UsageItem struct {
 	OwnerID        string     `json:"owner_id"`
 	SandboxID      string     `json:"sandbox_id,omitempty" doc:"With by=sandbox"`
+	OwnNode        bool       `json:"own_node,omitempty" doc:"true: on nodes of the owner itself, which are never in one item with the others"`
 	Start          *time.Time `json:"start,omitempty" doc:"Of the hour or the UTC day, with by=hour or by=day"`
 	ActiveMs       int64      `json:"active_ms" doc:"How long sandboxes ran, together"`
 	VCPUMs         int64      `json:"vcpu_ms" doc:"active_ms times the vCPUs that each one had"`

@@ -412,7 +412,8 @@ func (s *Server) tellGuard(ctx context.Context, n store.Node, nc *nodeConn, sb s
 	if err != nil {
 		return err
 	}
-	g := store.GuardOf(own, sb)
+	all := store.GuardOf(own, sb)
+	g := guardOn(all, n)
 	err = nc.do(ctx, http.MethodPut, "/internal/v1/sandboxes/"+sb.ID+"/guard", g, nil)
 	var ae *apiError
 	if errors.As(err, &ae) && (ae.code == http.StatusNotFound || ae.code == http.StatusGone || ae.code == http.StatusConflict) {
@@ -424,7 +425,7 @@ func (s *Server) tellGuard(ctx context.Context, n store.Node, nc *nodeConn, sb s
 	if !knowsAll(n, guardNeeds(g)) {
 		return errNotTold // the rest when it is upgraded
 	}
-	err = s.cfg.Store.MarkGuarded(ctx, sb.ID, n.ID, g)
+	err = s.cfg.Store.MarkGuarded(ctx, sb.ID, n.ID, all)
 	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrConflict) {
 		return errNotTold // deleted, or it changed again
 	}

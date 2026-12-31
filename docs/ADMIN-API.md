@@ -49,9 +49,9 @@ Conventions are those of [API.md](API.md#errors-and-limits): JSON, [strict bodie
 {"version": "0.2.0", "features": ["keys", "secrets", "limits"], "event_retention_sec": 2592000, "usage_grace_sec": 86400}
 ```
 
-The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events`, `agent_accounts`, `queue`, `owner_guard` and `disk_usage`. One is there only when all of it works.
+The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events`, `agent_accounts`, `queue`, `owner_guard`, `disk_usage` and `owner_nodes`. One is there only when all of it works.
 
-⬜ Agreed but not built yet, so no server has this name: `owner_nodes` ([nodes of an owner](#nodes-of-an-owner)). A server without a name refuses the fields that belong to it with `400`, so send them only when it is there.
+A server without a name refuses the fields that belong to it with `400`, so send them only when it is there.
 
 ## Errors
 
@@ -174,6 +174,7 @@ More limits for `PATCH /admin/v1/owners/{owner}`, for accounts that whoever runs
 | --- | --- | --- |
 | `max_snapshots` | Snapshots that are there or being made. Left out: 100, as before. `-1`: no limit | `429 quota_exceeded`, `limit.name` is `max_snapshots` |
 | `max_requests` | Requests at the same moment, see [below](#requests-at-the-same-moment) | `429 quota_exceeded`, `max_requests` |
+| `max_nodes` | [Nodes of its own](#nodes-of-an-owner), revoked ones left out. `0`: none | `429 quota_exceeded`, `max_nodes` |
 | `max_starts` | New sandboxes in a minute, an hour and a day, see [below](#starts) | `429 quota_exceeded`, `max_starts_minute`, `max_starts_hour` or `max_starts_day` |
 | `idle_pause` | After how long an idle sandbox is paused, see [below](#idle-pause) | `403 limit_exceeded`, `idle_pause_min_sec` or `idle_pause_max_sec` |
 | `max_run` | How long a sandbox runs until it is paused, see [below](#the-end-of-a-run) | It is paused |
@@ -480,7 +481,7 @@ POST /v1/sandboxes
 
 ## Nodes of an owner
 
-⬜ **Not built yet**, and its design comes first. With `owner_nodes` in `features` it works.
+With `owner_nodes` in `features`. What of it ran where is in the [roadmap](ROADMAP.md).
 
 A customer joins machines of its own. Such a node gets only sandboxes of its owner, and never those of anybody else: not by a create, a fork, an import, the queue, or a wake.
 
@@ -492,10 +493,30 @@ A customer joins machines of its own. Such a node gets only sandboxes of its own
 | `GET` · `PATCH` | `/admin/v1/owners/{owner}/nodes/{node}` | As for [nodes](#nodes) |
 | `POST` | `/admin/v1/owners/{owner}/nodes/{node}/rotate` · `/revoke` | As for [nodes](#nodes) |
 
-- `owner_id` is on such a node and such a token, in all lists. Without it, a node is for every owner.
+- `owner_id` is on such a node and such a token, in all lists. Without it, a node is for every owner. Under `/owners/{owner}` there are only its own; any other is `404`.
+- A node stays whose it is, also offline and revoked. Ids are one list for the whole server, and `sp join` takes the name of the machine without `--id`: with an id that is taken by somebody else a node gets `409`, whatever its token.
+- It joins by a tunnel. One that says it has a `url` is refused with `400`, since the gateway would call whatever is there.
 - `max_nodes` in the owner's `limits` is how many it may have: `429 quota_exceeded` for a token or a node over it. `0` is none, left out is no limit.
 - `placement` in `POST /v1/sandboxes` is `own` or `shared`. Left out, it is `own` for an owner with a node that is ready, else `shared`. A request that names one never gets the other.
-- [Guards](#guards) that protect the machines of the server, `cpu` and `egress_rate`, don't hold on the owner's own nodes. The others do.
+  - `ready` is the `state` of the node. One that is full or cordoned is ready, so the create is `503` and doesn't go to a node of the server; one that is offline isn't.
+  - `own` without any node of its own is `409`, and with none that is there `503`.
+- Nothing moves between the two. Forks stay on the side of their source, whatever `elsewhere` says. A snapshot stays on the node of the owner that made it, also when that node says it shares a store, and a sandbox from it starts there: `placement` can be left out, and the other side is `409`. An image is imported where a create without `placement` goes.
+- `max_sandboxes`, `max_starts`, `max_storage_mib` and the other limits count both sides together.
+- [Guards](#guards) that protect the machines of the server, `cpu` and `egress_rate`, don't hold on the owner's own nodes. The others do. An older node of the owner that doesn't know those two is used all the same.
+
+### What such a node can do
+
+Whoever has the machine can read and change all that is on it, so treat what runs there as theirs.
+
+| It gets | It never gets |
+| --- | --- |
+| The sandboxes that its owner places there: files, memory, environment, what goes in and out | Anything about a sandbox, a snapshot or a secret of another owner, not even an id |
+| The values of secrets that those sandboxes use, and the sessions of agents in them. On a node of the server the guest never sees these; here the machine does | Secrets of its owner that no sandbox there uses |
+| Its own node token | API keys, the join token of the server, the keys of the snapshot store, the cluster secret |
+
+It may also ignore what it is told: not pause a sandbox, not delete it, or say something else about it. So the server believes it only about sandboxes of its owner that are recorded on it, and what it counts is bounded by what an hour can have. `limits` that the server checks by itself hold anyway: `max_sandboxes`, `max_starts`, `max_requests`, `starts_blocked`.
+
+The server decides where a sandbox goes, and the database refuses one on the node of another owner, before that node is told anything.
 
 ## Usage
 
@@ -828,6 +849,8 @@ What the service must do:
 | Events | Those of the gateway; what the node does by itself is `reconciled` |
 | Who ran a command | `by` isn't there |
 | [Guards](#guards). Also `idle_pause_sec` of `-1`, whoever asks for it | `max_snapshots`, `max_requests` and `max_starts` hold, since the gateway checks them. An owner with any of the others gets no sandbox there: `409 node_too_old`. For one that is there already they don't hold until the node is upgraded, except that the gateway refuses to wake it while starts are blocked |
+
+**Nodes of an owner.** Give out join tokens for them only when every replica is of this version. An older replica doesn't know whose a node is. It can't put a sandbox on the node of another owner, since the database refuses that, but the create fails with `500`. It doesn't know their join tokens either (`401`). Nodes of an older version can be nodes of an owner.
 
 **Going back.** An older gateway ignores [guards](#guards) that are set and applies none; its own `PATCH` of `limits` removes them. A node keeps what it knows of them in files of their own, not in the records of its sandboxes, so an older node can still take those back. It then applies none of them either.
 

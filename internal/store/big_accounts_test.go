@@ -136,7 +136,7 @@ func TestUsagePagesOfAnySize(t *testing.T) {
 				}
 			}
 			for _, st := range []store.UsageStore{mem, s} {
-				must(t, st.AddUsage(ctx, "n", l, at.Add(30*time.Minute)))
+				must(t, st.AddUsage(ctx, store.UsageSource{Name: "n"}, l, at.Add(30*time.Minute)))
 			}
 		}
 		for _, hours := range []int{1, 23, 24, 72, 24 * 9} {

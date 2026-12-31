@@ -53,7 +53,11 @@ type APIKey struct {
 
 // Node is a worker (safepitd) known to the gateway.
 type Node struct {
-	ID        string `json:"id"`
+	ID string `json:"id"`
+	// OwnerID is whose node it is: only sandboxes of that owner go there. It is
+	// empty for a node that is there for every owner. It never changes, see
+	// own_nodes.go.
+	OwnerID   string `json:"owner_id,omitempty"`
 	URL       string `json:"url"`
 	Runtime   string `json:"runtime"`
 	Capacity  int    `json:"capacity"`

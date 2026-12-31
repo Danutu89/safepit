@@ -439,6 +439,7 @@ def _create_body(
     run: Optional[RunCommand],
     queue_sec: Optional[int],
     idle_pause_sec: Optional[int],
+    placement: Optional[Literal["own", "shared"]],
 ) -> dict[str, object]:
     body: dict[str, object] = {}
     if template is not None:
@@ -453,6 +454,8 @@ def _create_body(
         body["queue_sec"] = queue_sec
     if idle_pause_sec is not None:
         body["idle_pause_sec"] = idle_pause_sec
+    if placement is not None:
+        body["placement"] = placement
     if name is not None:
         body["name"] = name
     if vcpus is not None:
@@ -900,6 +903,7 @@ class Client:
         run: Optional[RunCommand] = None,
         queue_sec: Optional[int] = None,
         idle_pause_sec: Optional[int] = None,
+        placement: Optional[Literal["own", "shared"]] = None,
         idempotency_key: Optional[str] = None,
         timeout: Optional[float] = None,
     ) -> Sandbox:
@@ -915,6 +919,10 @@ class Client:
         many seconds, 60 to 86400, for a free place, instead of failing. The sandbox
         is then ``queued`` and starts by itself: ``get`` tells when, and until then
         nothing works on it but ``kill``. Not together with the stdin of run.
+
+        placement is for an owner with nodes of its own: ``own`` runs it on one of
+        them, ``shared`` on one of the server. Left out, it is ``own`` when one of
+        them is ready.
 
         idempotency_key names the request, so that sending it again changes
         nothing: for 24 hours the server answers with what it answered the first
@@ -938,6 +946,7 @@ class Client:
             run=run,
             queue_sec=queue_sec,
             idle_pause_sec=idle_pause_sec,
+            placement=placement,
         )
         if snapshot is not None:
             # A server from before snapshots would create a sandbox without it.
@@ -1244,6 +1253,7 @@ class AsyncClient:
         run: Optional[RunCommand] = None,
         queue_sec: Optional[int] = None,
         idle_pause_sec: Optional[int] = None,
+        placement: Optional[Literal["own", "shared"]] = None,
         idempotency_key: Optional[str] = None,
         timeout: Optional[float] = None,
     ) -> AsyncSandbox:
@@ -1259,6 +1269,10 @@ class AsyncClient:
         many seconds, 60 to 86400, for a free place, instead of failing. The sandbox
         is then ``queued`` and starts by itself: ``get`` tells when, and until then
         nothing works on it but ``kill``. Not together with the stdin of run.
+
+        placement is for an owner with nodes of its own: ``own`` runs it on one of
+        them, ``shared`` on one of the server. Left out, it is ``own`` when one of
+        them is ready.
 
         idempotency_key names the request, so that sending it again changes
         nothing: for 24 hours the server answers with what it answered the first
@@ -1282,6 +1296,7 @@ class AsyncClient:
             run=run,
             queue_sec=queue_sec,
             idle_pause_sec=idle_pause_sec,
+            placement=placement,
         )
         if snapshot is not None:
             # A server from before snapshots would create a sandbox without it.

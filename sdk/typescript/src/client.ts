@@ -1247,6 +1247,7 @@ export class Client {
     if (options.timeoutSec !== undefined) body["timeout_sec"] = options.timeoutSec;
     if (options.idlePauseSec !== undefined) body["idle_pause_sec"] = options.idlePauseSec;
     if (options.queueSec !== undefined) body["queue_sec"] = options.queueSec;
+    if (options.placement !== undefined) body["placement"] = options.placement;
     if (options.name !== undefined) body["name"] = options.name;
     if (options.vcpus !== undefined) body["vcpus"] = options.vcpus;
     if (options.memoryMiB !== undefined) body["memory_mib"] = options.memoryMiB;

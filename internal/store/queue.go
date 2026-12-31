@@ -386,6 +386,8 @@ func (s *SQL) queuedArgs(w QueuedSandbox) ([]any, error) {
 // querier is a transaction or the database.
 type querier interface {
 	QueryContext(ctx context.Context, q string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, q string, args ...any) *sql.Row
+	ExecContext(ctx context.Context, q string, args ...any) (sql.Result, error)
 }
 
 func (s *SQL) queue(ctx context.Context, db querier, where string, args ...any) ([]QueuedSandbox, error) {

@@ -52,7 +52,7 @@ func (m *Memory) UpsertNodeIfNotRevoked(ctx context.Context, n, read Node) (bool
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if old, ok := m.data.Nodes[n.ID]; ok {
-		if old.State == "revoked" || old.TokenHash != read.TokenHash || old.PendingTokenHash != read.PendingTokenHash {
+		if old.State == "revoked" || old.OwnerID != n.OwnerID || old.TokenHash != read.TokenHash || old.PendingTokenHash != read.PendingTokenHash {
 			return false, nil
 		}
 		if n.CreatedAt.IsZero() {

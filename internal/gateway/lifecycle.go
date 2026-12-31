@@ -288,6 +288,11 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	if err != nil {
 		return store.Sandbox{}, err
 	}
+	on, err := sideFor(c.owner, req.Placement, from, nodes)
+	if err != nil {
+		return store.Sandbox{}, err
+	}
+	nodes = slices.DeleteFunc(nodes, func(n store.Node) bool { return !on.has(n) }) // also for what is said about them below
 	if from != nil {
 		nodes = slices.DeleteFunc(nodes, func(n store.Node) bool { return !snapshotOn(*from, n) })
 	}
@@ -338,10 +343,12 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 		return store.Sandbox{}, err
 	}
 	n, err := s.choose(ctx, func(connected func(string) bool) (store.Node, error) {
-		return Pick(nodes, active, connected, "", time.Now())
+		return Pick(nodes, on, active, connected, "", time.Now())
 	})
 	if from != nil && errors.Is(err, ErrNoCapacity) {
 		err = &apiError{code: http.StatusServiceUnavailable, msg: "no node that has the snapshot " + from.Name + " is connected with room for a sandbox; it was made on " + from.NodeID}
+	} else if on != "" && errors.Is(err, ErrNoCapacity) {
+		err = &apiError{code: http.StatusServiceUnavailable, msg: "none of the own nodes of this owner is connected with room for a sandbox"}
 	}
 	if err != nil {
 		return store.Sandbox{}, err
@@ -476,7 +483,7 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 
 	// Cross-node fork: both nodes must share a snapshot store and the
 	// destination must have the same runtime and cpu_template.
-	if !srcNode.SnapshotsShared {
+	if !sharesSnapshots(srcNode) {
 		return store.Sandbox{}, &apiError{code: http.StatusConflict, msg: "node " + srcNode.ID + " takes no new sandboxes now, and a cross-node fork requires a shared snapshot store on both nodes; that one uses a node-local store"}
 	}
 	nodes, err := s.cfg.Store.ListNodes(ctx)
@@ -490,7 +497,7 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 		return store.Sandbox{}, err
 	}
 	dest, err := s.choose(ctx, func(connected func(string) bool) (store.Node, error) {
-		return PickFork(nodes, active, connected, sb.Runtime, srcNode.CPUTemplate, sb.NodeID, time.Now())
+		return PickFork(nodes, side(srcNode.OwnerID), active, connected, sb.Runtime, srcNode.CPUTemplate, sb.NodeID, time.Now())
 	})
 	if err != nil {
 		if errors.Is(err, ErrNoCapacity) {
@@ -498,7 +505,7 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 		}
 		return store.Sandbox{}, err
 	}
-	if !dest.SnapshotsShared {
+	if !sharesSnapshots(dest) {
 		return store.Sandbox{}, &apiError{code: http.StatusConflict, msg: "cross-node fork requires a shared snapshot store on both nodes; destination node " + dest.ID + " uses a node-local store"}
 	}
 	destNC, err := s.resolveNode(ctx, dest.ID)

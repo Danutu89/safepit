@@ -204,14 +204,14 @@ func (s *Server) placeForks(ctx context.Context, c caller, sb store.Sandbox, chi
 	if !elsewhere {
 		return refuse(`; with "elsewhere": "allow" the others go to other nodes`)
 	}
-	if !src.SnapshotsShared {
+	if !sharesSnapshots(src) {
 		return refuse(", and its snapshot store is not shared with other nodes")
 	}
 	nodes, err := s.cfg.Store.ListNodes(ctx)
 	if err != nil {
 		return false, s.storeErr(err)
 	}
-	nodes = slices.DeleteFunc(nodes, func(n store.Node) bool { return !n.SnapshotsShared })
+	nodes = slices.DeleteFunc(nodes, func(n store.Node) bool { return !sharesSnapshots(n) })
 	if nodes, err = canHoldAccounts(egress, nodes); err != nil {
 		return false, err
 	}
@@ -220,7 +220,7 @@ func (s *Server) placeForks(ctx context.Context, c caller, sb store.Sandbox, chi
 	}
 	for i := range children[room:] {
 		dest, err := s.choose(ctx, func(connected func(string) bool) (store.Node, error) {
-			return PickFork(nodes, active, connected, sb.Runtime, src.CPUTemplate, src.ID, time.Now())
+			return PickFork(nodes, side(src.OwnerID), active, connected, sb.Runtime, src.CPUTemplate, src.ID, time.Now())
 		})
 		if errors.Is(err, ErrNoCapacity) {
 			return refuse(fmt.Sprintf(", and the other nodes that can run them for %d more", i))

@@ -626,6 +626,14 @@ A sandbox can also exit on a healthy node, such as an OOM kill on gVisor or a gu
 
 `gateway.Pick` schedules new sandboxes onto ready, connected nodes with a heartbeat younger than 30 s and free capacity. It picks the node with the fewest active sandboxes, breaking ties by node ID.
 
+#### Nodes of an owner
+
+A node that joined with a join token of an owner (`nodes.owner_id`) is a customer's machine: it may read what it runs and say anything. Three places keep the rest from it:
+
+- **The choice.** `Pick` and `PickFork` take a side, either the nodes of one owner or those for everybody, and look at no others (`internal/gateway/scheduler.go`). `sideFor` decides it once for a create, a queued one, or an import (`own_nodes.go`). A fork has the side of its source, and a snapshot decides it for a sandbox that starts from it.
+- **The store.** Triggers on `sandboxes` and `snapshots` refuse a row on the node of another owner (`internal/store/own_nodes.go`). A row is written before its node is asked, so a mistake in the first place, or an older replica that knows nothing of owners, ends there. `nodes.owner_id` never changes: no upsert writes over the node of somebody else. Join tokens of owners are hashed in another way, or an older replica would take such a node for one of everybody.
+- **What it says.** Events, states, stored bytes and usage count only for the sandboxes recorded on it. Usage is cut down to what an hour can have, under one source for each node, so that it can't overflow a sum or fill the table. `snapshots_shared` is ignored, answers are read up to 64 MiB, and only its owner's question which templates there are waits for it.
+
 A node that left keeps a fresh heartbeat for up to 30 s, and as the emptiest it would attract every create. So the gateway looks at the TCP state of the parked tunnels, every second and before it uses a node (`internal/gateway/parked.go`). A node that ended all of them and has not opened another, or that had none for 5 s, comes last: it gets a sandbox only if no other node fits. With several replicas, one that has a route to the node counts too. A `GET` of a sandbox whose node had no tunnel for 5 s answers from the record at once instead of after 10 s. Nothing else follows from it: such a node is not marked offline, and its sandboxes are not lost.
 
 ### Gateway HA (same-VPS replicas)

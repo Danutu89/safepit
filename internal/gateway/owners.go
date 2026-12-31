@@ -59,7 +59,7 @@ func ownerErr(err error) error {
 	case errors.As(err, &le):
 		out := &apiError{code: http.StatusForbidden, kind: proto.CodeLimitExceeded, msg: le.Error()}
 		switch le.Name {
-		case store.LimitStorage, store.LimitQueued, store.LimitSnapshots:
+		case store.LimitStorage, store.LimitQueued, store.LimitSnapshots, store.LimitNodes:
 			out = quotaError(le.Error())
 		case store.LimitRequests, store.LimitStartsMinute, store.LimitStartsHour, store.LimitStartsDay:
 			out = quotaError(le.Error())
@@ -358,6 +358,7 @@ func CheckOwnerLimits(l proto.OwnerLimits) error {
 	}{
 		{store.LimitSnapshots, l.MaxSnapshots, 0},
 		{store.LimitRequests, l.MaxRequests, 1},
+		{store.LimitNodes, l.MaxNodes, 0},
 		{"max_starts.minute", starts.Minute, 0},
 		{"max_starts.hour", starts.Hour, 0},
 		{"max_starts.day", starts.Day, 0},
@@ -447,7 +448,7 @@ func ChangeOwner(ctx context.Context, st store.Store, owner string, req proto.Up
 	if req.Limits == nil && req.Default == nil && req.StartsBlocked == nil {
 		return store.Owner{}, badBody("nothing to change: send limits, default or starts_blocked")
 	}
-	if err := checkNewOwner(ctx, st, owner); err != nil {
+	if err := CheckNewOwner(ctx, st, owner); err != nil {
 		return store.Owner{}, err
 	}
 	var ch store.OwnerChange

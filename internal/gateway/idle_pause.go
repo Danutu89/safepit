@@ -87,6 +87,15 @@ func guardNeeds(g proto.NodeGuard) []string {
 	return out
 }
 
+// guardOn is g as it holds on the node n. What protects the machines of the
+// server from a sandbox is not for those of its owner.
+func guardOn(g proto.NodeGuard, n store.Node) proto.NodeGuard {
+	if n.OwnerID != "" {
+		g.CPU, g.Egress = nil, nil
+	}
+	return g
+}
+
 func knowsAll(n store.Node, needs []string) bool {
 	return !slices.ContainsFunc(needs, func(f string) bool { return !nodeCan(n, f) })
 }
@@ -96,11 +105,13 @@ func knowsAll(n store.Node, needs []string) bool {
 func canGuard(own *store.Owner, sb store.Sandbox, nodes []store.Node) ([]store.Node, error) {
 	g := store.GuardOf(own, sb)
 	g.NoStart = nil // the gateway sees to that
-	needs := guardNeeds(g)
-	if len(needs) == 1 {
+	if len(guardNeeds(g)) == 1 {
 		return nodes, nil
 	}
-	able := slices.DeleteFunc(slices.Clone(nodes), func(n store.Node) bool { return !knowsAll(n, needs) })
+	able := slices.DeleteFunc(slices.Clone(nodes), func(n store.Node) bool {
+		needs := guardNeeds(guardOn(g, n))
+		return len(needs) > 1 && !knowsAll(n, needs)
+	})
 	if len(able) == 0 && len(nodes) > 0 {
 		return nil, errNoGuardNode
 	}

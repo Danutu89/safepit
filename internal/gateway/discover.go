@@ -37,8 +37,9 @@ var templateDescriptions = map[string]string{
 }
 
 // templateList is what a create can start from, in the order of the names, with
-// the size that a sandbox gets when it asks for none, and whether a node has it.
-func (s *Server) templateList(ctx context.Context) ([]proto.TemplateInfo, error) {
+// the size that a sandbox gets when it asks for none, and whether a node that owner
+// can use has it.
+func (s *Server) templateList(ctx context.Context, owner string) ([]proto.TemplateInfo, error) {
 	list, err := s.cfg.Store.ListTemplates(ctx)
 	if err != nil {
 		return nil, s.storeErr(err)
@@ -52,12 +53,12 @@ func (s *Server) templateList(ctx context.Context) ([]proto.TemplateInfo, error)
 		})
 	}
 	slices.SortFunc(out, func(a, b proto.TemplateInfo) int { return cmp.Compare(a.ID, b.ID) })
-	s.markInstalled(ctx, out)
+	s.markInstalled(ctx, owner, out)
 	return out, nil
 }
 
 func (s *Server) handleListTemplates(w http.ResponseWriter, r *http.Request) {
-	list, err := s.templateList(r.Context())
+	list, err := s.templateList(r.Context(), callerOf(r).owner)
 	if err != nil {
 		s.writeErr(w, r, err)
 		return

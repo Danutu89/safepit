@@ -72,6 +72,9 @@ func (m *Memory) CreateSnapshot(ctx context.Context, sn Snapshot, limit int, evs
 	if sameID {
 		return ErrConflict
 	}
+	if err := m.mayUseNode(sn.NodeID, sn.OwnerID); err != nil {
+		return err
+	}
 	if o := m.owner(sn.OwnerID); o != nil {
 		if err := cmp.Or(o.checkSuspended(), o.Limits.checkNewSnapshot(m.useOfOwner(o.ID).storage())); err != nil {
 			return err

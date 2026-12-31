@@ -26,6 +26,7 @@ type diskSpan struct {
 	DiskMiB int    `json:"disk_mib"`
 	Began   int64  `json:"began"` // in ms since 1970
 	Ended   *int64 `json:"ended,omitempty"`
+	OwnNode bool   `json:"own_node,omitempty"` // it was on a node of its owner
 }
 
 // hasDisk reports whether the disk of s counts. In the triggers it is diskCounts.
@@ -49,14 +50,19 @@ func diskItems(q UsageQuery, now time.Time, next func() (diskSpan, bool, error))
 	per := q.Per.Milliseconds()
 	out := []UsageItem{}
 	var of UsageItem // the one that sums is about
-	sums := map[int64]*mibSec{}
+	type part struct {
+		at  int64
+		own bool
+	}
+	sums := map[part]*mibSec{}
 	flush := func() {
-		for _, at := range slices.Sorted(maps.Keys(sums)) {
+		for _, p := range slices.SortedFunc(maps.Keys(sums), func(a, b part) int { return cmp.Or(cmp.Compare(a.at, b.at), falseFirst(a.own, b.own)) }) {
 			it := of
+			it.OwnNode = p.own
 			if per > 0 {
-				it.Start = time.UnixMilli(at).UTC()
+				it.Start = time.UnixMilli(p.at).UTC()
 			}
-			if it.DiskMiBSec = sums[at].whole; it.DiskMiBSec > 0 && (q.After == nil || it.compare(*q.After) > 0) && len(out) < q.Limit {
+			if it.DiskMiBSec = sums[p].whole; it.DiskMiBSec > 0 && (q.After == nil || it.compare(*q.After) > 0) && len(out) < q.Limit {
 				out = append(out, it)
 			}
 		}
@@ -87,17 +93,28 @@ func diskItems(q UsageQuery, now time.Time, next func() (diskSpan, bool, error))
 				start = at / per * per
 				stop = min(end, start+per)
 			}
-			if sums[start] == nil {
-				sums[start] = &mibSec{}
+			p := part{start, s.OwnNode}
+			if sums[p] == nil {
+				sums[p] = &mibSec{}
 			}
-			sums[start].add(s.DiskMiB, stop-at)
+			sums[p].add(s.DiskMiB, stop-at)
 			at = stop
 		}
 	}
 }
 
 func (it UsageItem) compare(o UsageItem) int {
-	return cmp.Or(cmp.Compare(it.OwnerID, o.OwnerID), cmp.Compare(it.SandboxID, o.SandboxID), it.Start.Compare(o.Start))
+	return cmp.Or(cmp.Compare(it.OwnerID, o.OwnerID), cmp.Compare(it.SandboxID, o.SandboxID), it.Start.Compare(o.Start), falseFirst(it.OwnNode, o.OwnNode))
+}
+
+func falseFirst(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case b:
+		return -1
+	}
+	return 1
 }
 
 // withDisks is the first items of ran and disks together. Each has the first of
@@ -150,7 +167,7 @@ func (m *Memory) noteDisk(id string, now time.Time) {
 		spans = append(slices.Clone(spans[:n-1]), last)
 	}
 	if s.hasDisk() {
-		spans = append(slices.Clone(spans), diskSpan{Owner: s.OwnerID, Sandbox: id, DiskMiB: s.DiskMiB, Began: at})
+		spans = append(slices.Clone(spans), diskSpan{Owner: s.OwnerID, Sandbox: id, DiskMiB: s.DiskMiB, Began: at, OwnNode: m.data.Nodes[s.NodeID].OwnerID != ""})
 	}
 	m.setSpans(id, spans)
 }
@@ -228,22 +245,37 @@ CREATE TABLE IF NOT EXISTS disk_spans (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS disk_spans_open ON disk_spans (sandbox_id) WHERE ended IS NULL;
 CREATE INDEX IF NOT EXISTS disk_spans_ended ON disk_spans (ended) WHERE ended IS NOT NULL;
-` + openSpans(now)
+` + openSpans(now, false)
 }
 
-// openSpans begins a span for each sandbox that has none.
-func openSpans(now string) string {
-	return "INSERT INTO disk_spans (owner_id, sandbox_id, began, disk_mib) SELECT s.owner_id, s.id, " + now + ", s.disk_mib FROM sandboxes s WHERE " +
+// ofOwnNode is whether the node of the row r of sandboxes belongs to an owner.
+func ofOwnNode(r string) string {
+	return "EXISTS (SELECT 1 FROM nodes n WHERE n.id = " + r + ".node_id AND n.owner_id <> '')"
+}
+
+// openSpans begins a span for each sandbox that has none. Without own the
+// database is from before migration 37.
+func openSpans(now string, own bool) string {
+	col, val := "", ""
+	if own {
+		col, val = ", own_node", ", "+ofOwnNode("s")
+	}
+	return "INSERT INTO disk_spans (owner_id, sandbox_id, began, disk_mib" + col + ") SELECT s.owner_id, s.id, " + now + ", s.disk_mib" + val + " FROM sandboxes s WHERE " +
 		diskCounts("s") + " ON CONFLICT DO NOTHING"
 }
 
-// diskTriggers go with diskSchema. Each is one statement with others in it.
-func diskTriggers(pg bool) []string {
+// diskTriggers go with diskSchema, and with own with migration 37. Each is one
+// statement with others in it.
+func diskTriggers(pg, own bool) []string {
 	changed := "(" + diskCounts("OLD") + " <> " + diskCounts("NEW") + " OR OLD.disk_mib <> NEW.disk_mib OR OLD.owner_id <> NEW.owner_id)"
 	drop := "DELETE FROM disk_spans WHERE sandbox_id = OLD.id AND ended IS NULL"
+	col, val := "", ""
+	if own {
+		col, val = ", own_node", ", "+ofOwnNode("NEW")
+	}
 	// A second one in the same millisecond takes the place of the first.
 	add := func(at string) string {
-		return "INSERT INTO disk_spans (owner_id, sandbox_id, began, disk_mib) SELECT NEW.owner_id, NEW.id, " + at + ", NEW.disk_mib WHERE " + diskCounts("NEW") +
+		return "INSERT INTO disk_spans (owner_id, sandbox_id, began, disk_mib" + col + ") SELECT NEW.owner_id, NEW.id, " + at + ", NEW.disk_mib" + val + " WHERE " + diskCounts("NEW") +
 			" ON CONFLICT (owner_id, sandbox_id, began) DO UPDATE SET disk_mib = excluded.disk_mib, ended = NULL"
 	}
 	if !pg {
@@ -292,7 +324,7 @@ func diskQuery(q UsageQuery) (string, []any) {
 	} else if a != nil {
 		where, args = where+" AND owner_id >= ?", append(args, a.OwnerID)
 	}
-	return "SELECT owner_id, sandbox_id, disk_mib, began, ended FROM disk_spans WHERE " + where + " ORDER BY owner_id, sandbox_id, began", args
+	return "SELECT owner_id, sandbox_id, disk_mib, began, ended, own_node FROM disk_spans WHERE " + where + " ORDER BY owner_id, sandbox_id, began", args
 }
 
 func (s *SQL) diskItems(ctx context.Context, q UsageQuery, now time.Time) ([]UsageItem, error) {
@@ -307,7 +339,9 @@ func (s *SQL) diskItems(ctx context.Context, q UsageQuery, now time.Time) ([]Usa
 			return d, false, rows.Err()
 		}
 		var ended sql.NullInt64
-		err = rows.Scan(&d.Owner, &d.Sandbox, &d.DiskMiB, &d.Began, &ended)
+		var own any
+		err = rows.Scan(&d.Owner, &d.Sandbox, &d.DiskMiB, &d.Began, &ended, &own)
+		d.OwnNode = scanBool(own)
 		if ended.Valid {
 			d.Ended = &ended.Int64
 		}
@@ -327,12 +361,12 @@ func (s *SQL) importDisksTx(ctx context.Context, tx *sql.Tx, spans map[string][]
 	}
 	for _, l := range spans {
 		for _, d := range l {
-			if err := exec("INSERT INTO disk_spans (owner_id, sandbox_id, began, ended, disk_mib) VALUES (?, ?, ?, ?, ?)", d.Owner, d.Sandbox, d.Began, d.Ended, d.DiskMiB); err != nil {
+			if err := exec("INSERT INTO disk_spans (owner_id, sandbox_id, began, ended, disk_mib, own_node) VALUES (?, ?, ?, ?, ?, ?)", d.Owner, d.Sandbox, d.Began, d.Ended, d.DiskMiB, s.boolArg(d.OwnNode)); err != nil {
 				return err
 			}
 		}
 	}
-	return exec(openSpans("CAST(? AS BIGINT)"), time.Now().UnixMilli())
+	return exec(openSpans("CAST(? AS BIGINT)", true), time.Now().UnixMilli())
 }
 
 const oldSpans = "ended IS NOT NULL AND ended < ?"
