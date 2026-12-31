@@ -684,7 +684,7 @@ func TestFirecrackerResourceLimits(t *testing.T) {
 		t.Fatalf("binary %q", bin)
 	}
 	wantCPU := "cpu.max=" + fmt.Sprintf("%d %d", 2*100000, 100000)
-	wantMem := fmt.Sprintf("memory.max=%d", int64((512+64)<<20))
+	wantMem := fmt.Sprintf("memory.max=%d", int64((512+64+64)<<20))
 	found := map[string]bool{}
 	for _, a := range args {
 		if a == wantCPU {
@@ -751,7 +751,8 @@ func TestFirecrackerJailerCommand(t *testing.T) {
 		"--chroot-base-dir", "/srv/jailer",
 		"--cgroup-version", "2",
 		"--cgroup", "cpu.max=200000 100000",
-		"--cgroup", fmt.Sprintf("memory.max=%d", memBytes),
+		"--cgroup", fmt.Sprintf("memory.max=%d", memBytes+(64<<20)),
+		"--cgroup", fmt.Sprintf("memory.high=%d", memBytes),
 		"--", "--api-sock", "/api.sock",
 	}
 	if !reflect.DeepEqual(args, want) {

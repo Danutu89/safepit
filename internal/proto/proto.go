@@ -352,6 +352,10 @@ type Credential struct {
 	// Allow, never in a request, lets the sandbox reach Domain though
 	// AllowDomains doesn't have it.
 	Allow bool `json:"allow,omitempty"`
+	// Shown, never in a request, is for a value that is no secret from the
+	// sandbox, such as the id of an account: it stays in the answers of servers,
+	// whose clients look for it there. A node older than this field masks it.
+	Shown bool `json:"shown,omitempty"`
 	// Files, never in a request, are Env for programs that look for their login
 	// in a file. They hold a placeholder, not the value.
 	Files []PlaceholderFile `json:"files,omitempty"`

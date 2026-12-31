@@ -149,9 +149,9 @@ Destroy kills the VMM, deletes the sandbox directory, and removes the jailer cgr
 
 Every Firecracker VMM runs inside Firecracker's `jailer` with its own UID, GID, chroot, and cgroup v2 limits. If a Linux node has KVM and `firecracker` but cannot run the jailer (missing binary in `PATH`, not root, or no writable `cpu` and `memory` controllers), it refuses to start. Even `--runtime=auto` refuses to start rather than silently falling back to gVisor. Pass `--no-jailer` or `SAFEPIT_NO_JAILER=1` on `sp server` or `sp join` to opt out (logged as a startup warning).
 
-The jailer receives `--id`, `--exec-file`, `--uid`, `--gid`, `--chroot-base-dir`, `--cgroup-version 2`, `--cgroup cpu.max=<vcpus*100000> 100000`, and `--cgroup memory.max=<MemoryMiB+64>MiB`. VM files live under `<data-dir>/vms/firecracker/<id>/root`, and API paths are rooted at `/`. While a paused VM writes its memory snapshot, `memory.max` is temporarily increased by the VM memory size because file page cache counts toward the cgroup.
+The jailer receives `--id`, `--exec-file`, `--uid`, `--gid`, `--chroot-base-dir`, `--cgroup-version 2`, `--cgroup cpu.max=<vcpus*100000> 100000`, `--cgroup memory.high=<MemoryMiB+64>MiB`, and `--cgroup memory.max=<MemoryMiB+128>MiB`. VM files live under `<data-dir>/vms/firecracker/<id>/root`, and API paths are rooted at `/`. While a paused VM writes its memory snapshot, both memory limits are temporarily increased by the VM memory size because file page cache counts toward the cgroup.
 
-Disk page cache counts toward `memory.max` too. A sandbox writing hundreds of MiB faster than the host disk can drain them is throttled for a second or two instead of starving other sandboxes. That trade-off is intentional.
+Disk page cache counts toward these limits too. A sandbox that writes faster than the disk of the host reaches `memory.high` first, where the kernel makes the VMM wait for the disk: the write takes as long as the disk needs, and calls to the sandbox may take up to a second meanwhile. At `memory.max` the kernel does not wait, it kills the VMM, so that limit is 64 MiB higher.
 
 #### Template snapshots
 
@@ -350,7 +350,7 @@ For each request to a credentialed host, the proxy:
    written with `_`), the credential's own header, URL userinfo, trailers, and query parameters (`api_key`, `apikey`, `api-key`, `access_token`, plus `key` and `oauth_token` for Google). This stops a sandbox from using someone else's key to exfiltrate data through an allowed host. Cookies and request bodies are left alone.
 2. injects the credential and asks for a full, uncompressed response (strips `Range`, sets `Accept-Encoding: identity`).
 3. logs `egress credential injected` with the sandbox ID, host, port, method, and header names, never values or request paths.
-4. replaces any occurrence of the secret with `*` in response headers, bodies, and errors. It checks raw, URL, JSON, HTML, and base64 forms. Streams pass through without waiting except for trailing bytes that could start the secret. Gzip bodies are decoded; other encodings return `502`. Values under 8 characters are skipped, and servers that encode the value differently get past masking. The real protection is injecting credentials only on their own hosts.
+4. replaces any occurrence of the secret with `*` in response headers, bodies, and errors. The id of a Codex account is no secret from its sandbox, which has it in `auth.json`, and stays: the client looks for it in the answers. It checks raw, URL, JSON, HTML, and base64 forms. Streams pass through without waiting except for trailing bytes that could start the secret. Gzip bodies are decoded; other encodings return `502`. Values under 8 characters are skipped, and servers that encode the value differently get past masking. The real protection is injecting credentials only on their own hosts.
 
 The node writes the CA PEM to `/etc/safepit/ca.pem` and sets `NODE_EXTRA_CA_CERTS=/etc/safepit/ca.pem` and `SAFEPIT_CA_CERT=/etc/safepit/ca.pem`. The guest-agent also adds it to the system trust store on Debian, Ubuntu, Alpine, Fedora, RHEL, and openSUSE images. Images without a trust bundle are left alone.
 

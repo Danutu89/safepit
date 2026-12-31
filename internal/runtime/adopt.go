@@ -301,7 +301,7 @@ func (f *Firecracker) Adopt(ctx context.Context, spec Spec, k *Kept) (paused boo
 	// and the room it made for them in the memory limit.
 	removeSnapshot(l)
 	_ = os.Remove(l.hostPath("mem.sock"))
-	if err := writeLimit(filepath.Join(left.cgroup, "memory.max"), effectiveMemoryLimitBytes(spec)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := f.limitMemory(left.cgroup, spec, 0); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fail(fmt.Errorf("memory limit: %w", err))
 	}
 	f.mu.Lock()

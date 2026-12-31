@@ -481,8 +481,19 @@ func (f *Firecracker) bootArgs(name string, template bool) string {
 func jailerCgroupLimits(spec Spec) [][2]string {
 	return [][2]string{
 		{"cpu.max", fmt.Sprintf("%d %d", effectiveCPUQuota(spec), fcCgroupPeriod)},
-		{"memory.max", strconv.FormatInt(effectiveMemoryLimitBytes(spec), 10)},
+		{"memory.max", strconv.FormatInt(fcMemoryMaxBytes(spec), 10)},
+		{"memory.high", strconv.FormatInt(effectiveMemoryLimitBytes(spec), 10)},
 	}
+}
+
+// fcWriteRoomMiB is between memory.high and memory.max of a VMM. What the guest
+// writes and the disk does not have yet is page cache of the VMM's cgroup, next
+// to the guest's memory. At memory.max the kernel doesn't wait for the disk: it
+// kills the VMM, and the sandbox is lost. Over memory.high it makes the VMM wait.
+const fcWriteRoomMiB = 64
+
+func fcMemoryMaxBytes(spec Spec) int64 {
+	return effectiveMemoryLimitBytes(spec) + fcWriteRoomMiB<<20
 }
 
 // vmmCommand returns the binary, working directory and arguments that launch
@@ -1077,13 +1088,7 @@ func (f *Firecracker) roomForMemoryFile(in *fcInst) (restore func()) {
 		in.roomMu.Lock()
 		defer in.roomMu.Unlock()
 		in.memFiles += n
-		fh, err := os.OpenFile(filepath.Join(f.cgroup(in.id), "memory.max"), os.O_WRONLY, 0) // not one of our making
-		if err != nil {
-			return err
-		}
-		limit := effectiveMemoryLimitBytes(in.spec) + int64(in.memFiles*effectiveMemoryMiB(in.spec))<<20
-		_, err = fh.WriteString(strconv.FormatInt(limit, 10))
-		return errors.Join(err, fh.Close())
+		return f.limitMemory(f.cgroup(in.id), in.spec, int64(in.memFiles*effectiveMemoryMiB(in.spec))<<20)
 	}
 	_ = add(1) // without it the snapshot may still succeed
 	return sync.OnceFunc(func() {
@@ -1091,6 +1096,18 @@ func (f *Firecracker) roomForMemoryFile(in *fcInst) (restore func()) {
 			slog.Error("the memory limit of a sandbox is still raised", "sandbox", in.id, "err", err)
 		}
 	})
+}
+
+// limitMemory sets both memory limits of a VMM, with room for extra bytes. An
+// older kernel or jail may have no memory.high; memory.max alone is the limit then.
+func (f *Firecracker) limitMemory(cgroup string, spec Spec, extra int64) error {
+	if err := writeLimit(filepath.Join(cgroup, "memory.max"), fcMemoryMaxBytes(spec)+extra); err != nil {
+		return err
+	}
+	if err := writeLimit(filepath.Join(cgroup, "memory.high"), effectiveMemoryLimitBytes(spec)+extra); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // freeze pauses a VM and has its VMM write snap.state and snap.mem in its

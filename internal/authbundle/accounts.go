@@ -66,7 +66,7 @@ var accountAgents = []accountAgent{
 			"tokens":       map[string]any{"id_token": token, "access_token": token, "refresh_token": Placeholder, "account_id": a.AccountID},
 			"last_refresh": far,
 		})}
-		return []proto.Credential{c, {Domain: c.Domain, Header: "ChatGPT-Account-ID", Value: a.AccountID, Allow: true}}
+		return []proto.Credential{c, {Domain: c.Domain, Header: "ChatGPT-Account-ID", Value: a.AccountID, Allow: true, Shown: true}}
 	}},
 	{"copilot", func(a Account) []proto.Credential {
 		c := bearer("api.githubcopilot.com", a.Token)
