@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +18,10 @@ const (
 	forkVersion     = "Firecracker v1.19.0-safepit1"
 	officialVersion = "Firecracker v1.19.0"
 )
+
+// noFill stands for the node that fills the memory of a fork. A test that runs as root
+// where the kernel has userfaultfd would else try that with a VMM that has no memory.
+func noFill(context.Context, *net.UnixListener, *os.File, int) error { return nil }
 
 func TestIsSafepitFork(t *testing.T) {
 	for v, want := range map[string]bool{
@@ -154,6 +159,7 @@ func TestSnapshotsKeepTheConnections(t *testing.T) {
 			t.Run(name+" "+c.node+" "+c.vmm, func(t *testing.T) {
 				f, ctl := fakeFirecracker(t)
 				f.FirecrackerVersion = c.node
+				f.fillMemory = noFill
 				if _, err := f.Create(t.Context(), Spec{ID: "sb", DiskMiB: 1}); err != nil {
 					t.Fatal(err)
 				}
@@ -218,6 +224,7 @@ func TestSnapshotOfOurBuildNeedsIt(t *testing.T) {
 func volumeVM(t *testing.T) (*Firecracker, *fakeVMMCtl, string) {
 	t.Helper()
 	f, ctl := fakeFirecracker(t)
+	f.fillMemory = noFill
 	f.FirecrackerVersion, f.VolumeSlots = forkVersion, 2
 	if _, err := f.Create(t.Context(), Spec{ID: "sb", DiskMiB: 1}); err != nil {
 		t.Fatal(err)
