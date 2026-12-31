@@ -7,6 +7,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -71,6 +72,10 @@ type Config struct {
 	// "file" (DataDir/state.json), "memory", "postgres://…" or "postgres"
 	// (SAFEPIT_DATABASE_URL). "" keeps the legacy file store for tests.
 	Store string
+	// Migrate is whether a SQL store whose schema is behind is brought up to
+	// date at the start: "auto", or "off" to refuse it, but for an empty one.
+	// "" is off with HA on Postgres, where other replicas may serve, else auto.
+	Migrate string
 	// HA runs the gateway as one of several replicas sharing the SQL store
 	// (shared leases, rate limits, quotas and node routing via relay sockets).
 	HA bool
@@ -204,6 +209,12 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 	}
 	if cfg.HA && cfg.Role == "node" {
 		return nil, errors.New("ha: --ha applies to the gateway role (gateway or all), not node")
+	}
+	if cfg.Migrate != "" && cfg.Migrate != "auto" && cfg.Migrate != "off" {
+		return nil, fmt.Errorf("--migrate %q: want auto or off", cfg.Migrate)
+	}
+	if cfg.Migrate != "" && cfg.Role == "node" {
+		return nil, errors.New("--migrate applies to the gateway role (gateway or all), not node")
 	}
 	if err := checkRelay(&cfg); err != nil {
 		return nil, err
@@ -344,7 +355,7 @@ func openStore(ctx context.Context, cfg *Config) (store.Store, error) {
 	}
 	if strings.HasPrefix(kind, "sqlite:") {
 		path := strings.TrimPrefix(kind, "sqlite:")
-		st, err := store.OpenSQLite(path)
+		st, err := store.OpenWith(ctx, kind, migrateOptions(cfg, cfg.Migrate == "off"))
 		if err != nil {
 			return nil, err
 		}
@@ -358,11 +369,28 @@ func openStore(ctx context.Context, cfg *Config) (store.Store, error) {
 		}
 		return st, nil
 	}
-	if strings.HasPrefix(kind, "postgres://") || strings.HasPrefix(kind, "postgresql://") ||
-		strings.HasPrefix(kind, "file:") || kind == "memory" {
+	if strings.HasPrefix(kind, "postgres://") || strings.HasPrefix(kind, "postgresql://") {
+		return store.OpenWith(ctx, kind, migrateOptions(cfg, cfg.Migrate == "off" || cfg.Migrate == "" && cfg.HA))
+	}
+	if strings.HasPrefix(kind, "file:") || kind == "memory" {
 		return store.Open(kind)
 	}
 	return nil, fmt.Errorf("unknown store %q", store.DSNKind(cfg.Store))
+}
+
+func migrateOptions(cfg *Config, off bool) store.MigrateOptions {
+	log := cmp.Or(cfg.Logger, slog.Default())
+	return store.MigrateOptions{
+		OnlyNew:  off,
+		BackedUp: func(path string) { log.Info("copied the database before its migration", "to", path) },
+		Progress: func(p store.MigrationProgress) {
+			if p.Retry != nil {
+				log.Warn("a migration waits for another transaction", "version", p.Version, "tables", p.Tables, "error", p.Retry)
+				return
+			}
+			log.Info("migrated the database", "version", p.Version, "tables", p.Tables, "took", p.Took)
+		},
+	}
 }
 
 // previewSecret resolves the preview token HMAC secret: flag/config, then

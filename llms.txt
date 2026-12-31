@@ -15,8 +15,9 @@ Remote commands read `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPI
 
 ### Server, cluster, and local admin
 - `sp doctor [--json] [--data-dir D] [--runtime auto|firecracker|gvisor|local] [--no-jailer]` — read-only host readiness check (`/dev/kvm`, `firecracker`, `jailer`, `/dev/vhost-vsock`, `runsc`, cgroups v2, `data-dir` >=5 GiB free, `reflink`, `vmlinux`, template rootfs; no `/dev/net/tun` required).
-- `sp server [--role all|gateway|node] [--listen :8080] [--data-dir D] [--public-url URL] [--domain D] [--store DSN] [--snapshots SPEC] [--tls auto|acme|files|off] [--ha] [--relay-listen host:port] [--relay-advertise host:port] [--reuse-port]`
+- `sp server [--role all|gateway|node] [--listen :8080] [--data-dir D] [--public-url URL] [--domain D] [--store DSN] [--migrate auto|off] [--snapshots SPEC] [--tls auto|acme|files|off] [--ha] [--relay-listen host:port] [--relay-advertise host:port] [--reuse-port]`
 - `SAFEPIT_JOIN_TOKEN=<tok> sp join <gateway-url> [--data-dir D] [--runtime auto|firecracker|gvisor]`
+- `sp migrate [--check] [--store DSN] [--data-dir D] [--lock-timeout 2s] [--no-backup]` — bring the database up to date; `--check` exits with 3 if something is missing. Needed before the first new gateway with `--ha` on Postgres, which doesn't migrate by itself.
 - `sp key create [--owner O] [--name N] [--allow HOSTS] [--preset NAME] [--secret NAMES] [--agent-account AGENT=NAME] [--max-concurrent N] [--idle-pause D] [--idle-delete D] [--max-ttl D]`
 - `sp key ls | set <id> [limits|--allow-default|--no-policy] | revoke <id>`
 - `sp owner ls | set <owner> [--max-sandboxes N] [--max-vcpus N] [--max-memory SIZE] [--max-disk SIZE] [--max-storage SIZE] [--default TEMPLATE | --default-snapshot NAME] | suspend <owner> --reason TEXT | resume <owner>` — limits of all that an owner has (`none`, or `unset` for the server's); suspended = its keys stop, its sandboxes sleep, nothing is deleted.

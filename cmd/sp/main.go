@@ -59,6 +59,8 @@ func main() {
 		err = cmdSecret(os.Args[2:])
 	case "node":
 		err = cmdNode(os.Args[2:])
+	case "migrate":
+		code, err = cmdMigrate(os.Args[2:])
 	case "snapshot":
 		err = cmdSnapshot(os.Args[2:])
 	case "snapshots":
@@ -278,6 +280,7 @@ func cmdServer(args []string) error {
 	c.joinToken = fs.String("join-token", os.Getenv("SAFEPIT_JOIN_TOKEN"), "token nodes join with (default: random)")
 	hideEnv(fs, "join-token", "SAFEPIT_JOIN_TOKEN")
 	c.storeKind = fs.String("store", "", "store DSN: sqlite:<path> (default <data-dir>/safepit.db) | file | memory | postgres://…")
+	migrate := fs.String("migrate", "", "auto | off: whether to bring the schema of an older database up to date at the start; with off, sp migrate does it before (default: off with --ha on Postgres, else auto)")
 	previewSecret := fs.String("preview-secret", os.Getenv("SAFEPIT_PREVIEW_SECRET"), "HMAC secret for preview tokens (default: generated and persisted in <data-dir>/preview-secret)")
 	hideEnv(fs, "preview-secret", "SAFEPIT_PREVIEW_SECRET")
 	reaperInterval := fs.Duration("reaper-interval", 30*time.Second, "how often the timeout_sec reaper destroys expired sandboxes (0 = the default)")
@@ -354,6 +357,7 @@ func cmdServer(args []string) error {
 		PublicURL:            public,
 		DataDir:              *c.dataDir,
 		Store:                *c.storeKind,
+		Migrate:              *migrate,
 		Domain:               *c.domain,
 		PreviewDNS:           *previewDNS,
 		Runtime:              *c.runtime,

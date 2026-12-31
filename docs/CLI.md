@@ -1045,6 +1045,7 @@ Extra or misplaced positional arguments fail without changing anything (the same
 | `sp key create \| ls \| set <id> \| revoke <id>` | Manage API keys and their [limits](#limits-of-an-api-key) | [TOKENS.md](TOKENS.md#api-keys) |
 | `sp secret set <name> \| ls \| rm <name>` | Manage host-side [secrets](#secrets) | [API.md](API.md#named-secrets) |
 | `sp owner ls \| set <owner> \| suspend <owner> \| resume <owner>` | [Limits](#limits-of-an-owner), default template and suspension of all that an owner has | [ADMIN-API.md](ADMIN-API.md#owners-and-limits) |
+| `sp migrate [--check]` | Bring the database up to date before a new version starts | [below](#sp-migrate) |
 | `sp token create \| ls \| revoke <id>` | Manage worker join tokens | [TOKENS.md](TOKENS.md) |
 | `sp node ls \| rotate <id> \| revoke <id>` | View, rotate, or revoke worker node tokens | [TOKENS.md](TOKENS.md) |
 | `sp node cordon <id> \| uncordon <id>` | Stop giving a node new sandboxes, or start again; those it has go on | [ADMIN-API.md](ADMIN-API.md#nodes) |
@@ -1054,6 +1055,30 @@ Extra or misplaced positional arguments fail without changing anything (the same
 | `sp snapshots prune-templates --snapshots s3://… [--older-than 168h] [--delete]` | List the [template snapshots that nodes share](CONFIGURATION.md#template-snapshots-from-s3) and that none needed lately, and delete them | [CONFIGURATION.md](CONFIGURATION.md#template-snapshots-from-s3) |
 | `sp template pull <name>` | Install another template on this server | [below](#sp-template-pull) |
 | `sp doctor [--json] [--runtime NAME]` | Read-only host check (`0` usable, `1` not usable, `2` usage) | [INSTALL.md](INSTALL.md#host-preparation-and-sp-doctor) |
+
+### `sp migrate`
+
+```bash
+sp migrate --check                    # list what is missing, change nothing
+sp migrate                            # the SQLite database in --data-dir
+sp migrate --store=postgres           # the DSN comes from SAFEPIT_DATABASE_URL
+```
+
+Brings the schema of the database up to what this version of `sp` needs, and says which migrations it ran and how long each took. A server on its own does the same at its start. With `--ha` on Postgres a server doesn't, so run this [before the first new replica](CONFIGURATION.md#upgrading-replicas-on-postgres). [How it works](ARCHITECTURE.md#migrations).
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | The schema is up to date, or newer than this version needs |
+| `1` | An error: the message says which. Migrations that were done stay, and running it again goes on from there |
+| `2` | A wrong flag |
+| `3` | Only with `--check`: something is missing, or the database is empty |
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--data-dir`, `--store` | as for `sp server` | Which database. A password in `--store` is refused, since every process on the machine can read it: use `SAFEPIT_DATABASE_URL` |
+| `--check` | off | Only list what is missing |
+| `--lock-timeout` | `2s` | Postgres: how long a migration waits for a table, and holds up others, before it lets them through and tries again |
+| `--no-backup` | off | SQLite: don't [copy the database](INSTALL.md#going-back-to-the-version-before) first |
 
 ### `sp template pull`
 
