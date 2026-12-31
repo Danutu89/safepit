@@ -52,6 +52,8 @@ func ownerErr(err error) error {
 		name := store.LimitSandboxes
 		if qe.Key {
 			name = limitConcurrent
+		} else if qe.Own {
+			name = store.LimitOwnSandboxes
 		}
 		out := quotaError(qe.Error())
 		out.limit = &proto.ErrorLimit{Name: name, Max: int64(qe.Max), Used: int64(qe.Used)}
@@ -214,6 +216,11 @@ func protoDefault(o store.Owner) *proto.OwnerDefault {
 func (s *Server) inUse(ctx context.Context, owner string, l store.OwnerLimits) (*proto.OwnerInUse, error) {
 	u, err := s.cfg.Store.UseOfOwner(ctx, owner)
 	out := &proto.OwnerInUse{Sandboxes: u.Sandboxes, Queued: u.Queued, Snapshots: u.Snapshots, SnapshotBytes: u.SnapshotBytes, AsleepBytes: u.AsleepBytes}
+	if err == nil && l.MaxOwnSandboxes != nil {
+		var own int
+		own, err = s.cfg.Store.OwnSandboxes(ctx, owner)
+		out.OwnSandboxes, out.Sandboxes = &own, max(u.Sandboxes-own, 0) // read one after the other
+	}
 	if err == nil && l.MaxStarts != nil {
 		var starts proto.StartsInUse
 		starts, err = s.cfg.Store.StartsOfOwner(ctx, owner, time.Now())
@@ -363,6 +370,7 @@ func CheckOwnerLimits(l proto.OwnerLimits) error {
 		{"max_starts.hour", starts.Hour, 0},
 		{"max_starts.day", starts.Day, 0},
 		{store.LimitSandboxes, l.MaxSandboxes, 0},
+		{store.LimitOwnSandboxes, l.MaxOwnSandboxes, 0},
 		{store.LimitVCPUs, l.MaxVCPUsPerSandbox, 1},
 		{store.LimitMemory, l.MaxMemoryMiBPerSandbox, proto.MinMemoryMiB},
 		{store.LimitDisk, l.MaxDiskMiBPerSandbox, minDiskMiB},

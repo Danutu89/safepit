@@ -59,6 +59,22 @@ func (m *Memory) mayUseNode(nodeID, ownerID string) error {
 	return nil
 }
 
+// ownSandboxes is OwnSandboxes. The caller holds m.mu.
+func (m *Memory) ownSandboxes(id string) (n int) {
+	for _, s := range m.data.Sandboxes {
+		if s.OwnerID == id && s.DeletedAt == nil && s.State != "lost" && m.data.Nodes[s.NodeID].OwnerID != "" {
+			n++
+		}
+	}
+	return n
+}
+
+func (m *Memory) OwnSandboxes(ctx context.Context, id string) (int, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.ownSandboxes(id), nil
+}
+
 func (m *Memory) JoinOwnNode(ctx context.Context, hash string, now time.Time, n Node) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -93,6 +109,22 @@ func (m *Memory) joinOwnNode(hash string, now time.Time, n Node) error {
 }
 
 // ---- SQL ----
+
+// ownQuery counts the live sandboxes of an owner on its own nodes.
+const ownQuery = "SELECT COUNT(*) FROM sandboxes s JOIN nodes n ON n.id = s.node_id WHERE s.owner_id = ? AND s.deleted_at IS NULL AND s.state <> 'lost' AND n.owner_id <> ''"
+
+func (s *SQL) OwnSandboxes(ctx context.Context, id string) (n int, err error) {
+	err = s.queryRow(ctx, ownQuery, id).Scan(&n)
+	return n, err
+}
+
+// onOwnNodes counts for MaxOwnSandboxes, and reports whether nodeID is a node of
+// an owner.
+func (s *SQL) onOwnNodes(ctx context.Context, tx *sql.Tx, owner, nodeID string) (n int, on bool, err error) {
+	var it any
+	err = tx.QueryRowContext(ctx, s.rebind("SELECT ("+ownQuery+"), EXISTS (SELECT 1 FROM nodes WHERE id = ? AND owner_id <> '')"), owner, nodeID).Scan(&n, &it)
+	return n, scanBool(it), err
+}
 
 func (s *SQL) JoinOwnNode(ctx context.Context, hash string, now time.Time, n Node) error {
 	return s.ownerTx(ctx, n.OwnerID, func(tx *sql.Tx) error {
@@ -172,4 +204,13 @@ END $$`}
 			"CREATE TRIGGER own_node_update BEFORE UPDATE ON "+table+" FOR EACH ROW WHEN (OLD.node_id IS DISTINCT FROM NEW.node_id OR OLD.owner_id <> NEW.owner_id) EXECUTE FUNCTION safepit_own_node()")
 	}
 	return append(out, diskTriggers(pg, true)...)
+}
+
+// ownLimitsSchema is migration 49.
+func ownLimitsSchema(pg bool) string {
+	add := "ADD COLUMN"
+	if pg {
+		add = "ADD COLUMN IF NOT EXISTS"
+	}
+	return "ALTER TABLE sandbox_queue " + add + " placement TEXT NOT NULL DEFAULT ''"
 }

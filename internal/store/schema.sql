@@ -324,7 +324,8 @@ CREATE TABLE IF NOT EXISTS sandbox_queue (
     retry_at    TIMESTAMPTZ,
     claim       TEXT        NOT NULL DEFAULT '',   -- of the gateway that works on it, until claim_until
     claim_until TIMESTAMPTZ,
-    placed      BOOLEAN     NOT NULL DEFAULT false
+    placed      BOOLEAN     NOT NULL DEFAULT false,
+    placement   TEXT        NOT NULL DEFAULT ''    -- own | shared; '' = decided when it starts. Migration 49
 );
 CREATE INDEX IF NOT EXISTS sandbox_queue_owner ON sandbox_queue (owner_id, seq);
 CREATE INDEX IF NOT EXISTS sandboxes_secret_state ON sandboxes (secret_state) WHERE secret_state <> 1 AND deleted_at IS NULL;

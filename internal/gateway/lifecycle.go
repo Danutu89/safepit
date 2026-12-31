@@ -337,7 +337,7 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 		return store.Sandbox{}, err
 	}
 	if q.mayWait() {
-		if w, waits, err := s.enqueue(ctx, c, sb, q); waits || err != nil {
+		if w, waits, err := s.enqueue(ctx, c, sb, on, q); waits || err != nil {
 			return w, err
 		}
 	}
@@ -367,7 +367,7 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	} else {
 		err = s.createSandbox(ctx, c, sb)
 		if q.mayWait() && limitOf(err) != "" { // somebody was faster
-			if w, waits, qerr := s.enqueue(ctx, c, sb, q); waits || qerr != nil {
+			if w, waits, qerr := s.enqueue(ctx, c, sb, on, q); waits || qerr != nil {
 				return w, qerr
 			}
 		}

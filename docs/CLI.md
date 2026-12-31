@@ -1314,7 +1314,7 @@ default: -
 
 - `--max-vcpus`, `--max-memory` and `--max-disk` are for one sandbox; `--max-storage` is for snapshots and hibernated sandboxes together. `none` is no limit, also over `--max-sandboxes-per-owner`; `unset` is that of the server. Limits that you don't name stay.
 - `--max-snapshots`, `--max-requests` (to the sandboxes at the same moment) and `--max-starts-minute`, `--max-starts-hour` and `--max-starts-day` (creates and forks) are for owners that you don't know well yet: see [guards](ADMIN-API.md#guards). That an owner may start nothing at all, with a message of yours, only the admin API can set; `sp owner ls` shows it as `starts-blocked`.
-- `--max-nodes` is how many [nodes of its own](ADMIN-API.md#nodes-of-an-owner) the owner may join; `0` is none.
+- `--max-nodes` is how many [nodes of its own](ADMIN-API.md#nodes-of-an-owner) the owner may join; `0` is none. `--max-own-sandboxes` is how many sandboxes may be on them. `--max-sandboxes` then doesn't count those; without it, it counts them all.
 - `--idle-pause LEAST..MOST`, such as `30m..2h`, is what a sandbox may have as the time without a call after which it is paused; with `never` as the most it may also stay awake. `--max-run START..MOST`, such as `2h..8h`, pauses one that long after it woke or was last called, and at the latest after the most. See [guards](ADMIN-API.md#idle-pause).
 - `--cpu shared` takes vCPUs from sandboxes that [use too much](ADMIN-API.md#shared-cpus), for a while; `unset` gives them back at once. `sp owner ls` shows `cpu-limited-until` while all sandboxes of the owner have 1.
 - `--egress-rate RATE,BURST`, such as `6.25,512`, is how fast data [leaves a sandbox](ADMIN-API.md#outgoing-traffic): 512 MiB at full speed, then 6.25 MB a second.

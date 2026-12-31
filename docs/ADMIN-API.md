@@ -49,7 +49,7 @@ Conventions are those of [API.md](API.md#errors-and-limits): JSON, [strict bodie
 {"version": "0.2.0", "features": ["keys", "secrets", "limits"], "event_retention_sec": 2592000, "usage_grace_sec": 86400}
 ```
 
-The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events`, `agent_accounts`, `queue`, `owner_guard`, `disk_usage`, `owner_nodes` and `moves`. One is there only when all of it works.
+The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events`, `agent_accounts`, `queue`, `owner_guard`, `disk_usage`, `owner_nodes`, `moves`, `lost_nodes` and `own_limits` (limits that are only for [nodes of an owner](#nodes-of-an-owner)). One is there only when all of it works.
 
 With [`--region`](CONFIGURATION.md#regions) there is also `"region": "eu"`.
 
@@ -128,12 +128,13 @@ PATCH /admin/v1/owners/ws_7f3k
 | Limit | Counts | Left out | Over it |
 | --- | --- | --- | --- |
 | `max_sandboxes` | Live sandboxes, paused and hibernated ones too; not lost ones | `--max-sandboxes-per-owner` | `429 quota_exceeded` |
+| `max_own_sandboxes` | Those of them on [nodes of its own](#nodes-of-an-owner), which `max_sandboxes` then doesn't count | they count in `max_sandboxes` | `429 quota_exceeded` |
 | `max_vcpus_per_sandbox` | vCPUs of one | no limit | `403 limit_exceeded` |
 | `max_memory_mib_per_sandbox` | Memory of one | no limit | `403 limit_exceeded` |
 | `max_disk_mib_per_sandbox` | Disk of one | no limit | `403 limit_exceeded` |
 | `max_storage_mib` | Snapshots and hibernated sandboxes together, as stored (compressed) | no limit | `429 quota_exceeded` |
 
-`-1` is no limit, also over the flag of the server. `0` is allowed for `max_sandboxes` (none more) and `max_storage_mib` (no snapshots).
+`-1` is no limit, also over the flag of the server. `0` is allowed for `max_sandboxes` and `max_own_sandboxes` (none more) and `max_storage_mib` (no snapshots).
 
 **Where they hold.** On whatever makes or grows something, whichever way it came:
 
@@ -544,7 +545,11 @@ A customer joins machines of its own. Such a node gets only sandboxes of its own
   - `ready` is the `state` of the node. One that is full or cordoned is ready, so the create is `503` and doesn't go to a node of the server; one that is offline isn't.
   - `own` without any node of its own is `409`, and with none that is there `503`.
 - Nothing moves between the two. Forks stay on the side of their source, whatever `elsewhere` says. A snapshot stays on the node of the owner that made it, also when that node says it shares a store, and a sandbox from it starts there: `placement` can be left out, and the other side is `409`. An image is imported where a create without `placement` goes.
-- `max_sandboxes`, `max_starts`, `max_storage_mib` and the other limits count both sides together.
+- **Limits.** With `max_own_sandboxes` (`own_limits` in `features`) each side has a limit of its own: that one is for the sandboxes on the owner's nodes, and `max_sandboxes`, or `--max-sandboxes-per-owner` without it, only for those on nodes of the server. `-1` is no limit, `0` none more.
+  - Left out, `max_sandboxes` counts both sides together, as before there was `max_own_sandboxes`.
+  - `limit.name` of the `429` says which one it was. One that is reached is no reason to go to the other side, and neither is a node that is full or cordoned (`503`).
+  - With it, `in_use` has `own_sandboxes`, and `sandboxes` is without them. In the [queue](#waiting-for-a-free-place), a sandbox that waits for one side doesn't hold up those for the other.
+  - `max_starts`, `max_storage_mib`, the `max_concurrent` of a key and the other limits count both sides together.
 - [Guards](#guards) that protect the machines of the server, `cpu` and `egress_rate`, don't hold on the owner's own nodes. The others do. An older node of the owner that doesn't know those two is used all the same.
 
 ### What such a node can do
@@ -557,7 +562,7 @@ Whoever has the machine can read and change all that is on it, so treat what run
 | The values of secrets that those sandboxes use, and the sessions of agents in them. On a node of the server the guest never sees these; here the machine does | Secrets of its owner that no sandbox there uses |
 | Its own node token | API keys, the join token of the server, the keys of the snapshot store, the cluster secret |
 
-It may also ignore what it is told: not pause a sandbox, not delete it, or say something else about it. So the server believes it only about sandboxes of its owner that are recorded on it, and what it counts is bounded by what an hour can have. `limits` that the server checks by itself hold anyway: `max_sandboxes`, `max_starts`, `max_requests`, `starts_blocked`.
+It may also ignore what it is told: not pause a sandbox, not delete it, or say something else about it. So the server believes it only about sandboxes of its owner that are recorded on it, and what it counts is bounded by what an hour can have. `limits` that the server checks by itself hold anyway: `max_sandboxes`, `max_own_sandboxes`, `max_starts`, `max_requests`, `starts_blocked`.
 
 The server decides where a sandbox goes, and the database refuses one on the node of another owner, before that node is told anything.
 
@@ -893,7 +898,7 @@ What the service must do:
 | Who ran a command | `by` isn't there |
 | [Guards](#guards). Also `idle_pause_sec` of `-1`, whoever asks for it | `max_snapshots`, `max_requests` and `max_starts` hold, since the gateway checks them. An owner with any of the others gets no sandbox there: `409 node_too_old`. For one that is there already they don't hold until the node is upgraded, except that the gateway refuses to wake it while starts are blocked |
 
-**Nodes of an owner.** Give out join tokens for them only when every replica is of this version. An older replica doesn't know whose a node is. It can't put a sandbox on the node of another owner, since the database refuses that, but the create fails with `500`. It doesn't know their join tokens either (`401`). Nodes of an older version can be nodes of an owner.
+**Nodes of an owner.** Give out join tokens for them only when every replica is of this version. The same holds for `max_own_sandboxes`: an older replica counts both sides in `max_sandboxes`. An older replica doesn't know whose a node is. It can't put a sandbox on the node of another owner, since the database refuses that, but the create fails with `500`. It doesn't know their join tokens either (`401`). Nodes of an older version can be nodes of an owner.
 
 **Going back.** An older gateway ignores [guards](#guards) that are set and applies none; its own `PATCH` of `limits` removes them. A node keeps what it knows of them in files of their own, not in the records of its sandboxes, so an older node can still take those back. It then applies none of them either.
 

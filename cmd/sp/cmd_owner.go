@@ -108,6 +108,7 @@ func storageLimit(s string) (int, error) {
 
 var ownerLimitFlags = []ownerLimit{
 	{"max-sandboxes", "live sandboxes at once, paused ones too", func(l *store.OwnerLimits) **int { return &l.MaxSandboxes }, countLimit},
+	{"max-own-sandboxes", "those of them on nodes of its own, which --max-sandboxes then doesn't count", func(l *store.OwnerLimits) **int { return &l.MaxOwnSandboxes }, countLimit},
 	{"max-vcpus", "virtual CPUs of one sandbox", func(l *store.OwnerLimits) **int { return &l.MaxVCPUsPerSandbox }, countLimit},
 	{"max-memory", "memory of one sandbox, in MiB or like 8G", func(l *store.OwnerLimits) **int { return &l.MaxMemoryMiBPerSandbox }, parseMiB},
 	{"max-disk", "disk of one sandbox, in MiB or like 40G", func(l *store.OwnerLimits) **int { return &l.MaxDiskMiBPerSandbox }, parseMiB},
@@ -240,7 +241,7 @@ func cmdOwnerSet(args []string) error {
 		req.Default = &size
 	}
 	if id == "" || len(changes)+len(times) == 0 && req.Default == nil {
-		return errors.New("usage: sp owner set <owner> [--max-sandboxes N] [--max-vcpus N] [--max-memory SIZE] [--max-disk SIZE] [--max-storage SIZE] [--max-snapshots N] [--max-requests N] [--max-nodes N] [--max-starts-minute N] [--max-starts-hour N] [--max-starts-day N] [--idle-pause LEAST..MOST] [--max-run START..MOST] [--cpu shared] [--default T | --default-snapshot S] [--default-vcpus N] [--default-memory SIZE] [--default-disk SIZE] [--data-dir …] [--store …]")
+		return errors.New("usage: sp owner set <owner> [--max-sandboxes N] [--max-own-sandboxes N] [--max-vcpus N] [--max-memory SIZE] [--max-disk SIZE] [--max-storage SIZE] [--max-snapshots N] [--max-requests N] [--max-nodes N] [--max-starts-minute N] [--max-starts-hour N] [--max-starts-day N] [--idle-pause LEAST..MOST] [--max-run START..MOST] [--cpu shared] [--default T | --default-snapshot S] [--default-vcpus N] [--default-memory SIZE] [--default-disk SIZE] [--data-dir …] [--store …]")
 	}
 	st, err := open()
 	if err != nil {

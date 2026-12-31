@@ -83,8 +83,9 @@ func checkQueue(req proto.CreateSandboxRequest) error {
 	return nil
 }
 
-// enqueue has sb, which c asked for with q, wait if it has to, and returns it.
-func (s *Server) enqueue(ctx context.Context, c caller, sb store.Sandbox, q *queueing) (store.Sandbox, bool, error) {
+// enqueue has sb, which c asked for with q, wait if it has to, and returns it. on
+// is where it would go now.
+func (s *Server) enqueue(ctx context.Context, c caller, sb store.Sandbox, on side, q *queueing) (store.Sandbox, bool, error) {
 	b, err := json.Marshal(queuedRequest{Request: q.asked, Admin: c.admin, Actor: c.actor})
 	if err != nil {
 		return store.Sandbox{}, false, err
@@ -94,13 +95,21 @@ func (s *Server) enqueue(ctx context.Context, c caller, sb store.Sandbox, q *que
 		return store.Sandbox{}, false, fmt.Errorf("seal a queued request: %w", err)
 	}
 	now := time.Now().UTC()
-	w := store.QueuedSandbox{Request: sealed, ExpiresAt: now.Add(time.Duration(q.asked.QueueSec) * time.Second), Sandbox: store.Sandbox{
+	quota := s.quotaOf(c)
+	quota.OnOwn = on != ""
+	placement := q.asked.Placement
+	if sb.FromSnapshot != "" { // that decides
+		if placement = proto.PlacementShared; quota.OnOwn {
+			placement = proto.PlacementOwn
+		}
+	}
+	w := store.QueuedSandbox{Request: sealed, Placement: placement, ExpiresAt: now.Add(time.Duration(q.asked.QueueSec) * time.Second), Sandbox: store.Sandbox{
 		ID: sb.ID, OwnerID: sb.OwnerID, APIKeyID: sb.APIKeyID, Name: sb.Name, TemplateID: sb.TemplateID, FromSnapshot: sb.FromSnapshot,
 		State: store.StateQueued, Metadata: sb.Metadata, PreviewAuth: sb.PreviewAuth, IdlePauseSec: sb.IdlePauseSec, IdleDeleteSec: sb.IdleDeleteSec,
 		VCPUs: sb.VCPUs, MemoryMiB: sb.MemoryMiB, DiskMiB: sb.DiskMiB, CreatedAt: now, UpdatedAt: now,
 	}}
 	ne := newEvent(ctx, proto.EventSandboxQueued, "")
-	queued, err := s.cfg.Store.EnqueueSandbox(ctx, w, s.quotaOf(c), aboutSandbox(w.Sandbox, ne))
+	queued, err := s.cfg.Store.EnqueueSandbox(ctx, w, quota, aboutSandbox(w.Sandbox, ne))
 	if !queued || err != nil {
 		return store.Sandbox{}, false, ownerErr(err)
 	}
@@ -275,7 +284,23 @@ func (s *Server) runQueueOf(ctx context.Context, owner string) error {
 	for _, n := range live {
 		owned += n
 	}
-	full := false
+	count := store.Live{Owned: owned}
+	var ownReady bool // where those go that didn't say
+	if own.Limits.MaxOwnSandboxes != nil {
+		if count.Own, err = s.cfg.Store.OwnSandboxes(ctx, owner); err != nil {
+			return err
+		}
+		nodes, err := s.cfg.Store.ListNodes(ctx)
+		if err != nil {
+			return err
+		}
+		on, err := sideFor(owner, "", nil, nodes)
+		if err != nil {
+			return err
+		}
+		ownReady = on != ""
+	}
+	full, fullSide := false, map[bool]bool{}
 	if own.Limits.MaxStarts != nil {
 		used, err := s.cfg.Store.StartsOfOwner(ctx, owner, time.Now())
 		if err != nil {
@@ -299,8 +324,9 @@ func (s *Server) runQueueOf(ctx context.Context, owner string) error {
 			continue
 		}
 		key := w.Sandbox.APIKeyID
-		q := store.Quota{Owner: s.cfg.MaxSandboxesPerOwner, Key: s.keyMax(ctx, key)}
-		if !q.Fits(own.Limits, owned, live[key]) {
+		q := store.Quota{Owner: s.cfg.MaxSandboxesPerOwner, Key: s.keyMax(ctx, key),
+			OnOwn: w.Placement == proto.PlacementOwn || w.Placement == "" && ownReady}
+		if count.Keyed = live[key]; fullSide[q.OnOwn] || !q.Fits(own.Limits, count) {
 			continue // for another key there may be a place
 		}
 		if ctx.Err() != nil {
@@ -308,10 +334,15 @@ func (s *Server) runQueueOf(ctx context.Context, owner string) error {
 		}
 		switch started, err := s.startQueued(ctx, w); {
 		case started:
-			owned++
+			count.Owned++
+			if q.OnOwn {
+				count.Own++
+			}
 			live[key]++
 		case errors.As(err, new(*store.SuspendedError)):
 			return nil
+		case own.Limits.MaxOwnSandboxes != nil && (limitOf(err) == store.LimitSandboxes || limitOf(err) == store.LimitOwnSandboxes):
+			fullSide[limitOf(err) == store.LimitOwnSandboxes] = true
 		case limitOf(err) != "" && limitOf(err) != limitConcurrent:
 			full = true
 		}

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -247,5 +248,116 @@ func testOwnNodeUsage(t *testing.T, st store.Store) {
 	must(t, us.AddUsage(ctx, own, []store.UsageTotal{total("s2", hour, 80)}, hour)) // one that is there grows
 	if l := sums(t, us, store.UsageQuery{From: q.From, To: q.To, Now: q.Now, SandboxID: "s2"}); l[0].ActiveMs != 80+23*10 {
 		t.Fatalf("%+v", l)
+	}
+}
+
+// testOwnSandboxLimit: with max_own_sandboxes those on the nodes of the owner
+// count apart, without it together with the others, as they did before.
+func testOwnSandboxLimit(t *testing.T, st store.Store) {
+	defer st.Close()
+	ctx := t.Context()
+	qs, q := ownersReady(t, st), st.(store.QueueStore)
+	must(t, st.UpsertNode(ctx, ownNode("mine", "a")))
+	set := func(l store.OwnerLimits) {
+		t.Helper()
+		_, err := st.SetOwner(ctx, "a", store.OwnerChange{Limits: &l})
+		must(t, err)
+	}
+	flag := store.Quota{Owner: 2}
+	create := func(node string, ids ...string) error {
+		var sbs []store.Sandbox
+		for _, id := range ids {
+			sb := ownedSandbox(id, "a")
+			sb.NodeID = node
+			sbs = append(sbs, sb)
+		}
+		return qs.CreateSandboxesWithQuota(ctx, sbs, flag)
+	}
+	full := func(err error, most, used int, own bool) {
+		t.Helper()
+		var qe *store.QuotaError
+		if !errors.As(err, &qe) || qe.Max != most || qe.Used != used || qe.Own != own || qe.Key {
+			t.Fatalf("%v %+v, want %d of %d, own %v", err, qe, used, most, own)
+		}
+	}
+	has := func(all, own int) {
+		t.Helper()
+		u, err := st.UseOfOwner(ctx, "a")
+		must(t, err)
+		if n, err := st.OwnSandboxes(ctx, "a"); err != nil || n != own || u.Sandboxes != all {
+			t.Fatalf("%d, of which %d on its own nodes, %v; want %d and %d", u.Sandboxes, n, err, all, own)
+		}
+	}
+
+	must(t, create("mine", "o1"))
+	must(t, create("n1", "s1"))
+	full(create("mine", "o2"), 2, 2, false)
+	set(store.OwnerLimits{MaxSandboxes: limit(3)})
+	must(t, create("mine", "o2"))
+	full(create("n1", "s2"), 3, 3, false)
+	has(3, 2)
+
+	set(store.OwnerLimits{MaxSandboxes: limit(3), MaxOwnSandboxes: limit(3)})
+	must(t, create("n1", "s2", "s3"))
+	full(create("n1", "s4"), 3, 3, false)
+	full(create("mine", "o3", "o4"), 3, 2, true) // all or none
+	must(t, create("mine", "o3"))
+	full(create("mine", "o4"), 3, 3, true)
+	has(6, 3)
+	set(store.OwnerLimits{MaxSandboxes: limit(3), MaxOwnSandboxes: limit(store.NoLimit)})
+	must(t, create("mine", "o4"))
+	full(create("n1", "s4"), 3, 3, false)
+	set(store.OwnerLimits{MaxOwnSandboxes: limit(0)}) // the limit of the server is for the others
+	full(create("mine", "o5"), 0, 4, true)
+	full(create("n1", "s4"), 2, 3, false)
+
+	// Who waits for one side doesn't hold up the other one.
+	set(store.OwnerLimits{MaxSandboxes: limit(4), MaxOwnSandboxes: limit(4)})
+	enqueue := func(id, placement string, own, want bool) {
+		t.Helper()
+		w := waiting(id, "a", "", time.Now().Add(time.Hour))
+		w.Placement = placement
+		if ok, err := q.EnqueueSandbox(ctx, w, store.Quota{OnOwn: own}); err != nil || ok != want {
+			t.Fatalf("%s waits: %v %v, want %v", id, ok, err, want)
+		}
+	}
+	enqueue("w1", "own", true, true)
+	enqueue("w2", "shared", false, false)
+	enqueue("w3", "own", true, true)
+	enqueue("w4", "", true, true)
+	enqueue("w5", "shared", false, true) // w4 may be for either
+	l, err := st.ListQueued(ctx, "a")
+	must(t, err)
+	if len(l) != 4 || l[0].Placement != "own" || l[2].Placement != "" || l[3].Placement != "shared" {
+		t.Fatalf("%+v", l)
+	}
+	now := time.Now()
+	_, err = q.ClaimQueued(ctx, "w1", "claim", now, now.Add(time.Minute))
+	must(t, err)
+	placed := ownedSandbox("w1", "a")
+	placed.NodeID = "mine"
+	full(q.PlaceQueued(ctx, "claim", placed, store.Quota{}), 4, 4, true)
+	must(t, st.DeleteSandbox(ctx, "o1"))
+	must(t, q.PlaceQueued(ctx, "claim", placed, store.Quota{}))
+	has(7, 4)
+
+	set(store.OwnerLimits{MaxSandboxes: limit(20), MaxOwnSandboxes: limit(10)})
+	var wg sync.WaitGroup
+	var made [2]atomic.Int32
+	for i := range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			err := create([]string{"mine", "n1"}[i%2], fmt.Sprint("many", i))
+			if err == nil {
+				made[i%2].Add(1)
+			} else if !errors.Is(err, store.ErrQuotaExceeded) {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if made[0].Load() != 6 || made[1].Load() != 10 {
+		t.Errorf("%d and %d more at once, want 6 and 10", made[0].Load(), made[1].Load())
 	}
 }

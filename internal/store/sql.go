@@ -899,6 +899,7 @@ func migrationsFor(pg bool) []migration {
 			{version: 43, sql: nodeLoadIndex, concurrently: true},
 			{version: 44, sql: snapshotKeysSchema(pg)},
 			{version: 45, sql: sleepsSchema(pg)},
+			{version: 49, sql: ownLimitsSchema(pg)},
 		}
 	}
 	return []migration{
@@ -947,6 +948,7 @@ func migrationsFor(pg bool) []migration {
 		{version: 43, sql: nodeLoadIndex},
 		{version: 44, sql: snapshotKeysSchema(pg)},
 		{version: 45, sql: sleepsSchema(pg)},
+		{version: 49, sql: ownLimitsSchema(pg)},
 	}
 }
 

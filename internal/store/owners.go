@@ -46,6 +46,7 @@ const NoLimit = -1
 // OwnerLimits are the limits of one owner; nil is one that was not set.
 type OwnerLimits struct {
 	MaxSandboxes           *int               `json:"max_sandboxes,omitempty"`
+	MaxOwnSandboxes        *int               `json:"max_own_sandboxes,omitempty"`
 	MaxVCPUsPerSandbox     *int               `json:"max_vcpus_per_sandbox,omitempty"`
 	MaxMemoryMiBPerSandbox *int               `json:"max_memory_mib_per_sandbox,omitempty"`
 	MaxDiskMiBPerSandbox   *int               `json:"max_disk_mib_per_sandbox,omitempty"`
@@ -63,10 +64,12 @@ type OwnerLimits struct {
 // The names of the limits, as in the JSON of OwnerLimits.
 const (
 	LimitSandboxes = "max_sandboxes"
-	LimitVCPUs     = "max_vcpus_per_sandbox"
-	LimitMemory    = "max_memory_mib_per_sandbox"
-	LimitDisk      = "max_disk_mib_per_sandbox"
-	LimitStorage   = "max_storage_mib"
+	// LimitOwnSandboxes is for those of its sandboxes that are on its own nodes.
+	LimitOwnSandboxes = "max_own_sandboxes"
+	LimitVCPUs        = "max_vcpus_per_sandbox"
+	LimitMemory       = "max_memory_mib_per_sandbox"
+	LimitDisk         = "max_disk_mib_per_sandbox"
+	LimitStorage      = "max_storage_mib"
 )
 
 // Limited is the value of a limit, and whether there is one.
@@ -269,6 +272,8 @@ type OwnerStore interface {
 	// sandboxes by as long as it took.
 	ResumeOwner(ctx context.Context, id string, at time.Time) (Owner, error)
 	UseOfOwner(ctx context.Context, id string) (OwnerUse, error)
+	// OwnSandboxes is how many of OwnerUse.Sandboxes are on nodes of the owner.
+	OwnSandboxes(ctx context.Context, id string) (int, error)
 	// SuspendedOwners are the ids of all.
 	SuspendedOwners(ctx context.Context) ([]string, error)
 	// ListUnsettled returns the live sandboxes whose Suspended doesn't say what

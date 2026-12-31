@@ -21,6 +21,7 @@ type Owner struct {
 // OwnerLimits has the fields of store.OwnerLimits.
 type OwnerLimits struct {
 	MaxSandboxes           *int         `json:"max_sandboxes,omitempty" doc:"Live sandboxes at once, paused and hibernated ones included. Left out: --max-sandboxes-per-owner. 0: none more. -1: no limit"`
+	MaxOwnSandboxes        *int         `json:"max_own_sandboxes,omitempty" doc:"Those of them on nodes of its own, which max_sandboxes then doesn't count. 0: none more. -1: no limit. Left out: max_sandboxes counts them too"`
 	MaxVCPUsPerSandbox     *int         `json:"max_vcpus_per_sandbox,omitempty" doc:"Left out or -1: only the limits of the server"`
 	MaxMemoryMiBPerSandbox *int         `json:"max_memory_mib_per_sandbox,omitempty" doc:"Left out or -1: only the limits of the server"`
 	MaxDiskMiBPerSandbox   *int         `json:"max_disk_mib_per_sandbox,omitempty" doc:"Left out or -1: only the limits of the server"`
@@ -164,6 +165,7 @@ type OwnerDefault struct {
 // OwnerInUse is what counts towards the limits.
 type OwnerInUse struct {
 	Sandboxes     int          `json:"sandboxes" doc:"As max_sandboxes counts them: without lost ones and those in the queue"`
+	OwnSandboxes  *int         `json:"own_sandboxes,omitempty" doc:"As max_own_sandboxes counts them. Only with that limit, and sandboxes is then without them"`
 	Queued        int          `json:"queued" doc:"Sandboxes that wait for a free place"`
 	Snapshots     int          `json:"snapshots" doc:"As max_snapshots counts them"`
 	SnapshotBytes int64        `json:"snapshot_bytes"`
