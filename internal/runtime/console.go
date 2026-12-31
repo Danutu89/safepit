@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"bytes"
+	"io"
 	"sync"
 )
 
@@ -12,8 +13,18 @@ const consoleTail = 32 << 10
 // of a VM, stdout/stderr of a container). The guest controls how much it
 // writes, so the output must never go unbounded to the node's log or disk.
 type console struct {
-	mu  sync.Mutex
-	buf []byte
+	mu   sync.Mutex
+	buf  []byte
+	from io.Closer // what readConsole reads
+}
+
+// stop ends readConsole.
+func (c *console) stop() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.from != nil {
+		c.from.Close()
+	}
 }
 
 func (c *console) Write(p []byte) (int, error) {
