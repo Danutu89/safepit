@@ -70,6 +70,7 @@ func (n *Node) Register(ctx context.Context, jc JoinConfig) (proto.RegisterNodeR
 		Features:        proto.NodeFeatures,
 		Resources:       n.resources(),
 		Built:           built(),
+		Closed:          n.entry().Closed,
 		Labels:          n.cfg.Labels,
 	}
 	var resp proto.RegisterNodeResponse
@@ -330,6 +331,7 @@ func (n *Node) heartbeatWithToken(ctx context.Context, jc JoinConfig, tok string
 		Usage:           usage,
 		States:          n.states(),
 		Draining:        leaving,
+		Closed:          n.entry().Closed,
 		Moves:           n.moves.list(),
 		Built:           built(),
 		SleepAll:        n.sleepReport(),

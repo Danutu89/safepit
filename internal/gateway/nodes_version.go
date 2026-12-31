@@ -60,10 +60,11 @@ func storedBuilt(at string) string {
 	return t.UTC().Format(time.RFC3339)
 }
 
-// takesNew reports whether n may get sandboxes that it doesn't have yet. Those
+// takesNew reports whether n, which may be offline, may get sandboxes that it
+// doesn't have yet: not while it is closed until its entry test passed. Those
 // that it has don't ask.
 func takesNew(n store.Node) bool {
-	return !n.Cordoned && n.State != proto.NodeDraining && !allSleep(n) && !TooOld(n)
+	return !n.Cordoned && n.State != proto.NodeDraining && n.State != proto.NodeClosed && !allSleep(n) && !TooOld(n)
 }
 
 // whyNone adds to an error that no node takes a sandbox what else there is to

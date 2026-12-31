@@ -556,7 +556,7 @@ POST /v1/sandboxes
 | `POST` | `/admin/v1/nodes/{node}/lost` | [It will not come back](#lost-nodes): give what sleeps on it to others → `202` |
 | `GET` | `/admin/v1/nodes/{node}/lost` | How far that is |
 
-- `state` is `ready`, `draining` (it is about to stop and gets no new sandboxes), `offline` (no heartbeat for 30 seconds) or `revoked`. `cordoned` is apart from it and survives restarts of both sides.
+- `state` is `ready`, `draining` (it is about to stop and gets no new sandboxes), `closed` (its machine has not passed its [entry test](CLI.md#sp-node-check), so it gets no new sandboxes), `offline` (no heartbeat for 30 seconds) or `revoked`. `cordoned` is apart from it and survives restarts of both sides.
 - A cordoned node gets no new sandboxes: no create, import, or wake of a sandbox from another node. What is on it goes on, wakes there, and can be resized and rebuilt. A fork that can only be made there is `409`.
 - `labels` are `provider`, `zone`, `kind` (`metal` or `vm`) and `pool`, as far as they are set ([what they are](CONFIGURATION.md#pools-of-nodes)). With `node_labels` in `features` of the server. `409` for the node of an owner, which has none.
 - `sandboxes` says how many live ones a node has. To empty it, [move them away](#moving-sandboxes).
@@ -660,7 +660,7 @@ A customer joins machines of its own. Such a node gets only sandboxes of its own
 - It joins by a tunnel. One that says it has a `url` is refused with `400`, since the gateway would call whatever is there.
 - `max_nodes` in the owner's `limits` is how many it may have: `429 quota_exceeded` for a token or a node over it. `0` is none, left out is no limit.
 - `placement` in `POST /v1/sandboxes` is `own` or `shared`. Left out, it is `own` for an owner with a node that is ready, else `shared`. A request that names one never gets the other.
-  - `ready` is the `state` of the node. One that is full or cordoned is ready, so the create is `503` and doesn't go to a node of the server; one that is offline isn't.
+  - `ready` is the `state` of the node. One that is full or cordoned is ready, so the create is `503` and doesn't go to a node of the server; one that is offline or closed isn't.
   - `own` without any node of its own is `409`, and with none that is there `503`.
 - Nothing moves between the two. Forks stay on the side of their source, whatever `elsewhere` says. A snapshot stays on the node of the owner that made it, also when that node says it shares a store, and a sandbox from it starts there: `placement` can be left out, and the other side is `409`. An image is imported where a create without `placement` goes.
 - **Limits.** With `max_own_sandboxes` (`own_limits` in `features`) each side has a limit of its own: that one is for the sandboxes on the owner's nodes, and `max_sandboxes`, or `--max-sandboxes-per-owner` without it, only for those on nodes of the server. `-1` is no limit, `0` none more.

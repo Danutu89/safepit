@@ -787,6 +787,8 @@ On `SIGTERM` or `SIGINT`, a replica (`--role=gateway --ha`) drains, so that a ne
 
 The other replicas send a draining one nothing new, except for a node that only it can reach, and don't take it for dead while it renews its row. A replica from before migration 38 doesn't know the mark: it still relays to a draining one, which works until step 5.
 
+**A node that is closed** (`--entry-check`) says so when it registers and in each heartbeat, until its machine has passed [`sp node check`](CLI.md#sp-node-check). The gateways place nothing on it, and the node itself refuses a create with `node_full`, so that a gateway that doesn't know the state tries another node.
+
 **A node on its own** (`sp join`, `--role=node`) says in a heartbeat that it drains. The gateways then place nothing on it, as on a cordoned node, and show the state `draining`. It answers new requests with `503`, lets the commands that a client waits for finish within `--shutdown-timeout`, and only then closes its tunnels.
 
 **A replica that is also a node** (`--role=all --ha`) does both. After the delay it waits only for commands, within `--shutdown-timeout`: until this process ends, no other can have its sandboxes, so a terminal must not hold them up.

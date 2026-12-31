@@ -181,6 +181,7 @@ jobs:
       - run: sh scripts/test-install.sh
       - run: sh scripts/test-install-cli.sh
       - run: sh scripts/test-selfhost.sh
+      - run: sh scripts/test-node-install.sh
 
   sdk-typescript:
     name: TypeScript SDK
@@ -302,6 +303,7 @@ jobs:
       - name: Run it again
         shell: bash # with pipefail
         run: sudo sh bin/safepit-selfhost-amd64/selfhost.sh | grep "everything is up to date"
+      - run: sh scripts/test-server-node.sh bin/safepit-selfhost-amd64
       - if: failure()
         run: sudo journalctl -u safepit-server -n 100 --no-pager
 

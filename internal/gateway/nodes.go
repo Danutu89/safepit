@@ -664,6 +664,9 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		LastHeartbeat:   now,
 		TokenIssuedAt:   now,
 	}
+	if req.Closed {
+		n.State = proto.NodeClosed
+	}
 	if existing.CreatedAt.IsZero() {
 		n.CreatedAt = now
 	}
@@ -940,6 +943,9 @@ func (s *Server) recordHeartbeat(ctx context.Context, n store.Node, presented st
 	n.LastHeartbeat = now
 	n.Sandboxes = hb.Sandboxes
 	n.State = "ready"
+	if hb.Closed {
+		n.State = proto.NodeClosed
+	}
 	if hb.Draining {
 		n.State = proto.NodeDraining // until it registers again
 	}

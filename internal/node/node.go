@@ -112,6 +112,9 @@ type Config struct {
 	// From is set when this node takes the place of one that still runs. Then
 	// New deletes nothing, and Own does the rest (handover.go).
 	From *Takeover
+	// Entry says whether the node may take sandboxes yet, asked each time; nil:
+	// always.
+	Entry func(cpu string) Entry
 	// SharedCPU is for owners with proto.CPUShared; zero is DefaultCPUSettings.
 	SharedCPU CPUSettings
 	// Metrics counts what the node does; nil doesn't.
@@ -587,7 +590,7 @@ const errExists = publicError("sandbox already exists")
 
 // place gives e a place on the node, which may be the one that is held for it.
 func (n *Node) place(e *entry) error {
-	res := n.resources()
+	res, closed := n.resources(), n.entry().Closed
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.closing {
@@ -595,6 +598,9 @@ func (n *Node) place(e *entry) error {
 	}
 	if _, ok := n.sbx[e.id]; ok {
 		return errExists
+	}
+	if closed {
+		return errFull // another node may do
 	}
 	if n.cfg.Capacity > 0 && len(n.sbx)+n.moves.places(e.id) >= n.cfg.Capacity {
 		return errFull

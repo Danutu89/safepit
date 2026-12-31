@@ -20,12 +20,12 @@ fail() {
 
 cd "$DIST"
 
-expected="LICENSE SHA256SUMS THIRD_PARTY_NOTICES base-rootfs-amd64.tar.gz base-rootfs-arm64.tar.gz install-cli.sh install.sh safepit-darwin-amd64 safepit-darwin-arm64 safepit-gateway@.service safepit-linux-amd64 safepit-linux-arm64 safepit-node.service safepit-server.service selfhost.sh"
-count=14
+expected="LICENSE SHA256SUMS THIRD_PARTY_NOTICES base-rootfs-amd64.tar.gz base-rootfs-arm64.tar.gz install-cli.sh install.sh node-install.sh safepit-darwin-amd64 safepit-darwin-arm64 safepit-gateway@.service safepit-linux-amd64 safepit-linux-arm64 safepit-node.service safepit-server.service selfhost.sh"
+count=15
 # In a release on GitHub (make release AGENT_TEMPLATES=...).
 if [ -e coding-agent-rootfs-amd64.tar.gz ] || [ -e coding-agent-rootfs-arm64.tar.gz ]; then
   expected=$(printf '%s' "$expected" | sed 's/ install-cli.sh/ coding-agent-rootfs-amd64.tar.gz coding-agent-rootfs-arm64.tar.gz&/')
-  count=16
+  count=17
 fi
 if [ -e docker-rootfs-amd64.tar.gz ] || [ -e docker-rootfs-arm64.tar.gz ]; then
   expected=$(printf '%s' "$expected" | sed 's/ install-cli.sh/ docker-rootfs-amd64.tar.gz docker-rootfs-arm64.tar.gz&/')
@@ -78,7 +78,7 @@ for name in 'The Go standard library and runtime' modernc.org/sqlite; do
   grep -q "^$name" THIRD_PARTY_NOTICES || fail "THIRD_PARTY_NOTICES does not have $name"
 done
 
-for name in selfhost.sh install-cli.sh; do
+for name in selfhost.sh node-install.sh install-cli.sh; do
   grep -qx "  RELEASE=\"${VERSION:+v$VERSION}\"" "$name" || fail "$name does not install this release"
 done
 

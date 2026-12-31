@@ -119,13 +119,16 @@ const (
 	NodeRevoked = "revoked"
 	// NodeDraining: it is about to stop and gets no new sandboxes.
 	NodeDraining = "draining"
+	// NodeClosed: it has not passed its entry test (sp node check) and gets no
+	// new sandboxes until then.
+	NodeClosed = "closed"
 )
 
 // AdminNode is a node without its tokens.
 type AdminNode struct {
 	ID              string     `json:"id"`
 	OwnerID         string     `json:"owner_id,omitempty" doc:"Only sandboxes of this owner go there. Not there: a node for every owner"`
-	State           string     `json:"state" enum:"ready,draining,offline,revoked" doc:"draining: it is about to stop and gets no new sandboxes; offline: no heartbeat for 30 seconds"`
+	State           string     `json:"state" enum:"ready,draining,closed,offline,revoked" doc:"draining: it is about to stop and gets no new sandboxes; closed: it gets none until it passes its entry test; offline: no heartbeat for 30 seconds"`
 	Cordoned        bool       `json:"cordoned" doc:"It gets no new sandboxes"`
 	Runtime         string     `json:"runtime"`
 	Version         string     `json:"version"`

@@ -89,6 +89,7 @@ var helpGroups = []helpGroup{
 		{"node move <sandbox>", "move a sandbox to another node"},
 		{"node sleep-all <id>", "put all sandboxes of a node to sleep, before its machine reboots"},
 		{"node lost <id>", "give up a node that is gone: others wake what slept on it"},
+		{"node check", "the entry test of this machine: a node that needs it is closed until it passes"},
 		{"admin create|ls|rotate|revoke", "manage the tokens of the admin API"},
 		{"owner ls|set|suspend|resume", "limits, default template and suspension of an owner"},
 		{"node stop-sandboxes", "stop the VMs a stopped node left running"},

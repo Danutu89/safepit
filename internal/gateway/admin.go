@@ -529,6 +529,8 @@ func adminNode(n store.Node, l store.NodeLoad, now time.Time) proto.AdminNode {
 		state = proto.NodeOffline
 	case n.State == proto.NodeDraining:
 		state = proto.NodeDraining
+	case n.State == proto.NodeClosed:
+		state = proto.NodeClosed
 	}
 	out := proto.AdminNode{ID: n.ID, OwnerID: n.OwnerID, State: state, Cordoned: n.Cordoned, Runtime: n.Runtime, Version: n.Version, Built: builtAt(n), TooOld: TooOld(n), URL: n.URL, Sleep: SleepOf(n),
 		Capacity: n.Capacity, Sandboxes: l.Sandboxes, Taken: l.Taken, CPUTemplate: n.CPUTemplate, SnapshotsShared: n.SnapshotsShared, Labels: n.Labels,

@@ -1144,6 +1144,7 @@ Extra or misplaced positional arguments fail without changing anything (the same
 | `sp node move <sandbox> [--to <node>]` | Move one sandbox to another node | [below](#sp-node-drain-and-sp-node-move) |
 | `sp node lost <id>` | Give the sleeping sandboxes of a node that is gone to other nodes | [below](#sp-node-lost) |
 | `sp admin create \| ls \| rotate <id> \| revoke <id>` | Manage the tokens of the admin API (`--admin-listen`). After a rotation the old one works for 24 more hours | [ADMIN-API.md](ADMIN-API.md#access) |
+| `sp node check [<gateway-url>]` | Test whether this machine may run sandboxes, and open its node if so | [below](#sp-node-check) |
 | `sp node stop-sandboxes [--data-dir …]` | Stop the Firecracker VMs a stopped node left running for its next start | [ARCHITECTURE.md](ARCHITECTURE.md#running-firecracker-vms) |
 | `sp snapshots prune-images --snapshots s3://… [--older-than 168h] [--delete]` | List template images that no snapshot in an S3 store uses, and delete them | [CONFIGURATION.md](CONFIGURATION.md#unused-template-images-on-s3) |
 | `sp snapshots prune-templates --snapshots s3://… [--older-than 168h] [--delete]` | List the [template snapshots that nodes share](CONFIGURATION.md#template-snapshots-from-s3) and that none needed lately, and delete them | [CONFIGURATION.md](CONFIGURATION.md#template-snapshots-from-s3) |
@@ -1240,6 +1241,34 @@ It prints a line for each sandbox. One that stays says why, and the command then
 - `it sleeps on the disk of its node`: without S3 only that node can wake it.
 - `the bucket has no record of it`: it fell asleep before its node had this version. Only that node can wake it.
 - `it fell asleep, or changed in its sleep, after the last that its node could report`: see `--accept-unreported`.
+
+### `sp node check`
+
+```bash
+sudo sp node check                    # on the node, with its configuration
+sudo sp node check --json
+```
+
+The entry test of a machine. It reads `/etc/safepit/node.env` as the service does, takes the same flags as `sp join`, and tests beside the node with a gateway of its own, so nothing of the test reaches the real one:
+
+| Check | `full`: for everybody's sandboxes | `short`: for an owner's own |
+| --- | --- | --- |
+| `runtime` | Firecracker with KVM | gVisor passes, with a warning |
+| `reflink` | The disk clones files | Only a warning |
+| `disk` | Writes and reads 200 MB/s (`--min-disk`) | Only a warning |
+| `gateway` | Answers, at most 15 ms away (`--max-distance`) | Has to answer; the distance is only a warning |
+| `s3` | A store in `--snapshots`, at most 15 ms away | If there is one, it has to answer |
+| `port` | 500 Mbit/s to the store and back (`--min-port`) | Only a warning |
+| `cpu` | The group of `--cpu-group`, if given: sandboxes move and wake only between nodes of one group | Only a warning |
+| `sandboxes` | 50 made, used, put to sleep, woken, and deleted, 10 at a time, none lost (`--sandboxes`, `--at-once`) | 3 |
+
+It prints a line for each check, `ok`, `warn`, or `fail`, and exits with `1` if one failed. The result goes to `<data-dir>/node-check.json`.
+
+A node started with [`--entry-check`](CONFIGURATION.md) reads that file with every heartbeat. While the last test here didn't pass, was for a lower level, or was made on another machine or runtime, the node is `closed`: it joins, keeps the sandboxes it has, and gets no new ones. It opens within seconds after a test that passed, without a restart. `sp node uncordon` doesn't open it.
+
+If the node has no `--port-speed`, it takes the speed that the test measured to the store.
+
+The test takes the memory and the CPUs of the machine for some minutes, so it refuses to start while sandboxes are on the node. Drain the node first, or add `--anyway`.
 
 ### `sp migrate`
 
