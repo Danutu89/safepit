@@ -141,6 +141,8 @@ func (realProcs) peer(path string) (int, error) {
 	return int(cred.Pid), nil
 }
 
+func (realProcs) inCgroup(dir string) []int { return cgroupPIDs(dir) }
+
 // pidfdProcess is a VMM that a previous node started: not a child of this
 // process, so it is watched, signalled and waited for through a pidfd.
 type pidfdProcess struct {
@@ -155,6 +157,7 @@ func (p *pidfdProcess) pid() int                { return p.pidNum }
 func (p *pidfdProcess) exited() <-chan struct{} { return p.done }
 func (p *pidfdProcess) swapped() bool           { return swappedPID(p.pidNum) }
 func (p *pidfdProcess) readConsole(r *os.File)  { go readConsole(&p.console, r) }
+func (p *pidfdProcess) stopConsole()            { p.console.stop() }
 
 // watch closes done when the process ends: a pidfd is readable then. It waits
 // in the runtime's poller, not in a thread of its own.

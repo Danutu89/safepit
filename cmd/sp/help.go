@@ -78,6 +78,7 @@ var helpGroups = []helpGroup{
 		{"template pull <name>", "install another template, like docker, without Docker"},
 		{"key create|ls|set|revoke", "manage API keys and their limits in the local store"},
 		{"secret set|ls|rm", "manage the secrets that sandboxes use without seeing them"},
+		{"migrate [--check]", "bring the database up to date before a new version starts"},
 		{"token create|ls|revoke", "manage join tokens in the local store"},
 		{"node ls|rotate|revoke", "manage node tokens in the local store"},
 		{"node cordon|uncordon <id>", "stop giving a node new sandboxes, or start again"},

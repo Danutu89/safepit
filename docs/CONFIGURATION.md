@@ -29,6 +29,7 @@ Run `sp server -h` or `sp join -h` to print the current flags for your binary.
 | `--preview-dns` | off | Private `IP:port` (UDP) answering DNS queries for preview hosts |
 | `--data-dir` | `$SAFEPIT_DATA_DIR` or `~/.safepit` | Folder for state, database, snapshots, kernel, templates, and secrets |
 | `--store` | `sqlite:<data-dir>/safepit.db` | Metadata database: `sqlite:<path>`, `file`, `memory`, or Postgres |
+| `--migrate` | `off` with `--ha` on Postgres, else `auto` | Whether a start brings an older database up to date: `auto` or `off` |
 | `--snapshots` | `disk:<data-dir>/snapshots` | Snapshot store (also `sp join`): `disk:<dir>` or `s3://…` |
 | `-v` | off | Enable debug logs (also `sp join`) |
 
@@ -37,6 +38,8 @@ Run `sp server -h` or `sp join -h` to print the current flags for your binary.
 **`--preview-dns`:** Answers UDP DNS queries for `<port>-<id>.safepit.<domain>` with the bound IP and refuses all other names. Requires `--domain`. Used for VPN split DNS ([INSTALL.md](INSTALL.md#with-tailscale)). If the IP is not assigned to the host yet, the server waits for it.
 
 **`--store`:** Accepts `sqlite:<path>`, `file` (`state.json`), `memory`, or `--store=postgres://...`. For Postgres, prefer `--store=postgres` with `SAFEPIT_DATABASE_URL` so the password stays out of `ps`. A new SQLite database imports an existing `<data-dir>/state.json` once and renames it to `state.json.imported`. SQLite runs with WAL, `busy_timeout`, foreign keys, and one writer connection.
+
+**`--migrate`:** With `off`, a server refuses to start on a database whose schema is older than it needs; run [`sp migrate`](CLI.md#sp-migrate) before. An empty database gets its schema in any case. With `auto` the server migrates it, and copies a SQLite database [first](INSTALL.md#going-back-to-the-version-before).
 
 **`--snapshots`:** Accepts `disk:<dir>` or `s3://bucket/prefix?endpoint=https://…&region=us-east-1&path_style=true`. S3 reads `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and defaults to path-style URLs for MinIO. Objects larger than `PartSize` (64 MiB) use multipart upload. Restores keep an LRU cache in `<data-dir>/snapshot-cache`. It takes up to a tenth of the disk that `<data-dir>` is on; set another limit in bytes with `cache_max_bytes=` in the URL (`0` = no limit). The limit counts the space the files occupy, not their holes.
 
@@ -237,6 +240,8 @@ sp join http://127.0.0.1:8080 --data-dir=/var/lib/safepit-node
 
 ### Rolling restart
 
+For a new version too: the first new replica brings the SQLite database up to date, after a [copy](INSTALL.md#going-back-to-the-version-before) of it. While it copies, the writes of the old replica wait: 1.3 s for 170 MB on a Mac with an SSD. To do that at a time of your choice, run `sp migrate --data-dir=/var/lib/safepit` before.
+
 1. Start a new gateway replica on the same `--listen` and `--data-dir`.
 2. Wait until the new replica serves: `GET /readyz` answers `200`, or, on a port that they share, its log says so.
 3. Send `SIGTERM` or `SIGINT` to the old replica.
@@ -271,6 +276,22 @@ sp server --role=gateway --ha --store=postgres --listen=:8080 --data-dir=/var/li
 ```
 
 Put a load balancer in front of `--listen`, for clients and nodes, with `GET /readyz` as its health check. It has to notice a `503` there within `--drain-delay`. Every replica must reach the relay port of every other one. Nobody else needs to, so close it to the rest in your firewall, although it lets in only replicas with the same cluster secret.
+
+### Upgrading replicas on Postgres
+
+A replica with `--ha` doesn't change the schema of a database that others use. Before the first one of a new version starts, run `sp migrate` of that version once, from any host that reaches the database:
+
+```bash
+# SAFEPIT_DATABASE_URL as above
+sp migrate --store=postgres --check   # exits with 3 if something is missing
+sp migrate --store=postgres
+```
+
+The replicas of the old version go on serving, during it and on the new schema. Back up the database before. Then replace the replicas one at a time. Without this step a new replica stops with an error that names `sp migrate`, and the old ones notice nothing. On Kubernetes an init container in [`deploy/k3s/gateway.yaml`](../deploy/k3s/gateway.yaml) does it.
+
+Give `sp migrate` a direct connection to Postgres, not one through a pooler in transaction mode, such as PgBouncer's: it holds a lock on its session.
+
+### Good to know on several hosts
 
 - With `--relay-listen=:7443` or behind NAT, say with `--relay-advertise=host:port` what the others dial.
 - The clocks of the hosts must agree to within a few seconds: replicas judge each other by the time of the last heartbeat.

@@ -4,12 +4,66 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"slices"
+	"strings"
 )
 
 // OpenSQLiteWith is OpenSQLite through another database/sql driver, one that
 // counts what the store does.
 func OpenSQLiteWith(driver, path string) (*SQL, error) {
-	return openSQLite(driver, path)
+	return openSQLite(context.Background(), driver, path, MigrateOptions{}, migrationsFor(false))
+}
+
+// OpenAsVersion opens a database as a program does whose newest migration is
+// newest: an older version of Safepit.
+func OpenAsVersion(ctx context.Context, dsn string, newest int, o MigrateOptions) (*SQL, error) {
+	path, lite := strings.CutPrefix(dsn, "sqlite:")
+	all := slices.DeleteFunc(migrationsFor(!lite), func(m migration) bool { return m.version > newest })
+	return openWith(ctx, dsn, path, lite, o, all)
+}
+
+// OpenWithMigration opens a database as a program does that has one more
+// migration.
+func OpenWithMigration(ctx context.Context, dsn, query string, concurrently bool, o MigrateOptions) (*SQL, error) {
+	path, lite := strings.CutPrefix(dsn, "sqlite:")
+	all := migrationsFor(!lite)
+	all = append(all, migration{version: all[len(all)-1].version + 1, sql: query, concurrently: concurrently})
+	return openWith(ctx, dsn, path, lite, o, all)
+}
+
+func openWith(ctx context.Context, dsn, path string, lite bool, o MigrateOptions, all []migration) (*SQL, error) {
+	if lite {
+		return openSQLite(ctx, "sqlite", path, o, all)
+	}
+	return openPostgres(ctx, dsn, o, all)
+}
+
+// NewestMigration is the last one that this program knows.
+func NewestMigration() int { all := migrationsFor(true); return all[len(all)-1].version }
+
+// SameMigrations is whether both databases have the same migrations.
+func SameMigrations() bool {
+	return slices.EqualFunc(migrationsFor(true), migrationsFor(false), func(a, b migration) bool { return a.version == b.version })
+}
+
+// OnlyIndexes is whether what is marked to run CONCURRENTLY can.
+func OnlyIndexes() error {
+	for _, m := range migrationsFor(true) {
+		for _, stmt := range splitStatements(m.sql) {
+			if m.concurrently && !indexStatement.MatchString(stmt) {
+				return fmt.Errorf("migration %d: %s", m.version, stmt)
+			}
+		}
+	}
+	return nil
+}
+
+// FreeDisk pretends that a disk has only so much room left.
+func FreeDisk(bytes uint64) (undo func()) {
+	old := freeDisk
+	freeDisk = func(string) (uint64, error) { return bytes, nil }
+	return func() { freeDisk = old }
 }
 
 // PlanOf is how SQLite runs the reads that must not grow with the sandboxes of

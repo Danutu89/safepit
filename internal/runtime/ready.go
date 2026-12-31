@@ -178,15 +178,20 @@ func (f *Firecracker) openReady(n, memMiB int) {
 
 // closeReady ends the making of VMs, and no create gets one any more. Those there
 // are go with the sandboxes, in Close.
-func (f *Firecracker) closeReady() {
+func (f *Firecracker) closeReady() { f.endReady() }
+
+// endReady is closeReady that returns the VMs there are.
+func (f *Firecracker) endReady() (left map[string][]*readyVM) {
 	p := &f.ready
 	p.mu.Lock()
+	left = p.vms
 	p.closed, p.vms = true, nil
 	if p.stop != nil {
 		p.stop()
 	}
 	p.mu.Unlock()
 	p.loop.Wait()
+	return left
 }
 
 // ReadyVMs reports on the ready VMs; false when the node keeps none.
@@ -634,6 +639,7 @@ func (f *Firecracker) giveReady(ctx context.Context, spec Spec, vm *readyVM) err
 	f.slots[spec.ID] = f.slots[vm.id]
 	delete(f.slots, vm.id)
 	f.mu.Unlock()
+	noteSandbox(l, spec.ID)
 	if err := os.RemoveAll(own.sandboxDir); err != nil {
 		slog.Warn("an empty sandbox directory is still there", "dir", own.sandboxDir, "err", err)
 	}

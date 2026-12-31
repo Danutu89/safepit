@@ -161,8 +161,9 @@ func (n *Node) Join(ctx context.Context, jc JoinConfig) error {
 	if interval <= 0 {
 		interval = 10 * time.Second
 	}
-	go n.heartbeatLoop(ctx, jc, interval)
-	go n.eventLoop(ctx, jc)
+	n.dialing, n.stopDials = context.WithCancel(ctx)
+	go n.heartbeatLoop(n.dialing, jc, interval)
+	go n.eventLoop(n.dialing, jc)
 	if jc.AdvertiseURL == "" {
 		idle := jc.IdleTunnels
 		if idle <= 0 {
@@ -218,6 +219,11 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 // the response is persisted before it is used; a persist failure keeps the
 // old token (the gateway resends the pending token on the next heartbeat).
 func (n *Node) heartbeatOnce(ctx context.Context, jc JoinConfig) (proto.HeartbeatResponse, error) {
+	n.beat.Lock() // none while the node hands over, and none after
+	defer n.beat.Unlock()
+	if err := ctx.Err(); err != nil {
+		return proto.HeartbeatResponse{}, err
+	}
 	n.meterAll()
 	usage := n.meter.news()
 	cur := n.currentToken()
@@ -350,10 +356,18 @@ func (n *Node) tunnelPool(ctx context.Context, jc JoinConfig, idle int) {
 	handler := n.Handler()
 	var failures atomic.Int32
 	unused := &unusedTunnels{open: make(chan struct{}, maxTunnels)}
+	// A node that handed over opens no more, and keeps those it has: what the
+	// gateway still sends through them goes on to the next process.
+	var moved <-chan struct{}
+	if n.dialing != nil {
+		moved = n.dialing.Done()
+	}
 	for {
 		extra := false // beside the idle ones, for a burst
 		select {
 		case <-ctx.Done():
+			return
+		case <-moved:
 			return
 		case slots <- struct{}{}:
 			unused.add(1, 0)

@@ -17,3 +17,4 @@ func (realProcs) inspect(int) (procInfo, error)             { return procInfo{},
 func (realProcs) attach(int) (Process, error)               { return nil, errNoProc }
 func (realProcs) openConsole(int, uint64) (*os.File, error) { return nil, errNoProc }
 func (realProcs) peer(string) (int, error)                  { return 0, errNoProc }
+func (realProcs) inCgroup(string) []int                     { return nil }
