@@ -15,10 +15,11 @@ import (
 // AddHost adds what the machine of a node has and what of it is in use, by
 // whatever runs there. dataDir is where the disks of the sandboxes are. What this
 // system doesn't tell is not there: the memory, the CPU time and the network are
-// only known on Linux.
-func AddHost(r *Registry, dataDir string) { addHost(r, dataDir, "/") }
+// only known on Linux. portMbps is the speed of its port by the word of its
+// operator, which counts more than the machine's; 0: they didn't say.
+func AddHost(r *Registry, dataDir string, portMbps int) { addHost(r, dataDir, portMbps, "/") }
 
-func addHost(r *Registry, dataDir, root string) {
+func addHost(r *Registry, dataDir string, portMbps int, root string) {
 	if r == nil {
 		return
 	}
@@ -29,8 +30,11 @@ func addHost(r *Registry, dataDir, root string) {
 	diskTotal := r.Gauge("safepit_node_disk_total_bytes", "Size of the disk that --data-dir is on.")
 	diskFree := r.Gauge("safepit_node_disk_available_bytes", "What is still available on it.")
 	net := r.MachineCounter("safepit_node_network_bytes_total", "Traffic of the machine's ports to the network.", direction)
-	speed := r.Gauge("safepit_node_network_speed_bytes_per_second", "Speed of those ports; not there when the machine doesn't know it, as in many VMs.")
+	speed := r.Gauge("safepit_node_network_speed_bytes_per_second", "Speed of those ports: --port-speed, or what the machine says; not there when nobody does, as in many VMs.")
 	cpus.Set(float64(runtime.NumCPU()))
+	if portMbps > 0 {
+		speed.Set(float64(portMbps) * 1e6 / 8)
+	}
 	r.OnScrape(func(context.Context) {
 		mem := lines(filepath.Join(root, "proc/meminfo"))
 		for name, g := range map[string]*Gauges{"MemTotal:": memTotal, "MemAvailable:": memFree} {
@@ -54,6 +58,9 @@ func addHost(r *Registry, dataDir, root string) {
 		if in, out, bps, ok := ports(root); ok {
 			net.Set(in, "in")
 			net.Set(out, "out")
+			if portMbps > 0 {
+				return
+			}
 			if speed.Forget(); bps > 0 {
 				speed.Set(bps)
 			}

@@ -55,7 +55,7 @@ const (
 var Codes = []string{
 	CodeSandboxPaused, CodeQuotaExceeded, CodeKeyReused, CodeCallInProgress, CodeRunFailed, CodeAccountAmbiguous,
 	CodeWrongRegion, CodeOwnerRequired, CodeOwnerSuspended, CodeLimitExceeded, CodeDefaultMissing, CodeDefaultSnapshot, CodeSandboxQueued,
-	CodeNodeTooOld, CodeVersionConflict, CodeSecretInUse, CodeNodeInUse, CodeAccountInUse, CodeCursorExpired,
+	CodeNodeTooOld, CodeVersionConflict, CodeSecretInUse, CodeNodeInUse, CodeAccountInUse, CodeCursorExpired, CodeNodeFull,
 	"already_allowed", "too_many_access_requests", "method_not_allowed",
 }
 

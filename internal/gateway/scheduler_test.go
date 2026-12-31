@@ -8,6 +8,19 @@ import (
 	"github.com/Danutu89/safepit/internal/store"
 )
 
+// loadOf is so many sandboxes on each node: "a", 1, "b", 2.
+func loadOf(l ...any) map[string]store.NodeLoad {
+	out := map[string]store.NodeLoad{}
+	for i := 0; i < len(l); i += 2 {
+		out[l[i].(string)] = store.NodeLoad{Sandboxes: l[i+1].(int)}
+	}
+	return out
+}
+
+func copyFor(on side, runtime, cpuTemplate, src string) placing {
+	return placing{on: on, copyOf: &store.Node{ID: src, Runtime: runtime, CPUTemplate: cpuTemplate}, not: map[string]bool{src: true}}
+}
+
 func TestPick(t *testing.T) {
 	now := time.Now()
 	nodes := []store.Node{
@@ -16,24 +29,24 @@ func TestPick(t *testing.T) {
 		{ID: "c", State: "draining", Runtime: "firecracker", LastHeartbeat: now},
 		{ID: "d", State: "ready", Runtime: "firecracker", LastHeartbeat: now.Add(-time.Hour)},
 	}
-	active := map[string]int{"a": 1, "b": 3}
-	n, err := Pick(nodes, "", active, nil, "", now)
+	active := loadOf("a", 1, "b", 3)
+	n, err := Pick(nodes, placing{}, active, nil, now)
 	if err != nil || n.ID != "a" {
 		t.Fatalf("want a (least loaded), got %v %v", n.ID, err)
 	}
-	active["a"] = 2 // full
-	if n, _ := Pick(nodes, "", active, nil, "", now); n.ID != "b" {
+	active = loadOf("a", 2, "b", 3) // a is full
+	if n, _ := Pick(nodes, placing{}, active, nil, now); n.ID != "b" {
 		t.Fatalf("want b when a is full, got %s", n.ID)
 	}
-	if _, err := Pick(nodes, "", active, nil, "firecracker", now); !errors.Is(err, ErrNoCapacity) {
+	if _, err := Pick(nodes, placing{runtime: "firecracker"}, active, nil, now); !errors.Is(err, ErrNoCapacity) {
 		t.Fatalf("want ErrNoCapacity, got %v", err)
 	}
-	if _, err := Pick(nodes, "", map[string]int{}, func(string) bool { return false }, "", now); !errors.Is(err, ErrNoCapacity) {
+	if _, err := Pick(nodes, placing{}, nil, func(string) bool { return false }, now); !errors.Is(err, ErrNoCapacity) {
 		t.Fatalf("disconnected nodes must not be picked, got %v", err)
 	}
 }
 
-func TestPickFork(t *testing.T) {
+func TestPickForACopy(t *testing.T) {
 	now := time.Now()
 	nodes := []store.Node{
 		{ID: "src", State: "ready", Runtime: "firecracker", CPUTemplate: "T2", Capacity: 1, LastHeartbeat: now},
@@ -44,24 +57,24 @@ func TestPickFork(t *testing.T) {
 		{ID: "stale", State: "ready", Runtime: "firecracker", CPUTemplate: "T2", Capacity: 10, LastHeartbeat: now.Add(-time.Hour)},
 		{ID: "drain", State: "draining", Runtime: "firecracker", CPUTemplate: "T2", Capacity: 10, LastHeartbeat: now},
 	}
-	active := map[string]int{"src": 1, "same": 0, "full": 1}
-	n, err := PickFork(nodes, "", active, nil, "firecracker", "T2", "src", now)
+	active := loadOf("src", 1, "same", 0, "full", 1)
+	n, err := Pick(nodes, copyFor("", "firecracker", "T2", "src"), active, nil, now)
 	if err != nil || n.ID != "same" {
 		t.Fatalf("want same, got %q %v", n.ID, err)
 	}
 	// Connected filter.
-	if _, err := PickFork(nodes, "", active, func(id string) bool { return id != "same" }, "firecracker", "T2", "src", now); !errors.Is(err, ErrNoCapacity) {
+	if _, err := Pick(nodes, copyFor("", "firecracker", "T2", "src"), active, func(id string) bool { return id != "same" }, now); !errors.Is(err, ErrNoCapacity) {
 		t.Fatalf("want ErrNoCapacity with only disconnected candidates, got %v", err)
 	}
 	// No node with a matching cpu_template.
 	nodes = append(nodes, store.Node{ID: "t2b", State: "ready", Runtime: "firecracker", CPUTemplate: "T2", Capacity: 2, LastHeartbeat: now})
-	if n, err := PickFork(nodes, "", active, nil, "firecracker", "T2", "src", now); err != nil || n.ID != "same" {
+	if n, err := Pick(nodes, copyFor("", "firecracker", "T2", "src"), active, nil, now); err != nil || n.ID != "same" {
 		t.Fatalf("want same over t2b, got %q %v", n.ID, err)
 	}
-	if _, err := PickFork(nodes, "", active, nil, "gvisor", "T2", "src", now); err != nil {
+	if _, err := Pick(nodes, copyFor("", "gvisor", "T2", "src"), active, nil, now); err != nil {
 		t.Fatalf("gvisor with template T2: %v", err)
 	}
-	if _, err := PickFork(nodes, "", active, nil, "firecracker", "T9", "src", now); !errors.Is(err, ErrNoCapacity) {
+	if _, err := Pick(nodes, copyFor("", "firecracker", "T9", "src"), active, nil, now); !errors.Is(err, ErrNoCapacity) {
 		t.Fatalf("want ErrNoCapacity for unknown template, got %v", err)
 	}
 }
@@ -88,12 +101,12 @@ func TestPickTheSide(t *testing.T) {
 		nodes = append(nodes, store.Node{ID: id, OwnerID: owner, State: "ready", Runtime: "local", LastHeartbeat: now})
 	}
 	for on, want := range map[side]string{"": "ours", "a": "a1", "b": "b1", "c": ""} {
-		n, err := Pick(nodes, on, nil, nil, "", now)
+		n, err := Pick(nodes, placing{on: on}, nil, nil, now)
 		if n.ID != want || (err != nil) != (want == "") {
 			t.Errorf("Pick for %q: %q %v, want %q", on, n.ID, err, want)
 		}
-		if n, err = PickFork(nodes, on, nil, nil, "local", "", "elsewhere", now); n.ID != want || (err != nil) != (want == "") {
-			t.Errorf("PickFork for %q: %q %v, want %q", on, n.ID, err, want)
+		if n, err = Pick(nodes, copyFor(on, "local", "", "elsewhere"), nil, nil, now); n.ID != want || (err != nil) != (want == "") {
+			t.Errorf("Pick for a copy for %q: %q %v, want %q", on, n.ID, err, want)
 		}
 	}
 }

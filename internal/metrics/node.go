@@ -15,6 +15,7 @@ type Node struct {
 
 	Sandboxes, Capacity                                *Gauges
 	MemoryReserved, CPUsReserved, DiskReserved         *Gauges
+	MemoryReservable, CPUsReservable                   *Gauges
 	ReadyVMs, ReadyVMsMax, ReadyVMsMemory, EgressConns *Gauges
 }
 
@@ -36,9 +37,13 @@ func NewNode(r *Registry) *Node {
 			Label{"result", []string{"served", "missed"}}),
 		Sandboxes:      r.Gauge("safepit_node_sandboxes", "Sandboxes on this node by state.", states),
 		Capacity:       r.Gauge("safepit_node_sandboxes_max", "How many sandboxes this node takes (--capacity); not there without a limit."),
-		MemoryReserved: r.Gauge("safepit_node_memory_reserved_bytes", "Memory of the sizes of the sandboxes that run or are paused."),
-		CPUsReserved:   r.Gauge("safepit_node_cpus_reserved", "vCPUs of the sizes of the sandboxes that run or are paused."),
+		MemoryReserved: r.Gauge("safepit_node_memory_reserved_bytes", "Memory of the sizes of the sandboxes that run or are paused, and of those that are on their way here."),
+		CPUsReserved:   r.Gauge("safepit_node_cpus_reserved", "vCPUs of the sizes of the same sandboxes."),
 		DiskReserved:   r.Gauge("safepit_node_disk_reserved_bytes", "Disk of the sizes of the sandboxes that run or are paused, if each filled its own."),
+		MemoryReservable: r.Gauge("safepit_node_memory_reservable_bytes",
+			"Memory that this node gives to sandboxes in all: without what it keeps, times --memory-overcommit; not there when it doesn't count it."),
+		CPUsReservable: r.Gauge("safepit_node_cpus_reservable",
+			"vCPUs that this node gives to sandboxes in all: without the CPUs that it keeps, times --cpu-overcommit; not there when it doesn't count them."),
 		ReadyVMs:       r.Gauge("safepit_node_ready_vms", "VMs that wait restored for the next creates."),
 		ReadyVMsMax:    r.Gauge("safepit_node_ready_vms_max", "How many of them this node keeps (--ready-vms)."),
 		ReadyVMsMemory: r.Gauge("safepit_node_ready_vms_memory_bytes", "Memory that they hold."),

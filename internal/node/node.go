@@ -69,6 +69,9 @@ type Config struct {
 	Runtime   runtime.Runtime
 	Snapshots snapshot.SnapshotStore
 	Capacity  int
+	// Resources is what the operator says about memory, CPUs, disk and network.
+	// The zero value counts nothing: see DefaultResources.
+	Resources ResourceSettings
 	// IdleTimeout pauses a sandbox with nothing in flight and no background
 	// process after this long without either or a call. 0 disables auto-pause.
 	IdleTimeout time.Duration
@@ -173,6 +176,8 @@ type Node struct {
 	failed  map[string]string // see Failed
 	older   atomic.Pointer[func(kind string, v any)]
 	cpus    cpuWatch
+
+	lastResources atomic.Pointer[proto.NodeResources] // see room.go
 }
 
 type entry struct {
@@ -182,6 +187,10 @@ type entry struct {
 	vmID          atomic.Value // string; see vm
 	spec          runtime.Spec // changed only by setSpec, but for its addresses
 	sizes         atomic.Pointer[sizes]
+	asked         proto.Room                 // what it takes while sizes is nil; set before it has its place
+	growing       atomic.Pointer[proto.Room] // see roomToGrow
+	waking        atomic.Bool                // see roomToWake
+	heldUntil     atomic.Int64               // see hold
 	policy        *proto.EgressPolicy
 	idle          proto.IdleLimits
 	state         stateVar
@@ -550,8 +559,9 @@ func (n *Node) lockAny(id string) (*entry, error) {
 // reserve takes a place on the node for a new sandbox. Its entry comes
 // locked: the caller unlocks e.op once the sandbox runs or ended, and then
 // frees it, after it cleaned up.
-func (n *Node) reserve(id string, policy *proto.EgressPolicy) (*entry, error) {
+func (n *Node) reserve(id string, policy *proto.EgressPolicy, vcpus, memoryMiB int) (*entry, error) {
 	e := n.newEntry(id, policy)
+	e.asked = proto.RoomOf(vcpus, memoryMiB)
 	e.state.set(proto.StateCreating)
 	e.op.Lock()
 	if err := n.place(e); err != nil {
@@ -560,13 +570,11 @@ func (n *Node) reserve(id string, policy *proto.EgressPolicy) (*entry, error) {
 	return e, nil
 }
 
-var (
-	errExists = publicError("sandbox already exists")
-	errFull   = publicError("node is full")
-)
+const errExists = publicError("sandbox already exists")
 
 // place gives e a place on the node, which may be the one that is held for it.
 func (n *Node) place(e *entry) error {
+	res := n.resources()
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.closing {
@@ -577,6 +585,10 @@ func (n *Node) place(e *entry) error {
 	}
 	if n.cfg.Capacity > 0 && len(n.sbx)+n.moves.places(e.id) >= n.cfg.Capacity {
 		return errFull
+	}
+	// One that arrives from another node has its disk checked by then.
+	if e.takesRoom() && !n.fits(res, e.id, e.room()) || res != nil && res.DiskFull() && e.state.get() == proto.StateCreating {
+		return errNoRoom
 	}
 	n.sbx[e.id] = e
 	delete(n.ended, e.id)
@@ -592,7 +604,7 @@ func (n *Node) newEntry(id string, policy *proto.EgressPolicy) *entry {
 
 // newEntryWith is newEntry with the proxy given, which has policy.
 func (n *Node) newEntryWith(id string, policy *proto.EgressPolicy, proxy *egress.Proxy) *entry {
-	e := &entry{id: id, policy: policy, proxy: proxy, meter: n.meter, out: newOutgoing()}
+	e := &entry{id: id, policy: policy, proxy: proxy, meter: n.meter, out: newOutgoing(), asked: proto.RoomOf(0, 0)}
 	e.state.moved = func(state string) { e.meter.moved(e, state) }
 	e.vmID.Store(id)
 	e.trim.at.Store(time.Now().UnixNano())
@@ -654,7 +666,7 @@ func (n *Node) Create(ctx context.Context, req proto.NodeCreateRequest) (_ *prot
 	if req.ID == "" {
 		return nil, publicError("id is required")
 	}
-	e, err := n.reserve(req.ID, req.Egress)
+	e, err := n.reserve(req.ID, req.Egress, req.VCPUs, req.MemoryMiB)
 	if err != nil {
 		return nil, err
 	}
@@ -1015,6 +1027,11 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 		if err := n.clearLeftover(ctx, e); err != nil {
 			return fmt.Errorf("node: after a failed resume: %w", err)
 		}
+		done, err := n.roomToWake(e)
+		if err != nil {
+			return err
+		}
+		defer done()
 		didNotRun, err := n.aboutToRun(e)
 		if err != nil {
 			return err
@@ -1239,7 +1256,7 @@ func (n *Node) ForkAs(ctx context.Context, id string, req proto.NodeForkRequest)
 	if policy == nil {
 		policy = clonePolicy(src.policy)
 	}
-	e, err := n.reserve(newID, policy)
+	e, err := n.reserve(newID, policy, src.spec.VCPUs, src.spec.MemoryMiB)
 	if err != nil {
 		return nil, err
 	}
@@ -1442,7 +1459,10 @@ func (n *Node) RestoreSnapshot(ctx context.Context, req proto.NodeRestoreRequest
 	if err != nil {
 		return fail(err)
 	}
-	e, err := n.reserve(req.ID, req.Egress)
+	e, err := n.reserve(req.ID, req.Egress, req.VCPUs, req.MemoryMiB)
+	if nodeFull(err) {
+		return nil, err // another node may start from the snapshot; the gateway deletes it
+	}
 	if err != nil {
 		return fail(err)
 	}
@@ -1986,6 +2006,9 @@ func (n *Node) Handler() http.Handler {
 		if ready, ok := n.ReadyVMs(); ok {
 			info["ready_vms"] = ready
 		}
+		if res := n.resources(); res != nil {
+			info["resources"] = res
+		}
 		// A runtime that needs no files for its templates doesn't have it.
 		if rt, ok := n.cfg.Runtime.(interface{ Templates() ([]string, error) }); ok {
 			if names, err := rt.Templates(); err == nil {
@@ -2233,6 +2256,12 @@ func stripOwnHeaders(h http.Header, keep ...string) {
 
 const ownHeaders = "X-Safepit-"
 
+// nodeOnly takes out of the answer of a guest what only the node says.
+func nodeOnly(h http.Header) {
+	h.Del(proto.HeaderMoving)
+	h.Del(proto.HeaderNodeFull)
+}
+
 func (n *Node) serveGuest(w http.ResponseWriter, r *http.Request) {
 	body := execBody(r)
 	e, req, done, err := n.acquireFor(r)
@@ -2264,7 +2293,7 @@ func (n *Node) serveGuest(w http.ResponseWriter, r *http.Request) {
 			if err := transport.CheckStatus(resp); err != nil {
 				return err
 			}
-			resp.Header.Del(proto.HeaderMoving) // only the node says that
+			nodeOnly(resp.Header)
 			rec.answer(resp)
 			return nil
 		},
@@ -2331,7 +2360,7 @@ func (n *Node) servePreview(w http.ResponseWriter, r *http.Request) {
 		FlushInterval: -1,
 		ModifyResponse: func(resp *http.Response) error {
 			began()
-			resp.Header.Del(proto.HeaderMoving)
+			nodeOnly(resp.Header)
 			return transport.CheckStatus(resp)
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
@@ -2375,6 +2404,12 @@ func (n *Node) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
 		w.Header().Set(proto.HeaderMoving, "1")
 		w.Header().Set("Retry-After", "1")
 		writeJSON(w, http.StatusServiceUnavailable, proto.Error{Error: err.Error(), Code: proto.CodeMoving})
+	case nodeFull(err):
+		if errors.Is(err, errNoRoomToWake) {
+			w.Header().Set(proto.HeaderNodeFull, "1")
+		}
+		w.Header().Set("Retry-After", "5")
+		writeJSON(w, http.StatusServiceUnavailable, proto.Error{Error: err.Error(), Code: proto.CodeNodeFull})
 	case errors.As(err, &move):
 		writeJSON(w, http.StatusConflict, proto.Error{Error: move.Error(), Code: move.code})
 	case errors.As(err, &gone):

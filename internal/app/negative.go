@@ -23,6 +23,12 @@ func checkNotNegative(cfg *Config) error {
 		{"event-retention", cfg.EventRetention, cfg.EventRetention < 0, "the default, 30 days"},
 		{"node-token-ttl", cfg.NodeTokenTTL, cfg.NodeTokenTTL < 0, "no rotation"},
 		{"capacity", cfg.Capacity, cfg.Capacity < 0, "unlimited"},
+		{"keep-memory", cfg.Resources.KeepMemoryMiB, cfg.Resources.KeepMemoryMiB < 0, "a sixteenth, from 256 to 4096 MiB"},
+		{"keep-cpus", cfg.Resources.KeepCPUs, cfg.Resources.KeepCPUs < 0, "none"},
+		{"keep-disk", cfg.Resources.KeepDiskMiB, cfg.Resources.KeepDiskMiB < 0, "a twentieth, up to 20480 MiB"},
+		{"memory-overcommit", cfg.Resources.MemoryOvercommit, !(cfg.Resources.MemoryOvercommit >= 0), "don't count memory"},
+		{"cpu-overcommit", cfg.Resources.CPUOvercommit, !(cfg.Resources.CPUOvercommit >= 0), "don't count CPUs"},
+		{"port-speed", cfg.Resources.PortMbps, cfg.Resources.PortMbps < 0, "not known"},
 		{"idle-timeout", cfg.IdleTimeout, cfg.IdleTimeout < 0, "never"},
 		{"hibernate-after", cfg.HibernateAfter, cfg.HibernateAfter < 0, "never"},
 		{"boot-timeout", cfg.BootTimeout, cfg.BootTimeout < 0, "the default, " + runtime.DefaultBootTimeout.String()},
@@ -34,6 +40,11 @@ func checkNotNegative(cfg *Config) error {
 			return fmt.Errorf("--%s %v: must not be negative (0 = %s)", v.flag, v.value, v.zero)
 		}
 	}
+	for flag, v := range map[string]float64{"memory-overcommit": cfg.Resources.MemoryOvercommit, "cpu-overcommit": cfg.Resources.CPUOvercommit} {
+		if v > maxOvercommit {
+			return fmt.Errorf("--%s %v: must be at most %d (0 = don't count it)", flag, v, maxOvercommit)
+		}
+	}
 	if cfg.HistoryRetention > 0 && cfg.HistoryRetention < minHistoryRetention {
 		return fmt.Errorf("--history-retention %v: must be at least %v: what is older is deleted for good (0 = keep everything)", cfg.HistoryRetention, minHistoryRetention)
 	}
@@ -42,6 +53,9 @@ func checkNotNegative(cfg *Config) error {
 	}
 	return nil
 }
+
+// maxOvercommit is there for typing errors, and is what a gateway believes.
+const maxOvercommit = 1000
 
 // minHistoryRetention is there for typing errors: nothing brings the history
 // back.

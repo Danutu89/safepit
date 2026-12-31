@@ -105,7 +105,7 @@ tests:
     input_series:
       - series: 'safepit_node_memory_reserved_bytes{instance="n1",job="safepit-node"}'
         values: '71x40'
-      - series: 'safepit_node_memory_total_bytes{instance="n1",job="safepit-node"}'
+      - series: 'safepit_node_memory_reservable_bytes{instance="n1",job="safepit-node"}'
         values: '100x40'
     alert_rule_test:
       - eval_time: 30m
@@ -113,12 +113,36 @@ tests:
         exp_alerts:
           - exp_labels: { instance: 'n1', job: 'safepit-node', severity: 'warning' }
             exp_annotations:
-              summary: 'The sandboxes on n1 may take 71% of its memory'
+              summary: 'n1 has given out 71% of the memory that it has for sandboxes'
   - name: 'SafepitNodeMemoryReserved does not: just below the limit'
     interval: 1m
     input_series:
       - series: 'safepit_node_memory_reserved_bytes{instance="n1",job="safepit-node"}'
         values: '69x40'
+      - series: 'safepit_node_memory_reservable_bytes{instance="n1",job="safepit-node"}'
+        values: '100x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: SafepitNodeMemoryReserved
+        exp_alerts: []
+  - name: 'SafepitNodeMemoryReserved does not: the node gives its memory out twice'
+    interval: 1m
+    input_series:
+      - series: 'safepit_node_memory_reserved_bytes{instance="n1",job="safepit-node"}'
+        values: '120x40'
+      - series: 'safepit_node_memory_total_bytes{instance="n1",job="safepit-node"}'
+        values: '100x40'
+      - series: 'safepit_node_memory_reservable_bytes{instance="n1",job="safepit-node"}'
+        values: '188x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: SafepitNodeMemoryReserved
+        exp_alerts: []
+  - name: 'SafepitNodeMemoryReserved does not: the node does not count its memory'
+    interval: 1m
+    input_series:
+      - series: 'safepit_node_memory_reserved_bytes{instance="n1",job="safepit-node"}'
+        values: '500x40'
       - series: 'safepit_node_memory_total_bytes{instance="n1",job="safepit-node"}'
         values: '100x40'
     alert_rule_test:

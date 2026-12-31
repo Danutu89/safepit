@@ -28,25 +28,28 @@ func (n *Node) ShowMetrics(r *metrics.Registry) {
 		entries := n.entries()
 		n.meter.upTo(entries...) // what they sent since the last heartbeat
 		states := map[string]int{}
-		var memory, cpus, disk int64
 		for _, e := range entries {
-			state := e.state.get()
-			states[state]++
-			s := e.sizes.Load()
-			if s == nil || !takesRoom(state) {
-				continue
-			}
-			memory += int64(s.now.MemoryMiB) << 20
-			cpus += int64(s.now.VCPUs)
-			disk += int64(s.now.DiskMiB) << 20
+			states[e.state.get()]++
 		}
 		m.Sandboxes.SetAll(states)
 		if n.cfg.Capacity > 0 {
 			m.Capacity.Set(float64(n.cfg.Capacity))
 		}
-		m.MemoryReserved.Set(float64(memory))
-		m.CPUsReserved.Set(float64(cpus))
+		taken, disk := n.reserved()
+		m.MemoryReserved.Set(float64(taken.MemoryMiB << 20))
+		m.CPUsReserved.Set(float64(taken.VCPUs))
 		m.DiskReserved.Set(float64(disk))
+		m.MemoryReservable.Forget()
+		m.CPUsReservable.Forget()
+		if res := n.resources(); res != nil {
+			all := res.ForSandboxes()
+			if all.MemoryMiB != proto.NotCounted {
+				m.MemoryReservable.Set(float64(all.MemoryMiB << 20))
+			}
+			if all.VCPUs != proto.NotCounted {
+				m.CPUsReservable.Set(float64(all.VCPUs))
+			}
+		}
 		m.EgressConns.Set(float64(n.OpenEgress()))
 		if st, ok := n.ReadyVMs(); ok {
 			m.ReadyVMs.Set(float64(st.VMs))
@@ -56,8 +59,15 @@ func (n *Node) ShowMetrics(r *metrics.Registry) {
 	})
 }
 
-// takesRoom reports whether a sandbox in this state has memory on the node: one
-// that sleeps doesn't.
-func takesRoom(state string) bool {
-	return state != proto.StateHibernated && state != proto.StateDestroyed
+// reserved is what the node counts as taken when it is asked for more, and the
+// bytes that the sandboxes among that could fill.
+func (n *Node) reserved() (taken proto.Room, disk int64) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, e := range n.sbx {
+		if s := e.sizes.Load(); s != nil && e.takesRoom() {
+			disk += int64(s.now.DiskMiB) << 20
+		}
+	}
+	return n.taken(""), disk
 }

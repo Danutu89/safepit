@@ -46,7 +46,11 @@ func (n *queueNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		n.mu.Unlock()
 		if on != nil {
 			if code := on(req); code != 0 {
-				writeJSON(w, code, map[string]string{"error": "no"})
+				e := proto.Error{Error: "no"}
+				if code == http.StatusServiceUnavailable {
+					e.Code = proto.CodeNodeFull
+				}
+				writeJSON(w, code, e)
 				return
 			}
 		}

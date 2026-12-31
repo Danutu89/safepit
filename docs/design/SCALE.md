@@ -29,6 +29,8 @@ Today `Pick` takes the node with the fewest sandboxes, and `--capacity` counts s
 - One rule for create, fork, wake, resize, the queue and import.
 - A node that says nothing of this is used as before.
 
+**Built.** How it works now: [ARCHITECTURE.md](../ARCHITECTURE.md#choosing-a-node). Tested with simulated nodes, two gateways and Postgres; not yet with Firecracker on several machines.
+
 ### M3: a sleeping sandbox outlives its node
 
 Today the snapshot is in the bucket, and the record that it wakes with is only on its node.

@@ -67,6 +67,7 @@ func (n *Node) Register(ctx context.Context, jc JoinConfig) (proto.RegisterNodeR
 		SnapshotsShared: n.snapshotsShared(),
 		SandboxIDs:      n.held(),
 		Features:        proto.NodeFeatures,
+		Resources:       n.resources(),
 	}
 	var resp proto.RegisterNodeResponse
 	// Send the current node token when there is one (re-registration sends
@@ -304,6 +305,7 @@ func (n *Node) heartbeatWithToken(ctx context.Context, jc JoinConfig, tok string
 		SnapshotsShared: n.snapshotsShared(),
 		SandboxIDs:      n.held(),
 		Features:        proto.NodeFeatures,
+		Resources:       n.resources(),
 		Stored:          n.storedBytes(),
 		Usage:           usage,
 		States:          n.states(),

@@ -83,15 +83,17 @@ What the machine has is only shown on Linux, except for the disk.
 | --- | --- | --- |
 | `safepit_node_memory_total_bytes` | | Memory of the machine |
 | `safepit_node_memory_available_bytes` | | What of it is available |
-| `safepit_node_memory_reserved_bytes` | | Sizes of the sandboxes that run or are paused |
+| `safepit_node_memory_reserved_bytes` | | Memory of the sizes of the sandboxes that run or are paused, or are on their way here. The node goes by the same number when it takes or refuses one |
+| `safepit_node_memory_reservable_bytes` | | What the node [gives out](CONFIGURATION.md#what-a-node-gives-out) in all: without `--keep-memory`, times `--memory-overcommit`. Not there with an overcommit of `0`, or on `local` |
 | `safepit_node_cpus` | | CPUs of the machine |
-| `safepit_node_cpus_reserved` | | vCPUs of the sandboxes that run or are paused |
+| `safepit_node_cpus_reserved` | | vCPUs of the same sandboxes |
+| `safepit_node_cpus_reservable` | | What the node gives out in all: without `--keep-cpus`, times `--cpu-overcommit`. Not there with an overcommit of `0`, or on `local` |
 | `safepit_node_cpu_seconds_total` | `mode` | `busy` and `idle` time of all CPUs together |
 | `safepit_node_disk_total_bytes` | | Size of the disk with `--data-dir` |
 | `safepit_node_disk_available_bytes` | | What of it is available |
 | `safepit_node_disk_reserved_bytes` | | What the sandboxes that run or are paused could fill |
 | `safepit_node_network_bytes_total` | `direction` | Traffic of the port with the default route |
-| `safepit_node_network_speed_bytes_per_second` | | Speed of that port. Many VMs don't know it, and then it isn't shown |
+| `safepit_node_network_speed_bytes_per_second` | | Speed of that port: `--port-speed`, or else what the machine says. Many VMs don't know it, and then it isn't shown |
 | `safepit_node_sandboxes` | `state` | Sandboxes on this node |
 | `safepit_node_sandboxes_max` | | `--capacity`, if there is one |
 | `safepit_node_operation_duration_seconds` | `operation`, `result` | `create`, `fork`, `restore`, `wake`, `resume`, `pause`, `hibernate`, `destroy`; `ok` or `error` |
@@ -135,13 +137,13 @@ The limit of 70% leaves the time to add a machine, and the room for the sandboxe
 | `SafepitNodeSilent` | A node of the installation sent no heartbeat for 30 seconds, for 1 minute. Not for nodes of customers | `sp node ls` shows which. If it is gone for good, `sp node revoke` |
 | `SafepitDatabaseDown` | A gateway can't read its database | Postgres and the way to it; for SQLite the disk |
 | `SafepitNodeMemoryUsed` | Over 70% of the memory in use for 15 minutes | Add a node, or `sp node cordon` this one |
-| `SafepitNodeMemoryReserved` | The sandboxes could take over 70% of the memory if each used its size | The same. If you overcommit on purpose, raise this limit and keep `SafepitNodeMemoryUsed` |
+| `SafepitNodeMemoryReserved` | The node has given out over 70% of the memory that it has for sandboxes, `--memory-overcommit` included. Full, it takes no more. Never fires with `--memory-overcommit=0` | The same |
 | `SafepitNodeCPUUsed` | CPUs over 70% busy | The same |
 | `SafepitNodeDiskUsed` | Over 70% of the disk with `--data-dir` in use | A larger disk, or a smaller `cache_max_bytes=` of the S3 store |
 | `SafepitNodeSandboxes` | Over 70% of `--capacity`, those that sleep included | Add a node or raise `--capacity` |
 | `SafepitDatabaseConnections` | Over 70% of a gateway's connections to Postgres in use for 5 minutes | Look at `safepit_db_query_duration_seconds`; add a replica if Postgres has room |
 | `SafepitFilesOpen` | Over 70% of the file descriptors in use | Raise `LimitNOFILE` |
-| `SafepitNodePortUsed` | Over 65% of the port's speed in one direction for 10 minutes. Never fires where the machine doesn't know the speed: write yours into the rule there | Move sandboxes or get a faster port; `egress_rate` limits one owner |
+| `SafepitNodePortUsed` | Over 65% of the port's speed in one direction for 10 minutes. Never fires where nobody knows the speed: start the node with `--port-speed` there | Move sandboxes or get a faster port; `egress_rate` limits one owner |
 | `SafepitSandboxesLost` | Any sandbox lost, except by its own doing | [Below](#lost-sandboxes) |
 | `SafepitSandboxesStopped` | More than 5 on one node stopped by themselves in 15 minutes | One may shut itself down; many are VMs that crash: the node's log |
 | `SafepitErrors` | Over 1% of the requests end in `5xx` for 5 minutes, with at least one request in 10 seconds. Without `/healthz` and `/readyz`, apps behind previews, and clients that left | `safepit_http_requests_total{code="5xx"}` by `route`, then the gateway's log |

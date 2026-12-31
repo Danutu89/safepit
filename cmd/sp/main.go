@@ -216,6 +216,7 @@ type commonFlags struct {
 	snapshots   *string
 	metrics     *string
 	sharedCPU   node.CPUSettings
+	resources   node.ResourceSettings
 }
 
 func addNodeFlags(fs *flag.FlagSet, c *commonFlags) {
@@ -238,7 +239,14 @@ func addNodeFlags(fs *flag.FlagSet, c *commonFlags) {
 	c.hibernate = fs.Duration("hibernate-after", 30*time.Minute, "snapshot paused sandboxes to disk after (0 = never)")
 	c.sharedCPU = node.DefaultCPUSettings
 	fs.Var(&c.sharedCPU, "shared-cpu", "when sandboxes of owners with the limit \"cpu\": \"shared\" get fewer vCPUs, as `NAME=VALUE,...`: see CONFIGURATION.md; what is left out stays")
-	c.capacity = fs.Int("capacity", 0, "max sandboxes on this node (0 = unlimited)")
+	c.capacity = fs.Int("capacity", 0, "max sandboxes on this node, beside what its memory and CPUs allow (0 = unlimited)")
+	c.resources = node.DefaultResources
+	fs.IntVar(&c.resources.KeepMemoryMiB, "keep-memory", 0, "`MiB` of memory that this node keeps for itself (0 = a sixteenth, from 256 to 4096)")
+	fs.IntVar(&c.resources.KeepCPUs, "keep-cpus", 0, "CPUs that this node keeps for itself")
+	fs.IntVar(&c.resources.KeepDiskMiB, "keep-disk", 0, "with less than this many `MiB` of disk free, this node takes no new sandboxes (0 = a twentieth, up to 20480)")
+	fs.Float64Var(&c.resources.MemoryOvercommit, "memory-overcommit", c.resources.MemoryOvercommit, "how many times this node gives out its memory (0 = don't count it)")
+	fs.Float64Var(&c.resources.CPUOvercommit, "cpu-overcommit", c.resources.CPUOvercommit, "how many times this node gives out its CPUs (0 = don't count them)")
+	fs.IntVar(&c.resources.PortMbps, "port-speed", 0, "speed of this machine's network port in `Mbit/s`: sandboxes with an egress_rate are spread by it (0 = not known)")
 	c.nodeID = fs.String("id", "", "node id (default: hostname)")
 	c.snapshots = fs.String("snapshots", "", "snapshot store: disk:<dir> (default <data-dir>/snapshots) or s3://bucket/prefix?endpoint=…&region=…")
 	c.verbose = fs.Bool("v", false, "debug logs")
@@ -420,6 +428,7 @@ func cmdServer(args []string) error {
 		IdleTimeout:          *c.idle,
 		HibernateAfter:       *c.hibernate,
 		SharedCPU:            c.sharedCPU,
+		Resources:            c.resources,
 		Snapshots:            *c.snapshots,
 		PreviewSecret:        *previewSecret,
 		ReaperInterval:       *reaperInterval,
@@ -579,6 +588,7 @@ func cmdJoin(args []string) error {
 		IdleTimeout:         *c.idle,
 		HibernateAfter:      *c.hibernate,
 		SharedCPU:           c.sharedCPU,
+		Resources:           c.resources,
 		Snapshots:           *c.snapshots,
 		MetricsListen:       *c.metrics,
 		Logger:              logger(*c.verbose),

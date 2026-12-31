@@ -29,6 +29,8 @@ func TestUpgradeKeepsSecrets(t *testing.T) {
 		dropDisks(t, db)
 		for _, q := range []string{
 			"DROP INDEX IF EXISTS sandboxes_moving",
+			"DROP INDEX IF EXISTS sandboxes_node_load",
+			"ALTER TABLE nodes DROP COLUMN resources",
 			"ALTER TABLE sandboxes DROP COLUMN move_id",
 			"ALTER TABLE sandboxes DROP COLUMN move_to",
 			"ALTER TABLE sandboxes DROP COLUMN moves",

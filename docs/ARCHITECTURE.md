@@ -54,7 +54,7 @@ client ─► gateway (auth, policy, quota, pick node)
 
 1. A client sends `POST /v1/sandboxes` to the gateway.
 2. The gateway checks the API key, resolves its policy ceiling and named secrets, and enforces the owner's quota.
-3. The scheduler picks a ready node with free capacity (`gateway.Pick`), writes a `creating` record, and forwards the request.
+3. The scheduler picks a ready node with room (`gateway.Pick`), writes a `creating` record, and forwards the request. If the node refuses because it is full, the next one is tried.
 4. Before starting the sandbox, the node starts a dedicated egress proxy for it.
 5. The runtime creates the sandbox. On Firecracker this usually restores a clean template snapshot; on gVisor it starts an OCI container.
 6. The node sends the sandbox its hostname, environment (including `SAFEPIT_SANDBOX_ID`), CA certificate if needed, clock, and fresh entropy.
@@ -578,9 +578,9 @@ With `"elsewhere": "allow"`, the copies that don't fit are placed as for a [cros
 
 Nodes report `cpu_template` (Firecracker template or exact CPU model; empty for other runtimes) and `snapshots_shared` (`true` for S3) on register and every heartbeat (`store.Node`).
 
-`POST /v1/sandboxes/{id}/fork` stays on the source node while it has capacity (`capacity == 0` or active < capacity). On Firecracker, a same-node fork skips the snapshot store. The source pauses while its VMM writes memory and the node copies changed disk blocks, while the child VMM starts and loads memory in parallel. Other runtimes and hibernated sources use a snapshot. On a node with an S3 store, the one of a running or paused source stays on the node's own disk, under `<data-dir>/work`, which every start of the node empties; it goes through S3 only when the disk has less free than the sandbox's memory and 4 GiB.
+`POST /v1/sandboxes/{id}/fork` stays on the source node while it has [room](#choosing-a-node) for the copy. On Firecracker, a same-node fork skips the snapshot store. The source pauses while its VMM writes memory and the node copies changed disk blocks, while the child VMM starts and loads memory in parallel. Other runtimes and hibernated sources use a snapshot. On a node with an S3 store, the one of a running or paused source stays on the node's own disk, under `<data-dir>/work`, which every start of the node empties; it goes through S3 only when the disk has less free than the sandbox's memory and 4 GiB.
 
-When the source node is full, the gateway picks another ready, connected node with free capacity and the same runtime and `cpu_template` (`PickFork`). Both nodes must report shared snapshot storage, or the gateway returns `409`.
+When the source node is full, by the records or by its own word, the gateway picks another ready, connected node with room and the same runtime and `cpu_template` (`Pick`, with `copyOf`). Both nodes must report shared snapshot storage, or the gateway returns `409`.
 
 1. The gateway calls `POST /internal/v1/sandboxes/{id}/snapshot` on the source node with `{"new_id"}`. The node uploads to `sandboxes/<new_id>/fork/`, with the source held only until its files are read, and returns `manifest_prefix` plus the source spec (`env`, `vcpus`, `memory_mib`, `disk_mib`, `egress`).
 2. The gateway calls `POST /internal/v1/sandboxes/restore` on the destination node with `{id, template, env, vcpus, memory_mib, disk_mib, egress, manifest_prefix}`. The node restores the child, sets `SAFEPIT_SANDBOX_ID`, and syncs clock and entropy.
@@ -655,13 +655,24 @@ A gateway marks up to 8 sandboxes as `lost` at a time, of all nodes together (`i
 
 A sandbox can also exit on a healthy node, such as an OOM kill on gVisor or a guest shutdown. The node checks every second and around calls, reads the reason from cgroup `memory.events`, stops listing the sandbox, sends an immediate heartbeat, and cleans up. It keeps the last 1000 exit reasons for 24 hours so calls get `410` even before the gateway marks the sandbox `lost`.
 
-`gateway.Pick` schedules new sandboxes onto ready, connected nodes with a heartbeat younger than 30 s and free capacity. It picks the node with the fewest active sandboxes, breaking ties by node ID.
+#### Choosing a node
+
+A node says at registration and with each heartbeat what it has: memory, CPUs, disk, what it keeps for itself, how many times it gives out the rest, and the speed of its port (`proto.NodeResources`, stored in `nodes.resources`). [CONFIGURATION.md](CONFIGURATION.md#what-a-node-gives-out) has the settings.
+
+`gateway.Pick` looks at the ready, connected nodes with a heartbeat younger than 30 s (`internal/gateway/scheduler.go`). What is taken on each is the sum over the sandboxes on record that run or are paused, plus those on their way there (`store.LoadByNode`, from the index `sandboxes_node_load` alone). Of the nodes where the sandbox fits, it takes the one with the largest share left of what it has least of. `--capacity` counts sandboxes, hibernated ones too, and applies in addition. If one of the nodes doesn't say what it has, the one with the fewest sandboxes is taken, as before nodes said so. Ties go to the fewest sandboxes, then to the ID.
+
+**The node has the last word.** The records may be late, and two gateways may choose the same node at the same moment. So a node takes the room under its own lock before it starts anything (`internal/node/room.go`), by the same rule (`NodeResources.Fits`), and else answers `503` with the code `node_full`, having done nothing. The gateway then tries the next node, and never one of another [side](#nodes-of-an-owner). A node that is full only because of sandboxes that are just being created is asked anyway, after all others: some of those may end up elsewhere.
+
+- **Hibernating and waking** happen on the node. A hibernation is on record at once, with its event; a wake with the next heartbeat (`store.NoteStates`). In between, the gateway may ask a node that has no room any more, and gets its refusal.
+- **A wake** needs room on the node. Without it, the node refuses with the header `X-Safepit-Node-Full` before it reads the body. The gateway [moves](design/MOVING.md) the sandbox to a node with room, where that is held for it for up to 15 minutes, and sends the request there (`internal/gateway/moves_wake.go`). All requests that need the sandbox wait for the same move. When it can't move, because no other node has room, the snapshots aren't in a shared store, or the node is an owner's, the client gets the `503`.
+- **A resize or rebuild** that needs more than is left is refused and doesn't move the sandbox. A smaller size always goes.
+- **A sandbox in the queue** waits on when the nodes have no room; that is no failed attempt.
 
 #### Nodes of an owner
 
 A node that joined with a join token of an owner (`nodes.owner_id`) is a customer's machine: it may read what it runs and say anything. Three places keep the rest from it:
 
-- **The choice.** `Pick` and `PickFork` take a side, either the nodes of one owner or those for everybody, and look at no others (`internal/gateway/scheduler.go`). `sideFor` decides it once for a create, a queued one, or an import (`own_nodes.go`). A fork has the side of its source, and a snapshot decides it for a sandbox that starts from it.
+- **The choice.** `Pick` takes a side, either the nodes of one owner or those for everybody, and look at no others (`internal/gateway/scheduler.go`). `sideFor` decides it once for a create, a queued one, or an import (`own_nodes.go`). A fork has the side of its source, and a snapshot decides it for a sandbox that starts from it.
 - **The store.** Triggers on `sandboxes` and `snapshots` refuse a row on the node of another owner (`internal/store/own_nodes.go`). A row is written before its node is asked, so a mistake in the first place, or an older replica that knows nothing of owners, ends there. `nodes.owner_id` never changes: no upsert writes over the node of somebody else. Join tokens of owners are hashed in another way, or an older replica would take such a node for one of everybody.
 - **What it says.** Events, states, stored bytes and usage count only for the sandboxes recorded on it. Usage is cut down to what an hour can have, under one source for each node, so that it can't overflow a sum or fill the table. `snapshots_shared` is ignored, answers are read up to 64 MiB, and only its owner's question which templates there are waits for it.
 
@@ -800,7 +811,7 @@ type Store interface {
     UpsertNode / GetNode / ListNodes
     UpsertTemplate / GetTemplate / ListTemplates
     CreateSandbox / GetSandbox / GetSandboxes / UpdateSandbox / ListSandboxes / DeleteSandbox
-    ListSandboxPage / ListNodeSandboxes / CountSandboxesByNode   // from an index
+    ListSandboxPage / ListNodeSandboxes / LoadByNode             // from an index
     AppendUsage / ListUsage
     AddUsage / SumUsage / UsageOfSandbox                         // what the nodes counted
     AddNodeEvents / AddMissedEvent / ListEvents / PruneEvents    // the others are written with their change

@@ -21,6 +21,8 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
+
+	"github.com/Danutu89/safepit/internal/proto"
 )
 
 // Open opens a store from a DSN:
@@ -843,6 +845,12 @@ const parentIndex = "CREATE INDEX IF NOT EXISTS sandboxes_parent ON sandboxes (p
 // sandboxes of a key and sort them.
 const ownerUseIndex = "CREATE INDEX IF NOT EXISTS sandboxes_owner_use ON sandboxes (owner_id, stored_bytes, state, api_key_id, deleted_at) WHERE deleted_at IS NULL"
 
+// nodeLoadIndex is migration 43: what is on each node is summed up from the index
+// alone, at each create. It takes the place of the one of migration 15.
+const nodeLoadIndex = `
+CREATE INDEX IF NOT EXISTS sandboxes_node_load ON sandboxes (node_id, state, deleted_at, vcpus, memory_mib, owner_id) WHERE deleted_at IS NULL;
+DROP INDEX IF EXISTS sandboxes_node_state`
+
 func migrationsFor(pg bool) []migration {
 	if pg {
 		return []migration{
@@ -887,6 +895,8 @@ func migrationsFor(pg bool) []migration {
 			{version: 39, sql: movesSchema(pg)},
 			{version: 40, sql: replicaNamesSchema(pg)},
 			{version: 41, sql: movingIndex, concurrently: true},
+			{version: 42, sql: "ALTER TABLE nodes ADD COLUMN IF NOT EXISTS resources TEXT NOT NULL DEFAULT ''"},
+			{version: 43, sql: nodeLoadIndex, concurrently: true},
 		}
 	}
 	return []migration{
@@ -931,6 +941,8 @@ func migrationsFor(pg bool) []migration {
 		{version: 39, sql: movesSchema(pg)},
 		{version: 40, sql: replicaNamesSchema(pg)},
 		{version: 41, sql: movingIndex},
+		{version: 42, sql: "ALTER TABLE nodes ADD COLUMN resources TEXT NOT NULL DEFAULT ''"},
+		{version: 43, sql: nodeLoadIndex},
 	}
 }
 
@@ -1129,14 +1141,14 @@ func (s *SQL) upsertNode(ctx context.Context, db querier, n Node, read *Node) (b
 	}
 	q := `INSERT INTO nodes
 		(id, url, runtime, capacity, token_hash, token_enc, state, sandboxes, version, cpu_template, snapshots_shared, last_heartbeat, created_at,
-		 pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, features, owner_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, features, owner_id, resources)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			url = excluded.url, runtime = excluded.runtime, capacity = excluded.capacity,
 			token_hash = excluded.token_hash, token_enc = excluded.token_enc,
 			state = excluded.state, sandboxes = excluded.sandboxes,
 			version = excluded.version, cpu_template = excluded.cpu_template,
-			snapshots_shared = excluded.snapshots_shared, features = excluded.features,
+			snapshots_shared = excluded.snapshots_shared, features = excluded.features, resources = excluded.resources,
 			last_heartbeat = excluded.last_heartbeat, created_at = excluded.created_at,
 			pending_token_hash = excluded.pending_token_hash, pending_token_enc = excluded.pending_token_enc,
 			pending_token_issued_at = excluded.pending_token_issued_at,
@@ -1155,7 +1167,7 @@ func (s *SQL) upsertNode(ctx context.Context, db querier, n Node, read *Node) (b
 		n.CPUTemplate, s.boolArg(n.SnapshotsShared), s.timeArg(n.LastHeartbeat), s.timeArg(n.CreatedAt),
 		n.PendingTokenHash, nullStr(n.PendingTokenEnc), s.timeArgOrNil(n.PendingTokenIssuedAt),
 		s.timeArgOrNil(n.TokenIssuedAt), s.boolArg(n.TokenRotate),
-		n.Features, n.OwnerID,
+		n.Features, n.OwnerID, n.Resources,
 	}
 	if read != nil {
 		args = append(args, read.TokenHash, read.PendingTokenHash)
@@ -1172,7 +1184,7 @@ func (s *SQL) upsertNode(ctx context.Context, db querier, n Node, read *Node) (b
 }
 
 func selectNodeCols() string {
-	return "id, url, runtime, capacity, token_hash, token_enc, state, sandboxes, version, cpu_template, snapshots_shared, last_heartbeat, created_at, pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, cordoned, features, owner_id"
+	return "id, url, runtime, capacity, token_hash, token_enc, state, sandboxes, version, cpu_template, snapshots_shared, last_heartbeat, created_at, pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, cordoned, features, owner_id, resources"
 }
 
 func scanNode(sc interface{ Scan(...any) error }) (Node, error) {
@@ -1182,7 +1194,7 @@ func scanNode(sc interface{ Scan(...any) error }) (Node, error) {
 	var pendingIssued, tokenIssued, rotate, cordoned any
 	err := sc.Scan(&n.ID, &n.URL, &n.Runtime, &n.Capacity, &n.TokenHash, &tokenEnc, &n.State, &n.Sandboxes,
 		&n.Version, &n.CPUTemplate, &shared, &hb, &created,
-		&pendingHash, &pendingEnc, &pendingIssued, &tokenIssued, &rotate, &cordoned, &n.Features, &n.OwnerID)
+		&pendingHash, &pendingEnc, &pendingIssued, &tokenIssued, &rotate, &cordoned, &n.Features, &n.OwnerID, &n.Resources)
 	if err != nil {
 		return Node{}, err
 	}
@@ -1502,24 +1514,99 @@ func (s *SQL) ListNodeSandboxes(ctx context.Context, nodeID string) ([]Sandbox, 
 	return s.sandboxes(ctx, nodeSandboxesQuery, nodeID)
 }
 
-// One that moves needs its place on both nodes.
-const countByNodeQuery = "SELECT node_id, COUNT(*) FROM sandboxes WHERE deleted_at IS NULL AND node_id IS NOT NULL AND state <> 'lost' GROUP BY node_id " +
-	"UNION ALL SELECT move_to, COUNT(*) FROM sandboxes WHERE deleted_at IS NULL AND move_id <> '' AND state <> 'lost' GROUP BY move_to"
+// nodeStatesQuery has the states that NoteStates may change.
+const nodeStatesQuery = "SELECT id, state FROM sandboxes WHERE node_id = ? AND state IN ('running', 'paused', 'hibernated') AND deleted_at IS NULL AND move_id = ''"
 
-func (s *SQL) CountSandboxesByNode(ctx context.Context) (map[string]int, error) {
-	rows, err := s.query(ctx, countByNodeQuery)
+func (s *SQL) NoteStates(ctx context.Context, nodeID string, states map[string]string) error {
+	if len(states) == 0 {
+		return nil
+	}
+	q, args := nodeStatesQuery, []any{nodeID}
+	if len(states) <= 100 { // what one event says is no reason to read all of the node
+		q += " AND id IN (" + marks(len(states)) + ")"
+		for id := range states {
+			args = append(args, id)
+		}
+	}
+	rows, err := s.query(ctx, q, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	was, changed := map[string]string{}, []string{}
+	for rows.Next() {
+		var sb Sandbox
+		if err := rows.Scan(&sb.ID, &sb.State); err != nil {
+			return err
+		}
+		if sb.slept(states[sb.ID]) != "" {
+			was[sb.ID], changed = sb.State, append(changed, sb.ID)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	slices.Sort(changed)
+	for _, id := range changed { // few: it is once for each time that one sleeps
+		if _, err := s.exec(ctx, "UPDATE sandboxes SET state = ?, updated_at = ? WHERE id = ? AND node_id = ? AND state = ? AND deleted_at IS NULL AND move_id = ''",
+			states[id], s.timeArg(time.Now().UTC()), id, nodeID, was[id]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// One that moves needs its place on both nodes. A size of 0 is not known, and
+// counts as proto.RoomOf says.
+var loadByNodeQuery = func() string {
+	vcpus := fmt.Sprintf("CASE WHEN vcpus > 0 THEN vcpus ELSE %d END", proto.DefaultVCPUs)
+	memory := fmt.Sprintf("CASE WHEN memory_mib > 0 THEN memory_mib ELSE %d END", proto.DefaultMemoryMiB)
+	return "SELECT node_id, state, COUNT(*), SUM(" + vcpus + "), SUM(" + memory + ") FROM sandboxes WHERE deleted_at IS NULL AND node_id IS NOT NULL AND state <> 'lost' GROUP BY node_id, state " +
+		"UNION ALL SELECT move_to, state, 1, " + vcpus + ", " + memory + " FROM sandboxes WHERE deleted_at IS NULL AND move_id <> '' AND state <> 'lost'"
+}()
+
+func (s *SQL) LoadByNode(ctx context.Context) (map[string]NodeLoad, error) {
+	rows, err := s.query(ctx, loadByNodeQuery)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string]int{}
+	out := map[string]NodeLoad{}
 	for rows.Next() {
-		var id string
+		var id, state string
 		var n int
-		if err := rows.Scan(&id, &n); err != nil {
+		var room proto.Room
+		if err := rows.Scan(&id, &state, &n, &room.VCPUs, &room.MemoryMiB); err != nil {
 			return nil, err
 		}
-		out[id] += n
+		out[id] = out[id].with(state, n, room)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQL) EgressByNode(ctx context.Context) (map[string]int64, error) {
+	rate := "json_extract(o.limits, '$.egress_rate.bytes_per_sec')"
+	if s.pg {
+		rate = "(o.limits::jsonb #>> '{egress_rate,bytes_per_sec}')::bigint"
+	}
+	// The LIKE spares most owners the look into their JSON.
+	rows, err := s.query(ctx, `SELECT s.node_id, CAST(SUM(`+rate+`) AS BIGINT) FROM sandboxes s JOIN owners o ON o.id = s.owner_id
+		WHERE s.deleted_at IS NULL AND s.node_id IS NOT NULL AND s.state = 'running' AND o.limits LIKE '%"egress_rate"%' GROUP BY s.node_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var id string
+		var sum sql.NullInt64
+		if err := rows.Scan(&id, &sum); err != nil {
+			return nil, err
+		}
+		if sum.Int64 > 0 {
+			out[id] = sum.Int64
+		}
 	}
 	return out, rows.Err()
 }

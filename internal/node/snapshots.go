@@ -307,17 +307,17 @@ func (n *Node) CreateFromSnapshot(ctx context.Context, snap string, req proto.No
 	if err != nil {
 		return nil, err
 	}
-	e, err := n.reserve(req.ID, req.Egress)
+	spec := runtime.Spec{Template: m.Template, Env: req.Env, VCPUs: m.VCPUs, MemoryMiB: m.MemoryMiB, DiskMiB: m.DiskMiB}
+	if m.RootOnly {
+		spec.VCPUs, spec.MemoryMiB, spec.DiskMiB = req.VCPUs, req.MemoryMiB, max(req.DiskMiB, m.DiskMiB)
+	}
+	e, err := n.reserve(req.ID, req.Egress, spec.VCPUs, spec.MemoryMiB)
 	if err != nil {
 		return nil, err
 	}
 	e.idle = req.IdleLimits
 	defer e.op.Unlock()
 	defer n.free(e)
-	spec := runtime.Spec{Template: m.Template, Env: req.Env, VCPUs: m.VCPUs, MemoryMiB: m.MemoryMiB, DiskMiB: m.DiskMiB}
-	if m.RootOnly {
-		spec.VCPUs, spec.MemoryMiB, spec.DiskMiB = req.VCPUs, req.MemoryMiB, max(req.DiskMiB, m.DiskMiB)
-	}
 	if err := n.startFrom(ctx, e, spec, n.cfg.Snapshots, m); err != nil {
 		return nil, err
 	}
