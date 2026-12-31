@@ -50,6 +50,10 @@ func TestReplicaProcess(t *testing.T) {
 	if json.Unmarshal([]byte(os.Getenv(replicaEnv)), &spec) != nil {
 		t.Skip("only for startReplica")
 	}
+	go func() { // it doesn't outlive the test, however that ends
+		io.Copy(io.Discard, os.Stdin)
+		os.Exit(4)
+	}()
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM)
 	cfg := app.Config{Role: "gateway", Listen: "127.0.0.1:0", DataDir: spec.Dir, Store: spec.Store, PreviewSecret: "preview",
@@ -75,6 +79,9 @@ func startReplica(t *testing.T, spec replicaSpec) *replica {
 	r := &replica{cmd: exec.Command(os.Args[0], "-test.run=^TestReplicaProcess$")}
 	r.cmd.Env = append(os.Environ(), replicaEnv+"="+string(b))
 	out, err := r.cmd.StdoutPipe()
+	if err == nil {
+		_, err = r.cmd.StdinPipe() // ends with this process
+	}
 	if err == nil {
 		err = r.cmd.Start()
 	}
