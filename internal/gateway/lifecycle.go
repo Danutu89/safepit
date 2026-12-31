@@ -297,7 +297,10 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	if nodes, err = canRun(req.Run, nodes); err != nil {
 		return store.Sandbox{}, err
 	}
-	idle := c.idle()
+	idle, err := c.idleFor(c.idle(), req.IdlePauseSec)
+	if err != nil {
+		return store.Sandbox{}, err
+	}
 	sb := store.Sandbox{
 		ID:          newID("sb"),
 		OwnerID:     c.owner,
@@ -321,6 +324,9 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	}
 	if from != nil {
 		sb.FromSnapshot = from.ID
+	}
+	if nodes, err = canGuard(c.own, sb, nodes); err != nil {
+		return store.Sandbox{}, err
 	}
 	if q.mayWait() {
 		if w, waits, err := s.enqueue(ctx, c, sb, q); waits || err != nil {
@@ -451,6 +457,11 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 		sameNode = false
 	}
 	if sameNode {
+		if nodeErr == nil {
+			if _, err := canGuard(c.own, child, []store.Node{srcNode}); err != nil {
+				return store.Sandbox{}, err
+			}
+		}
 		if err := s.createSandbox(ctx, c, child); err != nil {
 			return store.Sandbox{}, err
 		}
@@ -473,6 +484,9 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 		return store.Sandbox{}, err
 	}
 	if nodes, err = canHoldAccounts(egress, nodes); err != nil {
+		return store.Sandbox{}, err
+	}
+	if nodes, err = canGuard(c.own, child, nodes); err != nil {
 		return store.Sandbox{}, err
 	}
 	dest, err := s.choose(ctx, func(connected func(string) bool) (store.Node, error) {

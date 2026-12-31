@@ -188,6 +188,7 @@ function parseSandboxData(value: unknown): SandboxData {
     metadata: stringMap(obj["metadata"]),
     idlePauseSec: num(obj, "idle_pause_sec"),
     idleDeleteSec: num(obj, "idle_delete_sec"),
+    runEndsAt: parseOptDate(obj["run_ends_at"], "sandbox run_ends_at"),
     size: parseSize(obj["size"]),
     nextSize: parseSize(obj["next_size"]),
     rebuild: parseRebuild(obj["rebuild"]),
@@ -222,6 +223,7 @@ export function parseRun(value: unknown): SandboxRun | null {
     oomKilled: bool(obj, "oom_killed"),
     timedOut: bool(obj, "timed_out"),
     error: str(obj, "error"),
+    reason: str(obj, "reason"),
     deleteAfterSec: isRecord(onExit) ? num(onExit, "delete_after_sec") : null,
   };
 }
@@ -1228,6 +1230,7 @@ export class Client {
     }
     if (options.env !== undefined) body["env"] = options.env;
     if (options.timeoutSec !== undefined) body["timeout_sec"] = options.timeoutSec;
+    if (options.idlePauseSec !== undefined) body["idle_pause_sec"] = options.idlePauseSec;
     if (options.queueSec !== undefined) body["queue_sec"] = options.queueSec;
     if (options.name !== undefined) body["name"] = options.name;
     if (options.vcpus !== undefined) body["vcpus"] = options.vcpus;
@@ -1698,6 +1701,10 @@ export class Sandbox {
     return this.data.expiresAt;
   }
 
+  get runEndsAt(): Date | null {
+    return this.data.runEndsAt;
+  }
+
   get idlePauseSec(): number {
     return this.data.idlePauseSec;
   }
@@ -2030,11 +2037,12 @@ export class Sandbox {
     return this;
   }
 
-  /** Changes the name of the sandbox and when it is deleted. It doesn't wake it. */
+  /** Changes the name of the sandbox, when it is deleted and after how long it is paused. It doesn't wake it. */
   async update(options: UpdateSandboxOptions): Promise<Sandbox> {
     const body: Record<string, unknown> = {};
     if (options.name !== undefined) body["name"] = options.name;
     if (options.timeoutSec !== undefined) body["timeout_sec"] = options.timeoutSec;
+    if (options.idlePauseSec !== undefined) body["idle_pause_sec"] = options.idlePauseSec;
     this.replaceData(
       await this.transport.requestJson(
         "PATCH",

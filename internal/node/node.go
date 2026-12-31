@@ -159,18 +159,21 @@ type entry struct {
 	busyAt        atomic.Int64 // when the reaper last saw it work without a call
 	open          atomic.Int64 // proxied requests not over yet; raised with op held
 	pausedAt      time.Time
-	pausedBy      string          // proto.PausedBy*, "" while it runs or when nobody knows; under op
-	shownPausedBy atomic.Value    // string; pausedBy for readers without op
-	suspendedAt   time.Time       // zero unless its owner is suspended, see Suspend; under op
-	stored        atomic.Int64    // bytes in the store while it hibernates, 0 when not known yet
-	aheadAt       int64           // when WakeAhead woke it, 0 once it was called; under op
-	leases        leases          // see leases.go
-	history       execHistory     // see exec_history.go
-	run           sandboxRun      // see run.go
-	guard         proto.NodeGuard // see guard.go; under op
-	meter         *meter          // see usage.go; nil for the stand-in of a rebuild
-	metered       metered         // under meter.mu
-	copying       bool            // SnapshotForFork has it run for a moment; under op
+	pausedBy      string              // proto.PausedBy*, "" while it runs or when nobody knows; under op
+	shownPausedBy atomic.Value        // string; pausedBy for readers without op
+	shownIdle     atomic.Pointer[int] // for proto.NodeSandbox.IdlePauseSec
+	suspendedAt   time.Time           // zero unless its owner is suspended, see Suspend; under op
+	stored        atomic.Int64        // bytes in the store while it hibernates, 0 when not known yet
+	aheadAt       int64               // when WakeAhead woke it, 0 once it was called; under op
+	leases        leases              // see leases.go
+	history       execHistory         // see exec_history.go
+	run           sandboxRun          // see run.go
+	guard         proto.NodeGuard     // see guard.go; under op
+	clock         runClock            // see max_run.go
+	conns         openConns           // see max_run.go
+	meter         *meter              // see usage.go; nil for the stand-in of a rebuild
+	metered       metered             // under meter.mu
+	copying       bool                // SnapshotForFork has it run for a moment; under op
 	silence       silence
 
 	// manifest is the snapshot of a hibernated sandbox, or of a paused one
@@ -800,6 +803,8 @@ func (n *Node) free(e *entry) {
 func (n *Node) view(e *entry) *proto.NodeSandbox {
 	in, out := e.proxy.Bytes()
 	v := &proto.NodeSandbox{
+		IdlePauseSec:   e.shownIdle.Load(),
+		RunEndsAt:      e.runEndsAt(),
 		ID:             e.id,
 		State:          e.state.get(),
 		Runtime:        n.cfg.Runtime.Name(),
@@ -943,12 +948,14 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 		defer cancel()
 		n.tellGuest(ctx, e)
 		e.setPausedBy("")
+		n.beginRun(e)
 		e.state.set(proto.StateRunning)
 		n.keep(e)
 	default:
 		return publicError("sandbox is " + e.state.get())
 	}
 	e.setPausedBy("")
+	n.beginRun(e)
 	e.state.set(proto.StateRunning)
 	e.touch()
 	n.tell(ctx, e, proto.EventSandboxStarted, "")
@@ -1026,6 +1033,11 @@ func (n *Node) pauseLocked(ctx context.Context, e *entry) error {
 		}
 		n.log.Warn("agent session not read before a pause", "sandbox", e.id, "err", err)
 	}
+	return n.pauseVM(ctx, e)
+}
+
+// pauseVM is what pauseLocked does once the sessions are read.
+func (n *Node) pauseVM(ctx context.Context, e *entry) error {
 	if err := n.cfg.Runtime.Pause(ctx, e.vm()); err != nil {
 		n.putBack(ctx, e)
 		return err
@@ -1516,6 +1528,9 @@ func (n *Node) closeOne(e *entry, places chan struct{}) error {
 		return nil
 	}
 	n.awaitMemory(e)
+	if e.guard.MaxRun != nil {
+		n.saveClock(e) // with the last call
+	}
 	places <- struct{}{}
 	defer func() { <-places }()
 	if left, err := n.leave(context.Background(), e); left {
@@ -1606,8 +1621,27 @@ func (n *Node) startReap(ctx context.Context, wg *sync.WaitGroup) {
 // to be deleted for being idle has to be paused first, so its node's default
 // doesn't get to delay that.
 func (n *Node) pauseAfter(e *entry) time.Duration {
-	if e.idle.IdlePauseSec > 0 {
-		return time.Duration(e.idle.IdlePauseSec) * time.Second
+	return heldIdle(e.guard.IdlePause, n.pauseUnheld(e))
+}
+
+// heldIdle is d within what the owner may have.
+func heldIdle(p *proto.IdlePause, d time.Duration) time.Duration {
+	if p == nil {
+		return d
+	}
+	sec := int((d + time.Second - 1) / time.Second)
+	if held := p.Hold(sec); held != sec {
+		return time.Duration(held) * time.Second
+	}
+	return d
+}
+
+func (n *Node) pauseUnheld(e *entry) time.Duration {
+	switch own := e.idle.IdlePauseSec; {
+	case own > 0:
+		return time.Duration(own) * time.Second
+	case own == proto.NeverPause:
+		return 0
 	}
 	d := max(n.cfg.IdleTimeout, 0)
 	if del := time.Duration(e.idle.IdleDeleteSec) * time.Second; del > 0 && (d == 0 || del < d) {
@@ -1657,6 +1691,9 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 		}
 		if e.pausedBy == proto.PausedByUser {
 			n.pauseAgain(ctx, e)
+			return
+		}
+		if n.endRun(ctx, e, now) {
 			return
 		}
 		if n.tendRun(ctx, e, now) {
@@ -1718,7 +1755,7 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 		n.tell(ctx, e, proto.EventSandboxPaused, proto.PausedByIdle)
 		n.log.Info("auto-paused", "sandbox", e.id)
 	case proto.StatePaused:
-		if !n.hibernates() || now.Sub(e.pausedAt) < n.cfg.HibernateAfter {
+		if !n.hibernates() || e.clock.unread || now.Sub(e.pausedAt) < n.cfg.HibernateAfter {
 			return
 		}
 		// Destroy breaks the connections of open requests, while a resume lets
@@ -2029,6 +2066,10 @@ func (n *Node) serveGuest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer done()
+	e.called()
+	req, closed := e.whileOpen(req, cutWithRun(r))
+	defer closed()
+	w = noteInput(w, req, e)
 	rec := n.recordExec(e, body, byIn(r.Context()))
 	defer rec.finish()
 	path := "/" + r.PathValue("path")
@@ -2088,6 +2129,8 @@ func (n *Node) servePreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer done()
+	req, closed := e.whileOpen(req, true)
+	defer closed()
 	id := e.vm()
 	rt := transport.RoundTripper(func(ctx context.Context) (net.Conn, error) {
 		return n.cfg.Runtime.Dial(ctx, id, proto.VsockPreviewPort)

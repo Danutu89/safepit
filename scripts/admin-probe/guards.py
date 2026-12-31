@@ -5,7 +5,8 @@ library only.
 
 An owner may have few requests open at once and few new sandboxes in a minute,
 and then may start none at all: what runs goes on, and what sleeps isn't woken
-until that ends.
+until that ends. Its sandboxes are paused for being idle when it says, and after
+their longest time, here of seconds, whatever goes on in them.
 """
 import json
 import os
@@ -63,6 +64,20 @@ def sh(id, script, want=200):
     return call("POST", f"/v1/sandboxes/{id}/exec", {"shell": script}, want)
 
 
+def paused(id, why, within):
+    """Waits until the sandbox sleeps, and returns after how many seconds."""
+    since = time.monotonic()
+    while True:
+        got = call("GET", f"/v1/sandboxes/{id}")
+        took = time.monotonic() - since
+        if got["state"] != "running":
+            is_("why it sleeps", got.get("pause_reason"), why)
+            return took
+        if took > within:
+            fail(f"{id} still runs after {within} s, want {why}: {got}")
+        time.sleep(0.5)
+
+
 small = {"template": "base", "vcpus": 1, "memory_mib": 512, "timeout_sec": 900}
 
 # Requests at the same moment, and starts.
@@ -101,4 +116,49 @@ if int(sh(one, "wc -l < ticks")["stdout"]) <= ticks:
     fail("what ran in it does not go on")
 call("DELETE", f"/v1/sandboxes/{one}", want=204)
 say("nothing woke a sandbox whose owner may start none, and then it went on")
+# After how long an idle sandbox is paused.
+owner({"limits": {"idle_pause": {"min_sec": 5, "max_sec": 5, "can_disable": False}}})
+for sec, name in ((-1, "idle_pause_max_sec"), (6, "idle_pause_max_sec"), (4, "idle_pause_min_sec")):
+    got = call("POST", "/v1/sandboxes", small | {"idle_pause_sec": sec}, 403)
+    is_(f"why {sec} s are refused", (got["code"], got["limit"]["name"]), ("limit_exceeded", name))
+one = call("POST", "/v1/sandboxes", small, 201)
+is_("its idle time", one.get("idle_pause_sec"), 5)
+one = one["id"]
+paused(one, "idle", 60)
+owner({"limits": {}})
+is_("never", call("PATCH", f"/v1/sandboxes/{one}", {"idle_pause_sec": -1})["idle_pause_sec"], -1)
+say("an idle sandbox was paused when its owner's limits say")
+
+# The end of a run. What runs in the background doesn't move it, a call does.
+owner({"limits": {"max_run": {"start_sec": 15, "most_sec": 25}}})
+sh(one, "rm -f ticks; nohup sh -c 'while :; do echo $$ >> ticks; sleep 0.2; done' > /dev/null 2>&1 &")
+if not call("GET", f"/v1/sandboxes/{one}").get("run_ends_at"):
+    fail("nobody says when the run ends")
+took = paused(one, "max_run", 60)
+if took < 10:
+    fail(f"it was paused after {took:.0f} s, want about 15")
+before = sh(one, "sort -u ticks; wc -l < ticks")["stdout"].split()
+time.sleep(1)
+after = sh(one, "sort -u ticks; wc -l < ticks")["stdout"].split()
+if len(after) != 2 or after[0] != before[0] or int(after[1]) <= int(before[1]):
+    fail(f"what ran in it does not go on: {before}, then {after}")
+since = time.monotonic()
+while call("GET", f"/v1/sandboxes/{one}")["state"] == "running" and time.monotonic() - since < 60:
+    if time.monotonic() - since < 18:
+        sh(one, "true")
+    time.sleep(1)
+is_("why it sleeps", call("GET", f"/v1/sandboxes/{one}").get("pause_reason"), "max_run")
+took = time.monotonic() - since
+if not 16 < took < 50:
+    fail(f"called for 18 s it was paused after {took:.0f} s, want about 24")
+call("DELETE", f"/v1/sandboxes/{one}", want=204)
+say("a run ended although a program ran in it, later when it was called, and went on with the next call")
+
+job = call("POST", "/v1/sandboxes", small | {"run": {"cmd": ["sleep", "600"]}}, 201)["id"]
+paused(job, "max_run", 60)
+run = call("GET", f"/v1/sandboxes/{job}")["run"]
+is_("the command it was made for", (run["state"], run.get("reason")), ("interrupted", "max_run"))
+is_("the same command, awake again", sh(job, "[ ! -d /proc/1 ] && echo 0 || cat /proc/[0-9]*/comm | grep -cx sleep; true")["stdout"], "0\n")
+call("DELETE", f"/v1/sandboxes/{job}", want=204)
+say("the command of a sandbox made for one was stopped at the end")
 print("the guards of an owner: OK")

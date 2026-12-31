@@ -51,6 +51,8 @@ type OwnerLimits struct {
 	MaxSnapshots           *int               `json:"max_snapshots,omitempty"`
 	MaxRequests            *int               `json:"max_requests,omitempty"`
 	MaxStarts              *proto.StartLimits `json:"max_starts,omitempty"`
+	IdlePause              *proto.IdlePause   `json:"idle_pause,omitempty"`
+	MaxRun                 *proto.MaxRun      `json:"max_run,omitempty"`
 }
 
 // The names of the limits, as in the JSON of OwnerLimits.
@@ -157,6 +159,10 @@ func (e *LimitError) Error() string {
 		return fmt.Sprintf("a disk of %d MiB is more than the %d that a sandbox of this owner may have", e.Asked, e.Max)
 	}
 	switch e.Name {
+	case LimitIdlePauseMin:
+		return fmt.Sprintf("idle_pause_sec must be at least %d for a sandbox of this owner", e.Max)
+	case LimitIdlePauseMax:
+		return fmt.Sprintf("idle_pause_sec must be from 1 to %d for a sandbox of this owner, or 0", e.Max)
 	case LimitSnapshots:
 		return fmt.Sprintf("there are %d snapshots, and this owner may have %d: delete some", e.Used, e.Max)
 	case LimitStartsMinute, LimitStartsHour, LimitStartsDay:

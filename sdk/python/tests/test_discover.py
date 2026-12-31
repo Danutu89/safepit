@@ -307,3 +307,13 @@ def test_a_sandbox_for_one_command(both: Both) -> None:  # noqa: F811
     with pytest.raises(SafepitError, match="too old for run"):
         create(RunCommand("job"), answer(SANDBOX), answer({}))
     assert paths(both) == ["POST /v1/sandboxes", "DELETE /v1/sandboxes/sb1"]
+
+
+def test_how_long_a_sandbox_runs_and_stays_idle(both: Both) -> None:  # noqa: F811
+    run = {"state": "interrupted", "started_at": AT, "error": "too long", "reason": "max_run"}
+    row = {**SANDBOX, "idle_pause_sec": 1800, "run_ends_at": AT, "run": run}
+    sandbox = both.run(lambda client, wait: wait(client.create(idle_pause_sec=1800)), answer(row))
+    assert (sandbox.idle_pause_sec, sandbox.run_ends_at) == (1800, WHEN)
+    assert sandbox.run is not None and sandbox.run.reason == "max_run"
+    assert [json.loads(r.body) for r in both.server.requests] == [{"idle_pause_sec": 1800}]
+    assert both.run(lambda client, wait: wait(client.get("sb1")), answer(SANDBOX)).run_ends_at is None

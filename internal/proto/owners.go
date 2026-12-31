@@ -27,6 +27,8 @@ type OwnerLimits struct {
 	MaxSnapshots           *int         `json:"max_snapshots,omitempty" doc:"Snapshots, also those being made. Left out: 100. -1: no limit"`
 	MaxRequests            *int         `json:"max_requests,omitempty" doc:"Requests to the sandboxes at the same moment. Left out or -1: no limit"`
 	MaxStarts              *StartLimits `json:"max_starts,omitempty" doc:"Creates and forks. Left out: no limit"`
+	IdlePause              *IdlePause   `json:"idle_pause,omitempty" doc:"After how long an idle sandbox is paused. Left out: whatever it asks for, or its node does"`
+	MaxRun                 *MaxRun      `json:"max_run,omitempty" doc:"How long a sandbox runs until it is paused. Left out: no limit"`
 }
 
 // StartLimits is how many sandboxes an owner may start in a time.
@@ -34,6 +36,37 @@ type StartLimits struct {
 	Minute *int `json:"minute,omitempty" doc:"In the last 60 seconds. Left out or -1: no limit"`
 	Hour   *int `json:"hour,omitempty" doc:"In the last 60 minutes. Left out or -1: no limit"`
 	Day    *int `json:"day,omitempty" doc:"In the day, in UTC. Left out or -1: no limit"`
+}
+
+// IdlePause bounds IdleLimits.IdlePauseSec.
+type IdlePause struct {
+	MinSec     int  `json:"min_sec,omitempty" doc:"The least"`
+	MaxSec     int  `json:"max_sec,omitempty" doc:"The most. Needed without can_disable"`
+	CanDisable bool `json:"can_disable" doc:"A sandbox may ask for -1: never"`
+}
+
+// Hold brings the seconds that a sandbox has within p, which can be nil: 0 and
+// less are never.
+func (p *IdlePause) Hold(sec int) int {
+	if p == nil {
+		return max(sec, 0)
+	}
+	if sec <= 0 {
+		if p.CanDisable {
+			return 0
+		}
+		return p.MaxSec
+	}
+	if p.MaxSec > 0 {
+		sec = min(sec, p.MaxSec)
+	}
+	return max(sec, p.MinSec)
+}
+
+// MaxRun is how long a sandbox runs, from when it was made, woken or resumed.
+type MaxRun struct {
+	StartSec int `json:"start_sec" doc:"From then on, and from each call"`
+	MostSec  int `json:"most_sec" doc:"From then on, however often it is called"`
 }
 
 // StartsInUse is what counts towards StartLimits.
@@ -51,12 +84,17 @@ type StartsBlocked struct {
 	URL     string `json:"url,omitempty" doc:"Where the owner can change it; https"`
 }
 
-// NodeGuard is what a node has to know of the owner of a sandbox. It is the
+// NodeGuard is what a node has to know of a sandbox and its owner. It is the
 // body of PUT /internal/v1/sandboxes/{id}/guard, and says all there is: what is
 // left out doesn't hold any more.
 type NodeGuard struct {
 	// NoStart: nothing wakes the sandbox.
 	NoStart *StartsBlocked `json:"no_start,omitempty"`
+	// IdlePauseSec is that of the sandbox, not of its owner. nil: as the node
+	// knows it.
+	IdlePauseSec *int       `json:"idle_pause_sec,omitempty"`
+	IdlePause    *IdlePause `json:"idle_pause,omitempty"`
+	MaxRun       *MaxRun    `json:"max_run,omitempty"`
 }
 
 // OwnerDefault is a template or a snapshot, and maybe a size.

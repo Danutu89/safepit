@@ -111,7 +111,8 @@ func (n *Node) Unsuspend(ctx context.Context, id string) (*proto.NodeSandbox, er
 	return n.view(e), nil
 }
 
-// recordPause writes down who paused e, for the next process. Caller holds e.op.
+// recordPause writes down who paused e and when it is idle, for the next process.
+// Caller holds e.op.
 func (n *Node) recordPause(e *entry) error {
 	if e.recorded {
 		if err := n.record(e, e.policy, e.spec); err != nil {

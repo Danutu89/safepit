@@ -152,7 +152,7 @@ PATCH /admin/v1/owners/ws_7f3k
 
 ## Guards
 
-🟡 **Partly built.** `max_snapshots`, `max_requests`, `max_starts` and `starts_blocked` work. `idle_pause`, `max_run`, `cpu` and `egress_rate` are ⬜ not built yet, and a server refuses them with `400`. `owner_guard` is in `features` once all of this section works.
+🟡 **Partly built.** `max_snapshots`, `max_requests`, `max_starts`, `starts_blocked`, `idle_pause` and `max_run` work. `cpu` and `egress_rate` are ⬜ not built yet, and a server refuses them with `400`. `owner_guard` is in `features` once all of this section works.
 
 More limits for `PATCH /admin/v1/owners/{owner}`, for accounts that whoever runs the server can't trust yet, such as those of a free plan. Every one is optional. Left out, nothing changes for the owner, so a server that sets none works as before.
 
@@ -221,19 +221,16 @@ While an owner has `starts_blocked`, whatever would start a sandbox is `403` wit
 
 ### Idle pause
 
-⬜ Not built yet.
-
 `idle_pause_sec` is new in `POST /v1/sandboxes` and `PATCH /v1/sandboxes/{id}`, for owners without limits too: seconds until an idle sandbox is paused, `0` for the time of its node, `-1` for never.
 
-- `min_sec` and `max_sec` are the least and the most. What a sandbox has is always brought within them, whether it came from a request, a key or its node, and for sandboxes that are there too. The value that was set is kept, and holds again when the limits allow it.
+- `min_sec` and `max_sec` are the least and the most. `max_sec` can be left out only with `can_disable`, and is then no limit. What a sandbox has is always brought within them, whether it came from a request, a key or its node, and for sandboxes that are there too. The value that was set is kept, and holds again when the limits allow it.
 - A **request** for something outside is refused, as for every limit. `-1` needs `can_disable: true`; without `idle_pause` in the limits, it is allowed.
 - `idle_pause_sec` in a `Sandbox` is what holds now. It isn't there when only the node decides.
 - A key whose policy has an `idle_pause_sec` can ask for less than that, not for more. `-1` can't be together with `idle_delete_sec`.
-- `PATCH` wakes nothing, and needs the node: `503` while that isn't connected.
+- `PATCH` wakes nothing, and needs the node: `503` while that isn't connected, `409 node_too_old` when it doesn't know the field.
+- `sp create --idle-pause 30m`, `sp set --idle-pause never`, and for the owner `sp owner set --idle-pause 30m..30m` ([CLI.md](CLI.md#limits-of-an-owner)).
 
 ### The end of a run
-
-⬜ Not built yet.
 
 A **run** begins when a sandbox is made, wakes or is resumed. With `max_run` it ends `start_sec` later. Each call from outside moves the end to `start_sec` from then, but never past `most_sec` from the beginning.
 
@@ -243,7 +240,10 @@ A **run** begins when a sandbox is made, wakes or is resumed. With `max_run` it 
 - **The next call** wakes it, as after `idle`, and begins another run.
 - `run_ends_at` in `GET /v1/sandboxes/{id}` says when, while it runs.
 - **A sandbox with [`run`](#a-sandbox-that-runs-one-command)** would sleep for ever, since nobody calls it. Its command is stopped at the end, `run.state` is `interrupted` with `"reason": "max_run"` beside `error`, and `on_exit` holds as after any other end.
-- A pause for being idle ends a run too. The end is kept over a restart of the node.
+- A pause for being idle ends a run too. The end is kept over a restart of the node; one that ends without a word forgets calls of the last 30 seconds.
+- The node looks every second, so the pause comes a little after `run_ends_at`. One that fails is tried again.
+- An editor or a script that connects again by itself is the next call, and begins another run.
+- `sp owner set --max-run 2h..8h` sets it from the command line.
 
 ### Shared CPUs
 
@@ -822,7 +822,7 @@ What the service must do:
 | Usage | Not counted; the node is in `unmetered_nodes` |
 | Events | Those of the gateway; what the node does by itself is `reconciled` |
 | Who ran a command | `by` isn't there |
-| [Guards](#guards), of which ⬜ `idle_pause`, `max_run`, `cpu` and `egress_rate` | `max_snapshots`, `max_requests` and `max_starts` hold, since the gateway checks them. An owner with any of the others gets no sandbox there: `409 node_too_old`. For one that is there already they don't hold until the node is upgraded, except that the gateway refuses to wake it while starts are blocked |
+| [Guards](#guards), of which ⬜ `cpu` and `egress_rate`. Also `idle_pause_sec` of `-1`, whoever asks for it | `max_snapshots`, `max_requests` and `max_starts` hold, since the gateway checks them. An owner with any of the others gets no sandbox there: `409 node_too_old`. For one that is there already they don't hold until the node is upgraded, except that the gateway refuses to wake it while starts are blocked |
 
 **Going back.** An older gateway ignores [guards](#guards) that are set and applies none; its own `PATCH` of `limits` removes them. A node keeps what it knows of them in files of their own, not in the records of its sandboxes, so an older node can still take those back. It then applies none of them either.
 

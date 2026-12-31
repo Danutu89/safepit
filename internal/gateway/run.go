@@ -134,6 +134,9 @@ func (s *Server) runEnded(ctx context.Context, sb store.Sandbox, how proto.Sandb
 	if next.ExitedAt.Before(r.StartedAt) {
 		next.ExitedAt = &r.StartedAt
 	}
+	if how.State == proto.RunInterrupted && how.Reason == proto.RunMaxRun {
+		next.Reason = how.Reason
+	}
 	if how.State == proto.RunExited {
 		next.ExitCode, next.OOMKilled, next.TimedOut = how.ExitCode, how.OOMKilled, how.TimedOut
 	}

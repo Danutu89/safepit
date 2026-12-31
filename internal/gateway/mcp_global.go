@@ -168,7 +168,7 @@ func (s *Server) lifecycleTool(r *http.Request, name string, raw json.RawMessage
 		if err != nil {
 			return "", true, err
 		}
-		return toolJSON(toMCP(sb)), false, nil
+		return toolJSON(toMCP(c, sb)), false, nil
 	case "list_sandboxes":
 		if err := strictArgs(raw, &struct{}{}); err != nil {
 			return "list_sandboxes: " + err.Error(), true, nil
@@ -179,7 +179,7 @@ func (s *Server) lifecycleTool(r *http.Request, name string, raw json.RawMessage
 		}
 		out := make([]mcpSandbox, 0, len(list))
 		for _, sb := range list {
-			out = append(out, toMCP(sb))
+			out = append(out, toMCP(c, sb))
 		}
 		return toolJSON(map[string]any{"sandboxes": out}), false, nil
 	case "fork_sandbox":
@@ -203,7 +203,7 @@ func (s *Server) lifecycleTool(r *http.Request, name string, raw json.RawMessage
 		if err != nil {
 			return "", true, err
 		}
-		return toolJSON(toMCP(child)), false, nil
+		return toolJSON(toMCP(c, child)), false, nil
 	case "stop_sandbox":
 		var a struct {
 			SandboxID string `json:"sandbox_id"`
@@ -248,7 +248,7 @@ type mcpSandbox struct {
 	Note  string              `json:"note,omitempty"`
 }
 
-func toMCP(sb store.Sandbox) mcpSandbox {
+func toMCP(c caller, sb store.Sandbox) mcpSandbox {
 	note := ""
 	if sb.Queue != nil {
 		note = "This sandbox waits for a free place and has not started: other tools fail on it until list_sandboxes shows it as running. It starts by itself, or is deleted at queue.expires_at. stop_sandbox takes it out of the queue; stopping another sandbox makes room."
@@ -256,7 +256,7 @@ func toMCP(sb store.Sandbox) mcpSandbox {
 	return mcpSandbox{
 		Queue: queueOf(sb), Note: note,
 		SandboxID: sb.ID, Name: sb.Name, State: sb.State, Template: sb.TemplateID, ParentID: sb.ParentID,
-		CreatedAt: sb.CreatedAt, ExpiresAt: sb.ExpiresAt, Metadata: sb.Metadata, IdleLimits: idleLimits(sb),
+		CreatedAt: sb.CreatedAt, ExpiresAt: sb.ExpiresAt, Metadata: sb.Metadata, IdleLimits: idleNow(c.limits(), sb),
 	}
 }
 

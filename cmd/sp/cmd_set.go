@@ -10,7 +10,7 @@ import (
 	"github.com/Danutu89/safepit/internal/proto"
 )
 
-const setUsage = "usage: sp set <id> [--name N] [--timeout D|never] [--json] [--url URL]"
+const setUsage = "usage: sp set <id> [--name N] [--timeout D|never] [--idle-pause D|never|default] [--json] [--url URL]"
 
 func cmdSet(args []string) error {
 	fs := cliFlagSet("set")
@@ -33,9 +33,10 @@ func cmdSet(args []string) error {
 		req.TimeoutSec = &sec
 		return nil
 	})
+	idlePauseFlag(fs, func(sec int) { req.IdlePauseSec = &sec })
 	fs.Usage = func() {
 		fmt.Fprintln(cliErr, setUsage)
-		fmt.Fprintln(cliErr, "Changes the name of a sandbox, or when it is deleted. It may be paused, and stays so.")
+		fmt.Fprintln(cliErr, "Changes the name of a sandbox, when it is deleted, or after how long it is paused. It may be paused, and stays so.")
 		cliPrintDefaults(fs)
 	}
 	id, err := parseOneArg(fs, args)
@@ -49,7 +50,7 @@ func cmdSet(args []string) error {
 		return errors.New(setUsage)
 	}
 	if req == (proto.UpdateSandboxRequest{}) {
-		return errors.New("nothing to change: give --name, --timeout or both")
+		return errors.New("nothing to change: give at least one of --name, --timeout and --idle-pause")
 	}
 	base, c, err := cliConnect(*urlFlag)
 	if err != nil {
@@ -70,6 +71,15 @@ func cmdSet(args []string) error {
 		says += " and is not deleted by itself"
 	} else {
 		says += " and is deleted " + humanUntil(time.Until(*sb.ExpiresAt))
+	}
+	switch {
+	case req.IdlePauseSec == nil:
+	case sb.IdlePauseSec == proto.NeverPause:
+		says += "; it is not paused for being idle"
+	case sb.IdlePauseSec > 0:
+		says += "; it is paused after " + humanDuration(time.Duration(sb.IdlePauseSec)*time.Second) + " without a call"
+	default:
+		says += "; it is paused as its server does"
 	}
 	fmt.Fprintln(cliErr, says)
 	return nil

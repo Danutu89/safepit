@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"flag"
 	"io"
 	"log/slog"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/Danutu89/safepit/internal/app"
 	"github.com/Danutu89/safepit/internal/proto"
+	"github.com/Danutu89/safepit/internal/store"
 )
 
 // The command changes the store beside a running server, which obeys.
@@ -60,6 +62,19 @@ func TestOwnerCommand(t *testing.T) {
 		t.Errorf("the limits of the account: %+v %v", o.Limits, err)
 	}
 	must("set", id, "--max-snapshots=unset", "--max-requests=unset", "--max-starts-minute=unset", "--max-starts-day=unset")
+	for args, want := range map[string]string{
+		"--idle-pause=30m --max-run=2h..8h": "idle-pause=30m..30m max-run=2h..8h",
+		"--idle-pause=0..90s":               "idle-pause=0s..1m30s max-run=2h..8h",
+		"--idle-pause=1m..never":            "idle-pause=1m..never max-run=2h..8h",
+	} {
+		must(append([]string{"set", id, "--max-run=2h..8h"}, strings.Fields(args)...)...)
+		if out := must("ls"); !strings.Contains(out, want) {
+			t.Errorf("%s: %s", args, out)
+		}
+	}
+	if out := must("set", id, "--idle-pause=unset", "--max-run=unset"); strings.Contains(out, "idle-pause") || strings.Contains(out, "max-run") {
+		t.Errorf("%s", out)
+	}
 	_, err = c.CreateSandbox(t.Context(), proto.CreateSandboxRequest{MemoryMiB: 2048})
 	if err == nil || !strings.Contains(err.Error(), "1024") {
 		t.Errorf("over the limit: %v", err)
@@ -70,12 +85,21 @@ func TestOwnerCommand(t *testing.T) {
 	}
 
 	for _, bad := range [][]string{{"set", id}, {"set"}, {"set", id, "--default=none"},
-		{"suspend", id}, {"suspend", id, "--reason="}, {"resume", "nobody"}, {"set", id, "--default=base", "--default-snapshot=x"}, {"set", id, "--default-vcpus=2"}} {
+		{"suspend", id}, {"suspend", id, "--reason="}, {"resume", "nobody"}, {"set", id, "--default=base", "--default-snapshot=x"}, {"set", id, "--default-vcpus=2"},
+		{"set", id, "--idle-pause=2h..1h"}, {"set", id, "--max-run=8h..2h"}} {
 		if out, err := owner(bad...); err == nil {
 			t.Errorf("sp owner %v: %s", bad, out)
 		}
 	}
 
+	fs := flag.NewFlagSet("owner set", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	ownerTimeFlags(fs, new([]func(*store.OwnerLimits)))
+	for _, bad := range []string{"--idle-pause=never", "--idle-pause=30", "--idle-pause=..", "--max-run=2h..never", "--max-run=0", "--max-run=1.5s", "--max-run=-1h"} {
+		if fs.Parse([]string{bad}) == nil {
+			t.Errorf("%s is fine", bad)
+		}
+	}
 	for _, bad := range []string{"-1", "x", ""} {
 		if n, err := countLimit(bad); err == nil {
 			t.Errorf("%q is a limit of %d", bad, n)

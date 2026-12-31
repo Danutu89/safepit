@@ -1288,6 +1288,7 @@ func bodyTooLarge(err error) error {
 // show is sb as c gets it.
 func (c caller) show(sb store.Sandbox) proto.Sandbox {
 	out := toProto(sb)
+	out.IdleLimits = idleNow(c.limits(), sb)
 	if c.policy == nil {
 		out.KeyID, out.ParentID, out.Snapshot = sb.APIKeyID, sb.ParentID, sb.FromSnapshot
 	}

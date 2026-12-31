@@ -65,6 +65,15 @@ type Frame struct {
 	Data []byte
 }
 
+// HeaderSize is what comes before the payload of a frame.
+const HeaderSize = header
+
+// Header reads the HeaderSize bytes of h: the type of the frame, and how long
+// its payload is.
+func Header(h []byte) (typ byte, size int) {
+	return h[0], int(binary.BigEndian.Uint32(h[1:HeaderSize]))
+}
+
 func limit(typ byte) int {
 	switch typ {
 	case Start:

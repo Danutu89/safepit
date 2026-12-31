@@ -386,7 +386,7 @@ func (s *Server) tellGuards(ctx context.Context) {
 				go func() {
 					defer wg.Done()
 					defer func() { <-slots }()
-					if err := s.tellGuard(ctx, nc, sb); err != nil && !errors.Is(err, errNotTold) && ctx.Err() == nil {
+					if err := s.tellGuard(ctx, n, nc, sb); err != nil && !errors.Is(err, errNotTold) && ctx.Err() == nil {
 						s.log.Warn("a node was not told what holds for a sandbox, will retry", "sandbox", sb.ID, "node", id, "err", err)
 					}
 				}()
@@ -396,15 +396,23 @@ func (s *Server) tellGuards(ctx context.Context) {
 	}
 }
 
-// tellGuard tells the node of sb what its owner may do now.
-func (s *Server) tellGuard(ctx context.Context, nc *nodeConn, sb store.Sandbox) error {
+// tellGuard tells the node of sb, n, what holds for it now. One that knows only
+// a part of that is told each time, as nobody can say later which part it was.
+func (s *Server) tellGuard(ctx context.Context, n store.Node, nc *nodeConn, sb store.Sandbox) error {
 	ctx, cancel := context.WithTimeout(ctx, guardTimeout)
 	defer cancel()
+	sb, err := s.cfg.Store.GetSandbox(ctx, sb.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		return errNotTold
+	}
+	if err != nil {
+		return err
+	}
 	own, err := s.ownerOf(ctx, sb.OwnerID)
 	if err != nil {
 		return err
 	}
-	g := own.Guard()
+	g := store.GuardOf(own, sb)
 	err = nc.do(ctx, http.MethodPut, "/internal/v1/sandboxes/"+sb.ID+"/guard", g, nil)
 	var ae *apiError
 	if errors.As(err, &ae) && (ae.code == http.StatusNotFound || ae.code == http.StatusGone || ae.code == http.StatusConflict) {
@@ -413,7 +421,10 @@ func (s *Server) tellGuard(ctx context.Context, nc *nodeConn, sb store.Sandbox) 
 	if err != nil {
 		return err
 	}
-	err = s.cfg.Store.MarkGuarded(ctx, sb.ID, sb.NodeID, g)
+	if !knowsAll(n, guardNeeds(g)) {
+		return errNotTold // the rest when it is upgraded
+	}
+	err = s.cfg.Store.MarkGuarded(ctx, sb.ID, n.ID, g)
 	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrConflict) {
 		return errNotTold // deleted, or it changed again
 	}
@@ -431,7 +442,7 @@ func (s *Server) guarded(ctx context.Context, nc *nodeConn, sb store.Sandbox) bo
 		if !nodeCan(n, proto.NodeFeatureGuard) {
 			return false
 		}
-		err = s.tellGuard(ctx, nc, sb)
+		err = s.tellGuard(ctx, n, nc, sb)
 	}
 	if err != nil && !errors.Is(err, errNotTold) && ctx.Err() == nil {
 		s.log.Warn("a node was not told what holds for a sandbox", "sandbox", sb.ID, "node", sb.NodeID, "err", err)

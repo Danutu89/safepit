@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Danutu89/safepit/internal/proto"
 )
@@ -50,11 +51,44 @@ func (n *Node) SetGuard(ctx context.Context, id string, g proto.NodeGuard) (*pro
 		return nil, err
 	}
 	defer e.op.Unlock()
-	if err := n.saveGuard(e.id, g); err != nil {
-		return nil, err // the gateway tries again
+	old, idle, clock := e.guard, e.idle.IdlePauseSec, e.clock.saved()
+	undo := func(err error) error { // the gateway tries again
+		e.guard, e.idle.IdlePauseSec = old, idle
+		e.clock.take(clock, old.MaxRun)
+		return err
+	}
+	if own := g.IdlePauseSec; own != nil && *own != idle {
+		e.idle.IdlePauseSec = *own
+		if err := n.recordPause(e); err != nil { // the records have it
+			return nil, undo(err)
+		}
+	}
+	g.IdlePauseSec = nil
+	if !same(old.MaxRun, g.MaxRun) {
+		e.clock.begin(time.Now(), g.MaxRun)
 	}
 	e.guard = g
+	if err := n.saveGuard(e); err != nil {
+		return nil, undo(err)
+	}
+	n.showIdle(e)
 	return n.view(e), nil
+}
+
+func same[T comparable](a, b *T) bool { return a == b || a != nil && b != nil && *a == *b }
+
+// showIdle notes after how long e is paused, once somebody set anything about
+// that. Caller holds e.op, or is the only one that knows e.
+func (n *Node) showIdle(e *entry) {
+	if e.idle.IdlePauseSec == 0 && e.guard.IdlePause == nil {
+		e.shownIdle.Store(nil)
+		return
+	}
+	sec := int(n.pauseAfter(e) / time.Second)
+	if sec == 0 {
+		sec = proto.NeverPause
+	}
+	e.shownIdle.Store(&sec)
 }
 
 func (n *Node) handleGuard(w http.ResponseWriter, r *http.Request) {
@@ -73,14 +107,23 @@ func (n *Node) guardPath(id string) string {
 	return filepath.Join(filepath.Dir(n.records.dir), guardsDirName, id+guardSuffix)
 }
 
-// saveGuard writes g down for the sandbox id, or removes what is there when g
-// says nothing.
-func (n *Node) saveGuard(id string, g proto.NodeGuard) error {
+type savedGuard struct {
+	proto.NodeGuard
+	savedClock
+}
+
+// saveGuard writes down what holds for e, or removes what is there when that is
+// nothing. Caller holds e.op.
+func (n *Node) saveGuard(e *entry) error {
+	return n.writeGuard(e.id, savedGuard{e.guard, e.clock.saved()})
+}
+
+func (n *Node) writeGuard(id string, g savedGuard) error {
 	if n.records == nil || n.records.err != nil || !validRecordID(id) {
 		return nil // then the sandbox ends with this process
 	}
 	path := n.guardPath(id)
-	if g == (proto.NodeGuard{}) {
+	if g == (savedGuard{}) {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
@@ -98,7 +141,7 @@ func (n *Node) saveGuard(id string, g proto.NodeGuard) error {
 
 // dropGuard forgets what holds for a sandbox that has ended. Caller holds e.op.
 func (n *Node) dropGuard(e *entry) {
-	if err := n.saveGuard(e.id, proto.NodeGuard{}); err != nil {
+	if err := n.writeGuard(e.id, savedGuard{}); err != nil {
 		n.log.Warn("could not remove what holds for a sandbox that is gone", "sandbox", e.id, "err", err)
 	}
 }
@@ -121,11 +164,16 @@ func (n *Node) findGuards() {
 		path := filepath.Join(dir, f.Name())
 		if id, ok := strings.CutSuffix(f.Name(), guardSuffix); ok && !strings.HasPrefix(f.Name(), recordTmp) {
 			if e, here := n.get(id); here {
+				var g savedGuard
 				b, err := os.ReadFile(path)
 				if err == nil {
-					err = json.Unmarshal(b, &e.guard)
+					err = json.Unmarshal(b, &g)
 				}
-				if err != nil {
+				if err == nil {
+					e.guard = g.NodeGuard
+					e.clock.take(g.savedClock, g.MaxRun)
+					n.showIdle(e)
+				} else {
 					n.log.Warn("what holds for a sandbox can't be read", "sandbox", id, "err", err)
 				}
 				continue
