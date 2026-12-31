@@ -411,6 +411,7 @@ func (m *Memory) updateSandbox(s Sandbox, evs ...Event) error {
 		s.NodeID, s.State = old.NodeID, old.State
 	}
 	s.MoveID, s.MoveTo, s.Moves = old.MoveID, old.MoveTo, old.Moves
+	s.Sleep, s.SleepN = old.Sleep, old.SleepN
 	if s.GuardDue = old.GuardDue; s.NodeID != old.NodeID {
 		s.Suspended, s.GuardDue = "", true
 	}

@@ -268,14 +268,14 @@ func (s *SQL) importState(ctx context.Context, d memData) error {
 		}
 		q := `INSERT INTO sandboxes
 			(id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at,
-			 api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended, told_state, told_at, name, secret_state, run, end_reason, move_id, move_to, moves)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ` + s.metaExpr() + `, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+			 api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended, told_state, told_at, name, secret_state, run, end_reason, move_id, move_to, moves, sleep, sleep_n)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ` + s.metaExpr() + `, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 		if err := exec(q,
 			sb.ID, sb.OwnerID, sb.TemplateID, nullStr(sb.NodeID), sb.Runtime, sb.State,
 			nullStr(sb.SnapshotKey), nullStr(sb.ParentID), meta, s.timePtr(sb.ExpiresAt), sb.PreviewAuth,
 			s.timeArg(sb.CreatedAt), s.timeArg(sb.UpdatedAt), s.timePtr(sb.DeletedAt),
 			sb.APIKeyID, sb.EgressPolicy, sb.IdlePauseSec, sb.IdleDeleteSec, sb.StateReason, sb.AgentAuth, sb.DesktopLinkGen,
-			sb.VCPUs, sb.MemoryMiB, sb.DiskMiB, sb.StoredBytes, sb.FromSnapshot, sb.Suspended, sb.ToldState, sb.ToldAt, sb.Name, sb.SecretState, sb.Run, sb.EndReason, sb.MoveID, sb.MoveTo, sb.Moves); err != nil {
+			sb.VCPUs, sb.MemoryMiB, sb.DiskMiB, sb.StoredBytes, sb.FromSnapshot, sb.Suspended, sb.ToldState, sb.ToldAt, sb.Name, sb.SecretState, sb.Run, sb.EndReason, sb.MoveID, sb.MoveTo, sb.Moves, sb.Sleep, sb.SleepN); err != nil {
 			return err
 		}
 	}

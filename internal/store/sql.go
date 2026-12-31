@@ -865,6 +865,7 @@ func migrationsFor(pg bool) []migration {
 			{version: 40, sql: replicaNamesSchema(pg)},
 			{version: 41, sql: movingIndex, concurrently: true},
 			{version: 44, sql: snapshotKeysSchema(pg)},
+			{version: 45, sql: sleepsSchema(pg)},
 		}
 	}
 	return []migration{
@@ -910,6 +911,7 @@ func migrationsFor(pg bool) []migration {
 		{version: 40, sql: replicaNamesSchema(pg)},
 		{version: 41, sql: movingIndex},
 		{version: 44, sql: snapshotKeysSchema(pg)},
+		{version: 45, sql: sleepsSchema(pg)},
 	}
 }
 
@@ -1334,7 +1336,7 @@ func (s *SQL) insertSandboxRow(ctx context.Context, tx *sql.Tx, sb Sandbox) erro
 	return err
 }
 
-const selectSandboxCols = "id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at, api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended, told_state, told_at, name, secret_state, run, end_reason, guard_due, move_id, move_to, moves, (SELECT suspended_at FROM owners WHERE owners.id = sandboxes.owner_id)"
+const selectSandboxCols = "id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at, api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended, told_state, told_at, name, secret_state, run, end_reason, guard_due, move_id, move_to, moves, sleep, sleep_n, (SELECT suspended_at FROM owners WHERE owners.id = sandboxes.owner_id)"
 
 func scanSandbox(sc interface{ Scan(...any) error }) (Sandbox, error) {
 	var sb Sandbox
@@ -1343,7 +1345,7 @@ func scanSandbox(sc interface{ Scan(...any) error }) (Sandbox, error) {
 	err := sc.Scan(&sb.ID, &sb.OwnerID, &sb.TemplateID, &nodeID, &sb.Runtime, &sb.State,
 		&snapKey, &parentID, &metaRaw, &expires, &previewAuth, &created, &updated, &deleted,
 		&sb.APIKeyID, &sb.EgressPolicy, &sb.IdlePauseSec, &sb.IdleDeleteSec, &sb.StateReason, &sb.AgentAuth, &sb.DesktopLinkGen,
-		&sb.VCPUs, &sb.MemoryMiB, &sb.DiskMiB, &sb.StoredBytes, &sb.FromSnapshot, &sb.Suspended, &sb.ToldState, &sb.ToldAt, &sb.Name, &sb.SecretState, &sb.Run, &sb.EndReason, &due, &sb.MoveID, &sb.MoveTo, &sb.Moves, &suspended)
+		&sb.VCPUs, &sb.MemoryMiB, &sb.DiskMiB, &sb.StoredBytes, &sb.FromSnapshot, &sb.Suspended, &sb.ToldState, &sb.ToldAt, &sb.Name, &sb.SecretState, &sb.Run, &sb.EndReason, &due, &sb.MoveID, &sb.MoveTo, &sb.Moves, &sb.Sleep, &sb.SleepN, &suspended)
 	if err != nil {
 		return Sandbox{}, err
 	}

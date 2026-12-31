@@ -184,6 +184,11 @@ type Sandbox struct {
 	MoveID string `json:"move_id,omitempty"`
 	MoveTo string `json:"move_to,omitempty"`
 	Moves  int    `json:"moves,omitempty"`
+	// Sleep is the record in the shared bucket that another node may wake it from
+	// when its own is lost, "" when there is none. SleepN counts what the node said
+	// about it. Only SleepStore changes them.
+	Sleep  string `json:"sleep,omitempty"`
+	SleepN int64  `json:"sleep_n,omitempty"`
 	// Queue is the place of one that waits to be started; it is not a sandbox of
 	// the store yet (QueuedSandbox).
 	Queue     *QueuePlace `json:"-"`
@@ -362,6 +367,7 @@ type Store interface {
 	QueueStore
 	MoveStore
 	SnapshotKeyStore
+	SleepStore
 	GuardStore
 
 	Close() error
