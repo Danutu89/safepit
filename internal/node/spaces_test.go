@@ -6,6 +6,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Danutu89/safepit/internal/proto"
@@ -135,13 +136,12 @@ func TestDeleteSpaceIsCut(t *testing.T) {
 		round(t, w.a)
 		w.a.killed(t)
 		putKeys(w.bucket, "sandboxes/live/hibernate/manifest.json")
-		done := 0
+		var done atomic.Int64 // the node deletes several at once
 		w.bucket.Before(func(method, key string) bool {
 			if method != "DELETE" {
 				return true
 			}
-			done++
-			return done <= cut
+			return done.Add(1) <= int64(cut)
 		})
 		code := clearSpace(t, w.b, "sb1")
 		w.bucket.Before(nil)
