@@ -392,7 +392,7 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	}
 	err = nc.do(ctx, http.MethodPost, path, proto.NodeCreateRequest{
 		ID: sb.ID, Template: req.Template, Env: req.Env, VCPUs: req.VCPUs, MemoryMiB: req.MemoryMiB, DiskMiB: req.DiskMiB, Egress: forNode(egress),
-		Auth: sessions, IdleLimits: idle, Run: req.Run,
+		Auth: sessions, IdleLimits: idle, Run: req.Run, Key: keyOf(from),
 	}, &ns)
 	if err != nil {
 		discard(err)
@@ -520,8 +520,9 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 	if err := s.createSandbox(ctx, c, child); err != nil {
 		return store.Sandbox{}, err
 	}
+	key := s.transferKey(srcNode, dest)
 	var snap proto.NodeSnapshotResponse
-	if err := nc.do(ctx, http.MethodPost, "/internal/v1/sandboxes/"+sb.ID+"/snapshot", proto.NodeSnapshotRequest{NewID: child.ID}, &snap); err != nil {
+	if err := nc.do(ctx, http.MethodPost, "/internal/v1/sandboxes/"+sb.ID+"/snapshot", proto.NodeSnapshotRequest{NewID: child.ID, Key: key}, &snap); err != nil {
 		// Only the source node was asked for anything: nothing runs yet.
 		s.dropCreate(ctx, child)
 		s.cleanupForkSnapshots(nc, "sandboxes/"+child.ID+"/fork/")
@@ -540,6 +541,7 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 		DiskMiB:        snap.DiskMiB,
 		Egress:         forNode(egress),
 		ManifestPrefix: snap.ManifestPrefix,
+		Key:            key,
 		IdleLimits:     idle,
 	}, &ns)
 	if err != nil {

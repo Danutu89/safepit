@@ -261,8 +261,12 @@ func (s *Server) forksThroughStore(ctx context.Context, sb store.Sandbox, conns 
 	src := conns[sb.NodeID]
 	prefix := "sandboxes/" + children[0].ID + "/fork/"
 	defer s.cleanupForkSnapshots(src, prefix)
+	key, err := s.transferKeyFor(ctx, conns)
+	if err != nil {
+		return err
+	}
 	var snap proto.NodeSnapshotResponse
-	if err := src.do(ctx, http.MethodPost, "/internal/v1/sandboxes/"+sb.ID+"/snapshot", proto.NodeSnapshotRequest{NewID: children[0].ID}, &snap); err != nil {
+	if err := src.do(ctx, http.MethodPost, "/internal/v1/sandboxes/"+sb.ID+"/snapshot", proto.NodeSnapshotRequest{NewID: children[0].ID, Key: key}, &snap); err != nil {
 		return err
 	}
 	if egress == nil {
@@ -279,7 +283,7 @@ func (s *Server) forksThroughStore(ctx context.Context, sb store.Sandbox, conns 
 			var ns proto.NodeSandbox
 			errs[i] = conns[child.NodeID].do(ctx, http.MethodPost, "/internal/v1/sandboxes/restore", proto.NodeRestoreRequest{
 				ID: child.ID, Template: child.TemplateID, Env: snap.Env, VCPUs: snap.VCPUs, MemoryMiB: snap.MemoryMiB, DiskMiB: snap.DiskMiB,
-				Egress: forNode(egress), ManifestPrefix: snap.ManifestPrefix, KeepSnapshot: true, IdleLimits: idleLimits(child),
+				Egress: forNode(egress), ManifestPrefix: snap.ManifestPrefix, KeepSnapshot: true, Key: key, IdleLimits: idleLimits(child),
 			}, &ns)
 			if errs[i] == nil {
 				children[i].State = ns.State
