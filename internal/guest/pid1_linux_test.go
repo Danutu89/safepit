@@ -194,8 +194,8 @@ func TestPID1(t *testing.T) {
 			if flags := fmt.Sprint(c["/sys/class/net/lo/flags"]); flags != "0x9\n<nil>" { // up, and a loopback
 				t.Errorf("lo has the flags %s", flags)
 			}
-			if mib := int(c["blocks"].(float64)) >> 10; tc.small != (mib < 48) {
-				t.Errorf("the file system has %d MiB", mib)
+			if mib := c["MiB"].(float64); tc.small && mib >= 48 || !tc.small && mib < 150 { // of 48 and 200, less the tables
+				t.Errorf("the file system has %.0f MiB", mib)
 			}
 			for _, m := range []string{"/proc ", "/sys ", "/dev ", "/dev/pts ", "/dev/shm ", "/run "} {
 				if tc.cmdline == "" && !slices.ContainsFunc(c["mounts"].([]any), func(l any) bool { return strings.HasPrefix(l.(string), m) }) {

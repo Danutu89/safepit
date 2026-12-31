@@ -108,7 +108,7 @@ func agent() {
 	}
 	var fs syscall.Statfs_t
 	check(syscall.Statfs("/", &fs))
-	found["blocks"] = fs.Blocks
+	found["MiB"] = fs.Blocks * uint64(fs.Bsize) >> 20
 	// The first files that a process opens tell which it was given.
 	fds, err := os.ReadDir("/proc/self/fd")
 	check(err)
