@@ -76,7 +76,8 @@ func detail(r *http.Request, status int, h http.Header, d proto.ErrorDetail) pro
 	}
 	switch status {
 	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
-		d.Retryable = true // nothing was done
+		// Nothing was done. A limit without a wait never has room for this.
+		d.Retryable = d.Limit == nil || h.Get("Retry-After") != ""
 	case http.StatusBadGateway, http.StatusGatewayTimeout:
 		d.Retryable = repeatable(r)
 	}
@@ -93,7 +94,7 @@ func errorBody(r *http.Request, d proto.ErrorDetail) any {
 			Error proto.ErrorDetail `json:"error"`
 		}{d}
 	}
-	return apiErrorBody{d.Message, d.Code, d.Retryable, d.RetryAfterSec, d.Limit}
+	return apiErrorBody{d.Message, d.Code, d.Retryable, d.RetryAfterSec, d.Limit, d.URL}
 }
 
 // apiErrorBody is an error as clients get it that don't ask for another form.
@@ -103,6 +104,7 @@ type apiErrorBody struct {
 	Retryable     bool              `json:"retryable"`
 	RetryAfterSec int               `json:"retry_after_sec,omitempty"`
 	Limit         *proto.ErrorLimit `json:"limit,omitempty"`
+	URL           string            `json:"url,omitempty"`
 }
 
 // maxProxiedError bounds the error of a node or a guest that is rewritten. A

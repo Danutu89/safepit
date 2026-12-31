@@ -16,7 +16,7 @@ func PlanOfAccount(ctx context.Context, s *SQL, read string) (plan string, err e
 	case "count":
 		q, args = countQuery, []any{"k", "o", "o"}
 	case "use":
-		q, args = useQuery, []any{"o", "o", 0, "o", "o"}
+		q, args = useQuery, []any{"o", "o", 0, "o", "o", "o"}
 	case "live":
 		q, args = liveQuery, []any{"o"}
 	case "key":

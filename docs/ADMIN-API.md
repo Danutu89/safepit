@@ -51,7 +51,7 @@ Conventions are those of [API.md](API.md#errors-and-limits): JSON, [strict bodie
 
 The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events`, `agent_accounts` and `queue`. One is there only when all of it works.
 
-⬜ Agreed but not built yet, so no server has these names: `owner_guard` ([guards](#guards)), `disk_usage` ([disks in the usage](#disks-and-all-traffic)) and `owner_nodes` ([nodes of an owner](#nodes-of-an-owner)). A server without the name refuses the fields that belong to it with `400`, so send them only when it is there.
+⬜ Agreed but not built yet, so no server has these names: `owner_guard` ([guards](#guards)), `disk_usage` ([disks in the usage](#disks-and-all-traffic)) and `owner_nodes` ([nodes of an owner](#nodes-of-an-owner)). A server without the name refuses the fields that belong to it with `400`, so send them only when it is there. Until `owner_guard` is there, a server may know a part of the guards already.
 
 ## Errors
 
@@ -110,7 +110,7 @@ An owner is there from its first key or sandbox, or from the first `PATCH` or su
 | --- | --- | --- |
 | `GET` | `/admin/v1/owners` | List, by id, in pages. `suspended=true` or `false` |
 | `GET` | `/admin/v1/owners/{owner}` | One, with what it uses (`in_use`) |
-| `PATCH` | `/admin/v1/owners/{owner}` | `{"limits"?, "default"?}`. Makes it if there is none |
+| `PATCH` | `/admin/v1/owners/{owner}` | `{"limits"?, "default"?, "starts_blocked"?}`. Makes it if there is none |
 
 ```http
 PATCH /admin/v1/owners/ws_7f3k
@@ -152,7 +152,7 @@ PATCH /admin/v1/owners/ws_7f3k
 
 ## Guards
 
-⬜ **Not built yet.** With `owner_guard` in `features` all of this section works.
+🟡 **Partly built.** `max_snapshots`, `max_requests`, `max_starts` and `starts_blocked` work. `idle_pause`, `max_run`, `cpu` and `egress_rate` are ⬜ not built yet, and a server refuses them with `400`. `owner_guard` is in `features` once all of this section works.
 
 More limits for `PATCH /admin/v1/owners/{owner}`, for accounts that whoever runs the server can't trust yet, such as those of a free plan. Every one is optional. Left out, nothing changes for the owner, so a server that sets none works as before.
 
@@ -206,6 +206,7 @@ While an owner has `starts_blocked`, whatever would start a sandbox is `403` wit
 - Not counted: requests that never reach a sandbox, such as lists and `GET` of one, creates and deletes, leases, wakes, and previews. People other than the owner open those, and could use up the limit.
 - One over the limit waits a moment, in case another is just ending, and is then `429` with `retryable: true` and `Retry-After`.
 - What a replica held that is gone stops counting within 30 seconds.
+- Counting begins when the limit is set: what was open before isn't counted.
 
 ### Starts
 
@@ -220,6 +221,8 @@ While an owner has `starts_blocked`, whatever would start a sandbox is `403` wit
 
 ### Idle pause
 
+⬜ Not built yet.
+
 `idle_pause_sec` is new in `POST /v1/sandboxes` and `PATCH /v1/sandboxes/{id}`, for owners without limits too: seconds until an idle sandbox is paused, `0` for the time of its node, `-1` for never.
 
 - `min_sec` and `max_sec` are the least and the most. What a sandbox has is always brought within them, whether it came from a request, a key or its node, and for sandboxes that are there too. The value that was set is kept, and holds again when the limits allow it.
@@ -229,6 +232,8 @@ While an owner has `starts_blocked`, whatever would start a sandbox is `403` wit
 - `PATCH` wakes nothing, and needs the node: `503` while that isn't connected.
 
 ### The end of a run
+
+⬜ Not built yet.
 
 A **run** begins when a sandbox is made, wakes or is resumed. With `max_run` it ends `start_sec` later. Each call from outside moves the end to `start_sec` from then, but never past `most_sec` from the beginning.
 
@@ -241,6 +246,8 @@ A **run** begins when a sandbox is made, wakes or is resumed. With `max_run` it 
 - A pause for being idle ends a run too. The end is kept over a restart of the node.
 
 ### Shared CPUs
+
+⬜ Not built yet.
 
 With `"cpu": "shared"` a sandbox can lose vCPUs for a while, for one of two reasons. It never gets less than 1, so one with 1 vCPU keeps it.
 
@@ -264,6 +271,8 @@ With `"cpu": "shared"` a sandbox can lose vCPUs for a while, for one of two reas
 - Firecracker with its jailer, and gVisor with cgroup v2. The `local` runtime can't limit a CPU.
 
 ### Outgoing traffic
+
+⬜ Not built yet.
 
 `egress_rate` is one bucket for each sandbox: `burst_bytes` at full speed, which come back at `bytes_per_sec`, and that rate once they are used up.
 
@@ -813,9 +822,9 @@ What the service must do:
 | Usage | Not counted; the node is in `unmetered_nodes` |
 | Events | Those of the gateway; what the node does by itself is `reconciled` |
 | Who ran a command | `by` isn't there |
-| [Guards](#guards) ⬜ | `max_snapshots`, `max_requests` and `max_starts` hold, since the gateway checks them. An owner with any of the others gets no sandbox there: `409 node_too_old`. For one that is there already they don't hold until the node is upgraded, except that the gateway refuses to wake it while starts are blocked |
+| [Guards](#guards), of which ⬜ `idle_pause`, `max_run`, `cpu` and `egress_rate` | `max_snapshots`, `max_requests` and `max_starts` hold, since the gateway checks them. An owner with any of the others gets no sandbox there: `409 node_too_old`. For one that is there already they don't hold until the node is upgraded, except that the gateway refuses to wake it while starts are blocked |
 
-**Going back** ⬜. An older gateway ignores [guards](#guards) that are set and applies none; its own `PATCH` of `limits` removes them. A node keeps what it knows of them in files of their own, not in the records of its sandboxes, so an older node can still take those back. It then applies none of them either.
+**Going back.** An older gateway ignores [guards](#guards) that are set and applies none; its own `PATCH` of `limits` removes them. A node keeps what it knows of them in files of their own, not in the records of its sandboxes, so an older node can still take those back. It then applies none of them either.
 
 **Clients.** An older `sp` and older SDKs work. A gateway from before refuses the new fields with `400 unknown field`, which `sp` explains as "the server is too old".
 

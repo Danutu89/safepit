@@ -99,6 +99,16 @@ describe("errors", () => {
     expect(err.limit).toBeUndefined();
   });
 
+  test("say where to go", async () => {
+    const fields = { code: "card_required", url: "https://app.example.com/billing" };
+    for (const body of [{ error: "Add a card.", ...fields }, { error: { message: "Add a card.", ...fields } }]) {
+      const err = (await failure(serve([body, 403]).get("sb1"))) as ApiError;
+      expect([err.message, err.code, err.url]).toEqual(["Add a card.", fields.code, fields.url]);
+    }
+    const none = (await failure(serve([{ error: "x", url: 7 }, 403]).get("sb1"))) as ApiError;
+    expect(none.url).toBe("");
+  });
+
   test("say which limit was met", async () => {
     const limit = { name: "max_vcpus_per_sandbox", max: 2, asked: 4 };
     for (const body of [{ error: "x", limit }, { error: { message: "x", limit } }]) {

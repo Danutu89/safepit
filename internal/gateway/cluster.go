@@ -176,6 +176,7 @@ func (s *Server) registerReplica(ctx context.Context) {
 	s.lastRoutesAt = time.Time{}
 	s.routesSyncMu.Unlock()
 	s.syncRoutes(ctx, now)
+	s.openReqs.again() // so did these
 }
 
 func (s *Server) leaseKeeper() {

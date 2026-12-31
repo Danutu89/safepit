@@ -118,6 +118,7 @@ func (s *Server) findForEgress(ctx context.Context, c caller, id string) (store.
 		return sb, nil, err
 	}
 	s.returned(ctx, nc, sb)
+	s.guarded(ctx, nc, sb)
 	return sb, nc, nil
 }
 
@@ -498,7 +499,7 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 	var snap proto.NodeSnapshotResponse
 	if err := nc.do(ctx, http.MethodPost, "/internal/v1/sandboxes/"+sb.ID+"/snapshot", proto.NodeSnapshotRequest{NewID: child.ID}, &snap); err != nil {
 		// Only the source node was asked for anything: nothing runs yet.
-		s.cfg.Store.DeleteSandbox(context.WithoutCancel(ctx), child.ID)
+		s.dropCreate(ctx, child)
 		s.cleanupForkSnapshots(nc, "sandboxes/"+child.ID+"/fork/")
 		return store.Sandbox{}, err
 	}
@@ -594,6 +595,14 @@ func (s *Server) dropCreate(ctx context.Context, sb store.Sandbox) {
 	if err := s.cfg.Store.DeleteSandbox(ctx, sb.ID); err != nil {
 		s.log.Error("delete failed sandbox", "sandbox", sb.ID, "err", err)
 	}
+	s.neverStarted(ctx, sb)
+}
+
+// neverStarted takes back that a start of sb was counted.
+func (s *Server) neverStarted(ctx context.Context, sb store.Sandbox) {
+	if err := s.cfg.Store.ForgetStarts(ctx, sb.ID); err != nil {
+		s.log.Warn("a sandbox that failed counts as started", "sandbox", sb.ID, "owner", sb.OwnerID, "err", err)
+	}
 }
 
 // errNotRecorded is the cause given to discardSandbox for a sandbox that runs
@@ -618,6 +627,7 @@ func (s *Server) discardSandbox(ctx context.Context, sb store.Sandbox, cause err
 	defer cancel()
 	ne := newEvent(ctx, proto.EventSandboxError, "it could not be started")
 	defer s.ended(ctx, sb, ne)
+	s.neverStarted(ctx, sb)
 	if nodeDidNothing(cause) {
 		if err := s.cfg.Store.DeleteSandbox(ctx, sb.ID, aboutSandbox(sb, ne)); err != nil {
 			s.log.Error("delete failed sandbox", "sandbox", sb.ID, "err", err)

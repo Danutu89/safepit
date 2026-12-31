@@ -162,6 +162,7 @@ func (s *Server) ownerLoop() {
 		}
 		if kicked || !s.ha || s.leader.Load() {
 			s.settle(s.loopCtx)
+			s.tellGuards(s.loopCtx)
 			s.rollOut(s.loopCtx)
 			if time.Since(matched) >= matchEvery {
 				matched = time.Now()

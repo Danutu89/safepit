@@ -178,6 +178,7 @@ class _ErrorText(NamedTuple):
     retryable: bool = False
     retry_after: Optional[float] = None
     limit: Optional[ErrorLimit] = None
+    url: str = ""
 
 
 def _error_limit(value: object) -> Optional[ErrorLimit]:
@@ -206,7 +207,7 @@ def _error_text(content: bytes, status: int) -> _ErrorText:
             fields = cast(Mapping[str, object], message)
             message = fields.get("message")
         if isinstance(message, str) and message != "":
-            code, after = fields.get("code"), fields.get("retry_after_sec")
+            code, after, url = fields.get("code"), fields.get("retry_after_sec"), fields.get("url")
             return _ErrorText(
                 whole_text(message),
                 whole_text(code) if isinstance(code, str) else "",
@@ -215,6 +216,7 @@ def _error_text(content: bytes, status: int) -> _ErrorText:
                 if isinstance(after, int) and not isinstance(after, bool) and after >= 0
                 else None,
                 _error_limit(fields.get("limit")),
+                whole_text(url) if isinstance(url, str) else "",
             )
     return _ErrorText(text)
 
@@ -229,6 +231,7 @@ def _api_error_from_answer(answer: _Answer, redact: Callable[[str], str]) -> Api
         redact(text.code),
         text.retryable,
         text.limit and replace(text.limit, name=redact(text.limit.name)),
+        redact(text.url),
     )
 
 

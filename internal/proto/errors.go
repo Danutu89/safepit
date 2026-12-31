@@ -48,6 +48,14 @@ const (
 	CodeCursorExpired   = "cursor_expired"
 )
 
+// Codes are those above and the others that come with a status of their own.
+var Codes = []string{
+	CodeSandboxPaused, CodeQuotaExceeded, CodeKeyReused, CodeCallInProgress, CodeRunFailed, CodeAccountAmbiguous,
+	CodeOwnerRequired, CodeOwnerSuspended, CodeLimitExceeded, CodeDefaultMissing, CodeDefaultSnapshot, CodeSandboxQueued,
+	CodeNodeTooOld, CodeVersionConflict, CodeSecretInUse, CodeNodeInUse, CodeAccountInUse, CodeCursorExpired,
+	"already_allowed", "too_many_access_requests", "method_not_allowed",
+}
+
 // ErrorDetail is all there is to say about an error.
 type ErrorDetail struct {
 	Code    string `json:"code"`
@@ -58,6 +66,8 @@ type ErrorDetail struct {
 	RetryAfterSec int  `json:"retry_after_sec,omitempty"`
 	// Limit is there with CodeLimitExceeded and CodeQuotaExceeded.
 	Limit *ErrorLimit `json:"limit,omitempty"`
+	// URL is where to do something about it, of StartsBlocked.
+	URL string `json:"url,omitempty"`
 }
 
 // ErrorLimit is the limit that a request would exceed.
@@ -77,17 +87,18 @@ func ParseError(body []byte) (ErrorDetail, bool) {
 		Retryable     bool            `json:"retryable"`
 		RetryAfterSec int             `json:"retry_after_sec"`
 		Limit         *ErrorLimit     `json:"limit"`
+		URL           string          `json:"url"`
 	}
 	if json.Unmarshal(body, &e) != nil {
 		// A field of another type must not cost the message.
-		e.Code, e.Retryable, e.RetryAfterSec, e.Limit = "", false, 0, nil
+		e.Code, e.Retryable, e.RetryAfterSec, e.Limit, e.URL = "", false, 0, nil, ""
 		if json.Unmarshal(body, &struct {
 			Error *json.RawMessage `json:"error"`
 		}{&e.Error}) != nil {
 			return ErrorDetail{}, false
 		}
 	}
-	d := ErrorDetail{Code: e.Code, Retryable: e.Retryable, RetryAfterSec: e.RetryAfterSec, Limit: e.Limit}
+	d := ErrorDetail{Code: e.Code, Retryable: e.Retryable, RetryAfterSec: e.RetryAfterSec, Limit: e.Limit, URL: e.URL}
 	if json.Unmarshal(e.Error, &d.Message) == nil {
 		return d, strings.TrimSpace(d.Message) != ""
 	}

@@ -39,6 +39,12 @@ func (s *Server) handleTCPTunnel(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, &apiError{code: http.StatusUpgradeRequired, msg: "this endpoint is a WebSocket"})
 		return
 	}
+	done, err := s.use(r.Context(), callerOf(r).own, nc, sb)
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	defer done()
 	s.usage(r.Context(), sb, "tunnel")
 	guest, err := ptywire.Dial(r.Context(), nc.upgradeTransport(),
 		nc.base+"/internal/v1/sandboxes/"+sb.ID+"/guest/v1/tcp/"+strconv.Itoa(port),

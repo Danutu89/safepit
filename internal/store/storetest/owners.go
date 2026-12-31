@@ -235,21 +235,21 @@ func testOwnerStorage(t *testing.T, st store.Store) {
 	}
 	wantLimit(t, snap("image", 1, "docker.io/x"), store.LimitDisk) // of 6000 MiB
 	must(t, snap("four", 4<<20, ""))
-	use(store.OwnerUse{Sandboxes: 1, SnapshotBytes: 10 << 20})
+	use(store.OwnerUse{Sandboxes: 1, Snapshots: 4, SnapshotBytes: 10 << 20})
 	wantLimit(t, snap("more", 1, ""), store.LimitStorage)
 	wantLimit(t, qs.CreateSandboxWithQuota(ctx, ownedSandbox("b", "o"), store.Quota{}), store.LimitStorage)
 
 	// What sleeps counts too, and may go over.
 	must(t, st.SetStoredBytes(ctx, "n1", map[string]int64{"a": 3 << 20, "unknown": 5}))
-	use(store.OwnerUse{Sandboxes: 1, SnapshotBytes: 10 << 20, AsleepBytes: 3 << 20})
+	use(store.OwnerUse{Sandboxes: 1, Snapshots: 4, SnapshotBytes: 10 << 20, AsleepBytes: 3 << 20})
 	must(t, st.DeleteSnapshot(ctx, "six"))
 	must(t, qs.CreateSandboxWithQuota(ctx, ownedSandbox("b", "o"), store.Quota{}))
 	must(t, st.SetStoredBytes(ctx, "n2", nil)) // of another node
-	use(store.OwnerUse{Sandboxes: 2, SnapshotBytes: 4 << 20, AsleepBytes: 3 << 20})
+	use(store.OwnerUse{Sandboxes: 2, Snapshots: 3, SnapshotBytes: 4 << 20, AsleepBytes: 3 << 20})
 	must(t, st.SetStoredBytes(ctx, "n1", map[string]int64{"b": 1}))
-	use(store.OwnerUse{Sandboxes: 2, SnapshotBytes: 4 << 20, AsleepBytes: 1})
+	use(store.OwnerUse{Sandboxes: 2, Snapshots: 3, SnapshotBytes: 4 << 20, AsleepBytes: 1})
 	must(t, st.DeleteSandbox(ctx, "b"))
-	use(store.OwnerUse{Sandboxes: 1, SnapshotBytes: 4 << 20})
+	use(store.OwnerUse{Sandboxes: 1, Snapshots: 3, SnapshotBytes: 4 << 20})
 
 	// Many at once, some deleted, one on another node.
 	many := map[string]int64{}

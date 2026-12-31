@@ -275,6 +275,13 @@ func (s *Server) runQueueOf(ctx context.Context, owner string) error {
 		owned += n
 	}
 	full := false
+	if own.Limits.MaxStarts != nil {
+		used, err := s.cfg.Store.StartsOfOwner(ctx, owner, time.Now())
+		if err != nil {
+			return err
+		}
+		full = !own.Limits.StartsLeft(used)
+	}
 	for _, w := range list {
 		now := time.Now()
 		if w.Placed {

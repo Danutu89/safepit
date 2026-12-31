@@ -21,8 +21,7 @@ func (m *Memory) RegisterReplica(ctx context.Context, r Replica, staleBefore tim
 	}
 	for id, old := range m.replicas {
 		if old.HeartbeatAt.Before(staleBefore) {
-			delete(m.replicas, id)
-			m.dropRoutes(id)
+			m.dropReplica(id)
 		}
 	}
 	m.replicas[r.ID] = r
@@ -44,9 +43,16 @@ func (m *Memory) HeartbeatReplica(ctx context.Context, id string, at time.Time) 
 func (m *Memory) DeleteReplica(ctx context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.dropReplica(id)
+	return nil
+}
+
+func (m *Memory) dropReplica(id string) {
 	delete(m.replicas, id)
 	m.dropRoutes(id)
-	return nil
+	for _, open := range m.requests {
+		delete(open, id)
+	}
 }
 
 // dropRoutes removes a replica's node routes. The caller holds m.mu.
@@ -148,6 +154,9 @@ func (m *Memory) addSandboxes(sbs []Sandbox, q Quota) error {
 			return err
 		}
 	}
+	if err := m.startsLeft(o, len(sbs), q.now()); err != nil {
+		return err
+	}
 	ids := map[string]bool{}
 	for _, s := range sbs {
 		if _, ok := m.data.Sandboxes[s.ID]; ok || ids[s.ID] {
@@ -155,8 +164,11 @@ func (m *Memory) addSandboxes(sbs []Sandbox, q Quota) error {
 		}
 		ids[s.ID] = true
 	}
+	m.addStarts(o, sbs, q.now())
+	due := guardText(o.Guard()) != ""
 	now := time.Now().UTC()
 	for _, s := range sbs {
+		s.GuardDue = due
 		if s.CreatedAt.IsZero() {
 			s.CreatedAt = now
 		}

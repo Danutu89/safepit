@@ -24,6 +24,7 @@ export interface ApiErrorDetails {
   retryable?: boolean | undefined;
   retryAfter?: number | undefined;
   limit?: ErrorLimit | undefined;
+  url?: string | undefined;
 }
 
 export class ApiError extends SafepitError {
@@ -36,6 +37,8 @@ export class ApiError extends SafepitError {
   readonly retryAfter: number | undefined;
   /** With `quota_exceeded` and `limit_exceeded`: which limit, and how far; undefined from an older server. */
   readonly limit: ErrorLimit | undefined;
+  /** Where to do something about it, if whoever runs the server says so; else empty. */
+  readonly url: string;
 
   constructor(status: number, message: string, details: ApiErrorDetails = {}) {
     super(message);
@@ -44,6 +47,7 @@ export class ApiError extends SafepitError {
     this.retryable = details.retryable ?? false;
     this.retryAfter = details.retryAfter;
     this.limit = details.limit;
+    this.url = details.url ?? "";
   }
 }
 

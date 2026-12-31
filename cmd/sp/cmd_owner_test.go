@@ -52,6 +52,14 @@ func TestOwnerCommand(t *testing.T) {
 	if out := must("ls"); strings.Contains(out, "max-sandboxes") || !strings.Contains(out, "max-memory=1024") || strings.Contains(out, "docker") {
 		t.Errorf("%s", out)
 	}
+	must("set", id, "--max-snapshots=3", "--max-requests=32", "--max-starts-minute=5", "--max-starts-hour=20", "--max-starts-day=40")
+	must("set", id, "--max-starts-hour=unset")
+	if o, err := a.Store.GetOwner(t.Context(), id); err != nil || o.Limits.MaxSnapshots == nil || *o.Limits.MaxSnapshots != 3 ||
+		o.Limits.MaxRequests == nil || *o.Limits.MaxRequests != 32 || o.Limits.MaxStarts == nil || o.Limits.MaxStarts.Hour != nil ||
+		o.Limits.MaxStarts.Minute == nil || *o.Limits.MaxStarts.Minute != 5 || o.Limits.MaxStarts.Day == nil || *o.Limits.MaxStarts.Day != 40 {
+		t.Errorf("the limits of the account: %+v %v", o.Limits, err)
+	}
+	must("set", id, "--max-snapshots=unset", "--max-requests=unset", "--max-starts-minute=unset", "--max-starts-day=unset")
 	_, err = c.CreateSandbox(t.Context(), proto.CreateSandboxRequest{MemoryMiB: 2048})
 	if err == nil || !strings.Contains(err.Error(), "1024") {
 		t.Errorf("over the limit: %v", err)

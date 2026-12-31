@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +16,15 @@ var ErrQuotaExceeded = errors.New("store: sandbox quota exceeded")
 type Quota struct {
 	Owner int // of the sandbox's owner
 	Key   int // created with the sandbox's API key
+	// Now is when they start, for the limits of starts; zero is now.
+	Now time.Time
+}
+
+func (q Quota) now() time.Time {
+	if q.Now.IsZero() {
+		return time.Now()
+	}
+	return q.Now
 }
 
 // Check returns the *QuotaError of the first limit reached by the live
@@ -40,7 +50,7 @@ func (q Quota) check(l OwnerLimits, owned, keyed, n int) error {
 // checkNew returns why the owner o, nil when nothing was decided about them, may
 // not have sbs too. Their storage is checked apart: it takes a query.
 func (q Quota) checkNew(o *Owner, owned, keyed int, sbs []Sandbox) error {
-	if err := o.checkSuspended(); err != nil {
+	if err := cmp.Or(o.checkSuspended(), o.checkStarts()); err != nil {
 		return err
 	}
 	var l OwnerLimits
@@ -113,7 +123,8 @@ type SandboxQuotaStore interface {
 	// CreateSandboxWithQuota inserts sb unless that would exceed q; returns
 	// *QuotaError when it would. The limits of the owner (OwnerStore) hold as
 	// well, with a *LimitError, and a suspended owner gets a *SuspendedError.
-	// Lost sandboxes don't count, paused and
+	// The starts are counted with it. One whose owner may start nothing gets a
+	// *StartsBlockedError. Lost sandboxes don't count, paused and
 	// hibernated ones do.
 	CreateSandboxWithQuota(ctx context.Context, sb Sandbox, q Quota) error
 	// CreateSandboxesWithQuota inserts all of them, which have the same owner

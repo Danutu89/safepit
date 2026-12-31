@@ -153,6 +153,10 @@ type Sandbox struct {
 	// one of the Suspended* marks. MarkSuspended changes it, and UpdateSandbox
 	// clears it when the sandbox moves to another node.
 	Suspended string `json:"suspended,omitempty"`
+	// GuardDue says that its node may not know what the owner may do now.
+	// SetOwner sets it, MarkGuarded clears it, and UpdateSandbox sets it when the
+	// sandbox moves to another node.
+	GuardDue bool `json:"guard_due,omitempty"`
 	// OwnerSuspendedAt is there while the owner is suspended. The store fills
 	// it in.
 	OwnerSuspendedAt *time.Time `json:"-"`
@@ -344,6 +348,7 @@ type Store interface {
 	UsageStore
 	EventStore
 	QueueStore
+	GuardStore
 
 	Close() error
 }

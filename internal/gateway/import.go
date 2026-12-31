@@ -23,6 +23,9 @@ func (s *Server) importSnapshot(ctx context.Context, c caller, req proto.ImportS
 		// The registry is reached from the node, outside of the key's egress.
 		return store.Snapshot{}, &apiError{code: http.StatusForbidden, msg: "a key with a policy can't import images"}
 	}
+	if c.own != nil && c.own.StartsBlocked != nil { // the image becomes a sandbox for a moment
+		return store.Snapshot{}, blockedErr(*c.own.StartsBlocked)
+	}
 	if err := checkSnapshotName(req.Name); err != nil {
 		return store.Snapshot{}, err
 	}

@@ -116,6 +116,7 @@ type StatusError struct {
 	Code    int
 	Message string
 	Kind    string // proto.Code*, if the answer has one
+	URL     string // of a proto.StartsBlocked
 }
 
 func (e *StatusError) Error() string { return fmt.Sprintf("http %d: %s", e.Code, e.Message) }
@@ -123,7 +124,7 @@ func (e *StatusError) Error() string { return fmt.Sprintf("http %d: %s", e.Code,
 func decodeErr(resp *http.Response) error {
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if d, ok := proto.ParseError(b); ok {
-		return &StatusError{Code: resp.StatusCode, Message: d.Message, Kind: d.Code}
+		return &StatusError{Code: resp.StatusCode, Message: d.Message, Kind: d.Code, URL: d.URL}
 	}
 	return &StatusError{Code: resp.StatusCode, Message: strings.TrimSpace(string(b))}
 }

@@ -46,6 +46,11 @@ func (s *Server) onLease(r *http.Request, ttlSec int, in, out any) error {
 	if err != nil {
 		return err
 	}
+	if in != nil { // a new lease wakes it
+		if err := s.awake(r.Context(), callerOf(r).own, nc, sb); err != nil {
+			return err
+		}
+	}
 	return olderNode(nc.do(r.Context(), r.Method, "/internal/v1/sandboxes/"+sb.ID+"/leases/"+id, in, out), nc, "keep leases")
 }
 

@@ -96,6 +96,18 @@ def test_errors_of_an_older_server(both: Both) -> None:
         assert (caught.value.retryable, caught.value.retry_after) == (False, None)
 
 
+def test_errors_say_where_to_go(both: Both) -> None:
+    fields = {"code": "card_required", "url": "https://app.example.com/billing"}
+    for body, status, want in (
+        ({"error": "Add a card.", **fields}, 403, fields["url"]),
+        ({"error": {"message": "Add a card.", **fields}}, 429, fields["url"]),
+        ({"error": "x", "url": 7}, 403, ""),
+    ):
+        with pytest.raises(ApiError) as caught:
+            both.run(lambda client, wait: wait(client.get("sb1")), answer(body, status))
+        assert caught.value.url == want
+
+
 def test_the_retry_after_header_wins(both: Both) -> None:
     body = {"error": "slow", "code": "quota_exceeded", "retry_after_sec": 90}
     with pytest.raises(RateLimitError) as caught:

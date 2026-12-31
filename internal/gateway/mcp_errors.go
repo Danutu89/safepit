@@ -21,6 +21,8 @@ func toolWords(se *guest.StatusError) string {
 	switch {
 	case se.Kind == proto.CodeSandboxPaused:
 		return "the sandbox was paused by its owner, and stays paused until they resume it; no tool can do that"
+	case se.URL != "":
+		return se.Message + " (" + se.URL + ")"
 	case se.Message == "":
 		return "the sandbox refused the call: " + strings.ToLower(http.StatusText(se.Code))
 	}

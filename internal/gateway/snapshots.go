@@ -150,13 +150,10 @@ func (s *Server) newSnapshot(ctx context.Context, c caller, sn store.Snapshot) e
 	if err == nil {
 		made.tell(ctx)
 	}
-	switch err = ownerErr(err); {
-	case errors.Is(err, store.ErrConflict):
+	if errors.Is(err, store.ErrConflict) {
 		return &apiError{code: http.StatusConflict, msg: "there is a snapshot named " + sn.Name + " already"}
-	case errors.Is(err, store.ErrTooManySnapshots):
-		return quotaError(fmt.Sprintf("there are %d snapshots, the most an owner can have: delete some", maxSnapshotsPerOwner))
 	}
-	return err
+	return ownerErr(err)
 }
 
 // saveSnapshot makes a named snapshot of sb, which findSandbox returned with its
@@ -166,6 +163,9 @@ func (s *Server) saveSnapshot(ctx context.Context, c caller, sb store.Sandbox, n
 		return store.Snapshot{}, &apiError{code: http.StatusConflict, msg: "a sandbox with agent_auth can't be saved: the snapshot could have its session"}
 	}
 	if err := refuseWhileRun(sb); err != nil {
+		return store.Snapshot{}, err
+	}
+	if err := s.awake(ctx, c.own, nc, sb); err != nil {
 		return store.Snapshot{}, err
 	}
 	sn := store.Snapshot{
