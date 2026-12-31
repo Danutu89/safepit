@@ -95,6 +95,11 @@ type Node struct {
 	// Resources is the JSON of the proto.NodeResources that it said last, "" when
 	// it doesn't say.
 	Resources string `json:"resources,omitempty"`
+	// Built is the date of its version in RFC 3339, "" when it doesn't say.
+	Built string `json:"built,omitempty"`
+	// Sleep is there while all of its sandboxes are to sleep: what the gateway
+	// keeps of that. Only SwapNodeSleep changes it.
+	Sleep string `json:"sleep,omitempty"`
 	// SnapshotsShared reports a shared SnapshotStore (S3): cross-node
 	// forks/restores can read snapshots on any node using it.
 	SnapshotsShared bool      `json:"snapshots_shared,omitempty"`

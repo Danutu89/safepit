@@ -263,7 +263,7 @@ func (m *Memory) putNode(n Node) error {
 	if n.CreatedAt.IsZero() {
 		n.CreatedAt = old.CreatedAt
 	}
-	n.Cordoned = old.Cordoned
+	n.Cordoned, n.Sleep = old.Cordoned, old.Sleep
 	if n.CreatedAt.IsZero() {
 		n.CreatedAt = time.Now().UTC()
 	}

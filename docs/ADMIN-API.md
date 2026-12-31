@@ -49,7 +49,7 @@ Conventions are those of [API.md](API.md#errors-and-limits): JSON, [strict bodie
 {"version": "0.2.0", "features": ["keys", "secrets", "limits"], "event_retention_sec": 2592000, "usage_grace_sec": 86400}
 ```
 
-The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events`, `agent_accounts`, `queue`, `owner_guard`, `disk_usage`, `owner_nodes`, `moves`, `lost_nodes` and `own_limits` (limits that are only for [nodes of an owner](#nodes-of-an-owner)). One is there only when all of it works.
+The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events`, `agent_accounts`, `queue`, `owner_guard`, `disk_usage`, `owner_nodes`, `moves`, `lost_nodes`, `own_limits` (limits that are only for [nodes of an owner](#nodes-of-an-owner)), `node_versions` ([`built` and `too_old`](#the-version-of-a-node)) and `node_sleep` ([all of a node sleep](#before-a-machine-reboots)). One is there only when all of it works.
 
 With [`--region`](CONFIGURATION.md#regions) there is also `"region": "eu"`.
 
@@ -473,6 +473,8 @@ POST /v1/sandboxes
 | `PATCH` | `/admin/v1/nodes/{node}` | `{"cordoned": true}`: no more sandboxes for it; `false`: again |
 | `POST` | `/admin/v1/nodes/{node}/rotate` | A new token at its next heartbeat → `202` |
 | `POST` | `/admin/v1/nodes/{node}/revoke` | Its tokens stop, its tunnels are cut within one heartbeat. `409 node_in_use` without `force=true` |
+| `POST` | `/admin/v1/nodes/{node}/sleep` | [All of its sandboxes sleep](#before-a-machine-reboots), for a reboot → `202` |
+| `DELETE` | `/admin/v1/nodes/{node}/sleep` | They may wake again |
 | `POST` | `/admin/v1/nodes/{node}/drain` | [Move everything off it](#moving-sandboxes) → `202` |
 | `GET` | `/admin/v1/nodes/{node}/drain` | How far that is |
 | `POST` | `/admin/v1/nodes/{node}/lost` | [It will not come back](#lost-nodes): give what sleeps on it to others → `202` |
@@ -482,8 +484,43 @@ POST /v1/sandboxes
 - A cordoned node gets no new sandboxes: no create, import, or wake of a sandbox from another node. What is on it goes on, wakes there, and can be resized and rebuilt. A fork that can only be made there is `409`.
 - `sandboxes` says how many live ones a node has. To empty it, [move them away](#moving-sandboxes).
 - `resources` is what the node says that it has: `memory_mib`, `cpus`, `disk_mib`, `disk_free_mib`, what it keeps of each (`keep_memory_mib`, `keep_cpus`, `keep_disk_mib`), `memory_overcommit`, `cpu_overcommit` and `port_mbps`. `taken` is the `memory_mib` and `vcpus` of its sandboxes that run or are paused, and `free` what is left of `memory_mib`, `vcpus` and `disk_mib`. What a node doesn't count isn't in `free`; one that is older, or runs `local`, has neither `resources` nor `free`. How they decide where a sandbox goes: [CONFIGURATION.md](CONFIGURATION.md#what-a-node-gives-out).
-- `features` is what the node can do of this contract. Now there are `suspend` (it keeps a sandbox asleep by itself, whoever asks), `usage` (it counts), `states` (it says with every heartbeat what state its sandboxes are in), `attribution` (it keeps who ran a command), `agent_accounts` (it can give a sandbox the files for them), `run` (it can make one that [runs one command](#a-sandbox-that-runs-one-command)) `move` (its sandboxes [can move](#moving-sandboxes)), `resources` (it says what it has, and refuses what doesn't fit), `sealed` (it reads and writes [encrypted snapshots](CONFIGURATION.md#encrypted-snapshots)) and `sleeps` (what sleeps on it [outlives it](#lost-nodes)). A node from before has `[]`.
-- New commands on the server: `sp node cordon <id>`, `sp node uncordon <id>`, `sp node drain <id>`, `sp node move <sandbox>` and `sp node lost <id>`.
+- `features` is what the node can do of this contract. Now there are `suspend` (it keeps a sandbox asleep by itself, whoever asks), `usage` (it counts), `states` (it says with every heartbeat what state its sandboxes are in), `attribution` (it keeps who ran a command), `agent_accounts` (it can give a sandbox the files for them), `run` (it can make one that [runs one command](#a-sandbox-that-runs-one-command)) `move` (its sandboxes [can move](#moving-sandboxes)), `resources` (it says what it has, and refuses what doesn't fit), `sealed` (it reads and writes [encrypted snapshots](CONFIGURATION.md#encrypted-snapshots)), `sleeps` (what sleeps on it [outlives it](#lost-nodes)) and `sleep_all` ([all of it can sleep](#before-a-machine-reboots)). A node from before has `[]`.
+- New commands on the server: `sp node cordon <id>`, `sp node uncordon <id>`, `sp node drain <id>`, `sp node move <sandbox>`, `sp node lost <id>` and `sp node sleep-all <id>`.
+
+### The version of a node
+
+`version` is what the node runs, and `built` the date of that version: when its code was committed. `sp node ls` shows the version too.
+
+**A node whose version is more than 6 months older than that of the server gets no new sandboxes**: no create, fork, import, or wake of a sandbox from another node. It then has `too_old: true`, and `sp node ls` says `(too old)`. What is on it goes on: it runs, sleeps, wakes there and can be deleted. An upgrade of the node ends that at once.
+
+- The age is between the two versions, not between the node's and today. So a server that is never upgraded never refuses the nodes that came with it, and an upgrade of the server is what makes nodes too old: look at `built` before one.
+- Versions are compared by date because their numbers don't say how old they are, and a build of your own may have any number. The date comes from the commit, so the same code has the same date whenever it is built.
+- A node that doesn't say its date counts as of 31 December 2026: until then none did. That is a node from before, or one that was built outside of the git repository; `-ldflags "-X github.com/Danutu89/safepit/internal/version.BuiltAt=2027-01-31T00:00:00Z"` gives such a build a date. A server that doesn't know its own date refuses no node.
+- A node of an owner can say any date. It only gets sandboxes of that owner anyway.
+- For an owner with only such nodes a create is `503`, as with full ones: it doesn't go to a node of the server. The error names the nodes to upgrade.
+
+### Before a machine reboots
+
+A reboot ends what runs in a sandbox. One that sleeps wakes after it, with its memory and its processes. `POST /admin/v1/nodes/{node}/sleep` puts all sandboxes of a node to sleep, and `sp node sleep-all <id>` does the same and waits. On a [node of an owner](#nodes-of-an-owner) they sleep on the disk of that machine, and nothing leaves it.
+
+`sleep` of the node then says how far it is, and isn't there otherwise:
+
+```json
+{"id": "node-1", "sleep": {"state": "going", "left": 2, "waiting": ["sb1", "sb2"], "asked_at": "2027-01-01T10:00:00Z", "until": "2027-01-01T11:00:00Z"}}
+```
+
+| `state` | |
+| --- | --- |
+| `asked` | The node hears of it with its next heartbeat, within 10 seconds |
+| `going` | `left` don't sleep yet, `waiting` are up to 20 of them. For one that stays there the log of the node says why |
+| `asleep` | The machine can be rebooted |
+| `refused` | `error` says why: the node was started with `--hibernate-after=0`, so its sandboxes can't sleep |
+
+- **It doesn't wait for anybody.** Commands stop where they are and go on after the wake. Open connections, terminals and previews are cut.
+- **Nothing runs there until the node has restarted.** Creates, commands and whatever would wake a sandbox are `503` with `retryable: true`. Reading and deleting work.
+- It ends when the node has restarted, with `DELETE`, or after an hour. Each sandbox then wakes with the next call to it, and so does one that [runs one command](#a-sandbox-that-runs-one-command): that goes on only after a call.
+- `409` for a node that isn't connected, and `409 node_too_old` for one from before this.
+- To empty a node of the server without a pause that long, [move its sandboxes](#moving-sandboxes). Those of a node of an owner can't move.
 
 ### Moving sandboxes
 
@@ -538,6 +575,7 @@ A customer joins machines of its own. Such a node gets only sandboxes of its own
 | `GET` | `/admin/v1/owners/{owner}/nodes` | Its nodes |
 | `GET` · `PATCH` | `/admin/v1/owners/{owner}/nodes/{node}` | As for [nodes](#nodes) |
 | `POST` | `/admin/v1/owners/{owner}/nodes/{node}/rotate` · `/revoke` | As for [nodes](#nodes) |
+| `POST` · `DELETE` | `/admin/v1/owners/{owner}/nodes/{node}/sleep` | [Before its machine reboots](#before-a-machine-reboots) |
 
 - `owner_id` is on such a node and such a token, in all lists. Without it, a node is for every owner. Under `/owners/{owner}` there are only its own; any other is `404`.
 - A node stays whose it is, also offline and revoked. Ids are one list for the whole server, and `sp join` takes the name of the machine without `--id`: with an id that is taken by somebody else a node gets `409`, whatever its token.
@@ -915,7 +953,7 @@ What the service must do:
 | Who ran a command | `by` isn't there |
 | [Guards](#guards). Also `idle_pause_sec` of `-1`, whoever asks for it | `max_snapshots`, `max_requests` and `max_starts` hold, since the gateway checks them. An owner with any of the others gets no sandbox there: `409 node_too_old`. For one that is there already they don't hold until the node is upgraded, except that the gateway refuses to wake it while starts are blocked |
 
-**Nodes of an owner.** Give out join tokens for them only when every replica is of this version. The same holds for `max_own_sandboxes`: an older replica counts both sides in `max_sandboxes`. For `own_nodes_rate` too: what passes through an older replica isn't counted. An older replica doesn't know whose a node is. It can't put a sandbox on the node of another owner, since the database refuses that, but the create fails with `500`. It doesn't know their join tokens either (`401`). Nodes of an older version can be nodes of an owner.
+**Nodes of an owner.** Give out join tokens for them only when every replica is of this version. The same holds for `max_own_sandboxes`: an older replica counts both sides in `max_sandboxes`. For `own_nodes_rate` too: what passes through an older replica isn't counted. An older replica also gives new sandboxes to a node that is too old or whose sandboxes are to sleep; the node refuses those of the second kind. An older replica doesn't know whose a node is. It can't put a sandbox on the node of another owner, since the database refuses that, but the create fails with `500`. It doesn't know their join tokens either (`401`). Nodes of an older version can be nodes of an owner.
 
 **Going back.** An older gateway ignores [guards](#guards) that are set and applies none; its own `PATCH` of `limits` removes them. A node keeps what it knows of them in files of their own, not in the records of its sandboxes, so an older node can still take those back. It then applies none of them either.
 

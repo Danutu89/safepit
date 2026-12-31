@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS nodes (
     cordoned        BOOLEAN     NOT NULL DEFAULT false, -- takes no new sandboxes
     features        TEXT        NOT NULL DEFAULT '', -- what it can do, comma separated
     resources       TEXT        NOT NULL DEFAULT '', -- what it has for sandboxes, JSON (proto.NodeResources)
+    built           TEXT        NOT NULL DEFAULT '', -- the date of its version, RFC 3339
+    sleep           TEXT        NOT NULL DEFAULT '', -- while all of its sandboxes are to sleep, JSON (gateway.nodeSleep)
     sandboxes       INTEGER     NOT NULL DEFAULT 0,
     version         TEXT        NOT NULL DEFAULT '',
     cpu_template    TEXT        NOT NULL DEFAULT '', -- snapshots restore only on equal templates

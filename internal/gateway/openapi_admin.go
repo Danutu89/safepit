@@ -231,6 +231,15 @@ var adminOps = []apiOp{
 		answers: answer(http.StatusOK, "The node", proto.AdminNode{}),
 	},
 	{
+		route: "POST /admin/v1/nodes/{node}/sleep", id: "sleepNode", summary: "Put all sandboxes of a node to sleep, before its machine reboots",
+		about:   "They stay on the node, and none wakes until it has restarted. Get the node to see how far it is: sleep.state.",
+		answers: answer(http.StatusAccepted, "The node", proto.AdminNode{}),
+	},
+	{
+		route: "DELETE /admin/v1/nodes/{node}/sleep", id: "wakeNode", summary: "Let the sandboxes of a node wake again, without a reboot",
+		answers: answer(http.StatusOK, "The node", proto.AdminNode{}),
+	},
+	{
 		route: "POST /admin/v1/nodes/{node}/drain", id: "drainNode", summary: "Move everything off a node",
 		about: "It also gets no new sandboxes until you uncordon it. Ask again for what is left.",
 		body:  proto.DrainNodeRequest{}, optional: true, example: `{"timeout_sec":600}`, answers: answer(http.StatusAccepted, "What will be moved", proto.NodeDrain{}),
@@ -288,6 +297,15 @@ var adminOps = []apiOp{
 	{
 		route: "POST /admin/v1/owners/{owner}/nodes/{node}/revoke", id: "revokeOwnerNode", summary: "Revoke its token",
 		params:  []apiParam{{name: "force", like: false, about: "Also with sandboxes on it, which nobody can reach until it joins again"}},
+		answers: answer(http.StatusOK, "The node", proto.AdminNode{}),
+	},
+	{
+		route: "POST /admin/v1/owners/{owner}/nodes/{node}/sleep", id: "sleepOwnerNode", summary: "Put all of its sandboxes to sleep, before its machine reboots",
+		about:   "They stay on the disk of the machine, and none wakes until the node has restarted. Get the node to see how far it is: sleep.state.",
+		answers: answer(http.StatusAccepted, "The node", proto.AdminNode{}),
+	},
+	{
+		route: "DELETE /admin/v1/owners/{owner}/nodes/{node}/sleep", id: "wakeOwnerNode", summary: "Let its sandboxes wake again, without a reboot",
 		answers: answer(http.StatusOK, "The node", proto.AdminNode{}),
 	},
 	{

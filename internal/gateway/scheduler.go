@@ -49,7 +49,7 @@ func wantFor(c caller, sb store.Sandbox, on side) placing {
 
 // may reports whether n is one of those to choose from, full or not.
 func (w placing) may(n store.Node, connected func(id string) bool, now time.Time) bool {
-	return w.on.has(n) && !w.not[n.ID] && n.State == "ready" && !n.Cordoned && now.Sub(n.LastHeartbeat) <= NodeTTL &&
+	return w.on.has(n) && !w.not[n.ID] && n.State == "ready" && takesNew(n) && now.Sub(n.LastHeartbeat) <= NodeTTL &&
 		(connected == nil || connected(n.ID)) && (w.runtime == "" || n.Runtime == w.runtime) &&
 		(w.copyOf == nil || n.Runtime == w.copyOf.Runtime && n.CPUTemplate == w.copyOf.CPUTemplate)
 }

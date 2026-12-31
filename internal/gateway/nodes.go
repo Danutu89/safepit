@@ -651,6 +651,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		SnapshotsShared: req.SnapshotsShared && owner == "",
 		Features:        storedFeatures(req.Features),
 		Resources:       storedResources(req.Resources),
+		Built:           storedBuilt(req.Built),
 		LastHeartbeat:   now,
 		TokenIssuedAt:   now,
 	}
@@ -687,6 +688,9 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	s.nodes.put(nc)
 	s.nodeReported(req.ID, req.SandboxIDs, slices.Contains(req.Features, proto.NodeFeatureStates), nil, nil)
 	s.log.Info("node registered", "node", req.ID, "owner", owner, "runtime", req.Runtime, "mode", map[bool]string{true: "tunnel", false: "direct"}[req.URL == ""])
+	if TooOld(n) {
+		s.log.Warn("the version of this node is too old: it gets no new sandboxes, and those it has go on", "node", n.ID, "owner", owner, "version", n.Version, "built", n.Built)
+	}
 	writeJSON(w, http.StatusOK, proto.RegisterNodeResponse{
 		NodeToken:           tok,
 		HeartbeatIntervalS:  int((s.heartbeatInterval + time.Second - 1) / time.Second),
@@ -896,7 +900,7 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 			s.writeErr(w, r, err)
 			return
 		case wrote:
-			if ans := (proto.HeartbeatResponse{NodeToken: newToken, UsageTaken: s.takeUsage(r.Context(), n, hb.Usage)}); ans != (proto.HeartbeatResponse{}) {
+			if ans := (proto.HeartbeatResponse{NodeToken: newToken, UsageTaken: s.takeUsage(r.Context(), n, hb.Usage), SleepAll: s.nodeSleeps(r.Context(), n, hb)}); ans != (proto.HeartbeatResponse{}) {
 				writeJSON(w, http.StatusOK, ans)
 				return
 			}
@@ -927,7 +931,7 @@ func (s *Server) recordHeartbeat(ctx context.Context, n store.Node, presented st
 	}
 	n.CPUTemplate = hb.CPUTemplate
 	n.SnapshotsShared = hb.SnapshotsShared && n.OwnerID == ""
-	n.Features, n.Resources = storedFeatures(hb.Features), storedResources(hb.Resources)
+	n.Features, n.Resources, n.Built = storedFeatures(hb.Features), storedResources(hb.Resources), storedBuilt(hb.Built)
 
 	issuedPending := false
 	if n.PendingTokenHash != "" {

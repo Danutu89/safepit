@@ -1139,6 +1139,7 @@ Extra or misplaced positional arguments fail without changing anything (the same
 | `sp node ls \| rotate <id> \| revoke <id>` | View worker nodes, with what is [free](CONFIGURATION.md#what-a-node-gives-out) on each; rotate or revoke their tokens | [TOKENS.md](TOKENS.md) |
 | `sp node cordon <id> \| uncordon <id>` | Stop giving a node new sandboxes, or start again; those it has go on | [ADMIN-API.md](ADMIN-API.md#nodes) |
 | `sp node drain <id>` | Move everything off a node, for a reboot of its host | [below](#sp-node-drain-and-sp-node-move) |
+| `sp node sleep-all <id>` | Put all sandboxes of a node to sleep on it, for a reboot of its host | [below](#sp-node-sleep-all) |
 | `sp node move <sandbox> [--to <node>]` | Move one sandbox to another node | [below](#sp-node-drain-and-sp-node-move) |
 | `sp node lost <id>` | Give the sleeping sandboxes of a node that is gone to other nodes | [below](#sp-node-lost) |
 | `sp admin create \| ls \| rotate <id> \| revoke <id>` | Manage the tokens of the admin API (`--admin-listen`). After a rotation the old one works for 24 more hours | [ADMIN-API.md](ADMIN-API.md#access) |
@@ -1178,6 +1179,27 @@ It needs:
 `sp node drain` prints a line for each sandbox and why one stays. It exits with an error if something is left, also with `--check`. The node then stays cordoned: run it again, or uncordon it. Ctrl-C ends only the command, not what it asked for.
 
 A move that is cut anywhere, by a crash of a node or of the gateway, leaves the sandbox whole on one of the two nodes ([how](design/MOVING.md)).
+
+### `sp node sleep-all`
+
+For a reboot of a node whose sandboxes have nowhere to go: there is no other node, or it is a [customer's own](ADMIN-API.md#nodes-of-an-owner).
+
+```bash
+sp node sleep-all node-1              # waits until all of them sleep
+sudo reboot                           # on node-1
+```
+
+They sleep where they are and wake after the reboot with the next call, with their memory and processes. Until then nothing on the node runs, and calls are answered with `503`. [What exactly happens](ADMIN-API.md#before-a-machine-reboots).
+
+| Flag | |
+| --- | --- |
+| `--cancel` | Don't reboot after all: they may wake again. Without either it ends after an hour |
+| `--timeout` | How long to wait until all of them sleep, at most an hour. Default: `10m`. The node goes on after it |
+| `--data-dir`, `--store` | The store of the gateway, as for `sp node ls` |
+
+It exits with an error if one doesn't sleep in time. Ctrl-C ends only the command, not what it asked for.
+
+`sp node ls` shows it as `SLEEP-ALL`, and next to it the `VERSION` of each node, with `(too old)` for one that [gets no new sandboxes](ADMIN-API.md#the-version-of-a-node).
 
 ### `sp node lost`
 

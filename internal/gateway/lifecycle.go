@@ -349,7 +349,7 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 		case from != nil:
 			return &apiError{code: http.StatusServiceUnavailable, msg: "no node that has the snapshot " + from.Name + " is connected with room for a sandbox; it was made on " + from.NodeID}
 		case on != "":
-			return &apiError{code: http.StatusServiceUnavailable, msg: "none of the own nodes of this owner is connected with room for a sandbox"}
+			return &apiError{code: http.StatusServiceUnavailable, msg: "none of the own nodes of this owner is connected with room for a sandbox" + whyNone(nodes, on)}
 		}
 		return err
 	}
@@ -474,7 +474,7 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 	}
 	w := wantFor(c, child, side(srcNode.OwnerID))
 	_, sameNode := roomOn(srcNode, load[sb.NodeID], w.room)
-	if srcNode.Cordoned || srcNode.State == proto.NodeDraining {
+	if !takesNew(srcNode) {
 		sameNode = false
 	}
 	// refused is why the last node that was asked didn't take the child, which is

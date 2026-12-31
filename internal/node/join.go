@@ -68,6 +68,7 @@ func (n *Node) Register(ctx context.Context, jc JoinConfig) (proto.RegisterNodeR
 		SandboxIDs:      n.held(),
 		Features:        proto.NodeFeatures,
 		Resources:       n.resources(),
+		Built:           built(),
 	}
 	var resp proto.RegisterNodeResponse
 	// Send the current node token when there is one (re-registration sends
@@ -278,6 +279,7 @@ func (n *Node) heartbeatOnce(ctx context.Context, jc JoinConfig) (proto.Heartbea
 	if resp.UsageTaken || usage == nil {
 		n.meter.taken(usage)
 	}
+	n.sleepAsked(ctx, resp.SleepAll)
 	if resp.NodeToken != "" && resp.NodeToken != cur {
 		if old := cur; old != "" {
 			if n.cfg.TokenPath != "" {
@@ -314,6 +316,8 @@ func (n *Node) heartbeatWithToken(ctx context.Context, jc JoinConfig, tok string
 		States:          n.states(),
 		Draining:        leaving,
 		Moves:           n.moves.list(),
+		Built:           built(),
+		SleepAll:        n.sleepReport(),
 	}, &resp)
 	if err == nil && leaving {
 		n.gatewayKnows()

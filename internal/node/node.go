@@ -153,6 +153,7 @@ type Node struct {
 
 	open     openset.Set   // drain.go
 	leaving  leaving       // drain.go
+	sleep    sleepAll      // sleep_all.go
 	endedNow chan struct{} // wakes the heartbeat
 	rejoin   rejoin        // wakes it too
 	moves    moves         // move.go
@@ -993,6 +994,9 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 	}
 	if err := e.mayStart(); err != nil {
 		return err
+	}
+	if e.state.get() != proto.StateRunning && n.sleep.on() {
+		return errAllSleep
 	}
 	switch e.state.get() {
 	case proto.StateRunning:
@@ -1893,6 +1897,10 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 			n.pauseAgain(ctx, e)
 			return
 		}
+		if n.sleep.on() {
+			n.pauseToSleep(ctx, e)
+			return
+		}
 		if n.endRun(ctx, e, now) {
 			return
 		}
@@ -1955,12 +1963,12 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 		n.tell(ctx, e, proto.EventSandboxPaused, proto.PausedByIdle)
 		n.log.Info("auto-paused", "sandbox", e.id)
 	case proto.StatePaused:
-		if !n.hibernates() || e.clock.unread || now.Sub(e.pausedAt) < n.cfg.HibernateAfter {
+		if !n.hibernates() || e.clock.unread || now.Sub(e.pausedAt) < n.cfg.HibernateAfter && !n.sleep.on() {
 			return
 		}
 		// Destroy breaks the connections of open requests, while a resume lets
 		// them finish. Not for ever: a forgotten one would keep the memory.
-		if e.open.Load() > 0 && now.Sub(e.pausedAt) < n.openGrace {
+		if e.open.Load() > 0 && now.Sub(e.pausedAt) < n.openGrace && !n.sleep.on() {
 			return
 		}
 		if n.records != nil && n.records.err != nil {
@@ -2463,6 +2471,9 @@ func (n *Node) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
 		writeErr(w, http.StatusGone, gone)
 	case errors.Is(err, runtime.ErrNotFound):
 		writeErr(w, http.StatusNotFound, err)
+	case errors.Is(err, errAllSleep):
+		w.Header().Set("Retry-After", "10")
+		writeErr(w, http.StatusServiceUnavailable, err)
 	case errors.Is(err, errSuspended):
 		writeJSON(w, http.StatusForbidden, proto.Error{Error: err.Error(), Code: proto.CodeOwnerSuspended})
 	case errors.As(err, &noStart):

@@ -50,7 +50,7 @@ func NewAdminID() string { return newID(adminIDPrefix) }
 func isAdminID(id string) bool { return strings.HasPrefix(id, adminIDPrefix) }
 
 // adminFeatures are the parts of the contract that work.
-var adminFeatures = []string{"keys", "secrets", "rollout", "nodes", "join_tokens", "on_behalf", "limits", "suspension", "defaults", "usage", "events", "agent_accounts", "run", "sizes", "snapshot_events", "queue", "owner_guard", "disk_usage", "owner_nodes", "moves", "lost_nodes", "own_limits"}
+var adminFeatures = []string{"keys", "secrets", "rollout", "nodes", "join_tokens", "on_behalf", "limits", "suspension", "defaults", "usage", "events", "agent_accounts", "run", "sizes", "snapshot_events", "queue", "owner_guard", "disk_usage", "owner_nodes", "moves", "lost_nodes", "own_limits", "node_versions", "node_sleep"}
 
 // ownerID is what a new owner may be called. An older one with another name is
 // there already, see ownerIn.
@@ -88,6 +88,8 @@ func (s *Server) adminRoutes() {
 	m.HandleFunc("PATCH /admin/v1/nodes/{node}", s.handleAdminUpdateNode)
 	m.HandleFunc("POST /admin/v1/nodes/{node}/rotate", s.handleAdminRotateNode)
 	m.HandleFunc("POST /admin/v1/nodes/{node}/revoke", s.handleAdminRevokeNode)
+	m.HandleFunc("POST /admin/v1/nodes/{node}/sleep", s.handleAdminNodeSleep) // nodes_sleep.go
+	m.HandleFunc("DELETE /admin/v1/nodes/{node}/sleep", s.handleAdminNodeWake)
 	m.HandleFunc("POST /admin/v1/nodes/{node}/drain", s.handleAdminDrainNode) // moves_ask.go
 	m.HandleFunc("GET /admin/v1/nodes/{node}/drain", s.handleAdminNodeDrain)
 	m.HandleFunc("POST /admin/v1/nodes/{node}/lost", s.handleAdminLoseNode) // sleeps.go
@@ -109,6 +111,8 @@ func (s *Server) adminRoutes() {
 	m.HandleFunc("PATCH /admin/v1/owners/{owner}/nodes/{node}", own(s.handleAdminUpdateNode))
 	m.HandleFunc("POST /admin/v1/owners/{owner}/nodes/{node}/rotate", own(s.handleAdminRotateNode))
 	m.HandleFunc("POST /admin/v1/owners/{owner}/nodes/{node}/revoke", own(s.handleAdminRevokeNode))
+	m.HandleFunc("POST /admin/v1/owners/{owner}/nodes/{node}/sleep", own(s.handleAdminNodeSleep))
+	m.HandleFunc("DELETE /admin/v1/owners/{owner}/nodes/{node}/sleep", own(s.handleAdminNodeWake))
 	m.HandleFunc("GET /admin/v1/owners/{owner}/join-tokens", own(s.handleAdminJoinTokens))
 	m.HandleFunc("POST /admin/v1/owners/{owner}/join-tokens", own(s.handleAdminCreateJoinToken))
 	m.HandleFunc("DELETE /admin/v1/owners/{owner}/join-tokens/{token}", own(s.handleAdminRevokeJoinToken))
@@ -519,7 +523,7 @@ func adminNode(n store.Node, l store.NodeLoad, now time.Time) proto.AdminNode {
 	case n.State == proto.NodeDraining:
 		state = proto.NodeDraining
 	}
-	out := proto.AdminNode{ID: n.ID, OwnerID: n.OwnerID, State: state, Cordoned: n.Cordoned, Runtime: n.Runtime, Version: n.Version, URL: n.URL,
+	out := proto.AdminNode{ID: n.ID, OwnerID: n.OwnerID, State: state, Cordoned: n.Cordoned, Runtime: n.Runtime, Version: n.Version, Built: builtAt(n), TooOld: TooOld(n), URL: n.URL, Sleep: SleepOf(n),
 		Capacity: n.Capacity, Sandboxes: l.Sandboxes, Taken: l.Taken, CPUTemplate: n.CPUTemplate, SnapshotsShared: n.SnapshotsShared,
 		Features: nodeFeatures(n), LastHeartbeat: n.LastHeartbeat.UTC(), TokenIssuedAt: n.TokenIssuedAt.UTC(), CreatedAt: n.CreatedAt.UTC()}
 	if res, says := n.Has(); says {

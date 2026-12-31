@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"slices"
 	"time"
 )
@@ -56,6 +57,9 @@ type AdminStore interface {
 	// SetNodeCordoned is the only one that changes Cordoned: what else writes
 	// a node leaves it as it is.
 	SetNodeCordoned(ctx context.Context, id string, cordoned bool) error
+	// SwapNodeSleep is the only one that changes Sleep, and only from old: false
+	// when it is another one by now, or there is no such node.
+	SwapNodeSleep(ctx context.Context, id, old, sleep string) (bool, error)
 }
 
 // ---- memory ----
@@ -194,6 +198,18 @@ func (m *Memory) SetNodeCordoned(ctx context.Context, id string, cordoned bool) 
 	n.Cordoned = cordoned
 	m.data.Nodes[id] = n
 	return m.persist()
+}
+
+func (m *Memory) SwapNodeSleep(ctx context.Context, id, old, sleep string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n, ok := m.data.Nodes[id]
+	if !ok || n.Sleep != old {
+		return false, nil
+	}
+	n.Sleep = sleep
+	m.data.Nodes[id] = n
+	return true, m.persist()
 }
 
 // ---- SQL ----
@@ -364,4 +380,12 @@ func orEmpty(s *string) string {
 
 func (s *SQL) SetNodeCordoned(ctx context.Context, id string, cordoned bool) error {
 	return affected(s.exec(ctx, "UPDATE nodes SET cordoned = ? WHERE id = ?", s.boolArg(cordoned), id))
+}
+
+func (s *SQL) SwapNodeSleep(ctx context.Context, id, old, sleep string) (bool, error) {
+	err := affected(s.exec(ctx, "UPDATE nodes SET sleep = ? WHERE id = ? AND sleep = ?", sleep, id, old))
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
 }

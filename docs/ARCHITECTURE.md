@@ -701,6 +701,8 @@ A node that joined with a join token of an owner (`nodes.owner_id`) is a custome
 
 Its traffic through the gateway is counted at the tunnel, for `own_nodes_rate`: `handleTunnel` wraps the connection (`internal/gateway/ratelimit_traffic.go`), and the bucket is a row that all replicas take from. See [the design](design/OWN-NODES-RATE.md).
 
+`takesNew` (`internal/gateway/nodes_version.go`) is what every choice of a node asks: not cordoned, not about to stop, not [too old](ADMIN-API.md#the-version-of-a-node), and not told to [put all to sleep](ADMIN-API.md#before-a-machine-reboots). That wish is in `nodes.sleep`. The answer of the node's next heartbeat has it, from whichever replica that is, and its heartbeats say how far it is (`internal/gateway/nodes_sleep.go`, `internal/node/sleep_all.go`). The node keeps it in memory only, so one that no longer says it has restarted, and the gateway removes it.
+
 A node that left keeps a fresh heartbeat for up to 30 s, and as the emptiest it would attract every create. So the gateway looks at the TCP state of the parked tunnels, every second and before it uses a node (`internal/gateway/parked.go`). A node that ended all of them and has not opened another, or that had none for 5 s, comes last: it gets a sandbox only if no other node fits. With several replicas, one that has a route to the node counts too. A `GET` of a sandbox whose node had no tunnel for 5 s answers from the record at once instead of after 10 s. Nothing else follows from it: such a node is not marked offline, and its sandboxes are not lost.
 
 ### Gateway HA (same-VPS replicas)

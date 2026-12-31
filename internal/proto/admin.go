@@ -129,6 +129,8 @@ type AdminNode struct {
 	Cordoned        bool      `json:"cordoned" doc:"It gets no new sandboxes"`
 	Runtime         string    `json:"runtime"`
 	Version         string    `json:"version"`
+	Built           time.Time `json:"built,omitzero" doc:"The date of its version. Not there: the node doesn't say"`
+	TooOld          bool      `json:"too_old" doc:"Its version is over 6 months older than that of the server: it gets no new sandboxes, and those it has go on"`
 	URL             string    `json:"url,omitempty" doc:"Not there: the node connects by a tunnel"`
 	Capacity        int       `json:"capacity" doc:"0: no limit"`
 	Sandboxes       int       `json:"sandboxes" doc:"Live ones on record"`
@@ -142,6 +144,25 @@ type AdminNode struct {
 	Resources *NodeResources `json:"resources,omitempty" doc:"What the node has. Not there: it is older, or its runtime doesn't know"`
 	Taken     Room           `json:"taken" doc:"What its sandboxes on record take: those that run or are paused with their memory on the node"`
 	Free      *NodeFree      `json:"free,omitempty" doc:"What is left for sandboxes. There with resources"`
+	Sleep     *NodeSleep     `json:"sleep,omitempty" doc:"There while all of its sandboxes are to sleep, for a reboot"`
+}
+
+// The states of a NodeSleep.
+const (
+	NodeSleepAsked   = "asked"
+	NodeSleepGoing   = "going"
+	NodeSleepAsleep  = "asleep"
+	NodeSleepRefused = "refused"
+)
+
+// NodeSleep is how far a node is with putting all of its sandboxes to sleep.
+type NodeSleep struct {
+	State   string    `json:"state" enum:"asked,going,asleep,refused" doc:"asked: the node hears of it with its next heartbeat; asleep: the machine can be rebooted; refused: see error"`
+	Left    int       `json:"left" doc:"How many don't sleep yet"`
+	Waiting []string  `json:"waiting,omitempty" doc:"Some of those"`
+	Error   string    `json:"error,omitempty" doc:"Why the node doesn't do it"`
+	AskedAt time.Time `json:"asked_at"`
+	Until   time.Time `json:"until" doc:"Then it ends by itself, unless the node has restarted before"`
 }
 
 // NodeFree is what a node has left for sandboxes. It may have given out more

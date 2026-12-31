@@ -20,6 +20,8 @@ func dropOwnNodes(t *testing.T, db *sql.DB) {
 	if db.QueryRow("SELECT sqlite_version()").Scan(new(string)) == nil {
 		drops = []string{"DROP TRIGGER own_node_insert_sandboxes", "DROP TRIGGER own_node_update_sandboxes", "DROP TRIGGER own_node_insert_snapshots", "DROP TRIGGER own_node_update_snapshots"}
 	}
+	// Migration 49, own_nodes.go.
+	drops = append(drops, "ALTER TABLE sandbox_queue DROP COLUMN placement", "ALTER TABLE nodes DROP COLUMN built", "ALTER TABLE nodes DROP COLUMN sleep", "DROP TABLE owner_traffic")
 	for _, q := range append(drops, "ALTER TABLE nodes DROP COLUMN owner_id", "ALTER TABLE join_tokens DROP COLUMN owner_id", "ALTER TABLE usage_hours DROP COLUMN own_node") {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatalf("%s: %v", q, err)

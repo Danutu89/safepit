@@ -55,13 +55,15 @@ func testTraffic(t *testing.T, st store.Store) {
 	// Many at once: nothing is lost and nothing counts twice.
 	var wg sync.WaitGroup
 	for range 8 {
-		wg.Go(func() {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
 			for range 10 {
 				if _, err := ts.TakeTraffic(ctx, "c", 7, r, start); err != nil {
 					t.Error(err)
 				}
 			}
-		})
+		}()
 	}
 	wg.Wait()
 	take("c", 0, r, 0, 5000-8*10*7)
