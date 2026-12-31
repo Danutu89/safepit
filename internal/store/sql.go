@@ -70,6 +70,9 @@ type SQL struct {
 	pg  bool
 	wal bool // SQLite, and its journal is a WAL
 
+	// writers is for SQLite with a WAL: whoever writes goes through it.
+	writers *writers
+
 	walMax int64        // walLimit, or less in a test
 	writes atomic.Int64 // counted for boundWAL
 }
@@ -104,6 +107,26 @@ func (s *SQL) metaExpr() string {
 }
 
 func (s *SQL) exec(ctx context.Context, q string, args ...any) (sql.Result, error) {
+	return s.execTurn(ctx, false, q, args...)
+}
+
+// execTurn is exec; long is for a statement that nobody should share a
+// transaction with.
+func (s *SQL) execTurn(ctx context.Context, long bool, q string, args ...any) (res sql.Result, err error) {
+	if s.writers == nil {
+		return s.execAlone(ctx, q, args...)
+	}
+	err = s.writers.run(&write{ctx: ctx, long: long, do: func(tx *sql.Tx) (err error) {
+		res, err = tx.ExecContext(ctx, q, args...)
+		return err
+	}, alone: func() (err error) {
+		res, err = s.execAlone(ctx, q, args...)
+		return err
+	}})
+	return res, err
+}
+
+func (s *SQL) execAlone(ctx context.Context, q string, args ...any) (sql.Result, error) {
 	var (
 		res sql.Result
 		err error
@@ -112,7 +135,7 @@ func (s *SQL) exec(ctx context.Context, q string, args ...any) (sql.Result, erro
 		res, err = s.db.ExecContext(ctx, s.rebind(q), args...)
 		if s.pg || !isBusyErr(err) || attempt >= maxBusyRetries {
 			if err == nil {
-				s.boundWAL(ctx)
+				s.boundWAL(ctx, 1)
 			}
 			return res, err
 		}
@@ -158,6 +181,13 @@ func busyBackoff(ctx context.Context, attempt int) error {
 // with BEGIN IMMEDIATE (see NewSQLiteDSN). On SQLITE_BUSY/LOCKED the whole
 // transaction is retried a bounded number of times with a small backoff.
 func (s *SQL) withTx(ctx context.Context, fn func(*sql.Tx) error) error {
+	if s.writers == nil {
+		return s.withTxAlone(ctx, fn)
+	}
+	return s.writers.run(&write{ctx: ctx, do: fn, alone: func() error { return s.withTxAlone(ctx, fn) }})
+}
+
+func (s *SQL) withTxAlone(ctx context.Context, fn func(*sql.Tx) error) error {
 	var err error
 	for attempt := 0; ; attempt++ {
 		var tx *sql.Tx
@@ -171,9 +201,8 @@ func (s *SQL) withTx(ctx context.Context, fn func(*sql.Tx) error) error {
 			}
 			return err
 		}
-		err = fn(tx)
+		err = rollsBack(tx, fn)
 		if err != nil {
-			tx.Rollback()
 			if !s.pg && isBusyErr(err) && attempt < maxBusyRetries {
 				if werr := busyBackoff(ctx, attempt); werr != nil {
 					return werr
@@ -184,7 +213,7 @@ func (s *SQL) withTx(ctx context.Context, fn func(*sql.Tx) error) error {
 		}
 		err = tx.Commit()
 		if err == nil {
-			s.boundWAL(ctx)
+			s.boundWAL(ctx, 1)
 			return nil
 		}
 		if !s.pg && isBusyErr(err) && attempt < maxBusyRetries {
@@ -195,6 +224,20 @@ func (s *SQL) withTx(ctx context.Context, fn func(*sql.Tx) error) error {
 		}
 		return err
 	}
+}
+
+// rollsBack runs fn and undoes tx unless fn succeeds. A panic would otherwise
+// leave the one connection that writes with tx for ever.
+func rollsBack(tx *sql.Tx, fn func(*sql.Tx) error) error {
+	good := false
+	defer func() {
+		if !good {
+			tx.Rollback()
+		}
+	}()
+	err := fn(tx)
+	good = err == nil
+	return err
 }
 
 const (
@@ -208,13 +251,16 @@ const (
 	busyTimeout = 5 * time.Second // as in NewSQLiteDSN
 )
 
-// boundWAL is called after a write. SQLite copies the WAL into the database by
-// itself, but starts it again only at a moment when nobody reads from it, and
-// with several readers that moment may never come. Past the limit this waits a
-// little for the reads that run, and empties the WAL. What fails here is tried
-// again after the next walLook writes: the write itself is done.
-func (s *SQL) boundWAL(ctx context.Context) {
-	if !s.wal || s.writes.Add(1)%walLook != 0 {
+// boundWAL is called after a commit of n writes. SQLite copies the WAL into the
+// database by itself, but starts it again only at a moment when nobody reads
+// from it, and with several readers that moment may never come. Past the limit
+// this waits a little for the reads that run, and empties the WAL. What fails
+// here is tried again after the next walLook writes: the write itself is done.
+func (s *SQL) boundWAL(ctx context.Context, n int) {
+	if !s.wal {
+		return
+	}
+	if now := s.writes.Add(int64(n)); now/walLook == (now-int64(n))/walLook {
 		return
 	}
 	conn, err := s.db.Conn(ctx)
@@ -242,19 +288,14 @@ func (s *SQL) boundWAL(ctx context.Context) {
 }
 
 // queryRow and query only read, and see every write that returned before them.
-// A statement that writes and returns rows goes to writeRow, and a read that
-// decides about a write belongs in its transaction.
+// A statement that writes and returns rows, and a read that decides about a
+// write, belong in a transaction (withTx).
 func (s *SQL) queryRow(ctx context.Context, q string, args ...any) *sql.Row {
 	return s.rdb.QueryRowContext(ctx, s.rebind(q), args...)
 }
 
 func (s *SQL) query(ctx context.Context, q string, args ...any) (*sql.Rows, error) {
 	return s.rdb.QueryContext(ctx, s.rebind(q), args...)
-}
-
-// writeRow is queryRow for a statement that writes.
-func (s *SQL) writeRow(ctx context.Context, q string, args ...any) *sql.Row {
-	return s.db.QueryRowContext(ctx, s.rebind(q), args...)
 }
 
 // timeArg converts a time to the column representation of the dialect:
@@ -429,6 +470,7 @@ func openSQLite(driver, path string) (*SQL, error) {
 	}
 	s.rdb.SetMaxOpenConns(sqliteReaders)
 	s.rdb.SetMaxIdleConns(sqliteReaders)
+	s.writers = &writers{db: db, time: sharedTime, committed: func(n int) { s.boundWAL(context.Background(), n) }}
 	return s, nil
 }
 
@@ -1553,12 +1595,9 @@ func (s *SQL) AppendUsage(ctx context.Context, e UsageEvent) error {
 	if e.Quantity == 0 {
 		e.Quantity = 1
 	}
-	err := s.writeRow(ctx,
-		"INSERT INTO usage_events (sandbox_id, owner_id, kind, quantity, at) VALUES (?, ?, ?, ?, ?) RETURNING id",
-		e.SandboxID, e.OwnerID, e.Kind, e.Quantity, s.timeArg(e.At)).Scan(&e.ID)
-	if err == nil {
-		s.boundWAL(ctx)
-	}
+	_, err := s.exec(ctx,
+		"INSERT INTO usage_events (sandbox_id, owner_id, kind, quantity, at) VALUES (?, ?, ?, ?, ?)",
+		e.SandboxID, e.OwnerID, e.Kind, e.Quantity, s.timeArg(e.At))
 	return err
 }
 
