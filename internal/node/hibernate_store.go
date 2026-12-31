@@ -559,6 +559,9 @@ func (n *Node) adopt(id string, r *hibernateRecord) {
 		n.log.Error("the CA of a sandbox that was moving is lost: programs that run in it may not trust the new one", "sandbox", id, "err", err)
 	}
 	e.recorded = true
+	// An older version may have written it, and does not say when a sandbox wakes: the
+	// row may still have a sleep from before that.
+	e.nap.loose = r.Sleep == "" && n.hadKeys()
 	if k := n.moves.of(id); k != nil && k.State == proto.StateRunning {
 		e.hold()
 	}

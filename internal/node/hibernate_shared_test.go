@@ -758,3 +758,39 @@ func TestNoRoomToWakeKeepsTheSleep(t *testing.T) {
 	w.wake(t, w.b)
 	noteIs(t, w.b, "sb1", "kept")
 }
+
+// An older version ran in between: it neither cleared the sleep that the row has, nor
+// said of the one after it. The first wake makes up for that.
+func TestSleepOfAnOlderVersion(t *testing.T) {
+	w := newLostWorld(t)
+	putToSleep(t, w.a, "sb1")
+	round(t, w.a)
+	e := w.a.entry(t, "sb1")
+	r, err := w.a.recordOf(e, e.policy, e.spec)
+	if err != nil || r.Sleep != "" {
+		t.Fatal(r, err)
+	}
+	if err := w.a.records.save("sb1", r); err != nil {
+		t.Fatal(err)
+	}
+	again := startSealed(t, "n1", w.a.killed(t), w.a.rt.m, w.bucket, w.g)
+	w.wake(t, again)
+	if sb := w.row(t); sb.Sleep != "" {
+		t.Fatalf("it runs, and the row has %q", sb.Sleep)
+	}
+	noteIs(t, again, "sb1", "kept")
+}
+
+// A version that doesn't know that a sleep has to be cleared must not wake it.
+func TestSleepIsRequired(t *testing.T) {
+	w := newLostWorld(t)
+	putToSleep(t, w.a, "sb1")
+	round(t, w.a)
+	state := w.a.killed(t)
+	withRequired(t, nil, func() {
+		older := startSealed(t, "n1", state, w.a.rt.m, w.bucket, w.g)
+		if _, err := older.Resume(t.Context(), "sb1"); err == nil {
+			t.Fatal("it runs, and the row still has its sleep")
+		}
+	})
+}

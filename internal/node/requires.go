@@ -28,7 +28,11 @@ import (
 //
 // TestRecordFields fails for a field that is neither here nor in its list of
 // those that a reader may ignore.
-var requiredFields = []string{}
+var requiredFields = []string{
+	// The gateway has to clear it before the guest runs, or another node could wake
+	// what the sandbox was before.
+	"sleep",
+}
 
 // marshalRecord is the JSON of the record r, which names in requires, a field
 // of r, those of requiredFields that it has.

@@ -338,8 +338,9 @@ func (n *Node) canMove(e *entry) (runtime.Mover, error) {
 	}
 }
 
-// needsOf describes e, which gets state back after the move. Caller holds e.op.
-func (n *Node) needsOf(ctx context.Context, e *entry, mover runtime.Mover, state string) (*moveNeeds, error) {
+// needsOf describes e, which gets state back after the move. sleep is its record in
+// the bucket, if it sleeps with one. Caller holds e.op.
+func (n *Node) needsOf(ctx context.Context, e *entry, mover runtime.Mover, state, sleep string) (*moveNeeds, error) {
 	id := ""
 	if e.state.get() != proto.StateHibernated {
 		id = e.vm()
@@ -353,6 +354,7 @@ func (n *Node) needsOf(ctx context.Context, e *entry, mover runtime.Mover, state
 	if err != nil {
 		return nil, err
 	}
+	r.Sleep = sleep
 	if _, err := marshalRecord(r, &r.Requires); err != nil {
 		return nil, err
 	}
@@ -562,7 +564,10 @@ func (n *Node) MoveAsk(ctx context.Context, id string, req proto.MoveAsk) (*prot
 	if k != nil {
 		offer.State = k.State
 	}
-	need, err := n.needsOf(ctx, e, mover, offer.State)
+	e.nap.mu.Lock()
+	sleep := e.nap.id
+	e.nap.mu.Unlock()
+	need, err := n.needsOf(ctx, e, mover, offer.State, sleep)
 	if err != nil {
 		return nil, err
 	}
@@ -868,7 +873,7 @@ func (n *Node) bundleOf(ctx context.Context, e *entry, r *hibernateRecord, state
 		return nil, err
 	}
 	b := moveBundle{Blocked: e.proxy.Blocked(0)}
-	if b.Needs, err = n.needsOf(ctx, e, mover, state); err != nil {
+	if b.Needs, err = n.needsOf(ctx, e, mover, state, r.Sleep); err != nil {
 		return nil, err
 	}
 	if b.Record, err = marshalRecord(r, &r.Requires); err != nil {

@@ -99,6 +99,8 @@ A gateway from before this answers `404`. The node then deletes the record from 
 
 **Room comes first.** The node takes the [room](../ARCHITECTURE.md#choosing-a-node) that the sandbox needs before it asks. Without room it asks nothing: the call gets `node_full`, the old sleep still counts, and the gateway may move the sandbox to a node that has room.
 
+**An older version of the node** knows nothing of `sleep` and would not clear it. So the node's record [requires](../ARCHITECTURE.md#records-and-versions) that field: after a downgrade the sandbox stays asleep until the next upgrade, as one with a sealed snapshot does anyway. A sandbox whose record has no `sleep` when its node starts, but which has a key, has it cleared once more before its first wake.
+
 A destroy clears `sleep` first as well. What only pauses, and was not asleep, asks nobody.
 
 ### `sp node lost <id>`
