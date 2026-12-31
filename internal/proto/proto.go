@@ -794,6 +794,9 @@ type RegisterNodeRequest struct {
 	Features []string `json:"features,omitempty"`
 	// Resources is nil when the node doesn't know what it has.
 	Resources *NodeResources `json:"resources,omitempty"`
+	// Labels count until somebody sets others at the gateway. nil: the node was
+	// told none.
+	Labels NodeLabels `json:"labels,omitempty"`
 }
 
 // RegisterNodeResponse carries the token the gateway will present to the node.
@@ -801,6 +804,9 @@ type RegisterNodeResponse struct {
 	NodeToken           string `json:"node_token"`
 	HeartbeatIntervalS  int    `json:"heartbeat_interval_s"`
 	HeartbeatIntervalMs int    `json:"heartbeat_interval_ms,omitempty"`
+	// Labels are those that the node has at the gateway. A gateway from before
+	// labels says none.
+	Labels NodeLabels `json:"labels,omitempty"`
 }
 
 // HeartbeatRequest is POST /internal/v1/nodes/{id}/heartbeat.

@@ -95,6 +95,8 @@ type Node struct {
 	// Resources is the JSON of the proto.NodeResources that it said last, "" when
 	// it doesn't say.
 	Resources string `json:"resources,omitempty"`
+	// Labels are those that the node joined with, until SetNodeLabels.
+	Labels proto.NodeLabels `json:"labels"`
 	// SnapshotsShared reports a shared SnapshotStore (S3): cross-node
 	// forks/restores can read snapshots on any node using it.
 	SnapshotsShared bool      `json:"snapshots_shared,omitempty"`

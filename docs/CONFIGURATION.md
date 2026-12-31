@@ -156,6 +156,7 @@ These flags apply to `sp server` (`--role=all` or `node`) and `sp join`:
 | `--memory-overcommit` | `1` | How many times the node gives out the rest of its memory (`0` = don't count it) |
 | `--cpu-overcommit` | `4` | How many times the node gives out the rest of its CPUs (`0` = don't count them) |
 | `--port-speed` | `0` (not known) | Speed of the machine's network port in Mbit/s, for choosing a node and for the [metrics](METRICS.md) |
+| `--label` | none | `NAME=VALUE` of this machine for the [pools of nodes](#pools-of-nodes): `provider`, `zone`, `kind` or `pool`. Repeat it for more |
 | `--id` | hostname | Node identifier |
 | `--gateway-url` | `$SAFEPIT_GATEWAY_URL` | `--role=node`: gateway URL to register with |
 | `--advertise-url` | `$SAFEPIT_ADVERTISE_URL` | Direct-mode node URL dialed by the gateway |
@@ -288,6 +289,33 @@ New sandboxes go to the node that has the largest share left of what it has leas
 This is for the runtimes `firecracker` and `gvisor`. `local` counts nothing.
 
 > **Upgrade:** a node of an older version counted only `--capacity`. One that has given out more memory than it has keeps what runs, but takes no new sandboxes and wakes none until enough of them stop or hibernate. To go on as before, start it with `--memory-overcommit=0 --cpu-overcommit=0`, or with a factor such as `--memory-overcommit=1.5` if its sandboxes use less than they ask for. Gateways and nodes can be upgraded in any order. While one of the nodes to choose from is of an older version, a sandbox goes to the node with the fewest, as before, among those with room.
+
+## Pools of nodes
+
+Labels tell nodes apart, so that you can say which ones the sandboxes of an owner go to, and empty all the machines of a provider at once. There are four:
+
+| Label | Value |
+| --- | --- |
+| `provider` | Whose machine it is, such as `hetzner` |
+| `zone` | Which machines fail together, such as `fsn1-dc14` |
+| `kind` | `metal` or `vm` |
+| `pool` | Whatever else you tell apart |
+
+Values have 1 to 63 of `a-z`, `0-9`, `.`, `_` and `-`, and begin and end with a letter or a digit.
+
+```bash
+SAFEPIT_JOIN_TOKEN=… sp join https://safepit.example.com --label provider=hetzner --label kind=metal
+sp node label node-1 zone=fsn1-dc14 pool=   # on the server: sets the zone, takes the pool away
+sp node ls                                  # shows them
+```
+
+**The labels of a node are the operator's.** Those of `sp join --label` and `sp server --label` count when the gateway has none for that node yet: the first time it joins, or its first start with the flag. From then on `sp node label` and the [admin API](ADMIN-API.md#nodes) change them, and a node that starts with others only logs a warning. A node that joins with the token of an owner can't have any (`400`).
+
+**Which nodes an owner may use** is a rule of that owner, in the admin API ([`pools`](ADMIN-API.md#pools-of-an-owner)). Without a rule it is any node, whatever its labels.
+
+**A sandbox with a memory needs the same processor.** One that sleeps, moves or is forked goes on only on a node with the same runtime and CPU template. `sp node ls` shows the template, and warns about a node that has no other one like it: what is on it can't be drained or wake elsewhere. Give each kind of processor at least two nodes.
+
+> **Upgrade:** gateways from before this know no labels and no rules, and put a sandbox on any node. Upgrade all of them before you rely on a rule. Nodes can be upgraded later: use `sp node label` for those.
 
 ## Gateway HA on one VPS (shared SQLite)
 

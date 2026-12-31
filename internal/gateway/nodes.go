@@ -590,6 +590,10 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, &apiError{code: http.StatusBadRequest, msg: "a field has a NUL or a number over 32 bits"})
 		return
 	}
+	if err := req.Labels.Check(); err != nil {
+		s.writeErr(w, r, &apiError{code: http.StatusBadRequest, msg: err.Error()})
+		return
+	}
 	existing, err := s.cfg.Store.GetNode(r.Context(), req.ID)
 	exists := err == nil
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -631,6 +635,10 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, &apiError{code: http.StatusBadRequest, msg: "a node of an owner connects by a tunnel: join without a url"})
 		return
 	}
+	if owner != "" && len(req.Labels) > 0 {
+		s.writeErr(w, r, &apiError{code: http.StatusBadRequest, msg: errOwnLabels.Error() + ": join without --label"})
+		return
+	}
 	if conflict {
 		s.writeErr(w, r, &apiError{code: http.StatusConflict, msg: "node " + req.ID + " is already registered and online; re-register with its current node token"})
 		return
@@ -651,6 +659,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		SnapshotsShared: req.SnapshotsShared && owner == "",
 		Features:        storedFeatures(req.Features),
 		Resources:       storedResources(req.Resources),
+		Labels:          req.Labels,
 		LastHeartbeat:   now,
 		TokenIssuedAt:   now,
 	}
@@ -686,11 +695,16 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	nc.learn(req.Features)
 	s.nodes.put(nc)
 	s.nodeReported(req.ID, req.SandboxIDs, slices.Contains(req.Features, proto.NodeFeatureStates), nil, nil)
+	labels := existing.Labels // which the row keeps
+	if labels == nil {
+		labels = req.Labels
+	}
 	s.log.Info("node registered", "node", req.ID, "owner", owner, "runtime", req.Runtime, "mode", map[bool]string{true: "tunnel", false: "direct"}[req.URL == ""])
 	writeJSON(w, http.StatusOK, proto.RegisterNodeResponse{
 		NodeToken:           tok,
 		HeartbeatIntervalS:  int((s.heartbeatInterval + time.Second - 1) / time.Second),
 		HeartbeatIntervalMs: int(s.heartbeatInterval / time.Millisecond),
+		Labels:              labels,
 	})
 }
 

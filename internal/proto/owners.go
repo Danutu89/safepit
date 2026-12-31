@@ -10,6 +10,7 @@ type Owner struct {
 	ID            string         `json:"id"`
 	Limits        OwnerLimits    `json:"limits" doc:"What was set for this owner; a limit that was not is left out"`
 	Default       *OwnerDefault  `json:"default,omitempty" doc:"What a sandbox starts from when its request doesn't say. Not there: the default template of the server"`
+	Pools         *OwnerPools    `json:"pools,omitempty" doc:"Which nodes its sandboxes go to, by their labels. Not there: any node of the installation"`
 	StartsBlocked *StartsBlocked `json:"starts_blocked,omitempty" doc:"Not there: the owner may start sandboxes"`
 	CPULimited    *CPULimited    `json:"cpu_limited,omitempty" doc:"Since when and until when every sandbox has 1 vCPU, after one used too much for too long"`
 	Suspension    *Suspension    `json:"suspension,omitempty" doc:"Not there: the owner is not suspended"`
@@ -189,6 +190,7 @@ type Suspension struct {
 type UpdateOwnerRequest struct {
 	Limits        *OwnerLimits   `json:"limits,omitempty" doc:"Replaces all of them. {} removes them"`
 	Default       *OwnerDefault  `json:"default,omitempty" doc:"{} removes it"`
+	Pools         *OwnerPools    `json:"pools,omitempty" doc:"Replaces all of it, for what is started from then on. {} removes it"`
 	StartsBlocked *StartsBlocked `json:"starts_blocked,omitempty" doc:"Refuses whatever would start a sandbox. {} ends that"`
 }
 

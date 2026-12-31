@@ -217,6 +217,7 @@ type commonFlags struct {
 	metrics     *string
 	sharedCPU   node.CPUSettings
 	resources   node.ResourceSettings
+	labels      proto.NodeLabels
 }
 
 func addNodeFlags(fs *flag.FlagSet, c *commonFlags) {
@@ -247,6 +248,7 @@ func addNodeFlags(fs *flag.FlagSet, c *commonFlags) {
 	fs.Float64Var(&c.resources.MemoryOvercommit, "memory-overcommit", c.resources.MemoryOvercommit, "how many times this node gives out its memory (0 = don't count it)")
 	fs.Float64Var(&c.resources.CPUOvercommit, "cpu-overcommit", c.resources.CPUOvercommit, "how many times this node gives out its CPUs (0 = don't count them)")
 	fs.IntVar(&c.resources.PortMbps, "port-speed", 0, "speed of this machine's network port in `Mbit/s`: sandboxes with an egress_rate are spread by it (0 = not known)")
+	fs.Var(&c.labels, "label", "`NAME=VALUE` of this machine, for the pools of nodes: provider, zone, kind (metal or vm) or pool; repeat it for more. It counts when the node joins for the first time, then sp node label changes it")
 	c.nodeID = fs.String("id", "", "node id (default: hostname)")
 	c.snapshots = fs.String("snapshots", "", "snapshot store: disk:<dir> (default <data-dir>/snapshots) or s3://bucket/prefix?endpoint=…&region=…")
 	c.verbose = fs.Bool("v", false, "debug logs")
@@ -431,6 +433,7 @@ func cmdServer(args []string) error {
 		HibernateAfter:       *c.hibernate,
 		SharedCPU:            c.sharedCPU,
 		Resources:            c.resources,
+		NodeLabels:           c.labels,
 		Snapshots:            *c.snapshots,
 		PreviewSecret:        *previewSecret,
 		ReaperInterval:       *reaperInterval,
@@ -591,6 +594,7 @@ func cmdJoin(args []string) error {
 		HibernateAfter:      *c.hibernate,
 		SharedCPU:           c.sharedCPU,
 		Resources:           c.resources,
+		NodeLabels:          c.labels,
 		Snapshots:           *c.snapshots,
 		MetricsListen:       *c.metrics,
 		Logger:              logger(*c.verbose),

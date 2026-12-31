@@ -328,7 +328,8 @@ func (w *world) addKey(rep *replica, owner string) error {
 	return err
 }
 
-// target is the node a create at rep must pick, and how it answers.
+// target is the node a create at rep must end on, and how it answers. One that is
+// down is left out for the next one, and is the answer only when all are.
 func (w *world) target(rep *replica) (string, string) {
 	ctx := context.Background()
 	rows, _ := w.raw.ListNodes(ctx)
@@ -339,16 +340,23 @@ func (w *world) target(rep *replica) (string, string) {
 			active[sb.NodeID]++
 		}
 	}
-	best := ""
+	best, down := "", ""
 	for _, r := range rows {
 		n := w.node(r.ID)
 		if r.State != "ready" || time.Since(r.LastHeartbeat) > NodeTTL || w.reach(rep, n) == "none" ||
 			r.Capacity > 0 && active[r.ID] >= r.Capacity {
 			continue
 		}
+		if w.reach(rep, n) == "down" {
+			down = r.ID
+			continue
+		}
 		if best == "" || active[r.ID] < active[best] || active[r.ID] == active[best] && r.ID < best {
 			best = r.ID
 		}
+	}
+	if best == "" && down != "" {
+		return down, "down"
 	}
 	if best == "" {
 		return "", "none"

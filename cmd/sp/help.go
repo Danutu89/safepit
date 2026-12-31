@@ -84,6 +84,7 @@ var helpGroups = []helpGroup{
 		{"token create|ls|revoke", "manage join tokens in the local store"},
 		{"node ls|rotate|revoke", "manage node tokens in the local store"},
 		{"node cordon|uncordon <id>", "stop giving a node new sandboxes, or start again"},
+		{"node label <id> NAME=VALUE", "say whose machine a node is, where, of which kind, and in which pool"},
 		{"node drain <id>", "move everything off a node, for a reboot of its host"},
 		{"node move <sandbox>", "move a sandbox to another node"},
 		{"node lost <id>", "give up a node that is gone: others wake what slept on it"},

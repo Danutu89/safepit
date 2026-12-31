@@ -15,7 +15,7 @@ import (
 )
 
 func cmdNode(args []string) error {
-	const use = "usage: sp node ls | rotate <id> | revoke <id> | cordon <id> | uncordon <id> | drain <id> | move <sandbox> | lost <id> [--data-dir …] [--store …] | stop-sandboxes [--data-dir …]"
+	const use = "usage: sp node ls | rotate <id> | revoke <id> | cordon <id> | uncordon <id> | label <id> NAME=VALUE… | drain <id> | move <sandbox> | lost <id> [--data-dir …] [--store …] | stop-sandboxes [--data-dir …]"
 	if len(args) == 0 {
 		return errors.New(use)
 	}
@@ -34,6 +34,8 @@ func cmdNode(args []string) error {
 		return cmdNodeCordon("cordon", true, args[1:])
 	case "uncordon":
 		return cmdNodeCordon("uncordon", false, args[1:])
+	case "label":
+		return cmdNodeLabel(args[1:])
 	case "drain":
 		return cmdNodeDrain(args[1:])
 	case "move":
@@ -43,7 +45,7 @@ func cmdNode(args []string) error {
 	case "stop-sandboxes":
 		return cmdNodeStopSandboxes(args[1:])
 	default:
-		return fmt.Errorf("unknown node command %q (want ls, rotate, revoke, cordon, uncordon, drain, move, lost or stop-sandboxes)", args[0])
+		return fmt.Errorf("unknown node command %q (want ls, rotate, revoke, cordon, uncordon, label, drain, move, lost or stop-sandboxes)", args[0])
 	}
 }
 
@@ -69,7 +71,7 @@ func cmdNodeList(args []string) error {
 		return err
 	}
 	tw := tabwriter.NewWriter(cliOut, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tSTATE\tRUNTIME\tMODE\tURL\tLAST HEARTBEAT\tTOKEN AGE\tPENDING\tROTATE\tCORDONED\tOWNER\tSANDBOXES\tFREE MEMORY\tFREE VCPUS\tFREE DISK")
+	fmt.Fprintln(tw, "ID\tSTATE\tRUNTIME\tMODE\tURL\tLAST HEARTBEAT\tTOKEN AGE\tPENDING\tROTATE\tCORDONED\tCPU TEMPLATE\tLABELS\tOWNER\tSANDBOXES\tFREE MEMORY\tFREE VCPUS\tFREE DISK")
 	now := time.Now().UTC()
 	for _, n := range nodes {
 		mode := "tunnel"
@@ -99,11 +101,15 @@ func cmdNodeList(args []string) error {
 			sandboxes += "/" + strconv.Itoa(n.Capacity)
 		}
 		memory, vcpus, disk := freeOn(n, l)
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			sanitizeCell(n.ID), sanitizeCell(n.State), sanitizeCell(n.Runtime), mode, sanitizeCell(url), n.LastHeartbeat.UTC().Format(time.RFC3339), age, pending, rotate, cordoned, sanitizeCell(cmp.Or(n.OwnerID, "-")),
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			sanitizeCell(n.ID), sanitizeCell(n.State), sanitizeCell(n.Runtime), mode, sanitizeCell(url), n.LastHeartbeat.UTC().Format(time.RFC3339), age, pending, rotate, cordoned, sanitizeCell(cmp.Or(n.CPUTemplate, "-")), sanitizeCell(cmp.Or(n.Labels.String(), "-")), sanitizeCell(cmp.Or(n.OwnerID, "-")),
 			sandboxes, memory, vcpus, disk)
 	}
-	return tw.Flush()
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	warnLoneNodes(nodes, now)
+	return nil
 }
 
 // freeOn is what n has left for new sandboxes, "-" where it doesn't say what it
@@ -170,24 +176,41 @@ func cmdNodeRotate(args []string) error {
 }
 
 func cmdNodeCordon(name string, cordoned bool, args []string) error {
-	id, dataDir, dsn, err := parseNodeIDFlags(name, args)
+	fs := flag.NewFlagSet("node "+name, flag.ExitOnError)
+	dataDir := fs.String("data-dir", defaultDataDir(), "state directory")
+	dsn := fs.String("store", "", "store DSN (default sqlite:<data-dir>/safepit.db)")
+	var labels proto.NodeLabels
+	fs.Var(&labels, "label", "`NAME=VALUE`: every node with it, instead of one; repeat it for those with all of them")
+	id, err := parseOneArg(fs, args)
 	if err != nil {
 		return err
 	}
-	st, err := openCLIStore(dataDir, dsn)
+	if (id == "") == (len(labels) == 0) {
+		return fmt.Errorf("usage: sp node %s <id> | --label NAME=VALUE [--data-dir …] [--store …]", name)
+	}
+	st, err := openCLIStore(*dataDir, *dsn)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	if err := st.SetNodeCordoned(context.Background(), id, cordoned); errors.Is(err, store.ErrNotFound) {
-		return fmt.Errorf("node %s: no node %q in this store (see `sp node ls`)", name, id)
-	} else if err != nil {
-		return err
+	ctx := context.Background()
+	ids := []string{id}
+	if len(labels) > 0 {
+		if ids, err = nodeIDsWith(ctx, st, labels); err != nil {
+			return fmt.Errorf("node %s: %w", name, err)
+		}
 	}
-	if cordoned {
-		fmt.Fprintf(cliOut, "node %s gets no new sandboxes; those it has go on\n", id)
-	} else {
-		fmt.Fprintf(cliOut, "node %s gets new sandboxes again\n", id)
+	for _, id := range ids {
+		if err := st.SetNodeCordoned(ctx, id, cordoned); errors.Is(err, store.ErrNotFound) {
+			return fmt.Errorf("node %s: no node %q in this store (see `sp node ls`)", name, id)
+		} else if err != nil {
+			return err
+		}
+		if cordoned {
+			fmt.Fprintf(cliOut, "node %s gets no new sandboxes; those it has go on\n", sanitizeCell(id))
+		} else {
+			fmt.Fprintf(cliOut, "node %s gets new sandboxes again\n", sanitizeCell(id))
+		}
 	}
 	return nil
 }

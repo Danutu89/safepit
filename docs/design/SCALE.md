@@ -9,7 +9,7 @@ A region is an installation of its own: gateways, a Postgres, a bucket and nodes
 | | What | Needs |
 | --- | --- | --- |
 | M1 | [A node is chosen by what is free on it](#m1-a-node-is-chosen-by-what-is-free-on-it) | |
-| M2 | Labels and pools of nodes, and which an owner may use | M1 |
+| M2 | [Labels and pools of nodes, and which an owner may use](#m2-labels-and-pools) | M1 |
 | M3 | [A sleeping sandbox outlives its node](#m3-a-sleeping-sandbox-outlives-its-node) | M4 |
 | M4 | [Snapshots are encrypted](#m4-snapshots-are-encrypted) | |
 | M5 | [Metrics](#m5-metrics) | |
@@ -30,6 +30,19 @@ Today `Pick` takes the node with the fewest sandboxes, and `--capacity` counts s
 - A node that says nothing of this is used as before.
 
 **Built.** How it works now: [ARCHITECTURE.md](../ARCHITECTURE.md#choosing-a-node). Tested with simulated nodes, two gateways and Postgres; not yet with Firecracker on several machines.
+
+### M2: labels and pools
+
+🟡 Built. How to use it: [CONFIGURATION.md](../CONFIGURATION.md#pools-of-nodes), and for owners [ADMIN-API.md](../ADMIN-API.md#pools-of-an-owner).
+
+- An operator says of each node its `provider`, `zone`, `kind` (`metal` or `vm`) and `pool`, when it joins or later.
+- An owner has a rule: which nodes it may use, and which come first. A free plan has virtual machines first and bare metal when they are full; that is a rule and nothing in the code.
+- It narrows what `Pick` chooses from, and what is free decides among the rest. The node still has the last word.
+- The nodes of an owner have no labels and are in no pool.
+- Forks, wakes and moves look for the same processor first, and `sp node ls` warns about a node that is the only one of its kind.
+- `sp node drain --label provider=X` empties all of a provider.
+
+Tested with simulated nodes, two gateways and Postgres 17: owners that fill virtual machines before metal, a provider that is switched off, and one that is drained while sandboxes are made. Not with Firecracker, nor with nodes of two kinds of processor.
 
 ### M3: a sleeping sandbox outlives its node
 

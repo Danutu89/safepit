@@ -163,7 +163,7 @@ func testMoveRequests(t *testing.T, st store.Store) {
 		}
 	}
 	list("", "")
-	a1 := store.MoveRequest{SandboxID: "s1", From: "a", Drain: true, Until: now.Add(time.Minute), State: store.MoveWaiting, CreatedAt: now, UpdatedAt: now}
+	a1 := store.MoveRequest{SandboxID: "s1", From: "a", Drain: true, Avoid: "provider=x,zone=y", Until: now.Add(time.Minute), State: store.MoveWaiting, CreatedAt: now, UpdatedAt: now}
 	a2 := store.MoveRequest{SandboxID: "s2", From: "a", To: "b", Force: true, Check: true, Until: now.Add(time.Hour), State: store.MoveWaiting, Note: "n", CreatedAt: now, UpdatedAt: now}
 	b := store.MoveRequest{SandboxID: "s3", From: "b", Until: now, State: store.MoveWaiting, CreatedAt: now.Add(-time.Minute), UpdatedAt: now}
 	must(t, st.RequestMoves(ctx, nil))

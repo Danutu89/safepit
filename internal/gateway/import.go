@@ -57,7 +57,7 @@ func (s *Server) importSnapshot(ctx context.Context, c caller, req proto.ImportS
 		return store.Snapshot{}, err
 	}
 	// Nothing of it runs: it needs no memory, only a disk that isn't full.
-	n, nc, err := s.pickNode(ctx, nodes, placing{on: on})
+	n, nc, err := s.pickNode(ctx, nodes, placing{on: on, pools: poolsOf(c.own, on)})
 	if err != nil {
 		return store.Snapshot{}, err
 	}

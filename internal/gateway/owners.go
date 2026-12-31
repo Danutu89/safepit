@@ -223,7 +223,7 @@ func (s *Server) inUse(ctx context.Context, owner string, l store.OwnerLimits) (
 }
 
 func (s *Server) protoOwner(ctx context.Context, o store.Owner) (proto.Owner, error) {
-	out := proto.Owner{ID: o.ID, Limits: proto.OwnerLimits(o.Limits), Default: protoDefault(o), StartsBlocked: o.StartsBlocked, CPULimited: o.CPULimited(time.Now()), CreatedAt: o.CreatedAt.UTC(), UpdatedAt: o.UpdatedAt.UTC()}
+	out := proto.Owner{ID: o.ID, Limits: proto.OwnerLimits(o.Limits), Default: protoDefault(o), Pools: o.Pools, StartsBlocked: o.StartsBlocked, CPULimited: o.CPULimited(time.Now()), CreatedAt: o.CreatedAt.UTC(), UpdatedAt: o.UpdatedAt.UTC()}
 	if o.Suspension == nil {
 		return out, nil
 	}
@@ -442,11 +442,11 @@ func notReady(snapshot string) error {
 	return &apiError{code: http.StatusConflict, msg: "the snapshot " + snapshot + " is not ready"}
 }
 
-// ChangeOwner sets the limits and the default of an owner, for the admin API and
+// ChangeOwner sets the limits, the default and the pools of an owner, for the admin API and
 // for sp owner set.
 func ChangeOwner(ctx context.Context, st store.Store, owner string, req proto.UpdateOwnerRequest) (store.Owner, error) {
-	if req.Limits == nil && req.Default == nil && req.StartsBlocked == nil {
-		return store.Owner{}, badBody("nothing to change: send limits, default or starts_blocked")
+	if req.Limits == nil && req.Default == nil && req.StartsBlocked == nil && req.Pools == nil {
+		return store.Owner{}, badBody("nothing to change: send limits, default, pools or starts_blocked")
 	}
 	if err := CheckNewOwner(ctx, st, owner); err != nil {
 		return store.Owner{}, err
@@ -470,6 +470,12 @@ func ChangeOwner(ctx context.Context, st store.Store, owner string, req proto.Up
 			return store.Owner{}, err
 		}
 		ch.StartsBlocked = req.StartsBlocked
+	}
+	if req.Pools != nil {
+		if err := req.Pools.Check(); err != nil {
+			return store.Owner{}, badBody("pools.%s", err)
+		}
+		ch.Pools = req.Pools
 	}
 	o, err := st.SetOwner(ctx, owner, ch)
 	if errors.Is(err, store.ErrConflict) { // it went away meanwhile

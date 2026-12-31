@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"slices"
 	"time"
@@ -33,6 +34,12 @@ type placing struct {
 	// copyOf is the node of the sandbox that it is a copy of, if that has to do:
 	// a snapshot only restores on a node with the same runtime and cpu_template.
 	copyOf *store.Node
+	// like is the node that something with a memory leaves. Those with the same
+	// processor come first: most often no other one can take it, but only the nodes
+	// know what that memory was made on.
+	like   *store.Node
+	pools  *proto.OwnerPools // of its owner: which nodes it may go to, and which first
+	avoid  proto.NodeLabels  // nodes with these are being emptied
 	room   proto.Room
 	egress int64           // the bytes a second that its owner's sandboxes may send, 0 = no limit
 	not    map[string]bool // nodes that refused it, or that can't have it
@@ -40,16 +47,36 @@ type placing struct {
 
 // wantFor is what sb needs, which acts for c.
 func wantFor(c caller, sb store.Sandbox, on side) placing {
-	w := placing{on: on, room: proto.RoomOf(sb.VCPUs, sb.MemoryMiB), not: map[string]bool{}}
+	w := placing{on: on, pools: poolsOf(c.own, on), room: proto.RoomOf(sb.VCPUs, sb.MemoryMiB), not: map[string]bool{}}
 	if r := c.limits().EgressRate; r != nil {
 		w.egress = r.BytesPerSec
 	}
 	return w
 }
 
+// poolsOf is the rule for what own has on that side. Its own nodes are in no pool.
+func poolsOf(own *store.Owner, on side) *proto.OwnerPools {
+	if own == nil || on != "" {
+		return nil
+	}
+	return own.Pools
+}
+
+// limited reports whether there may be nodes that others can use and w can't.
+func (w placing) limited() bool { return w.pools != nil && len(w.pools.Allow) > 0 }
+
+// whose is added to what says that there is no node, where a rule may be why.
+func (w placing) whose() string {
+	if w.limited() {
+		return " that this owner may use"
+	}
+	return ""
+}
+
 // may reports whether n is one of those to choose from, full or not.
 func (w placing) may(n store.Node, connected func(id string) bool, now time.Time) bool {
 	return w.on.has(n) && !w.not[n.ID] && n.State == "ready" && !n.Cordoned && now.Sub(n.LastHeartbeat) <= NodeTTL &&
+		w.pools.Allows(n.Labels) && !n.Labels.Match(w.avoid) &&
 		(connected == nil || connected(n.ID)) && (w.runtime == "" || n.Runtime == w.runtime) &&
 		(w.copyOf == nil || n.Runtime == w.copyOf.Runtime && n.CPUTemplate == w.copyOf.CPUTemplate)
 }
@@ -76,19 +103,30 @@ func settled(l store.NodeLoad) proto.Room {
 	return proto.Room{MemoryMiB: l.Taken.MemoryMiB - l.StartingRoom.MemoryMiB, VCPUs: l.Taken.VCPUs - l.StartingRoom.VCPUs}
 }
 
-// Pick chooses the node for w: ready, not cordoned, heartbeat fresh, connected
-// and with room, by what its sandboxes on record take. Of those it is the one
-// that has the largest share left, with w on it, of what it has least of. If one
+// rank orders the nodes that may take w before what is free on them counts, the
+// least first.
+func (w placing) rank(n store.Node) (r [2]int) {
+	if w.like != nil && n.CPUTemplate != w.like.CPUTemplate {
+		r[0] = 1
+	}
+	r[1] = w.pools.Rank(n.Labels)
+	return r
+}
+
+// Pick chooses the node for w: ready, not cordoned, heartbeat fresh, connected,
+// in a pool that w may use, and with room, by what its sandboxes on record take.
+// Of those only the ones count that w.rank puts first. It is the one of them that
+// has the largest share left, with w on it, of what it has least of. If one
 // of them doesn't say what it has, it is the one with the fewest sandboxes, as
 // before nodes said so. Ties go to the fewest sandboxes, and then by id.
 func Pick(nodes []store.Node, w placing, load map[string]store.NodeLoad, connected func(id string) bool, now time.Time) (store.Node, error) {
 	type candidate struct {
 		store.Node
 		left      float64
+		says      bool
 		sandboxes int
 	}
 	var fit, perhaps []candidate
-	allSay := true
 	for _, n := range nodes {
 		if !w.may(n, connected, now) {
 			continue
@@ -103,9 +141,7 @@ func Pick(nodes []store.Node, w placing, load map[string]store.NodeLoad, connect
 			taken = settled(l)
 		}
 		if res, says := n.Has(); says {
-			c.left = res.Left(taken.Plus(w.room), l.Egress+w.egress)
-		} else {
-			allSay = false
+			c.left, c.says = res.Left(taken.Plus(w.room), l.Egress+w.egress), true
 		}
 		if yes {
 			fit = append(fit, c)
@@ -119,6 +155,12 @@ func Pick(nodes []store.Node, w placing, load map[string]store.NodeLoad, connect
 	if len(fit) == 0 {
 		return store.Node{}, ErrNoCapacity
 	}
+	first := w.rank(slices.MinFunc(fit, func(a, b candidate) int {
+		ra, rb := w.rank(a.Node), w.rank(b.Node)
+		return slices.Compare(ra[:], rb[:])
+	}).Node)
+	fit = slices.DeleteFunc(fit, func(c candidate) bool { return w.rank(c.Node) != first })
+	allSay := !slices.ContainsFunc(fit, func(c candidate) bool { return !c.says })
 	best := slices.MinFunc(fit, func(a, b candidate) int {
 		more := 0
 		if allSay {
@@ -167,6 +209,14 @@ func (s *Server) pickNode(ctx context.Context, nodes []store.Node, w placing) (s
 	return n, nc, err
 }
 
+// notTaken reports whether err means that the node has nothing of what it was
+// asked to take, and that another one may do: it has no room, or it can't be
+// reached, as when all machines of a provider went away at once.
+func notTaken(err error) bool {
+	var op *net.OpError
+	return isNodeFull(err) || errors.Is(err, errNoTunnel) || errors.As(err, &op) && op.Op == "dial"
+}
+
 // isNodeFull reports whether err is a node's word that it has no room, and that
 // it did nothing: another one may do.
 func isNodeFull(err error) bool {
@@ -174,7 +224,7 @@ func isNodeFull(err error) bool {
 	return errors.As(err, &ae) && ae.kind == proto.CodeNodeFull
 }
 
-// nextNode puts sb, which its node had no room for, on another one of nodes, on
+// nextNode puts sb, which its node did not take, on another one of nodes, on
 // record too. Two gateways may have chosen the same node at once, and only the
 // node knows.
 func (s *Server) nextNode(ctx context.Context, sb *store.Sandbox, nodes []store.Node, w placing) (*nodeConn, error) {

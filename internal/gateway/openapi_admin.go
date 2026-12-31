@@ -126,7 +126,7 @@ var adminOps = []apiOp{
 			example: `{"id":"ws_7f3k","limits":{"max_sandboxes":5,"max_vcpus_per_sandbox":4,"max_memory_mib_per_sandbox":8192,"max_disk_mib_per_sandbox":40960,"max_storage_mib":102400},"default":{"template":"coding-agent"},"in_use":{"sandboxes":2,"queued":0,"snapshots":1,"snapshot_bytes":183500800,"asleep_bytes":0},"created_at":"2027-01-10T09:00:00Z","updated_at":"2027-01-10T09:00:00Z"}`}},
 	},
 	{
-		route: "PATCH /admin/v1/owners/{owner}", id: "updateOwner", summary: "Set the limits and the default of an owner, or why it may start nothing",
+		route: "PATCH /admin/v1/owners/{owner}", id: "updateOwner", summary: "Set the limits, the default and the pools of an owner, or why it may start nothing",
 		about: "Makes the owner if there is none.", body: proto.UpdateOwnerRequest{},
 		example: `{"limits":{"max_sandboxes":5,"max_vcpus_per_sandbox":4,"max_storage_mib":102400,"max_requests":32,"max_starts":{"minute":3,"hour":50,"day":100},"idle_pause":{"min_sec":1800,"max_sec":1800,"can_disable":false},"max_run":{"start_sec":7200,"most_sec":28800},"cpu":"shared","egress_rate":{"bytes_per_sec":6250000,"burst_bytes":536870912}}}`,
 		answers: answer(http.StatusOK, "The owner", proto.Owner{}),
@@ -231,8 +231,8 @@ var adminOps = []apiOp{
 		route: "GET /admin/v1/nodes/{node}", id: "getNode", summary: "Get a node", answers: answer(http.StatusOK, "The node", proto.AdminNode{}),
 	},
 	{
-		route: "PATCH /admin/v1/nodes/{node}", id: "updateNode", summary: "Stop giving a node new sandboxes, or start again",
-		body: proto.UpdateNodeRequest{}, example: `{"cordoned":true}`, answers: answer(http.StatusOK, "The node", proto.AdminNode{}),
+		route: "PATCH /admin/v1/nodes/{node}", id: "updateNode", summary: "Stop giving a node new sandboxes, or start again, and set its labels",
+		body: proto.UpdateNodeRequest{}, example: `{"labels":{"provider":"hetzner","zone":"fsn1","kind":"metal"}}`, answers: answer(http.StatusOK, "The node", proto.AdminNode{}),
 	},
 	{
 		route: "POST /admin/v1/nodes/{node}/rotate", id: "rotateNodeToken", summary: "Give a node a new token at its next heartbeat",
