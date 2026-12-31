@@ -19,6 +19,11 @@ import "encoding/json"
 // the request there; nothing of it was done here. A node says it with 503.
 const CodeMoving = "moving"
 
+// HeaderMoving is "1" on an answer with CodeMoving that is the node's own. A
+// node takes it out of what a guest answers, which may have the same status and
+// body: the gateway goes by the header, never by the body.
+const HeaderMoving = "X-Safepit-Moving"
+
 // Why a move can't be: codes of 409 answers to ask, reserve and out.
 const (
 	// CodeMoveBusy: something is open (MoveOffer.Open). It may work later, or
