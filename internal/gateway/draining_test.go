@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -272,7 +273,8 @@ func TestHandOverGivesUpTheLease(t *testing.T) {
 func TestADrainingReplicaCutsSuspendedOwners(t *testing.T) {
 	s, _ := ownerServer(t, store.NewMemory(), false, func(c *Config) { c.OwnerCheck = 5 * time.Millisecond })
 	cut := make(chan struct{})
-	defer s.conns.add("a", func() { close(cut) })()
+	var once sync.Once // each check of the owner cuts again, as a cancel may be called again
+	defer s.conns.add("a", func() { once.Do(func() { close(cut) }) })()
 	s.StartDraining(t.Context(), "")
 	s.HandOver(t.Context(), false)
 	s.suspend("a")
