@@ -194,6 +194,8 @@ type commonFlags struct {
 	restores    *int
 	readyVMs    *int
 	readyMemory *int
+	liveVCPUs   *int
+	liveMemory  *int
 	shareTrust  *string
 	shareSign   *string
 	dataDir     *string
@@ -233,6 +235,8 @@ func addNodeFlags(fs *flag.FlagSet, c *commonFlags) {
 	c.restores = fs.Int("restore-concurrency", 0, "snapshots Firecracker loads at once (0 = 1 where the machine is or may be a VM, else a few)")
 	c.readyVMs = fs.Int("ready-vms", 0, "microVMs to keep restored ahead of time, so that a create takes one instead of waiting for a restore; they use memory (Firecracker; 0 = none)")
 	c.readyMemory = fs.Int("ready-vms-memory", 0, fmt.Sprintf("MiB of memory all VMs of --ready-vms may take together (0 = the default, %d)", runtime.DefaultReadyMemoryMiB))
+	c.liveVCPUs = fs.Int("live-resize-vcpus-max", 0, "let sandboxes grow to this many vCPUs without a restart: their microVMs boot with that many, and use those of their size (Firecracker with its jailer; 0 = more vCPUs need a restart)")
+	c.liveMemory = fs.Int("live-resize-memory-max", 0, "let sandboxes grow to this many `MiB` of memory without a restart, at most five times what they started with (Firecracker with its jailer; 0 = more memory needs a restart)")
 	c.shareTrust = fs.String("template-snapshots-trust", "", "PEM file of public keys: take template snapshots that one of them signed from the S3 store of --snapshots (Firecracker)")
 	c.shareSign = fs.String("template-snapshots-sign", "", "PEM file of an Ed25519 private key: publish the template snapshots of this node to that store, signed with it; whoever has the key can run code in every sandbox of the nodes that trust it (Firecracker)")
 	c.egressPriv = fs.Bool("egress-allow-private", false, "let the sandboxes on this machine reach private addresses (10.0.0.0/8, 192.168.0.0/16...) when their egress policy doesn't say block_private")
@@ -421,6 +425,8 @@ func cmdServer(args []string) error {
 		RestoreConcurrency:   *c.restores,
 		ReadyVMs:             *c.readyVMs,
 		ReadyVMsMemory:       *c.readyMemory,
+		LiveResizeVCPUs:      *c.liveVCPUs,
+		LiveResizeMemory:     *c.liveMemory,
 		JoinToken:            *c.joinToken,
 		JoinTokenTTL:         *joinTokenTTL,
 		NodeTokenTTL:         *nodeTokenTTL,
@@ -582,6 +588,8 @@ func cmdJoin(args []string) error {
 		RestoreConcurrency:  *c.restores,
 		ReadyVMs:            *c.readyVMs,
 		ReadyVMsMemory:      *c.readyMemory,
+		LiveResizeVCPUs:     *c.liveVCPUs,
+		LiveResizeMemory:    *c.liveMemory,
 		EgressAllowPrivate:  *c.egressPriv,
 		GatewayURL:          url,
 		JoinToken:           *c.joinToken,

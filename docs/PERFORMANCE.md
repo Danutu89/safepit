@@ -247,6 +247,17 @@ Memory that a guest touched once stayed with its VMM until the VM ended. The gue
 
 It only helps when the guest runs on for some seconds, so that the memory is reported. Then a sandbox wakes about 300 ms sooner, and is slower only if it reads most of its files again. The host still had those files in its own page cache, so a cold disk would make that part worse.
 
+### Shared toolchains and a resize without a restart
+
+Neither is measured for speed yet. What is known from the design and from the tests on emulated arm64, where times mean little:
+
+- **A shared toolchain** ([how](ARCHITECTURE.md#shared-toolchains)) is in the host's page cache once, and programs in it run from there: a guest makes no copy. Without it, each VM that reads 1 GiB of compilers has up to 1 GiB of its own for them. A read of a page that the host has costs a mapping fault and no request to a virtual disk.
+- **A resize without a restart** ([how](ARCHITECTURE.md#cpus-and-memory-without-a-restart)) copies no disk and boots no VM. From 256 MiB and 1 vCPU to 1 GiB and 2 took 0.2 to 0.6 s there, and back 0.3 to 0.9 s with the 6.12 kernel (up to 5.4 s with 6.1, on a machine that was busy).
+- **Off, they cost nothing:** a VM without them has the same devices and the same command line as before. On, a VM has an idle thread per spare vCPU and an empty device.
+- **Guest kernel 6.12** ([`kernel.config`](../templates/base/kernel.config)) turns on MGLRU, for guests whose memory is full. No comparison with 6.1 was made.
+
+`TestRealFirecrackerLiveResize` prints how long each step took, in the server job of CI too.
+
 ### S3 snapshots as block lists
 
 `TestMeasureBlocks` (`SBX_MEASURE_S3=1 go test -run TestMeasureBlocks -v ./internal/snapshot/`) compares one Firecracker-like snapshot sent as whole blobs (the earlier format) and as block lists. The numbers below are from the in-process fake S3 on an Apple M1 (macOS). The disk is a 4096 MiB sparse file holding 259 MiB of Go installation files as the template's image, a sandbox's 64 MiB of new files, and 200 changed pages. The memory is 1024 MiB with one 4 KiB page in four holding random bytes, the worst case for compression. It is synthetic: bytes depend on how much is data and how it changes. Times are local CPU and loopback, not a network.

@@ -818,7 +818,8 @@ sbogxun5daad4rcird has 4 vCPUs, 8192 MiB of memory, 20480 MiB of disk
 
 Good to know:
 
-- More disk is there at once, while programs run. CPUs, memory and a smaller disk wait for a restart: `sp resize --restart <id>` or [`sp rebuild`](#sp-rebuild). Waking from a pause is not one.
+- More disk is there at once, while programs run. So are CPUs and memory, up to what the server allows with [`--live-resize-vcpus-max` and `--live-resize-memory-max`](CONFIGURATION.md#node-runtime-and-egress), which are off by default. Otherwise they wait for a restart, as a smaller disk does: `sp resize --restart <id>` or [`sp rebuild`](#sp-rebuild). Waking from a pause is not one.
+- `--restart` ends the programs only if something of the new size needs it.
 - A restart keeps the whole disk, also installed packages. The template's services start again after it; other programs do not. If it fails, the sandbox goes on with its old size and files.
 - The disk can't get smaller than its files, plus a tenth and 256 MiB. The server needs `e2fsck` and `resize2fs` for it (the package `e2fsprogs`, which Debian and Ubuntu have).
 - A sandbox can't get more than its server has: CPUs, memory or disk. For a while a restart needs free memory for a second sandbox and disk for a copy of the files, as a rebuild does.

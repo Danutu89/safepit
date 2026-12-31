@@ -24,7 +24,8 @@ type MoveHost struct {
 	Format string `json:"format,omitempty"`
 	// Jailed: the disk has another path in a jail, and the snapshot names it.
 	Jailed bool `json:"jailed,omitempty"`
-	// Image names the content of the template, when the snapshot needs that.
+	// Image names the content of the template, when the snapshot needs that: for
+	// Firecracker that of its toolchain.img (pmem.go).
 	Image string `json:"image,omitempty"`
 }
 
@@ -53,6 +54,10 @@ func (f *Firecracker) MoveHost(ctx context.Context, id string, spec Spec) (MoveH
 			return h, &NoTemplateError{templateName(spec)}
 		}
 	}
+	var err error
+	if h.Image, err = f.toolchainOf(ctx, id, spec); err != nil {
+		return h, err
+	}
 	if h.Version == f.FirecrackerVersion { // else the VMM is one of before an upgrade
 		ctx, cancel := context.WithTimeout(ctx, describeTimeout)
 		defer cancel()
@@ -80,6 +85,13 @@ func snapshotVersion(out string) string {
 func (f *Firecracker) FitsMove(has, from MoveHost) string {
 	if has.Jailed != from.Jailed {
 		return "one of the two nodes runs Firecracker with the jailer and the other without"
+	}
+	// A snapshot that is there already says itself what it needs.
+	if version, sum := cutToolchain(from.Version); sum != "" {
+		from.Version, from.Image = version, sum
+	}
+	if from.Image != "" && has.Image != from.Image {
+		return "its template has another " + toolchainFile + ", or none: have the same one on both nodes"
 	}
 	if has.Version == from.Version {
 		return ""

@@ -41,7 +41,8 @@ func cmdResize(args []string) error {
 	fs.Usage = func() {
 		fmt.Fprintln(cliErr, resizeUsage)
 		fmt.Fprintln(cliErr, "Changes the size of a sandbox and keeps its files. A bigger disk is there at once.")
-		fmt.Fprintln(cliErr, "CPUs, memory and a smaller disk wait for the next restart: --restart does it now.")
+		fmt.Fprintln(cliErr, "CPUs, memory and a smaller disk wait for the next restart: --restart does it now. A server")
+		fmt.Fprintln(cliErr, "with --live-resize-vcpus-max or --live-resize-memory-max may change CPUs and memory at once.")
 		cliPrintDefaults(fs)
 	}
 	id, err := parseOneArg(fs, args)

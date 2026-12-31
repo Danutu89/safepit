@@ -131,7 +131,7 @@ func (f *Firecracker) Exited(id string) (string, bool) {
 	if !in.layout.jailed {
 		return exitedByItself, true // it has no cgroup of its own
 	}
-	return exitReason(filepath.Join(f.cgroup(id), "memory.events"), in.spec), true
+	return exitReason(filepath.Join(f.cgroup(id), "memory.events"), f.specOf(in)), true
 }
 
 // ExitDetails implements ExitDetailer. A VMM that the node adopted isn't its

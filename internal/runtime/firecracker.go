@@ -101,6 +101,8 @@ type Firecracker struct {
 	// (see balloon.go).
 	NoFreePageReporting bool
 
+	live fcLive // resize_live.go
+
 	// StartVMM launches the VMM for a sandbox. apiSock is the host-side path
 	// of Firecracker's API socket, dir is the VMM's working directory (the
 	// sandbox dir without the jailer; empty when the jailer chroots the VMM)
@@ -116,6 +118,7 @@ type Firecracker struct {
 	pins     vmmPins
 	ready    fcReady
 	inits    fcInits
+	tools    toolchainSums
 	// names has the VM of each sandbox that was made from a ready one (vmName).
 	names sync.Map
 	// launching counts the VMs that are starting.
@@ -915,6 +918,9 @@ func (f *Firecracker) bootDisk(ctx context.Context, spec Spec, template bool, di
 				return err
 			}
 		}
+		if err := f.stageToolchain(l, spec); err != nil {
+			return err
+		}
 		if err := f.giveToVMM(l, spec.ID, "rootfs.ext4"); err != nil {
 			return fmt.Errorf("runtime/firecracker: chown rootfs: %w", err)
 		}
@@ -934,16 +940,18 @@ func (f *Firecracker) bootDisk(ctx context.Context, spec Spec, template bool, di
 			body any
 		}{
 			{"/machine-config", fcMachineConfig{
-				VCPUCount:   effectiveVCPUs(spec),
+				VCPUCount:   f.bootVCPUs(spec),
 				MemSizeMiB:  effectiveMemoryMiB(spec),
 				CPUTemplate: f.CPUTemplate,
 				HugePages:   f.hugePages(effectiveMemoryMiB(spec)),
 			}},
 			{"/cpu-config", cpu},
-			{"/boot-source", fcBootSource{KernelImagePath: f.kernelImagePath(l), BootArgs: f.bootArgs(spec.guestName(), init, template)}},
+			{"/boot-source", fcBootSource{KernelImagePath: f.kernelImagePath(l), BootArgs: f.bootArgs(spec.guestName(), init, template) + f.liveArgs(spec)}},
 			{"/drives/rootfs", f.rootDrive(l)},
 			{"/vsock", fcVsock{GuestCID: fcGuestCID, UDSPath: l.vsockArg}},
 			{"/balloon", f.balloon()},
+			{"/hotplug/memory", f.hotplugMemory(spec)},
+			{"/pmem/toolchain", f.toolchainDevice(l)},
 			{"/actions", fcAction{ActionType: "InstanceStart"}},
 		} {
 			if c.body == nil {
@@ -1284,7 +1292,7 @@ func (f *Firecracker) manifest(in *fcInst, prefix string) *snapshot.Manifest {
 			"rootfs":  prefix + "rootfs",
 		},
 		CPUTemplate:        cmp.Or(in.cpu, f.CPUTemplateName()),
-		FirecrackerVersion: in.version(f),
+		FirecrackerVersion: f.withToolchain(in),
 		VCPUs:              in.spec.VCPUs,
 		MemoryMiB:          in.spec.MemoryMiB,
 		NoTemplate:         in.spec.NoTemplate,
@@ -1495,6 +1503,9 @@ func (f *Firecracker) restore(ctx context.Context, spec Spec, store snapshot.Sna
 		memKey, stateKey, rootKey := m.Part("mem"), m.Part("vmstate"), m.Part("rootfs")
 		if memKey == "" || stateKey == "" || rootKey == "" {
 			return errors.New("runtime/firecracker: manifest is missing mem, vmstate or rootfs")
+		}
+		if err := f.restoreToolchain(ctx, l, spec, m); err != nil {
+			return err
 		}
 		// Blocks of the template's image are read here when it has them.
 		snapshot.HintBase(store, f.templateRootfs(spec))

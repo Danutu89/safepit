@@ -134,6 +134,12 @@ func (f *Firecracker) warmKey(spec Spec) (string, error) {
 	if b := f.balloon(); b != nil {
 		from += fmt.Sprintf(" %+v", b)
 	}
+	if s := f.liveShape(spec); s != "" {
+		from += " " + s
+	}
+	if s := f.toolchainID(spec); s != "" {
+		from += " toolchain " + s
+	}
 	if p := f.cpuProfile(); p != nil {
 		from += " " + p.name + " " + shortHash(string(p.config))
 	}
@@ -612,6 +618,9 @@ func (f *Firecracker) restoreTemplate(ctx context.Context, spec Spec, dir string
 			if err := f.stageBlob(filepath.Join(dir, name), l, spec.ID, name); err != nil {
 				return fmt.Errorf("runtime/firecracker: template snapshot: %w", err)
 			}
+		}
+		if err := f.sameToolchain(l, spec, filepath.Base(dir)); err != nil {
+			return err
 		}
 		if f.takeDisk(dir, l.hostPath("rootfs.ext4")) {
 			return f.giveToVMM(l, spec.ID, "rootfs.ext4")

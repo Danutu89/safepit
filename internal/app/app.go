@@ -150,6 +150,9 @@ type Config struct {
 	// next creates (Firecracker; 0 is none), and ReadyVMsMemory how many MiB
 	// they may hold together (0 is runtime.DefaultReadyMemoryMiB).
 	ReadyVMs, ReadyVMsMemory int
+	// LiveResizeVCPUs and LiveResizeMemory (MiB) are how far a sandbox can grow
+	// without a restart (Firecracker; 0 is not at all).
+	LiveResizeVCPUs, LiveResizeMemory int
 	// TemplateSnapshotsTrust is a PEM file of public keys: a node takes template
 	// snapshots that one of them signed from its S3 snapshot store.
 	// TemplateSnapshotsSign is one of a private key: the node publishes there what
@@ -968,13 +971,17 @@ func (a *App) startNode(ctx context.Context, cfg *Config) error {
 	rt, err := open(cfg.Runtime, cfg.DataDir, runtime.Options{NoJailer: cfg.NoJailer, BootTimeout: cfg.BootTimeout,
 		NoTemplateSnapshots: cfg.NoTemplateSnapshots, NoFreePageReporting: cfg.NoFreePageReporting,
 		PortableCPU: cfg.PortableCPU, OneCPUPerVM: cfg.OneCPUPerVM, Restores: cfg.RestoreConcurrency, KeepRunning: a.tmp == "",
-		ReadyVMs: cfg.ReadyVMs, ReadyMemoryMiB: cfg.ReadyVMsMemory, Share: cfg.templateShare, Lock: lock})
+		ReadyVMs: cfg.ReadyVMs, ReadyMemoryMiB: cfg.ReadyVMsMemory,
+		LiveMaxVCPUs: cfg.LiveResizeVCPUs, LiveMaxMemoryMiB: cfg.LiveResizeMemory, Share: cfg.templateShare, Lock: lock})
 	if err != nil {
 		return err
 	}
 	a.rt, _ = rt.(runtime.Successor)
 	if cfg.ReadyVMs > 0 && rt.Name() != "firecracker" {
 		cfg.Logger.Warn("--ready-vms does nothing here: only Firecracker has ready VMs", "runtime", rt.Name())
+	}
+	if cfg.LiveResizeVCPUs+cfg.LiveResizeMemory > 0 && rt.Name() != "firecracker" {
+		cfg.Logger.Warn("--live-resize-vcpus-max and --live-resize-memory-max do nothing here: only Firecracker can resize a sandbox", "runtime", rt.Name())
 	}
 	if cfg.templateShare != nil && rt.Name() != "firecracker" {
 		cfg.Logger.Warn("--template-snapshots-trust and --template-snapshots-sign do nothing here: only Firecracker has template snapshots", "runtime", rt.Name())

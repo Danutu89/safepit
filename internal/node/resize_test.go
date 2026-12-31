@@ -106,19 +106,24 @@ func (r *resizeRuntime) guest(h http.Handler) http.Handler {
 // newResizeNode is a node with sandbox sb1, whose files take usedMiB.
 func newResizeNode(t *testing.T, usedMiB int, cfg Config) (*Node, *resizeRuntime) {
 	t.Helper()
+	rt := newResizeRuntime(t)
+	return newResizeNodeOn(t, usedMiB, cfg, rt), rt
+}
+
+func newResizeNodeOn(t *testing.T, usedMiB int, cfg Config, rt runtime.Runtime) *Node {
+	t.Helper()
 	bin := t.TempDir()
 	df := "#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted on'\necho /dev/root 9999999 " + strconv.Itoa(usedMiB<<10) + " 1 1% /\n"
 	if err := os.WriteFile(filepath.Join(bin, "df"), []byte(df), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	rt := newResizeRuntime(t)
 	cfg.Runtime = rt
 	n, _ := newRebuildNode(t, cfg)
 	if _, err := n.Create(t.Context(), proto.NodeCreateRequest{ID: "sb1", VCPUs: 1, MemoryMiB: 512}); err != nil {
 		t.Fatal(err)
 	}
-	return n, rt
+	return n
 }
 
 func size(v, m, d int) proto.Size { return proto.Size{VCPUs: v, MemoryMiB: m, DiskMiB: d} }
