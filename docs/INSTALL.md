@@ -456,7 +456,7 @@ systemctl disable --now safepit-server
 systemctl enable --now safepit-gateway@1 safepit-gateway@2
 ```
 
-Run worker nodes separately with `safepit-node.service` (`sp join`). Never run `safepit-server.service` and `safepit-gateway@*` on the same data directory or port. For a rolling restart, start a new replica, wait until it serves (`journalctl -u safepit-gateway@2`: on a port they share, `GET /readyz` may be answered by any of them), then stop the old one. It lets go of its nodes, which reconnect to the others, and [waits for what is open](#what-a-replica-waits-for). See [CONFIGURATION.md](CONFIGURATION.md#gateway-ha-on-one-vps-shared-sqlite).
+Run worker nodes separately with `safepit-node.service` (`sp join`). Never run `safepit-server.service` and `safepit-gateway@*` on the same data directory or port. To start them again with a changed `gateway.env`, reload one after the other: `systemctl reload safepit-gateway@1`, then `@2`. Each time a new process takes the place of the old one, which drains and [waits for what is open](#what-a-replica-waits-for). For a new version, run [`sudo sp server upgrade`](CLI.md#sp-server-upgrade). See [CONFIGURATION.md](CONFIGURATION.md#gateway-ha-on-one-vps-shared-sqlite).
 
 ### Details
 

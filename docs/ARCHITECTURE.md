@@ -677,7 +677,7 @@ A replica whose tunnels of X are all in use keeps its route, marked with `0`. A 
 
 #### Relay between hosts
 
-`--relay-listen` replaces the Unix socket with TLS 1.3 over TCP, for replicas that share Postgres but no disk. The paths behind it are the same, so JSON, SSE, WebSockets, terminals, TCP tunnels, and the closing of desktop viewers work as on the socket. The replica's address in the `replicas` table is then `tls://<host>:<port>`; anything else there is the path of a socket. A replica calls each of the others the way its row says, so both kinds can run together.
+`--relay-listen` replaces the Unix socket with TLS 1.3 over TCP, for replicas that share Postgres but no disk. The paths behind it are the same, so JSON, SSE, WebSockets, terminals, TCP tunnels, and the closing of desktop viewers work as on the socket. The replica's address in the `replicas` table is then `tls://<host>:<port>`, with the port that it took out of a range; anything else there is the path of a socket. A replica calls each of the others the way its row says, so both kinds can run together.
 
 Every replica derives the same Ed25519 certificate authority from the cluster secret (HMAC-SHA256, `sp relay authority v1`). At each start it makes a new key, which stays in memory, and signs a certificate for it with its replica ID in the name (`internal/cluster/relay.go`). This gives:
 

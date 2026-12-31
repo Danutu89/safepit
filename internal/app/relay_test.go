@@ -1,8 +1,12 @@
 package app
 
 import (
+	"fmt"
+	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +34,11 @@ func TestNetworkRelayFlagsRefused(t *testing.T) {
 		"advertised wildcard": {Config{RelayListen: ":7443", RelayAdvertise: "0.0.0.0:7443", Store: pg, HA: true}, secret, "--relay-advertise"},
 		"no secret":           {Config{RelayListen: "10.0.0.1:7443", Store: pg, HA: true}, "", "SAFEPIT_CLUSTER_SECRET"},
 		"short secret":        {Config{RelayListen: "10.0.0.1:7443", Store: pg, HA: true}, secret[:31], "at least 32"},
+		"backwards":           {Config{RelayListen: "10.0.0.1:7445-7443", Store: pg, HA: true}, secret, "7445-7443"},
+		"range from 0":        {Config{RelayListen: "10.0.0.1:0-3", Store: pg, HA: true}, secret, "from 1 to 65535"},
+		"huge range":          {Config{RelayListen: "10.0.0.1:1024-65535", Store: pg, HA: true}, secret, "at most 100"},
+		"one advertised port": {Config{RelayListen: ":7443-7445", RelayAdvertise: "10.0.0.1:7443", Store: pg, HA: true}, secret, "as many ports"},
+		"another range":       {Config{RelayListen: ":7443-7445", RelayAdvertise: "10.0.0.1:7443-7444", Store: pg, HA: true}, secret, "as many ports"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -56,6 +65,69 @@ func TestNetworkRelayFlagsRefused(t *testing.T) {
 			}
 		})
 	}
+}
+
+// During a handover, and with several replicas on one host, each takes a port of
+// its own out of the range, and says which one it is.
+func TestNetworkRelayPortRange(t *testing.T) {
+	first := freePorts(t, 3)
+	log := slog.New(slog.DiscardHandler)
+	listen := func(cfg Config) (net.Listener, string, error) {
+		cfg.Logger = log
+		ln, at, err := listenNetworkRelay(t.Context(), &cfg)
+		if err == nil {
+			t.Cleanup(func() { ln.Close() })
+		}
+		return ln, at, err
+	}
+	ports := fmt.Sprintf("%d-%d", first, first+2)
+	var held []net.Listener
+	for i := range 3 {
+		ln, at, err := listen(Config{RelayListen: "127.0.0.1:" + ports, RelayAdvertise: "relay.example.com:17443-17445"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := fmt.Sprintf("127.0.0.1:%d", first+i); ln.Addr().String() != want {
+			t.Errorf("listens on %s, want %s", ln.Addr(), want)
+		}
+		if want := fmt.Sprintf("relay.example.com:%d", 17443+i); at != want {
+			t.Errorf("says %s, want %s", at, want)
+		}
+		held = append(held, ln)
+	}
+	if _, _, err := listen(Config{RelayListen: "127.0.0.1:" + ports}); err == nil || !strings.Contains(err.Error(), "every port") {
+		t.Errorf("with every port taken: %v", err)
+	}
+	held[1].Close()
+	if _, at, err := listen(Config{RelayListen: "127.0.0.1:" + ports}); err != nil || at != fmt.Sprintf("127.0.0.1:%d", first+1) {
+		t.Errorf("the port of one that ended: %q %v", at, err)
+	}
+	// A single one says what to do about it.
+	if _, _, err := listen(Config{RelayListen: fmt.Sprintf("127.0.0.1:%d", first)}); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("127.0.0.1:%d-%d", first, first+2)) {
+		t.Errorf("one port that is taken: %v", err)
+	}
+}
+
+// freePorts returns the first of n ports in a row that nobody listens on.
+func freePorts(t *testing.T, n int) int {
+	t.Helper()
+	for range 50 {
+		_, p, _ := net.SplitHostPort(freePort(t))
+		first, _ := strconv.Atoi(p)
+		free := 0
+		for ; free < n; free++ {
+			ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", first+free))
+			if err != nil {
+				break
+			}
+			ln.Close()
+		}
+		if free == n {
+			return first
+		}
+	}
+	t.Fatalf("no %d free ports in a row", n)
+	return 0
 }
 
 // A replica with another secret than those that run would take the join token
