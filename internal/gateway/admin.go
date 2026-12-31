@@ -50,7 +50,7 @@ func NewAdminID() string { return newID(adminIDPrefix) }
 func isAdminID(id string) bool { return strings.HasPrefix(id, adminIDPrefix) }
 
 // adminFeatures are the parts of the contract that work.
-var adminFeatures = []string{"keys", "secrets", "rollout", "nodes", "join_tokens", "on_behalf", "limits", "suspension", "defaults", "usage", "events", "agent_accounts", "run", "sizes", "snapshot_events", "queue"}
+var adminFeatures = []string{"keys", "secrets", "rollout", "nodes", "join_tokens", "on_behalf", "limits", "suspension", "defaults", "usage", "events", "agent_accounts", "run", "sizes", "snapshot_events", "queue", "moves"}
 
 // ownerID is what a new owner may be called. An older one with another name is
 // there already, see ownerIn.
@@ -88,6 +88,10 @@ func (s *Server) adminRoutes() {
 	m.HandleFunc("PATCH /admin/v1/nodes/{node}", s.handleAdminUpdateNode)
 	m.HandleFunc("POST /admin/v1/nodes/{node}/rotate", s.handleAdminRotateNode)
 	m.HandleFunc("POST /admin/v1/nodes/{node}/revoke", s.handleAdminRevokeNode)
+	m.HandleFunc("POST /admin/v1/nodes/{node}/drain", s.handleAdminDrainNode) // moves_ask.go
+	m.HandleFunc("GET /admin/v1/nodes/{node}/drain", s.handleAdminNodeDrain)
+	m.HandleFunc("POST /admin/v1/sandboxes/{id}/move", s.handleAdminMoveSandbox)
+	m.HandleFunc("GET /admin/v1/sandboxes/{id}/move", s.handleAdminSandboxMove)
 
 	m.HandleFunc("GET /admin/v1/join-tokens", s.handleAdminJoinTokens)
 	m.HandleFunc("POST /admin/v1/join-tokens", s.handleAdminCreateJoinToken)

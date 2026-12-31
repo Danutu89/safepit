@@ -227,6 +227,24 @@ var adminOps = []apiOp{
 		answers: answer(http.StatusOK, "The node", proto.AdminNode{}),
 	},
 	{
+		route: "POST /admin/v1/nodes/{node}/drain", id: "drainNode", summary: "Move everything off a node",
+		about: "It also gets no new sandboxes until you uncordon it. Ask again for what is left.",
+		body:  proto.DrainNodeRequest{}, optional: true, example: `{"timeout_sec":600}`, answers: answer(http.StatusAccepted, "What will be moved", proto.NodeDrain{}),
+	},
+	{
+		route: "GET /admin/v1/nodes/{node}/drain", id: "getNodeDrain", summary: "How far a drain is",
+		answers: answer(http.StatusOK, "What was moved, and what is left", proto.NodeDrain{}),
+	},
+	{
+		route: "POST /admin/v1/sandboxes/{id}/move", id: "moveSandbox", summary: "Move a sandbox to another node",
+		about: "It stands still for some seconds, and its open connections end.",
+		body:  proto.MoveSandboxRequest{}, optional: true, example: `{"to":"node-2"}`, answers: answer(http.StatusAccepted, "What will be done", proto.SandboxMove{}),
+	},
+	{
+		route: "GET /admin/v1/sandboxes/{id}/move", id: "getSandboxMove", summary: "How the last move of a sandbox went",
+		answers: answer(http.StatusOK, "The move", proto.SandboxMove{}),
+	},
+	{
 		route: "GET /admin/v1/join-tokens", id: "listJoinTokens", summary: "List join tokens",
 		answers: answer(http.StatusOK, "The tokens, without the tokens themselves", []proto.JoinToken{}),
 	},
