@@ -249,6 +249,9 @@ func describeError(base string, err error) error {
 		msg := ae.Message + nextStep(ae)
 		switch ae.StatusCode {
 		case http.StatusUnauthorized:
+			if ae.Code == proto.CodeWrongRegion { // the key may well be good
+				return fmt.Errorf("authentication failed (HTTP 401): %s; use the address of the region of the key, or `sp login` with another", ae.Message)
+			}
 			return errors.New("authentication failed (HTTP 401): check your API key with `sp login`")
 		case http.StatusForbidden:
 			return fmt.Errorf("not allowed (HTTP 403): %s", msg)

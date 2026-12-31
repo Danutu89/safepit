@@ -151,11 +151,11 @@ func (m *Manifest) Keys() []string {
 
 // checkFormat validates what a manifest of the block format adds.
 func (m *Manifest) checkFormat(prefix string) error {
-	if m.Format > FormatPacks {
-		return fmt.Errorf("snapshot: %smanifest.json has format %d, from a newer version (this node reads up to %d)", prefix, m.Format, FormatPacks)
+	if m.Format > FormatSealed {
+		return fmt.Errorf("snapshot: %smanifest.json has format %d, from a newer version (this node reads up to %d)", prefix, m.Format, FormatSealed)
 	}
 	lists := m.Format == FormatBlocks || m.Format == FormatPacks
-	if m.Format < 0 || lists != (len(m.Blocks) > 0) {
+	if m.Format < 0 || m.Format != FormatSealed && lists != (len(m.Blocks) > 0) {
 		return fmt.Errorf("snapshot: %smanifest.json: format %d does not match its parts", prefix, m.Format)
 	}
 	for name, key := range m.Blocks {

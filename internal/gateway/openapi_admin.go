@@ -240,6 +240,15 @@ var adminOps = []apiOp{
 		answers: answer(http.StatusOK, "What was moved, and what is left", proto.NodeDrain{}),
 	},
 	{
+		route: "POST /admin/v1/nodes/{node}/lost", id: "loseNode", summary: "Give a lost node's sleeping sandboxes to other nodes",
+		about: "Only for a node that will not come back: confirm has to be the node's id. Those that sleep in the shared bucket wake on another node, and those that were running are lost.",
+		body:  proto.LoseNodeRequest{}, example: `{"confirm":"node-2"}`, answers: answer(http.StatusAccepted, "What will be done", proto.LostNode{}),
+	},
+	{
+		route: "GET /admin/v1/nodes/{node}/lost", id: "getLostNode", summary: "How far the takeover of a lost node is",
+		answers: answer(http.StatusOK, "What was taken over, and what is left", proto.LostNode{}),
+	},
+	{
 		route: "POST /admin/v1/sandboxes/{id}/move", id: "moveSandbox", summary: "Move a sandbox to another node",
 		about: "It stands still for some seconds, and its open connections end.",
 		body:  proto.MoveSandboxRequest{}, optional: true, example: `{"to":"node-2"}`, answers: answer(http.StatusAccepted, "What will be done", proto.SandboxMove{}),

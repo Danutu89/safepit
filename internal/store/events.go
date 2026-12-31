@@ -204,7 +204,9 @@ func oldEvents(evs []Event, before time.Time) int {
 // eventsSchema is migration 25. The one row of event_stream has the last cursor
 // that was given out and the last one whose event is deleted. Who adds events
 // changes it, and so holds it until the commit: they are in the order of their
-// cursors for everyone who reads.
+// cursors for everyone who reads, and no cursor up to last is still to come.
+// All who add events wait for that row, so on Postgres nobody may hold it while
+// something goes over the network: see changeOnce and addEventsOnce.
 func eventsSchema(pg bool) string {
 	at, add := "INTEGER", "ADD COLUMN"
 	if pg {
@@ -241,6 +243,9 @@ func (s *SQL) addEvents(ctx context.Context, tx *sql.Tx, evs ...Event) error {
 	if len(evs) == 0 {
 		return nil
 	}
+	if s.pg {
+		return s.addEventsOnce(ctx, tx, evs)
+	}
 	var last int64
 	err := tx.QueryRowContext(ctx, s.rebind("UPDATE event_stream SET last = last + ? WHERE EXISTS (SELECT 1 FROM admin_tokens) RETURNING last"), len(evs)).Scan(&last)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -270,6 +275,135 @@ func (s *SQL) addEvents(ctx context.Context, tx *sql.Tx, evs ...Event) error {
 			") UPDATE sandboxes SET told_state = told.state, told_at = told.cursor FROM told WHERE sandboxes.id = told.id"), args...); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// eventRows are evs as rows of a query on Postgres, numbered from 1 in i. Its
+// text is the same for any number of them, so each connection prepares it once.
+const eventRows = `unnest(CAST(? AS TEXT[]), CAST(? AS TEXT[]), CAST(? AS TEXT[]), CAST(? AS TEXT[]), CAST(? AS TEXT[]), CAST(? AS TIMESTAMPTZ[]), CAST(? AS TEXT[]))
+	WITH ORDINALITY AS v (id, type, owner_id, sandbox_id, state, at, data, i)`
+
+func eventRowArgs(evs []Event) []any {
+	n := len(evs)
+	ids, types, owners, sandboxes, states, data := make([]string, n), make([]string, n), make([]string, n), make([]string, n), make([]string, n), make([]string, n)
+	at := make([]time.Time, n)
+	for i, ev := range evs {
+		ids[i], types[i], owners[i], sandboxes[i], states[i], at[i], data[i] = ev.ID, ev.Type, ev.OwnerID, ev.SandboxID, ev.State, ev.At.UTC(), ev.Data
+	}
+	return []any{ids, types, owners, sandboxes, states, at, data}
+}
+
+// numbered gives evs the last cursors up to last.
+func numbered(evs []Event, last int64) {
+	for i := range evs {
+		evs[i].Cursor = last - int64(len(evs)-1-i)
+	}
+}
+
+// addEventsOnce is addEvents on Postgres, in one statement: the row of
+// event_stream is held for that and the commit.
+func (s *SQL) addEventsOnce(ctx context.Context, tx *sql.Tx, evs []Event) error {
+	n := len(evs)
+	var last int64
+	err := tx.QueryRowContext(ctx, s.rebind(`WITH stream AS (
+		UPDATE event_stream SET last = last + CAST(? AS BIGINT) WHERE EXISTS (SELECT 1 FROM admin_tokens) RETURNING last - CAST(? AS BIGINT) AS before, last
+	), added AS (SELECT * FROM `+eventRows+`), written AS (
+		INSERT INTO events (`+eventCols+`) SELECT before + i, id, type, owner_id, sandbox_id, state, at, data FROM stream, added ON CONFLICT DO NOTHING
+	), told AS (
+		UPDATE sandboxes SET told_state = t.state, told_at = before + t.i
+		FROM stream, (SELECT DISTINCT ON (sandbox_id) sandbox_id, state, i FROM added WHERE sandbox_id <> '' AND state <> '' ORDER BY sandbox_id, i DESC) t
+		WHERE sandboxes.id = t.sandbox_id
+	) SELECT last FROM stream`), append([]any{n, n}, eventRowArgs(evs)...)...).Scan(&last)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	numbered(evs, last)
+	return nil
+}
+
+// sandboxUpdate is an UPDATE of one sandbox.
+type sandboxUpdate struct {
+	id      string
+	set     string // with a ? for each of setArgs, and no column without its table that isn't of sandboxes
+	setArgs []any
+	and     string // a condition besides the id and that it is not deleted, or ""
+	andArgs []any
+}
+
+func (u sandboxUpdate) where() (string, []any) {
+	where := "id = ? AND deleted_at IS NULL"
+	if u.and != "" {
+		where += " AND " + u.and
+	}
+	return where, append([]any{u.id}, u.andArgs...)
+}
+
+func (u sandboxUpdate) query() (string, []any) {
+	where, args := u.where()
+	return "UPDATE sandboxes SET " + u.set + " WHERE " + where, slices.Concat(u.setArgs, args)
+}
+
+// changeSandbox does u and adds evs, or answers ErrNotFound when u changed
+// nothing.
+func (s *SQL) changeSandbox(ctx context.Context, u sandboxUpdate, evs []Event) error {
+	q, args := u.query()
+	if len(evs) == 0 {
+		return affected(s.exec(ctx, q, args...))
+	}
+	if s.pg && !slices.ContainsFunc(evs, func(ev Event) bool { return ev.State != "" && ev.SandboxID != "" && ev.SandboxID != u.id }) {
+		return s.changeOnce(ctx, u, evs)
+	}
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		if err := affected(tx.ExecContext(ctx, s.rebind(q), args...)); err != nil {
+			return err
+		}
+		return s.addEvents(ctx, tx, evs...)
+	})
+}
+
+// changeOnce is changeSandbox on Postgres for events of that sandbox. It is one
+// statement and its own transaction, so nothing goes over the network while it
+// holds the row of event_stream. It takes the row of the sandbox before that
+// one, as all who add events do: who waits for a sandbox holds nobody else up.
+//
+// Each part sees the tables as they were at the beginning, but for the rows it
+// had to wait for: those Postgres reads again, with the conditions on them.
+func (s *SQL) changeOnce(ctx context.Context, u sandboxUpdate, evs []Event) error {
+	where, args := u.where()
+	n := len(evs)
+	args = append(args, n, n)
+	args = append(args, eventRowArgs(evs)...)
+	args = append(args, u.setArgs...)
+	told := ""
+	for i := n - 1; i >= 0; i-- {
+		if ev := evs[i]; ev.State != "" && ev.SandboxID != "" {
+			told = ", told_state = CASE WHEN before IS NULL THEN told_state ELSE CAST(? AS TEXT) END, told_at = COALESCE(before + CAST(? AS BIGINT), told_at)"
+			args = append(args, ev.State, i+1)
+			break
+		}
+	}
+	var changed int
+	var last int64
+	err := s.writeRow(ctx, `WITH held AS (SELECT id AS held_id FROM sandboxes WHERE `+where+` FOR UPDATE), stream AS (
+		UPDATE event_stream SET last = last + CAST(? AS BIGINT) WHERE EXISTS (SELECT 1 FROM held) AND EXISTS (SELECT 1 FROM admin_tokens)
+		RETURNING last - CAST(? AS BIGINT) AS before, last
+	), written AS (
+		INSERT INTO events (`+eventCols+`) SELECT before + i, id, type, owner_id, sandbox_id, state, at, data FROM stream, `+eventRows+` ON CONFLICT DO NOTHING
+	), changed AS (
+		UPDATE sandboxes SET `+u.set+told+` FROM held LEFT JOIN stream ON TRUE WHERE id = held_id RETURNING 1
+	) SELECT (SELECT COUNT(*) FROM changed), COALESCE((SELECT last FROM stream), 0)`, args...).Scan(&changed, &last)
+	if err != nil {
+		return err
+	}
+	if changed == 0 {
+		return ErrNotFound
+	}
+	if last > 0 {
+		numbered(evs, last)
 	}
 	return nil
 }

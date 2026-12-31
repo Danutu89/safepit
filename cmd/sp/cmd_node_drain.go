@@ -165,7 +165,7 @@ func (w *moveWatch) asked() (ids []string) {
 
 func (w *moveWatch) left() (rs []store.MoveRequest) {
 	for _, r := range w.last {
-		if r.State != store.MoveDone && r.State != store.MoveChecked {
+		if r.State != store.MoveDone && r.State != store.MoveChecked && r.State != store.MoveLost {
 			rs = append(rs, r)
 		}
 	}
@@ -247,6 +247,8 @@ func (w *moveWatch) say(r store.MoveRequest) {
 		fmt.Fprintf(w.out, "%s moved to %s\n", id, sanitizeCell(r.To))
 	case store.MoveChecked:
 		fmt.Fprintf(w.out, "%s could move to %s\n", id, sanitizeCell(cmp.Or(r.To, "another node")))
+	case store.MoveLost:
+		fmt.Fprintf(w.out, "%s is lost: %s\n", id, note)
 	case store.MoveFailed:
 		fmt.Fprintf(w.out, "%s stays: %s\n", id, note)
 	case store.MoveWaiting:

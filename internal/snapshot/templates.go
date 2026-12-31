@@ -275,7 +275,7 @@ func (t *SharedTemplate) Fetch(ctx context.Context, name string, dst *os.File) e
 		_, err := dst.WriteAt(f.small, 0)
 		return err
 	}
-	r, err := t.s.newBlockReader(t.space+name+BlocksSuffix, f.list)
+	r, err := t.s.newBlockReader(t.space+name+BlocksSuffix, f.list, nil)
 	if err != nil {
 		return err
 	}

@@ -56,17 +56,8 @@ func (s *Server) importSnapshot(ctx context.Context, c caller, req proto.ImportS
 	if err != nil {
 		return store.Snapshot{}, err
 	}
-	active, err := s.activeByNode(ctx)
-	if err != nil {
-		return store.Snapshot{}, err
-	}
-	n, err := s.choose(ctx, func(connected func(string) bool) (store.Node, error) {
-		return Pick(nodes, on, active, connected, "", time.Now())
-	})
-	if err != nil {
-		return store.Snapshot{}, err
-	}
-	nc, err := s.resolveNode(ctx, n.ID)
+	// Nothing of it runs: it needs no memory, only a disk that isn't full.
+	n, nc, err := s.pickNode(ctx, nodes, placing{on: on})
 	if err != nil {
 		return store.Snapshot{}, err
 	}
@@ -104,7 +95,11 @@ func (s *Server) runImport(nc *nodeConn, sn store.Snapshot, req proto.NodeImport
 	ctx, cancel := context.WithTimeout(s.baseCtx, importTimeout())
 	defer cancel()
 	var got proto.NodeSnapshot
-	err := nc.do(ctx, http.MethodPost, "/internal/v1/snapshots/"+sn.ID+"/import", req, &got)
+	key, err := s.keyToSave(ctx, sn)
+	if err == nil {
+		req.Key = key
+		err = nc.do(ctx, http.MethodPost, "/internal/v1/snapshots/"+sn.ID+"/import", req, &got)
+	}
 	if err == nil && sn.DiskMiB != 0 && got.DiskMiB > sn.DiskMiB { // an older node looks only at the bytes
 		s.dropFiles(sn)
 		err = &apiError{code: http.StatusBadRequest, msg: fmt.Sprintf("disk_mib: the files of the image need a disk of %d MiB, not %d", got.DiskMiB, sn.DiskMiB)}

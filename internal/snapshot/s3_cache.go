@@ -18,7 +18,12 @@ import (
 // ETag changed), and evicts least-recently-used files above CacheMaxBytes
 // (never the file returned). Another call may evict it right after: a caller
 // that finds it gone reads the blob with Get.
-func (s *S3) LocalPath(key string) (string, error) {
+func (s *S3) LocalPath(key string) (string, error) { return s.localPath(key, nil) }
+
+// localPath is LocalPath for a blob that may be sealed: the copy is not. A copy
+// counts only for the snapshot that it was made of, whatever the bucket says of the
+// object now.
+func (s *S3) localPath(key string, sl *seals) (string, error) {
 	if s.Config.CacheDir == "" {
 		return "", errors.New("snapshot/s3: CacheDir is not configured")
 	}
@@ -45,8 +50,11 @@ func (s *S3) LocalPath(key string) (string, error) {
 			// It may have started before the object was replaced.
 			continue
 		}
+		if version != "" && sl != nil {
+			version += "\x00" + sl.run
+		}
 		size := info.Size
-		if isBlocksKey(clean) {
+		if isBlocksKey(clean) || sl != nil {
 			size = s.cacheSize[clean]
 		}
 		if version != "" && s.cacheVer[clean] == version {
@@ -61,9 +69,12 @@ func (s *S3) LocalPath(key string) (string, error) {
 		s.downloads[clean] = call
 		s.cacheMu.Unlock()
 
-		got, size, err := s.download(ctx, key, path)
+		got, size, err := s.download(ctx, key, path, sl)
 		s.cacheMu.Lock()
 		if err == nil {
+			if sl != nil {
+				got += "\x00" + sl.run
+			}
 			s.cacheVer[clean] = got
 			s.cacheSize[clean] = size
 			s.cacheUse[clean] = time.Now().UnixNano()
@@ -103,15 +114,15 @@ func (s *S3) dropCached(key string) {
 
 // download returns the ETag and size of what it wrote to dst. A block list
 // is written as the file it describes.
-func (s *S3) download(ctx context.Context, key, dst string) (string, int64, error) {
+func (s *S3) download(ctx context.Context, key, dst string, sl *seals) (string, int64, error) {
 	if isBlocksKey(key) {
-		version, size, err := s.assemble(ctx, key, dst)
+		version, size, err := s.assemble(ctx, key, dst, sl)
 		if err != nil {
 			return "", 0, fmt.Errorf("snapshot/s3: cache download %s: %w", key, err)
 		}
 		return version, size, nil
 	}
-	rc, version, err := s.get(ctx, key)
+	rc, version, err := s.getOpened(ctx, key, sl)
 	if err != nil {
 		return "", 0, err
 	}

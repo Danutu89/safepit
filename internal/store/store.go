@@ -9,8 +9,13 @@ import (
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"time"
+
+	"github.com/Danutu89/safepit/internal/proto"
 )
 
 // ErrNotFound is returned when a row does not exist.
@@ -87,11 +92,49 @@ type Node struct {
 	// Features is what the node says it can do (proto.NodeFeature*), separated by
 	// commas. One from before they were asked for has none.
 	Features string `json:"features,omitempty"`
+	// Resources is the JSON of the proto.NodeResources that it said last, "" when
+	// it doesn't say.
+	Resources string `json:"resources,omitempty"`
 	// SnapshotsShared reports a shared SnapshotStore (S3): cross-node
 	// forks/restores can read snapshots on any node using it.
 	SnapshotsShared bool      `json:"snapshots_shared,omitempty"`
 	LastHeartbeat   time.Time `json:"last_heartbeat"`
 	CreatedAt       time.Time `json:"created_at"`
+}
+
+// slept returns the new state of a live sandbox that the node of its record says
+// is in state now, "" when nothing about its room changes. One that is being
+// made, or moves, is up to who does that.
+func (s Sandbox) slept(state string) string {
+	const asleep = "hibernated"
+	runs := func(st string) bool { return st == "running" || st == "paused" }
+	if s.DeletedAt == nil && s.MoveID == "" && (s.State == asleep && runs(state) || runs(s.State) && state == asleep) {
+		return state
+	}
+	return ""
+}
+
+// NodeLoad is what the records say is on a node.
+type NodeLoad struct {
+	Sandboxes int
+	// Taken is what those take that run or are paused: one that hibernates takes
+	// nothing.
+	Taken proto.Room
+	// Starting and StartingRoom are the part of those that are being created. Their
+	// node may still refuse them.
+	Starting     int
+	StartingRoom proto.Room
+	// Egress is what EgressByNode says. LoadByNode leaves it 0.
+	Egress int64
+}
+
+// Has is what the node says that it has, false when it doesn't say. What an
+// older version of it or of the gateway left in the record doesn't count.
+func (n Node) Has() (r proto.NodeResources, says bool) {
+	if n.Resources == "" || !slices.Contains(strings.Split(n.Features, ","), proto.NodeFeatureResources) {
+		return r, false
+	}
+	return r, json.Unmarshal([]byte(n.Resources), &r) == nil
 }
 
 // Template is a base image a sandbox boots from (rootfs + kernel + optional
@@ -184,6 +227,11 @@ type Sandbox struct {
 	MoveID string `json:"move_id,omitempty"`
 	MoveTo string `json:"move_to,omitempty"`
 	Moves  int    `json:"moves,omitempty"`
+	// Sleep is the record in the shared bucket that another node may wake it from
+	// when its own is lost, "" when there is none. SleepN counts what the node said
+	// about it. Only SleepStore changes them.
+	Sleep  string `json:"sleep,omitempty"`
+	SleepN int64  `json:"sleep_n,omitempty"`
 	// Queue is the place of one that waits to be started; it is not a sandbox of
 	// the store yet (QueuedSandbox).
 	Queue     *QueuePlace `json:"-"`
@@ -336,9 +384,18 @@ type Store interface {
 	// ListNodeSandboxes returns the live sandboxes recorded on a node, in no
 	// order.
 	ListNodeSandboxes(ctx context.Context, nodeID string) ([]Sandbox, error)
-	// CountSandboxesByNode counts the live sandboxes of each node that has
-	// any, without those in the state "lost". One that moves counts on both.
-	CountSandboxesByNode(ctx context.Context) (map[string]int, error)
+	// NoteStates records which sandboxes of a node went to sleep, or woke, by
+	// themselves. states has those of some of them. What doesn't change
+	// whether a sandbox takes room is left as it is: a client who asks gets
+	// the state from the node.
+	NoteStates(ctx context.Context, nodeID string, states map[string]string) error
+	// LoadByNode is what is on each node that has a live sandbox, without those
+	// in the state "lost". One that moves counts on both. It runs for every
+	// create.
+	LoadByNode(ctx context.Context) (map[string]NodeLoad, error)
+	// EgressByNode is how many bytes a second the running sandboxes of each node
+	// may send together, where their owner has a limit for that.
+	EgressByNode(ctx context.Context) (map[string]int64, error)
 	// CountKeySandboxes counts the live sandboxes of an owner that were made
 	// with one key, without those in the state "lost".
 	CountKeySandboxes(ctx context.Context, ownerID, keyID string) (int, error)
@@ -350,6 +407,9 @@ type Store interface {
 	MarkSandboxLost(ctx context.Context, id, reason string, evs ...Event) (bool, error)
 
 	AppendUsage(ctx context.Context, e UsageEvent) error
+	// AppendUsageAgain is AppendUsage of an event whose first time failed, which
+	// may still have stored it. It is told by its At.
+	AppendUsageAgain(ctx context.Context, e UsageEvent) error
 	ListUsage(ctx context.Context, sandboxID string) ([]UsageEvent, error)
 
 	WebhookStore
@@ -361,6 +421,8 @@ type Store interface {
 	EventStore
 	QueueStore
 	MoveStore
+	SnapshotKeyStore
+	SleepStore
 	GuardStore
 
 	Close() error

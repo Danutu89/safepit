@@ -77,7 +77,7 @@ Through SSH, every `sp` command used to log in to the server again, which took m
 
 ### Many sandboxes in one database
 
-A create, a fork and every heartbeat of a node used to read the sandboxes of all owners. The gateway now counts them per node in SQL, from an index (`sandboxes_node_state`), and a heartbeat reads only the sandboxes of its node. Measured with `safepit-bench run -groups control -c 1` on the `local` runtime with SQLite, on x86_64 with 4 CPUs (a Safepit sandbox itself), before and after on the same machine:
+A create, a fork and every heartbeat of a node used to read the sandboxes of all owners. The gateway now counts them per node in SQL, from an index (`sandboxes_node_load`), and a heartbeat reads only the sandboxes of its node. Measured with `safepit-bench run -groups control -c 1` on the `local` runtime with SQLite, on x86_64 with 4 CPUs (a Safepit sandbox itself), before and after on the same machine:
 
 | p50, ms | before | after |
 |---|---|---|
@@ -255,6 +255,35 @@ On real Firecracker, `TestRealFirecrackerMemoryComesLater` wakes a VM of 2 GiB, 
 | memory later, when it is known what comes first | 474 | 482 | 665 |
 
 The disk still comes before the VM runs. The last row had 476 MiB to fetch instead of 535, so it says little about the order alone. In the second run `safepit-bench` compared the change with main on the same machine, with the disk store: 193 metrics the same or within the noise, one better, none worse. Nothing here ran against real S3.
+
+### Encrypted snapshots
+
+Snapshots in S3 are [encrypted](CONFIGURATION.md#encrypted-snapshots). `TestMeasureSealed` (`SBX_MEASURE_S3=1 go test -run TestMeasureSealed -v ./internal/snapshot/`) stores and reads the memory of a VM of 512 MiB with a quarter in use, plain and encrypted in turn, on an Apple M1 (macOS), from a bucket in the process. Medians:
+
+| step, ms | 30 ms, 90 MB/s per request | | 5 ms, 1 GB/s per request | |
+|---|---|---|---|---|
+| | plain | encrypted | plain | encrypted |
+| first sleep, 129 MiB sent | 831 | 840 | 230 | 244 |
+| sleep after 5% changed, 8 MiB sent | 435 | 435 | 124 | 124 |
+| wake, all of the memory | 3198 | 3387 | 3094 | 3020 |
+| wake, the first block is there | 99 | 100 | 20 | 20 |
+
+So encryption costs up to 14 ms of a sleep that sends everything, and 1 ms or less until the guest runs. The time for all of the memory is that of writing it to this Mac's disk: single runs took from 3005 to 5325 ms plain and from 3095 to 3490 ms encrypted, so the difference says nothing. There is no VM in these numbers, and nothing here ran against real S3.
+
+The first sleep of a sandbox after the upgrade sends all of it once, because nothing from before can be reused.
+
+### Asking before a wake
+
+Before a sandbox wakes from S3, its node has the gateway write down that [no other node may take it](ARCHITECTURE.md#a-sleeping-sandbox-outlives-its-node). `TestMeasureSleeps` (`SBX_MEASURE_SLEEPS=1 go test -run TestMeasureSleeps -v ./internal/gateway/`, or a DSN of an empty Postgres instead of `1`) makes 2000 of these calls over HTTP, on an Apple M1 with everything on that machine:
+
+| store | at a time | median, ms | 99th percentile, ms |
+| --- | --- | --- | --- |
+| SQLite | 1 | 0.9 | 1.5 |
+| SQLite | 32 | 28 | 34 |
+| Postgres 17 (container, 2 CPUs) | 1 | 5.5 | 11.7 |
+| Postgres 17 (container, 2 CPUs) | 32 | 3.2 | 7.9 |
+
+The 32 call without a pause, and each wake here comes with the report of a sleep. SQLite takes one write at a time, so they queue. The round trip between a node and its gateway comes on top. Waking from the node's own disk asks nothing.
 
 ### What may grow, and how far
 

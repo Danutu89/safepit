@@ -15,6 +15,12 @@ import (
 // limits. As for a rebuild, the new system starts beside the old one and only
 // then takes its place: until that moment a failure costs nothing.
 func (n *Node) RestoreInPlace(ctx context.Context, id, snap string) (*proto.NodeSandbox, error) {
+	return n.RestoreInPlaceAs(ctx, id, proto.NodeInPlaceRequest{SnapshotID: snap})
+}
+
+// RestoreInPlaceAs is RestoreInPlace for a snapshot that may be sealed.
+func (n *Node) RestoreInPlaceAs(ctx context.Context, id string, req proto.NodeInPlaceRequest) (*proto.NodeSandbox, error) {
+	snap := req.SnapshotID
 	e, err := n.lock(id)
 	if err != nil {
 		return nil, err
@@ -36,7 +42,7 @@ func (n *Node) RestoreInPlace(ctx context.Context, id, snap string) (*proto.Node
 	if err := n.refuseWhileRun(ctx, e); err != nil {
 		return nil, err
 	}
-	m, err := n.named(ctx, snap)
+	store, m, err := n.named(ctx, snap, req.Key)
 	if err != nil {
 		return nil, err
 	}
@@ -46,6 +52,13 @@ func (n *Node) RestoreInPlace(ctx context.Context, id, snap string) (*proto.Node
 	if err := n.roomForAnother("a restore", e, 0); err != nil {
 		return nil, err
 	}
+	if st == proto.StateHibernated {
+		done, err := n.roomToWake(e)
+		if err != nil {
+			return nil, err
+		}
+		defer done()
+	}
 	// As for a rebuild: a node that stops in the middle leaves no VM that the
 	// next one adopts.
 	if st != proto.StateHibernated {
@@ -53,15 +66,15 @@ func (n *Node) RestoreInPlace(ctx context.Context, id, snap string) (*proto.Node
 			return nil, err
 		}
 	}
-	next, err := n.stageFrom(ctx, e, m)
+	next, err := n.stageFrom(ctx, e, store, m)
 	if err == nil {
 		// The record of its hibernation names what it no longer is.
-		if _, err = n.aboutToRun(e); err != nil {
+		if _, err = n.aboutToRun(ctx, e, false); err != nil {
 			n.discard(next)
 		}
 	}
 	if err != nil {
-		if st != proto.StateHibernated {
+		if st != proto.StateHibernated && e.state.get() != proto.StateDestroyed {
 			n.keep(e)
 		}
 		return nil, err
@@ -104,7 +117,7 @@ func restoreFits(spec runtime.Spec, m *snapshot.Manifest) error {
 
 // stageFrom is stage with a snapshot in the place of the template. The new
 // system already has all that is e's.
-func (n *Node) stageFrom(ctx context.Context, e *entry, m *snapshot.Manifest) (*entry, error) {
+func (n *Node) stageFrom(ctx context.Context, e *entry, store snapshot.SnapshotStore, m *snapshot.Manifest) (*entry, error) {
 	next := n.newEntry(otherVM(e.id, e.vm()), e.policy)
 	next.proxy = e.proxy // its CA, credentials and counters go on
 	next.meter = nil     // e counts them
@@ -117,7 +130,7 @@ func (n *Node) stageFrom(ctx context.Context, e *entry, m *snapshot.Manifest) (*
 	spec.EgressAddr = next.egressAddr
 	spec.Template, spec.NoTemplate = m.Template, m.NoTemplate
 	next.spec = spec
-	_, err := n.cfg.Runtime.Restore(ctx, spec, n.cfg.Snapshots, m)
+	_, err := n.cfg.Runtime.Restore(ctx, spec, store, m)
 	if err == nil {
 		err = n.introduce(ctx, e, next)
 	}

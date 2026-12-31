@@ -1,11 +1,14 @@
 package app
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Danutu89/safepit/internal/node"
 )
 
 // A negative number or duration would turn a protection off without a word,
@@ -20,6 +23,13 @@ func TestStartRefusesNegativeValues(t *testing.T) {
 		{"--reaper-interval -1ns", Config{ReaperInterval: -1}},
 		{"--node-token-ttl -1h0m0s", Config{NodeTokenTTL: -time.Hour}},
 		{"--capacity -1", Config{Capacity: -1}},
+		{"--keep-memory -1", Config{Resources: node.ResourceSettings{KeepMemoryMiB: -1}}},
+		{"--keep-cpus -1", Config{Resources: node.ResourceSettings{KeepCPUs: -1}}},
+		{"--keep-disk -1", Config{Resources: node.ResourceSettings{KeepDiskMiB: -1}}},
+		{"--memory-overcommit NaN", Config{Resources: node.ResourceSettings{MemoryOvercommit: math.NaN()}}},
+		{"--memory-overcommit 1001", Config{Resources: node.ResourceSettings{MemoryOvercommit: 1001}}},
+		{"--cpu-overcommit -1", Config{Resources: node.ResourceSettings{CPUOvercommit: -1}}},
+		{"--port-speed -1", Config{Resources: node.ResourceSettings{PortMbps: -1}}},
 		{"--idle-timeout -1s", Config{IdleTimeout: -time.Second}},
 		{"--hibernate-after -1s", Config{HibernateAfter: -time.Second}},
 		{"--boot-timeout -1s", Config{BootTimeout: -time.Second}},

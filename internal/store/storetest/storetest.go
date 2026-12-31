@@ -30,6 +30,7 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 	t.Run("OwnerStorage", func(t *testing.T) { testOwnerStorage(t, open(t)) })
 	t.Run("OwnerLimitsConcurrent", func(t *testing.T) { testOwnerLimitsConcurrent(t, open(t)) })
 	t.Run("Suspension", func(t *testing.T) { testSuspension(t, open(t)) })
+	t.Run("Totals", func(t *testing.T) { testTotals(t, open(t)) })
 	t.Run("UsageHours", func(t *testing.T) { testUsageHours(t, open(t)) })
 	t.Run("DiskUsage", func(t *testing.T) { testDiskUsage(t, open(t)) })
 	t.Run("OwnNodes", func(t *testing.T) { testOwnNodes(t, open(t)) })
@@ -45,6 +46,8 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 	t.Run("ChangeSandbox", func(t *testing.T) { testChangeSandbox(t, open(t)) })
 	t.Run("SandboxRun", func(t *testing.T) { testSandboxRun(t, open(t)) })
 	t.Run("Moves", func(t *testing.T) { testMoves(t, open(t)) })
+	t.Run("SnapshotKeys", func(t *testing.T) { testSnapshotKeys(t, open(t)) })
+	t.Run("Sleeps", func(t *testing.T) { testSleeps(t, open(t)) })
 	t.Run("MoveRequests", func(t *testing.T) { testMoveRequests(t, open(t)) })
 	t.Run("Queue", func(t *testing.T) { testQueue(t, open(t)) })
 	t.Run("QueueOfASuspendedOwner", func(t *testing.T) { testQueueOfASuspendedOwner(t, open(t)) })
@@ -66,6 +69,8 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 	t.Run("Templates", func(t *testing.T) { testTemplates(t, open(t)) })
 	t.Run("Sandboxes", func(t *testing.T) { testSandboxes(t, open(t)) })
 	t.Run("SandboxLists", func(t *testing.T) { testSandboxLists(t, open(t)) })
+	t.Run("NoteStates", func(t *testing.T) { testNoteStates(t, open(t)) })
+	t.Run("EgressByNode", func(t *testing.T) { testEgressByNode(t, open(t)) })
 	t.Run("MarkSandboxLost", func(t *testing.T) { testMarkSandboxLost(t, open(t)) })
 	t.Run("SandboxMetadataFilter", func(t *testing.T) { testSandboxMetadataFilter(t, open(t)) })
 	t.Run("Snapshots", func(t *testing.T) { testSnapshots(t, open(t)) })
@@ -248,7 +253,7 @@ func testNodes(t *testing.T, st store.Store) {
 		CPUTemplate: "T2", SnapshotsShared: true,
 		TokenIssuedAt: t0, PendingTokenHash: store.HashKey("pending-tok"), PendingTokenEnc: "enc-pending",
 		PendingTokenIssuedAt: t0, TokenRotate: true,
-		LastHeartbeat: t0, CreatedAt: t0,
+		LastHeartbeat: t0, CreatedAt: t0, Features: "resources", Resources: `{"memory_mib":16000,"cpus":8}`,
 	}
 	must(t, st.UpsertNode(ctx, n))
 	n1 := store.Node{ID: "n1", URL: "", Runtime: "local", Capacity: 0, TokenHash: store.HashKey("tok2"), State: "ready", CreatedAt: t0}
@@ -261,6 +266,7 @@ func testNodes(t *testing.T, st store.Store) {
 		got.Version != n.Version || got.CPUTemplate != "T2" || !got.SnapshotsShared ||
 		got.PendingTokenHash != n.PendingTokenHash || got.PendingTokenEnc != n.PendingTokenEnc ||
 		!got.TokenIssuedAt.Equal(n.TokenIssuedAt) || !got.PendingTokenIssuedAt.Equal(n.PendingTokenIssuedAt) || !got.TokenRotate ||
+		got.Features != n.Features || got.Resources != n.Resources ||
 		!got.LastHeartbeat.Equal(n.LastHeartbeat) || !got.CreatedAt.Equal(n.CreatedAt) {
 		t.Fatalf("get node: got %+v want %+v", got, n)
 	}
@@ -274,12 +280,13 @@ func testNodes(t *testing.T, st store.Store) {
 	n2.LastHeartbeat = hb
 	n2.CPUTemplate = "T2S"
 	n2.SnapshotsShared = false
+	n2.Resources = ""
 	n2.CreatedAt = time.Time{}
 	must(t, st.UpsertNode(ctx, n2))
 	got2, err := st.GetNode(ctx, "n2")
 	must(t, err)
 	if got2.Capacity != 8 || got2.State != "draining" || got2.Sandboxes != 3 || !got2.LastHeartbeat.Equal(hb) ||
-		got2.CPUTemplate != "T2S" || got2.SnapshotsShared {
+		got2.CPUTemplate != "T2S" || got2.SnapshotsShared || got2.Resources != "" {
 		t.Fatalf("updated node: %+v", got2)
 	}
 	if !got2.CreatedAt.Equal(t0) {
@@ -527,9 +534,15 @@ func testUsage(t *testing.T, st store.Store) {
 	must(t, st.AppendUsage(ctx, store.UsageEvent{SandboxID: "s2", OwnerID: "o2", Kind: "exec", Quantity: 5, At: at2}))
 	must(t, st.AppendUsage(ctx, store.UsageEvent{SandboxID: "s1", OwnerID: "o1", Kind: "destroy", Quantity: 2}))
 
+	// After an error nobody knows whether it was stored.
+	at3 := time.Now().UTC().Add(time.Second)
+	must(t, st.AppendUsageAgain(ctx, store.UsageEvent{SandboxID: "s1", OwnerID: "o1", Kind: "pause", At: at3}))
+	must(t, st.AppendUsageAgain(ctx, store.UsageEvent{SandboxID: "s1", OwnerID: "o1", Kind: "pause", At: at3}))
+	must(t, st.AppendUsageAgain(ctx, store.UsageEvent{SandboxID: "s2", OwnerID: "o2", Kind: "exec", Quantity: 5, At: at2}))
+
 	all, err := st.ListUsage(ctx, "")
 	must(t, err)
-	if len(all) != 3 {
+	if len(all) != 4 || all[3].Kind != "pause" || all[3].Quantity != 1 {
 		t.Fatalf("list usage: %+v", all)
 	}
 	if all[0].ID <= 0 || all[1].ID <= all[0].ID || all[2].ID <= all[1].ID {
@@ -547,7 +560,7 @@ func testUsage(t *testing.T, st store.Store) {
 
 	s1, err := st.ListUsage(ctx, "s1")
 	must(t, err)
-	if len(s1) != 2 || s1[0].Kind != "create" || s1[1].Kind != "destroy" {
+	if len(s1) != 3 || s1[0].Kind != "create" || s1[1].Kind != "destroy" {
 		t.Fatalf("usage s1: %+v", s1)
 	}
 	none, err := st.ListUsage(ctx, "s3")

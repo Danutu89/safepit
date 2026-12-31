@@ -1,0 +1,85 @@
+# Many nodes, of many kinds, in regions
+
+🟡 **Being built.** What the engine needs before a region has nodes from several providers, some bare metal and some virtual machines, and before there is a second region.
+
+A region is an installation of its own: gateways, a Postgres, a bucket and nodes. Regions share nothing. Clients know one address, and the region is in their API key.
+
+## What is built, and in which order
+
+| | What | Needs |
+| --- | --- | --- |
+| M1 | [A node is chosen by what is free on it](#m1-a-node-is-chosen-by-what-is-free-on-it) | |
+| M2 | Labels and pools of nodes, and which an owner may use | M1 |
+| M3 | [A sleeping sandbox outlives its node](#m3-a-sleeping-sandbox-outlives-its-node) | M4 |
+| M4 | [Snapshots are encrypted](#m4-snapshots-are-encrypted) | |
+| M5 | [Metrics](#m5-metrics) | |
+| M6 | [Postgres under load](#m6-postgres-under-load) | |
+| M7 | A short token for a browser: one sandbox, one terminal or file | |
+| M8 | [The region in API keys](#m8-the-region-in-api-keys), later also sending a request to the region of its key | |
+
+### M1: a node is chosen by what is free on it
+
+Today `Pick` takes the node with the fewest sandboxes, and `--capacity` counts sandboxes.
+
+- A node says what it has when it registers and with each heartbeat: memory, CPUs and disk, what it keeps for itself, and the speed of its port, which an operator sets.
+- What is taken is what the records of its sandboxes ask for. One that runs, or is paused with its memory on the node, takes memory and CPU. One that sleeps takes neither.
+- The choice is the node with the largest share left of what it has least of.
+- Memory is not given out twice by default, CPUs up to four times. Both are settings of the node.
+- **The node has the last word.** It refuses what doesn't fit, and the gateway tries the next one: two gateways may choose the same node at once.
+- One rule for create, fork, wake, resize, the queue and import.
+- A node that says nothing of this is used as before.
+
+**Built.** How it works now: [ARCHITECTURE.md](../ARCHITECTURE.md#choosing-a-node). Tested with simulated nodes, two gateways and Postgres; not yet with Firecracker on several machines.
+
+### M3: a sleeping sandbox outlives its node
+
+🟡 Built, and tried on `local` nodes only. How: [SEALED-SNAPSHOTS.md](SEALED-SNAPSHOTS.md#what-m3-adds), and [`sp node lost`](../CLI.md#sp-node-lost). Before it the snapshot was in the bucket, and the record that it wakes with only on its node.
+
+- The record goes to the bucket too, sealed as for a [move](MOVING.md).
+- `sp node lost <id>` gives the sleeping sandboxes of a node to others. A person says it: a node that is gone and one that is cut off look the same.
+- The row in the database decides whose a sandbox is, as for a move. A node that comes back forgets what isn't its own, and deletes nothing from the bucket.
+- Not for the nodes of an owner: they have no shared bucket.
+
+### M4: snapshots are encrypted
+
+- A key for each sandbox, which the gateway keeps sealed and gives only to the node that needs it.
+- Blocks are encrypted and authenticated. Those from before are still read. How: [SEALED-SNAPSHOTS.md](SEALED-SNAPSHOTS.md).
+- Snapshots of templates stay signed and not encrypted: they hold nothing of an owner.
+
+### M5: metrics
+
+- A listener of its own for gateways and nodes, off by default, never on the public address.
+- No ids of sandboxes, owners or keys in labels.
+- 🟡 Built, with alerts: [METRICS.md](../METRICS.md). Not collected yet from a server with Firecracker.
+
+### M6: Postgres under load
+
+- A change and its event in one statement. Whoever adds an event waits for the one row that numbers them, so how long it is held bounds the starts per second. It is now held for that statement and its commit, not for round trips.
+- The number of connections of a gateway is a setting, `--db-max-conns`.
+- A gateway gets over a failover of the database by itself. What could not be stored about something that had already happened is stored when the database is back.
+
+How many gateways fit, poolers and failover: [CONFIGURATION.md](../CONFIGURATION.md#connections-to-postgres).
+
+100 starts at once, 1 ms to the database, Postgres 17 with 2 CPUs, old and new in turns (`BenchmarkPostgresStarts`), on a machine that had other work too: 111 to 144 starts a second before, 469 to 615 after, 550 in the middle.
+
+### M8: the region in API keys
+
+- `--region eu` makes keys `sp_eu_…`. Without it they stay as they are.
+- Keys from before go on working.
+- The database keeps the region, and a gateway of another one doesn't start on it.
+- A key of another region gets `401 wrong_region`, which names it. Later the request is sent there.
+
+How it works: [CONFIGURATION.md](../CONFIGURATION.md#regions).
+
+## Who changes what
+
+While this is built, each part has its own branch, and nobody else changes its files without asking.
+
+| | Branch | Files | Migrations |
+| --- | --- | --- | --- |
+| M1 | `navi/cloud-m1-placement` | `internal/gateway/scheduler.go`, `lifecycle.go`, `forks.go`, the queue; what a node says of itself in `internal/proto` | 42, 43 |
+| M3, M4 | `navi/cloud-m3-m4-sleep` | `internal/snapshot`, `internal/node/hibernate_*.go`, `internal/gateway/lost.go` | 44, 45 |
+| M5 | `navi/cloud-m5-metrics` | `internal/metrics` (new); one line where something is counted | |
+| M6, M8 | `navi/cloud-m6-m8-store-region` | `internal/store/events.go`, `sql.go`; where keys are made | 46, 47 |
+
+They come together on `navi/cloud-stage1`.

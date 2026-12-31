@@ -103,6 +103,9 @@ func (b *badStore) UpdateSandbox(ctx context.Context, sb store.Sandbox, evs ...s
 func (b *badStore) DeleteSandbox(ctx context.Context, id string, evs ...store.Event) error {
 	return cmpErr(b.hit("DeleteSandbox"), func() error { return b.Memory.DeleteSandbox(ctx, id, evs...) })
 }
+func (b *badStore) AppendUsage(ctx context.Context, e store.UsageEvent) error {
+	return cmpErr(b.hit("AppendUsage"), func() error { return b.Memory.AppendUsage(ctx, e) })
+}
 func (b *badStore) CreateSandboxWithQuota(ctx context.Context, sb store.Sandbox, q store.Quota) error {
 	return cmpErr(b.hit("CreateSandbox"), func() error { return b.Memory.CreateSandboxWithQuota(ctx, sb, q) })
 }
@@ -161,8 +164,8 @@ func (b *badStore) RenewCall(ctx context.Context, id, token string, until time.T
 	return cmpErr(b.hit("RenewCall"), func() error { return b.Memory.RenewCall(ctx, id, token, until) })
 }
 
-func (b *badStore) CountSandboxesByNode(ctx context.Context) (map[string]int, error) {
-	return badDo(b, "CountSandboxesByNode", func() (map[string]int, error) { return b.Memory.CountSandboxesByNode(ctx) })
+func (b *badStore) LoadByNode(ctx context.Context) (map[string]store.NodeLoad, error) {
+	return badDo(b, "LoadByNode", func() (map[string]store.NodeLoad, error) { return b.Memory.LoadByNode(ctx) })
 }
 func (b *badStore) ListSandboxes(ctx context.Context, owner string) ([]store.Sandbox, error) {
 	return badDo(b, "ListSandboxes", func() ([]store.Sandbox, error) { return b.Memory.ListSandboxes(ctx, owner) })

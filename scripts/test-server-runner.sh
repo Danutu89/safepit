@@ -30,6 +30,10 @@ sudo install -D -m 0644 "$IMAGE" /var/lib/safepit/templates/github-runner/rootfs
 # The stand-in has an address of its own: a sandbox never reaches those of its node.
 docker run -d --name fake-github -v "$HERE/runner-probe:/probe:ro" python:3-alpine python3 /probe/github.py serve 8099 > /dev/null
 echo "$(docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' fake-github) github.test" | sudo tee -a /etc/hosts
+# Two sandboxes of 8 GiB run at once below, on a runner with 16 GiB: a node gives out
+# only what it has unless told otherwise, and these touch a fraction of their memory.
+sudo sed -i 's|^SAFEPIT_EXTRA_ARGS=\(.*\)$|SAFEPIT_EXTRA_ARGS=\1 --memory-overcommit=2|' /etc/safepit/server.env
+sudo grep -q -- '--memory-overcommit=2' /etc/safepit/server.env || fail "server.env has no SAFEPIT_EXTRA_ARGS"
 sudo systemctl restart safepit-server
 for _ in $(seq 100); do curl -fsS http://127.0.0.1:8080/healthz > /dev/null 2>&1 && break; sleep 0.3; done
 sudo cat /etc/safepit/api-key | sp login --url http://127.0.0.1:8080
@@ -76,7 +80,7 @@ for _ in $(seq 120); do [ -z "$(made)" ] || break; sleep 1; done
 case "$(made)" in *"snapshot ready"*) note "$(made | sed 's/.*INFO //')" ;; *) fail "no snapshot of the template after 2 minutes: $(made)" ;; esac
 times=
 for _ in 1 2 3 4 5; do
-  start '{}'
+  start '{}' || fail "create: $(cat "$OUT/answer")"
   [ "$(kind "$id")" = snapshot ] || fail "it booted: there is no snapshot of the template. $(sudo journalctl -u safepit-server -n 30 --no-pager | grep -i template)"
   times="$times $took"
   sp rm "$id" > /dev/null
@@ -85,8 +89,8 @@ note "then, from the snapshot with Docker running, ms:$times"
 
 # Two at once are copies of one machine and must not look like it.
 unique='cat /etc/machine-id; head -c 16 /dev/urandom | od -An -tx1; docker create alpine:3 2>/dev/null; hostname; date +%s'
-start '{}'; a=$id
-start '{}'; b=$id
+start '{}' || fail "create: $(cat "$OUT/answer")"; a=$id
+start '{}' || fail "create: $(cat "$OUT/answer")"; b=$id
 for i in "$a" "$b"; do sp exec "$i" -- docker pull -q alpine:3 > /dev/null; sp exec --shell "$unique" "$i" > "$OUT/$i"; done
 [ "$(wc -l < "$OUT/$a")" = 5 ] || fail "what makes $a unique: $(cat "$OUT/$a")"
 if [ "$(head -n 4 "$OUT/$a" "$OUT/$b" | grep -v '^==>\|^$' | sort | uniq -d | wc -l)" != 0 ]; then paste "$OUT/$a" "$OUT/$b"; fail "two sandboxes share something"; fi
@@ -124,7 +128,7 @@ id=$(api POST "" -d '{"template":"github-runner","timeout_sec":600,"run":{"cmd":
 code=$(ended "$id")
 [ "$code" = 2 ] || fail "a wrong configuration ends with ${code:-nothing}, not 2"
 sp rm "$id" > /dev/null
-start '{"run":{"on_exit":{"delete_after_sec":300}}}'
+start '{"run":{"on_exit":{"delete_after_sec":300}}}' || fail "create: $(cat "$OUT/answer")"
 pid=$(api GET "/$id" | jq -r .run.pid)
 curl -sS -H @"$OUT/auth" "http://127.0.0.1:8080/v1/sandboxes/$id/procs/$pid/log" > "$OUT/runner.log"
 grep -q 'Listening for Jobs' "$OUT/runner.log" || fail "the runner does not say that it listens"

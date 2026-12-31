@@ -52,6 +52,9 @@ type MoveOffer struct {
 type MoveReserve struct {
 	MoveID string          `json:"move_id"`
 	Needs  json.RawMessage `json:"needs"`
+	// Wake: the sandbox sleeps and moves because it has no room to wake. B holds
+	// what it needs to run, also for a while after it arrived.
+	Wake bool `json:"wake,omitempty"`
 }
 
 // MoveOut has A hibernate the sandbox and give it out. Without Force it answers

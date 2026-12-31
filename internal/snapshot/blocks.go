@@ -91,6 +91,14 @@ func (x *blockIndex) length(i int64) int64 {
 }
 
 func parseBlockIndex(b []byte) (*blockIndex, error) {
+	if _, _, _, sealed, _ := parseListNames(b); sealed {
+		return nil, ErrNeedsKey
+	}
+	return parseIndex(b, false)
+}
+
+// parseIndex reads a list that is not sealed, or no longer.
+func parseIndex(b []byte, sealed bool) (*blockIndex, error) {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	var x blockIndex
@@ -100,7 +108,10 @@ func parseBlockIndex(b []byte) (*blockIndex, error) {
 	if dec.More() {
 		return nil, errors.New("block list: data after the list")
 	}
-	if x.Format != blockIndexFormat && x.Format != packIndexFormat {
+	if sealed && x.Format != sealedListFormat {
+		return nil, fmt.Errorf("block list: format %d in a sealed one", x.Format)
+	}
+	if !sealed && x.Format != blockIndexFormat && x.Format != packIndexFormat {
 		return nil, fmt.Errorf("block list: format %d, this node reads up to %d", x.Format, packIndexFormat)
 	}
 	if x.BlockSize < minBlockSize || x.BlockSize > maxBlockSize || x.BlockSize%minBlockSize != 0 {
@@ -120,6 +131,10 @@ func parseBlockIndex(b []byte) (*blockIndex, error) {
 			return nil, errors.New("block list: bad pack id")
 		}
 	}
+	extra := int64(0)
+	if sealed {
+		extra = sealExtra
+	}
 	count := (x.Size + x.BlockSize - 1) / x.BlockSize
 	last := int64(-1)
 	for _, e := range x.Blocks {
@@ -133,10 +148,10 @@ func parseBlockIndex(b []byte) (*blockIndex, error) {
 			return nil, fmt.Errorf("block list: block %d is from an image it does not name", e.I)
 		}
 		switch {
-		case e.P == 0 && e.O == 0 && e.N == 0:
+		case e.P == 0 && e.O == 0 && e.N == 0 && (e.Base || !sealed):
 		case e.P < 1 || e.P > len(x.Packs) || e.Base:
 			return nil, fmt.Errorf("block list: block %d is in no pack of the list", e.I)
-		case e.O < 0 || e.O > maxPackBytes || e.N < 1 || e.N > maxFrame(x.length(e.I)):
+		case e.O < 0 || e.O > maxPackBytes || e.N < 1+extra || e.N > maxFrame(x.length(e.I))+extra:
 			return nil, fmt.Errorf("block list: bad place in a pack for block %d", e.I)
 		}
 		last = e.I

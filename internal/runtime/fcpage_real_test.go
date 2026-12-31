@@ -3,6 +3,7 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net"
@@ -191,5 +192,77 @@ func TestRealFirecrackerRestoresAgain(t *testing.T) {
 				t.Errorf("%d pagers and %d fills, want 2 of each", pagers, fills)
 			}
 		})
+	}
+}
+
+// A sealed snapshot goes the same way as a plain one: the VM sleeps into a
+// bucket that sees nothing of it, and wakes before all of its memory is there.
+func TestRealFirecrackerSealed(t *testing.T) {
+	f := realFirecracker(t, Options{})
+	waitWarm(t, f)
+	if !f.pagesMemory() {
+		t.Fatalf("this machine can't bring memory later (%s, %s)", f.FirecrackerVersion, runtime.GOARCH)
+	}
+	bucket, open := newFakeS3(t)
+	bucket.mu.Lock()
+	bucket.delay, bucket.rate = 30*time.Millisecond, 90e6
+	bucket.mu.Unlock()
+	spec := Spec{ID: "sealed", MemoryMiB: 512, DiskMiB: 1024}
+	const space = "sandboxes/sealed/"
+	view := func() *snapshot.Sealed {
+		t.Helper()
+		v, err := open().Seal(bytes.Repeat([]byte{7}, snapshot.KeySize), space)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	step(t, "create", func() error { _, err := f.Create(t.Context(), spec); return err })
+	defer f.Destroy(context.Background(), spec.ID)
+	sh := func(cmd string) {
+		t.Helper()
+		if r := realShell(t, realFCGuest(t, f, spec.ID), cmd); r.ExitCode != 0 {
+			t.Fatalf("%s: %+v", cmd, r)
+		}
+	}
+	// Text that neither deflate nor the template hides, in memory and on disk.
+	const mark = "SAFEPIT-SEALED-MARK-7f3c91"
+	sh("printf %s " + mark + " > /dev/shm/mark; printf %s " + mark + " > /root/mark; head -c 64M /dev/urandom > /dev/shm/data; sha256sum /dev/shm/data > /root/sum; sync")
+	for _, how := range []string{"first", "again"} {
+		var m *snapshot.Manifest
+		step(t, "hibernate", func() (err error) {
+			m, err = f.Hibernate(t.Context(), spec.ID, view().New(), space+"hibernate/")
+			return err
+		})
+		if err := f.Destroy(t.Context(), spec.ID); err != nil {
+			t.Fatal(err)
+		}
+		if m.Format != snapshot.FormatSealed || m.Run == "" {
+			t.Fatalf("%s: format %d, run %q", how, m.Format, m.Run)
+		}
+		bucket.mu.Lock()
+		for key, b := range bucket.objects {
+			if bytes.Contains(b, []byte(mark)) {
+				t.Errorf("%s: %s shows what the sandbox holds", how, key)
+			}
+		}
+		bucket.mu.Unlock()
+		own := spec
+		own.OwnSnapshot = true
+		if _, err := f.Wake(t.Context(), own, open(), m); err == nil {
+			t.Fatalf("%s: woke without the key", how)
+		}
+		store, err := view().Of(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		step(t, "wake", func() error { _, err := f.Wake(t.Context(), own, store, m); return err })
+		if in, err := f.get(spec.ID); err != nil || in.paging == nil {
+			t.Fatalf("%s: its memory does not come later: %v", how, err)
+		}
+		sh("sha256sum -c /root/sum && grep -q " + mark + " /dev/shm/mark /root/mark")
+		if err := f.WaitMemory(t.Context(), spec.ID); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

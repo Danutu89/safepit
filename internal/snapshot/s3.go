@@ -561,7 +561,7 @@ func xmlEscape(s string) string {
 // Get returns the object under key; for a block list, the file it describes.
 func (s *S3) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 	if isBlocksKey(key) {
-		return s.getBlocks(ctx, key)
+		return s.getBlocks(ctx, key, nil)
 	}
 	rc, _, err := s.get(ctx, key)
 	return rc, err

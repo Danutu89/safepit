@@ -51,6 +51,8 @@ Conventions are those of [API.md](API.md#errors-and-limits): JSON, [strict bodie
 
 The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events`, `agent_accounts`, `queue`, `owner_guard`, `disk_usage`, `owner_nodes` and `moves`. One is there only when all of it works.
 
+With [`--region`](CONFIGURATION.md#regions) there is also `"region": "eu"`.
+
 A server without a name refuses the fields that belong to it with `400`, so send them only when it is there.
 
 ## Errors
@@ -60,6 +62,7 @@ The body is the one of [API.md](API.md#errors-and-limits). These codes are new, 
 | Status | `code` | Meaning | `retryable` |
 | --- | --- | --- | --- |
 | `400` | `owner_required` | `X-Safepit-Owner` is missing or isn't an owner id | no |
+| `401` | `wrong_region` | The API key or join token is of [another region](CONFIGURATION.md#regions), which `region` names | no |
 | `403` | `owner_suspended` | The owner is suspended; the message has the reason | no |
 | `403` | `limit_exceeded` | One sandbox would be larger than the owner's sandboxes may be | no |
 | `409` | `version_conflict` | `if_version` isn't the version it has now | no |
@@ -71,6 +74,7 @@ The body is the one of [API.md](API.md#errors-and-limits). These codes are new, 
 | `409` | `default_missing` | The default of the owner is gone or not ready | no |
 | `409` | `snapshot_is_default` | The snapshot is the default of its owner | no |
 | `409` | `node_too_old` | No node that could take it knows how | no |
+| `503` | `node_full` | The node of the sandbox has no room to wake it, or for its new size, and it couldn't move to another | yes |
 | `403` | as in [`starts_blocked`](#no-starts) | The owner may not start sandboxes now. The answer also has a `url` when one was set | no |
 | `410` | `cursor_expired` | The events after this cursor are not all kept any more | no |
 
@@ -352,7 +356,7 @@ POST /admin/v1/owners/ws_7f3k/keys
 - A change holds from the next request, on all replicas. Sandboxes that are there keep the network rules and idle times they were made with, as with `sp key set`.
 - A revoked key can't be changed (`409`).
 - `unreadable` means that a newer version stored the policy. Such a key opens nothing until it gets another policy.
-- A key is stored as a hash. No route shows it again.
+- A key is stored as a hash. No route shows it again. `prefix` is its beginning, with the [region](CONFIGURATION.md#regions) if there is one and 9 characters after it.
 - `last_used` is up to a minute old, and names [the program](#who-uses-a-key) that used it then: `{"at": "2027-01-10T09:12:00Z", "client": {"kind": "cli", "name": "sp", "version": "0.2.0"}}`. It isn't there for a key that was not used since the server keeps it.
 
 ## Secrets
@@ -468,12 +472,15 @@ POST /v1/sandboxes
 | `POST` | `/admin/v1/nodes/{node}/revoke` | Its tokens stop, its tunnels are cut within one heartbeat. `409 node_in_use` without `force=true` |
 | `POST` | `/admin/v1/nodes/{node}/drain` | [Move everything off it](#moving-sandboxes) → `202` |
 | `GET` | `/admin/v1/nodes/{node}/drain` | How far that is |
+| `POST` | `/admin/v1/nodes/{node}/lost` | [It will not come back](#lost-nodes): give what sleeps on it to others → `202` |
+| `GET` | `/admin/v1/nodes/{node}/lost` | How far that is |
 
 - `state` is `ready`, `draining` (it is about to stop and gets no new sandboxes), `offline` (no heartbeat for 30 seconds) or `revoked`. `cordoned` is apart from it and survives restarts of both sides.
 - A cordoned node gets no new sandboxes: no create, import, or wake of a sandbox from another node. What is on it goes on, wakes there, and can be resized and rebuilt. A fork that can only be made there is `409`.
 - `sandboxes` says how many live ones a node has. To empty it, [move them away](#moving-sandboxes).
-- `features` is what the node can do of this contract. Now there are `suspend` (it keeps a sandbox asleep by itself, whoever asks), `usage` (it counts), `states` (it says with every heartbeat what state its sandboxes are in), `attribution` (it keeps who ran a command), `agent_accounts` (it can give a sandbox the files for them), `run` (it can make one that [runs one command](#a-sandbox-that-runs-one-command)) and `move` (its sandboxes [can move](#moving-sandboxes)). A node from before has `[]`.
-- New commands on the server: `sp node cordon <id>`, `sp node uncordon <id>`, `sp node drain <id>` and `sp node move <sandbox>`.
+- `resources` is what the node says that it has: `memory_mib`, `cpus`, `disk_mib`, `disk_free_mib`, what it keeps of each (`keep_memory_mib`, `keep_cpus`, `keep_disk_mib`), `memory_overcommit`, `cpu_overcommit` and `port_mbps`. `taken` is the `memory_mib` and `vcpus` of its sandboxes that run or are paused, and `free` what is left of `memory_mib`, `vcpus` and `disk_mib`. What a node doesn't count isn't in `free`; one that is older, or runs `local`, has neither `resources` nor `free`. How they decide where a sandbox goes: [CONFIGURATION.md](CONFIGURATION.md#what-a-node-gives-out).
+- `features` is what the node can do of this contract. Now there are `suspend` (it keeps a sandbox asleep by itself, whoever asks), `usage` (it counts), `states` (it says with every heartbeat what state its sandboxes are in), `attribution` (it keeps who ran a command), `agent_accounts` (it can give a sandbox the files for them), `run` (it can make one that [runs one command](#a-sandbox-that-runs-one-command)) `move` (its sandboxes [can move](#moving-sandboxes)), `resources` (it says what it has, and refuses what doesn't fit), `sealed` (it reads and writes [encrypted snapshots](CONFIGURATION.md#encrypted-snapshots)) and `sleeps` (what sleeps on it [outlives it](#lost-nodes)). A node from before has `[]`.
+- New commands on the server: `sp node cordon <id>`, `sp node uncordon <id>`, `sp node drain <id>`, `sp node move <sandbox>` and `sp node lost <id>`.
 
 ### Moving sandboxes
 
@@ -486,12 +493,26 @@ A sandbox can go to another node with its memory, files, id and preview URLs, fo
 | `POST` | `/admin/v1/nodes/{node}/drain` | `{"timeout_sec"?, "force"?, "check"?}`: cordons the node and asks for all that is on it to be moved → `202` |
 | `GET` | `/admin/v1/nodes/{node}/drain` | `{"node", "empty", "moves"}`. `empty`: no sandbox is on it, its host can go away |
 
-- `state` of a move is `waiting`, `done`, `failed` or `checked`. `note` says why it waits or failed.
+- `state` of a move is `waiting`, `done`, `failed`, `checked`, or `lost` for a sandbox that [ran on a lost node](#lost-nodes). `note` says why it waits or failed.
 - `timeout_sec` (600 by default, a day at most) is for sandboxes that are in use or find no room. Those are tried again until then. `force` cuts what they have open.
 - `check` moves nothing and doesn't cordon. A check of something that is being moved is `409`.
 - The [guards](#guards) of its owner move with it: a move begins no new run, and a sandbox whose owner may start none goes on.
 - Sandboxes don't move to or from the [nodes of an owner](#nodes-of-an-owner): a drain of such a node answers `409`.
 - A sandbox that was just being made when the drain began may not be in it: `empty` is then `false`, and a second `POST` takes it too. `POST` asks again for all that is left.
+
+### Lost nodes
+
+With `lost_nodes` in `features`. For a node that will not come back. Its sleeping sandboxes go to other nodes if their snapshots are in S3, and those that ran or were paused are lost. What it needs and what can stay: [CLI.md](CLI.md#sp-node-lost).
+
+| Method | Path | |
+| --- | --- | --- |
+| `POST` | `/admin/v1/nodes/{node}/lost` | `{"confirm", "accept_unreported"?, "timeout_sec"?}` → `202`. `confirm` is the id of the node once more, else `400` |
+| `GET` | `/admin/v1/nodes/{node}/lost` | `{"node", "moves"}`: what became of each sandbox, for a day |
+
+- **Let a person decide.** A node that is gone and one that is cut off look the same, and what ran on it can't be brought back.
+- Each of `moves` has `node_lost: true`. `done`: `to` has it, and it wakes there when somebody uses it. `lost`: it ran. `failed`: it stays as it is, and `note` says why.
+- A sandbox that its node still has, while that sends heartbeats, is refused: [drain](#moving-sandboxes) it instead. A node of an owner answers `409`.
+- The node isn't cordoned. If it comes back it forgets what isn't its own any more.
 
 ## Join tokens
 
@@ -778,7 +799,7 @@ A client says its own name and can lie; the key is checked. Names are cut to 100
 | `sp create --name N`, `sp set <id> [--name N] [--timeout 24h\|never]` | Name and end |
 | `sp create --agent-auth claude=work,codex` | [Agent accounts](#agent-accounts); `sp agent ls` lists them too, and `sp key create --agent-account claude=work` lets a key with limits use one |
 | `sp owner ls`, `sp owner set <owner> [limits] [--default T]`, `sp owner suspend <owner> --reason R`, `sp owner resume <owner>` | On the server, like `sp key`; needs no admin address |
-| `sp admin …`, `sp node cordon`, `sp node uncordon`, `sp node drain`, `sp node move` | [Access](#access), [Nodes](#nodes) |
+| `sp admin …`, `sp node cordon`, `sp node uncordon`, `sp node drain`, `sp node move`, `sp node lost` | [Access](#access), [Nodes](#nodes) |
 | TypeScript and Python | `name`, `update`, `usage`, `agent_accounts`, `by`, the new error codes with `limit`. No client for the admin API |
 
 ## Login with a browser

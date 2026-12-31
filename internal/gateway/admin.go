@@ -50,7 +50,7 @@ func NewAdminID() string { return newID(adminIDPrefix) }
 func isAdminID(id string) bool { return strings.HasPrefix(id, adminIDPrefix) }
 
 // adminFeatures are the parts of the contract that work.
-var adminFeatures = []string{"keys", "secrets", "rollout", "nodes", "join_tokens", "on_behalf", "limits", "suspension", "defaults", "usage", "events", "agent_accounts", "run", "sizes", "snapshot_events", "queue", "owner_guard", "disk_usage", "owner_nodes", "moves"}
+var adminFeatures = []string{"keys", "secrets", "rollout", "nodes", "join_tokens", "on_behalf", "limits", "suspension", "defaults", "usage", "events", "agent_accounts", "run", "sizes", "snapshot_events", "queue", "owner_guard", "disk_usage", "owner_nodes", "moves", "lost_nodes"}
 
 // ownerID is what a new owner may be called. An older one with another name is
 // there already, see ownerIn.
@@ -90,6 +90,8 @@ func (s *Server) adminRoutes() {
 	m.HandleFunc("POST /admin/v1/nodes/{node}/revoke", s.handleAdminRevokeNode)
 	m.HandleFunc("POST /admin/v1/nodes/{node}/drain", s.handleAdminDrainNode) // moves_ask.go
 	m.HandleFunc("GET /admin/v1/nodes/{node}/drain", s.handleAdminNodeDrain)
+	m.HandleFunc("POST /admin/v1/nodes/{node}/lost", s.handleAdminLoseNode) // sleeps.go
+	m.HandleFunc("GET /admin/v1/nodes/{node}/lost", s.handleAdminLostNode)
 	m.HandleFunc("POST /admin/v1/sandboxes/{id}/move", s.handleAdminMoveSandbox)
 	m.HandleFunc("GET /admin/v1/sandboxes/{id}/move", s.handleAdminSandboxMove)
 
@@ -116,7 +118,7 @@ func (s *Server) adminRoutes() {
 // /mcp for the owner that the request names. The gateway's own Handler serves
 // nothing of it.
 func (s *Server) AdminHandler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return s.counted(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		done, ok := s.admit(w, r, false)
 		if !ok {
 			return
@@ -175,8 +177,8 @@ func (s *Server) AdminHandler() http.Handler {
 		for _, h := range []string{"Authorization", "X-API-Key", proto.HeaderOwner, proto.HeaderActor} {
 			r.Header.Del(h)
 		}
-		next.ServeHTTP(w, r)
-	})
+		s.routed(next).ServeHTTP(w, r)
+	}))
 }
 
 // adminToken finds the admin token of a request. There is one answer for all
@@ -271,7 +273,7 @@ func (s *Server) ofOwner(h func(w http.ResponseWriter, r *http.Request, owner st
 }
 
 func (s *Server) handleAdminInfo(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, proto.AdminInfo{Version: version.Version, Features: adminFeatures,
+	writeJSON(w, http.StatusOK, proto.AdminInfo{Version: version.Version, Region: s.cfg.Region, Features: adminFeatures,
 		EventRetentionSec: int(s.cfg.EventRetention.Seconds()), UsageGraceSec: int(store.UsageGrace.Seconds())})
 }
 
@@ -432,8 +434,8 @@ func (s *Server) handleAdminCreateKey(w http.ResponseWriter, r *http.Request, ow
 		s.writeErr(w, r, err)
 		return
 	}
-	key := randomToken("sp_")
-	k := store.APIKey{ID: newID("key_"), OwnerID: owner, Name: req.Name, Hash: store.HashKey(key), Prefix: key[:12],
+	key, shown := NewAPIKey(s.cfg.Region)
+	k := store.APIKey{ID: newID("key_"), OwnerID: owner, Name: req.Name, Hash: store.HashKey(key), Prefix: shown,
 		CreatedAt: time.Now().UTC().Truncate(time.Microsecond), Policy: policy}
 	if err := s.cfg.Store.CreateAPIKey(r.Context(), k); err != nil {
 		s.writeErr(w, r, s.storeErr(err))
@@ -507,7 +509,7 @@ func (s *Server) handleAdminRevokeKey(w http.ResponseWriter, r *http.Request, ow
 
 // ---- nodes ----
 
-func adminNode(n store.Node, sandboxes int, now time.Time) proto.AdminNode {
+func adminNode(n store.Node, l store.NodeLoad, now time.Time) proto.AdminNode {
 	state := proto.NodeReady
 	switch {
 	case n.State == "revoked":
@@ -517,9 +519,13 @@ func adminNode(n store.Node, sandboxes int, now time.Time) proto.AdminNode {
 	case n.State == proto.NodeDraining:
 		state = proto.NodeDraining
 	}
-	return proto.AdminNode{ID: n.ID, OwnerID: n.OwnerID, State: state, Cordoned: n.Cordoned, Runtime: n.Runtime, Version: n.Version, URL: n.URL,
-		Capacity: n.Capacity, Sandboxes: sandboxes, CPUTemplate: n.CPUTemplate, SnapshotsShared: n.SnapshotsShared,
+	out := proto.AdminNode{ID: n.ID, OwnerID: n.OwnerID, State: state, Cordoned: n.Cordoned, Runtime: n.Runtime, Version: n.Version, URL: n.URL,
+		Capacity: n.Capacity, Sandboxes: l.Sandboxes, Taken: l.Taken, CPUTemplate: n.CPUTemplate, SnapshotsShared: n.SnapshotsShared,
 		Features: nodeFeatures(n), LastHeartbeat: n.LastHeartbeat.UTC(), TokenIssuedAt: n.TokenIssuedAt.UTC(), CreatedAt: n.CreatedAt.UTC()}
+	if res, says := n.Has(); says {
+		out.Resources, out.Free = &res, proto.FreeOn(res, l.Taken)
+	}
+	return out
 }
 
 // forOwner reports whether the route of r is about what belongs to owner: that
@@ -544,14 +550,14 @@ func (s *Server) nodeOf(r *http.Request) (proto.AdminNode, error) {
 	if errors.Is(err, store.ErrNotFound) || err == nil && !forOwner(r, n.OwnerID) {
 		return proto.AdminNode{}, &apiError{code: http.StatusNotFound, msg: "no such node"}
 	}
-	var active map[string]int
+	var load map[string]store.NodeLoad
 	if err == nil {
-		active, err = s.cfg.Store.CountSandboxesByNode(r.Context())
+		load, err = s.cfg.Store.LoadByNode(r.Context())
 	}
 	if err != nil {
 		return proto.AdminNode{}, s.storeErr(err)
 	}
-	return adminNode(n, active[n.ID], time.Now()), nil
+	return adminNode(n, load[n.ID], time.Now()), nil
 }
 
 func (s *Server) handleAdminNode(w http.ResponseWriter, r *http.Request) {
@@ -688,11 +694,11 @@ func (s *Server) handleAdminCreateJoinToken(w http.ResponseWriter, r *http.Reque
 		s.writeErr(w, r, err)
 		return
 	}
-	prefix := "spj_"
+	prefix := JoinTokenPrefix
 	if owner != "" {
 		prefix = store.OwnJoinTokenPrefix
 	}
-	token := randomToken(prefix)
+	token := NewToken(prefix, s.cfg.Region)
 	t := store.JoinToken{ID: newID("jt_"), OwnerID: owner, TokenHash: store.HashJoinToken(token), CreatedAt: time.Now().UTC().Truncate(time.Microsecond), MaxUses: req.MaxUses}
 	if ttl > 0 {
 		end := t.CreatedAt.Add(time.Duration(ttl) * time.Second)

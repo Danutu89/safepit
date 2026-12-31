@@ -133,7 +133,7 @@ func TestHostErrorStaysInTheLog(t *testing.T) {
 	if _, err := n.Create(t.Context(), proto.NodeCreateRequest{ID: "sb4"}); err != nil {
 		t.Fatal(err)
 	}
-	if code, body, _ := call("POST", "/internal/v1/sandboxes", `{"id":"sb5"}`); code != http.StatusInternalServerError || !strings.Contains(body, "node is full") {
+	if code, body, _ := call("POST", "/internal/v1/sandboxes", `{"id":"sb5"}`); code != http.StatusServiceUnavailable || !strings.Contains(body, "node is full") || !strings.Contains(body, proto.CodeNodeFull) {
 		t.Errorf("full node: %d %s", code, body)
 	}
 }

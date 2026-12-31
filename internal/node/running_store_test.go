@@ -151,7 +151,9 @@ func (r *keptRuntime) Create(ctx context.Context, spec runtime.Spec) (*runtime.I
 }
 
 func (r *keptRuntime) Restore(ctx context.Context, spec runtime.Spec, store snapshot.SnapshotStore, m *snapshot.Manifest) (*runtime.Instance, error) {
+	r.stateMu.Lock()
 	r.restored = append(r.restored, spec)
+	r.stateMu.Unlock()
 	in, err := r.hookRuntime.Restore(ctx, spec, store, m)
 	if err == nil {
 		r.started(spec.ID)

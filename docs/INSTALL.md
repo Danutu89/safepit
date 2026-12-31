@@ -200,13 +200,15 @@ Re-running with different flags does not overwrite existing config; the script p
 
 **Backup:**
 
-Back up `/var/lib/safepit` and `/etc/safepit`. On a [data volume](#data-volume), back up the files in the mounted directory rather than the image, which holds free space too. Treat the backup as a secret, because it holds your API keys, encrypted credentials, and `<data-dir>/hibernate-key` (which encrypts `<data-dir>/hibernated/` and `<data-dir>/history/`).
+Back up `/var/lib/safepit` and `/etc/safepit`. On a [data volume](#data-volume), back up the files in the mounted directory rather than the image, which holds free space too. **Without `/var/lib/safepit/cluster-secret` nobody can read the encrypted snapshots any more**, not even you with the whole bucket: named snapshots, and sandboxes that sleep in S3. The same if you lose the database, which has their keys. Keep both.
+
+Treat the backup as a secret, because it holds your API keys, encrypted credentials, and `<data-dir>/hibernate-key` (which encrypts `<data-dir>/hibernated/` and `<data-dir>/history/`).
 
 #### Going back to the version before
 
 A version that needs a newer database changes it at its first start. It only adds, so the version before still works with it: install that one, and there is nothing to restore.
 
-Before the change, the server copies the database to `/var/lib/safepit/safepit.db.schema-<version>.<time>.bak`, and keeps the last two of these. If something is wrong with the database itself, stop the server and put the copy back. What happened after it is lost, and sandboxes made since are unknown to the server:
+Before the change, the server copies the database to `/var/lib/safepit/safepit.db.schema-<version>.<time>.bak`, and keeps the last two of these. If something is wrong with the database itself, stop the server and put the copy back. What happened after it is lost, and sandboxes made since are unknown to the server. Don't use [`sp node lost --accept-unreported`](CLI.md#sp-node-lost) right after it without need: the database doesn't know what ran since.
 
 ```bash
 sudo systemctl stop safepit-server
@@ -466,6 +468,33 @@ Run worker nodes separately with `safepit-node.service` (`sp join`). Never run `
 - A stop or restart of `safepit-server` lets running commands finish for up to 10 seconds, then cuts them: [What a stop waits for](#what-a-stop-waits-for).
 - Secrets stay in the `0600` env files and never appear in `ExecStart`. `SAFEPIT_EXTRA_ARGS` is visible in `ps`.
 - Server and node units must run as root (do not add `User=`). `jailer` needs root for per-VM chroots, users, and cgroups, and `runsc` mounts a tmpfs per sandbox. Comments in each unit explain why `NoNewPrivileges`, `PrivateDevices`/`DevicePolicy`, `ProtectSystem`/`ProtectHome`, `ProtectControlGroups`/`ProtectKernelTunables`, and `SystemCallFilter`/`RestrictNamespaces`/`RestrictAddressFamilies` are left off. `safepit-gateway@.service` starts no sandboxes and could be confined, but that has not been tested yet.
+
+### Metrics and alerts
+
+[Metrics](METRICS.md) for Prometheus are off. To turn them on, choose a port on a private address and reload; nothing is cut:
+
+```bash
+# /etc/safepit/server.env (or node.env)
+SAFEPIT_EXTRA_ARGS=--metrics-listen=10.0.0.1:9464 --backup-stamp=/var/lib/safepit/last-backup
+
+sudo systemctl reload safepit-server      # or safepit-node, without --backup-stamp
+curl http://10.0.0.1:9464/metrics
+```
+
+The start and the reload both read `SAFEPIT_EXTRA_ARGS`, so the port stays after an upgrade. The port has no key and no TLS: let only your Prometheus reach it.
+
+Two gateway replicas on one host share `gateway.env` but can't share this port. Give each a file of its own, which comes after `gateway.env` and wins. For replica 1, with another port for each of the others:
+
+```bash
+# /etc/safepit/gateway-1.env, with all that SAFEPIT_EXTRA_ARGS has in gateway.env
+SAFEPIT_EXTRA_ARGS=--metrics-listen=10.0.0.1:9471
+
+# sudo systemctl edit safepit-gateway@1
+[Service]
+EnvironmentFile=/etc/safepit/gateway-1.env
+```
+
+Then copy [`deploy/prometheus`](../deploy/prometheus) to your Prometheus, put your addresses into `prometheus.yml`, and have your [backup](#upgrade-backup-and-removal) touch the file of `--backup-stamp` when it ended well. [What each alert means](METRICS.md#alerts).
 
 ### What a stop waits for
 

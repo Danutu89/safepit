@@ -187,6 +187,75 @@ func TestIdempotentAfterAnError(t *testing.T) {
 	}
 }
 
+// lostAnswers is a store whose connection breaks after a write, or before it,
+// each first time.
+type lostAnswers struct {
+	*store.Memory
+	before bool
+	broke  map[string]bool
+}
+
+func (l *lostAnswers) write(name string, do func() error) error {
+	if l.broke[name] {
+		return do()
+	}
+	l.broke[name] = true
+	if !l.before {
+		if err := do(); err != nil {
+			return err
+		}
+	}
+	return errDisk
+}
+
+func (l *lostAnswers) BeginCall(ctx context.Context, c store.IdempotentCall, now time.Time) (old store.IdempotentCall, began bool, err error) {
+	err = l.write("begin", func() (err error) { old, began, err = l.Memory.BeginCall(ctx, c, now); return err })
+	return old, began, err
+}
+
+func (l *lostAnswers) FinishCall(ctx context.Context, id, token string, status int, body string, expires time.Time) error {
+	return l.write("finish", func() error { return l.Memory.FinishCall(ctx, id, token, status, body, expires) })
+}
+
+func (l *lostAnswers) DropCall(ctx context.Context, id, token string) error {
+	return l.write("drop", func() error { return l.Memory.DropCall(ctx, id, token) })
+}
+
+// A broken connection to the store does not leave the key of a request that is
+// over as one that still runs.
+func TestIdempotentWhenTheStoreBreaks(t *testing.T) {
+	for _, before := range []bool{true, false} {
+		st := &lostAnswers{Memory: store.NewMemory(), before: before, broke: map[string]bool{}}
+		s := newTestServer(t, st, nil)
+		fail, made := true, 0
+		s.addNode(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if fail {
+				writeJSON(w, http.StatusInternalServerError, proto.Error{Error: "no"})
+				return
+			}
+			if r.Method == http.MethodPost {
+				made++
+			}
+			writeJSON(w, http.StatusOK, proto.NodeSandbox{State: proto.StateRunning})
+		}))
+		if rec := s.callWith("a", "POST", "/v1/sandboxes", `{}`, keyed("k")); rec.Code != http.StatusInternalServerError {
+			t.Fatalf("before %v: %d %s", before, rec.Code, rec.Body)
+		}
+		fail = false
+		first := s.callWith("a", "POST", "/v1/sandboxes", `{}`, keyed("k"))
+		if first.Code != http.StatusCreated {
+			t.Fatalf("before %v: after an error: %d %s", before, first.Code, first.Body)
+		}
+		again := s.callWith("a", "POST", "/v1/sandboxes", `{}`, keyed("k"))
+		if again.Code != http.StatusCreated || again.Body.String() != first.Body.String() || made != 1 {
+			t.Errorf("before %v: again: %d %s, made %d, want %s", before, again.Code, again.Body, made, first.Body)
+		}
+		if len(st.broke) != 3 {
+			t.Errorf("before %v: broke only %v", before, st.broke)
+		}
+	}
+}
+
 // noCalls can't keep calls.
 type noCalls struct{ *store.Memory }
 

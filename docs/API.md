@@ -14,6 +14,8 @@ Authorization: Bearer sp_…        (or X-API-Key: sp_…)
 
 The gateway prints an initial API key on its first start with a new store. Run `sp key create` on the gateway host to make more. Keys that belong to the same owner see the same sandboxes and share one quota.
 
+A server with a [region](CONFIGURATION.md#regions) has it in its keys, after `sp_`.
+
 A missing, unknown, or revoked key returns `401`. Revoking a key with `sp key revoke` takes effect on the next request across all replicas for REST, MCP, and token previews. Open responses, exec calls, and WebSockets continue until they finish.
 
 A key can also mint a [token for one sandbox](#a-token-for-one-sandbox). That token opens only that sandbox's `/mcp/{id}` endpoint and returns `403` everywhere else.
@@ -34,10 +36,11 @@ With the header `X-Safepit-Errors: structured` the same fields come inside `erro
 {"error": {"code": "rate_limited", "message": "rate limit exceeded for API key", "retryable": true, "retry_after_sec": 2}}
 ```
 
-- `code` follows from the status (`invalid_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `sandbox_lost`, `too_large`, `unprocessable`, `rate_limited`, `internal`, `not_supported`, `unreachable`, `unavailable`, `timeout`), except for `owner_suspended` and `limit_exceeded` (`403`), `sandbox_paused`, `idempotency_key_reused`, `idempotency_in_progress`, `default_missing`, `snapshot_is_default`, `node_too_old` and `account_ambiguous` (`409`), `run_failed` (`422`) and `quota_exceeded` (`429`). There may be more of them later, also ones that whoever runs the server chose ([no starts](ADMIN-API.md#no-starts), `403`), whose answers may have a `url` where to do something about it.
+- `code` follows from the status (`invalid_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `sandbox_lost`, `too_large`, `unprocessable`, `rate_limited`, `internal`, `not_supported`, `unreachable`, `unavailable`, `timeout`), except for `wrong_region` (`401`), `owner_suspended` and `limit_exceeded` (`403`), `sandbox_paused`, `idempotency_key_reused`, `idempotency_in_progress`, `default_missing`, `snapshot_is_default`, `node_too_old` and `account_ambiguous` (`409`), `run_failed` (`422`), `quota_exceeded` (`429`) and `node_full` (`503`). There may be more of them later, also ones that whoever runs the server chose ([no starts](ADMIN-API.md#no-starts), `403`), whose answers may have a `url` where to do something about it.
 - `retryable` means that the same request may work later and that sending it again can't do anything twice. After a `502`, an `exec` may have run, so it is `false` there.
 - `limit` is there with `quota_exceeded` and `limit_exceeded`: `{"name", "max", "asked"?, "used"?}`, such as `{"name": "max_vcpus_per_sandbox", "max": 2, "asked": 4}`. The names are those of the [limits of an owner](ADMIN-API.md#owners-and-limits), `max_concurrent` for that of the API key, and `max_queued` for those that [wait](ADMIN-API.md#waiting-for-a-free-place).
 - `owner_suspended` means that whoever runs the server suspended the owner of the key. The message says why, and only `GET /v1/me` works until that ends.
+- `wrong_region` means that the key is of another region than this server. `region` names it, and the key works only at the address of that region.
 - `retry_after_sec` is there when the server knows how long to wait; the `Retry-After` header says the same.
 - Previews answer only `{"error": "message"}`, or whatever the app behind them does. An answer that isn't JSON, such as `404 page not found` for an unknown path outside `/v1`, has no code.
 - An unknown path below `/v1` returns `404`, and a method that a path doesn't take returns `405` with the `Allow` header. Both point to `/openapi.json`.
@@ -153,7 +156,7 @@ What an agent can ask before it starts:
 }
 ```
 
-`limits` is missing for a key without a policy. `sandboxes` counts those that the key sees, without `lost` ones. `owner` is what holds for all its keys: [limits](ADMIN-API.md#owners-and-limits) that were set, the [default](ADMIN-API.md#default-template) if it has one, `suspended` with `reason` and `since`, and `in_use` for a key without a policy. The answer never has the key, its hash, or the value of a secret. A [token for one sandbox](#a-token-for-one-sandbox) gets `403` on both `/v1` routes.
+`limits` is missing for a key without a policy. `sandboxes` counts those that the key sees, without `lost` ones. `owner` is what holds for all its keys: [limits](ADMIN-API.md#owners-and-limits) that were set, the [default](ADMIN-API.md#default-template) if it has one, `suspended` with `reason` and `since`, and `in_use` for a key without a policy. `region` is there when the server has [one](CONFIGURATION.md#regions). The answer never has the key, its hash, or the value of a secret. A [token for one sandbox](#a-token-for-one-sandbox) gets `403` on both `/v1` routes.
 
 ### Sandboxes
 
@@ -256,7 +259,8 @@ Disk quota notes: `disk_mib` is a limit (`Spec.DiskMiB`), not a reservation, so 
 - More disk is there when the call returns, and a paused or hibernated sandbox wakes for it. CPUs, memory and a smaller disk wait for the next restart or [rebuild](#rebuild). Waking a sandbox is no restart.
 - The answer, and `GET /v1/sandboxes/{id}`, have `size` and, when something waits, `next_size`: `{vcpus, memory_mib, disk_mib}`. Lists do not have them, nor do runtimes that can't resize.
 - With `"restart": true` it answers `202` at once and goes on as a rebuild does, with `"kind": "resize"` in `rebuild`. The programs end and all files stay. After `failed` the sandbox has its old size and files.
-- `400` is a size outside the limits (1 to 32 vCPUs, 128 to 1048576 MiB) or more than the server of the sandbox has.
+- `400` is a size outside the limits (1 to 32 vCPUs, 128 to 1048576 MiB) or more than the server of the sandbox has, or gives out in all.
+- `503` with `"code": "node_full"`: with `"restart": true`, the server has no [room](CONFIGURATION.md#what-a-node-gives-out) for the new size now. Nothing changed, and it may work later.
 - `409` is a disk too small for the files (they need a tenth and 256 MiB more), a runtime other than Firecracker, or a node too old to resize.
 - An API key with [limits](CLI.md#limits-of-an-api-key) resizes only the sandboxes it may use. Its limits have none for sizes.
 
@@ -298,7 +302,7 @@ Disk quota notes: `disk_mib` is a limit (`Spec.DiskMiB`), not a reservation, so 
 Expiry, forks, and cleanup:
 
 - A fork inherits its parent's exact `expires_at` timestamp (not a fresh duration) and `preview_auth` setting.
-- A cross-node fork returns `409` if nodes do not share a snapshot store or if no node with the same `cpu_template` has free capacity. A create or fork deleted before it finishes starting also returns `409`.
+- A cross-node fork returns `409` if nodes do not share a snapshot store or if no node with the same `cpu_template` has [room](CONFIGURATION.md#what-a-node-gives-out). A create or fork deleted before it finishes starting also returns `409`.
 - The gateway reaper (`--reaper-interval`, default 30 s) deletes expired sandboxes and records `destroy` and `egress_bytes` usage events.
 - Create and fork time out after 30 minutes. A record still `creating` 5 minutes later (left by a crashed gateway) is cleaned up by the reaper along with its VM.
 - A `lost` sandbox record is removed 24 hours after it was detected, or earlier if it expires first.
@@ -338,7 +342,9 @@ States are `queued`, `creating`, `running`, `paused`, `hibernated`, `lost`, `err
 
 A `queued` sandbox [waits for a free place](ADMIN-API.md#waiting-for-a-free-place), and `queue` has its `position` and the time when it gives up, `expires_at`. You can get, list and delete it; every other call returns `409` with `"code": "sandbox_queued"`. Only a create with `queue_sec` can make one.
 
-A list (`GET /v1/sandboxes`, `sp ls`) shows the state that the gateway saw last. A sandbox that its node paused or hibernated since may still be `running` or `paused` there; `GET /v1/sandboxes/{id}` asks the node.
+A list (`GET /v1/sandboxes`, `sp ls`) shows the state that the gateway saw last. A sandbox that its node paused or woke since may still be `running` or `hibernated` there; `GET /v1/sandboxes/{id}` asks the node.
+
+A `hibernated` sandbox takes no memory or CPU of its node. When there is no room to wake it, it moves to another node if it can, and the call takes longer. Else the call answers `503` with `"code": "node_full"` and `Retry-After`; the sandbox stays as it is.
 
 A `hibernated` sandbox survives a node restart when the node has a persistent data directory, and resumes on the next call.
 
@@ -935,9 +941,11 @@ call to a node. Requests travel over direct HTTP or over the node's outbound HTT
 
 | Method | Path | Auth | Request → response |
 | --- | --- | --- | --- |
-| `POST` | `/internal/v1/nodes/register` | `Bearer <join token>` (explicit `--join-token` / `SAFEPIT_JOIN_TOKEN` or a `join_tokens` row), or `X-Safepit-Node-Token` matching the node's current/pending token | `{"id", "url", "runtime", "capacity", "version", "cpu_template?", "snapshots_shared?", "sandbox_ids?", "features?", "stored?"}` → `{"node_token", "heartbeat_interval_s", "heartbeat_interval_ms?"}` |
-| `POST` | `/internal/v1/nodes/{id}/heartbeat` | `Bearer <node token>` (current or pending; validated by hash on any HA replica) | `{"sandboxes": N, "cpu_template?", "snapshots_shared?", "sandbox_ids?", "features?", "stored?", "usage?", "states?"}` → `204`, or `200 {"node_token"?, "usage_taken"?}`, with the token on rotation (`--node-token-ttl` or `sp node rotate`); `404` means re-register |
+| `POST` | `/internal/v1/nodes/register` | `Bearer <join token>` (explicit `--join-token` / `SAFEPIT_JOIN_TOKEN` or a `join_tokens` row), or `X-Safepit-Node-Token` matching the node's current/pending token | `{"id", "url", "runtime", "capacity", "version", "cpu_template?", "snapshots_shared?", "sandbox_ids?", "features?", "stored?", "resources?"}` → `{"node_token", "heartbeat_interval_s", "heartbeat_interval_ms?"}` |
+| `POST` | `/internal/v1/nodes/{id}/heartbeat` | `Bearer <node token>` (current or pending; validated by hash on any HA replica) | `{"sandboxes": N, "cpu_template?", "snapshots_shared?", "sandbox_ids?", "features?", "stored?", "usage?", "states?", "resources?"}` → `204`, or `200 {"node_token"?, "usage_taken"?}`, with the token on rotation (`--node-token-ttl` or `sp node rotate`); `404` means re-register |
 | `POST` | `/internal/v1/nodes/{id}/events` | `Bearer <node token>` (current or pending) | `{"events": [{id, sandbox_id, type, reason?, actor?, run?, at}]}`, at most 200 in order → `204`, or `503` when the sandbox of a `sandbox.exited` is still being created: the node sends them again. For [webhooks](#webhooks) and the [admin API](ADMIN-API.md#events); an event sent twice counts once |
+| `POST` | `/internal/v1/nodes/{id}/snapshot-keys` | `Bearer <node token>` (current or pending) | `{"sandboxes": [id]}`, at most 100 → `{"keys": {id: key}}`, the keys of [sealed snapshots](ARCHITECTURE.md#keys-of-sealed-snapshots). Only for sandboxes on this node or moving to it now; the others are left out. A key is made the first time it is asked for |
+| `POST` | `/internal/v1/nodes/{id}/sleeps` | `Bearer <node token>` (current or pending) | `{"sandboxes": {id: {"sleep", "n"}}}`, at most 100 → `{"behind"?, "moving"?, "foreign"?, "gone"?}`: which record in the bucket [another node may take](ARCHITECTURE.md#a-sleeping-sandbox-outlives-its-node), `""` for none. The answer names those for which nothing was written: a later `n` is there, a move has it, it is another node's, it is deleted |
 | `GET` | `/internal/v1/nodes/{id}/tunnel` | `Bearer <node token>` (current or pending), `Connection: Upgrade`, `Upgrade: safepit-tunnel` | `101` parked tunnel. Gateway writes one byte when claiming a tunnel, then speaks HTTP/1.1 over it. The byte says how many tunnels to open in its place: `0x01`, or up to `0xff` when more requests wait for one. Older gateways always write `0x01`, older nodes always open one |
 
 Registration and heartbeat rules:
@@ -946,6 +954,7 @@ Registration and heartbeat rules:
 - Re-registering an online node (fresh heartbeat within the 30 s TTL, not revoked) also requires its current node token in `X-Safepit-Node-Token` (`409` otherwise). An offline or revoked node ID can re-register with just a join token and gets a fresh random token. A registered node can re-register with its own node token alone even after the join token expired.
 - A join token of an owner makes a [node of that owner](ADMIN-API.md#nodes-of-an-owner). It can't take the ID of any other node, nor can any other token take the ID of such a node (`409`). `url` is refused (`400`), and `snapshots_shared` is ignored.
 - `features` lists what the node can do that older ones can't, such as `suspend`. `stored` maps each hibernated sandbox to the bytes that it takes. `usage` is `{source, totals: [{sandbox_id, hour, vcpus, memory_mib, active_ms, egress_bytes_in, egress_bytes_out}]}`: totals that only grow, sent again until the gateway answers `usage_taken`. `states` maps each sandbox to its state; it is left out while the node has events to send. Without them the gateway treats the node as [one from before](ADMIN-API.md#upgrades-and-old-versions).
+- `resources` is what the node has and how much of it it gives out: `{memory_mib, cpus, disk_mib, disk_free_mib, keep_memory_mib, keep_cpus, keep_disk_mib, memory_overcommit, cpu_overcommit, port_mbps?}`, where a total of `0` isn't known and an overcommit of `0` isn't counted. Without it, or with numbers that no machine has, only `capacity` counts ([ARCHITECTURE.md](ARCHITECTURE.md#choosing-a-node)).
 - Using a pending rotation token on heartbeat or tunnel promotes it to current. The old token stays valid until promotion.
 - `sandbox_ids` lists all sandboxes the node holds (`[]` means none; omitted by older nodes or when hibernated records cannot be read). If a live sandbox is missing from the list, the gateway double-checks `GET /internal/v1/held` (which also returns `ended`: `{"sandbox_ids": […], "ended": {"<id>": "<reason>"}}`) before marking it `lost`. Sandboxes being deleted are skipped (a failed delete is re-checked after 3 minutes). Unknown sandboxes are only logged.
 
@@ -953,7 +962,7 @@ Registration and heartbeat rules:
 
 | Method | Path | Request → response |
 | --- | --- | --- |
-| `GET` | `/internal/v1/info` | `{"id", "runtime", "capacity", "sandboxes", "version", "ready_vms?"}`; `ready_vms` only with `--ready-vms`: `{limit, vms, memory_bytes, max_memory_bytes, served, missed, sizes}` |
+| `GET` | `/internal/v1/info` | `{"id", "runtime", "capacity", "sandboxes", "version", "resources?", "ready_vms?"}`; `resources` as in a heartbeat; `ready_vms` only with `--ready-vms`: `{limit, vms, memory_bytes, max_memory_bytes, served, missed, sizes}` |
 | `GET` | `/internal/v1/held` | `{"sandbox_ids": [...], "ended?": {"<id>": "<reason>"}, "states?": {"<id>": "<state>"}}` |
 | `GET` | `/internal/v1/sandboxes` | `[NodeSandbox]` |
 | `POST` | `/internal/v1/sandboxes` | `proto.NodeCreateRequest {id, template, env, vcpus, memory_mib, disk_mib, egress, auth?, idle_pause_sec?, idle_delete_sec?, run?}` → `proto.NodeSandbox {id, state, runtime, last_active, agent_auth?, run?}`; `422 run_failed` when the command can't start |
@@ -969,8 +978,8 @@ Registration and heartbeat rules:
 | `POST` | `/internal/v1/sandboxes/{id}/fork` | `{"new_id", egress?, idle_pause_sec?, idle_delete_sec?}` → child `NodeSandbox` |
 | `POST` | `/internal/v1/sandboxes/{id}/rebuild` | `proto.RebuildRequest {keep?}` → `NodeSandbox` with `rebuild`; goes on after the answer |
 | `PATCH` | `/internal/v1/sandboxes/{id}` | `proto.ResizeRequest {vcpus?, memory_mib?, disk_mib?, restart?}` → `NodeSandbox` with `size`, `next_size?`; a restart goes on after the answer |
-| `POST` | `/internal/v1/sandboxes/{id}/snapshot` | `{"new_id"}` → `NodeSnapshotResponse {manifest_prefix, env?, vcpus?, memory_mib?, disk_mib?, egress?}` under `sandboxes/<new_id>/fork/` |
-| `POST` | `/internal/v1/sandboxes/restore` | `NodeRestoreRequest {id, template, env?, vcpus?, memory_mib?, disk_mib?, egress?, manifest_prefix, idle_pause_sec?, idle_delete_sec?}` → `NodeSandbox` |
+| `POST` | `/internal/v1/sandboxes/{id}/snapshot` | `{"new_id", key?}` → `NodeSnapshotResponse {manifest_prefix, env?, vcpus?, memory_mib?, disk_mib?, egress?}` under `sandboxes/<new_id>/fork/` |
+| `POST` | `/internal/v1/sandboxes/restore` | `NodeRestoreRequest {id, template, env?, vcpus?, memory_mib?, disk_mib?, egress?, manifest_prefix, key?, idle_pause_sec?, idle_delete_sec?}` → `NodeSandbox` |
 | `DELETE` | `/internal/v1/snapshots?prefix=…` | `204` (cleans up snapshot blobs after a failed cross-node fork) |
 | `PUT` | `/internal/v1/sandboxes/{id}/egress` | `EgressPolicy` → `204` |
 | `GET` | `/internal/v1/sandboxes/{id}/egress/blocked` | `[]BlockedHost {host, port?, count, last_at}`, latest first; `?within_ms=N`. Wakes nothing |
@@ -1015,9 +1024,10 @@ Admin commands operate directly on the local store (`--data-dir`, default `$SAFE
 | `sp token create [--ttl 24h] [--max-uses N]` | Create a join token; prints plaintext once |
 | `sp token ls` | List join tokens (id, created, expires, uses, max, revoked) |
 | `sp token revoke <id>` | Revoke a join token immediately |
-| `sp node ls` | List nodes (state, runtime, mode/url, last heartbeat, token age, pending, rotate, cordoned) |
+| `sp node ls` | List nodes (state, runtime, mode/url, last heartbeat, token age, pending, rotate, cordoned, owner, sandboxes and what is free: memory, vCPUs, disk) |
 | `sp node cordon <id>` · `sp node uncordon <id>` | Stop giving a node new sandboxes, or start again |
 | `sp node drain <id>` · `sp node move <sandbox>` | Move everything off a node, or one sandbox to another node ([how](CLI.md#sp-node-drain-and-sp-node-move)) |
+| `sp node lost <id>` | Give the sleeping sandboxes of a node that is gone to other nodes ([how](CLI.md#sp-node-lost)) |
 | `sp admin create [--name N]` · `ls` · `rotate <id>` · `revoke <id>` | Manage the tokens of the [admin API](ADMIN-API.md#access) |
 | `sp node rotate <id>` | Trigger node token rotation on the next heartbeat |
 | `sp node revoke <id>` | Invalidate the node's tokens and drop its tunnels across replicas within one heartbeat |

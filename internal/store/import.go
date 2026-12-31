@@ -222,12 +222,12 @@ func (s *SQL) importState(ctx context.Context, d memData) error {
 		}
 		if err := exec(`INSERT INTO nodes
 			(id, url, runtime, capacity, token_hash, token_enc, state, sandboxes, version, cpu_template, snapshots_shared, last_heartbeat, created_at,
-			 pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, cordoned, features, owner_id)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, cordoned, features, owner_id, resources)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			n.ID, n.URL, n.Runtime, n.Capacity, n.TokenHash, nullStr(n.TokenEnc), n.State, n.Sandboxes, n.Version,
 			n.CPUTemplate, s.boolArg(n.SnapshotsShared), s.timeArg(n.LastHeartbeat), s.timeArg(n.CreatedAt),
 			n.PendingTokenHash, nullStr(n.PendingTokenEnc), s.timeArgOrNil(n.PendingTokenIssuedAt),
-			s.timeArgOrNil(n.TokenIssuedAt), s.boolArg(n.TokenRotate), s.boolArg(n.Cordoned), n.Features, n.OwnerID); err != nil {
+			s.timeArgOrNil(n.TokenIssuedAt), s.boolArg(n.TokenRotate), s.boolArg(n.Cordoned), n.Features, n.OwnerID, n.Resources); err != nil {
 			return err
 		}
 	}
@@ -268,14 +268,14 @@ func (s *SQL) importState(ctx context.Context, d memData) error {
 		}
 		q := `INSERT INTO sandboxes
 			(id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at,
-			 api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended, told_state, told_at, name, secret_state, run, end_reason, move_id, move_to, moves)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ` + s.metaExpr() + `, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+			 api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended, told_state, told_at, name, secret_state, run, end_reason, move_id, move_to, moves, sleep, sleep_n)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ` + s.metaExpr() + `, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 		if err := exec(q,
 			sb.ID, sb.OwnerID, sb.TemplateID, nullStr(sb.NodeID), sb.Runtime, sb.State,
 			nullStr(sb.SnapshotKey), nullStr(sb.ParentID), meta, s.timePtr(sb.ExpiresAt), sb.PreviewAuth,
 			s.timeArg(sb.CreatedAt), s.timeArg(sb.UpdatedAt), s.timePtr(sb.DeletedAt),
 			sb.APIKeyID, sb.EgressPolicy, sb.IdlePauseSec, sb.IdleDeleteSec, sb.StateReason, sb.AgentAuth, sb.DesktopLinkGen,
-			sb.VCPUs, sb.MemoryMiB, sb.DiskMiB, sb.StoredBytes, sb.FromSnapshot, sb.Suspended, sb.ToldState, sb.ToldAt, sb.Name, sb.SecretState, sb.Run, sb.EndReason, sb.MoveID, sb.MoveTo, sb.Moves); err != nil {
+			sb.VCPUs, sb.MemoryMiB, sb.DiskMiB, sb.StoredBytes, sb.FromSnapshot, sb.Suspended, sb.ToldState, sb.ToldAt, sb.Name, sb.SecretState, sb.Run, sb.EndReason, sb.MoveID, sb.MoveTo, sb.Moves, sb.Sleep, sb.SleepN); err != nil {
 			return err
 		}
 	}
@@ -315,6 +315,11 @@ func (s *SQL) importState(ctx context.Context, d memData) error {
 	}
 	if d.UsageKeptFrom > 0 {
 		if _, err := tx.ExecContext(ctx, s.rebind("INSERT INTO settings (key, value) VALUES (?, ?)"), usageKeptFrom, strconv.FormatInt(d.UsageKeptFrom, 10)); err != nil {
+			return err
+		}
+	}
+	for _, k := range d.SnapshotKeys {
+		if err := exec(insertSnapshotKey, k.Kind, k.ID, k.Value, s.timeArg(k.CreatedAt)); err != nil {
 			return err
 		}
 	}

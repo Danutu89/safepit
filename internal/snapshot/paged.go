@@ -26,11 +26,15 @@ func (s *S3) OpenPaged(ctx context.Context, key string) (*Paged, error) {
 	if !isBlocksKey(key) {
 		return nil, ErrNotPaged
 	}
-	idx, _, err := s.readIndex(ctx, key)
+	return s.openPaged(ctx, key, nil)
+}
+
+func (s *S3) openPaged(ctx context.Context, key string, sl *seals) (*Paged, error) {
+	idx, _, err := s.readIndex(ctx, key, sl)
 	if err != nil {
 		return nil, err
 	}
-	r, err := s.newBlockReader(key, idx)
+	r, err := s.newBlockReader(key, idx, sl)
 	if err != nil {
 		return nil, err
 	}
@@ -158,6 +162,9 @@ func PutHotBlocks(ctx context.Context, s SnapshotStore, key string, blockSize in
 	space := spaceOf(key)
 	if !strings.HasPrefix(space, "sandboxes/") {
 		return nil
+	}
+	if v, ok := s.(*Sealed); ok && v.under(space+hotName) != nil {
+		return nil // it came with a key for the way, and nothing is known of it later
 	}
 	var all []int64
 	seen := map[int64]bool{}

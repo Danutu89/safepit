@@ -27,14 +27,14 @@ Migrations 39 and 41, additive:
 
 No move starts while a gateway from before moves is live: it would look for the sandbox where it was. Its row in `replicas` has no `version`, which came in the same release.
 
-`BeginMove`, `FinishMove` and `CancelMove` each are one compare-and-swap on `move_id` and `node_id`. `FinishMove` is the switch: whoever `node_id` names owns the sandbox. `CountSandboxesByNode` counts `move_to` as well.
+`BeginMove`, `FinishMove` and `CancelMove` each are one compare-and-swap on `move_id` and `node_id`. `FinishMove` is the switch: whoever `node_id` names owns the sandbox. `LoadByNode` counts `move_to` as well.
 
 ## Steps
 
 The gateway drives it, holding the lease `sandbox/<id>` that deletes and `markLost` take too. Node calls are `/internal/v1/sandboxes/{id}/move/…`, each with the move id, for nodes with the feature `move`.
 
 1. **ask** (A): state, runtime, version, CPU template, image, size, `requires`, what is open. A writes a random probe under `sandboxes/<id>/`.
-2. **reserve** (B): checks all of that, reads the probe back, and holds a place in its capacity. A failed probe means that the store isn't shared. A has given up nothing so far.
+2. **reserve** (B): checks all of that, reads the probe back, and holds a place in its capacity, with the memory and vCPUs if the sandbox runs. With `wake` it holds them for one that sleeps too: it moves because it has no room to wake on A. A failed probe means that the store isn't shared. A has given up nothing so far.
 3. **BeginMove** marks the row. New requests wait.
 4. **out** (A): refuses new requests, waits for short ones. If a command, terminal or tunnel is open and there is no `--force`, it goes back and says so. Else it wipes the session, hibernates, writes the record, then the marker `<id>.moving`, ends the VM and returns the sealed bundle.
 5. **in** (B): opens it, checks again, writes its marker first and then the record. The sandbox is "arriving": B refuses every operation on it.
@@ -66,6 +66,10 @@ They write to `sandbox_moves`. The leader's loop does the work, at most 4 at a t
 - Admin API: `POST` and `GET` on `/admin/v1/nodes/{node}/drain` and `/admin/v1/sandboxes/{id}/move`.
 
 A reboot is then: drain, reboot, `sp node uncordon`.
+
+## Without node A
+
+`sp node lost <id>` moves the sleeping sandboxes of a node that is gone. B gets the bundle from the bucket with the step `take`, in the place of `ask`, `reserve`, `out` and `in`. What came back with a sandbox that isn't its own gets the step `forget`. [How, and why it is safe](SEALED-SNAPSHOTS.md#what-m3-adds).
 
 ## Decided
 

@@ -79,6 +79,10 @@ type hibernateRecord struct {
 	// Only of one that sleeps because it moves, see entry.carried.
 	CA     []byte               `json:"egress_ca,omitempty"`
 	Leases map[string]time.Time `json:"leases,omitempty"`
+	// Sleep is the record of it in the bucket, and SleepAt its number
+	// (hibernate_shared.go).
+	Sleep   string `json:"sleep,omitempty"`
+	SleepAt int64  `json:"sleep_at,omitempty"`
 }
 
 // hibernateStore keeps the records. Its methods are called with the sandbox's
@@ -555,6 +559,12 @@ func (n *Node) adopt(id string, r *hibernateRecord) {
 		n.log.Error("the CA of a sandbox that was moving is lost: programs that run in it may not trust the new one", "sandbox", id, "err", err)
 	}
 	e.recorded = true
+	// An older version may have written it, and does not say when a sandbox wakes: the
+	// row may still have a sleep from before that.
+	e.nap.loose = r.Sleep == "" && n.hadKeys()
+	if k := n.moves.of(id); k != nil && k.State == proto.StateRunning {
+		e.hold()
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.sbx[id] = e
@@ -581,6 +591,7 @@ func (n *Node) recordedEntry(id string, r *hibernateRecord) (*entry, error) {
 	e.idle = r.IdleLimits
 	e.takePause(r.PausedBy)
 	e.auth, e.authOut = r.Auth, len(r.Auth) > 0
+	e.nap = nap{id: r.Sleep, at: r.SleepAt, n: r.SleepAt, tell: r.Sleep != "", litter: r.Sleep != "", unsure: r.Sleep != ""}
 	e.state.set(proto.StateHibernated)
 	return e, err
 }
@@ -622,6 +633,11 @@ func (n *Node) clearLeftovers(stale []string, keep map[string]bool) {
 			n.log.Warn("could not look for leftover snapshots", "err", err)
 		}
 	}
+	if n.couldShare() && n.hadKeys() {
+		// Others can take a sandbox from there: a gateway says first whose they are.
+		n.naps.marked = slices.DeleteFunc(slices.Clone(stale), func(id string) bool { return keep[id] })
+		return
+	}
 	gone := func(id string) bool { return keep[id] }
 	stale, ids = slices.DeleteFunc(stale, gone), slices.DeleteFunc(ids, gone)
 	clear := func() {
@@ -653,9 +669,15 @@ func (n *Node) clearLeftovers(stale []string, keep map[string]bool) {
 // complete, with this policy. Caller holds e.op.
 func (n *Node) record(e *entry, policy *proto.EgressPolicy, spec runtime.Spec) error {
 	r, err := n.recordOf(e, policy, spec)
-	if err == nil {
-		err = n.records.save(e.id, r)
+	if err != nil {
+		return err
 	}
+	done, err := n.shareRecord(e, r)
+	if err != nil {
+		return err
+	}
+	err = n.records.save(e.id, r)
+	done(err == nil)
 	if err == nil {
 		e.recorded = true
 	}
@@ -725,10 +747,14 @@ func (n *Node) canRestore(m *snapshot.Manifest) error {
 
 // aboutToRun invalidates e's record, before its guest can run or its snapshot
 // goes. didNotRun, for when the guest did not run after all, puts it back; if
-// that fails, the reaper writes it again. Caller holds e.op, for both.
-func (n *Node) aboutToRun(e *entry) (didNotRun func(), err error) {
+// that fails, the reaper writes it again. ends: e goes for good. Caller holds e.op,
+// for both.
+func (n *Node) aboutToRun(ctx context.Context, e *entry, ends bool) (didNotRun func(), err error) {
 	if n.records == nil {
 		return func() {}, nil
+	}
+	if err := n.awake(ctx, e, ends); err != nil {
+		return nil, err
 	}
 	if err := n.records.invalidate(e.id); err != nil {
 		return nil, fmt.Errorf("node: hibernation record: %w", err)
@@ -746,6 +772,7 @@ func (n *Node) recordAgain(e *entry) {
 		return
 	}
 	e.recorded = true
+	n.kickSleeps() // the bucket needs a new one
 }
 
 // leave ends this process's part in a sandbox that the next one resumes. It

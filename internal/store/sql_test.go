@@ -248,6 +248,9 @@ func TestImportStateFile(t *testing.T) {
 	if err := m.PutSecret(ctx, secret); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := m.AddSnapshotKey(ctx, store.KeyOfSandbox, "s1", "the key"); err != nil {
+		t.Fatal(err)
+	}
 	before, _ := m.GetSandbox(ctx, "s1")
 	usageBefore, _ := m.ListUsage(ctx, "")
 
@@ -289,6 +292,9 @@ func TestImportStateFile(t *testing.T) {
 	}
 	if l, err := s.ListSnapshots(ctx, ""); err != nil || len(l) != 1 || l[0].Name != "ready" || !l[0].RootOnly {
 		t.Fatalf("imported snapshots: %+v %v", l, err)
+	}
+	if k, err := s.GetSnapshotKey(ctx, store.KeyOfSandbox, "s1"); err != nil || k != "the key" {
+		t.Fatalf("imported snapshot key: %q %v", k, err)
 	}
 	n, err := s.GetNode(ctx, "n1")
 	if err != nil || n.Capacity != 3 || n.Sandboxes != 1 || !n.LastHeartbeat.Equal(hb) {

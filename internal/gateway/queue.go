@@ -539,7 +539,8 @@ func (s *Server) failedQueued(w store.QueuedSandbox, q *queueing, placed bool, c
 	var ae *apiError
 	fatal := errors.As(cause, &ae) && ae.code < http.StatusInternalServerError && ae.code != http.StatusTooManyRequests &&
 		ae.retryAfter == 0 && ae.kind != proto.CodeOwnerSuspended
-	if placed && !fatal && w.Attempts+1 >= queueTries {
+	tried := placed && !isNodeFull(cmp.Or(q.cause, cause)) // no room is no failure
+	if tried && !fatal && w.Attempts+1 >= queueTries {
 		fatal = true
 	}
 	if fatal {
@@ -558,7 +559,7 @@ func (s *Server) failedQueued(w store.QueuedSandbox, q *queueing, placed bool, c
 		again = &at
 		s.log.Warn("queue: a sandbox could not be started, will retry", "sandbox", q.id, "err", cause)
 	}
-	if err := s.cfg.Store.RequeueSandbox(ctx, q.id, q.claim, again, placed); err != nil && !errors.Is(err, store.ErrNotFound) {
+	if err := s.cfg.Store.RequeueSandbox(ctx, q.id, q.claim, again, tried); err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.log.Warn("queue: a sandbox is not back in the queue, will look again", "sandbox", q.id, "err", err)
 	}
 }

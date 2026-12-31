@@ -27,6 +27,7 @@ import (
 	"github.com/Danutu89/safepit/internal/node"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/runtime"
+	"github.com/Danutu89/safepit/internal/store"
 	buildversion "github.com/Danutu89/safepit/internal/version"
 )
 
@@ -213,7 +214,9 @@ type commonFlags struct {
 	role        *string
 	gatewayURL  *string
 	snapshots   *string
+	metrics     *string
 	sharedCPU   node.CPUSettings
+	resources   node.ResourceSettings
 }
 
 func addNodeFlags(fs *flag.FlagSet, c *commonFlags) {
@@ -236,10 +239,18 @@ func addNodeFlags(fs *flag.FlagSet, c *commonFlags) {
 	c.hibernate = fs.Duration("hibernate-after", 30*time.Minute, "snapshot paused sandboxes to disk after (0 = never)")
 	c.sharedCPU = node.DefaultCPUSettings
 	fs.Var(&c.sharedCPU, "shared-cpu", "when sandboxes of owners with the limit \"cpu\": \"shared\" get fewer vCPUs, as `NAME=VALUE,...`: see CONFIGURATION.md; what is left out stays")
-	c.capacity = fs.Int("capacity", 0, "max sandboxes on this node (0 = unlimited)")
+	c.capacity = fs.Int("capacity", 0, "max sandboxes on this node, beside what its memory and CPUs allow (0 = unlimited)")
+	c.resources = node.DefaultResources
+	fs.IntVar(&c.resources.KeepMemoryMiB, "keep-memory", 0, "`MiB` of memory that this node keeps for itself (0 = a sixteenth, from 256 to 4096)")
+	fs.IntVar(&c.resources.KeepCPUs, "keep-cpus", 0, "CPUs that this node keeps for itself")
+	fs.IntVar(&c.resources.KeepDiskMiB, "keep-disk", 0, "with less than this many `MiB` of disk free, this node takes no new sandboxes (0 = a twentieth, up to 20480)")
+	fs.Float64Var(&c.resources.MemoryOvercommit, "memory-overcommit", c.resources.MemoryOvercommit, "how many times this node gives out its memory (0 = don't count it)")
+	fs.Float64Var(&c.resources.CPUOvercommit, "cpu-overcommit", c.resources.CPUOvercommit, "how many times this node gives out its CPUs (0 = don't count them)")
+	fs.IntVar(&c.resources.PortMbps, "port-speed", 0, "speed of this machine's network port in `Mbit/s`: sandboxes with an egress_rate are spread by it (0 = not known)")
 	c.nodeID = fs.String("id", "", "node id (default: hostname)")
 	c.snapshots = fs.String("snapshots", "", "snapshot store: disk:<dir> (default <data-dir>/snapshots) or s3://bucket/prefix?endpoint=…&region=…")
 	c.verbose = fs.Bool("v", false, "debug logs")
+	c.metrics = fs.String("metrics-listen", "", "private IP:port for metrics in the format of Prometheus, without a key; never the public address, e.g. 127.0.0.1:9464 (default: no metrics)")
 	c.instance = fs.String("instance", "", "name of this server among those on the same --data-dir, for sp server handover and status (default: the role)")
 	c.handedFor = fs.Duration("handover-timeout", app.DefaultDrainTimeout, "after sp server handover: how long the old process keeps the connections that are still open")
 }
@@ -293,13 +304,17 @@ func cmdServer(args []string) error {
 	c.role = fs.String("role", "all", "all | gateway | node")
 	c.listen = fs.String("listen", ":8080", "listen address (gateway; node in direct mode)")
 	adminListen := fs.String("admin-listen", "", "address for the admin API, with the TLS of the gateway; keep it private, e.g. 127.0.0.1:8081 (default: no admin API)")
+	backupStamp := fs.String("backup-stamp", "", "`FILE` that your backup of the database touches each time it ends well, for the metric of its age (default: none)")
 	loginURL := fs.String("login-url", "", "`URL` of a service where people log in to get an API key with sp login (default: none, sp login asks for a key)")
+	region := fs.String("region", os.Getenv("SAFEPIT_REGION"), "`name` of the region that this installation is, such as eu, for the API keys and join tokens it makes; the same on every gateway of a database, which keeps it (default: none)")
+	hideEnv(fs, "region", "SAFEPIT_REGION")
 	c.publicURL = fs.String("public-url", "", "public URL of the gateway (default http://localhost:<port>, or the --listen address if localhost does not reach it)")
 	c.domain = fs.String("domain", "localhost", "preview domain: <port>-<id>.safepit.<domain>")
 	previewDNS := fs.String("preview-dns", "", "private IP:port on which to answer DNS queries for the preview hosts with that IP, for split DNS in a VPN (UDP; needs --domain; default off)")
 	c.joinToken = fs.String("join-token", os.Getenv("SAFEPIT_JOIN_TOKEN"), "token nodes join with (default: random)")
 	hideEnv(fs, "join-token", "SAFEPIT_JOIN_TOKEN")
 	c.storeKind = fs.String("store", "", "store DSN: sqlite:<path> (default <data-dir>/safepit.db) | file | memory | postgres://…")
+	dbMaxConns := fs.Int("db-max-conns", 0, fmt.Sprintf("connections to Postgres that this gateway opens at most, from %d to %d; all gateways together must stay below max_connections of the server (0 = the default, %d)", store.MinMaxConns, store.MaxMaxConns, store.DefaultMaxConns))
 	migrate := fs.String("migrate", "", "auto | off: whether to bring the schema of an older database up to date at the start; with off, sp migrate does it before (default: off with --ha on Postgres, else auto)")
 	previewSecret := fs.String("preview-secret", os.Getenv("SAFEPIT_PREVIEW_SECRET"), "HMAC secret for preview tokens (default: generated and persisted in <data-dir>/preview-secret)")
 	hideEnv(fs, "preview-secret", "SAFEPIT_PREVIEW_SECRET")
@@ -383,10 +398,14 @@ func cmdServer(args []string) error {
 		Role:                 *c.role,
 		Listen:               *c.listen,
 		AdminListen:          *adminListen,
+		MetricsListen:        *c.metrics,
+		BackupStamp:          *backupStamp,
 		LoginURL:             *loginURL,
+		Region:               *region,
 		PublicURL:            public,
 		DataDir:              *c.dataDir,
 		Store:                *c.storeKind,
+		DBMaxConns:           *dbMaxConns,
 		Migrate:              *migrate,
 		Domain:               *c.domain,
 		PreviewDNS:           *previewDNS,
@@ -409,6 +428,7 @@ func cmdServer(args []string) error {
 		IdleTimeout:          *c.idle,
 		HibernateAfter:       *c.hibernate,
 		SharedCPU:            c.sharedCPU,
+		Resources:            c.resources,
 		Snapshots:            *c.snapshots,
 		PreviewSecret:        *previewSecret,
 		ReaperInterval:       *reaperInterval,
@@ -489,6 +509,9 @@ func printServerInfo(w io.Writer, a *app.App, keyCreate string) {
 	if a.AdminURL != "" {
 		fmt.Fprintf(w, "  admin API: %s (tokens: sp admin create)\n", a.AdminURL)
 	}
+	if a.MetricsURL != "" {
+		fmt.Fprintf(w, "  metrics:   %s\n", a.MetricsURL)
+	}
 	if a.Node != nil {
 		fmt.Fprintf(w, "  node:      %s\n", a.Node.ID())
 	}
@@ -565,7 +588,9 @@ func cmdJoin(args []string) error {
 		IdleTimeout:         *c.idle,
 		HibernateAfter:      *c.hibernate,
 		SharedCPU:           c.sharedCPU,
+		Resources:           c.resources,
 		Snapshots:           *c.snapshots,
+		MetricsListen:       *c.metrics,
 		Logger:              logger(*c.verbose),
 
 		TemplateSnapshotsTrust: *c.shareTrust,

@@ -262,6 +262,11 @@ func execs(t *testing.T, n *guardNode, id string, total, held int, through ...*t
 			t.Fatalf("%d are open and only %v refused", n.opened(), codes)
 		}
 	}
+	// The one refused waited requestsWait, and some of those let through may still be
+	// on their way to the node on a slow machine: none of them ends while held.
+	for deadline := time.Now().Add(10 * time.Second); n.opened() < held && time.Now().Before(deadline); {
+		time.Sleep(5 * time.Millisecond)
+	}
 	if open := n.opened(); open != held {
 		t.Errorf("%d reached the node, the limit is %d", open, held)
 	}

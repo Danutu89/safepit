@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -272,7 +273,8 @@ func TestHandOverGivesUpTheLease(t *testing.T) {
 func TestADrainingReplicaCutsSuspendedOwners(t *testing.T) {
 	s, _ := ownerServer(t, store.NewMemory(), false, func(c *Config) { c.OwnerCheck = 5 * time.Millisecond })
 	cut := make(chan struct{})
-	defer s.conns.add("a", func() { close(cut) })()
+	var once sync.Once // each check of the owner cuts again, as a cancel may be called again
+	defer s.conns.add("a", func() { once.Do(func() { close(cut) }) })()
 	s.StartDraining(t.Context(), "")
 	s.HandOver(t.Context(), false)
 	s.suspend("a")
@@ -323,13 +325,13 @@ func TestOpenKinds(t *testing.T) {
 func TestDrainingNodesGetNothingNew(t *testing.T) {
 	now := time.Now()
 	nodes := []store.Node{{ID: "a", State: proto.NodeDraining, LastHeartbeat: now}, {ID: "b", State: "ready", LastHeartbeat: now}}
-	if n, err := Pick(nodes, "", map[string]int{"b": 9}, nil, "", now); err != nil || n.ID != "b" {
+	if n, err := Pick(nodes, placing{}, loadOf("b", 9), nil, now); err != nil || n.ID != "b" {
 		t.Errorf("picked %q %v", n.ID, err)
 	}
-	if n := adminNode(nodes[0], 0, now); n.State != proto.NodeDraining {
+	if n := adminNode(nodes[0], store.NodeLoad{}, now); n.State != proto.NodeDraining {
 		t.Errorf("shown as %q", n.State)
 	}
-	if n := adminNode(nodes[0], 0, now.Add(time.Hour)); n.State != proto.NodeOffline {
+	if n := adminNode(nodes[0], store.NodeLoad{}, now.Add(time.Hour)); n.State != proto.NodeOffline {
 		t.Errorf("gone, and shown as %q", n.State)
 	}
 }

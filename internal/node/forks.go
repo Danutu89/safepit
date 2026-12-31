@@ -72,7 +72,7 @@ func (n *Node) ForkMany(ctx context.Context, id string, forks []proto.NodeForkRe
 		if policy == nil {
 			policy = clonePolicy(src.policy)
 		}
-		e, err := n.reserve(f.NewID, policy)
+		e, err := n.reserve(f.NewID, policy, src.spec.VCPUs, src.spec.MemoryMiB)
 		if err != nil {
 			return none(err)
 		}
@@ -80,12 +80,21 @@ func (n *Node) ForkMany(ctx context.Context, id string, forks []proto.NodeForkRe
 		es = append(es, e)
 	}
 
-	spec, m, store := src.spec, src.manifest, n.cfg.Snapshots
+	spec, m := src.spec, src.manifest
+	store, err := n.storeOf(ctx, src)
+	if err != nil {
+		return none(err)
+	}
 	if m == nil {
 		// Under the first copy: what a crash leaves there is found with it.
 		prefix := "sandboxes/" + es[0].id + "/fork/"
 		if saves {
 			store = n.forks
+		}
+		if store, err = n.passing(store, prefix); err != nil {
+			return none(err)
+		}
+		if saves {
 			m, err = n.save(ctx, src, store, prefix, runtime.SaveOptions{ForFork: true}, release)
 		} else {
 			m, err = n.snapshotFor(ctx, src, store, prefix)

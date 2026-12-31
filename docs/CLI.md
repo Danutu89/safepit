@@ -1136,10 +1136,11 @@ Extra or misplaced positional arguments fail without changing anything (the same
 | `sp owner ls \| set <owner> \| suspend <owner> \| resume <owner>` | [Limits](#limits-of-an-owner), default template and suspension of all that an owner has | [ADMIN-API.md](ADMIN-API.md#owners-and-limits) |
 | `sp migrate [--check]` | Bring the database up to date before a new version starts | [below](#sp-migrate) |
 | `sp token create \| ls \| revoke <id>` | Manage worker join tokens. With `create --owner O` the nodes that join are [for that owner only](ADMIN-API.md#nodes-of-an-owner) | [TOKENS.md](TOKENS.md) |
-| `sp node ls \| rotate <id> \| revoke <id>` | View, rotate, or revoke worker node tokens | [TOKENS.md](TOKENS.md) |
+| `sp node ls \| rotate <id> \| revoke <id>` | View worker nodes, with what is [free](CONFIGURATION.md#what-a-node-gives-out) on each; rotate or revoke their tokens | [TOKENS.md](TOKENS.md) |
 | `sp node cordon <id> \| uncordon <id>` | Stop giving a node new sandboxes, or start again; those it has go on | [ADMIN-API.md](ADMIN-API.md#nodes) |
 | `sp node drain <id>` | Move everything off a node, for a reboot of its host | [below](#sp-node-drain-and-sp-node-move) |
 | `sp node move <sandbox> [--to <node>]` | Move one sandbox to another node | [below](#sp-node-drain-and-sp-node-move) |
+| `sp node lost <id>` | Give the sleeping sandboxes of a node that is gone to other nodes | [below](#sp-node-lost) |
 | `sp admin create \| ls \| rotate <id> \| revoke <id>` | Manage the tokens of the admin API (`--admin-listen`). After a rotation the old one works for 24 more hours | [ADMIN-API.md](ADMIN-API.md#access) |
 | `sp node stop-sandboxes [--data-dir …]` | Stop the Firecracker VMs a stopped node left running for its next start | [ARCHITECTURE.md](ARCHITECTURE.md#running-firecracker-vms) |
 | `sp snapshots prune-images --snapshots s3://… [--older-than 168h] [--delete]` | List template images that no snapshot in an S3 store uses, and delete them | [CONFIGURATION.md](CONFIGURATION.md#unused-template-images-on-s3) |
@@ -1177,6 +1178,34 @@ It needs:
 `sp node drain` prints a line for each sandbox and why one stays. It exits with an error if something is left, also with `--check`. The node then stays cordoned: run it again, or uncordon it. Ctrl-C ends only the command, not what it asked for.
 
 A move that is cut anywhere, by a crash of a node or of the gateway, leaves the sandbox whole on one of the two nodes ([how](design/MOVING.md)).
+
+### `sp node lost`
+
+For a node that will not come back: its disk is broken, or the machine is gone.
+
+```bash
+sp node lost node-1
+```
+
+- **What sleeps wakes on another node** when somebody uses it, with its files, processes, id and preview URLs. This needs snapshots in S3, that the bucket has them, and another node as for a [move](#sp-node-drain-and-sp-node-move).
+- **What ran or was paused is lost**: its memory and its files were only there. It is marked `lost`, as after a crash.
+- **A person says it.** From outside, a node that is gone and one that is cut off look the same, so the command shows what will happen and asks for the id of the node. Safepit never does this by itself.
+
+If the node comes back after all, it drops what isn't its own any more and leaves the bucket alone, and what ran on it is ended. It isn't cordoned: use `sp node cordon` or `sp node revoke` if it should get nothing new.
+
+| Flag | |
+| --- | --- |
+| `--accept-unreported` | Also take a sandbox whose last sleep the node could not report. The bucket then has a later state than the database, for example after a database came back from a backup. Nothing says whether the sandbox ran after that state |
+| `--timeout` | How long to look for room on other nodes. Default: `10m` |
+| `--yes` | Don't ask |
+| `--data-dir`, `--store` | The store of the gateway, as for `sp node ls` |
+
+It prints a line for each sandbox. One that stays says why, and the command then exits with an error. You can run it again:
+
+- `… is there and has the sandbox`: the node still answers. Use `sp node drain`.
+- `it sleeps on the disk of its node`: without S3 only that node can wake it.
+- `the bucket has no record of it`: it fell asleep before its node had this version. Only that node can wake it.
+- `it fell asleep, or changed in its sleep, after the last that its node could report`: see `--accept-unreported`.
 
 ### `sp migrate`
 

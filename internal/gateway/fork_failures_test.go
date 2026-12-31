@@ -198,7 +198,7 @@ func TestForksOfANodeThatMiscounts(t *testing.T) {
 func TestFullNodeThatCannotBeCounted(t *testing.T) {
 	s, st, n1, n2, id := twoNodes(t)
 	made1, made2 := len(n1.sandboxes), len(n2.sandboxes)
-	st.breaks("CountSandboxesByNode", 1)
+	st.breaks("LoadByNode", 1)
 	s.wantFailure(503, "a", "POST", "/v1/sandboxes", `{}`)
 	s.wantFailure(503, "a", "POST", "/v1/sandboxes/"+id+"/fork", `{}`)
 	s.wantFailure(503, "a", "POST", "/v1/sandboxes/"+id+"/fork", `{"count":2}`)

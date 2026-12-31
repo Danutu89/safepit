@@ -77,6 +77,8 @@ const ForkOf = "fork_of"
 type NodeSaveRequest struct {
 	SnapshotID string `json:"snapshot_id"`
 	RootOnly   bool   `json:"root_only,omitempty"`
+	// Key seals it, in a shared store.
+	Key SnapshotKey `json:"key,omitempty"`
 }
 
 // NodeImportRequest is POST /internal/v1/snapshots/{id}/import on a node: make
@@ -88,6 +90,8 @@ type NodeImportRequest struct {
 	// Owner is the same for all the imports of an owner, and says nothing else.
 	// The node shares its places between owners; older ones don't know it.
 	Owner string `json:"owner,omitempty"`
+	// Key seals the snapshot, in a shared store.
+	Key SnapshotKey `json:"key,omitempty"`
 }
 
 // An import waits this long at most for its turn on a node, and then takes this
@@ -117,6 +121,8 @@ type NodeSnapshot struct {
 // the files (and the memory) of a named snapshot in the place of the sandbox's.
 type NodeInPlaceRequest struct {
 	SnapshotID string `json:"snapshot_id"`
+	// Key opens the snapshot, which must be sealed with it.
+	Key SnapshotKey `json:"key,omitempty"`
 }
 
 // NodeForksRequest is POST /internal/v1/sandboxes/{id}/forks on a node: several

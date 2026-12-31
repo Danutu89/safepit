@@ -32,6 +32,7 @@ import (
 	"github.com/Danutu89/safepit/internal/cluster"
 	"github.com/Danutu89/safepit/internal/guest"
 	takeover "github.com/Danutu89/safepit/internal/handover"
+	"github.com/Danutu89/safepit/internal/metrics"
 	"github.com/Danutu89/safepit/internal/openset"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/store"
@@ -84,6 +85,9 @@ type Config struct {
 	// LoginURL is the issuer (RFC 8414) that `sp login` gets API keys from, ""
 	// for none.
 	LoginURL string
+	// Region is in the API keys and join tokens that this gateway makes, "" for
+	// none (region.go). Whoever starts it has called ClaimRegion.
+	Region string
 	// TunnelKeyCheck is how often an open TCP tunnel checks that its API key
 	// was not revoked (0 = 30s).
 	TunnelKeyCheck time.Duration
@@ -128,7 +132,9 @@ type Config struct {
 	// WebhooksAnywhere lets webhooks go to http URLs and private addresses. It
 	// is for tests: whoever has an API key could reach what the gateway does.
 	WebhooksAnywhere bool
-	Logger           *slog.Logger
+	// Metrics counts what the gateway does; nil doesn't.
+	Metrics *metrics.Gateway
+	Logger  *slog.Logger
 }
 
 // Server is the gateway.
@@ -152,9 +158,12 @@ type Server struct {
 	ownerLocks    keyedMutex           // by owner id (quota check + create, non-SQL fallback)
 	egressLocks   keyedMutex           // by sandbox id (lockEgress)
 	policyKey     string               // seals credentials (policy.go)
-	secretKey     string               // seals named secrets (secrets.go)
-	authKey       string               // seals the sessions of agents (auth_profiles.go)
-	savingAuth    atomic.Bool
+	// snapshotKeyKey seals the keys of snapshots, "" without a cluster secret
+	// (snapshot_keys.go).
+	snapshotKeyKey string
+	secretKey      string // seals named secrets (secrets.go)
+	authKey        string // seals the sessions of agents (auth_profiles.go)
+	savingAuth     atomic.Bool
 
 	// webhooks.go
 	webhookKey    string // seals their secrets
@@ -327,6 +336,8 @@ func New(cfg Config) (*Server, error) {
 	s.handover.leaving = make(chan struct{})
 	if cfg.PolicyKey == "" {
 		cfg.PolicyKey = randomToken("")
+	} else {
+		s.snapshotKeyKey = derivedKey(cfg.PolicyKey, snapshotKeyLabel)
 	}
 	s.authKey = derivedKey(cfg.PolicyKey, authKeyLabel)
 	s.policyKey, s.secretKey = derivedKey(cfg.PolicyKey, policyKeyLabel), derivedKey(cfg.PolicyKey, secretKeyLabel)
@@ -449,6 +460,8 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /internal/v1/nodes/register", s.handleRegister)
 	m.HandleFunc("POST /internal/v1/nodes/{id}/heartbeat", s.handleHeartbeat)
 	m.HandleFunc("GET /internal/v1/nodes/{id}/tunnel", s.handleTunnel)
+	m.HandleFunc("POST /internal/v1/nodes/{id}/snapshot-keys", s.handleSnapshotKeys)
+	m.HandleFunc("POST /internal/v1/nodes/{id}/sleeps", s.handleSleeps)
 
 	// Public API (API key).
 	m.Handle("POST /v1/sandboxes", s.authed(s.idempotent(s.handleCreate)))
@@ -530,8 +543,8 @@ var keepAliveHeader = fmt.Sprintf("timeout=%d", int(KeepAlive.Seconds()))
 
 // Handler is the gateway's HTTP handler: preview hosts first, then the API.
 func (s *Server) Handler() http.Handler {
-	api := s.nodeCall(s.mux)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	api := s.nodeCall(s.routed(s.mux))
+	return s.counted(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		port, id, preview := s.parsePreviewHost(r.Host)
 		done, ok := s.admit(w, r, preview)
 		if !ok {
@@ -564,7 +577,7 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		api.ServeHTTP(w, r)
-	})
+	}))
 }
 
 // storableText reports whether every store can keep the strings: Postgres
@@ -591,13 +604,13 @@ func checkMetadata(m map[string]string) error {
 
 // CreateAPIKey mints a key for owner and returns it (shown once).
 func (s *Server) CreateAPIKey(ctx context.Context, ownerID, name string) (string, error) {
-	key := randomToken("sp_")
+	key, shown := NewAPIKey(s.cfg.Region)
 	err := s.cfg.Store.CreateAPIKey(ctx, store.APIKey{
 		ID:      newID("key"),
 		OwnerID: ownerID,
 		Name:    name,
 		Hash:    store.HashKey(key),
-		Prefix:  key[:12],
+		Prefix:  shown,
 	})
 	return key, err
 }
@@ -630,7 +643,7 @@ func (s *Server) authedFor(bound bool, h http.HandlerFunc) http.Handler {
 			parent, err = s.actsFor(r.Context(), k)
 		}
 		if errors.Is(err, store.ErrNotFound) {
-			s.writeErr(w, r, &apiError{code: http.StatusUnauthorized, msg: "invalid API key"})
+			s.writeErr(w, r, s.notHere(key, "API key", &apiError{code: http.StatusUnauthorized, msg: "invalid API key"}))
 			return
 		}
 		if err != nil {
@@ -689,16 +702,6 @@ func (s *Server) loadSandbox(r *http.Request) (store.Sandbox, *nodeConn, error) 
 }
 
 // ---- sandboxes ----
-
-// activeByNode is how many sandboxes take room on each node. Without the count
-// a full node would look empty, so nothing is placed.
-func (s *Server) activeByNode(ctx context.Context) (map[string]int, error) {
-	active, err := s.cfg.Store.CountSandboxesByNode(ctx)
-	if err != nil {
-		return nil, s.storeErr(err)
-	}
-	return active, nil
-}
 
 // codingAgentTemplate is templates/coding-agent. An agent with a build or a
 // database beside it doesn't fit in the size of base.
@@ -996,14 +999,15 @@ func (s *Server) usage(ctx context.Context, sb store.Sandbox, kind string) {
 }
 
 // usageOf writes a usage event. What it counts has already happened, so it is
-// written even if the client has left, and an event that cannot be written
-// goes to the log and does not fail the request.
+// written even if the client has left, and an event that cannot be written now
+// is written later and does not fail the request.
 func (s *Server) usageOf(ctx context.Context, sb store.Sandbox, kind string, quantity int64) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), usageTimeout)
 	defer cancel()
-	ev := store.UsageEvent{SandboxID: sb.ID, OwnerID: sb.OwnerID, Kind: kind, Quantity: quantity}
+	ev := store.UsageEvent{SandboxID: sb.ID, OwnerID: sb.OwnerID, Kind: kind, Quantity: quantity, At: time.Now().UTC()}
 	if err := s.cfg.Store.AppendUsage(ctx, ev); err != nil {
-		s.log.Error("usage event not recorded", "sandbox", sb.ID, "owner", sb.OwnerID, "kind", kind, "quantity", quantity, "err", err)
+		s.log.Error("usage event not recorded, will retry", "sandbox", sb.ID, "owner", sb.OwnerID, "kind", kind, "quantity", quantity, "err", err)
+		s.later("a usage event", sb.ID, func(ctx context.Context) error { return s.cfg.Store.AppendUsageAgain(ctx, ev) })
 	}
 }
 
@@ -1241,6 +1245,7 @@ type apiError struct {
 	limit      *proto.ErrorLimit
 	retry      bool   // sending it again may work; for 429, 502 and 503 it is known
 	url        string // where to do something about it
+	region     string // of the key, with proto.CodeWrongRegion
 }
 
 func (e *apiError) Error() string { return e.msg }
@@ -1275,6 +1280,7 @@ func (s *Server) internalError(r *http.Request, err error) error {
 
 // writeErr answers with err's status and message.
 func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
+	ownAnswer(w)
 	var ae *apiError
 	if errors.As(err, &ae) && ae.retryAfter > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(ae.retryAfter))
@@ -1282,7 +1288,7 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 	code, err := s.errorAnswer(r, err)
 	d := proto.ErrorDetail{Message: err.Error()}
 	if ae != nil {
-		d.Code, d.Retryable, d.Limit, d.URL = ae.kind, ae.retry, ae.limit, ae.url
+		d.Code, d.Retryable, d.Limit, d.URL, d.Region = ae.kind, ae.retry, ae.limit, ae.url, ae.region
 	}
 	if errors.Is(err, store.ErrQuotaExceeded) {
 		d.Code = proto.CodeQuotaExceeded
@@ -1396,8 +1402,4 @@ func newID(prefix string) string {
 	return prefix + idEnc.EncodeToString(b)
 }
 
-func randomToken(prefix string) string {
-	b := make([]byte, 24)
-	rand.Read(b)
-	return prefix + hex.EncodeToString(b)
-}
+func randomToken(prefix string) string { return NewToken(prefix, "") }

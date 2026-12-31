@@ -106,6 +106,7 @@ func (s *Server) reapRound(r *reaping, now time.Time) {
 	s.pruneHistorySoon(ctx, now)
 	s.pruneEventsSoon(ctx, now)
 	s.pruneSent(ctx, now)
+	s.pruneSnapshotKeys(ctx, now)
 	over, idle := map[string][]store.Sandbox{}, map[string][]store.Sandbox{} // by node
 	nodes := map[string]bool{}
 	for _, sb := range list {
@@ -319,7 +320,16 @@ func (s *Server) dropSandbox(ctx context.Context, sb store.Sandbox, why string, 
 	if why != "" {
 		evs = append(evs, aboutSandbox(sb, ne))
 	}
-	if err := s.cfg.Store.DeleteSandbox(ctx, sb.ID, evs...); err != nil {
+	failed := false
+	err := s.recorded(func() error {
+		err := s.cfg.Store.DeleteSandbox(ctx, sb.ID, evs...)
+		if failed && errors.Is(err, store.ErrNotFound) {
+			return nil // the first time did it, and only its answer got lost
+		}
+		failed = err != nil
+		return err
+	})
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return nil
 		}

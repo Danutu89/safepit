@@ -67,6 +67,7 @@ func (n *Node) Register(ctx context.Context, jc JoinConfig) (proto.RegisterNodeR
 		SnapshotsShared: n.snapshotsShared(),
 		SandboxIDs:      n.held(),
 		Features:        proto.NodeFeatures,
+		Resources:       n.resources(),
 	}
 	var resp proto.RegisterNodeResponse
 	// Send the current node token when there is one (re-registration sends
@@ -90,6 +91,7 @@ func (n *Node) Register(ctx context.Context, jc JoinConfig) (proto.RegisterNodeR
 	}
 	n.installTokens(resp.NodeToken, previous)
 	n.rejoin.done()
+	n.tellAllAgain()
 	return resp, nil
 }
 
@@ -155,6 +157,7 @@ func (n *Node) Join(ctx context.Context, jc JoinConfig) error {
 		}
 	}
 	n.dialing, n.stopDials = context.WithCancel(ctx)
+	n.keys.link.Store(&jc)
 	resp, err := n.Register(ctx, jc)
 	switch {
 	case err == nil:
@@ -166,6 +169,7 @@ func (n *Node) Join(ctx context.Context, jc JoinConfig) error {
 		n.stopDials()
 		return err
 	}
+	go n.sleepLoop(n.dialing)
 	if jc.AdvertiseURL == "" {
 		idle := jc.IdleTunnels
 		if idle <= 0 {
@@ -304,6 +308,7 @@ func (n *Node) heartbeatWithToken(ctx context.Context, jc JoinConfig, tok string
 		SnapshotsShared: n.snapshotsShared(),
 		SandboxIDs:      n.held(),
 		Features:        proto.NodeFeatures,
+		Resources:       n.resources(),
 		Stored:          n.storedBytes(),
 		Usage:           usage,
 		States:          n.states(),

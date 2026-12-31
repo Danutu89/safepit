@@ -108,7 +108,7 @@ func OnNode(ctx context.Context, st store.Store, node string) ([]store.Sandbox, 
 func storeNow() time.Time { return time.Now().UTC().Truncate(time.Microsecond) }
 
 func apiMove(r store.MoveRequest) proto.SandboxMove {
-	return proto.SandboxMove{SandboxID: r.SandboxID, From: r.From, To: r.To, State: r.State, Note: r.Note, Force: r.Force, Check: r.Check,
+	return proto.SandboxMove{SandboxID: r.SandboxID, From: r.From, To: r.To, State: r.State, Note: r.Note, Force: r.Force, Check: r.Check, NodeLost: r.Lost,
 		Until: r.Until.UTC(), CreatedAt: r.CreatedAt.UTC(), UpdatedAt: r.UpdatedAt.UTC()}
 }
 

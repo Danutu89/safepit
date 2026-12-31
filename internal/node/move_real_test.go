@@ -155,6 +155,34 @@ func pairForReal(t *testing.T, open func(dir string) runtime.Runtime) (a, b *Nod
 	return node("n1"), node("n2")
 }
 
+func firecrackerForReal(t *testing.T, src string, noJailer bool) func(dir string) runtime.Runtime {
+	return func(dir string) runtime.Runtime {
+		t.Helper()
+		for _, name := range []string{"vmlinux", "templates"} {
+			if err := os.Symlink(filepath.Join(src, name), filepath.Join(dir, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rt, err := runtime.Open("firecracker", dir, runtime.Options{NoJailer: noJailer})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return smallDisks{rt.(*runtime.Firecracker)}
+	}
+}
+
+func gvisorForReal(t *testing.T, templates string) func(dir string) runtime.Runtime {
+	return func(dir string) runtime.Runtime {
+		t.Helper()
+		rt, err := runtime.Open("gvisor", dir, runtime.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt.(*runtime.GVisor).TemplatesDir = templates
+		return rt
+	}
+}
+
 // TestRealFirecrackerMovesToAnotherNode needs what TestRealFirecrackerLifecycle
 // of internal/runtime does.
 func TestRealFirecrackerMovesToAnotherNode(t *testing.T) {
@@ -167,18 +195,7 @@ func TestRealFirecrackerMovesToAnotherNode(t *testing.T) {
 			if _, err := exec.LookPath("jailer"); !noJailer && (err != nil || os.Geteuid() != 0) {
 				t.Skip("needs root and the jailer in PATH")
 			}
-			a, b := pairForReal(t, func(dir string) runtime.Runtime {
-				for _, name := range []string{"vmlinux", "templates"} {
-					if err := os.Symlink(filepath.Join(src, name), filepath.Join(dir, name)); err != nil {
-						t.Fatal(err)
-					}
-				}
-				rt, err := runtime.Open("firecracker", dir, runtime.Options{NoJailer: noJailer})
-				if err != nil {
-					t.Fatal(err)
-				}
-				return smallDisks{rt.(*runtime.Firecracker)}
-			})
+			a, b := pairForReal(t, firecrackerForReal(t, src, noJailer))
 			host, err := a.cfg.Runtime.(runtime.Mover).MoveHost(t.Context(), "", runtime.Spec{})
 			if err != nil || host.Version == "" || strings.Count(host.Format, ".") != 2 {
 				t.Errorf("the node doesn't know its Firecracker: %+v %v", host, err)
@@ -194,13 +211,6 @@ func TestRealGVisorMovesToAnotherNode(t *testing.T) {
 	if templates == "" {
 		t.Skip("SAFEPIT_TEST_GVISOR_TEMPLATES is not set")
 	}
-	a, b := pairForReal(t, func(dir string) runtime.Runtime {
-		rt, err := runtime.Open("gvisor", dir, runtime.Options{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		rt.(*runtime.GVisor).TemplatesDir = templates
-		return rt
-	})
+	a, b := pairForReal(t, gvisorForReal(t, templates))
 	moveForReal(t, a, b, proto.NodeCreateRequest{})
 }

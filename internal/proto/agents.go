@@ -29,6 +29,7 @@ type Me struct {
 	// Sandboxes counts the live ones that the key sees.
 	Sandboxes int      `json:"sandboxes"`
 	Version   string   `json:"version"`
+	Region    string   `json:"region,omitempty" doc:"The region of the server, when it has one"`
 	Owner     *MeOwner `json:"owner,omitempty" doc:"What holds for all the keys of the owner"`
 }
 

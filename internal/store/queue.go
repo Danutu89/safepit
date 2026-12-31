@@ -612,10 +612,11 @@ func (s *SQL) StartedQueued(ctx context.Context, claim string, sb Sandbox, evs .
 		if _, err := tx.ExecContext(ctx, s.rebind("DELETE FROM sandbox_queue WHERE sandbox_id = ?"), sb.ID); err != nil {
 			return err
 		}
-		q, args, err := s.updateSandbox(sb)
+		u, err := s.updateSandbox(sb)
 		if err != nil {
 			return err
 		}
+		q, args := u.query()
 		if err := affected(tx.ExecContext(ctx, s.rebind(q), args...)); err != nil {
 			return err
 		}

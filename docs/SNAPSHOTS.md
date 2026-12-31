@@ -29,6 +29,7 @@ A restore changes the files, the memory, and the template of the sandbox. Its id
 - **Names** have 1 to 63 lower case letters, digits, `.`, `_`, or `-`. They are unique for an owner, who can have 100 snapshots.
 - **Who sees them:** all the keys of an owner. A key with [limits](CLI.md#limits-of-an-api-key) sees only the snapshots it made itself.
 - **Where they are:** on the node that made them, or in the S3 store of `--snapshots`, where every node with that store can use them. Without S3, a new sandbox from a snapshot starts on that one node.
+- **Encryption:** in S3 each snapshot is encrypted with a key of its own, which the gateway keeps ([Encrypted snapshots](CONFIGURATION.md#encrypted-snapshots)). One saved before that stays readable and not encrypted: save it again. On the disk of a node they are not encrypted.
 - **Deleting** a sandbox leaves its snapshots, and deleting a snapshot leaves its sandboxes. A snapshot whose node is offline can't be deleted until the node is back.
 - **Agent logins:** a sandbox with an [agent login](API.md#agent-logins) can't be saved, restored, or forked. Its session would be in the snapshot. [Agent accounts](API.md#agent-accounts) can: only a placeholder is.
 - **Disk:** a save needs the memory of the sandbox and 4 GiB more free on the server.

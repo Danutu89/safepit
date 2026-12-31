@@ -29,6 +29,7 @@ type IdempotentCall struct {
 type IdempotencyStore interface {
 	// BeginCall adds c and reports true, also over one that expired or, if it
 	// was the same request, was given up. Otherwise it returns the one there.
+	// c itself may be begun again: the answer to the first time may be lost.
 	BeginCall(ctx context.Context, c IdempotentCall, now time.Time) (IdempotentCall, bool, error)
 	// RenewCall puts off the LockedUntil of a running call.
 	RenewCall(ctx context.Context, id, token string, until time.Time) error
@@ -44,10 +45,15 @@ func (c IdempotentCall) free(old IdempotentCall, now time.Time) bool {
 	return !old.ExpiresAt.After(now) || old.Status == 0 && !old.LockedUntil.After(now) && old.Fingerprint == c.Fingerprint
 }
 
+// begun reports whether old is c, which runs.
+func (c IdempotentCall) begun(old IdempotentCall) bool {
+	return old.Token == c.Token && old.Status == 0
+}
+
 func (m *Memory) BeginCall(ctx context.Context, c IdempotentCall, now time.Time) (IdempotentCall, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if old, ok := m.data.Calls[c.ID]; ok && !c.free(old, now) {
+	if old, ok := m.data.Calls[c.ID]; ok && !c.free(old, now) && !c.begun(old) {
 		return old, false, nil
 	}
 	if m.data.Calls == nil {
@@ -139,7 +145,7 @@ func (s *SQL) BeginCall(ctx context.Context, c IdempotentCall, now time.Time) (I
 			continue // dropped in between
 		}
 		old.LockedUntil, old.ExpiresAt = scanTime(locked), scanTime(expires)
-		return old, false, err
+		return old, err == nil && c.begun(old), err
 	}
 }
 

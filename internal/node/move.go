@@ -100,7 +100,8 @@ type moves struct {
 type moveReservation struct {
 	Move   string    `json:"move"`
 	Until  time.Time `json:"until"`
-	Memory int64     `json:"memory"`
+	Memory int64     `json:"memory"` // 0 for one that stays asleep
+	VCPUs  int       `json:"vcpus,omitempty"`
 	Disk   int64     `json:"disk"`
 }
 
@@ -337,8 +338,9 @@ func (n *Node) canMove(e *entry) (runtime.Mover, error) {
 	}
 }
 
-// needsOf describes e, which gets state back after the move. Caller holds e.op.
-func (n *Node) needsOf(ctx context.Context, e *entry, mover runtime.Mover, state string) (*moveNeeds, error) {
+// needsOf describes e, which gets state back after the move. sleep is its record in
+// the bucket, if it sleeps with one. Caller holds e.op.
+func (n *Node) needsOf(ctx context.Context, e *entry, mover runtime.Mover, state, sleep string) (*moveNeeds, error) {
 	id := ""
 	if e.state.get() != proto.StateHibernated {
 		id = e.vm()
@@ -352,6 +354,7 @@ func (n *Node) needsOf(ctx context.Context, e *entry, mover runtime.Mover, state
 	if err != nil {
 		return nil, err
 	}
+	r.Sleep = sleep
 	if _, err := marshalRecord(r, &r.Requires); err != nil {
 		return nil, err
 	}
@@ -359,6 +362,11 @@ func (n *Node) needsOf(ctx context.Context, e *entry, mover runtime.Mover, state
 		Runtime: n.cfg.Runtime.Name(), Arch: goruntime.GOARCH, CPUTemplate: n.cpuTemplate(), Host: host,
 		Template: e.spec.Template, NoTemplate: e.spec.NoTemplate, Size: e.spec.Size(), Requires: r.Requires,
 		Format: snapshot.FormatPacks,
+	}
+	if key, err := n.sandboxKey(ctx, e.id); err != nil {
+		return nil, err
+	} else if key != nil {
+		need.Format = snapshot.FormatSealed // that it will have
 	}
 	if state == proto.StateRunning { // else it stays asleep
 		need.Memory = e.spec.MemoryBytes()
@@ -389,7 +397,7 @@ func (n *Node) checkNeeds(ctx context.Context, id string, need *moveNeeds) error
 		return unable("%s is %s, and the sandbox comes from %s", me, goruntime.GOARCH, need.Arch)
 	case need.CPUTemplate != n.cpuTemplate():
 		return unable("%s has the CPU template %q, and the sandbox comes from %q", me, n.cpuTemplate(), need.CPUTemplate)
-	case need.Format > snapshot.FormatPacks:
+	case need.Format > snapshot.FormatSealed:
 		return unable("%s is too old to read the snapshot of the sandbox", me)
 	}
 	if missing := unknownFields(need.Requires); missing != "" {
@@ -556,7 +564,10 @@ func (n *Node) MoveAsk(ctx context.Context, id string, req proto.MoveAsk) (*prot
 	if k != nil {
 		offer.State = k.State
 	}
-	need, err := n.needsOf(ctx, e, mover, offer.State)
+	e.nap.mu.Lock()
+	sleep := e.nap.id
+	e.nap.mu.Unlock()
+	need, err := n.needsOf(ctx, e, mover, offer.State, sleep)
 	if err != nil {
 		return nil, err
 	}
@@ -584,12 +595,16 @@ func (n *Node) MoveReserve(ctx context.Context, id string, req proto.MoveReserve
 	if n.isLeaving() || n.isClosing() {
 		return unable("node %s is stopping", n.cfg.ID)
 	}
+	if req.Wake {
+		need.Memory = proto.RoomOf(0, need.Size.MemoryMiB).MemoryMiB << 20
+	}
 	if err := n.checkNeeds(ctx, id, &need); err != nil {
 		return err
 	}
 	if err := n.checkProbe(ctx, id, &need); err != nil {
 		return err
 	}
+	res := n.resources()
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if _, here := n.sbx[id]; here {
@@ -598,12 +613,15 @@ func (n *Node) MoveReserve(ctx context.Context, id string, req proto.MoveReserve
 	if n.cfg.Capacity > 0 && len(n.sbx)+n.moves.places(id) >= n.cfg.Capacity {
 		return &moveError{proto.CodeMoveFull, "node " + n.cfg.ID + " is full"}
 	}
+	if need.Memory > 0 && !n.fits(res, id, proto.RoomOf(need.Size.VCPUs, need.Size.MemoryMiB)) {
+		return &moveError{proto.CodeMoveFull, "node " + n.cfg.ID + " has no room for a sandbox of this size"}
+	}
 	n.moves.mu.Lock()
 	defer n.moves.mu.Unlock()
 	if n.moves.reserved == nil {
 		n.moves.reserved = map[string]moveReservation{}
 	}
-	n.moves.reserved[id] = moveReservation{Move: req.MoveID, Until: time.Now().Add(reserveFor), Memory: need.Memory, Disk: need.Disk}
+	n.moves.reserved[id] = moveReservation{Move: req.MoveID, Until: time.Now().Add(reserveFor), Memory: need.Memory, VCPUs: need.Size.VCPUs, Disk: need.Disk}
 	return nil
 }
 
@@ -726,6 +744,9 @@ func (n *Node) awaitQuiet(ctx context.Context, id string, force bool) error {
 func (n *Node) sleepToMove(ctx context.Context, e *entry, k *moveMark) (err error) {
 	state, last, runPause := e.state.get(), e.lastActive.Load(), e.run.pause
 	k.State = state
+	if state == proto.StateRunning {
+		e.hold() // it may have to come back
+	}
 	// A client doesn't get to know: no events of this pause and of its end.
 	copying := e.copying
 	e.copying = true
@@ -739,6 +760,7 @@ func (n *Node) sleepToMove(ctx context.Context, e *entry, k *moveMark) (err erro
 			if werr := n.goOn(ctx, e); werr != nil {
 				n.log.Error("a sandbox that did not move is asleep", "sandbox", e.id, "err", werr)
 			}
+			e.heldUntil.Store(0)
 			e.lastActive.Store(last)
 		} else if state == proto.StateHibernated && !e.recorded {
 			if rerr := n.record(e, e.policy, e.spec); rerr != nil {
@@ -766,12 +788,16 @@ func (n *Node) sleepToMove(ctx context.Context, e *entry, k *moveMark) (err erro
 			return err
 		}
 		e.clock.unread = false // they are out now
+		store, err := n.storeToSleep(ctx, e)
+		if err != nil {
+			return err
+		}
 		if err := n.beginHibernation(e); err != nil {
 			return fmt.Errorf("node: hibernation record: %w", err)
 		}
 		// Not the runtime's Hibernate, which may end the VM before the record is
 		// there: a node that is killed now still has it.
-		m, err := n.cfg.Runtime.Snapshot(ctx, e.vm(), n.cfg.Snapshots, hibernatePrefix(e.id))
+		m, err := n.cfg.Runtime.Snapshot(ctx, e.vm(), store, hibernatePrefix(e.id))
 		if err != nil {
 			return err
 		}
@@ -817,19 +843,40 @@ func (n *Node) sleepToMove(ctx context.Context, e *entry, k *moveMark) (err erro
 
 // sealBundle makes the answer of MoveOut. Caller holds e.op.
 func (n *Node) sealBundle(ctx context.Context, e *entry, k *moveMark, key []byte) (*proto.MoveBundle, error) {
+	r, err := n.recordOf(e, e.policy, e.spec)
+	if err != nil {
+		return nil, err
+	}
+	e.nap.mu.Lock()
+	r.Sleep, r.SleepAt = e.nap.id, e.nap.at
+	e.nap.mu.Unlock()
+	b, err := n.bundleOf(ctx, e, r, k.State)
+	if err != nil {
+		return nil, err
+	}
+	plain, err := json.Marshal(b)
+	if err != nil {
+		return nil, err
+	}
+	sealed, err := sealWith(key, bundleHeader, bundleFor(e.id, k.To, k.Move), plain)
+	if err != nil {
+		return nil, err
+	}
+	return &proto.MoveBundle{State: k.State, Sealed: sealed}, nil
+}
+
+// bundleOf is what another node needs of e, which r is the record of and which gets
+// state back there. Caller holds e.op.
+func (n *Node) bundleOf(ctx context.Context, e *entry, r *hibernateRecord, state string) (*moveBundle, error) {
 	mover, err := n.canMove(e)
 	if err != nil {
 		return nil, err
 	}
 	b := moveBundle{Blocked: e.proxy.Blocked(0)}
-	if b.Needs, err = n.needsOf(ctx, e, mover, k.State); err != nil {
+	if b.Needs, err = n.needsOf(ctx, e, mover, state, r.Sleep); err != nil {
 		return nil, err
 	}
-	r, err := n.recordOf(e, e.policy, e.spec)
-	if err == nil {
-		b.Record, err = marshalRecord(r, &r.Requires)
-	}
-	if err != nil {
+	if b.Record, err = marshalRecord(r, &r.Requires); err != nil {
 		return nil, err
 	}
 	h := &e.history
@@ -848,20 +895,12 @@ func (n *Node) sealBundle(ctx context.Context, e *entry, k *moveMark, key []byte
 	if g := e.guardNow(); g != (savedGuard{}) {
 		b.Guard = &g
 	}
-	plain, err := json.Marshal(&b)
-	if err != nil {
-		return nil, err
-	}
-	sealed, err := sealWith(key, bundleHeader, bundleFor(e.id, k.To, k.Move), plain)
-	if err != nil {
-		return nil, err
-	}
-	return &proto.MoveBundle{State: k.State, Sealed: sealed}, nil
+	return &b, nil
 }
 
 // MoveIn takes a sandbox that another node gave out. Nobody can use it before
 // MoveSettle.
-func (n *Node) MoveIn(ctx context.Context, id string, req proto.MoveIn) (err error) {
+func (n *Node) MoveIn(ctx context.Context, id string, req proto.MoveIn) error {
 	if err := checkMove(id, req.MoveID); err != nil {
 		return err
 	}
@@ -871,8 +910,27 @@ func (n *Node) MoveIn(ctx context.Context, id string, req proto.MoveIn) (err err
 		return unable("a sandbox that was %q can't move", req.State)
 	}
 	k := &moveMark{Move: req.MoveID, To: n.cfg.ID, In: true, State: req.State}
+	return n.comeIn(ctx, id, k, func() (*moveBundle, error) {
+		if len(req.Key) != 32 {
+			return nil, unable("a move needs a key")
+		}
+		plain, err := unsealWith(req.Key, bundleHeader, bundleFor(id, n.cfg.ID, req.MoveID), req.Sealed)
+		if err != nil {
+			return nil, unable("node %s can't open what the other node gave out: it is damaged, of another version of Safepit or of another move", n.cfg.ID)
+		}
+		var b moveBundle
+		// The error may have some of the content.
+		if json.Unmarshal(plain, &b) != nil || b.Needs == nil {
+			return nil, unable("what the other node gave out makes no sense to node %s", n.cfg.ID)
+		}
+		return &b, nil
+	})
+}
+
+// comeIn makes the sandbox that get describes one of this node, in the move k.
+func (n *Node) comeIn(ctx context.Context, id string, k *moveMark, get func() (*moveBundle, error)) (err error) {
 	if before := n.moves.mark(id, k); before != nil {
-		if !before.In || before.Move != req.MoveID {
+		if !before.In || before.Move != k.Move {
 			return unable("the sandbox is in another move")
 		}
 		e, err := n.lockMoving(ctx, id)
@@ -889,19 +947,14 @@ func (n *Node) MoveIn(ctx context.Context, id string, req proto.MoveIn) (err err
 	defer func() {
 		if err != nil && !placed {
 			n.moves.unmark(id, k)
+			if _, here := n.get(id); !here {
+				n.dropKey(id)
+			}
 		}
 	}()
-	if len(req.Key) != 32 {
-		return unable("a move needs a key")
-	}
-	plain, err := unsealWith(req.Key, bundleHeader, bundleFor(id, n.cfg.ID, req.MoveID), req.Sealed)
+	b, err := get()
 	if err != nil {
-		return unable("node %s can't open what the other node gave out: it is damaged, of another version of Safepit or of another move", n.cfg.ID)
-	}
-	var b moveBundle
-	// The error may have some of the content.
-	if json.Unmarshal(plain, &b) != nil || b.Needs == nil {
-		return unable("what the other node gave out makes no sense to node %s", n.cfg.ID)
+		return err
 	}
 	r, err := parseRecord(id, b.Record)
 	if err != nil {
@@ -922,6 +975,15 @@ func (n *Node) MoveIn(ctx context.Context, id string, req proto.MoveIn) (err err
 		return unable(notShared)
 	} else if err != nil {
 		return fmt.Errorf("node: move: snapshot store: %w", err)
+	}
+	if r.Manifest.Run != "" {
+		// While the row has the move with this node in it: later nobody may be there
+		// to ask, and the sandbox could not wake.
+		if key, err := n.sandboxKey(ctx, id); err != nil {
+			return err
+		} else if key == nil {
+			return unable("node %s has no key for the snapshot of the sandbox", n.cfg.ID)
+		}
 	}
 
 	e, err := n.recordedEntry(id, r)
@@ -945,9 +1007,12 @@ func (n *Node) MoveIn(ctx context.Context, id string, req proto.MoveIn) (err err
 	e.history.trim()
 	e.op.Lock()
 	defer e.op.Unlock()
+	if k.State == proto.StateRunning || n.moves.awake(id) {
+		e.hold()
+	}
 	switch err := n.place(e); err {
 	case nil:
-	case errFull:
+	case errFull, errNoRoom:
 		return &moveError{proto.CodeMoveFull, "node " + n.cfg.ID + " is full"}
 	case errExists:
 		return unable("node %s has a sandbox with this id", n.cfg.ID)
@@ -975,7 +1040,7 @@ func (n *Node) MoveIn(ctx context.Context, id string, req proto.MoveIn) (err err
 	}
 	k.done.Store(true)
 	n.records.step("arrived")
-	n.log.Info("a sandbox arrives", "sandbox", id, "move", req.MoveID)
+	n.log.Info("a sandbox arrives", "sandbox", id, "move", k.Move)
 	return nil
 }
 
@@ -995,6 +1060,7 @@ func (n *Node) forgetMoved(e *entry, k *moveMark) error {
 	n.dropHistory(e)
 	n.dropRun(e)
 	n.dropGuard(e)
+	n.dropKey(e.id)
 	n.records.step("moved away, but for the mark")
 	if err := n.records.dropMark(e.id); err != nil {
 		return err
@@ -1072,6 +1138,7 @@ func (n *Node) MoveSettle(ctx context.Context, id string, req proto.MoveSettle) 
 	}
 	n.records.step("settled")
 	n.moves.unmark(id, k) // who comes now waits for the lock
+	n.kickSleeps()
 	n.log.Info("a move ended here", "sandbox", id, "move", req.MoveID)
 	out := &proto.MoveSettled{}
 	if k.State == proto.StateRunning {
@@ -1079,6 +1146,7 @@ func (n *Node) MoveSettle(ctx context.Context, id string, req proto.MoveSettle) 
 			n.log.Error("a sandbox does not wake after its move", "sandbox", id, "err", err)
 			out.Error = shownError(err)
 		}
+		e.heldUntil.Store(0)
 	} else {
 		n.noteStored(context.WithoutCancel(ctx), e)
 	}
@@ -1226,6 +1294,10 @@ func (n *Node) moveRoutes(mux *http.ServeMux) {
 		return struct{}{}, n.MoveIn(ctx, id, req)
 	})
 	moveRoute(n, mux, "settle", n.MoveSettle)
+	moveRoute(n, mux, "take", n.MoveTake)
+	moveRoute(n, mux, "forget", func(ctx context.Context, id string, req proto.MoveForget) (struct{}, error) {
+		return struct{}{}, n.MoveForget(ctx, id, req)
+	})
 }
 
 func moveRoute[Q, A any](n *Node, mux *http.ServeMux, step string, do func(context.Context, string, Q) (A, error)) {

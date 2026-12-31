@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -66,7 +67,12 @@ func (s *Server) idempotent(h http.HandlerFunc) http.HandlerFunc {
 			LockedUntil: now.Add(callLock),
 			ExpiresAt:   now.Add(callKept),
 		}
-		old, began, err := s.cfg.Store.BeginCall(r.Context(), call, now)
+		var old store.IdempotentCall
+		var began bool
+		err = s.recorded(func() (err error) {
+			old, began, err = s.cfg.Store.BeginCall(r.Context(), call, now)
+			return err
+		})
 		switch {
 		case err != nil:
 			s.writeErr(w, r, s.storeErr(err)) // rather nothing than twice
@@ -105,8 +111,21 @@ func (s *Server) runCall(w http.ResponseWriter, r *http.Request, call store.Idem
 	write := func(f func(context.Context) error) {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), callStoreTimeout)
 		defer cancel()
-		if err := f(ctx); err != nil {
+		// A call left as it is refuses its key until callLock is over.
+		failed := false
+		err := s.recorded(func() error {
+			err := f(ctx)
+			if failed && errors.Is(err, store.ErrNotFound) {
+				return nil // the first time did it
+			}
+			failed = err != nil
+			return err
+		})
+		if err != nil {
 			s.log.Error("the end of a request with an Idempotency-Key is not recorded", "method", r.Method, "path", r.URL.Path, "err", err)
+			if !errors.Is(err, store.ErrNotFound) {
+				s.later("the end of a request with an Idempotency-Key", call.ID, f)
+			}
 		}
 	}
 	defer func() {

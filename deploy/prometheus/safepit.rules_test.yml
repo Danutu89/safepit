@@ -1,0 +1,476 @@
+# Tests of safepit.rules.yml, for promtool: scripts/test-alerts.sh. Each alert has a
+# case in which it fires and one in which it must not.
+rule_files:
+  - safepit.rules.yml
+evaluation_interval: 1m
+tests:
+  - name: 'SafepitDown fires'
+    interval: 1m
+    input_series:
+      - series: 'up{instance="n1",job="safepit-node"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: SafepitDown
+        exp_alerts:
+          - exp_labels: { instance: 'n1', job: 'safepit-node', severity: 'critical' }
+            exp_annotations:
+              summary: 'n1 does not answer'
+  - name: 'SafepitDown does not: the job of something else'
+    interval: 1m
+    input_series:
+      - series: 'up{instance="n1",job="safepit-node"}'
+        values: '1x10'
+      - series: 'up{instance="x",job="other"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: SafepitDown
+        exp_alerts: []
+  - name: 'SafepitNodeSilent fires'
+    interval: 1m
+    input_series:
+      - series: 'safepit_gateway_nodes{instance="g1",job="safepit-gateway",of="installation",state="silent"}'
+        values: '1x10'
+      - series: 'safepit_gateway_nodes{instance="g2",job="safepit-gateway",of="installation",state="silent"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: SafepitNodeSilent
+        exp_alerts:
+          - exp_labels: { severity: 'critical' }
+            exp_annotations:
+              summary: '1 node(s) sent no heartbeat for 30 seconds: sp node ls shows which'
+  - name: 'SafepitNodeSilent does not: a server of a customer may go away'
+    interval: 1m
+    input_series:
+      - series: 'safepit_gateway_nodes{instance="g1",job="safepit-gateway",of="installation",state="silent"}'
+        values: '0x10'
+      - series: 'safepit_gateway_nodes{instance="g2",job="safepit-gateway",of="installation",state="silent"}'
+        values: '0x10'
+      - series: 'safepit_gateway_nodes{instance="g1",job="safepit-gateway",of="owners",state="silent"}'
+        values: '3x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: SafepitNodeSilent
+        exp_alerts: []
+  - name: 'SafepitDatabaseDown fires'
+    interval: 1m
+    input_series:
+      - series: 'safepit_gateway_store_up{instance="g1",job="safepit-gateway"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: SafepitDatabaseDown
+        exp_alerts:
+          - exp_labels: { instance: 'g1', job: 'safepit-gateway', severity: 'critical' }
+            exp_annotations:
+              summary: 'The gateway g1 can''t read its database'
+  - name: 'SafepitDatabaseDown does not: it can'
+    interval: 1m
+    input_series:
+      - series: 'safepit_gateway_store_up{instance="g1",job="safepit-gateway"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: SafepitDatabaseDown
+        exp_alerts: []
+  - name: 'SafepitNodeMemoryUsed fires'
+    interval: 1m
+    input_series:
+      - series: 'safepit_node_memory_available_bytes{instance="n1",job="safepit-node"}'
+        values: '29x40'
+      - series: 'safepit_node_memory_total_bytes{instance="n1",job="safepit-node"}'
+        values: '100x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: SafepitNodeMemoryUsed
+        exp_alerts:
+          - exp_labels: { instance: 'n1', job: 'safepit-node', severity: 'warning' }
+            exp_annotations:
+              summary: '71% of the memory of n1 is in use'
+  - name: 'SafepitNodeMemoryUsed does not: just below the limit'
+    interval: 1m
+    input_series:
+      - series: 'safepit_node_memory_available_bytes{instance="n1",job="safepit-node"}'
+        values: '31x40'
+      - series: 'safepit_node_memory_total_bytes{instance="n1",job="safepit-node"}'
+        values: '100x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: SafepitNodeMemoryUsed
+        exp_alerts: []
+  - name: 'SafepitNodeMemoryReserved fires'
+    interval: 1m
+    input_series:
+      - series: 'safepit_node_memory_reserved_bytes{instance="n1",job="safepit-node"}'
+        values: '71x40'
+      - series: 'safepit_node_memory_reservable_bytes{instance="n1",job="safepit-node"}'
+        values: '100x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: SafepitNodeMemoryReserved
+        exp_alerts:
+          - exp_labels: { instance: 'n1', job: 'safepit-node', severity: 'warning' }
+            exp_annotations:
+              summary: 'n1 has given out 71% of the memory that it has for sandboxes'
+  - name: 'SafepitNodeMemoryReserved does not: just below the limit'
+    interval: 1m
+    input_series:
+      - series: 'safepit_node_memory_reserved_bytes{instance="n1",job="safepit-node"}'
+        values: '69x40'
+      - series: 'safepit_node_memory_reservable_bytes{instance="n1",job="safepit-node"}'
+        values: '100x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: SafepitNodeMemoryReserved
+        exp_alerts: []
+  - name: 'SafepitNodeMemoryReserved does not: the node gives its memory out twice'
+    interval: 1m
+    input_series:
+      - series: 'safepit_node_memory_reserved_bytes{instance="n1",job="safepit-node"}'
+        values: '120x40'
+      - series: 'safepit_node_memory_total_bytes{instance="n1",job="safepit-node"}'
+        values: '100x40'
+      - series: 'safepit_node_memory_reservable_bytes{instance="n1",job="safepit-node"}'
+        values: '188x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: SafepitNodeMemoryReserved
+        exp_alerts: []
+  - name: 'SafepitNodeMemoryReserved does not: the node does not count its memory'
+    interval: 1m
+    input_series:
+      - series: 'safepit_node_memory_reserved_bytes{instance="n1",job="safepit-node"}'
+        values: '500x40'
+      - series: 'safepit_node_memory_total_bytes{instance="n1",job="safepit-node"}'
+        values: '100x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: SafepitNodeMemoryReserved
+        exp_alerts: []
+  - name: 'SafepitNodeCPUUsed fires'
+    interval: 1m
+    input_series:
+      - series: 'safepit_node_cpu_seconds_total{instance="n1",job="safepit-node",mode="busy"}'
+        values: '0+171x50'
+      - series: 'safepit_node_cpu_seconds_total{instance="n1",job="safepit-node",mode="idle"}'
+        values: '0+69x50'
+      - series: 'safepit_node_cpus{instance="n1",job="safepit-node"}'
+        values: '4x50'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: SafepitNodeCPUUsed
+        exp_alerts:
+          - exp_labels: { instance: 'n1', job: 'safepit-node', severity: 'warning' }
+            exp_annotations:
+              summary: 'The CPUs of n1 are 71.25% busy'
+  - name: 'SafepitNodeCPUUsed does not: just below the limit'
+    interval: 1m
+    input_series:
+      - series: 'safepit_node_cpu_seconds_total{instance="n1",job="safepit-node",mode="busy"}'
+        values: '0+165x50'
+      - series: 'safepit_node_cpu_seconds_total{instance="n1",job="safepit-node",mode="idle"}'
+        values: '0+240x50'
+      - series: 'safepit_node_cpus{instance="n1",job="safepit-node"}'
+        values: '4x50'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: SafepitNodeCPUUsed
+        exp_alerts: []
+  - name: 'SafepitNodeDiskUsed fires'
+    interval: 1m
+    input_series:
+      - series: 'safepit_node_disk_available_bytes{instance="n1",job="safepit-node"}'
+        values: '29x40'
+      - series: 'safepit_node_disk_total_bytes{instance="n1",job="safepit-node"}'
+        values: '100x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: SafepitNodeDiskUsed
+        exp_alerts:
+          - exp_labels: { instance: 'n1', job: 'safepit-node', severity: 'warning' }
+            exp_annotations:
+              summary: '71% of the disk of n1 is in use'
+  - name: 'SafepitNodeDiskUsed does not: just below the limit'
+    interval: 1m
+    input_series:
+      - series: 'safepit_node_disk_available_bytes{instance="n1",job="safepit-node"}'
+        values: '31x40'
+      - series: 'safepit_node_disk_total_bytes{instance="n1",job="safepit-node"}'
+        values: '100x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: SafepitNodeDiskUsed
+        exp_alerts: []
+  - name: 'SafepitNodeSandboxes fires'
+    interval: 1m
+    input_series:
+      - series: 'safepit_node_sandboxes{instance="n1",job="safepit-node",state="running"}'
+        values: '40x40'
+      - series: 'safepit_node_sandboxes{instance="n1",job="safepit-node",state="hibernated"}'
+        values: '31x40'
+      - series: 'safepit_node_sandboxes_max{instance="n1",job="safepit-node"}'
+        values: '100x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: SafepitNodeSandboxes
+        exp_alerts:
+          - exp_labels: { instance: 'n1', job: 'safepit-node', severity: 'warning' }
+            exp_annotations:
+              summary: 'n1 has 71% of the sandboxes that it takes'
+  - name: 'SafepitNodeSandboxes does not: a node without --capacity has no limit'
+    interval: 1m
+    input_series:
+      - series: 'safepit_node_sandboxes{instance="n1",job="safepit-node",state="running"}'
+        values: '500x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: SafepitNodeSandboxes
+        exp_alerts: []
+  - name: 'SafepitDatabaseConnections fires'
+    interval: 1m
+    input_series:
+      - series: 'safepit_db_connections{instance="g1",job="safepit-gateway",pool="all",state="used"}'
+        values: '15x20'
+      - series: 'safepit_db_connections_max{instance="g1",job="safepit-gateway",pool="all"}'
+        values: '20x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: SafepitDatabaseConnections
+        exp_alerts:
+          - exp_labels: { instance: 'g1', job: 'safepit-gateway', pool: 'all', severity: 'warning' }
+            exp_annotations:
+              summary: 'g1 uses 75% of its connections to the database'
+  - name: 'SafepitDatabaseConnections does not: the one connection of SQLite for writes'
+    interval: 1m
+    input_series:
+      - series: 'safepit_db_connections{instance="g1",job="safepit-gateway",pool="write",state="used"}'
+        values: '1x20'
+      - series: 'safepit_db_connections_max{instance="g1",job="safepit-gateway",pool="write"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: SafepitDatabaseConnections
+        exp_alerts: []
+  - name: 'SafepitFilesOpen fires'
+    interval: 1m
+    input_series:
+      - series: 'process_open_fds{instance="n1",job="safepit-node"}'
+        values: '71x40'
+      - series: 'process_max_fds{instance="n1",job="safepit-node"}'
+        values: '100x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: SafepitFilesOpen
+        exp_alerts:
+          - exp_labels: { instance: 'n1', job: 'safepit-node', severity: 'warning' }
+            exp_annotations:
+              summary: 'n1 has 71% of the files open that it may'
+  - name: 'SafepitFilesOpen does not: just below the limit'
+    interval: 1m
+    input_series:
+      - series: 'process_open_fds{instance="n1",job="safepit-node"}'
+        values: '69x40'
+      - series: 'process_max_fds{instance="n1",job="safepit-node"}'
+        values: '100x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: SafepitFilesOpen
+        exp_alerts: []
+  - name: 'SafepitNodePortUsed fires'
+    interval: 1m
+    input_series:
+      - series: 'safepit_node_network_bytes_total{instance="n1",job="safepit-node",direction="out"}'
+        values: '0+4950000000x40'
+      - series: 'safepit_node_network_bytes_total{instance="n1",job="safepit-node",direction="in"}'
+        values: '0+100x40'
+      - series: 'safepit_node_network_speed_bytes_per_second{instance="n1",job="safepit-node"}'
+        values: '125000000x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: SafepitNodePortUsed
+        exp_alerts:
+          - exp_labels: { instance: 'n1', job: 'safepit-node', direction: 'out', severity: 'warning' }
+            exp_annotations:
+              summary: 'The port of n1 is 66% full (out)'
+  - name: 'SafepitNodePortUsed does not: each direction has the whole speed'
+    interval: 1m
+    input_series:
+      - series: 'safepit_node_network_bytes_total{instance="n1",job="safepit-node",direction="out"}'
+        values: '0+4800000000x40'
+      - series: 'safepit_node_network_bytes_total{instance="n1",job="safepit-node",direction="in"}'
+        values: '0+4800000000x40'
+      - series: 'safepit_node_network_speed_bytes_per_second{instance="n1",job="safepit-node"}'
+        values: '125000000x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: SafepitNodePortUsed
+        exp_alerts: []
+  - name: 'SafepitSandboxesLost fires'
+    interval: 1m
+    input_series:
+      - series: 'safepit_node_sandboxes_lost_total{instance="n1",job="safepit-node",reason="wake"}'
+        values: '0x7 1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: SafepitSandboxesLost
+        exp_alerts:
+          - exp_labels: { reason: 'wake', severity: 'critical' }
+            exp_annotations:
+              summary: 'Sandboxes were lost in the last 10 minutes: wake'
+  - name: 'SafepitSandboxesLost does not: guests that did it themselves'
+    interval: 1m
+    input_series:
+      - series: 'safepit_node_sandboxes_lost_total{instance="n1",job="safepit-node",reason="stopped"}'
+        values: '0x7 1x20'
+      - series: 'safepit_gateway_sandboxes_lost_total{instance="g1",job="safepit-gateway",reason="memory_limit"}'
+        values: '0x7 1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: SafepitSandboxesLost
+        exp_alerts: []
+  - name: 'SafepitSandboxesStopped fires'
+    interval: 1m
+    input_series:
+      - series: 'safepit_node_sandboxes_lost_total{instance="n1",job="safepit-node",reason="stopped"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: SafepitSandboxesStopped
+        exp_alerts:
+          - exp_labels: { instance: 'n1', severity: 'warning' }
+            exp_annotations:
+              summary: '15 sandboxes on n1 stopped by themselves in 15 minutes'
+  - name: 'SafepitSandboxesStopped does not: one of them'
+    interval: 1m
+    input_series:
+      - series: 'safepit_node_sandboxes_lost_total{instance="n1",job="safepit-node",reason="stopped"}'
+        values: '0x5 1x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: SafepitSandboxesStopped
+        exp_alerts: []
+  - name: 'SafepitErrors fires'
+    interval: 1m
+    input_series:
+      - series: 'safepit_http_requests_total{instance="g1",job="safepit-gateway",route="POST /v1/sandboxes",code="5xx"}'
+        values: '0+2x30'
+      - series: 'safepit_http_requests_total{instance="g1",job="safepit-gateway",route="POST /v1/sandboxes",code="2xx"}'
+        values: '0+98x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: SafepitErrors
+        exp_alerts:
+          - exp_labels: { severity: 'critical' }
+            exp_annotations:
+              summary: '2% of the requests fail'
+  - name: 'SafepitErrors does not: the app of a customer fails, and a replica that drains says so'
+    interval: 1m
+    input_series:
+      - series: 'safepit_http_requests_total{instance="g1",job="safepit-gateway",route="POST /v1/sandboxes",code="2xx"}'
+        values: '0+1000x30'
+      - series: 'safepit_http_requests_total{instance="g1",job="safepit-gateway",route="POST /v1/sandboxes",code="5xx"}'
+        values: '0+9x30'
+      - series: 'safepit_http_requests_total{instance="g1",job="safepit-gateway",route="preview",code="app"}'
+        values: '0+500x30'
+      - series: 'safepit_http_requests_total{instance="g1",job="safepit-gateway",route="GET /readyz",code="5xx"}'
+        values: '0+500x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: SafepitErrors
+        exp_alerts: []
+  - name: 'SafepitS3Errors fires'
+    interval: 1m
+    input_series:
+      - series: 'safepit_s3_requests_total{instance="n1",job="safepit-node",method="PUT",code="2xx"}'
+        values: '0+97x30'
+      - series: 'safepit_s3_requests_total{instance="n1",job="safepit-node",method="PUT",code="failed"}'
+        values: '0+2x30'
+      - series: 'safepit_s3_requests_total{instance="n1",job="safepit-node",method="PUT",code="5xx"}'
+        values: '0+1x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: SafepitS3Errors
+        exp_alerts:
+          - exp_labels: { instance: 'n1', severity: 'warning' }
+            exp_annotations:
+              summary: '3% of the requests of n1 to S3 fail'
+  - name: 'SafepitS3Errors does not: to ask for what is not there is no error'
+    interval: 1m
+    input_series:
+      - series: 'safepit_s3_requests_total{instance="n1",job="safepit-node",method="PUT",code="2xx"}'
+        values: '0+100x30'
+      - series: 'safepit_s3_requests_total{instance="n1",job="safepit-node",method="PUT",code="4xx"}'
+        values: '0+50x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: SafepitS3Errors
+        exp_alerts: []
+  - name: 'SafepitDatabaseWaits fires'
+    interval: 1m
+    input_series:
+      - series: 'safepit_db_wait_seconds_total{instance="g1",job="safepit-gateway",pool="write"}'
+        values: '0+120x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: SafepitDatabaseWaits
+        exp_alerts:
+          - exp_labels: { instance: 'g1', severity: 'warning' }
+            exp_annotations:
+              summary: 'On g1, 2 queries wait for a connection to the database at any time'
+  - name: 'SafepitDatabaseWaits does not: half a query'
+    interval: 1m
+    input_series:
+      - series: 'safepit_db_wait_seconds_total{instance="g1",job="safepit-gateway",pool="write"}'
+        values: '0+30x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: SafepitDatabaseWaits
+        exp_alerts: []
+  - name: 'SafepitWebhooksLate fires'
+    interval: 1m
+    input_series:
+      - series: 'safepit_gateway_webhook_delay_seconds{instance="g1",job="safepit-gateway"}'
+        values: '660x20'
+      - series: 'safepit_gateway_webhook_delay_seconds{instance="g2",job="safepit-gateway"}'
+        values: '660x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: SafepitWebhooksLate
+        exp_alerts:
+          - exp_labels: { severity: 'warning' }
+            exp_annotations:
+              summary: 'The oldest webhook is 11m 0s late'
+  - name: 'SafepitWebhooksLate does not: it is about to go'
+    interval: 1m
+    input_series:
+      - series: 'safepit_gateway_webhook_delay_seconds{instance="g1",job="safepit-gateway"}'
+        values: '30x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: SafepitWebhooksLate
+        exp_alerts: []
+  - name: 'SafepitBackupOld fires'
+    interval: 1m
+    input_series:
+      - series: 'safepit_backup_timestamp_seconds{instance="g1",job="safepit-gateway"}'
+        values: '3600x1700'
+    alert_rule_test:
+      - eval_time: 28h
+        alertname: SafepitBackupOld
+        exp_alerts:
+          - exp_labels: { severity: 'critical' }
+            exp_annotations:
+              summary: 'The last backup that ended well is 1d 3h 0m 0s old'
+  - name: 'SafepitBackupOld does not: one server that knows of a good one is enough'
+    interval: 1m
+    input_series:
+      - series: 'safepit_backup_timestamp_seconds{instance="g1",job="safepit-gateway"}'
+        values: '10800x1700'
+      - series: 'safepit_backup_timestamp_seconds{instance="g2",job="safepit-gateway"}'
+        values: '0x1700'
+    alert_rule_test:
+      - eval_time: 28h
+        alertname: SafepitBackupOld
+        exp_alerts: []

@@ -1,0 +1,154 @@
+# Alerts for Safepit, for Prometheus and whatever reads its rules. What each one
+# means and what to do about it: docs/METRICS.md. Check them after a change with
+# scripts/test-alerts.sh.
+#
+# The jobs are called safepit-gateway and safepit-node, as in prometheus.yml here;
+# a server with both in one process is either.
+groups:
+  - name: safepit
+    rules:
+      # ---- Something is not there ----
+      - alert: SafepitDown
+        expr: up{job=~"safepit-.*"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.instance }} does not answer"
+
+      - alert: SafepitNodeSilent
+        # Every gateway reads the same database: max, not sum.
+        expr: max(safepit_gateway_nodes{of="installation",state="silent"}) > 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $value }} node(s) sent no heartbeat for 30 seconds: sp node ls shows which"
+
+      - alert: SafepitDatabaseDown
+        expr: safepit_gateway_store_up == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "The gateway {{ $labels.instance }} can't read its database"
+
+      # ---- Something is over 70% full ----
+      - alert: SafepitNodeMemoryUsed
+        expr: 1 - safepit_node_memory_available_bytes / safepit_node_memory_total_bytes > 0.70
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the memory of {{ $labels.instance }} is in use"
+
+      - alert: SafepitNodeMemoryReserved
+        # Of what the node gives out: a full node takes no more sandboxes. One with
+        # --memory-overcommit=0 doesn't count it, and is never full.
+        expr: safepit_node_memory_reserved_bytes / safepit_node_memory_reservable_bytes > 0.70
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.instance }} has given out {{ $value | humanizePercentage }} of the memory that it has for sandboxes"
+
+      - alert: SafepitNodeCPUUsed
+        expr: rate(safepit_node_cpu_seconds_total{mode="busy"}[10m]) / ignoring(mode) safepit_node_cpus > 0.70
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "The CPUs of {{ $labels.instance }} are {{ $value | humanizePercentage }} busy"
+
+      - alert: SafepitNodeDiskUsed
+        expr: 1 - safepit_node_disk_available_bytes / safepit_node_disk_total_bytes > 0.70
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the disk of {{ $labels.instance }} is in use"
+
+      - alert: SafepitNodeSandboxes
+        # Those that sleep take a place of --capacity too.
+        expr: sum without (state) (safepit_node_sandboxes) / safepit_node_sandboxes_max > 0.70
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.instance }} has {{ $value | humanizePercentage }} of the sandboxes that it takes"
+
+      - alert: SafepitDatabaseConnections
+        # Only Postgres. SQLite writes over one connection, which is often in use:
+        # SafepitDatabaseWaits is for that.
+        expr: safepit_db_connections{pool="all",state="used"} / ignoring (state) safepit_db_connections_max{pool="all"} > 0.70
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.instance }} uses {{ $value | humanizePercentage }} of its connections to the database"
+
+      - alert: SafepitFilesOpen
+        expr: process_open_fds{job=~"safepit-.*"} / process_max_fds > 0.70
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.instance }} has {{ $value | humanizePercentage }} of the files open that it may"
+
+      # ---- The port is over 65% full ----
+      - alert: SafepitNodePortUsed
+        expr: rate(safepit_node_network_bytes_total[5m]) / ignoring (direction) group_left safepit_node_network_speed_bytes_per_second > 0.65
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "The port of {{ $labels.instance }} is {{ $value | humanizePercentage }} full ({{ $labels.direction }})"
+
+      # ---- Something goes wrong ----
+      - alert: SafepitSandboxesLost
+        # Not for a guest that filled its own memory or shut itself down.
+        expr: >
+          sum by (reason) (increase(safepit_gateway_sandboxes_lost_total{reason!~"stopped|memory_limit"}[10m])) > 0
+          or
+          sum by (reason) (increase(safepit_node_sandboxes_lost_total{reason!~"stopped|memory_limit"}[10m])) > 0
+        labels: { severity: critical }
+        annotations:
+          summary: "Sandboxes were lost in the last 10 minutes: {{ $labels.reason }}"
+
+      - alert: SafepitSandboxesStopped
+        # One may shut itself down; many at once are VMs that crash.
+        expr: sum by (instance) (increase(safepit_node_sandboxes_lost_total{reason="stopped"}[15m])) > 5
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value | humanize }} sandboxes on {{ $labels.instance }} stopped by themselves in 15 minutes"
+
+      - alert: SafepitErrors
+        expr: >
+          sum(rate(safepit_http_requests_total{code="5xx",route!~"GET /(healthz|readyz)"}[5m]))
+          / sum(rate(safepit_http_requests_total{route!~"GET /(healthz|readyz)"}[5m])) > 0.01
+          and sum(rate(safepit_http_requests_total{route!~"GET /(healthz|readyz)"}[5m])) > 0.1
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the requests fail"
+
+      - alert: SafepitS3Errors
+        expr: >
+          sum by (instance) (rate(safepit_s3_requests_total{code=~"5xx|failed"}[5m]))
+          / sum by (instance) (rate(safepit_s3_requests_total[5m])) > 0.01
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the requests of {{ $labels.instance }} to S3 fail"
+
+      - alert: SafepitDatabaseWaits
+        expr: sum by (instance) (rate(safepit_db_wait_seconds_total[5m])) > 1
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "On {{ $labels.instance }}, {{ $value | humanize }} queries wait for a connection to the database at any time"
+
+      - alert: SafepitWebhooksLate
+        expr: max(safepit_gateway_webhook_delay_seconds) > 600
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "The oldest webhook is {{ $value | humanizeDuration }} late"
+
+      # ---- The backup ----
+      - alert: SafepitBackupOld
+        # Daily ones, with two hours to spare. Needs --backup-stamp.
+        expr: time() - max(safepit_backup_timestamp_seconds) > 26 * 3600
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "The last backup that ended well is {{ $value | humanizeDuration }} old"
