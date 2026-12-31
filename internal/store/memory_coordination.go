@@ -1,8 +1,11 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"maps"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -37,6 +40,18 @@ func (m *Memory) HeartbeatReplica(ctx context.Context, id string, at time.Time) 
 		return ErrNotFound
 	}
 	r.HeartbeatAt = at
+	m.replicas[id] = r
+	return nil
+}
+
+func (m *Memory) DrainReplica(ctx context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.replicas[id]
+	if !ok {
+		return ErrNotFound
+	}
+	r.Draining = true
 	m.replicas[id] = r
 	return nil
 }
@@ -235,7 +250,7 @@ func (m *Memory) DeleteNodeRoutes(ctx context.Context, replicaID string) error {
 func (m *Memory) ListNodeRoutes(ctx context.Context, nodeID, excludeReplicaID string, liveAfter, routeAfter time.Time) ([]Replica, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	out, busy := []Replica{}, []Replica{}
+	out := []Replica{}
 	for replicaID, rt := range m.nodeRoutes[nodeID] {
 		if replicaID == excludeReplicaID || rt.updatedAt.Before(routeAfter) {
 			continue
@@ -244,15 +259,19 @@ func (m *Memory) ListNodeRoutes(ctx context.Context, nodeID, excludeReplicaID st
 		if !ok || rp.HeartbeatAt.Before(liveAfter) {
 			continue
 		}
-		if rp.Busy = rt.conns == 0; rp.Busy {
-			busy = append(busy, rp)
-		} else {
-			out = append(out, rp)
-		}
+		rp.Busy = rt.conns == 0
+		out = append(out, rp)
 	}
-	sortReplicas(out)
-	sortReplicas(busy)
-	return append(out, busy...), nil
+	last := func(yes bool) int {
+		if yes {
+			return 1
+		}
+		return 0
+	}
+	slices.SortFunc(out, func(a, b Replica) int {
+		return cmp.Or(last(a.Draining)-last(b.Draining), last(a.Busy)-last(b.Busy), strings.Compare(a.ID, b.ID))
+	})
+	return out, nil
 }
 
 var _ NodeRouteStore = (*Memory)(nil)

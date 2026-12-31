@@ -27,6 +27,7 @@ func TestUpgradeKeepsSecrets(t *testing.T) {
 		}
 		defer db.Close()
 		for _, q := range []string{
+			"ALTER TABLE replicas DROP COLUMN draining",
 			"DROP INDEX sandboxes_owner_use",
 			"ALTER TABLE secrets DROP COLUMN config",
 			"ALTER TABLE secrets DROP COLUMN version",

@@ -23,18 +23,26 @@ func (s *SQL) RegisterReplica(ctx context.Context, r Replica, staleBefore time.T
 		if _, err := tx.ExecContext(ctx, s.rebind("DELETE FROM node_routes WHERE replica_id NOT IN (SELECT id FROM replicas)")); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO replicas (id, internal_addr, started_at, heartbeat_at)
-			VALUES (?, ?, ?, ?)
+		_, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO replicas (id, internal_addr, started_at, heartbeat_at, draining)
+			VALUES (?, ?, ?, ?, ?)
 			ON CONFLICT (id) DO UPDATE SET
 				internal_addr = excluded.internal_addr, started_at = excluded.started_at,
-				heartbeat_at = excluded.heartbeat_at`),
-			r.ID, r.InternalAddr, s.timeArg(r.StartedAt), s.timeArg(r.HeartbeatAt))
+				heartbeat_at = excluded.heartbeat_at, draining = excluded.draining`),
+			r.ID, r.InternalAddr, s.timeArg(r.StartedAt), s.timeArg(r.HeartbeatAt), s.boolArg(r.Draining))
 		return err
 	})
 }
 
 func (s *SQL) HeartbeatReplica(ctx context.Context, id string, at time.Time) error {
-	res, err := s.exec(ctx, "UPDATE replicas SET heartbeat_at = ? WHERE id = ?", s.timeArg(at), id)
+	return s.updateReplica(ctx, "UPDATE replicas SET heartbeat_at = ? WHERE id = ?", s.timeArg(at), id)
+}
+
+func (s *SQL) DrainReplica(ctx context.Context, id string) error {
+	return s.updateReplica(ctx, "UPDATE replicas SET draining = ? WHERE id = ?", s.boolArg(true), id)
+}
+
+func (s *SQL) updateReplica(ctx context.Context, query string, args ...any) error {
+	res, err := s.exec(ctx, query, args...)
 	if err != nil {
 		return err
 	}
@@ -60,7 +68,7 @@ func (s *SQL) DeleteReplica(ctx context.Context, id string) error {
 
 func (s *SQL) ListReplicas(ctx context.Context, liveAfter time.Time) ([]Replica, error) {
 	rows, err := s.query(ctx,
-		"SELECT id, internal_addr, started_at, heartbeat_at FROM replicas WHERE heartbeat_at >= ? ORDER BY id",
+		"SELECT id, internal_addr, started_at, heartbeat_at, draining FROM replicas WHERE heartbeat_at >= ? ORDER BY id",
 		s.timeArg(liveAfter))
 	if err != nil {
 		return nil, err
@@ -69,10 +77,11 @@ func (s *SQL) ListReplicas(ctx context.Context, liveAfter time.Time) ([]Replica,
 	out := []Replica{}
 	for rows.Next() {
 		var r Replica
-		var started, hb any
-		if err := rows.Scan(&r.ID, &r.InternalAddr, &started, &hb); err != nil {
+		var started, hb, draining any
+		if err := rows.Scan(&r.ID, &r.InternalAddr, &started, &hb, &draining); err != nil {
 			return nil, err
 		}
+		r.Draining = scanBool(draining)
 		r.StartedAt = scanTime(started)
 		r.HeartbeatAt = scanTime(hb)
 		out = append(out, r)

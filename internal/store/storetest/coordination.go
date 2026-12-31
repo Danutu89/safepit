@@ -60,6 +60,28 @@ func testReplicas(t *testing.T, st store.Store) {
 		t.Fatalf("replicas after heartbeat: %+v", list)
 	}
 
+	// A draining replica stays in the list, also after its next heartbeats. One
+	// that registers again says itself what it is.
+	must(t, rs.DrainReplica(ctx, "rep-a"))
+	must(t, rs.HeartbeatReplica(ctx, "rep-a", base.Add(3*time.Second)))
+	if err := rs.DrainReplica(ctx, "missing"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("drain missing: %v", err)
+	}
+	list, _ = rs.ListReplicas(ctx, base.Add(time.Second))
+	if len(list) != 2 || !list[0].Draining || list[1].Draining {
+		t.Fatalf("replicas after a drain: %+v", list)
+	}
+	r1.Draining = true
+	must(t, rs.RegisterReplica(ctx, r1, staleBefore))
+	if list, _ = rs.ListReplicas(ctx, staleBefore); len(list) != 2 || !list[0].Draining {
+		t.Fatalf("replicas after one that drains registered again: %+v", list)
+	}
+	r1.Draining = false
+	must(t, rs.RegisterReplica(ctx, r1, staleBefore))
+	if list, _ = rs.ListReplicas(ctx, staleBefore); len(list) != 2 || list[0].Draining {
+		t.Fatalf("replicas after one that serves registered: %+v", list)
+	}
+
 	// A new registration prunes rows older than staleBefore.
 	must(t, rs.RegisterReplica(ctx, store.Replica{ID: "rep-c", InternalAddr: "/tmp/c.sock", StartedAt: base.Add(30 * time.Second), HeartbeatAt: base.Add(30 * time.Second)}, base.Add(10*time.Second)))
 	list, _ = rs.ListReplicas(ctx, base.Add(-time.Hour))
@@ -371,6 +393,12 @@ func testNodeRoutes(t *testing.T, st store.Store) {
 	got, _ = nrs.ListNodeRoutes(ctx, "node1", "", liveAfter, routeAfter)
 	if len(got) != 2 || got[0].ID != "rep-b" || got[0].Busy || got[1].ID != "rep-a" || !got[1].Busy {
 		t.Fatalf("routes with a busy one: %+v", got)
+	}
+	// One that drains comes last, whatever it has.
+	must(t, rs.DrainReplica(ctx, "rep-b"))
+	got, _ = nrs.ListNodeRoutes(ctx, "node1", "", liveAfter, routeAfter)
+	if len(got) != 2 || got[0].ID != "rep-a" || got[0].Draining || got[1].ID != "rep-b" || !got[1].Draining || got[1].Busy {
+		t.Fatalf("routes with a draining one: %+v", got)
 	}
 	must(t, nrs.DeleteNodeRoutes(ctx, "rep-a"))
 	got, _ = nrs.ListNodeRoutes(ctx, "node2", "", liveAfter, routeAfter)

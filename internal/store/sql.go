@@ -815,6 +815,7 @@ func migrationsFor(pg bool) []migration {
 			{version: 31, sql: defaultSizeSchema(pg)},
 			{version: 32, sql: queueSchema(pg)},
 			{version: 33, sql: ownerUseIndex},
+			{version: 34, sql: "ALTER TABLE replicas ADD COLUMN IF NOT EXISTS draining BOOLEAN NOT NULL DEFAULT false"},
 		}
 	}
 	return []migration{
@@ -851,6 +852,7 @@ func migrationsFor(pg bool) []migration {
 		{version: 31, sql: defaultSizeSchema(pg)},
 		{version: 32, sql: queueSchema(pg)},
 		{version: 33, sql: ownerUseIndex},
+		{version: 34, sql: "ALTER TABLE replicas ADD COLUMN draining INTEGER NOT NULL DEFAULT 0"},
 	}
 }
 

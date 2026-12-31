@@ -38,6 +38,7 @@ func TestUpgradeFindsWhoMayUseSecrets(t *testing.T) {
 		}
 		defer db.Close()
 		for _, q := range []string{
+			"ALTER TABLE replicas DROP COLUMN draining",
 			"DROP TABLE secret_uses",
 			"DROP INDEX sandboxes_secret_state",
 			"ALTER TABLE sandboxes DROP COLUMN secret_state",

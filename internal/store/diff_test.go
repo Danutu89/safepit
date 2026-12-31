@@ -322,6 +322,9 @@ func (d *differ) step(ctx context.Context, o *opBytes) string {
 		if o.n(3) == 0 {
 			return name("DeleteReplica") + d.err(st.DeleteReplica(ctx, d.id("r", o.n(3))))
 		}
+		if o.n(4) == 0 {
+			return name("DrainReplica") + d.err(st.DrainReplica(ctx, d.id("r", o.n(3))))
+		}
 		return name("HeartbeatReplica") + d.err(st.HeartbeatReplica(ctx, d.id("r", o.n(3)), d.time(o)))
 	case 30:
 		switch o.n(4) {

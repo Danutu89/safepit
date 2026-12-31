@@ -12,6 +12,7 @@ import (
 func dropPolicies(t *testing.T, db *sql.DB) {
 	t.Helper()
 	for _, q := range []string{
+		"ALTER TABLE replicas DROP COLUMN draining",
 		"DROP INDEX sandboxes_owner_use",
 		"DROP INDEX sandboxes_api_key",
 		"DROP INDEX api_keys_sandbox",
