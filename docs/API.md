@@ -981,6 +981,8 @@ Registration and heartbeat rules:
 | `POST` | `/internal/v1/sandboxes/{id}/snapshot` | `{"new_id", key?}` → `NodeSnapshotResponse {manifest_prefix, env?, vcpus?, memory_mib?, disk_mib?, egress?}` under `sandboxes/<new_id>/fork/` |
 | `POST` | `/internal/v1/sandboxes/restore` | `NodeRestoreRequest {id, template, env?, vcpus?, memory_mib?, disk_mib?, egress?, manifest_prefix, key?, idle_pause_sec?, idle_delete_sec?}` → `NodeSandbox` |
 | `DELETE` | `/internal/v1/snapshots?prefix=…` | `204` (cleans up snapshot blobs after a failed cross-node fork) |
+| `GET` | `/internal/v1/spaces` | `proto.Spaces {sandbox_ids, next?}`: the sandboxes that have something in the node's bucket, whoever they belong to; `?after=` is the `next` of the page before. Empty for a `disk:` store. Feature `spaces` |
+| `DELETE` | `/internal/v1/spaces/{id}` | `204`: deletes all that a sandbox has in the bucket (`sandboxes/<id>/`); `409` if the node has the sandbox or a move of it |
 | `PUT` | `/internal/v1/sandboxes/{id}/egress` | `EgressPolicy` → `204` |
 | `GET` | `/internal/v1/sandboxes/{id}/egress/blocked` | `[]BlockedHost {host, port?, count, last_at}`, latest first; `?within_ms=N`. Wakes nothing |
 | `GET` · `DELETE` | `/internal/v1/sandboxes/{id}/auth/{agent}` | Read current agent session (`proto.AuthBundle`, does not wake or count as activity) or wipe it (`204`) |

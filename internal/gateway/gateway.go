@@ -181,8 +181,9 @@ type Server struct {
 	authSavedAt time.Time // only for the reaper
 
 	pruningHistory  atomic.Bool
-	historyPrunedAt time.Time // only for the reaper
-	eventState                // events.go
+	historyPrunedAt time.Time    // only for the reaper
+	leftoversAt     atomic.Int64 // when the bucket was gone through last, in Unix ns
+	eventState                   // events.go
 	pruningEvents   atomic.Bool
 	eventsPrunedAt  time.Time // only for the reaper
 

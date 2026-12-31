@@ -111,10 +111,12 @@ const (
 	// NodeFeatureSleeps: the node says how its sandboxes sleep (SleepsRequest), and
 	// the steps take and forget of a move.
 	NodeFeatureSleeps = "sleeps"
+	// NodeFeatureSpaces: the calls of spaces.go.
+	NodeFeatureSpaces = "spaces"
 )
 
 // NodeFeatures are those of this version.
-var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun, NodeFeatureGuard, NodeFeatureGuardTimes, NodeFeatureGuardCPU, NodeFeatureGuardEgress, NodeFeatureMove, NodeFeatureResources, NodeFeatureSealed, NodeFeatureSleeps}
+var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun, NodeFeatureGuard, NodeFeatureGuardTimes, NodeFeatureGuardCPU, NodeFeatureGuardEgress, NodeFeatureMove, NodeFeatureResources, NodeFeatureSealed, NodeFeatureSleeps, NodeFeatureSpaces}
 
 // ---- Public API ----
 

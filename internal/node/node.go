@@ -2147,6 +2147,8 @@ func (n *Node) Handler() http.Handler {
 		s, err := n.RestoreSnapshot(r.Context(), req)
 		n.reply(w, r, s, err)
 	})
+	mux.HandleFunc("GET /internal/v1/spaces", n.handleSpaces)
+	mux.HandleFunc("DELETE /internal/v1/spaces/{id}", n.handleDeleteSpace)
 	mux.HandleFunc("DELETE /internal/v1/snapshots", func(w http.ResponseWriter, r *http.Request) {
 		prefix := r.URL.Query().Get("prefix")
 		if prefix == "" {

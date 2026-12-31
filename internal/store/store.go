@@ -422,6 +422,7 @@ type Store interface {
 	QueueStore
 	MoveStore
 	SnapshotKeyStore
+	LeftoverStore
 	SleepStore
 	GuardStore
 
