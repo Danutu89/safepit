@@ -93,6 +93,9 @@ type Config struct {
 	// QueuePoll is how often the gateway looks whether a sandbox that waits can
 	// start, besides when a place gets free on this replica.
 	QueuePoll time.Duration
+	// MoveCheck is how often the gateway looks for sandboxes that somebody asked
+	// to move (0 = every second).
+	MoveCheck time.Duration
 	// RateLimit is the per-API-key request rate limit in req/s (0 = off).
 	// New refuses the values CheckRateLimit does.
 	RateLimit float64
@@ -279,6 +282,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.OwnerCheck <= 0 {
 		cfg.OwnerCheck = ownerCheck
+	}
+	if cfg.MoveCheck <= 0 {
+		cfg.MoveCheck = moveEvery
 	}
 	if cfg.QueuePoll <= 0 {
 		cfg.QueuePoll = queuePoll

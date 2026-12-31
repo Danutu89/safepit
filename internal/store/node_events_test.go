@@ -23,7 +23,7 @@ import (
 func nodeOf200(t testing.TB, st store.Store) (send func(round string)) {
 	t.Helper()
 	ctx, now := t.Context(), time.Now().UTC()
-	gw, err := gateway.New(gateway.Config{Store: st, Domain: "test.local", JoinToken: "jt", ReaperInterval: -1, QueuePoll: time.Hour, OwnerCheck: time.Hour,
+	gw, err := gateway.New(gateway.Config{Store: st, Domain: "test.local", JoinToken: "jt", ReaperInterval: -1, QueuePoll: time.Hour, OwnerCheck: time.Hour, MoveCheck: time.Hour,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if err != nil {
 		t.Fatal(err)

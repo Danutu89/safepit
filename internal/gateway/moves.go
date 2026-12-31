@@ -39,8 +39,8 @@ const (
 	replayBodyLinger = time.Second
 )
 
-// moveEvery is how often the requests are looked at, and moveRetry how long one
-// waits after a try. Variables for tests.
+// moveEvery is Config.MoveCheck, and moveRetry how long a request waits after a
+// try. Variables for tests.
 var (
 	moveEvery    = time.Second
 	moveRetry    = 3 * time.Second
@@ -90,7 +90,7 @@ func (s *Server) moveOver(ctx context.Context, sb store.Sandbox) (store.Sandbox,
 
 // moveLoop does what was asked for, and ends the moves of a gateway that is gone.
 func (s *Server) moveLoop() {
-	t := time.NewTicker(moveEvery)
+	t := time.NewTicker(s.cfg.MoveCheck)
 	defer t.Stop()
 	var wg sync.WaitGroup
 	defer wg.Wait()
