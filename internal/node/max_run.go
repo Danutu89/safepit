@@ -272,12 +272,7 @@ type inputConn struct {
 
 func (c *inputConn) NetConn() net.Conn { return c.Conn }
 
-func (c *inputConn) CloseWrite() error {
-	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
-		return cw.CloseWrite()
-	}
-	return net.ErrClosed // ends both directions
-}
+func (c *inputConn) CloseWrite() error { return closeWrite(c.Conn) }
 
 func (c *inputConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)

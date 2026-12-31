@@ -321,7 +321,8 @@ func TestEgressOverBoundSocket(t *testing.T) {
 	if resp.StatusCode != 200 || string(b) != "reached-upstream" {
 		t.Fatalf("allowed: %d %q", resp.StatusCode, b)
 	}
-	// A request with a body: byte counters surface in the node's view.
+	// Byte counters surface in the node's view: out is all that the guest wrote, so
+	// headers and what is refused below too.
 	presp, err := c.Post(up.URL+"/p", "text/plain", strings.NewReader("hello"))
 	if err != nil {
 		t.Fatal(err)
@@ -335,7 +336,7 @@ func TestEgressOverBoundSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if view.EgressBytesIn != int64(2*len("reached-upstream")) || view.EgressBytesOut != 5 {
+	if view.EgressBytesIn != int64(2*len("reached-upstream")) || view.EgressBytesOut < 5 || view.EgressBytesOut > 1000 {
 		t.Fatalf("view bytes in=%d out=%d", view.EgressBytesIn, view.EgressBytesOut)
 	}
 	dresp, err := c.Get("http://blocked.example.com/")

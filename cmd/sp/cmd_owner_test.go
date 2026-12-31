@@ -81,7 +81,13 @@ func TestOwnerCommand(t *testing.T) {
 	if out := must("ls"); !strings.Contains(out, " cpu-limited-until=") {
 		t.Errorf("%s", out)
 	}
-	if out := must("set", id, "--idle-pause=unset", "--max-run=unset", "--cpu=unset"); strings.Contains(out, "idle-pause") || strings.Contains(out, "max-run") || strings.Contains(out, "cpu=") {
+	if out := must("set", id, "--egress-rate=6.25,512"); !strings.Contains(out, " egress-rate=6.25,512") {
+		t.Errorf("%s", out)
+	}
+	if o, err := a.Store.GetOwner(t.Context(), id); err != nil || o.Limits.EgressRate == nil || *o.Limits.EgressRate != (proto.EgressRate{BytesPerSec: 6250000, BurstBytes: 536870912}) {
+		t.Errorf("the limits of the account: %+v %v", o.Limits, err)
+	}
+	if out := must("set", id, "--idle-pause=unset", "--max-run=unset", "--cpu=unset", "--egress-rate=unset"); strings.Contains(out, "egress-rate") || strings.Contains(out, "idle-pause") || strings.Contains(out, "max-run") || strings.Contains(out, "cpu=") {
 		t.Errorf("%s", out)
 	}
 	_, err = c.CreateSandbox(t.Context(), proto.CreateSandboxRequest{MemoryMiB: 2048})
@@ -105,7 +111,8 @@ func TestOwnerCommand(t *testing.T) {
 	fs.SetOutput(io.Discard)
 	ownerTimeFlags(fs, new([]func(*store.OwnerLimits)))
 	ownerCPUFlag(fs, new([]func(*store.OwnerLimits)))
-	for _, bad := range []string{"--idle-pause=never", "--idle-pause=30", "--idle-pause=..", "--max-run=2h..never", "--max-run=0", "--cpu=mine", "--max-run=1.5s", "--max-run=-1h"} {
+	ownerEgressFlag(fs, new([]func(*store.OwnerLimits)))
+	for _, bad := range []string{"--idle-pause=never", "--idle-pause=30", "--idle-pause=..", "--max-run=2h..never", "--max-run=0", "--cpu=mine", "--egress-rate=0", "--egress-rate=x", "--egress-rate=NaN", "--egress-rate=6,-1", "--egress-rate=1e300", "--max-run=1.5s", "--max-run=-1h"} {
 		if fs.Parse([]string{bad}) == nil {
 			t.Errorf("%s is fine", bad)
 		}

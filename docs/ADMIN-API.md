@@ -49,9 +49,9 @@ Conventions are those of [API.md](API.md#errors-and-limits): JSON, [strict bodie
 {"version": "0.2.0", "features": ["keys", "secrets", "limits"], "event_retention_sec": 2592000, "usage_grace_sec": 86400}
 ```
 
-The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events`, `agent_accounts` and `queue`. One is there only when all of it works.
+The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events`, `agent_accounts`, `queue` and `owner_guard`. One is there only when all of it works.
 
-⬜ Agreed but not built yet, so no server has these names: `owner_guard` ([guards](#guards)), `disk_usage` ([disks in the usage](#disks-and-all-traffic)) and `owner_nodes` ([nodes of an owner](#nodes-of-an-owner)). A server without the name refuses the fields that belong to it with `400`, so send them only when it is there. Until `owner_guard` is there, a server may know a part of the guards already.
+⬜ Agreed but not built yet, so no server has these names: `disk_usage` ([disks in the usage](#disks-and-all-traffic)) and `owner_nodes` ([nodes of an owner](#nodes-of-an-owner)). A server without the name refuses the fields that belong to it with `400`, so send them only when it is there.
 
 ## Errors
 
@@ -152,7 +152,7 @@ PATCH /admin/v1/owners/ws_7f3k
 
 ## Guards
 
-🟡 **Partly built.** `max_snapshots`, `max_requests`, `max_starts`, `starts_blocked`, `idle_pause`, `max_run` and `cpu` work. `egress_rate` is ⬜ not built yet, and a server refuses it with `400`. `owner_guard` is in `features` once all of this section works.
+With `owner_guard` in `features`. What of it ran where is in the [roadmap](ROADMAP.md).
 
 More limits for `PATCH /admin/v1/owners/{owner}`, for accounts that whoever runs the server can't trust yet, such as those of a free plan. Every one is optional. Left out, nothing changes for the owner, so a server that sets none works as before.
 
@@ -273,13 +273,15 @@ With `"cpu": "shared"` a sandbox can lose vCPUs for a while, for one of two reas
 
 ### Outgoing traffic
 
-⬜ Not built yet.
-
 `egress_rate` is one bucket for each sandbox: `burst_bytes` at full speed, which come back at `bytes_per_sec`, and that rate once they are used up.
 
 - It holds for all that leaves the sandbox together: requests to the internet, SSH and other tunnels, previews, and the answers of exec, files, terminals and the desktop.
 - What comes in is not limited.
-- The bucket fills while the sandbox sleeps. A new sandbox and a fork begin with a full one.
+- The bucket fills while the sandbox sleeps. A new sandbox and a fork begin with a full one, and so does one that wakes on another node.
+- What leaves counts as it does on the wire, with headers and encryption, also when the egress policy then refuses it. What the node itself asks a sandbox doesn't count, nor does the output of a command that is read again from the history.
+- Nothing is lost or refused: whoever sends has to wait. Connections that send at the same time take turns.
+- `bytes_per_sec` is at least 1024, and `burst_bytes` can be 0. Another rate holds within seconds, also for connections that are open.
+- `sp owner set --egress-rate 6.25,512` sets it from the command line, in MB a second and MiB.
 
 ## Suspension
 
@@ -531,7 +533,7 @@ A node counts how long each of its sandboxes **ran**: from the moment it runs un
 - Each item has `disk_mib_sec`: the size chosen for the disk, in MiB, times the seconds that the sandbox existed. That is from its create to its delete, also while it is paused, hibernated, or its node is away. Waiting for a place and being `lost` don't count. A resize counts from when it is done. It doesn't say how full the disk is.
 - Final hours are as above. Counting begins with the upgrade of the server.
 
-With `owner_guard`, `egress_bytes_out` has all that leaves a sandbox, as [`egress_rate`](#outgoing-traffic) counts it, and not only what goes through the egress proxy. This holds for all owners. `egress_bytes_in` stays that of the proxy.
+With `owner_guard`, `egress_bytes_out` has all that leaves a sandbox, as [`egress_rate`](#outgoing-traffic) counts it, and not only what goes through the egress proxy. This holds for all owners, on nodes with `guard_egress` in their `features`; an older one counts only the proxy. `egress_bytes_in` stays that of the proxy.
 
 With `owner_nodes`, what ran on [nodes of the owner](#nodes-of-an-owner) is in items of its own, with `"own_node": true`.
 
@@ -823,7 +825,7 @@ What the service must do:
 | Usage | Not counted; the node is in `unmetered_nodes` |
 | Events | Those of the gateway; what the node does by itself is `reconciled` |
 | Who ran a command | `by` isn't there |
-| [Guards](#guards), of which ⬜ `egress_rate`. Also `idle_pause_sec` of `-1`, whoever asks for it | `max_snapshots`, `max_requests` and `max_starts` hold, since the gateway checks them. An owner with any of the others gets no sandbox there: `409 node_too_old`. For one that is there already they don't hold until the node is upgraded, except that the gateway refuses to wake it while starts are blocked |
+| [Guards](#guards). Also `idle_pause_sec` of `-1`, whoever asks for it | `max_snapshots`, `max_requests` and `max_starts` hold, since the gateway checks them. An owner with any of the others gets no sandbox there: `409 node_too_old`. For one that is there already they don't hold until the node is upgraded, except that the gateway refuses to wake it while starts are blocked |
 
 **Going back.** An older gateway ignores [guards](#guards) that are set and applies none; its own `PATCH` of `limits` removes them. A node keeps what it knows of them in files of their own, not in the records of its sandboxes, so an older node can still take those back. It then applies none of them either.
 

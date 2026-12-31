@@ -215,6 +215,7 @@ type entry struct {
 	// Set once in newEntry, usable without the lock.
 	proxy    *egress.Proxy
 	guestRT  *http.Transport
+	out      *outgoing // see outgoing.go
 	guestCli *guest.Client
 
 	proxySrv *http.Server
@@ -505,17 +506,23 @@ func (n *Node) newEntry(id string, policy *proto.EgressPolicy) *entry {
 
 // newEntryWith is newEntry with the proxy given, which has policy.
 func (n *Node) newEntryWith(id string, policy *proto.EgressPolicy, proxy *egress.Proxy) *entry {
-	e := &entry{id: id, policy: policy, proxy: proxy, meter: n.meter}
+	e := &entry{id: id, policy: policy, proxy: proxy, meter: n.meter, out: newOutgoing()}
 	e.state.moved = func(state string) { e.meter.moved(e, state) }
 	e.vmID.Store(id)
 	e.trim.at.Store(time.Now().UnixNano())
 	e.proxy.Logger = n.log
 	n.limitProxy(e.proxy)
 	e.guestRT = transport.RoundTripper(func(ctx context.Context) (net.Conn, error) {
-		return n.cfg.Runtime.Dial(ctx, e.vm(), proto.VsockControlPort)
+		return e.out.dialed(n.cfg.Runtime.Dial(ctx, e.vm(), proto.VsockControlPort))
 	})
-	e.guestCli = &guest.Client{Base: "http://guest", HTTP: &http.Client{Transport: e.guestRT}, MaxResponse: 1 << 20}
+	e.guestCli = &guest.Client{Base: "http://guest", HTTP: &http.Client{Transport: staysHere{e.guestRT}}, MaxResponse: 1 << 20}
 	return e
+}
+
+// bytes is what came from the internet and what left e, by this process.
+func (e *entry) bytes() (in, out int64) {
+	in, _ = e.proxy.Bytes()
+	return in, e.out.total.Load()
 }
 
 // limitProxy applies the operator's rules about the node and its network.
@@ -656,7 +663,7 @@ func (n *Node) startProxy(e *entry) error {
 	}
 	e.proxyLn = ln
 	e.egressAddr = addr
-	ln = egress.LimitListener(ln, maxEgressConns)
+	ln = outListener{egress.LimitListener(ln, maxEgressConns), e.out}
 	e.proxySrv = &http.Server{Handler: e.proxy, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 	go e.proxySrv.Serve(ln)
 	return nil
@@ -811,7 +818,7 @@ func (n *Node) free(e *entry) {
 }
 
 func (n *Node) view(e *entry) *proto.NodeSandbox {
-	in, out := e.proxy.Bytes()
+	in, out := e.bytes()
 	v := &proto.NodeSandbox{
 		IdlePauseSec:   e.shownIdle.Load(),
 		RunEndsAt:      e.runEndsAt(),
@@ -1539,7 +1546,7 @@ func (n *Node) closeOne(e *entry, places chan struct{}) error {
 		return nil
 	}
 	n.awaitMemory(e)
-	if e.guard.MaxRun != nil || e.guard.CPU != nil {
+	if e.guard.MaxRun != nil || e.guard.CPU != nil || e.guard.Egress != nil {
 		n.saveClock(e) // with the last call, and what it used
 	}
 	places <- struct{}{}
@@ -2082,6 +2089,7 @@ func (n *Node) serveGuest(w http.ResponseWriter, r *http.Request) {
 	req, closed := e.whileOpen(req, cutWithRun(r))
 	defer closed()
 	w = noteInput(w, req, e)
+	req = leaves(req, true)
 	rec := n.recordExec(e, body, byIn(r.Context()))
 	defer rec.finish()
 	path := "/" + r.PathValue("path")
@@ -2143,9 +2151,10 @@ func (n *Node) servePreview(w http.ResponseWriter, r *http.Request) {
 	defer done()
 	req, closed := e.whileOpen(req, true)
 	defer closed()
+	req = leaves(req, true)
 	id := e.vm()
 	rt := transport.RoundTripper(func(ctx context.Context) (net.Conn, error) {
-		return n.cfg.Runtime.Dial(ctx, id, proto.VsockPreviewPort)
+		return e.out.dialed(n.cfg.Runtime.Dial(ctx, id, proto.VsockPreviewPort))
 	})
 	defer rt.CloseIdleConnections()
 	path, rawPath := "/"+r.PathValue("path"), ""

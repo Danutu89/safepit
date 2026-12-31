@@ -220,6 +220,7 @@ func cmdOwnerSet(args []string) error {
 	var times []func(*store.OwnerLimits)
 	ownerTimeFlags(fs, &times)
 	ownerCPUFlag(fs, &times)
+	ownerEgressFlag(fs, &times)
 	template := fs.String("default", "", "template that sandboxes start from when a create names none; empty = that of the server")
 	snapshot := fs.String("default-snapshot", "", "or a snapshot of the owner, by name or id")
 	var size proto.OwnerDefault
