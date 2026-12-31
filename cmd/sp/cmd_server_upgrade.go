@@ -215,6 +215,7 @@ func cmdServerUpgrade(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
+	syscall.Umask(0o022) // others run what is installed; what they may not read says so
 	u.host = systemdHost{}
 	u.isRoot = func() bool { return os.Geteuid() == 0 }
 	u.free = freeBytesAt
@@ -526,9 +527,18 @@ func countOf(st *serverStatus) string {
 func describeOld(old []oldProcess) string {
 	var s []string
 	for _, o := range old {
-		s = append(s, fmt.Sprintf("%s until %s", o.Version, o.Until))
+		open := counts(o.Open)
+		if open == "" {
+			s = append(s, o.Version+" has only idle connections")
+			continue
+		}
+		line := o.Version + " has " + open + " open"
+		if t, err := time.Parse(time.RFC3339Nano, o.Until); err == nil && !t.IsZero() {
+			line += ", until " + t.Local().Format("2006-01-02 15:04") + " at most"
+		}
+		s = append(s, line)
 	}
-	return strings.Join(s, ", ")
+	return strings.Join(s, "; ")
 }
 
 // checkStep refuses an upgrade that skips a minor version, up or down.
@@ -703,7 +713,7 @@ func (u *serverUpgrade) release(ctx context.Context) (target, dir, staged string
 			return src.version, dir, "", nil
 		}
 	}
-	staged, err = os.MkdirTemp(u.lib("versions"), "."+cmpOr(u.want, "new")+".partial-")
+	staged, err = newVersionDir(u.lib("versions"), cmpOr(u.want, "new"))
 	if err != nil {
 		return "", "", "", err
 	}
@@ -718,6 +728,16 @@ func (u *serverUpgrade) release(ctx context.Context) (target, dir, staged string
 		return v, dir, "", nil
 	}
 	return v, dir, staged, nil
+}
+
+// newVersionDir is where the files of a version are put before it has its name.
+// Everybody may read it: /usr/local/bin/sp leads there.
+func newVersionDir(versions, v string) (string, error) {
+	dir, err := os.MkdirTemp(versions, "."+v+".partial-")
+	if err != nil {
+		return "", err
+	}
+	return dir, os.Chmod(dir, 0o755)
 }
 
 func cmpOr(a, b string) string {
@@ -808,7 +828,7 @@ func (u *serverUpgrade) keepInstalled(ctx context.Context, v string) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.MkdirTemp(u.lib("versions"), "."+v+".partial-")
+	tmp, err := newVersionDir(u.lib("versions"), v)
 	if err != nil {
 		return err
 	}
@@ -1260,8 +1280,9 @@ func (u *serverUpgrade) done(from, target, way string, after *serverStatus) {
 	line := fmt.Sprintf("upgraded %s: %s -> %s, %s", u.svc.name(), from, target, how)
 	if after != nil {
 		line += fmt.Sprintf("; %d sandboxes", after.kept())
-		if len(after.Old) > 0 {
-			line += "; draining: " + describeOld(after.Old)
+		busy := slices.DeleteFunc(slices.Clone(after.Old), func(o oldProcess) bool { return len(o.Open) == 0 })
+		if len(busy) > 0 {
+			line += "; still draining: " + describeOld(busy)
 		}
 	}
 	fmt.Fprintln(cliOut, line)

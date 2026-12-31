@@ -87,7 +87,7 @@ func writeInstallation(w io.Writer, in *app.Installation) {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", sanitizeCell(cmp.Or(g.ID, "-")), sanitizeCell(cmp.Or(g.Version, "not known")), state,
 			g.Since.Local().Format(time.DateTime), sanitizeCell(cmp.Or(g.Host, "-")), sanitizeCell(cmp.Or(g.Instance, "-")))
 		for _, o := range g.Old {
-			fmt.Fprintf(tw, "  pid %d\t%s\tdraining: %s\t\t\t\n", o.PID, sanitizeCell(o.Version), cmp.Or(counts(o.Open), "only idle connections"))
+			fmt.Fprintf(tw, "  pid %d\t%s\tdraining\t\t\tstill open: %s\n", o.PID, sanitizeCell(o.Version), cmp.Or(counts(o.Open), "only idle connections"))
 		}
 	}
 	fmt.Fprintln(tw, "\t\t\t\t\t")

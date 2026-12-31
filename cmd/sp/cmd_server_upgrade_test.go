@@ -939,6 +939,31 @@ func TestServerUpgradeRestartWhenOneSideCannotHandOver(t *testing.T) {
 	}
 }
 
+// /usr/local/bin/sp leads into the directory of a version: everybody on the
+// machine runs it, also the one that is kept to go back to.
+func TestServerUpgradeLeavesSpForEverybody(t *testing.T) {
+	w := newServerWorld(t, "0.1.0")
+	code, out, err := w.run("--from", w.release("0.2.0"))
+	wantCode(t, code, 0, out, err)
+	for _, v := range []string{"0.1.0", "0.2.0"} {
+		for _, p := range []string{w.lib("versions", v), w.lib("versions", v, "sp")} {
+			if st, err := os.Stat(p); err != nil || st.Mode().Perm() != 0o755 {
+				t.Errorf("%s: %v %v, want 0755", p, st.Mode(), err)
+			}
+		}
+	}
+}
+
+// What still drains is said in a line that can be read.
+func TestDescribeOld(t *testing.T) {
+	until := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
+	got := describeOld([]oldProcess{{Version: "0.1.4", Until: until, Open: map[string]int{"exec": 2, "ssh": 1}}, {Version: "0.1.3", Until: until}})
+	at := time.Now().Add(time.Hour).Local().Format("2006-01-02 15:04")
+	if want := "0.1.4 has 1 ssh, 2 exec open, until " + at + " at most; 0.1.3 has only idle connections"; got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
+}
+
 // Behind a load balancer the public URL may lead to another host, which has the
 // version before: the process here is asked, at its own address.
 func TestServerUpgradeProvesTheProcessHere(t *testing.T) {
