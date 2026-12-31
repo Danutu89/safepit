@@ -81,6 +81,12 @@ type Replica struct {
 	// Draining: it ends once what it has is over. It gets nothing new that
 	// another replica can take.
 	Draining bool `json:"draining,omitempty"`
+	// Version, Host and Instance say which process of the installation it is,
+	// for sp server status --all: only ListReplicas has them. One from before
+	// they were kept has none.
+	Version  string `json:"version,omitempty"`
+	Host     string `json:"host,omitempty"`
+	Instance string `json:"instance,omitempty"`
 
 	Busy bool `json:"-"` // only of ListNodeRoutes: all tunnels of the node are in use there
 }

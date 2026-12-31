@@ -405,6 +405,7 @@ func cmdServerStatus(args []string) error {
 	dataDir := fs.String("data-dir", defaultDataDir(), "the data directory of the server or node")
 	instance := fs.String("instance", "", "which server, when several run on the directory: its --instance, or its role")
 	asJSON := fs.Bool("json", false, "print what the server answers")
+	all := fs.Bool("all", false, "every gateway and node that shares the database of the gateway here, and what is left to upgrade")
 	parseFlags(fs, args)
 	if err := noMoreArgs(fs, fs.Args()); err != nil {
 		return err
@@ -421,6 +422,9 @@ func cmdServerStatus(args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	if *all {
+		return printInstallation(ctx, *dataDir, names, *asJSON)
+	}
 	found := false
 	for _, name := range names {
 		raw, err := app.ReadStatus(ctx, *dataDir, name)

@@ -74,7 +74,7 @@ var helpGroups = []helpGroup{
 	{"On the server itself", []helpLine{
 		{"server [flags]", "run gateway + node (or one role with --role)"},
 		{"server upgrade [vX.Y.Z]", "upgrade this server while its sandboxes run (--check, --to-previous)"},
-		{"server status", "show which process serves, and what older ones still have open"},
+		{"server status [--all]", "what serves here and what older processes still have open, or every gateway and node"},
 		{"join <gateway-url>", "add this machine as a node (join token in SAFEPIT_JOIN_TOKEN)"},
 		{"doctor [flags]", "check this host for a production runtime"},
 		{"template pull <name>", "install another template, like docker, without Docker"},

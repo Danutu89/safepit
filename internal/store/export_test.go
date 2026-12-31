@@ -42,6 +42,16 @@ func openWith(ctx context.Context, dsn, path string, lite bool, o MigrateOptions
 // NewestMigration is the last one that this program knows.
 func NewestMigration() int { all := migrationsFor(true); return all[len(all)-1].version }
 
+// MigrationsAfter are those that a database at version v misses.
+func MigrationsAfter(v int) (versions []int) {
+	for _, m := range migrationsFor(true) {
+		if m.version > v {
+			versions = append(versions, m.version)
+		}
+	}
+	return versions
+}
+
 // SameMigrations is whether both databases have the same migrations.
 func SameMigrations() bool {
 	return slices.EqualFunc(migrationsFor(true), migrationsFor(false), func(a, b migration) bool { return a.version == b.version })

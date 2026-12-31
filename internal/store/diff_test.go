@@ -316,7 +316,7 @@ func (d *differ) step(ctx context.Context, o *opBytes) string {
 	case 28:
 		// staleBefore is before every time used here: another differ's
 		// replicas must survive.
-		r := store.Replica{ID: d.id("r", o.n(3)), InternalAddr: "a", StartedAt: d.time(o), HeartbeatAt: d.time(o)}
+		r := store.Replica{ID: d.id("r", o.n(3)), InternalAddr: "a", StartedAt: d.time(o), HeartbeatAt: d.time(o), Version: "v", Host: "h", Instance: "i"}
 		return name("RegisterReplica") + d.err(st.RegisterReplica(ctx, r, diffBase))
 	case 29:
 		if o.n(3) == 0 {

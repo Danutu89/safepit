@@ -37,7 +37,7 @@ func testReplicas(t *testing.T, st store.Store) {
 	ctx := context.Background()
 	base := us(time.Now())
 	staleBefore := base.Add(-10 * time.Second)
-	r1 := store.Replica{ID: "rep-a", InternalAddr: "/tmp/a.sock", StartedAt: base, HeartbeatAt: base}
+	r1 := store.Replica{ID: "rep-a", InternalAddr: "/tmp/a.sock", StartedAt: base, HeartbeatAt: base, Version: "1.2.3", Host: "h1", Instance: "gateway-1"}
 	must(t, rs.RegisterReplica(ctx, r1, staleBefore))
 	must(t, rs.RegisterReplica(ctx, store.Replica{ID: "rep-b", InternalAddr: "/tmp/b.sock", StartedAt: base, HeartbeatAt: base.Add(time.Second)}, staleBefore))
 
@@ -45,6 +45,9 @@ func testReplicas(t *testing.T, st store.Store) {
 	must(t, err)
 	if len(list) != 2 || list[0].ID != "rep-a" || list[1].ID != "rep-b" || list[0].InternalAddr != "/tmp/a.sock" {
 		t.Fatalf("replicas: %+v", list)
+	}
+	if a, b := list[0], list[1]; a.Version != "1.2.3" || a.Host != "h1" || a.Instance != "gateway-1" || b.Version != "" {
+		t.Fatalf("what the replicas are: %+v", list)
 	}
 	if !list[0].StartedAt.Equal(base) || !list[0].HeartbeatAt.Equal(base) {
 		t.Fatalf("replica times: %+v", list[0])

@@ -260,6 +260,7 @@ func (m *Memory) ListNodeRoutes(ctx context.Context, nodeID, excludeReplicaID st
 			continue
 		}
 		rp.Busy = rt.conns == 0
+		rp.Version, rp.Host, rp.Instance = "", "", ""
 		out = append(out, rp)
 	}
 	last := func(yes bool) int {

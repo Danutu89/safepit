@@ -49,7 +49,7 @@ Every remote command also accepts `--url URL` to target a different gateway for 
 | `sp skills install [-y]` | Teach the coding agents on this computer to use Safepit |
 | `sp upgrade [--check] [version]` | Replace `sp` with a newer release (`sp update` alias) |
 | `sudo sp server upgrade [version]` | Upgrade the Safepit service of a server while its sandboxes run |
-| `sudo sp server status` | Which process runs the server of this machine, and what older ones still have open |
+| `sudo sp server status [--all]` | Which process runs the server of this machine and what older ones still have open, or every gateway and node with its version |
 | `sp version` | Print the version of this `sp` |
 
 `sp help` prints the commands by task, and `sp help <command>` (or `sp <command> -h`) the flags of one. After a mistyped or guessed name, such as `sp delete` or `--workdir`, `sp` names the command or flag that was probably meant, and exits without doing anything.
@@ -1062,7 +1062,7 @@ What it does:
 1. **Checks** that it runs as root, which unit runs, that the release exists and is signed ([SECURITY.md](../SECURITY.md#intended-not-vulnerabilities)), that it doesn't skip a minor version up or down, that there is 1 GiB free, and what the running process reports: sandboxes that it can't hand over, or two old processes that still drain, stop it here.
 2. **Downloads** the binary, `SHA256SUMS` and the unit into `/usr/local/lib/safepit/versions/<version>/` while the service runs, and the Firecracker or gVisor that the new version pins into `/usr/local/lib/safepit/firecracker-<version>/` or `gvisor-<version>/`, all checked.
 3. **Backs up** a SQLite database into `<data-dir>/backups/` when the new version has migrations to run (`sp migrate --check`). For Postgres it asks whether there is a backup, then runs `sp migrate` of the new version.
-4. **Hands over:** writes the path of the new binary to `<data-dir>/next-version` and runs `systemctl reload`. A unit without `ExecReload`, or a process of a version from before handovers, gets a restart instead: it says what ends (sandboxes with gVisor or without the jailer) and what stays (jailed Firecracker VMs, hibernated sandboxes), and asks first, or needs `--yes`. Gateway replicas don't hand over: a new replica starts beside each, `@N` beside `@N+100` and back, and the old one drains once the new one answers `GET /readyz`.
+4. **Hands over:** writes the path of the new binary to `<data-dir>/next-version` and runs `systemctl reload`. A unit without `ExecReload`, or a process of a version from before handovers, gets a restart instead: it says what ends (sandboxes with gVisor or without the jailer) and what stays (jailed Firecracker VMs, hibernated sandboxes), and asks first, or needs `--yes`. Gateway replicas are reloaded one after the other. Only from a version that can't hand over, a new unit starts beside each and the old one drains: [CONFIGURATION.md](CONFIGURATION.md#upgrades).
 5. **Installs** `/usr/local/bin/sp` as a link to the new version, with a rename, and its unit. The last three versions stay, and every one that a process still runs.
 6. **Proves** it: the version on `/healthz`, as many sandboxes as before, and a test sandbox that runs one command (with `SAFEPIT_API_KEY` or `/etc/safepit/api-key`; without a key it says it left that out).
 
@@ -1099,6 +1099,25 @@ Safepit 0.2.0 (all), pid 4242, since 2026-12-31 14:02:11
 ```
 
 It asks the process itself, on this machine, and names the sandboxes that a handover would end. `--instance` picks one of several servers on the same `--data-dir`, such as `gateway-1`; `--json` is for programs.
+
+`sudo sp server status --all` works on any host with a gateway, and shows all that share its database:
+
+```text
+GATEWAY        VERSION  STATE     SINCE                HOST  INSTANCE
+r1f0c2a9b7d11  0.2.0    serves    2026-12-31 14:02:11  gw1   gateway-1
+r8c1e44d20a3f  0.1.4    draining  2026-12-20 09:12:40  gw1   gateway-1
+r55d0b7e91c62  0.1.4    serves    2026-12-20 09:15:02  gw2   gateway-1
+
+NODE  VERSION  STATE  LAST HEARTBEAT       SANDBOXES
+n1    0.1.4    ready  2026-12-31 14:02:40  12
+
+left to upgrade to 0.2.0: 1 gateway (r55d0b7e91c62), 1 node (n1); 1 gateway still drains
+```
+
+- The version to upgrade to is the newest one that runs here.
+- A gateway from before this command has no name and no version there.
+- What the old process of a node still has open is known only to that node: run `sp server status` there.
+- `--json` prints the same for programs.
 
 ## Local administration commands
 

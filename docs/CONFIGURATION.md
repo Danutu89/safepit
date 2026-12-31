@@ -159,8 +159,8 @@ Good to know:
 | `--rate-burst` | `ceil(rate)` | Per-API-key burst size (`429` + `Retry-After` above limit) |
 | `--max-sandboxes-per-owner` | `0` (unlimited) | Maximum live sandboxes per owner (`429` on create or fork above limit). `sp owner set` gives [one owner](CLI.md#limits-of-an-owner) another |
 | `--ha` | off | Run as an HA gateway replica on a shared SQL store |
-| `--relay-listen` | off (Unix socket in `--data-dir`) | With `--ha` and Postgres: `host:port` on which replicas on other hosts reach this one, over TLS ([below](#gateway-ha-on-several-hosts-postgres)) |
-| `--relay-advertise` | the `--relay-listen` address | `host:port` that the other replicas dial |
+| `--relay-listen` | off (Unix socket in `--data-dir`) | With `--ha` and Postgres: `host:port`, or `host:first-last`, on which replicas on other hosts reach this one, over TLS ([below](#gateway-ha-on-several-hosts-postgres)). Of a range each process takes the first free port |
+| `--relay-advertise` | the `--relay-listen` address | `host:port` that the other replicas dial; with a range, one of the same length: the first port stands for the first, and so on |
 | `--reuse-port` | off | Allow multiple gateway processes to share `--listen` (`SO_REUSEPORT`) |
 | `--drain-delay` | `15s` | With `--ha`: how long a replica that stops goes on serving after `/readyz` says `503`, until the load balancer has noticed (`0` = do not wait). Skipped when no other replica is there |
 | `--drain-timeout` | `0` (as `--shutdown-timeout`; `10m` in `safepit-gateway@.service`) | With `--ha` and `--role=gateway`: how long it then waits for all that is open, also terminals, tunnels, and previews. [What a replica waits for](INSTALL.md#what-a-replica-waits-for) |
@@ -244,13 +244,13 @@ sp join http://127.0.0.1:8080 --data-dir=/var/lib/safepit-node
 
 For a new version too: the first new replica brings the SQLite database up to date, after a [copy](INSTALL.md#going-back-to-the-version-before) of it. While it copies, the writes of the old replica wait: 1.3 s for 170 MB on a Mac with an SSD. To do that at a time of your choice, run `sp migrate --data-dir=/var/lib/safepit` before.
 
+With the systemd units, `systemctl reload safepit-gateway@1` and then `@2` is all it takes: a new process takes the place of each, and the old one drains. `sudo sp server upgrade` does that with a new release ([Upgrades](#upgrades)), and `sp server handover` without systemd. By hand, or for a version that can't hand over:
+
 1. Start a new gateway replica on the same `--listen` and `--data-dir`.
 2. Wait until the new replica serves: `GET /readyz` answers `200`, or, on a port that they share, its log says so.
 3. Send `SIGTERM` or `SIGINT` to the old replica.
 
 The old replica answers `503` on `/readyz` and goes on serving for `--drain-delay`. Then it gives up the reaper lease, hands its nodes over to the other replicas, closes its port, and waits for all that is open, for up to `--drain-timeout`. `/healthz` answers `200` all the time: it says that the process lives, `/readyz` whether to send it requests. The steps are in [ARCHITECTURE.md](ARCHITECTURE.md#shutdown-and-roles).
-
-`sudo sp server upgrade` does these steps for each `safepit-gateway@N` with a new release ([Upgrades](#upgrades)).
 
 ### Good to know
 
@@ -272,14 +272,16 @@ Replicas on different hosts share a Postgres database instead of a data director
 
 # Host 1 (10.0.0.1)
 sp server --role=gateway --ha --store=postgres --listen=:8080 --data-dir=/var/lib/safepit \
-  --relay-listen=10.0.0.1:7443 --public-url https://safepit.example.com --domain example.com
+  --relay-listen=10.0.0.1:7443-7445 --public-url https://safepit.example.com --domain example.com
 
 # Host 2 (10.0.0.2)
 sp server --role=gateway --ha --store=postgres --listen=:8080 --data-dir=/var/lib/safepit \
-  --relay-listen=10.0.0.2:7443 --public-url https://safepit.example.com --domain example.com
+  --relay-listen=10.0.0.2:7443-7445 --public-url https://safepit.example.com --domain example.com
 ```
 
-Put a load balancer in front of `--listen`, for clients and nodes, with `GET /readyz` as its health check. It has to notice a `503` there within `--drain-delay`. Every replica must reach the relay port of every other one. Nobody else needs to, so close it to the rest in your firewall, although it lets in only replicas with the same cluster secret.
+Put a load balancer in front of `--listen`, for clients and nodes, with `GET /readyz` as its health check. It has to notice a `503` there within `--drain-delay`. Every replica must reach the relay ports of every other one. Nobody else needs to, so close them to the rest in your firewall, although they let in only replicas with the same cluster secret.
+
+**Why three ports:** a replica that [hands over](CLI.md#sp-server-upgrade) to a new process keeps its port until its last connection ends, and up to two such processes may be left. Each writes the port that it has into the database, so the others need no configuration. Two replicas on one host need six. With a single port the server works, but a reload fails, and the old process serves on: change the flag to a range and reload once more.
 
 ### Upgrading replicas on Postgres
 
@@ -297,7 +299,7 @@ Give `sp migrate` a direct connection to Postgres, not one through a pooler in t
 
 ### Good to know on several hosts
 
-- With `--relay-listen=:7443` or behind NAT, say with `--relay-advertise=host:port` what the others dial.
+- With `--relay-listen=:7443-7445` or behind NAT, say with `--relay-advertise=host:7443-7445` what the others dial.
 - The clocks of the hosts must agree to within a few seconds: replicas judge each other by the time of the last heartbeat.
 - `--relay-listen` stops the start with an error without `--ha`, with any store but Postgres, without an address that others can dial, without a cluster secret in `SAFEPIT_CLUSTER_SECRET` or `<data-dir>/cluster-secret`, with one shorter than 32 bytes, and when the replicas that run on the database have another one.
 - Replicas on one host don't need it. They keep the Unix socket.
@@ -325,9 +327,9 @@ How it works: [ARCHITECTURE.md](ARCHITECTURE.md#relay-between-hosts).
 | `/usr/local/lib/safepit/versions/<version>/` | `sp`, `SHA256SUMS` and the unit of a release. `/usr/local/bin/sp` is a link to the current one. The last three stay, and every one that a process still runs |
 | `/usr/local/lib/safepit/previous` | The version that ran before the last upgrade: where `--to-previous` goes |
 | `/usr/local/lib/safepit/firecracker-<version>/`, `gvisor-<version>/` | The runtime of each version, with links in `/usr/local/bin`. A node takes `firecracker`, `jailer` and `runsc` by their real paths when it starts, so it goes on with its own until it is replaced |
-| `<data-dir>/next-version` | One line, the absolute path of the binary that `systemctl reload` starts (`0600`, root). Written before the reload and removed after it; a run removes one that a run that stopped left |
+| `<data-dir>/next-version` | The absolute path of the binary that `systemctl reload` starts (`0600`, root), and `--allow-loss` or `--end-old` on lines of their own. Written before the reload and removed after it; a run removes one that a run that stopped left |
 | `<data-dir>/backups/` | SQLite backups made before migrations (`0700`) |
 
-**Gateway replicas take turns between two numbers.** A replica is `safepit-gateway@N` or `safepit-gateway@N+100`: an upgrade starts the other number with the new version, waits for `GET /readyz`, enables it, disables the old one, and stops it, which drains. With `@1` and `@2`, the next version runs as `@101` and `@102`, and the one after as `@1` and `@2` again. A run that stopped half way finds both numbers of a pair running, keeps the one of the new version, and stops the other.
+**Gateway replicas are reloaded one after the other**, and keep their numbers: `safepit-gateway@1` stays `@1`.
 
-🟡 On one host the replicas share the port, so `GET /readyz` may be answered by either: until each replica has an address of its own, the upgrade also waits for the new unit to be active.
+**Once, from a version that can't hand over,** a new unit starts beside each old one instead: `safepit-gateway@101` beside `@1`, or `@1` beside `@101`. When it is active and `GET /readyz` answers, it is enabled, and the old one is disabled and stopped, which drains. A run that stopped half way finds both numbers of a pair running, keeps the one of the new version, and stops the other. From then on `@101` is reloaded like any other.
