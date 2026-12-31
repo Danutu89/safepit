@@ -105,6 +105,7 @@ if on "$bare curl -fsS -m 10 https://example.com" >/dev/null 2>&1; then
 fi
 
 # A restart of the server, clean or kill -9, keeps the sandboxes.
+sh scripts/test-server-handover.sh "$id"
 sh scripts/test-server-restart.sh "$id"
 
 # Temporary files take disk, not memory.
