@@ -38,7 +38,7 @@ func TestRequestsAndHeartbeatsDoNotReadEverySandbox(t *testing.T) {
 			t.Errorf("POST %s: %d %s", path, w.Code, w.Body)
 		}
 	}
-	if err := s.checkHeld(t.Context(), "n1", nil); err != nil {
+	if err := s.checkHeld(t.Context(), "n1", nil, nil); err != nil {
 		t.Error(err)
 	}
 }

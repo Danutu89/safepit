@@ -201,6 +201,10 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request, id string) 
 		http.Redirect(w, r, to, http.StatusFound)
 		return
 	}
+	if sb, err = s.moveOver(r.Context(), sb); err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
 	nc, err := s.resolveNode(r.Context(), sb.NodeID)
 	if err != nil {
 		s.writeErr(w, r, &apiError{code: http.StatusServiceUnavailable, msg: "node not connected"})

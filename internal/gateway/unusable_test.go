@@ -45,10 +45,10 @@ func TestSandboxThatItsNodeCanNotUse(t *testing.T) {
 		t.Errorf("a call to it answers %s", body)
 	}
 	for range 2 {
-		if err := s.checkHeld(t.Context(), "n1", []string{"sb1"}); err != nil {
+		if err := s.checkHeld(t.Context(), "n1", []string{"sb1"}, nil); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.checkHeld(t.Context(), "n1", nil); err != nil {
+		if err := s.checkHeld(t.Context(), "n1", nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		s.reapExpired(time.Now().Add(lostRetention * 2))

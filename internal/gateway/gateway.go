@@ -199,6 +199,7 @@ type Server struct {
 	replaced      atomic.Bool     // Moved was called
 	movedOn       chan struct{}   // closed once moved is set
 	handover      handover        // draining.go
+	moves         moves           // moves.go
 	keepCtx       context.Context // of replicaKeeper, which LeaveCluster ends
 	keepCancel    context.CancelFunc
 	keeperGone    chan struct{} // closed once it has ended
@@ -376,10 +377,14 @@ func (s *Server) Start() {
 	cfg := s.cfg
 	go s.nodeSyncLoop()
 	if cfg.Store != nil {
-		s.wg.Add(3)
+		s.wg.Add(4)
 		go func() {
 			defer s.wg.Done()
 			s.queueLoop()
+		}()
+		go func() {
+			defer s.wg.Done()
+			s.moveLoop()
 		}()
 		go func() {
 			defer s.wg.Done()
@@ -410,7 +415,7 @@ func (s *Server) Close() {
 		if s.ha {
 			s.stopCluster()
 		} else {
-			s.wg.Wait() // queueLoop, webhookLoop and ownerLoop, which baseCancel ends
+			s.wg.Wait() // queueLoop, moveLoop, webhookLoop and ownerLoop, which baseCancel ends
 		}
 		s.nodes.closeAll()
 	})
@@ -1135,6 +1140,12 @@ func (s *Server) servePreview(w http.ResponseWriter, r *http.Request, id string,
 			return
 		}
 		s.writeErr(w, r, &apiError{code: http.StatusNotFound, msg: "sandbox not found"})
+		return
+	}
+	if sb, err = s.moveOver(r.Context(), sb); err != nil {
+		if s.previewGate(w, r, sb, port) {
+			s.writeErr(w, r, err)
+		}
 		return
 	}
 	if yes, err := s.starting(r.Context(), sb); yes || err != nil {

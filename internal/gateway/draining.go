@@ -3,7 +3,6 @@ package gateway
 import (
 	"context"
 	"errors"
-	"io"
 	"net/http"
 	"os"
 	"sync"
@@ -286,37 +285,5 @@ func (s *Server) awaitRelay(ctx context.Context, nodeID string) *nodeConn {
 			return nil
 		case <-time.After(moveNodesEvery):
 		}
-	}
-}
-
-// keptBody is the body of a request that may be sent once more: until release,
-// a Close waits.
-type keptBody struct {
-	io.ReadCloser
-	mu           sync.Mutex
-	kept, closed bool
-}
-
-func (b *keptBody) Close() error {
-	b.mu.Lock()
-	b.closed = true
-	kept := b.kept
-	b.mu.Unlock()
-	if kept {
-		return nil
-	}
-	return b.ReadCloser.Close()
-}
-
-func (b *keptBody) release() {
-	if b == nil {
-		return
-	}
-	b.mu.Lock()
-	b.kept = false
-	closed := b.closed
-	b.mu.Unlock()
-	if closed {
-		b.ReadCloser.Close()
 	}
 }

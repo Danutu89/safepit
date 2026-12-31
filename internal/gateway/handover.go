@@ -176,7 +176,7 @@ func (s *Server) replacement(nc *nodeConn) *nodeConn {
 
 // nodeTransport is the way of a nodeConn to its node. What was not sent yet when
 // that way is gone takes another: the node registered again, or this process was
-// replaced.
+// replaced. So does what the node did not take because the sandbox is moving.
 type nodeTransport struct {
 	*http.Transport
 	s  *Server
@@ -187,31 +187,46 @@ func (t *nodeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if f := t.s.moved.Load(); f != nil {
 		return throughNext(f, t.nc.id, req)
 	}
-	first, body := req, (*keptBody)(nil)
+	first, body := req, (*replayBody)(nil)
 	if req.Body != nil && req.Body != http.NoBody {
-		body = &keptBody{ReadCloser: req.Body, kept: true}
+		body = newReplayBody(req.Body)
 		c := *req
 		c.Body = body
 		first = &c
 	}
 	resp, err := t.Transport.RoundTrip(first)
+	if err == nil && movedAway(req, resp) && req.Context().Value(followed{}) == nil {
+		return t.s.follow(req, body, resp)
+	}
 	if err == nil || !errors.Is(err, errNoTunnel) {
 		body.release()
 		return resp, err
 	}
+	again := req
+	if body != nil {
+		b := body.again()
+		if b == nil {
+			return nil, err
+		}
+		c := *req
+		c.Body = b
+		again = &c
+	}
 	if f := t.s.moved.Load(); f != nil {
-		return throughNext(f, t.nc.id, req)
+		return throughNext(f, t.nc.id, again)
 	}
 	if now := t.s.replacement(t.nc); now != nil {
-		again := req.Clone(req.Context())
+		again = again.Clone(req.Context())
 		again.Header.Set(proto.HeaderNodeToken, now.getToken())
 		return now.client.Transport.RoundTrip(again)
 	}
 	if t.s.isLeaving() {
 		if nc := t.s.awaitRelay(req.Context(), t.nc.id); nc != nil {
-			return nc.client.Transport.RoundTrip(req)
+			return nc.client.Transport.RoundTrip(again)
 		}
 	}
-	body.release()
+	if again.Body != nil {
+		again.Body.Close()
+	}
 	return nil, err
 }

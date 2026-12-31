@@ -239,6 +239,13 @@ func (s *Server) destroySandbox(ctx context.Context, sb store.Sandbox, why strin
 		err := nc.do(ctx, http.MethodDelete, "/internal/v1/sandboxes/"+sb.ID, nil, nil)
 		var ae *apiError
 		if errors.As(err, &ae) && ae.code == http.StatusNotFound {
+			// The node doesn't have it, or not any more: it may have moved since sb
+			// was read.
+			if cur, err := s.cfg.Store.GetSandbox(ctx, sb.ID); err == nil && cur.NodeID != sb.NodeID {
+				return errMoving
+			} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
 			return nil
 		}
 		return err
@@ -259,12 +266,18 @@ func (s *Server) destroyWith(ctx context.Context, sb store.Sandbox, why string, 
 		}
 		return &apiError{code: http.StatusServiceUnavailable, msg: "node " + sb.NodeID + " is not connected"}
 	}
-	// A refusal means that checkHeld is marking it as lost: the node did not
-	// have it even before this destroy.
+	// A refusal means that it moves, or that checkHeld is marking it as lost: then
+	// the node did not have it even before this destroy.
 	leases, _ := s.cfg.Store.(store.LeaseStore)
 	if leases != nil {
-		if _, err := leases.AcquireLease(ctx, destroyMark(sb.ID), markDestroy, destroyMarkTTL, time.Now()); err != nil {
+		got, err := leases.AcquireLease(ctx, destroyMark(sb.ID), markDestroy, destroyMarkTTL, time.Now())
+		if err != nil {
 			return err
+		}
+		if !got {
+			if cur, err := s.cfg.Store.GetSandbox(ctx, sb.ID); err == nil && (cur.MoveID != "" || cur.NodeID != sb.NodeID) {
+				return errMoving
+			}
 		}
 	}
 	var ns proto.NodeSandbox

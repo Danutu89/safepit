@@ -640,7 +640,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	nc := s.newNodeConn(req.ID, tok, req.URL)
 	nc.learn(req.Features)
 	s.nodes.put(nc)
-	s.nodeReported(req.ID, req.SandboxIDs, slices.Contains(req.Features, proto.NodeFeatureStates), nil)
+	s.nodeReported(req.ID, req.SandboxIDs, slices.Contains(req.Features, proto.NodeFeatureStates), nil, nil)
 	s.log.Info("node registered", "node", req.ID, "runtime", req.Runtime, "mode", map[bool]string{true: "tunnel", false: "direct"}[req.URL == ""])
 	writeJSON(w, http.StatusOK, proto.RegisterNodeResponse{
 		NodeToken:           tok,
@@ -838,7 +838,7 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	var hb proto.HeartbeatRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&hb); err != nil {
-		hb.SandboxIDs, hb.Usage, hb.States = nil, nil, nil // maybe cut short: it proves nothing
+		hb.SandboxIDs, hb.Usage, hb.States, hb.Moves = nil, nil, nil, nil // maybe cut short: it proves nothing
 	}
 	if !storableText(hb.CPUTemplate) || !storableInt(hb.Sandboxes) {
 		s.writeErr(w, r, &apiError{code: http.StatusBadRequest, msg: "a field has a NUL or a number over 32 bits"})
@@ -929,7 +929,8 @@ func (s *Server) recordHeartbeat(ctx context.Context, n store.Node, presented st
 	if nc, ok := s.nodes.get(n.ID); ok {
 		nc.learn(hb.Features)
 	}
-	s.nodeReported(n.ID, hb.SandboxIDs, tells, hb.States)
+	s.nodeReported(n.ID, hb.SandboxIDs, tells, hb.States, hb.Moves)
+	s.settleMoves(n.ID, hb.Moves)
 	s.noteStored(ctx, n.ID, hb.Stored)
 	return newToken, true, nil
 }

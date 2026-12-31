@@ -110,6 +110,9 @@ func (s *Server) findForEgress(ctx context.Context, c caller, id string) (store.
 	if err != nil {
 		return sb, nil, err
 	}
+	if sb, err = s.moveOver(ctx, sb); err != nil {
+		return sb, nil, err
+	}
 	if sb.State == proto.StateLost {
 		return sb, nil, lostError(sb)
 	}
