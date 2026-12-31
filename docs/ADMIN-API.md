@@ -114,7 +114,7 @@ An owner is there from its first key or sandbox, or from the first `PATCH` or su
 | --- | --- | --- |
 | `GET` | `/admin/v1/owners` | List, by id, in pages. `suspended=true` or `false` |
 | `GET` | `/admin/v1/owners/{owner}` | One, with what it uses (`in_use`) |
-| `PATCH` | `/admin/v1/owners/{owner}` | `{"limits"?, "default"?, "starts_blocked"?}`. Makes it if there is none |
+| `PATCH` | `/admin/v1/owners/{owner}` | `{"limits"?, "default"?, "pools"?, "starts_blocked"?}`. Makes it if there is none |
 
 ```http
 PATCH /admin/v1/owners/ws_7f3k
@@ -153,6 +153,29 @@ PATCH /admin/v1/owners/ws_7f3k
 - **Storage** is known only when it is written. While an owner is at or over the limit, what the table says is refused. A snapshot that turns out not to fit fails, with the reason in its `error`, and its files are deleted. A sandbox that goes to sleep is never refused, because the other choice is to lose its work: it may take the owner over the limit. Sleeping, waking and deleting always work.
 - A key's own `max_concurrent` holds as well; the smaller one wins.
 - `GET /v1/me` shows the owner's clients their limits.
+
+## Pools of an owner
+
+With `owner_pools` in `features`. Which nodes the sandboxes of an owner go to, by the [labels](CONFIGURATION.md#pools-of-nodes) of the nodes. `PATCH /admin/v1/owners/{owner}`:
+
+```json
+{"pools": {"prefer": [{"kind": "vm"}]}}
+```
+
+| | | Left out |
+| --- | --- | --- |
+| `allow` | Only nodes that have all the labels of one of these. Never another one: without room there, a create is `503`, and one in the queue waits | Every node |
+| `prefer` | Nodes with the labels of the first of these come first, then those of the second. The others get a sandbox only when none of these has room | No difference |
+
+So the example is a plan that runs on virtual machines and goes to bare metal only when those are full. `{"pools": {"allow": [{"kind": "vm"}]}}` never goes there. Both can be used together.
+
+- Each list has up to 16 entries. `allow` can't be empty (`400`), and a node without labels is in none. `pools` is replaced whole, and `{}` removes it.
+- **It holds for whatever puts a sandbox on a node:** create, also from a snapshot, the queue, import, fork, a wake that needs another node, a drain, `sp node move --to`, and `sp node lost`.
+- **It moves nothing.** A sandbox stays where it is after a change, runs and wakes there. If `allow` doesn't have its node any more, its forks have to go to another node or are `409`.
+- A fork stays on the node of its source while there is room, also on one that isn't preferred: it is much faster there.
+- Sandboxes with a memory go to a node with the same processor first, and then by `prefer`.
+- The [nodes of the owner](#nodes-of-an-owner) are in no pool: the rule says nothing about them, and never sends anything from there to other nodes.
+- Clients don't see it, but for the text of the `503`.
 
 ## Guards
 
@@ -467,7 +490,7 @@ POST /v1/sandboxes
 | --- | --- | --- |
 | `GET` | `/admin/v1/nodes` | List, revoked ones too |
 | `GET` | `/admin/v1/nodes/{node}` | One |
-| `PATCH` | `/admin/v1/nodes/{node}` | `{"cordoned": true}`: no more sandboxes for it; `false`: again |
+| `PATCH` | `/admin/v1/nodes/{node}` | `{"cordoned"?, "labels"?}`. `cordoned: true`: no more sandboxes for it; `false`: again. `labels` replaces all of them, `{}` removes them |
 | `POST` | `/admin/v1/nodes/{node}/rotate` | A new token at its next heartbeat → `202` |
 | `POST` | `/admin/v1/nodes/{node}/revoke` | Its tokens stop, its tunnels are cut within one heartbeat. `409 node_in_use` without `force=true` |
 | `POST` | `/admin/v1/nodes/{node}/drain` | [Move everything off it](#moving-sandboxes) → `202` |
@@ -477,10 +500,11 @@ POST /v1/sandboxes
 
 - `state` is `ready`, `draining` (it is about to stop and gets no new sandboxes), `offline` (no heartbeat for 30 seconds) or `revoked`. `cordoned` is apart from it and survives restarts of both sides.
 - A cordoned node gets no new sandboxes: no create, import, or wake of a sandbox from another node. What is on it goes on, wakes there, and can be resized and rebuilt. A fork that can only be made there is `409`.
+- `labels` are `provider`, `zone`, `kind` (`metal` or `vm`) and `pool`, as far as they are set ([what they are](CONFIGURATION.md#pools-of-nodes)). With `node_labels` in `features` of the server. `409` for the node of an owner, which has none.
 - `sandboxes` says how many live ones a node has. To empty it, [move them away](#moving-sandboxes).
 - `resources` is what the node says that it has: `memory_mib`, `cpus`, `disk_mib`, `disk_free_mib`, what it keeps of each (`keep_memory_mib`, `keep_cpus`, `keep_disk_mib`), `memory_overcommit`, `cpu_overcommit` and `port_mbps`. `taken` is the `memory_mib` and `vcpus` of its sandboxes that run or are paused, and `free` what is left of `memory_mib`, `vcpus` and `disk_mib`. What a node doesn't count isn't in `free`; one that is older, or runs `local`, has neither `resources` nor `free`. How they decide where a sandbox goes: [CONFIGURATION.md](CONFIGURATION.md#what-a-node-gives-out).
 - `features` is what the node can do of this contract. Now there are `suspend` (it keeps a sandbox asleep by itself, whoever asks), `usage` (it counts), `states` (it says with every heartbeat what state its sandboxes are in), `attribution` (it keeps who ran a command), `agent_accounts` (it can give a sandbox the files for them), `run` (it can make one that [runs one command](#a-sandbox-that-runs-one-command)) `move` (its sandboxes [can move](#moving-sandboxes)), `resources` (it says what it has, and refuses what doesn't fit), `sealed` (it reads and writes [encrypted snapshots](CONFIGURATION.md#encrypted-snapshots)) and `sleeps` (what sleeps on it [outlives it](#lost-nodes)). A node from before has `[]`.
-- New commands on the server: `sp node cordon <id>`, `sp node uncordon <id>`, `sp node drain <id>`, `sp node move <sandbox>` and `sp node lost <id>`.
+- New commands on the server: `sp node cordon <id>`, `sp node uncordon <id>`, `sp node label <id>`, `sp node drain <id>`, `sp node move <sandbox>` and `sp node lost <id>`.
 
 ### Moving sandboxes
 

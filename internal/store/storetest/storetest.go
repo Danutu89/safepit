@@ -64,6 +64,8 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 	t.Run("EventsPruned", func(t *testing.T) { testEventsPruned(t, open(t)) })
 	t.Run("EventsConcurrent", func(t *testing.T) { testEventsConcurrent(t, open(t)) })
 	t.Run("Cordon", func(t *testing.T) { testCordon(t, open(t)) })
+	t.Run("NodeLabels", func(t *testing.T) { testNodeLabels(t, open(t)) })
+	t.Run("OwnerPools", func(t *testing.T) { testOwnerPools(t, open(t)) })
 	t.Run("AuthProfiles", func(t *testing.T) { testAuthProfiles(t, open(t)) })
 	t.Run("Nodes", func(t *testing.T) { testNodes(t, open(t)) })
 	t.Run("Templates", func(t *testing.T) { testTemplates(t, open(t)) })

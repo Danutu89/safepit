@@ -173,6 +173,9 @@ type Config struct {
 	// Resources counts nothing when it is zero: node.DefaultResources is what
 	// the command line begins with.
 	Resources node.ResourceSettings
+	// NodeLabels are what the node says of itself when it joins, see
+	// proto.RegisterNodeRequest.
+	NodeLabels proto.NodeLabels
 
 	DefaultEgress *proto.EgressPolicy
 	Logger        *slog.Logger
@@ -1007,6 +1010,7 @@ func (a *App) startNode(ctx context.Context, cfg *Config) error {
 		TickInterval:   cfg.TickInterval,
 		SharedCPU:      cfg.SharedCPU,
 		Resources:      cfg.Resources,
+		Labels:         cfg.NodeLabels,
 		TokenPath:      filepath.Join(cfg.DataDir, "node-token"),
 		StateDir:       stateDir,
 		// The default store is in the data directory.

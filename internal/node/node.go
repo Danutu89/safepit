@@ -72,6 +72,9 @@ type Config struct {
 	// Resources is what the operator says about memory, CPUs, disk and network.
 	// The zero value counts nothing: see DefaultResources.
 	Resources ResourceSettings
+	// Labels are for the first time that the node joins, see
+	// proto.RegisterNodeRequest.
+	Labels proto.NodeLabels
 	// IdleTimeout pauses a sandbox with nothing in flight and no background
 	// process after this long without either or a call. 0 disables auto-pause.
 	IdleTimeout time.Duration

@@ -36,6 +36,9 @@ type MoveRequest struct {
 	// too. Unreported: also from a record that From could not tell about.
 	Lost       bool `json:"lost,omitempty"`
 	Unreported bool `json:"unreported,omitempty"`
+	// Avoid is proto.NodeLabels as a string: it doesn't go to a node with these
+	// either, as all of those are being emptied.
+	Avoid string `json:"avoid,omitempty"`
 	// Until is when a sandbox that is busy, or finds no room, is given up.
 	Until     time.Time `json:"until"`
 	State     string    `json:"state"`
@@ -201,12 +204,12 @@ func (s *SQL) ListMoving(ctx context.Context) ([]Sandbox, error) {
 func (s *SQL) RequestMoves(ctx context.Context, rs []MoveRequest) error {
 	return s.withTx(ctx, func(tx *sql.Tx) error {
 		for _, r := range slices.SortedFunc(slices.Values(rs), func(a, b MoveRequest) int { return cmp.Compare(a.SandboxID, b.SandboxID) }) {
-			if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO sandbox_moves (sandbox_id, from_node, to_node, drain, force, only_check, lost, unreported, until, state, note, created_at, updated_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO sandbox_moves (sandbox_id, from_node, to_node, drain, force, only_check, lost, unreported, avoid, until, state, note, created_at, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT (sandbox_id) DO UPDATE SET from_node = excluded.from_node, to_node = excluded.to_node, drain = excluded.drain,
-					force = excluded.force, only_check = excluded.only_check, lost = excluded.lost, unreported = excluded.unreported, until = excluded.until, state = excluded.state, note = excluded.note,
+					force = excluded.force, only_check = excluded.only_check, lost = excluded.lost, unreported = excluded.unreported, avoid = excluded.avoid, until = excluded.until, state = excluded.state, note = excluded.note,
 					created_at = excluded.created_at, updated_at = excluded.updated_at`),
-				r.SandboxID, r.From, r.To, s.boolArg(r.Drain), s.boolArg(r.Force), s.boolArg(r.Check), s.boolArg(r.Lost), s.boolArg(r.Unreported), s.timeArg(r.Until), r.State, r.Note,
+				r.SandboxID, r.From, r.To, s.boolArg(r.Drain), s.boolArg(r.Force), s.boolArg(r.Check), s.boolArg(r.Lost), s.boolArg(r.Unreported), r.Avoid, s.timeArg(r.Until), r.State, r.Note,
 				s.timeArg(r.CreatedAt), s.timeArg(r.UpdatedAt)); err != nil {
 				return err
 			}
@@ -221,7 +224,7 @@ func (s *SQL) AnswerMove(ctx context.Context, r MoveRequest) error {
 }
 
 func (s *SQL) ListMoves(ctx context.Context, from, sandboxID string) ([]MoveRequest, error) {
-	rows, err := s.query(ctx, `SELECT sandbox_id, from_node, to_node, drain, force, only_check, lost, unreported, until, state, note, created_at, updated_at FROM sandbox_moves
+	rows, err := s.query(ctx, `SELECT sandbox_id, from_node, to_node, drain, force, only_check, lost, unreported, avoid, until, state, note, created_at, updated_at FROM sandbox_moves
 		WHERE (? = '' OR from_node = ?) AND (? = '' OR sandbox_id = ?) ORDER BY created_at, sandbox_id`, from, from, sandboxID, sandboxID)
 	if err != nil {
 		return nil, err
@@ -231,7 +234,7 @@ func (s *SQL) ListMoves(ctx context.Context, from, sandboxID string) ([]MoveRequ
 	for rows.Next() {
 		var r MoveRequest
 		var drain, force, check, lost, unreported, until, created, updated any
-		if err := rows.Scan(&r.SandboxID, &r.From, &r.To, &drain, &force, &check, &lost, &unreported, &until, &r.State, &r.Note, &created, &updated); err != nil {
+		if err := rows.Scan(&r.SandboxID, &r.From, &r.To, &drain, &force, &check, &lost, &unreported, &r.Avoid, &until, &r.State, &r.Note, &created, &updated); err != nil {
 			return nil, err
 		}
 		r.Drain, r.Force, r.Check = scanBool(drain), scanBool(force), scanBool(check)

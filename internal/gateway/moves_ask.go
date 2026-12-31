@@ -64,6 +64,11 @@ func AskMove(ctx context.Context, st store.Store, id string, q proto.MoveSandbox
 // drain asked for before, and still waits, is asked for again, but not what is
 // named.
 func AskDrain(ctx context.Context, st store.Store, node string, q proto.DrainNodeRequest, but ...string) ([]store.MoveRequest, error) {
+	return askDrain(ctx, st, node, nil, q, but)
+}
+
+// askDrain is AskDrain, with the labels of the nodes that nothing should go to.
+func askDrain(ctx context.Context, st store.Store, node string, avoid proto.NodeLabels, q proto.DrainNodeRequest, but []string) ([]store.MoveRequest, error) {
 	if n, err := st.GetNode(ctx, node); err != nil {
 		return nil, err
 	} else if n.OwnerID != "" {
@@ -86,7 +91,9 @@ func AskDrain(ctx context.Context, st store.Store, node string, q proto.DrainNod
 	rs := make([]store.MoveRequest, 0, len(on))
 	for _, sb := range on {
 		if !slices.Contains(but, sb.ID) {
-			rs = append(rs, newMove(sb, "", true, q, now))
+			r := newMove(sb, "", true, q, now)
+			r.Avoid = avoid.String()
+			rs = append(rs, r)
 		}
 	}
 	if len(rs) == 0 {
