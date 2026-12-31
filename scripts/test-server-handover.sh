@@ -22,8 +22,12 @@ vmm() {
 }
 
 paused=$(sp create --template base --timeout 20m) || fail "sp create"
+streams=""
 finish() {
   touch "$dir/stop"
+  # Those of a run that failed would go on until the sandbox ends.
+  # shellcheck disable=SC2086 # two words
+  [ -z "$streams" ] || kill $streams 2> /dev/null || true
   wait
   sp rm "$paused" > /dev/null 2>&1 || true
   rm -rf "$dir"
@@ -59,7 +63,9 @@ client egress sp exec "$id" -- curl -sS -m 20 -o /dev/null https://claude.ai
 count='i=0; while [ ! -e /tmp/handover-done ]; do i=$((i+1)); echo $i; sleep 0.1; done; echo end'
 on 'rm -f /tmp/handover-done'
 on "$count" > "$dir/ssh" 2> "$dir/ssh.err" &
+streams=$!
 sp exec "$id" -- sh -c "$count" > "$dir/stream" 2> "$dir/stream.err" &
+streams="$streams $!"
 until [ -s "$dir/ssh" ] && [ -s "$dir/stream" ]; do sleep 0.1; done
 
 for round in 1 2; do
@@ -89,6 +95,7 @@ for f in ssh stream; do # nothing is missing in between
 done
 touch "$dir/stop"
 wait
+streams=""
 for name in list exec create egress; do
   echo "$name: $(cat "$dir/calls.$name") calls"
   [ "$(cat "$dir/calls.$name")" -gt 2 ] || fail "$name: too few calls to tell"
