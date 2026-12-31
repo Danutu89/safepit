@@ -87,6 +87,9 @@ type keptRuntime struct {
 
 	stateMu        sync.Mutex
 	killed, closed bool
+
+	settled atomic.Int32 // handover_test.go
+	owns    atomic.Bool
 }
 
 func (r *keptRuntime) MemoryPending(id string) bool {

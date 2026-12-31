@@ -13,9 +13,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -84,6 +86,10 @@ type hibernateStore struct {
 	// err is why the records could not be read at all: the node then can't
 	// say which sandboxes it has, and writes no records either.
 	err error
+	// given is the lock from the process before this one, and quick leaves
+	// writing to the disk itself to the system (handover.go).
+	given *os.File
+	quick atomic.Bool
 
 	// atStep, set by tests, is called between two changes on disk.
 	atStep func(step string)
@@ -103,16 +109,9 @@ func (s *hibernateStore) open() (records, stale []string, err error) {
 	}
 	// Two nodes on one directory would each take the other's snapshots for
 	// leftovers. The runtimes have such a lock too, the local one excepted.
-	f, err := os.OpenFile(filepath.Join(s.dir, ".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := s.takeLock()
 	if err != nil {
 		return nil, nil, err
-	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		f.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, nil, fmt.Errorf("%s is used by another sp node on this machine: give each its own --data-dir", s.dir)
-		}
-		return nil, nil, fmt.Errorf("lock %s: %w", s.dir, err)
 	}
 	s.lock = f
 	entries, err := os.ReadDir(s.dir)
@@ -130,6 +129,45 @@ func (s *hibernateStore) open() (records, stale []string, err error) {
 		}
 	}
 	return records, stale, nil
+}
+
+func (s *hibernateStore) takeLock() (*os.File, error) {
+	path := filepath.Join(s.dir, ".lock")
+	if s.given != nil {
+		have, err := s.given.Stat()
+		if err != nil {
+			return nil, err
+		}
+		if want, err := os.Stat(path); err != nil || !os.SameFile(have, want) {
+			return nil, fmt.Errorf("the lock that was handed over is not that of %s", s.dir)
+		}
+		return s.given, nil
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, fmt.Errorf("%s is used by another sp node on this machine: give each its own --data-dir", s.dir)
+		}
+		return nil, fmt.Errorf("lock %s: %w", s.dir, err)
+	}
+	return f, nil
+}
+
+// copyOf is another descriptor of a file, for another process.
+func copyOf(f *os.File) (*os.File, error) {
+	if f == nil {
+		return nil, errors.New("node: it has no lock on its records")
+	}
+	fd, err := syscall.Dup(int(f.Fd()))
+	if err != nil {
+		return nil, os.NewSyscallError("dup", err)
+	}
+	syscall.CloseOnExec(fd)
+	return os.NewFile(uintptr(fd), f.Name()), nil
 }
 
 // close lets another node use the directory.
@@ -366,6 +404,24 @@ func writeDurable(path string, b []byte, place func(tmp, dst string) error) erro
 	return syncDir(dir)
 }
 
+// write is writeDurable in place of what is at path, or with quick only as good
+// as a rename.
+func (s *hibernateStore) write(path string, b []byte) error {
+	if !s.quick.Load() {
+		return writeDurable(path, b, os.Rename)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), recordTmp+"*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(b)
+	if err = errors.Join(err, tmp.Close()); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
 func syncDir(dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {
@@ -427,9 +483,7 @@ func (n *Node) loadHibernated() {
 		}
 		n.adopt(id, r)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), loadTimeout)
-	defer cancel()
-	n.clearLeftovers(ctx, stale, keep)
+	n.clearLeftovers(stale, keep)
 	if c := n.Count(); c > 0 {
 		n.log.Info("hibernated sandboxes of the previous run are back", "count", c)
 	}
@@ -461,7 +515,9 @@ func (n *Node) readRecords(key []byte, ids []string) []loadedRecord {
 				return
 			}
 			if l.r, l.err = n.records.read(key, id); l.err == nil {
-				l.snapshotErr = n.snapshotExists(ctx, id, l.r.Manifest)
+				if n.cfg.From == nil { // else it was there a moment ago
+					l.snapshotErr = n.snapshotExists(ctx, id, l.r.Manifest)
+				}
 			}
 		}()
 	}
@@ -523,46 +579,46 @@ func snapshotKeys(id string, m *snapshot.Manifest) []string {
 
 // clearLeftovers deletes the snapshots that nobody may resume: those with a
 // mark and, in a store of the node's own, those of sandboxes without a record.
-// What fails keeps its mark for the next start.
-func (n *Node) clearLeftovers(ctx context.Context, stale []string, keep map[string]bool) {
+// What fails keeps its mark for the next start. A node that takes over only lists
+// them before it owns anything, and deletes them beside what it serves then: no
+// new sandbox has the id of one that was.
+func (n *Node) clearLeftovers(stale []string, keep map[string]bool) {
 	if n.cfg.Snapshots == nil {
 		return
 	}
 	tree, _ := n.cfg.Snapshots.(snapshot.TreeStore)
-	clear := func(id string) error {
-		if tree != nil {
-			return tree.RemoveTree("sandboxes/" + id) // half-written blobs too
-		}
-		return n.DeleteSnapshotPrefix(ctx, "sandboxes/"+id+"/")
-	}
-	for _, id := range stale {
-		if keep[id] {
-			continue
-		}
-		err := clear(id)
-		if err == nil {
-			err = n.records.forget(id)
-		}
-		if err != nil {
-			n.log.Warn("could not delete the snapshot of a lost sandbox: the next start tries again", "sandbox", id, "err", err)
+	var ids []string
+	if tree != nil && n.cfg.SnapshotsPrivate {
+		var err error
+		if ids, err = tree.Subtrees("sandboxes"); err != nil {
+			n.log.Warn("could not look for leftover snapshots", "err", err)
 		}
 	}
-	if tree == nil || !n.cfg.SnapshotsPrivate {
+	gone := func(id string) bool { return keep[id] }
+	stale, ids = slices.DeleteFunc(stale, gone), slices.DeleteFunc(ids, gone)
+	clear := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), loadTimeout)
+		defer cancel()
+		for _, id := range slices.Concat(stale, ids) {
+			var err error
+			if tree != nil {
+				err = tree.RemoveTree("sandboxes/" + id) // half-written blobs too
+			} else {
+				err = n.DeleteSnapshotPrefix(ctx, "sandboxes/"+id+"/")
+			}
+			if err == nil && slices.Contains(stale, id) {
+				err = n.records.forget(id)
+			}
+			if err != nil {
+				n.log.Warn("could not delete the snapshot of a lost sandbox: the next start tries again", "sandbox", id, "err", err)
+			}
+		}
+	}
+	if n.cfg.From != nil {
+		n.ownLater(func() { go clear() })
 		return
 	}
-	ids, err := tree.Subtrees("sandboxes")
-	if err != nil {
-		n.log.Warn("could not look for leftover snapshots", "err", err)
-		return
-	}
-	for _, id := range ids {
-		if keep[id] {
-			continue
-		}
-		if err := clear(id); err != nil {
-			n.log.Warn("could not delete the snapshot of a lost sandbox: the next start tries again", "sandbox", id, "err", err)
-		}
-	}
+	clear()
 }
 
 // record saves what another process needs to resume e, whose snapshot is

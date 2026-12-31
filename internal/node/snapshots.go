@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 
@@ -102,15 +103,27 @@ func readBody(w http.ResponseWriter, r *http.Request, limit int64, v any) bool {
 	return true
 }
 
+const workDirName = "work"
+
 // prepareWork empties the directories for what is only needed while the node
 // works on it. Another process that has the state directory keeps them.
 func (n *Node) prepareWork() {
 	if n.cfg.StateDir == "" || n.records.err != nil {
 		return
 	}
-	n.workDir = filepath.Join(n.cfg.StateDir, "work")
-	if err := os.RemoveAll(n.workDir); err != nil {
-		n.log.Warn("could not delete what the node before this one worked on", "dir", n.workDir, "err", err)
+	n.workDir = filepath.Join(n.cfg.StateDir, workDirName)
+	if n.cfg.From != nil {
+		// That one still works in its own: see OlderGone.
+		n.workDir += "-" + strconv.Itoa(os.Getpid())
+	}
+	dirs, _ := filepath.Glob(filepath.Join(n.cfg.StateDir, workDirName+"*"))
+	for _, dir := range dirs {
+		if n.cfg.From != nil && dir != n.workDir {
+			continue
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			n.log.Warn("could not delete what the node before this one worked on", "dir", dir, "err", err)
+		}
 	}
 	if !n.snapshotsShared() {
 		return

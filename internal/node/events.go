@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -134,6 +135,16 @@ func (q *events) end() {
 	q.close()
 	q.path = ""
 }
+
+// again takes the file back after end, with all that is in it.
+func (q *events) again(path string) {
+	q.mu.Lock()
+	q.waiting = nil
+	q.mu.Unlock()
+	q.open(path, q.log)
+}
+
+func (n *Node) eventsPath() string { return filepath.Join(n.cfg.StateDir, "events.jsonl") }
 
 func (q *events) close() {
 	if q.file != nil {

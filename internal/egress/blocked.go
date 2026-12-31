@@ -108,6 +108,17 @@ func (p *Proxy) Blocked(within time.Duration) []proto.BlockedHost {
 	return out
 }
 
+// SetBlocked gives a new proxy what the one before it had recorded.
+func (p *Proxy) SetBlocked(hosts []proto.BlockedHost) {
+	b := &p.blocked
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.m = map[blockedKey]*proto.BlockedHost{}
+	for _, h := range hosts[:min(len(hosts), proto.MaxBlockedHosts)] {
+		b.m[blockedKey{h.Host, h.Port}] = &h
+	}
+}
+
 // forgetAllowed drops what pol now lets through.
 func (p *Proxy) forgetAllowed(pol *proto.EgressPolicy) {
 	b := &p.blocked

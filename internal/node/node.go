@@ -20,7 +20,6 @@ import (
 	"net/http/httptrace"
 	"net/http/httputil"
 	"net/url"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -31,6 +30,7 @@ import (
 
 	"github.com/Danutu89/safepit/internal/egress"
 	"github.com/Danutu89/safepit/internal/guest"
+	"github.com/Danutu89/safepit/internal/handover"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/runtime"
 	"github.com/Danutu89/safepit/internal/snapshot"
@@ -101,7 +101,10 @@ type Config struct {
 	// EgressAllowPrivate opens private addresses, but not the node's own, to
 	// the sandboxes whose policy leaves block_private out.
 	EgressAllowPrivate bool
-	Logger             *slog.Logger
+	// From is set when this node takes the place of one that still runs. Then
+	// New deletes nothing, and Own does the rest (handover.go).
+	From   *Takeover
+	Logger *slog.Logger
 }
 
 // maxEgressConns bounds the open connections of one sandbox to its proxy.
@@ -144,6 +147,18 @@ type Node struct {
 	reaping  chan struct{} // a place for each sandbox the reaper works on
 	trimming chan struct{} // a place for each trim that startTrim started
 	pages    pageGate
+
+	// See handover.go. While it hands over:
+	gate       gate
+	beat       sync.Mutex // held for each heartbeat
+	leavingFor handingOver
+	handedTo   atomic.Pointer[func(kind string, v any) error] // set once it has
+	dialing    context.Context                                // for tunnels, heartbeats and events; nil before Join
+	stopDials  context.CancelFunc
+	// After it took over:
+	later  []func()          // for Own
+	failed map[string]string // see Failed
+	older  atomic.Pointer[func(kind string, v any)]
 }
 
 type entry struct {
@@ -210,8 +225,10 @@ type entry struct {
 	guestRT  *http.Transport
 	guestCli *guest.Client
 
-	proxySrv *http.Server
-	proxyLn  net.Listener
+	proxySrv   *http.Server
+	proxyLn    net.Listener
+	proxyConns interface{ Open() int }
+	olderConns // see handover.go
 
 	// egressAddr is how Spec.EgressAddr tells the runtime where the proxy
 	// listens: "tcp:127.0.0.1:port" (local, gVisor) or
@@ -262,15 +279,19 @@ func New(cfg Config) *Node {
 	n.prevToken.Store("")
 	if cfg.StateDir != "" {
 		n.records = newHibernateStore(cfg.StateDir)
+		if cfg.From != nil {
+			n.records.given, n.failed = cfg.From.Lock, map[string]string{}
+		}
 		n.loadHibernated()
 		if n.records.err == nil {
-			n.events.open(filepath.Join(cfg.StateDir, "events.jsonl"), n.log)
+			n.events.open(n.eventsPath(), n.log)
 		}
 	}
 	n.loadRunning()
 	n.findHistories()
 	n.findRuns()
 	n.prepareWork()
+	n.checkTakeover()
 	return n
 }
 
@@ -427,6 +448,9 @@ func (n *Node) isClosing() bool {
 // unlocks e.op. One that ended by itself is a goneError, and one whose record
 // can't be used a conflictError.
 func (n *Node) lock(id string) (*entry, error) {
+	if n.moved() {
+		return nil, errMoved
+	}
 	if err := n.gone(id); err != nil {
 		return nil, err
 	}
@@ -459,6 +483,10 @@ func (n *Node) lockAny(id string) (*entry, error) {
 	if e.state.get() == proto.StateDestroyed {
 		e.op.Unlock()
 		return nil, runtime.ErrNotFound
+	}
+	if n.moved() {
+		e.op.Unlock()
+		return nil, errMoved
 	}
 	if n.isClosing() {
 		e.op.Unlock()
@@ -630,29 +658,32 @@ func (n *Node) Create(ctx context.Context, req proto.NodeCreateRequest) (*proto.
 // socket themselves: <uds_path>_10001, which the guest reaches over vsock.
 func (n *Node) startProxy(e *entry) error {
 	var (
-		ln   net.Listener
-		err  error
-		addr string
+		ln  net.Listener
+		err error
 	)
 	if b, ok := n.cfg.Runtime.(runtime.EgressBinder); ok {
 		ln, err = b.EgressListen(e.vm())
 		if err != nil {
 			return err
 		}
-		addr = "unix:" + ln.Addr().String()
 	} else {
 		ln, err = net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			return err
 		}
-		addr = "tcp:" + ln.Addr().String()
 	}
-	e.proxyLn = ln
-	e.egressAddr = addr
-	ln = egress.LimitListener(ln, maxEgressConns)
-	e.proxySrv = &http.Server{Handler: e.proxy, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
-	go e.proxySrv.Serve(ln)
+	n.serveProxy(e, ln)
 	return nil
+}
+
+// serveProxy is startProxy on a listener that is there.
+func (n *Node) serveProxy(e *entry, ln net.Listener) {
+	e.egressAddr = ln.Addr().Network() + ":" + ln.Addr().String()
+	p := handover.NewPausable(ln)
+	limited := egress.LimitListener(p, maxEgressConns)
+	e.proxyLn, e.proxyConns = p, limited
+	e.proxySrv = &http.Server{Handler: e.proxy, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	go e.proxySrv.Serve(limited)
 }
 
 // stopProxy stops serving the sandbox's proxy and closes idle upstream
@@ -804,7 +835,7 @@ func (n *Node) free(e *entry) {
 }
 
 func (n *Node) view(e *entry) *proto.NodeSandbox {
-	in, out := e.proxy.Bytes()
+	in, out := e.bytes()
 	v := &proto.NodeSandbox{
 		ID:             e.id,
 		State:          e.state.get(),
@@ -1379,6 +1410,7 @@ func (n *Node) SetEgress(id string, p proto.EgressPolicy) error {
 	e.policy = &p
 	e.setSpec(spec)
 	e.proxy.SetPolicy(p)
+	n.tellOlder(e.id, p)
 	if p.Intercepts() {
 		if e.state.get() == proto.StateRunning {
 			n.tellGuest(context.Background(), e)
@@ -1483,6 +1515,10 @@ const closeParallel = 16
 // Close destroys every sandbox, except those that the next process can resume
 // or adopt (see Config.StateDir). It returns once it is done with all of them.
 func (n *Node) Close() error {
+	if n.moved() {
+		n.closeMoved()
+		return nil
+	}
 	n.mu.Lock()
 	n.closing = true
 	es := make([]*entry, 0, len(n.sbx))
@@ -1552,7 +1588,7 @@ func (n *Node) Run(ctx context.Context) {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
-					if n.meter.saveDue() {
+					if n.gate.is(gateOpen) && n.meter.saveDue() {
 						n.meterAll()
 					}
 					n.startReap(ctx, &wg)
@@ -1955,12 +1991,16 @@ func (n *Node) Handler() http.Handler {
 	})
 	mux.HandleFunc("/internal/v1/sandboxes/{id}/guest/{path...}", n.serveGuest)
 	mux.HandleFunc("/internal/v1/sandboxes/{id}/preview/{port}/{path...}", n.servePreview)
-	return n.auth(mux)
+	return n.auth(n.gated(mux))
 }
 
 func (n *Node) auth(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !n.acceptNodeToken(r.Header.Get(proto.HeaderNodeToken)) {
+		if !handover.Vouched(r) && !n.acceptNodeToken(r.Header.Get(proto.HeaderNodeToken)) {
+			if n.moved() { // it may be a newer one
+				n.gate.next.ServeHTTP(w, r)
+				return
+			}
 			writeErr(w, http.StatusUnauthorized, errors.New("bad node token"))
 			return
 		}
@@ -1980,7 +2020,7 @@ func (n *Node) acquire(ctx context.Context, id string) (*entry, error) {
 
 // acquireLocked is acquire that returns with e.op held.
 func (n *Node) acquireLocked(ctx context.Context, id string) (*entry, error) {
-	e, err := n.lock(id)
+	e, err := n.wakeable(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -2161,6 +2201,8 @@ func (n *Node) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
 	var conflict conflictError
 	var noRun runError
 	switch {
+	case errors.Is(err, errMoved):
+		n.gate.next.ServeHTTP(w, handover.Vouch(r))
 	case err == nil:
 		writeJSON(w, http.StatusOK, v)
 	case errors.As(err, &gone):

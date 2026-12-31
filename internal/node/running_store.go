@@ -116,7 +116,7 @@ func (s *hibernateStore) saveRunning(id string, r *runningRecord) error {
 		return err
 	}
 	s.step("running record not written")
-	return writeDurable(s.runningPath(id), b, os.Rename)
+	return s.write(s.runningPath(id), b)
 }
 
 // dropRunning removes a record: from here on no process adopts the VM.
@@ -170,7 +170,7 @@ func (n *Node) keep(e *entry) {
 	if n.records == nil {
 		return
 	}
-	if _, ok := n.cfg.Runtime.(runtime.Keeper); !ok {
+	if _, ok := n.cfg.Runtime.(runtime.Keeper); !ok || n.moved() {
 		return
 	}
 	if ml, ok := n.cfg.Runtime.(runtime.MemoryLoader); ok && ml.MemoryPending(e.vm()) {
@@ -313,9 +313,11 @@ func (n *Node) loadRunning() {
 	if n.records != nil && n.records.err != nil {
 		return
 	}
-	if err := k.SweepLeftovers(); err != nil {
-		n.log.Error("could not remove what a previous node left running", "err", err)
-	}
+	n.ownLater(func() {
+		if err := k.SweepLeftovers(); err != nil {
+			n.log.Error("could not remove what a previous node left running", "err", err)
+		}
+	})
 }
 
 func (n *Node) adoptRunning(k runtime.Keeper) {
@@ -335,14 +337,23 @@ func (n *Node) adoptRunning(k runtime.Keeper) {
 	key, keyErr := s.key(false)
 	var adopted atomic.Int64
 	adopt := func(id string) {
-		lost := func(msg string, err error) {
-			n.log.Error("sandbox lost: "+msg, "sandbox", id, "err", err)
+		drop := func() {
 			if err := s.dropRunning(id); err != nil {
 				n.log.Warn("could not remove a record", "sandbox", id, "err", err)
 			}
 		}
+		lost := func(msg string, err error) {
+			if n.fails(id, err) {
+				return
+			}
+			n.log.Error("sandbox lost: "+msg, "sandbox", id, "err", err)
+			n.ownLater(drop)
+		}
 		// unusable is lost, unless the VM runs: then only its record is wrong.
 		unusable := func(why *recordError, err error) {
+			if n.fails(id, err) {
+				return
+			}
 			if !n.spare(k, id, why) {
 				lost("its record can't be used, and its VM is gone", err)
 				return
@@ -355,9 +366,7 @@ func (n *Node) adoptRunning(k runtime.Keeper) {
 		n.mu.Unlock()
 		if hibernated {
 			// Hibernated but for the destroy of its VM.
-			if err := s.dropRunning(id); err != nil {
-				n.log.Warn("could not remove a record", "sandbox", id, "err", err)
-			}
+			n.ownLater(drop)
 			return
 		}
 		if keyErr != nil {
@@ -425,7 +434,13 @@ func (n *Node) adoptOne(ctx context.Context, k runtime.Keeper, id string, r *run
 	if err != nil {
 		return err
 	}
-	if err := n.startProxy(e); err != nil {
+	if n.cfg.From != nil {
+		ln := n.cfg.From.Listeners[id]
+		if ln == nil {
+			return errors.New("the process before this one did not hand it over")
+		}
+		n.serveProxy(e, ln)
+	} else if err := n.startProxy(e); err != nil {
 		dctx, cancel := detach(ctx)
 		defer cancel()
 		if derr := n.cfg.Runtime.Destroy(dctx, e.vm()); derr != nil {
@@ -440,6 +455,9 @@ func (n *Node) adoptOne(ctx context.Context, k runtime.Keeper, id string, r *run
 		e.state.set(proto.StatePaused)
 		e.pausedAt = time.Now()
 		e.takePause(r.PausedBy)
+	}
+	if n.cfg.From != nil {
+		n.takeOver(e, n.cfg.From.State.Sandboxes[id])
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
