@@ -49,7 +49,7 @@ Every remote command also accepts `--url URL` to target a different gateway for 
 | `sp skills install [-y]` | Teach the coding agents on this computer to use Safepit |
 | `sp upgrade [--check] [version]` | Replace `sp` with a newer release (`sp update` alias) |
 | `sudo sp server upgrade [version]` | Upgrade the Safepit service of a server while its sandboxes run |
-| `sudo sp server status [--all]` | Show the server that runs here, or every gateway and node with its version |
+| `sudo sp server status [--all]` | Which process runs the server of this machine and what older ones still have open, or every gateway and node with its version |
 | `sp version` | Print the version of this `sp` |
 
 `sp help` prints the commands by task, and `sp help <command>` (or `sp <command> -h`) the flags of one. After a mistyped or guessed name, such as `sp delete` or `--workdir`, `sp` names the command or flag that was probably meant, and exits without doing anything.
@@ -1070,17 +1070,37 @@ Exit codes: `0` done; `1` nothing was changed; `3` the handover failed, nothing 
 
 🟡 Tested with fakes of systemd and of the running process, not yet on a server: the handover itself (`systemctl reload`, `sp server status`) comes with phase 2 of [the design](design/UPGRADES.md). Until then every upgrade is the restart of step 4.
 
-## `sp server status`
+## `sp server handover`
 
-Asks the server or node that runs on this machine, over its own socket. Run it as root, or as the user of the server.
+Starts a new `sp server` in the place of the one that runs, without cutting anything ([how](ARCHITECTURE.md#handover-to-a-new-process)). Under systemd use `sudo systemctl reload safepit-server`, which runs this command in the unit: with the binary, `server.env` and certificates of now. `sp join handover` is the same for a node (`systemctl reload safepit-node`).
 
 ```sh
-sudo sp server status                              # version, sandboxes, what old processes still have open
-sudo sp server status --all                        # every gateway and node, and what is left to upgrade
-sudo sp server status --data-dir /var/lib/safepit-node
+sp server handover --data-dir /srv/safepit --listen :8080   # the flags of the new server
 ```
 
-`--all` works on any host with a gateway, and shows all that share its database:
+| Flag | Meaning |
+| --- | --- |
+| `--allow-loss` | Go on when some sandboxes can't be handed over (Firecracker without its jailer, the local runtime): they end |
+| `--end-old` | When two older processes still have connections open, end the oldest and cut them. One that only has idle connections is ended without this |
+| `--settle-timeout 30s` | How long to wait for creates, snapshots, and rebuilds that are under way |
+| All others | Those of `sp server` or `sp join` |
+
+It returns once the new process owns everything, and says why when it can't: then the old one goes on as before, and the exit code is `1`. A server can only be restarted if it runs without `--data-dir`, with `--store=file` or `memory`, as the first process of a container, or under a unit that isn't `Type=notify`.
+
+🟡 Tested with real processes on macOS, with Firecracker under systemd and with `runsc` in CI; not yet used on a real server.
+
+## `sp server status`
+
+```console
+$ sudo sp server status --data-dir /var/lib/safepit
+Safepit 0.2.0 (all), pid 4242, since 2026-12-31 14:02:11
+  sandboxes: 2 paused, 5 running
+  before it: 0.1.4, pid 3911, still has open: 2 exec, 1 terminal (at most until 2027-01-01 02:02:11)
+```
+
+It asks the process itself, on this machine, and names the sandboxes that a handover would end. `--instance` picks one of several servers on the same `--data-dir`, such as `gateway-1`; `--json` is for programs.
+
+`sudo sp server status --all` works on any host with a gateway, and shows all that share its database:
 
 ```text
 GATEWAY        VERSION  STATE     SINCE                HOST  INSTANCE
@@ -1097,7 +1117,7 @@ left to upgrade to 0.2.0: 1 gateway (r55d0b7e91c62), 1 node (n1); 1 gateway stil
 - The version to upgrade to is the newest one that runs here.
 - A gateway from before this command has no name and no version there.
 - What the old process of a node still has open is known only to that node: run `sp server status` there.
-- `--json` prints the same for programs. `--instance` names one server when several run on one data directory.
+- `--json` prints the same for programs.
 
 ## Local administration commands
 

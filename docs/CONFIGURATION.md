@@ -164,6 +164,8 @@ Good to know:
 | `--reuse-port` | off | Allow multiple gateway processes to share `--listen` (`SO_REUSEPORT`) |
 | `--drain-delay` | `15s` | With `--ha`: how long a replica that stops goes on serving after `/readyz` says `503`, until the load balancer has noticed (`0` = do not wait). Skipped when no other replica is there |
 | `--drain-timeout` | `0` (as `--shutdown-timeout`; `10m` in `safepit-gateway@.service`) | With `--ha` and `--role=gateway`: how long it then waits for all that is open, also terminals, tunnels, and previews. [What a replica waits for](INSTALL.md#what-a-replica-waits-for) |
+| `--handover-timeout` | `12h` | After a [handover](ARCHITECTURE.md#handover-to-a-new-process) (`systemctl reload`): how long the old process keeps the connections that are still open. Also `sp join` |
+| `--instance` | The role | The name of this server in `<data-dir>/handover/`, when several run on one data directory. `safepit-gateway@.service` sets `gateway-<number>` |
 | `--shutdown-timeout` (also `sp join`) | `30s` (`10s` in `safepit-server.service` and `safepit-node.service`) | How long to drain in-flight requests on shutdown (`0` = do not wait). It ends sooner when they do, and a second `SIGTERM` or Ctrl-C ends it at once. [What a stop waits for](INSTALL.md#what-a-stop-waits-for) |
 | `--tls` | `auto` | `auto`, `acme`, `files`, or `off` ([TLS.md](TLS.md)) |
 | `--tls-cert`, `--tls-key` | empty | Hot-reloaded API certificate and key PEM files |
