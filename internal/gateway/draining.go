@@ -154,12 +154,42 @@ func (s *Server) refusesTunnel(nodeID string) bool {
 	return nodeID != s.handover.ownNode
 }
 
+// awaitMoved waits until another replica can reach the nodes that only this one
+// has tunnels of. They get as long as a request waits: a node that is gone does
+// not hold the replica up.
+func (s *Server) awaitMoved(ctx context.Context) {
+	s.handover.mu.Lock()
+	own := s.handover.ownNode
+	s.handover.mu.Unlock()
+	limit := time.After(moveNodeWait)
+	for {
+		left := false
+		for id := range s.localRoutes() {
+			left = left || id != own
+		}
+		if !left {
+			return
+		}
+		select {
+		case <-limit:
+			s.log.Warn("ha: no other replica has the nodes of this one yet")
+			return
+		case <-ctx.Done():
+			return
+		case <-time.After(moveNodesEvery):
+		}
+	}
+}
+
 // LeaveCluster removes the replica's row, so that nobody sends it anything more,
 // and ends its relay once that has nothing left, or when ctx ends. Close does the
-// rest.
+// rest. When others take over they have the nodes by then.
 func (s *Server) LeaveCluster(ctx context.Context) {
 	if !s.ha || ctx.Err() != nil {
 		return
+	}
+	if s.isLeaving() {
+		s.awaitMoved(ctx)
 	}
 	s.keepCancel()
 	select {

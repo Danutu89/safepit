@@ -920,8 +920,10 @@ func (a *App) Retire(ctx context.Context) {
 		cancel()
 	}()
 	if a.cfg.HA {
-		// The new process is one more replica: this one drains.
-		a.Gateway.HandOver(ctx, a.Gateway.StartDraining(ctx, ""))
+		// The new process is one more replica, whether the store has it already or
+		// not: this one drains.
+		a.Gateway.StartDraining(ctx, "")
+		a.Gateway.HandOver(ctx, true)
 	}
 	tick := time.NewTicker(retirePoll)
 	defer tick.Stop()

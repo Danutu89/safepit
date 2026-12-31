@@ -36,6 +36,7 @@ var knownFields = strings.Fields(`
 // ignorableSince are fields added after those: only ones that give a sandbox
 // nothing more on a node that doesn't know them.
 var ignorableSince = strings.Fields(`
+	vm.container vm.container.on_files vm.container.started vm.container.paused vm.container.raised vm.container.score
 `)
 
 // recordPaths calls add with the path of every field in the JSON of a t, and

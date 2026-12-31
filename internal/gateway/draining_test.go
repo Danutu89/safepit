@@ -180,6 +180,44 @@ func (l *onePipe) Accept() (net.Conn, error) {
 func (l *onePipe) Close() error   { return nil }
 func (l *onePipe) Addr() net.Addr { return &net.UnixAddr{} }
 
+// Until another replica has the node, the one that leaves is the way to it.
+func TestAReplicaLeavesAfterItsNodes(t *testing.T) {
+	st := store.NewMemory()
+	a, b := networkReplica(t, st, relayTestSecret, nil), networkReplica(t, st, relayTestSecret, nil)
+	rowOf(t, st, a)
+	rowOf(t, st, b)
+	tunnel := func(s *testServer) {
+		t.Helper()
+		nc := s.newNodeConn("n1", "tok", "")
+		s.nodes.put(nc)
+		gw, n := net.Pipe()
+		t.Cleanup(func() { gw.Close(); n.Close() })
+		if !nc.park(gw) {
+			t.Fatal("not parked")
+		}
+		s.noteTunnel("n1")
+	}
+	tunnel(a)
+	a.StartDraining(t.Context(), "")
+	a.HandOver(t.Context(), true)
+	left := make(chan struct{})
+	go func() { a.LeaveCluster(t.Context()); close(left) }()
+	select {
+	case <-left:
+		t.Fatal("it left with the only way to the node")
+	case <-time.After(5 * moveNodesEvery):
+	}
+	if b.relayConnFor(t.Context(), "n1", true) == nil {
+		t.Fatal("the node can't be reached")
+	}
+	tunnel(b)
+	select {
+	case <-left:
+	case <-time.After(10 * time.Second):
+		t.Fatal("it does not leave once another one has the node")
+	}
+}
+
 // The node in the process of the replica can't dial another one: its tunnels stay.
 func TestTheOwnNodeIsNotMoved(t *testing.T) {
 	st := store.NewMemory()
