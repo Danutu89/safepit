@@ -119,6 +119,9 @@ type Config struct {
 	// which the others reach RelayListener, which is then a TCP listener
 	// without TLS (relay.go adds it). There is no RelaySocket.
 	RelayAdvertise string
+	// Host and Instance say in the replicas table which process this one is: the
+	// name of its machine, and the --instance there.
+	Host, Instance string
 	// WebhooksAnywhere lets webhooks go to http URLs and private addresses. It
 	// is for tests: whoever has an API key could reach what the gateway does.
 	WebhooksAnywhere bool

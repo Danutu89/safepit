@@ -788,6 +788,8 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 		}
 		a.relaySocket = relaySocket
 		gcfg.ReplicaID = replicaID
+		gcfg.Host, _ = os.Hostname()
+		gcfg.Instance = instanceOf(cfg)
 		gcfg.RelaySocket = relaySocket
 		gcfg.RelayListener = relayLn
 		gcfg.ClusterSecret = csec

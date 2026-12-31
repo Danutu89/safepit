@@ -260,7 +260,7 @@ func TestOldDatabasesEndWithTheSameSchema(t *testing.T) {
 					t.Errorf("the key is lost: %v", err)
 				}
 				closed(t, s, nil)
-				if len(done) != newest-version || done[0] != version+1 {
+				if !slices.Equal(done, store.MigrationsAfter(version)) {
 					t.Errorf("it says that it ran %v", done)
 				}
 				if got := schemaOf(t, driver, raw); !slices.Equal(got, want[driver]) {
@@ -513,7 +513,7 @@ func TestReplicasTakeTurnsToMigrate(t *testing.T) {
 				t.Error(err)
 			}
 		}
-		if want := int64(store.NewestMigration() - 14); ran.Load() != want {
+		if want := int64(len(store.MigrationsAfter(14))); ran.Load() != want {
 			t.Errorf("%d migrations ran, want each of the %d once", ran.Load(), want)
 		}
 	})
@@ -525,7 +525,7 @@ func TestOnlyNewDatabases(t *testing.T) {
 	databases(t, func(t *testing.T, driver, dsn, raw string) {
 		only := store.MigrateOptions{OnlyNew: true}
 		empty, err := store.CheckSchema(t.Context(), dsn)
-		if err != nil || !empty.Empty || empty.Current != 0 || len(empty.Missing) != store.NewestMigration() {
+		if err != nil || !empty.Empty || empty.Current != 0 || len(empty.Missing) != len(store.MigrationsAfter(0)) {
 			t.Errorf("empty: %+v %v", empty, err)
 		}
 		errs := make(chan error, 4)

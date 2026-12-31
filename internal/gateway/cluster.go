@@ -21,6 +21,7 @@ import (
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/store"
 	"github.com/Danutu89/safepit/internal/transport"
+	"github.com/Danutu89/safepit/internal/version"
 )
 
 // Cluster (gateway HA) constants. Replicas heartbeat every 2 s and are
@@ -186,6 +187,9 @@ func (s *Server) registerReplica(ctx context.Context) {
 		StartedAt:    s.startedAt,
 		HeartbeatAt:  now,
 		Draining:     s.Draining(),
+		Version:      version.Version,
+		Host:         s.cfg.Host,
+		Instance:     s.cfg.Instance,
 	}, now.Add(-replicaTTL))
 	if err != nil {
 		if s.baseCtx.Err() == nil {

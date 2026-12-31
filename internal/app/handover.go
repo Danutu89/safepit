@@ -561,7 +561,7 @@ func (a *App) answerSuccessor(c *net.UnixConn) {
 	defer m.Close()
 	switch m.Kind {
 	case msgStatus:
-		_ = l.Send(msgStatus, a.Status(), nil)
+		_ = l.Send(msgStatus, a.answerStatus(m.Data), nil)
 	case msgHello:
 		var h helloMsg
 		if err := m.Into(&h); err != nil {
@@ -974,6 +974,7 @@ type Status struct {
 	PID       int            `json:"pid"`
 	Since     time.Time      `json:"since"`
 	Role      string         `json:"role"`
+	URL       string         `json:"url,omitempty"` // of the gateway, on this machine
 	Old       []OlderStatus  `json:"old"`
 	Sandboxes map[string]int `json:"sandboxes"`
 	// Blockers are the sandboxes that a handover would end.
@@ -985,7 +986,7 @@ type Status struct {
 
 // Status describes this process.
 func (a *App) Status() Status {
-	st := Status{Version: version.Version, PID: os.Getpid(), Since: a.since, Role: a.cfg.Role, Old: a.olders(),
+	st := Status{Version: version.Version, PID: os.Getpid(), Since: a.since, Role: a.cfg.Role, URL: a.listenURL, Old: a.olders(),
 		Sandboxes: map[string]int{}, Blockers: []node.Blocker{}}
 	if err := a.canHandOver(); err != nil {
 		st.Restart = err.Error()
@@ -1005,6 +1006,10 @@ func (a *App) Status() Status {
 // ReadStatus asks the server that instance names on dataDir. It answers as raw
 // JSON, which a newer server may have more in.
 func ReadStatus(ctx context.Context, dataDir, instance string) (json.RawMessage, error) {
+	return askStatus(ctx, dataDir, instance, nil)
+}
+
+func askStatus(ctx context.Context, dataDir, instance string, query any) (json.RawMessage, error) {
 	path, err := handover.SocketPath(dataDir, instance)
 	if err != nil {
 		return nil, err
@@ -1018,7 +1023,7 @@ func ReadStatus(ctx context.Context, dataDir, instance string) (json.RawMessage,
 	if _, err := handover.PeerPID(c); err != nil {
 		return nil, err
 	}
-	if err := l.Send(msgStatus, nil, nil); err != nil {
+	if err := l.Send(msgStatus, query, nil); err != nil {
 		return nil, err
 	}
 	m, err := expect(l, msgStatus, 10*time.Second)

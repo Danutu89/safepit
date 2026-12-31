@@ -854,6 +854,8 @@ func migrationsFor(pg bool) []migration {
 			{version: 32, sql: queueSchema(pg)},
 			{version: 33, sql: ownerUseIndex, concurrently: true},
 			{version: 34, sql: "ALTER TABLE replicas ADD COLUMN IF NOT EXISTS draining BOOLEAN NOT NULL DEFAULT false"},
+			// 35 is for moving a sandbox to another node.
+			{version: 36, sql: replicaNamesSchema(pg)},
 		}
 	}
 	return []migration{
@@ -891,6 +893,7 @@ func migrationsFor(pg bool) []migration {
 		{version: 32, sql: queueSchema(pg)},
 		{version: 33, sql: ownerUseIndex},
 		{version: 34, sql: "ALTER TABLE replicas ADD COLUMN draining INTEGER NOT NULL DEFAULT 0"},
+		{version: 36, sql: replicaNamesSchema(pg)},
 	}
 }
 

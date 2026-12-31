@@ -504,21 +504,12 @@ func adminNode(n store.Node, sandboxes int, now time.Time) proto.AdminNode {
 }
 
 func (s *Server) handleAdminNodes(w http.ResponseWriter, r *http.Request) {
-	nodes, err := s.cfg.Store.ListNodes(r.Context())
-	var active map[string]int
-	if err == nil {
-		active, err = s.cfg.Store.CountSandboxesByNode(r.Context())
-	}
+	nodes, err := s.Nodes(r.Context())
 	if err != nil {
 		s.writeErr(w, r, s.storeErr(err))
 		return
 	}
-	out := make([]proto.AdminNode, len(nodes))
-	for i, n := range nodes {
-		out[i] = adminNode(n, active[n.ID], time.Now())
-	}
-	slices.SortFunc(out, func(a, b proto.AdminNode) int { return cmp.Compare(a.ID, b.ID) })
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, nodes)
 }
 
 func (s *Server) nodeOf(r *http.Request) (proto.AdminNode, error) {

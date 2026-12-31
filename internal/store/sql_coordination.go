@@ -9,6 +9,17 @@ import (
 
 // ---- replicas ----
 
+// replicaNamesSchema is migration 36: which process each replica is.
+func replicaNamesSchema(pg bool) string {
+	add := "ALTER TABLE replicas ADD COLUMN "
+	if pg {
+		add += "IF NOT EXISTS "
+	}
+	return add + "version TEXT NOT NULL DEFAULT ''; " +
+		add + "host TEXT NOT NULL DEFAULT ''; " +
+		add + "instance TEXT NOT NULL DEFAULT ''"
+}
+
 func (s *SQL) RegisterReplica(ctx context.Context, r Replica, staleBefore time.Time) error {
 	if r.StartedAt.IsZero() {
 		r.StartedAt = time.Now().UTC()
@@ -23,12 +34,13 @@ func (s *SQL) RegisterReplica(ctx context.Context, r Replica, staleBefore time.T
 		if _, err := tx.ExecContext(ctx, s.rebind("DELETE FROM node_routes WHERE replica_id NOT IN (SELECT id FROM replicas)")); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO replicas (id, internal_addr, started_at, heartbeat_at, draining)
-			VALUES (?, ?, ?, ?, ?)
+		_, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO replicas (id, internal_addr, started_at, heartbeat_at, draining, version, host, instance)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (id) DO UPDATE SET
 				internal_addr = excluded.internal_addr, started_at = excluded.started_at,
-				heartbeat_at = excluded.heartbeat_at, draining = excluded.draining`),
-			r.ID, r.InternalAddr, s.timeArg(r.StartedAt), s.timeArg(r.HeartbeatAt), s.boolArg(r.Draining))
+				heartbeat_at = excluded.heartbeat_at, draining = excluded.draining,
+				version = excluded.version, host = excluded.host, instance = excluded.instance`),
+			r.ID, r.InternalAddr, s.timeArg(r.StartedAt), s.timeArg(r.HeartbeatAt), s.boolArg(r.Draining), r.Version, r.Host, r.Instance)
 		return err
 	})
 }
@@ -68,7 +80,7 @@ func (s *SQL) DeleteReplica(ctx context.Context, id string) error {
 
 func (s *SQL) ListReplicas(ctx context.Context, liveAfter time.Time) ([]Replica, error) {
 	rows, err := s.query(ctx,
-		"SELECT id, internal_addr, started_at, heartbeat_at, draining FROM replicas WHERE heartbeat_at >= ? ORDER BY id",
+		"SELECT id, internal_addr, started_at, heartbeat_at, draining, version, host, instance FROM replicas WHERE heartbeat_at >= ? ORDER BY id",
 		s.timeArg(liveAfter))
 	if err != nil {
 		return nil, err
@@ -78,7 +90,7 @@ func (s *SQL) ListReplicas(ctx context.Context, liveAfter time.Time) ([]Replica,
 	for rows.Next() {
 		var r Replica
 		var started, hb, draining any
-		if err := rows.Scan(&r.ID, &r.InternalAddr, &started, &hb, &draining); err != nil {
+		if err := rows.Scan(&r.ID, &r.InternalAddr, &started, &hb, &draining, &r.Version, &r.Host, &r.Instance); err != nil {
 			return nil, err
 		}
 		r.Draining = scanBool(draining)
