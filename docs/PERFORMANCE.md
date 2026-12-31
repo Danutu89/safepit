@@ -300,7 +300,7 @@ On real Firecracker, `TestRealFirecrackerMemoryComesLater` wakes a VM of 2 GiB, 
 | memory later | 689, 515 | 698, 541 | 933, 737 |
 | memory later, when it is known what comes first | 474 | 482 | 665 |
 
-The disk still comes before the VM runs. The last row had 476 MiB to fetch instead of 535, so it says little about the order alone. In the second run `safepit-bench` compared the change with main on the same machine, with the disk store: 193 metrics the same or within the noise, one better, none worse. Nothing here ran against real S3.
+In these runs the disk still came before the VM ran; [Safepit's build of Firecracker](ARCHITECTURE.md#a-disk-that-arrives-while-the-guest-runs) no longer waits for it. The last row had 476 MiB to fetch instead of 535, so it says little about the order alone. In the second run `safepit-bench` compared the change with main on the same machine, with the disk store: 193 metrics the same or within the noise, one better, none worse. Nothing here ran against real S3.
 
 ### Encrypted snapshots
 
