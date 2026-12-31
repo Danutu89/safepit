@@ -8,7 +8,7 @@ sudo sp server upgrade v0.2.0     # this one
 sudo systemctl reload safepit-server   # the same binary with a changed env file
 ```
 
-⬜ **Mostly not built.** 🟡 Built: replicas that drain ([phase 1b](#order-of-work)), tested with processes on one machine. Of phase 3, tested only with fakes of systemd and of the running process: signed releases, [`sp server upgrade`](../CLI.md#sp-server-upgrade), a directory for each version of a runtime, and `selfhost.sh` on the same steps. Until phase 2 gives the handover, they end in the restart of today. What Safepit does today is in [ARCHITECTURE.md](../ARCHITECTURE.md#node-restarts). Facts about today's code are from `05d9730`, after [the pull requests up to #129](#what-main-already-has); what was tried for this design is under [What was tried](#what-was-tried).
+🟡 **Built, and not yet used on a real server.** [Order of work](#order-of-work) says for each phase what there is and what ran it. How the parts work today is here and in [ARCHITECTURE.md](../ARCHITECTURE.md#node-restarts); [Today](#today) is the state before this, from `05d9730`. What was tried before writing it is under [What was tried](#what-was-tried).
 
 - [What "no downtime" means](#what-no-downtime-means) · [Today](#today) · [The idea](#the-idea)
 - [The handover](#the-handover) · [After the commit](#after-the-commit) · [When something fails](#when-something-fails)
@@ -37,7 +37,7 @@ sudo systemctl reload safepit-server   # the same binary with a changed env file
 
 ## Today
 
-On Firecracker with its jailer, VMs outlive the node and the next one adopts them. Around that, a restart is still visible:
+Before this work, on `05d9730`: on Firecracker with its jailer, VMs outlive the node and the next one adopts them. Around that, a restart is still visible:
 
 | What | Why |
 | --- | --- |
@@ -91,9 +91,9 @@ It is the same for `--role=all`, `node`, and a `gateway` without `--ha`. Gateway
 
 ### The link
 
-The old process listens on a Unix socket, `<data-dir>/handover/<instance>.sock` (`0600`, in the `0700` data directory; replicas on one host share that directory, so each has a name). Each side checks with `SO_PEERCRED` that the other is root, or the user the server runs as. File descriptors go over it with `SCM_RIGHTS`, at most 200 in a message (Linux allows 253); everything else is JSON messages with a length in front.
+The old process listens on a Unix socket, `<data-dir>/handover/<instance>.sock` (`0600`, in the `0700` data directory). The instance is the role, or `--instance`: replicas on one host share that directory, so each has a name, which the unit gives them. Each side checks with `SO_PEERCRED` that the other is root, or the user the server runs as. File descriptors go over it with `SCM_RIGHTS`, at most 200 in a message (Linux allows 253); everything else is JSON messages with a length in front.
 
-The protocol has a number of its own, `1`. Two processes that share none don't hand over: the command says so and offers a plain restart.
+The protocol has a number of its own, `1`. Two processes that don't have the same don't hand over, and the command says so: that needs a plain restart. A version from before handovers doesn't know the question (`sp release handover`), and is never started beside a server that runs.
 
 ### What is handed over
 
@@ -101,7 +101,8 @@ The protocol has a number of its own, `1`. Two processes that share none don't h
 | --- | --- | --- |
 | Listeners: `--listen`, `:80`, admin, preview DNS, the relay, a direct node's port | File descriptor | The queue of waiting connections is in the kernel, so nothing is refused or reset. `SO_REUSEPORT` has a queue for each process and resets what waits in the one that closes |
 | The egress listener of each sandbox | File descriptor | The path stays as it is, so there is no moment without a socket, and nothing to undo when the switch is given up |
-| The pipe with the console of each VM; with gVisor, the output of the sandbox | File descriptor | Two readers would each get a part. With gVisor its end says that the sandbox is gone, and without a reader the sandbox's writes fail |
+| The output of a gVisor sandbox | File descriptor | Two readers would each get a part. Its end says that the sandbox is gone, and without a reader the sandbox's writes fail |
+| The console of a VM | The new process opens it again through `/proc/<pid>` of the VMM | As after a restart |
 | The locks on `hibernated/` and on `vms/` or `containers/` | File descriptor | `flock` belongs to the open file. It is never free in between, so no third process can take the data directory |
 | Running and paused sandboxes | The record of `running/<id>.rec`, over the link | The same content as on disk, so there is one format to keep compatible |
 | What the records don't have: last activity, byte counters, exec history, open requests, `ended`, hosts that were blocked | Over the link | Today a restart writes or loses it |
@@ -110,13 +111,14 @@ The protocol has a number of its own, `1`. Two processes that share none don't h
 | Nodes that a gateway without `--ha` knows, with their tokens | Over the link | Otherwise each is unknown until its next heartbeat, up to 10 s |
 | `events.jsonl`, `usage.json` | The old process flushes and closes them; the new one opens them | One writer at a time |
 | Imports of images that run or wait | Not at all: the old process finishes them, see [step 4](#step-by-step) | They touch no sandbox, and may take an hour |
+| The connections that a process before the old one still has | Not at all: the new process asks the old one, which asks the one before | The processes are a chain. Each knows only the next |
 | Ready VMs, template snapshots that are being made | Not at all: the old process ends them while it settles | They are a cache |
 
 ### Step by step
 
 **1. Hello.** The new process sends its version, protocol, role and data directory. The old one refuses a second handover while one is under way.
 
-**2. Inventory.** The old one answers with the sandboxes by state, and with what can't be handed over: a sandbox on `--no-jailer`, or a store of kind `memory` or `file`. If there is any, the handover ends here with the list, unless the operator said `--allow-loss`.
+**2. Inventory.** The old one answers with the sandboxes by state, and with what can't be handed over, such as a sandbox on `--no-jailer`. If there is any, the handover ends here with the list, unless the operator said `--allow-loss`. Some servers can only be restarted: one with `--store=memory` or `file`, without `--data-dir`, the first process of a container, or under a unit that isn't `Type=notify`.
 
 **3. Prepare.** The new process does all that is slow or can fail, and changes nothing that the old one can't live with:
 
@@ -137,9 +139,9 @@ A test keeps the list complete: a node that is only *open* leaves every file of 
 
 This is not `gateway.Drain`, which a stop uses: that one refuses with `503` and ends the loops for good. Here requests wait, and the loops can start again.
 
-**Imports and uploads don't hold it up.** An import may wait 30 minutes for its turn and then take 30 more, and four run at once. A named snapshot lets go of its sandbox before its files are in the store. So the old process finishes those it has, and the new one takes new ones. Each process writes in a directory of its own, `<data-dir>/work/<n>`, and the new one deletes the other when the old process is gone. The result goes to the database and the snapshot store, which both can use.
+**Imports don't hold it up.** An import may wait 30 minutes for its turn and then take 30 more, and four run at once. So the old process finishes those it has, and the new one takes new ones. Each process writes in a directory of its own, `<data-dir>/work-<pid>`, and one whose process is gone is deleted. The result goes to the database and the snapshot store, which both can use. The upload of a snapshot does hold it up, since the record of its sandbox changes at the end.
 
-After 30 s (`--settle-timeout`) the handover is given up: the held operations go on in the old process, and the command names what was in the way. The likely one is a rebuild, which may take up to 2 hours: new ones are held from the start of the handover, and `--settle-timeout` can be raised.
+After 30 s (`--settle-timeout`) the handover is given up: the held operations go on in the old process, and the command names what was in the way. The likely ones are a rebuild and the upload of a large snapshot: new ones are held from the start of the handover, and `--settle-timeout` can be raised.
 
 **5. Switch.** The clock of goal 2 starts here. The old process holds *every* new request at its door, takes each sandbox's lock, and sends the file descriptors and the state. Requests under way are not touched. The lock is held only until a request has its connection to the guest, at most 2 s (`maxHandover`).
 
@@ -151,7 +153,7 @@ The old process has stopped to accept on the egress listeners before it sent the
 
 **7. Ready.** The new process says how many sandboxes it adopted. Until now it wrote no record, destroyed nothing, answered nobody.
 
-**8. Commit.** If all of them are there, the old process sends `commit` and the new one answers `ack`. From the `ack` on the new process is the owner. It serves, starts its loops, sweeps, and sends its gateway a [heartbeat](#nodes-behind-a-gateway). The old one opens its door again, now as a pipe.
+**8. Commit.** If all of them are there, the old process sends `commit` and the new one answers `ack`. From the `ack` on the new process is the owner. It serves, sweeps, [registers](#nodes-behind-a-gateway) with its gateway if it is a node, and starts its loops once those of the old one have ended. The old one opens its door again, now as a pipe.
 
 If one is missing, there is no commit. An upgrade that costs one sandbox is a failed upgrade. One whose VM ended by itself during the switch isn't missing: both processes see that through its pidfd, and it is told as an end like any other.
 
@@ -159,32 +161,30 @@ If one is missing, there is no commit. An upgrade that costs one sandbox is a fa
 
 The old process serves only what it had. For everything else it is a proxy:
 
-- **A new request that still reaches it** goes to the new process, over a second Unix socket. That covers keep-alive connections of clients, tunnels that a gateway has parked, and what was held during the switch. In a process that is gateway and node, both doors forward: a call that the old gateway still makes to its own node reaches the new one. Because of this no request falls between the two. The client's address and TLS state go along in headers that are read only from this socket.
-- **Keep-alive connections** get `Connection: close` with their next answer, and are closed after 2 minutes without one. SDKs hold them for 50 s. For previews over HTTP/2 the same header makes Go send `GOAWAY`: the streams of that connection end by themselves, and the browser opens a new one.
-- **It stops in the right order.** First it closes its copy of the port, and only when what it had accepted is answered does it call `Shutdown`. Go drops a new connection without an answer when `Shutdown` came before its first request was read.
-- **It keeps two connections to the database,** to go on checking that API keys and desktop links still work. More would add up: each gateway may have 20, and Postgres takes 100 by default.
-- **It never changes a sandbox.** No pause, no destroy, no records, no heartbeats. If a VM ends, its connections end with it.
+- **A new request that still reaches it** goes to the new process, over a second Unix socket. That covers keep-alive connections of clients, tunnels that a gateway has parked, and what was held during the switch. In a process that is gateway and node, both doors forward, and a call that the old gateway still makes to a node goes through the new one, which knows the node's token and tunnels. Because of this no request falls between the two. The client's address and TLS state go along in headers that are read only from this socket.
+- **Keep-alive connections** get `Connection: close` with their next answer. For previews over HTTP/2 the same header makes Go send `GOAWAY`: the streams of that connection end by themselves, and the browser opens a new one.
+- **It never changes a sandbox.** No pause, no destroy, no records, no heartbeats. If a VM ends, its connections end with it. It goes on checking owners and API keys against the database, and cuts what a suspended owner has open.
 
 The link stays open and carries what the other side has to know:
 
 | From | Message | Then |
 | --- | --- | --- |
 | New | `policy <sandbox>` | The old proxy runs `SetPolicy`, which closes the connections that are no longer allowed, and answers. The API call returns only after that |
-| New | `cut <sandbox>`, `cut owner` or `cut desktop` | It closes all it has for them: deleted, rebuilt, suspended, or the links to the desktop were revoked |
-| New | `token` | It accepts the new node token too. Sent, and answered, before a gateway learns that the node has it |
+| New | `older`, `end` | What it still has open, for `sp server status`; or it ends now, for `--end-old` |
 | Old | `open <sandbox> <n>` | The new one counts them as its own, so the sandbox isn't paused or hibernated under them |
-| Old | `bytes`, `history` | Every 10 s and at the end of a connection: egress bytes, and commands with their end |
+| Old | `bytes`, `exec` | Egress bytes, and commands with their end |
 
-**This link is a security boundary.** An operator who narrows a policy must not leave a hole open in a process that nobody thinks of. So it fails closed: no answer to `policy` or `cut` within 2 s, and the new process kills the old one through its pidfd; if the link breaks, the old one exits by itself.
+**This link is a security boundary.** An operator who narrows a policy must not leave a hole open in a process that nobody thinks of. So it fails closed: no answer to `policy` within 2 s, and the new process kills the old one through its pidfd; if the link breaks, the old one exits by itself.
 
-**The end.** The old process exits with its last connection and its last import, or after `--drain-timeout` (default 12 h). What is open then ends as it does today at a restart. `sp server status` shows it:
+**The end.** The old process exits with its last connection and its last import, or after `--handover-timeout` (default 12 h). What is open then ends as it does today at a restart. `sp server status` shows it:
 
 ```
-safepit-server  v0.2.0, since 14:02:11
-  old process   v0.1.4, 3 connections: 2 exec, 1 ssh (sb2vrx…), until 02:02
+Safepit 0.2.0 (all), pid 4242, since 2026-12-31 14:02:11
+  sandboxes: 2 paused, 5 running
+  before it: 0.1.4, pid 3911, still has open: 2 exec, 1 terminal (at most until 2027-01-01 02:02:11)
 ```
 
-At most two old processes are left, so that going back right after an upgrade cuts nothing either. The process that hands over passes on its link to the older one. A third handover is refused, unless `--end-old` ends the oldest.
+At most two old processes are left, so that going back right after an upgrade cuts nothing either. The next handover ends the oldest by itself if only idle connections of clients are left in it. Otherwise it is refused, unless `--end-old` cuts what the oldest has.
 
 ## When something fails
 
@@ -208,7 +208,8 @@ The steps are the same; a gateway settles and switches together with the node in
 
 - **Database.** Both processes have it open for a while. On SQLite and Postgres, quotas are already counted under a lock in the database (`txLock`), as `--ha` needs. The loops (reaper, webhooks, queue, events) stop in the old one before they start in the new one. On SQLite one busy process can keep another from writing for seconds; [#133](https://github.com/Danutu89/safepit/pull/133) makes them take turns. Goal 2 needs that, or a switch in which the new process writes nothing.
 - **State in memory.** Rate limits without `--ha` start with full buckets. MCP is stateless. Links to desktops are signed with a stored key.
-- **Outbound tunnels of other nodes.** They end at the old process. At the commit it closes the parked ones, and each node dials again and reaches the new process on the same port. It must know the node by then, or it refuses the tunnel and the node registers again first, up to 1 s later. Requests wait for that in `nodeConn.take`, which has 10 s of patience; a new tunnel takes a few round trips. Tunnels in use go on in the old process.
+- **Outbound tunnels of other nodes.** They end at the old process. At the commit it closes the parked ones, and each node dials again and reaches the new process on the same port. It got the nodes and their tokens with the switch, so it takes the tunnel at once. Requests wait for that in `nodeConn.take`, which has 10 s of patience; a new tunnel takes a few round trips. Tunnels in use go on in the old process. Calls of nodes that arrive in between, such as a registration, wait for the new one.
+
 **A plain stop has to be right too**, for Kubernetes and for `systemctl stop`: stop accepting, let requests finish, and only then cut tunnels and the relay. A server on its own does that since [#120](https://github.com/Danutu89/safepit/pull/120). Left are replicas (next section), a server with `--ha` that is also a node, and `sp join`. This is the first piece of work, since it needs nothing else from this page.
 
 ## Production with HA
@@ -219,13 +220,13 @@ Several gateways behind a load balancer, or on one port of one host; Postgres or
 
 **A replica isn't handed over. A new one starts beside it, and the old one drains.** Everything that replicas share is in the database already. A handover would even do harm: the relay's certificate names the replica, so other hosts that still use the old one's relay would reach the new process there, take the old one for dead, and close its streams (`dropDeadPeers`).
 
-The old replica then goes through these steps, on `SIGTERM` or `sp server drain`:
+The old replica then goes through these steps, on `SIGTERM` or when a new process took its port with `systemctl reload`:
 
 1. `/readyz` answers `503`. `/healthz` stays `200`, so nothing kills it. Its row says `draining`: other replicas send it nothing new, and don't take it for dead.
-2. It goes on serving for `--drain-delay` (15 s), until the load balancer has noticed.
+2. On `SIGTERM` it goes on serving for `--drain-delay` (15 s), until the load balancer has noticed. After a reload the port has a new owner already.
 3. It gives up the lease, stops its loops, closes the parked tunnels of nodes, which dial another replica, and then the port.
 4. It waits for everything it has: requests, and also terminals, SSH, WebSockets, and what other replicas sent through its relay. That can take up to `--drain-timeout`.
-5. It removes its row and exits.
+5. Once another replica has a tunnel of each of its nodes, it removes its row and exits.
 
 **On one host.** Two processes need two addresses for the relay between hosts: `--relay-listen` takes a range, such as `:7443-7444`, and the row says which one it is. The port of the API is passed on from the old process, as in [the handover](#what-is-handed-over), and nothing else is. `--reuse-port` alone isn't enough:
 
@@ -271,12 +272,12 @@ Placement has to leave room: a node that hands over takes no creates for some se
 
 ## Nodes behind a gateway
 
-After the commit the new process sends a heartbeat, with its version, features and a **generation number**, and opens tunnels with that number. It doesn't register: each registration makes a new token, and other replicas could send that one through a tunnel to the old process before it knows it.
+After the commit the new process registers again and opens tunnels of its own. There is no generation number, as this design first had: the registration does the same.
 
-- The number is kept on the node's row. Every replica drops the *parked* tunnels of an older generation and leaves those in use alone. The gateway closes them itself, so it can't pick one that is about to go.
-- Requests that were just sent into an old tunnel are forwarded by the old process.
-- An old gateway ignores the number and goes on using old tunnels: they work, through the old process, until it exits. Another reason to upgrade gateways first.
-- A gateway that can't be reached at that moment must not end the new process. Today the first registration has to succeed. A heartbeat that is refused still leads to a registration, as today.
+- It gets a new token, and the gateway closes the parked tunnels of the old one. It can't pick one that is about to go.
+- Requests that were just sent into an old tunnel are forwarded by the old process, which vouches for their token.
+- An old gateway does the same, since it is what it does after any restart of a node.
+- A gateway that can't be reached at that moment doesn't end the new process: it keeps trying. Only at a plain start does the first registration have to succeed.
 
 A sandbox is never marked `lost` in between: heartbeats name the sandboxes a node holds, and only the owner sends any.
 
@@ -292,11 +293,11 @@ ExecStart=/usr/local/bin/sp server …
 ExecReload=/usr/local/bin/sp server handover …
 ```
 
-`sp server handover` starts the version that `<data-dir>/next-version` names, if there is one, and else `/usr/local/bin/sp`. So the binary in the path changes only after the commit, and a crash before it never starts a version that nobody has seen run.
+`sp server handover` starts the version that `<data-dir>/next-version` names, if there is one, and else `/usr/local/bin/sp`. `sp server upgrade` writes that file for the time of the reload, with `--allow-loss` or `--end-old` on lines of their own, since a reload takes no arguments. Nobody else may be able to write the file or the binary. So the binary in the path changes only after the commit, and a crash before it never starts a version that nobody has seen run.
 
 `systemctl reload` starts the handover, waits for its end, and fails when it fails. `systemctl restart` stays the plain restart. `ExecReload` gets the current `EnvironmentFile`, so a reload also applies a changed configuration.
 
-**Who starts the new process matters.** `sp server handover` starts it through a process in between that exits at once, so its parent is PID 1. Then the old main process sends `MAINPID=<new>`, and `BARRIER=1` to know that systemd has read it, before it may exit.
+**Who starts the new process matters.** `sp server handover` starts it through a process in between that exits at once, so its parent is PID 1. Then the old main process sends `MAINPID=<new>`, and `BARRIER=1` to know that systemd has read it, before it may exit. The new process has to be in the cgroup of the unit, or systemd would not look after it: a handover typed in a shell for a server under systemd is refused, and names `systemctl reload`.
 
 - Started by the old process instead, systemd logs `Supervising process … which is not our child. We'll most likely not notice when it exits`. In the test it didn't: the new process was killed, nothing restarted it, and the unit ended `inactive` when the old one had drained.
 - `NOTIFY_SOCKET` isn't set for `ExecReload`. The old process sends its own over the link.
@@ -309,9 +310,9 @@ The first upgrade to a version with this is one more plain restart, since the ru
 
 **Firecracker with the jailer.** `Keep`, `Adopt` and `Release` stay. New are the split into *open* and *own*, listeners and consoles that come from outside, and a way back from `Release`. `firecracker` and `jailer` move to a directory for each version (`/usr/local/lib/safepit/firecracker-v1.19.0/firecracker`), so that a create in the old process doesn't start the new VMM while the files are replaced. The name of the file must stay `firecracker`: it names jails and cgroups, and `Adopt` refuses another one.
 
-**gVisor.** `runsc` sandboxes live in the unit's cgroup and end when the unit stops. During a reload the unit doesn't stop, so they can stay. The new process would find them by their bundle and `runsc state`, and reach them over the same sockets in `<data-dir>/containers/<id>/sock`. Crashes and restarts still end them, also a crash of the new version right after the upgrade. `runsc` gets a directory for each version, like Firecracker. Not tried yet with a real `runsc`. Where there is a second node, `sp node drain` is the safer way.
+**gVisor.** `runsc` sandboxes live in the unit's cgroup and end when the unit stops. During a reload the unit doesn't stop, so they stay. The new process finds them by their bundle and `runsc state`, reaches them over the same sockets in `<data-dir>/containers/<id>/sock`, and goes on reading their output from the pipe it was given. Crashes and restarts still end them, also a crash of the new version right after the upgrade. `runsc` gets a directory for each version, like Firecracker. Where there is a second node, `sp node drain` is the safer way.
 
-A save now lifts the memory limit of its sandbox for a while (`save_room.go`), and what has to be undone is known only in memory. The settle waits for saves. A sandbox that one left standing still, over its limit, is part of the state: whether it is paused, whether its limit is raised, and its `oom_score_adj`. It also keeps its place among the four that may be over their limit.
+A save lifts the memory limit of its sandbox for a while (`save_room.go`), and what has to be undone is known only in memory. The settle waits for saves. A sandbox that one left standing still, over its limit, is part of the state: whether it is paused, whether its limit is raised, and its `oom_score_adj`. It also keeps its place among the four that may be over their limit.
 
 **Firecracker without the jailer, `local`.** Not handed over. The inventory says so.
 
@@ -331,13 +332,15 @@ A save now lifts the memory limit of its sandbox for a while (`save_room.go`), a
 | Policies of keys, secrets, agent accounts, lists of blocks | An unknown field is refused | Stays. New fields are [read first, written a release later](#versions-side-by-side) |
 | Gateway and node | `Features` on heartbeats | Stays. Gateways first, then nodes |
 | Node and guest agent | A `404` means an old agent | Stays, see below |
-| The link | — | A number of its own. Both sides speak the last two |
+| The link | — | A number of its own. Both sides must have the same |
 
 The first release with the rule for records can't help the ones before it, `v0.1.0-rc11` among them. Until then, a new field in a running record has to be left out when it isn't used. **So this rule should be in a release before the [open pull requests](#open-pull-requests) that add fields.**
 
 ## What stays old inside a sandbox
 
 An upgrade never touches what runs in a sandbox. Its guest agent, system, kernel and VMM are those it started with, also after it hibernates and wakes.
+
+⬜ None of the commands and fields in this list are built.
 
 - **It is visible.** `sp ls` marks a sandbox whose agent is older than its template's, and `GET /v1/sandboxes/{id}` has `agent_version` and `outdated`.
 - **It is the owner's choice when.** `sp rebuild` gives it the current system and keeps its files; it ends its programs.
@@ -358,7 +361,7 @@ It stays a command that somebody runs. Nothing looks for updates in the backgrou
 6. **Prove it:** the version on `/healthz`, as many sandboxes as before, and a new sandbox that runs one command.
 7. **Report:** how long requests waited, what still drains.
 
-When step 4 fails, nothing was installed, the old process still serves, and the command ends with the reason. When step 6 fails it stops and says so; `--to-previous` is the way back, and somebody has to type it. `--dry-run` does step 1.
+When step 4 fails, nothing was installed, the old process still serves, and the command ends with the reason. When step 6 fails it stops and says so; `--to-previous` is the way back, and somebody has to type it. `--check` does step 1.
 
 `sp upgrade` still refuses to replace the binary of a server, and names this command. `selfhost.sh` uses the same steps in place of `systemctl stop`, and loses its question about ending sandboxes when the inventory says none would end.
 
@@ -368,7 +371,7 @@ When step 4 fails, nothing was installed, the old process still serves, and the 
 
 - **The state has secrets**: environments, credentials, the private key of each sandbox's CA. They go only over the link, to a process of the same user, and are never written in clear.
 - **Whoever can connect to the link** as root can already read the data directory and its key. Nobody else can.
-- **Old code lives on for up to `--drain-timeout`.** For a release that fixes a hole in the proxy or the gateway, use `--drain-timeout=5m`. The release notes say when.
+- **Old code lives on for up to `--handover-timeout`.** For a release that fixes a hole in the proxy or the gateway, set `--handover-timeout=5m` before the upgrade. The release notes say when.
 - **Releases are signed.** Checksums come from the same place as the files: they protect against broken downloads, not against a stolen release, and this command runs as root on every host. `sp` has the public key (Ed25519) and refuses what isn't signed with it. The first version with the key is still trusted as today.
 
 ## Tests
@@ -417,13 +420,13 @@ Each phase is of use by itself.
 | | What | Then |
 | --- | --- | --- |
 | 0 | ✅ Faster and safer adoption, stop and start | In `main` |
-| 1a | `requires` in records, and a VM that isn't understood stays. Before #110, #111 and #118 | Going back is safe **from the next release on** |
+| 1a | ✅ `requires` in records, and a VM that isn't understood stays. Before #110, #111 and #118 | Going back is safe **from the next release on** |
 | 1b | 🟡 Replicas that drain: `/readyz`, `--drain-delay`, the state `draining`, terminals and the relay waited for. `sp join` and `--role=all --ha` too | Replacing HA gateways behind a load balancer cuts nothing. Built and tested with processes on one machine (`TestReplacingReplicasCutsNothing`), not on k3s or several hosts |
-| 1c | `sp migrate`, `lock_timeout`, a backup | A migration doesn't stop the replicas that serve |
-| 2 | Split *open* from *own*. The link, the handover of a node and of `--role=all`, generations, the forwarding, the units | `systemctl reload` upgrades a server or a node |
+| 1c | ✅ `sp migrate`, `lock_timeout`, a backup | A migration doesn't stop the replicas that serve |
+| 2 | 🟡 Split *open* from *own*. The link, the handover of a node, a gateway and `--role=all`, the forwarding, the units | `systemctl reload` upgrades a server or a node. `TestServerIsReplacedWhileItWorks`, `TestHandoverCutAtEachStep` and `TestGatewayAndNodeAreReplaced` run it with the `local` runtime and all kinds of clients, `scripts/test-server-handover.sh` with Firecracker under systemd in CI |
 | 3 | `sp server upgrade`, signatures, `status --all`, the port and the relay for two replicas on one host, `selfhost.sh`, the upgrade tests in CI | **The [runbook](#runbook) works: production with HA** |
 | 4 | Move a sandbox to another node (hibernate to S3, wake there), `sp node drain`. Its record goes through the gateway, sealed with the cluster secret; today it stays on the node | A reboot of a host, for a new kernel. Sandboxes stand still for seconds and lose their TCP connections. Also the way for gVisor nodes, if there is a second one |
-| 5 | The handover for gVisor | A single server without KVM |
+| 5 | 🟡 The handover for gVisor | A single server without KVM. `TestRealGVisorServerIsReplaced` runs it with `runsc` in CI, not under systemd |
 
 Phase 1 should be in a release before phase 2 is, so that there is a version to go back to.
 
@@ -450,7 +453,7 @@ The numbers under [Today](#today) are from Safepit itself, built from `05d9730`,
 Assumed here, and easy to change now:
 
 1. **A failed switch leaves the old process serving.** The earlier decision, that nothing goes back by itself when a new version doesn't start, is kept for everything after the commit.
-2. **`--drain-timeout` is 12 h.** Shorter ends long commands and SSH sessions; longer keeps old code alive.
+2. **`--handover-timeout` is 12 h.** Shorter ends long commands and SSH sessions; longer keeps old code alive.
 3. **All or nothing.** One sandbox that can't be adopted stops the upgrade, unless its VM ended by itself.
 4. **Nodes in Kubernetes stay as they are.** The answer there is a systemd service on the host.
 5. **Signed releases from phase 3 on.** Somebody has to keep the private key: as a secret of the release workflow, which is simple, or offline, which also protects against a stolen GitHub account.

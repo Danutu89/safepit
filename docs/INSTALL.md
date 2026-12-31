@@ -340,8 +340,10 @@ The API key is printed once and stays valid across restarts. To create or manage
 Edit `/etc/safepit/server.env` and apply changes with:
 
 ```bash
-systemctl restart safepit-server
+systemctl reload safepit-server
 ```
+
+A reload starts a new process with the new configuration, which [takes over the sandboxes and the port](ARCHITECTURE.md#handover-to-a-new-process): no request fails, and what is open stays open in the old process, for up to 12 hours (`--handover-timeout`). If the new one can't start, the old one goes on and `systemctl reload` says so. Changes that a sandbox can't live through, such as another `SAFEPIT_RUNTIME` or `SAFEPIT_DATA_DIR`, need `systemctl restart`.
 
 Keep all non-secret variables in `server.env` present, because the systemd unit expands them into flags. Only `SAFEPIT_EXTRA_ARGS` and `SAFEPIT_NO_JAILER` may be left out.
 
@@ -401,7 +403,7 @@ It writes `/etc/safepit/node.env` (`0600`) if missing, creates `/var/lib/safepit
 
 `sp join` reads `SAFEPIT_GATEWAY_URL` when no URL argument is given, and `SAFEPIT_JOIN_TOKEN` for the token. URLs with `user:password@`, a query string, or a fragment are rejected before installation.
 
-Default `/etc/safepit/node.env` (edit and run `systemctl restart safepit-node`):
+Default `/etc/safepit/node.env` (edit and run `systemctl reload safepit-node`):
 
 ```sh
 SAFEPIT_GATEWAY_URL=https://safepit.example.com

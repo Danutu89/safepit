@@ -449,6 +449,17 @@ With an admin token there is also one stream of everything that happens (`intern
 
 `sandboxes.told_state` and `told_at` are what the stream last said of a sandbox. With every heartbeat a node says what state its sandboxes are in, unless it still has events to send. If the two differ, the gateway asks the node again and adds an event marked `reconciled`, only if `told_at` is still the one it read before it asked.
 
+### Handover to a new process
+
+`systemctl reload` (`sp server handover`, `sp join handover`) replaces the process of a server or a node without a restart, for a new version or a changed configuration. The whole design is in [UPGRADES.md](design/UPGRADES.md); the code is in `internal/handover` (the link), `internal/app/handover.go` (the steps), `internal/node/handover.go` and `internal/gateway/handover.go`.
+
+1. The new process says hello on `<data-dir>/handover/<instance>.sock` (only this user and root), gets the listeners as file descriptors, and does all that is slow or can fail: flags, certificates, the database.
+2. The old one holds what changes sandboxes, waits up to `--settle-timeout` for what is under way, then holds every new request too, and sends the sandboxes with their egress listeners and the runtime's lock. In tests this takes some 50 ms.
+3. The new one adopts the sandboxes. If it could take all of them the old one commits, and the new one owns everything from then on. Whatever goes wrong before that, the old process goes on as if nothing had been.
+4. The old process keeps only the connections it has: `exec` streams, terminals, SSH, tunnels, previews, and connections from sandboxes to the internet. What still reaches it anew it sends on. It ends with the last of them, or after `--handover-timeout`. An egress policy that changes meanwhile holds in both: an old process that doesn't confirm it in 2 s is killed.
+
+Firecracker sandboxes with the jailer and gVisor sandboxes go along. Those of Firecracker without the jailer and of the local runtime can't: they hold a handover up, unless `--allow-loss` lets them end. With `--ha` nothing of the gateway is handed over but the port: the new process is one more replica, and the old one [drains](#shutdown-and-roles).
+
 ### Node restarts
 
 A node restart (clean stop, upgrade, crash, or `kill -9`) keeps hibernated sandboxes on every runtime: they wake on the next call when the node restarts with the same `--data-dir` (default `~/.safepit`). On Firecracker with its jailer, running and paused sandboxes survive too: their VMs keep running while no node does, and the next node takes them back (see [Running Firecracker VMs](#running-firecracker-vms)). On gVisor, the local runtime, and Firecracker with `--no-jailer`, a restart ends running and paused sandboxes, which the gateway marks `lost`. A reboot of the machine ends them on every runtime.
