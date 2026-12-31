@@ -48,6 +48,7 @@ Every remote command also accepts `--url URL` to target a different gateway for 
 | `sp mcp install <claude \| codex \| cursor>` | Give a coding agent the MCP server of Safepit |
 | `sp skills install [-y]` | Teach the coding agents on this computer to use Safepit |
 | `sp upgrade [--check] [version]` | Replace `sp` with a newer release (`sp update` alias) |
+| `sudo sp server upgrade [version]` | Upgrade the Safepit service of a server while its sandboxes run |
 | `sp version` | Print the version of this `sp` |
 
 `sp help` prints the commands by task, and `sp help <command>` (or `sp <command> -h`) the flags of one. After a mistyped or guessed name, such as `sp delete` or `--workdir`, `sp` names the command or flag that was probably meant, and exits without doing anything.
@@ -1034,6 +1035,39 @@ Good to know:
 - Refuses to replace an `sp` binary run by a `safepit-*.service` systemd unit, because restarting a server ends sandboxes. Upgrade servers with `selfhost.sh` or `install.sh` ([INSTALL.md](INSTALL.md)).
 
 🟡 Prereleases (`v0.1.0-rc10`) are public on GitHub, but no final release exists yet, so `sp upgrade` without a version says there is no final release. Tested with real binaries on macOS `arm64`; not yet run on Linux.
+
+## `sp server upgrade`
+
+Upgrades the Safepit service of this machine, `safepit-server`, `safepit-node` or the `safepit-gateway@N` replicas, while its sandboxes run. Run it as root on the server.
+
+```sh
+sudo sp server upgrade --check           # say what it would do; change nothing
+sudo sp server upgrade                   # the latest release
+sudo sp server upgrade v0.2.0            # this one
+sudo sp server upgrade --from /srv/dist  # a release directory (make release), or an https URL of one
+sudo sp server upgrade --to-previous     # back to the version before, the same way
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--check` | Check the release, the signature and the machine, and say how it would upgrade |
+| `--to-previous` | Go back to the version that ran before the last upgrade, which is kept on this machine |
+| `--yes` | Agree to what a terminal would be asked: a restart that may end sandboxes, a Postgres database to migrate |
+| `--from DIR\|URL` | Take the release from a directory or an https URL instead of GitHub (`SAFEPIT_DOWNLOAD_URL` works too) |
+| `--unit NAME` | `safepit-server`, `safepit-node` or `safepit-gateway`, when more than one runs here |
+
+What it does:
+
+1. **Checks** that it runs as root, which unit runs, that the release exists and is signed ([SECURITY.md](../SECURITY.md#intended-not-vulnerabilities)), that it doesn't skip a minor version up or down, that there is 1 GiB free, and what the running process reports: sandboxes that it can't hand over, or two old processes that still drain, stop it here.
+2. **Downloads** the binary, `SHA256SUMS` and the unit into `/usr/local/lib/safepit/versions/<version>/` while the service runs, and the Firecracker or gVisor that the new version pins into `/usr/local/lib/safepit/firecracker-<version>/` or `gvisor-<version>/`, all checked.
+3. **Backs up** a SQLite database into `<data-dir>/backups/` when the new version has migrations to run (`sp migrate --check`). For Postgres it asks whether there is a backup, then runs `sp migrate` of the new version.
+4. **Hands over:** writes the path of the new binary to `<data-dir>/next-version` and runs `systemctl reload`. A unit without `ExecReload`, or a process of a version from before handovers, gets a restart instead: it says what ends (sandboxes with gVisor or without the jailer) and what stays (jailed Firecracker VMs, hibernated sandboxes), and asks first, or needs `--yes`. Gateway replicas don't hand over: a new replica starts beside each, `@N` beside `@N+100` and back, and the old one drains once the new one answers `GET /readyz`.
+5. **Installs** `/usr/local/bin/sp` as a link to the new version, with a rename, and its unit. The last three versions stay, and every one that a process still runs.
+6. **Proves** it: the version on `/healthz`, as many sandboxes as before, and a test sandbox that runs one command (with `SAFEPIT_API_KEY` or `/etc/safepit/api-key`; without a key it says it left that out).
+
+Exit codes: `0` done; `1` nothing was changed; `3` the handover failed, nothing was installed and the old process serves; `4` the new version serves but didn't prove that it works. It never goes back by itself: `--to-previous` does, when you type it. A run that was interrupted leaves what the next run goes on from.
+
+🟡 Tested with fakes of systemd and of the running process, not yet on a server: the handover itself (`systemctl reload`, `sp server status`) comes with phase 2 of [the design](design/UPGRADES.md). Until then every upgrade is the restart of step 4.
 
 ## Local administration commands
 

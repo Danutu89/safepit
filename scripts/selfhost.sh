@@ -101,6 +101,7 @@ main() {
   STAGE=""
   STOPPED=0
   IDLE=0
+  HANDOVER=0
   PROOF_ID=""
 
   log() { printf '%s\n' "$*"; }
@@ -396,6 +397,18 @@ EOF
       die "release $TAG has no $1; choose another with --release, or use --build in a checkout"
     fi
     check_code "$1 of release $TAG"
+  }
+
+  # fetch_signature: SHA256SUMS.sig, if the release has one. sp server upgrade
+  # checks it with the keys of its build.
+  fetch_signature() {
+    if [ -n "$FROM" ]; then
+      curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 20 \
+        -o "$BUNDLE/SHA256SUMS.sig" "${FROM%/}/SHA256SUMS.sig" 2>/dev/null || rm -f "$BUNDLE/SHA256SUMS.sig"
+      return 0
+    fi
+    github "$REPO/releases/download/$TAG/SHA256SUMS.sig" "$BUNDLE/SHA256SUMS.sig"
+    [ "$CODE" = 200 ] || rm -f "$BUNDLE/SHA256SUMS.sig"
   }
 
   # Whether the artifacts are downloaded, not read from a directory.
@@ -839,10 +852,23 @@ Nothing becomes public, and they still need the API key."; then
       END { if (bad || NR == 0) exit 1; print n + 0 }') || RUNNING=""
   }
 
+  # can_hand_over: the server that runs takes a new version without a restart.
+  # Its unit has ExecReload, and its process answers sp server status.
+  can_hand_over() {
+    is_active && [ -x "$BINDIR/sp" ] && grep -q '^ExecReload=' "$UNITDIR/$UNIT" 2>/dev/null &&
+      "$BINDIR/sp" server status --json --data-dir "$DATADIR" >/dev/null 2>&1
+  }
+
   # allow_restart: a server that runs is stopped only with --restart, with a yes,
-  # or when that ends nothing.
+  # or when that ends nothing. One that can hand over is not stopped at all.
   allow_restart() {
-    { [ -n "$CHANGES" ] || [ "$NEW_ENV" -eq 1 ]; } && is_active && [ "$RESTART" -eq 0 ] || return 0
+    { [ -n "$CHANGES" ] || [ "$NEW_ENV" -eq 1 ]; } && is_active || return 0
+    if can_hand_over; then
+      HANDOVER=1
+      log "$UNIT hands its sandboxes over to the new version: nothing ends"
+      return 0
+    fi
+    [ "$RESTART" -eq 0 ] || return 0
     count_running
     if [ "$RUNNING" = 0 ]; then
       IDLE=1
@@ -1102,6 +1128,7 @@ Nothing becomes public, and they still need the API key."; then
         find_release
       fi
       fetch SHA256SUMS
+      fetch_signature
     else
       BUNDLE=$FROM
     fi
@@ -1467,7 +1494,16 @@ EOF
   # The directory of the version before stays: the server that runs may still
   # start VMMs from it until it is replaced.
   apply_runtime() {
-    [ "$NEW_RUNTIME" -eq 1 ] || [ "$LINK_RUNTIME" -eq 1 ] || return 0
+    place_runtime || return 0
+    link_runtime
+    set_stamp "runtime-$RUNTIME" "$want_runtime"
+    log "installed $RUNTIME $want_runtime in $RUNTIME_DIR"
+  }
+
+  # place_runtime puts the directory of the new version in place; the links
+  # stay. It fails when there is nothing to do.
+  place_runtime() {
+    [ "$NEW_RUNTIME" -eq 1 ] || [ "$LINK_RUNTIME" -eq 1 ] || return 1
     # A run that stops here installs it again. Without any stamp the binary
     # would be taken for one that the user installed.
     set_stamp "runtime-$RUNTIME" partial
@@ -1476,9 +1512,34 @@ EOF
       [ ! -d "$RUNTIME_DIR" ] || rm -rf "${RUNTIME_DIR:?}"
       mv "$LIBDIR/.${RUNTIME_DIR##*/}.selfhost" "$RUNTIME_DIR"
     fi
-    link_runtime
-    set_stamp "runtime-$RUNTIME" "$want_runtime"
-    log "installed $RUNTIME $want_runtime in $RUNTIME_DIR"
+  }
+
+  # hand_over upgrades the server that runs with the steps of sp server upgrade:
+  # the new sp takes the release from $BUNDLE, points the links of the runtime at
+  # the new directory, hands over with systemctl reload, and proves it. When the
+  # handover fails the server goes on with what it had.
+  hand_over() {
+    place_runtime || true
+    yes=""
+    [ "$RESTART" -eq 0 ] && [ "$YES" -eq 0 ] || yes=--yes
+    # shellcheck disable=SC2086 # empty or one word
+    if ! SAFEPIT_SELFHOST=1 "$BUNDLE/safepit-linux-$ARCH" server upgrade --from "$BUNDLE" --unit "$UNIT" $yes < /dev/null; then
+      die "the upgrade of $UNIT did not finish (above). Run this script again once the cause is fixed"
+    fi
+    if [ "$NEW_RUNTIME" -eq 1 ] || [ "$LINK_RUNTIME" -eq 1 ]; then
+      # sp server upgrade moves links it knows; these are for a runtime it left.
+      runtime_linked || link_runtime
+      set_stamp "runtime-$RUNTIME" "$want_runtime"
+      log "installed $RUNTIME $want_runtime in $RUNTIME_DIR"
+    fi
+    for u in 'safepit-gateway@.service'; do
+      if ! [ -f "$UNITDIR/$u" ] || [ "$(digest 256 "$UNITDIR/$u")" != "$(sum_of "$u")" ]; then
+        cp "$BUNDLE/$u" "$UNITDIR/.$u.selfhost"
+        chmod 0644 "$UNITDIR/.$u.selfhost"
+        mv -f "$UNITDIR/.$u.selfhost" "$UNITDIR/$u"
+        systemctl daemon-reload
+      fi
+    done
   }
 
   apply_assets() {
@@ -1887,30 +1948,40 @@ EOF
     prepare_templates
 
     step "Installing"
-    if is_active; then
-      if [ "$IDLE" -eq 1 ]; then
-        # The downloads took a while.
-        count_running
-        [ "$RUNNING" = 0 ] ||
-          die "a sandbox was started in the meantime, and a restart of $UNIT would end it. Nothing was changed; run again with --restart when it suits you"
-        log "stopping $UNIT"
-      else
-        log "stopping $UNIT; the sandboxes that run end here"
+    if [ "$HANDOVER" -eq 1 ]; then
+      write_env
+      update_env
+      hand_over
+      apply_assets
+      ensure_key
+      cp "$BUNDLE/install.sh" "$STATE/install.sh" # for --uninstall
+      log "installed $("$BINDIR/sp" version); $UNIT went on"
+    else
+      if is_active; then
+        if [ "$IDLE" -eq 1 ]; then
+          # The downloads took a while.
+          count_running
+          [ "$RUNNING" = 0 ] ||
+            die "a sandbox was started in the meantime, and a restart of $UNIT would end it. Nothing was changed; run again with --restart when it suits you"
+          log "stopping $UNIT"
+        else
+          log "stopping $UNIT; the sandboxes that run end here"
+        fi
+        STOPPED=1
+        systemctl stop "$UNIT"
       fi
-      STOPPED=1
-      systemctl stop "$UNIT"
+      apply_runtime
+      apply_assets
+      write_env
+      update_env
+      # The binary first, for the key; then the service.
+      run_installer
+      ensure_key
+      run_installer --server
+      STOPPED=0
+      cp "$BUNDLE/install.sh" "$STATE/install.sh" # for --uninstall
+      log "installed $("$BINDIR/sp" version) and started $UNIT"
     fi
-    apply_runtime
-    apply_assets
-    write_env
-    update_env
-    # The binary first, for the key; then the service.
-    run_installer
-    ensure_key
-    run_installer --server
-    STOPPED=0
-    cp "$BUNDLE/install.sh" "$STATE/install.sh" # for --uninstall
-    log "installed $("$BINDIR/sp" version) and started $UNIT"
   else
     log "everything is up to date"
     ensure_key

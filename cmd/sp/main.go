@@ -44,7 +44,11 @@ func main() {
 	var code int // of the command that ran; with err, 1 if it is 0
 	switch os.Args[1] {
 	case "server":
-		err = cmdServer(os.Args[2:])
+		if isServerUpgrade(os.Args[2:]) {
+			code, err = cmdServerUpgrade(os.Args[3:])
+		} else {
+			err = cmdServer(os.Args[2:])
+		}
 	case "join":
 		err = cmdJoin(os.Args[2:])
 	case "token":

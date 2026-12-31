@@ -312,6 +312,16 @@ case "\$1 \${2:-}" in
     echo "key_1  \${FAKE_OWNER:-dev}    selfhost  sp_…  2026-12-24T00:00:00Z  -        -        -"
     exit 0
     ;;
+  "server status")
+    [ -n "\${FAKE_HANDOVER:-}" ] || { echo "sp: unknown command" >&2; exit 1; }
+    echo '{"version":"$v","sandboxes":{"running":1}}'
+    exit 0
+    ;;
+  "server upgrade")
+    [ -z "\${FAKE_UPGRADE_RC:-}" ] || { echo "sp: the handover failed" >&2; exit "\$FAKE_UPGRADE_RC"; }
+    cp "\$0" "\$SAFEPIT_INSTALL_ROOT/usr/local/bin/sp"
+    exit 0
+    ;;
   "ls ")
     [ -n "\${FAKE_LS:-}" ] || { echo "sp: no answer" >&2; exit 1; }
     echo "ID     STATE       TEMPLATE  NODE  AGE  EXPIRES"
@@ -913,6 +923,40 @@ has "$RUN_OUT" "answers on every interface"
 cp "$WORK/env.before" "$ENVF"
 run_bad "$WORK/v1" --runtime firecracker
 ok "an existing configuration decides, and an unsafe one is refused"
+
+# A server whose unit has ExecReload and whose process answers sp server status
+# hands its sandboxes over: no question, no stop.
+handover_unit() {
+  printf 'ExecReload=/usr/local/bin/sp server handover\n' >> "$P/etc/systemd/system/safepit-server.service"
+}
+new_server
+run_ok "$WORK/v1"
+handover_unit
+with FAKE_HANDOVER=1 FAKE_LS=running run_ok "$WORK/v2"
+has "$RUN_OUT" "hands its sandboxes over to the new version"
+has "$FAKE_LOG" "sp server upgrade --from $WORK/v2 --unit safepit-server.service"
+has_not "$FAKE_LOG" "systemctl stop"
+has_not "$RUN_OUT" "--restart"
+eq "$("$P/usr/local/bin/sp" version)" "safepit 2.0" "sp after the handover"
+eq "$(cat "$DATA/templates/base/rootfs/sbin/guest-agent")" "base agent 2.0" "template after the handover"
+is_file "$ACTIVE"
+# A handover that fails leaves the binary and the templates as they were.
+new_server
+run_ok "$WORK/v1"
+handover_unit
+with FAKE_HANDOVER=1 FAKE_UPGRADE_RC=3 run_bad "$WORK/v2"
+has "$RUN_OUT" "the handover failed"
+has "$RUN_OUT" "did not finish"
+has_not "$FAKE_LOG" "systemctl stop"
+eq "$("$P/usr/local/bin/sp" version)" "safepit 1.0" "sp after a failed handover"
+eq "$(cat "$DATA/templates/base/rootfs/sbin/guest-agent")" "base agent 1.0" "template after a failed handover"
+is_file "$ACTIVE"
+# Without ExecReload it is the restart of before, with its question.
+new_server
+run_ok "$WORK/v1"
+with FAKE_HANDOVER=1 FAKE_LS=running run_bad "$WORK/v2"
+has "$RUN_OUT" "run again with --restart"
+ok "a server that can hand over is upgraded without a restart; a failed handover changes nothing"
 
 # --- 8. interruptions ---------------------------------------------------
 

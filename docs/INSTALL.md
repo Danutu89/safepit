@@ -192,6 +192,8 @@ If you installed your own build, copy the new `make selfhost` directory and run 
 
 Upgrades keep `/etc/safepit/*.env`, `/etc/safepit/api-key`, and `/var/lib/safepit`.
 
+A server that can hand over (its unit has `ExecReload`, and its process answers `sp server status`) is upgraded with the steps of [`sp server upgrade`](CLI.md#sp-server-upgrade): no restart, no question, and nothing ends. Otherwise it restarts as below.
+
 On Firecracker with its jailer, restarting the service keeps running and paused sandboxes: the next start takes them back, with their processes and files ([details](ARCHITECTURE.md#running-firecracker-vms)). On gVisor, a restart stops them. The script does not tell the two apart yet: if any sandboxes are running, it asks before restarting. Without a terminal, it makes no changes unless you pass `--restart`. If no sandboxes are running, or all are hibernated, it restarts on its own. If API keys belong to more than one owner, it cannot check them all and asks first.
 
 Re-running with different flags does not overwrite existing config; the script prints the lines to edit in `/etc/safepit/server.env`. The one exception is adding `--tailscale` to a server installed without it, which updates the `localhost` addresses that `selfhost.sh` wrote.
@@ -403,7 +405,7 @@ Re-run the same `install.sh` command. It verifies `SHA256SUMS` before replacing 
 
 For `--join`, re-running keeps `node.env`, so you do not need a join token again. Edit `node.env` directly to switch gateways.
 
-`install.sh` never restarts running services on its own. Restarting `safepit-server` or `safepit-node` keeps hibernated sandboxes, which resume on next use. On Firecracker with its jailer it also keeps running and paused sandboxes. On gVisor or with `--no-jailer` it stops them, and they show as `lost` in `sp ls` for up to 24 hours. A stopped service leaves its Firecracker VMs running for its next start; `sudo sp node stop-sandboxes --data-dir /var/lib/safepit` stops them. After upgrading, the script prints the `systemctl restart` command to run when ready.
+On a server that runs, prefer [`sudo sp server upgrade`](CLI.md#sp-server-upgrade): it hands the sandboxes over to the new version instead of restarting, keeps the version before for `--to-previous`, and proves that the new one works. `install.sh` never restarts running services on its own. Restarting `safepit-server` or `safepit-node` keeps hibernated sandboxes, which resume on next use. On Firecracker with its jailer it also keeps running and paused sandboxes. On gVisor or with `--no-jailer` it stops them, and they show as `lost` in `sp ls` for up to 24 hours. A stopped service leaves its Firecracker VMs running for its next start; `sudo sp node stop-sandboxes --data-dir /var/lib/safepit` stops them. After upgrading, the script prints the `systemctl restart` command to run when ready.
 
 ### Uninstalling
 

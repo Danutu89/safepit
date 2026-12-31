@@ -326,7 +326,7 @@ EOF
     [ -n "$RUNNING" ] || return 0
     log ""
     for u in $RUNNING; do
-      log "note: $u still runs the previous version; to switch: systemctl restart $u"
+      log "note: $u still runs the previous version; to switch without a restart: sudo sp server upgrade, or: systemctl restart $u"
     done
     log "note: restarting safepit-server or safepit-node ends the sandboxes running there; restart gateway replicas one at a time"
   }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -114,7 +115,7 @@ func upgrade(ctx context.Context, want string, check bool) error {
 	if err := src.fetch(ctx, "SHA256SUMS", &sums, maxSumsBytes); err != nil {
 		return err
 	}
-	if err := checkSignature(ctx, src, sums.Bytes()); err != nil {
+	if err := checkSignature(ctx, src, sums.Bytes(), releaseKeys()); err != nil {
 		return err
 	}
 	sum := findSum(sums.String(), name)
@@ -277,7 +278,7 @@ func refuseServerBinary(exe string) error {
 				// The prefixes systemd allows before the path.
 				p, err := filepath.EvalSymlinks(strings.Trim(strings.TrimLeft(fields[0], "-@:+!|"), `"'`))
 				if err == nil && p == exe {
-					return fmt.Errorf("%s is run by %s, a Safepit server: a new version needs a restart, which ends its sandboxes. Upgrade it with the script that installed it, install.sh or selfhost.sh (docs/INSTALL.md)", exe, filepath.Base(file))
+					return fmt.Errorf("%s is run by %s, a Safepit server: upgrade it with sudo sp server upgrade, which hands its sandboxes over to the new version (docs/INSTALL.md)", exe, filepath.Base(file))
 				}
 			}
 		}
@@ -305,8 +306,7 @@ func (notFound) Is(target error) bool { return target == fs.ErrNotExist }
 // checkSignature applies the rule of internal/release to the checksums of src.
 // A directory on this machine without a signature is the operator's own build:
 // whoever can write there as root can replace sp itself.
-func checkSignature(ctx context.Context, src *releaseSource, sums []byte) error {
-	keys := releaseKeys()
+func checkSignature(ctx context.Context, src *releaseSource, sums []byte, keys []ed25519.PublicKey) error {
 	if len(keys) == 0 {
 		fmt.Fprintln(cliErr, noReleaseKey)
 		return nil
