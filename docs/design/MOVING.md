@@ -64,10 +64,11 @@ They write to `sandbox_moves`. The leader's loop does the work, at most 4 at a t
 
 A reboot is then: drain, reboot, `sp node uncordon`.
 
-## Open
+## Decided
 
-- How the operator says that a `disk:` directory is shared, or whether the probe alone decides.
-- What `ask` and `out` do while A or B hands over to a new process.
+- **The probe alone decides whether the store is shared.** Then a `disk:` directory on NFS works as S3 does, and one that is not shared is refused with that reason.
+- **A handover to a new process** ([UPGRADES.md](UPGRADES.md)) treats these calls like any other that changes a sandbox: they are held while it switches, and go to the new process. The markers and the arriving sandboxes are read from disk or go over with the rest.
+- The calls between gateway and node are in `internal/proto/move.go`.
 
 ## Tests it needs
 
