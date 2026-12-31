@@ -252,6 +252,9 @@ func TestFirecrackerSaveTreeWithInit(t *testing.T) {
 	if b, err := io.ReadAll(r); err != nil || string(b) != "init" {
 		t.Errorf("%q, %v", b, err)
 	}
+	if b, err := os.ReadFile(said); err != nil || !strings.Contains(string(b), " -E lazy_itable_init=0,lazy_journal_init=0 ") {
+		t.Errorf("mkfs.ext4 %s, %v", b, err)
+	}
 	dump, err := exec.LookPath("dumpe2fs")
 	if err != nil {
 		t.Skip("no dumpe2fs")

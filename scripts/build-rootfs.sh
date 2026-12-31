@@ -349,7 +349,7 @@ unpack_and_create() {
   echo "==> creating ext4 image ${OUT} (${SIZE})"
   rm -f "$OUT"
   truncate -s "$SIZE" "$OUT"
-  mkfs.ext4 -q -F -L "$LABEL" -d "$ROOT_DIR" "$OUT"
+  mkfs.ext4 -q -F -L "$LABEL" -E lazy_itable_init=0,lazy_journal_init=0 -d "$ROOT_DIR" "$OUT"
 }
 
 export ROOT_DIR ROOTFS_TAR OUT SIZE LABEL

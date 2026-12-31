@@ -186,7 +186,8 @@ func (f *Firecracker) SaveTree(ctx context.Context, dir string, spec Spec, store
 	}
 	// An inode for every 16 KiB is the default, too few for many small files.
 	inodes := max(int64(files)*5/4+1024, size>>14)
-	cmd := exec.CommandContext(ctx, mkfs, "-q", "-F", "-L", "safepit", "-b", "4096", "-N", fmt.Sprint(inodes), "-d", dir, img.Name())
+	cmd := exec.CommandContext(ctx, mkfs, "-q", "-F", "-L", "safepit", "-b", "4096", "-N", fmt.Sprint(inodes),
+		"-E", "lazy_itable_init=0,lazy_journal_init=0", "-d", dir, img.Name())
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Run(); err != nil {
