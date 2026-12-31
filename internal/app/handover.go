@@ -977,6 +977,9 @@ type Status struct {
 	URL       string         `json:"url,omitempty"` // of the gateway, on this machine
 	Old       []OlderStatus  `json:"old"`
 	Sandboxes map[string]int `json:"sandboxes"`
+	// Ended are those that ended by themselves since this process serves, and
+	// why.
+	Ended map[string]string `json:"ended,omitempty"`
 	// Blockers are the sandboxes that a handover would end.
 	Blockers []node.Blocker `json:"blockers"`
 	// Restart is why this server can only be restarted, "" when it can be handed
@@ -998,6 +1001,7 @@ func (a *App) Status() Status {
 		for _, s := range a.Node.List() {
 			st.Sandboxes[s.State]++
 		}
+		st.Ended = a.Node.EndedSince(a.since)
 		st.Blockers = a.Node.Blockers()
 	}
 	return st

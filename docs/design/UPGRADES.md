@@ -358,7 +358,7 @@ It stays a command that somebody runs. Nothing looks for updates in the backgrou
 3. **Back up** the database, if it is SQLite and will be migrated.
 4. **Hand over** with `systemctl reload`; gateway replicas one after the other. From a version that can't hand over it is a restart, after a question, and for replicas a second unit beside each.
 5. **Install** the binary at its path with a `rename`. The one before stays as `versions/<old>`.
-6. **Prove it,** at the address of the process and not at the public URL, which may lead to another host: the version on `/healthz`, as many sandboxes as before, and a new sandbox that runs one command.
+6. **Prove it,** at the address of the process and not at the public URL, which may lead to another host: the version on `/healthz`, no sandbox that ended by itself since, and a new sandbox that runs one command.
 7. **Report:** what still drains. How long requests waited is in the log (`held_ms`).
 
 When step 4 fails, nothing was installed, the old process still serves, and the command ends with the reason. When step 6 fails it stops and says so; `--to-previous` is the way back, and somebody has to type it. `--check` does step 1.

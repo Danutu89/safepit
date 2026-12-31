@@ -114,20 +114,22 @@ func TestNetworkRelayGoesOnOverAHandover(t *testing.T) {
 		return at
 	}
 
+	// A new process writes its row beside its work, so it may come a moment later.
+	awaitReplicas := func(n int) {
+		t.Helper()
+		waitUntil(t, fmt.Sprintf("there are %d replicas", n), func() bool { return len(replicas()) == n })
+	}
+
 	direct, relayed := long(a.URL, filepath.Join(dir, "direct")), long(b.URL, filepath.Join(dir, "relayed"))
 	l := two.load(b.URL, id)
 	balanced, stopBalancer := two.balancer(a.URL, b.URL)
 	l.goesOn()
 	a = one.replace(a)
 	l.goesOn()
-	if at := replicas(); len(at) != 3 {
-		t.Errorf("after the first handover the replicas are at %v", at)
-	}
+	awaitReplicas(3)
 	b = two.replace(b)
 	l.goesOn()
-	if at := replicas(); len(at) != 4 {
-		t.Errorf("after the second handover the replicas are at %v", at)
-	}
+	awaitReplicas(4)
 	for name, c := range map[string]<-chan ended{"direct": direct, "relayed": relayed} {
 		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
 			t.Fatal(err)
@@ -143,9 +145,7 @@ func TestNetworkRelayGoesOnOverAHandover(t *testing.T) {
 	if balanced.Load() < 20 {
 		t.Errorf("only %d calls through the balancer", balanced.Load())
 	}
-	if at := replicas(); len(at) != 2 {
-		t.Errorf("in the end the replicas are at %v", at)
-	}
+	awaitReplicas(2)
 	if err := n.Shutdown(context.WithoutCancel(t.Context())); err != nil {
 		t.Error(err)
 	}

@@ -86,6 +86,19 @@ func (n *Node) exited(vm string) (string, bool) {
 	return "", false
 }
 
+// EndedSince says which sandboxes ended by themselves since t, and why.
+func (n *Node) EndedSince(t time.Time) map[string]string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	out := map[string]string{}
+	for id, s := range n.ended {
+		if !s.at.Before(t) {
+			out[id] = s.reason
+		}
+	}
+	return out
+}
+
 // rememberEnded makes room for one more first. Caller holds n.mu.
 func (n *Node) rememberEnded(id, reason string, now time.Time) {
 	var oldest string

@@ -52,8 +52,9 @@ type fakeHost struct {
 	// handed is the content of next-version during the handover.
 	handed string
 	flags  string // its other lines
-	// lose is how many sandboxes the new process does not have.
+	// lose is how many sandboxes clients deleted during the handover.
 	lose    int
+	ended   map[string]string // by themselves, since the handover
 	proofs  int
 	ready   map[string]bool // gateway instances whose /readyz is 200; nil: all
 	healthz string          // a version /healthz says, instead of the program's
@@ -107,6 +108,9 @@ func (h *fakeHost) Status(_ context.Context, unit, dataDir string) (*serverStatu
 	}
 	st := &serverStatus{Version: h.versionOf(u.program), PID: 42,
 		Sandboxes: map[string]int{"running": u.sandboxes}, Blockers: h.blockers, Restart: h.restart, URL: u.url}
+	if h.handed != "" {
+		st.Ended = h.ended
+	}
 	open := map[string]int{"exec": 1}
 	if h.idle {
 		open = nil
@@ -533,7 +537,7 @@ func TestServerUpgradeProofFails(t *testing.T) {
 		name, err string
 		set       func(w *serverWorld)
 	}{
-		{"a sandbox is missing", "2 sandboxes, there were 3", func(w *serverWorld) { w.host.lose = 1 }},
+		{"a sandbox ended", "sb1 (its VM exited)", func(w *serverWorld) { w.host.ended = map[string]string{"sb1": "its VM exited"} }},
 		{"another version answers", "/healthz says 0.1.0", func(w *serverWorld) { w.host.healthz = "0.1.0" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -928,7 +932,7 @@ func TestServerUpgradeGatewayReplicas(t *testing.T) {
 // process that takes over.
 func TestServerUpgradeHandoverOptions(t *testing.T) {
 	w := newServerWorld(t, "0.1.0")
-	w.host.blockers, w.host.old, w.host.lose = []blocker{{Sandbox: "sb9", Reason: "no jailer"}}, 2, 1
+	w.host.blockers, w.host.old, w.host.ended = []blocker{{Sandbox: "sb9", Reason: "no jailer"}}, 2, map[string]string{"sb9": "stopped"}
 	rel := w.release("0.2.0")
 	code, out, err := w.run("--from", rel, "--allow-loss")
 	wantCode(t, code, 1, out, err)
@@ -942,9 +946,10 @@ func TestServerUpgradeHandoverOptions(t *testing.T) {
 		t.Errorf("flags: %q", w.host.flags)
 	}
 
-	// One that only has idle connections goes without a question.
+	// One that only has idle connections goes without a question, and clients may
+	// delete a sandbox meanwhile.
 	w = newServerWorld(t, "0.1.0")
-	w.host.old, w.host.idle = 2, true
+	w.host.old, w.host.idle, w.host.lose = 2, true, 1
 	code, out, err = w.run("--from", w.release("0.2.0"))
 	wantCode(t, code, 0, out, err)
 	if w.host.flags != "" {

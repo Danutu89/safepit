@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -458,6 +459,9 @@ func printServerStatus(w io.Writer, st app.Status) {
 	fmt.Fprintf(w, "Safepit %s (%s), pid %d, since %s\n", st.Version, st.Role, st.PID, st.Since.Local().Format(time.DateTime))
 	if all := counts(st.Sandboxes); all != "" {
 		fmt.Fprintf(w, "  sandboxes: %s\n", all)
+	}
+	for _, id := range slices.Sorted(maps.Keys(st.Ended)) {
+		fmt.Fprintf(w, "  sandbox %s ended by itself: %s\n", sanitizeCell(id), sanitizeCell(st.Ended[id]))
 	}
 	for _, o := range st.Old {
 		open := counts(o.Open)

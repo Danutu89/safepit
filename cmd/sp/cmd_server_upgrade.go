@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
@@ -62,14 +63,15 @@ var errNoLink = errors.New("the running process has no handover link")
 
 // serverStatus is what `sp server status --json` prints (phase 2).
 type serverStatus struct {
-	Version   string         `json:"version"`
-	PID       int            `json:"pid"`
-	Since     string         `json:"since"`
-	Old       []oldProcess   `json:"old"`
-	Sandboxes map[string]int `json:"sandboxes"`
-	Blockers  []blocker      `json:"blockers"`
-	Restart   string         `json:"restart"` // why it can only be restarted
-	URL       string         `json:"url"`     // of its gateway on this machine
+	Version   string            `json:"version"`
+	PID       int               `json:"pid"`
+	Since     string            `json:"since"`
+	Old       []oldProcess      `json:"old"`
+	Sandboxes map[string]int    `json:"sandboxes"`
+	Ended     map[string]string `json:"ended"` // by themselves since it serves, and why
+	Blockers  []blocker         `json:"blockers"`
+	Restart   string            `json:"restart"` // why it can only be restarted
+	URL       string            `json:"url"`     // of its gateway on this machine
 }
 
 type oldProcess struct {
@@ -1161,8 +1163,8 @@ func (u *serverUpgrade) templateURL(file string) string {
 	return filepath.Join(abs, file)
 }
 
-// prove checks that the new version serves: its version on /healthz, as many
-// sandboxes as before, and a new sandbox that runs one command.
+// prove checks that the new version serves: its version on /healthz, no
+// sandbox that ended by itself since, and a new sandbox that runs one command.
 func (u *serverUpgrade) prove(ctx context.Context, target, way string, before *serverStatus) (*serverStatus, error) {
 	var after *serverStatus
 	gateways := []endpoint{}
@@ -1196,8 +1198,14 @@ func (u *serverUpgrade) prove(ctx context.Context, target, way string, before *s
 			if after == nil {
 				return nil, errors.New("it does not answer sp server status")
 			}
-			if after.kept() < before.kept() && !u.allowLoss {
-				return after, fmt.Errorf("it has %d sandboxes, there were %d", after.kept(), before.kept())
+			// Their number says nothing: clients make and delete sandboxes meanwhile.
+			// One that the new process could not take has stopped the handover.
+			if len(after.Ended) > 0 && !u.allowLoss {
+				ended := []string{}
+				for _, id := range slices.Sorted(maps.Keys(after.Ended)) {
+					ended = append(ended, fmt.Sprintf("%s (%s)", id, after.Ended[id]))
+				}
+				return after, fmt.Errorf("sandboxes ended since: %s", strings.Join(ended, ", "))
 			}
 		}
 	}
