@@ -138,7 +138,14 @@ func (g *GVisor) SweepLeftovers() error {
 		if used {
 			continue
 		}
-		if err := g.discard(context.Background(), g.newInst(Spec{ID: id})); err != nil {
+		in := g.newInst(Spec{ID: id})
+		// A killed node leaves its "runsc create" or "restore" running (see
+		// runSandbox): the container would appear after it is deleted here.
+		err := killIn("/proc", in.dir)
+		if err == nil {
+			err = g.discard(context.Background(), in)
+		}
+		if err != nil {
 			return fmt.Errorf("runtime/gvisor: sandbox %s of a previous node: %w", id, err)
 		}
 	}
