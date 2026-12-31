@@ -8,9 +8,12 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/Danutu89/safepit/internal/proto"
 )
 
 // Memory is an in-memory Store. With Path set, every write is persisted to
@@ -490,19 +493,65 @@ func (m *Memory) ListNodeSandboxes(ctx context.Context, nodeID string) ([]Sandbo
 	return m.sandboxes(func(s Sandbox) bool { return nodeID != "" && s.NodeID == nodeID }), nil
 }
 
-func (m *Memory) CountSandboxesByNode(ctx context.Context) (map[string]int, error) {
+func (m *Memory) NoteStates(ctx context.Context, nodeID string, states map[string]string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	changed := false
+	for id, state := range states {
+		s, ok := m.data.Sandboxes[id]
+		if !ok || s.NodeID != nodeID || s.slept(state) == "" {
+			continue
+		}
+		s.State, s.UpdatedAt, changed = state, time.Now().UTC(), true
+		m.data.Sandboxes[id] = s
+	}
+	if !changed {
+		return nil
+	}
+	return m.persist()
+}
+
+func (m *Memory) LoadByNode(ctx context.Context) (map[string]NodeLoad, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	out := map[string]int{}
+	out := map[string]NodeLoad{}
 	for _, s := range m.data.Sandboxes {
-		if s.DeletedAt == nil && s.NodeID != "" && s.State != "lost" {
-			out[s.NodeID]++
-			if s.MoveTo != "" {
-				out[s.MoveTo]++
+		if s.DeletedAt != nil || s.NodeID == "" || s.State == "lost" {
+			continue
+		}
+		for _, id := range []string{s.NodeID, s.MoveTo} {
+			if id != "" {
+				out[id] = out[id].with(s.State, 1, proto.RoomOf(s.VCPUs, s.MemoryMiB))
 			}
 		}
 	}
 	return out, nil
+}
+
+func (m *Memory) EgressByNode(ctx context.Context) (map[string]int64, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := map[string]int64{}
+	for _, s := range m.data.Sandboxes {
+		if r := m.data.Owners[s.OwnerID].Limits.EgressRate; r != nil && s.DeletedAt == nil && s.NodeID != "" && s.State == "running" {
+			out[s.NodeID] += r.BytesPerSec
+		}
+	}
+	return out, nil
+}
+
+// with is l and n more sandboxes in one state, which would take room together
+// if they ran.
+func (l NodeLoad) with(state string, n int, room proto.Room) NodeLoad {
+	l.Sandboxes += n
+	if state != "hibernated" {
+		l.Taken = l.Taken.Plus(room)
+	}
+	if state == "creating" {
+		l.Starting += n
+		l.StartingRoom = l.StartingRoom.Plus(room)
+	}
+	return l
 }
 
 // HasMetadata reports whether every key of want is in the metadata of s, with
@@ -593,6 +642,18 @@ func (m *Memory) AppendUsage(ctx context.Context, e UsageEvent) error {
 	}
 	m.data.Usage = append(m.data.Usage, e)
 	return m.persist()
+}
+
+func (m *Memory) AppendUsageAgain(ctx context.Context, e UsageEvent) error {
+	m.mu.RLock()
+	there := slices.ContainsFunc(m.data.Usage, func(old UsageEvent) bool {
+		return old.SandboxID == e.SandboxID && old.OwnerID == e.OwnerID && old.Kind == e.Kind && old.At.Equal(e.At)
+	})
+	m.mu.RUnlock()
+	if there {
+		return nil
+	}
+	return m.AppendUsage(ctx, e)
 }
 
 func (m *Memory) ListUsage(ctx context.Context, sandboxID string) ([]UsageEvent, error) {

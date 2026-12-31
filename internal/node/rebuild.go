@@ -263,6 +263,11 @@ func (n *Node) rebuild(ctx context.Context, e *entry, keep []string, r *rebuild)
 	if err := n.roomForAnother("a rebuild", e, size); err != nil {
 		return err
 	}
+	grown, err := n.roomToGrow(e, nextSize(e))
+	if err != nil {
+		return err
+	}
+	defer grown()
 	// A node that stops in the middle leaves no VM that the next one adopts:
 	// whichever it is, it would not have what the sandbox should.
 	if err := n.unkeep(e); err != nil {

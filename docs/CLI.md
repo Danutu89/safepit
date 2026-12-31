@@ -1136,7 +1136,7 @@ Extra or misplaced positional arguments fail without changing anything (the same
 | `sp owner ls \| set <owner> \| suspend <owner> \| resume <owner>` | [Limits](#limits-of-an-owner), default template and suspension of all that an owner has | [ADMIN-API.md](ADMIN-API.md#owners-and-limits) |
 | `sp migrate [--check]` | Bring the database up to date before a new version starts | [below](#sp-migrate) |
 | `sp token create \| ls \| revoke <id>` | Manage worker join tokens. With `create --owner O` the nodes that join are [for that owner only](ADMIN-API.md#nodes-of-an-owner) | [TOKENS.md](TOKENS.md) |
-| `sp node ls \| rotate <id> \| revoke <id>` | View, rotate, or revoke worker node tokens | [TOKENS.md](TOKENS.md) |
+| `sp node ls \| rotate <id> \| revoke <id>` | View worker nodes, with what is [free](CONFIGURATION.md#what-a-node-gives-out) on each; rotate or revoke their tokens | [TOKENS.md](TOKENS.md) |
 | `sp node cordon <id> \| uncordon <id>` | Stop giving a node new sandboxes, or start again; those it has go on | [ADMIN-API.md](ADMIN-API.md#nodes) |
 | `sp node drain <id>` | Move everything off a node, for a reboot of its host | [below](#sp-node-drain-and-sp-node-move) |
 | `sp node move <sandbox> [--to <node>]` | Move one sandbox to another node | [below](#sp-node-drain-and-sp-node-move) |

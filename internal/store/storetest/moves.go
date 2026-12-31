@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/store"
 )
 
@@ -32,8 +33,21 @@ func testMoves(t *testing.T, st store.Store) {
 	}
 	counts := func(want map[string]int) {
 		t.Helper()
-		got, err := st.CountSandboxesByNode(ctx)
+		load, err := st.LoadByNode(ctx)
 		must(t, err)
+		got := map[string]int{}
+		for id, l := range load {
+			got[id] = l.Sandboxes
+			cur, err := st.GetSandbox(ctx, "s1")
+			must(t, err)
+			takes := proto.RoomOf(cur.VCPUs, cur.MemoryMiB)
+			if cur.State == "hibernated" {
+				takes = proto.Room{}
+			}
+			if l.Sandboxes != 1 || l.Taken != takes {
+				t.Fatalf("on %s: %+v, want one that takes %+v", id, l, takes)
+			}
+		}
 		if !maps.Equal(got, want) {
 			t.Fatalf("counts %v, want %v", got, want)
 		}

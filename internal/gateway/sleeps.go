@@ -128,18 +128,20 @@ func (s *Server) takeOver(ctx context.Context, r store.MoveRequest) (to string, 
 	nodes = slices.DeleteFunc(nodes, func(n store.Node) bool {
 		return n.ID == from.ID || !sharesSnapshots(n) || !nodeCan(n, proto.NodeFeatureSleeps) || !nodeCan(n, proto.NodeFeatureMove)
 	})
-	active, err := s.cfg.Store.CountSandboxesByNode(ctx)
-	if err != nil {
-		return "", err
-	}
+	// It stays asleep, so it needs no room yet. When it wakes, its node looks for that
+	// as for any other (moves_wake.go).
+	w := placing{on: side(from.OwnerID), runtime: from.Runtime, not: map[string]bool{}}
 	var why []error
 	for missing := 0; ; {
-		n, err := Pick(nodes, side(from.OwnerID), active, func(id string) bool { return s.nodeConnected(ctx, id) }, from.Runtime, time.Now())
-		if err != nil {
+		n, _, err := s.pickNode(ctx, nodes, w)
+		if n.ID == "" && !errors.Is(err, ErrNoCapacity) {
+			return "", err
+		}
+		if n.ID == "" {
 			why = append(why, errors.New("no other node with this snapshot store and the runtime "+from.Runtime+" is ready and has room"))
 			return "", errors.Join(why...)
 		}
-		nodes = slices.DeleteFunc(nodes, func(c store.Node) bool { return c.ID == n.ID })
+		w.not[n.ID] = true
 		err = s.takeOn(ctx, n.ID, sb, r.Unreported)
 		switch code := moveCode(err); {
 		case err == nil:
@@ -149,7 +151,7 @@ func (s *Server) takeOver(ctx context.Context, r store.MoveRequest) (to string, 
 		case code == proto.CodeSleepMissing && !asleep:
 			return "", s.loseWithNode(ctx, sb)
 		case code == proto.CodeSleepMissing:
-			if missing++; missing < takeMissingTries && len(nodes) > 0 {
+			if missing++; missing < takeMissingTries && len(w.not) < len(nodes) {
 				continue // the bucket of the others may be the right one
 			}
 			if sb.Sleep == "" {

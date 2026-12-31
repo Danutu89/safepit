@@ -62,7 +62,8 @@ func canBeLost(sb store.Sandbox) bool {
 }
 
 // nodeReported compares, in the background, the sandboxes a node says it holds
-// with the records, and their states with what it told (checkTold). reported is
+// with the records, which of them sleep too, and their states with what it told
+// (checkTold). reported is
 // nil when the node is too old to say, which says nothing about its sandboxes.
 // One check runs per node; a report that
 // comes meanwhile is dropped, the next heartbeat brings another.
@@ -87,6 +88,9 @@ func (s *Server) nodeReported(nodeID string, reported *[]string, tells bool, sta
 		if err := s.checkHeld(ctx, nodeID, *reported, moves); err != nil && s.baseCtx.Err() == nil {
 			s.log.Warn("could not check which sandboxes the node still holds, will retry", "node", nodeID, "err", err)
 			return
+		}
+		if err := s.cfg.Store.NoteStates(ctx, nodeID, states); err != nil && s.baseCtx.Err() == nil {
+			s.log.Warn("which sandboxes of the node sleep is not recorded, will retry", "node", nodeID, "err", err)
 		}
 		if err := s.checkTold(ctx, nodeID, tells, states); err != nil && s.baseCtx.Err() == nil {
 			s.log.Warn("could not check whether the node told all that its sandboxes did, will retry", "node", nodeID, "err", err)
@@ -242,6 +246,7 @@ func (s *Server) markLostHeld(ctx context.Context, sb store.Sandbox, reason stri
 	ne := newEvent(ctx, proto.EventSandboxLost, reason)
 	marked, err := s.cfg.Store.MarkSandboxLost(ctx, sb.ID, reason, aboutSandbox(sb, ne))
 	if marked {
+		s.cfg.Metrics.Lost(reason)
 		s.usage(ctx, sb, "lost")
 		s.ended(ctx, sb, ne)
 		sb.State, sb.StateReason = proto.StateLost, reason

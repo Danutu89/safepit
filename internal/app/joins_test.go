@@ -36,7 +36,7 @@ func TestResolveHAJoinTokenConcurrentAndExpiry(t *testing.T) {
 		wg.Add(1)
 		go func(i int, st store.Store) {
 			defer wg.Done()
-			results[i], errs[i] = resolveHAJoinToken(ctx, st, st.(store.SettingsStore), clusterKey, "", ttl)
+			results[i], errs[i] = resolveHAJoinToken(ctx, st, st.(store.SettingsStore), clusterKey, "", "", ttl)
 		}(i, st)
 	}
 	wg.Wait()
@@ -58,7 +58,7 @@ func TestResolveHAJoinTokenConcurrentAndExpiry(t *testing.T) {
 	}
 	// After expiry the next resolve creates and installs a new token.
 	expireJoinToken(t, path, first)
-	next, err := resolveHAJoinToken(ctx, b, b, clusterKey, "", ttl)
+	next, err := resolveHAJoinToken(ctx, b, b, clusterKey, "", "", ttl)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestResolveHAJoinTokenConcurrentAndExpiry(t *testing.T) {
 		t.Fatalf("replacement join token rejected: %v", err)
 	}
 	// Another replica now reads the replacement from the shared setting.
-	again, err := resolveHAJoinToken(ctx, a, a, clusterKey, "", ttl)
+	again, err := resolveHAJoinToken(ctx, a, a, clusterKey, "", "", ttl)
 	if err != nil || again.AppToken != next.AppToken {
 		t.Fatalf("replica did not reuse replacement: %q %v", again.AppToken, err)
 	}
@@ -146,7 +146,7 @@ func TestLateReplicaKeepsTheNewerJoinToken(t *testing.T) {
 			}
 			late, other := &slowReplica{SQL: open()}, &slowReplica{SQL: open()}
 			resolve := func(r *slowReplica) (string, error) {
-				got, err := resolveHAJoinToken(ctx, r, r, clusterKey, "", time.Hour)
+				got, err := resolveHAJoinToken(ctx, r, r, clusterKey, "", "", time.Hour)
 				return got.AppToken, err
 			}
 
@@ -196,7 +196,7 @@ func TestNewJoinTokenRevokesTheOlderAutomaticOnes(t *testing.T) {
 	ctx := t.Context()
 	for _, ha := range []bool{false, true} {
 		st := store.NewMemory()
-		old, _, err := createAutoJoinToken(ctx, st, time.Hour)
+		old, _, err := createAutoJoinToken(ctx, st, "", time.Hour)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -205,9 +205,9 @@ func TestNewJoinTokenRevokesTheOlderAutomaticOnes(t *testing.T) {
 		}
 		var got joinTokenResolution
 		if ha {
-			got, err = resolveHAJoinToken(ctx, st, st, "cluster-secret-test", "", time.Hour)
+			got, err = resolveHAJoinToken(ctx, st, st, "cluster-secret-test", "", "", time.Hour)
 		} else {
-			got, err = resolveNonHAJoinToken(ctx, st, "", time.Hour)
+			got, err = resolveNonHAJoinToken(ctx, st, "", "", time.Hour)
 		}
 		if err != nil {
 			t.Fatal(err)

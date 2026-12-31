@@ -1,0 +1,28 @@
+# An OpenTelemetry Collector (contrib) that reads the metrics of Safepit and sends
+# them on to a service that takes OTLP over HTTP (docs/METRICS.md). OTLP_ENDPOINT
+# is its address without /v1/metrics, OTLP_TOKEN what it lets in.
+receivers:
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: safepit-gateway
+          scrape_interval: 15s
+          static_configs:
+            - targets: ["10.0.0.1:9464"]
+        - job_name: safepit-node
+          scrape_interval: 15s
+          static_configs:
+            - targets: ["10.0.0.11:9464", "10.0.0.12:9464"]
+processors:
+  batch: {}
+exporters:
+  otlphttp:
+    endpoint: ${env:OTLP_ENDPOINT}
+    headers:
+      Authorization: Bearer ${env:OTLP_TOKEN}
+service:
+  pipelines:
+    metrics:
+      receivers: [prometheus]
+      processors: [batch]
+      exporters: [otlphttp]

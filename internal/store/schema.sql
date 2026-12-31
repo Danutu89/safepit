@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS nodes (
     state           TEXT        NOT NULL DEFAULT 'ready', -- ready | draining | offline | revoked
     cordoned        BOOLEAN     NOT NULL DEFAULT false, -- takes no new sandboxes
     features        TEXT        NOT NULL DEFAULT '', -- what it can do, comma separated
+    resources       TEXT        NOT NULL DEFAULT '', -- what it has for sandboxes, JSON (proto.NodeResources)
     sandboxes       INTEGER     NOT NULL DEFAULT 0,
     version         TEXT        NOT NULL DEFAULT '',
     cpu_template    TEXT        NOT NULL DEFAULT '', -- snapshots restore only on equal templates
@@ -90,7 +91,7 @@ CREATE TABLE IF NOT EXISTS sandboxes (
     deleted_at    TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS sandboxes_owner_created ON sandboxes (owner_id, created_at, id) WHERE deleted_at IS NULL;
-CREATE INDEX IF NOT EXISTS sandboxes_node_state ON sandboxes (node_id, state, deleted_at) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS sandboxes_node_load ON sandboxes (node_id, state, deleted_at, vcpus, memory_mib, owner_id) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS sandboxes_api_key ON sandboxes (api_key_id) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS sandboxes_moving ON sandboxes (move_to) WHERE move_id <> '' AND deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS sandboxes_suspended ON sandboxes (id) WHERE suspended <> '' AND deleted_at IS NULL;

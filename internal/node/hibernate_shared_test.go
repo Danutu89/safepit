@@ -722,3 +722,39 @@ func TestMoveForget(t *testing.T) {
 		t.Fatalf("the next process has %v", held)
 	}
 }
+
+// A wake that finds no room asks nobody to clear the sleep: another node can still
+// take the sandbox. And one that was taken needs room like any other.
+func TestNoRoomToWakeKeepsTheSleep(t *testing.T) {
+	w := newLostWorld(t)
+	putToSleep(t, w.a, "sb1")
+	round(t, w.a)
+	was, told := w.row(t), w.g.told["n1"]
+	small := func(n keptNode) {
+		n.cfg.Resources = gibForAll
+		onMachine(n.rt.bindRuntime, 1<<10, 1) // all of it is kept for the node
+	}
+	full := func(n keptNode) {
+		t.Helper()
+		if _, err := n.Resume(t.Context(), "sb1"); !errors.Is(err, errNoRoomToWake) {
+			t.Fatalf("%s: %v", n.ID(), err)
+		}
+	}
+	small(w.a)
+	full(w.a)
+	if sb := w.row(t); sb.Sleep != was.Sleep || sb.SleepN != was.SleepN || w.g.told["n1"] != told || len(w.bucket.Keys(sleepsOfOne)) != 1 {
+		t.Fatalf("the row has %+v, it had %+v; the bucket %v", sb, was, w.bucket.Keys(sleepsOfOne))
+	}
+	w.a.killed(t)
+	small(w.b)
+	if code := w.take(t, w.b, false); code != "" {
+		t.Fatal(code)
+	}
+	full(w.b)
+	if sb := w.row(t); sb.NodeID != "n2" || sb.Sleep == "" {
+		t.Fatalf("%+v", sb)
+	}
+	onMachine(w.b.rt.bindRuntime, 64<<10, 8)
+	w.wake(t, w.b)
+	noteIs(t, w.b, "sb1", "kept")
+}

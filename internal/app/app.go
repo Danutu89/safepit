@@ -27,6 +27,7 @@ import (
 
 	"github.com/Danutu89/safepit/internal/gateway"
 	"github.com/Danutu89/safepit/internal/handover"
+	"github.com/Danutu89/safepit/internal/metrics"
 	"github.com/Danutu89/safepit/internal/node"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/runtime"
@@ -41,8 +42,16 @@ type Config struct {
 	// AdminListen is where the admin API is served, with the TLS of the
 	// gateway; "" = nowhere.
 	AdminListen string
+	// MetricsListen is where the metrics are served, without TLS and without a
+	// key: an address of this machine or of a private network (metrics.go); "" =
+	// nowhere, and nothing is counted.
+	MetricsListen string
+	// BackupStamp is a file that the backup changes each time it ended well.
+	BackupStamp string
 	// LoginURL is where people log in to get an API key (gateway.Config).
 	LoginURL string
+	// Region is the region of this installation ("" = none): gateway.Config.
+	Region string
 	// PublicURL is how clients reach the gateway; defaults to the listen address.
 	PublicURL string
 	// DataDir holds state.json, snapshots and sandboxes. "" = temp, nothing kept.
@@ -74,6 +83,9 @@ type Config struct {
 	// "file" (DataDir/state.json), "memory", "postgres://…" or "postgres"
 	// (SAFEPIT_DATABASE_URL). "" keeps the legacy file store for tests.
 	Store string
+	// DBMaxConns is how many connections to Postgres this gateway opens at most
+	// (0 = store.DefaultMaxConns).
+	DBMaxConns int
 	// Migrate is whether a SQL store whose schema is behind is brought up to
 	// date at the start: "auto", or "off" to refuse it, but for an empty one.
 	// "" is off with HA on Postgres, where other replicas may serve, else auto.
@@ -158,6 +170,9 @@ type Config struct {
 	HibernateAfter time.Duration
 	TickInterval   time.Duration
 	SharedCPU      node.CPUSettings
+	// Resources counts nothing when it is zero: node.DefaultResources is what
+	// the command line begins with.
+	Resources node.ResourceSettings
 
 	DefaultEgress *proto.EgressPolicy
 	Logger        *slog.Logger
@@ -172,6 +187,8 @@ type Config struct {
 	HandedOverFor time.Duration
 	// From is the running server whose place this one takes, see Precede.
 	From *Predecessor
+
+	metrics *metrics.Registry // nil without MetricsListen
 
 	// gatewayDial connects the in-process node to its gateway (role all).
 	gatewayDial   func(context.Context) (net.Conn, error)
@@ -195,6 +212,8 @@ type App struct {
 	JoinToken string
 	// AdminURL is where the admin API is, "" without one.
 	AdminURL string
+	// MetricsURL is where the metrics are, "" without any.
+	MetricsURL string
 
 	Gateway *gateway.Server
 	Node    *node.Node
@@ -204,6 +223,8 @@ type App struct {
 	srvLocal    *http.Server // for the in-process node, which needs it until Close
 	srvAdmin    *http.Server // --admin-listen
 	srv80       *http.Server // acme mode: HTTP-01 + redirect to https
+	srvMetrics  *http.Server // --metrics-listen
+	lnMetrics   net.Listener
 	cancel      context.CancelFunc
 	stopNode    context.CancelFunc // of a node, which Shutdown lets finish first
 	stopReaper  context.CancelFunc // node.Run
@@ -262,6 +283,9 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 	if cfg.Migrate != "" && cfg.Role == "node" {
 		return nil, errors.New("--migrate applies to the gateway role (gateway or all), not node")
 	}
+	if err := checkDBMaxConns(&cfg); err != nil {
+		return nil, err
+	}
 	if err := checkRelay(&cfg); err != nil {
 		return nil, err
 	}
@@ -281,6 +305,12 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 	}
 	if cfg.HandedOverFor < 0 {
 		return nil, fmt.Errorf("--handover-timeout %v: must not be negative", cfg.HandedOverFor)
+	}
+	if cfg.Region != "" && cfg.Role == "node" {
+		return nil, errors.New("--region applies to the gateway role (gateway or all), not node")
+	}
+	if err := gateway.CheckRegion(cfg.Region); err != nil {
+		return nil, err
 	}
 	if err := gateway.CheckLoginURL(cfg.LoginURL); err != nil {
 		return nil, err
@@ -313,6 +343,13 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 			return nil, err
 		}
 		a.tmp, cfg.DataDir = d, d
+	}
+	if err = a.openMetrics(&cfg); err != nil {
+		if cfg.From != nil {
+			cfg.From.abort(err)
+		}
+		a.Close()
+		return nil, err
 	}
 	switch cfg.Role {
 	case "all":
@@ -347,6 +384,7 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 		a.Close()
 		return nil, err
 	}
+	a.serveMetrics()
 	a.openHandover(&cfg)
 	return a, nil
 }
@@ -435,12 +473,29 @@ func openStore(ctx context.Context, cfg *Config) (store.Store, error) {
 		return st, nil
 	}
 	if strings.HasPrefix(kind, "postgres://") || strings.HasPrefix(kind, "postgresql://") {
-		return store.OpenWith(ctx, kind, migrateOptions(cfg, cfg.Migrate == "off" || cfg.Migrate == "" && cfg.HA))
+		st, err := store.OpenWith(ctx, kind, migrateOptions(cfg, cfg.Migrate == "off" || cfg.Migrate == "" && cfg.HA))
+		if pg, ok := st.(*store.SQL); ok && cfg.DBMaxConns > 0 {
+			pg.SetMaxConns(cfg.DBMaxConns)
+		}
+		return st, err
 	}
 	if strings.HasPrefix(kind, "file:") || kind == "memory" {
 		return store.Open(kind)
 	}
 	return nil, fmt.Errorf("unknown store %q", store.DSNKind(cfg.Store))
+}
+
+func checkDBMaxConns(cfg *Config) error {
+	switch n := cfg.DBMaxConns; {
+	case n == 0:
+	case cfg.Role == "node":
+		return errors.New("--db-max-conns applies to the gateway role (gateway or all), not node")
+	case !isPostgres(cfg.Store):
+		return errors.New("--db-max-conns is for a Postgres store: other stores have no connections to a server")
+	case n < store.MinMaxConns || n > store.MaxMaxConns:
+		return fmt.Errorf("--db-max-conns %d: must be from %d to %d (0 = the default, %d)", n, store.MinMaxConns, store.MaxMaxConns, store.DefaultMaxConns)
+	}
+	return nil
 }
 
 func migrateOptions(cfg *Config, off bool) store.MigrateOptions {
@@ -633,6 +688,7 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 		return err
 	}
 	a.Store = st
+	observeStore(cfg.metrics, st)
 	tlsCfg := *cfg
 	tlsCfg.TLS = mode
 	bundle, err := buildTLSBundle(&tlsCfg, st, cfg.Logger)
@@ -710,6 +766,11 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 		st.Close()
 		return err
 	}
+	if err := claimRegion(ctx, st, cfg.Region); err != nil {
+		closeLn()
+		st.Close()
+		return err
+	}
 	gcfg := gateway.Config{
 		Store:                st,
 		Domain:               cfg.Domain,
@@ -721,6 +782,7 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 		HistoryRetention:     cfg.HistoryRetention,
 		EventRetention:       cfg.EventRetention,
 		LoginURL:             cfg.LoginURL,
+		Region:               cfg.Region,
 		TunnelKeyCheck:       cfg.TunnelKeyCheck,
 		RateLimit:            cfg.RateLimit,
 		RateBurst:            cfg.RateBurst,
@@ -729,6 +791,7 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 		Standby:              cfg.From != nil && !cfg.HA, // with it they take turns
 		NodeTokenTTL:         cfg.NodeTokenTTL,
 		HeartbeatInterval:    cfg.HeartbeatInterval,
+		Metrics:              metrics.NewGateway(cfg.metrics),
 		Logger:               cfg.Logger,
 	}
 	var joinTokenStatic string
@@ -768,7 +831,7 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 				return err
 			}
 		}
-		jt, err := resolveHAJoinToken(ctx, st, settings, csec, cfg.JoinToken, cfg.JoinTokenTTL)
+		jt, err := resolveHAJoinToken(ctx, st, settings, csec, cfg.JoinToken, cfg.Region, cfg.JoinTokenTTL)
 		if err != nil {
 			closeLn()
 			st.Close()
@@ -815,6 +878,7 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 		return err
 	}
 	a.Gateway = gw
+	gw.ShowMetrics(cfg.metrics)
 	if gcfg.Standby {
 		a.release(cfg, gw.Start)
 	}
@@ -878,6 +942,7 @@ func (a *App) startNode(ctx context.Context, cfg *Config) error {
 	if err != nil {
 		return err
 	}
+	observeSnapshots(cfg.metrics, snaps)
 	var lnNode net.Listener
 	if cfg.AdvertiseURL != "" && cfg.Role == "node" {
 		// Direct mode: the gateway dials us (k3s pod network).
@@ -941,14 +1006,18 @@ func (a *App) startNode(ctx context.Context, cfg *Config) error {
 		HibernateAfter: cfg.HibernateAfter,
 		TickInterval:   cfg.TickInterval,
 		SharedCPU:      cfg.SharedCPU,
+		Resources:      cfg.Resources,
 		TokenPath:      filepath.Join(cfg.DataDir, "node-token"),
 		StateDir:       stateDir,
 		// The default store is in the data directory.
 		SnapshotsPrivate:   cfg.Snapshots == "",
 		EgressAllowPrivate: cfg.EgressAllowPrivate,
+		Metrics:            metrics.NewNode(cfg.metrics),
 		Logger:             cfg.Logger,
 	})
 	a.Node = n
+	n.ShowMetrics(cfg.metrics)
+	metrics.AddHost(cfg.metrics, cfg.DataDir, cfg.Resources.PortMbps)
 	if a.handlers == nil {
 		a.handlers = map[string]http.Handler{}
 	}
@@ -1051,6 +1120,9 @@ func (a *App) Close() error {
 		}
 		if a.srvAdmin != nil {
 			a.srvAdmin.Close()
+		}
+		if a.srvMetrics != nil {
+			a.srvMetrics.Close()
 		}
 		for _, p := range a.named {
 			p.ln.Close() // those that were never served

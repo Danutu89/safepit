@@ -176,7 +176,8 @@ func (s *Server) replacement(nc *nodeConn) *nodeConn {
 
 // nodeTransport is the way of a nodeConn to its node. What was not sent yet when
 // that way is gone takes another: the node registered again, or this process was
-// replaced. So does what the node did not take because the sandbox is moving.
+// replaced. So does what the node did not take because the sandbox is moving,
+// or because it has no room to wake there.
 type nodeTransport struct {
 	*http.Transport
 	s  *Server
@@ -197,6 +198,9 @@ func (t *nodeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := t.Transport.RoundTrip(first)
 	if err == nil && movedAway(req, resp) && req.Context().Value(followed{}) == nil {
 		return t.s.follow(req, body, resp)
+	}
+	if err == nil && noRoomToWake(req, resp) && req.Context().Value(followed{}) == nil {
+		return t.s.wakeElsewhere(req, body, resp)
 	}
 	if err == nil || !errors.Is(err, errNoTunnel) {
 		body.release()

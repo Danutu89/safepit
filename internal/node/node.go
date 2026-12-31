@@ -31,6 +31,7 @@ import (
 	"github.com/Danutu89/safepit/internal/egress"
 	"github.com/Danutu89/safepit/internal/guest"
 	"github.com/Danutu89/safepit/internal/handover"
+	"github.com/Danutu89/safepit/internal/metrics"
 	"github.com/Danutu89/safepit/internal/openset"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/runtime"
@@ -68,6 +69,9 @@ type Config struct {
 	Runtime   runtime.Runtime
 	Snapshots snapshot.SnapshotStore
 	Capacity  int
+	// Resources is what the operator says about memory, CPUs, disk and network.
+	// The zero value counts nothing: see DefaultResources.
+	Resources ResourceSettings
 	// IdleTimeout pauses a sandbox with nothing in flight and no background
 	// process after this long without either or a call. 0 disables auto-pause.
 	IdleTimeout time.Duration
@@ -107,7 +111,9 @@ type Config struct {
 	From *Takeover
 	// SharedCPU is for owners with proto.CPUShared; zero is DefaultCPUSettings.
 	SharedCPU CPUSettings
-	Logger    *slog.Logger
+	// Metrics counts what the node does; nil doesn't.
+	Metrics *metrics.Node
+	Logger  *slog.Logger
 }
 
 // maxEgressConns bounds the open connections of one sandbox to its proxy.
@@ -172,6 +178,8 @@ type Node struct {
 	failed  map[string]string // see Failed
 	older   atomic.Pointer[func(kind string, v any)]
 	cpus    cpuWatch
+
+	lastResources atomic.Pointer[proto.NodeResources] // see room.go
 }
 
 type entry struct {
@@ -181,6 +189,10 @@ type entry struct {
 	vmID          atomic.Value // string; see vm
 	spec          runtime.Spec // changed only by setSpec, but for its addresses
 	sizes         atomic.Pointer[sizes]
+	asked         proto.Room                 // what it takes while sizes is nil; set before it has its place
+	growing       atomic.Pointer[proto.Room] // see roomToGrow
+	waking        atomic.Bool                // see roomToWake
+	heldUntil     atomic.Int64               // see hold
 	policy        *proto.EgressPolicy
 	idle          proto.IdleLimits
 	state         stateVar
@@ -322,6 +334,7 @@ func New(cfg Config) *Node {
 			n.events.open(n.eventsPath(), n.log)
 		}
 	}
+	n.meter.metrics = cfg.Metrics
 	n.loadRunning()
 	n.findHistories()
 	n.findRuns()
@@ -555,8 +568,9 @@ func (n *Node) lockAny(id string) (*entry, error) {
 // reserve takes a place on the node for a new sandbox. Its entry comes
 // locked: the caller unlocks e.op once the sandbox runs or ended, and then
 // frees it, after it cleaned up.
-func (n *Node) reserve(id string, policy *proto.EgressPolicy) (*entry, error) {
+func (n *Node) reserve(id string, policy *proto.EgressPolicy, vcpus, memoryMiB int) (*entry, error) {
 	e := n.newEntry(id, policy)
+	e.asked = proto.RoomOf(vcpus, memoryMiB)
 	e.state.set(proto.StateCreating)
 	e.op.Lock()
 	if err := n.place(e); err != nil {
@@ -565,13 +579,11 @@ func (n *Node) reserve(id string, policy *proto.EgressPolicy) (*entry, error) {
 	return e, nil
 }
 
-var (
-	errExists = publicError("sandbox already exists")
-	errFull   = publicError("node is full")
-)
+const errExists = publicError("sandbox already exists")
 
 // place gives e a place on the node, which may be the one that is held for it.
 func (n *Node) place(e *entry) error {
+	res := n.resources()
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.closing {
@@ -582,6 +594,10 @@ func (n *Node) place(e *entry) error {
 	}
 	if n.cfg.Capacity > 0 && len(n.sbx)+n.moves.places(e.id) >= n.cfg.Capacity {
 		return errFull
+	}
+	// One that arrives from another node has its disk checked by then.
+	if e.takesRoom() && !n.fits(res, e.id, e.room()) || res != nil && res.DiskFull() && e.state.get() == proto.StateCreating {
+		return errNoRoom
 	}
 	n.sbx[e.id] = e
 	delete(n.ended, e.id)
@@ -597,7 +613,7 @@ func (n *Node) newEntry(id string, policy *proto.EgressPolicy) *entry {
 
 // newEntryWith is newEntry with the proxy given, which has policy.
 func (n *Node) newEntryWith(id string, policy *proto.EgressPolicy, proxy *egress.Proxy) *entry {
-	e := &entry{id: id, policy: policy, proxy: proxy, meter: n.meter, out: newOutgoing()}
+	e := &entry{id: id, policy: policy, proxy: proxy, meter: n.meter, out: newOutgoing(), asked: proto.RoomOf(0, 0)}
 	e.state.moved = func(state string) { e.meter.moved(e, state) }
 	e.vmID.Store(id)
 	e.trim.at.Store(time.Now().UnixNano())
@@ -654,11 +670,12 @@ func (n *Node) abandon(ctx context.Context, e *entry) {
 }
 
 // Create boots a sandbox with its own egress proxy.
-func (n *Node) Create(ctx context.Context, req proto.NodeCreateRequest) (*proto.NodeSandbox, error) {
+func (n *Node) Create(ctx context.Context, req proto.NodeCreateRequest) (_ *proto.NodeSandbox, err error) {
+	defer n.cfg.Metrics.Time("create")(&err)
 	if req.ID == "" {
 		return nil, publicError("id is required")
 	}
-	e, err := n.reserve(req.ID, req.Egress)
+	e, err := n.reserve(req.ID, req.Egress, req.VCPUs, req.MemoryMiB)
 	if err != nil {
 		return nil, err
 	}
@@ -993,7 +1010,7 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 		if err != nil {
 			return err
 		}
-		if err := n.cfg.Runtime.Resume(ctx, e.vm()); err != nil {
+		if err := n.resume(ctx, e); err != nil {
 			didNotRun()
 			if e.manifest == nil {
 				return err
@@ -1023,6 +1040,11 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 		if err != nil {
 			return err
 		}
+		done, err := n.roomToWake(e)
+		if err != nil {
+			return err
+		}
+		defer done()
 		didNotRun, err := n.aboutToRun(ctx, e, false)
 		if err != nil {
 			return err
@@ -1047,6 +1069,7 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 				// newer disk, and nothing runs: the sandbox is lost.
 				n.log.Error("sandbox lost: its guest may have run before its wake failed", "sandbox", e.id, "err", err)
 				n.stuck(e)
+				n.cfg.Metrics.Lost("its guest may have run before its wake failed")
 				n.tell(ctx, e, proto.EventSandboxError, "its guest may have run before its wake failed")
 				return err
 			}
@@ -1082,7 +1105,8 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 
 // hibernateSnapshot writes e's snapshot for its hibernation: the runtime gives
 // the store the sandbox's own files where it can (runtime.Hibernator).
-func (n *Node) hibernateSnapshot(ctx context.Context, e *entry, store snapshot.SnapshotStore) (*snapshot.Manifest, error) {
+func (n *Node) hibernateSnapshot(ctx context.Context, e *entry, store snapshot.SnapshotStore) (_ *snapshot.Manifest, err error) {
+	defer n.cfg.Metrics.Time("hibernate")(&err)
 	if h, ok := n.cfg.Runtime.(runtime.Hibernator); ok {
 		return h.Hibernate(ctx, e.vm(), store, hibernatePrefix(e.id))
 	}
@@ -1091,7 +1115,8 @@ func (n *Node) hibernateSnapshot(ctx context.Context, e *entry, store snapshot.S
 
 // wake restores e from the snapshot of its hibernation, which the runtime may
 // take back instead of copying it.
-func (n *Node) wake(ctx context.Context, e *entry, store snapshot.SnapshotStore) (*runtime.Instance, error) {
+func (n *Node) wake(ctx context.Context, e *entry, store snapshot.SnapshotStore) (_ *runtime.Instance, err error) {
+	defer n.cfg.Metrics.Time("wake")(&err)
 	spec := e.spec
 	// Only the next hibernation, which waits for the memory, and Destroy touch it.
 	spec.OwnSnapshot = true
@@ -1161,7 +1186,8 @@ func (n *Node) pauseWiping(ctx context.Context, e *entry, wipe bool) error {
 }
 
 // pauseVM is what pauseLocked does once the sessions are read.
-func (n *Node) pauseVM(ctx context.Context, e *entry) error {
+func (n *Node) pauseVM(ctx context.Context, e *entry) (err error) {
+	defer n.cfg.Metrics.Time("pause")(&err)
 	if err := n.cfg.Runtime.Pause(ctx, e.vm()); err != nil {
 		n.putBack(ctx, e)
 		return err
@@ -1216,7 +1242,8 @@ func (n *Node) Fork(ctx context.Context, id, newID string) (*proto.NodeSandbox, 
 }
 
 // ForkAs is Fork for a copy that may differ from its source.
-func (n *Node) ForkAs(ctx context.Context, id string, req proto.NodeForkRequest) (*proto.NodeSandbox, error) {
+func (n *Node) ForkAs(ctx context.Context, id string, req proto.NodeForkRequest) (_ *proto.NodeSandbox, err error) {
+	defer n.cfg.Metrics.Time("fork")(&err)
 	newID := req.NewID
 	src, err := n.lock(id)
 	if err != nil {
@@ -1242,7 +1269,7 @@ func (n *Node) ForkAs(ctx context.Context, id string, req proto.NodeForkRequest)
 	if policy == nil {
 		policy = clonePolicy(src.policy)
 	}
-	e, err := n.reserve(newID, policy)
+	e, err := n.reserve(newID, policy, src.spec.VCPUs, src.spec.MemoryMiB)
 	if err != nil {
 		return nil, err
 	}
@@ -1445,7 +1472,8 @@ func (n *Node) cleanupSnapshotPrefix(prefix string) {
 // restore fails, the blobs under manifest_prefix are deleted (best effort)
 // so a failed fork does not leak objects in the shared store, unless others
 // start from them too.
-func (n *Node) RestoreSnapshot(ctx context.Context, req proto.NodeRestoreRequest) (*proto.NodeSandbox, error) {
+func (n *Node) RestoreSnapshot(ctx context.Context, req proto.NodeRestoreRequest) (_ *proto.NodeSandbox, err error) {
+	defer n.cfg.Metrics.Time("restore")(&err)
 	if req.ID == "" || req.ManifestPrefix == "" {
 		return nil, publicError("id and manifest_prefix are required")
 	}
@@ -1462,7 +1490,10 @@ func (n *Node) RestoreSnapshot(ctx context.Context, req proto.NodeRestoreRequest
 	if err != nil {
 		return fail(err)
 	}
-	e, err := n.reserve(req.ID, req.Egress)
+	e, err := n.reserve(req.ID, req.Egress, req.VCPUs, req.MemoryMiB)
+	if nodeFull(err) {
+		return nil, err // another node may start from the snapshot; the gateway deletes it
+	}
 	if err != nil {
 		return fail(err)
 	}
@@ -1599,7 +1630,8 @@ func (n *Node) ExpireIdle(ctx context.Context, id string, idle time.Duration) er
 	return nil
 }
 
-func (n *Node) destroyLocked(ctx context.Context, e *entry) error {
+func (n *Node) destroyLocked(ctx context.Context, e *entry) (err error) {
+	defer n.cfg.Metrics.Time("destroy")(&err)
 	ctx, cancel := detach(ctx)
 	defer cancel()
 	// First, or the next start would bring the sandbox back.
@@ -2018,6 +2050,9 @@ func (n *Node) Handler() http.Handler {
 		if ready, ok := n.ReadyVMs(); ok {
 			info["ready_vms"] = ready
 		}
+		if res := n.resources(); res != nil {
+			info["resources"] = res
+		}
 		// A runtime that needs no files for its templates doesn't have it.
 		if rt, ok := n.cfg.Runtime.(interface{ Templates() ([]string, error) }); ok {
 			if names, err := rt.Templates(); err == nil {
@@ -2265,6 +2300,12 @@ func stripOwnHeaders(h http.Header, keep ...string) {
 
 const ownHeaders = "X-Safepit-"
 
+// nodeOnly takes out of the answer of a guest what only the node says.
+func nodeOnly(h http.Header) {
+	h.Del(proto.HeaderMoving)
+	h.Del(proto.HeaderNodeFull)
+}
+
 func (n *Node) serveGuest(w http.ResponseWriter, r *http.Request) {
 	body := execBody(r)
 	e, req, done, err := n.acquireFor(r)
@@ -2296,7 +2337,7 @@ func (n *Node) serveGuest(w http.ResponseWriter, r *http.Request) {
 			if err := transport.CheckStatus(resp); err != nil {
 				return err
 			}
-			resp.Header.Del(proto.HeaderMoving) // only the node says that
+			nodeOnly(resp.Header)
 			rec.answer(resp)
 			return nil
 		},
@@ -2363,7 +2404,7 @@ func (n *Node) servePreview(w http.ResponseWriter, r *http.Request) {
 		FlushInterval: -1,
 		ModifyResponse: func(resp *http.Response) error {
 			began()
-			resp.Header.Del(proto.HeaderMoving)
+			nodeOnly(resp.Header)
 			return transport.CheckStatus(resp)
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
@@ -2410,6 +2451,12 @@ func (n *Node) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
 	case errors.Is(err, errNobodySays):
 		w.Header().Set("Retry-After", "1")
 		writeErr(w, http.StatusServiceUnavailable, errNobodySays)
+	case nodeFull(err):
+		if errors.Is(err, errNoRoomToWake) {
+			w.Header().Set(proto.HeaderNodeFull, "1")
+		}
+		w.Header().Set("Retry-After", "5")
+		writeJSON(w, http.StatusServiceUnavailable, proto.Error{Error: err.Error(), Code: proto.CodeNodeFull})
 	case errors.As(err, &move):
 		writeJSON(w, http.StatusConflict, proto.Error{Error: move.Error(), Code: move.code})
 	case errors.As(err, &gone):

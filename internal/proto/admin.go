@@ -19,6 +19,7 @@ const (
 // AdminInfo answers GET /admin/v1.
 type AdminInfo struct {
 	Version           string   `json:"version"`
+	Region            string   `json:"region,omitempty" doc:"The region of the server, when it has one"`
 	Features          []string `json:"features" doc:"What this server implements, by the names in docs/ADMIN-API.md"`
 	EventRetentionSec int      `json:"event_retention_sec" doc:"How long events are kept"`
 	UsageGraceSec     int      `json:"usage_grace_sec" doc:"How long after its end an hour of usage still changes"`
@@ -29,7 +30,7 @@ type AdminKey struct {
 	ID         string     `json:"id"`
 	OwnerID    string     `json:"owner_id"`
 	Name       string     `json:"name"`
-	Prefix     string     `json:"prefix" doc:"The first 12 characters of the key"`
+	Prefix     string     `json:"prefix" doc:"The beginning of the key, with its region and 9 characters after it"`
 	Policy     *KeyPolicy `json:"policy,omitempty" doc:"Not there: the key may do all that its owner may, unless it is unreadable"`
 	Unreadable bool       `json:"unreadable,omitempty" doc:"A newer version stored the policy: the key opens nothing until it gets another"`
 	SandboxID  string     `json:"sandbox_id,omitempty" doc:"The only sandbox that a token made with POST /v1/sandboxes/{id}/mcp-token opens"`
@@ -137,6 +138,35 @@ type AdminNode struct {
 	LastHeartbeat   time.Time `json:"last_heartbeat"`
 	TokenIssuedAt   time.Time `json:"token_issued_at"`
 	CreatedAt       time.Time `json:"created_at"`
+	// Resources are what it says that it has, nil when it doesn't.
+	Resources *NodeResources `json:"resources,omitempty" doc:"What the node has. Not there: it is older, or its runtime doesn't know"`
+	Taken     Room           `json:"taken" doc:"What its sandboxes on record take: those that run or are paused with their memory on the node"`
+	Free      *NodeFree      `json:"free,omitempty" doc:"What is left for sandboxes. There with resources"`
+}
+
+// NodeFree is what a node has left for sandboxes. It may have given out more
+// than it does now: then this is 0.
+type NodeFree struct {
+	MemoryMiB *int64 `json:"memory_mib,omitempty" doc:"Not there: the node doesn't count it"`
+	VCPUs     *int64 `json:"vcpus,omitempty" doc:"Not there: the node doesn't count them"`
+	DiskMiB   *int64 `json:"disk_mib,omitempty" doc:"Not there: not known"`
+}
+
+// FreeOn is what n has left with taken on it.
+func FreeOn(n NodeResources, taken Room) *NodeFree {
+	left := func(all, taken int64) *int64 {
+		if all == NotCounted {
+			return nil
+		}
+		v := max(all-taken, 0)
+		return &v
+	}
+	all := n.ForSandboxes()
+	f := &NodeFree{MemoryMiB: left(all.MemoryMiB, taken.MemoryMiB), VCPUs: left(all.VCPUs, taken.VCPUs)}
+	if n.DiskMiB > 0 {
+		f.DiskMiB = left(n.DiskFreeMiB, n.KeepDiskMiB)
+	}
+	return f
 }
 
 // UpdateNodeRequest is the body of PATCH /admin/v1/nodes/{node}.

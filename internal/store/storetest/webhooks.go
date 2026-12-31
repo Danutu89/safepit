@@ -259,6 +259,7 @@ func testIdempotentCalls(t *testing.T, st store.Store) {
 	}
 
 	begin("t1", "f", at, true)
+	begin("t1", "f", at, true) // whoever did not hear that it began asks again
 	if old := begin("t2", "f", at, false); old.Token != "t1" || old.Status != 0 || old.Fingerprint != "f" {
 		t.Fatalf("running: %+v", old)
 	}

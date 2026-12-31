@@ -612,7 +612,8 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	var grant *joinGrant
 	if !nodeTokenOK {
 		if grant, err = s.joinGrantOf(r); err == nil && grant == nil {
-			err = errJoinToken
+			tok, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			err = s.notHere(tok, "join token", errJoinToken)
 		}
 		if err != nil {
 			s.writeErr(w, r, err)
@@ -649,6 +650,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		CPUTemplate:     req.CPUTemplate,
 		SnapshotsShared: req.SnapshotsShared && owner == "",
 		Features:        storedFeatures(req.Features),
+		Resources:       storedResources(req.Resources),
 		LastHeartbeat:   now,
 		TokenIssuedAt:   now,
 	}
@@ -925,7 +927,7 @@ func (s *Server) recordHeartbeat(ctx context.Context, n store.Node, presented st
 	}
 	n.CPUTemplate = hb.CPUTemplate
 	n.SnapshotsShared = hb.SnapshotsShared && n.OwnerID == ""
-	n.Features = storedFeatures(hb.Features)
+	n.Features, n.Resources = storedFeatures(hb.Features), storedResources(hb.Resources)
 
 	issuedPending := false
 	if n.PendingTokenHash != "" {

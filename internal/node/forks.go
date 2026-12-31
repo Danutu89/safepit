@@ -72,7 +72,7 @@ func (n *Node) ForkMany(ctx context.Context, id string, forks []proto.NodeForkRe
 		if policy == nil {
 			policy = clonePolicy(src.policy)
 		}
-		e, err := n.reserve(f.NewID, policy)
+		e, err := n.reserve(f.NewID, policy, src.spec.VCPUs, src.spec.MemoryMiB)
 		if err != nil {
 			return none(err)
 		}

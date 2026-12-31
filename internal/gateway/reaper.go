@@ -320,7 +320,16 @@ func (s *Server) dropSandbox(ctx context.Context, sb store.Sandbox, why string, 
 	if why != "" {
 		evs = append(evs, aboutSandbox(sb, ne))
 	}
-	if err := s.cfg.Store.DeleteSandbox(ctx, sb.ID, evs...); err != nil {
+	failed := false
+	err := s.recorded(func() error {
+		err := s.cfg.Store.DeleteSandbox(ctx, sb.ID, evs...)
+		if failed && errors.Is(err, store.ErrNotFound) {
+			return nil // the first time did it, and only its answer got lost
+		}
+		failed = err != nil
+		return err
+	})
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return nil
 		}

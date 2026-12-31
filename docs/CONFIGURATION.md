@@ -23,17 +23,23 @@ Run `sp server -h` or `sp join -h` to print the current flags for your binary.
 | `--role` | `all` | Process role: `all` (gateway and node), `gateway`, or `node` |
 | `--listen` | `:8080` (`:7070` on `sp join`) | Address to listen on for the gateway, or for a direct-mode node |
 | `--admin-listen` | off | Address for the [admin API](ADMIN-API.md), with the TLS of the gateway. Whoever has an admin token can do everything there: keep it on loopback or a private network |
+| `--metrics-listen` | off | Private `IP:port` for [metrics](METRICS.md) in the format of Prometheus (also `sp join`). It needs no key, so a public address, `0.0.0.0` and names are refused |
+| `--backup-stamp` | off | File that your backup touches each time it ends well, for the [alert on an old one](METRICS.md#age-of-the-backup). Needs `--metrics-listen` |
 | `--login-url` | off | `https://` address of a service where people log in, for `sp login`. The service makes the API key; [what it has to do](ADMIN-API.md#login-with-a-browser) |
+| `--region` | `$SAFEPIT_REGION`, else none | Name of the [region](#regions) that this installation is, such as `eu`. It is in the API keys and join tokens made here |
 | `--public-url` | `http://localhost:<port>` | Public URL of the gateway, used for startup messages and preview links |
 | `--domain` | `localhost` | Base domain for preview links (`<port>-<id>.safepit.<domain>`) |
 | `--preview-dns` | off | Private `IP:port` (UDP) answering DNS queries for preview hosts |
 | `--data-dir` | `$SAFEPIT_DATA_DIR` or `~/.safepit` | Folder for state, database, snapshots, kernel, templates, and secrets |
 | `--store` | `sqlite:<data-dir>/safepit.db` | Metadata database: `sqlite:<path>`, `file`, `memory`, or Postgres |
+| `--db-max-conns` | `20` | Postgres only: the most connections this gateway opens to the database, from 5 to 1000 ([how many fit](#connections-to-postgres)) |
 | `--migrate` | `off` with `--ha` on Postgres, else `auto` | Whether a start brings an older database up to date: `auto` or `off` |
 | `--snapshots` | `disk:<data-dir>/snapshots` | Snapshot store (also `sp join`): `disk:<dir>` or `s3://…` |
 | `-v` | off | Enable debug logs (also `sp join`) |
 
 **`--public-url`:** When `localhost` cannot reach `--listen` (for example, a specific bind IP or port `0`), the default becomes the bound `--listen` address.
+
+**`--metrics-listen`:** Takes an IP address of loopback, a private network, a link, or `100.64.0.0/10`. Each process needs its own port: with several replicas on one server, `--reuse-port` shares `--listen` and never this one. After `sp server handover` the new process has the port and goes on counting where the old one was.
 
 **`--preview-dns`:** Answers UDP DNS queries for `<port>-<id>.safepit.<domain>` with the bound IP and refuses all other names. Requires `--domain`. Used for VPN split DNS ([INSTALL.md](INSTALL.md#with-tailscale)). If the IP is not assigned to the host yet, the server waits for it.
 
@@ -141,7 +147,13 @@ These flags apply to `sp server` (`--role=all` or `node`) and `sp join`:
 | `--idle-timeout` | `5m` | Auto-pause idle sandboxes after this duration (`0` = never) |
 | `--hibernate-after` | `30m` | Snapshot paused sandboxes to disk after this duration (`0` = never) |
 | `--shared-cpu` | see [below](#shared-cpus) | When sandboxes of owners with [`cpu: "shared"`](ADMIN-API.md#shared-cpus) get fewer vCPUs |
-| `--capacity` | `0` (unlimited) | Maximum sandboxes allowed on this node |
+| `--capacity` | `0` (unlimited) | Maximum sandboxes allowed on this node, in addition to [what its resources allow](#what-a-node-gives-out) |
+| `--keep-memory` | `0` (a sixteenth, from 256 to 4096) | MiB of memory that the node keeps for itself |
+| `--keep-cpus` | `0` | CPUs that the node keeps for itself |
+| `--keep-disk` | `0` (a twentieth, up to 20480) | With less than this many MiB of disk free, the node takes no new sandboxes |
+| `--memory-overcommit` | `1` | How many times the node gives out the rest of its memory (`0` = don't count it) |
+| `--cpu-overcommit` | `4` | How many times the node gives out the rest of its CPUs (`0` = don't count them) |
+| `--port-speed` | `0` (not known) | Speed of the machine's network port in Mbit/s, for choosing a node and for the [metrics](METRICS.md) |
 | `--id` | hostname | Node identifier |
 | `--gateway-url` | `$SAFEPIT_GATEWAY_URL` | `--role=node`: gateway URL to register with |
 | `--advertise-url` | `$SAFEPIT_ADVERTISE_URL` | Direct-mode node URL dialed by the gateway |
@@ -249,13 +261,31 @@ Use `0` explicitly to disable a timer or limit. Any negative value exits `1` (fo
 | `--shutdown-timeout` (also `sp join`) | Do not wait for in-flight requests |
 | `--drain-delay` | Close the port at once |
 | `--drain-timeout` | As long as `--shutdown-timeout` |
-| `--capacity` (also `sp join`) | Unlimited on this node |
+| `--capacity` (also `sp join`) | No limit to the number of sandboxes on this node |
+| `--keep-memory`, `--keep-disk` (also `sp join`) | A share of what the machine has |
+| `--memory-overcommit`, `--cpu-overcommit` (also `sp join`) | Not counted: no limit |
+| `--port-speed` (also `sp join`) | Not known |
 | `--idle-timeout` (also `sp join`) | Never auto-pause idle sandboxes (except keys with `--idle-pause`) |
 | `--hibernate-after` (also `sp join`) | Never hibernate paused sandboxes to disk |
 | `--boot-timeout` (also `sp join`) | Default (`1m0s`) |
 | `--restore-concurrency` (also `sp join`) | What is safe on this machine |
 | `--ready-vms` (also `sp join`) | No ready VMs |
 | `--ready-vms-memory` (also `sp join`) | Default (`2048`) |
+
+## What a node gives out
+
+A sandbox takes its memory and its vCPUs from its node while it runs, and while it is paused with its memory there. One that hibernates takes neither. A node takes a sandbox only if both fit:
+
+- **Memory:** what the machine has, less `--keep-memory`, times `--memory-overcommit`. A machine with 16 GiB gives out 15.
+- **CPUs:** what the machine has, less `--keep-cpus`, times `--cpu-overcommit`. One with 8 CPUs gives out 32 vCPUs.
+- **Disk:** at least `--keep-disk` has to be free for a new sandbox. The disk that a sandbox may fill isn't reserved for it, and one that is there already wakes also on a full disk, so that somebody can clean up in it.
+- **Network:** `--port-speed` refuses nothing. With it, sandboxes of owners with an [`egress_rate`](ADMIN-API.md#owners-and-limits) are spread over the nodes by what is left of each port.
+
+New sandboxes go to the node that has the largest share left of what it has least of ([ARCHITECTURE.md](ARCHITECTURE.md#choosing-a-node)). `sp node ls` shows what is free. A sandbox that has to wake where there is no room moves to another node, if both use the same S3 store; else its client gets a `503` with the code `node_full`, and may try again.
+
+This is for the runtimes `firecracker` and `gvisor`. `local` counts nothing.
+
+> **Upgrade:** a node of an older version counted only `--capacity`. One that has given out more memory than it has keeps what runs, but takes no new sandboxes and wakes none until enough of them stop or hibernate. To go on as before, start it with `--memory-overcommit=0 --cpu-overcommit=0`, or with a factor such as `--memory-overcommit=1.5` if its sandboxes use less than they ask for. Gateways and nodes can be upgraded in any order. While one of the nodes to choose from is of an older version, a sandbox goes to the node with the fewest, as before, among those with room.
 
 ## Gateway HA on one VPS (shared SQLite)
 
@@ -344,6 +374,73 @@ Give `sp migrate` a direct connection to Postgres, not one through a pooler in t
 How it works: [ARCHITECTURE.md](ARCHITECTURE.md#relay-between-hosts).
 
 🟡 Two replicas with their own data directories, a tunnel node, and Postgres 17 were tested in containers on one machine, not on separate machines.
+
+### Connections to Postgres
+
+A gateway opens connections as it needs them, up to `--db-max-conns`, and closes those that nothing used for 5 minutes. A request that finds all of them taken waits for one. More of them don't make a database faster: with 100 starts at once and 1 ms to the database, 20 were enough for over 500 starts a second.
+
+Everything that connects has to fit in `max_connections` of Postgres:
+
+```text
+(gateways + 1) × --db-max-conns + 10  ≤  max_connections - superuser_reserved_connections
+```
+
+The one more gateway is the one that starts while an old one still finishes its requests; for a rollout that replaces several at once, count them all. The 10 are for `sp` commands, `sp migrate` and whoever looks into the database.
+
+| `max_connections` | Gateways with 20 each | With 10 each |
+| --- | --- | --- |
+| 100 (the default of Postgres) | 3 | 7 |
+| 200 | 8 | 17 |
+| 500 | 23 | 47 |
+
+**With a pooler** such as PgBouncer, the sum is for the pooler's `max_client_conn`, and Postgres sees only the pooler's own connections:
+
+- **Session mode** needs nothing, and saves nothing: the gateway keeps its connections.
+- **Transaction mode** works, because a gateway keeps nothing on a session: its locks end with their transaction. Only `sp migrate` needs a [direct connection](#upgrading-replicas-on-postgres).
+- **Prepared statements** are what goes wrong in transaction mode. Set `max_prepared_statements` of PgBouncer (1.21 or later) to `500`, or add `default_query_exec_mode=exec` to the address of the database, which does without them. With neither, requests fail with `prepared statement … does not exist`.
+- Parameters in the address, such as `search_path`, may be refused by the pooler or not reach Postgres. Set them for the database role instead.
+
+The store suite passed on Postgres 17 behind PgBouncer 1.26 in transaction mode, both ways. 🟡 No gateway has run behind one for longer.
+
+### When the database fails over
+
+A gateway gets over it by itself, without a restart. Meanwhile requests get an error, `503 unavailable` for most, and those under way may get `500`.
+
+- **What a client was told is so.** A create that answered `201` is there, and so is its event, once.
+- **A request whose answer got lost** may have been done. With an [`Idempotency-Key`](API.md#idempotency) it can be sent again without being done twice.
+- **What had already happened** when the database went away, such as the end of a create that failed or a usage event, is stored once the database is back. If the gateway stops before that, the reaper removes what is left of a create after 35 minutes, and the usage event is lost. The usage event of a delete can also be lost when the answer to that delete is.
+- **A database whose machine is gone** closes no connection. On Linux a gateway gives up a connection after 20 seconds of silence, and an attempt to connect after 10. A query that takes long is not silence.
+
+With several addresses for the database, add `target_session_attrs=read-write` so that the gateway connects to the one that takes writes:
+
+```text
+postgres://safepit@db1:5432,db2:5432/safepit?target_session_attrs=read-write
+```
+
+🟡 Tested with cut and refused connections, and with a Postgres 17 container taken off its network. Not tested with a real failover to a standby: one that is behind loses what was not copied to it yet, and no gateway can know that.
+
+## Regions
+
+A region is an installation of its own: gateways, a database, a bucket for snapshots, and nodes. Regions share nothing. `--region` only gives an installation its name, so that a key says where it belongs. Leave it out if you have one installation: nothing changes then.
+
+```bash
+sp server --region=eu …     # or SAFEPIT_REGION=eu
+```
+
+| | Without `--region` | With `--region=eu` |
+| --- | --- | --- |
+| API keys, also those for one sandbox | `sp_` and 48 hex digits | `sp_eu_` and 48 hex digits |
+| Join tokens | `spj_` and 48 hex digits | `spj_eu_` and 48 hex digits |
+| Join tokens for [nodes of an owner](ADMIN-API.md#nodes-of-an-owner) | `spjo_` and 48 hex digits | `spjo_eu_` and 48 hex digits |
+
+- **The name** has 2 to 12 lowercase letters and digits and begins with a letter.
+- **Reading it from a key:** `^sp_([a-z][a-z0-9]{1,11})_[0-9a-f]{48}$`. A key that doesn't match has no region. The secret has no `_`, so the two forms can't be confused. In Go, `gateway.RegionOf` does it.
+- **Keys from before** go on working, and so do join tokens. Only new ones have the region.
+- **A key of another region** gets `401` with the code `wrong_region`, and `region` names its region. The server doesn't pass the request on. A server without a region answers `invalid API key`, as before.
+- **The database keeps the name**, for `sp key create` and `sp token create` too. A gateway with another region, or with none, doesn't start on it. It needs SQLite or Postgres.
+- **Turning it on:** first upgrade every gateway, then restart them one at a time with the flag. Those that don't have it yet still make keys without a region, which work.
+- **A wrong name:** stop every gateway, run `DELETE FROM settings WHERE key = 'region'` on the database, and start them with the right one. Keys that have the wrong name still work here.
+- `GET /v1/me`, `sp whoami` and `GET /admin/v1` show the region.
 
 ## Details of gateway HA
 

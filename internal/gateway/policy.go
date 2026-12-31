@@ -505,7 +505,7 @@ func nodeDidNothing(err error) bool {
 	var ae *apiError
 	var op *net.OpError
 	return errors.As(err, &ae) && ae.code < http.StatusBadGateway ||
-		errors.Is(err, errNoTunnel) || errors.Is(err, errNodeRefused) ||
+		errors.Is(err, errNoTunnel) || errors.Is(err, errNodeRefused) || isNodeFull(err) ||
 		errors.As(err, &op) && op.Op == "dial"
 }
 

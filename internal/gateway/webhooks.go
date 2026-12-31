@@ -517,8 +517,13 @@ func (s *Server) handleNodeEvents(w http.ResponseWriter, r *http.Request) {
 			// all of them again
 		} else if n == 0 { // that one also decides when the sandbox is deleted
 			n, err = 1, s.nodeExited(r.Context(), nodeID, evs[0])
-		} else if heard {
-			err = s.nodeTold(r.Context(), nodeID, evs[:n])
+		} else {
+			if heard {
+				err = s.nodeTold(r.Context(), nodeID, evs[:n])
+			}
+			if slept := sleptIn(evs[:n]); err == nil && len(slept) > 0 {
+				err = s.cfg.Store.NoteStates(r.Context(), nodeID, slept)
+			}
 		}
 		if err != nil {
 			if done > 0 {
@@ -531,6 +536,21 @@ func (s *Server) handleNodeEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	s.toldUpTo.Delete(nodeID)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// sleptIn are the sandboxes that sleep after evs: their room on the node is free.
+// That one woke is noted with the next heartbeat, which spares each resume a look
+// into the store. Until then its node may be asked for room that it hasn't.
+func sleptIn(evs []proto.NodeEvent) map[string]string {
+	states := map[string]string{}
+	for _, ev := range evs {
+		if ev, ok := checked(ev); ok && ev.Type == proto.EventSandboxStopped {
+			states[ev.SandboxID] = proto.StateHibernated
+		} else {
+			delete(states, ev.SandboxID)
+		}
+	}
+	return states
 }
 
 // checked is ev with what the gateway makes sure of, and false if a node can't

@@ -6,9 +6,11 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"strconv"
 	"text/tabwriter"
 	"time"
 
+	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/store"
 )
 
@@ -62,8 +64,12 @@ func cmdNodeList(args []string) error {
 	if err != nil {
 		return err
 	}
+	load, err := st.LoadByNode(context.Background())
+	if err != nil {
+		return err
+	}
 	tw := tabwriter.NewWriter(cliOut, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tSTATE\tRUNTIME\tMODE\tURL\tLAST HEARTBEAT\tTOKEN AGE\tPENDING\tROTATE\tCORDONED\tOWNER")
+	fmt.Fprintln(tw, "ID\tSTATE\tRUNTIME\tMODE\tURL\tLAST HEARTBEAT\tTOKEN AGE\tPENDING\tROTATE\tCORDONED\tOWNER\tSANDBOXES\tFREE MEMORY\tFREE VCPUS\tFREE DISK")
 	now := time.Now().UTC()
 	for _, n := range nodes {
 		mode := "tunnel"
@@ -87,10 +93,38 @@ func cmdNodeList(args []string) error {
 		if n.Cordoned {
 			cordoned = "yes"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			sanitizeCell(n.ID), sanitizeCell(n.State), sanitizeCell(n.Runtime), mode, sanitizeCell(url), n.LastHeartbeat.UTC().Format(time.RFC3339), age, pending, rotate, cordoned, sanitizeCell(cmp.Or(n.OwnerID, "-")))
+		l := load[n.ID]
+		sandboxes := strconv.Itoa(l.Sandboxes)
+		if n.Capacity > 0 {
+			sandboxes += "/" + strconv.Itoa(n.Capacity)
+		}
+		memory, vcpus, disk := freeOn(n, l)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			sanitizeCell(n.ID), sanitizeCell(n.State), sanitizeCell(n.Runtime), mode, sanitizeCell(url), n.LastHeartbeat.UTC().Format(time.RFC3339), age, pending, rotate, cordoned, sanitizeCell(cmp.Or(n.OwnerID, "-")),
+			sandboxes, memory, vcpus, disk)
 	}
 	return tw.Flush()
+}
+
+// freeOn is what n has left for new sandboxes, "-" where it doesn't say what it
+// has, and "any" for what it doesn't count.
+func freeOn(n store.Node, l store.NodeLoad) (memory, vcpus, disk string) {
+	res, says := n.Has()
+	if !says {
+		return "-", "-", "-"
+	}
+	free := proto.FreeOn(res, l.Taken)
+	gib := func(mib *int64, none string) string {
+		if mib == nil {
+			return none
+		}
+		return strconv.FormatFloat(float64(*mib)/1024, 'f', 1, 64) + " GiB"
+	}
+	vcpus = "any"
+	if free.VCPUs != nil {
+		vcpus = strconv.FormatInt(*free.VCPUs, 10)
+	}
+	return gib(free.MemoryMiB, "any"), vcpus, gib(free.DiskMiB, "-")
 }
 
 func parseNodeIDFlags(name string, args []string) (id, dataDir, dsn string, err error) {

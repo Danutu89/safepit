@@ -97,6 +97,8 @@ The price is one call to the gateway and one `UPDATE` for each wake from the buc
 
 A gateway from before this answers `404`. The node then deletes the record from the bucket, looks that it is gone, and wakes. Nothing is taken from a lost node while a gateway of another version is live: the takeovers wait and say why.
 
+**Room comes first.** The node takes the [room](../ARCHITECTURE.md#choosing-a-node) that the sandbox needs before it asks. Without room it asks nothing: the call gets `node_full`, the old sleep still counts, and the gateway may move the sandbox to a node that has room.
+
 A destroy clears `sleep` first as well. What only pauses, and was not asleep, asks nobody.
 
 ### `sp node lost <id>`
@@ -114,7 +116,7 @@ A person types the id of the node, also in the admin API (`confirm`). It is neve
 
 - **A higher number** also means a database that was restored from a backup, where the row is behind. Then nothing says whether the node woke the sandbox later still, which is why a person decides.
 - An older record is never taken, whatever the options: the sandbox ran after it.
-- Taking over is `BeginTakeover` (`BeginMove` that also compares `sleep` and `sleep_n`), `take`, `FinishMove` and `settle`, with the crash handling of a move. B gets the key while the row has the move with it in `move_to`. The sandbox stays asleep on B and wakes when somebody uses it.
+- Taking over is `BeginTakeover` (`BeginMove` that also compares `sleep` and `sleep_n`), `take`, `FinishMove` and `settle`, with the crash handling of a move. B gets the key while the row has the move with it in `move_to`. B is chosen as for a new sandbox, but the sandbox stays asleep there and so takes no room yet. It wakes when somebody uses it, and if B has no room then, it moves on like any other.
 - A record that doesn't open is left out and logged, so whoever can write to the bucket can't hide the one that counts behind a false one.
 - It doesn't cordon the node. If that comes back it gets sandboxes again.
 - **What stays:** a sandbox that ran on a node that never comes back may leave its last snapshot under `sandboxes/<id>/`. Nobody deletes it, as before, and once its row is deleted nobody can read it either.

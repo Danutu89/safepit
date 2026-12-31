@@ -18,9 +18,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/jackc/pgx/v5/stdlib"
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
+
+	"github.com/Danutu89/safepit/internal/proto"
 )
 
 // Open opens a store from a DSN:
@@ -89,6 +91,7 @@ type SQL struct {
 
 	walMax int64        // walLimit, or less in a test
 	writes atomic.Int64 // counted for boundWAL
+	timer  Timer        // see Observe
 }
 
 type dialect struct {
@@ -121,6 +124,7 @@ func (s *SQL) metaExpr() string {
 }
 
 func (s *SQL) exec(ctx context.Context, q string, args ...any) (sql.Result, error) {
+	defer s.timed("write")()
 	var (
 		res sql.Result
 		err error
@@ -175,6 +179,7 @@ func busyBackoff(ctx context.Context, attempt int) error {
 // with BEGIN IMMEDIATE (see NewSQLiteDSN). On SQLITE_BUSY/LOCKED the whole
 // transaction is retried a bounded number of times with a small backoff.
 func (s *SQL) withTx(ctx context.Context, fn func(*sql.Tx) error) error {
+	defer s.timed("transaction")()
 	var err error
 	for attempt := 0; ; attempt++ {
 		var tx *sql.Tx
@@ -262,15 +267,18 @@ func (s *SQL) boundWAL(ctx context.Context) {
 // A statement that writes and returns rows goes to writeRow, and a read that
 // decides about a write belongs in its transaction.
 func (s *SQL) queryRow(ctx context.Context, q string, args ...any) *sql.Row {
+	defer s.timed("read")()
 	return s.rdb.QueryRowContext(ctx, s.rebind(q), args...)
 }
 
 func (s *SQL) query(ctx context.Context, q string, args ...any) (*sql.Rows, error) {
+	defer s.timed("read")()
 	return s.rdb.QueryContext(ctx, s.rebind(q), args...)
 }
 
 // writeRow is queryRow for a statement that writes.
 func (s *SQL) writeRow(ctx context.Context, q string, args ...any) *sql.Row {
+	defer s.timed("write")()
 	return s.db.QueryRowContext(ctx, s.rebind(q), args...)
 }
 
@@ -502,10 +510,28 @@ func dirOf(path string) string {
 	return path[:i]
 }
 
-// pgMaxConns bounds the connections of one gateway. Postgres accepts 100 by
-// default, for all replicas together: past that it refuses connections, while
-// a query waiting for a free one only takes longer.
+// pgMaxConns bounds the connections of one gateway, unless SetMaxConns says
+// something else. Postgres accepts 100 by default, for all replicas together:
+// past that it refuses connections, while a query waiting for a free one only
+// takes longer.
 const pgMaxConns = 20
+
+// What --db-max-conns may be. With fewer than MinMaxConns the creates of a few
+// owners (ownerConns each) would leave none for anything else.
+const (
+	DefaultMaxConns = pgMaxConns
+	MinMaxConns     = 5
+	MaxMaxConns     = 1000
+)
+
+// SetMaxConns has s open at most n connections to Postgres. It changes nothing
+// for SQLite.
+func (s *SQL) SetMaxConns(n int) {
+	if s.pg {
+		s.db.SetMaxOpenConns(n)
+		s.db.SetMaxIdleConns(n)
+	}
+}
 
 // OpenPostgres opens a Postgres-backed store.
 func OpenPostgres(dsn string) (*SQL, error) {
@@ -527,16 +553,15 @@ func openPostgres(ctx context.Context, dsn string, o MigrateOptions, all []migra
 
 func openPgx(dsn string) (*sql.DB, error) {
 	// The driver's own parse errors quote the DSN and may show its password.
-	if _, err := pgx.ParseConfig(dsn); err != nil {
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
 		if _, err := url.Parse(dsn); err != nil {
 			return nil, errors.New("store: the postgres DSN is not a valid URL (percent-encode special characters in the user and the password)")
 		}
 		return nil, errors.New("store: the postgres DSN has a wrong port, sslmode or other option")
 	}
-	db, err := sql.Open("pgx", dsn)
-	if err != nil {
-		return nil, err
-	}
+	cfg.DialFunc = dialPostgres
+	db := stdlib.OpenDB(*cfg)
 	db.SetMaxOpenConns(pgMaxConns)
 	db.SetMaxIdleConns(pgMaxConns)
 	db.SetConnMaxIdleTime(5 * time.Minute)
@@ -820,6 +845,12 @@ const parentIndex = "CREATE INDEX IF NOT EXISTS sandboxes_parent ON sandboxes (p
 // sandboxes of a key and sort them.
 const ownerUseIndex = "CREATE INDEX IF NOT EXISTS sandboxes_owner_use ON sandboxes (owner_id, stored_bytes, state, api_key_id, deleted_at) WHERE deleted_at IS NULL"
 
+// nodeLoadIndex is migration 43: what is on each node is summed up from the index
+// alone, at each create. It takes the place of the one of migration 15.
+const nodeLoadIndex = `
+CREATE INDEX IF NOT EXISTS sandboxes_node_load ON sandboxes (node_id, state, deleted_at, vcpus, memory_mib, owner_id) WHERE deleted_at IS NULL;
+DROP INDEX IF EXISTS sandboxes_node_state`
+
 func migrationsFor(pg bool) []migration {
 	if pg {
 		return []migration{
@@ -864,6 +895,8 @@ func migrationsFor(pg bool) []migration {
 			{version: 39, sql: movesSchema(pg)},
 			{version: 40, sql: replicaNamesSchema(pg)},
 			{version: 41, sql: movingIndex, concurrently: true},
+			{version: 42, sql: "ALTER TABLE nodes ADD COLUMN IF NOT EXISTS resources TEXT NOT NULL DEFAULT ''"},
+			{version: 43, sql: nodeLoadIndex, concurrently: true},
 			{version: 44, sql: snapshotKeysSchema(pg)},
 			{version: 45, sql: sleepsSchema(pg)},
 		}
@@ -910,6 +943,8 @@ func migrationsFor(pg bool) []migration {
 		{version: 39, sql: movesSchema(pg)},
 		{version: 40, sql: replicaNamesSchema(pg)},
 		{version: 41, sql: movingIndex},
+		{version: 42, sql: "ALTER TABLE nodes ADD COLUMN resources TEXT NOT NULL DEFAULT ''"},
+		{version: 43, sql: nodeLoadIndex},
 		{version: 44, sql: snapshotKeysSchema(pg)},
 		{version: 45, sql: sleepsSchema(pg)},
 	}
@@ -1110,14 +1145,14 @@ func (s *SQL) upsertNode(ctx context.Context, db querier, n Node, read *Node) (b
 	}
 	q := `INSERT INTO nodes
 		(id, url, runtime, capacity, token_hash, token_enc, state, sandboxes, version, cpu_template, snapshots_shared, last_heartbeat, created_at,
-		 pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, features, owner_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, features, owner_id, resources)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			url = excluded.url, runtime = excluded.runtime, capacity = excluded.capacity,
 			token_hash = excluded.token_hash, token_enc = excluded.token_enc,
 			state = excluded.state, sandboxes = excluded.sandboxes,
 			version = excluded.version, cpu_template = excluded.cpu_template,
-			snapshots_shared = excluded.snapshots_shared, features = excluded.features,
+			snapshots_shared = excluded.snapshots_shared, features = excluded.features, resources = excluded.resources,
 			last_heartbeat = excluded.last_heartbeat, created_at = excluded.created_at,
 			pending_token_hash = excluded.pending_token_hash, pending_token_enc = excluded.pending_token_enc,
 			pending_token_issued_at = excluded.pending_token_issued_at,
@@ -1136,7 +1171,7 @@ func (s *SQL) upsertNode(ctx context.Context, db querier, n Node, read *Node) (b
 		n.CPUTemplate, s.boolArg(n.SnapshotsShared), s.timeArg(n.LastHeartbeat), s.timeArg(n.CreatedAt),
 		n.PendingTokenHash, nullStr(n.PendingTokenEnc), s.timeArgOrNil(n.PendingTokenIssuedAt),
 		s.timeArgOrNil(n.TokenIssuedAt), s.boolArg(n.TokenRotate),
-		n.Features, n.OwnerID,
+		n.Features, n.OwnerID, n.Resources,
 	}
 	if read != nil {
 		args = append(args, read.TokenHash, read.PendingTokenHash)
@@ -1153,7 +1188,7 @@ func (s *SQL) upsertNode(ctx context.Context, db querier, n Node, read *Node) (b
 }
 
 func selectNodeCols() string {
-	return "id, url, runtime, capacity, token_hash, token_enc, state, sandboxes, version, cpu_template, snapshots_shared, last_heartbeat, created_at, pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, cordoned, features, owner_id"
+	return "id, url, runtime, capacity, token_hash, token_enc, state, sandboxes, version, cpu_template, snapshots_shared, last_heartbeat, created_at, pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, cordoned, features, owner_id, resources"
 }
 
 func scanNode(sc interface{ Scan(...any) error }) (Node, error) {
@@ -1163,7 +1198,7 @@ func scanNode(sc interface{ Scan(...any) error }) (Node, error) {
 	var pendingIssued, tokenIssued, rotate, cordoned any
 	err := sc.Scan(&n.ID, &n.URL, &n.Runtime, &n.Capacity, &n.TokenHash, &tokenEnc, &n.State, &n.Sandboxes,
 		&n.Version, &n.CPUTemplate, &shared, &hb, &created,
-		&pendingHash, &pendingEnc, &pendingIssued, &tokenIssued, &rotate, &cordoned, &n.Features, &n.OwnerID)
+		&pendingHash, &pendingEnc, &pendingIssued, &tokenIssued, &rotate, &cordoned, &n.Features, &n.OwnerID, &n.Resources)
 	if err != nil {
 		return Node{}, err
 	}
@@ -1386,45 +1421,30 @@ func (s *SQL) GetSandboxes(ctx context.Context, ids []string) ([]Sandbox, error)
 }
 
 func (s *SQL) UpdateSandbox(ctx context.Context, sb Sandbox, evs ...Event) error {
-	q, args, err := s.updateSandbox(sb)
+	u, err := s.updateSandbox(sb)
 	if err != nil {
 		return err
 	}
-	return s.changeWith(ctx, evs, q, args...)
+	return s.changeSandbox(ctx, u, evs)
 }
 
-// updateSandbox is the statement of UpdateSandbox.
-func (s *SQL) updateSandbox(sb Sandbox) (string, []any, error) {
+// updateSandbox is what UpdateSandbox does.
+func (s *SQL) updateSandbox(sb Sandbox) (sandboxUpdate, error) {
 	now := time.Now().UTC()
 	meta, err := encodeMeta(sb.Metadata)
 	if err != nil {
-		return "", nil, err
+		return sandboxUpdate{}, err
 	}
-	q := `UPDATE sandboxes SET
-		owner_id = ?, template_id = ?, runtime = ?, snapshot_key = ?,
+	set := `owner_id = ?, template_id = ?, runtime = ?, snapshot_key = ?,
 		node_id = CASE WHEN moves = ? THEN ? ELSE node_id END, state = CASE WHEN moves = ? THEN ? ELSE state END,
 		suspended = CASE WHEN moves <> ? OR node_id = ? THEN suspended ELSE '' END,
 		guard_due = CASE WHEN moves <> ? OR COALESCE(node_id, '') = ? THEN guard_due ELSE ? END,
-		parent_id = ?, metadata = ` + s.metaExpr() + `, preview_auth = ?, updated_at = ?, deleted_at = ?
-		WHERE id = ? AND deleted_at IS NULL`
-	return q, []any{
+		parent_id = ?, metadata = ` + s.metaExpr() + `, preview_auth = ?, updated_at = ?, deleted_at = ?`
+	return sandboxUpdate{id: sb.ID, set: set, setArgs: []any{
 		sb.OwnerID, sb.TemplateID, sb.Runtime, nullStr(sb.SnapshotKey),
 		sb.Moves, nullStr(sb.NodeID), sb.Moves, sb.State, sb.Moves, sb.NodeID,
 		sb.Moves, sb.NodeID, s.boolArg(true),
-		nullStr(sb.ParentID), meta, sb.PreviewAuth, s.timeArg(now), s.timePtr(sb.DeletedAt), sb.ID}, nil
-}
-
-// changeWith runs q and adds evs, or answers ErrNotFound when q changed nothing.
-func (s *SQL) changeWith(ctx context.Context, evs []Event, q string, args ...any) error {
-	if len(evs) == 0 {
-		return affected(s.exec(ctx, q, args...))
-	}
-	return s.withTx(ctx, func(tx *sql.Tx) error {
-		if err := affected(tx.ExecContext(ctx, s.rebind(q), args...)); err != nil {
-			return err
-		}
-		return s.addEvents(ctx, tx, evs...)
-	})
+		nullStr(sb.ParentID), meta, sb.PreviewAuth, s.timeArg(now), s.timePtr(sb.DeletedAt)}}, nil
 }
 
 func (s *SQL) ChangeSandbox(ctx context.Context, id string, c SandboxChange) error {
@@ -1498,24 +1518,99 @@ func (s *SQL) ListNodeSandboxes(ctx context.Context, nodeID string) ([]Sandbox, 
 	return s.sandboxes(ctx, nodeSandboxesQuery, nodeID)
 }
 
-// One that moves needs its place on both nodes.
-const countByNodeQuery = "SELECT node_id, COUNT(*) FROM sandboxes WHERE deleted_at IS NULL AND node_id IS NOT NULL AND state <> 'lost' GROUP BY node_id " +
-	"UNION ALL SELECT move_to, COUNT(*) FROM sandboxes WHERE deleted_at IS NULL AND move_id <> '' AND state <> 'lost' GROUP BY move_to"
+// nodeStatesQuery has the states that NoteStates may change.
+const nodeStatesQuery = "SELECT id, state FROM sandboxes WHERE node_id = ? AND state IN ('running', 'paused', 'hibernated') AND deleted_at IS NULL AND move_id = ''"
 
-func (s *SQL) CountSandboxesByNode(ctx context.Context) (map[string]int, error) {
-	rows, err := s.query(ctx, countByNodeQuery)
+func (s *SQL) NoteStates(ctx context.Context, nodeID string, states map[string]string) error {
+	if len(states) == 0 {
+		return nil
+	}
+	q, args := nodeStatesQuery, []any{nodeID}
+	if len(states) <= 100 { // what one event says is no reason to read all of the node
+		q += " AND id IN (" + marks(len(states)) + ")"
+		for id := range states {
+			args = append(args, id)
+		}
+	}
+	rows, err := s.query(ctx, q, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	was, changed := map[string]string{}, []string{}
+	for rows.Next() {
+		var sb Sandbox
+		if err := rows.Scan(&sb.ID, &sb.State); err != nil {
+			return err
+		}
+		if sb.slept(states[sb.ID]) != "" {
+			was[sb.ID], changed = sb.State, append(changed, sb.ID)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	slices.Sort(changed)
+	for _, id := range changed { // few: it is once for each time that one sleeps
+		if _, err := s.exec(ctx, "UPDATE sandboxes SET state = ?, updated_at = ? WHERE id = ? AND node_id = ? AND state = ? AND deleted_at IS NULL AND move_id = ''",
+			states[id], s.timeArg(time.Now().UTC()), id, nodeID, was[id]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// One that moves needs its place on both nodes. A size of 0 is not known, and
+// counts as proto.RoomOf says.
+var loadByNodeQuery = func() string {
+	vcpus := fmt.Sprintf("CASE WHEN vcpus > 0 THEN vcpus ELSE %d END", proto.DefaultVCPUs)
+	memory := fmt.Sprintf("CASE WHEN memory_mib > 0 THEN memory_mib ELSE %d END", proto.DefaultMemoryMiB)
+	return "SELECT node_id, state, COUNT(*), SUM(" + vcpus + "), SUM(" + memory + ") FROM sandboxes WHERE deleted_at IS NULL AND node_id IS NOT NULL AND state <> 'lost' GROUP BY node_id, state " +
+		"UNION ALL SELECT move_to, state, 1, " + vcpus + ", " + memory + " FROM sandboxes WHERE deleted_at IS NULL AND move_id <> '' AND state <> 'lost'"
+}()
+
+func (s *SQL) LoadByNode(ctx context.Context) (map[string]NodeLoad, error) {
+	rows, err := s.query(ctx, loadByNodeQuery)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string]int{}
+	out := map[string]NodeLoad{}
 	for rows.Next() {
-		var id string
+		var id, state string
 		var n int
-		if err := rows.Scan(&id, &n); err != nil {
+		var room proto.Room
+		if err := rows.Scan(&id, &state, &n, &room.VCPUs, &room.MemoryMiB); err != nil {
 			return nil, err
 		}
-		out[id] += n
+		out[id] = out[id].with(state, n, room)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQL) EgressByNode(ctx context.Context) (map[string]int64, error) {
+	rate := "json_extract(o.limits, '$.egress_rate.bytes_per_sec')"
+	if s.pg {
+		rate = "(o.limits::jsonb #>> '{egress_rate,bytes_per_sec}')::bigint"
+	}
+	// The LIKE spares most owners the look into their JSON.
+	rows, err := s.query(ctx, `SELECT s.node_id, CAST(SUM(`+rate+`) AS BIGINT) FROM sandboxes s JOIN owners o ON o.id = s.owner_id
+		WHERE s.deleted_at IS NULL AND s.node_id IS NOT NULL AND s.state = 'running' AND o.limits LIKE '%"egress_rate"%' GROUP BY s.node_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var id string
+		var sum sql.NullInt64
+		if err := rows.Scan(&id, &sum); err != nil {
+			return nil, err
+		}
+		if sum.Int64 > 0 {
+			out[id] = sum.Int64
+		}
 	}
 	return out, rows.Err()
 }
@@ -1561,9 +1656,10 @@ func (s *SQL) DeleteSandbox(ctx context.Context, id string, evs ...Event) error 
 }
 
 func (s *SQL) MarkSandboxLost(ctx context.Context, id, reason string, evs ...Event) (bool, error) {
-	err := s.changeWith(ctx, evs,
-		"UPDATE sandboxes SET state = 'lost', state_reason = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL AND state IN ('running', 'paused', 'hibernated')",
-		reason, s.timeArg(time.Now().UTC()), id)
+	err := s.changeSandbox(ctx, sandboxUpdate{
+		id: id, set: "state = 'lost', state_reason = ?, updated_at = ?", setArgs: []any{reason, s.timeArg(time.Now().UTC())},
+		and: "state IN ('running', 'paused', 'hibernated')",
+	}, evs)
 	if errors.Is(err, ErrNotFound) {
 		return false, nil
 	}
@@ -1584,6 +1680,16 @@ func (s *SQL) AppendUsage(ctx context.Context, e UsageEvent) error {
 		e.SandboxID, e.OwnerID, e.Kind, e.Quantity, s.timeArg(e.At)).Scan(&e.ID)
 	if err == nil {
 		s.boundWAL(ctx)
+	}
+	return err
+}
+
+func (s *SQL) AppendUsageAgain(ctx context.Context, e UsageEvent) error {
+	var one int
+	err := s.queryRow(ctx, "SELECT 1 FROM usage_events WHERE owner_id = ? AND at = ? AND sandbox_id = ? AND kind = ? LIMIT 1",
+		e.OwnerID, s.timeArg(e.At), e.SandboxID, e.Kind).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return s.AppendUsage(ctx, e)
 	}
 	return err
 }

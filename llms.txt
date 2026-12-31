@@ -131,6 +131,7 @@ Gateway seeds `base`, `coding-agent`, `docker`, `desktop`, `github-runner`, `nav
 - [docs/README.md](./docs/README.md) — documentation index
 - [docs/INSTALL.md](./docs/INSTALL.md) — personal server (`scripts/selfhost.sh`), CLI (`scripts/install-cli.sh`), Tailscale, `install.sh`, systemd units, `sp doctor`
 - [docs/CLI.md](./docs/CLI.md) — all `sp` commands, key limits, secrets, `sp agent`, `sp upgrade`
+- [docs/METRICS.md](./docs/METRICS.md) — metrics for Prometheus (`--metrics-listen IP:port`, off by default, private only) and ready alerts
 - [docs/CONFIGURATION.md](./docs/CONFIGURATION.md) — `sp server` and `sp join` flags, validation rules, same-VPS HA on shared SQLite
 - [docs/TLS.md](./docs/TLS.md) — `--tls=auto|acme|files|off`, preview certificates
 - [docs/TOKENS.md](./docs/TOKENS.md) — API keys, join tokens, node token rotation and revocation

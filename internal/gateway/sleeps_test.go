@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Danutu89/safepit/internal/metrics"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/store"
 	"github.com/Danutu89/safepit/internal/version"
@@ -158,6 +159,11 @@ func TestTakeoverThatCannotBe(t *testing.T) {
 		}, note: "doesn't keep its record in the bucket"},
 		"a later sleep in the bucket": {set: func(w *lostWorld) { w.bucket["s1"] = "later" }, note: "--accept-unreported"},
 		"no record in the bucket":     {set: func(w *lostWorld) { delete(w.bucket, "s1") }, note: "no longer has the record"},
+		"the other node is cordoned": {set: func(w *lostWorld) {
+			if err := w.st.SetNodeCordoned(w.t.Context(), "b", true); err != nil {
+				w.t.Fatal(err)
+			}
+		}, until: 60 * time.Millisecond, note: "no other node"},
 		"no node that can": {set: func(w *lostWorld) {
 			w.changeNode("b", func(n *store.Node) { n.Features = storedFeatures([]string{proto.NodeFeatureMove}) })
 		}, until: 60 * time.Millisecond, note: "no other node"},
@@ -464,5 +470,34 @@ func TestNoTakeoverBesideAnotherVersion(t *testing.T) {
 	round()
 	if got := w.request("s1"); got.State != store.MoveDone {
 		t.Errorf("%+v", got)
+	}
+}
+
+// The node that took it has no room when somebody uses it: it goes on to one that has.
+func TestTakenOverAndMovedToWake(t *testing.T) {
+	w := newLostWorld(t)
+	w.asleep("s1", "rec", "rec")
+	w.lose("s1", store.MoveDone, store.MoveRequest{})
+	w.on("s1", "b", proto.StateHibernated)
+	c := w.node("c", 10)
+	w.share("c")
+	b := w.nodes["b"]
+	b.mu.Lock()
+	b.noRoom = true
+	b.mu.Unlock()
+	if rec := w.call(t.Context(), "a", "PUT", "/v1/sandboxes/s1/files?path=/f", "body"); rec.Code != http.StatusOK {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if own, _, _ := c.where("s1"); own == "" {
+		t.Error("c doesn't have it")
+	}
+	if sb, _ := w.st.GetSandbox(t.Context(), "s1"); sb.NodeID != "c" {
+		t.Errorf("%+v", sb)
+	}
+}
+
+func TestGivenUpHasItsOwnLabel(t *testing.T) {
+	if got := metrics.LostReason(nodeGivenUp); got != "node_lost" {
+		t.Errorf("%q", got)
 	}
 }

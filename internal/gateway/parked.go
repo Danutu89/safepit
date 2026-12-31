@@ -92,8 +92,8 @@ func tunnelEnded(c net.Conn) bool {
 	}
 }
 
-// choose picks a node for something new with pick, which is Pick or PickFork over
-// the nodes that connected reports. One that is away comes last: only when no
+// choose picks a node for something new with pick, which is Pick over the
+// nodes that connected reports. One that is away comes last: only when no
 // other one fits is it worth the wait.
 func (s *Server) choose(ctx context.Context, pick func(connected func(id string) bool) (store.Node, error)) (store.Node, error) {
 	known := map[string]bool{}

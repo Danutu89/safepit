@@ -52,6 +52,13 @@ func (n *Node) RestoreInPlaceAs(ctx context.Context, id string, req proto.NodeIn
 	if err := n.roomForAnother("a restore", e, 0); err != nil {
 		return nil, err
 	}
+	if st == proto.StateHibernated {
+		done, err := n.roomToWake(e)
+		if err != nil {
+			return nil, err
+		}
+		defer done()
+	}
 	// As for a rebuild: a node that stops in the middle leaves no VM that the
 	// next one adopts.
 	if st != proto.StateHibernated {

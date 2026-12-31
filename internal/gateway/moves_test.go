@@ -36,6 +36,8 @@ type moveNode struct {
 	block        chan struct{}           // out waits for it
 	served       []string                // bodies that a sandbox got
 	bucket       map[string]string       // the records that a take finds, by sandbox
+	noRoom       bool                    // none that sleeps here wakes
+	wakes        int                     // reserves of room for one that is to wake
 }
 
 func newMoveNode(id string) *moveNode {
@@ -69,6 +71,12 @@ func (n *moveNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
+		if n.noRoom && n.has[id] == proto.StateHibernated && r.Method != http.MethodDelete && !strings.HasSuffix(r.URL.Path, "/guard") {
+			w.Header().Set(proto.HeaderNodeFull, "1")
+			w.Header().Set("Retry-After", "5")
+			writeJSON(w, http.StatusServiceUnavailable, proto.Error{Error: "no room", Code: proto.CodeNodeFull})
+			return
+		}
 		b, _ := io.ReadAll(r.Body)
 		n.served = append(n.served, string(b))
 		if r.Method == http.MethodDelete {
@@ -98,6 +106,7 @@ func (n *moveNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		State  string `json:"state"`
 		Sleep  string `json:"sleep"`
 		Later  bool   `json:"unreported"`
+		Wake   bool   `json:"wake"`
 	}
 	json.NewDecoder(r.Body).Decode(&req)
 	n.mu.Lock()
@@ -112,6 +121,9 @@ func (n *moveNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ans = proto.MoveOffer{State: n.has[id], Open: n.open, Needs: json.RawMessage(`{"a":1}`)}
 	case "reserve":
 		n.moves[id] = req.MoveID
+		if req.Wake {
+			n.wakes++
+		}
 	case "out":
 		if n.has[id] != "" {
 			n.out[id], n.moves[id] = n.has[id], req.MoveID
