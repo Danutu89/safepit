@@ -39,6 +39,7 @@ has() { grep -F -- "$2" "$1" >/dev/null 2>&1 || fail "expected '$2' in $1"; }
 has_not() { ! grep -F -- "$2" "$1" >/dev/null 2>&1 || fail "did NOT expect '$2' in $1"; }
 is_file() { [ -f "$1" ] || fail "expected file: $1"; }
 is_gone() { [ ! -e "$1" ] || fail "expected NOT to exist: $1"; }
+is_link() { [ -L "$1" ] && [ "$(readlink "$1")" = "$2" ] || fail "expected $1 to be a link to $2"; }
 eq() { [ "$1" = "$2" ] || fail "$3: got '$1', want '$2'"; }
 mode_of() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"; }
 sum() { # <256|512> <file>
@@ -309,6 +310,17 @@ case "\$1 \${2:-}" in
   "key ls")
     echo "ID     OWNER  NAME      KEY   CREATED               REVOKED  SANDBOX  POLICY"
     echo "key_1  \${FAKE_OWNER:-dev}    selfhost  sp_…  2026-12-24T00:00:00Z  -        -        -"
+    exit 0
+    ;;
+  "server status")
+    [ -n "\${FAKE_HANDOVER:-}" ] || { echo "sp: unknown command" >&2; exit 1; }
+    [ "\$FAKE_HANDOVER" != restart ] || { echo '{"version":"$v","restart":"--store=file"}'; exit 0; }
+    echo '{"version":"$v","sandboxes":{"running":1}}'
+    exit 0
+    ;;
+  "server upgrade")
+    [ -z "\${FAKE_UPGRADE_RC:-}" ] || { echo "sp: the handover failed" >&2; exit "\$FAKE_UPGRADE_RC"; }
+    cp "\$0" "\$SAFEPIT_INSTALL_ROOT/usr/local/bin/sp"
     exit 0
     ;;
   "ls ")
@@ -674,7 +686,9 @@ has "$RUN_OUT" "runtime: gVisor, this machine has no /dev/kvm"
 has_not "$RUN_OUT" "sp run" # it runs on the laptop, not on the server
 has "$FAKE_LOG" "sudo sh"
 is_file "$P/usr/local/bin/runsc"
-is_file "$P/usr/local/bin/gvisor-bin/part"
+is_link "$P/usr/local/bin/runsc" "$P/usr/local/lib/safepit/gvisor-$GV/runsc"
+is_file "$P/usr/local/lib/safepit/gvisor-$GV/gvisor-bin/part"
+is_gone "$P/usr/local/bin/gvisor-bin"
 is_gone "$P/usr/local/bin/containerd-shim-runsc-v1"
 is_gone "$P/usr/local/bin/firecracker"
 is_gone "$DATA/vmlinux"
@@ -724,6 +738,9 @@ has "$RUN_OUT" "runtime: Firecracker"
 has "$ENVF" "SAFEPIT_RUNTIME=firecracker"
 is_file "$P/usr/local/bin/firecracker"
 is_file "$P/usr/local/bin/jailer"
+# The file keeps the name firecracker: it names jails and cgroups.
+is_link "$P/usr/local/bin/firecracker" "$P/usr/local/lib/safepit/firecracker-$FC/firecracker"
+is_link "$P/usr/local/bin/jailer" "$P/usr/local/lib/safepit/firecracker-$FC/jailer"
 is_gone "$P/usr/local/bin/runsc"
 is_file "$DATA/vmlinux"
 eq "$(cat "$DATA/templates/base/rootfs.ext4")" "base agent 2.0" "base image"
@@ -794,6 +811,54 @@ run_bad "$WORK/v1"
 has "$RUN_OUT" "no jailer beside it"
 ok "what the user installed is kept"
 
+# An earlier version of this script put the runtime in /usr/local/bin. A run
+# moves it to the directory of its version while the server goes on: same
+# content under the same names, no restart.
+new_server kvm
+run_ok "$WORK/v1"
+LIB="$P/usr/local/lib/safepit"
+for b in firecracker jailer; do
+  rm -f "$P/usr/local/bin/$b"
+  cp "$LIB/firecracker-$FC/$b" "$P/usr/local/bin/$b"
+done
+rm -rf "$LIB/firecracker-$FC"
+run_ok "$WORK/v1"
+has "$RUN_OUT" "moved Firecracker $FC to $LIB/firecracker-$FC"
+has "$RUN_OUT" "everything is up to date"
+has_not "$FAKE_LOG" "systemctl stop"
+for b in firecracker jailer; do
+  is_link "$P/usr/local/bin/$b" "$LIB/firecracker-$FC/$b"
+  eq "$(cat "$LIB/firecracker-$FC/$b")" "$(printf '#!/bin/sh\necho %s' "$b")" "$b that was taken over"
+done
+# The same for gVisor, whose gvisor-bin stays where the running runsc may look.
+new_server
+LIB="$P/usr/local/lib/safepit"
+run_ok "$WORK/v1"
+rm -f "$P/usr/local/bin/runsc"
+cp -R "$LIB/gvisor-$GV/runsc" "$LIB/gvisor-$GV/gvisor-bin" "$P/usr/local/bin/"
+rm -rf "$LIB/gvisor-$GV"
+run_ok "$WORK/v1"
+is_link "$P/usr/local/bin/runsc" "$LIB/gvisor-$GV/runsc"
+is_file "$LIB/gvisor-$GV/gvisor-bin/part"
+is_file "$P/usr/local/bin/gvisor-bin/part"
+ok "a runtime in /usr/local/bin is moved to the directory of its version, without a restart"
+
+# A new pinned version gets a directory beside the one before, which the server
+# that runs may still use.
+new_server kvm
+LIB="$P/usr/local/lib/safepit"
+run_ok "$WORK/v1"
+mv "$LIB/firecracker-$FC" "$LIB/firecracker-v1.0.0"
+for b in firecracker jailer; do
+  ln -sf "$LIB/firecracker-v1.0.0/$b" "$P/usr/local/bin/$b"
+done
+echo v1.0.0 > "$DATA/selfhost/runtime-firecracker"
+run_ok "$WORK/v1" --restart
+is_link "$P/usr/local/bin/firecracker" "$LIB/firecracker-$FC/firecracker"
+is_file "$LIB/firecracker-v1.0.0/firecracker"
+eq "$(cat "$DATA/selfhost/runtime-firecracker")" "$FC" "stamp of the runtime"
+ok "a new version of the runtime keeps the one before"
+
 # --- 7. running again ---------------------------------------------------
 
 new_server
@@ -860,6 +925,42 @@ cp "$WORK/env.before" "$ENVF"
 run_bad "$WORK/v1" --runtime firecracker
 ok "an existing configuration decides, and an unsafe one is refused"
 
+# A server whose unit has ExecReload and whose process answers sp server status
+# hands its sandboxes over: no question, no stop.
+new_server
+run_ok "$WORK/v1"
+with FAKE_HANDOVER=1 FAKE_LS=running run_ok "$WORK/v2"
+has "$RUN_OUT" "hands its sandboxes over to the new version"
+has "$FAKE_LOG" "sp server upgrade --from $WORK/v2 --unit safepit-server.service"
+has_not "$FAKE_LOG" "systemctl stop"
+has_not "$RUN_OUT" "--restart"
+eq "$("$P/usr/local/bin/sp" version)" "safepit 2.0" "sp after the handover"
+eq "$(cat "$DATA/templates/base/rootfs/sbin/guest-agent")" "base agent 2.0" "template after the handover"
+is_file "$ACTIVE"
+# A handover that fails leaves the binary and the templates as they were.
+new_server
+run_ok "$WORK/v1"
+with FAKE_HANDOVER=1 FAKE_UPGRADE_RC=3 run_bad "$WORK/v2"
+has "$RUN_OUT" "the handover failed"
+has "$RUN_OUT" "did not finish"
+has_not "$FAKE_LOG" "systemctl stop"
+eq "$("$P/usr/local/bin/sp" version)" "safepit 1.0" "sp after a failed handover"
+eq "$(cat "$DATA/templates/base/rootfs/sbin/guest-agent")" "base agent 1.0" "template after a failed handover"
+is_file "$ACTIVE"
+# Without ExecReload it is the restart of before, with its question.
+new_server
+run_ok "$WORK/v1"
+unit="$P/etc/systemd/system/safepit-server.service"
+sed '/^ExecReload=/d' "$unit" > "$unit.old" && mv "$unit.old" "$unit"
+with FAKE_HANDOVER=1 FAKE_LS=running run_bad "$WORK/v2"
+has "$RUN_OUT" "run again with --restart"
+# Nor for a process that says it can only be restarted.
+new_server
+run_ok "$WORK/v1"
+with FAKE_HANDOVER=restart FAKE_LS=running run_bad "$WORK/v2"
+has "$RUN_OUT" "run again with --restart"
+ok "a server that can hand over is upgraded without a restart; a failed handover changes nothing"
+
 # --- 8. interruptions ---------------------------------------------------
 
 new_server
@@ -897,12 +998,21 @@ new_server
 run_ok "$WORK/v1"
 echo partial > "$DATA/selfhost/runtime-gvisor"
 echo partial > "$DATA/selfhost/template-base-gvisor"
-rm -rf "$P/usr/local/bin/gvisor-bin" "$DATA/templates/base/rootfs" "$ACTIVE"
-mkdir -p "$DATA/selfhost/staging/base" "$P/usr/local/bin/.runsc.selfhost"
+rm -rf "$P/usr/local/lib/safepit/gvisor-$GV/gvisor-bin" "$DATA/templates/base/rootfs" "$ACTIVE"
+mkdir -p "$DATA/selfhost/staging/base" "$P/usr/local/bin/.runsc.selfhost" "$P/usr/local/lib/safepit/.gvisor-$GV.selfhost"
 run_ok "$WORK/v1"
-is_file "$P/usr/local/bin/gvisor-bin/part"
+is_file "$P/usr/local/lib/safepit/gvisor-$GV/gvisor-bin/part"
 is_file "$DATA/templates/base/rootfs/sbin/guest-agent"
 is_gone "$P/usr/local/bin/.runsc.selfhost"
+is_gone "$P/usr/local/lib/safepit/.gvisor-$GV.selfhost"
+# Stopped after the directory was renamed, before the links.
+new_server kvm
+run_ok "$WORK/v1"
+echo partial > "$DATA/selfhost/runtime-firecracker"
+rm -f "$P/usr/local/bin/jailer" "$ACTIVE"
+run_ok "$WORK/v1"
+is_link "$P/usr/local/bin/jailer" "$P/usr/local/lib/safepit/firecracker-$FC/jailer"
+eq "$(cat "$DATA/selfhost/runtime-firecracker")" "$FC" "stamp of the runtime"
 ok "half installed files are installed again"
 
 # --- 9. Tailscale -------------------------------------------------------
@@ -1220,7 +1330,7 @@ new_server
 run_ok "$WORK/v1"
 run "$WORK/v1" --uninstall
 eq "$RC" 0 "uninstall"
-has "$RUN_OUT" "rm -rf $P/usr/local/bin/runsc $P/usr/local/bin/gvisor-bin"
+has "$RUN_OUT" "rm -rf $P/usr/local/bin/runsc $P/usr/local/lib/safepit/gvisor-$GV"
 has_not "$RUN_OUT" "firecracker" # not installed by this script
 is_gone "$P/usr/local/bin/sp"
 is_gone "$P/etc/systemd/system/safepit-server.service"

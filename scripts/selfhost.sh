@@ -63,6 +63,9 @@ main() {
     *) ROOT="${ROOT%/}" ;;
   esac
   BINDIR="$ROOT/usr/local/bin"
+  # A directory for each version of a runtime, and links to the current one in
+  # $BINDIR: a server that runs keeps the files of its own version.
+  LIBDIR="$ROOT/usr/local/lib/safepit"
   UNITDIR="$ROOT/etc/systemd/system"
   ETCDIR="$ROOT/etc/safepit"
   ENVFILE="$ETCDIR/server.env"
@@ -98,6 +101,7 @@ main() {
   STAGE=""
   STOPPED=0
   IDLE=0
+  HANDOVER=0
   PROOF_ID=""
 
   log() { printf '%s\n' "$*"; }
@@ -393,6 +397,18 @@ EOF
       die "release $TAG has no $1; choose another with --release, or use --build in a checkout"
     fi
     check_code "$1 of release $TAG"
+  }
+
+  # fetch_signature: SHA256SUMS.sig, if the release has one. sp server upgrade
+  # checks it with the keys of its build.
+  fetch_signature() {
+    if [ -n "$FROM" ]; then
+      curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 20 \
+        -o "$BUNDLE/SHA256SUMS.sig" "${FROM%/}/SHA256SUMS.sig" 2>/dev/null || rm -f "$BUNDLE/SHA256SUMS.sig"
+      return 0
+    fi
+    github "$REPO/releases/download/$TAG/SHA256SUMS.sig" "$BUNDLE/SHA256SUMS.sig"
+    [ "$CODE" = 200 ] || rm -f "$BUNDLE/SHA256SUMS.sig"
   }
 
   # Whether the artifacts are downloaded, not read from a directory.
@@ -754,7 +770,11 @@ or run this script again with --install-tailscale, which does the same"
     esac
     ours=""
     [ -z "$(stamp runtime-firecracker)" ] || ours="$ours $BINDIR/firecracker $BINDIR/jailer"
-    [ -z "$(stamp runtime-gvisor)" ] || ours="$ours $BINDIR/runsc $BINDIR/gvisor-bin"
+    [ -z "$(stamp runtime-gvisor)" ] || ours="$ours $BINDIR/runsc"
+    [ -z "$(stamp runtime-gvisor)" ] || [ ! -d "$BINDIR/gvisor-bin" ] || ours="$ours $BINDIR/gvisor-bin"
+    for d in "$LIBDIR"/firecracker-v* "$LIBDIR"/gvisor-*; do
+      [ ! -d "$d" ] || ours="$ours $d"
+    done
     [ -z "$ours" ] ||
       log "to remove the runtime this script installed, if nothing else uses it:
   rm -rf$ours"
@@ -832,10 +852,25 @@ Nothing becomes public, and they still need the API key."; then
       END { if (bad || NR == 0) exit 1; print n + 0 }') || RUNNING=""
   }
 
+  # can_hand_over: the server that runs takes a new version without a restart.
+  # Its unit has ExecReload, and its process answers sp server status, without a
+  # reason why it can only be restarted.
+  can_hand_over() {
+    is_active && [ -x "$BINDIR/sp" ] && grep -q '^ExecReload=' "$UNITDIR/$UNIT" 2>/dev/null || return 1
+    st=$("$BINDIR/sp" server status --json --data-dir "$DATADIR" 2>/dev/null) || return 1
+    case "$st" in *'"restart":'*) return 1 ;; esac
+  }
+
   # allow_restart: a server that runs is stopped only with --restart, with a yes,
-  # or when that ends nothing.
+  # or when that ends nothing. One that can hand over is not stopped at all.
   allow_restart() {
-    { [ -n "$CHANGES" ] || [ "$NEW_ENV" -eq 1 ]; } && is_active && [ "$RESTART" -eq 0 ] || return 0
+    { [ -n "$CHANGES" ] || [ "$NEW_ENV" -eq 1 ]; } && is_active || return 0
+    if can_hand_over; then
+      HANDOVER=1
+      log "$UNIT hands its sandboxes over to the new version: nothing ends"
+      return 0
+    fi
+    [ "$RESTART" -eq 0 ] || return 0
     count_running
     if [ "$RUNNING" = 0 ]; then
       IDLE=1
@@ -949,13 +984,38 @@ Nothing becomes public, and they still need the API key."; then
     check_tools "$RUNTIME"
   }
 
-  # plan_runtime sets NEW_RUNTIME=1 when the pinned version must be installed.
+  # runtime_complete: the directory of the pinned version has all its files.
+  runtime_complete() {
+    for f in $RUNTIME_FILES; do
+      [ -e "$RUNTIME_DIR/$f" ] || return 1
+    done
+  }
+
+  # runtime_linked: $BINDIR has links to the directory of the pinned version.
+  runtime_linked() {
+    for b in $RUNTIME_LINKS; do
+      [ -L "$BINDIR/$b" ] && [ "$(readlink "$BINDIR/$b")" = "$RUNTIME_DIR/$b" ] || return 1
+    done
+  }
+
+  # plan_runtime sets NEW_RUNTIME=1 when the pinned version must be downloaded,
+  # LINK_RUNTIME=1 when only the links in $BINDIR must point to it, and
+  # TAKE_OVER=1 when it is in $BINDIR itself, as an earlier version of this
+  # script put it there.
   plan_runtime() {
     NEW_RUNTIME=0
+    LINK_RUNTIME=0
+    TAKE_OVER=0
     if [ "$RUNTIME" = firecracker ]; then
       name=Firecracker want=$FC_VERSION main_bin=firecracker
+      RUNTIME_DIR="$LIBDIR/firecracker-$FC_VERSION"
+      RUNTIME_FILES="firecracker jailer"
+      RUNTIME_LINKS="firecracker jailer"
     else
       name=gVisor want=$GV_VERSION main_bin=runsc
+      RUNTIME_DIR="$LIBDIR/gvisor-$GV_VERSION"
+      RUNTIME_FILES="runsc gvisor-bin"
+      RUNTIME_LINKS="runsc"
     fi
     have=$(stamp "runtime-$RUNTIME")
     if path=$(find_bin "$main_bin"); then
@@ -966,13 +1026,24 @@ Nothing becomes public, and they still need the API key."; then
         fi
         return 0
       fi
-      if [ "$have" = "$want" ] && { [ "$RUNTIME" = gvisor ] || find_bin jailer >/dev/null; } &&
-        { [ "$RUNTIME" = firecracker ] || [ -d "$BINDIR/gvisor-bin" ]; }; then
+      if runtime_complete && runtime_linked; then
+        [ "$have" = "$want" ] || LINK_RUNTIME=1
         return 0
       fi
+      if [ "$have" = "$want" ] && [ ! -L "$BINDIR/$main_bin" ] && ! runtime_complete; then
+        TAKE_OVER=1
+        for f in $RUNTIME_FILES; do
+          [ -e "$BINDIR/$f" ] || TAKE_OVER=0
+        done
+        [ "$TAKE_OVER" -eq 0 ] || return 0
+      fi
     fi
-    NEW_RUNTIME=1
-    add_change "$name $want in $BINDIR"
+    if runtime_complete; then
+      LINK_RUNTIME=1
+    else
+      NEW_RUNTIME=1
+    fi
+    add_change "$name $want in $RUNTIME_DIR"
   }
 
   plan_kernel() {
@@ -1059,6 +1130,7 @@ Nothing becomes public, and they still need the API key."; then
         find_release
       fi
       fetch SHA256SUMS
+      fetch_signature
     else
       BUNDLE=$FROM
     fi
@@ -1326,16 +1398,45 @@ EOF
       [ -d "$STAGE/runtime/gvisor-bin" ] || die "the gVisor archive has no gvisor-bin directory"
       new="gvisor-bin runsc"
     fi
-    # Copied into $BINDIR now, renamed later: a rename within one disk cannot
-    # stop half way.
-    mkdir -p "$BINDIR"
+    # Copied beside its final place now, renamed later: a rename within one disk
+    # cannot stop half way.
+    staged="$LIBDIR/.${RUNTIME_DIR##*/}.selfhost"
+    rm -rf "$staged"
+    mkdir -p "$staged"
     for b in $new; do
-      rm -rf "$BINDIR/.$b.selfhost"
-      cp -R "$STAGE/runtime/$b" "$BINDIR/.$b.selfhost"
-      chmod -R u+rwX,go+rX,go-w "$BINDIR/.$b.selfhost"
-      [ "$(id -u)" -ne 0 ] || chown -R 0:0 "$BINDIR/.$b.selfhost"
+      cp -R "$STAGE/runtime/$b" "$staged/$b"
     done
+    chmod -R u+rwX,go+rX,go-w "$staged"
+    [ "$(id -u)" -ne 0 ] || chown -R 0:0 "$staged"
     rm -rf "$STAGE/runtime" "$STAGE/runtime.tgz" "$STAGE/runtime.pack"
+  }
+
+  # link_runtime points the links in $BINDIR to $RUNTIME_DIR, each with a
+  # rename: there is no moment without the file.
+  link_runtime() {
+    mkdir -p "$BINDIR"
+    for b in $RUNTIME_LINKS; do
+      rm -f "$BINDIR/.$b.selfhost"
+      ln -s "$RUNTIME_DIR/$b" "$BINDIR/.$b.selfhost"
+      mv -f "$BINDIR/.$b.selfhost" "$BINDIR/$b"
+    done
+  }
+
+  # take_over_runtime copies the runtime that an earlier run put in $BINDIR to a
+  # directory of its version, and puts links in its place. A server that runs
+  # finds the same files under the same names, and its VMs stay adoptable: the
+  # VMM keeps the name firecracker.
+  take_over_runtime() {
+    [ "$TAKE_OVER" -eq 1 ] || return 0
+    staged="$LIBDIR/.${RUNTIME_DIR##*/}.selfhost"
+    rm -rf "$staged"
+    mkdir -p "$staged"
+    for f in $RUNTIME_FILES; do
+      cp -Rp "$BINDIR/$f" "$staged/$f"
+    done
+    mv "$staged" "$RUNTIME_DIR"
+    link_runtime
+    log "moved $name $want to $RUNTIME_DIR; $BINDIR has links to it"
   }
 
   prepare_kernel() {
@@ -1392,18 +1493,55 @@ EOF
 
   # --- apply -----------------------------------------------------------
 
+  # The directory of the version before stays: the server that runs may still
+  # start VMMs from it until it is replaced.
   apply_runtime() {
-    [ "$NEW_RUNTIME" -eq 1 ] || return 0
+    place_runtime || return 0
+    link_runtime
+    set_stamp "runtime-$RUNTIME" "$want_runtime"
+    log "installed $RUNTIME $want_runtime in $RUNTIME_DIR"
+  }
+
+  # place_runtime puts the directory of the new version in place; the links
+  # stay. It fails when there is nothing to do.
+  place_runtime() {
+    [ "$NEW_RUNTIME" -eq 1 ] || [ "$LINK_RUNTIME" -eq 1 ] || return 1
     # A run that stops here installs it again. Without any stamp the binary
     # would be taken for one that the user installed.
     set_stamp "runtime-$RUNTIME" partial
-    for b in $new; do
-      # A directory cannot be renamed over another.
-      [ ! -d "$BINDIR/$b" ] || rm -rf "${BINDIR:?}/$b"
-      mv -f "$BINDIR/.$b.selfhost" "$BINDIR/$b"
+    if [ "$NEW_RUNTIME" -eq 1 ]; then
+      # Incomplete: a directory cannot be renamed over another.
+      [ ! -d "$RUNTIME_DIR" ] || rm -rf "${RUNTIME_DIR:?}"
+      mv "$LIBDIR/.${RUNTIME_DIR##*/}.selfhost" "$RUNTIME_DIR"
+    fi
+  }
+
+  # hand_over upgrades the server that runs with the steps of sp server upgrade:
+  # the new sp takes the release from $BUNDLE, points the links of the runtime at
+  # the new directory, hands over with systemctl reload, and proves it. When the
+  # handover fails the server goes on with what it had.
+  hand_over() {
+    place_runtime || true
+    yes=""
+    [ "$RESTART" -eq 0 ] && [ "$YES" -eq 0 ] || yes=--yes
+    # shellcheck disable=SC2086 # empty or one word
+    if ! SAFEPIT_SELFHOST=1 "$BUNDLE/safepit-linux-$ARCH" server upgrade --from "$BUNDLE" --unit "$UNIT" $yes < /dev/null; then
+      die "the upgrade of $UNIT did not finish (above). Run this script again once the cause is fixed"
+    fi
+    if [ "$NEW_RUNTIME" -eq 1 ] || [ "$LINK_RUNTIME" -eq 1 ]; then
+      # sp server upgrade moves links it knows; these are for a runtime it left.
+      runtime_linked || link_runtime
+      set_stamp "runtime-$RUNTIME" "$want_runtime"
+      log "installed $RUNTIME $want_runtime in $RUNTIME_DIR"
+    fi
+    for u in 'safepit-gateway@.service'; do
+      if ! [ -f "$UNITDIR/$u" ] || [ "$(digest 256 "$UNITDIR/$u")" != "$(sum_of "$u")" ]; then
+        cp "$BUNDLE/$u" "$UNITDIR/.$u.selfhost"
+        chmod 0644 "$UNITDIR/.$u.selfhost"
+        mv -f "$UNITDIR/.$u.selfhost" "$UNITDIR/$u"
+        systemctl daemon-reload
+      fi
     done
-    set_stamp "runtime-$RUNTIME" "$want_runtime"
-    log "installed $RUNTIME $want_runtime"
   }
 
   apply_assets() {
@@ -1766,7 +1904,7 @@ EOF
   STAGE="$STATE/staging"
   # What a run that was killed left behind.
   rm -rf "$STAGE" "$BINDIR/.firecracker.selfhost" "$BINDIR/.jailer.selfhost" \
-    "$BINDIR/.runsc.selfhost" "$BINDIR/.gvisor-bin.selfhost"
+    "$BINDIR/.runsc.selfhost" "$BINDIR/.gvisor-bin.selfhost" "$LIBDIR"/.*.selfhost
   mkdir -m 0700 "$STAGE"
 
   stage_bundle
@@ -1801,6 +1939,7 @@ EOF
     EXTRA=$WANT_DNS
   fi
 
+  take_over_runtime
   if [ -n "$CHANGES" ] || [ "$NEW_ENV" -eq 1 ] || ! is_active; then
     step "Preparing"
     for f in "safepit-linux-$ARCH" install.sh "$UNIT" 'safepit-gateway@.service'; do
@@ -1811,30 +1950,40 @@ EOF
     prepare_templates
 
     step "Installing"
-    if is_active; then
-      if [ "$IDLE" -eq 1 ]; then
-        # The downloads took a while.
-        count_running
-        [ "$RUNNING" = 0 ] ||
-          die "a sandbox was started in the meantime, and a restart of $UNIT would end it. Nothing was changed; run again with --restart when it suits you"
-        log "stopping $UNIT"
-      else
-        log "stopping $UNIT; the sandboxes that run end here"
+    if [ "$HANDOVER" -eq 1 ]; then
+      write_env
+      update_env
+      hand_over
+      apply_assets
+      ensure_key
+      cp "$BUNDLE/install.sh" "$STATE/install.sh" # for --uninstall
+      log "installed $("$BINDIR/sp" version); $UNIT went on"
+    else
+      if is_active; then
+        if [ "$IDLE" -eq 1 ]; then
+          # The downloads took a while.
+          count_running
+          [ "$RUNNING" = 0 ] ||
+            die "a sandbox was started in the meantime, and a restart of $UNIT would end it. Nothing was changed; run again with --restart when it suits you"
+          log "stopping $UNIT"
+        else
+          log "stopping $UNIT; the sandboxes that run end here"
+        fi
+        STOPPED=1
+        systemctl stop "$UNIT"
       fi
-      STOPPED=1
-      systemctl stop "$UNIT"
+      apply_runtime
+      apply_assets
+      write_env
+      update_env
+      # The binary first, for the key; then the service.
+      run_installer
+      ensure_key
+      run_installer --server
+      STOPPED=0
+      cp "$BUNDLE/install.sh" "$STATE/install.sh" # for --uninstall
+      log "installed $("$BINDIR/sp" version) and started $UNIT"
     fi
-    apply_runtime
-    apply_assets
-    write_env
-    update_env
-    # The binary first, for the key; then the service.
-    run_installer
-    ensure_key
-    run_installer --server
-    STOPPED=0
-    cp "$BUNDLE/install.sh" "$STATE/install.sh" # for --uninstall
-    log "installed $("$BINDIR/sp" version) and started $UNIT"
   else
     log "everything is up to date"
     ensure_key

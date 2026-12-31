@@ -13,6 +13,15 @@ func dropPolicies(t *testing.T, db *sql.DB) {
 	t.Helper()
 	dropDisks(t, db)
 	for _, q := range []string{
+		"DROP INDEX IF EXISTS sandboxes_moving",
+		"ALTER TABLE sandboxes DROP COLUMN move_id",
+		"ALTER TABLE sandboxes DROP COLUMN move_to",
+		"ALTER TABLE sandboxes DROP COLUMN moves",
+		"DROP TABLE sandbox_moves",
+		"ALTER TABLE replicas DROP COLUMN draining",
+		"ALTER TABLE replicas DROP COLUMN version",
+		"ALTER TABLE replicas DROP COLUMN host",
+		"ALTER TABLE replicas DROP COLUMN instance",
 		"DROP INDEX sandboxes_owner_use",
 		"DROP INDEX sandboxes_api_key",
 		"DROP INDEX api_keys_sandbox",

@@ -40,8 +40,23 @@ func TestSafepitHelper(t *testing.T) {
 		t.Skip("helper process of startNodeProcess")
 	}
 	os.Args = append([]string{"safepit"}, strings.Split(raw, "\n")...)
+	spCommand = func(program string, args []string) (*exec.Cmd, error) {
+		if program != "" {
+			return exec.Command(program, args...), nil
+		}
+		return helperCommand(args)
+	}
 	main()
 	os.Exit(0)
+}
+
+var testBinary = os.Args[0]
+
+// helperCommand is `sp <args>` as a process of its own.
+func helperCommand(args []string) (*exec.Cmd, error) {
+	c := exec.Command(testBinary, "-test.run=^TestSafepitHelper$")
+	c.Env = append(os.Environ(), "SAFEPIT_TEST_ARGS="+strings.Join(args, "\n"))
+	return c, nil
 }
 
 // TestGetHelper is a program in the sandbox that uses the egress proxy, also

@@ -74,7 +74,7 @@ func TestCheckHeldMarksOnlyWhatTheNodeLacks(t *testing.T) {
 	add("gone", "n1", proto.StateRunning)
 	add("gone-paused", "n1", proto.StatePaused)
 	add("gone-asleep", "n1", proto.StateHibernated)
-	if err := s.checkHeld(t.Context(), "n1", []string{"kept"}); err != nil {
+	if err := s.checkHeld(t.Context(), "n1", []string{"kept"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	for id, want := range map[string]string{
@@ -86,7 +86,7 @@ func TestCheckHeldMarksOnlyWhatTheNodeLacks(t *testing.T) {
 			t.Errorf("%s is %q, want %q", id, got, want)
 		}
 	}
-	if err := s.checkHeld(t.Context(), "n1", []string{"kept"}); err != nil {
+	if err := s.checkHeld(t.Context(), "n1", []string{"kept"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := s.usageKinds("gone"); !slices.Equal(got, []string{"lost"}) {
@@ -103,7 +103,7 @@ func TestCheckHeldIgnoresCreatesThatFinishMeanwhile(t *testing.T) {
 		holds()(w)
 	}))
 	s.addSandbox("gone", "a")
-	if err := s.checkHeld(t.Context(), "n1", nil); err != nil {
+	if err := s.checkHeld(t.Context(), "n1", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := s.stateOf("new"); got != proto.StateRunning {
@@ -126,7 +126,7 @@ func TestCheckHeldNeedsTheNodesAnswer(t *testing.T) {
 			s := newTestServer(t, store.NewMemory(), nil)
 			s.addNode(heldNode(answer))
 			s.addSandbox("sb1", "a")
-			if err := s.checkHeld(t.Context(), "n1", nil); err == nil {
+			if err := s.checkHeld(t.Context(), "n1", nil, nil); err == nil {
 				t.Error("no error, so the operator is not told")
 			}
 			if got := s.stateOf("sb1"); got != proto.StateRunning {
@@ -138,7 +138,7 @@ func TestCheckHeldNeedsTheNodesAnswer(t *testing.T) {
 		s := newTestServer(t, store.NewMemory(), nil)
 		s.addNode(heldNode(holds())).Close()
 		s.addSandbox("sb1", "a")
-		if err := s.checkHeld(t.Context(), "n1", nil); err == nil {
+		if err := s.checkHeld(t.Context(), "n1", nil, nil); err == nil {
 			t.Error("no error from a node that is gone")
 		}
 		if got := s.stateOf("sb1"); got != proto.StateRunning {
@@ -197,7 +197,7 @@ func TestUnknownSandboxesAreOnlyLogged(t *testing.T) {
 	s.addNode(mux)
 	for range 3 {
 		// "deleted" is gone by the time the node is asked again.
-		if err := s.checkHeld(t.Context(), "n1", []string{"orphan", "deleted"}); err != nil {
+		if err := s.checkHeld(t.Context(), "n1", []string{"orphan", "deleted"}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -218,7 +218,7 @@ func TestReaperRemovesLostSandboxes(t *testing.T) {
 	if err := st.CreateSandbox(t.Context(), store.Sandbox{ID: "sb2", OwnerID: "a", TemplateID: "base", NodeID: "n1", State: proto.StateRunning, ExpiresAt: &soon}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.checkHeld(t.Context(), "n1", nil); err != nil {
+	if err := s.checkHeld(t.Context(), "n1", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	n.Close()
@@ -274,7 +274,7 @@ func TestReportDuringDestroyIsNotALoss(t *testing.T) {
 					json.NewEncoder(w).Encode(proto.NodeSandbox{ID: "sb1", State: proto.StateRunning, EgressBytesIn: 1})
 				})
 				mux.HandleFunc("DELETE /internal/v1/sandboxes/sb1", func(w http.ResponseWriter, r *http.Request) {
-					if err := checker.checkHeld(context.Background(), "n1", nil); err != nil {
+					if err := checker.checkHeld(context.Background(), "n1", nil, nil); err != nil {
 						t.Error(err)
 					}
 					if how == "client gone" {
@@ -333,7 +333,7 @@ func TestLossIsSeenAfterAFailedDestroy(t *testing.T) {
 		if rec := s.call(t.Context(), "a", "DELETE", "/v1/sandboxes/sb1", ""); rec.Code < 500 {
 			t.Fatalf("delete answered %d", rec.Code)
 		}
-		if err := s.checkHeld(t.Context(), "n1", nil); err != nil {
+		if err := s.checkHeld(t.Context(), "n1", nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if got := s.stateOf("sb1"); got != step.want {
@@ -354,7 +354,7 @@ func TestLostSandboxTellsWhy(t *testing.T) {
 	for _, id := range []string{"sb1", "sb2", "sb3"} {
 		s.addSandbox(id, "a")
 	}
-	if err := s.checkHeld(t.Context(), "n1", nil); err != nil {
+	if err := s.checkHeld(t.Context(), "n1", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	for id, want := range map[string]string{

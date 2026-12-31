@@ -347,6 +347,7 @@ var writes = []storeOp{
 	{"register replica", func(ctx context.Context, s *store.SQL) error {
 		return s.RegisterReplica(ctx, store.Replica{ID: "r2", InternalAddr: "/r2.sock", StartedAt: seedAt.Add(time.Hour), HeartbeatAt: seedAt.Add(time.Hour)}, seedAt.Add(time.Minute))
 	}},
+	{"drain replica", func(ctx context.Context, s *store.SQL) error { return s.DrainReplica(ctx, "r1") }},
 	{"heartbeat replica", func(ctx context.Context, s *store.SQL) error {
 		return s.HeartbeatReplica(ctx, "r1", seedAt.Add(time.Minute))
 	}},

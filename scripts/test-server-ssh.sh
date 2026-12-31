@@ -105,6 +105,7 @@ if on "$bare curl -fsS -m 10 https://example.com" >/dev/null 2>&1; then
 fi
 
 # A restart of the server, clean or kill -9, keeps the sandboxes.
+sh scripts/test-server-handover.sh "$id"
 sh scripts/test-server-restart.sh "$id"
 
 # Temporary files take disk, not memory.
@@ -130,6 +131,8 @@ echo "the short way: OK"
 
 sp rm "$id" >/dev/null
 trap - EXIT
+
+sh "$(dirname "$0")/test-server-upgrade.sh" "$DIR"
 
 # Stopped, the server leaves the VMs for its next start; sp node stop-sandboxes,
 # which an uninstall runs, stops them.

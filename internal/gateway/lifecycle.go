@@ -110,6 +110,9 @@ func (s *Server) findForEgress(ctx context.Context, c caller, id string) (store.
 	if err != nil {
 		return sb, nil, err
 	}
+	if sb, err = s.moveOver(ctx, sb); err != nil {
+		return sb, nil, err
+	}
 	if sb.State == proto.StateLost {
 		return sb, nil, lostError(sb)
 	}
@@ -460,7 +463,7 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 		return store.Sandbox{}, err
 	}
 	sameNode := nodeErr != nil || srcNode.Capacity == 0 || active[sb.NodeID] < srcNode.Capacity
-	if srcNode.Cordoned {
+	if srcNode.Cordoned || srcNode.State == proto.NodeDraining {
 		sameNode = false
 	}
 	if sameNode {

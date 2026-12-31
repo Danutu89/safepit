@@ -105,6 +105,21 @@ func (n *Node) beginRun(e *entry) {
 	}
 }
 
+// goOn is ensureRunning for a sandbox that slept only because the node had to:
+// its run goes on, and its owner needs no leave to start it. Caller holds e.op.
+func (n *Node) goOn(ctx context.Context, e *entry) error {
+	clock := e.clock.saved()
+	e.goesOn = true
+	err := n.ensureRunning(ctx, e)
+	e.goesOn = false
+	if err == nil && e.guard.MaxRun != nil {
+		clock.Unread = false
+		e.clock.take(clock, e.guard.MaxRun)
+		n.saveClock(e)
+	}
+	return err
+}
+
 func (n *Node) saveClock(e *entry) {
 	if err := n.saveGuard(e); err != nil {
 		n.log.Warn("the next start of the node will not know how long a sandbox has run", "sandbox", e.id, "err", err)
@@ -126,6 +141,7 @@ func (n *Node) endRun(ctx context.Context, e *entry, now time.Time) bool {
 	}
 	n.interruptRun(ctx, e, now)
 	e.conns.cut()
+	n.askOlder(MsgCut, e.id)
 	n.trimForPause(ctx, e)
 	if err := n.pauseLocked(ctx, e); err != nil {
 		if len(e.auth) == 0 || now.Sub(end) < unreadAfter {

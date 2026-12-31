@@ -17,9 +17,11 @@ import (
 	"time"
 
 	"github.com/Danutu89/safepit/internal/cluster"
+	"github.com/Danutu89/safepit/internal/openset"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/store"
 	"github.com/Danutu89/safepit/internal/transport"
+	"github.com/Danutu89/safepit/internal/version"
 )
 
 // Cluster (gateway HA) constants. Replicas heartbeat every 2 s and are
@@ -74,9 +76,29 @@ func (s *Server) startCluster() {
 		go s.relaySrv.Serve(ln)
 	}
 	s.wg.Add(3)
-	go func() { defer s.wg.Done(); s.replicaKeeper() }()
-	go func() { defer s.wg.Done(); s.leaseKeeper() }()
-	go func() { defer s.wg.Done(); s.reaperLoopHA() }()
+	go func() { defer s.wg.Done(); defer close(s.keeperGone); s.replicaKeeper() }()
+	keeping := make(chan struct{})
+	go func() {
+		defer s.wg.Done()
+		defer close(keeping)
+		s.leaseKeeper()
+		s.leader.Store(false) // the reaper begins nothing more
+	}()
+	go func() {
+		defer s.wg.Done()
+		defer close(s.leaseGone)
+		s.reaperLoopHA()
+		<-keeping
+		s.releaseLease()
+	}()
+}
+
+func (s *Server) releaseLease() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := s.leaseStore.ReleaseLease(ctx, reaperLeaseName, s.replicaID); err != nil {
+		s.log.Warn("ha: release lease failed", "err", err)
+	}
 }
 
 // stopCluster stops the HA loops, releases the lease, removes the replica
@@ -124,7 +146,7 @@ func (s *Server) stopCluster() {
 }
 
 func (s *Server) replicaKeeper() {
-	ctx, cancel := context.WithTimeout(s.baseCtx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(s.keepCtx, 5*time.Second)
 	s.registerReplica(ctx)
 	cancel()
 	t := time.NewTicker(replicaHeartbeatInterval)
@@ -132,27 +154,27 @@ func (s *Server) replicaKeeper() {
 	var ratesPruned time.Time
 	for {
 		select {
-		case <-s.baseCtx.Done():
+		case <-s.keepCtx.Done():
 			return
 		case <-t.C:
-			ctx, cancel := context.WithTimeout(s.baseCtx, 5*time.Second)
+			ctx, cancel := context.WithTimeout(s.keepCtx, 5*time.Second)
 			now := time.Now().UTC()
 			if err := s.replicaStore.HeartbeatReplica(ctx, s.replicaID, now); err != nil {
 				if errors.Is(err, store.ErrNotFound) {
 					s.registerReplica(ctx)
-				} else if s.baseCtx.Err() == nil {
+				} else if s.keepCtx.Err() == nil {
 					s.log.Warn("ha: replica heartbeat failed", "err", err)
 				}
 			}
 			s.syncRoutes(ctx, now)
 			if s.rateStore != nil && now.Sub(ratesPruned) >= ratePruneEvery {
 				ratesPruned = now
-				if err := s.rateStore.PruneRates(ctx, now, s.rateWindow); err != nil && s.baseCtx.Err() == nil {
+				if err := s.rateStore.PruneRates(ctx, now, s.rateWindow); err != nil && s.keepCtx.Err() == nil {
 					s.log.Warn("ha: old windows of the rate limit not deleted, will retry", "err", err)
 				}
 			}
 			cancel()
-			s.dropDeadPeers(s.baseCtx)
+			s.dropDeadPeers(s.keepCtx)
 		}
 	}
 }
@@ -164,6 +186,10 @@ func (s *Server) registerReplica(ctx context.Context) {
 		InternalAddr: s.relayAddr,
 		StartedAt:    s.startedAt,
 		HeartbeatAt:  now,
+		Draining:     s.Draining(),
+		Version:      version.Version,
+		Host:         s.cfg.Host,
+		Instance:     s.cfg.Instance,
 	}, now.Add(-replicaTTL))
 	if err != nil {
 		if s.baseCtx.Err() == nil {
@@ -185,10 +211,10 @@ func (s *Server) leaseKeeper() {
 	var lastRenew time.Time
 	for {
 		select {
-		case <-s.baseCtx.Done():
+		case <-s.loopCtx.Done():
 			return
 		case now := <-t.C:
-			ctx, cancel := context.WithTimeout(s.baseCtx, 3*time.Second)
+			ctx, cancel := context.WithTimeout(s.loopCtx, 3*time.Second)
 			if s.leader.Load() {
 				if now.Sub(lastRenew) > reaperLeaseTTL {
 					// We could not renew for a full TTL: stop acting as leader.
@@ -197,7 +223,7 @@ func (s *Server) leaseKeeper() {
 				} else if now.Sub(lastRenew) >= reaperLeaseRenew {
 					ok, err := s.leaseStore.RenewLease(ctx, reaperLeaseName, s.replicaID, reaperLeaseTTL, now)
 					if err != nil {
-						if s.baseCtx.Err() == nil {
+						if s.loopCtx.Err() == nil {
 							s.log.Warn("ha: renew reaper lease failed", "err", err)
 						}
 					} else if !ok {
@@ -210,7 +236,7 @@ func (s *Server) leaseKeeper() {
 			} else {
 				ok, err := s.leaseStore.AcquireLease(ctx, reaperLeaseName, s.replicaID, reaperLeaseTTL, now)
 				if err != nil {
-					if s.baseCtx.Err() == nil {
+					if s.loopCtx.Err() == nil {
 						s.log.Warn("ha: acquire reaper lease failed", "err", err)
 					}
 				} else if ok {
@@ -229,7 +255,7 @@ func (s *Server) leaseKeeper() {
 func (s *Server) reaperLoopHA() {
 	interval := s.cfg.ReaperInterval
 	if interval <= 0 {
-		<-s.baseCtx.Done()
+		<-s.loopCtx.Done()
 		return
 	}
 	t := time.NewTicker(interval)
@@ -238,7 +264,7 @@ func (s *Server) reaperLoopHA() {
 	defer r.wg.Wait() // baseCtx has ended
 	for {
 		select {
-		case <-s.baseCtx.Done():
+		case <-s.loopCtx.Done():
 			return
 		case now := <-t.C:
 			if s.leader.Load() {
@@ -257,8 +283,8 @@ func (s *Server) localRoutes() map[string]int {
 	defer s.nodes.mu.Unlock()
 	out := map[string]int{}
 	for id, nc := range s.nodes.nodes {
-		if nc.pool == nil {
-			continue // direct mode: reachable from every replica
+		if nc.pool == nil || nc.isClosed() {
+			continue // direct mode: reachable from every replica; or given up
 		}
 		if n := len(nc.pool); n > 0 || nc.busy() {
 			out[id] = n
@@ -353,10 +379,18 @@ func (s *Server) resolveNode(ctx context.Context, nodeID string) (*nodeConn, err
 		if hasLocal {
 			return local, nil // tunnel pool temporarily empty: wait for a replacement
 		}
+		// A replica that drains gives a node up once another one has it, which may
+		// be this one since the first look.
+		if nc, ok := s.nodes.get(nodeID); ok {
+			return nc, nil
+		}
 		return nil, &apiError{code: http.StatusServiceUnavailable, msg: "node " + nodeID + " is not connected"}
 	}
 	if hasLocal {
 		return local, nil
+	}
+	if s.moved.Load() != nil {
+		return s.newNodeConn(nodeID, "", ""), nil // the next process knows the way
 	}
 	return nil, &apiError{code: http.StatusServiceUnavailable, msg: "node " + nodeID + " is not connected"}
 }
@@ -381,8 +415,14 @@ func (s *Server) nodeConnected(ctx context.Context, nodeID string) bool {
 
 // relayConnFor picks a live replica holding tunnel connections for nodeID
 // and returns a cached relay nodeConn to it. With busy, one where they are all in
-// use will do if no other has any.
+// use will do if no other has any, and then one that drains.
 func (s *Server) relayConnFor(ctx context.Context, nodeID string, busy bool) *nodeConn {
+	return s.relayConn(ctx, nodeID, func(rt store.Replica) bool { return busy || !rt.Busy && !rt.Draining })
+}
+
+// relayConn is the way to nodeID through the first replica that will do. Those
+// that drain come last.
+func (s *Server) relayConn(ctx context.Context, nodeID string, will func(store.Replica) bool) *nodeConn {
 	if s.routeStore == nil {
 		return nil
 	}
@@ -395,7 +435,7 @@ func (s *Server) relayConnFor(ctx context.Context, nodeID string, busy bool) *no
 		return nil
 	}
 	for _, rt := range routes {
-		if rt.Busy && !busy || !s.replicaReachable(ctx, rt) {
+		if !will(rt) || !s.replicaReachable(ctx, rt) {
 			continue
 		}
 		if nc := s.cachedRelayConn(nodeID, rt); nc != nil {
@@ -552,42 +592,48 @@ func (s *Server) relayHandler() http.Handler {
 			s.writeErr(w, r, &apiError{code: http.StatusNotFound, msg: "not found"})
 			return
 		}
-		nodeID, internalPath := rest[:i], rest[i:]
-		nc, ok := s.nodes.get(nodeID)
-		if !ok {
-			s.writeErr(w, r, &apiError{code: http.StatusServiceUnavailable, msg: "node " + nodeID + " is not connected"})
-			return
-		}
-		target, err := url.Parse(nc.base)
-		if err != nil {
-			s.writeErr(w, r, nc.unreachable(err))
-			return
-		}
-		rp := &httputil.ReverseProxy{
-			Rewrite: func(pr *httputil.ProxyRequest) {
-				pr.Out.URL = &url.URL{Scheme: target.Scheme, Host: target.Host, Path: internalPath, RawQuery: pr.In.URL.RawQuery}
-				pr.Out.Header.Del("Authorization")
-				pr.Out.Header.Del("X-API-Key")
-				pr.Out.Header.Del(headerClusterSecret)
-				pr.Out.Header.Set(proto.HeaderNodeToken, nc.getToken())
-				if !nc.keepsActor.Load() {
-					pr.Out.Header.Del(proto.HeaderActor)
-				}
-				if !nc.keepsBy.Load() {
-					pr.Out.Header.Del(proto.HeaderBy)
-				}
-				pr.SetXForwarded()
-			},
-			Transport:     nc.client.Transport,
-			FlushInterval: -1,
-			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-				s.writeErr(w, r, nc.unreachable(err))
-			},
-		}
-		transport.FullDuplex(w)
-		if strings.HasSuffix(internalPath, "/guest/v1/pty") {
-			w = transport.Unsent(w)
-		}
-		rp.ServeHTTP(w, r)
+		s.relayTo(w, r, rest[:i], rest[i:])
 	})
+}
+
+// relayTo sends the call of another gateway process on to a node of this one.
+func (s *Server) relayTo(w http.ResponseWriter, r *http.Request, nodeID, internalPath string) {
+	nc, ok := s.nodes.get(nodeID)
+	if !ok {
+		s.writeErr(w, r, &apiError{code: http.StatusServiceUnavailable, msg: "node " + nodeID + " is not connected"})
+		return
+	}
+	defer s.open.Begin(openset.Relay, r.Method != http.MethodGet && r.Method != http.MethodHead)()
+	s.lastAnswer(w, r)
+	target, err := url.Parse(nc.base)
+	if err != nil {
+		s.writeErr(w, r, nc.unreachable(err))
+		return
+	}
+	rp := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.Out.URL = &url.URL{Scheme: target.Scheme, Host: target.Host, Path: internalPath, RawQuery: pr.In.URL.RawQuery}
+			pr.Out.Header.Del("Authorization")
+			pr.Out.Header.Del("X-API-Key")
+			pr.Out.Header.Del(headerClusterSecret)
+			pr.Out.Header.Set(proto.HeaderNodeToken, nc.getToken())
+			if !nc.keepsActor.Load() {
+				pr.Out.Header.Del(proto.HeaderActor)
+			}
+			if !nc.keepsBy.Load() {
+				pr.Out.Header.Del(proto.HeaderBy)
+			}
+			pr.SetXForwarded()
+		},
+		Transport:     nc.client.Transport,
+		FlushInterval: -1,
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			s.writeErr(w, r, nc.unreachable(err))
+		},
+	}
+	transport.FullDuplex(w)
+	if strings.HasSuffix(internalPath, "/guest/v1/pty") {
+		w = transport.Unsent(w)
+	}
+	rp.ServeHTTP(w, r)
 }

@@ -184,7 +184,7 @@ func (s *Server) placeForks(ctx context.Context, c caller, sb store.Sandbox, chi
 	if src.Capacity > 0 {
 		room = min(room, max(src.Capacity-active[src.ID], 0))
 	}
-	if src.Cordoned {
+	if src.Cordoned || src.State == proto.NodeDraining {
 		room = 0
 	}
 	if elsewhere && src.State != "ready" {

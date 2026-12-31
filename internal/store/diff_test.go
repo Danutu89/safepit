@@ -376,11 +376,14 @@ func (d *differ) step(ctx context.Context, o *opBytes) string {
 	case 28:
 		// staleBefore is before every time used here: another differ's
 		// replicas must survive.
-		r := store.Replica{ID: d.id("r", o.n(3)), InternalAddr: "a", StartedAt: d.time(o), HeartbeatAt: d.time(o)}
+		r := store.Replica{ID: d.id("r", o.n(3)), InternalAddr: "a", StartedAt: d.time(o), HeartbeatAt: d.time(o), Version: "v", Host: "h", Instance: "i"}
 		return name("RegisterReplica") + d.err(st.RegisterReplica(ctx, r, diffBase))
 	case 29:
 		if o.n(3) == 0 {
 			return name("DeleteReplica") + d.err(st.DeleteReplica(ctx, d.id("r", o.n(3))))
+		}
+		if o.n(4) == 0 {
+			return name("DrainReplica") + d.err(st.DrainReplica(ctx, d.id("r", o.n(3))))
 		}
 		return name("HeartbeatReplica") + d.err(st.HeartbeatReplica(ctx, d.id("r", o.n(3)), d.time(o)))
 	case 30:

@@ -7,6 +7,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -20,10 +21,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/Danutu89/safepit/internal/gateway"
+	"github.com/Danutu89/safepit/internal/handover"
 	"github.com/Danutu89/safepit/internal/node"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/runtime"
@@ -71,9 +74,16 @@ type Config struct {
 	// "file" (DataDir/state.json), "memory", "postgres://…" or "postgres"
 	// (SAFEPIT_DATABASE_URL). "" keeps the legacy file store for tests.
 	Store string
+	// Migrate is whether a SQL store whose schema is behind is brought up to
+	// date at the start: "auto", or "off" to refuse it, but for an empty one.
+	// "" is off with HA on Postgres, where other replicas may serve, else auto.
+	Migrate string
 	// HA runs the gateway as one of several replicas sharing the SQL store
 	// (shared leases, rate limits, quotas and node routing via relay sockets).
 	HA bool
+	// DrainDelay is how long a replica that stops goes on serving everything, so
+	// that the load balancer sees /readyz first (0 = not at all).
+	DrainDelay time.Duration
 	// RelayListen is the host:port on which this replica takes the requests of
 	// replicas on other hosts, over TLS, instead of on a Unix socket in DataDir
 	// ("" = the socket). RelayAdvertise is where they reach it, if elsewhere.
@@ -152,9 +162,22 @@ type Config struct {
 	DefaultEgress *proto.EgressPolicy
 	Logger        *slog.Logger
 
+	// Instance names the server on its data directory, for a handover: "" = the
+	// role. Several gateways of a data directory each need one.
+	Instance string
+	// NoHandover has the server not listen for a process that takes its place.
+	NoHandover bool
+	// HandedOverFor is how long this process keeps what is still open once
+	// another one has its place (0 = DefaultDrainTimeout).
+	HandedOverFor time.Duration
+	// From is the running server whose place this one takes, see Precede.
+	From *Predecessor
+
 	// gatewayDial connects the in-process node to its gateway (role all).
 	gatewayDial   func(context.Context) (net.Conn, error)
 	templateShare *runtime.TemplateShare
+	openRuntime   func(pref, dataDir string, opts runtime.Options) (runtime.Runtime, error) // tests; nil = runtime.Open
+	onStep        func(kind string, l *handover.Link)                                       // tests, see say
 }
 
 // App is a running process.
@@ -182,7 +205,7 @@ type App struct {
 	srvAdmin    *http.Server // --admin-listen
 	srv80       *http.Server // acme mode: HTTP-01 + redirect to https
 	cancel      context.CancelFunc
-	stopNode    context.CancelFunc // set when Shutdown lets the node finish first
+	stopNode    context.CancelFunc // of a node, which Shutdown lets finish first
 	stopReaper  context.CancelFunc // node.Run
 	tmp         string
 	listenURL   string
@@ -190,12 +213,39 @@ type App struct {
 	local       *localListener // its private way in
 	relaySocket string
 	closeOnce   sync.Once
+
+	// drain.go
+	ports      []net.Listener // the gateway's
+	stopDNS    context.CancelFunc
+	conns      connStates
+	drainDelay time.Duration
+
+	// handover.go
+	cfg              Config
+	log              *slog.Logger
+	since            time.Time
+	waiting          bool // for the place of the process that runs still
+	rt               runtime.Successor
+	nodePort         net.Listener // of a node that the gateway dials
+	named            []namedPort
+	handlers         map[string]http.Handler // of its private door
+	doors            []*handover.Door
+	onOwn, onRelease []func()
+	doorSrv          *http.Server
+	doorPath         string
+	older            atomic.Pointer[older]
+	next             atomic.Pointer[next]
+	handoverLn       *net.UnixListener
+	handoverPath     string
+	handing          sync.Mutex
+	handed           chan struct{} // closed once another process has the place
+	end              chan struct{}
+	endOnce          sync.Once
 }
 
 // Start starts the process and returns once it serves requests. When ctx ends, so
-// does a start that is still under way, and afterwards the node, with every
-// command in its sandboxes. Only the node of role all without HA goes on until
-// Shutdown or Close: Shutdown lets its commands finish.
+// does a start that is still under way. Afterwards everything goes on until
+// Shutdown, which lets commands finish, or Close.
 func Start(ctx context.Context, cfg Config) (*App, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
@@ -205,6 +255,12 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 	}
 	if cfg.HA && cfg.Role == "node" {
 		return nil, errors.New("ha: --ha applies to the gateway role (gateway or all), not node")
+	}
+	if cfg.Migrate != "" && cfg.Migrate != "auto" && cfg.Migrate != "off" {
+		return nil, fmt.Errorf("--migrate %q: want auto or off", cfg.Migrate)
+	}
+	if cfg.Migrate != "" && cfg.Role == "node" {
+		return nil, errors.New("--migrate applies to the gateway role (gateway or all), not node")
 	}
 	if err := checkRelay(&cfg); err != nil {
 		return nil, err
@@ -217,6 +273,14 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 	}
 	if cfg.LoginURL != "" && cfg.Role == "node" {
 		return nil, errors.New("--login-url applies to the gateway role (gateway or all), not node")
+	}
+	if cfg.Instance != "" {
+		if _, err := handover.SocketPath("/", cfg.Instance); err != nil || strings.Contains(cfg.Instance, "@") {
+			return nil, fmt.Errorf("--instance %q: want a name like gateway-1", cfg.Instance)
+		}
+	}
+	if cfg.HandedOverFor < 0 {
+		return nil, fmt.Errorf("--handover-timeout %v: must not be negative", cfg.HandedOverFor)
 	}
 	if err := gateway.CheckLoginURL(cfg.LoginURL); err != nil {
 		return nil, err
@@ -235,7 +299,13 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 		return nil, err
 	}
 	cfg.templateShare = share
-	a := &App{}
+	a := &App{drainDelay: cfg.DrainDelay, log: cfg.Logger, since: time.Now(), waiting: cfg.From != nil,
+		handed: make(chan struct{}), end: make(chan struct{})}
+	if cfg.NodeID == "" {
+		h, _ := os.Hostname()
+		cfg.NodeID = sanitizeID(h)
+	}
+	a.cfg = cfg
 	ctx, a.cancel = context.WithCancel(ctx)
 	if cfg.DataDir == "" {
 		d, err := os.MkdirTemp("", "sp-data-")
@@ -247,17 +317,15 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 	switch cfg.Role {
 	case "all":
 		err = a.startGateway(ctx, &cfg)
+		if err == nil && cfg.From != nil {
+			err = a.firstAPIKey(ctx) // while nobody waits yet
+		}
 		if err == nil {
 			cfg.GatewayURL = a.localURL
 			cfg.AdvertiseURL = "" // in-process node uses the tunnel, like any joined VPS
 			cfg.gatewayDial = a.local.Dial
 			cfg.JoinToken = a.JoinToken
-			nodeCtx := ctx
-			if !cfg.HA {
-				nodeCtx, a.stopNode = context.WithCancel(context.WithoutCancel(ctx))
-				defer context.AfterFunc(ctx, a.stopNode)()
-			}
-			err = a.startNode(nodeCtx, &cfg)
+			err = a.startNode(ctx, &cfg)
 		}
 	case "gateway":
 		err = a.startGateway(ctx, &cfg)
@@ -266,13 +334,20 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 	default:
 		err = fmt.Errorf("unknown role %q (all | gateway | node)", cfg.Role)
 	}
-	if err == nil && a.Gateway != nil {
+	if err == nil && a.Gateway != nil && !(cfg.From != nil && cfg.Role == "all") {
 		err = a.firstAPIKey(ctx)
 	}
+	if err == nil && cfg.From != nil {
+		err = a.takePlace(&cfg)
+	}
 	if err != nil {
+		if cfg.From != nil {
+			cfg.From.abort(err)
+		}
 		a.Close()
 		return nil, err
 	}
+	a.openHandover(&cfg)
 	return a, nil
 }
 
@@ -345,7 +420,7 @@ func openStore(ctx context.Context, cfg *Config) (store.Store, error) {
 	}
 	if strings.HasPrefix(kind, "sqlite:") {
 		path := strings.TrimPrefix(kind, "sqlite:")
-		st, err := store.OpenSQLite(path)
+		st, err := store.OpenWith(ctx, kind, migrateOptions(cfg, cfg.Migrate == "off"))
 		if err != nil {
 			return nil, err
 		}
@@ -359,11 +434,28 @@ func openStore(ctx context.Context, cfg *Config) (store.Store, error) {
 		}
 		return st, nil
 	}
-	if strings.HasPrefix(kind, "postgres://") || strings.HasPrefix(kind, "postgresql://") ||
-		strings.HasPrefix(kind, "file:") || kind == "memory" {
+	if strings.HasPrefix(kind, "postgres://") || strings.HasPrefix(kind, "postgresql://") {
+		return store.OpenWith(ctx, kind, migrateOptions(cfg, cfg.Migrate == "off" || cfg.Migrate == "" && cfg.HA))
+	}
+	if strings.HasPrefix(kind, "file:") || kind == "memory" {
 		return store.Open(kind)
 	}
 	return nil, fmt.Errorf("unknown store %q", store.DSNKind(cfg.Store))
+}
+
+func migrateOptions(cfg *Config, off bool) store.MigrateOptions {
+	log := cmp.Or(cfg.Logger, slog.Default())
+	return store.MigrateOptions{
+		OnlyNew:  off,
+		BackedUp: func(path string) { log.Info("copied the database before its migration", "to", path) },
+		Progress: func(p store.MigrationProgress) {
+			if p.Retry != nil {
+				log.Warn("a migration waits for another transaction", "version", p.Version, "tables", p.Tables, "error", p.Retry)
+				return
+			}
+			log.Info("migrated the database", "version", p.Version, "tables", p.Tables, "took", p.Took)
+		},
+	}
 }
 
 // previewSecret resolves the preview token HMAC secret: flag/config, then
@@ -555,14 +647,14 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 	} else if listen == "" {
 		listen = "127.0.0.1:0"
 	}
-	ln, err := listenTCP(listen, cfg.ReusePort)
+	ln, err := a.listen(cfg, "public", listen)
 	if err != nil {
 		st.Close()
 		return err
 	}
 	var ln80 net.Listener
 	if mode == TLSModeACME {
-		ln80, err = listenTCP(acmeHTTPAddr, cfg.ReusePort)
+		ln80, err = a.listen(cfg, "http80", acmeHTTPAddr)
 		if err != nil {
 			ln.Close()
 			st.Close()
@@ -571,7 +663,7 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 	}
 	var lnAdmin net.Listener
 	if cfg.AdminListen != "" {
-		if lnAdmin, err = listenTCP(cfg.AdminListen, cfg.ReusePort); err != nil {
+		if lnAdmin, err = a.listen(cfg, "admin", cfg.AdminListen); err != nil {
 			ln.Close()
 			if ln80 != nil {
 				ln80.Close()
@@ -634,6 +726,7 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 		RateBurst:            cfg.RateBurst,
 		MaxSandboxesPerOwner: cfg.MaxSandboxesPerOwner,
 		HA:                   cfg.HA,
+		Standby:              cfg.From != nil && !cfg.HA, // with it they take turns
 		NodeTokenTTL:         cfg.NodeTokenTTL,
 		HeartbeatInterval:    cfg.HeartbeatInterval,
 		Logger:               cfg.Logger,
@@ -696,11 +789,13 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 		}
 		a.relaySocket = relaySocket
 		gcfg.ReplicaID = replicaID
+		gcfg.Host, _ = os.Hostname()
+		gcfg.Instance = instanceOf(cfg)
 		gcfg.RelaySocket = relaySocket
 		gcfg.RelayListener = relayLn
 		gcfg.ClusterSecret = csec
 	} else {
-		jt, err := resolveNonHAJoinToken(ctx, st, cfg.JoinToken, cfg.JoinTokenTTL)
+		jt, err := a.nonHAJoinToken(ctx, st, cfg)
 		if err != nil {
 			closeLn()
 			st.Close()
@@ -720,59 +815,97 @@ func (a *App) startGateway(ctx context.Context, cfg *Config) error {
 		return err
 	}
 	a.Gateway = gw
-	a.srv = &http.Server{Handler: a.Gateway.Handler(), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: idleTimeout}
+	if gcfg.Standby {
+		a.release(cfg, gw.Start)
+	}
+	api := gw.NoTunnels(a.door(gateway.PublicDoor, gw.Handler()))
+	a.door(gateway.NodesDoor, gw.NodesHandler())
+	for _, l := range []net.Listener{ln, ln80, lnAdmin} {
+		if l != nil {
+			a.ports = append(a.ports, l)
+		}
+	}
+	a.srv = &http.Server{Handler: api, ReadHeaderTimeout: 15 * time.Second, IdleTimeout: idleTimeout, ConnState: a.conns.note}
 	if bundle != nil {
 		a.srv.TLSConfig = previewHTTP2(bundle.config, cfg.Domain)
 		// What browsers expect. A page with more waits for an answer to end.
 		a.srv.HTTP2 = &http.HTTP2Config{MaxConcurrentStreams: 100}
 	}
 	if ln80 != nil {
-		a.srv80 = &http.Server{Handler: bundle.httpHandler, ReadHeaderTimeout: 15 * time.Second, IdleTimeout: idleTimeout}
-		go a.srv80.Serve(ln80)
+		a.srv80 = &http.Server{Handler: a.door("http80", bundle.httpHandler), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: idleTimeout, ConnState: a.conns.note}
+		a.own(cfg, func() { go a.srv80.Serve(ln80) })
 	}
 	if lnAdmin != nil {
 		a.AdminURL = scheme + "://" + loopbackAddr(lnAdmin.Addr().String())
-		a.srvAdmin = &http.Server{Handler: a.Gateway.AdminHandler(), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: idleTimeout}
+		a.srvAdmin = &http.Server{Handler: a.door("admin", gw.AdminHandler()), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: idleTimeout, ConnState: a.conns.note}
 		if bundle != nil {
 			a.srvAdmin.TLSConfig = bundle.config.Clone()
-			go a.srvAdmin.ServeTLS(lnAdmin, "", "")
+			a.own(cfg, func() { go a.srvAdmin.ServeTLS(lnAdmin, "", "") })
 		} else {
 			if ip := net.ParseIP(hostOf(lnAdmin.Addr().String())); ip == nil || !ip.IsLoopback() {
 				cfg.Logger.Warn("the admin API is served without TLS: whoever can read this network gets the admin token", "addr", lnAdmin.Addr().String())
 			}
-			go a.srvAdmin.Serve(lnAdmin)
+			a.own(cfg, func() { go a.srvAdmin.Serve(lnAdmin) })
 		}
 	}
 	a.local = newLocalListener()
-	a.srvLocal = &http.Server{Handler: a.Gateway.Handler(), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: idleTimeout}
+	a.srvLocal = &http.Server{Handler: api, ReadHeaderTimeout: 15 * time.Second, IdleTimeout: idleTimeout}
 	go a.srvLocal.Serve(a.local)
 	if bundle != nil {
-		go a.srv.ServeTLS(ln, "", "")
+		a.own(cfg, func() { go a.srv.ServeTLS(ln, "", "") })
 	} else {
-		go a.srv.Serve(ln)
+		a.own(cfg, func() { go a.srv.Serve(ln) })
 	}
 	if dns != nil {
-		go dns.run(ctx)
+		dnsCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
+		a.stopDNS = stop
+		a.release(cfg, func() { go dns.run(dnsCtx) }) // it can't share its port
 	}
 	return nil
 }
 
 func (a *App) startNode(ctx context.Context, cfg *Config) error {
+	starting := ctx
+	ctx, a.stopNode = context.WithCancel(context.WithoutCancel(starting))
+	defer context.AfterFunc(starting, a.stopNode)()
 	if cfg.GatewayURL == "" {
 		return errors.New("node: gateway URL is required")
 	}
 	if cfg.JoinToken == "" {
 		return errors.New("node: join token is required")
 	}
-	// The VMs a previous node left running wait for this one to adopt them,
-	// unless the data directory goes with this process (see node.Config).
-	rt, err := runtime.Open(cfg.Runtime, cfg.DataDir, runtime.Options{NoJailer: cfg.NoJailer, BootTimeout: cfg.BootTimeout,
-		NoTemplateSnapshots: cfg.NoTemplateSnapshots, NoFreePageReporting: cfg.NoFreePageReporting,
-		OneCPUPerVM: cfg.OneCPUPerVM, Restores: cfg.RestoreConcurrency, KeepRunning: a.tmp == "",
-		ReadyVMs: cfg.ReadyVMs, ReadyMemoryMiB: cfg.ReadyVMsMemory, Share: cfg.templateShare})
+	snaps, err := snapshot.Open(cfg.Snapshots, cfg.DataDir)
 	if err != nil {
 		return err
 	}
+	var lnNode net.Listener
+	if cfg.AdvertiseURL != "" && cfg.Role == "node" {
+		// Direct mode: the gateway dials us (k3s pod network).
+		if lnNode, err = a.listen(cfg, "node", orDefault(cfg.Listen, ":7070")); err != nil {
+			return err
+		}
+		a.nodePort = lnNode
+	}
+	var lock *os.File
+	if cfg.From != nil {
+		if lock, err = cfg.From.settle(); err != nil {
+			return err
+		}
+	}
+	// The VMs a previous node left running wait for this one to adopt them,
+	// unless the data directory goes with this process (see node.Config).
+	open := cfg.openRuntime
+	if open == nil {
+		open = runtime.Open
+	}
+	rt, err := open(cfg.Runtime, cfg.DataDir, runtime.Options{NoJailer: cfg.NoJailer, BootTimeout: cfg.BootTimeout,
+		NoTemplateSnapshots: cfg.NoTemplateSnapshots, NoFreePageReporting: cfg.NoFreePageReporting,
+		OneCPUPerVM: cfg.OneCPUPerVM, Restores: cfg.RestoreConcurrency, KeepRunning: a.tmp == "",
+		ReadyVMs: cfg.ReadyVMs, ReadyMemoryMiB: cfg.ReadyVMsMemory, Share: cfg.templateShare, Lock: lock})
+	if err != nil {
+		return err
+	}
+	a.rt, _ = rt.(runtime.Successor)
 	if cfg.ReadyVMs > 0 && rt.Name() != "firecracker" {
 		cfg.Logger.Warn("--ready-vms does nothing here: only Firecracker has ready VMs", "runtime", rt.Name())
 	}
@@ -783,15 +916,14 @@ func (a *App) startNode(ctx context.Context, cfg *Config) error {
 		cfg.Logger.Warn("Firecracker runs WITHOUT its jailer (--no-jailer): a guest that breaks out of its VM " +
 			"has the rights of this process, and nothing limits the CPU and memory of a VM's process")
 	}
-	snaps, err := snapshot.Open(cfg.Snapshots, cfg.DataDir)
-	if err != nil {
-		rt.Close()
-		return err
-	}
-	id := cfg.NodeID
-	if id == "" {
-		h, _ := os.Hostname()
-		id = sanitizeID(h)
+	var from *node.Takeover
+	if cfg.From != nil {
+		if from, err = cfg.From.takeNode(); err != nil {
+			if a.rt != nil {
+				a.rt.Retire() // the sandboxes are the other process's
+			}
+			return err
+		}
 	}
 	// A temporary data directory goes with this process, and so do its
 	// sandboxes.
@@ -800,7 +932,8 @@ func (a *App) startNode(ctx context.Context, cfg *Config) error {
 		stateDir = ""
 	}
 	n := node.New(node.Config{
-		ID:             id,
+		ID:             cfg.NodeID,
+		From:           from,
 		Runtime:        rt,
 		Snapshots:      snaps,
 		Capacity:       cfg.Capacity,
@@ -816,46 +949,63 @@ func (a *App) startNode(ctx context.Context, cfg *Config) error {
 		Logger:             cfg.Logger,
 	})
 	a.Node = n
-	if cfg.AdvertiseURL != "" && cfg.Role == "node" {
-		// Direct mode: the gateway dials us (k3s pod network).
-		ln, err := net.Listen("tcp", orDefault(cfg.Listen, ":7070"))
-		if err != nil {
-			return err
-		}
-		a.srv = &http.Server{Handler: n.Handler(), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: idleTimeout}
-		go a.srv.Serve(ln)
+	if a.handlers == nil {
+		a.handlers = map[string]http.Handler{}
+	}
+	a.handlers["node"] = n.Handler() // it sends on by itself, see node.Moved
+	if lnNode != nil {
+		a.srv = &http.Server{Handler: n.Handler(), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: idleTimeout, ConnState: a.conns.note}
+		a.own(cfg, func() { go a.srv.Serve(lnNode) })
 	}
 	runCtx, stopReaper := context.WithCancel(ctx)
 	a.stopReaper = stopReaper
-	go n.Run(runCtx)
-	return n.Join(ctx, node.JoinConfig{
-		GatewayURL:   strings.TrimRight(cfg.GatewayURL, "/"),
-		JoinToken:    cfg.JoinToken,
-		AdvertiseURL: cfg.AdvertiseURL,
-		Dial:         cfg.gatewayDial,
-	})
+	join := func() error {
+		go n.Run(runCtx)
+		return n.Join(ctx, node.JoinConfig{
+			GatewayURL:   strings.TrimRight(cfg.GatewayURL, "/"),
+			JoinToken:    cfg.JoinToken,
+			AdvertiseURL: cfg.AdvertiseURL,
+			Dial:         cfg.gatewayDial,
+			KeepTrying:   cfg.From != nil,
+		})
+	}
+	if cfg.From == nil {
+		return join()
+	}
+	a.own(cfg, func() { _ = join() }) // it tries until it can
+	return nil
 }
 
 // cutGrace is how long the requests whose command is cut have to say so.
 const cutGrace = 500 * time.Millisecond
 
 // Shutdown stops accepting new connections, drains in-flight requests until
-// ctx is done, then releases HA leases/replica state and closes everything.
+// ctx is done, then releases HA leases/replica state and closes everything. A
+// replica first lets the others take over, and waits for all it has
+// (drainReplica).
 //
-// The node of role all without HA stays until the requests that do something
-// have ended (gateway.Drain), or ctx has. Then it goes, and cuts what is left:
-// terminals, tunnels, previews, logs that are followed.
+// A node stays until the requests that do something have ended (gateway.Drain,
+// node.Drain), or ctx has. Then it goes, and cuts what is left: terminals,
+// tunnels, previews, logs that are followed.
 func (a *App) Shutdown(ctx context.Context) error {
-	if a.stopNode != nil {
+	var drained error
+	switch {
+	case a.Gateway != nil && a.Gateway.ReplicaID() != "":
+		drained = a.drainReplica(ctx)
+	case a.Gateway == nil && a.Node != nil:
+		drained = a.drainNode(ctx)
+	case a.stopNode != nil:
 		a.stopReaper()
 		go func() {
 			a.Gateway.Drain(ctx)
+			a.awaitOlder(ctx)
 			a.stopNode()
 		}()
 	}
+	a.stopPreviewDNS()
 	var err error
 	if a.srv != nil {
-		err = a.srv.Shutdown(ctx)
+		err = shutdown(ctx, a.srv)
 	}
 	if err != nil && a.stopNode != nil {
 		// The commands are cut now. Whoever has no answer yet still gets the error.
@@ -868,12 +1018,13 @@ func (a *App) Shutdown(ctx context.Context) error {
 		if srv == nil {
 			continue
 		}
-		if e := srv.Shutdown(ctx); err == nil {
+		if e := shutdown(ctx, srv); err == nil {
 			err = e
 		}
 	}
+	a.awaitOlder(ctx)
 	a.Close()
-	return err
+	return cmp.Or(drained, err)
 }
 
 // Close stops everything and destroys the local sandboxes, except, in a
@@ -881,12 +1032,14 @@ func (a *App) Shutdown(ctx context.Context) error {
 // the next process adopts. It is idempotent.
 func (a *App) Close() error {
 	a.closeOnce.Do(func() {
+		a.closeHandover()
 		if a.cancel != nil {
 			a.cancel()
 		}
 		if a.stopNode != nil {
 			a.stopNode()
 		}
+		a.stopPreviewDNS()
 		if a.srv != nil {
 			a.srv.Close()
 		}
@@ -899,6 +1052,9 @@ func (a *App) Close() error {
 		if a.srvAdmin != nil {
 			a.srvAdmin.Close()
 		}
+		for _, p := range a.named {
+			p.ln.Close() // those that were never served
+		}
 		if a.Gateway != nil {
 			a.Gateway.Close()
 		}
@@ -908,7 +1064,7 @@ func (a *App) Close() error {
 		if a.Node != nil {
 			a.Node.Close()
 		}
-		if a.Node != nil && a.Gateway != nil && a.Store != nil {
+		if a.Node != nil && a.Gateway != nil && a.Store != nil && !a.waiting && a.next.Load() == nil {
 			// role=all: the bundled node stops with this process. Mark its
 			// row stale so a restarted process can register the same id with
 			// the join token instead of waiting out the heartbeat TTL.

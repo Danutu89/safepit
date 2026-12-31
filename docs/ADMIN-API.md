@@ -49,7 +49,7 @@ Conventions are those of [API.md](API.md#errors-and-limits): JSON, [strict bodie
 {"version": "0.2.0", "features": ["keys", "secrets", "limits"], "event_retention_sec": 2592000, "usage_grace_sec": 86400}
 ```
 
-The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events`, `agent_accounts`, `queue`, `owner_guard`, `disk_usage` and `owner_nodes`. One is there only when all of it works.
+The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events`, `agent_accounts`, `queue`, `owner_guard`, `disk_usage`, `owner_nodes` and `moves`. One is there only when all of it works.
 
 A server without a name refuses the fields that belong to it with `400`, so send them only when it is there.
 
@@ -466,12 +466,32 @@ POST /v1/sandboxes
 | `PATCH` | `/admin/v1/nodes/{node}` | `{"cordoned": true}`: no more sandboxes for it; `false`: again |
 | `POST` | `/admin/v1/nodes/{node}/rotate` | A new token at its next heartbeat → `202` |
 | `POST` | `/admin/v1/nodes/{node}/revoke` | Its tokens stop, its tunnels are cut within one heartbeat. `409 node_in_use` without `force=true` |
+| `POST` | `/admin/v1/nodes/{node}/drain` | [Move everything off it](#moving-sandboxes) → `202` |
+| `GET` | `/admin/v1/nodes/{node}/drain` | How far that is |
 
-- `state` is `ready`, `offline` (no heartbeat for 30 seconds) or `revoked`. `cordoned` is apart from it and survives restarts of both sides.
+- `state` is `ready`, `draining` (it is about to stop and gets no new sandboxes), `offline` (no heartbeat for 30 seconds) or `revoked`. `cordoned` is apart from it and survives restarts of both sides.
 - A cordoned node gets no new sandboxes: no create, import, or wake of a sandbox from another node. What is on it goes on, wakes there, and can be resized and rebuilt. A fork that can only be made there is `409`.
-- `sandboxes` says when a node is empty. Moving running sandboxes away is not in this contract.
-- `features` is what the node can do of this contract. Now there are `suspend` (it keeps a sandbox asleep by itself, whoever asks), `usage` (it counts), `states` (it says with every heartbeat what state its sandboxes are in), `attribution` (it keeps who ran a command), `agent_accounts` (it can give a sandbox the files for them) and `run` (it can make one that [runs one command](#a-sandbox-that-runs-one-command)). A node from before has `[]`.
-- New commands on the server: `sp node cordon <id>` and `sp node uncordon <id>`.
+- `sandboxes` says how many live ones a node has. To empty it, [move them away](#moving-sandboxes).
+- `features` is what the node can do of this contract. Now there are `suspend` (it keeps a sandbox asleep by itself, whoever asks), `usage` (it counts), `states` (it says with every heartbeat what state its sandboxes are in), `attribution` (it keeps who ran a command), `agent_accounts` (it can give a sandbox the files for them), `run` (it can make one that [runs one command](#a-sandbox-that-runs-one-command)) and `move` (its sandboxes [can move](#moving-sandboxes)). A node from before has `[]`.
+- New commands on the server: `sp node cordon <id>`, `sp node uncordon <id>`, `sp node drain <id>` and `sp node move <sandbox>`.
+
+### Moving sandboxes
+
+A sandbox can go to another node with its memory, files, id and preview URLs, for example before the host of its node reboots. What it needs, and what it costs: [CLI.md](CLI.md#sp-node-drain-and-sp-node-move).
+
+| Method | Path | |
+| --- | --- | --- |
+| `POST` | `/admin/v1/sandboxes/{id}/move` | `{"to"?, "timeout_sec"?, "force"?, "check"?}` → `202` with the move |
+| `GET` | `/admin/v1/sandboxes/{id}/move` | How its last one went. `404` when there was none in the last day |
+| `POST` | `/admin/v1/nodes/{node}/drain` | `{"timeout_sec"?, "force"?, "check"?}`: cordons the node and asks for all that is on it to be moved → `202` |
+| `GET` | `/admin/v1/nodes/{node}/drain` | `{"node", "empty", "moves"}`. `empty`: no sandbox is on it, its host can go away |
+
+- `state` of a move is `waiting`, `done`, `failed` or `checked`. `note` says why it waits or failed.
+- `timeout_sec` (600 by default, a day at most) is for sandboxes that are in use or find no room. Those are tried again until then. `force` cuts what they have open.
+- `check` moves nothing and doesn't cordon. A check of something that is being moved is `409`.
+- The [guards](#guards) of its owner move with it: a move begins no new run, and a sandbox whose owner may start none goes on.
+- Sandboxes don't move to or from the [nodes of an owner](#nodes-of-an-owner): a drain of such a node answers `409`.
+- A sandbox that was just being made when the drain began may not be in it: `empty` is then `false`, and a second `POST` takes it too. `POST` asks again for all that is left.
 
 ## Join tokens
 
@@ -758,7 +778,7 @@ A client says its own name and can lie; the key is checked. Names are cut to 100
 | `sp create --name N`, `sp set <id> [--name N] [--timeout 24h\|never]` | Name and end |
 | `sp create --agent-auth claude=work,codex` | [Agent accounts](#agent-accounts); `sp agent ls` lists them too, and `sp key create --agent-account claude=work` lets a key with limits use one |
 | `sp owner ls`, `sp owner set <owner> [limits] [--default T]`, `sp owner suspend <owner> --reason R`, `sp owner resume <owner>` | On the server, like `sp key`; needs no admin address |
-| `sp admin …`, `sp node cordon`, `sp node uncordon` | [Access](#access), [Nodes](#nodes) |
+| `sp admin …`, `sp node cordon`, `sp node uncordon`, `sp node drain`, `sp node move` | [Access](#access), [Nodes](#nodes) |
 | TypeScript and Python | `name`, `update`, `usage`, `agent_accounts`, `by`, the new error codes with `limit`. No client for the admin API |
 
 ## Login with a browser
@@ -834,7 +854,7 @@ What the service must do:
 
 ## Upgrades and old versions
 
-**Database.** Migrations only add tables, columns and triggers, on SQLite and Postgres. A database that has been used by this version can still be opened by the one before, which knows nothing of what follows.
+**Database.** Migrations only add tables, columns and triggers, on SQLite and Postgres. A database that has been used by this version can still be opened by the one before, which knows nothing of what follows. [How they run](ARCHITECTURE.md#migrations) beside replicas that serve.
 
 **Gateways.** Replicas of different versions can run together during an upgrade, but the old ones apply neither limits nor suspensions. Upgrade all of them before you set the first. A key whose policy has `agent_accounts` is refused by an old gateway, and an old one deletes a sandbox whose command has ended with the reason `timeout`.
 

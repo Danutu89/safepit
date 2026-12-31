@@ -1,7 +1,6 @@
 package node
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -46,9 +45,10 @@ const (
 	adoptParallel = 64
 )
 
-// runningRecord is what adopting a sandbox needs besides its VM. It is read
-// strictly: a field this version does not know may narrow the policy.
+// runningRecord is what adopting a sandbox needs besides its VM. A new field that
+// limits what the sandbox may do belongs in requiredFields.
 type runningRecord struct {
+	Requires   []string            `json:"requires,omitempty"` // set by marshalRecord
 	Version    string              `json:"safepit_version"`
 	Spec       runtime.Spec        `json:"spec"`
 	Egress     *proto.EgressPolicy `json:"egress"`
@@ -104,7 +104,7 @@ func (s *hibernateStore) saveRunning(id string, r *runningRecord) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", s.keyPath, err)
 	}
-	plain, err := json.Marshal(r)
+	plain, err := marshalRecord(r, &r.Requires)
 	if err != nil {
 		return err
 	}
@@ -116,7 +116,7 @@ func (s *hibernateStore) saveRunning(id string, r *runningRecord) error {
 		return err
 	}
 	s.step("running record not written")
-	return writeDurable(s.runningPath(id), b, os.Rename)
+	return s.write(s.runningPath(id), b)
 }
 
 // dropRunning removes a record: from here on no process adopts the VM.
@@ -131,6 +131,7 @@ func (s *hibernateStore) dropRunning(id string) error {
 	return syncDir(s.runningDir())
 }
 
+// readRunning returns a recordError for a record that is there but can't be used.
 func (s *hibernateStore) readRunning(key []byte, id string) (*runningRecord, error) {
 	b, err := os.ReadFile(s.runningPath(id))
 	if err != nil {
@@ -138,24 +139,26 @@ func (s *hibernateStore) readRunning(key []byte, id string) (*runningRecord, err
 	}
 	plain, err := unsealWith(key, runningHeader, id, b)
 	if err != nil {
-		return nil, err
+		return nil, &recordError{reason: err.Error()}
 	}
 	var r runningRecord
-	dec := json.NewDecoder(bytes.NewReader(plain))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&r); err != nil {
-		var v struct {
-			Version string `json:"safepit_version"`
-		}
-		if json.Unmarshal(plain, &v) == nil && v.Version != "" {
-			return nil, fmt.Errorf("it was written by Safepit %s, and this one (%s) can't read all of it", v.Version, version.Version)
-		}
-		return nil, errors.New("the record makes no sense")
+	// A field of another type leaves the others readable, for the message. The
+	// error is not shown: it may have some of the record.
+	read := &r
+	if json.Unmarshal(plain, &r) != nil {
+		read = nil // what it says of the VM may be half of it
 	}
-	if r.VM == nil || r.Spec.ID != id && r.Spec.ID != otherVM(id, id) {
-		return nil, errors.New("the record makes no sense")
+	by := "its record"
+	if r.Version != "" {
+		by += " was written by Safepit " + r.Version + " and"
 	}
-	return &r, nil
+	if missing := unknownFields(r.Requires); missing != "" {
+		return nil, &recordError{by + " " + missing, read}
+	}
+	if read == nil || r.VM == nil || !isVMOf(r.Spec.ID, id) {
+		return nil, &recordError{by + " makes no sense to this version (" + version.Version + ")", read}
+	}
+	return read, nil
 }
 
 // ---- The node's side ----
@@ -167,7 +170,7 @@ func (n *Node) keep(e *entry) {
 	if n.records == nil {
 		return
 	}
-	if _, ok := n.cfg.Runtime.(runtime.Keeper); !ok {
+	if _, ok := n.cfg.Runtime.(runtime.Keeper); !ok || n.moved() {
 		return
 	}
 	if ml, ok := n.cfg.Runtime.(runtime.MemoryLoader); ok && ml.MemoryPending(e.vm()) {
@@ -206,6 +209,9 @@ func (n *Node) saveRunning(e *entry, policy *proto.EgressPolicy, spec runtime.Sp
 	}
 	vm, err := k.Keep(e.vm())
 	if errors.Is(err, runtime.ErrNotKept) {
+		if !e.kept {
+			return nil
+		}
 		return n.unkeep(e) // nothing to keep, and nothing kept
 	}
 	if err != nil {
@@ -287,7 +293,8 @@ func (n *Node) leaveRunning(e *entry) bool {
 
 // loadRunning adopts the VMs that the process before this one left running,
 // and has the runtime remove what is left. One that can't be adopted costs
-// only its own sandbox, which the gateway then marks lost.
+// only its own sandbox, which the gateway then marks lost, or which stays as it
+// is when only its record is the problem (see spare).
 func (n *Node) loadRunning() {
 	k, ok := n.cfg.Runtime.(runtime.Keeper)
 	if !ok {
@@ -306,9 +313,14 @@ func (n *Node) loadRunning() {
 		return
 	}
 	n.adoptRunning(k)
-	if err := k.SweepLeftovers(); err != nil {
-		n.log.Error("could not remove what a previous node left running", "err", err)
+	if n.records != nil && n.records.err != nil {
+		return
 	}
+	n.ownLater(func() {
+		if err := k.SweepLeftovers(); err != nil {
+			n.log.Error("could not remove what a previous node left running", "err", err)
+		}
+	})
 }
 
 func (n *Node) adoptRunning(k runtime.Keeper) {
@@ -318,7 +330,8 @@ func (n *Node) adoptRunning(k runtime.Keeper) {
 	s := n.records
 	ids, err := s.listRunning()
 	if err != nil {
-		n.log.Error("can't read which sandboxes the previous node left running: they are removed", "dir", s.runningDir(), "err", err)
+		s.err = fmt.Errorf("running sandboxes: %w", err)
+		n.log.Error("can't tell which sandboxes the previous node left running: their VMs stay, and none is adopted or hibernated until this is fixed and the node restarted", "dir", s.runningDir(), "err", err)
 		return
 	}
 	if len(ids) == 0 {
@@ -327,34 +340,57 @@ func (n *Node) adoptRunning(k runtime.Keeper) {
 	key, keyErr := s.key(false)
 	var adopted atomic.Int64
 	adopt := func(id string) {
-		lost := func(msg string, err error) {
-			n.log.Error("sandbox lost: "+msg, "sandbox", id, "err", err)
+		drop := func() {
 			if err := s.dropRunning(id); err != nil {
 				n.log.Warn("could not remove a record", "sandbox", id, "err", err)
 			}
+		}
+		lost := func(msg string, err error) {
+			if n.fails(id, err) {
+				return
+			}
+			n.log.Error("sandbox lost: "+msg, "sandbox", id, "err", err)
+			n.ownLater(drop)
+		}
+		// unusable is lost, unless the VM runs: then only its record is wrong.
+		unusable := func(why *recordError, err error) {
+			if n.fails(id, err) {
+				return
+			}
+			if !n.spare(k, id, why) {
+				lost("its record can't be used, and its VM is gone", err)
+				return
+			}
+			n.log.Error("a sandbox that runs can't be taken back: its VM stays, without a network, until a version that can read its record starts or it is deleted",
+				"sandbox", id, "record", s.runningPath(id), "err", err)
 		}
 		n.mu.Lock()
 		_, hibernated := n.sbx[id]
 		n.mu.Unlock()
 		if hibernated {
 			// Hibernated but for the destroy of its VM.
-			if err := s.dropRunning(id); err != nil {
-				n.log.Warn("could not remove a record", "sandbox", id, "err", err)
-			}
+			n.ownLater(drop)
 			return
 		}
 		if keyErr != nil {
-			lost("its record can't be decrypted", keyErr)
+			unusable(&recordError{reason: "its record can't be decrypted: the key of the node is missing or damaged"}, keyErr)
 			return
 		}
 		r, err := s.readRunning(key, id)
+		var why *recordError
 		if err != nil {
-			lost("its record can't be read", err)
+			if !errors.As(err, &why) {
+				why = &recordError{reason: "its record can't be read"} // err has a path
+			}
+			unusable(why, err)
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), adoptTimeout)
 		defer cancel()
-		if err := n.adoptOne(ctx, k, id, r); err != nil {
+		if err := n.adoptOne(ctx, k, id, r); errors.As(err, &why) {
+			unusable(why, err)
+			return
+		} else if err != nil {
 			lost("its VM can't be taken back", err)
 			return
 		}
@@ -386,7 +422,7 @@ func (n *Node) adoptOne(ctx context.Context, k runtime.Keeper, id string, r *run
 	if len(r.CA) > 0 {
 		var err error
 		if proxy, err = egress.NewWithCA(id, r.Egress, r.CA); err != nil {
-			return err
+			return &recordError{"its record was written by Safepit " + r.Version + " and the CA of its egress proxy can't be read", r}
 		}
 	}
 	e := n.newEntryWith(id, r.Egress, proxy)
@@ -397,11 +433,20 @@ func (n *Node) adoptOne(ctx context.Context, k runtime.Keeper, id string, r *run
 	e.auth = r.Auth // and the guest still has them
 	e.egressIn, e.egressOut = r.EgressIn, r.EgressOut
 	e.lastActive.Store(r.LastActive.UnixNano())
+	if n.cfg.From != nil && r.VM != nil {
+		r.VM.Output = n.cfg.From.Outputs[id]
+	}
 	paused, err := k.Adopt(ctx, r.Spec, r.VM)
 	if err != nil {
 		return err
 	}
-	if err := n.startProxy(e); err != nil {
+	if n.cfg.From != nil {
+		ln := n.cfg.From.Listeners[id]
+		if ln == nil {
+			return errors.New("the process before this one did not hand it over")
+		}
+		n.serveProxy(e, ln)
+	} else if err := n.startProxy(e); err != nil {
 		dctx, cancel := detach(ctx)
 		defer cancel()
 		if derr := n.cfg.Runtime.Destroy(dctx, e.vm()); derr != nil {
@@ -416,6 +461,10 @@ func (n *Node) adoptOne(ctx context.Context, k runtime.Keeper, id string, r *run
 		e.state.set(proto.StatePaused)
 		e.pausedAt = time.Now()
 		e.takePause(r.PausedBy)
+		e.authOut = len(e.auth) > 0 // the pause took them out, or they are found there
+	}
+	if n.cfg.From != nil {
+		n.takeOver(e, n.cfg.From.State.Sandboxes[id])
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()

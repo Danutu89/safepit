@@ -92,7 +92,7 @@ func TestManyLostAtOnce(t *testing.T) {
 	}
 	errs := make(chan error, 2)
 	for _, id := range []string{"n1", "n2"} {
-		go func() { errs <- s.checkHeld(t.Context(), id, nil) }()
+		go func() { errs <- s.checkHeld(t.Context(), id, nil, nil) }()
 	}
 	select {
 	case <-wait:
@@ -138,14 +138,14 @@ func TestManyLostAfterAnError(t *testing.T) {
 	s := newTestServer(t, st, nil)
 	s.addNode(heldNode(holds()))
 	ids := s.addMany("n1", 100)
-	if err := s.checkHeld(t.Context(), "n1", nil); !errors.Is(err, broken) {
+	if err := s.checkHeld(t.Context(), "n1", nil, nil); !errors.Is(err, broken) {
 		t.Fatalf("%v, want %v", err, broken)
 	}
 	if n := s.lostOf(ids); n != len(asked)-1 || n > 90 {
 		t.Errorf("%d are lost after %d attempts, of which one failed", n, len(asked))
 	}
 	st.mark = func(string) error { return nil }
-	if err := s.checkHeld(t.Context(), "n1", nil); err != nil {
+	if err := s.checkHeld(t.Context(), "n1", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if n := s.lostOf(ids); n != len(ids) {
@@ -175,7 +175,7 @@ func TestManyLostWithTwoReplicas(t *testing.T) {
 			defer wg.Done()
 			// One may find that the other one has some of them in its hands, and
 			// leaves those.
-			if err := r.checkHeld(t.Context(), "n1", nil); err != nil {
+			if err := r.checkHeld(t.Context(), "n1", nil, nil); err != nil {
 				t.Error(err)
 			}
 		}()

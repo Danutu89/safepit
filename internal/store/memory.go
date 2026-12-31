@@ -71,6 +71,8 @@ type memData struct {
 	EventsPruned int64   `json:"events_pruned,omitempty"`
 	// Queue: queue.go.
 	Queue map[string]QueuedSandbox `json:"queue,omitempty"`
+	// Moves, by sandbox: moves.go.
+	Moves map[string]MoveRequest `json:"moves,omitempty"`
 	// SecretUses, by sandbox: secret_uses.go.
 	SecretUses map[string][]SecretUse `json:"secret_uses,omitempty"`
 	// AgentDefaults: agent_accounts.go.
@@ -403,6 +405,10 @@ func (m *Memory) updateSandbox(s Sandbox, evs ...Event) error {
 	s.Suspended, s.ToldState, s.ToldAt, s.Name = old.Suspended, old.ToldState, old.ToldAt, old.Name
 	s.Uses, s.SecretState = nil, old.SecretState
 	s.Run, s.EndReason = old.Run, old.EndReason
+	if s.Moves != old.Moves {
+		s.NodeID, s.State = old.NodeID, old.State
+	}
+	s.MoveID, s.MoveTo, s.Moves = old.MoveID, old.MoveTo, old.Moves
 	if s.GuardDue = old.GuardDue; s.NodeID != old.NodeID {
 		s.Suspended, s.GuardDue = "", true
 	}
@@ -488,6 +494,9 @@ func (m *Memory) CountSandboxesByNode(ctx context.Context) (map[string]int, erro
 	for _, s := range m.data.Sandboxes {
 		if s.DeletedAt == nil && s.NodeID != "" && s.State != "lost" {
 			out[s.NodeID]++
+			if s.MoveTo != "" {
+				out[s.MoveTo]++
+			}
 		}
 	}
 	return out, nil

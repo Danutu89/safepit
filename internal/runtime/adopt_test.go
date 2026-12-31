@@ -88,6 +88,15 @@ func (p *fakeProcs) peer(path string) (int, error) {
 	return 0, os.ErrNotExist
 }
 
+func (p *fakeProcs) inCgroup(dir string) (pids []int) {
+	for _, v := range p.ctl.vmmsCopy() {
+		if !v.isDead() && filepath.Base(filepath.Dir(filepath.Dir(v.apiSock))) == filepath.Base(dir) {
+			pids = append(pids, v.pid())
+		}
+	}
+	return pids
+}
+
 func (p *fakeProcs) close() {
 	for _, w := range p.pipes {
 		w.Close()
@@ -440,4 +449,119 @@ func TestFirecrackerHibernatesAnAdoptedVM(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantNoEntries(t, filepath.Join(f.DataDir, "firecracker"))
+}
+
+// A VM that the node can't take back because of its record stays as it is, with
+// its slot, through this process and for the next one.
+func TestFirecrackerSparesAVMItCanNotAdopt(t *testing.T) {
+	for _, known := range []bool{true, false} { // whether the record says which VMM it is
+		f, ctl, procs := jailedFake(t)
+		k := startKept(t, f, ctl)
+		vmm := ctl.vmmsCopy()[0]
+		dir := f.layout("sb1").dir
+		g := nextLife(t, f, procs)
+		said := k
+		if !known {
+			said = nil
+		}
+		if !g.Spare("sb1", said, "sb1") {
+			t.Fatalf("known=%v: it says that no VM runs", known)
+		}
+		if err := g.SweepLeftovers(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(dir); err != nil || vmm.isDead() {
+			t.Fatalf("known=%v: the sweep took it: %v", known, err)
+		}
+		if _, err := g.Keep("sb1"); !errors.Is(err, ErrNotFound) {
+			t.Errorf("known=%v: it is a sandbox of this node: %v", known, err)
+		}
+		if _, err := g.Adopt(t.Context(), Spec{ID: "sb1"}, k); err == nil {
+			t.Errorf("known=%v: adopted after all", known)
+		}
+		if err := g.reserve("sb1"); err == nil {
+			t.Errorf("known=%v: another VM got its name", known)
+		}
+		if err := g.reserve("next"); err != nil || g.slots["next"] == k.Slot {
+			t.Errorf("known=%v: another VM got its slot: %v %v", known, err, g.slots)
+		}
+		if err := g.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(dir); err != nil || vmm.isDead() {
+			t.Fatalf("known=%v: it went with the node: %v", known, err)
+		}
+
+		h := nextLife(t, f, procs)
+		if _, err := h.Adopt(t.Context(), Spec{ID: "sb1", DiskMiB: 1, MemoryMiB: 256}, k); err != nil {
+			t.Fatalf("known=%v: the next node can't adopt it: %v", known, err)
+		}
+		guestAnswers(t, h, "sb1")
+	}
+}
+
+// Destroy ends a VM that was spared, and gives its slot away only then.
+func TestFirecrackerDestroysASparedVM(t *testing.T) {
+	f, ctl, procs := jailedFake(t)
+	k := startKept(t, f, ctl)
+	g := nextLife(t, f, procs)
+	if !g.Spare("sb1", k, "sb1") {
+		t.Fatal("not spared")
+	}
+	// Something in its cgroup that can't be removed yet.
+	stays := filepath.Join(f.CgroupRoot, "firecracker", "sb1", "child")
+	if err := os.Mkdir(stays, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Destroy(t.Context(), "sb1"); err == nil {
+		t.Fatal("Destroy hides that something is left")
+	}
+	if g.slots["sb1"] != k.Slot || g.reserve("sb1") == nil {
+		t.Errorf("its slot or its name is free too early: %v", g.slots)
+	}
+	if err := os.Remove(stays); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Destroy(t.Context(), "sb1"); err != nil {
+		t.Fatal(err)
+	}
+	wantNoEntries(t, filepath.Join(f.DataDir, "firecracker"))
+	if err := g.reserve("next"); err != nil || g.slots["next"] != k.Slot {
+		t.Errorf("its slot is still taken: %v %v", err, g.slots)
+	}
+	if err := g.Destroy(t.Context(), "sb1"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("destroyed twice: %v", err)
+	}
+}
+
+// Only a VM that runs is spared, and only the one of the record.
+func TestFirecrackerSparesNothingElse(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(*fakeProcs, *fakeVMM, *Kept) *Kept
+		names  []string
+	}{
+		{"machine restarted", func(p *fakeProcs, _ *fakeVMM, k *Kept) *Kept { p.boot = "boot-2"; return k }, []string{"sb1"}},
+		{"PID of another process", func(p *fakeProcs, _ *fakeVMM, k *Kept) *Kept {
+			p.change = func(i *procInfo) { i.StartTime++ }
+			return k
+		}, []string{"sb1"}},
+		{"another slot", func(_ *fakeProcs, _ *fakeVMM, k *Kept) *Kept { k.Slot = 3; return k }, []string{"sb1"}},
+		{"VMM ended", func(_ *fakeProcs, v *fakeVMM, k *Kept) *Kept { v.Kill(); return k }, []string{"sb1"}},
+		{"VMM ended, unreadable record", func(_ *fakeProcs, v *fakeVMM, _ *Kept) *Kept { v.Kill(); return nil }, []string{"sb1"}},
+		{"another sandbox's", func(*fakeProcs, *fakeVMM, *Kept) *Kept { return nil }, []string{"sb2", "sb2-b"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, ctl, procs := jailedFake(t)
+			k := startKept(t, f, ctl)
+			g := nextLife(t, f, procs)
+			if g.Spare(c.names[0], c.change(procs, ctl.vmmsCopy()[0], k), c.names...) {
+				t.Fatal("spared")
+			}
+			if err := g.SweepLeftovers(); err != nil {
+				t.Fatal(err)
+			}
+			wantNoEntries(t, filepath.Join(f.DataDir, "firecracker"))
+		})
+	}
 }

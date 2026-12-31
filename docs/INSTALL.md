@@ -38,7 +38,7 @@ sp code
 2. Installs missing system tools with `apt-get`, or prints which tools to install on other distributions.
 3. Downloads `sp`, systemd units, `install.sh`, and templates from [GitHub Releases](https://github.com/Danutu89/safepit/releases).
 4. Checks every downloaded file against `SHA256SUMS` before changing anything on your server.
-5. Installs a pinned version of Firecracker with its `jailer` if `/dev/kvm` works, or gVisor (`runsc`) if it does not. Every archive is checked against a checksum in the script, and it never falls back to an unisolated runtime.
+5. Installs a pinned version of Firecracker with its `jailer` if `/dev/kvm` works, or gVisor (`runsc`) if it does not. Every archive is checked against a checksum in the script, and it never falls back to an unisolated runtime. Each version gets a directory of its own, `/usr/local/lib/safepit/firecracker-v1.19.0/` or `/usr/local/lib/safepit/gvisor-20261221/`, and `/usr/local/bin` has links to the current one. A server that runs keeps using the files of its own version, and the one before stays. A runtime that an earlier run put in `/usr/local/bin` itself is moved there on the next run, without a restart.
 6. On a first install with Firecracker, if the disk under `/var/lib` cannot clone files (ext4, the Ubuntu default), puts `/var/lib/safepit` on an XFS [data volume](#data-volume) with reflink.
 7. Configures `safepit-server.service` to listen only on `127.0.0.1:8080` and starts it.
 8. Creates and runs a real sandbox to prove the server works.
@@ -192,6 +192,8 @@ If you installed your own build, copy the new `make selfhost` directory and run 
 
 Upgrades keep `/etc/safepit/*.env`, `/etc/safepit/api-key`, and `/var/lib/safepit`.
 
+A server that can hand over (its unit has `ExecReload`, and its process answers `sp server status`) is upgraded with the steps of [`sp server upgrade`](CLI.md#sp-server-upgrade): no restart, no question, and nothing ends. Otherwise it restarts as below.
+
 On Firecracker with its jailer, restarting the service keeps running and paused sandboxes: the next start takes them back, with their processes and files ([details](ARCHITECTURE.md#running-firecracker-vms)). On gVisor, a restart stops them. The script does not tell the two apart yet: if any sandboxes are running, it asks before restarting. Without a terminal, it makes no changes unless you pass `--restart`. If no sandboxes are running, or all are hibernated, it restarts on its own. If API keys belong to more than one owner, it cannot check them all and asks first.
 
 Re-running with different flags does not overwrite existing config; the script prints the lines to edit in `/etc/safepit/server.env`. The one exception is adding `--tailscale` to a server installed without it, which updates the `localhost` addresses that `selfhost.sh` wrote.
@@ -199,6 +201,21 @@ Re-running with different flags does not overwrite existing config; the script p
 **Backup:**
 
 Back up `/var/lib/safepit` and `/etc/safepit`. On a [data volume](#data-volume), back up the files in the mounted directory rather than the image, which holds free space too. Treat the backup as a secret, because it holds your API keys, encrypted credentials, and `<data-dir>/hibernate-key` (which encrypts `<data-dir>/hibernated/` and `<data-dir>/history/`).
+
+#### Going back to the version before
+
+A version that needs a newer database changes it at its first start. It only adds, so the version before still works with it: install that one, and there is nothing to restore.
+
+Before the change, the server copies the database to `/var/lib/safepit/safepit.db.schema-<version>.<time>.bak`, and keeps the last two of these. If something is wrong with the database itself, stop the server and put the copy back. What happened after it is lost, and sandboxes made since are unknown to the server:
+
+```bash
+sudo systemctl stop safepit-server
+cd /var/lib/safepit   # as root
+rm -f safepit.db-wal safepit.db-shm
+cp -p safepit.db.schema-33.20261231T120000Z.bak safepit.db
+```
+
+If the disk has no room for the copy, the server doesn't start and says so. Free some, or run `sp migrate --no-backup`.
 
 **Remove:**
 
@@ -289,7 +306,7 @@ dist/
   safepit-gateway@.service
 ```
 
-`SHA256SUMS` covers every other file in `dist/`. `base-rootfs-*.tar.gz` is the `base` template (`make release AGENT_TEMPLATES=DIR` adds `coding-agent`, and `docker` if `DIR` has it), `safepit-darwin-*` is the macOS CLI, and `safepit-linux-<arch>` is the Linux binary.
+`SHA256SUMS` covers every other file in `dist/`. A release on GitHub also has `SHA256SUMS.sig`, its signature, once the key exists ([Signing releases](DEVELOPMENT.md#signing-releases)). `base-rootfs-*.tar.gz` is the `base` template (`make release AGENT_TEMPLATES=DIR` adds `coding-agent`, and `docker` if `DIR` has it), `safepit-darwin-*` is the macOS CLI, and `safepit-linux-<arch>` is the Linux binary.
 
 Host `dist/` over HTTPS and point `SAFEPIT_DOWNLOAD_URL` to it. Plain `http://` is refused except for loopback addresses (`127.0.0.1`, `localhost`, `[::1]`) used in tests, and `http://localhost:x@other.example` is rejected. Passwords in `https://user:password@host/…` are never printed.
 
@@ -323,8 +340,10 @@ The API key is printed once and stays valid across restarts. To create or manage
 Edit `/etc/safepit/server.env` and apply changes with:
 
 ```bash
-systemctl restart safepit-server
+systemctl reload safepit-server
 ```
+
+A reload starts a new process with the new configuration, which [takes over the sandboxes and the port](ARCHITECTURE.md#handover-to-a-new-process): no request fails, and what is open stays open in the old process, for up to 12 hours (`--handover-timeout`). If the new one can't start, the old one goes on and `systemctl reload` says so. Changes that a sandbox can't live through, such as another `SAFEPIT_RUNTIME` or `SAFEPIT_DATA_DIR`, need `systemctl restart`.
 
 Keep all non-secret variables in `server.env` present, because the systemd unit expands them into flags. Only `SAFEPIT_EXTRA_ARGS` and `SAFEPIT_NO_JAILER` may be left out.
 
@@ -384,7 +403,7 @@ It writes `/etc/safepit/node.env` (`0600`) if missing, creates `/var/lib/safepit
 
 `sp join` reads `SAFEPIT_GATEWAY_URL` when no URL argument is given, and `SAFEPIT_JOIN_TOKEN` for the token. URLs with `user:password@`, a query string, or a fragment are rejected before installation.
 
-Default `/etc/safepit/node.env` (edit and run `systemctl restart safepit-node`):
+Default `/etc/safepit/node.env` (edit and run `systemctl reload safepit-node`):
 
 ```sh
 SAFEPIT_GATEWAY_URL=https://safepit.example.com
@@ -403,7 +422,7 @@ Re-run the same `install.sh` command. It verifies `SHA256SUMS` before replacing 
 
 For `--join`, re-running keeps `node.env`, so you do not need a join token again. Edit `node.env` directly to switch gateways.
 
-`install.sh` never restarts running services on its own. Restarting `safepit-server` or `safepit-node` keeps hibernated sandboxes, which resume on next use. On Firecracker with its jailer it also keeps running and paused sandboxes. On gVisor or with `--no-jailer` it stops them, and they show as `lost` in `sp ls` for up to 24 hours. A stopped service leaves its Firecracker VMs running for its next start; `sudo sp node stop-sandboxes --data-dir /var/lib/safepit` stops them. After upgrading, the script prints the `systemctl restart` command to run when ready.
+On a server that runs, prefer [`sudo sp server upgrade`](CLI.md#sp-server-upgrade): it hands the sandboxes over to the new version instead of restarting, keeps the version before for `--to-previous`, and proves that the new one works. `install.sh` never restarts running services on its own. Restarting `safepit-server` or `safepit-node` keeps hibernated sandboxes, which resume on next use. On Firecracker with its jailer it also keeps running and paused sandboxes. On gVisor or with `--no-jailer` it stops them, and they show as `lost` in `sp ls` for up to 24 hours. A stopped service leaves its Firecracker VMs running for its next start; `sudo sp node stop-sandboxes --data-dir /var/lib/safepit` stops them. After upgrading, the script prints the `systemctl restart` command to run when ready.
 
 ### Uninstalling
 
@@ -439,11 +458,11 @@ systemctl disable --now safepit-server
 systemctl enable --now safepit-gateway@1 safepit-gateway@2
 ```
 
-Run worker nodes separately with `safepit-node.service` (`sp join`). Never run `safepit-server.service` and `safepit-gateway@*` on the same data directory or port. For a rolling restart, start a new replica, wait for `GET /healthz`, then stop the old one. It drains active requests for up to 30 seconds, and tunneled nodes reconnect automatically. See [CONFIGURATION.md](CONFIGURATION.md#gateway-ha-on-one-vps-shared-sqlite).
+Run worker nodes separately with `safepit-node.service` (`sp join`). Never run `safepit-server.service` and `safepit-gateway@*` on the same data directory or port. To start them again with a changed `gateway.env`, reload one after the other: `systemctl reload safepit-gateway@1`, then `@2`. Each time a new process takes the place of the old one, which drains and [waits for what is open](#what-a-replica-waits-for). For a new version, run [`sudo sp server upgrade`](CLI.md#sp-server-upgrade). See [CONFIGURATION.md](CONFIGURATION.md#gateway-ha-on-one-vps-shared-sqlite).
 
 ### Details
 
-- Process limits and shutdown: `Restart=on-failure`, `RestartSec=2s`, `LimitNOFILE=1048576`, `TasksMax=infinity`, `KillMode=mixed`, and `TimeoutStopSec=45s` (longer than `--shutdown-timeout`, `10s` in `safepit-server.service` and `30s` in `safepit-gateway@.service`). `KillMode=mixed` sends `SIGTERM` to `sp` alone, then `SIGKILL` to what is left in the unit's cgroup. Jailed Firecracker VMMs live in cgroups of their own, so they keep running for the next start; `runsc` and VMMs without the jailer are in the unit's cgroup and end with it.
+- Process limits and shutdown: `Restart=on-failure`, `RestartSec=2s`, `LimitNOFILE=1048576`, `TasksMax=infinity`, `KillMode=mixed`, and `TimeoutStopSec=45s` (longer than `--shutdown-timeout=10s`). In `safepit-gateway@.service` it is `11min` (longer than `--drain-delay` and `--drain-timeout=10m` together). `KillMode=mixed` sends `SIGTERM` to `sp` alone, then `SIGKILL` to what is left in the unit's cgroup. Jailed Firecracker VMMs live in cgroups of their own, so they keep running for the next start; `runsc` and VMMs without the jailer are in the unit's cgroup and end with it.
 - A stop or restart of `safepit-server` lets running commands finish for up to 10 seconds, then cuts them: [What a stop waits for](#what-a-stop-waits-for).
 - Secrets stay in the `0600` env files and never appear in `ExecStart`. `SAFEPIT_EXTRA_ARGS` is visible in `ps`.
 - Server and node units must run as root (do not add `User=`). `jailer` needs root for per-VM chroots, users, and cgroups, and `runsc` mounts a tmpfs per sandbox. Comments in each unit explain why `NoNewPrivileges`, `PrivateDevices`/`DevicePolicy`, `ProtectSystem`/`ProtectHome`, `ProtectControlGroups`/`ProtectKernelTunables`, and `SystemCallFilter`/`RestrictNamespaces`/`RestrictAddressFamilies` are left off. `safepit-gateway@.service` starts no sandboxes and could be confined, but that has not been tested yet.
@@ -464,8 +483,20 @@ When `sp server` gets `SIGTERM` or Ctrl-C, commands that a client waits for may 
 - To wait longer, set `SAFEPIT_EXTRA_ARGS=--shutdown-timeout=30s` in `server.env`. The sandboxes stop after the wait, so keep it well below `TimeoutStopSec` (`45s`), or raise both.
 - In a terminal, press Ctrl-C again to cut the commands without waiting. A third Ctrl-C ends a process that hangs, without any cleanup.
 - For sandboxes on nodes that joined the server (`sp join`), and with `--role=gateway`, every request under way may finish, also a download or a preview.
-- A server with `--ha` that is also a node cuts the commands in its own sandboxes at once, and so does a stop of `sp join`.
-- Gateway replicas wait 30 seconds, because the others take new requests meanwhile.
+- A stop of `sp join` waits for commands in the same way: up to 10 seconds in `safepit-node.service`, 30 seconds by default. Meanwhile new sandboxes go to other nodes.
+- A server with `--ha` that is also a node does too, after `--drain-delay`.
+
+### What a replica waits for
+
+A stop of `sp server --role=gateway --ha` cuts nothing, as long as it is over in time:
+
+1. `GET /readyz` says `503`, and the replica goes on serving for `--drain-delay` (15 seconds). Your load balancer has to ask `/readyz`, not `/healthz`, and notice within that time. If no other replica is there, this step is left out.
+2. The replica lets go of its nodes, closes its port, and waits for all that is open: requests, terminals, SSH, `sp tunnel`, desktops, previews, downloads, and event streams.
+3. It exits when the last one has ended, or cuts the rest after `--drain-timeout`: 10 minutes in `safepit-gateway@.service`, an hour in `deploy/k3s/gateway.yaml`, else as long as `--shutdown-timeout`.
+
+- **A terminal that somebody left open holds up `systemctl stop`, `systemctl restart`, and a reboot** for these 10 minutes. `systemctl kill safepit-gateway@1` sends the signal again, which cuts the rest at once.
+- To wait longer, set `SAFEPIT_EXTRA_ARGS=--drain-timeout=2h` in `gateway.env` and raise `TimeoutStopSec` in a drop-in (`systemctl edit safepit-gateway@`).
+- With `--reuse-port`, a connection that is opened just as the port of the old replica closes can still be refused: the kernel had given it to that replica. A load balancer in front of two ports doesn't have this.
 
 ## Host preparation and `sp doctor`
 
@@ -562,7 +593,7 @@ To build the image locally from a checkout as `safepit:dev`:
 make image ARCH=amd64
 ```
 
-This image is for the gateway control plane in [`deploy/k3s/gateway.yaml`](../deploy/k3s/gateway.yaml). Worker nodes need `/dev/kvm`, root, Firecracker, and `jailer`, which are not in the image ([`deploy/k3s/node.yaml`](../deploy/k3s/node.yaml)). 🟡 The manifests ran on a real k3s, in an emulated `arm64` machine (`scripts/k3s-probe`), not yet on a physical server or on several. On plain Linux servers, use [`selfhost.sh`](#a-server-for-yourself) or [`install.sh`](#install-a-single-vps-server).
+This image is for the gateway control plane in [`deploy/k3s/gateway.yaml`](../deploy/k3s/gateway.yaml). Worker nodes need `/dev/kvm`, root, Firecracker, and `jailer`, which are not in the image ([`deploy/k3s/node.yaml`](../deploy/k3s/node.yaml)). 🟡 The manifests ran on a real k3s, in an emulated `arm64` machine (`scripts/k3s-probe`), not yet on a physical server or on several, and before the gateway's had the relay and the long drain. On plain Linux servers, use [`selfhost.sh`](#a-server-for-yourself) or [`install.sh`](#install-a-single-vps-server).
 
 ## Testing the installer
 

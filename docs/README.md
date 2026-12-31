@@ -32,6 +32,7 @@ New here? Start with [Get started](../README.md#get-started). It takes three com
 | [Architecture](ARCHITECTURE.md) | The parts of Safepit and how a request goes through them |
 | [Performance](PERFORMANCE.md) | How fast it is, and how that was measured |
 | [Comparison](COMPARISON.md) | An older version measured next to E2B, microsandbox and OpenSandbox |
+| [Design: upgrades without downtime](design/UPGRADES.md) | A plan, not built yet: new versions while sandboxes run |
 
 ## Work on Safepit
 

@@ -31,6 +31,8 @@ import (
 
 	"github.com/Danutu89/safepit/internal/cluster"
 	"github.com/Danutu89/safepit/internal/guest"
+	takeover "github.com/Danutu89/safepit/internal/handover"
+	"github.com/Danutu89/safepit/internal/openset"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/store"
 	"github.com/Danutu89/safepit/internal/transport"
@@ -91,6 +93,9 @@ type Config struct {
 	// QueuePoll is how often the gateway looks whether a sandbox that waits can
 	// start, besides when a place gets free on this replica.
 	QueuePoll time.Duration
+	// MoveCheck is how often the gateway looks for sandboxes that somebody asked
+	// to move (0 = every second).
+	MoveCheck time.Duration
 	// RateLimit is the per-API-key request rate limit in req/s (0 = off).
 	// New refuses the values CheckRateLimit does.
 	RateLimit float64
@@ -101,6 +106,9 @@ type Config struct {
 	// HA enables multi-replica coordination: shared rate-limit windows,
 	// leader leases, replica heartbeats and node relay. Requires a SQL store.
 	HA bool
+	// Standby leaves what the gateway does by itself to Start: another process
+	// still does it.
+	Standby bool
 	// ReplicaID identifies this gateway process in the shared store (empty =
 	// generated). RelaySocket is the Unix socket path served for other
 	// replicas (RelayListener is the already-bound listener); ClusterSecret
@@ -114,6 +122,9 @@ type Config struct {
 	// which the others reach RelayListener, which is then a TCP listener
 	// without TLS (relay.go adds it). There is no RelaySocket.
 	RelayAdvertise string
+	// Host and Instance say in the replicas table which process this one is: the
+	// name of its machine, and the --instance there.
+	Host, Instance string
 	// WebhooksAnywhere lets webhooks go to http URLs and private addresses. It
 	// is for tests: whoever has an API key could reach what the gateway does.
 	WebhooksAnywhere bool
@@ -183,7 +194,19 @@ type Server struct {
 	baseCancel    context.CancelFunc
 	loopCtx       context.Context // of what the gateway starts by itself; Drain ends it
 	loopCancel    context.CancelFunc
-	underWay      underWay // stopping.go
+	underWay      underWay                         // stopping.go
+	open          openset.Set                      // open.go
+	moved         atomic.Pointer[takeover.Forward] // handover.go
+	nodeCalls     sync.RWMutex                     // held for writing between GiveNodes and Moved
+	nodesGiven    bool
+	replaced      atomic.Bool     // Moved was called
+	movedOn       chan struct{}   // closed once moved is set
+	handover      handover        // draining.go
+	moves         moves           // moves.go
+	keepCtx       context.Context // of replicaKeeper, which LeaveCluster ends
+	keepCancel    context.CancelFunc
+	keeperGone    chan struct{} // closed once it has ended
+	leaseGone     chan struct{} // closed once the lease is given up and nothing reaps
 	wg            sync.WaitGroup
 
 	routesMu     sync.Mutex
@@ -260,6 +283,9 @@ func New(cfg Config) (*Server, error) {
 	if cfg.OwnerCheck <= 0 {
 		cfg.OwnerCheck = ownerCheck
 	}
+	if cfg.MoveCheck <= 0 {
+		cfg.MoveCheck = moveEvery
+	}
 	if cfg.QueuePoll <= 0 {
 		cfg.QueuePoll = queuePoll
 	}
@@ -294,7 +320,11 @@ func New(cfg Config) (*Server, error) {
 		eventState:    eventState{missed: map[string]map[string]missedState{}},
 		ownerKick:     make(chan struct{}, 1),
 		stored:        map[string]storedNote{},
+		keeperGone:    make(chan struct{}),
+		leaseGone:     make(chan struct{}),
+		movedOn:       make(chan struct{}),
 	}
+	s.handover.leaving = make(chan struct{})
 	if cfg.PolicyKey == "" {
 		cfg.PolicyKey = randomToken("")
 	}
@@ -319,6 +349,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	s.baseCtx, s.baseCancel = context.WithCancel(context.Background())
 	s.loopCtx, s.loopCancel = context.WithCancel(s.baseCtx)
+	s.keepCtx, s.keepCancel = context.WithCancel(s.baseCtx)
 	if cfg.RateLimit > 0 {
 		s.limiter = newRateLimiter(cfg.RateLimit, cfg.RateBurst)
 		if cfg.HA {
@@ -347,12 +378,26 @@ func New(cfg Config) (*Server, error) {
 	}
 	s.seedTemplates()
 	s.routes()
+	if !cfg.Standby {
+		s.Start()
+	}
+	return s, nil
+}
+
+// Start starts what the gateway does by itself. New does it, except with
+// Config.Standby.
+func (s *Server) Start() {
+	cfg := s.cfg
 	go s.nodeSyncLoop()
 	if cfg.Store != nil {
-		s.wg.Add(3)
+		s.wg.Add(4)
 		go func() {
 			defer s.wg.Done()
 			s.queueLoop()
+		}()
+		go func() {
+			defer s.wg.Done()
+			s.moveLoop()
 		}()
 		go func() {
 			defer s.wg.Done()
@@ -368,7 +413,6 @@ func New(cfg Config) (*Server, error) {
 	} else if cfg.ReaperInterval > 0 {
 		go s.reapLoop()
 	}
-	return s, nil
 }
 
 // Close stops the background loops, releases HA leases and replica state,
@@ -384,7 +428,7 @@ func (s *Server) Close() {
 		if s.ha {
 			s.stopCluster()
 		} else {
-			s.wg.Wait() // queueLoop, webhookLoop and ownerLoop, which baseCancel ends
+			s.wg.Wait() // queueLoop, moveLoop, webhookLoop and ownerLoop, which baseCancel ends
 		}
 		s.nodes.closeAll()
 	})
@@ -397,6 +441,7 @@ func (s *Server) routes() {
 	})
 
 	// Like /healthz, without a key.
+	m.HandleFunc("GET /readyz", s.handleReady)
 	m.HandleFunc("GET /llms.txt", s.handleLLMs)
 	m.HandleFunc("GET /.well-known/safepit", s.handleDiscovery)
 
@@ -485,6 +530,7 @@ var keepAliveHeader = fmt.Sprintf("timeout=%d", int(KeepAlive.Seconds()))
 
 // Handler is the gateway's HTTP handler: preview hosts first, then the API.
 func (s *Server) Handler() http.Handler {
+	api := s.nodeCall(s.mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		port, id, preview := s.parsePreviewHost(r.Host)
 		done, ok := s.admit(w, r, preview)
@@ -492,6 +538,8 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		defer done()
+		defer s.opened(r, preview, port)()
+		s.lastAnswer(w, r)
 		if preview {
 			if port == proto.DesktopPort && strings.HasPrefix(r.URL.EscapedPath(), streamPath) {
 				s.serveStream(w, r, id)
@@ -515,7 +563,7 @@ func (s *Server) Handler() http.Handler {
 			s.writeErr(w, r, &apiError{code: http.StatusMisdirectedRequest, msg: "this HTTP/2 connection is only for previews; use another one, with HTTP/1.1"})
 			return
 		}
-		s.mux.ServeHTTP(w, r)
+		api.ServeHTTP(w, r)
 	})
 }
 
@@ -797,8 +845,11 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
 		// What is on record is all there is, as after a wait for a tunnel.
 	} else if err := nc.do(r.Context(), http.MethodGet, "/internal/v1/sandboxes/"+sb.ID, nil, &ns); err == nil {
 		if ns.State != sb.State {
-			sb.State = ns.State // the node auto-pauses / hibernates on its own
-			s.cfg.Store.UpdateSandbox(r.Context(), sb)
+			// The node auto-pauses / hibernates on its own. A sandbox that it can't
+			// use keeps its state on record, see NodeSandbox.StateReason.
+			if sb.State = ns.State; ns.StateReason == "" {
+				s.cfg.Store.UpdateSandbox(r.Context(), sb)
+			}
 		}
 		s.noteSize(r.Context(), &sb, ns.Size)
 	}
@@ -1118,6 +1169,12 @@ func (s *Server) servePreview(w http.ResponseWriter, r *http.Request, id string,
 			return
 		}
 		s.writeErr(w, r, &apiError{code: http.StatusNotFound, msg: "sandbox not found"})
+		return
+	}
+	if sb, err = s.moveOver(r.Context(), sb); err != nil {
+		if s.previewGate(w, r, sb, port) {
+			s.writeErr(w, r, err)
+		}
 		return
 	}
 	if yes, err := s.starting(r.Context(), sb); yes || err != nil {

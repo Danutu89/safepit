@@ -135,6 +135,7 @@ func TestRealFirecrackerRunningSurvivesItsNode(t *testing.T) {
 				}
 			}
 			endFirstNode(t, "TestFirecrackerKeptNodeHelper", dir, how, "SAFEPIT_TEST_KEPT=1", "SAFEPIT_TEST_READY="+ready)
+			nodeWithoutKey(t, dir)
 			n := firecrackerKeptNode(t, dir, 0)
 			defer func() {
 				for _, id := range []string{"kept", "paused"} {
@@ -203,6 +204,33 @@ func TestRealFirecrackerRunningSurvivesItsNode(t *testing.T) {
 			guestSays(t, e, "export http_proxy=http://127.0.0.1:3128; wget -qO- "+up.URL+" 2>/dev/null || curl -s --noproxy '' "+up.URL, "upstream got the key")
 			guestSays(t, resumed(t, n, "paused"), "echo awake", "awake\n")
 		})
+	}
+}
+
+// nodeWithoutKey is a node that can't read the records of the VMs in dir: it
+// says so, has no proxy for them, and leaves them to the next one.
+func nodeWithoutKey(t *testing.T, dir string) {
+	t.Helper()
+	key := filepath.Join(dir, "hibernate-key")
+	if err := os.Rename(key, key+".away"); err != nil {
+		t.Fatal(err)
+	}
+	n := firecrackerKeptNode(t, dir, 0)
+	for _, id := range []string{"kept", "paused"} {
+		s, err := n.Get(id)
+		if err != nil || s.State != proto.StateError || !strings.Contains(s.StateReason, "key") {
+			t.Errorf("%s without the key of its record: %+v %v", id, s, err)
+		}
+		if _, err := n.acquire(t.Context(), id); err == nil {
+			t.Errorf("%s can be used without its record", id)
+		}
+	}
+	n.reap(t.Context())
+	if err := n.Close(); err != nil {
+		t.Error(err)
+	}
+	if err := os.Rename(key+".away", key); err != nil {
+		t.Fatal(err)
 	}
 }
 

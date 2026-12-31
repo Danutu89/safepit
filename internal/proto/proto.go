@@ -91,6 +91,8 @@ const (
 	NodeFeatureAgentAccounts = "agent_accounts"
 	// NodeFeatureRun: NodeCreateRequest.Run.
 	NodeFeatureRun = "run"
+	// NodeFeatureMove: the calls of move.go, and HeartbeatRequest.Moves.
+	NodeFeatureMove = "move"
 	// NodeFeatureGuard: PUT /internal/v1/sandboxes/{id}/guard.
 	NodeFeatureGuard = "guard"
 	// NodeFeatureGuardTimes: NodeGuard.IdlePauseSec, IdlePause and MaxRun, and an
@@ -103,7 +105,7 @@ const (
 )
 
 // NodeFeatures are those of this version.
-var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun, NodeFeatureGuard, NodeFeatureGuardTimes, NodeFeatureGuardCPU, NodeFeatureGuardEgress}
+var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun, NodeFeatureGuard, NodeFeatureGuardTimes, NodeFeatureGuardCPU, NodeFeatureGuardEgress, NodeFeatureMove}
 
 // ---- Public API ----
 
@@ -164,7 +166,7 @@ type Sandbox struct {
 	NodeID      string `json:"node_id"`
 	Runtime     string `json:"runtime"`
 	State       string `json:"state"`
-	StateReason string `json:"state_reason,omitempty"` // why it is lost, when its node knows
+	StateReason string `json:"state_reason,omitempty"` // why it is lost or can't be used, when its node knows
 	// PauseReason is one of PausedBy*, for a paused or hibernated sandbox. Only
 	// GET /v1/sandboxes/{id}, pause and resume tell it.
 	PauseReason string            `json:"pause_reason,omitempty"`
@@ -745,6 +747,11 @@ type NodeSandbox struct {
 	Size      *Size       `json:"size,omitempty"`
 	NextSize  *Size       `json:"next_size,omitempty"`
 	Run       *SandboxRun `json:"run,omitempty"`
+	// StateReason, with StateError, is why nobody can use the sandbox although
+	// its VM runs: the node can't use its record. The state on the gateway's
+	// record stays the one from before: another version of the node may take the
+	// sandbox back.
+	StateReason string `json:"state_reason,omitempty"`
 	// RunEndsAt, with NodeGuard.MaxRun: when it is paused, as things are now.
 	RunEndsAt *time.Time `json:"run_ends_at,omitempty"`
 	CPULimit  *CPULimit  `json:"cpu_limit,omitempty"`
@@ -792,6 +799,12 @@ type HeartbeatRequest struct {
 	// States are those of its sandboxes. It leaves out those that are changing
 	// now, and all of them while the gateway doesn't have all of its events.
 	States map[string]string `json:"states,omitempty"`
+	// Draining: the node stops soon and takes no new sandboxes. A gateway that
+	// doesn't know it finds out when the node refuses one.
+	Draining bool `json:"draining,omitempty"`
+	// Moves are the moves that the node is in, out or in, by sandbox: the id of
+	// each. Whichever is over gets a MoveSettle. SandboxIDs has those as well.
+	Moves map[string]string `json:"moves,omitempty"`
 }
 
 // NodeUsage is how much the sandboxes of a node used.

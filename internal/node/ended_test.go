@@ -185,3 +185,15 @@ func TestEndedSandboxesAreForgotten(t *testing.T) {
 		t.Errorf("%d kept, old %v, first %v, sb0 %v", size, n.gone("old"), n.gone("first"), n.gone("sb0"))
 	}
 }
+
+func TestEndedSince(t *testing.T) {
+	n, _ := newHookNode(t, Config{})
+	now := time.Now()
+	n.mu.Lock()
+	n.rememberEnded("before", "x", now.Add(-time.Second))
+	n.rememberEnded("after", "out of memory", now.Add(time.Second))
+	n.mu.Unlock()
+	if got := n.EndedSince(now); len(got) != 1 || got["after"] != "out of memory" {
+		t.Errorf("%v", got)
+	}
+}

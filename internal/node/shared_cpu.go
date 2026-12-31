@@ -323,6 +323,10 @@ func (n *Node) watchCPUs(ctx context.Context, now time.Time) {
 		if !e.op.TryLock() {
 			continue // the next look has it
 		}
+		if n.moved() { // the next process looks at them
+			e.op.Unlock()
+			return
+		}
 		switch {
 		case e.state.get() == proto.StateDestroyed:
 		case e.guard.CPU != nil:

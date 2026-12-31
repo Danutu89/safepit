@@ -284,6 +284,15 @@ func (m *meter) save() {
 	m.failed = err != nil
 }
 
+// retire has it count and save nothing more: another process does.
+func (m *meter) retire() {
+	m.saving.Lock()
+	defer m.saving.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.path = ""
+}
+
 func (m *meter) saveDue() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()

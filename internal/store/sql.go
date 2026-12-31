@@ -30,18 +30,32 @@ import (
 //	sqlite:<path>                 SQLite (WAL, embedded migrations)
 //	postgres://… / postgresql://… Postgres
 func Open(dsn string) (Store, error) {
+	return OpenWith(context.Background(), dsn, MigrateOptions{})
+}
+
+// OpenWith is Open that migrates a SQL database as o says. ctx is for the
+// opening alone.
+func OpenWith(ctx context.Context, dsn string, o MigrateOptions) (Store, error) {
 	switch {
 	case dsn == "memory":
 		return NewMemory(), nil
 	case strings.HasPrefix(dsn, "file:"):
 		return OpenFile(strings.TrimPrefix(dsn, "file:"))
 	case strings.HasPrefix(dsn, "sqlite:"):
-		return OpenSQLite(strings.TrimPrefix(dsn, "sqlite:"))
+		return sqlStore(openSQLiteFile(ctx, strings.TrimPrefix(dsn, "sqlite:"), o))
 	case strings.HasPrefix(dsn, "postgres://"), strings.HasPrefix(dsn, "postgresql://"):
-		return OpenPostgres(dsn)
+		return sqlStore(openPostgres(ctx, dsn, o, migrationsFor(true)))
 	default:
 		return nil, fmt.Errorf("store: unknown dsn %q (want memory, file:, sqlite: or postgres://)", DSNKind(dsn))
 	}
+}
+
+// sqlStore keeps a nil *SQL from becoming a Store that isn't nil.
+func sqlStore(s *SQL, err error) (Store, error) {
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
 // NewSQLiteDSN returns the DSN for a SQLite file with WAL, busy_timeout and
@@ -69,6 +83,9 @@ type SQL struct {
 	rdb *sql.DB
 	pg  bool
 	wal bool // SQLite, and its journal is a WAL
+
+	file       string      // of SQLite
+	migrations []migration // migrationsFor, or others in a test
 
 	walMax int64        // walLimit, or less in a test
 	writes atomic.Int64 // counted for boundWAL
@@ -394,6 +411,10 @@ const sqliteReaders = 4
 // busy_timeout and foreign keys are enabled; a single connection for all that
 // writes avoids SQLITE_BUSY between writers.
 func OpenSQLite(path string) (*SQL, error) {
+	return openSQLiteFile(context.Background(), path, MigrateOptions{})
+}
+
+func openSQLiteFile(ctx context.Context, path string, o MigrateOptions) (*SQL, error) {
 	if path == "" {
 		return nil, errors.New("store: sqlite path is required")
 	}
@@ -403,18 +424,18 @@ func OpenSQLite(path string) (*SQL, error) {
 	if err := makeSQLitePrivate(path); err != nil {
 		return nil, err
 	}
-	return openSQLite("sqlite", path)
+	return openSQLite(ctx, "sqlite", path, o, migrationsFor(false))
 }
 
-func openSQLite(driver, path string) (*SQL, error) {
+func openSQLite(ctx context.Context, driver, path string, o MigrateOptions, all []migration) (*SQL, error) {
 	db, err := sql.Open(driver, NewSQLiteDSN(path))
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
-	s := &SQL{db: db, rdb: db, walMax: walLimit}
-	if err := s.init(context.Background()); err != nil {
+	s := &SQL{db: db, rdb: db, walMax: walLimit, file: path, migrations: all}
+	if err := s.init(ctx, o); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -488,6 +509,23 @@ const pgMaxConns = 20
 
 // OpenPostgres opens a Postgres-backed store.
 func OpenPostgres(dsn string) (*SQL, error) {
+	return openPostgres(context.Background(), dsn, MigrateOptions{}, migrationsFor(true))
+}
+
+func openPostgres(ctx context.Context, dsn string, o MigrateOptions, all []migration) (*SQL, error) {
+	db, err := openPgx(dsn)
+	if err != nil {
+		return nil, err
+	}
+	s := &SQL{db: db, rdb: db, pg: true, migrations: all}
+	if err := s.init(ctx, o); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func openPgx(dsn string) (*sql.DB, error) {
 	// The driver's own parse errors quote the DSN and may show its password.
 	if _, err := pgx.ParseConfig(dsn); err != nil {
 		if _, err := url.Parse(dsn); err != nil {
@@ -502,15 +540,10 @@ func OpenPostgres(dsn string) (*SQL, error) {
 	db.SetMaxOpenConns(pgMaxConns)
 	db.SetMaxIdleConns(pgMaxConns)
 	db.SetConnMaxIdleTime(5 * time.Minute)
-	s := &SQL{db: db, rdb: db, pg: true}
-	if err := s.init(context.Background()); err != nil {
-		db.Close()
-		return nil, err
-	}
-	return s, nil
+	return db, nil
 }
 
-func (s *SQL) init(ctx context.Context) error {
+func (s *SQL) init(ctx context.Context, o MigrateOptions) error {
 	// The first ping opens the connection, which runs the DSN's pragmas.
 	err := s.db.PingContext(ctx)
 	for attempt := 0; !s.pg && isBusyErr(err) && attempt < maxBusyRetries; attempt++ {
@@ -546,14 +579,21 @@ func (s *SQL) init(ctx context.Context) error {
 			}
 		}
 	}
-	return s.migrate(ctx)
+	return s.migrate(ctx, o)
 }
 
 type migration struct {
 	version int
 	sql     string
-	then    []string // statements that have a ; of their own
+	// concurrently is for one that only makes and drops indexes of tables that
+	// may be long, with IF NOT EXISTS and IF EXISTS. On a Postgres database that
+	// is in use each of its statements runs CONCURRENTLY, and none in a
+	// transaction.
+	concurrently bool
+	then         []string // statements that have a ; of their own
 }
+
+func (m migration) statements() []string { return append(splitStatements(m.sql), m.then...) }
 
 // sqliteSchema is migration 1 for SQLite: the equivalent of schema.sql with
 // SQLite types (timestamps as unix nanoseconds, JSON metadata as TEXT).
@@ -797,8 +837,8 @@ func migrationsFor(pg bool) []migration {
 			{version: 12, sql: "ALTER TABLE secrets ADD COLUMN IF NOT EXISTS config TEXT NOT NULL DEFAULT ''"},
 			{version: 13, sql: "ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS state_reason TEXT NOT NULL DEFAULT ''"},
 			{version: 14, sql: "ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS agent_auth TEXT NOT NULL DEFAULT ''; " + authProfilesSchema(pg)},
-			{version: 15, sql: listIndexes},
-			{version: 16, sql: parentIndex},
+			{version: 15, sql: listIndexes, concurrently: true},
+			{version: 16, sql: parentIndex, concurrently: true},
 			{version: 17, sql: "ALTER TABLE sandboxes ADD COLUMN IF NOT EXISTS desktop_link_gen BIGINT NOT NULL DEFAULT 0"},
 			{version: 18, sql: webhooksSchema(pg)},
 			{version: 19, sql: callsSchema(pg)},
@@ -815,11 +855,15 @@ func migrationsFor(pg bool) []migration {
 			{version: 30, sql: runsSchema(pg)},
 			{version: 31, sql: defaultSizeSchema(pg)},
 			{version: 32, sql: queueSchema(pg)},
-			{version: 33, sql: ownerUseIndex},
+			{version: 33, sql: ownerUseIndex, concurrently: true},
 			{version: 34, sql: guardsSchema(pg)},
 			{version: 35, sql: ownerCPUSchema(pg)},
 			{version: 36, sql: diskSchema(pg), then: diskTriggers(pg, false)},
 			{version: 37, sql: ownNodesSchema(pg), then: ownNodeTriggers(pg)},
+			{version: 38, sql: "ALTER TABLE replicas ADD COLUMN IF NOT EXISTS draining BOOLEAN NOT NULL DEFAULT false"},
+			{version: 39, sql: movesSchema(pg)},
+			{version: 40, sql: replicaNamesSchema(pg)},
+			{version: 41, sql: movingIndex, concurrently: true},
 		}
 	}
 	return []migration{
@@ -860,6 +904,10 @@ func migrationsFor(pg bool) []migration {
 		{version: 35, sql: ownerCPUSchema(pg)},
 		{version: 36, sql: diskSchema(pg), then: diskTriggers(pg, false)},
 		{version: 37, sql: ownNodesSchema(pg), then: ownNodeTriggers(pg)},
+		{version: 38, sql: "ALTER TABLE replicas ADD COLUMN draining INTEGER NOT NULL DEFAULT 0"},
+		{version: 39, sql: movesSchema(pg)},
+		{version: 40, sql: replicaNamesSchema(pg)},
+		{version: 41, sql: movingIndex},
 	}
 }
 
@@ -871,51 +919,11 @@ func (s *SQL) txLock(ctx context.Context, tx *sql.Tx, name string) error {
 	if !s.pg {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('safepit/' || current_schema() || '/' || $1::text, 0))", name)
+	_, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock("+pgLockKey+")", name)
 	return err
 }
 
-func (s *SQL) migrate(ctx context.Context) error {
-	return s.withTx(ctx, func(tx *sql.Tx) error { return s.migrateTx(ctx, tx) })
-}
-
-func (s *SQL) migrateTx(ctx context.Context, tx *sql.Tx) error {
-	// Replicas starting together take turns: CREATE TABLE IF NOT EXISTS is not
-	// safe against a concurrent one on Postgres.
-	if err := s.txLock(ctx, tx, "migrate"); err != nil {
-		return fmt.Errorf("store: migration lock: %w", err)
-	}
-	var appliedCol string
-	if s.pg {
-		appliedCol = "TIMESTAMPTZ NOT NULL"
-	} else {
-		appliedCol = "INTEGER NOT NULL"
-	}
-	if _, err := tx.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at "+appliedCol+")"); err != nil {
-		return fmt.Errorf("store: schema_migrations: %w", err)
-	}
-	var current int
-	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations").Scan(&current); err != nil {
-		return err
-	}
-	for _, m := range migrationsFor(s.pg) {
-		if m.version <= current {
-			continue
-		}
-		for _, stmt := range append(splitStatements(m.sql), m.then...) {
-			if _, err := tx.ExecContext(ctx, s.rebind(stmt)); err != nil {
-				return fmt.Errorf("store: migration %d: %w", m.version, err)
-			}
-		}
-		args := []any{m.version, s.timeArg(time.Now().UTC())}
-		q := "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)"
-		if _, err := tx.ExecContext(ctx, s.rebind(q), args...); err != nil {
-			return err
-		}
-		current = m.version
-	}
-	return nil
-}
+const pgLockKey = "hashtextextended('safepit/' || current_schema() || '/' || $1::text, 0)"
 
 // splitStatements splits a SQL file into statements, ignoring ';' inside
 // string literals and -- line comments.
@@ -1324,7 +1332,7 @@ func (s *SQL) insertSandboxRow(ctx context.Context, tx *sql.Tx, sb Sandbox) erro
 	return err
 }
 
-const selectSandboxCols = "id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at, api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended, told_state, told_at, name, secret_state, run, end_reason, guard_due, (SELECT suspended_at FROM owners WHERE owners.id = sandboxes.owner_id)"
+const selectSandboxCols = "id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at, api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended, told_state, told_at, name, secret_state, run, end_reason, guard_due, move_id, move_to, moves, (SELECT suspended_at FROM owners WHERE owners.id = sandboxes.owner_id)"
 
 func scanSandbox(sc interface{ Scan(...any) error }) (Sandbox, error) {
 	var sb Sandbox
@@ -1333,7 +1341,7 @@ func scanSandbox(sc interface{ Scan(...any) error }) (Sandbox, error) {
 	err := sc.Scan(&sb.ID, &sb.OwnerID, &sb.TemplateID, &nodeID, &sb.Runtime, &sb.State,
 		&snapKey, &parentID, &metaRaw, &expires, &previewAuth, &created, &updated, &deleted,
 		&sb.APIKeyID, &sb.EgressPolicy, &sb.IdlePauseSec, &sb.IdleDeleteSec, &sb.StateReason, &sb.AgentAuth, &sb.DesktopLinkGen,
-		&sb.VCPUs, &sb.MemoryMiB, &sb.DiskMiB, &sb.StoredBytes, &sb.FromSnapshot, &sb.Suspended, &sb.ToldState, &sb.ToldAt, &sb.Name, &sb.SecretState, &sb.Run, &sb.EndReason, &due, &suspended)
+		&sb.VCPUs, &sb.MemoryMiB, &sb.DiskMiB, &sb.StoredBytes, &sb.FromSnapshot, &sb.Suspended, &sb.ToldState, &sb.ToldAt, &sb.Name, &sb.SecretState, &sb.Run, &sb.EndReason, &due, &sb.MoveID, &sb.MoveTo, &sb.Moves, &suspended)
 	if err != nil {
 		return Sandbox{}, err
 	}
@@ -1389,13 +1397,16 @@ func (s *SQL) updateSandbox(sb Sandbox) (string, []any, error) {
 		return "", nil, err
 	}
 	q := `UPDATE sandboxes SET
-		owner_id = ?, template_id = ?, node_id = ?, runtime = ?, state = ?, snapshot_key = ?,
-		suspended = CASE WHEN node_id = ? THEN suspended ELSE '' END,
-		guard_due = CASE WHEN COALESCE(node_id, '') = ? THEN guard_due ELSE ? END,
+		owner_id = ?, template_id = ?, runtime = ?, snapshot_key = ?,
+		node_id = CASE WHEN moves = ? THEN ? ELSE node_id END, state = CASE WHEN moves = ? THEN ? ELSE state END,
+		suspended = CASE WHEN moves <> ? OR node_id = ? THEN suspended ELSE '' END,
+		guard_due = CASE WHEN moves <> ? OR COALESCE(node_id, '') = ? THEN guard_due ELSE ? END,
 		parent_id = ?, metadata = ` + s.metaExpr() + `, preview_auth = ?, updated_at = ?, deleted_at = ?
 		WHERE id = ? AND deleted_at IS NULL`
 	return q, []any{
-		sb.OwnerID, sb.TemplateID, nullStr(sb.NodeID), sb.Runtime, sb.State, nullStr(sb.SnapshotKey), sb.NodeID, sb.NodeID, s.boolArg(true),
+		sb.OwnerID, sb.TemplateID, sb.Runtime, nullStr(sb.SnapshotKey),
+		sb.Moves, nullStr(sb.NodeID), sb.Moves, sb.State, sb.Moves, sb.NodeID,
+		sb.Moves, sb.NodeID, s.boolArg(true),
 		nullStr(sb.ParentID), meta, sb.PreviewAuth, s.timeArg(now), s.timePtr(sb.DeletedAt), sb.ID}, nil
 }
 
@@ -1483,7 +1494,9 @@ func (s *SQL) ListNodeSandboxes(ctx context.Context, nodeID string) ([]Sandbox, 
 	return s.sandboxes(ctx, nodeSandboxesQuery, nodeID)
 }
 
-const countByNodeQuery = "SELECT node_id, COUNT(*) FROM sandboxes WHERE deleted_at IS NULL AND node_id IS NOT NULL AND state <> 'lost' GROUP BY node_id"
+// One that moves needs its place on both nodes.
+const countByNodeQuery = "SELECT node_id, COUNT(*) FROM sandboxes WHERE deleted_at IS NULL AND node_id IS NOT NULL AND state <> 'lost' GROUP BY node_id " +
+	"UNION ALL SELECT move_to, COUNT(*) FROM sandboxes WHERE deleted_at IS NULL AND move_id <> '' AND state <> 'lost' GROUP BY move_to"
 
 func (s *SQL) CountSandboxesByNode(ctx context.Context) (map[string]int, error) {
 	rows, err := s.query(ctx, countByNodeQuery)
@@ -1498,7 +1511,7 @@ func (s *SQL) CountSandboxesByNode(ctx context.Context) (map[string]int, error) 
 		if err := rows.Scan(&id, &n); err != nil {
 			return nil, err
 		}
-		out[id] = n
+		out[id] += n
 	}
 	return out, rows.Err()
 }

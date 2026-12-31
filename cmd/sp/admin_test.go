@@ -136,7 +136,7 @@ func TestAdminCommandErrors(t *testing.T) {
 		"token create store":     {[]string{"token", "create", "--store=none:x"}, "none"},
 		"token revoke store":     {[]string{"token", "revoke", "a", "--store=none:x"}, "none"},
 		"node":                   {[]string{"node"}, "usage: sp node ls"},
-		"node word":              {[]string{"node", "drain"}, `unknown node command "drain"`},
+		"node word":              {[]string{"node", "empty"}, `unknown node command "empty"`},
 		"node ls store":          {[]string{"node", "ls", "--store=none:x"}, "none"},
 		"node rotate":            {[]string{"node", "rotate", dir}, "usage: sp node rotate <id>"},
 		"node rotate unknown":    {[]string{"node", "rotate", "n9", dir}, "not found"},

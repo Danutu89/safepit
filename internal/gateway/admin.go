@@ -50,7 +50,7 @@ func NewAdminID() string { return newID(adminIDPrefix) }
 func isAdminID(id string) bool { return strings.HasPrefix(id, adminIDPrefix) }
 
 // adminFeatures are the parts of the contract that work.
-var adminFeatures = []string{"keys", "secrets", "rollout", "nodes", "join_tokens", "on_behalf", "limits", "suspension", "defaults", "usage", "events", "agent_accounts", "run", "sizes", "snapshot_events", "queue", "owner_guard", "disk_usage", "owner_nodes"}
+var adminFeatures = []string{"keys", "secrets", "rollout", "nodes", "join_tokens", "on_behalf", "limits", "suspension", "defaults", "usage", "events", "agent_accounts", "run", "sizes", "snapshot_events", "queue", "owner_guard", "disk_usage", "owner_nodes", "moves"}
 
 // ownerID is what a new owner may be called. An older one with another name is
 // there already, see ownerIn.
@@ -88,6 +88,10 @@ func (s *Server) adminRoutes() {
 	m.HandleFunc("PATCH /admin/v1/nodes/{node}", s.handleAdminUpdateNode)
 	m.HandleFunc("POST /admin/v1/nodes/{node}/rotate", s.handleAdminRotateNode)
 	m.HandleFunc("POST /admin/v1/nodes/{node}/revoke", s.handleAdminRevokeNode)
+	m.HandleFunc("POST /admin/v1/nodes/{node}/drain", s.handleAdminDrainNode) // moves_ask.go
+	m.HandleFunc("GET /admin/v1/nodes/{node}/drain", s.handleAdminNodeDrain)
+	m.HandleFunc("POST /admin/v1/sandboxes/{id}/move", s.handleAdminMoveSandbox)
+	m.HandleFunc("GET /admin/v1/sandboxes/{id}/move", s.handleAdminSandboxMove)
 
 	m.HandleFunc("GET /admin/v1/join-tokens", s.handleAdminJoinTokens)
 	m.HandleFunc("POST /admin/v1/join-tokens", s.handleAdminCreateJoinToken)
@@ -118,6 +122,8 @@ func (s *Server) AdminHandler() http.Handler {
 			return
 		}
 		defer done()
+		defer s.opened(r, false, 0)()
+		s.lastAnswer(w, r)
 		if len(r.Header.Values("Origin")) > 0 {
 			s.writeErr(w, r, &apiError{code: http.StatusForbidden, msg: "the admin API is not for browsers"})
 			return
@@ -508,6 +514,8 @@ func adminNode(n store.Node, sandboxes int, now time.Time) proto.AdminNode {
 		state = proto.NodeRevoked
 	case now.Sub(n.LastHeartbeat) > NodeTTL:
 		state = proto.NodeOffline
+	case n.State == proto.NodeDraining:
+		state = proto.NodeDraining
 	}
 	return proto.AdminNode{ID: n.ID, OwnerID: n.OwnerID, State: state, Cordoned: n.Cordoned, Runtime: n.Runtime, Version: n.Version, URL: n.URL,
 		Capacity: n.Capacity, Sandboxes: sandboxes, CPUTemplate: n.CPUTemplate, SnapshotsShared: n.SnapshotsShared,
@@ -522,23 +530,13 @@ func forOwner(r *http.Request, owner string) bool {
 }
 
 func (s *Server) handleAdminNodes(w http.ResponseWriter, r *http.Request) {
-	nodes, err := s.cfg.Store.ListNodes(r.Context())
-	var active map[string]int
-	if err == nil {
-		active, err = s.cfg.Store.CountSandboxesByNode(r.Context())
-	}
+	nodes, err := s.Nodes(r.Context())
 	if err != nil {
 		s.writeErr(w, r, s.storeErr(err))
 		return
 	}
-	out := make([]proto.AdminNode, 0, len(nodes))
-	for _, n := range nodes {
-		if forOwner(r, n.OwnerID) {
-			out = append(out, adminNode(n, active[n.ID], time.Now()))
-		}
-	}
-	slices.SortFunc(out, func(a, b proto.AdminNode) int { return cmp.Compare(a.ID, b.ID) })
-	writeJSON(w, http.StatusOK, out)
+	nodes = slices.DeleteFunc(nodes, func(n proto.AdminNode) bool { return !forOwner(r, n.OwnerID) })
+	writeJSON(w, http.StatusOK, nodes)
 }
 
 func (s *Server) nodeOf(r *http.Request) (proto.AdminNode, error) {

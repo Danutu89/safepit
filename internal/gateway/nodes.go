@@ -49,6 +49,7 @@ type nodeConn struct {
 	// promoteMu is held from the write that makes the pending token the current
 	// one in the node's row until token has it too: see promoteNode.
 	promoteMu  sync.Mutex
+	directURL  string // as the node gave it, "" = tunnel mode
 	base       string // "http://10.0.0.5:7070" (direct) or "http://tunnel" (tunnel)
 	client     *http.Client
 	pool       chan net.Conn // tunnel mode only
@@ -215,11 +216,14 @@ var directConnectTimeout = 10 * time.Second
 func (s *Server) newNodeConn(id, token, directURL string) *nodeConn {
 	nc := newNodeConn(id, token, directURL)
 	nc.log = s.log
+	if t, ok := nc.client.Transport.(*http.Transport); ok {
+		nc.client.Transport = &nodeTransport{Transport: t, s: s, nc: nc}
+	}
 	return nc
 }
 
 func newNodeConn(id, token, directURL string) *nodeConn {
-	nc := &nodeConn{id: id, token: token}
+	nc := &nodeConn{id: id, token: token, directURL: directURL}
 	if directURL != "" {
 		nc.base = strings.TrimRight(directURL, "/")
 		nc.client = &http.Client{CheckRedirect: noRedirect, Transport: &http.Transport{
@@ -679,7 +683,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	nc := s.newNodeConn(req.ID, tok, req.URL)
 	nc.learn(req.Features)
 	s.nodes.put(nc)
-	s.nodeReported(req.ID, req.SandboxIDs, slices.Contains(req.Features, proto.NodeFeatureStates), nil)
+	s.nodeReported(req.ID, req.SandboxIDs, slices.Contains(req.Features, proto.NodeFeatureStates), nil, nil)
 	s.log.Info("node registered", "node", req.ID, "owner", owner, "runtime", req.Runtime, "mode", map[bool]string{true: "tunnel", false: "direct"}[req.URL == ""])
 	writeJSON(w, http.StatusOK, proto.RegisterNodeResponse{
 		NodeToken:           tok,
@@ -877,7 +881,7 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	var hb proto.HeartbeatRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&hb); err != nil {
-		hb.SandboxIDs, hb.Usage, hb.States = nil, nil, nil // maybe cut short: it proves nothing
+		hb.SandboxIDs, hb.Usage, hb.States, hb.Moves = nil, nil, nil, nil // maybe cut short: it proves nothing
 	}
 	if !storableText(hb.CPUTemplate) || !storableInt(hb.Sandboxes) {
 		s.writeErr(w, r, &apiError{code: http.StatusBadRequest, msg: "a field has a NUL or a number over 32 bits"})
@@ -916,6 +920,9 @@ func (s *Server) recordHeartbeat(ctx context.Context, n store.Node, presented st
 	n.LastHeartbeat = now
 	n.Sandboxes = hb.Sandboxes
 	n.State = "ready"
+	if hb.Draining {
+		n.State = proto.NodeDraining // until it registers again
+	}
 	n.CPUTemplate = hb.CPUTemplate
 	n.SnapshotsShared = hb.SnapshotsShared && n.OwnerID == ""
 	n.Features = storedFeatures(hb.Features)
@@ -965,7 +972,10 @@ func (s *Server) recordHeartbeat(ctx context.Context, n store.Node, presented st
 	if nc, ok := s.nodes.get(n.ID); ok {
 		nc.learn(hb.Features)
 	}
-	s.nodeReported(n.ID, hb.SandboxIDs, tells, hb.States)
+	s.nodeReported(n.ID, hb.SandboxIDs, tells, hb.States, hb.Moves)
+	if n.OwnerID == "" { // the others are in none
+		s.settleMoves(n.ID, hb.Moves)
+	}
 	s.noteStored(ctx, n.ID, hb.Stored)
 	return newToken, true, nil
 }
@@ -1044,6 +1054,10 @@ func (s *Server) handleTunnel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if s.refusesTunnel(n.ID) {
+		s.writeErr(w, r, errStopping)
+		return
+	}
 	nc, ok := s.nodes.get(n.ID)
 	if !ok {
 		// HA: the node registered through another replica (or before this
@@ -1107,6 +1121,8 @@ func (s *Server) nodeSyncLoop() {
 		select {
 		case <-s.baseCtx.Done():
 			return
+		case <-s.movedOn:
+			return // the tokens change without this process now
 		case <-t.C:
 			s.syncNodes()
 		}
@@ -1133,6 +1149,9 @@ func (s *Server) syncNodes() {
 	}
 	changedRoutes := false
 	for _, nc := range conns {
+		if s.replaced.Load() && !s.ha {
+			return // the rows are the next process's
+		}
 		if nc.look() {
 			changedRoutes = true // the other replicas should not wait here for it
 		}
@@ -1156,6 +1175,9 @@ func (s *Server) syncNodes() {
 		if s.ha && row.TokenEnc != "" {
 			if newTok, derr := cluster.Decrypt(s.clusterSecret, row.TokenEnc); derr == nil {
 				nc.setToken(newTok)
+				// It registered through another replica, maybe as a new process:
+				// the tunnels that are parked here may lead to the one before.
+				nc.dropParked()
 				s.dropRelayConnsForNode(nc.id)
 				continue
 			}

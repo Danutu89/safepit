@@ -139,7 +139,7 @@ func TestGVisorSweepClearsThePreviousNode(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(g.DataDir, "sbold", "sock"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.sweep(); err != nil {
+	if err := g.SweepLeftovers(); err != nil {
 		t.Fatal(err)
 	}
 	wantNoEntries(t, g.DataDir)

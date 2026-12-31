@@ -398,25 +398,158 @@ func TestStopTakesNothingNewOverHTTP2(t *testing.T) {
 	}
 }
 
+// checkFinished wants all of the output and the exit code from each of execs.
+func checkFinished(t *testing.T, ends <-chan execEnd) {
+	t.Helper()
+	for range 3 {
+		e := <-ends
+		if e.how == "mcp" {
+			if e.err != nil || !strings.Contains(e.out, "end") || !strings.Contains(e.out, "7") {
+				t.Errorf("%+v", e)
+			}
+		} else if e.err != nil || e.code != 7 || e.out != "begun\nend\n" {
+			t.Errorf("%+v", e)
+		}
+	}
+}
+
+// refused wants a 503 for a command, which did not run.
+func (s *stopper) refused(a *api, id string) {
+	s.t.Helper()
+	code, body := a.doBody("POST", "/v1/sandboxes/"+id+"/exec", proto.ExecRequest{Shell: "touch " + s.path("late")})
+	if code != http.StatusServiceUnavailable {
+		s.t.Errorf("a command during the stop: %d %s", code, body)
+	}
+}
+
 // With --ha the other replicas still send requests to the node of one that
-// stops, so there it ends with the signal.
-func TestStopOfAReplicaCutsItsOwnCommands(t *testing.T) {
-	dir, err := os.MkdirTemp("", "h") // short, for the relay's socket
+// stops: also what came through them gets to its end, and new sandboxes go to
+// other nodes.
+func TestStopOfAReplicaLetsItsNodeFinish(t *testing.T) {
+	dir := shortTemp(t)
+	db := "sqlite:" + filepath.Join(dir, "sp.db")
+	s := startStopper(t, app.Config{HA: true, DataDir: dir, Store: db, NodeID: "n1", HeartbeatInterval: 50 * time.Millisecond})
+	other := plainGateway(t, app.Config{HA: true, DataDir: dir, Store: db, Domain: "safepit-test.local"})
+	through := *s.api
+	through.base = other.URL
+	id := createSandbox(t, s.api)
+	ends := s.execs(id, s.held)
+	relayed := make(chan execEnd, 1)
+	go func() {
+		res, err := through.sandbox(id).Exec(context.Background(), proto.ExecRequest{Shell: s.held("relayed")})
+		relayed <- execEnd{"json", res.Stdout, res.ExitCode, err}
+	}()
+	s.begun("stream", "json", "mcp", "relayed")
+
+	done := s.stop(time.Minute)
+	s.refusing()
+	waitFor(t, 5*time.Second, "the node to refuse", func() bool {
+		code, _ := through.doBody("POST", "/v1/sandboxes/"+id+"/exec", proto.ExecRequest{Shell: "true"})
+		return code == http.StatusServiceUnavailable
+	})
+	s.refused(&through, id)
+	if n, err := other.Store.GetNode(t.Context(), "n1"); err != nil || n.State != proto.NodeDraining {
+		t.Errorf("the node is %q for the others: %v", n.State, err)
+	}
+	select {
+	case r := <-done:
+		t.Fatalf("stopped after %v (%v) with commands under way", r.took, r.err)
+	default:
+	}
+	s.letGo()
+	checkFinished(t, ends)
+	if e := <-relayed; e.err != nil || e.code != 7 || e.out != "begun\nend\n" {
+		t.Errorf("through the other replica: %+v", e)
+	}
+	if r := <-done; r.err != nil || s.exists("late") {
+		t.Errorf("stopped after %v: %v; the late command ran: %v", r.took, r.err, s.exists("late"))
+	}
+}
+
+// The same for a node on its own (sp join), which a gateway reaches through its
+// tunnels or directly.
+func TestStopOfANodeLetsCommandsFinish(t *testing.T) {
+	for _, mode := range []string{"tunnel", "direct"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := shortTemp(t)
+			gw := plainGateway(t, app.Config{DataDir: dir, Store: "sqlite:" + filepath.Join(dir, "sp.db"), Domain: "safepit-test.local", HeartbeatInterval: 50 * time.Millisecond})
+			join := func(id string) (*app.App, context.CancelFunc) {
+				t.Helper()
+				ctx, signal := context.WithCancel(context.Background())
+				t.Cleanup(signal)
+				cfg := app.Config{Role: "node", Runtime: "local", DataDir: filepath.Join(dir, id), NodeID: id,
+					GatewayURL: gw.URL, JoinToken: gw.JoinToken, Logger: slog.New(slog.DiscardHandler)}
+				if mode == "direct" {
+					cfg.Listen = freeAddr(t)
+					cfg.AdvertiseURL = "http://" + cfg.Listen
+				}
+				a, err := app.Start(ctx, cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { a.Close() })
+				return a, signal
+			}
+			n1, signal := join("n1")
+			s := &stopper{api: &api{t: t, base: gw.URL, key: gw.APIKey, hc: &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 60 * time.Second}},
+				a: n1, signal: signal, dir: t.TempDir()}
+			id := createSandbox(t, s.api)
+			ends := s.execs(id, s.held)
+			s.begun("stream", "json", "mcp")
+			if open := n1.Node.Open(); open["exec"] != 3 {
+				t.Errorf("open on the node: %v", open)
+			}
+			join("n2")
+
+			done := s.stop(time.Minute)
+			waitFor(t, 5*time.Second, "the node to refuse", func() bool {
+				code, _ := s.doBody("POST", "/v1/sandboxes/"+id+"/exec", proto.ExecRequest{Shell: "true"})
+				return code == http.StatusServiceUnavailable
+			})
+			s.refused(s.api, id)
+			for range 3 {
+				var sb proto.Sandbox
+				if code := s.do("POST", "/v1/sandboxes", proto.CreateSandboxRequest{}, &sb); code != http.StatusCreated || sb.NodeID != "n2" {
+					t.Errorf("a create during the stop: %d, on %q", code, sb.NodeID)
+				}
+			}
+			s.letGo()
+			checkFinished(t, ends)
+			if r := <-done; r.err != nil || s.exists("late") {
+				t.Errorf("stopped after %v: %v; the late command ran: %v", r.took, r.err, s.exists("late"))
+			}
+			join("n1")
+			if n, err := gw.Store.GetNode(t.Context(), "n1"); err != nil || n.State != proto.NodeReady {
+				t.Errorf("the node is %q after its restart: %v", n.State, err)
+			}
+		})
+	}
+}
+
+// A second signal, and the end of the wait, cut what a node on its own runs.
+func TestStopOfANodeCutsAfterTheLimit(t *testing.T) {
+	dir := shortTemp(t)
+	gw := plainGateway(t, app.Config{DataDir: dir, Store: "sqlite:" + filepath.Join(dir, "sp.db"), Domain: "safepit-test.local", HeartbeatInterval: 50 * time.Millisecond})
+	ctx, signal := context.WithCancel(context.Background())
+	defer signal()
+	n1, err := app.Start(ctx, app.Config{Role: "node", Runtime: "local", DataDir: filepath.Join(dir, "n1"), NodeID: "n1",
+		GatewayURL: gw.URL, JoinToken: gw.JoinToken, Logger: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	s := startStopper(t, app.Config{HA: true, DataDir: dir, Store: "sqlite:" + filepath.Join(dir, "sp.db")})
+	t.Cleanup(func() { n1.Close() })
+	s := &stopper{api: &api{t: t, base: gw.URL, key: gw.APIKey, hc: &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 60 * time.Second}},
+		a: n1, signal: signal, dir: t.TempDir()}
 	id := createSandbox(t, s.api)
 	ends := s.execs(id, s.held)
 	s.begun("stream", "json", "mcp")
-	r := <-s.stop(30 * time.Second)
-	if r.took > 20*time.Second {
+	const limit = 500 * time.Millisecond
+	if r := <-s.stop(limit); !errors.Is(r.err, context.DeadlineExceeded) || r.took < limit || r.took > limit+15*time.Second {
 		t.Errorf("stopped after %v: %v", r.took, r.err)
 	}
 	for range 3 {
-		if e := <-ends; e.how != "mcp" && e.err == nil {
-			t.Errorf("%+v", e)
+		if e := <-ends; e.err == nil && !(e.how == "mcp" && strings.Contains(e.out, `"isError":true`)) {
+			t.Errorf("cut, but its client got: %+v", e)
 		}
 	}
 }

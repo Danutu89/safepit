@@ -36,9 +36,9 @@ type noStartError struct{ why proto.StartsBlocked }
 func (e *noStartError) Error() string { return e.why.Message }
 
 // mayStart is why e can't be started now. What runs already may be started again
-// for a rebuild or a new size. Caller holds e.op.
+// for a rebuild, a new size or a move. Caller holds e.op.
 func (e *entry) mayStart() error {
-	if e.guard.NoStart == nil || e.state.get() == proto.StateRunning || e.rebuilding() != nil {
+	if e.guard.NoStart == nil || e.state.get() == proto.StateRunning || e.rebuilding() != nil || e.goesOn {
 		return nil
 	}
 	return &noStartError{*e.guard.NoStart}
@@ -73,6 +73,9 @@ func (n *Node) SetGuard(ctx context.Context, id string, g proto.NodeGuard) (*pro
 	e.out.set(g.Egress)
 	if err := n.saveGuard(e); err != nil {
 		return nil, undo(err)
+	}
+	if !same(old.Egress, g.Egress) {
+		n.askOlder(MsgRate, handoverRate{id, g.Egress})
 	}
 	n.showIdle(e)
 	if old.CPU != nil || g.CPU != nil {
@@ -122,17 +125,39 @@ type savedGuard struct {
 
 // saveGuard writes down what holds for e, or removes what is there when that is
 // nothing. Caller holds e.op.
-func (n *Node) saveGuard(e *entry) error {
+func (n *Node) saveGuard(e *entry) error { return n.writeGuard(e.id, e.guardNow()) }
+
+// guardNow is what the next process, or another node, has to know. Caller holds
+// e.op.
+func (e *entry) guardNow() savedGuard {
 	g := savedGuard{NodeGuard: e.guard, savedClock: e.clock.saved(), Outgoing: e.out.saved()}
 	if e.guard.CPU != nil || e.cpu.Shown != nil {
-		g.CPUUse = &e.cpu
+		cpu := e.cpu
+		g.CPUUse = &cpu
 	}
-	return n.writeGuard(e.id, g)
+	return g
+}
+
+// takeGuard gives e what guardNow said. Caller holds e.op, or is the only one
+// that knows e.
+func (n *Node) takeGuard(e *entry, g savedGuard) {
+	e.guard = g.NodeGuard
+	e.clock.take(g.savedClock, g.MaxRun)
+	e.out.set(g.Egress)
+	e.out.take(g.Outgoing)
+	n.showIdle(e)
+	if g.CPUUse != nil {
+		e.cpu = *g.CPUUse
+		e.shownCPU.Store(e.cpu.Shown)
+	}
 }
 
 func (n *Node) writeGuard(id string, g savedGuard) error {
 	if n.records == nil || n.records.err != nil || !validRecordID(id) {
 		return nil // then the sandbox ends with this process
+	}
+	if n.moved() {
+		return nil // the file is the next process's
 	}
 	path := n.guardPath(id)
 	if g == (savedGuard{}) {
@@ -148,7 +173,7 @@ func (n *Node) writeGuard(id string, g savedGuard) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	return writeDurable(path, b, os.Rename)
+	return n.records.write(path, b)
 }
 
 // dropGuard forgets what holds for a sandbox that has ended. Caller holds e.op.
@@ -182,15 +207,7 @@ func (n *Node) findGuards() {
 					err = json.Unmarshal(b, &g)
 				}
 				if err == nil {
-					e.guard = g.NodeGuard
-					e.clock.take(g.savedClock, g.MaxRun)
-					e.out.set(g.Egress)
-					e.out.take(g.Outgoing)
-					n.showIdle(e)
-					if g.CPUUse != nil {
-						e.cpu = *g.CPUUse
-						e.shownCPU.Store(e.cpu.Shown)
-					}
+					n.takeGuard(e, g)
 				} else {
 					n.log.Warn("what holds for a sandbox can't be read", "sandbox", id, "err", err)
 				}
@@ -200,8 +217,10 @@ func (n *Node) findGuards() {
 				continue
 			}
 		}
-		if err := os.Remove(path); err != nil {
-			n.log.Warn("could not remove what holds for a lost sandbox", "file", f.Name(), "err", err)
-		}
+		n.ownLater(func() {
+			if err := os.Remove(path); err != nil {
+				n.log.Warn("could not remove what holds for a lost sandbox", "file", f.Name(), "err", err)
+			}
+		})
 	}
 }

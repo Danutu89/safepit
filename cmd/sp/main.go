@@ -16,12 +16,10 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/Danutu89/safepit/internal/app"
@@ -45,7 +43,11 @@ func main() {
 	var code int // of the command that ran; with err, 1 if it is 0
 	switch os.Args[1] {
 	case "server":
-		err = cmdServer(os.Args[2:])
+		if isServerUpgrade(os.Args[2:]) {
+			code, err = cmdServerUpgrade(os.Args[3:])
+		} else {
+			err = cmdServer(os.Args[2:])
+		}
 	case "join":
 		err = cmdJoin(os.Args[2:])
 	case "token":
@@ -60,6 +62,8 @@ func main() {
 		err = cmdSecret(os.Args[2:])
 	case "node":
 		err = cmdNode(os.Args[2:])
+	case "migrate":
+		code, err = cmdMigrate(os.Args[2:])
 	case "snapshot":
 		err = cmdSnapshot(os.Args[2:])
 	case "snapshots":
@@ -138,6 +142,8 @@ func main() {
 		code, err = cmdRun(os.Args[2:])
 	case "upgrade", "update":
 		err = cmdUpgrade(os.Args[2:])
+	case "release":
+		err = cmdRelease(os.Args[2:])
 	case "version", "--version", "-v":
 		fmt.Println("safepit", version)
 	case "help", "-h", "-help", "--help":
@@ -196,6 +202,8 @@ type commonFlags struct {
 	egressPriv  *bool
 	capacity    *int
 	nodeID      *string
+	instance    *string
+	handedFor   *time.Duration
 	joinToken   *string
 	advertise   *string
 	listen      *string
@@ -232,6 +240,8 @@ func addNodeFlags(fs *flag.FlagSet, c *commonFlags) {
 	c.nodeID = fs.String("id", "", "node id (default: hostname)")
 	c.snapshots = fs.String("snapshots", "", "snapshot store: disk:<dir> (default <data-dir>/snapshots) or s3://bucket/prefix?endpoint=…&region=…")
 	c.verbose = fs.Bool("v", false, "debug logs")
+	c.instance = fs.String("instance", "", "name of this server among those on the same --data-dir, for sp server handover and status (default: the role)")
+	c.handedFor = fs.Duration("handover-timeout", app.DefaultDrainTimeout, "after sp server handover: how long the old process keeps the connections that are still open")
 }
 
 // hideEnv is for a flag whose default comes from the environment variable env:
@@ -269,6 +279,14 @@ func egressPolicy(allow string, allowPrivate bool) *proto.EgressPolicy {
 }
 
 func cmdServer(args []string) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "handover":
+			return cmdHandover("server", args[1:])
+		case "status":
+			return cmdServerStatus(args[1:])
+		}
+	}
 	fs := flag.NewFlagSet("server", flag.ExitOnError)
 	var c commonFlags
 	addNodeFlags(fs, &c)
@@ -282,6 +300,7 @@ func cmdServer(args []string) error {
 	c.joinToken = fs.String("join-token", os.Getenv("SAFEPIT_JOIN_TOKEN"), "token nodes join with (default: random)")
 	hideEnv(fs, "join-token", "SAFEPIT_JOIN_TOKEN")
 	c.storeKind = fs.String("store", "", "store DSN: sqlite:<path> (default <data-dir>/safepit.db) | file | memory | postgres://…")
+	migrate := fs.String("migrate", "", "auto | off: whether to bring the schema of an older database up to date at the start; with off, sp migrate does it before (default: off with --ha on Postgres, else auto)")
 	previewSecret := fs.String("preview-secret", os.Getenv("SAFEPIT_PREVIEW_SECRET"), "HMAC secret for preview tokens (default: generated and persisted in <data-dir>/preview-secret)")
 	hideEnv(fs, "preview-secret", "SAFEPIT_PREVIEW_SECRET")
 	reaperInterval := fs.Duration("reaper-interval", 30*time.Second, "how often the timeout_sec reaper destroys expired sandboxes (0 = the default)")
@@ -291,10 +310,12 @@ func cmdServer(args []string) error {
 	rateBurst := fs.Int("rate-burst", 0, "per-API-key token bucket burst, up to 1000000 and to a day of --rate-limit, which it needs (0 = ceil(rate-limit), at least 1)")
 	maxPerOwner := fs.Int("max-sandboxes-per-owner", 0, "max live sandboxes per owner (0 = unlimited, 429 above it)")
 	ha := fs.Bool("ha", false, "run as an HA gateway replica on a shared SQL store (gateway/all roles; shared leases, quota, rate limit and node relay)")
-	relayListen := fs.String("relay-listen", "", "with --ha and Postgres, for replicas on several hosts: host:port to take their requests on, over TLS with the cluster secret (default: a Unix socket in --data-dir, for replicas on one host)")
-	relayAdvertise := fs.String("relay-advertise", "", "host:port at which the other replicas reach --relay-listen (default: the same)")
+	relayListen := fs.String("relay-listen", "", "with --ha and Postgres, for replicas on several hosts: host:port to take their requests on, over TLS with the cluster secret, or host:first-last, of which each process takes the first free port, so that one can hand over to another (default: a Unix socket in --data-dir, for replicas on one host)")
+	relayAdvertise := fs.String("relay-advertise", "", "host:port at which the other replicas reach --relay-listen, or as many ports as that has (default: the same)")
 	reusePort := fs.Bool("reuse-port", false, "SO_REUSEPORT on the gateway listener: several gateway processes bind the same --listen port (linux/darwin)")
 	shutdownTimeout := fs.Duration("shutdown-timeout", 30*time.Second, "graceful shutdown: how long to drain in-flight requests (0 = don't wait)")
+	drainDelay := fs.Duration("drain-delay", 15*time.Second, "with --ha: how long a replica that stops goes on serving after /readyz says no, until the load balancer has noticed; skipped when no other replica is there")
+	drainTimeout := fs.Duration("drain-timeout", 0, "with --ha and --role=gateway: how long a replica that stops then waits for all it has, also terminals, tunnels and previews (0 = as long as --shutdown-timeout)")
 	tlsMode := fs.String("tls", "auto", "TLS mode: auto | acme | files | off (auto: files if --tls-cert/--tls-key; acme if a real --domain without explicit --listen/--public-url; else off)")
 	tlsCert := fs.String("tls-cert", "", "files mode: certificate PEM (hot-reloaded)")
 	tlsKey := fs.String("tls-key", "", "files mode: private key PEM (hot-reloaded)")
@@ -316,6 +337,9 @@ func cmdServer(args []string) error {
 	}
 	if *shutdownTimeout < 0 {
 		return fmt.Errorf("--shutdown-timeout %v: must not be negative (0 = don't wait)", *shutdownTimeout)
+	}
+	if err := checkDrain(fs, *ha, *drainDelay, *drainTimeout); err != nil {
+		return err
 	}
 	if *c.storeKind == "" {
 		*c.storeKind = "sqlite:" + filepath.Join(*c.dataDir, "safepit.db")
@@ -348,9 +372,14 @@ func cmdServer(args []string) error {
 			public = defaultPublicURL(scheme, *c.listen)
 		}
 	}
-	ctx, now, stop := stopSignals()
-	defer stop()
-	a, err := app.Start(ctx, app.Config{
+	limit := stopLimit{commands: *shutdownTimeout}
+	if *ha {
+		limit.delay = *drainDelay
+		if *c.role == "gateway" && *drainTimeout > 0 {
+			limit.commands = *drainTimeout
+		}
+	}
+	return serve(app.Config{
 		Role:                 *c.role,
 		Listen:               *c.listen,
 		AdminListen:          *adminListen,
@@ -358,6 +387,7 @@ func cmdServer(args []string) error {
 		PublicURL:            public,
 		DataDir:              *c.dataDir,
 		Store:                *c.storeKind,
+		Migrate:              *migrate,
 		Domain:               *c.domain,
 		PreviewDNS:           *previewDNS,
 		Runtime:              *c.runtime,
@@ -390,6 +420,7 @@ func cmdServer(args []string) error {
 		DefaultEgress:        egressPolicy(*c.egressAllow, false),
 		EgressAllowPrivate:   *c.egressPriv,
 		HA:                   *ha,
+		DrainDelay:           *drainDelay,
 		RelayListen:          *relayListen,
 		RelayAdvertise:       *relayAdvertise,
 		ReusePort:            *reusePort,
@@ -407,34 +438,11 @@ func cmdServer(args []string) error {
 
 		TemplateSnapshotsTrust: *c.shareTrust,
 		TemplateSnapshotsSign:  *c.shareSign,
+		Instance:               *c.instance,
+		HandedOverFor:          *c.handedFor,
+	}, limit, func(a *app.App) {
+		printServerInfo(os.Stderr, a, keyCreateCommand(*c.dataDir, *c.storeKind))
 	})
-	if err != nil {
-		return err
-	}
-	defer a.Close()
-	printServerInfo(os.Stderr, a, keyCreateCommand(*c.dataDir, *c.storeKind))
-	<-ctx.Done()
-	fmt.Fprintln(os.Stderr, "sp: shutting down")
-	if a.Gateway != nil && *shutdownTimeout > 0 {
-		if n := a.Gateway.UnderWay(); n > 0 {
-			fmt.Fprintf(os.Stderr, "sp: letting what runs finish for up to %v (requests: %d); Ctrl-C or SIGTERM again cuts it\n", *shutdownTimeout, n)
-		}
-	}
-	sctx, cancel := context.WithTimeout(now, *shutdownTimeout)
-	defer cancel()
-	err = a.Shutdown(sctx)
-	if now.Err() != nil {
-		return nil // whoever stops it knows
-	}
-	if errors.Is(err, context.DeadlineExceeded) && a.Node != nil && a.Gateway != nil && !*ha {
-		// A server on its own did what it was told: systemd would call the unit failed.
-		fmt.Fprintf(os.Stderr, "sp: cut what had not finished after %v\n", *shutdownTimeout)
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("shutdown: %w", err)
-	}
-	return nil
 }
 
 // defaultPublicURL is http://localhost:<port> for a gateway that localhost
@@ -507,6 +515,9 @@ func checkGatewayURL(url string) error {
 }
 
 func cmdJoin(args []string) error {
+	if len(args) > 0 && args[0] == "handover" {
+		return cmdHandover("join", args[1:])
+	}
 	fs := flag.NewFlagSet("join", flag.ExitOnError)
 	var c commonFlags
 	addNodeFlags(fs, &c)
@@ -514,6 +525,7 @@ func cmdJoin(args []string) error {
 	hideEnv(fs, "token", "SAFEPIT_JOIN_TOKEN")
 	c.advertise = fs.String("advertise-url", "", "direct mode: URL the gateway dials (default: outbound tunnel)")
 	c.listen = fs.String("listen", ":7070", "direct mode listen address")
+	shutdownTimeout := fs.Duration("shutdown-timeout", 30*time.Second, "how long running commands may take to finish at a stop (0 = don't wait)")
 	url, err := parseOneArg(fs, args)
 	if err != nil {
 		// Not repeated: it may be the join token.
@@ -528,9 +540,10 @@ func cmdJoin(args []string) error {
 	if err := checkGatewayURL(url); err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	a, err := app.Start(ctx, app.Config{
+	if *shutdownTimeout < 0 {
+		return fmt.Errorf("--shutdown-timeout %v: must not be negative (0 = don't wait)", *shutdownTimeout)
+	}
+	return serve(app.Config{
 		Role:                "node",
 		DataDir:             *c.dataDir,
 		Runtime:             *c.runtime,
@@ -557,12 +570,9 @@ func cmdJoin(args []string) error {
 
 		TemplateSnapshotsTrust: *c.shareTrust,
 		TemplateSnapshotsSign:  *c.shareSign,
+		Instance:               *c.instance,
+		HandedOverFor:          *c.handedFor,
+	}, stopLimit{commands: *shutdownTimeout}, func(a *app.App) {
+		fmt.Fprintf(os.Stderr, "sp: node %s joined %s\n", a.Node.ID(), url)
 	})
-	if err != nil {
-		return err
-	}
-	defer a.Close()
-	fmt.Fprintf(os.Stderr, "sp: node %s joined %s\n", a.Node.ID(), url)
-	<-ctx.Done()
-	return nil
 }

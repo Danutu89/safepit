@@ -62,7 +62,7 @@ func (nc *nodeConn) away() bool {
 // one is worth a wait.
 func (nc *nodeConn) busy() bool {
 	nc.parkMu.Lock()
-	had := nc.had && len(nc.pool) == 0
+	had := nc.had && len(nc.pool) == 0 && !nc.closed
 	nc.parkMu.Unlock()
 	return had && !nc.away()
 }

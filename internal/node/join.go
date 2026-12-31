@@ -45,6 +45,10 @@ type JoinConfig struct {
 	// role all).
 	Dial func(ctx context.Context) (net.Conn, error)
 
+	// KeepTrying lets the first registration fail: the node has a token and
+	// sandboxes, and nobody else would take its place.
+	KeepTrying bool
+
 	handshake time.Duration // for the gateway to answer a tunnel (0 = tunnelHandshake)
 }
 
@@ -150,19 +154,18 @@ func (n *Node) Join(ctx context.Context, jc JoinConfig) error {
 			n.installTokens(f.Token, f.Previous)
 		}
 	}
+	n.dialing, n.stopDials = context.WithCancel(ctx)
 	resp, err := n.Register(ctx, jc)
-	if err != nil {
+	switch {
+	case err == nil:
+		n.joined(jc, resp)
+	case jc.KeepTrying:
+		n.log.Warn("the gateway can't be reached now", "err", err)
+		go n.keepRegistering(jc)
+	default:
+		n.stopDials()
 		return err
 	}
-	interval := time.Duration(resp.HeartbeatIntervalS) * time.Second
-	if resp.HeartbeatIntervalMs > 0 {
-		interval = time.Duration(resp.HeartbeatIntervalMs) * time.Millisecond
-	}
-	if interval <= 0 {
-		interval = 10 * time.Second
-	}
-	go n.heartbeatLoop(ctx, jc, interval)
-	go n.eventLoop(ctx, jc)
 	if jc.AdvertiseURL == "" {
 		idle := jc.IdleTunnels
 		if idle <= 0 {
@@ -171,6 +174,28 @@ func (n *Node) Join(ctx context.Context, jc JoinConfig) error {
 		go n.tunnelPool(ctx, jc, idle)
 	}
 	return nil
+}
+
+func (n *Node) keepRegistering(jc JoinConfig) {
+	for backoff := reconnectBackoffInitial; sleepCtx(n.dialing, backoff); backoff = nextBackoff(backoff, reconnectBackoffMax) {
+		if resp, err := n.Register(n.dialing, jc); err == nil {
+			n.joined(jc, resp)
+			return
+		}
+	}
+}
+
+// joined starts the heartbeats, once the node is registered.
+func (n *Node) joined(jc JoinConfig, resp proto.RegisterNodeResponse) {
+	interval := time.Duration(resp.HeartbeatIntervalS) * time.Second
+	if resp.HeartbeatIntervalMs > 0 {
+		interval = time.Duration(resp.HeartbeatIntervalMs) * time.Millisecond
+	}
+	if interval <= 0 {
+		interval = 10 * time.Second
+	}
+	go n.heartbeatLoop(n.dialing, jc, interval)
+	go n.eventLoop(n.dialing, jc)
 }
 
 // Reconnect backoff: start fast (≤500 ms), double up to a bound.
@@ -218,6 +243,11 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 // the response is persisted before it is used; a persist failure keeps the
 // old token (the gateway resends the pending token on the next heartbeat).
 func (n *Node) heartbeatOnce(ctx context.Context, jc JoinConfig) (proto.HeartbeatResponse, error) {
+	n.beat.Lock() // none while the node hands over, and none after
+	defer n.beat.Unlock()
+	if err := ctx.Err(); err != nil {
+		return proto.HeartbeatResponse{}, err
+	}
 	n.meterAll()
 	usage := n.meter.news()
 	cur := n.currentToken()
@@ -267,6 +297,7 @@ func (n *Node) heartbeatOnce(ctx context.Context, jc JoinConfig) (proto.Heartbea
 
 func (n *Node) heartbeatWithToken(ctx context.Context, jc JoinConfig, tok string, usage *proto.NodeUsage) (proto.HeartbeatResponse, error) {
 	var resp proto.HeartbeatResponse
+	leaving := n.isLeaving()
 	err := postJSON(ctx, jc.client(), jc.GatewayURL+"/internal/v1/nodes/"+n.cfg.ID+"/heartbeat", tok, proto.HeartbeatRequest{
 		Sandboxes:       n.Count(),
 		CPUTemplate:     n.cpuTemplate(),
@@ -276,7 +307,12 @@ func (n *Node) heartbeatWithToken(ctx context.Context, jc JoinConfig, tok string
 		Stored:          n.storedBytes(),
 		Usage:           usage,
 		States:          n.states(),
+		Draining:        leaving,
+		Moves:           n.moves.list(),
 	}, &resp)
+	if err == nil && leaving {
+		n.gatewayKnows()
+	}
 	return resp, err
 }
 
@@ -345,10 +381,19 @@ func (n *Node) tunnelPool(ctx context.Context, jc JoinConfig, idle int) {
 	handler := n.Handler()
 	var failures atomic.Int32
 	unused := &unusedTunnels{open: make(chan struct{}, maxTunnels)}
+	n.unused.Store(unused)
+	// A node that handed over opens no more, and keeps those it has: what the
+	// gateway still sends through them goes on to the next process.
+	var moved <-chan struct{}
+	if n.dialing != nil {
+		moved = n.dialing.Done()
+	}
 	for {
 		extra := false // beside the idle ones, for a burst
 		select {
 		case <-ctx.Done():
+			return
+		case <-moved:
 			return
 		case slots <- struct{}{}:
 			unused.add(1, 0)
@@ -406,7 +451,7 @@ func (n *Node) tunnelPool(ctx context.Context, jc JoinConfig, idle int) {
 			unused.add(0, -1)
 			unused.want(int(b[0]) - 1)
 			release() // taken: let the pool open a replacement
-			serveConn(conn, handler)
+			n.serveTunnel(conn, handler)
 		}()
 	}
 }
@@ -541,10 +586,10 @@ func (u *unusedTunnels) add(opening, parked int) {
 	u.parked += parked
 }
 
-// serveConn serves HTTP/1.1 (keep-alive) on one connection until it closes.
-func serveConn(c net.Conn, h http.Handler) {
+// serveConn has srv serve HTTP/1.1 (keep-alive) on one connection until it
+// closes.
+func serveConn(c net.Conn, srv *http.Server) {
 	ln := &oneConnListener{conn: c, done: make(chan struct{})}
-	srv := &http.Server{Handler: h, ReadHeaderTimeout: 30 * time.Second}
 	srv.Serve(ln)
 }
 

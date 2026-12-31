@@ -66,7 +66,7 @@ func canBeLost(sb store.Sandbox) bool {
 // nil when the node is too old to say, which says nothing about its sandboxes.
 // One check runs per node; a report that
 // comes meanwhile is dropped, the next heartbeat brings another.
-func (s *Server) nodeReported(nodeID string, reported *[]string, tells bool, states map[string]string) {
+func (s *Server) nodeReported(nodeID string, reported *[]string, tells bool, states, moves map[string]string) {
 	if reported == nil {
 		return
 	}
@@ -84,7 +84,7 @@ func (s *Server) nodeReported(nodeID string, reported *[]string, tells bool, sta
 		}()
 		ctx, cancel := context.WithTimeout(s.baseCtx, heldCheckTimeout)
 		defer cancel()
-		if err := s.checkHeld(ctx, nodeID, *reported); err != nil && s.baseCtx.Err() == nil {
+		if err := s.checkHeld(ctx, nodeID, *reported, moves); err != nil && s.baseCtx.Err() == nil {
 			s.log.Warn("could not check which sandboxes the node still holds, will retry", "node", nodeID, "err", err)
 			return
 		}
@@ -103,8 +103,9 @@ func (s *Server) nodeReported(nodeID string, reported *[]string, tells bool, sta
 // replica. So the records are read first and the node is asked again after: a
 // record leaves "creating" only once the node has the sandbox, so one that was
 // live and is missing from the later answer is really gone, unless a destroy
-// is under way (see destroyMark). If the node cannot answer, nothing changes.
-func (s *Server) checkHeld(ctx context.Context, nodeID string, reported []string) error {
+// is under way (see destroyMark). Those in moves are on their way to or from the
+// node. If the node cannot answer, nothing changes.
+func (s *Server) checkHeld(ctx context.Context, nodeID string, reported []string, moves map[string]string) error {
 	list, err := s.cfg.Store.ListNodeSandboxes(ctx, nodeID)
 	if err != nil {
 		return err
@@ -120,7 +121,7 @@ func (s *Server) checkHeld(ctx context.Context, nodeID string, reported []string
 	}
 	var unknown []string
 	for _, id := range reported {
-		if !known[id] {
+		if !known[id] && moves[id] == "" {
 			unknown = append(unknown, id)
 		}
 	}
@@ -212,6 +213,13 @@ func (s *Server) markLost(ctx context.Context, sb store.Sandbox, reason string) 
 			return false, err
 		}
 		defer leases.ReleaseLease(context.WithoutCancel(ctx), mark, markLost)
+	}
+	// It may have moved since it was read, or be about to: while this has the
+	// mark, no move goes on.
+	if cur, err := s.cfg.Store.GetSandbox(ctx, sb.ID); errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	} else if err != nil || cur.NodeID != sb.NodeID || cur.MoveID != "" {
+		return false, err
 	}
 	ne := newEvent(ctx, proto.EventSandboxLost, reason)
 	marked, err := s.cfg.Store.MarkSandboxLost(ctx, sb.ID, reason, aboutSandbox(sb, ne))

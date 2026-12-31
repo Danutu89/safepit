@@ -2,7 +2,7 @@
 
 This page documents Safepit's HTTP and WebSocket endpoints. It covers the public REST API (`/v1/...`), the remote MCP servers (`/mcp` and `/mcp/{id}`), and the internal contracts between gateway, node, and guest-agent at the end.
 
-All request and response bodies are JSON unless noted. Go wire types live in `internal/proto`. Four routes need no key: `GET /healthz` returns `{"status":"ok","version":"…"}`, `GET /.well-known/safepit` says [where people log in](ADMIN-API.md#login-with-a-browser), `GET /llms.txt` returns instructions for AI agents as plain text, with the templates that the server has now, and `GET /openapi.json` describes [every public route](#discovery).
+All request and response bodies are JSON unless noted. Go wire types live in `internal/proto`. Five routes need no key: `GET /healthz` returns `{"status":"ok","version":"…"}`, `GET /readyz` returns the same, or `503` with `"status":"draining"` once the process is about to stop, for a load balancer, `GET /.well-known/safepit` says [where people log in](ADMIN-API.md#login-with-a-browser), `GET /llms.txt` returns instructions for AI agents as plain text, with the templates that the server has now, and `GET /openapi.json` describes [every public route](#discovery).
 
 ## Authentication
 
@@ -322,7 +322,7 @@ Sandbox response (`proto.Sandbox`):
 
 Optional fields on `proto.Sandbox`:
 
-- `state_reason`: present only when `state` is `lost` and the node reported why.
+- `state_reason`: why the sandbox is `lost`, when the node reported it, or why it can't be used, with the state `error`.
 - `expires_at`: omitted when the sandbox never expires.
 - `idle_pause_sec` and `idle_delete_sec`: present when set by the client, the API key's policy or the limits of the owner.
 - `agent_auth`: lists the agents attached at create time with an [agent login](#agent-logins), if any.
@@ -341,6 +341,8 @@ A `queued` sandbox [waits for a free place](ADMIN-API.md#waiting-for-a-free-plac
 A list (`GET /v1/sandboxes`, `sp ls`) shows the state that the gateway saw last. A sandbox that its node paused or hibernated since may still be `running` or `paused` there; `GET /v1/sandboxes/{id}` asks the node.
 
 A `hibernated` sandbox survives a node restart when the node has a persistent data directory, and resumes on the next call.
+
+An `error` sandbox can't be used. With a `state_reason` it still runs, without a network, but its node can't use what it noted about it: that was written by a newer Safepit, or is damaged. Every call but `GET` and `DELETE` returns `409` with the reason. A version of Safepit on the node that can read it brings the sandbox back as it was; or delete it. Only `GET /v1/sandboxes/{id}` shows this, not a list. Without a `state_reason` the sandbox could not be started, woken or deleted, and is being removed.
 
 A `lost` sandbox is gone from its node and cannot come back. This happens when a node restarts (for running or paused sandboxes, or hibernated ones whose snapshot or record is missing) or when a sandbox exits on its own. In the second case, `state_reason` is `it ran out of memory (<size> MiB)`, `its node ran out of memory`, or `it stopped by itself`.
 
@@ -551,7 +553,7 @@ A webhook is a URL of yours that Safepit calls when something happens to your sa
 | `sandbox.exited` | The [command that it was made for](ADMIN-API.md#a-sandbox-that-runs-one-command) has ended. `data.run` says how | |
 | `sandbox.cpu_limited` | It has [fewer vCPUs](ADMIN-API.md#shared-cpus) for a while, or is the one because of which its owner's sandboxes do. `data.cpu_limit` says how many and until when | `busy_server` or `constant_use` |
 | `sandbox.cpu_restored` | It has all of its vCPUs again. `data.cpu_limit` is the limit that ended | As above |
-| `sandbox.error` | It could not be started, or its wake broke it | In words |
+| `sandbox.error` | It could not be started, its wake broke it, or its node can't use it since a restart | In words |
 | `sandbox.deleted` | It is gone for good | `user`, `timeout`, `idle`, `exited`, `lost`, `error` or `queue_timeout` |
 | `sandbox.lost` | Its node no longer has it | In words, when the node knows |
 | `snapshot.created` | A save or an import has begun | |
@@ -739,7 +741,7 @@ Access control:
 - With `preview_auth: "public"` (the default), anyone with the unguessable URL can open it.
 - With `preview_auth: "token"`, `GET /v1/sandboxes/{id}/preview/{port}` and the MCP `get_preview_url` tool return `{"url": "https://…/?safepit_token=…"}`. The token is `<key id>.<signature>`, where `<signature>` is base64url `HMAC-SHA256(gateway secret, id + ":" + port + ":" + key id)`.
 - Visiting the URL sets an `HttpOnly`, `SameSite=Lax` cookie scoped to that preview host (`Secure` on HTTPS) and redirects to strip the query parameter. Later requests and WebSockets require that cookie (`401` if missing, invalid, or minted by a revoked key or expired single-sandbox token).
-- With the cookie, requests carrying an `Origin` from another sandbox or site return `403` (browsers treat all previews as one site, and WebSockets have no CORS). The sandbox app never sees the cookie or `safepit_token`.
+- With the cookie, requests carrying an `Origin` from another sandbox or site return `403` (browsers treat all previews as one site, and WebSockets have no CORS). The sandbox app never sees the cookie or `safepit_token`, nor any header of a request whose name begins with `X-Safepit-`.
 - The gateway signing secret comes from `--preview-secret` / `SAFEPIT_PREVIEW_SECRET`, or is generated once in `<data-dir>/preview-secret` (`0600`) and never logged.
 
 Port 22 has no preview (`400` on the preview host, on `GET /v1/sandboxes/{id}/preview/22`, and on `get_preview_url`, regardless of whether the sandbox exists). Use the [TCP tunnel](#tcp-tunnel) for SSH instead.
@@ -976,6 +978,8 @@ Registration and heartbeat rules:
 | any | `/internal/v1/sandboxes/{id}/guest/{path…}` | Passthrough to guest-agent control API (`/v1/exec`, `/v1/files`, …); auto-resumes |
 | any | `/internal/v1/sandboxes/{id}/preview/{port}/{path…}` | Passthrough to guest preview with `X-Safepit-Port: port` and `X-Safepit-Preview-Path` (raw escaped path); auto-resumes |
 
+Of the `X-Safepit-*` headers in a request, the node passes on only those that the guest agent reads (`guestHeaders` in `internal/node/node.go`), and to a preview none but `X-Safepit-Port`.
+
 The gateway generates sandbox IDs and passes them to nodes, so retries after a timeout are detected (`sandbox already exists`).
 
 ### Replica relay (HA, internal)
@@ -1013,6 +1017,7 @@ Admin commands operate directly on the local store (`--data-dir`, default `$SAFE
 | `sp token revoke <id>` | Revoke a join token immediately |
 | `sp node ls` | List nodes (state, runtime, mode/url, last heartbeat, token age, pending, rotate, cordoned) |
 | `sp node cordon <id>` · `sp node uncordon <id>` | Stop giving a node new sandboxes, or start again |
+| `sp node drain <id>` · `sp node move <sandbox>` | Move everything off a node, or one sandbox to another node ([how](CLI.md#sp-node-drain-and-sp-node-move)) |
 | `sp admin create [--name N]` · `ls` · `rotate <id>` · `revoke <id>` | Manage the tokens of the [admin API](ADMIN-API.md#access) |
 | `sp node rotate <id>` | Trigger node token rotation on the next heartbeat |
 | `sp node revoke <id>` | Invalidate the node's tokens and drop its tunnels across replicas within one heartbeat |

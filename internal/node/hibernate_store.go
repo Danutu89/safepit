@@ -13,12 +13,15 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/Danutu89/safepit/internal/egress"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/runtime"
 	"github.com/Danutu89/safepit/internal/snapshot"
@@ -60,8 +63,10 @@ const (
 
 // hibernateRecord is what resuming a sandbox needs besides its snapshot. The
 // policy is the whole API type, so that a field added to it is kept too, and
-// one that an older record does not have gets its default.
+// one that an older record does not have gets its default. A new field that
+// limits what the sandbox may do belongs in requiredFields.
 type hibernateRecord struct {
+	Requires   []string            `json:"requires,omitempty"` // set by marshalRecord
 	Spec       runtime.Spec        `json:"spec"`
 	Egress     *proto.EgressPolicy `json:"egress"`
 	Manifest   *snapshot.Manifest  `json:"manifest"`
@@ -71,6 +76,9 @@ type hibernateRecord struct {
 	PausedBy   string              `json:"paused_by,omitempty"`
 	proto.IdleLimits
 	Auth map[string]proto.AuthBundle `json:"auth,omitempty"`
+	// Only of one that sleeps because it moves, see entry.carried.
+	CA     []byte               `json:"egress_ca,omitempty"`
+	Leases map[string]time.Time `json:"leases,omitempty"`
 }
 
 // hibernateStore keeps the records. Its methods are called with the sandbox's
@@ -82,6 +90,10 @@ type hibernateStore struct {
 	// err is why the records could not be read at all: the node then can't
 	// say which sandboxes it has, and writes no records either.
 	err error
+	// given is the lock from the process before this one, and quick leaves
+	// writing to the disk itself to the system (handover.go).
+	given *os.File
+	quick atomic.Bool
 
 	// atStep, set by tests, is called between two changes on disk.
 	atStep func(step string)
@@ -101,16 +113,9 @@ func (s *hibernateStore) open() (records, stale []string, err error) {
 	}
 	// Two nodes on one directory would each take the other's snapshots for
 	// leftovers. The runtimes have such a lock too, the local one excepted.
-	f, err := os.OpenFile(filepath.Join(s.dir, ".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := s.takeLock()
 	if err != nil {
 		return nil, nil, err
-	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		f.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, nil, fmt.Errorf("%s is used by another sp node on this machine: give each its own --data-dir", s.dir)
-		}
-		return nil, nil, fmt.Errorf("lock %s: %w", s.dir, err)
 	}
 	s.lock = f
 	entries, err := os.ReadDir(s.dir)
@@ -128,6 +133,45 @@ func (s *hibernateStore) open() (records, stale []string, err error) {
 		}
 	}
 	return records, stale, nil
+}
+
+func (s *hibernateStore) takeLock() (*os.File, error) {
+	path := filepath.Join(s.dir, ".lock")
+	if s.given != nil {
+		have, err := s.given.Stat()
+		if err != nil {
+			return nil, err
+		}
+		if want, err := os.Stat(path); err != nil || !os.SameFile(have, want) {
+			return nil, fmt.Errorf("the lock that was handed over is not that of %s", s.dir)
+		}
+		return s.given, nil
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, fmt.Errorf("%s is used by another sp node on this machine: give each its own --data-dir", s.dir)
+		}
+		return nil, fmt.Errorf("lock %s: %w", s.dir, err)
+	}
+	return f, nil
+}
+
+// copyOf is another descriptor of a file, for another process.
+func copyOf(f *os.File) (*os.File, error) {
+	if f == nil {
+		return nil, errors.New("node: it has no lock on its records")
+	}
+	fd, err := syscall.Dup(int(f.Fd()))
+	if err != nil {
+		return nil, os.NewSyscallError("dup", err)
+	}
+	syscall.CloseOnExec(fd)
+	return os.NewFile(uintptr(fd), f.Name()), nil
 }
 
 // close lets another node use the directory.
@@ -248,8 +292,16 @@ func (s *hibernateStore) read(key []byte, id string) (*hibernateRecord, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseRecord(id, plain)
+}
+
+func parseRecord(id string, plain []byte) (*hibernateRecord, error) {
 	var r hibernateRecord
-	if json.Unmarshal(plain, &r) != nil || r.Manifest == nil || r.Spec.ID != id && r.Spec.ID != otherVM(id, id) {
+	err := json.Unmarshal(plain, &r)
+	if missing := unknownFields(r.Requires); missing != "" {
+		return nil, errors.New("the record " + missing)
+	}
+	if err != nil || r.Manifest == nil || !isVMOf(r.Spec.ID, id) {
 		return nil, errors.New("the record makes no sense")
 	}
 	return &r, nil
@@ -283,7 +335,7 @@ func (s *hibernateStore) save(id string, r *hibernateRecord) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", s.keyPath, err)
 	}
-	plain, err := json.Marshal(r)
+	plain, err := marshalRecord(r, &r.Requires)
 	if err != nil {
 		return err
 	}
@@ -360,6 +412,24 @@ func writeDurable(path string, b []byte, place func(tmp, dst string) error) erro
 	return syncDir(dir)
 }
 
+// write is writeDurable in place of what is at path, or with quick only as good
+// as a rename.
+func (s *hibernateStore) write(path string, b []byte) error {
+	if !s.quick.Load() {
+		return writeDurable(path, b, os.Rename)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), recordTmp+"*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(b)
+	if err = errors.Join(err, tmp.Close()); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
 func syncDir(dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {
@@ -398,7 +468,7 @@ func (n *Node) loadHibernated() {
 	}
 	loaded := n.readRecords(key, records)
 
-	keep := map[string]bool{} // whose snapshots stay
+	keep := n.loadMoves(records) // whose snapshots stay
 	for i, id := range records {
 		keep[id] = true
 		r, err := loaded[i].r, loaded[i].err
@@ -407,7 +477,8 @@ func (n *Node) loadHibernated() {
 				"sandbox", id, "record", s.path(id, recordSuffix), "snapshot", hibernatePrefix(id), "err", err)
 			continue
 		}
-		if err := loaded[i].snapshotErr; errors.Is(err, snapshot.ErrNotFound) {
+		moving := n.moves.of(id) != nil // then its other node may have used the snapshot
+		if err := loaded[i].snapshotErr; errors.Is(err, snapshot.ErrNotFound) && !moving {
 			n.log.Error("hibernated sandbox lost: its snapshot is not in the store", "sandbox", id)
 			delete(keep, id)
 			if err := s.invalidate(id); err != nil {
@@ -416,14 +487,12 @@ func (n *Node) loadHibernated() {
 			}
 			stale = append(stale, id)
 			continue
-		} else if err != nil {
+		} else if err != nil && !moving {
 			n.log.Warn("could not check the snapshot of a hibernated sandbox", "sandbox", id, "err", err)
 		}
 		n.adopt(id, r)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), loadTimeout)
-	defer cancel()
-	n.clearLeftovers(ctx, stale, keep)
+	n.clearLeftovers(stale, keep)
 	if c := n.Count(); c > 0 {
 		n.log.Info("hibernated sandboxes of the previous run are back", "count", c)
 	}
@@ -455,7 +524,9 @@ func (n *Node) readRecords(key []byte, ids []string) []loadedRecord {
 				return
 			}
 			if l.r, l.err = n.records.read(key, id); l.err == nil {
-				l.snapshotErr = n.snapshotExists(ctx, id, l.r.Manifest)
+				if n.cfg.From == nil { // else it was there a moment ago
+					l.snapshotErr = n.snapshotExists(ctx, id, l.r.Manifest)
+				}
 			}
 		}()
 	}
@@ -479,20 +550,39 @@ func (n *Node) adopt(id string, r *hibernateRecord) {
 	if err := n.canRestore(r.Manifest); err != nil {
 		n.log.Warn("this node can't resume one of its hibernated sandboxes", "sandbox", id, "err", err)
 	}
-	e := n.newEntry(id, r.Egress)
+	e, err := n.recordedEntry(id, r)
+	if err != nil {
+		n.log.Error("the CA of a sandbox that was moving is lost: programs that run in it may not trust the new one", "sandbox", id, "err", err)
+	}
+	e.recorded = true
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.sbx[id] = e
+}
+
+// recordedEntry is a hibernated sandbox as its record has it. With an error it
+// has another CA.
+func (n *Node) recordedEntry(id string, r *hibernateRecord) (*entry, error) {
+	proxy, err := egress.New(id, r.Egress), error(nil)
+	if len(r.CA) > 0 {
+		var same *egress.Proxy
+		if same, err = egress.NewWithCA(id, r.Egress, r.CA); err == nil {
+			proxy = same
+		}
+	}
+	e := n.newEntryWith(id, r.Egress, proxy)
 	e.setSpec(r.Spec)
 	e.vmID.Store(r.Spec.ID)
 	e.manifest = r.Manifest
-	e.recorded = true
+	e.carried = len(r.CA) > 0 || len(r.Leases) > 0
+	e.leases.restore(r.Leases)
 	e.lastActive.Store(r.LastActive.UnixNano())
 	e.egressIn, e.egressOut = r.EgressIn, r.EgressOut
 	e.idle = r.IdleLimits
 	e.takePause(r.PausedBy)
 	e.auth, e.authOut = r.Auth, len(r.Auth) > 0
 	e.state.set(proto.StateHibernated)
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	n.sbx[id] = e
+	return e, err
 }
 
 // snapshotExists returns snapshot.ErrNotFound only when the store says that a
@@ -517,62 +607,77 @@ func snapshotKeys(id string, m *snapshot.Manifest) []string {
 
 // clearLeftovers deletes the snapshots that nobody may resume: those with a
 // mark and, in a store of the node's own, those of sandboxes without a record.
-// What fails keeps its mark for the next start.
-func (n *Node) clearLeftovers(ctx context.Context, stale []string, keep map[string]bool) {
+// What fails keeps its mark for the next start. A node that takes over only lists
+// them before it owns anything, and deletes them beside what it serves then: no
+// new sandbox has the id of one that was.
+func (n *Node) clearLeftovers(stale []string, keep map[string]bool) {
 	if n.cfg.Snapshots == nil {
 		return
 	}
 	tree, _ := n.cfg.Snapshots.(snapshot.TreeStore)
-	clear := func(id string) error {
-		if tree != nil {
-			return tree.RemoveTree("sandboxes/" + id) // half-written blobs too
-		}
-		return n.DeleteSnapshotPrefix(ctx, "sandboxes/"+id+"/")
-	}
-	for _, id := range stale {
-		if keep[id] {
-			continue
-		}
-		err := clear(id)
-		if err == nil {
-			err = n.records.forget(id)
-		}
-		if err != nil {
-			n.log.Warn("could not delete the snapshot of a lost sandbox: the next start tries again", "sandbox", id, "err", err)
+	var ids []string
+	if tree != nil && n.cfg.SnapshotsPrivate {
+		var err error
+		if ids, err = tree.Subtrees("sandboxes"); err != nil {
+			n.log.Warn("could not look for leftover snapshots", "err", err)
 		}
 	}
-	if tree == nil || !n.cfg.SnapshotsPrivate {
+	gone := func(id string) bool { return keep[id] }
+	stale, ids = slices.DeleteFunc(stale, gone), slices.DeleteFunc(ids, gone)
+	clear := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), loadTimeout)
+		defer cancel()
+		for _, id := range slices.Concat(stale, ids) {
+			var err error
+			if tree != nil {
+				err = tree.RemoveTree("sandboxes/" + id) // half-written blobs too
+			} else {
+				err = n.DeleteSnapshotPrefix(ctx, "sandboxes/"+id+"/")
+			}
+			if err == nil && slices.Contains(stale, id) {
+				err = n.records.forget(id)
+			}
+			if err != nil {
+				n.log.Warn("could not delete the snapshot of a lost sandbox: the next start tries again", "sandbox", id, "err", err)
+			}
+		}
+	}
+	if n.cfg.From != nil {
+		n.ownLater(func() { go clear() })
 		return
 	}
-	ids, err := tree.Subtrees("sandboxes")
-	if err != nil {
-		n.log.Warn("could not look for leftover snapshots", "err", err)
-		return
-	}
-	for _, id := range ids {
-		if keep[id] {
-			continue
-		}
-		if err := clear(id); err != nil {
-			n.log.Warn("could not delete the snapshot of a lost sandbox: the next start tries again", "sandbox", id, "err", err)
-		}
-	}
+	clear()
 }
 
 // record saves what another process needs to resume e, whose snapshot is
 // complete, with this policy. Caller holds e.op.
 func (n *Node) record(e *entry, policy *proto.EgressPolicy, spec runtime.Spec) error {
-	spec.EgressAddr = "" // of this process
-	v := n.view(e)
-	err := n.records.save(e.id, &hibernateRecord{
-		Spec: spec, Egress: policy, Manifest: e.manifest,
-		LastActive: v.LastActive, EgressIn: v.EgressBytesIn, EgressOut: v.EgressBytesOut,
-		IdleLimits: e.idle, Auth: e.auth, PausedBy: e.recordedPause(),
-	})
+	r, err := n.recordOf(e, policy, spec)
+	if err == nil {
+		err = n.records.save(e.id, r)
+	}
 	if err == nil {
 		e.recorded = true
 	}
 	return err
+}
+
+func (n *Node) recordOf(e *entry, policy *proto.EgressPolicy, spec runtime.Spec) (*hibernateRecord, error) {
+	spec.EgressAddr = "" // of this process
+	v := n.view(e)
+	r := &hibernateRecord{
+		Spec: spec, Egress: policy, Manifest: e.manifest,
+		LastActive: v.LastActive, EgressIn: v.EgressBytesIn, EgressOut: v.EgressBytesOut,
+		IdleLimits: e.idle, Auth: e.auth, PausedBy: e.recordedPause(),
+	}
+	if e.carried {
+		var err error
+		if r.CA, err = e.proxy.CAState(); err != nil {
+			return nil, err
+		}
+		r.Leases = e.leases.until
+	}
+	return r, nil
 }
 
 // beginHibernation says on disk that e's snapshot is being written. Caller holds

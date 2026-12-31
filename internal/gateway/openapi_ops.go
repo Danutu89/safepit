@@ -14,9 +14,9 @@ const apiAbout = `Isolated Linux sandboxes for AI agents. Create one (POST /v1/s
 
 - Send the API key as "Authorization: Bearer sp_…".
 - Request bodies are strict: an unknown field or a wrong type answers 400 and says what is valid.
-- A sandbox without timeout_sec never expires. An idle one pauses and wakes with the next call.
+- An idle sandbox pauses and wakes with the next call. Without timeout_sec it never expires.
 - Outbound traffic is denied unless the key, the server or the egress policy allows the host.
-- /llms.txt is a shorter introduction. MCP clients use /mcp with the same key.`
+- /llms.txt is shorter. MCP clients use /mcp with the same key.`
 
 const codesAbout = `"code" is for programs: invalid_request (400), unauthorized (401), forbidden, owner_suspended, limit_exceeded (403), not_found (404), method_not_allowed (405), conflict, sandbox_paused, idempotency_key_reused, idempotency_in_progress, default_missing, snapshot_is_default, node_too_old (409), sandbox_lost (410), too_large (413), unprocessable, run_failed (422), rate_limited, quota_exceeded (429), internal (500), not_supported (501), unreachable (502), unavailable (503), timeout (504); others may come. With limit_exceeded and quota_exceeded, "limit" says which one and how far. A 403 may have a code of whoever runs the server, with a "url" where to do something about it. "retryable" says that the same request may work later and that sending it again does nothing twice. With the header X-Safepit-Errors: structured, the fields come as {"error": {"code", "message", "retryable", "retry_after_sec", "limit", "url"}}.`
 
@@ -62,7 +62,7 @@ var pathParams = map[string]pathParamDoc{
 
 var (
 	idempotencyKey = apiParam{name: proto.HeaderIdempotencyKey, header: true, like: "",
-		about: "1 to 255 printable ASCII characters. Send the request again with the same key after a lost answer: it happens once"}
+		about: "1 to 255 printable ASCII characters. After a lost answer send the same key again: it happens once"}
 	filePath = apiParam{name: "path", needed: true, like: "", about: "Absolute, or relative to the working directory"}
 	limit    = apiParam{name: "limit", like: 0, about: "Size of a page, 1 to 1000 (default 100)"}
 	cursor   = apiParam{name: "cursor", like: "", about: "X-Safepit-Next-Cursor of the page before"}
@@ -92,7 +92,7 @@ var apiOps = []apiOp{
 	{
 		route: "POST /v1/sandboxes/{id}/exec", id: "exec", summary: "Run a command",
 		about: "Send cmd or shell. 200 doesn't mean that the command succeeded: see exit_code. An answer that ends before its JSON does is a failure. " +
-			"With Accept: text/event-stream the output comes as it is printed: events stdout, stderr, error, and exit at the end.",
+			"With Accept: text/event-stream the output comes as events: stdout, stderr, error, and exit at the end.",
 		body: proto.ExecRequest{}, example: `{"shell":"npm ci && npm test","cwd":"/workspace","timeout_ms":120000,"wait_ms":20000}`,
 		answers: []apiAnswer{
 			{status: http.StatusOK, about: "What the command did, or its pid if it still runs", body: proto.ExecResult{}, example: exampleExec,
@@ -137,7 +137,11 @@ var apiOps = []apiOp{
 	},
 	{
 		route: "GET /healthz", id: "getHealth", summary: "Whether the server runs", open: true,
-		answers: answer(http.StatusOK, "It does", health{}),
+		answers: answer(http.StatusOK, "Ready", health{}),
+	},
+	{
+		route: "GET /readyz", id: "getReady", summary: "Readiness: 503 once it drains", open: true,
+		answers: answer(http.StatusOK, "Ready", health{}),
 	},
 	{
 		route: "GET /.well-known/safepit", id: "discover", summary: "The version of the server, and where people log in", open: true,
@@ -167,14 +171,14 @@ var apiOps = []apiOp{
 	},
 	{
 		route: "PATCH /v1/sandboxes/{id}", id: "updateSandbox", summary: "Change the name, the end or the size of a sandbox",
-		about: "The size goes in a request of its own. More disk is there at once; the rest waits for a restart. The size is for Firecracker only.",
+		about: "The size goes in a request of its own, for Firecracker only. More disk is there at once; the rest waits for a restart.",
 		body:  proto.UpdateSandboxRequest{}, example: `{"name":"Login page","timeout_sec":86400}`,
 		answers: []apiAnswer{{status: http.StatusOK, about: "Done; next_size is what waits for a restart", body: proto.Sandbox{}},
 			{status: http.StatusAccepted, about: "It restarts: see rebuild in GET /v1/sandboxes/{id}", body: proto.Sandbox{}}},
 	},
 	{
 		route: "POST /v1/sandboxes/{id}/pause", id: "pauseSandbox", summary: "Pause a sandbox until it is resumed",
-		about:  "Calls to it answer 409 sandbox_paused meanwhile. An idle sandbox pauses by itself and wakes with the next call.",
+		about:  "Calls to it answer 409 sandbox_paused meanwhile",
 		params: []apiParam{idempotencyKey}, answers: answer(http.StatusOK, "The sandbox", proto.Sandbox{}),
 	},
 	{
@@ -218,7 +222,7 @@ var apiOps = []apiOp{
 	{
 		route: "GET /v1/sandboxes/{id}/procs/{pid}/log", id: "readProcessLog", summary: "Read the output of a background process",
 		params: []apiParam{{name: "offset", like: 0, about: "Byte to start from (default 0)"}},
-		answers: []apiAnswer{{status: http.StatusOK, about: "stdout and stderr together, at most 1 MiB. Read on from the offset plus the length of the part", media: "application/octet-stream",
+		answers: []apiAnswer{{status: http.StatusOK, about: "stdout and stderr, at most 1 MiB. Read on from the offset plus the part's length", media: "application/octet-stream",
 			headers: map[string]string{proto.HeaderLogOffset: "Where the part starts", proto.HeaderLogEnd: "Where the log ends now"}}},
 	},
 	{
@@ -243,7 +247,7 @@ var apiOps = []apiOp{
 	},
 	{
 		route: "GET /v1/sandboxes/{id}/pty", id: "openTerminal", summary: "Open a terminal (WebSocket)",
-		about:   "The first message is JSON: {cmd or shell, cwd, env, user, rows, cols, term}. Then binary frames: a type byte, the length in 4 bytes, the payload. For a program use exec.",
+		about:   "The first message is JSON: {cmd or shell, cwd, env, user, rows, cols, term}. Then binary frames: a type byte, the length in 4 bytes, the payload.",
 		answers: answer(http.StatusSwitchingProtocols, "A WebSocket", nil),
 	},
 	{
@@ -453,7 +457,7 @@ func about(text string, more ...any) object {
 // requests are here.
 var fieldDocs = map[string]object{
 	"CreateSandboxRequest.template":     about("From GET /v1/templates. Default: the one marked so there"),
-	"CreateSandboxRequest.env":          about("Variables for the commands in the sandbox. For keys use egress credentials: the sandbox never sees those"),
+	"CreateSandboxRequest.env":          about("Variables for the commands. For keys use egress credentials: the sandbox never sees those"),
 	"CreateSandboxRequest.timeout_sec":  about("Seconds until the sandbox is deleted. 0 or left out: never, unless the key has a limit", "minimum", 0, "maximum", maxTimeoutSec),
 	"CreateSandboxRequest.vcpus":        about("Default: that of the template"),
 	"CreateSandboxRequest.memory_mib":   about("Default: that of the template"),
@@ -472,10 +476,10 @@ var fieldDocs = map[string]object{
 	"RunRequest.cwd":                    about("Default: the working directory, or the home of user"),
 	"RunRequest.user":                   about("Default: root"),
 	"RunRequest.env":                    about("Variables for this command only. Not shown or stored"),
-	"RunRequest.stdin":                  about("Written to the command's input, which is then closed. May be a secret: it is in no answer, history, event or log, and not stored"),
+	"RunRequest.stdin":                  about("Written to the command's input, which is then closed. May be a secret: it is in no answer, history, event or log"),
 	"RunRequest.timeout_ms":             about("End the command after so long. Default: only the end of the sandbox does", "minimum", 0),
 	"RunRequest.on_exit":                about("What happens to the sandbox when the command has ended. Left out: it stays"),
-	"RunOnExit.delete_after_sec":        about("Delete the sandbox so long after the command ended; meanwhile it is paused. 0: at once", "minimum", 0, "maximum", proto.MaxDeleteAfterSec),
+	"RunOnExit.delete_after_sec":        about("Delete the sandbox so long after the command; meanwhile it is paused. 0: at once", "minimum", 0, "maximum", proto.MaxDeleteAfterSec),
 
 	"EgressPolicy.allow_domains":          about(`Hosts as "github.com" or "*.github.com", or "*" for all. Empty: none`),
 	"EgressPolicy.credentials":            about("Headers that the proxy adds to requests to a host"),
@@ -533,7 +537,7 @@ var fieldDocs = map[string]object{
 	"ExecRequest.stdin":      about("Text for the standard input. The whole body is at most 1 MiB"),
 	"ExecRequest.background": about("Answer at once with a pid; the output is in its log"),
 	"ExecRequest.timeout_ms": about("Kill the command after so long. Default: 600000. Not for background"),
-	"ExecRequest.wait_ms":    about("Wait only so long: a command that still runs then goes on in the background, and the answer has running, pid and the output so far. Not with a stream"),
+	"ExecRequest.wait_ms":    about("Wait only so long: the command then goes on in the background, and the answer has running, pid and the output so far. Not with a stream"),
 	"ExecResult.exit_code":   about("Not final while running is true or background was asked for. -1: killed, or not started"),
 	"ExecResult.pid":         about("Of a process in the background: read its log, or kill it"),
 	"ExecResult.running":     about("It outlived wait_ms and goes on as pid"),
@@ -556,9 +560,9 @@ var fieldDocs = map[string]object{
 	"TemplateInfo.installed":           about("Whether a node has its files. Not there: the nodes don't say"),
 	"Me.limits":                        about("Not there: the key has none"),
 	"Me.sandboxes":                     about("How many live ones the key sees"),
-	"KeyPolicy.egress":                 about("The most that a sandbox may reach, and what it gets when the request has no egress"),
+	"KeyPolicy.egress":                 about("The most a sandbox may reach, and what it gets without egress in the request"),
 	"KeyPolicy.agent_accounts":         about("Accounts for coding agents that agent_auth may name, each as agent=name"),
-	"AgentAuthRequest.agent_auth":      about("Agents, each as agent=name or as agent alone for the default account. An empty list removes them all"),
+	"AgentAuthRequest.agent_auth":      about("As agent=name, or agent alone for the default account. An empty list removes them all"),
 	"KeyPolicy.secrets":                about("Named secrets that the key may use"),
 	"KeyPolicy.max_concurrent":         about("Live sandboxes at once. Not there: no limit"),
 	"KeyPolicy.max_ttl_sec":            about("Longest timeout_sec, and the default"),

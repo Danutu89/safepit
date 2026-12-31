@@ -29,6 +29,7 @@ Run `sp server -h` or `sp join -h` to print the current flags for your binary.
 | `--preview-dns` | off | Private `IP:port` (UDP) answering DNS queries for preview hosts |
 | `--data-dir` | `$SAFEPIT_DATA_DIR` or `~/.safepit` | Folder for state, database, snapshots, kernel, templates, and secrets |
 | `--store` | `sqlite:<data-dir>/safepit.db` | Metadata database: `sqlite:<path>`, `file`, `memory`, or Postgres |
+| `--migrate` | `off` with `--ha` on Postgres, else `auto` | Whether a start brings an older database up to date: `auto` or `off` |
 | `--snapshots` | `disk:<data-dir>/snapshots` | Snapshot store (also `sp join`): `disk:<dir>` or `s3://…` |
 | `-v` | off | Enable debug logs (also `sp join`) |
 
@@ -37,6 +38,8 @@ Run `sp server -h` or `sp join -h` to print the current flags for your binary.
 **`--preview-dns`:** Answers UDP DNS queries for `<port>-<id>.safepit.<domain>` with the bound IP and refuses all other names. Requires `--domain`. Used for VPN split DNS ([INSTALL.md](INSTALL.md#with-tailscale)). If the IP is not assigned to the host yet, the server waits for it.
 
 **`--store`:** Accepts `sqlite:<path>`, `file` (`state.json`), `memory`, or `--store=postgres://...`. For Postgres, prefer `--store=postgres` with `SAFEPIT_DATABASE_URL` so the password stays out of `ps`. A new SQLite database imports an existing `<data-dir>/state.json` once and renames it to `state.json.imported`. SQLite runs with WAL, `busy_timeout`, foreign keys, and one writer connection.
+
+**`--migrate`:** With `off`, a server refuses to start on a database whose schema is older than it needs; run [`sp migrate`](CLI.md#sp-migrate) before. An empty database gets its schema in any case. With `auto` the server migrates it, and copies a SQLite database [first](INSTALL.md#going-back-to-the-version-before).
 
 **`--snapshots`:** Accepts `disk:<dir>` or `s3://bucket/prefix?endpoint=https://…&region=us-east-1&path_style=true`. S3 reads `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and defaults to path-style URLs for MinIO. Objects larger than `PartSize` (64 MiB) use multipart upload. Restores keep an LRU cache in `<data-dir>/snapshot-cache`. It takes up to a tenth of the disk that `<data-dir>` is on; set another limit in bytes with `cache_max_bytes=` in the URL (`0` = no limit). The limit counts the space the files occupy, not their holes.
 
@@ -173,10 +176,14 @@ Times are from `1s` to `168h`. The defaults for `busy` and `very-busy` are a fir
 | `--rate-burst` | `ceil(rate)` | Per-API-key burst size (`429` + `Retry-After` above limit) |
 | `--max-sandboxes-per-owner` | `0` (unlimited) | Maximum live sandboxes per owner (`429` on create or fork above limit). `sp owner set` gives [one owner](CLI.md#limits-of-an-owner) another |
 | `--ha` | off | Run as an HA gateway replica on a shared SQL store |
-| `--relay-listen` | off (Unix socket in `--data-dir`) | With `--ha` and Postgres: `host:port` on which replicas on other hosts reach this one, over TLS ([below](#gateway-ha-on-several-hosts-postgres)) |
-| `--relay-advertise` | the `--relay-listen` address | `host:port` that the other replicas dial |
+| `--relay-listen` | off (Unix socket in `--data-dir`) | With `--ha` and Postgres: `host:port`, or `host:first-last`, on which replicas on other hosts reach this one, over TLS ([below](#gateway-ha-on-several-hosts-postgres)). Of a range each process takes the first free port |
+| `--relay-advertise` | the `--relay-listen` address | `host:port` that the other replicas dial; with a range, one of the same length: the first port stands for the first, and so on |
 | `--reuse-port` | off | Allow multiple gateway processes to share `--listen` (`SO_REUSEPORT`) |
-| `--shutdown-timeout` | `30s` (`10s` in `safepit-server.service`) | How long to drain in-flight requests on shutdown (`0` = do not wait). It ends sooner when they do, and a second `SIGTERM` or Ctrl-C ends it at once. [What a stop waits for](INSTALL.md#what-a-stop-waits-for) |
+| `--drain-delay` | `15s` | With `--ha`: how long a replica that stops goes on serving after `/readyz` says `503`, until the load balancer has noticed (`0` = do not wait). Skipped when no other replica is there |
+| `--drain-timeout` | `0` (as `--shutdown-timeout`; `10m` in `safepit-gateway@.service`) | With `--ha` and `--role=gateway`: how long it then waits for all that is open, also terminals, tunnels, and previews. [What a replica waits for](INSTALL.md#what-a-replica-waits-for) |
+| `--handover-timeout` | `12h` | After a [handover](ARCHITECTURE.md#handover-to-a-new-process) (`systemctl reload`): how long the old process keeps the connections that are still open. Also `sp join` |
+| `--instance` | The role | The name of this server in `<data-dir>/handover/`, when several run on one data directory. `safepit-gateway@.service` sets `gateway-<number>` |
+| `--shutdown-timeout` (also `sp join`) | `30s` (`10s` in `safepit-server.service` and `safepit-node.service`) | How long to drain in-flight requests on shutdown (`0` = do not wait). It ends sooner when they do, and a second `SIGTERM` or Ctrl-C ends it at once. [What a stop waits for](INSTALL.md#what-a-stop-waits-for) |
 | `--tls` | `auto` | `auto`, `acme`, `files`, or `off` ([TLS.md](TLS.md)) |
 | `--tls-cert`, `--tls-key` | empty | Hot-reloaded API certificate and key PEM files |
 | `--tls-preview-cert`, `--tls-preview-key` | empty | Hot-reloaded wildcard certificate and key for preview hosts |
@@ -222,7 +229,9 @@ Use `0` explicitly to disable a timer or limit. Any negative value exits `1` (fo
 | `--max-sandboxes-per-owner` | Unlimited |
 | `--reaper-interval` | Default (`30s`); the reaper cannot be turned off |
 | `--history-retention` | Keep the history of usage and destroyed sandboxes for ever |
-| `--shutdown-timeout` | Do not wait for in-flight requests |
+| `--shutdown-timeout` (also `sp join`) | Do not wait for in-flight requests |
+| `--drain-delay` | Close the port at once |
+| `--drain-timeout` | As long as `--shutdown-timeout` |
 | `--capacity` (also `sp join`) | Unlimited on this node |
 | `--idle-timeout` (also `sp join`) | Never auto-pause idle sandboxes (except keys with `--idle-pause`) |
 | `--hibernate-after` (also `sp join`) | Never hibernate paused sandboxes to disk |
@@ -250,11 +259,15 @@ sp join http://127.0.0.1:8080 --data-dir=/var/lib/safepit-node
 
 ### Rolling restart
 
+For a new version too: the first new replica brings the SQLite database up to date, after a [copy](INSTALL.md#going-back-to-the-version-before) of it. While it copies, the writes of the old replica wait: 1.3 s for 170 MB on a Mac with an SSD. To do that at a time of your choice, run `sp migrate --data-dir=/var/lib/safepit` before.
+
+With the systemd units, `systemctl reload safepit-gateway@1` and then `@2` is all it takes: a new process takes the place of each, and the old one drains. `sudo sp server upgrade` does that with a new release ([Upgrades](#upgrades)), and `sp server handover` without systemd. By hand, or for a version that can't hand over:
+
 1. Start a new gateway replica on the same `--listen` and `--data-dir`.
-2. Wait until `GET /healthz` succeeds on the new replica.
+2. Wait until the new replica serves: `GET /readyz` answers `200`, or, on a port that they share, its log says so.
 3. Send `SIGTERM` or `SIGINT` to the old replica.
 
-The old replica stops accepting new connections, drains active requests for up to `--shutdown-timeout` (30 s), releases the reaper lease, and closes its node tunnels. Nodes reconnect to a remaining replica within 150 ms to 2 s, and another replica takes over the reaper lease.
+The old replica answers `503` on `/readyz` and goes on serving for `--drain-delay`. Then it gives up the reaper lease, hands its nodes over to the other replicas, closes its port, and waits for all that is open, for up to `--drain-timeout`. `/healthz` answers `200` all the time: it says that the process lives, `/readyz` whether to send it requests. The steps are in [ARCHITECTURE.md](ARCHITECTURE.md#shutdown-and-roles).
 
 ### Good to know
 
@@ -276,16 +289,34 @@ Replicas on different hosts share a Postgres database instead of a data director
 
 # Host 1 (10.0.0.1)
 sp server --role=gateway --ha --store=postgres --listen=:8080 --data-dir=/var/lib/safepit \
-  --relay-listen=10.0.0.1:7443 --public-url https://safepit.example.com --domain example.com
+  --relay-listen=10.0.0.1:7443-7445 --public-url https://safepit.example.com --domain example.com
 
 # Host 2 (10.0.0.2)
 sp server --role=gateway --ha --store=postgres --listen=:8080 --data-dir=/var/lib/safepit \
-  --relay-listen=10.0.0.2:7443 --public-url https://safepit.example.com --domain example.com
+  --relay-listen=10.0.0.2:7443-7445 --public-url https://safepit.example.com --domain example.com
 ```
 
-Put a load balancer in front of `--listen`, for clients and nodes. Every replica must reach the relay port of every other one. Nobody else needs to, so close it to the rest in your firewall, although it lets in only replicas with the same cluster secret.
+Put a load balancer in front of `--listen`, for clients and nodes, with `GET /readyz` as its health check. It has to notice a `503` there within `--drain-delay`. Every replica must reach the relay ports of every other one. Nobody else needs to, so close them to the rest in your firewall, although they let in only replicas with the same cluster secret.
 
-- With `--relay-listen=:7443` or behind NAT, say with `--relay-advertise=host:port` what the others dial.
+**Why three ports:** a replica that [hands over](CLI.md#sp-server-upgrade) to a new process keeps its port until its last connection ends, and up to two such processes may be left. Each writes the port that it has into the database, so the others need no configuration. Two replicas on one host need six. With a single port the server works, but a reload fails, and the old process serves on: change the flag to a range and reload once more.
+
+### Upgrading replicas on Postgres
+
+A replica with `--ha` doesn't change the schema of a database that others use. Before the first one of a new version starts, run `sp migrate` of that version once, from any host that reaches the database:
+
+```bash
+# SAFEPIT_DATABASE_URL as above
+sp migrate --store=postgres --check   # exits with 3 if something is missing
+sp migrate --store=postgres
+```
+
+The replicas of the old version go on serving, during it and on the new schema. Back up the database before. Then replace the replicas one at a time. Without this step a new replica stops with an error that names `sp migrate`, and the old ones notice nothing. On Kubernetes an init container in [`deploy/k3s/gateway.yaml`](../deploy/k3s/gateway.yaml) does it.
+
+Give `sp migrate` a direct connection to Postgres, not one through a pooler in transaction mode, such as PgBouncer's: it holds a lock on its session.
+
+### Good to know on several hosts
+
+- With `--relay-listen=:7443-7445` or behind NAT, say with `--relay-advertise=host:7443-7445` what the others dial.
 - The clocks of the hosts must agree to within a few seconds: replicas judge each other by the time of the last heartbeat.
 - `--relay-listen` stops the start with an error without `--ha`, with any store but Postgres, without an address that others can dial, without a cluster secret in `SAFEPIT_CLUSTER_SECRET` or `<data-dir>/cluster-secret`, with one shorter than 32 bytes, and when the replicas that run on the database have another one.
 - Replicas on one host don't need it. They keep the Unix socket.
@@ -303,3 +334,19 @@ How it works: [ARCHITECTURE.md](ARCHITECTURE.md#relay-between-hosts).
 - Unix socket paths are limited to 107 bytes on Linux and 103 bytes on macOS. Under `--ha` without `--relay-listen`, `--data-dir` can therefore be at most 79 bytes on Linux or 75 bytes on macOS.
 - Nodes prove their identity on re-registration with the `X-Safepit-Node-Token` header.
 - The relay carries JSON, SSE, WebSocket previews, terminals, and TCP tunnels between replicas.
+
+## Upgrades
+
+[`sudo sp server upgrade`](CLI.md#sp-server-upgrade) keeps its files beside those of the service:
+
+| Path | What |
+| --- | --- |
+| `/usr/local/lib/safepit/versions/<version>/` | `sp`, `SHA256SUMS` and the unit of a release. `/usr/local/bin/sp` is a link to the current one. The last three stay, and every one that a process still runs |
+| `/usr/local/lib/safepit/previous` | The version that ran before the last upgrade: where `--to-previous` goes |
+| `/usr/local/lib/safepit/firecracker-<version>/`, `gvisor-<version>/` | The runtime of each version, with links in `/usr/local/bin`. A node takes `firecracker`, `jailer` and `runsc` by their real paths when it starts, so it goes on with its own until it is replaced |
+| `<data-dir>/next-version` | The absolute path of the binary that `systemctl reload` starts (`0600`, root), and `--allow-loss` or `--end-old` on lines of their own. Written before the reload and removed after it; a run removes one that a run that stopped left |
+| `<data-dir>/backups/` | SQLite backups made before migrations (`0700`) |
+
+**Gateway replicas are reloaded one after the other**, and keep their numbers: `safepit-gateway@1` stays `@1`.
+
+**Once, from a version that can't hand over,** a new unit starts beside each old one instead: `safepit-gateway@101` beside `@1`, or `@1` beside `@101`. When it is active and `GET /readyz` answers, it is enabled, and the old one is disabled and stopped, which drains. A run that stopped half way finds both numbers of a pair running, keeps the one of the new version, and stops the other. From then on `@101` is reloaded like any other.

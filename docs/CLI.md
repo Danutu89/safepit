@@ -48,6 +48,8 @@ Every remote command also accepts `--url URL` to target a different gateway for 
 | `sp mcp install <claude \| codex \| cursor>` | Give a coding agent the MCP server of Safepit |
 | `sp skills install [-y]` | Teach the coding agents on this computer to use Safepit |
 | `sp upgrade [--check] [version]` | Replace `sp` with a newer release (`sp update` alias) |
+| `sudo sp server upgrade [version]` | Upgrade the Safepit service of a server while its sandboxes run |
+| `sudo sp server status [--all]` | Which process runs the server of this machine and what older ones still have open, or every gateway and node with its version |
 | `sp version` | Print the version of this `sp` |
 
 `sp help` prints the commands by task, and `sp help <command>` (or `sp <command> -h`) the flags of one. After a mistyped or guessed name, such as `sp delete` or `--workdir`, `sp` names the command or flag that was probably meant, and exits without doing anything.
@@ -1032,11 +1034,94 @@ sp upgrade v0.2.0      # install a specific version, prerelease, or downgrade
 Good to know:
 
 - Downloads from [GitHub Releases](https://github.com/Danutu89/safepit/releases) (`latest` skips prereleases; pass a version such as `sp upgrade v0.2.0-rc1` for prereleases), or from a [release directory](INSTALL.md#release-directory) set in `SAFEPIT_DOWNLOAD_URL`.
-- Downloads stay on HTTPS. `sp` checks `SHA256SUMS`, runs the new binary's `version` command, and renames it atomically over the resolved binary path (follows symlinks; never runs `sudo`).
+- Downloads stay on HTTPS. `sp` checks `SHA256SUMS` and its signature, runs the new binary's `version` command, and renames it atomically over the resolved binary path (follows symlinks; never runs `sudo`).
+- A build that knows a release key refuses a release that isn't signed with one, or is signed wrongly. A build without keys says `this build knows no release key, only checksums are checked` ([SECURITY.md](../SECURITY.md#intended-not-vulnerabilities)).
 - Never downgrades automatically when your `sp` is newer than the latest release, and never checks for updates in the background.
 - Refuses to replace an `sp` binary run by a `safepit-*.service` systemd unit, because restarting a server ends sandboxes. Upgrade servers with `selfhost.sh` or `install.sh` ([INSTALL.md](INSTALL.md)).
 
 🟡 Prereleases (`v0.1.0-rc11`) are public on GitHub, but no final release exists yet, so `sp upgrade` without a version says there is no final release. Tested with real binaries on macOS `arm64`; not yet run on Linux.
+
+## `sp server upgrade`
+
+Upgrades the Safepit service of this machine, `safepit-server`, `safepit-node` or the `safepit-gateway@N` replicas, while its sandboxes run. Run it as root on the server.
+
+```sh
+sudo sp server upgrade --check           # say what it would do; change nothing
+sudo sp server upgrade                   # the latest release
+sudo sp server upgrade v0.2.0            # this one
+sudo sp server upgrade --from /srv/dist  # a release directory (make release), or an https URL of one
+sudo sp server upgrade --to-previous     # back to the version before, the same way
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--check` | Check the release, the signature and the machine, and say how it would upgrade |
+| `--to-previous` | Go back to the version that ran before the last upgrade, which is kept on this machine |
+| `--yes` | Agree to what a terminal would be asked: a restart that may end sandboxes, a Postgres database to migrate |
+| `--from DIR\|URL` | Take the release from a directory or an https URL instead of GitHub (`SAFEPIT_DOWNLOAD_URL` works too) |
+| `--unit NAME` | `safepit-server`, `safepit-node` or `safepit-gateway`, when more than one runs here |
+
+What it does:
+
+1. **Checks** that it runs as root, which unit runs, that the release exists and is signed ([SECURITY.md](../SECURITY.md#intended-not-vulnerabilities)), that it doesn't skip a minor version up or down, that there is 1 GiB free, and what the running process reports: sandboxes that it can't hand over, or two old processes that still drain, stop it here.
+2. **Downloads** the binary, `SHA256SUMS` and the unit into `/usr/local/lib/safepit/versions/<version>/` while the service runs, and the Firecracker or gVisor that the new version pins into `/usr/local/lib/safepit/firecracker-<version>/` or `gvisor-<version>/`, all checked.
+3. **Backs up** a SQLite database into `<data-dir>/backups/` when the new version has migrations to run (`sp migrate --check`). For Postgres it asks whether there is a backup, then runs `sp migrate` of the new version.
+4. **Hands over:** writes the path of the new binary to `<data-dir>/next-version` and runs `systemctl reload`. A unit without `ExecReload`, or a process of a version from before handovers, gets a restart instead: it says what ends (sandboxes with gVisor or without the jailer) and what stays (jailed Firecracker VMs, hibernated sandboxes), and asks first, or needs `--yes`. Gateway replicas are reloaded one after the other. Only from a version that can't hand over, a new unit starts beside each and the old one drains: [CONFIGURATION.md](CONFIGURATION.md#upgrades).
+5. **Installs** `/usr/local/bin/sp` as a link to the new version, with a rename, and its unit. The last three versions stay, and every one that a process still runs.
+6. **Proves** it, asking the process on this machine and not whoever answers at the public URL: the version on `/healthz`, no sandbox that ended by itself since the new version serves, and a test sandbox that runs one command (with `SAFEPIT_API_KEY` or `/etc/safepit/api-key`; without a key it says it left that out).
+
+Exit codes: `0` done; `1` nothing was changed; `3` the handover failed, nothing was installed and the old process serves; `4` the new version serves but didn't prove that it works. It never goes back by itself: `--to-previous` does, when you type it. A run that was interrupted leaves what the next run goes on from.
+
+🟡 Not yet used on a real server. Run with real systemd: a server that restarts from `v0.1.0-rc11`, one that hands over and goes back, and two gateway replicas on Postgres upgraded under load (`scripts/test-server-ha.sh`). `scripts/test-server-upgrade.sh` does the same in CI on Firecracker, where the VMs have to stay.
+
+## `sp server handover`
+
+Starts a new `sp server` in the place of the one that runs, without cutting anything ([how](ARCHITECTURE.md#handover-to-a-new-process)). Under systemd use `sudo systemctl reload safepit-server`, which runs this command in the unit: with the binary, `server.env` and certificates of now. `sp join handover` is the same for a node (`systemctl reload safepit-node`).
+
+```sh
+sp server handover --data-dir /srv/safepit --listen :8080   # the flags of the new server
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--allow-loss` | Go on when some sandboxes can't be handed over (Firecracker without its jailer, the local runtime): they end |
+| `--end-old` | When two older processes still have connections open, end the oldest and cut them. One that only has idle connections is ended without this |
+| `--settle-timeout 30s` | How long to wait for creates, snapshots, and rebuilds that are under way |
+| All others | Those of `sp server` or `sp join` |
+
+It returns once the new process owns everything, and says why when it can't: then the old one goes on as before, and the exit code is `1`. A server can only be restarted if it runs without `--data-dir`, with `--store=file` or `memory`, as the first process of a container, or under a unit that isn't `Type=notify`.
+
+🟡 Tested with real processes on macOS, with Firecracker under systemd and with `runsc` in CI; not yet used on a real server.
+
+## `sp server status`
+
+```console
+$ sudo sp server status --data-dir /var/lib/safepit
+Safepit 0.2.0 (all), pid 4242, since 2026-12-31 14:02:11
+  sandboxes: 2 paused, 5 running
+  before it: 0.1.4, pid 3911, still has open: 2 exec, 1 terminal (at most until 2027-01-01 02:02:11)
+```
+
+It asks the process itself, on this machine, and names the sandboxes that a handover would end. `--instance` picks one of several servers on the same `--data-dir`, such as `gateway-1`; `--json` is for programs. Without `--data-dir`, and when nothing runs on the default one, it looks where the systemd units have theirs.
+
+`sudo sp server status --all` works on any host with a gateway, and shows all that share its database:
+
+```text
+GATEWAY        VERSION  STATE     SINCE                HOST  INSTANCE
+r1f0c2a9b7d11  0.2.0    serves    2026-12-31 14:02:11  gw1   gateway-1
+r8c1e44d20a3f  0.1.4    draining  2026-12-20 09:12:40  gw1   gateway-1
+r55d0b7e91c62  0.1.4    serves    2026-12-20 09:15:02  gw2   gateway-1
+
+NODE  VERSION  STATE  LAST HEARTBEAT       SANDBOXES
+n1    0.1.4    ready  2026-12-31 14:02:40  12
+
+left to upgrade to 0.2.0: 1 gateway (r55d0b7e91c62), 1 node (n1); 1 gateway still drains
+```
+
+- The version to upgrade to is the newest one that runs here.
+- A gateway from before this command has no name and no version there.
+- What the old process of a node still has open is known only to that node: run `sp server status` there.
+- `--json` prints the same for programs.
 
 ## Local administration commands
 
@@ -1049,15 +1134,73 @@ Extra or misplaced positional arguments fail without changing anything (the same
 | `sp key create \| ls \| set <id> \| revoke <id>` | Manage API keys and their [limits](#limits-of-an-api-key) | [TOKENS.md](TOKENS.md#api-keys) |
 | `sp secret set <name> \| ls \| rm <name>` | Manage host-side [secrets](#secrets) | [API.md](API.md#named-secrets) |
 | `sp owner ls \| set <owner> \| suspend <owner> \| resume <owner>` | [Limits](#limits-of-an-owner), default template and suspension of all that an owner has | [ADMIN-API.md](ADMIN-API.md#owners-and-limits) |
+| `sp migrate [--check]` | Bring the database up to date before a new version starts | [below](#sp-migrate) |
 | `sp token create \| ls \| revoke <id>` | Manage worker join tokens. With `create --owner O` the nodes that join are [for that owner only](ADMIN-API.md#nodes-of-an-owner) | [TOKENS.md](TOKENS.md) |
 | `sp node ls \| rotate <id> \| revoke <id>` | View, rotate, or revoke worker node tokens | [TOKENS.md](TOKENS.md) |
 | `sp node cordon <id> \| uncordon <id>` | Stop giving a node new sandboxes, or start again; those it has go on | [ADMIN-API.md](ADMIN-API.md#nodes) |
+| `sp node drain <id>` | Move everything off a node, for a reboot of its host | [below](#sp-node-drain-and-sp-node-move) |
+| `sp node move <sandbox> [--to <node>]` | Move one sandbox to another node | [below](#sp-node-drain-and-sp-node-move) |
 | `sp admin create \| ls \| rotate <id> \| revoke <id>` | Manage the tokens of the admin API (`--admin-listen`). After a rotation the old one works for 24 more hours | [ADMIN-API.md](ADMIN-API.md#access) |
 | `sp node stop-sandboxes [--data-dir …]` | Stop the Firecracker VMs a stopped node left running for its next start | [ARCHITECTURE.md](ARCHITECTURE.md#running-firecracker-vms) |
 | `sp snapshots prune-images --snapshots s3://… [--older-than 168h] [--delete]` | List template images that no snapshot in an S3 store uses, and delete them | [CONFIGURATION.md](CONFIGURATION.md#unused-template-images-on-s3) |
 | `sp snapshots prune-templates --snapshots s3://… [--older-than 168h] [--delete]` | List the [template snapshots that nodes share](CONFIGURATION.md#template-snapshots-from-s3) and that none needed lately, and delete them | [CONFIGURATION.md](CONFIGURATION.md#template-snapshots-from-s3) |
 | `sp template pull <name>` | Install another template on this server | [below](#sp-template-pull) |
 | `sp doctor [--json] [--runtime NAME]` | Read-only host check (`0` usable, `1` not usable, `2` usage) | [INSTALL.md](INSTALL.md#host-preparation-and-sp-doctor) |
+
+### `sp node drain` and `sp node move`
+
+```bash
+sp node drain node-1 --check          # what could move now, and what couldn't
+sp node drain node-1                  # cordon it and move everything away
+sudo reboot                           # on node-1
+sp node uncordon node-1               # it gets new sandboxes again
+```
+
+A sandbox moves with its memory, its processes and its files. It keeps its id, name, owner, policy, timeouts and preview URLs. It is hibernated on its node and woken on the other one, so it stands still for as long as both take, which grows with its memory. Requests that come meanwhile wait and are then served by the other node. **Its open TCP connections end**, inside it too.
+
+An [upgrade of Safepit](INSTALL.md) doesn't need this: sandboxes run on through it. A drain is for what ends them: a reboot, a new host kernel, a machine that goes away.
+
+It needs:
+
+- another node with the same runtime (Firecracker or gVisor), the same CPU template, the same images, a version of Firecracker or runsc that can read the snapshot, and room. The `local` runtime can't move sandboxes;
+- a snapshot store that both nodes read: S3, or the same directory on a shared file system. The nodes try that out before anything stops;
+- gateways and nodes that all have this version or a later one, and a gateway that runs.
+
+| Flag | |
+| --- | --- |
+| `--timeout` | How long to try a sandbox that is in use, or that finds no room. Default: `10m` |
+| `--force` | Also one with commands, terminals, tunnels or desktops open: they are cut |
+| `--check` | Move nothing, and say for each whether it could move now. Doesn't cordon |
+| `--to` | `sp node move` only. Default: the node with the most room |
+| `--data-dir`, `--store` | The store of the gateway, as for `sp node ls` |
+
+`sp node drain` prints a line for each sandbox and why one stays. It exits with an error if something is left, also with `--check`. The node then stays cordoned: run it again, or uncordon it. Ctrl-C ends only the command, not what it asked for.
+
+A move that is cut anywhere, by a crash of a node or of the gateway, leaves the sandbox whole on one of the two nodes ([how](design/MOVING.md)).
+
+### `sp migrate`
+
+```bash
+sp migrate --check                    # list what is missing, change nothing
+sp migrate                            # the SQLite database in --data-dir
+sp migrate --store=postgres           # the DSN comes from SAFEPIT_DATABASE_URL
+```
+
+Brings the schema of the database up to what this version of `sp` needs, and says which migrations it ran and how long each took. A server on its own does the same at its start. With `--ha` on Postgres a server doesn't, so run this [before the first new replica](CONFIGURATION.md#upgrading-replicas-on-postgres). [How it works](ARCHITECTURE.md#migrations).
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | The schema is up to date, or newer than this version needs |
+| `1` | An error: the message says which. Migrations that were done stay, and running it again goes on from there |
+| `2` | A wrong flag |
+| `3` | Only with `--check`: something is missing, or the database is empty |
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--data-dir`, `--store` | as for `sp server` | Which database. A password in `--store` is refused, since every process on the machine can read it: use `SAFEPIT_DATABASE_URL` |
+| `--check` | off | Only list what is missing |
+| `--lock-timeout` | `2s` | Postgres: how long a migration waits for a table, and holds up others, before it lets them through and tries again |
+| `--no-backup` | off | SQLite: don't [copy the database](INSTALL.md#going-back-to-the-version-before) first |
 
 ### `sp template pull`
 

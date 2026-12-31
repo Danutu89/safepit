@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -19,14 +20,24 @@ import (
 
 // openCLIStore opens the store of a local admin command (sp token / sp node)
 // directly, without a running gateway: same --data-dir/--store resolution as
-// `sp server`.
+// `sp server`. A Postgres database may belong to several servers of an older
+// version: only `sp migrate` and those servers change its schema.
 func openCLIStore(dataDir, dsn string) (store.Store, error) {
+	dsn, err := cliDSN(dataDir, dsn)
+	if err != nil {
+		return nil, err
+	}
+	return store.OpenWith(context.Background(), dsn, store.MigrateOptions{OnlyNew: strings.HasPrefix(dsn, "postgres")})
+}
+
+// cliDSN is the full DSN of what --data-dir and --store name.
+func cliDSN(dataDir, dsn string) (string, error) {
 	if dsn == "" {
 		dsn = "sqlite:" + filepath.Join(dataDir, "safepit.db")
 	}
 	switch dsn {
 	case "memory":
-		return nil, errors.New("--store=memory: that store only exists inside the server")
+		return "", errors.New("--store=memory: that store only exists inside the server")
 	case "sqlite":
 		dsn = "sqlite:" + filepath.Join(dataDir, "safepit.db")
 	case "file":
@@ -34,11 +45,11 @@ func openCLIStore(dataDir, dsn string) (store.Store, error) {
 	case "postgres":
 		env := os.Getenv("SAFEPIT_DATABASE_URL")
 		if env == "" {
-			return nil, errors.New("store postgres: set --store=postgres://… or SAFEPIT_DATABASE_URL")
+			return "", errors.New("store postgres: set --store=postgres://… or SAFEPIT_DATABASE_URL")
 		}
 		dsn = env
 	}
-	return store.Open(dsn)
+	return dsn, nil
 }
 
 func randomHexCLI(prefix string, n int) string {

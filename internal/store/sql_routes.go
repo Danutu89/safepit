@@ -30,11 +30,11 @@ func (s *SQL) DeleteNodeRoutes(ctx context.Context, replicaID string) error {
 }
 
 func (s *SQL) ListNodeRoutes(ctx context.Context, nodeID, excludeReplicaID string, liveAfter, routeAfter time.Time) ([]Replica, error) {
-	rows, err := s.query(ctx, `SELECT rp.id, rp.internal_addr, rp.started_at, rp.heartbeat_at, CASE WHEN nr.conns > 0 THEN 0 ELSE 1 END AS busy
+	rows, err := s.query(ctx, `SELECT rp.id, rp.internal_addr, rp.started_at, rp.heartbeat_at, CASE WHEN nr.conns > 0 THEN 0 ELSE 1 END AS busy, rp.draining
 		FROM node_routes nr JOIN replicas rp ON rp.id = nr.replica_id
 		WHERE nr.node_id = ? AND nr.replica_id <> ?
 		  AND nr.updated_at >= ? AND rp.heartbeat_at >= ?
-		ORDER BY busy, rp.id`,
+		ORDER BY rp.draining, busy, rp.id`,
 		nodeID, excludeReplicaID, s.timeArg(routeAfter), s.timeArg(liveAfter))
 	if err != nil {
 		return nil, err
@@ -43,11 +43,12 @@ func (s *SQL) ListNodeRoutes(ctx context.Context, nodeID, excludeReplicaID strin
 	out := []Replica{}
 	for rows.Next() {
 		var r Replica
-		var started, hb any
+		var started, hb, draining any
 		var busy int
-		if err := rows.Scan(&r.ID, &r.InternalAddr, &started, &hb, &busy); err != nil {
+		if err := rows.Scan(&r.ID, &r.InternalAddr, &started, &hb, &busy, &draining); err != nil {
 			return nil, err
 		}
+		r.Draining = scanBool(draining)
 		r.Busy = busy != 0
 		r.StartedAt = scanTime(started)
 		r.HeartbeatAt = scanTime(hb)

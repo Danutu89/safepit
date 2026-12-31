@@ -20,7 +20,7 @@ import (
 	"net/http/httptrace"
 	"net/http/httputil"
 	"net/url"
-	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -30,6 +30,8 @@ import (
 
 	"github.com/Danutu89/safepit/internal/egress"
 	"github.com/Danutu89/safepit/internal/guest"
+	"github.com/Danutu89/safepit/internal/handover"
+	"github.com/Danutu89/safepit/internal/openset"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/runtime"
 	"github.com/Danutu89/safepit/internal/snapshot"
@@ -100,6 +102,9 @@ type Config struct {
 	// EgressAllowPrivate opens private addresses, but not the node's own, to
 	// the sandboxes whose policy leaves block_private out.
 	EgressAllowPrivate bool
+	// From is set when this node takes the place of one that still runs. Then
+	// New deletes nothing, and Own does the rest (handover.go).
+	From *Takeover
 	// SharedCPU is for owners with proto.CPUShared; zero is DefaultCPUSettings.
 	SharedCPU CPUSettings
 	Logger    *slog.Logger
@@ -125,6 +130,7 @@ type Node struct {
 	// it missed: each may take seconds, and requests wait for it.
 	retellAfter time.Duration
 	openGrace   time.Duration // the constant, but in tests
+	moveGrace   time.Duration // likewise
 
 	// forks is where the snapshots for forks on this node go: cfg.Snapshots, or a
 	// directory of the node's own when that is a bucket.
@@ -139,13 +145,31 @@ type Node struct {
 	closing bool // no new sandboxes, and none is resumed
 	ended   map[string]endedSandbox
 
+	open     openset.Set   // drain.go
+	leaving  leaving       // drain.go
 	endedNow chan struct{} // wakes the heartbeat
 	rejoin   rejoin        // wakes it too
+	moves    moves         // move.go
 	events   events        // for the webhooks of the gateway
 	reaping  chan struct{} // a place for each sandbox the reaper works on
 	trimming chan struct{} // a place for each trim that startTrim started
 	pages    pageGate
-	cpus     cpuWatch
+
+	// See handover.go. While it hands over:
+	gate       gate
+	beat       sync.Mutex // held for each heartbeat
+	leavingFor handingOver
+	handedTo   atomic.Pointer[func(kind string, v any) error] // set once it has
+	dialing    context.Context                                // for tunnels, heartbeats and events; nil before Join
+	stopDials  context.CancelFunc
+	// After it took over:
+	later   []func()    // for Own
+	owned   atomic.Bool // Own was called
+	accepts atomic.Bool // Own began: the sandboxes' connections are this process's
+	unused  atomic.Pointer[unusedTunnels]
+	failed  map[string]string // see Failed
+	older   atomic.Pointer[func(kind string, v any)]
+	cpus    cpuWatch
 }
 
 type entry struct {
@@ -180,6 +204,7 @@ type entry struct {
 	meter         *meter          // see usage.go; nil for the stand-in of a rebuild
 	metered       metered         // under meter.mu
 	copying       bool            // SnapshotForFork has it run for a moment; under op
+	goesOn        bool            // see goOn; under op
 	silence       silence
 
 	// manifest is the snapshot of a hibernated sandbox, or of a paused one
@@ -192,9 +217,14 @@ type entry struct {
 	// recorded: the hibernation record on disk says all of the above, and
 	// another process can resume the sandbox.
 	recorded bool
+	// carried: it sleeps only because it moves, so its record also has what a
+	// running one has: its leases and the CA of its proxy.
+	carried bool
 	// kept: a record says what another process needs to adopt its running or
 	// paused VM (see running_store.go).
 	kept bool
+	// badRecord is why nobody can use it, while its VM runs (see unusable.go).
+	badRecord atomic.Pointer[string]
 
 	// Egress bytes counted by the processes before this one.
 	egressIn, egressOut int64
@@ -218,8 +248,10 @@ type entry struct {
 	out      *outgoing // see outgoing.go
 	guestCli *guest.Client
 
-	proxySrv *http.Server
-	proxyLn  net.Listener
+	proxySrv   *http.Server
+	proxyLn    net.Listener
+	proxyConns interface{ Open() int }
+	olderConns // see handover.go
 
 	// egressAddr is how Spec.EgressAddr tells the runtime where the proxy
 	// listens: "tcp:127.0.0.1:port" (local, gVisor) or
@@ -260,7 +292,7 @@ func New(cfg Config) *Node {
 		meter: newMeter("", cfg.Logger),
 		cfg:   cfg, log: cfg.Logger, sbx: map[string]*entry{}, ended: map[string]endedSandbox{},
 		tokenGrace: cfg.TokenGrace, authTokens: map[string]time.Time{},
-		retellAfter: time.Second, openGrace: openGrace, endedNow: make(chan struct{}, 1), rejoin: newRejoin(), events: events{more: make(chan struct{}, 1)},
+		retellAfter: time.Second, openGrace: openGrace, moveGrace: moveGrace, endedNow: make(chan struct{}, 1), rejoin: newRejoin(), events: events{more: make(chan struct{}, 1)},
 		reaping:    make(chan struct{}, reapParallel),
 		trimming:   make(chan struct{}, trimParallel),
 		pages:      pageGate{wait: time.Second},
@@ -274,9 +306,12 @@ func New(cfg Config) *Node {
 	n.prevToken.Store("")
 	if cfg.StateDir != "" {
 		n.records = newHibernateStore(cfg.StateDir)
+		if cfg.From != nil {
+			n.records.given, n.failed = cfg.From.Lock, map[string]string{}
+		}
 		n.loadHibernated()
 		if n.records.err == nil {
-			n.events.open(filepath.Join(cfg.StateDir, "events.jsonl"), n.log)
+			n.events.open(n.eventsPath(), n.log)
 		}
 	}
 	n.loadRunning()
@@ -284,6 +319,10 @@ func New(cfg Config) *Node {
 	n.findRuns()
 	n.findGuards()
 	n.prepareWork()
+	n.checkTakeover()
+	if cfg.From != nil && len(cfg.From.State.Tokens) > 0 {
+		n.authTokens = maps.Clone(cfg.From.State.Tokens)
+	}
 	return n
 }
 
@@ -334,19 +373,29 @@ func (n *Node) previousToken() string {
 }
 
 // installTokens sets the current outgoing token and accepts it plus an
-// optional previous token for gateway->node calls during a transition.
+// optional previous token for gateway->node calls during a transition. What was
+// accepted before stays so until its time is over: another replica may not have
+// heard of the previous one either, when the node changed its process twice
+// within a second.
 func (n *Node) installTokens(current, previous string) {
 	n.token.Store(current)
 	n.prevToken.Store(previous)
+	now := time.Now()
 	n.authMu.Lock()
-	n.authTokens = map[string]time.Time{}
+	defer n.authMu.Unlock()
+	for t, exp := range n.authTokens {
+		if exp.IsZero() {
+			n.authTokens[t] = now.Add(n.tokenGrace)
+		} else if !now.Before(exp) {
+			delete(n.authTokens, t)
+		}
+	}
+	if previous != "" {
+		n.authTokens[previous] = now.Add(n.tokenGrace)
+	}
 	if current != "" {
 		n.authTokens[current] = time.Time{}
 	}
-	if previous != "" && previous != current {
-		n.authTokens[previous] = time.Now().Add(n.tokenGrace)
-	}
-	n.authMu.Unlock()
 }
 
 // rotateToken switches outgoing calls to newTok after it was persisted; the
@@ -437,8 +486,12 @@ func (n *Node) isClosing() bool {
 }
 
 // lock finds a sandbox and locks it for one lifecycle operation; the caller
-// unlocks e.op. One that ended by itself is a goneError.
+// unlocks e.op. One that ended by itself is a goneError, and one whose record
+// can't be used a conflictError.
 func (n *Node) lock(id string) (*entry, error) {
+	if n.moved() {
+		return nil, errMoved
+	}
 	if err := n.gone(id); err != nil {
 		return nil, err
 	}
@@ -446,7 +499,11 @@ func (n *Node) lock(id string) (*entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := n.checkEnded(e); err != nil {
+	err = e.refuseUnusable()
+	if err == nil {
+		err = n.checkEnded(e)
+	}
+	if err != nil {
 		e.op.Unlock()
 		return nil, err
 	}
@@ -454,8 +511,11 @@ func (n *Node) lock(id string) (*entry, error) {
 }
 
 // lockAny is lock that also finds what is left of a sandbox that ended by
-// itself. A sandbox that went away while waiting is not found.
+// itself, or that nobody can use. A sandbox that went away while waiting is not found.
 func (n *Node) lockAny(id string) (*entry, error) {
+	if n.moves.of(id) != nil {
+		return nil, errMoving
+	}
 	e, ok := n.get(id)
 	if !ok {
 		return nil, n.notHere()
@@ -468,9 +528,17 @@ func (n *Node) lockAny(id string) (*entry, error) {
 		e.op.Unlock()
 		return nil, runtime.ErrNotFound
 	}
+	if n.moved() {
+		e.op.Unlock()
+		return nil, errMoved
+	}
 	if n.isClosing() {
 		e.op.Unlock()
 		return nil, errClosing
+	}
+	if n.moves.of(id) != nil { // since a moment ago
+		e.op.Unlock()
+		return nil, errMoving
 	}
 	return e, nil
 }
@@ -482,20 +550,34 @@ func (n *Node) reserve(id string, policy *proto.EgressPolicy) (*entry, error) {
 	e := n.newEntry(id, policy)
 	e.state.set(proto.StateCreating)
 	e.op.Lock()
+	if err := n.place(e); err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+
+var (
+	errExists = publicError("sandbox already exists")
+	errFull   = publicError("node is full")
+)
+
+// place gives e a place on the node, which may be the one that is held for it.
+func (n *Node) place(e *entry) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.closing {
-		return nil, errClosing
+		return errClosing
 	}
-	if _, ok := n.sbx[id]; ok {
-		return nil, publicError("sandbox already exists")
+	if _, ok := n.sbx[e.id]; ok {
+		return errExists
 	}
-	if n.cfg.Capacity > 0 && len(n.sbx) >= n.cfg.Capacity {
-		return nil, publicError("node is full")
+	if n.cfg.Capacity > 0 && len(n.sbx)+n.moves.places(e.id) >= n.cfg.Capacity {
+		return errFull
 	}
-	n.sbx[id] = e
-	delete(n.ended, id)
-	return e, nil
+	n.sbx[e.id] = e
+	delete(n.ended, e.id)
+	n.moves.arrived(e.id)
+	return nil
 }
 
 const errClosing = publicError("node is shutting down")
@@ -517,12 +599,6 @@ func (n *Node) newEntryWith(id string, policy *proto.EgressPolicy, proxy *egress
 	})
 	e.guestCli = &guest.Client{Base: "http://guest", HTTP: &http.Client{Transport: staysHere{e.guestRT}}, MaxResponse: 1 << 20}
 	return e
-}
-
-// bytes is what came from the internet and what left e, by this process.
-func (e *entry) bytes() (in, out int64) {
-	in, _ = e.proxy.Bytes()
-	return in, e.out.total.Load()
 }
 
 // limitProxy applies the operator's rules about the node and its network.
@@ -644,29 +720,37 @@ func (n *Node) Create(ctx context.Context, req proto.NodeCreateRequest) (*proto.
 // socket themselves: <uds_path>_10001, which the guest reaches over vsock.
 func (n *Node) startProxy(e *entry) error {
 	var (
-		ln   net.Listener
-		err  error
-		addr string
+		ln  net.Listener
+		err error
 	)
 	if b, ok := n.cfg.Runtime.(runtime.EgressBinder); ok {
 		ln, err = b.EgressListen(e.vm())
 		if err != nil {
 			return err
 		}
-		addr = "unix:" + ln.Addr().String()
 	} else {
 		ln, err = net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			return err
 		}
-		addr = "tcp:" + ln.Addr().String()
 	}
-	e.proxyLn = ln
-	e.egressAddr = addr
-	ln = outListener{egress.LimitListener(ln, maxEgressConns), e.out}
-	e.proxySrv = &http.Server{Handler: e.proxy, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
-	go e.proxySrv.Serve(ln)
+	n.serveProxy(e, ln)
 	return nil
+}
+
+// serveProxy is startProxy on a listener that is there.
+func (n *Node) serveProxy(e *entry, ln net.Listener) {
+	e.egressAddr = ln.Addr().Network() + ":" + ln.Addr().String()
+	p := handover.NewPausable(ln)
+	if n.cfg.From != nil && !n.accepts.Load() {
+		// The process before this one goes on with it if the handover fails, and
+		// what this one took by then would be cut. Own has it accept.
+		p.Pause()
+	}
+	limited := egress.LimitListener(p, maxEgressConns)
+	e.proxyLn, e.proxyConns = p, limited
+	e.proxySrv = &http.Server{Handler: e.proxy, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	go e.proxySrv.Serve(outListener{limited, e.out})
 }
 
 // stopProxy stops serving the sandbox's proxy and closes idle upstream
@@ -825,6 +909,7 @@ func (n *Node) view(e *entry) *proto.NodeSandbox {
 		CPULimit:       e.shownCPU.Load(),
 		ID:             e.id,
 		State:          e.state.get(),
+		StateReason:    e.unusable(),
 		Runtime:        n.cfg.Runtime.Name(),
 		PauseReason:    e.pauseReason(),
 		LastActive:     e.idleSince(),
@@ -855,10 +940,11 @@ func (n *Node) Get(id string) (*proto.NodeSandbox, error) {
 
 // List returns every sandbox on the node.
 func (n *Node) List() []proto.NodeSandbox {
+	arriving := n.moves.arriving()
 	n.mu.Lock()
 	es := make([]*entry, 0, len(n.sbx))
 	for id, e := range n.sbx {
-		if _, ended := n.ended[id]; !ended {
+		if _, ended := n.ended[id]; !ended && !arriving[id] {
 			es = append(es, e)
 		}
 	}
@@ -972,6 +1058,7 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 	default:
 		return publicError("sandbox is " + e.state.get())
 	}
+	e.carried = false
 	e.setPausedBy("")
 	n.beginRun(e)
 	e.state.set(proto.StateRunning)
@@ -1039,13 +1126,19 @@ func (n *Node) Pause(ctx context.Context, id string) (*proto.NodeSandbox, error)
 }
 
 func (n *Node) pauseLocked(ctx context.Context, e *entry) error {
+	return n.pauseWiping(ctx, e, n.hibernates())
+}
+
+// pauseWiping is pauseLocked that says whether a snapshot may follow: then no
+// agent session may stay in the guest.
+func (n *Node) pauseWiping(ctx context.Context, e *entry, wipe bool) error {
 	if e.state.get() != proto.StateRunning {
 		return nil
 	}
 	ctx, cancel := detach(ctx)
 	defer cancel()
-	if err := n.pullAuth(ctx, e, n.hibernates()); err != nil {
-		if n.hibernates() {
+	if err := n.pullAuth(ctx, e, wipe); err != nil {
+		if wipe {
 			n.putBack(ctx, e)
 			return fmt.Errorf("node: not paused, its snapshot could have an agent session: %w", err)
 		}
@@ -1405,6 +1498,7 @@ func (n *Node) SetEgress(id string, p proto.EgressPolicy) error {
 	e.policy = &p
 	e.setSpec(spec)
 	e.proxy.SetPolicy(p)
+	n.askOlder(MsgPolicy, handoverPolicy{e.id, p})
 	if p.Intercepts() {
 		if e.state.get() == proto.StateRunning {
 			n.tellGuest(context.Background(), e)
@@ -1450,6 +1544,9 @@ func (n *Node) ExpireIdle(ctx context.Context, id string, idle time.Duration) er
 	if n.isClosing() {
 		return errClosing
 	}
+	if n.moves.of(id) != nil {
+		return errMoving
+	}
 	switch e.state.get() {
 	case proto.StateDestroyed:
 		return runtime.ErrNotFound
@@ -1477,6 +1574,7 @@ func (n *Node) destroyLocked(ctx context.Context, e *entry) error {
 	if err := n.unkeep(e); err != nil {
 		return err
 	}
+	e.badRecord.Store(nil) // without its record the VM is only a leftover
 	if e.state.get() != proto.StateHibernated || e.leftover {
 		if err := n.cfg.Runtime.Destroy(ctx, e.vm()); err != nil && !errors.Is(err, runtime.ErrNotFound) {
 			n.stuck(e)
@@ -1509,6 +1607,14 @@ const closeParallel = 16
 // Close destroys every sandbox, except those that the next process can resume
 // or adopt (see Config.StateDir). It returns once it is done with all of them.
 func (n *Node) Close() error {
+	if n.moved() {
+		n.closeMoved()
+		return nil
+	}
+	if n.cfg.From != nil && !n.owned.Load() {
+		n.giveBack()
+		return nil
+	}
 	n.mu.Lock()
 	n.closing = true
 	es := make([]*entry, 0, len(n.sbx))
@@ -1542,7 +1648,7 @@ func (n *Node) closeOne(e *entry, places chan struct{}) error {
 	_ = e.stopRebuild(context.Background())
 	e.op.Lock()
 	defer e.op.Unlock()
-	if e.state.get() == proto.StateDestroyed {
+	if e.state.get() == proto.StateDestroyed || e.unusable() != "" {
 		return nil
 	}
 	n.awaitMemory(e)
@@ -1581,10 +1687,12 @@ func (n *Node) Run(ctx context.Context) {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
-					if n.meter.saveDue() {
+					if n.gate.is(gateOpen) && n.meter.saveDue() {
 						n.meterAll()
 					}
-					n.watchCPUs(ctx, time.Now())
+					if n.gate.is(gateOpen) {
+						n.watchCPUs(ctx, time.Now())
+					}
 					n.startReap(ctx, &wg)
 					<-starting
 				}()
@@ -1625,6 +1733,11 @@ func (n *Node) startReap(ctx context.Context, wg *sync.WaitGroup) {
 		if !e.op.TryLock() {
 			<-n.reaping
 			continue // a lifecycle operation is running: not idle
+		}
+		if n.moves.of(e.id) != nil {
+			e.op.Unlock()
+			<-n.reaping
+			continue
 		}
 		wg.Add(1)
 		go func() {
@@ -1828,6 +1941,9 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 		}
 		n.saveHistory(e)
 	case proto.StateError: // see stuck
+		if e.unusable() != "" {
+			return
+		}
 		if err := n.destroyLocked(ctx, e); err != nil {
 			n.log.Warn("sandbox still in the runtime", "sandbox", e.id, "err", err)
 		}
@@ -1958,6 +2074,12 @@ func (n *Node) Handler() http.Handler {
 			writeErr(w, http.StatusBadRequest, errors.New("prefix is required"))
 			return
 		}
+		if rest, ok := strings.CutPrefix(prefix, "sandboxes/"); ok {
+			if id, _, _ := strings.Cut(rest, "/"); n.moves.of(id) != nil {
+				n.reply(w, r, nil, errMoving)
+				return
+			}
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
 		if err := n.DeleteSnapshotPrefix(ctx, prefix); err != nil {
@@ -2003,14 +2125,19 @@ func (n *Node) Handler() http.Handler {
 	mux.HandleFunc("DELETE /internal/v1/sandboxes/{id}/auth/{agent}", func(w http.ResponseWriter, r *http.Request) {
 		n.replyAuth(w, r, nil, n.WipeAuth(r.Context(), r.PathValue("id"), r.PathValue("agent")))
 	})
+	n.moveRoutes(mux)
 	mux.HandleFunc("/internal/v1/sandboxes/{id}/guest/{path...}", n.serveGuest)
 	mux.HandleFunc("/internal/v1/sandboxes/{id}/preview/{port}/{path...}", n.servePreview)
-	return n.auth(mux)
+	return n.auth(n.tracked(n.gated(n.unlessMoving(mux))))
 }
 
 func (n *Node) auth(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !n.acceptNodeToken(r.Header.Get(proto.HeaderNodeToken)) {
+		if !handover.Vouched(r) && !n.acceptNodeToken(r.Header.Get(proto.HeaderNodeToken)) {
+			if n.moved() { // it may be a newer one
+				n.tracked(n.gate.next).ServeHTTP(w, r)
+				return
+			}
 			writeErr(w, http.StatusUnauthorized, errors.New("bad node token"))
 			return
 		}
@@ -2030,7 +2157,7 @@ func (n *Node) acquire(ctx context.Context, id string) (*entry, error) {
 
 // acquireLocked is acquire that returns with e.op held.
 func (n *Node) acquireLocked(ctx context.Context, id string) (*entry, error) {
-	e, err := n.lock(id)
+	e, err := n.wakeable(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -2077,6 +2204,23 @@ func (n *Node) acquireFor(r *http.Request) (e *entry, req *http.Request, done fu
 	}, nil
 }
 
+// guestHeaders are the headers of Safepit in a request that the guest's agent
+// reads, beside HeaderPreviewPort, which only the node sets.
+var guestHeaders = []string{proto.HeaderStopAfter, proto.HeaderWindow, proto.HeaderLogLimit, proto.HeaderKeepOutput}
+
+// stripOwnHeaders takes every header of Safepit but those in keep out of a
+// request for a sandbox, also those of a gateway that is newer than this node:
+// they are not for the programs there.
+func stripOwnHeaders(h http.Header, keep ...string) {
+	for name := range h {
+		if len(name) >= len(ownHeaders) && strings.EqualFold(name[:len(ownHeaders)], ownHeaders) && !slices.Contains(keep, http.CanonicalHeaderKey(name)) {
+			delete(h, name)
+		}
+	}
+}
+
+const ownHeaders = "X-Safepit-"
+
 func (n *Node) serveGuest(w http.ResponseWriter, r *http.Request) {
 	body := execBody(r)
 	e, req, done, err := n.acquireFor(r)
@@ -2100,7 +2244,7 @@ func (n *Node) serveGuest(w http.ResponseWriter, r *http.Request) {
 			pr.Out.URL.Path = path
 			pr.Out.URL.RawPath = ""
 			pr.Out.Host = "guest"
-			pr.Out.Header.Del(proto.HeaderNodeToken)
+			stripOwnHeaders(pr.Out.Header, guestHeaders...)
 		},
 		Transport:     e.guestRT,
 		FlushInterval: -1,
@@ -2108,6 +2252,7 @@ func (n *Node) serveGuest(w http.ResponseWriter, r *http.Request) {
 			if err := transport.CheckStatus(resp); err != nil {
 				return err
 			}
+			resp.Header.Del(proto.HeaderMoving) // only the node says that
 			rec.answer(resp)
 			return nil
 		},
@@ -2167,15 +2312,14 @@ func (n *Node) servePreview(w http.ResponseWriter, r *http.Request) {
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL = &url.URL{Scheme: "http", Host: "preview", Path: path, RawPath: rawPath, RawQuery: pr.In.URL.RawQuery}
 			pr.Out.Host = pr.In.Host
-			pr.Out.Header.Del(proto.HeaderPreviewPath)
-			pr.Out.Header.Del(proto.HeaderPreviewBrowser)
-			pr.Out.Header.Del(proto.HeaderNodeToken)
+			stripOwnHeaders(pr.Out.Header)
 			pr.Out.Header.Set(proto.HeaderPreviewPort, strconv.Itoa(port))
 		},
 		Transport:     rt,
 		FlushInterval: -1,
 		ModifyResponse: func(resp *http.Response) error {
 			began()
+			resp.Header.Del(proto.HeaderMoving)
 			return transport.CheckStatus(resp)
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
@@ -2208,10 +2352,19 @@ func (n *Node) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
 	var badSize *sizeError
 	var conflict conflictError
 	var noRun runError
+	var move *moveError
 	var noStart *noStartError
 	switch {
+	case errors.Is(err, errMoved):
+		n.gate.next.ServeHTTP(w, handover.Vouch(r))
 	case err == nil:
 		writeJSON(w, http.StatusOK, v)
+	case errors.Is(err, errMoving):
+		w.Header().Set(proto.HeaderMoving, "1")
+		w.Header().Set("Retry-After", "1")
+		writeJSON(w, http.StatusServiceUnavailable, proto.Error{Error: err.Error(), Code: proto.CodeMoving})
+	case errors.As(err, &move):
+		writeJSON(w, http.StatusConflict, proto.Error{Error: move.Error(), Code: move.code})
 	case errors.As(err, &gone):
 		writeErr(w, http.StatusGone, gone)
 	case errors.Is(err, runtime.ErrNotFound):

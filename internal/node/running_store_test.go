@@ -38,6 +38,7 @@ type keptVM struct {
 	guest  *fakeGuest
 	paused bool
 	owner  *keptRuntime // the process that has it
+	spared *keptRuntime // the process that leaves it alone
 }
 
 func newKeptMachine(t testing.TB) *keptMachine {
@@ -82,8 +83,17 @@ type keptRuntime struct {
 	restored []runtime.Spec
 	onWait   func(ctx context.Context) // when somebody starts to wait for memory
 
+	spared map[string]int // PIDs by sandbox, see Spare
+
 	stateMu        sync.Mutex
 	killed, closed bool
+
+	host runtime.MoveHost // move_test.go
+	cpu  string
+
+	settled atomic.Int32 // handover_test.go
+	movable func(id string) error
+	owns    atomic.Bool
 }
 
 func (r *keptRuntime) MemoryPending(id string) bool {
@@ -220,7 +230,31 @@ func (r *keptRuntime) Destroy(ctx context.Context, id string) error {
 	if pid, vm := r.find(id); vm != nil {
 		delete(r.m.vms, pid)
 	}
+	if pid, ok := r.spared[id]; ok {
+		r.m.vms[pid].guest.Close()
+		delete(r.m.vms, pid)
+		delete(r.spared, id)
+	}
 	return nil
+}
+
+// Spare finds the VM by its record, or else by its name.
+func (r *keptRuntime) Spare(id string, k *runtime.Kept, names ...string) bool {
+	r.m.mu.Lock()
+	defer r.m.mu.Unlock()
+	for pid, vm := range r.m.vms {
+		if vm.owner != nil && !vm.owner.gone() || k == nil && !slices.Contains(names, vm.id) ||
+			k != nil && (k.PID != pid || k.BootID != r.m.boot) {
+			continue
+		}
+		vm.spared = r
+		if r.spared == nil {
+			r.spared = map[string]int{}
+		}
+		r.spared[id] = pid
+		return true
+	}
+	return false
 }
 
 func (r *keptRuntime) Keep(id string) (*runtime.Kept, error) {
@@ -281,7 +315,7 @@ func (r *keptRuntime) SweepLeftovers() error {
 	r.m.mu.Lock()
 	defer r.m.mu.Unlock()
 	for pid, vm := range r.m.vms {
-		if vm.owner == nil || vm.owner.dead() {
+		if (vm.owner == nil || vm.owner.dead()) && vm.spared != r {
 			vm.guest.Close()
 			delete(r.m.vms, pid)
 		}
@@ -294,6 +328,13 @@ func (r *keptRuntime) dead() bool {
 	r.stateMu.Lock()
 	defer r.stateMu.Unlock()
 	return r.killed
+}
+
+// gone: its node was killed or stopped.
+func (r *keptRuntime) gone() bool {
+	r.stateMu.Lock()
+	defer r.stateMu.Unlock()
+	return r.killed || r.closed
 }
 
 var (
@@ -743,36 +784,14 @@ func TestAdoptedSandboxHasItsLastPolicy(t *testing.T) {
 	}
 }
 
-// A record that this node can't use costs its own sandbox, with a clear
-// message, and the VM goes.
-func TestUnusableRunningRecords(t *testing.T) {
+// A record whose VM is not there costs its own sandbox, with a clear message,
+// and what is left of it goes. TestVMOfAnUnusableRecordStays has the others.
+func TestRunningRecordsWithoutTheirVM(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		change func(t *testing.T, d hostDisk, m *keptMachine) []func(*keptRuntime)
 		want   string
 	}{
-		{"newer Safepit", func(t *testing.T, d hostDisk, _ *keptMachine) []func(*keptRuntime) {
-			rewriteRecord(t, d, "sb1", func(plain []byte) []byte {
-				plain = bytes.Replace(plain, []byte(`"safepit_version":"`), []byte(`"safepit_version":"9.9.9-`), 1)
-				return bytes.Replace(plain, []byte(`{`), []byte(`{"deny_domains":["x"],`), 1)
-			})
-			return nil
-		}, "written by Safepit 9.9.9"},
-		{"damaged", func(t *testing.T, d hostDisk, _ *keptMachine) []func(*keptRuntime) {
-			path := filepath.Join(d.state, "running", "sb1.rec")
-			b, _ := os.ReadFile(path)
-			b[len(b)-1] ^= 1
-			if err := os.WriteFile(path, b, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			return nil
-		}, "damaged"},
-		{"another sandbox's", func(t *testing.T, d hostDisk, _ *keptMachine) []func(*keptRuntime) {
-			if err := os.Rename(filepath.Join(d.state, "running", "sb2.rec"), filepath.Join(d.state, "running", "sb1.rec")); err != nil {
-				t.Fatal(err)
-			}
-			return nil
-		}, "damaged"},
 		{"machine restarted", func(_ *testing.T, _ hostDisk, m *keptMachine) []func(*keptRuntime) {
 			m.boot = "boot-2"
 			return nil
@@ -875,5 +894,26 @@ func TestStopSandboxesNeedsTheNodeStopped(t *testing.T) {
 	ids, _ := newHibernateStore(d.state).listRunning()
 	if len(ids) != 0 {
 		t.Errorf("records left: %v", ids)
+	}
+}
+
+// The sessions of a paused sandbox are out of its guest, also for the process
+// that takes it back: it has to put them in again.
+func TestPausedSandboxTakenBackHasItsSessions(t *testing.T) {
+	d, m := newHostDisk(t), newKeptMachine(t)
+	n := startKept(t, d, m)
+	createWithAuth(t, n.Node, "sb1")
+	if _, err := n.Pause(t.Context(), "sb1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := guestAuth(n.rt.hookRuntime, "sb1"); got != "" {
+		t.Fatalf("paused with %q", got)
+	}
+	n = startKept(t, n.kill(t), m)
+	if _, err := n.Resume(t.Context(), "sb1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := guestAuth(n.rt.hookRuntime, "sb1"); got != `{"t":"one"}` {
+		t.Errorf("after a restart it runs with %q", got)
 	}
 }

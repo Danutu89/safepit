@@ -293,8 +293,10 @@ func (n *Node) findRuns() {
 				continue
 			}
 		}
-		if err := os.Remove(path); err != nil {
-			n.log.Warn("could not remove what is known of the command of a lost sandbox", "file", f.Name(), "err", err)
-		}
+		n.ownLater(func() {
+			if err := os.Remove(path); err != nil {
+				n.log.Warn("could not remove what is known of the command of a lost sandbox", "file", f.Name(), "err", err)
+			}
+		})
 	}
 }

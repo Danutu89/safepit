@@ -31,7 +31,7 @@ func TestTerminalLimitsItsTunnel(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := make(chan int, 1)
-	go serveConn(&readConn{Conn: c, r: bufio.NewReader(c)}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	go serveConn(&readConn{Conn: c, r: bufio.NewReader(c)}, &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		h, _, err := http.NewResponseController(transport.Unsent(w)).Hijack()
 		if err != nil {
 			t.Error(err)
@@ -46,7 +46,7 @@ func TestTerminalLimitsItsTunnel(t *testing.T) {
 			t.Error(err)
 		}
 		got <- n
-	}))
+	})})
 	if _, err := gw.Write([]byte("GET / HTTP/1.1\r\nHost: node\r\n\r\n")); err != nil {
 		t.Fatal(err)
 	}

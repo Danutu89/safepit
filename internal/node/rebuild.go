@@ -222,6 +222,12 @@ func (n *Node) startRebuild(e *entry, kind string, do func(context.Context, *reb
 // rebuildError is what the client may know of err; the log has all of it.
 func (n *Node) rebuildError(e *entry, err error) string {
 	n.log.Error("rebuild failed", "sandbox", e.id, "err", err)
+	return shownError(err)
+}
+
+// shownError is what a client may know of the error of something that went on
+// beside its request.
+func shownError(err error) string {
 	var pub publicError
 	var noTemplate *runtime.NoTemplateError
 	var slow *runtime.StartTimeoutError
