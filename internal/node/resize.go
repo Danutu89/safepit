@@ -321,6 +321,7 @@ func (n *Node) settle(ctx context.Context, e *entry) error {
 	if err := n.pullAuth(ctx, e, false); err != nil {
 		return err
 	}
+	e.guestRT.CloseIdleConnections()
 	if err := n.cfg.Runtime.Pause(ctx, e.vm()); err != nil {
 		return err
 	}

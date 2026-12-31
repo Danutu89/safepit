@@ -73,7 +73,6 @@ func (f *Firecracker) GrowDisk(ctx context.Context, id string, diskMiB int) erro
 	if err != nil {
 		return err
 	}
-	defer api.close()
 	if err := growFile(in.layout.hostPath("rootfs.ext4"), int64(diskMiB)<<20); err != nil {
 		return fmt.Errorf("runtime/firecracker: grow the disk: %w", err)
 	}

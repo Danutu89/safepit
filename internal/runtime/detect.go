@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -35,6 +36,10 @@ type Options struct {
 	// NoFreePageReporting keeps the memory that a guest frees with its microVM
 	// instead of giving it back to the machine.
 	NoFreePageReporting bool
+	// PortableCPU has the guests of Firecracker see the features that several
+	// CPU models have, so that their snapshots run on all of them (see
+	// cpu_config.go).
+	PortableCPU bool
 	// OneCPUPerVM keeps each VM of Firecracker on one CPU (see pinvmm.go).
 	OneCPUPerVM bool
 	// Restores is how many snapshots Firecracker loads at once; 0 is what is
@@ -143,6 +148,11 @@ func choose(pref, dataDir string, opts Options, m machine) (Runtime, error) {
 		fc.TemplatesDir = DefaultTemplatesDir(dataDir)
 		fc.BootTimeout = opts.BootTimeout
 		fc.NoFreePageReporting = opts.NoFreePageReporting
+		if opts.PortableCPU && fc.CPUTemplate == "" {
+			if fc.PortableCPU = hostCPUProfile(); fc.PortableCPU == nil {
+				slog.Warn("--portable-cpu does nothing on this machine: there is no profile for its CPU", "cpu", fc.HostCPU)
+			}
+		}
 		fc.Share = opts.Share
 		fc.openRestores(opts.Restores)
 		fc.openPins("/", opts.OneCPUPerVM)

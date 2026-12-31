@@ -360,6 +360,7 @@ type madeFrom struct {
 	CPUTemplate     string
 	HostCPU         string
 	HostCPUFeatures string
+	CPUProfile      string `json:",omitempty"` // and a hash of what is in it
 	VCPUs           int
 	MemoryMiB       int
 	DiskMiB         int
@@ -387,6 +388,9 @@ func (f *Firecracker) sharedKey(ctx context.Context, spec Spec) (string, error) 
 		VCPUs: effectiveVCPUs(spec), MemoryMiB: effectiveMemoryMiB(spec), DiskMiB: effectiveDiskMiB(spec),
 		BootArgs: f.bootArgs("", f.inits.of(f.templateRootfs(spec)), true), HugePages: f.hugePages(effectiveMemoryMiB(spec)),
 		Drive: f.rootDrive(f.layout("template")), Balloon: f.balloon(), Jailer: f.Jailer != "",
+	}
+	if p := f.cpuProfile(); p != nil {
+		m.CPUProfile = p.name + " " + shortHash(string(p.config))
 	}
 	for _, x := range []struct {
 		path string

@@ -1,0 +1,209 @@
+{
+  "cpuid_modifiers": [
+    {
+      "leaf": "0x1",
+      "subleaf": "0x0",
+      "flags": 0,
+      "modifiers": [
+        {
+          "register": "eax",
+          "bitmap": "0b00000000101000000000111100010001"
+        },
+        {
+          "register": "ecx",
+          "bitmap": "0bxxxx0xxxxxxxx0x000xx00x0000000xx"
+        },
+        {
+          "register": "edx",
+          "bitmap": "0b00000xxxx000x0xxxxxxx0xxxxxxxxxx"
+        }
+      ]
+    },
+    {
+      "leaf": "0x7",
+      "subleaf": "0x0",
+      "flags": 1,
+      "modifiers": [
+        {
+          "register": "eax",
+          "bitmap": "0b00000000000000000000000000000000"
+        },
+        {
+          "register": "ebx",
+          "bitmap": "0b00x0000xx00xxx0000000x0xx0x0x0xx"
+        },
+        {
+          "register": "ecx",
+          "bitmap": "0b000000000x00000000000xx0x000xx00"
+        },
+        {
+          "register": "edx",
+          "bitmap": "0bx000xx00000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "leaf": "0x7",
+      "subleaf": "0x1",
+      "flags": 1,
+      "modifiers": [
+        {
+          "register": "eax",
+          "bitmap": "0b00000000000000000000000000000000"
+        },
+        {
+          "register": "ebx",
+          "bitmap": "0b00000000000000000000000000000000"
+        },
+        {
+          "register": "ecx",
+          "bitmap": "0b00000000000000000000000000000000"
+        },
+        {
+          "register": "edx",
+          "bitmap": "0b00000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "leaf": "0xd",
+      "subleaf": "0x0",
+      "flags": 1,
+      "modifiers": [
+        {
+          "register": "eax",
+          "bitmap": "0b0000000000000000000000x000000xxx"
+        }
+      ]
+    },
+    {
+      "leaf": "0xd",
+      "subleaf": "0x1",
+      "flags": 1,
+      "modifiers": [
+        {
+          "register": "eax",
+          "bitmap": "0b0000000000000000000000000000xxxx"
+        },
+        {
+          "register": "ecx",
+          "bitmap": "0b0000000000000000000xx00000000000"
+        }
+      ]
+    },
+    {
+      "leaf": "0xd",
+      "subleaf": "0x5",
+      "flags": 1,
+      "modifiers": [
+        {
+          "register": "eax",
+          "bitmap": "0b00000000000000000000000000000000"
+        },
+        {
+          "register": "ebx",
+          "bitmap": "0b00000000000000000000000000000000"
+        },
+        {
+          "register": "ecx",
+          "bitmap": "0b00000000000000000000000000000000"
+        },
+        {
+          "register": "edx",
+          "bitmap": "0b00000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "leaf": "0xd",
+      "subleaf": "0x6",
+      "flags": 1,
+      "modifiers": [
+        {
+          "register": "eax",
+          "bitmap": "0b00000000000000000000000000000000"
+        },
+        {
+          "register": "ebx",
+          "bitmap": "0b00000000000000000000000000000000"
+        },
+        {
+          "register": "ecx",
+          "bitmap": "0b00000000000000000000000000000000"
+        },
+        {
+          "register": "edx",
+          "bitmap": "0b00000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "leaf": "0xd",
+      "subleaf": "0x7",
+      "flags": 1,
+      "modifiers": [
+        {
+          "register": "eax",
+          "bitmap": "0b00000000000000000000000000000000"
+        },
+        {
+          "register": "ebx",
+          "bitmap": "0b00000000000000000000000000000000"
+        },
+        {
+          "register": "ecx",
+          "bitmap": "0b00000000000000000000000000000000"
+        },
+        {
+          "register": "edx",
+          "bitmap": "0b00000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "leaf": "0x80000001",
+      "subleaf": "0x0",
+      "flags": 0,
+      "modifiers": [
+        {
+          "register": "eax",
+          "bitmap": "0b00000000101000000000111100010001"
+        },
+        {
+          "register": "ecx",
+          "bitmap": "0b000000000x000000000000xxxxxx00xx"
+        },
+        {
+          "register": "edx",
+          "bitmap": "0b00x0xxxxxx0x00xxxxxxx0xxxxxxxxxx"
+        }
+      ]
+    },
+    {
+      "leaf": "0x80000008",
+      "subleaf": "0x0",
+      "flags": 0,
+      "modifiers": [
+        {
+          "register": "ebx",
+          "bitmap": "0b000x00xx0000x0x0xx0x00x000000x0x"
+        }
+      ]
+    },
+    {
+      "leaf": "0x80000021",
+      "subleaf": "0x0",
+      "flags": 0,
+      "modifiers": [
+        {
+          "register": "eax",
+          "bitmap": "0b000xx00000000000000000x00xx00x0x"
+        },
+        {
+          "register": "ecx",
+          "bitmap": "0b000000000000000000000000x0000xx0"
+        }
+      ]
+    }
+  ]
+}
