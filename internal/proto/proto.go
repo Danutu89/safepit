@@ -133,7 +133,16 @@ type CreateSandboxRequest struct {
 	Run *RunRequest `json:"run,omitempty" doc:"Start this command with the sandbox, as one operation"`
 	// QueueSec is how long it may wait for a free place.
 	QueueSec int `json:"queue_sec,omitempty"`
+	// Placement is whose nodes it runs on: PlacementOwn, PlacementShared, or left
+	// out for the first when the owner has one that is ready.
+	Placement string `json:"placement,omitempty"`
 }
+
+// The values of CreateSandboxRequest.Placement.
+const (
+	PlacementOwn    = "own"
+	PlacementShared = "shared"
+)
 
 // The bounds of CreateSandboxRequest.QueueSec.
 const (

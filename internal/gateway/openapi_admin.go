@@ -243,4 +243,37 @@ var adminOps = []apiOp{
 		route: "DELETE /admin/v1/join-tokens/{token}", id: "revokeJoinToken", summary: "Revoke a join token",
 		answers: answer(http.StatusNoContent, "No node can join with it any more", nil),
 	},
+	{
+		route: "GET /admin/v1/owners/{owner}/nodes", id: "listOwnerNodes", summary: "List the nodes of an owner, by id",
+		answers: answer(http.StatusOK, "The nodes, revoked ones too", []proto.AdminNode{}),
+	},
+	{
+		route: "GET /admin/v1/owners/{owner}/nodes/{node}", id: "getOwnerNode", summary: "Get a node of an owner", answers: answer(http.StatusOK, "The node", proto.AdminNode{}),
+	},
+	{
+		route: "PATCH /admin/v1/owners/{owner}/nodes/{node}", id: "updateOwnerNode", summary: "Stop giving it new sandboxes, or start again",
+		body: proto.UpdateNodeRequest{}, example: `{"cordoned":true}`, answers: answer(http.StatusOK, "The node", proto.AdminNode{}),
+	},
+	{
+		route: "POST /admin/v1/owners/{owner}/nodes/{node}/rotate", id: "rotateOwnerNodeToken", summary: "Give it a new token at its next heartbeat",
+		answers: answer(http.StatusAccepted, "The node", proto.AdminNode{}),
+	},
+	{
+		route: "POST /admin/v1/owners/{owner}/nodes/{node}/revoke", id: "revokeOwnerNode", summary: "Revoke its token",
+		params:  []apiParam{{name: "force", like: false, about: "Also with sandboxes on it, which nobody can reach until it joins again"}},
+		answers: answer(http.StatusOK, "The node", proto.AdminNode{}),
+	},
+	{
+		route: "GET /admin/v1/owners/{owner}/join-tokens", id: "listOwnerJoinTokens", summary: "List the join tokens of an owner",
+		answers: answer(http.StatusOK, "The tokens, without the tokens themselves", []proto.JoinToken{}),
+	},
+	{
+		route: "POST /admin/v1/owners/{owner}/join-tokens", id: "createOwnerJoinToken", summary: "Make a join token for nodes of an owner",
+		body: proto.CreateJoinTokenRequest{}, optional: true, example: `{"ttl_sec":3600,"max_uses":1}`,
+		answers: answer(http.StatusCreated, "The token, shown once", proto.NewJoinToken{}),
+	},
+	{
+		route: "DELETE /admin/v1/owners/{owner}/join-tokens/{token}", id: "revokeOwnerJoinToken", summary: "Revoke a join token of an owner",
+		answers: answer(http.StatusNoContent, "No node can join with it any more", nil),
+	},
 }

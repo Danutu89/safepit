@@ -61,7 +61,11 @@ func TestOwnerCommand(t *testing.T) {
 		o.Limits.MaxStarts.Minute == nil || *o.Limits.MaxStarts.Minute != 5 || o.Limits.MaxStarts.Day == nil || *o.Limits.MaxStarts.Day != 40 {
 		t.Errorf("the limits of the account: %+v %v", o.Limits, err)
 	}
-	must("set", id, "--max-snapshots=unset", "--max-requests=unset", "--max-starts-minute=unset", "--max-starts-day=unset")
+	must("set", id, "--max-nodes=2")
+	if out := must("ls"); !strings.Contains(out, "max-nodes=2") {
+		t.Errorf("%s", out)
+	}
+	must("set", id, "--max-nodes=unset", "--max-snapshots=unset", "--max-requests=unset", "--max-starts-minute=unset", "--max-starts-day=unset")
 	for args, want := range map[string]string{
 		"--idle-pause=30m --max-run=2h..8h": "idle-pause=30m..30m max-run=2h..8h",
 		"--idle-pause=0..90s":               "idle-pause=0s..1m30s max-run=2h..8h",

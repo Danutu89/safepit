@@ -114,6 +114,7 @@ var ownerLimitFlags = []ownerLimit{
 	{"max-storage", "snapshots and hibernated sandboxes together, in MiB or like 100G", func(l *store.OwnerLimits) **int { return &l.MaxStorageMiB }, storageLimit},
 	{"max-snapshots", "snapshots", func(l *store.OwnerLimits) **int { return &l.MaxSnapshots }, countLimit},
 	{"max-requests", "requests to the sandboxes at the same moment", func(l *store.OwnerLimits) **int { return &l.MaxRequests }, countLimit},
+	{"max-nodes", "nodes of its own", func(l *store.OwnerLimits) **int { return &l.MaxNodes }, countLimit},
 	{"max-starts-minute", "creates and forks in a minute", startLimit(func(l *proto.StartLimits) **int { return &l.Minute }), countLimit},
 	{"max-starts-hour", "creates and forks in an hour", startLimit(func(l *proto.StartLimits) **int { return &l.Hour }), countLimit},
 	{"max-starts-day", "creates and forks in a day (UTC)", startLimit(func(l *proto.StartLimits) **int { return &l.Day }), countLimit},
@@ -239,7 +240,7 @@ func cmdOwnerSet(args []string) error {
 		req.Default = &size
 	}
 	if id == "" || len(changes)+len(times) == 0 && req.Default == nil {
-		return errors.New("usage: sp owner set <owner> [--max-sandboxes N] [--max-vcpus N] [--max-memory SIZE] [--max-disk SIZE] [--max-storage SIZE] [--max-snapshots N] [--max-requests N] [--max-starts-minute N] [--max-starts-hour N] [--max-starts-day N] [--idle-pause LEAST..MOST] [--max-run START..MOST] [--cpu shared] [--default T | --default-snapshot S] [--default-vcpus N] [--default-memory SIZE] [--default-disk SIZE] [--data-dir …] [--store …]")
+		return errors.New("usage: sp owner set <owner> [--max-sandboxes N] [--max-vcpus N] [--max-memory SIZE] [--max-disk SIZE] [--max-storage SIZE] [--max-snapshots N] [--max-requests N] [--max-nodes N] [--max-starts-minute N] [--max-starts-hour N] [--max-starts-day N] [--idle-pause LEAST..MOST] [--max-run START..MOST] [--cpu shared] [--default T | --default-snapshot S] [--default-vcpus N] [--default-memory SIZE] [--default-disk SIZE] [--data-dir …] [--store …]")
 	}
 	st, err := open()
 	if err != nil {

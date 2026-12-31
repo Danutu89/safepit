@@ -240,7 +240,18 @@ func (m *Memory) SetAPIKeyPolicy(ctx context.Context, id, policy string) error {
 func (m *Memory) UpsertNode(ctx context.Context, n Node) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	old := m.data.Nodes[n.ID]
+	if err := m.putNode(n); err != nil {
+		return err
+	}
+	return m.persist()
+}
+
+// putNode is for who holds m.mu, and persists.
+func (m *Memory) putNode(n Node) error {
+	old, ok := m.data.Nodes[n.ID]
+	if ok && old.OwnerID != n.OwnerID {
+		return ErrConflict
+	}
 	if n.CreatedAt.IsZero() {
 		n.CreatedAt = old.CreatedAt
 	}
@@ -249,7 +260,7 @@ func (m *Memory) UpsertNode(ctx context.Context, n Node) error {
 		n.CreatedAt = time.Now().UTC()
 	}
 	m.data.Nodes[n.ID] = n
-	return m.persist()
+	return nil
 }
 
 func (m *Memory) GetNode(ctx context.Context, id string) (Node, error) {
@@ -335,6 +346,9 @@ func (m *Memory) CreateSandbox(ctx context.Context, s Sandbox) error {
 	if _, ok := m.data.Sandboxes[s.ID]; ok {
 		return ErrConflict
 	}
+	if err := m.mayUseNode(s.NodeID, s.OwnerID); err != nil {
+		return err
+	}
 	now := time.Now().UTC()
 	if s.CreatedAt.IsZero() {
 		s.CreatedAt = now
@@ -378,6 +392,9 @@ func (m *Memory) updateSandbox(s Sandbox, evs ...Event) error {
 	old, ok := m.data.Sandboxes[s.ID]
 	if !ok || old.DeletedAt != nil {
 		return ErrNotFound
+	}
+	if err := m.mayUseNode(s.NodeID, s.OwnerID); err != nil {
+		return err
 	}
 	s.CreatedAt = old.CreatedAt
 	s.APIKeyID, s.EgressPolicy, s.StateReason, s.AgentAuth = old.APIKeyID, old.EgressPolicy, old.StateReason, old.AgentAuth

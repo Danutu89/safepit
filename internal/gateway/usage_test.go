@@ -34,7 +34,7 @@ func (s *testServer) beat(source string, totals ...proto.UsageTotal) bool {
 
 type noUsageStore struct{ store.Store }
 
-func (noUsageStore) AddUsage(context.Context, string, []store.UsageTotal, time.Time) error {
+func (noUsageStore) AddUsage(context.Context, store.UsageSource, []store.UsageTotal, time.Time) error {
 	return errors.New("the database is away")
 }
 
@@ -131,7 +131,7 @@ func TestUsage(t *testing.T) {
 	if u := ask("&owner=b"); len(u.Items) != 1 {
 		t.Errorf("%+v", u)
 	}
-	if err := st.AddUsage(t.Context(), "n1/x", []store.UsageTotal{{SandboxID: one, Hour: hour.Add(-200 * time.Hour), Used: store.Used{ActiveMs: 5}}}, hour.Add(-200*time.Hour)); err != nil {
+	if err := st.AddUsage(t.Context(), store.UsageSource{Name: "n1/x"}, []store.UsageTotal{{SandboxID: one, Hour: hour.Add(-200 * time.Hour), Used: store.Used{ActiveMs: 5}}}, hour.Add(-200*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.PruneHistory(t.Context(), hour.Add(-100*time.Hour)); err != nil {

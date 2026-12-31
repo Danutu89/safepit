@@ -818,7 +818,8 @@ func migrationsFor(pg bool) []migration {
 			{version: 33, sql: ownerUseIndex},
 			{version: 34, sql: guardsSchema(pg)},
 			{version: 35, sql: ownerCPUSchema(pg)},
-			{version: 36, sql: diskSchema(pg), then: diskTriggers(pg)},
+			{version: 36, sql: diskSchema(pg), then: diskTriggers(pg, false)},
+			{version: 37, sql: ownNodesSchema(pg), then: ownNodeTriggers(pg)},
 		}
 	}
 	return []migration{
@@ -857,7 +858,8 @@ func migrationsFor(pg bool) []migration {
 		{version: 33, sql: ownerUseIndex},
 		{version: 34, sql: guardsSchema(pg)},
 		{version: 35, sql: ownerCPUSchema(pg)},
-		{version: 36, sql: diskSchema(pg), then: diskTriggers(pg)},
+		{version: 36, sql: diskSchema(pg), then: diskTriggers(pg, false)},
+		{version: 37, sql: ownNodesSchema(pg), then: ownNodeTriggers(pg)},
 	}
 }
 
@@ -1072,16 +1074,19 @@ func affected(res sql.Result, err error) error {
 // ---- nodes ----
 
 func (s *SQL) UpsertNode(ctx context.Context, n Node) error {
-	_, err := s.upsertNode(ctx, n, nil)
+	wrote, err := s.upsertNode(ctx, s.db, n, nil)
+	if err == nil && !wrote {
+		err = ErrConflict
+	}
 	return err
 }
 
-// upsertNode writes n; with read, only over a row that is not revoked and has
-// the token hashes of read.
-func (s *SQL) upsertNode(ctx context.Context, n Node, read *Node) (bool, error) {
+// upsertNode writes n, but never over a node of somebody else; with read, only
+// over a row that is not revoked and has the token hashes of read.
+func (s *SQL) upsertNode(ctx context.Context, db querier, n Node, read *Node) (bool, error) {
 	if n.CreatedAt.IsZero() {
 		var existing any
-		err := s.queryRow(ctx, "SELECT created_at FROM nodes WHERE id = ?", n.ID).Scan(&existing)
+		err := db.QueryRowContext(ctx, s.rebind("SELECT created_at FROM nodes WHERE id = ?"), n.ID).Scan(&existing)
 		switch {
 		case err == nil:
 			n.CreatedAt = scanTime(existing)
@@ -1093,8 +1098,8 @@ func (s *SQL) upsertNode(ctx context.Context, n Node, read *Node) (bool, error) 
 	}
 	q := `INSERT INTO nodes
 		(id, url, runtime, capacity, token_hash, token_enc, state, sandboxes, version, cpu_template, snapshots_shared, last_heartbeat, created_at,
-		 pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, features)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, features, owner_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			url = excluded.url, runtime = excluded.runtime, capacity = excluded.capacity,
 			token_hash = excluded.token_hash, token_enc = excluded.token_enc,
@@ -1105,11 +1110,12 @@ func (s *SQL) upsertNode(ctx context.Context, n Node, read *Node) (bool, error) 
 			pending_token_hash = excluded.pending_token_hash, pending_token_enc = excluded.pending_token_enc,
 			pending_token_issued_at = excluded.pending_token_issued_at,
 			token_issued_at = excluded.token_issued_at,
-			token_rotate = nodes.token_rotate OR excluded.token_rotate`
+			token_rotate = nodes.token_rotate OR excluded.token_rotate
+		WHERE nodes.owner_id = excluded.owner_id`
 	if read != nil {
 		// A concurrent `sp node revoke`, registration or rotation wins: never
 		// bring back a token it replaced.
-		q += " WHERE nodes.state <> 'revoked' AND nodes.token_hash = ? AND nodes.pending_token_hash = ?"
+		q += " AND nodes.state <> 'revoked' AND nodes.token_hash = ? AND nodes.pending_token_hash = ?"
 	} else {
 		q = strings.Replace(q, "token_rotate = nodes.token_rotate OR excluded.token_rotate", "token_rotate = excluded.token_rotate", 1)
 	}
@@ -1118,12 +1124,12 @@ func (s *SQL) upsertNode(ctx context.Context, n Node, read *Node) (bool, error) 
 		n.CPUTemplate, s.boolArg(n.SnapshotsShared), s.timeArg(n.LastHeartbeat), s.timeArg(n.CreatedAt),
 		n.PendingTokenHash, nullStr(n.PendingTokenEnc), s.timeArgOrNil(n.PendingTokenIssuedAt),
 		s.timeArgOrNil(n.TokenIssuedAt), s.boolArg(n.TokenRotate),
-		n.Features,
+		n.Features, n.OwnerID,
 	}
 	if read != nil {
 		args = append(args, read.TokenHash, read.PendingTokenHash)
 	}
-	res, err := s.exec(ctx, q, args...)
+	res, err := db.ExecContext(ctx, s.rebind(q), args...)
 	if err != nil {
 		return false, err
 	}
@@ -1135,7 +1141,7 @@ func (s *SQL) upsertNode(ctx context.Context, n Node, read *Node) (bool, error) 
 }
 
 func selectNodeCols() string {
-	return "id, url, runtime, capacity, token_hash, token_enc, state, sandboxes, version, cpu_template, snapshots_shared, last_heartbeat, created_at, pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, cordoned, features"
+	return "id, url, runtime, capacity, token_hash, token_enc, state, sandboxes, version, cpu_template, snapshots_shared, last_heartbeat, created_at, pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, cordoned, features, owner_id"
 }
 
 func scanNode(sc interface{ Scan(...any) error }) (Node, error) {
@@ -1145,7 +1151,7 @@ func scanNode(sc interface{ Scan(...any) error }) (Node, error) {
 	var pendingIssued, tokenIssued, rotate, cordoned any
 	err := sc.Scan(&n.ID, &n.URL, &n.Runtime, &n.Capacity, &n.TokenHash, &tokenEnc, &n.State, &n.Sandboxes,
 		&n.Version, &n.CPUTemplate, &shared, &hb, &created,
-		&pendingHash, &pendingEnc, &pendingIssued, &tokenIssued, &rotate, &cordoned, &n.Features)
+		&pendingHash, &pendingEnc, &pendingIssued, &tokenIssued, &rotate, &cordoned, &n.Features, &n.OwnerID)
 	if err != nil {
 		return Node{}, err
 	}

@@ -78,7 +78,7 @@ func (s *Server) readySnapshot(ctx context.Context, c caller, ref string) (store
 // snapshotOn reports whether the node n can read the files of sn, and run what
 // is in it.
 func snapshotOn(sn store.Snapshot, n store.Node) bool {
-	if n.ID != sn.NodeID && !(sn.Shared && n.SnapshotsShared) {
+	if n.ID != sn.NodeID && !(sn.Shared && sharesSnapshots(n)) {
 		return false
 	}
 	return n.Runtime == sn.Runtime && (sn.RootOnly || n.CPUTemplate == sn.CPUTemplate)
@@ -97,7 +97,7 @@ func (s *Server) snapshotNode(ctx context.Context, sn store.Snapshot) (*nodeConn
 		return cmp.Or(-cmp.Compare(btoi(a.ID == sn.NodeID), btoi(b.ID == sn.NodeID)), cmp.Compare(a.ID, b.ID))
 	})
 	for _, n := range nodes {
-		if n.ID != sn.NodeID && !(sn.Shared && n.SnapshotsShared) {
+		if n.ID != sn.NodeID && !(sn.Shared && sharesSnapshots(n)) {
 			continue
 		}
 		known = true
@@ -228,7 +228,12 @@ func (s *Server) finishSnapshot(ctx context.Context, sn store.Snapshot, got prot
 		return store.Snapshot{}, err
 	}
 	sn.State, sn.Runtime, sn.CPUTemplate, sn.TemplateID = proto.SnapshotReady, got.Runtime, got.CPUTemplate, template
-	sn.Shared, sn.RootOnly, sn.SizeBytes, sn.Config = got.Shared, got.RootOnly, got.SizeBytes, string(config)
+	if got.Shared { // a node of an owner can't have written to our store, whatever it says
+		if n, err := s.cfg.Store.GetNode(ctx, sn.NodeID); err != nil || !sharesSnapshots(n) {
+			got.Shared = false
+		}
+	}
+	sn.Shared, sn.RootOnly, sn.SizeBytes, sn.Config = got.Shared, got.RootOnly, min(max(got.SizeBytes, 0), maxStoredBytes), string(config)
 	sn.VCPUs, sn.MemoryMiB, sn.DiskMiB = cmp.Or(sn.VCPUs, got.VCPUs), cmp.Or(sn.MemoryMiB, got.MemoryMiB), cmp.Or(sn.DiskMiB, got.DiskMiB)
 	if err := s.putSnapshotState(ctx, sn); errors.As(err, new(*store.LimitError)) {
 		s.dropFiles(sn) // the record stays, to say why

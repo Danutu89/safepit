@@ -239,6 +239,11 @@ export interface CreateSandboxOptions extends MutationOptions {
    * but `kill()`. Not together with `run.stdin`.
    */
   queueSec?: number;
+  /**
+   * For an owner with nodes of its own: `own` runs it on one of them, `shared` on
+   * one of the server. Left out, it is `own` when one of them is ready.
+   */
+  placement?: "own" | "shared";
   /** For people: 1 to 100 characters on one line. It need not be unique. */
   name?: string;
   vcpus?: number;

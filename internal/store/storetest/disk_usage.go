@@ -56,7 +56,7 @@ func testDiskUsage(t *testing.T, st store.Store) {
 	is("with a larger disk", ask(10*time.Hour, store.UsageQuery{}), 1, 20480+4096, 10*time.Hour)
 
 	// By the hour, and in pages, with what ran in between.
-	must(t, us.AddUsage(ctx, "n1/x", []store.UsageTotal{total("s1", hour, 1000), total("s2", hour, 500)}, began))
+	must(t, us.AddUsage(ctx, store.UsageSource{Name: "n1/x"}, []store.UsageTotal{total("s1", hour, 1000), total("s2", hour, 500)}, began))
 	hours := ask(100*time.Hour, store.UsageQuery{Per: time.Hour, BySandbox: true, SandboxID: "s1"})
 	if len(hours) < 100 || hours[0].ActiveMs != 1000 || hours[1].ActiveMs != 0 || hours[1].DiskMiBSec != 20480*3600 || !hours[1].Start.Equal(hour.Add(time.Hour)) {
 		t.Fatalf("%d hours, first %+v", len(hours), hours[:min(3, len(hours))])

@@ -49,13 +49,13 @@ func fileErr(ctx context.Context, nc *nodeConn, path string, err error) string {
 
 // hinted adds to an error of a sandbox, or of making one, what the agent can do
 // about it.
-func (s *Server) hinted(ctx context.Context, msg string) string {
+func (s *Server) hinted(ctx context.Context, owner, msg string) string {
 	switch {
 	case msg == sandboxNotFound:
 		return msg + "; list_sandboxes shows those there are"
 	case strings.HasPrefix(msg, "unknown template "),
 		strings.Contains(msg, "template ") && strings.HasSuffix(msg, " is not installed on the node"):
-		return msg + s.templatesHint(ctx)
+		return msg + s.templatesHint(ctx, owner)
 	}
 	return msg
 }

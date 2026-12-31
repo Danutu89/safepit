@@ -56,7 +56,7 @@ type NodeHeartbeatStore interface {
 }
 
 func (s *SQL) UpsertNodeIfNotRevoked(ctx context.Context, n, read Node) (bool, error) {
-	return s.upsertNode(ctx, n, &read)
+	return s.upsertNode(ctx, s.db, n, &read)
 }
 
 // ClearNodeTokenRotation clears the forced rotation flag.

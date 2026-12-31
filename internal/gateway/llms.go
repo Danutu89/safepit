@@ -47,7 +47,7 @@ func (p *llmsPage) get(ctx context.Context, s *Server) (string, error) {
 		// Not with the reader's context: others wait for the same answer.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		list, err := s.templateList(ctx)
+		list, err := s.templateList(ctx, "")
 		if err != nil {
 			return "", err
 		}

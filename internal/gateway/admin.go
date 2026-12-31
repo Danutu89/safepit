@@ -50,7 +50,7 @@ func NewAdminID() string { return newID(adminIDPrefix) }
 func isAdminID(id string) bool { return strings.HasPrefix(id, adminIDPrefix) }
 
 // adminFeatures are the parts of the contract that work.
-var adminFeatures = []string{"keys", "secrets", "rollout", "nodes", "join_tokens", "on_behalf", "limits", "suspension", "defaults", "usage", "events", "agent_accounts", "run", "sizes", "snapshot_events", "queue", "owner_guard", "disk_usage"}
+var adminFeatures = []string{"keys", "secrets", "rollout", "nodes", "join_tokens", "on_behalf", "limits", "suspension", "defaults", "usage", "events", "agent_accounts", "run", "sizes", "snapshot_events", "queue", "owner_guard", "disk_usage", "owner_nodes"}
 
 // ownerID is what a new owner may be called. An older one with another name is
 // there already, see ownerIn.
@@ -92,6 +92,20 @@ func (s *Server) adminRoutes() {
 	m.HandleFunc("GET /admin/v1/join-tokens", s.handleAdminJoinTokens)
 	m.HandleFunc("POST /admin/v1/join-tokens", s.handleAdminCreateJoinToken)
 	m.HandleFunc("DELETE /admin/v1/join-tokens/{token}", s.handleAdminRevokeJoinToken)
+
+	// The same for the nodes of one owner: with an owner in the path there are no
+	// others, see ownerNodes.
+	own := func(h http.HandlerFunc) http.HandlerFunc {
+		return s.ofOwner(func(w http.ResponseWriter, r *http.Request, _ string) { h(w, r) })
+	}
+	m.HandleFunc("GET /admin/v1/owners/{owner}/nodes", own(s.handleAdminNodes))
+	m.HandleFunc("GET /admin/v1/owners/{owner}/nodes/{node}", own(s.handleAdminNode))
+	m.HandleFunc("PATCH /admin/v1/owners/{owner}/nodes/{node}", own(s.handleAdminUpdateNode))
+	m.HandleFunc("POST /admin/v1/owners/{owner}/nodes/{node}/rotate", own(s.handleAdminRotateNode))
+	m.HandleFunc("POST /admin/v1/owners/{owner}/nodes/{node}/revoke", own(s.handleAdminRevokeNode))
+	m.HandleFunc("GET /admin/v1/owners/{owner}/join-tokens", own(s.handleAdminJoinTokens))
+	m.HandleFunc("POST /admin/v1/owners/{owner}/join-tokens", own(s.handleAdminCreateJoinToken))
+	m.HandleFunc("DELETE /admin/v1/owners/{owner}/join-tokens/{token}", own(s.handleAdminRevokeJoinToken))
 }
 
 // AdminHandler is the HTTP handler of the admin address: /admin/v1, and /v1 and
@@ -215,7 +229,7 @@ func okOwner(owner string) bool { return owner != "" && len(owner) <= 1024 && st
 // newOwner refuses to make something for the first time for an owner whose id
 // is not one. What an older owner has is reached all the same.
 func (s *Server) newOwner(ctx context.Context, owner string) error {
-	return s.ownErr(checkNewOwner(ctx, s.cfg.Store, owner))
+	return s.ownErr(CheckNewOwner(ctx, s.cfg.Store, owner))
 }
 
 // ownErr is storeErr for an error that isn't an answer already.
@@ -226,7 +240,8 @@ func (s *Server) ownErr(err error) error {
 	return s.storeErr(err)
 }
 
-func checkNewOwner(ctx context.Context, st store.Store, owner string) error {
+// CheckNewOwner is newOwner for commands on the server.
+func CheckNewOwner(ctx context.Context, st store.Store, owner string) error {
 	if ownerID.MatchString(owner) {
 		return nil
 	}
@@ -494,9 +509,16 @@ func adminNode(n store.Node, sandboxes int, now time.Time) proto.AdminNode {
 	case now.Sub(n.LastHeartbeat) > NodeTTL:
 		state = proto.NodeOffline
 	}
-	return proto.AdminNode{ID: n.ID, State: state, Cordoned: n.Cordoned, Runtime: n.Runtime, Version: n.Version, URL: n.URL,
+	return proto.AdminNode{ID: n.ID, OwnerID: n.OwnerID, State: state, Cordoned: n.Cordoned, Runtime: n.Runtime, Version: n.Version, URL: n.URL,
 		Capacity: n.Capacity, Sandboxes: sandboxes, CPUTemplate: n.CPUTemplate, SnapshotsShared: n.SnapshotsShared,
 		Features: nodeFeatures(n), LastHeartbeat: n.LastHeartbeat.UTC(), TokenIssuedAt: n.TokenIssuedAt.UTC(), CreatedAt: n.CreatedAt.UTC()}
+}
+
+// forOwner reports whether the route of r is about what belongs to owner: that
+// for all of them is, and one for an owner only when it is that one.
+func forOwner(r *http.Request, owner string) bool {
+	of := r.PathValue("owner")
+	return of == "" || of == owner
 }
 
 func (s *Server) handleAdminNodes(w http.ResponseWriter, r *http.Request) {
@@ -509,9 +531,11 @@ func (s *Server) handleAdminNodes(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, s.storeErr(err))
 		return
 	}
-	out := make([]proto.AdminNode, len(nodes))
-	for i, n := range nodes {
-		out[i] = adminNode(n, active[n.ID], time.Now())
+	out := make([]proto.AdminNode, 0, len(nodes))
+	for _, n := range nodes {
+		if forOwner(r, n.OwnerID) {
+			out = append(out, adminNode(n, active[n.ID], time.Now()))
+		}
 	}
 	slices.SortFunc(out, func(a, b proto.AdminNode) int { return cmp.Compare(a.ID, b.ID) })
 	writeJSON(w, http.StatusOK, out)
@@ -519,7 +543,7 @@ func (s *Server) handleAdminNodes(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) nodeOf(r *http.Request) (proto.AdminNode, error) {
 	n, err := s.cfg.Store.GetNode(r.Context(), r.PathValue("node"))
-	if errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, store.ErrNotFound) || err == nil && !forOwner(r, n.OwnerID) {
 		return proto.AdminNode{}, &apiError{code: http.StatusNotFound, msg: "no such node"}
 	}
 	var active map[string]int
@@ -618,7 +642,7 @@ func (s *Server) joinTokens() (store.JoinTokenStore, error) {
 }
 
 func joinToken(t store.JoinToken) proto.JoinToken {
-	return proto.JoinToken{ID: t.ID, MaxUses: t.MaxUses, Uses: t.Uses, CreatedAt: t.CreatedAt.UTC(), ExpiresAt: t.ExpiresAt, RevokedAt: t.RevokedAt}
+	return proto.JoinToken{ID: t.ID, OwnerID: t.OwnerID, MaxUses: t.MaxUses, Uses: t.Uses, CreatedAt: t.CreatedAt.UTC(), ExpiresAt: t.ExpiresAt, RevokedAt: t.RevokedAt}
 }
 
 func (s *Server) handleAdminJoinTokens(w http.ResponseWriter, r *http.Request) {
@@ -633,9 +657,11 @@ func (s *Server) handleAdminJoinTokens(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	out := make([]proto.JoinToken, len(list))
-	for i, t := range list {
-		out[i] = joinToken(t)
+	out := make([]proto.JoinToken, 0, len(list))
+	for _, t := range list {
+		if forOwner(r, t.OwnerID) {
+			out = append(out, joinToken(t))
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -656,12 +682,20 @@ func (s *Server) handleAdminCreateJoinToken(w http.ResponseWriter, r *http.Reque
 	if err == nil && (req.MaxUses < 0 || !storableInt(req.MaxUses)) {
 		err = badBody("max_uses must be 0 or more")
 	}
+	owner := r.PathValue("owner")
+	if err == nil && owner != "" {
+		err = s.mayAddNode(r.Context(), owner)
+	}
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
 	}
-	token := randomToken("spj_")
-	t := store.JoinToken{ID: newID("jt_"), TokenHash: store.HashKey(token), CreatedAt: time.Now().UTC().Truncate(time.Microsecond), MaxUses: req.MaxUses}
+	prefix := "spj_"
+	if owner != "" {
+		prefix = store.OwnJoinTokenPrefix
+	}
+	token := randomToken(prefix)
+	t := store.JoinToken{ID: newID("jt_"), OwnerID: owner, TokenHash: store.HashJoinToken(token), CreatedAt: time.Now().UTC().Truncate(time.Microsecond), MaxUses: req.MaxUses}
 	if ttl > 0 {
 		end := t.CreatedAt.Add(time.Duration(ttl) * time.Second)
 		t.ExpiresAt = &end
@@ -677,7 +711,13 @@ func (s *Server) handleAdminCreateJoinToken(w http.ResponseWriter, r *http.Reque
 func (s *Server) handleAdminRevokeJoinToken(w http.ResponseWriter, r *http.Request) {
 	js, err := s.joinTokens()
 	if err == nil {
-		err = js.RevokeJoinToken(r.Context(), r.PathValue("token"), time.Now().UTC())
+		var t store.JoinToken
+		if t, err = js.GetJoinToken(r.Context(), r.PathValue("token")); err == nil && !forOwner(r, t.OwnerID) {
+			err = store.ErrNotFound
+		}
+		if err == nil {
+			err = js.RevokeJoinToken(r.Context(), t.ID, time.Now().UTC())
+		}
 		if errors.Is(err, store.ErrNotFound) {
 			err = &apiError{code: http.StatusNotFound, msg: "no such join token"}
 		} else if err != nil {

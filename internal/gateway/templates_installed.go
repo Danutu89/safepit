@@ -22,14 +22,17 @@ const installedTimeout = 2 * time.Second
 // markInstalled sets Installed where the nodes that can start sandboxes say
 // enough: true when one has the template, false when all of them answered and
 // none has it. An older node, and one that needs no files for a template (the
-// local runtime), doesn't say.
-func (s *Server) markInstalled(ctx context.Context, list []proto.TemplateInfo) {
+// local runtime), doesn't say. Those of owner count, and of nobody else: they
+// could say what they like, and others would wait for them.
+func (s *Server) markInstalled(ctx context.Context, owner string, list []proto.TemplateInfo) {
 	nodes, err := s.cfg.Store.ListNodes(ctx)
 	if err != nil {
 		s.log.Warn("which templates are installed isn't known", "err", err)
 		return
 	}
-	nodes = slices.DeleteFunc(nodes, func(n store.Node) bool { return n.State != "ready" || time.Since(n.LastHeartbeat) > NodeTTL })
+	nodes = slices.DeleteFunc(nodes, func(n store.Node) bool {
+		return n.OwnerID != "" && n.OwnerID != owner || n.State != "ready" || time.Since(n.LastHeartbeat) > NodeTTL
+	})
 	ctx, cancel := context.WithTimeout(ctx, installedTimeout)
 	defer cancel()
 	has := make([][]string, len(nodes)) // nil for a node that didn't say
@@ -65,8 +68,8 @@ func notInstalled(t proto.TemplateInfo) bool { return t.Installed != nil && !*t.
 
 // templatesHint is what a tool adds to an error about a template: those that
 // there are, but for the ones that no node has.
-func (s *Server) templatesHint(ctx context.Context) string {
-	list, err := s.templateList(ctx)
+func (s *Server) templatesHint(ctx context.Context, owner string) string {
+	list, err := s.templateList(ctx, owner)
 	if err != nil {
 		return ""
 	}

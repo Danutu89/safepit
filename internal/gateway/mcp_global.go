@@ -118,7 +118,7 @@ func (s *Server) toolErr(r *http.Request, err error) string {
 	if ae := (*apiError)(nil); errors.As(err, &ae) && ae.url != "" {
 		return shown.Error() + " (" + ae.url + ")"
 	}
-	return s.hinted(r.Context(), shown.Error())
+	return s.hinted(r.Context(), callerOf(r).owner, shown.Error())
 }
 
 // globalTool runs one of mcpGlobalTools for the caller of r. Every call finds

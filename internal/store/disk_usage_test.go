@@ -12,9 +12,25 @@ import (
 	"github.com/Danutu89/safepit/internal/store"
 )
 
+// dropOwnNodes goes back to a schema from before nodes had owners, but for what
+// goes with disk_spans.
+func dropOwnNodes(t *testing.T, db *sql.DB) {
+	t.Helper()
+	drops := []string{"DROP FUNCTION safepit_own_node() CASCADE"}
+	if db.QueryRow("SELECT sqlite_version()").Scan(new(string)) == nil {
+		drops = []string{"DROP TRIGGER own_node_insert_sandboxes", "DROP TRIGGER own_node_update_sandboxes", "DROP TRIGGER own_node_insert_snapshots", "DROP TRIGGER own_node_update_snapshots"}
+	}
+	for _, q := range append(drops, "ALTER TABLE nodes DROP COLUMN owner_id", "ALTER TABLE join_tokens DROP COLUMN owner_id", "ALTER TABLE usage_hours DROP COLUMN own_node") {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+}
+
 // dropDisks goes back to a schema from before disks were counted.
 func dropDisks(t *testing.T, db *sql.DB) {
 	t.Helper()
+	defer dropOwnNodes(t, db)
 	drops := []string{"DROP FUNCTION safepit_disk_spans() CASCADE", "DROP TABLE disk_spans"}
 	if db.QueryRow("SELECT sqlite_version()").Scan(new(string)) == nil {
 		drops = []string{"DROP TRIGGER disk_spans_insert", "DROP TRIGGER disk_spans_update", "DROP TRIGGER disk_spans_delete", "DROP TABLE disk_spans"}

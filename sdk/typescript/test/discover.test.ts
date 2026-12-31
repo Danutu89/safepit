@@ -272,10 +272,10 @@ test("a sandbox that waits for a free place", async () => {
   const row = { id: "sb1", state: "queued", created_at: AT, updated_at: AT, queue: { position: 2, expires_at: AT } };
   const client = serve([row, 201], [{ ...row, state: "running", queue: undefined }]);
   // That it says nothing about its command yet doesn't mean an old server.
-  const sb = await client.create({ queueSec: 60, run: { cmd: "job" } });
+  const sb = await client.create({ queueSec: 60, placement: "own", run: { cmd: "job" } });
   expect(sb.state).toBe("queued");
   expect(sb.queue).toEqual({ position: 2, expiresAt: new Date(AT) });
-  expect(requests.map((r) => r.body)).toEqual([{ queue_sec: 60, run: { shell: "job" } }]);
+  expect(requests.map((r) => r.body)).toEqual([{ queue_sec: 60, placement: "own", run: { shell: "job" } }]);
   const now = await client.get(sb.id);
   expect(now.state).toBe("running");
   expect(now.queue).toBeNull();

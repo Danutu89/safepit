@@ -162,6 +162,9 @@ func (m *Memory) addSandboxes(sbs []Sandbox, q Quota) error {
 		if _, ok := m.data.Sandboxes[s.ID]; ok || ids[s.ID] {
 			return ErrConflict
 		}
+		if err := m.mayUseNode(s.NodeID, s.OwnerID); err != nil {
+			return err
+		}
 		ids[s.ID] = true
 	}
 	m.addStarts(o, sbs, q.now())

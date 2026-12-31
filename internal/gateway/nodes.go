@@ -411,6 +411,10 @@ func (nc *nodeConn) sign(req *http.Request) {
 	maps.Copy(req.Header, nc.headers(req.Context()))
 }
 
+// maxNodeAnswer bounds an answer that is read as a whole: the machine may be
+// that of a customer. The longest ones list all the sandboxes of a node.
+const maxNodeAnswer = 64 << 20
+
 // do calls the node's internal API.
 func (nc *nodeConn) do(ctx context.Context, method, path string, in, out any) error {
 	var body io.Reader
@@ -452,12 +456,12 @@ func (nc *nodeConn) do(ctx context.Context, method, path string, in, out any) er
 		return &apiError{code: resp.StatusCode, kind: pe.Code, msg: "node: " + pe.Error}
 	}
 	if out != nil {
-		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		if err := json.NewDecoder(io.LimitReader(resp.Body, maxNodeAnswer)).Decode(out); err != nil {
 			return nc.unreachable(fmt.Errorf("%s %s: read answer: %w", method, path, err))
 		}
 		return nil
 	}
-	io.Copy(io.Discard, resp.Body)
+	io.Copy(io.Discard, io.LimitReader(resp.Body, maxNodeAnswer))
 	return nil
 }
 
@@ -488,40 +492,64 @@ func nodeTokenMatches(token string, n store.Node) (matched, pending bool) {
 	return false, false
 }
 
-// authenticateJoinToken reports whether the request carries a usable join
-// token: the static explicit token (--join-token / SAFEPIT_JOIN_TOKEN), or a row
-// in join_tokens that is not expired/revoked and has a use left (consumed
-// atomically).
-//
-// Without consume the token is only checked: no use is counted.
-func (s *Server) authenticateJoinToken(r *http.Request, consume bool) (bool, error) {
+// joinGrant is what a usable join token allows.
+type joinGrant struct {
+	owner string // whose nodes join with it, "" for those that are for everybody
+	hash  string // of the row to count a use in, "" for the token of the flag
+}
+
+// joinGrantOf looks for the join token of the request: the static explicit
+// token (--join-token / SAFEPIT_JOIN_TOKEN), or a row in join_tokens that is not
+// expired/revoked and has a use left. No use is counted. It is nil when there is
+// none.
+func (s *Server) joinGrantOf(r *http.Request) (*joinGrant, error) {
 	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || tok == "" {
-		return false, nil
+		return nil, nil
 	}
 	if s.cfg.JoinToken != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(s.cfg.JoinToken)) == 1 {
-		return true, nil
+		return &joinGrant{}, nil
 	}
-	if js, ok := s.cfg.Store.(store.JoinTokenStore); ok {
-		if !consume {
-			t, err := js.GetJoinTokenByHash(r.Context(), store.HashKey(tok))
-			if errors.Is(err, store.ErrNotFound) {
-				return false, nil
-			}
-			return err == nil && t.RevokedAt == nil &&
-				(t.ExpiresAt == nil || t.ExpiresAt.After(time.Now())) &&
-				(t.MaxUses == 0 || t.Uses < t.MaxUses), err
-		}
-		if _, err := js.ConsumeJoinToken(r.Context(), store.HashKey(tok), time.Now().UTC()); err == nil {
-			return true, nil
-		} else if errors.Is(err, store.ErrJoinTokenInvalid) {
-			return false, nil
-		} else {
-			return false, err
-		}
+	js, ok := s.cfg.Store.(store.JoinTokenStore)
+	if !ok {
+		return nil, nil
 	}
-	return false, nil
+	t, err := js.GetJoinTokenByHash(r.Context(), store.HashJoinToken(tok))
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if t.RevokedAt != nil || t.ExpiresAt != nil && !t.ExpiresAt.After(time.Now()) || t.MaxUses > 0 && t.Uses >= t.MaxUses {
+		return nil, nil
+	}
+	return &joinGrant{owner: t.OwnerID, hash: t.TokenHash}, nil
 }
+
+// joinNode records n, which joins with g, and counts the use of its token. With
+// an owner that is one step, so that a node over the limit costs no use.
+func (s *Server) joinNode(ctx context.Context, g joinGrant, n store.Node) error {
+	var err error
+	if js, ok := s.cfg.Store.(store.JoinTokenStore); ok && g.hash != "" {
+		if g.owner != "" {
+			err = js.JoinOwnNode(ctx, g.hash, time.Now().UTC(), n)
+		} else if _, err = js.ConsumeJoinToken(ctx, g.hash, time.Now().UTC()); err == nil {
+			err = s.cfg.Store.UpsertNode(ctx, n)
+		}
+	} else {
+		err = s.cfg.Store.UpsertNode(ctx, n)
+	}
+	switch {
+	case errors.Is(err, store.ErrJoinTokenInvalid): // used up meanwhile
+		return errJoinToken
+	case errors.Is(err, store.ErrConflict):
+		return errNodeTaken(n.ID)
+	}
+	return ownerErr(err)
+}
+
+var errJoinToken = &apiError{code: http.StatusUnauthorized, msg: "bad join token"}
 
 // validNodeURL reports whether the gateway can dial a direct-mode node at u.
 func validNodeURL(u string) bool {
@@ -576,16 +604,27 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	// The refusal must not count a use of the join token: a node retrying
 	// until its old heartbeat expires would burn a max_uses token.
 	conflict := exists && existing.State != "revoked" && time.Since(existing.LastHeartbeat) <= NodeTTL && !nodeTokenOK
+	owner := existing.OwnerID // it stays
+	var grant *joinGrant
 	if !nodeTokenOK {
-		ok, err := s.authenticateJoinToken(r, !conflict)
+		if grant, err = s.joinGrantOf(r); err == nil && grant == nil {
+			err = errJoinToken
+		}
 		if err != nil {
 			s.writeErr(w, r, err)
 			return
 		}
-		if !ok {
-			s.writeErr(w, r, &apiError{code: http.StatusUnauthorized, msg: "bad join token"})
+		if exists && grant.owner != existing.OwnerID {
+			// Also of one that is gone: what is recorded on it would come here.
+			s.writeErr(w, r, errNodeTaken(req.ID))
 			return
 		}
+		owner = grant.owner
+	}
+	if owner != "" && req.URL != "" {
+		// The gateway would call whatever is there, also in its own network.
+		s.writeErr(w, r, &apiError{code: http.StatusBadRequest, msg: "a node of an owner connects by a tunnel: join without a url"})
+		return
 	}
 	if conflict {
 		s.writeErr(w, r, &apiError{code: http.StatusConflict, msg: "node " + req.ID + " is already registered and online; re-register with its current node token"})
@@ -595,6 +634,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	tok := randomToken("spn_")
 	n := store.Node{
 		ID:              req.ID,
+		OwnerID:         owner,
 		URL:             req.URL,
 		Runtime:         req.Runtime,
 		Capacity:        req.Capacity,
@@ -603,7 +643,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		State:           "ready",
 		Version:         req.Version,
 		CPUTemplate:     req.CPUTemplate,
-		SnapshotsShared: req.SnapshotsShared,
+		SnapshotsShared: req.SnapshotsShared && owner == "",
 		Features:        storedFeatures(req.Features),
 		LastHeartbeat:   now,
 		TokenIssuedAt:   now,
@@ -631,7 +671,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 			s.writeErr(w, r, errNodeBusy)
 			return
 		}
-	} else if err := s.cfg.Store.UpsertNode(r.Context(), n); err != nil {
+	} else if err := s.joinNode(r.Context(), *grant, n); err != nil {
 		s.writeErr(w, r, err)
 		return
 	}
@@ -640,7 +680,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	nc.learn(req.Features)
 	s.nodes.put(nc)
 	s.nodeReported(req.ID, req.SandboxIDs, slices.Contains(req.Features, proto.NodeFeatureStates), nil)
-	s.log.Info("node registered", "node", req.ID, "runtime", req.Runtime, "mode", map[bool]string{true: "tunnel", false: "direct"}[req.URL == ""])
+	s.log.Info("node registered", "node", req.ID, "owner", owner, "runtime", req.Runtime, "mode", map[bool]string{true: "tunnel", false: "direct"}[req.URL == ""])
 	writeJSON(w, http.StatusOK, proto.RegisterNodeResponse{
 		NodeToken:           tok,
 		HeartbeatIntervalS:  int((s.heartbeatInterval + time.Second - 1) / time.Second),
@@ -850,7 +890,7 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 			s.writeErr(w, r, err)
 			return
 		case wrote:
-			if ans := (proto.HeartbeatResponse{NodeToken: newToken, UsageTaken: s.takeUsage(r.Context(), n.ID, hb.Usage)}); ans != (proto.HeartbeatResponse{}) {
+			if ans := (proto.HeartbeatResponse{NodeToken: newToken, UsageTaken: s.takeUsage(r.Context(), n, hb.Usage)}); ans != (proto.HeartbeatResponse{}) {
 				writeJSON(w, http.StatusOK, ans)
 				return
 			}
@@ -877,7 +917,7 @@ func (s *Server) recordHeartbeat(ctx context.Context, n store.Node, presented st
 	n.Sandboxes = hb.Sandboxes
 	n.State = "ready"
 	n.CPUTemplate = hb.CPUTemplate
-	n.SnapshotsShared = hb.SnapshotsShared
+	n.SnapshotsShared = hb.SnapshotsShared && n.OwnerID == ""
 	n.Features = storedFeatures(hb.Features)
 
 	issuedPending := false
@@ -954,7 +994,7 @@ func (s *Server) noteStored(ctx context.Context, nodeID string, bytes map[string
 		return
 	}
 	bytes = maps.Clone(bytes)
-	maps.DeleteFunc(bytes, func(_ string, n int64) bool { return n < 0 })
+	maps.DeleteFunc(bytes, func(_ string, n int64) bool { return n < 0 || n > maxStoredBytes })
 	if err := s.cfg.Store.SetStoredBytes(ctx, nodeID, bytes); err != nil {
 		s.log.Warn("what the hibernated sandboxes of a node take is not recorded", "node", nodeID, "err", err)
 		return

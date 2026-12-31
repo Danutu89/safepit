@@ -14,7 +14,8 @@ var ErrJoinTokenInvalid = errors.New("store: join token invalid")
 // plaintext is shown once by `sp token create` or the server at startup.
 type JoinToken struct {
 	ID        string     `json:"id"`
-	TokenHash string     `json:"token_hash"`
+	TokenHash string     `json:"token_hash"`         // see HashJoinToken
+	OwnerID   string     `json:"owner_id,omitempty"` // whose nodes join with it, see Node.OwnerID
 	CreatedAt time.Time  `json:"created_at"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"` // nil = never expires
 	MaxUses   int        `json:"max_uses"`             // 0 = unlimited
@@ -36,4 +37,9 @@ type JoinTokenStore interface {
 	// not revoked, not expired at now, and still has uses left, increments its
 	// uses and returns the updated row. Otherwise it returns ErrJoinTokenInvalid.
 	ConsumeJoinToken(ctx context.Context, hash string, now time.Time) (JoinToken, error)
+	// JoinOwnNode consumes the token with that hash, as ConsumeJoinToken does, and
+	// records n as a node of the token's owner: both or neither. It returns a
+	// *LimitError when that owner has as many as it may, and ErrConflict when
+	// there is such a node of somebody else.
+	JoinOwnNode(ctx context.Context, hash string, now time.Time, n Node) error
 }

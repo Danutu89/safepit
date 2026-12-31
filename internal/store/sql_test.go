@@ -217,6 +217,12 @@ func TestImportStateFile(t *testing.T) {
 	if err := m.UpsertNode(ctx, store.Node{ID: "n1", URL: "http://node", Runtime: "local", Capacity: 3, TokenHash: store.HashKey("tok"), State: "ready", Sandboxes: 1, Version: "0.1.0", LastHeartbeat: hb}); err != nil {
 		t.Fatal(err)
 	}
+	if err := m.UpsertNode(ctx, store.Node{ID: "own", OwnerID: "o1", Runtime: "local", State: "ready", LastHeartbeat: hb}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.CreateJoinToken(ctx, store.JoinToken{ID: "jt", OwnerID: "o1", TokenHash: "own:x"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := m.UpsertTemplate(ctx, store.Template{ID: "base", Name: "Base", RootfsKey: "r", KernelKey: "k", VCPUs: 2, MemoryMiB: 1024}); err != nil {
 		t.Fatal(err)
 	}
@@ -259,6 +265,12 @@ func TestImportStateFile(t *testing.T) {
 	}
 	if _, err := os.Stat(legacy + ".imported"); err != nil {
 		t.Fatalf("state.json.imported missing: %v", err)
+	}
+	if n, err := s.GetNode(ctx, "own"); err != nil || n.OwnerID != "o1" {
+		t.Fatalf("the node of an owner: %+v %v", n, err)
+	}
+	if jt, err := s.GetJoinToken(ctx, "jt"); err != nil || jt.OwnerID != "o1" {
+		t.Fatalf("the join token of an owner: %+v %v", jt, err)
 	}
 	gotKey, err := s.LookupAPIKey(ctx, store.HashKey(key))
 	if err != nil || gotKey.OwnerID != "o1" {

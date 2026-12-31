@@ -465,6 +465,7 @@ var fieldDocs = map[string]object{
 	"CreateSandboxRequest.name":         about("For people: 1 to 100 characters on one line. It need not be unique"),
 	"CreateSandboxRequest.snapshot":     about("Id or name of a snapshot to start from, instead of a template"),
 	"CreateSandboxRequest.queue_sec":    about("Wait so long for a free place when max_sandboxes or max_concurrent is reached, as a sandbox in the state queued. Left out: 429", "minimum", proto.MinQueueSec, "maximum", proto.MaxQueueSec),
+	"CreateSandboxRequest.placement":    about("Whose nodes it runs on: own is one of its owner, shared one of the server. Left out: own when the owner has one that is ready, else shared; from a snapshot, where that is", "enum", []string{proto.PlacementOwn, proto.PlacementShared}),
 	"CreateSandboxRequest.run":          about("Start this command with the sandbox, as one operation: if it can't be started, there is no sandbox (422 run_failed). The sandbox doesn't sleep while it runs"),
 	"RunRequest.cmd":                    about("The program and its arguments, without a shell. Either this or shell. It is in the history: no secrets here"),
 	"RunRequest.shell":                  about("Run with /bin/sh -c, instead of cmd"),

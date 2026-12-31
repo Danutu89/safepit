@@ -52,6 +52,7 @@ type OwnerLimits struct {
 	MaxStorageMiB          *int               `json:"max_storage_mib,omitempty"`
 	MaxSnapshots           *int               `json:"max_snapshots,omitempty"`
 	MaxRequests            *int               `json:"max_requests,omitempty"`
+	MaxNodes               *int               `json:"max_nodes,omitempty"`
 	MaxStarts              *proto.StartLimits `json:"max_starts,omitempty"`
 	IdlePause              *proto.IdlePause   `json:"idle_pause,omitempty"`
 	MaxRun                 *proto.MaxRun      `json:"max_run,omitempty"`
@@ -171,6 +172,8 @@ func (e *LimitError) Error() string {
 		return fmt.Sprintf("there are %d snapshots, and this owner may have %d: delete some", e.Used, e.Max)
 	case LimitStartsMinute, LimitStartsHour, LimitStartsDay:
 		return startsText(e)
+	case LimitNodes:
+		return fmt.Sprintf("there are %d nodes of this owner, and it may have %d: revoke some", e.Used, e.Max)
 	case LimitRequests:
 		return fmt.Sprintf("%d requests of this owner are open at this moment, which is the most there can be: try again when one has ended", e.Max)
 	}

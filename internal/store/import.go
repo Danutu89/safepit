@@ -222,12 +222,12 @@ func (s *SQL) importState(ctx context.Context, d memData) error {
 		}
 		if err := exec(`INSERT INTO nodes
 			(id, url, runtime, capacity, token_hash, token_enc, state, sandboxes, version, cpu_template, snapshots_shared, last_heartbeat, created_at,
-			 pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, cordoned, features)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, cordoned, features, owner_id)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			n.ID, n.URL, n.Runtime, n.Capacity, n.TokenHash, nullStr(n.TokenEnc), n.State, n.Sandboxes, n.Version,
 			n.CPUTemplate, s.boolArg(n.SnapshotsShared), s.timeArg(n.LastHeartbeat), s.timeArg(n.CreatedAt),
 			n.PendingTokenHash, nullStr(n.PendingTokenEnc), s.timeArgOrNil(n.PendingTokenIssuedAt),
-			s.timeArgOrNil(n.TokenIssuedAt), s.boolArg(n.TokenRotate), s.boolArg(n.Cordoned), n.Features); err != nil {
+			s.timeArgOrNil(n.TokenIssuedAt), s.boolArg(n.TokenRotate), s.boolArg(n.Cordoned), n.Features, n.OwnerID); err != nil {
 			return err
 		}
 	}
@@ -237,9 +237,9 @@ func (s *SQL) importState(ctx context.Context, d memData) error {
 		}
 		// The auto-generated token of a gateway sharing this database may exist.
 		if err := exec(`INSERT INTO join_tokens
-			(id, token_hash, created_at, expires_at, max_uses, uses, revoked_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
-			t.ID, t.TokenHash, s.timeArg(t.CreatedAt), s.timePtr(t.ExpiresAt), t.MaxUses, t.Uses, s.timePtr(t.RevokedAt)); err != nil {
+			(id, token_hash, created_at, expires_at, max_uses, uses, revoked_at, owner_id)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+			t.ID, t.TokenHash, s.timeArg(t.CreatedAt), s.timePtr(t.ExpiresAt), t.MaxUses, t.Uses, s.timePtr(t.RevokedAt), t.OwnerID); err != nil {
 			return err
 		}
 	}
