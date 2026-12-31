@@ -3,6 +3,7 @@
 package handover
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net"
@@ -69,4 +70,15 @@ func (p *Process) Kill(limit time.Duration) error {
 			return os.NewSyscallError("poll", err)
 		}
 	}
+}
+
+// SameCgroup reports whether the process pid is in the cgroup of this one, and
+// so in its systemd unit.
+func SameCgroup(pid int) bool {
+	mine, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil {
+		return true
+	}
+	its, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
+	return err != nil || bytes.Equal(mine, its)
 }

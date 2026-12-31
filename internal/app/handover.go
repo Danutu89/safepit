@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -207,7 +206,7 @@ func Precede(ctx context.Context, cfg Config, opt TakeOptions) (*Predecessor, er
 	if p.pid, err = handover.PeerPID(c); err != nil {
 		return fail(err)
 	}
-	doorPath, err := handover.SocketPath(cfg.DataDir, fmt.Sprintf("%s-%d", instanceOf(&cfg), os.Getpid()))
+	doorPath, err := handover.DoorPath(cfg.DataDir, instanceOf(&cfg))
 	if err != nil {
 		return fail(err)
 	}
@@ -607,6 +606,9 @@ func (a *App) handOver(l *handover.Link, pid int, h helloMsg) (err error) {
 		}
 	}()
 
+	if os.Getenv("NOTIFY_SOCKET") != "" && !handover.SameCgroup(pid) {
+		return errors.New("the new process is not in the systemd unit of this one: use systemctl reload")
+	}
 	if h.Protocol != handover.Protocol {
 		return fmt.Errorf("Safepit %s can't take over from %s while it runs: they don't have the same handover protocol (%d and %d); restart the server instead",
 			h.Version, version.Version, h.Protocol, handover.Protocol)
@@ -616,7 +618,7 @@ func (a *App) handOver(l *handover.Link, pid int, h helloMsg) (err error) {
 			a.cfg.Role, a.cfg.HA, h.Role, h.HA)
 	}
 	if own := nodeOf(&a.cfg); h.Node != own {
-		return fmt.Errorf("the node is %q here and %q in the new process: its sandboxes belong to its id (--node-id)", own, h.Node)
+		return fmt.Errorf("the node is %q here and %q in the new process: its sandboxes belong to its id (--id)", own, h.Node)
 	}
 	if err := a.canHandOver(); err != nil {
 		return err
@@ -770,6 +772,10 @@ func (a *App) canHandOver() error {
 	switch {
 	case a.tmp != "":
 		return errors.New("a server without --data-dir can't be handed over")
+	case os.Getpid() == 1:
+		return errors.New("it is the first process of its container, which ends with it: replace the container")
+	case os.Getenv("NOTIFY_SOCKET") == "" && os.Getenv("INVOCATION_ID") != "" && os.Getppid() == 1:
+		return errors.New("its systemd unit is not of Type=notify, and would end with it: restart it with the unit of this version")
 	case a.Store != nil && !storeShared(a.Store):
 		return errors.New("--store=file and --store=memory are for one process: the server can't be handed over")
 	}
@@ -1010,7 +1016,7 @@ func (a *App) openHandover(cfg *Config) {
 		return
 	}
 	if cfg.From == nil {
-		cleanDoors(cfg.DataDir)
+		handover.CleanDoors(cfg.DataDir)
 	}
 	path, err := handover.SocketPath(cfg.DataDir, instanceOf(cfg))
 	if err == nil {
@@ -1084,17 +1090,5 @@ func (a *App) closeHandover() {
 	}
 	if o := a.older.Load(); o != nil {
 		o.peer.Close() // it ends as well
-	}
-}
-
-func cleanDoors(dataDir string) {
-	// Sockets of processes that are gone.
-	paths, _ := filepath.Glob(filepath.Join(dataDir, "handover", "*-*.sock"))
-	for _, p := range paths {
-		if c, err := net.DialTimeout("unix", p, 100*time.Millisecond); err == nil {
-			c.Close()
-			continue
-		}
-		os.Remove(p)
 	}
 }

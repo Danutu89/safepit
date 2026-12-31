@@ -7,6 +7,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -29,6 +31,47 @@ func SocketPath(dataDir, instance string) (string, error) {
 		return "", fmt.Errorf("handover: the path of the socket %s is too long (%d bytes, at most %d): use a shorter --data-dir", path, len(path), maxSocketPath)
 	}
 	return path, nil
+}
+
+// Instances lists the servers that have a socket on dataDir, by name. One may
+// have died and left it.
+func Instances(dataDir string) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(dataDir, dirName))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("handover: %w", err)
+	}
+	var names []string
+	for _, e := range entries {
+		name, ok := strings.CutSuffix(e.Name(), ".sock")
+		if ok && !isDoor(name) && name[0] != '.' {
+			names = append(names, name)
+		}
+	}
+	return names, nil
+}
+
+// DoorPath is the private socket of the process that takes over from instance.
+func DoorPath(dataDir, instance string) (string, error) {
+	return SocketPath(dataDir, instance+doorMark+strconv.Itoa(os.Getpid()))
+}
+
+const doorMark = "@" // in no name of a server
+
+func isDoor(name string) bool { return strings.Contains(name, doorMark) }
+
+// CleanDoors removes the private sockets of processes that are gone.
+func CleanDoors(dataDir string) {
+	paths, _ := filepath.Glob(filepath.Join(dataDir, dirName, "*"+doorMark+"*.sock"))
+	for _, p := range paths {
+		if c, err := net.DialTimeout("unix", p, 100*time.Millisecond); err == nil {
+			c.Close()
+			continue
+		}
+		os.Remove(p)
+	}
 }
 
 // ErrInUse is a socket on which another process answers.

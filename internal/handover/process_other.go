@@ -37,3 +37,6 @@ func (p *Process) Kill(limit time.Duration) error {
 	}
 	return errors.New("handover: the process that was killed is still there")
 }
+
+// SameCgroup is always so where there are none.
+func SameCgroup(int) bool { return true }

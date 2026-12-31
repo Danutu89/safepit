@@ -201,6 +201,8 @@ type commonFlags struct {
 	egressPriv  *bool
 	capacity    *int
 	nodeID      *string
+	instance    *string
+	handedFor   *time.Duration
 	joinToken   *string
 	advertise   *string
 	listen      *string
@@ -234,6 +236,8 @@ func addNodeFlags(fs *flag.FlagSet, c *commonFlags) {
 	c.nodeID = fs.String("id", "", "node id (default: hostname)")
 	c.snapshots = fs.String("snapshots", "", "snapshot store: disk:<dir> (default <data-dir>/snapshots) or s3://bucket/prefix?endpoint=…&region=…")
 	c.verbose = fs.Bool("v", false, "debug logs")
+	c.instance = fs.String("instance", "", "name of this server among those on the same --data-dir, for sp server handover and status (default: the role)")
+	c.handedFor = fs.Duration("handover-timeout", app.DefaultDrainTimeout, "after sp server handover: how long the old process keeps the connections that are still open")
 }
 
 // hideEnv is for a flag whose default comes from the environment variable env:
@@ -271,6 +275,14 @@ func egressPolicy(allow string, allowPrivate bool) *proto.EgressPolicy {
 }
 
 func cmdServer(args []string) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "handover":
+			return cmdHandover("server", args[1:])
+		case "status":
+			return cmdServerStatus(args[1:])
+		}
+	}
 	fs := flag.NewFlagSet("server", flag.ExitOnError)
 	var c commonFlags
 	addNodeFlags(fs, &c)
@@ -356,9 +368,14 @@ func cmdServer(args []string) error {
 			public = defaultPublicURL(scheme, *c.listen)
 		}
 	}
-	ctx, now, stop := stopSignals()
-	defer stop()
-	a, err := app.Start(ctx, app.Config{
+	limit := stopLimit{commands: *shutdownTimeout}
+	if *ha {
+		limit.delay = *drainDelay
+		if *c.role == "gateway" && *drainTimeout > 0 {
+			limit.commands = *drainTimeout
+		}
+	}
+	return serve(app.Config{
 		Role:                 *c.role,
 		Listen:               *c.listen,
 		AdminListen:          *adminListen,
@@ -416,21 +433,11 @@ func cmdServer(args []string) error {
 
 		TemplateSnapshotsTrust: *c.shareTrust,
 		TemplateSnapshotsSign:  *c.shareSign,
+		Instance:               *c.instance,
+		HandedOverFor:          *c.handedFor,
+	}, limit, func(a *app.App) {
+		printServerInfo(os.Stderr, a, keyCreateCommand(*c.dataDir, *c.storeKind))
 	})
-	if err != nil {
-		return err
-	}
-	defer a.Close()
-	printServerInfo(os.Stderr, a, keyCreateCommand(*c.dataDir, *c.storeKind))
-	<-ctx.Done()
-	limit := stopLimit{commands: *shutdownTimeout}
-	if *ha {
-		limit.delay = *drainDelay
-		if *c.role == "gateway" && *drainTimeout > 0 {
-			limit.commands = *drainTimeout
-		}
-	}
-	return stopApp(a, now, limit)
 }
 
 // defaultPublicURL is http://localhost:<port> for a gateway that localhost
@@ -503,6 +510,9 @@ func checkGatewayURL(url string) error {
 }
 
 func cmdJoin(args []string) error {
+	if len(args) > 0 && args[0] == "handover" {
+		return cmdHandover("join", args[1:])
+	}
 	fs := flag.NewFlagSet("join", flag.ExitOnError)
 	var c commonFlags
 	addNodeFlags(fs, &c)
@@ -528,9 +538,7 @@ func cmdJoin(args []string) error {
 	if *shutdownTimeout < 0 {
 		return fmt.Errorf("--shutdown-timeout %v: must not be negative (0 = don't wait)", *shutdownTimeout)
 	}
-	ctx, now, stop := stopSignals()
-	defer stop()
-	a, err := app.Start(ctx, app.Config{
+	return serve(app.Config{
 		Role:                "node",
 		DataDir:             *c.dataDir,
 		Runtime:             *c.runtime,
@@ -556,12 +564,9 @@ func cmdJoin(args []string) error {
 
 		TemplateSnapshotsTrust: *c.shareTrust,
 		TemplateSnapshotsSign:  *c.shareSign,
+		Instance:               *c.instance,
+		HandedOverFor:          *c.handedFor,
+	}, stopLimit{commands: *shutdownTimeout}, func(a *app.App) {
+		fmt.Fprintf(os.Stderr, "sp: node %s joined %s\n", a.Node.ID(), url)
 	})
-	if err != nil {
-		return err
-	}
-	defer a.Close()
-	fmt.Fprintf(os.Stderr, "sp: node %s joined %s\n", a.Node.ID(), url)
-	<-ctx.Done()
-	return stopApp(a, now, stopLimit{commands: *shutdownTimeout})
 }

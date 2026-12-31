@@ -272,6 +272,14 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 	if cfg.LoginURL != "" && cfg.Role == "node" {
 		return nil, errors.New("--login-url applies to the gateway role (gateway or all), not node")
 	}
+	if cfg.Instance != "" {
+		if _, err := handover.SocketPath("/", cfg.Instance); err != nil || strings.Contains(cfg.Instance, "@") {
+			return nil, fmt.Errorf("--instance %q: want a name like gateway-1", cfg.Instance)
+		}
+	}
+	if cfg.HandedOverFor < 0 {
+		return nil, fmt.Errorf("--handover-timeout %v: must not be negative", cfg.HandedOverFor)
+	}
 	if err := gateway.CheckLoginURL(cfg.LoginURL); err != nil {
 		return nil, err
 	}
