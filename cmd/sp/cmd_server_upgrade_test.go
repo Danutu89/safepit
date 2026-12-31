@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,6 +36,7 @@ type fakeUnit struct {
 	link      bool // the running process answers sp server status
 	sandboxes int
 	enabled   bool
+	url       string // of its gateway on this machine, as sp server status says
 }
 
 type fakeHost struct {
@@ -61,6 +63,7 @@ type fakeHost struct {
 	old      int
 	idle     bool   // clients only keep idle connections to the old ones
 	restart  string // why it can only be restarted
+	asked    []endpoint
 }
 
 func (h *fakeHost) log(format string, a ...any) {
@@ -103,7 +106,7 @@ func (h *fakeHost) Status(_ context.Context, unit, dataDir string) (*serverStatu
 		h.t.Errorf("status of %s in %s, want %s", unit, dataDir, h.dataDir)
 	}
 	st := &serverStatus{Version: h.versionOf(u.program), PID: 42,
-		Sandboxes: map[string]int{"running": u.sandboxes}, Blockers: h.blockers, Restart: h.restart}
+		Sandboxes: map[string]int{"running": u.sandboxes}, Blockers: h.blockers, Restart: h.restart, URL: u.url}
 	open := map[string]int{"exec": 1}
 	if h.idle {
 		open = nil
@@ -211,10 +214,11 @@ func (h *fakeHost) Program(_ context.Context, unit string) (string, error) {
 	return u.program, nil
 }
 
-func (h *fakeHost) Get(_ context.Context, url string) (int, []byte, error) {
+func (h *fakeHost) Get(_ context.Context, at endpoint, path string) (int, []byte, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if strings.HasSuffix(url, "/readyz") {
+	h.asked = append(h.asked, at)
+	if path == "/readyz" {
 		for name, u := range h.units {
 			if strings.HasPrefix(name, "safepit-gateway@") && u.active && h.ready != nil && !h.ready[name] {
 				return http.StatusServiceUnavailable, nil, nil
@@ -231,9 +235,10 @@ func (h *fakeHost) Get(_ context.Context, url string) (int, []byte, error) {
 	return http.StatusOK, []byte(`{"status":"ok","version":"` + v + `"}`), nil
 }
 
-func (h *fakeHost) Proof(_ context.Context, url, key string) error {
+func (h *fakeHost) Proof(_ context.Context, at endpoint, key string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.asked = append(h.asked, at)
 	if key != "sp_proof_key" {
 		h.t.Errorf("proof with key %q", key)
 	}
@@ -931,6 +936,59 @@ func TestServerUpgradeRestartWhenOneSideCannotHandOver(t *testing.T) {
 		if !strings.Contains(out, name) || len(w.host.calls) != 0 {
 			t.Errorf("%s: %v\n%s", name, w.host.calls, out)
 		}
+	}
+}
+
+// Behind a load balancer the public URL may lead to another host, which has the
+// version before: the process here is asked, at its own address.
+func TestServerUpgradeProvesTheProcessHere(t *testing.T) {
+	const listen = "https://127.0.0.1:8080"
+	for name, c := range map[string]struct {
+		public, own string
+		want        endpoint
+	}{
+		"plain":                        {"http://safepit.example.com", "http://127.0.0.1:8080", endpoint{URL: "http://127.0.0.1:8080"}},
+		"TLS at the load balancer":     {"https://safepit.example.com", "http://127.0.0.1:8080", endpoint{URL: "http://127.0.0.1:8080"}},
+		"TLS here":                     {"https://safepit.example.com", listen, endpoint{URL: "https://safepit.example.com", Dial: "127.0.0.1:8080"}},
+		"TLS here, on another port":    {"https://safepit.example.com:8443", listen, endpoint{URL: "https://safepit.example.com:8443", Dial: "127.0.0.1:8080"}},
+		"TLS here, no name to compare": {"", listen, endpoint{URL: listen}},
+		"a version that doesn't say":   {"http://localhost:8080", "", endpoint{URL: "http://localhost:8080"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newServerWorld(t, "0.1.0")
+			w.write("etc/safepit/server.env", "SAFEPIT_DATA_DIR=/var/lib/safepit\nSAFEPIT_LISTEN=:8080\nSAFEPIT_PUBLIC_URL="+c.public+"\nSAFEPIT_RUNTIME=gvisor\n", 0o600)
+			w.host.units[w.unit].url = c.own
+			code, out, err := w.run("--from", w.release("0.2.0"))
+			wantCode(t, code, 0, out, err)
+			if len(w.host.asked) < 2 || w.host.proofs != 1 {
+				t.Fatalf("asked %v, %d proofs", w.host.asked, w.host.proofs)
+			}
+			for _, at := range w.host.asked {
+				if at != c.want {
+					t.Errorf("asked %+v, want %+v", at, c.want)
+				}
+			}
+		})
+	}
+}
+
+// Its certificate is compared with the public name, though it is called at its
+// own address.
+func TestProbeKeepsTheNameOfTheCertificate(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, r.Host+r.URL.Path)
+	}))
+	defer srv.Close()
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	replace(t, &probeRoots, pool)
+	at := srv.Listener.Addr().String()
+	code, body, err := systemdHost{}.Get(t.Context(), endpoint{URL: "https://example.com", Dial: at}, "/healthz")
+	if err != nil || code != 200 || string(body) != "example.com/healthz" {
+		t.Errorf("%d %q %v", code, body, err)
+	}
+	if _, _, err := (systemdHost{}).Get(t.Context(), endpoint{URL: "https://another.example.org", Dial: at}, "/healthz"); err == nil {
+		t.Error("a certificate for another name was taken")
 	}
 }
 

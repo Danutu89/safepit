@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -68,6 +69,7 @@ type serverStatus struct {
 	Sandboxes map[string]int `json:"sandboxes"`
 	Blockers  []blocker      `json:"blockers"`
 	Restart   string         `json:"restart"` // why it can only be restarted
+	URL       string         `json:"url"`     // of its gateway on this machine
 }
 
 type oldProcess struct {
@@ -116,9 +118,17 @@ type unitManager interface {
 
 // serverProbe asks the server itself.
 type serverProbe interface {
-	Get(ctx context.Context, url string) (status int, body []byte, err error)
+	Get(ctx context.Context, at endpoint, path string) (status int, body []byte, err error)
 	// Proof creates a sandbox, runs one command in it, and removes it.
-	Proof(ctx context.Context, url, key string) error
+	Proof(ctx context.Context, at endpoint, key string) error
+}
+
+// endpoint is a gateway as one process serves it.
+type endpoint struct {
+	URL string
+	// Dial is the host:port to connect to, when that isn't the one of URL: the
+	// name in URL is that of the certificate.
+	Dial string
 }
 
 type serverHost interface {
@@ -928,7 +938,7 @@ func (u *serverUpgrade) replaceReplicas(ctx context.Context, target, before, dir
 			}
 			return upgradeHandoverFailed, fmt.Errorf("server upgrade: %s did not start: %w; %s serves on", newUnit, err, unit)
 		}
-		if err := u.waitReady(ctx, newUnit); err != nil {
+		if err := u.waitReady(ctx, newUnit, target); err != nil {
 			u.host.Stop(ctx, newUnit)
 			if replaced == 0 {
 				undo()
@@ -959,12 +969,17 @@ func partner(n int) int {
 	return n + 100
 }
 
-func (u *serverUpgrade) waitReady(ctx context.Context, unit string) error {
+func (u *serverUpgrade) waitReady(ctx context.Context, unit, target string) error {
 	deadline := time.Now().Add(u.wait)
 	for {
 		if u.host.Active(ctx, unit) {
-			if code, _, err := u.host.Get(ctx, u.baseURL()+"/readyz"); err == nil && code == 200 {
-				return nil
+			// Its own word for the version, where it can say it: others may share the
+			// port and answer in its place.
+			st, _ := u.host.Status(ctx, unit, u.svc.dataDir)
+			if st == nil || st.Version == target {
+				if code, _, err := u.host.Get(ctx, u.at(st), "/readyz"); err == nil && code == 200 {
+					return nil
+				}
 			}
 		}
 		if time.Now().After(deadline) {
@@ -990,7 +1005,22 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// baseURL is where this machine reaches its gateway.
+// at is where to reach the gateway of the process that st is of. The public URL
+// may lead to a load balancer, and from there to another host.
+func (u *serverUpgrade) at(st *serverStatus) endpoint {
+	if st == nil || st.URL == "" {
+		return endpoint{URL: u.baseURL()}
+	}
+	own, err := url.Parse(st.URL)
+	public := strings.TrimRight(u.svc.env["SAFEPIT_PUBLIC_URL"], "/")
+	if err != nil || own.Scheme != "https" || !strings.HasPrefix(public, "https://") {
+		return endpoint{URL: st.URL}
+	}
+	return endpoint{URL: public, Dial: own.Host}
+}
+
+// baseURL is where this machine reaches its gateway, as far as the
+// configuration says.
 func (u *serverUpgrade) baseURL() string {
 	if p := strings.TrimRight(u.svc.env["SAFEPIT_PUBLIC_URL"], "/"); p != "" {
 		return p
@@ -1112,7 +1142,19 @@ func (u *serverUpgrade) templateURL(file string) string {
 // sandboxes as before, and a new sandbox that runs one command.
 func (u *serverUpgrade) prove(ctx context.Context, target, way string, before *serverStatus) (*serverStatus, error) {
 	var after *serverStatus
-	if u.svc.kind != "gateway" {
+	gateways := []endpoint{}
+	if u.svc.kind == "gateway" {
+		u.svc.instances, _ = u.host.Instances(ctx)
+		for _, unit := range u.svc.units() {
+			st, _ := u.host.Status(ctx, unit, u.svc.dataDir)
+			if st != nil && st.Version != target {
+				return nil, fmt.Errorf("%s runs %s, not %s", unit, st.Version, target)
+			}
+			if at := u.at(st); !slices.Contains(gateways, at) {
+				gateways = append(gateways, at)
+			}
+		}
+	} else {
 		deadline := time.Now().Add(u.wait)
 		for {
 			st, err := u.host.Status(ctx, u.svc.unit, u.svc.dataDir)
@@ -1136,27 +1178,15 @@ func (u *serverUpgrade) prove(ctx context.Context, target, way string, before *s
 			}
 		}
 	}
-	if u.svc.kind == "node" {
+	switch u.svc.kind {
+	case "node":
 		return after, nil
+	case "server":
+		gateways = append(gateways, u.at(after))
 	}
-	var seen string
-	deadline := time.Now().Add(u.wait)
-	for {
-		code, body, err := u.host.Get(ctx, u.baseURL()+"/healthz")
-		var h struct{ Version string }
-		if err == nil && code == 200 && json.Unmarshal(body, &h) == nil {
-			if seen = h.Version; seen == target {
-				break
-			}
-		}
-		if time.Now().After(deadline) {
-			if seen != "" {
-				return after, fmt.Errorf("/healthz says %s, not %s", seen, target)
-			}
-			return after, errors.New("/healthz does not answer")
-		}
-		if err := sleepCtx(ctx, u.poll); err != nil {
-			return nil, err
+	for _, at := range gateways {
+		if err := u.proveVersion(ctx, at, target); err != nil {
+			return after, err
 		}
 	}
 	key := os.Getenv("SAFEPIT_API_KEY")
@@ -1168,10 +1198,35 @@ func (u *serverUpgrade) prove(ctx context.Context, target, way string, before *s
 		u.note("no API key in SAFEPIT_API_KEY or /etc/safepit/api-key: no test sandbox was started")
 		return after, nil
 	}
-	if err := u.host.Proof(ctx, u.baseURL(), key); err != nil {
-		return after, fmt.Errorf("a test sandbox failed: %w", err)
+	for _, at := range gateways {
+		if err := u.host.Proof(ctx, at, key); err != nil {
+			return after, fmt.Errorf("a test sandbox failed: %w", err)
+		}
 	}
 	return after, nil
+}
+
+func (u *serverUpgrade) proveVersion(ctx context.Context, at endpoint, target string) error {
+	var seen string
+	deadline := time.Now().Add(u.wait)
+	for {
+		code, body, err := u.host.Get(ctx, at, "/healthz")
+		var h struct{ Version string }
+		if err == nil && code == 200 && json.Unmarshal(body, &h) == nil {
+			if seen = h.Version; seen == target {
+				return nil
+			}
+		}
+		if time.Now().After(deadline) {
+			if seen != "" {
+				return fmt.Errorf("/healthz says %s, not %s", seen, target)
+			}
+			return errors.New("/healthz does not answer")
+		}
+		if err := sleepCtx(ctx, u.poll); err != nil {
+			return err
+		}
+	}
 }
 
 func (u *serverUpgrade) report(w interface{ Write([]byte) (int, error) }, from, target, way, why string, st *serverStatus, rt *runtimePlan, pending bool) {
