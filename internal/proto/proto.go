@@ -88,6 +88,9 @@ const (
 	NodeFeatureAgentAccounts = "agent_accounts"
 	// NodeFeatureRun: NodeCreateRequest.Run.
 	NodeFeatureRun = "run"
+	// NodeFeatureMove: the calls of move.go, and HeartbeatRequest.Moves. It is in
+	// NodeFeatures once a node answers them.
+	NodeFeatureMove = "move"
 )
 
 // NodeFeatures are those of this version.
@@ -760,6 +763,9 @@ type HeartbeatRequest struct {
 	// Draining: the node stops soon and takes no new sandboxes. A gateway that
 	// doesn't know it finds out when the node refuses one.
 	Draining bool `json:"draining,omitempty"`
+	// Moves are the moves that the node is in, out or in, by sandbox: the id of
+	// each. Whichever is over gets a MoveSettle. SandboxIDs has those as well.
+	Moves map[string]string `json:"moves,omitempty"`
 }
 
 // NodeUsage is how much the sandboxes of a node used.
