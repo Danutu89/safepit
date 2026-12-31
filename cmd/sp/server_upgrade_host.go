@@ -8,12 +8,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/sha512"
+	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"hash"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -94,7 +97,19 @@ func (systemdHost) Status(ctx context.Context, unit, dataDir string) (*serverSta
 }
 
 func (systemdHost) Handover(ctx context.Context, unit string) error {
+	since := time.Now()
 	_, err := systemctl(ctx, "reload", unit)
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	// systemd only says that the job failed; the command said why.
+	out, _ := exec.CommandContext(ctx, "journalctl", "-u", unit, "-o", "cat", "--no-pager", "--since", fmt.Sprintf("@%d", since.Unix())).Output()
+	lines := strings.Split(string(out), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if why, ok := strings.CutPrefix(lines[i], "sp: "); ok {
+			return errors.New(strings.TrimSuffix(why, "."))
+		}
+	}
 	return err
 }
 
@@ -158,14 +173,33 @@ func (systemdHost) Program(ctx context.Context, unit string) (string, error) {
 	return p, err
 }
 
-func (systemdHost) Get(ctx context.Context, url string) (int, []byte, error) {
+// probeRoots are the certificates that a probe trusts: nil for the system's.
+var probeRoots *x509.CertPool
+
+// client calls at.Dial instead of the host of at.URL, whose name the
+// certificate must have all the same.
+func (at endpoint) client() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.TLSClientConfig = &tls.Config{RootCAs: probeRoots}
+	tr.DisableKeepAlives = true // each question goes to who listens now
+	if at.Dial != "" {
+		tr.Proxy = nil
+		var d net.Dialer
+		tr.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return d.DialContext(ctx, network, at.Dial)
+		}
+	}
+	return &http.Client{Transport: tr}
+}
+
+func (systemdHost) Get(ctx context.Context, at endpoint, path string) (int, []byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, at.URL+path, nil)
 	if err != nil {
 		return 0, nil, err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := at.client().Do(req)
 	if err != nil {
 		return 0, nil, withoutURL(err)
 	}
@@ -174,8 +208,8 @@ func (systemdHost) Get(ctx context.Context, url string) (int, []byte, error) {
 	return resp.StatusCode, b, err
 }
 
-func (systemdHost) Proof(ctx context.Context, url, key string) error {
-	c, err := client.New(client.Config{BaseURL: url, APIKey: key, UserAgent: "sp/" + version})
+func (systemdHost) Proof(ctx context.Context, at endpoint, key string) error {
+	c, err := client.New(client.Config{BaseURL: at.URL, HTTPClient: at.client(), APIKey: key, UserAgent: "sp/" + version})
 	if err != nil {
 		return err
 	}

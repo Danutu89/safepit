@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"strings"
@@ -15,6 +16,28 @@ import (
 	"github.com/Danutu89/safepit/internal/handover"
 	"github.com/Danutu89/safepit/internal/proto"
 )
+
+// unitDataDirs are those of the systemd units. Tests replace them.
+var unitDataDirs = []string{"/var/lib/safepit", "/var/lib/safepit-node"}
+
+// runningDataDir is dir, or that of a unit when only there a server runs: root's
+// own ~/.safepit is hardly ever what sudo sp server status is about.
+func runningDataDir(dir string) string {
+	if names, _ := handover.Instances(dir); len(names) > 0 {
+		return dir
+	}
+	for _, d := range unitDataDirs {
+		if names, _ := handover.Instances(d); len(names) > 0 {
+			return d
+		}
+	}
+	return dir
+}
+
+func flagGiven(fs *flag.FlagSet, name string) (given bool) {
+	fs.Visit(func(f *flag.Flag) { given = given || f.Name == name })
+	return given
+}
 
 // printInstallation is sp server status --all. Any gateway on dataDir can
 // answer; names are what runs there.
@@ -43,7 +66,9 @@ func printInstallation(ctx context.Context, dataDir string, names []string, asJS
 func writeInstallation(w io.Writer, in *app.Installation) {
 	newest := ""
 	for _, g := range in.Gateways {
-		newest = newer(newest, g.Version)
+		if !g.Draining { // after a way back it is the newer one that drains
+			newest = newer(newest, g.Version)
+		}
 	}
 	for _, n := range in.Nodes {
 		newest = newer(newest, n.Version)
@@ -64,11 +89,12 @@ func writeInstallation(w io.Writer, in *app.Installation) {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", sanitizeCell(cmp.Or(g.ID, "-")), sanitizeCell(cmp.Or(g.Version, "not known")), state,
 			g.Since.Local().Format(time.DateTime), sanitizeCell(cmp.Or(g.Host, "-")), sanitizeCell(cmp.Or(g.Instance, "-")))
 		for _, o := range g.Old {
-			fmt.Fprintf(tw, "  pid %d\t%s\tdraining: %s\t\t\t\n", o.PID, sanitizeCell(o.Version), cmp.Or(counts(o.Open), "only idle connections"))
+			fmt.Fprintf(tw, "  pid %d\t%s\tdraining\t\t\tstill open: %s\n", o.PID, sanitizeCell(o.Version), cmp.Or(counts(o.Open), "only idle connections"))
 		}
 	}
-	fmt.Fprintln(tw, "\t\t\t\t\t")
-	fmt.Fprintln(tw, "NODE\tVERSION\tSTATE\tLAST HEARTBEAT\tSANDBOXES\t")
+	tw.Flush()
+	fmt.Fprintln(w)
+	fmt.Fprintln(tw, "NODE\tVERSION\tSTATE\tLAST HEARTBEAT\tSANDBOXES")
 	for _, n := range in.Nodes {
 		state := n.State
 		if n.Cordoned {
@@ -77,7 +103,7 @@ func writeInstallation(w io.Writer, in *app.Installation) {
 		if n.State != proto.NodeRevoked && n.Version != newest {
 			nodes = append(nodes, sanitizeCell(n.ID))
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t\n", sanitizeCell(n.ID), sanitizeCell(cmp.Or(n.Version, "-")), sanitizeCell(state),
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\n", sanitizeCell(n.ID), sanitizeCell(cmp.Or(n.Version, "-")), sanitizeCell(state),
 			n.LastHeartbeat.Local().Format(time.DateTime), n.Sandboxes)
 	}
 	tw.Flush()

@@ -82,6 +82,9 @@ CREATE TABLE IF NOT EXISTS sandboxes (
     secret_state  INTEGER     NOT NULL DEFAULT 0,  -- 0 = secret_uses doesn't know it, 1 = it has its secrets as they are now, 2 = behind
     run           TEXT        NOT NULL DEFAULT '', -- JSON: how the command that it was made for goes
     end_reason    TEXT        NOT NULL DEFAULT '', -- exited: expires_at is there because the command has ended
+    move_id       TEXT        NOT NULL DEFAULT '', -- the move to another node that is under way
+    move_to       TEXT        NOT NULL DEFAULT '', -- that node
+    moves         INTEGER     NOT NULL DEFAULT 0,  -- how often it has moved
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     deleted_at    TIMESTAMPTZ
@@ -89,6 +92,7 @@ CREATE TABLE IF NOT EXISTS sandboxes (
 CREATE INDEX IF NOT EXISTS sandboxes_owner_created ON sandboxes (owner_id, created_at, id) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS sandboxes_node_state ON sandboxes (node_id, state, deleted_at) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS sandboxes_api_key ON sandboxes (api_key_id) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS sandboxes_moving ON sandboxes (move_to) WHERE move_id <> '' AND deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS sandboxes_suspended ON sandboxes (id) WHERE suspended <> '' AND deleted_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS usage_events (

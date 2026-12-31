@@ -854,8 +854,9 @@ func migrationsFor(pg bool) []migration {
 			{version: 32, sql: queueSchema(pg)},
 			{version: 33, sql: ownerUseIndex, concurrently: true},
 			{version: 34, sql: "ALTER TABLE replicas ADD COLUMN IF NOT EXISTS draining BOOLEAN NOT NULL DEFAULT false"},
-			// 35 is for moving a sandbox to another node.
+			{version: 35, sql: movesSchema(pg)},
 			{version: 36, sql: replicaNamesSchema(pg)},
+			{version: 37, sql: movingIndex, concurrently: true},
 		}
 	}
 	return []migration{
@@ -893,7 +894,9 @@ func migrationsFor(pg bool) []migration {
 		{version: 32, sql: queueSchema(pg)},
 		{version: 33, sql: ownerUseIndex},
 		{version: 34, sql: "ALTER TABLE replicas ADD COLUMN draining INTEGER NOT NULL DEFAULT 0"},
+		{version: 35, sql: movesSchema(pg)},
 		{version: 36, sql: replicaNamesSchema(pg)},
+		{version: 37, sql: movingIndex},
 	}
 }
 
@@ -1314,7 +1317,7 @@ func (s *SQL) insertSandboxRow(ctx context.Context, tx *sql.Tx, sb Sandbox) erro
 	return err
 }
 
-const selectSandboxCols = "id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at, api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended, told_state, told_at, name, secret_state, run, end_reason, (SELECT suspended_at FROM owners WHERE owners.id = sandboxes.owner_id)"
+const selectSandboxCols = "id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at, api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended, told_state, told_at, name, secret_state, run, end_reason, move_id, move_to, moves, (SELECT suspended_at FROM owners WHERE owners.id = sandboxes.owner_id)"
 
 func scanSandbox(sc interface{ Scan(...any) error }) (Sandbox, error) {
 	var sb Sandbox
@@ -1323,7 +1326,7 @@ func scanSandbox(sc interface{ Scan(...any) error }) (Sandbox, error) {
 	err := sc.Scan(&sb.ID, &sb.OwnerID, &sb.TemplateID, &nodeID, &sb.Runtime, &sb.State,
 		&snapKey, &parentID, &metaRaw, &expires, &previewAuth, &created, &updated, &deleted,
 		&sb.APIKeyID, &sb.EgressPolicy, &sb.IdlePauseSec, &sb.IdleDeleteSec, &sb.StateReason, &sb.AgentAuth, &sb.DesktopLinkGen,
-		&sb.VCPUs, &sb.MemoryMiB, &sb.DiskMiB, &sb.StoredBytes, &sb.FromSnapshot, &sb.Suspended, &sb.ToldState, &sb.ToldAt, &sb.Name, &sb.SecretState, &sb.Run, &sb.EndReason, &suspended)
+		&sb.VCPUs, &sb.MemoryMiB, &sb.DiskMiB, &sb.StoredBytes, &sb.FromSnapshot, &sb.Suspended, &sb.ToldState, &sb.ToldAt, &sb.Name, &sb.SecretState, &sb.Run, &sb.EndReason, &sb.MoveID, &sb.MoveTo, &sb.Moves, &suspended)
 	if err != nil {
 		return Sandbox{}, err
 	}
@@ -1378,12 +1381,14 @@ func (s *SQL) updateSandbox(sb Sandbox) (string, []any, error) {
 		return "", nil, err
 	}
 	q := `UPDATE sandboxes SET
-		owner_id = ?, template_id = ?, node_id = ?, runtime = ?, state = ?, snapshot_key = ?,
-		suspended = CASE WHEN node_id = ? THEN suspended ELSE '' END,
+		owner_id = ?, template_id = ?, runtime = ?, snapshot_key = ?,
+		node_id = CASE WHEN moves = ? THEN ? ELSE node_id END, state = CASE WHEN moves = ? THEN ? ELSE state END,
+		suspended = CASE WHEN moves <> ? OR node_id = ? THEN suspended ELSE '' END,
 		parent_id = ?, metadata = ` + s.metaExpr() + `, preview_auth = ?, updated_at = ?, deleted_at = ?
 		WHERE id = ? AND deleted_at IS NULL`
 	return q, []any{
-		sb.OwnerID, sb.TemplateID, nullStr(sb.NodeID), sb.Runtime, sb.State, nullStr(sb.SnapshotKey), sb.NodeID,
+		sb.OwnerID, sb.TemplateID, sb.Runtime, nullStr(sb.SnapshotKey),
+		sb.Moves, nullStr(sb.NodeID), sb.Moves, sb.State, sb.Moves, sb.NodeID,
 		nullStr(sb.ParentID), meta, sb.PreviewAuth, s.timeArg(now), s.timePtr(sb.DeletedAt), sb.ID}, nil
 }
 
@@ -1468,7 +1473,9 @@ func (s *SQL) ListNodeSandboxes(ctx context.Context, nodeID string) ([]Sandbox, 
 	return s.sandboxes(ctx, nodeSandboxesQuery, nodeID)
 }
 
-const countByNodeQuery = "SELECT node_id, COUNT(*) FROM sandboxes WHERE deleted_at IS NULL AND node_id IS NOT NULL AND state <> 'lost' GROUP BY node_id"
+// One that moves needs its place on both nodes.
+const countByNodeQuery = "SELECT node_id, COUNT(*) FROM sandboxes WHERE deleted_at IS NULL AND node_id IS NOT NULL AND state <> 'lost' GROUP BY node_id " +
+	"UNION ALL SELECT move_to, COUNT(*) FROM sandboxes WHERE deleted_at IS NULL AND move_id <> '' AND state <> 'lost' GROUP BY move_to"
 
 func (s *SQL) CountSandboxesByNode(ctx context.Context) (map[string]int, error) {
 	rows, err := s.query(ctx, countByNodeQuery)
@@ -1483,7 +1490,7 @@ func (s *SQL) CountSandboxesByNode(ctx context.Context) (map[string]int, error) 
 		if err := rows.Scan(&id, &n); err != nil {
 			return nil, err
 		}
-		out[id] = n
+		out[id] += n
 	}
 	return out, rows.Err()
 }

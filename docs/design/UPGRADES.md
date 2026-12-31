@@ -256,7 +256,7 @@ For hours, any gateway may talk to any node and any other gateway of the version
 
 ### Runbook
 
-For several gateway hosts and many nodes. Each step is safe to stop at, for hours, and to take up again: `sp server status --all` shows the version and state of every replica and node, from the database.
+For several gateway hosts and many nodes. Each step is safe to stop at, for hours, and to take up again: `sp server status --all` shows the version and state of every replica and node, from the database, and what is left.
 
 | | Do | Go on when | Way back |
 | --- | --- | --- | --- |
@@ -356,10 +356,10 @@ It stays a command that somebody runs. Nothing looks for updates in the backgrou
 1. **Check.** The release exists, isn't a minor version too far, and has what this machine needs. The old process reports its inventory. There is disk space.
 2. **Download** to `/usr/local/lib/safepit/versions/<v>/` and check the [signature](#security) and the checksums. The service still runs.
 3. **Back up** the database, if it is SQLite and will be migrated.
-4. **Hand over** with `systemctl reload`; a gateway with `--ha` starts the new replica and drains the old one.
+4. **Hand over** with `systemctl reload`; gateway replicas one after the other. From a version that can't hand over it is a restart, after a question, and for replicas a second unit beside each.
 5. **Install** the binary at its path with a `rename`. The one before stays as `versions/<old>`.
-6. **Prove it:** the version on `/healthz`, as many sandboxes as before, and a new sandbox that runs one command.
-7. **Report:** how long requests waited, what still drains.
+6. **Prove it,** at the address of the process and not at the public URL, which may lead to another host: the version on `/healthz`, as many sandboxes as before, and a new sandbox that runs one command.
+7. **Report:** what still drains. How long requests waited is in the log (`held_ms`).
 
 When step 4 fails, nothing was installed, the old process still serves, and the command ends with the reason. When step 6 fails it stops and says so; `--to-previous` is the way back, and somebody has to type it. `--check` does step 1.
 
@@ -424,7 +424,7 @@ Each phase is of use by itself.
 | 1b | 🟡 Replicas that drain: `/readyz`, `--drain-delay`, the state `draining`, terminals and the relay waited for. `sp join` and `--role=all --ha` too | Replacing HA gateways behind a load balancer cuts nothing. Built and tested with processes on one machine (`TestReplacingReplicasCutsNothing`), not on k3s or several hosts |
 | 1c | ✅ `sp migrate`, `lock_timeout`, a backup | A migration doesn't stop the replicas that serve |
 | 2 | 🟡 Split *open* from *own*. The link, the handover of a node, a gateway and `--role=all`, the forwarding, the units | `systemctl reload` upgrades a server or a node. `TestServerIsReplacedWhileItWorks`, `TestHandoverCutAtEachStep` and `TestGatewayAndNodeAreReplaced` run it with the `local` runtime and all kinds of clients, `scripts/test-server-handover.sh` with Firecracker under systemd in CI |
-| 3 | `sp server upgrade`, signatures, `status --all`, the port and the relay for two replicas on one host, `selfhost.sh`, the upgrade tests in CI | **The [runbook](#runbook) works: production with HA** |
+| 3 | 🟡 `sp server upgrade`, signatures (no release is signed yet: the key is not made), `sp server status --all`, a range of ports for the relay, `selfhost.sh`, the upgrade tests in CI | **The [runbook](#runbook) works: production with HA.** Two replicas on Postgres and a node, upgraded and taken back under load with systemd on one machine (`scripts/test-server-ha.sh`), not on several hosts. `scripts/test-server-upgrade.sh`: with Firecracker in CI, also from `v0.1.0-rc11` |
 | 4 | ⬜ [Move a sandbox to another node](MOVING.md) (hibernate to S3, wake there), `sp node drain`. Designed, not built. Its record goes through the gateway, sealed with the cluster secret; today it stays on the node | A reboot of a host, for a new kernel. Sandboxes stand still for seconds and lose their TCP connections. Also the way for gVisor nodes, if there is a second one |
 | 5 | 🟡 The handover for gVisor | A single server without KVM. `TestRealGVisorServerIsReplaced` runs it with `runsc` in CI, not under systemd |
 
