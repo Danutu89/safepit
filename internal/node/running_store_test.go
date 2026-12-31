@@ -894,3 +894,24 @@ func TestStopSandboxesNeedsTheNodeStopped(t *testing.T) {
 		t.Errorf("records left: %v", ids)
 	}
 }
+
+// The sessions of a paused sandbox are out of its guest, also for the process
+// that takes it back: it has to put them in again.
+func TestPausedSandboxTakenBackHasItsSessions(t *testing.T) {
+	d, m := newHostDisk(t), newKeptMachine(t)
+	n := startKept(t, d, m)
+	createWithAuth(t, n.Node, "sb1")
+	if _, err := n.Pause(t.Context(), "sb1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := guestAuth(n.rt.hookRuntime, "sb1"); got != "" {
+		t.Fatalf("paused with %q", got)
+	}
+	n = startKept(t, n.kill(t), m)
+	if _, err := n.Resume(t.Context(), "sb1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := guestAuth(n.rt.hookRuntime, "sb1"); got != `{"t":"one"}` {
+		t.Errorf("after a restart it runs with %q", got)
+	}
+}

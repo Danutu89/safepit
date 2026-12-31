@@ -461,6 +461,7 @@ func (n *Node) adoptOne(ctx context.Context, k runtime.Keeper, id string, r *run
 		e.state.set(proto.StatePaused)
 		e.pausedAt = time.Now()
 		e.takePause(r.PausedBy)
+		e.authOut = len(e.auth) > 0 // the pause took them out, or they are found there
 	}
 	if n.cfg.From != nil {
 		n.takeOver(e, n.cfg.From.State.Sandboxes[id])
