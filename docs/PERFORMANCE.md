@@ -174,16 +174,18 @@ The first fork in this test takes 4 to 15 s with or without a trim before it; wh
 
 ### PID 1 and the agent in a VM
 
-PID 1 of a VM was a second copy of the guest-agent, which only waits. It is a small C program now ([how](ARCHITECTURE.md#guest-init-mode-and-post-restore-sync)). `TestRealFirecrackerInit` boots both, one time each, on Firecracker 1.19 in an emulated arm64 machine:
+PID 1 of a VM was a second copy of the guest-agent, which only waits. It is a small C program now ([how](ARCHITECTURE.md#guest-init-mode-and-post-restore-sync)). `TestRealFirecrackerInit` boots both. In the server job of CI (x86_64, nested KVM), one time each, with a VM of 256 MiB:
 
 | PID 1 | before | now |
 |---|---|---|
-| resident memory | 7656 KiB | 72 KiB |
-| of it its own (`RssAnon`) | 832 KiB | 12 KiB |
-| threads | 6 | 1 |
-| size of the program | 8.3 MB, the agent's | 54 KB on amd64, 67 KB on arm64 |
+| resident memory | 5588 KiB | 68 KiB |
+| of it its own (`RssAnon`) | 688 KiB | 16 KiB |
+| threads | 7 | 1 |
+| `MemFree` right after the boot | 198.8 MiB | 200.0 MiB |
+| create, with a boot | 178 ms | 181 ms |
+| size of the program | the agent's, 8 to 9 MB | 54 to 67 KB |
 
-Most of the 7656 KiB was the code that it shares with the agent, so a sandbox saves about 0.8 MiB (`MemFree` right after the boot: 210.4 MiB before, 211.3 MiB now, of 256 MiB), not 7. 🟡 Emulated: the sizes count, the times don't. How much sooner a VM boots has not been measured on KVM.
+Most of the 5588 KiB was the code that it shares with the agent, so a sandbox saves about 1 MiB, not 5. A boot is not faster beyond the noise.
 
 🟡 The agent in a VM also collects its heap at 25% growth instead of 100% (unless `GOGC` is set), and before a template snapshot it trims the disk and gives its free memory back. What that saves in a snapshot has not been measured.
 

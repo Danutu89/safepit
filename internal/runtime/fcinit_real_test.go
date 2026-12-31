@@ -3,11 +3,15 @@
 package runtime
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"testing"
 	"time"
+
+	"github.com/Danutu89/safepit/internal/proto"
 )
 
 // A VM boots with the init of its template, and one of before there was any with the
@@ -52,14 +56,22 @@ func TestRealFirecrackerInit(t *testing.T) {
 			}
 			t.Logf("memory: %s", realShell(t, c, `for p in 1 $PPID; do echo "process $p:" $(grep -E '^(VmRSS|RssAnon|Threads)' /proc/$p/status); done; grep -E '^(MemFree|MemAvailable)' /proc/meminfo; uptime`).Stdout)
 
-			// What ends PID 1 ends the agent, and then the VM.
+			// What PID 1 is told to end with ends the agent. The VMM ends with it only
+			// on arm64: an x86 guest without ACPI can't power off, and halts.
 			realShell(t, c, "(sleep 0.2; kill -TERM 1) >/dev/null 2>&1 &")
-			for end := time.Now().Add(30 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-				if _, exited := f.Exited(id); exited {
-					break
+			gone := func() bool {
+				if goruntime.GOARCH == "arm64" {
+					_, exited := f.Exited(id)
+					return exited
 				}
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				_, err := c.Exec(ctx, proto.ExecRequest{Shell: "true", Cwd: "/"})
+				return err != nil
+			}
+			for end := time.Now().Add(30 * time.Second); !gone(); time.Sleep(50 * time.Millisecond) {
 				if time.Now().After(end) {
-					t.Fatal("the VM still runs after SIGTERM")
+					t.Fatal("the sandbox goes on after SIGTERM")
 				}
 			}
 			if err := f.Destroy(t.Context(), id); err != nil {
