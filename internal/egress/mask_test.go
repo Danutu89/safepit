@@ -84,3 +84,13 @@ func FuzzMaskWriter(f *testing.F) {
 		}
 	})
 }
+
+// The id of an account is in a header like a secret, but the client in the
+// sandbox knows it and looks for it in the answers.
+func TestMaskerLeavesWhatIsShown(t *testing.T) {
+	const id = "0b7e4c1a-1111-2222-3333-444455556666"
+	m := newMasker([]proto.Credential{{Header: "Authorization", Value: "Bearer the-real-token"}, {Header: "ChatGPT-Account-ID", Value: id, Shown: true}})
+	if got, want := m.string(`{"id":"`+id+`","token":"the-real-token"}`), `{"id":"`+id+`","token":"**************"}`; got != want {
+		t.Errorf("%s, want %s", got, want)
+	}
+}

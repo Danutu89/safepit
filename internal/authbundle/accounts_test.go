@@ -41,6 +41,9 @@ func TestAccountCredentials(t *testing.T) {
 				env = c.Env
 			}
 			files = append(files, c.Files...)
+			if c.Shown != (c.Value == a.AccountID) {
+				t.Errorf("%s: %s is shown: %t", agent, c.Header, c.Shown)
+			}
 			if c.Header == "Authorization" && c.Value != "Bearer "+realToken {
 				t.Errorf("%s sends %q", agent, c.Value)
 			}
