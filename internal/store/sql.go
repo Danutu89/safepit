@@ -900,6 +900,10 @@ func migrationsFor(pg bool) []migration {
 			{version: 43, sql: nodeLoadIndex, concurrently: true},
 			{version: 44, sql: snapshotKeysSchema(pg)},
 			{version: 45, sql: sleepsSchema(pg)},
+			{version: 46, sql: nodeLabelsSchema(pg)},
+			{version: 47, sql: ownerPoolsSchema(pg)},
+			{version: 48, sql: browserTokensSchema(pg)},
+			{version: 49, sql: ownLimitsSchema(pg)},
 		}
 	}
 	return []migration{
@@ -948,6 +952,10 @@ func migrationsFor(pg bool) []migration {
 		{version: 43, sql: nodeLoadIndex},
 		{version: 44, sql: snapshotKeysSchema(pg)},
 		{version: 45, sql: sleepsSchema(pg)},
+		{version: 46, sql: nodeLabelsSchema(pg)},
+		{version: 47, sql: ownerPoolsSchema(pg)},
+		{version: 48, sql: browserTokensSchema(pg)},
+		{version: 49, sql: ownLimitsSchema(pg)},
 	}
 }
 
@@ -1144,16 +1152,21 @@ func (s *SQL) upsertNode(ctx context.Context, db querier, n Node, read *Node) (b
 			return false, err
 		}
 	}
+	labels, err := labelsText(n.Labels)
+	if err != nil {
+		return false, err
+	}
 	q := `INSERT INTO nodes
 		(id, url, runtime, capacity, token_hash, token_enc, state, sandboxes, version, cpu_template, snapshots_shared, last_heartbeat, created_at,
-		 pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, features, owner_id, resources)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, features, owner_id, resources, labels, built)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			url = excluded.url, runtime = excluded.runtime, capacity = excluded.capacity,
 			token_hash = excluded.token_hash, token_enc = excluded.token_enc,
 			state = excluded.state, sandboxes = excluded.sandboxes,
 			version = excluded.version, cpu_template = excluded.cpu_template,
-			snapshots_shared = excluded.snapshots_shared, features = excluded.features, resources = excluded.resources,
+			snapshots_shared = excluded.snapshots_shared, features = excluded.features, resources = excluded.resources, built = excluded.built,
+			labels = CASE WHEN nodes.labels = '' THEN excluded.labels ELSE nodes.labels END,
 			last_heartbeat = excluded.last_heartbeat, created_at = excluded.created_at,
 			pending_token_hash = excluded.pending_token_hash, pending_token_enc = excluded.pending_token_enc,
 			pending_token_issued_at = excluded.pending_token_issued_at,
@@ -1172,7 +1185,7 @@ func (s *SQL) upsertNode(ctx context.Context, db querier, n Node, read *Node) (b
 		n.CPUTemplate, s.boolArg(n.SnapshotsShared), s.timeArg(n.LastHeartbeat), s.timeArg(n.CreatedAt),
 		n.PendingTokenHash, nullStr(n.PendingTokenEnc), s.timeArgOrNil(n.PendingTokenIssuedAt),
 		s.timeArgOrNil(n.TokenIssuedAt), s.boolArg(n.TokenRotate),
-		n.Features, n.OwnerID, n.Resources,
+		n.Features, n.OwnerID, n.Resources, labels, n.Built,
 	}
 	if read != nil {
 		args = append(args, read.TokenHash, read.PendingTokenHash)
@@ -1189,7 +1202,7 @@ func (s *SQL) upsertNode(ctx context.Context, db querier, n Node, read *Node) (b
 }
 
 func selectNodeCols() string {
-	return "id, url, runtime, capacity, token_hash, token_enc, state, sandboxes, version, cpu_template, snapshots_shared, last_heartbeat, created_at, pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, cordoned, features, owner_id, resources"
+	return "id, url, runtime, capacity, token_hash, token_enc, state, sandboxes, version, cpu_template, snapshots_shared, last_heartbeat, created_at, pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, cordoned, features, owner_id, resources, labels, built, sleep"
 }
 
 func scanNode(sc interface{ Scan(...any) error }) (Node, error) {
@@ -1197,10 +1210,14 @@ func scanNode(sc interface{ Scan(...any) error }) (Node, error) {
 	var shared, hb, created any
 	var tokenEnc, pendingHash, pendingEnc sql.NullString
 	var pendingIssued, tokenIssued, rotate, cordoned any
+	var labels string
 	err := sc.Scan(&n.ID, &n.URL, &n.Runtime, &n.Capacity, &n.TokenHash, &tokenEnc, &n.State, &n.Sandboxes,
 		&n.Version, &n.CPUTemplate, &shared, &hb, &created,
-		&pendingHash, &pendingEnc, &pendingIssued, &tokenIssued, &rotate, &cordoned, &n.Features, &n.OwnerID, &n.Resources)
+		&pendingHash, &pendingEnc, &pendingIssued, &tokenIssued, &rotate, &cordoned, &n.Features, &n.OwnerID, &n.Resources, &labels, &n.Built, &n.Sleep)
 	if err != nil {
+		return Node{}, err
+	}
+	if n.Labels, err = scanLabels(labels); err != nil {
 		return Node{}, err
 	}
 	n.TokenEnc = tokenEnc.String

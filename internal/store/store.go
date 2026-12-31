@@ -83,7 +83,7 @@ type Node struct {
 	PendingTokenIssuedAt time.Time `json:"pending_token_issued_at,omitempty"`
 	// TokenRotate forces a rotation at the node's next heartbeat (`sp node rotate`).
 	TokenRotate bool   `json:"token_rotate,omitempty"`
-	State       string `json:"state"` // ready | draining | offline | revoked
+	State       string `json:"state"` // ready | draining | closed | offline | revoked
 	Sandboxes   int    `json:"sandboxes"`
 	Version     string `json:"version"`
 	CPUTemplate string `json:"cpu_template,omitempty"` // snapshots restore only on equal templates
@@ -95,6 +95,13 @@ type Node struct {
 	// Resources is the JSON of the proto.NodeResources that it said last, "" when
 	// it doesn't say.
 	Resources string `json:"resources,omitempty"`
+	// Labels are those that the node joined with, until SetNodeLabels.
+	Labels proto.NodeLabels `json:"labels"`
+	// Built is the date of its version in RFC 3339, "" when it doesn't say.
+	Built string `json:"built,omitempty"`
+	// Sleep is there while all of its sandboxes are to sleep: what the gateway
+	// keeps of that. Only SwapNodeSleep changes it.
+	Sleep string `json:"sleep,omitempty"`
 	// SnapshotsShared reports a shared SnapshotStore (S3): cross-node
 	// forks/restores can read snapshots on any node using it.
 	SnapshotsShared bool      `json:"snapshots_shared,omitempty"`
@@ -422,7 +429,9 @@ type Store interface {
 	QueueStore
 	MoveStore
 	SnapshotKeyStore
+	LeftoverStore
 	SleepStore
+	BrowserTokenStore
 	GuardStore
 
 	Close() error

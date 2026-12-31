@@ -50,10 +50,7 @@ func (n *Node) Leave(ctx context.Context) {
 	n.leaving.saying = true
 	told := n.leaving.told
 	n.leaving.mu.Unlock()
-	select {
-	case n.endedNow <- struct{}{}: // a heartbeat, now
-	default:
-	}
+	n.beatNow()
 	t := time.NewTimer(leaveTimeout)
 	defer t.Stop()
 	select {
@@ -104,6 +101,12 @@ func (n *Node) tracked(h http.Handler) http.Handler {
 			n.leaving.mu.Unlock()
 			w.Header().Set("Retry-After", "1")
 			writeErr(w, http.StatusServiceUnavailable, errLeaving)
+			return
+		}
+		if begins && n.sleep.on() {
+			n.leaving.mu.Unlock()
+			w.Header().Set("Retry-After", "10")
+			writeErr(w, http.StatusServiceUnavailable, errAllSleep)
 			return
 		}
 		done := n.open.Begin(kind, command)

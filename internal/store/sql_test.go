@@ -8,12 +8,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/store"
 	"github.com/Danutu89/safepit/internal/store/storetest"
 )
@@ -214,7 +216,11 @@ func TestImportStateFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	hb := time.Now().UTC().Truncate(time.Microsecond)
-	if err := m.UpsertNode(ctx, store.Node{ID: "n1", URL: "http://node", Runtime: "local", Capacity: 3, TokenHash: store.HashKey("tok"), State: "ready", Sandboxes: 1, Version: "0.1.0", LastHeartbeat: hb}); err != nil {
+	if err := m.UpsertNode(ctx, store.Node{ID: "n1", URL: "http://node", Runtime: "local", Capacity: 3, TokenHash: store.HashKey("tok"), State: "ready", Sandboxes: 1, Version: "0.1.0", Labels: proto.NodeLabels{"kind": "vm"}, LastHeartbeat: hb}); err != nil {
+		t.Fatal(err)
+	}
+	pools := proto.OwnerPools{Prefer: []proto.NodeLabels{{"kind": "vm"}}}
+	if _, err := m.SetOwner(ctx, "o1", store.OwnerChange{Pools: &pools}); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.UpsertNode(ctx, store.Node{ID: "own", OwnerID: "o1", Runtime: "local", State: "ready", LastHeartbeat: hb}); err != nil {
@@ -271,6 +277,12 @@ func TestImportStateFile(t *testing.T) {
 	}
 	if n, err := s.GetNode(ctx, "own"); err != nil || n.OwnerID != "o1" {
 		t.Fatalf("the node of an owner: %+v %v", n, err)
+	}
+	if n, err := s.GetNode(ctx, "n1"); err != nil || n.Labels.String() != "kind=vm" {
+		t.Fatalf("the labels of a node: %+v %v", n, err)
+	}
+	if o, err := s.GetOwner(ctx, "o1"); err != nil || o.Pools == nil || !reflect.DeepEqual(*o.Pools, pools) {
+		t.Fatalf("the pools of an owner: %+v %v", o, err)
 	}
 	if jt, err := s.GetJoinToken(ctx, "jt"); err != nil || jt.OwnerID != "o1" {
 		t.Fatalf("the join token of an owner: %+v %v", jt, err)

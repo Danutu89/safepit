@@ -1137,11 +1137,14 @@ Extra or misplaced positional arguments fail without changing anything (the same
 | `sp migrate [--check]` | Bring the database up to date before a new version starts | [below](#sp-migrate) |
 | `sp token create \| ls \| revoke <id>` | Manage worker join tokens. With `create --owner O` the nodes that join are [for that owner only](ADMIN-API.md#nodes-of-an-owner) | [TOKENS.md](TOKENS.md) |
 | `sp node ls \| rotate <id> \| revoke <id>` | View worker nodes, with what is [free](CONFIGURATION.md#what-a-node-gives-out) on each; rotate or revoke their tokens | [TOKENS.md](TOKENS.md) |
-| `sp node cordon <id> \| uncordon <id>` | Stop giving a node new sandboxes, or start again; those it has go on | [ADMIN-API.md](ADMIN-API.md#nodes) |
-| `sp node drain <id>` | Move everything off a node, for a reboot of its host | [below](#sp-node-drain-and-sp-node-move) |
+| `sp node cordon <id> \| uncordon <id>` | Stop giving a node new sandboxes, or start again; those it has go on. With `--label NAME=VALUE` every node that has it | [ADMIN-API.md](ADMIN-API.md#nodes) |
+| `sp node label <id> NAME=VALUE…` | Say of a node its `provider`, `zone`, `kind` (`metal` or `vm`) and `pool`. `NAME=` takes one away, and what isn't named stays | [CONFIGURATION.md](CONFIGURATION.md#pools-of-nodes) |
+| `sp node drain <id> \| --label NAME=VALUE` | Move everything off a node, for a reboot of its host, or off every node with a label | [below](#sp-node-drain-and-sp-node-move) |
+| `sp node sleep-all <id>` | Put all sandboxes of a node to sleep on it, for a reboot of its host | [below](#sp-node-sleep-all) |
 | `sp node move <sandbox> [--to <node>]` | Move one sandbox to another node | [below](#sp-node-drain-and-sp-node-move) |
 | `sp node lost <id>` | Give the sleeping sandboxes of a node that is gone to other nodes | [below](#sp-node-lost) |
 | `sp admin create \| ls \| rotate <id> \| revoke <id>` | Manage the tokens of the admin API (`--admin-listen`). After a rotation the old one works for 24 more hours | [ADMIN-API.md](ADMIN-API.md#access) |
+| `sp node check [<gateway-url>]` | Test whether this machine may run sandboxes, and open its node if so | [below](#sp-node-check) |
 | `sp node stop-sandboxes [--data-dir …]` | Stop the Firecracker VMs a stopped node left running for its next start | [ARCHITECTURE.md](ARCHITECTURE.md#running-firecracker-vms) |
 | `sp snapshots prune-images --snapshots s3://… [--older-than 168h] [--delete]` | List template images that no snapshot in an S3 store uses, and delete them | [CONFIGURATION.md](CONFIGURATION.md#unused-template-images-on-s3) |
 | `sp snapshots prune-templates --snapshots s3://… [--older-than 168h] [--delete]` | List the [template snapshots that nodes share](CONFIGURATION.md#template-snapshots-from-s3) and that none needed lately, and delete them | [CONFIGURATION.md](CONFIGURATION.md#template-snapshots-from-s3) |
@@ -1172,12 +1175,44 @@ It needs:
 | `--timeout` | How long to try a sandbox that is in use, or that finds no room. Default: `10m` |
 | `--force` | Also one with commands, terminals, tunnels or desktops open: they are cut |
 | `--check` | Move nothing, and say for each whether it could move now. Doesn't cordon |
+| `--label` | `sp node drain` only: every node with this label, instead of one. Repeat it for those that have all of them |
 | `--to` | `sp node move` only. Default: the node with the most room |
 | `--data-dir`, `--store` | The store of the gateway, as for `sp node ls` |
 
 `sp node drain` prints a line for each sandbox and why one stays. It exits with an error if something is left, also with `--check`. The node then stays cordoned: run it again, or uncordon it. Ctrl-C ends only the command, not what it asked for.
 
+**A whole provider:**
+
+```bash
+sp node drain --label provider=hetzner --check
+sp node drain --label provider=hetzner
+sp node uncordon --label provider=hetzner   # if they come back
+```
+
+All nodes with the label are cordoned before the first sandbox moves, so new ones go elsewhere at once, and nothing goes from one of these nodes to another. A sandbox whose owner may use [no other node](ADMIN-API.md#pools-of-an-owner) stays. If the machines are gone already, nothing can move: use [`sp node lost`](#sp-node-lost) for each.
+
 A move that is cut anywhere, by a crash of a node or of the gateway, leaves the sandbox whole on one of the two nodes ([how](design/MOVING.md)).
+
+### `sp node sleep-all`
+
+For a reboot of a node whose sandboxes have nowhere to go: there is no other node, or it is a [customer's own](ADMIN-API.md#nodes-of-an-owner).
+
+```bash
+sp node sleep-all node-1              # waits until all of them sleep
+sudo reboot                           # on node-1
+```
+
+They sleep where they are and wake after the reboot with the next call, with their memory and processes. Until then nothing on the node runs, and calls are answered with `503`. [What exactly happens](ADMIN-API.md#before-a-machine-reboots).
+
+| Flag | |
+| --- | --- |
+| `--cancel` | Don't reboot after all: they may wake again. Without either it ends after an hour |
+| `--timeout` | How long to wait until all of them sleep, at most an hour. Default: `10m`. The node goes on after it |
+| `--data-dir`, `--store` | The store of the gateway, as for `sp node ls` |
+
+It exits with an error if one doesn't sleep in time. Ctrl-C ends only the command, not what it asked for.
+
+`sp node ls` shows it as `SLEEP-ALL`, and next to it the `VERSION` of each node, with `(too old)` for one that [gets no new sandboxes](ADMIN-API.md#the-version-of-a-node).
 
 ### `sp node lost`
 
@@ -1206,6 +1241,34 @@ It prints a line for each sandbox. One that stays says why, and the command then
 - `it sleeps on the disk of its node`: without S3 only that node can wake it.
 - `the bucket has no record of it`: it fell asleep before its node had this version. Only that node can wake it.
 - `it fell asleep, or changed in its sleep, after the last that its node could report`: see `--accept-unreported`.
+
+### `sp node check`
+
+```bash
+sudo sp node check                    # on the node, with its configuration
+sudo sp node check --json
+```
+
+The entry test of a machine. It reads `/etc/safepit/node.env` as the service does, takes the same flags as `sp join`, and tests beside the node with a gateway of its own, so nothing of the test reaches the real one:
+
+| Check | `full`: for everybody's sandboxes | `short`: for an owner's own |
+| --- | --- | --- |
+| `runtime` | Firecracker with KVM | gVisor passes, with a warning |
+| `reflink` | The disk clones files | Only a warning |
+| `disk` | Writes and reads 200 MB/s (`--min-disk`) | Only a warning |
+| `gateway` | Answers, at most 15 ms away (`--max-distance`) | Has to answer; the distance is only a warning |
+| `s3` | A store in `--snapshots`, at most 15 ms away | If there is one, it has to answer |
+| `port` | 500 Mbit/s to the store and back (`--min-port`) | Only a warning |
+| `cpu` | The group of `--cpu-group`, if given: sandboxes move and wake only between nodes of one group | Only a warning |
+| `sandboxes` | 50 made, used, put to sleep, woken, and deleted, 10 at a time, none lost (`--sandboxes`, `--at-once`) | 3 |
+
+It prints a line for each check, `ok`, `warn`, or `fail`, and exits with `1` if one failed. The result goes to `<data-dir>/node-check.json`.
+
+A node started with [`--entry-check`](CONFIGURATION.md) reads that file with every heartbeat. While the last test here didn't pass, was for a lower level, or was made on another machine or runtime, the node is `closed`: it joins, keeps the sandboxes it has, and gets no new ones. It opens within seconds after a test that passed, without a restart. `sp node uncordon` doesn't open it.
+
+If the node has no `--port-speed`, it takes the speed that the test measured to the store.
+
+The test takes the memory and the CPUs of the machine for some minutes, so it refuses to start while sandboxes are on the node. Drain the node first, or add `--anyway`.
 
 ### `sp migrate`
 
@@ -1314,10 +1377,10 @@ default: -
 
 - `--max-vcpus`, `--max-memory` and `--max-disk` are for one sandbox; `--max-storage` is for snapshots and hibernated sandboxes together. `none` is no limit, also over `--max-sandboxes-per-owner`; `unset` is that of the server. Limits that you don't name stay.
 - `--max-snapshots`, `--max-requests` (to the sandboxes at the same moment) and `--max-starts-minute`, `--max-starts-hour` and `--max-starts-day` (creates and forks) are for owners that you don't know well yet: see [guards](ADMIN-API.md#guards). That an owner may start nothing at all, with a message of yours, only the admin API can set; `sp owner ls` shows it as `starts-blocked`.
-- `--max-nodes` is how many [nodes of its own](ADMIN-API.md#nodes-of-an-owner) the owner may join; `0` is none.
+- `--max-nodes` is how many [nodes of its own](ADMIN-API.md#nodes-of-an-owner) the owner may join; `0` is none. `--max-own-sandboxes` is how many sandboxes may be on them. `--max-sandboxes` then doesn't count those; without it, it counts them all.
 - `--idle-pause LEAST..MOST`, such as `30m..2h`, is what a sandbox may have as the time without a call after which it is paused; with `never` as the most it may also stay awake. `--max-run START..MOST`, such as `2h..8h`, pauses one that long after it woke or was last called, and at the latest after the most. See [guards](ADMIN-API.md#idle-pause).
 - `--cpu shared` takes vCPUs from sandboxes that [use too much](ADMIN-API.md#shared-cpus), for a while; `unset` gives them back at once. `sp owner ls` shows `cpu-limited-until` while all sandboxes of the owner have 1.
-- `--egress-rate RATE,BURST`, such as `6.25,512`, is how fast data [leaves a sandbox](ADMIN-API.md#outgoing-traffic): 512 MiB at full speed, then 6.25 MB a second.
+- `--egress-rate RATE,BURST`, such as `6.25,512`, is how fast data [leaves a sandbox](ADMIN-API.md#outgoing-traffic): 512 MiB at full speed, then 6.25 MB a second. `--own-nodes-rate RATE,BURST` is how fast it [passes through the server](ADMIN-API.md#traffic-of-the-nodes-of-an-owner) to and from the owner's own nodes, all of them and both ways together.
 - `--default T` is the template that sandboxes start from when a create names none, and `--default-snapshot S` a snapshot of the owner in its place. `--default ""` removes either. `--default-vcpus`, `--default-memory` and `--default-disk` are the size of such a sandbox; by themselves they change that of the default that is there.
 - `sp owner suspend team-a --reason "Contact support."` stops the owner's keys at once and puts its sandboxes to sleep within seconds. Nothing is deleted. Its clients see the reason. `sp owner resume team-a` ends it.
 - `sp owner ls` shows what each owner has, uses and may use.

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -51,12 +52,14 @@ func (f moveFlags) request() (proto.DrainNodeRequest, error) {
 
 func cmdNodeDrain(args []string) error {
 	f := newMoveFlags("drain")
+	var labels proto.NodeLabels
+	f.fs.Var(&labels, "label", "`NAME=VALUE`: empty every node with it, such as provider=hetzner, instead of one; repeat it for those with all of them")
 	node, err := parseOneArg(f.fs, args)
 	if err != nil {
 		return err
 	}
-	if node == "" {
-		return errors.New("usage: sp node drain <id> [--timeout 10m] [--force] [--check] [--data-dir …] [--store …]")
+	if (node == "") == (len(labels) == 0) {
+		return errors.New("usage: sp node drain <id> | --label NAME=VALUE [--timeout 10m] [--force] [--check] [--data-dir …] [--store …]")
 	}
 	q, err := f.request()
 	if err != nil {
@@ -69,7 +72,21 @@ func cmdNodeDrain(args []string) error {
 	defer st.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if _, err := st.GetNode(ctx, node); errors.Is(err, store.ErrNotFound) {
+	ask := func(q proto.DrainNodeRequest, but []string) ([]store.MoveRequest, error) {
+		return gateway.AskDrain(ctx, st, node, q, but...)
+	}
+	what, again := "node "+sanitizeCell(node), sanitizeCell(node)
+	if len(labels) > 0 {
+		ids, err := nodeIDsWith(ctx, st, labels)
+		if err != nil {
+			return fmt.Errorf("node drain: %w", err)
+		}
+		ask = func(q proto.DrainNodeRequest, but []string) ([]store.MoveRequest, error) {
+			return gateway.AskDrainAll(ctx, st, labels, q, but...)
+		}
+		what, again = "every node with "+labels.String(), "--label "+labels.String()
+		fmt.Fprintf(cliOut, "%s with %s: %s\n", countNoun(len(ids), "node"), labels, sanitizeCell(strings.Join(ids, ", ")))
+	} else if _, err := st.GetNode(ctx, node); errors.Is(err, store.ErrNotFound) {
 		return fmt.Errorf("node drain: no node %q in this store (see `sp node ls`)", node)
 	} else if err != nil {
 		return err
@@ -79,7 +96,7 @@ func cmdNodeDrain(args []string) error {
 	w := newMoveWatch(st, cliOut)
 	for {
 		// What was made here while the node was not cordoned yet comes in a later round.
-		rs, err := gateway.AskDrain(ctx, st, node, q, w.asked()...)
+		rs, err := ask(q, w.asked())
 		if err != nil {
 			return w.stopped(ctx, err)
 		}
@@ -97,14 +114,16 @@ func cmdNodeDrain(args []string) error {
 	left := w.left()
 	switch {
 	case q.Check && len(left) == 0:
-		fmt.Fprintf(cliOut, "all %d sandboxes of node %s could move; nothing was moved\n", len(w.last), sanitizeCell(node))
+		fmt.Fprintf(cliOut, "all %d sandboxes of %s could move; nothing was moved\n", len(w.last), what)
 		return nil
 	case q.Check:
-		return fmt.Errorf("%d of the %d sandboxes of node %s could not move now; nothing was moved", len(left), len(w.last), sanitizeCell(node))
+		return fmt.Errorf("%d of the %d sandboxes of %s could not move now; nothing was moved", len(left), len(w.last), what)
+	case len(left) > 0 && len(labels) > 0:
+		return fmt.Errorf("%s is cordoned, but %d sandboxes stay. Run this again, or `sp node uncordon %s`", what, len(left), again)
 	case len(left) > 0:
 		return fmt.Errorf("node %s is not empty: %d sandboxes stay on it. It gets no new ones; run this again, or `sp node uncordon %s`", sanitizeCell(node), len(left), sanitizeCell(node))
 	}
-	fmt.Fprintf(cliOut, "node %s is empty and gets no new sandboxes: its host can go away\nonce it is back: sp node uncordon %s\n", sanitizeCell(node), sanitizeCell(node))
+	fmt.Fprintf(cliOut, "%s is empty and gets no new sandboxes: its host can go away\nonce it is back: sp node uncordon %s\n", what, again)
 	return nil
 }
 
@@ -189,6 +208,9 @@ func (w *moveWatch) wait(ctx context.Context, rs []store.MoveRequest) error {
 	defer t.Stop()
 	for {
 		from, id := rs[0].From, ""
+		if slices.ContainsFunc(rs, func(r store.MoveRequest) bool { return r.From != from }) {
+			from = "" // several nodes
+		}
 		if len(rs) == 1 {
 			from, id = "", rs[0].SandboxID
 		}

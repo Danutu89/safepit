@@ -10,6 +10,7 @@ type Owner struct {
 	ID            string         `json:"id"`
 	Limits        OwnerLimits    `json:"limits" doc:"What was set for this owner; a limit that was not is left out"`
 	Default       *OwnerDefault  `json:"default,omitempty" doc:"What a sandbox starts from when its request doesn't say. Not there: the default template of the server"`
+	Pools         *OwnerPools    `json:"pools,omitempty" doc:"Which nodes its sandboxes go to, by their labels. Not there: any node of the installation"`
 	StartsBlocked *StartsBlocked `json:"starts_blocked,omitempty" doc:"Not there: the owner may start sandboxes"`
 	CPULimited    *CPULimited    `json:"cpu_limited,omitempty" doc:"Since when and until when every sandbox has 1 vCPU, after one used too much for too long"`
 	Suspension    *Suspension    `json:"suspension,omitempty" doc:"Not there: the owner is not suspended"`
@@ -21,6 +22,7 @@ type Owner struct {
 // OwnerLimits has the fields of store.OwnerLimits.
 type OwnerLimits struct {
 	MaxSandboxes           *int         `json:"max_sandboxes,omitempty" doc:"Live sandboxes at once, paused and hibernated ones included. Left out: --max-sandboxes-per-owner. 0: none more. -1: no limit"`
+	MaxOwnSandboxes        *int         `json:"max_own_sandboxes,omitempty" doc:"Those of them on nodes of its own, which max_sandboxes then doesn't count. 0: none more. -1: no limit. Left out: max_sandboxes counts them too"`
 	MaxVCPUsPerSandbox     *int         `json:"max_vcpus_per_sandbox,omitempty" doc:"Left out or -1: only the limits of the server"`
 	MaxMemoryMiBPerSandbox *int         `json:"max_memory_mib_per_sandbox,omitempty" doc:"Left out or -1: only the limits of the server"`
 	MaxDiskMiBPerSandbox   *int         `json:"max_disk_mib_per_sandbox,omitempty" doc:"Left out or -1: only the limits of the server"`
@@ -33,6 +35,7 @@ type OwnerLimits struct {
 	MaxRun                 *MaxRun      `json:"max_run,omitempty" doc:"How long a sandbox runs until it is paused. Left out: no limit"`
 	CPU                    string       `json:"cpu,omitempty" doc:"shared: a sandbox that takes too much gets fewer vCPUs for a while. Left out: each keeps its own"`
 	EgressRate             *EgressRate  `json:"egress_rate,omitempty" doc:"How fast data leaves a sandbox. Left out: no limit"`
+	OwnNodesRate           *EgressRate  `json:"own_nodes_rate,omitempty" doc:"How fast data passes through the server to and from the nodes of the owner, all of them and both ways together. Left out: no limit"`
 }
 
 // The least and the most of an EgressRate.
@@ -41,7 +44,8 @@ const (
 	MaxEgressBytes = 1 << 50
 )
 
-// EgressRate is a bucket for all that leaves one sandbox.
+// EgressRate is a bucket: for all that leaves one sandbox (egress_rate), or for
+// all that the server carries for the nodes of an owner (own_nodes_rate).
 type EgressRate struct {
 	BytesPerSec int64 `json:"bytes_per_sec" doc:"Once burst_bytes are used up, which come back as fast. At least 1024"`
 	BurstBytes  int64 `json:"burst_bytes" doc:"At full speed"`
@@ -164,6 +168,7 @@ type OwnerDefault struct {
 // OwnerInUse is what counts towards the limits.
 type OwnerInUse struct {
 	Sandboxes     int          `json:"sandboxes" doc:"As max_sandboxes counts them: without lost ones and those in the queue"`
+	OwnSandboxes  *int         `json:"own_sandboxes,omitempty" doc:"As max_own_sandboxes counts them. Only with that limit, and sandboxes is then without them"`
 	Queued        int          `json:"queued" doc:"Sandboxes that wait for a free place"`
 	Snapshots     int          `json:"snapshots" doc:"As max_snapshots counts them"`
 	SnapshotBytes int64        `json:"snapshot_bytes"`
@@ -189,6 +194,7 @@ type Suspension struct {
 type UpdateOwnerRequest struct {
 	Limits        *OwnerLimits   `json:"limits,omitempty" doc:"Replaces all of them. {} removes them"`
 	Default       *OwnerDefault  `json:"default,omitempty" doc:"{} removes it"`
+	Pools         *OwnerPools    `json:"pools,omitempty" doc:"Replaces all of it, for what is started from then on. {} removes it"`
 	StartsBlocked *StartsBlocked `json:"starts_blocked,omitempty" doc:"Refuses whatever would start a sandbox. {} ends that"`
 }
 

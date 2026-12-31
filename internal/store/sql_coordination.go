@@ -175,16 +175,22 @@ func (s *SQL) CreateSandboxesWithQuota(ctx context.Context, sbs []Sandbox, q Quo
 // addSandboxes is CreateSandboxesWithQuota under the lock of the owner.
 func (s *SQL) addSandboxes(ctx context.Context, tx *sql.Tx, sbs []Sandbox, q Quota) error {
 	owner := sbs[0].OwnerID
-	var owned, keyed int
+	var have Live
 	var row ownerRow
-	if err := tx.QueryRowContext(ctx, s.rebind(countQuery), sbs[0].APIKeyID, owner, owner).Scan(append([]any{&owned, &keyed}, row.dest()...)...); err != nil {
+	if err := tx.QueryRowContext(ctx, s.rebind(countQuery), sbs[0].APIKeyID, owner, owner).Scan(append([]any{&have.Owned, &have.Keyed}, row.dest()...)...); err != nil {
 		return err
 	}
 	o, err := row.owner(owner)
 	if err != nil {
 		return err
 	}
-	if err := q.checkNew(o, owned, keyed, sbs); err != nil {
+	if o != nil && o.Limits.MaxOwnSandboxes != nil {
+		// All of them are on one side.
+		if have.Own, q.OnOwn, err = s.onOwnNodes(ctx, tx, owner, sbs[0].NodeID); err != nil {
+			return err
+		}
+	}
+	if err := q.checkNew(o, have, sbs); err != nil {
 		return err
 	}
 	if o != nil {

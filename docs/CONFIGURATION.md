@@ -26,6 +26,7 @@ Run `sp server -h` or `sp join -h` to print the current flags for your binary.
 | `--metrics-listen` | off | Private `IP:port` for [metrics](METRICS.md) in the format of Prometheus (also `sp join`). It needs no key, so a public address, `0.0.0.0` and names are refused |
 | `--backup-stamp` | off | File that your backup touches each time it ends well, for the [alert on an old one](METRICS.md#age-of-the-backup). Needs `--metrics-listen` |
 | `--login-url` | off | `https://` address of a service where people log in, for `sp login`. The service makes the API key; [what it has to do](ADMIN-API.md#login-with-a-browser) |
+| `--browser-origins` | none | Origins of the web pages that may open terminals and files with [browser tokens](ADMIN-API.md#browser-tokens), separated by commas, such as `https://app.example.com`. Exact: no wildcards, and `http://` only for `localhost`. The same on every gateway |
 | `--region` | `$SAFEPIT_REGION`, else none | Name of the [region](#regions) that this installation is, such as `eu`. It is in the API keys and join tokens made here |
 | `--public-url` | `http://localhost:<port>` | Public URL of the gateway, used for startup messages and preview links |
 | `--domain` | `localhost` | Base domain for preview links (`<port>-<id>.safepit.<domain>`) |
@@ -68,6 +69,7 @@ In an S3 store, the snapshots of sandboxes are encrypted: those of sleeping sand
 - **From before:** a sandbox that sleeps unencrypted wakes, and is encrypted the next time it sleeps. That first time sends all of it. Named snapshots stay as they are until you save them again.
 - **Upgrade the gateways first, then all nodes that share the bucket.** An older node can't read an encrypted snapshot and says so. An older gateway has no keys to give, so new nodes write unencrypted until it is upgraded.
 - **A sandbox that sleeps in S3 outlives its node:** when a node is gone for good, [`sp node lost`](CLI.md#sp-node-lost) gives what slept on it to other nodes. This needs all gateways and nodes to have this version. Waking a sandbox now needs a gateway that answers; falling asleep doesn't.
+- **What a deleted sandbox left** in the bucket, because its node was gone, is deleted by itself, 6 to 7 hours after the sandbox was ([how](ARCHITECTURE.md#what-deleted-sandboxes-leave-in-the-bucket)). Only what this installation's database knows as deleted goes. **Don't run a copy of the database against the same bucket and prefix**: what the copy deletes is deleted for the other one too.
 - **Not encrypted:** snapshots in a `disk:` store, on the node's disk or shared over a network, and what is in S3 of templates, which hold nothing of a user. For the disk of a node, encrypt the disk.
 - **What the bucket still shows:** ids, sizes, times, the runtime, and which template a sandbox is from.
 
@@ -154,7 +156,9 @@ These flags apply to `sp server` (`--role=all` or `node`) and `sp join`:
 | `--keep-disk` | `0` (a twentieth, up to 20480) | With less than this many MiB of disk free, the node takes no new sandboxes |
 | `--memory-overcommit` | `1` | How many times the node gives out the rest of its memory (`0` = don't count it) |
 | `--cpu-overcommit` | `4` | How many times the node gives out the rest of its CPUs (`0` = don't count them) |
-| `--port-speed` | `0` (not known) | Speed of the machine's network port in Mbit/s, for choosing a node and for the [metrics](METRICS.md) |
+| `--port-speed` | `0` (what [`sp node check`](CLI.md#sp-node-check) measured, else not known) | Speed of the machine's network port in Mbit/s, for choosing a node and for the [metrics](METRICS.md) |
+| `--entry-check` | `off` | `sp join` only. `short` or `full`: the node takes sandboxes only while the last [`sp node check`](CLI.md#sp-node-check) of that level on this machine passed. Until then it joins, and is `closed`. Refuses the `local` runtime |
+| `--label` | none | `NAME=VALUE` of this machine for the [pools of nodes](#pools-of-nodes): `provider`, `zone`, `kind` or `pool`. Repeat it for more |
 | `--id` | hostname | Node identifier |
 | `--gateway-url` | `$SAFEPIT_GATEWAY_URL` | `--role=node`: gateway URL to register with |
 | `--advertise-url` | `$SAFEPIT_ADVERTISE_URL` | Direct-mode node URL dialed by the gateway |
@@ -266,7 +270,7 @@ Use `0` explicitly to disable a timer or limit. Any negative value exits `1` (fo
 | `--capacity` (also `sp join`) | No limit to the number of sandboxes on this node |
 | `--keep-memory`, `--keep-disk` (also `sp join`) | A share of what the machine has |
 | `--memory-overcommit`, `--cpu-overcommit` (also `sp join`) | Not counted: no limit |
-| `--port-speed` (also `sp join`) | Not known |
+| `--port-speed` (also `sp join`) | Measured by `sp node check`, else not known |
 | `--idle-timeout` (also `sp join`) | Never auto-pause idle sandboxes (except keys with `--idle-pause`) |
 | `--hibernate-after` (also `sp join`) | Never hibernate paused sandboxes to disk |
 | `--boot-timeout` (also `sp join`) | Default (`1m0s`) |
@@ -288,6 +292,33 @@ New sandboxes go to the node that has the largest share left of what it has leas
 This is for the runtimes `firecracker` and `gvisor`. `local` counts nothing.
 
 > **Upgrade:** a node of an older version counted only `--capacity`. One that has given out more memory than it has keeps what runs, but takes no new sandboxes and wakes none until enough of them stop or hibernate. To go on as before, start it with `--memory-overcommit=0 --cpu-overcommit=0`, or with a factor such as `--memory-overcommit=1.5` if its sandboxes use less than they ask for. Gateways and nodes can be upgraded in any order. While one of the nodes to choose from is of an older version, a sandbox goes to the node with the fewest, as before, among those with room.
+
+## Pools of nodes
+
+Labels tell nodes apart, so that you can say which ones the sandboxes of an owner go to, and empty all the machines of a provider at once. There are four:
+
+| Label | Value |
+| --- | --- |
+| `provider` | Whose machine it is, such as `hetzner` |
+| `zone` | Which machines fail together, such as `fsn1-dc14` |
+| `kind` | `metal` or `vm` |
+| `pool` | Whatever else you tell apart |
+
+Values have 1 to 63 of `a-z`, `0-9`, `.`, `_` and `-`, and begin and end with a letter or a digit.
+
+```bash
+SAFEPIT_JOIN_TOKEN=… sp join https://safepit.example.com --label provider=hetzner --label kind=metal
+sp node label node-1 zone=fsn1-dc14 pool=   # on the server: sets the zone, takes the pool away
+sp node ls                                  # shows them
+```
+
+**The labels of a node are the operator's.** Those of `sp join --label` and `sp server --label` count when the gateway has none for that node yet: the first time it joins, or its first start with the flag. From then on `sp node label` and the [admin API](ADMIN-API.md#nodes) change them, and a node that starts with others only logs a warning. A node that joins with the token of an owner can't have any (`400`).
+
+**Which nodes an owner may use** is a rule of that owner, in the admin API ([`pools`](ADMIN-API.md#pools-of-an-owner)). Without a rule it is any node, whatever its labels.
+
+**A sandbox with a memory needs the same processor.** One that sleeps, moves or is forked goes on only on a node with the same runtime and CPU template. `sp node ls` shows the template, and warns about a node that has no other one like it: what is on it can't be drained or wake elsewhere. Give each kind of processor at least two nodes.
+
+> **Upgrade:** gateways from before this know no labels and no rules, and put a sandbox on any node. Upgrade all of them before you rely on a rule. Nodes can be upgraded later: use `sp node label` for those.
 
 ## Gateway HA on one VPS (shared SQLite)
 
@@ -434,6 +465,7 @@ sp server --region=eu …     # or SAFEPIT_REGION=eu
 | API keys, also those for one sandbox | `sp_` and 48 hex digits | `sp_eu_` and 48 hex digits |
 | Join tokens | `spj_` and 48 hex digits | `spj_eu_` and 48 hex digits |
 | Join tokens for [nodes of an owner](ADMIN-API.md#nodes-of-an-owner) | `spjo_` and 48 hex digits | `spjo_eu_` and 48 hex digits |
+| [Browser tokens](ADMIN-API.md#browser-tokens) | `spb_` and 48 hex digits | `spb_eu_` and 48 hex digits |
 
 - **The name** has 2 to 12 lowercase letters and digits and begins with a letter.
 - **Reading it from a key:** `^sp_([a-z][a-z0-9]{1,11})_[0-9a-f]{48}$`. A key that doesn't match has no region. The secret has no `_`, so the two forms can't be confused. In Go, `gateway.RegionOf` does it.

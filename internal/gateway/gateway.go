@@ -129,6 +129,9 @@ type Config struct {
 	// Host and Instance say in the replicas table which process this one is: the
 	// name of its machine, and the --instance there.
 	Host, Instance string
+	// BrowserOrigins are the origins whose pages may use browser tokens, as
+	// ParseBrowserOrigins returns them. None: there are no such tokens.
+	BrowserOrigins []string
 	// WebhooksAnywhere lets webhooks go to http URLs and private addresses. It
 	// is for tests: whoever has an API key could reach what the gateway does.
 	WebhooksAnywhere bool
@@ -181,8 +184,9 @@ type Server struct {
 	authSavedAt time.Time // only for the reaper
 
 	pruningHistory  atomic.Bool
-	historyPrunedAt time.Time // only for the reaper
-	eventState                // events.go
+	historyPrunedAt time.Time    // only for the reaper
+	leftoversAt     atomic.Int64 // when the bucket was gone through last, in Unix ns
+	eventState                   // events.go
 	pruningEvents   atomic.Bool
 	eventsPrunedAt  time.Time // only for the reaper
 
@@ -250,6 +254,7 @@ type Server struct {
 	ownerKick chan struct{}
 	settling  sync.Map
 	openReqs  openRequests // guards.go
+	traffic   traffic      // ratelimit_traffic.go
 	// rolling: the nodes that are getting new values of secrets, "" for
 	// matchLoop.
 	rolling sync.Map
@@ -262,6 +267,8 @@ type Server struct {
 
 	stop      chan struct{}
 	closeOnce sync.Once
+
+	browsers browserSessions // browser_token.go
 }
 
 type ctxKey int
@@ -346,6 +353,7 @@ func New(cfg Config) (*Server, error) {
 	s.mcpClientKey = derivedKey(s.previewSecret, mcpClientKeyLabel)
 	s.webhookKey = derivedKey(cfg.PolicyKey, webhookKeyLabel)
 	s.queueKick = make(chan struct{}, 1)
+	s.browsers.kick = make(chan struct{}, 1)
 	s.hookKick, s.hookClient = make(chan struct{}, 1), newWebhookClient(cfg.WebhooksAnywhere)
 	s.hookStore = make(chan struct{}, webhookAtStore)
 	s.nodeTokenTTL = cfg.NodeTokenTTL
@@ -381,6 +389,7 @@ func New(cfg Config) (*Server, error) {
 			s.log.Error("ha: store does not support replicas/leases/routes; HA disabled")
 		}
 	}
+	s.traffic.base, s.traffic.st, s.traffic.log = func() context.Context { return s.baseCtx }, cfg.Store, s.log
 	s.openReqs.base, s.openReqs.warn = func() context.Context { return s.baseCtx }, s.log.Warn
 	if s.ha {
 		s.openReqs.tell = func(ctx context.Context, owner string, n, most int) (bool, error) {
@@ -401,6 +410,7 @@ func (s *Server) Start() {
 	cfg := s.cfg
 	go s.nodeSyncLoop()
 	if cfg.Store != nil {
+		go s.trafficLoop()
 		s.wg.Add(4)
 		go func() {
 			defer s.wg.Done()
@@ -417,6 +427,13 @@ func (s *Server) Start() {
 		go func() {
 			defer s.wg.Done()
 			s.ownerLoop()
+		}()
+	}
+	if cfg.Store != nil && len(cfg.BrowserOrigins) > 0 {
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			s.browserLoop()
 		}()
 	}
 	if s.ha {
@@ -511,11 +528,11 @@ func (s *Server) routes() {
 
 	// Guest passthrough: the public path mirrors the guest-agent's.
 	m.Handle("POST /v1/sandboxes/{id}/exec", s.authed(s.guest("/v1/exec")))
-	m.Handle("GET /v1/sandboxes/{id}/pty", s.authed(s.handlePTY))
+	m.Handle("GET /v1/sandboxes/{id}/pty", s.orBrowser(proto.BrowserTerminal, s.handlePTY)) // browser_token.go
 	m.Handle("GET /v1/sandboxes/{id}/tunnel/{port}", s.authed(s.handleTCPTunnel))
 	m.Handle("GET /v1/sandboxes/{id}/status", s.authed(s.guest("/v1/status")))
-	m.Handle("GET /v1/sandboxes/{id}/files", s.authed(s.guest("/v1/files")))
-	m.Handle("PUT /v1/sandboxes/{id}/files", s.authed(s.guest("/v1/files")))
+	m.Handle("GET /v1/sandboxes/{id}/files", s.orBrowser(proto.BrowserReadFile, s.guest("/v1/files")))
+	m.Handle("PUT /v1/sandboxes/{id}/files", s.orBrowser(proto.BrowserWriteFile, s.guest("/v1/files")))
 	m.Handle("DELETE /v1/sandboxes/{id}/files", s.authed(s.guest("/v1/files")))
 	m.Handle("GET /v1/sandboxes/{id}/files/list", s.authed(s.guest("/v1/files/list")))
 	m.Handle("POST /v1/sandboxes/{id}/files/archive", s.authed(s.guest("/v1/files/archive")))
@@ -1040,7 +1057,7 @@ func (s *Server) guest(guestPath string) http.HandlerFunc {
 			r, done = s.cuttable(r, sb.OwnerID)
 			defer done()
 		}
-		s.proxyToNode(w, r, nc, "/internal/v1/sandboxes/"+sb.ID+"/guest"+guestPath, nil)
+		s.proxyEdited(w, r, nc, "/internal/v1/sandboxes/"+sb.ID+"/guest"+guestPath, nil, browserOf(r).fileAnswer())
 	}
 }
 

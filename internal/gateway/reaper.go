@@ -134,6 +134,7 @@ func (s *Server) reapRound(r *reaping, now time.Time) {
 		})
 	}
 	r.start("snapshots", func() { s.reapSnapshots(ctx, now) })
+	s.clearLeftoversSoon(ctx, r, now)
 }
 
 // canBeIdle reports whether sb is in a state in which its node may find that

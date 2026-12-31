@@ -150,18 +150,19 @@ func (m *Memory) CreateSandboxesWithQuota(ctx context.Context, sbs []Sandbox, q 
 }
 
 func (m *Memory) addSandboxes(sbs []Sandbox, q Quota) error {
-	owned, keyed := 0, 0
+	var have Live
 	for _, old := range m.data.Sandboxes {
 		if old.DeletedAt != nil || old.OwnerID != sbs[0].OwnerID || old.State == "lost" {
 			continue
 		}
-		owned++
+		have.Owned++
 		if old.APIKeyID == sbs[0].APIKeyID {
-			keyed++
+			have.Keyed++
 		}
 	}
 	o := m.owner(sbs[0].OwnerID)
-	if err := q.checkNew(o, owned, keyed, sbs); err != nil {
+	have.Own, q.OnOwn = m.ownSandboxes(sbs[0].OwnerID), m.data.Nodes[sbs[0].NodeID].OwnerID != ""
+	if err := q.checkNew(o, have, sbs); err != nil {
 		return err
 	}
 	if o != nil {

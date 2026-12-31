@@ -81,6 +81,7 @@ func init() {
 		"node":   "Id of the node",
 		"agent":  "claude, codex, agy, copilot or opencode-go",
 		"name":   "Name of the account: 1 to 64 letters, digits, '.', '_' and '-', beginning with a letter or a digit",
+		"person": "Id of the person, as in the request for the token",
 		"token":  "Id of the join token, not the token",
 	} {
 		pathParams["v1 "+name] = pathParamDoc{about: about, like: ""}
@@ -125,7 +126,7 @@ var adminOps = []apiOp{
 			example: `{"id":"ws_7f3k","limits":{"max_sandboxes":5,"max_vcpus_per_sandbox":4,"max_memory_mib_per_sandbox":8192,"max_disk_mib_per_sandbox":40960,"max_storage_mib":102400},"default":{"template":"coding-agent"},"in_use":{"sandboxes":2,"queued":0,"snapshots":1,"snapshot_bytes":183500800,"asleep_bytes":0},"created_at":"2027-01-10T09:00:00Z","updated_at":"2027-01-10T09:00:00Z"}`}},
 	},
 	{
-		route: "PATCH /admin/v1/owners/{owner}", id: "updateOwner", summary: "Set the limits and the default of an owner, or why it may start nothing",
+		route: "PATCH /admin/v1/owners/{owner}", id: "updateOwner", summary: "Set the limits, the default and the pools of an owner, or why it may start nothing",
 		about: "Makes the owner if there is none.", body: proto.UpdateOwnerRequest{},
 		example: `{"limits":{"max_sandboxes":5,"max_vcpus_per_sandbox":4,"max_storage_mib":102400,"max_requests":32,"max_starts":{"minute":3,"hour":50,"day":100},"idle_pause":{"min_sec":1800,"max_sec":1800,"can_disable":false},"max_run":{"start_sec":7200,"most_sec":28800},"cpu":"shared","egress_rate":{"bytes_per_sec":6250000,"burst_bytes":536870912}}}`,
 		answers: answer(http.StatusOK, "The owner", proto.Owner{}),
@@ -138,6 +139,18 @@ var adminOps = []apiOp{
 	{
 		route: "DELETE /admin/v1/owners/{owner}/suspension", id: "unsuspendOwner", summary: "End the suspension of an owner",
 		answers: answer(http.StatusOK, "The owner, also when it was not suspended", proto.Owner{}),
+	},
+	{
+		route: "POST /admin/v1/owners/{owner}/browser-tokens", id: "createBrowserToken", summary: "Make a token that a page opens one terminal or one file with",
+		about: "It works once, within 30 seconds, from the origins in --browser-origins. 501 on a server without that.", body: proto.BrowserTokenRequest{},
+		example: `{"sandbox_id":"sbt3jxrsdak64o2nvl","person":"user_19","action":"terminal"}`,
+		answers: []apiAnswer{{status: http.StatusCreated, about: "The token, shown only here", body: proto.BrowserToken{},
+			example: `{"token":"spb_…","url":"wss://eu.example.com/v1/sandboxes/sbt3jxrsdak64o2nvl/pty","expires_at":"2027-01-10T09:00:30Z"}`}},
+	},
+	{
+		route: "DELETE /admin/v1/owners/{owner}/people/{person}/browser-tokens", id: "endBrowserAccess", summary: "Take back the browser tokens of a person",
+		about:   "Also closes the terminals that they opened, within 5 seconds on every gateway.",
+		answers: answer(http.StatusNoContent, "Done, also when there were none", nil),
 	},
 	{
 		route: "DELETE /admin/v1/owners/{owner}/cpu-limit", id: "liftOwnerCPULimit", summary: "Give the sandboxes of an owner all of their vCPUs again",
@@ -218,8 +231,8 @@ var adminOps = []apiOp{
 		route: "GET /admin/v1/nodes/{node}", id: "getNode", summary: "Get a node", answers: answer(http.StatusOK, "The node", proto.AdminNode{}),
 	},
 	{
-		route: "PATCH /admin/v1/nodes/{node}", id: "updateNode", summary: "Stop giving a node new sandboxes, or start again",
-		body: proto.UpdateNodeRequest{}, example: `{"cordoned":true}`, answers: answer(http.StatusOK, "The node", proto.AdminNode{}),
+		route: "PATCH /admin/v1/nodes/{node}", id: "updateNode", summary: "Stop giving a node new sandboxes, or start again, and set its labels",
+		body: proto.UpdateNodeRequest{}, example: `{"labels":{"provider":"hetzner","zone":"fsn1","kind":"metal"}}`, answers: answer(http.StatusOK, "The node", proto.AdminNode{}),
 	},
 	{
 		route: "POST /admin/v1/nodes/{node}/rotate", id: "rotateNodeToken", summary: "Give a node a new token at its next heartbeat",
@@ -228,6 +241,15 @@ var adminOps = []apiOp{
 	{
 		route: "POST /admin/v1/nodes/{node}/revoke", id: "revokeNode", summary: "Revoke the token of a node",
 		params:  []apiParam{{name: "force", like: false, about: "Also with sandboxes on it, which nobody can reach until it joins again"}},
+		answers: answer(http.StatusOK, "The node", proto.AdminNode{}),
+	},
+	{
+		route: "POST /admin/v1/nodes/{node}/sleep", id: "sleepNode", summary: "Put all sandboxes of a node to sleep, before its machine reboots",
+		about:   "They stay on the node, and none wakes until it has restarted. Get the node to see how far it is: sleep.state.",
+		answers: answer(http.StatusAccepted, "The node", proto.AdminNode{}),
+	},
+	{
+		route: "DELETE /admin/v1/nodes/{node}/sleep", id: "wakeNode", summary: "Let the sandboxes of a node wake again, without a reboot",
 		answers: answer(http.StatusOK, "The node", proto.AdminNode{}),
 	},
 	{
@@ -288,6 +310,15 @@ var adminOps = []apiOp{
 	{
 		route: "POST /admin/v1/owners/{owner}/nodes/{node}/revoke", id: "revokeOwnerNode", summary: "Revoke its token",
 		params:  []apiParam{{name: "force", like: false, about: "Also with sandboxes on it, which nobody can reach until it joins again"}},
+		answers: answer(http.StatusOK, "The node", proto.AdminNode{}),
+	},
+	{
+		route: "POST /admin/v1/owners/{owner}/nodes/{node}/sleep", id: "sleepOwnerNode", summary: "Put all of its sandboxes to sleep, before its machine reboots",
+		about:   "They stay on the disk of the machine, and none wakes until the node has restarted. Get the node to see how far it is: sleep.state.",
+		answers: answer(http.StatusAccepted, "The node", proto.AdminNode{}),
+	},
+	{
+		route: "DELETE /admin/v1/owners/{owner}/nodes/{node}/sleep", id: "wakeOwnerNode", summary: "Let its sandboxes wake again, without a reboot",
 		answers: answer(http.StatusOK, "The node", proto.AdminNode{}),
 	},
 	{

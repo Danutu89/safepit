@@ -296,6 +296,7 @@ dist/
   install.sh
   install-cli.sh
   selfhost.sh
+  node-install.sh
   SHA256SUMS
   base-rootfs-amd64.tar.gz
   base-rootfs-arm64.tar.gz
@@ -380,7 +381,49 @@ SAFEPIT_EXTRA_ARGS=--tls=files --tls-cert=/etc/safepit/api.crt --tls-key=/etc/sa
 SAFEPIT_EXTRA_ARGS=--tls=acme --acme-email=ops@example.com
 ```
 
+### Add a node with one command
+
+`node-install.sh` turns a clean Ubuntu or Debian server into a node of a gateway: the runtime, the disk, the kernel, the `base` template, the service, and a test of the machine. Get a join token on the gateway (`sp token create`, or `sp token create --owner O` for [a node of an owner](ADMIN-API.md#nodes-of-an-owner)), then on the new machine, with the tag of the release that the gateway has:
+
+```bash
+curl -fsSLO https://github.com/Danutu89/safepit/releases/download/<tag>/node-install.sh
+read -rs SAFEPIT_JOIN_TOKEN && export SAFEPIT_JOIN_TOKEN    # paste the token
+sh node-install.sh https://safepit.example.com
+```
+
+The token comes from `SAFEPIT_JOIN_TOKEN` or from `--join-token-file FILE`, never from the command line. The script asks for the password of `sudo` when it doesn't run as root. The node dials out to the gateway, so no port has to be open.
+
+What it does, in this order:
+
+1. **Checks** the system, the kernel (5.9 or newer), cgroup v2, and `/dev/kvm`. It refuses a machine that has a Safepit server.
+2. **Disk:** if the disk doesn't clone files, `/var/lib/safepit-node` becomes an XFS volume in `/var/lib/safepit-node.xfs`, by the rules of the [data volume](#data-volume) of `selfhost.sh`. If you mounted an XFS disk of its own there, it uses that.
+3. **Installs** Firecracker with its jailer, the guest kernel, `sp`, and the template. Every file has to match its checksum.
+4. **Joins** as `safepit-node.service`, which starts with the machine. If the gateway refuses the token, no service is left running; run the script again with a new token.
+5. **Tests** the machine with [`sp node check`](CLI.md#sp-node-check). The node has joined by now, and stays `closed`: it gets no sandboxes until the test has passed. If it fails, the script says what failed and exits with `1`.
+
+Run it again at any time: a machine that has joined is only tested again, without a token.
+
+| Option | |
+| --- | --- |
+| `--join-token-file FILE` | Read the join token from `FILE` |
+| `--id NAME` | Name of the node. Default: the name of the machine |
+| `--check full\|short` | The level of the entry test. Default: `short` with the token of an owner, else `full` |
+| `--runtime NAME` | `auto` (default), `firecracker`, or `gvisor` |
+| `--snapshots URL` | The [S3 store](CONFIGURATION.md) where sandboxes sleep. Its keys come from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. The full test needs it |
+| `--templates "A B"` | Templates to install. Default: `base` |
+| `--node-args "ARGS"` | More flags for `sp join`, such as `--port-speed=1000` |
+| `--check-args "ARGS"` | More flags for `sp node check`, such as `--cpu-group=T2` |
+| `--release TAG`, `--from DIR\|URL` | Another release, or a release directory |
+| `--uninstall` | Remove the service and the binary. The data, its volume, and `/etc/safepit` stay |
+
+**Without KVM** the node gets gVisor, with a warning, and only at the level `short`, which is for a machine that runs its owner's own sandboxes. A node for everybody's sandboxes needs Firecracker, and the script stops before it changes anything. `local` is always refused.
+
+The configuration is in `/etc/safepit/node.env`, as [below](#add-a-worker-node-with---join). To upgrade: `sudo sp server upgrade`.
+
 ### Add a worker node with `--join`
+
+For a machine whose runtime and templates you manage yourself. The node gets no entry test unless you add `--entry-check` to `SAFEPIT_EXTRA_ARGS`.
+
 
 Copy the join token from the gateway's startup log. Auto-generated join tokens expire after 24 hours (`--join-token-ttl`); mint another on the gateway with `sp token create` ([TOKENS.md](TOKENS.md)).
 
@@ -633,6 +676,7 @@ sh scripts/test-install.sh
 SAFEPIT_TEST_SH=/bin/dash /bin/dash scripts/test-install.sh
 sh scripts/test-install-cli.sh
 sh scripts/test-selfhost.sh
+sh scripts/test-node-install.sh
 ```
 
 These scripts use temporary `SAFEPIT_INSTALL_ROOT` prefixes, loopback HTTP servers, and fake system tools (`uname`, `systemctl`, `sudo`, `sp`, `tailscale`). They check both architectures, checksum failures, truncated scripts, plain-HTTP refusal, `--server`, `--join` (verifying tokens never appear in argv or output), upgrades keeping `/etc/safepit/*.env`, uninstall, and k3s manifest flags.
@@ -648,6 +692,7 @@ This rebuilds `dist/` with `make release` and runs the installer tests in `debia
 ## What has been tested
 
 - **Personal server (`selfhost.sh`):** 🟡 Tested end to end in emulated Debian 13 VMs under real systemd (arm64 with gVisor and Firecracker; amd64 with gVisor), including reboot, upgrade, interrupted runs, and uninstall. CI also runs `selfhost.sh` with `coding-agent` on Ubuntu 24.04 (`linux/amd64`, Firecracker) and connects with `sp code` over SSH. It also installed and upgraded our own `amd64` server, and installed [another](ROADMAP.md#a-test-run-on-another-server), both virtual machines with Firecracker.
+- **A node with one command (`node-install.sh`):** 🟡 Run in clean emulated arm64 VMs under real systemd, against a gateway and MinIO beside them. Debian 12 with Firecracker: closed after a test that failed, open after one that passed, a sandbox before and after a restart of the service and a reboot, and an entry test with all 50 sandboxes, none lost. The disk and the port of an emulated machine are too slow for the full test, so those limits were lowered there. Ubuntu 24.04 with Firecracker: `scripts/test-server-node.sh`, with a restart of the service and an uninstall. Ubuntu 24.04 with gVisor and the token of an owner: install as a user with `sudo`, a sandbox before and after a reboot. Refusals, a refused token, downloads and checksums were tested with fakes. Not run yet: `amd64`, a physical server, the full test with its own limits, a disk of its own with XFS, a download from a GitHub release, and the CI, which doesn't have these tests yet.
 - **Tailscale:** 🟡 Our laptop reaches our own server over a real tailnet. Previews were tested only with the real Tailscale client against Headscale, not Tailscale's own control server. Private-domain previews worked from a second machine across reboot. `ts.net` subdomain previews were only verified on the server itself. Funnel refusal, `--from https://…`, `--build` on the server, and Tailscale/restart prompts were tested with fakes.
 - **CLI installer (`install-cli.sh`):** 🟡 Verified with real binaries on macOS `arm64` (against a local GitHub-like server and release directories) and in Linux CI with `--server`.
 - **Server installer (`install.sh`) and systemd:** ✅ Passed on macOS (`sh` and `dash`) and in Debian, Ubuntu, and Alpine containers with fake `systemctl`/`sudo`, plus `systemd-analyze verify`. Also ran under real systemd PID 1 in an unprivileged arm64 Debian container with `SAFEPIT_RUNTIME=local` (install, join, two gateway replicas, upgrade, uninstall), and as a part of `selfhost.sh` on two `amd64` servers.

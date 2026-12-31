@@ -218,7 +218,7 @@ func TestNodeCommand(t *testing.T) {
 		}
 		m := map[string][]string{}
 		for _, r := range rows(out) {
-			if len(r) != 15 {
+			if len(r) != 19 {
 				t.Fatalf("row %q", r)
 			}
 			m[r[0][:3]] = r

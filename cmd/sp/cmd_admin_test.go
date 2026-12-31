@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Danutu89/safepit/internal/app"
 	"github.com/Danutu89/safepit/internal/proto"
@@ -138,5 +139,37 @@ func TestNodeCordonCommand(t *testing.T) {
 	}
 	if _, _, err := runCLI(t, "", func() error { return cmdNode([]string{"cordon", "none", "--data-dir=" + dir}) }); err == nil {
 		t.Fatal("a node that isn't there was cordoned")
+	}
+}
+
+func TestNodeSleepAllCommand(t *testing.T) {
+	dir := t.TempDir()
+	a, err := app.Start(t.Context(), app.Config{Role: "all", Runtime: "local", Domain: "safepit-cli.test", DataDir: dir, Store: "sqlite",
+		HibernateAfter: time.Hour, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.Close() })
+	node := func(args ...string) (string, error) {
+		out, _, err := runCLI(t, "", func() error { return cmdNode(append(args, "--data-dir="+dir)) })
+		return out, err
+	}
+	out, err := node("sleep-all", a.Node.ID(), "--timeout=1m")
+	if err != nil || !strings.Contains(out, "reboot its machine now") {
+		t.Fatalf("%s %v", out, err)
+	}
+	if out, err := node("ls"); err != nil || !strings.Contains(out, " asleep") || !strings.Contains(out, "VERSION") {
+		t.Errorf("%s %v", out, err)
+	}
+	if out, err := node("sleep-all", a.Node.ID(), "--cancel"); err != nil || !strings.Contains(out, "may wake again") {
+		t.Errorf("%s %v", out, err)
+	}
+	if out, err := node("ls"); err != nil || strings.Contains(out, " asleep") {
+		t.Errorf("%s %v", out, err)
+	}
+	for _, bad := range [][]string{{"sleep-all"}, {"sleep-all", "none"}, {"sleep-all", a.Node.ID(), "--timeout=0s"}} {
+		if out, err := node(bad...); err == nil {
+			t.Errorf("%v: %s", bad, out)
+		}
 	}
 }

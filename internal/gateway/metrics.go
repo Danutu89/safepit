@@ -308,7 +308,7 @@ func nodeState(n store.Node, now time.Time) string {
 		return "silent"
 	case n.State == "draining":
 		return "draining"
-	case n.Cordoned:
+	case n.Cordoned, n.State == "closed":
 		return "cordoned"
 	}
 	return "ready"

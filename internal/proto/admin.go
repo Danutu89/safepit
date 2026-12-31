@@ -119,29 +119,54 @@ const (
 	NodeRevoked = "revoked"
 	// NodeDraining: it is about to stop and gets no new sandboxes.
 	NodeDraining = "draining"
+	// NodeClosed: it has not passed its entry test (sp node check) and gets no
+	// new sandboxes until then.
+	NodeClosed = "closed"
 )
 
 // AdminNode is a node without its tokens.
 type AdminNode struct {
-	ID              string    `json:"id"`
-	OwnerID         string    `json:"owner_id,omitempty" doc:"Only sandboxes of this owner go there. Not there: a node for every owner"`
-	State           string    `json:"state" enum:"ready,draining,offline,revoked" doc:"draining: it is about to stop and gets no new sandboxes; offline: no heartbeat for 30 seconds"`
-	Cordoned        bool      `json:"cordoned" doc:"It gets no new sandboxes"`
-	Runtime         string    `json:"runtime"`
-	Version         string    `json:"version"`
-	URL             string    `json:"url,omitempty" doc:"Not there: the node connects by a tunnel"`
-	Capacity        int       `json:"capacity" doc:"0: no limit"`
-	Sandboxes       int       `json:"sandboxes" doc:"Live ones on record"`
-	CPUTemplate     string    `json:"cpu_template,omitempty"`
-	SnapshotsShared bool      `json:"snapshots_shared"`
-	Features        []string  `json:"features" doc:"What the node can do that older ones can't, by the names in docs/ADMIN-API.md"`
-	LastHeartbeat   time.Time `json:"last_heartbeat"`
-	TokenIssuedAt   time.Time `json:"token_issued_at"`
-	CreatedAt       time.Time `json:"created_at"`
+	ID              string     `json:"id"`
+	OwnerID         string     `json:"owner_id,omitempty" doc:"Only sandboxes of this owner go there. Not there: a node for every owner"`
+	State           string     `json:"state" enum:"ready,draining,closed,offline,revoked" doc:"draining: it is about to stop and gets no new sandboxes; closed: it gets none until it passes its entry test; offline: no heartbeat for 30 seconds"`
+	Cordoned        bool       `json:"cordoned" doc:"It gets no new sandboxes"`
+	Runtime         string     `json:"runtime"`
+	Version         string     `json:"version"`
+	Built           time.Time  `json:"built,omitzero" doc:"The date of its version. Not there: the node doesn't say"`
+	TooOld          bool       `json:"too_old" doc:"Its version is over 6 months older than that of the server: it gets no new sandboxes, and those it has go on"`
+	URL             string     `json:"url,omitempty" doc:"Not there: the node connects by a tunnel"`
+	Capacity        int        `json:"capacity" doc:"0: no limit"`
+	Sandboxes       int        `json:"sandboxes" doc:"Live ones on record"`
+	CPUTemplate     string     `json:"cpu_template,omitempty" doc:"Of its processor: a sandbox with a memory only wakes on a node with the same"`
+	SnapshotsShared bool       `json:"snapshots_shared"`
+	Labels          NodeLabels `json:"labels,omitempty" doc:"provider, zone, kind (metal or vm) and pool, as far as somebody set them"`
+	Features        []string   `json:"features" doc:"What the node can do that older ones can't, by the names in docs/ADMIN-API.md"`
+	LastHeartbeat   time.Time  `json:"last_heartbeat"`
+	TokenIssuedAt   time.Time  `json:"token_issued_at"`
+	CreatedAt       time.Time  `json:"created_at"`
 	// Resources are what it says that it has, nil when it doesn't.
 	Resources *NodeResources `json:"resources,omitempty" doc:"What the node has. Not there: it is older, or its runtime doesn't know"`
 	Taken     Room           `json:"taken" doc:"What its sandboxes on record take: those that run or are paused with their memory on the node"`
 	Free      *NodeFree      `json:"free,omitempty" doc:"What is left for sandboxes. There with resources"`
+	Sleep     *NodeSleep     `json:"sleep,omitempty" doc:"There while all of its sandboxes are to sleep, for a reboot"`
+}
+
+// The states of a NodeSleep.
+const (
+	NodeSleepAsked   = "asked"
+	NodeSleepGoing   = "going"
+	NodeSleepAsleep  = "asleep"
+	NodeSleepRefused = "refused"
+)
+
+// NodeSleep is how far a node is with putting all of its sandboxes to sleep.
+type NodeSleep struct {
+	State   string    `json:"state" enum:"asked,going,asleep,refused" doc:"asked: the node hears of it with its next heartbeat; asleep: the machine can be rebooted; refused: see error"`
+	Left    int       `json:"left" doc:"How many don't sleep yet"`
+	Waiting []string  `json:"waiting,omitempty" doc:"Some of those"`
+	Error   string    `json:"error,omitempty" doc:"Why the node doesn't do it"`
+	AskedAt time.Time `json:"asked_at"`
+	Until   time.Time `json:"until" doc:"Then it ends by itself, unless the node has restarted before"`
 }
 
 // NodeFree is what a node has left for sandboxes. It may have given out more
@@ -171,7 +196,8 @@ func FreeOn(n NodeResources, taken Room) *NodeFree {
 
 // UpdateNodeRequest is the body of PATCH /admin/v1/nodes/{node}.
 type UpdateNodeRequest struct {
-	Cordoned *bool `json:"cordoned,omitempty" doc:"true: it gets no new sandboxes"`
+	Cordoned *bool       `json:"cordoned,omitempty" doc:"true: it gets no new sandboxes"`
+	Labels   *NodeLabels `json:"labels,omitempty" doc:"Replaces all of them. {} removes them"`
 }
 
 // JoinToken is a join token without the token itself.

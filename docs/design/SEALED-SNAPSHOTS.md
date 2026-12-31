@@ -121,7 +121,7 @@ A person types the id of the node, also in the admin API (`confirm`). It is neve
 - Taking over is `BeginTakeover` (`BeginMove` that also compares `sleep` and `sleep_n`), `take`, `FinishMove` and `settle`, with the crash handling of a move. B gets the key while the row has the move with it in `move_to`. B is chosen as for a new sandbox, but the sandbox stays asleep there and so takes no room yet. It wakes when somebody uses it, and if B has no room then, it moves on like any other.
 - A record that doesn't open is left out and logged, so whoever can write to the bucket can't hide the one that counts behind a false one.
 - It doesn't cordon the node. If that comes back it gets sandboxes again.
-- **What stays:** a sandbox that ran on a node that never comes back may leave its last snapshot under `sandboxes/<id>/`. Nobody deletes it, as before, and once its row is deleted nobody can read it either.
+- **What stays for a while:** a sandbox that ran on a node that never comes back may leave its last snapshot under `sandboxes/<id>/`. Its row goes after 24 hours, or when somebody deletes it, and an hour later nobody can read the snapshot. Six hours after the row, the reaper [has another node delete it](../ARCHITECTURE.md#what-deleted-sandboxes-leave-in-the-bucket).
 
 ### The node that was lost comes back
 
@@ -140,4 +140,5 @@ What fails without its fix was tried by taking the fix out.
 - `internal/gateway/sleeps_test.go`: every call of a takeover lost, before and after the node did it, a gateway that dies in the middle, a gateway of another version, and what is refused.
 - `internal/e2e/sealed_test.go`: two gateways, two nodes and a bucket. One node is wiped and its sandboxes wake on the other with their files, then the old one comes back with all it had.
 - `TestRealGVisorLostNode` in `internal/node`: a file and a process go on in the other node, on real gVisor.
-- `TestRealFirecrackerSealed` and `TestRealFirecrackerLostNode`: the same on real Firecracker, only in CI. They have not run yet.
+- `TestRealFirecrackerSealed` and `TestRealFirecrackerLostNode`: the same on real Firecracker, only in CI, where they passed.
+- `internal/gateway/leftovers_test.go`, `internal/node/spaces_test.go`: what deleted sandboxes leave is cleared, cut at every call and after every object, with two gateways, and with a late write. What lives, moves, is taken over, forks or is unknown stays.

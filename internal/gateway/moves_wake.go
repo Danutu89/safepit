@@ -129,7 +129,11 @@ func (s *Server) moveForRoom(ctx context.Context, id string) (bool, error) {
 		return false, err
 	}
 	nodes = slices.DeleteFunc(nodes, func(n store.Node) bool { return !nodeCan(n, proto.NodeFeatureMove) })
-	w := placing{runtime: from.Runtime, room: proto.RoomOf(sb.VCPUs, sb.MemoryMiB), not: map[string]bool{from.ID: true}}
+	own, err := s.ownerOf(ctx, sb.OwnerID)
+	if err != nil {
+		return false, err
+	}
+	w := placing{copyOf: &from, pools: poolsOf(own, ""), room: proto.RoomOf(sb.VCPUs, sb.MemoryMiB), not: map[string]bool{from.ID: true}}
 	if _, _, err := s.pickNode(ctx, nodes, w); errors.Is(err, ErrNoCapacity) {
 		return false, nil
 	} else if err != nil {

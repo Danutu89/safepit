@@ -50,7 +50,7 @@ Gateways that share a database all show what is in it: take the `max`, not the `
 
 | Metric | Labels | What it is |
 | --- | --- | --- |
-| `safepit_gateway_nodes` | `of`, `state` | Nodes in the database. `of`: `installation`, or `owners` for [those of customers](ADMIN-API.md). `state`: `ready`, `cordoned`, `draining`, `silent` (no heartbeat for 30 seconds), `revoked` |
+| `safepit_gateway_nodes` | `of`, `state` | Nodes in the database. `of`: `installation`, or `owners` for [those of customers](ADMIN-API.md). `state`: `ready`, `cordoned` (also those that are [closed](CLI.md#sp-node-check)), `draining`, `silent` (no heartbeat for 30 seconds), `revoked` |
 | `safepit_gateway_heartbeat_age_seconds` | | The oldest last heartbeat of the installation's nodes that aren't revoked |
 | `safepit_gateway_nodes_connected` | | Nodes that this gateway reaches by itself |
 | `safepit_gateway_tunnels_free` | | Tunnels of nodes that wait here for a request |

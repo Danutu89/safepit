@@ -93,7 +93,8 @@ func Requested(r *http.Request) bool {
 	return hasToken(r.Header, "Connection", "upgrade") && hasToken(r.Header, "Upgrade", "websocket")
 }
 
-// Accept takes over the connection of r, for messages of at most max bytes.
+// Accept takes over the connection of r, for messages of at most max bytes. Of the
+// headers of w it sends the one with the subprotocol, if there is one.
 // After an error it has already answered.
 func Accept(w http.ResponseWriter, r *http.Request, max int) (*Conn, error) {
 	key := r.Header.Get("Sec-WebSocket-Key")
@@ -120,7 +121,11 @@ func Accept(w http.ResponseWriter, r *http.Request, max int) (*Conn, error) {
 		return nil, err
 	}
 	_ = c.SetDeadline(time.Time{})
-	if _, err := io.WriteString(c, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "+accept(key)+"\r\n\r\n"); err != nil {
+	protocol := ""
+	if p := w.Header().Get("Sec-WebSocket-Protocol"); p != "" {
+		protocol = "Sec-WebSocket-Protocol: " + p + "\r\n"
+	}
+	if _, err := io.WriteString(c, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "+accept(key)+"\r\n"+protocol+"\r\n"); err != nil {
 		c.Close()
 		return nil, err
 	}

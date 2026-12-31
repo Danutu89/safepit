@@ -466,3 +466,57 @@ func TestAdminOwnerNodes(t *testing.T) {
 	admIn[any](s, 204, "DELETE", path+"/join-tokens/"+a.ID, "")
 	join(401, a.Token, "mine4", "", "")
 }
+
+// Those on the owner's own nodes have a limit apart once it is set, over the
+// API, in the queue and in what it shows.
+func TestOwnSandboxLimit(t *testing.T) {
+	s, _, _, _ := ownServer(t, store.NewMemory())
+	limits := func(l string) { t.Helper(); s.setOwner("a", `{"limits":{`+l+`}}`) }
+	over := func(name string, most, used int64, body string) {
+		t.Helper()
+		e := s.refused(429, proto.CodeQuotaExceeded, "a", "POST", "/v1/sandboxes", body)
+		if e.Limit == nil || e.Limit.Name != name || e.Limit.Max != most || e.Limit.Used != used {
+			t.Fatalf("%s: %+v, want %s %d of %d", body, e.Limit, name, used, most)
+		}
+	}
+	limits(`"max_sandboxes":2`)
+	own, shared := s.make("a", `{}`), s.make("a", `{"placement":"shared"}`)
+	over("max_sandboxes", 2, 2, `{}`)
+	over("max_sandboxes", 2, 2, `{"placement":"shared"}`)
+	if o := admIn[proto.Owner](s, 200, "GET", "/admin/v1/owners/a", ""); o.InUse.Sandboxes != 2 || o.InUse.OwnSandboxes != nil {
+		t.Fatalf("%+v", o.InUse)
+	}
+
+	limits(`"max_sandboxes":1,"max_own_sandboxes":2`)
+	over("max_sandboxes", 1, 1, `{"placement":"shared"}`)
+	s.make("a", `{}`)
+	over("max_own_sandboxes", 2, 2, `{}`)
+	for path, want := range map[string]string{"/v1/sandboxes/" + own + "/fork": "max_own_sandboxes", "/v1/sandboxes/" + shared + "/fork": "max_sandboxes"} {
+		if e := s.refused(429, proto.CodeQuotaExceeded, "a", "POST", path, `{}`); e.Limit == nil || e.Limit.Name != want {
+			t.Errorf("%s: %+v", path, e.Limit)
+		}
+	}
+	if o := admIn[proto.Owner](s, 200, "GET", "/admin/v1/owners/a", ""); o.InUse.Sandboxes != 1 || o.InUse.OwnSandboxes == nil || *o.InUse.OwnSandboxes != 2 {
+		t.Fatalf("%+v", o.InUse)
+	}
+	if me := decode[proto.Me](t, s.want(200, "a", "GET", "/v1/me", "")); *me.Owner.Limits.MaxOwnSandboxes != 2 || *me.Owner.InUse.OwnSandboxes != 2 {
+		t.Fatalf("%+v", me.Owner)
+	}
+	s.admCode(400, "invalid_request", "PATCH", "/admin/v1/owners/a", `{"limits":{"max_own_sandboxes":-2}}`)
+
+	// Each side of the queue goes on by itself, whoever came first.
+	w1, w2 := s.queued("a", ``), s.queued("a", `,"placement":"shared"`)
+	s.want(204, "a", "DELETE", "/v1/sandboxes/"+shared, "")
+	s.becomes("a", w2.ID, proto.StateRunning)
+	if got := s.nodeOfSandbox(w2.ID); got != "n1" || s.state("a", w1.ID) != "queued" {
+		t.Fatalf("on %s, and the first one is %s", got, s.state("a", w1.ID))
+	}
+	s.want(204, "a", "DELETE", "/v1/sandboxes/"+own, "")
+	s.becomes("a", w1.ID, proto.StateRunning)
+	if got := s.nodeOfSandbox(w1.ID); got != "mine" {
+		t.Fatalf("on %s", got)
+	}
+	// Full is full: with room for others it is no reason to go there.
+	limits(`"max_sandboxes":10,"max_own_sandboxes":2`)
+	over("max_own_sandboxes", 2, 2, `{}`)
+}

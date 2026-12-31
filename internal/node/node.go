@@ -72,6 +72,9 @@ type Config struct {
 	// Resources is what the operator says about memory, CPUs, disk and network.
 	// The zero value counts nothing: see DefaultResources.
 	Resources ResourceSettings
+	// Labels are for the first time that the node joins, see
+	// proto.RegisterNodeRequest.
+	Labels proto.NodeLabels
 	// IdleTimeout pauses a sandbox with nothing in flight and no background
 	// process after this long without either or a call. 0 disables auto-pause.
 	IdleTimeout time.Duration
@@ -109,6 +112,9 @@ type Config struct {
 	// From is set when this node takes the place of one that still runs. Then
 	// New deletes nothing, and Own does the rest (handover.go).
 	From *Takeover
+	// Entry says whether the node may take sandboxes yet, asked each time; nil:
+	// always.
+	Entry func(cpu string) Entry
 	// SharedCPU is for owners with proto.CPUShared; zero is DefaultCPUSettings.
 	SharedCPU CPUSettings
 	// Metrics counts what the node does; nil doesn't.
@@ -153,6 +159,7 @@ type Node struct {
 
 	open     openset.Set   // drain.go
 	leaving  leaving       // drain.go
+	sleep    sleepAll      // sleep_all.go
 	endedNow chan struct{} // wakes the heartbeat
 	rejoin   rejoin        // wakes it too
 	moves    moves         // move.go
@@ -586,7 +593,7 @@ const errExists = publicError("sandbox already exists")
 
 // place gives e a place on the node, which may be the one that is held for it.
 func (n *Node) place(e *entry) error {
-	res := n.resources()
+	res, closed := n.resources(), n.entry().Closed
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.closing {
@@ -594,6 +601,9 @@ func (n *Node) place(e *entry) error {
 	}
 	if _, ok := n.sbx[e.id]; ok {
 		return errExists
+	}
+	if closed {
+		return errFull // another node may do
 	}
 	if n.cfg.Capacity > 0 && len(n.sbx)+n.moves.places(e.id) >= n.cfg.Capacity {
 		return errFull
@@ -1001,6 +1011,9 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 	}
 	if err := e.mayStart(); err != nil {
 		return err
+	}
+	if e.state.get() != proto.StateRunning && n.sleep.on() {
+		return errAllSleep
 	}
 	switch e.state.get() {
 	case proto.StateRunning:
@@ -1902,6 +1915,10 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 			n.pauseAgain(ctx, e)
 			return
 		}
+		if n.sleep.on() {
+			n.pauseToSleep(ctx, e)
+			return
+		}
 		if n.endRun(ctx, e, now) {
 			return
 		}
@@ -1964,12 +1981,12 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 		n.tell(ctx, e, proto.EventSandboxPaused, proto.PausedByIdle)
 		n.log.Info("auto-paused", "sandbox", e.id)
 	case proto.StatePaused:
-		if !n.hibernates() || e.clock.unread || now.Sub(e.pausedAt) < n.cfg.HibernateAfter {
+		if !n.hibernates() || e.clock.unread || now.Sub(e.pausedAt) < n.cfg.HibernateAfter && !n.sleep.on() {
 			return
 		}
 		// Destroy breaks the connections of open requests, while a resume lets
 		// them finish. Not for ever: a forgotten one would keep the memory.
-		if e.open.Load() > 0 && now.Sub(e.pausedAt) < n.openGrace {
+		if e.open.Load() > 0 && now.Sub(e.pausedAt) < n.openGrace && !n.sleep.on() {
 			return
 		}
 		if n.records != nil && n.records.err != nil {
@@ -2156,6 +2173,8 @@ func (n *Node) Handler() http.Handler {
 		s, err := n.RestoreSnapshot(r.Context(), req)
 		n.reply(w, r, s, err)
 	})
+	mux.HandleFunc("GET /internal/v1/spaces", n.handleSpaces)
+	mux.HandleFunc("DELETE /internal/v1/spaces/{id}", n.handleDeleteSpace)
 	mux.HandleFunc("DELETE /internal/v1/snapshots", func(w http.ResponseWriter, r *http.Request) {
 		prefix := r.URL.Query().Get("prefix")
 		if prefix == "" {
@@ -2472,6 +2491,9 @@ func (n *Node) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
 		writeErr(w, http.StatusGone, gone)
 	case errors.Is(err, runtime.ErrNotFound):
 		writeErr(w, http.StatusNotFound, err)
+	case errors.Is(err, errAllSleep):
+		w.Header().Set("Retry-After", "10")
+		writeErr(w, http.StatusServiceUnavailable, err)
 	case errors.Is(err, errSuspended):
 		writeJSON(w, http.StatusForbidden, proto.Error{Error: err.Error(), Code: proto.CodeOwnerSuspended})
 	case errors.As(err, &noStart):

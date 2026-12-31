@@ -34,6 +34,9 @@ type Memory struct {
 	nodeRoutes  map[string]map[string]memRoute // node id -> replica id -> route
 	settings    map[string]string
 	requests    map[string]map[string]int // open requests: owner id -> replica id -> how many
+	traffic     map[string]trafficBucket  // by owner, see TakeTraffic
+
+	browserTokens map[string]memBrowserToken // by hash: browser_tokens.go
 }
 
 type memRoute struct {
@@ -108,6 +111,8 @@ func NewMemory() *Memory {
 		rateWindows: map[string]map[int64]int{},
 		nodeRoutes:  map[string]map[string]memRoute{},
 		settings:    map[string]string{},
+
+		browserTokens: map[string]memBrowserToken{},
 	}
 }
 
@@ -262,7 +267,7 @@ func (m *Memory) putNode(n Node) error {
 	if n.CreatedAt.IsZero() {
 		n.CreatedAt = old.CreatedAt
 	}
-	n.Cordoned = old.Cordoned
+	n.Cordoned, n.Sleep, n.Labels = old.Cordoned, old.Sleep, keepLabels(old.Labels, n.Labels)
 	if n.CreatedAt.IsZero() {
 		n.CreatedAt = time.Now().UTC()
 	}
