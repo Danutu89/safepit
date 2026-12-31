@@ -308,6 +308,7 @@ func (n *Node) heartbeatWithToken(ctx context.Context, jc JoinConfig, tok string
 		Usage:           usage,
 		States:          n.states(),
 		Draining:        leaving,
+		Moves:           n.moves.list(),
 	}, &resp)
 	if err == nil && leaving {
 		n.gatewayKnows()

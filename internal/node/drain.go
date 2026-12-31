@@ -139,6 +139,10 @@ func nodeRequest(r *http.Request) (kind string, command, begins bool) {
 		}
 		return openset.Other, changes, false
 	}
+	if step, ok := strings.CutPrefix(what, "move/"); sandbox && ok {
+		// What leaves this node, or ends a move, may still do so.
+		return openset.Other, true, step != "out" && step != "settle"
+	}
 	if !changes {
 		return "", false, false
 	}

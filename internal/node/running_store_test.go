@@ -88,6 +88,9 @@ type keptRuntime struct {
 	stateMu        sync.Mutex
 	killed, closed bool
 
+	host runtime.MoveHost // move_test.go
+	cpu  string
+
 	settled atomic.Int32 // handover_test.go
 	owns    atomic.Bool
 }

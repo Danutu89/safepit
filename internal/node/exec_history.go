@@ -756,16 +756,7 @@ func (n *Node) saveHistory(e *entry) {
 	if n.records == nil || n.records.err != nil || h.saved || len(h.runs) == 0 {
 		return
 	}
-	open := false
-	outs := make([]proto.ExecOutput, 0, len(h.runs))
-	for _, r := range h.runs {
-		o := r.output()
-		if o.State == proto.ExecRunning {
-			open = true
-			o.State = proto.ExecInterrupted // for the next process, if this one ends
-		}
-		outs = append(outs, o)
-	}
+	outs, open := outputs(h.runs)
 	err := func() error {
 		if !validRecordID(e.id) {
 			return fmt.Errorf("sandbox id %q can't name a file", e.id)
@@ -795,6 +786,21 @@ func (n *Node) saveHistory(e *entry) {
 	if !open {
 		h.runs, h.saved = nil, true
 	}
+}
+
+// outputs are the runs for whoever has the sandbox next, for whom those that
+// are still open were interrupted.
+func outputs(runs []*execRun) (outs []proto.ExecOutput, open bool) {
+	outs = make([]proto.ExecOutput, 0, len(runs))
+	for _, r := range runs {
+		o := r.output()
+		if o.State == proto.ExecRunning {
+			open = true
+			o.State = proto.ExecInterrupted
+		}
+		outs = append(outs, o)
+	}
+	return outs, open
 }
 
 // dropHistory deletes the history of a sandbox that is being destroyed. Caller
