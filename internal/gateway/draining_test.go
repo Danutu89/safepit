@@ -323,7 +323,7 @@ func TestOpenKinds(t *testing.T) {
 func TestDrainingNodesGetNothingNew(t *testing.T) {
 	now := time.Now()
 	nodes := []store.Node{{ID: "a", State: proto.NodeDraining, LastHeartbeat: now}, {ID: "b", State: "ready", LastHeartbeat: now}}
-	if n, err := Pick(nodes, map[string]int{"b": 9}, nil, "", now); err != nil || n.ID != "b" {
+	if n, err := Pick(nodes, "", map[string]int{"b": 9}, nil, "", now); err != nil || n.ID != "b" {
 		t.Errorf("picked %q %v", n.ID, err)
 	}
 	if n := adminNode(nodes[0], 0, now); n.State != proto.NodeDraining {

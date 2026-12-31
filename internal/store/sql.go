@@ -590,7 +590,10 @@ type migration struct {
 	// is in use each of its statements runs CONCURRENTLY, and none in a
 	// transaction.
 	concurrently bool
+	then         []string // statements that have a ; of their own
 }
+
+func (m migration) statements() []string { return append(splitStatements(m.sql), m.then...) }
 
 // sqliteSchema is migration 1 for SQLite: the equivalent of schema.sql with
 // SQLite types (timestamps as unix nanoseconds, JSON metadata as TEXT).
@@ -853,10 +856,14 @@ func migrationsFor(pg bool) []migration {
 			{version: 31, sql: defaultSizeSchema(pg)},
 			{version: 32, sql: queueSchema(pg)},
 			{version: 33, sql: ownerUseIndex, concurrently: true},
-			{version: 34, sql: "ALTER TABLE replicas ADD COLUMN IF NOT EXISTS draining BOOLEAN NOT NULL DEFAULT false"},
-			{version: 35, sql: movesSchema(pg)},
-			{version: 36, sql: replicaNamesSchema(pg)},
-			{version: 37, sql: movingIndex, concurrently: true},
+			{version: 34, sql: guardsSchema(pg)},
+			{version: 35, sql: ownerCPUSchema(pg)},
+			{version: 36, sql: diskSchema(pg), then: diskTriggers(pg, false)},
+			{version: 37, sql: ownNodesSchema(pg), then: ownNodeTriggers(pg)},
+			{version: 38, sql: "ALTER TABLE replicas ADD COLUMN IF NOT EXISTS draining BOOLEAN NOT NULL DEFAULT false"},
+			{version: 39, sql: movesSchema(pg)},
+			{version: 40, sql: replicaNamesSchema(pg)},
+			{version: 41, sql: movingIndex, concurrently: true},
 		}
 	}
 	return []migration{
@@ -893,10 +900,14 @@ func migrationsFor(pg bool) []migration {
 		{version: 31, sql: defaultSizeSchema(pg)},
 		{version: 32, sql: queueSchema(pg)},
 		{version: 33, sql: ownerUseIndex},
-		{version: 34, sql: "ALTER TABLE replicas ADD COLUMN draining INTEGER NOT NULL DEFAULT 0"},
-		{version: 35, sql: movesSchema(pg)},
-		{version: 36, sql: replicaNamesSchema(pg)},
-		{version: 37, sql: movingIndex},
+		{version: 34, sql: guardsSchema(pg)},
+		{version: 35, sql: ownerCPUSchema(pg)},
+		{version: 36, sql: diskSchema(pg), then: diskTriggers(pg, false)},
+		{version: 37, sql: ownNodesSchema(pg), then: ownNodeTriggers(pg)},
+		{version: 38, sql: "ALTER TABLE replicas ADD COLUMN draining INTEGER NOT NULL DEFAULT 0"},
+		{version: 39, sql: movesSchema(pg)},
+		{version: 40, sql: replicaNamesSchema(pg)},
+		{version: 41, sql: movingIndex},
 	}
 }
 
@@ -1071,16 +1082,19 @@ func affected(res sql.Result, err error) error {
 // ---- nodes ----
 
 func (s *SQL) UpsertNode(ctx context.Context, n Node) error {
-	_, err := s.upsertNode(ctx, n, nil)
+	wrote, err := s.upsertNode(ctx, s.db, n, nil)
+	if err == nil && !wrote {
+		err = ErrConflict
+	}
 	return err
 }
 
-// upsertNode writes n; with read, only over a row that is not revoked and has
-// the token hashes of read.
-func (s *SQL) upsertNode(ctx context.Context, n Node, read *Node) (bool, error) {
+// upsertNode writes n, but never over a node of somebody else; with read, only
+// over a row that is not revoked and has the token hashes of read.
+func (s *SQL) upsertNode(ctx context.Context, db querier, n Node, read *Node) (bool, error) {
 	if n.CreatedAt.IsZero() {
 		var existing any
-		err := s.queryRow(ctx, "SELECT created_at FROM nodes WHERE id = ?", n.ID).Scan(&existing)
+		err := db.QueryRowContext(ctx, s.rebind("SELECT created_at FROM nodes WHERE id = ?"), n.ID).Scan(&existing)
 		switch {
 		case err == nil:
 			n.CreatedAt = scanTime(existing)
@@ -1092,8 +1106,8 @@ func (s *SQL) upsertNode(ctx context.Context, n Node, read *Node) (bool, error) 
 	}
 	q := `INSERT INTO nodes
 		(id, url, runtime, capacity, token_hash, token_enc, state, sandboxes, version, cpu_template, snapshots_shared, last_heartbeat, created_at,
-		 pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, features)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, features, owner_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			url = excluded.url, runtime = excluded.runtime, capacity = excluded.capacity,
 			token_hash = excluded.token_hash, token_enc = excluded.token_enc,
@@ -1104,11 +1118,12 @@ func (s *SQL) upsertNode(ctx context.Context, n Node, read *Node) (bool, error) 
 			pending_token_hash = excluded.pending_token_hash, pending_token_enc = excluded.pending_token_enc,
 			pending_token_issued_at = excluded.pending_token_issued_at,
 			token_issued_at = excluded.token_issued_at,
-			token_rotate = nodes.token_rotate OR excluded.token_rotate`
+			token_rotate = nodes.token_rotate OR excluded.token_rotate
+		WHERE nodes.owner_id = excluded.owner_id`
 	if read != nil {
 		// A concurrent `sp node revoke`, registration or rotation wins: never
 		// bring back a token it replaced.
-		q += " WHERE nodes.state <> 'revoked' AND nodes.token_hash = ? AND nodes.pending_token_hash = ?"
+		q += " AND nodes.state <> 'revoked' AND nodes.token_hash = ? AND nodes.pending_token_hash = ?"
 	} else {
 		q = strings.Replace(q, "token_rotate = nodes.token_rotate OR excluded.token_rotate", "token_rotate = excluded.token_rotate", 1)
 	}
@@ -1117,12 +1132,12 @@ func (s *SQL) upsertNode(ctx context.Context, n Node, read *Node) (bool, error) 
 		n.CPUTemplate, s.boolArg(n.SnapshotsShared), s.timeArg(n.LastHeartbeat), s.timeArg(n.CreatedAt),
 		n.PendingTokenHash, nullStr(n.PendingTokenEnc), s.timeArgOrNil(n.PendingTokenIssuedAt),
 		s.timeArgOrNil(n.TokenIssuedAt), s.boolArg(n.TokenRotate),
-		n.Features,
+		n.Features, n.OwnerID,
 	}
 	if read != nil {
 		args = append(args, read.TokenHash, read.PendingTokenHash)
 	}
-	res, err := s.exec(ctx, q, args...)
+	res, err := db.ExecContext(ctx, s.rebind(q), args...)
 	if err != nil {
 		return false, err
 	}
@@ -1134,7 +1149,7 @@ func (s *SQL) upsertNode(ctx context.Context, n Node, read *Node) (bool, error) 
 }
 
 func selectNodeCols() string {
-	return "id, url, runtime, capacity, token_hash, token_enc, state, sandboxes, version, cpu_template, snapshots_shared, last_heartbeat, created_at, pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, cordoned, features"
+	return "id, url, runtime, capacity, token_hash, token_enc, state, sandboxes, version, cpu_template, snapshots_shared, last_heartbeat, created_at, pending_token_hash, pending_token_enc, pending_token_issued_at, token_issued_at, token_rotate, cordoned, features, owner_id"
 }
 
 func scanNode(sc interface{ Scan(...any) error }) (Node, error) {
@@ -1144,7 +1159,7 @@ func scanNode(sc interface{ Scan(...any) error }) (Node, error) {
 	var pendingIssued, tokenIssued, rotate, cordoned any
 	err := sc.Scan(&n.ID, &n.URL, &n.Runtime, &n.Capacity, &n.TokenHash, &tokenEnc, &n.State, &n.Sandboxes,
 		&n.Version, &n.CPUTemplate, &shared, &hb, &created,
-		&pendingHash, &pendingEnc, &pendingIssued, &tokenIssued, &rotate, &cordoned, &n.Features)
+		&pendingHash, &pendingEnc, &pendingIssued, &tokenIssued, &rotate, &cordoned, &n.Features, &n.OwnerID)
 	if err != nil {
 		return Node{}, err
 	}
@@ -1303,30 +1318,30 @@ func (s *SQL) insertSandboxRow(ctx context.Context, tx *sql.Tx, sb Sandbox) erro
 	}
 	q := `INSERT INTO sandboxes
 		(id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at,
-		 api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended, name, secret_state, run, end_reason)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ` + s.metaExpr() + `, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		 api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended, name, secret_state, run, end_reason, guard_due)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ` + s.metaExpr() + `, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	_, err = tx.ExecContext(ctx, s.rebind(q),
 		sb.ID, sb.OwnerID, sb.TemplateID, nullStr(sb.NodeID), sb.Runtime, sb.State,
 		nullStr(sb.SnapshotKey), nullStr(sb.ParentID), meta, s.timePtr(sb.ExpiresAt), sb.PreviewAuth,
 		s.timeArg(sb.CreatedAt), s.timeArg(now), s.timePtr(sb.DeletedAt),
 		sb.APIKeyID, sb.EgressPolicy, sb.IdlePauseSec, sb.IdleDeleteSec, sb.StateReason, sb.AgentAuth, sb.DesktopLinkGen,
-		sb.VCPUs, sb.MemoryMiB, sb.DiskMiB, sb.StoredBytes, sb.FromSnapshot, sb.Suspended, sb.Name, sb.SecretState, sb.Run, sb.EndReason)
+		sb.VCPUs, sb.MemoryMiB, sb.DiskMiB, sb.StoredBytes, sb.FromSnapshot, sb.Suspended, sb.Name, sb.SecretState, sb.Run, sb.EndReason, s.boolArg(sb.GuardDue))
 	if isUniqueErr(err) {
 		return ErrConflict
 	}
 	return err
 }
 
-const selectSandboxCols = "id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at, api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended, told_state, told_at, name, secret_state, run, end_reason, move_id, move_to, moves, (SELECT suspended_at FROM owners WHERE owners.id = sandboxes.owner_id)"
+const selectSandboxCols = "id, owner_id, template_id, node_id, runtime, state, snapshot_key, parent_id, metadata, expires_at, preview_auth, created_at, updated_at, deleted_at, api_key_id, egress_policy, idle_pause_sec, idle_delete_sec, state_reason, agent_auth, desktop_link_gen, vcpus, memory_mib, disk_mib, stored_bytes, from_snapshot, suspended, told_state, told_at, name, secret_state, run, end_reason, guard_due, move_id, move_to, moves, (SELECT suspended_at FROM owners WHERE owners.id = sandboxes.owner_id)"
 
 func scanSandbox(sc interface{ Scan(...any) error }) (Sandbox, error) {
 	var sb Sandbox
 	var nodeID, snapKey, parentID, previewAuth sql.NullString
-	var metaRaw, expires, created, updated, deleted, suspended any
+	var metaRaw, expires, created, updated, deleted, due, suspended any
 	err := sc.Scan(&sb.ID, &sb.OwnerID, &sb.TemplateID, &nodeID, &sb.Runtime, &sb.State,
 		&snapKey, &parentID, &metaRaw, &expires, &previewAuth, &created, &updated, &deleted,
 		&sb.APIKeyID, &sb.EgressPolicy, &sb.IdlePauseSec, &sb.IdleDeleteSec, &sb.StateReason, &sb.AgentAuth, &sb.DesktopLinkGen,
-		&sb.VCPUs, &sb.MemoryMiB, &sb.DiskMiB, &sb.StoredBytes, &sb.FromSnapshot, &sb.Suspended, &sb.ToldState, &sb.ToldAt, &sb.Name, &sb.SecretState, &sb.Run, &sb.EndReason, &sb.MoveID, &sb.MoveTo, &sb.Moves, &suspended)
+		&sb.VCPUs, &sb.MemoryMiB, &sb.DiskMiB, &sb.StoredBytes, &sb.FromSnapshot, &sb.Suspended, &sb.ToldState, &sb.ToldAt, &sb.Name, &sb.SecretState, &sb.Run, &sb.EndReason, &due, &sb.MoveID, &sb.MoveTo, &sb.Moves, &suspended)
 	if err != nil {
 		return Sandbox{}, err
 	}
@@ -1336,6 +1351,7 @@ func scanSandbox(sc interface{ Scan(...any) error }) (Sandbox, error) {
 	sb.PreviewAuth = previewAuth.String
 	sb.ExpiresAt = scanTimePtr(expires)
 	sb.OwnerSuspendedAt = scanTimePtr(suspended)
+	sb.GuardDue = scanBool(due)
 	sb.Metadata, err = decodeMeta(metaRaw)
 	if err != nil {
 		return Sandbox{}, err
@@ -1384,11 +1400,13 @@ func (s *SQL) updateSandbox(sb Sandbox) (string, []any, error) {
 		owner_id = ?, template_id = ?, runtime = ?, snapshot_key = ?,
 		node_id = CASE WHEN moves = ? THEN ? ELSE node_id END, state = CASE WHEN moves = ? THEN ? ELSE state END,
 		suspended = CASE WHEN moves <> ? OR node_id = ? THEN suspended ELSE '' END,
+		guard_due = CASE WHEN moves <> ? OR COALESCE(node_id, '') = ? THEN guard_due ELSE ? END,
 		parent_id = ?, metadata = ` + s.metaExpr() + `, preview_auth = ?, updated_at = ?, deleted_at = ?
 		WHERE id = ? AND deleted_at IS NULL`
 	return q, []any{
 		sb.OwnerID, sb.TemplateID, sb.Runtime, nullStr(sb.SnapshotKey),
 		sb.Moves, nullStr(sb.NodeID), sb.Moves, sb.State, sb.Moves, sb.NodeID,
+		sb.Moves, sb.NodeID, s.boolArg(true),
 		nullStr(sb.ParentID), meta, sb.PreviewAuth, s.timeArg(now), s.timePtr(sb.DeletedAt), sb.ID}, nil
 }
 
@@ -1413,6 +1431,9 @@ func (s *SQL) ChangeSandbox(ctx context.Context, id string, c SandboxChange) err
 	}
 	if c.Expires {
 		set, args = set+", expires_at = ?, end_reason = ''", append(args, s.timePtr(c.ExpiresAt))
+	}
+	if c.IdlePauseSec != nil {
+		set, args = set+", idle_pause_sec = ?, guard_due = ?", append(args, *c.IdlePauseSec, s.boolArg(true))
 	}
 	args = append(args, id)
 	if c.Expires {

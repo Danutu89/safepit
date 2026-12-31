@@ -130,7 +130,7 @@ func TestManyLostAfterAnError(t *testing.T) {
 		st.mu.Lock()
 		defer st.mu.Unlock()
 		asked = append(asked, id)
-		if id == "n1-03" {
+		if len(asked) == 4 { // whichever it is: the store has them in no order
 			return broken
 		}
 		return nil

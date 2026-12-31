@@ -75,11 +75,19 @@ func TestTokenCommand(t *testing.T) {
 		t.Errorf("a token for ever: %v\n%s", err, regexp.MustCompile(`token: .*`).ReplaceAllString(out, "token: …"))
 	}
 	forever := field(t, out, "id")
+	out, _, err = admin(t, "token", "create", "--data-dir="+dir, "--owner=acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owned := field(t, out, "id")
+	if _, _, err := admin(t, "token", "create", "--data-dir="+dir, "--owner=not an id"); err == nil {
+		t.Error("a token for an owner who can't be")
+	}
 
 	// What was printed is what lets a node in.
 	withStore(t, dir, func(st store.Store) {
 		l, err := st.(store.JoinTokenStore).ListJoinTokens(context.Background())
-		if err != nil || len(l) != 2 {
+		if err != nil || len(l) != 3 {
 			t.Fatalf("%d tokens, %v", len(l), err)
 		}
 		i := slices.IndexFunc(l, func(j store.JoinToken) bool { return j.ID == id })
@@ -99,10 +107,13 @@ func TestTokenCommand(t *testing.T) {
 	for _, r := range rows(out) {
 		seen[r[0]] = r
 	}
-	if r := seen[id]; len(r) != 6 || r[2] != expires.Format(time.RFC3339) || r[3] != "0" || r[4] != "3" || r[5] == "-" {
+	if r := seen[id]; len(r) != 7 || r[6] != "-" || r[2] != expires.Format(time.RFC3339) || r[3] != "0" || r[4] != "3" || r[5] == "-" {
 		t.Errorf("the revoked one: %q", r)
 	}
-	if r := seen[forever]; len(r) != 6 || r[2] != "never" || r[4] != "unlimited" || r[5] != "-" {
+	if r := seen[owned]; len(r) != 7 || r[6] != "acme" {
+		t.Errorf("that of an owner: %q", r)
+	}
+	if r := seen[forever]; len(r) != 7 || r[2] != "never" || r[4] != "unlimited" || r[5] != "-" {
 		t.Errorf("the other one: %q", r)
 	}
 }
@@ -207,7 +218,7 @@ func TestNodeCommand(t *testing.T) {
 		}
 		m := map[string][]string{}
 		for _, r := range rows(out) {
-			if len(r) != 10 {
+			if len(r) != 11 {
 				t.Fatalf("row %q", r)
 			}
 			m[r[0][:3]] = r

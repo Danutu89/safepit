@@ -17,7 +17,7 @@ What moves had to change:
 
 ## The row decides
 
-Migrations 35 and 37, additive:
+Migrations 39 and 41, additive:
 
 | Table | Column | For |
 |---|---|---|
@@ -42,7 +42,7 @@ The gateway drives it, holding the lease `sandbox/<id>` that deletes and `markLo
 7. **settle** (B, yours): removes the marker, and wakes the sandbox if it ran.
 8. **settle** (A, not yours): forgets it locally, the marker last. It never deletes from the store.
 
-The bundle holds the record, the CA, the leases, the exec history and the run file. Its key is random, 32 bytes for each try. The gateway makes it, gives it to both nodes with the calls, and keeps neither the key nor the bundle, in the store or in a log. The bundle names the sandbox, the target node and the move, so it opens nowhere else.
+The bundle holds the record, the CA, the leases, the exec history, the run file and the guards of its owner (`guards/<id>.json`). Its key is random, 32 bytes for each try. The gateway makes it, gives it to both nodes with the calls, and keeps neither the key nor the bundle, in the store or in a log. The bundle names the sandbox, the target node and the move, so it opens nowhere else.
 
 ## After a crash
 

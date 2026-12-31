@@ -30,6 +30,7 @@ type Memory struct {
 	rateWindows map[string]map[int64]int
 	nodeRoutes  map[string]map[string]memRoute // node id -> replica id -> route
 	settings    map[string]string
+	requests    map[string]map[string]int // open requests: owner id -> replica id -> how many
 }
 
 type memRoute struct {
@@ -60,6 +61,8 @@ type memData struct {
 	AdminTokens  []AdminToken              `json:"admin_tokens,omitempty"`
 	Owners       map[string]Owner          `json:"owners,omitempty"`
 	UsageHours   []usageRow                `json:"usage_hours,omitempty"`
+	// DiskSpans, by sandbox: disk_usage.go.
+	DiskSpans map[string][]diskSpan `json:"disk_spans,omitempty"`
 	// UsageKeptFrom is the setting usageKeptFrom of the SQL stores.
 	UsageKeptFrom int64 `json:"usage_kept_from,omitempty"`
 	// Events and the row of event_stream: events.go.
@@ -76,6 +79,8 @@ type memData struct {
 	AgentDefaults map[string]string `json:"agent_defaults,omitempty"`
 	// AccessRequests: access_requests.go.
 	AccessRequests []AccessRequest `json:"access_requests,omitempty"`
+	// Starts: guards.go.
+	Starts []Start `json:"starts,omitempty"`
 }
 
 // memVersion is the version of the state files written now. Files from before
@@ -121,6 +126,9 @@ func OpenFile(path string) (*Memory, error) {
 		if e.ID > m.nextUsage {
 			m.nextUsage = e.ID
 		}
+	}
+	for id := range m.data.Sandboxes { // one from before there were spans
+		m.noteDisk(id, time.Now())
 	}
 	return m, nil
 }
@@ -234,7 +242,18 @@ func (m *Memory) SetAPIKeyPolicy(ctx context.Context, id, policy string) error {
 func (m *Memory) UpsertNode(ctx context.Context, n Node) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	old := m.data.Nodes[n.ID]
+	if err := m.putNode(n); err != nil {
+		return err
+	}
+	return m.persist()
+}
+
+// putNode is for who holds m.mu, and persists.
+func (m *Memory) putNode(n Node) error {
+	old, ok := m.data.Nodes[n.ID]
+	if ok && old.OwnerID != n.OwnerID {
+		return ErrConflict
+	}
 	if n.CreatedAt.IsZero() {
 		n.CreatedAt = old.CreatedAt
 	}
@@ -243,7 +262,7 @@ func (m *Memory) UpsertNode(ctx context.Context, n Node) error {
 		n.CreatedAt = time.Now().UTC()
 	}
 	m.data.Nodes[n.ID] = n
-	return m.persist()
+	return nil
 }
 
 func (m *Memory) GetNode(ctx context.Context, id string) (Node, error) {
@@ -329,6 +348,9 @@ func (m *Memory) CreateSandbox(ctx context.Context, s Sandbox) error {
 	if _, ok := m.data.Sandboxes[s.ID]; ok {
 		return ErrConflict
 	}
+	if err := m.mayUseNode(s.NodeID, s.OwnerID); err != nil {
+		return err
+	}
 	now := time.Now().UTC()
 	if s.CreatedAt.IsZero() {
 		s.CreatedAt = now
@@ -337,6 +359,7 @@ func (m *Memory) CreateSandbox(ctx context.Context, s Sandbox) error {
 	s.Metadata = maps.Clone(s.Metadata)
 	m.setUses(&s, s.Uses)
 	m.data.Sandboxes[s.ID] = s
+	m.noteDisk(s.ID, now)
 	return m.persist()
 }
 
@@ -372,6 +395,9 @@ func (m *Memory) updateSandbox(s Sandbox, evs ...Event) error {
 	if !ok || old.DeletedAt != nil {
 		return ErrNotFound
 	}
+	if err := m.mayUseNode(s.NodeID, s.OwnerID); err != nil {
+		return err
+	}
 	s.CreatedAt = old.CreatedAt
 	s.APIKeyID, s.EgressPolicy, s.StateReason, s.AgentAuth = old.APIKeyID, old.EgressPolicy, old.StateReason, old.AgentAuth
 	s.IdlePauseSec, s.IdleDeleteSec, s.DesktopLinkGen, s.ExpiresAt = old.IdlePauseSec, old.IdleDeleteSec, old.DesktopLinkGen, old.ExpiresAt
@@ -383,12 +409,13 @@ func (m *Memory) updateSandbox(s Sandbox, evs ...Event) error {
 		s.NodeID, s.State = old.NodeID, old.State
 	}
 	s.MoveID, s.MoveTo, s.Moves = old.MoveID, old.MoveTo, old.Moves
-	if s.NodeID != old.NodeID {
-		s.Suspended = ""
+	if s.GuardDue = old.GuardDue; s.NodeID != old.NodeID {
+		s.Suspended, s.GuardDue = "", true
 	}
 	s.UpdatedAt = time.Now().UTC()
 	s.Metadata = maps.Clone(s.Metadata)
 	m.data.Sandboxes[s.ID] = s
+	m.noteDisk(s.ID, s.UpdatedAt)
 	m.addEvents(evs...)
 	return m.persist()
 }
@@ -405,6 +432,9 @@ func (m *Memory) ChangeSandbox(ctx context.Context, id string, c SandboxChange) 
 	}
 	if c.Expires {
 		s.ExpiresAt, s.EndReason = c.ExpiresAt, ""
+	}
+	if c.IdlePauseSec != nil {
+		s.IdlePauseSec, s.GuardDue = *c.IdlePauseSec, true
 	}
 	s.UpdatedAt = time.Now().UTC()
 	m.data.Sandboxes[id] = s
@@ -519,6 +549,7 @@ func (m *Memory) DeleteSandbox(ctx context.Context, id string, evs ...Event) err
 	s.State = "destroyed"
 	s.UpdatedAt = now
 	m.data.Sandboxes[id] = s
+	m.noteDisk(id, now)
 	maps.DeleteFunc(m.data.APIKeys, func(_ string, k APIKey) bool { return id != "" && k.SandboxID == id })
 	m.dropAccessRequests(id)
 	delete(m.data.Queue, id)
@@ -541,6 +572,7 @@ func (m *Memory) MarkSandboxLost(ctx context.Context, id, reason string, evs ...
 	s.State, s.StateReason = "lost", reason
 	s.UpdatedAt = time.Now().UTC()
 	m.data.Sandboxes[id] = s
+	m.noteDisk(id, s.UpdatedAt)
 	m.addEvents(evs...)
 	return true, m.persist()
 }

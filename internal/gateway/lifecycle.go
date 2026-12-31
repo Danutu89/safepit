@@ -121,6 +121,7 @@ func (s *Server) findForEgress(ctx context.Context, c caller, id string) (store.
 		return sb, nil, err
 	}
 	s.returned(ctx, nc, sb)
+	s.guarded(ctx, nc, sb)
 	return sb, nc, nil
 }
 
@@ -290,6 +291,11 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	if err != nil {
 		return store.Sandbox{}, err
 	}
+	on, err := sideFor(c.owner, req.Placement, from, nodes)
+	if err != nil {
+		return store.Sandbox{}, err
+	}
+	nodes = slices.DeleteFunc(nodes, func(n store.Node) bool { return !on.has(n) }) // also for what is said about them below
 	if from != nil {
 		nodes = slices.DeleteFunc(nodes, func(n store.Node) bool { return !snapshotOn(*from, n) })
 	}
@@ -299,7 +305,10 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	if nodes, err = canRun(req.Run, nodes); err != nil {
 		return store.Sandbox{}, err
 	}
-	idle := c.idle()
+	idle, err := c.idleFor(c.idle(), req.IdlePauseSec)
+	if err != nil {
+		return store.Sandbox{}, err
+	}
 	sb := store.Sandbox{
 		ID:          newID("sb"),
 		OwnerID:     c.owner,
@@ -324,6 +333,9 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	if from != nil {
 		sb.FromSnapshot = from.ID
 	}
+	if nodes, err = canGuard(c.own, sb, nodes); err != nil {
+		return store.Sandbox{}, err
+	}
 	if q.mayWait() {
 		if w, waits, err := s.enqueue(ctx, c, sb, q); waits || err != nil {
 			return w, err
@@ -334,10 +346,12 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 		return store.Sandbox{}, err
 	}
 	n, err := s.choose(ctx, func(connected func(string) bool) (store.Node, error) {
-		return Pick(nodes, active, connected, "", time.Now())
+		return Pick(nodes, on, active, connected, "", time.Now())
 	})
 	if from != nil && errors.Is(err, ErrNoCapacity) {
 		err = &apiError{code: http.StatusServiceUnavailable, msg: "no node that has the snapshot " + from.Name + " is connected with room for a sandbox; it was made on " + from.NodeID}
+	} else if on != "" && errors.Is(err, ErrNoCapacity) {
+		err = &apiError{code: http.StatusServiceUnavailable, msg: "none of the own nodes of this owner is connected with room for a sandbox"}
 	}
 	if err != nil {
 		return store.Sandbox{}, err
@@ -453,6 +467,11 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 		sameNode = false
 	}
 	if sameNode {
+		if nodeErr == nil {
+			if _, err := canGuard(c.own, child, []store.Node{srcNode}); err != nil {
+				return store.Sandbox{}, err
+			}
+		}
 		if err := s.createSandbox(ctx, c, child); err != nil {
 			return store.Sandbox{}, err
 		}
@@ -467,7 +486,7 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 
 	// Cross-node fork: both nodes must share a snapshot store and the
 	// destination must have the same runtime and cpu_template.
-	if !srcNode.SnapshotsShared {
+	if !sharesSnapshots(srcNode) {
 		return store.Sandbox{}, &apiError{code: http.StatusConflict, msg: "node " + srcNode.ID + " takes no new sandboxes now, and a cross-node fork requires a shared snapshot store on both nodes; that one uses a node-local store"}
 	}
 	nodes, err := s.cfg.Store.ListNodes(ctx)
@@ -477,8 +496,11 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 	if nodes, err = canHoldAccounts(egress, nodes); err != nil {
 		return store.Sandbox{}, err
 	}
+	if nodes, err = canGuard(c.own, child, nodes); err != nil {
+		return store.Sandbox{}, err
+	}
 	dest, err := s.choose(ctx, func(connected func(string) bool) (store.Node, error) {
-		return PickFork(nodes, active, connected, sb.Runtime, srcNode.CPUTemplate, sb.NodeID, time.Now())
+		return PickFork(nodes, side(srcNode.OwnerID), active, connected, sb.Runtime, srcNode.CPUTemplate, sb.NodeID, time.Now())
 	})
 	if err != nil {
 		if errors.Is(err, ErrNoCapacity) {
@@ -486,7 +508,7 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 		}
 		return store.Sandbox{}, err
 	}
-	if !dest.SnapshotsShared {
+	if !sharesSnapshots(dest) {
 		return store.Sandbox{}, &apiError{code: http.StatusConflict, msg: "cross-node fork requires a shared snapshot store on both nodes; destination node " + dest.ID + " uses a node-local store"}
 	}
 	destNC, err := s.resolveNode(ctx, dest.ID)
@@ -501,7 +523,7 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 	var snap proto.NodeSnapshotResponse
 	if err := nc.do(ctx, http.MethodPost, "/internal/v1/sandboxes/"+sb.ID+"/snapshot", proto.NodeSnapshotRequest{NewID: child.ID}, &snap); err != nil {
 		// Only the source node was asked for anything: nothing runs yet.
-		s.cfg.Store.DeleteSandbox(context.WithoutCancel(ctx), child.ID)
+		s.dropCreate(ctx, child)
 		s.cleanupForkSnapshots(nc, "sandboxes/"+child.ID+"/fork/")
 		return store.Sandbox{}, err
 	}
@@ -597,6 +619,14 @@ func (s *Server) dropCreate(ctx context.Context, sb store.Sandbox) {
 	if err := s.cfg.Store.DeleteSandbox(ctx, sb.ID); err != nil {
 		s.log.Error("delete failed sandbox", "sandbox", sb.ID, "err", err)
 	}
+	s.neverStarted(ctx, sb)
+}
+
+// neverStarted takes back that a start of sb was counted.
+func (s *Server) neverStarted(ctx context.Context, sb store.Sandbox) {
+	if err := s.cfg.Store.ForgetStarts(ctx, sb.ID); err != nil {
+		s.log.Warn("a sandbox that failed counts as started", "sandbox", sb.ID, "owner", sb.OwnerID, "err", err)
+	}
 }
 
 // errNotRecorded is the cause given to discardSandbox for a sandbox that runs
@@ -621,6 +651,7 @@ func (s *Server) discardSandbox(ctx context.Context, sb store.Sandbox, cause err
 	defer cancel()
 	ne := newEvent(ctx, proto.EventSandboxError, "it could not be started")
 	defer s.ended(ctx, sb, ne)
+	s.neverStarted(ctx, sb)
 	if nodeDidNothing(cause) {
 		if err := s.cfg.Store.DeleteSandbox(ctx, sb.ID, aboutSandbox(sb, ne)); err != nil {
 			s.log.Error("delete failed sandbox", "sandbox", sb.ID, "err", err)

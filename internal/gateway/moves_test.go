@@ -186,7 +186,7 @@ type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
 
-func (w *moveWorld) node(id string, capacity int) *moveNode {
+func (w *moveWorld) node(id string, capacity int, owner ...string) *moveNode {
 	w.t.Helper()
 	n := newMoveNode(id)
 	srv := httptest.NewUnstartedServer(n)
@@ -194,7 +194,7 @@ func (w *moveWorld) node(id string, capacity int) *moveNode {
 	srv.Start()
 	w.t.Cleanup(srv.Close)
 	now := time.Now().UTC()
-	if err := w.st.UpsertNode(w.t.Context(), store.Node{ID: id, URL: srv.URL, Runtime: "local", State: "ready", Capacity: capacity, LastHeartbeat: now, CreatedAt: now,
+	if err := w.st.UpsertNode(w.t.Context(), store.Node{ID: id, OwnerID: strings.Join(owner, ""), URL: srv.URL, Runtime: "local", State: "ready", Capacity: capacity, LastHeartbeat: now, CreatedAt: now,
 		Features: storedFeatures(proto.NodeFeatures)}); err != nil {
 		w.t.Fatal(err)
 	}
@@ -616,4 +616,40 @@ func TestAdminMoves(t *testing.T) {
 	}
 	s.admCode(409, "conflict", "POST", "/admin/v1/sandboxes/s1/move", `{"check":true}`)
 	s.admCode(409, "conflict", "POST", "/admin/v1/nodes/b/drain", `{"check":true}`)
+}
+
+// Nothing goes to the node of an owner by a move, nor away from it.
+func TestNoMovesToNodesOfOwners(t *testing.T) {
+	w := newMoveWorld(t)
+	w.node("own", 10, "a")
+	fails := func(r store.MoveRequest, note string) {
+		t.Helper()
+		w.ask(r)
+		w.until("it failed", func() bool { return w.request(r.SandboxID).State == store.MoveFailed })
+		if got := w.request(r.SandboxID).Note; !strings.Contains(got, note) {
+			t.Errorf("%q, want %q", got, note)
+		}
+		if at := w.one(r.SandboxID, proto.StateRunning); at != r.From {
+			t.Errorf("%s is on %s", r.SandboxID, at)
+		}
+	}
+	w.sandbox("s1", "a", proto.StateRunning)
+	fails(store.MoveRequest{SandboxID: "s1", From: "a", To: "own"}, "no other node own")
+	w.sandbox("s2", "own", proto.StateRunning)
+	fails(store.MoveRequest{SandboxID: "s2", From: "own"}, "belongs to an owner")
+
+	s := w.testServer
+	s.addAdmin()
+	s.admCode(409, "conflict", "POST", "/admin/v1/nodes/own/drain", "")
+	if n, _ := w.st.GetNode(t.Context(), "own"); n.Cordoned {
+		t.Error("a drain that can't be cordons the node")
+	}
+
+	w.nodes["b"].mu.Lock()
+	w.nodes["b"].refuse["reserve"] = &proto.Error{Code: proto.CodeMoveUnable, Error: "not me"}
+	w.nodes["b"].mu.Unlock()
+	fails(store.MoveRequest{SandboxID: "s1", From: "a"}, "not me")
+	if calls := w.nodes["own"].calls; len(calls) != 0 {
+		t.Errorf("the node of an owner was called: %v", calls)
+	}
 }

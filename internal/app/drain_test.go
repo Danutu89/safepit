@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Danutu89/safepit/internal/store"
 )
 
 func startReplica(t *testing.T, dir string, delay time.Duration) *App {
@@ -78,6 +80,13 @@ func TestDrainDelayNeedsAnotherReplica(t *testing.T) {
 	dir := socketDir(t)
 	const delay = 300 * time.Millisecond
 	first, second := startReplica(t, dir, delay), startReplica(t, dir, time.Hour)
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) { // each writes its row in the background
+		if l, err := first.Store.(store.ReplicaStore).ListReplicas(t.Context(), time.Now().Add(-time.Minute)); err == nil && len(l) == 2 {
+			break
+		} else if time.Now().After(end) {
+			t.Fatalf("the replicas don't know of each other: %v %v", l, err)
+		}
+	}
 	stop := func(a *App) time.Duration {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)

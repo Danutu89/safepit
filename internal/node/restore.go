@@ -27,6 +27,9 @@ func (n *Node) RestoreInPlace(ctx context.Context, id, snap string) (*proto.Node
 	if !e.suspendedAt.IsZero() {
 		return nil, errSuspended
 	}
+	if err := e.mayStart(); err != nil {
+		return nil, err
+	}
 	if len(e.auth) > 0 {
 		return nil, errSaveWithAuth
 	}

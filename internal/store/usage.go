@@ -67,6 +67,9 @@ type UsageQuery struct {
 	Limit            int
 	// After is the last item of the page before.
 	After *UsageItem
+	// Now is until when the disks count that are still there, zero for the time
+	// of the question.
+	Now time.Time
 }
 
 // UsageItem is the sum of what UsageQuery didn't split.
@@ -77,6 +80,15 @@ type UsageItem struct {
 	Used
 	VCPUMs       int64
 	MemoryMiBSec int64
+	DiskMiBSec   int64 // see disk_usage.go
+	OwnNode      bool  // of sandboxes on nodes of their owner
+}
+
+func (q UsageQuery) now() time.Time {
+	if q.Now.IsZero() {
+		return time.Now()
+	}
+	return q.Now
 }
 
 // UsagePrunedError answers a question about hours that were deleted.
@@ -86,13 +98,26 @@ func (e *UsagePrunedError) Error() string {
 	return "usage is kept from " + e.KeptFrom.Format(time.RFC3339)
 }
 
+// UsageSource is who counted.
+type UsageSource struct {
+	// Name is that of the count: another one of the same node begins at zero.
+	Name string
+	// OwnNode is the id of the node when it belongs to an owner. It may be
+	// anything that such a node says, so only its own sandboxes count, and only
+	// in maxOwnSizes per hour.
+	OwnNode string
+}
+
+// maxOwnSizes is how many sizes of a sandbox count within an hour on a node of
+// its owner: each is a row.
+const maxOwnSizes = 24
+
 // UsageStore keeps how long sandboxes ran.
 type UsageStore interface {
-	// AddUsage records the totals that a node counted. source names the count:
-	// another one of the same node begins at zero. What belongs to an hour that is
+	// AddUsage records the totals that a node counted. What belongs to an hour that is
 	// final, or to one that isn't there yet, goes to the nearest one that may
 	// change. Sandboxes that the store doesn't have are left out.
-	AddUsage(ctx context.Context, source string, totals []UsageTotal, now time.Time) error
+	AddUsage(ctx context.Context, from UsageSource, totals []UsageTotal, now time.Time) error
 	// SumUsage answers q in the order of owner, sandbox and start, or with an
 	// UsagePrunedError.
 	SumUsage(ctx context.Context, q UsageQuery) ([]UsageItem, error)
@@ -119,6 +144,7 @@ type usageRow struct {
 	Said      Used      `json:"said"`
 	Counted   Used      `json:"counted"`
 	At        time.Time `json:"at"`
+	OwnNode   bool      `json:"own_node,omitempty"`
 }
 
 type usageKey struct {
@@ -143,15 +169,27 @@ func openHours(now time.Time) (first, last int64) {
 
 // addUsage returns the rows that totals change. rows are those there are now,
 // for the same source, sandboxes and usageHours.
-func addUsage(rows map[usageKey]usageRow, source string, totals []UsageTotal, owners map[string]string, now time.Time) []usageRow {
+func addUsage(rows map[usageKey]usageRow, from UsageSource, totals []UsageTotal, owners map[string]string, now time.Time) []usageRow {
 	first, last := openHours(now)
 	changed := map[usageKey]bool{}
+	type sandboxHour struct {
+		sandbox string
+		hour    int64
+	}
+	sizes := map[sandboxHour]int{}
+	if from.OwnNode != "" {
+		for k := range rows {
+			if k.source == from.Name {
+				sizes[sandboxHour{k.sandbox, k.hour}]++
+			}
+		}
+	}
 	for _, t := range totals {
 		owner, ok := owners[t.SandboxID]
 		if !ok {
 			continue
 		}
-		r := usageRow{Sandbox: t.SandboxID, Hour: hourOf(t.Hour), Source: source, VCPUs: t.VCPUs, MemoryMiB: t.MemoryMiB, Owner: owner}
+		r := usageRow{Sandbox: t.SandboxID, Hour: hourOf(t.Hour), Source: from.Name, VCPUs: t.VCPUs, MemoryMiB: t.MemoryMiB, Owner: owner, OwnNode: from.OwnNode != ""}
 		row := func() usageRow {
 			if has, ok := rows[r.key()]; ok {
 				return has
@@ -162,6 +200,13 @@ func addUsage(rows map[usageKey]usageRow, source string, totals []UsageTotal, ow
 		more := t.Used.over(said.Said)
 		if more == (Used{}) {
 			continue
+		}
+		if _, there := rows[said.key()]; !there && from.OwnNode != "" {
+			at := sandboxHour{said.Sandbox, said.Hour}
+			if sizes[at] >= maxOwnSizes {
+				continue
+			}
+			sizes[at]++
 		}
 		said.Said, said.At = said.Said.plus(more), now
 		rows[said.key()], changed[said.key()] = said, true
@@ -190,12 +235,12 @@ func usageHours(totals []UsageTotal, now time.Time) []int64 {
 
 // ---- memory ----
 
-func (m *Memory) AddUsage(ctx context.Context, source string, totals []UsageTotal, now time.Time) error {
+func (m *Memory) AddUsage(ctx context.Context, from UsageSource, totals []UsageTotal, now time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	owners := map[string]string{}
 	for _, t := range totals {
-		if sb, ok := m.data.Sandboxes[t.SandboxID]; ok {
+		if sb, ok := m.data.Sandboxes[t.SandboxID]; ok && (from.OwnNode == "" || sb.NodeID == from.OwnNode) {
 			owners[sb.ID] = sb.OwnerID
 		}
 	}
@@ -203,7 +248,7 @@ func (m *Memory) AddUsage(ctx context.Context, source string, totals []UsageTota
 	for _, r := range m.data.UsageHours {
 		rows[r.key()] = r
 	}
-	if len(addUsage(rows, source, totals, owners, now.UTC())) == 0 {
+	if len(addUsage(rows, from, totals, owners, now.UTC())) == 0 {
 		return nil
 	}
 	m.data.UsageHours = slices.SortedFunc(maps.Values(rows), func(a, b usageRow) int {
@@ -222,6 +267,7 @@ func (m *Memory) SumUsage(ctx context.Context, q UsageQuery) ([]UsageItem, error
 	type key struct {
 		owner, sandbox string
 		start          int64
+		own            bool
 	}
 	sums := map[key]*UsageItem{}
 	for _, r := range m.data.UsageHours {
@@ -229,8 +275,8 @@ func (m *Memory) SumUsage(ctx context.Context, q UsageQuery) ([]UsageItem, error
 			q.Owner != "" && r.Owner != q.Owner || q.SandboxID != "" && r.Sandbox != q.SandboxID {
 			continue
 		}
-		k := key{owner: r.Owner}
-		it := UsageItem{OwnerID: r.Owner}
+		k := key{owner: r.Owner, own: r.OwnNode}
+		it := UsageItem{OwnerID: r.Owner, OwnNode: r.OwnNode}
 		if q.BySandbox {
 			k.sandbox, it.SandboxID = r.Sandbox, r.Sandbox
 		}
@@ -246,17 +292,14 @@ func (m *Memory) SumUsage(ctx context.Context, q UsageQuery) ([]UsageItem, error
 		s.VCPUMs += r.Counted.ActiveMs * int64(r.VCPUs)
 		s.MemoryMiBSec += r.Counted.ActiveMs * int64(r.MemoryMiB) / 1000
 	}
-	order := func(a, b UsageItem) int {
-		return cmp.Or(cmp.Compare(a.OwnerID, b.OwnerID), cmp.Compare(a.SandboxID, b.SandboxID), a.Start.Compare(b.Start))
-	}
 	out := []UsageItem{}
 	for _, it := range sums {
-		if q.After == nil || order(*it, *q.After) > 0 {
+		if q.After == nil || it.compare(*q.After) > 0 {
 			out = append(out, *it)
 		}
 	}
-	slices.SortFunc(out, order)
-	return out[:min(len(out), q.Limit)], nil
+	slices.SortFunc(out, UsageItem.compare)
+	return withDisks(out, m.diskItems(q, q.now()), q.Limit), nil
 }
 
 func (m *Memory) UsageOfSandbox(ctx context.Context, id string) (SandboxUsed, error) {
@@ -281,7 +324,7 @@ func (m *Memory) pruneUsage(before, now time.Time) int64 {
 	n := len(m.data.UsageHours)
 	m.data.UsageHours = slices.DeleteFunc(m.data.UsageHours, func(r usageRow) bool { return r.Hour < hour && r.At.Before(before) })
 	gone := int64(n - len(m.data.UsageHours))
-	if gone > 0 {
+	if m.pruneDisks(hour) || gone > 0 {
 		m.data.UsageKeptFrom = max(m.data.UsageKeptFrom, hour)
 	}
 	return gone
@@ -323,11 +366,11 @@ CREATE INDEX IF NOT EXISTS usage_hours_owner ON usage_hours (owner_id, hour)
 `
 }
 
-const usageColumns = "sandbox_id, hour, source, vcpus, memory_mib, owner_id, said_ms, said_in, said_out, active_ms, bytes_in, bytes_out, at"
+const usageColumns = "sandbox_id, hour, source, vcpus, memory_mib, owner_id, said_ms, said_in, said_out, active_ms, bytes_in, bytes_out, at, own_node"
 
 func (s *SQL) usageArgs(r usageRow) []any {
 	return []any{r.Sandbox, r.Hour, r.Source, r.VCPUs, r.MemoryMiB, r.Owner, r.Said.ActiveMs, r.Said.BytesIn, r.Said.BytesOut,
-		r.Counted.ActiveMs, r.Counted.BytesIn, r.Counted.BytesOut, s.timeArg(r.At)}
+		r.Counted.ActiveMs, r.Counted.BytesIn, r.Counted.BytesOut, s.timeArg(r.At), s.boolArg(r.OwnNode)}
 }
 
 // usageStep is how many rows one statement writes.
@@ -352,7 +395,7 @@ func (s *SQL) writeUsageTx(ctx context.Context, tx *sql.Tx, rows []usageRow) err
 
 func marks(n int) string { return strings.TrimSuffix(strings.Repeat("?, ", n), ", ") }
 
-func (s *SQL) AddUsage(ctx context.Context, source string, totals []UsageTotal, now time.Time) error {
+func (s *SQL) AddUsage(ctx context.Context, from UsageSource, totals []UsageTotal, now time.Time) error {
 	if len(totals) == 0 {
 		return nil
 	}
@@ -366,26 +409,28 @@ func (s *SQL) AddUsage(ctx context.Context, source string, totals []UsageTotal, 
 	}
 	return s.withTx(ctx, func(tx *sql.Tx) error {
 		// A report that a node sent again, to another replica, waits for the first.
-		if err := s.txLock(ctx, tx, "usage/"+source); err != nil {
+		if err := s.txLock(ctx, tx, "usage/"+from.Name); err != nil {
 			return err
 		}
 		owners := map[string]string{}
-		rows, err := tx.QueryContext(ctx, s.rebind("SELECT id, owner_id FROM sandboxes WHERE id IN ("+marks(len(ids))+")"), ids...)
+		rows, err := tx.QueryContext(ctx, s.rebind("SELECT id, owner_id, COALESCE(node_id, '') FROM sandboxes WHERE id IN ("+marks(len(ids))+")"), ids...)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var id, owner string
-			if err := rows.Scan(&id, &owner); err != nil {
+			var id, owner, node string
+			if err := rows.Scan(&id, &owner, &node); err != nil {
 				return err
 			}
-			owners[id] = owner
+			if from.OwnNode == "" || node == from.OwnNode {
+				owners[id] = owner
+			}
 		}
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		args := append([]any{source}, ids...)
+		args := append([]any{from.Name}, ids...)
 		hours := usageHours(totals, now)
 		for _, h := range hours {
 			args = append(args, h)
@@ -399,17 +444,18 @@ func (s *SQL) AddUsage(ctx context.Context, source string, totals []UsageTotal, 
 		has := map[usageKey]usageRow{}
 		for rows.Next() {
 			var r usageRow
-			var at any
+			var at, own any
 			if err := rows.Scan(&r.Sandbox, &r.Hour, &r.Source, &r.VCPUs, &r.MemoryMiB, &r.Owner, &r.Said.ActiveMs, &r.Said.BytesIn, &r.Said.BytesOut,
-				&r.Counted.ActiveMs, &r.Counted.BytesIn, &r.Counted.BytesOut, &at); err != nil {
+				&r.Counted.ActiveMs, &r.Counted.BytesIn, &r.Counted.BytesOut, &at, &own); err != nil {
 				return err
 			}
+			r.OwnNode = scanBool(own)
 			has[r.key()] = r
 		}
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		return s.writeUsageTx(ctx, tx, addUsage(has, source, totals, owners, now.UTC()))
+		return s.writeUsageTx(ctx, tx, addUsage(has, from, totals, owners, now.UTC()))
 	})
 }
 
@@ -454,7 +500,7 @@ func (s *SQL) sumQuery(q UsageQuery) (string, []any) {
 		if !a.Start.IsZero() {
 			at = hourOf(a.Start)
 		}
-		where, args = where+" AND ("+owner+", "+sandbox+", "+start+") > (?, ?, ?)", append(args, a.OwnerID, a.SandboxID, at)
+		where, args = where+" AND ("+owner+", "+sandbox+", "+start+", own_node) > (?, ?, ?, ?)", append(args, a.OwnerID, a.SandboxID, at, s.boolArg(a.OwnNode))
 	}
 	if !s.pg && q.Owner == "" && q.SandboxID == "" && q.To.Sub(q.From) >= ownersFirst {
 		after := ""
@@ -464,10 +510,10 @@ func (s *SQL) sumQuery(q UsageQuery) (string, []any) {
 		// One more: the owner of the cursor may have nothing left.
 		where, args = where+" AND owner_id IN ("+usersQuery+")", append(args, after, hourOf(q.From), hourOf(q.To), q.Limit+1)
 	}
-	return `SELECT o, sb, st, CAST(SUM(active_ms) AS BIGINT), CAST(SUM(bytes_in) AS BIGINT), CAST(SUM(bytes_out) AS BIGINT),
+	return `SELECT o, sb, st, own_node, CAST(SUM(active_ms) AS BIGINT), CAST(SUM(bytes_in) AS BIGINT), CAST(SUM(bytes_out) AS BIGINT),
 		CAST(SUM(active_ms * vcpus) AS BIGINT), CAST(SUM(active_ms * memory_mib / 1000) AS BIGINT)
-		FROM (SELECT ` + owner + " AS o, " + sandbox + " AS sb, " + start + ` AS st, active_ms, bytes_in, bytes_out, vcpus, memory_mib FROM usage_hours WHERE ` + where + `) t
-		GROUP BY o, sb, st ORDER BY o, sb, st LIMIT ?`, append(args, q.Limit)
+		FROM (SELECT ` + owner + " AS o, " + sandbox + " AS sb, " + start + ` AS st, active_ms, bytes_in, bytes_out, vcpus, memory_mib, own_node FROM usage_hours WHERE ` + where + `) t
+		GROUP BY o, sb, st, own_node ORDER BY o, sb, st, own_node LIMIT ?`, append(args, q.Limit)
 }
 
 func (s *SQL) SumUsage(ctx context.Context, q UsageQuery) ([]UsageItem, error) {
@@ -481,15 +527,22 @@ func (s *SQL) SumUsage(ctx context.Context, q UsageQuery) ([]UsageItem, error) {
 	for rows.Next() {
 		var it UsageItem
 		var at int64
-		if err := rows.Scan(&it.OwnerID, &it.SandboxID, &at, &it.ActiveMs, &it.BytesIn, &it.BytesOut, &it.VCPUMs, &it.MemoryMiBSec); err != nil {
+		var own any
+		if err := rows.Scan(&it.OwnerID, &it.SandboxID, &at, &own, &it.ActiveMs, &it.BytesIn, &it.BytesOut, &it.VCPUMs, &it.MemoryMiBSec); err != nil {
 			return nil, err
 		}
+		it.OwnNode = scanBool(own)
 		if q.Per > 0 {
 			it.Start = hourTime(at)
 		}
 		out = append(out, it)
 	}
 	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	disks, err := s.diskItems(ctx, q, q.now())
+	if err != nil {
 		return nil, err
 	}
 	// After the rows: PruneHistory writes this before it deletes any.
@@ -500,7 +553,7 @@ func (s *SQL) SumUsage(ctx context.Context, q UsageQuery) ([]UsageItem, error) {
 	if hourOf(q.From) < from {
 		return nil, &UsagePrunedError{hourTime(from)}
 	}
-	return out, nil
+	return withDisks(out, disks, q.Limit), nil
 }
 
 func (s *SQL) usageKeptFrom(ctx context.Context) (int64, error) {
@@ -530,7 +583,7 @@ func (s *SQL) pruneUsage(ctx context.Context, before, now time.Time) (int64, err
 	hour := usagePruneHour(before, now)
 	const old = "FROM usage_hours WHERE hour < ? AND at < ?"
 	var any int
-	err := s.queryRow(ctx, "SELECT 1 "+old+" LIMIT 1", hour, s.timeArg(before)).Scan(&any)
+	err := s.queryRow(ctx, "SELECT 1 "+old+" UNION ALL SELECT 1 FROM disk_spans WHERE "+oldSpans+" LIMIT 1", hour, s.timeArg(before), hour*3600e3).Scan(&any)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -543,6 +596,9 @@ func (s *SQL) pruneUsage(ctx context.Context, before, now time.Time) (int64, err
 		if err := s.SetSetting(ctx, usageKeptFrom, strconv.FormatInt(hour, 10)); err != nil {
 			return 0, err
 		}
+	}
+	if err := s.pruneDisks(ctx, hour); err != nil {
+		return 0, err
 	}
 	var gone int64
 	for { // an hour at a time

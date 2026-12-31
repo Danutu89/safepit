@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -60,7 +61,7 @@ func cmdNodeList(args []string) error {
 		return err
 	}
 	tw := tabwriter.NewWriter(cliOut, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tSTATE\tRUNTIME\tMODE\tURL\tLAST HEARTBEAT\tTOKEN AGE\tPENDING\tROTATE\tCORDONED")
+	fmt.Fprintln(tw, "ID\tSTATE\tRUNTIME\tMODE\tURL\tLAST HEARTBEAT\tTOKEN AGE\tPENDING\tROTATE\tCORDONED\tOWNER")
 	now := time.Now().UTC()
 	for _, n := range nodes {
 		mode := "tunnel"
@@ -84,8 +85,8 @@ func cmdNodeList(args []string) error {
 		if n.Cordoned {
 			cordoned = "yes"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			sanitizeCell(n.ID), sanitizeCell(n.State), sanitizeCell(n.Runtime), mode, sanitizeCell(url), n.LastHeartbeat.UTC().Format(time.RFC3339), age, pending, rotate, cordoned)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			sanitizeCell(n.ID), sanitizeCell(n.State), sanitizeCell(n.Runtime), mode, sanitizeCell(url), n.LastHeartbeat.UTC().Format(time.RFC3339), age, pending, rotate, cordoned, sanitizeCell(cmp.Or(n.OwnerID, "-")))
 	}
 	return tw.Flush()
 }

@@ -100,7 +100,7 @@ job = call("POST", "/v1/sandboxes", {"template": "base", "timeout_sec": 900, "ru
 is_("the run", job["run"]["state"], "running")
 say("a command runs")
 second = call("POST", "/v1/sandboxes", {
-    "template": "base", "vcpus": 1, "memory_mib": 1024, "timeout_sec": 900, "queue_sec": 600}, 201)
+    "template": "base", "vcpus": 1, "memory_mib": 1024, "disk_mib": 5120, "timeout_sec": 900, "queue_sec": 600}, 201)
 is_("the second sandbox", (second["state"], second["queue"]["position"]), ("queued", 1))
 call("POST", f"/v1/sandboxes/{second['id']}/exec", {"shell": "true"}, 409)
 
@@ -124,7 +124,7 @@ say("it ended with 7, and its sandbox was kept and read")
 freed = time.monotonic()
 call("DELETE", f"/v1/sandboxes/{job['id']}", want=204)
 until("the second sandbox runs in the free place", 30, lambda: get(second["id"])["state"] == "running")
-awake = time.monotonic()
+awake = there = time.monotonic()
 say("the second one runs")
 
 # Its owner is suspended, and comes back.
@@ -157,8 +157,10 @@ if not slept - 1 <= moved <= slept + 5:
 say(f"suspended for {slept:.1f} s, and back with what ran in it")
 time.sleep(1)
 least += time.monotonic() - awake
+there = time.monotonic() - there
 call("DELETE", f"/v1/sandboxes/{id}", want=204)
 most += time.monotonic() - back
+existed = time.monotonic() - freed
 
 # on_exit 0 waits for nobody, perhaps not even for the pause.
 last = call("POST", "/v1/sandboxes", {"template": "base", "timeout_sec": 900, "run": {
@@ -213,5 +215,9 @@ if used["active_ms"] > most * 1000:
 is_("its CPU time, with 1 vCPU", used["vcpu_ms"], used["active_ms"])
 if abs(used["memory_mib_sec"] - used["active_ms"] * 1.024) > 1:
     fail(f"its memory, with 1024 MiB: {used}")
+disk = used["disk_mib_sec"] / 5120
+if not there - 1 <= disk <= existed + 1:
+    fail(f"its disk of 5120 MiB counts for {disk:.1f} s, it was there for {there:.1f} to {existed:.1f} s")
+say(f"its disk counts for {disk:.1f} s, also asleep, and not while it waited for a place")
 say(f"{used['active_ms']} ms were counted, {least:.1f} to {most:.1f} s awake, and nothing of the suspension")
 print("the admin API, from one end to the other: OK")

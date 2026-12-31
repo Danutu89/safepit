@@ -37,6 +37,7 @@ func TestUpgradeFindsWhoMayUseSecrets(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer db.Close()
+		dropDisks(t, db)
 		for _, q := range []string{
 			"DROP INDEX IF EXISTS sandboxes_moving",
 			"ALTER TABLE sandboxes DROP COLUMN move_id",
@@ -52,6 +53,8 @@ func TestUpgradeFindsWhoMayUseSecrets(t *testing.T) {
 			"ALTER TABLE sandboxes DROP COLUMN secret_state",
 			"ALTER TABLE sandboxes DROP COLUMN run",
 			"ALTER TABLE sandboxes DROP COLUMN end_reason",
+			"DROP INDEX sandboxes_guard_due", "ALTER TABLE sandboxes DROP COLUMN guard_due",
+			"ALTER TABLE owners DROP COLUMN starts_blocked", "ALTER TABLE owners DROP COLUMN cpu",
 			"ALTER TABLE owners DROP COLUMN default_vcpus",
 			"ALTER TABLE owners DROP COLUMN default_memory_mib",
 			"ALTER TABLE owners DROP COLUMN default_disk_mib",

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -13,6 +14,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/Danutu89/safepit/internal/gateway"
 	"github.com/Danutu89/safepit/internal/store"
 )
 
@@ -59,7 +61,7 @@ func randomHexCLI(prefix string, n int) string {
 }
 
 func cmdToken(args []string) error {
-	const use = "usage: sp token create [--ttl 24h] [--max-uses N] | ls | revoke <id> [--data-dir …] [--store …]"
+	const use = "usage: sp token create [--ttl 24h] [--max-uses N] [--owner O] | ls | revoke <id> [--data-dir …] [--store …]"
 	if len(args) == 0 {
 		return errors.New(use)
 	}
@@ -85,6 +87,7 @@ func cmdTokenCreate(args []string) error {
 	dsn := fs.String("store", "", "store DSN (default sqlite:<data-dir>/safepit.db)")
 	ttl := fs.Duration("ttl", 24*time.Hour, "token lifetime (0 = never expires)")
 	maxUses := fs.Int("max-uses", 0, "max registrations with this token (0 = unlimited)")
+	owner := fs.String("owner", "", "the nodes that join with it are for sandboxes of this owner only")
 	parseFlags(fs, args)
 	if err := noMoreArgs(fs, fs.Args()); err != nil {
 		return err
@@ -104,7 +107,14 @@ func cmdTokenCreate(args []string) error {
 	if !ok {
 		return errors.New("token create: store does not support join tokens")
 	}
-	token := randomHexCLI("spj_", 24)
+	prefix := "spj_"
+	if *owner != "" {
+		if err := gateway.CheckNewOwner(context.Background(), st, *owner); err != nil {
+			return err
+		}
+		prefix = store.OwnJoinTokenPrefix
+	}
+	token := randomHexCLI(prefix, 24)
 	id := randomHexCLI("jt_", 8)
 	now := time.Now().UTC()
 	var expires *time.Time
@@ -113,7 +123,7 @@ func cmdTokenCreate(args []string) error {
 		expires = &t
 	}
 	if err := js.CreateJoinToken(context.Background(), store.JoinToken{
-		ID: id, TokenHash: store.HashKey(token), CreatedAt: now, ExpiresAt: expires, MaxUses: *maxUses,
+		ID: id, OwnerID: *owner, TokenHash: store.HashJoinToken(token), CreatedAt: now, ExpiresAt: expires, MaxUses: *maxUses,
 	}); err != nil {
 		return err
 	}
@@ -151,7 +161,7 @@ func cmdTokenList(args []string) error {
 		return err
 	}
 	tw := tabwriter.NewWriter(cliOut, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tCREATED\tEXPIRES\tUSES\tMAX\tREVOKED")
+	fmt.Fprintln(tw, "ID\tCREATED\tEXPIRES\tUSES\tMAX\tREVOKED\tOWNER")
 	for _, t := range list {
 		exp := "never"
 		if t.ExpiresAt != nil {
@@ -165,7 +175,7 @@ func cmdTokenList(args []string) error {
 		if t.RevokedAt != nil {
 			rev = t.RevokedAt.UTC().Format(time.RFC3339)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\t%s\n", t.ID, t.CreatedAt.UTC().Format(time.RFC3339), exp, t.Uses, max, rev)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\t%s\t%s\n", t.ID, t.CreatedAt.UTC().Format(time.RFC3339), exp, t.Uses, max, rev, sanitizeCell(cmp.Or(t.OwnerID, "-")))
 	}
 	return tw.Flush()
 }

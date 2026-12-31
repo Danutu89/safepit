@@ -359,8 +359,10 @@ class RebuildInfo:
         )
 
 
-def update_to_wire(name: Optional[str], timeout_sec: Optional[int]) -> dict[str, object]:
-    given = {"name": name, "timeout_sec": timeout_sec}
+def update_to_wire(
+    name: Optional[str], timeout_sec: Optional[int], idle_pause_sec: Optional[int]
+) -> dict[str, object]:
+    given = {"name": name, "timeout_sec": timeout_sec, "idle_pause_sec": idle_pause_sec}
     return {key: value for key, value in given.items() if value is not None}
 
 
@@ -436,6 +438,9 @@ class SandboxRun:
     error: str = ""
     #: None: the sandbox stays.
     delete_after_sec: Optional[int] = None
+    #: ``max_run`` when it was ``interrupted`` because the sandbox ran for as long
+    #: as its owner may have it run.
+    reason: str = ""
 
     @classmethod
     def from_json(cls, data: object) -> "Optional[SandboxRun]":
@@ -453,6 +458,34 @@ class SandboxRun:
             timed_out=obj.get("timed_out") is True,
             error=_str(obj, "error"),
             delete_after_sec=None if on_exit is None else _int(_object(on_exit, "run on_exit"), "delete_after_sec"),
+            reason=_str(obj, "reason"),
+        )
+
+
+@dataclass(frozen=True)
+class CPULimit:
+    """Why a sandbox has fewer vCPUs than its size says, and how many."""
+
+    #: Can be a fraction, such as 1.5.
+    vcpus: float
+    #: ``busy_server`` (its node had no CPU to spare) or ``constant_use`` (a
+    #: sandbox of the owner used all it had for an hour).
+    reason: str
+    since: datetime
+    #: At the latest.
+    until: datetime
+
+    @classmethod
+    def from_json(cls, data: object) -> "Optional[CPULimit]":
+        if data is None:
+            return None
+        obj = _object(data, "cpu_limit")
+        vcpus = obj.get("vcpus")
+        return cls(
+            vcpus=float(vcpus) if isinstance(vcpus, (int, float)) else 0.0,
+            reason=_str(obj, "reason"),
+            since=_parse_datetime(obj.get("since"), "cpu_limit since"),
+            until=_parse_datetime(obj.get("until"), "cpu_limit until"),
         )
 
 
@@ -491,7 +524,7 @@ class SandboxInfo:
     expires_at: Optional[datetime]
     preview_auth: str
     metadata: dict[str, str]
-    #: Paused after this many seconds without a call; 0 = as its node does.
+    #: Paused after this many seconds without a call; 0 = as its node does, -1 = never.
     idle_pause_sec: int = 0
     #: Deleted for good after this many seconds without a call; 0 = never.
     idle_delete_sec: int = 0
@@ -509,7 +542,8 @@ class SandboxInfo:
     usage: Optional[SandboxUsage] = None
     #: Who paused it: ``user`` (it stays paused until ``resume``), ``idle`` (the
     #: next call wakes it), ``exited`` (its ``run`` has ended; a call wakes it
-    #: too), ``suspended`` (whoever runs the server suspended its owner), or
+    #: too), ``max_run`` (it ran for as long as its owner may have it run; a
+    #: call wakes it too), ``suspended`` (whoever runs the server suspended its owner), or
     #: empty when it runs or in the answers that don't say, such as those of
     #: ``list``.
     pause_reason: str = ""
@@ -528,6 +562,11 @@ class SandboxInfo:
     run: Optional[SandboxRun] = None
     #: Its place while its state is ``queued``, or else None.
     queue: Optional[SandboxQueue] = None
+    #: When it is paused unless it is called before that, for an owner with a
+    #: longest run. None while it sleeps, and in the answers of ``list``.
+    run_ends_at: Optional[datetime] = None
+    #: None while it has all of its vCPUs, and in the answers of ``list``.
+    cpu_limit: Optional[CPULimit] = None
 
     @classmethod
     def from_json(cls, data: object) -> "SandboxInfo":
@@ -562,6 +601,8 @@ class SandboxInfo:
             agent_accounts=SandboxAccount.list_from_json(obj.get("agent_accounts")),
             run=SandboxRun.from_json(obj.get("run")),
             queue=SandboxQueue.from_json(obj.get("queue")),
+            run_ends_at=_parse_opt_datetime(obj.get("run_ends_at"), "sandbox run_ends_at"),
+            cpu_limit=CPULimit.from_json(obj.get("cpu_limit")),
         )
 
 

@@ -80,6 +80,8 @@ func testMoves(t *testing.T, st store.Store) {
 	counts(map[string]int{"b": 1})
 	if got, _ := st.GetSandbox(ctx, "s1"); got.Suspended != "" {
 		t.Errorf("the new node counts as told of a suspension: %q", got.Suspended)
+	} else if !got.GuardDue {
+		t.Error("the new node counts as told of what holds")
 	}
 	wantNotFound(t, st.FinishMove(ctx, "s1", "m3"))
 

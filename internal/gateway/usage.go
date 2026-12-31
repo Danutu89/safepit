@@ -20,7 +20,8 @@ const maxUsagePeriod = 366 * 24 * time.Hour
 
 // takeUsage records what a node counted, and reports whether all of it is in
 // the store: until then the node says it again.
-func (s *Server) takeUsage(ctx context.Context, nodeID string, u *proto.NodeUsage) bool {
+func (s *Server) takeUsage(ctx context.Context, n store.Node, u *proto.NodeUsage) bool {
+	nodeID := n.ID
 	if u == nil || len(u.Totals) == 0 {
 		return false
 	}
@@ -36,13 +37,42 @@ func (s *Server) takeUsage(ctx context.Context, nodeID string, u *proto.NodeUsag
 			s.log.Warn("a node sent a total that can't be right", "node", nodeID, "total", t)
 			continue
 		}
+		if n.OwnerID != "" && !believable(&t) {
+			continue
+		}
 		totals = append(totals, store.UsageTotal{SandboxID: t.SandboxID, Hour: t.Hour, VCPUs: t.VCPUs, MemoryMiB: t.MemoryMiB,
 			Used: store.Used{ActiveMs: t.ActiveMs, BytesIn: t.EgressBytesIn, BytesOut: t.EgressBytesOut}})
 	}
-	if err := s.cfg.Store.AddUsage(ctx, nodeID+"/"+u.Source, totals, time.Now()); err != nil {
+	from := store.UsageSource{Name: nodeID + "/" + u.Source}
+	if n.OwnerID != "" {
+		// Each source is rows of its own, so such a node has one. When it loses its
+		// count, what it says within that hour counts once it is over the last.
+		from = store.UsageSource{Name: nodeID + "/", OwnNode: nodeID}
+	}
+	if err := s.cfg.Store.AddUsage(ctx, from, totals, time.Now()); err != nil {
 		s.log.Warn("what a node counted is not recorded, it will say it again", "node", nodeID, "err", err)
 		return false
 	}
+	return true
+}
+
+// Bounds for what a node of an owner says, so that no sum with it overflows and
+// nothing of it fills the store.
+const (
+	ownUsageSince  = 31 * 24 * time.Hour
+	ownUsageEgress = 1 << 42 // 4 TiB: an hour at 10 Gbit/s
+)
+
+// believable cuts t down to what a sandbox can use within an hour. Hours that
+// are too long ago, or not there yet, are nothing.
+func believable(t *proto.UsageTotal) bool {
+	now := time.Now()
+	if t.Hour.Before(now.Add(-ownUsageSince)) || t.Hour.After(now.Add(time.Hour)) {
+		return false
+	}
+	t.VCPUs, t.MemoryMiB = min(t.VCPUs, proto.MaxVCPUs), min(t.MemoryMiB, proto.MaxMemoryMiB)
+	t.ActiveMs = min(t.ActiveMs, time.Hour.Milliseconds())
+	t.EgressBytesIn, t.EgressBytesOut = min(t.EgressBytesIn, ownUsageEgress), min(t.EgressBytesOut, ownUsageEgress)
 	return true
 }
 
@@ -71,6 +101,7 @@ type usageCursor struct {
 	Owner   string `json:"o"`
 	Sandbox string `json:"s,omitempty"`
 	Start   int64  `json:"t,omitempty"`
+	OwnNode bool   `json:"n,omitempty"`
 }
 
 func usageQuery(v url.Values) (q store.UsageQuery, err error) {
@@ -123,7 +154,7 @@ func usageQuery(v url.Values) (q store.UsageQuery, err error) {
 		if err != nil || at.Owner == "" || !storableText(at.Owner+at.Sandbox) {
 			return q, badBody("cursor must be the %s of an earlier answer", proto.HeaderNextCursor)
 		}
-		q.After = &store.UsageItem{OwnerID: at.Owner, SandboxID: at.Sandbox}
+		q.After = &store.UsageItem{OwnerID: at.Owner, SandboxID: at.Sandbox, OwnNode: at.OwnNode}
 		if at.Start != 0 {
 			q.After.Start = time.Unix(at.Start, 0).UTC()
 		}
@@ -165,7 +196,7 @@ func (s *Server) adminUsage(r *http.Request) (out proto.Usage, next string, err 
 	if len(items) > most {
 		items = items[:most]
 		last := items[most-1]
-		c := usageCursor{Owner: last.OwnerID, Sandbox: last.SandboxID}
+		c := usageCursor{Owner: last.OwnerID, Sandbox: last.SandboxID, OwnNode: last.OwnNode}
 		if !last.Start.IsZero() {
 			c.Start = last.Start.Unix()
 		}
@@ -176,7 +207,7 @@ func (s *Server) adminUsage(r *http.Request) (out proto.Usage, next string, err 
 		next = base64.RawURLEncoding.EncodeToString(b)
 	}
 	for _, it := range items {
-		p := proto.UsageItem{OwnerID: it.OwnerID, SandboxID: it.SandboxID, ActiveMs: it.ActiveMs, VCPUMs: it.VCPUMs, MemoryMiBSec: it.MemoryMiBSec,
+		p := proto.UsageItem{OwnerID: it.OwnerID, SandboxID: it.SandboxID, OwnNode: it.OwnNode, ActiveMs: it.ActiveMs, VCPUMs: it.VCPUMs, MemoryMiBSec: it.MemoryMiBSec, DiskMiBSec: it.DiskMiBSec,
 			EgressBytesIn: it.BytesIn, EgressBytesOut: it.BytesOut}
 		if q.Per > 0 {
 			p.Start = &it.Start

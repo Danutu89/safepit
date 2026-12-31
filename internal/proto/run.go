@@ -39,6 +39,9 @@ const (
 	RunInterrupted = "interrupted"
 )
 
+// RunMaxRun is a SandboxRun.Reason.
+const RunMaxRun = PausedByMaxRun
+
 // SandboxRun is how the command of a sandbox goes, or went.
 type SandboxRun struct {
 	State     string     `json:"state" enum:"running,exited,interrupted"`
@@ -49,5 +52,6 @@ type SandboxRun struct {
 	OOMKilled bool       `json:"oom_killed,omitempty"`
 	TimedOut  bool       `json:"timed_out,omitempty"`
 	Error     string     `json:"error,omitempty"`
+	Reason    string     `json:"reason,omitempty" enum:"max_run" doc:"With interrupted: it was stopped because the sandbox ran for as long as its owner may"`
 	OnExit    *RunOnExit `json:"on_exit,omitempty"`
 }

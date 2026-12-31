@@ -15,6 +15,10 @@ const (
 	EventSandboxDeleted = "sandbox.deleted"
 	EventSandboxLost    = "sandbox.lost"
 	EventSandboxExited  = "sandbox.exited"
+	// EventSandboxCPULimited: it has fewer vCPUs. EventSandboxCPURestored: it has
+	// its own again.
+	EventSandboxCPULimited  = "sandbox.cpu_limited"
+	EventSandboxCPURestored = "sandbox.cpu_restored"
 	// EventSnapshotCreated: it is being made. EventSnapshotReady says when it can
 	// be used.
 	EventSnapshotCreated = "snapshot.created"
@@ -33,6 +37,7 @@ const (
 var WebhookEvents = []string{
 	EventSandboxCreated, EventSandboxStarted, EventSandboxPaused, EventSandboxStopped,
 	EventSandboxError, EventSandboxDeleted, EventSandboxLost, EventSandboxExited, EventSandboxQueued, EventSandboxQueueEnded,
+	EventSandboxCPULimited, EventSandboxCPURestored,
 	EventSnapshotCreated, EventSnapshotReady, EventSnapshotFailed, EventSnapshotDeleted,
 }
 
@@ -105,6 +110,7 @@ type EventData struct {
 	WebhookID string            `json:"webhook_id,omitempty"` // of a test
 	Snapshot  *Snapshot         `json:"snapshot,omitempty" doc:"In snapshot.*"`
 	Run       *SandboxRun       `json:"run,omitempty" doc:"In sandbox.exited: how the command ended"`
+	CPULimit  *CPULimit         `json:"cpu_limit,omitempty" doc:"In sandbox.cpu_limited: the one that holds. In sandbox.cpu_restored: the one that has ended"`
 }
 
 // NodeEvent is something that a node did to a sandbox, or saw happen to it.
@@ -118,6 +124,11 @@ type NodeEvent struct {
 	Actor string `json:"actor,omitempty"`
 	// Run is with EventSandboxExited.
 	Run *SandboxRun `json:"run,omitempty"`
+	// CPULimit is with EventSandboxCPULimited and EventSandboxCPURestored.
+	CPULimit *CPULimit `json:"cpu_limit,omitempty"`
+	// ConstantUse: the sandbox itself used all it had for too long, so its owner
+	// gets CPULimit.
+	ConstantUse bool `json:"constant_use,omitempty"`
 }
 
 // NodeEvents is POST /internal/v1/nodes/{id}/events, in the order in which they

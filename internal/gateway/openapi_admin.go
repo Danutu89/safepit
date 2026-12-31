@@ -102,7 +102,7 @@ var adminOps = []apiOp{
 			{name: "by", like: []string(nil), about: "sandbox, and hour or day. Default: one item for each owner. Repeat it for both"},
 		}, adminPaged...),
 		answers: []apiAnswer{{status: http.StatusOK, about: "Sorted by owner, sandbox and start; what has no usage is not there", body: proto.Usage{}, headers: nextPage,
-			example: `{"from":"2027-01-01T00:00:00Z","to":"2027-02-01T00:00:00Z","final":true,"final_before":"2027-02-03T08:00:00Z","items":[{"owner_id":"ws_7f3k","active_ms":7200000,"vcpu_ms":14400000,"memory_mib_sec":29491200,"egress_bytes_in":1048576,"egress_bytes_out":20480}],"unmetered_nodes":[]}`}},
+			example: `{"from":"2027-01-01T00:00:00Z","to":"2027-02-01T00:00:00Z","final":true,"final_before":"2027-02-03T08:00:00Z","items":[{"owner_id":"ws_7f3k","active_ms":7200000,"vcpu_ms":14400000,"memory_mib_sec":29491200,"disk_mib_sec":117964800,"egress_bytes_in":1048576,"egress_bytes_out":20480}],"unmetered_nodes":[]}`}},
 	},
 	{
 		route: "GET /admin/v1/events", id: "listEvents", summary: "What happened to the sandboxes of all owners",
@@ -122,12 +122,12 @@ var adminOps = []apiOp{
 	{
 		route: "GET /admin/v1/owners/{owner}", id: "getOwner", summary: "Get an owner",
 		answers: []apiAnswer{{status: http.StatusOK, about: "The owner", body: proto.Owner{},
-			example: `{"id":"ws_7f3k","limits":{"max_sandboxes":5,"max_vcpus_per_sandbox":4,"max_memory_mib_per_sandbox":8192,"max_disk_mib_per_sandbox":40960,"max_storage_mib":102400},"default":{"template":"coding-agent"},"in_use":{"sandboxes":2,"queued":0,"snapshot_bytes":183500800,"asleep_bytes":0},"created_at":"2027-01-10T09:00:00Z","updated_at":"2027-01-10T09:00:00Z"}`}},
+			example: `{"id":"ws_7f3k","limits":{"max_sandboxes":5,"max_vcpus_per_sandbox":4,"max_memory_mib_per_sandbox":8192,"max_disk_mib_per_sandbox":40960,"max_storage_mib":102400},"default":{"template":"coding-agent"},"in_use":{"sandboxes":2,"queued":0,"snapshots":1,"snapshot_bytes":183500800,"asleep_bytes":0},"created_at":"2027-01-10T09:00:00Z","updated_at":"2027-01-10T09:00:00Z"}`}},
 	},
 	{
-		route: "PATCH /admin/v1/owners/{owner}", id: "updateOwner", summary: "Set the limits and the default of an owner",
+		route: "PATCH /admin/v1/owners/{owner}", id: "updateOwner", summary: "Set the limits and the default of an owner, or why it may start nothing",
 		about: "Makes the owner if there is none.", body: proto.UpdateOwnerRequest{},
-		example: `{"limits":{"max_sandboxes":5,"max_vcpus_per_sandbox":4,"max_storage_mib":102400}}`,
+		example: `{"limits":{"max_sandboxes":5,"max_vcpus_per_sandbox":4,"max_storage_mib":102400,"max_requests":32,"max_starts":{"minute":3,"hour":50,"day":100},"idle_pause":{"min_sec":1800,"max_sec":1800,"can_disable":false},"max_run":{"start_sec":7200,"most_sec":28800},"cpu":"shared","egress_rate":{"bytes_per_sec":6250000,"burst_bytes":536870912}}}`,
 		answers: answer(http.StatusOK, "The owner", proto.Owner{}),
 	},
 	{
@@ -138,6 +138,10 @@ var adminOps = []apiOp{
 	{
 		route: "DELETE /admin/v1/owners/{owner}/suspension", id: "unsuspendOwner", summary: "End the suspension of an owner",
 		answers: answer(http.StatusOK, "The owner, also when it was not suspended", proto.Owner{}),
+	},
+	{
+		route: "DELETE /admin/v1/owners/{owner}/cpu-limit", id: "liftOwnerCPULimit", summary: "Give the sandboxes of an owner all of their vCPUs again",
+		about: "Ends cpu_limited. What was used before doesn't count any more.", answers: answer(http.StatusOK, "The owner, also when there was no limit", proto.Owner{}),
 	},
 	{
 		route: "GET /admin/v1/owners/{owner}/keys", id: "listOwnerKeys", summary: "List API keys, the oldest first",
@@ -255,6 +259,39 @@ var adminOps = []apiOp{
 	},
 	{
 		route: "DELETE /admin/v1/join-tokens/{token}", id: "revokeJoinToken", summary: "Revoke a join token",
+		answers: answer(http.StatusNoContent, "No node can join with it any more", nil),
+	},
+	{
+		route: "GET /admin/v1/owners/{owner}/nodes", id: "listOwnerNodes", summary: "List the nodes of an owner, by id",
+		answers: answer(http.StatusOK, "The nodes, revoked ones too", []proto.AdminNode{}),
+	},
+	{
+		route: "GET /admin/v1/owners/{owner}/nodes/{node}", id: "getOwnerNode", summary: "Get a node of an owner", answers: answer(http.StatusOK, "The node", proto.AdminNode{}),
+	},
+	{
+		route: "PATCH /admin/v1/owners/{owner}/nodes/{node}", id: "updateOwnerNode", summary: "Stop giving it new sandboxes, or start again",
+		body: proto.UpdateNodeRequest{}, example: `{"cordoned":true}`, answers: answer(http.StatusOK, "The node", proto.AdminNode{}),
+	},
+	{
+		route: "POST /admin/v1/owners/{owner}/nodes/{node}/rotate", id: "rotateOwnerNodeToken", summary: "Give it a new token at its next heartbeat",
+		answers: answer(http.StatusAccepted, "The node", proto.AdminNode{}),
+	},
+	{
+		route: "POST /admin/v1/owners/{owner}/nodes/{node}/revoke", id: "revokeOwnerNode", summary: "Revoke its token",
+		params:  []apiParam{{name: "force", like: false, about: "Also with sandboxes on it, which nobody can reach until it joins again"}},
+		answers: answer(http.StatusOK, "The node", proto.AdminNode{}),
+	},
+	{
+		route: "GET /admin/v1/owners/{owner}/join-tokens", id: "listOwnerJoinTokens", summary: "List the join tokens of an owner",
+		answers: answer(http.StatusOK, "The tokens, without the tokens themselves", []proto.JoinToken{}),
+	},
+	{
+		route: "POST /admin/v1/owners/{owner}/join-tokens", id: "createOwnerJoinToken", summary: "Make a join token for nodes of an owner",
+		body: proto.CreateJoinTokenRequest{}, optional: true, example: `{"ttl_sec":3600,"max_uses":1}`,
+		answers: answer(http.StatusCreated, "The token, shown once", proto.NewJoinToken{}),
+	},
+	{
+		route: "DELETE /admin/v1/owners/{owner}/join-tokens/{token}", id: "revokeOwnerJoinToken", summary: "Revoke a join token of an owner",
 		answers: answer(http.StatusNoContent, "No node can join with it any more", nil),
 	},
 }

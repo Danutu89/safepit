@@ -172,6 +172,10 @@ func (n *Node) Rebuild(id string, req proto.RebuildRequest) (*proto.NodeSandbox,
 		e.op.Unlock()
 		return nil, errSuspended
 	}
+	if err := e.mayStart(); err != nil {
+		e.op.Unlock()
+		return nil, err
+	}
 	if e.pausedBy == proto.PausedByUser { // it has to run for that
 		e.op.Unlock()
 		return nil, errPausedByUser
@@ -349,7 +353,8 @@ func (n *Node) roomForAnother(what string, e *entry, size int64) error {
 func (n *Node) stage(ctx context.Context, e *entry, start func(context.Context, runtime.Spec) (*runtime.Instance, error)) (*entry, error) {
 	next := n.newEntry(otherVM(e.id, e.vm()), e.policy)
 	next.proxy = e.proxy // its CA, credentials and counters go on
-	next.meter = nil     // e counts them
+	next.out = e.out
+	next.meter = nil // e counts them
 	if err := n.startProxy(next); err != nil {
 		return nil, err
 	}
@@ -600,7 +605,7 @@ func (n *Node) replaceBy(e, next *entry) {
 
 // unlimited is a client for as much output as the guest has.
 func unlimited(e *entry) *guest.Client {
-	return &guest.Client{Base: "http://guest", HTTP: &http.Client{Transport: e.guestRT}}
+	return &guest.Client{Base: "http://guest", HTTP: &http.Client{Transport: staysHere{e.guestRT}}}
 }
 
 // countReader counts what is read, and asks check now and then whether to go on.

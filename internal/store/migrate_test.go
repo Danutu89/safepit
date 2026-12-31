@@ -452,9 +452,7 @@ func TestIndexesAreMadeBesideWrites(t *testing.T) {
 	}
 	for i := range 20 {
 		before := time.Now()
-		if err := old.CreateSandbox(t.Context(), store.Sandbox{ID: fmt.Sprint("s", i), OwnerID: "o", TemplateID: "base", State: "running"}); err != nil {
-			t.Fatal(err)
-		}
+		mustExec(t, db, "INSERT INTO sandboxes (id, owner_id, template_id, runtime, state, created_at, updated_at) VALUES ('"+fmt.Sprint("s", i)+"', 'o', 'base', 'local', 'running', now(), now())")
 		if took := time.Since(before); took > time.Second {
 			t.Errorf("a create waited %v for the index", took)
 		}
@@ -689,8 +687,10 @@ func TestBackupBeforeAMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer back.Close()
-	if _, err := back.LookupAPIKey(ctx, "h"); err != nil {
-		t.Errorf("the key is not in the backup: %v", err)
+	// Not through back: its statements are those of the newest schema.
+	var keys int
+	if err := rawDB(t, "sqlite", "file:"+copied).QueryRow("SELECT COUNT(*) FROM api_keys WHERE hash = 'h'").Scan(&keys); err != nil || keys != 1 {
+		t.Errorf("the key is not in the backup: %d %v", keys, err)
 	}
 	// Nothing to migrate, nothing to copy.
 	copied = ""

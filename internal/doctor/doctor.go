@@ -72,6 +72,8 @@ type Probe interface {
 	Dir(path string) DirState
 	Reflink(dir string) ReflinkState
 	Cgroups() CgroupState
+	// CPUPressure is nil where the kernel says how long programs wait for a CPU.
+	CPUPressure() error
 	User() UserState
 	// SelectRuntime is the runtime a node would use for pref ("auto" follows
 	// /dev/kvm, firecracker, runsc, local) and why it could not.
@@ -376,6 +378,17 @@ func Run(p Probe, opts Options) Report {
 		add(Check{Name: "cgroups", Status: notNeededStatus(cgOK), Detail: notNeededDetail(selected, cgOK, cgDetail)})
 	} else {
 		add(checkStatus("cgroups", cgOK, cgDetail, cgFix))
+	}
+
+	// Only owners who share the CPUs need it (node.CPUSettings).
+	if selected == "firecracker" || selected == "gvisor" {
+		c := Check{Name: "cpu-pressure", Status: StatusOK, Detail: "the kernel measures how long programs wait for a CPU (PSI)"}
+		if err := p.CPUPressure(); err != nil {
+			c.Status = StatusWarn
+			c.Detail = fmt.Sprintf("the kernel doesn't say how long programs wait for a CPU (PSI): %v; when this machine is busy, sandboxes of owners with \"cpu\": \"shared\" keep all of their vCPUs", err)
+			c.Fix = "start the machine with psi=1 on the kernel command line, or a kernel with CONFIG_PSI, if you use that limit"
+		}
+		add(c)
 	}
 
 	// data directory

@@ -157,6 +157,7 @@ type Config struct {
 	IdleTimeout    time.Duration
 	HibernateAfter time.Duration
 	TickInterval   time.Duration
+	SharedCPU      node.CPUSettings
 
 	DefaultEgress *proto.EgressPolicy
 	Logger        *slog.Logger
@@ -939,6 +940,7 @@ func (a *App) startNode(ctx context.Context, cfg *Config) error {
 		IdleTimeout:    cfg.IdleTimeout,
 		HibernateAfter: cfg.HibernateAfter,
 		TickInterval:   cfg.TickInterval,
+		SharedCPU:      cfg.SharedCPU,
 		TokenPath:      filepath.Join(cfg.DataDir, "node-token"),
 		StateDir:       stateDir,
 		// The default store is in the data directory.

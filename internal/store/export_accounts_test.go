@@ -16,7 +16,7 @@ func PlanOfAccount(ctx context.Context, s *SQL, read string) (plan string, err e
 	case "count":
 		q, args = countQuery, []any{"k", "o", "o"}
 	case "use":
-		q, args = useQuery, []any{"o", "o", 0, "o", "o"}
+		q, args = useQuery, []any{"o", "o", 0, "o", "o", "o"}
 	case "live":
 		q, args = liveQuery, []any{"o"}
 	case "key":
@@ -32,6 +32,9 @@ func PlanOfAccount(ctx context.Context, s *SQL, read string) (plan string, err e
 	case "usage next":
 		usage.After = &UsageItem{OwnerID: "o", SandboxID: "s", Start: usage.From}
 		q, args = s.sumQuery(usage)
+	case "disks":
+		usage.After = &UsageItem{OwnerID: "o", SandboxID: "s", Start: usage.From}
+		q, args = diskQuery(usage)
 	}
 	rows, err := s.db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+q, args...)
 	if err != nil {

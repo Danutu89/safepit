@@ -424,6 +424,9 @@ func decodeAPIError(resp *http.Response, retryAfter time.Duration, key string) *
 	d, ok := proto.ParseError([]byte(text))
 	if ok {
 		msg = hide(d.Message)
+		if d.URL != "" { // where to do something about it
+			msg += " (" + hide(d.URL) + ")"
+		}
 	}
 	return &APIError{StatusCode: resp.StatusCode, Message: msg, RetryAfter: retryAfter, Code: hide(d.Code), Retryable: d.Retryable}
 }

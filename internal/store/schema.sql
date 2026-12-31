@@ -258,6 +258,19 @@ CREATE TABLE IF NOT EXISTS usage_hours (
 CREATE INDEX IF NOT EXISTS usage_hours_hour ON usage_hours (hour);
 CREATE INDEX IF NOT EXISTS usage_hours_owner ON usage_hours (owner_id, hour);
 
+-- From when to when each sandbox had a disk of which size, in ms since 1970.
+-- Triggers on sandboxes write it: disk_usage.go.
+CREATE TABLE IF NOT EXISTS disk_spans (
+    owner_id    TEXT COLLATE "C" NOT NULL,
+    sandbox_id  TEXT COLLATE "C" NOT NULL,
+    began       BIGINT      NOT NULL,
+    ended       BIGINT,
+    disk_mib    INTEGER     NOT NULL,
+    PRIMARY KEY (owner_id, sandbox_id, began)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS disk_spans_open ON disk_spans (sandbox_id) WHERE ended IS NULL;
+CREATE INDEX IF NOT EXISTS disk_spans_ended ON disk_spans (ended) WHERE ended IS NOT NULL;
+
 -- What happened, for the admin API to read in order: nothing comes behind an
 -- event that was read. The one row of event_stream has the last seq that was
 -- given out, and the last one whose event is deleted.

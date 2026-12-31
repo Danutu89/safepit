@@ -5,9 +5,9 @@ For whoever runs one Safepit for many customers: a service of their own holds th
 A server describes its routes and types in `GET /admin/v1/openapi.json`, and `features` in the answer of [`GET /admin/v1`](#access) says what it has of this page. This page has the rules.
 
 - [Access](#access) · [Errors](#errors) · [Acting for an owner](#acting-for-an-owner)
-- [Owners and limits](#owners-and-limits) · [Suspension](#suspension) · [Default template](#default-template)
+- [Owners and limits](#owners-and-limits) · [Guards](#guards) · [Suspension](#suspension) · [Default template](#default-template)
 - [Keys](#keys) · [Secrets](#secrets) · [Agent accounts](#agent-accounts)
-- [Nodes](#nodes) · [Join tokens](#join-tokens)
+- [Nodes](#nodes) · [Join tokens](#join-tokens) · [Nodes of an owner](#nodes-of-an-owner)
 - [Usage](#usage) · [Events](#events)
 - [Changes to the public API](#changes-to-the-public-api) · [Login with a browser](#login-with-a-browser)
 - [Upgrades and old versions](#upgrades-and-old-versions) · [Not in this contract](#not-in-this-contract)
@@ -49,7 +49,9 @@ Conventions are those of [API.md](API.md#errors-and-limits): JSON, [strict bodie
 {"version": "0.2.0", "features": ["keys", "secrets", "limits"], "event_retention_sec": 2592000, "usage_grace_sec": 86400}
 ```
 
-The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events`, `agent_accounts`, `queue` and `moves`. One is there only when all of it works.
+The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events`, `agent_accounts`, `queue`, `owner_guard`, `disk_usage`, `owner_nodes` and `moves`. One is there only when all of it works.
+
+A server without a name refuses the fields that belong to it with `400`, so send them only when it is there.
 
 ## Errors
 
@@ -69,6 +71,7 @@ The body is the one of [API.md](API.md#errors-and-limits). These codes are new, 
 | `409` | `default_missing` | The default of the owner is gone or not ready | no |
 | `409` | `snapshot_is_default` | The snapshot is the default of its owner | no |
 | `409` | `node_too_old` | No node that could take it knows how | no |
+| `403` | as in [`starts_blocked`](#no-starts) | The owner may not start sandboxes now. The answer also has a `url` when one was set | no |
 | `410` | `cursor_expired` | The events after this cursor are not all kept any more | no |
 
 `limit_exceeded` and `quota_exceeded` (`429`, as today) also have a `limit`:
@@ -107,7 +110,7 @@ An owner is there from its first key or sandbox, or from the first `PATCH` or su
 | --- | --- | --- |
 | `GET` | `/admin/v1/owners` | List, by id, in pages. `suspended=true` or `false` |
 | `GET` | `/admin/v1/owners/{owner}` | One, with what it uses (`in_use`) |
-| `PATCH` | `/admin/v1/owners/{owner}` | `{"limits"?, "default"?}`. Makes it if there is none |
+| `PATCH` | `/admin/v1/owners/{owner}` | `{"limits"?, "default"?, "starts_blocked"?}`. Makes it if there is none |
 
 ```http
 PATCH /admin/v1/owners/ws_7f3k
@@ -146,6 +149,140 @@ PATCH /admin/v1/owners/ws_7f3k
 - **Storage** is known only when it is written. While an owner is at or over the limit, what the table says is refused. A snapshot that turns out not to fit fails, with the reason in its `error`, and its files are deleted. A sandbox that goes to sleep is never refused, because the other choice is to lose its work: it may take the owner over the limit. Sleeping, waking and deleting always work.
 - A key's own `max_concurrent` holds as well; the smaller one wins.
 - `GET /v1/me` shows the owner's clients their limits.
+
+## Guards
+
+With `owner_guard` in `features`. What of it ran where is in the [roadmap](ROADMAP.md).
+
+More limits for `PATCH /admin/v1/owners/{owner}`, for accounts that whoever runs the server can't trust yet, such as those of a free plan. Every one is optional. Left out, nothing changes for the owner, so a server that sets none works as before.
+
+```json
+{"limits": {
+   "max_snapshots": 5,
+   "max_requests": 32,
+   "max_starts": {"minute": 3, "hour": 50, "day": 100},
+   "idle_pause": {"min_sec": 1800, "max_sec": 1800, "can_disable": false},
+   "max_run": {"start_sec": 7200, "most_sec": 28800},
+   "cpu": "shared",
+   "egress_rate": {"bytes_per_sec": 6250000, "burst_bytes": 536870912}},
+ "starts_blocked": {"code": "card_required", "message": "Add a card to start your first sandbox.", "url": "https://app.example.com/billing"}}
+```
+
+`limits` still replaces all of them, old and new. `starts_blocked` is beside it and has its own `PATCH`: one without it leaves it as it is.
+
+| Limit | Holds for | Over it |
+| --- | --- | --- |
+| `max_snapshots` | Snapshots that are there or being made. Left out: 100, as before. `-1`: no limit | `429 quota_exceeded`, `limit.name` is `max_snapshots` |
+| `max_requests` | Requests at the same moment, see [below](#requests-at-the-same-moment) | `429 quota_exceeded`, `max_requests` |
+| `max_nodes` | [Nodes of its own](#nodes-of-an-owner), revoked ones left out. `0`: none | `429 quota_exceeded`, `max_nodes` |
+| `max_starts` | New sandboxes in a minute, an hour and a day, see [below](#starts) | `429 quota_exceeded`, `max_starts_minute`, `max_starts_hour` or `max_starts_day` |
+| `idle_pause` | After how long an idle sandbox is paused, see [below](#idle-pause) | `403 limit_exceeded`, `idle_pause_min_sec` or `idle_pause_max_sec` |
+| `max_run` | How long a sandbox runs until it is paused, see [below](#the-end-of-a-run) | It is paused |
+| `cpu` | `"shared"`: a sandbox that takes too much gets less, see [below](#shared-cpus) | It gets fewer vCPUs |
+| `egress_rate` | What leaves a sandbox, see [below](#outgoing-traffic) | It leaves more slowly |
+
+`GET` of the owner shows them, `in_use` also has `snapshots` and `starts` (`{"minute", "hour", "day"}`, only with `max_starts`), and `GET /v1/me` shows all of it to the owner's clients, `starts_blocked` too.
+
+**A change reaches running sandboxes within 10 seconds**, on all replicas and on every node that is connected; others get it when they return, before anything else can use them. Nothing is deleted, and nothing is paused at once: a `max_run` that is new for a running sandbox counts from the moment its node hears of it.
+
+### No starts
+
+While an owner has `starts_blocked`, whatever would start a sandbox is `403` with that `code`, `message` and `url`:
+
+```json
+{"error": "Add a card to start your first sandbox.", "code": "card_required", "retryable": false, "url": "https://app.example.com/billing"}
+```
+
+- That is a create, a fork, an import, and any call that would wake a sandbox that sleeps, over REST, MCP, SSH or a terminal. A preview or a desktop link of a sandbox that sleeps answers `403` without the code and the message: whoever opens it need not know why.
+- Sandboxes that run go on, with all calls to them, until they sleep. Reading, changing what needs no running sandbox, and deleting always work.
+- One that [waits for a place](#waiting-for-a-free-place) leaves the queue with this error when its turn comes.
+- `code` is 1 to 50 of `a-z 0-9 _` and begins with a letter. A code that Safepit uses itself is `400`. `message` is 1 to 500 bytes on one line. `url` is optional, `https`, and at most 2,000 bytes. `{}` ends it.
+- Unlike a [suspension](#suspension) it pauses nothing and doesn't stop `expires_at`.
+
+### Requests at the same moment
+
+`max_requests` counts what is open to the sandboxes of an owner at one moment, on all replicas together: exec, files, processes, terminals, the desktop, and tunnels, which carry SSH and ports. A tool of MCP that does one of these counts as that.
+
+- A stream, a terminal, a tunnel and a desktop viewer count for as long as they are open. A tunnel is one, however many connections it carries.
+- Not counted: requests that never reach a sandbox, such as lists and `GET` of one, creates and deletes, leases, wakes, and previews. People other than the owner open those, and could use up the limit.
+- One over the limit waits a moment, in case another is just ending, and is then `429` with `retryable: true` and `Retry-After`.
+- What a replica held that is gone stops counting within 30 seconds.
+- Counting begins when the limit is set: what was open before isn't counted.
+
+### Starts
+
+`max_starts` counts creates and forks, each copy of a fork as one. A CI runner is a create with [`run`](#a-sandbox-that-runs-one-command) and counts like any other. Waking, resuming, restoring in place, rebuilding and importing don't count.
+
+- `minute` and `hour` are the last 60 seconds and the last 60 minutes, `day` is the day in UTC. Each can be left out.
+- `Retry-After` is when there will be room for what was asked. A fork with more copies than the limit allows at all has none and is not `retryable`.
+- What was refused, or failed to start, doesn't count. Deleting a sandbox gives nothing back. The same request again with its `Idempotency-Key` counts once.
+- The check and the new sandbox are one transaction, so replicas can't exceed it together.
+- One that waits for a place counts when it starts. While there is no start left it goes on waiting.
+- Counting begins when the limit is set.
+
+### Idle pause
+
+`idle_pause_sec` is new in `POST /v1/sandboxes` and `PATCH /v1/sandboxes/{id}`, for owners without limits too: seconds until an idle sandbox is paused, `0` for the time of its node, `-1` for never.
+
+- `min_sec` and `max_sec` are the least and the most. `max_sec` can be left out only with `can_disable`, and is then no limit. What a sandbox has is always brought within them, whether it came from a request, a key or its node, and for sandboxes that are there too. The value that was set is kept, and holds again when the limits allow it.
+- A **request** for something outside is refused, as for every limit. `-1` needs `can_disable: true`; without `idle_pause` in the limits, it is allowed.
+- `idle_pause_sec` in a `Sandbox` is what holds now. It isn't there when only the node decides.
+- A key whose policy has an `idle_pause_sec` can ask for less than that, not for more. `-1` can't be together with `idle_delete_sec`.
+- `PATCH` wakes nothing, and needs the node: `503` while that isn't connected, `409 node_too_old` when it doesn't know the field.
+- `sp create --idle-pause 30m`, `sp set --idle-pause never`, and for the owner `sp owner set --idle-pause 30m..30m` ([CLI.md](CLI.md#limits-of-an-owner)).
+
+### The end of a run
+
+A **run** begins when a sandbox is made, wakes or is resumed. With `max_run` it ends `start_sec` later. Each call from outside moves the end to `start_sec` from then, but never past `most_sec` from the beginning.
+
+- **Calls from outside** are exec, files, processes, the desktop API, opening a terminal, a tunnel or a desktop viewer, and what the client then sends through a terminal or a tunnel. MCP tools count as what they do.
+- **Not:** processes in the background, output, [leases](API.md#leases), previews, `wake`, and requests that don't reach the sandbox.
+- **At the end** the sandbox is paused with its memory, also in the middle of something, and `pause_reason` is `max_run`. Terminals, tunnels and streams are cut, and the program of a terminal ends with it. An `exec` whose caller waits for its answer isn't cut; it goes on with the next run. All of this is as for a [suspension](#suspension).
+- **The next call** wakes it, as after `idle`, and begins another run.
+- `run_ends_at` in `GET /v1/sandboxes/{id}` says when, while it runs.
+- **A sandbox with [`run`](#a-sandbox-that-runs-one-command)** would sleep for ever, since nobody calls it. Its command is stopped at the end, `run.state` is `interrupted` with `"reason": "max_run"` beside `error`, and `on_exit` holds as after any other end.
+- A pause for being idle ends a run too. The end is kept over a restart of the node; one that ends without a word forgets calls of the last 30 seconds.
+- The node looks every second, so the pause comes a little after `run_ends_at`. One that fails is tried again.
+- An editor or a script that connects again by itself is the next call, and begins another run.
+- `sp owner set --max-run 2h..8h` sets it from the command line.
+
+### Shared CPUs
+
+With `"cpu": "shared"` a sandbox can lose vCPUs for a while, for one of two reasons. It never gets less than 1, so one with 1 vCPU keeps it.
+
+| `reason` | When | vCPUs | Until |
+| --- | --- | --- | --- |
+| `busy_server` | Programs on its node have to wait for a CPU, and the sandbox used more than 1 vCPU on average over 15 minutes | Half of its own; 1 when the node is very busy | The node has room again, 6 hours at most |
+| `constant_use` | It used at least 90% of the vCPUs it may have, over 60 minutes of running | 1 | 24 hours later, and 24 more from each time that it goes on like that |
+
+`GET /v1/sandboxes/{id}` has it while it holds; `vcpus` can be a fraction, such as 1.5 for half of 3:
+
+```json
+"cpu_limit": {"vcpus": 1, "reason": "constant_use", "since": "2027-01-10T09:00:00Z", "until": "2027-01-11T09:00:00Z"}
+```
+
+- **`constant_use` belongs to the owner**, not to the sandbox: all its sandboxes have 1 vCPU until then, new ones and forks too, on every node, whatever is paused, moved, restarted or deleted meanwhile. The owner then has `"cpu_limited": {"since", "until"}`.
+- `DELETE /admin/v1/owners/{owner}/cpu-limit` ends it at once and answers with the owner. It can be repeated. The 60 minutes begin again.
+- Limits without `cpu` end both at once.
+- With both, the smaller number of vCPUs holds, and its reason is shown. A sandbox that has 1 vCPU anyway shows none; it can still be the one whose `constant_use` limits the others.
+- Time with a `busy_server` limit doesn't count towards `constant_use`: using up the little that is left says nothing. Time asleep counts for neither.
+- **What was used is counted for each sandbox.** One that is deleted within the 60 minutes takes its count with it, and so does one that wakes on another node.
+- `size` stays what it was, and the programs in the sandbox see all of its vCPUs. [Usage](#usage) counts them all as well.
+- **How busy a node is** comes from the pressure that Linux measures (PSI). Limited sandboxes wait as well, so it is busy only while it has hardly any CPU time to spare too, and it gives vCPUs back one sandbox at a time, once there is room for them. From where on it is busy, and all the times above, are settings of the node ([`--shared-cpu`](CONFIGURATION.md#shared-cpus)). One whose kernel doesn't measure it never has `busy_server`; `sp doctor` says so.
+- Firecracker with its jailer, and gVisor with cgroup v2. The `local` runtime can't limit a CPU, nor can Firecracker with `--no-jailer`: there `cpu` changes nothing, and the node logs it.
+- `sp owner set --cpu shared` sets it from the command line.
+
+### Outgoing traffic
+
+`egress_rate` is one bucket for each sandbox: `burst_bytes` at full speed, which come back at `bytes_per_sec`, and that rate once they are used up.
+
+- It holds for all that leaves the sandbox together: requests to the internet, SSH and other tunnels, previews, and the answers of exec, files, terminals and the desktop.
+- What comes in is not limited.
+- The bucket fills while the sandbox sleeps. A new sandbox and a fork begin with a full one, and so does one that wakes on another node.
+- What leaves counts as it does on the wire, with headers and encryption, also when the egress policy then refuses it. What the node itself asks a sandbox doesn't count, nor does the output of a command that is read again from the history.
+- Nothing is lost or refused: whoever sends has to wait. Connections that send at the same time take turns.
+- `bytes_per_sec` is at least 1024, and `burst_bytes` can be 0. Another rate holds within seconds, also for connections that are open.
+- `sp owner set --egress-rate 6.25,512` sets it from the command line, in MB a second and MiB.
 
 ## Suspension
 
@@ -350,6 +487,8 @@ A sandbox can go to another node with its memory, files, id and preview URLs, fo
 - `state` of a move is `waiting`, `done`, `failed` or `checked`. `note` says why it waits or failed.
 - `timeout_sec` (600 by default, a day at most) is for sandboxes that are in use or find no room. Those are tried again until then. `force` cuts what they have open.
 - `check` moves nothing and doesn't cordon. A check of something that is being moved is `409`.
+- The [guards](#guards) of its owner move with it: a move begins no new run, and a sandbox whose owner may start none goes on.
+- Sandboxes don't move to or from the [nodes of an owner](#nodes-of-an-owner): a drain of such a node answers `409`.
 - A sandbox that was just being made when the drain began may not be in it: `empty` is then `false`, and a second `POST` takes it too. `POST` asks again for all that is left.
 
 ## Join tokens
@@ -359,6 +498,45 @@ A sandbox can go to another node with its memory, files, id and preview URLs, fo
 | `GET` | `/admin/v1/join-tokens` | List |
 | `POST` | `/admin/v1/join-tokens` | `{"ttl_sec"?, "max_uses"?}` → `201` with `token`, shown only here |
 | `DELETE` | `/admin/v1/join-tokens/{token}` | Revoke it, by its id → `204`. Nodes that joined with it stay |
+
+## Nodes of an owner
+
+With `owner_nodes` in `features`. What of it ran where is in the [roadmap](ROADMAP.md).
+
+A customer joins machines of its own. Such a node gets only sandboxes of its owner, and never those of anybody else: not by a create, a fork, an import, the queue, or a wake.
+
+| Method | Path | |
+| --- | --- | --- |
+| `GET` · `POST` | `/admin/v1/owners/{owner}/join-tokens` | As for [join tokens](#join-tokens). Nodes that join with one belong to the owner |
+| `DELETE` | `/admin/v1/owners/{owner}/join-tokens/{token}` | Revoke it |
+| `GET` | `/admin/v1/owners/{owner}/nodes` | Its nodes |
+| `GET` · `PATCH` | `/admin/v1/owners/{owner}/nodes/{node}` | As for [nodes](#nodes) |
+| `POST` | `/admin/v1/owners/{owner}/nodes/{node}/rotate` · `/revoke` | As for [nodes](#nodes) |
+
+- `owner_id` is on such a node and such a token, in all lists. Without it, a node is for every owner. Under `/owners/{owner}` there are only its own; any other is `404`.
+- A node stays whose it is, also offline and revoked. Ids are one list for the whole server, and `sp join` takes the name of the machine without `--id`: with an id that is taken by somebody else a node gets `409`, whatever its token.
+- It joins by a tunnel. One that says it has a `url` is refused with `400`, since the gateway would call whatever is there.
+- `max_nodes` in the owner's `limits` is how many it may have: `429 quota_exceeded` for a token or a node over it. `0` is none, left out is no limit.
+- `placement` in `POST /v1/sandboxes` is `own` or `shared`. Left out, it is `own` for an owner with a node that is ready, else `shared`. A request that names one never gets the other.
+  - `ready` is the `state` of the node. One that is full or cordoned is ready, so the create is `503` and doesn't go to a node of the server; one that is offline isn't.
+  - `own` without any node of its own is `409`, and with none that is there `503`.
+- Nothing moves between the two. Forks stay on the side of their source, whatever `elsewhere` says. A snapshot stays on the node of the owner that made it, also when that node says it shares a store, and a sandbox from it starts there: `placement` can be left out, and the other side is `409`. An image is imported where a create without `placement` goes.
+- `max_sandboxes`, `max_starts`, `max_storage_mib` and the other limits count both sides together.
+- [Guards](#guards) that protect the machines of the server, `cpu` and `egress_rate`, don't hold on the owner's own nodes. The others do. An older node of the owner that doesn't know those two is used all the same.
+
+### What such a node can do
+
+Whoever has the machine can read and change all that is on it, so treat what runs there as theirs.
+
+| It gets | It never gets |
+| --- | --- |
+| The sandboxes that its owner places there: files, memory, environment, what goes in and out | Anything about a sandbox, a snapshot or a secret of another owner, not even an id |
+| The values of secrets that those sandboxes use, and the sessions of agents in them. On a node of the server the guest never sees these; here the machine does | Secrets of its owner that no sandbox there uses |
+| Its own node token | API keys, the join token of the server, the keys of the snapshot store, the cluster secret |
+
+It may also ignore what it is told: not pause a sandbox, not delete it, or say something else about it. So the server believes it only about sandboxes of its owner that are recorded on it, and what it counts is bounded by what an hour can have. `limits` that the server checks by itself hold anyway: `max_sandboxes`, `max_starts`, `max_requests`, `starts_blocked`.
+
+The server decides where a sandbox goes, and the database refuses one on the node of another owner, before that node is told anything.
 
 ## Usage
 
@@ -375,7 +553,7 @@ A node counts how long each of its sandboxes **ran**: from the moment it runs un
 
 ```json
 {"from": "2027-01-01T00:00:00Z", "to": "2027-02-01T00:00:00Z", "final": true, "final_before": "2027-02-03T08:00:00Z",
- "items": [{"owner_id": "ws_7f3k", "active_ms": 7200000, "vcpu_ms": 14400000, "memory_mib_sec": 29491200,
+ "items": [{"owner_id": "ws_7f3k", "active_ms": 7200000, "vcpu_ms": 14400000, "memory_mib_sec": 29491200, "disk_mib_sec": 117964800,
             "egress_bytes_in": 1048576, "egress_bytes_out": 20480}],
  "unmetered_nodes": []}
 ```
@@ -388,6 +566,21 @@ A node counts how long each of its sandboxes **ran**: from the moment it runs un
 - `--history-retention` also deletes usage of that age. A period that begins before what is kept is `400`, not a smaller number.
 - Not in the period: what a sandbox used that the server doesn't have any more, or never had.
 - Nodes from before this version don't count. Those that have sandboxes are in `unmetered_nodes`.
+
+### Disks and all traffic
+
+With `disk_usage` in `features`:
+
+- Each item has `disk_mib_sec`: the size chosen for the disk, in MiB, times the seconds that the sandbox existed. That is from its create to its delete, also while it is paused, hibernated, or its node is away. Waiting for a place and being `lost` don't count. A resize counts from when it is done. It doesn't say how full the disk is.
+- Final hours are as above. Counting begins with the upgrade of the server, also for sandboxes from before; for one of an older node whose size isn't known, once it is.
+- The server counts it by itself, without the nodes, so it is right up to the moment of the question, and `unmetered_nodes` doesn't matter for it. A replica of an older version beside this one can't make it wrong.
+- An owner whose sandboxes only sleep has items too, with `active_ms` of 0. A sandbox that failed to start counts until that was known.
+
+With `owner_guard`, `egress_bytes_out` has all that leaves a sandbox, as [`egress_rate`](#outgoing-traffic) counts it, and not only what goes through the egress proxy. This holds for all owners, on nodes with `guard_egress` in their `features`; an older one counts only the proxy. `egress_bytes_in` stays that of the proxy.
+
+With `owner_nodes`, what ran on [nodes of the owner](#nodes-of-an-owner) is in items of its own, with `"own_node": true`.
+
+### One sandbox
 
 `GET /v1/sandboxes/{id}` has the total of one sandbox while it lives, for the owner's own clients:
 
@@ -407,6 +600,7 @@ A node counts how long each of its sandboxes **ran**: from the moment it runs un
 
 | Type | When | In `data` |
 | --- | --- | --- |
+| `sandbox.cpu_limited`, `sandbox.cpu_restored` | A sandbox has [fewer vCPUs](#shared-cpus), or its own again. The one whose use led to `constant_use` has the first also when it keeps its vCPUs | The sandbox, with `cpu_limit`: the one that holds, or that has ended |
 | `sandbox.*` | As for [webhooks](API.md#webhooks) | The sandbox, as there, with the `key_id` that made it, and `actor` when the change came through the admin address with `X-Safepit-Actor` |
 | `snapshot.created` | A save or an import has begun | `snapshot`, with the state `creating` |
 | `snapshot.ready`, `snapshot.failed` | It is done, and can be used or not | `snapshot`; on failure with its `error` |
@@ -658,7 +852,7 @@ What the service must do:
 
 ## Upgrades and old versions
 
-**Database.** Migrations only add tables and columns, on SQLite and Postgres. A database that has been used by this version can still be opened by the one before, which knows nothing of what follows. [How they run](ARCHITECTURE.md#migrations) beside replicas that serve.
+**Database.** Migrations only add tables, columns and triggers, on SQLite and Postgres. A database that has been used by this version can still be opened by the one before, which knows nothing of what follows. [How they run](ARCHITECTURE.md#migrations) beside replicas that serve.
 
 **Gateways.** Replicas of different versions can run together during an upgrade, but the old ones apply neither limits nor suspensions. Upgrade all of them before you set the first. A key whose policy has `agent_accounts` is refused by an old gateway, and an old one deletes a sandbox whose command has ended with the reason `timeout`.
 
@@ -674,12 +868,16 @@ What the service must do:
 | Usage | Not counted; the node is in `unmetered_nodes` |
 | Events | Those of the gateway; what the node does by itself is `reconciled` |
 | Who ran a command | `by` isn't there |
+| [Guards](#guards). Also `idle_pause_sec` of `-1`, whoever asks for it | `max_snapshots`, `max_requests` and `max_starts` hold, since the gateway checks them. An owner with any of the others gets no sandbox there: `409 node_too_old`. For one that is there already they don't hold until the node is upgraded, except that the gateway refuses to wake it while starts are blocked |
+
+**Nodes of an owner.** Give out join tokens for them only when every replica is of this version. An older replica doesn't know whose a node is. It can't put a sandbox on the node of another owner, since the database refuses that, but the create fails with `500`. It doesn't know their join tokens either (`401`). Nodes of an older version can be nodes of an owner.
+
+**Going back.** An older gateway ignores [guards](#guards) that are set and applies none; its own `PATCH` of `limits` removes them. A node keeps what it knows of them in files of their own, not in the records of its sandboxes, so an older node can still take those back. It then applies none of them either.
 
 **Clients.** An older `sp` and older SDKs work. A gateway from before refuses the new fields with `400 unknown field`, which `sp` explains as "the server is too old".
 
 ## Not in this contract
 
-- **Nodes that belong to an owner.** A node and a join token would get an `owner_id`; now that field isn't there, which will go on meaning "for all".
 - **Images from private registries** and **runners for CI systems.** Both can use named secrets and `X-Safepit-Actor` as they are here.
 - **Deleting an owner.** Revoke its keys, then delete its sandboxes, snapshots, webhooks and secrets one by one, acting for it. Its usage stays.
 - **Admin tokens that can do less**, such as only read.

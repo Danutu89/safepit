@@ -17,9 +17,12 @@ import (
 // withNode is sb with what only its node knows.
 func withNode(c caller, sb store.Sandbox, ns proto.NodeSandbox) proto.Sandbox {
 	out := c.show(sb)
-	out.Rebuild, out.NextSize, out.PauseReason = ns.Rebuild, ns.NextSize, ns.PauseReason
+	out.Rebuild, out.NextSize, out.PauseReason, out.RunEndsAt, out.CPULimit = ns.Rebuild, ns.NextSize, ns.PauseReason, ns.RunEndsAt, ns.CPULimit
 	if ns.StateReason != "" {
 		out.StateReason = cleanReason(ns.StateReason)
+	}
+	if ns.IdlePauseSec != nil {
+		out.IdlePauseSec = *ns.IdlePauseSec
 	}
 	if ns.Size != nil {
 		out.Size = ns.Size
@@ -40,8 +43,12 @@ func (s *Server) handleResize(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	if upd.Name != nil || upd.TimeoutSec != nil { // the node has no part in it
-		if sb, err = s.change(r.Context(), callerOf(r), sb, upd); err != nil {
+	if upd.IdlePauseSec != nil && away != nil {
+		s.writeErr(w, r, away)
+		return
+	}
+	if upd.Name != nil || upd.TimeoutSec != nil || upd.IdlePauseSec != nil { // the node has no part in the first two
+		if sb, err = s.change(r.Context(), callerOf(r), sb, nc, upd); err != nil {
 			s.writeErr(w, r, err)
 			return
 		}
@@ -56,6 +63,12 @@ func (s *Server) handleResize(w http.ResponseWriter, r *http.Request) {
 	if err := s.mayGrow(r.Context(), callerOf(r), sb, nc, req); err != nil {
 		s.writeErr(w, r, err)
 		return
+	}
+	if req.DiskMiB != 0 || req.Restart { // the node has to wake it for that
+		if err := s.awake(r.Context(), callerOf(r).own, nc, sb); err != nil {
+			s.writeErr(w, r, err)
+			return
+		}
 	}
 	var ns proto.NodeSandbox
 	err = nc.do(r.Context(), http.MethodPatch, "/internal/v1/sandboxes/"+sb.ID, req, &ns)
@@ -81,8 +94,9 @@ func (s *Server) handleResize(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, code, withNode(callerOf(r), sb, ns))
 }
 
-// change gives sb the name and the end that upd has.
-func (s *Server) change(ctx context.Context, c caller, sb store.Sandbox, upd proto.UpdateSandboxRequest) (store.Sandbox, error) {
+// change gives sb, on the node nc, the name, the end and the idle time that upd
+// has, all or none of them, and returns it as it is now.
+func (s *Server) change(ctx context.Context, c caller, sb store.Sandbox, nc *nodeConn, upd proto.UpdateSandboxRequest) (store.Sandbox, error) {
 	ch := store.SandboxChange{Name: upd.Name}
 	if upd.Name != nil && *upd.Name != "" {
 		if err := checkSandboxName(*upd.Name); err != nil {
@@ -99,10 +113,23 @@ func (s *Server) change(ctx context.Context, c caller, sb store.Sandbox, upd pro
 			return sb, err
 		}
 	}
+	var n store.Node
+	if upd.IdlePauseSec != nil {
+		sec, on, err := s.newIdlePause(ctx, c, sb, *upd.IdlePauseSec)
+		if err != nil {
+			return sb, err
+		}
+		ch.IdlePauseSec, n = &sec, on
+	}
 	if err := s.cfg.Store.ChangeSandbox(ctx, sb.ID, ch); errors.Is(err, store.ErrNotFound) {
 		return sb, &apiError{code: http.StatusConflict, msg: "sandbox " + sb.ID + " is being deleted"}
 	} else if err != nil {
 		return sb, s.storeErr(err)
+	}
+	if ch.IdlePauseSec != nil { // the next call must find it there
+		if err := s.tellGuard(context.WithoutCancel(ctx), n, nc, sb); err != nil && !errors.Is(err, errNotTold) {
+			s.log.Warn("a node was not told after how long a sandbox is paused, will retry", "sandbox", sb.ID, "node", sb.NodeID, "err", err)
+		}
 	}
 	return s.ownSandbox(ctx, c, sb.ID)
 }
@@ -146,11 +173,12 @@ func updateRequest(r *http.Request) (proto.UpdateSandboxRequest, error) {
 		Restart    bool    `json:"restart"`
 		Name       *string `json:"name"`
 		TimeoutSec *int    `json:"timeout_sec"`
+		IdlePause  *int    `json:"idle_pause_sec"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		return proto.UpdateSandboxRequest{}, err
 	}
-	req := proto.UpdateSandboxRequest{ResizeRequest: proto.ResizeRequest{Restart: body.Restart}, Name: body.Name, TimeoutSec: body.TimeoutSec}
+	req := proto.UpdateSandboxRequest{ResizeRequest: proto.ResizeRequest{Restart: body.Restart}, Name: body.Name, TimeoutSec: body.TimeoutSec, IdlePauseSec: body.IdlePause}
 	if err := checkSize(body.VCPUs, body.MemoryMiB, body.DiskMiB); err != nil {
 		return proto.UpdateSandboxRequest{}, err
 	}
@@ -159,12 +187,12 @@ func updateRequest(r *http.Request) (proto.UpdateSandboxRequest, error) {
 			*to = *given
 		}
 	}
-	size, about := req.ResizeRequest != (proto.ResizeRequest{}), req.Name != nil || req.TimeoutSec != nil
+	size, about := req.ResizeRequest != (proto.ResizeRequest{}), req.Name != nil || req.TimeoutSec != nil || req.IdlePauseSec != nil
 	if size && about {
-		return bad("send name and timeout_sec in one request, and vcpus, memory_mib, disk_mib and restart in another")
+		return bad("send name, timeout_sec and idle_pause_sec in one request, and vcpus, memory_mib, disk_mib and restart in another")
 	}
 	if !size && !about {
-		return bad("nothing to change: send name or timeout_sec, or at least one of vcpus, memory_mib, disk_mib, restart")
+		return bad("nothing to change: send name, timeout_sec or idle_pause_sec, or at least one of vcpus, memory_mib, disk_mib, restart")
 	}
 	return req, nil
 }

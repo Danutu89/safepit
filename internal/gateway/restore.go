@@ -38,6 +38,9 @@ func (s *Server) restoreSandbox(ctx context.Context, c caller, sb store.Sandbox,
 	if !snapshotOn(sn, node) {
 		return conflict("the snapshot " + sn.Name + " is on the node " + sn.NodeID + " and the sandbox on " + sb.NodeID + ", which can't use it: create a new sandbox from the snapshot")
 	}
+	if err := s.awake(ctx, c.own, nc, sb); err != nil {
+		return store.Sandbox{}, err
+	}
 	if _, err := s.fits(ctx, c, sb, nc, false); err != nil {
 		return store.Sandbox{}, err
 	}

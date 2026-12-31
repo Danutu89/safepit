@@ -34,7 +34,7 @@ Every remote command also accepts `--url URL` to target a different gateway for 
 | `sp firewall get \| set <id>` | View or change which sites a running sandbox can reach |
 | `sp access ls \| approve \| deny` | Decide what agents asked their sandboxes to reach |
 | `sp jobs ls \| logs \| wait \| kill <id>` | Follow and end what `sp exec --background` started |
-| `sp set <id> [--name N] [--timeout D]` | Change the name of a sandbox, or when it is deleted |
+| `sp set <id> [--name N] [--timeout D] [--idle-pause D]` | Change the name of a sandbox, when it is deleted, or after how long without a call it is paused |
 | `sp resize [flags] <id>` | Change the CPUs, memory or disk of a sandbox, keeping its files |
 | `sp pause <id>` · `sp resume <id>` | Stop a sandbox until you resume it |
 | `sp webhook create \| ls \| …` | Be told over HTTPS what happens to your sandboxes |
@@ -183,7 +183,9 @@ sbogxun5daad4rcird
 | `--snapshot NAME` | — | Start from a [snapshot](#sp-snapshot), by name or id, in the place of a template (not with an [agent login](#sp-agent)) |
 | `--name N` | — | What to call it, for people: 1 to 100 characters on one line. [`sp set`](#sp-set) changes it |
 | `--timeout D` | none | Sandbox lifetime such as `30m` or `2h` (minimum `1s`). [`sp set`](#sp-set) changes it |
+| `--idle-pause D` | that of the server | Pause it after this long without a call, such as `30m`, or `never` |
 | `--queue D` | off | With as many sandboxes as allowed: [wait](ADMIN-API.md#waiting-for-a-free-place) up to this long (`1m` to `24h`) for a free place instead of failing. The id is printed at once, and stderr says that it waits; [`sp ls`](#sp-ls) shows when it runs. Not with `--setup-file`, `--devcontainer` or `sp code` |
+| `--placement own\|shared` | `own` when you have one that is ready | Run it on a [node of yours](ADMIN-API.md#nodes-of-an-owner), or on one of the server |
 | `-e K=V` | — | Environment variable inside the sandbox (repeatable) |
 | `--env-file PATH` | — | Read `KEY=VALUE` lines from a file (repeatable) |
 | `--secret NAMES` | — | Named [secrets](#secrets) injected by the proxy (comma-separated, repeatable) |
@@ -354,6 +356,7 @@ job 4242  npm run dev
 
 - It wakes nothing: the jobs of a paused sandbox are not listed. The state says whether the next command wakes it or `sp resume` has to.
 - The size is there only on servers with Firecracker.
+- `pauses` says when its [longest time](ADMIN-API.md#the-end-of-a-run) is over, for an owner that has one. `vCPUs now` is there while it has [fewer than its size says](ADMIN-API.md#shared-cpus).
 - `--json` prints the sandbox as the [API](API.md) has it, with the running jobs in `jobs` (`null` when they were not asked for).
 
 ## `sp exec`
@@ -771,7 +774,7 @@ Good to know:
 
 ## `sp set`
 
-Changes the name of a sandbox, or when it is deleted.
+Changes the name of a sandbox, when it is deleted, or after how long without a call it is paused.
 
 ```sh
 $ sp set --name "Login page" --timeout 24h sbogxun5daad4rcird
@@ -784,6 +787,7 @@ sbogxun5daad4rcird is "Login page" and is not deleted by itself
 | --- | --- |
 | `--name N` | What to call it, for people: 1 to 100 characters on one line. `--name ""` removes the name |
 | `--timeout D` | Delete it this long **from now**, such as `30m` or `24h`, or `never` |
+| `--idle-pause D` | Pause it after this long without a call, such as `30m`, or `never`; `default` is the time of the server. The node of the sandbox must be connected |
 | `--json` | Print the full sandbox JSON |
 
 Good to know:
@@ -1131,7 +1135,7 @@ Extra or misplaced positional arguments fail without changing anything (the same
 | `sp secret set <name> \| ls \| rm <name>` | Manage host-side [secrets](#secrets) | [API.md](API.md#named-secrets) |
 | `sp owner ls \| set <owner> \| suspend <owner> \| resume <owner>` | [Limits](#limits-of-an-owner), default template and suspension of all that an owner has | [ADMIN-API.md](ADMIN-API.md#owners-and-limits) |
 | `sp migrate [--check]` | Bring the database up to date before a new version starts | [below](#sp-migrate) |
-| `sp token create \| ls \| revoke <id>` | Manage worker join tokens | [TOKENS.md](TOKENS.md) |
+| `sp token create \| ls \| revoke <id>` | Manage worker join tokens. With `create --owner O` the nodes that join are [for that owner only](ADMIN-API.md#nodes-of-an-owner) | [TOKENS.md](TOKENS.md) |
 | `sp node ls \| rotate <id> \| revoke <id>` | View, rotate, or revoke worker node tokens | [TOKENS.md](TOKENS.md) |
 | `sp node cordon <id> \| uncordon <id>` | Stop giving a node new sandboxes, or start again; those it has go on | [ADMIN-API.md](ADMIN-API.md#nodes) |
 | `sp node drain <id>` | Move everything off a node, for a reboot of its host | [below](#sp-node-drain-and-sp-node-move) |
@@ -1280,6 +1284,11 @@ default: -
 ```
 
 - `--max-vcpus`, `--max-memory` and `--max-disk` are for one sandbox; `--max-storage` is for snapshots and hibernated sandboxes together. `none` is no limit, also over `--max-sandboxes-per-owner`; `unset` is that of the server. Limits that you don't name stay.
+- `--max-snapshots`, `--max-requests` (to the sandboxes at the same moment) and `--max-starts-minute`, `--max-starts-hour` and `--max-starts-day` (creates and forks) are for owners that you don't know well yet: see [guards](ADMIN-API.md#guards). That an owner may start nothing at all, with a message of yours, only the admin API can set; `sp owner ls` shows it as `starts-blocked`.
+- `--max-nodes` is how many [nodes of its own](ADMIN-API.md#nodes-of-an-owner) the owner may join; `0` is none.
+- `--idle-pause LEAST..MOST`, such as `30m..2h`, is what a sandbox may have as the time without a call after which it is paused; with `never` as the most it may also stay awake. `--max-run START..MOST`, such as `2h..8h`, pauses one that long after it woke or was last called, and at the latest after the most. See [guards](ADMIN-API.md#idle-pause).
+- `--cpu shared` takes vCPUs from sandboxes that [use too much](ADMIN-API.md#shared-cpus), for a while; `unset` gives them back at once. `sp owner ls` shows `cpu-limited-until` while all sandboxes of the owner have 1.
+- `--egress-rate RATE,BURST`, such as `6.25,512`, is how fast data [leaves a sandbox](ADMIN-API.md#outgoing-traffic): 512 MiB at full speed, then 6.25 MB a second.
 - `--default T` is the template that sandboxes start from when a create names none, and `--default-snapshot S` a snapshot of the owner in its place. `--default ""` removes either. `--default-vcpus`, `--default-memory` and `--default-disk` are the size of such a sandbox; by themselves they change that of the default that is there.
 - `sp owner suspend team-a --reason "Contact support."` stops the owner's keys at once and puts its sandboxes to sleep within seconds. Nothing is deleted. Its clients see the reason. `sp owner resume team-a` ends it.
 - `sp owner ls` shows what each owner has, uses and may use.

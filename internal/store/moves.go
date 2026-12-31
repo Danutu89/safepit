@@ -95,7 +95,7 @@ func (m *Memory) FinishMove(ctx context.Context, id, moveID string, evs ...Event
 		if moveID == "" || s.MoveID != moveID {
 			return false
 		}
-		s.NodeID, s.MoveID, s.MoveTo, s.Suspended = s.MoveTo, "", "", ""
+		s.NodeID, s.MoveID, s.MoveTo, s.Suspended, s.GuardDue = s.MoveTo, "", "", "", true
 		s.Moves++
 		return true
 	}, evs...)
@@ -177,9 +177,9 @@ func (s *SQL) BeginMove(ctx context.Context, id, moveID, from, to string) error 
 }
 
 func (s *SQL) FinishMove(ctx context.Context, id, moveID string, evs ...Event) error {
-	return s.changeWith(ctx, evs, `UPDATE sandboxes SET node_id = move_to, move_id = '', move_to = '', moves = moves + 1, suspended = '', updated_at = ?
+	return s.changeWith(ctx, evs, `UPDATE sandboxes SET node_id = move_to, move_id = '', move_to = '', moves = moves + 1, suspended = '', guard_due = ?, updated_at = ?
 		WHERE id = ? AND deleted_at IS NULL AND move_id = ? AND move_id <> ''`,
-		s.timeArg(time.Now().UTC()), id, moveID)
+		s.boolArg(true), s.timeArg(time.Now().UTC()), id, moveID)
 }
 
 func (s *SQL) CancelMove(ctx context.Context, id, moveID string) error {
@@ -239,7 +239,7 @@ func (s *SQL) PruneMoves(ctx context.Context, before time.Time) error {
 	return err
 }
 
-// movesSchema is migration 35.
+// movesSchema is migration 39.
 func movesSchema(pg bool) string {
 	add, at, no, flag := "ALTER TABLE sandboxes ADD COLUMN ", "INTEGER", "0", "INTEGER"
 	if pg {
@@ -263,5 +263,5 @@ CREATE TABLE IF NOT EXISTS sandbox_moves (
 );`
 }
 
-// movingIndex is migration 37.
+// movingIndex is migration 41.
 const movingIndex = "CREATE INDEX IF NOT EXISTS sandboxes_moving ON sandboxes (move_to) WHERE move_id <> '' AND deleted_at IS NULL"

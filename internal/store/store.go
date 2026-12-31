@@ -53,7 +53,11 @@ type APIKey struct {
 
 // Node is a worker (safepitd) known to the gateway.
 type Node struct {
-	ID        string `json:"id"`
+	ID string `json:"id"`
+	// OwnerID is whose node it is: only sandboxes of that owner go there. It is
+	// empty for a node that is there for every owner. It never changes, see
+	// own_nodes.go.
+	OwnerID   string `json:"owner_id,omitempty"`
 	URL       string `json:"url"`
 	Runtime   string `json:"runtime"`
 	Capacity  int    `json:"capacity"`
@@ -153,6 +157,10 @@ type Sandbox struct {
 	// one of the Suspended* marks. MarkSuspended changes it, and UpdateSandbox
 	// clears it when the sandbox moves to another node.
 	Suspended string `json:"suspended,omitempty"`
+	// GuardDue says that its node may not know what the owner may do now.
+	// SetOwner sets it, MarkGuarded clears it, and UpdateSandbox sets it when the
+	// sandbox moves to another node.
+	GuardDue bool `json:"guard_due,omitempty"`
 	// OwnerSuspendedAt is there while the owner is suspended. The store fills
 	// it in.
 	OwnerSuspendedAt *time.Time `json:"-"`
@@ -202,6 +210,8 @@ type SandboxChange struct {
 	// Expires: ExpiresAt is written, nil for never.
 	Expires   bool
 	ExpiresAt *time.Time
+	// IdlePauseSec, which its node then has to be told.
+	IdlePauseSec *int
 }
 
 // SandboxCursor is the place of a sandbox in the order of ListSandboxes.
@@ -351,6 +361,7 @@ type Store interface {
 	EventStore
 	QueueStore
 	MoveStore
+	GuardStore
 
 	Close() error
 }

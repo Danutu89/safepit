@@ -136,7 +136,7 @@ func TestUsagePagesOfAnySize(t *testing.T) {
 				}
 			}
 			for _, st := range []store.UsageStore{mem, s} {
-				must(t, st.AddUsage(ctx, "n", l, at.Add(30*time.Minute)))
+				must(t, st.AddUsage(ctx, store.UsageSource{Name: "n"}, l, at.Add(30*time.Minute)))
 			}
 		}
 		for _, hours := range []int{1, 23, 24, 72, 24 * 9} {
@@ -192,6 +192,7 @@ func TestReadsOfBigAccountsUseAnIndex(t *testing.T) {
 		// The hours of the owners of the page, in the period.
 		"usage":      {"SEARCH usage_hours USING INDEX usage_hours_owner (owner_id=? AND hour>? AND hour<?)", 1, "usage_hours_hour"},
 		"usage next": {"SEARCH usage_hours USING INDEX usage_hours_owner (owner_id=? AND hour>? AND hour<?)", 1, "usage_hours_hour"},
+		"disks":      {"SEARCH disk_spans USING INDEX sqlite_autoindex_disk_spans_1 ((owner_id,sandbox_id)>(?,?))", 1, "TEMP B-TREE"},
 		// And a key's sandboxes stay in order.
 		"key": {"sandboxes_owner_created (owner_id=?)", 1, "TEMP B-TREE"},
 	} {

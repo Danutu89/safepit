@@ -9,7 +9,7 @@ import (
 
 // ---- replicas ----
 
-// replicaNamesSchema is migration 36: which process each replica is.
+// replicaNamesSchema is migration 40: which process each replica is.
 func replicaNamesSchema(pg bool) string {
 	add := "ALTER TABLE replicas ADD COLUMN "
 	if pg {
@@ -31,8 +31,10 @@ func (s *SQL) RegisterReplica(ctx context.Context, r Replica, staleBefore time.T
 		if _, err := tx.ExecContext(ctx, s.rebind("DELETE FROM replicas WHERE heartbeat_at < ?"), s.timeArg(staleBefore)); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, s.rebind("DELETE FROM node_routes WHERE replica_id NOT IN (SELECT id FROM replicas)")); err != nil {
-			return err
+		for _, of := range []string{"node_routes", "owner_requests"} {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM "+of+" WHERE replica_id NOT IN (SELECT id FROM replicas)"); err != nil {
+				return err
+			}
 		}
 		_, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO replicas (id, internal_addr, started_at, heartbeat_at, draining, version, host, instance)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -70,8 +72,10 @@ func (s *SQL) updateReplica(ctx context.Context, query string, args ...any) erro
 
 func (s *SQL) DeleteReplica(ctx context.Context, id string) error {
 	return s.withTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, s.rebind("DELETE FROM node_routes WHERE replica_id = ?"), id); err != nil {
-			return err
+		for _, of := range []string{"node_routes", "owner_requests"} {
+			if _, err := tx.ExecContext(ctx, s.rebind("DELETE FROM "+of+" WHERE replica_id = ?"), id); err != nil {
+				return err
+			}
 		}
 		_, err := tx.ExecContext(ctx, s.rebind("DELETE FROM replicas WHERE id = ?"), id)
 		return err
@@ -188,7 +192,12 @@ func (s *SQL) addSandboxes(ctx context.Context, tx *sql.Tx, sbs []Sandbox, q Quo
 			return err
 		}
 	}
+	if err := s.addStarts(ctx, tx, o, sbs, q.now()); err != nil {
+		return err
+	}
+	due := guardText(o.Guard()) != ""
 	for _, sb := range sbs {
+		sb.GuardDue = due
 		var one int
 		err := tx.QueryRowContext(ctx, s.rebind("SELECT 1 FROM sandboxes WHERE id = ? LIMIT 1"), sb.ID).Scan(&one)
 		if err == nil {

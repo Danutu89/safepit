@@ -15,7 +15,7 @@ import (
 // agentTemplate has the coding agents.
 const agentTemplate = "coding-agent"
 
-const createUsage = "usage: sp create [--template NAME | --snapshot NAME] [--name N] [--timeout D] [--queue D] [-e K=V]... [--env-file PATH]... [--secret NAMES]... [--agent-auth NAMES]... [--preview-auth public|token] [--metadata K=V]... [--allow HOSTS] [--preset NAME] [--vcpus N] [--memory SIZE] [--disk SIZE] [--setup-file PATH] [--devcontainer [PATH]] [--upload] [--json] [--url URL]"
+const createUsage = "usage: sp create [--template NAME | --snapshot NAME] [--name N] [--timeout D] [--idle-pause D|never] [--queue D] [-e K=V]... [--env-file PATH]... [--secret NAMES]... [--agent-auth NAMES]... [--preview-auth public|token] [--metadata K=V]... [--allow HOSTS] [--preset NAME] [--vcpus N] [--memory SIZE] [--disk SIZE] [--setup-file PATH] [--devcontainer [PATH]] [--upload] [--json] [--url URL]"
 
 const codeUsage = "usage: sp code [--timeout D] [--allow HOSTS] [flags of sp create]"
 
@@ -43,6 +43,9 @@ func createCommand(name string, args []string) error {
 	from := fs.String("snapshot", "", "start from this snapshot, a name or an id, in the place of a template (see sp snapshot)")
 	label := fs.String("name", "", "what to call it, for people; sp ls shows it")
 	timeout := fs.Duration("timeout", 0, "sandbox lifetime, e.g. 30m or 2h (0 = no expiry)")
+	idlePause := 0
+	idlePauseFlag(fs, func(sec int) { idlePause = sec })
+	placement := fs.String("placement", "", "own (a node of yours) or shared (default: own when you have one that is ready)")
 	queue := fs.Duration("queue", 0, "with as many sandboxes as allowed: wait up to this long for a free place, 1m to 24h (0 = fail)")
 	var envFlags, metaFlags cliKVFlag
 	fs.Var(&envFlags, "e", "environment variable KEY=VALUE (repeatable)")
@@ -203,6 +206,9 @@ func createCommand(name string, args []string) error {
 		MemoryMiB:   more.memory,
 		DiskMiB:     more.disk,
 		QueueSec:    queueSec,
+		Placement:   *placement,
+
+		IdlePauseSec: idlePause,
 	}
 	if prepare.dev != nil {
 		prepare.dev.resize(&req)

@@ -19,10 +19,12 @@ type Usage struct {
 type UsageItem struct {
 	OwnerID        string     `json:"owner_id"`
 	SandboxID      string     `json:"sandbox_id,omitempty" doc:"With by=sandbox"`
+	OwnNode        bool       `json:"own_node,omitempty" doc:"true: on nodes of the owner itself, which are never in one item with the others"`
 	Start          *time.Time `json:"start,omitempty" doc:"Of the hour or the UTC day, with by=hour or by=day"`
 	ActiveMs       int64      `json:"active_ms" doc:"How long sandboxes ran, together"`
 	VCPUMs         int64      `json:"vcpu_ms" doc:"active_ms times the vCPUs that each one had"`
 	MemoryMiBSec   int64      `json:"memory_mib_sec" doc:"Active seconds times the MiB of memory that each one had, rounded down"`
+	DiskMiBSec     int64      `json:"disk_mib_sec" doc:"The MiB chosen for each disk times the seconds that the sandbox existed, also asleep, rounded down"`
 	EgressBytesIn  int64      `json:"egress_bytes_in"`
 	EgressBytesOut int64      `json:"egress_bytes_out"`
 }

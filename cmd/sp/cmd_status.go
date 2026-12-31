@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"text/tabwriter"
@@ -88,6 +89,10 @@ func printStatus(st sandboxStatus, now time.Time) error {
 	if st.Size != nil {
 		row("size", sizeText(*st.Size))
 	}
+	if l := st.CPULimit; l != nil {
+		why := map[string]string{proto.CPUBusyServer: "its server is busy", proto.CPUConstantUse: "a sandbox of its owner used all of its CPU for too long"}[l.Reason]
+		row("vCPUs now", fmt.Sprintf("%g until %s at the latest: %s", l.VCPUs, l.Until.Local().Format("2006-01-02 15:04"), cmp.Or(why, l.Reason)))
+	}
 	if st.NextSize != nil {
 		row("next size", sizeText(*st.NextSize)+", after a restart: sp resize "+st.ID+" --restart")
 	}
@@ -98,6 +103,9 @@ func printStatus(st sandboxStatus, now time.Time) error {
 		expires = humanUntil(st.ExpiresAt.Sub(now))
 	}
 	row("expires", expires)
+	if st.RunEndsAt != nil {
+		row("pauses", humanUntil(st.RunEndsAt.Sub(now))+" at the latest, unless it is called; the next command wakes it")
+	}
 	for _, p := range st.Jobs {
 		row(fmt.Sprintf("job %d", p.PID), jobCommand(p))
 	}

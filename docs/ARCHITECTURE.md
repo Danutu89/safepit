@@ -354,9 +354,11 @@ For each request to a credentialed host, the proxy:
 
 The node writes the CA PEM to `/etc/safepit/ca.pem` and sets `NODE_EXTRA_CA_CERTS=/etc/safepit/ca.pem` and `SAFEPIT_CA_CERT=/etc/safepit/ca.pem`. The guest-agent also adds it to the system trust store on Debian, Ubuntu, Alpine, Fedora, RHEL, and openSUSE images. Images without a trust bundle are left alone.
 
-The proxy counts bytes upstream-to-guest (`in`) and guest-to-upstream (`out`) across plain HTTP, intercepted HTTPS, and `CONNECT` tunnels (`Proxy.Bytes()`). The node exposes `egress_bytes_in` and `egress_bytes_out`, and the gateway writes an `egress_bytes` usage event on destroy. A failed usage write is logged and never fails the destroy.
+The proxy counts bytes upstream-to-guest (`in`) across plain HTTP, intercepted HTTPS, and `CONNECT` tunnels (`Proxy.Bytes()`). What leaves (`out`) the node counts itself, where it reads from a guest (`internal/node/outgoing.go`): the connections that the guest opens to its proxy, and those that the node opens to the guest for exec, files, terminals, tunnels and previews. The same place holds a sandbox to the [`egress_rate`](ADMIN-API.md#outgoing-traffic) of its owner, by reading later. A guest so has to wait as with any slow connection, and what goes in never does. The node's own questions to the guest go over the same connections, and are marked as not leaving. The node exposes `egress_bytes_in` and `egress_bytes_out`, and the gateway writes an `egress_bytes` usage event on destroy. A failed usage write is logged and never fails the destroy.
 
 The node also counts, by the hour, how long each sandbox ran and its traffic (`internal/node/usage.go`), and sends totals with its heartbeats. The gateway adds what is new to the hour, or to the oldest hour that isn't final yet (`internal/store/usage.go`). [ADMIN-API.md](ADMIN-API.md#usage) has the guarantees.
+
+Disks need no counting: `disk_spans` has from when to when each sandbox had a disk of which size, and a question adds up what of that is in its period (`internal/store/disk_usage.go`). Triggers on `sandboxes` write the spans, so that every way to make, resize, lose or delete one does, also that of an older replica during an upgrade. A span only begins and ends now, so what has passed stays as it is.
 
 Live policy updates (`PUT` or `PATCH /v1/sandboxes/{id}/egress`) close any active tunnel or in-flight response that the new policy disallows. Connections to servers that wait for a next request (up to 16 per host and 64 per sandbox, for a minute) are closed at every update.
 
@@ -411,13 +413,22 @@ Idle sandboxes tie up host RAM. The node reaper (`node.Run`) moves them through 
 
 The reaper works on up to 4 sandboxes at once. A sandbox that takes long to hibernate holds up neither the others nor the next tick, which skips sandboxes still being worked on. A request for a sandbox that is being hibernated waits for the hibernation to finish.
 
-Sandboxes created with a [restricted key](API.md#policies-of-api-keys) can carry per-sandbox limits that persist across hibernation and restarts. `idle_pause_sec` overrides `--idle-timeout` even when idle pausing is off on the node. `idle_delete_sec` deletes a sandbox that stays paused or hibernated that long.
+Sandboxes created with a [restricted key](API.md#policies-of-api-keys) can carry per-sandbox limits that persist across hibernation and restarts. `idle_pause_sec`, which any client can also set for a sandbox, overrides `--idle-timeout` even when idle pausing is off on the node, and the [owner](ADMIN-API.md#idle-pause) can bound it. `idle_delete_sec` deletes a sandbox that stays paused or hibernated that long.
 
 The gateway reaper deletes sandboxes whose `timeout_sec` is over. Each node has its own round (`internal/gateway/reaping.go`): at most 8 of its sandboxes are destroyed at a time, and at most 16 of all nodes together, not counting those that have taken longer than 5 seconds, which wait for their node and not for the database. A destroy that hangs is given up after 30 seconds and tried again in a later round. Until then it holds up neither the other nodes nor the next tick, which skips a node whose round still runs. Right before each destroy the reaper reads `expires_at` again. With `--ha`, a replica that loses the lease begins no more destroys.
 
 For `idle_delete_sec`, the gateway reaper asks nodes which sandboxes qualify and sends deletes. Each node rechecks under the sandbox lock so a concurrent request wins. Nothing is deleted while a node is unreachable, time with background processes is not idle, and an `idle_delete_sec` shorter than `--idle-timeout` pulls pausing forward too.
 
 Any call to a sandbox that the reaper paused, hibernated since or not, resumes or restores it transparently (exec, files, preview, MCP). One that a client paused stays paused until a resume: the node refuses the calls (`internal/node/pause_reason.go`) and keeps who paused it in both of its records, so that a restart changes nothing. A [lease](API.md#leases) (`internal/node/leases.go`) counts as activity: the reaper leaves a sandbox alone until its last lease ends. A client that knows a call is coming can start the wake earlier with `POST /v1/sandboxes/{id}/wake`, and `initialize` or `server/discover` on `/mcp/{id}` do it for a sandbox the node paused by itself ([API.md](API.md#wake)). The node runs such a wake under the sandbox lock like a resume, but leaves `last_active` alone: the reaper pauses the sandbox again an idle timeout after the wake, and the sandbox is not woken that way again until a call. Measured wake times are in [PERFORMANCE.md](PERFORMANCE.md). The gateway keeps no timers for live state; `GET /v1/sandboxes/{id}` reads live state from the node.
+
+**The end of a run** (`internal/node/max_run.go`). For an owner with [`max_run`](ADMIN-API.md#the-end-of-a-run), the node keeps since when a sandbox runs and when it was last called from outside, which is another clock than that of being idle: background processes, leases and output don't move it. It counts what a client sends through a terminal or a tunnel by the frames, so the gateway's own answers to the guest's pings aren't calls. The reaper of the node ends the run: it stops the command of a sandbox made for one, cuts the open streams, terminals and tunnels, and pauses. Before a pause the node takes the agent sessions out of the memory; a guest that doesn't give them can't hold its sandbox awake: after a minute it is paused anyway, stays in the memory of its node and is not hibernated, so that they don't reach a snapshot.
+
+**Shared CPUs** (`internal/node/shared_cpu.go`). For an owner with [`cpu: "shared"`](ADMIN-API.md#shared-cpus), the node reads `cpu.stat` of the sandbox's cgroup every 5 seconds and keeps two windows of its use, in 15 parts each and only of time that it ran. A limit is `cpu.max` of that cgroup, so the guest goes on seeing its vCPUs. A new cgroup has all of them: the node writes the limit again when it wakes a sandbox, and compares it at each look.
+
+- *A busy node* decides alone. It takes itself for busy by the pressure of `/proc/pressure/cpu`, which is that of the whole machine, but only if `/proc/stat` shows hardly any idle time as well: the kernel counts a sandbox that reached its `cpu.max` as waiting, so limited sandboxes alone would keep the pressure up. vCPUs go back one sandbox at a time, when the idle time has room for them, or half of the machine is idle.
+- *Constant use* is the owner's. The node that sees it limits its own sandbox at once and tells the gateway with the event `sandbox.cpu_limited`, which waits on its disk until it is taken. The gateway takes it only for a sandbox that is on that node, keeps the end in `owners.cpu`, and tells the nodes of all of the owner's sandboxes, as with every limit. `DELETE …/cpu-limit` leaves the time of it there: what a node says of before then doesn't count.
+
+What holds for a sandbox because of its owner is a file of its own on the node (`guards/<id>.json`, with the clock, what it used and what is left of its bucket), not part of its record, so a node of an older version still reads the records.
 
 ### Exec history
 
@@ -457,6 +468,7 @@ With an admin token there is also one stream of everything that happens (`intern
 2. The old one holds what changes sandboxes, waits up to `--settle-timeout` for what is under way, then holds every new request too, and sends the sandboxes with their egress listeners and the runtime's lock. In tests this takes some 50 ms.
 3. The new one adopts the sandboxes. If it could take all of them the old one commits, and the new one owns everything from then on. Whatever goes wrong before that, the old process goes on as if nothing had been.
 4. The old process keeps only the connections it has: `exec` streams, terminals, SSH, tunnels, previews, and connections from sandboxes to the internet. What still reaches it anew it sends on. It ends with the last of them, or after `--handover-timeout`. An egress policy that changes meanwhile holds in both: an old process that doesn't confirm it in 2 s is killed.
+   The [guards of an owner](ADMIN-API.md#guards) go on where they were: how long a sandbox has run, the CPU time and the traffic it has used. A new `egress_rate` reaches the old process too, the end of a run cuts what is open there, and what a client types there counts as a call. But `egress_rate` holds for each process by itself, and `max_requests` doesn't count what the old one still has open.
 
 Firecracker sandboxes with the jailer and gVisor sandboxes go along. Those of Firecracker without the jailer and of the local runtime can't: they hold a handover up, unless `--allow-loss` lets them end. With `--ha` nothing of the gateway is handed over but the port: the new process is one more replica, and the old one [drains](#shutdown-and-roles).
 
@@ -644,6 +656,14 @@ A sandbox can also exit on a healthy node, such as an OOM kill on gVisor or a gu
 
 `gateway.Pick` schedules new sandboxes onto ready, connected nodes with a heartbeat younger than 30 s and free capacity. It picks the node with the fewest active sandboxes, breaking ties by node ID.
 
+#### Nodes of an owner
+
+A node that joined with a join token of an owner (`nodes.owner_id`) is a customer's machine: it may read what it runs and say anything. Three places keep the rest from it:
+
+- **The choice.** `Pick` and `PickFork` take a side, either the nodes of one owner or those for everybody, and look at no others (`internal/gateway/scheduler.go`). `sideFor` decides it once for a create, a queued one, or an import (`own_nodes.go`). A fork has the side of its source, and a snapshot decides it for a sandbox that starts from it.
+- **The store.** Triggers on `sandboxes` and `snapshots` refuse a row on the node of another owner (`internal/store/own_nodes.go`). A row is written before its node is asked, so a mistake in the first place, or an older replica that knows nothing of owners, ends there. `nodes.owner_id` never changes: no upsert writes over the node of somebody else. Join tokens of owners are hashed in another way, or an older replica would take such a node for one of everybody.
+- **What it says.** Events, states, stored bytes and usage count only for the sandboxes recorded on it. Usage is cut down to what an hour can have, under one source for each node, so that it can't overflow a sum or fill the table. `snapshots_shared` is ignored, answers are read up to 64 MiB, and only its owner's question which templates there are waits for it.
+
 A node that left keeps a fresh heartbeat for up to 30 s, and as the emptiest it would attract every create. So the gateway looks at the TCP state of the parked tunnels, every second and before it uses a node (`internal/gateway/parked.go`). A node that ended all of them and has not opened another, or that had none for 5 s, comes last: it gets a sandbox only if no other node fits. With several replicas, one that has a route to the node counts too. A `GET` of a sandbox whose node had no tunnel for 5 s answers from the record at once instead of after 10 s. Nothing else follows from it: such a node is not marked offline, and its sandboxes are not lost.
 
 ### Gateway HA (same-VPS replicas)
@@ -705,13 +725,13 @@ Before it relays a request, a replica asks the other one for `/ping`, for at mos
 
 On `SIGTERM` or `SIGINT`, a replica (`--role=gateway --ha`) drains, so that a new one can take its place without cutting anything (`internal/app/drain.go`, `internal/gateway/draining.go`):
 
-1. `GET /readyz` answers `503`, for the load balancer, and every answer has `Connection: close`. `GET /healthz` stays `200`, so nothing kills the process. The replica's row says `draining` (migration 34).
+1. `GET /readyz` answers `503`, for the load balancer, and every answer has `Connection: close`. `GET /healthz` stays `200`, so nothing kills the process. The replica's row says `draining` (migration 38).
 2. It goes on serving everything for `--drain-delay` (15 s), until the load balancer has noticed. Without another live replica that doesn't drain there is nobody to wait for, and it skips this.
 3. It gives up its lease and stops its loops, so another replica has them at once. It closes the parked tunnels of the nodes, which dial again and reach another replica. The last tunnel of each node stays until another replica has that node. Tunnels in use stay. Then the port closes.
 4. It waits for all it has: requests, terminals, SSH, `sp tunnel`, desktops, previews with WebSockets, and what other replicas sent through its relay (`GET` or not). A request for a node that has moved goes through the relay of the replica that has it.
 5. It closes the relay, deletes its replica and route rows, and exits. `--drain-timeout`, which comes on top of the delay and is as long as `--shutdown-timeout` (30 s) by default, limits all of it. What is left then is cut, and a second signal cuts it at once.
 
-The other replicas send a draining one nothing new, except for a node that only it can reach, and don't take it for dead while it renews its row. A replica from before migration 34 doesn't know the mark: it still relays to a draining one, which works until step 5.
+The other replicas send a draining one nothing new, except for a node that only it can reach, and don't take it for dead while it renews its row. A replica from before migration 38 doesn't know the mark: it still relays to a draining one, which works until step 5.
 
 **A node on its own** (`sp join`, `--role=node`) says in a heartbeat that it drains. The gateways then place nothing on it, as on a cordoned node, and show the state `draining`. It answers new requests with `503`, lets the commands that a client waits for finish within `--shutdown-timeout`, and only then closes its tunnels.
 

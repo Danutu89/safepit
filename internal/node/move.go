@@ -614,6 +614,7 @@ type moveBundle struct {
 	// What a record doesn't have.
 	History []proto.ExecOutput  `json:"history,omitempty"`
 	Run     *savedRun           `json:"run,omitempty"`
+	Guard   *savedGuard         `json:"guard,omitempty"`
 	Blocked []proto.BlockedHost `json:"blocked,omitempty"`
 }
 
@@ -735,7 +736,7 @@ func (n *Node) sleepToMove(ctx context.Context, e *entry, k *moveMark) (err erro
 		}
 		e.carried = false
 		if state == proto.StateRunning {
-			if werr := n.ensureRunning(ctx, e); werr != nil {
+			if werr := n.goOn(ctx, e); werr != nil {
 				n.log.Error("a sandbox that did not move is asleep", "sandbox", e.id, "err", werr)
 			}
 			e.lastActive.Store(last)
@@ -764,6 +765,7 @@ func (n *Node) sleepToMove(ctx context.Context, e *entry, k *moveMark) (err erro
 		if err := n.pauseWiping(ctx, e, true); err != nil {
 			return err
 		}
+		e.clock.unread = false // they are out now
 		if err := n.beginHibernation(e); err != nil {
 			return fmt.Errorf("node: hibernation record: %w", err)
 		}
@@ -842,6 +844,9 @@ func (n *Node) sealBundle(ctx context.Context, e *entry, k *moveMark, key []byte
 	h.mu.Unlock()
 	if run := e.run.shown.Load(); run != nil {
 		b.Run = &savedRun{Run: *run, Began: e.run.began, Pause: e.run.pause}
+	}
+	if g := e.guardNow(); g != (savedGuard{}) {
+		b.Guard = &g
 	}
 	plain, err := json.Marshal(&b)
 	if err != nil {
@@ -928,6 +933,12 @@ func (n *Node) MoveIn(ctx context.Context, id string, req proto.MoveIn) (err err
 		e.run.began, e.run.pause = b.Run.Began, b.Run.Pause
 		e.run.shown.Store(&b.Run.Run)
 	}
+	if g := b.Guard; g != nil {
+		if g.CPUUse != nil {
+			g.CPUUse.Busy = nil // that was the other node
+		}
+		n.takeGuard(e, *g)
+	}
 	for _, o := range b.History {
 		e.history.runs = append(e.history.runs, newRun(o))
 	}
@@ -952,6 +963,11 @@ func (n *Node) MoveIn(ctx context.Context, id string, req proto.MoveIn) (err err
 			n.saveRun(e)
 		}
 		n.saveHistory(e)
+		if b.Guard != nil {
+			err = n.saveGuard(e)
+		}
+	}
+	if err == nil {
 		err = n.record(e, e.policy, e.spec)
 	}
 	if err != nil {
@@ -978,6 +994,7 @@ func (n *Node) forgetMoved(e *entry, k *moveMark) error {
 	e.recorded = false
 	n.dropHistory(e)
 	n.dropRun(e)
+	n.dropGuard(e)
 	n.records.step("moved away, but for the mark")
 	if err := n.records.dropMark(e.id); err != nil {
 		return err
@@ -1076,7 +1093,7 @@ func (n *Node) wakeMoved(ctx context.Context, e *entry) error {
 	defer cancel()
 	last := e.lastActive.Load()
 	e.copying = true
-	err := n.ensureRunning(ctx, e)
+	err := n.goOn(ctx, e)
 	e.copying = false
 	if err != nil {
 		if e.state.get() == proto.StateHibernated {
@@ -1098,7 +1115,7 @@ func (n *Node) settleUnreadable(id string, k *moveMark, req proto.MoveSettle) (*
 	e := n.newEntry(id, nil) // a name for the files
 	e.op.Lock()
 	defer e.op.Unlock()
-	for _, path := range []string{n.records.historyPath(id), n.runPath(id)} {
+	for _, path := range []string{n.records.historyPath(id), n.runPath(id), n.guardPath(id)} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}

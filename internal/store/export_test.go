@@ -60,7 +60,7 @@ func SameMigrations() bool {
 // OnlyIndexes is whether what is marked to run CONCURRENTLY can.
 func OnlyIndexes() error {
 	for _, m := range migrationsFor(true) {
-		for _, stmt := range splitStatements(m.sql) {
+		for _, stmt := range m.statements() {
 			if m.concurrently && !indexStatement.MatchString(stmt) {
 				return fmt.Errorf("migration %d: %s", m.version, stmt)
 			}

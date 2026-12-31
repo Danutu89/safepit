@@ -51,6 +51,7 @@ import type {
   RequestOptions,
   RunCommand,
   SandboxQueue,
+  CPULimit,
   SandboxRun,
   ResizeOptions,
   UpdateSandboxOptions,
@@ -188,6 +189,8 @@ function parseSandboxData(value: unknown): SandboxData {
     metadata: stringMap(obj["metadata"]),
     idlePauseSec: num(obj, "idle_pause_sec"),
     idleDeleteSec: num(obj, "idle_delete_sec"),
+    runEndsAt: parseOptDate(obj["run_ends_at"], "sandbox run_ends_at"),
+    cpuLimit: parseCPULimit(obj["cpu_limit"]),
     size: parseSize(obj["size"]),
     nextSize: parseSize(obj["next_size"]),
     rebuild: parseRebuild(obj["rebuild"]),
@@ -207,6 +210,19 @@ function parseQueue(value: unknown): SandboxQueue | null {
   return { position: num(obj, "position"), expiresAt: parseDate(obj["expires_at"], "queue expires_at") };
 }
 
+export function parseCPULimit(value: unknown): CPULimit | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  const obj = asRecord(value, "cpu_limit");
+  return {
+    vcpus: num(obj, "vcpus"),
+    reason: str(obj, "reason"),
+    since: parseDate(obj["since"], "cpu_limit since"),
+    until: parseDate(obj["until"], "cpu_limit until"),
+  };
+}
+
 export function parseRun(value: unknown): SandboxRun | null {
   if (value === undefined || value === null) {
     return null;
@@ -222,6 +238,7 @@ export function parseRun(value: unknown): SandboxRun | null {
     oomKilled: bool(obj, "oom_killed"),
     timedOut: bool(obj, "timed_out"),
     error: str(obj, "error"),
+    reason: str(obj, "reason"),
     deleteAfterSec: isRecord(onExit) ? num(onExit, "delete_after_sec") : null,
   };
 }
@@ -686,6 +703,7 @@ function errorFromText(text: string, status: number): { message: string; details
             retryable: bool(fields, "retryable"),
             retryAfter: after !== null && after >= 0 ? after : undefined,
             limit: errorLimit(fields["limit"]),
+            url: str(fields, "url"),
           },
         };
       }
@@ -833,6 +851,7 @@ export class Transport {
       retryable: details.retryable,
       retryAfter: parseRetryAfter(response.headers.get("retry-after")) ?? details.retryAfter,
       limit: details.limit && { ...details.limit, name: this.hideKey(details.limit.name) },
+      url: this.hideKey(details.url ?? ""),
     });
   }
 
@@ -1226,7 +1245,9 @@ export class Client {
     }
     if (options.env !== undefined) body["env"] = options.env;
     if (options.timeoutSec !== undefined) body["timeout_sec"] = options.timeoutSec;
+    if (options.idlePauseSec !== undefined) body["idle_pause_sec"] = options.idlePauseSec;
     if (options.queueSec !== undefined) body["queue_sec"] = options.queueSec;
+    if (options.placement !== undefined) body["placement"] = options.placement;
     if (options.name !== undefined) body["name"] = options.name;
     if (options.vcpus !== undefined) body["vcpus"] = options.vcpus;
     if (options.memoryMiB !== undefined) body["memory_mib"] = options.memoryMiB;
@@ -1696,6 +1717,14 @@ export class Sandbox {
     return this.data.expiresAt;
   }
 
+  get runEndsAt(): Date | null {
+    return this.data.runEndsAt;
+  }
+
+  get cpuLimit(): CPULimit | null {
+    return this.data.cpuLimit;
+  }
+
   get idlePauseSec(): number {
     return this.data.idlePauseSec;
   }
@@ -2028,11 +2057,12 @@ export class Sandbox {
     return this;
   }
 
-  /** Changes the name of the sandbox and when it is deleted. It doesn't wake it. */
+  /** Changes the name of the sandbox, when it is deleted and after how long it is paused. It doesn't wake it. */
   async update(options: UpdateSandboxOptions): Promise<Sandbox> {
     const body: Record<string, unknown> = {};
     if (options.name !== undefined) body["name"] = options.name;
     if (options.timeoutSec !== undefined) body["timeout_sec"] = options.timeoutSec;
+    if (options.idlePauseSec !== undefined) body["idle_pause_sec"] = options.idlePauseSec;
     this.replaceData(
       await this.transport.requestJson(
         "PATCH",

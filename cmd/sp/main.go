@@ -24,6 +24,7 @@ import (
 
 	"github.com/Danutu89/safepit/internal/app"
 	"github.com/Danutu89/safepit/internal/client"
+	"github.com/Danutu89/safepit/internal/node"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/runtime"
 	buildversion "github.com/Danutu89/safepit/internal/version"
@@ -212,6 +213,7 @@ type commonFlags struct {
 	role        *string
 	gatewayURL  *string
 	snapshots   *string
+	sharedCPU   node.CPUSettings
 }
 
 func addNodeFlags(fs *flag.FlagSet, c *commonFlags) {
@@ -232,6 +234,8 @@ func addNodeFlags(fs *flag.FlagSet, c *commonFlags) {
 	c.dataDir = fs.String("data-dir", defaultDataDir(), "state, snapshots and sandboxes")
 	c.idle = fs.Duration("idle-timeout", 5*time.Minute, "auto-pause after this long idle (0 = never)")
 	c.hibernate = fs.Duration("hibernate-after", 30*time.Minute, "snapshot paused sandboxes to disk after (0 = never)")
+	c.sharedCPU = node.DefaultCPUSettings
+	fs.Var(&c.sharedCPU, "shared-cpu", "when sandboxes of owners with the limit \"cpu\": \"shared\" get fewer vCPUs, as `NAME=VALUE,...`: see CONFIGURATION.md; what is left out stays")
 	c.capacity = fs.Int("capacity", 0, "max sandboxes on this node (0 = unlimited)")
 	c.nodeID = fs.String("id", "", "node id (default: hostname)")
 	c.snapshots = fs.String("snapshots", "", "snapshot store: disk:<dir> (default <data-dir>/snapshots) or s3://bucket/prefix?endpoint=…&region=…")
@@ -404,6 +408,7 @@ func cmdServer(args []string) error {
 		Capacity:             *c.capacity,
 		IdleTimeout:          *c.idle,
 		HibernateAfter:       *c.hibernate,
+		SharedCPU:            c.sharedCPU,
 		Snapshots:            *c.snapshots,
 		PreviewSecret:        *previewSecret,
 		ReaperInterval:       *reaperInterval,
@@ -559,6 +564,7 @@ func cmdJoin(args []string) error {
 		Capacity:            *c.capacity,
 		IdleTimeout:         *c.idle,
 		HibernateAfter:      *c.hibernate,
+		SharedCPU:           c.sharedCPU,
 		Snapshots:           *c.snapshots,
 		Logger:              logger(*c.verbose),
 

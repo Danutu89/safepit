@@ -24,6 +24,9 @@ func (s *Server) importSnapshot(ctx context.Context, c caller, req proto.ImportS
 		// The registry is reached from the node, outside of the key's egress.
 		return store.Snapshot{}, &apiError{code: http.StatusForbidden, msg: "a key with a policy can't import images"}
 	}
+	if c.own != nil && c.own.StartsBlocked != nil { // the image becomes a sandbox for a moment
+		return store.Snapshot{}, blockedErr(*c.own.StartsBlocked)
+	}
 	if err := checkSnapshotName(req.Name); err != nil {
 		return store.Snapshot{}, err
 	}
@@ -49,12 +52,16 @@ func (s *Server) importSnapshot(ctx context.Context, c caller, req proto.ImportS
 	if err != nil {
 		return store.Snapshot{}, err
 	}
+	on, err := sideFor(c.owner, "", nil, nodes)
+	if err != nil {
+		return store.Snapshot{}, err
+	}
 	active, err := s.activeByNode(ctx)
 	if err != nil {
 		return store.Snapshot{}, err
 	}
 	n, err := s.choose(ctx, func(connected func(string) bool) (store.Node, error) {
-		return Pick(nodes, active, connected, "", time.Now())
+		return Pick(nodes, on, active, connected, "", time.Now())
 	})
 	if err != nil {
 		return store.Snapshot{}, err

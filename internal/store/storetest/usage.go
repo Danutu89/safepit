@@ -33,7 +33,9 @@ func usageReady(t *testing.T, st store.Store) store.UsageStore {
 	t.Helper()
 	ownersReady(t, st)
 	for id, owner := range map[string]string{"s1": "a", "s2": "a", "s3": "B"} {
-		must(t, st.CreateSandbox(t.Context(), ownedSandbox(id, owner)))
+		sb := ownedSandbox(id, owner)
+		sb.DiskMiB = 0 // see testDiskUsage
+		must(t, st.CreateSandbox(t.Context(), sb))
 	}
 	return st.(store.UsageStore)
 }
@@ -46,7 +48,7 @@ func testUsageHours(t *testing.T, st store.Store) {
 	all := store.UsageQuery{From: hour.Add(-72 * time.Hour), To: hour.Add(24 * time.Hour)}
 	add := func(source string, at time.Time, totals ...store.UsageTotal) {
 		t.Helper()
-		must(t, us.AddUsage(ctx, source, totals, at))
+		must(t, us.AddUsage(ctx, store.UsageSource{Name: source}, totals, at))
 	}
 	ms := func(q store.UsageQuery) (n int64) {
 		t.Helper()
@@ -165,9 +167,9 @@ func testUsagePruned(t *testing.T, st store.Store) {
 	hour := now.Truncate(time.Hour)
 	at := func(hours int) time.Time { return hour.Add(-time.Duration(hours) * time.Hour) }
 	for _, h := range []int{100, 60, 30, 0} {
-		must(t, us.AddUsage(ctx, "n1/x", []store.UsageTotal{total("s1", at(h), 10)}, at(h)))
+		must(t, us.AddUsage(ctx, store.UsageSource{Name: "n1/x"}, []store.UsageTotal{total("s1", at(h), 10)}, at(h)))
 	}
-	must(t, us.AddUsage(ctx, "n1/x", []store.UsageTotal{total("s1", at(90), 10)}, now)) // the node may say it again
+	must(t, us.AddUsage(ctx, store.UsageSource{Name: "n1/x"}, []store.UsageTotal{total("s1", at(90), 10)}, now)) // the node may say it again
 	prune := func(keep, want int) {
 		t.Helper()
 		got, err := st.(store.HistoryStore).PruneHistory(ctx, now.Add(-time.Duration(keep)*time.Hour))
@@ -194,7 +196,7 @@ func testUsagePruned(t *testing.T, st store.Store) {
 	if l := sums(t, us, store.UsageQuery{From: at(24), To: at(-1)}); l[0].ActiveMs != 20 {
 		t.Fatalf("%+v", l)
 	}
-	must(t, us.AddUsage(ctx, "n1/x", []store.UsageTotal{total("s1", at(90), 10)}, now))
+	must(t, us.AddUsage(ctx, store.UsageSource{Name: "n1/x"}, []store.UsageTotal{total("s1", at(90), 10)}, now))
 	if u, err := us.UsageOfSandbox(ctx, "s1"); err != nil || u.ActiveMs != 20 {
 		t.Fatalf("what was pruned came back: %+v %v", u, err)
 	}
@@ -249,7 +251,7 @@ func testUsageConcurrent(t *testing.T, st store.Store) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				if err := us.AddUsage(ctx, r.source, r.totals, r.at); err != nil {
+				if err := us.AddUsage(ctx, store.UsageSource{Name: r.source}, r.totals, r.at); err != nil {
 					t.Error(err)
 				}
 			}()

@@ -375,6 +375,12 @@ func (n *Node) switchOne(e *entry, st *HandoverState, files *handover.Files, mu 
 	if n.gone(e.id) != nil || state == proto.StateDestroyed || slices.Contains(n.leavingFor.lost, e) {
 		return nil // the next process clears it away
 	}
+	if g := e.guardNow(); g != (savedGuard{}) {
+		if err := n.writeGuard(e.id, g); err != nil {
+			return fmt.Errorf("sandbox %s: what holds for it: %w", e.id, err)
+		}
+	}
+	e.toldCalled.Store(e.clock.lastCalled.Load())
 	if state == proto.StateHibernated {
 		if !e.recorded {
 			return fmt.Errorf("sandbox %s has no record of its hibernation", e.id)
@@ -545,15 +551,25 @@ func (n *Node) moved() bool { return n.gate.is(gateMoved) }
 const (
 	// MsgPolicy, to the old one: the policy of a sandbox is another one now.
 	MsgPolicy = "policy"
+	// MsgRate, to the old one: what a sandbox sends has another limit now.
+	MsgRate = "rate"
+	// MsgCut, to the old one: a run is over, and with it what is open.
+	MsgCut = "cut"
 
 	msgOpen  = "open"  // to the new one: requests under way, by sandbox
 	msgBytes = "bytes" // to the new one: egress since the last time
 	msgExec  = "exec"  // to the new one: a command has ended
+	msgCalls = "calls" // to the new one: when a sandbox was last called
 )
 
 type handoverPolicy struct {
 	Sandbox string             `json:"sandbox"`
 	Policy  proto.EgressPolicy `json:"policy"`
+}
+
+type handoverRate struct {
+	Sandbox string            `json:"sandbox"`
+	Rate    *proto.EgressRate `json:"rate,omitempty"`
 }
 
 type handoverExec struct {
@@ -583,7 +599,7 @@ func (n *Node) tellNext(tell func(kind string, v any) error) {
 }
 
 func (n *Node) sayOpen(tell func(kind string, v any) error, es []*entry, last map[string]int64) error {
-	open, bytes := map[string]int64{}, map[string][2]int64{}
+	open, calls, bytes := map[string]int64{}, map[string]int64{}, map[string][2]int64{}
 	for _, e := range es {
 		if o := e.open.Load(); o != last[e.id] {
 			open[e.id], last[e.id] = o, o
@@ -592,9 +608,17 @@ func (n *Node) sayOpen(tell func(kind string, v any) error, es []*entry, last ma
 		if di, do := in-e.toldIn.Swap(in), out-e.toldOut.Swap(out); di != 0 || do != 0 {
 			bytes[e.id] = [2]int64{di, do}
 		}
+		if c := e.clock.lastCalled.Load(); c != e.toldCalled.Swap(c) {
+			calls[e.id] = c
+		}
 	}
 	if len(open) > 0 {
 		if err := tell(msgOpen, open); err != nil {
+			return err
+		}
+	}
+	if len(calls) > 0 {
+		if err := tell(msgCalls, calls); err != nil {
 			return err
 		}
 	}
@@ -753,27 +777,45 @@ func (n *Node) ownLater(do func()) {
 // has handed over. When ask returns, that process has done it or is gone.
 func (n *Node) SetOlder(ask func(kind string, v any)) { n.older.Store(&ask) }
 
-// tellOlder has the process before this one use policy for the connections of a
-// sandbox that it still has.
-func (n *Node) tellOlder(id string, policy proto.EgressPolicy) {
+// askOlder has the process before this one see to the connections of a sandbox
+// that it still has.
+func (n *Node) askOlder(kind string, v any) {
 	if ask := n.older.Load(); ask != nil {
-		(*ask)(MsgPolicy, handoverPolicy{id, policy})
+		(*ask)(kind, v)
 	}
 }
 
 // FromNext does what the process that took over asks for.
 func (n *Node) FromNext(m *handover.Message) error {
-	if m.Kind != MsgPolicy {
+	switch m.Kind {
+	case MsgPolicy:
+		var p handoverPolicy
+		if err := m.Into(&p); err != nil {
+			return err
+		}
+		if e, ok := n.get(p.Sandbox); ok {
+			e.proxy.SetPolicy(p.Policy)
+		}
+	case MsgRate:
+		var r handoverRate
+		if err := m.Into(&r); err != nil {
+			return err
+		}
+		if e, ok := n.get(r.Sandbox); ok {
+			e.out.set(r.Rate)
+		}
+	case MsgCut:
+		var id string
+		if err := m.Into(&id); err != nil {
+			return err
+		}
+		if e, ok := n.get(id); ok {
+			e.conns.cut()
+		}
+	default:
 		return fmt.Errorf("node: message %q is not known here", m.Kind)
 	}
-	var p handoverPolicy
-	if err := m.Into(&p); err != nil {
-		return err
-	}
-	if e, ok := n.get(p.Sandbox); ok {
-		e.proxy.SetPolicy(p.Policy)
-	}
-	n.tellOlder(p.Sandbox, p.Policy) // one before this may have some too
+	n.askOlder(m.Kind, m.Data) // one before this may have some too
 	return nil
 }
 
@@ -795,6 +837,16 @@ func (n *Node) FromOlder(m *handover.Message) error {
 		for id, o := range open {
 			if e, ok := n.get(id); ok {
 				e.setOlderOpen(o)
+			}
+		}
+	case msgCalls:
+		var calls map[string]int64
+		if err := m.Into(&calls); err != nil {
+			return err
+		}
+		for id, c := range calls {
+			if e, ok := n.get(id); ok && c > e.clock.lastCalled.Load() {
+				e.clock.lastCalled.Store(c)
 			}
 		}
 	case msgBytes:
@@ -871,8 +923,8 @@ func (e *entry) setOlderOpenQuietly(o int64) {
 // bytes is the egress that this process counts for e: its own, and that of the
 // connections that the one before it still has.
 func (e *entry) bytes() (in, out int64) {
-	in, out = e.proxy.Bytes()
-	return in + e.olderIn.Load(), out + e.olderOut.Load()
+	in, _ = e.proxy.Bytes()
+	return in + e.olderIn.Load(), e.out.total.Load() + e.olderOut.Load()
 }
 
 // olderConns is what an entry has of the process that handed over.
@@ -880,6 +932,7 @@ type olderConns struct {
 	olderOpen         atomic.Int64 // counted in entry.open too
 	olderIn, olderOut atomic.Int64 // egress since then
 	toldIn, toldOut   atomic.Int64 // what the next process was told
+	toldCalled        atomic.Int64 // the last call that it knows of
 }
 
 // ---- Commands that run in the old process ----

@@ -94,14 +94,22 @@ func (g *GVisor) Exited(id string) (string, bool) {
 	return exitReason(g.memoryEvents(id), in.spec), true
 }
 
-// memoryEvents is where the kernel counts what happened to the sandbox's
-// memory. The bundle names no cgroup, so runsc makes one named after the id.
-func (g *GVisor) memoryEvents(id string) string {
+// cgroup is where runsc puts a sandbox, for v1 below each controller. The bundle
+// names no cgroup, so runsc makes one named after the id.
+func (g *GVisor) cgroup(id string) (dir string, v2 bool) {
 	root := filepath.Join("/", g.hostRoot, "sys/fs/cgroup")
-	if _, err := os.Stat(filepath.Join(root, "cgroup.controllers")); err == nil { // cgroup v2
-		return filepath.Join(root, id, "memory.events")
+	_, err := os.Stat(filepath.Join(root, "cgroup.controllers"))
+	return filepath.Join(root, id), err == nil
+}
+
+// memoryEvents is where the kernel counts what happened to the sandbox's
+// memory.
+func (g *GVisor) memoryEvents(id string) string {
+	dir, v2 := g.cgroup(id)
+	if v2 {
+		return filepath.Join(dir, "memory.events")
 	}
-	return filepath.Join(root, "memory", id, "memory.oom_control")
+	return filepath.Join(filepath.Dir(dir), "memory", id, "memory.oom_control")
 }
 
 // Exited implements ExitChecker: the VMM ends when the guest shuts down.

@@ -104,8 +104,10 @@ type Config struct {
 	EgressAllowPrivate bool
 	// From is set when this node takes the place of one that still runs. Then
 	// New deletes nothing, and Own does the rest (handover.go).
-	From   *Takeover
-	Logger *slog.Logger
+	From *Takeover
+	// SharedCPU is for owners with proto.CPUShared; zero is DefaultCPUSettings.
+	SharedCPU CPUSettings
+	Logger    *slog.Logger
 }
 
 // maxEgressConns bounds the open connections of one sandbox to its proxy.
@@ -167,6 +169,7 @@ type Node struct {
 	unused  atomic.Pointer[unusedTunnels]
 	failed  map[string]string // see Failed
 	older   atomic.Pointer[func(kind string, v any)]
+	cpus    cpuWatch
 }
 
 type entry struct {
@@ -183,17 +186,25 @@ type entry struct {
 	busyAt        atomic.Int64 // when the reaper last saw it work without a call
 	open          atomic.Int64 // proxied requests not over yet; raised with op held
 	pausedAt      time.Time
-	pausedBy      string       // proto.PausedBy*, "" while it runs or when nobody knows; under op
-	shownPausedBy atomic.Value // string; pausedBy for readers without op
-	suspendedAt   time.Time    // zero unless its owner is suspended, see Suspend; under op
-	stored        atomic.Int64 // bytes in the store while it hibernates, 0 when not known yet
-	aheadAt       int64        // when WakeAhead woke it, 0 once it was called; under op
-	leases        leases       // see leases.go
-	history       execHistory  // see exec_history.go
-	run           sandboxRun   // see run.go
-	meter         *meter       // see usage.go; nil for the stand-in of a rebuild
-	metered       metered      // under meter.mu
-	copying       bool         // SnapshotForFork has it run for a moment; under op
+	pausedBy      string              // proto.PausedBy*, "" while it runs or when nobody knows; under op
+	shownPausedBy atomic.Value        // string; pausedBy for readers without op
+	shownIdle     atomic.Pointer[int] // for proto.NodeSandbox.IdlePauseSec
+	cpu           savedCPU            // see shared_cpu.go; under op, as is counted
+	counted       cpuCount
+	shownCPU      atomic.Pointer[proto.CPULimit]
+	suspendedAt   time.Time       // zero unless its owner is suspended, see Suspend; under op
+	stored        atomic.Int64    // bytes in the store while it hibernates, 0 when not known yet
+	aheadAt       int64           // when WakeAhead woke it, 0 once it was called; under op
+	leases        leases          // see leases.go
+	history       execHistory     // see exec_history.go
+	run           sandboxRun      // see run.go
+	guard         proto.NodeGuard // see guard.go; under op
+	clock         runClock        // see max_run.go
+	conns         openConns       // see max_run.go
+	meter         *meter          // see usage.go; nil for the stand-in of a rebuild
+	metered       metered         // under meter.mu
+	copying       bool            // SnapshotForFork has it run for a moment; under op
+	goesOn        bool            // see goOn; under op
 	silence       silence
 
 	// manifest is the snapshot of a hibernated sandbox, or of a paused one
@@ -234,6 +245,7 @@ type entry struct {
 	// Set once in newEntry, usable without the lock.
 	proxy    *egress.Proxy
 	guestRT  *http.Transport
+	out      *outgoing // see outgoing.go
 	guestCli *guest.Client
 
 	proxySrv   *http.Server
@@ -272,7 +284,11 @@ func New(cfg Config) *Node {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
+	if cfg.SharedCPU == (CPUSettings{}) {
+		cfg.SharedCPU = DefaultCPUSettings
+	}
 	n := &Node{
+		cpus:  cpuWatch{load: newProcLoad().look},
 		meter: newMeter("", cfg.Logger),
 		cfg:   cfg, log: cfg.Logger, sbx: map[string]*entry{}, ended: map[string]endedSandbox{},
 		tokenGrace: cfg.TokenGrace, authTokens: map[string]time.Time{},
@@ -301,6 +317,7 @@ func New(cfg Config) *Node {
 	n.loadRunning()
 	n.findHistories()
 	n.findRuns()
+	n.findGuards()
 	n.prepareWork()
 	n.checkTakeover()
 	return n
@@ -558,16 +575,16 @@ func (n *Node) newEntry(id string, policy *proto.EgressPolicy) *entry {
 
 // newEntryWith is newEntry with the proxy given, which has policy.
 func (n *Node) newEntryWith(id string, policy *proto.EgressPolicy, proxy *egress.Proxy) *entry {
-	e := &entry{id: id, policy: policy, proxy: proxy, meter: n.meter}
+	e := &entry{id: id, policy: policy, proxy: proxy, meter: n.meter, out: newOutgoing()}
 	e.state.moved = func(state string) { e.meter.moved(e, state) }
 	e.vmID.Store(id)
 	e.trim.at.Store(time.Now().UnixNano())
 	e.proxy.Logger = n.log
 	n.limitProxy(e.proxy)
 	e.guestRT = transport.RoundTripper(func(ctx context.Context) (net.Conn, error) {
-		return n.cfg.Runtime.Dial(ctx, e.vm(), proto.VsockControlPort)
+		return e.out.dialed(n.cfg.Runtime.Dial(ctx, e.vm(), proto.VsockControlPort))
 	})
-	e.guestCli = &guest.Client{Base: "http://guest", HTTP: &http.Client{Transport: e.guestRT}, MaxResponse: 1 << 20}
+	e.guestCli = &guest.Client{Base: "http://guest", HTTP: &http.Client{Transport: staysHere{e.guestRT}}, MaxResponse: 1 << 20}
 	return e
 }
 
@@ -720,7 +737,7 @@ func (n *Node) serveProxy(e *entry, ln net.Listener) {
 	limited := egress.LimitListener(p, maxEgressConns)
 	e.proxyLn, e.proxyConns = p, limited
 	e.proxySrv = &http.Server{Handler: e.proxy, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
-	go e.proxySrv.Serve(limited)
+	go e.proxySrv.Serve(outListener{limited, e.out})
 }
 
 // stopProxy stops serving the sandbox's proxy and closes idle upstream
@@ -874,6 +891,9 @@ func (n *Node) free(e *entry) {
 func (n *Node) view(e *entry) *proto.NodeSandbox {
 	in, out := e.bytes()
 	v := &proto.NodeSandbox{
+		IdlePauseSec:   e.shownIdle.Load(),
+		RunEndsAt:      e.runEndsAt(),
+		CPULimit:       e.shownCPU.Load(),
 		ID:             e.id,
 		State:          e.state.get(),
 		StateReason:    e.unusable(),
@@ -931,6 +951,9 @@ func (n *Node) List() []proto.NodeSandbox {
 func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 	if !e.suspendedAt.IsZero() {
 		return errSuspended
+	}
+	if err := e.mayStart(); err != nil {
+		return err
 	}
 	switch e.state.get() {
 	case proto.StateRunning:
@@ -1016,6 +1039,7 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 		defer cancel()
 		n.tellGuest(ctx, e)
 		e.setPausedBy("")
+		n.beginRun(e)
 		e.state.set(proto.StateRunning)
 		n.keep(e)
 	default:
@@ -1023,6 +1047,7 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 	}
 	e.carried = false
 	e.setPausedBy("")
+	n.beginRun(e)
 	e.state.set(proto.StateRunning)
 	e.touch()
 	n.tell(ctx, e, proto.EventSandboxStarted, "")
@@ -1106,6 +1131,11 @@ func (n *Node) pauseWiping(ctx context.Context, e *entry, wipe bool) error {
 		}
 		n.log.Warn("agent session not read before a pause", "sandbox", e.id, "err", err)
 	}
+	return n.pauseVM(ctx, e)
+}
+
+// pauseVM is what pauseLocked does once the sessions are read.
+func (n *Node) pauseVM(ctx context.Context, e *entry) error {
 	if err := n.cfg.Runtime.Pause(ctx, e.vm()); err != nil {
 		n.putBack(ctx, e)
 		return err
@@ -1455,7 +1485,7 @@ func (n *Node) SetEgress(id string, p proto.EgressPolicy) error {
 	e.policy = &p
 	e.setSpec(spec)
 	e.proxy.SetPolicy(p)
-	n.tellOlder(e.id, p)
+	n.askOlder(MsgPolicy, handoverPolicy{e.id, p})
 	if p.Intercepts() {
 		if e.state.get() == proto.StateRunning {
 			n.tellGuest(context.Background(), e)
@@ -1542,6 +1572,7 @@ func (n *Node) destroyLocked(ctx context.Context, e *entry) error {
 	defer n.free(e)
 	n.dropHistory(e)
 	n.dropRun(e)
+	n.dropGuard(e)
 	if n.cfg.Snapshots != nil {
 		if err := n.DeleteSnapshotPrefix(ctx, "sandboxes/"+e.id+"/"); err != nil {
 			n.log.Error("snapshots of a destroyed sandbox are still in the store", "sandbox", e.id, "err", err)
@@ -1608,6 +1639,9 @@ func (n *Node) closeOne(e *entry, places chan struct{}) error {
 		return nil
 	}
 	n.awaitMemory(e)
+	if e.guard.MaxRun != nil || e.guard.CPU != nil || e.guard.Egress != nil {
+		n.saveClock(e) // with the last call, and what it used
+	}
 	places <- struct{}{}
 	defer func() { <-places }()
 	if left, err := n.leave(context.Background(), e); left {
@@ -1642,6 +1676,9 @@ func (n *Node) Run(ctx context.Context) {
 					defer wg.Done()
 					if n.gate.is(gateOpen) && n.meter.saveDue() {
 						n.meterAll()
+					}
+					if n.gate.is(gateOpen) {
+						n.watchCPUs(ctx, time.Now())
 					}
 					n.startReap(ctx, &wg)
 					<-starting
@@ -1703,8 +1740,27 @@ func (n *Node) startReap(ctx context.Context, wg *sync.WaitGroup) {
 // to be deleted for being idle has to be paused first, so its node's default
 // doesn't get to delay that.
 func (n *Node) pauseAfter(e *entry) time.Duration {
-	if e.idle.IdlePauseSec > 0 {
-		return time.Duration(e.idle.IdlePauseSec) * time.Second
+	return heldIdle(e.guard.IdlePause, n.pauseUnheld(e))
+}
+
+// heldIdle is d within what the owner may have.
+func heldIdle(p *proto.IdlePause, d time.Duration) time.Duration {
+	if p == nil {
+		return d
+	}
+	sec := int((d + time.Second - 1) / time.Second)
+	if held := p.Hold(sec); held != sec {
+		return time.Duration(held) * time.Second
+	}
+	return d
+}
+
+func (n *Node) pauseUnheld(e *entry) time.Duration {
+	switch own := e.idle.IdlePauseSec; {
+	case own > 0:
+		return time.Duration(own) * time.Second
+	case own == proto.NeverPause:
+		return 0
 	}
 	d := max(n.cfg.IdleTimeout, 0)
 	if del := time.Duration(e.idle.IdleDeleteSec) * time.Second; del > 0 && (d == 0 || del < d) {
@@ -1754,6 +1810,9 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 		}
 		if e.pausedBy == proto.PausedByUser {
 			n.pauseAgain(ctx, e)
+			return
+		}
+		if n.endRun(ctx, e, now) {
 			return
 		}
 		if n.tendRun(ctx, e, now) {
@@ -1815,7 +1874,7 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 		n.tell(ctx, e, proto.EventSandboxPaused, proto.PausedByIdle)
 		n.log.Info("auto-paused", "sandbox", e.id)
 	case proto.StatePaused:
-		if !n.hibernates() || now.Sub(e.pausedAt) < n.cfg.HibernateAfter {
+		if !n.hibernates() || e.clock.unread || now.Sub(e.pausedAt) < n.cfg.HibernateAfter {
 			return
 		}
 		// Destroy breaks the connections of open requests, while a resume lets
@@ -1967,6 +2026,7 @@ func (n *Node) Handler() http.Handler {
 		s, err := n.Unsuspend(r.Context(), r.PathValue("id"))
 		n.reply(w, r, s, err)
 	})
+	mux.HandleFunc("PUT /internal/v1/sandboxes/{id}/guard", n.handleGuard)
 	mux.HandleFunc("POST /internal/v1/sandboxes/{id}/wake-ahead", func(w http.ResponseWriter, r *http.Request) {
 		s, err := n.WakeAhead(r.Context(), r.PathValue("id"), r.URL.Query().Get("asked") == "1")
 		n.reply(w, r, s, err)
@@ -2088,7 +2148,7 @@ func (n *Node) acquireLocked(ctx context.Context, id string) (*entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	if e.pausedBy == proto.PausedByUser && e.suspendedAt.IsZero() {
+	if e.pausedBy == proto.PausedByUser && e.suspendedAt.IsZero() && e.mayStart() == nil {
 		e.op.Unlock()
 		return nil, errPausedByUser
 	}
@@ -2156,6 +2216,11 @@ func (n *Node) serveGuest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer done()
+	e.called()
+	req, closed := e.whileOpen(req, cutWithRun(r))
+	defer closed()
+	w = noteInput(w, req, e)
+	req = leaves(req, true)
 	rec := n.recordExec(e, body, byIn(r.Context()))
 	defer rec.finish()
 	path := "/" + r.PathValue("path")
@@ -2206,14 +2271,22 @@ func (n *Node) servePreview(w http.ResponseWriter, r *http.Request) {
 		defer began()
 	}
 	e, req, done, err := n.acquireFor(r)
+	if errors.As(err, new(*noStartError)) {
+		// Why is for the owner, and this may be anybody.
+		writeErr(w, http.StatusForbidden, errors.New("this sandbox sleeps and can't be started now"))
+		return
+	}
 	if err != nil {
 		n.reply(w, r, nil, err)
 		return
 	}
 	defer done()
+	req, closed := e.whileOpen(req, true)
+	defer closed()
+	req = leaves(req, true)
 	id := e.vm()
 	rt := transport.RoundTripper(func(ctx context.Context) (net.Conn, error) {
-		return n.cfg.Runtime.Dial(ctx, id, proto.VsockPreviewPort)
+		return e.out.dialed(n.cfg.Runtime.Dial(ctx, id, proto.VsockPreviewPort))
 	})
 	defer rt.CloseIdleConnections()
 	path, rawPath := "/"+r.PathValue("path"), ""
@@ -2267,6 +2340,7 @@ func (n *Node) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
 	var conflict conflictError
 	var noRun runError
 	var move *moveError
+	var noStart *noStartError
 	switch {
 	case errors.Is(err, errMoved):
 		n.gate.next.ServeHTTP(w, handover.Vouch(r))
@@ -2284,6 +2358,8 @@ func (n *Node) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
 		writeErr(w, http.StatusNotFound, err)
 	case errors.Is(err, errSuspended):
 		writeJSON(w, http.StatusForbidden, proto.Error{Error: err.Error(), Code: proto.CodeOwnerSuspended})
+	case errors.As(err, &noStart):
+		writeJSON(w, http.StatusForbidden, proto.Error{Error: noStart.why.Message, Code: noStart.why.Code, URL: noStart.why.URL, Blocked: true})
 	case errors.Is(err, errPausedByUser):
 		writeJSON(w, http.StatusConflict, proto.Error{Error: err.Error(), Code: proto.CodeSandboxPaused})
 	case errors.Is(err, errRebuilding), errors.Is(err, errNoRebuild), errors.Is(err, errNoResize):

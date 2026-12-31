@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/store"
 )
 
@@ -65,6 +66,8 @@ func (d *differ) id(kind string, i int) string { return d.prefix + kind + strcon
 
 func (d *differ) err(err error) string {
 	var q *store.QuotaError
+	var l *store.LimitError
+	var b *store.StartsBlockedError
 	switch {
 	case err == nil:
 		return "ok"
@@ -72,8 +75,10 @@ func (d *differ) err(err error) string {
 		return "not found"
 	case errors.Is(err, store.ErrConflict):
 		return "conflict"
-	case errors.Is(err, store.ErrTooManySnapshots):
-		return "too many snapshots"
+	case errors.As(err, &l):
+		return fmt.Sprintf("limit %+v", *l)
+	case errors.As(err, &b):
+		return "blocked " + show(b.Why)
 	case errors.Is(err, store.ErrJoinTokenInvalid):
 		return "join invalid"
 	case errors.As(err, &q):
@@ -155,7 +160,7 @@ func mine[T any](d *differ, rows []T, id func(T) string, norm func(T) T) string 
 	return show(out)
 }
 
-const diffOps = 42
+const diffOps = 44
 
 const diffPolicy = `{"allow_domains":["a.example"]}`
 
@@ -227,6 +232,61 @@ func (d *differ) sandbox(o *opBytes) store.Sandbox {
 	return s
 }
 
+// guard is a step with what guards.go of the stores has.
+func (d *differ) guard(ctx context.Context, o *opBytes) string {
+	st, owner := d.st, d.id("o", o.n(2))
+	why := []proto.StartsBlocked{{}, {Code: "a", Message: "m"}, {Code: "b", Message: "é", URL: "https://x"}}
+	most := func() *int {
+		if n := o.n(5) - 1; n >= -1 && n < 3 {
+			return &n
+		}
+		return nil
+	}
+	switch o.n(8) {
+	case 6:
+		at := d.time(o)
+		err := st.LimitCPU(ctx, owner, at, d.time(o))
+		own, err2 := st.GetOwner(ctx, owner)
+		return "LimitCPU: " + d.err(err) + d.err(err2) + show(own.CPU)
+	case 7:
+		own, err := st.LiftCPU(ctx, owner, d.time(o))
+		return "LiftCPU: " + d.err(err) + show(own.CPU)
+	case 0:
+		return "ForgetStarts: " + d.err(st.ForgetStarts(ctx, d.id("s", o.n(6))))
+	case 1:
+		g := proto.NodeGuard{}
+		if b := why[o.n(3)]; b.Code != "" {
+			g.NoStart = &b
+		}
+		if n := o.n(4); n < 3 {
+			g.IdlePauseSec = &n
+		}
+		return "MarkGuarded: " + d.err(st.MarkGuarded(ctx, d.id("s", o.n(6)), d.id("n", o.n(2)), g))
+	case 2:
+		u, err := st.StartsOfOwner(ctx, owner, d.time(o))
+		return "StartsOfOwner: " + d.err(err) + show(u)
+	case 3:
+		r, at := d.id("r", o.n(3)), d.time(o)
+		if err := st.HeartbeatReplica(ctx, r, at); err != nil { // as for ReplaceNodeRoutes
+			return "SetRequests: " + d.err(err)
+		}
+		ok, err := st.SetRequests(ctx, owner, r, o.n(4), o.n(6)-1, d.time(o))
+		return "SetRequests: " + strconv.FormatBool(ok) + " " + d.err(err)
+	}
+	ch := store.OwnerChange{Limits: &store.OwnerLimits{MaxSnapshots: most()}}
+	if o.n(2) == 1 {
+		ch.Limits.MaxStarts = &proto.StartLimits{Minute: most(), Hour: most(), Day: most()}
+	}
+	if o.n(2) == 1 {
+		ch.StartsBlocked = &why[o.n(3)]
+	}
+	if o.n(2) == 1 {
+		ch.Limits.CPU = proto.CPUShared
+	}
+	own, err := st.SetOwner(ctx, owner, ch)
+	return "SetOwner: " + d.err(err) + show(own.Limits) + show(own.Guard())
+}
+
 // step runs one operation and renders its answer.
 func (d *differ) step(ctx context.Context, o *opBytes) string {
 	st := d.st
@@ -278,7 +338,7 @@ func (d *differ) step(ctx context.Context, o *opBytes) string {
 		return name("CreateSandbox") + d.err(st.CreateSandbox(ctx, d.sandbox(o)))
 	case 15, 16:
 		s := d.sandbox(o)
-		return name("CreateSandboxWithQuota") + d.err(st.CreateSandboxWithQuota(ctx, s, store.Quota{Owner: o.n(4), Key: o.n(4)}))
+		return name("CreateSandboxWithQuota") + d.err(st.CreateSandboxWithQuota(ctx, s, store.Quota{Owner: o.n(4), Key: o.n(4), Now: d.time(o)}))
 	case 17, 18:
 		s, err := st.GetSandbox(ctx, d.id("s", o.n(6)))
 		return name("GetSandbox") + d.err(err) + show(normSandbox(s))
@@ -388,6 +448,8 @@ func (d *differ) step(ctx context.Context, o *opBytes) string {
 	case 40:
 		sn, err := st.GetSnapshot(ctx, d.id("o", o.n(2)), d.id([]string{"sn", "nm"}[o.n(2)], o.n(5)))
 		return name("GetSnapshot") + d.err(err) + show(normSnapshot(sn))
+	case 42, 43:
+		return d.guard(ctx, o)
 	case 41:
 		return name("DeleteSnapshot") + d.err(st.DeleteSnapshot(ctx, d.id("sn", o.n(5))))
 	default:
@@ -555,7 +617,7 @@ func openDiffPostgres(t testing.TB) (fullStore, func()) {
 	}
 	t.Cleanup(func() { raw.Close() })
 	return s, func() {
-		if _, err := raw.Exec("TRUNCATE api_keys, nodes, templates, sandboxes, usage_events, replicas, leases, rate_windows, node_routes, settings, join_tokens, secrets, secret_uses, agent_defaults, snapshots CASCADE"); err != nil {
+		if _, err := raw.Exec("TRUNCATE api_keys, nodes, templates, sandboxes, usage_events, replicas, leases, rate_windows, node_routes, settings, join_tokens, secrets, secret_uses, agent_defaults, snapshots, owners, owner_starts, owner_requests CASCADE"); err != nil {
 			panic(err)
 		}
 	}

@@ -20,6 +20,7 @@ type fakeProbe struct {
 	reflink    ReflinkState
 	cgroups    CgroupState
 	user       UserState
+	pressure   error
 	selectErr  error
 }
 
@@ -71,6 +72,8 @@ func (f *fakeProbe) Dir(path string) DirState {
 func (f *fakeProbe) Reflink(dir string) ReflinkState { return f.reflink }
 
 func (f *fakeProbe) Cgroups() CgroupState { return f.cgroups }
+
+func (f *fakeProbe) CPUPressure() error { return f.pressure }
 
 func (f *fakeProbe) User() UserState { return f.user }
 
@@ -581,5 +584,18 @@ func TestNoFalseGreen(t *testing.T) {
 				t.Errorf("runtime = %+v, want fail", ch)
 			}
 		})
+	}
+}
+
+// Only one limit needs it, which few servers have.
+func TestNoCPUPressureIsOnlyAWarning(t *testing.T) {
+	p := baseGVisor()
+	if c := checkByName(t, Run(p, Options{DataDir: testDataDir, Runtime: "gvisor"}), "cpu-pressure"); c.Status != StatusOK {
+		t.Errorf("%+v", c)
+	}
+	p.pressure = os.ErrNotExist
+	rep := Run(p, Options{DataDir: testDataDir, Runtime: "gvisor"})
+	if c := checkByName(t, rep, "cpu-pressure"); c.Status != StatusWarn || !rep.Usable || !strings.Contains(c.Fix, "psi=1") {
+		t.Errorf("usable=%v %+v", rep.Usable, c)
 	}
 }

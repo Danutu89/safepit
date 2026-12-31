@@ -275,6 +275,9 @@ func (s *Server) move(ctx context.Context, r store.MoveRequest) (to string, err 
 	if err != nil {
 		return "", err
 	}
+	if from.OwnerID != "" {
+		return "", moveRefused{errOwnNode}
+	}
 	if !nodeCan(from, proto.NodeFeatureMove) {
 		return "", moveRefused{errors.New("the node " + from.ID + " is of a version that can't move sandboxes: upgrade it first")}
 	}
@@ -386,7 +389,7 @@ func (s *Server) reserveMove(ctx context.Context, sb store.Sandbox, from store.N
 	}
 	var can []store.Node
 	for _, n := range nodes {
-		if n.ID != from.ID && (want == "" || n.ID == want) && n.Runtime == from.Runtime && nodeCan(n, proto.NodeFeatureMove) && n.State != "revoked" {
+		if n.ID != from.ID && side(from.OwnerID).has(n) && (want == "" || n.ID == want) && n.Runtime == from.Runtime && nodeCan(n, proto.NodeFeatureMove) && n.State != "revoked" {
 			can = append(can, n)
 		}
 	}
@@ -403,7 +406,7 @@ func (s *Server) reserveMove(ctx context.Context, sb store.Sandbox, from store.N
 	var why []string
 	unable := 0
 	for len(can) > 0 {
-		n, err := Pick(can, active, func(id string) bool { return s.nodeConnected(ctx, id) }, from.Runtime, time.Now())
+		n, err := Pick(can, side(from.OwnerID), active, func(id string) bool { return s.nodeConnected(ctx, id) }, from.Runtime, time.Now())
 		if err != nil {
 			why = append(why, "no other node is ready and has room")
 			break

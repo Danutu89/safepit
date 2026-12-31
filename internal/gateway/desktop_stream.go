@@ -211,6 +211,10 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request, id string) 
 		return
 	}
 	s.returned(r.Context(), nc, sb)
+	if err := s.linkAwake(r.Context(), nc, sb, s.guarded(r.Context(), nc, sb)); err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
 	s.current(r.Context(), nc, sb)
 	r, done := s.cuttable(r, sb.OwnerID)
 	defer done()
@@ -245,6 +249,16 @@ func (s *Server) serveViewer(w http.ResponseWriter, r *http.Request, nc *nodeCon
 		s.writeErr(w, r, &apiError{code: http.StatusTooManyRequests, msg: "too many viewers of this desktop", retryAfter: 10})
 		return
 	}
+	own, err := s.ownerOf(r.Context(), sb.OwnerID)
+	done := func() {}
+	if err == nil {
+		done, err = s.use(r.Context(), own, nc, sb)
+	}
+	if err != nil {
+		s.writeErr(w, r, forLink(err))
+		return
+	}
+	defer done()
 	base, err := url.Parse(nc.base)
 	if err != nil {
 		s.writeErr(w, r, &apiError{code: http.StatusBadGateway, msg: "node " + nc.id + " has an unusable url; re-register it"})

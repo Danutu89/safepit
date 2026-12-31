@@ -106,7 +106,7 @@ func (s *Server) forks(ctx context.Context, c caller, sb store.Sandbox, nc *node
 			children[i].ID = newID("sb")
 		}
 	}
-	elsewhere, err := s.placeForks(ctx, sb, children, egress, req.Elsewhere == proto.ForkElsewhere)
+	elsewhere, err := s.placeForks(ctx, c, sb, children, egress, req.Elsewhere == proto.ForkElsewhere)
 	if err != nil {
 		return nil, err
 	}
@@ -168,7 +168,7 @@ func (s *Server) discardForks(ctx context.Context, children []store.Sandbox, err
 
 // placeForks sets the node of each of the children of sb: its own as far as
 // there is room, and then the least busy of the others that can run a copy.
-func (s *Server) placeForks(ctx context.Context, sb store.Sandbox, children []store.Sandbox, egress *proto.EgressPolicy, elsewhere bool) (some bool, err error) {
+func (s *Server) placeForks(ctx context.Context, c caller, sb store.Sandbox, children []store.Sandbox, egress *proto.EgressPolicy, elsewhere bool) (some bool, err error) {
 	src, err := s.cfg.Store.GetNode(ctx, sb.NodeID)
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil // the node itself knows how much it takes
@@ -190,6 +190,11 @@ func (s *Server) placeForks(ctx context.Context, sb store.Sandbox, children []st
 	if elsewhere && src.State != "ready" {
 		room = 0 // it takes nothing new, and the client doesn't mind where
 	}
+	if room > 0 {
+		if _, err := canGuard(c.own, children[0], []store.Node{src}); err != nil {
+			return false, err
+		}
+	}
 	if room == len(children) {
 		return false, nil
 	}
@@ -199,20 +204,23 @@ func (s *Server) placeForks(ctx context.Context, sb store.Sandbox, children []st
 	if !elsewhere {
 		return refuse(`; with "elsewhere": "allow" the others go to other nodes`)
 	}
-	if !src.SnapshotsShared {
+	if !sharesSnapshots(src) {
 		return refuse(", and its snapshot store is not shared with other nodes")
 	}
 	nodes, err := s.cfg.Store.ListNodes(ctx)
 	if err != nil {
 		return false, s.storeErr(err)
 	}
-	nodes = slices.DeleteFunc(nodes, func(n store.Node) bool { return !n.SnapshotsShared })
+	nodes = slices.DeleteFunc(nodes, func(n store.Node) bool { return !sharesSnapshots(n) })
 	if nodes, err = canHoldAccounts(egress, nodes); err != nil {
+		return false, err
+	}
+	if nodes, err = canGuard(c.own, children[0], nodes); err != nil {
 		return false, err
 	}
 	for i := range children[room:] {
 		dest, err := s.choose(ctx, func(connected func(string) bool) (store.Node, error) {
-			return PickFork(nodes, active, connected, sb.Runtime, src.CPUTemplate, src.ID, time.Now())
+			return PickFork(nodes, side(src.OwnerID), active, connected, sb.Runtime, src.CPUTemplate, src.ID, time.Now())
 		})
 		if errors.Is(err, ErrNoCapacity) {
 			return refuse(fmt.Sprintf(", and the other nodes that can run them for %d more", i))

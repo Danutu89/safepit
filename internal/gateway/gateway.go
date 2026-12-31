@@ -237,6 +237,7 @@ type Server struct {
 	conns     openConns
 	ownerKick chan struct{}
 	settling  sync.Map
+	openReqs  openRequests // guards.go
 	// rolling: the nodes that are getting new values of secrets, "" for
 	// matchLoop.
 	rolling sync.Map
@@ -361,6 +362,12 @@ func New(cfg Config) (*Server, error) {
 			s.replicaStore, s.leaseStore, s.routeStore = rs, ls, rts
 		} else {
 			s.log.Error("ha: store does not support replicas/leases/routes; HA disabled")
+		}
+	}
+	s.openReqs.base, s.openReqs.warn = func() context.Context { return s.baseCtx }, s.log.Warn
+	if s.ha {
+		s.openReqs.tell = func(ctx context.Context, owner string, n, most int) (bool, error) {
+			return s.cfg.Store.SetRequests(ctx, owner, s.replicaID, n, most, time.Now().UTC().Add(-replicaTTL))
 		}
 	}
 	s.seedTemplates()
@@ -864,6 +871,10 @@ func (s *Server) handleRebuild(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
+	if err := s.awake(r.Context(), callerOf(r).own, nc, sb); err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
 	if _, err := s.fits(r.Context(), callerOf(r), sb, nc, true); err != nil {
 		s.writeErr(w, r, err)
 		return
@@ -892,6 +903,12 @@ func (s *Server) lifecycle(op string) http.HandlerFunc {
 		if err != nil {
 			s.writeErr(w, r, err)
 			return
+		}
+		if op == "resume" {
+			if err := s.awake(r.Context(), callerOf(r).own, nc, sb); err != nil {
+				s.writeErr(w, r, err)
+				return
+			}
 		}
 		var ns proto.NodeSandbox
 		if err := nc.do(r.Context(), http.MethodPost, "/internal/v1/sandboxes/"+sb.ID+"/"+op, nil, &ns); err != nil {
@@ -999,6 +1016,12 @@ func (s *Server) guest(guestPath string) http.HandlerFunc {
 				return
 			}
 		}
+		done, err := s.use(r.Context(), callerOf(r).own, nc, sb)
+		if err != nil {
+			s.writeErr(w, r, err)
+			return
+		}
+		defer done()
 		if guestPath == "/v1/exec" {
 			s.usage(r.Context(), sb, "exec")
 		}
@@ -1173,6 +1196,10 @@ func (s *Server) servePreview(w http.ResponseWriter, r *http.Request, id string,
 		return
 	}
 	s.returned(r.Context(), nc, sb)
+	if err := s.linkAwake(r.Context(), nc, sb, s.guarded(r.Context(), nc, sb)); err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
 	s.current(r.Context(), nc, sb)
 	r, done := s.cuttable(r, sb.OwnerID)
 	defer done()
@@ -1206,7 +1233,8 @@ type apiError struct {
 	retryAfter int    // Retry-After in seconds, sent when positive
 	kind       string // the code in the body, "" = that of the status
 	limit      *proto.ErrorLimit
-	retry      bool // sending it again may work; for 429, 502 and 503 it is known
+	retry      bool   // sending it again may work; for 429, 502 and 503 it is known
+	url        string // where to do something about it
 }
 
 func (e *apiError) Error() string { return e.msg }
@@ -1248,7 +1276,7 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 	code, err := s.errorAnswer(r, err)
 	d := proto.ErrorDetail{Message: err.Error()}
 	if ae != nil {
-		d.Code, d.Retryable, d.Limit = ae.kind, ae.retry, ae.limit
+		d.Code, d.Retryable, d.Limit, d.URL = ae.kind, ae.retry, ae.limit, ae.url
 	}
 	if errors.Is(err, store.ErrQuotaExceeded) {
 		d.Code = proto.CodeQuotaExceeded
@@ -1311,6 +1339,7 @@ func bodyTooLarge(err error) error {
 // show is sb as c gets it.
 func (c caller) show(sb store.Sandbox) proto.Sandbox {
 	out := toProto(sb)
+	out.IdleLimits = idleNow(c.limits(), sb)
 	if c.policy == nil {
 		out.KeyID, out.ParentID, out.Snapshot = sb.APIKeyID, sb.ParentID, sb.FromSnapshot
 	}

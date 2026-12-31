@@ -264,7 +264,7 @@ func TestSandboxMovesToAnotherNode(t *testing.T) {
 			if err != nil || len(history) != 1 {
 				t.Fatal(history, err)
 			}
-			last, events := e.idleSince(), len(p.a.events.waiting)
+			last, events, sent := e.idleSince(), len(p.a.events.waiting), p.a.view(e).EgressBytesOut
 
 			offer := p.offer(t, "sb1")
 			if offer.State != state || len(offer.Open) != 0 {
@@ -284,7 +284,7 @@ func TestSandboxMovesToAnotherNode(t *testing.T) {
 			if !maps.EqualFunc(g.leases.until, leases, time.Time.Equal) {
 				t.Errorf("leases: %v, want %v", g.leases.until, leases)
 			}
-			if v := p.b.view(g); v.EgressBytesIn != 111 || v.EgressBytesOut != 222 || g.idle.IdlePauseSec != 1234 {
+			if v := p.b.view(g); v.EgressBytesIn != 111 || v.EgressBytesOut != sent || sent <= 222 || g.idle.IdlePauseSec != 1234 {
 				t.Errorf("counters and limits: %+v %+v", v, g.idle)
 			}
 			if !g.idleSince().Equal(last) {

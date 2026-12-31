@@ -34,7 +34,7 @@ func (s *testServer) beat(source string, totals ...proto.UsageTotal) bool {
 
 type noUsageStore struct{ store.Store }
 
-func (noUsageStore) AddUsage(context.Context, string, []store.UsageTotal, time.Time) error {
+func (noUsageStore) AddUsage(context.Context, store.UsageSource, []store.UsageTotal, time.Time) error {
 	return errors.New("the database is away")
 }
 
@@ -68,7 +68,14 @@ func TestUsage(t *testing.T) {
 		t.Helper()
 		return admIn[proto.Usage](s, 200, "GET", "/admin/v1/usage?from="+at(-30)+"&to="+at(1)+query, "")
 	}
+	time.Sleep(5 * time.Millisecond) // for the disks to count at all
 	all := ask("")
+	for i := range all.Items {
+		if n := all.Items[i].DiskMiBSec; n < 1 || n > 4096*3*60 {
+			t.Errorf("the disks of a minute at most: %+v", all.Items[i])
+		}
+		all.Items[i].DiskMiBSec = 0
+	}
 	if want := []proto.UsageItem{
 		{OwnerID: "a", ActiveMs: 3500, VCPUMs: 7000, MemoryMiBSec: 3584, EgressBytesIn: 30, EgressBytesOut: 60},
 		{OwnerID: "b", ActiveMs: 70, VCPUMs: 140, MemoryMiBSec: 71, EgressBytesIn: 10, EgressBytesOut: 20},
@@ -124,7 +131,7 @@ func TestUsage(t *testing.T) {
 	if u := ask("&owner=b"); len(u.Items) != 1 {
 		t.Errorf("%+v", u)
 	}
-	if err := st.AddUsage(t.Context(), "n1/x", []store.UsageTotal{{SandboxID: one, Hour: hour.Add(-200 * time.Hour), Used: store.Used{ActiveMs: 5}}}, hour.Add(-200*time.Hour)); err != nil {
+	if err := st.AddUsage(t.Context(), store.UsageSource{Name: "n1/x"}, []store.UsageTotal{{SandboxID: one, Hour: hour.Add(-200 * time.Hour), Used: store.Used{ActiveMs: 5}}}, hour.Add(-200*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.PruneHistory(t.Context(), hour.Add(-100*time.Hour)); err != nil {

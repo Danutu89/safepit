@@ -123,6 +123,7 @@ const (
 // AdminNode is a node without its tokens.
 type AdminNode struct {
 	ID              string    `json:"id"`
+	OwnerID         string    `json:"owner_id,omitempty" doc:"Only sandboxes of this owner go there. Not there: a node for every owner"`
 	State           string    `json:"state" enum:"ready,draining,offline,revoked" doc:"draining: it is about to stop and gets no new sandboxes; offline: no heartbeat for 30 seconds"`
 	Cordoned        bool      `json:"cordoned" doc:"It gets no new sandboxes"`
 	Runtime         string    `json:"runtime"`
@@ -146,6 +147,7 @@ type UpdateNodeRequest struct {
 // JoinToken is a join token without the token itself.
 type JoinToken struct {
 	ID        string     `json:"id"`
+	OwnerID   string     `json:"owner_id,omitempty" doc:"Nodes that join with it are those of this owner"`
 	MaxUses   int        `json:"max_uses" doc:"0: no limit"`
 	Uses      int        `json:"uses"`
 	CreatedAt time.Time  `json:"created_at"`

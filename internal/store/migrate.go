@@ -110,7 +110,7 @@ var tableName = regexp.MustCompile(`\b(?:TABLE|UPDATE|ON)\s+(?:IF NOT EXISTS\s+)
 
 func (m migration) about() Migration {
 	out := Migration{Version: m.version, Concurrently: m.concurrently}
-	for _, stmt := range splitStatements(m.sql) {
+	for _, stmt := range m.statements() {
 		if name := tableName.FindStringSubmatch(stmt); name != nil && !slices.Contains(out.Tables, name[1]) {
 			out.Tables = append(out.Tables, name[1])
 		}
@@ -264,7 +264,7 @@ func (s *SQL) migrateAtOnce(ctx context.Context, o MigrateOptions) error {
 				continue
 			}
 			start := time.Now()
-			for _, stmt := range splitStatements(m.sql) {
+			for _, stmt := range m.statements() {
 				if _, err := tx.ExecContext(ctx, stmt); err != nil {
 					return fmt.Errorf("store: migration %d: %w", m.version, err)
 				}
@@ -396,7 +396,7 @@ func (s *SQL) migrateTx(ctx context.Context, conn *sql.Conn, m migration, wait t
 	if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version >= $1)", m.version).Scan(&done); err != nil || done {
 		return err
 	}
-	for _, stmt := range splitStatements(m.sql) {
+	for _, stmt := range m.statements() {
 		if err := limit(); err != nil {
 			return err
 		}
@@ -419,7 +419,7 @@ func (s *SQL) migrateIndexes(ctx context.Context, conn *sql.Conn, m migration, w
 	if _, err := conn.ExecContext(ctx, fmt.Sprintf("SET lock_timeout = %d", max((wait*concurrentWaits).Milliseconds(), 1))); err != nil {
 		return err
 	}
-	for _, stmt := range splitStatements(m.sql) {
+	for _, stmt := range m.statements() {
 		p := indexStatement.FindStringSubmatch(stmt)
 		if p == nil {
 			return fmt.Errorf("%q can't run concurrently", stmt)

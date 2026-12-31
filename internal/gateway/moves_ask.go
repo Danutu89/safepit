@@ -23,6 +23,10 @@ const (
 // ErrMovesUnderWay is the answer to a check of what is being moved.
 var ErrMovesUnderWay = errors.New("it is being moved right now, see how that goes first")
 
+// errOwnNode: what the node of an owner says is not enough to move a sandbox by,
+// and it shares no snapshot store with others.
+var errOwnNode = errors.New("the node belongs to an owner: its sandboxes can't move to another one")
+
 func newMove(sb store.Sandbox, to string, drain bool, q proto.DrainNodeRequest, now time.Time) store.MoveRequest {
 	wait := defaultMoveTimeout
 	if q.TimeoutSec > 0 {
@@ -60,6 +64,11 @@ func AskMove(ctx context.Context, st store.Store, id string, q proto.MoveSandbox
 // drain asked for before, and still waits, is asked for again, but not what is
 // named.
 func AskDrain(ctx context.Context, st store.Store, node string, q proto.DrainNodeRequest, but ...string) ([]store.MoveRequest, error) {
+	if n, err := st.GetNode(ctx, node); err != nil {
+		return nil, err
+	} else if n.OwnerID != "" {
+		return nil, errOwnNode
+	}
 	if q.Check {
 		if old, err := st.ListMoves(ctx, node, ""); err != nil {
 			return nil, err
@@ -114,7 +123,7 @@ func (s *Server) moveErr(err error, what string) error {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return &apiError{code: http.StatusNotFound, msg: "no such " + what}
-	case errors.Is(err, ErrMovesUnderWay):
+	case errors.Is(err, ErrMovesUnderWay), errors.Is(err, errOwnNode):
 		return &apiError{code: http.StatusConflict, msg: fmt.Sprintf("this %s: %v", what, err)}
 	}
 	return s.storeErr(err)

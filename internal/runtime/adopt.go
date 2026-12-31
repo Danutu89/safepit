@@ -323,12 +323,14 @@ func (f *Firecracker) Adopt(ctx context.Context, spec Spec, k *Kept) (paused boo
 }
 
 // writeLimit writes a cgroup file that the node made, through the jailer.
-func writeLimit(path string, v int64) error {
+func writeLimit(path string, v int64) error { return writeCgroup(path, strconv.FormatInt(v, 10)) }
+
+func writeCgroup(path, v string) error {
 	fh, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0)
 	if err != nil {
 		return err
 	}
-	_, err = fh.WriteString(strconv.FormatInt(v, 10))
+	_, err = fh.WriteString(v)
 	return errors.Join(err, fh.Close())
 }
 

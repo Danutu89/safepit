@@ -26,5 +26,6 @@ func (stubProbe) Stat(path string) FileState                { return FileState{}
 func (stubProbe) Dir(path string) DirState                  { return DirState{} }
 func (stubProbe) Reflink(dir string) ReflinkState           { return ReflinkState{} }
 func (stubProbe) Cgroups() CgroupState                      { return CgroupState{} }
+func (stubProbe) CPUPressure() error                        { return os.ErrNotExist }
 func (stubProbe) User() UserState                           { return UserState{} }
 func (stubProbe) SelectRuntime(pref string) (string, error) { return selectRuntime(pref) }

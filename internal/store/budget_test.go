@@ -277,7 +277,9 @@ func TestDatabaseBudget(t *testing.T) {
 		// sandbox is being deleted, not lost, and its removal. The removal takes
 		// the tokens bound to the sandbox along: a statement, not a write more.
 		// So do its access requests, and its row in the queue: two more statements.
-		"destroy": {dbCost{statements: 10, rows: 3, writes: 4}, 0},
+		// The last write is what came into it and left it, which any call makes more
+		// than nothing.
+		"destroy": {dbCost{statements: 11, rows: 4, writes: 5}, 0},
 	}
 	for _, r := range requests {
 		b := budget[r]

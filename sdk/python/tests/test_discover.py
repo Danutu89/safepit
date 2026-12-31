@@ -11,6 +11,7 @@ import pytest
 
 from safepit import (
     ConflictError,
+    CPULimit,
     EgressInfo,
     NotFoundError,
     OwnerInfo,
@@ -265,10 +266,14 @@ def test_what_a_sandbox_was_made_with(both: Both) -> None:  # noqa: F811
 def test_a_sandbox_that_waits_for_a_free_place(both: Both) -> None:  # noqa: F811
     row = {**SANDBOX, "state": "queued", "queue": {"position": 2, "expires_at": AT}}
     # That it says nothing about its command yet doesn't mean an old server.
-    sandbox = both.run(lambda client, wait: wait(client.create(queue_sec=60, run=RunCommand("job"))), answer(row))
+    sandbox = both.run(
+        lambda client, wait: wait(client.create(queue_sec=60, placement="own", run=RunCommand("job"))), answer(row)
+    )
     assert sandbox.state == "queued"
     assert sandbox.queue == SandboxQueue(2, WHEN)
-    assert [json.loads(r.body) for r in both.server.requests] == [{"queue_sec": 60, "run": {"shell": "job"}}]
+    assert [json.loads(r.body) for r in both.server.requests] == [
+        {"queue_sec": 60, "placement": "own", "run": {"shell": "job"}}
+    ]
     assert both.run(lambda client, wait: wait(client.get("sb1")), answer(SANDBOX)).queue is None
 
 
@@ -307,3 +312,15 @@ def test_a_sandbox_for_one_command(both: Both) -> None:  # noqa: F811
     with pytest.raises(SafepitError, match="too old for run"):
         create(RunCommand("job"), answer(SANDBOX), answer({}))
     assert paths(both) == ["POST /v1/sandboxes", "DELETE /v1/sandboxes/sb1"]
+
+
+def test_how_long_a_sandbox_runs_and_stays_idle(both: Both) -> None:  # noqa: F811
+    run = {"state": "interrupted", "started_at": AT, "error": "too long", "reason": "max_run"}
+    row = {**SANDBOX, "idle_pause_sec": 1800, "run_ends_at": AT, "run": run,
+           "cpu_limit": {"vcpus": 1.5, "reason": "busy_server", "since": AT, "until": AT}}  # fmt: skip
+    sandbox = both.run(lambda client, wait: wait(client.create(idle_pause_sec=1800)), answer(row))
+    assert (sandbox.idle_pause_sec, sandbox.run_ends_at) == (1800, WHEN)
+    assert sandbox.run is not None and sandbox.run.reason == "max_run"
+    assert sandbox.cpu_limit == CPULimit(1.5, "busy_server", WHEN, WHEN)
+    assert [json.loads(r.body) for r in both.server.requests] == [{"idle_pause_sec": 1800}]
+    assert both.run(lambda client, wait: wait(client.get("sb1")), answer(SANDBOX)).run_ends_at is None

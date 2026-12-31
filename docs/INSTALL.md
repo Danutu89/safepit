@@ -517,6 +517,7 @@ What `sp doctor` checks:
 - **Jailer and vsock:** `jailer` in `PATH` as root (fails without it, or warns with `--no-jailer` / `SAFEPIT_NO_JAILER=1`), plus `/dev/vhost-vsock` (warning only, since Firecracker uses a host Unix socket).
 - **gVisor:** `runsc` binary, version, and `CAP_SYS_ADMIN` mount permission.
 - **cgroups v2:** Writable `/sys/fs/cgroup/cgroup.controllers` with the `cpu` and `memory` controllers (`cpu.max`, `memory.max`).
+- **CPU pressure:** `/proc/pressure/cpu`, which says how busy the CPUs are (warning only: just the limit [`cpu: "shared"`](ADMIN-API.md#shared-cpus) needs it).
 - **Disk and reflinks:** Writable data directory with at least 5 GiB free (a `base` rootfs is 4 GiB). Reports reflinks as supported on APFS, btrfs, and bcachefs; unsupported (warning) on ext4, tmpfs, and vfat; unknown on XFS and overlay.
 - **Runtime files:** `<data-dir>/vmlinux`, Firecracker `<data-dir>/templates/<template>/rootfs.ext4`, and gVisor `<data-dir>/templates/<template>/rootfs/`.
 - **Runtime choice for `auto`:** Picks Firecracker if `/dev/kvm` and `firecracker` exist (a missing `jailer` fails rather than falling back to gVisor; pick `--runtime=gvisor` yourself). Otherwise picks gVisor if `runsc` exists. Fails on Linux if neither works; picks `local` with a warning on macOS.
