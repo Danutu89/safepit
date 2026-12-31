@@ -81,6 +81,9 @@ func guardNeeds(g proto.NodeGuard) []string {
 	if g.CPU != nil {
 		out = append(out, proto.NodeFeatureGuardCPU)
 	}
+	if g.Egress != nil {
+		out = append(out, proto.NodeFeatureGuardEgress)
+	}
 	return out
 }
 

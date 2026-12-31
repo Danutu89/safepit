@@ -47,7 +47,7 @@ func (o *Owner) Guard() proto.NodeGuard {
 	if o == nil {
 		return proto.NodeGuard{}
 	}
-	g := proto.NodeGuard{NoStart: o.StartsBlocked, IdlePause: o.Limits.IdlePause, MaxRun: o.Limits.MaxRun}
+	g := proto.NodeGuard{NoStart: o.StartsBlocked, IdlePause: o.Limits.IdlePause, MaxRun: o.Limits.MaxRun, Egress: o.Limits.EgressRate}
 	if o.Limits.CPU == proto.CPUShared {
 		if g.CPU = o.CPU; g.CPU == nil {
 			g.CPU = &proto.CPUGuard{}

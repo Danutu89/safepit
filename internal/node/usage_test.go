@@ -209,7 +209,9 @@ func TestMeterCountsTraffic(t *testing.T) {
 	}
 	e, _ := n.get("sb1")
 	n.stopProxy(e)
-	srv := httptest.NewServer(e.proxy)
+	srv := httptest.NewUnstartedServer(e.proxy)
+	srv.Listener = outListener{srv.Listener, e.out}
+	srv.Start()
 	defer srv.Close()
 	proxy, _ := url.Parse(srv.URL)
 	hc := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxy)}}

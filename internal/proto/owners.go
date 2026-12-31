@@ -31,6 +31,19 @@ type OwnerLimits struct {
 	IdlePause              *IdlePause   `json:"idle_pause,omitempty" doc:"After how long an idle sandbox is paused. Left out: whatever it asks for, or its node does"`
 	MaxRun                 *MaxRun      `json:"max_run,omitempty" doc:"How long a sandbox runs until it is paused. Left out: no limit"`
 	CPU                    string       `json:"cpu,omitempty" doc:"shared: a sandbox that takes too much gets fewer vCPUs for a while. Left out: each keeps its own"`
+	EgressRate             *EgressRate  `json:"egress_rate,omitempty" doc:"How fast data leaves a sandbox. Left out: no limit"`
+}
+
+// The least and the most of an EgressRate.
+const (
+	MinEgressRate  = 1 << 10
+	MaxEgressBytes = 1 << 50
+)
+
+// EgressRate is a bucket for all that leaves one sandbox.
+type EgressRate struct {
+	BytesPerSec int64 `json:"bytes_per_sec" doc:"Once burst_bytes are used up, which come back as fast. At least 1024"`
+	BurstBytes  int64 `json:"burst_bytes" doc:"At full speed"`
 }
 
 // StartLimits is how many sandboxes an owner may start in a time.
@@ -129,10 +142,11 @@ type NodeGuard struct {
 	NoStart *StartsBlocked `json:"no_start,omitempty"`
 	// IdlePauseSec is that of the sandbox, not of its owner. nil: as the node
 	// knows it.
-	IdlePauseSec *int       `json:"idle_pause_sec,omitempty"`
-	IdlePause    *IdlePause `json:"idle_pause,omitempty"`
-	MaxRun       *MaxRun    `json:"max_run,omitempty"`
-	CPU          *CPUGuard  `json:"cpu,omitempty"`
+	IdlePauseSec *int        `json:"idle_pause_sec,omitempty"`
+	IdlePause    *IdlePause  `json:"idle_pause,omitempty"`
+	MaxRun       *MaxRun     `json:"max_run,omitempty"`
+	CPU          *CPUGuard   `json:"cpu,omitempty"`
+	Egress       *EgressRate `json:"egress_rate,omitempty"`
 }
 
 // OwnerDefault is a template or a snapshot, and maybe a size.

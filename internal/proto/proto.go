@@ -98,10 +98,12 @@ const (
 	NodeFeatureGuardTimes = "guard_times"
 	// NodeFeatureGuardCPU: NodeGuard.CPU.
 	NodeFeatureGuardCPU = "guard_cpu"
+	// NodeFeatureGuardEgress: NodeGuard.Egress, and usage that has all that leaves.
+	NodeFeatureGuardEgress = "guard_egress"
 )
 
 // NodeFeatures are those of this version.
-var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun, NodeFeatureGuard, NodeFeatureGuardTimes, NodeFeatureGuardCPU}
+var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun, NodeFeatureGuard, NodeFeatureGuardTimes, NodeFeatureGuardCPU, NodeFeatureGuardEgress}
 
 // ---- Public API ----
 

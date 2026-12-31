@@ -352,7 +352,7 @@ For each request to a credentialed host, the proxy:
 
 The node writes the CA PEM to `/etc/safepit/ca.pem` and sets `NODE_EXTRA_CA_CERTS=/etc/safepit/ca.pem` and `SAFEPIT_CA_CERT=/etc/safepit/ca.pem`. The guest-agent also adds it to the system trust store on Debian, Ubuntu, Alpine, Fedora, RHEL, and openSUSE images. Images without a trust bundle are left alone.
 
-The proxy counts bytes upstream-to-guest (`in`) and guest-to-upstream (`out`) across plain HTTP, intercepted HTTPS, and `CONNECT` tunnels (`Proxy.Bytes()`). The node exposes `egress_bytes_in` and `egress_bytes_out`, and the gateway writes an `egress_bytes` usage event on destroy. A failed usage write is logged and never fails the destroy.
+The proxy counts bytes upstream-to-guest (`in`) across plain HTTP, intercepted HTTPS, and `CONNECT` tunnels (`Proxy.Bytes()`). What leaves (`out`) the node counts itself, where it reads from a guest (`internal/node/outgoing.go`): the connections that the guest opens to its proxy, and those that the node opens to the guest for exec, files, terminals, tunnels and previews. The same place holds a sandbox to the [`egress_rate`](ADMIN-API.md#outgoing-traffic) of its owner, by reading later. A guest so has to wait as with any slow connection, and what goes in never does. The node's own questions to the guest go over the same connections, and are marked as not leaving. The node exposes `egress_bytes_in` and `egress_bytes_out`, and the gateway writes an `egress_bytes` usage event on destroy. A failed usage write is logged and never fails the destroy.
 
 The node also counts, by the hour, how long each sandbox ran and its traffic (`internal/node/usage.go`), and sends totals with its heartbeats. The gateway adds what is new to the hour, or to the oldest hour that isn't final yet (`internal/store/usage.go`). [ADMIN-API.md](ADMIN-API.md#usage) has the guarantees.
 
@@ -424,7 +424,7 @@ Any call to a sandbox that the reaper paused, hibernated since or not, resumes o
 - *A busy node* decides alone. It takes itself for busy by the pressure of `/proc/pressure/cpu`, which is that of the whole machine, but only if `/proc/stat` shows hardly any idle time as well: the kernel counts a sandbox that reached its `cpu.max` as waiting, so limited sandboxes alone would keep the pressure up. vCPUs go back one sandbox at a time, when the idle time has room for them, or half of the machine is idle.
 - *Constant use* is the owner's. The node that sees it limits its own sandbox at once and tells the gateway with the event `sandbox.cpu_limited`, which waits on its disk until it is taken. The gateway takes it only for a sandbox that is on that node, keeps the end in `owners.cpu`, and tells the nodes of all of the owner's sandboxes, as with every limit. `DELETE …/cpu-limit` leaves the time of it there: what a node says of before then doesn't count.
 
-What holds for a sandbox because of its owner is a file of its own on the node (`guards/<id>.json`, with the clock and what it used), not part of its record, so a node of an older version still reads the records.
+What holds for a sandbox because of its owner is a file of its own on the node (`guards/<id>.json`, with the clock, what it used and what is left of its bucket), not part of its record, so a node of an older version still reads the records.
 
 ### Exec history
 

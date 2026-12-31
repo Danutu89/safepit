@@ -55,6 +55,7 @@ func (n *Node) SetGuard(ctx context.Context, id string, g proto.NodeGuard) (*pro
 	undo := func(err error) error { // the gateway tries again
 		e.guard, e.idle.IdlePauseSec, e.cpu = old, idle, cpu
 		e.clock.take(clock, old.MaxRun)
+		e.out.set(old.Egress)
 		return err
 	}
 	if own := g.IdlePauseSec; own != nil && *own != idle {
@@ -69,6 +70,7 @@ func (n *Node) SetGuard(ctx context.Context, id string, g proto.NodeGuard) (*pro
 	}
 	e.guard = g
 	e.cpuGuard(old.CPU, g.CPU)
+	e.out.set(g.Egress)
 	if err := n.saveGuard(e); err != nil {
 		return nil, undo(err)
 	}
@@ -114,13 +116,14 @@ func (n *Node) guardPath(id string) string {
 type savedGuard struct {
 	proto.NodeGuard
 	savedClock
-	CPUUse *savedCPU `json:"cpu_use,omitempty"`
+	CPUUse   *savedCPU      `json:"cpu_use,omitempty"`
+	Outgoing *savedOutgoing `json:"outgoing,omitempty"`
 }
 
 // saveGuard writes down what holds for e, or removes what is there when that is
 // nothing. Caller holds e.op.
 func (n *Node) saveGuard(e *entry) error {
-	g := savedGuard{NodeGuard: e.guard, savedClock: e.clock.saved()}
+	g := savedGuard{NodeGuard: e.guard, savedClock: e.clock.saved(), Outgoing: e.out.saved()}
 	if e.guard.CPU != nil || e.cpu.Shown != nil {
 		g.CPUUse = &e.cpu
 	}
@@ -181,6 +184,8 @@ func (n *Node) findGuards() {
 				if err == nil {
 					e.guard = g.NodeGuard
 					e.clock.take(g.savedClock, g.MaxRun)
+					e.out.set(g.Egress)
+					e.out.take(g.Outgoing)
 					n.showIdle(e)
 					if g.CPUUse != nil {
 						e.cpu = *g.CPUUse

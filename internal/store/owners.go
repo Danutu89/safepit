@@ -56,6 +56,7 @@ type OwnerLimits struct {
 	IdlePause              *proto.IdlePause   `json:"idle_pause,omitempty"`
 	MaxRun                 *proto.MaxRun      `json:"max_run,omitempty"`
 	CPU                    string             `json:"cpu,omitempty"`
+	EgressRate             *proto.EgressRate  `json:"egress_rate,omitempty"`
 }
 
 // The names of the limits, as in the JSON of OwnerLimits.

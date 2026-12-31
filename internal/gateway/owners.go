@@ -387,6 +387,9 @@ func CheckOwnerLimits(l proto.OwnerLimits) error {
 	if l.CPU != "" && l.CPU != proto.CPUShared {
 		return badBody("limits.cpu must be %q, or left out", proto.CPUShared)
 	}
+	if r := l.EgressRate; r != nil && (r.BytesPerSec < proto.MinEgressRate || r.BytesPerSec > proto.MaxEgressBytes || r.BurstBytes < 0 || r.BurstBytes > proto.MaxEgressBytes) {
+		return badBody("limits.egress_rate: bytes_per_sec must be at least %d, and burst_bytes at least 0", proto.MinEgressRate)
+	}
 	return nil
 }
 

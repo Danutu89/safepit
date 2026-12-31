@@ -2,7 +2,8 @@
 # The admin API on real Firecracker: a command that ends with its sandbox, one
 # that waits for a free place, a suspension, what is counted, and the events of
 # it all (admin-probe/scenario.py), the guards of an owner
-# (admin-probe/guards.py) and the CPUs that owners share (admin-probe/cpu.py),
+# (admin-probe/guards.py), how fast data leaves a sandbox
+# (admin-probe/traffic.py) and the CPUs that owners share (admin-probe/cpu.py),
 # on the machine that selfhost.sh installed.
 # scripts/test-server-ssh.sh runs it.
 #
@@ -35,6 +36,8 @@ back() {
   if [ "$code" != 0 ]; then sudo journalctl -u safepit-server -n 60 --no-pager >&2 || true; fi
   id=$(sed -n 's/^id: //p' "$OUT/token" 2>/dev/null || true)
   if [ -n "$id" ]; then admin revoke "$id" > /dev/null || code=1; fi
+  sudo ip netns pids sp-sink 2>/dev/null | xargs -r sudo kill || true
+  sudo ip netns del sp-sink 2>/dev/null || true # and with it both ends of the link
   sudo cp -p "$OUT/server.env" "$ENVFILE"
   restart || code=1
   sudo rm -rf "$OUT"
@@ -56,6 +59,18 @@ probe() {
 serve
 probe scenario
 probe guards
+
+# Something to send to that isn't an address of this machine, which the proxy refuses.
+sudo ip netns add sp-sink
+sudo ip link add sp-sink0 type veth peer name sp-sink1 netns sp-sink
+sudo ip addr add 10.213.77.1/30 dev sp-sink0
+sudo ip link set sp-sink0 up
+sudo ip netns exec sp-sink ip addr add 10.213.77.2/30 dev sp-sink1
+sudo ip netns exec sp-sink ip link set sp-sink1 up
+sudo ip netns exec sp-sink python3 "$(dirname "$0")/admin-probe/traffic.py" sink 10.213.77.2:8000 &
+curl -fsS --retry 20 --retry-connrefused --retry-delay 1 -o /dev/null http://10.213.77.2:8000/1
+probe traffic 10.213.77.2:8000
+
 serve --shared-cpu=busy=100,very-busy=100,constant-after=20s,constant-for=30m
 probe cpu constant
 serve
