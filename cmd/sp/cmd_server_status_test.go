@@ -52,6 +52,13 @@ func TestWriteInstallation(t *testing.T) {
 	if !strings.Contains(b.String(), "everything runs 0.2.0; 1 gateway still drains") {
 		t.Errorf("%s", b.String())
 	}
+
+	// After a way back it is the newer version that drains.
+	b.Reset()
+	writeInstallation(&b, &app.Installation{Gateways: []app.GatewayStatus{{ID: "r1", Version: "0.1.4"}, {ID: "r2", Version: "0.2.0", Draining: true}}})
+	if !strings.Contains(b.String(), "everything runs 0.1.4; 1 gateway still drains") {
+		t.Errorf("%s", b.String())
+	}
 }
 
 func TestRunningDataDir(t *testing.T) {

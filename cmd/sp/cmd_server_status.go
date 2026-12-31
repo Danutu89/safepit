@@ -66,7 +66,9 @@ func printInstallation(ctx context.Context, dataDir string, names []string, asJS
 func writeInstallation(w io.Writer, in *app.Installation) {
 	newest := ""
 	for _, g := range in.Gateways {
-		newest = newer(newest, g.Version)
+		if !g.Draining { // after a way back it is the newer one that drains
+			newest = newer(newest, g.Version)
+		}
 	}
 	for _, n := range in.Nodes {
 		newest = newer(newest, n.Version)
@@ -90,8 +92,9 @@ func writeInstallation(w io.Writer, in *app.Installation) {
 			fmt.Fprintf(tw, "  pid %d\t%s\tdraining\t\t\tstill open: %s\n", o.PID, sanitizeCell(o.Version), cmp.Or(counts(o.Open), "only idle connections"))
 		}
 	}
-	fmt.Fprintln(tw, "\t\t\t\t\t")
-	fmt.Fprintln(tw, "NODE\tVERSION\tSTATE\tLAST HEARTBEAT\tSANDBOXES\t")
+	tw.Flush()
+	fmt.Fprintln(w)
+	fmt.Fprintln(tw, "NODE\tVERSION\tSTATE\tLAST HEARTBEAT\tSANDBOXES")
 	for _, n := range in.Nodes {
 		state := n.State
 		if n.Cordoned {
@@ -100,7 +103,7 @@ func writeInstallation(w io.Writer, in *app.Installation) {
 		if n.State != proto.NodeRevoked && n.Version != newest {
 			nodes = append(nodes, sanitizeCell(n.ID))
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t\n", sanitizeCell(n.ID), sanitizeCell(cmp.Or(n.Version, "-")), sanitizeCell(state),
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\n", sanitizeCell(n.ID), sanitizeCell(cmp.Or(n.Version, "-")), sanitizeCell(state),
 			n.LastHeartbeat.Local().Format(time.DateTime), n.Sandboxes)
 	}
 	tw.Flush()
