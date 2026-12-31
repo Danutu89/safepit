@@ -403,6 +403,9 @@ func (m *Memory) ChangeSandbox(ctx context.Context, id string, c SandboxChange) 
 	if c.Expires {
 		s.ExpiresAt, s.EndReason = c.ExpiresAt, ""
 	}
+	if c.IdlePauseSec != nil {
+		s.IdlePauseSec, s.GuardDue = *c.IdlePauseSec, true
+	}
 	s.UpdatedAt = time.Now().UTC()
 	m.data.Sandboxes[id] = s
 	return m.persist()

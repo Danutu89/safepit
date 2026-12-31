@@ -178,6 +178,7 @@ Redirects are followed only on the same origin so the API key is never sent else
 | Snapshots | `client.snapshots.list`, `get`, `files`, `delete`, `importImage`, `waitReady` | `client.snapshots.list`, `get`, `files`, `delete`, `import_image`, `wait_ready` |
 | Wake before the first call | `sandbox.wake()` | `sandbox.wake()` |
 | Change the name, or when it is deleted | `sandbox.update({ name, timeoutSec })` | `sandbox.update(name=..., timeout_sec=...)` |
+| Change after how long without a call it is paused | `sandbox.update({ idlePauseSec })` | `sandbox.update(idle_pause_sec=...)` |
 | [Change the size](#change-the-size) | `sandbox.resize(options)` | `sandbox.resize(...)` |
 | Keep awake while nothing runs | `sandbox.putLease(id, ttlSec)`, `sandbox.deleteLease(id)` | `sandbox.put_lease(id, ttl_sec)`, `sandbox.delete_lease(id)` |
 | What ran, and what it printed | `sandbox.history()`, `sandbox.execOutput(execId)` | `sandbox.history()`, `sandbox.exec_output(exec_id)` |
@@ -192,7 +193,7 @@ Redirects are followed only on the same origin so the API key is never sent else
 | [Desktop](#desktop) | `sandbox.desktop.screenshot`, `click`, `type`, `press`, `scroll`, … | The same, in snake case |
 | Files | `sandbox.files.read`, `readText`, `write`, `list`, `delete` | `sandbox.files.read`, `read_text`, `write`, `list`, `delete` |
 
-`create` accepts `template` or `snapshot`, `name`, `env`, `timeoutSec` / `timeout_sec`, `vcpus`, `memoryMiB` / `memory_mib`, `diskMiB` / `disk_mib`, `metadata`, `previewAuth` / `preview_auth` (`"public"` or `"token"`), `agentAuth` / `agent_auth`, and `egress`.
+`create` accepts `template` or `snapshot`, `name`, `env`, `timeoutSec` / `timeout_sec`, `idlePauseSec` / `idle_pause_sec` (`0` as the server, `-1` never), `vcpus`, `memoryMiB` / `memory_mib`, `diskMiB` / `disk_mib`, `metadata`, `previewAuth` / `preview_auth` (`"public"` or `"token"`), `agentAuth` / `agent_auth`, and `egress`.
 
 ### Streaming exec
 
@@ -321,7 +322,9 @@ print(sandbox.info.size)  # SandboxSize(vcpus=4, memory_mib=8192, disk_mib=20480
 More disk is there at once. Without `restart`, the rest waits in `nextSize` / `info.next_size` for the next restart. With it, `resize` returns once the sandbox answers in its new size, and throws a `SafepitError` when the restart fails; the sandbox then has its old size and all of its files. `wait: false` / `wait=False` returns at once, and `rebuild` / `info.rebuild` of a later `get` tells how far it is. See [API.md](API.md#resize).
 ### Pauses and leases
 
-`pause()` lasts until `resume()`: any other call raises `ConflictError` with code `sandbox_paused`. A sandbox that was paused for being idle wakes on its next call instead. `pauseReason` / `pause_reason` says which one it is (`user` or `idle`; `exited` after the command that the sandbox was [made for](#a-sandbox-for-one-command), which a call wakes too; `suspended` while the server's operator has suspended the owner) after `get`, `pause` and `resume`.
+`pause()` lasts until `resume()`: any other call raises `ConflictError` with code `sandbox_paused`. A sandbox that was paused for being idle wakes on its next call instead. `pauseReason` / `pause_reason` says which one it is (`user` or `idle`; `exited` after the command that the sandbox was [made for](#a-sandbox-for-one-command), which a call wakes too; `max_run` after the longest time that its owner may have it run, which a call wakes too; `suspended` while the server's operator has suspended the owner) after `get`, `pause` and `resume`.
+
+`idlePauseSec` / `idle_pause_sec` in `create` and `update` is after how many seconds without a call a sandbox is paused. Where the server gives an owner a [longest time](ADMIN-API.md#the-end-of-a-run), `sandbox.info.runEndsAt` / `sandbox.info.run_ends_at` is when the sandbox is paused whatever goes on in it.
 
 `sandbox.usage` / `sandbox.info.usage` has how long the sandbox ran since it was made and its traffic, as of its last `get`. It is null / `None` in a list and when its node is too old to count.
 

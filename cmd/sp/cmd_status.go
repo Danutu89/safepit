@@ -98,6 +98,9 @@ func printStatus(st sandboxStatus, now time.Time) error {
 		expires = humanUntil(st.ExpiresAt.Sub(now))
 	}
 	row("expires", expires)
+	if st.RunEndsAt != nil {
+		row("pauses", humanUntil(st.RunEndsAt.Sub(now))+" at the latest, unless it is called; the next command wakes it")
+	}
 	for _, p := range st.Jobs {
 		row(fmt.Sprintf("job %d", p.PID), jobCommand(p))
 	}

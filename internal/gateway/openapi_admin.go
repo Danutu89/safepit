@@ -127,7 +127,7 @@ var adminOps = []apiOp{
 	{
 		route: "PATCH /admin/v1/owners/{owner}", id: "updateOwner", summary: "Set the limits and the default of an owner, or why it may start nothing",
 		about: "Makes the owner if there is none.", body: proto.UpdateOwnerRequest{},
-		example: `{"limits":{"max_sandboxes":5,"max_vcpus_per_sandbox":4,"max_storage_mib":102400,"max_requests":32,"max_starts":{"minute":3,"hour":50,"day":100}}}`,
+		example: `{"limits":{"max_sandboxes":5,"max_vcpus_per_sandbox":4,"max_storage_mib":102400,"max_requests":32,"max_starts":{"minute":3,"hour":50,"day":100},"idle_pause":{"min_sec":1800,"max_sec":1800,"can_disable":false},"max_run":{"start_sec":7200,"most_sec":28800}}}`,
 		answers: answer(http.StatusOK, "The owner", proto.Owner{}),
 	},
 	{

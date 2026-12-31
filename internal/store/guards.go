@@ -24,6 +24,8 @@ const (
 	LimitStartsMinute = "max_starts_minute"
 	LimitStartsHour   = "max_starts_hour"
 	LimitStartsDay    = "max_starts_day"
+	LimitIdlePauseMin = "idle_pause_min_sec"
+	LimitIdlePauseMax = "idle_pause_max_sec"
 )
 
 // StartsBlockedError is returned for what would start a sandbox of an owner who
@@ -39,13 +41,48 @@ func (o *Owner) checkStarts() error {
 	return nil
 }
 
-// Guard is what the nodes have to know of o. nil is an owner about whom nothing
-// was decided.
+// Guard is what the nodes have to know of o, for any sandbox. nil is an owner
+// about whom nothing was decided.
 func (o *Owner) Guard() proto.NodeGuard {
 	if o == nil {
 		return proto.NodeGuard{}
 	}
-	return proto.NodeGuard{NoStart: o.StartsBlocked}
+	return proto.NodeGuard{NoStart: o.StartsBlocked, IdlePause: o.Limits.IdlePause, MaxRun: o.Limits.MaxRun}
+}
+
+// GuardOf is what its node has to know of s, whose owner is o.
+func GuardOf(o *Owner, s Sandbox) proto.NodeGuard {
+	g := o.Guard()
+	g.IdlePauseSec = &s.IdlePauseSec
+	return g
+}
+
+// ofOwner is the part of g that is not about one sandbox.
+func ofOwner(g proto.NodeGuard) proto.NodeGuard {
+	g.IdlePauseSec = nil
+	return g
+}
+
+// CheckIdlePause refuses what a client asks for (IdleLimits.IdlePauseSec) and
+// sandboxes of the owner can't have.
+func (l OwnerLimits) CheckIdlePause(sec int) error {
+	p := l.IdlePause
+	if p == nil || sec == 0 {
+		return nil
+	}
+	if sec < 0 {
+		if p.CanDisable {
+			return nil
+		}
+		return &LimitError{Name: LimitIdlePauseMax, Max: int64(p.MaxSec), Asked: int64(sec)}
+	}
+	if p.MaxSec > 0 && sec > p.MaxSec {
+		return &LimitError{Name: LimitIdlePauseMax, Max: int64(p.MaxSec), Asked: int64(sec)}
+	}
+	if sec < p.MinSec {
+		return &LimitError{Name: LimitIdlePauseMin, Max: int64(p.MinSec), Asked: int64(sec)}
+	}
+	return nil
 }
 
 // guardText is g to compare it with another one, "" when it says nothing.
@@ -181,7 +218,8 @@ type GuardStore interface {
 	// ListGuardDue returns the live sandboxes whose node doesn't know what their
 	// owner may do now (Sandbox.GuardDue).
 	ListGuardDue(ctx context.Context) ([]Sandbox, error)
-	// MarkGuarded notes that the node of a live sandbox was told g. ErrConflict:
+	// MarkGuarded notes that the node of a live sandbox was told g, which is that
+	// of GuardOf. ErrConflict:
 	// that isn't what holds any more, or the sandbox is on another node.
 	MarkGuarded(ctx context.Context, id, nodeID string, g proto.NodeGuard) error
 }
@@ -293,7 +331,7 @@ func (m *Memory) ListGuardDue(ctx context.Context) ([]Sandbox, error) {
 
 func (m *Memory) MarkGuarded(ctx context.Context, id, nodeID string, g proto.NodeGuard) error {
 	return m.changeSandbox(id, func(s *Sandbox) error {
-		if s.NodeID != nodeID || guardText(m.owner(s.OwnerID).Guard()) != guardText(g) {
+		if s.NodeID != nodeID || guardText(GuardOf(m.owner(s.OwnerID), *s)) != guardText(g) {
 			return ErrConflict
 		}
 		s.GuardDue = false
@@ -452,10 +490,10 @@ func (s *SQL) MarkGuarded(ctx context.Context, id, nodeID string, g proto.NodeGu
 		if err != nil {
 			return err
 		}
-		if guardText(o.Guard()) != guardText(g) {
+		if g.IdlePauseSec == nil || guardText(o.Guard()) != guardText(ofOwner(g)) {
 			return ErrConflict
 		}
-		err = affected(tx.ExecContext(ctx, s.rebind("UPDATE sandboxes SET guard_due = ? WHERE id = ? AND node_id = ? AND deleted_at IS NULL"), s.boolArg(false), id, nodeID))
+		err = affected(tx.ExecContext(ctx, s.rebind("UPDATE sandboxes SET guard_due = ? WHERE id = ? AND node_id = ? AND idle_pause_sec = ? AND deleted_at IS NULL"), s.boolArg(false), id, nodeID, *g.IdlePauseSec))
 		if errors.Is(err, ErrNotFound) {
 			return ErrConflict
 		}

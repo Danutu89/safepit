@@ -71,6 +71,9 @@ const (
 	// PausedByExit: its command ended (SandboxRun). A call wakes it, as after
 	// PausedByIdle.
 	PausedByExit = "exited"
+	// PausedByMaxRun: it ran for as long as its owner may (MaxRun). A call wakes
+	// it, as after PausedByIdle.
+	PausedByMaxRun = "max_run"
 )
 
 // What a node can do that older ones can't (HeartbeatRequest.Features).
@@ -90,10 +93,13 @@ const (
 	NodeFeatureRun = "run"
 	// NodeFeatureGuard: PUT /internal/v1/sandboxes/{id}/guard.
 	NodeFeatureGuard = "guard"
+	// NodeFeatureGuardTimes: NodeGuard.IdlePauseSec, IdlePause and MaxRun, and an
+	// IdlePauseSec of -1.
+	NodeFeatureGuardTimes = "guard_times"
 )
 
 // NodeFeatures are those of this version.
-var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun, NodeFeatureGuard}
+var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun, NodeFeatureGuard, NodeFeatureGuardTimes}
 
 // ---- Public API ----
 
@@ -117,6 +123,8 @@ type CreateSandboxRequest struct {
 	// of a template.
 	Snapshot string `json:"snapshot,omitempty"`
 	Name     string `json:"name,omitempty" doc:"For people: 1 to 100 characters on one line. It need not be unique"`
+	// IdlePauseSec is IdleLimits.IdlePauseSec.
+	IdlePauseSec int `json:"idle_pause_sec,omitempty"`
 	// Run is started with the sandbox, as one operation.
 	Run *RunRequest `json:"run,omitempty" doc:"Start this command with the sandbox, as one operation"`
 	// QueueSec is how long it may wait for a free place.
@@ -174,6 +182,8 @@ type Sandbox struct {
 	ParentID string        `json:"parent_id,omitempty" doc:"The sandbox that it is a fork of. Not for keys with a policy"`
 	Snapshot string        `json:"snapshot,omitempty" doc:"Id of the snapshot that it started from. Not for keys with a policy"`
 	Usage    *SandboxUsage `json:"usage,omitempty" doc:"Only in GET /v1/sandboxes/{id}. Not there: its node is too old to count"`
+	// RunEndsAt is there while it runs, for an owner with max_run.
+	RunEndsAt *time.Time `json:"run_ends_at,omitempty" doc:"When it is paused, unless it is called before that. Only in GET /v1/sandboxes/{id}, while it runs, and with max_run"`
 	IdleLimits
 }
 
@@ -212,11 +222,14 @@ const (
 // call to it.
 type IdleLimits struct {
 	// IdlePauseSec: paused after this long, unless something still runs in it.
-	// 0 = as its node does.
+	// 0 = as its node does, NeverPause = never.
 	IdlePauseSec int `json:"idle_pause_sec,omitempty"`
 	// IdleDeleteSec: deleted after this long, once it is paused. 0 = never.
 	IdleDeleteSec int `json:"idle_delete_sec,omitempty"`
 }
+
+// NeverPause is an IdleLimits.IdlePauseSec.
+const NeverPause = -1
 
 // The time a lease may last, in seconds.
 const (
@@ -713,6 +726,11 @@ type NodeSandbox struct {
 	Size      *Size       `json:"size,omitempty"`
 	NextSize  *Size       `json:"next_size,omitempty"`
 	Run       *SandboxRun `json:"run,omitempty"`
+	// RunEndsAt, with NodeGuard.MaxRun: when it is paused, as things are now.
+	RunEndsAt *time.Time `json:"run_ends_at,omitempty"`
+	// IdlePauseSec is what holds, NeverPause for never; nil when nobody set
+	// anything.
+	IdlePauseSec *int `json:"idle_pause_sec,omitempty"`
 }
 
 // RegisterNodeRequest is sent by `sp join` (outbound) to the gateway.

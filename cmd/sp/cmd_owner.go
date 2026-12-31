@@ -143,6 +143,7 @@ func ownerLimits(l store.OwnerLimits) string {
 			out = append(out, f.flag+"="+value)
 		}
 	}
+	out = append(out, ownerTimes(l)...)
 	return cmp.Or(strings.Join(out, " "), "-")
 }
 
@@ -208,6 +209,8 @@ func cmdOwnerSet(args []string) error {
 			return nil
 		})
 	}
+	var times []func(*store.OwnerLimits)
+	ownerTimeFlags(fs, &times)
 	template := fs.String("default", "", "template that sandboxes start from when a create names none; empty = that of the server")
 	snapshot := fs.String("default-snapshot", "", "or a snapshot of the owner, by name or id")
 	var size proto.OwnerDefault
@@ -225,8 +228,8 @@ func cmdOwnerSet(args []string) error {
 		size.Template, size.Snapshot = *template, *snapshot
 		req.Default = &size
 	}
-	if id == "" || len(changes) == 0 && req.Default == nil {
-		return errors.New("usage: sp owner set <owner> [--max-sandboxes N] [--max-vcpus N] [--max-memory SIZE] [--max-disk SIZE] [--max-storage SIZE] [--max-snapshots N] [--max-requests N] [--max-starts-minute N] [--max-starts-hour N] [--max-starts-day N] [--default T | --default-snapshot S] [--default-vcpus N] [--default-memory SIZE] [--default-disk SIZE] [--data-dir …] [--store …]")
+	if id == "" || len(changes)+len(times) == 0 && req.Default == nil {
+		return errors.New("usage: sp owner set <owner> [--max-sandboxes N] [--max-vcpus N] [--max-memory SIZE] [--max-disk SIZE] [--max-storage SIZE] [--max-snapshots N] [--max-requests N] [--max-starts-minute N] [--max-starts-hour N] [--max-starts-day N] [--idle-pause LEAST..MOST] [--max-run START..MOST] [--default T | --default-snapshot S] [--default-vcpus N] [--default-memory SIZE] [--default-disk SIZE] [--data-dir …] [--store …]")
 	}
 	st, err := open()
 	if err != nil {
@@ -234,7 +237,7 @@ func cmdOwnerSet(args []string) error {
 	}
 	defer st.Close()
 	ctx := context.Background()
-	if len(changes) > 0 {
+	if len(changes)+len(times) > 0 {
 		// The API replaces all of them; here the others stay.
 		o, err := st.GetOwner(ctx, id)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -244,6 +247,9 @@ func cmdOwnerSet(args []string) error {
 			if v, ok := changes[f.flag]; ok {
 				*f.field(&o.Limits) = v
 			}
+		}
+		for _, change := range times {
+			change(&o.Limits)
 		}
 		if s := o.Limits.MaxStarts; s != nil && *s == (proto.StartLimits{}) {
 			o.Limits.MaxStarts = nil

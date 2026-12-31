@@ -201,6 +201,8 @@ type SandboxChange struct {
 	// Expires: ExpiresAt is written, nil for never.
 	Expires   bool
 	ExpiresAt *time.Time
+	// IdlePauseSec, which its node then has to be told.
+	IdlePauseSec *int
 }
 
 // SandboxCursor is the place of a sandbox in the order of ListSandboxes.

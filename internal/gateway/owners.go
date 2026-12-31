@@ -370,6 +370,19 @@ func CheckOwnerLimits(l proto.OwnerLimits) error {
 			return badBody("limits.%s must be at least %d, or -1 for no limit", f.name, f.least)
 		}
 	}
+	if p := l.IdlePause; p != nil {
+		switch {
+		case p.MinSec < 0 || p.MinSec > maxTimeoutSec || p.MaxSec < 0 || p.MaxSec > maxTimeoutSec:
+			return badBody("limits.idle_pause: min_sec and max_sec must be from 1 to %d", maxTimeoutSec)
+		case p.MaxSec == 0 && !p.CanDisable:
+			return badBody("limits.idle_pause.max_sec is needed without can_disable")
+		case p.MaxSec > 0 && p.MinSec > p.MaxSec:
+			return badBody("limits.idle_pause: min_sec can't be over max_sec")
+		}
+	}
+	if m := l.MaxRun; m != nil && (m.StartSec < 1 || m.MostSec < m.StartSec || m.MostSec > maxTimeoutSec) {
+		return badBody("limits.max_run: start_sec must be at least 1, and most_sec from that to %d", maxTimeoutSec)
+	}
 	return nil
 }
 

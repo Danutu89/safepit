@@ -250,6 +250,9 @@ func (d *differ) guard(ctx context.Context, o *opBytes) string {
 		if b := why[o.n(3)]; b.Code != "" {
 			g.NoStart = &b
 		}
+		if n := o.n(4); n < 3 {
+			g.IdlePauseSec = &n
+		}
 		return "MarkGuarded: " + d.err(st.MarkGuarded(ctx, d.id("s", o.n(6)), d.id("n", o.n(2)), g))
 	case 2:
 		u, err := st.StartsOfOwner(ctx, owner, d.time(o))

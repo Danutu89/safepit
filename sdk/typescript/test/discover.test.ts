@@ -291,7 +291,7 @@ test("a sandbox for one command", async () => {
   const run = { cmd: ["job", "-v"], cwd: "/w", user: "dev", env: { A: "1" }, stdin: "in", timeoutMs: 5, deleteAfterSec: 0 };
   const sb = await client.create({ run });
   expect(sb.run).toEqual({
-    state: "running", pid: 7, startedAt: new Date(AT), exitedAt: null, exitCode: null, oomKilled: false, timedOut: false, error: "", deleteAfterSec: 0,
+    state: "running", pid: 7, startedAt: new Date(AT), exitedAt: null, exitCode: null, oomKilled: false, timedOut: false, error: "", reason: "", deleteAfterSec: 0,
   });
   expect(requests[0]?.body).toEqual({
     run: { cmd: ["job", "-v"], cwd: "/w", user: "dev", env: { A: "1" }, stdin: "in", timeout_ms: 5, on_exit: { delete_after_sec: 0 } },
@@ -308,4 +308,15 @@ test("a sandbox for one command", async () => {
   // A server from before it makes a sandbox that does nothing.
   await expect(serve([row, 201], [{}]).create({ run: { cmd: "job" } })).rejects.toThrow("too old for run");
   expect(requests.map((r) => `${r.method} ${r.path}`)).toEqual(["POST /v1/sandboxes", "DELETE /v1/sandboxes/sb1"]);
+});
+
+test("how long a sandbox runs and stays idle", async () => {
+  const run = { state: "interrupted", started_at: AT, error: "too long", reason: "max_run" };
+  const row = { id: "sb1", state: "running", created_at: AT, updated_at: AT, idle_pause_sec: 1800, run_ends_at: AT, run };
+  const client = serve([row, 201], [{ ...row, idle_pause_sec: -1, run_ends_at: undefined, run: undefined }]);
+  const sb = await client.create({ idlePauseSec: 1800 });
+  expect([sb.idlePauseSec, sb.runEndsAt, sb.run?.reason]).toEqual([1800, new Date(AT), "max_run"]);
+  await sb.update({ idlePauseSec: -1 });
+  expect([sb.idlePauseSec, sb.runEndsAt, sb.run]).toEqual([-1, null, null]);
+  expect(requests.map((r) => r.body)).toEqual([{ idle_pause_sec: 1800 }, { idle_pause_sec: -1 }]);
 });

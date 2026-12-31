@@ -150,6 +150,12 @@ func (n *Node) lookAtRun(ctx context.Context, e *entry) error {
 			}
 		}
 	}
+	n.runIs(ctx, e, next, now)
+	return nil
+}
+
+// runIs notes how the command of e ended. Caller holds e.op.
+func (n *Node) runIs(ctx context.Context, e *entry, next proto.SandboxRun, now time.Time) {
 	e.run.shown.Store(&next)
 	e.run.pause = next.OnExit != nil
 	n.queue(ctx, e, proto.NodeEvent{Type: proto.EventSandboxExited, At: now, Run: &next})
@@ -159,7 +165,6 @@ func (n *Node) lookAtRun(ctx context.Context, e *entry) error {
 		args = append(args, "exit_code", *next.ExitCode)
 	}
 	n.log.Info("the command of a sandbox has ended", args...)
-	return nil
 }
 
 // tendRun is the reaper's part for a sandbox that runs. It reports whether it

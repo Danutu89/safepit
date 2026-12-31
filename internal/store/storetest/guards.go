@@ -243,7 +243,7 @@ func testGuardDue(t *testing.T, st store.Store) {
 		t.Helper()
 		o, err := st.SetOwner(ctx, "o", store.OwnerChange{StartsBlocked: &b})
 		must(t, err)
-		return o.Guard()
+		return store.GuardOf(&o, store.Sandbox{})
 	}
 	must(t, qs.CreateSandboxesWithQuota(ctx, []store.Sandbox{ownedSandbox("a", "o"), ownedSandbox("b", "o")}, store.Quota{}))
 	must(t, qs.CreateSandboxWithQuota(ctx, ownedSandbox("c", "o2"), store.Quota{}))
@@ -288,4 +288,31 @@ func testGuardDue(t *testing.T, st store.Store) {
 	must(t, st.MarkGuarded(ctx, "a", "n2", free))
 	must(t, st.DeleteSandbox(ctx, "b"))
 	due()
+
+	// The time of one sandbox, for owners without limits too.
+	must(t, st.ChangeSandbox(ctx, "c", store.SandboxChange{IdlePauseSec: limit(60)}))
+	due("c")
+	c, err := st.GetSandbox(ctx, "c")
+	must(t, err)
+	if c.IdlePauseSec != 60 {
+		t.Fatalf("%+v", c)
+	}
+	old := store.GuardOf(nil, c)
+	must(t, st.ChangeSandbox(ctx, "c", store.SandboxChange{IdlePauseSec: limit(-1)}))
+	wantConflict(t, st.MarkGuarded(ctx, "c", "n1", old))
+	c.IdlePauseSec = -1
+	must(t, st.MarkGuarded(ctx, "c", "n1", store.GuardOf(nil, c)))
+	due()
+
+	// What holds from the start is due from the start.
+	l := store.OwnerLimits{IdlePause: &proto.IdlePause{MinSec: 60, MaxSec: 1800}, MaxRun: &proto.MaxRun{StartSec: 7200, MostSec: 28800}}
+	o, err = st.SetOwner(ctx, "o", store.OwnerChange{Limits: &l})
+	must(t, err)
+	if *o.Limits.IdlePause != *l.IdlePause || *o.Limits.MaxRun != *l.MaxRun {
+		t.Fatalf("%+v", o.Limits)
+	}
+	due("a")
+	must(t, st.MarkGuarded(ctx, "a", "n2", store.GuardOf(&o, store.Sandbox{})))
+	must(t, qs.CreateSandboxWithQuota(ctx, ownedSandbox("e", "o"), store.Quota{}))
+	due("e")
 }

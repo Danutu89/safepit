@@ -39,6 +39,9 @@ func TestSetCommand(t *testing.T) {
 		{[]string{"sb1", "--name", "Login page", "--timeout", "24h"}, proto.Sandbox{ID: "sb1", Name: "Login page", ExpiresAt: &tomorrow},
 			`{"name":"Login page","timeout_sec":86400}`, "sb1 is \"Login page\" and is deleted in 24h\n"},
 		{[]string{"--timeout", "never", "sb1"}, proto.Sandbox{ID: "sb1"}, `{"timeout_sec":0}`, "sb1 has no name and is not deleted by itself\n"},
+		{[]string{"sb1", "--idle-pause", "30m"}, proto.Sandbox{ID: "sb1", IdleLimits: proto.IdleLimits{IdlePauseSec: 1800}}, `{"idle_pause_sec":1800}`, "sb1 has no name and is not deleted by itself; it is paused after 30m without a call\n"},
+		{[]string{"sb1", "--idle-pause", "never"}, proto.Sandbox{ID: "sb1", IdleLimits: proto.IdleLimits{IdlePauseSec: -1}}, `{"idle_pause_sec":-1}`, "sb1 has no name and is not deleted by itself; it is not paused for being idle\n"},
+		{[]string{"sb1", "--idle-pause", "default"}, proto.Sandbox{ID: "sb1"}, `{"idle_pause_sec":0}`, "sb1 has no name and is not deleted by itself; it is paused as its server does\n"},
 		{[]string{"sb1", "--name="}, proto.Sandbox{ID: "sb1"}, `{"name":""}`, "sb1 has no name and is not deleted by itself\n"},
 	} {
 		sb = c.sb
@@ -55,7 +58,7 @@ func TestSetCommand(t *testing.T) {
 	}
 
 	got = ""
-	for _, args := range [][]string{{"sb1"}, {"--name", "x"}, {"sb1", "--timeout", "0"}, {"sb1", "--timeout", "-1h"}, {"sb1", "--timeout", "tomorrow"}} {
+	for _, args := range [][]string{{"sb1"}, {"--name", "x"}, {"sb1", "--timeout", "0"}, {"sb1", "--timeout", "-1h"}, {"sb1", "--timeout", "tomorrow"}, {"sb1", "--idle-pause", "0"}} {
 		if err := cmdSet(args); err == nil {
 			t.Errorf("%q was accepted", args)
 		}

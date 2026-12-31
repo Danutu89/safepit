@@ -34,9 +34,9 @@ def test_async_update(fake_server: FakeHTTPServer) -> None:
     async def run() -> None:
         async with AsyncClient(url=fake_server.url, api_key="k") as client:
             sandbox = await client.create(name="Login page")
-            assert await sandbox.update(timeout_sec=60) is sandbox
+            assert await sandbox.update(timeout_sec=60, idle_pause_sec=-1) is sandbox
             assert sandbox.info.expires_at is not None
 
     fake_server.reset(renamed)
     asyncio.run(run())
-    assert body_json(fake_server.requests[1]) == {"timeout_sec": 60}
+    assert body_json(fake_server.requests[1]) == {"timeout_sec": 60, "idle_pause_sec": -1}

@@ -230,6 +230,8 @@ export interface CreateSandboxOptions extends MutationOptions {
   snapshot?: string;
   env?: Record<string, string>;
   timeoutSec?: number;
+  /** Pause it after so many seconds without a call; 0: the time of the server, -1: never. */
+  idlePauseSec?: number;
   /**
    * With as many sandboxes as allowed: wait up to so many seconds, 60 to 86400,
    * for a free place, instead of failing. The sandbox is then `queued` and starts
@@ -299,6 +301,8 @@ export interface SandboxRun {
   oomKilled: boolean;
   timedOut: boolean;
   error: string;
+  /** `max_run` when it was `interrupted` because the sandbox ran for as long as its owner may have it run. */
+  reason: string;
   /** null: the sandbox stays. */
   deleteAfterSec: number | null;
 }
@@ -309,6 +313,8 @@ export interface UpdateSandboxOptions extends RequestOptions {
   name?: string;
   /** Delete it so many seconds from now; 0: never. */
   timeoutSec?: number;
+  /** Pause it after so many seconds without a call; 0: the time of the server, -1: never. */
+  idlePauseSec?: number;
 }
 
 /** What a sandbox has, or gets at its next restart. */
@@ -579,7 +585,8 @@ export interface SandboxData {
   /**
    * Who paused it: `user` (it stays paused until `resume`), `idle` (the next
    * call wakes it), `exited` (its `run` has ended; a call wakes it too),
-   * `suspended` (whoever runs the server suspended its owner),
+   * `max_run` (it ran for as long as its owner may have it run; a call wakes
+   * it), `suspended` (whoever runs the server suspended its owner),
    * or empty when it runs or in the answers that don't say, such as those of
    * `list`.
    */
@@ -597,8 +604,13 @@ export interface SandboxData {
   /** Its place while its state is `queued`, or else null. */
   queue: SandboxQueue | null;
   metadata: Record<string, string>;
-  /** Paused after this many seconds without a call; 0 = as its node does. */
+  /** Paused after this many seconds without a call; 0 = as its node does, -1 = never. */
   idlePauseSec: number;
+  /**
+   * When it is paused unless it is called before that, for an owner with a longest
+   * run. null while it sleeps, and in the answers of `list`.
+   */
+  runEndsAt: Date | null;
   /** Deleted for good after this many seconds without a call; 0 = never. */
   idleDeleteSec: number;
   /** null when the server doesn't know it, as in a list for older sandboxes. */

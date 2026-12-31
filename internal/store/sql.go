@@ -1410,6 +1410,9 @@ func (s *SQL) ChangeSandbox(ctx context.Context, id string, c SandboxChange) err
 	if c.Expires {
 		set, args = set+", expires_at = ?, end_reason = ''", append(args, s.timePtr(c.ExpiresAt))
 	}
+	if c.IdlePauseSec != nil {
+		set, args = set+", idle_pause_sec = ?, guard_due = ?", append(args, *c.IdlePauseSec, s.boolArg(true))
+	}
 	args = append(args, id)
 	if c.Expires {
 		where, args = where+" AND (expires_at IS NULL OR expires_at > ?)", append(args, now)
