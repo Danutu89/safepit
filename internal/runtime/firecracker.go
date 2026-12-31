@@ -218,12 +218,9 @@ func NewFirecracker(dataDir string) (*Firecracker, error) {
 	if err := KVMAvailable(); err != nil {
 		return nil, err
 	}
-	bin, err := exec.LookPath("firecracker")
-	if err != nil {
-		return nil, fmt.Errorf("runtime/firecracker: binary not in PATH: %w", err)
-	}
 	// The jailer names the chroot directory after the file behind a symlink.
-	if bin, err = filepath.EvalSymlinks(bin); err != nil {
+	bin, err := resolveBinary("firecracker")
+	if err != nil {
 		return nil, fmt.Errorf("runtime/firecracker: %w", err)
 	}
 	f := &Firecracker{Binary: bin, DataDir: dataDir}
@@ -236,6 +233,30 @@ func NewFirecracker(dataDir string) (*Firecracker, error) {
 	return f, nil
 }
 
+// resolveBinary is the real path of a program in PATH. A node keeps it: when
+// an upgrade moves a link to another version, the node goes on with its own.
+func resolveBinary(name string) (string, error) {
+	p, err := exec.LookPath(name)
+	if err != nil {
+		return "", fmt.Errorf("binary not in PATH: %w", err)
+	}
+	return filepath.EvalSymlinks(p)
+}
+
+// findJailer is the jailer of the same release as the VMM bin: the one beside
+// it, as each version has a directory of its own (/usr/local/lib/safepit/
+// firecracker-v1.19.0), else the one in PATH. Both by their real path, so that
+// links that an upgrade moves later don't change it.
+func findJailer(bin string) (string, error) {
+	if bin != "" {
+		p := filepath.Join(filepath.Dir(bin), "jailer")
+		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() && st.Mode()&0o111 != 0 {
+			return filepath.EvalSymlinks(p)
+		}
+	}
+	return resolveBinary("jailer")
+}
+
 // useJailer runs the VMMs under the jailer. A node that can't is refused: a
 // guest that breaks out of an unjailed VMM is the user of the node, which is
 // root on most servers.
@@ -244,7 +265,7 @@ func (f *Firecracker) useJailer(euid int, mounts string) error {
 		return fmt.Errorf("runtime/firecracker: %s. The jailer keeps every VM in its own chroot, user and cgroup; "+
 			"--no-jailer (SAFEPIT_NO_JAILER=1) runs Firecracker without it, or choose another runtime with --runtime", why)
 	}
-	jailer, err := exec.LookPath("jailer")
+	jailer, err := findJailer(f.Binary)
 	if err != nil {
 		return refuse("jailer is not in PATH (it comes in the same release archive as firecracker)")
 	}

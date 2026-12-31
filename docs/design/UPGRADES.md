@@ -8,7 +8,7 @@ sudo sp server upgrade v0.2.0     # this one
 sudo systemctl reload safepit-server   # the same binary with a changed env file
 ```
 
-🟡 **Phase 1b is built** ([Order of work](#order-of-work)), the rest is not. What Safepit does today is in [ARCHITECTURE.md](../ARCHITECTURE.md#node-restarts). Facts about today's code are from `05d9730`, after [the pull requests up to #129](#what-main-already-has); what was tried for this design is under [What was tried](#what-was-tried).
+⬜ **Mostly not built.** 🟡 Built: replicas that drain ([phase 1b](#order-of-work)), tested with processes on one machine. Of phase 3, tested only with fakes of systemd and of the running process: signed releases, [`sp server upgrade`](../CLI.md#sp-server-upgrade), a directory for each version of a runtime, and `selfhost.sh` on the same steps. Until phase 2 gives the handover, they end in the restart of today. What Safepit does today is in [ARCHITECTURE.md](../ARCHITECTURE.md#node-restarts). Facts about today's code are from `05d9730`, after [the pull requests up to #129](#what-main-already-has); what was tried for this design is under [What was tried](#what-was-tried).
 
 - [What "no downtime" means](#what-no-downtime-means) · [Today](#today) · [The idea](#the-idea)
 - [The handover](#the-handover) · [After the commit](#after-the-commit) · [When something fails](#when-something-fails)

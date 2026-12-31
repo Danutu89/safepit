@@ -103,9 +103,10 @@ func NewGVisor(dataDir string) (*GVisor, error) {
 	if goruntime.GOOS != "linux" {
 		return nil, fmt.Errorf("runtime/gvisor: needs linux, this is %s", goruntime.GOOS)
 	}
-	bin, err := exec.LookPath("runsc")
+	// By its real path: gvisor-bin is beside the file.
+	bin, err := resolveBinary("runsc")
 	if err != nil {
-		return nil, fmt.Errorf("runtime/gvisor: runsc not in PATH: %w", err)
+		return nil, fmt.Errorf("runtime/gvisor: runsc: %w", err)
 	}
 	return &GVisor{Runsc: bin, DataDir: dataDir}, nil
 }

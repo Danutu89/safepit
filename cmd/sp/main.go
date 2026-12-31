@@ -42,7 +42,11 @@ func main() {
 	var code int // of the command that ran; with err, 1 if it is 0
 	switch os.Args[1] {
 	case "server":
-		err = cmdServer(os.Args[2:])
+		if isServerUpgrade(os.Args[2:]) {
+			code, err = cmdServerUpgrade(os.Args[3:])
+		} else {
+			err = cmdServer(os.Args[2:])
+		}
 	case "join":
 		err = cmdJoin(os.Args[2:])
 	case "token":
@@ -137,6 +141,8 @@ func main() {
 		code, err = cmdRun(os.Args[2:])
 	case "upgrade", "update":
 		err = cmdUpgrade(os.Args[2:])
+	case "release":
+		err = cmdRelease(os.Args[2:])
 	case "version", "--version", "-v":
 		fmt.Println("safepit", version)
 	case "help", "-h", "-help", "--help":

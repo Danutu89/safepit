@@ -38,7 +38,7 @@ sp code
 2. Installs missing system tools with `apt-get`, or prints which tools to install on other distributions.
 3. Downloads `sp`, systemd units, `install.sh`, and templates from [GitHub Releases](https://github.com/Danutu89/safepit/releases).
 4. Checks every downloaded file against `SHA256SUMS` before changing anything on your server.
-5. Installs a pinned version of Firecracker with its `jailer` if `/dev/kvm` works, or gVisor (`runsc`) if it does not. Every archive is checked against a checksum in the script, and it never falls back to an unisolated runtime.
+5. Installs a pinned version of Firecracker with its `jailer` if `/dev/kvm` works, or gVisor (`runsc`) if it does not. Every archive is checked against a checksum in the script, and it never falls back to an unisolated runtime. Each version gets a directory of its own, `/usr/local/lib/safepit/firecracker-v1.19.0/` or `/usr/local/lib/safepit/gvisor-20261221/`, and `/usr/local/bin` has links to the current one. A server that runs keeps using the files of its own version, and the one before stays. A runtime that an earlier run put in `/usr/local/bin` itself is moved there on the next run, without a restart.
 6. On a first install with Firecracker, if the disk under `/var/lib` cannot clone files (ext4, the Ubuntu default), puts `/var/lib/safepit` on an XFS [data volume](#data-volume) with reflink.
 7. Configures `safepit-server.service` to listen only on `127.0.0.1:8080` and starts it.
 8. Creates and runs a real sandbox to prove the server works.
@@ -192,6 +192,8 @@ If you installed your own build, copy the new `make selfhost` directory and run 
 
 Upgrades keep `/etc/safepit/*.env`, `/etc/safepit/api-key`, and `/var/lib/safepit`.
 
+A server that can hand over (its unit has `ExecReload`, and its process answers `sp server status`) is upgraded with the steps of [`sp server upgrade`](CLI.md#sp-server-upgrade): no restart, no question, and nothing ends. Otherwise it restarts as below.
+
 On Firecracker with its jailer, restarting the service keeps running and paused sandboxes: the next start takes them back, with their processes and files ([details](ARCHITECTURE.md#running-firecracker-vms)). On gVisor, a restart stops them. The script does not tell the two apart yet: if any sandboxes are running, it asks before restarting. Without a terminal, it makes no changes unless you pass `--restart`. If no sandboxes are running, or all are hibernated, it restarts on its own. If API keys belong to more than one owner, it cannot check them all and asks first.
 
 Re-running with different flags does not overwrite existing config; the script prints the lines to edit in `/etc/safepit/server.env`. The one exception is adding `--tailscale` to a server installed without it, which updates the `localhost` addresses that `selfhost.sh` wrote.
@@ -304,7 +306,7 @@ dist/
   safepit-gateway@.service
 ```
 
-`SHA256SUMS` covers every other file in `dist/`. `base-rootfs-*.tar.gz` is the `base` template (`make release AGENT_TEMPLATES=DIR` adds `coding-agent`, and `docker` if `DIR` has it), `safepit-darwin-*` is the macOS CLI, and `safepit-linux-<arch>` is the Linux binary.
+`SHA256SUMS` covers every other file in `dist/`. A release on GitHub also has `SHA256SUMS.sig`, its signature, once the key exists ([Signing releases](DEVELOPMENT.md#signing-releases)). `base-rootfs-*.tar.gz` is the `base` template (`make release AGENT_TEMPLATES=DIR` adds `coding-agent`, and `docker` if `DIR` has it), `safepit-darwin-*` is the macOS CLI, and `safepit-linux-<arch>` is the Linux binary.
 
 Host `dist/` over HTTPS and point `SAFEPIT_DOWNLOAD_URL` to it. Plain `http://` is refused except for loopback addresses (`127.0.0.1`, `localhost`, `[::1]`) used in tests, and `http://localhost:x@other.example` is rejected. Passwords in `https://user:password@host/…` are never printed.
 
@@ -418,7 +420,7 @@ Re-run the same `install.sh` command. It verifies `SHA256SUMS` before replacing 
 
 For `--join`, re-running keeps `node.env`, so you do not need a join token again. Edit `node.env` directly to switch gateways.
 
-`install.sh` never restarts running services on its own. Restarting `safepit-server` or `safepit-node` keeps hibernated sandboxes, which resume on next use. On Firecracker with its jailer it also keeps running and paused sandboxes. On gVisor or with `--no-jailer` it stops them, and they show as `lost` in `sp ls` for up to 24 hours. A stopped service leaves its Firecracker VMs running for its next start; `sudo sp node stop-sandboxes --data-dir /var/lib/safepit` stops them. After upgrading, the script prints the `systemctl restart` command to run when ready.
+On a server that runs, prefer [`sudo sp server upgrade`](CLI.md#sp-server-upgrade): it hands the sandboxes over to the new version instead of restarting, keeps the version before for `--to-previous`, and proves that the new one works. `install.sh` never restarts running services on its own. Restarting `safepit-server` or `safepit-node` keeps hibernated sandboxes, which resume on next use. On Firecracker with its jailer it also keeps running and paused sandboxes. On gVisor or with `--no-jailer` it stops them, and they show as `lost` in `sp ls` for up to 24 hours. A stopped service leaves its Firecracker VMs running for its next start; `sudo sp node stop-sandboxes --data-dir /var/lib/safepit` stops them. After upgrading, the script prints the `systemctl restart` command to run when ready.
 
 ### Uninstalling
 

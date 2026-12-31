@@ -31,6 +31,10 @@ if [ -e docker-rootfs-amd64.tar.gz ] || [ -e docker-rootfs-arm64.tar.gz ]; then
   expected=$(printf '%s' "$expected" | sed 's/ install-cli.sh/ docker-rootfs-amd64.tar.gz docker-rootfs-arm64.tar.gz&/')
   count=$((count + 2))
 fi
+# Signed by release.yml when it has the key; never listed in SHA256SUMS.
+if [ -e SHA256SUMS.sig ]; then
+  expected=$(printf '%s' "$expected" | sed 's/ SHA256SUMS / SHA256SUMS SHA256SUMS.sig /')
+fi
 # shellcheck disable=SC2012 # the names are ours
 found=$(LC_ALL=C ls | tr '\n' ' ' | sed 's/ $//')
 [ "$found" = "$expected" ] || fail "expected: $expected
@@ -43,6 +47,19 @@ else
 fi
 # Every file but the list itself.
 [ "$(wc -l < SHA256SUMS)" -eq "$count" ] || fail "SHA256SUMS does not list every file"
+
+# The signature, by the rules of sp upgrade: a build that knows a release key
+# refuses a release without a good signature.
+case "$(uname -s) $(uname -m)" in
+  "Linux x86_64") self=safepit-linux-amd64 ;;
+  "Linux aarch64") self=safepit-linux-arm64 ;;
+  "Darwin x86_64") self=safepit-darwin-amd64 ;;
+  "Darwin arm64") self=safepit-darwin-arm64 ;;
+  *) self="" ;;
+esac
+if [ -n "$self" ]; then
+  "./$self" release verify . || fail "the signature of SHA256SUMS is not good for $self"
+fi
 
 # e_machine of the ELF header: 62 is x86-64, 183 is AArch64.
 machine() {

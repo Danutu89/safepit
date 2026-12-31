@@ -248,6 +248,8 @@ For a new version too: the first new replica brings the SQLite database up to da
 
 The old replica answers `503` on `/readyz` and goes on serving for `--drain-delay`. Then it gives up the reaper lease, hands its nodes over to the other replicas, closes its port, and waits for all that is open, for up to `--drain-timeout`. `/healthz` answers `200` all the time: it says that the process lives, `/readyz` whether to send it requests. The steps are in [ARCHITECTURE.md](ARCHITECTURE.md#shutdown-and-roles).
 
+`sudo sp server upgrade` does these steps for each `safepit-gateway@N` with a new release ([Upgrades](#upgrades)).
+
 ### Good to know
 
 - `--ha` requires SQLite or Postgres. It turns on shared reaper leases, shared owner quotas, shared rate limits, replica heartbeats, and node request relaying.
@@ -311,3 +313,19 @@ How it works: [ARCHITECTURE.md](ARCHITECTURE.md#relay-between-hosts).
 - Unix socket paths are limited to 107 bytes on Linux and 103 bytes on macOS. Under `--ha` without `--relay-listen`, `--data-dir` can therefore be at most 79 bytes on Linux or 75 bytes on macOS.
 - Nodes prove their identity on re-registration with the `X-Safepit-Node-Token` header.
 - The relay carries JSON, SSE, WebSocket previews, terminals, and TCP tunnels between replicas.
+
+## Upgrades
+
+[`sudo sp server upgrade`](CLI.md#sp-server-upgrade) keeps its files beside those of the service:
+
+| Path | What |
+| --- | --- |
+| `/usr/local/lib/safepit/versions/<version>/` | `sp`, `SHA256SUMS` and the unit of a release. `/usr/local/bin/sp` is a link to the current one. The last three stay, and every one that a process still runs |
+| `/usr/local/lib/safepit/previous` | The version that ran before the last upgrade: where `--to-previous` goes |
+| `/usr/local/lib/safepit/firecracker-<version>/`, `gvisor-<version>/` | The runtime of each version, with links in `/usr/local/bin`. A node takes `firecracker`, `jailer` and `runsc` by their real paths when it starts, so it goes on with its own until it is replaced |
+| `<data-dir>/next-version` | One line, the absolute path of the binary that `systemctl reload` starts (`0600`, root). Written before the reload and removed after it; a run removes one that a run that stopped left |
+| `<data-dir>/backups/` | SQLite backups made before migrations (`0700`) |
+
+**Gateway replicas take turns between two numbers.** A replica is `safepit-gateway@N` or `safepit-gateway@N+100`: an upgrade starts the other number with the new version, waits for `GET /readyz`, enables it, disables the old one, and stops it, which drains. With `@1` and `@2`, the next version runs as `@101` and `@102`, and the one after as `@1` and `@2` again. A run that stopped half way finds both numbers of a pair running, keeps the one of the new version, and stops the other.
+
+🟡 On one host the replicas share the port, so `GET /readyz` may be answered by either: until each replica has an address of its own, the upgrade also waits for the new unit to be active.

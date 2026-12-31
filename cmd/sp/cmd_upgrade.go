@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -23,6 +24,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	sprelease "github.com/Danutu89/safepit/internal/release"
 )
 
 // `sp upgrade` replaces the sp that runs it with a release. The sources and the
@@ -110,6 +113,9 @@ func upgrade(ctx context.Context, want string, check bool) error {
 	name := "safepit-" + runtime.GOOS + "-" + runtime.GOARCH
 	var sums bytes.Buffer
 	if err := src.fetch(ctx, "SHA256SUMS", &sums, maxSumsBytes); err != nil {
+		return err
+	}
+	if err := checkSignature(ctx, src, sums.Bytes(), releaseKeys()); err != nil {
 		return err
 	}
 	sum := findSum(sums.String(), name)
@@ -272,7 +278,7 @@ func refuseServerBinary(exe string) error {
 				// The prefixes systemd allows before the path.
 				p, err := filepath.EvalSymlinks(strings.Trim(strings.TrimLeft(fields[0], "-@:+!|"), `"'`))
 				if err == nil && p == exe {
-					return fmt.Errorf("%s is run by %s, a Safepit server: a new version needs a restart, which ends its sandboxes. Upgrade it with the script that installed it, install.sh or selfhost.sh (docs/INSTALL.md)", exe, filepath.Base(file))
+					return fmt.Errorf("%s is run by %s, a Safepit server: upgrade it with sudo sp server upgrade, which hands its sandboxes over to the new version (docs/INSTALL.md)", exe, filepath.Base(file))
 				}
 			}
 		}
@@ -285,7 +291,43 @@ func refuseServerBinary(exe string) error {
 type releaseSource struct {
 	name    string // for messages
 	version string // empty for a release directory: only its sp knows
-	fetch   func(ctx context.Context, name string, w io.Writer, limit int64) error
+	// local is a directory on this machine.
+	local bool
+	// fetch fails with an error that is fs.ErrNotExist for a file that is not there.
+	fetch func(ctx context.Context, name string, w io.Writer, limit int64) error
+}
+
+// notFound is a file that the release does not have.
+type notFound string
+
+func (e notFound) Error() string      { return string(e) }
+func (notFound) Is(target error) bool { return target == fs.ErrNotExist }
+
+// checkSignature applies the rule of internal/release to the checksums of src.
+// A directory on this machine without a signature is the operator's own build:
+// whoever can write there as root can replace sp itself.
+func checkSignature(ctx context.Context, src *releaseSource, sums []byte, keys []ed25519.PublicKey) error {
+	if len(keys) == 0 {
+		fmt.Fprintln(cliErr, noReleaseKey)
+		return nil
+	}
+	var sig bytes.Buffer
+	err := src.fetch(ctx, sprelease.SigFile, &sig, sprelease.MaxSig)
+	missing := errors.Is(err, fs.ErrNotExist)
+	if err != nil && !missing {
+		return err
+	}
+	if missing && src.local {
+		fmt.Fprintf(cliErr, "the SHA256SUMS of %s is not signed: taken as a build of your own\n", src.name)
+		return nil
+	}
+	if _, err := sprelease.Check(keys, sums, sig.Bytes(), !missing); err != nil {
+		if errors.Is(err, sprelease.ErrUnsigned) {
+			return fmt.Errorf("%s is not signed, and this sp takes only releases signed with a release key; nothing was changed", src.name)
+		}
+		return fmt.Errorf("%s: %w; nothing was changed", src.name, err)
+	}
+	return nil
 }
 
 func findRelease(ctx context.Context, want string) (*releaseSource, error) {
@@ -312,9 +354,9 @@ func gitHubRelease(ctx context.Context, want string) (*releaseSource, error) {
 		case err != nil:
 			return fmt.Errorf("failed to download %s of %s: %w", file, name, err)
 		case code == http.StatusNotFound && file == "SHA256SUMS":
-			return fmt.Errorf("there is no %s with a SHA256SUMS at %s, or that is not public; nothing was changed", name, upgradeRepo)
+			return notFound(fmt.Sprintf("there is no %s with a SHA256SUMS at %s, or that is not public; nothing was changed", name, upgradeRepo))
 		case code == http.StatusNotFound:
-			return fmt.Errorf("there is no %s of %s at %s; nothing was changed", file, name, upgradeRepo)
+			return notFound(fmt.Sprintf("there is no %s of %s at %s; nothing was changed", file, name, upgradeRepo))
 		case code != http.StatusOK:
 			return fmt.Errorf("GitHub answered with HTTP %d for %s of %s; try again later", code, file, name)
 		}
@@ -372,7 +414,7 @@ func releaseDirectory(base string) (*releaseSource, error) {
 		if !filepath.IsAbs(path) {
 			return nil, errors.New("SAFEPIT_DOWNLOAD_URL: a local release directory is file:// and an absolute path (file:///srv/safepit)")
 		}
-		return &releaseSource{name: base, fetch: func(_ context.Context, name string, w io.Writer, limit int64) error {
+		return &releaseSource{name: base, local: true, fetch: func(_ context.Context, name string, w io.Writer, limit int64) error {
 			f, err := os.Open(filepath.Join(path, name))
 			if err != nil {
 				return err
@@ -387,6 +429,9 @@ func releaseDirectory(base string) (*releaseSource, error) {
 	}
 	return &releaseSource{name: shown, fetch: func(ctx context.Context, name string, w io.Writer, limit int64) error {
 		code, err := download(ctx, base+"/"+name, w, limit)
+		if err == nil && code == http.StatusNotFound {
+			return notFound(fmt.Sprintf("failed to download %s/%s: the server answered with HTTP 404", shown, name))
+		}
 		if err == nil && code != http.StatusOK {
 			err = fmt.Errorf("the server answered with HTTP %d", code)
 		}

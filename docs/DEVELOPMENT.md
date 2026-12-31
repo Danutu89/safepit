@@ -235,6 +235,37 @@ The version comes strictly from the git tag; no commit embeds it. If a job fails
 4. **Container image visibility**: GitHub Container Registry creates the `safepit` package as private on the first release. Change visibility under Package settings on GitHub (public packages cannot be made private again).
 5. **Environments**: GitHub creates the `npm` and `pypi` environments on the first run (Settings → Environments). Restrict deployment branches to `v*` tags, and add a required reviewer if you want manual approval before publishing.
 
+#### Signing releases
+
+The job `build` signs `SHA256SUMS` into `SHA256SUMS.sig` when the repository has the secret `SAFEPIT_RELEASE_KEY`. Without it the release goes on unsigned, with a warning in the run. ⬜ That step is not in `.github/workflows/release.yml` yet: until it is, releases have no `SHA256SUMS.sig`. `sp upgrade` and `sp server upgrade` check the signature with the public keys in `internal/release/keys.go`, and `scripts/check-release.sh` does the same with the `sp` of the release. ⬜ The key doesn't exist yet: the list is empty, and `sp` says `this build knows no release key, only checksums are checked`.
+
+| File | Format |
+| --- | --- |
+| Private key | Base64 of the 32-byte seed of an Ed25519 key, in a file or in `SAFEPIT_RELEASE_KEY`; two lines sign with two keys |
+| Public key | Base64 of the 32 bytes of the Ed25519 public key, one line of `trustedKeys` |
+| `SHA256SUMS.sig` | One line for each signature: base64 of the 64-byte Ed25519 signature of the exact bytes of `SHA256SUMS` |
+
+Make the key once, on a machine you trust, and never commit it:
+
+```bash
+go run ./cmd/sp release keygen --out safepit-release.key   # prints the public key
+gh secret set SAFEPIT_RELEASE_KEY < safepit-release.key    # or Settings, Secrets and variables, Actions
+```
+
+Then put the public key in `trustedKeys` in `internal/release/keys.go`, in a pull request of its own, and keep `safepit-release.key` offline (a password manager, or an encrypted disk). The first release with the key in `trustedKeys` is the first that refuses unsigned ones; the `sp` already installed still checks only checksums when it upgrades to it.
+
+**Replacing the key.** Add the new public key beside the old one (at most two) and release. Then sign with both: `SAFEPIT_RELEASE_KEY` holds the two private keys, one per line, so `sp` of either key checks the release. When every machine has an `sp` with the new key, drop the old one from both. If the key was stolen, remove its public key at once: older `sp` binaries, which trust it, then need `install.sh` or `install-cli.sh` once.
+
+`sp release` signs and checks by hand, and prints nothing secret:
+
+```bash
+SAFEPIT_RELEASE_KEY=... sp release sign dist/SHA256SUMS     # or --key-file FILE
+sp release public-key --key-file safepit-release.key
+sp release verify dist                                   # with the keys of this build
+sp release verify --public-key BASE64 dist
+sp release pins --json                                   # the Firecracker, gVisor and kernel of this build
+```
+
 #### Verify a release
 
 ```bash
