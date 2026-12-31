@@ -66,6 +66,13 @@ $(BIN)/safepit-init-linux-%: cmd/guest-init/init.c scripts/build-init.sh
 	mkdir -p $(BIN)
 	sh scripts/build-init.sh $* $@
 
+## kernel: Linux 6.12 LTS for the guests of Firecracker, from templates/base/kernel.config, as
+##   bin/vmlinux-$(ARCH) (needs Docker; ARCH=amd64|arm64; CPUS=N builds with no more than N)
+.PHONY: kernel
+kernel:
+	mkdir -p $(BIN)
+	sh scripts/build-kernel.sh $(ARCH) $(BIN)/vmlinux-$(ARCH)
+
 ## image: the server's container image, as safepit:$(VERSION) or safepit:dev (needs Docker; ARCH=amd64|arm64)
 .PHONY: image
 image:

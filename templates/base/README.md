@@ -24,7 +24,7 @@ Pair it with `--preset coding` (`registry.npmjs.org`, `pypi.org`, `files.pythonh
 | Kernel fragment | [`kernel.config`](./kernel.config) for NIC-less Firecracker microVMs |
 | Default size | 1 vCPU, 512 MiB RAM, 4 GiB disk quota (2G ext4 build image) |
 
-`kernel.config` enables `virtio-blk`, `virtio-vsock`, `virtio-pmem` with DAX, `ext4`, cgroup v2, and serial console, disables `CONFIG_VIRTIO_NET`, and includes the kernel options needed by [Docker inside a sandbox](../docker/README.md).
+`kernel.config` is for Linux 6.12 LTS. It enables `virtio-blk`, `virtio-vsock`, `virtio-pmem` with DAX, `virtio-mem` and CPU hotplug (for a [resize without a restart](../../docs/ARCHITECTURE.md#cpus-and-memory-without-a-restart)), MGLRU, PSI, `ext4`, cgroup v2, and serial console, disables `CONFIG_VIRTIO_NET`, and includes the kernel options needed by [Docker inside a sandbox](../docker/README.md).
 
 ## What is not in it
 
@@ -37,6 +37,7 @@ To build a smaller custom image with toolchains, extend `templates/base/Dockerfi
 ```bash
 make rootfs ARCH=amd64              # ext4, for Firecracker
 make rootfs ARCH=amd64 FORMAT=tar   # tar, for gVisor
+make kernel ARCH=amd64              # the guest kernel, from kernel.config
 ```
 
 Install the output on each node as shown in [templates/README.md](../README.md#building-a-rootfs).
