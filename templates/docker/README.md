@@ -56,7 +56,7 @@ On each Firecracker server, from the release that it runs ([details](../../docs/
 sudo sp template pull docker --data-dir /var/lib/safepit
 ```
 
-It is in releases since `v0.1.0-rc11`, and was installed from there on a server. A server on an older release needs it built.
+It is in releases since `v0.1.0-rc11`, and was installed from there on a server. A server on an older release needs it [built](#build-it).
 
 ## Build it
 
