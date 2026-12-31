@@ -24,8 +24,8 @@ import (
 // "_", so one form can't be taken for the other. The region in a key only says
 // where to look: what a key opens is decided by its hash alone.
 
-// The beginnings of the tokens that say their region. store.OwnJoinTokenPrefix
-// is the third.
+// The beginnings of the tokens that say their region. The others are
+// store.OwnJoinTokenPrefix and proto.BrowserTokenPrefix.
 const (
 	APIKeyPrefix    = "sp_"
 	JoinTokenPrefix = "spj_"
@@ -44,7 +44,7 @@ const regionPattern = `[a-z][a-z0-9]{1,11}`
 
 var (
 	regionName  = regexp.MustCompile(`^` + regionPattern + `$`)
-	regionToken = regexp.MustCompile(fmt.Sprintf(`^(?:sp|spj|spjo)_(%s)_[0-9a-f]{%d}$`, regionPattern, 2*tokenBytes))
+	regionToken = regexp.MustCompile(fmt.Sprintf(`^(?:sp|spj|spjo|spb)_(%s)_[0-9a-f]{%d}$`, regionPattern, 2*tokenBytes))
 )
 
 // CheckRegion checks --region. "" is an installation without one.
@@ -55,8 +55,8 @@ func CheckRegion(region string) error {
 	return fmt.Errorf("--region %q: must be 2 to 12 lowercase letters and digits, beginning with a letter, such as eu", region)
 }
 
-// RegionOf returns the region in an API key or a join token, "" for one that has
-// none. It is the only place that reads it.
+// RegionOf returns the region in an API key, a join token or a browser token, ""
+// for one that has none. It is the only place that reads it.
 func RegionOf(token string) string {
 	if m := regionToken.FindStringSubmatch(token); m != nil {
 		return m[1]

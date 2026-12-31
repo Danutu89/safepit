@@ -34,6 +34,8 @@ type Memory struct {
 	nodeRoutes  map[string]map[string]memRoute // node id -> replica id -> route
 	settings    map[string]string
 	requests    map[string]map[string]int // open requests: owner id -> replica id -> how many
+
+	browserTokens map[string]memBrowserToken // by hash: browser_tokens.go
 }
 
 type memRoute struct {
@@ -108,6 +110,8 @@ func NewMemory() *Memory {
 		rateWindows: map[string]map[int64]int{},
 		nodeRoutes:  map[string]map[string]memRoute{},
 		settings:    map[string]string{},
+
+		browserTokens: map[string]memBrowserToken{},
 	}
 }
 

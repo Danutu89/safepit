@@ -424,6 +424,7 @@ type Store interface {
 	SnapshotKeyStore
 	LeftoverStore
 	SleepStore
+	BrowserTokenStore
 	GuardStore
 
 	Close() error

@@ -306,6 +306,7 @@ func cmdServer(args []string) error {
 	adminListen := fs.String("admin-listen", "", "address for the admin API, with the TLS of the gateway; keep it private, e.g. 127.0.0.1:8081 (default: no admin API)")
 	backupStamp := fs.String("backup-stamp", "", "`FILE` that your backup of the database touches each time it ends well, for the metric of its age (default: none)")
 	loginURL := fs.String("login-url", "", "`URL` of a service where people log in to get an API key with sp login (default: none, sp login asks for a key)")
+	browserOrigins := fs.String("browser-origins", "", "`origins` of the web pages that may open terminals and files with the browser tokens of the admin API, comma-separated, such as https://app.example.com (default: none)")
 	region := fs.String("region", os.Getenv("SAFEPIT_REGION"), "`name` of the region that this installation is, such as eu, for the API keys and join tokens it makes; the same on every gateway of a database, which keeps it (default: none)")
 	hideEnv(fs, "region", "SAFEPIT_REGION")
 	c.publicURL = fs.String("public-url", "", "public URL of the gateway (default http://localhost:<port>, or the --listen address if localhost does not reach it)")
@@ -402,6 +403,7 @@ func cmdServer(args []string) error {
 		BackupStamp:          *backupStamp,
 		LoginURL:             *loginURL,
 		Region:               *region,
+		BrowserOrigins:       *browserOrigins,
 		PublicURL:            public,
 		DataDir:              *c.dataDir,
 		Store:                *c.storeKind,

@@ -129,6 +129,9 @@ type Config struct {
 	// Host and Instance say in the replicas table which process this one is: the
 	// name of its machine, and the --instance there.
 	Host, Instance string
+	// BrowserOrigins are the origins whose pages may use browser tokens, as
+	// ParseBrowserOrigins returns them. None: there are no such tokens.
+	BrowserOrigins []string
 	// WebhooksAnywhere lets webhooks go to http URLs and private addresses. It
 	// is for tests: whoever has an API key could reach what the gateway does.
 	WebhooksAnywhere bool
@@ -263,6 +266,8 @@ type Server struct {
 
 	stop      chan struct{}
 	closeOnce sync.Once
+
+	browsers browserSessions // browser_token.go
 }
 
 type ctxKey int
@@ -347,6 +352,7 @@ func New(cfg Config) (*Server, error) {
 	s.mcpClientKey = derivedKey(s.previewSecret, mcpClientKeyLabel)
 	s.webhookKey = derivedKey(cfg.PolicyKey, webhookKeyLabel)
 	s.queueKick = make(chan struct{}, 1)
+	s.browsers.kick = make(chan struct{}, 1)
 	s.hookKick, s.hookClient = make(chan struct{}, 1), newWebhookClient(cfg.WebhooksAnywhere)
 	s.hookStore = make(chan struct{}, webhookAtStore)
 	s.nodeTokenTTL = cfg.NodeTokenTTL
@@ -418,6 +424,13 @@ func (s *Server) Start() {
 		go func() {
 			defer s.wg.Done()
 			s.ownerLoop()
+		}()
+	}
+	if cfg.Store != nil && len(cfg.BrowserOrigins) > 0 {
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			s.browserLoop()
 		}()
 	}
 	if s.ha {
@@ -512,11 +525,11 @@ func (s *Server) routes() {
 
 	// Guest passthrough: the public path mirrors the guest-agent's.
 	m.Handle("POST /v1/sandboxes/{id}/exec", s.authed(s.guest("/v1/exec")))
-	m.Handle("GET /v1/sandboxes/{id}/pty", s.authed(s.handlePTY))
+	m.Handle("GET /v1/sandboxes/{id}/pty", s.orBrowser(proto.BrowserTerminal, s.handlePTY)) // browser_token.go
 	m.Handle("GET /v1/sandboxes/{id}/tunnel/{port}", s.authed(s.handleTCPTunnel))
 	m.Handle("GET /v1/sandboxes/{id}/status", s.authed(s.guest("/v1/status")))
-	m.Handle("GET /v1/sandboxes/{id}/files", s.authed(s.guest("/v1/files")))
-	m.Handle("PUT /v1/sandboxes/{id}/files", s.authed(s.guest("/v1/files")))
+	m.Handle("GET /v1/sandboxes/{id}/files", s.orBrowser(proto.BrowserReadFile, s.guest("/v1/files")))
+	m.Handle("PUT /v1/sandboxes/{id}/files", s.orBrowser(proto.BrowserWriteFile, s.guest("/v1/files")))
 	m.Handle("DELETE /v1/sandboxes/{id}/files", s.authed(s.guest("/v1/files")))
 	m.Handle("GET /v1/sandboxes/{id}/files/list", s.authed(s.guest("/v1/files/list")))
 	m.Handle("POST /v1/sandboxes/{id}/files/archive", s.authed(s.guest("/v1/files/archive")))
@@ -1041,7 +1054,7 @@ func (s *Server) guest(guestPath string) http.HandlerFunc {
 			r, done = s.cuttable(r, sb.OwnerID)
 			defer done()
 		}
-		s.proxyToNode(w, r, nc, "/internal/v1/sandboxes/"+sb.ID+"/guest"+guestPath, nil)
+		s.proxyEdited(w, r, nc, "/internal/v1/sandboxes/"+sb.ID+"/guest"+guestPath, nil, browserOf(r).fileAnswer())
 	}
 }
 

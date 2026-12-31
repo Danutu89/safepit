@@ -108,7 +108,9 @@ type haOpts struct {
 	rateBurst   int
 	maxPerOwner int
 	directNode  bool
-	network     bool // replicas as on two hosts (relay_test.go)
+	network     bool         // replicas as on two hosts (relay_test.go)
+	origins     string       // of pages that may use browser tokens; turns the admin API on
+	logger      *slog.Logger // of the replicas
 }
 
 type haEnv struct {
@@ -140,12 +142,19 @@ func startHA(t *testing.T, opts haOpts) *haEnv {
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	dbPath := filepath.Join(dir, "safepit.db")
 	lg := slog.New(slog.NewTextHandler(io.Discard, nil))
+	adminListen, gwLog := "", lg
+	if opts.origins != "" {
+		adminListen = "127.0.0.1:0"
+	}
+	if opts.logger != nil {
+		gwLog = opts.logger
+	}
 	startGW := func() *app.App {
 		a, err := app.Start(context.Background(), app.Config{
 			Role: "gateway", Listen: "127.0.0.1:0", DataDir: dir, Store: "sqlite:" + dbPath,
 			Domain: "safepit-test.local", HA: true, ReaperInterval: 30 * time.Millisecond,
 			RateLimit: opts.rateLimit, RateBurst: opts.rateBurst, MaxSandboxesPerOwner: opts.maxPerOwner,
-			Logger: lg,
+			AdminListen: adminListen, BrowserOrigins: opts.origins, Logger: gwLog,
 		})
 		if err != nil {
 			t.Fatal(err)

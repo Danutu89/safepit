@@ -26,6 +26,7 @@ Run `sp server -h` or `sp join -h` to print the current flags for your binary.
 | `--metrics-listen` | off | Private `IP:port` for [metrics](METRICS.md) in the format of Prometheus (also `sp join`). It needs no key, so a public address, `0.0.0.0` and names are refused |
 | `--backup-stamp` | off | File that your backup touches each time it ends well, for the [alert on an old one](METRICS.md#age-of-the-backup). Needs `--metrics-listen` |
 | `--login-url` | off | `https://` address of a service where people log in, for `sp login`. The service makes the API key; [what it has to do](ADMIN-API.md#login-with-a-browser) |
+| `--browser-origins` | none | Origins of the web pages that may open terminals and files with [browser tokens](ADMIN-API.md#browser-tokens), separated by commas, such as `https://app.example.com`. Exact: no wildcards, and `http://` only for `localhost`. The same on every gateway |
 | `--region` | `$SAFEPIT_REGION`, else none | Name of the [region](#regions) that this installation is, such as `eu`. It is in the API keys and join tokens made here |
 | `--public-url` | `http://localhost:<port>` | Public URL of the gateway, used for startup messages and preview links |
 | `--domain` | `localhost` | Base domain for preview links (`<port>-<id>.safepit.<domain>`) |
@@ -433,6 +434,7 @@ sp server --region=eu …     # or SAFEPIT_REGION=eu
 | API keys, also those for one sandbox | `sp_` and 48 hex digits | `sp_eu_` and 48 hex digits |
 | Join tokens | `spj_` and 48 hex digits | `spj_eu_` and 48 hex digits |
 | Join tokens for [nodes of an owner](ADMIN-API.md#nodes-of-an-owner) | `spjo_` and 48 hex digits | `spjo_eu_` and 48 hex digits |
+| [Browser tokens](ADMIN-API.md#browser-tokens) | `spb_` and 48 hex digits | `spb_eu_` and 48 hex digits |
 
 - **The name** has 2 to 12 lowercase letters and digits and begins with a letter.
 - **Reading it from a key:** `^sp_([a-z][a-z0-9]{1,11})_[0-9a-f]{48}$`. A key that doesn't match has no region. The secret has no `_`, so the two forms can't be confused. In Go, `gateway.RegionOf` does it.
