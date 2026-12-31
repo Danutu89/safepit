@@ -20,11 +20,14 @@ import (
 	"github.com/Danutu89/safepit/internal/runtime"
 	"github.com/Danutu89/safepit/internal/snapshot"
 	"github.com/Danutu89/safepit/internal/snapshot/snaptest"
+	"github.com/Danutu89/safepit/internal/store"
 )
 
-// keyGateway is what a gateway knows of keys: whose each sandbox is.
+// keyGateway is what a gateway knows of keys: whose each sandbox is. It has rows of
+// sandboxes too, for how they sleep.
 type keyGateway struct {
 	*httptest.Server
+	st *store.Memory
 
 	mu    sync.Mutex
 	owner map[string][]string // the nodes that may have the key of a sandbox
@@ -32,21 +35,32 @@ type keyGateway struct {
 	asked int
 	// mode is "" or what is wrong with it: "old" or "away".
 	mode string
+	// cut are the nodes that can't reach it, and told counts reports by node.
+	cut  map[string]bool
+	told map[string]int
+}
+
+// broken answers what a gateway that is old or away does. Caller holds mu.
+func (g *keyGateway) broken(w http.ResponseWriter, r *http.Request) bool {
+	switch {
+	case g.mode == "old":
+		http.NotFound(w, r)
+	case g.mode == "away", g.cut[r.PathValue("id")]:
+		http.Error(w, "away", http.StatusBadGateway)
+	default:
+		return false
+	}
+	return true
 }
 
 func newKeyGateway(t *testing.T) *keyGateway {
-	g := &keyGateway{owner: map[string][]string{}, keys: map[string]proto.SnapshotKey{}}
+	g := &keyGateway{owner: map[string][]string{}, keys: map[string]proto.SnapshotKey{}, st: store.NewMemory(), cut: map[string]bool{}, told: map[string]int{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /internal/v1/nodes/{id}/snapshot-keys", func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		g.asked++
-		switch g.mode {
-		case "old":
-			http.NotFound(w, r)
-			return
-		case "away":
-			http.Error(w, "away", http.StatusBadGateway)
+		if g.broken(w, r) {
 			return
 		}
 		var req proto.SnapshotKeysRequest
@@ -60,6 +74,36 @@ func newKeyGateway(t *testing.T) *keyGateway {
 					g.keys[id] = bytes.Repeat([]byte{byte('A' + len(g.keys))}, snapshot.KeySize)
 				}
 				out.Keys[id] = g.keys[id]
+			}
+		}
+		writeJSON(w, http.StatusOK, out)
+	})
+	mux.HandleFunc("POST /internal/v1/nodes/{id}/sleeps", func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.broken(w, r) {
+			return
+		}
+		var req proto.SleepsRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+		}
+		g.told[r.PathValue("id")]++
+		out := proto.SleepsAnswer{Behind: map[string]int64{}}
+		for id, said := range req.Sandboxes {
+			is, at, err := g.st.SetSleep(r.Context(), r.PathValue("id"), id, said.Sleep, said.N)
+			if err != nil {
+				t.Error(err)
+			}
+			switch is {
+			case store.SleepBehind:
+				out.Behind[id] = at
+			case store.SleepMoving:
+				out.Moving = append(out.Moving, id)
+			case store.SleepForeign:
+				out.Foreign = append(out.Foreign, id)
+			case store.SleepGone:
+				out.Gone = append(out.Gone, id)
 			}
 		}
 		writeJSON(w, http.StatusOK, out)
@@ -79,6 +123,14 @@ func (g *keyGateway) give(id string, nodes ...string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.owner[id] = nodes
+	ctx, sb := context.Background(), store.Sandbox{ID: id, OwnerID: "o", NodeID: nodes[0], State: proto.StateRunning}
+	if cur, err := g.st.GetSandbox(ctx, id); err != nil {
+		_ = g.st.CreateSandbox(ctx, sb)
+	} else if cur.NodeID != nodes[0] {
+		_ = g.st.BeginMove(ctx, id, "given", cur.NodeID, nodes[0])
+		cur, _ = g.st.GetSandbox(ctx, id)
+		_ = g.st.FinishMove(ctx, id, cur.MoveID)
+	}
 }
 
 // bucketRuntime is keptRuntime whose snapshots have the guest's file "note" in the
@@ -165,13 +217,17 @@ func noteIs(t *testing.T, n keptNode, id, want string) {
 	}
 }
 
-// A sandbox sleeps sealed and wakes with its files, also in the next process and
-// with no gateway there.
+// A sandbox sleeps sealed and wakes with its files, also in the next process. No
+// gateway is needed to fall asleep, once there is a key.
 func TestSealedSleep(t *testing.T) {
 	b, g, m, state := snaptest.New(t), newKeyGateway(t), newKeptMachine(t), t.TempDir()
 	g.give("sb1", "n1")
 	n := startSealed(t, "n1", state, m, b, g)
 	createNoted(t, n, "sb1")
+	if _, err := n.sandboxKey(t.Context(), "sb1"); err != nil {
+		t.Fatal(err)
+	}
+	g.set("away")
 	if !putToSleep(t, n, "sb1") {
 		t.Fatalf("it did not hibernate: %s", n.log)
 	}
@@ -189,8 +245,8 @@ func TestSealedSleep(t *testing.T) {
 		t.Errorf("mode %v", fi.Mode())
 	}
 
-	g.set("away")
 	next := startSealed(t, "n1", n.killed(t), m, b, g)
+	g.set("")
 	if _, err := next.Resume(t.Context(), "sb1"); err != nil {
 		t.Fatal(err)
 	}
@@ -352,7 +408,7 @@ func sealedPair(t *testing.T) (movePair, *snaptest.Bucket, *keyGateway, *keptMac
 }
 
 // While a sandbox moves, both nodes may have its key; after it only the new one
-// has it, and wakes the sandbox without a gateway.
+// has it, and goes on without a gateway.
 func TestSealedMove(t *testing.T) {
 	p, b, g, there := sealedPair(t)
 	g.give("sb1", "n1")
@@ -388,6 +444,7 @@ func TestSealedMove(t *testing.T) {
 		t.Fatal(p.b.log)
 	}
 	next := startSealed(t, "n2", p.b.killed(t), there, b, g)
+	g.set("")
 	if _, err := next.Resume(t.Context(), "sb1"); err != nil {
 		t.Fatal(err)
 	}

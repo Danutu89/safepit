@@ -456,6 +456,8 @@ func (n *Node) adoptOne(ctx context.Context, k runtime.Keeper, id string, r *run
 	}
 	e.spec.EgressAddr = e.egressAddr
 	e.kept = true
+	// The process before may have written a record that it did not get to tell about.
+	e.nap.loose, e.nap.tell = n.hadKeys(), n.hadKeys()
 	e.state.set(proto.StateRunning)
 	if paused {
 		e.state.set(proto.StatePaused)

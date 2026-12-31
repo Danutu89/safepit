@@ -61,6 +61,7 @@ In an S3 store, the snapshots of sandboxes are encrypted: those of sleeping sand
 
 - **From before:** a sandbox that sleeps unencrypted wakes, and is encrypted the next time it sleeps. That first time sends all of it. Named snapshots stay as they are until you save them again.
 - **Upgrade the gateways first, then all nodes that share the bucket.** An older node can't read an encrypted snapshot and says so. An older gateway has no keys to give, so new nodes write unencrypted until it is upgraded.
+- **A sandbox that sleeps in S3 outlives its node:** when a node is gone for good, [`sp node lost`](CLI.md#sp-node-lost) gives what slept on it to other nodes. This needs all gateways and nodes to have this version. Waking a sandbox now needs a gateway that answers; falling asleep doesn't.
 - **Not encrypted:** snapshots in a `disk:` store, on the node's disk or shared over a network, and what is in S3 of templates, which hold nothing of a user. For the disk of a node, encrypt the disk.
 - **What the bucket still shows:** ids, sizes, times, the runtime, and which template a sandbox is from.
 

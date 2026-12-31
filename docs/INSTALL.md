@@ -208,7 +208,7 @@ Treat the backup as a secret, because it holds your API keys, encrypted credenti
 
 A version that needs a newer database changes it at its first start. It only adds, so the version before still works with it: install that one, and there is nothing to restore.
 
-Before the change, the server copies the database to `/var/lib/safepit/safepit.db.schema-<version>.<time>.bak`, and keeps the last two of these. If something is wrong with the database itself, stop the server and put the copy back. What happened after it is lost, and sandboxes made since are unknown to the server:
+Before the change, the server copies the database to `/var/lib/safepit/safepit.db.schema-<version>.<time>.bak`, and keeps the last two of these. If something is wrong with the database itself, stop the server and put the copy back. What happened after it is lost, and sandboxes made since are unknown to the server. Don't use [`sp node lost --accept-unreported`](CLI.md#sp-node-lost) right after it without need: the database doesn't know what ran since.
 
 ```bash
 sudo systemctl stop safepit-server

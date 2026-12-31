@@ -113,10 +113,21 @@ func (s *Server) checkHeld(ctx context.Context, nodeID string, reported []string
 	inReport := idSet(reported)
 	known := map[string]bool{}
 	var missing []store.Sandbox
+	var given []string // up, and here all the same
+	var bare []string
 	for _, sb := range list {
 		known[sb.ID] = true
 		if canBeLost(sb) && !inReport[sb.ID] {
+			if sb.Sleep != "" {
+				// The node came back without its data. What sleeps in the bucket is not
+				// lost: a person decides who gets it (AskLost).
+				bare = append(bare, sb.ID)
+				continue
+			}
 			missing = append(missing, sb)
+		}
+		if sb.State == proto.StateLost && sb.StateReason == nodeGivenUp && inReport[sb.ID] {
+			given = append(given, sb.ID)
 		}
 	}
 	var unknown []string
@@ -125,7 +136,8 @@ func (s *Server) checkHeld(ctx context.Context, nodeID string, reported []string
 			unknown = append(unknown, id)
 		}
 	}
-	if len(missing) == 0 && len(unknown) == 0 {
+	s.logHeld("asleep "+nodeID, nodeID, bare, "a sandbox sleeps in the bucket and its node doesn't have it: sp node lost gives it to another")
+	if len(missing) == 0 && len(unknown) == 0 && len(given) == 0 {
 		s.logUnknown(nodeID, nil)
 		return nil
 	}
@@ -151,7 +163,8 @@ func (s *Server) checkHeld(ctx context.Context, nodeID string, reported []string
 			orphans = append(orphans, id)
 		}
 	}
-	s.logUnknown(nodeID, orphans)
+	left := s.forgetForeign(ctx, nc, append(given, orphans...))
+	s.logUnknown(nodeID, slices.DeleteFunc(left, func(id string) bool { return known[id] }))
 
 	gone := slices.DeleteFunc(missing, func(sb store.Sandbox) bool { return held[sb.ID] })
 	return s.markAllLost(ctx, nodeID, gone, answer.Ended)
@@ -214,6 +227,11 @@ func (s *Server) markLost(ctx context.Context, sb store.Sandbox, reason string) 
 		}
 		defer leases.ReleaseLease(context.WithoutCancel(ctx), mark, markLost)
 	}
+	return s.markLostHeld(ctx, sb, reason)
+}
+
+// markLostHeld is markLost for who holds the sandbox already.
+func (s *Server) markLostHeld(ctx context.Context, sb store.Sandbox, reason string) (bool, error) {
 	// It may have moved since it was read, or be about to: while this has the
 	// mark, no move goes on.
 	if cur, err := s.cfg.Store.GetSandbox(ctx, sb.ID); errors.Is(err, store.ErrNotFound) {
@@ -235,19 +253,24 @@ func (s *Server) markLost(ctx context.Context, sb store.Sandbox, reason string) 
 // logUnknown logs, once each, the sandboxes a node holds without a record.
 // They are left alone: the operator decides.
 func (s *Server) logUnknown(nodeID string, ids []string) {
+	s.logHeld(nodeID, nodeID, ids, "the node holds a sandbox the gateway has no record of")
+}
+
+// logHeld logs msg once for each of ids, as long as they are told under key.
+func (s *Server) logHeld(key, nodeID string, ids []string, msg string) {
 	s.heldMu.Lock()
 	defer s.heldMu.Unlock()
-	before := s.heldUnknown[nodeID]
+	before := s.heldUnknown[key]
 	if len(ids) == 0 {
-		delete(s.heldUnknown, nodeID)
+		delete(s.heldUnknown, key)
 		return
 	}
 	for _, id := range ids {
 		if !before[id] {
-			s.log.Warn("the node holds a sandbox the gateway has no record of", "node", nodeID, "sandbox", id)
+			s.log.Warn(msg, "node", nodeID, "sandbox", id)
 		}
 	}
-	s.heldUnknown[nodeID] = idSet(ids)
+	s.heldUnknown[key] = idSet(ids)
 }
 
 func idSet(ids []string) map[string]bool {

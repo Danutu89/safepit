@@ -826,19 +826,40 @@ func (n *Node) sleepToMove(ctx context.Context, e *entry, k *moveMark) (err erro
 
 // sealBundle makes the answer of MoveOut. Caller holds e.op.
 func (n *Node) sealBundle(ctx context.Context, e *entry, k *moveMark, key []byte) (*proto.MoveBundle, error) {
+	r, err := n.recordOf(e, e.policy, e.spec)
+	if err != nil {
+		return nil, err
+	}
+	e.nap.mu.Lock()
+	r.Sleep, r.SleepAt = e.nap.id, e.nap.at
+	e.nap.mu.Unlock()
+	b, err := n.bundleOf(ctx, e, r, k.State)
+	if err != nil {
+		return nil, err
+	}
+	plain, err := json.Marshal(b)
+	if err != nil {
+		return nil, err
+	}
+	sealed, err := sealWith(key, bundleHeader, bundleFor(e.id, k.To, k.Move), plain)
+	if err != nil {
+		return nil, err
+	}
+	return &proto.MoveBundle{State: k.State, Sealed: sealed}, nil
+}
+
+// bundleOf is what another node needs of e, which r is the record of and which gets
+// state back there. Caller holds e.op.
+func (n *Node) bundleOf(ctx context.Context, e *entry, r *hibernateRecord, state string) (*moveBundle, error) {
 	mover, err := n.canMove(e)
 	if err != nil {
 		return nil, err
 	}
 	b := moveBundle{Blocked: e.proxy.Blocked(0)}
-	if b.Needs, err = n.needsOf(ctx, e, mover, k.State); err != nil {
+	if b.Needs, err = n.needsOf(ctx, e, mover, state); err != nil {
 		return nil, err
 	}
-	r, err := n.recordOf(e, e.policy, e.spec)
-	if err == nil {
-		b.Record, err = marshalRecord(r, &r.Requires)
-	}
-	if err != nil {
+	if b.Record, err = marshalRecord(r, &r.Requires); err != nil {
 		return nil, err
 	}
 	h := &e.history
@@ -857,20 +878,12 @@ func (n *Node) sealBundle(ctx context.Context, e *entry, k *moveMark, key []byte
 	if g := e.guardNow(); g != (savedGuard{}) {
 		b.Guard = &g
 	}
-	plain, err := json.Marshal(&b)
-	if err != nil {
-		return nil, err
-	}
-	sealed, err := sealWith(key, bundleHeader, bundleFor(e.id, k.To, k.Move), plain)
-	if err != nil {
-		return nil, err
-	}
-	return &proto.MoveBundle{State: k.State, Sealed: sealed}, nil
+	return &b, nil
 }
 
 // MoveIn takes a sandbox that another node gave out. Nobody can use it before
 // MoveSettle.
-func (n *Node) MoveIn(ctx context.Context, id string, req proto.MoveIn) (err error) {
+func (n *Node) MoveIn(ctx context.Context, id string, req proto.MoveIn) error {
 	if err := checkMove(id, req.MoveID); err != nil {
 		return err
 	}
@@ -880,8 +893,27 @@ func (n *Node) MoveIn(ctx context.Context, id string, req proto.MoveIn) (err err
 		return unable("a sandbox that was %q can't move", req.State)
 	}
 	k := &moveMark{Move: req.MoveID, To: n.cfg.ID, In: true, State: req.State}
+	return n.comeIn(ctx, id, k, func() (*moveBundle, error) {
+		if len(req.Key) != 32 {
+			return nil, unable("a move needs a key")
+		}
+		plain, err := unsealWith(req.Key, bundleHeader, bundleFor(id, n.cfg.ID, req.MoveID), req.Sealed)
+		if err != nil {
+			return nil, unable("node %s can't open what the other node gave out: it is damaged, of another version of Safepit or of another move", n.cfg.ID)
+		}
+		var b moveBundle
+		// The error may have some of the content.
+		if json.Unmarshal(plain, &b) != nil || b.Needs == nil {
+			return nil, unable("what the other node gave out makes no sense to node %s", n.cfg.ID)
+		}
+		return &b, nil
+	})
+}
+
+// comeIn makes the sandbox that get describes one of this node, in the move k.
+func (n *Node) comeIn(ctx context.Context, id string, k *moveMark, get func() (*moveBundle, error)) (err error) {
 	if before := n.moves.mark(id, k); before != nil {
-		if !before.In || before.Move != req.MoveID {
+		if !before.In || before.Move != k.Move {
 			return unable("the sandbox is in another move")
 		}
 		e, err := n.lockMoving(ctx, id)
@@ -903,17 +935,9 @@ func (n *Node) MoveIn(ctx context.Context, id string, req proto.MoveIn) (err err
 			}
 		}
 	}()
-	if len(req.Key) != 32 {
-		return unable("a move needs a key")
-	}
-	plain, err := unsealWith(req.Key, bundleHeader, bundleFor(id, n.cfg.ID, req.MoveID), req.Sealed)
+	b, err := get()
 	if err != nil {
-		return unable("node %s can't open what the other node gave out: it is damaged, of another version of Safepit or of another move", n.cfg.ID)
-	}
-	var b moveBundle
-	// The error may have some of the content.
-	if json.Unmarshal(plain, &b) != nil || b.Needs == nil {
-		return unable("what the other node gave out makes no sense to node %s", n.cfg.ID)
+		return err
 	}
 	r, err := parseRecord(id, b.Record)
 	if err != nil {
@@ -996,7 +1020,7 @@ func (n *Node) MoveIn(ctx context.Context, id string, req proto.MoveIn) (err err
 	}
 	k.done.Store(true)
 	n.records.step("arrived")
-	n.log.Info("a sandbox arrives", "sandbox", id, "move", req.MoveID)
+	n.log.Info("a sandbox arrives", "sandbox", id, "move", k.Move)
 	return nil
 }
 
@@ -1094,6 +1118,7 @@ func (n *Node) MoveSettle(ctx context.Context, id string, req proto.MoveSettle) 
 	}
 	n.records.step("settled")
 	n.moves.unmark(id, k) // who comes now waits for the lock
+	n.kickSleeps()
 	n.log.Info("a move ended here", "sandbox", id, "move", req.MoveID)
 	out := &proto.MoveSettled{}
 	if k.State == proto.StateRunning {
@@ -1248,6 +1273,10 @@ func (n *Node) moveRoutes(mux *http.ServeMux) {
 		return struct{}{}, n.MoveIn(ctx, id, req)
 	})
 	moveRoute(n, mux, "settle", n.MoveSettle)
+	moveRoute(n, mux, "take", n.MoveTake)
+	moveRoute(n, mux, "forget", func(ctx context.Context, id string, req proto.MoveForget) (struct{}, error) {
+		return struct{}{}, n.MoveForget(ctx, id, req)
+	})
 }
 
 func moveRoute[Q, A any](n *Node, mux *http.ServeMux, step string, do func(context.Context, string, Q) (A, error)) {

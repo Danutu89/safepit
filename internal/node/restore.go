@@ -62,12 +62,12 @@ func (n *Node) RestoreInPlaceAs(ctx context.Context, id string, req proto.NodeIn
 	next, err := n.stageFrom(ctx, e, store, m)
 	if err == nil {
 		// The record of its hibernation names what it no longer is.
-		if _, err = n.aboutToRun(e); err != nil {
+		if _, err = n.aboutToRun(ctx, e, false); err != nil {
 			n.discard(next)
 		}
 	}
 	if err != nil {
-		if st != proto.StateHibernated {
+		if st != proto.StateHibernated && e.state.get() != proto.StateDestroyed {
 			n.keep(e)
 		}
 		return nil, err

@@ -151,6 +151,7 @@ type Node struct {
 	rejoin   rejoin        // wakes it too
 	moves    moves         // move.go
 	keys     sandboxKeys   // snapshot_keys.go
+	naps     naps          // hibernate_shared.go
 	events   events        // for the webhooks of the gateway
 	reaping  chan struct{} // a place for each sandbox the reaper works on
 	trimming chan struct{} // a place for each trim that startTrim started
@@ -214,6 +215,8 @@ type entry struct {
 	// dropping, when set, is closed once what the sandbox was started from is gone
 	// from the bucket (dropWhenRead).
 	dropping chan struct{}
+	// nap is what the gateway has to know of its sleep (hibernate_shared.go).
+	nap nap
 	// leftover says that the runtime may still have something of a hibernated
 	// sandbox, from a resume that failed.
 	leftover bool
@@ -298,6 +301,7 @@ func New(cfg Config) *Node {
 		tokenGrace: cfg.TokenGrace, authTokens: map[string]time.Time{},
 		retellAfter: time.Second, openGrace: openGrace, moveGrace: moveGrace, endedNow: make(chan struct{}, 1), rejoin: newRejoin(), events: events{more: make(chan struct{}, 1)},
 		reaping:    make(chan struct{}, reapParallel),
+		naps:       naps{kick: make(chan struct{}, 1)},
 		trimming:   make(chan struct{}, trimParallel),
 		pages:      pageGate{wait: time.Second},
 		stopScript: stopScript,
@@ -985,7 +989,7 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 	case proto.StatePaused:
 		ctx, cancel := detach(ctx)
 		defer cancel()
-		didNotRun, err := n.aboutToRun(e)
+		didNotRun, err := n.aboutToRun(ctx, e, false)
 		if err != nil {
 			return err
 		}
@@ -1019,7 +1023,7 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 		if err != nil {
 			return err
 		}
-		didNotRun, err := n.aboutToRun(e)
+		didNotRun, err := n.aboutToRun(ctx, e, false)
 		if err != nil {
 			return err
 		}
@@ -1599,7 +1603,7 @@ func (n *Node) destroyLocked(ctx context.Context, e *entry) error {
 	ctx, cancel := detach(ctx)
 	defer cancel()
 	// First, or the next start would bring the sandbox back.
-	if _, err := n.aboutToRun(e); err != nil {
+	if _, err := n.aboutToRun(ctx, e, true); err != nil {
 		return err
 	}
 	if err := n.unkeep(e); err != nil {
@@ -2403,6 +2407,9 @@ func (n *Node) reply(w http.ResponseWriter, r *http.Request, v any, err error) {
 		w.Header().Set(proto.HeaderMoving, "1")
 		w.Header().Set("Retry-After", "1")
 		writeJSON(w, http.StatusServiceUnavailable, proto.Error{Error: err.Error(), Code: proto.CodeMoving})
+	case errors.Is(err, errNobodySays):
+		w.Header().Set("Retry-After", "1")
+		writeErr(w, http.StatusServiceUnavailable, errNobodySays)
 	case errors.As(err, &move):
 		writeJSON(w, http.StatusConflict, proto.Error{Error: move.Error(), Code: move.code})
 	case errors.As(err, &gone):

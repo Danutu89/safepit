@@ -272,6 +272,19 @@ So encryption costs up to 14 ms of a sleep that sends everything, and 1 ms or le
 
 The first sleep of a sandbox after the upgrade sends all of it once, because nothing from before can be reused.
 
+### Asking before a wake
+
+Before a sandbox wakes from S3, its node has the gateway write down that [no other node may take it](ARCHITECTURE.md#a-sleeping-sandbox-outlives-its-node). `TestMeasureSleeps` (`SBX_MEASURE_SLEEPS=1 go test -run TestMeasureSleeps -v ./internal/gateway/`, or a DSN of an empty Postgres instead of `1`) makes 2000 of these calls over HTTP, on an Apple M1 with everything on that machine:
+
+| store | at a time | median, ms | 99th percentile, ms |
+| --- | --- | --- | --- |
+| SQLite | 1 | 0.9 | 1.5 |
+| SQLite | 32 | 28 | 34 |
+| Postgres 17 (container, 2 CPUs) | 1 | 5.5 | 11.7 |
+| Postgres 17 (container, 2 CPUs) | 32 | 3.2 | 7.9 |
+
+The 32 call without a pause, and each wake here comes with the report of a sleep. SQLite takes one write at a time, so they queue. The round trip between a node and its gateway comes on top. Waking from the node's own disk asks nothing.
+
 ### What may grow, and how far
 
 Limits on storage that used to grow for as long as a server ran. Nothing here deletes user data by default.

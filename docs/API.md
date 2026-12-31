@@ -939,6 +939,7 @@ call to a node. Requests travel over direct HTTP or over the node's outbound HTT
 | `POST` | `/internal/v1/nodes/{id}/heartbeat` | `Bearer <node token>` (current or pending; validated by hash on any HA replica) | `{"sandboxes": N, "cpu_template?", "snapshots_shared?", "sandbox_ids?", "features?", "stored?", "usage?", "states?"}` → `204`, or `200 {"node_token"?, "usage_taken"?}`, with the token on rotation (`--node-token-ttl` or `sp node rotate`); `404` means re-register |
 | `POST` | `/internal/v1/nodes/{id}/events` | `Bearer <node token>` (current or pending) | `{"events": [{id, sandbox_id, type, reason?, actor?, run?, at}]}`, at most 200 in order → `204`, or `503` when the sandbox of a `sandbox.exited` is still being created: the node sends them again. For [webhooks](#webhooks) and the [admin API](ADMIN-API.md#events); an event sent twice counts once |
 | `POST` | `/internal/v1/nodes/{id}/snapshot-keys` | `Bearer <node token>` (current or pending) | `{"sandboxes": [id]}`, at most 100 → `{"keys": {id: key}}`, the keys of [sealed snapshots](ARCHITECTURE.md#keys-of-sealed-snapshots). Only for sandboxes on this node or moving to it now; the others are left out. A key is made the first time it is asked for |
+| `POST` | `/internal/v1/nodes/{id}/sleeps` | `Bearer <node token>` (current or pending) | `{"sandboxes": {id: {"sleep", "n"}}}`, at most 100 → `{"behind"?, "moving"?, "foreign"?, "gone"?}`: which record in the bucket [another node may take](ARCHITECTURE.md#a-sleeping-sandbox-outlives-its-node), `""` for none. The answer names those for which nothing was written: a later `n` is there, a move has it, it is another node's, it is deleted |
 | `GET` | `/internal/v1/nodes/{id}/tunnel` | `Bearer <node token>` (current or pending), `Connection: Upgrade`, `Upgrade: safepit-tunnel` | `101` parked tunnel. Gateway writes one byte when claiming a tunnel, then speaks HTTP/1.1 over it. The byte says how many tunnels to open in its place: `0x01`, or up to `0xff` when more requests wait for one. Older gateways always write `0x01`, older nodes always open one |
 
 Registration and heartbeat rules:
@@ -1019,6 +1020,7 @@ Admin commands operate directly on the local store (`--data-dir`, default `$SAFE
 | `sp node ls` | List nodes (state, runtime, mode/url, last heartbeat, token age, pending, rotate, cordoned) |
 | `sp node cordon <id>` · `sp node uncordon <id>` | Stop giving a node new sandboxes, or start again |
 | `sp node drain <id>` · `sp node move <sandbox>` | Move everything off a node, or one sandbox to another node ([how](CLI.md#sp-node-drain-and-sp-node-move)) |
+| `sp node lost <id>` | Give the sleeping sandboxes of a node that is gone to other nodes ([how](CLI.md#sp-node-lost)) |
 | `sp admin create [--name N]` · `ls` · `rotate <id>` · `revoke <id>` | Manage the tokens of the [admin API](ADMIN-API.md#access) |
 | `sp node rotate <id>` | Trigger node token rotation on the next heartbeat |
 | `sp node revoke <id>` | Invalidate the node's tokens and drop its tunnels across replicas within one heartbeat |

@@ -455,6 +455,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /internal/v1/nodes/{id}/heartbeat", s.handleHeartbeat)
 	m.HandleFunc("GET /internal/v1/nodes/{id}/tunnel", s.handleTunnel)
 	m.HandleFunc("POST /internal/v1/nodes/{id}/snapshot-keys", s.handleSnapshotKeys)
+	m.HandleFunc("POST /internal/v1/nodes/{id}/sleeps", s.handleSleeps)
 
 	// Public API (API key).
 	m.Handle("POST /v1/sandboxes", s.authed(s.idempotent(s.handleCreate)))

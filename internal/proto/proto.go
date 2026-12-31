@@ -105,10 +105,13 @@ const (
 	// NodeFeatureSealed: the SnapshotKey in calls about snapshots, and
 	// snapshots that are sealed with one.
 	NodeFeatureSealed = "sealed"
+	// NodeFeatureSleeps: the node says how its sandboxes sleep (SleepsRequest), and
+	// the steps take and forget of a move.
+	NodeFeatureSleeps = "sleeps"
 )
 
 // NodeFeatures are those of this version.
-var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun, NodeFeatureGuard, NodeFeatureGuardTimes, NodeFeatureGuardCPU, NodeFeatureGuardEgress, NodeFeatureMove, NodeFeatureSealed}
+var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun, NodeFeatureGuard, NodeFeatureGuardTimes, NodeFeatureGuardCPU, NodeFeatureGuardEgress, NodeFeatureMove, NodeFeatureSealed, NodeFeatureSleeps}
 
 // ---- Public API ----
 

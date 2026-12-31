@@ -31,7 +31,7 @@ Today `Pick` takes the node with the fewest sandboxes, and `--capacity` counts s
 
 ### M3: a sleeping sandbox outlives its node
 
-Today the snapshot is in the bucket, and the record that it wakes with is only on its node.
+🟡 Built, and tried on `local` nodes only. How: [SEALED-SNAPSHOTS.md](SEALED-SNAPSHOTS.md#what-m3-adds), and [`sp node lost`](../CLI.md#sp-node-lost). Before it the snapshot was in the bucket, and the record that it wakes with only on its node.
 
 - The record goes to the bucket too, sealed as for a [move](MOVING.md).
 - `sp node lost <id>` gives the sleeping sandboxes of a node to others. A person says it: a node that is gone and one that is cut off look the same.

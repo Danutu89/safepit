@@ -16,6 +16,7 @@ import (
 
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/store"
+	"github.com/Danutu89/safepit/internal/version"
 )
 
 // Moving a sandbox to another node: docs/design/MOVING.md, and proto/move.go for
@@ -25,7 +26,8 @@ import (
 // the sandbox says is all there is.
 
 const (
-	movesPerNode     = 4 // at a time, off one node
+	movesPerNode     = 4  // at a time, off one node
+	takesPerNode     = 32 // that is lost: nothing of it is copied
 	moveMarkTTL      = time.Minute
 	moveAskLimit     = 30 * time.Second
 	moveAsks         = 8                // times that a sandbox in use is asked for again in one try
@@ -127,22 +129,34 @@ func (s *Server) runMoves(ctx context.Context, wg *sync.WaitGroup, now time.Time
 	if len(all) == 0 {
 		return nil
 	}
-	if old, err := s.olderReplica(ctx); err != nil {
+	old, other, err := s.olderReplica(ctx)
+	if err != nil {
 		return err
-	} else if old != "" {
+	}
+	if old != "" {
 		for _, r := range all {
 			s.answerMove(ctx, r, &apiError{code: http.StatusConflict, msg: "the gateway " + old + " is of a version that doesn't know about moves: upgrade it first"})
 		}
 		return nil
 	}
 	for _, r := range all {
+		if r.Lost && other != "" {
+			// One from before /sleeps has the lost node wake a sandbox without a word in
+			// the row, which a takeover would not notice.
+			s.answerMove(ctx, r, errors.New("the gateway "+other+" is of another version: nothing is taken from a lost node before all are of one"))
+			continue
+		}
 		if !s.moves.begin(r, now) {
 			continue
 		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			to, err := s.move(ctx, r)
+			do := s.move
+			if r.Lost {
+				do = s.takeOver
+			}
+			to, err := do(ctx, r)
 			s.moves.end(r.SandboxID)
 			if ctx.Err() != nil {
 				return // the next gateway goes on
@@ -169,7 +183,7 @@ func (m *moves) begin(r store.MoveRequest, now time.Time) bool {
 			n++
 		}
 	}
-	if n >= movesPerNode {
+	if n >= movesPerNode && !r.Lost || n >= takesPerNode {
 		return false
 	}
 	if m.now == nil {
@@ -196,6 +210,8 @@ type moveRefused struct{ error }
 func (s *Server) answerMove(ctx context.Context, r store.MoveRequest, err error) {
 	var no moveRefused
 	switch {
+	case err == lostWithNode{}:
+		r.State, r.Note = store.MoveLost, err.Error()
 	case err == nil && r.Check:
 		r.State, r.Note = store.MoveChecked, ""
 	case err == nil:
@@ -213,21 +229,25 @@ func (s *Server) answerMove(ctx context.Context, r store.MoveRequest, err error)
 }
 
 // olderReplica names a live gateway from before moves: it would send requests
-// to the node that a sandbox has left. Those have no version in their row.
-func (s *Server) olderReplica(ctx context.Context) (string, error) {
+// to the node that a sandbox has left. Those have no version in their row. other is
+// one of another version than this.
+func (s *Server) olderReplica(ctx context.Context) (old, other string, err error) {
 	if s.replicaStore == nil {
-		return "", nil
+		return "", "", nil
 	}
 	live, err := s.replicaStore.ListReplicas(ctx, time.Now().UTC().Add(-replicaTTL))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	for _, r := range live {
 		if r.Version == "" {
-			return r.ID, nil
+			return r.ID, r.ID, nil
+		}
+		if r.Version != version.Version {
+			other = r.ID
 		}
 	}
-	return "", nil
+	return "", other, nil
 }
 
 // moveCall makes one of the calls of proto/move.go.

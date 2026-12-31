@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -27,6 +28,7 @@ type bucketNode struct {
 	rt   movableLocal
 	log  *lockedBuffer
 	stop context.CancelFunc
+	dir  string
 }
 
 // addSealed starts the node id. The sandboxes that a client pauses hibernate at
@@ -38,7 +40,7 @@ func (env *haEnv) addSealed(id, dir string, b *snaptest.Bucket, capacity int) *b
 		env.t.Fatal(err)
 	}
 	log := &lockedBuffer{}
-	n := &bucketNode{rt: movableLocal{rt}, log: log}
+	n := &bucketNode{rt: movableLocal{rt}, log: log, dir: dir}
 	n.Node = node.New(node.Config{ID: id, Runtime: n.rt, Snapshots: b.Open(env.t), StateDir: filepath.Join(dir, "state"), Capacity: capacity,
 		TokenPath: filepath.Join(dir, "token"), HibernateAfter: time.Millisecond, TickInterval: 10 * time.Millisecond,
 		Logger: slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug}))})
@@ -180,4 +182,168 @@ func TestSealedSnapshots(t *testing.T) {
 	if left := b.Keys(""); len(left) != 0 {
 		t.Errorf("left in the bucket: %v", left)
 	}
+}
+
+// dies ends a node, and returns a copy of what it knew at that moment. The row
+// says that nothing was heard of it for a while.
+func (env *haEnv) dies(n *bucketNode) (state string) {
+	env.t.Helper()
+	state = filepath.Join(env.dir, "_"+n.ID()) // short, for the sockets in it
+	if err := os.CopyFS(filepath.Join(state, "state"), os.DirFS(filepath.Join(n.dir, "state"))); err != nil {
+		env.t.Fatal(err)
+	}
+	n.stop()
+	if err := n.Close(); err != nil {
+		env.t.Fatal(err)
+	}
+	row, err := env.a.Store.GetNode(env.t.Context(), n.ID())
+	if err == nil {
+		row.LastHeartbeat = time.Now().UTC().Add(-2 * gateway.NodeTTL)
+		err = env.a.Store.UpsertNode(env.t.Context(), row)
+	}
+	if err != nil {
+		env.t.Fatal(err)
+	}
+	return state
+}
+
+// loses gives up a node, and returns how it went, by sandbox.
+func (env *haEnv) loses(node string, accept bool) map[string]store.MoveRequest {
+	env.t.Helper()
+	asked, err := gateway.AskLost(env.t.Context(), env.a.Store, node, proto.LoseNodeRequest{AcceptUnreported: accept, TimeoutSec: 60})
+	if err != nil {
+		env.t.Fatal(err)
+	}
+	out := map[string]store.MoveRequest{}
+	waitFor(env.t, 40*time.Second, "an answer about each sandbox of "+node, func() bool {
+		rs, err := env.a.Store.ListMoves(env.t.Context(), node, "")
+		if err != nil {
+			env.t.Fatal(err)
+		}
+		for _, r := range rs {
+			if r.Lost && r.State != store.MoveWaiting {
+				out[r.SandboxID] = r
+			}
+		}
+		return len(out) == len(asked)
+	})
+	return out
+}
+
+// told waits until the row has the sleep of a sandbox.
+func (env *haEnv) told(id string) {
+	env.t.Helper()
+	waitFor(env.t, 10*time.Second, "the row to know how "+id+" sleeps", func() bool {
+		sb, err := env.a.Store.GetSandbox(env.t.Context(), id)
+		return err == nil && sb.Sleep != ""
+	})
+}
+
+// A node is gone with its disk. What slept on it wakes on another one, what ran is
+// lost, and nothing changes when the node comes back, with or without what it had.
+func TestLostNode(t *testing.T) {
+	env := startHA(t, haOpts{})
+	env.cordon("node1", true)
+	b := snaptest.New(t)
+	n1 := env.addSealed("n1", filepath.Join(env.dir, "n1"), b, 0)
+	c := env.apiA
+	var nodes []*bucketNode
+	nodes = append(nodes, n1)
+	t.Cleanup(func() {
+		if t.Failed() {
+			for i, n := range nodes {
+				t.Logf("node %d, %s: %s", i, n.ID(), n.log)
+			}
+		}
+	})
+	asleep := []string{createSandbox(t, c), createSandbox(t, c), createSandbox(t, c)}
+	ran := createSandbox(t, c)
+	for _, id := range append([]string{ran}, asleep...) {
+		c.write(id, "/note", "of "+id)
+	}
+	for _, id := range asleep {
+		env.asleep(id)
+		env.told(id)
+	}
+	n2 := env.addSealed("n2", filepath.Join(env.dir, "n2"), b, 0)
+	nodes = append(nodes, n2)
+
+	// It is there: nobody takes anything from it.
+	for id, r := range env.loses("n1", true) {
+		if r.State != store.MoveFailed || !strings.Contains(r.Note, "sp node drain") {
+			t.Fatalf("%s of a node that lives: %+v", id, r)
+		}
+	}
+
+	had := env.dies(n1)
+	if code := c.do("POST", "/v1/sandboxes/"+asleep[0]+"/resume", nil, nil); code/100 != 5 {
+		t.Fatalf("a sandbox whose node is gone: %d", code)
+	}
+	got := env.loses("n1", false)
+	for _, id := range asleep {
+		if r := got[id]; r.State != store.MoveDone || r.To != "n2" {
+			t.Fatalf("one that slept: %+v", r)
+		}
+	}
+	if r := got[ran]; r.State != store.MoveLost {
+		t.Fatalf("one that ran: %+v", r)
+	}
+	if code := c.do("GET", "/v1/sandboxes/"+ran+"/files?path=/note", nil, nil); code != http.StatusGone {
+		t.Errorf("one that is lost: %d", code)
+	}
+	wake := func(id string) {
+		t.Helper()
+		c.want(http.StatusOK, "POST", "/v1/sandboxes/"+id+"/resume", nil, nil)
+		for _, c := range []*api{env.apiA, env.apiB} {
+			waitFor(t, 15*time.Second, "both gateways to reach "+id, func() bool {
+				return c.do("GET", "/v1/sandboxes/"+id+"/files?path=/note", nil, nil) == http.StatusOK
+			})
+			if got := c.read(id, "/note"); got != "of "+id {
+				t.Fatalf("%s: %q", id, got)
+			}
+		}
+	}
+	wake(asleep[0])
+	env.asleep(asleep[0])
+	env.told(asleep[0])
+	wake(asleep[1])
+
+	// It comes back with all that it had, and hears that it is not its own any more.
+	n1 = env.addSealed("n1", had, b, 0)
+	nodes = append(nodes, n1)
+	waitFor(t, 15*time.Second, "the old node to forget", func() bool { return len(n1.List()) == 0 })
+	for _, id := range asleep {
+		wake(id)
+	}
+	for _, id := range asleep {
+		env.asleep(id)
+		env.told(id)
+	}
+
+	// Its new node comes back at once, but with nothing. The sandboxes are not lost by
+	// that, and a person gives them to another node.
+	env.dies(n2)
+	n2 = env.addSealed("n2", filepath.Join(env.dir, "x"), b, 0)
+	nodes = append(nodes, n2)
+	from := time.Now()
+	waitFor(t, 30*time.Second, "a heartbeat or two of it", func() bool {
+		n, err := env.a.Store.GetNode(t.Context(), "n2")
+		return err == nil && n.LastHeartbeat.After(from.Add(500*time.Millisecond))
+	})
+	for _, id := range asleep {
+		if st := stateOf(t, c, id); st != proto.StateHibernated {
+			t.Fatalf("%s is %s", id, st)
+		}
+	}
+	for id, r := range env.loses("n2", false) {
+		if r.State != store.MoveDone || r.To != "n1" {
+			t.Fatalf("%s: %+v", id, r)
+		}
+		wake(id)
+	}
+	for _, id := range asleep {
+		c.want(http.StatusNoContent, "DELETE", "/v1/sandboxes/"+id, nil, nil)
+	}
+	// What ran on n1 had nothing in the bucket.
+	waitFor(t, 5*time.Second, "the bucket to be empty", func() bool { return len(b.Keys("")) == 0 })
 }

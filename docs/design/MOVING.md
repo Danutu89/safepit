@@ -67,6 +67,10 @@ They write to `sandbox_moves`. The leader's loop does the work, at most 4 at a t
 
 A reboot is then: drain, reboot, `sp node uncordon`.
 
+## Without node A
+
+`sp node lost <id>` moves the sleeping sandboxes of a node that is gone. B gets the bundle from the bucket with the step `take`, in the place of `ask`, `reserve`, `out` and `in`. What came back with a sandbox that isn't its own gets the step `forget`. [How, and why it is safe](SEALED-SNAPSHOTS.md#what-m3-adds).
+
 ## Decided
 
 - **The probe alone decides whether the store is shared.** Then a `disk:` directory on NFS works as S3 does, and one that is not shared is refused with that reason.

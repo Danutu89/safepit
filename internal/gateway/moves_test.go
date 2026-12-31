@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -34,6 +35,7 @@ type moveNode struct {
 	lostBefore   string                  // this step never arrives
 	block        chan struct{}           // out waits for it
 	served       []string                // bodies that a sandbox got
+	bucket       map[string]string       // the records that a take finds, by sandbox
 }
 
 func newMoveNode(id string) *moveNode {
@@ -51,6 +53,11 @@ func (n *moveNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	id := sandboxOfPath(r.URL.Path)
 	_, step, moving := strings.Cut(r.URL.Path, "/move/")
 	n.mu.Lock()
+	if r.URL.Path == "/internal/v1/held" {
+		defer n.mu.Unlock()
+		holds(slices.Collect(maps.Keys(n.has))...)(w)
+		return
+	}
 	if !moving {
 		defer n.mu.Unlock()
 		if n.out[id] != "" || n.in[id] != "" {
@@ -89,6 +96,8 @@ func (n *moveNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		MoveID string `json:"move_id"`
 		Yours  bool   `json:"yours"`
 		State  string `json:"state"`
+		Sleep  string `json:"sleep"`
+		Later  bool   `json:"unreported"`
 	}
 	json.NewDecoder(r.Body).Decode(&req)
 	n.mu.Lock()
@@ -111,6 +120,23 @@ func (n *moveNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ans = proto.MoveBundle{State: n.out[id], Sealed: []byte("sealed")}
 	case "in":
 		n.in[id], n.moves[id] = req.State, req.MoveID
+	case "take":
+		code := ""
+		switch rec := n.bucket[id]; {
+		case rec == "":
+			code = proto.CodeSleepMissing
+		case rec != req.Sleep && !req.Later:
+			code = proto.CodeSleepUnreported
+		}
+		if code != "" {
+			w.WriteHeader(http.StatusConflict)
+			json.NewEncoder(w).Encode(proto.Error{Code: code, Error: code})
+			return
+		}
+		n.in[id], n.moves[id] = proto.StateHibernated, req.MoveID
+		ans = proto.MoveTaken{}
+	case "forget":
+		delete(n.has, id)
 	case "settle":
 		got := proto.MoveSettled{State: n.has[id]}
 		if n.moves[id] == req.MoveID {
@@ -544,13 +570,13 @@ func TestNoMovesBesideAnOlderGateway(t *testing.T) {
 	if err := w.replicaStore.RegisterReplica(t.Context(), store.Replica{ID: "old", StartedAt: now, HeartbeatAt: now}, now.Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if id, err := w.olderReplica(t.Context()); id != "old" || err != nil {
+	if id, _, err := w.olderReplica(t.Context()); id != "old" || err != nil {
 		t.Errorf("%q, %v", id, err)
 	}
 	if err := w.replicaStore.RegisterReplica(t.Context(), store.Replica{ID: "old", Version: "1", StartedAt: now, HeartbeatAt: now}, now.Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if id, err := w.olderReplica(t.Context()); id != "" || err != nil {
+	if id, other, err := w.olderReplica(t.Context()); id != "" || other != "old" || err != nil {
 		t.Errorf("%q, %v", id, err)
 	}
 }

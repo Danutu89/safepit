@@ -90,6 +90,7 @@ func (n *Node) Register(ctx context.Context, jc JoinConfig) (proto.RegisterNodeR
 	}
 	n.installTokens(resp.NodeToken, previous)
 	n.rejoin.done()
+	n.tellAllAgain()
 	return resp, nil
 }
 
@@ -167,6 +168,7 @@ func (n *Node) Join(ctx context.Context, jc JoinConfig) error {
 		n.stopDials()
 		return err
 	}
+	go n.sleepLoop(n.dialing)
 	if jc.AdvertiseURL == "" {
 		idle := jc.IdleTunnels
 		if idle <= 0 {

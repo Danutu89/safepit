@@ -1,6 +1,6 @@
 # Sealed snapshots
 
-🟡 **M4 is built, M3 is being built.** M4 ran on `local` nodes with an in-process fake S3 and on a real MinIO, not on real Firecracker and not with AWS S3. This is M4 of [SCALE.md](SCALE.md#m4-snapshots-are-encrypted): with all of the bucket but without a key, nobody reads a snapshot, and one that was changed is refused.
+🟡 **Built.** Both parts ran on `local` nodes with an in-process fake S3, a lost node also with two gVisor nodes on one arm64 machine, and the format also on a real MinIO. Neither ran on real Firecracker, with AWS S3 or on two machines. This is M4 of [SCALE.md](SCALE.md#m4-snapshots-are-encrypted): with all of the bucket but without a key, nobody reads a snapshot, and one that was changed is refused. And it is [M3](SCALE.md#m3-a-sleeping-sandbox-outlives-its-node): a sleeping sandbox outlives its node ([below](#what-m3-adds)).
 
 ## Keys
 
@@ -15,7 +15,7 @@
 - **A fork has a key for the way** so that the node of the source never learns the key of the copy. The price: the copy's first sleep can't reuse what the fork uploaded, and sends it again, as a sandbox made from a named snapshot does today. `fork/` is deleted once no copy needs it.
 - **The key of a transfer is only in the memory of the node** that starts the copy, for as long as its memory still comes from `fork/`. A handover to a new process waits for that memory, so the next process never needs the key. A node that dies meanwhile loses the copy, as it does today: a guest can't go on without the process that brings its memory. What is left in `fork/` is deleted without a key.
 - **In the database:** a table `snapshot_keys` (migration 44) with a reference to the sandbox or the snapshot. The value is encrypted with a key derived from the cluster secret, and has the id inside, so a row can't be given to another sandbox. Deleting the sandbox or the snapshot deletes the key, and then what may be left in the bucket is unreadable.
-- **To the node:** it asks when it first needs one, with `POST /internal/v1/nodes/{id}/snapshot-keys` and its node token. The gateway answers only for sandboxes whose row names that node, or names it as the one that the sandbox is moving to right now (`move_to` of a move under way). The node keeps the key in `<data-dir>/snapshot-keys/<id>.key`, encrypted with `hibernate-key`, so it can sleep and wake sandboxes while no gateway answers. It is a file of its own because older versions refuse running records with a field they don't know.
+- **To the node:** it asks when it first needs one, with `POST /internal/v1/nodes/{id}/snapshot-keys` and its node token. The gateway answers only for sandboxes whose row names that node, or names it as the one that the sandbox is moving to right now (`move_to` of a move under way). The node keeps the key in `<data-dir>/snapshot-keys/<id>.key`, encrypted with `hibernate-key`, so a sandbox can fall asleep while no gateway answers. Waking one needs a gateway ([why](#the-row-says-which-sleep-counts)). It is a file of its own because older versions refuse running records with a field they don't know.
 - Never in a log, an argument, a URL or an error. A key that is there but can't be read is an error, and is never replaced by a new one.
 - **Losing the cluster secret now loses every sealed snapshot**, those of sleeping sandboxes and the named ones, for good. Until now it cost only stored credentials and tokens. INSTALL and CONFIGURATION say so next to the backup.
 
@@ -62,20 +62,26 @@ A node keeps the keys that it was given. After a break-in, withdrawing its S3 ke
 
 AES-256-GCM on one core of an Apple M1, 1 MiB blocks: sealing 5.0 GB/s, opening 2.8 GB/s. Every block already takes a SHA-256 (2.4 GB/s) and deflate (2.1 GB/s). A sleep that sends 129 MiB takes 9 to 14 ms more, and a guest gets its first block as fast as before ([numbers](../PERFORMANCE.md#encrypted-snapshots)).
 
+A wake from the bucket also asks its gateway once ([why](#the-row-says-which-sleep-counts)). On one machine that takes 0.9 ms with SQLite and 5.5 ms with Postgres 17 (medians), and one round trip between node and gateway comes on top ([numbers](../PERFORMANCE.md#asking-before-a-wake)).
+
 ## What M3 adds
 
-The record goes to `sandboxes/<id>/hibernate/record`, sealed with the sandbox's key as the bundle of a [move](MOVING.md): the record, the CA, the leases, the exec history, the run file and the guards. `sp node lost` is then a move without node A: B reads the bundle from the bucket instead of getting it from A.
+The record goes to `sandboxes/<id>/sleep/<number>-<id of the record>`, sealed with a key made from the sandbox's, as the bundle of a [move](MOVING.md): the record, the CA, the leases, the exec history, the run file and the guards. `sp node lost` is then a move without node A: B reads the bundle from the bucket instead of getting it from A.
+
+Each record has a name of its own, so one that is written late takes the place of no other. If the bucket or the key can't be had, the sandbox falls asleep all the same and the node writes the record later. A new policy for a sandbox that sleeps is an error then, or another node would wake it with the old one. A node that is upgraded writes the records of what already sleeps on it, plain snapshots too.
 
 ### The row says which sleep counts
 
-Migration 45, additive, on `sandboxes`:
+Migration 45, additive, adds two columns to `sandboxes`, and to `sandbox_moves` `lost` and `unreported` for what was asked:
 
 | Column | For |
 |---|---|
 | `sleep` | The id of the record that another node may take, `''` when there is none |
-| `sleep_n` | Counts what the node said about it. A report with a lower number came late and changes nothing |
+| `sleep_n` | The number of the last thing that the node said about it. A report with a lower one came late and changes nothing |
 
-Every write of the record has a new random id, not only every sleep: a policy that changes while the sandbox sleeps changes the record too, and an older one must not come back with it. The id and the number are in the sealed part.
+Every write of the record has a new random id, not only every sleep: a policy that changes while the sandbox sleeps changes the record too, and an older one must not come back with it. The id and the number are in the sealed part, and its name is authenticated with it.
+
+The numbers are the microseconds of the node's clock, or one more than the last if the clock went back. So they go up over a restart and a handover without being written down. A node whose clock is behind learns the number of the row from the answer, and goes on from there.
 
 **Falling asleep:** the snapshot, its manifest, the record in the bucket, the record on the node, the end of the VM. Then the node reports `sleep`, in the background and again until a gateway takes it.
 
@@ -85,31 +91,49 @@ Every write of the record has a new random id, not only every sleep: a policy th
 - The takeover was first: the node is told that the sandbox isn't its own. It does not run it, and forgets it.
 - No answer: the sandbox stays asleep and the call gets an error that may be retried. The node reports the sleep again, with a higher number.
 
-**Why the row and not the bucket.** Deleting the record from the bucket before the guest runs would also do for a node that dies. But a node that is cut off from the gateways may still reach the bucket: it would wake a sandbox that another node has. The row stops it, because it can't get an answer. The bucket also may have versions, or somebody who puts the record back. The node deletes the record all the same once the guest runs, for a database that comes back from a backup.
+**Why the row and not the bucket.** Deleting the record from the bucket before the guest runs would also do for a node that dies. But a node that is cut off from the gateways may still reach the bucket: it would wake a sandbox that another node has. The row stops it, because it can't get an answer. The bucket also may have versions, or somebody who puts the record back. The node deletes the record all the same, right after the row is cleared and without waiting for it, for a database that comes back from a backup.
 
 The price is one call to the gateway and one `UPDATE` for each wake from the bucket. A wake follows a request that came through a gateway, so one is there. Measured in [Cost](#cost). Waking from a disk of the node's own costs nothing more.
 
-A gateway from before this answers `404`. The node then tries again, and after that deletes the record from the bucket, looks that it is gone, and wakes. `sp node lost` refuses to run while such a gateway is live.
+A gateway from before this answers `404`. The node then deletes the record from the bucket, looks that it is gone, and wakes. Nothing is taken from a lost node while a gateway of another version is live: the takeovers wait and say why.
+
+A destroy clears `sleep` first as well. What only pauses, and was not asleep, asks nobody.
 
 ### `sp node lost <id>`
 
-It refuses a node whose heartbeats come: that one can be drained. For each sandbox of the node:
+A person types the id of the node, also in the admin API (`confirm`). It is never done by itself. A sandbox that its node still has, while its heartbeats come, is refused: that node can be drained. A node that came back without its data is as good as lost, and so is a revoked one. For each sandbox of the node:
 
 | The row | The record in the bucket | What happens |
 |---|---|---|
 | has `sleep` | that one | Another node takes it |
 | has `sleep` or not | one with a higher number | Refused, by name: it fell asleep, or changed, after its last report. `--accept-unreported` takes it |
-| has `sleep` | missing, or an older one | Refused, by name |
+| has `sleep` | missing, or an older one, on three nodes that look | Refused, by name |
 | no `sleep`, running or paused | missing, or an older one | `lost`, as today |
 | no `sleep`, asleep | none: it slept before this version | Stays as it is, by name: only its node can wake it |
+| any | no other node can look: none has the feature `sleeps`, the runtime, the bucket and room | Tried again until `--timeout`, then stays as it is, by name |
 
 - **A higher number** also means a database that was restored from a backup, where the row is behind. Then nothing says whether the node woke the sandbox later still, which is why a person decides.
 - An older record is never taken, whatever the options: the sandbox ran after it.
-- Taking over is `BeginMove`, `in` from the bucket, `FinishMove` and `settle`, with the crash handling of a move. B gets the key while the row has the move with it in `move_to`.
+- Taking over is `BeginTakeover` (`BeginMove` that also compares `sleep` and `sleep_n`), `take`, `FinishMove` and `settle`, with the crash handling of a move. B gets the key while the row has the move with it in `move_to`. The sandbox stays asleep on B and wakes when somebody uses it.
+- A record that doesn't open is left out and logged, so whoever can write to the bucket can't hide the one that counts behind a false one.
+- It doesn't cordon the node. If that comes back it gets sandboxes again.
+- **What stays:** a sandbox that ran on a node that never comes back may leave its last snapshot under `sandboxes/<id>/`. Nobody deletes it, as before, and once its row is deleted nobody can read it either.
 
 ### The node that was lost comes back
 
-- It says what it has. For each sandbox whose row names another node, and that is in no move with it, the gateway tells it to forget: the VM, the records and the key go, the bucket is left alone.
+- It says what it has. For each sandbox whose row names another node, and that is in no move with it, the gateway tells it to forget (the step `forget`): the VM, the records and the key go, the bucket is left alone. The same for one that ran and was given up as lost. A sandbox without a row is only logged, as before.
+- **It came back without its data:** what slept in the bucket is not marked `lost`, as it used to be. The gateway logs its id, and `sp node lost` gives it to another node.
 - **It deletes nothing from a shared bucket on its own word.** Today a start deletes the snapshots with a `.stale` mark. In a shared bucket it now asks a gateway first, and leaves alone what is another node's. Without an answer the marks stay for later.
 - **It can't write over the new node's snapshot.** To write one it must have run the sandbox, and to run it it must have had `sleep` cleared, after which nobody could take it. So a sleep that ends late is one of a sandbox that nobody else has.
 - The one exception is a database from a backup, whose row has a sleep that the node ended after the backup. The deleted record covers it: there is nothing to take.
+
+## Tests
+
+What fails without its fix was tried by taking the fix out.
+
+- `internal/snapshot/sealed_test.go`: every kind of change to an object in the bucket, and a fuzz test.
+- `internal/node/hibernate_shared_test.go`: a node lost after each step of a sleep and of a wake, one that was cut off and comes back, a start that finds marks of sandboxes that others have, no gateway, an older gateway, a bucket that takes no records, false records, a database from a backup.
+- `internal/gateway/sleeps_test.go`: every call of a takeover lost, before and after the node did it, a gateway that dies in the middle, a gateway of another version, and what is refused.
+- `internal/e2e/sealed_test.go`: two gateways, two nodes and a bucket. One node is wiped and its sandboxes wake on the other with their files, then the old one comes back with all it had.
+- `TestRealGVisorLostNode` in `internal/node`: a file and a process go on in the other node, on real gVisor.
+- `TestRealFirecrackerSealed` and `TestRealFirecrackerLostNode`: the same on real Firecracker, only in CI. They have not run yet.
