@@ -89,6 +89,11 @@ func RunContainerInit(cfg InitConfig) (int, error) {
 	if err := os.Chmod("/dev/shm", 0o777|os.ModeSticky); err != nil {
 		log.Warn("init: /dev/shm", "err", err)
 	}
+	// What the build of the template left there goes, as in a VM. TmpKeep
+	// stays, empty: see there.
+	if err := emptyTmp("/tmp", TmpKeep); err != nil {
+		log.Error("init: /tmp", "err", err)
+	}
 	ws, err := superviseAgent(log, append(slices.Clone(cfg.Args), "--container-child"), os.Environ())
 	if err != nil {
 		return 1, fmt.Errorf("init: %w", err)
@@ -186,8 +191,9 @@ func mountAll(log *slog.Logger) error {
 }
 
 // emptyTmp makes dir an empty directory for everyone's temporary files, whatever
-// the build of the image left there.
-func emptyTmp(dir string) error {
+// the build of the image left there. A kept name is such a directory in it, and
+// then the only entry.
+func emptyTmp(dir string, keep ...string) error {
 	if fi, err := os.Lstat(dir); err == nil && !fi.IsDir() {
 		if err := os.Remove(dir); err != nil {
 			return err
@@ -198,7 +204,12 @@ func emptyTmp(dir string) error {
 	}
 	left, err := os.ReadDir(dir)
 	for _, f := range left {
-		err = errors.Join(err, os.RemoveAll(filepath.Join(dir, f.Name())))
+		if !slices.Contains(keep, f.Name()) {
+			err = errors.Join(err, os.RemoveAll(filepath.Join(dir, f.Name())))
+		}
+	}
+	for _, k := range keep {
+		err = errors.Join(err, emptyTmp(filepath.Join(dir, k)))
 	}
 	return errors.Join(err, os.Chmod(dir, 0o777|os.ModeSticky))
 }

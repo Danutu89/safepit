@@ -82,6 +82,11 @@ func agent() {
 	check(err)
 	left, err := os.ReadDir("/tmp")
 	found["/tmp"] = fmt.Sprint(tmp.Mode(), left, err)
+	// On the disk, and not on a tmpfs: of the same file system as /.
+	var tmpFS, rootFS syscall.Statfs_t
+	check(syscall.Statfs("/tmp", &tmpFS))
+	check(syscall.Statfs("/", &rootFS))
+	found["/tmp on /"] = tmpFS.Type == rootFS.Type && tmpFS.Fsid == rootFS.Fsid
 
 	// Target, type and options, without the numbers that differ each time.
 	var mounts []string
