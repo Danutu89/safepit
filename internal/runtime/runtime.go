@@ -86,6 +86,9 @@ type Spec struct {
 	// Next is the size the node gives the sandbox when it next starts from its
 	// disk. It is only kept here, for the records; a runtime ignores it.
 	Next *proto.Size `json:",omitempty"`
+	// Revert is what the node gives the sandbox back, which is larger for a while.
+	// It is kept here like Next.
+	Revert *proto.SizeRevert `json:",omitempty"`
 }
 
 func (s Spec) guestName() string { return cmp.Or(s.Name, s.ID) }

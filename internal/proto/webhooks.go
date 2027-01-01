@@ -19,6 +19,9 @@ const (
 	// its own again.
 	EventSandboxCPULimited  = "sandbox.cpu_limited"
 	EventSandboxCPURestored = "sandbox.cpu_restored"
+	// EventSandboxResized: it has another size, by a request or because it was
+	// larger only for a while.
+	EventSandboxResized = "sandbox.resized"
 	// EventSnapshotCreated: it is being made. EventSnapshotReady says when it can
 	// be used.
 	EventSnapshotCreated = "snapshot.created"
@@ -37,7 +40,7 @@ const (
 var WebhookEvents = []string{
 	EventSandboxCreated, EventSandboxStarted, EventSandboxPaused, EventSandboxStopped,
 	EventSandboxError, EventSandboxDeleted, EventSandboxLost, EventSandboxExited, EventSandboxQueued, EventSandboxQueueEnded,
-	EventSandboxCPULimited, EventSandboxCPURestored,
+	EventSandboxCPULimited, EventSandboxCPURestored, EventSandboxResized,
 	EventSnapshotCreated, EventSnapshotReady, EventSnapshotFailed, EventSnapshotDeleted,
 }
 
@@ -111,6 +114,7 @@ type EventData struct {
 	Snapshot  *Snapshot         `json:"snapshot,omitempty" doc:"In snapshot.*"`
 	Run       *SandboxRun       `json:"run,omitempty" doc:"In sandbox.exited: how the command ended"`
 	CPULimit  *CPULimit         `json:"cpu_limit,omitempty" doc:"In sandbox.cpu_limited: the one that holds. In sandbox.cpu_restored: the one that has ended"`
+	Size      *Size             `json:"size,omitempty" doc:"In sandbox.resized: what it has now"`
 }
 
 // NodeEvent is something that a node did to a sandbox, or saw happen to it.
@@ -126,6 +130,8 @@ type NodeEvent struct {
 	Run *SandboxRun `json:"run,omitempty"`
 	// CPULimit is with EventSandboxCPULimited and EventSandboxCPURestored.
 	CPULimit *CPULimit `json:"cpu_limit,omitempty"`
+	// Size is with EventSandboxResized.
+	Size *Size `json:"size,omitempty"`
 	// ConstantUse: the sandbox itself used all it had for too long, so its owner
 	// gets CPULimit.
 	ConstantUse bool `json:"constant_use,omitempty"`

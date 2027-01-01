@@ -639,6 +639,17 @@ Off by default. `--live-resize-vcpus-max` and `--live-resize-memory-max` say how
 - **Snapshots, forks and wakes** keep the device and the spare CPUs. What a VM can be resized to is read from its VMM, so it doesn't matter which flags its node has now. [Template snapshots](#template-snapshots) have the limits in their key.
 - **With `restart: true`,** what can change while it runs does, and there is no restart if nothing is left for it.
 
+#### A size for a while
+
+With [`revert_after_sec`](API.md#a-size-for-a-while) the node keeps what the sandbox gets back, and from when on, in its record (`Spec.Revert`, `internal/node/resize_revert.go`), so it outlives a restart of the node, goes along when the sandbox moves, and a fork has it too.
+
+- **Time alone doesn't say that a build is over.** From then on the reaper looks at the sandbox every 10 seconds: the CPU time in its cgroup, and what the guest agent says of its commands and its memory (`GET /v1/status`). It takes the larger size back after a minute in which no look found a reason against it. For a sandbox whose [CPUs are limited](ADMIN-API.md#shared-cpus), 30% is of what it may use.
+- **Detached jobs** don't count as commands that somebody waits for. Their CPU time does.
+- **A guest that doesn't give the memory back** keeps it: the node tries again after 1 minute, then less and less often, up to every 10. It leaves no size that waits for a restart (`Spec.Next`).
+- **A start from the disk** is in the sandbox's own size, so a restart and a rebuild end it. Before a pause for being idle the node takes it back at once: the memory file is smaller then, and the sandbox wakes where there is less room.
+- **An older node** that gets such a sandbox ignores the field, and leaves it in the size that it has.
+- The node tells the gateway of each change of a size (`sandbox.resized`), which keeps it for the owner's limits and usage.
+
 ### Named snapshots
 
 The gateway keeps the record of a named snapshot (`snapshots` table: owner, name, node, runtime, sizes, state) and a node its files, under `snapshots/<id>/` in the snapshot store. No sandbox owns them: only `DELETE /v1/snapshots/{id}` removes them, the files first and then the record. The calls between gateway and node have paths of their own, so a node from before them answers `404` and the client gets a `409` that says to upgrade it.

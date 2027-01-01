@@ -810,17 +810,23 @@ $ sp resize --vcpus 4 --memory 8G --restart sbogxun5daad4rcird
 stopping the programs...
 starting on the same disk...
 sbogxun5daad4rcird has 4 vCPUs, 8192 MiB of memory, 20480 MiB of disk
+$ sp resize --vcpus 8 --memory 16G --revert-after 15m sbogxun5daad4rcird
+sbogxun5daad4rcird has 8 vCPUs, 16384 MiB of memory, 20480 MiB of disk
+It gets back 4 vCPUs and 8192 MiB of memory after 15:40, once it needs no more
 ```
 
 | Flag | What it does |
 | --- | --- |
 | `--vcpus N`, `--memory SIZE`, `--disk SIZE` | The new size; what you leave out stays |
+| `--revert-after TIME` | The CPUs and memory are for a while, such as `15m` for a build, from `1m` to `24h`. Needs a server that changes them without a restart |
 | `--restart` | End the programs and start the sandbox in its new size now |
 | `--no-wait` | With `--restart`: return once it has started |
 
 Good to know:
 
 - More disk is there at once, while programs run. So are CPUs and memory, up to what the server allows with [`--live-resize-vcpus-max` and `--live-resize-memory-max`](CONFIGURATION.md#node-runtime-and-egress), which are off by default. Otherwise they wait for a restart, as a smaller disk does: `sp resize --restart <id>` or [`sp rebuild`](#sp-rebuild). Waking from a pause is not one.
+- After `--revert-after` the sandbox waits until it needs no more: a minute with little to do for its CPUs, memory that fits, and no command that somebody waits for. A build that takes longer is not cut. `sp status` says what it waits for. [What else ends it](API.md#a-size-for-a-while).
+- `sp resize --revert-after 30m <id>` alone moves the time. `sp resize --vcpus 8 <id>` without it makes the size permanent.
 - `--restart` ends the programs only if something of the new size needs it.
 - A restart keeps the whole disk, also installed packages. The template's services start again after it; other programs do not. If it fails, the sandbox goes on with its old size and files.
 - The disk can't get smaller than its files, plus a tenth and 256 MiB. The server needs `e2fsck` and `resize2fs` for it (the package `e2fsprogs`, which Debian and Ubuntu have).

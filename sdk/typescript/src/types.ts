@@ -355,12 +355,28 @@ export interface RebuildInfo {
   error: string;
 }
 
+/** The vCPUs and memory that a sandbox gets back: it is larger only for a while. */
+export interface SizeRevert {
+  vcpus: number;
+  memoryMiB: number;
+  /** Not before this. */
+  at: Date;
+  /** After `at`, what still needs the larger size: `cpu`, `memory` or `command`. Else empty. */
+  waitsFor: string;
+}
+
 /** What to change in the size of a sandbox: a field left out stays as it is. */
 export interface ResizeOptions extends RequestOptions {
   vcpus?: number;
   memoryMiB?: number;
   /** More is there at once; less waits for a restart, as do `vcpus` and `memoryMiB`. */
   diskMiB?: number;
+  /**
+   * The vCPUs and the memory are for a while, such as for a build: after so many
+   * seconds, 60 to 86400, the sandbox gets its own back, once it needs no more
+   * (`sizeRevert`). Only on a server that changes them without a restart.
+   */
+  revertAfterSec?: number;
   /** Ends the programs and starts the sandbox in its new size, with all of its files. */
   restart?: boolean;
   /** With `restart`: false returns once it has begun; `rebuild` then tells how far it is. Default true. */
@@ -642,6 +658,8 @@ export interface SandboxData {
   size: SandboxSize | null;
   /** The size that it gets at its next restart; null when that changes nothing. */
   nextSize: SandboxSize | null;
+  /** While it is larger for a while (`revertAfterSec`). null in the answers of `list`. */
+  sizeRevert: SizeRevert | null;
   /** The last rebuild or restart in another size, while its node remembers it. */
   rebuild: RebuildInfo | null;
   /** How long it ran and its traffic. null in a list, and when its node is too old to count. */
@@ -814,5 +832,7 @@ export interface WebhookEvent {
     run: SandboxRun | null;
     /** Of `sandbox.cpu_limited`: what holds. Of `sandbox.cpu_restored`: what has ended. Else null. */
     cpuLimit: CPULimit | null;
+    /** Of `sandbox.resized`: what it has now, else null. */
+    size: SandboxSize | null;
   };
 }

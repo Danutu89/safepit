@@ -19,7 +19,8 @@ import (
 //
 // No tool here changes network access, credentials or limits, and none shows
 // the egress policy, a credential or a secret; none may be added: the agent can
-// be talked into anything by what it reads. What an agent may learn is which
+// be talked into anything by what it reads. The size of a sandbox is no such
+// thing: it holds within the limits of the owner, as over REST. What an agent may learn is which
 // hosts were blocked in its own sandbox (the note exec adds), and it may ask
 // for more with request_access, which changes nothing until a human approves
 // it outside MCP (mcp_access.go, access.go).
@@ -36,6 +37,9 @@ var mcpLifecycleTools = []mcpTool{
 			"timeout_sec": map[string]any{"type": "integer", "description": "Delete it after this long (default: the key's limit, or never)"},
 			"metadata":    metadataSchema("Labels, shown by list_sandboxes"),
 			"queue_sec":   map[string]any{"type": "integer", "description": "Without a free place, wait this long for one"},
+			"vcpus":       map[string]any{"type": "integer"},
+			"memory_mib":  map[string]any{"type": "integer"},
+			"disk_mib":    map[string]any{"type": "integer"},
 		}),
 		Annotations: map[string]bool{"destructiveHint": false},
 	},
@@ -51,6 +55,20 @@ var mcpLifecycleTools = []mcpTool{
 		InputSchema: strictObj(map[string]any{
 			"sandbox_id": str(""),
 			"metadata":   metadataSchema("Default: the original's"),
+		}, "sandbox_id"),
+		Annotations: map[string]bool{"destructiveHint": false},
+	},
+	{
+		Name: "resize_sandbox",
+		Description: "Change the size of a sandbox. Its programs go on, unless restart is true. " +
+			"Start small, and before a heavy build or after out of memory make it larger with revert_after_sec: it gets its size back when that time is over and it needs no more.",
+		InputSchema: strictObj(map[string]any{
+			"sandbox_id":       str(""),
+			"vcpus":            map[string]any{"type": "integer"},
+			"memory_mib":       map[string]any{"type": "integer"},
+			"disk_mib":         map[string]any{"type": "integer", "description": "For good"},
+			"revert_after_sec": map[string]any{"type": "integer", "description": "60 to 86400, such as 900"},
+			"restart":          map[string]any{"type": "boolean", "description": "For a size that it can't get while it runs. Ends its programs, keeps its files"},
 		}, "sandbox_id"),
 		Annotations: map[string]bool{"destructiveHint": false},
 	},
@@ -90,7 +108,7 @@ func metadataSchema(desc string) map[string]any {
 func (s *Server) handleGlobalMCP(w http.ResponseWriter, r *http.Request) {
 	s.serveMCP(w, r, mcpEndpoint{
 		instructions: "Disposable Linux computers to run commands and edit files in. Call create_sandbox once, pass its sandbox_id to the other tools, " +
-			"and call stop_sandbox at the end. " + mcpHowTo,
+			"and call stop_sandbox at the end. If a command runs out of memory, use resize_sandbox and run it once more. " + mcpHowTo,
 		tools: mcpGlobalTools,
 		call: func(r *http.Request, name string, args json.RawMessage) ([]mcpContent, bool) {
 			content, failed, err := s.globalTool(r, name, args)
@@ -158,13 +176,21 @@ func (s *Server) lifecycleTool(r *http.Request, name string, raw json.RawMessage
 			Name       string            `json:"name"`
 			Metadata   map[string]string `json:"metadata"`
 			QueueSec   int               `json:"queue_sec"`
+			VCPUs      *int              `json:"vcpus"`
+			MemoryMiB  *int              `json:"memory_mib"`
+			DiskMiB    *int              `json:"disk_mib"`
 		}
 		if err := strictArgs(raw, &a); err != nil {
-			return "create_sandbox: " + err.Error() + ". It takes only template, name, timeout_sec, metadata and queue_sec; everything else is set by the owner of the API key", true, nil
+			return "create_sandbox: " + err.Error() + ". It takes only template, name, timeout_sec, metadata, queue_sec, vcpus, memory_mib and disk_mib; everything else is set by the owner of the API key", true, nil
+		}
+		size, err := sizeBody{VCPUs: a.VCPUs, MemoryMiB: a.MemoryMiB, DiskMiB: a.DiskMiB}.request()
+		if err != nil {
+			return "", true, err
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), createTimeout)
 		defer cancel()
-		sb, err := s.create(ctx, c, proto.CreateSandboxRequest{Template: a.Template, Name: a.Name, TimeoutSec: a.TimeoutSec, Metadata: a.Metadata, QueueSec: a.QueueSec})
+		sb, err := s.create(ctx, c, proto.CreateSandboxRequest{Template: a.Template, Name: a.Name, TimeoutSec: a.TimeoutSec, Metadata: a.Metadata, QueueSec: a.QueueSec,
+			VCPUs: size.VCPUs, MemoryMiB: size.MemoryMiB, DiskMiB: size.DiskMiB})
 		if err != nil {
 			return "", true, err
 		}
@@ -204,6 +230,27 @@ func (s *Server) lifecycleTool(r *http.Request, name string, raw json.RawMessage
 			return "", true, err
 		}
 		return toolJSON(toMCP(c, child)), false, nil
+	case "resize_sandbox":
+		var a struct {
+			SandboxID string `json:"sandbox_id"`
+			sizeBody
+		}
+		if err := strictArgs(raw, &a); err != nil {
+			return "resize_sandbox: " + err.Error(), true, nil
+		}
+		req, err := a.request()
+		if err != nil {
+			return "", true, err
+		}
+		if a.SandboxID == "" {
+			return "sandbox_id is required", true, nil
+		}
+		if req == (proto.ResizeRequest{}) {
+			return "nothing to change: give at least one of vcpus, memory_mib, disk_mib, revert_after_sec, restart", true, nil
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), createTimeout)
+		defer cancel()
+		return s.resizeTool(ctx, c, a.SandboxID, req)
 	case "stop_sandbox":
 		var a struct {
 			SandboxID string `json:"sandbox_id"`
@@ -221,6 +268,59 @@ func (s *Server) lifecycleTool(r *http.Request, name string, raw json.RawMessage
 	}
 	return "unknown tool: " + name, true, nil
 }
+
+// mcpSize is the answer of resize_sandbox.
+type mcpSize struct {
+	SandboxID  string            `json:"sandbox_id"`
+	Size       *proto.Size       `json:"size,omitempty"`
+	NextSize   *proto.Size       `json:"next_size,omitempty"`
+	SizeRevert *proto.SizeRevert `json:"size_revert,omitempty"`
+	Note       string            `json:"note,omitempty"`
+}
+
+// resizeTool resizes a sandbox and says what size it has then: after a restart,
+// once that is over.
+func (s *Server) resizeTool(ctx context.Context, c caller, id string, req proto.ResizeRequest) (text string, failed bool, err error) {
+	sb, nc, err := s.findSandbox(ctx, c, id)
+	if err != nil {
+		return "", true, err
+	}
+	ns, err := s.resize(ctx, c, &sb, nc, req)
+	if err != nil {
+		return "", true, err
+	}
+	out := mcpSize{SandboxID: sb.ID}
+	for req.Restart && ns.Rebuild != nil && ns.Rebuild.State == proto.RebuildRunning {
+		select {
+		case <-ctx.Done():
+		case <-time.After(resizePoll):
+			ns = proto.NodeSandbox{}
+			if err = nc.do(ctx, http.MethodGet, "/internal/v1/sandboxes/"+sb.ID, nil, &ns); err == nil {
+				continue
+			}
+			if ctx.Err() == nil {
+				return "", true, err
+			}
+		}
+		out.Note = "It still restarts: other tools fail on it until that is over."
+		return toolJSON(out), false, nil
+	}
+	s.noteSize(ctx, &sb, ns.Size)
+	out.Size, out.NextSize, out.SizeRevert = ns.Size, ns.NextSize, ns.SizeRevert
+	switch b := ns.Rebuild; {
+	case req.Restart && b != nil && b.State == proto.RebuildFailed:
+		out.Note = "The restart failed while " + b.Step + ": " + cleanReason(b.Error) + ". The sandbox has its old size and all of its files."
+		return toolJSON(out), true, nil
+	case ns.NextSize != nil:
+		out.Note = "next_size waits for a restart: this sandbox can't get it while it runs. Calling this again with restart=true does it now, and ends its programs."
+	case ns.SizeRevert != nil:
+		out.Note = "It gets size_revert back after that time, once it needs no more. Calling this again with revert_after_sec alone moves the time."
+	}
+	return toolJSON(out), false, nil
+}
+
+// resizePoll is how often resizeTool asks whether a restart is over.
+const resizePoll = 300 * time.Millisecond
 
 // strictArgs decodes the arguments of a tool and refuses those it doesn't know.
 func strictArgs(raw json.RawMessage, v any) error {

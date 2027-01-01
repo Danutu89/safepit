@@ -77,7 +77,7 @@ func aboutSandbox(sb store.Sandbox, ne proto.NodeEvent) store.Event {
 }
 
 func sandboxData(sb store.Sandbox, ne proto.NodeEvent) proto.EventData {
-	return proto.EventData{SandboxID: sb.ID, Template: sb.TemplateID, ParentID: sb.ParentID, State: stateAfter(ne.Type), Reason: ne.Reason, Metadata: sb.Metadata, Run: ne.Run, CPULimit: ne.CPULimit}
+	return proto.EventData{SandboxID: sb.ID, Template: sb.TemplateID, ParentID: sb.ParentID, State: stateAfter(ne.Type), Reason: ne.Reason, Metadata: sb.Metadata, Run: ne.Run, CPULimit: ne.CPULimit, Size: ne.Size}
 }
 
 func aboutAccess(ne proto.NodeEvent, ar store.AccessRequest) store.Event {

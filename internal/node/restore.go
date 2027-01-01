@@ -125,6 +125,9 @@ func (n *Node) stageFrom(ctx context.Context, e *entry, store snapshot.SnapshotS
 		return nil, err
 	}
 	spec := e.spec
+	if m.RootOnly { // it starts from its disk
+		spec = spec.Resized(ownSize(spec))
+	}
 	spec.ID, spec.Name = next.id, e.id
 	spec.Env, spec.HoldStart = nil, true
 	spec.EgressAddr = next.egressAddr

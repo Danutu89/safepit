@@ -2228,6 +2228,7 @@ class Sandbox:
         vcpus: Optional[int] = None,
         memory_mib: Optional[int] = None,
         disk_mib: Optional[int] = None,
+        revert_after_sec: Optional[int] = None,
         restart: bool = False,
         wait: bool = True,
         timeout: Optional[float] = None,
@@ -2237,13 +2238,17 @@ class Sandbox:
         More disk is there at once. CPUs, memory and a smaller disk wait in
         ``info.next_size`` for a restart; ``restart=True`` does it now, which
         ends the programs, and waits for its end unless ``wait`` is False.
+        A server may also change CPUs and memory at once; there
+        ``revert_after_sec`` (60 to 86400) makes the sandbox larger only for a
+        while, such as for a build: after that time it gets its own size back,
+        once it needs no more (``info.size_revert``).
         ``timeout`` is for each request, not for the whole restart. Raises
         SafepitError when the restart fails: the sandbox then has its old size
         and all of its files. Only servers with Firecracker can do it; others
         answer 409.
         """
         path = _sandbox_path(self.id)
-        body = resize_to_wire(vcpus, memory_mib, disk_mib, restart)
+        body = resize_to_wire(vcpus, memory_mib, disk_mib, restart, revert_after_sec)
         self._replace(self._client._request_json_sync("PATCH", path, json_body=body, timeout=timeout))
         while restart and wait and not _restarted(self._info):
             time.sleep(_RESIZE_POLL)
@@ -2756,6 +2761,7 @@ class AsyncSandbox:
         vcpus: Optional[int] = None,
         memory_mib: Optional[int] = None,
         disk_mib: Optional[int] = None,
+        revert_after_sec: Optional[int] = None,
         restart: bool = False,
         wait: bool = True,
         timeout: Optional[float] = None,
@@ -2765,13 +2771,17 @@ class AsyncSandbox:
         More disk is there at once. CPUs, memory and a smaller disk wait in
         ``info.next_size`` for a restart; ``restart=True`` does it now, which
         ends the programs, and waits for its end unless ``wait`` is False.
+        A server may also change CPUs and memory at once; there
+        ``revert_after_sec`` (60 to 86400) makes the sandbox larger only for a
+        while, such as for a build: after that time it gets its own size back,
+        once it needs no more (``info.size_revert``).
         ``timeout`` is for each request, not for the whole restart. Raises
         SafepitError when the restart fails: the sandbox then has its old size
         and all of its files. Only servers with Firecracker can do it; others
         answer 409.
         """
         path = _sandbox_path(self.id)
-        body = resize_to_wire(vcpus, memory_mib, disk_mib, restart)
+        body = resize_to_wire(vcpus, memory_mib, disk_mib, restart, revert_after_sec)
         self._replace(await self._client._request_json_async("PATCH", path, json_body=body, timeout=timeout))
         while restart and wait and not _restarted(self._info):
             await asyncio.sleep(_RESIZE_POLL)

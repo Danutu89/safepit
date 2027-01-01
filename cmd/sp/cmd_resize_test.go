@@ -20,8 +20,12 @@ func TestResizeCommand(t *testing.T) {
 	now, next := proto.Size{VCPUs: 2, MemoryMiB: 2048, DiskMiB: 20480}, proto.Size{VCPUs: 4, MemoryMiB: 2048, DiskMiB: 20480}
 	var got string
 	steps := []*proto.Rebuild{}
+	var back *proto.SizeRevert
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sb := proto.Sandbox{ID: "sb1", State: proto.StateRunning, Size: &now, NextSize: &next}
+		if back != nil {
+			sb.Size, sb.NextSize, sb.SizeRevert = &next, nil, back
+		}
 		if r.Method == http.MethodPatch {
 			b, _ := io.ReadAll(r.Body)
 			got = r.URL.Path + " " + strings.TrimSpace(string(b))
@@ -51,6 +55,26 @@ func TestResizeCommand(t *testing.T) {
 		t.Errorf("printed %q and %q, want %q", out, errOut, want)
 	}
 
+	back = &proto.SizeRevert{VCPUs: 2, MemoryMiB: 2048, At: time.Now().Add(time.Hour)}
+	_, errOut = captureCLI(t, nil)
+	if err := cmdResize([]string{"--vcpus", "4", "--revert-after", "1h", "sb1"}); err != nil {
+		t.Fatal(err)
+	}
+	if want := `/v1/sandboxes/sb1 {"vcpus":4,"revert_after_sec":3600}`; got != want {
+		t.Errorf("the server got %s, want %s", got, want)
+	}
+	if want := "It gets back 2 vCPUs and 2048 MiB of memory after " + back.At.Local().Format("15:04") + ", once it needs no more\n"; !strings.HasSuffix(errOut.String(), want) {
+		t.Errorf("printed %q, want %q at the end", errOut, want)
+	}
+	for waits, want := range map[string]string{"": "once it needed no more for a minute", proto.RevertWaitsCPU: "once it has less for its CPUs to do", proto.RevertWaitsMemory: "once its memory fits",
+		proto.RevertWaitsCommand: "once the command that runs is done", "later": "once it needed no more for a minute"} {
+		r := proto.SizeRevert{VCPUs: 2, MemoryMiB: 2048, At: time.Now(), WaitsFor: waits}
+		if got := revertText(r, r.At.Add(time.Second)); got != "2 vCPUs and 2048 MiB of memory "+want {
+			t.Errorf("%q: %s", waits, got)
+		}
+	}
+	back = nil
+
 	resizing := func(step string) *proto.Rebuild {
 		return &proto.Rebuild{Kind: proto.RebuildResize, State: proto.RebuildRunning, Step: step}
 	}
@@ -73,7 +97,7 @@ func TestResizeCommand(t *testing.T) {
 	}
 
 	got = ""
-	for _, args := range [][]string{{"sb1"}, {"--vcpus", "2"}, {"--vcpus", "0", "sb1"}, {"--vcpus", "two", "sb1"}, {"--memory", "8T8", "sb1"}, {"--disk", "-1", "sb1"}, {"--vcpus", "2", "sb1", "sb2"}} {
+	for _, args := range [][]string{{"sb1"}, {"--vcpus", "2"}, {"--vcpus", "0", "sb1"}, {"--vcpus", "two", "sb1"}, {"--memory", "8T8", "sb1"}, {"--disk", "-1", "sb1"}, {"--vcpus", "4", "--revert-after", "30s", "sb1"}, {"--vcpus", "4", "--revert-after", "25h", "sb1"}, {"--vcpus", "4", "--revert-after", "15", "sb1"}, {"--vcpus", "4", "--revert-after", "15m", "--restart", "sb1"}, {"--vcpus", "2", "sb1", "sb2"}} {
 		if err := cmdResize(args); err == nil {
 			t.Errorf("%v: no error", args)
 		}

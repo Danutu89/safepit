@@ -18,6 +18,7 @@ from .errors import SafepitError, WebhookVerificationError
 from .models import (
     CPULimit,
     SandboxRun,
+    SandboxSize,
     SnapshotInfo,
     _bool,
     _int,
@@ -136,6 +137,8 @@ class WebhookEvent:
     run: Optional[SandboxRun] = None
     #: Of ``sandbox.cpu_limited``: what holds. Of ``sandbox.cpu_restored``: what has ended.
     cpu_limit: Optional[CPULimit] = None
+    #: Of ``sandbox.resized``: what it has now.
+    size: Optional[SandboxSize] = None
 
     @classmethod
     def from_json(cls, payload: object) -> "WebhookEvent":
@@ -155,6 +158,7 @@ class WebhookEvent:
             snapshot=None if data.get("snapshot") is None else SnapshotInfo.from_json(data["snapshot"]),
             run=SandboxRun.from_json(data.get("run")),
             cpu_limit=CPULimit.from_json(data.get("cpu_limit")),
+            size=SandboxSize.from_json(data.get("size")),
         )
 
 

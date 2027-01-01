@@ -320,6 +320,21 @@ print(sandbox.info.size)  # SandboxSize(vcpus=4, memory_mib=8192, disk_mib=20480
 ```
 
 More disk is there at once. Without `restart`, the rest waits in `nextSize` / `info.next_size` for the next restart. With it, `resize` returns once the sandbox answers in its new size, and throws a `SafepitError` when the restart fails; the sandbox then has its old size and all of its files. `wait: false` / `wait=False` returns at once, and `rebuild` / `info.rebuild` of a later `get` tells how far it is. See [API.md](API.md#resize).
+
+Where the server changes CPUs and memory without a restart, `revertAfterSec` / `revert_after_sec` makes a sandbox larger only for a while, such as for a build. Its programs go on, and after that time it gets its own size back, once it needs no more:
+
+```ts
+await sandbox.resize({ vcpus: 8, memoryMiB: 16384, revertAfterSec: 900 });
+console.log(sandbox.sizeRevert); // { vcpus: 2, memoryMiB: 4096, at: 2027-01-10T15:40:00.000Z, waitsFor: "" }
+```
+
+```python
+sandbox.resize(vcpus=8, memory_mib=16384, revert_after_sec=900)
+print(sandbox.info.size_revert)  # SizeRevert(vcpus=2, memory_mib=4096, at=datetime(...), waits_for='')
+```
+
+It throws a `ConflictError`, and changes nothing, when the sandbox can't get that size without a restart. [What it waits for and what ends it](API.md#a-size-for-a-while).
+
 ### Pauses and leases
 
 `pause()` lasts until `resume()`: any other call raises `ConflictError` with code `sandbox_paused`. A sandbox that was paused for being idle wakes on its next call instead. `pauseReason` / `pause_reason` says which one it is (`user` or `idle`; `exited` after the command that the sandbox was [made for](#a-sandbox-for-one-command), which a call wakes too; `max_run` after the longest time that its owner may have it run, which a call wakes too; `suspended` while the server's operator has suspended the owner) after `get`, `pause` and `resume`.

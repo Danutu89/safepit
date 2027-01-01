@@ -323,7 +323,7 @@ func (s *Server) forksThroughStore(ctx context.Context, sb store.Sandbox, conns 
 			defer wg.Done()
 			var ns proto.NodeSandbox
 			errs[i] = conns[child.NodeID].do(ctx, http.MethodPost, "/internal/v1/sandboxes/restore", proto.NodeRestoreRequest{
-				ID: child.ID, Template: child.TemplateID, Env: snap.Env, VCPUs: snap.VCPUs, MemoryMiB: snap.MemoryMiB, DiskMiB: snap.DiskMiB,
+				ID: child.ID, Template: child.TemplateID, Env: snap.Env, VCPUs: snap.VCPUs, MemoryMiB: snap.MemoryMiB, DiskMiB: snap.DiskMiB, SizeRevert: snap.SizeRevert,
 				Egress: forNode(egress), ManifestPrefix: snap.ManifestPrefix, KeepSnapshot: true, Key: key, IdleLimits: idleLimits(child),
 			}, &ns)
 			if errs[i] == nil {

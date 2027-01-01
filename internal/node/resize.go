@@ -37,8 +37,9 @@ func (e *sizeError) Error() string { return e.why }
 // sizes is what view tells of an entry's spec, which only the holder of e.op may
 // read.
 type sizes struct {
-	now  proto.Size
-	next *proto.Size
+	now    proto.Size
+	next   *proto.Size
+	revert *proto.SizeRevert
 }
 
 // setSpec changes e's spec. Caller holds e.op, or has e for itself.
@@ -46,8 +47,12 @@ func (e *entry) setSpec(s runtime.Spec) {
 	if now := e.spec.Size(); e.sizes.Load() != nil && now != s.Size() {
 		e.meter.upTo(e) // in the size that it had
 	}
+	revert := s.Revert
+	if is := e.sizes.Load(); revert != nil && is != nil && is.revert != nil && is.revert.At.Equal(revert.At) {
+		revert = is.revert // with what it waits for
+	}
 	e.spec = s
-	e.sizes.Store(&sizes{now: s.Size(), next: s.Next})
+	e.sizes.Store(&sizes{now: s.Size(), next: s.Next, revert: revert})
 }
 
 // measureDisk puts the disk that e really has in its spec. Caller holds e.op.
@@ -64,12 +69,7 @@ func (n *Node) measureDisk(e *entry) {
 }
 
 // nextSize is the size e gets when it starts from its disk.
-func nextSize(e *entry) proto.Size {
-	if e.spec.Next != nil {
-		return *e.spec.Next
-	}
-	return e.spec.Size()
-}
+func nextSize(e *entry) proto.Size { return startSize(e.spec) }
 
 // saveSpec is setSpec that also changes what the next process reads. Caller
 // holds e.op.
@@ -121,25 +121,24 @@ func (n *Node) Resize(ctx context.Context, id string, req proto.ResizeRequest) (
 	if !e.suspendedAt.IsZero() {
 		return nil, errSuspended
 	}
-	if req.DiskMiB != 0 || req.Restart {
+	if s := req.RevertAfterSec; s != 0 && (s < proto.MinRevertAfterSec || s > proto.MaxRevertAfterSec || req.Restart) {
+		return nil, &sizeError{fmt.Sprintf("revert_after_sec must be from %d to %d, and without restart", proto.MinRevertAfterSec, proto.MaxRevertAfterSec)}
+	}
+	if req.DiskMiB != 0 || req.Restart || req.RevertAfterSec != 0 {
 		if err := n.ensureRunning(ctx, e); err != nil {
 			return nil, err
 		}
 	}
 	n.measureDisk(e)
-	now, next := e.spec.Size(), nextSize(e)
-	for _, f := range []struct {
-		to   *int
-		want int
-	}{{&next.VCPUs, req.VCPUs}, {&next.MemoryMiB, req.MemoryMiB}, {&next.DiskMiB, req.DiskMiB}} {
-		if f.want != 0 {
-			*f.to = f.want
-		}
+	now := e.spec.Size()
+	next, start, back, err := aim(e.spec, req, time.Now())
+	if err != nil {
+		return nil, err
 	}
 	if err := n.checkSize(now, next); err != nil {
 		return nil, err
 	}
-	if req.Restart { // and again, but then nobody waits for the answer
+	if req.Restart || req.RevertAfterSec != 0 { // and again, but then nobody hears why not
 		done, err := n.roomToGrow(e, next)
 		if err != nil {
 			return nil, err
@@ -158,8 +157,13 @@ func (n *Node) Resize(ctx context.Context, id string, req proto.ResizeRequest) (
 	// What needs no restart. With one that has to be, there is no use in it.
 	was, restart, held := now, req.Restart, func() {}
 	defer func() { held() }()
-	if !restart || next.DiskMiB >= now.DiskMiB {
+	// One that is larger for a while and is to start again does that in its own size.
+	if !restart || next.DiskMiB >= now.DiskMiB && back == nil {
 		now, held = n.resizeLive(ctx, e, next)
+	}
+	if req.RevertAfterSec != 0 && (now.VCPUs != next.VCPUs || now.MemoryMiB != next.MemoryMiB) {
+		n.undoLive(ctx, e, was, now)
+		return nil, errNeedsRestart
 	}
 	if now != was && now.VCPUs == next.VCPUs && now.MemoryMiB == next.MemoryMiB {
 		restart = false // it was asked for the size
@@ -168,8 +172,9 @@ func (n *Node) Resize(ctx context.Context, id string, req proto.ResizeRequest) (
 		grown, err := n.growDisk(ctx, rt, e, next.DiskMiB)
 		if err != nil {
 			if now != was { // that is done, and the disk is not asked for any more
-				next.DiskMiB = nextSize(e).DiskMiB
-				err = errors.Join(err, n.saveLive(ctx, e, was, now, next))
+				start.DiskMiB = nextSize(e).DiskMiB
+				err = errors.Join(err, n.saveLive(ctx, e, was, now, start, back))
+				n.tellSize(ctx, e, was, proto.ResizedRequest)
 			}
 			return nil, err
 		}
@@ -178,9 +183,10 @@ func (n *Node) Resize(ctx context.Context, id string, req proto.ResizeRequest) (
 		}
 		restart = req.Restart && !grown
 	}
-	if err := n.saveLive(ctx, e, was, now, next); err != nil {
+	if err := n.saveLive(ctx, e, was, now, start, back); err != nil {
 		return nil, err
 	}
+	n.tellSize(ctx, e, was, proto.ResizedRequest)
 	held() // a restart holds a place of its own
 	held = func() {}
 	if !req.Restart {
@@ -370,11 +376,7 @@ func (n *Node) usedDisk(ctx context.Context, e *entry) (int64, error) {
 func (n *Node) keepDisk(e *entry) {
 	next, now := nextSize(e), e.spec.Size()
 	next.DiskMiB = now.DiskMiB
-	spec := e.spec
-	if spec.Next = &next; next == now {
-		spec.Next = nil
-	}
-	if err := n.saveSpec(e, spec); err != nil {
+	if err := n.saveSpec(e, waitsFor(e.spec, next)); err != nil {
 		n.log.Error("save the size of a sandbox", "sandbox", e.id, "err", err)
 	}
 }

@@ -42,9 +42,9 @@ func (s Spec) Size() proto.Size {
 	return proto.Size{VCPUs: effectiveVCPUs(s), MemoryMiB: effectiveMemoryMiB(s), DiskMiB: effectiveDiskMiB(s)}
 }
 
-// Resized is s with another size, and nothing left to wait for.
+// Resized is s with another size of its own, and nothing left to wait for.
 func (s Spec) Resized(to proto.Size) Spec {
-	s.VCPUs, s.MemoryMiB, s.DiskMiB, s.Next = to.VCPUs, to.MemoryMiB, to.DiskMiB, nil
+	s.VCPUs, s.MemoryMiB, s.DiskMiB, s.Next, s.Revert = to.VCPUs, to.MemoryMiB, to.DiskMiB, nil, nil
 	return s
 }
 

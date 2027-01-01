@@ -171,7 +171,7 @@ var apiOps = []apiOp{
 	},
 	{
 		route: "PATCH /v1/sandboxes/{id}", id: "updateSandbox", summary: "Change the name, the end or the size of a sandbox",
-		about: "The size goes in a request of its own, for Firecracker only. More disk is there at once; the rest waits for a restart.",
+		about: "The size goes in a request of its own, for Firecracker only. More disk is there at once; the rest too where the server does that, or else it waits for a restart.",
 		body:  proto.UpdateSandboxRequest{}, example: `{"name":"Login page","timeout_sec":86400}`,
 		answers: []apiAnswer{{status: http.StatusOK, about: "Done; next_size is what waits for a restart", body: proto.Sandbox{}},
 			{status: http.StatusAccepted, about: "It restarts: see rebuild in GET /v1/sandboxes/{id}", body: proto.Sandbox{}}},
@@ -514,6 +514,7 @@ var fieldDocs = map[string]object{
 	"ResizeRequest.memory_mib":            about("Left out: stays", "minimum", proto.MinMemoryMiB, "maximum", proto.MaxMemoryMiB),
 	"ResizeRequest.disk_mib":              about("Left out: stays", "minimum", proto.MinDiskMiB, "maximum", proto.MaxDiskMiB),
 	"ResizeRequest.restart":               about("Restart now for what needs it. Ends the programs, keeps the files"),
+	"ResizeRequest.revert_after_sec":      about("The vCPUs and memory are for a while: from then on it gets its own back, once it needs no more. Only without a restart. Alone: moves that time", "minimum", proto.MinRevertAfterSec, "maximum", proto.MaxRevertAfterSec),
 	"ForkRequest.metadata":                about("Default: that of the source. fork_of is always added"),
 	"ForkRequest.count":                   about("How many copies, all or none. With it the answer is a list", "minimum", 1, "maximum", proto.MaxForks),
 	"ForkRequest.elsewhere":               about("allow: copies that don't fit beside the source go to other nodes", "enum", []string{proto.ForkElsewhere}),

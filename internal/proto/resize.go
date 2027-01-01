@@ -1,5 +1,7 @@
 package proto
 
+import "time"
+
 // RebuildResize is the Rebuild.Kind of a restart in a new size.
 const RebuildResize = "resize"
 
@@ -33,7 +35,40 @@ type ResizeRequest struct {
 	// Restart ends the programs of the sandbox and starts it again from its own
 	// disk. Without a size it does that for the one that waits.
 	Restart bool `json:"restart,omitempty"`
+	// RevertAfterSec: the vCPUs and the memory are for a while. From so many seconds
+	// on the sandbox gets those back that it had, once it needs no more; the disk
+	// stays. Only for what goes without a restart. Alone it moves that time.
+	RevertAfterSec int `json:"revert_after_sec,omitempty"`
 }
+
+// The limits of RevertAfterSec.
+const (
+	MinRevertAfterSec = 60
+	MaxRevertAfterSec = 24 * 60 * 60
+)
+
+// SizeRevert are the vCPUs and the memory that a sandbox gets back, as it is larger
+// only for a while.
+type SizeRevert struct {
+	VCPUs     int       `json:"vcpus"`
+	MemoryMiB int       `json:"memory_mib"`
+	At        time.Time `json:"at" doc:"Not before this"`
+	// WaitsFor is a RevertWaits*.
+	WaitsFor string `json:"waits_for,omitempty" doc:"After at, what still needs the larger size: cpu, memory or command"`
+}
+
+// The values of SizeRevert.WaitsFor.
+const (
+	RevertWaitsCPU     = "cpu"     // it uses 30% of its vCPUs, or as many as it will have
+	RevertWaitsMemory  = "memory"  // what it uses doesn't fit, or its kernel didn't give it back
+	RevertWaitsCommand = "command" // somebody waits for a command or a file transfer
+)
+
+// Why a sandbox has another size (the reason of EventSandboxResized).
+const (
+	ResizedRequest = "request"
+	ResizedRevert  = "revert"
+)
 
 // The sizes a resize may ask for. A node refuses more than its machine has.
 const (

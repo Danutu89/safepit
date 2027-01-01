@@ -337,6 +337,30 @@ class SandboxSize:
 
 
 @dataclass(frozen=True)
+class SizeRevert:
+    """The vCPUs and memory that a sandbox gets back: it is larger only for a while."""
+
+    vcpus: int
+    memory_mib: int
+    #: Not before this.
+    at: datetime
+    #: After ``at``, what still needs the larger size: ``cpu``, ``memory`` or ``command``.
+    waits_for: str = ""
+
+    @classmethod
+    def from_json(cls, data: object) -> "Optional[SizeRevert]":
+        if data is None:
+            return None
+        obj = _object(data, "size_revert")
+        return cls(
+            vcpus=_int(obj, "vcpus"),
+            memory_mib=_int(obj, "memory_mib"),
+            at=_parse_datetime(obj.get("at"), "size_revert at"),
+            waits_for=_str(obj, "waits_for"),
+        )
+
+
+@dataclass(frozen=True)
 class RebuildInfo:
     """A rebuild of a sandbox, or its restart in another size (``Sandbox.resize``)."""
 
@@ -367,9 +391,13 @@ def update_to_wire(
 
 
 def resize_to_wire(
-    vcpus: Optional[int], memory_mib: Optional[int], disk_mib: Optional[int], restart: bool
+    vcpus: Optional[int],
+    memory_mib: Optional[int],
+    disk_mib: Optional[int],
+    restart: bool,
+    revert_after_sec: Optional[int],
 ) -> dict[str, object]:
-    given = {"vcpus": vcpus, "memory_mib": memory_mib, "disk_mib": disk_mib}
+    given = {"vcpus": vcpus, "memory_mib": memory_mib, "disk_mib": disk_mib, "revert_after_sec": revert_after_sec}
     out: dict[str, object] = {key: value for key, value in given.items() if value is not None}
     if restart:
         out["restart"] = True
@@ -567,6 +595,8 @@ class SandboxInfo:
     run_ends_at: Optional[datetime] = None
     #: None while it has all of its vCPUs, and in the answers of ``list``.
     cpu_limit: Optional[CPULimit] = None
+    #: While it is larger for a while (``revert_after_sec``). None in the answers of ``list``.
+    size_revert: Optional[SizeRevert] = None
 
     @classmethod
     def from_json(cls, data: object) -> "SandboxInfo":
@@ -603,6 +633,7 @@ class SandboxInfo:
             queue=SandboxQueue.from_json(obj.get("queue")),
             run_ends_at=_parse_opt_datetime(obj.get("run_ends_at"), "sandbox run_ends_at"),
             cpu_limit=CPULimit.from_json(obj.get("cpu_limit")),
+            size_revert=SizeRevert.from_json(obj.get("size_revert")),
         )
 
 
