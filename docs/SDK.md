@@ -7,14 +7,14 @@ Official TypeScript and Python clients for the Safepit REST API ([docs/API.md](A
 
 ## Install
 
-Current releases (such as `v0.1.0-rc17`) are public prereleases on npm and PyPI. Package versions match the server release they ship with.
+Package versions match the server release they ship with.
 
 ```sh
-# TypeScript (npm dist-tag "next" for prereleases; omit @next for stable releases)
-npm install @safepit/sdk@next    # import { Client } from "@safepit/sdk"
+# TypeScript (prereleases have the npm dist-tag "next")
+npm install @safepit/sdk    # import { Client } from "@safepit/sdk"
 
-# Python (--pre for prereleases; omit --pre for stable releases)
-pip install --pre safepit-sdk    # from safepit import Client
+# Python (--pre for prereleases)
+pip install safepit-sdk     # from safepit import Client
 ```
 
 To build packages from a local checkout instead (needs `bun`, `npm`, `uv`, and Python):

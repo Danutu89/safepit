@@ -4,10 +4,10 @@ Python SDK for [Safepit](https://github.com/Danutu89/safepit), a self-hosted san
 
 ## Install
 
-Current releases on PyPI are prereleases (import name `safepit`):
+The import name is `safepit`:
 
 ```sh
-pip install --pre safepit-sdk
+pip install safepit-sdk
 ```
 
 ## Quickstart

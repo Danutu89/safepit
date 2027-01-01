@@ -34,14 +34,14 @@ You need a Linux server that you can log in to with SSH.
 **1. On the server, once.** The script asks when it needs a decision from you:
 
 ```bash
-curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc17/selfhost.sh | sudo sh
+curl -fsSL https://github.com/Danutu89/safepit/releases/latest/download/selfhost.sh | sudo sh
 ```
 
 **2. On your computer, once** (macOS or Linux). Step 1 ends by printing this line with your server
 in it:
 
 ```bash
-curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc17/install-cli.sh | sh -s -- --server you@your-server
+curl -fsSL https://github.com/Danutu89/safepit/releases/latest/download/install-cli.sh | sh -s -- --server you@your-server
 ```
 
 **3. Each time you want a sandbox:**
@@ -150,15 +150,21 @@ what you allow. You can also give it a token for one sandbox only. The examples 
 
 ## Is it ready?
 
-Not for production. This is v0.1, and there are only prereleases so far.
+`v0.1.0` is the first final release. We use it ourselves:
+
+- Our own coding agents work in a [`navi`](./templates/navi/README.md) sandbox on a self-hosted
+  x86-64 server with Firecracker, several at once, logged in with real accounts.
+- Safepit Cloud, which we are building on [safepit.dev](https://safepit.dev), runs on it. It isn't
+  open to others yet.
+
+It is young, so know this before you depend on it:
 
 - The three steps above run in CI on a real x86-64 server with Firecracker. They have not been
   tried on a physical machine.
-- Agents logged in with real accounts work: several of them, Claude Code included, are in use in a
-  [`navi`](./templates/navi/README.md) sandbox on a self-hosted x86-64 server with Firecracker.
 - The T3 Code app has not been tried yet.
-- S3 storage, Let's Encrypt certificates and the Kubernetes files have been tested only against
-  stand-ins, not against the real services.
+- Let's Encrypt certificates and snapshots in S3 work on a server of ours, the latter in a hosted
+  service that isn't AWS. The Kubernetes files ran only on a small cluster in an emulated machine.
+- Releases have checksums and GitHub attestations, but `sp upgrade` can't check a signature yet.
 
 The [roadmap](./docs/ROADMAP.md) has the status of every part.
 

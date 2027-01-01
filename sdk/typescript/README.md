@@ -4,10 +4,8 @@ TypeScript SDK for [Safepit](https://github.com/Danutu89/safepit), a self-hosted
 
 ## Install
 
-Current builds are prereleases published under the `next` dist-tag:
-
 ```sh
-npm install @safepit/sdk@next
+npm install @safepit/sdk
 ```
 
 ## Quickstart

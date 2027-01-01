@@ -119,9 +119,9 @@ Gateway seeds `base`, `coding-agent`, `docker`, `desktop`, `github-runner`, `nav
 - **Secret providers (`sp secret set <name> --provider <p>`):** `anthropic`, `openai`, `gemini`, `openrouter`, `claude` (token of `claude setup-token`), `github` (API Bearer + git HTTPS Basic). The proxy injects real values over HTTPS only; sandboxes receive placeholder env vars (`sp-proxy-managed`) and responses mask secret values.
 - **Subscription auth (`sp agent login` / `--agent-auth`):** Runs the vendor's unmodified CLI login (`claude`, `codex`, `opencode`, `agy`); encrypted on the gateway and mounted in memory (`/run/safepit-auth`, excluded from snapshots). Root only; code inside the sandbox can read the session; sandboxes with `--agent-auth` cannot be forked (`409`). Use `sp secret` for untrusted code.
 
-## Status (v0.1, pre-production)
+## Status (v0.1)
 
-- Public prereleases (`v0.1.0-rc17`) are published on GitHub Releases, container image `ghcr.io/danutu89/safepit`, npm (`@safepit/sdk`, dist-tag `next`), and PyPI (`safepit-sdk`). Build locally with `make release`, `make image`, and `scripts/pack-sdks.sh`.
+- `v0.1.0` is the first final release: GitHub Releases, container image `ghcr.io/danutu89/safepit`, npm (`@safepit/sdk`), and PyPI (`safepit-sdk`). Our own coding agents work in its sandboxes, and Safepit Cloud, in the making on safepit.dev and not open yet, runs on it. Build locally with `make release`, `make image`, and `scripts/pack-sdks.sh`.
 - Tested on macOS (`local`), Linux arm64 (`runsc`, nested-KVM Firecracker 1.19, emulated arm64 Firecracker), and `linux/amd64` Firecracker in CI (`scripts/test-server-ssh.sh`), on our own server, a virtual machine where coding agents with real accounts work in a `navi` sandbox, and on a cloud server with Let's Encrypt, a hosted S3 service, `desktop`, `docker`, and real GitHub Actions jobs in `github-runner`.
 - Not yet tested: bare-metal KVM; AWS S3 (tested against MinIO and another hosted service); renewal of a Let's Encrypt certificate; k3s on a physical server or several (the manifests ran on a real k3s in an emulated machine); T3 Code / desktop editors over SSH; connected agent accounts of vendors other than OpenAI (Codex).
 
