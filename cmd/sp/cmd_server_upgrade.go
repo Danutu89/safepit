@@ -1140,9 +1140,13 @@ func (u *serverUpgrade) templates(ctx context.Context, newSP, dir string) {
 		if st.Selfhost && os.Getenv("SAFEPIT_SELFHOST") != "" {
 			continue // selfhost.sh installs it next
 		}
-		if st.Selfhost || st.Sum == "" {
-			u.note("the release has another %s template; %s installed the one here, so it stays: run that again to upgrade it", name,
-				map[bool]string{true: "selfhost.sh", false: "something other than sp template pull"}[st.Selfhost])
+		if st.Selfhost {
+			u.note("the release has another %s template; selfhost.sh installed the one here, so it stays: run that again to upgrade it, "+
+				"or, where selfhost.sh doesn't upgrade (a server with TLS), give it to sp template pull: sudo sp template pull %s --take-over", name, name)
+			continue
+		}
+		if st.Sum == "" {
+			u.note("the release has another %s template; something other than sp template pull installed the one here, so it stays: run that again to upgrade it", name)
 			continue
 		}
 		pulls = append(pulls, pull{name, file, sum})
