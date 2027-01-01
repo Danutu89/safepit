@@ -12,6 +12,7 @@ import (
 	"github.com/Danutu89/safepit/internal/metrics"
 	"github.com/Danutu89/safepit/internal/openset"
 	"github.com/Danutu89/safepit/internal/store"
+	"github.com/Danutu89/safepit/internal/telemetry"
 )
 
 // counted has the requests to h be counted, if there is somebody to count for.
@@ -47,14 +48,20 @@ func isFiles(path string) bool {
 	return ok && (what == "files" || strings.HasPrefix(what, "files/"))
 }
 
-// routed has counted know the pattern that mux finds for a request.
-func (s *Server) routed(mux http.Handler) http.Handler {
-	if s.cfg.Metrics == nil {
+// routed has counted know the pattern that mux finds for a request, and names
+// its span after it.
+func (s *Server) routed(mux *http.ServeMux) http.Handler {
+	if s.cfg.Metrics == nil && telemetry.Current() == nil {
 		return mux
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if c, ok := w.(*countedWriter); ok {
 			c.req = r
+		}
+		if telemetry.SpanFrom(r.Context()) != nil {
+			if _, pattern := mux.Handler(r); pattern != "" {
+				telemetry.Route(r, pattern)
+			}
 		}
 		mux.ServeHTTP(w, r)
 	})
@@ -214,7 +221,7 @@ func (s *Server) ShowMetrics(r *metrics.Registry) {
 		ctx, cancel := context.WithTimeout(ctx, totalsTimeout)
 		defer cancel()
 		if err := s.showTotals(ctx, m); err != nil {
-			s.log.Warn("metrics: the database could not be asked what it has", "err", err)
+			s.log.WarnContext(ctx, "metrics: the database could not be asked what it has", "err", err)
 			m.StoreUp.Set(0)
 			for _, g := range []*metrics.Gauges{m.Nodes, m.HeartbeatAge, m.Sandboxes, m.Queued, m.Webhooks, m.WebhooksLate} {
 				g.Forget() // not known is not 0

@@ -199,7 +199,7 @@ func (s *Server) loseWithNode(ctx context.Context, sb store.Sandbox) error {
 	if !marked {
 		return errors.New("the sandbox changed meanwhile")
 	}
-	s.log.Warn("sandbox lost with its node", "sandbox", sb.ID, "node", sb.NodeID, "state", sb.State)
+	s.log.WarnContext(ctx, "sandbox lost with its node", "sandbox", sb.ID, "node", sb.NodeID, "state", sb.State)
 	return lostWithNode{}
 }
 
@@ -223,7 +223,7 @@ func (s *Server) takeOn(ctx context.Context, to string, sb store.Sandbox, unrepo
 	defer cancel()
 	if err != nil {
 		if cerr := s.recorded(func() error { return s.cfg.Store.CancelMove(after, sb.ID, m) }); cerr != nil {
-			s.log.Warn("moves: a takeover that failed is not cancelled yet", "sandbox", sb.ID, "err", cerr)
+			s.log.WarnContext(ctx, "moves: a takeover that failed is not cancelled yet", "sandbox", sb.ID, "err", cerr)
 			return err // endDeadMoves settles it
 		}
 		s.settleMove(ctx, b, sb.ID, m, false)
@@ -240,7 +240,7 @@ func (s *Server) takeOn(ctx context.Context, to string, sb store.Sandbox, unrepo
 			return err
 		}
 	}
-	s.log.Info("took a sandbox over from a node that is lost", "sandbox", sb.ID, "from", sb.NodeID, "to", to, "slept", taken.SleptAt)
+	s.log.InfoContext(ctx, "took a sandbox over from a node that is lost", "sandbox", sb.ID, "from", sb.NodeID, "to", to, "slept", taken.SleptAt)
 	s.settleMove(ctx, b, sb.ID, m, true)
 	return nil
 }
@@ -257,7 +257,7 @@ func (s *Server) forgetForeign(ctx context.Context, nc *nodeConn, ids []string) 
 		if err := s.forgetOne(ctx, nc, id); err != nil {
 			left = append(left, id)
 			if !errors.Is(err, store.ErrNotFound) && ctx.Err() == nil {
-				s.log.Warn("a node still has a sandbox that is not its own, will retry", "sandbox", id, "node", nc.id, "err", err)
+				s.log.WarnContext(ctx, "a node still has a sandbox that is not its own, will retry", "sandbox", id, "node", nc.id, "err", err)
 			}
 		}
 	}
@@ -292,7 +292,7 @@ func (s *Server) forgetOne(ctx context.Context, nc *nodeConn, id string) error {
 	if err := moveCall(ctx, nc, moveSettleLimit, id, "forget", proto.MoveForget{To: to}, nil); err != nil {
 		return err
 	}
-	s.log.Warn("a node came back with a sandbox that is not its own any more: it forgot it", "sandbox", id, "node", nc.id, "now_on", to)
+	s.log.WarnContext(ctx, "a node came back with a sandbox that is not its own any more: it forgot it", "sandbox", id, "node", nc.id, "now_on", to)
 	return nil
 }
 

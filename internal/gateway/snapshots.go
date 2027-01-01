@@ -303,10 +303,10 @@ func (s *Server) discardSnapshot(ctx context.Context, sn store.Snapshot, cause e
 	if err == nil || errors.Is(err, store.ErrNotFound) {
 		return
 	}
-	s.log.Warn("a snapshot that failed is still there", "snapshot", sn.ID, "node", sn.NodeID, "err", err)
+	s.log.WarnContext(ctx, "a snapshot that failed is still there", "snapshot", sn.ID, "node", sn.NodeID, "err", err)
 	sn.Error = "it could not be saved; delete it"
 	if err := s.cfg.Store.FinishSnapshot(ctx, sn, done.make); err != nil {
-		s.log.Error("store snapshot state", "snapshot", sn.ID, "err", err)
+		s.log.ErrorContext(ctx, "store snapshot state", "snapshot", sn.ID, "err", err)
 		return
 	}
 	done.tell(ctx)
@@ -318,7 +318,7 @@ func (s *Server) dropFiles(sn store.Snapshot) {
 	ctx, cancel := context.WithTimeout(context.Background(), discardTimeout)
 	defer cancel()
 	if err := s.removeFiles(ctx, sn); err != nil {
-		s.log.Warn("the files of a snapshot over the limit of its owner are still there", "snapshot", sn.ID, "node", sn.NodeID, "err", err)
+		s.log.WarnContext(ctx, "the files of a snapshot over the limit of its owner are still there", "snapshot", sn.ID, "node", sn.NodeID, "err", err)
 	}
 }
 
@@ -351,7 +351,7 @@ func (s *Server) removeSnapshot(ctx context.Context, sn store.Snapshot) error {
 func (s *Server) reapSnapshots(ctx context.Context, now time.Time) {
 	list, err := s.cfg.Store.ListSnapshots(ctx, "")
 	if err != nil {
-		s.log.Warn("reaper: list snapshots failed", "err", err)
+		s.log.WarnContext(ctx, "reaper: list snapshots failed", "err", err)
 		return
 	}
 	for _, sn := range list {
@@ -374,12 +374,12 @@ func (s *Server) reapSnapshots(ctx context.Context, now time.Time) {
 			continue // another replica was faster
 		}
 		if err != nil {
-			s.log.Warn("reaper: delete abandoned snapshot failed, will retry", "snapshot", sn.ID, "err", err)
+			s.log.WarnContext(ctx, "reaper: delete abandoned snapshot failed, will retry", "snapshot", sn.ID, "err", err)
 			continue
 		}
 		done.tell(ctx)
 		gone.tell(ctx)
-		s.log.Info("reaper: deleted abandoned snapshot", "snapshot", sn.ID)
+		s.log.InfoContext(ctx, "reaper: deleted abandoned snapshot", "snapshot", sn.ID)
 	}
 }
 

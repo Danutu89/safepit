@@ -36,6 +36,7 @@ import (
 	"github.com/Danutu89/safepit/internal/openset"
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/store"
+	"github.com/Danutu89/safepit/internal/telemetry"
 	"github.com/Danutu89/safepit/internal/transport"
 	"github.com/Danutu89/safepit/internal/version"
 )
@@ -561,7 +562,7 @@ var keepAliveHeader = fmt.Sprintf("timeout=%d", int(KeepAlive.Seconds()))
 // Handler is the gateway's HTTP handler: preview hosts first, then the API.
 func (s *Server) Handler() http.Handler {
 	api := s.nodeCall(s.routed(s.mux))
-	return s.counted(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return s.traced(s.counted(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		port, id, preview := s.parsePreviewHost(r.Host)
 		done, ok := s.admit(w, r, preview)
 		if !ok {
@@ -571,6 +572,10 @@ func (s *Server) Handler() http.Handler {
 		defer s.opened(r, preview, port)()
 		s.lastAnswer(w, r)
 		if preview {
+			if span := telemetry.SpanFrom(r.Context()); span != nil {
+				span.SetName("preview " + telemetry.Method(r.Method))
+				span.Set(telemetry.String("safepit.sandbox.id", id), telemetry.Int("safepit.port", port))
+			}
 			if port == proto.DesktopPort && strings.HasPrefix(r.URL.EscapedPath(), streamPath) {
 				s.serveStream(w, r, id)
 				return
@@ -594,7 +599,7 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		api.ServeHTTP(w, r)
-	}))
+	})))
 }
 
 // storableText reports whether every store can keep the strings: Postgres
@@ -696,6 +701,7 @@ func (s *Server) authedFor(bound bool, h http.HandlerFunc) http.Handler {
 			s.writeErr(w, r, &apiError{code: http.StatusForbidden, msg: "this token works only on the MCP endpoint of its sandbox"})
 			return
 		}
+		identify(r.Context(), c)
 		if sus := c.suspension(); sus != nil && r.Pattern != "GET /v1/me" {
 			s.writeErr(w, r, suspendedErr(sus))
 			return
@@ -788,7 +794,7 @@ func (s *Server) seedTemplate(t store.Template) {
 		err = gerr
 	}
 	if err != nil {
-		s.log.Error("seed template failed", "template", id, "err", err)
+		s.log.ErrorContext(ctx, "seed template failed", "template", id, "err", err)
 	}
 }
 
@@ -1023,7 +1029,7 @@ func (s *Server) usageOf(ctx context.Context, sb store.Sandbox, kind string, qua
 	defer cancel()
 	ev := store.UsageEvent{SandboxID: sb.ID, OwnerID: sb.OwnerID, Kind: kind, Quantity: quantity, At: time.Now().UTC()}
 	if err := s.cfg.Store.AppendUsage(ctx, ev); err != nil {
-		s.log.Error("usage event not recorded, will retry", "sandbox", sb.ID, "owner", sb.OwnerID, "kind", kind, "quantity", quantity, "err", err)
+		s.log.ErrorContext(ctx, "usage event not recorded, will retry", "sandbox", sb.ID, "owner", sb.OwnerID, "kind", kind, "quantity", quantity, "err", err)
 		s.later("a usage event", sb.ID, func(ctx context.Context) error { return s.cfg.Store.AppendUsageAgain(ctx, ev) })
 	}
 }
@@ -1292,7 +1298,7 @@ func (s *Server) internalError(r *http.Request, err error) error {
 		return errors.New("internal error")
 	}
 	ref := randomToken("")[:12]
-	s.log.Error("request failed", "ref", ref, "method", r.Method, "path", r.URL.Path, "err", err)
+	s.log.ErrorContext(r.Context(), "request failed", "ref", ref, "method", r.Method, "path", r.URL.Path, "err", err)
 	return fmt.Errorf("internal error (ref %s)", ref)
 }
 
@@ -1310,6 +1316,14 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 	}
 	if errors.Is(err, store.ErrQuotaExceeded) {
 		d.Code = proto.CodeQuotaExceeded
+	}
+	s.cfg.Metrics.Failed(code, d.Code)
+	if span := telemetry.SpanFrom(r.Context()); span != nil && code >= 400 {
+		kind := cmp.Or(d.Code, http.StatusText(code))
+		span.Set(telemetry.String("error.type", kind))
+		if code >= 500 {
+			span.SetStatus(true, d.Message) // what the client is told, which names no secret
+		}
 	}
 	if _, _, preview := s.parsePreviewHost(r.Host); preview {
 		writeJSON(w, code, proto.Error{Error: d.Message}) // for a browser, not for a client of the API

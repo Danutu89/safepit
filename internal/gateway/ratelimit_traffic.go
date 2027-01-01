@@ -155,7 +155,7 @@ func (s *Server) trafficLoop() {
 		}
 		ctx, cancel := context.WithTimeout(s.baseCtx, 5*time.Second)
 		if err := s.traffic.refresh(ctx); err != nil && s.baseCtx.Err() == nil {
-			s.log.Warn("the rates of owners with nodes of their own can't be read, the last ones stay", "err", err)
+			s.log.WarnContext(ctx, "the rates of owners with nodes of their own can't be read, the last ones stay", "err", err)
 		}
 		if s.ha {
 			if live, err := s.replicaStore.ListReplicas(ctx, time.Now().UTC().Add(-replicaTTL)); err == nil {

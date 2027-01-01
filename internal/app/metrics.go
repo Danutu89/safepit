@@ -12,6 +12,7 @@ import (
 	"github.com/Danutu89/safepit/internal/metrics"
 	"github.com/Danutu89/safepit/internal/snapshot"
 	"github.com/Danutu89/safepit/internal/store"
+	"github.com/Danutu89/safepit/internal/telemetry"
 	"github.com/Danutu89/safepit/internal/version"
 )
 
@@ -50,21 +51,39 @@ func (a *App) openMetrics(cfg *Config) error {
 	if err != nil {
 		return fmt.Errorf("metrics: %w", err)
 	}
+	a.newMetrics(cfg)
+	a.lnMetrics, a.MetricsURL = ln, "http://"+ln.Addr().String()+"/metrics"
+	return nil
+}
+
+// newMetrics makes the registry of the process: for the port of Prometheus, for
+// OTLP, or both.
+func (a *App) newMetrics(cfg *Config) {
 	r := metrics.New()
 	cfg.metrics, a.cfg.metrics = r, r
 	metrics.AddProcess(r, version.Version, a.since)
 	metrics.AddBackup(r, cfg.BackupStamp)
 	r.OnScrape(a.askCounted)
-	a.lnMetrics, a.MetricsURL = ln, "http://"+ln.Addr().String()+"/metrics"
-	return nil
 }
 
 // serveMetrics is the end of Start: what the metrics show is there.
 func (a *App) serveMetrics() {
-	if a.lnMetrics == nil {
+	if a.cfg.metrics == nil {
 		return
 	}
-	r := a.cfg.metrics
+	a.countOpen(a.cfg.metrics)
+	if a.lnMetrics == nil {
+		return // sent over OTLP only
+	}
+	a.srvMetrics = &http.Server{Handler: a.cfg.metrics.Handler(), ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 30 * time.Second}
+	// A connection that Prometheus keeps would go on asking the old process after
+	// a handover.
+	a.srvMetrics.SetKeepAlivesEnabled(false)
+	go a.srvMetrics.Serve(a.lnMetrics)
+}
+
+// countOpen has r show what is open, here and in the processes before this one.
+func (a *App) countOpen(r *metrics.Registry) {
 	open := metrics.OpenConnections(r)
 	replaced := r.Gauge("safepit_replaced_processes", "Processes that handed over and still have something open.")
 	r.OnScrape(func(context.Context) {
@@ -77,11 +96,6 @@ func (a *App) serveMetrics() {
 		open.SetAll(count)
 		replaced.Set(float64(len(olders)))
 	})
-	a.srvMetrics = &http.Server{Handler: r.Handler(), ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 30 * time.Second}
-	// A connection that Prometheus keeps would go on asking the old process after
-	// a handover.
-	a.srvMetrics.SetKeepAlivesEnabled(false)
-	go a.srvMetrics.Serve(a.lnMetrics)
 }
 
 // observeStore counts what the store does.
@@ -108,12 +122,25 @@ func observeStore(r *metrics.Registry, st store.Store) {
 
 // observeSnapshots counts the requests to S3, if the snapshots are there.
 func observeSnapshots(r *metrics.Registry, st snapshot.SnapshotStore) {
-	if s3, ok := st.(interface {
+	s3, ok := st.(interface {
 		WrapTransport(func(http.RoundTripper) http.RoundTripper)
-	}); ok && r != nil {
+	})
+	if !ok {
+		return
+	}
+	if r != nil {
 		s3.WrapTransport(metrics.NewObjects(r).Transport)
 	}
+	if telemetry.Current() != nil {
+		// Each try by itself, as the metrics count them.
+		s3.WrapTransport(func(rt http.RoundTripper) http.RoundTripper {
+			return telemetry.RoundTripper(rt, "s3", "safepit.s3", s3Spans)
+		})
+	}
 }
+
+// s3Spans is how many requests to S3 under one span have a span of their own.
+const s3Spans = 16
 
 // ---- The processes before this one ----
 

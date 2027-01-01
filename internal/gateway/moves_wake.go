@@ -71,7 +71,7 @@ func (s *Server) moveToWake(ctx context.Context, id string) bool {
 			defer cancel()
 			moved, err := s.moveForRoom(mctx, id)
 			if err != nil {
-				s.log.Info("a sandbox has no room to wake, and did not move", "sandbox", id, "err", err)
+				s.log.InfoContext(ctx, "a sandbox has no room to wake, and did not move", "sandbox", id, "err", err)
 			}
 			m.mu.Lock()
 			defer m.mu.Unlock()
@@ -146,7 +146,7 @@ func (s *Server) moveForRoom(ctx context.Context, id string) (bool, error) {
 		to, err := s.move(ctx, store.MoveRequest{SandboxID: id, From: from.ID}, true)
 		if err == nil {
 			if to != from.ID {
-				s.log.Info("moved a sandbox that had no room to wake", "sandbox", id, "from", from.ID, "to", to)
+				s.log.InfoContext(ctx, "moved a sandbox that had no room to wake", "sandbox", id, "from", from.ID, "to", to)
 			}
 			return true, nil
 		}

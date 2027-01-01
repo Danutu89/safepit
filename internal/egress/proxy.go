@@ -425,7 +425,7 @@ func (p *Proxy) dialTLS(ctx context.Context, network, addr string) (net.Conn, er
 }
 
 // ServeHTTP implements the forward proxy.
-func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (p *Proxy) serve(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodConnect {
 		p.serveConnect(w, r)
 		return
@@ -502,6 +502,7 @@ func (p *Proxy) forward(w http.ResponseWriter, out *http.Request, host string) {
 	}
 	if len(used) > 0 {
 		p.logInjected(out, used)
+		traceInjected(out, used)
 	}
 	mask := newMasker(used)
 	if out.Body != nil {
@@ -795,7 +796,7 @@ func (p *Proxy) serveIntercept(w http.ResponseWriter, r *http.Request, host, por
 		out.Header.Del("Proxy-Authorization")
 		p.forward(w, out, host)
 	})
-	serveSingleConn(tlsConn, handler)
+	serveSingleConn(tlsConn, p.tracedInner(r.Context(), handler))
 }
 
 func closeWrite(c net.Conn) {

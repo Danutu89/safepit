@@ -115,7 +115,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		},
 		// Only a sandbox the node paused by itself: a client that lists its
 		// tools when it starts must not bring one back from disk.
-		opened: func() { s.wakeAhead(sb, nc, false) },
+		opened: func() { s.wakeAhead(nil, sb, nc, false) },
 	})
 }
 
@@ -135,7 +135,7 @@ func guestErr(ctx context.Context, nc *nodeConn, err error) string {
 	}
 	var cut *guest.CutAnswerError
 	if errors.As(err, &cut) && nc.answers(ctx) {
-		nc.logger().Info("answer from a sandbox was cut", "node", nc.id, "err", cut.Err)
+		nc.logger().InfoContext(ctx, "answer from a sandbox was cut", "node", nc.id, "err", cut.Err)
 		return answerCut
 	}
 	return nc.unreachable(err).Error()

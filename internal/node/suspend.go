@@ -128,7 +128,7 @@ func (n *Node) recordPause(e *entry) error {
 func (n *Node) noteStored(ctx context.Context, e *entry) {
 	size, err := snapshot.StoredSize(ctx, n.cfg.Snapshots, hibernatePrefix(e.id))
 	if err != nil {
-		n.log.Warn("the size of a hibernated sandbox is not known", "sandbox", e.id, "err", err)
+		n.log.WarnContext(ctx, "the size of a hibernated sandbox is not known", "sandbox", e.id, "err", err)
 		e.stored.Store(0) // not that of an earlier snapshot; the reaper asks again
 		return
 	}

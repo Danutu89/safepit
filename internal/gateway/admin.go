@@ -125,7 +125,7 @@ func (s *Server) adminRoutes() {
 // /mcp for the owner that the request names. The gateway's own Handler serves
 // nothing of it.
 func (s *Server) AdminHandler() http.Handler {
-	return s.counted(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return s.traced(s.counted(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		done, ok := s.admit(w, r, false)
 		if !ok {
 			return
@@ -175,8 +175,9 @@ func (s *Server) AdminHandler() http.Handler {
 			s.noRouteIn(s.admin, w, r)
 			return
 		}
+		identify(r.Context(), c)
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			s.log.Info("admin API", "token", t.ID, "method", r.Method, "path", r.URL.Path, "owner", c.owner, "actor", c.actor)
+			s.log.InfoContext(r.Context(), "admin API", "token", t.ID, "method", r.Method, "path", r.URL.Path, "owner", c.owner, "actor", c.actor)
 		}
 		r = r.WithContext(context.WithValue(r.Context(), callerKey, c))
 		// Nothing after this needs them, least of all a node or a sandbox.
@@ -185,7 +186,7 @@ func (s *Server) AdminHandler() http.Handler {
 			r.Header.Del(h)
 		}
 		s.routed(next).ServeHTTP(w, r)
-	}))
+	})))
 }
 
 // adminToken finds the admin token of a request. There is one answer for all

@@ -106,7 +106,7 @@ func (n *Node) sandboxKey(ctx context.Context, id string) (proto.SnapshotKey, er
 			n.keys.mu.Lock()
 			n.keys.silent = time.Now()
 			n.keys.mu.Unlock()
-			n.log.Warn("no key for the snapshots of a sandbox: it can't hibernate until the gateway gives one", "sandbox", id, "err", err)
+			n.log.WarnContext(ctx, "no key for the snapshots of a sandbox: it can't hibernate until the gateway gives one", "sandbox", id, "err", err)
 		}
 		return nil, errNoKeyYet
 	}

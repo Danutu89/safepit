@@ -181,7 +181,7 @@ const snapshotKeysKept = time.Hour
 // in the store is unreadable from then on.
 func (s *Server) pruneSnapshotKeys(ctx context.Context, now time.Time) {
 	if err := s.cfg.Store.PruneSnapshotKeys(ctx, now.Add(-snapshotKeysKept)); err != nil && ctx.Err() == nil {
-		s.log.Warn("reaper: old snapshot keys are still there", "err", err)
+		s.log.WarnContext(ctx, "reaper: old snapshot keys are still there", "err", err)
 	}
 }
 

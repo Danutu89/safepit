@@ -130,9 +130,9 @@ func (f *Firecracker) getWarm(ctx context.Context, key string, spec Spec, share 
 		switch {
 		case err == nil, taking.Err() != nil, errors.Is(err, errOtherSnapshot):
 		case errors.Is(err, snapshot.ErrNotFound):
-			slog.Debug("no template snapshot like this in the store", "template", templateName(spec))
+			slog.DebugContext(ctx, "no template snapshot like this in the store", "template", templateName(spec))
 		default:
-			slog.Warn("a template snapshot from the store is not used: this node makes its own", "template", templateName(spec),
+			slog.WarnContext(ctx, "a template snapshot from the store is not used: this node makes its own", "template", templateName(spec),
 				"after", time.Since(start).Round(time.Millisecond), "err", err)
 		}
 	}()
@@ -192,7 +192,7 @@ func (f *Firecracker) takeWarm(ctx context.Context, key string, spec Spec, seal 
 	mark, cancel := context.WithTimeout(f.warm.offerStop, markLimit)
 	defer cancel()
 	if err := t.MarkUsed(mark); err != nil {
-		slog.Debug("the template snapshot in the store was not marked as used", "err", err)
+		slog.DebugContext(ctx, "the template snapshot in the store was not marked as used", "err", err)
 	}
 	return nil
 }
@@ -289,7 +289,7 @@ func (f *Firecracker) offerWarm(key string, t *fcTemplate) {
 		published, sent, err := f.publishWarm(ctx, key, spec)
 		if err != nil {
 			if w.offerStop.Err() == nil {
-				slog.Warn("a template snapshot was not published", "template", templateName(spec), "err", err)
+				slog.WarnContext(ctx, "a template snapshot was not published", "template", templateName(spec), "err", err)
 			}
 			return
 		}
@@ -297,7 +297,7 @@ func (f *Firecracker) offerWarm(key string, t *fcTemplate) {
 		t.settled = true
 		w.mu.Unlock()
 		if published {
-			slog.Info("template snapshot published", "template", templateName(spec), "vcpus", effectiveVCPUs(spec),
+			slog.InfoContext(ctx, "template snapshot published", "template", templateName(spec), "vcpus", effectiveVCPUs(spec),
 				"memory_mib", effectiveMemoryMiB(spec), "sent_mib", sent>>20, "took", time.Since(start).Round(time.Millisecond))
 		}
 	}()

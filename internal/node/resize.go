@@ -252,7 +252,7 @@ func (n *Node) growDisk(ctx context.Context, rt runtime.Resizer, e *entry, diskM
 		return false, fmt.Errorf("node: grow the filesystem: %w", err)
 	}
 	e.touch()
-	n.log.Info("disk grown", "sandbox", e.id, "disk_mib", diskMiB)
+	n.log.InfoContext(ctx, "disk grown", "sandbox", e.id, "disk_mib", diskMiB)
 	return true, nil
 }
 
@@ -290,7 +290,7 @@ func (n *Node) restart(ctx context.Context, rt runtime.Resizer, e *entry, r *reb
 		ctx, cancel := detach(context.Background())
 		defer cancel()
 		if err := n.ensureRunning(ctx, e); err != nil {
-			n.log.Error("a sandbox does not run again after a failed restart", "sandbox", e.id, "err", err)
+			n.log.ErrorContext(ctx, "a sandbox does not run again after a failed restart", "sandbox", e.id, "err", err)
 			return
 		}
 		n.startServices(e)

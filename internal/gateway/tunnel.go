@@ -171,7 +171,7 @@ func (s *Server) watchTunnelKey(ctx context.Context, c caller, revoked func()) {
 			return
 		}
 		if err != nil && ctx.Err() == nil {
-			s.log.Warn("tunnel: the API key can't be checked", "err", err)
+			s.log.WarnContext(ctx, "tunnel: the API key can't be checked", "err", err)
 		}
 	}
 }

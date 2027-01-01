@@ -285,7 +285,7 @@ func (s *Server) secrets(ctx context.Context, owner string, names []string) ([][
 		}
 		creds, err := s.credentials(sec)
 		if err != nil {
-			s.log.Error("a secret can't be read; was the cluster secret changed?", "owner", owner, "secret", name, "err", err)
+			s.log.ErrorContext(ctx, "a secret can't be read; was the cluster secret changed?", "owner", owner, "secret", name, "err", err)
 			return nil, &apiError{code: http.StatusConflict, msg: fmt.Sprintf("the secret %q can't be read; who runs the server can store it again with sp secret set", name)}
 		}
 		out = append(out, creds)

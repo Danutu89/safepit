@@ -163,7 +163,7 @@ func (s *Server) runMoves(ctx context.Context, wg *sync.WaitGroup, now time.Time
 				return // the next gateway goes on
 			}
 			if r.To = to; err == nil {
-				s.log.Info("moved a sandbox", "sandbox", r.SandboxID, "from", r.From, "to", to, "check", r.Check)
+				s.log.InfoContext(ctx, "moved a sandbox", "sandbox", r.SandboxID, "from", r.From, "to", to, "check", r.Check)
 			}
 			s.answerMove(ctx, r, err)
 		}()
@@ -225,7 +225,7 @@ func (s *Server) answerMove(ctx context.Context, r store.MoveRequest, err error)
 		r.Note = err.Error()
 	}
 	if err := s.cfg.Store.AnswerMove(ctx, r); err != nil && !errors.Is(err, store.ErrNotFound) && ctx.Err() == nil {
-		s.log.Warn("moves: the answer is not in the store", "sandbox", r.SandboxID, "err", err)
+		s.log.WarnContext(ctx, "moves: the answer is not in the store", "sandbox", r.SandboxID, "err", err)
 	}
 }
 
@@ -365,7 +365,7 @@ func (s *Server) move(ctx context.Context, r store.MoveRequest, toWake bool) (to
 	defer cancel()
 	if err != nil {
 		if cerr := s.recorded(func() error { return s.cfg.Store.CancelMove(after, id, m) }); cerr != nil {
-			s.log.Warn("moves: a move that failed is not cancelled yet", "sandbox", id, "err", cerr)
+			s.log.WarnContext(ctx, "moves: a move that failed is not cancelled yet", "sandbox", id, "err", cerr)
 			b, a = nil, nil // the row decides, once somebody can read it
 		}
 		if moveCode(err) == proto.CodeMoveBusy {
@@ -378,7 +378,7 @@ func (s *Server) move(ctx context.Context, r store.MoveRequest, toWake bool) (to
 		// It may have happened all the same.
 		var cur store.Sandbox
 		if rerr := s.recorded(func() (e error) { cur, e = s.cfg.Store.GetSandbox(after, id); return e }); rerr != nil {
-			s.log.Warn("moves: the store does not say whose a sandbox is, will look again", "sandbox", id, "err", errors.Join(err, rerr))
+			s.log.WarnContext(ctx, "moves: the store does not say whose a sandbox is, will look again", "sandbox", id, "err", errors.Join(err, rerr))
 			b, a = nil, nil
 			return name, err
 		}
@@ -495,11 +495,11 @@ func (s *Server) settleMove(ctx context.Context, nc *nodeConn, id, m string, you
 	ctx = context.WithoutCancel(ctx)
 	var got proto.MoveSettled
 	if err := moveCall(ctx, nc, limit, id, "settle", proto.MoveSettle{MoveID: m, Yours: yours}, &got); err != nil {
-		s.log.Warn("moves: a node was not told how a move ended, will be with a heartbeat", "sandbox", id, "node", nc.id, "err", err)
+		s.log.WarnContext(ctx, "moves: a node was not told how a move ended, will be with a heartbeat", "sandbox", id, "node", nc.id, "err", err)
 		return
 	}
 	if got.Error != "" {
-		s.log.Warn("moves: a sandbox does not run after its move, its next use tries again", "sandbox", id, "node", nc.id, "err", got.Error)
+		s.log.WarnContext(ctx, "moves: a sandbox does not run after its move, its next use tries again", "sandbox", id, "node", nc.id, "err", got.Error)
 	}
 	if !yours || got.State == "" {
 		return
@@ -510,7 +510,7 @@ func (s *Server) settleMove(ctx context.Context, nc *nodeConn, id, m string, you
 	}
 	cur.State = got.State
 	if err := s.cfg.Store.UpdateSandbox(ctx, cur); err != nil && !errors.Is(err, store.ErrNotFound) {
-		s.log.Warn("moves: the state of a sandbox is not in the store", "sandbox", id, "err", err)
+		s.log.WarnContext(ctx, "moves: the state of a sandbox is not in the store", "sandbox", id, "err", err)
 	}
 }
 
@@ -592,7 +592,7 @@ func (s *Server) endDeadMove(ctx context.Context, sb store.Sandbox) error {
 	} else if err != nil {
 		return err
 	}
-	s.log.Warn("moves: a move whose gateway is gone was cancelled", "sandbox", sb.ID, "from", sb.NodeID, "to", sb.MoveTo)
+	s.log.WarnContext(ctx, "moves: a move whose gateway is gone was cancelled", "sandbox", sb.ID, "from", sb.NodeID, "to", sb.MoveTo)
 	for id, yours := range map[string]bool{sb.NodeID: true, sb.MoveTo: false} {
 		if nc, err := s.resolveNode(hctx, id); err == nil {
 			s.settleMove(hctx, nc, sb.ID, sb.MoveID, yours)

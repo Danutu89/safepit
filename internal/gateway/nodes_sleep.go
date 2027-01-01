@@ -116,7 +116,7 @@ func (s *Server) nodeSleeps(ctx context.Context, n store.Node, hb proto.Heartbea
 		z.Node = heldTo(*r)
 		s.swapSleep(ctx, n, z.String())
 	case r == nil && z.Node != nil: // it knew of it
-		s.log.Info("the node has restarted, its sandboxes may wake", "node", n.ID)
+		s.log.InfoContext(ctx, "the node has restarted, its sandboxes may wake", "node", n.ID)
 		s.swapSleep(ctx, n, none)
 		return &none
 	}
@@ -140,7 +140,7 @@ func (s *Server) swapSleep(ctx context.Context, n store.Node, next string) {
 	}
 	// If it is another one by now, the next heartbeat has that.
 	if _, err := s.cfg.Store.SwapNodeSleep(ctx, n.ID, n.Sleep, next); err != nil && ctx.Err() == nil {
-		s.log.Warn("how far a node is with putting its sandboxes to sleep is not written down", "node", n.ID, "err", err)
+		s.log.WarnContext(ctx, "how far a node is with putting its sandboxes to sleep is not written down", "node", n.ID, "err", err)
 	}
 }
 

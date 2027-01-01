@@ -145,24 +145,24 @@ func (n *Node) endRun(ctx context.Context, e *entry, now time.Time) bool {
 	n.trimForPause(ctx, e)
 	if err := n.pauseLocked(ctx, e); err != nil {
 		if len(e.auth) == 0 || now.Sub(end) < unreadAfter {
-			n.log.Warn("a sandbox that ran for as long as it may is not paused, will retry", "sandbox", e.id, "err", err)
+			n.log.WarnContext(ctx, "a sandbox that ran for as long as it may is not paused, will retry", "sandbox", e.id, "err", err)
 			return true
 		}
 		// Whoever has the sandbox decides what it answers, but not how long it runs.
-		n.log.Warn("a sandbox is paused with its agent sessions unread, and stays in memory", "sandbox", e.id, "err", err)
+		n.log.WarnContext(ctx, "a sandbox is paused with its agent sessions unread, and stays in memory", "sandbox", e.id, "err", err)
 		e.clock.unread = true
 		n.saveClock(e)
 		pctx, cancel := detach(ctx)
 		defer cancel()
 		if err := n.pauseVM(pctx, e); err != nil {
-			n.log.Error("a sandbox that ran for as long as it may still runs", "sandbox", e.id, "err", err)
+			n.log.ErrorContext(ctx, "a sandbox that ran for as long as it may still runs", "sandbox", e.id, "err", err)
 			return true
 		}
 	}
 	e.setPausedBy(proto.PausedByMaxRun)
 	n.keep(e)
 	n.tell(ctx, e, proto.EventSandboxPaused, proto.PausedByMaxRun)
-	n.log.Info("paused after its longest time", "sandbox", e.id)
+	n.log.InfoContext(ctx, "paused after its longest time", "sandbox", e.id)
 	return true
 }
 
@@ -181,7 +181,7 @@ func (n *Node) interruptRun(ctx context.Context, e *entry, now time.Time) {
 	kctx, cancel := context.WithTimeout(ctx, killTimeout)
 	defer cancel()
 	if err := e.guestCli.Kill(kctx, r.PID); err != nil {
-		n.log.Warn("the command of a sandbox that ran for as long as it may is not stopped", "sandbox", e.id, "err", err)
+		n.log.WarnContext(ctx, "the command of a sandbox that ran for as long as it may is not stopped", "sandbox", e.id, "err", err)
 	}
 	next := *r
 	at := now.UTC()

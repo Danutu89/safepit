@@ -39,6 +39,7 @@ type Gateway struct {
 	relayed   map[string]*Counter
 	relayTook *Histogram
 	lost      *Counters
+	errors    *Counters
 
 	Nodes *Gauges
 	// Of this gateway, not of all replicas.
@@ -67,6 +68,9 @@ func NewGateway(r *Registry) *Gateway {
 			"How long until the answer to a request began.", requestBounds, Label{Name: "route"}),
 		bytes: map[string]*Traffic{}, relayed: map[string]*Counter{},
 		lost: r.Counter("safepit_gateway_sandboxes_lost_total", "Sandboxes that were marked as lost by this gateway, by reason.", lostReasons),
+		errors: r.Counter("safepit_http_errors_total",
+			"Error answers of the API by class and by the code in their body: internal for one that has none and is a 5xx, none for a 4xx without one.",
+			Label{"class", []string{"4xx", "5xx"}}, Label{Name: "kind"}),
 		Nodes: r.Gauge("safepit_gateway_nodes",
 			"Nodes by whose they are and how they are, as in the database. silent: no heartbeat for 30 seconds.",
 			Label{"of", []string{"installation", "owners"}}, Label{"state", nodeStates}),
@@ -311,4 +315,23 @@ func (t *objectTransport) CloseIdleConnections() {
 	if c, ok := t.next.(interface{ CloseIdleConnections() }); ok {
 		c.CloseIdleConnections()
 	}
+}
+
+// Failed counts an error answer with status and the code of its body, "" for
+// none.
+func (g *Gateway) Failed(status int, kind string) {
+	if g == nil || status < 400 {
+		return
+	}
+	class := "4xx"
+	if status >= 500 {
+		class = "5xx"
+	}
+	if kind == "" {
+		kind = "none"
+		if status >= 500 {
+			kind = "internal"
+		}
+	}
+	g.errors.With(class, kind).Inc()
 }

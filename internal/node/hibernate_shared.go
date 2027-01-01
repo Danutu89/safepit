@@ -150,7 +150,7 @@ func (n *Node) shareRecord(e *entry, r *hibernateRecord) (done func(saved bool),
 			p.tell, p.litter = true, true // it may have got there all the same
 			return nil, fmt.Errorf("node: the bucket's record of a sandbox that sleeps: %w", err)
 		}
-		n.log.Warn("a sandbox that falls asleep can't be woken by another node yet", "sandbox", e.id, "err", err)
+		n.log.WarnContext(ctx, "a sandbox that falls asleep can't be woken by another node yet", "sandbox", e.id, "err", err)
 		p.after = time.Now().Add(sleepsEvery)
 		return func(bool) {}, nil
 	}
@@ -258,7 +258,7 @@ func (n *Node) awake(ctx context.Context, e *entry, ends bool) error {
 	p.id, p.at, p.tell = id, at, true
 	p.mu.Unlock()
 	n.kickSleeps()
-	n.log.Warn("a sandbox stays asleep", "sandbox", e.id, "err", err)
+	n.log.WarnContext(ctx, "a sandbox stays asleep", "sandbox", e.id, "err", err)
 	if errors.Is(err, errMoving) {
 		return err
 	}
@@ -337,7 +337,7 @@ func (n *Node) dropSleep(id string, p *nap, do func(ctx context.Context) error) 
 		p.mu.Lock()
 		p.litter = true
 		p.mu.Unlock()
-		n.log.Warn("an old record of a sandbox is still in the bucket", "sandbox", id, "err", err)
+		n.log.WarnContext(ctx, "an old record of a sandbox is still in the bucket", "sandbox", id, "err", err)
 	}
 }
 
@@ -405,7 +405,7 @@ func (n *Node) shareOne(ctx context.Context, e *entry) {
 		return
 	}
 	if err := n.record(e, e.policy, e.spec); err != nil {
-		n.log.Warn("a sandbox that sleeps can't be woken by another node yet", "sandbox", e.id, "err", err)
+		n.log.WarnContext(ctx, "a sandbox that sleeps can't be woken by another node yet", "sandbox", e.id, "err", err)
 	}
 }
 
@@ -435,7 +435,7 @@ func (n *Node) tellSleeps(ctx context.Context) {
 		cancel()
 		if err != nil {
 			if !unknownCall(err) && ctx.Err() == nil {
-				n.log.Warn("the gateway doesn't know how sandboxes sleep, will tell it again", "sandboxes", len(said), "err", err)
+				n.log.WarnContext(ctx, "the gateway doesn't know how sandboxes sleep, will tell it again", "sandboxes", len(said), "err", err)
 			}
 			return
 		}
@@ -473,7 +473,7 @@ func (n *Node) told(ctx context.Context, e *entry, said proto.SleepReport, got p
 			return // its settle says the same
 		}
 		if err := n.forgetForeign(ctx, e, ""); err != nil {
-			n.log.Warn("a sandbox that is another node's is still here", "sandbox", e.id, "err", err)
+			n.log.WarnContext(ctx, "a sandbox that is another node's is still here", "sandbox", e.id, "err", err)
 		}
 		return
 	}
@@ -517,7 +517,7 @@ func (n *Node) forgetForeign(ctx context.Context, e *entry, to string) error {
 	if err := n.forgetMoved(e, &moveMark{To: to}); err != nil {
 		return err
 	}
-	n.log.Warn("a sandbox is another node's now, or was given up: forgotten here", "sandbox", e.id, "to", to)
+	n.log.WarnContext(ctx, "a sandbox is another node's now, or was given up: forgotten here", "sandbox", e.id, "to", to)
 	return nil
 }
 
@@ -583,7 +583,7 @@ func (n *Node) clearMarked(ctx context.Context) {
 		if err != nil {
 			later = append(later, id)
 			if ctx.Err() == nil {
-				n.log.Warn("the snapshot of a lost sandbox is still in the bucket, will retry", "sandbox", id, "err", err)
+				n.log.WarnContext(ctx, "the snapshot of a lost sandbox is still in the bucket, will retry", "sandbox", id, "err", err)
 			}
 		}
 	}
@@ -664,7 +664,7 @@ func (n *Node) findSleep(ctx context.Context, id string, key proto.SnapshotKey, 
 		if errors.Is(err, errBadSleep) {
 			// Whoever can write to the bucket could put it there. It must not hide the
 			// one that counts.
-			n.log.Error("a record in the bucket is not one of this sandbox: left out", "sandbox", id, "key", f.key)
+			n.log.ErrorContext(ctx, "a record in the bucket is not one of this sandbox: left out", "sandbox", id, "key", f.key)
 			continue
 		}
 		if err != nil {

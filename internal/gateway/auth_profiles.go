@@ -77,7 +77,7 @@ func (s *Server) authProfile(ctx context.Context, owner, agent string) (authProf
 	}
 	p, err := s.openAuth(rec)
 	if err != nil {
-		s.log.Error("an auth profile can't be read; was the cluster secret changed?", "agent", agent, "err", err)
+		s.log.ErrorContext(ctx, "an auth profile can't be read; was the cluster secret changed?", "agent", agent, "err", err)
 		return authProfile{}, &apiError{code: http.StatusConflict, msg: fmt.Sprintf("the login for %s can't be read by this server; run: sp agent login %s", agent, agent)}
 	}
 	return p, nil
@@ -256,7 +256,7 @@ func (s *Server) saveAuth(ctx context.Context, nc *nodeConn, sb store.Sandbox) {
 		}
 		var ae *apiError
 		if err != nil && !(errors.As(err, &ae) && ae.code == http.StatusNotFound) {
-			s.log.Warn("the session of an agent was not saved", "sandbox", sb.ID, "agent", a.agent, "err", err)
+			s.log.WarnContext(ctx, "the session of an agent was not saved", "sandbox", sb.ID, "agent", a.agent, "err", err)
 		}
 	}
 }
@@ -526,7 +526,7 @@ func (s *Server) deleteAuthProfile(r *http.Request) (*proto.AuthLogout, error) {
 	defer cancel()
 	// Again, for a sandbox made in between.
 	if now, err := s.listSandboxes(ctx, c); err != nil {
-		s.log.Warn("a logout may have missed a sandbox made during it", "agent", agent, "err", err)
+		s.log.WarnContext(ctx, "a logout may have missed a sandbox made during it", "agent", agent, "err", err)
 	} else {
 		list = now
 	}
@@ -536,7 +536,7 @@ func (s *Server) deleteAuthProfile(r *http.Request) (*proto.AuthLogout, error) {
 			continue
 		}
 		if err := s.wipeAuth(ctx, sb, agent); err != nil {
-			s.log.Warn("a sandbox still has the session of a deleted login", "sandbox", sb.ID, "agent", agent, "err", err)
+			s.log.WarnContext(ctx, "a sandbox still has the session of a deleted login", "sandbox", sb.ID, "agent", agent, "err", err)
 			out.Failed = append(out.Failed, sb.ID)
 			continue
 		}

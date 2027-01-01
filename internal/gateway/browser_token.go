@@ -256,6 +256,7 @@ func (s *Server) fromBrowser(w http.ResponseWriter, r *http.Request, action, tok
 		s.writeErr(w, r, err)
 		return
 	}
+	identify(ctx, c)
 	// What a browser adds is for the gateway alone.
 	r = r.Clone(context.WithValue(context.WithValue(ctx, callerKey, c), browserKey{}, b))
 	r.URL.RawQuery = q.Encode()
@@ -301,7 +302,8 @@ func (s *Server) preflight(w http.ResponseWriter, r *http.Request) bool {
 	}
 	if s.fromOurPage(w, r) {
 		w.Header().Set("Access-Control-Allow-Methods", "GET, PUT")
-		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+		// Traceparent and Tracestate: the page's own trace goes on here.
+		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Traceparent, Tracestate")
 		w.Header().Set("Access-Control-Max-Age", preflightAge)
 		w.WriteHeader(http.StatusNoContent)
 	}
@@ -414,7 +416,7 @@ func (s *Server) forgetBrowser(ctx context.Context, b *browserSession) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if err := s.cfg.Store.DeleteBrowserToken(ctx, b.hash); err != nil {
-		s.log.Warn("a used browser token stays in the store until it expires", "err", err)
+		s.log.WarnContext(ctx, "a used browser token stays in the store until it expires", "err", err)
 	}
 }
 
@@ -435,13 +437,13 @@ func (s *Server) browserLoop() {
 		ctx, cancel := context.WithTimeout(s.baseCtx, s.cfg.OwnerCheck+5*time.Second)
 		err := s.checkBrowsers(ctx)
 		if err != nil && s.baseCtx.Err() == nil {
-			s.log.Warn("what browsers have open can't be checked", "err", err)
+			s.log.WarnContext(ctx, "what browsers have open can't be checked", "err", err)
 		}
 		if now := time.Now().UTC(); err == nil && now.Sub(pruned) >= browserPrune {
 			if err := s.cfg.Store.PruneBrowserTokens(ctx, now); err == nil {
 				pruned = now
 			} else if s.baseCtx.Err() == nil {
-				s.log.Warn("expired browser tokens are still there", "err", err)
+				s.log.WarnContext(ctx, "expired browser tokens are still there", "err", err)
 			}
 		}
 		cancel()

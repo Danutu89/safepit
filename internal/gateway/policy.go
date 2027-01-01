@@ -388,7 +388,7 @@ func (s *Server) lockEgress(ctx context.Context, id string) (func(), error) {
 				ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), usageTimeout)
 				defer cancel()
 				if err := ls.ReleaseLease(ctx, name, holder); err != nil {
-					s.log.Warn("release egress lease", "sandbox", id, "err", err)
+					s.log.WarnContext(ctx, "release egress lease", "sandbox", id, "err", err)
 				}
 				unlock()
 			}, nil
@@ -484,16 +484,16 @@ func (s *Server) replaceEgress(ctx context.Context, c caller, id string, change 
 			err = s.setEgress(ctx, sb.ID, sealed, uses)
 		}
 		if err != nil {
-			s.log.Warn("the secrets of a sandbox are not on record, and will be sent again", "sandbox", sb.ID, "err", err)
+			s.log.WarnContext(ctx, "the secrets of a sandbox are not on record, and will be sent again", "sandbox", sb.ID, "err", err)
 		}
 		return next, nil
 	}
 	if err := s.cfg.Store.SetSandboxEgress(ctx, sb.ID, sb.EgressPolicy, notKnown(cur)...); err != nil && !errors.Is(err, store.ErrNotFound) {
-		s.log.Error("egress policy on record is not the one on the node", "sandbox", sb.ID, "err", err)
+		s.log.ErrorContext(ctx, "egress policy on record is not the one on the node", "sandbox", sb.ID, "err", err)
 	}
 	if !nodeDidNothing(failed) && cur != nil {
 		if err := s.pushEgress(ctx, nc, sb.ID, cur); err != nil && !nodeDidNothing(err) {
-			s.log.Error("node may have an egress policy that was refused to the client", "sandbox", sb.ID, "node", sb.NodeID, "err", err)
+			s.log.ErrorContext(ctx, "node may have an egress policy that was refused to the client", "sandbox", sb.ID, "node", sb.NodeID, "err", err)
 		}
 	}
 	return nil, failed

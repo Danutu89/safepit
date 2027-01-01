@@ -76,7 +76,7 @@ func (n *Node) importImage(ctx context.Context, turn *importTurn, s runtime.Save
 	}
 	defer func() {
 		if err := os.RemoveAll(work); err != nil {
-			n.log.Warn("an imported image is still on the disk", "dir", work, "err", err)
+			n.log.WarnContext(ctx, "an imported image is still on the disk", "dir", work, "err", err)
 		}
 	}()
 	root, layers := filepath.Join(work, "rootfs"), filepath.Join(work, "layers")
@@ -125,7 +125,7 @@ func (n *Node) importImage(ctx context.Context, turn *importTurn, s runtime.Save
 			res.Env[k] = v
 		}
 	}
-	n.log.Info("image imported", "snapshot", id, "image", ref.String(), "digest", img.Digest, "bytes", res.SizeBytes)
+	n.log.InfoContext(ctx, "image imported", "snapshot", id, "image", ref.String(), "digest", img.Digest, "bytes", res.SizeBytes)
 	return res, nil
 }
 

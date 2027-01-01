@@ -36,6 +36,7 @@ import (
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/runtime"
 	"github.com/Danutu89/safepit/internal/snapshot"
+	"github.com/Danutu89/safepit/internal/telemetry"
 	"github.com/Danutu89/safepit/internal/transport"
 	"github.com/Danutu89/safepit/internal/version"
 )
@@ -361,6 +362,9 @@ func New(cfg Config) *Node {
 // ID returns the node id.
 func (n *Node) ID() string { return n.cfg.ID }
 
+// Runtime is the name of the runtime of the node: firecracker, gvisor or local.
+func (n *Node) Runtime() string { return n.cfg.Runtime.Name() }
+
 // cpuTemplate is the runtime's CPU template (Firecracker), empty otherwise.
 func (n *Node) cpuTemplate() string {
 	if r, ok := n.cfg.Runtime.(interface{ CPUTemplateName() string }); ok {
@@ -640,7 +644,7 @@ func (n *Node) newEntryWith(id string, policy *proto.EgressPolicy, proxy *egress
 		}
 		return e.out.dialed(n.cfg.Runtime.Dial(ctx, e.vm(), port))
 	}
-	e.guestCli = &guest.Client{Base: "http://guest", HTTP: &http.Client{Transport: staysHere{e.guestRT}}, MaxResponse: 1 << 20}
+	e.guestCli = &guest.Client{Base: "http://guest", HTTP: &http.Client{Transport: tracedGuest{staysHere{e.guestRT}}}, MaxResponse: 1 << 20}
 	return e
 }
 
@@ -679,7 +683,7 @@ func (n *Node) abandon(ctx context.Context, e *entry) {
 	dctx, cancel := detach(ctx)
 	defer cancel()
 	if err := n.cfg.Runtime.Destroy(dctx, e.vm()); err != nil && !errors.Is(err, runtime.ErrNotFound) {
-		n.log.Error("sandbox that failed to start is still in the runtime", "sandbox", e.id, "err", err)
+		n.log.ErrorContext(ctx, "sandbox that failed to start is still in the runtime", "sandbox", e.id, "err", err)
 		n.stuck(e)
 		return
 	}
@@ -689,7 +693,10 @@ func (n *Node) abandon(ctx context.Context, e *entry) {
 
 // Create boots a sandbox with its own egress proxy.
 func (n *Node) Create(ctx context.Context, req proto.NodeCreateRequest) (_ *proto.NodeSandbox, err error) {
-	defer n.cfg.Metrics.Time("create")(&err)
+	ctx, end := n.op(ctx, "create", sandboxAttr(req.ID), telemetry.String("safepit.template", req.Template),
+		telemetry.Int("safepit.vcpus", req.VCPUs), telemetry.Int("safepit.memory_mib", req.MemoryMiB), telemetry.Int("safepit.disk_mib", req.DiskMiB),
+		telemetry.Int("safepit.env.count", len(req.Env)), telemetry.Bool("safepit.run", req.Run != nil))
+	defer end(&err)
 	if req.ID == "" {
 		return nil, publicError("id is required")
 	}
@@ -704,10 +711,13 @@ func (n *Node) Create(ctx context.Context, req proto.NodeCreateRequest) (_ *prot
 		n.end(e)
 		return nil, err
 	}
+	_, proxied := step(ctx, "node.egress_setup", telemetry.Bool("safepit.egress.intercept", interceptEnabled(e.policy)), telemetry.Int("safepit.egress.credential.count", credentialCount(e.policy)))
 	if err := n.startProxy(e); err != nil {
+		proxied(&err)
 		n.end(e)
 		return nil, err
 	}
+	proxied(nil)
 	env := withPolicyEnv(maps.Clone(req.Env), e.policy)
 	e.setSpec(runtime.Spec{
 		ID:         req.ID,
@@ -727,6 +737,9 @@ func (n *Node) Create(ctx context.Context, req proto.NodeCreateRequest) (_ *prot
 	if err != nil {
 		n.abandon(ctx, e)
 		return nil, err
+	}
+	if inst != nil {
+		telemetry.SpanFrom(ctx).Set(telemetry.String("safepit.create.path", inst.Path))
 	}
 	if inst != nil && inst.GuestTold {
 		n.guestTold(e, nil)
@@ -913,7 +926,7 @@ func (n *Node) syncGuest(ctx context.Context, e *entry) error {
 	if err != nil {
 		return fmt.Errorf("clock and entropy: %w", err)
 	}
-	n.log.Debug("guest synced", "sandbox", e.id, "clock_set", res.ClockSet, "reseeded", res.Reseeded)
+	n.log.DebugContext(ctx, "guest synced", "sandbox", e.id, "clock_set", res.ClockSet, "reseeded", res.Reseeded)
 	return nil
 }
 
@@ -1088,7 +1101,7 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 			if errors.Is(err, runtime.ErrSnapshotUsed) {
 				// Resuming that snapshot again would pair its memory with a
 				// newer disk, and nothing runs: the sandbox is lost.
-				n.log.Error("sandbox lost: its guest may have run before its wake failed", "sandbox", e.id, "err", err)
+				n.log.ErrorContext(ctx, "sandbox lost: its guest may have run before its wake failed", "sandbox", e.id, "err", err)
 				n.stuck(e)
 				n.cfg.Metrics.Lost("its guest may have run before its wake failed")
 				n.tell(ctx, e, proto.EventSandboxError, "its guest may have run before its wake failed")
@@ -1097,7 +1110,7 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 			didNotRun()
 			e.leftover = true
 			if cerr := n.clearLeftover(ctx, e); cerr != nil {
-				n.log.Error("sandbox that failed to resume is still in the runtime", "sandbox", e.id, "err", cerr)
+				n.log.ErrorContext(ctx, "sandbox that failed to resume is still in the runtime", "sandbox", e.id, "err", cerr)
 			}
 			return err
 		}
@@ -1127,7 +1140,8 @@ func (n *Node) ensureRunning(ctx context.Context, e *entry) error {
 // hibernateSnapshot writes e's snapshot for its hibernation: the runtime gives
 // the store the sandbox's own files where it can (runtime.Hibernator).
 func (n *Node) hibernateSnapshot(ctx context.Context, e *entry, store snapshot.SnapshotStore) (_ *snapshot.Manifest, err error) {
-	defer n.cfg.Metrics.Time("hibernate")(&err)
+	ctx, end := n.op(ctx, "hibernate", sandboxAttr(e.id))
+	defer end(&err)
 	if h, ok := n.cfg.Runtime.(runtime.Hibernator); ok {
 		return h.Hibernate(ctx, e.vm(), store, hibernatePrefix(e.id))
 	}
@@ -1137,7 +1151,8 @@ func (n *Node) hibernateSnapshot(ctx context.Context, e *entry, store snapshot.S
 // wake restores e from the snapshot of its hibernation, which the runtime may
 // take back instead of copying it.
 func (n *Node) wake(ctx context.Context, e *entry, store snapshot.SnapshotStore) (_ *runtime.Instance, err error) {
-	defer n.cfg.Metrics.Time("wake")(&err)
+	ctx, end := n.op(ctx, "wake", sandboxAttr(e.id))
+	defer end(&err)
 	spec := e.spec
 	// Only the next hibernation, which waits for the memory, and Destroy touch it.
 	spec.OwnSnapshot = true
@@ -1201,14 +1216,15 @@ func (n *Node) pauseWiping(ctx context.Context, e *entry, wipe bool) error {
 			n.putBack(ctx, e)
 			return fmt.Errorf("node: not paused, its snapshot could have an agent session: %w", err)
 		}
-		n.log.Warn("agent session not read before a pause", "sandbox", e.id, "err", err)
+		n.log.WarnContext(ctx, "agent session not read before a pause", "sandbox", e.id, "err", err)
 	}
 	return n.pauseVM(ctx, e)
 }
 
 // pauseVM is what pauseLocked does once the sessions are read.
 func (n *Node) pauseVM(ctx context.Context, e *entry) (err error) {
-	defer n.cfg.Metrics.Time("pause")(&err)
+	ctx, end := n.op(ctx, "pause", sandboxAttr(e.id))
+	defer end(&err)
 	e.guestRT.CloseIdleConnections() // the guest still sees that they end
 	if err := n.cfg.Runtime.Pause(ctx, e.vm()); err != nil {
 		n.putBack(ctx, e)
@@ -1265,7 +1281,8 @@ func (n *Node) Fork(ctx context.Context, id, newID string) (*proto.NodeSandbox, 
 
 // ForkAs is Fork for a copy that may differ from its source.
 func (n *Node) ForkAs(ctx context.Context, id string, req proto.NodeForkRequest) (_ *proto.NodeSandbox, err error) {
-	defer n.cfg.Metrics.Time("fork")(&err)
+	ctx, end := n.op(ctx, "fork", sandboxAttr(req.NewID), telemetry.String("safepit.fork.source.id", id))
+	defer end(&err)
 	newID := req.NewID
 	src, err := n.lock(id)
 	if err != nil {
@@ -1462,7 +1479,7 @@ func (n *Node) deletePrefix(ctx context.Context, store snapshot.SnapshotStore, p
 	var firstErr error
 	for _, in := range infos {
 		if err := remove(in.Key); err != nil {
-			n.log.Warn("snapshot cleanup: delete failed", "key", in.Key, "err", err)
+			n.log.WarnContext(ctx, "snapshot cleanup: delete failed", "key", in.Key, "err", err)
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -1471,7 +1488,7 @@ func (n *Node) deletePrefix(ctx context.Context, store snapshot.SnapshotStore, p
 	// Blocks that only the deleted lists named: the next sweep retries.
 	if sw, ok := store.(snapshot.Sweeper); ok && firstErr == nil {
 		if err := sw.Sweep(ctx, prefix); err != nil {
-			n.log.Warn("snapshot cleanup: sweep failed", "prefix", prefix, "err", err)
+			n.log.WarnContext(ctx, "snapshot cleanup: sweep failed", "prefix", prefix, "err", err)
 		}
 	}
 	return firstErr
@@ -1485,7 +1502,7 @@ func (n *Node) cleanupSnapshotPrefix(prefix string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := n.DeleteSnapshotPrefix(ctx, prefix); err != nil {
-		n.log.Warn("snapshot cleanup failed", "prefix", prefix, "err", err)
+		n.log.WarnContext(ctx, "snapshot cleanup failed", "prefix", prefix, "err", err)
 	}
 }
 
@@ -1495,7 +1512,8 @@ func (n *Node) cleanupSnapshotPrefix(prefix string) {
 // so a failed fork does not leak objects in the shared store, unless others
 // start from them too.
 func (n *Node) RestoreSnapshot(ctx context.Context, req proto.NodeRestoreRequest) (_ *proto.NodeSandbox, err error) {
-	defer n.cfg.Metrics.Time("restore")(&err)
+	ctx, end := n.op(ctx, "restore", sandboxAttr(req.ID))
+	defer end(&err)
 	if req.ID == "" || req.ManifestPrefix == "" {
 		return nil, publicError("id and manifest_prefix are required")
 	}
@@ -1648,12 +1666,13 @@ func (n *Node) ExpireIdle(ctx context.Context, id string, idle time.Duration) er
 	if err := n.destroyLocked(ctx, e); err != nil {
 		return err
 	}
-	n.log.Info("deleted for being idle", "sandbox", id)
+	n.log.InfoContext(ctx, "deleted for being idle", "sandbox", id)
 	return nil
 }
 
 func (n *Node) destroyLocked(ctx context.Context, e *entry) (err error) {
-	defer n.cfg.Metrics.Time("destroy")(&err)
+	ctx, end := n.op(ctx, "destroy", sandboxAttr(e.id))
+	defer end(&err)
 	ctx, cancel := detach(ctx)
 	defer cancel()
 	// First, or the next start would bring the sandbox back.
@@ -1678,13 +1697,13 @@ func (n *Node) destroyLocked(ctx context.Context, e *entry) (err error) {
 	n.dropKey(e.id)
 	if n.cfg.Snapshots != nil {
 		if err := n.DeleteSnapshotPrefix(ctx, "sandboxes/"+e.id+"/"); err != nil {
-			n.log.Error("snapshots of a destroyed sandbox are still in the store", "sandbox", e.id, "err", err)
+			n.log.ErrorContext(ctx, "snapshots of a destroyed sandbox are still in the store", "sandbox", e.id, "err", err)
 			return nil
 		}
 	}
 	if n.records != nil {
 		if err := n.records.forget(e.id); err != nil {
-			n.log.Warn("the mark of a destroyed sandbox is still there", "sandbox", e.id, "err", err)
+			n.log.WarnContext(ctx, "the mark of a destroyed sandbox is still there", "sandbox", e.id, "err", err)
 		}
 	}
 	return nil
@@ -1896,7 +1915,7 @@ func (s *silence) grow(asked, now time.Time) (first bool) {
 func (n *Node) reapOne(ctx context.Context, e *entry) {
 	if err := n.checkEnded(e); err != nil {
 		if err := n.destroyLocked(ctx, e); err != nil {
-			n.log.Warn("sandbox that ended is still in the runtime", "sandbox", e.id, "err", err)
+			n.log.WarnContext(ctx, "sandbox that ended is still in the runtime", "sandbox", e.id, "err", err)
 		}
 		return
 	}
@@ -1905,7 +1924,7 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 	case proto.StateRunning:
 		if !e.suspendedAt.IsZero() { // its pause failed
 			if err := n.pauseSuspended(ctx, e); err != nil {
-				n.log.Error("a sandbox of a suspended owner still runs", "sandbox", e.id, "err", err)
+				n.log.ErrorContext(ctx, "a sandbox of a suspended owner still runs", "sandbox", e.id, "err", err)
 				return
 			}
 			n.keep(e)
@@ -1950,12 +1969,12 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 		}
 		if err != nil {
 			if e.silence.grow(now, time.Now()) {
-				n.log.Warn("auto-pause: the guest does not answer, so it stays running; is it out of memory?", "sandbox", e.id, "err", err)
+				n.log.WarnContext(ctx, "auto-pause: the guest does not answer, so it stays running; is it out of memory?", "sandbox", e.id, "err", err)
 			}
 			return
 		}
 		if !e.silence.since.IsZero() {
-			n.log.Info("auto-pause: the guest answers again", "sandbox", e.id, "after", now.Sub(e.silence.since).Round(time.Second))
+			n.log.InfoContext(ctx, "auto-pause: the guest answers again", "sandbox", e.id, "after", now.Sub(e.silence.since).Round(time.Second))
 			e.silence = silence{}
 		}
 		// in_flight counts streaming execs and file transfers; background
@@ -1973,13 +1992,13 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 			return // a later tick pauses it
 		}
 		if err := n.pauseLocked(ctx, e); err != nil {
-			n.log.Warn("auto-pause failed", "sandbox", e.id, "err", err)
+			n.log.WarnContext(ctx, "auto-pause failed", "sandbox", e.id, "err", err)
 			return
 		}
 		e.setPausedBy(proto.PausedByIdle)
 		n.keep(e)
 		n.tell(ctx, e, proto.EventSandboxPaused, proto.PausedByIdle)
-		n.log.Info("auto-paused", "sandbox", e.id)
+		n.log.InfoContext(ctx, "auto-paused", "sandbox", e.id)
 	case proto.StatePaused:
 		if !n.hibernates() || e.clock.unread || now.Sub(e.pausedAt) < n.cfg.HibernateAfter && !n.sleep.on() {
 			return
@@ -1992,34 +2011,39 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 		if n.records != nil && n.records.err != nil {
 			return // logged by New: nobody could resume it after a restart
 		}
+		// The whole of it, with its logs: the snapshot (node.hibernate), the end of
+		// the VM, the record.
+		var span *telemetry.Span
+		ctx, span = telemetry.Start(ctx, "node.hibernation", sandboxAttr(e.id), telemetry.String("safepit.runtime", n.cfg.Runtime.Name()))
+		defer span.End()
 		if e.manifest == nil {
 			store, err := n.storeToSleep(ctx, e)
 			if err == errNoKeyYet {
 				return // it was logged, and the next tick asks again
 			}
 			if err != nil {
-				n.log.Warn("hibernate: no key for the snapshot", "sandbox", e.id, "err", err)
+				n.log.WarnContext(ctx, "hibernate: no key for the snapshot", "sandbox", e.id, "err", err)
 				return
 			}
 			if err := n.beginHibernation(e); err != nil {
-				n.log.Warn("hibernate: state directory", "sandbox", e.id, "err", err)
+				n.log.WarnContext(ctx, "hibernate: state directory", "sandbox", e.id, "err", err)
 				return
 			}
 			m, err := n.hibernateSnapshot(ctx, e, store)
 			if err != nil {
-				n.log.Warn("hibernate: snapshot failed", "sandbox", e.id, "err", err)
+				n.log.WarnContext(ctx, "hibernate: snapshot failed", "sandbox", e.id, "err", err)
 				return
 			}
 			e.manifest = m
 		}
 		if err := n.recordHibernation(ctx, e); err != nil {
-			n.log.Warn("hibernate: the sandbox stays paused, its record can't be saved", "sandbox", e.id, "err", err)
+			n.log.WarnContext(ctx, "hibernate: the sandbox stays paused, its record can't be saved", "sandbox", e.id, "err", err)
 			return
 		}
 		// The snapshot stays good while the sandbox is paused: when only this
 		// step fails, the next tick tries just this step again.
 		if err := n.cfg.Runtime.Destroy(ctx, e.vm()); err != nil && !errors.Is(err, runtime.ErrNotFound) {
-			n.log.Warn("hibernate: destroy failed", "sandbox", e.id, "err", err)
+			n.log.WarnContext(ctx, "hibernate: destroy failed", "sandbox", e.id, "err", err)
 			return
 		}
 		e.state.set(proto.StateHibernated)
@@ -2027,19 +2051,19 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 		n.saveHistory(e)
 		n.tell(ctx, e, proto.EventSandboxStopped, e.pauseReason())
 		if err := n.unkeep(e); err != nil {
-			n.log.Warn("hibernate: the running record is still there", "sandbox", e.id, "err", err)
+			n.log.WarnContext(ctx, "hibernate: the running record is still there", "sandbox", e.id, "err", err)
 		}
-		n.log.Info("hibernated", "sandbox", e.id)
+		n.log.InfoContext(ctx, "hibernated", "sandbox", e.id)
 	case proto.StateHibernated:
 		if e.stored.Load() == 0 {
 			n.noteStored(ctx, e)
 		}
 		if err := n.clearLeftover(ctx, e); err != nil {
-			n.log.Warn("sandbox that failed to resume is still in the runtime", "sandbox", e.id, "err", err)
+			n.log.WarnContext(ctx, "sandbox that failed to resume is still in the runtime", "sandbox", e.id, "err", err)
 		}
 		// Only after a failed resume whose record could not be put back.
 		if err := n.recordHibernation(ctx, e); err != nil {
-			n.log.Warn("a hibernated sandbox has no record", "sandbox", e.id, "err", err)
+			n.log.WarnContext(ctx, "a hibernated sandbox has no record", "sandbox", e.id, "err", err)
 		}
 		n.saveHistory(e)
 	case proto.StateError: // see stuck
@@ -2047,7 +2071,7 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 			return
 		}
 		if err := n.destroyLocked(ctx, e); err != nil {
-			n.log.Warn("sandbox still in the runtime", "sandbox", e.id, "err", err)
+			n.log.WarnContext(ctx, "sandbox still in the runtime", "sandbox", e.id, "err", err)
 		}
 	}
 }
@@ -2235,7 +2259,7 @@ func (n *Node) Handler() http.Handler {
 	n.moveRoutes(mux)
 	mux.HandleFunc("/internal/v1/sandboxes/{id}/guest/{path...}", n.serveGuest)
 	mux.HandleFunc("/internal/v1/sandboxes/{id}/preview/{port}/{path...}", n.servePreview)
-	return n.auth(n.tracked(n.gated(n.unlessMoving(mux))))
+	return n.traced(n.auth(n.tracked(n.gated(n.unlessMoving(telemetry.Routed(mux))))))
 }
 
 func (n *Node) auth(h http.Handler) http.Handler {
@@ -2248,6 +2272,7 @@ func (n *Node) auth(h http.Handler) http.Handler {
 			writeErr(w, http.StatusUnauthorized, errors.New("bad node token"))
 			return
 		}
+		telemetry.Adopt(r.Context()) // its context is the gateway's
 		h.ServeHTTP(w, withActor(r))
 	})
 }
@@ -2348,6 +2373,7 @@ func (n *Node) serveGuest(w http.ResponseWriter, r *http.Request) {
 	w = noteInput(w, req, e)
 	req = leaves(req, true)
 	rec := n.recordExec(e, body, byIn(r.Context()))
+	rec.traceExec(telemetry.SpanFrom(r.Context()))
 	defer rec.finish()
 	path := "/" + r.PathValue("path")
 	rp := &httputil.ReverseProxy{

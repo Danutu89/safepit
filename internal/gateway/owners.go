@@ -155,7 +155,7 @@ func (s *Server) noteSize(ctx context.Context, sb *store.Sandbox, size *proto.Si
 	}
 	sb.VCPUs, sb.MemoryMiB, sb.DiskMiB = size.VCPUs, size.MemoryMiB, size.DiskMiB
 	if err := s.cfg.Store.SetSandboxSize(context.WithoutCancel(ctx), sb.ID, size.VCPUs, size.MemoryMiB, size.DiskMiB); err != nil && !errors.Is(err, store.ErrNotFound) {
-		s.log.Warn("the size of a sandbox is not recorded", "sandbox", sb.ID, "err", err)
+		s.log.WarnContext(ctx, "the size of a sandbox is not recorded", "sandbox", sb.ID, "err", err)
 	}
 }
 

@@ -254,7 +254,7 @@ func (s *Server) attempt(d store.Delivery) {
 	ok, err := s.cfg.Store.ClaimDelivery(ctx, d, time.Now().UTC().Add(webhookClaim))
 	if err != nil || !ok {
 		if err != nil && ctx.Err() == nil {
-			s.log.Warn("webhooks: could not begin a delivery, will retry", "delivery", d.ID, "err", err)
+			s.log.WarnContext(ctx, "webhooks: could not begin a delivery, will retry", "delivery", d.ID, "err", err)
 		}
 		return
 	}
@@ -279,13 +279,13 @@ func (s *Server) attempt(d store.Delivery) {
 		d.State, d.DoneAt = store.DeliveryDelivered, &now
 	case d.Attempts > len(webhookPauses) || now.Sub(d.CreatedAt) > webhookGiveUp:
 		d.State, d.DoneAt, d.Error = store.DeliveryFailed, &now, deliveryError(err)
-		s.log.Warn("webhook delivery given up", "webhook", d.WebhookID, "delivery", d.ID, "attempts", d.Attempts, "err", d.Error)
+		s.log.WarnContext(ctx, "webhook delivery given up", "webhook", d.WebhookID, "delivery", d.ID, "attempts", d.Attempts, "err", d.Error)
 	default:
 		pause := webhookPauses[d.Attempts-1]
 		d.NextAttempt, d.Error = now.Add(pause+rand.N(pause/5)), deliveryError(err)
 	}
 	if err := s.cfg.Store.FinishDelivery(ctx, d); err != nil && ctx.Err() == nil {
-		s.log.Warn("webhooks: the end of a delivery is not recorded, it goes out again", "delivery", d.ID, "err", err)
+		s.log.WarnContext(ctx, "webhooks: the end of a delivery is not recorded, it goes out again", "delivery", d.ID, "err", err)
 	}
 }
 
@@ -345,9 +345,9 @@ func (s *Server) pruneSent(ctx context.Context, now time.Time) {
 	}
 	s.hooksPrunedAt = now
 	if _, err := s.cfg.Store.PruneDeliveries(ctx, now.Add(-webhookKept)); err != nil && ctx.Err() == nil {
-		s.log.Warn("old webhook deliveries are still in the store, will retry", "err", err)
+		s.log.WarnContext(ctx, "old webhook deliveries are still in the store, will retry", "err", err)
 	}
 	if _, err := s.cfg.Store.PruneCalls(ctx, now); err != nil && ctx.Err() == nil {
-		s.log.Warn("old Idempotency-Keys are still in the store, will retry", "err", err)
+		s.log.WarnContext(ctx, "old Idempotency-Keys are still in the store, will retry", "err", err)
 	}
 }

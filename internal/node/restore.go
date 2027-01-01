@@ -90,7 +90,7 @@ func (n *Node) RestoreInPlaceAs(ctx context.Context, id string, req proto.NodeIn
 	if hibernated {
 		n.cleanupSnapshotPrefix(hibernatePrefix(e.id))
 	}
-	n.log.Info("restored in place", "sandbox", e.id, "snapshot", snap)
+	n.log.InfoContext(ctx, "restored in place", "sandbox", e.id, "snapshot", snap)
 	return n.view(e), nil
 }
 

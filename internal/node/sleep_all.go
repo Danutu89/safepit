@@ -55,7 +55,7 @@ func (n *Node) sleepAsked(ctx context.Context, id *string) {
 	was := s.id
 	s.id, s.err, s.stop = *id, "", nil
 	if *id == "" {
-		n.log.Info("the sandboxes may wake again")
+		n.log.InfoContext(ctx, "the sandboxes may wake again")
 		return
 	}
 	switch {
@@ -66,11 +66,11 @@ func (n *Node) sleepAsked(ctx context.Context, id *string) {
 	}
 	defer n.beatNow()
 	if s.err != "" {
-		n.log.Error("the sandboxes can't be put to sleep", "err", s.err)
+		n.log.ErrorContext(ctx, "the sandboxes can't be put to sleep", "err", s.err)
 		return
 	}
 	if was == "" {
-		n.log.Info("all sandboxes are put to sleep, and none may wake until this node has restarted")
+		n.log.InfoContext(ctx, "all sandboxes are put to sleep, and none may wake until this node has restarted")
 	}
 	ctx, s.stop = context.WithCancel(ctx)
 	go n.sleepNow(ctx)
@@ -89,7 +89,7 @@ func (n *Node) sleepNow(ctx context.Context) {
 	for pause := sleepAllPause; ctx.Err() == nil; pause = min(2*pause, sleepAllMaxPause) {
 		n.reap(ctx)
 		if len(n.awakeNow()) == 0 {
-			n.log.Info("all sandboxes sleep")
+			n.log.InfoContext(ctx, "all sandboxes sleep")
 			n.beatNow()
 			return // the reaper sees to what was still being made
 		}
@@ -107,7 +107,7 @@ func (n *Node) pauseToSleep(ctx context.Context, e *entry) {
 	n.askOlder(MsgCut, e.id)
 	n.trimForPause(ctx, e)
 	if err := n.pauseLocked(ctx, e); err != nil {
-		n.log.Warn("a sandbox is not put to sleep, will retry", "sandbox", e.id, "err", err)
+		n.log.WarnContext(ctx, "a sandbox is not put to sleep, will retry", "sandbox", e.id, "err", err)
 		return
 	}
 	e.setPausedBy(proto.PausedByIdle)

@@ -122,7 +122,7 @@ func (s *Server) runCall(w http.ResponseWriter, r *http.Request, call store.Idem
 			return err
 		})
 		if err != nil {
-			s.log.Error("the end of a request with an Idempotency-Key is not recorded", "method", r.Method, "path", r.URL.Path, "err", err)
+			s.log.ErrorContext(ctx, "the end of a request with an Idempotency-Key is not recorded", "method", r.Method, "path", r.URL.Path, "err", err)
 			if !errors.Is(err, store.ErrNotFound) {
 				s.later("the end of a request with an Idempotency-Key", call.ID, f)
 			}
@@ -160,7 +160,7 @@ func (s *Server) renewCall(call store.IdempotentCall, stop <-chan struct{}) {
 			err := s.cfg.Store.RenewCall(ctx, call.ID, call.Token, time.Now().UTC().Add(callLock))
 			cancel()
 			if err != nil && s.baseCtx.Err() == nil {
-				s.log.Warn("a request with an Idempotency-Key is not renewed, will retry", "err", err)
+				s.log.WarnContext(ctx, "a request with an Idempotency-Key is not renewed, will retry", "err", err)
 			}
 		}
 	}

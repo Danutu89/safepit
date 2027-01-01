@@ -113,7 +113,7 @@ func NewLocal(baseDir string) (*Local, error) {
 
 func (l *Local) Name() string { return "local" }
 
-func (l *Local) Create(ctx context.Context, spec Spec) (*Instance, error) {
+func (l *Local) createVM(ctx context.Context, spec Spec) (*Instance, error) {
 	return l.create(ctx, spec, nil)
 }
 
@@ -351,7 +351,7 @@ func (l *Local) Restore(ctx context.Context, spec Spec, store snapshot.SnapshotS
 	})
 }
 
-func (l *Local) Destroy(ctx context.Context, id string) error {
+func (l *Local) destroyVM(ctx context.Context, id string) error {
 	l.mu.Lock()
 	in, ok := l.insts[id]
 	delete(l.insts, id)

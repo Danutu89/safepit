@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Danutu89/safepit/internal/proto"
+	"github.com/Danutu89/safepit/internal/telemetry"
 )
 
 // The node remembers what ran in a sandbox through exec, and the end of what
@@ -149,6 +150,7 @@ type recorder struct {
 	// ended, set by scan, says that the answer had everything.
 	ended bool
 	done  bool
+	span  *telemetry.Span // of the request, nil when it isn't sent
 }
 
 // execBody reads the request of an exec to be recorded, and leaves r as it was.
@@ -322,6 +324,7 @@ func (r *recorder) finish() {
 			rec.ExitCode = new(int)
 		}
 	}
+	r.tracedEnd()
 	r.run.stdout.pack()
 	r.run.stderr.pack()
 	if r.h.ended != nil {

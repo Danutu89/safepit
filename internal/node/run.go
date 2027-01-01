@@ -164,7 +164,7 @@ func (n *Node) runIs(ctx context.Context, e *entry, next proto.SandboxRun, now t
 	if next.ExitCode != nil {
 		args = append(args, "exit_code", *next.ExitCode)
 	}
-	n.log.Info("the command of a sandbox has ended", args...)
+	n.log.InfoContext(ctx, "the command of a sandbox has ended", args...)
 }
 
 // tendRun is the reaper's part for a sandbox that runs. It reports whether it
@@ -181,7 +181,7 @@ func (n *Node) tendRun(ctx context.Context, e *entry, now time.Time) bool {
 		}
 		if err != nil {
 			if e.run.silence.grow(now, time.Now()) {
-				n.log.Warn("the guest doesn't say how the command of the sandbox goes", "sandbox", e.id, "err", err)
+				n.log.WarnContext(ctx, "the guest doesn't say how the command of the sandbox goes", "sandbox", e.id, "err", err)
 			}
 			return false
 		}
@@ -192,7 +192,7 @@ func (n *Node) tendRun(ctx context.Context, e *entry, now time.Time) bool {
 		return false
 	}
 	if err := n.pauseLocked(ctx, e); err != nil {
-		n.log.Warn("a sandbox whose command has ended is not paused", "sandbox", e.id, "err", err)
+		n.log.WarnContext(ctx, "a sandbox whose command has ended is not paused", "sandbox", e.id, "err", err)
 		return false
 	}
 	e.setPausedBy(proto.PausedByExit)
@@ -215,7 +215,7 @@ func (n *Node) pausedAfterRun(e *entry) {
 // command has not ended. Caller holds e.op.
 func (n *Node) refuseWhileRun(ctx context.Context, e *entry) error {
 	if err := n.lookAtRun(ctx, e); err != nil {
-		n.log.Debug("the guest doesn't say how the command of the sandbox goes", "sandbox", e.id, "err", err)
+		n.log.DebugContext(ctx, "the guest doesn't say how the command of the sandbox goes", "sandbox", e.id, "err", err)
 	}
 	if r := e.run.shown.Load(); r != nil && r.State == proto.RunRunning {
 		return errStillRuns

@@ -300,7 +300,7 @@ func (n *Node) rebuild(ctx context.Context, e *entry, keep []string, r *rebuild)
 		return err
 	}
 	n.replaceBy(e, next)
-	n.log.Info("rebuilt", "sandbox", e.id, "template", e.spec.Template)
+	n.log.InfoContext(ctx, "rebuilt", "sandbox", e.id, "template", e.spec.Template)
 	return nil
 }
 
@@ -472,7 +472,7 @@ func (n *Node) startServices(e *entry) {
 	if [ -f "$h" ] && [ -x "$h" ]; then "$h" </dev/null >/dev/null 2>&1; fi
 done`})
 	if err != nil || res.ExitCode != 0 {
-		n.log.Warn("services not started again after a failed rebuild", "sandbox", e.id, "exit", res.ExitCode, "err", err)
+		n.log.WarnContext(ctx, "services not started again after a failed rebuild", "sandbox", e.id, "exit", res.ExitCode, "err", err)
 	}
 }
 

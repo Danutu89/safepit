@@ -56,7 +56,7 @@ func (n *Node) Leave(ctx context.Context) {
 	select {
 	case <-told:
 	case <-t.C:
-		n.log.Warn("the gateway may not know that this node stops")
+		n.log.WarnContext(ctx, "the gateway may not know that this node stops")
 	case <-ctx.Done():
 	}
 }

@@ -143,7 +143,7 @@ func (s *Server) refreshed(ctx context.Context, owner string, auths []sandboxAut
 		uses[i].Version, uses[i].WrittenAt = sec.Version, sec.UpdatedAt
 		creds, err := s.credentials(sec)
 		if err != nil {
-			s.log.Error("a secret can't be read; was the cluster secret changed?", "owner", owner, "secret", name, "err", err)
+			s.log.ErrorContext(ctx, "a secret can't be read; was the cluster secret changed?", "owner", owner, "secret", name, "err", err)
 			uses[i].Error = "the secret can't be read; store it again"
 			continue
 		}
@@ -200,7 +200,7 @@ func (s *Server) rollOut(ctx context.Context) {
 	list, err := s.cfg.Store.ListSecretState(ctx, store.SecretsBehind)
 	if err != nil {
 		if ctx.Err() == nil {
-			s.log.Warn("sandboxes that need new secrets can't be listed", "err", err)
+			s.log.WarnContext(ctx, "sandboxes that need new secrets can't be listed", "err", err)
 		}
 		return
 	}
@@ -245,7 +245,7 @@ func (s *Server) rollOne(ctx context.Context, nc *nodeConn, id string) {
 		err = s.rollLocked(ctx, nc, id)
 	}
 	if err != nil && ctx.Err() == nil {
-		s.log.Warn("a sandbox didn't get the new value of a secret, will retry", "sandbox", id, "node", nc.id, "err", err)
+		s.log.WarnContext(ctx, "a sandbox didn't get the new value of a secret, will retry", "sandbox", id, "node", nc.id, "err", err)
 	}
 }
 
@@ -435,7 +435,7 @@ func (s *Server) matchLoop(ctx context.Context) {
 			err = s.cfg.Store.ReconcileSecretUses(ctx)
 		}
 		if err != nil && ctx.Err() == nil {
-			s.log.Warn("sandboxes can't be matched with secrets, will retry", "err", err)
+			s.log.WarnContext(ctx, "sandboxes can't be matched with secrets, will retry", "err", err)
 		}
 	}()
 }

@@ -119,7 +119,7 @@ func (f *Firecracker) ResizeMemory(ctx context.Context, id string, memMiB int) e
 		}
 		if back := f.plugMemory(ctx, api, dev.RequestedSizeMiB); back != nil {
 			// The guest may hold more than before: it keeps the room for it.
-			slog.Error("the memory limit of a sandbox is still raised", "sandbox", id, "err", back)
+			slog.ErrorContext(ctx, "the memory limit of a sandbox is still raised", "sandbox", id, "err", back)
 			return errors.Join(err, back)
 		}
 		return errors.Join(err, f.holdMemory(in, was))

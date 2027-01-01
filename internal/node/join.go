@@ -168,7 +168,7 @@ func (n *Node) Join(ctx context.Context, jc JoinConfig) error {
 		removeTokenLeftovers(n.cfg.TokenPath)
 		f, err := loadNodeTokenFile(n.cfg.TokenPath, jc.GatewayURL, n.cfg.ID)
 		if err != nil {
-			n.log.Warn("node token file ignored", "err", err)
+			n.log.WarnContext(ctx, "node token file ignored", "err", err)
 		} else if f.Token != "" {
 			n.installTokens(f.Token, f.Previous)
 		}
@@ -180,7 +180,7 @@ func (n *Node) Join(ctx context.Context, jc JoinConfig) error {
 	case err == nil:
 		n.joined(jc, resp)
 	case jc.KeepTrying:
-		n.log.Warn("the gateway can't be reached now", "err", err)
+		n.log.WarnContext(ctx, "the gateway can't be reached now", "err", err)
 		go n.keepRegistering(jc)
 	default:
 		n.stopDials()
@@ -282,7 +282,7 @@ func (n *Node) heartbeatOnce(ctx context.Context, jc JoinConfig) (proto.Heartbea
 					n.revertToPrevious(prev)
 					if n.cfg.TokenPath != "" {
 						if perr := saveNodeTokens(n.cfg.TokenPath, jc.GatewayURL, n.cfg.ID, prev, ""); perr != nil {
-							n.log.Warn("persist node token after fallback failed", "err", perr)
+							n.log.WarnContext(ctx, "persist node token after fallback failed", "err", perr)
 						}
 					}
 					resp, err = resp2, nil
@@ -314,7 +314,7 @@ func (n *Node) heartbeatOnce(ctx context.Context, jc JoinConfig) (proto.Heartbea
 			}
 			n.rotateToken(resp.NodeToken)
 		}
-		n.log.Info("node token rotated")
+		n.log.InfoContext(ctx, "node token rotated")
 	}
 	return resp, nil
 }
@@ -390,13 +390,13 @@ func (n *Node) heartbeatLoop(ctx context.Context, jc JoinConfig, every time.Dura
 			// The gateway restarted and forgot us (or the token was revoked):
 			// register again.
 			if _, rerr := n.Register(ctx, jc); rerr != nil {
-				n.log.Warn("re-register failed", "err", rerr)
+				n.log.WarnContext(ctx, "re-register failed", "err", rerr)
 				err = rerr
 			} else {
 				err = nil
 			}
 		} else if err != nil && ctx.Err() == nil {
-			n.log.Warn("heartbeat failed", "err", err)
+			n.log.WarnContext(ctx, "heartbeat failed", "err", err)
 		}
 		wait := every
 		if err != nil && ctx.Err() == nil {
@@ -459,7 +459,7 @@ func (n *Node) tunnelPool(ctx context.Context, jc JoinConfig, idle int) {
 			if err != nil {
 				unused.add(-1, 0)
 				if !extra && ctx.Err() == nil {
-					n.log.Debug("tunnel dial failed", "err", err)
+					n.log.DebugContext(ctx, "tunnel dial failed", "err", err)
 					pause(ctx, backoffFor(failures.Add(1)), registered)
 				}
 				return
