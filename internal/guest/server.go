@@ -119,6 +119,9 @@ type Server struct {
 	trimMu sync.Mutex // held by the trim that runs
 	caMu   sync.Mutex // serializes PUT /v1/ca
 	authMu sync.Mutex // serializes /v1/auth-bundle
+	cpuMu  sync.Mutex // serializes /v1/system/cpus
+
+	cpuDir string // cpuDir, others in tests
 
 	mu     sync.Mutex
 	procs  map[int]*bgProc
@@ -192,7 +195,7 @@ func New(cfg Config) (*Server, error) {
 	s.x11Dir, s.desktopPort, s.desktopInput = x11.SocketDir, proto.DesktopPort, make(chan struct{}, 1)
 	s.logLimits, s.logStarted, s.stopLogs = defaultLogLimits, make(chan struct{}, 1), make(chan struct{})
 	s.logWoken, s.newLogWatch = make(chan struct{}, 1), newLogWatch
-	s.openElsewhere = openElsewhere
+	s.openElsewhere, s.cpuDir = openElsewhere, cpuDir
 	s.started.Store(time.Now())
 	s.locked.Store(cfg.Locked)
 	s.touch()
@@ -214,6 +217,7 @@ func (s *Server) ControlHandler() http.Handler {
 	mux.HandleFunc("POST /v1/system/sync", s.handleSystemSync)
 	mux.HandleFunc("POST /v1/system/trim", s.handleSystemTrim) // not activity: the node asks by itself
 	mux.HandleFunc("POST /v1/system/grow", s.handleSystemGrow)
+	mux.HandleFunc("POST /v1/system/cpus", s.handleSystemCPUs)
 	mux.Handle("PUT /v1/env", s.active(http.HandlerFunc(s.handleSetEnv)))
 	mux.Handle("PUT /v1/ca", s.active(http.HandlerFunc(s.handleSetCA)))
 	mux.Handle("PUT /v1/placeholders", s.active(http.HandlerFunc(s.handlePlaceholders)))

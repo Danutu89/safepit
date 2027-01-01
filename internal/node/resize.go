@@ -17,10 +17,11 @@ import (
 	"github.com/Danutu89/safepit/internal/runtime"
 )
 
-// A sandbox gets more disk while it runs. Its vCPUs, its memory and a smaller
-// disk need a start from the disk: they wait in Spec.Next for a restart or a
-// rebuild. Waking from a pause or from hibernation is none, since it goes on
-// with the memory of before.
+// A sandbox gets more disk while it runs, and where its VM can do it also another
+// number of vCPUs and memory (resize_live.go). Everything else and a smaller disk
+// need a start from the disk: they wait in Spec.Next for a restart or a rebuild.
+// Waking from a pause or from hibernation is none, since it goes on with the memory
+// of before.
 //
 // A restart goes like a rebuild: the new VM starts beside the old one, on a copy
 // of its disk, and takes its place only once it answers. Until then a failure
@@ -154,24 +155,41 @@ func (n *Node) Resize(ctx context.Context, id string, req proto.ResizeRequest) (
 			return nil, err
 		}
 	}
-	if next.DiskMiB > now.DiskMiB && !req.Restart {
+	// What needs no restart. With one that has to be, there is no use in it.
+	was, restart, held := now, req.Restart, func() {}
+	defer func() { held() }()
+	if !restart || next.DiskMiB >= now.DiskMiB {
+		now, held = n.resizeLive(ctx, e, next)
+	}
+	if now != was && now.VCPUs == next.VCPUs && now.MemoryMiB == next.MemoryMiB {
+		restart = false // it was asked for the size
+	}
+	if next.DiskMiB > now.DiskMiB && !restart {
 		grown, err := n.growDisk(ctx, rt, e, next.DiskMiB)
 		if err != nil {
+			if now != was { // that is done, and the disk is not asked for any more
+				next.DiskMiB = nextSize(e).DiskMiB
+				err = errors.Join(err, n.saveLive(ctx, e, was, now, next))
+			}
 			return nil, err
 		}
 		if grown {
 			now.DiskMiB = next.DiskMiB
 		}
+		restart = req.Restart && !grown
 	}
-	spec := e.spec.Resized(now)
-	if next != now {
-		spec.Next = &next
-	}
-	if err := n.saveSpec(e, spec); err != nil {
+	if err := n.saveLive(ctx, e, was, now, next); err != nil {
 		return nil, err
 	}
+	held() // a restart holds a place of its own
+	held = func() {}
 	if !req.Restart {
 		return n.view(e), nil
+	}
+	if !restart {
+		// Who asked for a restart waits for its end.
+		locked = false
+		return n.startRebuild(e, proto.RebuildResize, func(context.Context, *rebuild) error { return nil }), nil
 	}
 	locked = false // startRebuild unlocks it
 	return n.startRebuild(e, proto.RebuildResize, func(ctx context.Context, r *rebuild) error {

@@ -115,6 +115,9 @@ func main() {
 	}
 
 	if inVM {
+		if err := guest.MountToolchain(); err != nil {
+			log.Warn("the shared toolchain of the template is not as it should be", "err", err)
+		}
 		if err := guest.LockProgram(); err != nil {
 			log.Warn("a sandbox that runs out of memory may not answer", "err", err)
 		}

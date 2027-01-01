@@ -47,6 +47,8 @@ type fakeVMMCtl struct {
 	refuse  func(path string) bool
 	refusal string // what they answer, or a default
 	onLoad  func() // during every /snapshot/load
+	// front, when set, sees the API calls before the VMM.
+	front   func(http.Handler) http.Handler
 	lastPID int
 }
 
@@ -60,7 +62,11 @@ func (c *fakeVMMCtl) start(ctx context.Context, apiSock, dir string, args []stri
 		return nil, err
 	}
 	v := &fakeVMM{ctl: c, apiSock: apiSock, dir: dir, args: append([]string(nil), args...), apiLn: ln}
-	v.srv = &http.Server{Handler: http.HandlerFunc(v.handleAPI), ConnState: func(c net.Conn, s http.ConnState) {
+	var api http.Handler = http.HandlerFunc(v.handleAPI)
+	if c.front != nil {
+		api = c.front(api)
+	}
+	v.srv = &http.Server{Handler: api, ConnState: func(c net.Conn, s http.ConnState) {
 		if s == http.StateClosed {
 			v.apiPeers.Delete(c)
 		}

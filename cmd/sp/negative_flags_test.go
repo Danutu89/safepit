@@ -39,6 +39,8 @@ func TestNegativeFlagsAreRefused(t *testing.T) {
 		{server, "--restore-concurrency=-1"},
 		{server, "--ready-vms=-1"},
 		{server, "--ready-vms-memory=-1"},
+		{server, "--live-resize-vcpus-max=-1"},
+		{server, "--live-resize-memory-max=-1"},
 		{join, "--capacity=-1"},
 		{join, "--keep-memory=-1"},
 		{join, "--keep-cpus=-1"},
@@ -53,6 +55,8 @@ func TestNegativeFlagsAreRefused(t *testing.T) {
 		{join, "--restore-concurrency=-1"},
 		{join, "--ready-vms=-1"},
 		{join, "--ready-vms-memory=-1"},
+		{join, "--live-resize-vcpus-max=-1"},
+		{join, "--live-resize-memory-max=-1"},
 	} {
 		t.Run(tc.cmd[0]+" "+tc.flag, func(t *testing.T) {
 			t.Parallel()

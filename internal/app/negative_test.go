@@ -36,6 +36,8 @@ func TestStartRefusesNegativeValues(t *testing.T) {
 		{"--restore-concurrency -1", Config{RestoreConcurrency: -1}},
 		{"--ready-vms -1", Config{ReadyVMs: -1}},
 		{"--ready-vms-memory -1", Config{ReadyVMsMemory: -1}},
+		{"--live-resize-vcpus-max -1", Config{LiveResizeVCPUs: -1}},
+		{"--live-resize-memory-max -1", Config{LiveResizeMemory: -1}},
 	} {
 		t.Run(tc.want, func(t *testing.T) {
 			dir := t.TempDir()
