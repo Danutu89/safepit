@@ -11,31 +11,32 @@ Treat the baseline numbers with care:
 - The baseline is provisional because other jobs kept the host busy. Re-measure on a quiet machine before claiming a speedup.
 - Baseline Firecracker runs used QEMU emulation without KVM, where `fork+exec` is about 100x slower. Read only their byte counts and ratios, never the wall times.
 - Firecracker improved after the baseline on arm64 nested KVM, completing plan steps 1, 2, 3, and 10 (see [Done since the baseline](#done-since-the-baseline)). [COMPARISON.md](COMPARISON.md) compares other products against an older commit before those changes, plus interim numbers after them.
-- [On a cloud VM](#on-a-cloud-vm-v010-rc14) has the numbers of a release, through the API, on one Azure VM with nested KVM.
+- [On a cloud VM](#on-a-cloud-vm-v010-rc16) has the numbers of a release, through the API, on one Azure VM with nested KVM.
 - [Large VMs and the x86 boot](#large-vms-and-the-x86-boot), the [data volume](#data-volume-on-ext4), [deleted files](#deleted-files-and-the-disk-on-the-host), and [freed memory](#freed-memory-and-the-host) ran on x86_64: GitHub-hosted runners with 4 CPUs, 16 GiB and ext4, which are VMs themselves, so Firecracker runs on nested KVM there. Before and after come from runs on different runners of that kind, not from one machine. [Creates at the same time](#creates-at-the-same-time) and [ready VMs](#ready-vms) ran there too, on XFS, with before and after on the same machine.
 
-## On a cloud VM, `v0.1.0-rc14`
+## On a cloud VM, `v0.1.0-rc16`
 
-Measured on 1 January 2027 with `safepit-bench` of the tag, through the HTTP API, on the [test server](ROADMAP.md#a-test-run-on-another-server). It is an Azure VM with 4 vCPUs (Intel Xeon Platinum 8370C) and 16 GiB, so Firecracker runs on nested KVM. It used Firecracker `v1.19.0-safepit1` with its jailer, the `base` template of the release, and data on XFS. The server of the machine was stopped, and the client sat on the same machine. Each row is 5 rounds, each on a new server, with no errors in any scenario. `±` is half the range of the round medians, as a percentage.
+Measured on 1 January 2027 with `safepit-bench` of the tag, through the HTTP API, on the [test server](ROADMAP.md#a-test-run-on-another-server). It is an Azure VM with 4 vCPUs (Intel Xeon Platinum 8370C) and 16 GiB, so Firecracker runs on nested KVM. It used Firecracker `v1.19.0-safepit1` with its jailer, the `base` template of the release, and data on XFS. The server of the machine was stopped, and the client sat on the same machine. Each row is 5 rounds, each on a new server, with no errors in any scenario. `±` is half the range of the round medians, as a percentage. A first run stopped in round 4, when the web server of the preview scenario reset a connection (see [ROADMAP.md](ROADMAP.md#a-test-run-on-another-server)); these are the numbers of the run after it.
 
 | p50 / p99, ms | |
 | --- | --- |
-| create, from the template snapshot (`warm`) | 57.0 ±6% / 63.4 |
-| create, from a [ready VM](#ready-vms) (`--ready-vms`), 512 MiB and 8 GiB | 9.4 / 10.7 and 9.7 / 20.9 |
-| create, 10 at once | 234 / 331 |
-| first command after a create | 10.7 / 11.5 |
-| `true`, 1 / 10 / 100 callers | 3.7 / 5.4, 26.9 / 49.5, 199 / 410 |
-| pause / resume | 3.5 / 3.6 |
-| destroy | 18.7 / 22.2 |
-| fork, 256 MiB | 103 / 104 |
-| pause and hibernate, then wake and first command, 256 MiB | 70.3, 55.3 |
-| the same with 100 MB of data | 231, 104 |
-| preview page, 1 caller | 1.0 / 2.0 |
-| HTTPS through the proxy, kept connection, tunnelled / intercepted | 0.38 / 0.51 |
+| create, from the template snapshot (`warm`) | 57.5 ±8% / 67.1 |
+| create, from a [ready VM](#ready-vms) (`--ready-vms`), 512 MiB and 8 GiB | 9.5 / 12.9 and 10.4 / 21.7 |
+| create, 10 at once | 238 / 332 |
+| first command after a create | 10.5 / 11.4 |
+| `true`, 1 / 10 / 100 callers | 3.9 / 5.1, 26.5 / 43.7, 209 / 369 |
+| pause / resume | 3.3 / 4.0 |
+| destroy | 18.6 / 23.5 |
+| fork, 256 MiB | 102 / 145 |
+| pause and hibernate, then wake and first command, 256 MiB | 71.3, 56.6 |
+| the same with 100 MB of data | 241, 102 |
+| preview page, 1 caller | 1.0 / 1.8 |
+| HTTPS through the proxy, kept connection, tunnelled / intercepted | 0.39 / 0.52 |
 
-With 2 GiB VMs (`-memory 2048 -data 600`), a wake with its first command took 70.3 ms empty, and 350 ms with 600 MiB of files. A fork took 120 ms empty and 1.8 s with the files.
+With 2 GiB VMs (`-memory 2048 -data 600`), a wake with its first command took 73.2 ms empty, and 350 ms with 600 MiB of files. A fork took 137 ms empty and 2.1 s with the files.
 
-- **What the numbers don't say.** The first create of `life` boots (226 ms), because its server starts with an empty data directory. The `warm` row is that of a server that runs. "Create and first command" is two medians added up, about 68 ms, not one measurement.
+- **Against `v0.1.0-rc14`.** The same machine and the same bench gave the same numbers within their spread: 57.0 ms for a create from the snapshot, 9.4 from a ready VM, 10.7 for the first command, 103 for a fork, 55.3 for a wake. Nothing between the two tags changes these paths.
+- **What the numbers don't say.** The first create of `life` boots (215 ms), because its server starts with an empty data directory. The `warm` row is that of a server that runs. "Create and first command" is two medians added up, about 68 ms, not one measurement.
 - **Safepit's build of Firecracker matters.** With the official `v1.19.0` (one round, `v0.1.0-rc13`), a fork took 284 ms. `sp server upgrade` and `install.sh` keep a Firecracker they did not install. So a server installed before that build keeps the slower forks, and the tests of the build are skipped there, until its Firecracker is replaced by hand ([INSTALL.md](INSTALL.md#firecracker-prerequisites)).
 - 🟡 One machine and one cloud. Not measured: bare metal, other clouds, arm64, and ext4.
 
