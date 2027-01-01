@@ -144,6 +144,9 @@ type Config struct {
 	// NoFreePageReporting keeps the memory that a guest frees with its microVM
 	// instead of giving it back to the machine.
 	NoFreePageReporting bool
+	// FirecrackerDirectIO keeps the disks of microVMs out of the page cache of the
+	// machine.
+	FirecrackerDirectIO bool
 	// PortableCPU has microVMs see the features that several CPU models have.
 	PortableCPU bool
 	// OneCPUPerVM keeps each microVM on one CPU, whatever its size.
@@ -990,7 +993,7 @@ func (a *App) startNode(ctx context.Context, cfg *Config) error {
 		open = runtime.Open
 	}
 	rt, err := open(cfg.Runtime, cfg.DataDir, runtime.Options{NoJailer: cfg.NoJailer, BootTimeout: cfg.BootTimeout,
-		NoTemplateSnapshots: cfg.NoTemplateSnapshots, NoFreePageReporting: cfg.NoFreePageReporting,
+		NoTemplateSnapshots: cfg.NoTemplateSnapshots, NoFreePageReporting: cfg.NoFreePageReporting, DirectIO: cfg.FirecrackerDirectIO,
 		PortableCPU: cfg.PortableCPU, OneCPUPerVM: cfg.OneCPUPerVM, Restores: cfg.RestoreConcurrency, KeepRunning: a.tmp == "",
 		ReadyVMs: cfg.ReadyVMs, ReadyMemoryMiB: cfg.ReadyVMsMemory,
 		LiveMaxVCPUs: cfg.LiveResizeVCPUs, LiveMaxMemoryMiB: cfg.LiveResizeMemory, Share: cfg.templateShare, Lock: lock})

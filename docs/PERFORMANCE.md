@@ -311,7 +311,34 @@ On real Firecracker, `TestRealFirecrackerMemoryComesLater` wakes a VM of 2 GiB, 
 | memory later | 689, 515 | 698, 541 | 933, 737 |
 | memory later, when it is known what comes first | 474 | 482 | 665 |
 
-The disk still comes before the VM runs. The last row had 476 MiB to fetch instead of 535, so it says little about the order alone. In the second run `safepit-bench` compared the change with main on the same machine, with the disk store: 193 metrics the same or within the noise, one better, none worse. Nothing here ran against real S3.
+In these runs the disk still came before the VM ran; [Safepit's build of Firecracker](ARCHITECTURE.md#a-disk-that-arrives-while-the-guest-runs) no longer waits for it. The last row had 476 MiB to fetch instead of 535, so it says little about the order alone. In the second run `safepit-bench` compared the change with main on the same machine, with the disk store: 193 metrics the same or within the noise, one better, none worse. Nothing here ran against real S3.
+
+### Safepit's build of Firecracker
+
+What the node does with [its own build of Firecracker](ARCHITECTURE.md#safepits-build-of-firecracker), in the server job of CI (x86_64, 4 CPUs, nested KVM).
+
+`safepit-bench` ran main and the change in turn, four rounds each, with the disk store, on one machine in each of two runs of CI. Both used the new binary, so this is what the node's use of it changes, not the build against the official one:
+
+| p50, ms | Intel Xeon 6973P-C | AMD EPYC 9V74 |
+|---|---|---|
+| create with a boot (`life/create`) | 286 → 210 | 283 → 221 |
+| the first command after it (`life/first-exec`) | 21.3 → 14.5 | 16.7 → 13.0 |
+| create and a command (`life/create-exec`) | 312 → 236 | 283 → 245 |
+| a command that wakes a hibernated sandbox (`hibernate/wake-exec`) | within the noise | 43.3 → 62.4, **worse** |
+
+176 and 178 other metrics are the same or within the noise, creates from a template snapshot and forks among them. 🟡 Whether waking is slower on AMD is open: there are only eight wakes on each side, on that CPU their times differ by 23% between rounds, and main alone had 55.6 ms ± 44% on another machine of the same kind.
+
+The rest are single tests, two runs each, against a bucket in the test itself:
+
+| | first run | second run |
+|---|---|---|
+| read the memory in use from the VMM (530 MiB of 1024) | 272 ms | 196 ms |
+| the VMM writes all 1024 MiB to a file, for comparison | 3376 ms | 5298 ms |
+| the whole snapshot to a store elsewhere, after that | 489 ms | 376 ms |
+
+The node used to have the VMM write only the pages in use, so the second row is more than it saved. For the last row the node read 902 and 904 MiB: once the VMM has read all of its memory, pages of zeros count too. `TestRealFirecrackerDiskComesLater` woke a sandbox in 590 ms while the bucket kept back 30 downloads of its memory and disk; it read and wrote files in that time, and had the rest 229 ms after the bucket let go. From a fast bucket and with a small disk nothing is gained: `TestRealFirecrackerMemoryComesLater` ran after 585 to 701 ms in two runs, against 598 to 788 ms in three runs of main on other machines. What a slow bucket or a big disk gains is not measured.
+
+`--firecracker-direct-io` works, but it is not measured: its test runs each setting once, always in the same order, with other work beside the first.
 
 ### Encrypted snapshots
 

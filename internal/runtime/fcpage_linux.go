@@ -49,13 +49,6 @@ func uffdAPI(fd int) error {
 	return uffdIoctl(fd, uffdioAPI, unsafe.Pointer(&api))
 }
 
-// The states of a block.
-const (
-	blockMissing = iota
-	blockArriving
-	blockThere
-)
-
 // uffdPager is the pager of one VM.
 type uffdPager struct {
 	fd      int

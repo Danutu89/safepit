@@ -18,8 +18,9 @@ import (
 // there, and where the node can't tell, one snapshot loads at a time. What is
 // not a load or such a guest does not wait in that queue: see loadSnapshot.
 
-// bareMetalRestores load at once on a machine that is not a VM.
-const bareMetalRestores = 4
+// bareMetalRestores load at once on a machine that is not a VM: half as many as it
+// has CPUs, as each keeps about one busy for the node and one for its VMM.
+func bareMetalRestores(cpus int) int { return min(16, max(4, cpus/2)) }
 
 // restoreGate holds the two queues of a restore. The zero value lets one load
 // and one fill through.
@@ -69,7 +70,7 @@ func memoryFills(cpus int) int { return min(8, max(2, cpus/4)) }
 func (f *Firecracker) openRestores(asked int) {
 	loads, why := asked, "asked for"
 	if asked == 0 {
-		loads, why = safeRestores(goruntime.GOARCH, "/")
+		loads, why = safeRestores(goruntime.GOARCH, "/", goruntime.NumCPU())
 	}
 	f.restores.open(loads, memoryFills(goruntime.NumCPU()))
 	slog.Info("snapshot loads at once", "loads", loads, "why", why)
@@ -86,9 +87,9 @@ var virtualMachines = []string{
 // safeRestores is more than one load only on a machine that shows in every way
 // known here that it is not a VM: an x86 CPU without the flag that hypervisors
 // set, and firmware that names a maker and a model, neither of a VM. A
-// hypervisor can hide the flag, so the flag alone proves nothing. root is "/",
-// except in tests.
-func safeRestores(goarch, root string) (loads int, why string) {
+// hypervisor can hide the flag, so the flag alone proves nothing. On arm64 nothing
+// tells, and the operator has to (--restore-concurrency). root is "/", except in tests.
+func safeRestores(goarch, root string, cpus int) (loads int, why string) {
 	read := func(name string) string {
 		b, _ := os.ReadFile(filepath.Join(root, name))
 		return strings.TrimSpace(string(b))
@@ -113,7 +114,7 @@ func safeRestores(goarch, root string) (loads int, why string) {
 			return 1, "the machine is a VM"
 		}
 	}
-	return bareMetalRestores, "the machine is not a VM"
+	return bareMetalRestores(cpus), "the machine is not a VM"
 }
 
 // cpuFlags are the flags of an x86 CPU, with a space around each, or "".

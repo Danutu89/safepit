@@ -47,7 +47,7 @@ func (f *Firecracker) Fork(ctx context.Context, id string, spec Spec, done func(
 			}
 		}()
 		var err error
-		if thaw, err = f.freeze(ctx, in, api); err != nil {
+		if thaw, err = f.freeze(ctx, in, api, true); err != nil {
 			return err
 		}
 		if err := forkToolchain(src, l); err != nil {

@@ -273,7 +273,7 @@ func testNothingLeftOut(t *testing.T, f *Firecracker, id string) {
 		was, paging := in.ownMemory, in.paging
 		in.ownMemory, in.paging = own, nil
 		defer func() { in.ownMemory, in.paging = was, paging }()
-		if err := f.writeSnapshot(t.Context(), in, api); err != nil {
+		if err := f.writeSnapshot(t.Context(), in, api, false); err != nil {
 			t.Fatal(err)
 		}
 		b, err := os.ReadFile(in.layout.hostPath("snap.mem"))

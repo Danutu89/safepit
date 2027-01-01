@@ -20,8 +20,8 @@ type Runtime struct {
 }
 
 const (
-	fcVersion = "v1.19.0"
-	fcURL     = "https://github.com/firecracker-microvm/firecracker/releases/download/" + fcVersion + "/firecracker-" + fcVersion + "-"
+	fcVersion = "v1.19.0-safepit1"
+	fcURL     = "https://github.com/Danutu89/firecracker/releases/download/" + fcVersion + "/firecracker-" + fcVersion + "-"
 	gvVersion = "20261221"
 	gvURL     = "https://storage.googleapis.com/gvisor/releases/release/" + gvVersion + "/"
 )
@@ -33,8 +33,8 @@ func CurrentPins() Pins {
 			Version: fcVersion,
 			URL:     map[string]string{"x86_64": fcURL + "x86_64.tgz", "aarch64": fcURL + "aarch64.tgz"},
 			Digest: map[string]string{
-				"x86_64":  "sha256:400ed33374acad0ab938d0462bfcc4b86a972ea0ae36c8caaab2cf9dc9df5d4a",
-				"aarch64": "sha256:73ff6d342a3a318c8c233325dbcbc422ee40713ea174d53c190bf76cd2f6d19d",
+				"x86_64":  "sha256:55aed5da07fdbaf9a27826f22e71e0dfda4757e4a246c1cd7689a4544b8ac200",
+				"aarch64": "sha256:a566f86bb562d6cb2fe4dc1e3dbdc9fd6b624e38c856aa0f16c420f4ef53820b",
 			},
 		},
 		// The bzip2 archive: Go reads it without another program.

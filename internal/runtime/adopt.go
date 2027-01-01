@@ -147,6 +147,9 @@ func (f *Firecracker) Keep(id string) (*Kept, error) {
 		// Without this process nobody brings the rest of its memory.
 		return nil, ErrNotKept
 	}
+	if in.disk.pending() || in.disk.failed() || f.noVolumes(in) != nil {
+		return nil, ErrNotKept
+	}
 	ps := f.procSrc()
 	boot, err := ps.bootID()
 	if err != nil {
