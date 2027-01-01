@@ -101,7 +101,8 @@ from .tools import AsyncSandboxTools, SandboxTools
 from .webhooks import AsyncWebhooks, Webhooks, _segment
 
 _WINDOW = "X-Safepit-Window"
-DEFAULT_URL = "http://localhost:8080"
+#: Safepit Cloud. Who runs a server of their own gives its address.
+DEFAULT_URL = "https://api.safepit.dev"
 DEFAULT_TIMEOUT = 60.0
 DEFAULT_MAX_RETRIES = 2
 DEFAULT_MAX_RETRY_DELAY = 30.0
@@ -632,7 +633,10 @@ def _secrets(payload: object) -> List[SecretInfo]:
 
 
 class Client:
-    """Synchronous client. Reads SAFEPIT_URL and SAFEPIT_API_KEY by default."""
+    """Synchronous client. Reads SAFEPIT_URL and SAFEPIT_API_KEY by default.
+
+    Without a URL it calls Safepit Cloud, https://api.safepit.dev.
+    """
 
     def __init__(
         self,
@@ -989,7 +993,10 @@ class Client:
 
 
 class AsyncClient:
-    """Asyncio client. Reads SAFEPIT_URL and SAFEPIT_API_KEY by default."""
+    """Asyncio client. Reads SAFEPIT_URL and SAFEPIT_API_KEY by default.
+
+    Without a URL it calls Safepit Cloud, https://api.safepit.dev.
+    """
 
     def __init__(
         self,

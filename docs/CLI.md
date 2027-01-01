@@ -1065,7 +1065,7 @@ Good to know:
 - Never downgrades automatically when your `sp` is newer than the latest release, and never checks for updates in the background.
 - Refuses to replace an `sp` binary run by a `safepit-*.service` systemd unit, because restarting a server ends sandboxes. Upgrade servers with `selfhost.sh` or `install.sh` ([INSTALL.md](INSTALL.md)).
 
-🟡 Prereleases (`v0.1.0-rc17`) are public on GitHub, but no final release exists yet, so `sp upgrade` without a version says there is no final release. Tested with real binaries on macOS `arm64`; not yet run on Linux.
+🟡 Tested with real binaries on macOS `arm64`; not yet run on Linux.
 
 ## `sp server upgrade`
 
@@ -1098,7 +1098,7 @@ What it does:
 
 Exit codes: `0` done; `1` nothing was changed; `3` the handover failed, nothing was installed and the old process serves; `4` the new version serves but didn't prove that it works. It never goes back by itself: `--to-previous` does, when you type it. A run that was interrupted leaves what the next run goes on from.
 
-🟡 Not yet used on a real server. Run with real systemd: a server that restarts from `v0.1.0-rc11`, one that hands over and goes back, and two gateway replicas on Postgres upgraded under load (`scripts/test-server-ha.sh`). `scripts/test-server-upgrade.sh` does the same in CI on Firecracker, where the VMs have to stay.
+Our [test server](ROADMAP.md#a-test-run-on-another-server) was upgraded with it several times, each time with a handover. Also run with real systemd: a server that restarts from `v0.1.0-rc11`, one that hands over and goes back, and two gateway replicas on Postgres upgraded under load (`scripts/test-server-ha.sh`). `scripts/test-server-upgrade.sh` does the same in CI on Firecracker, where the VMs have to stay.
 
 ## `sp server handover`
 

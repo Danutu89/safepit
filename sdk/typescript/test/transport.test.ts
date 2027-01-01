@@ -164,6 +164,6 @@ describe("client options", () => {
 
   test("an empty SAFEPIT_URL means the default", () => {
     process.env["SAFEPIT_URL"] = "";
-    expect(new Client({ apiKey: "safepit_test" }).url).toBe("http://localhost:8080");
+    expect(new Client({ apiKey: "safepit_test" }).url).toBe("https://api.safepit.dev");
   });
 });

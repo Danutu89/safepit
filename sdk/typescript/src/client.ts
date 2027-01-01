@@ -77,7 +77,8 @@ import type {
 import { VERSION } from "./version.js";
 
 const WINDOW = "X-Safepit-Window";
-const DEFAULT_URL = "http://localhost:8080";
+// Safepit Cloud. Who runs a server of their own gives its address.
+const DEFAULT_URL = "https://api.safepit.dev";
 const DEFAULT_TIMEOUT_MS = 60_000;
 // The server ends a command after 10 minutes when the request names no timeout.
 const SERVER_EXEC_TIMEOUT_MS = 600_000;

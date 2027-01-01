@@ -4,15 +4,13 @@ TypeScript SDK for [Safepit](https://github.com/Danutu89/safepit), a self-hosted
 
 ## Install
 
-Current builds are prereleases published under the `next` dist-tag:
-
 ```sh
-npm install @safepit/sdk@next
+npm install @safepit/sdk
 ```
 
 ## Quickstart
 
-Set `SAFEPIT_URL` and `SAFEPIT_API_KEY` pointing at a running Safepit server, then run:
+Set `SAFEPIT_URL` to the address of your Safepit server and `SAFEPIT_API_KEY` to a key of it, then run the program below. Without `SAFEPIT_URL`, the client calls Safepit Cloud at `https://api.safepit.dev`, which isn't open yet.
 
 ```ts
 import { Client } from "@safepit/sdk";
