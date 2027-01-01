@@ -264,8 +264,10 @@ type GuardStore interface {
 	// owner may do now (Sandbox.GuardDue).
 	ListGuardDue(ctx context.Context) ([]Sandbox, error)
 	// MarkGuarded notes that the node of a live sandbox was told g, which is that
-	// of GuardOf. ErrConflict:
-	// that isn't what holds any more, or the sandbox is on another node.
+	// of GuardOf. ErrConflict: that isn't what holds any more, or the sandbox is on
+	// another node. It is due again then, also if another look marked it: g may have
+	// got to the node after what that one told. An empty g is one that nobody knows
+	// the fate of.
 	MarkGuarded(ctx context.Context, id, nodeID string, g proto.NodeGuard) error
 
 	// LimitCPU has each sandbox of an owner have 1 vCPU until then, for what one
@@ -382,13 +384,16 @@ func (m *Memory) ListGuardDue(ctx context.Context) ([]Sandbox, error) {
 }
 
 func (m *Memory) MarkGuarded(ctx context.Context, id, nodeID string, g proto.NodeGuard) error {
-	return m.changeSandbox(id, func(s *Sandbox) error {
-		if s.NodeID != nodeID || guardText(GuardOf(m.owner(s.OwnerID), *s)) != guardText(g) {
-			return ErrConflict
-		}
-		s.GuardDue = false
+	stale := false
+	err := m.changeSandbox(id, func(s *Sandbox) error {
+		stale = s.NodeID != nodeID || guardText(GuardOf(m.owner(s.OwnerID), *s)) != guardText(g)
+		s.GuardDue = stale
 		return nil
 	})
+	if err == nil && stale {
+		return ErrConflict
+	}
+	return err
 }
 
 func (m *Memory) LimitCPU(ctx context.Context, ownerID string, at, until time.Time) error {
@@ -564,7 +569,8 @@ func (s *SQL) MarkGuarded(ctx context.Context, id, nodeID string, g proto.NodeGu
 	if err != nil {
 		return err
 	}
-	return s.ownerTx(ctx, sb.OwnerID, func(tx *sql.Tx) error {
+	stale := false
+	err = s.ownerTx(ctx, sb.OwnerID, func(tx *sql.Tx) error {
 		if err := s.txLock(ctx, tx, ownerLock(sb.OwnerID)); err != nil {
 			return err
 		}
@@ -572,15 +578,20 @@ func (s *SQL) MarkGuarded(ctx context.Context, id, nodeID string, g proto.NodeGu
 		if err != nil {
 			return err
 		}
-		if g.IdlePauseSec == nil || guardText(o.Guard()) != guardText(ofOwner(g)) {
-			return ErrConflict
+		stale = g.IdlePauseSec == nil || guardText(o.Guard()) != guardText(ofOwner(g))
+		if !stale {
+			err = affected(tx.ExecContext(ctx, s.rebind("UPDATE sandboxes SET guard_due = ? WHERE id = ? AND node_id = ? AND idle_pause_sec = ? AND deleted_at IS NULL"), s.boolArg(false), id, nodeID, *g.IdlePauseSec))
+			if stale = errors.Is(err, ErrNotFound); !stale {
+				return err
+			}
 		}
-		err = affected(tx.ExecContext(ctx, s.rebind("UPDATE sandboxes SET guard_due = ? WHERE id = ? AND node_id = ? AND idle_pause_sec = ? AND deleted_at IS NULL"), s.boolArg(false), id, nodeID, *g.IdlePauseSec))
-		if errors.Is(err, ErrNotFound) {
-			return ErrConflict
-		}
+		_, err = tx.ExecContext(ctx, s.rebind("UPDATE sandboxes SET guard_due = ? WHERE id = ? AND guard_due = ? AND deleted_at IS NULL"), s.boolArg(true), id, s.boolArg(false))
 		return err
 	})
+	if err == nil && stale {
+		return ErrConflict
+	}
+	return err
 }
 
 // ownerCPUSchema is migration 35.

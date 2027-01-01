@@ -29,6 +29,8 @@ type guardNode struct {
 	told   int
 	open   int           // guest calls at this moment
 	hold   chan struct{} // they end when it is closed; nil: at once
+	late   func()        // called once, before the next guard holds
+	cut    bool          // the answer to that one is lost
 }
 
 func (n *guardNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -42,9 +44,20 @@ func (n *guardNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		n.mu.Lock()
-		defer n.mu.Unlock()
+		late := n.late
+		n.late = nil
+		n.mu.Unlock()
+		if late != nil {
+			late()
+		}
+		n.mu.Lock()
 		n.guards[id] = g
 		n.told++
+		cut := late != nil && n.cut
+		n.mu.Unlock()
+		if cut {
+			panic(http.ErrAbortHandler)
+		}
 		writeJSON(w, http.StatusOK, proto.NodeSandbox{ID: id})
 		return
 	case op == "guard":
@@ -228,6 +241,54 @@ func TestGuardBeforeARequest(t *testing.T) {
 	}
 	if g := n.guard(id); g.NoStart == nil || *g.NoStart != why || n.told != 1 {
 		t.Errorf("told %d times, and has %+v", n.told, g)
+	}
+}
+
+// Two requests tell the node at once, and what the older one says gets there last:
+// the next request tells it again.
+func TestGuardThatArrivesLate(t *testing.T) {
+	for _, cut := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cut=%v", cut), func(t *testing.T) {
+			s, n := guardServer(t, store.NewMemory(), func(c *Config) { c.OwnerCheck = time.Hour })
+			id := s.make("a", `{}`)
+			set := func(b proto.StartsBlocked) {
+				t.Helper()
+				if _, err := s.cfg.Store.SetOwner(t.Context(), "a", store.OwnerChange{StartsBlocked: &b}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			there, goOn, older := make(chan struct{}), make(chan struct{}), make(chan int, 1)
+			n.mu.Lock()
+			n.late, n.cut = func() { close(there); <-goOn }, cut
+			n.mu.Unlock()
+
+			set(proto.StartsBlocked{Code: "c", Message: "m"})
+			go func() { older <- s.call(context.Background(), "a", "GET", "/v1/sandboxes/"+id, "").Code }()
+			select {
+			case <-there:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the node was not told")
+			}
+			set(proto.StartsBlocked{})
+			s.want(200, "a", "GET", "/v1/sandboxes/"+id, "")
+			close(goOn)
+			if code := <-older; code != 200 {
+				t.Fatalf("the older request: %d", code)
+			}
+			if g := n.guard(id); g.NoStart == nil {
+				t.Fatalf("the older one didn't arrive last: %+v", g)
+			}
+
+			s.want(200, "a", "GET", "/v1/sandboxes/"+id, "")
+			if g := n.guard(id); g.NoStart != nil {
+				t.Errorf("the node still has what held before: %+v", g.NoStart)
+			}
+			told := n.told
+			s.want(200, "a", "GET", "/v1/sandboxes/"+id, "")
+			if n.told != told {
+				t.Error("and is told again although it knows")
+			}
+		})
 	}
 }
 

@@ -1142,7 +1142,7 @@ func (u *serverUpgrade) templates(ctx context.Context, newSP, dir string) {
 		}
 		if st.Selfhost {
 			u.note("the release has another %s template; selfhost.sh installed the one here, so it stays: run that again to upgrade it, "+
-				"or, where selfhost.sh doesn't upgrade (a server with TLS), give it to sp template pull: sudo sp template pull %s --take-over", name, name)
+				"or, where selfhost.sh doesn't upgrade (a server with TLS), give it to sp template pull: sudo sp template pull %s --take-over --data-dir %s", name, name, u.svc.dataDir)
 			continue
 		}
 		if st.Sum == "" {
@@ -1153,18 +1153,20 @@ func (u *serverUpgrade) templates(ctx context.Context, newSP, dir string) {
 	}
 	d.Close()
 	for _, p := range pulls {
-		from := u.templateURL(p.file)
-		if from == "" {
-			continue
+		args := []string{"template", "pull", p.name, "--data-dir", u.svc.dataDir, "--runtime", rt}
+		if from := u.templateURL(p.file); from != "" {
+			args = append(args, "--from", from, "--sha256", p.sum)
 		}
-		cmd := exec.CommandContext(ctx, newSP, "template", "pull", p.name, "--data-dir", u.svc.dataDir, "--runtime", rt, "--from", from, "--sha256", p.sum)
+		cmd := exec.CommandContext(ctx, newSP, args...)
 		cmd.Stdout, cmd.Stderr = cliErr, cliErr
 		if err := cmd.Run(); err != nil {
-			u.note("the %s template was not upgraded (%v); sp template pull %s does it later", p.name, err, p.name)
+			u.note("the %s template was not upgraded (%v); to do it later: sudo sp template pull %s --data-dir %s", p.name, err, p.name, u.svc.dataDir)
 		}
 	}
 }
 
+// templateURL is where the file is in the release directory of this upgrade. It is
+// empty for a release on GitHub, where the new sp finds its own templates.
 func (u *serverUpgrade) templateURL(file string) string {
 	switch {
 	case u.from == "":
