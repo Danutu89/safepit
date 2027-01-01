@@ -269,8 +269,10 @@ func (n *Node) heartbeatOnce(ctx context.Context, jc JoinConfig) (proto.Heartbea
 	if err := ctx.Err(); err != nil {
 		return proto.HeartbeatResponse{}, err
 	}
-	n.meterAll()
-	usage := n.meter.news()
+	usage, err := n.usageForBeat(ctx)
+	if err != nil {
+		return proto.HeartbeatResponse{}, err
+	}
 	cur := n.currentToken()
 	resp, err := n.heartbeatWithToken(ctx, jc, cur, usage)
 	if err != nil {
@@ -315,6 +317,22 @@ func (n *Node) heartbeatOnce(ctx context.Context, jc JoinConfig) (proto.Heartbea
 		n.log.Info("node token rotated")
 	}
 	return resp, nil
+}
+
+// usageForBeat is the count for a heartbeat, once it is on the disk. The
+// heartbeat says that the node lives, which must not wait for the disk: when
+// the save takes longer than usageSaveWait, it goes without the count, and a
+// later one carries it.
+func (n *Node) usageForBeat(ctx context.Context) (*proto.NodeUsage, error) {
+	select {
+	case <-n.meter.saveSoon(n.meterAll):
+		return n.meter.news(), nil
+	case <-time.After(usageSaveWait):
+		n.log.Warn("the count of what sandboxes used is not on the disk yet: this heartbeat goes without it", "waited", usageSaveWait)
+		return nil, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func (n *Node) heartbeatWithToken(ctx context.Context, jc JoinConfig, tok string, usage *proto.NodeUsage) (proto.HeartbeatResponse, error) {

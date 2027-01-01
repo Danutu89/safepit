@@ -113,6 +113,7 @@ func open(pref, dataDir string, opts Options, m machine) (Runtime, error) {
 			rt.lock.Close()
 			return nil, err
 		}
+		rt.stageExec()
 		if !opts.NoTemplateSnapshots {
 			if err := rt.openWarm(); err != nil {
 				rt.lock.Close()

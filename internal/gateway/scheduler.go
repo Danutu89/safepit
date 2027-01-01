@@ -195,6 +195,7 @@ func (s *Server) loads(ctx context.Context, nodes []store.Node) (map[string]stor
 
 // pickNode chooses one of nodes for w, and returns the way to it.
 func (s *Server) pickNode(ctx context.Context, nodes []store.Node, w placing) (store.Node, *nodeConn, error) {
+	nodes = s.withBeats(nodes)
 	load, err := s.loads(ctx, nodes)
 	if err != nil {
 		return store.Node{}, nil, err
@@ -207,6 +208,26 @@ func (s *Server) pickNode(ctx context.Context, nodes []store.Node, w placing) (s
 	}
 	nc, err := s.resolveNode(ctx, n.ID)
 	return n, nc, err
+}
+
+// withBeats is nodes with the heartbeats that arrived here and may not be on
+// record yet. Its record is written when the database has it on the disk, which
+// a busy disk can hold for longer than NodeTTL: the node lives all the same.
+func (s *Server) withBeats(nodes []store.Node) []store.Node {
+	out, cloned := nodes, false
+	for i, n := range nodes {
+		nc, ok := s.nodes.get(n.ID)
+		if !ok {
+			continue
+		}
+		if at := time.Unix(0, nc.beatAt.Load()); at.After(n.LastHeartbeat) {
+			if !cloned {
+				out, cloned = slices.Clone(nodes), true
+			}
+			out[i].LastHeartbeat = at
+		}
+	}
+	return out
 }
 
 // notTaken reports whether err means that the node has nothing of what it was

@@ -77,11 +77,14 @@ type Process interface {
 // API are rooted at "/" and the host reaches the same files under the
 // chroot directory.
 type Firecracker struct {
-	Binary             string
-	Jailer             string
-	JailerUID          int    // first of a range: every sandbox gets a user of its own
-	JailerGID          int    // same, for the group
-	JailerChrootBase   string // default /srv/jailer
+	Binary           string
+	Jailer           string
+	JailerUID        int    // first of a range: every sandbox gets a user of its own
+	JailerGID        int    // same, for the group
+	JailerChrootBase string // default /srv/jailer
+	// jailExec is the copy of Binary that the jailer copies into each jail, on
+	// the data volume (see jail_exec.go); "" for Binary itself.
+	jailExec           string
 	CgroupRoot         string // cgroup v2 mount the jailer puts VMMs under; default /sys/fs/cgroup
 	KernelPath         string
 	TemplatesDir       string
@@ -546,7 +549,7 @@ func (f *Firecracker) vmmCommand(l fcLayout, spec Spec) (string, string, []strin
 	uid, gid := f.jailIDs(spec.ID)
 	args := []string{
 		"--id", spec.ID,
-		"--exec-file", f.Binary,
+		"--exec-file", f.execFile(),
 		"--uid", strconv.Itoa(uid),
 		"--gid", strconv.Itoa(gid),
 		"--chroot-base-dir", f.chrootBase(),

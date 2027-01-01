@@ -591,6 +591,7 @@ What `sp doctor` checks:
 - **cgroups v2:** Writable `/sys/fs/cgroup/cgroup.controllers` with the `cpu` and `memory` controllers (`cpu.max`, `memory.max`).
 - **CPU pressure:** `/proc/pressure/cpu`, which says how busy the CPUs are (warning only: just the limit [`cpu: "shared"`](ADMIN-API.md#shared-cpus) needs it).
 - **Disk and reflinks:** Writable data directory with at least 5 GiB free (a `base` rootfs is 4 GiB). Reports reflinks as supported on APFS, btrfs, and bcachefs; unsupported (warning) on ext4, tmpfs, and vfat; unknown on XFS and overlay.
+- **Writeback:** how much the host keeps to write before programs wait for the disk (`vm.dirty_bytes`, or `vm.dirty_ratio` of the memory), and whether a data directory on a loop device uses direct I/O (warning only). A snapshot, a fork and a hibernation write the memory of a sandbox: below 1 GiB, or through a loop device without direct I/O, each one waits for the disk, and so does everything else that writes. On a test VM with `vm.dirty_bytes` at 64 MiB and the data on a loop device on another one, a snapshot took from 0.1 to 26 s.
 - **Runtime files:** `<data-dir>/vmlinux`, Firecracker `<data-dir>/templates/<template>/rootfs.ext4`, and gVisor `<data-dir>/templates/<template>/rootfs/`.
 - **Runtime choice for `auto`:** Picks Firecracker if `/dev/kvm` and `firecracker` exist (a missing `jailer` fails rather than falling back to gVisor; pick `--runtime=gvisor` yourself). Otherwise picks gVisor if `runsc` exists. Fails on Linux if neither works; picks `local` with a warning on macOS.
 
