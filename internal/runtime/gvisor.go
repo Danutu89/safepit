@@ -740,6 +740,10 @@ func (g *GVisor) discard(ctx context.Context, in *gvInst) error {
 		// The container may still run on these files.
 		return err
 	}
+	// What a cut create left, which delete doesn't know of, would run on.
+	if err := killStrays(in.overlay, 5*time.Second); err != nil {
+		return err
+	}
 	if err := g.removeDir(in); err != nil {
 		return err
 	}
