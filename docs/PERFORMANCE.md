@@ -306,15 +306,16 @@ In these runs the disk still came before the VM ran; [Safepit's build of Firecra
 
 What the node does with [its own build of Firecracker](ARCHITECTURE.md#safepits-build-of-firecracker), in the server job of CI (x86_64, 4 CPUs, nested KVM).
 
-`safepit-bench` ran main and the change in turn, four rounds each, on one machine and with the disk store. Both used the new binary, so this is what the node's use of it changes, not the build against the official one:
+`safepit-bench` ran main and the change in turn, four rounds each, with the disk store, on one machine in each of two runs of CI. Both used the new binary, so this is what the node's use of it changes, not the build against the official one:
 
-| p50, ms | main | the change |
+| p50, ms | Intel Xeon 6973P-C | AMD EPYC 9V74 |
 |---|---|---|
-| create with a boot (`life/create`) | 286 | 210 |
-| the first command after it (`life/first-exec`) | 21.3 | 14.5 |
-| create and a command (`life/create-exec`) | 312 | 236 |
+| create with a boot (`life/create`) | 286 → 210 | 283 → 221 |
+| the first command after it (`life/first-exec`) | 21.3 → 14.5 | 16.7 → 13.0 |
+| create and a command (`life/create-exec`) | 312 → 236 | 283 → 245 |
+| a command that wakes a hibernated sandbox (`hibernate/wake-exec`) | within the noise | 43.3 → 62.4, **worse** |
 
-176 other metrics are the same or within the noise, and none is worse. Creates from a template snapshot, forks and hibernation to the disk store are among those.
+176 and 178 other metrics are the same or within the noise, creates from a template snapshot and forks among them. 🟡 Whether waking is slower on AMD is open: there are only eight wakes on each side, on that CPU their times differ by 23% between rounds, and main alone had 55.6 ms ± 44% on another machine of the same kind.
 
 The rest are single tests, two runs each, against a bucket in the test itself:
 
