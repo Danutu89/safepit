@@ -148,6 +148,7 @@ def test_an_empty_address_is_the_default(monkeypatch: pytest.MonkeyPatch) -> Non
     client = AsyncClient(url=" ", api_key="sp_edge_key")
     assert repr(client) == str(client) == repr(Client(url=" ", api_key="sp_edge_key")).replace("Client", "AsyncClient")
     assert "sp_edge_key" not in repr(client)
+    assert "https://api.safepit.dev" in repr(client)
 
 
 def test_a_snapshot_that_can_not_be_made(both: Both) -> None:  # noqa: F811

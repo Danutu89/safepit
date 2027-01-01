@@ -199,7 +199,7 @@ export interface McpToken {
 }
 
 export interface ClientOptions {
-  /** Base URL of the gateway. Defaults to SAFEPIT_URL or http://localhost:8080. */
+  /** Base URL of the gateway. Defaults to SAFEPIT_URL, or to Safepit Cloud at https://api.safepit.dev. Set it for a server of your own. */
   url?: string;
   /** API key. Defaults to SAFEPIT_API_KEY. */
   apiKey?: string;

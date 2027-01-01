@@ -11,7 +11,7 @@
 
 ## CLI (`sp`)
 
-Remote commands read `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPIT_API_KEY`, or saved config from `sp connect` / `sp login`. Errors go to stderr prefixed `sp: `. An unknown command or flag exits non-zero with the closest one; `sp help <command>` lists flags.
+Remote commands read `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPIT_API_KEY`, or saved config from `sp connect` / `sp login`. The SDKs read the same two variables, but without `SAFEPIT_URL` they call Safepit Cloud (`https://api.safepit.dev`, not open yet): set it for a self-hosted server. Errors go to stderr prefixed `sp: `. An unknown command or flag exits non-zero with the closest one; `sp help <command>` lists flags.
 
 ### Server, cluster, and local admin
 - `sp doctor [--json] [--data-dir D] [--runtime auto|firecracker|gvisor|local] [--no-jailer]` — read-only host readiness check (`/dev/kvm`, `firecracker`, `jailer`, `/dev/vhost-vsock`, `runsc`, cgroups v2, `data-dir` >=5 GiB free, `reflink`, `vmlinux`, template rootfs; no `/dev/net/tun` required).

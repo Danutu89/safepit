@@ -571,6 +571,6 @@ describe("the url", () => {
   test("spaces around it and a path are fine", () => {
     expect(new Client({ url: " http://gw.test:81/base//\n", apiKey: KEY }).url).toBe("http://gw.test:81/base");
     expect(new Client({ url: "http://[::1]:81/a@b", apiKey: KEY }).url).toBe("http://[::1]:81/a@b");
-    expect(new Client({ url: " ", apiKey: KEY }).url).toBe("http://localhost:8080");
+    expect(new Client({ url: " ", apiKey: KEY }).url).toBe("https://api.safepit.dev");
   });
 });

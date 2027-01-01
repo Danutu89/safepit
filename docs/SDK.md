@@ -29,7 +29,7 @@ Source manifests keep version `0.0.0` until `scripts/pack-sdks.sh` stamps a vers
 
 ## First program
 
-Both SDKs read `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPIT_API_KEY` from the environment.
+Both SDKs read `SAFEPIT_URL` and `SAFEPIT_API_KEY` from the environment. For a server of your own, always set `SAFEPIT_URL`, for example `http://localhost:8080`. Without it they call Safepit Cloud at `https://api.safepit.dev`, and send the key there. The Cloud isn't open yet, so for now that address doesn't answer. Up to `v0.1.0-rc17` the default was `http://localhost:8080`, which is still that of the `sp` command.
 
 ### TypeScript
 
@@ -97,7 +97,7 @@ Constructor arguments override `SAFEPIT_URL` and `SAFEPIT_API_KEY`:
 
 | Option | TypeScript | Python | Default |
 | --- | --- | --- | --- |
-| Gateway URL | `new Client({ url })` | `Client(url=...)` | `SAFEPIT_URL` or `http://localhost:8080` |
+| Gateway URL | `new Client({ url })` | `Client(url=...)` | `SAFEPIT_URL` or `https://api.safepit.dev` |
 | API key | `new Client({ apiKey })` | `Client(api_key=...)` | `SAFEPIT_API_KEY` |
 | HTTP timeout | `timeoutMs` (`0` disables) | `timeout` seconds (`None` disables) | 60 s (`60000` ms / `60`) |
 | Retries | `maxRetries`, `maxRetryDelayMs` | `max_retries`, `max_retry_delay` | 2 retries, 30 s max delay |
