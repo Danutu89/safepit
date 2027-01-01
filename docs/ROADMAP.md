@@ -76,8 +76,10 @@ What it found:
 
 - **A template snapshot took up to 2 minutes with rc13**, right at the limit of the node, and the Firecracker tests failed. Fixed in rc14 ([#157](https://github.com/Danutu89/safepit/pull/157)): 2.4 to 3.0 s now.
 - **rc12 has no release.** Its binaries needed a C compiler that the release job did not have ([#155](https://github.com/Danutu89/safepit/pull/155)).
-- **The `base` and `coding-agent` templates of a server with TLS can't be upgraded.** `selfhost.sh` installed them, so `sp template pull` leaves them to it, but `selfhost.sh` refuses a server with TLS. Those of the test server are still those of rc11, and they work, since the node reads which init their image has.
-- **An upgrade keeps an older Firecracker**, and with it the slower forks, until it is replaced by hand.
+- **The `base` and `coding-agent` templates of a server with TLS couldn't be upgraded.** `selfhost.sh` installed them, so `sp template pull` left them to it, but `selfhost.sh` refuses a server with TLS. Since rc15, `sp template pull --take-over` gives them to `sp template pull` and `sp server upgrade` ([#159](https://github.com/Danutu89/safepit/pull/159)).
+- **An upgrade keeps a Firecracker that it didn't install**, and with it the slower forks of the official build. The one of the test server had been put in `/usr/local/bin` by hand; once it was a link into `/usr/local/lib/safepit`, as `selfhost.sh` makes it, `sp server upgrade` took it over.
+
+The same day it went to `v0.1.0-rc15`: handed over in 1 s, with no sandbox ended. `base` was taken over with `--take-over` and is that of rc15 now; `coding-agent` stays that of `selfhost.sh`, with its agents.
 
 ## Phase 0: Firecracker spike on Proxmox nested KVM
 
@@ -237,5 +239,5 @@ MCP tools on `/mcp/{id}` are `exec`, `job`, `read_file`, `write_file`, `edit_fil
 - Nodes from before block lists refuse snapshots written by newer nodes (`format: 2`). Upgrade every node that shares an S3 store before any of them writes one.
 - The same goes for packs (`format: 3`), which are on by default. To upgrade node by node, start the new ones with `pack_size=0` in the `--snapshots` URL until all of them are new. Before going back to an older version, sandboxes that sleep in format 3 have to be woken and put to sleep again with `pack_size=0`.
 - [Encrypted snapshots](CONFIGURATION.md#encrypted-snapshots) (`format: 4`) can't be read by older nodes. After going back to an older version, sandboxes that slept encrypted stay asleep until the next upgrade.
-- Published artifacts (`v0.1.0-rc14` on GitHub, `ghcr.io/danutu89/safepit`, `@safepit/sdk`, `safepit-sdk`) are prereleases with no final `v0.1.0` release yet. Unversioned `curl … | sh` installers need a final release; until then pass a tag or build with `make release`.
+- Published artifacts (`v0.1.0-rc15` on GitHub, `ghcr.io/danutu89/safepit`, `@safepit/sdk`, `safepit-sdk`) are prereleases with no final `v0.1.0` release yet. Unversioned `curl … | sh` installers need a final release; until then pass a tag or build with `make release`.
 - On k3s, the gateway replicas relay to each other over TLS (`--relay-listen`), for external workers that connect via outbound tunnels, and a pod that is replaced drains. Neither has run on a cluster: `scripts/k3s-probe` ran before [`deploy/k3s/gateway.yaml`](../deploy/k3s/gateway.yaml) had them.
