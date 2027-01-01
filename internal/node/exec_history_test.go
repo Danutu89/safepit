@@ -457,7 +457,7 @@ func scanAll(answer []byte, sse bool, size int) (*execRun, bool) {
 // What the recorder reads in an answer is what encoding/json reads, however the
 // answer is cut; and no answer, however wrong, makes it hold much or panic.
 func FuzzExecAnswer(f *testing.F) {
-	f.Add([]byte(`{"exit_code":3,"stdout":"a\n\"\\é\ud83d\ude00","stderr":"\u00e9\ud83d","duration_ms":5,"oom_killed":true}`), uint8(1))
+	f.Add([]byte(`{"exit_code":3,"stdout":"a\n\"\\é\ud83d\ude00","stderr":"\u00e9\ud83d","duration_ms":5,"oom_killed":true,"oom_kills":2}`), uint8(1))
 	f.Add([]byte("\n\n{\"x\":{\"stdout\":\"no\",\"y\":[1,\"]}\"]},\"stdout\":\"yes\",\"exit_code\" : -1 }\n"), uint8(3))
 	f.Add([]byte(`{"stdout":"\ud83dx","error":"\udc00","timed_out":true,"pid":7}`), uint8(2))
 	f.Add([]byte("event: stdout\ndata: {\"type\":\"stdout\",\"data\":\"a\"}\n\n: ping\n\ndata: {\"type\":\"exit\",\"exit_code\":4}\n\n"), uint8(5))
@@ -476,23 +476,23 @@ func FuzzExecAnswer(f *testing.F) {
 		}
 		// The other way around: any output that a guest can answer with.
 		text := strings.ToValidUTF8(string(b), "?")
-		res := proto.ExecResult{ExitCode: len(b), Stdout: text, Stderr: text + "!", DurationMs: 9, Truncated: len(b)%2 == 0, OOMKilled: len(b)%3 == 0}
+		res := proto.ExecResult{ExitCode: len(b), Stdout: text, Stderr: text + "!", DurationMs: 9, Truncated: len(b)%2 == 0, OOMKilled: len(b)%3 == 0, OOMKills: len(b) % 5}
 		enc, err := json.Marshal(res)
 		if err != nil {
 			t.Fatal(err)
 		}
 		run, ended := scanAll(enc, false, n)
 		if got := run.output(); !ended || got.Stdout != res.Stdout || got.Stderr != res.Stderr || *got.ExitCode != res.ExitCode ||
-			got.Truncated != res.Truncated || got.OOMKilled != res.OOMKilled || got.DurationMs != 9 {
+			got.Truncated != res.Truncated || got.OOMKilled != res.OOMKilled || got.OOMKills != res.OOMKills || got.DurationMs != 9 {
 			t.Fatalf("%s\nread as %+v", enc, got)
 		}
 		var stream []byte
-		for _, ev := range []proto.ExecEvent{{Type: "stdout", Data: text}, {Type: "stderr", Data: "x"}, {Type: "stdout", Data: text}, {Type: "error", Data: "timed out"}, {Type: "exit", ExitCode: len(b), OOMKilled: res.OOMKilled}} {
+		for _, ev := range []proto.ExecEvent{{Type: "stdout", Data: text}, {Type: "stderr", Data: "x"}, {Type: "stdout", Data: text}, {Type: "error", Data: "timed out"}, {Type: "exit", ExitCode: len(b), OOMKilled: res.OOMKilled, OOMKills: res.OOMKills}} {
 			enc, _ := json.Marshal(ev)
 			stream = fmt.Appendf(stream, "event: %s\ndata: %s\n\n: ping\n\n", ev.Type, enc)
 		}
 		run, ended = scanAll(stream, true, n)
-		if got := run.output(); !ended || got.Stdout != text+text || got.Stderr != "x" || !got.TimedOut || len(b) > 0 && *got.ExitCode != len(b) || got.OOMKilled != res.OOMKilled {
+		if got := run.output(); !ended || got.Stdout != text+text || got.Stderr != "x" || !got.TimedOut || len(b) > 0 && *got.ExitCode != len(b) || got.OOMKilled != res.OOMKilled || got.OOMKills != res.OOMKills {
 			t.Fatalf("%s\nread as %+v", stream, got)
 		}
 	})

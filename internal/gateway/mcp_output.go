@@ -101,6 +101,11 @@ func execText(a toolArgs, res proto.ExecResult) (string, bool) {
 	switch {
 	case res.OOMKilled:
 		b.WriteString("killed: the sandbox ran out of memory; use less, or a sandbox with more memory\n")
+	case res.OOMKills > 0: // it may have gone on, or failed for another reason
+		b.WriteString(oomNote(res.OOMKills))
+	}
+	switch {
+	case res.OOMKilled:
 	case res.TimedOut:
 		fmt.Fprintf(&b, "timed out: killed after %s; give it a larger timeout_ms, or background=true\n", seconds(res.DurationMs))
 	case res.Error != "" && !leftBehind(res):
@@ -126,6 +131,12 @@ func execText(a toolArgs, res proto.ExecResult) (string, bool) {
 		b.WriteString("--- stderr ---\n" + stderr)
 	}
 	return b.String(), res.TimedOut
+}
+
+// oomNote is for a command that was not killed itself. One that fails because a
+// child was shows only an exit code, such as make without its compiler.
+func oomNote(kills int) string {
+	return fmt.Sprintf("out of memory: %d killed in the sandbox while this ran, by it or beside it; use less, or a sandbox with more memory\n", kills)
 }
 
 // jobNext says how to go on with a command that is still running.

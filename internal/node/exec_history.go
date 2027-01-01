@@ -348,6 +348,8 @@ func (r *recorder) scanResult() func([]byte) {
 				rec.TimedOut = v == "true"
 			case "oom_killed":
 				rec.OOMKilled = v == "true"
+			case "oom_kills":
+				rec.OOMKills = max(0, *atoi(v))
 			case "running": // past its wait_ms: it goes on as a background process
 				rec.Background = rec.Background || v == "true"
 			case "truncated":
@@ -372,6 +374,7 @@ func (r *recorder) scanEvents() func([]byte) {
 	kind, data := tail{max: 16}, tail{max: maxExecOutput}
 	var code *int
 	var oom bool
+	var kills int
 	s := &objScan{
 		str: map[string]*tail{"type": &kind, "data": &data},
 		lit: func(key, v string) {
@@ -380,6 +383,8 @@ func (r *recorder) scanEvents() func([]byte) {
 				code = atoi(v)
 			case "oom_killed":
 				oom = v == "true"
+			case "oom_kills":
+				kills = max(0, *atoi(v))
 			}
 		},
 	}
@@ -399,7 +404,7 @@ func (r *recorder) scanEvents() func([]byte) {
 			rec.Error = reason.String()
 			rec.TimedOut = rec.Error == "timed out"
 		case "exit":
-			r.ended, rec.ExitCode, rec.OOMKilled = true, code, oom
+			r.ended, rec.ExitCode, rec.OOMKilled, rec.OOMKills = true, code, oom, kills
 		}
 	}
 	const field = "data:"
@@ -414,7 +419,7 @@ func (r *recorder) scanEvents() func([]byte) {
 					if at++; at == len(field) {
 						s.reset()
 						kind.buf, kind.total, data.buf, data.total = kind.buf[:0], 0, data.buf[:0], 0
-						code, oom = nil, false
+						code, oom, kills = nil, false, 0
 					}
 				default:
 					at = -1

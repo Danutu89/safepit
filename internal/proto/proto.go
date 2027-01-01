@@ -514,6 +514,9 @@ type ExecResult struct {
 	TimedOut   bool  `json:"timed_out,omitempty"`
 	// OOMKilled: the sandbox ran out of memory and its kernel killed the command.
 	OOMKilled bool `json:"oom_killed,omitempty"`
+	// OOMKills is how many processes of the sandbox its kernel killed for memory
+	// while the command ran: the command, a child of it, or another one.
+	OOMKills int `json:"oom_kills,omitempty"`
 	// Truncated: stdout or stderr went over the limit. Its beginning and its end
 	// are here, with a line between them that says how much is missing.
 	Truncated bool   `json:"truncated,omitempty"`
@@ -526,8 +529,9 @@ type ExecEvent struct {
 	Type     string `json:"type"` // stdout | stderr | exit | error
 	Data     string `json:"data,omitempty"`
 	ExitCode int    `json:"exit_code,omitempty"`
-	// OOMKilled is only on exit, as in ExecResult.
+	// OOMKilled and OOMKills are only on exit, as in ExecResult.
 	OOMKilled bool `json:"oom_killed,omitempty"`
+	OOMKills  int  `json:"oom_kills,omitempty"`
 }
 
 // FileEntry is one item of a directory listing.
@@ -571,6 +575,7 @@ type Process struct {
 	EndedAt   *time.Time `json:"ended_at,omitempty"`
 	ExitCode  int        `json:"exit_code"`
 	OOMKilled bool       `json:"oom_killed,omitempty"` // as in ExecResult
+	OOMKills  int        `json:"oom_kills,omitempty"`  // so far, while it runs
 	TimedOut  bool       `json:"timed_out,omitempty"`  // killed after the timeout_ms of its exec
 }
 

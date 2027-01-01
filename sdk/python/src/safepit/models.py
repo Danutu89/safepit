@@ -691,6 +691,8 @@ class ExecRecord:
     stderr: Optional[str] = None
     #: Who ran it; None when it ran before the server kept that, or its node is too old.
     by: Optional[ExecBy] = None
+    #: As in ExecResult.
+    oom_kills: int = 0
 
     @classmethod
     def from_json(cls, data: object) -> "ExecRecord":
@@ -712,6 +714,7 @@ class ExecRecord:
             started_at=_parse_datetime(obj.get("started_at"), "exec started_at"),
             duration_ms=_int(obj, "duration_ms"),
             truncated=_bool(obj, "truncated"),
+            oom_kills=_int(obj, "oom_kills"),
             stdout=_opt_str(obj, "stdout"),
             stderr=_opt_str(obj, "stderr"),
             by=ExecBy.from_json(obj.get("by")),
@@ -786,6 +789,8 @@ class ExecResult:
     """The sandbox ran out of memory and its kernel killed the command."""
     running: bool = False
     """The command outlived wait_ms and goes on as process pid: it has no exit code yet, whatever exit_code is."""
+    oom_kills: int = 0
+    """How many processes the sandbox killed for memory while the command ran: itself, a child of it, or another."""
 
     @classmethod
     def from_json(cls, data: object) -> "ExecResult":
@@ -805,6 +810,7 @@ class ExecResult:
             truncated=_bool(obj, "truncated"),
             oom_killed=_bool(obj, "oom_killed"),
             running=_bool(obj, "running"),
+            oom_kills=_int(obj, "oom_kills"),
         )
 
 
@@ -851,6 +857,8 @@ class ProcessInfo:
     oom_killed: bool = False
     #: It was killed after the timeout_ms of its exec.
     timed_out: bool = False
+    #: As in ExecResult; so far, while it runs.
+    oom_kills: int = 0
 
     @classmethod
     def from_json(cls, data: object) -> "ProcessInfo":
@@ -863,6 +871,7 @@ class ProcessInfo:
             exit_code=_int(obj, "exit_code"),
             oom_killed=_bool(obj, "oom_killed"),
             timed_out=_bool(obj, "timed_out"),
+            oom_kills=_int(obj, "oom_kills"),
         )
 
 
@@ -968,6 +977,7 @@ class ExitEvent:
     exit_code: int = 0
     #: As in ExecResult.
     oom_killed: bool = False
+    oom_kills: int = 0
     type: Literal["exit"] = field(default="exit", init=False)
 
 
@@ -1012,5 +1022,5 @@ def decode_exec_event(event_name: Optional[str], data: str) -> ExecEvent:
     if name == "error":
         return ErrorEvent(text)
     if name == "exit":
-        return ExitEvent(code or 0, oom_killed=fields.get("oom_killed") is True)
+        return ExitEvent(code or 0, oom_killed=fields.get("oom_killed") is True, oom_kills=_int(fields, "oom_kills"))
     raise StreamError("unknown exec event type")

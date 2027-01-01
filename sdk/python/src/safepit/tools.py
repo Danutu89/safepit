@@ -328,13 +328,19 @@ def _exec_result(args: Mapping[str, Any], res: ExecResult) -> ToolResult:
         )
     if res.oom_killed:
         out += "killed: the sandbox ran out of memory; use less, or a sandbox with more memory\n"
-    elif res.timed_out:
-        out += (
-            f"timed out: killed after {_seconds(res.duration_ms)}; "
-            "give it a larger timeout_ms, or background=true\n"
-        )
-    elif error and not left_behind:
-        out += f"error: {error}\n"
+    else:
+        if res.oom_kills > 0:
+            out += (
+                f"out of memory: {res.oom_kills} killed in the sandbox while this ran, by it or beside it; "
+                "use less, or a sandbox with more memory\n"
+            )
+        if res.timed_out:
+            out += (
+                f"timed out: killed after {_seconds(res.duration_ms)}; "
+                "give it a larger timeout_ms, or background=true\n"
+            )
+        elif error and not left_behind:
+            out += f"error: {error}\n"
     # The shorter stream leaves the room that it doesn't need to the other.
     out_size, err_size = _utf8_size(res.stdout), _utf8_size(res.stderr)
     stdout, head = _clip(res.stdout, max(_MAX_TEXT // 2, _MAX_TEXT - err_size))

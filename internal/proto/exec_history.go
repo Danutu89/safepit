@@ -37,6 +37,7 @@ type ExecRecord struct {
 	// ExitCode is only there once the command exited.
 	ExitCode   *int      `json:"exit_code,omitempty"`
 	OOMKilled  bool      `json:"oom_killed,omitempty"`
+	OOMKills   int       `json:"oom_kills,omitempty"` // as in ExecResult
 	TimedOut   bool      `json:"timed_out,omitempty"`
 	Error      string    `json:"error,omitempty"`
 	PID        int       `json:"pid,omitempty"`

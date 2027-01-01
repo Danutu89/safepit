@@ -479,6 +479,8 @@ export interface ExecResult {
   truncated: boolean;
   /** The sandbox ran out of memory and its kernel killed the command. */
   oomKilled: boolean;
+  /** How many processes the sandbox killed for memory while the command ran: itself, a child of it, or another. */
+  oomKills: number;
   /** The command outlived `waitMs` and goes on as process `pid`: it has no exit code yet, whatever `exitCode` is. */
   running: boolean;
   pid: number | null;
@@ -489,8 +491,8 @@ export type ExecEvent =
   | { type: "stdout"; data: string }
   | { type: "stderr"; data: string }
   | { type: "error"; data: string }
-  /** `oomKilled` is there only when true. */
-  | { type: "exit"; exitCode: number; oomKilled?: true };
+  /** `oomKilled` is there only when true, and `oomKills` when it isn't 0. */
+  | { type: "exit"; exitCode: number; oomKilled?: true; oomKills?: number };
 
 export interface WriteResult {
   path: string;
@@ -513,6 +515,8 @@ export interface ProcessInfo {
   running: boolean;
   exitCode: number;
   oomKilled: boolean;
+  /** As in {@link ExecResult}; so far, while it runs. */
+  oomKills: number;
   /** It was killed after the `timeoutMs` of its exec. */
   timedOut: boolean;
 }
@@ -692,6 +696,8 @@ export interface ExecRecord {
   /** null unless it exited. */
   exitCode: number | null;
   oomKilled: boolean;
+  /** As in {@link ExecResult}. */
+  oomKills: number;
   timedOut: boolean;
   error: string | null;
   pid: number | null;

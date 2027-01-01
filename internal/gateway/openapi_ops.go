@@ -543,6 +543,7 @@ var fieldDocs = map[string]object{
 	"ExecResult.running":     about("It outlived wait_ms and goes on as pid"),
 	"ExecResult.timed_out":   about("Killed after timeout_ms"),
 	"ExecResult.oom_killed":  about("Killed because the sandbox ran out of memory"),
+	"ExecResult.oom_kills":   about("Processes of the sandbox killed for memory meanwhile"),
 	"ExecResult.truncated":   about("stdout or stderr was over 8 MiB and the rest was dropped"),
 	"ExecResult.error":       about("Why it didn't start"),
 	"ExecEvent.type":         about("stdout, stderr, error or exit"),

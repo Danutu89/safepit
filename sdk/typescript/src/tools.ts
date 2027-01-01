@@ -288,10 +288,15 @@ function execResult(args: Arguments, res: ExecResult): ToolResult {
     : `exit_code: ${res.exitCode}\n`;
   if (res.oomKilled) {
     out += "killed: the sandbox ran out of memory; use less, or a sandbox with more memory\n";
-  } else if (res.timedOut) {
-    out += `timed out: killed after ${seconds(res.durationMs)}; give it a larger timeout_ms, or background=true\n`;
-  } else if (error !== "" && !leftBehind) {
-    out += `error: ${error}\n`;
+  } else {
+    if (res.oomKills > 0) {
+      out += `out of memory: ${res.oomKills} killed in the sandbox while this ran, by it or beside it; use less, or a sandbox with more memory\n`;
+    }
+    if (res.timedOut) {
+      out += `timed out: killed after ${seconds(res.durationMs)}; give it a larger timeout_ms, or background=true\n`;
+    } else if (error !== "" && !leftBehind) {
+      out += `error: ${error}\n`;
+    }
   }
   // The shorter stream leaves the room that it doesn't need to the other.
   const [outSize, errSize] = [utf8.encode(res.stdout).length, utf8.encode(res.stderr).length];

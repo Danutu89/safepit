@@ -345,6 +345,7 @@ function parseExecResult(value: unknown): ExecResult {
     timedOut: bool(obj, "timed_out"),
     truncated: bool(obj, "truncated"),
     oomKilled: bool(obj, "oom_killed"),
+    oomKills: num(obj, "oom_kills"),
     running: bool(obj, "running"),
     pid: optNum(obj, "pid"),
     error: optStr(obj, "error"),
@@ -379,6 +380,7 @@ function parseProcess(value: unknown): ProcessInfo {
     running: bool(obj, "running"),
     exitCode: num(obj, "exit_code"),
     oomKilled: bool(obj, "oom_killed"),
+    oomKills: num(obj, "oom_kills"),
     timedOut: bool(obj, "timed_out"),
   };
 }
@@ -406,6 +408,7 @@ function parseExecRecord(value: unknown): ExecRecord {
     state: str(obj, "state"),
     exitCode: optNum(obj, "exit_code"),
     oomKilled: bool(obj, "oom_killed"),
+    oomKills: num(obj, "oom_kills"),
     timedOut: bool(obj, "timed_out"),
     error: optStr(obj, "error"),
     pid: optNum(obj, "pid"),
@@ -637,7 +640,12 @@ function decodeExecEvent(eventName: string | undefined, data: string): ExecEvent
   if (name === "exit") {
     // + 0 turns -0 into 0.
     const exit = { type: "exit" as const, exitCode: (exitCode as number) + 0 };
-    return parsed["oom_killed"] === true ? { ...exit, oomKilled: true } : exit;
+    const kills = num(parsed, "oom_kills");
+    return {
+      ...exit,
+      ...(parsed["oom_killed"] === true ? { oomKilled: true as const } : {}),
+      ...(kills > 0 ? { oomKills: kills } : {}),
+    };
   }
   throw new StreamError("unknown exec event type");
 }

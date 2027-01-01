@@ -34,21 +34,43 @@ func (s *Server) oomKills() (int64, bool) {
 	return 0, false
 }
 
-// watchOOM is called before a command starts. What it returns says, from how
-// the command ended, whether the kernel killed it for memory. The kernel counts
-// a kill before it sends the signal, so the count is never behind.
+// oomWatch is what the kernel killed for memory since a command started. It
+// counts a kill before it sends the signal, so the count is never behind.
 //
-// The count is of the whole sandbox: a command that somebody else killed with
-// SIGKILL while the kernel killed another one is taken for the victim too.
-func (s *Server) watchOOM() func(ctx context.Context, err error) bool {
+// The count is of the whole sandbox: what another command lost meanwhile is in
+// it too, and a command that somebody else killed with SIGKILL while the kernel
+// killed another one is taken for the victim.
+type oomWatch struct {
+	s      *Server
+	before int64
+	ok     bool
+}
+
+// watchOOM is called before a command starts.
+func (s *Server) watchOOM() oomWatch {
 	before, ok := s.oomKills()
-	return func(ctx context.Context, err error) bool {
-		if !ok || !sigkilled(err) || (ctx != nil && ctx.Err() != nil) {
-			return false // the last one: the agent itself killed it
-		}
-		after, ok := s.oomKills()
-		return ok && after > before
+	return oomWatch{s, before, ok}
+}
+
+// kills is how many processes the kernel killed so far, the command itself or
+// any other: a compiler, say, whose make then failed with a code of its own.
+func (o oomWatch) kills() int {
+	if !o.ok {
+		return 0
 	}
+	now, ok := o.s.oomKills()
+	if !ok {
+		return 0
+	}
+	return int(max(0, now-o.before))
+}
+
+// killed reports, from how the command ended, whether it was one of them.
+func (o oomWatch) killed(ctx context.Context, err error) bool {
+	if !sigkilled(err) || (ctx != nil && ctx.Err() != nil) {
+		return false // the last one: the agent itself killed it
+	}
+	return o.kills() > 0
 }
 
 // sigkilled reports whether SIGKILL ended a command, or the last command of a

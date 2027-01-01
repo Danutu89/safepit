@@ -621,7 +621,9 @@ Waits for the command to finish and returns `proto.ExecResult`:
 
 - Output is capped at 8 MiB per stream. Excess output is dropped and `truncated: true` is set.
 - A timed-out command returns `timed_out: true` and `exit_code: -1`. A command that failed to start returns `exit_code: -1` with the reason in `error`. Those three fields are omitted otherwise.
-- `oom_killed: true`: the sandbox ran out of memory and its kernel killed the command, or the last command of its shell (`exit_code` is then `-1` or `137`). It is omitted otherwise, also when only a deeper child was killed and its parent went on or ended with a code of its own. gVisor never sets it: the host stops the whole sandbox there. Neither does the `local` runtime on macOS, nor a guest-agent older than this field.
+- `oom_killed: true`: the sandbox ran out of memory and its kernel killed the command, or the last command of its shell (`exit_code` is then `-1` or `137`). It is omitted otherwise.
+- `oom_kills: 3`: how many processes of the sandbox its kernel killed for memory while the command ran. It is there without `oom_killed` when a child was killed and its parent went on or ended with a code of its own, as `make` does without its compiler. It counts the whole sandbox, so also what another command lost meanwhile. Omitted when 0.
+- gVisor never sets these two: the host stops the whole sandbox there. Neither does the `local` runtime on macOS, nor a guest-agent older than the field.
 - Commands running longer than 20 seconds start the `200` response early and emit a blank line every 20 seconds to detect disconnected clients, followed by the final JSON object. Standard JSON parsers skip leading whitespace. Under 20 seconds, the response has `Content-Length` and no blank lines, and a lost connection returns `502`.
 - HTTP `200` does not mean the command succeeded; check `exit_code`. **A response body that ends without a complete JSON object is a failure**, even with status `200`: the connection to the sandbox dropped (for example, it was deleted or forked on gVisor) and the command may have partially or fully run.
 
@@ -640,7 +642,7 @@ event: exit
 data: {"type":"exit","exit_code":1}
 ```
 
-Event types are `stdout`, `stderr`, `error` (failed to start or timed out), and `exit` (last; `exit_code` is omitted when `0`, and `oom_killed` is there as in the JSON answer). Every 20 seconds the server sends an SSE comment (`: ping`) to detect dead clients.
+Event types are `stdout`, `stderr`, `error` (failed to start or timed out), and `exit` (last; `exit_code` is omitted when `0`, and `oom_killed` and `oom_kills` are there as in the JSON answer). Every 20 seconds the server sends an SSE comment (`: ping`) to detect dead clients.
 
 #### Background processes and cleanup
 
@@ -648,7 +650,7 @@ Set `"background": true` to launch a detached process group and return immediate
 
 | Method | Path | What it returns |
 | --- | --- | --- |
-| `GET` | `/v1/sandboxes/{id}/procs` | `[{"pid", "cmd", "started_at", "ended_at"?, "running", "exit_code", "oom_killed"}]` |
+| `GET` | `/v1/sandboxes/{id}/procs` | `[{"pid", "cmd", "started_at", "ended_at"?, "running", "exit_code", "oom_killed", "oom_kills"}]` |
 | `GET` | `/v1/sandboxes/{id}/procs/{pid}/log?offset=0` | The output of a background process from that byte on, at most 1 MiB of it. The header `X-Safepit-Log-Offset` says where the part starts, and `X-Safepit-Log-End` where the log ends now: read on from the offset plus the length of the part. Offsets stay right when the start of a log was dropped. `404` when there is no log |
 | `POST` | `/v1/sandboxes/{id}/procs/{pid}/kill` | Sends `SIGKILL` to the process group and descendant sessions (`su user -c …`, `server &`). Returns `200` with the process (`running` may briefly still be `true`), `404` if not tracked, or `400` if `{pid}` is not decimal |
 | `GET` | `/v1/sandboxes/{id}/status` | `{"in_flight", "background", "uptime_ms", "last_activity", "version"}` |
@@ -670,7 +672,7 @@ Every answer of an exec that was accepted has the id of its record in the `X-Saf
 ```
 
 - `cmd`, `shell`, `cwd`, `user` and `background` are those of the request. The environment and the `stdin` are not kept, but the command and its output are: don't put a secret in either. A command above 4 KiB is cut (`cmd_truncated`).
-- `state` is `running`; `exited`, with `exit_code` and, as in the answer of exec, `oom_killed`, `timed_out` and `error`; `background`, with `pid` (`procs` says how the process goes on, and its output is in the sandbox); or `interrupted`, when the answer broke off because the caller or the sandbox went away. An interrupted command may have run, in part or in full.
+- `state` is `running`; `exited`, with `exit_code` and, as in the answer of exec, `oom_killed`, `oom_kills`, `timed_out` and `error`; `background`, with `pid` (`procs` says how the process goes on, and its output is in the sandbox); or `interrupted`, when the answer broke off because the caller or the sandbox went away. An interrupted command may have run, in part or in full.
 - `by` is the API key that ran it, or the token for one sandbox, and the program it came from. `kind` is `mcp`, `cli` (`sp`), `sdk`, or `other`, named by the `User-Agent`. Programs say their own names: only the key is checked. It isn't there for a command from before the server kept it, or on an older node.
 - `GET /v1/sandboxes/{id}/history/{exec_id}/output` returns the record with `stdout` and `stderr`: the last 32 KiB of each, or what there is so far of a command that runs. `404` when there is no such record.
 - A sandbox keeps its last 100 commands and 1 MiB of their output. Beyond that the oldest output goes first. `truncated` says that some of the output, or all of it, is not there.

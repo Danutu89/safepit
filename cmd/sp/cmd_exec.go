@@ -39,7 +39,7 @@ func cmdExec(args []string) (int, error) {
 	fs.BoolVar(&both, "it", false, "the same as -t")
 	background := fs.Bool("background", false, "start the command, print its number and return: sp jobs shows, follows and ends it")
 	shell := fs.String("shell", "", "run a shell command string with /bin/sh -c")
-	jsonOut := fs.Bool("json", false, "print one JSON object when the command has ended, instead of its output: exit_code, stdout, stderr, duration_ms, timed_out, oom_killed, truncated, error")
+	jsonOut := fs.Bool("json", false, "print one JSON object when the command has ended, instead of its output: exit_code, stdout, stderr, duration_ms, timed_out, oom_killed, oom_kills, truncated, error")
 	fs.Usage = func() {
 		fmt.Fprintln(cliErr, "usage: sp exec [flags] <id> <cmd...>")
 		fmt.Fprintln(cliErr, "       sp exec [flags] --shell 'string' <id>")
@@ -194,6 +194,8 @@ func runExec(fs *flag.FlagSet, args []string, f execFlags) (int, error) {
 			if ev.OOMKilled {
 				oomKilled = true
 				write(cliErr, "sp: the sandbox ran out of memory and the command was killed\n")
+			} else if ev.OOMKills > 0 {
+				write(cliErr, fmt.Sprintf("sp: the sandbox ran out of memory while the command ran: %d killed, of it or of another one\n", ev.OOMKills))
 			}
 		}
 	})
@@ -245,7 +247,7 @@ func execToJSON(ctx context.Context, base string, c *client.Client, id string, r
 	exit := execExit(res.ExitCode, res.TimedOut, res.OOMKilled, res.Error)
 	if err := writeJSON(cliOut, execJSON{
 		ExitCode: exit, Stdout: res.Stdout, Stderr: res.Stderr, DurationMs: res.DurationMs,
-		TimedOut: res.TimedOut, OOMKilled: res.OOMKilled, Truncated: res.Truncated, Error: res.Error,
+		TimedOut: res.TimedOut, OOMKilled: res.OOMKilled, OOMKills: res.OOMKills, Truncated: res.Truncated, Error: res.Error,
 	}); err != nil {
 		return exitTrouble, fmt.Errorf("cannot write the result: %w", err)
 	}

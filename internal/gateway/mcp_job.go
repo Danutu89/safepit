@@ -122,7 +122,7 @@ func (s *Server) jobTool(ctx context.Context, nc *nodeConn, gc *guest.Client, a 
 func jobState(p proto.Process) string {
 	switch {
 	case p.Running:
-		return "been running for " + seconds(max(0, time.Since(p.StartedAt).Milliseconds()))
+		return "been running for " + seconds(max(0, time.Since(p.StartedAt).Milliseconds())) + jobKills(p)
 	case p.OOMKilled:
 		return "ended: the sandbox ran out of memory and killed it"
 	case p.TimedOut:
@@ -130,7 +130,14 @@ func jobState(p proto.Process) string {
 	case p.ExitCode < 0:
 		return "ended: killed by a signal"
 	}
-	return fmt.Sprintf("ended with exit_code %d", p.ExitCode)
+	return fmt.Sprintf("ended with exit_code %d", p.ExitCode) + jobKills(p)
+}
+
+func jobKills(p proto.Process) string {
+	if p.OOMKills == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" (out of memory: %d killed in the sandbox meanwhile)", p.OOMKills)
 }
 
 // jobList shows the jobs, those that run first, then the latest.

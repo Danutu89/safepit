@@ -119,6 +119,7 @@ Goal: measure real nested-KVM behavior on Proxmox before optimizing further.
 | ✅ | Activity leases, and a pause by a client that only a resume ends | Unit and e2e tests; on real gVisor and emulated Firecracker (`scripts/node-probe`) |
 | ✅ | Exec history: the last 100 commands and the end of their output, also of a sleeping sandbox | Unit, fuzz and e2e tests; on real gVisor and emulated Firecracker (`scripts/node-probe`) |
 | ✅ | `oom_killed` in the answer of exec | Unit tests, and a real OOM kill in a container with cgroup v2 (`TestRealOOM`), and in Firecracker VMs, emulated and on [our test server](#a-test-run-on-another-server); on gVisor the whole sandbox ends, and says why |
+| 🟡 | `oom_kills`, also for a child of a command that went on, in exec, jobs and the history | Unit tests with a fake counter of the kernel; not yet in a VM |
 | ✅ | Egress proxy: allowlist (`*.suffix`, `*`), credential injection, private-IP blocking with DNS pinning, live updates | Unit and e2e tests |
 | ✅ | `local` runtime with workdir snapshot, restore, and fork | macOS and Linux CI |
 | ✅ | `firecracker` runtime (HTTP API, pause/resume, snapshot, restore with `vsock_override`, `PUT /v1/env`, `SAFEPIT_SANDBOX_ID`) | Firecracker 1.19.0 in virtual machines: arm64, and x86_64 in CI, on [our test server](#a-test-run-on-another-server) and in use on our own server |

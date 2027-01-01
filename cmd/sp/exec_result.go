@@ -95,6 +95,7 @@ type execJSON struct {
 	DurationMs int64  `json:"duration_ms"`
 	TimedOut   bool   `json:"timed_out"`
 	OOMKilled  bool   `json:"oom_killed"`
+	OOMKills   int    `json:"oom_kills"`
 	Truncated  bool   `json:"truncated"`
 	Error      string `json:"error"`
 }
