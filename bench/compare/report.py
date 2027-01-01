@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Turn results/r*.json into the tables of docs/COMPARISON.md.
 
-    report.py            Markdown tables, failures and what else was busy
-    report.py METRIC     every round of one metric, per variant
+    report.py                  Markdown tables, failures and what else was busy
+    report.py METRIC           every round of one metric, per variant
+    report.py --prefix x86-    the same for results/x86-r*.json, another machine
 
 A cell is the median of all samples and, in brackets, the lowest and the
 highest median of a round. Two products differ only if those ranges do not
@@ -19,7 +20,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ORDER = ["safepit-fc", "safepit-fc-xfs", "safepit-gvisor", "microsandbox", "e2b", "opensandbox", "opensandbox-gvisor",
-         "opensandbox-pool", "docker-runc", "docker-runsc"]
+         "opensandbox-pool", "docker-runc", "docker-runsc", "daytona"]
 TABLES = {
     "Create": ["create_to_first", "create_to_first_event", "create", "first_exec", "first_exec_event", "destroy",
                "cold_create_to_first", "ten_at_once"],
@@ -29,9 +30,9 @@ TABLES = {
 }
 
 
-def load():
+def load(prefix):
     runs = {}
-    for path in sorted(glob.glob(f"{HERE}/results/r*.json")):
+    for path in sorted(glob.glob(f"{HERE}/results/{prefix}r[0-9]*.json")):
         with open(path) as f:
             r = json.load(f)
         runs.setdefault(r["variant"], []).append(r)
@@ -63,26 +64,34 @@ def cell(rounds, metric):
 
 
 def main():
-    runs = load()
+    args = sys.argv[1:]
+    prefix = ""
+    if args[:1] == ["--prefix"]:
+        prefix, args = args[1], args[2:]
+    runs = load(prefix)
     variants = [v for v in ORDER if v in runs]
-    if sys.argv[1:]:
+    if args:
         for v in variants:
             for r in runs[v]:
-                print(v, "round", r["round"], r["samples"].get(sys.argv[1]))
+                print(v, "round", r["round"], r["samples"].get(args[0]))
         return
     for title, metrics in TABLES.items():
         print(f"### {title}\n\n| ms | " + " | ".join(metrics) + " |\n" + "|---" * (len(metrics) + 1) + "|")
         for v in variants:
             print(f"| {v} | " + " | ".join(cell(runs[v], m) for m in metrics) + " |")
         print()
-    print("### Rounds\n\n| | rounds | samples of create | ten at once: ran | failures | load before (host) | other CPU on the host, median % of a core |")
+    # From the Mac: what else the host ran. With rounds.py --here: the steal of the machine.
+    steal = any("steal_percent" in r for rs in runs.values() for r in rs)
+    busy = (("steal_percent", "load before (the machine)", "steal, median % of all CPUs") if steal else
+            ("host_other_cpu_percent", "load before (host)", "other CPU on the host, median % of a core"))
+    print(f"### Rounds\n\n| | rounds | samples of create | ten at once: ran | failures | {busy[1]} | {busy[2]} |")
     print("|---|---|---|---|---|---|---|")
     for v in variants:
         rs = runs[v]
         print(f"| {v} | {len(rs)} | {sum(len(r['samples'].get('create', [])) for r in rs)} | "
               f"{sum(sum(r.get('ten_ok', [])) for r in rs)}/{sum(10 * len(r.get('ten_ok', [])) for r in rs)} | "
               f"{sum(len(r['errors']) for r in rs)} | {', '.join(str(r['host_load_before'][0]) for r in rs)} | "
-              f"{', '.join(str(r['host_other_cpu_percent']['median']) for r in rs)} |")
+              f"{', '.join(str(r[busy[0]]['median']) for r in rs)} |")
     print()
     for v in variants:
         for r in runs[v]:

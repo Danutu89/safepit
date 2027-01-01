@@ -9,7 +9,8 @@ class Adapter:
     fork_keeps = "memory + disk"
 
     def __init__(self, variant):
-        self.c = safepit.Client(url="http://127.0.0.1:8080", api_key=open(os.path.expanduser("~/b/state/safepit.key")).read().strip())
+        # SAFEPIT_BENCH_URL: from ~/b/state/host.env, where the server has a port of its own.
+        self.c = safepit.Client(url=os.environ.get("SAFEPIT_BENCH_URL", "http://127.0.0.1:8080"), api_key=open(os.path.expanduser("~/b/state/safepit.key")).read().strip())
 
     def create(self):
         return self.c.create(vcpus=1, memory_mib=512)
