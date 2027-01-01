@@ -56,22 +56,22 @@ Remote commands read `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPI
 - `sp pause <id>` / `sp resume <id>` — a sandbox that a client paused stays paused until `resume` (calls get `409 sandbox_paused`); one paused for being idle wakes on the next call.
 - `sp rebuild [--keep PATH] <id>` — give a sandbox the current image of its template; its files in `/home`, `/root` and `/workspace` stay.
 - `sp set [--name N] [--timeout D|never] <id>` — change its name, or when it is deleted, counted from now.
-- `sp resize [--vcpus N] [--memory SIZE] [--disk SIZE] [--restart] [--no-wait] <id>` — Firecracker only, keeps all files. More disk is there at once; CPUs, memory and a smaller disk wait for `--restart` or `sp rebuild`.
+- `sp resize [--vcpus N] [--memory SIZE] [--disk SIZE] [--revert-after 15m] [--restart] [--no-wait] <id>` — Firecracker only, keeps all files. More disk is there at once; CPUs and memory too where the server resizes live, else they and a smaller disk wait for `--restart` or `sp rebuild`. `--revert-after` gives the CPUs and memory back later, once a build is over.
 - `sp webhook create [--events LIST] <url> | ls | set | rotate | test | deliveries | retry | rm` — signed calls (Standard Webhooks) on `sandbox.{created,started,paused,stopped,error,deleted,lost}`.
 - `sp fork <id> [--count N] [--elsewhere] [--metadata K=V]... [--json]` — copy a sandbox with its memory, 1 to 10 times, all or none; each copy gets `fork_of=<id>` in its metadata.
 - `sp snapshot save <id> --name N [--root-only] | import <image> --name N [--template T] [--no-wait] | ls [--json | -q] | files <name> [PATH] | rm <name>...` — named snapshots of sandboxes (files and memory, or only files) and of public Docker/OCI images; start one with `sp create --snapshot N`.
 - `sp restore <id> --snapshot N [--yes]` — put a snapshot in place of what a sandbox has; id, settings and preview URLs stay.
 - `sp rm <id>...` — destroy sandboxes.
 - `sp run [flags] -- <cmd...>` — one-shot throwaway sandbox on the local runtime (no server, no isolation).
-- `sp mcp install <claude|codex|cursor> [--sandbox ID] [--dir PATH] [--print]` — adds the server's `/mcp` (or `/mcp/{id}`, with a token of its own) to the agent's configuration, which names an environment variable instead of the key.
-- `sp skills install [-y] [--dir PATH]` — writes `safepit/SKILL.md` for the coding agents on this computer (`~/.claude`, `~/.agents`, `~/.gemini`).
+- `sp mcp install <claude|codex|cursor> [--sandbox ID] [--dir PATH] [--no-skills] [--print]` — adds the server's `/mcp` (or `/mcp/{id}`, with a token of its own) to the agent's configuration, which names an environment variable instead of the key. Also installs the skill below for that agent, unless `--no-skills`, `--sandbox` or `--print`.
+- `sp skills install [-y] [--dir PATH]` — writes `safepit/SKILL.md` for the coding agents on this computer (`~/.claude`, `~/.agents`, `~/.gemini`). `install-cli.sh` does it too (`--no-skills` skips it), and `sp upgrade` runs `sp skills update`; neither replaces a file that was changed.
 - `sp upgrade [--check] [version]` (alias `sp update`) — replace this `sp` binary from GitHub Releases or `SAFEPIT_DOWNLOAD_URL` (SHA-256 and, once releases are signed, the signature of `SHA256SUMS` verified; atomic; refuses systemd server binaries). `sp version` prints which one this is.
 
 ## MCP Endpoints
 
 Stateless Streamable HTTP (protocol `2026-07-28`, backward-compatible with `2025-11-25`..`2024-11-05`; `POST` JSON-RPC 2.0, no session state, HA-safe). Auth: `Authorization: Bearer <token>`.
 
-- **`POST /mcp`** — 18 tools bounded by API key policy: `create_sandbox`, `list_sandboxes`, `fork_sandbox`, `stop_sandbox`, plus the 14 below with `sandbox_id`.
+- **`POST /mcp`** — 19 tools bounded by API key policy: `create_sandbox`, `list_sandboxes`, `fork_sandbox`, `resize_sandbox`, `stop_sandbox`, plus the 14 below with `sandbox_id`.
 - **`POST /mcp/{id}`** — 14 tools scoped to one sandbox: `exec`, `job` (list, logs, wait, kill), `read_file`, `write_file`, `edit_file`, `list_files`, `get_preview_url`, `desktop_screenshot` (image), `desktop_click`, `desktop_type`, `desktop_press`, `desktop_scroll`, `desktop_open` (`desktop_*` need a template with a desktop and start it), `request_access` (`exec` names the hosts Safepit blocked while it ran).
 - Unknown arguments are refused. One answer has at most 10,000 bytes of output or file, and says how to get the rest. `exec` hands a command that still runs after `wait_ms` (default 45000) over to `job`, where `logs` with `wait_ms` waits for new output; a non-zero exit code is not `isError`.
 - **Single-sandbox MCP token:** `POST /v1/sandboxes/{id}/mcp-token` returns a token restricted to `/mcp/{id}` (no REST API or other sandboxes).

@@ -175,7 +175,7 @@ check_version() {
   [ -z "$VERSION" ] || [ "$got" = "safepit $VERSION" ] || fail "expected safepit $VERSION, the binary says: $got"
 }
 
-SAFEPIT_DOWNLOAD_URL="file://$DIST" SAFEPIT_INSTALL="$target/cli" sh ./install-cli.sh --no-modify-path
+SAFEPIT_DOWNLOAD_URL="file://$DIST" SAFEPIT_INSTALL="$target/cli" sh ./install-cli.sh --no-modify-path --no-skills
 check_version "$target/cli/bin/sp"
 
 if [ "$(uname -s)" != Linux ]; then

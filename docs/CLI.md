@@ -151,6 +151,7 @@ If the server has [a page to log in at](CONFIGURATION.md#server-flags), `sp` ope
 | --- | --- |
 | `--no-browser` | Only print the address, to open it on another device. Also for a shell without a terminal |
 | `--paste` | Ask for a key, also when the server has a page |
+| `--keep` | Do nothing if `sp` is logged in to another server, or through SSH. [The installer](INSTALL.md#the-cli-on-your-computer) uses it |
 
 You can also pipe the key from stdin:
 
@@ -989,6 +990,7 @@ the key is in /home/you/.config/safepit/mcp/SAFEPIT_API_KEY, which only you can 
 | --- | --- |
 | `--sandbox ID` | Only this sandbox (`/mcp/{id}`), with a new token that opens nothing else |
 | `--dir PATH` | Write the configuration of the project in `PATH` instead of yours |
+| `--no-skills` | Do not install the [skill](#sp-skills) that teaches the agent to use `sp` |
 | `--print` | Print what would be added, and change nothing |
 
 | Agent | Your configuration | Of a project |
@@ -999,6 +1001,7 @@ the key is in /home/you/.config/safepit/mcp/SAFEPIT_API_KEY, which only you can 
 
 Good to know:
 
+- It also installs the [skill](#sp-skills) for that agent, or with `--dir` in the project (`.claude/skills` or `.agents/skills`), since `sp` does more than the MCP tools. Not with `--sandbox` or `--print`. If that fails, it prints a warning and the MCP server is still added.
 - The configuration names an environment variable, never the key, so that of a project can be committed. The agent must have that variable when it starts: `SAFEPIT_API_KEY`, or `SAFEPIT_MCP_TOKEN_<ID>` with `--sandbox`.
 - If `SAFEPIT_API_KEY` is set in your shell, nothing is copied. Otherwise the saved key, or the token, goes into a `0600` file beside the config of `sp`, and `sp` prints how to start the agent with it. Run the command again after `sp login` to renew that copy.
 - All else in the file stays as it is, comments too. A file that doesn't parse, or that can't be changed safely, is refused and not touched. Doing it twice changes nothing.
@@ -1008,7 +1011,9 @@ Good to know:
 
 ## `sp skills`
 
-Teaches the coding agents on your computer to use Safepit.
+Teaches the coding agents on your computer to use Safepit: `sp` first, when the MCP tools are the better choice, and how to make a sandbox larger for a build and smaller again.
+
+You seldom need to run it. [The installer](INSTALL.md#the-cli-on-your-computer) of `sp` and [`sp mcp install`](#sp-mcp) install the skill too (`--no-skills` skips it), and [`sp upgrade`](#sp-upgrade) updates it. Run it when you install a coding agent after `sp`.
 
 ```sh
 $ sp skills install
@@ -1022,7 +1027,19 @@ Installed. Agents that run now see it in their next session.
 | `-y` | Do not ask first |
 | `--dir PATH` | Write `PATH/safepit/SKILL.md` only |
 
-Without `--dir` it writes a `SKILL.md` for each agent that has a folder in your home: `~/.claude/skills`, `~/.agents/skills` and `~/.gemini/config/skills`. Run it again after `sp upgrade`.
+Without `--dir` it writes `safepit/SKILL.md` into these folders, for the agents that have a folder in your home:
+
+| Folder | Written if you have |
+| --- | --- |
+| `~/.claude/skills` (or in `$CLAUDE_CONFIG_DIR`) | `~/.claude` |
+| `~/.agents/skills` | `~/.agents`, `~/.codex` (or `$CODEX_HOME`), `~/.cursor` or `~/.gemini` |
+| `~/.gemini/config/skills` | `~/.gemini` |
+
+- The last line of the file is a comment with a checksum. If you change the file, `sp upgrade`, the installer and `sp mcp install` leave it as it is and say so. `sp skills install` replaces it, after asking.
+- `sp skills update` updates the skill only where it is installed. `sp upgrade` runs it for you.
+- Sandboxes of the template `coding-agent` have the skill, for an agent that runs in one.
+
+🟡 The files are checked in tests. That each agent loads them from these folders is from its documentation: no agent was started with them.
 
 Agents without the skill can read `GET /llms.txt` of your server. It needs no key, and lists the templates that the server has.
 

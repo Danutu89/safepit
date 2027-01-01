@@ -188,6 +188,7 @@ MCP tools on `/mcp/{id}` are `exec`, `job`, `read_file`, `write_file`, `edit_fil
 
 | Status | Item | Where tested / limits |
 | --- | --- | --- |
+| 🟡 | The skill for coding agents is installed by `install-cli.sh` and `sp mcp install`, updated by `sp upgrade`, and in the template `coding-agent` | Go tests and `scripts/test-install-cli.sh` with each folder, and a file that somebody changed. No agent was started with it yet |
 | ✅ | `sp create --setup-file` and `--devcontainer`, `sp exec --background` and `sp jobs`, `sp skills install`, `GET /llms.txt` | e2e on `local`; setup file, `devcontainer.json` and jobs also on real gVisor and emulated Firecracker (`scripts/node-probe`) |
 | ✅ | Single binary: `sp server` (`all`, `gateway`, `node`), `sp join <url>`, `sp run -- cmd` | Full e2e suite |
 | ✅ | Outbound worker tunnel, heartbeats, auto re-registration, direct mode (`--advertise-url`) | Full e2e suite |

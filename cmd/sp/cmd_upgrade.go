@@ -154,7 +154,23 @@ func upgrade(ctx context.Context, want string, check bool) error {
 	} else {
 		fmt.Fprintf(cliOut, "upgraded %s: %s -> %s\n", exe, version, got)
 	}
+	updateSkills(ctx, exe)
 	return nil
+}
+
+// updateSkills has the new sp write its skill where this one or an earlier one did:
+// only that one has the new text. sp is upgraded whether that works or not.
+func updateSkills(ctx context.Context, exe string) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	said, err := exec.CommandContext(ctx, exe, "skills", "update").CombinedOutput()
+	if err != nil { // an older one doesn't know of this, for one
+		fmt.Fprintln(cliErr, "the skill of your coding agents is as it was; to write that of this sp: sp skills install")
+		return
+	}
+	for line := range strings.Lines(string(said)) {
+		fmt.Fprintln(cliErr, sanitizeCell(strings.TrimRight(line, "\n")))
+	}
 }
 
 func argOf(want string) string {

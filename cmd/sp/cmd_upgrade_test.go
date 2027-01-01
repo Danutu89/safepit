@@ -225,6 +225,42 @@ func TestUpgradeToLatest(t *testing.T) {
 	in.has(t, "0.3.0-rc1")
 }
 
+// Only the new sp has the new text of the skill. One that doesn't know of it, from
+// before, is installed all the same.
+func TestUpgradeUpdatesTheSkill(t *testing.T) {
+	for answer, want := range map[string]string{
+		"echo taught coding agents to use sp: /x/SKILL.md >&2": "taught coding agents to use sp: /x/SKILL.md\n",
+		"echo a usage text >&2; exit 1":                        "sp skills install\n",
+	} {
+		in := installSP(t, "0.1.0")
+		asked := filepath.Join(t.TempDir(), "asked")
+		sp := "#!/bin/sh\nif [ \"$1\" = skills ]; then echo \"$*\" >>'" + asked + "'; " + answer + "; exit; fi\necho safepit 0.2.0\n"
+		rel := fakeRelease{upgradeAsset: sp}
+		rel["SHA256SUMS"] = sumsOf(rel)
+		(&fakeGitHub{latest: "v0.2.0", releases: map[string]fakeRelease{"v0.2.0": rel}}).serve(t)
+
+		for _, args := range [][]string{{"--check"}, nil} {
+			_, stderr, err := runCLI(t, "", func() error { return cmdUpgrade(args) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, _ := os.ReadFile(asked)
+			if args != nil {
+				if len(got) > 0 {
+					t.Errorf("--check ran %q", got)
+				}
+				continue
+			}
+			if string(got) != "skills update\n" || !strings.Contains(stderr, want) || strings.Contains(stderr, "a usage text") {
+				t.Errorf("ran %q and said %q, want %q", got, stderr, want)
+			}
+		}
+		if got, _ := os.ReadFile(in.exe); string(got) != sp {
+			t.Errorf("installed %q", got)
+		}
+	}
+}
+
 func TestUpgradeNeverGoesBackUnasked(t *testing.T) {
 	in := installSP(t, "0.3.0-rc10")
 	g := &fakeGitHub{latest: "v0.2.0", releases: map[string]fakeRelease{

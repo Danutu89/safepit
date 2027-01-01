@@ -136,6 +136,14 @@ if [ "\${1:-}" = connect ]; then
   printf 'connect %s\n' "\$2" >> "\$FAKE_LOG"
   exit "\${FAKE_CONNECT_RC:-0}"
 fi
+if [ "\${1:-}" = skills ]; then
+  printf '%s\n' "\$*" >> "\$FAKE_LOG"
+  exit "\${FAKE_SKILLS_RC:-0}"
+fi
+if [ "\${1:-}" = login ]; then
+  printf '%s, key %s, in its environment "%s"\n' "\$*" "\$(cat)" "\${SAFEPIT_API_KEY:-}" >> "\$FAKE_LOG"
+  exit "\${FAKE_LOGIN_RC:-0}"
+fi
 echo "\${FAKE_SP_SAYS:-safepit $2}"
 EOF
   done
@@ -287,6 +295,43 @@ run_bad -- --server "me@vps x"
 run_bad -- --uninstall --server me@vps
 has "$SP" "safepit 0.1.0" # still there
 ok "--server links sp to a server"
+
+# --- the skill for coding agents, and the login -------------------------
+
+new_home
+run_ok
+eq "$(grep -c '^skills install --auto$' "$FAKE_LOG")" 1 "the skill, by default"
+: > "$FAKE_LOG"
+run_ok # again: sp is up to date, and its skill may not be
+has "$FAKE_LOG" "skills install --auto"
+: > "$FAKE_LOG"
+run_ok -- --no-skills
+has_not "$FAKE_LOG" skills
+run_ok FAKE_SKILLS_RC=1
+has "$RUN_OUT" "warning: the skill for coding agents was not installed"
+installed 0.1.0
+ok "the skill: by default, not with --no-skills, and never a reason to fail"
+
+new_home
+run_ok SAFEPIT_API_KEY=hush -- --url https://api.example.com
+has "$FAKE_LOG" 'login --keep --url https://api.example.com, key hush, in its environment ""'
+has_not "$RUN_OUT" hush
+has_not "$RUN_OUT" "sp connect"
+run_bad SAFEPIT_API_KEY=hush FAKE_LOGIN_RC=1 -- --url https://api.example.com
+has "$RUN_OUT" "sp is installed, but not logged in"
+has_not "$RUN_OUT" hush
+new_home
+run_bad -- --url https://api.example.com
+has "$RUN_OUT" SAFEPIT_API_KEY
+for bad in "" api.example.com -x file:///x "https://a b"; do
+  run_bad SAFEPIT_API_KEY=hush -- --url "$bad"
+  has "$RUN_OUT" "--url needs"
+done
+run_bad SAFEPIT_API_KEY=hush -- --url
+run_bad SAFEPIT_API_KEY=hush -- --url https://a --server me@vps
+run_bad SAFEPIT_API_KEY=hush -- --uninstall --url https://a
+is_gone "$SP"
+ok "--url logs in with the key of SAFEPIT_API_KEY, which is in no argument"
 
 # --- platforms ----------------------------------------------------------
 

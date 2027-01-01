@@ -11,13 +11,14 @@ import (
 	"time"
 )
 
-const loginUsage = "usage: sp login [--no-browser | --paste] [--url URL]"
+const loginUsage = "usage: sp login [--no-browser | --paste] [--keep] [--url URL]"
 
 func cmdLogin(args []string) error {
 	fs := cliFlagSet("login")
 	urlFlag := fs.String("url", "", "gateway URL (default: $SAFEPIT_URL, saved URL, or http://localhost:8080)")
 	noBrowser := fs.Bool("no-browser", false, "only print the address to log in at, for a machine without a browser or without a terminal")
 	paste := fs.Bool("paste", false, "ask for an API key, also when the server has a page to log in at")
+	keep := fs.Bool("keep", false, "when this computer is logged in to another server, leave that as it is and do nothing")
 	fs.Usage = func() {
 		fmt.Fprintln(cliErr, loginUsage)
 		fmt.Fprintln(cliErr, "Opens the page where you log in, if the server has one. Otherwise, or with --paste,")
@@ -37,6 +38,16 @@ func cmdLogin(args []string) error {
 	base, _, _, err := cliResolveURL(*urlFlag)
 	if err != nil {
 		return err
+	}
+	if *keep {
+		saved, _, err := cliLoadConfig()
+		if err != nil {
+			return err
+		}
+		if saved.APIKey != "" && (saved.URL != base || saved.SSH != "") {
+			fmt.Fprintf(cliErr, "kept the login to %s. To use %s instead: sp login --url %s\n", sanitizeCell(saved.URL), base, base)
+			return nil
+		}
 	}
 	// The server that is saved is reached as always.
 	dest := ""
