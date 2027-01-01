@@ -84,6 +84,46 @@ func TestLastUseOfAKey(t *testing.T) {
 	}
 }
 
+// A key that a login has just used shows its first MCP call at once: whoever set up
+// an agent waits for that one. The two in turns are still not written each time.
+func TestMCPCallShowsAtOnce(t *testing.T) {
+	st := store.NewMemory()
+	s, _ := policyServer(t, st, nil)
+	s.addAdmin()
+	cli := func() { s.callWith("a", "GET", "/v1/sandboxes", "", map[string]string{"User-Agent": "sp/0.2.0"}) }
+	mcp := func() {
+		t.Helper()
+		if a := s.mcp("/mcp", mcpReq{method: "tools/list"}); a.status != http.StatusOK {
+			t.Fatalf("%d %s", a.status, a.body)
+		}
+	}
+	last := func(kind string) time.Time {
+		t.Helper()
+		use := s.keyOf("a", "a").LastUsed
+		if use == nil || use.Client == nil || use.Client.Kind != kind {
+			t.Fatalf("the last use is %+v, want one of %s", use, kind)
+		}
+		return use.At
+	}
+	cli()
+	last(proto.ClientCLI)
+	mcp()
+	at := last(proto.ClientMCP)
+	for range 3 {
+		cli()
+		mcp()
+	}
+	if got := last(proto.ClientMCP); !got.Equal(at) {
+		t.Errorf("written again within a minute: %v, then %v", at, got)
+	}
+	// After that minute the others show again.
+	if err := st.TouchAPIKey(t.Context(), s.keyID("a"), `{"kind":"mcp"}`, time.Now().Add(-2*keyTouch), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	cli()
+	last(proto.ClientCLI)
+}
+
 // The name of an MCP client, of the protocol of today and of the older ones,
 // which say it only once.
 func TestMCPClientIsKnown(t *testing.T) {

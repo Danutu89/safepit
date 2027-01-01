@@ -385,7 +385,7 @@ POST /admin/v1/owners/ws_7f3k/keys
 - A revoked key can't be changed (`409`).
 - `unreadable` means that a newer version stored the policy. Such a key opens nothing until it gets another policy.
 - A key is stored as a hash. No route shows it again. `prefix` is its beginning, with the [region](CONFIGURATION.md#regions) if there is one and 9 characters after it.
-- `last_used` is up to a minute old, and names [the program](#who-uses-a-key) that used it then: `{"at": "2027-01-10T09:12:00Z", "client": {"kind": "cli", "name": "sp", "version": "0.2.0"}}`. It isn't there for a key that was not used since the server keeps it.
+- `last_used` is up to a minute old, and names [the program](#who-uses-a-key) that used it then. The first call of an MCP client shows at once, also when another program has just used the key: `{"at": "2027-01-10T09:12:00Z", "client": {"kind": "cli", "name": "sp", "version": "0.2.0"}}`. It isn't there for a key that was not used since the server keeps it.
 
 ## Browser tokens
 

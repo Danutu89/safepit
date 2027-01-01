@@ -130,10 +130,19 @@ func (s *Server) fromMCP(w http.ResponseWriter, r *http.Request, req rpcRequest,
 	return r
 }
 
-// used notes the use of the key of r, once in keyTouch.
+func isMCP(c *proto.ClientInfo) bool { return c != nil && c.Kind == proto.ClientMCP }
+
+// used notes the use of the key of r, once in keyTouch. An MCP client doesn't wait
+// for another program's turn to end: the sp that was set up with it has just used
+// the key, and somebody looks whether the agent is connected. No other takes the
+// turn of an MCP client, so that two in turns are not written each time.
 func (s *Server) used(r *http.Request) {
 	c, now := callerOf(r), time.Now().UTC()
-	if c.admin != "" || c.lastUsed != nil && now.Sub(*c.lastUsed) < keyTouch {
+	since := now.Add(-keyTouch)
+	if isMCP(c.client) && !c.lastMCP {
+		since = now
+	}
+	if c.admin != "" || c.lastUsed != nil && c.lastUsed.After(since) {
 		return
 	}
 	// The requests that come meanwhile have nothing to add.
@@ -146,7 +155,7 @@ func (s *Server) used(r *http.Request) {
 		j, _ := json.Marshal(c.client) // it is all strings
 		client = string(j)
 	}
-	if err := s.cfg.Store.TouchAPIKey(r.Context(), c.tokenID, client, now, now.Add(-keyTouch)); err != nil && r.Context().Err() == nil {
+	if err := s.cfg.Store.TouchAPIKey(r.Context(), c.tokenID, client, now, since); err != nil && r.Context().Err() == nil {
 		s.log.Warn("the last use of an API key is not recorded", "key", c.tokenID, "err", err)
 	}
 }
