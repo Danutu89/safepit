@@ -2011,6 +2011,11 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 		if n.records != nil && n.records.err != nil {
 			return // logged by New: nobody could resume it after a restart
 		}
+		// The whole of it, with its logs: the snapshot (node.hibernate), the end of
+		// the VM, the record.
+		var span *telemetry.Span
+		ctx, span = telemetry.Start(ctx, "node.hibernation", sandboxAttr(e.id), telemetry.String("safepit.runtime", n.cfg.Runtime.Name()))
+		defer span.End()
 		if e.manifest == nil {
 			store, err := n.storeToSleep(ctx, e)
 			if err == errNoKeyYet {

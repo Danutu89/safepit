@@ -115,7 +115,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		},
 		// Only a sandbox the node paused by itself: a client that lists its
 		// tools when it starts must not bring one back from disk.
-		opened: func() { s.wakeAhead(sb, nc, false) },
+		opened: func() { s.wakeAhead(nil, sb, nc, false) },
 	})
 }
 

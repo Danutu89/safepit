@@ -141,6 +141,9 @@ func TestTelemetryHasNoSecrets(t *testing.T) {
 			t.Errorf("no span %q in the trace of the create", name)
 		}
 	}
+	if nc := byName["node.create"]; len(nc) == 0 || otlptest.Attr(nc[0].Span, "safepit.sandbox.id") != sb.ID || otlptest.Attr(nc[0].Span, "safepit.runtime") == "" {
+		t.Errorf("node.create: %v", nc)
+	}
 	execs := byName["POST /internal/v1/sandboxes/{id}/guest/{path...}"]
 	if len(execs) == 0 || otlptest.Attr(execs[0].Span, "process.exit.code") == "" || otlptest.Attr(execs[0].Span, "safepit.exec.id") == "" {
 		t.Errorf("exec on the node: %v", execs)

@@ -30,7 +30,7 @@ Safepit also sends what it does over [OTLP](https://opentelemetry.io/docs/specs/
 
 It is off until you give it an endpoint. Then nothing waits for it: spans and log lines go into a queue of 2048 that is sent in batches, what comes while it is full is dropped and counted, and a service that doesn't answer in 10 seconds is given up on (3 tries for `429`, `502`, `503`, `504`, with `Retry-After`). Safepit goes on without it and warns in its log once a minute.
 
-🟡 Tests check what is sent against a receiver that reads it with the official protobuf types of OTLP, and that nothing secret is in it. Not yet tried on a server with Firecracker or gVisor, or with Tracely.
+🟡 Tests check what is sent against a receiver that reads it with the official protobuf types of OTLP, and that nothing secret is in it. A server with Firecracker (an Azure VM with nested KVM) sent to Tracely the traces of a create, exec, files, a fork, a snapshot and its restore, pause and resume, a hibernation and the wake from it, a destroy and the egress proxy with a credential, its logs with their traces, and its metrics. Not yet tried on gVisor, with S3, with a gateway and nodes on several machines, or under load.
 
 ### Send them to a service
 
@@ -107,6 +107,7 @@ Each span has `safepit.sandbox.id` where there is a sandbox, those of the node `
 | `node POST /internal/v1/sandboxes`, … | Gateway, the call to the node through its tunnel or directly | `safepit.node.id`, status |
 | `POST /internal/v1/sandboxes`, … | Node, the same call as it came | The route, status |
 | `node.create`, `node.fork`, `node.restore`, `node.wake`, `node.resume`, `node.pause`, `node.hibernate`, `node.destroy` | Node | `safepit.template`, `safepit.vcpus`, `safepit.memory_mib`, `safepit.disk_mib`, `safepit.env.count`, `safepit.create.path` (`ready`, `template-snapshot`, `boot`, `fork`), `safepit.fork.source.id` |
+| `node.hibernation` | Node, a paused sandbox that goes to sleep: the snapshot (`node.hibernate`), the end of its VM, its record. A trace of its own | |
 | `node.egress_setup` | Node | Whether the traffic is intercepted, `safepit.egress.credential.count` |
 | `firecracker.create`, `.fork`, `.snapshot`, `.restore`, `.hibernate`, `.wake`, `.pause`, `.resume`, `.destroy` | Runtime | Sizes, the parts of a snapshot, its format |
 | `firecracker.prepare`, `.vmm_start`, `.configure`, `.load_snapshot`, `.guest_ready`, `.write_snapshot` | Steps of them | `safepit.try`, the jailer |
@@ -114,7 +115,7 @@ Each span has `safepit.sandbox.id` where there is a sandbox, those of the node `
 | `gvisor.create`, `.checkpoint`, `.restore`, `.pause`, `.resume`, `.destroy`, `local.create`, `local.destroy` | The other runtimes | As above |
 | `s3 PUT`, `s3 GET`, … | The snapshot store, at most 16 for each span; the rest only in its totals | `safepit.s3.requests`, `.errors`, `.bytes_out`, `.bytes_in` on the parent |
 | `guest PUT /v1/env`, `guest POST /v1/exec`, … | Node to the guest agent over vsock | Status |
-| `POST /internal/v1/sandboxes/{id}/exec` | Node, a command in the sandbox | `safepit.exec.id`, `safepit.exec.state`, `process.exit.code`, `safepit.exec.duration_ms`, whether it ran in the background or was killed for memory |
+| `POST /internal/v1/sandboxes/{id}/guest/{path...}` | Node, a call of the guest agent as it came from the gateway | For a command: `safepit.exec.id`, `safepit.exec.state`, `process.exit.code`, `safepit.exec.duration_ms`, whether it ran in the background or was killed for memory |
 | `egress CONNECT`, `egress GET`, … | Egress proxy; a method that HTTP doesn't have is `_OTHER` | `server.address`, `server.port`, `safepit.egress.decision` (`allowed`, `denied`), `safepit.egress.reason`, `safepit.egress.injected.count` and `safepit.egress.injected.headers`, the names of the headers that got a credential |
 | `mcp tools/call <tool>` | Gateway | `gen_ai.tool.name`, `safepit.mcp.is_error` |
 | `preview <method>` | Gateway | Sandbox, port |
