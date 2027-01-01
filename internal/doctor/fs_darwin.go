@@ -17,3 +17,5 @@ func statFS(path string) (int64, string, error) {
 	name := strings.ToLower(strings.TrimRight(string(st.Fstypename[:]), "\x00"))
 	return free, name, nil
 }
+
+func writeback(string) WritebackState { return WritebackState{} }

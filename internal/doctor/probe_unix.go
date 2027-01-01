@@ -168,6 +168,8 @@ func (unixProbe) CPUPressure() error {
 	return err
 }
 
+func (unixProbe) Writeback(dir string) WritebackState { return writeback(nearestExisting(dir)) }
+
 func (unixProbe) SelectRuntime(pref string) (string, error) { return selectRuntime(pref) }
 
 func nearestExisting(path string) string {
