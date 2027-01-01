@@ -249,8 +249,8 @@ func TestRealFirecrackerDiskComesLater(t *testing.T) {
 	sh := func(what, script string) string {
 		return memoryUser{t, realFCGuest(t, f, spec.ID), spec.ID}.sh(what, script)
 	}
-	sh("write files", `set -e; for i in 1 2 3 4; do head -c 24M /dev/urandom > /root/f$i; done
-		cd /root; sha256sum f1 f2 f3 f4 > sums; sync; echo 3 > /proc/sys/vm/drop_caches`)
+	sh("write files", `set -e; cd /root; for i in one two three four; do head -c 24M /dev/urandom > $i; done
+		sha256sum one two three four > sums; sync; echo 3 > /proc/sys/vm/drop_caches`)
 	sleep := func() (m *snapshot.Manifest) {
 		t.Helper()
 		step(t, "hibernate", func() (err error) {
@@ -290,8 +290,8 @@ func TestRealFirecrackerDiskComesLater(t *testing.T) {
 	if !in.disk.pending() {
 		t.Fatal("its disk was there before it ran")
 	}
-	sh("read a file of a disk that is not there", "cd /root; grep f3 sums | sha256sum -c -")
-	sh("write", "head -c 8M /dev/urandom > /root/new; cd /root; sha256sum new >> sums; rm f2; sed -i /f2/d sums; sync")
+	sh("read a file of a disk that is not there", "set -e; cd /root; grep three sums > /dev/shm/three; sha256sum -c /dev/shm/three")
+	sh("write", "set -e; cd /root; head -c 8M /dev/urandom > new; sha256sum new >> sums; rm two; sed -i /two/d sums; sync")
 	if _, err := os.Stat(table); err != nil || !in.disk.pending() {
 		t.Errorf("the disk was whole before the store gave it: %v", err)
 	}
@@ -303,7 +303,7 @@ func TestRealFirecrackerDiskComesLater(t *testing.T) {
 	}
 	check := func() {
 		t.Helper()
-		sh("check the files", `cd /root; echo 3 > /proc/sys/vm/drop_caches; sha256sum -c sums; [ "$(wc -l < sums)" = 4 ]`)
+		sh("check the files", `set -e; cd /root; echo 3 > /proc/sys/vm/drop_caches; cat sums; [ "$(wc -l < sums)" = 4 ]; sha256sum -c sums`)
 		if out := sh("the kernel", "dmesg | grep -iE 'ext4.*error|i/o error|blocked for' || true"); out != "" {
 			t.Errorf("the guest kernel says: %s", out)
 		}
@@ -416,7 +416,7 @@ func TestRealFirecrackerDirectIO(t *testing.T) {
 			copied.ID = "directcopy"
 			step(t, "restore", func() error { _, err := f.Restore(t.Context(), copied, d, m); return err })
 			for _, id := range []string{spec.ID, copied.ID} {
-				memoryUser{t, realFCGuest(t, f, id), id}.sh("check", "echo 3 > /proc/sys/vm/drop_caches; cd /root; sha256sum -c sum; ! dmesg | grep -iE 'ext4.*error|i/o error'")
+				memoryUser{t, realFCGuest(t, f, id), id}.sh("check", "set -e; echo 3 > /proc/sys/vm/drop_caches; cd /root; sha256sum -c sum; ! dmesg | grep -iE 'ext4.*error|i/o error'")
 			}
 		})
 	}
