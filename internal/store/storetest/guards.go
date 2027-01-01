@@ -288,6 +288,18 @@ func testGuardDue(t *testing.T, st store.Store) {
 	must(t, st.MarkGuarded(ctx, "a", "n2", free))
 	must(t, st.DeleteSandbox(ctx, "b"))
 	due()
+	// What an earlier look told may have got there after that: it is due again.
+	wantConflict(t, st.MarkGuarded(ctx, "a", "n2", blocked))
+	due("a")
+	must(t, st.MarkGuarded(ctx, "a", "n2", free))
+	due()
+	wantConflict(t, st.MarkGuarded(ctx, "a", "n2", proto.NodeGuard{})) // nobody knows what it was told
+	due("a")
+	must(t, st.MarkGuarded(ctx, "a", "n2", free))
+	if err := st.MarkGuarded(ctx, "b", "n1", free); err == nil {
+		t.Fatal("one that is deleted was told")
+	}
+	due()
 
 	// The time of one sandbox, for owners without limits too.
 	must(t, st.ChangeSandbox(ctx, "c", store.SandboxChange{IdlePauseSec: limit(60)}))

@@ -420,6 +420,10 @@ func (s *Server) tellGuard(ctx context.Context, n store.Node, nc *nodeConn, sb s
 		return errNotTold // not made yet, lost, or being rebuilt
 	}
 	if err != nil {
+		// It may have got there, and after what another request told.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), guardTimeout)
+		defer cancel()
+		_ = s.cfg.Store.MarkGuarded(ctx, sb.ID, n.ID, proto.NodeGuard{})
 		return err
 	}
 	if !knowsAll(n, guardNeeds(g)) {
@@ -427,7 +431,7 @@ func (s *Server) tellGuard(ctx context.Context, n store.Node, nc *nodeConn, sb s
 	}
 	err = s.cfg.Store.MarkGuarded(ctx, sb.ID, n.ID, all)
 	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrConflict) {
-		return errNotTold // deleted, or it changed again
+		return errNotTold // deleted, or it changed again and is due again
 	}
 	return err
 }
