@@ -38,7 +38,8 @@ case "$1 $2" in
   "down opensandbox"*) sudo systemctl stop bench-osb
     docker ps -aq --filter label=opensandbox.io/id | xargs -r docker rm -f >/dev/null
     docker images -q opensandbox-snapshots | xargs -r docker rmi -f >/dev/null ;; # what the snapshots left
-  "up daytona") mount_img "$B/daytona-xfs.img" "$B/mnt/daytona" pquota; daytona up -d --quiet-pull; until_ok http://localhost:3000/api/health ;;
+  "up daytona") mount_img "$B/daytona-xfs.img" "$B/mnt/daytona" pquota; daytona up -d --quiet-pull; until_ok http://localhost:3000/api/health
+    "$B/venv/daytona/bin/python" "$(dirname "$0")/adapters/daytona.py" ;; # until its runner takes sandboxes
   "down daytona") daytona stop; umount_img "$B/mnt/daytona" ;;
   # It reserves 5.5 GiB of huge pages; after hours of other products the free memory is in pieces.
   "up e2b") sync; echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null; echo 1 | sudo tee /proc/sys/vm/compact_memory >/dev/null

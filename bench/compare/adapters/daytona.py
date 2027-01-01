@@ -5,6 +5,7 @@ x86-64 only: the runner of 0.187.0 takes x86-64 images only
 (apps/runner/pkg/docker/create.go:286), so it ran on the x86-64 VM alone, with
 the stack of install/60-daytona.sh. Memory is in GiB, 1 at least."""
 import os
+import time
 
 from daytona import CreateSandboxFromSnapshotParams, CreateSnapshotParams, Daytona, DaytonaConfig, Resources
 
@@ -46,3 +47,19 @@ class Adapter:
 
     def kill(self, s):
         s.delete()
+
+
+if __name__ == "__main__":
+    # products.sh up daytona: /api/health answers minutes before the runner takes
+    # sandboxes again after a restart, and a run started then fails with "No
+    # available runners". Until one sandbox can be made and deleted; not timed.
+    a, deadline = Adapter("daytona"), time.time() + 900
+    a.prepare()
+    while True:
+        try:
+            a.kill(a.create())
+            break
+        except Exception:
+            if time.time() > deadline:
+                raise
+            time.sleep(5)

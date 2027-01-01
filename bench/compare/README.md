@@ -15,7 +15,7 @@ This directory holds the benchmark harness and raw results behind [docs/COMPARIS
 | `rounds.py` | Drives a full round in shuffled product order, from the Mac that hosts the VM or, with `--here`, on the machine itself |
 | `report.py` | Builds the Markdown tables in `docs/COMPARISON.md` from `results/` |
 | `checks.py` | Checks isolation and network behavior in a default sandbox |
-| `results/` | Raw samples (`rNN-VARIANT.json` from the arm64 VM, `x86-rNN-VARIANT.json` from the x86-64 VM; times in ms, memory in MiB); `noisy*-` and `diskfull-` runs were set aside and repeated, and `report.py` ignores them |
+| `results/` | Raw samples (`rNN-VARIANT.json` from the arm64 VM, `x86-rNN-VARIANT.json` from the x86-64 VM; times in ms, memory in MiB); `noisy*-`, `diskfull-`, `x86-noprobe-` and `x86-extra-` runs were set aside or added, and `report.py` ignores them |
 
 ## Repeat the benchmark
 
