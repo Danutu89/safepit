@@ -22,8 +22,8 @@ main() {
 
   # --- pinned downloads ------------------------------------------------
 
-  FC_VERSION=v1.19.0
-  FC_URL=https://github.com/firecracker-microvm/firecracker/releases/download
+  FC_VERSION=v1.19.0-safepit1
+  FC_URL=https://github.com/Danutu89/firecracker/releases/download
   # The guest kernel of Firecracker's own CI.
   KERNEL_VERSION=6.1.155
   KERNEL_URL=https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/v1.15
@@ -34,12 +34,12 @@ main() {
   set_pins() {
     case "$MACHINE" in
       x86_64)
-        FC_SHA256=400ed33374acad0ab938d0462bfcc4b86a972ea0ae36c8caaab2cf9dc9df5d4a
+        FC_SHA256=55aed5da07fdbaf9a27826f22e71e0dfda4757e4a246c1cd7689a4544b8ac200
         KERNEL_SHA256=e20e46d0c36c55c0d1014eb20576171b3f3d922260d9f792017aeff53af3d4f2
         GV_SHA512_bz2=65c0f20ad32e048f78b9cd93f9802a2fb6d6ba22cc1e2cd9036efd5b091c2605775bcb8d666ec7157335969bd829e7e4b8509f51ab0cb53ef2265becf8f92f2c
         ;;
       aarch64)
-        FC_SHA256=73ff6d342a3a318c8c233325dbcbc422ee40713ea174d53c190bf76cd2f6d19d
+        FC_SHA256=a566f86bb562d6cb2fe4dc1e3dbdc9fd6b624e38c856aa0f16c420f4ef53820b
         KERNEL_SHA256=e3544b10603acbf3db492cb52e000d22ba202cb4b63b9add027565683e11c591
         GV_SHA512_bz2=f8c2cb8dfd305162577ea301d88d0b3d8f393eb19ea9e6f849b4bf6a43fd9c101e2ea6e47f5cbb857c9f6550c905fe5c11d815cd14ce7ce88a59327e2e8ea9a6
         ;;

@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -50,13 +49,6 @@ type uffdCopy struct {
 }
 
 type uffdRange struct{ start, len uint64 }
-
-// uffdRegion is a part of guest memory as Firecracker describes it.
-type uffdRegion struct {
-	Base   uint64 `json:"base_host_virt_addr"`
-	Size   uint64 `json:"size"`
-	Offset uint64 `json:"offset"`
-}
 
 // memChunk is a part of the memory file that has data, and where it goes in
 // the VMM. It never crosses a huge page of the VMM.
@@ -173,23 +165,6 @@ func memChunks(mem *os.File, size int64, regions []uffdRegion) ([]memChunk, erro
 	return chunks, nil
 }
 
-// checkRegions checks that the regions that a VMM offers are those of a memory
-// file of this size.
-func checkRegions(regions []uffdRegion, size int64) error {
-	var total uint64
-	page := uint64(os.Getpagesize())
-	for _, r := range regions {
-		if r.Size == 0 || (r.Base|r.Size|r.Offset)%page != 0 || r.Offset > uint64(size) || r.Size > uint64(size)-r.Offset || r.Base+r.Size < r.Base {
-			return fmt.Errorf("guest memory: bad region %+v for %d bytes", r, size)
-		}
-		total += r.Size
-	}
-	if total != uint64(size) {
-		return fmt.Errorf("guest memory: %d bytes in regions, %d in the file", total, size)
-	}
-	return nil
-}
-
 func copyChunks(ctx context.Context, uffd int, mem *os.File, chunks []memChunk) error {
 	todo := make(chan *memChunk, len(chunks))
 	for i := range chunks {
@@ -234,40 +209,6 @@ func copyChunks(ctx context.Context, uffd int, mem *os.File, chunks []memChunk) 
 	}
 	wg.Wait()
 	return errors.Join(errs...)
-}
-
-type dataRun struct{ from, to int }
-
-// dataRuns lists the pages of b that are not all zero, neighbours together, and
-// says how many bytes they are.
-func dataRuns(b []byte) (runs []dataRun, data int) {
-	page := os.Getpagesize()
-	for from := 0; from < len(b); from += page {
-		to := min(from+page, len(b))
-		if allZero(b[from:to]) {
-			continue
-		}
-		data += to - from
-		if n := len(runs); n > 0 && runs[n-1].to == from {
-			runs[n-1].to = to
-		} else {
-			runs = append(runs, dataRun{from, to})
-		}
-	}
-	return runs, data
-}
-
-var zeroes [64 << 10]byte
-
-func allZero(b []byte) bool {
-	for len(b) > 0 {
-		n := min(len(b), len(zeroes))
-		if !bytes.Equal(b[:n], zeroes[:n]) {
-			return false
-		}
-		b = b[n:]
-	}
-	return true
 }
 
 // uffdFill puts b at dst in the VMM. A thread that waits for one of these

@@ -193,6 +193,7 @@ func LostReason(words string) string {
 		{"its node ran out of memory", "node_memory"},
 		{"it stopped by itself", "stopped"},
 		{"its memory could not be read", "snapshot_unreadable"},
+		{"its disk could not be read", "snapshot_unreadable"},
 		{"its hibernation failed", "hibernation"},
 		{"its guest may have run", "wake"},
 		{"its node was lost while it ran", "node_lost"},

@@ -73,6 +73,10 @@ func (f *Firecracker) GrowDisk(ctx context.Context, id string, diskMiB int) erro
 	if err != nil {
 		return err
 	}
+	// The drive can't change its file while a request waits for a piece of it.
+	if err := in.disk.wait(ctx); err != nil {
+		return err
+	}
 	if err := growFile(in.layout.hostPath("rootfs.ext4"), int64(diskMiB)<<20); err != nil {
 		return fmt.Errorf("runtime/firecracker: grow the disk: %w", err)
 	}
@@ -101,6 +105,9 @@ func growFile(path string, size int64) error {
 func (f *Firecracker) StartFrom(ctx context.Context, id string, spec Spec) (*Instance, error) {
 	from, err := f.get(id)
 	if err != nil {
+		return nil, err
+	}
+	if err := from.whole(ctx); err != nil {
 		return nil, err
 	}
 	disk, err := openRegular(from.layout.hostPath("rootfs.ext4"))

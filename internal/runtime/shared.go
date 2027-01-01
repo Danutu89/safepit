@@ -369,6 +369,7 @@ type madeFrom struct {
 	Drive           fcDrive
 	Balloon         any
 	Jailer          bool
+	Volumes         int    `json:",omitempty"`
 	Live            string `json:",omitempty"` // resize_live.go
 	ToolchainHash   string `json:",omitempty"` // pmem.go
 }
@@ -390,7 +391,8 @@ func (f *Firecracker) sharedKey(ctx context.Context, spec Spec) (string, error) 
 		VCPUs: effectiveVCPUs(spec), MemoryMiB: effectiveMemoryMiB(spec), DiskMiB: effectiveDiskMiB(spec),
 		BootArgs: f.bootArgs("", f.inits.of(f.templateRootfs(spec)), true), HugePages: f.hugePages(effectiveMemoryMiB(spec)),
 		Drive: f.rootDrive(f.layout("template")), Balloon: f.balloon(), Jailer: f.Jailer != "",
-		Live: f.liveShape(spec),
+		Volumes: f.volumeSlots(),
+		Live:    f.liveShape(spec),
 	}
 	if p := f.toolchainImage(spec); p != "" {
 		var err error

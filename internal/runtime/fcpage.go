@@ -24,6 +24,9 @@ import (
 // userfaultfd, and once all are, the VM is like one that was filled before it
 // ran (fcmem_linux.go).
 //
+// With our build of Firecracker the disk comes the same way (fc_arriving.go), and
+// then the guest does not wait for that either.
+//
 // Until then the guest depends on this process and on the store:
 //
 //   - the snapshot must stay (Spec.OwnSnapshot, WaitMemory);
@@ -102,8 +105,26 @@ func (p *paging) wait(ctx context.Context) error {
 	case <-p.whole:
 		return p.err
 	case <-ctx.Done():
-		return fmt.Errorf("runtime/firecracker: its memory is still on its way: %w", ctx.Err())
+		return fmt.Errorf("runtime/firecracker: its memory or disk is still on its way: %w", ctx.Err())
 	}
+}
+
+// whole returns once all of the memory and of the disk is there, or as soon as one of
+// them can't be.
+func (in *fcInst) whole(ctx context.Context) error {
+	first, then := in.paging, in.disk
+	if first != nil && then != nil {
+		select {
+		case <-first.whole:
+		case <-then.whole:
+			first, then = then, first
+		case <-ctx.Done():
+		}
+	}
+	if err := first.wait(ctx); err != nil {
+		return err
+	}
+	return then.wait(ctx)
 }
 
 // ownsMemory says that all of the guest's memory is the VMM's own: a page that
@@ -116,7 +137,7 @@ func (in *fcInst) ownsMemory() bool {
 }
 
 // MemoryLoader is implemented by runtimes whose guests may run before all of
-// their memory is there.
+// their memory, or of their disk, is there.
 type MemoryLoader interface {
 	// MemoryPending reports whether the sandbox still needs the snapshot it was
 	// restored from.
@@ -128,7 +149,7 @@ type MemoryLoader interface {
 // MemoryPending implements MemoryLoader.
 func (f *Firecracker) MemoryPending(id string) bool {
 	in, err := f.get(id)
-	return err == nil && in.paging.pending()
+	return err == nil && (in.paging.pending() || in.disk.pending())
 }
 
 // WaitMemory implements MemoryLoader.
@@ -137,7 +158,7 @@ func (f *Firecracker) WaitMemory(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	return in.paging.wait(ctx)
+	return in.whole(ctx)
 }
 
 // pagesMemory reports whether a guest may run before its memory is there: the
@@ -227,7 +248,8 @@ func (f *Firecracker) startPaging(ctx context.Context, in *fcInst, pager guestPa
 	pg := &paging{cancel: cancel, whole: make(chan struct{}), ended: make(chan struct{})}
 	in.paging = pg
 	p.mem.Persist()
-	if vmm, ok := in.proc.(watchedVMM); ok {
+	proc := in.proc // launch still writes in when the guest answers
+	if vmm, ok := proc.(watchedVMM); ok {
 		go func() {
 			select {
 			case <-vmm.exited():
@@ -250,7 +272,7 @@ func (f *Firecracker) startPaging(ctx context.Context, in *fcInst, pager guestPa
 				f.mu.Lock()
 				in.lost = "its memory could not be read from the snapshot store"
 				f.mu.Unlock()
-				_ = in.proc.Kill()
+				_ = proc.Kill()
 			}
 			close(pg.whole)
 			return

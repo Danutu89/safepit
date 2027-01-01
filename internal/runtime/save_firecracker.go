@@ -36,56 +36,44 @@ func (f *Firecracker) Save(ctx context.Context, id string, store snapshot.Snapsh
 
 	// Once: after Done they may be those of the next snapshot.
 	remove := sync.OnceFunc(func() { removeSnapshot(l) })
-	thaw := func() error { return nil }
-	defer func() { err = errors.Join(err, thaw()) }()
+	var mem *os.File
+	thaw, room := func() error { return nil }, func() {}
+	defer func() { room() }()
 	if opt.RootOnly {
-		resume, err := f.stop(ctx, in, api)
-		thaw = sync.OnceValue(resume)
-		if err != nil {
-			return nil, err
-		}
+		remove = func() {}
+		thaw, err = f.stop(ctx, in, api)
 	} else {
-		defer f.roomForMemoryFile(in)()
-		defer remove()
-		resume, err := f.freeze(ctx, in, api)
-		thaw = sync.OnceValue(resume)
-		if err != nil {
-			return nil, err
-		}
+		mem, thaw, room, err = f.freezeFor(ctx, in, api, store, true)
+	}
+	defer remove()
+	thaw = sync.OnceValue(thaw)
+	defer func() { err = errors.Join(err, thaw()) }()
+	if err != nil {
+		return nil, err
 	}
 
-	files := map[string]*os.File{}
-	defer func() {
-		for _, fh := range files {
-			fh.Close()
-		}
-	}()
-	m := f.manifest(in, prefix)
-	m.Parts, m.RootOnly = map[string]string{}, opt.RootOnly
-	for _, u := range snapshotFiles(l) {
-		if opt.RootOnly && u.part != "rootfs" {
-			continue
-		}
-		fh, err := openRegular(u.path)
-		if err != nil {
-			return nil, fmt.Errorf("runtime/firecracker: save %s: %w", u.part, err)
-		}
-		files[u.part] = fh
+	parts, err := openParts(l, mem, opt.RootOnly)
+	defer func() { closeParts(parts) }()
+	if err != nil {
+		return nil, fmt.Errorf("runtime/firecracker: save: %w", err)
 	}
+	m := f.manifest(in, prefix)
+	m.RootOnly = opt.RootOnly
+	disk := &parts[len(parts)-1]
 	// The disk that the sandbox has, as DiskMiB tells the node, and not what it
 	// asked for: it may have grown, and a big image is more than was asked for.
-	st, err := files["rootfs"].Stat()
+	st, err := disk.file.Stat()
 	if err != nil {
 		return nil, err
 	}
 	m.DiskMiB = int(st.Size() >> 20)
 	if _, here := store.(snapshot.Linker); !here {
-		disk, err := ownCopy(l.sandboxDir, files["rootfs"])
+		own, err := ownCopy(l.sandboxDir, disk.file)
 		if err != nil {
 			return nil, fmt.Errorf("runtime/firecracker: save: copy the disk: %w", err)
 		}
-		files["rootfs"].Close()
-		files["rootfs"] = disk
+		disk.file.Close()
+		disk.file = own
 		remove()
 		if err := thaw(); err != nil {
 			return nil, err
@@ -94,18 +82,12 @@ func (f *Firecracker) Save(ctx context.Context, id string, store snapshot.Snapsh
 			opt.Done()
 		}
 	}
-	for _, part := range []string{"mem", "vmstate", "rootfs"} {
-		fh := files[part]
-		if fh == nil {
-			continue
-		}
-		var blocks snapshot.BlockOptions
-		if part == "rootfs" && !in.spec.NoTemplate {
-			blocks.Base = f.templateRootfs(in.spec)
-		}
-		if _, err := snapshot.PutFile(ctx, store, m, prefix, part, fh, blocks); err != nil {
-			return nil, fmt.Errorf("runtime/firecracker: store %s: %w", part, err)
-		}
+	base := ""
+	if !in.spec.NoTemplate {
+		base = f.templateRootfs(in.spec)
+	}
+	if err := storeParts(ctx, store, m, prefix, parts, base); err != nil {
+		return nil, err
 	}
 	return m, snapshot.PutManifest(ctx, store, prefix, m)
 }
