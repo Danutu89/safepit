@@ -10,7 +10,7 @@ This page shows what works today in Safepit v0.1, what has only been partly test
 
 - **gVisor:** tested with `runsc 20261221` on Linux arm64 in an unprivileged container (disk quota, pause, snapshot/restore, restart, egress CA, user exec/pty, `coding-agent`, `desktop`, SSH, agent probes), and in part on amd64 inside a virtual machine (`t3os`, snapshots and forks).
 - **Firecracker on arm64:** `1.19.0` with nested KVM and with QEMU emulation, with and without the jailer, but not all that ran on x86_64.
-- **Stores, HA, installers, and releases:** Postgres 17 in containers, S3 against an in-process fake, a real MinIO and a hosted service that isn't AWS, HA on SQLite (in-process) and Postgres 17 (one machine, also with the relay between hosts), installers in containers and emulated Debian 13 VMs, and public prereleases up to `v0.1.0-rc13` on GitHub, `ghcr.io/danutu89/safepit`, npm (`@safepit/sdk`), and PyPI (`safepit-sdk`).
+- **Stores, HA, installers, and releases:** Postgres 17 in containers, S3 against an in-process fake, a real MinIO and a hosted service that isn't AWS, HA on SQLite (in-process) and Postgres 17 (one machine, also with the relay between hosts), installers in containers and emulated Debian 13 VMs, and public prereleases up to `v0.1.0-rc14` on GitHub, `ghcr.io/danutu89/safepit`, npm (`@safepit/sdk`), and PyPI (`safepit-sdk`).
 
 **Never run or not built yet (`⬜`).** [A physical server](#physical-servers) with Firecracker or gVisor, k3s on a physical server or on several, AWS S3, gateway replicas on separate machines, a release with templates beyond `base`, `coding-agent` and `docker`, a final `v0.1.0` release, and managed cloud private beta.
 
@@ -62,6 +62,22 @@ What it found:
 - **A sandbox that wrote faster than the disk of the server was killed and lost.** Fixed after `v0.1.0-rc11` ([#144](https://github.com/Danutu89/safepit/pull/144)).
 - **Codex didn't work with a connected account.** Fixed after `v0.1.0-rc11` ([#145](https://github.com/Danutu89/safepit/pull/145)).
 - **A full disk of the server, and an old state in lists**, are not fixed yet: see [known limits](#known-limits).
+
+On 1 January 2027 the same server went to `v0.1.0-rc13`, then to `v0.1.0-rc14`:
+
+- **From rc13 to rc14 with `sp server upgrade`:** handed over in 1.4 s. A sandbox that ran kept its memory and its processes, and one that was paused resumed with its memory.
+- **`sp node sleep-all`, then a reboot of the machine:** three sandboxes went to sleep in 30 s, and calls to them were answered with `503`. After the reboot, all three woke with what they had in memory (1.5 to 4.9 s for the first command).
+- **The real Firecracker tests of rc14** passed, with Safepit's build of Firecracker: 33 of `internal/runtime` and 9 of `internal/node`, none skipped. With the official `v1.19.0`, five tests of that build are skipped.
+- **`sp node check`, the full one:** 50 sandboxes were made, used, put to sleep, woken and deleted, and none was lost. The machine did not pass, as it should not: its S3 service is 30 ms away, and the link to it carries 166 and 216 Mbit/s.
+- **Browser tokens, pools and node labels, and the sleep of a node through the admin API** worked on a second server on the machine, as [ADMIN-API.md](ADMIN-API.md) says.
+- [Its benchmarks](PERFORMANCE.md#on-a-cloud-vm-v010-rc14).
+
+What it found:
+
+- **A template snapshot took up to 2 minutes with rc13**, right at the limit of the node, and the Firecracker tests failed. Fixed in rc14 ([#157](https://github.com/Danutu89/safepit/pull/157)): 2.4 to 3.0 s now.
+- **rc12 has no release.** Its binaries needed a C compiler that the release job did not have ([#155](https://github.com/Danutu89/safepit/pull/155)).
+- **The `base` and `coding-agent` templates of a server with TLS can't be upgraded.** `selfhost.sh` installed them, so `sp template pull` leaves them to it, but `selfhost.sh` refuses a server with TLS. Those of the test server are still those of rc11, and they work, since the node reads which init their image has.
+- **An upgrade keeps an older Firecracker**, and with it the slower forks, until it is replaced by hand.
 
 ## Phase 0: Firecracker spike on Proxmox nested KVM
 
@@ -184,7 +200,7 @@ MCP tools on `/mcp/{id}` are `exec`, `job`, `read_file`, `write_file`, `edit_fil
 | 🟡 | One-command personal server (`scripts/selfhost.sh`, SSH tunnel, Tailscale, `--preview-dns`) | Emulated Debian 13 VMs (arm64 gVisor/FC, amd64 gVisor, Headscale); CI Ubuntu 24.04 amd64 Firecracker (`sp connect`, `sp code`, `scripts/test-server-ssh.sh`). Installed and upgraded our own amd64 server (a VM), which our laptop reaches over a real tailnet. It also installed [our test server](#a-test-run-on-another-server). Untested: previews over a real tailnet from a second device, T3 Code app |
 | 🟡 | Client CLI installer (`scripts/install-cli.sh`) and `sp upgrade` | macOS arm64 (real binaries, mock server) and Linux CI; we use the CLI on macOS with our own server, `sp upgrade` ran only in tests; no native Windows build |
 | ✅ | `sp doctor` host checks | Fake probes + real binaries in containers; "ready" verdict in emulated VMs, on our own server and on [our test server](#a-test-run-on-another-server) |
-| 🟡 | GitHub releases (`.github/workflows/release.yml`, `base` + `coding-agent` since rc4, `docker` since rc11, `ghcr.io/danutu89/safepit`, npm, PyPI, attestations) | First prerelease `v0.1.0-rc3`, latest `v0.1.0-rc13`; no final `v0.1.0` release yet |
+| 🟡 | GitHub releases (`.github/workflows/release.yml`, `base` + `coding-agent` since rc4, `docker` since rc11, `ghcr.io/danutu89/safepit`, npm, PyPI, attestations) | First prerelease `v0.1.0-rc3`, latest `v0.1.0-rc14`; no final `v0.1.0` release yet |
 | ✅ | Extra release templates without Docker ([`sp template pull`](CLI.md#sp-template-pull), `docker` tarball) | Unit and end-to-end tests with a local HTTP release and a fault at each step; by hand, from a release directory: `base` and `docker` on emulated arm64 Firecracker with the jailer (Docker starts, no restart), `base` on real arm64 gVisor (replaced under a running sandbox). Releases have `docker` since `v0.1.0-rc11`; it was pulled from GitHub on [our test server](#a-test-run-on-another-server), in 15 seconds |
 | ✅ | Interactive terminals (`sp exec -it`, `sp shell`, `GET /v1/sandboxes/{id}/pty`) | Tunnel, direct, TLS, second replica on `local` and gVisor; `sp exec -it` also on emulated Firecracker (`scripts/node-probe`) |
 | ✅ | Sandbox SSH (`sp tunnel`, `sp ssh-config`, `GET /v1/sandboxes/{id}/tunnel/{port}`, `dev-ssh`) | `local` Go tests; full `ssh`/`scp`/`sftp`/`-L`/fork/pause/isolation on arm64 gVisor; SSH + agents on arm64 emulated and CI amd64 nested-KVM Firecracker. On [our test server](#a-test-run-on-another-server) `ssh` with and without a terminal into `desktop`. Untested: VS Code, Cursor, Zed, T3 Code |
@@ -221,5 +237,5 @@ MCP tools on `/mcp/{id}` are `exec`, `job`, `read_file`, `write_file`, `edit_fil
 - Nodes from before block lists refuse snapshots written by newer nodes (`format: 2`). Upgrade every node that shares an S3 store before any of them writes one.
 - The same goes for packs (`format: 3`), which are on by default. To upgrade node by node, start the new ones with `pack_size=0` in the `--snapshots` URL until all of them are new. Before going back to an older version, sandboxes that sleep in format 3 have to be woken and put to sleep again with `pack_size=0`.
 - [Encrypted snapshots](CONFIGURATION.md#encrypted-snapshots) (`format: 4`) can't be read by older nodes. After going back to an older version, sandboxes that slept encrypted stay asleep until the next upgrade.
-- Published artifacts (`v0.1.0-rc13` on GitHub, `ghcr.io/danutu89/safepit`, `@safepit/sdk`, `safepit-sdk`) are prereleases with no final `v0.1.0` release yet. Unversioned `curl … | sh` installers need a final release; until then pass a tag or build with `make release`.
+- Published artifacts (`v0.1.0-rc14` on GitHub, `ghcr.io/danutu89/safepit`, `@safepit/sdk`, `safepit-sdk`) are prereleases with no final `v0.1.0` release yet. Unversioned `curl … | sh` installers need a final release; until then pass a tag or build with `make release`.
 - On k3s, the gateway replicas relay to each other over TLS (`--relay-listen`), for external workers that connect via outbound tunnels, and a pod that is replaced drains. Neither has run on a cluster: `scripts/k3s-probe` ran before [`deploy/k3s/gateway.yaml`](../deploy/k3s/gateway.yaml) had them.
