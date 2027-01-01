@@ -64,7 +64,10 @@ type nodeConn struct {
 	peer       *relayPeer    // the replica it goes through, if on the network
 	keepsActor atomic.Bool   // see proto.NodeFeatureStates
 	keepsBy    atomic.Bool   // see proto.NodeFeatureAttribution
-	log        *slog.Logger  // where failures to reach the node are told in full; nil = default
+	// beatAt is when its last heartbeat arrived here (unix ns), which counts
+	// from then on, also while the record of it still waits for the disk.
+	beatAt atomic.Int64
+	log    *slog.Logger // where failures to reach the node are told in full; nil = default
 }
 
 func (nc *nodeConn) getToken() string {
@@ -901,6 +904,9 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	n, presented, usedPending, ok := auth()
 	if !ok {
 		return
+	}
+	if nc, ok := s.nodes.get(n.ID); ok {
+		nc.beatAt.Store(time.Now().UnixNano())
 	}
 	var hb proto.HeartbeatRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&hb); err != nil {

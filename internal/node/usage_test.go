@@ -311,6 +311,72 @@ func TestMeterIsToldUntilTaken(t *testing.T) {
 	}
 }
 
+// A heartbeat doesn't wait for a disk that holds the count's fsync: it goes
+// without the count, which the gateway must not have before the disk does, and
+// the next one after the write carries it. Otherwise a node whose disk stalls
+// for longer than NodeTTL looks gone, and the gateway refuses to place on it.
+func TestHeartbeatDoesNotWaitForTheDisk(t *testing.T) {
+	var mu sync.Mutex
+	var got []*proto.NodeUsage
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var hb proto.HeartbeatRequest
+		if err := json.NewDecoder(r.Body).Decode(&hb); err != nil {
+			t.Error(err)
+		}
+		mu.Lock()
+		got = append(got, hb.Usage)
+		mu.Unlock()
+		json.NewEncoder(w).Encode(proto.HeartbeatResponse{UsageTaken: hb.Usage != nil})
+	}))
+	defer gw.Close()
+	n, _ := newHookNode(t, Config{})
+	n.meter.path = filepath.Join(t.TempDir(), "usage.json")
+	c := (&meterClock{now: time.Date(2027, 1, 10, 9, 0, 0, 0, time.UTC)}).on(n)
+	mustCreate(t, n, "sb1")
+	c.pass(time.Second)
+
+	stuck := make(chan struct{})
+	unstick := sync.OnceFunc(func() { close(stuck) })
+	defer unstick()
+	n.meter.write = func(path string, b []byte) error {
+		<-stuck
+		return writeDurable(path, b, os.Rename)
+	}
+	beat := func() *proto.NodeUsage {
+		t.Helper()
+		done := make(chan error, 1)
+		go func() {
+			_, err := n.heartbeatOnce(t.Context(), JoinConfig{GatewayURL: gw.URL})
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(usageSaveWait + 10*time.Second):
+			t.Fatal("the heartbeat waits for the disk")
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return got[len(got)-1]
+	}
+	if u := beat(); u != nil {
+		t.Fatalf("told %+v before it is on the disk", u)
+	}
+	if u := beat(); u != nil { // the same write still hangs: none is started again
+		t.Fatalf("told %+v before it is on the disk", u)
+	}
+	unstick()
+	if u := beat(); u == nil || len(u.Totals) != 1 || u.Totals[0].ActiveMs != 1000 {
+		t.Fatalf("told %+v once it is on the disk, want 1000 ms", u)
+	}
+	b, err := os.ReadFile(n.meter.path)
+	if err != nil || !strings.Contains(string(b), `"active_ns":1000000000`) {
+		t.Fatalf("on the disk: %s %v", b, err)
+	}
+}
+
 // A gateway that never takes it doesn't fill the node.
 func TestMeterIsBounded(t *testing.T) {
 	m := newMeter("", slog.New(slog.NewTextHandler(io.Discard, nil)))

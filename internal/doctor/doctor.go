@@ -74,6 +74,9 @@ type Probe interface {
 	Cgroups() CgroupState
 	// CPUPressure is nil where the kernel says how long programs wait for a CPU.
 	CPUPressure() error
+	// Writeback is how much the host keeps to write, and the loop device that
+	// dir is on, if it is on one.
+	Writeback(dir string) WritebackState
 	User() UserState
 	// SelectRuntime is the runtime a node would use for pref ("auto" follows
 	// /dev/kvm, firecracker, runsc, local) and why it could not.
@@ -131,6 +134,24 @@ type CgroupState struct {
 	Controllers []string
 	Err         error
 }
+
+// WritebackState is how much the kernel lets programs have that is not on the
+// disk yet, before it has them wait for it, and the loop device of the data
+// directory.
+type WritebackState struct {
+	Known      bool
+	LimitBytes int64  // about: vm.dirty_ratio is of the memory that may be cached
+	Sysctl     string // the setting that it comes from
+	// Loop is the loop device that the data directory is on, "" for none.
+	Loop         string
+	LoopKnown    bool // whether LoopDirectIO is known
+	LoopDirectIO bool
+}
+
+// minDirtyBytes is the least that the host should keep to write: a snapshot, a
+// fork or a hibernation writes the memory of a sandbox, 512 MiB by default, and
+// the disk of another one may be writing meanwhile.
+const minDirtyBytes = 1 << 30
 
 // UserState is what the current user may do.
 type UserState struct {
@@ -391,6 +412,10 @@ func Run(p Probe, opts Options) Report {
 		add(c)
 	}
 
+	if selected == "firecracker" || selected == "gvisor" {
+		add(writebackCheck(p.Writeback(opts.DataDir)))
+	}
+
 	// data directory
 	ddOK := dd.Exists && dd.Writable && dd.FreeBytes >= MinFreeBytes
 	ddDetail, ddFix := "", ""
@@ -529,6 +554,37 @@ func Run(p Probe, opts Options) Report {
 	}
 	add(rt)
 	return rep
+}
+
+// writebackCheck warns of what has snapshots wait for the disk. On the x86 VM
+// of 1 January 2027, with vm.dirty_bytes at 64 MiB and the data on a loop on a
+// loop, a snapshot took from 0.1 to 26 s, and the node's heartbeat stalled.
+func writebackCheck(wb WritebackState) Check {
+	c := Check{Name: "writeback", Status: StatusOK}
+	var fixes []string
+	switch {
+	case !wb.Known:
+		c.Detail = "how much the host keeps to write before programs wait for the disk is not known"
+	case wb.LimitBytes < minDirtyBytes:
+		c.Status = StatusWarn
+		c.Detail = fmt.Sprintf("the host keeps only about %s to write (%s): a snapshot, a fork or a hibernation writes the memory of a sandbox, and past that it waits for the disk, as does everything else that writes", humanBytes(wb.LimitBytes), wb.Sysctl)
+		fixes = append(fixes, "go back to the kernel's default (sysctl -w vm.dirty_ratio=20 vm.dirty_background_ratio=10, and remove what sets vm.dirty_bytes in /etc/sysctl.d), or set vm.dirty_bytes to at least "+humanBytes(minDirtyBytes))
+	default:
+		c.Detail = fmt.Sprintf("the host keeps up to about %s to write (%s)", humanBytes(wb.LimitBytes), wb.Sysctl)
+	}
+	switch {
+	case wb.Loop == "":
+	case !wb.LoopKnown:
+		c.Detail += fmt.Sprintf("; the data directory is on %s", wb.Loop)
+	case wb.LoopDirectIO:
+		c.Detail += fmt.Sprintf("; the data directory is on %s, with direct I/O", wb.Loop)
+	default:
+		c.Status = StatusWarn
+		c.Detail += fmt.Sprintf("; the data directory is on %s without direct I/O: what is written to it is cached twice and waits for two file systems", wb.Loop)
+		fixes = append(fixes, fmt.Sprintf("losetup --direct-io=on /dev/%s (selfhost.sh and node-install.sh do it when the service starts)", wb.Loop))
+	}
+	c.Fix = strings.Join(fixes, "; ")
+	return c
 }
 
 func checkStatus(name string, ok bool, detail, fix string) Check {

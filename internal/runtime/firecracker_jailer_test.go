@@ -270,3 +270,78 @@ func TestRuntimeBinariesByTheirRealPath(t *testing.T) {
 		t.Error("a binary that is not in PATH was found")
 	}
 }
+
+// The jailer copies its exec file into each jail. From the data volume, where
+// the jails are, that copy is a clone on a file system with reflinks; from where
+// firecracker is installed it writes all of the binary for every VM that starts,
+// behind whatever else the host has to write. On a busy disk that took longer
+// than the VMM has to open its API socket, and a fork failed.
+func TestJailerCopiesFirecrackerFromTheDataVolume(t *testing.T) {
+	installed := filepath.Join(t.TempDir(), "firecracker")
+	install := func(content string) {
+		if err := os.WriteFile(installed, []byte(content), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	install("vmm 1")
+	data := t.TempDir()
+	open := func() (*Firecracker, string) {
+		t.Helper()
+		f := &Firecracker{Binary: installed, Jailer: "/usr/bin/jailer", DataDir: data, JailerChrootBase: data}
+		f.stageExec()
+		_, _, args := f.vmmCommand(f.layout("sb1"), Spec{ID: "sb1"})
+		return f, args[slices.Index(args, "--exec-file")+1]
+	}
+	read := func(p string) string {
+		t.Helper()
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	f, exec := open()
+	if !strings.HasPrefix(exec, data+string(filepath.Separator)) || filepath.Base(exec) != "firecracker" {
+		t.Fatalf("--exec-file %s: want a file named firecracker under %s", exec, data)
+	}
+	if read(exec) != "vmm 1" {
+		t.Fatalf("the copy has %q", read(exec))
+	}
+	if st, err := os.Stat(exec); err != nil || st.Mode().Perm() != 0o755 {
+		t.Fatalf("the copy: %v %v", st, err)
+	}
+	if got := filepath.Base(f.cgroup("sb1")); got != "sb1" || filepath.Base(filepath.Dir(f.cgroup("sb1"))) != "firecracker" {
+		t.Fatalf("cgroup %s: its name comes from the installed binary", f.cgroup("sb1"))
+	}
+	if names, _ := leftovers(data); len(names) != 0 {
+		t.Fatalf("the copy is taken for a leftover: %v", names)
+	}
+
+	// The next process uses the same copy; one that is damaged is made again.
+	if _, again := open(); again != exec {
+		t.Fatalf("next process: %s, want %s", again, exec)
+	}
+	if err := os.WriteFile(exec, []byte("vmm"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, again := open(); again != exec || read(again) != "vmm 1" {
+		t.Fatalf("a damaged copy: %s has %q", again, read(again))
+	}
+
+	// Another version has a copy of its own, and the one before goes.
+	install("vmm 2")
+	_, next := open()
+	if next == exec || read(next) != "vmm 2" {
+		t.Fatalf("another version: %s has %q", next, read(next))
+	}
+	if _, err := os.Stat(exec); !os.IsNotExist(err) {
+		t.Fatalf("the copy of the version before is still there: %v", err)
+	}
+
+	// Without a place for it, the jailer copies from where it is installed.
+	f = &Firecracker{Binary: installed, Jailer: "/usr/bin/jailer", DataDir: filepath.Join(installed, "not-a-dir")}
+	f.stageExec()
+	if _, _, args := f.vmmCommand(f.layout("sb1"), Spec{ID: "sb1"}); args[slices.Index(args, "--exec-file")+1] != installed {
+		t.Fatalf("no data volume: %q", args)
+	}
+}

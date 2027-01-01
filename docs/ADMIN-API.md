@@ -708,7 +708,7 @@ A node counts how long each of its sandboxes **ran**: from the moment it runs un
 | | |
 | --- | --- |
 | **Sent** | With every heartbeat (10 seconds), as totals for each hour, not as differences. A total that arrives twice, late, or out of order changes nothing |
-| **Kept** | In `usage.json` in the node's data directory, just before it is sent, until the gateway has it. A crash of the node loses at most one heartbeat interval, and never adds time. A node that loses the file begins another count, and what the gateway has stays |
+| **Kept** | In `usage.json` in the node's data directory, just before it is sent, until the gateway has it. A crash of the node loses at most one heartbeat interval, and never adds time. A node that loses the file begins another count, and what the gateway has stays. When the disk takes more than a second to write it, the heartbeat goes without it, so a slow disk never makes the node look gone; a later heartbeat carries it |
 | **Moved** | Each run on each node counts for itself; a sandbox that sleeps on one node and wakes on another isn't counted twice |
 | **Clock** | How long is measured with a clock that doesn't jump. Which hour it belongs to is by the node's clock |
 

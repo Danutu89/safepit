@@ -22,6 +22,7 @@ type fakeProbe struct {
 	user       UserState
 	pressure   error
 	selectErr  error
+	writeback  WritebackState
 }
 
 func (f *fakeProbe) Platform() PlatformInfo { return f.platform }
@@ -74,6 +75,8 @@ func (f *fakeProbe) Reflink(dir string) ReflinkState { return f.reflink }
 func (f *fakeProbe) Cgroups() CgroupState { return f.cgroups }
 
 func (f *fakeProbe) CPUPressure() error { return f.pressure }
+
+func (f *fakeProbe) Writeback(dir string) WritebackState { return f.writeback }
 
 func (f *fakeProbe) User() UserState { return f.user }
 
@@ -458,6 +461,41 @@ func TestDataDirStates(t *testing.T) {
 	c = checkByName(t, rep, "data-dir")
 	if c.Status != StatusFail || !strings.Contains(c.Detail, "free") || rep.Usable {
 		t.Fatalf("low space: %+v", c)
+	}
+}
+
+// A snapshot, a fork and a hibernation write the memory of a sandbox. With a
+// small limit on what the host keeps to write, or the data volume a file that a
+// loop device without direct I/O caches a second time, each of them waits for
+// the disk: on the x86 VM of 1 January 2027 (vm.dirty_bytes of 64 MiB, XFS on a
+// loop on a loop) a snapshot took from 0.1 to 26 s. A warning, never a failure.
+func TestWritebackThatSlowsSnapshots(t *testing.T) {
+	for _, tc := range []struct {
+		wb   WritebackState
+		want Status
+		says []string
+	}{
+		{WritebackState{Known: true, LimitBytes: 3 << 30, Sysctl: "vm.dirty_ratio = 20"}, StatusOK, []string{"3.0 GiB"}},
+		{WritebackState{Known: true, LimitBytes: 64 << 20, Sysctl: "vm.dirty_bytes = 67108864"}, StatusWarn, []string{"vm.dirty_bytes = 67108864", "64.0 MiB", "snapshot"}},
+		{WritebackState{Known: true, LimitBytes: 3 << 30, Sysctl: "vm.dirty_ratio = 20", Loop: "loop1", LoopKnown: true}, StatusWarn, []string{"loop1", "direct I/O", "--direct-io=on"}},
+		{WritebackState{Known: true, LimitBytes: 3 << 30, Sysctl: "vm.dirty_ratio = 20", Loop: "loop0", LoopKnown: true, LoopDirectIO: true}, StatusOK, []string{"loop0"}},
+		{WritebackState{}, StatusOK, []string{"not known"}},
+	} {
+		p := baseFirecracker()
+		p.writeback = tc.wb
+		rep := Run(p, Options{DataDir: testDataDir, Runtime: "firecracker"})
+		c := checkByName(t, rep, "writeback")
+		if c.Status != tc.want {
+			t.Errorf("%+v: status %q, want %q: %s", tc.wb, c.Status, tc.want, c.Detail)
+		}
+		for _, s := range tc.says {
+			if !strings.Contains(c.Detail+" "+c.Fix, s) {
+				t.Errorf("%+v: %q doesn't say %q", tc.wb, c.Detail+" "+c.Fix, s)
+			}
+		}
+		if !rep.Usable {
+			t.Errorf("%+v must not block usability", tc.wb)
+		}
 	}
 }
 
