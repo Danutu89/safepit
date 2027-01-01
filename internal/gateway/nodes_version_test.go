@@ -51,6 +51,20 @@ func TestTooOld(t *testing.T) {
 	}
 }
 
+// The server says its own date, so that a client warns before a node is too
+// old; one that doesn't know it says nothing, and refuses no node for its age.
+func TestAdminInfoBuilt(t *testing.T) {
+	s, _, _, _ := ownServer(t, store.NewMemory())
+	builtOn(t, "2027-08-15")
+	if info := admIn[proto.AdminInfo](s, 200, "GET", "/admin/v1", ""); !info.Built.Equal(time.Date(2027, 8, 15, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("%+v", info)
+	}
+	builtOn(t, "")
+	if raw := admIn[json.RawMessage](s, 200, "GET", "/admin/v1", ""); strings.Contains(string(raw), `"built"`) {
+		t.Errorf("without a date: %s", raw)
+	}
+}
+
 // heartbeats sends a heartbeat of a node of this version, with more in it.
 func (s *testServer) heartbeats(id, tok string, hb proto.HeartbeatRequest) proto.HeartbeatResponse {
 	s.t.Helper()

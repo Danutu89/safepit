@@ -92,7 +92,7 @@ var adminOps = []apiOp{
 	{
 		route: "GET /admin/v1", id: "getAdminInfo", summary: "What this server implements",
 		answers: []apiAnswer{{status: http.StatusOK, about: "The server", body: proto.AdminInfo{},
-			example: `{"version":"0.2.0","features":["keys","secrets"],"event_retention_sec":2592000,"usage_grace_sec":86400}`}},
+			example: `{"version":"0.2.0","built":"2027-01-01T00:00:00Z","features":["keys","secrets"],"event_retention_sec":2592000,"usage_grace_sec":86400}`}},
 	},
 	{
 		route: "GET /admin/v1/usage", id: "getUsage", summary: "How long sandboxes ran, and their traffic",

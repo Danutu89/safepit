@@ -46,8 +46,10 @@ Conventions are those of [API.md](API.md#errors-and-limits): JSON, [strict bodie
 `GET /admin/v1` says what the server has, so that a client can check before it relies on something:
 
 ```json
-{"version": "0.2.0", "features": ["keys", "secrets", "limits"], "event_retention_sec": 2592000, "usage_grace_sec": 86400}
+{"version": "0.2.0", "built": "2027-01-01T00:00:00Z", "features": ["keys", "secrets", "limits"], "event_retention_sec": 2592000, "usage_grace_sec": 86400}
 ```
+
+`built` is the date of the version of the server, as [that of a node](#the-version-of-a-node). It isn't there when the server doesn't know it.
 
 The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events`, `agent_accounts`, `queue`, `owner_guard`, `disk_usage`, `owner_nodes`, `moves`, `lost_nodes`, `browser_tokens`, `node_labels`, `owner_pools`, `own_limits` (limits that are only for [nodes of an owner](#nodes-of-an-owner)), `node_versions` ([`built` and `too_old`](#the-version-of-a-node)) and `node_sleep` ([all of a node sleep](#before-a-machine-reboots)). One is there only when all of it works.
 
@@ -570,7 +572,7 @@ POST /v1/sandboxes
 
 **A node whose version is more than 6 months older than that of the server gets no new sandboxes**: no create, fork, import, or wake of a sandbox from another node. It then has `too_old: true`, and `sp node ls` says `(too old)`. What is on it goes on: it runs, sleeps, wakes there and can be deleted. An upgrade of the node ends that at once.
 
-- The age is between the two versions, not between the node's and today. So a server that is never upgraded never refuses the nodes that came with it, and an upgrade of the server is what makes nodes too old: look at `built` before one.
+- The age is between the two versions, not between the node's and today. So a server that is never upgraded never refuses the nodes that came with it, and an upgrade of the server is what makes nodes too old: look at `built` before one. `built` of [`GET /admin/v1`](#access) is that of the server, so a client can warn before a node gets too old.
 - Versions are compared by date because their numbers don't say how old they are, and a build of your own may have any number. The date comes from the commit, so the same code has the same date whenever it is built.
 - A node that doesn't say its date counts as of 31 December 2026: until then none did. That is a node from before, or one that was built outside of the git repository; `-ldflags "-X github.com/Danutu89/safepit/internal/version.BuiltAt=2027-01-31T00:00:00Z"` gives such a build a date. A server that doesn't know its own date refuses no node.
 - A node of an owner can say any date. It only gets sandboxes of that owner anyway.
