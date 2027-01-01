@@ -11,19 +11,19 @@ This setup is for one Linux server and one user. Nothing is open to the internet
 **1. On your Linux server, once:**
 
 ```bash
-curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc16/selfhost.sh | sudo sh
+curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc17/selfhost.sh | sudo sh
 ```
 
 You can also run it from your computer in one command. Pass `-t` so SSH gives the script a terminal for its prompts:
 
 ```bash
-ssh -t you@your-server 'curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc16/selfhost.sh | sudo sh'
+ssh -t you@your-server 'curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc17/selfhost.sh | sudo sh'
 ```
 
 **2. On your computer, once** (macOS or Linux). Step 1 prints this line with your server filled in:
 
 ```bash
-curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc16/install-cli.sh | sh -s -- --server you@your-server
+curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc17/install-cli.sh | sh -s -- --server you@your-server
 ```
 
 **3. Each time you want a sandbox:**
@@ -62,7 +62,7 @@ If you answer no to the first two questions, the script remembers that on later 
 To pass options to a piped script, add `-s --` after `sh`:
 
 ```bash
-curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc16/selfhost.sh | sudo sh -s -- --tailscale
+curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc17/selfhost.sh | sudo sh -s -- --tailscale
 ```
 
 You can also download the script and run it as `sudo sh selfhost.sh --tailscale`. `--help` prints all options:
@@ -114,7 +114,7 @@ When `selfhost.sh` sits inside a `make selfhost` directory, it installs the file
 Tailscale lets your devices reach Safepit directly, with no SSH tunnel to keep open.
 
 ```bash
-curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc16/selfhost.sh | sudo sh -s -- --tailscale --install-tailscale
+curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc17/selfhost.sh | sudo sh -s -- --tailscale --install-tailscale
 ```
 
 `selfhost.sh` sets up `tailscale serve` over plain TCP to loopback. Tailscale encrypts the connection, so the URL starts with `http://`. The script never turns on Funnel and stops with an error if Funnel is active on that port.
@@ -183,7 +183,7 @@ sudo sh selfhost.sh                                # writes the units, mounts th
 **Upgrade:**
 
 ```bash
-curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc16/selfhost.sh | sudo sh -s -- --release latest
+curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc17/selfhost.sh | sudo sh -s -- --release latest
 ```
 
 This installs the newest release, whichever release the script itself came from.
@@ -222,7 +222,7 @@ If the disk has no room for the copy, the server doesn't start and says so. Free
 **Remove:**
 
 ```bash
-curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc16/selfhost.sh | sudo sh -s -- --uninstall
+curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc17/selfhost.sh | sudo sh -s -- --uninstall
 ```
 
 This removes the service and `/usr/local/bin/sp`. Your data, configuration, and runtime stay on disk, and the script prints how to remove the runtime. A [data volume](#data-volume) is unmounted and its unit removed. The image stays in `/var/lib/safepit.xfs`, and the next install mounts it again. Deleting the image deletes the data on it.
@@ -234,7 +234,7 @@ This removes the service and `/usr/local/bin/sp`. Your data, configuration, and 
 Install `sp` on macOS or Linux (`amd64` and `arm64`) with no root access and no background service. It puts `sp` in `~/.safepit/bin` and adds three lines to your shell startup file.
 
 ```bash
-curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc16/install-cli.sh | sh -s -- --server you@your-server
+curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc17/install-cli.sh | sh -s -- --server you@your-server
 ```
 
 `--server` runs [`sp connect`](CLI.md#sp-connect) to link `sp` to a `selfhost.sh` server. Leave it out to install only `sp`.
@@ -242,17 +242,17 @@ curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc16/ins
 If you have a server URL and an API key instead, put the key in `SAFEPIT_API_KEY`:
 
 ```bash
-curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc16/install-cli.sh | SAFEPIT_API_KEY=... sh -s -- --url https://safepit.example.com
+curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc17/install-cli.sh | SAFEPIT_API_KEY=... sh -s -- --url https://safepit.example.com
 ```
 
-The installer also teaches the coding agents it finds on your computer to use `sp`, with [one file each](CLI.md#sp-skills). It never replaces a file that you changed, and `--no-skills` skips this step. `--url` and the skill are in releases after `v0.1.0-rc16`.
+The installer also teaches the coding agents it finds on your computer to use `sp`, with [one file each](CLI.md#sp-skills). It never replaces a file that you changed, and `--no-skills` skips this step.
 
-Because only prereleases exist so far, the command names `v0.1.0-rc16`. After the first final release, `https://github.com/Danutu89/safepit/releases/latest/download/install-cli.sh` will install the latest release.
+Because only prereleases exist so far, the command names `v0.1.0-rc17`. After the first final release, `https://github.com/Danutu89/safepit/releases/latest/download/install-cli.sh` will install the latest release.
 
 To install a specific version or prerelease, pass it at the end:
 
 ```bash
-curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc16/install-cli.sh | sh -s -- v0.2.0-rc1
+curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc17/install-cli.sh | sh -s -- v0.2.0-rc1
 ```
 
 To install from your own [release directory](#release-directory) instead of GitHub:
@@ -679,7 +679,7 @@ With Firecracker this needs `mkfs.ext4` (package `e2fsprogs`).
 
 ## Container image
 
-`ghcr.io/danutu89/safepit` packages `sp` and CA certificates on distroless Debian for `linux/amd64` and `linux/arm64`. Prereleases (such as `0.1.0-rc16`) are published via [GitHub Releases](DEVELOPMENT.md#release-on-github). Final releases publish `X.Y.Z`, `X.Y`, and `latest`; pin `X.Y.Z` on a server.
+`ghcr.io/danutu89/safepit` packages `sp` and CA certificates on distroless Debian for `linux/amd64` and `linux/arm64`. Prereleases (such as `0.1.0-rc17`) are published via [GitHub Releases](DEVELOPMENT.md#release-on-github). Final releases publish `X.Y.Z`, `X.Y`, and `latest`; pin `X.Y.Z` on a server.
 
 To build the image locally from a checkout as `safepit:dev`:
 
