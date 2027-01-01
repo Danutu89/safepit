@@ -36,6 +36,8 @@ trap 'sp rm "$id" >/dev/null 2>&1 || true' EXIT
 on() { ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new "$id.safepit" "$@"; }
 
 [ "$(on id -un)" = dev ] || fail "the SSH session is not dev's"
+# Temporary files take disk, not memory: /tmp is no mount of its own.
+[ "$(on 'findmnt -n -o FSTYPE /tmp; stat -f -c %T /tmp; stat -c %a /tmp' | tr '\n' ' ')" = "ext2/ext3 1777 " ] || fail "/tmp is not on the disk"
 got=$(on navi-runner --version) || fail "the runner does not run: $got"
 echo "navi-runner: $got"
 

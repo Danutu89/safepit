@@ -108,8 +108,8 @@ fi
 sh scripts/test-server-handover.sh "$id"
 sh scripts/test-server-restart.sh "$id"
 
-# Temporary files take disk, not memory.
-[ "$(on 'stat -f -c %T /tmp; stat -c %a /tmp' | tr '\n' ' ')" = "ext2/ext3 1777 " ] || fail "/tmp is not on the disk"
+# Temporary files take disk, not memory: /tmp is no mount of its own.
+[ "$(on 'findmnt -n -o FSTYPE /tmp; stat -f -c %T /tmp; stat -c %a /tmp' | tr '\n' ' ')" = "ext2/ext3 1777 " ] || fail "/tmp is not on the disk"
 
 sh scripts/test-server-memory.sh
 
