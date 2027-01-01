@@ -70,7 +70,7 @@ On 1 January 2027 the same server went to `v0.1.0-rc13`, then to `v0.1.0-rc14`:
 - **The real Firecracker tests of rc14** passed, with Safepit's build of Firecracker: 33 of `internal/runtime` and 9 of `internal/node`, none skipped. With the official `v1.19.0`, five tests of that build are skipped.
 - **`sp node check`, the full one:** 50 sandboxes were made, used, put to sleep, woken and deleted, and none was lost. The machine did not pass, as it should not: its S3 service is 30 ms away, and the link to it carries 166 and 216 Mbit/s.
 - **Browser tokens, pools and node labels, and the sleep of a node through the admin API** worked on a second server on the machine, as [ADMIN-API.md](ADMIN-API.md) says.
-- [Its benchmarks](PERFORMANCE.md#on-a-cloud-vm-v010-rc14).
+- [Its benchmarks](PERFORMANCE.md#on-a-cloud-vm-v010-rc16).
 
 What it found:
 
@@ -80,6 +80,8 @@ What it found:
 - **An upgrade keeps a Firecracker that it didn't install**, and with it the slower forks of the official build. The one of the test server had been put in `/usr/local/bin` by hand; once it was a link into `/usr/local/lib/safepit`, as `selfhost.sh` makes it, `sp server upgrade` took it over.
 
 The same day it went to `v0.1.0-rc15`: handed over in 1 s, with no sandbox ended. `base` was taken over with `--take-over` and is that of rc15 now; `coding-agent` stays that of `selfhost.sh`, with its agents.
+
+Then to `v0.1.0-rc16`, with `sp server upgrade`: handed over, with no sandbox ended. The real Firecracker tests of rc16 passed again, 33 and 9, none skipped. [Its benchmarks](PERFORMANCE.md#on-a-cloud-vm-v010-rc16) were measured again, and are those of rc14 within their spread. One run of the five stopped in round 4: the web server that the preview benchmark starts in the sandbox reset the first connection, and a `502` ended the run. The run after it had no error.
 
 ## Phase 0: Firecracker spike on Proxmox nested KVM
 
@@ -239,5 +241,5 @@ MCP tools on `/mcp/{id}` are `exec`, `job`, `read_file`, `write_file`, `edit_fil
 - Nodes from before block lists refuse snapshots written by newer nodes (`format: 2`). Upgrade every node that shares an S3 store before any of them writes one.
 - The same goes for packs (`format: 3`), which are on by default. To upgrade node by node, start the new ones with `pack_size=0` in the `--snapshots` URL until all of them are new. Before going back to an older version, sandboxes that sleep in format 3 have to be woken and put to sleep again with `pack_size=0`.
 - [Encrypted snapshots](CONFIGURATION.md#encrypted-snapshots) (`format: 4`) can't be read by older nodes. After going back to an older version, sandboxes that slept encrypted stay asleep until the next upgrade.
-- Published artifacts (`v0.1.0-rc15` on GitHub, `ghcr.io/danutu89/safepit`, `@safepit/sdk`, `safepit-sdk`) are prereleases with no final `v0.1.0` release yet. Unversioned `curl … | sh` installers need a final release; until then pass a tag or build with `make release`.
+- Published artifacts (`v0.1.0-rc16` on GitHub, `ghcr.io/danutu89/safepit`, `@safepit/sdk`, `safepit-sdk`) are prereleases with no final `v0.1.0` release yet. Unversioned `curl … | sh` installers need a final release; until then pass a tag or build with `make release`.
 - On k3s, the gateway replicas relay to each other over TLS (`--relay-listen`), for external workers that connect via outbound tunnels, and a pod that is replaced drains. Neither has run on a cluster: `scripts/k3s-probe` ran before [`deploy/k3s/gateway.yaml`](../deploy/k3s/gateway.yaml) had them.
