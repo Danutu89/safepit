@@ -29,6 +29,11 @@ type meter struct {
 	metrics *metrics.Node // hears of the traffic of all together
 
 	saving sync.Mutex // one writer of the file at a time
+	// write puts the file on the disk; writeDurable, except in tests.
+	write func(path string, b []byte) error
+	// saved is closed when the save that a heartbeat started ends; nil while
+	// none runs. Under mu.
+	saved chan struct{}
 
 	mu sync.Mutex
 	usageFile
@@ -78,6 +83,9 @@ const (
 	// usageSaveEvery is how much a crash may lose, also when the gateway doesn't
 	// answer.
 	usageSaveEvery = 10 * time.Second
+	// usageSaveWait is how long a heartbeat waits for the count to be on the
+	// disk. Past it, it goes without the count.
+	usageSaveWait = time.Second
 	// maxUsageTold bounds one heartbeat, whose body the gateway reads up to 1 MiB.
 	maxUsageTold = 2000
 	// maxUsageRows bounds what is kept for a gateway that never takes it.
@@ -281,7 +289,11 @@ func (m *meter) save() {
 		err = os.MkdirAll(filepath.Dir(m.path), 0o700)
 	}
 	if err == nil {
-		err = writeDurable(m.path, b, os.Rename)
+		if m.write != nil {
+			err = m.write(m.path, b)
+		} else {
+			err = writeDurable(m.path, b, os.Rename)
+		}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -307,6 +319,26 @@ func (m *meter) saveDue() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return time.Since(m.savedAt) >= usageSaveEvery
+}
+
+// saveSoon has do count and save in the background, unless a save that it
+// started still runs, and returns what is closed when that one ends. A disk that
+// holds an fsync for minutes holds only that save, and at most one.
+func (m *meter) saveSoon(do func()) <-chan struct{} {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.saved == nil {
+		done := make(chan struct{})
+		m.saved = done
+		go func() {
+			do()
+			m.mu.Lock()
+			m.saved = nil
+			m.mu.Unlock()
+			close(done)
+		}()
+	}
+	return m.saved
 }
 
 // meterAll counts every sandbox up to now, and saves the count.
