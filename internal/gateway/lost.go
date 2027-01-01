@@ -86,17 +86,17 @@ func (s *Server) nodeReported(nodeID string, reported *[]string, tells bool, sta
 		ctx, cancel := context.WithTimeout(s.baseCtx, heldCheckTimeout)
 		defer cancel()
 		if err := s.checkHeld(ctx, nodeID, *reported, moves); err != nil && s.baseCtx.Err() == nil {
-			s.log.Warn("could not check which sandboxes the node still holds, will retry", "node", nodeID, "err", err)
+			s.log.WarnContext(ctx, "could not check which sandboxes the node still holds, will retry", "node", nodeID, "err", err)
 			return
 		}
 		if err := s.cfg.Store.NoteStates(ctx, nodeID, states); err != nil && s.baseCtx.Err() == nil {
-			s.log.Warn("which sandboxes of the node sleep is not recorded, will retry", "node", nodeID, "err", err)
+			s.log.WarnContext(ctx, "which sandboxes of the node sleep is not recorded, will retry", "node", nodeID, "err", err)
 		}
 		if err := s.checkTold(ctx, nodeID, tells, states); err != nil && s.baseCtx.Err() == nil {
-			s.log.Warn("could not check whether the node told all that its sandboxes did, will retry", "node", nodeID, "err", err)
+			s.log.WarnContext(ctx, "could not check whether the node told all that its sandboxes did, will retry", "node", nodeID, "err", err)
 		}
 		if err := s.checkRuns(ctx, nodeID); err != nil && s.baseCtx.Err() == nil {
-			s.log.Warn("could not check how the commands of the sandboxes go, will retry", "node", nodeID, "err", err)
+			s.log.WarnContext(ctx, "could not check how the commands of the sandboxes go, will retry", "node", nodeID, "err", err)
 		}
 	}()
 }
@@ -208,7 +208,7 @@ func (s *Server) markAllLost(ctx context.Context, nodeID string, gone []store.Sa
 			if err != nil {
 				errs <- err
 			} else if marked {
-				s.log.Warn("sandbox lost: its node no longer has it", "sandbox", sb.ID, "node", nodeID, "state", sb.State, "reason", reason)
+				s.log.WarnContext(ctx, "sandbox lost: its node no longer has it", "sandbox", sb.ID, "node", nodeID, "state", sb.State, "reason", reason)
 			}
 		}()
 	}

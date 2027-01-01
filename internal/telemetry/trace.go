@@ -102,7 +102,8 @@ type Span struct {
 	end      time.Time
 	ended    bool
 	children bool
-	result   string // for the metric: ok or error
+	result   string         // for the metric: ok or error
+	taken    map[string]int // by Take
 }
 
 type spanKey struct{}
@@ -424,3 +425,42 @@ func isLowerHex(s string) bool {
 
 // maxTraceState bounds a tracestate that is passed on (W3C: 512).
 const maxTraceState = 512
+
+// Count adds n to the integer attribute key of s: totals of what happened under
+// it, such as the requests to S3 of a restore.
+func (s *Span) Count(key string, n int64) {
+	if !s.keeps() || n == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ended {
+		return
+	}
+	for i := range s.attrs {
+		if s.attrs[i].Key == key && s.attrs[i].v.kind == kindInt {
+			s.attrs[i].v.n += n
+			return
+		}
+	}
+	s.addLocked([]Attr{Int64(key, n)})
+}
+
+// Take reports whether s may have one more child of kind, of at most limit: a
+// restore that reads thousands of blocks has the first spans of them, and their
+// totals (Count).
+func (s *Span) Take(kind string, limit int) bool {
+	if !s.keeps() {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.taken == nil {
+		s.taken = map[string]int{}
+	}
+	if s.taken[kind] >= limit {
+		return false
+	}
+	s.taken[kind]++
+	return true
+}

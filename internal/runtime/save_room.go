@@ -123,7 +123,7 @@ func (g *GVisor) beginRoom(ctx context.Context, in *gvInst) error {
 			err = g.setMemory(in, "memory.max", top)
 		}
 		if err != nil {
-			slog.Warn("no room for a snapshot in the memory limit of a sandbox", "sandbox", in.id, "err", err)
+			slog.WarnContext(ctx, "no room for a snapshot in the memory limit of a sandbox", "sandbox", in.id, "err", err)
 			if !in.saving.raised {
 				g.normalScore(in)
 			}

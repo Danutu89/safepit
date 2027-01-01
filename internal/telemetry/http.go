@@ -83,14 +83,14 @@ func Server(h http.Handler, o ServerOptions) http.Handler {
 				ctx = context.WithValue(ctx, remoteKey{}, sc)
 			}
 		}
-		attrs := []Attr{String("http.request.method", r.Method), String("network.protocol.version", protoVersion(r))}
+		attrs := []Attr{String("http.request.method", Method(r.Method)), String("network.protocol.version", protoVersion(r))}
 		if ua := r.UserAgent(); ua != "" {
 			attrs = append(attrs, String("user_agent.original", ua))
 		}
 		if o.Attrs != nil {
 			attrs = append(attrs, o.Attrs(r)...)
 		}
-		ctx, span := StartKind(ctx, KindServer, r.Method, attrs...)
+		ctx, span := StartKind(ctx, KindServer, Method(r.Method), attrs...)
 		sw := &statusWriter{ResponseWriter: w}
 		defer func() {
 			code := sw.code
@@ -130,7 +130,7 @@ func Route(r *http.Request, pattern string) {
 	}
 	method, path, ok := strings.Cut(pattern, " ")
 	if !ok {
-		method, path = r.Method, pattern
+		method, path = Method(r.Method), pattern
 	}
 	s.SetName(method + " " + path)
 	s.Set(String("http.route", path))
@@ -233,7 +233,7 @@ func StartRequest(req *http.Request, name, header, stateHeader string, attrs ...
 	if span == nil {
 		return req, nil
 	}
-	span.Set(String("http.request.method", req.Method))
+	span.Set(String("http.request.method", Method(req.Method)))
 	r := req.WithContext(ctx)
 	if header != "" {
 		r.Header = req.Header.Clone()
@@ -257,4 +257,55 @@ func EndRequest(span *Span, resp *http.Response, err error) {
 		}
 	}
 	span.End()
+}
+
+// RoundTripper gives the requests of rt a client span named name and method, at
+// most limit under one parent, and counts all of them on the parent as
+// <prefix>.requests, <prefix>.errors, <prefix>.bytes_out and <prefix>.bytes_in
+// (of the headers that say so). It sends no trace context: for services outside
+// the installation, such as S3.
+func RoundTripper(rt http.RoundTripper, name, prefix string, limit int) http.RoundTripper {
+	return roundTripper{rt, name, prefix, limit}
+}
+
+type roundTripper struct {
+	rt           http.RoundTripper
+	name, prefix string
+	limit        int
+}
+
+func (t roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	parent := SpanFrom(req.Context())
+	if current.Load() == nil || parent == nil {
+		return t.rt.RoundTrip(req)
+	}
+	var span *Span
+	if parent.Take(t.name, t.limit) {
+		req, span = StartRequest(req, t.name+" "+Method(req.Method), "", "")
+	}
+	resp, err := t.rt.RoundTrip(req)
+	parent.Count(t.prefix+".requests", 1)
+	if req.ContentLength > 0 {
+		parent.Count(t.prefix+".bytes_out", req.ContentLength)
+		span.Set(Int64("http.request.body.size", req.ContentLength))
+	}
+	if err == nil && resp.ContentLength > 0 {
+		parent.Count(t.prefix+".bytes_in", resp.ContentLength)
+		span.Set(Int64("http.response.body.size", resp.ContentLength))
+	}
+	if err != nil || resp.StatusCode >= 500 {
+		parent.Count(t.prefix+".errors", 1)
+	}
+	EndRequest(span, resp, err)
+	return resp, err
+}
+
+// Method is m if it is one of HTTP's, else _OTHER, as OpenTelemetry has it:
+// names of spans and labels of metrics are not for what a client makes up.
+func Method(m string) string {
+	switch m {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodConnect, http.MethodOptions, http.MethodTrace:
+		return m
+	}
+	return "_OTHER"
 }

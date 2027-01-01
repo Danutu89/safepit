@@ -48,6 +48,9 @@ const headerClusterSecret = "X-Safepit-Cluster-Secret"
 // ReplicaID returns this process's replica id (empty when not HA).
 func (s *Server) ReplicaID() string { return s.replicaID }
 
+// Region is the region of the installation, "" without one.
+func (s *Server) Region() string { return s.cfg.Region }
+
 // IsLeader reports whether this replica currently holds the reaper lease.
 func (s *Server) IsLeader() bool { return s.leader.Load() }
 
@@ -98,7 +101,7 @@ func (s *Server) releaseLease() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := s.leaseStore.ReleaseLease(ctx, reaperLeaseName, s.replicaID); err != nil {
-		s.log.Warn("ha: release lease failed", "err", err)
+		s.log.WarnContext(ctx, "ha: release lease failed", "err", err)
 	}
 }
 
@@ -118,12 +121,12 @@ func (s *Server) stopCluster() {
 	s.leader.Store(false)
 	if s.leaseStore != nil {
 		if err := s.leaseStore.ReleaseLease(ctx, reaperLeaseName, s.replicaID); err != nil {
-			s.log.Warn("ha: release lease failed", "err", err)
+			s.log.WarnContext(ctx, "ha: release lease failed", "err", err)
 		}
 	}
 	if s.replicaStore != nil {
 		if err := s.replicaStore.DeleteReplica(ctx, s.replicaID); err != nil {
-			s.log.Warn("ha: delete replica row failed", "err", err)
+			s.log.WarnContext(ctx, "ha: delete replica row failed", "err", err)
 		}
 	} else if s.routeStore != nil {
 		s.routeStore.DeleteNodeRoutes(ctx, s.replicaID)
@@ -164,14 +167,14 @@ func (s *Server) replicaKeeper() {
 				if errors.Is(err, store.ErrNotFound) {
 					s.registerReplica(ctx)
 				} else if s.keepCtx.Err() == nil {
-					s.log.Warn("ha: replica heartbeat failed", "err", err)
+					s.log.WarnContext(ctx, "ha: replica heartbeat failed", "err", err)
 				}
 			}
 			s.syncRoutes(ctx, now)
 			if s.rateStore != nil && now.Sub(ratesPruned) >= ratePruneEvery {
 				ratesPruned = now
 				if err := s.rateStore.PruneRates(ctx, now, s.rateWindow); err != nil && s.keepCtx.Err() == nil {
-					s.log.Warn("ha: old windows of the rate limit not deleted, will retry", "err", err)
+					s.log.WarnContext(ctx, "ha: old windows of the rate limit not deleted, will retry", "err", err)
 				}
 			}
 			cancel()
@@ -194,7 +197,7 @@ func (s *Server) registerReplica(ctx context.Context) {
 	}, now.Add(-replicaTTL))
 	if err != nil {
 		if s.baseCtx.Err() == nil {
-			s.log.Warn("ha: register replica failed", "err", err)
+			s.log.WarnContext(ctx, "ha: register replica failed", "err", err)
 		}
 		return
 	}
@@ -220,16 +223,16 @@ func (s *Server) leaseKeeper() {
 				if now.Sub(lastRenew) > reaperLeaseTTL {
 					// We could not renew for a full TTL: stop acting as leader.
 					s.leader.Store(false)
-					s.log.Warn("ha: reaper lease expired locally, stopped leading")
+					s.log.WarnContext(ctx, "ha: reaper lease expired locally, stopped leading")
 				} else if now.Sub(lastRenew) >= reaperLeaseRenew {
 					ok, err := s.leaseStore.RenewLease(ctx, reaperLeaseName, s.replicaID, reaperLeaseTTL, now)
 					if err != nil {
 						if s.loopCtx.Err() == nil {
-							s.log.Warn("ha: renew reaper lease failed", "err", err)
+							s.log.WarnContext(ctx, "ha: renew reaper lease failed", "err", err)
 						}
 					} else if !ok {
 						s.leader.Store(false)
-						s.log.Warn("ha: reaper lease lost")
+						s.log.WarnContext(ctx, "ha: reaper lease lost")
 					} else {
 						lastRenew = now
 					}
@@ -238,12 +241,12 @@ func (s *Server) leaseKeeper() {
 				ok, err := s.leaseStore.AcquireLease(ctx, reaperLeaseName, s.replicaID, reaperLeaseTTL, now)
 				if err != nil {
 					if s.loopCtx.Err() == nil {
-						s.log.Warn("ha: acquire reaper lease failed", "err", err)
+						s.log.WarnContext(ctx, "ha: acquire reaper lease failed", "err", err)
 					}
 				} else if ok {
 					s.leader.Store(true)
 					lastRenew = now
-					s.log.Info("ha: acquired reaper lease", "replica", s.replicaID)
+					s.log.InfoContext(ctx, "ha: acquired reaper lease", "replica", s.replicaID)
 				}
 			}
 			cancel()
@@ -324,7 +327,7 @@ func (s *Server) syncRoutes(ctx context.Context, now time.Time) {
 	}
 	if err := s.routeStore.ReplaceNodeRoutes(ctx, s.replicaID, routes, now); err != nil {
 		if s.baseCtx.Err() == nil {
-			s.log.Warn("ha: sync node routes failed", "err", err)
+			s.log.WarnContext(ctx, "ha: sync node routes failed", "err", err)
 		}
 		return
 	}
@@ -375,7 +378,7 @@ func (s *Server) resolveNode(ctx context.Context, nodeID string) (*nodeConn, err
 			if derr == nil {
 				return nc, nil
 			}
-			s.log.Warn("ha: direct node token unavailable", "node", n.ID, "err", derr)
+			s.log.WarnContext(ctx, "ha: direct node token unavailable", "node", n.ID, "err", derr)
 		}
 		if hasLocal {
 			return local, nil // tunnel pool temporarily empty: wait for a replacement
@@ -431,7 +434,7 @@ func (s *Server) relayConn(ctx context.Context, nodeID string, will func(store.R
 	routes, err := s.routeStore.ListNodeRoutes(ctx, nodeID, s.replicaID, now.Add(-replicaTTL), now.Add(-routeTTL))
 	if err != nil {
 		if s.baseCtx.Err() == nil {
-			s.log.Warn("ha: list node routes failed", "node", nodeID, "err", err)
+			s.log.WarnContext(ctx, "ha: list node routes failed", "node", nodeID, "err", err)
 		}
 		return nil
 	}

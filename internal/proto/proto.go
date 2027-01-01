@@ -37,6 +37,15 @@ const HeaderPreviewBrowser = "X-Safepit-Preview-Browser"
 // HeaderNodeToken authenticates gateway -> node calls.
 const HeaderNodeToken = "X-Safepit-Node-Token"
 
+// HeaderTrace and HeaderTraceState carry the W3C trace context (traceparent,
+// tracestate) from a gateway to its node. They are not the standard headers: a
+// request for a sandbox keeps those of its client for the program there, and
+// the node takes every X-Safepit- header out before the guest sees it.
+const (
+	HeaderTrace      = "X-Safepit-Trace"
+	HeaderTraceState = "X-Safepit-Trace-State"
+)
+
 // HeaderNextCursor is on a page of GET /v1/sandboxes that is not the last: the
 // cursor of the next one.
 const HeaderNextCursor = "X-Safepit-Next-Cursor"

@@ -292,7 +292,7 @@ func (f *Firecracker) diskLater(ctx context.Context, in *fcInst, api *fcClient, 
 		if a.err == nil || errors.Is(a.err, context.Canceled) || errors.Is(a.err, syscall.ESRCH) {
 			return
 		}
-		slog.Error("sandbox lost: its disk can't be read from the snapshot store", "sandbox", in.id, "err", a.err)
+		slog.ErrorContext(ctx, "sandbox lost: its disk can't be read from the snapshot store", "sandbox", in.id, "err", a.err)
 		f.mu.Lock()
 		in.lost = "its disk could not be read from the snapshot store"
 		f.mu.Unlock()

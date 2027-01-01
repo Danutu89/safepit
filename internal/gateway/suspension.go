@@ -154,7 +154,7 @@ func (s *Server) ownerLoop() {
 			owners, err := s.cfg.Store.SuspendedOwners(ctx)
 			cancel()
 			if err != nil && s.baseCtx.Err() == nil {
-				s.log.Warn("suspended owners can't be listed", "err", err)
+				s.log.WarnContext(ctx, "suspended owners can't be listed", "err", err)
 			}
 			for _, o := range owners {
 				s.conns.cut(o)
@@ -181,7 +181,7 @@ func (s *Server) settle(ctx context.Context) {
 	list, err := s.cfg.Store.ListUnsettled(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
-			s.log.Warn("sandboxes to suspend can't be listed", "err", err)
+			s.log.WarnContext(ctx, "sandboxes to suspend can't be listed", "err", err)
 		}
 		return
 	}
@@ -208,7 +208,7 @@ func (s *Server) settle(ctx context.Context) {
 					defer wg.Done()
 					defer func() { <-slots }()
 					if err := s.settleOne(ctx, nc, sb); err != nil && ctx.Err() == nil {
-						s.log.Warn("a node was not told of a suspension, will retry", "sandbox", sb.ID, "node", id, "suspended", sb.OwnerSuspendedAt != nil, "err", err)
+						s.log.WarnContext(ctx, "a node was not told of a suspension, will retry", "sandbox", sb.ID, "node", id, "suspended", sb.OwnerSuspendedAt != nil, "err", err)
 					}
 				}()
 			}
@@ -273,7 +273,7 @@ func (s *Server) returned(ctx context.Context, nc *nodeConn, sb store.Sandbox) {
 		return
 	}
 	if err := s.settleOne(ctx, nc, sb); err != nil && ctx.Err() == nil {
-		s.log.Warn("a node was not told that a suspension is over", "sandbox", sb.ID, "err", err)
+		s.log.WarnContext(ctx, "a node was not told that a suspension is over", "sandbox", sb.ID, "err", err)
 	}
 }
 

@@ -204,7 +204,7 @@ func (s *Server) replicaReachable(ctx context.Context, rt store.Replica) bool {
 		return rt.InternalAddr != "" && unixDialable(rt.InternalAddr)
 	}
 	if err != nil {
-		s.log.Warn("ha: relay to another replica failed", "replica", rt.ID, "err", err)
+		s.log.WarnContext(ctx, "ha: relay to another replica failed", "replica", rt.ID, "err", err)
 		return false
 	}
 	if err := p.ping(ctx); err != nil {
@@ -284,7 +284,7 @@ func (s *Server) dropDeadPeers(ctx context.Context) {
 			}
 			s.relayMu.Unlock()
 			p.closeAll()
-			s.log.Info("ha: replica is gone, its connections are closed", "replica", p.id)
+			s.log.InfoContext(ctx, "ha: replica is gone, its connections are closed", "replica", p.id)
 		}()
 	}
 	wg.Wait()

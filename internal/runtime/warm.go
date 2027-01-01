@@ -335,14 +335,14 @@ func (f *Firecracker) buildWarm(key string, spec Spec) {
 			w.sawCreate()
 			t.settled, t.offered = taken, time.Time{}
 			f.evictWarm(key)
-			slog.Info("template snapshot ready", "template", templateName(spec), "vcpus", effectiveVCPUs(spec),
+			slog.InfoContext(ctx, "template snapshot ready", "template", templateName(spec), "vcpus", effectiveVCPUs(spec),
 				"memory_mib", effectiveMemoryMiB(spec), "took", time.Since(start).Round(time.Millisecond), "from_store", taken)
 			f.offerWarm(key, t)
 		case w.closed:
 		case errors.Is(err, errNoRoom): // there may be, the next time
 			if !t.waiting {
 				t.waiting = true
-				slog.Warn("no template snapshot for now: sandboxes boot instead", "template", templateName(spec),
+				slog.WarnContext(ctx, "no template snapshot for now: sandboxes boot instead", "template", templateName(spec),
 					"memory_mib", effectiveMemoryMiB(spec), "err", err)
 			}
 		default:
@@ -354,7 +354,7 @@ func (f *Firecracker) buildWarm(key string, spec Spec) {
 			if errors.Is(err, errMuchMemory) { // and will be again
 				t.failures = maxWarmFailures
 			}
-			slog.Warn("no template snapshot: sandboxes boot instead", "template", templateName(spec), "err", err)
+			slog.WarnContext(ctx, "no template snapshot: sandboxes boot instead", "template", templateName(spec), "err", err)
 		}
 	}()
 }
@@ -738,6 +738,7 @@ func (f *Firecracker) createFromTemplate(ctx context.Context, spec Spec, dir str
 	inst, err := f.createWarm(ctx, spec, dir)
 	if err == nil {
 		release(false)
+		inst.Path = "template-snapshot"
 		return inst, nil
 	}
 	f.mu.Lock()
@@ -759,7 +760,7 @@ func (f *Firecracker) createFromTemplate(ctx context.Context, spec Spec, dir str
 	if bootErr != nil {
 		return nil, bootErr
 	}
-	slog.Warn("a sandbox booted because its template snapshot did not restore", "sandbox", spec.ID, "err", err)
+	slog.WarnContext(ctx, "a sandbox booted because its template snapshot did not restore", "sandbox", spec.ID, "err", err)
 	return inst, nil
 }
 

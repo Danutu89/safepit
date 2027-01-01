@@ -214,7 +214,7 @@ func (f *Firecracker) loadPaged(ctx context.Context, in *fcInst, api *fcClient, 
 		cancel()
 		if errors.Is(memErr, errPager) && ctx.Err() == nil {
 			f.noPaging.Store(true)
-			slog.Warn("restored guests wait for all of their memory from now on", "err", memErr)
+			slog.WarnContext(ctx, "restored guests wait for all of their memory from now on", "err", memErr)
 		}
 		return errors.Join(<-loaded, fmt.Errorf("runtime/firecracker: guest memory: %w", memErr))
 	}
@@ -268,7 +268,7 @@ func (f *Firecracker) startPaging(ctx context.Context, in *fcInst, pager guestPa
 			pg.err = fmt.Errorf("runtime/firecracker: guest memory: %w", err)
 			// ESRCH: the VMM ended by itself, and Exited knows more.
 			if ctx.Err() == nil && !errors.Is(err, syscall.ESRCH) {
-				slog.Error("sandbox lost: its memory can't be read from the snapshot store", "sandbox", in.id, "err", err)
+				slog.ErrorContext(ctx, "sandbox lost: its memory can't be read from the snapshot store", "sandbox", in.id, "err", err)
 				f.mu.Lock()
 				in.lost = "its memory could not be read from the snapshot store"
 				f.mu.Unlock()
@@ -278,12 +278,12 @@ func (f *Firecracker) startPaging(ctx context.Context, in *fcInst, pager guestPa
 			return
 		}
 		close(pg.whole)
-		slog.Debug("guest memory complete", "sandbox", in.id, "ms", time.Since(started).Milliseconds(), "waited_for", len(needed))
+		slog.DebugContext(ctx, "guest memory complete", "sandbox", in.id, "ms", time.Since(started).Milliseconds(), "waited_for", len(needed))
 		if p.keepHot != nil {
 			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
 			if err := p.keepHot(ctx, needed); err != nil && ctx.Err() == nil {
-				slog.Warn("the next wake will not know what memory comes first", "sandbox", in.id, "err", err)
+				slog.WarnContext(ctx, "the next wake will not know what memory comes first", "sandbox", in.id, "err", err)
 			}
 		}
 	}()

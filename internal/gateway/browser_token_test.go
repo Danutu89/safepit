@@ -184,6 +184,12 @@ func TestBrowserReadsAFile(t *testing.T) {
 		!strings.Contains(h.Get("Access-Control-Allow-Headers"), "Authorization") || !strings.Contains(h.Get("Access-Control-Allow-Methods"), "PUT") || h.Get("Vary") != "Origin" {
 		t.Fatalf("%d %v", rec.Code, h)
 	}
+	// The page may continue its own trace here (docs/METRICS.md, "Traces").
+	for _, name := range []string{"Traceparent", "Tracestate"} {
+		if !slices.Contains(strings.Split(rec.Header().Get("Access-Control-Allow-Headers"), ", "), name) {
+			t.Errorf("a page may not send %s: %q", name, rec.Header().Get("Access-Control-Allow-Headers"))
+		}
+	}
 	for _, q := range [][3]string{{pathA, "https://evil.example.com", "GET"}, {pathA, page, "DELETE"}, {"/v1/sandboxes", page, "GET"}, {"/v1/sandboxes/sb1/exec", page, "POST"}} {
 		if rec := ask(q[0], q[1], q[2]); rec.Code < 400 || rec.Header().Get("Access-Control-Allow-Origin") != "" {
 			t.Errorf("%v: %d %v", q, rec.Code, rec.Header())

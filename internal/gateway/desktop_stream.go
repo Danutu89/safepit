@@ -443,7 +443,7 @@ func (s *Server) closePeerViewers(ctx context.Context, id string) {
 	defer cancel()
 	peers, err := s.replicaStore.ListReplicas(ctx, time.Now().UTC().Add(-replicaTTL))
 	if err != nil {
-		s.log.Warn("ha: viewers of a desktop on other replicas not closed", "sandbox", id, "err", err)
+		s.log.WarnContext(ctx, "ha: viewers of a desktop on other replicas not closed", "sandbox", id, "err", err)
 		return
 	}
 	var wg sync.WaitGroup
@@ -461,7 +461,7 @@ func (s *Server) closePeerViewers(ctx context.Context, id string) {
 				}
 				err = fmt.Errorf("status %d", code)
 			}
-			s.log.Warn("ha: viewers of a desktop on another replica not closed", "sandbox", id, "replica", p.ID, "err", err)
+			s.log.WarnContext(ctx, "ha: viewers of a desktop on another replica not closed", "sandbox", id, "replica", p.ID, "err", err)
 		}()
 	}
 	wg.Wait()

@@ -605,3 +605,12 @@ func TestHeadersFile(t *testing.T) {
 		t.Fatalf("%v", h)
 	}
 }
+
+// A method that a client makes up isn't a name of its own.
+func TestMethodIsBounded(t *testing.T) {
+	for in, want := range map[string]string{"GET": "GET", "CONNECT": "CONNECT", "get": "_OTHER", "X-kumquat-1": "_OTHER", "": "_OTHER"} {
+		if got := Method(in); got != want {
+			t.Errorf("Method(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

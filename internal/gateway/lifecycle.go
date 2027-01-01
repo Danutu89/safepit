@@ -643,7 +643,7 @@ func (s *Server) recordState(ctx context.Context, sb, billed store.Sandbox, kind
 	ctx = context.WithoutCancel(ctx)
 	err := s.recorded(func() error { return s.cfg.Store.UpdateSandbox(ctx, sb, evs...) })
 	if err != nil {
-		s.log.Error("store sandbox state", "sandbox", sb.ID, "state", sb.State, "err", err)
+		s.log.ErrorContext(ctx, "store sandbox state", "sandbox", sb.ID, "state", sb.State, "err", err)
 		return sb, err
 	}
 	s.usage(ctx, billed, kind)
@@ -678,7 +678,7 @@ func (s *Server) dropCreate(ctx context.Context, sb store.Sandbox) {
 	defer cancel()
 	drop := func(ctx context.Context) error { return s.cfg.Store.DeleteSandbox(ctx, sb.ID) }
 	if err := drop(ctx); err != nil && !errors.Is(err, store.ErrNotFound) {
-		s.log.Error("delete failed sandbox", "sandbox", sb.ID, "err", err)
+		s.log.ErrorContext(ctx, "delete failed sandbox", "sandbox", sb.ID, "err", err)
 		s.later("the end of a create", sb.ID, drop)
 	}
 	s.neverStarted(ctx, sb)
@@ -687,7 +687,7 @@ func (s *Server) dropCreate(ctx context.Context, sb store.Sandbox) {
 // neverStarted takes back that a start of sb was counted.
 func (s *Server) neverStarted(ctx context.Context, sb store.Sandbox) {
 	if err := s.cfg.Store.ForgetStarts(ctx, sb.ID); err != nil {
-		s.log.Warn("a sandbox that failed counts as started", "sandbox", sb.ID, "owner", sb.OwnerID, "err", err)
+		s.log.WarnContext(ctx, "a sandbox that failed counts as started", "sandbox", sb.ID, "owner", sb.OwnerID, "err", err)
 	}
 }
 
@@ -719,7 +719,7 @@ func (s *Server) discardSandbox(ctx context.Context, sb store.Sandbox, cause err
 			return s.cfg.Store.DeleteSandbox(ctx, sb.ID, aboutSandbox(sb, ne))
 		}
 		if err := drop(ctx); err != nil {
-			s.log.Error("delete failed sandbox", "sandbox", sb.ID, "err", err)
+			s.log.ErrorContext(ctx, "delete failed sandbox", "sandbox", sb.ID, "err", err)
 			if !errors.Is(err, store.ErrNotFound) {
 				s.later("the end of a create", sb.ID, drop)
 			}
@@ -727,7 +727,7 @@ func (s *Server) discardSandbox(ctx context.Context, sb store.Sandbox, cause err
 		return
 	}
 	if err := s.failed(ctx, sb, ne); err != nil {
-		s.log.Error("expire failed sandbox", "sandbox", sb.ID, "err", err)
+		s.log.ErrorContext(ctx, "expire failed sandbox", "sandbox", sb.ID, "err", err)
 		if !errors.Is(err, store.ErrNotFound) {
 			// Its record may say that it runs: only the answer got lost.
 			s.later("the end of a create", sb.ID, func(ctx context.Context) error { return s.failed(ctx, sb, ne) })
@@ -735,7 +735,7 @@ func (s *Server) discardSandbox(ctx context.Context, sb store.Sandbox, cause err
 	}
 	sb.State = proto.StateError
 	if err := s.destroySandbox(ctx, sb, ""); err != nil {
-		s.log.Warn("failed sandbox left to the reaper", "sandbox", sb.ID, "node", sb.NodeID, "err", err)
+		s.log.WarnContext(ctx, "failed sandbox left to the reaper", "sandbox", sb.ID, "node", sb.NodeID, "err", err)
 	}
 }
 
@@ -749,6 +749,6 @@ func (s *Server) cleanupForkSnapshots(nc *nodeConn, prefix string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := nc.do(ctx, http.MethodDelete, "/internal/v1/snapshots?prefix="+url.QueryEscape(prefix), nil, nil); err != nil {
-		s.log.Warn("cross-node fork: snapshot prefix cleanup failed", "prefix", prefix, "err", err)
+		s.log.WarnContext(ctx, "cross-node fork: snapshot prefix cleanup failed", "prefix", prefix, "err", err)
 	}
 }

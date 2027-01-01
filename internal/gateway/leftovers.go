@@ -62,7 +62,7 @@ func (s *Server) clearLeftoversSoon(ctx context.Context, r *reaping, now time.Ti
 func (s *Server) clearLeftovers(ctx context.Context, r *reaping, before time.Time) (done bool) {
 	nodes, err := s.cfg.Store.ListNodes(ctx)
 	if err != nil {
-		s.log.Warn("reaper: list nodes failed", "err", err)
+		s.log.WarnContext(ctx, "reaper: list nodes failed", "err", err)
 		return false
 	}
 	nodes = slices.DeleteFunc(nodes, func(n store.Node) bool {
@@ -79,12 +79,12 @@ func (s *Server) clearLeftovers(ctx context.Context, r *reaping, before time.Tim
 		cleared, listed, err := s.clearLeftoversWith(ctx, r, nc, before)
 		done = done || listed
 		if cleared > 0 {
-			s.log.Info("reaper: deleted what sandboxes that are no more had in the bucket", "sandboxes", cleared, "node", n.ID)
+			s.log.InfoContext(ctx, "reaper: deleted what sandboxes that are no more had in the bucket", "sandboxes", cleared, "node", n.ID)
 		}
 		if err == nil || !s.reaps(ctx, r) {
 			return done
 		}
-		s.log.Warn("reaper: what sandboxes that are no more have in the bucket is not all deleted, will retry", "node", n.ID, "err", err)
+		s.log.WarnContext(ctx, "reaper: what sandboxes that are no more have in the bucket is not all deleted, will retry", "node", n.ID, "err", err)
 	}
 	return done
 }

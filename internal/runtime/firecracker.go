@@ -24,6 +24,7 @@ import (
 
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/snapshot"
+	"github.com/Danutu89/safepit/internal/telemetry"
 	"github.com/Danutu89/safepit/internal/transport"
 )
 
@@ -759,7 +760,8 @@ func (f *Firecracker) launch(ctx context.Context, spec Spec, prepare func(fcLayo
 	if err := os.MkdirAll(l.dir, 0o700); err != nil {
 		return fail(err)
 	}
-	if err := prepare(l); err != nil {
+	// The disk, the kernel and what the VMM needs in its directory.
+	if err := tracedErr(ctx, "firecracker.prepare", func(context.Context) error { return prepare(l) }, telemetry.Bool("safepit.jailer", l.jailed)); err != nil {
 		return fail(err)
 	}
 	if err := f.giveToVMM(l, spec.ID, "v.sock_10001"); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -774,9 +776,11 @@ func (f *Firecracker) launch(ctx context.Context, spec Spec, prepare func(fcLayo
 	}
 	// start returns neither when a new VMM may do better.
 	start := func(ctx context.Context, fail func(error) (*Instance, error), try int) (*Instance, error) {
+		_, vmm := telemetry.Start(ctx, "firecracker.vmm_start", telemetry.Int("safepit.try", try), telemetry.Bool("safepit.jailer", l.jailed))
 		bin, dir, args := f.vmmCommand(l, spec)
 		if proc, err = f.startVMM(ctx, l.apiSock, dir, bin, args); err != nil {
 			proc = nil
+			vmm.EndErr(&err)
 			return fail(err)
 		}
 		// A VMM that exits, because of its configuration or of a guest that cannot
@@ -811,20 +815,25 @@ func (f *Firecracker) launch(ctx context.Context, spec Spec, prepare func(fcLayo
 			}()
 		}
 		if err := waitAPIReady(ctx, l.apiSock, fcAPITimeout); err != nil {
+			vmm.EndErr(&err)
 			return fail(err)
 		}
+		vmm.End()
 		f.pinVMM(spec.ID, proc) // before it has vCPUs
 		inst.api, inst.proc = newFCClient(l.apiSock), proc
 		if p, ok := proc.(interface{ consoleIno() uint64 }); ok {
 			inst.console = p.consoleIno()
 		}
-		err = configure(ctx, inst, inst.api)
+		// The machine over the API and InstanceStart, or the load of a snapshot.
+		cctx, configured := telemetry.Start(ctx, "firecracker.configure", telemetry.Int("safepit.try", try))
+		err = configure(cctx, inst, inst.api)
+		configured.EndErr(&err)
 		if errors.Is(err, errForeignPage) && try < maxRestores && !inst.mayRun && inst.paging == nil && ctx.Err() == nil {
 			inst.api.close()
 			if cerr := f.clearVMM(l, spec.ID, proc, files); cerr != nil {
 				return fail(errors.Join(err, cerr))
 			}
-			slog.Info("a VM is restored again: something else on this machine read its memory too early", "sandbox", spec.ID, "try", try, "err", err)
+			slog.InfoContext(ctx, "a VM is restored again: something else on this machine read its memory too early", "sandbox", spec.ID, "try", try, "err", err)
 			proc = nil
 			return nil, nil
 		}
@@ -841,7 +850,8 @@ func (f *Firecracker) launch(ctx context.Context, spec Spec, prepare func(fcLayo
 		if err != nil {
 			return fail(err)
 		}
-		if err := answer(ctx); err != nil {
+		// The first answer of the guest agent over vsock.
+		if err := tracedErr(ctx, "firecracker.guest_ready", answer); err != nil {
 			return fail(err)
 		}
 		return &Instance{ID: spec.ID, Runtime: f.Name(), StartedAt: register().started}, nil
@@ -882,10 +892,11 @@ func (f *Firecracker) clearVMM(l fcLayout, id string, proc Process, files []os.D
 }
 
 // Create makes a sandbox from a ready VM or its template's snapshot, or boots it.
-func (f *Firecracker) Create(ctx context.Context, spec Spec) (*Instance, error) {
+func (f *Firecracker) createVM(ctx context.Context, spec Spec) (*Instance, error) {
 	if dir, release := f.useWarm(spec); release != nil {
 		if inst := f.createReady(ctx, spec, filepath.Base(dir)); inst != nil {
 			release(false)
+			inst.Path = "ready"
 			return inst, nil
 		}
 		return f.createFromTemplate(ctx, spec, dir, release)
@@ -1135,11 +1146,11 @@ func (f *Firecracker) setVMState(ctx context.Context, api *fcClient, state strin
 	return api.patch(ctx, "/vm", fcVMState{State: state})
 }
 
-func (f *Firecracker) Pause(ctx context.Context, id string) error {
+func (f *Firecracker) pauseVM(ctx context.Context, id string) error {
 	return f.setPaused(ctx, id, true)
 }
 
-func (f *Firecracker) Resume(ctx context.Context, id string) error {
+func (f *Firecracker) resumeVM(ctx context.Context, id string) error {
 	return f.setPaused(ctx, id, false)
 }
 
@@ -1300,7 +1311,7 @@ func removeSnapshot(l fcLayout) {
 	_ = os.Remove(l.hostPath(memoryMap))
 }
 
-func (f *Firecracker) Snapshot(ctx context.Context, id string, store snapshot.SnapshotStore, prefix string) (*snapshot.Manifest, error) {
+func (f *Firecracker) snapshotVM(ctx context.Context, id string, store snapshot.SnapshotStore, prefix string) (*snapshot.Manifest, error) {
 	return f.snapshot(ctx, id, store, prefix, true)
 }
 
@@ -1311,7 +1322,10 @@ func (f *Firecracker) snapshot(ctx context.Context, id string, store snapshot.Sn
 		return nil, err
 	}
 	l := in.layout
+	// The VM stands still while its memory and state are written.
+	_, frozen := telemetry.Start(ctx, "firecracker.write_snapshot", telemetry.Bool("safepit.goes_on", goesOn))
 	mem, thaw, room, err := f.freezeFor(ctx, in, api, store, goesOn)
+	frozen.EndErr(&err)
 	defer room()
 	defer removeSnapshot(l)
 	defer func() { err = errors.Join(err, thaw()) }()
@@ -1325,10 +1339,12 @@ func (f *Firecracker) snapshot(ctx context.Context, id string, store snapshot.Sn
 	}
 	m := f.manifest(in, prefix)
 	// A store with blocks does not send what the template's image has.
-	if err := storeParts(ctx, store, m, prefix, parts, f.templateRootfs(in.spec)); err != nil {
-		return nil, err
-	}
-	if err := snapshot.PutManifest(ctx, store, prefix, m); err != nil {
+	if err := tracedErr(ctx, "snapshot.store", func(ctx context.Context) error {
+		if err := storeParts(ctx, store, m, prefix, parts, f.templateRootfs(in.spec)); err != nil {
+			return err
+		}
+		return snapshot.PutManifest(ctx, store, prefix, m)
+	}, telemetry.Int("safepit.snapshot.parts", len(parts))); err != nil {
 		return nil, err
 	}
 	return m, nil
@@ -1369,7 +1385,7 @@ func snapshotFiles(l fcLayout) []struct{ part, path string } {
 // that was broken into could still write them through what it holds open, so
 // they are the snapshot's only once it is gone: Hibernate ends it, then makes
 // them the node's. A file that can't be linked is copied, as by Snapshot.
-func (f *Firecracker) Hibernate(ctx context.Context, id string, store snapshot.SnapshotStore, prefix string) (_ *snapshot.Manifest, err error) {
+func (f *Firecracker) hibernateVM(ctx context.Context, id string, store snapshot.SnapshotStore, prefix string) (_ *snapshot.Manifest, err error) {
 	lk, ok := store.(snapshot.Linker)
 	if !ok {
 		return f.snapshot(ctx, id, store, prefix, false)
@@ -1513,7 +1529,7 @@ func openRegular(path string) (*os.File, error) {
 	return fh, nil
 }
 
-func (f *Firecracker) Restore(ctx context.Context, spec Spec, store snapshot.SnapshotStore, m *snapshot.Manifest) (*Instance, error) {
+func (f *Firecracker) restoreVM(ctx context.Context, spec Spec, store snapshot.SnapshotStore, m *snapshot.Manifest) (*Instance, error) {
 	if m != nil && m.Runtime == f.Name() && m.RootOnly {
 		return f.bootFrom(ctx, spec, store, m)
 	}
@@ -1525,7 +1541,7 @@ func (f *Firecracker) Restore(ctx context.Context, spec Spec, store snapshot.Sna
 // vmstate are linked as by Restore. The guest runs only once the VM is whole:
 // before that, a failure leaves the disk the node's again and the snapshot as
 // it was.
-func (f *Firecracker) Wake(ctx context.Context, spec Spec, store snapshot.SnapshotStore, m *snapshot.Manifest) (*Instance, error) {
+func (f *Firecracker) wakeVM(ctx context.Context, spec Spec, store snapshot.SnapshotStore, m *snapshot.Manifest) (*Instance, error) {
 	return f.restore(ctx, spec, store, m, true)
 }
 
@@ -1748,7 +1764,9 @@ func (f *Firecracker) restoring(mem func() *os.File, disk func() error) (configu
 // must not happen many times at once on nested KVM, and the turn is kept until
 // the caller of restoring ends it. So is that of a load that failed, whose VMM
 // may still be at it. keep gets what ends the turn.
-func (f *Firecracker) loadSnapshot(ctx context.Context, in *fcInst, api *fcClient, file *os.File, disk func() error, keep func(leave func())) error {
+func (f *Firecracker) loadSnapshot(ctx context.Context, in *fcInst, api *fcClient, file *os.File, disk func() error, keep func(leave func())) (err error) {
+	ctx, span := telemetry.Start(ctx, "firecracker.load_snapshot")
+	defer span.EndErr(&err)
 	l := in.layout
 	load := fcSnapshotLoad{
 		SnapshotPath:  l.vmmPath("snap.state"),
@@ -1910,7 +1928,7 @@ func (f *Firecracker) stageBlob(blob string, l fcLayout, id, name string) error 
 
 // Destroy forgets the sandbox only once it is really gone, so that a failed
 // Destroy can be called again.
-func (f *Firecracker) Destroy(_ context.Context, id string) error {
+func (f *Firecracker) destroyVM(_ context.Context, id string) error {
 	in, err := f.get(id)
 	if err != nil {
 		return f.destroySpared(id)

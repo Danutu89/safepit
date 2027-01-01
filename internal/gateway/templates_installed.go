@@ -27,7 +27,7 @@ const installedTimeout = 2 * time.Second
 func (s *Server) markInstalled(ctx context.Context, owner string, list []proto.TemplateInfo) {
 	nodes, err := s.cfg.Store.ListNodes(ctx)
 	if err != nil {
-		s.log.Warn("which templates are installed isn't known", "err", err)
+		s.log.WarnContext(ctx, "which templates are installed isn't known", "err", err)
 		return
 	}
 	nodes = slices.DeleteFunc(nodes, func(n store.Node) bool {

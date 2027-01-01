@@ -292,7 +292,7 @@ func (s *Server) decideAccess(ctx context.Context, c caller, id string, approve 
 	decided.State, decided.DecidedAt = state, &now
 	if err := s.cfg.Store.DecideAccessRequest(context.WithoutCancel(ctx), ar.ID, state, now, aboutAccess(newEvent(ctx, proto.EventAccessDecided, ""), decided)); err != nil {
 		if approve {
-			s.log.Error("access request approved, its hosts allowed, but not marked approved", "request", ar.ID, "sandbox", ar.SandboxID, "err", err)
+			s.log.ErrorContext(ctx, "access request approved, its hosts allowed, but not marked approved", "request", ar.ID, "sandbox", ar.SandboxID, "err", err)
 		}
 		switch {
 		case errors.Is(err, store.ErrNotFound):

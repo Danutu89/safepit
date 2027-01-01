@@ -67,21 +67,24 @@ const maxAttrs = 64
 // cheap. Tracely cuts at 4 KiB.
 const maxValue = 2048
 
-// clean is a, fit to be sent: without what looks like a secret, and not too long.
+// clean is a as it is kept until it is sent: nothing under a key that says
+// secret, and nothing too long. What looks like a secret in the text is taken
+// out when it is sent (anyValue), by the goroutine that sends, not by the
+// request.
 func (a Attr) clean() Attr {
 	if sensitiveKey(a.Key) {
 		return String(a.Key, redacted)
 	}
 	switch a.v.kind {
 	case kindString:
-		a.v.s = cut(Scrub(a.v.s), maxValue)
+		a.v.s = keep(a.v.s, maxValue)
 	case kindStrings:
 		ss := make([]string, 0, min(len(a.v.ss), 32))
 		for i, s := range a.v.ss {
 			if i == 32 {
 				break
 			}
-			ss = append(ss, cut(Scrub(s), 256))
+			ss = append(ss, keep(s, 256))
 		}
 		a.v.ss = ss
 	}
@@ -97,4 +100,24 @@ func cut(s string, n int) string {
 		n--
 	}
 	return s[:n] + "…"
+}
+
+// keep cuts s to n bytes before it is scrubbed. A token that the cut went
+// through would not look like one any more, so what is left of the word at the
+// end goes too.
+func keep(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	s = cut(s, n)
+	s = s[:len(s)-len("…")]
+	i := len(s)
+	for i > 0 && tokenChar(s[i-1]) {
+		i--
+	}
+	return s[:i] + "…"
+}
+
+func tokenChar(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '+' || c == '/' || c == '_' || c == '-' || c == '=' || c == '.'
 }

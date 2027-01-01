@@ -355,7 +355,7 @@ func (s *Server) tellGuards(ctx context.Context) {
 	list, err := s.cfg.Store.ListGuardDue(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
-			s.log.Warn("sandboxes whose limits changed can't be listed", "err", err)
+			s.log.WarnContext(ctx, "sandboxes whose limits changed can't be listed", "err", err)
 		}
 		return
 	}
@@ -387,7 +387,7 @@ func (s *Server) tellGuards(ctx context.Context) {
 					defer wg.Done()
 					defer func() { <-slots }()
 					if err := s.tellGuard(ctx, n, nc, sb); err != nil && !errors.Is(err, errNotTold) && ctx.Err() == nil {
-						s.log.Warn("a node was not told what holds for a sandbox, will retry", "sandbox", sb.ID, "node", id, "err", err)
+						s.log.WarnContext(ctx, "a node was not told what holds for a sandbox, will retry", "sandbox", sb.ID, "node", id, "err", err)
 					}
 				}()
 			}
@@ -446,7 +446,7 @@ func (s *Server) guarded(ctx context.Context, nc *nodeConn, sb store.Sandbox) bo
 		err = s.tellGuard(ctx, n, nc, sb)
 	}
 	if err != nil && !errors.Is(err, errNotTold) && ctx.Err() == nil {
-		s.log.Warn("a node was not told what holds for a sandbox", "sandbox", sb.ID, "node", sb.NodeID, "err", err)
+		s.log.WarnContext(ctx, "a node was not told what holds for a sandbox", "sandbox", sb.ID, "node", sb.NodeID, "err", err)
 	}
 	return err == nil
 }

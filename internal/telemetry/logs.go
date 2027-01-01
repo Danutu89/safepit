@@ -34,7 +34,7 @@ func (h *Handler) Handle(ctx context.Context, r slog.Record) error {
 	if p == nil || p.logs == nil {
 		return err
 	}
-	rec := logRecord{at: r.Time, level: int(r.Level), body: cut(Scrub(r.Message), maxBody)}
+	rec := logRecord{at: r.Time, level: int(r.Level), body: keep(r.Message, maxBody)}
 	if rec.at.IsZero() {
 		rec.at = time.Now()
 	}

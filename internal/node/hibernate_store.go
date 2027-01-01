@@ -654,7 +654,7 @@ func (n *Node) clearLeftovers(stale []string, keep map[string]bool) {
 				err = n.records.forget(id)
 			}
 			if err != nil {
-				n.log.Warn("could not delete the snapshot of a lost sandbox: the next start tries again", "sandbox", id, "err", err)
+				n.log.WarnContext(ctx, "could not delete the snapshot of a lost sandbox: the next start tries again", "sandbox", id, "err", err)
 			}
 		}
 	}
@@ -783,7 +783,7 @@ func (n *Node) leave(ctx context.Context, e *entry) (bool, error) {
 	}
 	if e.state.get() == proto.StateHibernated && !e.recorded {
 		if err := n.recordHibernation(ctx, e); err != nil {
-			n.log.Error("hibernated sandbox lost: its record can't be saved", "sandbox", e.id, "err", err)
+			n.log.ErrorContext(ctx, "hibernated sandbox lost: its record can't be saved", "sandbox", e.id, "err", err)
 		}
 	}
 	if !e.recorded {

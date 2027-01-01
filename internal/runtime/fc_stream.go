@@ -85,7 +85,7 @@ func (f *Firecracker) freezeFor(ctx context.Context, in *fcInst, api *fcClient, 
 			return mem, thaw, room, err
 		}
 		room()
-		slog.Info("the memory of a sandbox goes over the disk to the snapshot store", "sandbox", in.id, "why", err)
+		slog.InfoContext(ctx, "the memory of a sandbox goes over the disk to the snapshot store", "sandbox", in.id, "why", err)
 		removeSnapshot(in.layout)
 	}
 	room = f.roomForMemoryFile(in)

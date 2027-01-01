@@ -1032,7 +1032,7 @@ func (s *Server) noteStored(ctx context.Context, nodeID string, bytes map[string
 	bytes = maps.Clone(bytes)
 	maps.DeleteFunc(bytes, func(_ string, n int64) bool { return n < 0 || n > maxStoredBytes })
 	if err := s.cfg.Store.SetStoredBytes(ctx, nodeID, bytes); err != nil {
-		s.log.Warn("what the hibernated sandboxes of a node take is not recorded", "node", nodeID, "err", err)
+		s.log.WarnContext(ctx, "what the hibernated sandboxes of a node take is not recorded", "node", nodeID, "err", err)
 		return
 	}
 	s.storedMu.Lock()

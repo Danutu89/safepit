@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net"
 	"os"
@@ -365,6 +366,9 @@ func (s *successor) answer(from *app.Predecessor, err error) {
 // serve runs a server or a node until a signal ends it or another process takes
 // its place. started is called once it runs.
 func serve(cfg app.Config, limit stopLimit, started func(*app.App)) error {
+	// What the packages log by themselves goes the same way as the rest: to the
+	// journal and, with telemetry, over OTLP.
+	slog.SetDefault(cfg.Logger)
 	ctx, now, stop := stopSignals()
 	defer stop()
 	s, err := asSuccessor()

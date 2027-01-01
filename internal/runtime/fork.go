@@ -13,7 +13,7 @@ import (
 // Fork copies a running or paused sandbox without the snapshot store. The
 // source stands still while its VMM writes its memory and the node copies its
 // disk; the VMM of the copy starts and loads the memory meanwhile.
-func (f *Firecracker) Fork(ctx context.Context, id string, spec Spec, done func()) (_ *Instance, err error) {
+func (f *Firecracker) forkVM(ctx context.Context, id string, spec Spec, done func()) (_ *Instance, err error) {
 	done = sync.OnceFunc(done)
 	defer done()
 	in, api, err := f.apiFor(id)

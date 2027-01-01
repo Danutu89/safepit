@@ -61,4 +61,11 @@ func TestSensitiveKey(t *testing.T) {
 	if len(long.v.s) > maxValue+len("…") || !strings.HasSuffix(long.v.s, "…") {
 		t.Fatalf("length %d", len(long.v.s))
 	}
+	// A token that the cut goes through isn't one for Scrub any more: what is
+	// left of it goes with the cut.
+	token := "sp_" + strings.Repeat("0123456789abcdef", 4)
+	cutThrough := String("k", strings.Repeat("x ", (maxValue-20)/2)+token).clean()
+	if strings.Contains(cutThrough.v.s, "0123") || !strings.HasSuffix(cutThrough.v.s, " …") {
+		t.Fatalf("the rest of the token is kept: …%s", cutThrough.v.s[len(cutThrough.v.s)-30:])
+	}
 }

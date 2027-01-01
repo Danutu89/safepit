@@ -10,6 +10,7 @@ import (
 
 	takeover "github.com/Danutu89/safepit/internal/handover"
 	"github.com/Danutu89/safepit/internal/proto"
+	"github.com/Danutu89/safepit/internal/telemetry"
 )
 
 // A gateway without --ha that is replaced gives its place to a new process, which
@@ -185,6 +186,13 @@ type nodeTransport struct {
 }
 
 func (t *nodeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req, span := traceNode(req, t.nc.id)
+	resp, err := t.roundTrip(req)
+	telemetry.EndRequest(span, resp, err)
+	return resp, err
+}
+
+func (t *nodeTransport) roundTrip(req *http.Request) (*http.Response, error) {
 	if f := t.s.moved.Load(); f != nil {
 		return throughNext(f, t.nc.id, req)
 	}

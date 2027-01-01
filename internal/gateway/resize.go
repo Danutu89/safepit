@@ -128,7 +128,7 @@ func (s *Server) change(ctx context.Context, c caller, sb store.Sandbox, nc *nod
 	}
 	if ch.IdlePauseSec != nil { // the next call must find it there
 		if err := s.tellGuard(context.WithoutCancel(ctx), n, nc, sb); err != nil && !errors.Is(err, errNotTold) {
-			s.log.Warn("a node was not told after how long a sandbox is paused, will retry", "sandbox", sb.ID, "node", sb.NodeID, "err", err)
+			s.log.WarnContext(ctx, "a node was not told after how long a sandbox is paused, will retry", "sandbox", sb.ID, "node", sb.NodeID, "err", err)
 		}
 	}
 	return s.ownSandbox(ctx, c, sb.ID)

@@ -258,7 +258,7 @@ func (n *Node) Settle(ctx context.Context, allowLoss bool) (err error) {
 			if err := ml.WaitMemory(ctx, e.vm()); ctx.Err() != nil {
 				return late("sandbox " + e.id + " just woke, and its memory is still being loaded")
 			} else if err != nil {
-				n.log.Warn("the memory of a sandbox that just woke did not come", "sandbox", e.id, "err", err)
+				n.log.WarnContext(ctx, "the memory of a sandbox that just woke did not come", "sandbox", e.id, "err", err)
 			}
 		}
 		// What began before the gate closed: a request that wakes it.

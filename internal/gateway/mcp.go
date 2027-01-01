@@ -135,7 +135,7 @@ func guestErr(ctx context.Context, nc *nodeConn, err error) string {
 	}
 	var cut *guest.CutAnswerError
 	if errors.As(err, &cut) && nc.answers(ctx) {
-		nc.logger().Info("answer from a sandbox was cut", "node", nc.id, "err", cut.Err)
+		nc.logger().InfoContext(ctx, "answer from a sandbox was cut", "node", nc.id, "err", cut.Err)
 		return answerCut
 	}
 	return nc.unreachable(err).Error()

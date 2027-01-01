@@ -148,7 +148,7 @@ func (g *GVisor) capture(ctx context.Context, in *gvInst, upper, ckpt string, op
 		err = g.writeSave(ctx, in, upper, ckpt, opt)
 	}
 	if lerr := g.lowerLimit(in, filepath.Dir(ckpt)); lerr != nil {
-		slog.Error("a sandbox was not resumed after a snapshot", "sandbox", in.id, "err", lerr)
+		slog.ErrorContext(ctx, "a sandbox was not resumed after a snapshot", "sandbox", in.id, "err", lerr)
 		return errors.Join(err, lerr)
 	}
 	if !paused {

@@ -107,14 +107,14 @@ func (s *Server) runImport(nc *nodeConn, sn store.Snapshot, req proto.NodeImport
 	if err == nil {
 		_, err = s.finishSnapshot(context.WithoutCancel(ctx), sn, got, sn.TemplateID)
 		if err != nil {
-			s.log.Warn("an imported image was not recorded", "snapshot", sn.ID, "err", err)
+			s.log.WarnContext(ctx, "an imported image was not recorded", "snapshot", sn.ID, "err", err)
 		}
 		return
 	}
 	if s.baseCtx.Err() != nil {
 		return
 	}
-	s.log.Warn("import failed", "snapshot", sn.ID, "image", sn.Image, "node", sn.NodeID, "err", err)
+	s.log.WarnContext(ctx, "import failed", "snapshot", sn.ID, "image", sn.Image, "node", sn.NodeID, "err", err)
 	// The record stays to say why, and a new import of that name replaces it.
 	sn.State = proto.SnapshotError
 	var ae *apiError
@@ -127,7 +127,7 @@ func (s *Server) runImport(nc *nodeConn, sn store.Snapshot, req proto.NodeImport
 		sn.Error = "the node could not be reached, or went away"
 	}
 	if err := s.putSnapshotState(context.WithoutCancel(ctx), sn); err != nil {
-		s.log.Error("store snapshot state", "snapshot", sn.ID, "err", err)
+		s.log.ErrorContext(ctx, "store snapshot state", "snapshot", sn.ID, "err", err)
 	}
 }
 

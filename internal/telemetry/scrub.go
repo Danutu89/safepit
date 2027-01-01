@@ -62,7 +62,7 @@ var highEntropy = regexp.MustCompile(`[A-Za-z0-9+/_=-]{32,}`)
 
 // Scrub returns s without what looks like a secret.
 func Scrub(s string) string {
-	if s == "" {
+	if !suspect(s) {
 		return s
 	}
 	for _, sc := range scrubbers {
@@ -87,4 +87,50 @@ func Scrub(s string) string {
 		}
 		return m
 	})
+}
+
+// suspect is false for a text that none of the scrubbers can match, which is
+// most of them (routes, ids, names, numbers), without running the regexps:
+// each one needs one of these characters or words, or a run of 16 characters
+// of a token.
+func suspect(s string) bool {
+	if len(s) < 5 {
+		return false
+	}
+	if strings.ContainsAny(s, "=:@") || strings.Contains(s, "-----BEGIN") || strings.Contains(s, "eyJ") || containsFold(s, "bearer") || containsFold(s, "basic") {
+		return true
+	}
+	run := 0
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case tokenChar(c) && c != '.':
+			if run++; run >= 16 {
+				return true
+			}
+		default:
+			run = 0
+		}
+	}
+	return false
+}
+
+// containsFold is strings.Contains, for an ASCII word in lower case, whatever
+// the case of s.
+func containsFold(s, word string) bool {
+	for i := 0; i+len(word) <= len(s); i++ {
+		j := 0
+		for ; j < len(word); j++ {
+			c := s[i+j]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != word[j] {
+				break
+			}
+		}
+		if j == len(word) {
+			return true
+		}
+	}
+	return false
 }

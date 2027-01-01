@@ -36,11 +36,11 @@ func (s *Server) later(what, id string, write func(ctx context.Context) error) {
 			err := write(ctx)
 			cancel()
 			if err == nil || errors.Is(err, store.ErrNotFound) {
-				s.log.Info("stored after all: "+what, "id", id)
+				s.log.InfoContext(ctx, "stored after all: "+what, "id", id)
 				return
 			}
 			if time.Now().After(over) {
-				s.log.Error("not stored: "+what, "id", id, "err", err)
+				s.log.ErrorContext(ctx, "not stored: "+what, "id", id, "err", err)
 				return
 			}
 		}

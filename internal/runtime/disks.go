@@ -217,7 +217,7 @@ func (f *Firecracker) addDiskOf(ctx context.Context, key string, t *fcTemplate, 
 	}
 	if err != nil {
 		if ctx.Err() == nil {
-			slog.Warn("no disk made ready for the next sandboxes", "err", err)
+			slog.WarnContext(ctx, "no disk made ready for the next sandboxes", "err", err)
 		}
 		return false
 	}

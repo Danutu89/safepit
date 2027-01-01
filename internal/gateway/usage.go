@@ -26,7 +26,7 @@ func (s *Server) takeUsage(ctx context.Context, n store.Node, u *proto.NodeUsage
 		return false
 	}
 	if u.Source == "" || len(u.Source) > 64 || !storableText(u.Source) {
-		s.log.Warn("a node sent usage without a usable source", "node", nodeID)
+		s.log.WarnContext(ctx, "a node sent usage without a usable source", "node", nodeID)
 		return false
 	}
 	totals := make([]store.UsageTotal, 0, len(u.Totals))
@@ -34,7 +34,7 @@ func (s *Server) takeUsage(ctx context.Context, n store.Node, u *proto.NodeUsage
 		// Asking the node to say these again wouldn't make them better.
 		if t.SandboxID == "" || !storableText(t.SandboxID) || !storableInt(t.VCPUs) || !storableInt(t.MemoryMiB) || !storableInt(int(t.Hour.Unix()/3600)) ||
 			t.VCPUs < 0 || t.MemoryMiB < 0 || t.ActiveMs < 0 || t.EgressBytesIn < 0 || t.EgressBytesOut < 0 {
-			s.log.Warn("a node sent a total that can't be right", "node", nodeID, "total", t)
+			s.log.WarnContext(ctx, "a node sent a total that can't be right", "node", nodeID, "total", t)
 			continue
 		}
 		if n.OwnerID != "" && !believable(&t) {
@@ -50,7 +50,7 @@ func (s *Server) takeUsage(ctx context.Context, n store.Node, u *proto.NodeUsage
 		from = store.UsageSource{Name: nodeID + "/", OwnNode: nodeID}
 	}
 	if err := s.cfg.Store.AddUsage(ctx, from, totals, time.Now()); err != nil {
-		s.log.Warn("what a node counted is not recorded, it will say it again", "node", nodeID, "err", err)
+		s.log.WarnContext(ctx, "what a node counted is not recorded, it will say it again", "node", nodeID, "err", err)
 		return false
 	}
 	return true
@@ -82,7 +82,7 @@ func (s *Server) usageOfSandbox(ctx context.Context, sb store.Sandbox) *proto.Sa
 	u, err := s.cfg.Store.UsageOfSandbox(ctx, sb.ID)
 	if err != nil {
 		if ctx.Err() == nil {
-			s.log.Warn("the usage of a sandbox can't be read", "sandbox", sb.ID, "err", err)
+			s.log.WarnContext(ctx, "the usage of a sandbox can't be read", "sandbox", sb.ID, "err", err)
 		}
 		return nil
 	}

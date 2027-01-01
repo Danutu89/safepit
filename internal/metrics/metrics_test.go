@@ -363,3 +363,23 @@ func TestBackup(t *testing.T) {
 		t.Errorf("with one:\n%s", got)
 	}
 }
+
+// However many names of operations come, the histogram has a bounded number of
+// series.
+func TestTelemetryOperationsBounded(t *testing.T) {
+	r := New()
+	tm := NewTelemetry(r)
+	for i := range 5 * maxOperations {
+		tm.Step(fmt.Sprintf("egress M%d", i), "ok", time.Millisecond)
+	}
+	for _, f := range r.Collect(t.Context()) {
+		if f.Name != "safepit_operation_duration_seconds" {
+			continue
+		}
+		if n := len(f.Series); n > maxOperations {
+			t.Fatalf("%d series of operations", n)
+		}
+		return
+	}
+	t.Fatal("no safepit_operation_duration_seconds")
+}

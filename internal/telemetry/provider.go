@@ -351,81 +351,88 @@ func resourceOf(cfg Config, opts Options) ([]Attr, error) {
 
 // batcher sends what is added in batches, from a queue with a bound: what comes
 // while it is full is dropped and counted, so that a slow or absent collector
-// never holds up a request.
+// never holds up a request. Adding takes a mutex and wakes nobody, except the
+// one that sends when a batch is full: a request pays no switch of goroutines.
 type batcher[T any] struct {
 	p       *Provider
 	signal  int
-	ch      chan T
+	queue   int
 	batch   int
 	delay   time.Duration
 	export  func(context.Context, []T) error
 	dropped atomic.Uint64
+	wake    chan struct{}
 	flush   chan chan struct{}
-	mu      sync.Mutex // one export at a time
+
+	mu  sync.Mutex // of buf
+	buf []T
+
+	sending sync.Mutex // one export at a time
 }
 
 func newBatcher[T any](p *Provider, signal, queue, batch int, delay time.Duration, export func(context.Context, []T) error) *batcher[T] {
-	return &batcher[T]{p: p, signal: signal, ch: make(chan T, queue), batch: batch, delay: delay, export: export, flush: make(chan chan struct{})}
+	return &batcher[T]{p: p, signal: signal, queue: queue, batch: batch, delay: delay, export: export, wake: make(chan struct{}, 1), flush: make(chan chan struct{})}
 }
 
 func (b *batcher[T]) add(v T) {
-	select {
-	case b.ch <- v:
-	default:
+	b.mu.Lock()
+	if len(b.buf) >= b.queue {
+		b.mu.Unlock()
 		b.dropped.Add(1)
+		return
+	}
+	b.buf = append(b.buf, v)
+	full := len(b.buf) == b.batch
+	b.mu.Unlock()
+	if full {
+		select {
+		case b.wake <- struct{}{}:
+		default:
+		}
 	}
 }
 
+// take is all that waits, in the order it came.
+func (b *batcher[T]) take() []T {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	items := b.buf
+	b.buf = nil
+	return items
+}
+
 func (b *batcher[T]) run() {
-	t := time.NewTimer(b.delay)
+	t := time.NewTicker(b.delay)
 	defer t.Stop()
-	var items []T
-	send := func() {
-		if len(items) > 0 {
-			b.send(items)
-			items = nil
-		}
-		t.Reset(b.delay)
-	}
 	for {
 		select {
-		case v := <-b.ch:
-			items = append(items, v)
-			if len(items) >= b.batch {
-				send()
-			}
+		case <-b.wake:
+			b.sendAll(context.Background(), b.take())
 		case <-t.C:
-			send()
+			b.sendAll(context.Background(), b.take())
 		case done := <-b.flush:
-			// All that was added before the flush goes now, by this goroutine only.
-			for more := true; more; {
-				select {
-				case v := <-b.ch:
-					items = append(items, v)
-					if len(items) >= b.batch {
-						send()
-					}
-				default:
-					more = false
-				}
-			}
-			send()
+			b.sendAll(context.Background(), b.take())
 			close(done)
 		case <-b.p.stop:
-			if len(items) > 0 {
-				b.send(items)
-			}
 			return
 		}
 	}
 }
 
-func (b *batcher[T]) send(items []T) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), b.p.cfg.Timeout)
-	defer cancel()
-	b.sendCtx(ctx, items)
+// sendAll sends items in batches, each within the timeout, or within ctx if it
+// ends sooner.
+func (b *batcher[T]) sendAll(ctx context.Context, items []T) error {
+	b.sending.Lock()
+	defer b.sending.Unlock()
+	var errs []error
+	for len(items) > 0 {
+		n := min(len(items), b.batch)
+		c, cancel := context.WithTimeout(ctx, b.p.cfg.Timeout)
+		errs = append(errs, b.sendCtx(c, items[:n]))
+		cancel()
+		items = items[n:]
+	}
+	return errors.Join(errs...)
 }
 
 func (b *batcher[T]) sendCtx(ctx context.Context, items []T) error {
@@ -458,23 +465,5 @@ func (b *batcher[T]) drain(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
-	var errs []error
-	for {
-		var items []T
-	take:
-		for len(items) < b.batch {
-			select {
-			case v := <-b.ch:
-				items = append(items, v)
-			default:
-				break take
-			}
-		}
-		if len(items) == 0 {
-			return errors.Join(errs...)
-		}
-		b.mu.Lock()
-		errs = append(errs, b.sendCtx(ctx, items))
-		b.mu.Unlock()
-	}
+	return b.sendAll(ctx, b.take())
 }

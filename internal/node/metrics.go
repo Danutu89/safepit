@@ -9,7 +9,8 @@ import (
 
 // resume has the runtime go on with a paused sandbox.
 func (n *Node) resume(ctx context.Context, e *entry) (err error) {
-	defer n.cfg.Metrics.Time("resume")(&err)
+	ctx, end := n.op(ctx, "resume", sandboxAttr(e.id))
+	defer end(&err)
 	return n.cfg.Runtime.Resume(ctx, e.vm())
 }
 

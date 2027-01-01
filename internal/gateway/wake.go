@@ -53,7 +53,7 @@ func (s *Server) wakeAhead(sb store.Sandbox, nc *nodeConn, asked bool) {
 		// A node older than this gateway doesn't know it (404): the first call
 		// wakes the sandbox as before.
 		if err := nc.do(ctx, http.MethodPost, path, nil, nil); err != nil && ctx.Err() == nil {
-			s.log.Info("wake ahead failed", "sandbox", sb.ID, "node", nc.id, "err", err)
+			s.log.InfoContext(ctx, "wake ahead failed", "sandbox", sb.ID, "node", nc.id, "err", err)
 		}
 	}()
 }

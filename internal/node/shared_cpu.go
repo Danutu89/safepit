@@ -241,7 +241,7 @@ func (n *Node) holdCPU(ctx context.Context, e *entry, now time.Time) {
 	case l == nil:
 		n.queue(ctx, e, proto.NodeEvent{Type: proto.EventSandboxCPURestored, Reason: was.Reason, At: now.UTC(), CPULimit: was})
 	case was == nil || l.VCPUs != was.VCPUs || l.Reason != was.Reason:
-		n.log.Info("a sandbox has fewer vCPUs", "sandbox", e.id, "vcpus", l.VCPUs, "reason", l.Reason, "until", l.Until)
+		n.log.InfoContext(ctx, "a sandbox has fewer vCPUs", "sandbox", e.id, "vcpus", l.VCPUs, "reason", l.Reason, "until", l.Until)
 		n.queue(ctx, e, proto.NodeEvent{Type: proto.EventSandboxCPULimited, Reason: l.Reason, At: now.UTC(), CPULimit: l})
 	}
 }
@@ -360,13 +360,13 @@ func (n *Node) lookAtCPU(ctx context.Context, e *entry, now time.Time, load cpuL
 		used, err := n.cpuSince(e, now)
 		if errors.Is(err, runtime.ErrNoCPULimit) {
 			if !w.cannot {
-				n.log.Warn("this node can't limit the CPUs of its sandboxes, although owners have to share them", "runtime", n.cfg.Runtime.Name(), "err", err)
+				n.log.WarnContext(ctx, "this node can't limit the CPUs of its sandboxes, although owners have to share them", "runtime", n.cfg.Runtime.Name(), "err", err)
 			}
 			w.cannot = true
 			return
 		}
 		if err != nil {
-			n.log.Debug("how much CPU a sandbox used is not known", "sandbox", e.id, "err", err)
+			n.log.DebugContext(ctx, "how much CPU a sandbox used is not known", "sandbox", e.id, "err", err)
 		}
 		c.Short.add(used, s.BusyAfter)
 		// To use up the few that a busy node leaves is no sign of anything, so that
@@ -438,7 +438,7 @@ func (n *Node) usedConstantly(ctx context.Context, e *entry, now time.Time) {
 	}
 	e.guard.CPU = &proto.CPUGuard{Limited: &l, Lifted: e.guard.CPU.Lifted}
 	limit := &proto.CPULimit{VCPUs: 1, Reason: proto.CPUConstantUse, Since: l.Since, Until: l.Until}
-	n.log.Info("a sandbox used all of its vCPUs for too long", "sandbox", e.id, "until", l.Until)
+	n.log.InfoContext(ctx, "a sandbox used all of its vCPUs for too long", "sandbox", e.id, "until", l.Until)
 	n.queue(ctx, e, proto.NodeEvent{Type: proto.EventSandboxCPULimited, Reason: limit.Reason, At: now.UTC(), CPULimit: limit, ConstantUse: true})
 	if e.cpuLimit(now) != nil {
 		e.cpu.Shown = limit // told

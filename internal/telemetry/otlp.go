@@ -100,7 +100,7 @@ func nanos(t time.Time) uint64 {
 func anyValue(p *pb, v value) {
 	switch v.kind {
 	case kindString:
-		p.str(1, v.s)
+		p.str(1, cut(Scrub(v.s), maxValue))
 	case kindBool:
 		p.tag(2, wireVarint)
 		p.varint(uint64(v.n))
@@ -112,7 +112,7 @@ func anyValue(p *pb, v value) {
 	case kindStrings:
 		p.msg(5, func(a *pb) { // ArrayValue
 			for _, s := range v.ss {
-				a.msg(1, func(e *pb) { e.str(1, s) })
+				a.msg(1, func(e *pb) { e.str(1, cut(Scrub(s), 256)) })
 			}
 		})
 	}
@@ -232,7 +232,7 @@ func (p *Provider) exportLogs(ctx context.Context, recs []logRecord) error {
 					w.fixed64(1, nanos(r.at))
 					w.uint(2, severity(r.level))
 					w.str(3, severityText(r.level))
-					w.msg(5, func(b *pb) { b.str(1, r.body) })
+					w.msg(5, func(b *pb) { b.str(1, cut(Scrub(r.body), maxBody)) })
 					keyValues(w, 6, r.attrs)
 					if r.sampled {
 						w.fixed32(8, 1)
