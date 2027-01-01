@@ -284,7 +284,7 @@ func (s *Server) handleAdminInfo(w http.ResponseWriter, r *http.Request) {
 	if len(s.cfg.BrowserOrigins) > 0 {
 		features = append(slices.Clone(features), "browser_tokens")
 	}
-	writeJSON(w, http.StatusOK, proto.AdminInfo{Version: version.Version, Region: s.cfg.Region, Features: features,
+	writeJSON(w, http.StatusOK, proto.AdminInfo{Version: version.Version, Built: serverBuilt(), Region: s.cfg.Region, Features: features,
 		EventRetentionSec: int(s.cfg.EventRetention.Seconds()), UsageGraceSec: int(store.UsageGrace.Seconds())})
 }
 

@@ -18,11 +18,12 @@ const (
 
 // AdminInfo answers GET /admin/v1.
 type AdminInfo struct {
-	Version           string   `json:"version"`
-	Region            string   `json:"region,omitempty" doc:"The region of the server, when it has one"`
-	Features          []string `json:"features" doc:"What this server implements, by the names in docs/ADMIN-API.md"`
-	EventRetentionSec int      `json:"event_retention_sec" doc:"How long events are kept"`
-	UsageGraceSec     int      `json:"usage_grace_sec" doc:"How long after its end an hour of usage still changes"`
+	Version           string    `json:"version"`
+	Built             time.Time `json:"built,omitzero" doc:"The date of the version of the server. A node whose version is over 6 months older gets no new sandboxes. Not there: the server doesn't know it, and refuses no node for its age"`
+	Region            string    `json:"region,omitempty" doc:"The region of the server, when it has one"`
+	Features          []string  `json:"features" doc:"What this server implements, by the names in docs/ADMIN-API.md"`
+	EventRetentionSec int       `json:"event_retention_sec" doc:"How long events are kept"`
+	UsageGraceSec     int       `json:"usage_grace_sec" doc:"How long after its end an hour of usage still changes"`
 }
 
 // AdminKey is an API key without the key itself.

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -325,6 +326,51 @@ func TestTemplatePullOverOthers(t *testing.T) {
 	wantOut(t, out, err, "installed template coding-agent")
 	if got := installedVersion(data, templates.Firecracker, "coding-agent"); got != "new" || !strings.Contains(msg, "without Claude Code") {
 		t.Errorf("installed: %q, %q", got, msg)
+	}
+}
+
+// On a server that selfhost.sh doesn't upgrade (one with TLS), --take-over
+// gives its templates to sp template pull, and selfhost.sh counts them no more.
+// coding-agent may have agents that the release can't, so only with --replace.
+func TestTemplatePullTakeOver(t *testing.T) {
+	data := templateServer(t, templates.Firecracker)
+	g := &fakeGitHub{releases: map[string]fakeRelease{"v0.2.0": templateRelease(map[string]string{
+		"base": templateTar(t, "0.2.0", "new base", 183), "coding-agent": templateTar(t, "0.2.0", "new agent", 183)})}}
+	g.serve(t)
+	stampOf := func(name string) string { return filepath.Join(data, "selfhost", "template-"+name+"-firecracker") }
+	for _, name := range []string{"base", "coding-agent"} {
+		img := filepath.Join(data, "templates", name, "rootfs.ext4")
+		if err := errors.Join(os.MkdirAll(filepath.Dir(img), 0o755), os.WriteFile(img, []byte("selfhost"), 0o644),
+			os.MkdirAll(filepath.Dir(stampOf(name)), 0o700), os.WriteFile(stampOf(name), []byte("abc\n"), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, _, err := runPull(t, "base")
+	wantErr(t, err, "--take-over")
+
+	out, msg, err := runPull(t, "base", "--take-over")
+	wantOut(t, out, err, "installed template base")
+	if got := installedVersion(data, templates.Firecracker, "base"); got != "new base" || !strings.Contains(msg, "sp server upgrade upgrade it") {
+		t.Errorf("installed: %q, %q", got, msg)
+	}
+	if _, err := os.Stat(stampOf("base")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("selfhost.sh still counts it: %v", err)
+	}
+	out, _, err = runPull(t, "base")
+	wantOut(t, out, err, "already up to date")
+
+	_, _, err = runPull(t, "coding-agent", "--take-over")
+	wantErr(t, err, "Claude Code")
+	if got := installedVersion(data, templates.Firecracker, "coding-agent"); got != "selfhost" {
+		t.Errorf("changed: %q", got)
+	}
+	if _, err := os.Stat(stampOf("coding-agent")); err != nil {
+		t.Errorf("the stamp went: %v", err)
+	}
+	out, _, err = runPull(t, "coding-agent", "--take-over", "--replace")
+	wantOut(t, out, err, "installed template coding-agent")
+	if got := installedVersion(data, templates.Firecracker, "coding-agent"); got != "new agent" {
+		t.Errorf("installed: %q", got)
 	}
 }
 

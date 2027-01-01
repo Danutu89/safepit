@@ -1313,6 +1313,7 @@ No restart is needed: sp create --template docker
 | `--data-dir DIR` | `$SAFEPIT_DATA_DIR` or `~/.safepit` | The data directory of the server: `/var/lib/safepit`, or `/var/lib/safepit-node` on a node that joined |
 | `--runtime R` | `auto` | `firecracker` or `gvisor`. `auto` is what this data directory was used with, or else what the server would choose |
 | `--replace` | off | Also replace a template that something else installed, or one of gVisor (below) |
+| `--take-over` | off | Take over a template that `selfhost.sh` installed, on a server that `selfhost.sh` doesn't upgrade (below) |
 | `--from FILE\|URL`, `--sha256 SUM` | the release | Take a `.tar` or `.tar.gz` that you built, with its checksum, in the place of the release. The two go together |
 
 Good to know:
@@ -1323,6 +1324,7 @@ Good to know:
 - **gVisor:** a sandbox that hibernates, or a snapshot with memory, may not start again once the files of its template are of another version. So a template that is there is only replaced with `--replace`. The files that running sandboxes use stay on the disk until the next `sp template pull` of that template after they end.
 - If anything fails (the download, the checksum, a full disk, Ctrl-C), the template that was there stays. 1 GiB of the disk always stays free.
 - `base` and `coding-agent` that `selfhost.sh` installed are upgraded by `selfhost.sh`, not by this command. From a release, `coding-agent` comes without Claude Code and Antigravity CLI.
+- `selfhost.sh` doesn't upgrade a server with TLS: that one was set up by hand for other machines. There `--take-over` installs the template of the release over the one of `selfhost.sh`, and from then on this command and [`sp server upgrade`](#sp-server-upgrade) upgrade it; `selfhost.sh` leaves it as it is. `coding-agent` needs `--replace` too, because the one of `selfhost.sh` may have Claude Code and Antigravity CLI.
 - No release has `desktop`, `navi` or `t3os`: they have Chrome or Claude Code, which only their makers may distribute. The command prints the steps to build one on another machine and install it with `--from`.
 - `docker` and `github-runner` need Firecracker.
 - `sp template ls` is [`sp templates`](#sp-templates-and-sp-whoami).
