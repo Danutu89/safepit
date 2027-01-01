@@ -34,14 +34,14 @@ You need a Linux server that you can log in to with SSH.
 **1. On the server, once.** The script asks when it needs a decision from you:
 
 ```bash
-curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc13/selfhost.sh | sudo sh
+curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc14/selfhost.sh | sudo sh
 ```
 
 **2. On your computer, once** (macOS or Linux). Step 1 ends by printing this line with your server
 in it:
 
 ```bash
-curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc13/install-cli.sh | sh -s -- --server you@your-server
+curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc14/install-cli.sh | sh -s -- --server you@your-server
 ```
 
 **3. Each time you want a sandbox:**
