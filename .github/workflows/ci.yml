@@ -285,6 +285,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The node test at the end needs 15 GiB free for its XFS volume, after the
+      # server's. Some runners have 14 then: without reflink its entry test fails.
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
       - uses: ./.github/actions/go
         with: { name: selfhost }
       # The images take minutes to build and rarely change: they are kept under what
