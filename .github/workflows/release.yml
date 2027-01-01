@@ -100,7 +100,12 @@ jobs:
           persist-credentials: false
       # The checkout belongs to the user of the runner, not to root here.
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - run: apt-get update && apt-get install -y --no-install-recommends qemu-user
+      # The compilers of PID 1 (scripts/build-init.sh): there is no Docker here. The gcc
+      # of the image makes amd64.
+      - run: |
+          dpkg --add-architecture arm64
+          apt-get update
+          apt-get install -y --no-install-recommends qemu-user gcc-aarch64-linux-gnu musl-dev musl-dev:arm64
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: template-*
