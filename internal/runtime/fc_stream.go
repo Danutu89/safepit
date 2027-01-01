@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"sync"
 
@@ -36,6 +37,19 @@ type uffdRegion struct {
 	Base   uint64 `json:"base_host_virt_addr"`
 	Size   uint64 `json:"size"`
 	Offset uint64 `json:"offset"`
+}
+
+// memorySize is how big the memory file of these regions is. One of a VM that can
+// grow (mem_hotplug.go) has all that it may ever get, with a hole for what it has not.
+func memorySize(regions []uffdRegion) int64 {
+	var size int64
+	for _, r := range regions {
+		if r.Size > math.MaxInt64-uint64(size) {
+			return -1
+		}
+		size += int64(r.Size)
+	}
+	return size
 }
 
 // checkRegions checks that the regions that a VMM offers are those of a memory
@@ -104,7 +118,10 @@ func (f *Firecracker) stateAndMemory(ctx context.Context, in *fcInst, api *fcCli
 	if err != nil {
 		return nil, release, err
 	}
-	size := int64(effectiveMemoryMiB(in.spec)) << 20
+	size := memorySize(regions)
+	if has := int64(effectiveMemoryMiB(f.specOf(in))) << 20; size < has || size > has*(1+hotplugPerBoot) {
+		return nil, release, fmt.Errorf("runtime/firecracker: guest memory: %d MiB in the VMM, the sandbox has %d", size>>20, has>>20)
+	}
 	if err := checkRegions(regions, size); err != nil {
 		return nil, release, err
 	}

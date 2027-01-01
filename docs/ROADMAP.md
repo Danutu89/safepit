@@ -72,7 +72,8 @@ Goal: measure real nested-KVM behavior on Proxmox before optimizing further.
 | ⬜ | Proxmox nested-KVM host with fixed CPU model and `/dev/kvm` | Not run yet |
 | ⬜ | Hand-built NIC-less Firecracker v1.16+ VM (Debian slim + guest-agent, vsock only) | Not run yet |
 | ⬜ | Measure cold boot, Full/Diff snapshots, `File` + `MAP_PRIVATE` restore, N parallel restores | Not run yet |
-| ⬜ | Verify `vsock_override` on restore and `virtio-pmem` + DAX shared toolchains | Not run yet |
+| ⬜ | Verify `vsock_override` on restore | Not run yet |
+| 🟡 | [Shared toolchains](ARCHITECTURE.md#shared-toolchains): `toolchain.img` of a template as read-only `virtio-pmem` with DAX | `TestRealFirecrackerToolchain`: real Firecracker with the jailer on emulated arm64, and on x86_64 nested KVM in CI, with an image of 64 MiB. No template comes with one, no real toolchain was tried, and the memory it saves is not measured |
 | ⬜ | Pick cluster-wide `cpu_template` and restore a node A snapshot on node B | Not run yet |
 | ✅ | Host-side vsock dialer (`transport.DialFirecrackerVsock`) | Tested against fake muxer |
 
@@ -86,6 +87,7 @@ Goal: measure real nested-KVM behavior on Proxmox before optimizing further.
 | ✅ | In-VM egress forwarder (`127.0.0.1:3128` → vsock 10001, `--egress-listen`) | Real gVisor; Firecracker in virtual machines, in CI and on [our test server](#a-test-run-on-another-server) |
 | ✅ | PID 1 init companion (mounts, hostname, `lo`, orphan reaping, `POST /v1/system/sync`) | Firecracker in virtual machines: arm64, and x86_64 in CI and on [our test server](#a-test-run-on-another-server) |
 | ✅ | `base` template pipeline (`templates/base/`, `scripts/build-rootfs.sh`, `make rootfs`, kernel fragment) | Arm64 6.1 kernel on emulated and nested KVM; x86_64 in CI and on [our test server](#a-test-run-on-another-server) |
+| 🟡 | Guest kernel 6.12 LTS from `templates/base/kernel.config` (`make kernel`): MGLRU, PSI, `virtio-mem`, `virtio-pmem` with DAX | Built for amd64 and arm64, with every option of the fragment checked in the result. The arm64 one ran the lifecycle and resize tests on real Firecracker on emulated KVM. The amd64 one booted in QEMU, with ACPI and without, not yet on Firecracker. The installer still takes the 6.1 kernel of Firecracker's CI |
 | 🟡 | Template snapshots shared through S3, signed, off by default (`--template-snapshots-sign`, `--template-snapshots-trust`, `sp snapshots prune-templates`) | Real Firecracker with the jailer, on x86_64 nested KVM in CI and once on emulated arm64: two nodes one after the other on one machine, with the bucket in the test. Publish, take, and prune on a real MinIO, with files made for the test. Faults at each step on a fake VMM and fake S3. On [our test server](#a-test-run-on-another-server) a second node started from the snapshot of the first, through a real S3 service. Not yet: two machines, AWS S3 |
 
 ## Phase 2: Node daemon (`safepitd`) and egress proxy
@@ -109,6 +111,7 @@ Goal: measure real nested-KVM behavior on Proxmox before optimizing further.
 | ✅ | Who uses an API key: its last use and program, and who ran each command of the exec history | Unit and e2e tests; MCP clients by the protocol, not with a real one |
 | ✅ | Name of a sandbox, and a later or no end for one that runs (`sp set`, `PATCH /v1/sandboxes/{id}`) | Unit tests, both stores on Postgres and SQLite |
 | ✅ | Resize (`sp resize`: disk grows while it runs; CPUs, memory and a smaller disk with a restart that keeps the files) | Real Firecracker on x86_64: `TestRealFirecrackerResize` in CI, and through the API on [our test server](#a-test-run-on-another-server), larger and smaller with the files intact; emulated arm64 (`scripts/node-probe`). Firecracker only |
+| 🟡 | [More or fewer CPUs and more memory without a restart](ARCHITECTURE.md#cpus-and-memory-without-a-restart) (`--live-resize-vcpus-max`, `--live-resize-memory-max`), off by default | `TestRealFirecrackerLiveResize` and `TestRealFirecrackerResizeWithoutRestart`: real Firecracker with the jailer on emulated arm64, and on x86_64 nested KVM in CI, up to 2 vCPUs and 1 GiB, also after a restore, a fork, a hibernation and from a template snapshot. Not run on a server without virtualization under it, or with real work |
 | ✅ | Firecracker jailer (chroot, per-VM uid/gid, cgroup v2; fails closed unless `--no-jailer`) | Firecracker in virtual machines: arm64, and x86_64 in CI, on [our test server](#a-test-run-on-another-server) and on our own server; also in a k3s pod on emulated arm64 |
 | 🟡 | Per-node CPU template (`T2`, `T2A`, or exact model) | Sample `/proc/cpuinfo` tests; no two machines with different CPUs |
 | 🟡 | `gvisor` runtime (OCI bundle, `DiskMiB` overlay, `--network=none`, `--host-uds=all`, `/run/safepit`) | Real arm64 `runsc` with cgroups; on amd64 only in a VM, and not everything |

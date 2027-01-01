@@ -52,6 +52,9 @@ type Options struct {
 	// ready.go), and ReadyMemoryMiB what they may hold together; 0 is none, and
 	// DefaultReadyMemoryMiB.
 	ReadyVMs, ReadyMemoryMiB int
+	// LiveMaxVCPUs and LiveMaxMemoryMiB are how far the sandboxes of Firecracker
+	// can grow without a restart (see resize_live.go); 0 is not at all.
+	LiveMaxVCPUs, LiveMaxMemoryMiB int
 	// Share is where Firecracker's template snapshots are shared with other
 	// nodes (see shared.go); nil shares nothing.
 	Share *TemplateShare
@@ -166,11 +169,13 @@ func choose(pref, dataDir string, opts Options, m machine) (Runtime, error) {
 		fc.openRestores(opts.Restores)
 		fc.openPins("/", opts.OneCPUPerVM)
 		if opts.NoJailer {
+			fc.openLive(opts.LiveMaxVCPUs, opts.LiveMaxMemoryMiB) // says why not
 			return fc, nil
 		}
 		if err := fc.useJailer(m.euid, m.mounts); err != nil {
 			return nil, err
 		}
+		fc.openLive(opts.LiveMaxVCPUs, opts.LiveMaxMemoryMiB)
 		return fc, nil
 	}
 	vms, containers := filepath.Join(dataDir, "vms"), filepath.Join(dataDir, "containers")

@@ -49,9 +49,13 @@ type fakeVMMCtl struct {
 	refuse  func(path string) bool
 	refusal string // what they answer, or a default
 	onLoad  func() // during every /snapshot/load
+	// front, when set, sees the API calls before the VMM.
+	front   func(http.Handler) http.Handler
 	lastPID int
 	// oldDrives: the VMs say that their disks have no thread of their own.
 	oldDrives bool
+	// memMap is where they say that their memory is, instead of fakeMemMap.
+	memMap string
 }
 
 func (c *fakeVMMCtl) start(ctx context.Context, apiSock, dir string, args []string) (Process, error) {
@@ -64,7 +68,11 @@ func (c *fakeVMMCtl) start(ctx context.Context, apiSock, dir string, args []stri
 		return nil, err
 	}
 	v := &fakeVMM{ctl: c, apiSock: apiSock, dir: dir, args: append([]string(nil), args...), apiLn: ln}
-	v.srv = &http.Server{Handler: http.HandlerFunc(v.handleAPI), ConnState: func(c net.Conn, s http.ConnState) {
+	var api http.Handler = http.HandlerFunc(v.handleAPI)
+	if c.front != nil {
+		api = c.front(api)
+	}
+	v.srv = &http.Server{Handler: api, ConnState: func(c net.Conn, s http.ConnState) {
 		if s == http.StateClosed {
 			v.apiPeers.Delete(c)
 		}
@@ -210,7 +218,7 @@ func (v *fakeVMM) handleAPI(w http.ResponseWriter, r *http.Request) {
 		mp, _ := body["mem_file_path"].(string)
 		_ = os.WriteFile(v.hostPath(sp), []byte(fakeVMState), 0o644)
 		if mapPath, ok := body["mem_map_path"].(string); ok {
-			_ = os.WriteFile(v.hostPath(mapPath), []byte(fakeMemMap), 0o644)
+			_ = os.WriteFile(v.hostPath(mapPath), []byte(cmp.Or(v.ctl.memMap, fakeMemMap)), 0o644)
 		} else {
 			_ = os.WriteFile(v.hostPath(mp), []byte(fakeMem), 0o644)
 		}

@@ -127,13 +127,14 @@ Each Firecracker sandbox is its own VMM process with no `network-interfaces`. A 
 
 A cold boot configures these endpoints in order:
 
-1. `PUT /machine-config` sets `vcpu_count`, `mem_size_mib`, `cpu_template`, and `huge_pages: Transparent` on Firecracker 1.17+. Huge pages reduce guest page faults from 4 KiB to 2 MiB.
+1. `PUT /machine-config` sets `vcpu_count` (more than the sandbox has, if it may [grow while it runs](#cpus-and-memory-without-a-restart)), `mem_size_mib`, `cpu_template`, and `huge_pages: Transparent` on Firecracker 1.17+. Huge pages reduce guest page faults from 4 KiB to 2 MiB.
 2. `PUT /cpu-config` gives the [portable CPU profile](#portable-cpu-profiles), only with `--portable-cpu`.
 3. `PUT /boot-source` configures the kernel and command line: `console=ttyS0 quiet reboot=k panic=1 init=/sbin/safepit-init safepit.hostname=<id> safepit.resize=1` ([`init=/sbin/guest-agent`](#guest-init-mode-and-post-restore-sync) for a disk without that file), plus `pci=off i8042.noaux i8042.nomux i8042.dumbkbd swiotlb=noforce` on amd64. These replace Firecracker's default command line, so the node takes back what it needs from it: without the `i8042` flags an x86 guest waits half a second for a keyboard that never answers, and without `swiotlb=noforce` a VM over 4 GiB reserves 64 MiB of bounce buffers that its virtio devices never use. Firecracker's `8250.nr_uarts=0` stays out, because the serial port carries kernel errors.
 4. `PUT /drives/rootfs` attaches a per-sandbox copy of `<TemplatesDir>/<template>/rootfs.ext4`, truncated to `DiskMiB` (default 4096). On Firecracker 1.17+ it also sets `discard: true` with `io_engine: "Sync"`, so the guest can [give disk space back](#giving-disk-space-back). An older Firecracker refuses the field, so it is left out there. [Safepit's build](#safepits-build-of-firecracker) gets more.
 5. `PUT /vsock` sets `guest_cid: 3` and `uds_path`.
 6. `PUT /balloon` turns on `free_page_reporting`, on Firecracker 1.17+, so the guest can [give memory back](#giving-memory-back). The balloon stays empty (`amount_mib: 0`).
-7. `PUT /actions` (`InstanceStart`) boots the VM, and `Create` waits for `GET /healthz` on port `10000`.
+7. `PUT /hotplug/memory` adds an empty virtio-mem device, only when a sandbox may [grow while it runs](#cpus-and-memory-without-a-restart), and `PUT /pmem/toolchain` a [shared toolchain](#shared-toolchains), only for a template that has one.
+8. `PUT /actions` (`InstanceStart`) boots the VM, and `Create` waits for `GET /healthz` on port `10000`.
 
 A VM has no swap. When its memory is full, the kernel drops the code of the running programs and reads it back, over and over, and may kill nothing, or nothing that helps. The guest-agent locks its own code in memory (`LockProgram` in `internal/guest/lock_linux.go`), so the sandbox still answers, slowly, and a command can end the program that filled it.
 
@@ -277,7 +278,7 @@ When active memory is at most 2 GiB, `/dev/userfaultfd` exists, and Firecracker 
 - **Disk.** The root disk uses `io_engine: "Async"` (io_uring), where the host allows it: Linux 5.12 or newer, `kernel.io_uring_disabled` at 0, and no seccomp filter against it. Otherwise it stays `Sync`, and the node logs why. `discard` works with both. `write_zeroes` turns what the guest zeroes into holes, and the disk has a thread of its own. `--firecracker-direct-io` adds `direct_io` with sectors of 4096 bytes, which leaves the page cache of the host out.
 - **Connections.** The vsock connections of a sandbox outlive a snapshot, a save and a fork of it (`keep_vsock_connections`), so a command that runs meanwhile still answers. Those of the copy are reset. A hibernation keeps none: its VMM ends.
 - **More connections.** The jailer starts the VMM with `--resource-limit no-file=17409`, enough for all 16384 vsock connections, instead of 2048 files. What a sandbox can open towards the egress proxy stays at 1024 at once, whichever Firecracker runs (`maxEgressConns` in `internal/node/node.go`); the next ones wait.
-- **Memory without a file** (`internal/runtime/fc_stream*.go`). For a store that isn't on this disk, the VMM writes only its state and says where the guest's memory is (`mem_map_path`). The node copies the pages in use from `/proc/<pid>/mem`, those that `/proc/<pid>/pagemap` lists, into a file in memory (`memfd`), and uploads from there. Nothing goes over the disk, and `memory.max` of the VMM is not raised. The copy costs the node as much memory as the guest uses until the store has it, so it is only made when that is at most half of what is available. Otherwise, or when anything about it fails, the VMM writes `snap.mem` as before.
+- **Memory without a file** (`internal/runtime/fc_stream*.go`). For a store that isn't on this disk, the VMM writes only its state and says where the guest's memory is (`mem_map_path`). The node copies the pages in use from `/proc/<pid>/mem`, those that `/proc/<pid>/pagemap` lists, into a file in memory (`memfd`), and uploads from there. Nothing goes over the disk, and `memory.max` of the VMM is not raised. This holds for a sandbox that grew while it runs too. The copy costs the node as much memory as the guest uses until the store has it, so it is only made when that is at most half of what is available. Otherwise, or when anything about it fails, the VMM writes `snap.mem` as before.
 - **A disk that arrives while the guest runs**, [below](#a-disk-that-arrives-while-the-guest-runs).
 - **Volumes** (`internal/runtime/fc_volumes.go`). A VM can start with empty drives, `volume1` and so on, which `AttachDrive` and `DetachDrive` fill and empty while it runs (`PATCH /drives/{id}`). A sandbox with a volume can't be saved or forked: two VMs would write to one file system. This is only in the runtime: no flag and no API uses it yet, and VMs have no such drives.
 
@@ -309,7 +310,20 @@ With [Safepit's build of Firecracker](#safepits-build-of-firecracker), where the
 - **Failures.** If the store fails, or a piece takes more than 55 seconds, the node ends the VM and the sandbox is `lost`, before Firecracker reports an I/O error to the guest at 60 seconds.
 - **Snapshots from before.** A drive without a thread of its own (`num_queues`) would hold up the whole VMM while it waits. The node asks `GET /vm/config` after the load, and a sandbox with such a drive waits for all of its disk, once: its next snapshot has the thread if the VM booted with this build.
 
-`vsock_override` on `/snapshot/load` assigns a new `uds_path` so forks never collide on sockets. `virtio-pmem` with DAX is reserved for shared read-only toolchains mapped once in the host page cache.
+`vsock_override` on `/snapshot/load` assigns a new `uds_path` so forks never collide on sockets.
+
+#### Shared toolchains
+
+A template may have a second file beside `rootfs.ext4`: `toolchain.img`, an ext4 image of what its sandboxes only read, such as compilers and SDKs (`internal/runtime/pmem.go`, [how to make one](../templates/README.md#a-toolchain-that-all-sandboxes-share)). It becomes a read-only `virtio-pmem` device, and the guest agent mounts it on `/opt/safepit-toolchain` with DAX: guests run programs straight from the host's page cache. A file that ten sandboxes use is in memory once, and not in the memory of any guest.
+
+- **One file.** Each jail gets a hard link to it, never a copy, so it has to be on the file system of the VMs. The node makes it `0444`.
+- **Nobody writes it.** Firecracker maps it read-only. The agent also marks the device read-only and mounts without the journal, because on arm64 a write to such a device stops the VM.
+- **Snapshots name it.** A guest has pages of the file in use, so a memory snapshot only works with the very same bytes. Its manifest has the SHA-256 of the file, after the version of Firecracker in `FirecrackerVersion` (`Firecracker v1.19.0 + toolchain.img sha256:…`), and a node whose template has another file, or none, refuses the restore. Template snapshots are made again when the file changes, and a fork takes the file of its source.
+- **A new version needs a new template name.** After `toolchain.img` is replaced, snapshots and hibernated sandboxes of before don't restore until the old file is back. Never write into the file: sandboxes that run would see it change. Put a new one in its place with `mv`.
+- **No mount is no failure.** With a guest kernel without the driver or without DAX, or an image whose blocks are not 4 KiB, the agent mounts without DAX or not at all, says so in its log, and the sandbox starts all the same.
+- **What it gives away.** The memory of the file is charged to the cgroup of the VM that read it first; the host can drop it. Sandboxes that share pages can measure which of them others used (a cache side channel), so don't put anything there whose use is a secret, and leave the file out where tenants must share nothing.
+
+It needs Firecracker 1.19.
 
 #### Portable CPU profiles
 
@@ -604,7 +618,9 @@ A failure in any step before the last destroys the new one and starts the templa
 
 **More disk**, while the VM runs: the node makes the disk file longer, tells Firecracker with `PATCH /drives/rootfs`, and asks the guest agent to grow the mounted ext4 with the ioctl of `resize2fs` (`POST /v1/system/grow`).
 
-**CPUs, memory and a smaller disk** need a new VM, since a memory snapshot fixes them. The node keeps the size that waits (`Spec.Next`) in the sandbox's record until a restart or a rebuild. A restart goes like a rebuild, but from the sandbox's own disk:
+**CPUs and memory** change while the VM runs if the node [allows it](#cpus-and-memory-without-a-restart).
+
+**Otherwise CPUs and memory, and always a smaller disk,** need a new VM. The node keeps the size that waits (`Spec.Next`) in the sandbox's record until a restart or a rebuild. A restart goes like a rebuild, but from the sandbox's own disk:
 
 1. Wake the sandbox, measure its files, and refuse a disk too small for them or a machine without room for a second VM.
 2. Stop its programs, sync its disk and pause it.
@@ -612,6 +628,17 @@ A failure in any step before the last destroys the new one and starts the templa
 4. Boot the second VM, give it the CA, agent sessions and environment, and destroy the old one.
 
 A failure before the last step wakes the old VM, which has its disk untouched.
+
+#### CPUs and memory without a restart
+
+Off by default. `--live-resize-vcpus-max` and `--live-resize-memory-max` say how far sandboxes of a node may grow while they run (`internal/runtime/resize_live.go`, `mem_hotplug.go`, `internal/node/resize_live.go`). It needs the jailer, whose cgroup holds a VM to its size, and memory needs Firecracker 1.19. The kernel that Firecracker's CI publishes for 6.1 has what the guest needs, and so has [`make kernel`](INSTALL.md#firecracker-prerequisites).
+
+- **CPUs.** Firecracker can't add a vCPU to a VM, so a VM boots with as many as the node allows, but no more than the machine has. The guest's kernel starts only those of the sandbox (`maxcpus=`). A resize raises `cpu.max`, then has the agent bring CPUs online (`POST /v1/system/cpus`); a smaller one goes the other way round. Root in the guest can bring all of them online by itself. That gives it threads and no more time: `cpu.max` is the size of the sandbox.
+- **Memory.** The VM has a virtio-mem device, empty at first, for the rest up to the limit, and no more than four times what it booted with: the guest's kernel keeps its own data in the first part. A resize raises `memory.max` and asks for more (`PATCH /hotplug/memory`); the guest's driver takes it in blocks. For less, the guest first gives blocks back, Firecracker frees them, and only then does the limit go down, or the host would kill the VM. A sandbox can't get smaller than it booted without a restart.
+- **When it doesn't work** within 15 seconds, such as memory that the guest can't free, the VM gets its old size back, and the new one waits for a restart as before. The same goes for a size over the limit, a sandbox that is paused, and a VM from before the flags. Nothing about existing VMs changes.
+- **Snapshots, forks and wakes** keep the device and the spare CPUs. What a VM can be resized to is read from its VMM, so it doesn't matter which flags its node has now. [Template snapshots](#template-snapshots) have the limits in their key.
+- **With `restart: true`,** what can change while it runs does, and there is no restart if nothing is left for it.
+
 ### Named snapshots
 
 The gateway keeps the record of a named snapshot (`snapshots` table: owner, name, node, runtime, sizes, state) and a node its files, under `snapshots/<id>/` in the snapshot store. No sandbox owns them: only `DELETE /v1/snapshots/{id}` removes them, the files first and then the record. The calls between gateway and node have paths of their own, so a node from before them answers `404` and the client gets a `409` that says to upgrade it.

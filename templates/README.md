@@ -65,11 +65,24 @@ tar --numeric-owner -xpf coding-agent-rootfs-amd64.tar -C <data-dir>/templates/c
 
 Rebuild templates after upgrading `sp` so `/sbin/guest-agent` matches the server. See [docs/INSTALL.md](../docs/INSTALL.md#host-preparation-and-sp-doctor) to place `vmlinux` and check a node with `sp doctor`.
 
+## A toolchain that all sandboxes share
+
+On Firecracker, a template may have a `toolchain.img`: large files that its sandboxes only read. They are in the host's memory once, whatever the number of sandboxes, which find them in `/opt/safepit-toolchain`. Make it from a directory, with a little room for the file system:
+
+```bash
+size=$(( $(du -sm ./toolchain | cut -f1) * 11 / 10 + 32 ))
+truncate -s "${size}M" toolchain.img
+mkfs.ext4 -q -F -b 4096 -O ^has_journal -m 0 -d ./toolchain toolchain.img
+sudo install -m 0444 toolchain.img <data-dir>/templates/<name>/toolchain.img
+```
+
+`-b 4096` matters: with the smaller blocks that `mkfs.ext4` picks for an image under 512 MiB there is no DAX, and each guest reads the files into its own memory. In a sandbox, `grep safepit-toolchain /proc/mounts` has to say `dax`. The programs in the image use the libraries of the sandbox, and nothing adds them to `PATH`: do that in the template. For another version use another template name, because snapshots only restore with the file they were made with ([how it works](../docs/ARCHITECTURE.md#shared-toolchains)).
+
 ## How nodes load templates
 
 Each node reads template files from `--data-dir`:
 
-- Firecracker reads `<data-dir>/vmlinux` (guest kernel) and `<data-dir>/templates/<name>/rootfs.ext4`.
+- Firecracker reads `<data-dir>/vmlinux` (guest kernel), `<data-dir>/templates/<name>/rootfs.ext4` and, if it is there, `<data-dir>/templates/<name>/toolchain.img`.
 - gVisor reads `<data-dir>/templates/<name>/rootfs/` (unpacked rootfs directory).
 
 Every template must satisfy three rules:

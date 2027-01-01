@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -228,4 +229,33 @@ func (s failingPart) Put(ctx context.Context, key string, r io.Reader) (int64, e
 	}
 	<-ctx.Done()
 	return 0, ctx.Err()
+}
+
+// A VM that can grow has the addresses for it from the start, whatever its guest has.
+// A VMM that names more than any VM may have is not believed.
+func TestMemoryOfAVMThatCanGrow(t *testing.T) {
+	for name, c := range map[string]struct {
+		more  int64 // of the device, in MiB
+		reads bool
+	}{"as much again": {512, true}, "the most": {2048, true}, "too much": {2048 + 128, false}} {
+		t.Run(name, func(t *testing.T) {
+			f, ctl, _ := streamingFake(t, forkVersion)
+			ctl.memMap = fmt.Sprintf(`[{"base_host_virt_addr":65536,"size":%d,"offset":0},{"base_host_virt_addr":1099511627776,"size":%d,"offset":%d}]`, 512<<20, c.more<<20, 512<<20)
+			var size int64
+			f.readMemory = func(_ context.Context, _ int, _ []uffdRegion, n int64, _ func(int64) error) (*os.File, error) {
+				size = n
+				return os.CreateTemp(t.TempDir(), "mem")
+			}
+			if _, err := f.Snapshot(t.Context(), "sb", distant{diskStore(t), nil}, "s/"); err != nil {
+				t.Fatal(err)
+			}
+			if want := (512 + c.more) << 20; c.reads && size != want || !c.reads && size != 0 {
+				t.Errorf("read %d MiB", size>>20)
+			}
+			asked := createRequests(t, ctl)
+			if overAFile := asked[len(asked)-1].MemFilePath != ""; overAFile == c.reads {
+				t.Errorf("asked for %+v", asked)
+			}
+		})
+	}
 }

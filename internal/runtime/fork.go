@@ -50,6 +50,9 @@ func (f *Firecracker) Fork(ctx context.Context, id string, spec Spec, done func(
 		if thaw, err = f.freeze(ctx, in, api, true); err != nil {
 			return err
 		}
+		if err := forkToolchain(src, l); err != nil {
+			return err
+		}
 		disk, err := openRegular(src.hostPath("rootfs.ext4"))
 		if err != nil {
 			return fmt.Errorf("runtime/firecracker: fork: %w", err)

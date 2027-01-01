@@ -35,6 +35,8 @@ func checkNotNegative(cfg *Config) error {
 		{"restore-concurrency", cfg.RestoreConcurrency, cfg.RestoreConcurrency < 0, "what is safe on this machine"},
 		{"ready-vms", cfg.ReadyVMs, cfg.ReadyVMs < 0, "none"},
 		{"ready-vms-memory", cfg.ReadyVMsMemory, cfg.ReadyVMsMemory < 0, fmt.Sprintf("the default, %d", runtime.DefaultReadyMemoryMiB)},
+		{"live-resize-vcpus-max", cfg.LiveResizeVCPUs, cfg.LiveResizeVCPUs < 0, "only with a restart"},
+		{"live-resize-memory-max", cfg.LiveResizeMemory, cfg.LiveResizeMemory < 0, "only with a restart"},
 	} {
 		if v.negative {
 			return fmt.Errorf("--%s %v: must not be negative (0 = %s)", v.flag, v.value, v.zero)

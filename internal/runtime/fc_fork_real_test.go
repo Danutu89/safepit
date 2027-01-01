@@ -123,23 +123,7 @@ func TestRealFirecrackerMemoryIsReadFromTheVMM(t *testing.T) {
 		if used >= size {
 			t.Error("all of the memory counts as used")
 		}
-		// The same moment, as the VMM sees it.
-		_, api, err := f.apiFor(spec.ID)
-		if err != nil {
-			t.Error(err)
-			return mem, nil
-		}
-		defer f.roomForMemoryFile(in)()
-		full := in.layout.hostPath("full.mem")
-		defer os.Remove(full)
-		defer os.Remove(in.layout.hostPath("full.state"))
-		from = time.Now()
-		if err := api.put(ctx, "/snapshot/create", fcSnapshotCreate{SnapshotType: "Full", SnapshotPath: in.layout.vmmPath("full.state"), MemFilePath: in.layout.vmmPath("full.mem"), KeepVsock: true}); err != nil {
-			t.Errorf("the memory file of the VMM: %v", err)
-			return mem, nil
-		}
-		t.Logf("the VMM wrote its file in %s", time.Since(from).Round(time.Millisecond))
-		sameBytes(t, full, io.NewSectionReader(mem, 0, size))
+		sameAsTheVMM(t, f, spec.ID, mem, size)
 		return mem, nil
 	}
 	var m *snapshot.Manifest
@@ -158,6 +142,71 @@ func TestRealFirecrackerMemoryIsReadFromTheVMM(t *testing.T) {
 	c.check(3 * 64)
 	c.sh("the last block", "cmp -i 3 /dev/shm/seed /dev/shm/b105 && [ ! -e /dev/shm/b103 ]")
 	testNothingLeftOut(t, f, spec.ID)
+}
+
+// sameAsTheVMM compares what was read from a paused VM with the file that its VMM
+// writes of the same moment.
+func sameAsTheVMM(t *testing.T, f *Firecracker, id string, mem *os.File, size int64) {
+	t.Helper()
+	in, api, err := f.apiFor(id)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	defer f.roomForMemoryFile(in)()
+	full := in.layout.hostPath("full.mem")
+	defer os.Remove(full)
+	defer os.Remove(in.layout.hostPath("full.state"))
+	from := time.Now()
+	if err := api.put(t.Context(), "/snapshot/create", fcSnapshotCreate{SnapshotType: "Full", SnapshotPath: in.layout.vmmPath("full.state"), MemFilePath: in.layout.vmmPath("full.mem"), KeepVsock: true}); err != nil {
+		t.Errorf("the memory file of the VMM: %v", err)
+		return
+	}
+	t.Logf("the VMM wrote its file in %s", time.Since(from).Round(time.Millisecond))
+	sameBytes(t, full, io.NewSectionReader(mem, 0, size))
+}
+
+// The same of a VM that grew while it runs, and could grow more: what it has not is a
+// hole in its memory. The copy has all that the first one had, and can grow too.
+func TestRealFirecrackerMemoryOfAGrownVMIsRead(t *testing.T) {
+	f := liveFirecracker(t, []byte("tool\n"))
+	if !f.fork() {
+		t.Skipf("needs our build of Firecracker, this is %s", f.FirecrackerVersion)
+	}
+	d, err := snapshot.NewDisk(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := Spec{ID: "grown", VCPUs: 1, MemoryMiB: 256, DiskMiB: 200}
+	step(t, "create", func() error { _, err := f.Create(t.Context(), spec); return err })
+	step(t, "grow", func() error { return f.ResizeMemory(t.Context(), spec.ID, 640) })
+	user := memoryUser{t, realFCGuest(t, f, spec.ID), spec.ID}
+	user.fill(320)
+	reads := 0
+	f.readMemory = func(ctx context.Context, pid int, regions []uffdRegion, size int64, room func(int64) error) (*os.File, error) {
+		reads++
+		mem, err := captureMemory(ctx, pid, regions, size, room)
+		if err != nil {
+			t.Errorf("read: %v", err)
+			return nil, err
+		}
+		t.Logf("%d regions, %d MiB", len(regions), size>>20)
+		sameAsTheVMM(t, f, spec.ID, mem, size)
+		return mem, nil
+	}
+	var m *snapshot.Manifest
+	step(t, "snapshot", func() (err error) { m, err = f.Snapshot(t.Context(), spec.ID, remote{d}, "s/"); return err })
+	if reads != 1 {
+		t.Errorf("the memory was read %d times, want once", reads)
+	}
+	user.check(320)
+	copied := Spec{ID: "growncopy", VCPUs: 1, MemoryMiB: 640, DiskMiB: 200}
+	step(t, "restore", func() error { _, err := f.Restore(t.Context(), copied, d, m); return err })
+	c := memoryUser{t, realFCGuest(t, f, copied.ID), copied.ID}
+	c.check(320)
+	step(t, "grow the copy", func() error { return f.ResizeMemory(t.Context(), copied.ID, 1024) })
+	checkSize(t, f, copied.ID, c.c, 1, 1024)
+	c.check(320)
 }
 
 func sameBytes(t *testing.T, path string, got io.Reader) {

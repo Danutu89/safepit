@@ -146,6 +146,8 @@ These flags apply to `sp server` (`--role=all` or `node`) and `sp join`:
 | `--restore-concurrency` | `0` (automatic) | Firecracker: how many snapshots the node loads at once |
 | `--ready-vms` | `0` (none) | Firecracker: how many VMs the node keeps restored ahead of time for the next creates |
 | `--ready-vms-memory` | `0` (`2048`) | MiB of host memory all the VMs of `--ready-vms` may take together |
+| `--live-resize-vcpus-max` | `0` (off) | Firecracker: let sandboxes grow to this many vCPUs [without a restart](ARCHITECTURE.md#cpus-and-memory-without-a-restart) |
+| `--live-resize-memory-max` | `0` (off) | Firecracker: let sandboxes grow to this many MiB of memory without a restart |
 | `--egress-allow` | empty (deny all) | `sp server`: default comma-separated allowlist (`*` = all) |
 | `--egress-allow-private` | off | Allow sandboxes without `block_private` set to reach private IPs |
 | `--idle-timeout` | `5m` | Auto-pause idle sandboxes after this duration (`0` = never) |
@@ -172,6 +174,7 @@ Good to know:
 - `--restore-concurrency` limits how many snapshots load at the same time, for creates, wakes and forks. With `0`, the node loads one at a time where the machine is a VM or may be one, because parallel loads have stalled the hypervisor under it, and half as many as it has CPUs, from 4 to 16, on an x86 server that is not a VM. It needs both the CPU flags and the firmware to say so. arm64 always counts as unknown, so set the number yourself on an arm64 server that is not a VM, for example `8` with 16 CPUs. The node logs what it chose as `snapshot loads at once`. Set a number to decide yourself: `1` if starting many sandboxes freezes the machine, more if the node did not recognize bare metal.
 - `--ready-vms` trades memory for faster creates: a create takes a VM that is already restored instead of waiting for a restore ([ARCHITECTURE.md](ARCHITECTURE.md#ready-vms)). Each one holds what a sandbox uses right after it starts, not its configured size; `GET /internal/v1/info` on the node shows how many there are, what they hold, and how many creates got one (`ready_vms`). The templates and sizes of the last 10 minutes share them. The node keeps fewer when `--ready-vms-memory` is reached, makes none unless 2 GiB of the machine's memory stay available, and drops them when less than 1 GiB is. `--ready-vms-memory` without `--ready-vms`, and `--ready-vms` with `--no-template-snapshots`, stop the start with an error. On gVisor and `local` the node warns and has none.
 - `--firecracker-direct-io` avoids having the same data in the page cache of the host and of the guest, which leaves more memory for sandboxes. In exchange, a guest that reads something for the first time always waits for the disk, also when another sandbox just read the same. It changes the sector size of the disk to 4096 bytes, so template snapshots are made again. With the official Firecracker the node warns and ignores it.
+- `--live-resize-vcpus-max` and `--live-resize-memory-max` apply to VMs that start after the node does with them; older ones need one restart first. They need the jailer, and memory needs Firecracker 1.19. A sandbox may get up to five times the memory that it booted with, and never more vCPUs than the machine has. Each spare vCPU is an idle thread of the VMM. Changing them makes new template snapshots.
 - `--no-template-snapshots` disables template snapshot restores and ext4 disk caches ([ARCHITECTURE.md](ARCHITECTURE.md#template-snapshots)).
 - `--template-snapshots-trust` and `--template-snapshots-sign` need `--snapshots s3://…`. Without it, with `--no-template-snapshots`, or with a file that is not a key, the start stops with an error. On gVisor and `local` the node warns and shares nothing.
 - `--portable-cpu` changes the node's `cpu_template` and takes AVX-512 and AMX away from new VMs. Snapshots and hibernated sandboxes made without it need the node without it, and the other way round, so set it before a node has any ([ARCHITECTURE.md](ARCHITECTURE.md#portable-cpu-profiles)). On other CPUs the node warns and goes on as without it.
@@ -279,6 +282,7 @@ Use `0` explicitly to disable a timer or limit. Any negative value exits `1` (fo
 | `--restore-concurrency` (also `sp join`) | What is safe on this machine |
 | `--ready-vms` (also `sp join`) | No ready VMs |
 | `--ready-vms-memory` (also `sp join`) | Default (`2048`) |
+| `--live-resize-vcpus-max`, `--live-resize-memory-max` (also `sp join`) | CPUs and memory change only with a restart |
 
 ## What a node gives out
 
