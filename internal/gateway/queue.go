@@ -238,7 +238,7 @@ func (s *Server) runQueue(ctx context.Context) {
 	all, err := s.cfg.Store.ListQueued(ctx, "")
 	if err != nil {
 		if ctx.Err() == nil {
-			s.log.Warn("queue: list failed", "err", err)
+			s.log.WarnContext(ctx, "queue: list failed", "err", err)
 		}
 		return
 	}
@@ -250,7 +250,7 @@ func (s *Server) runQueue(ctx context.Context) {
 			n = len(all)
 		}
 		if err := s.runQueueOf(ctx, owner); err != nil && ctx.Err() == nil {
-			s.log.Warn("queue: could not look at the sandboxes that wait", "owner", owner, "err", err)
+			s.log.WarnContext(ctx, "queue: could not look at the sandboxes that wait", "owner", owner, "err", err)
 		}
 		all = all[n:]
 	}
@@ -389,7 +389,7 @@ func (s *Server) expireQueued(ctx context.Context, w store.QueuedSandbox) {
 		return // somebody else is at it, or it is gone
 	}
 	if err := s.endQueued(ctx, w.Sandbox, claim, queueTimeout, ""); err != nil && !errors.Is(err, store.ErrNotFound) {
-		s.log.Warn("queue: a sandbox that waited too long is still there", "sandbox", w.Sandbox.ID, "err", err)
+		s.log.WarnContext(ctx, "queue: a sandbox that waited too long is still there", "sandbox", w.Sandbox.ID, "err", err)
 	}
 }
 
@@ -466,7 +466,7 @@ func (s *Server) makeClaimed(ctx context.Context, w store.QueuedSandbox, q *queu
 		err = json.Unmarshal([]byte(plain), &kept)
 	}
 	if err != nil {
-		s.log.Error("queue: a request can't be read", "sandbox", q.id, "err", err)
+		s.log.ErrorContext(ctx, "queue: a request can't be read", "sandbox", q.id, "err", err)
 		return &apiError{code: http.StatusBadRequest, msg: "the server can't read the request any more"}
 	}
 	c, err := s.callerAgain(ctx, w.Sandbox, kept)
@@ -554,7 +554,7 @@ func (s *Server) failedQueued(w store.QueuedSandbox, q *queueing, placed bool, c
 			w.Sandbox.NodeID = sb.NodeID
 			if !nodeDidNothing(cmp.Or(q.cause, cause)) {
 				if err := s.clearNode(ctx, sb); err != nil {
-					s.log.Warn("queue: a node may have a part of a sandbox that failed, will look again", "sandbox", q.id, "node", sb.NodeID, "err", err)
+					s.log.WarnContext(ctx, "queue: a node may have a part of a sandbox that failed, will look again", "sandbox", q.id, "node", sb.NodeID, "err", err)
 					s.lookSoon(ctx, q.id, q.claim)
 					return
 				}
@@ -562,7 +562,7 @@ func (s *Server) failedQueued(w store.QueuedSandbox, q *queueing, placed bool, c
 		} else if errors.Is(err, store.ErrNotFound) {
 			// It was deleted while its node was at it.
 			if err := s.clearNode(ctx, store.Sandbox{ID: q.id, NodeID: q.node}); err != nil {
-				s.log.Warn("queue: a sandbox that was deleted may still be on its node", "sandbox", q.id, "err", err)
+				s.log.WarnContext(ctx, "queue: a sandbox that was deleted may still be on its node", "sandbox", q.id, "err", err)
 			}
 			return
 		}
@@ -580,7 +580,7 @@ func (s *Server) failedQueued(w store.QueuedSandbox, q *queueing, placed bool, c
 			text = ae.msg
 		}
 		if err := s.endQueued(ctx, w.Sandbox, q.claim, queueError, text); err != nil && !errors.Is(err, store.ErrNotFound) {
-			s.log.Error("queue: a sandbox that can't be started is still there", "sandbox", q.id, "err", err)
+			s.log.ErrorContext(ctx, "queue: a sandbox that can't be started is still there", "sandbox", q.id, "err", err)
 		}
 		return
 	}
@@ -588,10 +588,10 @@ func (s *Server) failedQueued(w store.QueuedSandbox, q *queueing, placed bool, c
 	if ae == nil || ae.limit == nil { // a place shows by itself
 		at := time.Now().UTC().Add(queueRetry)
 		again = &at
-		s.log.Warn("queue: a sandbox could not be started, will retry", "sandbox", q.id, "err", cause)
+		s.log.WarnContext(ctx, "queue: a sandbox could not be started, will retry", "sandbox", q.id, "err", cause)
 	}
 	if err := s.cfg.Store.RequeueSandbox(ctx, q.id, q.claim, again, tried); err != nil && !errors.Is(err, store.ErrNotFound) {
-		s.log.Warn("queue: a sandbox is not back in the queue, will look again", "sandbox", q.id, "err", err)
+		s.log.WarnContext(ctx, "queue: a sandbox is not back in the queue, will look again", "sandbox", q.id, "err", err)
 	}
 }
 
@@ -612,13 +612,13 @@ func (s *Server) recoverQueued(w store.QueuedSandbox) {
 		err = s.cfg.Store.EndQueued(ctx, id, claim)
 	} else if err == nil {
 		if err = s.clearNode(ctx, sb); err == nil {
-			s.log.Info("queue: a sandbox whose gateway went away is back in the queue", "sandbox", id)
+			s.log.InfoContext(ctx, "queue: a sandbox whose gateway went away is back in the queue", "sandbox", id)
 			err = s.cfg.Store.RequeueSandbox(ctx, id, claim, nil, false)
 			s.kickQueue()
 		}
 	}
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		s.log.Warn("queue: a sandbox whose gateway went away can't be cleared yet, will retry", "sandbox", id, "node", sb.NodeID, "err", err)
+		s.log.WarnContext(ctx, "queue: a sandbox whose gateway went away can't be cleared yet, will retry", "sandbox", id, "node", sb.NodeID, "err", err)
 		s.lookSoon(ctx, id, claim)
 	}
 }

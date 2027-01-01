@@ -285,7 +285,7 @@ func (n *Node) syncDisk(ctx context.Context, e *entry) {
 		err = errors.New(brief(cmp.Or(res.Stderr, res.Error)))
 	}
 	if err != nil {
-		n.log.Warn("the last writes of a sandbox may not be in its snapshot", "sandbox", e.id, "err", err)
+		n.log.WarnContext(ctx, "the last writes of a sandbox may not be in its snapshot", "sandbox", e.id, "err", err)
 	}
 }
 
@@ -413,6 +413,6 @@ func (n *Node) cleanupPrefix(store snapshot.SnapshotStore, prefix string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := n.deletePrefix(ctx, store, prefix); err != nil {
-		n.log.Warn("snapshot cleanup failed", "prefix", prefix, "err", err)
+		n.log.WarnContext(ctx, "snapshot cleanup failed", "prefix", prefix, "err", err)
 	}
 }

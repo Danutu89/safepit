@@ -93,7 +93,7 @@ func (s *Server) reapRound(r *reaping, now time.Time) {
 	}
 	list, err := s.cfg.Store.ListSandboxes(ctx, "")
 	if err != nil {
-		s.log.Warn("reaper: list sandboxes failed", "err", err)
+		s.log.WarnContext(ctx, "reaper: list sandboxes failed", "err", err)
 		return
 	}
 	if s.loopCtx.Err() != nil {
@@ -174,7 +174,7 @@ func (s *Server) reapOver(ctx context.Context, sb store.Sandbox, now time.Time) 
 		why = cmp.Or(cur.EndReason, why)
 	}
 	if err := s.destroySandbox(dctx, sb, why); err != nil {
-		s.log.Warn("reaper: destroy expired sandbox failed, will retry", "sandbox", sb.ID, "err", err)
+		s.log.WarnContext(ctx, "reaper: destroy expired sandbox failed, will retry", "sandbox", sb.ID, "err", err)
 		return
 	}
 	if stuck && sb.ParentID != "" {
@@ -183,7 +183,7 @@ func (s *Server) reapOver(ctx context.Context, sb store.Sandbox, now time.Time) 
 			s.cleanupForkSnapshots(nc, "sandboxes/"+sb.ID+"/fork/")
 		}
 	}
-	s.log.Info("reaper: destroyed sandbox", "sandbox", sb.ID, "abandoned_create", stuck)
+	s.log.InfoContext(ctx, "reaper: destroyed sandbox", "sandbox", sb.ID, "abandoned_create", stuck)
 }
 
 // reapIdle deletes those of list, all on node, that nobody called for their
@@ -201,7 +201,7 @@ func (s *Server) reapIdle(ctx context.Context, r *reaping, node string, list []s
 	err = nc.do(lctx, http.MethodGet, "/internal/v1/sandboxes", nil, &held)
 	cancel()
 	if err != nil {
-		s.log.Warn("reaper: list the sandboxes of a node failed", "node", node, "err", err)
+		s.log.WarnContext(ctx, "reaper: list the sandboxes of a node failed", "node", node, "err", err)
 		return
 	}
 	seen := make(map[string]proto.NodeSandbox, len(held))
@@ -222,10 +222,10 @@ func (s *Server) reapIdle(ctx context.Context, r *reaping, node string, list []s
 		var ae *apiError
 		switch {
 		case err == nil:
-			s.log.Info("reaper: deleted idle sandbox", "sandbox", sb.ID)
+			s.log.InfoContext(ctx, "reaper: deleted idle sandbox", "sandbox", sb.ID)
 		case errors.As(err, &ae) && ae.code == http.StatusConflict: // called meanwhile
 		default: // 404: the node is older than this gateway
-			s.log.Warn("reaper: delete idle sandbox failed, will retry", "sandbox", sb.ID, "node", node, "err", err)
+			s.log.WarnContext(ctx, "reaper: delete idle sandbox failed, will retry", "sandbox", sb.ID, "node", node, "err", err)
 		}
 	})
 }
@@ -297,7 +297,7 @@ func (s *Server) destroyWith(ctx context.Context, sb store.Sandbox, why string, 
 	// at it.
 	if leases != nil {
 		if err := leases.ReleaseLease(ctx, destroyMark(sb.ID), markDestroy); err != nil {
-			s.log.Warn("the mark of a destroyed sandbox is still in the store", "sandbox", sb.ID, "err", err)
+			s.log.WarnContext(ctx, "the mark of a destroyed sandbox is still in the store", "sandbox", sb.ID, "err", err)
 		}
 	}
 	return nil

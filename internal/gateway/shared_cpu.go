@@ -58,7 +58,7 @@ func (s *Server) usedConstantly(ctx context.Context, nodeID string, evs []proto.
 		if err := s.cfg.Store.LimitCPU(ctx, sb.OwnerID, at, at.Add(min(l.Until.Sub(told.At), proto.MaxCPULimited))); err != nil {
 			return err
 		}
-		s.log.Info("a sandbox used all of its vCPUs for too long, so those of its owner have 1 each for a while", "owner", sb.OwnerID, "sandbox", sb.ID, "node", nodeID, "until", l.Until)
+		s.log.InfoContext(ctx, "a sandbox used all of its vCPUs for too long, so those of its owner have 1 each for a while", "owner", sb.OwnerID, "sandbox", sb.ID, "node", nodeID, "until", l.Until)
 		kick = true
 	}
 	if kick {

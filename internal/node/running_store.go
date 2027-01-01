@@ -261,7 +261,7 @@ func (n *Node) awaitMemory(e *entry) {
 	ctx, cancel := context.WithTimeout(context.Background(), leaveMemoryTimeout)
 	defer cancel()
 	if err := ml.WaitMemory(ctx, e.vm()); err != nil {
-		n.log.Error("a sandbox that just woke can't be left running: it is destroyed", "sandbox", e.id, "err", err)
+		n.log.ErrorContext(ctx, "a sandbox that just woke can't be left running: it is destroyed", "sandbox", e.id, "err", err)
 	}
 }
 

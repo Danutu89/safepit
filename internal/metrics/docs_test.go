@@ -21,6 +21,7 @@ func everything() *Registry {
 	AddProcess(r, "v", time.Now())
 	AddBackup(r, "stamp")
 	AddHost(r, os.TempDir(), 0)
+	NewTelemetry(r)
 	return r
 }
 

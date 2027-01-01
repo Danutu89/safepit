@@ -25,6 +25,10 @@ Run `sp server -h` or `sp join -h` to print the current flags for your binary.
 | `--admin-listen` | off | Address for the [admin API](ADMIN-API.md), with the TLS of the gateway. Whoever has an admin token can do everything there: keep it on loopback or a private network |
 | `--metrics-listen` | off | Private `IP:port` for [metrics](METRICS.md) in the format of Prometheus (also `sp join`). It needs no key, so a public address, `0.0.0.0` and names are refused |
 | `--backup-stamp` | off | File that your backup touches each time it ends well, for the [alert on an old one](METRICS.md#age-of-the-backup). Needs `--metrics-listen` |
+| `--otel-endpoint` | `$OTEL_EXPORTER_OTLP_ENDPOINT` (off) | URL of an OpenTelemetry collector or service that takes OTLP over HTTP: [traces, metrics and logs](METRICS.md#opentelemetry-traces-metrics-and-logs) go to its `/v1/traces`, `/v1/metrics`, `/v1/logs` (also `sp join`) |
+| `--otel-headers-file` | `$SAFEPIT_OTEL_HEADERS_FILE` | File of the headers that it needs, such as the token, as `name=value`, one per line; beside those of `$OTEL_EXPORTER_OTLP_HEADERS`. The headers have no flag of their own |
+| `--otel-service-name` | `$OTEL_SERVICE_NAME` (`safepit-server`, `safepit-gateway` or `safepit-node`) | `service.name` of what is sent |
+| `--otel-resource-attributes` | `$OTEL_RESOURCE_ATTRIBUTES` | `key=value,…` of this process, such as `deployment.environment.name=staging` |
 | `--login-url` | off | `https://` address of a service where people log in, for `sp login`. The service makes the API key; [what it has to do](ADMIN-API.md#login-with-a-browser) |
 | `--browser-origins` | none | Origins of the web pages that may open terminals and files with [browser tokens](ADMIN-API.md#browser-tokens), separated by commas, such as `https://app.example.com`. Exact: no wildcards, and `http://` only for `localhost`. The same on every gateway |
 | `--region` | `$SAFEPIT_REGION`, else none | Name of the [region](#regions) that this installation is, such as `eu`. It is in the API keys and join tokens made here |
@@ -41,6 +45,8 @@ Run `sp server -h` or `sp join -h` to print the current flags for your binary.
 **`--public-url`:** When `localhost` cannot reach `--listen` (for example, a specific bind IP or port `0`), the default becomes the bound `--listen` address.
 
 **`--metrics-listen`:** Takes an IP address of loopback, a private network, a link, or `100.64.0.0/10`. Each process needs its own port: with several replicas on one server, `--reuse-port` shares `--listen` and never this one. After `sp server handover` the new process has the port and goes on counting where the old one was.
+
+**`--otel-endpoint`:** The other variables of OpenTelemetry apply too: the sampler, the intervals, the queue, `none` for one signal ([METRICS.md](METRICS.md#send-them-to-a-service)). A bad value, `grpc`, or a URL with a password stops the start with an error. A service that is down never does: Safepit drops what it can't send and warns once a minute.
 
 **`--preview-dns`:** Answers UDP DNS queries for `<port>-<id>.safepit.<domain>` with the bound IP and refuses all other names. Requires `--domain`. Used for VPN split DNS ([INSTALL.md](INSTALL.md#with-tailscale)). If the IP is not assigned to the host yet, the server waits for it.
 

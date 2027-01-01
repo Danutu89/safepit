@@ -479,7 +479,7 @@ func (n *Node) checkProbe(ctx context.Context, id string, need *moveNeeds) error
 		b, err = io.ReadAll(io.LimitReader(rc, 1<<10))
 	}
 	if err != nil {
-		n.log.Error("a move: the snapshot store can't be read", "sandbox", id, "err", err)
+		n.log.ErrorContext(ctx, "a move: the snapshot store can't be read", "sandbox", id, "err", err)
 		return unable("node %s can't read its snapshot store; its log says why", n.cfg.ID)
 	}
 	if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) != need.ProbeSum {
@@ -708,7 +708,7 @@ func (n *Node) MoveOut(ctx context.Context, id string, req proto.MoveOut) (*prot
 		return nil, err
 	}
 	out = true
-	n.log.Info("the sandbox moves away", "sandbox", id, "to", req.To, "move", req.MoveID, "was", k.State)
+	n.log.InfoContext(ctx, "the sandbox moves away", "sandbox", id, "to", req.To, "move", req.MoveID, "was", k.State)
 	return n.sealBundle(ctx, e, k, req.Key)
 }
 
@@ -758,13 +758,13 @@ func (n *Node) sleepToMove(ctx context.Context, e *entry, k *moveMark) (err erro
 		e.carried = false
 		if state == proto.StateRunning {
 			if werr := n.goOn(ctx, e); werr != nil {
-				n.log.Error("a sandbox that did not move is asleep", "sandbox", e.id, "err", werr)
+				n.log.ErrorContext(ctx, "a sandbox that did not move is asleep", "sandbox", e.id, "err", werr)
 			}
 			e.heldUntil.Store(0)
 			e.lastActive.Store(last)
 		} else if state == proto.StateHibernated && !e.recorded {
 			if rerr := n.record(e, e.policy, e.spec); rerr != nil {
-				n.log.Error("a hibernated sandbox has no record", "sandbox", e.id, "err", rerr)
+				n.log.ErrorContext(ctx, "a hibernated sandbox has no record", "sandbox", e.id, "err", rerr)
 			}
 		}
 		if e.state.get() == proto.StatePaused {
@@ -818,7 +818,7 @@ func (n *Node) sleepToMove(ctx context.Context, e *entry, k *moveMark) (err erro
 	}
 	if err := n.records.saveMark(e.id, k); err != nil {
 		if derr := n.records.dropMark(e.id); derr != nil {
-			n.log.Error("the mark of a move that is not one may be back after a restart", "sandbox", e.id, "err", derr)
+			n.log.ErrorContext(ctx, "the mark of a move that is not one may be back after a restart", "sandbox", e.id, "err", derr)
 		}
 		return fmt.Errorf("node: mark of a move: %w", err)
 	}
@@ -826,12 +826,12 @@ func (n *Node) sleepToMove(ctx context.Context, e *entry, k *moveMark) (err erro
 	n.records.step("move marked")
 	if state != proto.StateHibernated {
 		if err := n.cfg.Runtime.Destroy(ctx, e.vm()); err != nil && !errors.Is(err, runtime.ErrNotFound) {
-			n.log.Warn("the VM of a sandbox that moves is still there, paused", "sandbox", e.id, "err", err)
+			n.log.WarnContext(ctx, "the VM of a sandbox that moves is still there, paused", "sandbox", e.id, "err", err)
 			e.leftover = true // the settle tries again
 		}
 		e.state.set(proto.StateHibernated)
 		if err := n.unkeep(e); err != nil {
-			n.log.Warn("a move: the running record is still there", "sandbox", e.id, "err", err)
+			n.log.WarnContext(ctx, "a move: the running record is still there", "sandbox", e.id, "err", err)
 		}
 	}
 	n.stopProxy(e)
@@ -884,7 +884,7 @@ func (n *Node) bundleOf(ctx context.Context, e *entry, r *hibernateRecord, state
 	runs := h.runs
 	if h.saved {
 		if runs, err = n.readHistory(e.id); err != nil {
-			n.log.Warn("the exec history of a sandbox that moves is lost", "sandbox", e.id, "err", err)
+			n.log.WarnContext(ctx, "the exec history of a sandbox that moves is lost", "sandbox", e.id, "err", err)
 		}
 	}
 	b.History, _ = outputs(runs)
@@ -1040,7 +1040,7 @@ func (n *Node) comeIn(ctx context.Context, id string, k *moveMark, get func() (*
 	}
 	k.done.Store(true)
 	n.records.step("arrived")
-	n.log.Info("a sandbox arrives", "sandbox", id, "move", k.Move)
+	n.log.InfoContext(ctx, "a sandbox arrives", "sandbox", id, "move", k.Move)
 	return nil
 }
 
@@ -1089,7 +1089,7 @@ func (n *Node) MoveSettle(ctx context.Context, id string, req proto.MoveSettle) 
 		// Settled before, or it never began here.
 		if e, ok := n.get(id); ok && n.gone(id) == nil {
 			if !req.Yours {
-				n.log.Error("a sandbox that is said to be another node's is here, in no move: it stays", "sandbox", id, "move", req.MoveID)
+				n.log.ErrorContext(ctx, "a sandbox that is said to be another node's is here, in no move: it stays", "sandbox", id, "move", req.MoveID)
 			}
 			return &proto.MoveSettled{State: e.state.get()}, nil
 		}
@@ -1130,7 +1130,7 @@ func (n *Node) MoveSettle(ctx context.Context, id string, req proto.MoveSettle) 
 		if err := n.forgetMoved(e, k); err != nil {
 			return nil, err
 		}
-		n.log.Info("a sandbox is another node's now", "sandbox", id, "move", req.MoveID)
+		n.log.InfoContext(ctx, "a sandbox is another node's now", "sandbox", id, "move", req.MoveID)
 		return &proto.MoveSettled{}, nil
 	}
 	if err := n.records.dropMark(id); err != nil {
@@ -1139,11 +1139,11 @@ func (n *Node) MoveSettle(ctx context.Context, id string, req proto.MoveSettle) 
 	n.records.step("settled")
 	n.moves.unmark(id, k) // who comes now waits for the lock
 	n.kickSleeps()
-	n.log.Info("a move ended here", "sandbox", id, "move", req.MoveID)
+	n.log.InfoContext(ctx, "a move ended here", "sandbox", id, "move", req.MoveID)
 	out := &proto.MoveSettled{}
 	if k.State == proto.StateRunning {
 		if err := n.wakeMoved(ctx, e); err != nil {
-			n.log.Error("a sandbox does not wake after its move", "sandbox", id, "err", err)
+			n.log.ErrorContext(ctx, "a sandbox does not wake after its move", "sandbox", id, "err", err)
 			out.Error = shownError(err)
 		}
 		e.heldUntil.Store(0)

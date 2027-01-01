@@ -267,7 +267,7 @@ func (n *Node) eventLoop(ctx context.Context, jc JoinConfig) {
 	for {
 		evs, dropped := n.events.next()
 		if dropped > 0 {
-			n.log.Warn("the gateway was away for too long: the oldest sandbox events are lost to its webhooks", "events", dropped)
+			n.log.WarnContext(ctx, "the gateway was away for too long: the oldest sandbox events are lost to its webhooks", "events", dropped)
 		}
 		if len(evs) == 0 {
 			select {
@@ -289,7 +289,7 @@ func (n *Node) eventLoop(ctx context.Context, jc JoinConfig) {
 			return
 		}
 		// A token that is refused is the heartbeat's to renew.
-		n.log.Debug("sandbox events not sent, will retry", "err", err)
+		n.log.DebugContext(ctx, "sandbox events not sent, will retry", "err", err)
 		sleepCtx(ctx, backoff)
 		backoff = nextBackoff(backoff, reconnectBackoffMax)
 	}

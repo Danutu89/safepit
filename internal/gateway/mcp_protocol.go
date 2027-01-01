@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Danutu89/safepit/internal/telemetry"
 	"github.com/Danutu89/safepit/internal/version"
 )
 
@@ -214,7 +215,14 @@ func (s *Server) serveMCP(w http.ResponseWriter, r *http.Request, ep mcpEndpoint
 			fail(http.StatusOK, &rpcError{Code: rpcInvalidParams, Message: "unknown tool: " + p.Name})
 			return
 		}
-		content, failed := ep.checkedCall(r, p.Name, p.Arguments)
+		// The name of the tool, never its arguments or what it answers.
+		ctx, span := telemetry.Start(r.Context(), "mcp tools/call "+p.Name, telemetry.String("mcp.method.name", req.Method), telemetry.String("gen_ai.tool.name", p.Name))
+		content, failed := ep.checkedCall(r.WithContext(ctx), p.Name, p.Arguments)
+		span.Set(telemetry.Bool("safepit.mcp.is_error", failed))
+		if failed {
+			span.SetStatus(true, "the tool answered with an error")
+		}
+		span.End()
 		res := map[string]any{
 			"content": content,
 			"isError": failed,

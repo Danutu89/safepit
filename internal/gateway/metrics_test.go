@@ -14,6 +14,7 @@ import (
 
 	"github.com/Danutu89/safepit/internal/metrics"
 	"github.com/Danutu89/safepit/internal/store"
+	"github.com/Danutu89/safepit/internal/telemetry"
 )
 
 func countingServer(t *testing.T) (*Server, func() string) {
@@ -160,10 +161,37 @@ func TestNodeStates(t *testing.T) {
 	}
 }
 
-// BenchmarkRequest is a request without a node, with and without metrics.
+// BenchmarkRequest is a request without a node, with and without metrics: on
+// counts the request, steps also the steps of its spans as a server with
+// --metrics-listen does, and traces sends them over OTLP (to a server that takes
+// them and drops them).
 func BenchmarkRequest(b *testing.B) {
-	for name, m := range map[string]*metrics.Gateway{"off": nil, "on": metrics.NewGateway(metrics.New())} {
+	for _, name := range []string{"off", "on", "steps", "traces"} {
 		b.Run(name, func(b *testing.B) {
+			var m *metrics.Gateway
+			reg := metrics.New()
+			if name != "off" {
+				m = metrics.NewGateway(reg)
+			}
+			if name == "steps" {
+				p, err := telemetry.New(telemetry.Config{}, telemetry.Options{Role: "gateway", Metrics: reg})
+				if err != nil {
+					b.Fatal(err)
+				}
+				p.ObserveSpans(metrics.NewTelemetry(reg).Step)
+				p.Start()
+				defer p.Shutdown(context.Background())
+			}
+			if name == "traces" {
+				sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.Copy(io.Discard, r.Body) }))
+				defer sink.Close()
+				p, err := telemetry.New(telemetry.Config{Endpoint: sink.URL, NoMetrics: true, NoLogs: true}, telemetry.Options{Role: "gateway"})
+				if err != nil {
+					b.Fatal(err)
+				}
+				p.Start()
+				defer p.Shutdown(context.Background())
+			}
 			s, err := New(Config{Store: store.NewMemory(), Domain: "x.test", Metrics: m, ReaperInterval: -1})
 			if err != nil {
 				b.Fatal(err)

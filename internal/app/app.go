@@ -33,6 +33,7 @@ import (
 	"github.com/Danutu89/safepit/internal/runtime"
 	"github.com/Danutu89/safepit/internal/snapshot"
 	"github.com/Danutu89/safepit/internal/store"
+	"github.com/Danutu89/safepit/internal/telemetry"
 )
 
 // Config configures a process.
@@ -192,6 +193,9 @@ type Config struct {
 
 	DefaultEgress *proto.EgressPolicy
 	Logger        *slog.Logger
+	// Telemetry is where traces, metrics and logs are sent over OTLP
+	// (telemetry.go); without an endpoint, nowhere.
+	Telemetry telemetry.Config
 
 	// Instance names the server on its data directory, for a handover: "" = the
 	// role. Several gateways of a data directory each need one.
@@ -241,6 +245,7 @@ type App struct {
 	srv80       *http.Server // acme mode: HTTP-01 + redirect to https
 	srvMetrics  *http.Server // --metrics-listen
 	lnMetrics   net.Listener
+	telemetry   *telemetry.Provider // nil: nothing sent
 	cancel      context.CancelFunc
 	stopNode    context.CancelFunc // of a node, which Shutdown lets finish first
 	stopReaper  context.CancelFunc // node.Run
@@ -366,7 +371,10 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 		}
 		a.tmp, cfg.DataDir = d, d
 	}
-	if err = a.openMetrics(&cfg); err != nil {
+	if err = a.openMetrics(&cfg); err == nil {
+		err = a.startTelemetry(&cfg)
+	}
+	if err != nil {
 		if cfg.From != nil {
 			cfg.From.abort(err)
 		}
@@ -407,6 +415,7 @@ func Start(ctx context.Context, cfg Config) (*App, error) {
 		return nil, err
 	}
 	a.serveMetrics()
+	a.knownTelemetry()
 	a.openHandover(&cfg)
 	return a, nil
 }
@@ -1140,6 +1149,7 @@ func (a *App) Shutdown(ctx context.Context) error {
 // the next process adopts. It is idempotent.
 func (a *App) Close() error {
 	a.closeOnce.Do(func() {
+		defer a.stopTelemetry() // last: what the rest says as it ends is sent
 		a.closeHandover()
 		if a.cancel != nil {
 			a.cancel()

@@ -596,7 +596,7 @@ func (f *Firecracker) createReady(ctx context.Context, spec Spec, key string) *I
 		p.missed++
 		p.mu.Unlock()
 		if ctx.Err() == nil {
-			slog.Warn("a ready VM did not work: the sandbox is restored from the template snapshot", "sandbox", spec.ID, "err", err)
+			slog.WarnContext(ctx, "a ready VM did not work: the sandbox is restored from the template snapshot", "sandbox", spec.ID, "err", err)
 		}
 	}
 	f.mu.Lock()
@@ -641,8 +641,8 @@ func (f *Firecracker) giveReady(ctx context.Context, spec Spec, vm *readyVM) err
 	f.mu.Unlock()
 	noteSandbox(l, spec.ID)
 	if err := os.RemoveAll(own.sandboxDir); err != nil {
-		slog.Warn("an empty sandbox directory is still there", "dir", own.sandboxDir, "err", err)
+		slog.WarnContext(ctx, "an empty sandbox directory is still there", "dir", own.sandboxDir, "err", err)
 	}
-	slog.Info("sandbox made from a ready VM", "sandbox", spec.ID, "vm", vm.id)
+	slog.InfoContext(ctx, "sandbox made from a ready VM", "sandbox", spec.ID, "vm", vm.id)
 	return nil
 }

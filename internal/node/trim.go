@@ -67,12 +67,12 @@ func (n *Node) trim(ctx context.Context, e *entry, limit time.Duration) {
 		// The agent of an older template.
 		e.trim.never.Store(vm)
 	case err != nil:
-		n.log.Warn("disk not trimmed", "sandbox", e.id, "took", took, "err", err)
+		n.log.WarnContext(ctx, "disk not trimmed", "sandbox", e.id, "took", took, "err", err)
 	case !res.Supported:
 		// Its VM, or the snapshot it came from, was made without discards.
 		e.trim.never.Store(vm)
 	default:
-		n.log.Debug("disk trimmed", "sandbox", e.id, "bytes", res.Bytes, "all", res.Done, "took", took)
+		n.log.DebugContext(ctx, "disk trimmed", "sandbox", e.id, "bytes", res.Bytes, "all", res.Done, "took", took)
 	}
 }
 
@@ -113,7 +113,7 @@ func (n *Node) trimFirst(ctx context.Context, e *entry) (wait bool) {
 		e.trim.waiting = time.Now()
 	}
 	if time.Since(e.trim.waiting) >= trimWait {
-		n.log.Warn("paused before its disk was trimmed", "sandbox", e.id)
+		n.log.WarnContext(ctx, "paused before its disk was trimmed", "sandbox", e.id)
 		e.trim.waiting = time.Time{}
 		return false
 	}

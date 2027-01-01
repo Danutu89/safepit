@@ -544,7 +544,7 @@ func (g *GVisor) get(id string) (*gvInst, error) {
 	return in, nil
 }
 
-func (g *GVisor) Create(ctx context.Context, spec Spec) (*Instance, error) {
+func (g *GVisor) createVM(ctx context.Context, spec Spec) (*Instance, error) {
 	return g.launch(ctx, spec, g.writeBundle, func(in *gvInst) error { return g.start(ctx, in) })
 }
 
@@ -600,7 +600,7 @@ func (g *GVisor) EgressListen(id string) (net.Listener, error) {
 	return ln, nil
 }
 
-func (g *GVisor) Pause(ctx context.Context, id string) error {
+func (g *GVisor) pauseVM(ctx context.Context, id string) error {
 	in, err := g.get(id)
 	if err != nil {
 		return err
@@ -622,7 +622,7 @@ func (g *GVisor) pause(ctx context.Context, in *gvInst) error {
 	return nil
 }
 
-func (g *GVisor) Resume(ctx context.Context, id string) error {
+func (g *GVisor) resumeVM(ctx context.Context, id string) error {
 	in, err := g.get(id)
 	if err != nil {
 		return err
@@ -642,7 +642,7 @@ func (g *GVisor) Resume(ctx context.Context, id string) error {
 	return nil
 }
 
-func (g *GVisor) Snapshot(ctx context.Context, id string, store snapshot.SnapshotStore, prefix string) (*snapshot.Manifest, error) {
+func (g *GVisor) snapshotVM(ctx context.Context, id string, store snapshot.SnapshotStore, prefix string) (*snapshot.Manifest, error) {
 	in, err := g.get(id)
 	if err != nil {
 		return nil, err
@@ -689,7 +689,7 @@ func readTarFromStore(ctx context.Context, store snapshot.SnapshotStore, key, di
 	return readTar(rc, dir)
 }
 
-func (g *GVisor) Restore(ctx context.Context, spec Spec, store snapshot.SnapshotStore, m *snapshot.Manifest) (*Instance, error) {
+func (g *GVisor) restoreVM(ctx context.Context, spec Spec, store snapshot.SnapshotStore, m *snapshot.Manifest) (*Instance, error) {
 	if m != nil && m.Runtime == g.Name() && m.RootOnly {
 		return g.startFrom(ctx, spec, store, m)
 	}
@@ -757,7 +757,7 @@ func (g *GVisor) discard(ctx context.Context, in *gvInst) error {
 
 // Destroy forgets the sandbox only once it is really gone, so that a failed
 // Destroy can be called again.
-func (g *GVisor) Destroy(ctx context.Context, id string) error {
+func (g *GVisor) destroyVM(ctx context.Context, id string) error {
 	in, err := g.get(id)
 	if err != nil {
 		return err

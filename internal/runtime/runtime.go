@@ -101,6 +101,9 @@ type Instance struct {
 	// GuestTold: Create already gave the guest its environment (with
 	// SAFEPIT_SANDBOX_ID), CA and clock.
 	GuestTold bool
+	// Path is how Create made it, for its span: "ready" (a VM restored ahead of
+	// time), "template-snapshot" (the snapshot of its template) or "boot".
+	Path string
 }
 
 // Runtime runs sandboxes on one node.

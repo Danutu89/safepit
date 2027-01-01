@@ -375,7 +375,7 @@ Keep all non-secret variables in `server.env` present, because the systemd unit 
 
 #### Secrets, private addresses, and TLS in `server.env`
 
-Put secrets in `/etc/safepit/server.env` as environment variables, never in `SAFEPIT_EXTRA_ARGS` or `SAFEPIT_STORE` (those appear in `ps`): `SAFEPIT_JOIN_TOKEN`, `SAFEPIT_PREVIEW_SECRET`, `SAFEPIT_DATABASE_URL`, `SAFEPIT_CLUSTER_SECRET`, and for S3 `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`.
+Put secrets in `/etc/safepit/server.env` as environment variables, never in `SAFEPIT_EXTRA_ARGS` or `SAFEPIT_STORE` (those appear in `ps`): `SAFEPIT_JOIN_TOKEN`, `SAFEPIT_PREVIEW_SECRET`, `SAFEPIT_DATABASE_URL`, `SAFEPIT_CLUSTER_SECRET`, for S3 `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and the token of an OpenTelemetry service in `OTEL_EXPORTER_OTLP_HEADERS`.
 
 Private addresses are blocked by default even when `SAFEPIT_EGRESS_ALLOW` is `*`. To let sandboxes reach private IPs, either set `"block_private": false` in the sandbox's egress policy or add `--egress-allow-private` to `SAFEPIT_EXTRA_ARGS`. The node itself, link-local addresses, and cloud metadata stay blocked in all cases.
 
@@ -548,6 +548,15 @@ EnvironmentFile=/etc/safepit/gateway-1.env
 ```
 
 Then copy [`deploy/prometheus`](../deploy/prometheus) to your Prometheus, put your addresses into `prometheus.yml`, and have your [backup](#upgrade-backup-and-removal) touch the file of `--backup-stamp` when it ended well. [What each alert means](METRICS.md#alerts).
+
+To send traces, metrics and logs to an OpenTelemetry service such as Tracely instead, or as well, put its address and token in the same file and reload ([METRICS.md](METRICS.md#opentelemetry-traces-metrics-and-logs)):
+
+```bash
+# /etc/safepit/server.env (or node.env, gateway.env)
+OTEL_EXPORTER_OTLP_ENDPOINT=https://tracely.example.com
+OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<token>
+OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=production
+```
 
 ### What a stop waits for
 

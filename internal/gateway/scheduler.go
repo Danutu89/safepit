@@ -12,6 +12,7 @@ import (
 
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/store"
+	"github.com/Danutu89/safepit/internal/telemetry"
 )
 
 // ErrNoCapacity is returned when no node can take a sandbox.
@@ -194,7 +195,10 @@ func (s *Server) loads(ctx context.Context, nodes []store.Node) (map[string]stor
 }
 
 // pickNode chooses one of nodes for w, and returns the way to it.
-func (s *Server) pickNode(ctx context.Context, nodes []store.Node, w placing) (store.Node, *nodeConn, error) {
+func (s *Server) pickNode(ctx context.Context, nodes []store.Node, w placing) (_ store.Node, _ *nodeConn, err error) {
+	ctx, span := telemetry.Start(ctx, "gateway.pick_node", telemetry.Int("safepit.nodes.candidates", len(nodes)),
+		telemetry.Int("safepit.nodes.excluded", len(w.not)), telemetry.Bool("safepit.placement.pools", w.limited()))
+	defer span.EndErr(&err)
 	nodes = s.withBeats(nodes)
 	load, err := s.loads(ctx, nodes)
 	if err != nil {
@@ -206,6 +210,7 @@ func (s *Server) pickNode(ctx context.Context, nodes []store.Node, w placing) (s
 	if err != nil {
 		return store.Node{}, nil, err
 	}
+	span.Set(telemetry.String("safepit.node.id", n.ID), telemetry.String("safepit.runtime", n.Runtime))
 	nc, err := s.resolveNode(ctx, n.ID)
 	return n, nc, err
 }

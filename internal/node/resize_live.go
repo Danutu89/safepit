@@ -38,10 +38,10 @@ func (n *Node) resizeLive(ctx context.Context, e *entry, next proto.Size) (now p
 		err := do(ctx, e.vm(), to)
 		switch {
 		case err == nil:
-			n.log.Info("sandbox resized while it runs", "sandbox", e.id, "what", what, "from", *has, "to", to)
+			n.log.InfoContext(ctx, "sandbox resized while it runs", "sandbox", e.id, "what", what, "from", *has, "to", to)
 			*has = to
 		case !errors.Is(err, runtime.ErrNoLiveResize):
-			n.log.Warn("a sandbox was not resized while it runs: it needs a restart for that", "sandbox", e.id, "what", what, "from", *has, "to", to, "err", err)
+			n.log.WarnContext(ctx, "a sandbox was not resized while it runs: it needs a restart for that", "sandbox", e.id, "what", what, "from", *has, "to", to, "err", err)
 		}
 	}
 	try("memory_mib", &now.MemoryMiB, next.MemoryMiB, rt.ResizeMemory)
@@ -83,6 +83,6 @@ func (n *Node) undoLive(ctx context.Context, e *entry, was, now proto.Size) {
 		errs = append(errs, rt.ResizeCPUs(ctx, e.vm(), was.VCPUs))
 	}
 	if err := errors.Join(errs...); err != nil {
-		n.log.Error("a sandbox runs in another size than the node has on record", "sandbox", e.id, "record", was, "err", err)
+		n.log.ErrorContext(ctx, "a sandbox runs in another size than the node has on record", "sandbox", e.id, "record", was, "err", err)
 	}
 }

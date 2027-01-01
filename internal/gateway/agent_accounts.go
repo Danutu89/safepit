@@ -193,7 +193,7 @@ func (s *Server) agentAuth(ctx context.Context, c caller, entries []string) (cre
 		}
 		got, err := s.credentials(a.Secret)
 		if err != nil {
-			s.log.Error("an agent account can't be read; was the cluster secret changed?", "owner", c.owner, "account", a.Name, "err", err)
+			s.log.ErrorContext(ctx, "an agent account can't be read; was the cluster secret changed?", "owner", c.owner, "account", a.Name, "err", err)
 			return nil, nil, &apiError{code: http.StatusConflict, msg: fmt.Sprintf("the account %s can't be read; it has to be stored again", e)}
 		}
 		creds = append(creds, got...)

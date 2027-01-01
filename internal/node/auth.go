@@ -82,7 +82,7 @@ func (n *Node) pullAuth(ctx context.Context, e *entry, wipe bool) error {
 			e.auth[agent] = b
 		case errors.As(err, &se) && se.Code < http.StatusInternalServerError:
 			// What the sandbox has there is not a session: the last good one stays.
-			n.log.Warn("agent session not read", "sandbox", e.id, "agent", agent, "err", err)
+			n.log.WarnContext(ctx, "agent session not read", "sandbox", e.id, "agent", agent, "err", err)
 		default:
 			return fmt.Errorf("%s session: %w", agent, err)
 		}

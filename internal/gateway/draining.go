@@ -70,11 +70,11 @@ func (s *Server) StartDraining(ctx context.Context, ownNode string) (others bool
 	defer cancel()
 	// Without a row the next heartbeat makes one, which says it too.
 	if err := s.replicaStore.DrainReplica(ctx, s.replicaID); err != nil && !errors.Is(err, store.ErrNotFound) {
-		s.log.Warn("ha: the other replicas don't know that this one drains", "err", err)
+		s.log.WarnContext(ctx, "ha: the other replicas don't know that this one drains", "err", err)
 	}
 	live, err := s.replicaStore.ListReplicas(ctx, time.Now().UTC().Add(-replicaTTL))
 	if err != nil {
-		s.log.Warn("ha: list replicas failed", "err", err)
+		s.log.WarnContext(ctx, "ha: list replicas failed", "err", err)
 		return true // to wait for nothing is better than to cut something
 	}
 	for _, rt := range live {
@@ -171,7 +171,7 @@ func (s *Server) awaitMoved(ctx context.Context) {
 		}
 		select {
 		case <-limit:
-			s.log.Warn("ha: no other replica has the nodes of this one yet")
+			s.log.WarnContext(ctx, "ha: no other replica has the nodes of this one yet")
 			return
 		case <-ctx.Done():
 			return
@@ -197,7 +197,7 @@ func (s *Server) LeaveCluster(ctx context.Context) {
 		return
 	}
 	if err := s.replicaStore.DeleteReplica(ctx, s.replicaID); err != nil {
-		s.log.Warn("ha: delete replica row failed", "err", err)
+		s.log.WarnContext(ctx, "ha: delete replica row failed", "err", err)
 	}
 	s.handover.mu.Lock()
 	moved := s.handover.movedAt

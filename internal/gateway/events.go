@@ -36,7 +36,7 @@ func (s *Server) eventsOn(ctx context.Context) bool {
 	on, err := s.cfg.Store.EventsOn(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
-			s.log.Warn("events: the store does not say whether they are recorded", "err", err)
+			s.log.WarnContext(ctx, "events: the store does not say whether they are recorded", "err", err)
 		}
 		return false
 	}
@@ -282,7 +282,7 @@ func (s *Server) checkTold(ctx context.Context, nodeID string, tells bool, state
 			return err
 		}
 		if added {
-			s.log.Info("events: added one that the node did not tell", "sandbox", sb.ID, "node", nodeID, "before", cmp.Or(sb.ToldState, "unknown"), "state", state)
+			s.log.InfoContext(ctx, "events: added one that the node did not tell", "sandbox", sb.ID, "node", nodeID, "before", cmp.Or(sb.ToldState, "unknown"), "state", state)
 		}
 	}
 	s.missedMu.Lock()
@@ -323,10 +323,10 @@ func (s *Server) pruneEventsSoon(ctx context.Context, now time.Time) {
 		defer s.pruningEvents.Store(false)
 		n, err := s.cfg.Store.PruneEvents(ctx, now.Add(-s.cfg.EventRetention))
 		if n > 0 {
-			s.log.Info("events: deleted what is past --event-retention", "events", n)
+			s.log.InfoContext(ctx, "events: deleted what is past --event-retention", "events", n)
 		}
 		if err != nil && ctx.Err() == nil {
-			s.log.Warn("events: could not delete everything past --event-retention, will retry", "err", err)
+			s.log.WarnContext(ctx, "events: could not delete everything past --event-retention, will retry", "err", err)
 		}
 	}()
 }

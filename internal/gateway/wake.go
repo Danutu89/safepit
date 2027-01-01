@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Danutu89/safepit/internal/store"
+	"github.com/Danutu89/safepit/internal/telemetry"
 )
 
 // A wake ahead resumes a sandbox before its first call, so that the wait hides
@@ -29,14 +30,15 @@ func (s *Server) handleWake(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	s.wakeAhead(sb, nc, true)
+	s.wakeAhead(telemetry.SpanFrom(r.Context()), sb, nc, true)
 	w.WriteHeader(http.StatusAccepted)
 }
 
 // wakeAhead asks the node of sb to wake it, without waiting. asked is a client
 // that said so; without it the node wakes only what it paused by itself. The
-// client may go: the wake ends on its own, or fails and changes nothing.
-func (s *Server) wakeAhead(sb store.Sandbox, nc *nodeConn, asked bool) {
+// client may go: the wake ends on its own, or fails and changes nothing. Its
+// spans go into the trace of parent, the request that asked, if there is one.
+func (s *Server) wakeAhead(parent *telemetry.Span, sb store.Sandbox, nc *nodeConn, asked bool) {
 	key := sb.NodeID + "/" + sb.ID
 	path := "/internal/v1/sandboxes/" + sb.ID + "/wake-ahead"
 	if asked {
@@ -48,12 +50,12 @@ func (s *Server) wakeAhead(sb store.Sandbox, nc *nodeConn, asked bool) {
 	}
 	go func() {
 		defer s.waking.Delete(key)
-		ctx, cancel := context.WithTimeout(s.baseCtx, wakeTimeout)
+		ctx, cancel := context.WithTimeout(telemetry.ContextWith(s.baseCtx, parent), wakeTimeout)
 		defer cancel()
 		// A node older than this gateway doesn't know it (404): the first call
 		// wakes the sandbox as before.
 		if err := nc.do(ctx, http.MethodPost, path, nil, nil); err != nil && ctx.Err() == nil {
-			s.log.Info("wake ahead failed", "sandbox", sb.ID, "node", nc.id, "err", err)
+			s.log.InfoContext(ctx, "wake ahead failed", "sandbox", sb.ID, "node", nc.id, "err", err)
 		}
 	}()
 }

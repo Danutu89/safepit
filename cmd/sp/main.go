@@ -28,6 +28,7 @@ import (
 	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/runtime"
 	"github.com/Danutu89/safepit/internal/store"
+	"github.com/Danutu89/safepit/internal/telemetry"
 	buildversion "github.com/Danutu89/safepit/internal/version"
 )
 
@@ -219,6 +220,7 @@ type commonFlags struct {
 	gatewayURL  *string
 	snapshots   *string
 	metrics     *string
+	otel        otelFlags
 	sharedCPU   node.CPUSettings
 	resources   node.ResourceSettings
 	labels      proto.NodeLabels
@@ -261,6 +263,7 @@ func addNodeFlags(fs *flag.FlagSet, c *commonFlags) {
 	c.snapshots = fs.String("snapshots", "", "snapshot store: disk:<dir> (default <data-dir>/snapshots) or s3://bucket/prefix?endpoint=…&region=…")
 	c.verbose = fs.Bool("v", false, "debug logs")
 	c.metrics = fs.String("metrics-listen", "", "private IP:port for metrics in the format of Prometheus, without a key; never the public address, e.g. 127.0.0.1:9464 (default: no metrics)")
+	addOtelFlags(fs, &c.otel)
 	c.instance = fs.String("instance", "", "name of this server among those on the same --data-dir, for sp server handover and status (default: the role)")
 	c.handedFor = fs.Duration("handover-timeout", app.DefaultDrainTimeout, "after sp server handover: how long the old process keeps the connections that are still open")
 }
@@ -274,12 +277,14 @@ func hideEnv(fs *flag.FlagSet, name, env string) {
 	f.Usage += " (env $" + env + ")"
 }
 
+// logger writes to stderr and, once telemetry is on, sends the same records
+// over OTLP (telemetry.Handler).
 func logger(verbose bool) *slog.Logger {
 	lvl := slog.LevelInfo
 	if verbose {
 		lvl = slog.LevelDebug
 	}
-	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl}))
+	return slog.New(telemetry.NewHandler(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl})))
 }
 
 func egressPolicy(allow string, allowPrivate bool) *proto.EgressPolicy {
@@ -365,6 +370,10 @@ func cmdServer(args []string) error {
 		return fmt.Errorf("--shutdown-timeout %v: must not be negative (0 = don't wait)", *shutdownTimeout)
 	}
 	if err := checkDrain(fs, *ha, *drainDelay, *drainTimeout); err != nil {
+		return err
+	}
+	otel, err := c.otel.config()
+	if err != nil {
 		return err
 	}
 	if *c.storeKind == "" {
@@ -472,6 +481,7 @@ func cmdServer(args []string) error {
 		ListenExplicit:       listenSet,
 		PublicURLExplicit:    publicURLSet,
 		Logger:               logger(*c.verbose),
+		Telemetry:            otel,
 
 		TemplateSnapshotsTrust: *c.shareTrust,
 		TemplateSnapshotsSign:  *c.shareSign,
@@ -577,6 +587,10 @@ func cmdJoin(args []string) error {
 	if *c.shutdownTimeout < 0 {
 		return fmt.Errorf("--shutdown-timeout %v: must not be negative (0 = don't wait)", *c.shutdownTimeout)
 	}
+	otel, err := c.otel.config()
+	if err != nil {
+		return err
+	}
 	return serve(app.Config{
 		Role:                "node",
 		DataDir:             *c.dataDir,
@@ -609,6 +623,7 @@ func cmdJoin(args []string) error {
 		Snapshots:           *c.snapshots,
 		MetricsListen:       *c.metrics,
 		Logger:              logger(*c.verbose),
+		Telemetry:           otel,
 
 		TemplateSnapshotsTrust: *c.shareTrust,
 		TemplateSnapshotsSign:  *c.shareSign,

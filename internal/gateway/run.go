@@ -173,7 +173,7 @@ func (s *Server) deleteEnded(id string) {
 		err = s.destroySandbox(ctx, sb, sb.EndReason)
 	}
 	if err != nil && !errors.Is(err, store.ErrNotFound) && s.baseCtx.Err() == nil {
-		s.log.Warn("a sandbox whose command has ended is left to the reaper", "sandbox", id, "err", err)
+		s.log.WarnContext(ctx, "a sandbox whose command has ended is left to the reaper", "sandbox", id, "err", err)
 	}
 }
 
@@ -186,7 +186,7 @@ func (s *Server) runLost(ctx context.Context, sb store.Sandbox) {
 	defer s.eventLocks.lock(sb.ID)()
 	how := proto.SandboxRun{State: proto.RunInterrupted, Error: lostError(sb).Error()}
 	if err := s.runEnded(ctx, sb, how, newEvent(ctx, "", "")); err != nil {
-		s.log.Warn("the end of the command of a lost sandbox is not recorded, will retry", "sandbox", sb.ID, "err", err)
+		s.log.WarnContext(ctx, "the end of the command of a lost sandbox is not recorded, will retry", "sandbox", sb.ID, "err", err)
 	}
 }
 

@@ -55,10 +55,10 @@ func (n *Node) pausedByUser(e *entry) error {
 func (n *Node) pauseAgain(ctx context.Context, e *entry) {
 	if err := n.pauseLocked(ctx, e); err != nil {
 		e.setPausedBy(proto.PausedByUser)
-		n.log.Error("a sandbox that a client had paused still runs after a fork of it", "sandbox", e.id, "err", err)
+		n.log.ErrorContext(ctx, "a sandbox that a client had paused still runs after a fork of it", "sandbox", e.id, "err", err)
 		return
 	}
 	if err := n.pausedByUser(e); err != nil {
-		n.log.Error("the pause of a client is not on disk", "sandbox", e.id, "err", err)
+		n.log.ErrorContext(ctx, "the pause of a client is not on disk", "sandbox", e.id, "err", err)
 	}
 }

@@ -380,7 +380,7 @@ func (s *Server) allHooks(ctx context.Context, maxAge time.Duration) []store.Web
 	list, err := s.cfg.Store.ListWebhooks(ctx, "")
 	if err != nil {
 		if ctx.Err() == nil {
-			s.log.Error("webhooks not read, using the last ones known", "err", err)
+			s.log.ErrorContext(ctx, "webhooks not read, using the last ones known", "err", err)
 		}
 		return c.list
 	}
@@ -447,7 +447,7 @@ func (s *Server) addDeliveries(ctx context.Context, ds []store.Delivery) error {
 		return nil
 	}
 	if err := s.cfg.Store.AddDeliveries(ctx, ds); err != nil {
-		s.log.Error("events not recorded for their webhooks", "about", ds[0].OrderKey, "type", ds[0].EventType, "event", ds[0].EventID, "deliveries", len(ds), "err", err)
+		s.log.ErrorContext(ctx, "events not recorded for their webhooks", "about", ds[0].OrderKey, "type", ds[0].EventType, "event", ds[0].EventID, "deliveries", len(ds), "err", err)
 		return err
 	}
 	s.kickWebhooks()

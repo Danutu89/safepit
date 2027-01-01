@@ -5,9 +5,11 @@ go 1.24.0
 require (
 	github.com/jackc/pgx/v5 v5.8.0
 	github.com/pelletier/go-toml/v2 v2.4.3
+	go.opentelemetry.io/proto/otlp v1.9.0
 	golang.org/x/crypto v0.41.0
-	golang.org/x/net v0.42.0
+	golang.org/x/net v0.43.0
 	golang.org/x/sys v0.37.0
+	google.golang.org/protobuf v1.36.10
 	modernc.org/sqlite v1.46.1
 )
 
