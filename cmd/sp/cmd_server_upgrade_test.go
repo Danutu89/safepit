@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -262,7 +264,8 @@ func fakeServerSP(v, pins string) string {
 		"  'version ') echo safepit " + v + " ;;\n" +
 		"  'release handover') [ ! -f \"$SAFEPIT_TEST_MIGRATE.old\" ] || exit 2; echo " + fmt.Sprint(handover.Protocol) + " ;;\n" +
 		"  'migrate --check') [ ! -f \"$SAFEPIT_TEST_MIGRATE\" ] || exit \"$(cat \"$SAFEPIT_TEST_MIGRATE\")\" ;;\n" +
-		"  'migrate '*) ;;\n"
+		"  'migrate '*) ;;\n" +
+		"  'template pull') echo \"$*\" >> \"$SAFEPIT_TEST_MIGRATE.templates\" ;;\n"
 	if pins != "" {
 		s += "  'release pins') cat <<'EOF'\n" + pins + "\nEOF\n ;;\n"
 	}
@@ -853,6 +856,65 @@ func TestServerUpgradeRuntime(t *testing.T) {
 	links(w, "v1.19.0")
 	if len(w.host.calls) != 0 {
 		t.Errorf("calls: %v", w.host.calls)
+	}
+}
+
+// The templates that sp template pull put here get those of the new release, also
+// when it comes from GitHub, where the new sp finds them by itself.
+func TestServerUpgradeTemplates(t *testing.T) {
+	const old, now = "0.1.0", "0.2.0"
+	file := func(name string) string { return name + "-rootfs-" + goruntime.GOARCH + ".tar.gz" }
+	sumOf := func(text string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(text))) }
+	for _, tc := range []struct{ name, from string }{{name: "GitHub"}, {name: "--from", from: "dir"}, {name: "SAFEPIT_DOWNLOAD_URL", from: "url"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newServerWorld(t, old)
+			env := filepath.Join(w.root, "etc/safepit/server.env")
+			w.write("etc/safepit/server.env", strings.Replace(readFile(t, env), "gvisor", "firecracker", 1), 0o600)
+			// base is of the old release, docker has what the new one has, and
+			// coding-agent is from selfhost.sh.
+			for name, from := range map[string]string{"base": "old base", "docker": "docker", "coding-agent": ""} {
+				img := w.write("var/lib/safepit/templates/"+name+"/rootfs.ext4", "image", 0o644)
+				st, err := os.Lstat(img)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if from == "" {
+					w.write("var/lib/safepit/selfhost/template-"+name+"-firecracker", "abc\n", 0o600)
+					continue
+				}
+				w.write("var/lib/safepit/templates/"+name+"/pulled.json", fmt.Sprintf(`{"runtime":"firecracker","sha256":%q,"file":"%d %d %d"}`,
+					sumOf(from), st.Sys().(*syscall.Stat_t).Ino, st.Size(), st.ModTime().UnixNano()), 0o644)
+			}
+			rel := fakeRelease{}
+			dir := w.release(now, func(r fakeRelease) {
+				for _, name := range []string{"base", "docker", "coding-agent"} {
+					r[file(name)] = name
+				}
+				delete(r, "SHA256SUMS")
+				r["SHA256SUMS"] = sumsOf(r)
+				maps.Copy(rel, r)
+			})
+			args, want := []string{"v" + now}, "template pull base --data-dir "+w.data+" --runtime firecracker"
+			switch tc.from {
+			case "":
+				(&fakeGitHub{releases: map[string]fakeRelease{"v" + now: rel}}).serve(t)
+			case "dir":
+				args = []string{"--from", dir}
+				want += " --from " + filepath.Join(dir, file("base")) + " --sha256 " + sumOf("base")
+			case "url":
+				t.Setenv("SAFEPIT_DOWNLOAD_URL", "file://"+dir)
+				want += " --from file://" + dir + "/" + file("base") + " --sha256 " + sumOf("base")
+			}
+			code, out, err := w.run(args...)
+			wantCode(t, code, 0, out, err)
+			got, _ := os.ReadFile(filepath.Join(w.root, "migrate-check.templates"))
+			if string(got) != want+"\n" {
+				t.Errorf("the new sp was asked for %q, want %q\n%s", got, want, out)
+			}
+			if hint := "sudo sp template pull coding-agent --take-over --data-dir " + w.data; !strings.Contains(out, hint) {
+				t.Errorf("no %q in %s", hint, out)
+			}
+		})
 	}
 }
 
