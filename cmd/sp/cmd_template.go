@@ -74,6 +74,8 @@ func cmdTemplatePull(args []string) error {
 	dataDir := fs.String("data-dir", defaultDataDir(), "the data directory of the server")
 	rt := fs.String("runtime", "auto", "what the server runs sandboxes with: auto | firecracker | gvisor")
 	replace := fs.Bool("replace", false, "also replace a template that something else installed, or one of gVisor")
+	takeOver := fs.Bool("take-over", false, "take over a template that selfhost.sh installed, on a server that selfhost.sh doesn't upgrade, such as one with TLS: "+
+		"from then on sp template pull and sp server upgrade upgrade it")
 	from := fs.String("from", "", "take the template from this .tar or .tar.gz `file` or https URL, in the place of the release")
 	sum := fs.String("sha256", "", "the checksum that the file of --from must have")
 	fs.Usage = func() {
@@ -110,12 +112,12 @@ func cmdTemplatePull(args []string) error {
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Hour)
 	defer cancel()
-	return pullTemplate(ctx, pullRequest{name: name, dataDir: *dataDir, runtime: *rt, replace: *replace, from: *from, sum: *sum})
+	return pullTemplate(ctx, pullRequest{name: name, dataDir: *dataDir, runtime: *rt, replace: *replace, takeOver: *takeOver, from: *from, sum: *sum})
 }
 
 type pullRequest struct {
 	name, dataDir, runtime string
-	replace                bool
+	replace, takeOver      bool
 	from, sum              string
 }
 
@@ -155,7 +157,16 @@ func pullTemplate(ctx context.Context, req pullRequest) error {
 		return err
 	}
 	if have.Selfhost {
-		return fmt.Errorf("%s was installed here by selfhost.sh, which also upgrades it: run that again (docs/INSTALL.md)", req.name)
+		if !req.takeOver {
+			return fmt.Errorf("%s was installed here by selfhost.sh, which also upgrades it: run that again (docs/INSTALL.md). "+
+				"On a server that selfhost.sh doesn't upgrade, such as one with TLS, --take-over gives it to sp template pull", req.name)
+		}
+		if req.name == "coding-agent" && req.from == "" && !req.replace {
+			return errors.New("the coding-agent template that selfhost.sh installed here may have Claude Code and Antigravity CLI, " +
+				"which only their makers may distribute, so the one of the release is without them. Nothing was changed; " +
+				"to take it over anyway, without them, add --replace")
+		}
+		req.replace = true // its files are of selfhost.sh, not of sp template pull
 	}
 
 	src, err := findTemplate(ctx, req)
@@ -206,6 +217,12 @@ func pullTemplate(ctx context.Context, req pullRequest) error {
 		return nothingChanged(err)
 	}
 	fmt.Fprintf(cliOut, "installed template %s for %s in %s\n", req.name, rt, filepath.Join(req.dataDir, "templates", req.name))
+	if have.Selfhost {
+		if err := dir.Disown(req.name, rt); err != nil {
+			return fmt.Errorf("the template is installed, but selfhost.sh still counts it as its own: %w", err)
+		}
+		fmt.Fprintln(cliErr, "From now on sp template pull and sp server upgrade upgrade it, and selfhost.sh leaves it as it is.")
+	}
 	if have.Installed {
 		fmt.Fprintln(cliErr, "New sandboxes start from it. Those that exist keep what they have; sp rebuild <id> gives one the new files.")
 	} else {

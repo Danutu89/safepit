@@ -192,6 +192,16 @@ func (d *Dir) State(name, runtime string) (State, error) {
 	return s, nil
 }
 
+// Disown has selfhost.sh no longer count a template for a runtime as its own,
+// once something else installed it.
+func (d *Dir) Disown(name, runtime string) error {
+	err := os.Remove(filepath.Join(d.data, "selfhost", "template-"+name+"-"+runtime))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 // --- the archive ---------------------------------------------------------------
 
 // Archive is a file for a download, on the disk of the templates. It has no
