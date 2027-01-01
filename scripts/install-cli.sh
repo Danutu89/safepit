@@ -31,6 +31,8 @@ main() {
 
   WANT=""
   SERVER=""
+  LOGIN=""
+  SKILLS=1
   EDIT_PATH=1
   UNINSTALL=0
   TMP=""
@@ -72,11 +74,17 @@ Arguments:
 Options:
   --server USER@HOST  then link sp to the server that selfhost.sh installed there
                       ("sp connect"): key and SSH, with the ssh you use for it
+  --url URL           then log sp in to the server at URL with the API key in
+                      SAFEPIT_API_KEY. A login to another server stays as it is
+  --no-skills         do not teach the coding agents on this computer to use sp
+                      (by default "sp skills install" does: one file for each of
+                      ~/.claude and ~/.agents, and never over one you changed)
   --no-modify-path    leave the startup file of your shell alone
   --uninstall         remove sp and the lines added to startup files, nothing else
   -h, --help          this help
 
 Environment:
+  SAFEPIT_API_KEY       the key for --url
   SAFEPIT_INSTALL       install to $SAFEPIT_INSTALL/bin (default: ~/.safepit)
   SAFEPIT_DOWNLOAD_URL  a release directory to use instead of GitHub: https, or
                         file:///absolute/path for one on this machine
@@ -95,6 +103,17 @@ EOF
         SERVER=$2
         shift
         ;;
+      --url)
+        [ "$#" -ge 2 ] || die "--url needs the URL of a server"
+        case "$2" in
+          *[[:space:]]*) die "--url needs the URL of a server" ;;
+          https://?*|http://?*) ;;
+          *) die "--url needs the URL of a server, with https://" ;;
+        esac
+        LOGIN=$2
+        shift
+        ;;
+      --no-skills) SKILLS=0 ;;
       --no-modify-path) EDIT_PATH=0 ;;
       --uninstall) UNINSTALL=1 ;;
       -h|--help) usage; exit 0 ;;
@@ -116,7 +135,9 @@ EOF
     esac
     shift
   done
-  [ "$UNINSTALL" -eq 0 ] || [ -z "$SERVER" ] || die "--uninstall takes no --server"
+  [ "$UNINSTALL" -eq 0 ] || [ -z "$SERVER$LOGIN" ] || die "--uninstall takes no --server and no --url"
+  [ -z "$SERVER" ] || [ -z "$LOGIN" ] || die "give --server or --url, not both"
+  [ -z "$LOGIN" ] || [ -n "${SAFEPIT_API_KEY:-}" ] || die "--url needs the API key in the variable SAFEPIT_API_KEY of this script"
   if [ -z "$WANT" ] && [ -z "${SAFEPIT_DOWNLOAD_URL:-}" ] && [ "$UNINSTALL" -eq 0 ]; then
     WANT=$RELEASE
   fi
@@ -313,7 +334,7 @@ EOF
         warn "remove the lines after \"$MARK_START\" from $f yourself: it has no \"$MARK_END\", or cannot be written"
       fi
     done
-    log "everything else was kept: the login of sp, and what a local server wrote to its data directory"
+    log "everything else was kept: the login of sp, safepit/SKILL.md in the skills folders of coding agents, and what a local server wrote to its data directory"
     exit 0
   fi
 
@@ -528,8 +549,17 @@ EOF
     log ""
     log "note: there is another sp, at $found; until PATH is changed, that one runs"
   fi
+  # sp says what it wrote. Without the skill sp works as well.
+  if [ "$SKILLS" -eq 1 ]; then
+    "$BIN" skills install --auto < /dev/null ||
+      warn "the skill for coding agents was not installed; to try again: $BIN skills install"
+  fi
   log ""
-  if [ -n "$SERVER" ]; then
+  if [ -n "$LOGIN" ]; then
+    # On stdin: an argument can be seen by others on this computer.
+    printf '%s\n' "$SAFEPIT_API_KEY" | SAFEPIT_API_KEY="" "$BIN" login --keep --url "$LOGIN" ||
+      die "sp is installed, but not logged in (above). To try again: $BIN login --url $LOGIN"
+  elif [ -n "$SERVER" ]; then
     # This script may be on stdin, and sp asks on it for a password of sudo.
     answers=/dev/null
     # shellcheck disable=SC2188 # only whether it opens

@@ -622,9 +622,12 @@ func (s *Server) nodeToldAtOnce(ctx context.Context, nodeID string, told []proto
 	for _, ev := range told {
 		switch ev.Type {
 		case proto.EventSandboxStarted, proto.EventSandboxPaused, proto.EventSandboxStopped, proto.EventSandboxError,
-			proto.EventSandboxCPULimited, proto.EventSandboxCPURestored:
+			proto.EventSandboxCPULimited, proto.EventSandboxCPURestored, proto.EventSandboxResized:
 			if ev, ok := checked(ev); ok {
-				ev.Run, ev.CPULimit = nil, toldCPULimit(ev)
+				ev.Run, ev.CPULimit, ev.Size = nil, toldCPULimit(ev), toldSize(ev)
+				if ev.Type == proto.EventSandboxResized && ev.Size == nil {
+					continue
+				}
 				evs, ids = append(evs, ev), append(ids, ev.SandboxID)
 			}
 		}
@@ -649,6 +652,12 @@ func (s *Server) nodeToldAtOnce(ctx context.Context, nodeID string, told []proto
 	evs = slices.DeleteFunc(evs, func(ev proto.NodeEvent) bool { _, ok := byID[ev.SandboxID]; return !ok })
 	if len(evs) == 0 {
 		return nil
+	}
+	for _, ev := range evs { // a node tells of each resize, so the last one holds
+		if sb := byID[ev.SandboxID]; ev.Size != nil {
+			s.noteSize(ctx, &sb, ev.Size)
+			byID[sb.ID] = sb
+		}
 	}
 	if s.eventsOn(ctx) {
 		var stream []store.Event

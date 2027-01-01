@@ -22,6 +22,7 @@ It then prints the host `<id>.safepit`. The SSH user is `dev`, with no password.
 | Agents | Claude Code 2.1.357, Codex 0.180.0, Gemini CLI 0.74.1, OpenCode 1.19.6, Antigravity CLI (`agy`) 1.6.3 |
 | Languages | Node 24, Python 3.13 (`pip`, `venv`), Go 1.27, gcc, make |
 | Tools | git, ripgrep, jq, curl, ssh client |
+| Skill | How to work [in a sandbox](../../docs/CLI.md#sp-skills) and ask for a larger one, for `root` and `dev` |
 | SSH | `sshd` on `127.0.0.1:22` for editors, as `dev` ([below](#ssh)) |
 | Databases | Postgres 17, Redis |
 | Default size | 2 vCPUs, 2 GiB RAM, 4 GiB disk quota (override with `--vcpus`, `--memory`, `--disk`); ~2.8 GB image (8G sparse ext4) |

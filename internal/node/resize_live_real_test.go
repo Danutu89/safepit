@@ -87,8 +87,45 @@ func TestRealFirecrackerResizeWithoutRestart(t *testing.T) {
 		}
 		size("1", "256")
 	}
+	// Larger for a while: for as long as something works, also once the time is over,
+	// and no program ends when it gets smaller again.
+	if s := resize(proto.ResizeRequest{VCPUs: 2, MemoryMiB: 512, RevertAfterSec: 60}); s.SizeRevert == nil || s.SizeRevert.MemoryMiB != 256 {
+		t.Fatalf("it gets back %+v", s.SizeRevert)
+	}
+	size("2", "512")
+	sh("(while :; do :; done) >/dev/null 2>&1 & echo $! > /run/build")
+	look := func(now time.Time) *proto.NodeSandbox {
+		t.Helper()
+		e, err := n.lock("grow")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer e.op.Unlock()
+		e.reverting.look = time.Time{}
+		n.tendRevert(ctx, e, now)
+		return n.view(e)
+	}
+	late := time.Now().Add(time.Hour)
+	look(late)
+	for range 5 { // it is the time that the CPUs work, so this one is real
+		time.Sleep(time.Second)
+		late = late.Add(time.Second)
+		if s := look(late); s.Size.VCPUs != 2 || s.SizeRevert == nil || s.SizeRevert.WaitsFor != proto.RevertWaitsCPU {
+			t.Fatalf("with a build that runs: %+v, %+v", s.Size, s.SizeRevert)
+		}
+	}
+	sh("kill $(cat /run/build)")
+	var s *proto.NodeSandbox
+	for range 9 {
+		late = late.Add(revertLook)
+		s = look(late)
+	}
+	if s.SizeRevert != nil || s.NextSize != nil || s.Size.VCPUs != 1 || s.Size.MemoryMiB != 256 {
+		t.Fatalf("after the build: %+v, gets back %+v, next %+v", s.Size, s.SizeRevert, s.NextSize)
+	}
+	size("1", "256")
 	// It has the CPUs at once, and the memory only after a restart.
-	s := resize(proto.ResizeRequest{VCPUs: 2, MemoryMiB: 1024})
+	s = resize(proto.ResizeRequest{VCPUs: 2, MemoryMiB: 1024})
 	if s.NextSize == nil || s.NextSize.MemoryMiB != 1024 || s.Size.VCPUs != 2 || s.Size.MemoryMiB != 256 {
 		t.Fatalf("the size is %+v, next %+v", s.Size, s.NextSize)
 	}

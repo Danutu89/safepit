@@ -598,9 +598,16 @@ func (n *Node) replaceBy(e, next *entry) {
 	e.vmID.Store(next.vm())
 	e.guestRT.CloseIdleConnections() // they lead to the old one
 	e.proxySrv, e.proxyLn, e.egressAddr = next.proxySrv, next.proxyLn, next.egressAddr
+	was, back, why := e.spec.Size(), next.spec.Revert, proto.ResizedRequest
+	if e.spec.Revert != nil && back == nil && next.spec.Size() == ownSize(e.spec) {
+		why = proto.ResizedRevert
+	}
 	spec := e.spec.Resized(next.spec.Size())
+	spec.Revert = back
 	spec.ID, spec.Name, spec.EgressAddr = next.spec.ID, next.spec.Name, next.egressAddr
 	e.setSpec(spec)
+	e.reverting = revertWatch{}
+	n.tellSize(context.Background(), e, was, why)
 	e.auth, e.authOut = next.auth, next.authOut
 	n.guestTold(e, nil)
 	next.guestRT.CloseIdleConnections()

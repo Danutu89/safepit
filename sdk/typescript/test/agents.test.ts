@@ -201,12 +201,12 @@ test("who paused a sandbox, and leases", async () => {
 });
 
 test("the exec history", async () => {
-  const record = { id: "ex_1", shell: "make", state: "exited", exit_code: 137, oom_killed: true, started_at: AT, duration_ms: 5, truncated: true,
+  const record = { id: "ex_1", shell: "make", state: "exited", exit_code: 137, oom_killed: true, oom_kills: 2, started_at: AT, duration_ms: 5, truncated: true,
     by: { key_id: "key_1", client: { kind: "mcp", name: "claude-code", version: "2.1.0" } } };
   const sb = await sandbox([[record, { id: "ex_0", cmd: ["a", "b"], state: "running", started_at: AT }]], [{ ...record, stdout: "o", stderr: "e" }]);
   const [first, second] = await sb.history();
-  expect([first?.shell, first?.exitCode, first?.oomKilled, first?.truncated, first?.startedAt.toISOString()]).toEqual([
-    "make", 137, true, true, "2026-01-02T03:04:05.000Z",
+  expect([first?.shell, first?.exitCode, first?.oomKilled, first?.oomKills, first?.truncated, first?.startedAt.toISOString()]).toEqual([
+    "make", 137, true, 2, true, "2026-01-02T03:04:05.000Z",
   ]);
   expect([second?.cmd, second?.state, second?.exitCode, second?.oomKilled]).toEqual([["a", "b"], "running", null, false]);
   expect([first?.by, second?.by]).toEqual([{ keyId: "key_1", client: { kind: "mcp", name: "claude-code", version: "2.1.0" }, actor: "" }, null]);
@@ -225,6 +225,11 @@ test("a command killed for memory", async () => {
   const events: ExecEvent[] = [];
   for await (const event of sb.execStream("x")) events.push(event);
   expect(events).toEqual([{ type: "exit", exitCode: 137, oomKilled: true }]);
+  // A child of it was, and it went on.
+  answers = [() => new Response('data: {"type":"exit","exit_code":2,"oom_kills":3}\n\n')];
+  const child: ExecEvent[] = [];
+  for await (const event of sb.execStream("x")) child.push(event);
+  expect(child).toEqual([{ type: "exit", exitCode: 2, oomKills: 3 }]);
 });
 
 test("webhooks", async () => {

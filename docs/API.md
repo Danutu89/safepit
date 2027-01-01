@@ -256,13 +256,25 @@ Disk quota notes: `disk_mib` is a limit (`Spec.DiskMiB`), not a reservation, so 
 <a id="resize"></a>Resize:
 
 - `PATCH /v1/sandboxes/{id}` takes at least one of `vcpus`, `memory_mib`, `disk_mib` and `restart`, such as `{"vcpus": 4, "disk_mib": 20480, "restart": true}`. What is left out stays. A field that is not known returns `400`.
-- More disk is there when the call returns, and a paused or hibernated sandbox wakes for it. CPUs, memory and a smaller disk wait for the next restart or [rebuild](#rebuild). Waking a sandbox is no restart.
+- More disk is there when the call returns, and a paused or hibernated sandbox wakes for it. So are CPUs and memory where the server [changes them without a restart](ARCHITECTURE.md#cpus-and-memory-without-a-restart). Otherwise, as a smaller disk, they wait for the next restart or [rebuild](#rebuild). Waking a sandbox is no restart.
 - The answer, and `GET /v1/sandboxes/{id}`, have `size` and, when something waits, `next_size`: `{vcpus, memory_mib, disk_mib}`. Lists do not have them, nor do runtimes that can't resize.
+- <a id="resize-for-a-while"></a>With `"revert_after_sec": 900` (60 to 86400) the CPUs and the memory are [for a while](#a-size-for-a-while).
 - With `"restart": true` it answers `202` at once and goes on as a rebuild does, with `"kind": "resize"` in `rebuild`. The programs end and all files stay. After `failed` the sandbox has its old size and files.
 - `400` is a size outside the limits (1 to 32 vCPUs, 128 to 1048576 MiB) or more than the server of the sandbox has, or gives out in all.
 - `503` with `"code": "node_full"`: with `"restart": true`, the server has no [room](CONFIGURATION.md#what-a-node-gives-out) for the new size now. Nothing changed, and it may work later.
 - `409` is a disk too small for the files (they need a tenth and 256 MiB more), a runtime other than Firecracker, or a node too old to resize.
 - An API key with [limits](CLI.md#limits-of-an-api-key) resizes only the sandboxes it may use. Its limits have none for sizes.
+
+<a id="a-size-for-a-while"></a>A size for a while, such as for a build:
+
+- `{"vcpus": 8, "memory_mib": 16384, "revert_after_sec": 900}` makes the sandbox larger now, and gives it its own CPUs and memory back later. Its programs go on through both. The disk stays larger.
+- From that time on, the sandbox gets its own size back once all of this holds for a minute: it uses less than 30% of its CPUs, and less than its own size has; the memory that it uses fits its own size; nobody waits for a command or a file transfer. Until then it stays larger, for as long as it takes.
+- The answer and `GET /v1/sandboxes/{id}` have `size_revert`: `{vcpus, memory_mib, at, waits_for?}`. After `at`, `waits_for` says what still needs the larger size: `cpu`, `memory` or `command`.
+- Another request with `revert_after_sec` changes the size, the time, or both; what the sandbox gets back stays its first size. One with `vcpus` or `memory_mib` and without `revert_after_sec` makes the size that it has then its own.
+- A restart and a rebuild start the sandbox in its own size. So does a pause for being idle, before it pauses, also ahead of time. A pause by a client, hibernation, a move to another node and a restart of the node change nothing. A fork is larger for as long as its source.
+- `409`: the sandbox can't get that size without a restart. Then nothing changed, and nothing waits. Also for a size smaller than its own, and with `"code": "node_too_old"` for a node from before this.
+- `503` with `"code": "node_full"`: no room on the server now.
+- The event [`sandbox.resized`](#webhooks) tells of each change.
 
 <a id="rebuild"></a>Rebuild:
 
@@ -559,6 +571,7 @@ A webhook is a URL of yours that Safepit calls when something happens to your sa
 | `sandbox.exited` | The [command that it was made for](ADMIN-API.md#a-sandbox-that-runs-one-command) has ended. `data.run` says how | |
 | `sandbox.cpu_limited` | It has [fewer vCPUs](ADMIN-API.md#shared-cpus) for a while, or is the one because of which its owner's sandboxes do. `data.cpu_limit` says how many and until when | `busy_server` or `constant_use` |
 | `sandbox.cpu_restored` | It has all of its vCPUs again. `data.cpu_limit` is the limit that ended | As above |
+| `sandbox.resized` | It has another [size](#resize), in `data.size` | `request`, or `revert` when it was larger [for a while](#a-size-for-a-while) |
 | `sandbox.error` | It could not be started, its wake broke it, or its node can't use it since a restart | In words |
 | `sandbox.deleted` | It is gone for good | `user`, `timeout`, `idle`, `exited`, `lost`, `error` or `queue_timeout` |
 | `sandbox.lost` | Its node no longer has it | In words, when the node knows |
@@ -621,7 +634,9 @@ Waits for the command to finish and returns `proto.ExecResult`:
 
 - Output is capped at 8 MiB per stream. Excess output is dropped and `truncated: true` is set.
 - A timed-out command returns `timed_out: true` and `exit_code: -1`. A command that failed to start returns `exit_code: -1` with the reason in `error`. Those three fields are omitted otherwise.
-- `oom_killed: true`: the sandbox ran out of memory and its kernel killed the command, or the last command of its shell (`exit_code` is then `-1` or `137`). It is omitted otherwise, also when only a deeper child was killed and its parent went on or ended with a code of its own. gVisor never sets it: the host stops the whole sandbox there. Neither does the `local` runtime on macOS, nor a guest-agent older than this field.
+- `oom_killed: true`: the sandbox ran out of memory and its kernel killed the command, or the last command of its shell (`exit_code` is then `-1` or `137`). It is omitted otherwise.
+- `oom_kills: 3`: how many processes of the sandbox its kernel killed for memory while the command ran. It is there without `oom_killed` when a child was killed and its parent went on or ended with a code of its own, as `make` does without its compiler. It counts the whole sandbox, so also what another command lost meanwhile. Omitted when 0.
+- gVisor never sets these two: the host stops the whole sandbox there. Neither does the `local` runtime on macOS, nor a guest-agent older than the field.
 - Commands running longer than 20 seconds start the `200` response early and emit a blank line every 20 seconds to detect disconnected clients, followed by the final JSON object. Standard JSON parsers skip leading whitespace. Under 20 seconds, the response has `Content-Length` and no blank lines, and a lost connection returns `502`.
 - HTTP `200` does not mean the command succeeded; check `exit_code`. **A response body that ends without a complete JSON object is a failure**, even with status `200`: the connection to the sandbox dropped (for example, it was deleted or forked on gVisor) and the command may have partially or fully run.
 
@@ -640,7 +655,7 @@ event: exit
 data: {"type":"exit","exit_code":1}
 ```
 
-Event types are `stdout`, `stderr`, `error` (failed to start or timed out), and `exit` (last; `exit_code` is omitted when `0`, and `oom_killed` is there as in the JSON answer). Every 20 seconds the server sends an SSE comment (`: ping`) to detect dead clients.
+Event types are `stdout`, `stderr`, `error` (failed to start or timed out), and `exit` (last; `exit_code` is omitted when `0`, and `oom_killed` and `oom_kills` are there as in the JSON answer). Every 20 seconds the server sends an SSE comment (`: ping`) to detect dead clients.
 
 #### Background processes and cleanup
 
@@ -648,10 +663,10 @@ Set `"background": true` to launch a detached process group and return immediate
 
 | Method | Path | What it returns |
 | --- | --- | --- |
-| `GET` | `/v1/sandboxes/{id}/procs` | `[{"pid", "cmd", "started_at", "ended_at"?, "running", "exit_code", "oom_killed"}]` |
+| `GET` | `/v1/sandboxes/{id}/procs` | `[{"pid", "cmd", "started_at", "ended_at"?, "running", "exit_code", "oom_killed", "oom_kills"}]` |
 | `GET` | `/v1/sandboxes/{id}/procs/{pid}/log?offset=0` | The output of a background process from that byte on, at most 1 MiB of it. The header `X-Safepit-Log-Offset` says where the part starts, and `X-Safepit-Log-End` where the log ends now: read on from the offset plus the length of the part. Offsets stay right when the start of a log was dropped. `404` when there is no log |
 | `POST` | `/v1/sandboxes/{id}/procs/{pid}/kill` | Sends `SIGKILL` to the process group and descendant sessions (`su user -c …`, `server &`). Returns `200` with the process (`running` may briefly still be `true`), `404` if not tracked, or `400` if `{pid}` is not decimal |
-| `GET` | `/v1/sandboxes/{id}/status` | `{"in_flight", "background", "uptime_ms", "last_activity", "version"}` |
+| `GET` | `/v1/sandboxes/{id}/status` | `{"in_flight", "background", "uptime_ms", "last_activity", "version", "memory_mib"?, "memory_used_mib"?}`. The last two are of a sandbox with a kernel of its own (Firecracker) |
 
 Timeout, client disconnect, and `kill` terminate the process group and any child sessions it spawned inside a sandbox (`su user -c …`, `setsid -w …`). A daemon whose parents all exited lives until the sandbox stops.
 
@@ -670,7 +685,7 @@ Every answer of an exec that was accepted has the id of its record in the `X-Saf
 ```
 
 - `cmd`, `shell`, `cwd`, `user` and `background` are those of the request. The environment and the `stdin` are not kept, but the command and its output are: don't put a secret in either. A command above 4 KiB is cut (`cmd_truncated`).
-- `state` is `running`; `exited`, with `exit_code` and, as in the answer of exec, `oom_killed`, `timed_out` and `error`; `background`, with `pid` (`procs` says how the process goes on, and its output is in the sandbox); or `interrupted`, when the answer broke off because the caller or the sandbox went away. An interrupted command may have run, in part or in full.
+- `state` is `running`; `exited`, with `exit_code` and, as in the answer of exec, `oom_killed`, `oom_kills`, `timed_out` and `error`; `background`, with `pid` (`procs` says how the process goes on, and its output is in the sandbox); or `interrupted`, when the answer broke off because the caller or the sandbox went away. An interrupted command may have run, in part or in full.
 - `by` is the API key that ran it, or the token for one sandbox, and the program it came from. `kind` is `mcp`, `cli` (`sp`), `sdk`, or `other`, named by the `User-Agent`. Programs say their own names: only the key is checked. It isn't there for a command from before the server kept it, or on an older node.
 - `GET /v1/sandboxes/{id}/history/{exec_id}/output` returns the record with `stdout` and `stderr`: the last 32 KiB of each, or what there is so far of a command that runs. `404` when there is no such record.
 - A sandbox keeps its last 100 commands and 1 MiB of their output. Beyond that the oldest output goes first. `truncated` says that some of the output, or all of it, is not there.
@@ -807,7 +822,7 @@ Safepit serves two stateless Streamable HTTP MCP endpoints (protocol `2026-07-28
 
 | URL | Use case | Tools |
 | --- | --- | --- |
-| `/mcp` | An agent that creates and manages its own sandboxes | `create_sandbox`, `list_sandboxes`, `fork_sandbox`, `stop_sandbox`, plus those below with a `sandbox_id` argument |
+| `/mcp` | An agent that creates and manages its own sandboxes | `create_sandbox`, `list_sandboxes`, `fork_sandbox`, `resize_sandbox`, `stop_sandbox`, plus those below with a `sandbox_id` argument |
 | `/mcp/{id}` | An agent scoped to one existing sandbox | `exec`, `job`, `read_file`, `write_file`, `edit_file`, `list_files`, `get_preview_url`, and `desktop_screenshot`, `desktop_click`, `desktop_type`, `desktop_press`, `desktop_scroll`, `desktop_open`, `request_access` |
 
 Each `POST` carries one JSON-RPC 2.0 message and gets one JSON response (`202` for notifications). Both endpoints accept an API key; `/mcp/{id}` also accepts a [token for one sandbox](#a-token-for-one-sandbox).
@@ -821,7 +836,7 @@ claude mcp add --transport http safepit https://api.safepit.example.com/mcp \
 
 Give agents an API key [with a policy](#policies-of-api-keys). An unrestricted key lets an agent use, fork, and delete every sandbox of that owner with any egress policy.
 
-**No MCP tool changes egress policies, credentials, or limits, and none shows the policy itself, a credential, or a secret.** An agent learns only which hosts were [blocked](#blocked-hosts-and-access-requests) in its own sandbox (from `exec`), and may ask for more with `request_access`, which changes nothing until a human approves it outside MCP. Sandboxes created through `/mcp` inherit the API key's policy and limits, and forks can never exceed them. Set or update policies outside MCP (on the key, in `POST /v1/sandboxes`, or with `PUT /v1/sandboxes/{id}/egress`).
+**No MCP tool changes egress policies, credentials, or limits, and none shows the policy itself, a credential, or a secret.** An agent learns only which hosts were [blocked](#blocked-hosts-and-access-requests) in its own sandbox (from `exec`), and may ask for more with `request_access`, which changes nothing until a human approves it outside MCP. Sandboxes created through `/mcp` inherit the API key's policy and limits, and forks can never exceed them. Sizes are no policy: an agent may choose them for its sandboxes, within the [limits of the owner](ADMIN-API.md#owners-and-limits). Set or update policies outside MCP (on the key, in `POST /v1/sandboxes`, or with `PUT /v1/sandboxes/{id}/egress`).
 
 ### A token for one sandbox
 
@@ -872,9 +887,10 @@ Older clients (`2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`) use the s
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `create_sandbox` | Optional `template`, `name`, `timeout_sec`, `metadata`, `queue_sec` | Sandbox JSON. With `queue_sec` and no free place it is `queued`, and `note` says what that means |
+| `create_sandbox` | Optional `template`, `name`, `timeout_sec`, `metadata`, `queue_sec`, `vcpus`, `memory_mib`, `disk_mib` | Sandbox JSON. With `queue_sec` and no free place it is `queued`, and `note` says what that means |
 | `list_sandboxes` | None | `{"sandboxes": [...]}` visible to the key |
 | `fork_sandbox` | `sandbox_id` (required), optional `metadata` | Copied sandbox JSON |
+| `resize_sandbox` | `sandbox_id` (required), and at least one of `vcpus`, `memory_mib`, `disk_mib`, `revert_after_sec`, `restart` | `{"sandbox_id", "size", "next_size"?, "size_revert"?, "note"?}`, as of a [resize](#resize). With `restart` it answers once that is over |
 | `stop_sandbox` | `sandbox_id` (required) | `sandbox … deleted` (permanent) |
 
 Each sandbox object contains `{"sandbox_id", "name", "state", "template", "parent_id", "created_at", "expires_at", "metadata", "idle_pause_sec", "idle_delete_sec"}` with empty fields omitted.
@@ -978,9 +994,9 @@ Registration and heartbeat rules:
 | `POST` | `/internal/v1/sandboxes/{id}/wake-ahead` | `NodeSandbox`. Without `?asked=1`, only a sandbox the node paused for being idle; with it, also a hibernated one. Never one that a client paused. Not activity, and a no-op until a call after an earlier one |
 | `POST` | `/internal/v1/sandboxes/{id}/fork` | `{"new_id", egress?, idle_pause_sec?, idle_delete_sec?}` → child `NodeSandbox` |
 | `POST` | `/internal/v1/sandboxes/{id}/rebuild` | `proto.RebuildRequest {keep?}` → `NodeSandbox` with `rebuild`; goes on after the answer |
-| `PATCH` | `/internal/v1/sandboxes/{id}` | `proto.ResizeRequest {vcpus?, memory_mib?, disk_mib?, restart?}` → `NodeSandbox` with `size`, `next_size?`; a restart goes on after the answer |
-| `POST` | `/internal/v1/sandboxes/{id}/snapshot` | `{"new_id", key?}` → `NodeSnapshotResponse {manifest_prefix, env?, vcpus?, memory_mib?, disk_mib?, egress?}` under `sandboxes/<new_id>/fork/` |
-| `POST` | `/internal/v1/sandboxes/restore` | `NodeRestoreRequest {id, template, env?, vcpus?, memory_mib?, disk_mib?, egress?, manifest_prefix, key?, idle_pause_sec?, idle_delete_sec?}` → `NodeSandbox` |
+| `PATCH` | `/internal/v1/sandboxes/{id}` | `proto.ResizeRequest {vcpus?, memory_mib?, disk_mib?, restart?, revert_after_sec?}` → `NodeSandbox` with `size`, `next_size?`, `size_revert?`; a restart goes on after the answer |
+| `POST` | `/internal/v1/sandboxes/{id}/snapshot` | `{"new_id", key?}` → `NodeSnapshotResponse {manifest_prefix, env?, vcpus?, memory_mib?, disk_mib?, size_revert?, egress?}` under `sandboxes/<new_id>/fork/` |
+| `POST` | `/internal/v1/sandboxes/restore` | `NodeRestoreRequest {id, template, env?, vcpus?, memory_mib?, disk_mib?, size_revert?, egress?, manifest_prefix, key?, idle_pause_sec?, idle_delete_sec?}` → `NodeSandbox` |
 | `DELETE` | `/internal/v1/snapshots?prefix=…` | `204` (cleans up snapshot blobs after a failed cross-node fork) |
 | `GET` | `/internal/v1/spaces` | `proto.Spaces {sandbox_ids, next?}`: the sandboxes that have something in the node's bucket, whoever they belong to; `?after=` is the `next` of the page before. Empty for a `disk:` store. Feature `spaces` |
 | `DELETE` | `/internal/v1/spaces/{id}` | `204`: deletes all that a sandbox has in the bucket (`sandboxes/<id>/`); `409` if the node has the sandbox or a move of it |

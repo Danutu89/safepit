@@ -82,6 +82,9 @@ func execOutcome(r proto.ExecRecord) string {
 	case *r.ExitCode < 0:
 		return "failed"
 	}
+	if r.OOMKills > 0 {
+		return fmt.Sprintf("exit %d, %d out of memory", *r.ExitCode, r.OOMKills)
+	}
 	return fmt.Sprintf("exit %d", *r.ExitCode)
 }
 

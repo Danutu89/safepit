@@ -221,6 +221,50 @@ func TestLoginPiped(t *testing.T) {
 	}
 }
 
+// An installer logs in with --keep: a login to another server isn't its to replace.
+func TestLoginKeepsAnotherServer(t *testing.T) {
+	setupTestHome(t)
+	asked := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked++
+		w.Write([]byte(`[]`))
+	}))
+	defer srv.Close()
+	login := func(key string) string {
+		t.Helper()
+		_, errBuf := captureCLI(t, strings.NewReader(key+"\n"))
+		if err := cmdLogin([]string{"--keep", "--url", srv.URL}); err != nil {
+			t.Fatal(err)
+		}
+		return errBuf.String()
+	}
+	saved := func() cliConfig {
+		t.Helper()
+		cfg, _, err := cliLoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+
+	login("first")
+	login("second") // the same server: a new key replaces the old one
+	if got := saved(); got.URL != srv.URL || got.APIKey != "second" {
+		t.Errorf("saved %+v", got)
+	}
+
+	asked = 0
+	for _, other := range []cliConfig{{URL: "https://other.example", APIKey: "theirs"}, {URL: srv.URL, APIKey: "theirs", SSH: "me@host"}} {
+		if _, err := cliSaveConfig(other); err != nil {
+			t.Fatal(err)
+		}
+		said := login("third")
+		if got := saved(); got != other || asked != 0 || !strings.Contains(said, "kept the login to "+other.URL) {
+			t.Errorf("saved %+v, %d requests, said %q", got, asked, said)
+		}
+	}
+}
+
 func TestLoginFailures(t *testing.T) {
 	setupTestHome(t)
 	const key = "sp_secret_login_key"

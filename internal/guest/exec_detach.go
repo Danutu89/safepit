@@ -31,13 +31,12 @@ func (s *Server) execWait(w http.ResponseWriter, r *http.Request, req proto.Exec
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	p := &bgProc{cmd: argv, startedAt: time.Now(), c: c, copying: true}
+	p := &bgProc{cmd: argv, startedAt: time.Now(), c: c, copying: true, oom: s.watchOOM()}
 	out := s.newWaitOutput(p)
 	c.Stdout, c.Stderr = out.stream(&out.stdout), out.stream(&out.stderr)
 
 	answer := &jsonWait{w: w}
 	stop := s.keepPinging(answer.ping)
-	oomKilled := s.watchOOM()
 	started, done := make(chan struct{}), make(chan error, 1)
 	go func() { done <- s.runIn(ctx, c, &p.cmdGroup, func() { close(started) }) }()
 
@@ -45,7 +44,7 @@ func (s *Server) execWait(w http.ResponseWriter, r *http.Request, req proto.Exec
 		res := out.result()
 		res.DurationMs = time.Since(p.startedAt).Milliseconds()
 		res.ExitCode, res.TimedOut, res.Error = exitInfo(runErr)
-		res.OOMKilled = oomKilled(ctx, runErr)
+		res.OOMKilled, res.OOMKills = p.oom.killed(ctx, runErr), p.oom.kills()
 		keepEnds(r, &res)
 		end()
 		out.removeLog()
@@ -76,6 +75,7 @@ func (s *Server) execWait(w http.ResponseWriter, r *http.Request, req proto.Exec
 	}
 	res := out.detach()
 	res.Running, res.PID, res.DurationMs = true, p.pid, time.Since(p.startedAt).Milliseconds()
+	res.OOMKills = p.oom.kills()
 	s.mu.Lock()
 	s.procs[p.pid] = p
 	s.mu.Unlock()
@@ -86,13 +86,13 @@ func (s *Server) execWait(w http.ResponseWriter, r *http.Request, req proto.Exec
 		if errors.Is(runErr, exec.ErrWaitDelay) {
 			code = 0 // its own; only what it left behind held the output
 		}
-		oom := oomKilled(ctx, runErr)
+		killed, kills := p.oom.killed(ctx, runErr), p.oom.kills()
 		end()
 		p.mu.Lock()
 		p.copying = false
 		p.endedAt = time.Now()
 		p.exitCode, p.timedOut = code, timedOut
-		p.oomKilled = !p.stopped && oom
+		p.oomKilled, p.oomKills = !p.stopped && killed, kills
 		p.groupGone()
 		p.mu.Unlock()
 		s.wakeLogs()

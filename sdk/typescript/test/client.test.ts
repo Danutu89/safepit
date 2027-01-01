@@ -829,6 +829,16 @@ describe("resize", () => {
     return new Client({ url: baseUrl, apiKey: "k" });
   }
 
+  test("for a while", async () => {
+    const at = "2027-01-01T15:40:00Z";
+    const back = { vcpus: 1, memory_mib: 512, at, waits_for: "cpu" };
+    const sandbox = await resizeClient({ size: next, size_revert: back }).create();
+    expect(sandbox.sizeRevert).toBeNull();
+    await sandbox.resize({ vcpus: 4, revertAfterSec: 900 });
+    expect(sandbox.sizeRevert).toEqual({ vcpus: 1, memoryMiB: 512, at: new Date(at), waitsFor: "cpu" });
+    expect(JSON.parse(decoder.decode(requests[1]?.body))).toEqual({ vcpus: 4, revert_after_sec: 900 });
+  });
+
   test("sends only what was given and says what waits", async () => {
     const sandbox = await resizeClient({ size: now, next_size: next }, { size: next }).create();
     expect(sandbox.size).toBeNull();

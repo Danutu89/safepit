@@ -88,6 +88,7 @@ export type {
   SandboxQueue,
   SandboxRun,
   SandboxSize,
+  SizeRevert,
   AgentAccount,
   SandboxAccount,
   SandboxUsage,

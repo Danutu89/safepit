@@ -124,10 +124,12 @@ const (
 	NodeFeatureSleepAll = "sleep_all"
 	// NodeFeatureSpaces: the calls of spaces.go.
 	NodeFeatureSpaces = "spaces"
+	// NodeFeatureRevert: ResizeRequest.RevertAfterSec.
+	NodeFeatureRevert = "revert"
 )
 
 // NodeFeatures are those of this version.
-var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun, NodeFeatureGuard, NodeFeatureGuardTimes, NodeFeatureGuardCPU, NodeFeatureGuardEgress, NodeFeatureMove, NodeFeatureResources, NodeFeatureSealed, NodeFeatureSleeps, NodeFeatureSpaces, NodeFeatureSleepAll}
+var NodeFeatures = []string{NodeFeatureSuspend, NodeFeatureUsage, NodeFeatureStates, NodeFeatureAttribution, NodeFeatureAgentAccounts, NodeFeatureRun, NodeFeatureGuard, NodeFeatureGuardTimes, NodeFeatureGuardCPU, NodeFeatureGuardEgress, NodeFeatureMove, NodeFeatureResources, NodeFeatureSealed, NodeFeatureSleeps, NodeFeatureSpaces, NodeFeatureSleepAll, NodeFeatureRevert}
 
 // ---- Public API ----
 
@@ -212,6 +214,8 @@ type Sandbox struct {
 	// Size is what the gateway last knew, nil for a sandbox from before that.
 	Size     *Size `json:"size,omitempty"`
 	NextSize *Size `json:"next_size,omitempty"`
+	// SizeRevert is there while it is larger for a while.
+	SizeRevert *SizeRevert `json:"size_revert,omitempty" doc:"It has its size only for a while, and gets this back. Only in GET /v1/sandboxes/{id} and the answer of a resize"`
 	// What it was made with, for keys without a policy: the key (that of the fork,
 	// for one), the sandbox it is a fork of, the snapshot it started from. The
 	// last two may be gone.
@@ -523,6 +527,9 @@ type ExecResult struct {
 	TimedOut   bool  `json:"timed_out,omitempty"`
 	// OOMKilled: the sandbox ran out of memory and its kernel killed the command.
 	OOMKilled bool `json:"oom_killed,omitempty"`
+	// OOMKills is how many processes of the sandbox its kernel killed for memory
+	// while the command ran: the command, a child of it, or another one.
+	OOMKills int `json:"oom_kills,omitempty"`
 	// Truncated: stdout or stderr went over the limit. Its beginning and its end
 	// are here, with a line between them that says how much is missing.
 	Truncated bool   `json:"truncated,omitempty"`
@@ -535,8 +542,9 @@ type ExecEvent struct {
 	Type     string `json:"type"` // stdout | stderr | exit | error
 	Data     string `json:"data,omitempty"`
 	ExitCode int    `json:"exit_code,omitempty"`
-	// OOMKilled is only on exit, as in ExecResult.
+	// OOMKilled and OOMKills are only on exit, as in ExecResult.
 	OOMKilled bool `json:"oom_killed,omitempty"`
+	OOMKills  int  `json:"oom_kills,omitempty"`
 }
 
 // FileEntry is one item of a directory listing.
@@ -580,6 +588,7 @@ type Process struct {
 	EndedAt   *time.Time `json:"ended_at,omitempty"`
 	ExitCode  int        `json:"exit_code"`
 	OOMKilled bool       `json:"oom_killed,omitempty"` // as in ExecResult
+	OOMKills  int        `json:"oom_kills,omitempty"`  // so far, while it runs
 	TimedOut  bool       `json:"timed_out,omitempty"`  // killed after the timeout_ms of its exec
 }
 
@@ -594,6 +603,10 @@ type GuestStatus struct {
 	// StartHooks is StartHooksPending until the template's services were
 	// started. An agent too old for IdentityRequest.HoldStart says nothing.
 	StartHooks string `json:"start_hooks,omitempty"`
+	// The memory of a guest with a kernel of its own, and what its programs use of
+	// it, without what the kernel would give them if they asked.
+	MemoryMiB     int `json:"memory_mib,omitempty"`
+	MemoryUsedMiB int `json:"memory_used_mib,omitempty"`
 }
 
 // The values of GuestStatus.StartHooks.
@@ -738,6 +751,7 @@ type NodeSnapshotResponse struct {
 	VCPUs          int               `json:"vcpus,omitempty"`
 	MemoryMiB      int               `json:"memory_mib,omitempty"`
 	DiskMiB        int               `json:"disk_mib,omitempty"`
+	SizeRevert     *SizeRevert       `json:"size_revert,omitempty"`
 	Egress         *EgressPolicy     `json:"egress,omitempty"`
 }
 
@@ -750,6 +764,7 @@ type NodeRestoreRequest struct {
 	VCPUs          int               `json:"vcpus,omitempty"`
 	MemoryMiB      int               `json:"memory_mib,omitempty"`
 	DiskMiB        int               `json:"disk_mib,omitempty"`
+	SizeRevert     *SizeRevert       `json:"size_revert,omitempty"`
 	Egress         *EgressPolicy     `json:"egress,omitempty"`
 	ManifestPrefix string            `json:"manifest_prefix"`
 	// KeepSnapshot: others start from it too, so a node where the restore fails
@@ -771,11 +786,12 @@ type NodeSandbox struct {
 	EgressBytesOut int64     `json:"egress_bytes_out,omitempty"` // guest -> upstream
 	// AgentAuth are the agents of NodeCreateRequest.Auth. A node that is too
 	// old to know them says nothing.
-	AgentAuth []string    `json:"agent_auth,omitempty"`
-	Rebuild   *Rebuild    `json:"rebuild,omitempty"`
-	Size      *Size       `json:"size,omitempty"`
-	NextSize  *Size       `json:"next_size,omitempty"`
-	Run       *SandboxRun `json:"run,omitempty"`
+	AgentAuth  []string    `json:"agent_auth,omitempty"`
+	Rebuild    *Rebuild    `json:"rebuild,omitempty"`
+	Size       *Size       `json:"size,omitempty"`
+	NextSize   *Size       `json:"next_size,omitempty"`
+	SizeRevert *SizeRevert `json:"size_revert,omitempty"`
+	Run        *SandboxRun `json:"run,omitempty"`
 	// StateReason, with StateError, is why nobody can use the sandbox although
 	// its VM runs: the node can't use its record. The state on the gateway's
 	// record stays the one from before: another version of the node may take the

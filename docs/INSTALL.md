@@ -237,7 +237,15 @@ Install `sp` on macOS or Linux (`amd64` and `arm64`) with no root access and no 
 curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc16/install-cli.sh | sh -s -- --server you@your-server
 ```
 
-`--server` runs [`sp connect`](CLI.md#sp-connect) to link `sp` to a `selfhost.sh` server. Leave it out to install only the `sp` binary.
+`--server` runs [`sp connect`](CLI.md#sp-connect) to link `sp` to a `selfhost.sh` server. Leave it out to install only `sp`.
+
+If you have a server URL and an API key instead, put the key in `SAFEPIT_API_KEY`:
+
+```bash
+curl -fsSL https://github.com/Danutu89/safepit/releases/download/v0.1.0-rc16/install-cli.sh | SAFEPIT_API_KEY=... sh -s -- --url https://safepit.example.com
+```
+
+The installer also teaches the coding agents it finds on your computer to use `sp`, with [one file each](CLI.md#sp-skills). It never replaces a file that you changed, and `--no-skills` skips this step. `--url` and the skill are in releases after `v0.1.0-rc16`.
 
 Because only prereleases exist so far, the command names `v0.1.0-rc16`. After the first final release, `https://github.com/Danutu89/safepit/releases/latest/download/install-cli.sh` will install the latest release.
 
@@ -261,8 +269,10 @@ The installer checks `SHA256SUMS`, verifies `sp version`, and replaces the binar
 | `SAFEPIT_DOWNLOAD_URL` | Release directory (`https://` or `file:///absolute/path`) instead of GitHub |
 | `SAFEPIT_INSTALL` | Install to `$SAFEPIT_INSTALL/bin` instead of `~/.safepit/bin` |
 | `--server USER@HOST` | Run `sp connect USER@HOST` after installing |
+| `--url URL` | Log in to the server at `URL` after installing, with the API key in `SAFEPIT_API_KEY`. A login to another server stays as it is |
+| `--no-skills` | Do not install the [skill](CLI.md#sp-skills) that teaches the coding agents on this computer to use `sp` |
 | `--no-modify-path` | Print the `PATH` line instead of editing shell startup files |
-| `--uninstall` | Remove `sp` and the added shell lines (pass `SAFEPIT_INSTALL` if you used it) |
+| `--uninstall` | Remove `sp` and the added shell lines (pass `SAFEPIT_INSTALL` if you used it). The skill of your coding agents stays: delete the folders `skills/safepit` in `~/.claude`, `~/.agents` and `~/.gemini/config` |
 
 ### Shell setup, upgrades, and Windows
 

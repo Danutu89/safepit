@@ -60,7 +60,7 @@ func TestMCPToolsOfEachURL(t *testing.T) {
 		"desktop_screenshot", "desktop_click", "desktop_type", "desktop_press", "desktop_scroll", "desktop_open", "request_access"}
 	for path, want := range map[string][]string{
 		"/mcp/sb1": one,
-		"/mcp":     append([]string{"create_sandbox", "list_sandboxes", "fork_sandbox", "stop_sandbox"}, one...),
+		"/mcp":     append([]string{"create_sandbox", "list_sandboxes", "fork_sandbox", "resize_sandbox", "stop_sandbox"}, one...),
 	} {
 		var names []string
 		for _, v := range s.mcp(path, mcpReq{method: "tools/list"}).Result["tools"].([]any) {
@@ -88,7 +88,7 @@ func TestMCPToolsOfEachURL(t *testing.T) {
 		}
 	}
 	// The tools of the lifecycle don't exist on the URL of one sandbox.
-	for _, name := range []string{"create_sandbox", "list_sandboxes", "fork_sandbox", "stop_sandbox"} {
+	for _, name := range []string{"create_sandbox", "list_sandboxes", "fork_sandbox", "resize_sandbox", "stop_sandbox"} {
 		a := s.mcp("/mcp/sb1", mcpReq{method: "tools/call", params: `{"name":"` + name + `","arguments":{"sandbox_id":"sb1"}}`})
 		if a.code() != -32602 {
 			t.Errorf("%s on /mcp/sb1: %d %s", name, a.status, a.body)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 from typing import Any, Dict, List
 
 import pytest
@@ -9,6 +10,7 @@ import safepit
 from conftest import FakeHTTPServer, FakeResponse, Handler, RecordedRequest
 from safepit import AsyncClient, Client, SandboxSize
 from safepit import client as client_module
+from test_agents import SANDBOX, Both, answer, both  # noqa: F401  (both is a fixture)
 from test_client import body_json, sandbox_response
 
 NOW = {"vcpus": 1, "memory_mib": 512, "disk_mib": 8192}
@@ -91,3 +93,22 @@ def test_async_resize(fake_server: FakeHTTPServer) -> None:
                 await sandbox.resize(restart=True)
 
     asyncio.run(run())
+
+
+def test_resize_for_a_while(both: Both) -> None:  # noqa: F811
+    at = "2027-01-01T15:40:00Z"
+    row = {**SANDBOX, "size_revert": {"vcpus": 1, "memory_mib": 512, "at": at, "waits_for": "cpu"}}
+
+    def calls(client: Any, wait: Any) -> Any:
+        return wait(wait(client.get("sb1")).resize(vcpus=4, revert_after_sec=900)).info.size_revert
+
+    when = datetime(2027, 1, 1, 15, 40, tzinfo=timezone.utc)
+    got = both.run(calls, answer(SANDBOX), answer(row))
+    assert got == safepit.SizeRevert(vcpus=1, memory_mib=512, at=when, waits_for="cpu")
+    assert body_json(both.server.requests[-1]) == {"vcpus": 4, "revert_after_sec": 900}
+
+
+def test_event_of_a_new_size() -> None:
+    data = {"sandbox_id": "sb1", "reason": "revert", "size": NOW}
+    event = {"id": "evt_1", "type": "sandbox.resized", "timestamp": "2027-01-01T15:40:00Z", "data": data}
+    assert safepit.WebhookEvent.from_json(event).size == SandboxSize(vcpus=1, memory_mib=512, disk_mib=8192)

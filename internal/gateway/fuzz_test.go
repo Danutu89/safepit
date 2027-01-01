@@ -406,6 +406,7 @@ func FuzzMCP(f *testing.F) {
 		f.Add(args, "stateless "+name)
 	}
 	for name, args := range map[string]string{
+		"resize_sandbox": `{"sandbox_id":"sb1","vcpus":-1,"revert_after_sec":1e9}`,
 		"create_sandbox": `{"template":"x","timeout_sec":-1,"metadata":{"a":"\u0000"}}`,
 		"list_sandboxes": `{"x":1}`,
 		"fork_sandbox":   `{"sandbox_id":"sbvictim"}`,

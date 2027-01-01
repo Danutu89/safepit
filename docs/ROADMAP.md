@@ -119,6 +119,7 @@ Goal: measure real nested-KVM behavior on Proxmox before optimizing further.
 | ✅ | Activity leases, and a pause by a client that only a resume ends | Unit and e2e tests; on real gVisor and emulated Firecracker (`scripts/node-probe`) |
 | ✅ | Exec history: the last 100 commands and the end of their output, also of a sleeping sandbox | Unit, fuzz and e2e tests; on real gVisor and emulated Firecracker (`scripts/node-probe`) |
 | ✅ | `oom_killed` in the answer of exec | Unit tests, and a real OOM kill in a container with cgroup v2 (`TestRealOOM`), and in Firecracker VMs, emulated and on [our test server](#a-test-run-on-another-server); on gVisor the whole sandbox ends, and says why |
+| 🟡 | `oom_kills`, also for a child of a command that went on, in exec, jobs and the history | Unit tests with a fake counter of the kernel; not yet in a VM |
 | ✅ | Egress proxy: allowlist (`*.suffix`, `*`), credential injection, private-IP blocking with DNS pinning, live updates | Unit and e2e tests |
 | ✅ | `local` runtime with workdir snapshot, restore, and fork | macOS and Linux CI |
 | ✅ | `firecracker` runtime (HTTP API, pause/resume, snapshot, restore with `vsock_override`, `PUT /v1/env`, `SAFEPIT_SANDBOX_ID`) | Firecracker 1.19.0 in virtual machines: arm64, and x86_64 in CI, on [our test server](#a-test-run-on-another-server) and in use on our own server |
@@ -132,6 +133,7 @@ Goal: measure real nested-KVM behavior on Proxmox before optimizing further.
 | ✅ | Name of a sandbox, and a later or no end for one that runs (`sp set`, `PATCH /v1/sandboxes/{id}`) | Unit tests, both stores on Postgres and SQLite |
 | ✅ | Resize (`sp resize`: disk grows while it runs; CPUs, memory and a smaller disk with a restart that keeps the files) | Real Firecracker on x86_64: `TestRealFirecrackerResize` in CI, and through the API on [our test server](#a-test-run-on-another-server), larger and smaller with the files intact; emulated arm64 (`scripts/node-probe`). Firecracker only |
 | 🟡 | [More or fewer CPUs and more memory without a restart](ARCHITECTURE.md#cpus-and-memory-without-a-restart) (`--live-resize-vcpus-max`, `--live-resize-memory-max`), off by default | `TestRealFirecrackerLiveResize` and `TestRealFirecrackerResizeWithoutRestart`: real Firecracker with the jailer on emulated arm64, and on x86_64 nested KVM in CI, up to 2 vCPUs and 1 GiB, also after a restore, a fork, a hibernation and from a template snapshot. Not run on a server without virtualization under it, or with real work |
+| 🟡 | [A size for a while](ARCHITECTURE.md#a-size-for-a-while) (`revert_after_sec`, `sp resize --revert-after`, `resize_sandbox` on `/mcp`) | Unit tests with a fake runtime and a clock of their own |
 | ✅ | Firecracker jailer (chroot, per-VM uid/gid, cgroup v2; fails closed unless `--no-jailer`) | Firecracker in virtual machines: arm64, and x86_64 in CI, on [our test server](#a-test-run-on-another-server) and on our own server; also in a k3s pod on emulated arm64 |
 | 🟡 | Per-node CPU template (`T2`, `T2A`, or exact model) | Sample `/proc/cpuinfo` tests; no two machines with different CPUs |
 | 🟡 | `gvisor` runtime (OCI bundle, `DiskMiB` overlay, `--network=none`, `--host-uds=all`, `/run/safepit`) | Real arm64 `runsc` with cgroups; on amd64 only in a VM, and not everything |
@@ -180,12 +182,13 @@ Goal: measure real nested-KVM behavior on Proxmox before optimizing further.
 | 🟡 | Gateway HA on one VPS (`--ha --reuse-port`, `reaper` lease, shared quota/rate limit, `<data-dir>/replicas/<id>.sock`, `cluster-secret`) | In-process on SQLite; two replicas on Postgres 17 in containers on one host |
 | 🟡 | Multi-host gateway replicas with tunnel nodes (`--relay-listen`, `--relay-advertise`: TLS 1.3 with certificates from the cluster secret) | e2e in one process with a TCP forwarder as the network (cut, frozen, a stranger's certificate, another secret), on SQLite and, on Linux arm64, on Postgres 17 with a real Xvnc. By hand on Linux arm64: two replicas, a `local` tunnel node and Postgres 17 in containers on one Docker network, with a replica killed and one disconnected in the middle of a stream, and a replica from before the flag beside them. Never on separate machines, nor on Kubernetes; the Postgres runs are not in CI |
 
-MCP tools on `/mcp/{id}` are `exec`, `job`, `read_file`, `write_file`, `edit_file`, `list_files`, `get_preview_url`, `request_access`, and the `desktop_*` tools. `/mcp` adds `create_sandbox`, `list_sandboxes`, `fork_sandbox`, and `stop_sandbox`.
+MCP tools on `/mcp/{id}` are `exec`, `job`, `read_file`, `write_file`, `edit_file`, `list_files`, `get_preview_url`, `request_access`, and the `desktop_*` tools. `/mcp` adds `create_sandbox`, `list_sandboxes`, `fork_sandbox`, `resize_sandbox`, and `stop_sandbox`.
 
 ## Phase 4: CLI, multi-VPS, installers, and releases
 
 | Status | Item | Where tested / limits |
 | --- | --- | --- |
+| 🟡 | The skill for coding agents is installed by `install-cli.sh` and `sp mcp install`, updated by `sp upgrade`, and in the template `coding-agent` | Go tests and `scripts/test-install-cli.sh` with each folder, and a file that somebody changed. No agent was started with it yet |
 | ✅ | `sp create --setup-file` and `--devcontainer`, `sp exec --background` and `sp jobs`, `sp skills install`, `GET /llms.txt` | e2e on `local`; setup file, `devcontainer.json` and jobs also on real gVisor and emulated Firecracker (`scripts/node-probe`) |
 | ✅ | Single binary: `sp server` (`all`, `gateway`, `node`), `sp join <url>`, `sp run -- cmd` | Full e2e suite |
 | ✅ | Outbound worker tunnel, heartbeats, auto re-registration, direct mode (`--advertise-url`) | Full e2e suite |

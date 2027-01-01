@@ -57,6 +57,7 @@ import type {
   UpdateSandboxOptions,
   SandboxData,
   SandboxSize,
+  SizeRevert,
   SandboxUsage,
   SaveSnapshotOptions,
   SecretInfo,
@@ -193,6 +194,7 @@ function parseSandboxData(value: unknown): SandboxData {
     cpuLimit: parseCPULimit(obj["cpu_limit"]),
     size: parseSize(obj["size"]),
     nextSize: parseSize(obj["next_size"]),
+    sizeRevert: parseSizeRevert(obj["size_revert"]),
     rebuild: parseRebuild(obj["rebuild"]),
     usage: parseUsage(obj["usage"]),
     keyId: str(obj, "key_id"),
@@ -270,12 +272,25 @@ function parseUsage(value: unknown): SandboxUsage | null {
   };
 }
 
-function parseSize(value: unknown): SandboxSize | null {
+export function parseSize(value: unknown): SandboxSize | null {
   if (value === undefined || value === null) {
     return null;
   }
   const obj = asRecord(value, "sandbox size");
   return { vcpus: num(obj, "vcpus"), memoryMiB: num(obj, "memory_mib"), diskMiB: num(obj, "disk_mib") };
+}
+
+function parseSizeRevert(value: unknown): SizeRevert | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  const obj = asRecord(value, "size_revert");
+  return {
+    vcpus: num(obj, "vcpus"),
+    memoryMiB: num(obj, "memory_mib"),
+    at: parseDate(obj["at"], "size_revert at"),
+    waitsFor: str(obj, "waits_for"),
+  };
 }
 
 function parseRebuild(value: unknown): RebuildInfo | null {
@@ -296,6 +311,9 @@ function resizeBody(options: ResizeOptions): Record<string, unknown> {
   }
   if (options.diskMiB !== undefined) {
     body["disk_mib"] = options.diskMiB;
+  }
+  if (options.revertAfterSec !== undefined) {
+    body["revert_after_sec"] = options.revertAfterSec;
   }
   if (options.restart !== undefined) {
     body["restart"] = options.restart;
@@ -345,6 +363,7 @@ function parseExecResult(value: unknown): ExecResult {
     timedOut: bool(obj, "timed_out"),
     truncated: bool(obj, "truncated"),
     oomKilled: bool(obj, "oom_killed"),
+    oomKills: num(obj, "oom_kills"),
     running: bool(obj, "running"),
     pid: optNum(obj, "pid"),
     error: optStr(obj, "error"),
@@ -379,6 +398,7 @@ function parseProcess(value: unknown): ProcessInfo {
     running: bool(obj, "running"),
     exitCode: num(obj, "exit_code"),
     oomKilled: bool(obj, "oom_killed"),
+    oomKills: num(obj, "oom_kills"),
     timedOut: bool(obj, "timed_out"),
   };
 }
@@ -406,6 +426,7 @@ function parseExecRecord(value: unknown): ExecRecord {
     state: str(obj, "state"),
     exitCode: optNum(obj, "exit_code"),
     oomKilled: bool(obj, "oom_killed"),
+    oomKills: num(obj, "oom_kills"),
     timedOut: bool(obj, "timed_out"),
     error: optStr(obj, "error"),
     pid: optNum(obj, "pid"),
@@ -637,7 +658,12 @@ function decodeExecEvent(eventName: string | undefined, data: string): ExecEvent
   if (name === "exit") {
     // + 0 turns -0 into 0.
     const exit = { type: "exit" as const, exitCode: (exitCode as number) + 0 };
-    return parsed["oom_killed"] === true ? { ...exit, oomKilled: true } : exit;
+    const kills = num(parsed, "oom_kills");
+    return {
+      ...exit,
+      ...(parsed["oom_killed"] === true ? { oomKilled: true as const } : {}),
+      ...(kills > 0 ? { oomKills: kills } : {}),
+    };
   }
   throw new StreamError("unknown exec event type");
 }
@@ -1788,6 +1814,11 @@ export class Sandbox {
     return this.data.name;
   }
 
+  /** While it is larger for a while, see {@link resize}. */
+  get sizeRevert(): SizeRevert | null {
+    return this.data.sizeRevert;
+  }
+
   get nextSize(): SandboxSize | null {
     return this.data.nextSize;
   }
@@ -2078,6 +2109,8 @@ export class Sandbox {
    * Changes the size of the sandbox and keeps its files. More disk is there at
    * once. CPUs, memory and a smaller disk wait in `nextSize` for a restart;
    * `restart: true` does it now, which ends the programs, and waits for its end.
+   * A server may also change CPUs and memory at once; there `revertAfterSec`
+   * makes the sandbox larger only for a while, such as for a build.
    * Throws a SafepitError when the restart fails: the sandbox then has its old
    * size and all of its files. Only servers with Firecracker can do it; others
    * answer 409.

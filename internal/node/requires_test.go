@@ -38,6 +38,7 @@ var knownFields = strings.Fields(`
 var ignorableSince = strings.Fields(`
 	vm.container vm.container.on_files vm.container.started vm.container.paused vm.container.raised vm.container.score
 	egress.credentials.shown manifest.run sleep_at vm.cpu
+	spec.Revert spec.Revert.vcpus spec.Revert.memory_mib spec.Revert.at spec.Revert.waits_for
 `)
 
 // recordPaths calls add with the path of every field in the JSON of a t, and

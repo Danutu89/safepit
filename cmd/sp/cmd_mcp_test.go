@@ -430,3 +430,52 @@ func FuzzEditCodexTOML(f *testing.F) {
 		}
 	})
 }
+
+// An agent that gets the server also learns to use sp, which has more than the
+// server: once, and not for a single sandbox, whose token opens nothing else.
+func TestMCPInstallTeachesTheAgent(t *testing.T) {
+	t.Parallel()
+	for agent, folder := range map[string]string{"claude": ".claude", "codex": ".agents", "cursor": ".agents"} {
+		home, _, env := mcpHome(t)
+		file := filepath.Join(home, folder, "skills", "safepit", "SKILL.md")
+		for _, args := range [][]string{{"--no-skills"}, {"--print"}, {"--sandbox", "sb1"}} {
+			if code, _, errOut := spProcess(t, env, append([]string{"mcp", "install", agent}, args...)...); code != 0 {
+				t.Fatalf("%s %v: exit %d, %s", agent, args, code, errOut)
+			}
+			if _, err := os.Stat(file); err == nil {
+				t.Fatalf("%s %v: installed the skill", agent, args)
+			}
+		}
+		code, _, errOut := spProcess(t, env, "mcp", "install", agent)
+		if code != 0 || !strings.Contains(errOut, file) || readFile(t, file) != theSkill {
+			t.Errorf("%s: exit %d, %s", agent, code, errOut)
+		}
+		writeFile(t, file, "mine\n", 0o644)
+		code, _, errOut = spProcess(t, env, "mcp", "install", agent)
+		if code != 0 || !strings.Contains(errOut, "kept: "+file) || readFile(t, file) != "mine\n" {
+			t.Errorf("%s, with a skill that was changed: exit %d, %s", agent, code, errOut)
+		}
+
+		dir := t.TempDir()
+		if code, _, errOut := spProcess(t, env, "mcp", "install", agent, "--dir", dir); code != 0 {
+			t.Fatalf("%s: exit %d, %s", agent, code, errOut)
+		}
+		if got := readFile(t, filepath.Join(dir, folder, "skills", "safepit", "SKILL.md")); got != theSkill {
+			t.Errorf("%s: the skill of the project is %q", agent, got)
+		}
+	}
+
+	home, _, env := mcpHome(t)
+	moved := t.TempDir()
+	if code, _, errOut := spProcess(t, append(env, "CLAUDE_CONFIG_DIR="+moved), "mcp", "install", "claude"); code != 0 {
+		t.Fatalf("exit %d, %s", code, errOut)
+	}
+	readFile(t, filepath.Join(moved, "skills", "safepit", "SKILL.md"))
+
+	// The server is there also when the skill can't be.
+	writeFile(t, filepath.Join(home, ".agents"), "a file", 0o644)
+	code, out, errOut := spProcess(t, env, "mcp", "install", "codex")
+	if code != 0 || !strings.Contains(out, "added the MCP server") || !strings.Contains(errOut, "warning: the skill was not installed") {
+		t.Errorf("no place for the skill: exit %d, %q %s", code, out, errOut)
+	}
+}

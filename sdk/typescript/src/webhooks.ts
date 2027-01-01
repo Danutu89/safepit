@@ -11,6 +11,7 @@ import {
   parseDate,
   parseOptDate,
   parseCPULimit,
+  parseSize,
   parseRun,
   str,
   stringMap,
@@ -75,6 +76,7 @@ function parseEvent(value: unknown): WebhookEvent {
       snapshot: data["snapshot"] == null ? null : parseSnapshot(data["snapshot"]),
       run: parseRun(data["run"]),
       cpuLimit: parseCPULimit(data["cpu_limit"]),
+      size: parseSize(data["size"]),
     },
   };
 }

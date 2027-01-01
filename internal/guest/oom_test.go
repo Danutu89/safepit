@@ -23,15 +23,17 @@ func TestExecOOMKilled(t *testing.T) {
 		name, shell string
 		timeoutMs   int
 		want        bool
+		kills       int
 		code        int
 	}{
-		{"killed", count + `; kill -9 $$`, 0, true, -1},
-		{"a child of the shell", count + `; sh -c 'kill -9 $$'; exit $?`, 0, true, 137},
-		{"SIGKILL without a kill for memory", `kill -9 $$`, 0, false, -1},
-		{"another process was the victim", count + `; exit 1`, 0, false, 1},
-		{"another signal", count + `; kill -15 $$`, 0, false, -1},
-		{"timed out meanwhile", count + `; exec sleep 100`, 300, false, -1},
-		{"fine", count, 0, false, 0},
+		{"killed", count + `; kill -9 $$`, 0, true, 1, -1},
+		{"a child of the shell", count + `; sh -c 'kill -9 $$'; exit $?`, 0, true, 1, 137},
+		{"SIGKILL without a kill for memory", `kill -9 $$`, 0, false, 0, -1},
+		{"a compiler of make, or another process, was the victim", count + `; exit 1`, 0, false, 1, 1},
+		{"another signal", count + `; kill -15 $$`, 0, false, 1, -1},
+		{"timed out meanwhile", count + `; exec sleep 100`, 300, false, 1, -1},
+		{"it went on", count, 0, false, 1, 0},
+		{"fine", "true", 0, false, 0, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			reset := func() {
@@ -42,15 +44,15 @@ func TestExecOOMKilled(t *testing.T) {
 			req := proto.ExecRequest{Shell: tt.shell, TimeoutMs: tt.timeoutMs}
 			reset()
 			res, err := c.Exec(t.Context(), req)
-			if err != nil || res.OOMKilled != tt.want || res.ExitCode != tt.code {
-				t.Errorf("JSON: %+v, %v; want oom_killed %v and exit code %d", res, err, tt.want, tt.code)
+			if err != nil || res.OOMKilled != tt.want || res.OOMKills != tt.kills || res.ExitCode != tt.code {
+				t.Errorf("JSON: %+v, %v; want oom_killed %v, oom_kills %d and exit code %d", res, err, tt.want, tt.kills, tt.code)
 			}
 			reset()
 			var last proto.ExecEvent
 			if _, err := c.ExecStream(t.Context(), req, func(ev proto.ExecEvent) { last = ev }); err != nil {
 				t.Fatal(err)
 			}
-			if want := (proto.ExecEvent{Type: "exit", ExitCode: tt.code, OOMKilled: tt.want}); last != want {
+			if want := (proto.ExecEvent{Type: "exit", ExitCode: tt.code, OOMKilled: tt.want, OOMKills: tt.kills}); last != want {
 				t.Errorf("SSE ends with %+v, want %+v", last, want)
 			}
 		})
@@ -79,12 +81,15 @@ func TestBackgroundOOMKilled(t *testing.T) {
 		waitFor(t, "the process ends", func() bool { return !p.snapshot().Running })
 		return p.snapshot()
 	}
-	if p := ended(run(`echo 'oom_kill 1' > ` + counter + `; kill -9 $$`)); !p.OOMKilled {
+	if p := ended(run(`echo 'oom_kill 1' > ` + counter + `; kill -9 $$`)); !p.OOMKilled || p.OOMKills != 1 {
 		t.Errorf("%+v, want oom_killed", p)
 	}
 	// Stopped by its user, while the kernel killed something else.
 	p := run(`echo 'oom_kill 2' > ` + counter + `; echo > ` + counter + `.done; exec sleep 100`)
 	waitFor(t, "the counter moves", exists(counter+".done"))
+	if s := p.snapshot(); s.OOMKills != 1 || s.OOMKilled {
+		t.Errorf("while it runs: %+v, want 1 kill, of another process", s)
+	}
 	if err := c.Kill(t.Context(), p.snapshot().PID); err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +102,7 @@ func TestBackgroundOOMKilled(t *testing.T) {
 func TestOOMNoCounter(t *testing.T) {
 	s, c := newTestGuest(t)
 	s.oomCounters = []string{filepath.Join(t.TempDir(), "absent")}
-	if res, err := c.Exec(t.Context(), proto.ExecRequest{Shell: `kill -9 $$`}); err != nil || res.OOMKilled || res.ExitCode != -1 {
+	if res, err := c.Exec(t.Context(), proto.ExecRequest{Shell: `kill -9 $$`}); err != nil || res.OOMKilled || res.OOMKills != 0 || res.ExitCode != -1 {
 		t.Errorf("%+v, %v", res, err)
 	}
 }

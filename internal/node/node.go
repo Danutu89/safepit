@@ -228,6 +228,7 @@ type entry struct {
 	copying       bool            // SnapshotForFork has it run for a moment; under op
 	goesOn        bool            // see goOn; under op
 	silence       silence
+	reverting     revertWatch // see resize_revert.go; under op
 
 	// manifest is the snapshot of a hibernated sandbox, or of a paused one
 	// whose hibernation only has the runtime's Destroy left to do.
@@ -977,7 +978,7 @@ func (n *Node) view(e *entry) *proto.NodeSandbox {
 	}
 	if _, ok := n.cfg.Runtime.(runtime.Resizer); ok {
 		if s := e.sizes.Load(); s != nil {
-			v.Size, v.NextSize = &s.now, s.next
+			v.Size, v.NextSize, v.SizeRevert = &s.now, s.next, s.revert
 		}
 	}
 	return v
@@ -1406,6 +1407,7 @@ func (n *Node) SnapshotForForkAs(ctx context.Context, id string, req proto.NodeS
 		VCPUs:          e.spec.VCPUs,
 		MemoryMiB:      e.spec.MemoryMiB,
 		DiskMiB:        e.spec.DiskMiB,
+		SizeRevert:     e.spec.Revert,
 		Egress:         clonePolicy(e.policy),
 	}
 	if _, ok := n.cfg.Runtime.(runtime.Saver); ok {
@@ -1554,6 +1556,7 @@ func (n *Node) RestoreSnapshot(ctx context.Context, req proto.NodeRestoreRequest
 		DiskMiB:    req.DiskMiB,
 		EgressAddr: e.egressAddr,
 		NoTemplate: m.NoTemplate,
+		Revert:     req.SizeRevert,
 	}
 	e.setSpec(spec)
 	// It was made for this sandbox, and is under its prefix as long as it lives.
@@ -1944,6 +1947,7 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 		if n.tendRun(ctx, e, now) {
 			return
 		}
+		n.tendRevert(ctx, e, now)
 		n.trimNowAndThen(ctx, e)
 		d := n.pauseAfter(e)
 		// Also when it isn't idle yet: it notes when the last one ended.
@@ -1988,6 +1992,7 @@ func (n *Node) reapOne(ctx context.Context, e *entry) {
 		if now.Sub(e.idleSince()) < d {
 			return
 		}
+		n.revertIdle(ctx, e, st, now)
 		if n.trimFirst(ctx, e) {
 			return // a later tick pauses it
 		}

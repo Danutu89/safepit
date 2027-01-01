@@ -121,7 +121,8 @@ type Server struct {
 	authMu sync.Mutex // serializes /v1/auth-bundle
 	cpuMu  sync.Mutex // serializes /v1/system/cpus
 
-	cpuDir string // cpuDir, others in tests
+	cpuDir  string // cpuDir, others in tests
+	memInfo string // "" = /proc/meminfo
 
 	mu     sync.Mutex
 	procs  map[int]*bgProc
@@ -282,7 +283,9 @@ func (s *Server) Status() proto.GuestStatus {
 		hooks = proto.StartHooksRan
 	}
 	s.hooksMu.Unlock()
+	total, used := s.memory()
 	return proto.GuestStatus{
+		MemoryMiB: total, MemoryUsedMiB: used,
 		InFlight:     int(s.inFlight.Load()),
 		Background:   s.runningBackground() + s.keptAwake(),
 		UptimeMs:     time.Since(s.started.Load().(time.Time)).Milliseconds(),

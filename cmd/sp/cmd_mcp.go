@@ -14,7 +14,7 @@ import (
 	"github.com/Danutu89/safepit/internal/client"
 )
 
-const mcpUsage = "usage: sp mcp install <claude|codex|cursor> [--sandbox ID] [--dir PATH] [--print] [--url URL]"
+const mcpUsage = "usage: sp mcp install <claude|codex|cursor> [--sandbox ID] [--dir PATH] [--no-skills] [--print] [--url URL]"
 
 // mcpKeyVar is the variable the configuration of an agent names for the API key.
 const mcpKeyVar = "SAFEPIT_API_KEY"
@@ -38,9 +38,11 @@ func cmdMCP(args []string) error {
 func mcpInstall(args []string) error {
 	fs, urlFlag := apiFlags("mcp install", mcpUsage,
 		"Adds the MCP server of Safepit to the configuration of a coding agent, and leaves all",
-		"else in that file as it is. The key is not written there: the file names a variable.")
+		"else in that file as it is. The key is not written there: the file names a variable.",
+		"It also teaches the agent to use sp, as sp skills install does.")
 	sandbox := fs.String("sandbox", "", "only this sandbox, with a token that opens nothing else (default: all that the API key may use)")
 	dir := fs.String("dir", "", "write the configuration of the project in `PATH` (default: yours, for every project)")
+	noSkills := fs.Bool("no-skills", false, "do not install the skill that teaches the agent to use sp")
 	show := fs.Bool("print", false, "print what would be added and change nothing")
 	name, err := parseOneArg(fs, args)
 	if errors.Is(err, flag.ErrHelp) {
@@ -118,6 +120,16 @@ func mcpInstall(args []string) error {
 	}
 	if agent.note != "" && *dir != "" {
 		fmt.Fprintln(cliOut, agent.note)
+	}
+	// The skill is about all that the API key may use, so not for one sandbox.
+	if !*noSkills && *sandbox == "" {
+		file, err := agent.skillFile(*dir)
+		if err == nil {
+			err = putSkill([]string{file})
+		}
+		if err != nil { // the server is there all the same
+			fmt.Fprintf(cliErr, "warning: the skill was not installed: %v\n", sanitizeError(err))
+		}
 	}
 	return nil
 }

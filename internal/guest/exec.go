@@ -44,7 +44,9 @@ type bgProc struct {
 	startedAt time.Time
 	endedAt   time.Time
 	exitCode  int
+	oom       oomWatch
 	oomKilled bool
+	oomKills  int // once it ended
 	timedOut  bool
 	stopped   bool // somebody asked for its end
 	copying   bool // it began in the foreground, and its output still comes
@@ -54,7 +56,10 @@ type bgProc struct {
 func (p *bgProc) snapshot() proto.Process {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	s := proto.Process{PID: p.pid, Cmd: p.cmd, StartedAt: p.startedAt, Running: p.live(), ExitCode: p.exitCode, OOMKilled: p.oomKilled, TimedOut: p.timedOut}
+	s := proto.Process{PID: p.pid, Cmd: p.cmd, StartedAt: p.startedAt, Running: p.live(), ExitCode: p.exitCode, OOMKilled: p.oomKilled, OOMKills: p.oomKills, TimedOut: p.timedOut}
+	if s.Running {
+		s.OOMKills = p.oom.kills()
+	}
 	if !s.Running && !p.endedAt.IsZero() {
 		at := p.endedAt.UTC()
 		s.EndedAt = &at
@@ -250,7 +255,7 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 	wait := &jsonWait{w: w}
 	// net/http cancels ctx, which ends the command, when a write fails.
 	stop := s.keepPinging(wait.ping)
-	oomKilled := s.watchOOM()
+	oom := s.watchOOM()
 	runErr := s.run(ctx, c)
 	res := proto.ExecResult{
 		Stdout:     stdout.String(),
@@ -259,7 +264,7 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 		DurationMs: time.Since(start).Milliseconds(),
 	}
 	res.ExitCode, res.TimedOut, res.Error = exitInfo(runErr)
-	res.OOMKilled = oomKilled(ctx, runErr)
+	res.OOMKilled, res.OOMKills = oom.killed(ctx, runErr), oom.kills()
 	stop() // after the result: a slow client can hold up the last ping, not the command
 	wait.finish(res)
 }
@@ -336,18 +341,18 @@ func (s *Server) execStream(ctx context.Context, w http.ResponseWriter, req prot
 	c.Stdout, c.Stderr = stdout, stderr
 	// net/http cancels ctx, which ends the command, when a write fails.
 	stop := s.keepPinging(sse.ping)
-	oomKilled := s.watchOOM()
+	oom := s.watchOOM()
 	runErr := s.run(ctx, c)
 	// Before anything that waits for the client: the time that takes isn't the command's.
 	code, _, msg := exitInfo(runErr)
-	oom := oomKilled(ctx, runErr)
+	killed, kills := oom.killed(ctx, runErr), oom.kills()
 	stop()
 	stdout.flush()
 	stderr.flush()
 	if msg != "" {
 		sse.send(proto.ExecEvent{Type: "error", Data: msg})
 	}
-	sse.send(proto.ExecEvent{Type: "exit", ExitCode: code, OOMKilled: oom})
+	sse.send(proto.ExecEvent{Type: "exit", ExitCode: code, OOMKilled: killed, OOMKills: kills})
 }
 
 // execBackground starts a command that nobody waits for. After limit, unless that
@@ -382,8 +387,7 @@ func (s *Server) execBackground(w http.ResponseWriter, req proto.ExecRequest, li
 		return
 	}
 	c.Stdout, c.Stderr = logf, logf
-	p := &bgProc{cmd: argv, startedAt: time.Now(), c: c}
-	oomKilled := s.watchOOM()
+	p := &bgProc{cmd: argv, startedAt: time.Now(), c: c, oom: s.watchOOM()}
 	if err := s.start(c, &p.cmdGroup); err != nil {
 		logf.Close()
 		whole.Close()
@@ -429,7 +433,7 @@ func (s *Server) execBackground(w http.ResponseWriter, req proto.ExecRequest, li
 		p.exitCode = code
 		// It may have ended by itself in the moment that its time was up.
 		p.timedOut = err != nil && late.Load()
-		p.oomKilled = !p.stopped && !p.timedOut && oomKilled(nil, err)
+		p.oomKilled, p.oomKills = !p.stopped && !p.timedOut && p.oom.killed(nil, err), p.oom.kills()
 		p.groupGone()
 		p.mu.Unlock()
 		s.wakeLogs()

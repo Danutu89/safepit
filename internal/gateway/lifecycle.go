@@ -582,6 +582,7 @@ func (s *Server) fork(ctx context.Context, c caller, sb store.Sandbox, nc *nodeC
 		VCPUs:          snap.VCPUs,
 		MemoryMiB:      snap.MemoryMiB,
 		DiskMiB:        snap.DiskMiB,
+		SizeRevert:     snap.SizeRevert,
 		Egress:         forNode(egress),
 		ManifestPrefix: snap.ManifestPrefix,
 		Key:            key,

@@ -68,6 +68,14 @@ COPY --chmod=go+rX,go-w templates/coding-agent/claude.json /root/.claude.json
 COPY --chmod=go+rX,go-w templates/coding-agent/claude.json /home/dev/.claude.json
 COPY --chmod=go+rX,go-w templates/coding-agent/claude-settings.json /root/.claude/settings.json
 
+# What the agents have to know about the sandbox that they are in: how to ask for
+# more memory, for one. Claude Code reads the first place, the others the second.
+# The home of dev is made dev's below.
+COPY --chmod=go+rX,go-w cmd/sp/skill/SKILL.md /root/.claude/skills/safepit/SKILL.md
+COPY --chmod=go+rX,go-w cmd/sp/skill/SKILL.md /root/.agents/skills/safepit/SKILL.md
+COPY --chmod=go+rX,go-w cmd/sp/skill/SKILL.md /home/dev/.claude/skills/safepit/SKILL.md
+COPY --chmod=go+rX,go-w cmd/sp/skill/SKILL.md /home/dev/.agents/skills/safepit/SKILL.md
+
 # Codex without its background server. The check: an unknown name is ignored.
 COPY --chmod=go+rX,go-w templates/coding-agent/codex.toml /etc/codex/config.toml
 RUN home="$(mktemp -d)" \

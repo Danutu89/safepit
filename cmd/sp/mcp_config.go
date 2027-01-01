@@ -29,6 +29,7 @@ type mcpAgent struct {
 	project             string // the file in a project
 	edit                func(old []byte, srv mcpServer) ([]byte, error)
 	note                string // about a project
+	skills              string // the folder of its skills, in a project; see skillHomes
 }
 
 var mcpAgents = map[string]mcpAgent{
@@ -37,18 +38,21 @@ var mcpAgents = map[string]mcpAgent{
 		edit: func(old []byte, srv mcpServer) ([]byte, error) {
 			return editMCPJSON(old, srv.name, [][2]string{{"type", "http"}, {"url", srv.url}}, "Bearer ${"+srv.keyVar+"}")
 		},
-		note: "claude asks once whether to trust the servers of a project",
+		note:   "claude asks once whether to trust the servers of a project",
+		skills: ".claude/skills",
 	},
 	"cursor": {
 		home: ".cursor/mcp.json", project: ".cursor/mcp.json",
 		edit: func(old []byte, srv mcpServer) ([]byte, error) {
 			return editMCPJSON(old, srv.name, [][2]string{{"url", srv.url}}, "Bearer ${env:"+srv.keyVar+"}")
 		},
+		skills: ".agents/skills",
 	},
 	"codex": {
 		home: ".codex/config.toml", dirVar: "CODEX_HOME", moved: "config.toml", project: ".codex/config.toml",
-		edit: editCodexTOML,
-		note: "codex reads the configuration of a project only when you trust that project",
+		edit:   editCodexTOML,
+		note:   "codex reads the configuration of a project only when you trust that project",
+		skills: ".agents/skills",
 	},
 }
 
@@ -73,6 +77,22 @@ func (a mcpAgent) path(dir string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(home, a.home), nil
+}
+
+// skillFile is where the agent reads the skill of sp: in the project in dir, or of
+// the user.
+func (a mcpAgent) skillFile(dir string) (string, error) {
+	if dir != "" {
+		return skillHome{skills: filepath.Join(dir, a.skills)}.file(), nil
+	}
+	homes, err := skillHomes()
+	if err != nil {
+		return "", err
+	}
+	if a.dirVar == "CLAUDE_CONFIG_DIR" {
+		return homes[0].file(), nil
+	}
+	return homes[1].file(), nil
 }
 
 // editConfig puts what edit makes of the file at path in its place, in one

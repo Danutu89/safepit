@@ -212,7 +212,7 @@ func TestToolsListStaysSmall(t *testing.T) {
 	for url, tc := range map[string]struct {
 		tools []mcpTool
 		most  int
-	}{"/mcp/{id}": {mcpTools, 5400}, "/mcp": {mcpGlobalTools, 7850}} {
+	}{"/mcp/{id}": {mcpTools, 5400}, "/mcp": {mcpGlobalTools, 8750}} {
 		b, err := json.Marshal(tc.tools)
 		if err != nil || len(b) > tc.most {
 			t.Errorf("%s: %d bytes, want at most %d (%v)", url, len(b), tc.most, err)

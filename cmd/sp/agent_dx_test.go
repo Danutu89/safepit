@@ -176,7 +176,7 @@ func TestExecExitCodes(t *testing.T) {
 			if code != tc.code || got["exit_code"] != float64(tc.code) || got["timed_out"] != (tc.code == 124) {
 				t.Errorf("--json: exit %d, want %d; %s", code, tc.code, out)
 			}
-			for _, k := range []string{"exit_code", "stdout", "stderr", "duration_ms", "timed_out", "oom_killed", "truncated", "error"} {
+			for _, k := range []string{"exit_code", "stdout", "stderr", "duration_ms", "timed_out", "oom_killed", "oom_kills", "truncated", "error"} {
 				if _, ok := got[k]; !ok {
 					t.Errorf("--json: no %s in %s", k, out)
 				}

@@ -11,7 +11,7 @@ import (
 // The exit code alone (137, also when the guest has none) says nothing about
 // memory.
 func TestExecSaysOutOfMemory(t *testing.T) {
-	for exit, wantCode := range map[string]int{`{"type":"exit","exit_code":-1,"oom_killed":true}`: 137, `{"type":"exit","exit_code":137,"oom_killed":true}`: 137} {
+	for exit, wantCode := range map[string]int{`{"type":"exit","exit_code":-1,"oom_killed":true}`: 137, `{"type":"exit","exit_code":137,"oom_killed":true,"oom_kills":1}`: 137, `{"type":"exit","exit_code":2,"oom_kills":1}`: 2} {
 		setupTestHome(t)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/event-stream")

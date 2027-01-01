@@ -96,6 +96,9 @@ func printStatus(st sandboxStatus, now time.Time) error {
 	if st.NextSize != nil {
 		row("next size", sizeText(*st.NextSize)+", after a restart: sp resize "+st.ID+" --restart")
 	}
+	if st.SizeRevert != nil {
+		row("gets back", revertText(*st.SizeRevert, now))
+	}
 	row("node", st.NodeID)
 	row("age", humanDuration(now.Sub(st.CreatedAt)))
 	expires := "never"

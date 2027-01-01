@@ -219,6 +219,7 @@ def test_exec_history(both: Both) -> None:
         "state": "exited",
         "exit_code": 137,
         "oom_killed": True,
+        "oom_kills": 2,
         "started_at": AT,
         "truncated": True,
         "by": {"key_id": "key_1", "client": {"kind": "mcp", "name": "claude-code", "version": "2.1.0"}},
@@ -228,10 +229,10 @@ def test_exec_history(both: Both) -> None:
     def calls(client: Any, wait: Callable[[Any], Any]) -> None:
         sandbox = wait(client.get("sb1"))
         first, second = wait(sandbox.history())
-        assert (first.shell, first.exit_code, first.oom_killed, first.truncated, first.stdout) == (
+        assert (first.shell, first.exit_code, first.oom_kills, first.truncated, first.stdout) == (
             "make",
             137,
-            True,
+            2,
             True,
             None,
         )
@@ -260,6 +261,7 @@ def test_a_command_killed_for_memory(both: Both) -> None:
     from safepit.models import decode_exec_event
 
     assert decode_exec_event("exit", '{"exit_code":137,"oom_killed":true}') == safepit.ExitEvent(137, oom_killed=True)
+    assert decode_exec_event("exit", '{"exit_code":2,"oom_kills":3}') == safepit.ExitEvent(2, oom_kills=3)
     assert decode_exec_event("exit", '{"exit_code":137}') == safepit.ExitEvent(137)
 
 

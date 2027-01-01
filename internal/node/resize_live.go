@@ -49,20 +49,19 @@ func (n *Node) resizeLive(ctx context.Context, e *entry, next proto.Size) (now p
 	return now, done
 }
 
-// saveLive keeps that e, which had the size was, now has another one, and that it
-// waits for next. When that can't be kept, e gets its vCPUs and memory back.
-// Caller holds e.op.
-func (n *Node) saveLive(ctx context.Context, e *entry, was, now, next proto.Size) error {
+// saveLive keeps that e, which had the size was, now has another one, that it
+// starts in the size start next time, and what it gets back later, if anything.
+// When that can't be kept, e gets its vCPUs and memory back. Caller holds e.op.
+func (n *Node) saveLive(ctx context.Context, e *entry, was, now, start proto.Size, back *proto.SizeRevert) error {
 	spec := e.spec.Resized(now)
-	if next != now {
-		spec.Next = &next
+	if back != nil && (back.VCPUs != now.VCPUs || back.MemoryMiB != now.MemoryMiB) {
+		spec.Revert = back
 	}
-	if err := n.saveSpec(e, spec); err != nil {
-		if now.VCPUs != was.VCPUs || now.MemoryMiB != was.MemoryMiB {
-			n.undoLive(ctx, e, was, now)
-		}
+	if err := n.saveSpec(e, waitsFor(spec, start)); err != nil {
+		n.undoLive(ctx, e, was, now)
 		return err
 	}
+	e.reverting = revertWatch{}
 	if now.VCPUs != was.VCPUs {
 		n.holdCPU(ctx, e, time.Now()) // it may have to share them
 	}
@@ -70,7 +69,10 @@ func (n *Node) saveLive(ctx context.Context, e *entry, was, now, next proto.Size
 }
 
 func (n *Node) undoLive(ctx context.Context, e *entry, was, now proto.Size) {
-	rt := n.cfg.Runtime.(runtime.LiveResizer)
+	rt, ok := n.cfg.Runtime.(runtime.LiveResizer)
+	if !ok || now.VCPUs == was.VCPUs && now.MemoryMiB == was.MemoryMiB {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), liveResizeTimeout)
 	defer cancel()
 	var errs []error
