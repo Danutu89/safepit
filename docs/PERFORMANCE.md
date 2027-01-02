@@ -10,7 +10,7 @@ Treat the baseline numbers with care:
 
 - The baseline is provisional because other jobs kept the host busy. Re-measure on a quiet machine before claiming a speedup.
 - Baseline Firecracker runs used QEMU emulation without KVM, where `fork+exec` is about 100x slower. Read only their byte counts and ratios, never the wall times.
-- Firecracker improved after the baseline on arm64 nested KVM, completing plan steps 1, 2, 3, and 10 (see [Done since the baseline](#done-since-the-baseline)). [COMPARISON.md](COMPARISON.md) compares other products against an older commit before those changes, plus interim numbers after them.
+- Firecracker improved after the baseline on arm64 nested KVM, completing plan steps 1, 2, 3, and 10 (see [Done since the baseline](#done-since-the-baseline)). [COMPARISON.md](COMPARISON.md) compares `v0.1.0` with other products on x86_64, and an older commit, from before those changes, on arm64.
 - [On a cloud VM](#on-a-cloud-vm-v010) has the numbers of a release, through the API, on one Azure VM with nested KVM.
 - [Large VMs and the x86 boot](#large-vms-and-the-x86-boot), the [data volume](#data-volume-on-ext4), [deleted files](#deleted-files-and-the-disk-on-the-host), and [freed memory](#freed-memory-and-the-host) ran on x86_64: GitHub-hosted runners with 4 CPUs, 16 GiB and ext4, which are VMs themselves, so Firecracker runs on nested KVM there. Before and after come from runs on different runners of that kind, not from one machine. [Creates at the same time](#creates-at-the-same-time) and [ready VMs](#ready-vms) ran there too, on XFS, with before and after on the same machine.
 
