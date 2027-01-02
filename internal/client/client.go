@@ -121,6 +121,13 @@ type Client struct {
 	sleep func(ctx context.Context, d time.Duration) error
 }
 
+// WithUserAgent is c under another name.
+func (c *Client) WithUserAgent(ua string) *Client {
+	named := *c
+	named.userAgent = ua
+	return &named
+}
+
 // New builds a client.
 func New(cfg Config) (*Client, error) {
 	base, err := NormalizeURL(cfg.BaseURL)

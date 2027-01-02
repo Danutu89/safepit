@@ -338,7 +338,8 @@ func (s *Server) send(ctx context.Context, h store.Webhook, d store.Delivery) (i
 	return resp.StatusCode, nil
 }
 
-// pruneSent forgets deliveries past webhookKept and answers past callKept.
+// pruneSent forgets deliveries past webhookKept, answers past callKept and what
+// keys were used for past activityKept.
 func (s *Server) pruneSent(ctx context.Context, now time.Time) {
 	if now.Sub(s.hooksPrunedAt) < pruneHistoryEvery {
 		return
@@ -349,5 +350,8 @@ func (s *Server) pruneSent(ctx context.Context, now time.Time) {
 	}
 	if _, err := s.cfg.Store.PruneCalls(ctx, now); err != nil && ctx.Err() == nil {
 		s.log.WarnContext(ctx, "old Idempotency-Keys are still in the store, will retry", "err", err)
+	}
+	if err := s.cfg.Store.PruneKeyActivity(ctx, now.Add(-activityKept)); err != nil && ctx.Err() == nil {
+		s.log.WarnContext(ctx, "what API keys were used for long ago is still in the store, will retry", "err", err)
 	}
 }

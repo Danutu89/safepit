@@ -337,3 +337,18 @@ CREATE TABLE IF NOT EXISTS owner_traffic (
 );
 CREATE INDEX IF NOT EXISTS sandbox_queue_owner ON sandbox_queue (owner_id, seq);
 CREATE INDEX IF NOT EXISTS sandboxes_secret_state ON sandboxes (secret_state) WHERE secret_state <> 1 AND deleted_at IS NULL;
+-- What API keys were used for in the last day: logins of sp, MCP clients that
+-- connected, and the tools they called. Migration 50.
+CREATE TABLE IF NOT EXISTS key_activity (
+    id         TEXT PRIMARY KEY,
+    key_id     TEXT        NOT NULL,               -- of a token for one sandbox, the key it was made with
+    token_id   TEXT        NOT NULL,               -- that token, or ''
+    type       TEXT        NOT NULL,               -- login | connect | tool_call
+    tool       TEXT        NOT NULL,
+    sandbox_id TEXT        NOT NULL,
+    ok         BOOLEAN     NOT NULL,
+    client     TEXT        NOT NULL,               -- JSON, as last_client
+    at         TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS key_activity_key ON key_activity (key_id, at, id);
+CREATE INDEX IF NOT EXISTS key_activity_at ON key_activity (at);

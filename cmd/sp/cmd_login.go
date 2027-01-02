@@ -9,6 +9,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/Danutu89/safepit/internal/proto"
 )
 
 const loginUsage = "usage: sp login [--no-browser | --paste] [--keep] [--url URL]"
@@ -87,6 +89,7 @@ func cmdLogin(args []string) error {
 	if err != nil {
 		return err
 	}
+	c = c.WithUserAgent("sp/" + version + proto.LoginMark)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	owner := ""

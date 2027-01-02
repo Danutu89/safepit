@@ -37,6 +37,7 @@ type Memory struct {
 	traffic     map[string]trafficBucket  // by owner, see TakeTraffic
 
 	browserTokens map[string]memBrowserToken // by hash: browser_tokens.go
+	keyActivity   []KeyActivity              // as they came: key_activity.go
 }
 
 type memRoute struct {

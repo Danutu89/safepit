@@ -189,7 +189,8 @@ type Server struct {
 	leftoversAt     atomic.Int64 // when the bucket was gone through last, in Unix ns
 	eventState                   // events.go
 	pruningEvents   atomic.Bool
-	eventsPrunedAt  time.Time // only for the reaper
+	eventsPrunedAt  time.Time      // only for the reaper
+	activity        activityWriter // key_activity.go
 
 	// HA (cluster.go)
 	ha            bool
@@ -642,6 +643,9 @@ func (s *Server) CreateAPIKey(ctx context.Context, ownerID, name string) (string
 func (s *Server) authed(h http.HandlerFunc) http.Handler {
 	return s.authedFor(false, func(w http.ResponseWriter, r *http.Request) {
 		s.used(r)
+		if isLogin(r) {
+			s.active(r, proto.KeyActivity{Type: proto.ActivityLogin, OK: true})
+		}
 		h(w, r)
 	})
 }

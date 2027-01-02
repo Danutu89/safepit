@@ -51,7 +51,7 @@ Conventions are those of [API.md](API.md#errors-and-limits): JSON, [strict bodie
 
 `built` is the date of the version of the server, as [that of a node](#the-version-of-a-node). It isn't there when the server doesn't know it.
 
-The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events`, `agent_accounts`, `queue`, `owner_guard`, `disk_usage`, `owner_nodes`, `moves`, `lost_nodes`, `browser_tokens`, `node_labels`, `owner_pools`, `own_limits` (limits that are only for [nodes of an owner](#nodes-of-an-owner)), `node_versions` ([`built` and `too_old`](#the-version-of-a-node)) and `node_sleep` ([all of a node sleep](#before-a-machine-reboots)). One is there only when all of it works.
+The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events`, `agent_accounts`, `queue`, `owner_guard`, `disk_usage`, `owner_nodes`, `moves`, `lost_nodes`, `browser_tokens`, `node_labels`, `owner_pools`, `own_limits` (limits that are only for [nodes of an owner](#nodes-of-an-owner)), `node_versions` ([`built` and `too_old`](#the-version-of-a-node)), `node_sleep` ([all of a node sleep](#before-a-machine-reboots)) and `key_activity` ([what a key was used for](#what-a-key-was-used-for)). One is there only when all of it works.
 
 With [`--region`](CONFIGURATION.md#regions) there is also `"region": "eu"`.
 
@@ -366,6 +366,7 @@ What a sandbox starts from when its request names neither a `template` nor a `sn
 | `GET` | `/admin/v1/owners/{owner}/keys` | List in pages. `state=active` (default), `revoked` or `all`; `bound=true` adds the tokens for one sandbox |
 | `POST` | `/admin/v1/owners/{owner}/keys` | `{"name"?, "policy"?}` → `201` with `key`, shown only here |
 | `GET` | `/admin/v1/owners/{owner}/keys/{key}` | One, by its id |
+| `GET` | `/admin/v1/owners/{owner}/keys/{key}/activity` | [What it was used for](#what-a-key-was-used-for) lately |
 | `PATCH` | `/admin/v1/owners/{owner}/keys/{key}` | `{"name"?, "policy"?}`, or `"remove_policy": true` |
 | `DELETE` | `/admin/v1/owners/{owner}/keys/{key}` | Revoke it, and the tokens made with it → `204` |
 
@@ -386,6 +387,32 @@ POST /admin/v1/owners/ws_7f3k/keys
 - `unreadable` means that a newer version stored the policy. Such a key opens nothing until it gets another policy.
 - A key is stored as a hash. No route shows it again. `prefix` is its beginning, with the [region](CONFIGURATION.md#regions) if there is one and 9 characters after it.
 - `last_used` is up to a minute old, and names [the program](#who-uses-a-key) that used it then. The first call of an MCP client shows at once, also when another program has just used the key: `{"at": "2027-01-10T09:12:00Z", "client": {"kind": "cli", "name": "sp", "version": "0.2.0"}}`. It isn't there for a key that was not used since the server keeps it.
+
+### What a key was used for
+
+`GET /admin/v1/owners/{owner}/keys/{key}/activity?since=<time>&limit=<1 to 200>` is for a page that shows, step by step, whether an agent that somebody just set up works. Ask again every second or two.
+
+```json
+[
+  {"id": "act_7c2", "type": "tool_call", "at": "2027-01-10T09:12:04Z", "ok": true, "tool": "create_sandbox", "sandbox_id": "sbt3jxrsdak64o2nvl",
+   "client": {"kind": "mcp", "name": "claude-code", "version": "2.1.0"}},
+  {"id": "act_7c1", "type": "connect", "at": "2027-01-10T09:12:01Z", "ok": true, "client": {"kind": "mcp", "name": "claude-code", "version": "2.1.0"}},
+  {"id": "act_7c0", "type": "login", "at": "2027-01-10T09:11:40Z", "ok": true, "client": {"kind": "cli", "name": "sp", "version": "0.2.0"}}
+]
+```
+
+| `type` | When |
+| --- | --- |
+| `login` | `sp login` took the key. An `sp` from before this version doesn't say so |
+| `connect` | An MCP client opened a session. One of the newest protocol may call a tool without that, so a `tool_call` also means that it is connected |
+| `tool_call` | It called a tool, which has ended. `ok` is `false` when the tool answered with an error, for `exec` also when the command failed |
+
+- The newest first, 50 without `limit`. `since` leaves out what is not after it.
+- `sandbox_id` is the one that the call named, or that `create_sandbox` made. For `/mcp/{id}` it is that one.
+- What came with a [token for one sandbox](API.md#a-token-for-one-sandbox) is in the list of the key that made it, with its `token_id`. With the id of the token in the path you get only its own.
+- Arguments and answers of tools are not kept.
+- It is kept for 24 hours, in the database; with `--store file` or `memory` the last 5,000 of all keys, until a restart. Under load a few may be missing: requests don't wait for it. Like [events](#events), it is recorded once there is an admin token. What came through the admin address has no key, and isn't here.
+- `client` is what the program [says of itself](#who-uses-a-key).
 
 ## Browser tokens
 

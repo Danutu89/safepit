@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Danutu89/safepit/internal/proto"
 	"github.com/Danutu89/safepit/internal/telemetry"
 	"github.com/Danutu89/safepit/internal/version"
 )
@@ -173,6 +174,9 @@ func (s *Server) serveMCP(w http.ResponseWriter, r *http.Request, ep mcpEndpoint
 	if ep.opened != nil && (req.Method == "initialize" && !modern || req.Method == "server/discover") {
 		ep.opened()
 	}
+	if req.Method == "initialize" && !modern || req.Method == "server/discover" {
+		s.active(r, proto.KeyActivity{Type: proto.ActivityConnect, SandboxID: r.PathValue("id"), OK: true})
+	}
 	switch {
 	case req.Method == "initialize" && !modern:
 		var p struct {
@@ -223,6 +227,7 @@ func (s *Server) serveMCP(w http.ResponseWriter, r *http.Request, ep mcpEndpoint
 			span.SetStatus(true, "the tool answered with an error")
 		}
 		span.End()
+		s.active(r, proto.KeyActivity{Type: proto.ActivityToolCall, Tool: p.Name, SandboxID: calledSandbox(r, p.Arguments, content, failed), OK: !failed})
 		res := map[string]any{
 			"content": content,
 			"isError": failed,
