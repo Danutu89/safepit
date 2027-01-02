@@ -214,6 +214,7 @@ type entry struct {
 	cpu           savedCPU            // see shared_cpu.go; under op, as is counted
 	counted       cpuCount
 	shownCPU      atomic.Pointer[proto.CPULimit]
+	burst         atomic.Int32    // the vCPUs that it may use now when that is more than its size, else 0
 	suspendedAt   time.Time       // zero unless its owner is suspended, see Suspend; under op
 	stored        atomic.Int64    // bytes in the store while it hibernates, 0 when not known yet
 	aheadAt       int64           // when WakeAhead woke it, 0 once it was called; under op
@@ -762,6 +763,7 @@ func (n *Node) Create(ctx context.Context, req proto.NodeCreateRequest) (_ *prot
 		n.abandon(ctx, e)
 		return nil, fmt.Errorf("node: %w", err)
 	}
+	n.startBurst(ctx, e, req.BurstVCPUs)
 	if err := n.startRun(ctx, e, req.Run); err != nil {
 		n.abandon(ctx, e)
 		return nil, err
@@ -965,6 +967,7 @@ func (n *Node) view(e *entry) *proto.NodeSandbox {
 		IdlePauseSec:   e.shownIdle.Load(),
 		RunEndsAt:      e.runEndsAt(),
 		CPULimit:       e.shownCPU.Load(),
+		BurstVCPUs:     int(e.burst.Load()),
 		ID:             e.id,
 		State:          e.state.get(),
 		StateReason:    e.unusable(),

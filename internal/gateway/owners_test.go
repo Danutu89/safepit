@@ -251,6 +251,16 @@ func TestOwnerLimits(t *testing.T) {
 	}
 	s.make("b", `{"vcpus":8}`) // of another owner
 
+	// A burst is not part of the size, but the limit is for it as well.
+	over(s.refused(403, proto.CodeLimitExceeded, "a", "POST", "/v1/sandboxes", `{"vcpus":1,"burst_vcpus":3}`), store.LimitVCPUs, 2, 3)
+	for _, v := range []string{"-1", "33"} {
+		s.want(400, "b", "POST", "/v1/sandboxes", `{"burst_vcpus":`+v+`}`)
+	}
+	s.make("b", `{"vcpus":1,"burst_vcpus":8}`)
+	if got := n.last; got.VCPUs != 1 || got.BurstVCPUs != 8 {
+		t.Errorf("the node was asked for %+v", got)
+	}
+
 	// The larger one goes on, but nothing new comes of it until it fits.
 	at := "/v1/sandboxes/" + old
 	s.want(200, "a", "GET", at, "")

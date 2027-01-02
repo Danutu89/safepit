@@ -22,6 +22,8 @@ type cpuMachine struct {
 	want map[string]float64 // what runs in each sandbox takes, if it gets it
 	vms  map[string]*cpuVM
 	fail error
+	// online are the sandboxes that got more CPUs for a burst.
+	online []string
 }
 
 type cpuVM struct {

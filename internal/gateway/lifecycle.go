@@ -288,6 +288,9 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 			}
 		}
 	}
+	if err := checkBurst(c, req); err != nil {
+		return store.Sandbox{}, err
+	}
 	nodes, err := s.cfg.Store.ListNodes(ctx)
 	if err != nil {
 		return store.Sandbox{}, err
@@ -392,7 +395,7 @@ func (s *Server) createWith(ctx context.Context, c caller, req proto.CreateSandb
 	}
 	start := proto.NodeCreateRequest{
 		ID: sb.ID, Template: req.Template, Env: req.Env, VCPUs: req.VCPUs, MemoryMiB: req.MemoryMiB, DiskMiB: req.DiskMiB, Egress: forNode(egress),
-		Auth: sessions, IdleLimits: idle, Run: req.Run, Key: keyOf(from),
+		Auth: sessions, IdleLimits: idle, Run: req.Run, Key: keyOf(from), BurstVCPUs: req.BurstVCPUs,
 	}
 	full := false
 	for {

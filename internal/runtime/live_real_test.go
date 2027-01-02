@@ -145,6 +145,20 @@ func TestRealFirecrackerLiveResize(t *testing.T) {
 		}
 	}
 
+	// A burst shows the guest more CPUs, and LimitCPU alone gives them time.
+	if n, err := f.BurstCPUs(ctx, spec.ID, 8); err != nil || n != 2 {
+		t.Fatalf("a burst of %d: %v", n, err)
+	}
+	if got := sizeNow(t, f, spec.ID, c); got.cpus != 2 || got.cpuMax != 1 {
+		t.Fatalf("a burst before LimitCPU: %+v", got)
+	}
+	if err := f.LimitCPU(spec.ID, 2); err != nil {
+		t.Fatal(err)
+	}
+	if got := sizeNow(t, f, spec.ID, c); got.cpus != 2 || got.cpuMax != 2 {
+		t.Fatalf("a burst: %+v", got)
+	}
+
 	resize(spec.ID, 2, 1024)
 	checkSize(t, f, spec.ID, c, 2, 1024)
 	if r := realShell(t, c, fill); strings.TrimSpace(r.Stdout) != "400000000" {

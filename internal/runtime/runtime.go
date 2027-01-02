@@ -89,6 +89,9 @@ type Spec struct {
 	// Revert is what the node gives the sandbox back, which is larger for a while.
 	// It is kept here like Next.
 	Revert *proto.SizeRevert `json:",omitempty"`
+	// BurstVCPUs is how many vCPUs the node lets it use while there is time to
+	// spare, when that is more than VCPUs. It is kept here like Next.
+	BurstVCPUs int `json:",omitempty"`
 }
 
 func (s Spec) guestName() string { return cmp.Or(s.Name, s.ID) }

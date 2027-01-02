@@ -515,10 +515,12 @@ func (f *Firecracker) bootArgs(name, init string, template bool) string {
 }
 
 // jailerCgroupLimits are the cgroup v2 values passed to the jailer: one full
-// CPU period per vCPU and guest memory plus VMM overhead.
+// CPU period per vCPU, a share by the vCPUs of a CPU that several want, and guest
+// memory plus VMM overhead.
 func jailerCgroupLimits(spec Spec) [][2]string {
 	return [][2]string{
 		{"cpu.max", fmt.Sprintf("%d %d", effectiveCPUQuota(spec), fcCgroupPeriod)},
+		{"cpu.weight", strconv.Itoa(cpuWeight(effectiveVCPUs(spec)))},
 		{"memory.max", strconv.FormatInt(fcMemoryMaxBytes(spec), 10)},
 		{"memory.high", strconv.FormatInt(effectiveMemoryLimitBytes(spec), 10)},
 	}

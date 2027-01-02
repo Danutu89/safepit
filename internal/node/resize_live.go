@@ -54,6 +54,9 @@ func (n *Node) resizeLive(ctx context.Context, e *entry, next proto.Size) (now p
 // When that can't be kept, e gets its vCPUs and memory back. Caller holds e.op.
 func (n *Node) saveLive(ctx context.Context, e *entry, was, now, start proto.Size, back *proto.SizeRevert) error {
 	spec := e.spec.Resized(now)
+	if now.VCPUs != was.VCPUs {
+		e.endBurst(&spec)
+	}
 	if back != nil && (back.VCPUs != now.VCPUs || back.MemoryMiB != now.MemoryMiB) {
 		spec.Revert = back
 	}

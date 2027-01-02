@@ -162,6 +162,8 @@ type CreateSandboxRequest struct {
 	// Placement is whose nodes it runs on: PlacementOwn, PlacementShared, or left
 	// out for the first when the owner has one that is ready.
 	Placement string `json:"placement,omitempty"`
+	// BurstVCPUs is how many vCPUs it may use while its node has CPU time to spare.
+	BurstVCPUs int `json:"burst_vcpus,omitempty"`
 }
 
 // The values of CreateSandboxRequest.Placement.
@@ -227,6 +229,8 @@ type Sandbox struct {
 	RunEndsAt *time.Time `json:"run_ends_at,omitempty" doc:"When it is paused, unless it is called before that. Only in GET /v1/sandboxes/{id}, while it runs, and with max_run"`
 	// CPULimit is there for an owner with cpu: shared.
 	CPULimit *CPULimit `json:"cpu_limit,omitempty" doc:"Only in GET /v1/sandboxes/{id}, and while it has fewer vCPUs than its size says"`
+	// BurstVCPUs is there while it may use more than its size.
+	BurstVCPUs int `json:"burst_vcpus,omitempty" doc:"Only in GET /v1/sandboxes/{id}, and while it may use more vCPUs than its size says: so many"`
 	IdleLimits
 }
 
@@ -672,6 +676,8 @@ type NodeCreateRequest struct {
 	// Key opens the named snapshot that it starts from, which must be sealed
 	// with it.
 	Key SnapshotKey `json:"key,omitempty"`
+	// BurstVCPUs is CreateSandboxRequest.BurstVCPUs. An older node ignores it.
+	BurstVCPUs int `json:"burst_vcpus,omitempty"`
 	IdleLimits
 }
 
@@ -798,8 +804,9 @@ type NodeSandbox struct {
 	// sandbox back.
 	StateReason string `json:"state_reason,omitempty"`
 	// RunEndsAt, with NodeGuard.MaxRun: when it is paused, as things are now.
-	RunEndsAt *time.Time `json:"run_ends_at,omitempty"`
-	CPULimit  *CPULimit  `json:"cpu_limit,omitempty"`
+	RunEndsAt  *time.Time `json:"run_ends_at,omitempty"`
+	CPULimit   *CPULimit  `json:"cpu_limit,omitempty"`
+	BurstVCPUs int        `json:"burst_vcpus,omitempty"`
 	// IdlePauseSec is what holds, NeverPause for never; nil when nobody set
 	// anything.
 	IdlePauseSec *int `json:"idle_pause_sec,omitempty"`

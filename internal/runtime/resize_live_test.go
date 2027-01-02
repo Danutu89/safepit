@@ -246,3 +246,31 @@ func TestResizeMemoryWithoutTheDevice(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBurstCPUs(t *testing.T) {
+	f, v := liveFake(t, 6, 0)
+	for _, c := range [][2]int{{4, 4}, {32, 6}} {
+		got, err := f.BurstCPUs(t.Context(), "sb1", c[0])
+		if err != nil || got != c[1] || v.online != c[1] {
+			t.Fatalf("%d: %d with %d online, %v", c[0], got, v.online, err)
+		}
+	}
+	in, _ := f.get("sb1")
+	if f.specOf(in).VCPUs != 2 || v.file("cpu.max") != "200000 100000" {
+		t.Fatalf("it has another size: %+v, cpu.max %q", f.specOf(in), v.file("cpu.max"))
+	}
+	if _, err := f.BurstCPUs(t.Context(), "sb1", 2); !errors.Is(err, ErrNoLiveResize) {
+		t.Fatalf("its own size: %v", err)
+	}
+	if err := f.ResizeCPUs(t.Context(), "sb1", 4); err != nil || v.online != 4 || v.file("cpu.weight") != "200" {
+		t.Fatalf("resized after that: %d online, cpu.weight %q, %v", v.online, v.file("cpu.weight"), err)
+	}
+	v.stuck = true
+	if _, err := f.BurstCPUs(t.Context(), "sb1", 6); err == nil || errors.Is(err, ErrNoLiveResize) {
+		t.Fatalf("the guest did nothing: %v", err)
+	}
+	f, _ = liveFake(t, 0, 2048)
+	if _, err := f.BurstCPUs(t.Context(), "sb1", 6); !errors.Is(err, ErrNoLiveResize) {
+		t.Fatalf("VMs that can't grow: %v", err)
+	}
+}

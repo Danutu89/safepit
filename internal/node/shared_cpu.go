@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Danutu89/safepit/internal/proto"
@@ -209,7 +210,7 @@ func (n *Node) limitVM(e *entry, now time.Time) error {
 	if !ok {
 		return runtime.ErrNoCPULimit
 	}
-	vcpus := float64(e.ownCPUs())
+	vcpus := float64(max(e.ownCPUs(), int(e.burst.Load())))
 	if l := e.cpuLimit(now); l != nil {
 		vcpus = l.VCPUs
 	}
@@ -278,6 +279,10 @@ type cpuWatch struct {
 	freeAt time.Time // when the next sandbox may get its vCPUs back
 	blind  bool      // load failed, which was logged
 	cannot bool      // the runtime can't limit, which was logged
+
+	last    atomic.Pointer[cpuLoad] // what the last look found
+	burstAt time.Time               // when the next sandbox may get its burst back
+	calmAt  time.Time               // until then bursts were what made the machine busy
 }
 
 // cpuLoad is how busy the machine is.
@@ -319,6 +324,13 @@ func (n *Node) watchCPUs(ctx context.Context, now time.Time) {
 	}
 	n.mu.Unlock()
 	var load *cpuLoad
+	if _, ok := n.cfg.Runtime.(runtime.CPUBurster); ok {
+		load = n.cpuLoad(now)
+		w.last.Store(load)
+		if busy, _ := load.busy(s); busy && bursting(es) {
+			w.calmAt = now.Add(burstCalm)
+		}
+	}
 	for _, e := range es {
 		if !e.op.TryLock() {
 			continue // the next look has it
@@ -329,6 +341,11 @@ func (n *Node) watchCPUs(ctx context.Context, now time.Time) {
 		}
 		switch {
 		case e.state.get() == proto.StateDestroyed:
+		case e.spec.BurstVCPUs != 0 && load != nil:
+			n.lookAtBurst(ctx, e, now, *load)
+			if e.guard.CPU != nil {
+				n.lookAtCPU(ctx, e, now, *load)
+			}
 		case e.guard.CPU != nil:
 			if load == nil {
 				load = n.cpuLoad(now)
@@ -396,7 +413,7 @@ func (n *Node) lookAtCPU(ctx context.Context, e *entry, now time.Time, load cpuL
 	case b != nil && very && !b.Very:
 		b.Very = true
 		n.keepCPU(e)
-	case b == nil && busy && own > 1 && e.state.get() == proto.StateRunning:
+	case b == nil && busy && !now.Before(w.calmAt) && own > 1 && e.state.get() == proto.StateRunning:
 		if u, ok := c.Short.whole(s.BusyAfter); ok && u.Used > u.Ran {
 			c.Busy = &busyCPU{Very: very, Since: now.UTC(), Until: now.Add(s.BusyFor).UTC()}
 			n.keepCPU(e)
