@@ -54,7 +54,7 @@ func (s *Server) hinted(ctx context.Context, owner, msg string) string {
 	case msg == sandboxNotFound:
 		return msg + "; list_sandboxes shows those there are"
 	case strings.HasPrefix(msg, "unknown template "),
-		strings.Contains(msg, "template ") && strings.HasSuffix(msg, " is not installed on the node"):
+		noTemplateText.MatchString(msg):
 		return msg + s.templatesHint(ctx, owner)
 	}
 	return msg
