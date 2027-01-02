@@ -133,7 +133,7 @@ func removeCgroup(dir string) error {
 }
 
 // killIn kills the processes whose working directory is dir: the VMMs that run
-// without the jailer.
+// without the jailer, and a runsc that starts a container.
 func killIn(proc, dir string) error {
 	// The kernel shows the working directory without symlinks.
 	dir, err := filepath.EvalSymlinks(dir)
