@@ -72,7 +72,7 @@ On 1 January 2027 the same server went to `v0.1.0-rc13`, then to `v0.1.0-rc14`:
 - **The real Firecracker tests of rc14** passed, with Safepit's build of Firecracker: 33 of `internal/runtime` and 9 of `internal/node`, none skipped. With the official `v1.19.0`, five tests of that build are skipped.
 - **`sp node check`, the full one:** 50 sandboxes were made, used, put to sleep, woken and deleted, and none was lost. The machine did not pass, as it should not: its S3 service is 30 ms away, and the link to it carries 166 and 216 Mbit/s.
 - **Browser tokens, pools and node labels, and the sleep of a node through the admin API** worked on a second server on the machine, as [ADMIN-API.md](ADMIN-API.md) says.
-- [Its benchmarks](PERFORMANCE.md#on-a-cloud-vm-v010-rc16).
+- **Its benchmarks** had the same numbers as those of rc16, below.
 
 What it found:
 
@@ -83,9 +83,11 @@ What it found:
 
 The same day it went to `v0.1.0-rc15`: handed over in 1 s, with no sandbox ended. `base` was taken over with `--take-over` and is that of rc15 now; `coding-agent` stays that of `selfhost.sh`, with its agents.
 
-Then to `v0.1.0-rc16`, with `sp server upgrade`: handed over, with no sandbox ended. The real Firecracker tests of rc16 passed again, 33 and 9, none skipped. [Its benchmarks](PERFORMANCE.md#on-a-cloud-vm-v010-rc16) were measured again, and are those of rc14 within their spread. One run of the five stopped in round 4: the web server that the preview benchmark starts in the sandbox reset the first connection, and a `502` ended the run. The run after it had no error.
+Then to `v0.1.0-rc16`, with `sp server upgrade`: handed over, with no sandbox ended. The real Firecracker tests of rc16 passed again, 33 and 9, none skipped. Its benchmarks were measured again, and are those of rc14 within their spread. One run of the five stopped in round 4: the web server that the preview benchmark starts in the sandbox reset the first connection, and a `502` ended the run. The run after it had no error.
 
 On the evening of that day it went to `v0.1.0-rc17`, handed over again, and got `--live-resize-vcpus-max=16` and `--live-resize-memory-max=32768` with a reload. A sandbox of 1 vCPU and 1 GiB grew to 3 and 4 GiB for 60 seconds, through the API. A program that kept one CPU busy for 75 seconds was not cut, and the sandbox had its own size again within 140 seconds, without a restart. `resize_sandbox` on `/mcp` made it larger too. That found a bug: `sp server upgrade` left `base` and `docker` as they were, without a word, when the release came from GitHub, and with the guest agent of rc15 `oom_kills` was always 0. `sp template pull` brought those of rc17, and a child that was killed for memory gives `oom_kills: 1`. `coding-agent` stays that of `selfhost.sh`, without the skill.
+
+On 2 January 2027 it went to `v0.1.0`, handed over, with no sandbox on it. That upgrade was still done by rc17, so `sp template pull` brought `base` and `docker`. The real Firecracker tests of `v0.1.0` passed, 33 and 9, none skipped. [Its benchmarks](PERFORMANCE.md#on-a-cloud-vm-v010) had no errors. They replace those of rc16, which were slowed down by a kernel setting that we had left on the machine.
 
 ## Phase 0: Firecracker spike on Proxmox nested KVM
 

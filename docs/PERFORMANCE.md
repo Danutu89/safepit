@@ -11,33 +11,36 @@ Treat the baseline numbers with care:
 - The baseline is provisional because other jobs kept the host busy. Re-measure on a quiet machine before claiming a speedup.
 - Baseline Firecracker runs used QEMU emulation without KVM, where `fork+exec` is about 100x slower. Read only their byte counts and ratios, never the wall times.
 - Firecracker improved after the baseline on arm64 nested KVM, completing plan steps 1, 2, 3, and 10 (see [Done since the baseline](#done-since-the-baseline)). [COMPARISON.md](COMPARISON.md) compares other products against an older commit before those changes, plus interim numbers after them.
-- [On a cloud VM](#on-a-cloud-vm-v010-rc16) has the numbers of a release, through the API, on one Azure VM with nested KVM.
+- [On a cloud VM](#on-a-cloud-vm-v010) has the numbers of a release, through the API, on one Azure VM with nested KVM.
 - [Large VMs and the x86 boot](#large-vms-and-the-x86-boot), the [data volume](#data-volume-on-ext4), [deleted files](#deleted-files-and-the-disk-on-the-host), and [freed memory](#freed-memory-and-the-host) ran on x86_64: GitHub-hosted runners with 4 CPUs, 16 GiB and ext4, which are VMs themselves, so Firecracker runs on nested KVM there. Before and after come from runs on different runners of that kind, not from one machine. [Creates at the same time](#creates-at-the-same-time) and [ready VMs](#ready-vms) ran there too, on XFS, with before and after on the same machine.
 
-## On a cloud VM, `v0.1.0-rc16`
+## On a cloud VM, `v0.1.0`
 
-Measured on 1 January 2027 with `safepit-bench` of the tag, through the HTTP API, on the [test server](ROADMAP.md#a-test-run-on-another-server). It is an Azure VM with 4 vCPUs (Intel Xeon Platinum 8370C) and 16 GiB, so Firecracker runs on nested KVM. It used Firecracker `v1.19.0-safepit1` with its jailer, the `base` template of the release, and data on XFS. The server of the machine was stopped, and the client sat on the same machine. Each row is 5 rounds, each on a new server, with no errors in any scenario. `±` is half the range of the round medians, as a percentage. A first run stopped in round 4, when the web server of the preview scenario reset a connection (see [ROADMAP.md](ROADMAP.md#a-test-run-on-another-server)); these are the numbers of the run after it.
+<a id="on-a-cloud-vm-v010-rc16"></a>
+
+Measured on 2 January 2027 with `safepit-bench` of the tag, through the HTTP API, on the [test server](ROADMAP.md#a-test-run-on-another-server). It is an Azure VM with 4 vCPUs (Intel Xeon Platinum 8370C) and 16 GiB, so Firecracker runs on nested KVM. It used Firecracker `v1.19.0-safepit1` with its jailer, the `base` template of the release, and data on XFS. The server of the machine was stopped, and the client sat on the same machine. Each row is 5 rounds, each on a new server, with no errors in any scenario. `±` is half the range of the round medians, as a percentage.
 
 | p50 / p99, ms | |
 | --- | --- |
-| create, from the template snapshot (`warm`) | 57.5 ±8% / 67.1 |
-| create, from a [ready VM](#ready-vms) (`--ready-vms`), 512 MiB and 8 GiB | 9.5 / 12.9 and 10.4 / 21.7 |
-| create, 10 at once | 238 / 332 |
-| first command after a create | 10.5 / 11.4 |
-| `true`, 1 / 10 / 100 callers | 3.9 / 5.1, 26.5 / 43.7, 209 / 369 |
-| pause / resume | 3.3 / 4.0 |
-| destroy | 18.6 / 23.5 |
-| fork, 256 MiB | 102 / 145 |
-| pause and hibernate, then wake and first command, 256 MiB | 71.3, 56.6 |
-| the same with 100 MB of data | 241, 102 |
-| preview page, 1 caller | 1.0 / 1.8 |
+| create, from the template snapshot (`warm`) | 55.8 ±5% / 63.7 |
+| create, from a [ready VM](#ready-vms) (`--ready-vms`), 512 MiB and 8 GiB | 9.0 / 10.9 and 9.0 / 20.9 |
+| create, 10 at once | 224 / 325 |
+| first command after a create | 14.6 ±16% / 15.3 |
+| `true`, 1 / 10 / 100 callers | 3.7 / 4.7, 22.0 / 48.0, 234 / 371 |
+| pause / resume | 3.2 / 3.7 |
+| destroy | 16.0 / 18.5 |
+| fork, 256 MiB | 65.8 / 69.7 |
+| pause and hibernate, then wake and first command, 256 MiB | 40.4, 54.5 |
+| the same with 100 MB of data | 222, 98.4 |
+| preview page, 1 caller | 0.9 / 1.7 |
 | HTTPS through the proxy, kept connection, tunnelled / intercepted | 0.39 / 0.52 |
 
-With 2 GiB VMs (`-memory 2048 -data 600`), a wake with its first command took 73.2 ms empty, and 350 ms with 600 MiB of files. A fork took 137 ms empty and 2.1 s with the files.
+With 2 GiB VMs (`-memory 2048 -data 600`), a wake with its first command took 70.1 ms empty, and 337 ms with 600 MiB of files. A fork took 90.4 ms empty and 0.52 s with the files.
 
-- **Against `v0.1.0-rc14`.** The same machine and the same bench gave the same numbers within their spread: 57.0 ms for a create from the snapshot, 9.4 from a ready VM, 10.7 for the first command, 103 for a fork, 55.3 for a wake. Nothing between the two tags changes these paths.
-- **What the numbers don't say.** The first create of `life` boots (215 ms), because its server starts with an empty data directory. The `warm` row is that of a server that runs. "Create and first command" is two medians added up, about 68 ms, not one measurement.
-- **Safepit's build of Firecracker matters.** With the official `v1.19.0` (one round, `v0.1.0-rc13`), a fork took 284 ms. `sp server upgrade` and `install.sh` keep a Firecracker they did not install. So a server installed before that build keeps the slower forks, and the tests of the build are skipped there, until its Firecracker is replaced by hand ([INSTALL.md](INSTALL.md#firecracker-prerequisites)).
+- **The numbers of rc16 that stood here were too slow for forks.** The machine had a kernel setting of ours from an earlier test, `vm.dirty_bytes` at 64 MiB, which makes a program that writes wait for the disk. It is gone. With it, a fork took 102 ms, and 2.1 s with 600 MiB of files. Measured again without it, side by side and built with the same Go, rc16, rc17 and 0.1.0 are the same within the noise: 65 to 69 ms for a fork, 51 to 56 for a wake. So 0.1.0 isn't faster than rc16; the machine is.
+- **The first command looks slower than in rc16, and isn't.** It was 10.5 ms then and is 14.6 now. In the same side-by-side runs all three versions took 15 to 17.5 ms, so it is not the code of the server. The bench of rc16 was built with an older Go, and the machine was restarted in between; which of the two it is was not looked into.
+- **What the numbers don't say.** The first create of `life` boots (238 ms), because its server starts with an empty data directory, and the row "first command" comes after such a boot. The `warm` row is that of a server that runs. "Create and first command" is two medians added up, about 70 ms, not one measurement.
+- **Safepit's build of Firecracker matters.** With the official `v1.19.0` (one round, `v0.1.0-rc13`, with the setting above), a fork took 284 ms. `sp server upgrade` and `install.sh` keep a Firecracker they did not install. So a server installed before that build keeps the slower forks, and the tests of the build are skipped there, until its Firecracker is replaced by hand ([INSTALL.md](INSTALL.md#firecracker-prerequisites)).
 - 🟡 One machine and one cloud. Not measured: bare metal, other clouds, arm64, and ext4.
 
 ## Done since the baseline
