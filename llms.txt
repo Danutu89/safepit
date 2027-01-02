@@ -63,7 +63,8 @@ Remote commands read `SAFEPIT_URL` (default `http://localhost:8080`) and `SAFEPI
 - `sp restore <id> --snapshot N [--yes]` — put a snapshot in place of what a sandbox has; id, settings and preview URLs stay.
 - `sp rm <id>...` — destroy sandboxes.
 - `sp run [flags] -- <cmd...>` — one-shot throwaway sandbox on the local runtime (no server, no isolation).
-- `sp mcp install <claude|codex|cursor> [--sandbox ID] [--dir PATH] [--no-skills] [--print]` — adds the server's `/mcp` (or `/mcp/{id}`, with a token of its own) to the agent's configuration, which names an environment variable instead of the key. Also installs the skill below for that agent, unless `--no-skills`, `--sandbox` or `--print`.
+- `sp mcp check <agent> [--sandbox ID] [--print]` — starts that agent with a prompt that tries the MCP server, or prints the prompt.
+- `sp mcp install <claude|codex|cursor|vscode|opencode|gemini> [--sandbox ID] [--dir PATH] [--save-key] [--no-skills] [--print]` — adds the server's `/mcp` (or `/mcp/{id}`, with a token of its own) to the agent's configuration, which names an environment variable instead of the key. Also installs the skill below for that agent, unless `--no-skills`, `--sandbox` or `--print`.
 - `sp skills install [-y] [--dir PATH]` — writes `safepit/SKILL.md` for the coding agents on this computer (`~/.claude`, `~/.agents`, `~/.gemini`). `install-cli.sh` does it too (`--no-skills` skips it), and `sp upgrade` runs `sp skills update`; neither replaces a file that was changed.
 - `sp upgrade [--check] [version]` (alias `sp update`) — replace this `sp` binary from GitHub Releases or `SAFEPIT_DOWNLOAD_URL` (SHA-256 and, once releases are signed, the signature of `SHA256SUMS` verified; atomic; refuses systemd server binaries). `sp version` prints which one this is.
 

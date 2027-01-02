@@ -321,9 +321,9 @@ func TestMCPInstallRefusals(t *testing.T) {
 	t.Parallel()
 	home, _, env := mcpHome(t)
 	for want, args := range map[string][]string{
-		"claude, codex or cursor": {"vim"},
-		"usage: sp mcp install":   {},
-		"not a sandbox id":        {"claude", "--sandbox", "../x"},
+		"claude, codex, cursor, gemini, opencode or vscode": {"vim"},
+		"usage: sp mcp install":                             {},
+		"not a sandbox id":                                  {"claude", "--sandbox", "../x"},
 	} {
 		if code, _, errOut := spProcess(t, env, append([]string{"mcp", "install"}, args...)...); code != 1 || !strings.Contains(errOut, want) {
 			t.Errorf("%q: exit %d, %s", args, code, errOut)
@@ -478,4 +478,157 @@ func TestMCPInstallTeachesTheAgent(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "added the MCP server") || !strings.Contains(errOut, "warning: the skill was not installed") {
 		t.Errorf("no place for the skill: exit %d, %q %s", code, out, errOut)
 	}
+}
+
+// The agents whose files may have comments: each stays, beside what it is about.
+func TestMCPInstallKeepsComments(t *testing.T) {
+	t.Parallel()
+	vscode := func(home string) string { return filepath.Join(mcpConfigDir(home), "Code", "User", "mcp.json") }
+	opencode := func(name string) func(string) string {
+		return func(home string) string { return filepath.Join(home, "conf", "opencode", name) }
+	}
+	gemini := func(home string) string { return filepath.Join(home, ".gemini", "settings.json") }
+	headers := func(in, auth string) string {
+		return in + `"headers": {` + in + `  "Authorization": "` + auth + `"` + in + `}`
+	}
+	remote := func(in, url, file string) string {
+		return `{` + in + `"type": "remote",` + in + `"url": "` + url + `/mcp",` + in + `"oauth": false,` + headers(in, "Bearer {file:"+file+"}")
+	}
+	for name, tc := range map[string]struct {
+		agent     string
+		file      func(home string) string
+		old, want string
+	}{
+		"vscode": {"vscode", vscode, "", "{\n  \"servers\": {\n    \"safepit\": {\n      \"type\": \"http\",\n      \"url\": \"URL/mcp\"," +
+			headers("\n      ", "Bearer ${env:SAFEPIT_API_KEY}") + "\n    }\n  }\n}\n"},
+		"vscode with comments": {"vscode", vscode,
+			"// mine\n{\n\t\"servers\": {\n\t\t// the other\n\t\t\"other\": {\"url\": \"http://x//y\"}, // why, \"so\"\n\t},\n\t/* none */ \"inputs\": [],\n}\n",
+			"// mine\n{\n\t\"servers\": {\n\t\t// the other\n\t\t\"other\": {\"url\": \"http://x//y\"}, // why, \"so\"\n\t\t\"safepit\": {\n\t\t\t\"type\": \"http\",\n\t\t\t\"url\": \"URL/mcp\"," +
+				"\n\t\t\t\"headers\": {\n\t\t\t\t\"Authorization\": \"Bearer ${env:SAFEPIT_API_KEY}\"\n\t\t\t}\n\t\t}\n\t},\n\t/* none */ \"inputs\": [],\n}\n"},
+		"opencode": {"opencode", opencode("opencode.json"), "", "{\n  \"mcp\": {\n    \"safepit\": " + remote("\n      ", "URL", "FILE") + "\n    }\n  }\n}\n"},
+		"opencode, comments alone": {"opencode", opencode("opencode.jsonc"), "// nothing yet",
+			"// nothing yet\n{\n  \"mcp\": {\n    \"safepit\": " + remote("\n      ", "URL", "FILE") + "\n    }\n  }\n}\n"},
+		"opencode, an object with a comment": {"opencode", opencode("opencode.jsonc"), "{\n  // nothing yet\n}\n",
+			"{\n  \"mcp\": {\n    \"safepit\": " + remote("\n      ", "URL", "FILE") + "\n    }\n  }\n  // nothing yet\n}\n"},
+		"opencode 2": {"opencode", opencode("opencode.jsonc"), "{\n  \"mcp\": {\n    \"servers\": {\n      \"a\": {\"type\": \"local\"} // mine\n    }\n  }\n}\n",
+			"{\n  \"mcp\": {\n    \"servers\": {\n      \"a\": {\"type\": \"local\"}, // mine\n      \"safepit\": " + remote("\n        ", "URL", "FILE") + "\n      }\n    }\n  }\n}\n"},
+		"opencode, a server called servers": {"opencode", opencode("opencode.json"), "{\n  \"mcp\": {\n    \"servers\": {\"type\": \"local\"}\n  }\n}\n",
+			"{\n  \"mcp\": {\n    \"servers\": {\"type\": \"local\"},\n    \"safepit\": " + remote("\n      ", "URL", "FILE") + "\n    }\n  }\n}\n"},
+		"gemini": {"gemini", gemini, "{\"theme\":\"x\"}",
+			"{\"theme\":\"x\",\"mcpServers\":{\"safepit\":{\"type\":\"http\",\"url\":\"URL/mcp\",\"headers\":{\"Authorization\":\"Bearer ${SAFEPIT_API_KEY}\"}}}}"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			home, _, env := mcpHome(t)
+			path := tc.file(home)
+			if tc.old != "" {
+				writeFile(t, path, tc.old, 0o600)
+			}
+			keyFile := filepath.Join(mcpConfigDir(home), "safepit", "mcp", "SAFEPIT_API_KEY")
+			code, out, errOut := spProcess(t, env, "mcp", "install", tc.agent)
+			if code != 0 || !strings.Contains(out, path) {
+				t.Fatalf("exit %d, %q %s", code, out, errOut)
+			}
+			want := strings.NewReplacer("URL", serverURL(env), "FILE", keyFile).Replace(tc.want)
+			got := readFile(t, path)
+			if got != want {
+				t.Errorf("got\n%s\nwant\n%s", got, want)
+			}
+			if code, again, errOut := spProcess(t, env, "mcp", "install", tc.agent); code != 0 || !strings.Contains(again, "up to date") || readFile(t, path) != got {
+				t.Errorf("again: exit %d, %q %s", code, again, errOut)
+			}
+			if strings.Contains(got+out+errOut, testKey) {
+				t.Error("the key is in the file or the output")
+			}
+			// Only the one that reads the file gets a copy of a key that is in the shell.
+			if _, err := os.Stat(keyFile); (err == nil) != (tc.agent == "opencode") {
+				t.Errorf("the file with the key: %v", err)
+			}
+			if tc.agent == "opencode" && readFile(t, keyFile) != testKey+"\n" {
+				t.Error("the file has another key")
+			}
+		})
+	}
+}
+
+// The files of a project, and the file of OpenCode that is there.
+func TestMCPInstallIntoAProject(t *testing.T) {
+	t.Parallel()
+	_, _, env := mcpHome(t)
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "opencode.jsonc"), "{}", 0o644)
+	for agent, file := range map[string]string{"vscode": ".vscode/mcp.json", "opencode": "opencode.jsonc", "gemini": ".gemini/settings.json"} {
+		if code, _, errOut := spProcess(t, env, "mcp", "install", agent, "--dir", dir); code != 0 {
+			t.Fatalf("%s: exit %d, %s", agent, code, errOut)
+		}
+		if got := readFile(t, filepath.Join(dir, file)); !strings.Contains(got, "/mcp\"") {
+			t.Errorf("%s: %s", agent, got)
+		}
+	}
+	if exists(filepath.Join(dir, "opencode.json")) {
+		t.Error("opencode has two files now")
+	}
+}
+
+// The key of a variable that is set for one command alone has to outlive it.
+func TestMCPInstallSavesTheKey(t *testing.T) {
+	t.Parallel()
+	home, _, env := mcpHome(t)
+	code, out, errOut := spProcess(t, env, "mcp", "install", "claude", "--save-key")
+	file := filepath.Join(mcpConfigDir(home), "safepit", "mcp", "SAFEPIT_API_KEY")
+	if code != 0 || !strings.Contains(out, file) || strings.Contains(out+errOut, testKey) {
+		t.Fatalf("exit %d, %q %s", code, out, errOut)
+	}
+	if st, err := os.Stat(file); err != nil || st.Mode().Perm() != 0o600 || readFile(t, file) != testKey+"\n" {
+		t.Errorf("the file: %v", err)
+	}
+}
+
+// What is left without its comments is JSON, at the same places.
+func FuzzEditWithComments(f *testing.F) {
+	for _, s := range []string{"", "//", "/*", "{}", "{/**/}", "{//\n}", "{\"a\":1,}", "{\"a\":1//,\n,}", "{\"a\":[1,2,],/*,*/\"b\":{},}//x", `{"a":"//\\"/*"}`,
+		"{\"servers\":{\"safepit\":{\"headers\":{},},//\n},}", "{\"servers\":{/*a*/}}", "{\"a\":1/*b*/}"} {
+		f.Add(s)
+	}
+	srv := mcpServer{name: "safepit", url: "http://h/mcp", keyVar: "V"}
+	edit := mcpAgents["vscode"].edit
+	f.Fuzz(func(t *testing.T, old string) {
+		plain := blankComments([]byte(old), true)
+		if len(plain) != len(old) {
+			t.Fatalf("%q became %q", old, plain)
+		}
+		got, err := edit([]byte(old), srv)
+		if err != nil {
+			return
+		}
+		var before, after map[string]any
+		json.Unmarshal(plain, &before)
+		if err := json.Unmarshal(blankComments(got, true), &after); err != nil {
+			t.Fatalf("%q became %q: %v", old, got, err)
+		}
+		servers, _ := after["servers"].(map[string]any)
+		if e, _ := servers["safepit"].(map[string]any); e["url"] != srv.url || e["type"] != "http" {
+			t.Fatalf("%q became %q", old, got)
+		}
+		delete(before, "servers")
+		delete(after, "servers")
+		if len(before)+len(after) > 0 && !reflect.DeepEqual(before, after) {
+			t.Fatalf("%q became %q", old, got)
+		}
+		// No comment is lost: all that there was is still there, in its order.
+		if left := got; !strings.Contains(old, "safepit") && !strings.Contains(old, `\u`) {
+			for _, word := range strings.Fields(old) {
+				for _, c := range []byte(word) {
+					i := bytes.IndexByte(left, c)
+					if i < 0 {
+						t.Fatalf("%q became %q", old, got)
+					}
+					left = left[i+1:]
+				}
+			}
+		}
+		if again, err := edit(got, srv); err != nil || !bytes.Equal(again, got) {
+			t.Fatalf("%q, then %q: %v", got, again, err)
+		}
+	})
 }

@@ -45,7 +45,8 @@ Every remote command also accepts `--url URL` to target a different gateway for 
 | `sp templates [--json]` | List what a sandbox can start from |
 | `sp whoami [--json]` | Show the server, the name of your API key and what it may do |
 | `sp run [flags] -- <cmd...>` | Run a command in a throwaway local sandbox |
-| `sp mcp install <claude \| codex \| cursor>` | Give a coding agent the MCP server of Safepit |
+| `sp mcp install <claude \| codex \| cursor \| vscode \| opencode \| gemini>` | Give a coding agent the MCP server of Safepit |
+| `sp mcp check <agent>` | Start that agent and have it try the MCP server |
 | `sp skills install [-y]` | Teach the coding agents on this computer to use Safepit |
 | `sp upgrade [--check] [version]` | Replace `sp` with a newer release (`sp update` alias) |
 | `sudo sp server upgrade [version]` | Upgrade the Safepit service of a server while its sandboxes run |
@@ -990,6 +991,7 @@ the key is in /home/you/.config/safepit/mcp/SAFEPIT_API_KEY, which only you can 
 | --- | --- |
 | `--sandbox ID` | Only this sandbox (`/mcp/{id}`), with a new token that opens nothing else |
 | `--dir PATH` | Write the configuration of the project in `PATH` instead of yours |
+| `--save-key` | Also copy the key of `SAFEPIT_API_KEY` into the file below, for when the variable is set for this command alone |
 | `--no-skills` | Do not install the [skill](#sp-skills) that teaches the agent to use `sp` |
 | `--print` | Print what would be added, and change nothing |
 
@@ -998,16 +1000,41 @@ the key is in /home/you/.config/safepit/mcp/SAFEPIT_API_KEY, which only you can 
 | `claude` | `~/.claude.json` (or in `$CLAUDE_CONFIG_DIR`) | `.mcp.json` |
 | `codex` | `~/.codex/config.toml` (or in `$CODEX_HOME`) | `.codex/config.toml` |
 | `cursor` | `~/.cursor/mcp.json` | `.cursor/mcp.json` |
+| `vscode` | `~/.config/Code/User/mcp.json`, on macOS `~/Library/Application Support/Code/User/mcp.json` | `.vscode/mcp.json` |
+| `opencode` | `~/.config/opencode/opencode.jsonc` if it is there, else `opencode.json` | `opencode.jsonc` or `opencode.json` |
+| `gemini` | `~/.gemini/settings.json` | `.gemini/settings.json` |
 
 Good to know:
 
 - It also installs the [skill](#sp-skills) for that agent, or with `--dir` in the project (`.claude/skills` or `.agents/skills`), since `sp` does more than the MCP tools. Not with `--sandbox` or `--print`. If that fails, it prints a warning and the MCP server is still added.
-- The configuration names an environment variable, never the key, so that of a project can be committed. The agent must have that variable when it starts: `SAFEPIT_API_KEY`, or `SAFEPIT_MCP_TOKEN_<ID>` with `--sandbox`.
+- The configuration names an environment variable, never the key, so that of a project can be committed. The agent must have that variable when it starts: `SAFEPIT_API_KEY`, or `SAFEPIT_MCP_TOKEN_<ID>` with `--sandbox`. That holds for every later start too, also of an app that you open from the desktop.
+- `opencode` needs no variable. Its configuration names the file with the key, because since version 2 a service in the background opens the servers, and that doesn't see the variables of your shell. In a project, that path is the one on your computer.
 - If `SAFEPIT_API_KEY` is set in your shell, nothing is copied. Otherwise the saved key, or the token, goes into a `0600` file beside the config of `sp`, and `sp` prints how to start the agent with it. Run the command again after `sp login` to renew that copy.
 - All else in the file stays as it is, comments too. A file that doesn't parse, or that can't be changed safely, is refused and not touched. Doing it twice changes nothing.
 - When this computer reaches the server only [through SSH](#sp-connect), `sp` refuses: agents open MCP servers by their URL. Give the server a URL that answers directly, or use [`sp skills`](#sp-skills).
 
-🟡 Claude Code `2.1.357` connected to both endpoints with what this writes, and Codex `0.180.0` read it; Cursor was not tried.
+🟡 Claude Code `2.1.358`, OpenCode `2.6.6` and the Gemini CLI of 2027-01-02 connected with what this writes, and Codex read it. Cursor and VS Code were not tried.
+
+### `sp mcp check`
+
+Starts the agent with a prompt that tries each step: make a sandbox, run a command, write and read a file, delete the sandbox. You see in the agent what passed.
+
+```sh
+sp mcp check claude
+```
+
+| Flag | What it does |
+| --- | --- |
+| `--sandbox ID` | Try the server of this sandbox, added with `sp mcp install --sandbox ID`. Nothing is made or deleted |
+| `--print` | Only print the prompt |
+
+- It starts `claude`, `codex`, `opencode` and `gemini` in the folder you are in, with the key that `sp mcp install` saved. Each asks you first about its tools and the folder, as always.
+- For `cursor` and `vscode`, and for an agent that isn't installed, it prints the prompt for you to paste.
+- Without a terminal it fails, and says what to run in one.
+
+[The installer](INSTALL.md#the-cli-on-your-computer) runs it with `--check`. Whoever runs the server can [follow the steps](ADMIN-API.md#what-a-key-was-used-for) on a page.
+
+🟡 Each of the four was started with this command line on macOS, without an account. The whole prompt was not run by a model yet.
 
 ## `sp skills`
 

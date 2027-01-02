@@ -87,7 +87,7 @@ Know the limits:
 
 ## `sp` or the MCP tools
 
-`sp mcp install claude|codex|cursor` gives an agent the MCP tools. They and `sp` do the same work on the same sandboxes.
+`sp mcp install claude|codex|cursor|vscode|opencode|gemini` gives an agent the MCP tools. They and `sp` do the same work on the same sandboxes.
 
 | Use | When |
 | --- | --- |

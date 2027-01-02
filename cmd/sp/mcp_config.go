@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
@@ -19,17 +21,25 @@ import (
 // belong to the user: an edit changes the bytes of one server and no others.
 
 // mcpServer is a server as an agent has to know it. The key is in the
-// environment variable keyVar of the agent.
-type mcpServer struct{ name, url, keyVar string }
+// environment variable keyVar of the agent, and for one with keyFile in that file.
+type mcpServer struct{ name, url, keyVar, keyFile string }
 
 type mcpAgent struct {
 	// home is the file in the home directory. dirVar is the variable that moves
 	// the folder of the agent, and moved the file in that folder.
 	home, dirVar, moved string
-	project             string // the file in a project
-	edit                func(old []byte, srv mcpServer) ([]byte, error)
-	note                string // about a project
-	skills              string // the folder of its skills, in a project; see skillHomes
+	// user, if set, says where the file is instead of them.
+	user    func() (string, error)
+	project string // the file in a project
+	edit    func(old []byte, srv mcpServer) ([]byte, error)
+	note    string // about a project
+	skills  string // the folder of its skills, in a project; see skillHomes
+	// program starts it, when that is not its name here. start has the arguments
+	// for a session that begins with a prompt; nil: it has no such command.
+	program string
+	start   func(prompt string) []string
+	// readsFile: it takes the key from the file, and needs no variable.
+	readsFile bool
 }
 
 var mcpAgents = map[string]mcpAgent{
@@ -40,6 +50,7 @@ var mcpAgents = map[string]mcpAgent{
 		},
 		note:   "claude asks once whether to trust the servers of a project",
 		skills: ".claude/skills",
+		start:  func(prompt string) []string { return []string{prompt} },
 	},
 	"cursor": {
 		home: ".cursor/mcp.json", project: ".cursor/mcp.json",
@@ -53,7 +64,88 @@ var mcpAgents = map[string]mcpAgent{
 		edit:   editCodexTOML,
 		note:   "codex reads the configuration of a project only when you trust that project",
 		skills: ".agents/skills",
+		start:  func(prompt string) []string { return []string{prompt} },
 	},
+	"vscode": {
+		user: func() (string, error) {
+			dir, err := os.UserConfigDir()
+			return filepath.Join(dir, "Code", "User", "mcp.json"), err
+		},
+		project: ".vscode/mcp.json",
+		edit: withComments(func(old []byte, srv mcpServer, orig []byte) ([]byte, error) {
+			return editServerJSON(old, orig, []string{"servers", srv.name}, []jsonField{{"type", "http"}, {"url", srv.url}}, "Bearer ${env:"+srv.keyVar+"}")
+		}),
+		note:    "VS Code asks once whether to trust the server",
+		skills:  ".agents/skills",
+		program: "code",
+	},
+	"opencode": {
+		user: func() (string, error) {
+			dir := os.Getenv("XDG_CONFIG_HOME") // also on macOS
+			if dir == "" {
+				home, err := os.UserHomeDir()
+				if err != nil {
+					return "", err
+				}
+				dir = filepath.Join(home, ".config")
+			}
+			return openCodeFile(filepath.Join(dir, "opencode")), nil
+		},
+		project: "opencode.json",
+		edit:    withComments(editOpenCode),
+		skills:  ".agents/skills",
+		start:   func(prompt string) []string { return []string{"--prompt", prompt} },
+		// Since version 2 a service in the background opens the servers, and that one
+		// has the variables of whoever started it first.
+		readsFile: true,
+	},
+	"gemini": {
+		home: ".gemini/settings.json", project: ".gemini/settings.json",
+		edit: withComments(func(old []byte, srv mcpServer, orig []byte) ([]byte, error) {
+			return editServerJSON(old, orig, []string{"mcpServers", srv.name}, []jsonField{{"type", "http"}, {"url", srv.url}}, "Bearer ${"+srv.keyVar+"}")
+		}),
+		note:   "gemini reads the configuration of a project only when you trust that folder",
+		skills: ".agents/skills",
+		start:  func(prompt string) []string { return []string{"--prompt-interactive", prompt} },
+	},
+}
+
+// mcpAgentNames are the agents as a message lists them.
+func mcpAgentNames() string {
+	names := slices.Sorted(maps.Keys(mcpAgents))
+	return strings.Join(names[:len(names)-1], ", ") + " or " + names[len(names)-1]
+}
+
+// openCodeFile is the file in dir that OpenCode reads: with comments or without.
+func openCodeFile(dir string) string {
+	if p := filepath.Join(dir, "opencode.jsonc"); exists(p) {
+		return p
+	}
+	return filepath.Join(dir, "opencode.json")
+}
+
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+// editOpenCode knows both of its formats. Version 2 has the servers one level
+// deeper, and still reads those of version 1, which reads only its own.
+func editOpenCode(old []byte, srv mcpServer, orig []byte) ([]byte, error) {
+	path := []string{"mcp", srv.name}
+	var doc struct {
+		MCP struct {
+			Servers map[string]json.RawMessage `json:"servers"`
+		} `json:"mcp"`
+	}
+	if json.Unmarshal(old, &doc) == nil && doc.MCP.Servers != nil {
+		if _, one := doc.MCP.Servers["type"]; !one { // not a server with that name
+			path = []string{"mcp", "servers", srv.name}
+		}
+	}
+	// It would take a key that is refused for a server to log in at.
+	fields := []jsonField{{"type", "remote"}, {"url", srv.url}, {"oauth", false}}
+	return editServerJSON(old, orig, path, fields, "Bearer {file:"+srv.keyFile+"}")
 }
 
 // path is where the agent looks for its servers: of the project in dir, or of
@@ -65,7 +157,13 @@ func (a mcpAgent) path(dir string) (string, error) {
 		} else if !st.IsDir() {
 			return "", fmt.Errorf("--dir: %s is not a directory", dir)
 		}
+		if a.project == "opencode.json" {
+			return openCodeFile(dir), nil
+		}
 		return filepath.Join(dir, a.project), nil
+	}
+	if a.user != nil {
+		return a.user()
 	}
 	if a.dirVar != "" {
 		if d := os.Getenv(a.dirVar); d != "" {
@@ -156,10 +254,99 @@ func readConfig(path string) (target string, b []byte, mode fs.FileMode, err err
 // editMCPJSON sets the server name under mcpServers, with fields and the
 // Authorization header auth. Other fields that it has stay.
 func editMCPJSON(old []byte, name string, fields [][2]string, auth string) ([]byte, error) {
-	doc := old
-	if len(bytes.TrimSpace(doc)) == 0 {
-		doc = []byte("{}\n")
+	old = orObject(old)
+	all := make([]jsonField, len(fields))
+	for i, f := range fields {
+		all[i] = jsonField{f[0], f[1]}
 	}
+	return editServerJSON(old, old, []string{"mcpServers", name}, all, auth)
+}
+
+func orObject(doc []byte) []byte {
+	if len(bytes.TrimSpace(doc)) == 0 {
+		return []byte("{}\n")
+	}
+	return doc
+}
+
+// withComments is edit for a file that may have comments and commas before a
+// bracket: it reads the file without them, and changes the one with them.
+func withComments(edit func(old []byte, srv mcpServer, orig []byte) ([]byte, error)) func([]byte, mcpServer) ([]byte, error) {
+	return func(old []byte, srv mcpServer) ([]byte, error) {
+		plain := blankComments(old, true)
+		if len(bytes.TrimSpace(plain)) == 0 { // comments alone stay, before what is added
+			if len(bytes.TrimSpace(old)) > 0 && !bytes.HasSuffix(old, []byte("\n")) {
+				old = append(bytes.Clone(old), '\n')
+			}
+			if len(bytes.TrimSpace(old)) == 0 {
+				old = nil
+			}
+			old = append(bytes.Clone(old), "{}\n"...)
+			plain = blankComments(old, true)
+		}
+		return edit(plain, srv, old)
+	}
+}
+
+// blankComments is JSON with comments as JSON of the same length: each comment is
+// spaces, and with commas also each comma with nothing after it.
+func blankComments(doc []byte, commas bool) []byte {
+	out := bytes.Clone(doc)
+	blank := func(from, to int) {
+		for i := from; i < to; i++ {
+			if out[i] != '\n' && out[i] != '\r' {
+				out[i] = ' '
+			}
+		}
+	}
+	comma := -1 // the last one, while nothing came after it
+	for i := 0; i < len(doc); i++ {
+		switch c := doc[i]; {
+		case c == '"':
+			for i++; i < len(doc) && doc[i] != '"'; i++ {
+				if doc[i] == '\\' {
+					i++
+				}
+			}
+			comma = -1
+		case c == '/' && i+1 < len(doc) && doc[i+1] == '/':
+			end := len(doc)
+			if n := bytes.IndexAny(doc[i:], "\r\n"); n >= 0 {
+				end = i + n
+			}
+			blank(i, end)
+			i = end - 1
+		case c == '/' && i+1 < len(doc) && doc[i+1] == '*':
+			n := bytes.Index(doc[i+2:], []byte("*/"))
+			if n < 0 {
+				return out // not valid, and read as that
+			}
+			blank(i, i+2+n+2)
+			i += 2 + n + 1
+		case c == ',':
+			comma = i
+		case c == '}' || c == ']':
+			if commas && comma >= 0 {
+				out[comma] = ' '
+			}
+			comma = -1
+		case c != ' ' && c != '\t' && c != '\r' && c != '\n':
+			comma = -1
+		}
+	}
+	return out
+}
+
+// A jsonField is a field and its value, a string or a bool.
+type jsonField struct {
+	name  string
+	value any
+}
+
+// editServerJSON sets fields and the Authorization header auth of the server at
+// path. It reads doc, which is the file without its comments, and makes each
+// change at the same place of orig, the file as it is.
+func editServerJSON(doc, orig []byte, path []string, fields []jsonField, auth string) ([]byte, error) {
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(doc, &top); err != nil || top == nil {
 		if err == nil {
@@ -167,44 +354,63 @@ func editMCPJSON(old []byte, name string, fields [][2]string, auth string) ([]by
 		}
 		return nil, fmt.Errorf("this is not the JSON of a configuration (%w)", err)
 	}
-	start := bytes.IndexByte(doc, '{')
-	end := bytes.LastIndexByte(doc, '}') + 1
-	object := doc[start:end]
-	set := func(value string, path ...string) (err error) {
-		object, err = setJSON(object, append([]string{"mcpServers", name}, path...), value, 0)
-		return err
+	strict := bytes.Equal(doc, orig)
+	set := func(value any, more ...string) error {
+		start, end := bytes.IndexByte(doc, '{'), bytes.LastIndexByte(doc, '}')+1
+		c, err := setJSON(doc[start:end], orig[start:end], slices.Concat(path, more), value, 0)
+		if err != nil {
+			return err
+		}
+		if orig = c.in(orig, start); !strict {
+			doc = blankComments(orig, true)
+		} else {
+			doc = orig
+		}
+		return nil
 	}
 	for _, f := range fields {
-		if err := set(f[1], f[0]); err != nil {
+		if err := set(f.value, f.name); err != nil {
 			return nil, err
 		}
 	}
 	if err := set(auth, "headers", "Authorization"); err != nil {
 		return nil, err
 	}
-	return bytes.Join([][]byte{doc[:start], object, doc[end:]}, nil), nil
+	return orig, nil
 }
 
-// setJSON sets the string at path in the valid JSON object, and makes the
-// objects on the way that are missing. All other bytes stay as they are.
-func setJSON(object []byte, path []string, value string, depth int) ([]byte, error) {
+// A jsonChange puts text in the place of the bytes from from to to.
+type jsonChange struct {
+	from, to int
+	text     []byte
+}
+
+// in makes the change in doc, where the object that it is of starts at start.
+func (c jsonChange) in(doc []byte, start int) []byte {
+	return bytes.Join([][]byte{doc[:start+c.from], c.text, doc[start+c.to:]}, nil)
+}
+
+// setJSON is the change that sets the value at path in the valid JSON object, and
+// makes the objects on the way that are missing. All other bytes stay as they
+// are. orig is the object with its comments.
+func setJSON(object, orig []byte, path []string, value any, depth int) (jsonChange, error) {
 	dec := json.NewDecoder(bytes.NewReader(object))
 	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
-		return nil, errors.New("want an object")
+		return jsonChange{}, errors.New("want an object")
 	}
 	var first, last int // where the first member starts and the last one ends
 	start, end := -1, -1
 	for dec.More() {
 		key, err := dec.Token()
 		if err != nil {
-			return nil, err
+			return jsonChange{}, err
 		}
 		if first == 0 {
 			first = bytes.IndexByte(object, '"')
 		}
 		var v json.RawMessage
 		if err := dec.Decode(&v); err != nil {
-			return nil, err
+			return jsonChange{}, err
 		}
 		last = int(dec.InputOffset())
 		if key == path[0] { // of two with the same name, the last one counts
@@ -212,45 +418,63 @@ func setJSON(object []byte, path []string, value string, depth int) ([]byte, err
 		}
 	}
 	if start >= 0 {
-		var updated []byte
 		if len(path) == 1 {
 			var old any
 			if err := json.Unmarshal(object[start:end], &old); err != nil {
-				return nil, err
+				return jsonChange{}, err
 			}
 			if old == value {
-				return object, nil
+				return jsonChange{}, nil
 			}
-			updated = marshalText(value, "", false)
-		} else {
-			var err error
-			if updated, err = setJSON(object[start:end], path[1:], value, depth+1); err != nil {
-				return nil, fmt.Errorf("%q: %w", path[0], err)
-			}
+			return jsonChange{start, end, marshalText(value, "", false)}, nil
 		}
-		return bytes.Join([][]byte{object[:start], updated, object[end:]}, nil), nil
+		c, err := setJSON(object[start:end], orig[start:end], path[1:], value, depth+1)
+		if err != nil {
+			return jsonChange{}, fmt.Errorf("%q: %w", path[0], err)
+		}
+		c.from, c.to = c.from+start, c.to+start
+		return c, nil
 	}
 
-	var v any = value
+	v := value
 	for i := len(path) - 1; i > 0; i-- {
 		v = map[string]any{path[i]: v}
 	}
-	space, before, after := "\n"+strings.Repeat("  ", depth+1), object[:1], []byte("\n"+strings.Repeat("  ", depth)+"}")
-	if last > 0 {
+	closing := "\n" + strings.Repeat("  ", depth)
+	space, c := closing+"  ", jsonChange{from: 1, to: bytes.LastIndexByte(object, '}')}
+	switch {
+	case last > 0:
 		space = string(object[1:first])
-		before, after = append(bytes.Clone(object[:last]), ','), object[last:]
+		if n := strings.LastIndexByte(space, '\n'); n >= 0 && !bytes.Equal(object[1:first], orig[1:first]) {
+			space = space[n:] // without the lines of a comment
+		}
+		// After a comment beside the last member, which is about that one.
+		rest := bytes.TrimRight(orig[last:c.to], " \t\r\n")
+		if len(rest) > 0 && !strings.Contains(space, "\n") {
+			space = "\n" + strings.Repeat("  ", depth+1)
+		}
+		c = jsonChange{from: last, to: last + len(rest), text: bytes.Clone(rest)}
+		if !bytes.ContainsRune(blankComments(rest, false), ',') {
+			c.text = append([]byte{','}, rest...)
+		}
+		closing = ""
+	case len(bytes.TrimSpace(orig[c.from:c.to])) > 0: // comments in an object without members
+		c.to = c.from
+		closing = ""
 	}
 	_, prefix, lines := strings.Cut(space, "\n")
 	if i := strings.LastIndexByte(prefix, '\n'); i >= 0 {
 		prefix = prefix[i+1:]
 	}
-	member := append([]byte(space), marshalText(path[0], "", false)...)
-	member = append(member, ':')
+	c.text = append(c.text, space...)
+	c.text = append(c.text, marshalText(path[0], "", false)...)
+	c.text = append(c.text, ':')
 	if lines {
-		member = append(member, ' ')
+		c.text = append(c.text, ' ')
 	}
-	member = append(member, marshalText(v, prefix, lines)...)
-	return bytes.Join([][]byte{before, member, after}, nil), nil
+	c.text = append(c.text, marshalText(v, prefix, lines)...)
+	c.text = append(c.text, closing...)
+	return c, nil
 }
 
 // marshalText is v as JSON, whose lines after the first start with prefix.

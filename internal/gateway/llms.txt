@@ -17,7 +17,7 @@ Every call but this page, `GET /openapi.json` and `GET /healthz` needs `Authoriz
 - `sp set <id> [--name N] [--timeout 24h|never]` changes its name, or when it is deleted.
 - `sp resize <id> [--vcpus N] [--memory SIZE] [--disk SIZE] [--revert-after 15m] [--restart]` changes its size and keeps its files (Firecracker only): larger for a build, and back by itself.
 - `sp firewall set --add HOSTS <id>` lets it reach more hosts. `sp rm <id>` deletes it.
-- `sp skills install` teaches this to the coding agents on a computer, `sp mcp install claude|codex|cursor` gives one the MCP server below.
+- `sp skills install` teaches this to the coding agents on a computer, `sp mcp install claude|codex|cursor|vscode|opencode|gemini` gives one the MCP server below.
 
 ## With HTTP
 

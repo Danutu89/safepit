@@ -904,6 +904,7 @@ func migrationsFor(pg bool) []migration {
 			{version: 47, sql: ownerPoolsSchema(pg)},
 			{version: 48, sql: browserTokensSchema(pg)},
 			{version: 49, sql: ownLimitsSchema(pg)},
+			{version: 50, sql: keyActivitySchema(pg)},
 		}
 	}
 	return []migration{
@@ -956,6 +957,7 @@ func migrationsFor(pg bool) []migration {
 		{version: 47, sql: ownerPoolsSchema(pg)},
 		{version: 48, sql: browserTokensSchema(pg)},
 		{version: 49, sql: ownLimitsSchema(pg)},
+		{version: 50, sql: keyActivitySchema(pg)},
 	}
 }
 
