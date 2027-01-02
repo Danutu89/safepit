@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"regexp"
 	"slices"
 	"time"
 
@@ -250,6 +251,17 @@ func isNodeFull(err error) bool {
 	return errors.As(err, &ae) && ae.kind == proto.CodeNodeFull
 }
 
+// lacksTemplate reports whether err is a node's word that it has no files of the
+// template. It made nothing, and another one may have them: node-install.sh
+// installs only base. The text says so, for nodes of every version.
+func lacksTemplate(err error) bool {
+	var ae *apiError
+	return errors.As(err, &ae) && ae.code == http.StatusInternalServerError && noTemplateText.MatchString(ae.msg)
+}
+
+// noTemplateText is runtime.NoTemplateError, with the reference to the node's log.
+var noTemplateText = regexp.MustCompile(`template "[^"]*" is not installed on the node( \(ref [0-9a-f]+\))?$`)
+
 // nextNode puts sb, which its node did not take, on another one of nodes, on
 // record too. Two gateways may have chosen the same node at once, and only the
 // node knows.
@@ -260,6 +272,13 @@ func (s *Server) nextNode(ctx context.Context, sb *store.Sandbox, nodes []store.
 		return nil, err
 	}
 	return nc, s.putOn(ctx, sb, n)
+}
+
+// anyFull reports whether there is a node that w may go to and that was not
+// asked, after Pick found none: it has no room.
+func (s *Server) anyFull(nodes []store.Node, w placing) bool {
+	now := time.Now()
+	return slices.ContainsFunc(s.withBeats(nodes), func(n store.Node) bool { return w.may(n, nil, now) })
 }
 
 // putOn records that sb, which no node has yet, is to start on n.
