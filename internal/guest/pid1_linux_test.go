@@ -183,7 +183,7 @@ func TestPID1(t *testing.T) {
 				t.Errorf("in Go %v\nin C %v", goes, c)
 			}
 			want := map[string]string{"reaped": "true", "signals": "[terminated interrupt]", "parent": "1", "/proc/1/comm": "guest-agent\n<nil>",
-				"/tmp": "dtrwxrwxrwx [] <nil>", "/dev/fd": "/proc/self/fd", "/dev/stderr": "/proc/self/fd/2",
+				"/tmp": "dtrwxrwxrwx [] <nil>", "/tmp on /": "true", "/dev/fd": "/proc/self/fd", "/dev/stderr": "/proc/self/fd/2",
 				"env": "[HOME=/root PATH=" + pid1Path + " TERM=linux]"}
 			maps.Copy(want, tc.want)
 			for k, v := range want {
@@ -196,6 +196,10 @@ func TestPID1(t *testing.T) {
 			}
 			if mib := c["MiB"].(float64); tc.small && mib >= 48 || !tc.small && mib < 150 { // of 48 and 200, less the tables
 				t.Errorf("the file system has %.0f MiB", mib)
+			}
+			// What programs leave in /tmp takes disk, not memory.
+			if slices.ContainsFunc(c["mounts"].([]any), func(l any) bool { return strings.HasPrefix(l.(string), "/tmp ") }) {
+				t.Errorf("/tmp is mounted: %v", c["mounts"])
 			}
 			for _, m := range []string{"/proc ", "/sys ", "/dev ", "/dev/pts ", "/dev/shm ", "/run "} {
 				if tc.cmdline == "" && !slices.ContainsFunc(c["mounts"].([]any), func(l any) bool { return strings.HasPrefix(l.(string), m) }) {

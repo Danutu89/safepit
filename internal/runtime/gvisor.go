@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	goruntime "runtime"
 	"sort"
@@ -18,6 +20,7 @@ import (
 	"time"
 
 	"github.com/Danutu89/safepit/internal/guest"
+	"github.com/Danutu89/safepit/internal/oci"
 	"github.com/Danutu89/safepit/internal/snapshot"
 )
 
@@ -401,6 +404,10 @@ func (g *GVisor) writeBundle(in *gvInst) error {
 		}
 		return fmt.Errorf("runtime/gvisor: template rootfs %s: %w", rootfs, err)
 	}
+	if err := keepTmpOnDisk(rootfs); err != nil {
+		// It starts all the same, with /tmp in its memory.
+		slog.Warn("runtime/gvisor: /tmp of the sandbox will be a tmpfs", "sandbox", in.id, "rootfs", rootfs, "err", err)
+	}
 	if err := os.MkdirAll(in.bundle, 0o700); err != nil {
 		return err
 	}
@@ -421,6 +428,20 @@ func (g *GVisor) writeBundle(in *gvInst) error {
 	}
 	b = append(b, '\n')
 	return writeFileAtomic(filepath.Join(in.bundle, "config.json"), b, 0o600)
+}
+
+// keepTmpOnDisk puts guest.TmpKeep in the /tmp of root, the lowest layer of a
+// container's root. runsc mounts a tmpfs of the sandbox's memory on a /tmp that
+// is empty when the container starts, and a template's is: with this directory
+// there, /tmp stays on the root's writable layer, on the disk and within its
+// quota. Through an oci.Tree, so a link in the template can't lead it out of root.
+func keepTmpOnDisk(root string) error {
+	t, err := oci.NewTree(root)
+	if err != nil {
+		return err
+	}
+	defer t.Close()
+	return t.Mkdir(path.Join("/tmp", guest.TmpKeep), 0o777|fs.ModeSticky)
 }
 
 // makeSockDir creates the directory of the sandbox's sockets, on its own small
