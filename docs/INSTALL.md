@@ -245,6 +245,14 @@ If you have a server URL and an API key instead, put the key in `SAFEPIT_API_KEY
 curl -fsSL https://github.com/Danutu89/safepit/releases/latest/download/install-cli.sh | SAFEPIT_API_KEY=... sh -s -- --url https://safepit.example.com
 ```
 
+To set up a coding agent too, add `--mcp`. This installs `sp`, logs it in, adds the [MCP server](CLI.md#sp-mcp) to the agent, then starts the agent with a prompt that tries it:
+
+```bash
+curl -fsSL https://github.com/Danutu89/safepit/releases/latest/download/install-cli.sh | SAFEPIT_API_KEY=... sh -s -- --url https://safepit.example.com --mcp claude --check
+```
+
+The key is in no argument and no output. Without a terminal, the agent isn't started, and the last line says what to run in one.
+
 The installer also teaches the coding agents it finds on your computer to use `sp`, with [one file each](CLI.md#sp-skills). It never replaces a file that you changed, and `--no-skills` skips this step.
 
 The commands on this page install the latest final release.
@@ -270,6 +278,9 @@ The installer checks `SHA256SUMS`, verifies `sp version`, and replaces the binar
 | `SAFEPIT_INSTALL` | Install to `$SAFEPIT_INSTALL/bin` instead of `~/.safepit/bin` |
 | `--server USER@HOST` | Run `sp connect USER@HOST` after installing |
 | `--url URL` | Log in to the server at `URL` after installing, with the API key in `SAFEPIT_API_KEY`. A login to another server stays as it is |
+| `--mcp AGENT` | With `--url`: add its MCP server to `claude`, `codex`, `cursor`, `vscode`, `opencode` or `gemini` ([`sp mcp install`](CLI.md#sp-mcp)) |
+| `--sandbox ID` | With `--mcp`: only this sandbox, with a token that opens nothing else. The skill below is not installed, since `sp` can do all that the key may |
+| `--check` | With `--mcp`: at the end, start the agent to try the MCP server ([`sp mcp check`](CLI.md#sp-mcp-check)) |
 | `--no-skills` | Do not install the [skill](CLI.md#sp-skills) that teaches the coding agents on this computer to use `sp` |
 | `--no-modify-path` | Print the `PATH` line instead of editing shell startup files |
 | `--uninstall` | Remove `sp` and the added shell lines (pass `SAFEPIT_INSTALL` if you used it). The skill of your coding agents stays: delete the folders `skills/safepit` in `~/.claude`, `~/.agents` and `~/.gemini/config` |

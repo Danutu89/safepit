@@ -4,7 +4,9 @@
 #   curl -fsSL https://github.com/Danutu89/safepit/releases/latest/download/install-cli.sh | sh
 #
 # or, for a given release, with "sh -s -- v0.2.0" at the end. With "sh -s --
-# --server user@server" it also links sp to a server made by selfhost.sh.
+# --server user@server" it also links sp to a server made by selfhost.sh. With
+# "sh -s -- --url URL --mcp claude --check", and an API key in SAFEPIT_API_KEY of
+# that sh, it also sets up a coding agent and starts it to try the MCP server.
 #
 # No root and no service: a server is installed by install.sh or selfhost.sh.
 # See usage below and "The CLI on your computer" in docs/INSTALL.md.
@@ -32,6 +34,9 @@ main() {
   WANT=""
   SERVER=""
   LOGIN=""
+  MCP=""
+  SANDBOX=""
+  CHECK=0
   SKILLS=1
   EDIT_PATH=1
   UNINSTALL=0
@@ -76,6 +81,12 @@ Options:
                       ("sp connect"): key and SSH, with the ssh you use for it
   --url URL           then log sp in to the server at URL with the API key in
                       SAFEPIT_API_KEY. A login to another server stays as it is
+  --mcp AGENT         then add the MCP server of --url to a coding agent ("sp mcp
+                      install"): claude, codex, cursor, vscode, opencode or gemini
+  --sandbox ID        with --mcp: only this sandbox, with a token that opens nothing
+                      else. Then no agent is taught to use sp, which can do more
+  --check             with --mcp: at the end start that agent, and have it try the
+                      MCP server ("sp mcp check")
   --no-skills         do not teach the coding agents on this computer to use sp
                       (by default "sp skills install" does: one file for each of
                       ~/.claude and ~/.agents, and never over one you changed)
@@ -113,6 +124,24 @@ EOF
         LOGIN=$2
         shift
         ;;
+      --mcp)
+        [ "$#" -ge 2 ] || die "--mcp needs an agent: claude, codex, cursor, vscode, opencode or gemini"
+        case "$2" in
+          claude|codex|cursor|vscode|opencode|gemini) MCP=$2 ;;
+          *) die "--mcp needs an agent: claude, codex, cursor, vscode, opencode or gemini" ;;
+        esac
+        shift
+        ;;
+      --sandbox)
+        [ "$#" -ge 2 ] && [ -n "$2" ] && [ -z "$(printf '%s' "$2" | LC_ALL=C tr -d 'A-Za-z0-9_-')" ] ||
+          die "--sandbox needs the id of a sandbox"
+        case "$2" in
+          -*) die "--sandbox needs the id of a sandbox" ;;
+        esac
+        SANDBOX=$2
+        shift
+        ;;
+      --check) CHECK=1 ;;
       --no-skills) SKILLS=0 ;;
       --no-modify-path) EDIT_PATH=0 ;;
       --uninstall) UNINSTALL=1 ;;
@@ -137,6 +166,9 @@ EOF
   done
   [ "$UNINSTALL" -eq 0 ] || [ -z "$SERVER$LOGIN" ] || die "--uninstall takes no --server and no --url"
   [ -z "$SERVER" ] || [ -z "$LOGIN" ] || die "give --server or --url, not both"
+  [ -z "$MCP" ] || [ -n "$LOGIN" ] || die "--mcp needs the URL of the server in --url, and its API key in SAFEPIT_API_KEY"
+  [ -n "$MCP" ] || [ -z "$SANDBOX" ] || die "--sandbox needs --mcp"
+  [ -n "$MCP" ] || [ "$CHECK" -eq 0 ] || die "--check needs --mcp"
   [ -z "$LOGIN" ] || [ -n "${SAFEPIT_API_KEY:-}" ] || die "--url needs the API key in the variable SAFEPIT_API_KEY of this script"
   if [ -z "$WANT" ] && [ -z "${SAFEPIT_DOWNLOAD_URL:-}" ] && [ "$UNINSTALL" -eq 0 ]; then
     WANT=$RELEASE
@@ -473,6 +505,35 @@ EOF
     fi
   }
 
+  # check_mcp starts the agent, which has the terminal from then on. Everything is
+  # installed by now, so nothing here fails the run.
+  check_mcp() {
+    # Nothing may be left to do when the agent ends: it can take hours.
+    cleanup
+    TMP=""
+    again="$BIN mcp check $MCP${SANDBOX:+ --sandbox $SANDBOX}"
+    log ""
+    # This script may be on stdin, so the agent gets the terminal that is on stdout.
+    # By its own name: on macOS, Claude Code and Codex end at once with /dev/tty,
+    # which kqueue refuses. cursor and vscode are not started from here, and need none.
+    input=/dev/null
+    terminal=""
+    [ ! -t 1 ] || { terminal=$(tty <&3) || terminal=""; } 3>&1
+    # shellcheck disable=SC2188 # only whether it opens
+    if [ -n "$terminal" ] && ( < "$terminal" ) 2>/dev/null; then
+      input=$terminal
+    elif [ "$MCP" != cursor ] && [ "$MCP" != vscode ]; then
+      log "There is no terminal here to start $MCP in. To check its MCP server, run this in one:"
+      log "  $again"
+      return 0
+    fi
+    set -- "$MCP"
+    [ -z "$SANDBOX" ] || set -- "$@" --sandbox "$SANDBOX"
+    # Without the key of this script: sp has what the agent is to get.
+    SAFEPIT_API_KEY="" "$BIN" mcp check "$@" < "$input" ||
+      warn "the check of $MCP ended with an error; to run it again: $again"
+  }
+
   # --- install or upgrade ----------------------------------------------
 
   refuse_server_binary
@@ -549,8 +610,9 @@ EOF
     log ""
     log "note: there is another sp, at $found; until PATH is changed, that one runs"
   fi
-  # sp says what it wrote. Without the skill sp works as well.
-  if [ "$SKILLS" -eq 1 ]; then
+  # sp says what it wrote. Without the skill sp works as well. An agent that gets
+  # one sandbox isn't taught what the whole key can do.
+  if [ "$SKILLS" -eq 1 ] && [ -z "$SANDBOX" ]; then
     "$BIN" skills install --auto < /dev/null ||
       warn "the skill for coding agents was not installed; to try again: $BIN skills install"
   fi
@@ -559,6 +621,16 @@ EOF
     # On stdin: an argument can be seen by others on this computer.
     printf '%s\n' "$SAFEPIT_API_KEY" | SAFEPIT_API_KEY="" "$BIN" login --keep --url "$LOGIN" ||
       die "sp is installed, but not logged in (above). To try again: $BIN login --url $LOGIN"
+    if [ -n "$MCP" ]; then
+      log ""
+      set -- "$MCP" --url "$LOGIN" --save-key
+      [ -z "$SANDBOX" ] || set -- "$@" --sandbox "$SANDBOX"
+      [ "$SKILLS" -eq 1 ] || set -- "$@" --no-skills
+      # The key is in the environment of this script only, so sp keeps a copy.
+      "$BIN" mcp install "$@" < /dev/null ||
+        die "sp is installed, but $MCP has no MCP server of Safepit yet (above). To try again: $BIN mcp install $MCP --url $LOGIN${SANDBOX:+ --sandbox $SANDBOX}"
+      log ""
+    fi
   elif [ -n "$SERVER" ]; then
     # This script may be on stdin, and sp asks on it for a password of sudo.
     answers=/dev/null
@@ -579,6 +651,7 @@ EOF
     log "Before you use sp, open a new terminal, or run this in the current one:"
     log "  $PATH_LINE"
   fi
+  [ "$CHECK" -eq 0 ] || check_mcp
 }
 
 if true; then main "$@"; fi

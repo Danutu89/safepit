@@ -140,6 +140,11 @@ if [ "\${1:-}" = skills ]; then
   printf '%s\n' "\$*" >> "\$FAKE_LOG"
   exit "\${FAKE_SKILLS_RC:-0}"
 fi
+if [ "\${1:-}" = mcp ]; then
+  printf '%s, key "%s"%s\n' "\$*" "\${SAFEPIT_API_KEY:-}" "\$([ -t 0 ] && echo ', a terminal')" >> "\$FAKE_LOG"
+  [ "\$2" != check ] || { echo "checked by the agent"; exit "\${FAKE_CHECK_RC:-0}"; }
+  exit "\${FAKE_MCP_RC:-0}"
+fi
 if [ "\${1:-}" = login ]; then
   printf '%s, key %s, in its environment "%s"\n' "\$*" "\$(cat)" "\${SAFEPIT_API_KEY:-}" >> "\$FAKE_LOG"
   exit "\${FAKE_LOGIN_RC:-0}"
@@ -332,6 +337,90 @@ run_bad SAFEPIT_API_KEY=hush -- --url https://a --server me@vps
 run_bad SAFEPIT_API_KEY=hush -- --uninstall --url https://a
 is_gone "$SP"
 ok "--url logs in with the key of SAFEPIT_API_KEY, which is in no argument"
+
+# --- a coding agent and its MCP server ----------------------------------
+
+K=SAFEPIT_API_KEY=hush
+API=https://api.example.com
+new_home
+run_ok "$K" -- --url "$API" --mcp claude
+# In this order: the key that sp mcp install saves was tried by the login.
+eq "$(grep -v '^curl' "$FAKE_LOG")" "$(printf '%s\n' 'skills install --auto' \
+  "login --keep --url $API, key hush, in its environment \"\"" \
+  "mcp install claude --url $API --save-key, key \"hush\"")" "what sp was asked for"
+has_not "$RUN_OUT" hush
+has_not "$RUN_OUT" "mcp check"
+: > "$FAKE_LOG"
+run_ok "$K" -- --no-skills --sandbox sb_1-x --mcp opencode --url "$API"
+has "$FAKE_LOG" "mcp install opencode --url $API --save-key --sandbox sb_1-x --no-skills, key \"hush\""
+: > "$FAKE_LOG"
+run_ok "$K" -- --url "$API" --mcp codex --sandbox sb1
+has_not "$FAKE_LOG" skills
+run_bad "$K" FAKE_MCP_RC=1 -- --url "$API" --mcp codex --sandbox sb1 --check
+has "$RUN_OUT" "To try again: $SP mcp install codex --url $API --sandbox sb1"
+has_not "$RUN_OUT" hush
+has_not "$FAKE_LOG" "mcp check"
+ok "--mcp adds the MCP server to an agent, and the key stays out of sight"
+
+new_home
+for bad in "--mcp" "--mcp vim" "--mcp claude --sandbox" "--mcp claude --sandbox ../x" "--mcp claude --sandbox -x" "--sandbox sb1" "--check"; do
+  # shellcheck disable=SC2086 # several words
+  run_bad "$K" -- --url "$API" $bad
+  has "$RUN_OUT" " needs "
+done
+run_bad "$K" -- --url "$API" --mcp claude --sandbox ""
+run_bad "$K" -- --mcp claude
+has "$RUN_OUT" "--mcp needs the URL"
+run_bad -- --url "$API" --mcp claude
+has "$RUN_OUT" SAFEPIT_API_KEY
+eq "$(ls -A "$H")" "" "HOME after bad arguments"
+ok "--mcp, --sandbox and --check that make no sense together"
+
+# Without a terminal it says what to run, and the agents that sp doesn't start
+# need none.
+new_home
+run_ok "$K" -- --url "$API" --mcp claude --sandbox sb1 --check
+has "$RUN_OUT" "There is no terminal here to start claude in"
+eq "$(tail -n 1 "$RUN_OUT")" "  $SP mcp check claude --sandbox sb1" "the last line"
+has_not "$FAKE_LOG" "mcp check"
+run_ok "$K" -- --url "$API" --mcp cursor --check
+has "$FAKE_LOG" 'mcp check cursor, key ""'
+ok "--check without a terminal"
+
+# As people run it: the script is on stdin, and the agent gets the terminal.
+cat > "$WORK/on-a-terminal.py" <<'EOF'
+import os, pty, sys
+pid, terminal = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[1], sys.argv[1:])
+while True:
+    try:
+        said = os.read(terminal, 1024)
+    except OSError:  # how Linux says that the other end is closed
+        break
+    if not said:
+        break
+    sys.stdout.buffer.write(said)
+sys.exit(1 if os.waitpid(pid, 0)[1] else 0)
+EOF
+on_a_terminal() { # [NAME=value...]
+  : > "$FAKE_LOG"
+  RC=0
+  env -i PATH="$TEST_PATH" HOME="$H" SHELL=/bin/bash TMPDIR="$H.tmp" FAKE_LOG="$FAKE_LOG" REAL_CURL="$REAL_CURL" \
+    SAFEPIT_DOWNLOAD_URL="$URL/a" RUN_SH="$TEST_SH" API="$API" "$@" python3 "$WORK/on-a-terminal.py" "$TEST_SH" -c \
+    'curl -fsSL "$SAFEPIT_DOWNLOAD_URL/install-cli.sh" | SAFEPIT_API_KEY=hush "$RUN_SH" -s -- --url "$API" --mcp claude --check' \
+    < /dev/null > "$RUN_OUT" 2>&1 || RC=$?
+  eq "$RC" 0 "exit code on a terminal"
+  has "$FAKE_LOG" 'mcp check claude, key "", a terminal'
+  has_not "$RUN_OUT" hush
+  eq "$(ls -A "$H.tmp")" "" "temporary files"
+}
+new_home
+on_a_terminal
+eq "$(tail -n 1 "$RUN_OUT" | tr -d '\r')" "checked by the agent" "the last line"
+on_a_terminal FAKE_CHECK_RC=3
+has "$RUN_OUT" "warning: the check of claude ended with an error; to run it again: $SP mcp check claude"
+ok "--check gives the agent the terminal, also when the script is piped"
 
 # --- platforms ----------------------------------------------------------
 
