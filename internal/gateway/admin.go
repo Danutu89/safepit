@@ -50,7 +50,7 @@ func NewAdminID() string { return newID(adminIDPrefix) }
 func isAdminID(id string) bool { return strings.HasPrefix(id, adminIDPrefix) }
 
 // adminFeatures are the parts of the contract that work.
-var adminFeatures = []string{"keys", "secrets", "rollout", "nodes", "join_tokens", "on_behalf", "limits", "suspension", "defaults", "usage", "events", "agent_accounts", "run", "sizes", "snapshot_events", "queue", "owner_guard", "disk_usage", "owner_nodes", "moves", "lost_nodes", "node_labels", "owner_pools", "own_limits", "node_versions", "node_sleep"}
+var adminFeatures = []string{"keys", "secrets", "rollout", "nodes", "join_tokens", "on_behalf", "limits", "suspension", "defaults", "usage", "events", "agent_accounts", "run", "sizes", "snapshot_events", "queue", "owner_guard", "disk_usage", "owner_nodes", "moves", "lost_nodes", "node_labels", "owner_pools", "own_limits", "node_versions", "node_sleep", "key_activity"}
 
 // ownerID is what a new owner may be called. An older one with another name is
 // there already, see ownerIn.
@@ -68,6 +68,7 @@ func (s *Server) adminRoutes() {
 	m.HandleFunc("GET /admin/v1/owners/{owner}/keys", s.ofOwner(s.handleAdminKeys))
 	m.HandleFunc("POST /admin/v1/owners/{owner}/keys", s.ofOwner(s.handleAdminCreateKey))
 	m.HandleFunc("GET /admin/v1/owners/{owner}/keys/{key}", s.ofOwner(s.handleAdminKey))
+	m.HandleFunc("GET /admin/v1/owners/{owner}/keys/{key}/activity", s.ofOwner(s.handleAdminKeyActivity)) // key_activity.go
 	m.HandleFunc("PATCH /admin/v1/owners/{owner}/keys/{key}", s.ofOwner(s.handleAdminUpdateKey))
 	m.HandleFunc("DELETE /admin/v1/owners/{owner}/keys/{key}", s.ofOwner(s.handleAdminRevokeKey))
 

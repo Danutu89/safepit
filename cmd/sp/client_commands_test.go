@@ -169,7 +169,7 @@ func TestCommandsHelp(t *testing.T) {
 	t.Setenv("SAFEPIT_URL", "http://127.0.0.1:1")
 	for _, name := range []string{
 		"access", "access ls", "agent", "agent ls", "agent login", "agent logout", "cp", "create", "desktop", "desktop screenshot", "exec", "firewall get", "firewall set",
-		"fork", "history", "jobs ls", "login", "ls", "mcp install", "output", "pause", "preview", "rebuild", "resize", "restore", "resume", "rm", "shell",
+		"fork", "history", "jobs ls", "login", "ls", "mcp check", "mcp install", "output", "pause", "preview", "rebuild", "resize", "restore", "resume", "rm", "shell",
 		"snapshot", "snapshot save", "snapshot ls", "snapshot rm", "snapshot files", "snapshot import", "ssh-config", "status", "templates", "tunnel", "webhook", "webhook ls", "whoami",
 	} {
 		code, out, usage, err := sp(t, "", append(strings.Fields(name), "-h")...)

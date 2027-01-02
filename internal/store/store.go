@@ -432,6 +432,7 @@ type Store interface {
 	LeftoverStore
 	SleepStore
 	BrowserTokenStore
+	KeyActivityStore
 	GuardStore
 
 	Close() error

@@ -9,12 +9,15 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/Danutu89/safepit/internal/app"
+	"github.com/Danutu89/safepit/internal/proto"
 )
 
 // fakeService is what a service has to have for `sp login`.
@@ -247,5 +250,34 @@ func TestMetadataURL(t *testing.T) {
 		if got, err := metadataURL(issuer); err != nil || got != want {
 			t.Errorf("%s: %q %v", issuer, got, err)
 		}
+	}
+}
+
+// The server tells a login from other uses of a key by the name that sp has then.
+func TestLoginSaysThatItIsOne(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var names []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		names = append(names, r.UserAgent())
+		io.WriteString(w, "[]")
+	}))
+	defer srv.Close()
+	home := t.TempDir()
+	c := exec.Command(os.Args[0], "-test.run=^TestUsageHelper$")
+	c.Env = append(os.Environ(), `SAFEPIT_TEST_USAGE_ARGS=["login","--url","`+srv.URL+`"]`, "HOME="+home, "XDG_CONFIG_HOME="+home, "SAFEPIT_URL=", "SAFEPIT_API_KEY=")
+	c.Stdin = strings.NewReader("a key\n")
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if code, _, errOut := spProcess(t, []string{"SAFEPIT_URL=" + srv.URL, "SAFEPIT_API_KEY=k"}, "ls"); code != 0 {
+		t.Fatalf("exit %d, %s", code, errOut)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"sp/" + version + proto.LoginMark, "sp/" + version}; !slices.Equal(names, want) {
+		t.Errorf("%q, want %q", names, want)
 	}
 }

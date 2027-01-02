@@ -172,6 +172,14 @@ var adminOps = []apiOp{
 		answers: answer(http.StatusOK, "The key", proto.AdminKey{}),
 	},
 	{
+		route: "GET /admin/v1/owners/{owner}/keys/{key}/activity", id: "listKeyActivity", summary: "What a key was used for lately: logins of sp, and MCP clients with the tools they called",
+		about: "The last 24 hours, the newest first. With what came with the tokens for one sandbox made with the key.",
+		params: []apiParam{{name: "since", like: time.Time{}, about: "Only what is after this time"},
+			{name: "limit", like: 0, about: "1 to 200 (default 50)"}},
+		answers: []apiAnswer{{status: http.StatusOK, about: "What it was used for", body: []proto.KeyActivity{},
+			example: `[{"id":"act_7c1","type":"tool_call","at":"2027-01-10T09:12:04Z","ok":true,"tool":"create_sandbox","sandbox_id":"sbt3jxrsdak64o2nvl","client":{"kind":"mcp","name":"claude-code","version":"2.1.0"}},{"id":"act_7c0","type":"login","at":"2027-01-10T09:11:40Z","ok":true,"client":{"kind":"cli","name":"sp","version":"0.2.0"}}]`}},
+	},
+	{
 		route: "PATCH /admin/v1/owners/{owner}/keys/{key}", id: "updateKey", summary: "Change the name or the policy of a key",
 		body: proto.UpdateKeyRequest{}, example: `{"policy":{"max_concurrent":5}}`, answers: answer(http.StatusOK, "The key", proto.AdminKey{}),
 	},
