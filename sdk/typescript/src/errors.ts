@@ -83,6 +83,48 @@ export class ExecError extends SafepitError {
   }
 }
 
+/** A file of `files.writeMany` that is not known to be written, and why. */
+export interface FileFailure {
+  path: string;
+  /** What `files.write` would have thrown for it. */
+  error: SafepitError;
+}
+
+/** `files.writeMany` did not write every file. Each one is in exactly one of the lists. */
+export class WriteManyError extends SafepitError {
+  /** The first error. */
+  override readonly cause: SafepitError;
+  /** These files are there. */
+  readonly written: string[];
+  /** The server refused these: they are as they were before. */
+  readonly failed: FileFailure[];
+  /** These were sent, and no answer says what became of them. */
+  readonly unknown: FileFailure[];
+  /** These were not sent: they are as they were before. */
+  readonly notSent: string[];
+
+  constructor(
+    path: string | undefined,
+    cause: SafepitError,
+    files: { written: string[]; failed: FileFailure[]; unknown: FileFailure[]; notSent: string[] },
+  ) {
+    const { written, failed, unknown, notSent } = files;
+    const what = [
+      [failed.length, "failed"],
+      [unknown.length, "may be written or not"],
+      [notSent.length, "not sent"],
+    ].flatMap(([count, name]) => (count === 0 ? [] : [`${count} ${name}`]));
+    const total = written.length + failed.length + unknown.length + notSent.length;
+    const where = path === undefined ? "" : `${JSON.stringify(path.slice(0, 256))}: `;
+    super(`${written.length} of ${total} files are written, ${what.join(", ")}; ${where}${cause.message}`);
+    this.cause = cause;
+    this.written = written;
+    this.failed = failed;
+    this.unknown = unknown;
+    this.notSent = notSent;
+  }
+}
+
 /** A request that says it is from a webhook, and isn't, or is too old. */
 export class WebhookVerificationError extends SafepitError {}
 

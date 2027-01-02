@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import json
 import os
 import re
@@ -17,6 +18,7 @@ from typing import (
     AsyncGenerator,
     Callable,
     Generator,
+    Iterable,
     List,
     Literal,
     Mapping,
@@ -52,6 +54,7 @@ from .errors import (
     ErrorLimit,
     ExecError,
     NotFoundError,
+    RateLimitError,
     SafepitError,
     StreamError,
     TimeoutError,
@@ -99,6 +102,8 @@ from .models import (
 from .sse import SSEParser
 from .tools import AsyncSandboxTools, SandboxTools
 from .webhooks import AsyncWebhooks, Webhooks, _segment
+from .write_many import MAX_REQUESTS, FileWrite, Job, ManyFiles, write_params
+from .write_many import utf8 as _utf8
 
 _WINDOW = "X-Safepit-Window"
 #: Safepit Cloud. Who runs a server of their own gives its address.
@@ -144,14 +149,6 @@ def _exec_timeout(
 
 def _backoff(attempt: int) -> float:
     return float(min(0.1 * (2**attempt), 2.0))
-
-
-def _utf8(text: str) -> bytes:
-    """Bytes of text; half of a surrogate pair is refused, not changed on the way."""
-    try:
-        return text.encode("utf-8")
-    except UnicodeEncodeError:
-        raise SafepitError("the request holds text that is not valid Unicode") from None
 
 
 def _build_url(base: str, path: str, params: Optional[Mapping[str, str]] = None) -> str:
@@ -675,6 +672,8 @@ class Client:
         self._http = httpx.Client(follow_redirects=False, trust_env=False, transport=transport, limits=_LIMITS)
         self.webhooks = Webhooks(self)
         self.access_requests = AccessRequests(self)
+        # The server doesn't take several files in one request, which files.write_many found out.
+        self._no_archives = False
 
     def __repr__(self) -> str:
         return f"Client(url={self._url!r}, api_key='***')"
@@ -1034,6 +1033,8 @@ class AsyncClient:
         self._http = httpx.AsyncClient(follow_redirects=False, trust_env=False, transport=transport, limits=_LIMITS)
         self.webhooks = AsyncWebhooks(self)
         self.access_requests = AsyncAccessRequests(self)
+        # The server doesn't take several files in one request, which files.write_many found out.
+        self._no_archives = False
 
     def __repr__(self) -> str:
         return f"AsyncClient(url={self._url!r}, api_key='***')"
@@ -1347,6 +1348,22 @@ class AsyncClient:
         return KeyInfo.from_json(await self._request_json_async("GET", "/v1/me", timeout=timeout))
 
 
+def _wait_with_others(
+    client: Union[Client, AsyncClient], error: RateLimitError, many: ManyFiles, progress: int
+) -> Optional[float]:
+    """How long a file that the rate limit refused waits for another try; None when it has none."""
+    wait = _wait_before_retry(error)
+    if wait is None or client._max_retries == 0 or wait > client._max_retry_delay:
+        return None
+    return wait if many.goes_on(progress) else None
+
+
+def _check_pack(job: Job, payload: object) -> None:
+    files = cast(Mapping[str, object], payload).get("files") if isinstance(payload, Mapping) else None
+    if files != len(job.files):
+        raise SafepitError("unexpected file write response")
+
+
 def _import_body(
     image: str,
     name: str,
@@ -1544,13 +1561,73 @@ class Files:
             raw = _utf8(data)
         else:
             raw = bytes(data)
-        params = {"path": path}
-        if mode is not None:
-            params["mode"] = format(mode, "o") if isinstance(mode, int) else mode
         payload = self._sandbox._client._request_json_sync(
-            "PUT", self._base(), raw_body=raw, params=params, timeout=timeout
+            "PUT", self._base(), raw_body=raw, params=write_params(path, mode), timeout=timeout
         )
         return WriteResult.from_json(payload)
+
+    def write_many(self, files: Iterable[FileWrite], *, timeout: Optional[float] = None) -> None:
+        """Write several files, in far fewer round trips than ``write`` one by one.
+
+        Each is ``{"path": ..., "data": ..., "mode": ...}``, and ends up as ``write``
+        leaves it. They go side by side, in no order, and not as one: a file that
+        the server refuses doesn't stop the others. Then, and when a connection
+        breaks, WriteManyError says what became of each. timeout is for each request.
+        """
+        client = self._sandbox._client
+        many = ManyFiles(files, not client._no_archives)
+        running: dict[concurrent.futures.Future[Optional[SafepitError]], Job] = {}
+
+        def wait() -> None:
+            done, _ = concurrent.futures.wait(running, return_when=concurrent.futures.FIRST_COMPLETED)
+            for future in done:
+                many.ended(running.pop(future), future.result())
+
+        with concurrent.futures.ThreadPoolExecutor(MAX_REQUESTS, "safepit-write") as pool:
+            try:
+                for jobs in (many.jobs(), many.jobs_again()):
+                    while not many.stopped:
+                        job = next(jobs, None)
+                        if job is None:
+                            break
+                        while many.full(running.values(), job):
+                            wait()
+                        sent = many.start(job)
+                        if sent is not None:
+                            running[pool.submit(self._write_job, many, job, *sent, timeout)] = job
+                    while running:
+                        wait()
+            except BaseException:
+                many.stopped = True
+                for future in running:
+                    future.cancel()
+                raise
+        client._no_archives = client._no_archives or many.no_archives()
+        many.check()
+
+    def _write_job(
+        self, many: ManyFiles, job: Job, params: Mapping[str, str], body: bytes, timeout: Optional[float]
+    ) -> Optional[SafepitError]:
+        client = self._sandbox._client
+        while True:
+            progress = many.progress
+            try:
+                path = self._base() + ("/archive" if job.pack else "")
+                payload = client._request_json_sync("PUT", path, raw_body=body, params=params, timeout=timeout)
+                if job.pack:
+                    _check_pack(job, payload)
+                else:
+                    WriteResult.from_json(payload)
+                return None
+            except RateLimitError as exc:
+                delay = _wait_with_others(client, exc, many, progress)
+                if delay is None:
+                    return exc
+                time.sleep(delay)
+                if many.stopped:
+                    return exc
+            except SafepitError as exc:
+                return exc
 
     def list(self, path: str = ".", *, timeout: Optional[float] = None) -> List[FileEntry]:
         payload = self._sandbox._client._request_json_sync(
@@ -1611,13 +1688,73 @@ class AsyncFiles:
             raw = _utf8(data)
         else:
             raw = bytes(data)
-        params = {"path": path}
-        if mode is not None:
-            params["mode"] = format(mode, "o") if isinstance(mode, int) else mode
         payload = await self._sandbox._client._request_json_async(
-            "PUT", self._base(), raw_body=raw, params=params, timeout=timeout
+            "PUT", self._base(), raw_body=raw, params=write_params(path, mode), timeout=timeout
         )
         return WriteResult.from_json(payload)
+
+    async def write_many(self, files: Iterable[FileWrite], *, timeout: Optional[float] = None) -> None:
+        """Write several files, in far fewer round trips than ``write`` one by one.
+
+        Each is ``{"path": ..., "data": ..., "mode": ...}``, and ends up as ``write``
+        leaves it. They go side by side, in no order, and not as one: a file that
+        the server refuses doesn't stop the others. Then, and when a connection
+        breaks, WriteManyError says what became of each. timeout is for each request.
+        """
+        client = self._sandbox._client
+        many = ManyFiles(files, not client._no_archives)
+        running: dict[asyncio.Task[Optional[SafepitError]], Job] = {}
+
+        async def wait() -> None:
+            done, _ = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                many.ended(running.pop(task), task.result())
+
+        try:
+            for jobs in (many.jobs(), many.jobs_again()):
+                while not many.stopped:
+                    job = next(jobs, None)
+                    if job is None:
+                        break
+                    while many.full(running.values(), job):
+                        await wait()
+                    sent = many.start(job)
+                    if sent is not None:
+                        running[asyncio.create_task(self._write_job(many, job, *sent, timeout))] = job
+                while running:
+                    await wait()
+        except BaseException:
+            many.stopped = True
+            for task in running:
+                task.cancel()
+            await asyncio.gather(*running, return_exceptions=True)
+            raise
+        client._no_archives = client._no_archives or many.no_archives()
+        many.check()
+
+    async def _write_job(
+        self, many: ManyFiles, job: Job, params: Mapping[str, str], body: bytes, timeout: Optional[float]
+    ) -> Optional[SafepitError]:
+        client = self._sandbox._client
+        while True:
+            progress = many.progress
+            try:
+                path = self._base() + ("/archive" if job.pack else "")
+                payload = await client._request_json_async("PUT", path, raw_body=body, params=params, timeout=timeout)
+                if job.pack:
+                    _check_pack(job, payload)
+                else:
+                    WriteResult.from_json(payload)
+                return None
+            except RateLimitError as exc:
+                delay = _wait_with_others(client, exc, many, progress)
+                if delay is None:
+                    return exc
+                await asyncio.sleep(delay)
+                if many.stopped:
+                    return exc
+            except SafepitError as exc:
+                return exc
 
     async def list(self, path: str = ".", *, timeout: Optional[float] = None) -> List[FileEntry]:
         payload = await self._sandbox._client._request_json_async(

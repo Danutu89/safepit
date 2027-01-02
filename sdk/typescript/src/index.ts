@@ -12,8 +12,9 @@ export {
   StreamError,
   TimeoutError,
   WebhookVerificationError,
+  WriteManyError,
 } from "./errors.js";
-export type { ApiErrorDetails, ErrorLimit } from "./errors.js";
+export type { ApiErrorDetails, ErrorLimit, FileFailure } from "./errors.js";
 export { AccessRequests } from "./access.js";
 export { SandboxTools } from "./tools.js";
 export type {
@@ -61,6 +62,7 @@ export type {
   ExecStreamOptions,
   FileEntry,
   FileListOptions,
+  FileWrite,
   FileWriteOptions,
   ForkManyOptions,
   ForkOptions,

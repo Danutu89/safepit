@@ -1,0 +1,146 @@
+{
+  "about": "files.writeMany and files.write_many against a server that answers as told; both SDKs run each case. data of a file is a string, or a number of bytes. archive is the answer to a request with a tar (true: it is taken), answers those to a file of its own, by path; the rest is written. sent are the requests, in any order: a list is a tar.",
+  "cases": [
+    { "name": "no files", "files": [], "sent": [] },
+    { "name": "one file", "files": [{ "path": "a", "data": "x" }], "sent": ["a"] },
+    {
+      "name": "small files share a request",
+      "files": [{ "path": "a", "data": "x" }, { "path": "/tmp/../b c/ș", "data": "" }, { "path": "run.sh", "data": 1000, "mode": "0755" }],
+      "sent": [["a", "/tmp/../b c/ș", "run.sh"]]
+    },
+    {
+      "name": "a tar has 64 KiB at most, and larger files go alone",
+      "files": [{ "path": "a", "data": 32768 }, { "path": "big", "data": 32769 }, { "path": "b", "data": 30720 }, { "path": "c", "data": 1 }, { "path": "d", "data": 1 }],
+      "sent": [["a", "b"], "big", ["c", "d"]]
+    },
+    {
+      "name": "what a tar can't say goes alone",
+      "files": [
+        { "path": "a", "data": "x" }, { "path": "b", "data": "x" }, { "path": "none", "data": "x", "mode": 0 }, { "path": "odd", "data": "x", "mode": "u+x" },
+        { "path": "much", "data": "x", "mode": 1023 }, { "path": "", "data": "x" }, { "path": "dir/", "data": "x" }, { "path": "n\u0000l", "data": "x" }
+      ],
+      "answers": { "odd": [400, "bad mode"], "much": [400, "bad mode"], "": [400, "path is required"], "n\u0000l": [400, "invalid argument"] },
+      "sent": [["a", "b"], "none", "odd", "much", "", "dir/", "n\u0000l"],
+      "error": { "written": ["a", "b", "none", "dir/"], "failed": ["odd", "much", "", "n\u0000l"], "unknown": [], "notSent": [] }
+    },
+    {
+      "name": "one file is refused, and the others are written",
+      "files": [{ "path": "a", "data": "x" }, { "path": "dir", "data": "x" }, { "path": "c", "data": "x" }],
+      "archive": [400, "is a directory"],
+      "answers": { "dir": [400, "is a directory"] },
+      "sent": [["a", "dir", "c"], "a", "dir", "c"],
+      "error": { "message": "2 of 3 files are written, 1 failed; \"dir\": is a directory", "written": ["a", "c"], "failed": ["dir"], "unknown": [], "notSent": [] }
+    },
+    {
+      "name": "a file that a proxy or the server finds too large",
+      "files": [{ "path": "a", "data": "x" }, { "path": "huge", "data": 70000 }, { "path": "c", "data": "x" }],
+      "answers": { "huge": [413, "file is over the 64 MiB limit"] },
+      "sent": [["a", "c"], "huge"],
+      "error": { "written": ["a", "c"], "failed": ["huge"], "unknown": [], "notSent": [] }
+    },
+    {
+      "name": "a server without archives: each goes alone, and it is remembered",
+      "files": [{ "path": "a", "data": "x" }, { "path": "b", "data": "" }],
+      "archive": [404, "the API has no such path"],
+      "sent": [["a", "b"], "a", "b"],
+      "sentAgain": ["a", "b"]
+    },
+    {
+      "name": "the same with 405",
+      "files": [{ "path": "a", "data": "x" }, { "path": "b", "data": "" }],
+      "archive": [405, "Method Not Allowed"],
+      "sent": [["a", "b"], "a", "b"],
+      "sentAgain": ["a", "b"]
+    },
+    {
+      "name": "a 404 about a file says nothing about archives",
+      "files": [{ "path": "a", "data": "x" }, { "path": "/proc/x", "data": "" }],
+      "archive": [404, "\"/proc/x\": no such file or directory"],
+      "answers": { "/proc/x": [404, "\"/proc/x\": no such file or directory"] },
+      "sent": [["a", "/proc/x"], "a", "/proc/x"],
+      "sentAgain": [["a", "/proc/x"], "a", "/proc/x"],
+      "error": { "written": ["a"], "failed": ["/proc/x"], "unknown": [], "notSent": [] }
+    },
+    {
+      "name": "the sandbox is gone",
+      "files": [{ "path": "a", "data": "x" }, { "path": "b", "data": "" }],
+      "archive": [404, "sandbox not found"],
+      "answers": { "a": [404, "sandbox not found"], "b": [404, "sandbox not found"] },
+      "sent": [["a", "b"], "a", "b"],
+      "sentAgain": [["a", "b"], "a", "b"],
+      "error": { "written": [], "failed": ["a", "b"], "unknown": [], "notSent": [] }
+    },
+    {
+      "name": "a paused sandbox stops it at once",
+      "files": [{ "path": "a", "data": "x" }, { "path": "b", "data": "" }],
+      "archive": [409, "the sandbox is paused"],
+      "sent": [["a", "b"]],
+      "error": { "message": "0 of 2 files are written, 2 failed; the sandbox is paused", "written": [], "failed": ["a", "b"], "unknown": [], "notSent": [] }
+    },
+    {
+      "name": "nobody knows what a gateway did that lost the sandbox",
+      "files": [{ "path": "a", "data": "x" }, { "path": "b", "data": "" }],
+      "archive": [502, "node unreachable"],
+      "sent": [["a", "b"]],
+      "error": { "message": "0 of 2 files are written, 2 may be written or not; node unreachable", "written": [], "failed": [], "unknown": ["a", "b"], "notSent": [] }
+    },
+    {
+      "name": "a full disk, after a tar may have written some",
+      "files": [{ "path": "a", "data": "x" }, { "path": "b", "data": "" }],
+      "archive": [500, "\"b\": no space left on device"],
+      "sent": [["a", "b"]],
+      "error": { "message": "0 of 2 files are written, 2 may be written or not; \"b\": no space left on device", "written": [], "failed": [], "unknown": ["a", "b"], "notSent": [] }
+    },
+    {
+      "name": "a full disk, after a refused tar may have had the file",
+      "files": [{ "path": "a", "data": "x" }, { "path": "b", "data": "" }],
+      "archive": [400, "is a directory"],
+      "answers": { "b": [500, "\"b\": no space left on device"] },
+      "sent": [["a", "b"], "a", "b"],
+      "error": { "written": ["a"], "failed": [], "unknown": ["b"], "notSent": [] }
+    },
+    {
+      "name": "a full disk, for a file that went alone",
+      "files": [{ "path": "a", "data": 70000 }],
+      "answers": { "a": [500, "\"a\": no space left on device"] },
+      "sent": ["a"],
+      "error": { "written": [], "failed": ["a"], "unknown": [], "notSent": [] }
+    },
+    {
+      "name": "an answer that doesn't say that all files are there",
+      "files": [{ "path": "a", "data": "x" }, { "path": "b", "data": "" }],
+      "archive": [200, "all is well"],
+      "sent": [["a", "b"]],
+      "error": { "written": [], "failed": [], "unknown": ["a", "b"], "notSent": [] }
+    },
+    { "name": "the same path twice", "files": [{ "path": "a/b", "data": "x" }, { "path": "./a//b", "data": "y" }], "sent": [], "refused": "two files have the same path: a/b and ./a//b" },
+    { "name": "relative and absolute may be two files", "files": [{ "path": "a", "data": "x" }, { "path": "/a", "data": "y" }], "sent": [["a", "/a"]] },
+    { "name": "half of a character", "files": [{ "path": "a", "data": "x" }, { "path": "b", "data": "\ud800" }], "sent": [], "refused": "the request holds text that is not valid Unicode" },
+    { "name": "no data", "files": [{ "path": "a", "data": "x" }, { "path": "b" }], "sent": [], "refused": "b: data has to be" },
+    { "name": "no path", "files": [{ "data": "x" }], "sent": [], "refused": "takes a list of" }
+  ],
+  "tar": {
+    "about": "The sha256 of the tar that these files are sent as.",
+    "files": [
+      { "path": "a", "data": "hello" }, { "path": "empty", "data": "" }, { "path": "/x/../run.sh", "data": 512, "mode": 493 },
+      { "path": "{{n*100}}", "data": "100" }, { "path": "{{n*101}}", "data": "101" }, { "path": "{{long/*60}}f", "data": 513 },
+      { "path": "ș/日本語 🙂", "data": "ă", "mode": "600" }, { "path": "line\nbreak=\"q\" \\ ", "data": 1023 }
+    ],
+    "sha256": "d00a706ec8710f01937252d9ee8348a3c252611dcfb6de7c40cd56ee2e4d22c5"
+  },
+  "real": {
+    "about": "Against a real server: after prepare, a sandbox where files.write wrote each of these has the same as one where they went together, and refuses the same.",
+    "prepare": "mkdir -p t/dir t/real; printf old > t/script.sh; chmod 755 t/script.sh; printf old > t/target; chmod 600 t/target; ln -s target t/link; ln -s nowhere t/dangling; ln -s real t/dirlink; printf x > t/file",
+    "files": [
+      { "path": "t/a/b/c/new", "data": "x" }, { "path": "t/empty", "data": "" }, { "path": "t/block", "data": 512 }, { "path": "t/32k", "data": 32768 }, { "path": "t/32k1", "data": 32769 }, { "path": "t/large", "data": 700001 },
+      { "path": "t/script.sh", "data": "new" }, { "path": "t/link", "data": "through a link" }, { "path": "t/dangling", "data": "x" }, { "path": "t/dirlink/x", "data": "x" },
+      { "path": "t/run.sh", "data": "x", "mode": 493 }, { "path": "t/secret", "data": "x", "mode": "0600" }, { "path": "t/none", "data": "x", "mode": 0 }, { "path": "t/target2", "data": "x", "mode": "" },
+      { "path": "t/{{n*95}}", "data": "97" }, { "path": "t/{{n*98}}", "data": "100" }, { "path": "t/{{m*99}}", "data": "101" }, { "path": "t/{{o*240}}", "data": "242" }, { "path": "t/{{deep/*60}}f", "data": "x" },
+      { "path": "t/ș/日本語 🙂", "data": "ă" }, { "path": "t/line\nbreak", "data": "x" }, { "path": "t/ sp ace ", "data": "x" }, { "path": "t/=\"'\\*?", "data": "x" }, { "path": "t/-rf", "data": "x" }, { "path": "t/.hidden", "data": "x" },
+      { "path": "t/../t/dots", "data": "x" }, { "path": "/t-abs/../t-abs/x", "data": "x" }, { "path": "../../../../t-up/x", "data": "x" }, { "path": "t//double/./x", "data": "x" }, { "path": "t/slash/", "data": "x" },
+      { "path": "t/dir", "data": "x" }, { "path": "t/file/x", "data": "x" }, { "path": "t/{{l*300}}", "data": "x" }, { "path": "t/odd", "data": "x", "mode": "u+x" }, { "path": "", "data": "x" }
+    ],
+    "refused": ["t/dir", "t/file/x", "t/{{l*300}}", "t/odd", ""],
+    "trees": ["t", "/t-abs", "/t-up"]
+  }
+}

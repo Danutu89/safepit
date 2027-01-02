@@ -481,6 +481,17 @@ export interface FileWriteOptions extends RequestOptions {
   mode?: number | string;
 }
 
+/** A file for `files.writeMany`. */
+export interface FileWrite {
+  path: string;
+  data: Uint8Array | string;
+  /**
+   * Octal permission bits, e.g. 0o755 or "0755". Without them an existing file
+   * keeps its own, and a new one gets 0644.
+   */
+  mode?: number | string;
+}
+
 export interface FileListOptions extends RequestOptions {
   signal?: AbortSignal;
 }

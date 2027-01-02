@@ -4,6 +4,7 @@ import {
   ConnectionError,
   ExecError,
   NotFoundError,
+  RateLimitError,
   SafepitError,
   StreamError,
   TimeoutError,
@@ -15,6 +16,8 @@ import type { ApiErrorDetails, ErrorLimit } from "./errors.js";
 import { SseParser } from "./sse.js";
 import { Webhooks } from "./webhooks.js";
 import { SandboxTools } from "./tools.js";
+import { ManyFiles, writeQuery } from "./writemany.js";
+import type { Job } from "./writemany.js";
 import type {
   AgentAccount,
   SandboxAccount,
@@ -38,6 +41,7 @@ import type {
   ExecStreamOptions,
   FileEntry,
   FileListOptions,
+  FileWrite,
   FileWriteOptions,
   ForkManyOptions,
   ForkOptions,
@@ -834,6 +838,8 @@ function cleanUrl(value: string): string {
 
 export class Transport {
   readonly url: string;
+  /** The server doesn't take several files in one request, which files.writeMany found out. */
+  noArchives = false;
   readonly #apiKey: string;
   readonly #timeoutMs: number;
   readonly #hasExplicitTimeout: boolean;
@@ -1066,7 +1072,7 @@ export class Transport {
   // retryDelayMs is how long to wait before the request is sent again, or
   // undefined when it isn't. A 429 did nothing yet. Neither did a call that waits
   // for the first one with its idempotency key.
-  private retryDelayMs(error: ApiError, attempt: number): number | undefined {
+  retryDelayMs(error: ApiError, attempt: number): number | undefined {
     const again = error.status === 429 || error.code === "idempotency_in_progress";
     if (!again || error.retryAfter === undefined || attempt >= this.#maxRetries) {
       return undefined;
@@ -1497,17 +1503,86 @@ export class Files {
     options: FileWriteOptions = {},
   ): Promise<WriteResult> {
     const bytes = typeof data === "string" ? new TextEncoder().encode(checkText(data)) : data;
-    const query: Record<string, string | undefined> = { path };
-    if (options.mode !== undefined) {
-      query["mode"] = typeof options.mode === "number" ? options.mode.toString(8) : options.mode;
-    }
     const result = await this.transport.requestJson(
       "PUT",
       `/v1/sandboxes/${encodeId(this.sandboxId)}/files`,
       { kind: "bytes", value: bytes },
-      { query, signal: options.signal },
+      { query: writeQuery(path, options.mode), signal: options.signal },
     );
     return parseWriteResult(result);
+  }
+
+  /**
+   * Write several files, in far fewer round trips than `write` one by one.
+   *
+   * Each ends up as `write` leaves it. They go side by side, in no order, and not
+   * as one: a file that the server refuses doesn't stop the others. Then, and
+   * when a connection breaks or `signal` aborts, a `WriteManyError` says what
+   * became of each.
+   */
+  async writeMany(files: Iterable<FileWrite>, options: RequestOptions = {}): Promise<void> {
+    const many = new ManyFiles(files, !this.transport.noArchives);
+    const running = new Map<Promise<void>, Job>();
+    const start = (job: Job): void => {
+      const done = this.writeJob(many, job, options.signal).then((error) => {
+        running.delete(done);
+        many.ended(job, error);
+      });
+      running.set(done, job);
+    };
+    for (const jobs of [many.jobs(), many.jobsAgain()]) {
+      while (!many.stopped) {
+        const next = jobs.next();
+        if (next.done === true) {
+          break;
+        }
+        while (many.full(running.values(), next.value)) {
+          await Promise.race(running.keys());
+        }
+        if (options.signal?.aborted === true) {
+          many.stop(new AbortError("request aborted"));
+        }
+        if (!many.stopped) {
+          start(next.value);
+        }
+      }
+      await Promise.all(running.keys());
+    }
+    this.transport.noArchives ||= many.noArchives();
+    many.check();
+  }
+
+  private async writeJob(many: ManyFiles, job: Job, signal: AbortSignal | undefined): Promise<SafepitError | undefined> {
+    const path = `/v1/sandboxes/${encodeId(this.sandboxId)}/files${job.pack ? "/archive" : ""}`;
+    try {
+      const { query, body } = many.start(job);
+      for (;;) {
+        const progress = many.progress;
+        try {
+          const answer = await this.transport.requestJson("PUT", path, { kind: "bytes", value: body }, { query, signal });
+          if (!job.pack) {
+            parseWriteResult(answer);
+          } else if (asRecord(answer, "file write")["files"] !== job.files.length) {
+            throw new SafepitError("unexpected file write response");
+          }
+          return undefined;
+        } catch (err) {
+          const wait = err instanceof RateLimitError ? this.transport.retryDelayMs(err, 0) : undefined;
+          if (wait === undefined || !many.goesOn(progress)) {
+            throw err;
+          }
+          await this.transport.delay(wait, signal);
+          if (many.stopped) {
+            throw err;
+          }
+        }
+      }
+    } catch (err) {
+      if (err instanceof SafepitError) {
+        return err;
+      }
+      throw err;
+    }
   }
 
   async list(path = ".", options: FileListOptions = {}): Promise<FileEntry[]> {

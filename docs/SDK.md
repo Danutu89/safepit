@@ -191,7 +191,7 @@ Redirects are followed only on the same origin so the API key is never sent else
 | Preview URL | `sandbox.previewUrl(port)` | `sandbox.preview_url(port)` |
 | Delete a sandbox | `sandbox.kill()` | `sandbox.kill()` |
 | [Desktop](#desktop) | `sandbox.desktop.screenshot`, `click`, `type`, `press`, `scroll`, … | The same, in snake case |
-| Files | `sandbox.files.read`, `readText`, `write`, `list`, `delete` | `sandbox.files.read`, `read_text`, `write`, `list`, `delete` |
+| Files | `sandbox.files.read`, `readText`, `write`, `writeMany`, `list`, `delete` | `sandbox.files.read`, `read_text`, `write`, `write_many`, `list`, `delete` |
 
 `create` accepts `template` or `snapshot`, `name`, `env`, `timeoutSec` / `timeout_sec`, `idlePauseSec` / `idle_pause_sec` (`0` as the server, `-1` never), `vcpus`, `memoryMiB` / `memory_mib`, `diskMiB` / `disk_mib`, `metadata`, `previewAuth` / `preview_auth` (`"public"` or `"token"`), `agentAuth` / `agent_auth`, and `egress`.
 
@@ -657,6 +657,56 @@ with Client() as client:
         sandbox.files.delete("/project/hello.txt")
 ```
 
+#### Several files at once
+
+`files.writeMany` / `files.write_many` writes a list of files. Each ends up as `files.write` leaves it (content, mode, owner, links, new directories), but the network is waited for far less: 200 small files on a server that is 150 ms away take less than a second, and half a minute one after the other.
+
+```ts
+import { WriteManyError } from "@safepit/sdk";
+
+try {
+  await sandbox.files.writeMany([
+    { path: "src/main.py", data: "print('hello')\n" },
+    { path: "run.sh", data: "#!/bin/sh\npython3 src/main.py\n", mode: 0o755 },
+  ]);
+} catch (err) {
+  if (!(err instanceof WriteManyError)) throw err;
+  for (const { path, error } of err.failed) console.error(path, error.message);
+}
+```
+
+```python
+from safepit import WriteManyError
+
+try:
+    sandbox.files.write_many([
+        {"path": "src/main.py", "data": "print('hello')\n"},
+        {"path": "run.sh", "data": "#!/bin/sh\npython3 src/main.py\n", "mode": 0o755},
+    ])
+except WriteManyError as err:
+    for path, error in err.failed:
+        print(path, error)
+```
+
+It returns nothing once every file is written. Otherwise it throws a `WriteManyError`:
+
+| Field | Its files |
+| --- | --- |
+| `written` | are there |
+| `failed` | were refused, and are as they were before. `path` and `error`, which is what `files.write` would throw |
+| `unknown` | were sent, and no answer says what became of them: they may be written or not. `path` and `error` |
+| `notSent` / `not_sent` | were not sent, and are as they were before |
+
+Each file is in exactly one of them, in the order of the list. `cause` is the first error.
+
+- **It is not all or nothing.** A file that is refused (`400`, `403` or `413`: a directory in the way, no permission, too large) doesn't stop the others. Anything else ends the call: a lost connection, a timeout, an abort, a full disk, a paused or deleted sandbox. What is under way then still finishes, unless it was aborted, and nothing more is sent.
+- **Nothing is sent again after a lost connection**, as with `files.write`. Calling it again with the same list is safe: each file is replaced as a whole.
+- A `429` is waited for as [elsewhere](#retries-and-redirects), and as long as other files get through. `timeoutMs` of the client, and `timeout` in Python, are for each request. The requests share the line, so in TypeScript the default of 60 seconds is too short for large files on less than 3 Mbit/s.
+- The files are written in no particular order. The same path twice is a `SafepitError`, and nothing is sent. Only the text is compared (`a/b` and `./a//b` are the same): of a file with two names, such as a relative and an absolute one or a link, either content may stay.
+- Files of up to 32 KiB share requests of at most 64 KiB, and larger ones have their own. At most 16 requests are under way at once, with 16 MiB in all or one larger file, so a list of any size takes little more memory than it has itself. If a shared request is refused, its files are sent again one by one.
+- With a server that is older than this, each file has its own request, which is several times slower but gives the same result. The client asks once and remembers it.
+- In Python a cancelled task sends nothing more, and doesn't say what was written.
+
 ### Desktop
 
 `sandbox.desktop` sees and uses the screen of a sandbox made from the `desktop` or `t3os` template ([API.md](API.md#desktop)).
@@ -720,6 +770,7 @@ Every SDK error extends `SafepitError`. The API key is never included in error m
 | `TimeoutError` | HTTP timeout expired |
 | `AbortError` (TypeScript) | Caller's `AbortSignal` aborted the request |
 | `ConnectionError` | Network, TLS, or disallowed redirect error before a complete response |
+| `WriteManyError` | [`files.writeMany` / `files.write_many`](#several-files-at-once) did not write every file (`written`, `failed`, `unknown`, `notSent` / `not_sent`, `cause`) |
 | `StreamError` | Malformed SSE event, event over 32 MiB, or stream ending without `exit` |
 | `ExecError` | Non-zero exit code with `check` enabled (`exitCode` / `exit_code`, `oomKilled` / `oom_killed`; Python also sets `result`) |
 | `WebhookVerificationError` | A webhook request with a bad signature, or too old |

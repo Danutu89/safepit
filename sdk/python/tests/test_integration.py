@@ -27,7 +27,10 @@ from safepit import (
     NotFoundError,
     SecretCredential,
     StdoutEvent,
+    WriteManyError,
 )
+from test_write_many import SHARED as WRITE_MANY
+from test_write_many import files_of
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -382,6 +385,80 @@ def mcp_tools(url: str, token: str) -> httpx.Response:
         json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": meta}},
         trust_env=False,
     )
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+def test_real_server_write_many(real_server: Tuple[str, str, Path], kind: str) -> None:
+    """Files that go together end up as those that files.write writes one by one, and are refused the same."""
+    base_url, key, _ = real_server
+    real = WRITE_MANY["real"]
+    files = files_of(real["files"])
+
+    def tree(wait: Callable[[Any], Any], sandbox: Any, path: str) -> List[Any]:
+        out: List[Any] = []
+        for entry in wait(sandbox.files.list(path)):
+            out.append((entry.path, entry.mode, entry.size))
+            if entry.is_dir:
+                out += tree(wait, sandbox, entry.path)
+            elif entry.mode.startswith("-r"):
+                out.append(wait(sandbox.files.read(entry.path)))
+        return out
+
+    def scenario(client: Any, wait: Callable[[Any], Any]) -> None:
+        one, many = wait(client.create()), wait(client.create())
+        try:
+            for sandbox in (one, many):
+                wait(sandbox.exec(real["prepare"], check=True))
+            errors = []
+            for file in files:
+                try:
+                    wait(one.files.write(file["path"], file["data"], mode=file.get("mode")))
+                except ApiError as exc:
+                    errors.append((file["path"], exc.status, str(exc)))
+            with pytest.raises(WriteManyError) as caught:
+                wait(many.files.write_many(files))
+            got = [(f.path, f.error.status, str(f.error)) for f in caught.value.failed if isinstance(f.error, ApiError)]
+            assert got == errors
+            assert [path for path, _, _ in got] == real["refused"]
+            assert caught.value.written == [f["path"] for f in files if f["path"] not in real["refused"]]
+            for path in real["trees"]:
+                want = tree(wait, one, path)
+                assert tree(wait, many, path) == want and want != []
+            assert client._no_archives is False
+
+            wait(many.files.write_many([{"path": f"many/{i % 10}/{i}", "data": str(i)} for i in range(1000)]))
+            numbers = wait(many.exec("cat many/*/* | wc -c; find many -type f | wc -l")).stdout.split()
+            assert numbers == ["2890", "1000"]
+
+            wait(many.pause())
+            with pytest.raises(WriteManyError) as paused:
+                wait(many.files.write_many(files[:3]))
+            assert isinstance(paused.value.cause, ConflictError) and len(paused.value.failed) == 3
+            wait(many.kill())
+            with pytest.raises(WriteManyError) as gone:
+                wait(many.files.write_many(files[:3]))
+            assert isinstance(gone.value.cause, NotFoundError) and len(gone.value.failed) == 3
+            assert client._no_archives is False
+        finally:
+            for sandbox in (one, many):
+                try:
+                    wait(sandbox.kill())
+                except NotFoundError:
+                    pass
+
+    if kind == "sync":
+        with Client(url=base_url, api_key=key) as client:
+            scenario(client, lambda value: value)
+        return
+
+    async def main() -> None:
+        loop = asyncio.get_running_loop()
+        async with AsyncClient(url=base_url, api_key=key) as client:
+            await loop.run_in_executor(
+                None, scenario, client, lambda call: asyncio.run_coroutine_threadsafe(call, loop).result()
+            )
+
+    asyncio.run(main())
 
 
 def test_real_server_mcp_token_and_named_secret(real_server: Tuple[str, str, Path]) -> None:

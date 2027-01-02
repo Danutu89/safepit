@@ -3,8 +3,9 @@ import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs"
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { ApiError, AuthError, Client, ConflictError, ExecError, NotFoundError } from "../src/index.js";
-import type { ExecEvent } from "../src/index.js";
+import { ApiError, AuthError, Client, ConflictError, ExecError, NotFoundError, WriteManyError } from "../src/index.js";
+import type { ExecEvent, Sandbox } from "../src/index.js";
+import writeMany from "../../testdata/write-many.json" with { type: "json" };
 
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -46,6 +47,62 @@ function mcpTools(url: string, token: string): Promise<Response> {
       },
     }),
   });
+}
+
+// Files that go together end up as those that files.write writes one by one, and
+// are refused the same.
+async function writesManyLikeOneByOne(client: Client): Promise<void> {
+  // {{x*3}} in the file stands for xxx.
+  const { real } = JSON.parse(
+    JSON.stringify(writeMany).replace(/\{\{(.+?)\*(\d+)\}\}/g, (_, unit: string, n: string) => unit.repeat(Number(n))),
+  ) as typeof writeMany;
+  const files = real.files.map((file) => ({
+    ...file,
+    data: typeof file.data === "number" ? new Uint8Array(file.data).fill(120) : file.data,
+  }));
+  const tree = async (sandbox: Sandbox, dir: string): Promise<unknown[]> => {
+    const out: unknown[] = [];
+    for (const { path: at, mode, size, isDir } of await sandbox.files.list(dir)) {
+      out.push([at, mode, size]);
+      if (isDir) {
+        out.push(...(await tree(sandbox, at)));
+      } else if (mode.startsWith("-r")) {
+        out.push(Buffer.from(await sandbox.files.read(at)).toString("base64"));
+      }
+    }
+    return out;
+  };
+  const [one, many] = [await client.create(), await client.create()];
+  try {
+    await one.exec(real.prepare, { check: true });
+    await many.exec(real.prepare, { check: true });
+    const errors: unknown[] = [];
+    for (const { path: at, data, mode } of files) {
+      try {
+        await one.files.write(at, data, mode === undefined ? {} : { mode });
+      } catch (err) {
+        errors.push([at, (err as ApiError).status, (err as ApiError).message]);
+      }
+    }
+    const err = (await many.files.writeMany(files).catch((caught: unknown) => caught)) as WriteManyError;
+    expect(err).toBeInstanceOf(WriteManyError);
+    expect(err.failed.map((f) => [f.path, (f.error as ApiError).status, f.error.message])).toEqual(errors as never);
+    expect(err.failed.map((f) => f.path)).toEqual(real.refused);
+    expect(err.written).toEqual(files.map((file) => file.path).filter((at) => !real.refused.includes(at)));
+    for (const dir of real.trees) {
+      const want = await tree(one, dir);
+      expect(want.length).toBeGreaterThan(0);
+      expect(await tree(many, dir)).toEqual(want);
+    }
+    await many.files.writeMany(
+      Array.from({ length: 1000 }, (_, i) => ({ path: `many/${i % 10}/${i}`, data: String(i) })),
+    );
+    const { stdout } = await many.exec("cat many/*/* | wc -c; find many -type f | wc -l");
+    expect(stdout.trim().split(/\s+/)).toEqual(["2890", "1000"]);
+  } finally {
+    await one.kill();
+    await many.kill();
+  }
 }
 
 const goBin = Bun.which("go");
@@ -155,6 +212,7 @@ integrationTest(
         expect(entries.map((entry) => entry.name).sort()).toEqual(["hello.txt", "test.bin"]);
         await sandbox.files.delete("/data/hello.txt");
         await expect(sandbox.files.read("/data/hello.txt")).rejects.toBeInstanceOf(NotFoundError);
+        await writesManyLikeOneByOne(client);
 
         // pause/resume, egress policy, status.
         const lease = await sandbox.putLease("turn-1", 60);
