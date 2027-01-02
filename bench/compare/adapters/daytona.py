@@ -1,10 +1,11 @@
 """Daytona: official Python SDK over its HTTP API, against its own compose stack.
 The sandboxes start from a snapshot made of the common image.
 
-Never ran to the end: the runner of 0.187.0 takes x86-64 images only
-(apps/runner/pkg/docker/create.go:286) and the machine of the comparison is
-arm64. Kept for an x86-64 machine; there it is untested."""
+x86-64 only: the runner of 0.187.0 takes x86-64 images only
+(apps/runner/pkg/docker/create.go:286), so it ran on the x86-64 VM alone, with
+the stack of install/60-daytona.sh. Memory is in GiB, 1 at least."""
 import os
+import time
 
 from daytona import CreateSandboxFromSnapshotParams, CreateSnapshotParams, Daytona, DaytonaConfig, Resources
 
@@ -15,6 +16,11 @@ IMAGE = "registry:6000/daytona/bench:1"
 
 class Adapter:
     def __init__(self, variant):
+        # install/60-daytona.sh wrote the key there, as NAME=value.
+        for line in open(os.path.expanduser("~/b/state/daytona.env")).read().split():
+            name, eq, value = line.partition("=")
+            if eq:
+                os.environ.setdefault(name, value)
         self.d = Daytona(DaytonaConfig(api_key=os.environ["ADMIN_API_KEY"], api_url="http://localhost:3000/api", target="us"))
 
     def prepare(self):
@@ -41,3 +47,19 @@ class Adapter:
 
     def kill(self, s):
         s.delete()
+
+
+if __name__ == "__main__":
+    # products.sh up daytona: /api/health answers minutes before the runner takes
+    # sandboxes again after a restart, and a run started then fails with "No
+    # available runners". Until one sandbox can be made and deleted; not timed.
+    a, deadline = Adapter("daytona"), time.time() + 900
+    a.prepare()
+    while True:
+        try:
+            a.kill(a.create())
+            break
+        except Exception:
+            if time.time() > deadline:
+                raise
+            time.sleep(5)
