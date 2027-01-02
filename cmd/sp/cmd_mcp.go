@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -14,7 +15,11 @@ import (
 	"github.com/Danutu89/safepit/internal/client"
 )
 
-const mcpUsage = "usage: sp mcp install <claude|codex|cursor> [--sandbox ID] [--dir PATH] [--no-skills] [--print] [--url URL]"
+const (
+	mcpInstallUsage = "usage: sp mcp install <claude|codex|cursor|vscode|opencode|gemini> [--sandbox ID] [--dir PATH] [--save-key] [--no-skills] [--print] [--url URL]"
+	mcpCheckUsage   = "usage: sp mcp check <claude|codex|cursor|vscode|opencode|gemini> [--sandbox ID] [--print]"
+	mcpUsage        = mcpInstallUsage + "\n" + "       sp mcp check <agent> [--sandbox ID] [--print]"
+)
 
 // mcpKeyVar is the variable the configuration of an agent names for the API key.
 const mcpKeyVar = "SAFEPIT_API_KEY"
@@ -28,6 +33,8 @@ func cmdMCP(args []string) error {
 	switch {
 	case args[0] == "install":
 		return mcpInstall(args[1:])
+	case args[0] == "check":
+		return mcpCheck(args[1:])
 	case isHelp(args[0]):
 		fmt.Fprintln(cliErr, mcpUsage)
 		return nil
@@ -36,13 +43,14 @@ func cmdMCP(args []string) error {
 }
 
 func mcpInstall(args []string) error {
-	fs, urlFlag := apiFlags("mcp install", mcpUsage,
+	fs, urlFlag := apiFlags("mcp install", mcpInstallUsage,
 		"Adds the MCP server of Safepit to the configuration of a coding agent, and leaves all",
 		"else in that file as it is. The key is not written there: the file names a variable.",
 		"It also teaches the agent to use sp, as sp skills install does.")
 	sandbox := fs.String("sandbox", "", "only this sandbox, with a token that opens nothing else (default: all that the API key may use)")
 	dir := fs.String("dir", "", "write the configuration of the project in `PATH` (default: yours, for every project)")
 	noSkills := fs.Bool("no-skills", false, "do not install the skill that teaches the agent to use sp")
+	saveKey := fs.Bool("save-key", false, "also keep the key of $SAFEPIT_API_KEY in a file that only you can read, for when that is set for this command alone")
 	show := fs.Bool("print", false, "print what would be added and change nothing")
 	name, err := parseOneArg(fs, args)
 	if errors.Is(err, flag.ErrHelp) {
@@ -52,11 +60,11 @@ func mcpInstall(args []string) error {
 		return err
 	}
 	if name == "" {
-		return errors.New(mcpUsage)
+		return errors.New(mcpInstallUsage)
 	}
 	agent, ok := mcpAgents[name]
 	if !ok {
-		return fmt.Errorf("mcp install: unknown agent %q: want claude, codex or cursor; for another one give it the URL of --print and a Bearer token", name)
+		return fmt.Errorf("mcp install: unknown agent %q: want %s; for another one give it the URL of --print and a Bearer token", name, mcpAgentNames())
 	}
 	if *sandbox != "" && !sandboxID.MatchString(*sandbox) {
 		return fmt.Errorf("mcp install: %q is not a sandbox id: see sp ls", *sandbox)
@@ -82,14 +90,21 @@ func mcpInstall(args []string) error {
 	if *sandbox != "" {
 		srv.name += "-" + *sandbox
 		srv.url += "/" + *sandbox
-		srv.keyVar = "SAFEPIT_MCP_TOKEN_" + strings.ToUpper(strings.ReplaceAll(*sandbox, "-", "_"))
+		srv.keyVar = mcpVarOf(*sandbox)
+	}
+	if srv.keyFile, err = mcpKeyFile(srv.keyVar); err != nil {
+		return err
 	}
 	if *show {
 		added, err := agent.edit(nil, srv)
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(cliErr, "sp: goes in %s; %s must hold the key where %s starts\n", sanitizeCell(path), srv.keyVar, name)
+		if agent.readsFile {
+			fmt.Fprintf(cliErr, "sp: goes in %s; the key must be in %s\n", sanitizeCell(path), sanitizeCell(srv.keyFile))
+		} else {
+			fmt.Fprintf(cliErr, "sp: goes in %s; %s must hold the key where %s starts\n", sanitizeCell(path), srv.keyVar, name)
+		}
 		_, err = cliOut.Write(added)
 		return err
 	}
@@ -100,7 +115,7 @@ func mcpInstall(args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	keyFile, err := mcpKey(ctx, *urlFlag, *sandbox, srv.keyVar)
+	keyFile, err := mcpKey(ctx, *urlFlag, *sandbox, srv, *saveKey || agent.readsFile)
 	if err != nil {
 		return err
 	}
@@ -113,10 +128,13 @@ func mcpInstall(args []string) error {
 	} else {
 		fmt.Fprintf(cliOut, "up to date: the MCP server %s (%s) in %s\n", srv.name, srv.url, sanitizeCell(path))
 	}
-	if keyFile == "" {
+	switch {
+	case agent.readsFile:
+		fmt.Fprintf(cliOut, "the key is in %s, which only you can read; %s takes it from there\n", sanitizeCell(keyFile), name)
+	case keyFile == "":
 		fmt.Fprintf(cliOut, "%s reads the key from %s, which is set in this shell: set it wherever %s starts\n", name, srv.keyVar, name)
-	} else {
-		fmt.Fprintf(cliOut, "the key is in %s, which only you can read. Start %s with it:\n  %s=\"$(cat %s)\" %s\n", sanitizeCell(keyFile), name, srv.keyVar, shellQuote(keyFile), name)
+	default:
+		fmt.Fprintf(cliOut, "the key is in %s, which only you can read. Start %s with it:\n  %s=\"$(cat %s)\" %s\n", sanitizeCell(keyFile), name, srv.keyVar, shellQuote(keyFile), cmp.Or(agent.program, name))
 	}
 	if agent.note != "" && *dir != "" {
 		fmt.Fprintln(cliOut, agent.note)
@@ -134,9 +152,20 @@ func mcpInstall(args []string) error {
 	return nil
 }
 
+// mcpVarOf is the variable with the token for one sandbox.
+func mcpVarOf(sandbox string) string {
+	return "SAFEPIT_MCP_TOKEN_" + strings.ToUpper(strings.ReplaceAll(sandbox, "-", "_"))
+}
+
+// mcpKeyFile is where sp keeps what goes into that variable, or into mcpKeyVar.
+func mcpKeyFile(keyVar string) (string, error) {
+	conf, err := cliConfigPath()
+	return filepath.Join(filepath.Dir(conf), "mcp", keyVar), err
+}
+
 // mcpKey makes sure that there is a key for the agent, and returns the file it
-// is in, or "" when it is in this shell's environment.
-func mcpKey(ctx context.Context, urlFlag, sandbox, keyVar string) (string, error) {
+// is in, or "" when it is in this shell's environment and not wanted in the file.
+func mcpKey(ctx context.Context, urlFlag, sandbox string, srv mcpServer, inFile bool) (string, error) {
 	base, key, err := cliResolveConn(urlFlag)
 	if err != nil {
 		return "", err
@@ -149,15 +178,11 @@ func mcpKey(ctx context.Context, urlFlag, sandbox, keyVar string) (string, error
 		if err := c.CheckMCP(ctx, ""); err != nil {
 			return "", cliError(base, err)
 		}
-		if os.Getenv(mcpKeyVar) != "" {
+		if os.Getenv(mcpKeyVar) != "" && !inFile {
 			return "", nil
 		}
 	}
-	conf, err := cliConfigPath()
-	if err != nil {
-		return "", err
-	}
-	file := filepath.Join(filepath.Dir(conf), "mcp", keyVar)
+	file := srv.keyFile
 	if sandbox != "" {
 		// The server shows a token once, but the one from before may still work.
 		if old, err := os.ReadFile(file); err == nil {
