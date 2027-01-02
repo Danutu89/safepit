@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	goruntime "runtime"
+	"strconv"
 	"time"
 
 	"github.com/Danutu89/safepit/internal/proto"
@@ -29,6 +31,16 @@ import (
 type LiveResizer interface {
 	ResizeCPUs(ctx context.Context, id string, vcpus int) error
 	ResizeMemory(ctx context.Context, id string, memMiB int) error
+}
+
+// CPUBurster is implemented by runtimes whose sandboxes can use more vCPUs than
+// their size, for as long as LimitCPU lets them.
+type CPUBurster interface {
+	CPULimiter
+	// BurstCPUs has the guest of a sandbox that runs count as many CPUs as it has,
+	// most at the largest, and returns how many that are. Their time stays that of
+	// its size. ErrNoLiveResize says that it has no more than that.
+	BurstCPUs(ctx context.Context, id string, most int) (int, error)
 }
 
 // ErrNoLiveResize is a size that a sandbox can only have after a restart.
@@ -179,7 +191,31 @@ func (f *Firecracker) ResizeCPUs(ctx context.Context, id string, vcpus int) erro
 		return fmt.Errorf("runtime/firecracker: %d CPUs instead of %d: %w", vcpus, was, errors.Join(err, back))
 	}
 	f.resized(in, func(s *Spec) { s.VCPUs = vcpus })
+	if err := writeCgroup(filepath.Join(f.cgroup(id), "cpu.weight"), strconv.Itoa(cpuWeight(vcpus))); err != nil {
+		slog.WarnContext(ctx, "a resized sandbox keeps its old share of a busy CPU", "sandbox", id, "err", err)
+	}
 	return nil
+}
+
+// BurstCPUs implements CPUBurster.
+func (f *Firecracker) BurstCPUs(ctx context.Context, id string, most int) (int, error) {
+	if f.live.maxVCPUs == 0 {
+		return 0, ErrNoLiveResize
+	}
+	in, _, vm, err := f.liveVM(ctx, id)
+	if err != nil {
+		return 0, err
+	}
+	own := effectiveVCPUs(f.specOf(in))
+	if most = min(most, vm.VCPUCount); most <= own {
+		return 0, ErrNoLiveResize
+	}
+	if err := f.onlineCPUs(ctx, id, most); err != nil {
+		ctx, cancel := cleanupContext(ctx)
+		defer cancel()
+		return 0, fmt.Errorf("runtime/firecracker: %d CPUs for a while instead of %d: %w", most, own, errors.Join(err, f.onlineCPUs(ctx, id, own)))
+	}
+	return most, nil
 }
 
 // onlineCPUs has the guest use this many CPUs.
@@ -195,4 +231,7 @@ func (f *Firecracker) onlineCPUs(ctx context.Context, id string, vcpus int) erro
 	return err
 }
 
-var _ LiveResizer = (*Firecracker)(nil)
+var (
+	_ LiveResizer = (*Firecracker)(nil)
+	_ CPUBurster  = (*Firecracker)(nil)
+)

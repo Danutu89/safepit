@@ -795,6 +795,7 @@ func TestFirecrackerJailerCommand(t *testing.T) {
 		"--chroot-base-dir", "/srv/jailer",
 		"--cgroup-version", "2",
 		"--cgroup", "cpu.max=200000 100000",
+		"--cgroup", "cpu.weight=100",
 		"--cgroup", fmt.Sprintf("memory.max=%d", memBytes+(64<<20)),
 		"--cgroup", fmt.Sprintf("memory.high=%d", memBytes),
 		"--", "--api-sock", "/api.sock",

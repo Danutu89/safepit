@@ -639,6 +639,15 @@ Off by default. `--live-resize-vcpus-max` and `--live-resize-memory-max` say how
 - **Snapshots, forks and wakes** keep the device and the spare CPUs. What a VM can be resized to is read from its VMM, so it doesn't matter which flags its node has now. [Template snapshots](#template-snapshots) have the limits in their key.
 - **With `restart: true`,** what can change while it runs does, and there is no restart if nothing is left for it.
 
+#### vCPUs that are left over
+
+With [`burst_vcpus`](API.md#burst) a sandbox may use more vCPUs than its size while the node has CPU time to spare (`internal/node/burst_cpu.go`, `internal/runtime/resize_live.go`). It needs `--live-resize-vcpus-max`, which is also the most that one gets.
+
+- **At the create.** The agent brings the CPUs online before the sandbox's command starts, because most programs count them once. A node that is busy then gives none, and the sandbox keeps to its size.
+- **Who comes first.** `cpu.weight` of each VM's cgroup goes by the vCPUs of its size. So when several sandboxes want the same CPU, the kernel gives each one its share at once, and a burst is what the others leave.
+- **A busy node** takes the bursts back: at the next look, every 5 seconds, `cpu.max` is that of the size again. The guest goes on seeing the CPUs. They come back one sandbox at a time. What "busy" and "room" are is the same as for [shared CPUs](ADMIN-API.md#shared-cpus), and the node takes nothing from anybody's own size until two minutes after the last burst ended.
+- **What it isn't.** It takes no room on the node, isn't in `size`, and isn't counted in usage. Another number of vCPUs ends it. Forks, and sandboxes made from its snapshots, see the same CPUs and get the time of their size.
+
 #### A size for a while
 
 With [`revert_after_sec`](API.md#a-size-for-a-while) the node keeps what the sandbox gets back, and from when on, in its record (`Spec.Revert`, `internal/node/resize_revert.go`), so it outlives a restart of the node, goes along when the sandbox moves, and a fork has it too.

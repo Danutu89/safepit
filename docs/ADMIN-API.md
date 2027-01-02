@@ -51,7 +51,7 @@ Conventions are those of [API.md](API.md#errors-and-limits): JSON, [strict bodie
 
 `built` is the date of the version of the server, as [that of a node](#the-version-of-a-node). It isn't there when the server doesn't know it.
 
-The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events`, `agent_accounts`, `queue`, `owner_guard`, `disk_usage`, `owner_nodes`, `moves`, `lost_nodes`, `browser_tokens`, `node_labels`, `owner_pools`, `own_limits` (limits that are only for [nodes of an owner](#nodes-of-an-owner)), `node_versions` ([`built` and `too_old`](#the-version-of-a-node)), `node_sleep` ([all of a node sleep](#before-a-machine-reboots)) and `key_activity` ([what a key was used for](#what-a-key-was-used-for)). One is there only when all of it works.
+The names are `keys`, `secrets`, `rollout`, `nodes`, `join_tokens`, `on_behalf`, `limits`, `suspension`, `defaults`, `usage`, `events`, `agent_accounts`, `queue`, `owner_guard`, `disk_usage`, `owner_nodes`, `moves`, `lost_nodes`, `browser_tokens`, `node_labels`, `owner_pools`, `own_limits` (limits that are only for [nodes of an owner](#nodes-of-an-owner)), `node_versions` ([`built` and `too_old`](#the-version-of-a-node)), `node_sleep` ([all of a node sleep](#before-a-machine-reboots)), `key_activity` ([what a key was used for](#what-a-key-was-used-for)) and `burst_vcpus` ([more vCPUs while there are some to spare](API.md#burst)). One is there only when all of it works.
 
 With [`--region`](CONFIGURATION.md#regions) there is also `"region": "eu"`.
 
@@ -131,7 +131,7 @@ PATCH /admin/v1/owners/ws_7f3k
 | --- | --- | --- | --- |
 | `max_sandboxes` | Live sandboxes, paused and hibernated ones too; not lost ones | `--max-sandboxes-per-owner` | `429 quota_exceeded` |
 | `max_own_sandboxes` | Those of them on [nodes of its own](#nodes-of-an-owner), which `max_sandboxes` then doesn't count | they count in `max_sandboxes` | `429 quota_exceeded` |
-| `max_vcpus_per_sandbox` | vCPUs of one | no limit | `403 limit_exceeded` |
+| `max_vcpus_per_sandbox` | vCPUs of one, and its `burst_vcpus` | no limit | `403 limit_exceeded` |
 | `max_memory_mib_per_sandbox` | Memory of one | no limit | `403 limit_exceeded` |
 | `max_disk_mib_per_sandbox` | Disk of one | no limit | `403 limit_exceeded` |
 | `max_storage_mib` | Snapshots and hibernated sandboxes together, as stored (compressed) | no limit | `429 quota_exceeded` |

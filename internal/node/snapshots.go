@@ -336,6 +336,7 @@ func (n *Node) CreateFromSnapshot(ctx context.Context, snap string, req proto.No
 	if err := n.startFrom(ctx, e, spec, store, m); err != nil {
 		return nil, err
 	}
+	n.startBurst(ctx, e, req.BurstVCPUs)
 	if err := n.startRun(ctx, e, req.Run); err != nil {
 		n.abandon(ctx, e)
 		return nil, err

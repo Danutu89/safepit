@@ -96,6 +96,10 @@ func cgroupCPU(dir string) (time.Duration, error) {
 	return 0, fmt.Errorf("runtime: %s/cpu.stat has no usage_usec", dir)
 }
 
+// cpuWeight is the cpu.weight of a sandbox. 2 vCPUs have the kernel's default,
+// which is what the VMs of older nodes go on with.
+func cpuWeight(vcpus int) int { return 50 * vcpus }
+
 // limitCgroupCPU writes cpu.max only when it is another one: the kernel begins a
 // new period with each write.
 func limitCgroupCPU(dir string, vcpus float64) error {
