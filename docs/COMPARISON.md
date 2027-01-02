@@ -1,6 +1,194 @@
 # Comparison with other sandboxes
 
-This page compares Safepit against other self-hosted sandbox projects on the same machine, each driven through its official Python SDK. All full-comparison tables below come from 22 December 2026 at commit `1cb5a73` (plus rootfs build fix `ae7c0c2`). The harness and raw samples live in [bench/compare](../bench/compare/README.md), where `bench/compare/report.py` generates the tables from `results/`.
+This page compares Safepit against other self-hosted sandbox projects, each driven through its official Python SDK on one machine at a time. There are two full comparisons: on an x86-64 Azure VM with Safepit `v0.1.0` on 2 January 2027, and, further down, on an arm64 Lima VM at commit `1cb5a73` (plus rootfs build fix `ae7c0c2`) on 22 December 2026. The harness and raw samples live in [bench/compare](../bench/compare/README.md), where `bench/compare/report.py` generates the tables from `results/`.
+
+## x86-64 Azure VM, v0.1.0 (2 January 2027)
+
+Safepit `v0.1.0` from its release binaries, against the same products with the same adapters, three rounds in shuffled order. The machine was an Azure VM with 4 vCPUs (Intel Xeon Platinum 8370C), 16 GiB and nested KVM, running Ubuntu 24.04 with kernel `7.0.0-1027-azure`. No operation of any product failed in the three rounds. Raw samples are in `bench/compare/results/x86-*.json`, and `bench/compare/report.py --prefix x86-` makes the numbers in these tables.
+
+An earlier run of 1 January 2027, with `v0.1.0-rc16`, was thrown away because a kernel setting on the VM (`vm.dirty_bytes`, 64 MiB) held back the disk writes of every product.
+
+### Summary
+
+- **Create to first command:** Safepit took 58 ms on gVisor and 66 ms on Firecracker. E2B took 116 ms, Daytona 262 ms, microsandbox 0.63 s and OpenSandbox 1.0–1.8 s (see note ² below the table).
+- **Ten at once and fork:** Safepit on gVisor (0.29 s and 66 ms), then Safepit on Firecracker (0.35 s and 75 ms). E2B took 0.95 s and 429 ms, microsandbox 3.0 s and 187 ms.
+- **Commands:** microsandbox was the fastest (3.9 ms), then Daytona (4.3 ms), Safepit on Firecracker (4.6 ms), Safepit on gVisor (5.6 ms) and E2B (10.6 ms).
+- **Snapshot and restore:** Safepit on gVisor was the fastest at both (30 ms, and 57 ms from a restore to its first command). On Firecracker a snapshot took 89 ms, against 162 ms in microsandbox and 328 ms in E2B, but a restore took 186 ms, against 76 ms in E2B.
+
+**Where Safepit lost:**
+
+- **Restore on Firecracker** was more than twice as slow as E2B's. 🟡 The direct I/O that Safepit's installers turn on for the data volume costs most of it (see note ⁴).
+- **Plain CPU work on Firecracker** was the slowest of all: 763 ms for the fixed job, against 682 ms in E2B and 645 ms in microsandbox. The cause is not known.
+- **Small files on gVisor** took 752 ms, against 164–200 ms in the VMs. Docker with `runsc` was slow too (655 ms).
+- **Reading 64 MiB from Firecracker** took 335 ms, against 228 ms in microsandbox and 115–152 ms in OpenSandbox on Docker and Daytona. E2B took 2.3 s.
+- **Writing 64 MiB** took 162 ms on gVisor and 218 ms on Firecracker, against 112 ms in Daytona.
+- **Data on ext4**, which no installer sets up with Firecracker, made ten creates at once take 4.9 s instead of 0.35 s.
+
+### Main table
+
+Times in milliseconds. A cell is the median of all samples, then the lowest and highest round medians in brackets. Two numbers whose ranges overlap are not treated as different. A bold number is the lowest of its column with no overlap, the two Docker floors left out.
+
+| | isolation | create to first command | command, p50 | ten at once, all ran one | fork | idle memory, MiB |
+|---|---|---|---|---|---|---|
+| **Safepit, gVisor** | user-space kernel | **57.7** [57.6–58.4] | 5.63 [5.53–5.72] | **290** [284–299] | **65.8** [64.6–67.4] | 8.40 [6.70–8.85] |
+| **Safepit, Firecracker** (data on XFS, as installed) | VM, own kernel | 65.6 [64.9–67.3] | 4.60 [4.56–4.66] | 350 [350–353] | 74.9 [73.3–77.3] | 46.8 [43.7–48.6] |
+| Safepit, Firecracker, data on ext4 ¹ | VM, own kernel | 126 [126–127] | 4.99 [4.87–5.17] | 4933 [4933–5416] | 141 [136–142] | 61.1 [56.2–63.8] |
+| E2B Embed | VM, own kernel | 116 [113–121] | 10.6 [10.3–10.7] | 949 [878–1166] | 429 [427–564] | 136 [135–139] |
+| microsandbox | VM, own kernel | 629 [627–633] | **3.92** [3.84–4.05] | 3025 [3007–3053] | 187 [179–189] | 46.8 [44.6–49.0] |
+| OpenSandbox, Docker | container | 1251 [1251–1253] ² | 1004 [1004–1004] ² | 2987 [2861–3014] | not available | 11.9 [8.85–12.2] |
+| OpenSandbox, gVisor | user-space kernel | 1764 [1764–1766] ² | 1009 [1008–1009] ² | 3230 [3200–3373] | not available | 20.8 [19.1–21.1] |
+| OpenSandbox, warm pool | container | 1014 [1014–1014] ² | – | 1101 [1099–1102] | not available | – |
+| Daytona ³ | container in a Docker-in-Docker runner | 262 [259–267] | 4.28 [4.25–4.37] | 1235 [1217–1236] | not available | 21.5 [15.2–22.4] |
+| *floor: Docker, runc* | container | 173 [172–174] | 46.1 [45.8–46.3] | 727 [717–741] | – | 0.95 [-4.80–2.20] |
+| *floor: Docker, runsc* | user-space kernel | 133 [129–133] | 15.9 [15.9–16.0] | 685 [675–689] | – | 11.0 [8.25–11.0] |
+
+1. ¹ Data on ext4 happens only with `sp server` started by hand, without an installer: `selfhost.sh` and `node-install.sh` put it on an XFS volume with reflink when the disk cannot clone files. On ext4 each create needs a full copy of the template's disk ([INSTALL.md](INSTALL.md#data-volume)). The node keeps up to 8 copies ready ([INSTALL.md](INSTALL.md#host-preparation-and-sp-doctor)), fewer than ten creates at once need.
+2. ² As on arm64, OpenSandbox holds the stream open for about one second after its "execution complete" event. Up to that event, create to first command took 250 ms (Docker), 763 ms (gVisor) and 13.1 ms (warm pool), and a command 3.22 ms and 7.25 ms.
+3. ³ Daytona's smallest size is 1 GiB of memory, so its sandboxes asked for twice the memory of the others. Its adapter has no pause or fork.
+
+Idle memory comes from the used memory of the whole VM, so a few MiB are noise: one round of Docker with `runc` came out below zero.
+
+### Create and destroy
+
+| | create alone | first command after it | first create after the product started | destroy |
+|---|---|---|---|---|
+| Safepit, gVisor | 49.4 [49.2–49.7] | 8.28 [7.92–8.37] | 113 [88.0–119] | 31.9 [30.5–33.0] |
+| Safepit, Firecracker | 58.2 [56.4–59.8] | 7.66 [7.60–7.88] | 92.0 [90.8–92.9] | 21.4 [21.0–24.2] |
+| Safepit, Firecracker, ext4 | 120 [119–120] | **7.46** [7.28–7.59] | 87.9 [87.5–90.8] | 22.8 [21.2–24.6] |
+| E2B Embed | 106 [103–109] | 12.6 [10.9–13.4] | 169 [161–210] | **12.6** [11.3–13.4] |
+| microsandbox | 609 [605–611] | 20.4 [19.7–21.0] | 707 [704–737] | 29.3 [29.0–30.1] |
+| OpenSandbox, Docker | 246 [245–248] | 1005 [1005–1005] | 1613 [1596–2108] | 119 [118–121] |
+| OpenSandbox, gVisor | 751 [750–753] | 1013 [1012–1014] | 2148 [2130–2161] | 128 [127–131] |
+| OpenSandbox, warm pool | **9.56** [9.48–9.66] | 1004 [1004–1004] | 1018 [1017–1018] | 120 [120–121] |
+| Daytona | 231 [229–234] | 30.8 [27.8–32.3] | 312 [250–361] | 31.8 [31.1–33.2] |
+| *Docker, runc* | 126 [125–127] | 46.4 [46.0–46.5] | 209 [184–212] | 72.7 [71.0–73.5] |
+| *Docker, runsc* | 113 [112–114] | 18.1 [17.8–18.2] | 184 [170–186] | 74.8 [74.6–75.2] |
+
+### Commands and files
+
+| | command, p95 | ten commands at once | write 1 MiB | read 1 MiB | write 64 MiB | read 64 MiB |
+|---|---|---|---|---|---|---|
+| Safepit, gVisor | 8.91 [8.82–9.23] | 42.4 [41.7–45.8] | **3.59** [3.52–3.64] | 2.85 [2.65–2.88] | 162 [156–164] | 140 [138–159] |
+| Safepit, Firecracker | 5.21 [5.19–5.23] | 31.8 [25.9–32.8] | 4.97 [4.92–5.22] | 5.04 [5.04–5.04] | 218 [201–252] | 335 [329–342] |
+| Safepit, Firecracker, ext4 | 5.84 [5.47–5.88] | 32.6 [32.5–33.0] | 5.66 [5.60–5.78] | 5.06 [4.96–5.20] | 230 [220–248] | 327 [314–344] |
+| E2B Embed | 12.7 [11.8–13.5] | 102 [102–107] | 7.37 [6.99–7.78] | 39.5 [38.8–40.1] | 202 [197–213] | 2331 [2303–2351] |
+| microsandbox | 4.95 [4.37–6.86] | 23.6 [23.2–24.1] | 14.6 [14.1–15.4] | 7.40 [7.14–7.48] | 827 [817–839] | 228 [223–229] |
+| OpenSandbox, Docker | 1006 [1005–1006] | 1016 [1016–1016] | 5.39 [4.96–5.63] | **2.29** [2.15–2.52] | 233 [233–262] | **115** [108–120] |
+| OpenSandbox, gVisor | 1011 [1011–1011] | 1100 [1098–1102] | 11.3 [11.2–11.7] | 4.79 [4.60–5.22] | 1035 [981–1120] | 340 [316–394] |
+| Daytona | 4.88 [4.65–5.40] | 22.7 [20.0–25.3] | 4.43 [4.34–4.54] | 5.57 [5.29–5.67] | **112** [110–115] | 152 [150–152] |
+| *Docker, runc* | 48.0 [47.7–48.0] | 458 [444–484] | 2.58 [2.48–2.65] | 3.69 [3.65–3.71] | 73.1 [70.9–74.2] | 160 [159–162] |
+| *Docker, runsc* | 17.8 [17.3–18.3] | 83.6 [81.8–85.0] | 2.49 [2.38–2.70] | 3.52 [3.40–3.68] | 72.1 [70.6–74.2] | 159 [157–161] |
+
+### Pause, snapshot, fork
+
+| | pause | resume to first command | snapshot | restore to first command | fork to first command |
+|---|---|---|---|---|---|
+| Safepit, gVisor | 8.89 [8.29–9.32] | 16.2 [15.8–16.4] | **29.9** [29.7–30.2] | **56.7** [55.8–57.3] | **74.8** [72.4–77.5] |
+| Safepit, Firecracker | 4.50 [4.34–4.79] | 8.84 [8.62–8.95] | 88.7 [87.6–92.7] | 186 [173–188] ⁴ | 80.3 [78.6–82.9] |
+| Safepit, Firecracker, ext4 | 5.97 [5.85–6.13] | 9.94 [9.85–9.97] | 152 [152–158] | 158 [156–161] | 147 [142–148] |
+| E2B Embed | 116 [106–123] | 186 [177–189] | 328 [319–343] | 76.5 [72.3–82.8] | 441 [441–574] |
+| microsandbox | **2.85** [2.75–2.97] | 11.1 [7.60–17.1] | 162 [159–164] | 186 [184–189] | 218 [210–226] |
+| OpenSandbox, Docker | 17.2 [17.1–17.5] | 1026 [1026–1027] | 1338 [1320–1346] | 1251 [1246–1257] | not available |
+| OpenSandbox, gVisor | 19.4 [19.0–23.0] | 1035 [1034–1036] | 1337 [1324–1337] | 1760 [1752–1764] | not available |
+| *Docker, runc* | 17.6 [7.88–17.9] | 53.3 [52.8–53.9] | – | – | – |
+| *Docker, runsc* | 7.83 [7.70–8.13] | 24.6 [24.4–27.5] | – | – | – |
+
+⁴ 🟡 The first restore after the server started took 64–70 ms, the later ones 166–229 ms. Safepit's installers turn on direct I/O for the loop device of the data volume, and the harness does the same. In one extra round with it off (`x86-extra-nodio-r01-safepit-fc-xfs.json`), the restore alone took 71 ms instead of 181 ms and a snapshot 52 ms instead of 89 ms. One more round with it on gave 182 ms and 86 ms. The likely reason, not traced: Safepit drops the saved memory from the page cache once it is on the disk, so a restore reads it back from the disk.
+
+Safepit's snapshot keeps memory and disk, like E2B's and microsandbox's, and restore makes a new sandbox from it. The names mean different work in different products, as on arm64 (see [Pause, snapshot, fork](#pause-snapshot-fork-1) below).
+
+### Inside a sandbox
+
+| | fixed CPU job | small files job | start `python3` |
+|---|---|---|---|
+| Safepit, gVisor | 678 [678–698] | 752 [751–757] | 14.0 [13.3–14.0] |
+| Safepit, Firecracker | 763 [759–775] | 180 [179–185] | 8.96 [8.91–8.98] |
+| Safepit, Firecracker, ext4 | 790 [773–795] | 183 [180–191] | 9.02 [8.91–9.05] |
+| E2B Embed | 682 [679–716] | 200 [194–202] | 7.83 [7.82–7.85] |
+| microsandbox | 645 [643–654] | **164** [162–167] | 7.82 [7.78–7.85] |
+| OpenSandbox, Docker | 645 [622–653] | 260 [252–262] | 7.76 [7.74–7.79] |
+| OpenSandbox, gVisor | 673 [671–683] | 1070 [1065–1084] | 13.1 [12.9–13.5] |
+| Daytona | 655 [639–662] | 250 [249–253] | 7.83 [7.71–7.88] |
+| *Docker, runc* | 644 [640–653] | 263 [257–265] | 7.72 [7.63–7.98] |
+| *Docker, runsc* | 658 [653–665] | 655 [638–694] | 14.2 [13.9–14.5] |
+
+The small files job was fast in the VMs (Safepit on Firecracker, E2B, microsandbox: 0.16–0.20 s) and slow under gVisor (0.66–1.07 s, Docker with `runsc` too).
+
+### Beside the arm64 run
+
+Medians of the two machines, in milliseconds. "Safepit, Firecracker" is the one with data on XFS. The Safepit code differs (`1cb5a73` on arm64, `v0.1.0` here), and so do the machine and its architecture. This is not a before-and-after of one change.
+
+| | create to first command, arm64 → x86-64 | command, p50 | ten at once | fork | idle memory, MiB |
+|---|---|---|---|---|---|
+| Safepit, gVisor | 48.1 → 57.7 | 2.92 → 5.63 | 252 → 290 | 41.0 → 65.8 | 6.70 → 8.40 |
+| Safepit, Firecracker | 3198 → 65.6 | 2.62 → 4.60 | failed → 350 | 9867 → 74.9 | 51.0 → 46.8 |
+| Safepit, Firecracker, ext4 | 3502 → 126 | 2.43 → 4.99 | failed → 4933 | 9641 → 141 | 47.1 → 61.1 |
+| E2B Embed | 116 → 116 | 7.71 → 10.6 | 1085 → 949 | 400 → 429 | 158 → 136 |
+| microsandbox | 1416 → 629 | 4.68 → 3.92 | 29299 → 3025 | 464 → 187 | 59.3 → 46.8 |
+| OpenSandbox, Docker | 1188 → 1251 | 1013 → 1004 | 1707 → 2987 | – | 17.2 → 11.9 |
+| OpenSandbox, gVisor | 1739 → 1764 | 1032 → 1009 | 2423 → 3230 | – | 28.8 → 20.8 |
+| OpenSandbox, warm pool | 1011 → 1014 | – | 1066 → 1101 | – | – |
+| Daytona | not measured → 262 | not measured → 4.28 | not measured → 1235 | – | not measured → 21.5 |
+| *Docker, runc* | 91.9 → 173 | 16.7 → 46.1 | 350 → 727 | – | 3.90 → 0.95 |
+| *Docker, runsc* | 97.9 → 133 | 11.0 → 15.9 | 406 → 685 | – | 10.7 → 11.0 |
+
+The Docker floor got slower too (a command with `runc`: 16.7 → 46.1 ms), so part of every slower command comes from the machine, not the products.
+
+### Rounds and what else was busy
+
+| | rounds | samples of create | ten at once: ran | failures | load before | steal, median % of all CPUs |
+|---|---|---|---|---|---|---|
+| Safepit, gVisor | 3 | 36 | 60/60 | 0 | 1.79, 0.72, 1.78 | 0.0, 0.0, 0.0 |
+| Safepit, Firecracker | 3 | 36 | 60/60 | 0 | 0.89, 0.9, 4.94 | 0.0, 0.0, 0.0 |
+| Safepit, Firecracker, ext4 | 3 | 36 | 60/60 | 0 | 0.98, 2.9, 3.79 | 0.0, 0.0, 0.0 |
+| E2B Embed | 3 | 36 | 60/60 | 0 | 0.68, 0.66, 2.97 | 0.0, 0.0, 0.0 |
+| microsandbox | 3 | 36 | 60/60 | 0 | 0.75, 1.34, 1.8 | 0.0, 0.0, 0.0 |
+| OpenSandbox, Docker | 3 | 36 | 60/60 | 0 | 1.03, 0.92, 1.76 | 0.0, 0.0, 0.0 |
+| OpenSandbox, gVisor | 3 | 36 | 60/60 | 0 | 0.43, 3.76, 1.22 | 0.0, 0.0, 0.0 |
+| OpenSandbox, warm pool | 3 | 36 | 60/60 | 0 | 1.05, 0.46, 1.8 | 0.0, 0.0, 0.0 |
+| Daytona | 3 | 36 | 60/60 | 0 | 0.9, 1.96, 0.81 | 0.0, 0.0, 0.0 |
+| *Docker, runc* | 3 | 36 | 60/60 | 0 | 0.97, 0.72, 0.48 | 0.0, 0.0, 0.0 |
+| *Docker, runsc* | 3 | 36 | 60/60 | 0 | 1.7, 0.86, 1.3 | 0.0, 0.0, 0.0 |
+
+- **Load before** is the one-minute load of the VM when the product started. Each round waited for a load under 0.5 before its first product, but not between products, so the number mostly shows the product that had just stopped. The hypervisor took no CPU time from the VM in any sample (steal 0.0 %). No round was repeated or left out.
+- **Kernel settings:** `vm.dirty_bytes` was 0 and `vm.dirty_ratio` 20, the defaults, checked before each round. E2B's installer raised the size of the network neighbour tables and `tcp_max_syn_backlog`, and Docker turned on IP forwarding. Both stayed on for every product.
+- **Daytona finished all three rounds.** In the run that was thrown away it had failed in two of three with `No available runners`, and the page said that its rounds had waited until a sandbox could be made. That was wrong as far as we can tell: in the harness as committed, the check crashed on an import before it waited. It is fixed now, and the runner's container is made anew at each start, because an old PID file in it could keep its Docker from starting. Whether these two caused the failures is not proven.
+- **Two failures of Safepit in the earlier run did not come back:** a refused restore, and a fourth fork in a row that ended in `node: internal error`. After the rounds, 30 forks in a row and 30 snapshots with a restore each also ran without a failure, on Firecracker with XFS.
+- **Extra rounds** of Safepit, not counted in the tables, are kept as `x86-extra-*.json`: one with direct I/O off for its two Firecracker variants, and one with it on. With it off, a create on ext4 took the same time (120 ms) and ten at once 7.6 s.
+
+### Versions
+
+- **Safepit:** `0.1.0` (`safepit-linux-amd64` and `base-rootfs-amd64.tar.gz` of the GitHub release, plus `python3`), SDK `safepit-sdk 0.1.0`.
+- **Safepit's runtimes:** Firecracker `v1.19.0-safepit1` with its jailer, `runsc release-20261221.0`, and guest kernel `6.1.155` from Firecracker's CI. These are the versions that `selfhost.sh` of `v0.1.0` pins.
+- **E2B Embed:** runtime `v0.32.0` at `304090c` (orchestrator `v0.32.0`, envd `v0.10.0`, Firecracker `v1.17-0.5.0`, guest kernel `6.1.177`), SDK `e2b 2.46.0`.
+- **microsandbox:** `0.8.6` (guest kernel `6.12.118`).
+- **OpenSandbox:** server `1.3.0`, SDK `1.3.1`, execd `v1.1.0`, egress `v1.1.7`.
+- **Daytona:** `v0.187.0` images, SDK `daytona 0.187.0`, MinIO from `cgr.dev/chainguard/minio:latest`.
+- **Docker:** `29.10.2`, Compose `v5.8.1`, Docker SDK `7.2.0`, and Python `3.12.3` for every client.
+
+### Method
+
+The same harness and adapters as on arm64 (see [Method](#method-1) below), with these changes:
+
+- **Machine.** The benchmark client ran on the VM itself, driven over ssh, and `rounds.py --here` ran the rounds there. It is also the staging server of Safepit: that server was stopped during the runs and started again after them. The benchmark's own `sp server` had its own port, data directories and binaries.
+- **Data.** Every product's data was on an 80 GB XFS loop volume on Azure's temporary disk. Safepit's data was on an ext4 or XFS volume of its own inside that one, and so were the sandboxes of Daytona (XFS). All these loop devices used direct I/O, so that data is cached once. Docker, containerd, E2B (`/var/lib/e2b`, `/orchestrator`, `/fc-vm`) and microsandbox were moved there by bind mounts and links.
+- **Sandboxes.** 1 vCPU and 512 MiB for every product except Daytona (1 GiB). Containers saw all 4 CPUs under a cgroup limit, and gVisor showed 2.
+- **Daytona.** Its compose stack of `v0.187.0` with the changes of `install/60-daytona.sh`: resource limits on, a quota for the admin organization, MinIO from another registry, no usage events, ports on `127.0.0.1` only.
+
+### Limits
+
+- One VM with 4 vCPUs, one night, under nested KVM: Firecracker and libkrun ran inside a VM, which costs VM products more than containers. Nothing ran on bare metal.
+- Disk I/O went through a loop volume, and for Safepit and Daytona through a second one on top of it.
+- Not diagnosed in Safepit: the slower CPU job on Firecracker, and why a restore is slower with direct I/O.
+- `checks.py` was not run on this machine, so the [Features and isolation](#features-and-isolation) table is still that of arm64, with Daytona not checked.
+- Not measured: hibernation, long-lived sandboxes, hundreds of sandboxes, several machines, network throughput.
+- Safepit's authors wrote this comparison.
+
+---
+
+## arm64 Lima VM, commit `1cb5a73` (22 December 2026)
+
+Every section from here down to [Limits](#limits-1) is the comparison of 22 December 2026, unchanged.
 
 ## Summary and how far to trust these numbers
 

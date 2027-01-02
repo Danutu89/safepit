@@ -141,7 +141,7 @@ Gateway seeds `base`, `coding-agent`, `docker`, `desktop`, `github-runner`, `nav
 - [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md) — layout, build targets, release workflow, dependencies
 - [docs/TESTING.md](./docs/TESTING.md) — test suite, fuzzing, sequence tests
 - [docs/PERFORMANCE.md](./docs/PERFORMANCE.md) — measurements and bottlenecks
-- [docs/COMPARISON.md](./docs/COMPARISON.md) — benchmarks vs E2B Embed, microsandbox, OpenSandbox
+- [docs/COMPARISON.md](./docs/COMPARISON.md) — benchmarks vs E2B Embed, microsandbox, OpenSandbox, Daytona
 - [docs/ROADMAP.md](./docs/ROADMAP.md) — component verification status and known limits
 - [templates/README.md](./templates/README.md) — template specs and `make rootfs`
 - [examples/README.md](./examples/README.md) — editor SSH setup, MCP configs, egress profiles, multi-VPS walkthrough
